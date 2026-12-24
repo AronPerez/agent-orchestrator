@@ -5,14 +5,14 @@ Ask the human to choose between options, and look up what they have already deci
 ## Syntax
 
 ```text
-ao decision raise --title <question> --context <what-the-human-needs-to-know> --option "<label> :: <what it leads to>" --option "<label> :: <what it leads to>" --recommend <n> --recommend-why "<one line>" [--link "<label>=<url>"]... [--ref <id>] [--urgency blocking|can-wait] [--kind <id>] [--would-decide <n> --why <reason> --undo <how-to-undo>]
+ao decision raise --title <question> --context <what-the-human-needs-to-know> --option "<label> :: <what it leads to>" --option "<label> :: <what it leads to>" --recommend <n> --recommend-why "<one line>" [--link "<label>=<url>"]... [--ref <id>] [--urgency blocking|can-wait] [--kind <id>] [--would-decide <n> --why <reason> --undo <how-to-undo>] [--choose one|several]
 ao decision raise --title <question> --context <what-the-human-needs-to-know> --result <report-id>
 ao decision raise --file <path>
 ao decision raise --file -
 ao decision search <words...>
 ao decision ls [--needs-you]
 ao decision show <id>
-ao decision answer <id> --pick <n> [--note <text>]
+ao decision answer <id> --pick <n> [--pick <n>]... [--note <text>]
 ao decision answer <id> --other --note <text>
 ao decision dismiss <id> [--note <text>]
 ao decision outcome <id> --for-answer <answer-entry-id> --text <one-line-outcome> [--link <url>]
@@ -81,6 +81,17 @@ records an issue or plan reference.
 Use it only then; the default is `can-wait`. Orchestrator may reach the human
 sooner, for example on their phone, for a blocking call, so a can-wait question
 marked blocking interrupts them for nothing.
+
+The human picks one option, or switches to picking several. Say which fits when
+you know:
+
+- `--choose one` when the options exclude each other, so two of them together
+  would make no sense. For example, "Merge now" and "Wait for Friday".
+- `--choose several` when more than one may be right. For example, which of
+  four checks to run before a release.
+
+Leave it out when you are unsure. Result questions and plan approvals always
+take one answer.
 
 ## Accepting a result
 
@@ -236,6 +247,8 @@ ao report --checkpoint --note "Decision call resolved: <call-link>; resume sessi
 ```
 
 Act on the human's message, including its note and any replacement warning.
+When they chose several options, the message says `I chose all of these:` and
+lists one per line. Carry out all of them.
 
 ## Ledger answers bind every session
 

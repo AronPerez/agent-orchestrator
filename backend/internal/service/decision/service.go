@@ -192,6 +192,10 @@ type RaiseInput struct {
 	Prediction *domain.DecisionPrediction
 	// RecommendWhy says in one line why the recommended option is recommended.
 	RecommendWhy string
+	// Choose is domain.DecisionChooseOne when the options exclude each other,
+	// domain.DecisionChooseSeveral when several may be right, or empty to leave
+	// it to the person.
+	Choose string
 }
 
 // AnswerInput identifies an offered option or a person-authored alternative.
@@ -200,7 +204,9 @@ type AnswerInput struct {
 
 	Choice string
 	Option int
-	Note   string
+	// Options are the picks of a domain.DecisionChoiceSeveral answer.
+	Options []int
+	Note    string
 	// IdempotencyKey, when set, makes a repeat of the same attempt return the
 	// answer already recorded instead of appending another.
 	IdempotencyKey string
@@ -279,7 +285,7 @@ func (s *Service) Raise(ctx context.Context, actor Actor, input RaiseInput) (dom
 		StreamSessionID: origin.streamSessionID, StreamName: origin.streamName,
 		MachineLabel: origin.machineLabel, OwnerSessionID: session.ID, OwnerSessionName: sessionName(session),
 		Urgency: input.Urgency, Kind: domain.DecisionKindID(input.Kind), Prediction: input.Prediction,
-		RecommendWhy: input.RecommendWhy,
+		RecommendWhy: input.RecommendWhy, Choose: input.Choose,
 	}
 	if input.ResultReportID != "" {
 		result, err := s.resultForReport(ctx, session, input.ResultReportID)
@@ -307,6 +313,10 @@ func (s *Service) Raise(ctx context.Context, actor Actor, input RaiseInput) (dom
 	}
 	if err := checkRaisePolicy(payload); err != nil {
 		return domain.DecisionCall{}, err
+	}
+	// The mark tells linked machines that this one can take several options.
+	if payload.Choose == "" && !payload.SingleAnswerOnly() {
+		payload.Choose = domain.DecisionChooseAny
 	}
 	var pendingPlanCall domain.DecisionCall
 	var hasPendingPlanCall bool
@@ -523,6 +533,11 @@ func (s *Service) Get(ctx context.Context, callID string) (Detail, error) {
 	return Detail{Call: calls[0], Entries: entries}, nil
 }
 
+// ChooseMode returns how many options this service takes for a call.
+func (s *Service) ChooseMode(call domain.DecisionCall) string {
+	return call.ChooseMode(s.hostID)
+}
+
 // Answer records the person's standing answer to an open call.
 func (s *Service) Answer(ctx context.Context, actor Actor, callID string, input AnswerInput) (domain.DecisionCall, error) {
 	call, unlock, err := s.lockedCall(ctx, callID)
@@ -558,12 +573,18 @@ func (s *Service) Answer(ctx context.Context, actor Actor, callID string, input 
 	if call.State != domain.DecisionStateNeedsYou && call.State != domain.DecisionStateInProgress && call.State != domain.DecisionStateDismissed {
 		return domain.DecisionCall{}, wrongState(call, `This call is closed. Its state is "%s".`)
 	}
-	payload := domain.DecisionAnsweredPayload{Choice: input.Choice, Option: input.Option, Note: strings.TrimSpace(input.Note), SeenResultRevision: input.SeenResultRevision}
+	payload := domain.NormalizeDecisionAnswer(domain.DecisionAnsweredPayload{
+		Choice: input.Choice, Option: input.Option, Options: input.Options,
+		Note: strings.TrimSpace(input.Note), SeenResultRevision: input.SeenResultRevision,
+	})
 	if input.IdempotencyKey != "" {
 		payload.IdempotencyKeyDigest = domain.DecisionIdempotencyKeyDigest(input.IdempotencyKey)
 	}
 	if err := domain.ValidateDecisionAnswer(len(call.Raised.Options), payload); err != nil {
 		return domain.DecisionCall{}, invalidDecision(err)
+	}
+	if payload.Choice == domain.DecisionChoiceSeveral && s.ChooseMode(call) == domain.DecisionChooseOne {
+		return domain.DecisionCall{}, invalidDecision(&domain.DecisionRuleError{Rule: "one_answer_only", Message: "This call takes one answer. Pick one option."})
 	}
 	if call.Raised.Result != nil && call.Origin == s.hostID && payload.Choice == domain.DecisionChoiceOption && payload.Option == 1 && payload.SeenResultRevision != "" {
 		current, captureErr := s.resultRevision(ctx, call.Raised.Result.SessionID)
@@ -1096,6 +1117,7 @@ func normalizeRaiseInput(input RaiseInput) RaiseInput {
 	}
 	input.Links = links
 	input.Urgency = strings.TrimSpace(input.Urgency)
+	input.Choose = strings.TrimSpace(input.Choose)
 	input.Kind = strings.TrimSpace(input.Kind)
 	if input.Prediction != nil {
 		prediction := *input.Prediction

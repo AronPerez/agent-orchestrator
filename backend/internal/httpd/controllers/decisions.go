@@ -38,6 +38,7 @@ type DecisionService interface {
 	Decide(context.Context, decisionsvc.Actor, decisionsvc.DecideInput) (domain.DecisionCall, error)
 	Overrule(context.Context, decisionsvc.Actor, string, string) (domain.DecisionCall, error)
 	CarriedOut(context.Context, decisionsvc.Actor, string) (domain.DecisionCall, error)
+	ChooseMode(domain.DecisionCall) string
 }
 
 // DecisionsController owns the /decisions routes.
@@ -90,7 +91,7 @@ func (c *DecisionsController) raise(w http.ResponseWriter, r *http.Request) {
 	}
 	input := decisionsvc.RaiseInput{
 		Title: req.Title, Context: req.Context, Options: options, Links: links, Reference: req.Reference, ResultReportID: req.ResultReportID,
-		Urgency: req.Urgency, Kind: req.Kind, RecommendWhy: req.RecommendWhy,
+		Urgency: req.Urgency, Kind: req.Kind, RecommendWhy: req.RecommendWhy, Choose: req.Choose,
 	}
 	if req.Prediction != nil {
 		input.Prediction = &domain.DecisionPrediction{Option: req.Prediction.Option, Why: req.Prediction.Why, Undo: req.Prediction.Undo}
@@ -100,7 +101,7 @@ func (c *DecisionsController) raise(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteErrorWithCode(w, r, err, "DECISION_RAISE_FAILED", "Unable to raise decision")
 		return
 	}
-	envelope.WriteJSON(w, http.StatusCreated, decisionCallResponse(call))
+	envelope.WriteJSON(w, http.StatusCreated, c.callResponse(call))
 }
 
 func (c *DecisionsController) list(w http.ResponseWriter, r *http.Request) {
@@ -154,7 +155,7 @@ func (c *DecisionsController) list(w http.ResponseWriter, r *http.Request) {
 	}
 	response := ListDecisionsResponse{Calls: make([]DecisionCallResponse, len(calls))}
 	for i := range calls {
-		response.Calls[i] = decisionCallResponse(calls[i])
+		response.Calls[i] = c.callResponse(calls[i])
 	}
 	envelope.WriteJSON(w, http.StatusOK, response)
 }
@@ -190,7 +191,7 @@ func (c *DecisionsController) board(w http.ResponseWriter, r *http.Request) {
 		DoneSince:     board.DoneSince,
 	}
 	for i := range board.Calls {
-		response.Calls[i] = decisionCallResponse(board.Calls[i])
+		response.Calls[i] = c.callResponse(board.Calls[i])
 	}
 	envelope.WriteJSON(w, http.StatusOK, response)
 }
@@ -251,7 +252,7 @@ func (c *DecisionsController) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := DecisionDetailResponse{
-		Call:    decisionCallResponse(detail.Call),
+		Call:    c.callResponse(detail.Call),
 		History: make([]DecisionEntryResponse, len(detail.Entries)),
 	}
 	for i := range detail.Entries {
@@ -280,7 +281,7 @@ func (c *DecisionsController) decide(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteErrorWithCode(w, r, err, "DECISION_DECIDE_FAILED", "Unable to record decision")
 		return
 	}
-	envelope.WriteJSON(w, http.StatusCreated, decisionCallResponse(call))
+	envelope.WriteJSON(w, http.StatusCreated, c.callResponse(call))
 }
 
 func (c *DecisionsController) overrule(w http.ResponseWriter, r *http.Request) {
@@ -297,7 +298,7 @@ func (c *DecisionsController) overrule(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteErrorWithCode(w, r, err, "DECISION_OVERRULE_FAILED", "Unable to overrule decision")
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, decisionCallResponse(call))
+	envelope.WriteJSON(w, http.StatusOK, c.callResponse(call))
 }
 
 func (c *DecisionsController) carriedOut(w http.ResponseWriter, r *http.Request) {
@@ -310,7 +311,7 @@ func (c *DecisionsController) carriedOut(w http.ResponseWriter, r *http.Request)
 		envelope.WriteErrorWithCode(w, r, err, "DECISION_CARRIED_OUT_FAILED", "Unable to confirm the decision was carried out")
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, decisionCallResponse(call))
+	envelope.WriteJSON(w, http.StatusOK, c.callResponse(call))
 }
 
 func (c *DecisionsController) answer(w http.ResponseWriter, r *http.Request) {
@@ -323,7 +324,7 @@ func (c *DecisionsController) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	call, err := c.Svc.Answer(r.Context(), decisionActor(r), chi.URLParam(r, "id"), decisionsvc.AnswerInput{
-		Choice: req.Choice, Option: req.Option, Note: req.Note, OnlyWhileNeedsYou: req.OnlyWhileNeedsYou, SeenResultRevision: req.SeenResultRevision,
+		Choice: req.Choice, Option: req.Option, Options: req.Options, Note: req.Note, OnlyWhileNeedsYou: req.OnlyWhileNeedsYou, SeenResultRevision: req.SeenResultRevision,
 		// A header, not a body field: daemons that predate it ignore an unknown
 		// header but would reject an unknown body field.
 		IdempotencyKey: strings.TrimSpace(r.Header.Get("Idempotency-Key")),
@@ -332,7 +333,7 @@ func (c *DecisionsController) answer(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteErrorWithCode(w, r, err, "DECISION_ANSWER_FAILED", "Unable to answer decision")
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, decisionCallResponse(call))
+	envelope.WriteJSON(w, http.StatusOK, c.callResponse(call))
 }
 
 func (c *DecisionsController) dismiss(w http.ResponseWriter, r *http.Request) {
@@ -349,7 +350,7 @@ func (c *DecisionsController) dismiss(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteErrorWithCode(w, r, err, "DECISION_DISMISS_FAILED", "Unable to dismiss decision")
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, decisionCallResponse(call))
+	envelope.WriteJSON(w, http.StatusOK, c.callResponse(call))
 }
 
 func (c *DecisionsController) outcome(w http.ResponseWriter, r *http.Request) {
@@ -368,7 +369,7 @@ func (c *DecisionsController) outcome(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteErrorWithCode(w, r, err, "DECISION_OUTCOME_FAILED", "Unable to record decision outcome")
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, decisionCallResponse(call))
+	envelope.WriteJSON(w, http.StatusOK, c.callResponse(call))
 }
 
 func (c *DecisionsController) withdraw(w http.ResponseWriter, r *http.Request) {
@@ -381,7 +382,7 @@ func (c *DecisionsController) withdraw(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteErrorWithCode(w, r, err, "DECISION_WITHDRAW_FAILED", "Unable to withdraw decision")
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, decisionCallResponse(call))
+	envelope.WriteJSON(w, http.StatusOK, c.callResponse(call))
 }
 
 func (c *DecisionsController) retire(w http.ResponseWriter, r *http.Request) {
@@ -398,7 +399,7 @@ func (c *DecisionsController) retire(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteErrorWithCode(w, r, err, "DECISION_RETIRE_FAILED", "Unable to retire decision")
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, decisionCallResponse(call))
+	envelope.WriteJSON(w, http.StatusOK, c.callResponse(call))
 }
 
 func decodeDecisionRequest(w http.ResponseWriter, r *http.Request, dst any, optional bool) bool {
@@ -423,6 +424,16 @@ func decisionActor(r *http.Request) decisionsvc.Actor {
 	return decisionsvc.Actor{Surface: surface}
 }
 
+// callResponse is a call as this service reports it: with whether it takes
+// more than one option, left out when it takes one only.
+func (c *DecisionsController) callResponse(call domain.DecisionCall) DecisionCallResponse {
+	response := decisionCallResponse(call)
+	if mode := c.Svc.ChooseMode(call); mode != domain.DecisionChooseOne {
+		response.Choose = mode
+	}
+	return response
+}
+
 func decisionCallResponse(call domain.DecisionCall) DecisionCallResponse {
 	options := make([]DecisionOptionPayload, len(call.Raised.Options))
 	for i, option := range call.Raised.Options {
@@ -440,7 +451,7 @@ func decisionCallResponse(call domain.DecisionCall) DecisionCallResponse {
 		StreamSessionID: string(call.Raised.StreamSessionID), StreamName: call.Raised.StreamName,
 		HostID: call.Origin, MachineLabel: call.Raised.MachineLabel,
 		OwnerSessionID: string(call.Raised.OwnerSessionID), OwnerSessionName: call.Raised.OwnerSessionName,
-		RaisedAt: call.RaisedAt, Choice: call.Choice, Option: call.Option, ChosenLabel: call.ChosenLabel(), Note: call.Note,
+		RaisedAt: call.RaisedAt, Choice: call.Choice, Option: call.Option, ChosenOptions: call.ChosenOptions, ChosenLabel: call.ChosenLabel(), Note: call.Note,
 		AnswerSurface: string(call.AnswerSurface), StandingEntryID: call.StandingEntryID, AnswerKeyDigest: call.AnswerKeyDigest,
 		Outcome: call.Outcome, OutcomeLink: call.OutcomeLink, OutcomeReason: call.OutcomeReason,
 		Retired: call.Retired, Delivery: string(call.Delivery), DeliveredTo: string(call.DeliveredTo),
@@ -499,6 +510,7 @@ func decisionEntryResponse(entry domain.DecisionEntry) DecisionEntryResponse {
 		var payload domain.DecisionAnsweredPayload
 		if json.Unmarshal(entry.Payload, &payload) == nil {
 			response.Choice, response.Option, response.Note = payload.Choice, payload.Option, payload.Note
+			response.Options = payload.Options
 			response.AnswerKeyDigest = payload.KeyDigest()
 		}
 	case domain.DecisionKindDecided:

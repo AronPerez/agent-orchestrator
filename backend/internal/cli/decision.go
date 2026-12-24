@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,6 +40,8 @@ type decisionRaiseAPIRequest struct {
 	Prediction *decisionPredictionAPI `json:"prediction,omitempty"`
 	// RecommendWhy says in one line why the recommended option is recommended.
 	RecommendWhy string `json:"recommendWhy,omitempty"`
+	// Choose is "one" or "several"; left out, the person decides.
+	Choose string `json:"choose,omitempty"`
 }
 
 type decisionPredictionAPI struct {
@@ -124,6 +127,8 @@ type decisionCallAPI struct {
 	RaisedAt          time.Time           `json:"raisedAt"`
 	Choice            string              `json:"choice,omitempty"`
 	Option            int                 `json:"option,omitempty"`
+	Choose            string              `json:"choose,omitempty"`
+	ChosenOptions     []int               `json:"chosenOptions,omitempty"`
 	ChosenLabel       string              `json:"chosenLabel,omitempty"`
 	Note              string              `json:"note,omitempty"`
 	AnsweredAt        *time.Time          `json:"answeredAt,omitempty"`
@@ -160,6 +165,7 @@ type decisionEntryAPI struct {
 	AuthorSession string    `json:"authorSession,omitempty"`
 	Choice        string    `json:"choice,omitempty"`
 	Option        int       `json:"option,omitempty"`
+	Options       []int     `json:"options,omitempty"`
 	Note          string    `json:"note,omitempty"`
 	ForEntry      string    `json:"forEntry,omitempty"`
 	Text          string    `json:"text,omitempty"`
@@ -181,9 +187,10 @@ type decisionDetailAPIResponse struct {
 }
 
 type decisionAnswerAPIRequest struct {
-	Choice string `json:"choice"`
-	Option int    `json:"option,omitempty"`
-	Note   string `json:"note,omitempty"`
+	Choice  string `json:"choice"`
+	Option  int    `json:"option,omitempty"`
+	Options []int  `json:"options,omitempty"`
+	Note    string `json:"note,omitempty"`
 }
 
 type decisionDismissAPIRequest struct {
@@ -204,7 +211,7 @@ type decisionRaiseOptions struct {
 	title, context, file, reference string
 	result                          string
 	urgency, kind, why, undo        string
-	recommendWhy                    string
+	recommendWhy, choose            string
 	options, links                  []string
 	recommend, wouldDecide          int
 	json                            bool
@@ -273,6 +280,7 @@ func newDecisionRaiseCommand(ctx *commandContext) *cobra.Command {
 	f.IntVar(&opts.wouldDecide, "would-decide", 0, "Position of the option you would have picked on your own")
 	f.StringVar(&opts.why, "why", "", "Why you would have picked it (with --would-decide)")
 	f.StringVar(&opts.undo, "undo", "", "How the person could undo it (with --would-decide)")
+	f.StringVar(&opts.choose, "choose", "", "one when the options exclude each other, several when more than one may be right")
 	f.StringVar(&opts.file, "file", "", "Read the call JSON from a file, or - for stdin")
 	ctx.bindJSON(cmd, &opts.json)
 	return cmd
@@ -280,7 +288,7 @@ func newDecisionRaiseCommand(ctx *commandContext) *cobra.Command {
 
 func decisionRaiseRequest(cmd *cobra.Command, opts decisionRaiseOptions) (decisionRaiseAPIRequest, error) {
 	if cmd.Flags().Changed("file") {
-		for _, name := range []string{"result", "title", "context", "option", "recommend", "recommend-why", "link", "ref", "urgency", "kind", "would-decide", "why", "undo"} {
+		for _, name := range []string{"result", "title", "context", "option", "recommend", "recommend-why", "link", "ref", "urgency", "kind", "would-decide", "why", "undo", "choose"} {
 			if cmd.Flags().Changed(name) {
 				return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --file cannot be combined with the other call flags")}
 			}
@@ -348,8 +356,13 @@ func decisionRaiseRequest(cmd *cobra.Command, opts decisionRaiseOptions) (decisi
 	default:
 		return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --urgency is blocking or can-wait")}
 	}
+	choose := strings.TrimSpace(opts.choose)
+	if cmd.Flags().Changed("choose") && choose != "one" && choose != "several" {
+		return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --choose is one or several")}
+	}
 	request := decisionRaiseAPIRequest{
-		Title: opts.title, Context: opts.context, Options: options, Links: links, Reference: opts.reference, ResultReportID: strings.TrimSpace(opts.result),
+		Choose: choose,
+		Title:  opts.title, Context: opts.context, Options: options, Links: links, Reference: opts.reference, ResultReportID: strings.TrimSpace(opts.result),
 		Urgency: urgency, Kind: strings.TrimSpace(opts.kind), RecommendWhy: opts.recommendWhy,
 	}
 	if cmd.Flags().Changed("would-decide") {
@@ -598,7 +611,7 @@ func newDecisionShowCommand(ctx *commandContext) *cobra.Command {
 }
 
 func newDecisionAnswerCommand(ctx *commandContext) *cobra.Command {
-	var pick int
+	var picks []int
 	var other bool
 	var note string
 	cmd := &cobra.Command{
@@ -611,12 +624,15 @@ func newDecisionAnswerCommand(ctx *commandContext) *cobra.Command {
 				return err
 			}
 			pickSet := cmd.Flags().Changed("pick")
-			if pickSet == other {
+			if pickSet == other || (pickSet && len(picks) == 0) {
 				return usageError{errors.New("usage: choose with --pick <n> or --other")}
 			}
-			request := decisionAnswerAPIRequest{Choice: "option", Option: pick, Note: note}
-			if other {
-				request.Choice, request.Option = "other", 0
+			request := decisionAnswerAPIRequest{Choice: "other", Note: note}
+			switch {
+			case len(picks) == 1:
+				request.Choice, request.Option = "option", picks[0]
+			case len(picks) > 1:
+				request.Choice, request.Options = "several", picks
 			}
 			var response decisionCallAPI
 			if err := ctx.postJSON(cmd.Context(), decisionActionPath(id, "answer"), request, &response); err != nil {
@@ -629,7 +645,7 @@ func newDecisionAnswerCommand(ctx *commandContext) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().IntVar(&pick, "pick", 0, "Position of the option to choose")
+	cmd.Flags().IntSliceVar(&picks, "pick", nil, "Position of the option to choose; repeat it to choose several")
 	cmd.Flags().BoolVar(&other, "other", false, "Choose something outside the listed options")
 	cmd.Flags().StringVar(&note, "note", "", "Optional note for the owning session")
 	return markJSON(cmd)
@@ -1060,6 +1076,9 @@ func writeDecisionDetail(w io.Writer, detail decisionDetailAPIResponse, machines
 	if call.Result != nil && call.Option == 0 {
 		optionLine = ""
 	}
+	if len(call.ChosenOptions) > 0 {
+		optionLine = "Options: " + joinPositions(call.ChosenOptions)
+	}
 	choiceLabel := "Choice: "
 	if call.State == "needs_you" && call.Delivery == "outdated" {
 		choiceLabel = "Earlier choice (not in effect): "
@@ -1139,12 +1158,24 @@ func decisionEntryAuthor(entry decisionEntryAPI) string {
 	return entry.AuthorKind
 }
 
+// joinPositions lists option positions as "1, 3".
+func joinPositions(positions []int) string {
+	parts := make([]string, len(positions))
+	for i, position := range positions {
+		parts[i] = strconv.Itoa(position)
+	}
+	return strings.Join(parts, ", ")
+}
+
 func decisionEntrySummary(entry decisionEntryAPI) string {
 	parts := make([]string, 0, 4)
 	if entry.Choice != "" {
 		choice := entry.Choice
 		if entry.Option > 0 {
 			choice += fmt.Sprintf(" %d", entry.Option)
+		}
+		if len(entry.Options) > 0 {
+			choice += " " + joinPositions(entry.Options)
 		}
 		parts = append(parts, choice)
 	}

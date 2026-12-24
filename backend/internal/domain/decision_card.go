@@ -70,6 +70,10 @@ func DecisionCardDetail(call DecisionCall) (json.RawMessage, error) {
 		choices = append(choices, choice)
 	}
 	questionField, customField := DecisionCardFields(call.ID)
+	answer := map[string]any{"type": "string", "oneOf": choices}
+	if call.Raised.Choose == DecisionChooseSeveral {
+		answer = map[string]any{"type": "array", "items": map[string]any{"type": "string", "anyOf": choices}}
+	}
 	question := strings.TrimSpace(call.Raised.Title)
 	reviewed := ""
 	if result := call.Raised.Result; result != nil {
@@ -102,6 +106,7 @@ func DecisionCardDetail(call DecisionCall) (json.RawMessage, error) {
 			question += "\n\n" + part
 		}
 	}
+	answer["title"], answer["description"] = strings.TrimSpace(call.Raised.Title), question
 	detail := map[string]any{
 		"inputMode":      "form",
 		"message":        "Decision needed: " + strings.TrimSpace(call.Raised.Title),
@@ -109,10 +114,7 @@ func DecisionCardDetail(call DecisionCall) (json.RawMessage, error) {
 		"schema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				questionField: map[string]any{
-					"type": "string", "title": strings.TrimSpace(call.Raised.Title),
-					"description": question, "oneOf": choices,
-				},
+				questionField: answer,
 				customField: map[string]any{
 					"type": "string", "title": "Something else: say what to do", "maxLength": MaxDecisionNote,
 				},
@@ -133,13 +135,14 @@ func recommendWhy(why string) string {
 }
 
 // DecisionCardAnswer maps a card's submitted form to an answer: a chosen
-// option (with any typed text as its note), or "something else" with the
-// typed text. Only this call's own fields count; anything else in the form
-// (left over from another card) is ignored. answered is false when the form
-// holds nothing of this card's: the person skipped it. Whether the option
-// exists and the note is allowed is checked when the answer is recorded
-// (ValidateDecisionAnswer).
-func DecisionCardAnswer(callID string, content map[string]any) (answer DecisionAnsweredPayload, answered bool, err error) {
+// option or ticked options (with any typed text as their note), or "something
+// else" with the typed text. Only this call's own fields count; anything else
+// in the form (left over from another card) is ignored. answered is false when
+// the form holds nothing of this card's: the person skipped it. Whether the
+// option exists and the note is allowed is checked when the answer is recorded
+// (ValidateDecisionAnswer). checkboxes says the card was drawn with checkboxes:
+// only such a card may send a list.
+func DecisionCardAnswer(callID string, content map[string]any, checkboxes bool) (answer DecisionAnsweredPayload, answered bool, err error) {
 	questionField, customField := DecisionCardFields(callID)
 	note := ""
 	if raw, present := content[customField]; present {
@@ -149,25 +152,49 @@ func DecisionCardAnswer(callID string, content map[string]any) (answer DecisionA
 		}
 		note = strings.TrimSpace(text)
 	}
-	choice := ""
+	var picks []any
 	if raw, present := content[questionField]; present {
-		text, ok := raw.(string)
-		if !ok {
+		text, isText := raw.(string)
+		list, isList := raw.([]any)
+		switch {
+		case isList && checkboxes:
+			picks = list
+		case !isText:
+			return DecisionAnsweredPayload{}, false, decisionRule("card_option_invalid", "Choose one of the options.")
+		case strings.TrimSpace(text) != "":
+			picks = []any{text}
+		}
+	}
+	options := make([]int, len(picks))
+	for i, raw := range picks {
+		text, _ := raw.(string)
+		option, err := strconv.Atoi(strings.TrimSpace(text))
+		if err != nil || option < 1 {
 			return DecisionAnsweredPayload{}, false, decisionRule("card_option_invalid", "Choose one of the options.")
 		}
-		choice = strings.TrimSpace(text)
+		options[i] = option
 	}
-	if choice == "" {
+	if len(options) == 0 {
 		if note == "" {
 			return DecisionAnsweredPayload{}, false, nil
 		}
 		return DecisionAnsweredPayload{Choice: DecisionChoiceOther, Note: note}, true, nil
 	}
-	option, err := strconv.Atoi(choice)
-	if err != nil || option < 1 {
-		return DecisionAnsweredPayload{}, false, decisionRule("card_option_invalid", "Choose one of the options.")
+	return NormalizeDecisionAnswer(DecisionAnsweredPayload{Choice: DecisionChoiceSeveral, Options: options, Note: note}), true, nil
+}
+
+// DecisionCardHasCheckboxes reports whether a card's stored detail asks its
+// question with checkboxes.
+func DecisionCardHasCheckboxes(callID string, detail json.RawMessage) bool {
+	var card struct {
+		Schema struct {
+			Properties map[string]struct {
+				Type string `json:"type"`
+			} `json:"properties"`
+		} `json:"schema"`
 	}
-	return DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: option, Note: note}, true, nil
+	question, _ := DecisionCardFields(callID)
+	return json.Unmarshal(detail, &card) == nil && card.Schema.Properties[question].Type == "array"
 }
 
 // DecisionCardRef names one decision card waiting for an answer.

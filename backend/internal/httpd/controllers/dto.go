@@ -80,6 +80,8 @@ type RaiseDecisionRequest struct {
 	Prediction *DecisionPredictionPayload `json:"prediction,omitempty"`
 	// RecommendWhy says in one line why the recommended option is recommended.
 	RecommendWhy string `json:"recommendWhy,omitempty" maxLength:"200"`
+	// Choose says how many options the person may pick.
+	Choose string `json:"choose,omitempty" enum:"one,several" description:"one when the options exclude each other, several when more than one may be right. Left out, the person decides."`
 }
 
 // DecisionPredictionPayload is the option a session would have picked on its
@@ -95,8 +97,9 @@ type DecisionPredictionPayload struct {
 type AnswerDecisionRequest struct {
 	SeenResultRevision string `json:"seenResultRevision,omitempty"`
 
-	Choice            string `json:"choice" enum:"option,other"`
+	Choice            string `json:"choice" enum:"option,other,several"`
 	Option            int    `json:"option,omitempty"`
+	Options           []int  `json:"options,omitempty" description:"Option numbers, with choice several. Send it only for a call whose choose field is set."`
 	Note              string `json:"note,omitempty" maxLength:"1000"`
 	OnlyWhileNeedsYou bool   `json:"onlyWhileNeedsYou,omitempty"`
 }
@@ -156,8 +159,10 @@ type DecisionCallResponse struct {
 	OwnerSessionID    string                  `json:"ownerSessionId"`
 	OwnerSessionName  string                  `json:"ownerSessionName"`
 	RaisedAt          time.Time               `json:"raisedAt"`
-	Choice            string                  `json:"choice,omitempty" enum:"option,other"`
+	Choose            string                  `json:"choose,omitempty" enum:"any,several" description:"Set when the service that owns the call takes more than one option: several when the asking session expects it, any when the person may choose to. Absent means one only."`
+	Choice            string                  `json:"choice,omitempty" enum:"option,other,several"`
 	Option            int                     `json:"option,omitempty"`
+	ChosenOptions     []int                   `json:"chosenOptions,omitempty" description:"Option numbers of a several answer, in the call's order. option is left out then."`
 	ChosenLabel       string                  `json:"chosenLabel,omitempty"`
 	Note              string                  `json:"note,omitempty"`
 	AnsweredAt        *time.Time              `json:"answeredAt,omitempty"`
@@ -307,6 +312,7 @@ type DecisionEntryResponse struct {
 	AuthorSession string    `json:"authorSession,omitempty"`
 	Choice        string    `json:"choice,omitempty"`
 	Option        int       `json:"option,omitempty"`
+	Options       []int     `json:"options,omitempty"`
 	Note          string    `json:"note,omitempty"`
 	ForEntry      string    `json:"forEntry,omitempty"`
 	Text          string    `json:"text,omitempty"`

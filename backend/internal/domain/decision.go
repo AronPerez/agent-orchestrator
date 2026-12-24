@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -221,7 +222,21 @@ type DecisionRaisedPayload struct {
 	// recommended. Calls raised before it existed omit it; older machines
 	// ignore it.
 	RecommendWhy string `json:"recommendWhy,omitempty"`
+
+	// Choose says how many options the person may pick. The raising machine
+	// writes it; read it through DecisionCall.ChooseMode, which also covers
+	// calls raised before it existed.
+	Choose string `json:"choose,omitempty"`
 }
+
+// DecisionChooseOne, DecisionChooseSeveral and DecisionChooseAny are how many
+// options a call takes: one only, several because the asking session said so,
+// or one unless the person asks to pick several.
+const (
+	DecisionChooseOne     = "one"
+	DecisionChooseSeveral = "several"
+	DecisionChooseAny     = "any"
+)
 
 // EffectiveUrgency returns the call's urgency. Calls raised before urgency
 // existed, or without one, can wait.
@@ -232,10 +247,18 @@ func (p DecisionRaisedPayload) EffectiveUrgency() string {
 	return p.Urgency
 }
 
-// DecisionChoiceOption and DecisionChoiceOther distinguish answer forms.
+// SingleAnswerOnly reports whether this kind of call takes one answer whatever
+// Choose says: a result review or a plan approval.
+func (p DecisionRaisedPayload) SingleAnswerOnly() bool {
+	return p.Result != nil || p.Reference == PlanFirstDecisionReference
+}
+
+// DecisionChoiceOption, DecisionChoiceOther and DecisionChoiceSeveral
+// distinguish answer forms.
 const (
-	DecisionChoiceOption = "option"
-	DecisionChoiceOther  = "other"
+	DecisionChoiceOption  = "option"
+	DecisionChoiceOther   = "other"
+	DecisionChoiceSeveral = "several"
 )
 
 // DecisionAnsweredPayload records the person's current answer to a call.
@@ -244,7 +267,11 @@ type DecisionAnsweredPayload struct {
 
 	Choice string `json:"choice"`
 	Option int    `json:"option,omitempty"`
-	Note   string `json:"note,omitempty"`
+	// Options are the picks of a "several" answer, in the call's order, with
+	// Option left zero: a reader that knows only Option shows nothing rather
+	// than one pick as the whole answer.
+	Options []int  `json:"options,omitempty"`
+	Note    string `json:"note,omitempty"`
 	// IdempotencyKeyDigest is the SHA-256 (hex) of the key the person's client
 	// chose for this answer attempt and reuses when it retries a send whose
 	// result it could not see. A second answer with the same key on the same
@@ -381,6 +408,16 @@ func ValidateDecisionRaise(p DecisionRaisedPayload) error {
 		return decisionRule("result_options_invalid", "A result question sets its own choices. Leave out the options.")
 	}
 
+	switch p.Choose {
+	case "", DecisionChooseOne, DecisionChooseAny:
+	case DecisionChooseSeveral:
+		if p.SingleAnswerOnly() {
+			return decisionRule("several_not_offered", "This call takes one answer, so it cannot be raised to take several.")
+		}
+	default:
+		return decisionRule("choose_invalid", "Choose must be \"one\" or \"several\".")
+	}
+
 	recommended := 0
 	for i, option := range p.Options {
 		position := i + 1
@@ -479,10 +516,37 @@ func validateDecisionAutonomy(p DecisionRaisedPayload) error {
 	return nil
 }
 
+// NormalizeDecisionAnswer puts a "several" answer's picks in the call's order,
+// once each. One pick becomes a one-option answer, stored as it always was.
+func NormalizeDecisionAnswer(p DecisionAnsweredPayload) DecisionAnsweredPayload {
+	if p.Choice != DecisionChoiceSeveral || p.Option != 0 {
+		return p
+	}
+	p.Options = slices.Compact(slices.Sorted(slices.Values(p.Options)))
+	if len(p.Options) == 1 {
+		p.Choice, p.Option, p.Options = DecisionChoiceOption, p.Options[0], nil
+	}
+	return p
+}
+
 // ValidateDecisionAnswer checks an answer against the call's option count.
 func ValidateDecisionAnswer(optionCount int, p DecisionAnsweredPayload) error {
-	if p.Choice != DecisionChoiceOption && p.Choice != DecisionChoiceOther {
+	if p.Choice != DecisionChoiceOption && p.Choice != DecisionChoiceOther && p.Choice != DecisionChoiceSeveral {
 		return decisionRule("choice_invalid", "Choose one of the call's options, or \"something else\".")
+	}
+	if p.Choice != DecisionChoiceSeveral && len(p.Options) > 0 {
+		return decisionRule("several_invalid", "A list of options goes with the choice \"several\".")
+	}
+	if p.Choice == DecisionChoiceSeveral {
+		ordered := slices.IsSorted(p.Options) && len(slices.Compact(slices.Clone(p.Options))) == len(p.Options)
+		if p.Option != 0 || len(p.Options) < 2 || !ordered {
+			return decisionRule("several_invalid", "Pick two or more different options, in the call's order.")
+		}
+		for _, option := range p.Options {
+			if option < 1 || option > optionCount {
+				return decisionRule("option_range", fmt.Sprintf("This call has %d options; %d is not one of them.", optionCount, option))
+			}
+		}
 	}
 	if p.Choice == DecisionChoiceOption && (p.Option < 1 || p.Option > optionCount) {
 		return decisionRule("option_range", fmt.Sprintf("This call has %d options; %d is not one of them.", optionCount, p.Option))
