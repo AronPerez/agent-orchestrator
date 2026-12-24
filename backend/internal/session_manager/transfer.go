@@ -992,7 +992,7 @@ func (m *Manager) receivedSession(ctx context.Context, t domain.SessionTransfer)
 			return replay, requestID, err
 		}
 		if !rec.IsTerminated {
-			if _, err := m.Kill(ctx, rec.ID); err != nil && !errors.Is(err, ErrTerminated) {
+			if _, err := m.Kill(KeepStartedPrograms(ctx), rec.ID); err != nil && !errors.Is(err, ErrTerminated) {
 				return domain.SessionRecord{}, "", errors.Errorf("%w: %w", ErrTransferUnconfirmed, err)
 			}
 		}
@@ -1125,7 +1125,7 @@ func (m *Manager) CommitTransfer(ctx context.Context, id domain.SessionID, trans
 			// The destination creates its own orchestrator folder. Even a clean source can contain ignored files.
 			cleanup = keepWorkspace
 		}
-		if _, err := m.kill(ctx, id, cleanup); err != nil && !errors.Is(err, ErrTerminated) {
+		if _, err := m.kill(KeepStartedPrograms(ctx), id, cleanup); err != nil && !errors.Is(err, ErrTerminated) {
 			return moved, errors.Errorf("commit transfer %s: end session: %w", id, err)
 		}
 		if orchestrator, ok, err := m.activeOrchestratorSessionID(ctx, rec.ProjectID); err == nil && ok && orchestrator != id {

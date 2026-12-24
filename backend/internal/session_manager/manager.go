@@ -625,6 +625,8 @@ type Manager struct {
 	// whether an earlier one may have left processes running.
 	forceEndChat  func(ctx context.Context, dataDir, sessionID string) error
 	chatLeftovers func(dataDir, sessionID string) bool
+	// listChatStarted lists what a chat's agent started, while it can still be found.
+	listChatStarted func(context.Context, persistenthost.ArchivedChat) (func(context.Context) ([]persistenthost.Program, error), []persistenthost.Program, error)
 	// killResumeWait bounds Kill's wait for an in-flight resume. Zero means
 	// killResumeWaitBudget; tests shrink it to prove Kill still gives up.
 	killResumeWait time.Duration
@@ -1474,6 +1476,7 @@ func New(d Deps) *Manager {
 		lookPath:                       d.LookPath,
 		forceEndChat:                   persistenthost.ForceEnd,
 		chatLeftovers:                  persistenthost.HasLeftovers,
+		listChatStarted:                persistenthost.ListStarted,
 		kiroEffortProbe:                kiroagent.ProbeEffortFlag,
 		executable:                     d.Executable,
 		newLaunchID:                    d.NewLaunchID,
@@ -4736,10 +4739,13 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 			return KillResult{}, errors.Errorf("kill %s: %w: %w", id, ErrWorkerStopUnconfirmed, err)
 		}
 	}
+	// Listed before the first stop, while the agent still ties them to the chat.
+	endStarted := m.listStartedPrograms(ctx, rec)
 	if stopsFirst {
 		if err := m.stopRetiredChat(ctx, rec); err != nil {
 			return KillResult{}, errors.Errorf("kill %s: %w", id, err)
 		}
+		endStarted()
 	}
 	if err := m.EndSubagents(ctx, id); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: end subagents: %w", id, err)
@@ -4817,6 +4823,9 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 			externalOwnerStopped = m.stopChatBestEffort(ctx, id)
 		}
 		chatOwnerStopped = externalOwnerStopped
+		if chatOwnerStopped && !stopsFirst {
+			endStarted()
+		}
 	} else if pendingIntake && !intakeRecovery.CapacityReleased && trackerIntakeHasRuntimeEvidence(rec, intakeRecovery) {
 		if err := m.stopTrackerIntakeRuntimeOwners(ctx, persistedOwner, intakeRecovery); err != nil {
 			return KillResult{}, errors.Errorf("kill %s: tracker intake runtime: %w", id, err)
@@ -5033,7 +5042,9 @@ func (m *Manager) retireForReplacement(ctx context.Context, id domain.SessionID,
 	if err := m.stopRetiredChat(ctx, rec); err != nil {
 		return errors.Errorf("retire replacement %s: %w", id, err)
 	}
-	if err := m.EndSubagents(ctx, id); err != nil {
+	// A replacement is not the person archiving: what its subagents' agents
+	// started stays, as its own does.
+	if err := m.EndSubagents(KeepStartedPrograms(ctx), id); err != nil {
 		return errors.Errorf("retire replacement %s: end subagents: %w", id, err)
 	}
 	m.stopPreviewBestEffort(ctx, id)
