@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -196,6 +197,8 @@ func TestLostNoticeTriesAreCountedPerFailure(t *testing.T) {
 	f.observe(last)
 	f.wantSends(lostNoticeLimit, "the same failure has had its tries")
 	f.wantOwed(false, "gave up")
+	f.observe(red("c1", "reworded"))
+	f.wantSends(lostNoticeLimit, "new wording is not a new failure")
 
 	for i := range lostNoticeLimit {
 		f.observe(red("c2", "x"))
@@ -311,6 +314,43 @@ func TestLostMovedNoticeIsSentAgain(t *testing.T) {
 			t.Fatalf("resends = %d, want %d", *resends, lostNoticeLimit-1)
 		}
 		f.wantOwed(false, "gave up")
+	})
+
+	t.Run("tried again when the resend did not go out", func(t *testing.T) {
+		f, _ := setup(t)
+		lose(f, firstID)
+		now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
+		m := New(f.st, f.relay)
+		m.clock = func() time.Time { return now }
+		tries := 0
+		// This sender fails: it records nothing.
+		m.SetPRMovedResender(func(context.Context, domain.SessionID, domain.SessionID, domain.PullRequest) { tries++ })
+		observe := func(why string, want int) {
+			t.Helper()
+			if err := m.ApplyPRObservation(ctx, "w-1", ports.PRObservation{Fetched: true, URL: donePR}); err != nil {
+				t.Fatal(err)
+			}
+			if tries != want {
+				t.Fatalf("%s: tries = %d, want %d", why, tries, want)
+			}
+		}
+		observe("lost", 1)
+		observe("still being sent", 1)
+		now = now.Add(movedResendWait)
+		observe("never recorded", 2)
+		now = now.Add(movedResendWait)
+		observe("out of tries", lostNoticeLimit-1)
+		f.wantOwed(false, "gave up")
+
+		f, resends := setup(t)
+		lose(f, firstID)
+		m = New(f.st, f.relay)
+		m.SetPRMovedResender(func(context.Context, domain.SessionID, domain.SessionID, domain.PullRequest) {})
+		observe("lost", lostNoticeLimit-1)
+		check(f, resends)
+		if *resends != 1 {
+			t.Fatalf("resends = %d, want 1 at once after a restart", *resends)
+		}
 	})
 
 	t.Run("waits while the old owner's agent is exited", func(t *testing.T) {

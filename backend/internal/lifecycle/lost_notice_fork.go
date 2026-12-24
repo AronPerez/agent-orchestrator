@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
@@ -22,8 +23,11 @@ import (
 const (
 	movedNoticeKeyPrefix = "moved:"
 	// lostNoticeLimit is how many times one notice may be closed unread before
-	// AO stops sending it.
+	// AO stops sending it for that fact.
 	lostNoticeLimit = 3
+	// movedResendWait is how long a "pull request moved" resend has to record
+	// itself before it is tried again. Longer than the sender's own budget.
+	movedResendWait = 5 * time.Minute
 )
 
 // owedNotice is one queued notice, kept with its PR's dedup state.
@@ -34,6 +38,17 @@ type owedNotice struct {
 	ClientID string `json:"clientId,omitempty"`
 	Fact     string `json:"fact"`
 	Lost     int    `json:"lost,omitempty"`
+}
+
+// spent reports that every try is used up. The entry stays while its condition
+// shows, so that the same fact does not go out again under new wording.
+func (o owedNotice) spent() bool { return o.Lost >= lostNoticeLimit }
+
+// noticeSpentLocked reports that key's fact has had its tries. Caller holds
+// react.mu.
+func (m *Manager) noticeSpentLocked(key, sig string) bool {
+	owed, ok := m.react.owed[key]
+	return ok && owed.spent() && owed.Fact == noticeFact(key, sig)
 }
 
 // PRMovedResender sends a "pull request moved" notice again and records it with
@@ -125,8 +140,8 @@ func (m *Manager) owedKeys(ctx context.Context, prURL string) ([]string, error) 
 		return nil, err
 	}
 	var keys []string
-	for key := range m.react.owed {
-		if reactionKeyTargetsPR(key, prURL) {
+	for key, owed := range m.react.owed {
+		if !owed.spent() && reactionKeyTargetsPR(key, prURL) {
 			keys = append(keys, key)
 		}
 	}
@@ -164,32 +179,35 @@ func (m *Manager) settleOwedNotice(ctx context.Context, chat reviewNoticeChatSto
 	m.react.mu.Lock()
 	owed, ok := m.react.owed[key]
 	m.react.mu.Unlock()
-	if !ok || owed.ClientID == "" {
+	from, moved := strings.CutPrefix(key, movedNoticeKeyPrefix+prURL+":")
+	// A lost PR nudge waits for the observation to build it again.
+	if !ok || (owed.ClientID == "" && !moved) {
 		return nil, nil
 	}
-	from, moved := strings.CutPrefix(key, movedNoticeKeyPrefix+prURL+":")
 	var pr domain.PullRequest
 	gone := false // nobody left to tell
 	if moved {
-		var found bool
+		var exited bool
 		var err error
-		if pr, found, err = m.store.GetPR(ctx, prURL); err != nil {
-			return nil, err
-		}
-		rec, live, err := m.store.GetSession(ctx, domain.SessionID(from))
-		if err != nil {
-			return nil, err
-		}
-		gone = !found || pr.SessionID == domain.SessionID(from) || !live || rec.IsTerminated
+		pr, gone, exited, err = m.movedFrom(ctx, prURL, domain.SessionID(from))
 		// An exited agent cannot be sent to; look again once it is back.
-		if !gone && rec.Activity.State == domain.ActivityExited {
-			return nil, nil
+		if err != nil || (!gone && exited) {
+			return nil, err
 		}
 	}
 	fate := owedDone
-	if !gone {
+	switch {
+	case gone:
+	case owed.ClientID == "":
+		// The last resend never recorded itself. Once it has had time to, that
+		// try is spent too.
+		if m.movedSending(key) {
+			return nil, nil
+		}
+		fate = owedLost
+	default:
 		var err error
-		if fate, err = readOwedFate(ctx, chat, prURL, owed); err != nil || fate == owedWaits {
+		if fate, err = readOwedFate(ctx, chat, owed); err != nil || fate == owedWaits {
 			return nil, err
 		}
 	}
@@ -199,22 +217,49 @@ func (m *Manager) settleOwedNotice(ctx context.Context, chat reviewNoticeChatSto
 	m.mu.Unlock()
 	m.react.mu.Lock()
 	defer m.react.mu.Unlock()
-	var resend func()
-	if fate == owedDone {
-		// The signature stays seen, so a delivered notice is not repeated.
-		delete(m.react.owed, key)
-	} else {
+	if fate == owedLost {
 		owed.ClientID, owed.Lost = "", owed.Lost+1
 		m.react.owed[key] = owed
-		switch {
-		case !moved:
-			delete(m.react.seen, key)
-		case send != nil:
-			to := pr.SessionID
-			resend = func() { send(ctx, domain.SessionID(from), to, pr) }
+		if owed.spent() {
+			slog.Default().WarnContext(ctx, "lifecycle: notice gave up; the agent never read it", "session", owed.Session, "pr", prURL, "attempts", owed.Lost)
 		}
 	}
+	var resend func()
+	switch {
+	case fate == owedDone, moved && owed.spent():
+		// The signature stays seen, so a delivered notice is not repeated.
+		delete(m.react.owed, key)
+	case !moved:
+		delete(m.react.seen, key)
+	case send != nil:
+		m.react.movedSent[key] = m.clock()
+		to := pr.SessionID
+		resend = func() { send(ctx, domain.SessionID(from), to, pr) }
+	}
 	return resend, m.persistPRSignaturesLocked(ctx, prURL)
+}
+
+// movedSending reports that key's resend may still be on its way.
+func (m *Manager) movedSending(key string) bool {
+	m.react.mu.Lock()
+	defer m.react.mu.Unlock()
+	return m.clock().Sub(m.react.movedSent[key]) < movedResendWait
+}
+
+// movedFrom reads what a "pull request moved" notice to from depends on: the
+// PR's row, whether there is still anyone to tell, and whether their agent has
+// exited.
+func (m *Manager) movedFrom(ctx context.Context, prURL string, from domain.SessionID) (pr domain.PullRequest, gone, exited bool, err error) {
+	pr, found, err := m.store.GetPR(ctx, prURL)
+	if err != nil {
+		return pr, false, false, err
+	}
+	rec, live, err := m.store.GetSession(ctx, from)
+	if err != nil {
+		return pr, false, false, err
+	}
+	gone = !found || pr.SessionID == from || !live || rec.IsTerminated
+	return pr, gone, rec.Activity.State == domain.ActivityExited, nil
 }
 
 // owedFate is what a queued notice's Chat turn says to do with its record.
@@ -222,21 +267,17 @@ type owedFate int
 
 const (
 	owedWaits owedFate = iota // look again later
-	owedDone                  // delivered, moot or given up: forget it
-	owedLost                  // send it again
+	owedDone                  // delivered or moot: forget it
+	owedLost                  // never reached the agent
 )
 
-func readOwedFate(ctx context.Context, chat reviewNoticeChatStore, prURL string, owed owedNotice) (owedFate, error) {
+func readOwedFate(ctx context.Context, chat reviewNoticeChatStore, owed owedNotice) (owedFate, error) {
 	turn, _, started, found, err := chat.ReviewNoticeChatDelivery(ctx, owed.Session, owed.ClientID)
 	// Not found may be a message still waiting for a controller handoff.
 	if err != nil || !found || turn == domain.TurnStateQueued {
 		return owedWaits, err
 	}
 	if !noticeLost(turn, started) {
-		return owedDone, nil
-	}
-	if owed.Lost+1 >= lostNoticeLimit {
-		slog.Default().WarnContext(ctx, "lifecycle: notice gave up; its chat turns closed before the agent read it", "session", owed.Session, "pr", prURL, "attempts", owed.Lost+1)
 		return owedDone, nil
 	}
 	return owedLost, nil

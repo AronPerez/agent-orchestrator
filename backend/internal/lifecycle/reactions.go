@@ -52,10 +52,13 @@ type reactionState struct {
 	resolvedThreads map[string]map[string]bool
 	// owed holds the queued Chat notices not yet seen to arrive, by dedup key.
 	owed map[string]owedNotice
+	// movedSent is when a lost "moved" notice was last handed to its sender.
+	// In memory only, so a restart tries it at once.
+	movedSent map[string]time.Time
 }
 
 func newReactionState() reactionState {
-	return reactionState{seen: map[string]string{}, attempts: map[string]int{}, loaded: map[string]bool{}, pendingRearm: map[string]bool{}, sending: map[string]*sync.Mutex{}, resolvedThreads: map[string]map[string]bool{}, owed: map[string]owedNotice{}}
+	return reactionState{seen: map[string]string{}, attempts: map[string]int{}, loaded: map[string]bool{}, pendingRearm: map[string]bool{}, sending: map[string]*sync.Mutex{}, resolvedThreads: map[string]map[string]bool{}, owed: map[string]owedNotice{}, movedSent: map[string]time.Time{}}
 }
 
 // lockKey takes key's send lock and returns its unlock.
@@ -1355,7 +1358,7 @@ func (m *Manager) nudgeDue(ctx context.Context, prURL, key, sig string, maxAttem
 		m.react.loaded[prURL] = true
 	}
 	attempts := m.react.attempts[key]
-	due := m.react.seen[key] != sig && (maxAttempts <= 0 || attempts < maxAttempts)
+	due := m.react.seen[key] != sig && (maxAttempts <= 0 || attempts < maxAttempts) && !m.noticeSpentLocked(key, sig)
 	return due, attempts, nil
 }
 
