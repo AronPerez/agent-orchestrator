@@ -32,7 +32,12 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
+
 	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/workersuggest"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
@@ -1039,4 +1044,68 @@ func TestProjectsAPI_UpdateRepoRequiresSetup(t *testing.T) {
 	if len(mgr.calls) != 1 || !mgr.calls[0].Setup.IsZero() {
 		t.Fatalf("calls = %+v, want one reset", mgr.calls)
 	}
+}
+
+type fakeWorkerSuggester struct {
+	available bool
+	err       error
+	asked     []string
+}
+
+func (f *fakeWorkerSuggester) Available(context.Context, domain.ProjectID) bool { return f.available }
+
+func (f *fakeWorkerSuggester) Suggest(_ context.Context, id domain.ProjectID, goal string) ([]workersuggest.Worker, error) {
+	f.asked = append(f.asked, string(id)+": "+goal)
+	return []workersuggest.Worker{{Agent: "codex", Task: "Write the parser"}}, f.err
+}
+
+func TestProjectsAPI_WorkerSuggestions(t *testing.T) {
+	store, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UpsertProject(context.Background(), domain.ProjectRecord{
+		ID: "scratch", Path: t.TempDir(), DisplayName: "Scratch", RegisteredAt: time.Now().UTC(), Kind: domain.ProjectKindScratch,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	serve := func(suggester controllers.WorkerSuggester) *httptest.Server {
+		srv := httptest.NewServer(httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{Projects: projectsvc.New(store), WorkerSuggestions: suggester}, httpd.ControlDeps{}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	const flag = `"workerSuggestions":true`
+	const route = "/api/v1/projects/scratch/worker-suggestions"
+
+	without := serve(nil)
+	body, status, _ := doRequest(t, without, "GET", "/api/v1/projects/scratch", "")
+	if status != http.StatusOK || strings.Contains(string(body), "workerSuggestions") {
+		t.Fatalf("a daemon without suggestions = %d %s", status, body)
+	}
+	body, status, _ = doRequest(t, without, "POST", route, `{"goal":"ship it"}`)
+	assertErrorCode(t, body, status, http.StatusNotImplemented, "NOT_IMPLEMENTED")
+
+	suggester := &fakeWorkerSuggester{}
+	srv := serve(suggester)
+	body, status, _ = doRequest(t, srv, "GET", "/api/v1/projects/scratch", "")
+	if status != http.StatusOK || strings.Contains(string(body), "workerSuggestions") {
+		t.Fatalf("an unsupported project = %d %s", status, body)
+	}
+	suggester.available = true
+	body, status, _ = doRequest(t, srv, "GET", "/api/v1/projects/scratch", "")
+	if status != http.StatusOK || !strings.Contains(string(body), flag) {
+		t.Fatalf("a supported project = %d %s", status, body)
+	}
+
+	body, status, _ = doRequest(t, srv, "POST", route, `{"goal":"ship it"}`)
+	if status != http.StatusOK || strings.TrimSpace(string(body)) != `{"workers":[{"agent":"codex","task":"Write the parser"}]}` || !slices.Equal(suggester.asked, []string{"scratch: ship it"}) {
+		t.Fatalf("suggest = %d %s, asked %v", status, body, suggester.asked)
+	}
+	body, status, _ = doRequest(t, srv, "POST", route, `{"goal":"ship it","start":true}`)
+	assertErrorCode(t, body, status, http.StatusBadRequest, "INVALID_JSON")
+	suggester.err = apierr.Unavailable("WORKER_SUGGESTIONS_TIMED_OUT", "Suggesting workers took too long")
+	body, status, _ = doRequest(t, srv, "POST", route, `{"goal":"ship it"}`)
+	assertErrorCode(t, body, status, http.StatusServiceUnavailable, "WORKER_SUGGESTIONS_TIMED_OUT")
 }
