@@ -126,6 +126,7 @@ func TestOrchestratorFlagAliasesProject(t *testing.T) {
 		{"session", "top"},
 		{"routine", "remove"},
 		{"orchestrator", "routine", "remove"},
+		{"task", "ls"},
 	}
 	for _, path := range paths {
 		for _, flagArgs := range [][]string{

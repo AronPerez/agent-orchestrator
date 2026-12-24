@@ -90,7 +90,8 @@ type ProjectConfig struct {
 	Concurrency AutomatedSessionLimits `json:"concurrency,omitempty" description:"Limits only sessions started from this project's backlog. Manual starts and issue intake use separate capacity. Omitted or zero fields use 3 active sessions and 2 starts per scheduler tick."`
 
 	// OrchestratorPrompt, when set, replaces the built-in orchestrator standing
-	// instructions for this project's orchestrator sessions. The confidentiality
+	// instructions for this project's orchestrator sessions; an Orchestrator V2
+	// orchestrator keeps its own and gets this text too. The confidentiality
 	// guard is still appended. Empty = built-in default. Used literally.
 	OrchestratorPrompt string `json:"orchestratorPrompt,omitempty"`
 

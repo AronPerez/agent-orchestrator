@@ -62,9 +62,10 @@ type systemPromptConfig struct {
 	V2                    bool
 	Identity              string
 	IdentityFile          string
-	// OrchestratorOverride, when set, replaces the built-in orchestrator role
-	// prompt (project.Config.OrchestratorPrompt). OrchestratorRules and the
-	// standing guards still apply on top of it.
+	// OrchestratorOverride is the user's own orchestrator prompt
+	// (project.Config.OrchestratorPrompt). In V1 it replaces the built-in role
+	// prompt; V2 keeps its own and adds it under a heading. OrchestratorRules
+	// and the standing guards still apply on top of it.
 	OrchestratorOverride string
 	// Objective is a V1 orchestrator's objective; ObjectiveFile is where its current text lives.
 	Objective     string
@@ -154,6 +155,8 @@ The issue context above is current. Fetch comments or linked issues only if you 
 func buildSystemPromptText(cfg systemPromptConfig) string {
 	sections := make([]string, 0, 6)
 	hasWorkerReports := false
+	// Set for a worker with V2 report states; resolvedCallTo is the orchestrator it messages about an answered call.
+	v2Reports, resolvedCallTo := false, ""
 	words := func(text string) string { return text }
 	if cfg.V2 {
 		keep := append([]string{cfg.Project.ID, cfg.Project.Name, cfg.Project.Repo, cfg.Project.DefaultBranch, cfg.Project.Path}, cfg.RepoNames...)
@@ -163,6 +166,9 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 	case sessionPromptRoleOrchestrator:
 		if cfg.V2 {
 			sections = append(sections, orchestratorV2SystemPrompt(cfg.Project), orchestratorv2.IdentitySection(cfg.Identity, cfg.IdentityFile))
+			if own := strings.TrimSpace(cfg.OrchestratorOverride); own != "" {
+				sections = append(sections, "## Your User's Orchestrator Prompt\n"+own)
+			}
 			if rules := orchestratorv2.RulesSection(cfg.OrchestratorRules); rules != "" {
 				sections = append(sections, rules)
 			}
@@ -195,7 +201,12 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		// one started later still gets its reports on its next turn.
 		usersOwn := cfg.V2 && cfg.StartedByUser && !hasParent
 		hasWorkerReports = orchestratorID != "" || hasParent || cfg.Automation || usersOwn
-		sections = append(sections, words(workerSystemPrompt(cfg.Project, orchestratorID != "", parentID, hasParent, cfg.Automation, cfg.V2, v2Worker || usersOwn, usersOwn)))
+		v2Reports = v2Worker || usersOwn
+		// A task the user started never messages the orchestrator unasked.
+		if v2Worker && !usersOwn {
+			resolvedCallTo = orchestratorID
+		}
+		sections = append(sections, words(workerSystemPrompt(cfg.Project, orchestratorID != "", parentID, hasParent, cfg.Automation, cfg.V2, v2Reports, usersOwn)))
 		if orchestratorID != "" {
 			sections = append(sections, words(orchestratorv2.OrchestratorCoordination(orchestratorID, usersOwn)))
 			// The daemon refuses `ao task start` to a V2 worker under an orchestrator.
@@ -219,7 +230,7 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 	}
 	hasActiveOrchestrator := cfg.Role == sessionPromptRoleWorker && !cfg.Standalone && strings.TrimSpace(cfg.OrchestratorSessionID) != ""
 	omitResolvedReport := cfg.Role == sessionPromptRoleWorker && !hasWorkerReports
-	sections = append(sections, words(decisionCallsPrompt(hasActiveOrchestrator, cfg.Role == sessionPromptRoleWorker && cfg.V2, omitResolvedReport)))
+	sections = append(sections, words(decisionCallsPrompt(hasActiveOrchestrator, v2Reports, omitResolvedReport, resolvedCallTo)))
 	if autonomy := domain.AutonomyInstructions(cfg.Project.Autonomy); autonomy != "" {
 		sections = append(sections, autonomy)
 	}
@@ -247,14 +258,24 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 // task rather than a message.
 const trackedTaskPrompt = "When you hand the project's orchestrator a piece of work and need to know whether it was picked up and finished, use `ao task start \"<brief>\"` and follow it with `ao task status <task-id>`. Use `ao send` for notes, answers and reports."
 
-func decisionCallsPrompt(hasActiveOrchestrator, v2Worker, omitResolvedReport bool) string {
+// decisionCallsPrompt is the decision ledger section. v2Reports: the worker reports done, blocked or waiting only.
+// resolvedCallTo is the orchestrator such a worker messages about an answered call, as no report state would wake it.
+func decisionCallsPrompt(hasActiveOrchestrator, v2Reports, omitResolvedReport bool, resolvedCallTo string) string {
 	visibility := `- Before ending a turn blocked by a new or existing call, explicitly tell the human in the current response that a decision is waiting, include the call link and ` + "`ao decision show <call-link>`" + `. Do not end the turn silently.`
 	if hasActiveOrchestrator {
-		visibility = `- Before ending a turn blocked by a new or existing call, use the needs-input call-link handoff in Worker Reports; also explicitly tell the human in the current response that a decision is waiting, include the call link and ` + "`ao decision show <call-link>`" + `. Do not rely on the report alone because its recipient may no longer be active.`
+		handoff := "use the needs-input call-link handoff in Worker Reports"
+		if v2Reports {
+			handoff = "run `ao report --blocked --note \"Blocked by <call-link>; resume this session when it is answered\"`"
+		}
+		visibility = `- Before ending a turn blocked by a new or existing call, ` + handoff + `; also explicitly tell the human in the current response that a decision is waiting, include the call link and ` + "`ao decision show <call-link>`" + `. Do not rely on the report alone because its recipient may no longer be active.`
 	}
-	resolvedReport := "`ao report --checkpoint --note \"Decision call resolved: <call-link>; resume sessions blocked by it\"`"
-	if v2Worker {
-		resolvedReport = "`ao report --waiting --note \"Decision call resolved: <call-link>; resume sessions blocked by it\"`"
+	const resolved = `"Decision call resolved: <call-link>; resume sessions blocked by it"`
+	resolvedReport := "`ao report --checkpoint --note " + resolved + "`"
+	switch {
+	case resolvedCallTo != "":
+		resolvedReport = "`ao send --session " + resolvedCallTo + " --message " + resolved + "`"
+	case v2Reports:
+		resolvedReport = "`ao report --waiting --note " + resolved + "`"
 	}
 	resolvedHandoff := "When an answer or dismissal arrives and you have a project orchestrator, first run " + resolvedReport + " so it can resume any other session in your project that reused your call. "
 	if omitResolvedReport {

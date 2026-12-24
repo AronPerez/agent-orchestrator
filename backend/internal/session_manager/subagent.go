@@ -767,7 +767,7 @@ func (m *Manager) subagentSystemPrompt(ctx context.Context, project domain.Proje
 	// is its result), so the decision text is the one without the report steps.
 	sections = append(sections,
 		m.skillIndexPrompt(ctx, id, true),
-		words(decisionCallsPrompt(false, false, true)),
+		words(decisionCallsPrompt(false, false, true, "")),
 		domain.AutonomyInstructions(project.Config.Autonomy),
 		words(publishingScopePrompt()),
 		timeZonePrompt(userTimeZone(ctx, m.dataDir)),

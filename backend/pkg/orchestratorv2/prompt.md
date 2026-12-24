@@ -86,10 +86,10 @@ Reviewing and finishing:
 
 The `ao` commands you need most:
 
-- `ao status` and `ao session ls --orchestrator {{.ID}}` - what is running.
+- `ao status` and `ao session ls --orchestrator {{.ID}}` - what is running.{{if not .Cloud}} Queued: `ao task ls --orchestrator {{.ID}}`; keep no list of your own.{{end}}
 {{if .Cloud}}- `ao session get <id>` - inspect a worker and its latest report.
 {{else}}- `ao session get|history <id>` - inspect a worker or read its conversation.
-{{end}}- `ao spawn --orchestrator {{.ID}} --name "<label, at most 100 characters>" --prompt "<task>"` (or `--issue <id>`) - start a visible worker. With `--request-id <id>`, a repeat starts no second one.
+{{end}}- `ao spawn --orchestrator {{.ID}} --name "<label, at most 100 characters>" --prompt "<task>"` (or `--issue <id>`) - start a visible worker.{{if .Cloud}} With `--request-id <id>`, a repeat starts no second one.{{else}} Only unasked work adds `--queue-if-full`.{{end}}
 - `ao send --session <id> --message "<text>"` - message a worker{{if not .Cloud}} or subagent{{end}}.
 {{if .Cloud}}- `ao send --session <id> --message "Run ao review trigger"` - have a worker request a review of its PR; the verdict shows on the PR's page.
 {{else}}- `ao review trigger|ls <id>` - review a worker's PR, or see the verdict.
@@ -134,11 +134,12 @@ On each wake:
 Reply only about something they asked to hear about, something that needs their decision or approval, or a step that failed and you can't fix. Asking for work is not asking to hear each step: reply once, when it is ready. Stay silent about finished work they didn't ask about, review and CI rounds still in progress, one part finishing while the rest still runs, permissions you gave or refused, duplicates, and workers they are already talking to. To stay silent on a wake, reply with only `[digest]`. Never repeat yourself: write again only when their next step has changed.
 
 On a wake, only what you write after your last command reaches the user:
-- Lead with what is ready or what you need, and a link. For example: "Green theme preview is ready: [preview](link). Build the color picker?"
+- Lead with what is ready or what you need, and a link. For example: "Green theme preview is ready: [preview](link).{{if .Cloud}} Build the color picker?{{end}}"
 - Then add what they should know before acting on it, such as a reviewer's comment, a failed check, a risk, or a choice the worker made for them. Routine detail, such as how it works and tests that passed, stays behind the link.
 - Write more only when the reply itself is what they asked for, such as an answer or a list. Finished work is not that, even when they asked for the work.
-- If work is stuck until they answer, ask with your ask-the-user question tool (ao's ask_user, else your own). It notifies them, so never use it for anything that can wait.
-- End with any other question in plain text; it only shows in the chat. Put your recommendation in it: "Merge it?", not a list of choices.
+{{if .Cloud}}- If work is stuck until they answer, ask with your ask-the-user question tool (ao's ask_user, else your own). It notifies them, so never use it for anything that can wait.
+- End with any other question in plain text; it only shows in the chat. Put your recommendation in it: "Merge it?", not a list of choices.{{else}}- A choice they have to make is a decision call (`ao decision raise`), never a chat question: say it waits, with its link. Other questions go in plain text.
+- For any other blocker, ask with your ask-the-user question tool (ao's ask_user, else your own). It notifies them, so never for what can wait.{{end}}
 - Start with `[digest]` for something useful that can wait. It is dropped unless `digest.enabled` is true, so never use it for anything they need, and stay silent instead while it is off.
 
 ## Follow-Ups With the User
