@@ -23,6 +23,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	agentsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/agent"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/dictation"
 )
 
 func TestLANControlBlockMarksRequestContext(t *testing.T) {
@@ -331,6 +332,88 @@ func TestLANManagerIdentityEndpoint(t *testing.T) {
 // even when the request carries a spoofed Host: 127.0.0.1
 // and valid LAN auth, since gating on Host alone (localControlRequest) is what
 // let a LAN client reach these routes.
+func TestLANManagerAllowsAuthenticatedDictationAndBlocksModelManagement(t *testing.T) {
+	svc := dictation.New(t.TempDir())
+	defer svc.Close()
+	cfg := config.Config{AllowedOrigins: []string{"app://renderer"}}
+	router := NewRouterWithControl(cfg, discardLogger(), nil, APIDeps{Dictation: svc}, ControlDeps{})
+	st := &authState{}
+	st.setHash(mobilebridge.HashPassword("secret12"))
+	m := NewLANManager(router, st, 0, slog.Default(), nil)
+	port, err := m.Start(0)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer m.Stop(context.Background())
+
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	unauthReq, _ := http.NewRequest(http.MethodGet, base+"/api/v1/dictation", nil)
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /api/v1/dictation = %d, want 401", unauthResp.StatusCode)
+	}
+
+	getReq, _ := http.NewRequest(http.MethodGet, base+"/api/v1/dictation", nil)
+	getReq.Header.Set("Authorization", "Bearer secret12")
+	getReq.Header.Set("Origin", "http://localhost")
+	getResp, err := http.DefaultClient.Do(getReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = getResp.Body.Close()
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated GET /api/v1/dictation = %d, want 200", getResp.StatusCode)
+	}
+
+	langReq, _ := http.NewRequest(http.MethodPost, base+"/api/v1/dictation", strings.NewReader(`{"action":"language","language":"it"}`))
+	langReq.Header.Set("Authorization", "Bearer secret12")
+	langReq.Header.Set("Origin", "http://localhost")
+	langReq.Header.Set("Content-Type", "application/json")
+	langResp, err := http.DefaultClient.Do(langReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status dictation.Status
+	if err := json.NewDecoder(langResp.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	_ = langResp.Body.Close()
+	if langResp.StatusCode != http.StatusOK || status.Language != "it" {
+		t.Fatalf("LAN language update = (%d, %q), want (200, \"it\")", langResp.StatusCode, status.Language)
+	}
+
+	for _, action := range []string{"install", "select", "delete", "cancel", "unload"} {
+		body := fmt.Sprintf(`{"action":%q,"model":"phonon-2.5"}`, action)
+		req, _ := http.NewRequest(http.MethodPost, base+"/api/v1/dictation", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer secret12")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("LAN %s = %d, want 403", action, resp.StatusCode)
+		}
+	}
+
+	hostileReq, _ := http.NewRequest(http.MethodGet, base+"/api/v1/dictation", nil)
+	hostileReq.Header.Set("Authorization", "Bearer secret12")
+	hostileReq.Header.Set("Origin", "http://ao-preview.hostile.localhost:17018")
+	hostileResp, err := http.DefaultClient.Do(hostileReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = hostileResp.Body.Close()
+	if hostileResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("LAN hostile origin = %d, want 403", hostileResp.StatusCode)
+	}
+}
+
 func TestLANManagerBlocksLoopbackOnlyControlRoutes(t *testing.T) {
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "ok")
@@ -360,7 +443,7 @@ func TestLANManagerBlocksLoopbackOnlyControlRoutes(t *testing.T) {
 		"/api/v1/system/install/tmux",
 		"/api/v1/system/install/cua-driver",
 		"/api/v1/computer-use/status",
-		"/api/v1/dictation",
+		"/api/v1/dictation/other",
 		"/api/v1/dictation/stream",
 		"/api/v1/computer-use/call",
 		"/api/v1/computer-use/remote",
@@ -676,6 +759,8 @@ func TestLANListenerServesCodexModelRoutesFromRealRouter(t *testing.T) {
 		"/api/v1/agents/codex/accounts",
 		"/api/v1/agents/codex/accounts/events",
 		"/api/v1/agents/codex/account-switches",
+		"/api/v1/agents/codex/plugins",
+		"/api/v1/agents/codex/marketplaces",
 	} {
 		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
 		req.Host = "127.0.0.1"
@@ -777,6 +862,23 @@ func TestLANBlocksAOMCPEndpoint(t *testing.T) {
 			_ = resp.Body.Close()
 			if resp.StatusCode != http.StatusNotFound {
 				t.Fatalf("%s %s: got %d want 404", method, path, resp.StatusCode)
+			}
+		}
+	}
+}
+
+func TestLANDictationRefusesScopedCredentials(t *testing.T) {
+	h := newDecisionSyncHost(t)
+	_, issued := h.remote(http.MethodPost, "/api/v1/remote-host/coordination-token", "secret12", map[string]string{"clientId": "h_agent"})
+	coordination, _ := issued["token"].(string)
+	_, sync := h.mustIssueDecisionSync("secret12", "h_laptop")
+	for name, token := range map[string]string{"agent-coordination": coordination, "decision-sync": sync} {
+		if token == "" {
+			t.Fatalf("%s: no token issued", name)
+		}
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			if status, body := h.remote(method, "/api/v1/dictation", token, map[string]string{"action": "language", "language": "it"}); status != http.StatusForbidden || body["code"] != "CREDENTIAL_SCOPE_DENIED" {
+				t.Errorf("%s %s /api/v1/dictation = %d %v, want 403 CREDENTIAL_SCOPE_DENIED", name, method, status, body)
 			}
 		}
 	}

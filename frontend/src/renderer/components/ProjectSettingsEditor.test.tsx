@@ -194,7 +194,7 @@ describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
 		const { save } = setup(cloud);
 		expect(screen.getByRole("button", { name: "Edit Project name" })).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Edit Default branch" })).toBeInTheDocument();
-		expect(Boolean(screen.queryByRole("button", { name: "Edit Session prefix" }))).toBe(!cloud);
+		expect(Boolean(screen.queryByRole("button", { name: "Edit Worker prefix" }))).toBe(!cloud);
 		expect(Boolean(screen.queryByRole("button", { name: "Edit Stall threshold (minutes)" }))).toBe(!cloud);
 		await edit("Project name", "Renamed project");
 		await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
@@ -296,7 +296,7 @@ describe("Browser start setting", () => {
 				details={[]} modelScope={() => ""} renderAgent={() => null} save={save} onSaveState={onSaveState} />
 		</TooltipProvider></QueryClientProvider>);
 
-		await userEvent.click(screen.getByRole("button", { name: "Sessions start in" }));
+		await userEvent.click(screen.getByRole("button", { name: "Workers start in" }));
 		await userEvent.click(await screen.findByRole("menuitem", { name: /Temporary browser/ }));
 		fireEvent.submit(document.getElementById("project-settings-form")!);
 
