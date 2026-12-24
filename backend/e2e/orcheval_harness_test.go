@@ -658,6 +658,7 @@ func modelTranscript(s snapshot, afterSeq int64) ([]evalAction, string) {
 			var detail struct {
 				Command  string `json:"command"`
 				ExitCode *int   `json:"exitCode"`
+				Output   string `json:"output"`
 			}
 			_ = json.Unmarshal(a.DetailJSON, &detail)
 			line := detail.Command
@@ -670,20 +671,29 @@ func modelTranscript(s snapshot, afterSeq int64) ([]evalAction, string) {
 			} else if a.Status == "failed" {
 				code = 1
 			}
-			actions = append(actions, evalAction{Line: line, Via: "command", ExitCode: code})
+			actions = append(actions, evalAction{Line: line, Via: "command", ExitCode: code, Output: detail.Output})
 		case "mcp_tool":
 			var detail struct {
 				ToolName  string          `json:"toolName"`
 				Arguments json.RawMessage `json:"arguments"`
 				Success   *bool           `json:"success"`
+				// Claude Code chat stores an MCP tool's name, arguments and reply
+				// under these instead.
+				ProviderToolName string          `json:"providerToolName"`
+				Input            json.RawMessage `json:"input"`
+				Content          json.RawMessage `json:"content"`
 			}
 			_ = json.Unmarshal(a.DetailJSON, &detail)
 			code := 0
 			if a.Status == "failed" || (detail.Success != nil && !*detail.Success) {
 				code = 1
 			}
+			reply := ""
+			if detail.ToolName == "" && strings.HasPrefix(detail.ProviderToolName, "mcp__") {
+				detail.ToolName, detail.Arguments, reply = detail.ProviderToolName, detail.Input, contentText(detail.Content)
+			}
 			line := strings.TrimSpace("mcp " + detail.ToolName + " " + string(detail.Arguments))
-			actions = append(actions, evalAction{Line: line, Via: "mcp", ExitCode: code})
+			actions = append(actions, evalAction{Line: line, Via: "mcp", ExitCode: code, Output: reply})
 		}
 	}
 	messages := append([]message(nil), s.Messages...)
@@ -702,6 +712,21 @@ func modelTranscript(s snapshot, afterSeq int64) ([]evalAction, string) {
 		}
 	}
 	return actions, strings.TrimSpace(final.String())
+}
+
+// contentText joins the text of an activity's content blocks.
+func contentText(raw json.RawMessage) string {
+	var blocks []struct {
+		Content struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	_ = json.Unmarshal(raw, &blocks)
+	var text strings.Builder
+	for _, block := range blocks {
+		text.WriteString(block.Content.Text)
+	}
+	return text.String()
 }
 
 // evalCall is a ledger entry the orchestrator owns: a raised call, or a

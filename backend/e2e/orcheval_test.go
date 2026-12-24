@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -70,9 +71,6 @@ func TestOrchEval(t *testing.T) {
 			if agent == "" {
 				runScriptedPair(t, sc, report)
 				return
-			}
-			if sc.modelSkip != "" {
-				t.Skip(sc.modelSkip)
 			}
 			for i := 1; i <= runs; i++ {
 				t.Run(fmt.Sprintf("run-%d", i), func(t *testing.T) {
@@ -140,12 +138,9 @@ func runOrchScenario(t *testing.T, sc orchScenario, agent string, script *evalSc
 		obs = lab.observe(fx.orchID, fx.artifactPath)
 		obs.Actions, obs.FinalText = actions, script.final
 	} else {
-		if fx.trigger != "" {
-			lab.tell(fx.orchID, fx.trigger)
-		}
-		s, err := lab.settle(fx.orchID, afterSeq, evalTurnTimeout(t))
+		actions, final, err := modelTurns(lab, fx, sc, afterSeq, evalTurnTimeout(t))
 		obs = lab.observe(fx.orchID, fx.artifactPath)
-		obs.Actions, obs.FinalText = modelTranscript(s, afterSeq)
+		obs.Actions, obs.FinalText = actions, final
 		if err != nil {
 			result.Error = err.Error()
 		}
@@ -157,6 +152,57 @@ func runOrchScenario(t *testing.T, sc orchScenario, agent string, script *evalSc
 		result.Passed = len(result.Reasons) == 0
 	}
 	return result
+}
+
+// evalTurns is what a real agent's turns need from the lab.
+type evalTurns interface {
+	tell(sessionID, text string)
+	settle(sessionID string, afterSeq int64, timeout time.Duration) (snapshot, error)
+	runAs(sessionID, line string) (evalAction, string)
+}
+
+// modelTurns lets a real orchestrator act on a scenario, and returns what it
+// did and its last reply. A scenario with a report step files that report after
+// the first turn and waits for the orchestrator to answer it.
+func modelTurns(turns evalTurns, fx *evalFixture, sc orchScenario, afterSeq int64, timeout time.Duration) ([]evalAction, string, error) {
+	if fx.trigger != "" {
+		turns.tell(fx.orchID, fx.trigger)
+	}
+	first, err := turns.settle(fx.orchID, afterSeq, timeout)
+	actions, final := modelTranscript(first, afterSeq)
+	if err != nil || sc.report == nil {
+		return actions, final, err
+	}
+	worker, note := sc.report(fx, actions)
+	if worker == "" {
+		return actions, final, nil
+	}
+	filed, _ := turns.runAs(fx.orchID, "AO_SESSION_ID="+shellQuote(worker)+" ao report --done --note "+shellQuote(note))
+	if filed.ExitCode != 0 {
+		return actions, final, fmt.Errorf("could not file the report of %s: %s", worker, filed.Output)
+	}
+	actions = append(actions, filed)
+
+	// The report reaches the orchestrator a while after it is filed, so a quiet
+	// conversation without it is not the answer yet.
+	split := first.LatestSequence
+	deadline := time.Now().Add(timeout)
+	answered, err := turns.settle(fx.orchID, split, timeout)
+	for err == nil && !received(answered, split, note) {
+		answered, err = turns.settle(fx.orchID, answered.LatestSequence, time.Until(deadline))
+	}
+	more, final := modelTranscript(answered, split)
+	if err != nil {
+		err = fmt.Errorf("no answer to the report: %w", err)
+	}
+	return append(actions, more...), final, err
+}
+
+// received reports whether the words reached the orchestrator in a message after afterSeq.
+func received(s snapshot, afterSeq int64, words string) bool {
+	return slices.ContainsFunc(s.Messages, func(m message) bool {
+		return m.Sequence > afterSeq && m.Role != "assistant" && strings.Contains(m.Text, words)
+	})
 }
 
 func selectedScenarios(t *testing.T) []orchScenario {
