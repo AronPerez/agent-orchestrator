@@ -1,6 +1,7 @@
 package sessionmanager
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/box"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/mcpserver"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -564,20 +566,20 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 }
 
 // SetAOMCP configures the loopback Streamable HTTP MCP endpoint for the built-in "ao" tool server.
-func (m *Manager) SetAOMCP(server func(sessionID, computerUseTarget string) (ports.ChatMCPServerConfig, bool)) {
+func (m *Manager) SetAOMCP(server func(sessionID, computerUseTarget string, a2ui bool) (ports.ChatMCPServerConfig, bool)) {
 	m.aoMCPMu.Lock()
 	defer m.aoMCPMu.Unlock()
 	m.aoMCP = server
 }
 
-func (m *Manager) aoMCPServer(sessionID, computerUseTarget string) (ports.ChatMCPServerConfig, bool) {
+func (m *Manager) aoMCPServer(sessionID, computerUseTarget string, a2ui bool) (ports.ChatMCPServerConfig, bool) {
 	m.aoMCPMu.Lock()
 	server := m.aoMCP
 	m.aoMCPMu.Unlock()
 	if server == nil || sessionID == "" {
 		return ports.ChatMCPServerConfig{}, false
 	}
-	return server(sessionID, computerUseTarget)
+	return server(sessionID, computerUseTarget, a2ui)
 }
 
 func supportsHTTPMCP(harness domain.AgentHarness) bool {
@@ -590,6 +592,82 @@ func (m *Manager) AOMCPServersForHarness(ctx context.Context, harness domain.Age
 		return nil
 	}
 	return m.aoMCPServers(ctx, harness, maps.Clone(env))
+}
+
+// AOMCPServersForLiveSwitch updates the session's "ao" tool server for harness while preserving its launch computer-use and Canvas settings.
+func (m *Manager) AOMCPServersForLiveSwitch(ctx context.Context, harness domain.AgentHarness, workspace string, env map[string]string, existing *ports.ChatMCPServerConfig) []ports.ChatMCPServerConfig {
+	if box.Root(workspace) != "" || harness == domain.HarnessUnreal {
+		return nil
+	}
+	if existing == nil {
+		return m.aoMCPServers(ctx, harness, maps.Clone(env))
+	}
+	stdio, ok := m.aoStdioForLiveSwitch(existing, env)
+	if !ok {
+		return nil
+	}
+	if a2uiChatFor(harness) {
+		stdio.Env[envA2UIChat] = a2uiGuide(m.dataDir)
+	} else {
+		delete(stdio.Env, envA2UIChat)
+	}
+	cuaTarget := strings.TrimSpace(existing.Headers[mcpserver.HeaderComputerUseTarget])
+	if cuaTarget == "" {
+		cuaTarget = strings.TrimSpace(stdio.Env[envComputerUseTarget])
+	}
+	if supportsHTTPMCP(harness) {
+		sessionID := cmp.Or(stdio.Env[EnvSessionID], env[EnvSessionID])
+		if httpCfg, ok := m.aoMCPServer(sessionID, cuaTarget, a2uiChatFor(harness)); ok {
+			httpCfg.Relay = &stdio
+			return []ports.ChatMCPServerConfig{httpCfg}
+		}
+	}
+	return []ports.ChatMCPServerConfig{stdio}
+}
+
+func (m *Manager) aoStdioForLiveSwitch(existing *ports.ChatMCPServerConfig, env map[string]string) (ports.ChatMCPServerConfig, bool) {
+	if existing.Relay != nil {
+		return cloneChatMCPServer(*existing.Relay), true
+	}
+	if strings.EqualFold(strings.TrimSpace(existing.Type), "stdio") {
+		return cloneChatMCPServer(*existing), true
+	}
+	executable, err := m.executable()
+	if err != nil || !filepath.IsAbs(executable) {
+		m.logger.Warn("chat session gets no ao tool server; the agent can still run ao render",
+			"executable", executable, "error", err)
+		return ports.ChatMCPServerConfig{}, false
+	}
+	serverEnv := make(map[string]string, 5)
+	for _, key := range []string{EnvSessionID, EnvRunFile, EnvDataDir} {
+		if value := env[key]; value != "" {
+			serverEnv[key] = value
+		}
+	}
+	if target := strings.TrimSpace(existing.Headers[mcpserver.HeaderComputerUseTarget]); target != "" {
+		serverEnv[envComputerUse] = "1"
+		serverEnv[envComputerUseTarget] = target
+	}
+	command, args := mcpServerCommand(executable)
+	return ports.ChatMCPServerConfig{
+		Name: "ao", Type: "stdio", Command: command, Args: args, Env: serverEnv,
+	}, true
+}
+
+func cloneChatMCPServer(server ports.ChatMCPServerConfig) ports.ChatMCPServerConfig {
+	server.Args = append([]string(nil), server.Args...)
+	env := make(map[string]string, len(server.Env))
+	maps.Copy(env, server.Env)
+	server.Env = env
+	if len(server.Headers) > 0 {
+		headers := make(map[string]string, len(server.Headers))
+		maps.Copy(headers, server.Headers)
+		server.Headers = headers
+	} else {
+		server.Headers = nil
+	}
+	server.Relay = nil
+	return server
 }
 
 // aoMCPServers is the tool server every chat session gets: `ao mcp` from the
@@ -643,7 +721,7 @@ func (m *Manager) aoMCPServers(ctx context.Context, harness domain.AgentHarness,
 		Name: "ao", Type: "stdio", Command: command, Args: args, Env: serverEnv,
 	}
 	if supportsHTTPMCP(harness) {
-		if httpCfg, ok := m.aoMCPServer(env[EnvSessionID], env[envComputerUseTarget]); ok {
+		if httpCfg, ok := m.aoMCPServer(env[EnvSessionID], env[envComputerUseTarget], a2uiChatFor(harness)); ok {
 			httpCfg.Relay = &stdio
 			return []ports.ChatMCPServerConfig{httpCfg}
 		}

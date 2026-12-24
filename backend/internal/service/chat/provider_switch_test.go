@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -15,8 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/a2ui"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/mcpserver"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
@@ -3749,14 +3753,63 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 	workspace := t.TempDir()
 	wantGuide := filepath.ToSlash(filepath.Join(dataDir, "skills", "using-ao", "commands", "a2ui.md"))
 
+	var svc *chatsvc.Service
+	aoMCP := mcpserver.NewHTTPService(mcpserver.HTTPServiceOptions{
+		BaseURL: "http://127.0.0.1:4321",
+		DataDir: dataDir,
+		Version: "test",
+		SessionLookup: func(lookupCtx context.Context, sessionID string) (mcpserver.SessionConfig, bool) {
+			rec, ok, err := st.GetSession(lookupCtx, domain.SessionID(sessionID))
+			if err != nil || !ok {
+				return mcpserver.SessionConfig{}, false
+			}
+			guide := ""
+			if a2ui.Harness(rec.Harness) {
+				guide = wantGuide
+			}
+			return mcpserver.SessionConfig{SessionID: sessionID, DataDir: dataDir, A2UIGuide: guide}, true
+		},
+		SideLookup: func(_ context.Context, hostID string) (mcpserver.SessionConfig, bool) {
+			side, ok := svc.SideByHostID(hostID)
+			if !ok {
+				return mcpserver.SessionConfig{}, false
+			}
+			guide := ""
+			if a2ui.Harness(side.Harness) {
+				guide = wantGuide
+			}
+			return mcpserver.SessionConfig{SessionID: hostID, SideConversationID: side.ID, DataDir: dataDir, A2UIGuide: guide}, true
+		},
+		OnToolCalled: func(string, bool) {},
+	})
+	t.Cleanup(aoMCP.Wait)
+
+	listHTTPTools := func(server ports.ChatMCPServerConfig, serve func(http.ResponseWriter, *http.Request)) (int, string) {
+		req := httptest.NewRequest(http.MethodPost, server.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		for k, v := range server.Headers {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		serve(w, req)
+		return w.Code, w.Body.String()
+	}
+
+	cuaOn, canvasOn := true, true
 	mgr := sessionmanager.New(sessionmanager.Deps{DataDir: dataDir})
-	mgr.SetAOMCP(func(sessionID, _ string) (ports.ChatMCPServerConfig, bool) {
-		return ports.ChatMCPServerConfig{
-			Name:    "ao",
-			Type:    "http",
-			URL:     "http://127.0.0.1:4321/mcp/s/" + sessionID + "/ao",
-			Headers: map[string]string{"Authorization": "Bearer hmac-" + sessionID},
-		}, true
+	mgr.SetComputerUseEnabled(func(context.Context) bool { return cuaOn })
+	mgr.SetComputerUseRemote(func(context.Context) (string, string) { return "host-mac", "Studio" })
+	mgr.SetCanvasEnabled(func(context.Context) bool { return canvasOn })
+	mgr.SetAOMCP(func(sessionID, cuaTarget string, a2uiEnabled bool) (ports.ChatMCPServerConfig, bool) {
+		endpoint, headers, ok := aoMCP.ForSessionWithOptions(sessionID, mcpserver.EndpointOptions{
+			ComputerUseTarget: cuaTarget,
+			A2UI:              a2uiEnabled,
+		})
+		if !ok {
+			return ports.ChatMCPServerConfig{}, false
+		}
+		return ports.ChatMCPServerConfig{Name: "ao", Type: "http", URL: endpoint, Headers: headers}, true
 	})
 
 	record, _, err := st.GetSession(ctx, testSession)
@@ -3787,11 +3840,17 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 		},
 	}
 
+	type startProbe struct {
+		cfg              ports.ChatStartConfig
+		recordHarness    domain.AgentHarness
+		httpToolsStatus  int
+		httpToolsHasA2UI bool
+	}
 	var (
 		mu          sync.Mutex
-		mainStarts  []ports.ChatStartConfig
+		mainProbes  []startProbe
 		mainResumes []ports.ChatResumeConfig
-		sideStarts  []ports.ChatStartConfig
+		sideProbes  []startProbe
 		sideConvs   []*fakeConversation
 		failNext    error
 		convSeq     int
@@ -3806,16 +3865,37 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 				mu.Unlock()
 				return nil, err
 			}
+			mu.Unlock()
+			stored, _, _ := st.GetSession(ctx, testSession)
+			probe := startProbe{cfg: cfg, recordHarness: stored.Harness}
+			if len(cfg.MCPServers) > 0 && cfg.MCPServers[0].Name == "ao" && cfg.MCPServers[0].Type == "http" {
+				code, body := listHTTPTools(cfg.MCPServers[0], func(w http.ResponseWriter, r *http.Request) {
+					aoMCP.ServeSession(w, r, string(testSession))
+				})
+				probe.httpToolsStatus = code
+				probe.httpToolsHasA2UI = strings.Contains(body, `"name":"a2ui_render"`)
+			}
+			mu.Lock()
 			convSeq++
 			conv := newFakeConversation()
 			conv.providerConversationID = fmt.Sprintf("main-%d", convSeq)
-			mainStarts = append(mainStarts, cfg)
+			mainProbes = append(mainProbes, probe)
 			mu.Unlock()
 			return conv, nil
 		}
+		mu.Unlock()
+		probe := startProbe{cfg: cfg}
+		if len(cfg.MCPServers) > 0 && cfg.MCPServers[0].Name == "ao" && cfg.MCPServers[0].Type == "http" {
+			code, body := listHTTPTools(cfg.MCPServers[0], func(w http.ResponseWriter, r *http.Request) {
+				aoMCP.ServeSide(w, r, string(cfg.SessionID))
+			})
+			probe.httpToolsStatus = code
+			probe.httpToolsHasA2UI = strings.Contains(body, `"name":"a2ui_render"`)
+		}
 		conv := newFakeConversation()
 		conv.providerConversationID = "side-" + string(cfg.SessionID)
-		sideStarts = append(sideStarts, cfg)
+		mu.Lock()
+		sideProbes = append(sideProbes, probe)
 		sideConvs = append(sideConvs, conv)
 		mu.Unlock()
 		return conv, nil
@@ -3830,19 +3910,18 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 	}
 
 	var ids atomic.Int64
-	svc := chatsvc.New(chatsvc.Options{
+	svc = chatsvc.New(chatsvc.Options{
 		Store: st, Reader: fullSnapshotReader(st), Sessions: st, Drivers: fakeRegistry{driver: driver},
 		AppRunID: "switch-a2ui", DataDir: dataDir,
 		NewID: func() string { return fmt.Sprintf("sw-%d", ids.Add(1)) },
 	})
 	svc.SetTargetAOMCPBuilder(mgr)
-	svc.SetAOMCP(func(hostID, _ string) (ports.ChatMCPServerConfig, bool) {
-		return ports.ChatMCPServerConfig{
-			Name:    "ao",
-			Type:    "http",
-			URL:     "http://127.0.0.1:4321/mcp/side/" + hostID + "/ao",
-			Headers: map[string]string{"Authorization": "Bearer hmac-" + hostID},
-		}, true
+	svc.SetAOMCP(func(hostID, cuaTarget string) (ports.ChatMCPServerConfig, bool) {
+		endpoint, headers, ok := aoMCP.ForSideWithComputerUse(hostID, cuaTarget)
+		if !ok {
+			return ports.ChatMCPServerConfig{}, false
+		}
+		return ports.ChatMCPServerConfig{Name: "ao", Type: "http", URL: endpoint, Headers: headers}, true
 	})
 
 	initialEnv := map[string]string{
@@ -3863,16 +3942,29 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 	}
 	t.Cleanup(func() { svc.StopAll(ctx) })
 
-	assertSupportedAO := func(t *testing.T, label string, cfg ports.ChatStartConfig, wantSession, wantURL, wantAuth, wantSideID string) {
+	cuaOn, canvasOn = false, false
+
+	assertSupportedProbe := func(t *testing.T, label string, probe startProbe, wantSession, wantURL, wantSideID string, wantRecordHarness domain.AgentHarness, wantLaunchCUAAndCanvas bool, wantOther bool) {
 		t.Helper()
+		if wantRecordHarness != "" && probe.recordHarness != wantRecordHarness {
+			t.Fatalf("%s: stored harness during driver.Start = %s, want source %s", label, probe.recordHarness, wantRecordHarness)
+		}
+		if probe.httpToolsStatus != http.StatusOK || !probe.httpToolsHasA2UI {
+			t.Fatalf("%s: startup HTTP tools/list status=%d hasA2UI=%v, want 200 with a2ui_render", label, probe.httpToolsStatus, probe.httpToolsHasA2UI)
+		}
+		cfg := probe.cfg
 		if cfg.WorkspacePath != workspace {
 			t.Fatalf("%s: workspace = %q, want %q", label, cfg.WorkspacePath, workspace)
 		}
-		if len(cfg.MCPServers) != 2 {
-			t.Fatalf("%s: MCPServers = %+v, want ao + linear", label, cfg.MCPServers)
+		wantLen := 1
+		if wantOther {
+			wantLen = 2
+		}
+		if len(cfg.MCPServers) != wantLen {
+			t.Fatalf("%s: MCPServers = %+v, want %d servers", label, cfg.MCPServers, wantLen)
 		}
 		ao := cfg.MCPServers[0]
-		if ao.Name != "ao" || ao.Type != "http" || ao.URL != wantURL || ao.Headers["Authorization"] != wantAuth {
+		if ao.Name != "ao" || ao.Type != "http" || ao.URL != wantURL || !strings.HasPrefix(ao.Headers["Authorization"], "Bearer ") {
 			t.Fatalf("%s: ao server = %+v", label, ao)
 		}
 		if ao.Relay == nil || ao.Relay.Env[config.EnvA2UIChat] != wantGuide ||
@@ -3880,18 +3972,34 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 			ao.Relay.Env["AO_DATA_DIR"] != dataDir || ao.Relay.Env["AO_SIDE_CONVERSATION_ID"] != wantSideID {
 			t.Fatalf("%s: ao relay = %+v", label, ao.Relay)
 		}
-		if !reflect.DeepEqual(cfg.MCPServers[1], otherServer) {
+		if wantLaunchCUAAndCanvas {
+			if ao.Headers[mcpserver.HeaderComputerUseTarget] != "host-mac" ||
+				ao.Relay.Env[config.EnvComputerUse] != "1" ||
+				ao.Relay.Env[config.EnvComputerUseTarget] != "host-mac" ||
+				ao.Relay.Env["AO_CANVAS"] != "1" {
+				t.Fatalf("%s: launch CUA/Canvas lost: headers=%v relayEnv=%v", label, ao.Headers, ao.Relay.Env)
+			}
+		}
+		if wantOther && !reflect.DeepEqual(cfg.MCPServers[1], otherServer) {
 			t.Fatalf("%s: other server changed = %+v, want %+v", label, cfg.MCPServers[1], otherServer)
 		}
 	}
 
-	assertUnsupportedAO := func(t *testing.T, label string, cfg ports.ChatStartConfig, wantSession, wantSideID string) {
+	assertUnsupportedProbe := func(t *testing.T, label string, probe startProbe, wantSession, wantSideID string, wantRecordHarness domain.AgentHarness, wantLaunchCUAAndCanvas bool, wantOther bool) {
 		t.Helper()
+		if wantRecordHarness != "" && probe.recordHarness != wantRecordHarness {
+			t.Fatalf("%s: stored harness during driver.Start = %s, want source %s", label, probe.recordHarness, wantRecordHarness)
+		}
+		cfg := probe.cfg
 		if cfg.WorkspacePath != workspace {
 			t.Fatalf("%s: workspace = %q, want %q", label, cfg.WorkspacePath, workspace)
 		}
-		if len(cfg.MCPServers) != 2 {
-			t.Fatalf("%s: MCPServers = %+v, want ao + linear", label, cfg.MCPServers)
+		wantLen := 1
+		if wantOther {
+			wantLen = 2
+		}
+		if len(cfg.MCPServers) != wantLen {
+			t.Fatalf("%s: MCPServers = %+v, want %d servers", label, cfg.MCPServers, wantLen)
 		}
 		ao := cfg.MCPServers[0]
 		if ao.Name != "ao" || ao.Type != "stdio" || ao.Relay != nil || len(ao.Headers) != 0 {
@@ -3902,12 +4010,17 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 			ao.Env["AO_SIDE_CONVERSATION_ID"] != wantSideID {
 			t.Fatalf("%s: ao env = %v, want no AO_A2UI_CHAT", label, ao.Env)
 		}
-		if !reflect.DeepEqual(cfg.MCPServers[1], otherServer) {
+		if wantLaunchCUAAndCanvas {
+			if ao.Env[config.EnvComputerUse] != "1" || ao.Env[config.EnvComputerUseTarget] != "host-mac" || ao.Env["AO_CANVAS"] != "1" {
+				t.Fatalf("%s: launch CUA/Canvas lost: env=%v", label, ao.Env)
+			}
+		}
+		if wantOther && !reflect.DeepEqual(cfg.MCPServers[1], otherServer) {
 			t.Fatalf("%s: other server changed = %+v, want %+v", label, cfg.MCPServers[1], otherServer)
 		}
 	}
 
-	openSide := func(t *testing.T, key string) (domain.SideConversation, ports.ChatStartConfig, *fakeConversation) {
+	openSide := func(t *testing.T, key string) (domain.SideConversation, startProbe, *fakeConversation) {
 		t.Helper()
 		side, err := svc.CreateIndependentSideChat(ctx, testSession, chatsvc.SideCreateRequest{IdempotencyKey: key, ForceNew: true})
 		if err != nil {
@@ -3928,7 +4041,7 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		return side, sideStarts[len(sideStarts)-1], sideConvs[len(sideConvs)-1]
+		return side, sideProbes[len(sideProbes)-1], sideConvs[len(sideConvs)-1]
 	}
 
 	finishSide := func(t *testing.T, sideID string, conv *fakeConversation) {
@@ -3957,15 +4070,15 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 		t.Fatalf("SwitchProvider gemini->claude: %v", err)
 	}
 	mu.Lock()
-	claudeCfg := mainStarts[len(mainStarts)-1]
+	claudeProbe := mainProbes[len(mainProbes)-1]
 	mu.Unlock()
-	assertSupportedAO(t, "gemini->claude main", claudeCfg, string(testSession),
-		"http://127.0.0.1:4321/mcp/s/"+string(testSession)+"/ao", "Bearer hmac-"+string(testSession), "")
+	assertSupportedProbe(t, "gemini->claude main", claudeProbe, string(testSession),
+		"http://127.0.0.1:4321/mcp/s/"+string(testSession)+"/ao", "", domain.HarnessGemini, true, true)
 
-	claudeSide, claudeSideCfg, claudeSideConv := openSide(t, "after-claude")
-	claudeSideSession := claudeSideCfg.Env["AO_SESSION_ID"]
-	assertSupportedAO(t, "gemini->claude side", claudeSideCfg, claudeSideSession,
-		"http://127.0.0.1:4321/mcp/side/"+claudeSideSession+"/ao", "Bearer hmac-"+claudeSideSession, claudeSide.ID)
+	claudeSide, claudeSideProbe, claudeSideConv := openSide(t, "after-claude")
+	claudeSideSession := claudeSideProbe.cfg.Env["AO_SESSION_ID"]
+	assertSupportedProbe(t, "gemini->claude side", claudeSideProbe, claudeSideSession,
+		"http://127.0.0.1:4321/mcp/side/"+claudeSideSession+"/ao", claudeSide.ID, "", true, true)
 	if _, err := svc.PublishA2UI(ctx, domain.SessionID(claudeSideSession), chatsvc.A2UIInput{
 		Title: "Summary", Messages: json.RawMessage(a2uiSurface),
 	}); err != nil {
@@ -3979,13 +4092,13 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 		t.Fatalf("SwitchProvider claude->gemini: %v", err)
 	}
 	mu.Lock()
-	geminiCfg := mainStarts[len(mainStarts)-1]
+	geminiProbe := mainProbes[len(mainProbes)-1]
 	mu.Unlock()
-	assertUnsupportedAO(t, "claude->gemini main", geminiCfg, string(testSession), "")
+	assertUnsupportedProbe(t, "claude->gemini main", geminiProbe, string(testSession), "", domain.HarnessClaudeCode, true, true)
 
-	geminiSide, geminiSideCfg, geminiSideConv := openSide(t, "after-gemini")
-	geminiSideSession := geminiSideCfg.Env["AO_SESSION_ID"]
-	assertUnsupportedAO(t, "claude->gemini side", geminiSideCfg, geminiSideSession, geminiSide.ID)
+	geminiSide, geminiSideProbe, geminiSideConv := openSide(t, "after-gemini")
+	geminiSideSession := geminiSideProbe.cfg.Env["AO_SESSION_ID"]
+	assertUnsupportedProbe(t, "claude->gemini side", geminiSideProbe, geminiSideSession, geminiSide.ID, "", true, true)
 	if _, err := svc.PublishA2UI(ctx, domain.SessionID(geminiSideSession), chatsvc.A2UIInput{
 		Title: "Summary", Messages: json.RawMessage(a2uiSurface),
 	}); !errors.Is(err, chatsvc.ErrA2UIHarness) {
@@ -3999,15 +4112,15 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 		t.Fatalf("SwitchProvider gemini->codex: %v", err)
 	}
 	mu.Lock()
-	codexCfg := mainStarts[len(mainStarts)-1]
+	codexProbe := mainProbes[len(mainProbes)-1]
 	mu.Unlock()
-	assertSupportedAO(t, "gemini->codex main", codexCfg, string(testSession),
-		"http://127.0.0.1:4321/mcp/s/"+string(testSession)+"/ao", "Bearer hmac-"+string(testSession), "")
+	assertSupportedProbe(t, "gemini->codex main", codexProbe, string(testSession),
+		"http://127.0.0.1:4321/mcp/s/"+string(testSession)+"/ao", "", domain.HarnessGemini, true, true)
 
-	codexSide, codexSideCfg, codexSideConv := openSide(t, "after-codex")
-	codexSideSession := codexSideCfg.Env["AO_SESSION_ID"]
-	assertSupportedAO(t, "gemini->codex side", codexSideCfg, codexSideSession,
-		"http://127.0.0.1:4321/mcp/side/"+codexSideSession+"/ao", "Bearer hmac-"+codexSideSession, codexSide.ID)
+	codexSide, codexSideProbe, codexSideConv := openSide(t, "after-codex")
+	codexSideSession := codexSideProbe.cfg.Env["AO_SESSION_ID"]
+	assertSupportedProbe(t, "gemini->codex side", codexSideProbe, codexSideSession,
+		"http://127.0.0.1:4321/mcp/side/"+codexSideSession+"/ao", codexSide.ID, "", true, true)
 	finishSide(t, codexSide.ID, codexSideConv)
 
 	mu.Lock()
@@ -4027,7 +4140,8 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 	restored := mainResumes[len(mainResumes)-1]
 	mu.Unlock()
 	if restored.WorkspacePath != workspace || len(restored.MCPServers) != 2 ||
-		restored.MCPServers[0].Type != "http" || restored.MCPServers[0].Headers["Authorization"] != "Bearer hmac-"+string(testSession) ||
+		restored.MCPServers[0].Type != "http" || !strings.HasPrefix(restored.MCPServers[0].Headers["Authorization"], "Bearer ") ||
+		restored.MCPServers[0].Headers[mcpserver.HeaderComputerUseTarget] != "host-mac" ||
 		restored.MCPServers[0].Relay == nil || restored.MCPServers[0].Relay.Env[config.EnvA2UIChat] != wantGuide ||
 		!reflect.DeepEqual(restored.MCPServers[1], otherServer) {
 		t.Fatalf("restored source config = %+v", restored)
@@ -4036,4 +4150,40 @@ func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
 	if err != nil || afterFail.Harness != domain.HarnessCodex {
 		t.Fatalf("session after failed switch = %+v, %v; want codex", afterFail, err)
 	}
+
+	svc.SetResumeAgentCallback(func(context.Context, domain.SessionID) error { return errors.New("exited") })
+	svc.SetColdSwitchLauncher(func(coldCtx context.Context, id domain.SessionID, target domain.AgentHarness, start func(context.Context, chatsvc.StartConfig) error) error {
+		return start(coldCtx, chatsvc.StartConfig{
+			SessionID: id, ProjectID: testProject, Harness: target, DataDir: dataDir,
+			WorkspacePath: workspace, Env: initialEnv, Permissions: ports.PermissionModeAuto,
+			MCPServers: mgr.AOMCPServersForHarness(coldCtx, target, workspace, initialEnv),
+		})
+	})
+
+	if err := svc.Stop(ctx, testSession); err != nil {
+		t.Fatalf("Stop before cold switch to gemini: %v", err)
+	}
+	if err := svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{
+		TargetHarness: domain.HarnessGemini, IdempotencyKey: "cold-codex-to-gemini",
+	}); err != nil {
+		t.Fatalf("cold SwitchProvider codex->gemini: %v", err)
+	}
+	mu.Lock()
+	coldGeminiProbe := mainProbes[len(mainProbes)-1]
+	mu.Unlock()
+	assertUnsupportedProbe(t, "cold codex->gemini", coldGeminiProbe, string(testSession), "", domain.HarnessCodex, false, false)
+
+	if err := svc.Stop(ctx, testSession); err != nil {
+		t.Fatalf("Stop before cold switch to claude: %v", err)
+	}
+	if err := svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{
+		TargetHarness: domain.HarnessClaudeCode, IdempotencyKey: "cold-gemini-to-claude",
+	}); err != nil {
+		t.Fatalf("cold SwitchProvider gemini->claude: %v", err)
+	}
+	mu.Lock()
+	coldClaudeProbe := mainProbes[len(mainProbes)-1]
+	mu.Unlock()
+	assertSupportedProbe(t, "cold gemini->claude", coldClaudeProbe, string(testSession),
+		"http://127.0.0.1:4321/mcp/s/"+string(testSession)+"/ao", "", domain.HarnessGemini, false, false)
 }

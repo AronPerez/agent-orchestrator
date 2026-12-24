@@ -51,9 +51,9 @@ func (s *Service) SetTargetEnvPreparer(preparer TargetEnvPreparer) {
 	s.targetEnv = preparer
 }
 
-// TargetAOMCPBuilder builds the "ao" tool server for a switch's target harness.
+// TargetAOMCPBuilder refreshes the "ao" tool server for a switch's target harness.
 type TargetAOMCPBuilder interface {
-	AOMCPServersForHarness(context.Context, domain.AgentHarness, string, map[string]string) []ports.ChatMCPServerConfig
+	AOMCPServersForLiveSwitch(context.Context, domain.AgentHarness, string, map[string]string, *ports.ChatMCPServerConfig) []ports.ChatMCPServerConfig
 }
 
 // SetTargetAOMCPBuilder gives the service where to build a switch target's "ao" tool server.
@@ -1064,7 +1064,15 @@ func (s *Service) useTargetAOMCP(ctx context.Context, cfg *StartConfig) {
 	if s.targetAOMCP == nil {
 		return
 	}
-	rebuilt := s.targetAOMCP.AOMCPServersForHarness(ctx, cfg.Harness, cfg.WorkspacePath, aoMCPEnv(cfg))
+	var existing *ports.ChatMCPServerConfig
+	for i := range cfg.MCPServers {
+		if cfg.MCPServers[i].Name == "ao" {
+			server := cloneMCPServerConfig(cfg.MCPServers[i])
+			existing = &server
+			break
+		}
+	}
+	rebuilt := s.targetAOMCP.AOMCPServersForLiveSwitch(ctx, cfg.Harness, cfg.WorkspacePath, aoMCPEnv(cfg), existing)
 	cfg.MCPServers = replaceAOMCPServers(cfg.MCPServers, rebuilt)
 }
 

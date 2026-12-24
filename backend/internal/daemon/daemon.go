@@ -1335,8 +1335,11 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		sideByHostID:  chatSvc.SideByHostID,
 		canvasEnabled: settingsSvc.CanvasEnabled,
 	})
-	sessMgr.SetAOMCP(func(sessionID, computerUseTarget string) (ports.ChatMCPServerConfig, bool) {
-		return aoMCPServerConfig(aoMCP.ForSessionWithComputerUse(sessionID, computerUseTarget))
+	sessMgr.SetAOMCP(func(sessionID, computerUseTarget string, a2ui bool) (ports.ChatMCPServerConfig, bool) {
+		return aoMCPServerConfig(aoMCP.ForSessionWithOptions(sessionID, mcpserver.EndpointOptions{
+			ComputerUseTarget: computerUseTarget,
+			A2UI:              a2ui,
+		}))
 	})
 	chatSvc.SetAOMCP(func(hostID, computerUseTarget string) (ports.ChatMCPServerConfig, bool) {
 		return aoMCPServerConfig(aoMCP.ForSideWithComputerUse(hostID, computerUseTarget))

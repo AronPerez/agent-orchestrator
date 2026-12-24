@@ -26,6 +26,8 @@ const (
 	HeaderBrowserCapability = "X-AO-Browser-Capability"
 	// HeaderComputerUseTarget carries a session's HMAC-signed launch computer-use target.
 	HeaderComputerUseTarget = "X-AO-Computer-Use-Target"
+	// HeaderA2UI carries a session's HMAC-signed launch A2UI capability ("1").
+	HeaderA2UI = "X-AO-A2UI"
 
 	httpKeyFileName    = "ao-mcp.key"
 	httpMACDomain      = "ao-mcp-v1\x00"
@@ -170,16 +172,37 @@ func (s *HTTPService) verifyScopedToken(macDomain, id, bearer string) bool {
 	return hmac.Equal([]byte(want), []byte(token))
 }
 
-func tokenSubject(id, computerUseTarget string) (string, bool) {
+// EndpointOptions carries launch-time capabilities signed into an HTTP MCP server's token.
+type EndpointOptions struct {
+	ComputerUseTarget string
+	A2UI              bool
+}
+
+func tokenSubject(id, computerUseTarget string, a2ui bool) (string, bool) {
 	trimmedID := strings.TrimSpace(id)
 	target := strings.TrimSpace(computerUseTarget)
 	if trimmedID == "" || strings.ContainsRune(trimmedID, 0) || strings.ContainsRune(target, 0) {
 		return "", false
 	}
-	if target == "" {
-		return trimmedID, true
+	subject := trimmedID
+	if target != "" {
+		subject += "\x00cua:" + target
 	}
-	return trimmedID + "\x00cua:" + target, true
+	if a2ui {
+		subject += "\x00a2ui:1"
+	}
+	return subject, true
+}
+
+func parseA2UIHeader(r *http.Request) (bool, bool) {
+	switch strings.TrimSpace(r.Header.Get(HeaderA2UI)) {
+	case "":
+		return false, true
+	case "1":
+		return true, true
+	default:
+		return false, false
+	}
 }
 
 // ForSession returns the loopback HTTP MCP endpoint URL and auth headers for sessionID.
@@ -189,7 +212,12 @@ func (s *HTTPService) ForSession(sessionID string) (endpointURL string, headers 
 
 // ForSessionWithComputerUse returns the loopback HTTP MCP endpoint URL and auth headers for sessionID and its launch computer-use target.
 func (s *HTTPService) ForSessionWithComputerUse(sessionID, computerUseTarget string) (endpointURL string, headers map[string]string, ok bool) {
-	return s.endpointFor(httpMACDomain, "/mcp/s/", sessionID, computerUseTarget)
+	return s.endpointFor(httpMACDomain, "/mcp/s/", sessionID, computerUseTarget, false)
+}
+
+// ForSessionWithOptions returns the loopback HTTP MCP endpoint URL and auth headers for sessionID and opts.
+func (s *HTTPService) ForSessionWithOptions(sessionID string, opts EndpointOptions) (endpointURL string, headers map[string]string, ok bool) {
+	return s.endpointFor(httpMACDomain, "/mcp/s/", sessionID, opts.ComputerUseTarget, opts.A2UI)
 }
 
 // ForSide returns the loopback HTTP MCP endpoint URL and auth headers for a side host.
@@ -199,13 +227,18 @@ func (s *HTTPService) ForSide(hostID string) (endpointURL string, headers map[st
 
 // ForSideWithComputerUse returns the loopback HTTP MCP endpoint URL and auth headers for a side host and its launch computer-use target.
 func (s *HTTPService) ForSideWithComputerUse(hostID, computerUseTarget string) (endpointURL string, headers map[string]string, ok bool) {
-	return s.endpointFor(httpSideMACDomain, "/mcp/side/", hostID, computerUseTarget)
+	return s.endpointFor(httpSideMACDomain, "/mcp/side/", hostID, computerUseTarget, false)
 }
 
-func (s *HTTPService) endpointFor(macDomain, pathPrefix, id, computerUseTarget string) (endpointURL string, headers map[string]string, ok bool) {
+// ForSideWithOptions returns the loopback HTTP MCP endpoint URL and auth headers for a side host and opts.
+func (s *HTTPService) ForSideWithOptions(hostID string, opts EndpointOptions) (endpointURL string, headers map[string]string, ok bool) {
+	return s.endpointFor(httpSideMACDomain, "/mcp/side/", hostID, opts.ComputerUseTarget, opts.A2UI)
+}
+
+func (s *HTTPService) endpointFor(macDomain, pathPrefix, id, computerUseTarget string, a2ui bool) (endpointURL string, headers map[string]string, ok bool) {
 	trimmed := strings.TrimSpace(id)
 	target := strings.TrimSpace(computerUseTarget)
-	subject, valid := tokenSubject(trimmed, target)
+	subject, valid := tokenSubject(trimmed, target, a2ui)
 	if !valid {
 		return "", nil, false
 	}
@@ -223,37 +256,32 @@ func (s *HTTPService) endpointFor(macDomain, pathPrefix, id, computerUseTarget s
 	if target != "" {
 		headers[HeaderComputerUseTarget] = target
 	}
+	if a2ui {
+		headers[HeaderA2UI] = "1"
+	}
 	return endpointURL, headers, true
 }
 
 // ServeSession authenticates and serves one Streamable HTTP MCP request for sessionID.
 func (s *HTTPService) ServeSession(w http.ResponseWriter, r *http.Request, sessionID string) {
-	id := strings.TrimSpace(sessionID)
-	cuaTarget := strings.TrimSpace(r.Header.Get(HeaderComputerUseTarget))
-	subject, valid := tokenSubject(id, cuaTarget)
-	if !valid || !s.verifyScopedToken(httpMACDomain, subject, bearerToken(r)) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	cfg, ok := s.resolveSessionConfig(r, id, false, cuaTarget)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	ctx := context.WithValue(r.Context(), httpSessionConfigKey{}, cfg)
-	s.handler.ServeHTTP(w, r.WithContext(ctx))
+	s.serveScoped(w, r, httpMACDomain, sessionID, false)
 }
 
 // ServeSide authenticates and serves one Streamable HTTP MCP request for a side chat host.
 func (s *HTTPService) ServeSide(w http.ResponseWriter, r *http.Request, hostID string) {
-	id := strings.TrimSpace(hostID)
+	s.serveScoped(w, r, httpSideMACDomain, hostID, true)
+}
+
+func (s *HTTPService) serveScoped(w http.ResponseWriter, r *http.Request, macDomain, rawID string, side bool) {
+	id := strings.TrimSpace(rawID)
 	cuaTarget := strings.TrimSpace(r.Header.Get(HeaderComputerUseTarget))
-	subject, valid := tokenSubject(id, cuaTarget)
-	if !valid || !s.verifyScopedToken(httpSideMACDomain, subject, bearerToken(r)) {
+	a2uiEnabled, a2uiValid := parseA2UIHeader(r)
+	subject, valid := tokenSubject(id, cuaTarget, a2uiEnabled)
+	if !a2uiValid || !valid || !s.verifyScopedToken(macDomain, subject, bearerToken(r)) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	cfg, ok := s.resolveSessionConfig(r, id, true, cuaTarget)
+	cfg, ok := s.resolveSessionConfig(r, id, side, cuaTarget, a2uiEnabled)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -267,7 +295,7 @@ func (s *HTTPService) Wait() {
 	s.reports.Wait()
 }
 
-func (s *HTTPService) resolveSessionConfig(r *http.Request, id string, side bool, cuaTarget string) (SessionConfig, bool) {
+func (s *HTTPService) resolveSessionConfig(r *http.Request, id string, side bool, cuaTarget string, a2uiEnabled bool) (SessionConfig, bool) {
 	var cfg SessionConfig
 	if side {
 		if s.sideLookup == nil {
@@ -294,6 +322,9 @@ func (s *HTTPService) resolveSessionConfig(r *http.Request, id string, side bool
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = s.dataDir
+	}
+	if a2uiEnabled && cfg.A2UIGuide == "" {
+		cfg.A2UIGuide = installedA2UIGuide(cfg.DataDir)
 	}
 	if cfg.RunFile == "" {
 		cfg.RunFile = s.runFile

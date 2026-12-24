@@ -2207,7 +2207,10 @@ func TestChatSpawnHTTPMCPScopeAndRelayRequirement(t *testing.T) {
 	mgr.runFilePath = "/ao-test/running.json"
 	mgr.SetCanvasEnabled(func(context.Context) bool { return true })
 	var minted []string
-	mgr.SetAOMCP(func(sessionID, _ string) (ports.ChatMCPServerConfig, bool) {
+	mgr.SetAOMCP(func(sessionID, _ string, a2ui bool) (ports.ChatMCPServerConfig, bool) {
+		if !a2ui {
+			t.Errorf("session %s minted HTTP ao server with a2ui=false", sessionID)
+		}
 		minted = append(minted, sessionID)
 		return ports.ChatMCPServerConfig{
 			Name:    "ao",

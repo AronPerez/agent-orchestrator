@@ -1510,7 +1510,7 @@ func (*fakeSessionLifecycle) SetComputerUseSessionTarget(func(context.Context, s
 }
 func (*fakeSessionLifecycle) SetSessionConnectors(func(context.Context, sessionmanager.SessionConnectorsInput) []ports.ChatMCPServerConfig) {
 }
-func (*fakeSessionLifecycle) SetAOMCP(func(string, string) (ports.ChatMCPServerConfig, bool)) {
+func (*fakeSessionLifecycle) SetAOMCP(func(string, string, bool) (ports.ChatMCPServerConfig, bool)) {
 }
 func (*fakeSessionLifecycle) SetDevicesOffered(func() bool)                          {}
 func (*fakeSessionLifecycle) SetCommitAttributionEnabled(func(context.Context) bool) {}
@@ -1846,6 +1846,22 @@ func TestNewAOMCPServiceOffersA2UIToolForSupportedHarnesses(t *testing.T) {
 		if got := strings.Contains(body, `"name":"a2ui_render"`); got != tc.want {
 			t.Fatalf("session %s a2ui_render=%v, want %v", tc.id, got, tc.want)
 		}
+	}
+
+	switchURL, switchHeaders, ok := svc.ForSessionWithOptions("gemini-1", mcpserver.EndpointOptions{A2UI: true})
+	if !ok || switchHeaders[mcpserver.HeaderA2UI] != "1" {
+		t.Fatalf("ForSessionWithOptions(gemini-1, A2UI) = %v ok=%v", switchHeaders, ok)
+	}
+	req := httptest.NewRequest(http.MethodPost, switchURL, strings.NewReader(listBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	for k, v := range switchHeaders {
+		req.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	svc.ServeSession(w, req, "gemini-1")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"a2ui_render"`) {
+		t.Fatalf("switching session tools/list = %d %s, want a2ui_render", w.Code, w.Body.String())
 	}
 
 	for _, tc := range []struct {
