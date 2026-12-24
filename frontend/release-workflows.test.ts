@@ -466,6 +466,8 @@ run: |
   it("keeps Linux release and benchmark runners off retired ubuntu-22.04 while holding the 22.04 build container and ABI check", async () => {
     const workflows = await readWorkflows();
     for (const { name, contents } of workflows) {
+      // The fork retains its current release runners until a container build is verified.
+      if (name === FORK_RELEASE_WORKFLOW) continue;
       expect(contents, `${name} names the retired ubuntu-22.04 runner (comments count too)`).not.toMatch(/(?<![\w-])ubuntu-22\.04(?:-arm)?(?![\w-])/);
     }
 

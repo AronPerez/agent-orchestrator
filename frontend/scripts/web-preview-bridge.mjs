@@ -185,6 +185,7 @@ export function buildSampleApiFixtures(now = new Date()) {
 
 	return {
 		"/api/v1/settings": {
+			a2uiChat: false,
 			accountHandoff: false,
 			archiveOnMerge: true,
 			canvas: false,
@@ -194,6 +195,7 @@ export function buildSampleApiFixtures(now = new Date()) {
 			client: "desktop",
 			cloudControlPlaneUrl: "",
 			cloudEnabled: false,
+			cloudOffering: false,
 			commitAttribution: false,
 			computerUse: false,
 			defaultSessionMode: "chat",

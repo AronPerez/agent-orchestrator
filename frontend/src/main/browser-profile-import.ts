@@ -1106,6 +1106,8 @@ async function snapshotSQLite(
 			const temporary = path.join(staging, `${randomUUID()}-${path.basename(database)}.tmp`);
 			temporarySnapshots.push(temporary);
 			try {
+				// Newer Node backups can hang on an exclusively locked source.
+				source.prepare("SELECT COUNT(*) FROM sqlite_master").get();
 				await source.backup(temporary);
 			} catch (error) {
 				await rm(temporary, { force: true }).catch(() => undefined);

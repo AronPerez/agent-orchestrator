@@ -1489,7 +1489,7 @@ describe("ProjectSettingsForm", () => {
 		await screen.findByText("fresh");
 		expect(screen.queryByText("draft")).not.toBeInTheDocument();
 		putMock.mockResolvedValue({ data: { project: fresh } });
-		const prefix = await beginEdit("Session prefix");
+		const prefix = await beginEdit("Worker prefix");
 		await userEvent.type(prefix, "next{Enter}");
 		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(2));
 		expect(putMock.mock.calls[1][1].body.baseRevision).toBe("B");
@@ -1517,7 +1517,7 @@ describe("ProjectSettingsForm", () => {
 		await userEvent.type(input, "develop{Enter}");
 		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
 		await screen.findByText("Saved");
-		const prefix = await beginEdit("Session prefix");
+		const prefix = await beginEdit("Worker prefix");
 		await userEvent.type(prefix, "new{Enter}");
 		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(2));
 		expect(putMock.mock.calls[0][1].body.baseRevision).toBe("A");
