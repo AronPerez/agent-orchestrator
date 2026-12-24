@@ -747,6 +747,10 @@ func shutdown(ctx context.Context, dataDir, sessionID string, quick bool) error 
 		return err
 	}
 	defer func() { _ = conn.Close() }()
+	// A hung host keeps the request and acts on it later, so leave first.
+	if err := leaveAgentGroup(d.ProviderPID); err != nil {
+		return err
+	}
 	finishHandshake := bindConnToContext(handshakeCtx, conn)
 	if err := json.NewEncoder(conn).Encode(hello{Version: ProtocolVersion, Token: d.Token, Action: "shutdown", QuickStop: quick}); err != nil {
 		return finishHandshake(err)

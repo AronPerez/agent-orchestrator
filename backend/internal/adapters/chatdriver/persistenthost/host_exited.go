@@ -62,14 +62,25 @@ func providerStartRecord(pid int) string {
 func endOrphanedProvider(d Descriptor, probe error) error {
 	if probe == nil {
 		// A shared host's session has no launch record of its own.
-		if d.ProviderPID != 0 && !endProviderGroup(d.ProviderPID, d.ProviderStart) {
+		if d.ProviderPID == 0 {
+			return nil
+		}
+		if err := leaveAgentGroup(d.ProviderPID); err != nil {
+			return err
+		}
+		if !endProviderGroup(d.ProviderPID, d.ProviderStart) {
 			return errors.Errorf("%w: chat host %d exited and its agent is not proven gone", ErrOwnershipInconclusive, d.PID)
 		}
 		return nil
 	}
 	pids, only := onlyExited(probe, false)
-	if !only || slices.ContainsFunc(pids, func(pid int) bool { return pid != d.PID }) ||
-		!endProviderGroup(d.ProviderPID, d.ProviderStart) {
+	if !only || slices.ContainsFunc(pids, func(pid int) bool { return pid != d.PID }) {
+		return probe
+	}
+	if err := leaveAgentGroup(d.ProviderPID); err != nil {
+		return errors.Join(probe, err)
+	}
+	if !endProviderGroup(d.ProviderPID, d.ProviderStart) {
 		return probe
 	}
 	// Still a failure, so that a resume stays refused.

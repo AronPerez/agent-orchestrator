@@ -32,6 +32,9 @@ func endProviderGroup(int, string) bool { return true }
 // ownProcessGroup: no group is signalled here, so this service is in none.
 var ownProcessGroup = func() int { return 0 }
 
+// leaveProcessGroup: with no group of its own to be in, there is none to leave.
+var leaveProcessGroup = func() error { return nil }
+
 // killProviderGroup has nothing to do: ending the host ends its Job Object.
 func killProviderGroup(int) {}
 

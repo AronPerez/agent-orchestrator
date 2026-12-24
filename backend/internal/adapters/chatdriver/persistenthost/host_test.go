@@ -36,6 +36,8 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// No test may move the test process out of its own group.
+	leaveProcessGroup = func() error { return nil }
 	os.Exit(m.Run())
 }
 
