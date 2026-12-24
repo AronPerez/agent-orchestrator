@@ -543,6 +543,25 @@ func TestBuildSystemPromptTellsEveryRoleHowToAskTheHumanToDecide(t *testing.T) {
 	}
 }
 
+// A call takes several answers only when the session that raises it says so, so
+// every role that raises calls has to be told how.
+func TestBuildSystemPromptSaysWhenToRaiseForSeveralOptions(t *testing.T) {
+	for name, cfg := range map[string]systemPromptConfig{
+		"worker":            {Role: sessionPromptRoleWorker, OrchestratorSessionID: "shop-1"},
+		"standalone worker": {Role: sessionPromptRoleWorker, Standalone: true},
+		"orchestrator":      {Role: sessionPromptRoleOrchestrator},
+		"v2 worker":         {Role: sessionPromptRoleWorker, OrchestratorSessionID: "shop-1", V2: true},
+		"v2 orchestrator":   {Role: sessionPromptRoleOrchestrator, V2: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const want = "Add `--choose several` when more than one option may be right, never when the options exclude each other."
+			if got := buildSystemPromptText(cfg); strings.Count(got, want) != 1 {
+				t.Errorf("prompt should say once: %q", want)
+			}
+		})
+	}
+}
+
 func TestBuildSystemPromptMakesLedgerAnswersBindAndAsksForUrgency(t *testing.T) {
 	for name, cfg := range map[string]systemPromptConfig{
 		"worker":            {Role: sessionPromptRoleWorker, OrchestratorSessionID: "shop-1"},

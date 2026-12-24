@@ -74,6 +74,54 @@ func TestTerminalTurnsPairRequestsWithResponses(t *testing.T) {
 	}
 }
 
+// A message under the open turn's provider turn id arrived during that turn and
+// leaves it open. Under another id it is handled as if there were none.
+func TestTerminalTurnsStayOpenForMessagesSentDuringThem(t *testing.T) {
+	s, session := newTerminalTurnSession(t, "midturn")
+	ctx := context.Background()
+	at := time.Date(2026, 10, 11, 9, 0, 0, 0, time.UTC)
+	record := func(method func(context.Context, domain.TerminalTurn) error, turnID, text string) {
+		t.Helper()
+		at = at.Add(time.Minute)
+		if err := method(ctx, domain.TerminalTurn{
+			SessionID: session.ID, Harness: domain.HarnessClaudeCode, NativeSessionID: "claude-1",
+			UserRequest: text, RequestedAt: at, ProviderTurnID: turnID,
+		}); err != nil {
+			t.Fatalf("record %q: %v", text, err)
+		}
+	}
+	requireTurn := func(request, followUps string) {
+		t.Helper()
+		turns, err := s.ListTerminalTurns(ctx, session.ID)
+		if err != nil || len(turns) != 1 || turns[0].UserRequest != request || turns[0].FollowUps != followUps || turns[0].AgentResponse != "" {
+			t.Fatalf("turns = %+v, %v; want one unanswered with request %q and follow-ups %q", turns, err, request, followUps)
+		}
+	}
+	// A row is open while a request under another id still joins it.
+	request, delivery := s.RecordTerminalTurnRequest, s.RecordTerminalTurnDelivery
+
+	record(request, "prompt-1", "first ask")
+	// The same signal sent again is not something typed during the turn.
+	at = at.Add(-time.Minute)
+	record(request, "prompt-1", "first ask")
+	record(request, "prompt-1", "and this")
+	record(delivery, "prompt-1", "[from repo-2] and that")
+	record(delivery, "prompt-1", "")
+	record(request, "prompt-1", "and one more")
+	requireTurn("first ask", "and this\n\nand one more")
+
+	record(request, "prompt-2", "after a lost stop")
+	requireTurn("first ask\n\nafter a lost stop", "and this\n\nand one more")
+
+	// AO's own message under another id closes the turn, so the next request starts one.
+	record(delivery, "prompt-3", "")
+	record(request, "prompt-3", "next ask")
+	turns, err := s.ListTerminalTurns(ctx, session.ID)
+	if err != nil || len(turns) != 2 || turns[1].UserRequest != "next ask" {
+		t.Fatalf("turns = %+v, %v; want a second turn for the next ask", turns, err)
+	}
+}
+
 func TestTerminalTurnsKeepOnlyTheNewest(t *testing.T) {
 	s, session := newTerminalTurnSession(t, "trim")
 	ctx := context.Background()

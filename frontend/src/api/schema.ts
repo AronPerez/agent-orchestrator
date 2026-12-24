@@ -9292,10 +9292,12 @@ export interface components {
         };
         AnswerDecisionRequest: {
             /** @enum {string} */
-            choice: "option" | "other";
+            choice: "option" | "other" | "several";
             note?: string;
             onlyWhileNeedsYou?: boolean;
             option?: number;
+            /** @description Option numbers, with choice several. Send more than one only for a call whose choose field is several. */
+            options?: number[];
             seenResultRevision?: string;
         };
         AppMemoryResponse: {
@@ -12010,8 +12012,15 @@ export interface components {
             autonomyMode?: "off" | "observe" | "on";
             changedAfterClose?: boolean;
             /** @enum {string} */
-            choice?: "option" | "other";
+            choice?: "option" | "other" | "several";
+            /**
+             * @description several when the call was raised to take more than one option. Absent means it takes one.
+             * @enum {string}
+             */
+            choose?: "several";
             chosenLabel?: string;
+            /** @description Option numbers of a several answer, in the call's order. option is left out then. */
+            chosenOptions?: number[];
             context: string;
             decided?: components["schemas"]["DecisionDecidedResponse"];
             deliveredFallback?: boolean;
@@ -12097,6 +12106,7 @@ export interface components {
             link?: string;
             note?: string;
             option?: number;
+            options?: number[];
             /**
              * @description On an outcome the system recorded because the session ended.
              * @enum {string}
@@ -14151,6 +14161,11 @@ export interface components {
             url: string;
         };
         RaiseDecisionRequest: {
+            /**
+             * @description several when more than one option may be right. Left out, the person picks one.
+             * @enum {string}
+             */
+            choose?: "several";
             context: string;
             /** @description Decision kind id from GET /api/v1/decisions/kinds. Required when the project is in observe mode. */
             kind?: string;
@@ -14893,6 +14908,7 @@ export interface components {
             agentResponse: string;
             /** Format: date-time */
             at: string;
+            followUps?: string;
             harness?: string;
             unfinished?: boolean;
             userRequest: string;

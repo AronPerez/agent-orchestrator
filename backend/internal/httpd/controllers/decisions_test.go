@@ -41,6 +41,7 @@ type fakeDecisionService struct {
 	retired  bool
 	project  domain.ProjectID
 	call     *domain.DecisionCall
+	entries  []domain.DecisionEntry
 	decide   decisionsvc.DecideInput
 	err      error
 }
@@ -116,6 +117,9 @@ func (f *fakeDecisionService) Get(_ context.Context, id string) (decisionsvc.Det
 	call := sampleDecisionCall()
 	if f.call != nil {
 		call = *f.call
+	}
+	if f.entries != nil {
+		return decisionsvc.Detail{Call: call, Entries: f.entries}, nil
 	}
 	return decisionsvc.Detail{Call: call, Entries: []domain.DecisionEntry{{
 		ID: "dent_1", Origin: "h_a", CallID: "dec_1", Kind: domain.DecisionKindRaised,
@@ -361,7 +365,7 @@ func TestDecisionsAPI_Actions(t *testing.T) {
 
 	body, status := decisionRequest(t, srv, http.MethodPost, "/api/v1/decisions/dec_1/answer", `{"choice":"option","option":2,"note":"Rotate monthly"}`, "")
 	if status != http.StatusOK || !strings.Contains(string(body), `"id":"dec_1"`) || svc.id != "dec_1" || svc.action != "answer" ||
-		svc.answer != (decisionsvc.AnswerInput{Choice: "option", Option: 2, Note: "Rotate monthly"}) || svc.actor.Session != "" {
+		!reflect.DeepEqual(svc.answer, (decisionsvc.AnswerInput{Choice: "option", Option: 2, Note: "Rotate monthly"})) || svc.actor.Session != "" {
 		t.Fatalf("answer status=%d body=%s actor=%+v input=%+v", status, body, svc.actor, svc.answer)
 	}
 

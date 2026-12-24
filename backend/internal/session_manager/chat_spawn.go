@@ -512,7 +512,7 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 		if in.cfg.TrackerIntakeLimits != nil {
 			beforeSend = func() error { return m.markTrackerIntakeDeliveryPossible(ctx, id) }
 		}
-		if _, err := m.chat.StartChatTurn(ctx, id, in.prompt, beforeSend); err != nil {
+		if _, err := m.chat.StartChatTurn(withBriefSender(ctx, in.cfg), id, in.prompt, beforeSend); err != nil {
 			if in.cfg.TrackerIntakeLimits != nil {
 				reservation, pending, recoveryErr := m.store.GetPendingTrackerIntakeRecovery(ctx, id)
 				if recoveryErr != nil || (pending && reservation.DeliveryPossible) {

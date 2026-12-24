@@ -70,6 +70,7 @@ type DecisionCall struct {
 	StandingKind    DecisionEntryKind     `json:"standingKind,omitempty"`
 	Choice          string                `json:"choice,omitempty"`
 	Option          int                   `json:"option,omitempty"`
+	ChosenOptions   []int                 `json:"chosenOptions,omitempty"`
 	Note            string                `json:"note,omitempty"`
 	AnsweredAt      time.Time             `json:"answeredAt"`
 	AnswerSurface   RequestSurface        `json:"answerSurface,omitempty"`
@@ -195,6 +196,7 @@ func reduceDecisionCall(entries []DecisionEntry) (DecisionCall, string, bool) {
 			call.StandingKind = entry.Kind
 			call.Choice = ""
 			call.Option = 0
+			call.ChosenOptions = nil
 			call.Note = payload.Note
 			call.AnsweredAt = entry.WrittenAt
 			call.AnswerSurface = entry.AuthorSurface
@@ -228,6 +230,7 @@ func reduceDecisionCall(entries []DecisionEntry) (DecisionCall, string, bool) {
 			call.StandingKind = entry.Kind
 			call.Choice = payload.Choice
 			call.Option = payload.Option
+			call.ChosenOptions = payload.Options
 			call.Note = payload.Note
 			call.AnsweredAt = entry.WrittenAt
 			call.AnswerSurface = entry.AuthorSurface
@@ -243,6 +246,7 @@ func reduceDecisionCall(entries []DecisionEntry) (DecisionCall, string, bool) {
 			call.StandingKind = entry.Kind
 			call.Choice = ""
 			call.Option = 0
+			call.ChosenOptions = nil
 			call.Note = payload.Note
 			call.AnsweredAt = time.Time{}
 			call.AnswerSurface = ""
@@ -412,15 +416,32 @@ func (c DecisionCall) PredictionAgreed() (agreed, known bool) {
 	return c.Choice == DecisionChoiceOption && c.Option == c.Raised.Prediction.Option, true
 }
 
-// ChosenLabel returns the label represented by the current answer.
+// ChosenLabel returns the label represented by the current answer. For several
+// options it names every one, or nothing: never part of an answer.
 func (c DecisionCall) ChosenLabel() string {
-	if c.Choice == DecisionChoiceOther {
+	var picks []int
+	switch c.Choice {
+	case DecisionChoiceOther:
 		return "Something else"
+	case DecisionChoiceOption:
+		picks = []int{c.Option}
+	case DecisionChoiceSeveral:
+		picks = c.ChosenOptions
 	}
-	if c.Choice != DecisionChoiceOption || c.Option < 1 || c.Option > len(c.Raised.Options) {
-		return ""
+	labels := make([]string, len(picks))
+	for i, option := range picks {
+		if option < 1 || option > len(c.Raised.Options) {
+			return ""
+		}
+		labels[i] = c.Raised.Options[option-1].Label
 	}
-	return c.Raised.Options[c.Option-1].Label
+	return strings.Join(labels, "; ")
+}
+
+// TakesSeveral reports whether the person may pick more than one option: only on
+// a question raised to take several. A later form of Choose takes one.
+func (c DecisionCall) TakesSeveral() bool {
+	return c.Decided == nil && !c.Raised.SingleAnswerOnly() && c.Raised.Choose == DecisionChooseSeveral
 }
 
 // SearchText is the call text indexed by the local full-text search table.

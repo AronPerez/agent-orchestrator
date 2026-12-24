@@ -80,9 +80,16 @@ func answerMessage(call domain.DecisionCall, handover Handover) string {
 		fmt.Fprintln(&message, "This replaces my earlier answer.")
 	}
 	fmt.Fprintln(&message)
-	if call.Choice == domain.DecisionChoiceOther {
+	switch {
+	case call.Choice == domain.DecisionChoiceOther:
 		fmt.Fprintln(&message, "I chose something else. My note says what to do.")
-	} else {
+	// ChosenLabel is empty unless every pick is one of the call's options.
+	case call.Choice == domain.DecisionChoiceSeveral && call.ChosenLabel() != "":
+		fmt.Fprintln(&message, "I chose all of these:")
+		for _, option := range call.ChosenOptions {
+			fmt.Fprintf(&message, "- %s\n", call.Raised.Options[option-1].Label)
+		}
+	default:
 		fmt.Fprintf(&message, "I chose: %s\n", call.ChosenLabel())
 	}
 	if call.Note != "" {

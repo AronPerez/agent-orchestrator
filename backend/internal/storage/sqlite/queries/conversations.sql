@@ -1035,6 +1035,8 @@ JOIN conversation_messages AS m ON m.turn_id = t.id AND m.role = 'user'
 WHERE t.handled_by_session_id = sqlc.arg(session_id) AND t.completed_at >= sqlc.arg(since)
   AND t.state = 'failed' AND t.error_message = sqlc.arg(error_message)
   AND m.sender_session_id <> '' AND m.sender_session_id <> t.handled_by_session_id
+  -- A worker's opening brief is not a message its starter is told about.
+  AND m.client_message_id NOT LIKE 'session-brief:%'
   AND NOT EXISTS (
       SELECT 1 FROM conversation_messages AS note
      JOIN conversations AS c ON c.id = note.conversation_id
@@ -1059,6 +1061,8 @@ JOIN conversation_turns AS t ON t.id = m.turn_id
 WHERE m.sender_session_id = sqlc.arg(session_id) AND m.role = 'user'
   AND t.state = 'failed' AND t.error_message = sqlc.arg(error_message)
   AND m.sender_session_id <> '' AND m.sender_session_id <> t.handled_by_session_id
+  -- A worker's opening brief is not a message its starter is told about.
+  AND m.client_message_id NOT LIKE 'session-brief:%'
   AND NOT EXISTS (
       SELECT 1 FROM conversation_messages AS note
      JOIN conversations AS c ON c.id = note.conversation_id
@@ -1534,7 +1538,10 @@ SELECT sqlc.embed(conversation_turns),
            SELECT 1 FROM conversation_messages AS event
            WHERE event.turn_id = conversation_turns.id
              AND event.conversation_id = conversation_turns.conversation_id
-             AND event.role = 'user' AND event.origin = 'automation'
+             AND event.role = 'user'
+             -- A session's brief is shown as that session's message, so its
+             -- turn counts as event-started too.
+             AND (event.origin = 'automation' OR event.client_message_id LIKE 'session-brief:%')
        ) AS has_event_prompt
 FROM conversation_turns
 JOIN active_path AS path ON path.branch_id = conversation_turns.branch_id
@@ -2687,6 +2694,10 @@ SELECT conversation_messages.text,
        conversation_messages.authored_by_user,
        conversation_messages.continuation,
        conversation_messages.delivery_content_json,
+       conversation_messages.client_message_id,
+       conversation_messages.sender_session_id,
+       conversation_messages.sender_project_id,
+       conversation_messages.sender_display_name,
        conversation_turns.provider_input_text,
        EXISTS (
            SELECT 1
@@ -2797,8 +2808,10 @@ WHERE conversation_id = sqlc.arg(conversation_id)
   AND retry_of_turn_id IS NOT NULL;
 
 -- Prompt eligibility must survive the original message falling outside a page.
+-- A session's brief keeps its human origin and also counts as an event prompt.
 -- name: SelectConversationPromptOrigins :many
-SELECT DISTINCT CAST(turn_id AS TEXT) AS turn_id, origin
+SELECT DISTINCT CAST(turn_id AS TEXT) AS turn_id, origin,
+       CAST(client_message_id LIKE 'session-brief:%' AS BOOLEAN) AS is_session_brief
 FROM conversation_messages
 WHERE conversation_id = sqlc.arg(conversation_id)
   AND turn_id IS NOT NULL AND role = 'user' AND origin IN ('human', 'automation');
@@ -3095,7 +3108,7 @@ ORDER BY message.sequence ASC;
 -- The message that started a turn: its first user message, and whether it is
 -- the conversation's first user message (a spawned session's task).
 -- name: SelectTurnLeadUserMessage :one
-SELECT m.origin, m.sender_session_id, m.authored_by_user,
+SELECT m.origin, m.sender_session_id, m.authored_by_user, m.client_message_id,
        CAST(NOT EXISTS (
            SELECT 1 FROM conversation_messages earlier
            WHERE earlier.conversation_id = m.conversation_id
@@ -3106,6 +3119,14 @@ FROM conversation_messages m
 WHERE m.conversation_id = ? AND m.turn_id = ? AND m.role = 'user'
 ORDER BY m.sequence
 LIMIT 1;
+
+-- The user rows delivered inside another turn's input.
+-- name: SelectBatchedUserMessages :many
+SELECT m.origin, m.sender_session_id, m.authored_by_user
+FROM conversation_turns AS t
+JOIN conversation_messages AS m ON m.turn_id = t.id AND m.role = 'user'
+WHERE t.conversation_id = sqlc.arg(conversation_id) AND t.promoted_to_turn_id = sqlc.arg(promoted_to_turn_id)
+ORDER BY m.sequence;
 
 -- The last thing the agent said in a turn.
 -- name: SelectTurnLastAssistantText :one
