@@ -481,6 +481,18 @@ func TestTerminalTaskStatusFollowsAGoalHoldingAPairOfPasteTags(t *testing.T) {
 	}
 }
 
+func TestTerminalTaskStatusFollowsAnIDIssuedBeforePasteTagsWereLeftOut(t *testing.T) {
+	message := `[from repo-2] what does <pasted_content id="x1">this</pasted_content id="x1"> do?`
+	lab := newTerminalTaskLab(t, domain.HarnessCodex)
+	id := lab.goal(message)
+	id.turn = fmt.Sprintf("%s%d-%d-%s", terminalTaskTurnPrefix, time.Now().UnixMilli(), len(message), briefHash(message))
+	lab.hook("user-prompt-submit", map[string]string{"prompt": domain.WrapSessionDelivery("session-send:1", message)})
+	lab.hook("stop", map[string]string{"last_assistant_message": "read"})
+	if got := lab.status(id); got != taskStatusDone {
+		t.Fatalf("status = %s, want done", got)
+	}
+}
+
 // A person's own words may end like a report's footer. They are typed as they
 // are, and are still the person's.
 func TestTerminalTaskStatusFollowsAPersonsGoalEndingLikeAReportFooter(t *testing.T) {

@@ -389,7 +389,13 @@ const recorderTruncationMarker = "\n[... truncated by AO ...]\n"
 func canonicalBrief(text string) string {
 	// The prompt hook may take paste tags in a brief for Claude Code's own and
 	// drop them, so they count on neither side.
-	return strings.TrimSpace(domain.SanitizeControlChars(strings.TrimSpace(domain.WithoutPasteMarkup(text))))
+	return canonicalBriefWithPasteTags(domain.WithoutPasteMarkup(text))
+}
+
+// canonicalBriefWithPasteTags is the form that ids issued before paste tags were
+// left out fingerprint.
+func canonicalBriefWithPasteTags(text string) string {
+	return strings.TrimSpace(domain.SanitizeControlChars(strings.TrimSpace(text)))
 }
 
 // briefHash is the fingerprint of a canonical brief: a short hash of the whole
@@ -413,7 +419,20 @@ func turnCarriesBrief(request string, length int, hash string) bool {
 // recordedBrief returns the part of a recorded request that carries the
 // brief, and whether it does (see turnCarriesBrief).
 func recordedBrief(request string, length int, hash string) (string, bool) {
-	request = canonicalBrief(request)
+	current := canonicalBrief(request)
+	if brief, ok := briefWithin(current, length, hash); ok {
+		return brief, true
+	}
+	// An earlier id can only be told apart from a current one by trying both.
+	if tagged := canonicalBriefWithPasteTags(request); tagged != current {
+		return briefWithin(tagged, length, hash)
+	}
+	return "", false
+}
+
+// briefWithin returns the part of a canonical request that carries the brief: all
+// of it, or what follows a header naming its sender.
+func briefWithin(request string, length int, hash string) (string, bool) {
 	if matchesBriefFingerprint(request, length, hash) {
 		return request, true
 	}

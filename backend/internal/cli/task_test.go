@@ -2935,6 +2935,25 @@ func TestTaskStartWaitKeepsTheLatestSessionRead(t *testing.T) {
 
 // A terminal brief matches only the complete recorded request: a request that
 // merely contains or extends the brief is other work.
+// Ids issued before paste tags were left out of the fingerprint carry the length
+// and hash of the brief with them.
+func TestTurnCarriesBriefStillMatchesAnIDMadeWithPasteTags(t *testing.T) {
+	short := `what does <pasted_content id="x1">this</pasted_content id="x1"> do?`
+	long := short + " " + strings.Repeat("read the importer and say what you find. ", 1000) + "then stop"
+	for name, brief := range map[string]string{"whole": short, "shortened": long} {
+		n, h := len(brief), briefHash(brief)
+		recorded := capHookText(brief, maxHookInteractionLen)
+		for _, header := range []string{"", "[from repo-9] ", "[from repo-9]\n", "[via ci] "} {
+			if request := header + recorded; !turnCarriesBrief(request, n, h) {
+				t.Errorf("%s with header %q: the recorded turn no longer matches", name, header)
+			}
+		}
+		if turnCarriesBrief("Do not "+recorded, n, h) {
+			t.Errorf("%s: a different request matches", name)
+		}
+	}
+}
+
 func TestTurnCarriesBriefMatchesTheCompleteBrief(t *testing.T) {
 	fp := func(brief string) (int, string) { c := canonicalBrief(brief); return len(c), briefHash(c) }
 	n, h := fp("Reply OK")
