@@ -41,6 +41,7 @@ type Store interface {
 	RecordSessionContractStallEscalation(context.Context, domain.SessionID, time.Time, time.Time) (bool, error)
 	ExpireSessionContract(context.Context, domain.SessionID, time.Time, time.Time) (bool, error)
 	RecordSessionContractTimeboxPrompt(context.Context, domain.SessionID, time.Time, time.Time) (bool, error)
+	GetLatestReportBySession(context.Context, domain.SessionID) (domain.ReportRecord, bool, error)
 }
 
 // Nudger performs the existing just-in-time sessionguard check before writing
@@ -179,6 +180,13 @@ func (c *Coordinator) EvaluateSession(ctx context.Context, id domain.SessionID) 
 	stallWindow := time.Duration(project.Config.WithDefaults().WorkerContracts.StallMinutes) * time.Minute
 	if now.Sub(rec.Activity.LastActivityAt) < stallWindow {
 		return Result{Reason: "stall_threshold_not_met"}, nil
+	}
+	held, err := c.waitHolds(ctx, rec.ID, now)
+	if err != nil {
+		return Result{}, err
+	}
+	if held {
+		return Result{Reason: "worker_waiting"}, nil
 	}
 	prBlocker, err := c.prStallBlocker(ctx, rec.ID)
 	if err != nil {

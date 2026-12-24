@@ -598,7 +598,7 @@ func contractOutcomeForReport(session domain.SessionRecord, state domain.ReportS
 			return domain.SessionContractOutcomeNone
 		}
 		return domain.SessionContractOutcomeMet
-	case domain.ReportNeedsInput, domain.ReportStuck:
+	case domain.ReportNeedsInput, domain.ReportStuck, domain.ReportBlocked:
 		return domain.SessionContractOutcomeBlocked
 	default:
 		return domain.SessionContractOutcomeNone
