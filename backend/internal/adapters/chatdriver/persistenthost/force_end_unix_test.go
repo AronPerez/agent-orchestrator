@@ -40,7 +40,8 @@ func requireNormalStopFails(t *testing.T, cfg Config) {
 func TestForceEndEndsAHungHostAndEverythingUnderIt(t *testing.T) {
 	for name, script := range map[string]string{
 		"agent ignores the normal stop": `trap '' TERM HUP INT; echo $$ >"$1"; while :; do sleep 1; done`,
-		"tool in its own process group": `set -m; sleep 600 & echo $! >"$2"; echo $$ >"$1"; wait`,
+		// bash, because a Linux sh turns job control off without a terminal.
+		"tool in its own process group": `exec bash -c 'set -m; sleep 600 & echo $! >"$2"; echo $$ >"$1"; wait' sh "$1" "$2"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, d, agent, helperFile := startOrphanableHost(t, script)
