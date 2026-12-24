@@ -3362,7 +3362,24 @@ describe("ProjectSettingsForm in Orchestrator V2, the settings V1 has", () => {
 		expect(putMock).not.toHaveBeenCalled();
 	});
 
-	it("shows the orchestrator's name and the project's when the mode arrives after the form", async () => {
+	it("offers no field until the Orchestrator mode is known", async () => {
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const page = (asOrchestrator: boolean, modeLoading: boolean) => (
+			<QueryClientProvider client={queryClient}>
+				<ProjectSettingsForm projectId="shop" asOrchestrator={asOrchestrator} modeLoading={modeLoading} />
+			</QueryClientProvider>
+		);
+		const view = render(page(false, true));
+		await waitFor(() => expect(queryClient.getQueryData(["project", "shop"])).toBeDefined());
+		expect(screen.getByText("Loading project settings…")).toBeInTheDocument();
+		expect(document.getElementById("project-settings-form")).toBeNull();
+
+		view.rerender(<TooltipProvider>{page(true, false)}</TooltipProvider>);
+
+		expect(await beginEdit("Name")).toHaveValue("Nova");
+	});
+
+	it("shows the orchestrator's name and the project's when the mode changes under an open form", async () => {
 		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 		const page = (asOrchestrator: boolean) => (
 			<QueryClientProvider client={queryClient}>

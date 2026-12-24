@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -35,13 +35,16 @@ vi.mock("../lib/api-client", () => ({
 vi.mock("./ProjectSettingsForm", () => ({
 	ProjectSettingsForm: ({
 		cloudOrgId,
+		modeLoading,
 		onSaveState,
 	}: {
 		cloudOrgId?: string;
+		modeLoading?: boolean;
 		onSaveState?: (state: ProjectSettingsSaveState) => void;
 	}) => (
 		<>
 			{cloudOrgId ? <div data-testid="cloud-project-settings">{cloudOrgId}</div> : null}
+			{modeLoading ? <div data-testid="mode-loading" /> : null}
 			<button
 				type="button"
 				onClick={() =>
@@ -406,6 +409,21 @@ describe("SettingsDialog", () => {
 		render(settingsTree({}, client));
 		expect(await screen.findByTestId("cloud-project-settings")).toHaveTextContent("org-1");
 		expect(await screen.findByText("Orchestrator settings")).toBeInTheDocument();
+	});
+
+	it("tells the project form while the Orchestrator mode is still loading", async () => {
+		const projectGet = getMock.getMockImplementation()!;
+		let answer: (value: unknown) => void = () => {};
+		const reply = new Promise((resolve) => {
+			answer = resolve;
+		});
+		getMock.mockImplementation(async (path: string, init?: unknown) => path === "/api/v1/settings" ? reply : projectGet(path, init));
+		localWorkspacesState.ids = ["proj-1"];
+		useUiStore.getState().openProjectSettings("proj-1");
+		renderSettingsDialog();
+		expect(await screen.findByTestId("mode-loading")).toBeInTheDocument();
+		answer({ data: { orchestratorMode: "v2" } });
+		await waitFor(() => expect(screen.queryByTestId("mode-loading")).toBeNull());
 	});
 
 	it("shows a Cloud project in V2 as its orchestrator's settings, whatever this desktop's own mode", async () => {

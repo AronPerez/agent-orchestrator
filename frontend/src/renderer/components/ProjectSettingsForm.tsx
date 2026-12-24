@@ -72,6 +72,8 @@ type ProjectSettingsFormProps = {
 	onSaveState?: (state: ProjectSettingsSaveState) => void;
 	/** Orchestrator V2 shows the project as its orchestrator, so the form names it so. */
 	asOrchestrator?: boolean;
+	/** The settings that say which Orchestrator mode to show are still loading, so no field is offered yet. */
+	modeLoading?: boolean;
 };
 
 export function ProjectSettingsForm(props: ProjectSettingsFormProps) {
@@ -86,6 +88,7 @@ function LocalProjectSettingsAdapter({
 	section = "general",
 	onSaveState,
 	asOrchestrator = false,
+	modeLoading = false,
 }: ProjectSettingsFormProps) {
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
@@ -103,7 +106,7 @@ function LocalProjectSettingsAdapter({
 	return (
 		<>
 			{!hostConnected ? <p role="alert" className="text-pretty text-sm text-error">{t("remote.hostOffline")}</p> : null}
-			{!query.data && hostConnected && query.isLoading ? (
+			{hostConnected && (modeLoading || (!query.data && query.isLoading)) ? (
 				<p className="text-sm text-settings-muted">{t(asOrchestrator ? "settings.orchestrator.loading" : "settings.project.loading")}</p>
 			) : !query.data && hostConnected ? (
 				<p className="text-sm text-error">{query.error instanceof Error ? query.error.message : t(asOrchestrator ? "settings.orchestrator.loadFailed" : "settings.project.loadFailed")}</p>
@@ -111,6 +114,7 @@ function LocalProjectSettingsAdapter({
 				<div hidden={!hostConnected}>
 				<SettingsBody
 					// The form keeps its first values, so V1 and V2, which hold different ones, each start afresh.
+					// That holds too when the mode changes under an open form.
 					key={`${refKey({ host: hostId ?? LOCAL_HOST, id: projectId })}:${reloadVersion}:${asOrchestrator}`}
 					project={queryClient.getQueryData<Project>(projectQueryKey(projectId, hostId)) ?? query.data}
 					onReload={reload}
