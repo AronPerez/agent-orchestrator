@@ -630,8 +630,9 @@ func admittedHostOwnershipError(
 	}
 	// The host can die after starting its Unix provider process group. On the
 	// same boot, only orderly host teardown can prove provider-tree cleanup by
-	// clearing the readiness record.
-	return gone(errors.Errorf("%w: admitted chat host %d exited on the current boot without proving provider-tree cleanup", ErrOwnershipInconclusive, ready.HostPID))
+	// clearing the readiness record. This is the one block a restart is sure to
+	// end, so it alone tells the user to restart.
+	return gone(&RestartRequiredError{errors.Errorf("%w: admitted chat host %d exited on the current boot without proving provider-tree cleanup", ErrOwnershipInconclusive, ready.HostPID)})
 }
 
 func priorBootIdentity(stored, current string) bool {
