@@ -98,6 +98,7 @@ func TestFindExcludesHiddenMessageBodies(t *testing.T) {
 		{ID: "automation", Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: "needle secret"},
 		{ID: "daemon", Role: domain.MessageRoleAssistant, Origin: domain.MessageOriginDaemon, Text: "needle secret"},
 		{ID: "continue", Role: domain.MessageRoleUser, Continuation: true, Text: "needle secret"},
+		{ID: "brief", Role: domain.MessageRoleUser, Origin: domain.MessageOriginHuman, ClientMessageID: domain.SessionBriefClientIDPrefix + "1", SenderSessionID: "p-2", Text: "needle secret"},
 		{ID: "attachment", Role: domain.MessageRoleUser, Text: "hi\n\nAttached files (read these files in the workspace):\n- .ao/attachments/attachment-secret.png"},
 	}
 	for _, query := range []string{"secret", "needle"} {
