@@ -38,7 +38,7 @@ const FORBIDDEN = [
 function sourceFiles(directory: string): string[] {
 	return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
 		const absolute = path.join(directory, entry.name);
-		if (entry.isDirectory()) return sourceFiles(absolute);
+		if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sourceFiles(absolute);
 		if (!/\.(tsx?|jsx?|html|md)$/.test(entry.name)) return [];
 		return [absolute];
 	});

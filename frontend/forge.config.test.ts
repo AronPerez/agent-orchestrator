@@ -7,32 +7,6 @@ import { join } from "node:path";
 import { MachOParseError } from "./makers/macho-archs";
 import MakerNSIS from "./makers/maker-nsis";
 
-// Release-feed tests exercise configuration, not native compilation or ABI changes.
-const { rebuild } = vi.hoisted(() => ({
-	rebuild: vi.fn(async () => undefined),
-}));
-vi.mock("@electron/rebuild", () => ({ rebuild }));
-// The better-sqlite3 cache spawns the target Electron to verify a build; its
-// own suite covers that. Here it passes straight through to the mocked rebuild.
-const { prepareBetterSqlite3 } = vi.hoisted(() => ({
-	prepareBetterSqlite3: vi.fn(async ({ rebuild }: { rebuild: () => Promise<void> }) => {
-		await rebuild();
-		return "rebuilt";
-	}),
-}));
-vi.mock("./scripts/native-module-cache.mjs", async (importOriginal) => ({
-	...(await importOriginal<typeof import("./scripts/native-module-cache.mjs")>()),
-	prepareBetterSqlite3,
-}));
-vi.mock("./scripts/packaging-downloads.fork.mjs", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("./scripts/packaging-downloads.fork.mjs")>();
-	return {
-		...actual,
-		prepareBetterSqlite3: (options: Parameters<typeof actual.prepareBetterSqlite3>[0]) =>
-			actual.prepareBetterSqlite3(options, async () => "/fixture/electron-headers"),
-	};
-});
-
 // postMake's dmg/zip branches only need to prove they call the right
 // maker-dmg functions with the right gates; the functions' own behavior
 // (sealDmg's credential matrix, verifyMacArtifact's script invocation) is
@@ -144,6 +118,15 @@ describe("native runtime resources", () => {
 		expect(extraResourcesForPlatform("darwin")).toContain("update-helper");
 		expect(extraResourcesForPlatform("linux")).not.toContain("update-helper");
 		expect(extraResourcesForPlatform("win32")).not.toContain("update-helper");
+	});
+
+	it("ships the license notice of the presentation viewer's MPL-2.0 code on every platform", () => {
+		for (const platform of ["darwin", "linux", "win32"] as const) {
+			expect(extraResourcesForPlatform(platform)).toContain("assets/mtx-decompressor.LICENSE");
+		}
+		const notice = readFileSync(join(process.cwd(), "assets/mtx-decompressor.LICENSE"), "utf8");
+		expect(notice).toContain("https://github.com/ChristopherVR/mtx-decompressor");
+		expect(notice).toContain("Mozilla Public License Version 2.0");
 	});
 
 	it("bundles both menu bar wake icon resolutions", () => {
@@ -547,8 +530,8 @@ describe("packaged authentication callback registration", () => {
 	});
 });
 
-describe("packaged native dependencies", () => {
-	it("keeps the SQLite runtime available to the Vite main bundle", () => {
+describe("packaged Vite bundle", () => {
+	it("ships only the built Vite output without node_modules or source maps", () => {
 		const ignore = config.packagerConfig?.ignore;
 		expect(ignore).toBeTypeOf("function");
 		if (typeof ignore !== "function") return;
@@ -558,10 +541,7 @@ describe("packaged native dependencies", () => {
 		expect(ignore("/.vite/build/main.js.map")).toBe(true);
 		expect(ignore("/.vite/renderer/main_window/assets/index-RzpjvxTk.js.map")).toBe(true);
 		expect(ignore("/.vite/renderer/main_window/assets/index-RzpjvxTk.js")).toBe(false);
-		expect(ignore("/node_modules")).toBe(false);
-		expect(ignore("/node_modules/better-sqlite3/build/Release/better_sqlite3.node")).toBe(false);
-		expect(ignore("/node_modules/bindings/bindings.js")).toBe(false);
-		expect(ignore("/node_modules/file-uri-to-path/index.js")).toBe(false);
+		expect(ignore("/node_modules")).toBe(true);
 		expect(ignore("/node_modules/react/index.js")).toBe(true);
 		expect(ignore("/src/main.ts")).toBe(true);
 		expect(config.hooks?.prePackage).toBeTypeOf("function");
@@ -615,7 +595,6 @@ describe("desktop release feed", () => {
 		["invalid", "AronPerez", "agent-orchestrator"],
 		["custom-owner/custom-repo", "custom-owner", "custom-repo"],
 	])("uses AO_RELEASE_REPO=%s for the updater and publisher", async (repo, owner, name) => {
-		rebuild.mockClear();
 		vi.stubEnv("AO_RELEASE_REPO", repo);
 		vi.resetModules();
 		const writeFile = vi.spyOn(fs, "writeFileSync").mockImplementation(() => {});
@@ -625,19 +604,6 @@ describe("desktop release feed", () => {
 		const { default: releaseConfig } = await import("./forge.config");
 		const prePackage = releaseConfig.hooks!.prePackage as ForgeHookFn<"prePackage">;
 		await prePackage(releaseConfig as ResolvedForgeConfig, "linux", "x64");
-		expect(rebuild).toHaveBeenCalledWith(expect.objectContaining({
-			platform: "linux",
-			arch: "x64",
-			onlyModules: ["better-sqlite3"],
-			force: true,
-		}));
-		expect(prepareBetterSqlite3).toHaveBeenCalledWith(expect.objectContaining({
-			platform: "linux",
-			arch: "x64",
-			electronVersion: electronPackage.version,
-			moduleDir: expect.stringMatching(/node_modules\/better-sqlite3$/),
-			electronDir: expect.stringMatching(/node_modules\/electron$/),
-		}));
 
 		expect(writeFile).toHaveBeenCalledWith("app-update.yml", [
 			"provider: github",

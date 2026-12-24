@@ -156,7 +156,7 @@ func TestOpenCodeV2PromptListsPermittedShellCommands(t *testing.T) {
 }
 
 func TestSingleLineSubmitExamples(t *testing.T) {
-	for _, harness := range []domain.ReviewerHarness{domain.ReviewerAider, domain.ReviewerKimchi, domain.ReviewerOpenCodeV2, domain.ReviewerCodex, domain.ReviewerKiro} {
+	for _, harness := range []domain.ReviewerHarness{domain.ReviewerAider, domain.ReviewerKimchi, domain.ReviewerOpenCodeV2, domain.ReviewerCodex, domain.ReviewerAgy, domain.ReviewerKiro} {
 		post, record, _ := reviewSubmitExamples(LaunchSpec{Harness: harness, WorkerID: "worker-1"})
 		wantPost := "gh api"
 		switch harness {
@@ -247,7 +247,7 @@ func TestCodexReviewChecksRunBeforePosting(t *testing.T) {
 // Every posting path, including direct gh api ones, carries the run marker,
 // so the lifecycle never relays AO's own review summary as human feedback.
 func TestEverySubmitExampleMarksTheReview(t *testing.T) {
-	for _, harness := range []domain.ReviewerHarness{domain.ReviewerClaudeCode, domain.ReviewerCodex, domain.ReviewerKiro, domain.ReviewerOpenCodeV2, domain.ReviewerCursor} {
+	for _, harness := range []domain.ReviewerHarness{domain.ReviewerClaudeCode, domain.ReviewerCodex, domain.ReviewerAgy, domain.ReviewerKiro, domain.ReviewerOpenCodeV2, domain.ReviewerCursor} {
 		post, _, rules := reviewSubmitExamples(LaunchSpec{Harness: harness, WorkerID: "worker-1"})
 		if !strings.Contains(post+rules, reviewMarkerTemplate) {
 			t.Errorf("%s: post example has no review marker:\n%s\n%s", harness, post, rules)
@@ -256,5 +256,12 @@ func TestEverySubmitExampleMarksTheReview(t *testing.T) {
 	prompt, _ := reviewTexts(LaunchSpec{Harness: domain.ReviewerClaudeCode, WorkerID: "worker-1"})
 	if !strings.Contains(prompt, "Keep the hidden `<!-- ao-review-run:<run-id> -->` line") {
 		t.Fatal("prompt does not tell the reviewer to keep the marker")
+	}
+}
+
+func TestAgyReviewPostsWithGitHubAPI(t *testing.T) {
+	prompt, _ := reviewTexts(LaunchSpec{Harness: domain.ReviewerAgy, WorkerID: "worker-1", RunID: "run-1"})
+	if !strings.Contains(prompt, " | gh api ") || strings.Contains(prompt, "ao review post-github") {
+		t.Fatalf("agy submission command changed:\n%s", prompt)
 	}
 }
