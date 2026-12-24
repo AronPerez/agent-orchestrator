@@ -1799,6 +1799,9 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		cfg.ExpectedControllerOwner.ProviderConversationID = controller.ProviderConversationID()
 		cfg.ExpectedControllerOwner.ControllerGeneration = controller.Generation()
 	}
+	if liveReconnect && owner.Kind == domain.ConversationOwnerSession {
+		s.watchUnrecordedTurn(controller)
+	}
 	s.mu.Lock()
 	if !liveReconnect {
 		controller.started = startedAt
