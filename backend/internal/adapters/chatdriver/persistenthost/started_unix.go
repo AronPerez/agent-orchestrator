@@ -132,7 +132,10 @@ type startedMark struct {
 	proven bool // it is this chat's
 	other  bool // it is another chat's
 	kept   bool // it is this app's or the person's
-	name   string
+	// doubt: nothing could be read of it or of one above it, which could then
+	// be anyone's, a multiplexer included.
+	doubt bool
+	name  string
 }
 
 type startedList struct {
@@ -322,12 +325,13 @@ func (l *startedList) judge(found []proctree.Process, identities map[int]procmem
 			proven: parent.proven || program.session == l.chat.SessionID,
 			other:  parent.other || program.session != "" && program.session != l.chat.SessionID,
 			kept:   parent.kept || program.isApp() || program.isPersons() || p.PID == l.ops.self(),
+			doubt:  parent.doubt || unread[p.PID],
 			name:   program.name(),
 		}
 		l.marks[p.PID] = mark
 		switch {
 		case mark.other || mark.kept:
-		case mark.proven && !holdsApp[p.PID] && !unread[p.PID]:
+		case mark.proven && !mark.doubt && !holdsApp[p.PID]:
 			ours = append(ours, p)
 		default:
 			l.left = append(l.left, Program{PID: p.PID, Name: mark.name})

@@ -407,11 +407,13 @@ func TestArchiveNeverSignalsAReusedPID(t *testing.T) {
 	}
 }
 
-// Under the chat's own agent too, a program nothing can be read of is in doubt:
-// it could be a shell tab, or another chat's.
+// Under the chat's own agent too, a program nothing can be read of is in doubt,
+// and so is all below it: it could be a tmux server, or another chat's.
 func TestArchiveLeavesAProgramItCannotRead(t *testing.T) {
 	lab := newStartedLab(t, treeNode{Name: "agent", Session: thisChat, Children: []treeNode{
-		program("unreadable", thisChat), program("server", thisChat),
+		program("unreadable", thisChat,
+			program("unmarked-below", ""), program("marked-below", thisChat)),
+		program("server", thisChat),
 	}}, false)
 	unreadable, launch := lab.pid("unreadable"), lab.ops.launch
 	lab.ops.launch = func(pid int) (launched, error) {
@@ -424,9 +426,11 @@ func TestArchiveLeavesAProgramItCannotRead(t *testing.T) {
 	left := lab.archive()
 
 	lab.requireEnded("server")
-	lab.requireLeft("unreadable")
-	if !lab.named(left, "unreadable") {
-		t.Errorf("left = %v, want the unreadable one named", left)
+	lab.requireLeft("unreadable", "unmarked-below", "marked-below")
+	for _, name := range []string{"unreadable", "unmarked-below", "marked-below"} {
+		if !lab.named(left, name) {
+			t.Errorf("left = %v, want %s named", left, name)
+		}
 	}
 }
 
