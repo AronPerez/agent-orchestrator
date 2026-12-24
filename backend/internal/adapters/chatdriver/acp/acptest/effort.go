@@ -29,23 +29,29 @@ const (
 )
 
 // The fake agent's models. It offers the levels "low" and "high", and Agent.Levels.
+// The ids carry a provider, which the OpenCode drivers require.
 const (
-	modelWithEffort    = "model-a"
-	modelWithoutEffort = "model-b"
-	modelEffortFails   = "model-effort-fails"
-	modelEffortUnknown = "model-effort-unknown"
-	modelCannotBeSet   = "model-cannot-be-set"
-	modelNotListed     = "model-not-listed"
+	modelWithEffort    = "provider/model-a"
+	modelWithoutEffort = "provider/model-b"
+	modelEffortFails   = "provider/model-effort-fails"
+	modelEffortUnknown = "provider/model-effort-unknown"
+	modelCannotBeSet   = "provider/model-cannot-be-set"
+	modelFailsAsEffort = "provider/model-fails-as-effort"
+	modelNotListed     = "provider/model-not-listed"
 )
 
 // Agent is how the fake agent answers, as the real one was read to.
 type Agent struct {
 	// EffortID is the config option the agent publishes its levels under.
 	EffortID string
-	// NoEffortCode is its answer to an effort for a model without levels.
+	// NoEffortCode is its answer to an effort for a model without levels, 0 if
+	// it takes one.
 	NoEffortCode int
 	// Levels are offered besides "low" and "high".
 	Levels []string
+	// UnknownLevelDetails, when set, makes an unknown level an internal error
+	// with these details followed by the level, instead of invalid params.
+	UnknownLevelDetails string
 }
 
 // Plugin is an installed, signed-in agent whose binary is this test binary.
@@ -140,6 +146,10 @@ func RequireRefusedEffortSkipped(t *testing.T, driver ports.ChatDriver, agent Ag
 	// that answer skipped.
 	if agent.NoEffortCode != methodNotFound {
 		failures = append(failures, failure{"effort setter not found", effortNamed, ports.ChatTurnSettings{Model: modelEffortUnknown, Effort: "high"}})
+	}
+	// The text that marks an unknown level means nothing on another setting.
+	if agent.UnknownLevelDetails != "" {
+		failures = append(failures, failure{"model refused like an unknown level", `"model"`, ports.ChatTurnSettings{Model: modelFailsAsEffort}})
 	}
 	for _, tc := range failures {
 		t.Run(tc.name, func(t *testing.T) {
@@ -283,7 +293,7 @@ func requireEffort(ctx context.Context, t *testing.T, conversation ports.ChatCon
 
 // serve is the fake agent: ACP over stdio until stdin closes.
 func serve(agent Agent) {
-	models := []string{modelWithEffort, modelWithoutEffort, modelEffortFails, modelEffortUnknown, modelCannotBeSet}
+	models := []string{modelWithEffort, modelWithoutEffort, modelEffortFails, modelEffortUnknown, modelCannotBeSet, modelFailsAsEffort}
 	levels := append([]string{"low", "high"}, agent.Levels...)
 	model, effort := modelWithEffort, "low"
 	choices := func(values []string) []map[string]string {
@@ -306,8 +316,12 @@ func serve(agent Agent) {
 		}
 		return options
 	}
+	details := "" // of the internal error being answered
 	set := func(id, value string) int {
 		switch {
+		case id == "model" && value == modelFailsAsEffort:
+			details = agent.UnknownLevelDetails + value
+			return internalError
 		case id == "model" && value == modelCannotBeSet:
 			return methodNotFound
 		case id == "model" && slices.Contains(models, value):
@@ -317,11 +331,15 @@ func serve(agent Agent) {
 		case model == modelWithoutEffort:
 			return agent.NoEffortCode
 		case model == modelEffortFails:
+			details = "disk is full"
 			return internalError
 		case model == modelEffortUnknown:
 			return methodNotFound
 		case slices.Contains(levels, value):
 			effort = value
+		case agent.UnknownLevelDetails != "":
+			details = agent.UnknownLevelDetails + value
+			return internalError
 		default:
 			return invalidParams
 		}
@@ -344,6 +362,7 @@ func serve(agent Agent) {
 			continue
 		}
 		result, code := map[string]any{}, 0
+		details = ""
 		switch request.Method {
 		case "initialize":
 			result["protocolVersion"] = 1
@@ -372,7 +391,11 @@ func serve(agent Agent) {
 		reply := map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result}
 		if code != 0 {
 			delete(reply, "result")
-			reply["error"] = map[string]any{"code": code, "message": "refused"}
+			failure := map[string]any{"code": code, "message": "refused"}
+			if details != "" {
+				failure["data"] = map[string]any{"details": details}
+			}
+			reply["error"] = failure
 		}
 		if out.Encode(reply) != nil {
 			return

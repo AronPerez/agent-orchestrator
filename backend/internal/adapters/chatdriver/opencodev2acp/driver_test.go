@@ -28,33 +28,6 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
-func TestMain(m *testing.M) {
-	if len(os.Args) >= 7 && os.Args[1] == "chat-host" {
-		protocol := persistenthost.ProtocolRaw
-		fingerprint := ""
-		separator := 5
-		if os.Args[5] == string(persistenthost.ProtocolACP) {
-			protocol = persistenthost.ProtocolACP
-			fingerprint = os.Args[6]
-			separator = 7
-		}
-		if len(os.Args) <= separator || os.Args[separator] != "--" {
-			os.Exit(2)
-		}
-		err := persistenthost.Run(context.Background(), persistenthost.Config{
-			SessionID: os.Args[2], DataDir: os.Args[3], Workdir: os.Args[4],
-			Env: os.Environ(), Argv: os.Args[separator+1:], Protocol: protocol,
-			OwnershipFingerprint: fingerprint,
-		})
-		if err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
-	os.Exit(m.Run())
-}
-
 func TestOpenCodeV2ACPProviderHelper(t *testing.T) {
 	if os.Getenv("AO_TEST_OPENCODE_V2_ACP_PROVIDER") != "1" {
 		return
@@ -312,13 +285,19 @@ func TestLaunchesOpenCodeACPWithTheBuiltInModeAdvertisedAtStartup(t *testing.T) 
 }
 
 func TestStartTranslatesModelEffortSuffixOverACP(t *testing.T) {
+	// The fake offers the levels "default", "low" and "high". Where both a suffix
+	// and a saved effort are sent, the last one the agent accepts is in use.
 	for _, test := range []struct {
 		name, model, effort string
 		want, reject        []string
+		inUse               string
 	}{
-		{"ordinary id", "provider/model", "", []string{"model=provider/model"}, []string{"effort="}},
-		{"suffix", "provider/model#high", "", []string{"model=provider/model", "effort=high"}, []string{"#high"}},
-		{"explicit effort wins", "provider/model#high", "low", []string{"model=provider/model", "effort=low"}, []string{"effort=high", "#high"}},
+		{"ordinary id", "provider/model", "", []string{"model=provider/model"}, []string{"effort="}, "default"},
+		{"suffix", "provider/model#high", "", []string{"model=provider/model", "effort=high"}, []string{"#high"}, "high"},
+		{"saved effort wins", "provider/model#high", "low", []string{"model=provider/model", "effort=high\nsession/set_config_option:effort=low"}, []string{"#high"}, "low"},
+		{"suffix stands in for a refused saved effort", "provider/model#high", "max", []string{"effort=high\nsession/set_config_option:effort=max"}, []string{"#high"}, "high"},
+		{"saved effort under a refused suffix", "provider/model#unsupported", "low", []string{"effort=unsupported\nsession/set_config_option:effort=low"}, []string{"#unsupported"}, "low"},
+		{"suffix and saved effort both refused", "provider/model#unsupported", "max", []string{"effort=unsupported\nsession/set_config_option:effort=max"}, []string{"#unsupported"}, "default"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, calls := writeOpenCodeACPExecutable(t, "2.0.0")
@@ -330,6 +309,15 @@ func TestStartTranslatesModelEffortSuffixOverACP(t *testing.T) {
 				t.Fatalf("Start: %v", err)
 			}
 			defer func() { _ = conversation.(ports.ChatProviderTerminator).Terminate() }()
+			options, err := conversation.(ports.ChatConfigOptionController).ListConfigOptions(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, option := range options {
+				if option.ID == "effort" && option.Current.Select != test.inUse {
+					t.Errorf("effort in use = %q, want %q", option.Current.Select, test.inUse)
+				}
+			}
 			data, err := os.ReadFile(calls)
 			if err != nil {
 				t.Fatal(err)
@@ -419,7 +407,7 @@ func TestModelAndEffortOptionsKeepProviderOrder(t *testing.T) {
 	if got := sessionOptions(ports.ChatTurnSettings{}); got != nil {
 		t.Fatalf("empty options = %#v", got)
 	}
-	want := []acpdriver.SessionOption{{ID: "model", Value: "provider/model"}, {ID: "effort", Value: "max"}}
+	want := []acpdriver.SessionOption{{ID: "model", Value: "provider/model"}, {ID: "effort", Value: "max", Optional: true}}
 	if got := sessionOptions(ports.ChatTurnSettings{Model: "provider/model", Effort: "max"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("options = %#v, want %#v", got, want)
 	}

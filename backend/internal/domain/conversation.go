@@ -633,6 +633,9 @@ type ConversationTurn struct {
 	// ProviderDeliveryState is AO's durable provider-boundary fact. Internal:
 	// clients render the ordinary turn state, not dispatch bookkeeping.
 	ProviderDeliveryState ProviderDeliveryState `json:"-"`
+	// DeliveredWithTurnID is the turn that carried this turn's message, set when
+	// it was batched with another or sent into a running turn. Not on the wire.
+	DeliveredWithTurnID string `json:"-"`
 	// ProviderInputText identifies a combined native prompt during history replay.
 	// The public transcript continues to use the individual message rows.
 	ProviderInputText string `json:"-"`

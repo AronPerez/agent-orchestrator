@@ -2590,6 +2590,29 @@ describe("ChatWorkspace timeline", () => {
 		expect(document.querySelector("[data-turn-worked]")?.textContent).toMatch(/Worked for\s*20s/);
 	});
 
+	// A queued message closed because the agent had to start fresh never reached
+	// it: the wait in the queue is not a working time.
+	it("shows a turn that failed before it started without Worked for", () => {
+		const turnId = "turn-failed-queued";
+		const snapshot: ConversationSnapshot = {
+			...chatFixtureEmpty,
+			latestSequence: 1,
+			turns: [{ id: turnId, state: "failed", requestedAt: "2026-11-13T09:00:00Z", completedAt: "2026-11-13T09:12:00Z", errorMessage: "controller ended before the turn completed" }],
+			items: [{
+				kind: "message", id: "prompt", turnId, sequence: 1, revision: 0,
+				role: "user", origin: "human", text: "queued text",
+				streaming: false, createdAt: "2026-11-13T09:00:00Z",
+			}],
+		};
+		const view = render(<ChatWorkspace snapshot={snapshot} />);
+		expect(document.querySelector('[data-turn-outcome="failed"]')).not.toBeNull();
+		expect(screen.queryByText(/Worked for/)).toBeNull();
+		view.unmount();
+		// One that ran keeps its working time.
+		render(<ChatWorkspace snapshot={{ ...snapshot, turns: [{ ...snapshot.turns[0]!, startedAt: "2026-11-13T09:11:00Z" }] }} />);
+		expect(document.querySelector("[data-turn-worked]")?.textContent).toMatch(/Worked for\s*1m/);
+	});
+
 	// A Cloud turn its session's end cut off (an orchestrator's ao kill, a
 	// delete) was nobody's Stop: it says who ended the session, not "interrupted
 	// by you". A turn without that fact (a Stop, an older control plane) keeps

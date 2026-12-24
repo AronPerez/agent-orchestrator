@@ -111,8 +111,21 @@ vi.mock("../lib/api-client", () => ({
 	apiErrorMessage: (_error: unknown, fallback: string) => fallback,
 }));
 
+// What the pane hands the terminal for dropped files, and the session organization's attachment limit.
+const dropSetup = vi.hoisted(() => ({
+	maxAttachmentBytes: undefined as number | undefined,
+	props: undefined as { saveDroppedFile?: unknown; droppedFileMaxBytes?: number } | undefined,
+}));
+// Read through a function: an assignment in a test would otherwise narrow it for the checks that follow.
+const droppedFileProps = () => dropSetup.props;
+vi.mock("../hooks/useCloudOffering", () => ({
+	useCloudOffering: () => ({ features: dropSetup.maxAttachmentBytes === undefined ? [] : ["attachments"], maxAttachmentBytes: dropSetup.maxAttachmentBytes }),
+}));
+
 vi.mock("./XtermTerminal", () => ({
 	XtermTerminal: (props: {
+		saveDroppedFile?: unknown;
+		droppedFileMaxBytes?: number;
 		focusRequested?: boolean;
 		isVisible?: boolean;
 		onVisibleContent?: () => void;
@@ -124,6 +137,7 @@ vi.mock("./XtermTerminal", () => ({
 	}) => {
 		terminalLinkHandler = props.onLinkOpen;
 		sessionLinkHandler = props.onSessionLinkOpen;
+		dropSetup.props = { saveDroppedFile: props.saveDroppedFile, droppedFileMaxBytes: props.droppedFileMaxBytes };
 		visibleContentCallback.value = props.onVisibleContent;
 		const instance = useRef(0);
 		if (instance.current === 0) {
@@ -288,6 +302,45 @@ describe("cloud terminal routing", () => {
 			expect(cloudTicketMock).toHaveBeenCalledWith("cloud-org", cloudSession.id, {
 				kind: "workspace",
 			});
+		} finally {
+			view.restore();
+		}
+	});
+});
+
+describe("TerminalPane dropped files", () => {
+	it("takes drops on a Cloud terminal only while the control plane takes files, up to its limit", async () => {
+		const cloudSession = { ...worker, cloud: { orgId: "cloud-org" } } as WorkspaceSession;
+		dropSetup.maxAttachmentBytes = undefined;
+		const without = renderPane(cloudSession);
+		try {
+			await waitFor(() => expect(droppedFileProps()).toBeDefined());
+			// A path on this machine means nothing in the sandbox: no drops at all.
+			expect(droppedFileProps()?.saveDroppedFile).toBeNull();
+		} finally {
+			without.restore();
+			without.unmount();
+		}
+		dropSetup.maxAttachmentBytes = 25 * 1024 * 1024;
+		dropSetup.props = undefined;
+		const withFiles = renderPane(cloudSession);
+		try {
+			await waitFor(() => expect(droppedFileProps()?.saveDroppedFile).toBeTypeOf("function"));
+			expect(droppedFileProps()?.droppedFileMaxBytes).toBe(25 * 1024 * 1024);
+		} finally {
+			withFiles.restore();
+			withFiles.unmount();
+			dropSetup.maxAttachmentBytes = undefined;
+		}
+	});
+
+	it("leaves a local terminal's drops to this machine", async () => {
+		dropSetup.props = undefined;
+		const view = renderPane(worker);
+		try {
+			await waitFor(() => expect(droppedFileProps()).toBeDefined());
+			expect(droppedFileProps()?.saveDroppedFile).toBeUndefined();
+			expect(droppedFileProps()?.droppedFileMaxBytes).toBeUndefined();
 		} finally {
 			view.restore();
 		}
@@ -765,6 +818,36 @@ describe("TerminalPane empty states", () => {
 			expect(terminalSessionOptions.at(-1)?.shellTerminalHandleId).toBeUndefined();
 		} finally {
 			view.restore();
+		}
+	});
+
+	it("covers a terminal an account move restarts until the agent draws", () => {
+		const previousAO = window.ao;
+		window.ao = {} as typeof window.ao;
+		terminalState.value = "attached";
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const pane = (switchingLabel?: string) => (
+			<QueryClientProvider client={client}>
+				<TerminalPane
+					daemonReady
+					fontSize={12}
+					session={{ ...worker, terminalHandleId: "term-2" }}
+					switchingLabel={switchingLabel}
+					terminalTarget={{ kind: "worker" }}
+					theme="dark"
+				/>
+			</QueryClientProvider>
+		);
+		try {
+			const { rerender } = render(pane("Switching to b@example.com…"));
+			expect(screen.getByRole("status")).toHaveTextContent("Switching to b@example.com…");
+			// The move commits before the restarted agent has drawn: still covered.
+			rerender(pane());
+			expect(screen.getByRole("status")).toHaveTextContent("Switching to b@example.com…");
+			act(() => visibleContentCallback.value?.());
+			expect(screen.queryByRole("status")).not.toBeInTheDocument();
+		} finally {
+			window.ao = previousAO;
 		}
 	});
 });
@@ -1435,6 +1518,110 @@ describe("TerminalCacheProvider", () => {
 			view.restore();
 		}
 	});
+
+	it("shows a terminal in each split pane and moves one between panes without remounting it", async () => {
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		queryClient.setQueryData(workspaceQueryKey, workspaceWithSessions([sessionA, sessionB]));
+		queryClient.setQueryData(shellTerminalsQueryKey, []);
+		const previousAO = window.ao;
+		window.ao = {} as typeof window.ao;
+		const tree = (left?: WorkspaceSession, right?: WorkspaceSession) => (
+			<QueryClientProvider client={queryClient}>
+				<TooltipProvider>
+					<TerminalCacheProvider daemonReady theme="dark">
+						<div data-testid="left-pane">
+							{left ? <TerminalPane daemonReady fontSize={12} session={left} theme="dark" /> : null}
+						</div>
+						<div data-testid="right-pane">
+							{right ? <TerminalPane daemonReady fontSize={12} session={right} theme="dark" /> : null}
+						</div>
+					</TerminalCacheProvider>
+				</TooltipProvider>
+			</QueryClientProvider>
+		);
+		const view = render(tree(sessionA, sessionB));
+		try {
+			await waitFor(() => expect(within(screen.getByTestId("left-pane")).getByTestId("xterm")).toBeInTheDocument());
+			await waitFor(() => expect(within(screen.getByTestId("right-pane")).getByTestId("xterm")).toBeInTheDocument());
+			const hostA = document.querySelector<HTMLElement>(`[data-terminal-cache-key^="session:${sessionA.id}:worker|"]`);
+			const hostB = document.querySelector<HTMLElement>(`[data-terminal-cache-key^="session:${sessionB.id}:worker|"]`);
+			// Both panes are on screen at once: neither terminal is parked.
+			expect(hostA).toHaveAttribute("data-terminal-activation-phase", "visible");
+			expect(hostB).toHaveAttribute("data-terminal-activation-phase", "visible");
+			const mounts = xtermMounts.value;
+
+			// A moves to the right pane and B leaves: A's live renderer is re-parented.
+			view.rerender(tree(undefined, sessionA));
+			await waitFor(() => expect(screen.getByTestId("right-pane").contains(hostA)).toBe(true));
+			expect(hostA).toHaveAttribute("data-terminal-activation-phase", "visible");
+			expect(hostB).toHaveAttribute("data-terminal-activation-phase", "parked");
+			expect(xtermMounts.value).toBe(mounts);
+		} finally {
+			window.ao = previousAO;
+		}
+	});
+
+	it("keeps the terminal on screen for a session the snapshot does not list yet", async () => {
+		// A session opened before the snapshot lists it (created through the API,
+		// or in a project the list has not fetched yet): its slot activates an
+		// entry only when it mounts, so disposing it would leave the pane empty
+		// (and the startup loader up) until the user navigated away and back.
+		const view = renderCachedPane({ session: sessionA, sessions: [sessionB] });
+		try {
+			const terminalA = await waitFor(() => activeXterm());
+			act(() => {
+				view.queryClient.setQueryData(workspaceQueryKey, workspaceWithSessions([{ ...sessionB, title: "renamed" }]));
+			});
+			await act(async () => {});
+			expect(terminalA.isConnected).toBe(true);
+			expect(activeXterm()).toBe(terminalA);
+			expect(xtermUnmounts.value).toBe(0);
+
+			// Leaving it disposes it, though no later snapshot arrives: parked,
+			// it would outlive its session until one did.
+			view.show(sessionB);
+			await waitFor(() => expect(activeXterm()).not.toBe(terminalA));
+			await waitFor(() => expect(terminalA.isConnected).toBe(false));
+			expect(xtermUnmounts.value).toBe(1);
+		} finally {
+			view.restore();
+		}
+	});
+
+	it("disposes a terminal opened before the snapshot lists its session when it leaves the screen", async () => {
+		// No snapshot arrives while it is on screen or after: leaving must not
+		// park it for good.
+		const view = renderCachedPane({ session: sessionA, sessions: [sessionB] });
+		try {
+			const terminalA = await waitFor(() => activeXterm());
+			view.show(sessionB);
+			await waitFor(() => expect(activeXterm()).not.toBe(terminalA));
+			await waitFor(() => expect(terminalA.isConnected).toBe(false));
+			expect(xtermUnmounts.value).toBe(1);
+		} finally {
+			view.restore();
+		}
+	});
+
+	it("parks a terminal opened before the snapshot listed its session once a snapshot lists it", async () => {
+		const view = renderCachedPane({ session: sessionA, sessions: [sessionB] });
+		try {
+			const terminalA = await waitFor(() => activeXterm());
+			act(() => {
+				view.queryClient.setQueryData(workspaceQueryKey, workspaceWithSessions([sessionA, sessionB]));
+			});
+			await act(async () => {});
+			view.show(sessionB);
+			await waitFor(() => expect(activeXterm()).not.toBe(terminalA));
+			expect(terminalA.isConnected).toBe(true);
+			expect(xtermUnmounts.value).toBe(0);
+
+			view.show(sessionA);
+			await waitFor(() => expect(activeXterm()).toBe(terminalA));
+		} finally {
+			view.restore();
+		}
+	});
 });
 
 describe("terminal restore", () => {
@@ -1751,6 +1938,14 @@ describe("terminal restore", () => {
 		} finally {
 			view.restore();
 		}
+	});
+
+	it("shows the recorded startup failure rather than guessing an exit reason", () => {
+		const view = renderPane({ ...worker, isTerminated: true, status: "terminated", provisionState: "failed", provisionError: "Workspace checkout failed", terminalHandleId: "term-1" });
+		try {
+			expect(screen.getByText("Session failed to start")).toBeInTheDocument();
+			expect(screen.getByText("Workspace checkout failed")).toBeInTheDocument();
+		} finally { view.restore(); }
 	});
 });
 

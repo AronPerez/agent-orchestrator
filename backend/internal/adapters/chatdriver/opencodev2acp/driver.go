@@ -114,9 +114,10 @@ func sessionOptions(settings ports.ChatTurnSettings) []acpdriver.SessionOption {
 		options = append(options, acpdriver.SessionOption{ID: "model", Value: settings.Model})
 	}
 	// Selecting a model may reset its variant, so effort is deliberately applied
-	// after the provider's model option.
+	// after the provider's model option. A saved level the model lacks is
+	// refused, so it is optional.
 	if settings.Effort != "" {
-		options = append(options, acpdriver.SessionOption{ID: "effort", Value: settings.Effort})
+		options = append(options, acpdriver.SessionOption{ID: "effort", Value: settings.Effort, Optional: true})
 	}
 	if len(options) == 0 {
 		return nil

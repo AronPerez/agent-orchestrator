@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { aoBridge } from "../../lib/bridge";
 import type { ConversationActivity } from "../../types/conversation";
 import { ElicitationDock } from "./ElicitationDock";
+import codexInput from "../../../../../backend/internal/adapters/chatdriver/codexappserver/testdata/user_input.json";
 
 function activity(detail: ConversationActivity["detail"]): ConversationActivity {
 	return {
@@ -410,5 +411,318 @@ describe("ElicitationDock", () => {
 		);
 		expect(screen.getByRole("alert")).toHaveTextContent(/unsafe or invalid URL/i);
 		expect(screen.getByRole("button", { name: "Open link" })).toBeDisabled();
+	});
+
+	it("renders Codex question, header and option descriptions and submits the native question id", async () => {
+		const user = userEvent.setup();
+		const onResolve = vi.fn();
+		render(<ElicitationDock activity={activity({ ...codexInput.detail, inputMode: "form", schema: { ...codexInput.detail.schema, type: "object" } })} onResolve={onResolve} />);
+		expect(screen.getAllByText(codexInput.params.questions[0].question).length).toBeGreaterThan(0);
+		expect(screen.getByRole("group", { name: "Direction *" })).toBeVisible();
+		expect(screen.getByText("Use the native protocol")).toBeVisible();
+		expect(screen.getByText("Keep the bridge")).toBeVisible();
+		expect(screen.queryByText("Do you want to run this command?")).not.toBeInTheDocument();
+		expect(onResolve).not.toHaveBeenCalled();
+		await user.click(screen.getByRole("radio", { name: /Bridge/ }));
+		await user.click(screen.getByRole("button", { name: "Continue" }));
+		expect(onResolve).toHaveBeenCalledExactlyOnceWith("request-1", "accept", { first_value: "Bridge" });
+	});
+
+	it("can answer a Codex Other question with free text without inventing an option", async () => {
+		const user = userEvent.setup();
+		const onResolve = vi.fn();
+		render(<ElicitationDock activity={activity({
+			...codexInput.detail,
+			inputMode: "form",
+			schema: {
+				...codexInput.detail.schema,
+				type: "object",
+				required: [],
+				properties: {
+					...codexInput.detail.schema.properties,
+					codex_other_0: { type: "string", title: "Direction — other answer or additional details", description: codexInput.detail.message },
+				},
+			},
+		})} onResolve={onResolve} />);
+		await user.type(screen.getByRole("textbox", { name: /other answer or additional details/ }), "SDK wrapper");
+		await user.click(screen.getByRole("button", { name: "Continue" }));
+		expect(onResolve).toHaveBeenCalledExactlyOnceWith("request-1", "accept", { codex_other_0: "SDK wrapper" });
+		expect(screen.getAllByRole("radio")).toHaveLength(2);
+	});
+
+	it("keeps a Codex choice and its additional details independent in the redesigned card", async () => {
+		const user = userEvent.setup();
+		const onResolve = vi.fn();
+		render(<ElicitationDock activity={activity({
+			...codexInput.detail,
+			inputMode: "form",
+			schema: {
+				...codexInput.detail.schema,
+				type: "object",
+				required: [],
+				properties: {
+					...codexInput.detail.schema.properties,
+					codex_other_0: { type: "string", title: "Direction — other answer or additional details", description: codexInput.detail.message },
+				},
+			},
+		})} onResolve={onResolve} />);
+		const details = screen.getByRole("textbox", { name: /other answer or additional details/ });
+		await user.type(details, "Keep the typed transport");
+		await user.click(screen.getByRole("radio", { name: /Native/ }));
+		expect(details).toHaveValue("Keep the typed transport");
+		await user.type(details, " and ACK ownership");
+		expect(screen.getByRole("radio", { name: /Native/ })).toBeChecked();
+		await user.click(screen.getByRole("button", { name: "Continue" }));
+		expect(onResolve).toHaveBeenCalledExactlyOnceWith("request-1", "accept", {
+			first_value: "Native",
+			codex_other_0: "Keep the typed transport and ACK ownership",
+		});
+	});
+
+	it.each([ ["Skip", "decline"], ["Cancel", "cancel"] ] as const)("keeps Codex %s explicit in the redesigned card", async (button, action) => {
+		const user = userEvent.setup();
+		const onResolve = vi.fn();
+		render(<ElicitationDock activity={activity({ ...codexInput.detail, inputMode: "form", schema: { ...codexInput.detail.schema, type: "object" } })} onResolve={onResolve} />);
+		expect(onResolve).not.toHaveBeenCalled();
+		await user.click(screen.getByRole("button", { name: button }));
+		expect(onResolve).toHaveBeenCalledExactlyOnceWith("request-1", action, undefined);
+	});
+
+	it("shows the full single-question message above the options instead of its topic label", () => {
+		const prompt = "Where should we move the untracked specification file before removing the old worktree? Keep it available as a reference for the test plan.\nChoose the location that works best for you.";
+		render(
+			<ElicitationDock
+				activity={activity({
+					inputMode: "form",
+					message: prompt,
+					schema: {
+						type: "object",
+						properties: {
+							question_0: {
+								type: "string",
+								title: "Spec file",
+								oneOf: [{ const: "Keep", title: "Move it here, untracked" }],
+							},
+						},
+					},
+				})}
+				onResolve={vi.fn()}
+			/>,
+		);
+
+		const question = screen.getByText(prompt, { exact: true, normalizer: (text) => text });
+		expect(question).toBeVisible();
+		expect(question.compareDocumentPosition(screen.getByRole("radio")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.getByRole("group", { name: /Where should we move/ })).toBeInTheDocument();
+	});
+
+	it("shows each full question description when navigating a multi-question form", async () => {
+		const user = userEvent.setup();
+		const firstPrompt = "Which implementation approach should we use for this project?";
+		const secondPrompt = "Which language should we use for the implementation?";
+		render(
+			<ElicitationDock
+				activity={activity({
+					inputMode: "form",
+					message: "Please answer the following questions.",
+					schema: {
+						...claudeQuestions,
+						properties: {
+							...claudeQuestions.properties,
+							question_0: { ...claudeQuestions.properties.question_0, description: firstPrompt },
+							question_1: { ...claudeQuestions.properties.question_1, description: secondPrompt },
+						},
+					},
+				})}
+				onResolve={vi.fn()}
+			/>,
+		);
+
+		expect(screen.getByRole("group", { name: firstPrompt })).toBeVisible();
+		expect(screen.queryByText("Please answer the following questions.")).not.toBeInTheDocument();
+		await user.click(screen.getByRole("radio", { name: /Native/ }));
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		expect(screen.getByRole("group", { name: secondPrompt })).toBeVisible();
+		expect(screen.queryByText(firstPrompt)).not.toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Back" }));
+		expect(screen.getByRole("group", { name: firstPrompt })).toBeVisible();
+	});
+
+	it("keeps a generic form's name_custom field independent of name", async () => {
+		const user = userEvent.setup();
+		const onResolve = vi.fn().mockResolvedValue(undefined);
+		render(
+			<ElicitationDock
+				activity={activity({
+					inputMode: "form",
+					schema: {
+						type: "object",
+						required: ["name"],
+						properties: {
+							name: { type: "string", title: "Name" },
+							name_custom: { type: "string", title: "Alias" },
+						},
+					},
+				})}
+				onResolve={onResolve}
+			/>,
+		);
+
+		// Without the adapter's marker, name_custom never stands in for name.
+		await user.type(screen.getByLabelText("Alias"), "Al");
+		await user.click(screen.getByRole("button", { name: "Continue" }));
+		expect(screen.getByText("This field is required.")).toBeInTheDocument();
+		expect(onResolve).not.toHaveBeenCalled();
+
+		await user.type(screen.getByLabelText(/^Name/), "Alice");
+		await user.type(screen.getByLabelText("Alias"), "ias");
+		await user.click(screen.getByRole("button", { name: "Continue" }));
+		expect(onResolve).toHaveBeenCalledWith("request-1", "accept", { name: "Alice", name_custom: "Alias" });
+	});
+
+	it("picks a choice with its number key and jumps to Other with 0", async () => {
+		const user = userEvent.setup();
+		render(
+			<ElicitationDock
+				activity={activity({ inputMode: "form", schema: claudeQuestions })}
+				onResolve={vi.fn()}
+			/>,
+		);
+
+		screen.getAllByRole("radio")[0]?.focus();
+		await user.keyboard("2");
+		expect(screen.getAllByRole("radio")[1]).toBeChecked();
+		await user.keyboard("0");
+		expect(screen.getByLabelText("Other approach")).toHaveFocus();
+	});
+
+	it("sends with Enter on a choice and clears Other when a choice is picked", async () => {
+		const user = userEvent.setup();
+		// Only a marked "Other" field is the alternative to its question's choices.
+		const marked = {
+			...claudeQuestions,
+			properties: {
+				...claudeQuestions.properties,
+				question_0_custom: {
+					...claudeQuestions.properties.question_0_custom,
+					_meta: { _askUserQuestionCustomAnswer: { questionId: "question_0", isCustomAnswer: true } },
+				},
+			},
+		};
+		render(
+			<ElicitationDock
+				activity={activity({ inputMode: "form", schema: marked })}
+				onResolve={vi.fn()}
+			/>,
+		);
+
+		await user.type(screen.getByLabelText("Other approach"), "Something custom");
+		screen.getAllByRole("radio")[0]?.focus();
+		await user.keyboard("1");
+		expect(screen.getByLabelText("Other approach")).toHaveValue("");
+		await user.keyboard("{Enter}");
+		expect(screen.getByLabelText("Other language")).toBeInTheDocument();
+	});
+
+	it("answers every question from the keyboard alone", async () => {
+		const user = userEvent.setup();
+		const onResolve = vi.fn().mockResolvedValue(undefined);
+		render(
+			<ElicitationDock
+				activity={activity({ inputMode: "form", schema: claudeQuestions })}
+				onResolve={onResolve}
+			/>,
+		);
+
+		// Focus is placed once; Enter swaps the question under it, and the next
+		// number key still has to land in the card.
+		screen.getAllByRole("radio")[0]?.focus();
+		await user.keyboard("1{Enter}");
+		expect(screen.getByRole("radio", { name: /Go/ })).toHaveFocus();
+		await user.keyboard("2{Enter}");
+		expect(onResolve).toHaveBeenCalledWith("request-1", "accept", {
+			question_0: "Native",
+			question_1: "TypeScript",
+		});
+	});
+
+	it("keeps focus in the card when Back leaves the first question", async () => {
+		const user = userEvent.setup();
+		render(
+			<ElicitationDock
+				activity={activity({ inputMode: "form", schema: claudeQuestions })}
+				onResolve={vi.fn()}
+			/>,
+		);
+
+		screen.getAllByRole("radio")[0]?.focus();
+		await user.keyboard("1{Enter}");
+		screen.getByRole("button", { name: "Back" }).focus();
+		await user.keyboard("{Enter}");
+		expect(screen.getByRole("radio", { name: /Native/ })).toHaveFocus();
+	});
+
+	it("keeps multi-question generic forms in a scrollable body with pinned footer", () => {
+		const genericSchema = {
+			type: "object" as const,
+			properties: {
+				scope: {
+					type: "string",
+					title: "Scope",
+					description: "Which scope?",
+					oneOf: [
+						{ const: "entries", title: "Only entries" },
+						{ const: "all", title: "All crontab" },
+					],
+				},
+				scope_other: { type: "string", title: "Scope (other)" },
+				location: {
+					type: "string",
+					title: "Code location",
+					description: "Where to put code?",
+					oneOf: [
+						{ const: "tool", title: "Own tool" },
+						{ const: "repo", title: "In repo" },
+					],
+				},
+				location_other: { type: "string", title: "Code location (other)" },
+			},
+		};
+
+		render(
+			<ElicitationDock
+				activity={activity({ inputMode: "form", schema: genericSchema })}
+				onResolve={vi.fn()}
+			/>,
+		);
+
+		const scrollBody = screen.getByTestId("elicitation-scroll-body");
+		expect(scrollBody).toHaveClass("chat-composer-scrollbar", "overflow-y-auto");
+
+		expect(screen.getByRole("group", { name: /Scope/ })).toBeInTheDocument();
+		expect(screen.getByLabelText("Scope (other)")).toBeInTheDocument();
+		expect(screen.getByRole("group", { name: /Code location/ })).toBeInTheDocument();
+		expect(screen.getByLabelText("Code location (other)")).toBeInTheDocument();
+
+		expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Skip" })).toBeInTheDocument();
+		const continueBtn = screen.getByRole("button", { name: "Continue" });
+		expect(continueBtn).toBeInTheDocument();
+		expect(scrollBody).not.toContainElement(continueBtn);
+	});
+
+	it("keeps an open failure beside the actions when a long URL scrolls", async () => {
+		const user = userEvent.setup();
+		vi.spyOn(aoBridge.app, "openExternal").mockRejectedValue(new Error("refused"));
+		const onResolve = vi.fn();
+		const longURL = `https://console.anthropic.com/oauth/authorize?${"scope=org%3Acreate_api_key&".repeat(40)}`;
+		render(<ElicitationDock activity={activity({ inputMode: "url", url: longURL, message: "Sign in" })} onResolve={onResolve} />);
+
+		await user.click(screen.getByRole("button", { name: "Open console.anthropic.com" }));
+
+		const error = await screen.findByRole("alert");
+		expect(error).toHaveTextContent("The link could not be opened. Nothing was approved.");
+		expect(screen.getByTestId("elicitation-scroll-body")).not.toContainElement(error);
+		expect(onResolve).not.toHaveBeenCalled();
 	});
 });

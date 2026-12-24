@@ -9575,6 +9575,8 @@ function groupHasHumanPrompt(group: TimelineGroup): boolean {
 
 function settledTurnDuration(turn: ConversationTurn): number | undefined {
 	if (!turn.completedAt) return undefined;
+	// A failed turn with no start never ran: its wait in the queue is not work.
+	if (turn.state === "failed" && !turn.startedAt) return undefined;
 	const startedAt = Date.parse(turn.startedAt ?? turn.requestedAt);
 	const completedAt = Date.parse(turn.completedAt);
 	if (!Number.isFinite(startedAt) || !Number.isFinite(completedAt)) return undefined;

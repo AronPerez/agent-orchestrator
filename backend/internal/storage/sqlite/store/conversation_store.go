@@ -5810,6 +5810,7 @@ func turnToDomain(row gen.ConversationTurn) domain.ConversationTurn {
 	if row.RetryOfTurnID.Valid {
 		turn.RetryOfTurnID = row.RetryOfTurnID.String
 	}
+	turn.DeliveredWithTurnID = row.PromotedToTurnID.String
 	if row.ReleasedAfterSequence.Valid {
 		turn.ReleasedAfterSequence = row.ReleasedAfterSequence.Int64
 	}

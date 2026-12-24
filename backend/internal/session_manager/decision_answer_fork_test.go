@@ -4,13 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	browsersvc "github.com/aoagents/agent-orchestrator/backend/internal/service/browser"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
 // heldSwitchChat pauses an account switch between the stopped source and the
@@ -113,6 +119,78 @@ func TestDeliverDecisionAnswerToAnExitedSessionDependsOnTheOperationInProgress(t
 				t.Fatalf("an exited session was sent the answer: %+v %v", launcher.idleMessages, launcher.relayed)
 			}
 		})
+	}
+}
+
+// Delivery asks whether an exited orchestrator is gone by sending to it again,
+// possibly in other words than its chat holds. A crash must be refused before
+// the words are compared, or the answer stays held.
+func TestDeliverDecisionAnswerToACrashedOrchestratorIgnoresTheWordsItsChatHolds(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	st := sqlitetest.MustOpenAt(t, dataDir)
+	if err := st.UpsertProject(ctx, domain.ProjectRecord{
+		ID: string(chatTestProject), Path: dataDir, Config: testRoleAgents(), RegisteredAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	agent := newIntegrationChatConversation("provider-thread")
+	records := lifecycle.New(st, nil)
+	var nextID atomic.Int64
+	chat := chatsvc.New(chatsvc.Options{
+		Store: st, Sessions: st, Activity: records,
+		Drivers: integrationChatRegistry{domain.HarnessClaudeCode: integrationChatDriver{
+			harness: domain.HarnessClaudeCode, start: func() ports.ChatConversation { return agent },
+		}},
+		Log:   slog.New(slog.DiscardHandler),
+		NewID: func() string { return fmt.Sprintf("crash-%d", nextID.Add(1)) },
+	})
+	t.Cleanup(func() { chat.StopAll(context.Background()) })
+	manager := New(Deps{
+		Runtime: &fakeRuntime{}, Agents: fakeAgents{}, Workspace: &fakeWorkspace{path: t.TempDir()},
+		Store: st, Messenger: &fakeMessenger{}, Chat: realQueueDrainLauncher{integrationChatLauncher{service: chat}},
+		Lifecycle: records, DataDir: dataDir,
+		LookPath: func(string) (string, error) { return "/bin/true", nil },
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	manager.browserCapabilities = browsersvc.NewAuthority()
+	manager.runBackground = func(work func()) { work() }
+	rec, _, _, err := manager.Spawn(ctx, ports.SpawnConfig{
+		ProjectID: chatTestProject, Kind: domain.KindOrchestrator, RequestedMode: domain.SessionModeChat, Async: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliver := func(words string) error {
+		return manager.DeliverDecisionAnswer(ctx, rec.ID, words, "dent-1", time.Now())
+	}
+	if err := deliver("the asking session is busy"); err != nil {
+		t.Fatalf("first send = %v", err)
+	}
+	if err := deliver("the asking session ended"); !errors.Is(err, domain.ErrClientMessageConflict) {
+		t.Fatalf("other words while the agent runs = %v, want a conflict", err)
+	}
+
+	if err := agent.Close(); err != nil { // the agent process dies
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		current, _, err := st.GetSession(ctx, rec.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.Activity.State == domain.ActivityExited {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("activity after the crash = %q, want exited", current.Activity.State)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := deliver("the asking session ended"); !errors.Is(err, ErrAgentExited) {
+		t.Fatalf("other words after the crash = %v, want ErrAgentExited", err)
 	}
 }
 
