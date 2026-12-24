@@ -387,7 +387,9 @@ const recorderTruncationMarker = "\n[... truncated by AO ...]\n"
 // and surrounding space trimmed. It trims on both sides of sanitizing, so a
 // recorded request canonicalizes to itself.
 func canonicalBrief(text string) string {
-	return strings.TrimSpace(domain.SanitizeControlChars(strings.TrimSpace(text)))
+	// The prompt hook may take paste tags in a brief for Claude Code's own and
+	// drop them, so they count on neither side.
+	return strings.TrimSpace(domain.SanitizeControlChars(strings.TrimSpace(domain.WithoutPasteMarkup(text))))
 }
 
 // briefHash is the fingerprint of a canonical brief: a short hash of the whole

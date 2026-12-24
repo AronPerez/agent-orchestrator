@@ -272,6 +272,10 @@ func nativePromptSignal(prompt ports.NativeMessage) ports.ActivitySignal {
 	signal.ConversationCheckpointOrigin = domain.ConversationCheckpointOriginHuman
 	signal.LatestUserPrompt = text
 	signal.TurnUserRequest = text
+	if domain.WordsFollowSessionDelivery(prompt.Text) {
+		// As the prompt hook does, keep the id the sender waits for.
+		signal.CoordinationID, _ = domain.SessionDeliveryID(prompt.Text)
+	}
 	return signal
 }
 

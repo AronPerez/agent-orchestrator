@@ -205,6 +205,17 @@ func TestNativeSessionKeepsCoordinationOutOfTheUserPrompt(t *testing.T) {
 	}
 }
 
+func TestNativeSessionKeepsWordsTypedAfterADelivery(t *testing.T) {
+	text := domain.WrapSessionDelivery("session-send:1", "[from repo-2] add a retry") + "\nalso look at the exporter"
+
+	got := nativePromptSignal(ports.NativeMessage{Text: text, At: nativeSpawnedAt})
+
+	if got.CoordinationID != "session-send:1" || got.ConversationCheckpointOrigin != domain.ConversationCheckpointOriginHuman ||
+		got.LatestUserPrompt != text || got.TurnUserRequest != text {
+		t.Fatalf("signal = %#v", got)
+	}
+}
+
 func TestNativeSessionCapsMessageText(t *testing.T) {
 	snapshot := nativeSnapshot("/work")
 	snapshot.Messages = turn(ports.NativeMessage{}, ports.NativeMessage{Text: strings.Repeat("é", maxNativeMessageText), At: nativeSpawnedAt.Add(time.Second)})

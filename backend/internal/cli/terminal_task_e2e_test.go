@@ -390,9 +390,14 @@ func TestTerminalTaskStatusFollowsAGoalASessionSent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Words typed after a delivery make the whole prompt the person's.
+			want := ""
+			if name == "a goal then typed text" {
+				want = prompt
+			}
 			for _, turn := range turns {
-				if turn.UserRequest != "" {
-					t.Fatalf("recorded request = %q, want none", turn.UserRequest)
+				if turn.UserRequest != want {
+					t.Fatalf("recorded request = %q, want %q", turn.UserRequest, want)
 				}
 			}
 		})
@@ -435,6 +440,45 @@ func TestTerminalTaskStatusFollowsAGoalASessionSent(t *testing.T) {
 			t.Fatalf("latest turn = %s, want done", got)
 		}
 	})
+}
+
+// The recorder takes a pair of paste tags for Claude Code's own wrapper, so the
+// recorded request is the goal without them.
+func TestTerminalTaskStatusFollowsAGoalHoldingAPairOfPasteTags(t *testing.T) {
+	long := strings.Repeat("read the importer and say what you find. ", 1000)
+	for name, message := range map[string]string{
+		"with its own id":         `[from repo-2] what does <pasted_content id="x1">this</pasted_content id="x1"> do?`,
+		"with the wrapper's id":   "[from repo-2] what does\n<pasted_content id=\"fb71\">\nthis\n</pasted_content id=\"fb71\">\ndo?",
+		"in a goal shortened too": `[from repo-2] <pasted_content id="x1">first</pasted_content id="x1"> ` + long + "then stop",
+	} {
+		for _, how := range []struct {
+			name    string
+			harness domain.AgentHarness
+			wrap    bool
+		}{
+			{"typed", domain.HarnessClaudeCode, false},
+			{"in a pasted block", domain.HarnessClaudeCode, true},
+			{"by an agent that keeps the tags", domain.HarnessCodex, false},
+		} {
+			t.Run(name+", "+how.name, func(t *testing.T) {
+				prompt := domain.WrapSessionDelivery("session-send:1", message)
+				if how.wrap {
+					prompt = "<pasted_content id=\"fb71\">\n" + prompt + "\n</pasted_content id=\"fb71\">"
+				}
+				lab := newTerminalTaskLab(t, how.harness)
+				id := lab.goal(message)
+				lab.hook("user-prompt-submit", map[string]string{"prompt": prompt})
+				if got := lab.status(id); got != taskStatusRunning {
+					t.Fatalf("status during the turn = %s, want running", got)
+				}
+				lab.hook("stop", map[string]string{"last_assistant_message": "read"})
+				if got := lab.status(id); got != taskStatusDone {
+					t.Fatalf("status = %s, want done", got)
+				}
+				lab.requireUnclaimed()
+			})
+		}
+	}
 }
 
 func TestTerminalTaskStatusFollowsAGoalEndingLikeAReportFooter(t *testing.T) {
