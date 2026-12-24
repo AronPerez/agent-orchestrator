@@ -91,6 +91,7 @@ func TestLostNoticeIsSentAgain(t *testing.T) {
 		{"closed before delivery", domain.TurnStateFailed, domain.TurnErrorNeverDelivered},
 		{"wake failed", domain.TurnStateFailed, "could not wake the agent: provider exited"},
 		{"stopped", domain.TurnStateInterrupted, ""},
+		{"failed before it started", domain.TurnStateFailed, "conversation: steer delivery uncertain"},
 	}
 	for _, tc := range lostNotices {
 		for _, closed := range closes {
@@ -118,7 +119,7 @@ func TestLostNoticeIsSentAgain(t *testing.T) {
 	}
 }
 
-// Anything that may have reached the agent, or was withdrawn, is not sent again.
+// A turn that started, ran or was withdrawn is not sent again.
 func TestReceivedNoticeIsNotSentAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -129,7 +130,6 @@ func TestReceivedNoticeIsNotSentAgain(t *testing.T) {
 		{"running", domain.TurnStateRunning, "", false},
 		{"failed after it started", domain.TurnStateFailed, "controller ended before the turn completed", true},
 		{"stopped after it started", domain.TurnStateInterrupted, "", true},
-		{"uncertain steer", domain.TurnStateFailed, "conversation: steer delivery uncertain", false},
 		{"recovered", domain.TurnStateRecovered, "", false},
 		{"removed by the user", domain.TurnStateCancelled, "", false},
 	} {

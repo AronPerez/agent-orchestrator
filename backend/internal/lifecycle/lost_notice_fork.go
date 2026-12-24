@@ -25,9 +25,6 @@ const (
 	// lostNoticeLimit is how many times one notice may be closed unread before
 	// AO stops sending it for that fact.
 	lostNoticeLimit = 3
-	// wakeFailedPrefix starts the error of a turn whose session could not wake
-	// (service/chat/hibernate.go); such a turn never reached the agent.
-	wakeFailedPrefix = "could not wake the agent: "
 	// movedResendWait is how long a "pull request moved" resend has to record
 	// itself before it is tried again. Longer than the sender's own budget.
 	movedResendWait = 5 * time.Minute
@@ -65,20 +62,10 @@ func (m *Manager) SetPRMovedResender(resend PRMovedResender) {
 	m.prMovedResend = resend
 }
 
-// noticeLost reports that a turn closed without the agent ever receiving it.
-// Other failures may have reached the agent, so they count as delivered: a
-// notice is better missed than given twice. A cancelled turn was withdrawn.
-func noticeLost(turn domain.TurnState, failure string, started bool) bool {
-	if started {
-		return false
-	}
-	switch turn {
-	case domain.TurnStateInterrupted:
-		return true
-	case domain.TurnStateFailed:
-		return failure == domain.TurnErrorNeverDelivered || strings.HasPrefix(failure, wakeFailedPrefix)
-	}
-	return false
+// noticeLost reports that a turn closed without ever starting, the rule review
+// comment notices follow. A cancelled turn was withdrawn and stays gone.
+func noticeLost(turn domain.TurnState, started bool) bool {
+	return !started && (turn == domain.TurnStateFailed || turn == domain.TurnStateInterrupted)
 }
 
 // noticeFact is what a notice is about, so that its tries are counted per
@@ -285,12 +272,12 @@ const (
 )
 
 func readOwedFate(ctx context.Context, chat reviewNoticeChatStore, owed owedNotice) (owedFate, error) {
-	turn, failure, started, found, err := chat.ReviewNoticeChatDelivery(ctx, owed.Session, owed.ClientID)
+	turn, _, started, found, err := chat.ReviewNoticeChatDelivery(ctx, owed.Session, owed.ClientID)
 	// Not found may be a message still waiting for a controller handoff.
 	if err != nil || !found || turn == domain.TurnStateQueued {
 		return owedWaits, err
 	}
-	if !noticeLost(turn, failure, started) {
+	if !noticeLost(turn, started) {
 		return owedDone, nil
 	}
 	return owedLost, nil
