@@ -93,6 +93,27 @@ func (d teamDelivery) answer(callID string, option int) domain.DecisionCall {
 	return answered
 }
 
+// raiseFrom raises another team request from the turn.
+func (d teamDelivery) raiseFrom(turnID, title string) domain.DecisionCall {
+	d.t.Helper()
+	input := teamRequestInput()
+	input.OriginTurnID, input.Title = turnID, title
+	call, err := d.fixture.service.Raise(context.Background(), Actor{Session: d.fixture.orch}, input)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return call
+}
+
+// carry answers a request, delivers it and settles the turn that got it.
+func (d teamDelivery) carry(callID, turnID string, state domain.TurnState) {
+	d.t.Helper()
+	answered := d.answer(callID, 1)
+	d.pass(0, d.fixture.orch, nil, 0)
+	d.addTurn(turnID, "decision:"+answered.StandingEntryID)
+	d.settleTurn(turnID, state)
+}
+
 // wantMessage checks the last message sent and that the delivery is settled.
 func (d teamDelivery) wantMessage(callID string, to domain.SessionID, staleLine string) {
 	d.t.Helper()
@@ -138,6 +159,45 @@ func TestDelivererMarksATeamAnswerForAStoppedGoal(t *testing.T) {
 			call := d.answer(d.raise().ID, 1)
 			tc.turns(d)
 			d.pass(24*time.Hour, d.fixture.orch, nil, 0)
+			d.wantMessage(call.ID, d.fixture.orch, tc.stale)
+		})
+	}
+}
+
+func TestDelivererMarksATeamAnswerWhenTheGoalStoppedOnAnotherRequest(t *testing.T) {
+	for name, tc := range map[string]struct {
+		goal  func(teamDelivery) domain.DecisionCall // returns the request answered last
+		stale string
+	}{
+		"the other answer's turn completed": {goal: func(d teamDelivery) domain.DecisionCall {
+			other, late := d.raiseFrom(teamTurn, "Team A?"), d.raiseFrom(teamTurn, "Team B?")
+			d.carry(other.ID, "answer-1", domain.TurnStateCompleted)
+			return late
+		}},
+		"the other answer's turn stopped": {goal: func(d teamDelivery) domain.DecisionCall {
+			other, late := d.raiseFrom(teamTurn, "Team A?"), d.raiseFrom(teamTurn, "Team B?")
+			d.carry(other.ID, "answer-1", domain.TurnStateInterrupted)
+			return late
+		}, stale: staleStoppedLine},
+		"a request raised by that turn had its turn stopped": {goal: func(d teamDelivery) domain.DecisionCall {
+			other, late := d.raiseFrom(teamTurn, "Team A?"), d.raiseFrom(teamTurn, "Team B?")
+			d.carry(other.ID, "answer-1", domain.TurnStateCompleted)
+			d.carry(d.raiseFrom("answer-1", "Team C?").ID, "answer-2", domain.TurnStateCancelled)
+			return late
+		}, stale: staleStoppedLine},
+		"raised by a retry of the goal turn": {goal: func(d teamDelivery) domain.DecisionCall {
+			other := d.raiseFrom(teamTurn, "Team A?")
+			d.settleTurn(teamTurn, domain.TurnStateInterrupted)
+			d.retry(teamTurn, "turn-8")
+			late := d.raiseFrom("turn-8", "Team B?")
+			d.carry(other.ID, "answer-1", domain.TurnStateInterrupted)
+			return late
+		}, stale: staleStoppedLine},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newTeamDelivery(t)
+			call := d.answer(tc.goal(d).ID, 1)
+			d.pass(0, d.fixture.orch, nil, 0)
 			d.wantMessage(call.ID, d.fixture.orch, tc.stale)
 		})
 	}

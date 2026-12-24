@@ -56,6 +56,7 @@ type DeliveryStore interface {
 	ConversationMessageByClientID(context.Context, string, string) (domain.ConversationMessage, bool, error)
 	TurnByID(context.Context, string) (domain.ConversationTurn, error)
 	RetryTurnIDForSource(context.Context, string, string) (string, bool, error)
+	ListDecisionCallsByOriginTurn(context.Context, []string) ([]domain.DecisionCall, error)
 }
 
 // DelivererDeps configures decision answer delivery.
