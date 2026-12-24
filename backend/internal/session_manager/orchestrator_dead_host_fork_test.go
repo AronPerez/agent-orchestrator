@@ -181,7 +181,7 @@ func TestOrchestratorWithAKilledChatHostCanBeRestartedOrArchived(t *testing.T) {
 				if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err != nil {
 					t.Fatalf("archive: %v", err)
 				}
-				lab.requireTurn("archived", lab.queued, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+				lab.requireTurn("archived", lab.queued, domain.TurnStateFailed, lab.first.ID, domain.TurnErrorNeverDelivered)
 			} else {
 				if err := lab.manager.RetireForReplacement(ctx, lab.first.ID); err != nil {
 					t.Fatalf("restart: %v", err)

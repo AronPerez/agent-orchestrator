@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
@@ -33,6 +34,8 @@ type Store struct {
 	qr                    *gen.Queries // bound to the reader pool
 	writeMu               *contextMutex
 	usageTelemetryAllowed func() bool
+	// onUndelivered is told of closes that left messages undelivered; guarded by writeMu.
+	onUndelivered func(domain.SessionID, time.Time)
 	// The session search index lives in its own file, search.db
 	// (storage/sqlite/search_db.go), and is optional: nothing outside search
 	// touches it. searchDB is its single writer; searchReadDB is a separate

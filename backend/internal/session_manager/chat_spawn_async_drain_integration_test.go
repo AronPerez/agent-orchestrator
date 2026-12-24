@@ -655,7 +655,7 @@ func TestArchiveOrchestratorWaitsForItsAgentToStop(t *testing.T) {
 			} else if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err != nil {
 				t.Fatalf("second archive, after the agent ended: %v", err)
 			} else {
-				lab.requireTurn("archived", lab.queued, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+				lab.requireTurn("archived", lab.queued, domain.TurnStateFailed, lab.first.ID, domain.TurnErrorNeverDelivered)
 			}
 			rec, _, err := lab.store.GetSession(ctx, lab.first.ID)
 			if err != nil || !rec.IsTerminated {
@@ -712,7 +712,7 @@ func TestArchiveOrchestratorWaitsForItsAgentToStop(t *testing.T) {
 		}
 		lab.requireAgentStopped()
 		lab.requireTurn("archived", lab.running, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
-		lab.requireTurn("archived", lab.queued, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+		lab.requireTurn("archived", lab.queued, domain.TurnStateFailed, lab.first.ID, domain.TurnErrorNeverDelivered)
 	})
 
 	t.Run("its chat host is already gone", func(t *testing.T) {
@@ -861,7 +861,7 @@ func (l *orchestratorRestartLab) requireDropped(step string, person string) {
 		l.t.Fatalf("%s: old orchestrator = terminated %v (%v), want ended", step, rec.IsTerminated, err)
 	}
 	for _, id := range []string{l.queued, person} {
-		l.requireTurn(step, id, domain.TurnStateFailed, l.first.ID, restartedTurnError)
+		l.requireTurn(step, id, domain.TurnStateFailed, l.first.ID, domain.TurnErrorNeverDelivered)
 	}
 }
 

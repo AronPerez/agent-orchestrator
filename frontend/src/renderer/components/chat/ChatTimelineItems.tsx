@@ -155,6 +155,7 @@ import { useSettings } from "../../hooks/useSettings";
 import { aoToolView, formatMcpToolDisplay, mcpToolArguments, mcpToolName, type AOToolView, type McpIconKind } from "../../lib/mcp-tool";
 import { isWebLink, openLinkInSystemBrowser } from "../../lib/external-link-policy";
 import { useComposerTokenRenderer } from "./sentComposerTokens";
+import { UNDELIVERED_COPY, UNDELIVERED_ERROR, undeliveredReceiver } from "./undelivered";
 import { ActivityTitle, ArtifactLinkReport, ChatMarkdown, ReplyArtifactCards, SessionLabelLink, useChatFileDefaultOpen, UserMarkdown } from "./ChatMarkdown";
 import { HighlightedCode } from "./HighlightedCode";
 import { ProviderMark } from "./ProviderMark";
@@ -985,6 +986,9 @@ export function formatTurnFailure(error: string | undefined): FormattedTurnFailu
 
 	if (/^controller ended before the turn completed$/i.test(raw)) {
 		return { kind: "stopped", label: TURN_OUTCOME_COPY.unknown.label };
+	}
+	if (raw === UNDELIVERED_ERROR) {
+		return { kind: "stopped", label: UNDELIVERED_COPY.turn };
 	}
 
 	const withoutPrefix = raw.replace(ACP_ERROR_PREFIX, "").trim();
@@ -2147,7 +2151,15 @@ export function OriginMessage({ message, queued }: { message: ConversationMessag
 		? `ao://sessions/${encodeURIComponent(senderProjectId)}/${encodeURIComponent(senderSessionId)}`
 		: undefined;
 	const visibleText = senderSessionId ? stripSteerSenderPrefix(message.text, senderSessionId) : message.text;
-	const label = senderSessionId ? (
+	const undelivered = undeliveredReceiver(message.clientMessageId, message.text);
+	const label = undelivered ? (
+		<>
+			{UNDELIVERED_COPY.row}{" "}
+			<SessionLabelLink href={undelivered.href} className="relative z-10 font-medium text-foreground">
+				{undelivered.name}
+			</SessionLabelLink>
+		</>
+	) : senderSessionId ? (
 		<>
 			Message from{" "}
 			{senderHref ? (
@@ -2171,7 +2183,8 @@ export function OriginMessage({ message, queued }: { message: ConversationMessag
 			queued={queued}
 			icon={senderSessionId ? "agent" : "system"}
 		>
-			<ChatMarkdown text={visibleText} muted safeOrigin className="whitespace-pre-wrap text-sm leading-relaxed" />
+			{/* The undelivered note keeps line breaks inside paragraphs only: its two parts sit one gap apart. */}
+			<ChatMarkdown text={visibleText} muted safeOrigin className={cn("text-sm leading-relaxed", undelivered ? "[&_p]:whitespace-pre-wrap" : "whitespace-pre-wrap")} />
 		</AutomationMessageFrame>
 	);
 }
