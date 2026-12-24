@@ -544,6 +544,7 @@ type commandContext struct {
 	browserResultObserver func(action string, result map[string]any)
 	local                 *localDaemon
 	ledger                domain.StaffingReader
+	queue                 domain.QueuedWorkReader
 	noTaskRoute           bool
 }
 
