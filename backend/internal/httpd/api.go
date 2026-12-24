@@ -116,6 +116,8 @@ type APIDeps struct {
 	ConversationSearch controllers.ConversationSearch
 	// TaskStatus evaluates GET /sessions/{id}/task; nil answers 501.
 	TaskStatus controllers.TaskStatusFunc
+	// Swarms keeps the swarm records. Nil answers the route 501.
+	Swarms controllers.SwarmRecord
 	// Settings is the daemon-owned preference surface.
 	Settings controllers.SettingsService
 	// ClaudeInChrome reports the Claude in Chrome settings page; nil answers 501.
@@ -261,6 +263,7 @@ type API struct {
 	reviews       *controllers.ReviewsController
 	notifications *controllers.NotificationsController
 	reports       *controllers.ReportsController
+	swarms        *controllers.SwarmsController
 	decisions     *controllers.DecisionsController
 	decisionSync  *controllers.DecisionSyncController
 	decisionPeers *controllers.DecisionPeersController
@@ -320,6 +323,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		},
 		sessionForks: &controllers.SessionForksController{Svc: deps.SessionForks, HostID: deps.HostID},
 		sessions: &controllers.SessionsController{
+			Swarms:                   deps.Swarms,
 			Svc:                      deps.Sessions,
 			Projects:                 deps.Projects,
 			Activity:                 deps.Activity,
@@ -353,6 +357,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		reviews:       &controllers.ReviewsController{Svc: deps.Reviews, AutoReview: deps.AutoReview},
 		notifications: &controllers.NotificationsController{Svc: deps.Notifications, Stream: deps.NotificationStream},
 		reports:       &controllers.ReportsController{Svc: deps.Reports},
+		swarms:        &controllers.SwarmsController{Svc: deps.Swarms},
 		decisions:     &controllers.DecisionsController{Svc: deps.Decisions, Turns: callerTurns(deps.Sessions)},
 		decisionSync:  &controllers.DecisionSyncController{Svc: deps.DecisionSync, Devices: syncDeviceRegistry(deps.AccessDevices)},
 		decisionPeers: &controllers.DecisionPeersController{Svc: deps.DecisionPeers},
@@ -369,7 +374,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		shellTerms:    &controllers.ShellTerminalsController{Svc: deps.ShellTerminals},
 		repoSetup:     &controllers.RepoSetupController{Svc: deps.RepoSetup},
 		connectors:    &controllers.ConnectorsController{Svc: deps.Connectors, Log: loggerOrDefault(log)},
-		conversations: &controllers.ConversationsController{Svc: deps.Conversations, BotMentions: deps.BotMentions, Renders: attachmentstore.New(cfg.DataDir), Search: deps.ConversationSearch, UserMessages: userMessageRecorder(deps.Sessions), Models: deps.Agents, DecisionCards: deps.DecisionCards, Tasks: deps.TaskStatus, Staffing: staffingReader(deps.Decisions)},
+		conversations: &controllers.ConversationsController{Svc: deps.Conversations, BotMentions: deps.BotMentions, Renders: attachmentstore.New(cfg.DataDir), Search: deps.ConversationSearch, UserMessages: userMessageRecorder(deps.Sessions), Models: deps.Agents, DecisionCards: deps.DecisionCards, Tasks: deps.TaskStatus, Staffing: staffingReader(deps.Decisions), Swarms: deps.Swarms},
 		settings:      &controllers.SettingsController{Svc: deps.Settings, ClaudeInChrome: deps.ClaudeInChrome, DataDir: cfg.DataDir, Orchestrators: orchestratorModeMarker(deps.Sessions)},
 		access:        &controllers.AccessController{Registry: deps.Access},
 		dev:           &controllers.DevController{Import: deps.DevImport},
@@ -629,6 +634,7 @@ func (a *API) Register(root chi.Router) {
 			a.reviews.Register(r)
 			a.notifications.Register(r)
 			a.reports.Register(r)
+			a.swarms.Register(r)
 			a.decisions.Register(r)
 			a.decisionSync.Register(r)
 			a.decisionPeers.Register(r)

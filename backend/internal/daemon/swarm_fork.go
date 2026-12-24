@@ -1,0 +1,59 @@
+package daemon
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
+	"github.com/aoagents/agent-orchestrator/backend/internal/observe/sentryobs"
+	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
+)
+
+// swarmReader reads goals and workers through the daemon's own routes, with no
+// app request behind them.
+type swarmReader struct {
+	read     controllers.TaskStatusFunc
+	staffing domain.StaffingReader
+	root     http.Handler
+}
+
+func (s *swarmReader) Goal(ctx context.Context, session domain.SessionID, turn string) (domain.TaskStatus, error) {
+	return s.status(ctx, session, turn)
+}
+
+func (s *swarmReader) Worker(ctx context.Context, session domain.SessionID) (domain.TaskStatus, error) {
+	return s.status(domain.WithWorkerRead(ctx), session, "")
+}
+
+func (s *swarmReader) status(ctx context.Context, session domain.SessionID, turn string) (domain.TaskStatus, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1", nil)
+	if err != nil {
+		return domain.TaskStatus{}, err
+	}
+	status, err := s.read(req, s.root, string(session), turn, s.staffing)
+	var api interface{ APIError() (int, string, string) }
+	if errors.As(err, &api) {
+		if _, code, _ := api.APIError(); code == "SESSION_NOT_FOUND" {
+			return status, swarmsvc.ErrSessionGone
+		}
+	}
+	return status, err
+}
+
+// startSwarmRecord keeps the swarm records current until ctx ends.
+func startSwarmRecord(ctx context.Context, svc *swarmsvc.Service, reader *swarmReader, root http.Handler) <-chan struct{} {
+	reader.root = root
+	done := make(chan struct{})
+	if reader.read == nil {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		defer sentryobs.RecoverBackground()
+		svc.Run(ctx)
+	}()
+	return done
+}

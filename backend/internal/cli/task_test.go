@@ -551,6 +551,9 @@ func TestTaskStartOrchestratorWaitsForTheTurnToRun(t *testing.T) {
 	if msg["text"] != "fix calc" {
 		t.Fatalf("message = %q; want the brief unchanged", msg["text"])
 	}
+	if msg["startedFrom"] != "command" {
+		t.Fatalf("startedFrom = %q, want command", msg["startedFrom"])
+	}
 	if !strings.HasPrefix(msg["clientMessageId"], "ao-task-") {
 		t.Fatalf("clientMessageId = %q", msg["clientMessageId"])
 	}
@@ -2281,6 +2284,36 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 		}
 	}
 	handedOn("before", first.ID, first.ID, taskStatusRunning, string(worker.ID), "queued")
+
+	// The swarm record reads a goal with no app request behind it.
+	bare, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://127.0.0.1", nil)
+	must(err)
+	alone, err := daemonTaskStatus(bare, router, string(first.ID), "handed-on-goal", nil)
+	if err != nil || alone.Status != taskStatusRunning || !slices.Equal(alone.SessionIDs, []string{string(first.ID), string(worker.ID)}) || !strings.Contains(alone.Reason, "queued") {
+		t.Fatalf("goal read with no app request = %+v, %v", alone, err)
+	}
+	if !slices.Contains(alone.Turns, "handed-on-goal") {
+		t.Fatalf("goal turns = %v", alone.Turns)
+	}
+	// A worker is read by itself, a terminal one too, and a gone one says so.
+	reading := bare.WithContext(domain.WithWorkerRead(context.Background()))
+	busy, err := daemonTaskStatus(reading, router, string(worker.ID), "", nil)
+	if err != nil || busy.TurnID == "" || busy.Status == taskStatusDone || busy.Status == taskStatusFailed {
+		t.Fatalf("worker read = %+v, %v", busy, err)
+	}
+	terminal, err := store.CreateSession(context.Background(), domain.SessionRecord{
+		ProjectID: "repo", Kind: domain.KindWorker, Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeTUI,
+		CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	})
+	must(err)
+	if got, err := daemonTaskStatus(reading, router, string(terminal.ID), "", nil); err != nil || got.Status == "" {
+		t.Fatalf("terminal worker read = %+v, %v", got, err)
+	}
+	_, err = daemonTaskStatus(reading, router, "repo-999", "", nil)
+	var gone apiResponseError
+	if !errors.As(err, &gone) || gone.ErrorBody.Code != "SESSION_NOT_FOUND" {
+		t.Fatalf("a deleted session read = %v", err)
+	}
 
 	// failed is a goal that ended with the first orchestrator: it keeps its own
 	// error and says how to start it again.

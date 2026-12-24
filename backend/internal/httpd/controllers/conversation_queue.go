@@ -10,6 +10,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
 )
 
 const cancelQueuedTurnPath = "/api/v1/sessions/{sessionId}/conversation/turns/{turnId}/cancel"
@@ -26,15 +27,13 @@ func (c *ConversationsController) cancelQueuedTurn(w http.ResponseWriter, r *htt
 		apispec.NotImplemented(w, r, "POST", cancelQueuedTurnPath)
 		return
 	}
-	err := c.Svc.CancelQueuedTurn(
-		r.Context(),
-		domain.SessionID(chi.URLParam(r, "sessionId")),
-		chi.URLParam(r, "turnId"),
-	)
-	if err != nil {
+	sessionID, turnID := domain.SessionID(chi.URLParam(r, "sessionId")), chi.URLParam(r, "turnId")
+	removed := noteStop(r, c.Swarms, sessionID, swarmsvc.Press{Turn: turnID})
+	if err := c.Svc.CancelQueuedTurn(r.Context(), sessionID, turnID); err != nil {
 		writeQueuedTurnMutationError(w, r, err)
 		return
 	}
+	removed()
 	w.WriteHeader(http.StatusNoContent)
 }
 

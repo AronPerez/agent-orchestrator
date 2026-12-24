@@ -806,7 +806,8 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 	}
 	messagePath := "sessions/" + url.PathEscape(orchestratorID) + "/conversation/messages"
 	clientMessageID := domain.GoalMessageIDPrefix + requestID
-	body := conversationMessageAPIRequest{Text: message, ClientMessageID: clientMessageID, AutomationAuthored: session != "" && source.senderSessionID == ""}
+	body := conversationMessageAPIRequest{Text: message, ClientMessageID: clientMessageID, AutomationAuthored: session != "" && source.senderSessionID == "",
+		StartedFrom: domain.SwarmFromCommand}
 	sendErr := c.postJSON(ctx, messagePath, body, &sent)
 	var apiErr apiResponseError
 	lostReply := sendErr != nil && !errors.As(sendErr, &apiErr)
@@ -1282,6 +1283,8 @@ type taskObservation struct {
 	// turnID is the turn the status describes (after retries), empty for a
 	// terminal session or before the turn exists.
 	turnID string
+	// turns are every turn the task owns, report deliveries included.
+	turns []string
 	// ownFix: the evaluation itself named the recovery (for example a
 	// terminal turn that stopped without a reply), so result.Fix is not the
 	// default "answer the pending request".
@@ -1520,7 +1523,7 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	}
 	res.phase = eval.phase
 	res.reply = reply
-	return taskObservation{result: res, harness: sess.Harness, turnID: eval.turnID, phase: eval.phase, ownFix: eval.fix != "", unsupported: unsupported}
+	return taskObservation{result: res, harness: sess.Harness, turnID: eval.turnID, turns: eval.turns, phase: eval.phase, ownFix: eval.fix != "", unsupported: unsupported}
 }
 
 type taskReport struct {

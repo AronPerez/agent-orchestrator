@@ -8363,6 +8363,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/swarms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the goals sent to orchestrators and the workers each one started, newest first */
+        get: operations["listSwarms"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/github-auth": {
         parameters: {
             query?: never;
@@ -14686,6 +14703,10 @@ export interface components {
             excerpts?: components["schemas"]["ConversationExcerptReferenceRequest"][];
             fileReferences?: components["schemas"]["ConversationFileReferenceRequest"][];
             resources?: components["schemas"]["ConversationResourceContentRequest"][];
+            /** @description On a person's goal, new_task or command. Anything else is ignored. */
+            startedFrom?: string;
+            /** @description On a person's goal, the chat where they pressed Start swarm. Ignored otherwise. */
+            startedInSessionId?: string;
             text: string;
         };
         SendConversationMessageResponse: {
@@ -16085,6 +16106,75 @@ export interface components {
             runId: string;
             /** @description Review verdict: approved or changes_requested. */
             verdict: string;
+        };
+        Swarm: {
+            askedByName?: string;
+            /** @description The session that sent the goal; absent for a person. */
+            askedBySessionId?: string;
+            clientMessageId: string;
+            /** Format: date-time */
+            endedAt?: null | string;
+            goal: string;
+            id: string;
+            projectId: string;
+            reason?: string;
+            /** @description The session that holds the goal now. */
+            recipientSessionId: string;
+            /** Format: date-time */
+            requestedAt: string;
+            /** @description The last answer the goal's session gave. */
+            result?: string;
+            /** @description The session the goal was first sent to. */
+            sentToSessionId: string;
+            /**
+             * @description Where a person asked; absent when unknown.
+             * @enum {string}
+             */
+            startedFrom?: "new_task" | "command";
+            startedInName?: string;
+            /** @description The chat where a person pressed Start swarm. */
+            startedInSessionId?: string;
+            /** @enum {string} */
+            state: "open" | "done" | "failed" | "stopped";
+            /** @description The session that stopped it; absent for a person. */
+            stoppedBySessionId?: string;
+            turnId: string;
+            workers: components["schemas"]["SwarmWorker"][];
+        };
+        SwarmListResponse: {
+            swarms: components["schemas"]["Swarm"][];
+        };
+        SwarmPullRequest: {
+            number?: number;
+            title?: string;
+            url: string;
+        };
+        SwarmUsage: {
+            cachedInputTokens?: null | number;
+            costUsd?: null | number;
+            /** @description False when the total may cover other work or misses some. */
+            exact: boolean;
+            inexactReason?: string;
+            inputTokens?: null | number;
+            model?: string;
+            outputTokens?: null | number;
+        };
+        SwarmWorker: {
+            agent?: string;
+            backlogTaskId?: string;
+            /** @description Names of the files it registered. */
+            files?: string[];
+            name: string;
+            pullRequests?: components["schemas"]["SwarmPullRequest"][];
+            reason?: string;
+            /** @description It existed before the goal, so it has no state, files or token totals. */
+            reused?: boolean;
+            /** @description Absent for a start that was refused. */
+            sessionId?: string;
+            /** @enum {string} */
+            state?: "working" | "finished" | "failed" | "stopped";
+            /** @description Absent when its agent reports no usage. */
+            usage?: components["schemas"]["SwarmUsage"];
         };
         SwitchAgentRequest: {
             /** @description Optional retry key. Reusing it with a different request is rejected. */
@@ -49446,6 +49536,63 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listSwarms: {
+        parameters: {
+            query?: {
+                /** @description Only this project's. A calling session always gets its own project. */
+                projectId?: string;
+                /** @description Only those this session holds, asked for or was started from. */
+                sessionId?: string;
+                /** @description Only the goal sent with this client message id. */
+                clientMessageId?: string;
+                state?: "open" | "done" | "failed" | "stopped";
+                /** @description At most this many, newest first. Default 50, at most 200. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SwarmListResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };

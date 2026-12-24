@@ -1,0 +1,571 @@
+// Package swarm keeps the record of each goal and the workers it started.
+package swarm
+
+import (
+	"cmp"
+	"context"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+)
+
+const (
+	sweepInterval = time.Minute
+	// rereadAfter bounds how long a change the fingerprint misses can go unread.
+	rereadAfter = 5 * time.Minute
+
+	taskDone   = "done"
+	taskFailed = "failed"
+)
+
+// ErrSessionGone is what a Reader returns for a session that no longer exists.
+var ErrSessionGone = errors.New("the session no longer exists")
+
+// Reader reads a goal or one of its workers as `ao task status` does.
+type Reader interface {
+	Goal(ctx context.Context, session domain.SessionID, turn string) (domain.TaskStatus, error)
+	Worker(ctx context.Context, session domain.SessionID) (domain.TaskStatus, error)
+}
+
+// Store is the storage the record is kept in and copied from.
+type Store interface {
+	ListSwarms(ctx context.Context, filter domain.SwarmFilter) ([]domain.Swarm, error)
+	ListUnsettledSwarms(ctx context.Context) ([]domain.Swarm, error)
+	SaveSwarm(ctx context.Context, swarm domain.Swarm) error
+	SwarmTurns(ctx context.Context, turnIDs []string) (map[string]domain.SwarmTurn, error)
+	SwarmStopTargets(ctx context.Context, session domain.SessionID, runningOnly bool) ([]string, error)
+	MarkTurnsStopped(ctx context.Context, turnIDs []string, by domain.SessionID, at time.Time) error
+	SwarmLastAnswer(ctx context.Context, turnIDs []string) (string, error)
+	SwarmSendsFrom(ctx context.Context, sender domain.SessionID, since time.Time) ([]domain.SwarmSend, error)
+	SwarmSendsTo(ctx context.Context, session domain.SessionID) ([]domain.SwarmSend, error)
+	SwarmSubagentCount(ctx context.Context, session domain.SessionID) (int64, error)
+	SwarmFingerprint(ctx context.Context, project domain.ProjectID, sessions []domain.SessionID, since time.Time) (string, error)
+	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
+	ListSessionArtifacts(ctx context.Context, id domain.SessionID) ([]domain.SessionArtifactRecord, error)
+	ListPRsBySession(ctx context.Context, id domain.SessionID) ([]domain.PullRequest, error)
+	ListUsageModelAggregates(ctx context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error)
+	ListBacklogTasks(ctx context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error)
+}
+
+// Deps wires a Service.
+type Deps struct {
+	Store  Store
+	Reader Reader
+	Now    func() time.Time
+	Log    *slog.Logger
+}
+
+// Service is the only writer of how a swarm ends.
+type Service struct {
+	store  Store
+	reader Reader
+	now    func() time.Time
+	log    *slog.Logger
+	// seen is touched by Sweep alone.
+	seen map[string]readMark
+}
+
+type readMark struct {
+	facts string
+	at    time.Time
+}
+
+// New builds a Service.
+func New(deps Deps) *Service {
+	if deps.Now == nil {
+		deps.Now = time.Now
+	}
+	if deps.Log == nil {
+		deps.Log = slog.Default()
+	}
+	return &Service{store: deps.Store, reader: deps.Reader, now: deps.Now, log: deps.Log, seen: map[string]readMark{}}
+}
+
+// List returns the recorded swarms, newest first. A calling session reads only
+// its own project's.
+func (s *Service) List(ctx context.Context, caller domain.SessionID, filter domain.SwarmFilter) ([]domain.Swarm, error) {
+	if caller != "" {
+		rec, found, err := s.store.GetSession(ctx, caller)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return []domain.Swarm{}, nil
+		}
+		filter.ProjectID = rec.ProjectID
+	}
+	return s.store.ListSwarms(ctx, filter)
+}
+
+// Run sweeps at once and then every minute until ctx ends.
+func (s *Service) Run(ctx context.Context) {
+	ticker := time.NewTicker(sweepInterval)
+	defer ticker.Stop()
+	for {
+		if err := s.Sweep(ctx); err != nil && ctx.Err() == nil {
+			s.log.Warn("swarm records not updated", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// Sweep updates every unsettled swarm something has happened to.
+func (s *Service) Sweep(ctx context.Context) error {
+	swarms, err := s.store.ListUnsettledSwarms(ctx)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	seen := make(map[string]readMark, len(swarms))
+	for _, swarm := range swarms {
+		mark, err := s.update(ctx, swarm)
+		if err != nil {
+			failures = append(failures, errors.Errorf("swarm %s: %w", swarm.ID, err))
+			continue
+		}
+		seen[swarm.ID] = mark
+	}
+	s.seen = seen
+	return errors.Join(failures...)
+}
+
+func (s *Service) update(ctx context.Context, swarm domain.Swarm) (readMark, error) {
+	sessions := []domain.SessionID{swarm.RecipientSessionID}
+	for _, worker := range swarm.Workers {
+		if !worker.Reused && worker.SessionID != "" {
+			sessions = append(sessions, worker.SessionID)
+		}
+	}
+	facts, err := s.store.SwarmFingerprint(ctx, swarm.ProjectID, sessions, swarm.RequestedAt)
+	if err != nil {
+		return readMark{}, err
+	}
+	now := s.now()
+	if last, ok := s.seen[swarm.ID]; ok && last.facts == facts && now.Sub(last.at) < rereadAfter {
+		return last, nil
+	}
+	if err := s.read(ctx, &swarm); err != nil {
+		return readMark{}, err
+	}
+	if err := s.store.SaveSwarm(ctx, swarm); err != nil {
+		return readMark{}, err
+	}
+	return readMark{facts: facts, at: now}, nil
+}
+
+// goalRead is one reading of a goal, shared by the steps that record it.
+type goalRead struct {
+	status  domain.TaskStatus
+	gone    bool
+	turnIDs []string
+	turns   map[string]domain.SwarmTurn
+	holder  domain.SessionID
+}
+
+// during reports whether at falls inside one of the goal's turns.
+func (g goalRead) during(at, now time.Time) bool {
+	for _, turn := range g.turns {
+		if turn.StartedAt == nil {
+			continue
+		}
+		end := now
+		if turn.CompletedAt != nil {
+			end = *turn.CompletedAt
+		}
+		if !at.Before(*turn.StartedAt) && !at.After(end) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) readGoal(ctx context.Context, swarm domain.Swarm) (goalRead, error) {
+	goal := goalRead{holder: swarm.RecipientSessionID, turnIDs: []string{swarm.TurnID}}
+	status, err := s.reader.Goal(ctx, swarm.RecipientSessionID, swarm.TurnID)
+	switch {
+	case errors.Is(err, ErrSessionGone):
+		goal.gone = true
+	case err != nil:
+		return goal, errors.Errorf("read the goal: %w", err)
+	default:
+		goal.status = status
+		for _, id := range append(status.Turns, status.TurnID) {
+			goal.turnIDs = appendNew(goal.turnIDs, id)
+		}
+		if len(status.SessionIDs) > 0 {
+			goal.holder = domain.SessionID(status.SessionIDs[0])
+		}
+	}
+	goal.turns, err = s.store.SwarmTurns(ctx, goal.turnIDs)
+	return goal, err
+}
+
+func (s *Service) read(ctx context.Context, swarm *domain.Swarm) error {
+	goal, err := s.readGoal(ctx, *swarm)
+	if err != nil {
+		return err
+	}
+	open := swarm.State == domain.SwarmOpen
+	if open {
+		swarm.RecipientSessionID = goal.holder
+	}
+	if err := s.addWorkers(ctx, swarm, goal); err != nil {
+		return err
+	}
+	finished, err := s.readWorkers(ctx, swarm, goal, open)
+	if err != nil {
+		return err
+	}
+	answer, err := s.store.SwarmLastAnswer(ctx, goal.turnIDs)
+	if err != nil {
+		return err
+	}
+	swarm.Result = cmp.Or(answer, swarm.Result)
+	if open {
+		s.settle(swarm, goal, finished)
+	}
+	return nil
+}
+
+// addWorkers adds the workers the goal started, refused starts and reused ones.
+func (s *Service) addWorkers(ctx context.Context, swarm *domain.Swarm, goal goalRead) error {
+	addStarted(swarm, goal.status.SessionIDs)
+	if err := s.addRefused(ctx, swarm, goal.turnIDs); err != nil {
+		return err
+	}
+	if goal.gone {
+		return nil
+	}
+	return s.addReused(ctx, swarm, goal)
+}
+
+// workerAt is the index of a session's entry, or -1.
+func workerAt(swarm *domain.Swarm, id domain.SessionID) int {
+	return slices.IndexFunc(swarm.Workers, func(worker domain.SwarmWorker) bool { return worker.SessionID == id })
+}
+
+// addStarted adds the sessions the reading lists after the one holding the goal.
+func addStarted(swarm *domain.Swarm, sessionIDs []string) {
+	for i, raw := range sessionIDs {
+		if i == 0 {
+			continue
+		}
+		id := domain.SessionID(raw)
+		switch at := workerAt(swarm, id); {
+		case at < 0:
+			swarm.Workers = append(swarm.Workers, domain.SwarmWorker{SessionID: id, Name: raw})
+		case swarm.Workers[at].Reused:
+			swarm.Workers[at] = domain.SwarmWorker{SessionID: id, Name: swarm.Workers[at].Name}
+		}
+	}
+}
+
+// addRefused adds the starts that failed before any session existed.
+func (s *Service) addRefused(ctx context.Context, swarm *domain.Swarm, turnIDs []string) error {
+	tasks, err := s.store.ListBacklogTasks(ctx, domain.BacklogFilter{OriginTurnIDs: turnIDs, IncludeHistory: true})
+	if err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		failed := task.Status == domain.BacklogFailed || task.Status == domain.BacklogExpired
+		known := slices.ContainsFunc(swarm.Workers, func(worker domain.SwarmWorker) bool { return worker.BacklogTaskID == task.ID })
+		if failed && task.SessionID == nil && !known {
+			swarm.Workers = append(swarm.Workers, domain.SwarmWorker{
+				BacklogTaskID: task.ID, Name: task.Name, Agent: string(task.Harness),
+				State: domain.SwarmWorkerFailed, Reason: cmp.Or(task.ErrorMessage, "the worker never started"),
+			})
+		}
+	}
+	return nil
+}
+
+// addReused adds the sessions that existed before the goal and were sent work during it.
+func (s *Service) addReused(ctx context.Context, swarm *domain.Swarm, goal goalRead) error {
+	sends, err := s.store.SwarmSendsFrom(ctx, goal.holder, swarm.RequestedAt)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	for _, send := range sends {
+		id := send.SessionID
+		if id == swarm.AskedBySessionID || id == swarm.StartedInSessionID || workerAt(swarm, id) >= 0 || !goal.during(send.At, now) {
+			continue
+		}
+		rec, found, err := s.store.GetSession(ctx, id)
+		if err != nil {
+			return err
+		}
+		if found && rec.ProjectID == swarm.ProjectID && rec.CreatedAt.Before(swarm.RequestedAt) {
+			swarm.Workers = append(swarm.Workers, domain.SwarmWorker{
+				SessionID: id, Name: cmp.Or(rec.DisplayName, string(id)), Agent: string(rec.Harness), Reused: true,
+			})
+		}
+	}
+	return nil
+}
+
+// readWorkers updates each started worker and returns when the finished ones stopped working.
+func (s *Service) readWorkers(ctx context.Context, swarm *domain.Swarm, goal goalRead, open bool) (time.Time, error) {
+	var finished time.Time
+	members := map[domain.SessionID]bool{}
+	for _, worker := range swarm.Workers {
+		if !worker.Reused {
+			members[worker.SessionID] = true
+		}
+	}
+	delete(members, goal.holder)
+	for i := range swarm.Workers {
+		worker := &swarm.Workers[i]
+		if worker.Reused || worker.SessionID == "" {
+			continue
+		}
+		if !open && worker.State != domain.SwarmWorkerWorking {
+			continue
+		}
+		turn, err := s.readWorker(ctx, worker)
+		if err != nil {
+			return finished, err
+		}
+		if worker.State != domain.SwarmWorkerWorking && turn.CompletedAt != nil && turn.CompletedAt.After(finished) {
+			finished = *turn.CompletedAt
+		}
+		if err := s.copyWorker(ctx, worker, goal, members); err != nil {
+			return finished, err
+		}
+	}
+	return finished, nil
+}
+
+func (s *Service) readWorker(ctx context.Context, worker *domain.SwarmWorker) (domain.SwarmTurn, error) {
+	status, err := s.reader.Worker(ctx, worker.SessionID)
+	if errors.Is(err, ErrSessionGone) {
+		if worker.State == "" || worker.State == domain.SwarmWorkerWorking {
+			worker.State, worker.Reason = domain.SwarmWorkerFailed, "the session was deleted"
+		}
+		return domain.SwarmTurn{}, nil
+	}
+	if err != nil {
+		return domain.SwarmTurn{}, errors.Errorf("read worker %s: %w", worker.SessionID, err)
+	}
+	turns, err := s.store.SwarmTurns(ctx, []string{status.TurnID})
+	if err != nil {
+		return domain.SwarmTurn{}, err
+	}
+	turn := turns[status.TurnID]
+	switch status.Status {
+	case taskDone:
+		worker.State, worker.Reason = domain.SwarmWorkerFinished, ""
+	case taskFailed:
+		worker.State, worker.Reason = domain.SwarmWorkerFailed, status.Reason
+		if turn.StoppedAt != nil {
+			worker.State, worker.Reason = domain.SwarmWorkerStopped, ""
+		}
+	default:
+		worker.State, worker.Reason = domain.SwarmWorkerWorking, ""
+	}
+	return turn, nil
+}
+
+// copyWorker copies what must outlive the worker's session. A list is never emptied by a later read.
+func (s *Service) copyWorker(ctx context.Context, worker *domain.SwarmWorker, goal goalRead, members map[domain.SessionID]bool) error {
+	rec, found, err := s.store.GetSession(ctx, worker.SessionID)
+	if err != nil || !found {
+		return err
+	}
+	worker.Name = cmp.Or(rec.DisplayName, string(rec.ID))
+	worker.Agent = string(rec.Harness)
+	artifacts, err := s.store.ListSessionArtifacts(ctx, rec.ID)
+	if err != nil {
+		return err
+	}
+	for _, artifact := range artifacts {
+		if artifact.RegisteredAt != nil {
+			worker.Files = appendNew(worker.Files, artifact.Path)
+		}
+	}
+	prs, err := s.store.ListPRsBySession(ctx, rec.ID)
+	if err != nil {
+		return err
+	}
+	for _, pr := range prs {
+		worker.PullRequests = withPR(worker.PullRequests, pr)
+	}
+	usage, err := s.usage(ctx, rec, goal, members)
+	if err != nil {
+		return err
+	}
+	if usage != nil {
+		worker.Usage = usage
+	}
+	return nil
+}
+
+func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goalRead, members map[domain.SessionID]bool) (*domain.SwarmUsage, error) {
+	rows, err := s.store.ListUsageModelAggregates(ctx, rec.ID)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	total := &domain.SwarmUsage{}
+	var input, cached, output tally
+	var models []string
+	var events, priced, nanos int64
+	for _, row := range rows {
+		input.add(row.Tokens.InputTokens)
+		cached.add(row.Tokens.CachedInputTokens)
+		output.add(row.Tokens.OutputTokens)
+		if row.ModelID != "" {
+			models = appendNew(models, row.ModelID)
+		}
+		events, priced, nanos = events+row.Cost.EventCount, priced+row.Cost.PricedEventCount, nanos+row.Cost.PricedTotalNanos
+	}
+	total.InputTokens, total.CachedInputTokens, total.OutputTokens = input.total(), cached.total(), output.total()
+	total.Model = strings.Join(models, ", ")
+	if events > 0 && priced == events {
+		cost := float64(nanos) / 1e9
+		total.CostUSD = &cost
+	}
+	var reasons []string
+	if input.missing || cached.missing || output.missing {
+		reasons = append(reasons, "some token counts are missing")
+	}
+	outside, err := s.sentOtherWork(ctx, rec.ID, goal, members)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat:
+		reasons = append(reasons, "a terminal session's messages are not recorded, so other work cannot be ruled out")
+	case outside:
+		reasons = append(reasons, "it was also sent work outside this goal")
+	}
+	subagents, err := s.store.SwarmSubagentCount(ctx, rec.ID)
+	if err != nil {
+		return nil, err
+	}
+	if subagents > 0 {
+		reasons = append(reasons, "its own subagents are not counted")
+	}
+	total.Exact, total.InexactReason = len(reasons) == 0, strings.Join(reasons, "; ")
+	return total, nil
+}
+
+// sentOtherWork reports a message from a session outside this goal. A person's
+// message counts as this goal's, and so does the brief that opened the chat.
+func (s *Service) sentOtherWork(ctx context.Context, worker domain.SessionID, goal goalRead, members map[domain.SessionID]bool) (bool, error) {
+	sends, err := s.store.SwarmSendsTo(ctx, worker)
+	if err != nil {
+		return false, err
+	}
+	now := s.now()
+	for _, send := range sends {
+		if send.Opening || send.Sender == "" || members[send.Sender] || send.Sender == goal.holder && goal.during(send.At, now) {
+			continue
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// settle ends an open swarm once the reading says the goal is over.
+func (s *Service) settle(swarm *domain.Swarm, goal goalRead, workersFinished time.Time) {
+	turn := goal.turns[cmp.Or(goal.status.TurnID, swarm.TurnID)]
+	switch {
+	case goal.gone:
+		swarm.State, swarm.Reason = domain.SwarmFailed, "the session that held the goal was deleted"
+	case goal.status.Status == taskDone:
+		swarm.State, swarm.Reason = domain.SwarmDone, ""
+	case goal.status.Status == taskFailed && turn.StoppedAt != nil && turn.State != domain.TurnStateCompleted:
+		swarm.State, swarm.Reason, swarm.StoppedBySessionID = domain.SwarmStopped, "", turn.StoppedBy
+	case goal.status.Status == taskFailed:
+		swarm.State, swarm.Reason = domain.SwarmFailed, goal.status.Reason
+	default:
+		return
+	}
+	// The stored finishes, not the time of noticing, so a restart does not move it.
+	ended := workersFinished
+	for _, turn := range goal.turns {
+		if turn.CompletedAt != nil && turn.CompletedAt.After(ended) {
+			ended = *turn.CompletedAt
+		}
+	}
+	if ended.IsZero() {
+		ended = s.now()
+	}
+	swarm.EndedAt = &ended
+}
+
+// Press is one press of Stop, of a queued goal's removal or of ending a session.
+type Press struct {
+	// Turn names the one queued turn being removed.
+	Turn string
+	// RunningOnly leaves queued turns unmarked, as ending a session does.
+	RunningOnly bool
+}
+
+// Press notes the turns a press is about to end. The returned call records who
+// pressed it, and is made only once the press has worked.
+func (s *Service) Press(ctx context.Context, by, session domain.SessionID, press Press) (confirm func()) {
+	turns := []string{press.Turn}
+	if press.Turn == "" {
+		var err error
+		if turns, err = s.store.SwarmStopTargets(ctx, session, press.RunningOnly); err != nil {
+			s.log.Warn("stop not recorded", "session", session, "error", err)
+		}
+	}
+	return func() {
+		if len(turns) == 0 {
+			return
+		}
+		if err := s.store.MarkTurnsStopped(context.WithoutCancel(ctx), turns, by, s.now()); err != nil {
+			s.log.Warn("stop not recorded", "session", session, "error", err)
+		}
+	}
+}
+
+// withPR adds or refreshes one pull request.
+func withPR(prs []domain.SwarmPullRequest, pr domain.PullRequest) []domain.SwarmPullRequest {
+	entry := domain.SwarmPullRequest{URL: pr.URL, Number: pr.Number, Title: pr.Title}
+	i := slices.IndexFunc(prs, func(known domain.SwarmPullRequest) bool { return known.URL == pr.URL })
+	if i < 0 {
+		return append(prs, entry)
+	}
+	entry.Number, entry.Title = cmp.Or(entry.Number, prs[i].Number), cmp.Or(entry.Title, prs[i].Title)
+	prs[i] = entry
+	return prs
+}
+
+// tally sums one token metric and remembers a missing count.
+type tally struct {
+	sum     int64
+	missing bool
+}
+
+func (t *tally) add(value *int64) {
+	if value == nil {
+		t.missing = true
+		return
+	}
+	t.sum += *value
+}
+
+func (t tally) total() *int64 {
+	if t.missing {
+		return nil
+	}
+	return &t.sum
+}
+
+func appendNew(values []string, value string) []string {
+	if value == "" || slices.Contains(values, value) {
+		return values
+	}
+	return append(values, value)
+}

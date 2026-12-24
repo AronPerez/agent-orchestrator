@@ -1659,6 +1659,9 @@ func (s *Store) appendUserMessage(
 		}); err != nil {
 			return err
 		}
+		if err := recordSwarm(ctx, q, session, reviewID, retryOfTurnID, msg, turnID, now); err != nil {
+			return err
+		}
 		if retryOfTurnID == "" && domain.UserSentMessage(msg.Origin, msg.SenderSessionID, msg.AuthoredByUser) {
 			if err := q.ReleaseConversationQueue(ctx, conversationID); err != nil {
 				return errors.Errorf("release held queue: %w", err)
