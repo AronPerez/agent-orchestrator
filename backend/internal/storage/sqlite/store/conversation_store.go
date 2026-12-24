@@ -2321,8 +2321,8 @@ func (s *Store) CleanupOwnedControllerWorkKeepingWaiting(
 }
 
 // CleanupOwnedControllerWorkForQuit settles owned work during an explicit
-// desktop quit: running turns are marked interrupted and non-drain-held queued
-// turns are cancelled cleanly instead of failing with a controller-ended error.
+// desktop quit: started work is marked interrupted, and what the agent never
+// received ends as on any other stop.
 func (s *Store) CleanupOwnedControllerWorkForQuit(
 	ctx context.Context,
 	session domain.SessionID,
@@ -2482,34 +2482,34 @@ func (s *Store) cleanupOwnedControllerWork(
 			return false, errors.Errorf("settle detached subagent activities in %s: %w", conversationID, err)
 		}
 	}
-	if interruptOnQuit {
-		if err := q.InterruptStoppedControllerTurns(ctx,
-			gen.InterruptStoppedControllerTurnsParams{
-				CompletedAt:        sql.NullTime{Time: now, Valid: true},
-				HandledBySessionID: session,
-			}); err != nil {
-			return false, errors.Errorf("interrupt stopped turns for %s: %w", session, err)
+	var heldConversationID string
+	if keepWaiting && currentOwner {
+		heldConversationID = conversationID
+	} else if keepHeldQueue && currentOwner {
+		heldConversationID, err = heldQueueForSettlement(ctx, q, conversationID, now)
+		if err != nil {
+			return false, err
 		}
-	} else {
-		var heldConversationID string
-		if keepWaiting && currentOwner {
-			heldConversationID = conversationID
-		} else if keepHeldQueue && currentOwner {
-			heldConversationID, err = heldQueueForSettlement(ctx, q, conversationID, now)
-			if err != nil {
-				return false, err
-			}
-		}
-		if err := s.settleMarkingUndelivered(ctx, q, session, now, func() error {
-			return q.SettleStoppedControllerTurns(ctx,
-				gen.SettleStoppedControllerTurnsParams{
+	}
+	if err := s.settleMarkingUndelivered(ctx, q, session, now, func() error {
+		// A quit ends started work first, so only what still waits is failed below.
+		if interruptOnQuit {
+			if err := q.InterruptStoppedControllerTurns(ctx,
+				gen.InterruptStoppedControllerTurnsParams{
 					CompletedAt:        sql.NullTime{Time: now, Valid: true},
 					HandledBySessionID: session,
-					HeldConversationID: heldConversationID,
-				})
-		}); err != nil {
-			return false, errors.Errorf("settle orphaned turns for %s: %w", session, err)
+				}); err != nil {
+				return errors.Errorf("interrupt stopped turns: %w", err)
+			}
 		}
+		return q.SettleStoppedControllerTurns(ctx,
+			gen.SettleStoppedControllerTurnsParams{
+				CompletedAt:        sql.NullTime{Time: now, Valid: true},
+				HandledBySessionID: session,
+				HeldConversationID: heldConversationID,
+			})
+	}); err != nil {
+		return false, errors.Errorf("settle orphaned turns for %s: %w", session, err)
 	}
 	if err := q.FailPendingConversationRequestsForSession(ctx,
 		gen.FailPendingConversationRequestsForSessionParams{

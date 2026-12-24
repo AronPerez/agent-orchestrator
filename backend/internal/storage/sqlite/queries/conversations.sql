@@ -1214,16 +1214,16 @@ WHERE state IN ('queued', 'running')
       AND sessions.is_terminated = 1
   );
 
--- Explicit desktop quit interrupts in-flight turns (including reserved queued
+-- Explicit desktop quit interrupts in-flight turns, including reserved queued
 -- turns whose provider delivery may already be in flight, so their prompt stays
--- visible) and cancels unpromoted non-drain-held queued turns cleanly.
+-- visible. What still waits is settled as on any other stop.
 -- name: InterruptStoppedControllerTurns :exec
 UPDATE conversation_turns
-SET state = CASE WHEN state = 'queued' AND promotion_started_at IS NULL THEN 'cancelled' ELSE 'interrupted' END,
+SET state = 'interrupted',
     error_message = '',
     completed_at = sqlc.arg(completed_at)
 WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
-  AND (state = 'running' OR (state = 'queued' AND NOT EXISTS (
+  AND (state = 'running' OR (state = 'queued' AND promotion_started_at IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM conversations
       JOIN session_interface_transitions AS move
         ON move.session_id = conversation_turns.handled_by_session_id

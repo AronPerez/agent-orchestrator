@@ -227,7 +227,7 @@ func TestHeldQueueControllerSettlement(t *testing.T) {
 	}{
 		{"provider exit", domain.TurnStateQueued, domain.TurnStateFailed, domain.TurnStateFailed},
 		{"cold restart", domain.TurnStateQueued, domain.TurnStateFailed, domain.TurnStateFailed},
-		{"explicit quit", domain.TurnStateCancelled, domain.TurnStateInterrupted, domain.TurnStateInterrupted},
+		{"explicit quit", domain.TurnStateFailed, domain.TurnStateInterrupted, domain.TurnStateInterrupted},
 		{"different branch", domain.TurnStateFailed, domain.TurnStateFailed, domain.TurnStateFailed},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
