@@ -29,8 +29,8 @@ func TestRefusedOrchestratorStopSaysTheAgentWasNotStopped(t *testing.T) {
 	}
 }
 
-// A ticket worker's waiting messages are not kept when its stop is refused, so it
-// must not get the refusal whose text says they were.
+// A worker has a refusal and a sentence of its own, so a ticket worker whose stop
+// fails must not get the orchestrator's.
 func TestRefusedWorkerStopIsNotTheOrchestratorRefusal(t *testing.T) {
 	m, _, db, rec, _, _ := ticketOwnershipFixture(t, "failed", "live", "matching")
 	ctx := context.Background()
