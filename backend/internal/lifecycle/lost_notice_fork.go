@@ -3,26 +3,27 @@ package lifecycle
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
 // A notice sent to a Chat session is only queued: the agent reads it when its
-// turn starts. A restart, an exit, a failed wake or a Stop can close that turn
+// turn starts. A crash, an exit, a failed wake or a Stop can close that turn
 // first, while the record that the notice was sent stays, so it would never go
 // out again. Every CI, merge-conflict, changes-requested and "pull request
 // moved" notice is therefore owed until the delivery check shows it arrived.
 // Review comment notices read their own delivery back and are not owed.
+//
+// Quitting the app cancels waiting turns, and a cancelled turn is never sent
+// again, so a notice waiting then stays unsent.
 
 const (
 	movedNoticeKeyPrefix = "moved:"
 	// lostNoticeLimit is how many times one notice may be closed unread before
 	// AO stops sending it.
 	lostNoticeLimit = 3
-	// wakeFailedPrefix starts the error of a turn whose session could not wake
-	// (service/chat/hibernate.go); such a turn never reached the agent.
-	wakeFailedPrefix = "could not wake the agent: "
 )
 
 // owedNotice is one queued notice, kept with its PR's dedup state.
@@ -31,7 +32,7 @@ type owedNotice struct {
 	// ClientID names the queued Chat message. It is empty once that message was
 	// found lost and the notice waits to go again.
 	ClientID string `json:"clientId,omitempty"`
-	Sig      string `json:"sig"`
+	Fact     string `json:"fact"`
 	Lost     int    `json:"lost,omitempty"`
 }
 
@@ -46,27 +47,35 @@ func (m *Manager) SetPRMovedResender(resend PRMovedResender) {
 	m.prMovedResend = resend
 }
 
-// noticeLost reports that a turn closed without the agent ever receiving it.
-// Other failures may have reached the agent, so they count as delivered: a
-// notice is better missed than given twice.
-func noticeLost(turn domain.TurnState, failure string, started bool) bool {
-	if started {
-		return false
-	}
-	switch turn {
-	case domain.TurnStateInterrupted:
-		return true
-	case domain.TurnStateFailed:
-		return failure == domain.TurnErrorNeverDelivered || strings.HasPrefix(failure, wakeFailedPrefix)
-	}
-	return false
+// noticeLost reports that a turn closed without ever starting, the rule review
+// comment notices follow. A cancelled turn was withdrawn and stays gone.
+func noticeLost(turn domain.TurnState, started bool) bool {
+	return !started && (turn == domain.TurnStateFailed || turn == domain.TurnStateInterrupted)
 }
 
-// oweNoticeLocked records that session has key's notice queued. A new signature
-// is a new notice, with its own count of losses. Caller holds react.mu.
+// noticeFact is what a notice is about, so that its tries are counted per
+// failure: for CI the head commit and the failed checks, however their links
+// and log tails read. Every other signature already is the fact.
+func noticeFact(key, sig string) string {
+	if !strings.HasPrefix(key, "ci:") {
+		return nudgeSigTag(sig)
+	}
+	var checks []string
+	for _, check := range strings.Split(sig, "\x01") {
+		// ciFailureSignature writes each check's name and commit first.
+		if field := strings.SplitN(check, "\x00", 3); len(field) == 3 {
+			checks = append(checks, field[0]+"\x00"+field[1])
+		}
+	}
+	slices.Sort(checks)
+	return nudgeSigTag(strings.Join(checks, "\x01"))
+}
+
+// oweNoticeLocked records that session has key's notice queued. A new fact has
+// its own count of losses. Caller holds react.mu.
 func (m *Manager) oweNoticeLocked(key, sig string, session domain.SessionID, clientID string) {
-	owed := owedNotice{Session: session, ClientID: clientID, Sig: nudgeSigTag(sig)}
-	if prev, ok := m.react.owed[key]; ok && prev.Sig == owed.Sig {
+	owed := owedNotice{Session: session, ClientID: clientID, Fact: noticeFact(key, sig)}
+	if prev, ok := m.react.owed[key]; ok && prev.Fact == owed.Fact {
 		owed.Lost = prev.Lost
 	}
 	m.react.owed[key] = owed
@@ -218,12 +227,12 @@ const (
 )
 
 func readOwedFate(ctx context.Context, chat reviewNoticeChatStore, prURL string, owed owedNotice) (owedFate, error) {
-	turn, failure, started, found, err := chat.ReviewNoticeChatDelivery(ctx, owed.Session, owed.ClientID)
+	turn, _, started, found, err := chat.ReviewNoticeChatDelivery(ctx, owed.Session, owed.ClientID)
 	// Not found may be a message still waiting for a controller handoff.
 	if err != nil || !found || turn == domain.TurnStateQueued {
 		return owedWaits, err
 	}
-	if !noticeLost(turn, failure, started) {
+	if !noticeLost(turn, started) {
 		return owedDone, nil
 	}
 	if owed.Lost+1 >= lostNoticeLimit {

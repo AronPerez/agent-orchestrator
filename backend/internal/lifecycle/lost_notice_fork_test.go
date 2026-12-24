@@ -90,6 +90,7 @@ func TestLostNoticeIsSentAgain(t *testing.T) {
 		{"closed before delivery", domain.TurnStateFailed, domain.TurnErrorNeverDelivered},
 		{"wake failed", domain.TurnStateFailed, "could not wake the agent: provider exited"},
 		{"stopped", domain.TurnStateInterrupted, ""},
+		{"failed before it started", domain.TurnStateFailed, "conversation: steer delivery uncertain"},
 	}
 	for _, tc := range lostNotices {
 		for _, closed := range closes {
@@ -117,7 +118,7 @@ func TestLostNoticeIsSentAgain(t *testing.T) {
 	}
 }
 
-// Anything that may have reached the agent is not sent twice.
+// A turn that started, ran or was withdrawn is not sent again.
 func TestReceivedNoticeIsNotSentAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -128,7 +129,6 @@ func TestReceivedNoticeIsNotSentAgain(t *testing.T) {
 		{"running", domain.TurnStateRunning, "", false},
 		{"failed after it started", domain.TurnStateFailed, "controller ended before the turn completed", true},
 		{"stopped after it started", domain.TurnStateInterrupted, "", true},
-		{"uncertain steer", domain.TurnStateFailed, "conversation: steer delivery uncertain", false},
 		{"recovered", domain.TurnStateRecovered, "", false},
 		{"removed by the user", domain.TurnStateCancelled, "", false},
 	} {
@@ -152,7 +152,7 @@ func TestLostNoticeIsNotSentOnceItNoLongerHolds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLostNoticeFixture(t)
 			f.observe(tc.observe)
-			f.close(domain.TurnStateFailed, domain.TurnErrorNeverDelivered)
+			f.close(domain.TurnStateInterrupted, "")
 			f.observe(tc.gone)
 			f.wantSends(1, "gone")
 			f.wantOwed(false, "gone")
@@ -163,6 +163,7 @@ func TestLostNoticeIsNotSentOnceItNoLongerHolds(t *testing.T) {
 	}
 }
 
+// Every observation here is on a new Manager, so the count survives restarts.
 func TestLostNoticeGivesUp(t *testing.T) {
 	for _, tc := range lostNotices {
 		t.Run(tc.name, func(t *testing.T) {
@@ -175,6 +176,34 @@ func TestLostNoticeGivesUp(t *testing.T) {
 			f.wantOwed(false, "gave up")
 		})
 	}
+}
+
+// The tries belong to the failure: the same checks on the same commit, however
+// their links and logs read. A push starts over and leaves the old one behind.
+func TestLostNoticeTriesAreCountedPerFailure(t *testing.T) {
+	f := newLostNoticeFixture(t)
+	red := func(commit, detail string) ports.PRObservation {
+		o := lostNotices[0].observe
+		o.Checks = []ports.PRCheckObservation{{Name: "build", CommitHash: commit, Status: domain.PRCheckFailed, URL: "https://ci.invalid/" + detail, LogTail: detail}}
+		return o
+	}
+	for i := range lostNoticeLimit {
+		f.observe(red("c1", string(rune('a'+i))))
+		f.wantSends(i+1, "same failure")
+		f.close(domain.TurnStateInterrupted, "")
+	}
+	last := red("c1", string(rune('a'+lostNoticeLimit-1)))
+	f.observe(last)
+	f.wantSends(lostNoticeLimit, "the same failure has had its tries")
+	f.wantOwed(false, "gave up")
+
+	for i := range lostNoticeLimit {
+		f.observe(red("c2", "x"))
+		f.wantSends(lostNoticeLimit+i+1, "a new commit gets its own tries")
+		f.close(domain.TurnStateInterrupted, "")
+	}
+	f.observe(red("c3", "x"))
+	f.wantSends(2*lostNoticeLimit+1, "only the newest failure goes out")
 }
 
 // A session moved to its terminal gets the next notice there. The older Chat
