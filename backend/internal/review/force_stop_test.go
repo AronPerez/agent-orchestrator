@@ -250,6 +250,32 @@ func TestForceStopResumesWhenThisServiceShowsUpWhileStopping(t *testing.T) {
 	}
 }
 
+// Where nothing can be stopped, this service can show up after the tree was
+// held. The kill leaves it alone, and the runtime that may hold it stays up.
+func TestForceStopKeepsTheRuntimeWhenThisServiceShowsUpWhileKilling(t *testing.T) {
+	l, rt, table := reviewerOverService(false)
+	readings := 0
+	l.forceStop.identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
+		identities, err := table.identities(ctx)
+		// The capture and the hold read the table before the kill does.
+		if readings++; readings <= 2 {
+			delete(identities, os.Getpid())
+		}
+		return identities, err
+	}
+	stopped, err := l.ForceStop(context.Background(), "review-mer-1")
+	if stopped || !errors.Is(err, proctree.ErrHoldsSelf) {
+		t.Fatalf("ForceStop = %v, %v; want a refusal", stopped, err)
+	}
+	if slices.Contains(table.killed, os.Getpid()) || rt.destroyed != "" {
+		t.Fatalf("killed %v, tore down %q; want this process and the runtime left alone", table.killed, rt.destroyed)
+	}
+	isSelf := func(p capturedProcess) bool { return p.PID == os.Getpid() }
+	if kept := l.stops.take("review-mer-1"); slices.ContainsFunc(kept, isSelf) {
+		t.Fatalf("kept %v for the next try, want this process left out", kept)
+	}
+}
+
 // Processes kept from an earlier attempt are killed without a fresh capture, so
 // they are checked for this service too.
 func TestKeptSurvivorsHoldingThisServiceAreNotSignalled(t *testing.T) {

@@ -2,6 +2,8 @@ package review
 
 import (
 	"context"
+	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -79,7 +81,8 @@ func (l *agentLauncher) forceStopHooks() forceStopHooks {
 // stop is confirmed only once every captured process is gone. A process whose
 // identity cannot be read is never killed and never counted as gone.
 // Processes not yet confirmed gone are carried into the next attempt. A tree
-// holding this service is refused: none of it is killed and the runtime stays.
+// holding this service is refused: the runtime stays, and none of the tree is
+// killed unless this service appeared in it only once the killing had begun.
 func (l *agentLauncher) ForceStop(ctx context.Context, handleID string) (bool, error) {
 	if handleID == "" {
 		return true, nil
@@ -116,6 +119,10 @@ func (l *agentLauncher) ForceStop(ctx context.Context, handleID string) (bool, e
 	// Kill the whole tree before tearing the runtime down, so nothing it
 	// spawns can outlive the ownership roots unseen.
 	stopped, err := l.stopCaptured(ctx, handleID, tree, hooks)
+	if errors.Is(err, proctree.ErrHoldsSelf) {
+		// The runtime may be what holds this service now.
+		return false, err
+	}
 	destroyErr := l.runtime.Destroy(ctx, handle)
 	if err != nil || !stopped {
 		return false, errors.Join(err, destroyErr)
@@ -160,7 +167,14 @@ func (l *agentLauncher) stopSurvivors(ctx context.Context, handleID string, surv
 
 func (l *agentLauncher) stopCaptured(ctx context.Context, handleID string, tree []capturedProcess, hooks forceStopHooks) (bool, error) {
 	remaining, err := proctree.Kill(ctx, tree, hooks.tree())
+	// This service can appear under the reviewer after the tree was held, where
+	// nothing can be stopped. Kill leaves it alone, and it is not kept.
+	self, left := os.Getpid(), len(remaining)
+	remaining = slices.DeleteFunc(remaining, func(p capturedProcess) bool { return p.PID == self })
 	l.stops.keep(handleID, remaining)
+	if len(remaining) < left {
+		return false, errors.Join(proctree.ErrHoldsSelf, err)
+	}
 	if err != nil {
 		return false, err
 	}
