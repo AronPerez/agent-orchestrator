@@ -12,7 +12,10 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
-const backgroundStartTimeout = time.Minute
+const (
+	backgroundStartTimeout = time.Minute
+	backgroundStopRetry    = 200 * time.Millisecond
+)
 
 // RunBackgroundTask executes a short provider turn without publishing a Chat
 // controller or conversation into AO's durable session history.
@@ -37,7 +40,7 @@ func (s *Service) RunBackgroundTask(ctx context.Context, harness domain.AgentHar
 	cfg.ReadOnly = true
 	cfg.DisableNetwork = true
 	cfg.DisableTools = true
-	conversation, err := startBackgroundConversation(ctx, driver, cfg)
+	conversation, err := s.startBackgroundConversation(ctx, driver, cfg)
 	if err != nil {
 		return "", errors.Errorf("start background %s task: %w", harness, err)
 	}
@@ -66,7 +69,7 @@ func (s *Service) RunBackgroundTask(ctx context.Context, harness domain.AgentHar
 }
 
 // A start cut short can orphan its detached provider host, so finish it and then stop it.
-func startBackgroundConversation(ctx context.Context, driver ports.ChatDriver, cfg ports.ChatStartConfig) (ports.ChatConversation, error) {
+func (s *Service) startBackgroundConversation(ctx context.Context, driver ports.ChatDriver, cfg ports.ChatStartConfig) (ports.ChatConversation, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -79,6 +82,9 @@ func startBackgroundConversation(ctx context.Context, driver ports.ChatDriver, c
 	go func() {
 		defer cancel()
 		conversation, err := driver.Start(startCtx, cfg)
+		if err != nil {
+			go s.stopBackgroundHost(cfg.SessionID)
+		}
 		done <- started{conversation, err}
 	}()
 	select {
@@ -91,6 +97,29 @@ func startBackgroundConversation(ctx context.Context, driver ports.ChatDriver, c
 			}
 		}()
 		return nil, ctx.Err()
+	}
+}
+
+// A failed start can leave a host that publishes late, so stop it until that is confirmed.
+func (s *Service) stopBackgroundHost(id domain.SessionID) {
+	if s.stopProviderHost == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), backgroundStartTimeout)
+	defer cancel()
+	retry := time.NewTicker(backgroundStopRetry)
+	defer retry.Stop()
+	for {
+		err := s.stopProviderHost(ctx, id)
+		if err == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			s.log.Warn("background task host not stopped", "session", id, "error", err)
+			return
+		case <-retry.C:
+		}
 	}
 }
 

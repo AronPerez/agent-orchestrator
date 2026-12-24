@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -385,5 +386,46 @@ func TestRunBackgroundTaskKeepsWhyTheProviderFailed(t *testing.T) {
 				t.Fatal("background provider was not terminated")
 			}
 		})
+	}
+}
+
+type unstartedDriver struct{ fakeDriver }
+
+func (unstartedDriver) Start(context.Context, ports.ChatStartConfig) (ports.ChatConversation, error) {
+	return nil, ports.ErrChatRecoveryInconclusive
+}
+
+func TestRunBackgroundTaskStopsTheHostAFailedStartLeftBehind(t *testing.T) {
+	stops := make(chan domain.SessionID, 8)
+	var attempts atomic.Int32
+	service := chatsvc.New(chatsvc.Options{
+		Drivers: fakeRegistry{driver: unstartedDriver{}},
+		NewID:   func() string { return "task" },
+		StopProviderHost: func(_ context.Context, id domain.SessionID) error {
+			stops <- id
+			if attempts.Add(1) < 3 {
+				return errors.New("the host has not published itself yet")
+			}
+			return nil
+		},
+	})
+	_, err := service.RunBackgroundTask(context.Background(), domain.HarnessClaudeCode, ports.ChatStartConfig{}, "Fix the renderer")
+	if !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+		t.Fatalf("error = %v", err)
+	}
+	for attempt := range 3 {
+		select {
+		case id := <-stops:
+			if id != "background-task" {
+				t.Fatalf("stopped %q, want the run's own host", id)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("stopped trying after %d attempts", attempt)
+		}
+	}
+	select {
+	case <-stops:
+		t.Fatal("kept stopping a host that was confirmed gone")
+	case <-time.After(time.Second):
 	}
 }
