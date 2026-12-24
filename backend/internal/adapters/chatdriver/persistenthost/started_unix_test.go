@@ -476,6 +476,34 @@ func TestArchiveEndsWhatAHelperStartedAfterTheList(t *testing.T) {
 	lab.requireEnded("server", "late")
 }
 
+// What appears below an unreadable program while the others are being ended
+// is in doubt too.
+func TestArchiveLeavesWhatAnUnreadableProgramStartedAfterTheList(t *testing.T) {
+	late := program("late", thisChat)
+	unreadable := program("unreadable", thisChat)
+	unreadable.Late = &late
+	lab := newStartedLab(t, treeNode{Name: "agent", Session: thisChat, Children: []treeNode{
+		program("server", thisChat, unreadable),
+	}}, false)
+	pid, launch := lab.pid("unreadable"), lab.ops.launch
+	lab.ops.launch = func(of int) (launched, error) {
+		if of == pid {
+			return launched{}, errors.New("no record")
+		}
+		return launch(of)
+	}
+	end, _ := lab.list()
+	if err := syscall.Kill(pid, syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	lab.pid("late")
+
+	end(context.Background())
+
+	lab.requireEnded("server")
+	lab.requireLeft("unreadable", "late")
+}
+
 func TestArchiveSignalsNothingWhenTheRecordedAgentIsAnother(t *testing.T) {
 	lab := newStartedLab(t, treeNode{Name: "agent", Session: thisChat, Children: []treeNode{
 		program("server", thisChat),
