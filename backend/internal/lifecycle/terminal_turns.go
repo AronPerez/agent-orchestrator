@@ -35,11 +35,17 @@ func (m *Manager) recordTerminalTurn(ctx context.Context, rec domain.SessionReco
 			SessionID: rec.ID, Harness: rec.Harness, UserRequest: strings.TrimSpace(s.TurnUserRequest), RequestedAt: at,
 			NativeSessionID: cmp.Or(s.AgentSessionID, rec.Metadata.AgentSessionID),
 		}
+		// Claude Code repeats the running turn's prompt_id on a message sent
+		// during it and reports that turn's reply first, so an orchestrator's
+		// running turn, which `ao task status` follows, is left open.
+		if rec.Kind == domain.KindOrchestrator && rec.Harness == domain.HarnessClaudeCode {
+			turn.ProviderTurnID = s.ProviderTurnID
+		}
 		switch {
-		case turn.UserRequest == "":
+		case turn.UserRequest == "" && turn.ProviderTurnID == "":
 			// Nobody's request: AO's own message, or a hook with no text. Close any open turn so the coming stop cannot answer it.
 			err = recorder.RecordTerminalTurnResponse(ctx, rec.ID, "", at)
-		case s.ConversationCheckpointOrigin == domain.ConversationCheckpointOriginCoordination:
+		case turn.UserRequest == "" || s.ConversationCheckpointOrigin == domain.ConversationCheckpointOriginCoordination:
 			err = recorder.RecordTerminalTurnDelivery(ctx, turn)
 		default:
 			err = recorder.RecordTerminalTurnRequest(ctx, turn)

@@ -11,6 +11,26 @@ import (
 	"time"
 )
 
+const appendTerminalTurnFollowUp = `-- name: AppendTerminalTurnFollowUp :exec
+UPDATE session_terminal_turns
+SET follow_up_request = CASE session_terminal_turns.follow_up_request
+        WHEN '' THEN ?1
+        ELSE session_terminal_turns.follow_up_request || char(10) || char(10) || ?1
+    END
+WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = ?2)
+`
+
+type AppendTerminalTurnFollowUpParams struct {
+	FollowUpRequest string
+	SessionID       string
+}
+
+// Keeps what a person typed during the newest turn apart from its request.
+func (q *Queries) AppendTerminalTurnFollowUp(ctx context.Context, arg AppendTerminalTurnFollowUpParams) error {
+	_, err := q.db.ExecContext(ctx, appendTerminalTurnFollowUp, arg.FollowUpRequest, arg.SessionID)
+	return err
+}
+
 const appendTerminalTurnRequest = `-- name: AppendTerminalTurnRequest :execrows
 UPDATE session_terminal_turns
 SET user_request = session_terminal_turns.user_request || char(10) || char(10) || ?1
@@ -83,8 +103,8 @@ func (q *Queries) DeleteTerminalTurnsForThread(ctx context.Context, arg DeleteTe
 }
 
 const insertTerminalTurn = `-- name: InsertTerminalTurn :exec
-INSERT INTO session_terminal_turns (session_id, harness, native_session_id, user_request, requested_at)
-VALUES (?1, ?2, ?3, ?4, ?5)
+INSERT INTO session_terminal_turns (session_id, harness, native_session_id, user_request, requested_at, provider_turn_id)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)
 `
 
 type InsertTerminalTurnParams struct {
@@ -93,6 +113,7 @@ type InsertTerminalTurnParams struct {
 	NativeSessionID string
 	UserRequest     string
 	RequestedAt     time.Time
+	ProviderTurnID  string
 }
 
 func (q *Queries) InsertTerminalTurn(ctx context.Context, arg InsertTerminalTurnParams) error {
@@ -102,22 +123,24 @@ func (q *Queries) InsertTerminalTurn(ctx context.Context, arg InsertTerminalTurn
 		arg.NativeSessionID,
 		arg.UserRequest,
 		arg.RequestedAt,
+		arg.ProviderTurnID,
 	)
 	return err
 }
 
 const listTerminalTurns = `-- name: ListTerminalTurns :many
-SELECT harness, user_request, agent_response, requested_at
+SELECT harness, user_request, agent_response, requested_at, follow_up_request
 FROM session_terminal_turns
 WHERE session_id = ?1
 ORDER BY id
 `
 
 type ListTerminalTurnsRow struct {
-	Harness       string
-	UserRequest   string
-	AgentResponse string
-	RequestedAt   time.Time
+	Harness         string
+	UserRequest     string
+	AgentResponse   string
+	RequestedAt     time.Time
+	FollowUpRequest string
 }
 
 func (q *Queries) ListTerminalTurns(ctx context.Context, sessionID string) ([]ListTerminalTurnsRow, error) {
@@ -134,6 +157,7 @@ func (q *Queries) ListTerminalTurns(ctx context.Context, sessionID string) ([]Li
 			&i.UserRequest,
 			&i.AgentResponse,
 			&i.RequestedAt,
+			&i.FollowUpRequest,
 		); err != nil {
 			return nil, err
 		}
@@ -149,7 +173,7 @@ func (q *Queries) ListTerminalTurns(ctx context.Context, sessionID string) ([]Li
 }
 
 const openTerminalTurnRequest = `-- name: OpenTerminalTurnRequest :one
-SELECT user_request, requested_at FROM session_terminal_turns
+SELECT user_request, requested_at, provider_turn_id FROM session_terminal_turns
 WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = ?1)
   AND session_terminal_turns.responded_at IS NULL
   AND session_terminal_turns.harness = ?2
@@ -163,15 +187,16 @@ type OpenTerminalTurnRequestParams struct {
 }
 
 type OpenTerminalTurnRequestRow struct {
-	UserRequest string
-	RequestedAt time.Time
+	UserRequest    string
+	RequestedAt    time.Time
+	ProviderTurnID string
 }
 
 // The request of the session's newest turn while it is still open on the same thread.
 func (q *Queries) OpenTerminalTurnRequest(ctx context.Context, arg OpenTerminalTurnRequestParams) (OpenTerminalTurnRequestRow, error) {
 	row := q.db.QueryRowContext(ctx, openTerminalTurnRequest, arg.SessionID, arg.Harness, arg.NativeSessionID)
 	var i OpenTerminalTurnRequestRow
-	err := row.Scan(&i.UserRequest, &i.RequestedAt)
+	err := row.Scan(&i.UserRequest, &i.RequestedAt, &i.ProviderTurnID)
 	return i, err
 }
 

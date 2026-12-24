@@ -400,6 +400,7 @@ var shippedMigrations = map[int64]string{
 	20261221150535087: "20261221150535087_session_cloud_origin.sql",
 	20261222063955221: "20261222063955221_orchestrator_prompt_launches.sql",
 	20261223093558556: "20261223093558556_backlog_origin_turn.sql",
+	20261224190647192: "20261224190647192_terminal_turn_provider_turn_id.sql",
 }
 
 // burnedVersion reports version numbers that must never be (re)used: they
