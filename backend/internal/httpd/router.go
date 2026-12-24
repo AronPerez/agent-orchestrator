@@ -112,7 +112,7 @@ func NewRouterWithControl(cfg config.Config, log *slog.Logger, termMgr *terminal
 	mountSessionStates(r, deps.SessionStateCounts, deps.SessionStatesQuit)
 	mountUsageFlush(r, deps.UsageFlush)
 	mountTelemetryIdentity(r, deps.TelemetryIdentity)
-	mountForkAgentSwitchPolicy(r, cfg.DataDir, deps.ForkPurgeAgentSwitchReports)
+	mountForkAgentSwitchPolicy(r, deps.ForkReadAgentSwitchPolicy, deps.ForkPurgeAgentSwitchReports)
 	mountMobile(r, deps.Mobile)
 	mountBrowserLive(r, deps.BrowserLive)
 	mountBrowserRuntime(r, deps.BrowserRuntime)

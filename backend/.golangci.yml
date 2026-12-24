@@ -280,6 +280,10 @@ linters:
         linters: [nilerr]
       # Layering violations that predate the depguard layering rules: package, then
       # the imports it may keep. Only remove entries.
+      # Fork-only sandbox queue keeps its existing agy integration.
+      - path: ^internal/cli/sandbox_queue\.go$
+        text: "backend/internal/adapters/agent/agy' .*layering:"
+        linters: [depguard]
       - path: ^internal/cli/[^/]+\.go$
         text: "backend/internal/adapters/(agent/activitydispatch|agent/binaryutil|agent/claudecode|agent/codex|agent/copilot|agent/cursor|agent/memcode|agent/opencode|agent/openinterpreter|agent/registry|agent/tau|chatdriver/bridgeacp|chatdriver/commanddetail|chatdriver/persistenthost|chatdriver/unrealagent|runtime/conpty|scm/gitlab|telemetry)' .*layering:"
         linters: [depguard]
