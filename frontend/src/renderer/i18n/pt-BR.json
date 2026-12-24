@@ -655,7 +655,7 @@
 	"session.contract.minutesLeft": "{{count}} min restantes",
 	"session.contract.hoursLeft": "{{count}} h restantes",
 	"session.contract.daysLeft": "{{count}} d restantes",
-	"session.contract.timeboxElapsed": "Prazo esgotado",
+	"session.contract.timeboxElapsed": "Limite de tempo atingido",
 	"session.importedNotOpened": "Importado, ainda não aberto",
 	"session.turnFailed": "Turno falhou",
 	"session.turnFailure.modelUnavailable": "Modelo indisponível nesta conta",
