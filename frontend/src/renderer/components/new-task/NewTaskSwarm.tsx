@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
@@ -21,21 +21,12 @@ import { Button } from "../ui/button";
 import { Dialog, DialogContent } from "../ui/dialog";
 import { PlanSwarmContent, type PlanEditor } from "./PlanSwarmContent";
 import { shownSwarmGoal, SwarmRequestContent, swarmTitle, type SwarmRequestState } from "./SwarmRequestContent";
-import { aWorkerFailed, describeSwarm } from "./swarm-progress";
+import { describeSwarm, failedWorker } from "./swarm-progress";
 import { checkSwarm, dropSwarmRequest, forgetSwarmRequest, setSwarmPlan, startSwarm, swarmKey, useSwarmStore, type SwarmCheckResult, type SwarmFile, type SwarmWorker } from "./swarm-request";
 import { useSwarmAvailability } from "./useSwarmAvailability";
 
 const PROGRESS_REFRESH_MS = 5_000;
 const NO_WORKERS: SwarmWorker[] = [];
-
-/** The task route's reading of one session's turn, or of its latest one. */
-async function readTask(hostId: string | undefined, sessionId: string, turn?: string) {
-	const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/task", {
-		params: { path: { sessionId }, query: { turn } },
-	});
-	if (error) throw error;
-	return data;
-}
 
 /**
  * "Plan swarm" on New task. `button` goes on the Goal line, `page` stands in for
@@ -95,7 +86,13 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 		queryKey: ["swarm-task", key, confirmed?.orchestratorId, confirmed?.turnId],
 		enabled: Boolean(confirmed?.turnId),
 		refetchInterval: PROGRESS_REFRESH_MS,
-		queryFn: () => readTask(hostId, confirmed!.orchestratorId, confirmed!.turnId),
+		queryFn: async () => {
+			const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/task", {
+				params: { path: { sessionId: confirmed!.orchestratorId }, query: { turn: confirmed!.turnId! } },
+			});
+			if (error) throw error;
+			return data;
+		},
 	});
 	const calls = useDecisionInbox(Boolean(confirmed)).entries;
 	const sessions = workspaces.flatMap((workspace) => workspace.sessions);
@@ -104,16 +101,10 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 		sessions,
 		calls.filter((entry) => entry.sourceHostId === (hostId ?? LOCAL_HOST)).map((entry) => entry.call),
 	);
-	// The route names only the first worker that failed, so each one is asked for its own reason.
-	const asked = confirmed && aWorkerFailed(task.data) ? progress.workers : [];
-	const failures = useQueries({
-		queries: asked.map((worker) => ({
-			queryKey: ["swarm-task", key, worker.id],
-			refetchInterval: PROGRESS_REFRESH_MS,
-			queryFn: () => readTask(hostId, worker.id),
-		})),
-	}).flatMap(({ data }, index) =>
-		data?.status === "failed" && data.reason ? [{ id: asked[index]!.id, title: asked[index]!.title, reason: data.reason }] : []);
+	// From the route's own reason, so no worker is asked: a terminal one could not answer.
+	const failed = confirmed ? failedWorker(task.data) : undefined;
+	const named = sessions.find((session) => session.id === failed?.id);
+	const workerFailure = named && failed?.reason ? `${named.title}: ${failed.reason}` : undefined;
 
 	// The sent text leaves the box, unless it was changed while the send was out.
 	useEffect(() => {
@@ -270,7 +261,7 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 							projectName={projectName}
 							goal={sending?.goal ?? request?.goal ?? ""}
 							progress={progress}
-							failures={failures}
+							workerFailure={workerFailure}
 							checkResult={checkResult}
 							checking={checking}
 							onClose={() => {

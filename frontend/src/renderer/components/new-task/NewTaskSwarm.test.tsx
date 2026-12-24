@@ -305,44 +305,49 @@ describe("after Start swarm", () => {
 		h.daemon.task = { status: "failed", reason: "worker w1 failed: the agent stopped", sessionIds: ["orch-1", "w1", "w2"] };
 	};
 
-	// The route names only the first failed worker, so each one's own status is what is shown.
-	it("shows why each failed worker failed, one line each", async () => {
+	const workerReads = () => h.daemon.calls.filter((call) => call.path.endsWith("/task") && call.sessionId?.startsWith("w"));
+
+	// One line, from the swarm's own reply: the route names the first failed worker of the current attempt.
+	it.each([
+		["a chat worker", "chat"],
+		["a terminal worker", "tui"],
+	] as const)("says why %s failed, with no read of its own", async (_name, mode) => {
 		twoWorkers();
-		h.daemon.workerTasks = { w1: { status: "failed", reason: "the agent stopped" }, w2: { status: "failed", reason: "out of usage" } };
+		h.workspaces = project([orchestrator(), session("w1", { title: "Page layout", mode }), session("w2", { title: "Print check" })]);
 		const { user } = renderPage();
 
 		await startSwarmFromPlan(user);
 
 		const dialog = await screen.findByRole("dialog", { name: "Project orchestrator answered" });
 		expect(await within(dialog).findByText("Page layout: the agent stopped")).toBeInTheDocument();
-		expect(within(dialog).getByText("Print check: out of usage")).toBeInTheDocument();
 		expect(dialog).not.toHaveTextContent("worker w1");
-		expect(swarmSends(h.daemon)).toHaveLength(1);
+		expect(dialog).not.toHaveTextContent("Print check:");
+		expect(workerReads()).toEqual([]);
 	});
 
-	it("adds nothing for a worker the route gives no reason for, or one that did not fail", async () => {
+	// A retried orchestrator turn keeps the earlier attempt's workers in the list.
+	it("shows only the current reason after a retried turn", async () => {
 		twoWorkers();
-		h.daemon.workerTasks = { w1: { status: "failed", reason: "" }, w2: { status: "done", reason: "finished" } };
+		h.daemon.task = { status: "failed", reason: "worker w2 failed: out of usage", sessionIds: ["orch-1", "w1", "w2"] };
 		const { user } = renderPage();
 
 		await startSwarmFromPlan(user);
 
 		const dialog = await screen.findByRole("dialog", { name: "Project orchestrator answered" });
-		await waitFor(() => expect(h.daemon.calls.filter((call) => call.sessionId === "w2")).not.toHaveLength(0));
-		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-		expect(dialog).not.toHaveTextContent(/(Page layout|Print check):/);
+		expect(await within(dialog).findByText("Print check: out of usage")).toBeInTheDocument();
+		expect(dialog).not.toHaveTextContent("Page layout:");
 	});
 
-	it("reads no worker's status while the route reports no failed worker", async () => {
+	it("adds nothing when the route gives no reason", async () => {
 		twoWorkers();
-		h.daemon.task = { status: "running", reason: "", sessionIds: ["orch-1", "w1", "w2"] };
+		h.daemon.task = { status: "failed", reason: "worker w1 failed: ", sessionIds: ["orch-1", "w1", "w2"] };
 		const { user } = renderPage();
 
 		await startSwarmFromPlan(user);
 
-		await screen.findByRole("dialog", { name: "Swarm in progress" });
-		await screen.findByText("2 working");
-		expect(h.daemon.calls.filter((call) => call.path.endsWith("/task") && call.sessionId?.startsWith("w"))).toEqual([]);
+		const dialog = await screen.findByRole("dialog", { name: "Project orchestrator answered" });
+		await within(dialog).findByRole("button", { name: /Page layout/ });
+		expect(dialog).not.toHaveTextContent("Page layout:");
 	});
 
 	it("asks for the decision a worker is waiting on", async () => {

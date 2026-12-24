@@ -17,9 +17,13 @@ export type SwarmProgress = {
 	decision?: { id: string; title: string; worker: string };
 };
 
-/** Whether the route fails this swarm for a worker rather than for the orchestrator's own turn. */
-export function aWorkerFailed(task: SwarmTaskStatus | undefined): boolean {
-	return task?.status === "failed" && task.reason.startsWith("worker ");
+/**
+ * The worker the route fails a swarm for, as its reason names it: the first of the
+ * current attempt that failed. Absent when the orchestrator's own turn failed.
+ */
+export function failedWorker(task: SwarmTaskStatus | undefined): { id: string; reason: string } | undefined {
+	const named = task?.status === "failed" ? /^worker (\S+) failed: (.*)$/s.exec(task.reason) : null;
+	return named ? { id: named[1]!, reason: named[2]! } : undefined;
 }
 
 export function describeSwarm(
@@ -43,7 +47,7 @@ export function describeSwarm(
 		const worker = known.get(call.ownerSessionId)!.title;
 		return { ...facts, phase: "waiting", decision: { id: call.id, title: call.title, worker } };
 	}
-	if (task?.status === "failed" && !aWorkerFailed(task)) return { ...facts, phase: "failed", reason: task.reason };
+	if (task?.status === "failed" && !failedWorker(task)) return { ...facts, phase: "failed", reason: task.reason };
 	if (facts.couldNotStart > 0 && workers.length > 0) return { ...facts, phase: "partly" };
 	if (task?.status === "done" || task?.status === "failed") return { ...facts, phase: "answered" };
 	return { ...facts, phase: "inProgress" };

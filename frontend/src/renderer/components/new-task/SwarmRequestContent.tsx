@@ -42,13 +42,13 @@ function Line({ icon, children }: { icon: ReactNode; children: ReactNode }) {
 	);
 }
 
-export function SwarmRequestContent({ state, projectName, goal, progress, failures, checkResult, checking, onClose, onCheck, onDiscard, onOpenSession, onOpenFleet, onOpenOrchestrator, onOpenDecision }: {
+export function SwarmRequestContent({ state, projectName, goal, progress, workerFailure, checkResult, checking, onClose, onCheck, onDiscard, onOpenSession, onOpenFleet, onOpenOrchestrator, onOpenDecision }: {
 	state: SwarmRequestState;
 	projectName: string;
 	goal: string;
 	progress: SwarmProgress;
-	/** Workers that failed after starting, each with the reason the task route gives. */
-	failures: Array<{ id: string; title: string; reason: string }>;
+	/** "{worker}: {reason}", for the one failed worker the task route names. */
+	workerFailure?: string;
 	/** What the last check said of a message it did not find: never got, or cannot tell. */
 	checkResult?: Exclude<SwarmCheckResult, "sent">;
 	checking: boolean;
@@ -106,11 +106,9 @@ export function SwarmRequestContent({ state, projectName, goal, progress, failur
 							</ul>
 						</>
 					) : null}
-					{failures.length > 0 || progress.couldNotStart > 0 ? (
+					{workerFailure || progress.couldNotStart > 0 ? (
 						<div className="flex flex-col gap-2 border-t border-border pt-3">
-							{failures.map((failure) => (
-								<Line key={failure.id} icon={alert}>{`${failure.title}: ${failure.reason}`}</Line>
-							))}
+							{workerFailure ? <Line icon={alert}>{workerFailure}</Line> : null}
 							{progress.couldNotStart > 0 ? <Line icon={alert}>{t("swarm.couldNotStart", { count: progress.couldNotStart })}</Line> : null}
 						</div>
 					) : null}

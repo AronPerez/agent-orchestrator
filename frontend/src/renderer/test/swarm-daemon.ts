@@ -24,8 +24,6 @@ export type SwarmDaemon = {
 	answer?: () => void;
 	/** The task route's reply, and the refusal an older service gives instead. */
 	task: { status: string; reason: string; sessionIds: string[] };
-	/** The task route's reply for a worker's own session. */
-	workerTasks: Record<string, { status: string; reason: string }>;
 	taskRefusal?: { status: number; code: string };
 };
 
@@ -33,7 +31,7 @@ export function resetSwarmDaemon(daemon: SwarmDaemon) {
 	Object.assign(daemon, {
 		calls: [], chats: {}, activities: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, stageFails: false, unreadable: [], terminated: [],
 		capabilities: [], send: "accept", onSend: undefined, answer: undefined,
-		task: { status: "running", reason: "", sessionIds: ["orch-1"] }, workerTasks: {}, taskRefusal: undefined,
+		task: { status: "running", reason: "", sessionIds: ["orch-1"] }, taskRefusal: undefined,
 	} satisfies { [K in keyof Required<SwarmDaemon>]: SwarmDaemon[K] });
 }
 
@@ -49,8 +47,6 @@ export function swarmClient(daemon: SwarmDaemon) {
 			if (path === "/api/v1/sessions/{sessionId}/task") {
 				const refusal = daemon.taskRefusal;
 				if (refusal) return { error: { code: refusal.code, message: refusal.code }, response: { status: refusal.status } };
-				const worker = daemon.workerTasks[sessionId];
-				if (worker) return { data: { ...worker, sessionIds: [sessionId] }, response: { status: 200 } };
 				if (!sessionId.startsWith("orch-")) return { error: { code: "SESSION_NOT_FOUND", message: "session not found" }, response: { status: 404 } };
 				return { data: daemon.task, response: { status: 200 } };
 			}
