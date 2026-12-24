@@ -574,6 +574,6 @@ func IsCoordinationMessage(message string) bool {
 		return footerID == id
 	}
 	_, delivery := CoordinationDeliveryID(message)
-	return (delivery && !WordsFollowSessionDelivery(message)) || strings.HasPrefix(message, "<ao-handoff-request") ||
+	return delivery || strings.HasPrefix(message, "<ao-handoff-request") ||
 		strings.HasPrefix(message, "AO transferred the previous agent's context in hidden system instructions.")
 }

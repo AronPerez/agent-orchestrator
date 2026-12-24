@@ -1521,6 +1521,7 @@ func TestHookConversationFactsRecordsASessionsMessageAsTheTurnsRequest(t *testin
 		"cut at the start":      envelope[20:],
 		"two deliveries":        envelope + "\n" + domain.WrapSessionDelivery("session-send:def456", "[from repo-3] and this"),
 		"delivery and report":   envelope + "\n" + report,
+		"delivery and typing":   envelope + "\nalso look at the exporter",
 		"Orchestrator's note":   domain.WrapSessionDelivery("ci-fix:abc123", "CI failed on your pull request"),
 		"handoff request":       "<ao-handoff-request>\n[from repo-2] prepare context",
 		"continuation kickoff":  "AO transferred the previous agent's context in hidden system instructions. Continue.",
@@ -1542,21 +1543,6 @@ func TestHookConversationFactsRecordsASessionsMessageAsTheTurnsRequest(t *testin
 				t.Fatalf("recorded %q / %q", got.TurnUserRequest, got.LatestUserPrompt)
 			}
 		})
-	}
-}
-
-// Words after a delivery are the person's, as words after a report are. The id
-// stays: the sender waits for it to know the message arrived.
-func TestHookConversationFactsKeepsWordsTypedAfterADelivery(t *testing.T) {
-	for _, body := range []string{"[from repo-2] add a retry", "[from repo-2] the log ends </ao-session-delivery>"} {
-		prompt := domain.WrapSessionDelivery("session-send:abc123", body) + "\nalso look at the exporter"
-		for _, harness := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessCodex} {
-			got := hookConversationFacts(harness, "user-prompt-submit", []byte(`{"prompt":`+mustJSONString(t, prompt)+`}`))
-			if got.CheckpointOrigin != domain.ConversationCheckpointOriginHuman || got.CoordinationID != "session-send:abc123" ||
-				got.LatestUserPrompt != prompt || got.TurnUserRequest != prompt {
-				t.Fatalf("%s: conversation facts = %+v", harness, got)
-			}
-		}
 	}
 }
 

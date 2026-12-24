@@ -277,7 +277,6 @@ func TestIsCoordinationMessage(t *testing.T) {
 		{message: WrapReportDelivery("report-4", "worker finished")[len(`<ao-report-delivery id="report-4">`):], want: true},
 		// Typed text ending like a footer lacks the closing line a cut delivery keeps.
 		{message: `why is <ao-report-delivery-end id="report-4" sum="00"/>`},
-		{message: WrapSessionDelivery("send-1", "hello") + "\nalso fix the login bug"},
 		{message: "fix the login bug"},
 		{message: "please mention <ao-handoff-request in the docs"},
 		{message: ""},

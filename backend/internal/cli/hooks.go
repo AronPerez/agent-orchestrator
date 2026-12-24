@@ -750,9 +750,8 @@ func aoCoordinationFacts(value string) (string, bool) {
 	if strings.Contains(value, "<pasted_content") || strings.Contains(value, "</pasted_content") {
 		return "", false
 	}
-	// Words after a delivery keep its id, as after a report, for the waiting sender.
 	id, delivery := domain.CoordinationDeliveryID(value)
-	return id, (delivery && !domain.WordsFollowSessionDelivery(value)) || strings.HasPrefix(value, "<ao-handoff-request") ||
+	return id, delivery || strings.HasPrefix(value, "<ao-handoff-request") ||
 		strings.HasPrefix(value, "AO transferred the previous agent's context in hidden system instructions.")
 }
 

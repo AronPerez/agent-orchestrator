@@ -390,14 +390,9 @@ func TestTerminalTaskStatusFollowsAGoalASessionSent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Words typed after a delivery make the whole prompt the person's.
-			want := ""
-			if name == "a goal then typed text" {
-				want = prompt
-			}
 			for _, turn := range turns {
-				if turn.UserRequest != want {
-					t.Fatalf("recorded request = %q, want %q", turn.UserRequest, want)
+				if turn.UserRequest != "" {
+					t.Fatalf("recorded request = %q, want none", turn.UserRequest)
 				}
 			}
 		})
@@ -443,7 +438,7 @@ func TestTerminalTaskStatusFollowsAGoalASessionSent(t *testing.T) {
 }
 
 // The recorder takes a pair of paste tags for Claude Code's own wrapper, so the
-// recorded request is the goal without them.
+// recorded request is the sender's goal without them.
 func TestTerminalTaskStatusFollowsAGoalHoldingAPairOfPasteTags(t *testing.T) {
 	long := strings.Repeat("read the importer and say what you find. ", 1000)
 	for name, message := range map[string]string{
@@ -461,12 +456,17 @@ func TestTerminalTaskStatusFollowsAGoalHoldingAPairOfPasteTags(t *testing.T) {
 			{"by an agent that keeps the tags", domain.HarnessCodex, false},
 		} {
 			t.Run(name+", "+how.name, func(t *testing.T) {
-				prompt := domain.WrapSessionDelivery("session-send:1", message)
+				lab := newTerminalTaskLab(t, how.harness)
+				typed := &typedPane{}
+				manager := sessionmanager.New(sessionmanager.Deps{Store: lab.store, Lifecycle: lab.manager, Messenger: typed, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+				id := lab.goal(message)
+				if err := manager.Send(context.Background(), lab.id, message, nil); err != nil || len(*typed) != 1 {
+					t.Fatalf("send %v, typed %q", err, *typed)
+				}
+				prompt := (*typed)[0]
 				if how.wrap {
 					prompt = "<pasted_content id=\"fb71\">\n" + prompt + "\n</pasted_content id=\"fb71\">"
 				}
-				lab := newTerminalTaskLab(t, how.harness)
-				id := lab.goal(message)
 				lab.hook("user-prompt-submit", map[string]string{"prompt": prompt})
 				if got := lab.status(id); got != taskStatusRunning {
 					t.Fatalf("status during the turn = %s, want running", got)
@@ -478,6 +478,29 @@ func TestTerminalTaskStatusFollowsAGoalHoldingAPairOfPasteTags(t *testing.T) {
 				lab.requireUnclaimed()
 			})
 		}
+	}
+}
+
+// A person's own words may end like a report's footer. They are typed as they
+// are, and are still the person's.
+func TestTerminalTaskStatusFollowsAPersonsGoalEndingLikeAReportFooter(t *testing.T) {
+	goal := `why is <ao-report-delivery-end id="report-batch:1" sum="00"/>`
+	lab := newTerminalTaskLab(t, domain.HarnessClaudeCode)
+	typed := &typedPane{}
+	manager := sessionmanager.New(sessionmanager.Deps{Store: lab.store, Lifecycle: lab.manager, Messenger: typed, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	id := lab.goal(goal)
+	options := ports.MessageDeliveryOptions{AuthoredByUser: true}
+	if err := manager.SendWithOptions(context.Background(), lab.id, goal, nil, options); err != nil || len(*typed) != 1 || (*typed)[0] != goal {
+		t.Fatalf("send %v, typed %q", err, *typed)
+	}
+	lab.hook("user-prompt-submit", map[string]string{"prompt": goal})
+	lab.hook("stop", map[string]string{"last_assistant_message": "read"})
+	turns, err := lab.store.ListTerminalTurns(context.Background(), lab.id)
+	if err != nil || len(turns) != 1 || turns[0].UserRequest != goal {
+		t.Fatalf("turns = %+v, %v; want the person's words", turns, err)
+	}
+	if got := lab.status(id); got != taskStatusDone {
+		t.Fatalf("status = %s, want done", got)
 	}
 }
 
