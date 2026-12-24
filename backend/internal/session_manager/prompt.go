@@ -950,8 +950,10 @@ func subagentPrompt(isolated bool) string {
 	}
 	return "## Subagent\n\n" +
 		"You are a subagent. Another agent's session started you to do one task. " +
-		"Do the task yourself. Your final message is your result and is sent back to that session, so make it complete.\n\n" +
-		folder + " Start subagents of your own only when the task says to."
+		"Do the task yourself. Your final message is your result and is sent back to that session, so make it complete. " +
+		"A decision call that is still waiting when you finish belongs in your final message, with its link.\n\n" +
+		folder + " That rule still stands: Publishing Scope below does not widen it, and you have no task-source workflows. " +
+		"Start subagents of your own only when the task says to."
 }
 
 func walledSystemPrompt(rules, timeZone string) string {
