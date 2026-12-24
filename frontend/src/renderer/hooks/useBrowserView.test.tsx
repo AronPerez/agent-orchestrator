@@ -397,9 +397,12 @@ describe("useBrowserView", () => {
 		// shows the destination before hiding the departing view.
 		expect(result.current.viewId).toBe("42:sess-1");
 		expect(result.current.navState.url).toBe("http://localhost:3000/");
-		await waitFor(() =>
-			expect(bridge.setBounds).toHaveBeenCalledWith(expect.objectContaining({ viewId: "42:sess-1", visible: true })),
-		);
+		// Wait for both: an earlier queued frame can show the destination first, and
+		// the test setup runs each animation frame callback on its own timer.
+		await waitFor(() => {
+			expect(bridge.setBounds).toHaveBeenCalledWith(expect.objectContaining({ viewId: "42:sess-1", visible: true }));
+			expect(bridge.setBounds).toHaveBeenCalledWith(expect.objectContaining({ viewId: "42:sess-2", visible: false }));
+		});
 		const calls = bridge.setBounds.mock.calls.map(([input]) => [input.viewId, input.visible]);
 		const shown = calls.findIndex(([viewId, visible]) => viewId === "42:sess-1" && visible);
 		const hidden = calls.findIndex(([viewId, visible]) => viewId === "42:sess-2" && !visible);

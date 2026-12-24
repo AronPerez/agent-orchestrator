@@ -20,6 +20,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 )
@@ -225,6 +226,24 @@ func TestOrchestratorWithAKilledChatHostCanBeRestartedOrArchived(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An earlier version could end an orchestrator and leave its chat host behind.
+// Archiving it now keeps what waits, also when that host was killed.
+func TestArchivingAnEndedOrchestratorWithAKilledChatHostKeepsTheQueue(t *testing.T) {
+	ctx := context.Background()
+	lab := newOrchestratorRestartLab(t)
+	host := startRealChatHost(t, lab.hosts, lab.first.ID)
+	host.kill()
+	lab.restartDaemon()
+	if err := lifecycle.New(lab.store, nil).MarkTerminated(ctx, lab.first.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	lab.requireTurn("ended one archived", lab.queued, domain.TurnStateQueued, lab.first.ID, "")
 }
 
 // A worker's stop result stays as it was; only its orphaned agent is now ended.
