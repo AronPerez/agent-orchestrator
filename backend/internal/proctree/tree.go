@@ -5,12 +5,16 @@ package proctree
 import (
 	"context"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/procmem"
 )
+
+// ErrHoldsSelf refuses to end a tree that holds this process.
+var ErrHoldsSelf = errors.New("this service runs under the agent it was asked to end")
 
 // Process is one captured process, identified by pid and start identity. The
 // start identity survives exec (so a process that changes its command line is
@@ -161,6 +165,50 @@ func FreezeTree(ctx context.Context, tree []Process, hooks Hooks) ([]Process, er
 	return tree, errors.New("process tree kept growing while being frozen")
 }
 
+// Hold adds what tree has started since it was captured and, where processes
+// can be stopped, stops all of it, so that nothing more is started while it is
+// ended. It refuses a tree holding this process with ErrHoldsSelf, which an
+// agent that restarted this service can do, and never stops it: a service that
+// stopped itself would stay stopped. The tree returned leaves this process out,
+// for the caller to resume what was stopped.
+func Hold(ctx context.Context, tree []Process, hooks Hooks) ([]Process, error) {
+	if len(tree) == 0 {
+		return tree, nil
+	}
+	identities, err := hooks.Identities(ctx)
+	if err != nil {
+		return tree, errors.Errorf("read process identities: %w", err)
+	}
+	self := os.Getpid()
+	isSelf := func(p Process) bool { return p.PID == self }
+	// A reading that fails part way can have added this process already.
+	tree, err = Extend(tree, identities)
+	if slices.ContainsFunc(tree, isSelf) {
+		return slices.DeleteFunc(tree, isSelf), ErrHoldsSelf
+	}
+	if err != nil || hooks.Freeze == nil {
+		return tree, err
+	}
+	// FreezeTree reads again and stops what is new in one step, so the step that
+	// stops leaves this process alone too.
+	shown, freeze := false, hooks.Freeze
+	hooks.Freeze = func(pid int) error {
+		if pid == self {
+			shown = true
+			return nil
+		}
+		return freeze(pid)
+	}
+	tree, err = FreezeTree(ctx, tree, hooks)
+	if shown || slices.ContainsFunc(tree, isSelf) {
+		return slices.DeleteFunc(tree, isSelf), ErrHoldsSelf
+	}
+	if err != nil {
+		return tree, errors.Errorf("freeze process tree: %w", err)
+	}
+	return tree, nil
+}
+
 // ResumeTree lets the frozen processes of tree run again, those still running as
 // the same process. When that cannot be read, all of them are resumed: a
 // stopped process keeps its pid.
@@ -252,8 +300,8 @@ func Merge(previous, current []Process) []Process {
 
 // Kill kills every captured process still running as the same process and
 // waits for all of them to go. It returns the processes not confirmed gone:
-// survivors, and any whose identity cannot be read now (never signalled, since
-// they cannot be proven to be ours).
+// survivors, any whose identity cannot be read now (never signalled, since they
+// cannot be proven to be ours), and this process, which it never signals.
 func Kill(ctx context.Context, tree []Process, hooks Hooks) ([]Process, error) {
 	if len(tree) == 0 {
 		return nil, nil
@@ -282,7 +330,7 @@ func Kill(ctx context.Context, tree []Process, hooks Hooks) ([]Process, error) {
 				continue // the pid was reused: ours is gone
 			}
 			remaining = append(remaining, captured)
-			if !killed[captured.PID] {
+			if !killed[captured.PID] && captured.PID != os.Getpid() {
 				killed[captured.PID] = true
 				_ = hooks.Kill(captured.PID)
 			}

@@ -18,17 +18,18 @@ type forceStopHooks struct {
 	kill       func(pid int) error
 	// freeze is nil where the platform cannot stop a process (Windows).
 	freeze func(pid int) error
+	resume func(pid int) error
 	wait   time.Duration
 	poll   time.Duration
 }
 
 func defaultForceStopHooks() forceStopHooks {
 	d := proctree.DefaultHooks()
-	return forceStopHooks{identities: d.Identities, kill: d.Kill, freeze: d.Freeze, wait: d.Wait, poll: d.Poll}
+	return forceStopHooks{identities: d.Identities, kill: d.Kill, freeze: d.Freeze, resume: d.Resume, wait: d.Wait, poll: d.Poll}
 }
 
 func (h forceStopHooks) tree() proctree.Hooks {
-	return proctree.Hooks{Identities: h.identities, Kill: h.kill, Freeze: h.freeze, Wait: h.wait, Poll: h.poll}
+	return proctree.Hooks{Identities: h.identities, Kill: h.kill, Freeze: h.freeze, Resume: h.resume, Wait: h.wait, Poll: h.poll}
 }
 
 // capturedProcess is one reviewer process.
@@ -77,7 +78,8 @@ func (l *agentLauncher) forceStopHooks() forceStopHooks {
 // trustworthy; each survivor that is still the same process is killed; and the
 // stop is confirmed only once every captured process is gone. A process whose
 // identity cannot be read is never killed and never counted as gone.
-// Processes not yet confirmed gone are carried into the next attempt.
+// Processes not yet confirmed gone are carried into the next attempt. A tree
+// holding this service is refused: none of it is killed and the runtime stays.
 func (l *agentLauncher) ForceStop(ctx context.Context, handleID string) (bool, error) {
 	if handleID == "" {
 		return true, nil
@@ -99,25 +101,17 @@ func (l *agentLauncher) ForceStop(ctx context.Context, handleID string) (bool, e
 		// no roots rather than an error, so a runtime that errors may be a
 		// replacement reviewer on the same handle. Stop only the survivors
 		// already known by identity, and leave the runtime for a later pass.
-		if _, err := l.stopCaptured(ctx, handleID, previous, hooks); err != nil {
+		if _, err := l.stopSurvivors(ctx, handleID, previous, hooks); err != nil {
 			captureErr = errors.Join(captureErr, err)
 		}
 		return false, errors.Errorf("capture reviewer process tree: %w", captureErr)
 	}
-	tree = proctree.Merge(previous, tree)
-	if hooks.freeze != nil {
-		// The reviewer keeps running between the capture and its teardown and
-		// may spawn a tool there, possibly in its own session. Once its
-		// parent dies the tool is reparented and its ancestry lost, so freeze
-		// the whole tree first: stopped processes cannot spawn, and their
-		// children keep a live parent, so re-reading until nothing new shows
-		// up yields every descendant.
-		frozen, err := proctree.FreezeTree(ctx, tree, hooks.tree())
-		if err != nil {
-			l.stops.keep(handleID, frozen)
-			return false, errors.Errorf("freeze reviewer process tree: %w", err)
-		}
-		tree = frozen
+	// The reviewer keeps running between the capture and its teardown and may
+	// spawn a tool there, possibly in its own session. Once its parent dies the
+	// tool is reparented and its ancestry lost, so hold the whole tree first.
+	tree, err := l.holdCaptured(ctx, handleID, proctree.Merge(previous, tree), hooks)
+	if err != nil {
+		return false, errors.Errorf("hold reviewer process tree: %w", err)
 	}
 	// Kill the whole tree before tearing the runtime down, so nothing it
 	// spawns can outlive the ownership roots unseen.
@@ -136,7 +130,32 @@ func (l *agentLauncher) ForceStop(ctx context.Context, handleID string) (bool, e
 // captured and could not confirm gone, without touching the runtime: a newer
 // reviewer may own that handle now. It reports whether none remain.
 func (l *agentLauncher) StopSurvivors(ctx context.Context, handleID string) (bool, error) {
-	return l.stopCaptured(ctx, handleID, l.stops.take(handleID), l.forceStopHooks())
+	return l.stopSurvivors(ctx, handleID, l.stops.take(handleID), l.forceStopHooks())
+}
+
+// holdCaptured stops all of tree, and what it has started since, before any of
+// it is killed. A tree holding this service is refused: what was stopped runs
+// again, and what an earlier attempt kept stays as it was. After any other
+// failure the tree stays stopped and is kept for the next attempt.
+func (l *agentLauncher) holdCaptured(ctx context.Context, handleID string, tree []capturedProcess, hooks forceStopHooks) ([]capturedProcess, error) {
+	held, err := proctree.Hold(ctx, tree, hooks.tree())
+	switch {
+	case errors.Is(err, proctree.ErrHoldsSelf):
+		proctree.ResumeTree(ctx, held, hooks.tree())
+	case err != nil:
+		l.stops.keep(handleID, held)
+	}
+	return held, err
+}
+
+// stopSurvivors holds and kills processes kept from an earlier attempt, without
+// a fresh capture.
+func (l *agentLauncher) stopSurvivors(ctx context.Context, handleID string, survivors []capturedProcess, hooks forceStopHooks) (bool, error) {
+	tree, err := l.holdCaptured(ctx, handleID, survivors, hooks)
+	if err != nil {
+		return false, err
+	}
+	return l.stopCaptured(ctx, handleID, tree, hooks)
 }
 
 func (l *agentLauncher) stopCaptured(ctx context.Context, handleID string, tree []capturedProcess, hooks forceStopHooks) (bool, error) {
