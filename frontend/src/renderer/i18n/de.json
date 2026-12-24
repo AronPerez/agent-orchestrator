@@ -21,6 +21,8 @@
 	"issueArtifact.adding": "Wird hinzugefügt…",
 	"chat.a2ui.unavailable": "Die Fläche „{{title}}“ konnte nicht angezeigt werden.",
 	"chat.archived.placeholder": "Sende eine Nachricht, um diese Sitzung wiederherzustellen",
+	"chat.notDelivered.to": "Nicht zugestellt an <session>{{name}}</session>",
+	"chat.notDelivered.turn": "Nicht zugestellt: Der Agent wurde vorher gestoppt",
 	"chat.fileCard.patchTruncated": "Dieser Patch ist länger, als Orchestrator speichert, und endet daher vorzeitig. Die vollständige Änderung steht im Worktree und im Diff dieses Durchgangs.",
 	"chat.fileCard.lineAdded": "Hinzugefügt",
 	"chat.fileCard.lineRemoved": "Entfernt",

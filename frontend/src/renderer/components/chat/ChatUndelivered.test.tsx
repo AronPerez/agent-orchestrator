@@ -1,9 +1,10 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { OriginMessage, TurnOutcome } from "./ChatTimelineItems";
 import type { ConversationMessage } from "../../types/conversation";
 import { chatFixture } from "../../lib/chat-fixture";
+import { appI18n } from "../../i18n";
 
 const note =
 	"Your message to [Planner](ao://sessions/p1/p1-1) was not delivered: the agent stopped first. " +
@@ -40,6 +41,31 @@ describe("a message that never reached its agent", () => {
 
 		await user.click(toggle);
 		expect(screen.getByText(/release notes/)).toBeInTheDocument();
+	});
+
+	it("speaks the app's language, with the name where that language puts it", async () => {
+		await appI18n.changeLanguage("ja");
+		try {
+			render(
+				<>
+					<OriginMessage message={message} />
+					<TurnOutcome state="failed" error="controller ended before the message was delivered" />
+				</>,
+			);
+
+			expect(screen.getByRole("link", { name: "Planner" }).parentElement).toHaveTextContent(
+				"Planner に配信されませんでした",
+			);
+			expect(screen.getByText("配信されませんでした: 先にエージェントが停止しました")).toBeInTheDocument();
+		} finally {
+			await act(() => appI18n.changeLanguage("en"));
+		}
+	});
+
+	it("shows a name that looks like markup as it is typed", () => {
+		render(<OriginMessage message={{ ...message, text: note.replace("[Planner]", "[<b>Q&A</b>]") }} />);
+
+		expect(screen.getByRole("link", { name: "<b>Q&A</b>" })).toHaveAttribute("href", "ao://sessions/p1/p1-1");
 	});
 
 	it("leaves another daemon note that quotes those words alone", () => {

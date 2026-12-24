@@ -21,6 +21,8 @@
 	"issueArtifact.adding": "Ajout en cours…",
 	"chat.a2ui.unavailable": "Impossible d’afficher la surface « {{title}} ».",
 	"chat.archived.placeholder": "Envoyez un message pour restaurer cette session",
+	"chat.notDelivered.to": "Non remis à <session>{{name}}</session>",
+	"chat.notDelivered.turn": "Non remis : l'agent s'est arrêté avant",
 	"chat.fileCard.patchTruncated": "Ce patch dépasse ce qu’Orchestrator conserve, il s’arrête donc avant la fin. La modification complète se trouve dans le worktree et dans le diff du tour.",
 	"chat.fileCard.lineAdded": "Ajoutée",
 	"chat.fileCard.lineRemoved": "Supprimée",
