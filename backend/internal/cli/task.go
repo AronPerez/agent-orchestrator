@@ -1429,7 +1429,9 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	}
 	var reply, pending string
 	eval.readsQueue = id.turn != "" && !terminalTask && conv != nil
-	if eval.status == taskStatusRunning || eval.status == taskStatusDone {
+	// A goal with team requests also reads queued behind an answer, while a report
+	// turn may hold another one.
+	if eval.status == taskStatusRunning || eval.status == taskStatusDone || eval.status == taskStatusQueued && len(eval.teamCalls) > 0 {
 		var err error
 		if strict {
 			var followed taskEvaluation
@@ -1507,7 +1509,7 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	// Read after following reports: a turn that got one may have raised a request.
 	team := readTeam(eval.teamCalls, sess)
 	switch {
-	case team.open && (res.Status == taskStatusRunning || res.Status == taskStatusDone):
+	case team.open && res.Status != taskStatusFailed && res.Status != taskStatusNeedsInput:
 		res.Status, res.Reason, res.Fix = taskStatusNeedsInput, "the team request is waiting for the user's answer", "ask the user to answer the team request in Decisions, then run `ao task wait "+id.String()+"`"
 		eval.phase = taskPhaseAwaitingApproval
 	case team.pending && res.Status == taskStatusDone:

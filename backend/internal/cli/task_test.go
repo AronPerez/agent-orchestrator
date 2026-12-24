@@ -4231,6 +4231,35 @@ func TestTaskStatusTeamRequestFromAReportTurn(t *testing.T) {
 	}
 }
 
+func TestTaskStatusOpenTeamRequestBehindAQueuedAnswer(t *testing.T) {
+	asked, queued := teamTurn("t1", "completed"), teamTurn("t2", "queued")
+	answered := teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "sent")
+	for name, tc := range map[string]struct {
+		turns, openFrom, activities, reports string
+		wait                                 []string
+	}{
+		"raised by the goal turn": {turns: asked + "," + queued, openFrom: "t1", wait: []string{"wait", "repo-orch:t1"}},
+		"raised by a report turn": {
+			turns: asked + "," + teamTurn("tD", "completed") + "," + queued, openFrom: "tD", activities: spawnedW1,
+			reports: `{"sessionId":"repo-w1","deliveryState":"acknowledged","deliveredTurnId":"tD"}`,
+			// Only this mode follows report turns.
+			wait: []string{"wait", "repo-orch:t1", "--until", "done"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			open := teamCall("dec_2", tc.openFrom, "needs_you", "", 0, "", "")
+			d := teamDaemon(t, tc.turns, teamAnswer("t2", "dent-1", ""), tc.activities, answered+","+open)
+			d.set("GET /api/v1/reports", 200, `{"recordsDeliveredTurn":true,"reports":[`+tc.reports+`]}`)
+			for _, args := range [][]string{{"status", "repo-orch:t1"}, tc.wait} {
+				out, _, _ := executeCLI(t, fakeClockDeps(), append(append([]string{"task"}, args...), "--json")...)
+				if got := taskJSON(t, out); got.Status != taskStatusNeedsInput || !strings.Contains(got.Reason, "team request") {
+					t.Fatalf("task %s = %+v, want needs_input for the open request", args[0], got)
+				}
+			}
+		})
+	}
+}
+
 func TestTaskStatusLatestSkipsATeamAnswer(t *testing.T) {
 	turns := teamTurn("t1", "completed") + "," + teamTurn("t2", "completed")
 	calls := teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "sent")
