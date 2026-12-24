@@ -1,4 +1,4 @@
-import { sessionContractDeadline, useMinuteClock } from "@aoagents/product-ui";
+import { useSessionContractTime } from "@aoagents/product-ui";
 import { type CSSProperties, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ExternalLink, GitBranch } from "@/components/app-icons";
@@ -10,9 +10,9 @@ import { AppLink } from "./AppLink";
 import { SessionGoal } from "./SessionGoal";
 import { Button } from "./ui/button";
 
-function FleetSessionGoal({ goal, deadline }: { goal: string; deadline?: string }) {
+function FleetSessionGoal({ goal, session }: { goal: string; session: WorkspaceSession }) {
 	const { t } = useTranslation();
-	const now = useMinuteClock(Boolean(deadline));
+	const { deadline, now } = useSessionContractTime(session);
 	const timeLeft = deadline ? formatContractTimeLeft(deadline, now) : "";
 	return (
 		<div className="flex flex-col space-y-2">
@@ -91,7 +91,7 @@ export function FleetSessionDetails({
 					{parentName ? t("fleet.spawnedBy", { name: parentName }) : t("fleet.noParentExplanation")}
 				</p>
 			</div>
-			{goal ? <FleetSessionGoal goal={goal} deadline={sessionContractDeadline(session)} /> : null}
+			{goal ? <FleetSessionGoal goal={goal} session={session} /> : null}
 			<FleetSessionVerification session={session} />
 			<div className="space-y-2">
 				<h3 className="text-sm font-medium">{t("fleet.work")}</h3>

@@ -45,8 +45,7 @@ import {
 	inspectorViewKind,
 	type InspectorPanel,
 	type InspectorView,
-	sessionContractDeadline,
-	useMinuteClock,
+	useSessionContractTime,
 } from "@aoagents/product-ui";
 import {
 	AlertTriangle,
@@ -1675,8 +1674,7 @@ export function SessionContractSummary({
 }) {
 	const { t } = useTranslation();
 	const goal = session.goal?.trim();
-	const deadline = sessionContractDeadline(session);
-	const now = useMinuteClock(Boolean(goal && deadline));
+	const { deadline, now } = useSessionContractTime(session);
 	if (!goal) return null;
 	return (
 		<Section surface={false} title={t("inspector.goal")}>
