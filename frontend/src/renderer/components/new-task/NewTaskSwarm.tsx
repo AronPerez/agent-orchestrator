@@ -103,8 +103,9 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 	);
 	// From the route's own reason, so no worker is asked: a terminal one could not answer.
 	const failed = confirmed ? failedWorker(task.data) : undefined;
-	const named = sessions.find((session) => session.id === failed?.id);
-	const workerFailure = named && failed?.reason ? `${named.title}: ${failed.reason}` : undefined;
+	const name = sessions.find((session) => session.id === failed?.id)?.title;
+	// The task reply can name a worker before the session list has it; the reason does not wait.
+	const workerFailure = failed?.reason ? [name, failed.reason].filter(Boolean).join(": ") : undefined;
 
 	// The sent text leaves the box, unless it was changed while the send was out.
 	useEffect(() => {

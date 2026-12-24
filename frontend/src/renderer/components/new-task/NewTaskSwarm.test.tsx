@@ -338,6 +338,18 @@ describe("after Start swarm", () => {
 		expect(dialog).not.toHaveTextContent("Page layout:");
 	});
 
+	// The task reply and the session list refresh on their own; the reason does not wait for the list.
+	it("shows the reason before the failed worker is listed here", async () => {
+		h.daemon.task = { status: "failed", reason: "worker w1 failed: the agent stopped", sessionIds: ["orch-1", "w1"] };
+		const { user } = renderPage();
+
+		await startSwarmFromPlan(user);
+
+		const dialog = await screen.findByRole("dialog", { name: "Project orchestrator answered" });
+		expect(await within(dialog).findByText("the agent stopped")).toBeInTheDocument();
+		expect(dialog).not.toHaveTextContent("w1");
+	});
+
 	it("adds nothing when the route gives no reason", async () => {
 		twoWorkers();
 		h.daemon.task = { status: "failed", reason: "worker w1 failed: ", sessionIds: ["orch-1", "w1", "w2"] };

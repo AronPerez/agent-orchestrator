@@ -47,7 +47,7 @@ export function SwarmRequestContent({ state, projectName, goal, progress, worker
 	projectName: string;
 	goal: string;
 	progress: SwarmProgress;
-	/** "{worker}: {reason}", for the one failed worker the task route names. */
+	/** "{worker}: {reason}", or the reason alone, for the one failed worker the task route names. */
 	workerFailure?: string;
 	/** What the last check said of a message it did not find: never got, or cannot tell. */
 	checkResult?: Exclude<SwarmCheckResult, "sent">;
@@ -84,7 +84,7 @@ export function SwarmRequestContent({ state, projectName, goal, progress, worker
 			{showWorkers && progress.phase === "failed" && progress.reason ? <Line icon={alert}>{progress.reason}</Line> : null}
 
 			{/* One block, so the line about a worker that failed sits right under the rows. */}
-			{showWorkers && (progress.workers.length > 0 || progress.couldNotStart > 0) ? (
+			{showWorkers && (progress.workers.length > 0 || progress.couldNotStart > 0 || workerFailure) ? (
 				<div className="flex min-h-0 flex-col">
 					{progress.workers.length > 0 ? (
 						<>
