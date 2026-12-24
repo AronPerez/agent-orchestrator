@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
 // hostExitedError: the host is proven gone; agentGone, which only a stop sets, that its agent is too.
@@ -23,6 +24,37 @@ func OnlyHostExited(err error) (int, bool) {
 		return 0, false
 	}
 	return pids[0], true
+}
+
+// RestartRequiredError is an admitted host that exited on this boot without
+// proving its cleanup. Its block lasts until the computer restarts.
+type RestartRequiredError struct{ Err error }
+
+func (e *RestartRequiredError) Error() string { return e.Err.Error() }
+func (e *RestartRequiredError) Unwrap() error { return e.Err }
+
+// OnlyRestartRequired reports whether every failure in err, not just one, is a RestartRequiredError.
+func OnlyRestartRequired(err error) bool {
+	switch e := err.(type) { //nolint:errorlint // Every branch of the tree must qualify.
+	case *RestartRequiredError:
+		return true
+	case interface{ Unwrap() error }:
+		return OnlyRestartRequired(e.Unwrap())
+	case interface{ Unwrap() []error }:
+		found := false
+		for _, cause := range e.Unwrap() {
+			// The port's sentinel labels the failure beside it.
+			if cause == ports.ErrChatRecoveryInconclusive { //nolint:errorlint // The bare label only.
+				continue
+			}
+			if !OnlyRestartRequired(cause) {
+				return false
+			}
+			found = true
+		}
+		return found
+	}
+	return false
 }
 
 // onlyExited returns the host pids when every failure in err, not just one, is an exited host.

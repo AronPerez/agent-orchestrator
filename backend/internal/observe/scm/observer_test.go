@@ -2246,6 +2246,30 @@ func TestPoll_RetriesAFailedRelayOfLateDetails(t *testing.T) {
 	}
 }
 
+// owingLifecycle is a lifecycle with a notice not yet seen to arrive for url.
+type owingLifecycle struct {
+	fakeLifecycle
+	url string
+}
+
+func (l *owingLifecycle) OwesNotice(_ context.Context, prURL string) bool { return prURL == l.url }
+
+// An unchanged PR is handed to the lifecycle while it owes a notice about it:
+// otherwise a red check that stays red would never be looked at again.
+func TestPoll_HandsAnUnchangedPRWithAnOwedNoticeToLifecycle(t *testing.T) {
+	obsValue := testObs(1)
+	store, provider, local := detailsPollFixture(obsValue)
+	provider.observations[prKey(testRepo, 1)] = obsValue
+	lc := &owingLifecycle{url: local.URL}
+	obs := newTestObserver(store, provider, lc, time.Unix(100, 0).UTC())
+	if err := obs.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(lc.observed) != 1 || len(store.writes) != 0 {
+		t.Fatalf("observed = %d, writes = %d, want one relay and no write", len(lc.observed), len(store.writes))
+	}
+}
+
 // Details still owed after a poll, because the read or the write failed, keep
 // the repository's cursor where it was, so the next poll comes back for them.
 func TestPoll_OwedDetailsKeepTheRepoCursor(t *testing.T) {

@@ -11,12 +11,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/workspace/dirseed"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/workspace/forkseed"
 	"github.com/aoagents/agent-orchestrator/backend/internal/artifactversions"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/filesnapshot"
+	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
@@ -297,7 +300,7 @@ func (f forkSpawner) Spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.S
 }
 
 // wireSessionFork builds the session fork service and its hooks.
-func wireSessionFork(dataDir string, store *sqlite.Store, sessionSvc *sessionsvc.Service, mgr sessionLifecycle, chat *chatsvc.Service, drivers ports.ChatDriverRegistry, accounts sessionfork.Accounts, artifacts *artifactversions.Capturer, messenger ports.AgentMessenger, log *slog.Logger) *sessionfork.Service {
+func wireSessionFork(dataDir string, store *sqlite.Store, sessionSvc *sessionsvc.Service, mgr sessionLifecycle, chat *chatsvc.Service, drivers ports.ChatDriverRegistry, accounts sessionfork.Accounts, artifacts *artifactversions.Capturer, messenger ports.AgentMessenger, notices movedNotices, log *slog.Logger) *sessionfork.Service {
 	const enabled = true
 	// Plain folders' snapshots serve Chat rollback as well as forks.
 	filesnapshot.SetDetachedStores(folderSnapshotStores(dataDir))
@@ -331,7 +334,21 @@ func wireSessionFork(dataDir string, store *sqlite.Store, sessionSvc *sessionsvc
 		wired.SetClaudeSessionForker(forker, cleaner)
 		wired.SetForkRetrier(svc.RetrySpawnFork)
 	}
-	sessionSvc.SetPRMovedNotifier(func(ctx context.Context, from, to domain.SessionID, pr domain.PullRequest) {
+	moved := prMovedNotice{
+		sessions: store,
+		send:     messenger.Send,
+		queue: func(ctx context.Context, id domain.SessionID, text string) error {
+			_, err := chat.QueueUserMessage(ctx, id, ports.ChatUserMessage{Text: text, ClientMessageID: ports.ClientMessageIDFromContext(ctx), Origin: domain.MessageOriginAutomation})
+			return err
+		},
+		resume: func(ctx context.Context, id domain.SessionID) error {
+			_, err := sessionSvc.ResumeAgentQuietly(ctx, id)
+			return err
+		},
+		track: notices.TrackMovedNotice,
+		log:   log,
+	}
+	notify := func(ctx context.Context, from, to domain.SessionID, pr domain.PullRequest) {
 		// Told in the background: waking an agent can take a while, and the
 		// claim that moved the PR must not wait for it.
 		go func() {
@@ -339,25 +356,53 @@ func wireSessionFork(dataDir string, store *sqlite.Store, sessionSvc *sessionsvc
 			// send lock; long enough to start an agent that isn't running.
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), prMovedNoticeBudget)
 			defer cancel()
-			title := string(to)
-			if rec, found, err := store.GetSession(ctx, to); err == nil && found {
-				title = sessionfork.Title(rec)
-			}
-			message := fmt.Sprintf("PR #%d moved to %s (%s). It now belongs to that session: don't push to it or act on its CI or reviews from here.", pr.Number, title, to)
-			queue := func(ctx context.Context, id domain.SessionID, text string) error {
-				_, err := chat.QueueUserMessage(ctx, id, ports.ChatUserMessage{Text: text, Origin: domain.MessageOriginAutomation})
-				return err
-			}
-			resume := func(ctx context.Context, id domain.SessionID) error {
-				_, err := sessionSvc.ResumeAgentQuietly(ctx, id)
-				return err
-			}
-			if err := tellPRMoved(ctx, messenger.Send, queue, resume, from, message); err != nil {
-				log.Warn("session fork: tell session its PR moved", "session", from, "pr", pr.URL, "err", err)
-			}
+			moved.tell(ctx, from, to, pr)
 		}()
-	})
+	}
+	sessionSvc.SetPRMovedNotifier(notify)
+	notices.SetPRMovedResender(notify)
 	return svc
+}
+
+// movedNotices keeps "pull request moved" notices until they arrive.
+type movedNotices interface {
+	SetPRMovedResender(lifecycle.PRMovedResender)
+	TrackMovedNotice(ctx context.Context, prURL string, from, to domain.SessionID, clientID string) error
+}
+
+// prMovedNotice tells a session that one of its PRs moved.
+type prMovedNotice struct {
+	sessions interface {
+		GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
+	}
+	send, queue func(context.Context, domain.SessionID, string) error
+	resume      func(context.Context, domain.SessionID) error
+	track       func(ctx context.Context, prURL string, from, to domain.SessionID, clientID string) error
+	log         *slog.Logger
+}
+
+func (n prMovedNotice) tell(ctx context.Context, from, to domain.SessionID, pr domain.PullRequest) {
+	title := string(to)
+	if rec, found, err := n.sessions.GetSession(ctx, to); err == nil && found {
+		title = sessionfork.Title(rec)
+	}
+	message := fmt.Sprintf("PR #%d moved to %s (%s). It now belongs to that session: don't push to it or act on its CI or reviews from here.", pr.Number, title, to)
+	// A Chat notice is only queued, so it carries an id to read its delivery
+	// back by.
+	clientID := ""
+	if rec, found, err := n.sessions.GetSession(ctx, from); err == nil && found && domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat {
+		clientID = "pr-moved:" + uuid.NewString()
+		ctx = ports.WithClientMessageID(ctx, clientID)
+	}
+	if err := tellPRMoved(ctx, n.send, n.queue, n.resume, from, message); err != nil {
+		n.log.Warn("session fork: tell session its PR moved", "session", from, "pr", pr.URL, "err", err)
+		return
+	}
+	// An empty id records a send that cannot be read back, which ends any notice
+	// still owed, so it is not sent again.
+	if err := n.track(ctx, pr.URL, from, to, clientID); err != nil {
+		n.log.Warn("session fork: record the PR moved notice", "session", from, "pr", pr.URL, "err", err)
+	}
 }
 
 // tellPRMoved tells a session that one of its PRs moved. A Chat session whose

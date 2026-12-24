@@ -922,7 +922,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	agentAccountSvc.SetLimitLog(store)
 	go agentAccountSvc.KeepReadingLimits(ctx, time.Minute)
 	// The mode-aware messenger, so a Chat original is told as a chat message.
-	sessionForkSvc := wireSessionFork(cfg.DataDir, store, sessionSvc, wiredSessMgr, chatSvc, chatDrivers, agentAccountSvc, lcStack.ArtifactVersions, lifecycleMessenger, log)
+	sessionForkSvc := wireSessionFork(cfg.DataDir, store, sessionSvc, wiredSessMgr, chatSvc, chatDrivers, agentAccountSvc, lcStack.ArtifactVersions, lifecycleMessenger, lcStack.LCM, log)
 	chatSvc.SetUsageLimitAccounts(agentAccountSvc)
 	chatSvc.SetTelemetryObserver(&chatLimitTelemetry{
 		sink: telemetrySink, sessions: store, grouping: lcStack.LCM.DeliveryTelemetry(),

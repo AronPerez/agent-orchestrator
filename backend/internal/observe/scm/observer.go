@@ -121,6 +121,12 @@ type Lifecycle interface {
 	ApplySCMObservation(ctx context.Context, sessionID domain.SessionID, obs ports.SCMObservation) error
 }
 
+// noticeDebtor is a Lifecycle that can hold a notice about a PR it has not yet
+// seen arrive. It needs the PR again even while nothing on it changes.
+type noticeDebtor interface {
+	OwesNotice(ctx context.Context, prURL string) bool
+}
+
 type credentialChecker interface {
 	SCMCredentialsAvailable(ctx context.Context) (bool, error)
 }
@@ -936,6 +942,11 @@ func (o *Observer) hasPendingLifecycle(pr domain.PullRequest) bool {
 	return o.pendingLifecycle[pr.URL] || (pr.HTMLURL != "" && o.pendingLifecycle[pr.HTMLURL])
 }
 
+func (o *Observer) owesNotice(ctx context.Context, prURL string) bool {
+	debtor, ok := o.lifecycle.(noticeDebtor)
+	return ok && debtor.OwesNotice(ctx, prURL)
+}
+
 func (o *Observer) applyObservation(parentCtx, writeCtx, lifecycleCtx context.Context, subj *subject, obs ports.SCMObservation, reviewMode ports.ReviewWriteMode, opts persistenceOptions, now time.Time) dispatchOutcome {
 	unlock := o.lockSession(subj.session.ID)
 	defer unlock()
@@ -964,7 +975,7 @@ func (o *Observer) applyObservation(parentCtx, writeCtx, lifecycleCtx context.Co
 	finalPR.Tamper = tamper
 	if !prepared.Changed.Metadata && !prepared.Changed.CI && !prepared.Changed.Review {
 		open := !prepared.PR.Merged && !prepared.PR.Closed
-		relay := open && o.hasPendingLifecycle(local)
+		relay := open && (o.hasPendingLifecycle(local) || o.owesNotice(lifecycleCtx, firstNonEmpty(prepared.PR.URL, prepared.PR.HTMLURL)))
 		// Details still owed (a failed read or write) keep the refresh
 		// incomplete, so the repository cursor waits and they are retried.
 		if finalPR.Details != nil || tamperBackfilled {

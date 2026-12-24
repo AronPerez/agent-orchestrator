@@ -14,6 +14,9 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
+// readStat reads a /proc/<pid>/stat file; a test replaces it.
+var readStat = os.ReadFile
+
 // Identities reads every live process's parent and start time (clock ticks
 // since boot) from /proc/<pid>/stat. Both come from one read of one file, so
 // they always describe the same process. Exited processes (gone, or zombies)
@@ -34,9 +37,9 @@ func Identities(ctx context.Context) (map[int]Identity, error) {
 		if err != nil {
 			continue
 		}
-		stat, err := os.ReadFile("/proc/" + entry.Name() + "/stat")
-		if errors.Is(err, fs.ErrNotExist) {
-			continue // it exited
+		stat, err := readStat("/proc/" + entry.Name() + "/stat")
+		if exited(err) {
+			continue
 		}
 		if err != nil {
 			if ownedBySelf(entry.Name()) {
@@ -68,10 +71,16 @@ func Identities(ctx context.Context) (map[int]Identity, error) {
 func ownedBySelf(pid string) bool {
 	info, err := os.Stat("/proc/" + pid)
 	if err != nil {
-		return true // cannot tell: stay uncertain
+		return !exited(err) // when it cannot tell, stay uncertain
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	return !ok || int(st.Uid) == os.Getuid()
+}
+
+// exited reports that err, from reading a /proc entry, means the process is
+// gone: the entry is missing, or it went between the open and the read.
+func exited(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 }
 
 // userHZ is the clock-tick rate /proc reports start times in. The kernel's

@@ -531,6 +531,7 @@ func (m *Manager) flushTerminal(ctx context.Context, rec domain.SessionRecord, p
 	for _, d := range due {
 		m.react.seen[d.n.key] = d.n.sig
 		m.react.attempts[d.n.key]++
+		delete(m.react.owed, d.n.key) // a paste is not queued: nothing to follow up
 		sent[d.n.key] = d.n.sig
 		if d.pr.url != "" && !slices.Contains(prURLs, d.pr.url) {
 			prURLs = append(prURLs, d.pr.url)

@@ -249,6 +249,60 @@ func TestLiveReconnectDoesNotSendIntoATurnOnlyTheAgentKnowsOf(t *testing.T) {
 	}
 }
 
+// endingTurnConversation is midTurnConversation for a turn that ends. The Codex
+// driver stops reporting the turn before it delivers the turn's end.
+type endingTurnConversation struct {
+	*liveReconnectedConversation
+	ended atomic.Bool
+}
+
+func (c *endingTurnConversation) LiveTurnActive() bool { return !c.ended.Load() }
+
+func (c *endingTurnConversation) end(state domain.TurnState, err error) {
+	c.ended.Store(true)
+	c.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "own-turn", TurnState: state, Err: err})
+}
+
+// The daemon can also read that start and stop before saving it. The host does
+// not send it again, so the turn's end is all the new daemon sees of the turn.
+func TestLiveReconnectStartsWaitingMessagesWhenATurnItNeverRecordedEnds(t *testing.T) {
+	waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateCompleted})
+	agent := &endingTurnConversation{liveReconnectedConversation: keptAgent()}
+	waiting.reconnect(t, agent)
+
+	assertNothingSent(t, agent.fakeConversation)
+	agent.end(domain.TurnStateCompleted, nil)
+	if got := awaitSentTexts(agent.fakeConversation, 1); !slices.Equal(got, []string{"second"}) {
+		t.Fatalf("sent to the agent = %q, want the next message", got)
+	}
+}
+
+func TestLiveReconnectKeepsAHeldQueueWhenATurnItNeverRecordedEnds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before domain.TurnState // the last turn the daemon did record
+		end    domain.TurnState
+		err    error
+	}{
+		"it failed":              {before: domain.TurnStateCompleted, end: domain.TurnStateFailed, err: errors.New("provider broke")},
+		"it was stopped":         {before: domain.TurnStateCompleted, end: domain.TurnStateInterrupted},
+		"the turn before failed": {before: domain.TurnStateFailed, end: domain.TurnStateCompleted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: tc.before})
+			agent := &endingTurnConversation{liveReconnectedConversation: keptAgent()}
+			waiting.reconnect(t, agent)
+
+			agent.end(tc.end, tc.err)
+			// A subagent finishing afterwards does not release the queue either.
+			agent.emit(ports.ChatEvent{
+				Kind: ports.ChatEventTurnCompleted, ProviderConversationID: "child-thread",
+				ProviderTurnID: "child-turn", TurnState: domain.TurnStateCompleted,
+			})
+			assertNothingSent(t, agent.fakeConversation)
+		})
+	}
+}
+
 // A turn that did not complete holds the queue. The hold is not stored for a
 // failure or a Stop, so a reconnect must not release it.
 func TestLiveReconnectKeepsAHeldQueue(t *testing.T) {
