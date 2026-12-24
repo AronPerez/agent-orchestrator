@@ -35,6 +35,9 @@ func TestQuitEndsWaitingMessagesLikeAnyOtherStop(t *testing.T) {
 			senderAgent := lingeringConversation{newFakeConversation()}
 			senderAgent.turnSeq = 10
 			svc := nextDaemon(t, st, box, receiverAgent, senderAgent)
+			// Run before the service's own cleanup, which waits for both streams.
+			t.Cleanup(receiverAgent.end)
+			t.Cleanup(senderAgent.end)
 			receiver := &harness{st: st, ctrl: startChat(t, svc, testSession), conv: receiverAgent.fakeConversation}
 			sender := otherSession(t, st, "Builder", domain.SessionModeChat)
 			busy := startChat(t, svc, sender)
