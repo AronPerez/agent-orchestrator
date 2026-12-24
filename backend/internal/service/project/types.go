@@ -51,6 +51,8 @@ type Project struct {
 	RootManaged bool `json:"rootManaged,omitempty"`
 	// Bot is how Orchestrator V2 shows the project. V1 ignores it.
 	Identity *IdentityView `json:"identity,omitempty"`
+	// WorkerSuggestions is set when the project can be asked to suggest workers.
+	WorkerSuggestions bool `json:"workerSuggestions,omitempty"`
 
 	// CanonicalRepo is GitHub's current owner/name for a github.com Repo,
 	// which differs from Repo's path after a rename or transfer. Omitted for

@@ -58,6 +58,7 @@ type APIDeps struct {
 	CodexAccounts     controllers.CodexAccountService
 	AgentAccounts     controllers.AgentAccountService
 	Projects          projectsvc.Manager
+	WorkerSuggestions controllers.WorkerSuggester
 	Sessions          controllers.SessionService
 	SessionMoves      controllers.SessionMover
 	ArtifactVersions  controllers.ArtifactVersionService
@@ -316,7 +317,8 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		codexAccounts: &controllers.CodexAccountsController{Svc: deps.CodexAccounts},
 		agentAccounts: newAgentAccountsController(deps),
 		projects: &controllers.ProjectsController{
-			Mgr: deps.Projects,
+			Mgr:         deps.Projects,
+			Suggestions: deps.WorkerSuggestions,
 		},
 		sessionForks: &controllers.SessionForksController{Svc: deps.SessionForks, HostID: deps.HostID},
 		sessions: &controllers.SessionsController{
@@ -353,7 +355,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		reviews:       &controllers.ReviewsController{Svc: deps.Reviews, AutoReview: deps.AutoReview},
 		notifications: &controllers.NotificationsController{Svc: deps.Notifications, Stream: deps.NotificationStream},
 		reports:       &controllers.ReportsController{Svc: deps.Reports},
-		decisions:     &controllers.DecisionsController{Svc: deps.Decisions},
+		decisions:     &controllers.DecisionsController{Svc: deps.Decisions, Turns: callerTurns(deps.Sessions)},
 		decisionSync:  &controllers.DecisionSyncController{Svc: deps.DecisionSync, Devices: syncDeviceRegistry(deps.AccessDevices)},
 		decisionPeers: &controllers.DecisionPeersController{Svc: deps.DecisionPeers},
 		decisionID:    &controllers.DecisionIdentityController{Svc: deps.DecisionIdentity},
@@ -369,7 +371,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		shellTerms:    &controllers.ShellTerminalsController{Svc: deps.ShellTerminals},
 		repoSetup:     &controllers.RepoSetupController{Svc: deps.RepoSetup},
 		connectors:    &controllers.ConnectorsController{Svc: deps.Connectors, Log: loggerOrDefault(log)},
-		conversations: &controllers.ConversationsController{Svc: deps.Conversations, BotMentions: deps.BotMentions, Renders: attachmentstore.New(cfg.DataDir), Search: deps.ConversationSearch, UserMessages: userMessageRecorder(deps.Sessions), Models: deps.Agents, DecisionCards: deps.DecisionCards, Tasks: deps.TaskStatus},
+		conversations: &controllers.ConversationsController{Svc: deps.Conversations, BotMentions: deps.BotMentions, Renders: attachmentstore.New(cfg.DataDir), Search: deps.ConversationSearch, UserMessages: userMessageRecorder(deps.Sessions), Models: deps.Agents, DecisionCards: deps.DecisionCards, Tasks: deps.TaskStatus, Staffing: staffingReader(deps.Decisions)},
 		settings:      &controllers.SettingsController{Svc: deps.Settings, ClaudeInChrome: deps.ClaudeInChrome, DataDir: cfg.DataDir, Orchestrators: orchestratorModeMarker(deps.Sessions)},
 		access:        &controllers.AccessController{Registry: deps.Access},
 		dev:           &controllers.DevController{Import: deps.DevImport},
@@ -783,6 +785,15 @@ func orchestratorModeMarker(sessions any) controllers.OrchestratorModeMarker {
 func callerTurns(sessions any) controllers.CallerTurns {
 	turns, _ := sessions.(controllers.CallerTurns)
 	return turns
+}
+
+func staffingReader(decisions any) domain.StaffingReader {
+	if ledger, ok := decisions.(interface {
+		StaffingCalls(context.Context, []string, []string) ([]domain.StaffingCall, error)
+	}); ok {
+		return ledger.StaffingCalls
+	}
+	return nil
 }
 
 func userMessageRecorder(sessions any) controllers.UserMessageRecorder {

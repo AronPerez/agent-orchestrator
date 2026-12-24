@@ -25,6 +25,7 @@ var aoCommands = map[string][]string{
 	"computer":     nil,
 	"connector":    {"list", "ls"},
 	"connectors":   {"list", "ls"},
+	"decision":     {"carried-out", "decide", "kinds", "list", "ls", "outcome", "raise", "search", "show", "withdraw"},
 	"device":       {"close", "install", "launch", "open", "status"},
 	"doctor":       nil,
 	"follow-up":    nil,

@@ -16,6 +16,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/commandcode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/harnessendpoint"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/pricing"
 	browsersvc "github.com/aoagents/agent-orchestrator/backend/internal/service/browser"
@@ -4065,6 +4066,307 @@ func TestClaudeChatSpawnResolvesUsageProviderHintFromOSManagedPolicy(t *testing.
 			routes.mu.Unlock()
 			if len(got) != 1 || got[0].sessionID != rec.ID || got[0].providerHint != tc.want {
 				t.Fatalf("recorded chat routes = %+v, want 1 entry with providerHint=%q", got, tc.want)
+			}
+		})
+	}
+}
+
+type usageRecorder struct{ sessions []domain.SessionID }
+
+func (r *usageRecorder) RecordBackgroundTask(_ context.Context, id domain.SessionID, _ domain.AgentHarness, _ string) error {
+	r.sessions = append(r.sessions, id)
+	return nil
+}
+
+type defaultAccounts struct{ *transitionAccounts }
+
+func (defaultAccounts) DefaultLaunchEnv(context.Context, domain.AgentHarness) (map[string]string, error) {
+	return map[string]string{"CLAUDE_CONFIG_DIR": "/accounts/default"}, nil
+}
+
+func TestProjectBackgroundTaskRunsAsTheRunningOrchestratorWithoutASession(t *testing.T) {
+	launcher := &recordingLauncher{}
+	m, st, _ := newChatManager(t, launcher)
+	usage := &usageRecorder{}
+	m.SetBackgroundTaskUsage(usage)
+	accounts := newTransitionAccounts(&[]string{})
+	accounts.bound["mer-2"] = "acct-b"
+	m.agentAccounts = defaultAccounts{accounts}
+	old := time.Now().Add(-time.Hour)
+	st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex, IsTerminated: true, CreatedAt: time.Now()}
+	st.sessions["mer-2"] = domain.SessionRecord{ID: "mer-2", ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessClaudeCode, CreatedAt: old, Metadata: domain.SessionMetadata{Model: "running-model", Effort: "xhigh"}}
+
+	agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+	want := ports.ProjectAgent{ProjectID: chatTestProject, SessionID: "mer-2", Harness: domain.HarnessClaudeCode, Model: "running-model"}
+	if err != nil || agent != want {
+		t.Fatalf("ProjectOrchestratorAgent = %+v, %v; want %+v", agent, err, want)
+	}
+	sessions := len(st.sessions)
+	if _, err := m.RunProjectBackgroundTask(context.Background(), agent, "plan only", "the goal"); err != nil {
+		t.Fatal(err)
+	}
+	task := launcher.background[0]
+	if task.Model != "running-model" || task.Effort != "" || task.SystemPrompt != "plan only" || launcher.backgroundPrompts[0] != "the goal" {
+		t.Fatalf("background task = %#v", task)
+	}
+	if task.Env["CLAUDE_CONFIG_DIR"] != "/accounts/b" || task.Env[EnvSessionID] != "" {
+		t.Fatalf("env = %#v, want the orchestrator's account and no session", task.Env)
+	}
+	if _, err := os.Stat(task.WorkspacePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("temporary workspace still exists: %v", err)
+	}
+	if len(usage.sessions) != 0 || len(st.sessions) != sessions {
+		t.Fatalf("usage = %v, sessions = %d; want none recorded and none created", usage.sessions, len(st.sessions))
+	}
+}
+
+func TestProjectOrchestratorAgentPassesOverAnExitedOrchestrator(t *testing.T) {
+	m, st, _ := newChatManager(t, &recordingLauncher{})
+	st.sessions["mer-2"] = domain.SessionRecord{ID: "mer-2", ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex, CreatedAt: time.Now(), Activity: domain.Activity{State: domain.ActivityExited}}
+
+	agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+	want := ports.ProjectAgent{ProjectID: chatTestProject, Harness: domain.HarnessClaudeCode}
+	if err != nil || agent != want {
+		t.Fatalf("only an exited one: %+v, %v; want %+v", agent, err, want)
+	}
+
+	st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessClaudeCode, CreatedAt: time.Now().Add(-time.Hour)}
+	agent, err = m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+	want.SessionID = "mer-1"
+	if err != nil || agent != want {
+		t.Fatalf("an older live one: %+v, %v; want %+v", agent, err, want)
+	}
+}
+
+func TestProjectBackgroundTaskWithoutAnOrchestratorUsesWhatOneWouldStartWith(t *testing.T) {
+	for _, tt := range []struct {
+		name, configured, saved, want string
+	}{
+		{"project's orchestrator model", "project-model", "saved-model", "project-model"},
+		{"saved default model", "", "saved-model", "saved-model"},
+		{"agent's own default", "", "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			launcher := &recordingLauncher{}
+			m, st, _ := newChatManager(t, launcher)
+			usage := &usageRecorder{}
+			m.SetBackgroundTaskUsage(usage)
+			m.agentAccounts = defaultAccounts{newTransitionAccounts(&[]string{})}
+			m.defaults = savedDefaultsFake{harness: map[domain.AgentHarness]domain.HarnessDefault{domain.HarnessClaudeCode: {DefaultModel: tt.saved}}}
+			project := st.projects[string(chatTestProject)]
+			project.Config.Orchestrator.AgentConfig.Model = tt.configured
+			project.Config.Env = map[string]string{"PROJECT_TOKEN": "secret"}
+			st.projects[string(chatTestProject)] = project
+
+			agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+			want := ports.ProjectAgent{ProjectID: chatTestProject, Harness: domain.HarnessClaudeCode, Model: tt.want}
+			if err != nil || agent != want {
+				t.Fatalf("ProjectOrchestratorAgent = %+v, %v; want %+v", agent, err, want)
+			}
+			if _, err := m.RunProjectBackgroundTask(context.Background(), agent, "plan only", "the goal"); err != nil {
+				t.Fatal(err)
+			}
+			task := launcher.background[0]
+			if task.Model != tt.want || task.Env["CLAUDE_CONFIG_DIR"] != "/accounts/default" || task.Env["PROJECT_TOKEN"] != "" {
+				t.Fatalf("background task = %#v", task)
+			}
+			if len(usage.sessions) != 0 || len(st.sessions) != 0 {
+				t.Fatalf("usage = %v, sessions = %d; want none", usage.sessions, len(st.sessions))
+			}
+		})
+	}
+}
+
+func TestProjectInstructionsJoinsBothRoles(t *testing.T) {
+	m, st, _ := newChatManager(t, &recordingLauncher{})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "rules.md"), []byte("from the file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	project := st.projects[string(chatTestProject)]
+	project.Path = dir
+	project.Config.OrchestratorRules = "plan small"
+	project.Config.OrchestratorRulesFile = "rules.md"
+	project.Config.AgentRules = "test first"
+	st.projects[string(chatTestProject)] = project
+
+	got, err := m.ProjectInstructions(context.Background(), chatTestProject)
+	want := "For the orchestrator:\nplan small\n\nfrom the file\n\nFor workers:\ntest first"
+	if err != nil || got != want {
+		t.Fatalf("ProjectInstructions = %q, %v; want %q", got, err, want)
+	}
+
+	project.Config.OrchestratorRulesFile = "gone.md"
+	project.Config.AgentRules = ""
+	st.projects[string(chatTestProject)] = project
+	got, err = m.ProjectInstructions(context.Background(), chatTestProject)
+	if err != nil || got != "For the orchestrator:\nplan small" {
+		t.Fatalf("with a missing rules file = %q, %v; want the inline rules", got, err)
+	}
+}
+
+func TestProjectOrchestratorAgentReportsOwnAgentSettings(t *testing.T) {
+	for name, want := range map[string]bool{
+		"ANTHROPIC_BASE_URL": true, "ANTHROPIC_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true, "ANTHROPIC_FOUNDRY_RESOURCE": true,
+		"CLAUDE_CODE_OAUTH_TOKEN": true, "CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_USE_BEDROCK": true,
+		"AWS_PROFILE": true, "GOOGLE_APPLICATION_CREDENTIALS": true, "GCLOUD_PROJECT": true, "CLOUD_ML_REGION": true, "CLOUDSDK_CONFIG": true,
+		"HOME": true, "USERPROFILE": true, "XDG_CONFIG_HOME": true, "HTTP_PROXY": true, "https_proxy": true, "ALL_PROXY": true,
+		"DATABASE_URL": false, "HOMEBREW_NO_AUTO_UPDATE": false, "NODE_ENV": false,
+	} {
+		for _, running := range []bool{false, true} {
+			m, st, _ := newChatManager(t, &recordingLauncher{})
+			project := st.projects[string(chatTestProject)]
+			project.Config.Env = map[string]string{name: ""}
+			st.projects[string(chatTestProject)] = project
+			if running {
+				st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessClaudeCode}
+			}
+			agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+			if err != nil || agent.OwnSettings != want {
+				t.Errorf("%s (running %v): OwnSettings = %v, %v; want %v", name, running, agent.OwnSettings, err, want)
+			}
+		}
+	}
+}
+
+func TestProjectOrchestratorAgentReportsOwnAgentSettingsOfWorkspaceRepos(t *testing.T) {
+	m, st, _ := newChatManager(t, &recordingLauncher{})
+	project := st.projects[string(chatTestProject)]
+	project.Kind = domain.ProjectKindWorkspace
+	st.projects[string(chatTestProject)] = project
+	st.workspaceRepo = map[string][]domain.WorkspaceRepoRecord{string(chatTestProject): {
+		{ProjectID: chatTestProject, Name: "api", Setup: domain.WorkspaceRepoSetup{Env: map[string]string{"ANTHROPIC_BASE_URL": "https://gateway.example"}}},
+	}}
+	agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+	if err != nil || !agent.OwnSettings {
+		t.Fatalf("OwnSettings = %v, %v; want true", agent.OwnSettings, err)
+	}
+
+	st.workspaceRepoErr = errors.New("repos unreadable")
+	if _, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject); err == nil {
+		t.Fatal("an unreadable repo list must not read as no settings")
+	}
+}
+
+func writeClaudeSettings(t *testing.T, dir, name, body string) {
+	t.Helper()
+	path := filepath.Join(dir, ".claude", filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProjectOrchestratorAgentReadsProjectSettingsFiles(t *testing.T) {
+	for _, tt := range []struct {
+		name, file, body string
+		want             bool
+	}{
+		{"no settings file", "", "", false},
+		{"harmless settings", "settings.json", `{"env":{"NODE_ENV":"test"},"permissions":{}}`, false},
+		{"a listed variable", "settings.json", `{"env":{"ANTHROPIC_BASE_URL":"https://gateway.example.com"}}`, true},
+		{"a variable in the local file", "settings.local.json", `{"env":{"https_proxy":""}}`, true},
+		{"a key helper", "settings.json", `{"apiKeyHelper":"./key.sh"}`, true},
+		{"not JSON", "settings.local.json", `{`, true},
+		{"env of another shape", "settings.json", `{"env":"NODE_ENV=test"}`, true},
+		{"a directory in its place", "settings.json/nested", `{}`, true},
+		{"too big to check", "settings.json", `{}` + strings.Repeat(" ", claudeManagedPolicyMaxBytes), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, st, _ := newChatManager(t, &recordingLauncher{})
+			project := st.projects[string(chatTestProject)]
+			project.Path = t.TempDir()
+			st.projects[string(chatTestProject)] = project
+			if tt.file != "" {
+				writeClaudeSettings(t, project.Path, tt.file, tt.body)
+			}
+			agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+			if err != nil || agent.OwnSettings != tt.want {
+				t.Fatalf("OwnSettings = %v, %v; want %v", agent.OwnSettings, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestProjectOrchestratorAgentReadsSettingsFilesOfWorkspaceRepos(t *testing.T) {
+	for _, outside := range []bool{false, true} {
+		m, st, _ := newChatManager(t, &recordingLauncher{})
+		project := st.projects[string(chatTestProject)]
+		project.Kind, project.Path = domain.ProjectKindWorkspace, t.TempDir()
+		st.projects[string(chatTestProject)] = project
+		repo := domain.WorkspaceRepoRecord{ProjectID: chatTestProject, Name: "api", RelativePath: "api"}
+		dir := filepath.Join(project.Path, "api")
+		if outside {
+			repo.SourcePath = t.TempDir()
+			dir = repo.SourcePath
+		}
+		st.workspaceRepo = map[string][]domain.WorkspaceRepoRecord{string(chatTestProject): {repo}}
+		writeClaudeSettings(t, dir, "settings.json", `{"apiKeyHelper":"./key.sh"}`)
+
+		agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+		if err != nil || !agent.OwnSettings {
+			t.Errorf("repo outside the project %v: OwnSettings = %v, %v; want true", outside, agent.OwnSettings, err)
+		}
+	}
+}
+
+func TestProjectBackgroundTaskRefusesAnEndpointItCannotRead(t *testing.T) {
+	launcher := &recordingLauncher{}
+	m, _, _ := newChatManager(t, launcher)
+	dir := filepath.Join(m.dataDir, "harness-endpoints", "claude-code")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "endpoint.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agent := ports.ProjectAgent{ProjectID: chatTestProject, Harness: domain.HarnessClaudeCode}
+	_, err := m.RunProjectBackgroundTask(context.Background(), agent, "plan only", "the goal")
+	if err == nil || len(launcher.background) != 0 {
+		t.Fatalf("error = %v after %d runs, want a failure and no run", err, len(launcher.background))
+	}
+}
+
+type failingAccounts struct{ *transitionAccounts }
+
+func (failingAccounts) DefaultLaunchEnv(context.Context, domain.AgentHarness) (map[string]string, error) {
+	return nil, ports.ErrAgentAccountDefaultUnusable
+}
+
+func (failingAccounts) SessionLaunchEnv(context.Context, domain.SessionID, domain.AgentHarness) (map[string]string, error) {
+	return nil, ports.ErrAgentAccountSignedOut
+}
+
+func TestProjectBackgroundTaskRefusesAnAccountItCannotResolve(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		session  domain.SessionID
+		endpoint bool
+		want     error
+	}{
+		{"default account unusable", "", false, ports.ErrAgentAccountDefaultUnusable},
+		{"orchestrator's account unusable", "mer-1", false, ports.ErrAgentAccountSignedOut},
+		{"a custom endpoint brings its own credential", "", true, nil},
+		{"a custom endpoint, with an orchestrator", "mer-1", true, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			launcher := &recordingLauncher{}
+			m, _, _ := newChatManager(t, launcher)
+			m.agentAccounts = failingAccounts{newTransitionAccounts(&[]string{})}
+			if tt.endpoint {
+				if _, err := harnessendpoint.ForDataDir(m.dataDir).Save("claude-code", harnessendpoint.Input{BaseURL: "https://gateway.example.com", APIKey: "sk-endpoint"}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			agent := ports.ProjectAgent{ProjectID: chatTestProject, SessionID: tt.session, Harness: domain.HarnessClaudeCode}
+			_, err := m.RunProjectBackgroundTask(context.Background(), agent, "plan only", "the goal")
+			if !errors.Is(err, tt.want) || (tt.want == nil) != (len(launcher.background) == 1) {
+				t.Fatalf("error = %v after %d runs, want %v", err, len(launcher.background), tt.want)
+			}
+			if tt.endpoint && launcher.background[0].Env["ANTHROPIC_BASE_URL"] != "https://gateway.example.com" {
+				t.Fatal("the run does not carry the endpoint it brings its own credential for")
 			}
 		})
 	}

@@ -2675,6 +2675,8 @@ func (s *Service) StopForOwner(ctx context.Context, owner domain.ConversationOwn
 
 // TerminateAll stops every owned provider on explicit desktop quit.
 func (s *Service) TerminateAll(ctx context.Context) error {
+	// A note sent now would start work that the quit cuts off; it waits for the next start.
+	s.undelivered.closing.Store(true)
 	if s.sides != nil {
 		s.sides.stopAll()
 	}

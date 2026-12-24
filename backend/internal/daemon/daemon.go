@@ -124,6 +124,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/systeminstall"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/terminaltitle"
 	usagesvc "github.com/aoagents/agent-orchestrator/backend/internal/service/usage"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/workersuggest"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionartifacts"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessioncontract"
@@ -1115,6 +1116,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	backlogSvc := backlogsvc.New(backlogsvc.Deps{Store: store, Spawner: sessionSvc, Tracker: tracker, Capacity: backlogCapacity{accounts: agentAccountSvc, sessions: sessionSvc, agents: agentSvc}, Logger: log})
 	projectSvc := projectsvc.NewWithDeps(projectsvc.Deps{Store: store, Sessions: sessionSvc, DefaultHarness: domain.AgentHarness(cfg.Agent), PreferredAgent: preferredProjectAgent(agentSvc), Telemetry: telemetrySink, Milestones: installMilestones(cfg), Logger: log, GitHubRepos: githubRepos, OnConfigChanged: sessionSvc.SignalProjectOverlapRadar, PauseBacklog: backlogSvc.PauseProject, DataDir: cfg.DataDir, ProjectFiles: sessMgr, SupportsChat: chatDrivers.SupportsChat, OrchestratorMode: settingsSvc.LoadOrchestratorMode})
 	sessMgr.SetOwnedRootRepairer(projectSvc)
+	var workerSuggestions controllers.WorkerSuggester
+	if planner, ok := sessMgr.(workersuggest.Planner); ok {
+		workerSuggestions = workersuggest.New(workersuggest.Deps{Projects: store, Planner: planner, Agents: agentSvc, SupportsChat: chatDrivers.SupportsChat})
+	}
 	// Neither project creation nor session start saves an uninstalled fallback:
 	// when no launchable agent is found, empty roles stay empty so the next
 	// start fills them once an agent is installed.
@@ -1183,7 +1188,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			return err
 		}),
 		notificationWriter,
-		sessioncontract.Config{Logger: log, StartAfter: contractStart},
+		sessioncontract.Config{Logger: log, StartAfter: contractStart, Mode: settingsSvc.OrchestratorMode},
 	)
 	lcStack.contractDone = contractCoordinator.Start(ctx)
 	subagentSessions, ok := sessMgr.(subagentsvc.Sessions)
@@ -1815,6 +1820,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		SessionForks:       sessionForkSvc,
 		Awake:              awakeSvc,
 		Projects:           projectSvc,
+		WorkerSuggestions:  workerSuggestions,
 		ArtifactVersions:   lcStack.ArtifactVersions,
 		ShareLinks:         sessionSvc.ShareLinks(),
 		HostID:             hostIdentity.HostID,
