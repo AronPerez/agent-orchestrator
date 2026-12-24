@@ -300,6 +300,51 @@ describe("after Start swarm", () => {
 		expect(await screen.findByRole("dialog", { name: "Swarm partially started" })).toHaveTextContent("One worker could not start");
 	});
 
+	const twoWorkers = () => {
+		h.workspaces = project([orchestrator(), session("w1", { title: "Page layout" }), session("w2", { title: "Print check" })]);
+		h.daemon.task = { status: "failed", reason: "worker w1 failed: the agent stopped", sessionIds: ["orch-1", "w1", "w2"] };
+	};
+
+	// The route names only the first failed worker, so each one's own status is what is shown.
+	it("shows why each failed worker failed, one line each", async () => {
+		twoWorkers();
+		h.daemon.workerTasks = { w1: { status: "failed", reason: "the agent stopped" }, w2: { status: "failed", reason: "out of usage" } };
+		const { user } = renderPage();
+
+		await startSwarmFromPlan(user);
+
+		const dialog = await screen.findByRole("dialog", { name: "Project orchestrator answered" });
+		expect(await within(dialog).findByText("Page layout: the agent stopped")).toBeInTheDocument();
+		expect(within(dialog).getByText("Print check: out of usage")).toBeInTheDocument();
+		expect(dialog).not.toHaveTextContent("worker w1");
+		expect(swarmSends(h.daemon)).toHaveLength(1);
+	});
+
+	it("adds nothing for a worker the route gives no reason for, or one that did not fail", async () => {
+		twoWorkers();
+		h.daemon.workerTasks = { w1: { status: "failed", reason: "" }, w2: { status: "done", reason: "finished" } };
+		const { user } = renderPage();
+
+		await startSwarmFromPlan(user);
+
+		const dialog = await screen.findByRole("dialog", { name: "Project orchestrator answered" });
+		await waitFor(() => expect(h.daemon.calls.filter((call) => call.sessionId === "w2")).not.toHaveLength(0));
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+		expect(dialog).not.toHaveTextContent(/(Page layout|Print check):/);
+	});
+
+	it("reads no worker's status while the route reports no failed worker", async () => {
+		twoWorkers();
+		h.daemon.task = { status: "running", reason: "", sessionIds: ["orch-1", "w1", "w2"] };
+		const { user } = renderPage();
+
+		await startSwarmFromPlan(user);
+
+		await screen.findByRole("dialog", { name: "Swarm in progress" });
+		await screen.findByText("2 working");
+		expect(h.daemon.calls.filter((call) => call.path.endsWith("/task") && call.sessionId?.startsWith("w"))).toEqual([]);
+	});
+
 	it("asks for the decision a worker is waiting on", async () => {
 		h.workspaces = project([orchestrator(), session("w1", { title: "Page layout" })]);
 		h.daemon.task = { status: "needs_input", reason: "", sessionIds: ["orch-1", "w1"] };
