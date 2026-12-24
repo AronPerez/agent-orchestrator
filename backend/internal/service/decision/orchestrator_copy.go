@@ -44,8 +44,9 @@ func (d *Deliverer) readOrchestratorCopy(ctx context.Context, owner domain.Sessi
 	if turn.HandledBySessionID == owner.ID {
 		return orchestratorCopy{}, nil
 	}
-	// A message sent along with another one completes without its own mark.
-	if turn.ProviderDeliveryState == domain.ProviderDeliveryAccepted || turn.State == domain.TurnStateCompleted {
+	// Only this mark shows the agent has it. A completed turn does not: a message
+	// sent along with another one completes before the agent confirms either.
+	if turn.ProviderDeliveryState == domain.ProviderDeliveryAccepted {
 		return orchestratorCopy{session: turn.HandledBySessionID, arrived: true}, nil
 	}
 	// Otherwise wait only for a copy that can still produce output by itself. A

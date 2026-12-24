@@ -201,11 +201,6 @@ func TestDelivererRecordsAHandoverAcknowledgedSinceTheLastPass(t *testing.T) {
 		{"archived since", func(d *operationDelivery) []func() error {
 			return []func() error{d.running, d.attempted, d.accepted}
 		}, true},
-		// A queued message sent along with another one settles without a
-		// delivery mark of its own.
-		{"sent with another message", func(d *operationDelivery) []func() error {
-			return []func() error{d.settled(domain.TurnStateCompleted)}
-		}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := newChatCopyDelivery(t)
@@ -234,7 +229,7 @@ func TestDelivererStopsHoldingWhenTheOrchestratorCanNoLongerAnswer(t *testing.T)
 			return []func() error{d.running, d.attempted, d.settled(state)}
 		}
 	}
-	neverSent := func(state domain.TurnState) copySteps {
+	unsent := func(state domain.TurnState) copySteps {
 		return func(d *operationDelivery) []func() error { return []func() error{d.settled(state)} }
 	}
 	for _, tt := range []struct {
@@ -242,10 +237,13 @@ func TestDelivererStopsHoldingWhenTheOrchestratorCanNoLongerAnswer(t *testing.T)
 		copy     copySteps
 		archived bool
 	}{
-		{"failed before it was sent", neverSent(domain.TurnStateFailed), false},
-		{"cancelled before it was sent", neverSent(domain.TurnStateCancelled), false},
+		{"failed before it was sent", unsent(domain.TurnStateFailed), false},
+		{"cancelled before it was sent", unsent(domain.TurnStateCancelled), false},
 		{"failed without output", finished(domain.TurnStateFailed), false},
 		{"stopped without output", finished(domain.TurnStateInterrupted), false},
+		// A message queued behind another one and sent along with it completes
+		// with no delivery mark, possibly before the agent was given the text.
+		{"completed with another message, never acknowledged", unsent(domain.TurnStateCompleted), false},
 		{"usage limit with automatic resume on", func(d *operationDelivery) []func() error {
 			return append(finished(domain.TurnStateFailed)(d), d.resumingAfterUsageLimit)
 		}, false},
