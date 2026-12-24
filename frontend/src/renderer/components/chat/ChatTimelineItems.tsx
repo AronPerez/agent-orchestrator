@@ -2144,6 +2144,8 @@ export function FromCommentThreadCard({ thread, className }: { thread: NonNullab
 	);
 }
 
+const AUTOMATION_UPDATE_LABEL = "Automation update";
+
 /**
  * A message from a worker, automation, or the daemon. Attribution comes from the
  * durable origin field, never from a prefix parsed out of the text.
@@ -2185,7 +2187,7 @@ export function OriginMessage({ message, queued }: { message: ConversationMessag
 		</>
 	) : (
 		<span className="font-medium text-foreground">
-			{message.senderLabel ?? (message.origin === "daemon" ? "System prompt" : "Automation update")}
+			{message.senderLabel ?? (message.origin === "daemon" ? "System prompt" : AUTOMATION_UPDATE_LABEL)}
 		</span>
 	);
 
@@ -5245,7 +5247,11 @@ export function SteerMessage({
 	const senderLabel = activity.detail?.senderDisplayName?.trim() || senderSessionId;
 	// From another AO session, or from the orchestrator that spawned this one (a Cloud
 	// orchestrator's message steered into a busy worker names only its label).
-	const automationSteer = Boolean(senderSessionId) || (activity.detail?.origin === "automation" && Boolean(senderLabel));
+	const namedSteer = Boolean(senderSessionId) || (activity.detail?.origin === "automation" && Boolean(senderLabel));
+	// One that names nobody (the time limit prompt, a send from another computer) is still
+	// not the person's, unless it carries their own words: it reads as it does unsteered.
+	const unnamedSteer = !namedSteer && activity.detail?.origin === "automation" && !activity.detail.authoredByUser;
+	const automationSteer = namedSteer || unnamedSteer;
 	const senderHref = senderSessionId && senderProjectId
 		? `ao://sessions/${encodeURIComponent(senderProjectId)}/${encodeURIComponent(senderSessionId)}`
 		: undefined;
@@ -5270,7 +5276,7 @@ export function SteerMessage({
 	const automationBody = (
 		<>
 			{body ? (
-				<ChatMarkdown text={body} muted className="whitespace-pre-wrap text-sm leading-relaxed" />
+				<ChatMarkdown text={body} muted safeOrigin={unnamedSteer} className="whitespace-pre-wrap text-sm leading-relaxed" />
 			) : null}
 				{annotations.length > 0 ? <SentAnnotations annotations={annotations} onSelect={onSelectAnnotation} className={cn("max-w-full items-start", body && "mt-2")} /> : null}
 				<StagedAttachmentItems
@@ -5303,7 +5309,9 @@ export function SteerMessage({
 			{carried ? carried.batches.map((batch, index) => <ArtifactCommentsLine batch={batch} createdAt={activity.createdAt} key={`${index}:${batch.path}`} />) : null}
 			{automationSteer ? (
 				<AutomationMessageFrame
-					label={
+					label={unnamedSteer ? (
+						<span className="font-medium text-foreground">{AUTOMATION_UPDATE_LABEL}</span>
+					) : (
 						<>
 							Steered by{" "}
 							{senderHref ? (
@@ -5314,9 +5322,9 @@ export function SteerMessage({
 								<span className="font-medium text-foreground">{senderLabel}</span>
 							)}
 						</>
-					}
+					)}
 					createdAt={activity.createdAt}
-					icon="steer"
+					icon={unnamedSteer ? "system" : "steer"}
 				>
 					{automationBody}
 				</AutomationMessageFrame>
@@ -5368,7 +5376,7 @@ export function SteerMessage({
 					) : null}
 				</>
 			)}
-			{bubbleChat && !automationSteer && !activity.detail?.deliveredBeforeDelete ? null : (
+			{(unnamedSteer || (bubbleChat && !automationSteer)) && !activity.detail?.deliveredBeforeDelete ? null : (
 			<span className="flex items-center gap-1 text-xs text-muted-foreground">
 				<CornerDownRight aria-hidden="true" className="size-icon-xs" />
 				{activity.detail?.deliveredBeforeDelete
