@@ -85,7 +85,7 @@ func (c *commandContext) printSessionHistory(ctx context.Context, cmd *cobra.Com
 		if strings.TrimSpace(turn.AgentResponse) == "" {
 			turn.AgentResponse = "(no final response recorded)"
 		}
-		if _, err := fmt.Fprintf(out, "%s\nUser:\n%s\n\nAssistant:\n%s\n\n", header, turn.UserRequest, turn.AgentResponse); err != nil {
+		if _, err := fmt.Fprintf(out, "%s\nUser:\n%s\n\nAssistant:\n%s\n\n", header, turn.Request(), turn.AgentResponse); err != nil {
 			return err
 		}
 	}

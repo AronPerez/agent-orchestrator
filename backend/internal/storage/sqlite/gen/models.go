@@ -1276,6 +1276,8 @@ type SessionTerminalTurn struct {
 	AgentResponse   string
 	RequestedAt     time.Time
 	RespondedAt     sql.NullTime
+	ProviderTurnID  string
+	FollowUpRequest string
 }
 
 type SessionTransfer struct {
