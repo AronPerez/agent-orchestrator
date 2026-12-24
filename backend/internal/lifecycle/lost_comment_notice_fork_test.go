@@ -43,11 +43,28 @@ func newCommentNoticeFixture(t *testing.T) *commentNoticeFixture {
 	st.comments[donePR] = changesRequestedComments()[:1]
 	f := &commentNoticeFixture{t: t, st: st, relay: relay}
 	f.restart()
+	t.Cleanup(f.stopRetryTimers)
 	return f
+}
+
+// stopRetryTimers ends the Manager's pending flushes. One left armed would fire
+// during a later test and use the unguarded fake store.
+func (f *commentNoticeFixture) stopRetryTimers() {
+	if f.m == nil {
+		return
+	}
+	f.m.batch.mu.Lock()
+	defer f.m.batch.mu.Unlock()
+	for _, sb := range f.m.batch.sessions {
+		if sb.timer != nil {
+			sb.timer.Stop()
+		}
+	}
 }
 
 // restart replaces the Manager: everything it held in memory is gone.
 func (f *commentNoticeFixture) restart() {
+	f.stopRetryTimers()
 	f.m = New(f.st, f)
 	f.m.SetBatchWindow(time.Hour) // flush runs it, not the timer
 	f.m.SetChatQueue(&fakeChatQueue{})
