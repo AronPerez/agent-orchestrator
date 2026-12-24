@@ -1184,7 +1184,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			return err
 		}),
 		notificationWriter,
-		sessioncontract.Config{Logger: log, StartAfter: contractStart},
+		sessioncontract.Config{Logger: log, StartAfter: contractStart, Mode: settingsSvc.OrchestratorMode},
 	)
 	lcStack.contractDone = contractCoordinator.Start(ctx)
 	subagentSessions, ok := sessMgr.(subagentsvc.Sessions)

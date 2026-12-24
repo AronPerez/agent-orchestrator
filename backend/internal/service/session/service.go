@@ -37,6 +37,7 @@ const maxDisplayNameLen = 100
 // Store is the read-only persistence surface needed to assemble controller-facing session read models.
 type Store interface {
 	ListSessionWaits(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.SessionWaitingOn, error)
+	GetLatestReportBySession(ctx context.Context, id domain.SessionID) (domain.ReportRecord, bool, error)
 
 	GetSessionCleanupFacts(ctx context.Context, id domain.SessionID) (domain.SessionCleanupRecord, bool, error)
 	ListSessionCleanupFactsForSessions(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.SessionCleanupRecord, error)
@@ -2587,8 +2588,12 @@ func (s *Service) toSessionWithFactsCached(ctx context.Context, rec domain.Sessi
 				contractProjects[projectID] = lookup
 			}
 		}
-		if lookup.found {
-			contractStalled = sessioncontract.IsCurrentlyStalled(rec, lookup.project, prs, s.now())
+		if lookup.found && sessioncontract.IsCurrentlyStalled(rec, lookup.project, prs, s.now()) {
+			waiting, err := s.waitingInV2(ctx, rec)
+			if err != nil {
+				return domain.Session{}, err
+			}
+			contractStalled = !waiting
 		}
 	}
 	return s.buildSession(rec, prs, runs, interrupted, artifactFiles, cleanup, contractStalled), nil

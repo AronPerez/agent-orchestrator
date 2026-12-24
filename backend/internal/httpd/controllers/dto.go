@@ -1064,7 +1064,8 @@ type SessionView struct {
 	// LastUserMessageAt is the latest real user-authored task direction time.
 	// Lifecycle and internal automation updates do not advance it.
 	LastUserMessageAt *time.Time `json:"lastUserMessageAt,omitempty"`
-	// LastInteractionAt includes human direction and same-project orchestrator messages.
+	// LastInteractionAt includes human direction, same-project orchestrator messages
+	// and, in Orchestrator V2, a manager's messages to the workers it started.
 	LastInteractionAt *time.Time `json:"lastInteractionAt,omitempty"`
 	// TurnID names a terminal session's current turn. Send it with Stop turn so
 	// a turn that started after the person chose Stop is not stopped. Omitted
