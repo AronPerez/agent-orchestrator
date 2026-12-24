@@ -377,27 +377,57 @@ func TestArchiveOnASharedHostLeavesEverythingItCannotProve(t *testing.T) {
 }
 
 func TestArchiveNeverSignalsAReusedPID(t *testing.T) {
-	lab := newStartedLab(t, treeNode{Name: "agent", Session: thisChat, Children: []treeNode{
-		program("reused", thisChat), program("server", thisChat),
-	}}, false)
-	// Once listed, the pid comes to name a process with another start.
-	reused, identities := lab.pid("reused"), lab.ops.identities
-	var listed atomic.Bool
-	lab.ops.identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
-		all, err := identities(ctx)
-		if now, ok := all[reused]; ok && listed.Load() {
-			now.Start += "-later"
-			all[reused] = now
-		}
-		return all, err
-	}
-	end, _ := lab.list()
-	listed.Store(true)
+	// sameReads is how often the pid still reads as the listed process once
+	// the ending has begun: at one, it changes between the reading of what
+	// still runs and the signal.
+	for name, sameReads := range map[string]int64{"before the ending": 0, "just before the signal": 1} {
+		t.Run(name, func(t *testing.T) {
+			lab := newStartedLab(t, treeNode{Name: "agent", Session: thisChat, Children: []treeNode{
+				program("reused", thisChat), program("server", thisChat),
+			}}, false)
+			reused, identities := lab.pid("reused"), lab.ops.identities
+			var listed atomic.Bool
+			var reads atomic.Int64
+			lab.ops.identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
+				all, err := identities(ctx)
+				if now, ok := all[reused]; ok && listed.Load() && reads.Add(1) > sameReads {
+					now.Start += "-later"
+					all[reused] = now
+				}
+				return all, err
+			}
+			end, _ := lab.list()
+			listed.Store(true)
 
-	end(context.Background())
+			end(context.Background())
+
+			lab.requireEnded("server")
+			lab.requireLeft("reused")
+		})
+	}
+}
+
+// Under the chat's own agent too, a program nothing can be read of is in doubt:
+// it could be a shell tab, or another chat's.
+func TestArchiveLeavesAProgramItCannotRead(t *testing.T) {
+	lab := newStartedLab(t, treeNode{Name: "agent", Session: thisChat, Children: []treeNode{
+		program("unreadable", thisChat), program("server", thisChat),
+	}}, false)
+	unreadable, launch := lab.pid("unreadable"), lab.ops.launch
+	lab.ops.launch = func(pid int) (launched, error) {
+		if pid == unreadable {
+			return launched{}, errors.New("no record")
+		}
+		return launch(pid)
+	}
+
+	left := lab.archive()
 
 	lab.requireEnded("server")
-	lab.requireLeft("reused")
+	lab.requireLeft("unreadable")
+	if !lab.named(left, "unreadable") {
+		t.Errorf("left = %v, want the unreadable one named", left)
+	}
 }
 
 func TestArchiveKillsAHelperThatIgnoresThePoliteSignal(t *testing.T) {
