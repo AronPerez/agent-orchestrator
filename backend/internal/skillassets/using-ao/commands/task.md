@@ -3,7 +3,8 @@
 Hand a task to Orchestrator and learn from the exit code whether the agent
 really picked it up. Use it from scripts, from a coding agent outside
 Orchestrator, or from an Orchestrator session, for example when a user says
-"send this task to Orchestrator".
+"send this task to Orchestrator". In Orchestrator V2, a worker under an
+orchestrator cannot start tasks.
 
 By default the project's orchestrator receives the task, plans it, and starts
 workers. With `--worker`, a single worker session takes it directly; use that

@@ -197,7 +197,11 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		hasWorkerReports = orchestratorID != "" || hasParent || cfg.Automation || usersOwn
 		sections = append(sections, words(workerSystemPrompt(cfg.Project, orchestratorID != "", parentID, hasParent, cfg.Automation, cfg.V2, v2Worker || usersOwn, usersOwn)))
 		if orchestratorID != "" {
-			sections = append(sections, words(orchestratorv2.OrchestratorCoordination(orchestratorID, usersOwn)), words(trackedTaskPrompt))
+			sections = append(sections, words(orchestratorv2.OrchestratorCoordination(orchestratorID, usersOwn)))
+			// The daemon refuses `ao task start` to a V2 worker under an orchestrator.
+			if !cfg.V2 {
+				sections = append(sections, trackedTaskPrompt)
+			}
 		}
 		if strings.TrimSpace(cfg.Project.Repo) != "" {
 			sections = append(sections, words(workerNativeReviewPrompt(cfg.Project, orchestratorID != "")))
@@ -239,8 +243,8 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 	return strings.Join(sections, "\n\n")
 }
 
-// trackedTaskPrompt tells a worker when to hand its orchestrator a tracked task
-// rather than a message.
+// trackedTaskPrompt tells a V1 worker when to hand its orchestrator a tracked
+// task rather than a message.
 const trackedTaskPrompt = "When you hand the project's orchestrator a piece of work and need to know whether it was picked up and finished, use `ao task start \"<brief>\"` and follow it with `ao task status <task-id>`. Use `ao send` for notes, answers and reports."
 
 func decisionCallsPrompt(hasActiveOrchestrator, v2Worker, omitResolvedReport bool) string {

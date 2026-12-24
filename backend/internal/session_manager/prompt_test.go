@@ -77,20 +77,28 @@ func TestBuildSystemPrompt_WorkerIncludesRulesAndOrchestrator(t *testing.T) {
 // the prompt's copy fails.
 const trackedTaskText = "When you hand the project's orchestrator a piece of work and need to know whether it was picked up and finished, use `ao task start \"<brief>\"` and follow it with `ao task status <task-id>`. Use `ao send` for notes, answers and reports."
 
-func TestBuildSystemPrompt_WorkerWithAnOrchestratorLearnsWhenToStartATrackedTask(t *testing.T) {
-	// V2 says "your orchestrator" in all shared text; nothing else differs.
-	v2Text := strings.Replace(trackedTaskText, "the project's orchestrator", "your orchestrator", 1)
-	for v2, want := range map[bool]string{false: trackedTaskText, true: v2Text} {
+// The daemon refuses `ao task start` to a V2 worker under an orchestrator, so
+// only a V1 worker is told about it.
+func TestBuildSystemPrompt_OnlyAV1WorkerWithAnOrchestratorLearnsWhenToStartATrackedTask(t *testing.T) {
+	for _, chat := range []bool{false, true} {
 		for _, startedByUser := range []bool{false, true} {
-			got := buildSystemPromptText(systemPromptConfig{
-				Role:                  sessionPromptRoleWorker,
-				Project:               promptProject{ID: "mer", Name: "Mercury"},
-				OrchestratorSessionID: "mer-orchestrator",
-				V2:                    v2,
-				StartedByUser:         startedByUser,
-			})
-			if n := strings.Count(got, want); n != 1 {
-				t.Fatalf("v2=%v startedByUser=%v: tracked task text appears %d times, want 1:\n%s", v2, startedByUser, n, got)
+			for _, parentID := range []string{"", "mer-orchestrator", "mer-2"} {
+				cfg := systemPromptConfig{
+					Role:                  sessionPromptRoleWorker,
+					Project:               promptProject{ID: "mer", Name: "Mercury"},
+					OrchestratorSessionID: "mer-orchestrator",
+					Chat:                  chat,
+					StartedByUser:         startedByUser,
+					ParentSessionID:       parentID,
+				}
+				got := buildSystemPromptText(cfg)
+				if n := strings.Count(got, trackedTaskText); n != 1 {
+					t.Fatalf("v1 chat=%v startedByUser=%v parent=%q: tracked task text appears %d times, want 1:\n%s", chat, startedByUser, parentID, n, got)
+				}
+				cfg.V2 = true
+				if got := buildSystemPromptText(cfg); strings.Contains(got, "ao task start") {
+					t.Fatalf("v2 chat=%v startedByUser=%v parent=%q: prompt tells it to start a tracked task:\n%s", chat, startedByUser, parentID, got)
+				}
 			}
 		}
 	}
