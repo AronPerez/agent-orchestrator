@@ -21,7 +21,7 @@ func TestFileHandleGenerationSurvivesRenameAndEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := quickIdentity(info)
+	identity := quickIdentity(from, info)
 	before, ok := fileHandleGeneration(from, identity.Ino)
 	if !ok {
 		t.Skip("file system does not expose stable file handles")
@@ -48,7 +48,7 @@ func TestFileHandleGenerationIgnoresTransientMountID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := quickIdentity(info)
+	identity := quickIdentity(path, info)
 	handle := unix.NewFileHandle(1, []byte{1, 2, 3, 4, 5, 6, 7, 8})
 	mountID := 7
 	original := nameToHandleAt
