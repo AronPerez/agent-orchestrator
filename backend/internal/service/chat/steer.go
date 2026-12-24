@@ -741,7 +741,9 @@ func (c *Controller) SteerOrSend(
 			return SteerOrSendResult{}, err
 		}
 	}
-	if c.needsEndpointRefresh() {
+	// A turn AO holds no record of cannot be steered, and the batch below would
+	// join it, so the message waits.
+	if c.needsEndpointRefresh() || c.inUnrecordedTurn() {
 		turn, err := c.sendLocked(ctx, msg, true, nil, nil, nil)
 		return SteerOrSendResult{Turn: turn}, err
 	}
@@ -811,7 +813,7 @@ func (c *Controller) SendIfIdle(ctx context.Context, msg ports.ChatUserMessage) 
 		if turn.State != domain.TurnStateFailed && turn.State != domain.TurnStateCancelled {
 			return false, nil
 		}
-		if c.busy() {
+		if c.busy() || c.inUnrecordedTurn() {
 			return false, nil
 		}
 		if _, queueErr := c.store.NextQueuedTurn(ctx, c.conversation.ID); queueErr == nil {
@@ -834,7 +836,7 @@ func (c *Controller) SendIfIdle(ctx context.Context, msg ports.ChatUserMessage) 
 		}
 		return retried.ProviderDeliveryState == domain.ProviderDeliveryAccepted, nil
 	}
-	if c.busy() {
+	if c.busy() || c.inUnrecordedTurn() {
 		return false, nil
 	}
 	if _, err := c.store.NextQueuedTurn(ctx, c.conversation.ID); err == nil {

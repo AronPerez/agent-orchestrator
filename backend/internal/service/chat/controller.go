@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
@@ -295,6 +296,7 @@ type Controller struct {
 	onUsageLimitResetMissing func(context.Context, string, string)
 	// onUnrecordedTurnCompleted is set by watchUnrecordedTurn.
 	onUnrecordedTurnCompleted func()
+	sentInUnrecordedTurn      atomic.Bool
 	// onTurnFinished is told each primary turn that completed, to raise the
 	// bell's "replied" notification when the user's own message started it.
 	onTurnFinished   func(ctx context.Context, session domain.SessionID, conversationID, providerTurnID string, at time.Time)
@@ -1994,7 +1996,8 @@ func (c *Controller) sendLocked(
 	// drain runs its switch first.
 	waitsForSwitch := queueWhenBusy && msg.QueuedProviderSwitch != "" && c.reviewID == ""
 	needsRefresh := queueWhenBusy && c.needsEndpointRefresh()
-	shouldQueue := queueWhenBusy && (c.busy() || queuedAhead || waitsForSwitch || msg.Parked || needsRefresh)
+	unrecorded := queueWhenBusy && c.inUnrecordedTurn()
+	shouldQueue := queueWhenBusy && (c.busy() || unrecorded || queuedAhead || waitsForSwitch || msg.Parked || needsRefresh)
 	markedSending := false
 	if !shouldQueue {
 		c.setSendingTurn(turnID)
@@ -2058,6 +2061,9 @@ func (c *Controller) sendLocked(
 	// can drain the next batch even while the switch call reads its result.
 	c.pendingResume = nil
 	if shouldQueue {
+		if unrecorded && !msg.Parked {
+			c.sentInUnrecordedTurn.Store(true)
+		}
 		// AppendUserMessage wrote it as queued, which is exactly where it belongs
 		// until the running turn ends. drain picks it up from there.
 		c.mu.Lock()
@@ -2965,6 +2971,10 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 		}
 		c.removeQueueStop(stop)
 		allowDispatch = true
+	}
+	// Before the endpoint refresh too, which would stop the agent mid-turn.
+	if c.inUnrecordedTurn() {
+		return nil
 	}
 	if handoff != controllerHandoffNone && handoff != controllerHandoffInterfaceDrain {
 		return nil

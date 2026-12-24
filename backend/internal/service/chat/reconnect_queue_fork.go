@@ -39,6 +39,17 @@ func (s *Service) watchUnrecordedTurn(c *Controller) {
 	}
 }
 
+// inUnrecordedTurn reports that the agent is still in the turn watchUnrecordedTurn
+// saw. busy does not know of it, and a message sent now would join that turn, so
+// nothing is sent until it ends.
+func (c *Controller) inUnrecordedTurn() bool {
+	if c.onUnrecordedTurnCompleted == nil {
+		return false
+	}
+	agent, ok := c.conv.(ports.ChatLiveTurnReporter)
+	return ok && agent.LiveTurnActive()
+}
+
 // reconnectReleasesQueue reports that messages wait and nothing holds them. Only
 // a completed turn releases them, as when one ends: a failed or stopped turn
 // leaves them held, and stores no hold to say so.
@@ -53,6 +64,11 @@ func (c *Controller) reconnectReleasesQueue(ctx context.Context) bool {
 	}
 	if agent, ok := c.conv.(ports.ChatLiveTurnReporter); ok && agent.LiveTurnActive() {
 		return false
+	}
+	// A message sent during that turn releases a hold, as one sent during a
+	// recorded turn does.
+	if c.sentInUnrecordedTurn.Load() {
+		return true
 	}
 	store, ok := c.store.(settledTurnStore)
 	if !ok {
