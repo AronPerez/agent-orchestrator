@@ -80,6 +80,7 @@ func onlyExited(err error, agentGone bool) ([]int, bool) {
 }
 
 // providerStartRecord is "<boot> <leader start>", or "" when either cannot be read.
+// A host records its own the same way.
 func providerStartRecord(pid int) string {
 	boot, err := currentBootIdentity()
 	start := processStartTime(pid)

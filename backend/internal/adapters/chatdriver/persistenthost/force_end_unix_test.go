@@ -40,7 +40,8 @@ func requireNormalStopFails(t *testing.T, cfg Config) {
 func TestForceEndEndsAHungHostAndEverythingUnderIt(t *testing.T) {
 	for name, script := range map[string]string{
 		"agent ignores the normal stop": `trap '' TERM HUP INT; echo $$ >"$1"; while :; do sleep 1; done`,
-		"tool in its own process group": `set -m; sleep 600 & echo $! >"$2"; echo $$ >"$1"; wait`,
+		// bash, because a Linux sh turns job control off without a terminal.
+		"tool in its own process group": `exec bash -c 'set -m; sleep 600 & echo $! >"$2"; echo $$ >"$1"; wait' sh "$1" "$2"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, d, agent, helperFile := startOrphanableHost(t, script)
@@ -105,6 +106,34 @@ func TestForceEndNeverSignalsAReusedPID(t *testing.T) {
 	}
 	if !processalive.Alive(asHost) || !processalive.Alive(asAgent) {
 		t.Fatal("a stranger holding a reused pid was signalled")
+	}
+}
+
+// Also not one that took the host's pid moments after the host wrote its
+// record, which the start time alone cannot tell apart.
+func TestForceEndNeverSignalsAHostPIDReusedAtOnce(t *testing.T) {
+	cfg, d, agent, _ := startOrphanableHost(t, `echo $$ >"$1"; exec sleep 600`)
+	killHost(t, d.PID)
+	if err := syscall.Kill(-agent, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "agent exit", func() bool { return processGroupGone(agent) })
+	cmd := exec.Command("sleep", "600")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	stranger := cmd.Process.Pid
+	editDescriptor(t, cfg, func(descriptor map[string]any) {
+		descriptor["pid"], descriptor["startedAt"] = stranger, time.Now().UTC()
+	})
+
+	if err := ForceEnd(context.Background(), cfg.DataDir, cfg.SessionID); err != nil {
+		t.Fatalf("ForceEnd = %v, want nothing of ours left", err)
+	}
+	if !processalive.Alive(stranger) {
+		t.Fatal("a stranger holding the host's reused pid was signalled")
 	}
 }
 
@@ -340,6 +369,225 @@ func TestForceEndRefusesATreeHoldingThisProcess(t *testing.T) {
 	hooks.Kill, hooks.Freeze, hooks.Resume = record, nil, nil
 	if err := forceEnd(context.Background(), cfg.DataDir, cfg.SessionID, hooks); err == nil || len(signalled) != 0 {
 		t.Fatalf("forceEnd = %v, signalled %v; want a refusal that signals nothing", err, signalled)
+	}
+}
+
+// Nor stop it: a service that stopped itself would stay stopped.
+func TestForceEndNeverStopsThisProcess(t *testing.T) {
+	cfg, d, _, _ := startOrphanableHost(t, `echo $$ >"$1"; exec sleep 600`)
+	hooks := proctree.DefaultHooks()
+	read := hooks.Identities
+	hooks.Identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
+		identities, err := read(ctx)
+		own := identities[os.Getpid()]
+		own.PPID = d.PID
+		identities[os.Getpid()] = own
+		return identities, err
+	}
+	var stopped []int
+	record := func(pid int) error { stopped = append(stopped, pid); return nil }
+	hooks.Kill, hooks.Freeze, hooks.Resume = record, record, func(int) error { return nil }
+	if err := forceEnd(context.Background(), cfg.DataDir, cfg.SessionID, hooks); err == nil || len(stopped) != 0 {
+		t.Fatalf("forceEnd = %v, signalled %v; want a refusal that stops nothing", err, stopped)
+	}
+}
+
+// listedOnly is a chat whose host has no record and one listed process, in a
+// table of made-up processes: nothing real is signalled.
+func listedOnly(t *testing.T) (dataDir string, table map[int]procmem.Identity, frozen map[int]bool, hooks proctree.Hooks) {
+	t.Helper()
+	dataDir = t.TempDir()
+	listed := procmem.Identity{PPID: 1, Start: "listed", StartedAt: time.Now()}
+	table = map[int]procmem.Identity{1000: listed}
+	if err := SaveLeftovers(dataDir, "listed", []proctree.Process{{PID: 1000, Start: listed.Start}}); err != nil {
+		t.Fatal(err)
+	}
+	frozen = map[int]bool{}
+	hooks = proctree.Hooks{
+		Identities: func(context.Context) (map[int]procmem.Identity, error) { return maps.Clone(table), nil },
+		Freeze:     func(pid int) error { frozen[pid] = true; return nil },
+		Resume:     func(pid int) error { delete(frozen, pid); return nil },
+		Wait:       100 * time.Millisecond,
+		Poll:       time.Millisecond,
+	}
+	return dataDir, table, frozen, hooks
+}
+
+// A listed process that is not stopped could start a child as it is killed, and
+// the child would have no parent left to be found by.
+func TestForceEndStopsWhatIsListedBeforeKillingIt(t *testing.T) {
+	dataDir, table, frozen, hooks := listedOnly(t)
+	hooks.Kill = func(pid int) error {
+		if !frozen[pid] {
+			table[pid+1] = procmem.Identity{PPID: 1, Start: "orphan", StartedAt: time.Now()}
+		}
+		delete(table, pid)
+		return nil
+	}
+	if err := forceEnd(context.Background(), dataDir, "listed", hooks); err != nil || len(table) != 0 {
+		t.Fatalf("forceEnd = %v with %v still running; want everything gone", err, slices.Collect(maps.Keys(table)))
+	}
+}
+
+// What could not be killed does not stay stopped.
+func TestForceEndLetsAListedProcessRunAgain(t *testing.T) {
+	dataDir, _, frozen, hooks := listedOnly(t)
+	stopped := false
+	freeze := hooks.Freeze
+	hooks.Freeze = func(pid int) error { stopped = true; return freeze(pid) }
+	hooks.Kill = func(int) error { return nil }
+	if err := forceEnd(context.Background(), dataDir, "listed", hooks); err == nil {
+		t.Fatal("forceEnd passed with the process still running")
+	}
+	if !stopped || len(frozen) != 0 {
+		t.Fatalf("stopped %v, still stopped %v; want stopped, then running again", stopped, frozen)
+	}
+}
+
+// records returns hooks that signal nothing, and what they were asked to signal.
+func records() (hooks proctree.Hooks, signalled map[int]bool) {
+	hooks, signalled = proctree.DefaultHooks(), map[int]bool{}
+	record := func(pid int) error { signalled[pid] = true; return nil }
+	hooks.Kill, hooks.Freeze, hooks.Resume = record, record, func(int) error { return nil }
+	hooks.Wait = 100 * time.Millisecond
+	return hooks, signalled
+}
+
+// The tree is read again while it is being stopped, and this service can show
+// up in one of those readings.
+func TestForceEndNeverStopsThisProcessFoundWhileStopping(t *testing.T) {
+	cfg, d, _, _ := startOrphanableHost(t, `echo $$ >"$1"; exec sleep 600`)
+	hooks, signalled := records()
+	read := hooks.Identities
+	hooks.Identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
+		identities, err := read(ctx)
+		if len(signalled) > 0 {
+			own := identities[os.Getpid()]
+			own.PPID = d.PID
+			identities[os.Getpid()] = own
+		}
+		return identities, err
+	}
+	var resumed []int
+	hooks.Resume = func(pid int) error { resumed = append(resumed, pid); return nil }
+	err := forceEnd(context.Background(), cfg.DataDir, cfg.SessionID, hooks)
+	if err == nil || signalled[os.Getpid()] {
+		t.Fatalf("forceEnd = %v, signalled %v; want a refusal that leaves this process alone", err, signalled)
+	}
+	if !slices.Contains(resumed, d.PID) || slices.Contains(resumed, os.Getpid()) {
+		t.Fatalf("resumed %v, want the host and not this process", resumed)
+	}
+}
+
+func TestForceEndNeverStopsThisProcessUnderAListedOne(t *testing.T) {
+	dataDir, table, _, hooks := listedOnly(t)
+	table[os.Getpid()] = procmem.Identity{PPID: 1000, Start: "self", StartedAt: time.Now()}
+	var signalled []int
+	record := func(pid int) error { signalled = append(signalled, pid); return nil }
+	hooks.Freeze, hooks.Kill = record, record
+	if err := forceEnd(context.Background(), dataDir, "listed", hooks); err == nil || len(signalled) != 0 {
+		t.Fatalf("forceEnd = %v, signalled %v; want a refusal that stops nothing", err, signalled)
+	}
+}
+
+// A service started from the agent's shell, whose starter exited, is out of the
+// agent's tree but still in its group, which is ended as a whole.
+func TestForceEndRefusesWhenThisServiceIsInTheAgentsGroup(t *testing.T) {
+	cfg, _, agent, _ := startOrphanableHost(t, `echo $$ >"$1"; exec sleep 600`)
+	group := ownProcessGroup
+	ownProcessGroup = func() int { return agent }
+	t.Cleanup(func() { ownProcessGroup = group })
+	hooks, signalled := records()
+	err := forceEnd(context.Background(), cfg.DataDir, cfg.SessionID, hooks)
+	if err == nil || len(signalled) != 0 || !processalive.Alive(agent) {
+		t.Fatalf("forceEnd = %v, signalled %v, agent alive %v; want a refusal that signals nothing", err, signalled, processalive.Alive(agent))
+	}
+}
+
+// A process that can be neither stopped nor killed is not counted as gone.
+func TestForceEndRefusesAProcessItCannotStopOrKill(t *testing.T) {
+	dataDir, _, _, hooks := listedOnly(t)
+	refuse := func(int) error { return syscall.EPERM }
+	hooks.Freeze, hooks.Kill = refuse, refuse
+	if err := forceEnd(context.Background(), dataDir, "listed", hooks); err == nil {
+		t.Fatal("forceEnd passed with the process still running")
+	}
+	requireListed(t, Config{DataDir: dataDir, SessionID: "listed"}, 1000)
+}
+
+// A host that is running, but whose recorded start cannot be compared, is
+// neither signalled nor taken for gone.
+func TestForceEndRefusesAHostItCannotTellApart(t *testing.T) {
+	cfg, d, agent, _ := startOrphanableHost(t, `echo $$ >"$1"; exec sleep 600`)
+	killHost(t, d.PID)
+	if err := syscall.Kill(-agent, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "agent exit", func() bool { return processGroupGone(agent) })
+	done := exec.Command("true")
+	if err := done.Run(); err != nil {
+		t.Fatal(err)
+	}
+	gone := done.Process.Pid // its start cannot be read
+	editDescriptor(t, cfg, func(descriptor map[string]any) { descriptor["pid"] = gone })
+	hooks, signalled := records()
+	read := hooks.Identities
+	hooks.Identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
+		identities, err := read(ctx)
+		identities[gone] = procmem.Identity{PPID: 1, Start: "listed", StartedAt: time.Now().Add(-time.Hour)}
+		return identities, err
+	}
+	if err := forceEnd(context.Background(), cfg.DataDir, cfg.SessionID, hooks); err == nil || len(signalled) != 0 {
+		t.Fatalf("forceEnd = %v, signalled %v; want a refusal that signals nothing", err, signalled)
+	}
+}
+
+// Hosts of an older build outlive a service update and recorded no start of
+// their own: they are ended as before, under the same time bound.
+func TestForceEndHoldsAHostFromBeforeToTheTimeBound(t *testing.T) {
+	forget := func(descriptor map[string]any) { delete(descriptor, "hostStart") }
+	t.Run("still running", func(t *testing.T) {
+		cfg, d, agent, _ := startOrphanableHost(t, `echo $$ >"$1"; exec sleep 600`)
+		editDescriptor(t, cfg, forget)
+		hang(t, d.PID)
+		if err := ForceEnd(context.Background(), cfg.DataDir, cfg.SessionID); err != nil {
+			t.Fatalf("ForceEnd = %v, want everything gone", err)
+		}
+		waitUntil(t, "host exit", func() bool { return processalive.Exited(d.PID) && processGroupGone(agent) })
+	})
+	t.Run("its pid reused", func(t *testing.T) {
+		cfg, d, agent, _ := startOrphanableHost(t, `echo $$ >"$1"; exec sleep 600`)
+		killHost(t, d.PID)
+		if err := syscall.Kill(-agent, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, "agent exit", func() bool { return processGroupGone(agent) })
+		cmd := exec.Command("sleep", "600")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		editDescriptor(t, cfg, func(descriptor map[string]any) {
+			forget(descriptor)
+			descriptor["pid"], descriptor["startedAt"] = cmd.Process.Pid, time.Now().Add(-time.Hour)
+		})
+		if err := ForceEnd(context.Background(), cfg.DataDir, cfg.SessionID); err != nil || !processalive.Alive(cmd.Process.Pid) {
+			t.Fatalf("ForceEnd = %v, stranger alive %v; want it left alone", err, processalive.Alive(cmd.Process.Pid))
+		}
+	})
+}
+
+// Every chat of a shared host records the host's start.
+func TestSharedHostRecordsItsStartForEveryChat(t *testing.T) {
+	cfg, host, _, _ := sharedPool(t, "first", "second")
+	for _, chat := range []string{"first", "second"} {
+		d, err := readDescriptor(cfg.DataDir, chat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.HostStart == "" || d.HostStart != providerStartRecord(host) {
+			t.Fatalf("chat %s recorded host start %q, want %q", chat, d.HostStart, providerStartRecord(host))
+		}
 	}
 }
 

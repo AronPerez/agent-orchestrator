@@ -20,6 +20,8 @@ const staleSlack = time.Minute
 // ErrSharedHost refuses a forced end of a process that other chats use.
 var ErrSharedHost = errors.New("chat host: other chats use this agent process")
 
+var errUnderAgent = errors.New("this service runs under the agent it was asked to end")
+
 // ForceEnd ends sessionID's chat host and every process under it, for an agent
 // a normal stop could not end. A nil error means all of them are proven gone.
 // It signals only processes proven to be the host's, never a process that other
@@ -48,13 +50,23 @@ func forceEnd(ctx context.Context, dataDir, sessionID string, hooks proctree.Hoo
 	if d.ProviderPID == 0 {
 		return errors.Errorf("chat host %d recorded no agent, so none can be proven gone", d.PID)
 	}
+	// A service started from the agent's shell, whose starter exited, is no longer
+	// in the agent's tree but still in its group, which is ended as a whole.
+	if ownProcessGroup() == d.ProviderPID {
+		return errUnderAgent
+	}
 	identities, err := hooks.Identities(ctx)
 	if err != nil {
 		return errors.Errorf("read process identities: %w", err)
 	}
 	var roots []ports.ProcessRoot
-	// The record was written by the running host: a later start took its pid.
-	if d.PID > 1 && !d.StartedAt.IsZero() {
+	// The record was written by the running host: a later start took its pid. One
+	// that took it at once is told apart by the start the host recorded.
+	hostStart := providerStartRecord(d.PID)
+	if _, running := identities[d.PID]; running && d.HostStart != "" && hostStart == "" {
+		return errors.Errorf("cannot tell whether process %d is the chat host", d.PID)
+	}
+	if d.PID > 1 && !d.StartedAt.IsZero() && (d.HostStart == "" || hostStart == d.HostStart) {
 		roots = append(roots, ports.ProcessRoot{PID: d.PID, StartedBy: d.StartedAt})
 	}
 	// A killed host leaves its agent with another parent.
@@ -91,26 +103,27 @@ func forceEnd(ctx context.Context, dataDir, sessionID string, hooks proctree.Hoo
 			return ErrSharedHost
 		}
 	}
-	tree = proctree.Merge(listed, tree)
 	ended := false
-	if hooks.Freeze != nil {
-		// What was stopped runs again on every way out that did not end it: a
-		// stopped shared host would hang every chat in it.
-		defer func() {
-			if !ended {
-				proctree.ResumeTree(ctx, tree, hooks)
-			}
-		}()
-		tree, err = proctree.FreezeTree(ctx, tree, hooks)
-		if err != nil {
-			return errors.Errorf("freeze chat host process tree: %w", err)
+	// What was stopped runs again on every way out that did not end it: a
+	// stopped shared host would hang every chat in it.
+	defer func() {
+		if !ended {
+			proctree.ResumeTree(ctx, tree, hooks)
 		}
-		// A stopped host admits nobody, so this reading settles who uses it.
+	}()
+	tree, err = holdTree(ctx, proctree.Merge(listed, tree), hooks)
+	if err != nil {
+		return err
+	}
+	// A stopped host admits nobody, so this reading settles who uses it.
+	if hooks.Freeze != nil {
 		if err := otherChats(); err != nil {
 			return err
 		}
 	}
-	if err := list(dataDir, sessionID, tree); err != nil {
+	// Listed before anything is killed, so that a service that dies from here on
+	// still knows what to end.
+	if err := SaveLeftovers(dataDir, sessionID, tree); err != nil {
 		return err
 	}
 	if agentRunning && hooks.Freeze != nil {
@@ -128,33 +141,67 @@ func forceEnd(ctx context.Context, dataDir, sessionID string, hooks proctree.Hoo
 	return SaveLeftovers(dataDir, sessionID, nil)
 }
 
-// list records tree before anything in it is killed, so that a service that
-// dies from here on still knows what to end. It refuses a tree holding this
-// service, which an agent that restarted it can do.
-func list(dataDir, sessionID string, tree []proctree.Process) error {
-	if slices.ContainsFunc(tree, func(p proctree.Process) bool { return p.PID == os.Getpid() }) {
-		return errors.New("this service runs under the agent it was asked to end")
+// holdTree adds what tree has started since it was captured and, where
+// processes can be stopped, stops all of it, so that nothing more is started
+// while it is ended. It refuses a tree holding this service, which an agent that
+// restarted it can do, and never stops it: a service that stopped itself would
+// stay stopped.
+func holdTree(ctx context.Context, tree []proctree.Process, hooks proctree.Hooks) ([]proctree.Process, error) {
+	identities, err := hooks.Identities(ctx)
+	if err != nil {
+		return tree, errors.Errorf("read process identities: %w", err)
 	}
-	return SaveLeftovers(dataDir, sessionID, tree)
+	if tree, err = proctree.Extend(tree, identities); err != nil {
+		return tree, err
+	}
+	self := os.Getpid()
+	isSelf := func(p proctree.Process) bool { return p.PID == self }
+	if slices.ContainsFunc(tree, isSelf) {
+		return slices.DeleteFunc(tree, isSelf), errUnderAgent
+	}
+	if hooks.Freeze == nil {
+		return tree, nil
+	}
+	// FreezeTree reads again and stops what is new in one step, so the step that
+	// stops leaves this service alone too.
+	shown, freeze := false, hooks.Freeze
+	hooks.Freeze = func(pid int) error {
+		if pid == self {
+			shown = true
+			return nil
+		}
+		return freeze(pid)
+	}
+	tree, err = proctree.FreezeTree(ctx, tree, hooks)
+	if shown {
+		return slices.DeleteFunc(tree, isSelf), errUnderAgent
+	}
+	if err != nil {
+		return tree, errors.Errorf("freeze chat host process tree: %w", err)
+	}
+	return tree, nil
 }
 
 // endListed ends what an earlier try listed, for a chat whose host is no longer
 // recorded.
 func endListed(ctx context.Context, dataDir, sessionID string, listed []proctree.Process, hooks proctree.Hooks) error {
-	identities, err := hooks.Identities(ctx)
-	if err != nil {
-		return errors.Errorf("read process identities: %w", err)
-	}
-	tree, err := proctree.Extend(listed, identities)
+	tree, ended := listed, false
+	defer func() {
+		if !ended {
+			proctree.ResumeTree(ctx, tree, hooks)
+		}
+	}()
+	tree, err := holdTree(ctx, listed, hooks)
 	if err != nil {
 		return err
 	}
-	if err := list(dataDir, sessionID, tree); err != nil {
+	if err := SaveLeftovers(dataDir, sessionID, tree); err != nil {
 		return err
 	}
 	if err := endTree(ctx, dataDir, sessionID, tree, hooks); err != nil {
 		return err
 	}
+	ended = true
 	return SaveLeftovers(dataDir, sessionID, nil)
 }
 
