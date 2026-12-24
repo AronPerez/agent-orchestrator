@@ -300,6 +300,8 @@ func (s *Service) heardUser(ctx context.Context, record domain.SessionRecord, ms
 // has constructed both services.
 func (s *Service) SetReportCoordinator(coordinator *reportsvc.Coordinator) {
 	s.reports = coordinator
+	// A close can put reports back, which the coordinator must then hear about.
+	s.store.OnMessagesUndelivered(s.undeliveredClosed)
 }
 
 // controllerGate serializes start/stop for one session without making provider
@@ -477,9 +479,6 @@ func New(opts Options) *Service {
 		promptSuggestionSlots:  make(chan struct{}, 2),
 	}
 	svc.sides = newSideManager(svc, newMemorySideStore(), opts.AppRunID)
-	if opts.Store != nil {
-		opts.Store.OnMessagesUndelivered(svc.undeliveredClosed)
-	}
 	return svc
 }
 

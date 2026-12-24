@@ -39,6 +39,7 @@ type undeliveredState struct {
 // session manager.
 func (s *Service) SetUndeliveredNotices(notices UndeliveredNotices) {
 	s.undelivered.notices = notices
+	s.store.OnMessagesUndelivered(s.undeliveredClosed)
 }
 
 // undeliveredClosed is told by the store that closing receiver's work since then
