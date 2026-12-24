@@ -274,6 +274,7 @@ func TestSendSavedHostPinsAndNamesEveryWrite(t *testing.T) {
 		message    string
 	}{
 		{name: "send", args: []string{"--message", "continue"}, path: "/api/v1/sessions/remote-1/send", body: `{"ok":true}`, payloadKey: "message", message: "continue"},
+		{name: "send queued", args: []string{"--message", "continue"}, path: "/api/v1/sessions/remote-1/send", body: `{"ok":true,"delivery":"queued"}`, payloadKey: "message", message: "continue"},
 		{name: "steer", args: []string{"--steer", "--message", "correct course"}, path: "/api/v1/sessions/remote-1/conversation/steer-or-send", body: `{"outcome":"steered","providerTurnId":"turn-1"}`, payloadKey: "text", message: "correct course"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

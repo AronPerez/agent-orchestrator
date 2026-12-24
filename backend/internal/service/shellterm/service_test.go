@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -1285,6 +1286,10 @@ func TestOpenShellTerminalScopesToSession(t *testing.T) {
 	}
 	if got := rt.created[0].Env["AO_SESSION_ID"]; got != "portfolio-3" {
 		t.Errorf("shell AO_SESSION_ID = %q, want portfolio-3", got)
+	}
+	// What the user types here is the user's: the CLI sends no caller from it.
+	if got := rt.created[0].Env[caller.ShellTerminalEnv]; got != "1" {
+		t.Errorf("shell %s = %q, want 1", caller.ShellTerminalEnv, got)
 	}
 	token := rt.created[0].Env["AO_PREVIEW_CAPABILITY"]
 	if !browser.NewAuthority().Valid("portfolio-3", token, st.records[0].PreviewCapabilityVerifier) {

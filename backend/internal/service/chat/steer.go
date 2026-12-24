@@ -415,6 +415,7 @@ func (c *Controller) PromoteQueuedTurn(
 	msg := ports.ChatUserMessage{
 		Text: queued.Text, Content: content, Origin: queued.Origin,
 		AuthoredByUser: queued.AuthoredByUser, ClientMessageID: queued.ClientMessageID,
+		SenderSessionID: queued.SenderSessionID, SenderProjectID: queued.SenderProjectID,
 		SenderDisplayName: queued.SenderDisplayName,
 	}
 	providerMessage := c.withSharedSkillInstructions(ctx, msg)
@@ -646,6 +647,7 @@ func (c *Controller) steerLocked(ctx context.Context, msg ports.ChatUserMessage)
 		c.log.Error("failed to record steered batch acceptance", "error", err)
 	}
 	c.reportDispatched(append(queuedClientIDs(batch), msg.ClientMessageID)...)
+	c.closeAskQuestions(context.WithoutCancel(ctx), msg)
 	providerInput := steerProviderInput{
 		Text: providerMessage.Text, Content: providerMessage.Content,
 		SourceTurnIDs: queuedBatchIDs(batch),

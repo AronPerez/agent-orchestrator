@@ -101,6 +101,7 @@ import {
 import {
 	ArrowDownUp as LucideArrowDownUp,
 	AudioLines as LucideAudioLines,
+	Target as LucideTarget,
 	FileText as LucideFileText,
 	Globe as LucideGlobe,
 	Search as LucideSearch,
@@ -459,6 +460,7 @@ export const Strikethrough = fromLucide(LucideStrikethrough, "strikethrough");
 export const Sun = fromMyna(MynaSun, "sun");
 export const Table2 = fromMyna(MynaTable, "table-2");
 export const Tablet = fromMyna(MynaTablet, "tablet");
+export const Target = fromLucide(LucideTarget, "target");
 export const Tag = fromEditorial(editorialIcons.Tag, "tag");
 export const TerminalSquare = fromMyna(MynaTerminal, "square-terminal");
 export const Trash2 = fromEditorial(editorialIcons.Trash2, "trash-2");
