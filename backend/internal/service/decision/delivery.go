@@ -52,6 +52,9 @@ type DeliveryStore interface {
 	GetDecisionCall(context.Context, string) (domain.DecisionCall, bool, error)
 	ListDecisionCallsForSession(context.Context, string, domain.SessionID, int) ([]domain.DecisionCall, error)
 	ListDecisionCallsAwaitingDelivery(context.Context, string) ([]domain.DecisionCall, error)
+	ProjectConversation(context.Context, domain.ProjectID) (domain.ConversationRecord, error)
+	ConversationMessageByClientID(context.Context, string, string) (domain.ConversationMessage, bool, error)
+	TurnByID(context.Context, string) (domain.ConversationTurn, error)
 }
 
 // DelivererDeps configures decision answer delivery.
@@ -393,6 +396,17 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall, gateH
 		unlock, send, retry := d.lockAnswerSend(ctx, call, gateHeld)
 		if !send {
 			return retry, false
+		}
+		// An answer the orchestrator may already have is not sent here as well.
+		held, err := d.readOrchestratorCopy(ctx, owner, call)
+		if err != nil {
+			unlock()
+			d.logFailure(call.ID, "read the orchestrator's copy", err)
+			return true, false
+		}
+		if held.session != "" {
+			defer unlock()
+			return d.settleOrchestratorCopy(ctx, call, held)
 		}
 		err = d.messenger.DeliverAsPerson(ctx, owner.ID, DeliveryMessage(call, NoHandover), call.StandingEntryID, d.now().UTC())
 		dismissed := call.StandingKind == domain.DecisionKindDismissed
