@@ -125,6 +125,9 @@ var (
 	// ErrWorkerStopUnconfirmed refuses to archive a worker whose agent could be
 	// neither stopped nor forced to end. Its folder and waiting messages stay.
 	ErrWorkerStopUnconfirmed = errors.New("session: the worker's agent could not be stopped")
+	// ErrRestartRequired marks a chat restore or resume that only a computer
+	// restart can unblock.
+	ErrRestartRequired = errors.New("session: a computer restart is required")
 	// ErrInterfaceHandoffUnsupported means the harness has not proven that its
 	// TUI resume identity and Chat protocol identity name the same conversation.
 	ErrInterfaceHandoffUnsupported = errors.New("session: interface handoff unsupported")
