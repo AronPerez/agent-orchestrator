@@ -94,7 +94,7 @@ user
 
 Make tokens at a terminal on the machine they are for. A caller with a token
 cannot make, list or revoke tokens, and remote access does not serve these
-commands.
+commands. A session's agent cannot make or revoke them; it asks you to.
 
 ```console
 $ ao token create notes-bot --level operate --project notes-app --expires 7d
