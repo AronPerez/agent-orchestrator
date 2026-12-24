@@ -933,6 +933,7 @@ var _ sessionmanager.ChatOutputFlusher = chatLauncher{}
 var _ sessionmanager.ChatWaitingKeeper = chatLauncher{}
 var _ sessionmanager.ChatSettler = chatLauncher{}
 var _ sessionmanager.ChatDeliveryConfirmer = chatLauncher{}
+var _ sessionmanager.ChatLostAgentSettler = chatLauncher{}
 var _ interface {
 	RunBackgroundTask(context.Context, domain.AgentHarness, ports.ChatStartConfig, string, ...ports.ChatContent) (string, error)
 	ArmChatHandoff(context.Context, domain.SessionID, domain.SessionInterfaceTransitionPolicy) error
@@ -1161,6 +1162,10 @@ func (c chatLauncher) AbortChatHandoff(id domain.SessionID) {
 
 func (c chatLauncher) StopChat(ctx context.Context, id domain.SessionID) error {
 	return c.svc.StopChat(ctx, id)
+}
+
+func (c chatLauncher) SettleLostAgent(ctx context.Context, id domain.SessionID) error {
+	return c.svc.SettleLostAgent(ctx, id)
 }
 
 func (c chatLauncher) StopChatKeepingWaiting(ctx context.Context, id domain.SessionID) (func(context.Context) error, error) {

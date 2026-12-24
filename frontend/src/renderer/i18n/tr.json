@@ -26,6 +26,8 @@
 	"issueArtifact.adding": "Ekleniyor…",
 	"chat.a2ui.unavailable": "“{{title}}” yüzeyi gösterilemedi.",
 	"chat.archived.placeholder": "Bu oturumu geri yüklemek için bir mesaj gönderin",
+	"chat.notDelivered.to": "<session>{{name}}</session> oturumuna iletilemedi",
+	"chat.notDelivered.turn": "İletilemedi: ajan daha önce durdu",
 	"chat.fileCard.patchTruncated": "Bu yama Orchestrator'ın sakladığından uzun, bu yüzden erken bitiyor. Değişikliğin tamamı çalışma ağacında ve bu turun farkında.",
 	"chat.fileCard.lineAdded": "Eklendi",
 	"chat.fileCard.lineRemoved": "Kaldırıldı",

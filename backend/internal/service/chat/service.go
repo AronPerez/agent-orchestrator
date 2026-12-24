@@ -194,6 +194,12 @@ type Service struct {
 	aoMCPMu            sync.Mutex
 	aoMCP              func(sessionID, computerUseTarget string) (ports.ChatMCPServerConfig, bool)
 	undelivered        undeliveredState
+
+	// providerHostGone reports proof that a session's chat host and agent are
+	// gone; lostAgentWaits space the looks for it after a connection drops.
+	providerHostGone func(domain.SessionID) bool
+	lostAgentWaits   []time.Duration
+	lostAgents       sync.WaitGroup
 }
 
 // MCPServerOrigins resolves configured remote MCP server origins by server name.
@@ -362,6 +368,10 @@ type Options struct {
 	// StopProviderHost destroys current ownership on explicit teardown or failed hibernation,
 	// even if its daemon attachment already failed. Never used by StopAll.
 	StopProviderHost func(context.Context, domain.SessionID) error
+	// ProviderHostGone reports proof that a session's chat host and agent are
+	// gone, without connecting to a host. Nil leaves a lost connection's work
+	// for a resume.
+	ProviderHostGone func(domain.SessionID) bool
 	// Renders stores agent HTML renders. Nil refuses PublishRender.
 	Renders RenderFiles
 	// Media stores agent inline photos and videos. Defaults to Renders when it
@@ -456,6 +466,8 @@ func New(opts Options) *Service {
 		onModelChanged:         opts.OnModelChanged,
 		onEffortChanged:        opts.OnEffortChanged,
 		stopProviderHost:       opts.StopProviderHost,
+		providerHostGone:       opts.ProviderHostGone,
+		lostAgentWaits:         lostAgentWaits,
 		renders:                opts.Renders,
 		media:                  media,
 		dataDir:                opts.DataDir,
@@ -1805,6 +1817,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	// conversation now; a restart must not put them back over a later change.
 	cfg.FastMode, cfg.AutoCompactWindow = false, ""
 	s.startConfigs[owner] = cloneStartConfig(cfg)
+	s.watchForLostAgent(controller)
 	controller.start()
 	s.mu.Unlock()
 	if owner.Kind == domain.ConversationOwnerSession {

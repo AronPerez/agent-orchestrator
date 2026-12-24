@@ -613,6 +613,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		StopProviderHost: func(ctx context.Context, id domain.SessionID) error {
 			return persistenthost.Shutdown(ctx, cfg.DataDir, string(id))
 		},
+		ProviderHostGone: func(id domain.SessionID) bool {
+			return persistenthost.Gone(cfg.DataDir, string(id))
+		},
 		// Adapts the store's own snapshot type, so the chat service never has to
 		// import the storage layer.
 		Reader: chatsvc.SnapshotReaderFunc(func(ctx context.Context, conversationID string) (chatsvc.ConversationRows, error) {
@@ -1937,6 +1940,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		DecisionIdentity:            decisionSync.repairer,
 		UsageProviderLimits:         newProviderLimits(cfg),
 		BrowserRuntime:              browserBroker,
+		ForkReadAgentSwitchPolicy: func(ctx context.Context) (bool, string, bool, error) {
+			policy, err := telemetryPolicy.Read(ctx)
+			return policy.Present, policy.ConsentGeneration, policy.EventsEnabled, err
+		},
 	})
 	if err != nil {
 		stop()
