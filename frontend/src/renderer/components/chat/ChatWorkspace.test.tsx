@@ -10954,6 +10954,10 @@ describe("sent message recall", () => {
 		]);
 		snapshot.turns = snapshot.turns.map((turn) => turn.id === "t3" ? { ...turn, rolledBack: true } : turn);
 		render(<ChatWorkspace snapshot={snapshot} />);
+		// The automation steer is on screen, as a closed row, so recall has something to leave out.
+		const automation = screen.getByRole("button", { name: /^Automation update/ });
+		expect(automation).toHaveAttribute("aria-expanded", "false");
+		fireEvent.click(automation);
 		expect(screen.getByText("Automation guidance")).toBeInTheDocument();
 		await typeInLexicalEditor(screen.getByRole("combobox", { name: "Message the agent" }), "");
 
