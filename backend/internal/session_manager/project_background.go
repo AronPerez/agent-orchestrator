@@ -2,8 +2,14 @@ package sessionmanager
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
@@ -15,7 +21,7 @@ type defaultAccountEnv interface {
 	DefaultLaunchEnv(context.Context, domain.AgentHarness) (map[string]string, error)
 }
 
-// Project variables that count as the project's own agent settings.
+// Variables that count as the project's own agent settings.
 var (
 	agentSettingPrefixes = []string{"ANTHROPIC_", "CLAUDE_", "AWS_", "GOOGLE_", "GCLOUD_", "CLOUD_ML_", "CLOUDSDK_"}
 	agentSettingNames    = []string{"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}
@@ -50,9 +56,10 @@ func (m *Manager) ProjectOrchestratorAgent(ctx context.Context, projectID domain
 	return ports.ProjectAgent{ProjectID: projectID, Harness: harness, Model: config.Model, OwnSettings: own}, nil
 }
 
-// hasOwnAgentSettings reads the env of the project and its workspace repos, failing if unreadable.
+// hasOwnAgentSettings checks the project's and workspace repos' env and settings files.
 func (m *Manager) hasOwnAgentSettings(ctx context.Context, project domain.ProjectRecord) (bool, error) {
 	envs := []map[string]string{project.Config.Env}
+	dirs := []string{project.Path}
 	if project.Kind.WithDefault() == domain.ProjectKindWorkspace {
 		repos, err := m.store.ListWorkspaceRepos(ctx, project.ID)
 		if err != nil {
@@ -60,17 +67,51 @@ func (m *Manager) hasOwnAgentSettings(ctx context.Context, project domain.Projec
 		}
 		for _, repo := range repos {
 			envs = append(envs, repo.Setup.Env)
+			dirs = append(dirs, repo.SourcePathUnder(project.Path))
 		}
 	}
-	for _, env := range envs {
-		for key := range env {
-			name := strings.ToUpper(key)
-			if slices.Contains(agentSettingNames, name) || slices.ContainsFunc(agentSettingPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
+	if slices.ContainsFunc(envs, hasAgentSetting[string]) {
+		return true, nil
+	}
+	for _, dir := range dirs {
+		for _, name := range []string{"settings.json", "settings.local.json"} {
+			if settingsFileCountsAsOwn(filepath.Join(dir, ".claude", name)) {
 				return true, nil
 			}
 		}
 	}
 	return false, nil
+}
+
+func hasAgentSetting[V any](env map[string]V) bool {
+	for key := range env {
+		name := strings.ToUpper(key)
+		if slices.Contains(agentSettingNames, name) || slices.ContainsFunc(agentSettingPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// settingsFileCountsAsOwn is also true for a file that exists but cannot be checked.
+func settingsFileCountsAsOwn(path string) bool {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	defer func() { _ = file.Close() }()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return true
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, claudeManagedPolicyMaxBytes+1))
+	if err != nil || len(raw) > claudeManagedPolicyMaxBytes {
+		return true
+	}
+	var settings struct {
+		Env          map[string]json.RawMessage `json:"env"`
+		APIKeyHelper json.RawMessage            `json:"apiKeyHelper"`
+	}
+	return json.Unmarshal(raw, &settings) != nil || len(settings.APIKeyHelper) > 0 || hasAgentSetting(settings.Env)
 }
 
 // ProjectInstructions is the project's rules for both roles, less any unreadable rules file.

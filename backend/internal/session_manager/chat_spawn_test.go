@@ -4230,6 +4230,87 @@ func TestProjectOrchestratorAgentReportsOwnAgentSettingsOfWorkspaceRepos(t *test
 	}
 }
 
+func writeClaudeSettings(t *testing.T, dir, name, body string) {
+	t.Helper()
+	path := filepath.Join(dir, ".claude", filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProjectOrchestratorAgentReadsProjectSettingsFiles(t *testing.T) {
+	for _, tt := range []struct {
+		name, file, body string
+		want             bool
+	}{
+		{"no settings file", "", "", false},
+		{"harmless settings", "settings.json", `{"env":{"NODE_ENV":"test"},"permissions":{}}`, false},
+		{"a listed variable", "settings.json", `{"env":{"ANTHROPIC_BASE_URL":"https://gateway.example.com"}}`, true},
+		{"a variable in the local file", "settings.local.json", `{"env":{"https_proxy":""}}`, true},
+		{"a key helper", "settings.json", `{"apiKeyHelper":"./key.sh"}`, true},
+		{"not JSON", "settings.local.json", `{`, true},
+		{"env of another shape", "settings.json", `{"env":"NODE_ENV=test"}`, true},
+		{"a directory in its place", "settings.json/nested", `{}`, true},
+		{"too big to check", "settings.json", `{}` + strings.Repeat(" ", claudeManagedPolicyMaxBytes), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, st, _ := newChatManager(t, &recordingLauncher{})
+			project := st.projects[string(chatTestProject)]
+			project.Path = t.TempDir()
+			st.projects[string(chatTestProject)] = project
+			if tt.file != "" {
+				writeClaudeSettings(t, project.Path, tt.file, tt.body)
+			}
+			agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+			if err != nil || agent.OwnSettings != tt.want {
+				t.Fatalf("OwnSettings = %v, %v; want %v", agent.OwnSettings, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestProjectOrchestratorAgentReadsSettingsFilesOfWorkspaceRepos(t *testing.T) {
+	for _, outside := range []bool{false, true} {
+		m, st, _ := newChatManager(t, &recordingLauncher{})
+		project := st.projects[string(chatTestProject)]
+		project.Kind, project.Path = domain.ProjectKindWorkspace, t.TempDir()
+		st.projects[string(chatTestProject)] = project
+		repo := domain.WorkspaceRepoRecord{ProjectID: chatTestProject, Name: "api", RelativePath: "api"}
+		dir := filepath.Join(project.Path, "api")
+		if outside {
+			repo.SourcePath = t.TempDir()
+			dir = repo.SourcePath
+		}
+		st.workspaceRepo = map[string][]domain.WorkspaceRepoRecord{string(chatTestProject): {repo}}
+		writeClaudeSettings(t, dir, "settings.json", `{"apiKeyHelper":"./key.sh"}`)
+
+		agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+		if err != nil || !agent.OwnSettings {
+			t.Errorf("repo outside the project %v: OwnSettings = %v, %v; want true", outside, agent.OwnSettings, err)
+		}
+	}
+}
+
+func TestProjectBackgroundTaskRefusesAnEndpointItCannotRead(t *testing.T) {
+	launcher := &recordingLauncher{}
+	m, _, _ := newChatManager(t, launcher)
+	dir := filepath.Join(m.dataDir, "harness-endpoints", "claude-code")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "endpoint.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agent := ports.ProjectAgent{ProjectID: chatTestProject, Harness: domain.HarnessClaudeCode}
+	_, err := m.RunProjectBackgroundTask(context.Background(), agent, "plan only", "the goal")
+	if err == nil || len(launcher.background) != 0 {
+		t.Fatalf("error = %v after %d runs, want a failure and no run", err, len(launcher.background))
+	}
+}
+
 type failingAccounts struct{ *transitionAccounts }
 
 func (failingAccounts) DefaultLaunchEnv(context.Context, domain.AgentHarness) (map[string]string, error) {
@@ -4265,6 +4346,9 @@ func TestProjectBackgroundTaskRefusesAnAccountItCannotResolve(t *testing.T) {
 			_, err := m.RunProjectBackgroundTask(context.Background(), agent, "plan only", "the goal")
 			if !errors.Is(err, tt.want) || (tt.want == nil) != (len(launcher.background) == 1) {
 				t.Fatalf("error = %v after %d runs, want %v", err, len(launcher.background), tt.want)
+			}
+			if tt.endpoint && launcher.background[0].Env["ANTHROPIC_BASE_URL"] != "https://gateway.example.com" {
+				t.Fatal("the run does not carry the endpoint it brings its own credential for")
 			}
 		})
 	}
