@@ -11416,7 +11416,7 @@ html[data-new-desktop-ui][data-window-translucent="true"]:not([data-theme="light
 	top: var(--xlsx-top);
 }
 .xlsx-cell {
-	color: var(--xlsx-color, inherit);
+	color: var(--xlsx-color, var(--color-sheet-foreground));
 	background-color: var(--xlsx-background, transparent);
 	background-image: var(--xlsx-background-image, none);
 	background-repeat: no-repeat;

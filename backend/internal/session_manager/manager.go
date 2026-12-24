@@ -2650,10 +2650,43 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
 		}
 	}
-	if err := m.initializeAgentTerminal(ctx, agent, launchCfg, handle); err != nil {
+	cleanupCreatedSpawn := func(err error) error {
+		if cfg.TrackerIntakeLimits != nil && deliveryPossibleAtCreate {
+			if persistErr := m.preserveUncertainTrackerIntakeRuntime(ctx, rec, metadata); persistErr != nil {
+				err = errors.Join(err, persistErr)
+			}
+			return err
+		}
 		runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, id, handle)
+		if cfg.TrackerIntakeLimits != nil && !runtimeDestroyed {
+			return err
+		}
 		workspaceDestroyed := m.rollbackPreparedSpawnWorkspaceAfterFailure(ctx, rec, ws, workspaceProject, runtimeDestroyed)
-		m.markSpawnFailedTerminatedAfterFailure(ctx, id, runtimeDestroyed && workspaceDestroyed)
+		if cfg.TrackerIntakeLimits != nil {
+			if !workspaceDestroyed {
+				return err
+			}
+			if confirmErr := m.confirmTrackerIntakeCleanup(ctx, id); confirmErr != nil {
+				err = errors.Join(err, confirmErr)
+				return err
+			}
+			m.markSpawnFailedTerminatedAfterFailure(ctx, id, false)
+			if releaseErr := m.releaseTrackerIntakeAfterConfirmedCleanup(ctx, id); releaseErr != nil {
+				err = errors.Join(err, releaseErr)
+			}
+			return err
+		}
+		m.markSpawnFailedTerminatedAfterFailure(ctx, id, false)
+		return err
+	}
+	if err := m.initializeAgentTerminal(ctx, agent, launchCfg, handle); err != nil {
+		if cfg.TrackerIntakeLimits != nil {
+			err = cleanupCreatedSpawn(err)
+		} else {
+			runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, id, handle)
+			workspaceDestroyed := m.rollbackPreparedSpawnWorkspaceAfterFailure(ctx, rec, ws, workspaceProject, runtimeDestroyed)
+			m.markSpawnFailedTerminatedAfterFailure(ctx, id, runtimeDestroyed && workspaceDestroyed)
+		}
 		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnPrepare, err)
 	}
 
@@ -2668,33 +2701,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		}
 	}
 	if err := m.lcm.MarkSpawned(ctx, id, metadata); err != nil {
-		if cfg.TrackerIntakeLimits != nil && deliveryPossibleAtCreate {
-			if persistErr := m.preserveUncertainTrackerIntakeRuntime(ctx, rec, metadata); persistErr != nil {
-				err = errors.Join(err, persistErr)
-			}
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
-		}
-		runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, id, handle)
-		if cfg.TrackerIntakeLimits != nil && !runtimeDestroyed {
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
-		}
-		workspaceDestroyed := m.rollbackPreparedSpawnWorkspaceAfterFailure(ctx, rec, ws, workspaceProject, runtimeDestroyed)
-		if cfg.TrackerIntakeLimits != nil {
-			if !workspaceDestroyed {
-				return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
-			}
-			if confirmErr := m.confirmTrackerIntakeCleanup(ctx, id); confirmErr != nil {
-				err = errors.Join(err, confirmErr)
-				return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
-			}
-			m.markSpawnFailedTerminatedAfterFailure(ctx, id, false)
-			if releaseErr := m.releaseTrackerIntakeAfterConfirmedCleanup(ctx, id); releaseErr != nil {
-				err = errors.Join(err, releaseErr)
-			}
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
-		}
-		m.markSpawnFailedTerminatedAfterFailure(ctx, id, false)
-		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
+		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, cleanupCreatedSpawn(err))
 	}
 	if delivery == ports.PromptDeliveryAfterStart {
 		var beforePrompt func() error
@@ -6706,7 +6713,7 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 	if err := m.initializeAgentTerminal(ctx, agent, launchCfg, handle); err != nil {
 		m.destroySpawnRuntimeAfterFailure(ctx, rec.ID, handle)
 		m.cleanupSystemPromptDir(rec.ID)
-		return RestoreResult{}, errors.Errorf("%s %s: %w", operation, rec.ID, err)
+		return RestoreResult{}, relaunchFailed("native terminal initialization", errors.Errorf("%s %s: %w", operation, rec.ID, err))
 	}
 
 	metadata := domain.SessionMetadata{

@@ -2136,8 +2136,18 @@ func TestACPDriverResumesWithoutASavedEffortTheModelRejects(t *testing.T) {
 		}
 	}
 
-	if _, err := resume(&fakeAgent{rejectOptionID: "model"}); !errors.Is(err, ports.ErrChatResumeFailed) {
-		t.Fatalf("Resume with a rejected model: err = %v, want ErrChatResumeFailed", err)
+	// The fork resumes on the agent's model when a saved model is refused.
+	modelFallback, err := resume(&fakeAgent{rejectOptionID: "model"})
+	if err != nil {
+		t.Fatalf("Resume with a rejected saved model: %v", err)
+	}
+	defer modelFallback.Close()
+	fallback := modelFallback.(*conversation)
+	fallback.mu.Lock()
+	rejected = fallback.rejectedEffort
+	fallback.mu.Unlock()
+	if rejected != "" {
+		t.Fatalf("a rejected saved model recorded effort %q as rejected", rejected)
 	}
 }
 

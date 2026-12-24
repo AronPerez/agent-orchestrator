@@ -81,6 +81,16 @@ func TestNativeInitializationRunsOnSpawnAndNativeRestore(t *testing.T) {
 	if a.lastRestore.Env["FREEBUFF_CONFIG_DIR"] != want || a.initialized[1].Env["FREEBUFF_CONFIG_DIR"] != want {
 		t.Fatal("restore omitted effective native environment")
 	}
+	rec = st.sessions[rec.ID]
+	rec.Activity.State = domain.ActivityExited
+	rec.IsTerminated = true
+	st.sessions[rec.ID] = rec
+	a.initializeErr = errors.New("native restore selection failed")
+	_, err = m.RestoreWithMode(ctx, rec.ID)
+	var relaunchErr *RelaunchError
+	if !errors.Is(err, a.initializeErr) || !errors.As(err, &relaunchErr) || relaunchErr.Step != "native terminal initialization" {
+		t.Fatalf("restore error = %v, want native terminal initialization stage", err)
+	}
 }
 
 func TestNativeInitializationFailureDoesNotReportSpawnSuccess(t *testing.T) {
@@ -135,5 +145,29 @@ func TestCurrentStyledScreenPrefersViewport(t *testing.T) {
 				t.Fatalf("read = %q, %v; want %q", got, err, tt.want)
 			}
 		})
+	}
+}
+
+type afterStartInitializingAgent struct{ *initializingAgent }
+
+func (a *afterStartInitializingAgent) GetPromptDeliveryStrategy(context.Context, ports.LaunchConfig) (ports.PromptDeliveryStrategy, error) {
+	return ports.PromptDeliveryAfterStart, nil
+}
+
+func TestNativeInitializationFailureReleasesUndeliveredTrackerIntake(t *testing.T) {
+	m, st, _, _ := newManager()
+	a := &afterStartInitializingAgent{&initializingAgent{recordingAgent: &recordingAgent{}, initializeErr: errors.New("native selection failed")}}
+	m.agents = singleAgent{agent: a}
+	limits := domain.AutomatedSessionLimits{MaxConcurrent: 3, MaxStartsPerPass: 2}
+	cfg := ports.SpawnConfig{ProjectID: "mer", IssueID: "github:acme/mer#12", Kind: domain.KindWorker, Harness: domain.HarnessClaudeCode, RequestedMode: domain.SessionModeTUI, Prompt: "do it", TrackerIntakeLimits: &limits}
+	if _, _, _, err := m.Spawn(ctx, cfg); err == nil || !strings.Contains(err.Error(), "native selection failed") {
+		t.Fatalf("Spawn error = %v", err)
+	}
+	if got := st.trackerIntakePending["mer\x00github:acme/mer#12"]; got != "" {
+		t.Fatalf("pending intake claim = %q, want released after confirmed cleanup", got)
+	}
+	a.initializeErr = nil
+	if _, _, _, err := m.Spawn(ctx, cfg); err != nil {
+		t.Fatalf("Spawn retry after native initialization failure: %v", err)
 	}
 }

@@ -63,7 +63,7 @@ import { closeAuthTerminal, type AuthTerminalWorkflow } from "./HarnessAuthTermi
 import { diagnosticsText, healthText, machineText, updateDiagnosticsText } from "./harness-diagnostics";
 import { HarnessHealthTab } from "./HarnessHealthTab";
 import { HarnessConnectorsPanel } from "./HarnessConnectorsPanel";
-import { FOCUS_HIGHLIGHT_MS, HARNESS_TAB_CLASS, HARNESS_TABS_CLASS, HarnessStatusDot, useWideLayout, type HarnessDetailTab } from "./harness-ui";
+import { FOCUS_HIGHLIGHT_MS, HarnessStatusDot, useWideLayout, type HarnessDetailTab } from "./harness-ui";
 import { HarnessModelsPanel, MULTI_PROVIDER_HARNESSES } from "./HarnessModelsPanel";
 import { StandaloneDefaultSettings } from "./DefaultModelSettings";
 import { HarnessSessionsDialog } from "./HarnessSessionsDialog";
@@ -1037,16 +1037,16 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 							<span className="min-w-0 flex-1 text-subtitle font-semibold leading-6 text-settings-label" id={`harness-agent-${selectedDetails.agentId}`}>{agentLabel(selectedDetails.agentId)}</span>
 						</div>
 						<Tabs className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" value={(detailTab === "import" && !importable) || (detailTab === "connectors" && !hasOwnServers) || (detailTab === "abilities" && !hasAbilities) || (detailTab === "plugins" && !hasPlugins) ? "account" : detailTab} onValueChange={(value) => { if (value !== "account") closeUILogin(); setDetailTab(value as HarnessDetailTab); }}>
-							<TabsList className={HARNESS_TABS_CLASS} aria-label={t("settings.harness.detailTabs", { agent: agentLabel(selectedDetails.agentId) })}>
-								<TabsTrigger className={HARNESS_TAB_CLASS} value="account">{t("settings.harness.tabAccount")}</TabsTrigger>
-								<TabsTrigger className={HARNESS_TAB_CLASS} value="models">{t("settings.harness.tabModels")}</TabsTrigger>
-								<TabsTrigger className={HARNESS_TAB_CLASS} value="health">{t("settings.harness.tabHealth")}</TabsTrigger>
-								{hasAbilities ? <TabsTrigger className={HARNESS_TAB_CLASS} value="abilities">{t("settings.harness.tabAbilities")}</TabsTrigger> : null}
+							<TabsList variant="underline" aria-label={t("settings.harness.detailTabs", { agent: agentLabel(selectedDetails.agentId) })}>
+								<TabsTrigger value="account">{t("settings.harness.tabAccount")}</TabsTrigger>
+								<TabsTrigger value="models">{t("settings.harness.tabModels")}</TabsTrigger>
+								<TabsTrigger value="health">{t("settings.harness.tabHealth")}</TabsTrigger>
+								{hasAbilities ? <TabsTrigger value="abilities">{t("settings.harness.tabAbilities")}</TabsTrigger> : null}
 								{hasPlugins ? <TabsTrigger value="plugins">{t("settings.harness.tabPlugins")}</TabsTrigger> : null}
-								{hasOwnServers ? <TabsTrigger className={HARNESS_TAB_CLASS} value="connectors">{t("settings.harness.tabConnectors")}</TabsTrigger> : null}
-								{importable ? <TabsTrigger className={HARNESS_TAB_CLASS} value="import">{t("settings.harness.tabImport")}</TabsTrigger> : null}
+								{hasOwnServers ? <TabsTrigger value="connectors">{t("settings.harness.tabConnectors")}</TabsTrigger> : null}
+								{importable ? <TabsTrigger value="import">{t("settings.harness.tabImport")}</TabsTrigger> : null}
 							</TabsList>
-							<TabsContent value="account" className="settings-thin-scrollbar min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pt-4">{accountTab(selectedDetails)}</TabsContent>
+							<TabsContent value="account" variant="scroll">{accountTab(selectedDetails)}</TabsContent>
 							<TabsContent value="models" className="min-h-0 min-w-0 overflow-hidden pt-4 data-[state=active]:flex data-[state=active]:flex-col">
 								<HarnessModelsPanel
 									agentId={selectedDetails.agentId}
@@ -1057,7 +1057,7 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 									customEndpoint={selectedDetails.isInstalled ? agentAuthPlans.get(selectedDetails.agentId)?.customEndpoint : undefined}
 								/>
 							</TabsContent>
-							<TabsContent value="health" className="settings-thin-scrollbar min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pt-4">
+							<TabsContent value="health" variant="scroll">
 								<HarnessHealthTab
 									details={selectedDetails}
 									checking={checkingAuth.includes(selectedDetails.agentId) || agents.isFetching || Boolean(selectedDetails.advisoryQuery?.isFetching)}
@@ -1073,13 +1073,13 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 									})()}
 								/>
 							</TabsContent>
-							{hasAbilities ? <TabsContent value="abilities" className="settings-thin-scrollbar min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pt-4">
+							{hasAbilities ? <TabsContent value="abilities" variant="scroll">
 								<HarnessAbilitiesTab />
 							</TabsContent> : null}
-							{hasPlugins ? <TabsContent value="plugins" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
-								<div className="settings-thin-scrollbar pt-4"><HarnessPluginsTab /></div>
+							{hasPlugins ? <TabsContent value="plugins" variant="scroll">
+								<HarnessPluginsTab />
 							</TabsContent> : null}
-							{hasOwnServers ? <TabsContent value="connectors" className="settings-thin-scrollbar min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pt-4">
+							{hasOwnServers ? <TabsContent value="connectors" variant="scroll">
 								<HarnessConnectorsPanel agentId={selectedDetails.agentId} hostId={hostId} />
 							</TabsContent> : null}
 							{importable ? <TabsContent value="import" className="min-h-0 min-w-0 overflow-hidden pt-4 data-[state=active]:flex data-[state=active]:flex-col">
