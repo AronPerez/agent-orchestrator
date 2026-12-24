@@ -126,7 +126,7 @@ func TestDispatcherSendsToAllDevicesWithDataBlob(t *testing.T) {
 		ProjectID: "proj_7",
 		PRURL:     "https://example.com/pr/3",
 		Type:      domain.NotificationNeedsInput,
-		Title:     "sess needs input",
+		Title:     "sess needs your input",
 		Body:      "The agent is waiting for your response.",
 	})
 	sender.waitSent(t)
@@ -137,7 +137,7 @@ func TestDispatcherSendsToAllDevicesWithDataBlob(t *testing.T) {
 		t.Fatalf("messages = %d, want 2", len(sender.gotMsgs))
 	}
 	m := sender.gotMsgs[0]
-	if m.Title != "h_machine_ · sess needs input" || m.Body == "" {
+	if m.Title != "Needs your input" || m.Body != "sess\nThe agent is waiting for your response.\nh_machine_" {
 		t.Fatalf("message copy = %+v", m)
 	}
 	if m.Priority != "high" || m.Sound != "default" || m.ChannelID != "default" {
@@ -150,27 +150,22 @@ func TestDispatcherSendsToAllDevicesWithDataBlob(t *testing.T) {
 	}
 }
 
-func TestMessageForLabelsEachHost(t *testing.T) {
-	rec := domain.NotificationRecord{Title: "Todo needs input"}
-	a := messageFor(rec, "ExponentPushToken[phone]", "h_a", "Host A")
-	b := messageFor(rec, "ExponentPushToken[phone]", "h_b", "Host B")
-	if a.Title != "Host A · Todo needs input" || b.Title != "Host B · Todo needs input" {
-		t.Fatalf("titles = %q, %q", a.Title, b.Title)
-	}
-	if a.Data["hostId"] != "h_a" || b.Data["hostId"] != "h_b" {
-		t.Fatalf("host data = %v, %v", a.Data, b.Data)
-	}
-	old := messageFor(rec, "ExponentPushToken[phone]", "h_1234567890", "")
-	if old.Title != "h_12345678 · Todo needs input" {
-		t.Fatalf("old registration title = %q", old.Title)
-	}
-	unsafe := messageFor(rec, "ExponentPushToken[phone]", "h_a", "Host\nA\x1b[0m\u202e")
-	if unsafe.Title != "Host A [0m · Todo needs input" {
-		t.Fatalf("unsafe host name in title = %q", unsafe.Title)
-	}
-	long := messageFor(rec, "ExponentPushToken[phone]", "h_a", strings.Repeat("a", 41))
-	if long.Title != strings.Repeat("a", 40)+"… · Todo needs input" {
-		t.Fatalf("unbounded host name in title = %q", long.Title)
+func TestMessageForKeepsTheMachineOutOfTheTitle(t *testing.T) {
+	says := wording{"PR #3 merged", "Fix login"}
+	for name, tc := range map[string]struct {
+		dev  mobilebridge.PushDevice
+		body string
+	}{
+		"named":              {mobilebridge.PushDevice{HostName: "Host A"}, "Fix login\nHost A"},
+		"unnamed":            {mobilebridge.PushDevice{}, "Fix login\nh_12345678"},
+		"the only machine":   {mobilebridge.PushDevice{HostName: "Host A", OnlyHost: true}, "Fix login"},
+		"control characters": {mobilebridge.PushDevice{HostName: "Host\nA\x1b[0m\u202e"}, "Fix login\nHost A [0m"},
+		"a long name":        {mobilebridge.PushDevice{HostName: strings.Repeat("a", 41)}, "Fix login\n" + strings.Repeat("a", 40) + "…"},
+	} {
+		got := messageFor(domain.NotificationRecord{}, says, tc.dev, "h_1234567890")
+		if got.Title != "PR #3 merged" || got.Body != tc.body {
+			t.Errorf("%s: %q / %q", name, got.Title, got.Body)
+		}
 	}
 }
 
@@ -763,8 +758,8 @@ func decisionRecord(origin string) domain.NotificationRecord {
 }
 
 func TestDecisionMessageIsHostStableWithCollapseKeys(t *testing.T) {
-	a := messageFor(decisionRecord("h_origin"), "ExponentPushToken[a]", "h_origin", "Studio Mac")
-	b := messageFor(decisionRecord("h_origin"), "ExponentPushToken[a]", "h_other", "Laptop")
+	a := messageFor(decisionRecord("h_origin"), wording{}, mobilebridge.PushDevice{Token: "ExponentPushToken[a]", HostName: "Studio Mac"}, "h_origin")
+	b := messageFor(decisionRecord("h_origin"), wording{}, mobilebridge.PushDevice{Token: "ExponentPushToken[a]", HostName: "Laptop"}, "h_other")
 	if a.Title != "Decision needed · Shop · Checkout" || a.Body != "Ship the bell badge now?" {
 		t.Fatalf("decision copy = %q / %q", a.Title, a.Body)
 	}
@@ -818,12 +813,12 @@ func TestNonDecisionPushesKeepTheirShape(t *testing.T) {
 		{ID: "n4", SessionID: "ao-4", ProjectID: "ao", PRURL: "https://github.com/o/r/pull/4", Type: domain.NotificationReviewChangesRequested, Title: "t"},
 		{ID: "n5", SessionID: "ao-5", ProjectID: "ao", PRURL: "https://github.com/o/r/pull/5", Type: domain.NotificationPRMerged, Title: "t"},
 	} {
-		m := messageFor(rec, "ExponentPushToken[a]", "h_a", "Host A")
+		m := messageFor(rec, wording{title: rec.Title, body: rec.Body}, mobilebridge.PushDevice{Token: "ExponentPushToken[a]", HostName: "Host A"}, "h_a")
 		want := map[string]any{
 			"type": string(rec.Type), "hostId": "h_a", "sessionId": string(rec.SessionID),
 			"projectId": string(rec.ProjectID), "prUrl": rec.PRURL, "notificationId": rec.ID,
 		}
-		if !reflect.DeepEqual(m.Data, want) || m.Title != "Host A · t" || m.CollapseID != "" || m.Tag != "" {
+		if !reflect.DeepEqual(m.Data, want) || m.Title != "t" || m.CollapseID != "" || m.Tag != "" {
 			t.Fatalf("%s push changed: %+v", rec.Type, m)
 		}
 	}
@@ -831,7 +826,7 @@ func TestNonDecisionPushesKeepTheirShape(t *testing.T) {
 
 func TestExistingMessagesCarryNoCollapseKeys(t *testing.T) {
 	m := messageFor(domain.NotificationRecord{ID: "ntf_1", SessionID: "s", Type: domain.NotificationNeedsInput, Title: "t", Body: "b"},
-		"ExponentPushToken[a]", "h_machine_a", "")
+		wording{}, mobilebridge.PushDevice{Token: "ExponentPushToken[a]"}, "h_machine_a")
 	raw, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
@@ -845,7 +840,7 @@ func TestExistingMessagesCarryNoCollapseKeys(t *testing.T) {
 }
 
 func TestDecisionMessageSerializesCollapseAndTag(t *testing.T) {
-	raw, err := json.Marshal(messageFor(decisionRecord("h_origin"), "ExponentPushToken[a]", "h_origin", ""))
+	raw, err := json.Marshal(messageFor(decisionRecord("h_origin"), wording{}, mobilebridge.PushDevice{Token: "ExponentPushToken[a]", HostName: ""}, "h_origin"))
 	if err != nil {
 		t.Fatal(err)
 	}

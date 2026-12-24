@@ -535,6 +535,8 @@ if (typeof window !== "undefined") {
 			notifyPanelUsed: () => undefined,
 			notifyPanelBlur: () => undefined,
 			onUsage: () => () => undefined,
+			setNewTabsInCloud: () => undefined,
+			onNewTab: () => () => undefined,
 			onFocusLocation: () => () => undefined,
 			onFindOpen: () => () => undefined,
 			onReopenClosedTab: () => () => undefined,
@@ -677,6 +679,7 @@ if (typeof window !== "undefined") {
 			hostUpdate: async () => null,
 			checkHostUpdate: async () => { throw new Error("no remote hosts in test bridge"); },
 			startHostUpdate: async () => { throw new Error("no remote hosts in test bridge"); },
+			logHarnessSync: async () => undefined,
 			computerName: async () => "Test computer",
 			setLend: async () => undefined,
 			startMove: async () => ({ ok: false, status: 501, body: {} }),
@@ -729,6 +732,7 @@ if (typeof window !== "undefined") {
 			closeStream: () => undefined,
 			onStreamEvent: () => () => undefined,
 			agentBrowserUrl: async () => "",
+			desktopEndpoint: async () => null,
 		},
 	};
 } // end if (typeof window !== "undefined")

@@ -41,6 +41,7 @@ const {
 	xtermUnmounts,
 	xtermFocusRequests,
 	visibleContentCallback,
+	xtermInitError,
 } = vi.hoisted(
 	() => ({
 		attachMock: vi.fn(() => vi.fn()),
@@ -50,6 +51,7 @@ const {
 		requestActivationFocusMock: vi.fn(),
 		sendUserInputMock: vi.fn(),
 		terminalError: { value: undefined as string | undefined },
+		xtermInitError: { value: undefined as Error | undefined },
 		terminalState: { value: "idle" },
 		replaySettled: { value: true },
 		hasAttached: { value: false },
@@ -116,6 +118,7 @@ vi.mock("./XtermTerminal", () => ({
 		onVisibleContent?: () => void;
 		onLinkOpen?: (uri: string) => void;
 		onSessionLinkOpen?: (uri: string) => void;
+		onError?: (error: unknown) => void;
 		onReady?: (terminal: AttachableTerminal) => void;
 		supportsCursorColorScheme?: boolean;
 	}) => {
@@ -131,6 +134,10 @@ vi.mock("./XtermTerminal", () => ({
 			if (props.focusRequested && props.isVisible !== false) xtermFocusRequests.value += 1;
 		}, [props.focusRequested, props.isVisible]);
 		useEffect(() => {
+			if (xtermInitError.value) {
+				props.onError?.(xtermInitError.value);
+				return;
+			}
 			const disposable = { dispose: vi.fn() };
 			props.onReady?.({
 				cols: 80,
@@ -202,6 +209,7 @@ beforeEach(() => {
 	postMock.mockReset();
 	postMock.mockResolvedValue({ data: {} });
 	terminalError.value = undefined;
+	xtermInitError.value = undefined;
 	terminalState.value = "idle";
 	replaySettled.value = true;
 	hasAttached.value = false;
@@ -681,6 +689,19 @@ describe("TerminalPane empty states", () => {
 			await waitFor(() => expect(onInputRequestResult).toHaveBeenCalledWith(1, false));
 		} finally {
 			view.restore();
+		}
+	});
+
+	it("shows an error message when the terminal fails to initialize", () => {
+		xtermInitError.value = new Error("WebGL is unavailable");
+		const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const view = renderPane({ ...worker, terminalHandleId: "term-1" });
+		try {
+			expect(screen.getByText(/Terminal failed to initialize/)).toBeInTheDocument();
+			expect(screen.queryByTestId("xterm")).not.toBeInTheDocument();
+		} finally {
+			view.restore();
+			consoleError.mockRestore();
 		}
 	});
 

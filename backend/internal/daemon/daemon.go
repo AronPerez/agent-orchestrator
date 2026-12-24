@@ -33,6 +33,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/opencode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agentaccount"
 	chatdriveracp "github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/acp"
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/claudeacp"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/codexappserver"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/dockeragentacp"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/opencodeacp"
@@ -50,6 +51,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/attachmentstore"
 	"github.com/aoagents/agent-orchestrator/backend/internal/attention"
 	"github.com/aoagents/agent-orchestrator/backend/internal/autoreview"
+	"github.com/aoagents/agent-orchestrator/backend/internal/box"
 	"github.com/aoagents/agent-orchestrator/backend/internal/browserruntime"
 	"github.com/aoagents/agent-orchestrator/backend/internal/browserstream"
 	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
@@ -718,6 +720,14 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		CodexModels: func(listCtx context.Context, request ports.AgentModelDiscoveryRequest) ([]ports.ChatModel, error) {
 			return codexModelDriver.DiscoverModels(listCtx, request.WorkingDir, request.Env)
 		},
+		ACPModelEffortProbes: map[string]modelcatalog.ACPModelEffortProbeFunc{
+			"opencode": func(probeCtx context.Context, request ports.AgentModelDiscoveryRequest) ([]ports.ChatConfigOption, error) {
+				return opencodeacp.ProbeModelConfigOptions(probeCtx, request, log)
+			},
+			"opencode-v2": func(probeCtx context.Context, request ports.AgentModelDiscoveryRequest) ([]ports.ChatConfigOption, error) {
+				return opencodev2acp.ProbeModelConfigOptions(probeCtx, request, log)
+			},
+		},
 		ACPOptions: map[string]modelcatalog.ACPOptionListFunc{
 			"opencode": func(listCtx context.Context, request ports.AgentModelDiscoveryRequest) ([]ports.ChatConfigOption, error) {
 				return opencodeacp.DiscoverConfigOptions(listCtx, request, log)
@@ -1173,7 +1183,22 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	if !ok {
 		return errors.New("wire subagents: session manager cannot end them")
 	}
-	subagents := subagentsvc.New(subagentsvc.Deps{Store: store, Chat: chatSvc, Sessions: subagentSessions, Reports: reportSvc, Logger: log})
+	subagents := subagentsvc.New(subagentsvc.Deps{Store: store, Chat: chatSvc, Sessions: subagentSessions, Reports: reportSvc, Logger: log,
+		Hidden: func(ctx context.Context, rec domain.SessionRecord) (bool, error) {
+			for seen := map[domain.SessionID]bool{}; rec.Kind == domain.KindSubagent && rec.ParentSessionID != "" && !seen[rec.ID]; {
+				seen[rec.ID] = true
+				parent, ok, err := store.GetSession(ctx, rec.ParentSessionID)
+				if err != nil || !ok {
+					return false, err
+				}
+				rec = parent
+			}
+			if rec.Kind != domain.KindOrchestrator {
+				return false, nil
+			}
+			mode, err := settingsSvc.LoadOrchestratorMode(ctx)
+			return mode == domain.OrchestratorModeV2, err
+		}})
 	unsubscribeSubagents := cdcPipe.Broadcaster.Subscribe(subagents.Observe)
 	subagentsDone := subagents.Start(ctx)
 	healthLoop := orchestratorevent.NewHealthLoop(store, wakeFilter.Handle, settingsSvc.OrchestratorMode, nil, log)
@@ -1734,7 +1759,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	if pushDevices != nil && hostIdentity.HostID != "" {
 		dispatcher := push.NewDispatcher(notificationHub, pushDevices, push.NewExpoClient(os.Getenv("EXPO_ACCESS_TOKEN")), hostIdentity.HostID, log).
 			WithDecisionOwners(decisionOwners).
-			WithAttention(desktopAttention)
+			WithAttention(desktopAttention).
+			WithOrchestrators(pushOrchestrators{sessions: store, settings: settingsSvc, identities: projectSvc}).
+			WithPullRequests(store)
 		dispatcher.SetTelemetry(notificationTelemetry)
 		go func() {
 			defer sentryobs.RecoverBackground()
@@ -1860,6 +1887,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		SessionSteps:       lcStack.LCM,
 		LatestMessages:     store,
 		SessionReads:       store,
+		Notify:             notificationWriter.Notify,
 		Telemetry:          telemetrySink,
 		TelemetryIdentity:  telemetryIdentity,
 		LifetimeSessions:   store.LifetimeSessions,
@@ -1906,6 +1934,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		DecisionIdentity:            decisionSync.repairer,
 		UsageProviderLimits:         newProviderLimits(cfg),
 		BrowserRuntime:              browserBroker,
+		ForkReadAgentSwitchPolicy: func(ctx context.Context) (bool, string, bool, error) {
+			policy, err := telemetryPolicy.Read(ctx)
+			return policy.Present, policy.ConsentGeneration, policy.EventsEnabled, err
+		},
 	})
 	if err != nil {
 		stop()
@@ -1975,6 +2007,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		lan.SetDaemonPort(tcp.Port)
 	}
 	bs.LAN = lan
+	box.Use(box.Config{Launcher: claudeacp.SandboxLauncher})
 
 	// Restore Connect Mobile across a daemon restart: if the bridge was left
 	// enabled, re-arm the listener on its last port with the same password
@@ -2103,6 +2136,17 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 					}
 					chatSvc.RefreshStaleEndpoints(ctx)
 				}
+			}
+		}()
+		go func() {
+			defer sentryobs.RecoverBackground()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return
+			}
+			if err := sessMgr.RefreshOrchestratorPromptsAfterStart(ctx); err != nil && ctx.Err() == nil {
+				log.Warn("refresh orchestrator prompts after start", "err", err)
 			}
 		}()
 		go func() {
@@ -2376,14 +2420,13 @@ func (s sessionConversationService) Interrupt(ctx context.Context, id domain.Ses
 
 // InterruptTurn leaves the subagents alone when the turn had already ended: a newer turn may have started them.
 func (s sessionConversationService) InterruptTurn(ctx context.Context, id domain.SessionID, turnID string) error {
-	err := s.Service.InterruptTurn(ctx, id, turnID)
-	switch {
-	case errors.Is(err, chatsvc.ErrTurnAlreadyStopped):
+	err := s.InterruptTurnWithCleanup(ctx, id, turnID, func() error {
+		return s.withSubagents(ctx, id, nil)
+	})
+	if errors.Is(err, chatsvc.ErrTurnAlreadyStopped) {
 		return nil
-	case err != nil:
-		return err
 	}
-	return s.withSubagents(ctx, id, nil)
+	return err
 }
 
 // withSubagents stops the subagents of a chat whose own turn was stopped, or had already ended.

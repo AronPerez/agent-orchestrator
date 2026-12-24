@@ -742,7 +742,7 @@ export function createNotificationsTransport(
 
 			const enqueueLiveNotificationEvent = (event: LiveNotificationEvent): Promise<void> | undefined => {
 				if (!pendingLiveEvents && event.kind !== "cleared" && event.kind !== "deleted") {
-					applyLiveNotificationEvent(event);
+					void applyLiveNotificationEvent(event);
 					return undefined;
 				}
 				const applied = (pendingLiveEvents ?? Promise.resolve()).then(
@@ -769,7 +769,7 @@ export function createNotificationsTransport(
 					if (event.kind === "cleared" || event.kind === "deleted") snapshotRefresh.dirty = true;
 					return;
 				}
-				enqueueLiveNotificationEvent(event);
+				void enqueueLiveNotificationEvent(event);
 			};
 
 			const invalidateNotifications = (): Promise<void> => {
@@ -792,7 +792,7 @@ export function createNotificationsTransport(
 					try {
 						if (snapshotRefresh !== refresh) return;
 						snapshotRefresh = undefined;
-						for (const event of refresh.events) enqueueLiveNotificationEvent(event);
+						for (const event of refresh.events) void enqueueLiveNotificationEvent(event);
 						await pendingLiveEvents;
 						if (refresh.dirty) await invalidateNotifications();
 					} finally {
@@ -834,7 +834,7 @@ export function createNotificationsTransport(
 					source = new EventSource(`${eventStreamBaseUrl(baseUrl)}/api/v1/notifications/stream`);
 					source.onopen = () => {
 						retries = 0;
-						invalidateNotifications();
+						void invalidateNotifications();
 					};
 					source.onerror = () => {
 						if (source?.readyState === EVENTSOURCE_CLOSED) scheduleRetry();
@@ -877,11 +877,11 @@ export function createNotificationsTransport(
 
 			const removeDaemonListener = aoBridge.daemon.onStatus(() => {
 				connectSource();
-				invalidateNotifications();
+				void invalidateNotifications();
 			});
 			const removeBaseUrlListener = subscribeApiBaseUrl(() => {
 				connectSource();
-				invalidateNotifications();
+				void invalidateNotifications();
 			});
 			connectSource();
 

@@ -14,6 +14,8 @@ export interface UseCloudSessionResult {
   status: CloudSessionStatus;
   signIn: (returnTo?: string) => void;
   signOut: () => Promise<void>;
+  /** Signs out only `account`; false when another account is signed in instead. */
+  signOutAccount: (account: string) => Promise<boolean>;
 }
 
 // The WorkOS AuthKit client id is public configuration (it appears in every
@@ -86,7 +88,7 @@ function readSession(force = false): void {
   // Component tests and browser preview can provide only the local bridge.
   // Treat a missing Cloud preload surface as signed out rather than throwing
   // from every consumer that mounts useCloudCp.
-  if (!cloud) {
+  if (FORK_BUILD || !cloud) {
     publish(null);
     return;
   }
@@ -133,7 +135,7 @@ function retryFailedRead(): void {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  if (!unsubscribeBridge && aoBridge.cloud) {
+  if (!FORK_BUILD && !unsubscribeBridge && aoBridge.cloud) {
     unsubscribeBridge = aoBridge.cloud.onSessionChanged((s) => {
       // A change that brings a new signed-in user is a completed sign-in;
       // token refreshes re-send the same user and are not counted.
@@ -164,9 +166,15 @@ export function useCloudSession(): UseCloudSessionResult {
   };
 
   const signOut = async () => {
-    await aoBridge.cloud.signOut();
+    if ((await aoBridge.cloud.signOut()) === false) return;
     publishChange(null);
   };
 
-  return { configured, session, status, signIn, signOut };
+  const signOutAccount = async (account: string) => {
+    if ((await aoBridge.cloud.signOut(account)) === false) return false;
+    publishChange(null);
+    return true;
+  };
+
+  return { configured, session, status, signIn, signOut, signOutAccount };
 }

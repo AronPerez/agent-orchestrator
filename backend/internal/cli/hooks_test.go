@@ -1258,6 +1258,67 @@ func TestHookConversationFactsRejectsInvalidReportPastes(t *testing.T) {
 	})
 }
 
+func TestHookConversationFactsAcceptsLiteralPasteMarkupInSessionDelivery(t *testing.T) {
+	const deliveryID = "session-send:literal"
+	for _, body := range []string{
+		"[from repo-2] what writes </pasted_content> here?",
+		"[from repo-2] what writes </pasted_content id=\"outer\"> here?",
+		"[from repo-2] the log ends </pasted_content>",
+		"[from repo-2] what writes <pasted_content id=\"outer\">?",
+		"[from repo-2] what writes <pasted_content>text</pasted_content>?",
+		"CI failed: </pasted_content>", // Orchestrator's own note names no sender.
+	} {
+		envelope := domain.WrapSessionDelivery(deliveryID, body)
+		for name, prompt := range map[string]string{
+			"unwrapped":           envelope,
+			"wrapped":             "<pasted_content id=\"outer\">\n" + envelope + "\n</pasted_content id=\"outer\">",
+			"plain wrapper close": "<pasted_content id=\"outer\">\n" + envelope + "\n</pasted_content>",
+			"multiple blocks splitting id": "<pasted_content id=\"head\">" + envelope[:30] + "</pasted_content id=\"head\">" +
+				"<pasted_content id=\"tail\">" + envelope[30:] + "</pasted_content id=\"tail\">",
+		} {
+			t.Run(body+"/"+name, func(t *testing.T) {
+				got := hookConversationFacts(domain.HarnessClaudeCode, "user-prompt-submit",
+					[]byte(`{"prompt":`+mustJSONString(t, prompt)+`}`))
+				want := ""
+				if strings.HasPrefix(body, "[from ") {
+					want = body
+				}
+				if got.CoordinationID != deliveryID || got.CheckpointOrigin != domain.ConversationCheckpointOriginCoordination ||
+					got.LatestUserPrompt != "" || got.TurnUserRequest != want {
+					t.Fatalf("conversation facts = %+v, want request %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestHookConversationFactsKeepsAPersonsPasteTags(t *testing.T) {
+	envelope := domain.WrapSessionDelivery("session-send:abc123", "[from repo-2] what writes </pasted_content> here?")
+	for name, prompt := range map[string]string{
+		"a typed tag":                     "what writes </pasted_content> here?",
+		"a typed report footer":           `why does <ao-report-delivery-end id="report-batch:1" sum="00"/> show up?`,
+		"a tag in the person's paste":     "<pasted_content id=\"eead\">\nwhat writes </pasted_content> here?\n</pasted_content id=\"eead\">",
+		"words before a delivery":         "look at this:\n" + envelope,
+		"words after a delivery":          envelope + "\nalso look at the exporter",
+		"words between two deliveries":    envelope + "\nwhy did this arrive?\n" + envelope,
+		"a delivery cut at the end":       strings.TrimSuffix(envelope, "\n</ao-session-delivery>"),
+		"the start of one, pasted":        "what is this?\n" + envelope[:60],
+		"the end of one, pasted":          envelope[21:] + "\nwhat is this?",
+		"words around a pasted delivery":  "<pasted_content id=\"eead\">\nwhy this?\n" + envelope + "\nand this?\n</pasted_content id=\"eead\">",
+		"a mismatched paste id around it": "<pasted_content id=\"eead\">\n" + envelope + "\n</pasted_content id=\"other\">",
+		"a delivery with no usable id":    domain.WrapSessionDelivery("bad value", "[from repo-2] </pasted_content>"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := hookConversationFacts(domain.HarnessClaudeCode, "user-prompt-submit",
+				[]byte(`{"prompt":`+mustJSONString(t, prompt)+`}`))
+			if got.CheckpointOrigin != domain.ConversationCheckpointOriginHuman || got.CoordinationID != "" ||
+				got.LatestUserPrompt != prompt || got.TurnUserRequest != prompt {
+				t.Fatalf("conversation facts = %+v", got)
+			}
+		})
+	}
+}
+
 func TestHooks_SubagentStopCannotReportMainConversationCheckpoint(t *testing.T) {
 	t.Setenv("AO_SESSION_ID", "ao-7")
 	t.Setenv("AO_RUNTIME_LAUNCH_ID", "launch-3")

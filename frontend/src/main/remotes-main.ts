@@ -852,6 +852,9 @@ export function registerRemotesIpc(
 		try { return await hostUpdate.start(entry, typeof version === "string" && version ? version : undefined); }
 		catch (error) { throw new ExpectedIpcError(error instanceof Error ? error.message : String(error)); }
 	});
+	ipcMain.handle("remotes:logHarnessSync", async (_event, line: unknown) => {
+		if (typeof line === "string") console.log(line.slice(0, 500));
+	});
 	ipcMain.handle("remotes:disconnect", async (_event, url: string) => ordered(() => disconnect(url)));
 	// Forgetting a host also stops decision sync with it: otherwise this
 	// computer's daemon keeps copying decisions to it with no switch left to

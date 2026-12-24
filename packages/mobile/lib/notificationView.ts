@@ -132,6 +132,10 @@ export function notificationVisual(t: Theme, type: string): NotificationVisual {
 			return { icon: "bell", color: t.amber, label: "Decision needed" };
 		case "turn_finished":
 			return { icon: "bell", color: t.green, label: "Replied" };
+		// An orchestrator speaking for itself: a question it needs answered, or a
+		// routine's result it passes on.
+		case "orchestrator_message":
+			return { icon: "message-square-dot", color: t.blue, label: "Orchestrator" };
 		// Orchestrator Cloud's types, which share this list.
 		case "agent_failed":
 			return { icon: "bell", color: t.red, label: "Agent failed" };
@@ -151,6 +155,12 @@ export function notificationVisual(t: Theme, type: string): NotificationVisual {
 			return { icon: "bell", color: t.textTertiary, label: type || "Notification" };
 	}
 }
+
+/**
+ * Types whose session is the place to answer them. An orchestrator message's
+ * session is the orchestrator itself, so a tap opens its chat.
+ */
+const OPENS_SESSION: ReadonlySet<string> = new Set(["needs_input", "turn_finished", "orchestrator_message"]);
 
 /**
  * Where tapping a notification should land. Mirrors the routing PushManager
@@ -177,7 +187,7 @@ export function notificationTarget(n: { type: string; sessionId?: string; hostId
 	if ((n.type === "review_completed" || n.type === "review_changes_requested") && sessionId && n.prUrl) {
 		return `/review/${encodeURIComponent(sessionId)}?prUrl=${encodeURIComponent(n.prUrl)}&hostId=${hostId}`;
 	}
-	return (n.type === "needs_input" || n.type === "turn_finished") && sessionId ? `/session/${encodeURIComponent(sessionId)}?hostId=${hostId}` : `/prs?hostId=${hostId}`;
+	return OPENS_SESSION.has(n.type) && sessionId ? `/session/${encodeURIComponent(sessionId)}?hostId=${hostId}` : `/prs?hostId=${hostId}`;
 }
 
 /** Which kind of page a notificationTarget destination opens. */

@@ -5,21 +5,18 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"path/filepath"
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/telemetry/policyauthority"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 )
 
 // Fork compatibility: the frozen desktop waits for these opt-out acknowledgments.
 // The old switch uploader stays retired (the desktop's production gate is off).
-func mountForkAgentSwitchPolicy(r chi.Router, dataDir string, purge func(context.Context) error) {
+func mountForkAgentSwitchPolicy(r chi.Router, readPolicy func(context.Context) (bool, string, bool, error), purge func(context.Context) error) {
 	if purge == nil {
 		return
 	}
-	authority := policyauthority.New(filepath.Join(dataDir, policyauthority.FileName))
 	for _, operation := range []string{"prepare-disable", "apply-policy"} {
 		r.Post("/internal/agent-switch-observability/"+operation, func(w http.ResponseWriter, req *http.Request) {
 			if !localControlRequest(req) {
@@ -42,8 +39,8 @@ func mountForkAgentSwitchPolicy(r chi.Router, dataDir string, purge func(context
 					envelope.WriteJSON(w, http.StatusBadRequest, map[string]string{"status": "invalid_request"})
 					return
 				}
-				policy, err := authority.Read(req.Context())
-				if err != nil || !policy.Present || policy.ConsentGeneration != body.ConsentGeneration || policy.EventsEnabled != body.EventsEnabled {
+				present, consentGeneration, eventsEnabled, err := readPolicy(req.Context())
+				if err != nil || !present || consentGeneration != body.ConsentGeneration || eventsEnabled != body.EventsEnabled {
 					envelope.WriteJSON(w, http.StatusConflict, map[string]string{"status": "authority_mismatch"})
 					return
 				}

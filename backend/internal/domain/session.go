@@ -392,6 +392,14 @@ type SessionImportSource struct {
 	HistoryThrough int64 `json:"historyThrough,omitempty"`
 }
 
+// CloudOrigin names the Cloud session that started a session on this computer.
+type CloudOrigin struct {
+	SessionID   string `json:"sessionId"`
+	Name        string `json:"name"`
+	ProjectName string `json:"projectName"`
+	Walled      bool   `json:"walled"`
+}
+
 // SessionMetadata is the typed, off-status metadata for a session: operational
 // handles and seed inputs used by Session Manager and reaper.
 type SessionMetadata struct {
@@ -558,6 +566,7 @@ type SessionRecord struct {
 	OwnerName                 string                 `json:"ownerName,omitempty"`
 	WorkspaceLayout           SessionWorkspaceLayout `json:"-"`
 	IdentityRevisionTold      int64                  `json:"-"`
+	CloudOrigin               *CloudOrigin           `json:"cloudOrigin,omitempty"`
 	// ClientRequestID binds one manual task creation attempt to its durable row.
 	// A retry may return this row only after ClientRequestCommitted is set.
 	ClientRequestID        string       `json:"-"`

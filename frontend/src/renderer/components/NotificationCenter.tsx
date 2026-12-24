@@ -14,16 +14,19 @@ import {
 	CalendarClock,
 	CheckCheck,
 	CircleAlert,
+	CloudFilled,
 	GitMerge,
 	GitPullRequest,
 	GitPullRequestArrow,
 	GitPullRequestClosed,
 	LoaderCircle,
+	LogOut,
 	MessageSquareDiff,
 	MessageSquareDot,
 	MessageSquare,
 	RotateCcw,
 	Trash2,
+	UserPlus,
 	X,
 } from "@/components/app-icons";
 import { createPortal } from "react-dom";
@@ -113,7 +116,7 @@ import { EmptyState } from "./EmptyState";
 import { CloudMentionRuntime, useOpenMention } from "./CloudMentionRuntime";
 import { dismissNotificationToasts, isNotificationToastKey, notificationToastKey, sessionProvider, showNotificationToast } from "../lib/notification-toast";
 
-type SessionMeta = { projectId: string; projectName: string; sessionName: string };
+type SessionMeta = { projectId: string; projectName: string; sessionName: string; fromCloud: boolean };
 
 type NotificationCenterProps = {
 	className?: string;
@@ -342,12 +345,12 @@ function NotificationWorkspaceState({
 		const map = new Map<string, SessionMeta>();
 		for (const workspace of workspaceQuery.data ?? []) {
 			for (const session of workspace.sessions) {
-				map.set(sessionUiKey(session.id, workspace.hostId), { projectId: workspace.id, projectName: workspace.name, sessionName: session.title });
+				map.set(sessionUiKey(session.id, workspace.hostId), { projectId: workspace.id, projectName: workspace.name, sessionName: session.title, fromCloud: Boolean(session.cloudOrigin) });
 			}
 		}
 		for (const workspace of remoteWorkspaces.data) {
 			for (const session of workspace.sessions) {
-				map.set(sessionUiKey(session.id, workspace.hostId), { projectId: workspace.id, projectName: workspace.name, sessionName: session.title });
+				map.set(sessionUiKey(session.id, workspace.hostId), { projectId: workspace.id, projectName: workspace.name, sessionName: session.title, fromCloud: Boolean(session.cloudOrigin) });
 			}
 		}
 		return map;
@@ -1415,6 +1418,7 @@ export function NotificationCenter({ className, placement = "topbar", size = "ic
 									restoreDisabled={restoringSessionId !== undefined}
 									hostLabel={label}
 									local={hostId === LOCAL_HOST}
+									fromCloud={notification.type === "orchestrator_message" && meta?.fromCloud}
 									projectName={revamp && meta?.projectId === STANDALONE_WORKSPACE_ID ? undefined : meta?.projectName}
 									sessionName={meta?.sessionName}
 									sessionsReady={sessionReady}
@@ -1672,6 +1676,7 @@ const NotificationItem = memo(function NotificationItem({
 	onClear,
 	hostLabel,
 	local,
+	fromCloud,
 	projectName,
 	clearing,
 	clearDisabled,
@@ -1690,6 +1695,7 @@ const NotificationItem = memo(function NotificationItem({
 	hostLabel?: string;
 	/** This machine's notification (a remote host's opens carry no join keys). */
 	local?: boolean;
+	fromCloud?: boolean;
 	projectName?: string;
 	clearing: boolean;
 	clearDisabled: boolean;
@@ -1700,7 +1706,7 @@ const NotificationItem = memo(function NotificationItem({
 	terminated: boolean;
 }) {
 	const { t } = useTranslation();
-	const Icon = notificationIcon(notification.type);
+	const Icon = fromCloud ? CloudFilled : notificationIcon(notification.type);
 	const sessionId = notification.target.sessionId || notification.sessionId;
 	const canOpenSession = Boolean(sessionId) && sessionsReady && (!terminated || !offerRestore);
 	const title = notificationTitle(notification, sessionName);
@@ -1733,7 +1739,7 @@ const NotificationItem = memo(function NotificationItem({
 				<div
 					className={cn(
 						"relative flex size-5 shrink-0 items-center justify-center",
-						notificationIconClass(notification.type),
+						fromCloud ? "text-muted-foreground" : notificationIconClass(notification.type),
 					)}
 				>
 					<Icon className="size-icon-sm" aria-hidden="true" />
@@ -1896,6 +1902,7 @@ const LegacyNotificationItem = memo(function LegacyNotificationItem({
 	onClear,
 	hostLabel,
 	local,
+	fromCloud,
 	projectName,
 	clearing,
 	clearDisabled,
@@ -1914,6 +1921,7 @@ const LegacyNotificationItem = memo(function LegacyNotificationItem({
 	hostLabel?: string;
 	/** This machine's notification (a remote host's opens carry no join keys). */
 	local?: boolean;
+	fromCloud?: boolean;
 	projectName?: string;
 	clearing: boolean;
 	clearDisabled: boolean;
@@ -1924,7 +1932,7 @@ const LegacyNotificationItem = memo(function LegacyNotificationItem({
 	terminated: boolean;
 }) {
 	const { t } = useTranslation();
-	const Icon = notificationIcon(notification.type);
+	const Icon = fromCloud ? CloudFilled : notificationIcon(notification.type);
 	const sessionId = notification.target.sessionId || notification.sessionId;
 	const canOpenSession = Boolean(sessionId) && sessionsReady && (!terminated || !offerRestore);
 	const copy = notificationCopy(notification, sessionName);
@@ -1958,7 +1966,7 @@ const LegacyNotificationItem = memo(function LegacyNotificationItem({
 				<div
 					className={cn(
 						"flex h-5 shrink-0 items-center justify-center",
-						notificationIconClass(notification.type),
+						fromCloud ? "text-muted-foreground" : notificationIconClass(notification.type),
 					)}
 				>
 					<Icon className="size-icon-md" aria-hidden="true" />
@@ -2350,6 +2358,10 @@ function notificationIcon(type: string) {
 		case "automation_run_failed":
 		case "automation_run_skipped":
 			return CalendarClock;
+		case "share_left":
+			return LogOut;
+		case "share_reinvited":
+			return UserPlus;
 		default:
 			return Bell;
 	}
