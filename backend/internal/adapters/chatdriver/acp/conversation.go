@@ -1390,7 +1390,7 @@ func (c *conversation) setSessionOption(ctx context.Context, sessionID string, o
 	if err != nil {
 		// An optional setting the chosen model lacks is skipped; session/set_model
 		// does not return the new model's options to check in advance.
-		if option.Optional && (isACPInvalidParams(err) || option.SkipUnsupported && isACPMethodNotFound(err)) {
+		if option.skips(err) {
 			c.revertRestored(option.ID)
 			return nil
 		}

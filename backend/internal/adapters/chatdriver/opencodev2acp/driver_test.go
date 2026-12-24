@@ -290,12 +290,14 @@ func TestStartTranslatesModelEffortSuffixOverACP(t *testing.T) {
 	for _, test := range []struct {
 		name, model, effort string
 		want, reject        []string
+		inUse               string
 	}{
-		{"ordinary id", "provider/model", "", []string{"model=provider/model"}, []string{"effort="}},
-		{"suffix", "provider/model#high", "", []string{"model=provider/model", "effort=high"}, []string{"#high"}},
-		{"saved effort wins", "provider/model#high", "low", []string{"model=provider/model", "effort=high\nsession/set_config_option:effort=low"}, []string{"#high"}},
-		{"suffix stands in for a refused saved effort", "provider/model#high", "max", []string{"effort=high\nsession/set_config_option:effort=max"}, []string{"#high"}},
-		{"saved effort under a refused suffix", "provider/model#unsupported", "low", []string{"effort=unsupported\nsession/set_config_option:effort=low"}, []string{"#unsupported"}},
+		{"ordinary id", "provider/model", "", []string{"model=provider/model"}, []string{"effort="}, "default"},
+		{"suffix", "provider/model#high", "", []string{"model=provider/model", "effort=high"}, []string{"#high"}, "high"},
+		{"saved effort wins", "provider/model#high", "low", []string{"model=provider/model", "effort=high\nsession/set_config_option:effort=low"}, []string{"#high"}, "low"},
+		{"suffix stands in for a refused saved effort", "provider/model#high", "max", []string{"effort=high\nsession/set_config_option:effort=max"}, []string{"#high"}, "high"},
+		{"saved effort under a refused suffix", "provider/model#unsupported", "low", []string{"effort=unsupported\nsession/set_config_option:effort=low"}, []string{"#unsupported"}, "low"},
+		{"suffix and saved effort both refused", "provider/model#unsupported", "max", []string{"effort=unsupported\nsession/set_config_option:effort=max"}, []string{"#unsupported"}, "default"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, calls := writeOpenCodeACPExecutable(t, "2.0.0")
@@ -307,6 +309,15 @@ func TestStartTranslatesModelEffortSuffixOverACP(t *testing.T) {
 				t.Fatalf("Start: %v", err)
 			}
 			defer func() { _ = conversation.(ports.ChatProviderTerminator).Terminate() }()
+			options, err := conversation.(ports.ChatConfigOptionController).ListConfigOptions(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, option := range options {
+				if option.ID == "effort" && option.Current.Select != test.inUse {
+					t.Errorf("effort in use = %q, want %q", option.Current.Select, test.inUse)
+				}
+			}
 			data, err := os.ReadFile(calls)
 			if err != nil {
 				t.Fatal(err)

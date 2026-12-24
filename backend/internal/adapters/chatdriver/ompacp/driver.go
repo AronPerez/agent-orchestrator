@@ -64,14 +64,16 @@ func sessionOptions(settings ports.ChatTurnSettings) []acpdriver.SessionOption {
 		// ACP session/update takes. Sending the category name ("thought_level")
 		// or a generic key ("effort") triggers "Unknown ACP config option".
 		//
-		// The effort stays required, unlike other agents'. OMP does not answer
-		// invalid params for a level the model lacks: it moves a level it knows
-		// to one the model has, and answers an internal error for one it does
-		// not know. Optional skips only invalid params, so it would change
-		// nothing. Such a level can reach OMP, because a launch forwards a
-		// requested level when AO's saved model list cannot confirm it, and it
-		// then fails loudly rather than run at an unknown level.
-		options = append(options, acpdriver.SessionOption{ID: "thinking", Value: effort})
+		// OMP does not answer invalid params for a level the model lacks: it
+		// moves a level it knows to one the model has, and answers an internal
+		// error for a word it does not know. Such a word can reach OMP, because
+		// a launch forwards a requested level when AO's saved model list cannot
+		// confirm it. Only that error is skipped, so the chat runs at the
+		// model's own level; the option is not Optional, and any other refusal
+		// still fails. The text is OMP 19.8.12's.
+		options = append(options, acpdriver.SessionOption{
+			ID: "thinking", Value: effort, SkipInternalError: "Unknown ACP thinking level:",
+		})
 	}
 	if len(options) == 0 {
 		return nil

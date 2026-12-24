@@ -395,9 +395,22 @@ type SessionOption struct {
 	// SkipUnsupported also skips an Optional setting the agent answers method
 	// not found for, as some agents do for a model without that setting.
 	SkipUnsupported bool
+	// SkipInternalError also skips the setting when the agent answers an
+	// internal error whose details start with this text, for an agent that
+	// refuses a value that way. It does not need Optional.
+	SkipInternalError string
 	// Name finds the choice when the agent lists it under another value, such as
 	// Claude Code offering claude-opus-5-5 as "opus", named "Opus 5.5".
 	Name string
+}
+
+// skips reports whether the agent's refusal err leaves the setting out instead
+// of failing.
+func (o SessionOption) skips(err error) bool {
+	if o.SkipInternalError != "" && strings.HasPrefix(acpInternalDetails(err), o.SkipInternalError) {
+		return true
+	}
+	return o.Optional && (isACPInvalidParams(err) || o.SkipUnsupported && isACPMethodNotFound(err))
 }
 
 // Driver opens ACP conversations for a single harness.
@@ -2134,21 +2147,27 @@ func (e promptStalledError) Is(target error) bool { return target == ports.ErrCh
 const acpSessionNotFoundDetail = "session not found"
 
 // isACPSessionMissing reports the agent answering that it holds no session with
-// the id AO sent. The adapter throws a plain Error, which the ACP SDK delivers
-// as -32603 with the text in data.details; AO's persistent host wraps prompt
-// error data as data.providerData, so both shapes are checked. Nothing else is
-// inferred from a generic -32603.
+// the id AO sent. The adapter throws a plain Error. Nothing else is inferred
+// from a generic -32603.
 func isACPSessionMissing(err error) bool {
+	return strings.EqualFold(strings.TrimSpace(acpInternalDetails(err)), acpSessionNotFoundDetail)
+}
+
+// acpInternalDetails is the text of a -32603 "Internal error", or "". The ACP
+// SDK delivers an agent's plain Error that way, with the text in data.details;
+// AO's persistent host wraps prompt error data as data.providerData, so both
+// shapes are checked.
+func acpInternalDetails(err error) string {
 	var requestErr *acpsdk.RequestError
 	if !errors.As(err, &requestErr) || requestErr.Code != -32603 {
-		return false
+		return ""
 	}
 	data, _ := requestErr.Data.(map[string]any)
 	if provider, ok := data["providerData"].(map[string]any); ok {
 		data = provider
 	}
 	details, _ := data["details"].(string)
-	return strings.EqualFold(strings.TrimSpace(details), acpSessionNotFoundDetail)
+	return details
 }
 
 // autoModeRefusal is why Claude Code refused session/set_mode "auto", or "" for any other error.

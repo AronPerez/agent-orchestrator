@@ -5421,6 +5421,47 @@ func TestACPDriverToleratesAVariantSetterTheSessionLacks(t *testing.T) {
 	}
 }
 
+// The session/set_model path sends the suffix after the saved effort, so the
+// suffix is the level in use, unlike on the config option path.
+func TestACPDriverKeepsTheSuffixOverASavedEffortAfterSetModel(t *testing.T) {
+	agent := &legacyKimiAgent{
+		currentModel:       "provider/model",
+		availableModels:    []legacyModelInfo{{ModelID: "provider/model", Name: "Model"}},
+		rejectUnknownModel: true,
+		acceptConfig:       true,
+	}
+	driver := New(Config{
+		Harness:      domain.HarnessOpenCodeV2,
+		Capabilities: ports.ChatCapabilities{ports.ChatCapabilityStreaming: true},
+		Probe:        func(context.Context) error { return nil },
+		Launch:       func(context.Context, LaunchConfig) (Launch, error) { return Launch{Command: "fake"}, nil },
+		SessionOptions: func(settings ports.ChatTurnSettings) []SessionOption {
+			return []SessionOption{
+				{ID: "model", Value: settings.Model},
+				{ID: "effort", Value: settings.Effort, Optional: true},
+			}
+		},
+		SplitModelVariant: func(model string) (string, SessionOption, bool) {
+			return strings.TrimSuffix(model, "#high"), SessionOption{ID: "effort", Value: "high"}, true
+		},
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	driver.useTestProcess(fakeLegacyKimiSpawn(agent))
+
+	conv, err := driver.Start(context.Background(), ports.ChatStartConfig{
+		WorkspacePath: t.TempDir(), Model: "provider/model#high", Effort: "low",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	conv.Close()
+
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if agent.configCalls != 2 || agent.configs["effort"] != "high" {
+		t.Fatalf("config calls = %d, configs = %v, want the saved effort and then the suffix", agent.configCalls, agent.configs)
+	}
+}
+
 func TestACPDriverSplitsAVariantOnTheModernModelSelector(t *testing.T) {
 	agent := &fakeAgent{newConfig: []acpsdk.SessionConfigOption{
 		selectConfigOption("model", "Model", "model", "gemini-3.8-flash", "gemini-3.8-flash"),
