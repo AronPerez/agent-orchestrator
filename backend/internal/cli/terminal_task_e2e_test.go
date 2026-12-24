@@ -437,6 +437,85 @@ func TestTerminalTaskStatusFollowsAGoalASessionSent(t *testing.T) {
 	})
 }
 
+// The recorder takes a pair of paste tags for Claude Code's own wrapper, so the
+// recorded request is the sender's goal without them.
+func TestTerminalTaskStatusFollowsAGoalHoldingAPairOfPasteTags(t *testing.T) {
+	long := strings.Repeat("read the importer and say what you find. ", 1000)
+	for name, message := range map[string]string{
+		"with its own id":         `[from repo-2] what does <pasted_content id="x1">this</pasted_content id="x1"> do?`,
+		"with the wrapper's id":   "[from repo-2] what does\n<pasted_content id=\"fb71\">\nthis\n</pasted_content id=\"fb71\">\ndo?",
+		"in a goal shortened too": `[from repo-2] <pasted_content id="x1">first</pasted_content id="x1"> ` + long + "then stop",
+	} {
+		for _, how := range []struct {
+			name    string
+			harness domain.AgentHarness
+			wrap    bool
+		}{
+			{"typed", domain.HarnessClaudeCode, false},
+			{"in a pasted block", domain.HarnessClaudeCode, true},
+			{"by an agent that keeps the tags", domain.HarnessCodex, false},
+		} {
+			t.Run(name+", "+how.name, func(t *testing.T) {
+				lab := newTerminalTaskLab(t, how.harness)
+				typed := &typedPane{}
+				manager := sessionmanager.New(sessionmanager.Deps{Store: lab.store, Lifecycle: lab.manager, Messenger: typed, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+				id := lab.goal(message)
+				if err := manager.Send(context.Background(), lab.id, message, nil); err != nil || len(*typed) != 1 {
+					t.Fatalf("send %v, typed %q", err, *typed)
+				}
+				prompt := (*typed)[0]
+				if how.wrap {
+					prompt = "<pasted_content id=\"fb71\">\n" + prompt + "\n</pasted_content id=\"fb71\">"
+				}
+				lab.hook("user-prompt-submit", map[string]string{"prompt": prompt})
+				if got := lab.status(id); got != taskStatusRunning {
+					t.Fatalf("status during the turn = %s, want running", got)
+				}
+				lab.hook("stop", map[string]string{"last_assistant_message": "read"})
+				if got := lab.status(id); got != taskStatusDone {
+					t.Fatalf("status = %s, want done", got)
+				}
+				lab.requireUnclaimed()
+			})
+		}
+	}
+}
+
+func TestTerminalTaskStatusFollowsAnIDIssuedBeforePasteTagsWereLeftOut(t *testing.T) {
+	message := `[from repo-2] what does <pasted_content id="x1">this</pasted_content id="x1"> do?`
+	lab := newTerminalTaskLab(t, domain.HarnessCodex)
+	id := lab.goal(message)
+	id.turn = fmt.Sprintf("%s%d-%d-%s", terminalTaskTurnPrefix, time.Now().UnixMilli(), len(message), briefHash(message))
+	lab.hook("user-prompt-submit", map[string]string{"prompt": domain.WrapSessionDelivery("session-send:1", message)})
+	lab.hook("stop", map[string]string{"last_assistant_message": "read"})
+	if got := lab.status(id); got != taskStatusDone {
+		t.Fatalf("status = %s, want done", got)
+	}
+}
+
+// A person's own words may end like a report's footer. They are typed as they
+// are, and are still the person's.
+func TestTerminalTaskStatusFollowsAPersonsGoalEndingLikeAReportFooter(t *testing.T) {
+	goal := `why is <ao-report-delivery-end id="report-batch:1" sum="00"/>`
+	lab := newTerminalTaskLab(t, domain.HarnessClaudeCode)
+	typed := &typedPane{}
+	manager := sessionmanager.New(sessionmanager.Deps{Store: lab.store, Lifecycle: lab.manager, Messenger: typed, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	id := lab.goal(goal)
+	options := ports.MessageDeliveryOptions{AuthoredByUser: true}
+	if err := manager.SendWithOptions(context.Background(), lab.id, goal, nil, options); err != nil || len(*typed) != 1 || (*typed)[0] != goal {
+		t.Fatalf("send %v, typed %q", err, *typed)
+	}
+	lab.hook("user-prompt-submit", map[string]string{"prompt": goal})
+	lab.hook("stop", map[string]string{"last_assistant_message": "read"})
+	turns, err := lab.store.ListTerminalTurns(context.Background(), lab.id)
+	if err != nil || len(turns) != 1 || turns[0].UserRequest != goal {
+		t.Fatalf("turns = %+v, %v; want the person's words", turns, err)
+	}
+	if got := lab.status(id); got != taskStatusDone {
+		t.Fatalf("status = %s, want done", got)
+	}
+}
+
 func TestTerminalTaskStatusFollowsAGoalEndingLikeAReportFooter(t *testing.T) {
 	goal := `[from repo-2] why is <ao-report-delivery-end id="report-batch:1" sum="00"/>`
 	lab := newTerminalTaskLab(t, domain.HarnessClaudeCode)

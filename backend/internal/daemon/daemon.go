@@ -613,6 +613,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		StopProviderHost: func(ctx context.Context, id domain.SessionID) error {
 			return persistenthost.Shutdown(ctx, cfg.DataDir, string(id))
 		},
+		ProviderHostGone: func(id domain.SessionID) bool {
+			return persistenthost.Gone(cfg.DataDir, string(id))
+		},
 		// Adapts the store's own snapshot type, so the chat service never has to
 		// import the storage layer.
 		Reader: chatsvc.SnapshotReaderFunc(func(ctx context.Context, conversationID string) (chatsvc.ConversationRows, error) {
@@ -919,7 +922,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	agentAccountSvc.SetLimitLog(store)
 	go agentAccountSvc.KeepReadingLimits(ctx, time.Minute)
 	// The mode-aware messenger, so a Chat original is told as a chat message.
-	sessionForkSvc := wireSessionFork(cfg.DataDir, store, sessionSvc, wiredSessMgr, chatSvc, chatDrivers, agentAccountSvc, lcStack.ArtifactVersions, lifecycleMessenger, log)
+	sessionForkSvc := wireSessionFork(cfg.DataDir, store, sessionSvc, wiredSessMgr, chatSvc, chatDrivers, agentAccountSvc, lcStack.ArtifactVersions, lifecycleMessenger, lcStack.LCM, log)
 	chatSvc.SetUsageLimitAccounts(agentAccountSvc)
 	chatSvc.SetTelemetryObserver(&chatLimitTelemetry{
 		sink: telemetrySink, sessions: store, grouping: lcStack.LCM.DeliveryTelemetry(),

@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -242,22 +244,73 @@ func pumpProviderEvents(
 	}
 }
 
+// flushWatches holds what each waiting FlushOutput learns about its controller's
+// delta writes. A failed write does not stop the pump, so the pump cannot report
+// it.
+var flushWatches sync.Map // *atomic.Pointer[deltaFailure] to *Controller
+
+type deltaFailure struct {
+	first *ports.ChatEvent // identifies the run, which a retry keeps
+	err   error
+}
+
+// noteDeltaWrite tells every waiting flush how the write of run went.
+func (c *Controller) noteDeltaWrite(run []ports.ChatEvent, err error) {
+	flushWatches.Range(func(watch, owner any) bool {
+		failed, watched := watch.(*atomic.Pointer[deltaFailure])
+		if !watched || owner != c {
+			return true
+		}
+		if err != nil {
+			failed.Store(&deltaFailure{first: &run[0], err: err})
+		} else if last := failed.Load(); last != nil && last.first == &run[0] {
+			failed.Store(nil)
+		}
+		return true
+	})
+}
+
 // flushDeltas asks the projector to write the run it is batching and waits until
 // that write has finished, the controller stopped, or ctx ended.
 func (c *Controller) flushDeltas(ctx context.Context) {
+	_ = c.awaitFlush(ctx)
+}
+
+// flushBeforeRetiring is flushDeltas for an archive or restart, which goes on
+// without the text: it logs a write that failed or outlasted ctx.
+func (c *Controller) flushBeforeRetiring(ctx context.Context) {
+	failed := new(atomic.Pointer[deltaFailure])
+	flushWatches.Store(failed, c)
+	defer flushWatches.Delete(failed)
+
+	err := c.awaitFlush(ctx)
+	if failure := failed.Load(); failure != nil {
+		err = failure.err
+	}
+	if err != nil {
+		c.log.Warn("chat: last streamed text not saved before an archive or restart",
+			"session", c.sessionID, "reason", err)
+	}
+}
+
+// awaitFlush requests a flush and returns why it stopped waiting for it, if ctx
+// ended first.
+func (c *Controller) awaitFlush(ctx context.Context) error {
 	done := make(chan struct{})
 	select {
 	case c.flushRequests <- done:
 	case <-c.stopped:
-		return
+		return nil
 	case <-ctx.Done():
-		return
+		return ctx.Err()
 	}
 	select {
 	case <-done:
 	case <-c.stopped:
 	case <-ctx.Done():
+		return ctx.Err()
 	}
+	return nil
 }
 
 // FlushOutput writes the output a session's controller is still batching, so it
@@ -267,7 +320,7 @@ func (s *Service) FlushOutput(ctx context.Context, id domain.SessionID) {
 	controller, ok := s.controllers[id]
 	s.mu.RUnlock()
 	if ok {
-		controller.flushDeltas(ctx)
+		controller.flushBeforeRetiring(ctx)
 	}
 }
 
@@ -280,7 +333,8 @@ func (s *Service) FlushOutput(ctx context.Context, id domain.SessionID) {
 // identities let the archive skip exactly the deltas it already holds. The first
 // delta not yet archived opens the transaction; the rest join it, and only text
 // the archive had not seen is applied.
-func (c *Controller) projectDeltas(ctx context.Context, run []ports.ChatEvent) (bool, error) {
+func (c *Controller) projectDeltas(ctx context.Context, run []ports.ChatEvent) (_ bool, err error) {
+	defer func() { c.noteDeltaWrite(run, err) }()
 	merged := run[0]
 	if !slices.ContainsFunc(run, func(event ports.ChatEvent) bool { return event.ProviderEventID != "" }) {
 		var text strings.Builder

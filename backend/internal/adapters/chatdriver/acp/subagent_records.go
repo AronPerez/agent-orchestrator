@@ -81,6 +81,10 @@ type SubagentRecordReader interface {
 	Busy() bool
 }
 
+// promptAwaiter is a SubagentRecordReader that learns where a turn starts only
+// from the agent's log, so it must be told that another turn is now running.
+type promptAwaiter interface{ AwaitPrompt() }
+
 // RecordedUpdate is one thing a child did, filed under the launch that
 // started it. Exactly one of Update and End is set.
 type RecordedUpdate struct {
@@ -150,6 +154,8 @@ type recordFollower struct {
 	// child and run.
 	tools map[string]map[string]*toolState
 	said  map[string]map[string]string
+	// readTurn is the turn of the latest read, empty before the first.
+	readTurn string
 	// backlog holds what was read but not delivered, and the turn it belongs to.
 	backlog     []RecordedUpdate
 	backlogTurn string
@@ -369,6 +375,10 @@ func (c *conversation) readSubagentRecords(ctx context.Context, follower *record
 	if turnID == "" || active != turnID {
 		return false, false
 	}
+	if awaiter, ok := follower.reader.(promptAwaiter); ok && follower.readTurn != "" && follower.readTurn != turnID {
+		awaiter.AwaitPrompt()
+	}
+	follower.readTurn = turnID
 	if len(follower.backlog) > 0 && follower.backlogTurn != turnID {
 		// Held for a turn that has ended: it is that turn's, not this one's.
 		c.logDroppedRecords(len(follower.backlog), follower.backlogTurn)

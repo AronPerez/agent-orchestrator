@@ -302,25 +302,35 @@ func TestSessionRoutingDestroy(t *testing.T) {
 					done <- b.DestroySession(ctx, "a")
 				}
 			}()
-			// Either peer may be first; both readers answer without depending on map order.
-			var wg sync.WaitGroup
-			for _, p := range []*routingPeer{a, c} {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					m := p.next(t, "command")
-					if force && m.Args["force"] != true {
-						t.Errorf("force destroy omitted force flag: %+v", m.Args)
-					}
-					if m.Action != "__destroy-session" {
-						t.Errorf("action=%s", m.Action)
-					}
-					p.send(t, map[string]any{"type": "result", "requestId": m.RequestID, "ok": true})
-				}()
+			// Answer every teardown until the call returns. After a forced call, a
+			// peer's connect-time replay of pending teardowns can reach it first, so
+			// answering only one command can leave the call's own command waiting.
+			answered := map[*routingPeer]int{}
+			answer := func(p *routingPeer, m wireMessage, open bool) {
+				if !open || m.Type != "command" || m.Action != "__destroy-session" {
+					t.Fatalf("runtime message = %#v (open=%v), want teardown command", m, open)
+				}
+				if force && m.Args["force"] != true {
+					t.Errorf("force destroy omitted force flag: %+v", m.Args)
+				}
+				p.send(t, map[string]any{"type": "result", "requestId": m.RequestID, "ok": true})
+				answered[p]++
 			}
-			wg.Wait()
-			if err := <-done; err != nil {
-				t.Fatal(err)
+			for returned := false; !returned; {
+				select {
+				case m, open := <-a.messages:
+					answer(a, m, open)
+				case m, open := <-c.messages:
+					answer(c, m, open)
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+					returned = true
+				}
+			}
+			if answered[a] == 0 || answered[c] == 0 {
+				t.Fatalf("teardown commands: local=%d remote=%d, want at least one each", answered[a], answered[c])
 			}
 			b.mu.Lock()
 			_, owned := b.owners["a"]

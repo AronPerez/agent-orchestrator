@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
@@ -1127,7 +1128,12 @@ func (m *Manager) resumeChatControllerWithWorkspace(
 		// The sign-in demand skips sessions under an account override.
 		releaseComputerLogin()
 		m.requireChatLogin(ctx, rec.ID, err)
-		return RestoreResult{}, relaunchFailed("chat start", errors.Errorf("%s %s: resume chat: %w", operation, rec.ID, agentlaunch.RedactError(err, project.Config.Env)))
+		cause := agentlaunch.RedactError(err, project.Config.Env)
+		// Asked of err itself: a redacted error has no chain left to walk.
+		if persistenthost.OnlyRestartRequired(err) {
+			cause = errors.Errorf("%w: %w", ErrRestartRequired, cause)
+		}
+		return RestoreResult{}, relaunchFailed("chat start", errors.Errorf("%s %s: resume chat: %w", operation, rec.ID, cause))
 	}
 	commitComputerLogin(ctx)
 	if trackerPending {

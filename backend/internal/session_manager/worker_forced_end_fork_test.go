@@ -1,9 +1,12 @@
 package sessionmanager
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -508,5 +511,58 @@ func TestAStoppedWorkerReadsExitedWhenTheArchiveThenFails(t *testing.T) {
 	}
 	if rec := lab.record(); rec.IsTerminated || rec.Activity.State != domain.ActivityExited {
 		t.Fatalf("worker = terminated %v, %s, want live and exited", rec.IsTerminated, rec.Activity.State)
+	}
+}
+
+// A refused forced end says why in the service log, once, and names no file.
+func TestARefusedForcedEndIsLogged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refusal error
+		reason  string
+	}{
+		"a fixed reason": {persistenthost.ErrSharedHost, "chat host: other chats use this agent process"},
+		"a file error": {
+			errors.Errorf("read the record: %w", &os.PathError{Op: "open", Path: "/Users/Sample Person/.ao/data/host.json", Err: os.ErrPermission}),
+			"read the record: open [path]: permission denied",
+		},
+		"a Windows file error": {
+			&os.PathError{Op: "open", Path: `C:\Users\Sample Person\.ao\data\host.json`, Err: os.ErrPermission},
+			"open [path]: permission denied",
+		},
+		"an error naming two files": {
+			&os.LinkError{Op: "rename", Old: "/home/sample/host.tmp", New: "/home/sample/host.json", Err: os.ErrPermission},
+			"rename [path]: permission denied",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, st, _ := newChatManager(t, &recordingLauncher{stopErr: errors.New("chat host did not answer")})
+			st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: "mer", Kind: domain.KindWorker, Mode: domain.SessionModeChat}
+			var logs bytes.Buffer
+			m.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			m.forceEndChat = (&forcedEnds{results: []error{tc.refusal, nil}}).end
+			ctx := context.Background()
+
+			if _, err := m.Kill(ctx, "mer-1"); !errors.Is(err, ErrWorkerStopUnconfirmed) {
+				t.Fatalf("first archive = %v, want it refused", err)
+			}
+			// The second is not refused, so it adds no line.
+			if _, err := m.Kill(ctx, "mer-1"); err != nil {
+				t.Fatalf("second archive: %v", err)
+			}
+
+			var lines []map[string]any
+			for _, raw := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+				line := map[string]any{}
+				if err := json.Unmarshal(raw, &line); err != nil {
+					t.Fatal(err)
+				}
+				if line["msg"] == "forced end of a chat agent was refused" {
+					lines = append(lines, line)
+				}
+			}
+			if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["sessionID"] != "mer-1" || lines[0]["reason"] != tc.reason {
+				t.Fatalf("refusal lines = %v, want one warning for mer-1 with reason %q", lines, tc.reason)
+			}
+		})
 	}
 }

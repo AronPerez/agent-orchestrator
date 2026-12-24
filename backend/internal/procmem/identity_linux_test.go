@@ -2,7 +2,123 @@
 
 package procmem
 
-import "testing"
+import (
+	"context"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"strconv"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// A process that exits while it is read is gone, not unknown. An unknown parent
+// makes the process tree untrustworthy, so it is kept for a process that is
+// still there and cannot be read.
+func TestIdentitiesWithAStatThatCannotBeRead(t *testing.T) {
+	// readAfterExit ends and reaps the child between the open and the read.
+	readAfterExit := func(t *testing.T, child *exec.Cmd, path string) ([]byte, error) {
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = file.Close() }()
+		endChild(child)
+		return io.ReadAll(file)
+	}
+	for name, tc := range map[string]struct {
+		read    func(*testing.T, *exec.Cmd, string) ([]byte, error)
+		unknown bool
+	}{
+		"it exits between the open and the read": {read: readAfterExit},
+		"the read says there is no such process": {
+			read: func(_ *testing.T, _ *exec.Cmd, path string) ([]byte, error) {
+				return nil, &fs.PathError{Op: "read", Path: path, Err: syscall.ESRCH}
+			},
+		},
+		"another error, and its folder is gone": {
+			read: func(_ *testing.T, child *exec.Cmd, path string) ([]byte, error) {
+				endChild(child)
+				return nil, &fs.PathError{Op: "read", Path: path, Err: syscall.EIO}
+			},
+		},
+		"another error, and it is still running": {
+			read: func(_ *testing.T, _ *exec.Cmd, path string) ([]byte, error) {
+				return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EACCES}
+			},
+			unknown: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			child := exec.Command("sleep", "60")
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { endChild(child) })
+			pid := child.Process.Pid
+			target := "/proc/" + strconv.Itoa(pid) + "/stat"
+			read := readStat
+			t.Cleanup(func() { readStat = read })
+			readStat = func(path string) ([]byte, error) {
+				if path == target {
+					return tc.read(t, child, path)
+				}
+				return read(path)
+			}
+
+			identities, err := Identities(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			identity, listed := identities[pid]
+			if listed != tc.unknown || tc.unknown && identity.PPID != UnknownPPID {
+				t.Fatalf("listed = %v as %+v, want listed with an unknown parent = %v", listed, identity, tc.unknown)
+			}
+		})
+	}
+}
+
+// endChild kills and reaps child, so its /proc entry is gone.
+func endChild(child *exec.Cmd) {
+	_ = child.Process.Kill()
+	_ = child.Wait()
+}
+
+// Processes end all the time on a busy computer; none of them may be reported
+// as unreadable.
+func TestIdentitiesWhileProcessesExit(t *testing.T) {
+	done := make(chan struct{})
+	var spawners sync.WaitGroup
+	for range 4 {
+		spawners.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					_ = exec.Command("true").Run()
+				}
+			}
+		})
+	}
+	defer spawners.Wait()
+	defer close(done)
+
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		identities, err := Identities(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for pid, identity := range identities {
+			if identity.PPID == UnknownPPID {
+				t.Fatalf("process %d is listed with an unknown parent", pid)
+			}
+		}
+	}
+}
 
 // Parent and start time come from one /proc read; a command name with spaces
 // or parentheses must not shift the fields, and a zombie is not alive.

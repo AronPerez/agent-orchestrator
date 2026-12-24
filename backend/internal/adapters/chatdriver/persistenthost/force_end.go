@@ -26,8 +26,6 @@ var windowsHostStart = runtime.GOOS == "windows"
 // ErrSharedHost refuses a forced end of a process that other chats use.
 var ErrSharedHost = errors.New("chat host: other chats use this agent process")
 
-var errUnderAgent = errors.New("this service runs under the agent it was asked to end")
-
 // ForceEnd ends sessionID's chat host and every process under it, for an agent
 // a normal stop could not end. A nil error means all of them are proven gone.
 // It signals only processes proven to be the host's, never a process that other
@@ -59,7 +57,7 @@ func forceEnd(ctx context.Context, dataDir, sessionID string, hooks proctree.Hoo
 	// A service started from the agent's shell, whose starter exited, is no longer
 	// in the agent's tree but still in its group, which is ended as a whole.
 	if ownProcessGroup() == d.ProviderPID {
-		return errUnderAgent
+		return proctree.ErrHoldsSelf
 	}
 	identities, err := hooks.Identities(ctx)
 	if err != nil {
@@ -117,7 +115,7 @@ func forceEnd(ctx context.Context, dataDir, sessionID string, hooks proctree.Hoo
 			proctree.ResumeTree(ctx, tree, hooks)
 		}
 	}()
-	tree, err = holdTree(ctx, proctree.Merge(listed, tree), hooks)
+	tree, err = proctree.Hold(ctx, proctree.Merge(listed, tree), hooks)
 	if err != nil {
 		return err
 	}
@@ -147,47 +145,6 @@ func forceEnd(ctx context.Context, dataDir, sessionID string, hooks proctree.Hoo
 	return SaveLeftovers(dataDir, sessionID, nil)
 }
 
-// holdTree adds what tree has started since it was captured and, where
-// processes can be stopped, stops all of it, so that nothing more is started
-// while it is ended. It refuses a tree holding this service, which an agent that
-// restarted it can do, and never stops it: a service that stopped itself would
-// stay stopped.
-func holdTree(ctx context.Context, tree []proctree.Process, hooks proctree.Hooks) ([]proctree.Process, error) {
-	identities, err := hooks.Identities(ctx)
-	if err != nil {
-		return tree, errors.Errorf("read process identities: %w", err)
-	}
-	if tree, err = proctree.Extend(tree, identities); err != nil {
-		return tree, err
-	}
-	self := os.Getpid()
-	isSelf := func(p proctree.Process) bool { return p.PID == self }
-	if slices.ContainsFunc(tree, isSelf) {
-		return slices.DeleteFunc(tree, isSelf), errUnderAgent
-	}
-	if hooks.Freeze == nil {
-		return tree, nil
-	}
-	// FreezeTree reads again and stops what is new in one step, so the step that
-	// stops leaves this service alone too.
-	shown, freeze := false, hooks.Freeze
-	hooks.Freeze = func(pid int) error {
-		if pid == self {
-			shown = true
-			return nil
-		}
-		return freeze(pid)
-	}
-	tree, err = proctree.FreezeTree(ctx, tree, hooks)
-	if shown {
-		return slices.DeleteFunc(tree, isSelf), errUnderAgent
-	}
-	if err != nil {
-		return tree, errors.Errorf("freeze chat host process tree: %w", err)
-	}
-	return tree, nil
-}
-
 // hostStartRecord is the start a chat host records for itself and a forced end
 // compares: "<boot> <start>", empty where that cannot be read, and on Windows the
 // start identities shows for pid, a creation time that reads the same in any
@@ -208,7 +165,7 @@ func endListed(ctx context.Context, dataDir, sessionID string, listed []proctree
 			proctree.ResumeTree(ctx, tree, hooks)
 		}
 	}()
-	tree, err := holdTree(ctx, listed, hooks)
+	tree, err := proctree.Hold(ctx, listed, hooks)
 	if err != nil {
 		return err
 	}
@@ -226,6 +183,9 @@ func endListed(ctx context.Context, dataDir, sessionID string, listed []proctree
 // listed.
 func endTree(ctx context.Context, dataDir, sessionID string, tree []proctree.Process, hooks proctree.Hooks) error {
 	left, err := proctree.Kill(ctx, tree, hooks)
+	// This process is never listed: a later try would refuse for it even once it
+	// no longer ran under the agent.
+	left = proctree.WithoutSelf(left)
 	if len(left) == 0 {
 		return err
 	}

@@ -291,6 +291,8 @@ type Manager struct {
 	// archiveOnMerge reads the Archive on merge setting at each merge; nil is on.
 	archiveOnMerge func(context.Context) bool
 	prSettled      prSettledSink
+	// prMovedResend sends a lost "pull request moved" notice again. Guarded by mu.
+	prMovedResend  PRMovedResender
 	reportsPrompts func(domain.AgentHarness) bool
 	// reviewThreads is late-bound because the SCM observer itself depends on
 	// this lifecycle reducer. Nil relays review feedback from the stored threads.

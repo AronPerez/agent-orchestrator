@@ -50,10 +50,15 @@ type reactionState struct {
 	// window, and the stored rows still say unresolved until the next poll, so
 	// the latest explicit status is what keeps that comment from being relayed.
 	resolvedThreads map[string]map[string]bool
+	// owed holds the queued Chat notices not yet seen to arrive, by dedup key.
+	owed map[string]owedNotice
+	// movedSent is when a lost "moved" notice was last handed to its sender.
+	// In memory only, so a restart tries it at once.
+	movedSent map[string]time.Time
 }
 
 func newReactionState() reactionState {
-	return reactionState{seen: map[string]string{}, attempts: map[string]int{}, loaded: map[string]bool{}, pendingRearm: map[string]bool{}, sending: map[string]*sync.Mutex{}, resolvedThreads: map[string]map[string]bool{}}
+	return reactionState{seen: map[string]string{}, attempts: map[string]int{}, loaded: map[string]bool{}, pendingRearm: map[string]bool{}, sending: map[string]*sync.Mutex{}, resolvedThreads: map[string]map[string]bool{}, owed: map[string]owedNotice{}, movedSent: map[string]time.Time{}}
 }
 
 // lockKey takes key's send lock and returns its unlock.
@@ -75,6 +80,8 @@ func (r *reactionState) lockKey(key string) func() {
 type reactionPayload struct {
 	Seen     map[string]string `json:"seen,omitempty"`
 	Attempts map[string]int    `json:"attempts,omitempty"`
+	// Owed is kept so a restart, which closes queued turns, can still resend.
+	Owed map[string]owedNotice `json:"owed,omitempty"`
 }
 
 // pendingNudge is one actionable PR nudge queued by ApplyPRObservation. Queuing
@@ -153,6 +160,11 @@ func (m *Manager) applyPRObservation(ctx context.Context, id domain.SessionID, o
 	var rearmErr error
 	if mergeabilityClearsConflict(o.Mergeability) {
 		rearmErr = m.rearmMergeConflict(ctx, o.URL)
+	}
+	// Forget that a queued notice was sent when its turn closed unread. Like the
+	// re-arm, this delivers nothing by itself and must not wait for the gates.
+	if err := m.settleOwedNotices(ctx, o.URL); err != nil {
+		rearmErr = errors.Join(rearmErr, err)
 	}
 	// A plan-first worker may already own a PR with failing checks or review
 	// feedback. Hold those implementation nudges without consuming their dedup
@@ -368,6 +380,9 @@ func (m *Manager) applyPRObservation(ctx context.Context, id domain.SessionID, o
 			keep = mergeConflictKey(o.URL)
 		}
 		m.fb.pruneHolds(o.URL, nudges, keep)
+		if err := m.pruneOwed(ctx, o.URL, nudges, keep); err != nil {
+			rearmErr = errors.Join(rearmErr, err)
+		}
 	}
 	if needsInput {
 		m.recordInputHolds(ctx, o.URL, nudges, string(rec.Activity.State))
@@ -589,7 +604,8 @@ func (m *Manager) rearmMergeConflict(ctx context.Context, prURL string) error {
 	}
 	_, seen := m.react.seen[key]
 	_, attempted := m.react.attempts[key]
-	if !seen && !attempted && !m.react.pendingRearm[prURL] {
+	_, owed := m.react.owed[key]
+	if !seen && !attempted && !owed && !m.react.pendingRearm[prURL] {
 		// Nothing is armed and no earlier re-arm is still owed a durable write,
 		// so skip the store write: a steadily mergeable PR must not re-persist
 		// an unchanged payload on every poll.
@@ -597,6 +613,7 @@ func (m *Manager) rearmMergeConflict(ctx context.Context, prURL string) error {
 	}
 	delete(m.react.seen, key)
 	delete(m.react.attempts, key)
+	delete(m.react.owed, key)
 	if err := m.persistPRSignaturesLocked(ctx, prURL); err != nil {
 		// The in-memory delete deliberately stands: a conflict returning later
 		// in this process must still nudge. But disk still holds the stale
@@ -1234,6 +1251,7 @@ func (m *Manager) sendOnce(ctx context.Context, id domain.SessionID, prURL, key,
 			m.react.mu.Lock()
 			defer m.react.mu.Unlock()
 			m.react.seen[key] = sig
+			delete(m.react.owed, key)
 			if prURL != "" {
 				if err := m.persistPRSignaturesLocked(ctx, prURL); err != nil {
 					return sendOnceAccounted, err
@@ -1309,10 +1327,17 @@ func (m *Manager) sendOnce(ctx context.Context, id domain.SessionID, prURL, key,
 	// in-memory dedup). A persist failure that survives until a daemon restart
 	// degrades to one extra nudge — preferred over the inverse (persist before
 	// send, then crash mid-call) which would silently lose a real nudge.
+	owed := m.chatNoticeOwed(ctx, id, prURL, key)
 	m.react.mu.Lock()
 	defer m.react.mu.Unlock()
 	m.react.seen[key] = sig
 	m.react.attempts[key] = attempts + 1
+	if owed {
+		m.oweNoticeLocked(key, sig, id, clientID)
+	} else {
+		// An older queued notice must not bring this one back.
+		delete(m.react.owed, key)
+	}
 	if prURL != "" {
 		if err := m.persistPRSignaturesLocked(ctx, prURL); err != nil {
 			return sendOnceAccounted, err
@@ -1333,7 +1358,7 @@ func (m *Manager) nudgeDue(ctx context.Context, prURL, key, sig string, maxAttem
 		m.react.loaded[prURL] = true
 	}
 	attempts := m.react.attempts[key]
-	due := m.react.seen[key] != sig && (maxAttempts <= 0 || attempts < maxAttempts)
+	due := m.react.seen[key] != sig && (maxAttempts <= 0 || attempts < maxAttempts) && !m.noticeSpentLocked(key, sig)
 	return due, attempts, nil
 }
 
@@ -1361,6 +1386,11 @@ func (m *Manager) loadPRSignaturesLocked(ctx context.Context, prURL string) erro
 			m.react.attempts[k] = v
 		}
 	}
+	for k, v := range p.Owed {
+		if _, ok := m.react.owed[k]; !ok {
+			m.react.owed[k] = v
+		}
+	}
 	return nil
 }
 
@@ -1369,7 +1399,7 @@ func (m *Manager) loadPRSignaturesLocked(ctx context.Context, prURL string) erro
 // hold m.react.mu. A failed persist surfaces upward so the in-memory mutation
 // (which the messenger already acted on) is not silently divergent from disk.
 func (m *Manager) persistPRSignaturesLocked(ctx context.Context, prURL string) error {
-	payload := reactionPayload{Seen: map[string]string{}, Attempts: map[string]int{}}
+	payload := reactionPayload{Seen: map[string]string{}, Attempts: map[string]int{}, Owed: map[string]owedNotice{}}
 	for k, v := range m.react.seen {
 		if reactionKeyTargetsPR(k, prURL) {
 			payload.Seen[k] = v
@@ -1378,6 +1408,11 @@ func (m *Manager) persistPRSignaturesLocked(ctx context.Context, prURL string) e
 	for k, v := range m.react.attempts {
 		if reactionKeyTargetsPR(k, prURL) {
 			payload.Attempts[k] = v
+		}
+	}
+	for k, v := range m.react.owed {
+		if reactionKeyTargetsPR(k, prURL) {
+			payload.Owed[k] = v
 		}
 	}
 	raw, err := json.Marshal(payload)
