@@ -206,6 +206,27 @@ describe("files sent with a swarm", () => {
 		expect(releases()).toHaveLength(0);
 	});
 
+	// A connection can stall without closing, and the person must still get Check status.
+	it.each([
+		["text", start, 60_000],
+		["an image", withImage, 600_000],
+	])("stops waiting for a reply to %s in the end, keeping the request", async (_name, request, wait) => {
+		const swarm = await load();
+		daemon.capabilities = ["images"];
+		daemon.send = "hold";
+		const giveUp = new AbortController();
+		const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(giveUp.signal);
+
+		const sent = swarm.startSwarm(request);
+		await vi.waitFor(() => expect(daemon.answer).toBeDefined());
+		giveUp.abort(new DOMException("The operation timed out.", "TimeoutError"));
+
+		await expect(sent).resolves.toEqual({ status: "unconfirmed" });
+		expect(timeout).toHaveBeenCalledWith(wait);
+		expect(saved()[KEY]).not.toHaveProperty("confirmed");
+		expect(releases()).toHaveLength(0);
+	}, 2_000);
+
 	it("also sends images themselves when the orchestrator's agent reads them", async () => {
 		const swarm = await load();
 		daemon.capabilities = ["images"];

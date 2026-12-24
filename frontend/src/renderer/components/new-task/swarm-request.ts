@@ -70,6 +70,8 @@ type SwarmState = {
 
 const STORAGE_KEY = "ao.newTask.swarm.v1";
 const SEND_ANSWER_TIMEOUT_MS = 60_000;
+// Images travel inside the request, which takes far longer to upload over a slow link.
+const SEND_IMAGES_ANSWER_TIMEOUT_MS = 10 * 60_000;
 const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_INLINE_IMAGES_BYTES = 25 * 1024 * 1024;
 const CHECK_PAGE_SIZE = 200;
@@ -220,7 +222,8 @@ async function deliver(key: string, start: SwarmStart): Promise<SwarmStartResult
 		const { data, error, response } = await clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/conversation/messages", {
 			params: { path: { sessionId: orchestratorId } },
 			body: { text, clientMessageId: request.clientMessageId, ...(images.length > 0 ? { attachments: images } : {}) },
-			...(images.length > 0 ? { headers: { "X-AO-Attachment-Upload": "1" } } : { signal: AbortSignal.timeout(SEND_ANSWER_TIMEOUT_MS) }),
+			...(images.length > 0 ? { headers: { "X-AO-Attachment-Upload": "1" } } : {}),
+			signal: AbortSignal.timeout(images.length > 0 ? SEND_IMAGES_ANSWER_TIMEOUT_MS : SEND_ANSWER_TIMEOUT_MS),
 		});
 		if (!error && data) {
 			keep(key, { ...request, confirmed: true, turnId: data.turnId });

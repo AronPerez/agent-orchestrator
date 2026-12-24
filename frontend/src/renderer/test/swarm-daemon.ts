@@ -37,7 +37,7 @@ export function resetSwarmDaemon(daemon: SwarmDaemon) {
 
 export const swarmSends = (daemon: SwarmDaemon) => daemon.calls.filter((call) => call.path.endsWith("/conversation/messages"));
 
-type Options = { params?: { path?: { sessionId?: string } }; body?: Record<string, unknown> };
+type Options = { params?: { path?: { sessionId?: string } }; body?: Record<string, unknown>; signal?: AbortSignal };
 
 export function swarmClient(daemon: SwarmDaemon) {
 	return {
@@ -72,7 +72,10 @@ export function swarmClient(daemon: SwarmDaemon) {
 			if (path === "/api/v1/sessions/{sessionId}/attachments/leases") return { data: { missing: [] }, response: { status: 200 } };
 			daemon.onSend?.();
 			const behaviour = daemon.send;
-			if (behaviour === "hold") await new Promise<void>((resolve) => { daemon.answer = resolve; });
+			if (behaviour === "hold") await new Promise<void>((resolve, reject) => {
+				daemon.answer = resolve;
+				options.signal?.addEventListener("abort", () => reject(options.signal!.reason));
+			});
 			if (typeof behaviour === "object") return { error: { code: behaviour.code, message: behaviour.message }, response: { status: behaviour.status } };
 			if (behaviour !== "lose-request") {
 				const chat = (daemon.chats[sessionId!] ??= []);
