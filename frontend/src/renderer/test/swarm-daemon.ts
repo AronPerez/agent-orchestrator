@@ -9,6 +9,8 @@ export type SwarmDaemon = {
 	calls: SwarmCall[];
 	chats: Record<string, Array<Record<string, unknown>>>;
 	activities: Record<string, Array<Record<string, unknown>>>;
+	/** Every chat page says there is more history before it, as a very busy chat does. */
+	endless: boolean;
 	orchestratorId: string;
 	spawnFails: boolean;
 	stageFails: boolean;
@@ -27,7 +29,7 @@ export type SwarmDaemon = {
 
 export function resetSwarmDaemon(daemon: SwarmDaemon) {
 	Object.assign(daemon, {
-		calls: [], chats: {}, activities: {}, orchestratorId: "orch-1", spawnFails: false, stageFails: false, unreadable: [], terminated: [],
+		calls: [], chats: {}, activities: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, stageFails: false, unreadable: [], terminated: [],
 		capabilities: [], send: "accept", onSend: undefined, answer: undefined,
 		task: { status: "running", reason: "", sessionIds: ["orch-1"] }, taskRefusal: undefined,
 	} satisfies { [K in keyof Required<SwarmDaemon>]: SwarmDaemon[K] });
@@ -51,7 +53,8 @@ export function swarmClient(daemon: SwarmDaemon) {
 			const kind = path === "/api/v1/sessions/{sessionId}" ? "session" : "chat";
 			if (daemon.unreadable.includes(`${kind}:${sessionId}`)) throw new TypeError("Failed to fetch");
 			if (kind === "session") return { data: { session: { id: sessionId, isTerminated: daemon.terminated.includes(sessionId) } }, response: { status: 200 } };
-			return { data: { messages: daemon.chats[sessionId] ?? [], activities: daemon.activities[sessionId] ?? [], hasMoreBefore: false, capabilities: daemon.capabilities }, response: { status: 200 } };
+			const history = daemon.endless ? { hasMoreBefore: true, oldestSequence: 1 } : { hasMoreBefore: false };
+			return { data: { messages: daemon.chats[sessionId] ?? [], activities: daemon.activities[sessionId] ?? [], ...history, capabilities: daemon.capabilities }, response: { status: 200 } };
 		},
 		POST: async (path: string, options: Options) => {
 			const sessionId = options.params?.path?.sessionId;

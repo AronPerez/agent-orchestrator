@@ -146,13 +146,13 @@ describe("planning a swarm", () => {
 		expect(submitted).not.toHaveBeenCalled();
 	});
 
-	it("says who chooses the workers, and that Start opens an orchestrator when none runs", async () => {
-		h.workspaces = project([]);
+	it.each([["an orchestrator runs", [orchestrator()]], ["none runs yet", []]])("is headed by the project's orchestrator when %s", async (_name, sessions) => {
+		h.workspaces = project(sessions);
 		const { user } = renderPage();
 
 		const dialog = await openPlan(user);
 
-		expect(dialog).toHaveTextContent("Start swarm opens Reading list’s orchestrator and starts work immediately.");
+		expect(dialog).toHaveAccessibleDescription("Reading list · Project orchestrator");
 		expect(dialog).toHaveTextContent(GOAL);
 		expect(dialog).toHaveTextContent("Workers (optional)");
 		expect(swarmSends(h.daemon)).toHaveLength(0);
@@ -161,13 +161,13 @@ describe("planning a swarm", () => {
 	it("adds, edits and removes workers, then sends once with the ones left", async () => {
 		const { user } = renderPage();
 		const dialog = await openPlan(user);
-		expect(dialog).toHaveTextContent("Reading list’s orchestrator chooses the workers and starts work immediately.");
 
 		await addWorker(user, 1, "Lay out the page.");
 		await addWorker(user, 2, "Check long titles.");
 		await addWorker(user, 3, "Write the tests.");
 		expect(dialog).toHaveTextContent("3 workers requested");
-		expect(dialog).toHaveTextContent("Work starts immediately. Reading list’s orchestrator may change your assignments.");
+		expect(dialog).toHaveAccessibleDescription("Reading list · Project orchestrator");
+		expect(dialog).not.toHaveTextContent(/assignment/i);
 
 		await press(user, "Edit worker 1");
 		expect(screen.getByText("What should this worker do?")).toBeVisible();
@@ -356,6 +356,76 @@ describe("after Start swarm", () => {
 		expect(readChatSessionDraft(draftScope).composer.text).toBe(GOAL);
 		expect(await openPlan(user)).toHaveTextContent("Lay out the page.");
 		expect(swarmSends(h.daemon)).toHaveLength(1);
+	});
+
+	const CANNOT_TELL = "Could not tell whether it arrived. Look in the orchestrator’s chat.";
+	const ended = () => orchestrator({ isTerminated: true, status: "terminated" });
+
+	/** Start swarm whose message never arrives, then a Check status after `arrange`. */
+	async function checkALostRequest(arrange: () => void) {
+		h.daemon.send = "lose-request";
+		const { user } = renderPage();
+		await openPlan(user);
+		await addWorker(user, 1, "Lay out the page.");
+		await press(user, "Start swarm");
+		await screen.findByRole("dialog", { name: "Did the swarm start?" });
+		expect(screen.queryByRole("button", { name: "Discard request" })).not.toBeInTheDocument();
+		arrange();
+		await press(user, "Check status");
+		return user;
+	}
+
+	it.each([
+		["its orchestrator ended and none runs", () => {
+			h.daemon.terminated = ["orch-1"];
+			h.workspaces = project([ended()]);
+		}],
+		["the chat is too busy to read back to the press", () => {
+			h.daemon.endless = true;
+			h.daemon.chats["orch-1"] = [{ clientMessageId: "other", createdAt: new Date().toISOString() }];
+		}],
+	])("says it cannot tell when %s, and Discard request gives the box back", async (_name, arrange) => {
+		const user = await checkALostRequest(arrange);
+		expect(await screen.findByText(CANNOT_TELL)).toBeInTheDocument();
+		// Close keeps the request.
+		await press(user, "Close");
+		await press(user, "View request");
+		expect(screen.getByText(CANNOT_TELL)).toBeInTheDocument();
+
+		await press(user, "Discard request");
+
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+		expect(screen.queryByRole("heading", { name: "Swarm request" })).not.toBeInTheDocument();
+		expect(readChatSessionDraft(draftScope).composer.text).toBe(GOAL);
+		expect(await openPlan(user)).toHaveTextContent("Lay out the page.");
+		expect(swarmSends(h.daemon)).toHaveLength(1);
+	});
+
+	it.each([
+		["the one it was sent to, though ended", () => [ended()], "orch-1"],
+		["the current one when that one is gone", () => [session("orch-2", { kind: "orchestrator", status: "idle" })], "orch-2"],
+	])("offers to open %s after a check that cannot tell", async (_name, sessions, opened) => {
+		const user = await checkALostRequest(() => {
+			h.daemon.unreadable = ["chat:orch-1"];
+			h.workspaces = project(sessions());
+		});
+		await screen.findByText(CANNOT_TELL);
+
+		await press(user, "Open orchestrator");
+
+		expect(h.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: opened }) }));
+	});
+
+	it("offers no orchestrator to open when there is none", async () => {
+		await checkALostRequest(() => {
+			h.daemon.unreadable = ["chat:orch-1"];
+			h.workspaces = project([]);
+		});
+
+		await screen.findByText(CANNOT_TELL);
+
+		expect(screen.queryByRole("button", { name: "Open orchestrator" })).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Discard request" })).toBeInTheDocument();
 	});
 
 	it("comes back with the request after a restart and sends nothing", async () => {

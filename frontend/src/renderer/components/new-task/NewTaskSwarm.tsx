@@ -22,7 +22,7 @@ import { Dialog, DialogContent } from "../ui/dialog";
 import { PlanSwarmContent, type PlanEditor } from "./PlanSwarmContent";
 import { shownSwarmGoal, SwarmRequestContent, swarmTitle, type SwarmRequestState } from "./SwarmRequestContent";
 import { describeSwarm } from "./swarm-progress";
-import { checkSwarm, dropSwarmRequest, forgetSwarmRequest, setSwarmPlan, startSwarm, swarmKey, useSwarmStore, type SwarmFile, type SwarmWorker } from "./swarm-request";
+import { checkSwarm, dropSwarmRequest, forgetSwarmRequest, setSwarmPlan, startSwarm, swarmKey, useSwarmStore, type SwarmCheckResult, type SwarmFile, type SwarmWorker } from "./swarm-request";
 import { useSwarmAvailability } from "./useSwarmAvailability";
 
 const PROGRESS_REFRESH_MS = 5_000;
@@ -74,8 +74,8 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 	const [goal, setGoal] = useState("");
 	const [editor, setEditor] = useState<PlanEditor>();
 	const [checking, setChecking] = useState(false);
-	/** The message a check found the orchestrator never got. */
-	const [missing, setMissing] = useState<string>();
+	/** What the last check said of a message it did not find. */
+	const [checked, setChecked] = useState<{ clientMessageId: string; result: Exclude<SwarmCheckResult, "sent"> }>();
 	const planButton = useRef<HTMLButtonElement>(null);
 	const cardButton = useRef<HTMLButtonElement>(null);
 	const closingFrom = useRef<"plan" | "request">("plan");
@@ -95,9 +95,10 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 		},
 	});
 	const calls = useDecisionInbox(Boolean(confirmed)).entries;
+	const sessions = workspaces.flatMap((workspace) => workspace.sessions);
 	const progress = describeSwarm(
 		task.data,
-		workspaces.flatMap((workspace) => workspace.sessions),
+		sessions,
 		calls.filter((entry) => entry.sourceHostId === (hostId ?? LOCAL_HOST)).map((entry) => entry.call),
 	);
 
@@ -170,7 +171,6 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 	const start = async () => {
 		if (composerRef.current?.hasPendingAttachments?.()) return;
 		const draft = readChatSessionDraft(draftScope).composer;
-		setMissing(undefined);
 		setView("request");
 		const result = await startSwarm({
 			hostId,
@@ -190,7 +190,8 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 		if (!request) return;
 		setChecking(true);
 		try {
-			if (await checkSwarm(key, orchestrator?.id) === "missing") setMissing(request.clientMessageId);
+			const result = await checkSwarm(key, orchestrator?.id);
+			if (result !== "sent") setChecked({ clientMessageId: request.clientMessageId, result });
 		} finally {
 			setChecking(false);
 		}
@@ -201,7 +202,12 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 		close();
 		void navigate(sessionNavigateTarget(projectId, sessionId, hostId ?? LOCAL_HOST));
 	};
-	const notReceived = Boolean(request && missing === request.clientMessageId);
+	const checkResult = request && checked?.clientMessageId === request.clientMessageId ? checked.result : undefined;
+	// Once confirmed, the task names the session holding the goal. Until then it is the chat
+	// the message was sent to, or the project's current one once that is gone.
+	const orchestratorChat = state === "confirmed"
+		? task.data?.sessionIds[0] ?? request!.orchestratorId
+		: sessions.some((session) => session.id === request?.orchestratorId) ? request?.orchestratorId : orchestrator?.id;
 	// A refused start leaves no request: the plan and its reason are what there is to show.
 	const shown = view === "request" && !sending && !request ? (plan?.error === undefined ? undefined : "plan") : view;
 	if (shown) closingFrom.current = shown;
@@ -227,7 +233,6 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 					{shown === "plan" ? (
 						<PlanSwarmContent
 							projectName={projectName}
-							orchestratorRunning={Boolean(orchestrator)}
 							goal={goal}
 							onSaveGoal={saveGoal}
 							workers={plan?.workers ?? NO_WORKERS}
@@ -248,11 +253,15 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 							projectName={projectName}
 							goal={sending?.goal ?? request?.goal ?? ""}
 							progress={progress}
-							notReceived={notReceived}
+							checkResult={checkResult}
 							checking={checking}
 							onClose={() => {
 								close();
-								if (notReceived) dropSwarmRequest(key);
+								if (checkResult === "missing") dropSwarmRequest(key);
+							}}
+							onDiscard={() => {
+								close();
+								dropSwarmRequest(key);
 							}}
 							onCheck={() => void check()}
 							onOpenSession={openSession}
@@ -260,7 +269,7 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 								close();
 								void navigate({ to: "/fleet" });
 							}}
-							onOpenOrchestrator={() => openSession(task.data?.sessionIds[0] ?? request!.orchestratorId)}
+							onOpenOrchestrator={orchestratorChat ? () => openSession(orchestratorChat) : undefined}
 							onOpenDecision={(call) => {
 								close();
 								void navigate({ to: "/decisions", search: { call } });

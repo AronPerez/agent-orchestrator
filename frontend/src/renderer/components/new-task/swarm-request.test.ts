@@ -295,6 +295,21 @@ describe("checking whether a swarm started", () => {
 		expect(daemon.calls.every((call) => call.method === "GET")).toBe(true);
 	});
 
+	// The goal cannot be older than the press, so a busy chat is not read far back.
+	// A few minutes are allowed for two computers' clocks to differ.
+	it.each([
+		[5, "unknown", 10],
+		[20, "missing", 1],
+	])("answers %i minutes back into a chat with more history with %s", async (minutes, result, reads) => {
+		const swarm = await lose("lose-request");
+		daemon.endless = true;
+		daemon.chats["orch-1"] = [{ clientMessageId: "other", createdAt: new Date(Date.now() - minutes * 60_000).toISOString() }];
+
+		await expect(swarm.checkSwarm(KEY, "orch-1")).resolves.toBe(result);
+
+		expect(daemon.calls.filter((call) => call.path.endsWith("/conversation"))).toHaveLength(reads);
+	});
+
 	it.each(["chat:orch-1", "chat:orch-2", "session:orch-1"])("keeps the request when the read of %s fails", async (read) => {
 		const swarm = await loseAndReplace();
 		daemon.unreadable = [read];

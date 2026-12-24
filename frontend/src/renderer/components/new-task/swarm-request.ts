@@ -74,8 +74,8 @@ const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_INLINE_IMAGES_BYTES = 25 * 1024 * 1024;
 const CHECK_PAGE_SIZE = 200;
 const CHECK_MAX_PAGES = 10;
-// A chat read back to this long before the press holds every place the goal could be.
-const CHECK_HORIZON_MS = 24 * 60 * 60 * 1000;
+// The goal is no older than the press. Reading back this much further covers two computers' clocks differing.
+const CHECK_CLOCK_MARGIN_MS = 10 * 60 * 1000;
 
 function load(): Record<string, SwarmRequest> {
 	try {
@@ -256,7 +256,7 @@ export async function startSwarm(start: SwarmStart): Promise<SwarmStartResult> {
 }
 
 async function findGoal(request: SwarmRequest, sessionId: string): Promise<{ turnId?: string } | "absent" | "unreadable"> {
-	const horizon = Date.parse(request.createdAt) - CHECK_HORIZON_MS;
+	const horizon = Date.parse(request.createdAt) - CHECK_CLOCK_MARGIN_MS;
 	let beforeSequence: number | undefined;
 	try {
 		for (let page = 0; page < CHECK_MAX_PAGES; page++) {

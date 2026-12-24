@@ -13,6 +13,7 @@ import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../u
 import { Pressable } from "../ui/pressable";
 import { goalImagePaths } from "./PlanSwarmContent";
 import type { SwarmProgress } from "./swarm-progress";
+import type { SwarmCheckResult } from "./swarm-request";
 
 export type SwarmRequestState = "sending" | "unconfirmed" | "confirmed";
 
@@ -41,24 +42,27 @@ function Line({ icon, children }: { icon: ReactNode; children: ReactNode }) {
 	);
 }
 
-export function SwarmRequestContent({ state, projectName, goal, progress, notReceived, checking, onClose, onCheck, onOpenSession, onOpenFleet, onOpenOrchestrator, onOpenDecision }: {
+export function SwarmRequestContent({ state, projectName, goal, progress, checkResult, checking, onClose, onCheck, onDiscard, onOpenSession, onOpenFleet, onOpenOrchestrator, onOpenDecision }: {
 	state: SwarmRequestState;
 	projectName: string;
 	goal: string;
 	progress: SwarmProgress;
-	/** A check found that the orchestrator never got the goal. */
-	notReceived: boolean;
+	/** What the last check said of a message it did not find: never got, or cannot tell. */
+	checkResult?: Exclude<SwarmCheckResult, "sent">;
 	checking: boolean;
 	onClose: () => void;
 	onCheck: () => void;
+	onDiscard: () => void;
 	onOpenSession: (sessionId: string) => void;
 	onOpenFleet: () => void;
-	onOpenOrchestrator: () => void;
+	/** Undefined when there is no orchestrator chat to open. */
+	onOpenOrchestrator?: () => void;
 	onOpenDecision: (callId: string) => void;
 }) {
 	const { t } = useTranslation();
 	const waiting = state === "confirmed" && progress.phase === "waiting" ? progress.decision : undefined;
 	const showWorkers = state === "confirmed" && !waiting;
+	const cannotTell = state === "unconfirmed" && checkResult === "unknown";
 	const clock = <Clock aria-hidden="true" className="size-icon-md" />;
 	const alert = <CircleAlert aria-hidden="true" className="size-icon-md text-destructive" />;
 
@@ -71,40 +75,53 @@ export function SwarmRequestContent({ state, projectName, goal, progress, notRec
 			<p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-sm text-foreground">{shownSwarmGoal(t, goal)}</p>
 
 			{state === "sending" ? <Line icon={clock}>{t("swarm.awaitingReceipt")}</Line> : null}
-			{state === "unconfirmed" ? <Line icon={clock}>{t(notReceived ? "swarm.notReceived" : "swarm.noReply")}</Line> : null}
+			{state === "unconfirmed" ? (
+				<Line icon={clock}>{t(checkResult === "missing" ? "swarm.notReceived" : cannotTell ? "swarm.cannotTell" : "swarm.noReply")}</Line>
+			) : null}
 			{waiting ? <Line icon={clock}>{t("swarm.decisionAsked", { worker: waiting.worker, title: waiting.title })}</Line> : null}
 			{showWorkers && progress.phase === "failed" && progress.reason ? <Line icon={alert}>{progress.reason}</Line> : null}
 
-			{showWorkers && progress.workers.length > 0 ? (
+			{/* One block, so the line about a worker that failed sits right under the rows. */}
+			{showWorkers && (progress.workers.length > 0 || progress.couldNotStart > 0) ? (
 				<div className="flex min-h-0 flex-col">
-					<div className="flex items-center justify-between gap-3 pb-1">
-						<p className="text-control font-medium text-foreground">
-							{progress.working > 0 ? t("swarm.working", { count: progress.working }) : null}
-						</p>
-						<Button variant="quiet" size="sm" onClick={onOpenFleet}>
-							{t("swarm.viewInFleet")}
-							<ArrowUpRight aria-hidden="true" />
-						</Button>
-					</div>
-					<ul className="max-h-72 overflow-y-auto">
-						{progress.workers.map((worker) => (
-							<li key={worker.id} className="border-t border-border py-1">
-								<WorkerRow worker={worker} onOpen={() => onOpenSession(worker.id)} />
-							</li>
-						))}
-					</ul>
-				</div>
-			) : null}
-
-			{showWorkers && progress.couldNotStart > 0 ? (
-				<div className="border-t border-border pt-3">
-					<Line icon={alert}>{t("swarm.couldNotStart", { count: progress.couldNotStart })}</Line>
+					{progress.workers.length > 0 ? (
+						<>
+							<div className="flex items-center justify-between gap-3 pb-1">
+								<p className="text-control font-medium text-foreground">
+									{progress.working > 0 ? t("swarm.working", { count: progress.working }) : null}
+								</p>
+								<Button variant="quiet" size="sm" onClick={onOpenFleet}>
+									{t("swarm.viewInFleet")}
+									<ArrowUpRight aria-hidden="true" />
+								</Button>
+							</div>
+							<ul className="max-h-72 overflow-y-auto">
+								{progress.workers.map((worker) => (
+									<li key={worker.id} className="border-t border-border py-1">
+										<WorkerRow worker={worker} onOpen={() => onOpenSession(worker.id)} />
+									</li>
+								))}
+							</ul>
+						</>
+					) : null}
+					{progress.couldNotStart > 0 ? (
+						<div className="border-t border-border pt-3">
+							<Line icon={alert}>{t("swarm.couldNotStart", { count: progress.couldNotStart })}</Line>
+						</div>
+					) : null}
 				</div>
 			) : null}
 
 			<div className="border-t border-border pt-4">
-				<DialogFooter className="flex-row justify-end">
+				<DialogFooter className="flex-row flex-wrap justify-end">
+					{cannotTell ? <Button variant="quiet" className="mr-auto" onClick={onDiscard}>{t("swarm.discard")}</Button> : null}
 					<Button variant="secondary" onClick={onClose}>{t("common.close")}</Button>
+					{cannotTell && onOpenOrchestrator ? (
+						<Button variant="secondary" onClick={onOpenOrchestrator}>
+							{t("swarm.openOrchestrator")}
+							<ArrowUpRight aria-hidden="true" />
+						</Button>
+					) : null}
 					{state === "unconfirmed" ? (
 						<Button variant="primary" disabled={checking} onClick={onCheck}>
 							<RefreshCw aria-hidden="true" />

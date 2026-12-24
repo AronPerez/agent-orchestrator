@@ -21,9 +21,8 @@ export function goalImagePaths(goal: string): string[] {
 	return splitInlineImagePaths(goal).flatMap((segment) => (segment.path === undefined ? [] : [segment.path]));
 }
 
-export function PlanSwarmContent({ projectName, orchestratorRunning, goal, onSaveGoal, workers, onWorkers, editor, onEditor, error, agents, defaultAgent, hostId, startDisabled, onStart, onBack }: {
+export function PlanSwarmContent({ projectName, goal, onSaveGoal, workers, onWorkers, editor, onEditor, error, agents, defaultAgent, hostId, startDisabled, onStart, onBack }: {
 	projectName: string;
-	orchestratorRunning: boolean;
 	goal: string;
 	onSaveGoal: (goal: string) => void;
 	workers: SwarmWorker[];
@@ -46,9 +45,6 @@ export function PlanSwarmContent({ projectName, orchestratorRunning, goal, onSav
 	const shownGoal = labelInlineImages(goal, images, imageLabel);
 	const withImagePaths = (text: string) =>
 		images.reduce((result, path, index) => result.split(`[${imageLabel(index + 1)}]`).join(path), text);
-	const description = workers.length === 0
-		? t(orchestratorRunning ? "swarm.description.chooses" : "swarm.description.opens", { project: projectName })
-		: t(orchestratorRunning ? "swarm.description.assigned" : "swarm.description.opensAssigned", { project: projectName });
 	const number = editor?.kind === "worker" ? (editor.index ?? workers.length) + 1 : 0;
 
 	const saveWorker = () => {
@@ -95,7 +91,7 @@ export function PlanSwarmContent({ projectName, orchestratorRunning, goal, onSav
 		<>
 			<DialogHeader>
 				<DialogTitle>{t("swarm.plan")}</DialogTitle>
-				<DialogDescription>{description}</DialogDescription>
+				<DialogDescription>{t("swarm.projectOrchestrator", { project: projectName })}</DialogDescription>
 			</DialogHeader>
 
 			{editor?.kind === "goal" ? (
@@ -115,7 +111,8 @@ export function PlanSwarmContent({ projectName, orchestratorRunning, goal, onSav
 			) : (
 				<div className="flex items-start gap-3">
 					<p className="max-h-40 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words text-sm text-foreground">{shownGoal}</p>
-					<Button variant="ghost" size="sm" disabled={Boolean(editor)} onClick={() => onEditor({ kind: "goal", value: shownGoal })}>
+					{/* The button is taller than a line: lifted so its label sits level with the goal's first line. */}
+					<Button variant="ghost" size="sm" className="-mt-1" disabled={Boolean(editor)} onClick={() => onEditor({ kind: "goal", value: shownGoal })}>
 						{t("swarm.editGoal")}
 					</Button>
 				</div>
