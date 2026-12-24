@@ -10836,6 +10836,69 @@ paths:
       summary: List a project's open tracker tickets
       tags:
       - backlog
+  /api/v1/projects/{id}/worker-suggestions:
+    post:
+      operationId: suggestProjectWorkers
+      parameters:
+      - description: Project identifier (registry key).
+        in: path
+        name: id
+        required: true
+        schema:
+          description: Project identifier (registry key).
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuggestWorkersRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuggestWorkersResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Service Unavailable
+      summary: Suggest the workers a goal needs; starts and saves nothing
+      tags:
+      - projects
   /api/v1/projects/clone:
     post:
       operationId: cloneProject
@@ -39926,6 +39989,8 @@ components:
           type: string
         rootManaged:
           type: boolean
+        workerSuggestions:
+          type: boolean
         workspaceRepos:
           items:
             $ref: '#/components/schemas/WorkspaceRepo'
@@ -45535,6 +45600,33 @@ components:
       required:
       - runId
       - verdict
+      type: object
+    SuggestWorkersRequest:
+      properties:
+        goal:
+          description: What the workers should achieve. Long goals are cut.
+          type: string
+      required:
+      - goal
+      type: object
+    SuggestWorkersResponse:
+      properties:
+        workers:
+          items:
+            $ref: '#/components/schemas/SuggestedWorker'
+          type: array
+      required:
+      - workers
+      type: object
+    SuggestedWorker:
+      properties:
+        agent:
+          type: string
+        task:
+          type: string
+      required:
+      - agent
+      - task
       type: object
     SwitchAgentRequest:
       properties:

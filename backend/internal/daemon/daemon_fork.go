@@ -18,6 +18,7 @@ import (
 	decisionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/decision"
 	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
 	usagesvc "github.com/aoagents/agent-orchestrator/backend/internal/service/usage"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/workersuggest"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 )
@@ -94,6 +95,8 @@ type decisionSessionOperations interface {
 }
 
 var _ decisionSessionOperations = (*sessionmanager.Manager)(nil)
+
+var _ workersuggest.Planner = (*sessionmanager.Manager)(nil)
 
 func (m decisionMessenger) heldByOperation(ctx context.Context, id domain.SessionID, message, deliveryID string, err error) (bool, error) {
 	if errors.Is(err, sessionmanager.ErrOperationInProgress) || errors.Is(err, sessionmanager.ErrResumeInProgress) {

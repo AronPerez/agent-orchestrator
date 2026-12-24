@@ -133,6 +133,11 @@ func (m *Manager) runBackgroundTask(ctx context.Context, id domain.SessionID, sy
 }
 
 func (m *Manager) runRecordBackgroundTask(ctx context.Context, rec domain.SessionRecord, systemPrompt, prompt string, content []ports.ChatContent, run func(context.Context, domain.AgentHarness, ports.ChatStartConfig, string, ...ports.ChatContent) (string, error)) (string, error) {
+	return m.runUnpublishedTask(ctx, rec, systemPrompt, prompt, content, run, m.backgroundTaskUsage)
+}
+
+// runUnpublishedTask counts usage on rec only when given a recorder.
+func (m *Manager) runUnpublishedTask(ctx context.Context, rec domain.SessionRecord, systemPrompt, prompt string, content []ports.ChatContent, run func(context.Context, domain.AgentHarness, ports.ChatStartConfig, string, ...ports.ChatContent) (string, error), usage BackgroundTaskUsage) (string, error) {
 	releaseHarness, err := m.beginHarnessUse(rec.Harness)
 	if err != nil {
 		return "", err
@@ -161,6 +166,9 @@ func (m *Manager) runRecordBackgroundTask(ctx context.Context, rec domain.Sessio
 	if err != nil {
 		return "", err
 	}
+	if rec.ID == "" {
+		m.addDefaultAccountEnv(ctx, rec.Harness, env)
+	}
 	if m.agents != nil {
 		if agent, found := m.agents.Agent(rec.Harness); found {
 			m.augmentAgentRuntimeEnv(agent, env)
@@ -180,8 +188,8 @@ func (m *Manager) runRecordBackgroundTask(ctx context.Context, rec domain.Sessio
 		Permissions:   config.Permissions,
 		SystemPrompt:  systemPrompt,
 	}, prompt, content...)
-	if m.backgroundTaskUsage != nil {
-		if usageErr := m.backgroundTaskUsage.RecordBackgroundTask(
+	if usage != nil {
+		if usageErr := usage.RecordBackgroundTask(
 			context.WithoutCancel(ctx), rec.ID, rec.Harness, workspace,
 		); usageErr != nil {
 			m.logger.Warn("background task usage not recorded", "sessionID", rec.ID, "error", usageErr)

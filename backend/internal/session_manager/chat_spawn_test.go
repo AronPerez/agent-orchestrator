@@ -4069,3 +4069,119 @@ func TestClaudeChatSpawnResolvesUsageProviderHintFromOSManagedPolicy(t *testing.
 		})
 	}
 }
+
+type usageRecorder struct{ sessions []domain.SessionID }
+
+func (r *usageRecorder) RecordBackgroundTask(_ context.Context, id domain.SessionID, _ domain.AgentHarness, _ string) error {
+	r.sessions = append(r.sessions, id)
+	return nil
+}
+
+type defaultAccounts struct{ *transitionAccounts }
+
+func (defaultAccounts) DefaultLaunchEnv(context.Context, domain.AgentHarness) (map[string]string, error) {
+	return map[string]string{"CLAUDE_CONFIG_DIR": "/accounts/default"}, nil
+}
+
+func TestProjectBackgroundTaskRunsAsTheRunningOrchestratorWithoutASession(t *testing.T) {
+	launcher := &recordingLauncher{}
+	m, st, _ := newChatManager(t, launcher)
+	usage := &usageRecorder{}
+	m.SetBackgroundTaskUsage(usage)
+	accounts := newTransitionAccounts(&[]string{})
+	accounts.bound["mer-2"] = "acct-b"
+	m.agentAccounts = defaultAccounts{accounts}
+	old := time.Now().Add(-time.Hour)
+	st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex, IsTerminated: true, CreatedAt: time.Now()}
+	st.sessions["mer-2"] = domain.SessionRecord{ID: "mer-2", ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessClaudeCode, CreatedAt: old, Metadata: domain.SessionMetadata{Model: "running-model", Effort: "xhigh"}}
+
+	agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+	want := ports.ProjectAgent{ProjectID: chatTestProject, SessionID: "mer-2", Harness: domain.HarnessClaudeCode, Model: "running-model"}
+	if err != nil || agent != want {
+		t.Fatalf("ProjectOrchestratorAgent = %+v, %v; want %+v", agent, err, want)
+	}
+	sessions := len(st.sessions)
+	if _, err := m.RunProjectBackgroundTask(context.Background(), agent, "plan only", "the goal"); err != nil {
+		t.Fatal(err)
+	}
+	task := launcher.background[0]
+	if task.Model != "running-model" || task.Effort != "" || task.SystemPrompt != "plan only" || launcher.backgroundPrompts[0] != "the goal" {
+		t.Fatalf("background task = %#v", task)
+	}
+	if task.Env["CLAUDE_CONFIG_DIR"] != "/accounts/b" || task.Env[EnvSessionID] != "" {
+		t.Fatalf("env = %#v, want the orchestrator's account and no session", task.Env)
+	}
+	if _, err := os.Stat(task.WorkspacePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("temporary workspace still exists: %v", err)
+	}
+	if len(usage.sessions) != 0 || len(st.sessions) != sessions {
+		t.Fatalf("usage = %v, sessions = %d; want none recorded and none created", usage.sessions, len(st.sessions))
+	}
+}
+
+func TestProjectBackgroundTaskWithoutAnOrchestratorUsesWhatOneWouldStartWith(t *testing.T) {
+	for _, tt := range []struct {
+		name, configured, saved, want string
+	}{
+		{"project's orchestrator model", "project-model", "saved-model", "project-model"},
+		{"saved default model", "", "saved-model", "saved-model"},
+		{"agent's own default", "", "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			launcher := &recordingLauncher{}
+			m, st, _ := newChatManager(t, launcher)
+			usage := &usageRecorder{}
+			m.SetBackgroundTaskUsage(usage)
+			m.agentAccounts = defaultAccounts{newTransitionAccounts(&[]string{})}
+			m.defaults = savedDefaultsFake{harness: map[domain.AgentHarness]domain.HarnessDefault{domain.HarnessClaudeCode: {DefaultModel: tt.saved}}}
+			project := st.projects[string(chatTestProject)]
+			project.Config.Orchestrator.AgentConfig.Model = tt.configured
+			project.Config.Env = map[string]string{"PROJECT_TOKEN": "secret"}
+			st.projects[string(chatTestProject)] = project
+
+			agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+			want := ports.ProjectAgent{ProjectID: chatTestProject, Harness: domain.HarnessClaudeCode, Model: tt.want}
+			if err != nil || agent != want {
+				t.Fatalf("ProjectOrchestratorAgent = %+v, %v; want %+v", agent, err, want)
+			}
+			if _, err := m.RunProjectBackgroundTask(context.Background(), agent, "plan only", "the goal"); err != nil {
+				t.Fatal(err)
+			}
+			task := launcher.background[0]
+			if task.Model != tt.want || task.Env["CLAUDE_CONFIG_DIR"] != "/accounts/default" || task.Env["PROJECT_TOKEN"] != "" {
+				t.Fatalf("background task = %#v", task)
+			}
+			if len(usage.sessions) != 0 || len(st.sessions) != 0 {
+				t.Fatalf("usage = %v, sessions = %d; want none", usage.sessions, len(st.sessions))
+			}
+		})
+	}
+}
+
+func TestProjectInstructionsJoinsBothRoles(t *testing.T) {
+	m, st, _ := newChatManager(t, &recordingLauncher{})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "rules.md"), []byte("from the file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	project := st.projects[string(chatTestProject)]
+	project.Path = dir
+	project.Config.OrchestratorRules = "plan small"
+	project.Config.OrchestratorRulesFile = "rules.md"
+	project.Config.AgentRules = "test first"
+	st.projects[string(chatTestProject)] = project
+
+	got, err := m.ProjectInstructions(context.Background(), chatTestProject)
+	want := "For the orchestrator:\nplan small\n\nfrom the file\n\nFor workers:\ntest first"
+	if err != nil || got != want {
+		t.Fatalf("ProjectInstructions = %q, %v; want %q", got, err, want)
+	}
+
+	project.Config.OrchestratorRulesFile = "gone.md"
+	project.Config.AgentRules = ""
+	st.projects[string(chatTestProject)] = project
+	got, err = m.ProjectInstructions(context.Background(), chatTestProject)
+	if err != nil || got != "For the orchestrator:\nplan small" {
+		t.Fatalf("with a missing rules file = %q, %v; want the inline rules", got, err)
+	}
+}

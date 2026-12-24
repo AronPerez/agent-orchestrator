@@ -23,6 +23,8 @@ import (
 // projectsvc.Manager; nil keeps routes registered but returns OpenAPI-backed 501s.
 type ProjectsController struct {
 	Mgr projectsvc.Manager
+	// Suggestions is nil when this daemon cannot suggest workers.
+	Suggestions WorkerSuggester
 }
 
 // Register mounts the project routes on the supplied router.
@@ -47,6 +49,7 @@ func (c *ProjectsController) Register(r chi.Router) { //nolint:dupl // route tab
 	r.Patch("/projects/{id}/repos/{name}", c.updateRepo)
 	r.Delete("/projects/{id}/repos/{name}", c.removeRepo)
 	r.Delete("/projects/{id}", c.remove)
+	r.Post("/projects/{id}/worker-suggestions", c.suggestWorkers)
 }
 
 func (c *ProjectsController) checkCloneDestination(w http.ResponseWriter, r *http.Request) {
@@ -254,6 +257,9 @@ func (c *ProjectsController) get(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		envelope.WriteAPIError(w, r, http.StatusInternalServerError, "internal", "INTERNAL_ERROR", "Internal server error", nil)
 		return
+	}
+	if project := resp.Project.Project; project != nil && c.Suggestions != nil {
+		project.WorkerSuggestions = c.Suggestions.Available(r.Context(), project.ID)
 	}
 	resp = projectDetailForCredential(r.Context(), resp)
 	envelope.WriteJSON(w, http.StatusOK, resp)
