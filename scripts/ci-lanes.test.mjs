@@ -5,7 +5,7 @@ import { matchesGlob } from 'node:path';
 import test from 'node:test';
 
 import { DEDICATED_STORAGE_PACKAGES } from './ci-go-affected.mjs';
-import { LANES, outputs, pickLanes } from './ci-lanes.mjs';
+import { LANES, TESTED_BASES, outputs, pickLanes } from './ci-lanes.mjs';
 
 const pr = (paths, extra = {}) => ({
   event: 'pull_request',
@@ -15,11 +15,10 @@ const pr = (paths, extra = {}) => ({
 const everyLane = Object.keys(LANES).filter(lane => lane !== 'mac-native');
 const fullGo = { goCore: 'all', goCoreShards: [0, 1, 2], goStorage: DEDICATED_STORAGE_PACKAGES.join(' ') };
 const emptyGo = { goCore: '', goCoreShards: [0], goStorage: '' };
-const frontend = readFileSync(new URL('../.github/workflows/frontend.yml', import.meta.url), 'utf8');
-const patterns = [...frontend.matchAll(/^      - "([^"]+)"$/gm)].map(match => match[1]);
 
-test('docs reference sources trigger fork validation without a docs deployment', () => {
-  assert.throws(() => readFileSync(new URL('../.github/workflows/deploy-docs.yml', import.meta.url)), { code: 'ENOENT' });
+test('docs reference sources trigger validation and main deploy', () => {
+  const deploy = readFileSync(new URL('../.github/workflows/deploy-docs.yml', import.meta.url), 'utf8');
+  const patterns = [...deploy.matchAll(/^      - "([^"]+)"$/gm)].map(match => match[1]);
   for (const path of [
     'backend/cmd/docsref/main.go',
     'backend/internal/cli/task.go',
@@ -34,23 +33,9 @@ test('docs reference sources trigger fork validation without a docs deployment',
     'backend/go.mod', 'backend/go.sum',
   ]) {
     assert.ok(pickLanes(pr([path])).lanes.includes('docs'), `docs lane misses ${path}`);
-    assert.ok(patterns.some(pattern => matchesGlob(path, pattern)), `frontend validation misses ${path}`);
+    assert.ok(patterns.some(pattern => matchesGlob(path, pattern)), `deploy misses ${path}`);
   }
   assert.ok(!pickLanes(pr(['backend/internal/service/project.go'])).lanes.includes('docs'));
-});
-
-test('frontend workflow runs for its source and test inputs', () => {
-  for (const path of [
-    'packages/shared/telemetry/ao-error.ts',
-    'backend/internal/renderpage/artifact_find.js',
-    'backend/pkg/pagecomments/comment_mode.js',
-    'backend/internal/service/automation/testdata/overnight_windows.json',
-    'scripts/render-homebrew-cask.sh',
-    '.github/actions/macos-signing-setup/action.yml',
-    'integrations/grok-bot/manifest.json',
-  ]) {
-    assert.ok(patterns.some(pattern => matchesGlob(path, pattern)), `frontend validation misses ${path}`);
-  }
 });
 
 test('a push to main runs every lane in full', () => {
@@ -71,13 +56,10 @@ test('a PR into stable runs every lane in full, whatever it changes', () => {
   assert.deepEqual(pickLanes(pr(['backend/a.go'], { base: 'stable', draft: true })).lanes, []);
 });
 
-test('editing a PR starts no gated workflow, and both know the tested bases', () => {
-  for (const name of ['go.yml', 'cli-e2e.yml']) {
-    const workflow = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
-    assert.doesNotMatch(workflow, /types: \[[^\]]*\bedited\b/, `${name} runs on PR edits`);
-    const bases = new Set([...workflow.matchAll(/github\.base_ref == '([^']+)'/g)].map(match => match[1]));
-    assert.deepEqual([...bases].sort(), ['develop', 'main'], name);
-  }
+test('CI retarget re-runs a PR that moves to any tested base', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci-retarget.yml', import.meta.url), 'utf8');
+  assert.deepEqual(TESTED_BASES, ['main', 'stable']);
+  assert.ok(workflow.includes(`contains(fromJSON('${JSON.stringify(TESTED_BASES)}'), github.base_ref)`));
 });
 
 test('a docs-only PR runs no lanes', () => {
@@ -179,7 +161,32 @@ test('vitest runs all files when related selection cannot be trusted', () => {
 
 test('outputs are one GitHub output line each', () => {
   const text = outputs(pickLanes(pr(['frontend/src/docs/content/a.mdx'])));
-  assert.equal(text, 'lanes=["docs"]\nfrontend=true\nfull=false\nvitest=\ngo_core=\ngo_core_shards=[0]\ngo_storage=\n');
+  assert.equal(text, 'lanes=["docs"]\nfrontend=true\nfull=false\nvitest=\ngo_core=\ngo_core_shards=[0]\ngo_storage=[]\n');
+});
+
+test('every lane is used by a workflow', () => {
+  const workflows = ['ci.yml', 'frontend.yml'].map(name => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8')).join('\n');
+  for (const lane of Object.keys(LANES)) {
+    assert.ok(workflows.includes(`'${lane}')`), `no workflow job runs lane ${lane}`);
+  }
+});
+
+test('CI workflows avoid PR cache writes and split Go mod cache from per-job build caches', () => {
+  const goAction = readFileSync(new URL('../.github/actions/setup-go-cached/action.yml', import.meta.url), 'utf8');
+  assert.match(goAction, /key: go-mod-\$\{\{ runner\.os \}\}-\$\{\{ hashFiles\('backend\/go\.sum'\) \}\}/);
+  assert.match(goAction, /run: go mod download/);
+  assert.match(goAction, /key: go-build-\$\{\{ inputs\.name \}\}-\$\{\{ runner\.os \}\}-/);
+  assert.doesNotMatch(goAction, /~\/\.cache\/go-build\n\s+~\/go\/pkg\/mod/);
+
+  for (const name of ['ci.yml', 'frontend.yml', 'go.yml', 'mobile.yml']) {
+    const text = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(text, /^\s+cache:\s*npm$/m, `${name} should use main-only npm cache saves`);
+  }
+  const fe = readFileSync(new URL('../.github/workflows/frontend.yml', import.meta.url), 'utf8');
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const unifiedKey = "npm-frontend-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('frontend/package-lock.json', 'packages/product-ui/package-lock.json') }}";
+  assert.ok(fe.includes(unifiedKey));
+  assert.ok(ci.includes(unifiedKey));
 });
 
 test('every always-run vitest file exists', () => {

@@ -83,15 +83,16 @@ type Service struct {
 	telemetry              chatTelemetry
 	// onModelChanged syncs ChatUI's model override (including clearing it) to
 	// session metadata before the next prompt routes or a later TUI rebuild.
-	onModelChanged   func(domain.SessionID, string)
-	onEffortChanged  func(domain.SessionID, string)
-	stopProviderHost func(context.Context, domain.SessionID) error
-	reports          *reportsvc.Coordinator
-	userMessage      OrchestratorUserMessage
-	renders          RenderFiles
-	media            MediaFiles
-	dataDir          string
-	skillSharing     func(context.Context) bool
+	onModelChanged    func(domain.SessionID, string)
+	onEffortChanged   func(domain.SessionID, string)
+	stopProviderHost  func(context.Context, domain.SessionID) error
+	reports           *reportsvc.Coordinator
+	userMessage       OrchestratorUserMessage
+	orchestratorReply OrchestratorReply
+	renders           RenderFiles
+	media             MediaFiles
+	dataDir           string
+	skillSharing      func(context.Context) bool
 	// a2uiChat reports the A2UI chat surfaces beta; nil is off.
 	a2uiChat        func(context.Context) bool
 	reconcileOutput func(context.Context, domain.SessionID) error
@@ -292,6 +293,14 @@ type OrchestratorUserMessage func(ctx context.Context, orchestrator domain.Sessi
 // SetOrchestratorUserMessage installs the hook for messages the user sends an orchestrator.
 func (s *Service) SetOrchestratorUserMessage(hear OrchestratorUserMessage) {
 	s.userMessage = hear
+}
+
+// OrchestratorReply hears the final reply of a turn a V2 orchestrator completed; byUser marks a turn the user's own message led.
+type OrchestratorReply func(ctx context.Context, orchestrator domain.SessionRecord, turnID, reply string, byUser bool)
+
+// SetOrchestratorReply installs the hook for a V2 orchestrator's finished replies.
+func (s *Service) SetOrchestratorReply(hear OrchestratorReply) {
+	s.orchestratorReply = hear
 }
 
 // heardUser runs the user-message hook for a message the user wrote to an orchestrator; accepted is a no-op otherwise.
@@ -786,7 +795,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		cfg.Permissions = fixedPermissions
 	}
 	// A V2 orchestrator coordinates workers; the code and its edits are theirs.
-	// It writes only its artifacts and runs only ao and read-only shell commands.
+	// It may not change a repo or publish; other tools and commands run (localshell.Policy).
 	writesOnlyArtifacts, err := s.orchestratorWritesOnlyArtifacts(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -2023,6 +2032,7 @@ func (s *Service) Send(
 		msg.Text = reports.AppendToUserMessage(msg.Text)
 	}
 	msg.Text = reportsvc.AppendNoteToUserMessage(msg.Text, orchestratorNote)
+	msg.Text = reportsvc.AppendNoteToUserMessage(msg.Text, msg.AgentNote)
 	var turn domain.ConversationTurn
 	if record.ProvisionState.IsProvisioning() || record.HibernatedAt != nil || behindAccountMove {
 		// Keep messages on the durable queue until provisioning finishes so a
@@ -2356,7 +2366,13 @@ func (s *Service) ResolveInput(
 	if err := s.store.RecordSessionEngaged(ctx, id, s.now()); err != nil {
 		return err
 	}
-	return controller.ResolveInput(ctx, requestID, response)
+	err = controller.ResolveInput(ctx, requestID, response)
+	var asMessage *ports.ChatInputAnswerMessage
+	if !errors.As(err, &asMessage) {
+		return err
+	}
+	_, err = s.Send(ctx, id, asMessage.UserMessage(requestID))
+	return err
 }
 
 // ResolveInputForOwner answers structured input for an owner-specific controller.
@@ -2365,7 +2381,13 @@ func (s *Service) ResolveInputForOwner(ctx context.Context, owner domain.Convers
 	if err != nil {
 		return err
 	}
-	return controller.ResolveInput(ctx, requestID, response)
+	err = controller.ResolveInput(ctx, requestID, response)
+	var asMessage *ports.ChatInputAnswerMessage
+	if !errors.As(err, &asMessage) {
+		return err
+	}
+	_, err = s.SendForOwner(ctx, owner, asMessage.UserMessage(requestID))
+	return err
 }
 
 // Interrupt cancels a session's in-flight turn.
@@ -2378,6 +2400,18 @@ func (s *Service) Interrupt(ctx context.Context, id domain.SessionID) error {
 		return err
 	}
 	return controller.Interrupt(ctx)
+}
+
+// InterruptPreservingQueue interrupts a session's in-flight turn without cancelling queued messages.
+func (s *Service) InterruptPreservingQueue(ctx context.Context, id domain.SessionID) error {
+	if _, err := s.requireChatSession(ctx, id); err != nil {
+		return err
+	}
+	controller, err := s.Controller(id)
+	if err != nil {
+		return err
+	}
+	return controller.InterruptPreservingQueue(ctx)
 }
 
 // InterruptTurn cancels a session's in-flight turn only while it is still the
@@ -4155,7 +4189,7 @@ func (s *Service) persistPickedSelection(id domain.SessionID, previous, next dom
 // Delivery follows the same rules as any other send: a message arriving mid-turn
 // queues instead of racing the running turn.
 func (s *Service) RelayChatTurn(ctx context.Context, id domain.SessionID, text string) (string, error) {
-	return s.relayChatTurn(ctx, id, text, "", ports.MessageDeliveryOptions{})
+	return relayedTurnID(s.relayChatTurn(ctx, id, text, "", ports.MessageDeliveryOptions{}))
 }
 
 // RelayChatTurnWithID is RelayChatTurn with a durable caller-supplied
@@ -4167,13 +4201,13 @@ func (s *Service) RelayChatTurnWithID(
 	id domain.SessionID,
 	text, clientMessageID string,
 ) (string, error) {
-	return s.relayChatTurn(ctx, id, text, clientMessageID, ports.MessageDeliveryOptions{})
+	return relayedTurnID(s.relayChatTurn(ctx, id, text, clientMessageID, ports.MessageDeliveryOptions{}))
 }
 
 // RelayUserAuthoredChatTurn delivers user-written content through AO's relay
 // path without changing its automation delivery attribution.
 func (s *Service) RelayUserAuthoredChatTurn(ctx context.Context, id domain.SessionID, text string) (string, error) {
-	return s.relayChatTurn(ctx, id, text, "", ports.MessageDeliveryOptions{AuthoredByUser: true})
+	return relayedTurnID(s.relayChatTurn(ctx, id, text, "", ports.MessageDeliveryOptions{AuthoredByUser: true}))
 }
 
 func (s *Service) relayChatTurn(
@@ -4181,7 +4215,7 @@ func (s *Service) relayChatTurn(
 	id domain.SessionID,
 	text, clientMessageID string,
 	options ports.MessageDeliveryOptions,
-) (string, error) {
+) (domain.ConversationTurn, error) {
 	msg := s.resolveSteerSender(ctx, ports.ChatUserMessage{
 		Text: text, ClientMessageID: clientMessageID, ExpectedOwnerID: options.ExpectedOwnerID,
 		SenderSessionID: options.SenderSessionID, InteractionAt: options.InteractionAt,
@@ -4202,18 +4236,18 @@ func (s *Service) relayChatTurn(
 	}()
 	for {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return domain.ConversationTurn{}, err
 		}
 		record, err := s.requireChatSession(ctx, id)
 		if err != nil {
-			return "", err
+			return domain.ConversationTurn{}, err
 		}
 		restarting, writerErr := s.checkOtherWriter(ctx, record)
 		if writerErr != nil {
 			if turn, found, err := s.sentMessageRetry(ctx, id, msg); found || err != nil {
-				return turn.ID, err
+				return retriedTurn(turn), err
 			}
-			return "", writerErr
+			return domain.ConversationTurn{}, writerErr
 		}
 		if restarting {
 			stoppedForOtherWriter = true
@@ -4223,15 +4257,15 @@ func (s *Service) relayChatTurn(
 			turn, err := s.queueWithoutController(ctx, record, msg, false, false)
 			if err == nil {
 				if turn.ID == "" {
-					return s.retriedTurnID(ctx, id, msg), nil
+					return s.retriedSendTurn(ctx, id, msg), nil
 				}
 				if !msg.Parked {
 					s.startBackgroundWake(id)
 				}
-				return turn.ID, nil
+				return turn, nil
 			}
 			if !errors.Is(err, ErrNotProvisioning) {
-				return "", err
+				return domain.ConversationTurn{}, err
 			}
 			// The store refused a stale queue append: the session woke after the
 			// read, so its controller takes the message.
@@ -4242,28 +4276,59 @@ func (s *Service) relayChatTurn(
 			continue
 		}
 		if err != nil {
-			return "", err
+			return domain.ConversationTurn{}, err
 		}
 		turn, err := controller.Send(ctx, msg)
 		release()
 		if err != nil {
-			return "", err
+			return domain.ConversationTurn{}, err
 		}
 		if turn.ID == "" {
-			return s.retriedTurnID(ctx, id, msg), nil
+			return s.retriedSendTurn(ctx, id, msg), nil
 		}
-		return turn.ID, nil
+		return turn, nil
 	}
 }
 
-func (s *Service) retriedTurnID(ctx context.Context, id domain.SessionID, msg ports.ChatUserMessage) string {
+func (s *Service) retriedSendTurn(ctx context.Context, id domain.SessionID, msg ports.ChatUserMessage) domain.ConversationTurn {
 	turn, _, _ := s.sentMessageRetry(ctx, id, msg)
-	return turn.ID
+	return retriedTurn(turn)
+}
+
+// retriedTurn names the turn already recorded for a duplicate send. It carries
+// only the turn id: a retry reports acceptance, not a delivery state.
+func retriedTurn(turn domain.ConversationTurn) domain.ConversationTurn {
+	return domain.ConversationTurn{ID: turn.ID}
 }
 
 // RelaySessionChatTurn preserves cooperative sender identity and automation origin.
 func (s *Service) RelaySessionChatTurn(ctx context.Context, id domain.SessionID, text, clientMessageID string, options ports.MessageDeliveryOptions) (string, error) {
-	return s.relayChatTurn(ctx, id, text, clientMessageID, options)
+	return relayedTurnID(s.relayChatTurn(ctx, id, text, clientMessageID, options))
+}
+
+// RelaySessionChatTurnState is RelaySessionChatTurn that also reports the state
+// the turn was left in: queued behind a running turn or a sleeping session, or
+// running once started, which an asynchronous provider can still refuse. A
+// duplicate of an already recorded
+// message returns the recorded turn id and no state.
+//
+// A turn reported queued is read again, because a drain may have claimed it
+// since. Only a turn still queued is reported queued. Any other state is left
+// empty: a drain marks a turn running before the provider has taken it.
+func (s *Service) RelaySessionChatTurnState(ctx context.Context, id domain.SessionID, text, clientMessageID string, options ports.MessageDeliveryOptions) (string, domain.TurnState, error) {
+	turn, err := s.relayChatTurn(ctx, id, text, clientMessageID, options)
+	if err != nil || turn.ID == "" || turn.State != domain.TurnStateQueued {
+		return turn.ID, turn.State, err
+	}
+	// The message is already accepted, so a failed read only loses the state.
+	if current, readErr := s.store.TurnByID(ctx, turn.ID); readErr == nil && current.State == domain.TurnStateQueued {
+		return turn.ID, domain.TurnStateQueued, nil
+	}
+	return turn.ID, "", nil
+}
+
+func relayedTurnID(turn domain.ConversationTurn, err error) (string, error) {
+	return turn.ID, err
 }
 
 // ConfirmSessionChatTurn reads the durable boundary for a prior keyed relay.
