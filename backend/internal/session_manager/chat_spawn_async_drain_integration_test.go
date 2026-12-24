@@ -759,7 +759,6 @@ func TestArchiveStaysPossibleWithoutAnUnconfirmedOrchestratorStop(t *testing.T) 
 		chat ChatLauncher
 	}{
 		"orchestrator without a chat service": {kind: domain.KindOrchestrator},
-		"worker whose chat host hangs":        {kind: domain.KindWorker, chat: failingStopLauncher{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, st, _, _ := newLifecycleManager()
@@ -1089,6 +1088,10 @@ func TestArchivingAnEndedOrchestratorKeepsTheWaitingMessages(t *testing.T) {
 		archiveOld(lab, person)
 		requireDelivered(lab, lab.handedOver())
 	})
+}
+
+func (l integrationChatLauncher) StopChatKeepingWaiting(ctx context.Context, id domain.SessionID) (func(context.Context) error, error) {
+	return l.service.StopChatKeepingWaiting(ctx, id)
 }
 
 func (l integrationChatLauncher) FlushChatOutput(ctx context.Context, id domain.SessionID) {

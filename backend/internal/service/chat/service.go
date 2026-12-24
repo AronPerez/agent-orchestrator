@@ -2481,10 +2481,36 @@ func (s *Service) AbortChatHandoff(id domain.SessionID) {
 
 // Stop closes a session's controller. Safe to call for a session that has none.
 func (s *Service) Stop(ctx context.Context, id domain.SessionID) error {
+	_, err := s.stop(ctx, id, false)
+	return err
+}
+
+// closeKeptWaiting closes what a stopped agent never received when no controller
+// is left to do it, as after an earlier refused stop.
+func (s *Service) closeKeptWaiting(ctx context.Context, id domain.SessionID) error {
+	record, err := s.requireChatSession(ctx, id)
+	if err != nil {
+		return err
+	}
+	conversation, err := s.store.ConversationForSession(ctx, id)
+	if errors.Is(err, domain.ErrNoConversation) {
+		return nil
+	}
+	if err != nil {
+		return errors.Errorf("conversation for %s: %w", id, err)
+	}
+	_, err = s.store.CleanupOwnedControllerWork(ctx, id, conversation.ID, record.Metadata.ControllerGeneration, false, s.now())
+	return err
+}
+
+// stop is Stop. keepWaiting leaves what the agent never received waiting, and
+// closeWaiting then closes it.
+func (s *Service) stop(ctx context.Context, id domain.SessionID, keepWaiting bool) (closeWaiting func(context.Context) error, err error) {
+	closeWaiting = func(context.Context) error { return nil }
 	owner := domain.SessionConversationOwner(id)
 	gate := s.controllerGate(owner)
 	if err := gate.lock(ctx); err != nil {
-		return err
+		return closeWaiting, err
 	}
 	defer gate.unlock()
 	// Each side is marked closed before its host stops, and a host that fails to
@@ -2509,9 +2535,23 @@ func (s *Service) Stop(ctx context.Context, id domain.SessionID) error {
 		if s.stopProviderHost != nil {
 			stopErr = s.stopProviderHost(ctx, id)
 		}
-		return errors.Join(stopErr, s.clearHibernation(ctx, id))
+		if keepWaiting {
+			closeWaiting = func(ctx context.Context) error { return s.closeKeptWaiting(ctx, id) }
+		}
+		return closeWaiting, errors.Join(stopErr, s.clearHibernation(ctx, id))
+	}
+	closeWaiting = func(ctx context.Context) error {
+		controller.mu.Lock()
+		controller.keepWaiting = false
+		controller.mu.Unlock()
+		return controller.cleanupOwnedControllerWork(ctx, s.now())
 	}
 	controller.mu.Lock()
+	controller.keepWaiting = keepWaiting
+	// A stop that may be refused leaves the card to the caller, who records the exit.
+	if keepWaiting {
+		controller.suppressStoppedActivity = true
+	}
 	preserved := controller.preserveProviderOnStop
 	hibernating := controller.handoff == controllerHandoffHibernate
 	controller.mu.Unlock()
@@ -2521,7 +2561,7 @@ func (s *Service) Stop(ctx context.Context, id domain.SessionID) error {
 		// Explicit Kill can still retry authenticated shutdown of this owner.
 		hostErr = s.stopProviderHost(ctx, id)
 	}
-	err := errors.Join(hostErr, controller.Terminate(ctx))
+	err = errors.Join(hostErr, controller.Terminate(ctx))
 	if preserved && !hibernating && s.stopProviderHost != nil {
 		// Close may already have retired this handle (for example after a failed
 		// projection). Explicit Stop targets current session ownership under the
@@ -2547,7 +2587,7 @@ func (s *Service) Stop(ctx context.Context, id domain.SessionID) error {
 		s.mu.Unlock()
 	default:
 	}
-	return errors.Join(err, s.clearHibernation(ctx, id))
+	return closeWaiting, errors.Join(err, s.clearHibernation(ctx, id))
 }
 
 // StopForOwner closes a typed-owner controller without touching its parent
@@ -4253,6 +4293,13 @@ func (s *Service) ConfirmSessionChatTurn(
 // StopChat releases a session's controller.
 func (s *Service) StopChat(ctx context.Context, id domain.SessionID) error {
 	return s.Stop(ctx, id)
+}
+
+// StopChatKeepingWaiting is StopChat leaving what the agent never received
+// waiting, for a stop that may yet be refused. The caller runs closeWaiting once
+// it knows the agent is gone.
+func (s *Service) StopChatKeepingWaiting(ctx context.Context, id domain.SessionID) (closeWaiting func(context.Context) error, err error) {
+	return s.stop(ctx, id, true)
 }
 
 // permissionConfigOptions annotates only provider controls whose semantics are

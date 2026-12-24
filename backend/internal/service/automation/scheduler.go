@@ -391,6 +391,14 @@ func (s *Service) completeAndAdoptActive(ctx context.Context, store schedulerSto
 				problems = append(problems, err)
 			}
 		}
+		// A decided run only waits for its session to close, whatever the
+		// agent has done since: a refused close leaves it recorded as exited.
+		if run.Closing() && !session.IsTerminated && s.spawner != nil {
+			if err := s.closeRun(ctx, store, run, session, now); err != nil {
+				problems = append(problems, err)
+			}
+			continue
+		}
 		if !session.IsTerminated && (session.Kind == domain.KindWorker || run.Manual) && session.Activity.State == domain.ActivityIdle {
 			definition, found, err := s.store.GetAutomation(ctx, run.AutomationID)
 			if err != nil {
@@ -420,6 +428,12 @@ func (s *Service) completeAndAdoptActive(ctx context.Context, store schedulerSto
 				if ready && s.spawner != nil {
 					// Keep the active run's non-overlap fence until its controller
 					// is closed. A failed kill must never release the next run.
+					if recorded, err := store.RecordAutomationRunOutcome(ctx, run.ID, "", now); err != nil || !recorded {
+						if err != nil {
+							problems = append(problems, err)
+						}
+						continue
+					}
 					if _, err := s.spawner.RequestAutomationKill(ctx, session.ID, definition.OwnerID); err != nil {
 						problems = append(problems, errors.Errorf("close finished automation session %s: %w", session.ID, err))
 						continue
@@ -502,6 +516,31 @@ func (s *Service) completeAndAdoptActive(ctx context.Context, store schedulerSto
 		}
 	}
 	return errors.Join(problems...)
+}
+
+// closeRun ends a run whose outcome is recorded. Its session is closed first,
+// unless it is kept for the next run; while that fails the run stays active and
+// is tried again.
+func (s *Service) closeRun(ctx context.Context, store schedulerStore, run domain.AutomationRun, session domain.SessionRecord, now time.Time) error {
+	definition, found, err := s.store.GetAutomation(ctx, run.AutomationID)
+	if err != nil || !found {
+		return err
+	}
+	keep, err := s.continuable(ctx, definition, session)
+	if err != nil {
+		return err
+	}
+	if !keep && !ownerChanged(definition, session) {
+		if _, err := s.spawner.RequestAutomationKill(ctx, session.ID, definition.OwnerID); err != nil {
+			return errors.Errorf("close automation session %s: %w", session.ID, err)
+		}
+	}
+	if run.ErrorMessage != "" {
+		_, err = store.FailAutomationRun(ctx, run.ID, run.ErrorMessage, now)
+	} else {
+		_, err = store.CompleteAutomationRun(ctx, run.ID, now)
+	}
+	return err
 }
 
 func (s *Service) failExitedManualRun(ctx context.Context, store schedulerStore, run domain.AutomationRun, session domain.SessionRecord, now time.Time) error {

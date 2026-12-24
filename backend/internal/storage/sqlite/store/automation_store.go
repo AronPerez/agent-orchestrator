@@ -553,7 +553,7 @@ func (s *Store) MarkAutomationRunRunning(ctx context.Context, id domain.Automati
 func (s *Store) RecordAutomationRunOutcome(ctx context.Context, id domain.AutomationRunID, failure string, now time.Time) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	rows, err := s.qw.RecordAutomationRunOutcome(ctx, gen.RecordAutomationRunOutcomeParams{ErrorMessage: nullableString(failure), UpdatedAt: now, ID: id})
+	rows, err := s.qw.RecordAutomationRunOutcome(ctx, gen.RecordAutomationRunOutcomeParams{ErrorMessage: nullableString(failure), LeaseExpiresAt: timePtrToNullTime(&now), UpdatedAt: now, ID: id})
 	if err != nil {
 		return false, errors.Errorf("record automation run %s outcome: %w", id, err)
 	}

@@ -101,6 +101,7 @@ type Store interface {
 	ListUndeliveredMessagesOfSender(ctx context.Context, sender domain.SessionID) ([]domain.UndeliveredMessage, error)
 	CleanupOwnedControllerWorkForQuit(ctx context.Context, session domain.SessionID, conversationID, generation string, now time.Time) (bool, error)
 	CleanupOwnedReviewControllerWork(ctx context.Context, reviewID, conversationID, generation string, now time.Time) (bool, error)
+	CleanupOwnedControllerWorkKeepingWaiting(ctx context.Context, session domain.SessionID, conversationID, generation string, now time.Time) (bool, error)
 	CleanupRestartedReviewControllerWork(ctx context.Context, reviewID, conversationID, generation, replacedGeneration string, now time.Time) error
 	ListVisibleRunningTurnProviderIDs(ctx context.Context, conversationID string) ([]string, error)
 
@@ -410,6 +411,8 @@ type Controller struct {
 	terminating            bool
 	quitStop               bool
 	failedWorkOnStop       bool
+	// keepWaiting leaves undelivered messages queued when this controller stops.
+	keepWaiting bool
 
 	// account, threadState and mcpServers are merged here before being written,
 	// because the provider reports each of them in pieces: account/updated carries
@@ -4443,6 +4446,7 @@ func (c *Controller) cleanupOwnedControllerWork(ctx context.Context, now time.Ti
 	c.mu.Lock()
 	keepQueued := c.keepQueuedThroughHandoff
 	quitStop := c.quitStop
+	keepWaiting := c.keepWaiting
 	keepHeldQueue := !c.terminating
 	c.mu.Unlock()
 	if keepQueued {
@@ -4452,6 +4456,10 @@ func (c *Controller) cleanupOwnedControllerWork(ctx context.Context, now time.Ti
 	}
 	if quitStop {
 		_, err := c.store.CleanupOwnedControllerWorkForQuit(ctx, c.sessionID, c.conversation.ID, c.generation, now)
+		return err
+	}
+	if keepWaiting {
+		_, err := c.store.CleanupOwnedControllerWorkKeepingWaiting(ctx, c.sessionID, c.conversation.ID, c.generation, now)
 		return err
 	}
 	hadRunningWork := c.hasUnexpectedRunningWorkOnStop(ctx)

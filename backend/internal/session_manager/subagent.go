@@ -527,7 +527,12 @@ func (m *Manager) EndSubagents(ctx context.Context, id domain.SessionID) error {
 			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	err = errors.Join(errs...)
+	// A subagent is refused in a worker's words; an orchestrator is told in its own.
+	if rec.Kind == domain.KindOrchestrator && errors.Is(err, ErrWorkerStopUnconfirmed) {
+		return errors.Errorf("%w: %w", ErrAgentStopUnconfirmed, err)
+	}
+	return err
 }
 
 func (m *Manager) subagentsOf(ctx context.Context, rec domain.SessionRecord) ([]domain.SessionRecord, error) {

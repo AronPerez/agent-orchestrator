@@ -158,6 +158,12 @@ type AutomationRun struct {
 	Manual bool `json:"manual,omitempty"`
 }
 
+// Closing reports a run whose outcome is recorded while its session is still to
+// be closed: RecordAutomationRunOutcome stamps the lease a running run lacks.
+func (r AutomationRun) Closing() bool {
+	return r.Status == AutomationRunRunning && r.LeaseExpiresAt != nil
+}
+
 // AutomationRunFilter selects a stable page of one automation's history.
 type AutomationRunFilter struct {
 	AutomationID AutomationID

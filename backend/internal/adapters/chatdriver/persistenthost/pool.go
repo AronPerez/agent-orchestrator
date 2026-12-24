@@ -234,7 +234,7 @@ func (p *providerPool) session(req hello) (*host, error) {
 		return nil, err
 	}
 	d := Descriptor{Version: ProtocolVersion, SessionID: id, Token: token, Address: p.desc.Address, PID: p.desc.PID, StartedAt: time.Now().UTC(),
-		ProviderPID: p.desc.ProviderPID, ProviderStart: p.desc.ProviderStart}
+		ProviderPID: p.desc.ProviderPID, ProviderStart: p.desc.ProviderStart, HostStart: p.desc.HostStart}
 	if p.claude != nil {
 		d.Protocol = ProtocolACP
 		d.OwnershipFingerprint = req.NewSession.Fingerprint

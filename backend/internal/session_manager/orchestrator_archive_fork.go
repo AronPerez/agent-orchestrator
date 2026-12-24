@@ -45,16 +45,21 @@ func (m *Manager) dropUnsentGoals(ctx context.Context, rec domain.SessionRecord)
 	if err != nil {
 		return errors.Errorf("load conversation: %w", err)
 	}
-	_, err = st.CleanupOwnedControllerWork(ctx, rec.ID, conversation.ID, "", false, m.clock())
+	// Retiring cleared the generation. A worker was then given one of its own.
+	var generation string
+	if rec.Kind != domain.KindOrchestrator {
+		current, err := m.getRecord(ctx, rec.ID)
+		if err != nil {
+			return err
+		}
+		generation = current.Metadata.ControllerGeneration
+	}
+	_, err = st.CleanupOwnedControllerWork(ctx, rec.ID, conversation.ID, generation, false, m.clock())
 	return err
 }
 
 // passExitedHost goes on past a gone host. No stop was confirmed, so none is recorded.
-func (m *Manager) passExitedHost(ctx context.Context, rec domain.SessionRecord, hostPID int, cause error, archiving bool) error {
+func (m *Manager) passExitedHost(rec domain.SessionRecord, hostPID int, cause error) {
 	m.logger.Warn("chat host was killed and its agent is gone; stopping the orchestrator",
 		"sessionID", rec.ID, "hostPid", hostPID, "error", cause)
-	if !archiving {
-		return nil
-	}
-	return m.dropUnsentGoals(ctx, rec)
 }

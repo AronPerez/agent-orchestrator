@@ -162,7 +162,7 @@ func TestForceStopRetryLeavesAReusedSurvivorPidAndItsChildrenAlone(t *testing.T)
 	table.startedAt[502] = original.Add(50 * time.Second)
 	l := forceStopLauncher(&rootedRuntime{fakeRuntime: &fakeRuntime{}}, table)
 	l.forceStop.freeze = table.freeze
-	l.stops.keep("review-mer-1", []capturedProcess{{pid: 500, start: "reviewer", startedAt: original}})
+	l.stops.keep("review-mer-1", []capturedProcess{{PID: 500, Start: "reviewer", StartedAt: original}})
 
 	stopped, err := l.ForceStop(context.Background(), "review-mer-1")
 	if err != nil || !stopped {

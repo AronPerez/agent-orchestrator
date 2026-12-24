@@ -113,6 +113,7 @@ linters:
             - "**/internal/lifecyclelog/*.go"
             - "**/internal/autoreview/*.go"
             - "**/internal/review/*.go"
+            - "**/internal/proctree/*.go"
             - "**/internal/reviewgateway/*.go"
             - "**/internal/attachmentstore/*.go"
             - "**/internal/mobilebridge/*.go"
