@@ -390,6 +390,12 @@ func TestOrchEvalModelTranscript(t *testing.T) {
 		spawnReply = `{"displayName":"price importer","id":"p-3","kind":"worker"}`
 		readInput  = `{"file_path":"/repo/main.go"}`
 	)
+	// The reply as Codex stores it: the tool result, text in its content blocks.
+	spawnText, err := json.Marshal(spawnReply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexResult := `{"content":[{"type":"text","text":` + string(spawnText) + `}],"structuredContent":null,"_meta":null}`
 	for _, tc := range []struct {
 		name, kind, detail, line, output, session string
 	}{
@@ -399,9 +405,9 @@ func TestOrchEvalModelTranscript(t *testing.T) {
 		{name: "a Claude Code tool call", kind: "mcp_tool",
 			detail: string(claudeToolDetail("mcp__ao__session_spawn", spawnInput, spawnReply)),
 			line:   "mcp mcp__ao__session_spawn " + spawnInput, output: spawnReply, session: "p-3"},
-		{name: "a Codex tool call reads as before", kind: "mcp_tool",
-			detail: `{"toolName":"session_spawn","arguments":` + spawnInput + `,"result":` + spawnReply + `}`,
-			line:   "mcp session_spawn " + spawnInput},
+		{name: "a Codex tool call", kind: "mcp_tool",
+			detail: `{"server":"ao","toolName":"session_spawn","arguments":` + spawnInput + `,"result":` + codexResult + `}`,
+			line:   "mcp session_spawn " + spawnInput, output: spawnReply, session: "p-3"},
 		{name: "another agent's tool call reads as before", kind: "mcp_tool",
 			detail: `{"protocol":"acp","toolKind":"read","input":` + readInput + `,"output":"package main"}`,
 			line:   "mcp"},

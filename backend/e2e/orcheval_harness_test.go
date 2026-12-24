@@ -705,6 +705,12 @@ func modelTranscript(s snapshot, afterSeq int64) ([]evalAction, string) {
 				ProviderToolName string          `json:"providerToolName"`
 				Input            json.RawMessage `json:"input"`
 				Content          json.RawMessage `json:"content"`
+				// Codex stores the reply as the tool returned it.
+				Result struct {
+					Content []struct {
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"result"`
 			}
 			_ = json.Unmarshal(a.DetailJSON, &detail)
 			code := 0
@@ -712,6 +718,9 @@ func modelTranscript(s snapshot, afterSeq int64) ([]evalAction, string) {
 				code = 1
 			}
 			reply := ""
+			for _, block := range detail.Result.Content {
+				reply += block.Text
+			}
 			if detail.ToolName == "" && strings.HasPrefix(detail.ProviderToolName, "mcp__") {
 				detail.ToolName, detail.Arguments, reply = detail.ProviderToolName, detail.Input, contentText(detail.Content)
 			}
