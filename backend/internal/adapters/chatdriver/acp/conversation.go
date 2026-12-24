@@ -1014,11 +1014,18 @@ func (c *conversation) expandModelVariant(options []SessionOption) []SessionOpti
 				// A required explicit option for the same control outranks the suffix;
 				// an optional one may be rejected, so the suffix stays as the fallback.
 				variant = c.variantOptionFor(variant)
-				explicit := slices.ContainsFunc(options, func(o SessionOption) bool {
-					return o.ID == variant.ID && o.Value != "" && !o.Optional
+				explicit := slices.IndexFunc(options, func(o SessionOption) bool {
+					return o.ID == variant.ID && o.Value != ""
 				})
-				if !explicit {
+				switch {
+				case explicit < 0 || options[explicit].Optional && variant.Optional:
 					options = append(options, variant)
+				case options[explicit].Optional:
+					// Sent first, so the explicit option still wins when the agent
+					// takes it. The suffix is then only the fallback, so its own
+					// refusal must not stop the message.
+					variant.Optional = true
+					options = slices.Insert(options, explicit, variant)
 				}
 			}
 		}

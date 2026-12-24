@@ -29,13 +29,14 @@ const (
 )
 
 // The fake agent's models. It offers the levels "low" and "high", and Agent.Levels.
+// The ids carry a provider, which the OpenCode drivers require.
 const (
-	modelWithEffort    = "model-a"
-	modelWithoutEffort = "model-b"
-	modelEffortFails   = "model-effort-fails"
-	modelEffortUnknown = "model-effort-unknown"
-	modelCannotBeSet   = "model-cannot-be-set"
-	modelNotListed     = "model-not-listed"
+	modelWithEffort    = "provider/model-a"
+	modelWithoutEffort = "provider/model-b"
+	modelEffortFails   = "provider/model-effort-fails"
+	modelEffortUnknown = "provider/model-effort-unknown"
+	modelCannotBeSet   = "provider/model-cannot-be-set"
+	modelNotListed     = "provider/model-not-listed"
 )
 
 // Agent is how the fake agent answers, as the real one was read to.
