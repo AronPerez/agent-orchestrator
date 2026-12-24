@@ -2,12 +2,12 @@ package deepseekharnessacp
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"testing"
 
 	acpsdk "github.com/coder/acp-go-sdk"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/deepseekharness"
 	acpdriver "github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/acp"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors/errorstest"
@@ -57,7 +57,7 @@ func TestSessionOptionsCarryModelAndMappedEffort(t *testing.T) {
 	})
 	want := []acpdriver.SessionOption{
 		{ID: "model", Value: `["deepseek-official","deepseek-v4-flash"]`},
-		{ID: "reasoning_effort", Value: "max"},
+		{ID: "reasoning_effort", Value: "max", Optional: true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("options\nwant: %#v\n got: %#v", want, got)
@@ -104,36 +104,25 @@ func TestSessionOptionsPassThroughUnknownEffort(t *testing.T) {
 	}
 }
 
-func TestValidateTurnSettings(t *testing.T) {
-	cases := []struct {
-		name    string
-		effort  string
-		wantErr bool
-	}{
-		{name: "empty effort defers to Harness", effort: ""},
-		{name: "harness level", effort: "high"},
-		{name: "mapped AO level", effort: "medium"},
-		{name: "unmappable level", effort: "turbo", wantErr: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := validateTurnSettings(ports.PermissionModeDefault, ports.ChatTurnSettings{Effort: tc.effort})
-			if tc.wantErr != (err != nil) {
-				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
-			}
-		})
+// DeepSeek Harness, not this driver, decides which efforts it takes: a saved
+// level is sent as mapped, or as it is when there is no mapping, and a refusal
+// skips it.
+func TestTheAgentDecidesWhichEffortsItTakes(t *testing.T) {
+	for saved, sent := range map[string]string{"high": "high", "medium": "high", "turbo": "turbo"} {
+		want := []acpdriver.SessionOption{{ID: "reasoning_effort", Value: sent, Optional: true}}
+		if got := sessionOptions(ports.ChatTurnSettings{Effort: saved}); !reflect.DeepEqual(got, want) {
+			t.Errorf("effort %q: options = %#v, want %#v", saved, got, want)
+		}
 	}
 }
 
-// TestValidateTurnSettingsAcceptsOpaqueModelValues keeps AO out of Harness's
-// model vocabulary: a session's model is the JSON array string its own catalog
-// advertised, not a provider/model pair.
-func TestValidateTurnSettingsAcceptsOpaqueModelValues(t *testing.T) {
-	err := validateTurnSettings(ports.PermissionModeDefault, ports.ChatTurnSettings{
-		Model: `["deepseek-official","deepseek-v4-pro"]`,
-	})
-	if err != nil {
-		t.Fatalf("err = %v, want the opaque value accepted", err)
+// The model stays Harness's vocabulary too: a session's model is the JSON array
+// string its own catalog advertised, not a provider/model pair.
+func TestSessionOptionsSendTheModelAsSaved(t *testing.T) {
+	const model = `["deepseek-official","deepseek-v4-pro"]`
+	want := []acpdriver.SessionOption{{ID: "model", Value: model}}
+	if got := sessionOptions(ports.ChatTurnSettings{Model: model}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("options = %#v, want the opaque value unchanged", got)
 	}
 }
 
@@ -186,10 +175,10 @@ func TestHarnessConstantMatchesTheRegistryKey(t *testing.T) {
 	}
 }
 
+// This driver refuses no effort, since the agent decides that. The errors it
+// still creates come from reading a session's stored history.
 func TestFailureOriginStack(t *testing.T) {
-	err := validateTurnSettings(ports.PermissionModeDefault, ports.ChatTurnSettings{Effort: "invalid"})
-	if !errors.Is(err, ports.ErrChatConfigOptionInvalid) {
-		t.Fatalf("error = %v, want wrapped cause", err)
-	}
+	history := nativeReplay{}
+	err := history.observe(deepseekharness.NativeHistoryEvent{Type: "tool/call", Data: []byte(`{}`)})
 	errorstest.RequireOriginStack(t, err, "adapters/chatdriver/deepseekharnessacp")
 }

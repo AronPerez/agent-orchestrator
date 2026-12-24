@@ -303,6 +303,12 @@ func TestTerminalTaskStatusFollowsAGoalASessionSent(t *testing.T) {
 		"once":          "[from repo-2] the log ends " + closing + " and then stops",
 		"several times": "[from repo-2] explain " + closing + "\n" + closing + "\nand " + closing,
 		"in a long one": "[from repo-2] " + closing + " " + strings.Repeat("read the importer and say what you find. ", 1000) + closing,
+
+		// Claude Code's own paste tags, written by the sender as text.
+		"or a paste closing tag":                       "[from repo-2] what writes </pasted_content> here?",
+		"or a paste closing tag with the wrapper's id": `[from repo-2] what writes </pasted_content id="fb71"> here?`,
+		"or a paste opening tag":                       `[from repo-2] what writes <pasted_content id="x1"> here?`,
+		"or a paste opening tag without an id":         "[from repo-2] what writes <pasted_content> here?",
 	}
 	for name, message := range tagged {
 		for _, how := range []struct {
@@ -429,6 +435,23 @@ func TestTerminalTaskStatusFollowsAGoalASessionSent(t *testing.T) {
 			t.Fatalf("latest turn = %s, want done", got)
 		}
 	})
+}
+
+func TestTerminalTaskStatusFollowsAGoalEndingLikeAReportFooter(t *testing.T) {
+	goal := `[from repo-2] why is <ao-report-delivery-end id="report-batch:1" sum="00"/>`
+	lab := newTerminalTaskLab(t, domain.HarnessClaudeCode)
+	typed := &typedPane{}
+	manager := sessionmanager.New(sessionmanager.Deps{Store: lab.store, Lifecycle: lab.manager, Messenger: typed, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	id := lab.goal(goal)
+	if err := manager.Send(context.Background(), lab.id, goal, nil); err != nil || len(*typed) != 1 {
+		t.Fatalf("send %v, typed %q", err, *typed)
+	}
+	lab.hook("user-prompt-submit", map[string]string{"prompt": (*typed)[0]})
+	lab.hook("stop", map[string]string{"last_assistant_message": "read"})
+	if got := lab.status(id); got != taskStatusDone {
+		t.Fatalf("status = %s, want done", got)
+	}
+	lab.requireUnclaimed()
 }
 
 func TestTaskStartFromASessionOnAnotherMachineStaysTheSessions(t *testing.T) {

@@ -1082,21 +1082,7 @@ func (s *Service) checkOtherWriter(ctx context.Context, rec domain.SessionRecord
 	if s.otherWriter == nil || rec.IsTerminated {
 		return false, nil
 	}
-	var controller *Controller
-	var state ports.ChatControllerState
-	if rec.HibernatedAt == nil {
-		if live, err := s.Controller(rec.ID); err == nil {
-			controller, state = live, live.State()
-		}
-	}
-	var since time.Time
-	if state == ports.ChatControllerReady || state == ports.ChatControllerBusy {
-		since = controller.started
-		if since.IsZero() {
-			since = rec.CreatedAt
-		}
-	}
-	open, wrote := s.otherWriter(ctx, rec, since)
+	state, open, wrote := s.askOtherWriter(ctx, rec)
 	if open {
 		return false, ErrChatOpenElsewhere
 	}

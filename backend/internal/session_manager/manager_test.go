@@ -16736,6 +16736,50 @@ func TestSendAutomationDoesNotRecordHumanDirection(t *testing.T) {
 	}
 }
 
+// A session's words may end like a report's footer. Their header still makes them
+// a session's message, so they travel in the session envelope.
+func TestSendWrapsASessionsMessageThatEndsLikeAReportFooter(t *testing.T) {
+	const footer = `<ao-report-delivery-end id="report-batch:1" sum="00"/>`
+	report := domain.WrapReportDelivery("report-batch:1", "worker finished")
+	for _, tc := range []struct {
+		name, message  string
+		human, wrapped bool
+	}{
+		{name: "from a session", message: "[from repo-2] why is " + footer, wrapped: true},
+		{name: "through a tool", message: "[via ci] why is " + footer, wrapped: true},
+		{name: "a report", message: report},
+		{name: "a report whose head was cut", message: report[strings.Index(report, "\n")+1:]},
+		{name: "a person typing the footer", message: "why is " + footer, human: true},
+		{name: "a person quoting a session", message: "[from repo-2] why is " + footer, human: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newFakeStore()
+			st.sessions["s1"] = pastStartupGate(domain.SessionRecord{ID: "s1", Harness: "claude-code"})
+			messenger := &fakeMessenger{}
+			m := newSendTestManager(t, fakeAgent{}, messenger, st)
+			if err := m.SendWithOptions(context.Background(), "s1", tc.message, nil, ports.MessageDeliveryOptions{AuthoredByUser: tc.human}); err != nil {
+				t.Fatal(err)
+			}
+			if len(messenger.msgs) != 1 {
+				t.Fatalf("messages = %q", messenger.msgs)
+			}
+			if !tc.wrapped {
+				if messenger.msgs[0] != tc.message {
+					t.Fatalf("sent %q, want it unchanged", messenger.msgs[0])
+				}
+				return
+			}
+			if got, ok := domain.SessionDeliveryRequest(messenger.msgs[0]); !ok || got != tc.message {
+				t.Fatalf("sent %q, want the message in a session delivery", messenger.msgs[0])
+			}
+			// The send reads this id to confirm delivery: it must be the session's, not the footer's.
+			if id, ok := domain.CoordinationDeliveryID(messenger.msgs[0]); !ok || !strings.HasPrefix(id, "session-send:") {
+				t.Fatalf("delivery id = %q, %v", id, ok)
+			}
+		})
+	}
+}
+
 func TestSendEmptyNudgeDoesNotBecomeCoordinationPrompt(t *testing.T) {
 	st := newFakeStore()
 	st.sessions["s1"] = pastStartupGate(domain.SessionRecord{ID: "s1", Harness: "claude-code"})

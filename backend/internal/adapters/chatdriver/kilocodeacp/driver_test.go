@@ -101,13 +101,13 @@ func TestSessionOptionsUseEffortConfigOption(t *testing.T) {
 	got := sessionOptions(ports.ChatTurnSettings{Model: "m1", Effort: "thinking"})
 	want := []acpdriver.SessionOption{
 		{ID: "model", Value: "m1"},
-		{ID: "effort", Value: "thinking"},
+		{ID: "effort", Value: "thinking", Optional: true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("options = %#v, want %#v", got, want)
 	}
 	if got := sessionOptions(ports.ChatTurnSettings{Effort: "thinking"}); !reflect.DeepEqual(
-		got, []acpdriver.SessionOption{{ID: "effort", Value: "thinking"}}) {
+		got, []acpdriver.SessionOption{{ID: "effort", Value: "thinking", Optional: true}}) {
 		t.Fatalf("effort only = %#v", got)
 	}
 }
