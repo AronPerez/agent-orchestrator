@@ -99,6 +99,8 @@ type Config struct {
 	// persisted activity and runtime facts safe to act on. Nil starts at once.
 	StartAfter <-chan struct{}
 	Logger     *slog.Logger
+	// Mode is the app's orchestrator mode; nil reads as V1.
+	Mode func(context.Context) domain.OrchestratorMode
 }
 
 // Coordinator evaluates contracted workers and owns the periodic sweep.
@@ -112,6 +114,7 @@ type Coordinator struct {
 	evaluationTimeout time.Duration
 	startAfter        <-chan struct{}
 	logger            *slog.Logger
+	mode              func(context.Context) domain.OrchestratorMode
 	evaluationMu      sync.Mutex
 	evaluating        map[domain.SessionID]struct{}
 }
@@ -133,7 +136,7 @@ func New(store Store, nudger Nudger, reporter StallReporter, notifier Notifier, 
 	return &Coordinator{
 		store: store, nudger: nudger, reporter: reporter, notifier: notifier,
 		clock: cfg.Clock, sweepInterval: cfg.SweepInterval, evaluationTimeout: cfg.EvaluationTimeout,
-		startAfter: cfg.StartAfter, logger: cfg.Logger, evaluating: make(map[domain.SessionID]struct{}),
+		startAfter: cfg.StartAfter, logger: cfg.Logger, mode: cfg.Mode, evaluating: make(map[domain.SessionID]struct{}),
 	}
 }
 
@@ -181,7 +184,7 @@ func (c *Coordinator) EvaluateSession(ctx context.Context, id domain.SessionID) 
 	if now.Sub(rec.Activity.LastActivityAt) < stallWindow {
 		return Result{Reason: "stall_threshold_not_met"}, nil
 	}
-	held, err := c.waitHolds(ctx, rec.ID, now)
+	held, err := c.waitHolds(ctx, rec, now)
 	if err != nil {
 		return Result{}, err
 	}

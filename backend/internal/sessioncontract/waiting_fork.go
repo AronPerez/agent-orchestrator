@@ -7,13 +7,25 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
-// waitHolds reports a worker whose newest report says it is waiting: its quiet
-// spell is expected, until the wait's length runs out if it named one.
-func (c *Coordinator) waitHolds(ctx context.Context, id domain.SessionID, now time.Time) (bool, error) {
-	latest, found, err := c.store.GetLatestReportBySession(ctx, id)
-	if err != nil || !found || latest.State != domain.ReportWaiting {
-		return false, err
+// Waiting reports a worker whose quiet spell is expected: its newest report says
+// it is waiting, nobody has given it new direction since, and the wait's length,
+// if it named one, has not run out.
+func Waiting(rec domain.SessionRecord, latest domain.ReportRecord, now time.Time) bool {
+	if latest.State != domain.ReportWaiting || receivedDirectionAfter(rec, latest.CreatedAt) {
+		return false
 	}
 	until := latest.WaitingUntil()
-	return until.IsZero() || now.Before(until), nil
+	return until.IsZero() || now.Before(until)
+}
+
+// waitHolds applies Waiting in Orchestrator V2. V1 nudges a waiting worker.
+func (c *Coordinator) waitHolds(ctx context.Context, rec domain.SessionRecord, now time.Time) (bool, error) {
+	if c.mode == nil || c.mode(ctx).WithDefault() != domain.OrchestratorModeV2 {
+		return false, nil
+	}
+	latest, _, err := c.store.GetLatestReportBySession(ctx, rec.ID)
+	if err != nil {
+		return false, err
+	}
+	return Waiting(rec, latest, now), nil
 }

@@ -99,6 +99,11 @@ same `silentWorkers` setting (none when it is `off`):
 ao report --waiting --for 20m --note "CI running on PR #42"
 ```
 
+In Orchestrator V2, a worker with a goal and a time limit also gets no stall
+nudge or stall report while its latest report is `--waiting`. That ends when
+`--for` runs out, or with a new message from the person, the orchestrator or the
+worker's manager. The time limit still applies.
+
 If you are waiting for another session's result, name it with `--on`. It must
 be running, in the same project and on the same computer. The wait ends with
 your next report. If that session ends first, the wait stays until you report
