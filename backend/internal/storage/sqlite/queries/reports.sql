@@ -336,3 +336,12 @@ LIMIT sqlc.arg(row_limit);
 -- name: DeleteReportsByIDs :execrows
 DELETE FROM reports
 WHERE delivery_state = 'acknowledged' AND id IN (sqlc.slice(ids));
+
+-- A message that never reached its agent took these reports with it. The batch
+-- id keys the send, so a new one keeps the retry from matching that message.
+-- name: RequeueReportsOfUndeliveredTurn :exec
+UPDATE reports
+SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledged_at = NULL,
+    delivered_turn_id = '',
+    delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
+WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(turn_id);

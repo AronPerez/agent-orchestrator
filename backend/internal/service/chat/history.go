@@ -459,6 +459,7 @@ func (s *Service) EditMessage(
 	replacement.telemetry = source.telemetry
 	replacement.onUsageLimitResetMissing = source.onUsageLimitResetMissing
 	replacement.onTurnFinished = source.onTurnFinished
+	replacement.onWorkClosed = source.onWorkClosed
 	replacement.onChatDelta = func(delta domain.ChatDeltaEvent) { s.notifyChatDelta(replacement, delta) }
 	replacement.onUrgentWrite = s.notifyUrgentWrite
 	if err := s.store.CreateAndActivateConversationBranch(
@@ -993,6 +994,7 @@ func (s *Service) activateBranchLocked(ctx context.Context, id domain.SessionID,
 	replacement.telemetry = source.telemetry
 	replacement.onUsageLimitResetMissing = source.onUsageLimitResetMissing
 	replacement.onTurnFinished = source.onTurnFinished
+	replacement.onWorkClosed = source.onWorkClosed
 	replacement.onChatDelta = func(delta domain.ChatDeltaEvent) { s.notifyChatDelta(replacement, delta) }
 	replacement.onUrgentWrite = s.notifyUrgentWrite
 	if err := s.store.ActivateConversationBranch(operationCtx, id, conversation.ID, branch.ID,
@@ -1125,6 +1127,7 @@ func (s *Service) restoreClosedSourceController(
 	replacement.telemetry = source.telemetry
 	replacement.onUsageLimitResetMissing = source.onUsageLimitResetMissing
 	replacement.onTurnFinished = source.onTurnFinished
+	replacement.onWorkClosed = source.onWorkClosed
 	replacement.onChatDelta = func(delta domain.ChatDeltaEvent) { s.notifyChatDelta(replacement, delta) }
 	replacement.onUrgentWrite = s.notifyUrgentWrite
 	if err := s.store.ActivateConversationBranch(recoveryCtx, id, conversation.ID, branch.ID,

@@ -193,6 +193,7 @@ type Service struct {
 	mcpOriginsCache    map[mcpOriginsKey]mcpOriginsEntry
 	aoMCPMu            sync.Mutex
 	aoMCP              func(sessionID, computerUseTarget string) (ports.ChatMCPServerConfig, bool)
+	undelivered        undeliveredState
 }
 
 // MCPServerOrigins resolves configured remote MCP server origins by server name.
@@ -707,6 +708,8 @@ func (s *Service) settleOrphanedWork(ctx context.Context, session domain.Session
 	}
 	if err := s.store.SettleOrphanedTurns(ctx, session, resumedConversationID, now); err != nil {
 		s.log.Error("chat start: settle orphaned turns", "session", session, "error", err)
+	} else {
+		s.tellSendersOf(session, now)
 	}
 	s.failOrphanedRequests(ctx, session, conversationID, now)
 }
@@ -758,6 +761,7 @@ func (s *Service) Start(ctx context.Context, cfg StartConfig) (*Controller, erro
 // provider-switch saga. Callers must hold the typed controller gate.
 func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller, error) {
 	startedAt := s.now()
+	var retiredSession domain.SessionID
 	owner := conversationOwner(cfg)
 	if owner.Kind == domain.ConversationOwnerReview {
 		cfg.ReadOnly = true
@@ -1555,6 +1559,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	controller.telemetry = &s.telemetry
 	controller.onUsageLimitResetMissing = s.backfillUsageLimitReset
 	controller.onTurnFinished = s.notifyTurnFinished
+	controller.onWorkClosed = s.tellSendersOf
 	// A live host kept the options it was launched with.
 	controller.nativeSuggestions = nativeSuggestions && !liveReconnect
 	if owner.Kind != domain.ConversationOwnerReview {
@@ -1681,6 +1686,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 					if err := s.store.SettleOrphanedTurns(commitCtx, handoff.PreviousSessionID, "", s.now()); err != nil {
 						return err
 					}
+					retiredSession = handoff.PreviousSessionID
 					if err := s.store.FailPendingApprovals(commitCtx, conversation.ID, s.now()); err != nil {
 						return err
 					}
@@ -1807,6 +1813,11 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	if owner.Kind == domain.ConversationOwnerSession {
 		// A live reconnect can bring back tasks that kept running.
 		s.publishBackgroundTasksChanged(cfg.SessionID)
+		// This chat may be owed notes, and a handoff closes the retired one's work.
+		s.tellSender(cfg.SessionID)
+		if retiredSession != "" {
+			s.tellSendersOf(retiredSession, startedAt)
+		}
 		if liveReconnect {
 			s.resumeAfterLiveReconnect(ctx, controller)
 		}
@@ -2616,6 +2627,8 @@ func (s *Service) TerminateAll(ctx context.Context) error {
 
 // StopAll detaches every controller for daemon replacement.
 func (s *Service) StopAll(ctx context.Context) {
+	// A note sent now would be closed with the rest; it waits for the next start.
+	s.undelivered.closing.Store(true)
 	if s.sides != nil {
 		s.sides.stopAll()
 	}

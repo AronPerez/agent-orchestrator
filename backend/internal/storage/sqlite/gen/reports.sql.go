@@ -2020,6 +2020,21 @@ func (q *Queries) RequeueClaimedReports(ctx context.Context) (int64, error) {
 	return result.RowsAffected()
 }
 
+const requeueReportsOfUndeliveredTurn = `-- name: RequeueReportsOfUndeliveredTurn :exec
+UPDATE reports
+SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledged_at = NULL,
+    delivered_turn_id = '',
+    delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
+WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?1
+`
+
+// A message that never reached its agent took these reports with it. The batch
+// id keys the send, so a new one keeps the retry from matching that message.
+func (q *Queries) RequeueReportsOfUndeliveredTurn(ctx context.Context, turnID string) error {
+	_, err := q.db.ExecContext(ctx, requeueReportsOfUndeliveredTurn, turnID)
+	return err
+}
+
 const retireFilteredReport = `-- name: RetireFilteredReport :execrows
 UPDATE reports
 SET delivery_state = 'acknowledged', claim_token = ?1,
