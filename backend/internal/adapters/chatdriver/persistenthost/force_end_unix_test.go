@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -475,6 +476,63 @@ func TestForceEndRefusesWhenAnotherChatCannotBeRuledOut(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A file last written before the host process started cannot name it, so one
+// left by an old crash does not keep every host from being ended.
+func TestForceEndIgnoresWhatWasWrittenBeforeTheHostStarted(t *testing.T) {
+	for name, tc := range map[string]struct{ file, content string }{
+		"an empty lock":                  {"host.lock", ""},
+		"half a record":                  {"host.json", "{"},
+		"a lock naming the reused pid":   {"host.lock", "%d"},
+		"a record naming the reused pid": {"host.json", `{"pid":%d}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, host, _, _ := sharedPool(t, "alone")
+			record := filepath.Join(cfg.DataDir, "chat-hosts", "other")
+			if err := os.MkdirAll(record, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(record, tc.file)
+			if err := os.WriteFile(path, []byte(strings.Replace(tc.content, "%d", strconv.Itoa(host), 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+			if err := ForceEnd(context.Background(), cfg.DataDir, "alone"); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, "host exit", func() bool { return processalive.Exited(host) })
+		})
+	}
+}
+
+// A chat joins a shared host after the host started, so another chat's file can
+// be older than this chat's record and still be a live one.
+func TestForceEndCountsWhatWasWrittenBeforeThisChatJoined(t *testing.T) {
+	cfg, host, _, asks := sharedPool(t, "alone")
+	d := awaitDescriptor(t, cfg.DataDir, "alone")
+	d.StartedAt = time.Now().Add(time.Hour)
+	if err := writeDescriptor(cfg.DataDir, d); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(cfg.DataDir, "chat-hosts", "other")
+	if err := os.MkdirAll(record, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(record, "host.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ForceEnd(context.Background(), cfg.DataDir, "alone"); !errors.Is(err, ErrSharedHost) {
+		t.Fatalf("ForceEnd = %v, want ErrSharedHost", err)
+	}
+	if !processalive.Alive(host) {
+		t.Fatal("the shared host was ended")
+	}
+	asks()
 }
 
 // Whatever stops a forced end after the host was frozen, the host runs again.

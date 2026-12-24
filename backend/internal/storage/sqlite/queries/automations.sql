@@ -199,10 +199,12 @@ SET status = 'running', session_id = ?, started_at = ?,
 WHERE id = ? AND status = 'spawning';
 
 -- Before a running session is closed, record the failure its run takes when
--- that session ends. NULL means the run completes.
+-- that session ends. NULL means the run completes. A running run has no lease,
+-- so the column also marks its outcome as recorded, for a close that has to be
+-- tried again.
 -- name: RecordAutomationRunOutcome :execrows
 UPDATE automation_runs
-SET error_message = ?, updated_at = ?
+SET error_message = ?, lease_expires_at = ?, updated_at = ?
 WHERE id = ? AND status = 'running';
 
 -- name: CompleteAutomationRun :execrows

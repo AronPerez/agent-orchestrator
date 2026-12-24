@@ -7,11 +7,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/proctree"
 )
+
+// staleSlack covers clock steps and the coarseness of process start times.
+const staleSlack = time.Minute
 
 // ErrSharedHost refuses a forced end of a process that other chats use.
 var ErrSharedHost = errors.New("chat host: other chats use this agent process")
@@ -63,12 +67,16 @@ func forceEnd(ctx context.Context, dataDir, sessionID string, hooks proctree.Hoo
 		return err
 	}
 	hostRunning := len(tree) > 0 && tree[0].PID == d.PID
+	var host proctree.Process
+	if hostRunning {
+		host = tree[0]
+	}
 	// otherChats refuses a shared host. A host that is gone serves nobody.
 	otherChats := func() error {
 		if !hostRunning {
 			return nil
 		}
-		return usedByOtherChats(dataDir, sessionID, d.PID)
+		return usedByOtherChats(dataDir, sessionID, host)
 	}
 	if err := otherChats(); err != nil {
 		return err
@@ -165,36 +173,54 @@ func endTree(ctx context.Context, dataDir, sessionID string, tree []proctree.Pro
 }
 
 // usedByOtherChats returns ErrSharedHost when another chat's lock or record
-// names the host pid, or when one of them cannot be read: a shared host takes a
-// chat's lock before writing the pid into it, and can be stopped in between.
-func usedByOtherChats(dataDir, sessionID string, pid int) error {
+// names host, or when one of them cannot be read: a shared host takes a chat's
+// lock before writing the pid into it, and can be stopped in between.
+func usedByOtherChats(dataDir, sessionID string, host proctree.Process) error {
 	root := filepath.Join(dataDir, "chat-hosts")
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return errors.Errorf("list the chats of chat host %d: %w", pid, err)
+		return errors.Errorf("list the chats of chat host %d: %w", host.PID, err)
 	}
 	for _, entry := range entries {
 		chat := entry.Name()
 		if !entry.IsDir() || chat == sessionID {
 			continue
 		}
-		locked, err := lockNames(filepath.Join(root, chat, "host.lock"), pid)
-		if err == nil && !locked {
-			var d Descriptor
-			d, err = readDescriptor(dataDir, chat)
-			locked = err == nil && d.PID == pid
-			if errors.Is(err, os.ErrNotExist) {
-				err = nil
-			}
-		}
+		used, err := chatUses(dataDir, chat, host)
 		if err != nil {
 			return errors.Errorf("%w: cannot tell which host chat %s uses: %w", ErrSharedHost, chat, err)
 		}
-		if locked {
+		if used {
 			return ErrSharedHost
 		}
 	}
 	return nil
+}
+
+// chatUses reports whether chat's lock or record names host.
+func chatUses(dataDir, chat string, host proctree.Process) (bool, error) {
+	dir := filepath.Join(dataDir, "chat-hosts", chat)
+	if lock := filepath.Join(dir, "host.lock"); !writtenBefore(lock, host.StartedAt) {
+		if named, err := lockNames(lock, host.PID); err != nil || named {
+			return named, err
+		}
+	}
+	if writtenBefore(filepath.Join(dir, "host.json"), host.StartedAt) {
+		return false, nil
+	}
+	d, err := readDescriptor(dataDir, chat)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && d.PID == host.PID, err
+}
+
+// writtenBefore reports whether the file at path was last written before the
+// process that started then, so it cannot name it. An unknown start proves
+// nothing.
+func writtenBefore(path string, started time.Time) bool {
+	info, err := os.Stat(path)
+	return err == nil && !started.IsZero() && info.ModTime().Before(started.Add(-staleSlack))
 }
 
 // lockNames reports whether the lock at path names pid. No lock names nobody; an

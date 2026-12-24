@@ -46,11 +46,12 @@ func TestArchivingAWorkerEndsWhatAnEarlierTryLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	lab.manager.forceEndChat = (&forcedEnds{results: []error{errors.New("still running")}}).end
+	before := lab.record().Activity.State
 
 	if _, err := lab.manager.Kill(ctx, lab.first.ID); !errors.Is(err, ErrWorkerStopUnconfirmed) {
 		t.Fatalf("archive = %v, want a refusal while the process runs", err)
 	}
-	lab.requireLeftAlone()
+	lab.requireWorkerKept(before)
 
 	lab.manager.forceEndChat = persistenthost.ForceEnd
 	if _, err := lab.manager.Kill(ctx, lab.first.ID); err != nil {
@@ -82,11 +83,12 @@ func TestArchivingAWorkerWithAnUnreadableListWaitsForARestart(t *testing.T) {
 	if err := os.WriteFile(found[0], []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	before := lab.record().Activity.State
 
 	if _, err := lab.manager.Kill(ctx, lab.first.ID); !errors.Is(err, ErrWorkerStopUnconfirmed) {
 		t.Fatalf("archive = %v, want a refusal", err)
 	}
-	lab.requireLeftAlone()
+	lab.requireWorkerKept(before)
 
 	// The computer restarted: the list now carries an earlier boot's name.
 	if err := os.Rename(found[0], filepath.Join(filepath.Dir(found[0]), "forced-end.0000000000000000.json")); err != nil {

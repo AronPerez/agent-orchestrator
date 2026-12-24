@@ -1090,6 +1090,10 @@ func TestArchivingAnEndedOrchestratorKeepsTheWaitingMessages(t *testing.T) {
 	})
 }
 
+func (l integrationChatLauncher) StopChatKeepingWaiting(ctx context.Context, id domain.SessionID) (func(context.Context) error, error) {
+	return l.service.StopChatKeepingWaiting(ctx, id)
+}
+
 func (l integrationChatLauncher) FlushChatOutput(ctx context.Context, id domain.SessionID) {
 	l.service.FlushOutput(ctx, id)
 }

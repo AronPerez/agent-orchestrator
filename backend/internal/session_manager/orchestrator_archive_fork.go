@@ -45,7 +45,16 @@ func (m *Manager) dropUnsentGoals(ctx context.Context, rec domain.SessionRecord)
 	if err != nil {
 		return errors.Errorf("load conversation: %w", err)
 	}
-	_, err = st.CleanupOwnedControllerWork(ctx, rec.ID, conversation.ID, "", false, m.clock())
+	// Retiring cleared the generation. A worker was then given one of its own.
+	var generation string
+	if rec.Kind != domain.KindOrchestrator {
+		current, err := m.getRecord(ctx, rec.ID)
+		if err != nil {
+			return err
+		}
+		generation = current.Metadata.ControllerGeneration
+	}
+	_, err = st.CleanupOwnedControllerWork(ctx, rec.ID, conversation.ID, generation, false, m.clock())
 	return err
 }
 

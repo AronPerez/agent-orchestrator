@@ -5118,6 +5118,7 @@ var retiredChatStopBudget = 30 * time.Second
 // orchestratorTurnStore is implemented by the sqlite store.
 type orchestratorTurnStore interface {
 	CloseRetiredController(ctx context.Context, id domain.SessionID, now time.Time) error
+	ClaimChatControllerGeneration(ctx context.Context, id domain.SessionID, generation string) error
 	SettleEndedOrchestratorTurns(ctx context.Context, now time.Time) error
 }
 
@@ -5129,16 +5130,20 @@ func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord)
 	}
 	// Retired before the stop: the stop ends the agent's event stream, and that fails
 	// the queue of a controller that is still current, even when the stop is refused.
-	// What the agent already sent is written first, and the exit is recorded while the
-	// controller is current, so the old orchestrator reads exited, not working.
+	// What the agent already sent is written first. An old orchestrator reads exited
+	// however the stop ends; a worker's card keeps what it read if the stop is refused.
 	m.flushChatOutput(ctx, rec.ID)
-	if err := m.recordAgentExited(ctx, rec); err != nil {
+	orchestrator := rec.Kind == domain.KindOrchestrator
+	record := m.showRefusedActivity
+	if orchestrator {
+		record = m.recordAgentExited
+	}
+	if err := record(ctx, rec); err != nil {
 		return err
 	}
-	if st, ok := m.store.(orchestratorTurnStore); ok {
-		if err := st.CloseRetiredController(ctx, rec.ID, m.clock()); err != nil {
-			return err
-		}
+	retired, err := m.retireController(ctx, rec)
+	if err != nil {
+		return err
 	}
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retiredChatStopBudget)
 	stopped := make(chan error, 1)
@@ -5146,33 +5151,103 @@ func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord)
 		defer cancel()
 		stopped <- m.chat.StopChat(stopCtx, rec.ID)
 	}()
-	var err error
 	select {
 	case err = <-stopped:
 	case <-time.After(retiredChatStopBudget):
 		err = context.DeadlineExceeded
 	}
 	refusal := ErrAgentStopUnconfirmed
-	if rec.Kind != domain.KindOrchestrator {
+	if !orchestrator {
 		refusal = ErrWorkerStopUnconfirmed
 		err = m.endWorkerAgent(ctx, rec.ID, err)
 	}
-	if pid, gone := persistenthost.OnlyHostExited(err); gone {
+	pid, gone := persistenthost.OnlyHostExited(err)
+	if err != nil && !gone {
+		return errors.Errorf("controller stop unconfirmed: %w: %w: %w", refusal, ports.ErrChatRecoveryInconclusive, err)
+	}
+	if !orchestrator {
+		if err := m.recordAgentExited(context.WithoutCancel(ctx), retired); err != nil {
+			return err
+		}
+	}
+	if gone {
 		m.passExitedHost(rec, pid, err)
 		return nil
-	}
-	if err != nil {
-		return errors.Errorf("controller stop unconfirmed: %w: %w: %w", refusal, ports.ErrChatRecoveryInconclusive, err)
 	}
 	return m.recordTicketStoppedController(context.WithoutCancel(ctx), rec)
 }
 
+// retireController revokes rec's controller ahead of its stop. A worker is then
+// given a generation no controller has, carried by the returned record: the old
+// controller stays unheard, while the exit, or a later restart check, can still
+// be recorded.
+func (m *Manager) retireController(ctx context.Context, rec domain.SessionRecord) (domain.SessionRecord, error) {
+	st, ok := m.store.(orchestratorTurnStore)
+	if !ok {
+		return rec, nil
+	}
+	if err := st.CloseRetiredController(ctx, rec.ID, m.clock()); err != nil || rec.Kind == domain.KindOrchestrator {
+		return rec, err
+	}
+	rec.Metadata.ControllerGeneration = uuid.NewString()
+	return rec, st.ClaimChatControllerGeneration(ctx, rec.ID, rec.Metadata.ControllerGeneration)
+}
+
+// refusedActivity is what a worker's card reads when its archive is refused: what
+// it read before, except that a request it was waiting on is closed by then.
+func refusedActivity(before domain.ActivityState) domain.ActivityState {
+	if before == domain.ActivityWaitingInput || before == domain.ActivityBlocked {
+		return domain.ActivityIdle
+	}
+	return before
+}
+
+// showRefusedActivity records refusedActivity while the controller is still heard.
+func (m *Manager) showRefusedActivity(ctx context.Context, rec domain.SessionRecord) error {
+	current, err := m.getRecord(ctx, rec.ID)
+	if err != nil {
+		return err
+	}
+	show := refusedActivity(current.Activity.State)
+	if show == current.Activity.State {
+		return nil
+	}
+	return m.lcm.ApplyActivitySignal(ctx, rec.ID, ports.ActivitySignal{
+		Valid: true, State: show, Timestamp: m.clock(), PreserveUpdatedAt: true,
+		ControllerGeneration: current.Metadata.ControllerGeneration,
+	})
+}
+
+// ChatWaitingKeeper is a ChatLauncher that can stop an agent without closing the
+// messages it never received, until the caller knows the agent is gone.
+type ChatWaitingKeeper interface {
+	StopChatKeepingWaiting(ctx context.Context, id domain.SessionID) (closeWaiting func(context.Context) error, err error)
+}
+
 // stopTicketWorkerChat stops a ticket's worker while its controller is current,
-// forcing the agent to end if it must. An error changes nothing.
+// forcing the agent to end if it must. A refusal keeps its waiting messages and
+// what its card reads.
 func (m *Manager) stopTicketWorkerChat(ctx context.Context, rec domain.SessionRecord) error {
-	err := m.endWorkerAgent(ctx, rec.ID, m.chat.StopChat(ctx, rec.ID))
+	if err := m.showRefusedActivity(ctx, rec); err != nil {
+		return err
+	}
+	closeWaiting := func(context.Context) error { return nil }
+	var stopErr error
+	if keeper, ok := m.chat.(ChatWaitingKeeper); ok {
+		closeWaiting, stopErr = keeper.StopChatKeepingWaiting(ctx, rec.ID)
+	} else {
+		stopErr = m.chat.StopChat(ctx, rec.ID)
+	}
+	err := m.endWorkerAgent(ctx, rec.ID, stopErr)
 	if _, gone := persistenthost.OnlyHostExited(err); err != nil && !gone {
 		return errors.Errorf("controller stop unconfirmed: %w: %w: %w", ErrWorkerStopUnconfirmed, ports.ErrChatRecoveryInconclusive, err)
+	}
+	if err := closeWaiting(context.WithoutCancel(ctx)); err != nil {
+		m.logger.Warn("close the waiting messages of a stopped agent", "sessionID", rec.ID, "error", err)
+	}
+	// Recorded only now: the stop above reports no exit of its own.
+	if err := m.recordAgentExited(context.WithoutCancel(ctx), rec); err != nil {
+		return err
 	}
 	return m.recordTicketStoppedController(ctx, rec)
 }

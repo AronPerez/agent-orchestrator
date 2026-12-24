@@ -163,7 +163,7 @@ func (f *schedulerMemoryStore) RecordAutomationRunOutcome(_ context.Context, id 
 	if run.Status != domain.AutomationRunRunning {
 		return false, nil
 	}
-	run.ErrorMessage, run.UpdatedAt = failure, now
+	run.ErrorMessage, run.LeaseExpiresAt, run.UpdatedAt = failure, &now, now
 	f.runs[id] = run
 	return true, nil
 }

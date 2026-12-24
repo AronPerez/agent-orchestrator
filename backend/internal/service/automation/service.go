@@ -630,6 +630,8 @@ func (s *Service) closeEndedManualRun(ctx context.Context, run domain.Automation
 		_, err = store.CompleteAutomationRun(ctx, run.ID, now)
 	case session.IsTerminated:
 		_, err = store.FailAutomationRun(ctx, run.ID, run.ErrorMessage, now)
+	case run.Closing():
+		// The scheduler is still closing it, and its outcome is decided.
 	case session.Activity.State == domain.ActivityExited:
 		err = s.failExitedManualRun(ctx, store, run, session, now)
 	}

@@ -2300,7 +2300,18 @@ func (s *Store) CleanupOwnedControllerWork(
 	keepHeldQueue bool,
 	now time.Time,
 ) (owned bool, err error) {
-	return s.cleanupOwnedControllerWorkWithMode(ctx, session, conversationID, generation, now, keepHeldQueue, false)
+	return s.cleanupOwnedControllerWorkWithMode(ctx, session, conversationID, generation, now, keepHeldQueue, false, false)
+}
+
+// CleanupOwnedControllerWorkKeepingWaiting settles owned work like a stop, but
+// leaves every message the agent never received waiting.
+func (s *Store) CleanupOwnedControllerWorkKeepingWaiting(
+	ctx context.Context,
+	session domain.SessionID,
+	conversationID, generation string,
+	now time.Time,
+) (owned bool, err error) {
+	return s.cleanupOwnedControllerWorkWithMode(ctx, session, conversationID, generation, now, false, false, true)
 }
 
 // CleanupOwnedControllerWorkForQuit settles owned work during an explicit
@@ -2312,7 +2323,7 @@ func (s *Store) CleanupOwnedControllerWorkForQuit(
 	conversationID, generation string,
 	now time.Time,
 ) (owned bool, err error) {
-	return s.cleanupOwnedControllerWorkWithMode(ctx, session, conversationID, generation, now, false, true)
+	return s.cleanupOwnedControllerWorkWithMode(ctx, session, conversationID, generation, now, false, true, false)
 }
 
 func (s *Store) cleanupOwnedControllerWorkWithMode(
@@ -2320,10 +2331,10 @@ func (s *Store) cleanupOwnedControllerWorkWithMode(
 	session domain.SessionID,
 	conversationID, generation string,
 	now time.Time,
-	keepHeldQueue, interruptOnQuit bool,
+	keepHeldQueue, interruptOnQuit, keepWaiting bool,
 ) (owned bool, err error) {
 	if q, ok := ctx.Value(conversationProjectionTxKey{}).(*gen.Queries); ok && q != nil {
-		return cleanupOwnedControllerWork(ctx, q, session, conversationID, generation, now, keepHeldQueue, interruptOnQuit)
+		return cleanupOwnedControllerWork(ctx, q, session, conversationID, generation, now, keepHeldQueue, interruptOnQuit, keepWaiting)
 	}
 
 	s.writeMu.Lock()
@@ -2332,7 +2343,7 @@ func (s *Store) cleanupOwnedControllerWorkWithMode(
 	err = s.inTx(ctx, "clean up owned Chat controller work", func(q *gen.Queries) error {
 		var cleanupErr error
 		owned, cleanupErr = cleanupOwnedControllerWork(
-			ctx, q, session, conversationID, generation, now, keepHeldQueue, interruptOnQuit)
+			ctx, q, session, conversationID, generation, now, keepHeldQueue, interruptOnQuit, keepWaiting)
 		return cleanupErr
 	})
 	return owned, err
@@ -2433,7 +2444,7 @@ func cleanupOwnedControllerWork(
 	session domain.SessionID,
 	conversationID, generation string,
 	now time.Time,
-	keepHeldQueue, interruptOnQuit bool,
+	keepHeldQueue, interruptOnQuit, keepWaiting bool,
 ) (bool, error) {
 	owner, err := q.GetSession(ctx, session)
 	if err != nil {
@@ -2475,7 +2486,9 @@ func cleanupOwnedControllerWork(
 		}
 	} else {
 		var heldConversationID string
-		if keepHeldQueue && currentOwner {
+		if keepWaiting && currentOwner {
+			heldConversationID = conversationID
+		} else if keepHeldQueue && currentOwner {
 			heldConversationID, err = heldQueueForSettlement(ctx, q, conversationID, now)
 			if err != nil {
 				return false, err
