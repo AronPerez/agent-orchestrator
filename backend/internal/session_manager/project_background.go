@@ -41,13 +41,7 @@ func (m *Manager) ProjectOrchestratorAgent(ctx context.Context, projectID domain
 	if err != nil {
 		return ports.ProjectAgent{}, errors.Errorf("list sessions for %s: %w", projectID, err)
 	}
-	var running domain.SessionRecord
-	for _, rec := range sessions {
-		if rec.Kind == domain.KindOrchestrator && !rec.IsTerminated && (running.ID == "" || rec.CreatedAt.After(running.CreatedAt)) {
-			running = rec
-		}
-	}
-	if running.ID != "" {
+	if running, ok := domain.ActiveOrchestrator(sessions); ok {
 		return ports.ProjectAgent{ProjectID: projectID, SessionID: running.ID, Harness: running.Harness, Model: running.Metadata.Model, OwnSettings: own}, nil
 	}
 	harness := effectiveHarness("", domain.KindOrchestrator, project.Config)

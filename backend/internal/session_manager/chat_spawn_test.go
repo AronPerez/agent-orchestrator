@@ -4120,6 +4120,24 @@ func TestProjectBackgroundTaskRunsAsTheRunningOrchestratorWithoutASession(t *tes
 	}
 }
 
+func TestProjectOrchestratorAgentPassesOverAnExitedOrchestrator(t *testing.T) {
+	m, st, _ := newChatManager(t, &recordingLauncher{})
+	st.sessions["mer-2"] = domain.SessionRecord{ID: "mer-2", ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex, CreatedAt: time.Now(), Activity: domain.Activity{State: domain.ActivityExited}}
+
+	agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+	want := ports.ProjectAgent{ProjectID: chatTestProject, Harness: domain.HarnessClaudeCode}
+	if err != nil || agent != want {
+		t.Fatalf("only an exited one: %+v, %v; want %+v", agent, err, want)
+	}
+
+	st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessClaudeCode, CreatedAt: time.Now().Add(-time.Hour)}
+	agent, err = m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+	want.SessionID = "mer-1"
+	if err != nil || agent != want {
+		t.Fatalf("an older live one: %+v, %v; want %+v", agent, err, want)
+	}
+}
+
 func TestProjectBackgroundTaskWithoutAnOrchestratorUsesWhatOneWouldStartWith(t *testing.T) {
 	for _, tt := range []struct {
 		name, configured, saved, want string
