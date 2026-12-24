@@ -15,12 +15,13 @@ type settledTurnStore interface {
 
 // resumeAfterLiveReconnect picks up what a daemon that stopped between a turn's
 // end and the next drain left to do on an idle agent: nothing else starts those
-// waiting messages.
-func (s *Service) resumeAfterLiveReconnect(ctx context.Context, c *Controller) {
+// waiting messages. sentDuring says a message was sent during the turn that has
+// just ended.
+func (s *Service) resumeAfterLiveReconnect(ctx context.Context, c *Controller, sentDuring bool) {
 	if c.busy() {
 		return
 	}
-	if c.reconnectReleasesQueue(ctx) && !s.otherWriterHasChat(ctx, c) {
+	if c.reconnectReleasesQueue(ctx, sentDuring) && !s.otherWriterHasChat(ctx, c) {
 		// The drain refreshes a stale endpoint first, then sends.
 		c.triggerDrain()
 		return
@@ -35,14 +36,25 @@ func (s *Service) resumeAfterLiveReconnect(ctx context.Context, c *Controller) {
 // it ends. Call before c.start.
 func (s *Service) watchUnrecordedTurn(c *Controller) {
 	if agent, ok := c.conv.(ports.ChatLiveTurnReporter); ok && agent.LiveTurnActive() {
-		c.onUnrecordedTurnCompleted = func() { s.resumeAfterLiveReconnect(c.bgCtx, c) }
+		c.onUnrecordedTurnCompleted = func(sentDuring bool) { s.resumeAfterLiveReconnect(c.bgCtx, c, sentDuring) }
 	}
+}
+
+// inUnrecordedTurn reports that the agent is still in the turn watchUnrecordedTurn
+// saw. busy does not know of it, and a message sent now would join that turn, so
+// nothing is sent until it ends.
+func (c *Controller) inUnrecordedTurn() bool {
+	if c.onUnrecordedTurnCompleted == nil {
+		return false
+	}
+	agent, ok := c.conv.(ports.ChatLiveTurnReporter)
+	return ok && agent.LiveTurnActive()
 }
 
 // reconnectReleasesQueue reports that messages wait and nothing holds them. Only
 // a completed turn releases them, as when one ends: a failed or stopped turn
 // leaves them held, and stores no hold to say so.
-func (c *Controller) reconnectReleasesQueue(ctx context.Context) bool {
+func (c *Controller) reconnectReleasesQueue(ctx context.Context, sentDuring bool) bool {
 	// With nothing waiting, a drain would only keep a Send that has to reload
 	// the chat from stopping the agent.
 	if _, err := c.store.NextQueuedTurn(ctx, c.conversation.ID); err != nil {
@@ -53,6 +65,11 @@ func (c *Controller) reconnectReleasesQueue(ctx context.Context) bool {
 	}
 	if agent, ok := c.conv.(ports.ChatLiveTurnReporter); ok && agent.LiveTurnActive() {
 		return false
+	}
+	// A message sent during that turn releases a hold, as one sent during a
+	// recorded turn does.
+	if sentDuring {
+		return true
 	}
 	store, ok := c.store.(settledTurnStore)
 	if !ok {
