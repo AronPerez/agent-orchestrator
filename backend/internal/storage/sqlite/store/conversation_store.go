@@ -3556,6 +3556,8 @@ func (s *Store) ReserveQueuedTurnForPromotion(
 		TurnID: row.ID, Text: row.Text, ClientMessageID: row.ClientMessageID,
 		Origin: row.Origin, AuthoredByUser: row.AuthoredByUser != 0,
 		DeliveryContentJSON: row.DeliveryContentJson,
+		SenderSessionID:     row.SenderSessionID,
+		SenderProjectID:     row.SenderProjectID,
 		SenderDisplayName:   row.SenderDisplayName,
 	}, nil
 }

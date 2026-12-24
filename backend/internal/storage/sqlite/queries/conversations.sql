@@ -1882,6 +1882,8 @@ SELECT conversation_turns.id,
        conversation_messages.origin,
        conversation_messages.authored_by_user,
        conversation_messages.delivery_content_json,
+       conversation_messages.sender_session_id,
+       conversation_messages.sender_project_id,
        conversation_messages.sender_display_name
 FROM conversation_turns
 JOIN conversation_messages
