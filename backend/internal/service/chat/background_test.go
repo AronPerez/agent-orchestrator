@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -297,4 +299,133 @@ func TestRunBackgroundTaskForwardsImagesOnlyWhenSupported(t *testing.T) {
 			t.Fatal("unsupported provider should not receive a turn with no input")
 		}
 	})
+}
+
+// slowStartDriver holds Start open, as a provider host that is still coming up.
+type slowStartDriver struct {
+	fakeDriver
+	starting chan context.Context
+	release  chan struct{}
+}
+
+func (d slowStartDriver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.ChatConversation, error) {
+	d.starting <- ctx
+	<-d.release
+	return d.fakeDriver.Start(ctx, cfg)
+}
+
+func TestRunBackgroundTaskStopsAProviderStillStartingWhenTheRequestEnds(t *testing.T) {
+	conversation := &backgroundTestConversation{terminatingConversation: &terminatingConversation{fakeConversation: newFakeConversation()}}
+	driver := slowStartDriver{fakeDriver: fakeDriver{conv: conversation}, starting: make(chan context.Context, 1), release: make(chan struct{})}
+	service := chatsvc.New(chatsvc.Options{Drivers: fakeRegistry{driver: driver}, NewID: func() string { return "task" }})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := service.RunBackgroundTask(ctx, domain.HarnessClaudeCode, ports.ChatStartConfig{}, "Fix the renderer")
+		done <- err
+	}()
+	startCtx := <-driver.starting
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want the request's cancellation", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a closed request waited for the provider to start")
+	}
+	if err := startCtx.Err(); err != nil {
+		t.Fatalf("start was cut short (%v), which can leave its host running", err)
+	}
+	close(driver.release)
+	for deadline := time.Now().Add(5 * time.Second); !conversation.terminated.Load(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a provider that started after the request ended was left running")
+		}
+	}
+	if sent := conversation.sentMessages(); len(sent) != 0 {
+		t.Fatalf("a closed request still sent a turn: %#v", sent)
+	}
+}
+
+type failedBackgroundConversation struct {
+	*backgroundTestConversation
+	end ports.ChatEvent
+}
+
+func (c *failedBackgroundConversation) StartDeferredTurn(providerTurnID string) error {
+	end := c.end
+	end.ProviderTurnID = providerTurnID
+	c.emit(end)
+	return nil
+}
+
+func TestRunBackgroundTaskKeepsWhyTheProviderFailed(t *testing.T) {
+	signedOut := ports.NewChatProviderFailure("Please sign in", "", ports.ErrChatAuthRequired)
+	limited := ports.NewChatProviderFailure("You've hit your limit · resets 3pm (UTC)", "", nil)
+	for _, tt := range []struct {
+		name string
+		end  ports.ChatEvent
+		want error
+	}{
+		{"signed out", ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, TurnState: domain.TurnStateFailed, Err: signedOut}, ports.ErrChatAuthRequired},
+		{"usage limit", ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, TurnState: domain.TurnStateFailed, Err: limited}, ports.ErrChatUsageLimited},
+		{"usage limit as an error event", ports.ChatEvent{Kind: ports.ChatEventError, Err: limited}, ports.ErrChatUsageLimited},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			conversation := &failedBackgroundConversation{
+				backgroundTestConversation: &backgroundTestConversation{terminatingConversation: &terminatingConversation{fakeConversation: newFakeConversation()}},
+				end:                        tt.end,
+			}
+			service := chatsvc.New(chatsvc.Options{Drivers: fakeRegistry{driver: fakeDriver{conv: conversation}}, NewID: func() string { return "task" }})
+			_, err := service.RunBackgroundTask(context.Background(), domain.HarnessClaudeCode, ports.ChatStartConfig{}, "Fix the renderer")
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("error = %v, want %v", err, tt.want)
+			}
+			if !conversation.terminated.Load() {
+				t.Fatal("background provider was not terminated")
+			}
+		})
+	}
+}
+
+type unstartedDriver struct{ fakeDriver }
+
+func (unstartedDriver) Start(context.Context, ports.ChatStartConfig) (ports.ChatConversation, error) {
+	return nil, ports.ErrChatRecoveryInconclusive
+}
+
+func TestRunBackgroundTaskStopsTheHostAFailedStartLeftBehind(t *testing.T) {
+	stops := make(chan domain.SessionID, 8)
+	var attempts atomic.Int32
+	service := chatsvc.New(chatsvc.Options{
+		Drivers: fakeRegistry{driver: unstartedDriver{}},
+		NewID:   func() string { return "task" },
+		StopProviderHost: func(_ context.Context, id domain.SessionID) error {
+			stops <- id
+			if attempts.Add(1) < 3 {
+				return errors.New("the host has not published itself yet")
+			}
+			return nil
+		},
+	})
+	_, err := service.RunBackgroundTask(context.Background(), domain.HarnessClaudeCode, ports.ChatStartConfig{}, "Fix the renderer")
+	if !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+		t.Fatalf("error = %v", err)
+	}
+	for attempt := range 3 {
+		select {
+		case id := <-stops:
+			if id != "background-task" {
+				t.Fatalf("stopped %q, want the run's own host", id)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("stopped trying after %d attempts", attempt)
+		}
+	}
+	select {
+	case <-stops:
+		t.Fatal("kept stopping a host that was confirmed gone")
+	case <-time.After(time.Second):
+	}
 }

@@ -99,6 +99,11 @@ func (m *Manager) startTaskNaming(cfg ports.SpawnConfig, rec domain.SessionRecor
 			done <- fallback
 			return
 		}
+		if err := m.checkOneOffRun(namingCtx, cfg.ProjectID, rec.Harness); err != nil {
+			m.logger.Info("task naming", "sessionID", rec.ID, "generated", false, "error", err)
+			done <- fallback
+			return
+		}
 		content := m.taskNamingAttachments(namingCtx, rec.ID, cfg.Attachments)
 		if strings.TrimSpace(prompt) == "" && len(content) == 0 {
 			done <- fallback
