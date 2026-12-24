@@ -1215,7 +1215,7 @@ type SpawnSessionRequest struct {
 	// AwaitResult says the sender reads the subagent's result itself, so it
 	// need not be able to receive it.
 	AwaitResult bool                `json:"awaitResult,omitempty"`
-	Harness     domain.AgentHarness `json:"harness,omitempty" enum:"claude-code,codex,aider,opencode,opencode-v2,grok,droid,amp,agy,crush,cursor,qwen,gemini,copilot,goose,auggie,continue,devin,cline,kimi,muse,kiro,kilocode,vibe,pi,kimchi,omp,fx,prime-agent,autohand,unreal-agent,codewhale,mimo-code,minimax-code,deepseek-harness,openhands,command-code,mastra-code,docker-agent,memcode,hermes,stakpak,open-interpreter,tau"`
+	Harness     domain.AgentHarness `json:"harness,omitempty" enum:"claude-code,codex,aider,opencode,opencode-v2,grok,droid,amp,agy,crush,cursor,qwen,gemini,copilot,goose,auggie,continue,devin,cline,kimi,muse,kiro,kilocode,vibe,pi,kimchi,omp,fx,prime-agent,autohand,unreal-agent,codewhale,mimo-code,minimax-code,deepseek-harness,openhands,command-code,mastra-code,docker-agent,memcode,hermes,stakpak,open-interpreter,tau,perplexity,freebuff"`
 	Branch      string              `json:"branch,omitempty"`
 	// BaseBranch starts the session's branch from this branch instead of the
 	// project's default, to stack its work on another pull request.
@@ -2117,6 +2117,9 @@ type SendSessionMessageResponse struct {
 	SessionID domain.SessionID `json:"sessionId"`
 	URL       string           `json:"url,omitempty" description:"Link that opens this session in the Orchestrator desktop app on this computer."`
 	Message   string           `json:"message"`
+	// Delivery is what the daemon knew about the message when it answered. It is
+	// omitted by older daemons; a client treats that as accepted.
+	Delivery string `json:"delivery,omitempty" enum:"seen_active,dispatched,queued,accepted" description:"What the daemon knew when it answered: seen_active, a terminal agent was seen taking the message up; dispatched, a Chat turn was started with it, which the provider can still refuse; queued, it is held behind the running turn, a sleeping session, or an interface handoff, and its delivery is not confirmed; accepted, it was written or recorded with no signal that the agent took it up. None of these means the agent acted on it."`
 }
 
 // DelegateTaskRequest is the body of POST /api/v1/orchestrators/delegate.
@@ -2132,7 +2135,7 @@ type DelegateTaskRequest struct {
 	// BaseBranch starts the worker from this branch instead of the project's
 	// default, to stack its work on another pull request.
 	BaseBranch string              `json:"baseBranch,omitempty" maxLength:"255"`
-	Agent      domain.AgentHarness `json:"agent,omitempty" enum:"claude-code,codex,aider,opencode,opencode-v2,grok,droid,amp,agy,crush,cursor,qwen,gemini,copilot,goose,auggie,continue,devin,cline,kimi,muse,kiro,kilocode,vibe,pi,kimchi,omp,fx,prime-agent,autohand,unreal-agent,codewhale,mimo-code,minimax-code,deepseek-harness,openhands,command-code,mastra-code,docker-agent,memcode,hermes,stakpak,open-interpreter,tau,fake"`
+	Agent      domain.AgentHarness `json:"agent,omitempty" enum:"claude-code,codex,aider,opencode,opencode-v2,grok,droid,amp,agy,crush,cursor,qwen,gemini,copilot,goose,auggie,continue,devin,cline,kimi,muse,kiro,kilocode,vibe,pi,kimchi,omp,fx,prime-agent,autohand,unreal-agent,codewhale,mimo-code,minimax-code,deepseek-harness,openhands,command-code,mastra-code,docker-agent,memcode,hermes,stakpak,open-interpreter,tau,perplexity,freebuff,fake"`
 	Model      string              `json:"model,omitempty" maxLength:"256"`
 	// Effort is an explicit, provider-advertised model tuning override. Nil
 	// inherits the project default; an empty string selects the provider default.
@@ -4984,6 +4987,16 @@ type SendConversationMessageRequest struct {
 	// AutomationAuthored preserves automation provenance when a remote sender's
 	// host-local session ID cannot safely identify it on this machine.
 	AutomationAuthored bool `json:"automationAuthored,omitempty"`
+	// BotMentions are the other orchestrators picked in the composer. The message
+	// is also sent to each. Only a picked mention goes here, never text naming one.
+	BotMentions []ConversationBotMentionRequest `json:"botMentions,omitempty" maxItems:"5"`
+}
+
+// ConversationBotMentionRequest names one mentioned orchestrator by its project.
+type ConversationBotMentionRequest struct {
+	ProjectID domain.ProjectID `json:"projectId"`
+	// Name is what the composer showed, used to say which orchestrator was removed.
+	Name string `json:"name,omitempty"`
 }
 
 // ResolveFileReferenceResponse describes the current availability of captured source.
@@ -5348,6 +5361,41 @@ type ResolveConversationApprovalRequest struct {
 type ResolveConversationInputRequest struct {
 	Action  string         `json:"action" enum:"accept,decline,cancel"`
 	Content map[string]any `json:"content,omitempty"`
+}
+
+// AskConversationQuestionsRequest is an agent's ask_user call: questions to
+// show in the chat's question card.
+type AskConversationQuestionsRequest struct {
+	Questions []AskConversationQuestion `json:"questions"`
+}
+
+// AskConversationQuestion is one question of an ask_user call.
+type AskConversationQuestion struct {
+	Question    string                          `json:"question"`
+	Header      string                          `json:"header,omitempty"`
+	Options     []AskConversationQuestionOption `json:"options,omitempty"`
+	MultiSelect bool                            `json:"multiSelect,omitempty"`
+}
+
+// AskConversationQuestionOption is one choice a question offers.
+type AskConversationQuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// AskConversationQuestionsResponse is the user's answer, a skip, or pending
+// when the user has not answered within the wait; a pending question's answer
+// is sent to the agent as the user's next message.
+type AskConversationQuestionsResponse struct {
+	Status    string                          `json:"status" enum:"answered,skipped,pending"`
+	RequestID string                          `json:"requestId,omitempty"`
+	Answers   []AskConversationQuestionAnswer `json:"answers,omitempty"`
+}
+
+// AskConversationQuestionAnswer is the user's answers to one question.
+type AskConversationQuestionAnswer struct {
+	Question string   `json:"question"`
+	Answers  []string `json:"answers"`
 }
 
 // CompactConversationResponse reports a compaction the provider accepted.
@@ -6644,10 +6692,12 @@ type SessionImportResponse struct {
 // DictationStatusResponse reports local model readiness.
 type DictationStatusResponse = dictation.Status
 
-// DictationRequest changes a catalog model, releases it, or cancels its installation.
+// DictationRequest changes a catalog model, releases it, cancels its installation, or sets the shared language.
 type DictationRequest struct {
-	Action string `json:"action" enum:"install,select,delete,cancel,unload"`
-	Model  string `json:"model,omitempty"`
+	Action   string `json:"action" enum:"install,select,delete,cancel,unload,language"`
+	Model    string `json:"model,omitempty"`
+	Language string `json:"language,omitempty"`
+	IfUnset  bool   `json:"ifUnset,omitempty"`
 }
 
 // SessionForkOptionsResponse is the body of GET /sessions/{sessionId}/fork-options.

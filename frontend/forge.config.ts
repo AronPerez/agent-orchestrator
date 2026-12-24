@@ -1,9 +1,7 @@
 import type { ForgeConfig } from "@electron-forge/shared-types";
-import { AutoUnpackNativesPlugin } from "@electron-forge/plugin-auto-unpack-natives";
 import { VitePlugin } from "@electron-forge/plugin-vite";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
-import { rebuild } from "@electron/rebuild";
 import electronPackage from "electron/package.json";
 import electronChecksums from "electron/checksums.json";
 import appPackage from "./package.json";
@@ -20,7 +18,6 @@ import { BUNDLED_TMUX_VERSION } from "./scripts/tmux-version.mjs";
 import { checkMacDmgLayout } from "./scripts/build-mac-dmg.mjs";
 import { buildSwiftHelper } from "./scripts/swift-helper-cache.mjs";
 import { assertPackagingNode } from "./scripts/packaging-node-guard.mjs";
-import { SOURCE_ONLY_NATIVE_REBUILD, prepareBetterSqlite3 } from "./scripts/packaging-downloads.fork.mjs";
 
 // Before anything else: a Node newer than 24 makes `electron-forge package`
 // stop silently with no app and exit 0. See scripts/packaging-node-guard.mjs.
@@ -58,46 +55,12 @@ const SESSION_PROTOCOL = {
 	schemes: ["ao"],
 };
 const SESSION_PROTOCOL_MIME_TYPE = "x-scheme-handler/ao";
-const PACKAGED_EXTERNAL_DEPENDENCIES = [
-	"/node_modules/better-sqlite3",
-	"/node_modules/bindings",
-	"/node_modules/file-uri-to-path",
-];
 
 function ignoreFromVitePackage(file: string): boolean {
 	if (!file) return false;
 	// Release source maps are uploaded to Sentry, never shipped (vite.sentry.ts).
 	if (file.startsWith("/.vite")) return file.endsWith(".map");
-	if (file === "/node_modules") return false;
-	return !PACKAGED_EXTERNAL_DEPENDENCIES.some(
-		(dependency) => file === dependency || file.startsWith(`${dependency}/`),
-	);
-}
-
-async function prepareNativeDependencies(platform: NodeJS.Platform, arch: string): Promise<void> {
-	// Reuse a machine-wide build when its key (Electron version and ABI, arch,
-	// module version, source hash) matches and it loads under the target
-	// Electron; otherwise rebuild. See scripts/native-module-cache.mjs.
-	await prepareBetterSqlite3({
-		moduleDir: path.resolve("node_modules", "better-sqlite3"),
-		electronDir: path.resolve("node_modules", "electron"),
-		platform,
-		arch,
-		electronVersion: electronPackage.version,
-		// Rebuild in the source tree, where prebuild-install and its helper
-		// packages are available. The Vite package intentionally carries only the
-		// resulting native runtime, not the install-time download toolchain.
-		rebuild: () =>
-			rebuild({
-				...SOURCE_ONLY_NATIVE_REBUILD,
-				buildPath: process.cwd(),
-				electronVersion: electronPackage.version,
-				platform,
-				arch,
-				onlyModules: ["better-sqlite3"],
-				force: true,
-			}),
-	});
+	return true;
 }
 
 // got, which @electron/get downloads Electron with, has no default timeout, and
@@ -215,6 +178,8 @@ export function extraResourcesForPlatform(platform: NodeJS.Platform): string[] {
 		"assets/trayAwakeIconTemplate.png",
 		"assets/trayAwakeIconTemplate@2x.png",
 		"assets/trayAwakeIcon.LICENSE",
+		// MPL-2.0 code in the presentation viewer: its notice and where its source is.
+		"assets/mtx-decompressor.LICENSE",
 		"app-update.yml",
 	];
 }
@@ -273,10 +238,6 @@ function parseReleaseRepo(value: string | undefined): { owner: string; name: str
 const config: ForgeConfig = {
 	packagerConfig: {
 		asar: true,
-		// The Vite plugin normally packages only .vite. better-sqlite3 must stay
-		// external so Electron can load its native binary, so include its minimal
-		// runtime dependency tree explicitly; AutoUnpackNativesPlugin then places
-		// the .node binary outside app.asar.
 		ignore: ignoreFromVitePackage,
 		appBundleId: "dev.agent-orchestrator.desktop",
 		download: electronDownloadOptions(),
@@ -356,7 +317,6 @@ const config: ForgeConfig = {
 		// and macOS reports the app as "damaged". owner/repo are baked from
 		// AO_RELEASE_REPO at build time.
 		prePackage: async (_forgeConfig, platform, arch) => {
-			await prepareNativeDependencies(platform as NodeJS.Platform, arch);
 			if (platform === "darwin") {
 				// Each helper is restored from the build cache when nothing it reads
 				// changed (scripts/swift-helper-cache.mjs); otherwise its script runs.
@@ -386,19 +346,6 @@ const config: ForgeConfig = {
 				"",
 			].join("\n");
 			writeFileSync("app-update.yml", yml);
-		},
-		packageAfterPrune: async (_forgeConfig, buildPath) => {
-			const nativeModule = path.join(
-				buildPath,
-				"node_modules",
-				"better-sqlite3",
-				"build",
-				"Release",
-				"better_sqlite3.node",
-			);
-			if (!existsSync(nativeModule)) {
-				throw new Error("Packaged app is missing the better-sqlite3 native runtime");
-			}
 		},
 		// Assert the native resource survived Electron Packager's copy/asar/sign
 		// pipeline. A source build succeeding is not enough: a missing extraResource
@@ -491,7 +438,7 @@ const config: ForgeConfig = {
 			return makeResults;
 		},
 	},
-	rebuildConfig: SOURCE_ONLY_NATIVE_REBUILD,
+	rebuildConfig: { onlyModules: [] },
 	makers: [
 		// Windows installer: NSIS via electron-builder (see makers/maker-nsis.ts).
 		// Replaces Squirrel.Windows, which only does per-user installs with no
@@ -596,7 +543,6 @@ const config: ForgeConfig = {
 		},
 	],
 	plugins: [
-		new AutoUnpackNativesPlugin({}),
 		new VitePlugin({
 			build: [
 				{ entry: "src/main.ts", config: "vite.main.config.ts", target: "main" },

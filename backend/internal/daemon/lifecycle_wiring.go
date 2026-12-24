@@ -1049,6 +1049,10 @@ func (c chatLauncher) SendIfIdle(ctx context.Context, id domain.SessionID, msg p
 	return c.svc.SendIfIdle(ctx, id, msg)
 }
 
+func (c chatLauncher) RelaySessionChatTurnState(ctx context.Context, id domain.SessionID, text, clientMessageID string, options ports.MessageDeliveryOptions) (string, domain.TurnState, error) {
+	return c.svc.RelaySessionChatTurnState(ctx, id, text, clientMessageID, options)
+}
+
 func (c chatLauncher) QueueChatPrompt(ctx context.Context, id domain.SessionID, text string, sender domain.SessionID) (string, error) {
 	turn, err := c.svc.QueueUserMessage(ctx, id, ports.ChatUserMessage{
 		Text:               text,
