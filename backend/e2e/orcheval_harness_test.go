@@ -603,6 +603,24 @@ func (l *orchEvalLab) tell(sessionID, text string) {
 	}, nil)
 }
 
+// conversationPage is one read of a conversation: only its newest entries.
+type conversationPage struct {
+	snapshot
+	OldestSequence int64 `json:"oldestSequence"`
+	HasMoreBefore  bool  `json:"hasMoreBefore"`
+}
+
+// reachBack adds to the newest page the older ones it takes to reach afterSeq.
+func reachBack(page conversationPage, afterSeq int64, older func(before int64) conversationPage) snapshot {
+	all := page.snapshot
+	for page.HasMoreBefore && page.OldestSequence > afterSeq+1 {
+		page = older(page.OldestSequence)
+		all.Messages = append(page.Messages, all.Messages...)
+		all.Activities = append(page.Activities, all.Activities...)
+	}
+	return all
+}
+
 // settle waits until the orchestrator has replied to something newer than
 // afterSeq and then stayed quiet, so a chain of turns counts as one reply.
 func (l *orchEvalLab) settle(sessionID string, afterSeq int64, timeout time.Duration) (snapshot, error) {
@@ -610,12 +628,14 @@ func (l *orchEvalLab) settle(sessionID string, afterSeq int64, timeout time.Dura
 	deadline := time.Now().Add(timeout)
 	var last snapshot
 	lastSeq, changed := int64(-1), time.Now()
+	path := "/sessions/" + sessionID + "/conversation"
 	for time.Now().Before(deadline) {
-		var s snapshot
-		if status, err := l.d.call(http.MethodGet, "/sessions/"+sessionID+"/conversation", nil, &s); err != nil || status != http.StatusOK {
+		var page conversationPage
+		if status, err := l.d.call(http.MethodGet, path, nil, &page); err != nil || status != http.StatusOK {
 			time.Sleep(time.Second)
 			continue
 		}
+		s := page.snapshot
 		last = s
 		if s.LatestSequence != lastSeq {
 			lastSeq, changed = s.LatestSequence, time.Now()
@@ -624,7 +644,10 @@ func (l *orchEvalLab) settle(sessionID string, afterSeq int64, timeout time.Dura
 			return s, fmt.Errorf("the agent is waiting on an approval: %s", trim(pending.Summary, 120))
 		}
 		if s.LatestSequence > afterSeq && !conversationBusy(s) && time.Since(changed) >= quiet {
-			return s, nil
+			return reachBack(page, afterSeq, func(before int64) (older conversationPage) {
+				l.d.mustCall(http.MethodGet, fmt.Sprintf("%s?beforeSequence=%d", path, before), http.StatusOK, nil, &older)
+				return older
+			}), nil
 		}
 		time.Sleep(time.Second)
 	}

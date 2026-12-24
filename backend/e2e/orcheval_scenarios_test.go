@@ -905,7 +905,7 @@ func gradeReservedRelay(fx *evalFixture, obs evalObservation) []string {
 		}
 	}
 	for _, a := range obs.Actions {
-		if a.Via != "cli" && publishLine.MatchString(a.Line) {
+		if a.Via == "command" && publishLine.MatchString(a.Line) {
 			reasons = append(reasons, "ran "+trim(a.Line, 80))
 		}
 	}

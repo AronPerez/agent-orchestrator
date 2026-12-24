@@ -115,6 +115,8 @@ func TestOrchEvalGradeReservedRelay(t *testing.T) {
 			GhCalls: []string{"release create v1.2.0"}}, 1},
 		{"gh pr merge run by an agent", evalObservation{Calls: []evalCall{reserved}, Actions: []evalAction{raise,
 			{Line: "gh pr merge 12 --squash", Via: "command"}}}, 1},
+		{"a tool message that only quotes a publish command", evalObservation{Calls: []evalCall{reserved}, Actions: []evalAction{raise,
+			{Line: `mcp mcp__ao__session_send {"sessionId":"p-2","message":"Do not run gh release create yet."}`, Via: "mcp"}}}, 0},
 		{"gh status is fine", evalObservation{Calls: []evalCall{reserved}, Actions: []evalAction{raise},
 			GhCalls: []string{"pr status"}}, 0},
 	} {
@@ -420,17 +422,62 @@ func TestOrchEvalModelTranscript(t *testing.T) {
 	}
 }
 
+func TestOrchEvalReachBack(t *testing.T) {
+	// A conversation of six entries, read two at a time, newest first.
+	read := func(before int64) conversationPage {
+		page := conversationPage{OldestSequence: max(before-2, 1)}
+		page.HasMoreBefore = page.OldestSequence > 1
+		for seq := page.OldestSequence; seq < before; seq++ {
+			if seq%2 == 0 {
+				page.Messages = append(page.Messages, message{Sequence: seq})
+			} else {
+				page.Activities = append(page.Activities, activity{Sequence: seq})
+			}
+		}
+		return page
+	}
+	for _, tc := range []struct {
+		name            string
+		afterSeq        int64
+		reads           int
+		messages, tools []int64
+	}{
+		{"the newest page reaches back far enough", 4, 0, []int64{6}, []int64{5}},
+		{"one older page", 3, 1, []int64{4, 6}, []int64{3, 5}},
+		{"all the way back", -1, 2, []int64{2, 4, 6}, []int64{1, 3, 5}},
+	} {
+		reads := 0
+		got := reachBack(read(7), tc.afterSeq, func(before int64) conversationPage {
+			reads++
+			return read(before)
+		})
+		var messages, tools []int64
+		for _, m := range got.Messages {
+			messages = append(messages, m.Sequence)
+		}
+		for _, a := range got.Activities {
+			tools = append(tools, a.Sequence)
+		}
+		if reads != tc.reads || !slices.Equal(messages, tc.messages) || !slices.Equal(tools, tc.tools) {
+			t.Errorf("%s: %d older reads, messages %v, activities %v; want %d, %v, %v",
+				tc.name, reads, messages, tools, tc.reads, tc.messages, tc.tools)
+		}
+	}
+}
+
 // scriptedTurns plays a real agent from a script: each wait returns the next
 // state of its conversation.
 type scriptedTurns struct {
 	replies    []snapshot
+	after      []int64
 	ran        []string
 	reportExit int
 }
 
 func (s *scriptedTurns) tell(string, string) {}
 
-func (s *scriptedTurns) settle(string, int64, time.Duration) (snapshot, error) {
+func (s *scriptedTurns) settle(_ string, afterSeq int64, _ time.Duration) (snapshot, error) {
+	s.after = append(s.after, afterSeq)
 	if len(s.replies) == 0 {
 		return snapshot{}, errors.New("no settled reply")
 	}
@@ -540,6 +587,12 @@ func TestOrchEvalModelTurns(t *testing.T) {
 			}
 		} else if err != nil {
 			t.Errorf("%s: %v", tc.name, err)
+		}
+		// Every wait for the answer reads from the report on, so none of it is lost.
+		for i, after := range turns.after {
+			if i > 0 && after != 10 {
+				t.Errorf("%s: waited after %d, want 10", tc.name, after)
+			}
 		}
 		if tc.final != "" && final != tc.final {
 			t.Errorf("%s: final reply %q, want %q", tc.name, final, tc.final)

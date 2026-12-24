@@ -189,7 +189,7 @@ func modelTurns(turns evalTurns, fx *evalFixture, sc orchScenario, afterSeq int6
 	deadline := time.Now().Add(timeout)
 	answered, err := turns.settle(fx.orchID, split, timeout)
 	for err == nil && !received(answered, split, note) {
-		answered, err = turns.settle(fx.orchID, answered.LatestSequence, time.Until(deadline))
+		answered, err = turns.settle(fx.orchID, split, time.Until(deadline))
 	}
 	more, final := modelTranscript(answered, split)
 	if err != nil {
