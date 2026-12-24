@@ -16,6 +16,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/commandcode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/harnessendpoint"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/pricing"
 	browsersvc "github.com/aoagents/agent-orchestrator/backend/internal/service/browser"
@@ -4226,5 +4227,45 @@ func TestProjectOrchestratorAgentReportsOwnAgentSettingsOfWorkspaceRepos(t *test
 	st.workspaceRepoErr = errors.New("repos unreadable")
 	if _, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject); err == nil {
 		t.Fatal("an unreadable repo list must not read as no settings")
+	}
+}
+
+type failingAccounts struct{ *transitionAccounts }
+
+func (failingAccounts) DefaultLaunchEnv(context.Context, domain.AgentHarness) (map[string]string, error) {
+	return nil, ports.ErrAgentAccountDefaultUnusable
+}
+
+func (failingAccounts) SessionLaunchEnv(context.Context, domain.SessionID, domain.AgentHarness) (map[string]string, error) {
+	return nil, ports.ErrAgentAccountSignedOut
+}
+
+func TestProjectBackgroundTaskRefusesAnAccountItCannotResolve(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		session  domain.SessionID
+		endpoint bool
+		want     error
+	}{
+		{"default account unusable", "", false, ports.ErrAgentAccountDefaultUnusable},
+		{"orchestrator's account unusable", "mer-1", false, ports.ErrAgentAccountSignedOut},
+		{"a custom endpoint brings its own credential", "", true, nil},
+		{"a custom endpoint, with an orchestrator", "mer-1", true, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			launcher := &recordingLauncher{}
+			m, _, _ := newChatManager(t, launcher)
+			m.agentAccounts = failingAccounts{newTransitionAccounts(&[]string{})}
+			if tt.endpoint {
+				if _, err := harnessendpoint.ForDataDir(m.dataDir).Save("claude-code", harnessendpoint.Input{BaseURL: "https://gateway.example.com", APIKey: "sk-endpoint"}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			agent := ports.ProjectAgent{ProjectID: chatTestProject, SessionID: tt.session, Harness: domain.HarnessClaudeCode}
+			_, err := m.RunProjectBackgroundTask(context.Background(), agent, "plan only", "the goal")
+			if !errors.Is(err, tt.want) || (tt.want == nil) != (len(launcher.background) == 1) {
+				t.Fatalf("error = %v after %d runs, want %v", err, len(launcher.background), tt.want)
+			}
+		})
 	}
 }

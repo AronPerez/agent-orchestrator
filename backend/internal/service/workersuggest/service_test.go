@@ -274,6 +274,8 @@ func TestSuggestNamesEachFailure(t *testing.T) {
 	}{
 		{"signed out", "CHAT_AUTH_REQUIRED", fmt.Errorf("start: %w", ports.ErrChatAuthRequired)},
 		{"agent signed out", "CHAT_AUTH_REQUIRED", fmt.Errorf("launch: %w", ports.ErrAgentAuthRequired)},
+		{"default account unusable", "CHAT_AUTH_REQUIRED", fmt.Errorf("agent account: %w", ports.ErrAgentAccountDefaultUnusable)},
+		{"account signed out", "CHAT_AUTH_REQUIRED", fmt.Errorf("agent account: %w", ports.ErrAgentAccountSignedOut)},
 		{"usage limit", "CHAT_USAGE_LIMITED", fmt.Errorf("turn: %w", ports.ErrChatUsageLimited)},
 		{"anything else", "WORKER_SUGGESTIONS_FAILED", errors.New("secret-marker")},
 	} {

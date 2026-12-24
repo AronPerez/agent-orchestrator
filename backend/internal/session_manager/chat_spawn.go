@@ -133,11 +133,11 @@ func (m *Manager) runBackgroundTask(ctx context.Context, id domain.SessionID, sy
 }
 
 func (m *Manager) runRecordBackgroundTask(ctx context.Context, rec domain.SessionRecord, systemPrompt, prompt string, content []ports.ChatContent, run func(context.Context, domain.AgentHarness, ports.ChatStartConfig, string, ...ports.ChatContent) (string, error)) (string, error) {
-	return m.runUnpublishedTask(ctx, rec, systemPrompt, prompt, content, run, m.backgroundTaskUsage)
+	return m.runUnpublishedTask(ctx, rec, systemPrompt, prompt, content, run, m.backgroundTaskUsage, false)
 }
 
-// runUnpublishedTask counts usage on rec only when given a recorder.
-func (m *Manager) runUnpublishedTask(ctx context.Context, rec domain.SessionRecord, systemPrompt, prompt string, content []ports.ChatContent, run func(context.Context, domain.AgentHarness, ports.ChatStartConfig, string, ...ports.ChatContent) (string, error), usage BackgroundTaskUsage) (string, error) {
+// runUnpublishedTask counts usage only with a recorder; requireAccount refuses an unresolved account.
+func (m *Manager) runUnpublishedTask(ctx context.Context, rec domain.SessionRecord, systemPrompt, prompt string, content []ports.ChatContent, run func(context.Context, domain.AgentHarness, ports.ChatStartConfig, string, ...ports.ChatContent) (string, error), usage BackgroundTaskUsage, requireAccount bool) (string, error) {
 	releaseHarness, err := m.beginHarnessUse(rec.Harness)
 	if err != nil {
 		return "", err
@@ -162,12 +162,19 @@ func (m *Manager) runUnpublishedTask(ctx context.Context, rec domain.SessionReco
 	config := ports.AgentConfig{
 		Model: rec.Metadata.Model, Effort: rec.Metadata.Effort, Permissions: backgroundTaskPermissions(rec.Harness),
 	}
-	env, err := m.runtimeEnvForHarness(rec.ID, rec.ProjectID, rec.IssueID, nil, rec.Harness)
-	if err != nil {
-		return "", err
+	env, accountErr := m.runtimeEnvChecked(rec.ID, rec.ProjectID, rec.IssueID, nil, m.accountOverride(rec.ID), rec.Harness)
+	if env == nil {
+		return "", accountErr
 	}
 	if rec.ID == "" {
-		m.addDefaultAccountEnv(ctx, rec.Harness, env)
+		accountErr = m.addDefaultAccountEnv(ctx, rec.Harness, env)
+	}
+	if accountErr != nil {
+		// A custom endpoint brings its own credential, so the account does not decide who pays.
+		if requireAccount && !m.hasCustomEndpoint(rec.Harness) {
+			return "", errors.Errorf("agent account: %w", accountErr)
+		}
+		m.logger.Warn("background task agent account env incomplete", "sessionID", rec.ID, "error", accountErr)
 	}
 	if m.agents != nil {
 		if agent, found := m.agents.Agent(rec.Harness); found {

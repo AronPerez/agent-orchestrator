@@ -191,7 +191,8 @@ func failure(ctx context.Context, id domain.ProjectID, err error) error {
 		return ctx.Err()
 	case errors.Is(err, errUnreadable):
 		return apierr.Unavailable("WORKER_SUGGESTIONS_UNREADABLE", "The agent's reply could not be read")
-	case errors.Is(err, ports.ErrChatAuthRequired), errors.Is(err, ports.ErrAgentAuthRequired):
+	case errors.Is(err, ports.ErrChatAuthRequired), errors.Is(err, ports.ErrAgentAuthRequired),
+		errors.Is(err, ports.ErrAgentAccountDefaultUnusable), errors.Is(err, ports.ErrAgentAccountSignedOut):
 		return apierr.Conflict("CHAT_AUTH_REQUIRED", "The agent is signed out", nil)
 	case errors.Is(err, ports.ErrChatUsageLimited):
 		return apierr.Conflict("CHAT_USAGE_LIMITED", "The agent's account is at its usage limit", nil)

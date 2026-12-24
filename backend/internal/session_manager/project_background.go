@@ -108,28 +108,32 @@ func (m *Manager) RunProjectBackgroundTask(ctx context.Context, agent ports.Proj
 	return m.runUnpublishedTask(ctx, domain.SessionRecord{
 		ID: agent.SessionID, ProjectID: agent.ProjectID, Kind: domain.KindOrchestrator,
 		Harness: agent.Harness, Metadata: domain.SessionMetadata{Model: agent.Model},
-	}, systemPrompt, prompt, nil, runner.RunBackgroundTask, nil)
+	}, systemPrompt, prompt, nil, runner.RunBackgroundTask, nil, true)
 }
 
 // addDefaultAccountEnv applies a new session's account; a custom endpoint still wins.
-func (m *Manager) addDefaultAccountEnv(ctx context.Context, harness domain.AgentHarness, env map[string]string) {
+func (m *Manager) addDefaultAccountEnv(ctx context.Context, harness domain.AgentHarness, env map[string]string) error {
 	accounts, ok := m.agentAccounts.(defaultAccountEnv)
 	if !ok {
-		return
+		return nil
 	}
 	accountEnv, err := accounts.DefaultLaunchEnv(ctx, harness)
 	if err != nil {
-		m.logger.Warn("background task agent account env unavailable", "harness", harness, "error", err)
-		return
+		return err
 	}
 	endpointEnv, err := m.loadHarnessEndpointEnv(harness, nil, envKeysCaseInsensitive)
 	if err != nil {
-		m.logger.Warn("background task endpoint unavailable", "harness", harness, "error", err)
-		return
+		return err
 	}
 	for _, values := range []map[string]string{accountEnv, endpointEnv} {
 		for key, value := range values {
 			setProtectedEnv(env, key, value, envKeysCaseInsensitive)
 		}
 	}
+	return nil
+}
+
+func (m *Manager) hasCustomEndpoint(harness domain.AgentHarness) bool {
+	endpointEnv, err := m.loadHarnessEndpointEnv(harness, nil, envKeysCaseInsensitive)
+	return err == nil && len(endpointEnv) > 0
 }
