@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
+import { apiErrorException } from "../lib/api-error-exception";
 import { AUTOMATION_TEMPLATES } from "../lib/automation-templates";
 import { AutomationChangedError } from "../lib/automation-host-error";
 import { CloudCpError } from "../lib/cloud-cp";
@@ -1282,6 +1283,19 @@ describe("AutomationsView", () => {
 		await user.click(runNow);
 		expect(mocks.runLocal).toHaveBeenCalledTimes(2);
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
+	it("shows the daemon's own words when Run now cannot close the last run", async () => {
+		const user = userEvent.setup();
+		const sentence = "The last run could not be closed, so a new one was not started. Try again in a moment. If it keeps failing, restart this computer, then run it again.";
+		mocks.automations = [{ id: "a1", projectId: "demo", displayName: "Morning triage", prompt: "Review", kind: "orchestrator", harness: "codex", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=30;BYSECOND=0", timezone: "UTC", enabled: true, trigger: "schedule" }];
+		mocks.runs = [];
+		// What useRunAutomation throws for the daemon's 409.
+		mocks.runLocal.mockRejectedValueOnce(apiErrorException({ error: "conflict", code: "AGENT_STOP_UNCONFIRMED", message: sentence }));
+		renderView();
+		await openDetails(user, "Morning triage");
+		await user.click(screen.getByRole("button", { name: "Run Morning triage now" }));
+		expect(screen.getByRole("alert").textContent).toBe(sentence);
 	});
 
 	it("holds Run now while a run is open and offers none for a when-called automation", async () => {

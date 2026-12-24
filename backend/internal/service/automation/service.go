@@ -594,6 +594,12 @@ func (s *Service) RunNow(ctx context.Context, id domain.AutomationID) (domain.Au
 			run.Manual, run.UpdatedAt = true, now
 		}
 	}
+	if errors.Is(err, sessionmanager.ErrAgentStopUnconfirmed) {
+		refused := apierr.Conflict("AGENT_STOP_UNCONFIRMED",
+			"The last run could not be closed, so a new one was not started. Try again in a moment. If it keeps failing, restart this computer, then run it again.", nil)
+		refused.Cause = err
+		return domain.AutomationRun{}, refused
+	}
 	if err != nil {
 		return domain.AutomationRun{}, apierr.Internal("AUTOMATION_RUN_FAILED", "Failed to run automation")
 	}
