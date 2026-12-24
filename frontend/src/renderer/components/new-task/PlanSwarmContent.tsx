@@ -8,6 +8,7 @@ import { labelInlineImages, splitInlineImagePaths } from "../chat/messageAttachm
 import { RequiredAgentField } from "../CreateProjectAgentSheet";
 import { Button } from "../ui/button";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog";
+import { Label } from "../ui/label";
 import { Textarea } from "../ui/textarea";
 import type { SwarmWorker } from "./swarm-request";
 
@@ -60,7 +61,7 @@ export function PlanSwarmContent({ projectName, orchestratorRunning, goal, onSav
 	const workerEditor = editor?.kind === "worker" ? (
 		<div className="flex flex-col gap-2 border-t border-border py-3">
 			<div className="flex items-center justify-between gap-3">
-				<p className="text-sm font-semibold text-foreground">{t("swarm.worker", { number })}</p>
+				<p id={`${id}-worker`} className="text-sm font-semibold text-foreground">{t("swarm.worker", { number })}</p>
 				<RequiredAgentField
 					id={`${id}-agent`}
 					label={t("newTask.agent")}
@@ -72,7 +73,9 @@ export function PlanSwarmContent({ projectName, orchestratorRunning, goal, onSav
 					onChange={(agent) => onEditor({ ...editor, agent })}
 				/>
 			</div>
-			<Textarea autoFocus aria-label={t("swarm.taskFor", { number })} value={editor.task} onChange={(event) => onEditor({ ...editor, task: event.target.value })} />
+			<Label id={`${id}-task-label`} htmlFor={`${id}-task`}>{t("swarm.taskLabel")}</Label>
+			{/* Named by both, so each worker's box can be told apart. */}
+			<Textarea id={`${id}-task`} aria-labelledby={`${id}-worker ${id}-task-label`} autoFocus value={editor.task} onChange={(event) => onEditor({ ...editor, task: event.target.value })} />
 			<div className="flex items-center justify-end gap-2">
 				{editor.index === undefined ? null : (
 					<Button variant="quiet" size="sm" className="mr-auto" onClick={() => {
@@ -121,7 +124,7 @@ export function PlanSwarmContent({ projectName, orchestratorRunning, goal, onSav
 			<div className="flex min-h-0 flex-col">
 				<div className="flex items-center justify-between gap-3 pb-1">
 					<p className="text-control font-medium text-foreground">
-						{workers.length === 0 ? t("swarm.assignments") : t("swarm.requested", { count: workers.length })}
+						{workers.length === 0 ? t("swarm.workersOptional") : t("swarm.requested", { count: workers.length })}
 					</p>
 					<Button variant="quiet" size="sm" disabled={Boolean(editor)} onClick={() => onEditor({ kind: "worker", agent: defaultAgent, task: "" })}>
 						<Plus aria-hidden="true" />

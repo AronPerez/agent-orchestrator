@@ -79,9 +79,12 @@ async function openPlan(user: ReturnType<typeof userEvent.setup>) {
 	return screen.findByRole("dialog", { name: "Plan swarm" });
 }
 
+// Named by the worker and the visible question, so each worker's box can be told apart.
+const taskBox = (number: number) => screen.getByRole("textbox", { name: `Worker ${number} What should this worker do?` });
+
 async function addWorker(user: ReturnType<typeof userEvent.setup>, number: number, task: string) {
 	await press(user, "Add worker");
-	await user.type(screen.getByRole("textbox", { name: `Task for worker ${number}` }), task);
+	await user.type(taskBox(number), task);
 	await press(user, "Save");
 }
 
@@ -151,7 +154,7 @@ describe("planning a swarm", () => {
 
 		expect(dialog).toHaveTextContent("Start swarm opens Reading list’s orchestrator and starts work immediately.");
 		expect(dialog).toHaveTextContent(GOAL);
-		expect(dialog).toHaveTextContent("Assignments (optional)");
+		expect(dialog).toHaveTextContent("Workers (optional)");
 		expect(swarmSends(h.daemon)).toHaveLength(0);
 	});
 
@@ -167,7 +170,8 @@ describe("planning a swarm", () => {
 		expect(dialog).toHaveTextContent("Work starts immediately. Reading list’s orchestrator may change your assignments.");
 
 		await press(user, "Edit worker 1");
-		await user.type(screen.getByRole("textbox", { name: "Task for worker 1" }), " Use two columns.");
+		expect(screen.getByText("What should this worker do?")).toBeVisible();
+		await user.type(taskBox(1), " Use two columns.");
 		await press(user, "Save");
 		await press(user, "Edit worker 2");
 		await press(user, "Remove");
@@ -188,7 +192,7 @@ describe("planning a swarm", () => {
 		expect(screen.queryByRole("button", { name: "Start swarm" })).not.toBeInTheDocument();
 		await user.keyboard("{Escape}");
 
-		expect(screen.getByRole("dialog", { name: "Plan swarm" })).toHaveTextContent("Assignments (optional)");
+		expect(screen.getByRole("dialog", { name: "Plan swarm" })).toHaveTextContent("Workers (optional)");
 		expect(screen.getByRole("button", { name: "Start swarm" })).toBeInTheDocument();
 	});
 

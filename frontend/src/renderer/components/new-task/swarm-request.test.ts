@@ -280,6 +280,21 @@ describe("checking whether a swarm started", () => {
 		expect(saved()[KEY]).toMatchObject({ confirmed: true, turnId: "turn-queued" });
 	});
 
+	// "Send now" moves a queued goal into the running turn: the chat stops listing
+	// the message and keeps only a note that it was steered.
+	it.each(["orch-1", "orch-2"])("counts a goal steered into the running turn of %s as received", async (holder) => {
+		const swarm = await loseAndReplace();
+		const { clientMessageId } = saved()[KEY];
+		daemon.activities[holder] = [{ turnId: "turn-running", activityKind: "system", detail: { event: "steer", clientMessageId } }];
+
+		await expect(swarm.checkSwarm(KEY, "orch-2")).resolves.toBe("sent");
+
+		expect(saved()[KEY]).toMatchObject({ confirmed: true });
+		// The running turn's workers are not this swarm's.
+		expect(saved()[KEY]).not.toHaveProperty("turnId");
+		expect(daemon.calls.every((call) => call.method === "GET")).toBe(true);
+	});
+
 	it.each(["chat:orch-1", "chat:orch-2", "session:orch-1"])("keeps the request when the read of %s fails", async (read) => {
 		const swarm = await loseAndReplace();
 		daemon.unreadable = [read];

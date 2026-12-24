@@ -266,6 +266,12 @@ async function findGoal(request: SwarmRequest, sessionId: string): Promise<{ tur
 			if (error || !data) return "unreadable";
 			const goal = data.messages.find((message) => message.clientMessageId === request.clientMessageId);
 			if (goal) return { turnId: goal.turnId };
+			// "Send now" steers a queued message into the running turn and leaves only this note of it.
+			// No turn id: that turn's workers are not this swarm's.
+			const steered = data.activities.some(
+				(activity) => activity.detail?.event === "steer" && activity.detail.clientMessageId === request.clientMessageId,
+			);
+			if (steered) return {};
 			if (!data.hasMoreBefore || data.messages.some((message) => Date.parse(message.createdAt) < horizon)) return "absent";
 			if (data.oldestSequence === undefined) return "unreadable";
 			beforeSequence = data.oldestSequence;
