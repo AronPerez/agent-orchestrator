@@ -1,10 +1,12 @@
 package lifecycle
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -15,6 +17,21 @@ type commentNoticeFixture struct {
 	m     *Manager
 	st    *chatNoticeStore
 	relay *chatRelay
+	// sendErr is returned by the next sends, after the relay took the message,
+	// or without Chat keeping it when unrecorded is set.
+	sendErr    error
+	unrecorded bool
+}
+
+// Send is the relay, failing with sendErr when that is set.
+func (f *commentNoticeFixture) Send(ctx context.Context, id domain.SessionID, msg string) error {
+	if err := f.relay.Send(ctx, id, msg); err != nil {
+		return err
+	}
+	if f.unrecorded {
+		delete(f.st.turns, f.relay.ids[len(f.relay.ids)-1])
+	}
+	return f.sendErr
 }
 
 var unchangedPR = ports.PRObservation{Fetched: true, URL: donePR}
@@ -31,7 +48,7 @@ func newCommentNoticeFixture(t *testing.T) *commentNoticeFixture {
 
 // restart replaces the Manager: everything it held in memory is gone.
 func (f *commentNoticeFixture) restart() {
-	f.m = New(f.st, f.relay)
+	f.m = New(f.st, f)
 	f.m.SetBatchWindow(time.Hour) // flush runs it, not the timer
 	f.m.SetChatQueue(&fakeChatQueue{})
 }
@@ -172,4 +189,59 @@ func TestLostCommentNoticeIsNotSentOnceTheThreadIsResolved(t *testing.T) {
 	f.poll()
 	f.wantSends(1, "resolved")
 	f.wantSettled("resolved")
+}
+
+// applyFailing is apply while the relay reports an error.
+func (f *commentNoticeFixture) applyFailing() {
+	f.t.Helper()
+	f.sendErr = errors.New("relay failed")
+	if err := f.m.ApplyPRObservation(ctx, "w-1", unchangedPR); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.m.flushFeedback(ctx, "w-1"); !errors.Is(err, f.sendErr) {
+		f.t.Fatalf("flush = %v, want the relay's error", err)
+	}
+	f.sendErr, f.unrecorded = nil, false
+}
+
+// A relay can report an error after Chat already took the message.
+func TestCommentNoticeWhoseSendFailedIsStillOwed(t *testing.T) {
+	t.Run("still waiting in Chat", func(t *testing.T) {
+		f := newCommentNoticeFixture(t)
+		f.applyFailing()
+		f.restart()
+		f.poll()
+		f.wantSends(1, "waiting")
+		f.loseTurn()
+		f.poll()
+		f.wantSends(2, "lost")
+	})
+	t.Run("closed before the agent read it", func(t *testing.T) {
+		f := newCommentNoticeFixture(t)
+		f.relay.state = domain.TurnStateFailed
+		f.applyFailing()
+		f.relay.state = domain.TurnStateQueued
+		f.restart()
+		f.poll()
+		f.wantSends(2, "closed")
+	})
+	t.Run("never recorded", func(t *testing.T) {
+		f := newCommentNoticeFixture(t)
+		f.unrecorded = true
+		f.applyFailing()
+		f.restart()
+		f.poll()
+		f.wantSends(2, "not recorded")
+	})
+	t.Run("gives up", func(t *testing.T) {
+		f := newCommentNoticeFixture(t)
+		for range reviewMaxNudge {
+			f.unrecorded = true
+			f.applyFailing()
+			f.restart()
+		}
+		f.poll()
+		f.wantSends(reviewMaxNudge, "every send failed")
+		f.wantSettled("gave up")
+	})
 }
