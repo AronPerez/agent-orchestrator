@@ -1417,10 +1417,10 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	} else {
 		eval = evaluateTaskTurn(sess, conv, id.turn, id.latest)
 	}
-	team := readTeam(eval.teamCalls, sess)
-	if team.gone != "" && len(eval.spawned) == 0 && eval.status != taskStatusFailed {
+	// An ended orchestrator cannot answer a goal that never started a worker.
+	if gone := readTeam(eval.teamCalls, sess).gone; gone != "" && len(eval.spawned) == 0 && eval.status != taskStatusFailed {
 		eval.status, eval.phase = taskStatusFailed, ""
-		eval.reason = fmt.Sprintf("session %s was archived before the task finished", team.gone)
+		eval.reason = fmt.Sprintf("session %s was archived before the task finished", gone)
 	}
 	strict := id.strict && conv != nil && !terminalTask && !c.onCloud()
 	var unsupported error
@@ -1504,9 +1504,11 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 			res.Status, res.Reason = taskStatusRunning, busy
 		}
 	}
+	// Read after following reports: a turn that got one may have raised a request.
+	team := readTeam(eval.teamCalls, sess)
 	switch {
 	case team.open && (res.Status == taskStatusRunning || res.Status == taskStatusDone):
-		res.Status, res.Reason, res.Fix = taskStatusNeedsInput, "the team request is waiting for your answer", "answer the team request in Decisions, then run `ao task wait "+id.String()+"`"
+		res.Status, res.Reason, res.Fix = taskStatusNeedsInput, "the team request is waiting for the user's answer", "ask the user to answer the team request in Decisions, then run `ao task wait "+id.String()+"`"
 		eval.phase = taskPhaseAwaitingApproval
 	case team.pending && res.Status == taskStatusDone:
 		res.Status, res.Reason = taskStatusQueued, "the answer is waiting to reach the orchestrator"
@@ -1572,6 +1574,7 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 			task[conv.Turns[i].ID], task[answer.turnID] = true, true
 			answers = append(answers, answer)
 			eval.turns, eval.current = append(eval.turns, answer.turns...), append(eval.current, answer.current...)
+			eval.teamCalls = append(eval.teamCalls, answer.teamCalls...)
 			for _, worker := range answer.spawned {
 				if !slices.Contains(eval.spawned, worker) {
 					eval.spawned = append(eval.spawned, worker)
@@ -1585,7 +1588,7 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 	for _, answer := range answers {
 		switch answer.status {
 		case taskStatusNeedsInput:
-			answer.spawned, answer.spawnedNow, answer.queue = eval.spawned, eval.spawnedNow, eval.queue
+			answer.spawned, answer.spawnedNow, answer.queue, answer.teamCalls = eval.spawned, eval.spawnedNow, eval.queue, eval.teamCalls
 			return answer, "", "", true, nil
 		case taskStatusDone, taskStatusFailed:
 		default:
@@ -1604,7 +1607,7 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 		return eval, "", pending, true, nil
 	}
 	if eval.status == taskStatusDone && last.status == taskStatusFailed {
-		last.spawned, last.spawnedNow, last.queue = eval.spawned, eval.spawnedNow, eval.queue
+		last.spawned, last.spawnedNow, last.queue, last.teamCalls = eval.spawned, eval.spawnedNow, eval.queue, eval.teamCalls
 		return last, "", "", true, nil
 	}
 	if eval.status == taskStatusDone {

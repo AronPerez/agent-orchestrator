@@ -4195,6 +4195,42 @@ func TestTaskWaitTeamRequest(t *testing.T) {
 	}
 }
 
+func TestTaskStatusTeamRequestFromAReportTurn(t *testing.T) {
+	asked, reported := teamTurn("t1", "completed"), teamTurn("tD", "completed")
+	open := teamCall("dec_1", "tD", "needs_you", "", 0, "", "")
+	for _, tc := range []struct {
+		name, turns, messages, calls, want, wantReason string
+	}{
+		{name: "call open", turns: asked + "," + reported, calls: open, want: taskStatusNeedsInput, wantReason: "team request"},
+		{name: "call open, report turn running", turns: asked + "," + teamTurn("tD", "running"), calls: open, want: taskStatusNeedsInput, wantReason: "team request"},
+		{
+			name: "approved, not delivered", turns: asked + "," + reported,
+			calls: teamCall("dec_1", "tD", "in_progress", "option", 1, "dent-1", "pending"),
+			want:  taskStatusQueued, wantReason: "waiting to reach the orchestrator",
+		},
+		{
+			name: "answer turn running", turns: asked + "," + reported + "," + teamTurn("t3", "running"), messages: teamAnswer("t3", "dent-1", ""),
+			calls: teamCall("dec_1", "tD", "in_progress", "option", 1, "dent-1", "sent"), want: taskStatusRunning,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := teamDaemon(t, tc.turns, tc.messages, spawnedW1, tc.calls)
+			d.set("GET /api/v1/reports", 200, `{"recordsDeliveredTurn":true,"reports":[{"sessionId":"repo-w1","deliveryState":"acknowledged","deliveredTurnId":"tD"}]}`)
+			out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", "repo-orch:t1", "--json")
+			if got := taskJSON(t, out); got.Status != tc.want || !strings.Contains(got.Reason, tc.wantReason) {
+				t.Fatalf("status = %+v, want %s (%q)", got, tc.want, tc.wantReason)
+			}
+			if tc.want != taskStatusNeedsInput {
+				return
+			}
+			out, _, err := executeCLI(t, fakeClockDeps(), "task", "wait", "repo-orch:t1", "--until", "done", "--json")
+			if got := taskJSON(t, out); ExitCode(err) != taskExitNeedsInput || got.Status != taskStatusNeedsInput {
+				t.Fatalf("wait until done = %+v, %v, want needs_input", got, err)
+			}
+		})
+	}
+}
+
 func TestTaskStatusLatestSkipsATeamAnswer(t *testing.T) {
 	turns := teamTurn("t1", "completed") + "," + teamTurn("t2", "completed")
 	calls := teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "sent")
