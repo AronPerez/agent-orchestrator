@@ -3729,6 +3729,7 @@
 	"shell.workspaceCleanupDirty": "Çalışma ağacında commit oluşturulmamış değişiklikler var. Bunları kaydettikten sonra temizlemeyi yeniden deneyin.",
 	"shell.archivingNamed": "{{title}} arşivleniyor…",
 	"shell.archivingNamedAria": "{{title}} arşivleniyor",
+	"shell.couldNotArchiveNamed": "{{name}} arşivlenemedi",
 	"shell.archivingSession": "Oturum arşivleniyor",
 	"shell.newProject": "Yeni proje",
 	"shell.newProjectOnThisComputer": "Bu bilgisayarda yeni proje",

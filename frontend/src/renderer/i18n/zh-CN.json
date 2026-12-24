@@ -3161,6 +3161,7 @@
 	"shell.workspaceCleanupDirty": "Worktree has uncommitted changes. Retry cleanup after you save them.",
 	"shell.archivingNamed": "正在归档 {{title}}…",
 	"shell.archivingNamedAria": "正在归档 {{title}}",
+	"shell.couldNotArchiveNamed": "无法归档 {{name}}",
 	"shell.archivingSession": "正在归档会话",
 	"shell.newProject": "新建项目",
 	"shell.newProjectOnThisComputer": "在此电脑上新建项目",

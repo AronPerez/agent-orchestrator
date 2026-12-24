@@ -86,6 +86,33 @@ beforeEach(() => {
 });
 
 describe("useTerminateSession", () => {
+	// The top bar cuts a failure off before it says what happened, so an
+	// orchestrator's goes to a toast. A worker's stays where it was.
+	it.each([
+		["a named orchestrator", "orchestrator", session.title, ["Could not archive Orchestrator"], 0],
+		// Without a display name the title is the session id, which means nothing to a reader.
+		["an unnamed orchestrator", "orchestrator", session.id, ["Could not archive Orchestrator"], 0],
+		["a worker", "worker", session.title, [], 1],
+	] as const)("reports a failed archive of %s in one place", async (_case, kind, title, titles, topbarErrors) => {
+		const reason = "The session's agent could not be stopped, so this action was not completed. Waiting messages were kept; try again in a moment.";
+		postMock.mockRejectedValue(new Error(reason));
+		useUiStore.setState({ globalToasts: [] });
+		const { result } = renderHook(
+			() => ({ terminate: useTerminateSession(), states: useProjectTerminateSessionStates("proj-1") }),
+			{ wrapper: wrapper(newQueryClient()) },
+		);
+		await act(async () => {
+			await result.current.terminate.mutateAsync({ ...session, kind, title }).catch(() => undefined);
+		});
+		const toasts = useUiStore.getState().globalToasts;
+		expect(toasts.map((toast) => toast.title)).toEqual(titles);
+		for (const toast of toasts) {
+			expect(toast).toMatchObject({ body: reason, tone: "error", dismissible: true, durationMs: 12_000 });
+			expect(toast.action).toBeUndefined();
+		}
+		await waitFor(() => expect(result.current.states.map((state) => state.error)).toEqual(topbarErrors ? [reason] : []));
+	});
+
 	it.each([true, false])("clears review state only after a successful cloud termination (success=%s)", async (succeeds) => {
 		useUiStore.setState({ inspectorSessions: {} });
 		useUiStore.getState().setCloudReviewSelection(localSession.id, "sibling", { scope: "committed", commitSha: "abc123" });

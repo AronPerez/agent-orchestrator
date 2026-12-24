@@ -119,6 +119,9 @@ var (
 	// AO could not prove whether the source still owns the session. No target is
 	// launched in this case.
 	ErrSwitchSourceStopUnconfirmed = errors.New("session: source agent stop could not be confirmed")
+	// ErrAgentStopUnconfirmed refuses to restart or archive an orchestrator whose
+	// agent did not stop. Its waiting messages are kept.
+	ErrAgentStopUnconfirmed = errors.New("session: agent stop could not be confirmed")
 	// ErrInterfaceHandoffUnsupported means the harness has not proven that its
 	// TUI resume identity and Chat protocol identity name the same conversation.
 	ErrInterfaceHandoffUnsupported = errors.New("session: interface handoff unsupported")
@@ -5119,7 +5122,7 @@ func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord,
 		return m.passExitedHost(ctx, rec, pid, err, archiving)
 	}
 	if err != nil {
-		return errors.Errorf("controller stop unconfirmed: %w: %w", ports.ErrChatRecoveryInconclusive, err)
+		return errors.Errorf("controller stop unconfirmed: %w: %w: %w", ErrAgentStopUnconfirmed, ports.ErrChatRecoveryInconclusive, err)
 	}
 	err = m.recordTicketStoppedController(context.WithoutCancel(ctx), rec)
 	if err == nil && archiving {

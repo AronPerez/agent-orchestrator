@@ -1,13 +1,16 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	aoerrors "github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors/errorstest"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
+	"github.com/aoagents/agent-orchestrator/backend/internal/observe/sentryobs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 )
 
 // AO-DAEMON-C5/CB/C9: the API error kept only its code, so Sentry showed the
@@ -55,5 +58,26 @@ func TestAPIErrorIsNotMappedAgain(t *testing.T) {
 	}
 	if got := actionErrorText(first); got != once.Message {
 		t.Fatalf("actionErrorText = %q, want %q", got, once.Message)
+	}
+}
+
+// Restart, orchestrator archive and project removal all answer with this when
+// the old agent does not stop, so it says what that means for the person.
+func TestRefusedAgentStopHasItsOwnReadableError(t *testing.T) {
+	failure := aoerrors.Errorf("retire replacement mer-1: controller stop unconfirmed: %w: %w: %w",
+		sessionmanager.ErrAgentStopUnconfirmed, ports.ErrChatRecoveryInconclusive, context.DeadlineExceeded)
+	var mapped *apierr.Error
+	if !errors.As(toAPIError(failure), &mapped) || mapped.Kind != apierr.KindConflict || mapped.Code != "AGENT_STOP_UNCONFIRMED" {
+		t.Fatalf("toAPIError = %v, want conflict AGENT_STOP_UNCONFIRMED", mapped)
+	}
+	const want = "The session's agent could not be stopped, so this action was not completed. Waiting messages were kept; try again in a moment."
+	if mapped.Message != want {
+		t.Fatalf("message = %q, want %q", mapped.Message, want)
+	}
+	if mapped.Cause == nil || !errors.Is(mapped.Cause, sessionmanager.ErrAgentStopUnconfirmed) {
+		t.Fatalf("lost its cause: %v", mapped.Cause)
+	}
+	if !sentryobs.IsFaultCode(mapped.Code) {
+		t.Fatalf("%s is not reported as a daemon fault", mapped.Code)
 	}
 }

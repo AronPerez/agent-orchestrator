@@ -2,7 +2,7 @@ import { apiErrorException } from "../lib/api-error-exception";
 import { useCallback, useSyncExternalStore } from "react";
 import { hashKey, type QueryClient, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { STANDALONE_WORKSPACE_ID, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
+import { isOrchestratorSession, STANDALONE_WORKSPACE_ID, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import { cloudSessionsQueryKey, remoteSessionsQueryKey, workspaceQueryKey, workspaceQueryKeyForHost } from "./useWorkspaceQuery";
 import {
 	applyTerminatedSession,
@@ -31,6 +31,8 @@ type TerminateSessionOptions = {
 };
 
 export const terminateSessionMutationKey = ["terminate-session"] as const;
+
+const ARCHIVE_ERROR_TOAST_MS = 12_000;
 
 /**
  * The session to archive. `deleteArtifacts` asks the daemon, or the control
@@ -212,7 +214,7 @@ export function useTerminateSession(options: TerminateSessionOptions = {}) {
 			else reportArchiveCleanup(queryClient, session, t);
 			options.onSuccess?.(session);
 		},
-		onError: (_error, session, context) => {
+		onError: (error, session, context) => {
 			void captureRendererEvent("ao.sessions.kill_failed", { project_id: session.workspaceId });
 			// Restore the pre-mutation snapshots so a failed kill un-archives the card
 			// rather than leaving it wrongly terminated.
@@ -220,6 +222,16 @@ export function useTerminateSession(options: TerminateSessionOptions = {}) {
 			const ctx = context as TerminateMutationContext | undefined;
 			if (ctx?.workspace) queryClient.setQueryData(ctx.workspace[0], ctx.workspace[1]);
 			for (const [key, sessions] of ctx?.cloud ?? []) queryClient.setQueryData(key, sessions);
+			// A toast shows an orchestrator's whole reason; the top bar cuts it off.
+			if (isOrchestratorSession(session)) {
+				// An orchestrator has no display name, so its title is the session id.
+				useUiStore.getState().showGlobalToast(t("shell.couldNotArchiveNamed", { name: t("shell.orchestrator") }), error.message, {
+					tone: "error",
+					dismissible: true,
+					durationMs: ARCHIVE_ERROR_TOAST_MS,
+					dedupeKey: `archive-failed:${sessionUiKey(session.id, session.hostId)}`,
+				});
+			}
 		},
 		onSettled: (_data, error, session) => {
 			if (!error) clearOptimisticSessionKill(session.id, session.hostId);
@@ -357,7 +369,8 @@ export function useProjectTerminateSessionStates(workspaceId: string | undefined
 		.filter(({ session }) => session.hostId === hostId && session.workspaceId === workspaceId)
 		.sort((a, b) => b.latest.submittedAt - a.latest.submittedAt)
 		.map(({ isPending, latest, session }) => ({
-			error: !isPending && latest.error instanceof Error ? latest.error.message : null,
+			// An orchestrator's failed archive is already a toast.
+			error: !isPending && latest.error instanceof Error && !isOrchestratorSession(session) ? latest.error.message : null,
 			isPending, session, cleanupPending: false,
 		}));
 	for (const session of sessions) {

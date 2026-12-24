@@ -32,6 +32,7 @@ var faultCodes = map[string]struct{}{
 	// Session resume, recovery and delivery (409).
 	"CHAT_RESUME_FAILED":           {},
 	"CHAT_RECOVERY_INCONCLUSIVE":   {},
+	"AGENT_STOP_UNCONFIRMED":       {},
 	"CHAT_DRIVER_UNAVAILABLE":      {},
 	"CHAT_DRIVER_INCOMPATIBLE":     {},
 	"SESSION_DELIVERY_UNCONFIRMED": {},

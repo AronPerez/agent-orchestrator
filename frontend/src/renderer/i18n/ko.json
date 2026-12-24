@@ -3177,6 +3177,7 @@
 	"shell.workspaceCleanupDirty": "Worktree has uncommitted changes. Retry cleanup after you save them.",
 	"shell.archivingNamed": "{{title}} 보관하는 중…",
 	"shell.archivingNamedAria": "{{title}} 보관하는 중",
+	"shell.couldNotArchiveNamed": "{{name}}을(를) 보관할 수 없습니다",
 	"shell.archivingSession": "세션 보관하는 중",
 	"shell.newProject": "새 프로젝트",
 	"shell.newProjectOnThisComputer": "이 컴퓨터에 새 프로젝트",
