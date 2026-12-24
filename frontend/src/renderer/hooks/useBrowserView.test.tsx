@@ -387,6 +387,9 @@ describe("useBrowserView", () => {
 		rerender({ sessionId: "sess-2" });
 		await waitFor(() => expect(result.current.viewId).toBe("42:sess-2"));
 		act(() => bridge.emit(live("42:sess-2")));
+		// Let frames queued so far run now: one left over would show the destination
+		// first, whatever order the swap itself uses.
+		await act(() => new Promise((resolve) => window.requestAnimationFrame(resolve)));
 
 		// Hold the lookup so only the cached view can be on screen.
 		bridge.ensure.mockImplementationOnce(() => new Promise<BrowserNavState>(() => undefined));
