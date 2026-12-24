@@ -294,8 +294,8 @@ type Controller struct {
 	canRefreshEndpoint       func() bool
 	endpointRefresh          func(domain.SessionID, *Controller)
 	onUsageLimitResetMissing func(context.Context, string, string)
-	// onUnrecordedTurnCompleted is set by watchUnrecordedTurn.
-	onUnrecordedTurnCompleted func()
+	// onUnrecordedTurnCompleted is set by watchUnrecordedTurn, before start only.
+	onUnrecordedTurnCompleted func(sentDuring bool)
 	sentInUnrecordedTurn      atomic.Bool
 	// onTurnFinished is told each primary turn that completed, to raise the
 	// bell's "replied" notification when the user's own message started it.
@@ -5208,6 +5208,10 @@ func (c *Controller) afterProject(ctx context.Context, event ports.ChatEvent, pr
 		if reauthRequired && c.onAccountChanged != nil {
 			c.onAccountChanged(c.sessionID, c.generation, c.harness)
 		}
+		ownTurn := event.ProviderConversationID == "" || event.ProviderConversationID == c.conv.ProviderConversationID()
+		// The watched turn's end uses up what a message sent during it releases,
+		// however it ends, so that no later hold is lifted by it.
+		sentDuring := ownTurn && !c.inUnrecordedTurn() && c.sentInUnrecordedTurn.Swap(false)
 		if !primaryTurn {
 			// A switch refused while a child turn ran is asked for again when the
 			// child ends: its completion releases nothing else.
@@ -5216,11 +5220,10 @@ func (c *Controller) afterProject(ctx context.Context, event ports.ChatEvent, pr
 			c.mu.Unlock()
 			if asked {
 				_ = c.drainLocked(ctx, true) // drain logs failures.
-			} else if c.onUnrecordedTurnCompleted != nil && settledTurnState(event) == domain.TurnStateCompleted &&
-				(event.ProviderConversationID == "" || event.ProviderConversationID == c.conv.ProviderConversationID()) {
+			} else if c.onUnrecordedTurnCompleted != nil && ownTurn && settledTurnState(event) == domain.TurnStateCompleted {
 				// Off this goroutine: it holds sendMu, which would make the check
 				// skip a stale endpoint's refresh.
-				c.bgWG.Go(c.onUnrecordedTurnCompleted)
+				c.bgWG.Go(func() { c.onUnrecordedTurnCompleted(sentDuring) })
 			} else if !c.busy() {
 				c.requestEndpointRefreshLocked(false)
 			}

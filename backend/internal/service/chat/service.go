@@ -1829,7 +1829,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		// Notes that found this agent not running are owed to it now.
 		s.tellSender(cfg.SessionID)
 		if liveReconnect {
-			s.resumeAfterLiveReconnect(ctx, controller)
+			s.resumeAfterLiveReconnect(ctx, controller, false)
 		}
 	}
 

@@ -504,6 +504,89 @@ func TestLiveReconnectReleasesAHeldQueueForAMessageSentDuringAnUnrecordedTurn(t 
 	}
 }
 
+// The release belongs to the turn that was running at the reconnect. A hold set
+// by a later turn stands, whether or not the service had recorded the first one.
+func TestLiveReconnectAReleaseDoesNotOutliveTheTurnItWasSentDuring(t *testing.T) {
+	for name, before := range map[string]*ports.ChatEvent{
+		"a turn it never recorded": {TurnState: domain.TurnStateCompleted},
+		"a turn it recorded":       nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			waiting := leaveMessagesWaiting(t, before)
+			agent := &endingTurnConversation{liveReconnectedConversation: keptAgent()}
+			h := waiting.reconnect(t, agent)
+			sendHuman(t, h.ctrl, "fourth")
+			assertNothingSent(t, agent.fakeConversation)
+			watched := "own-turn"
+			if before == nil {
+				watched = waiting.running.ProviderTurnID
+			}
+			agent.ended.Store(true)
+			agent.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: watched, TurnState: domain.TurnStateCompleted})
+			awaitSentTexts(agent.fakeConversation, 1)
+
+			queued := sendHuman(t, h.ctrl, "fifth")
+			agent.emit(
+				ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-11"},
+				ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-11", TurnState: domain.TurnStateFailed},
+				// A completion that matches no turn the service is waiting for.
+				ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "later-own-turn", TurnState: domain.TurnStateCompleted},
+			)
+
+			time.Sleep(quietWait)
+			if got := agent.sentTexts(); len(got) != 1 {
+				t.Fatalf("sent to the agent = %q, want the queue the failed turn holds kept", got)
+			}
+			h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+				turn, ok := turnByID(s, queued.ID)
+				return ok && turn.State == domain.TurnStateQueued
+			})
+		})
+	}
+}
+
+func TestLiveReconnectAFailedOrStoppedUnrecordedTurnUsesUpTheRelease(t *testing.T) {
+	for name, end := range map[string]domain.TurnState{
+		"it fails":      domain.TurnStateFailed,
+		"it is stopped": domain.TurnStateInterrupted,
+	} {
+		t.Run(name, func(t *testing.T) {
+			waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateFailed})
+			agent := &endingTurnConversation{liveReconnectedConversation: keptAgent()}
+			h := waiting.reconnect(t, agent)
+			sendHuman(t, h.ctrl, "fourth")
+
+			agent.end(end, nil)
+			agent.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "later-own-turn", TurnState: domain.TurnStateCompleted})
+
+			assertNothingSent(t, agent.fakeConversation)
+		})
+	}
+}
+
+// Only the end of the watched turn uses the release up: not another turn ending
+// while it still runs, and not a subagent's.
+func TestLiveReconnectKeepsTheReleaseUntilTheUnrecordedTurnEnds(t *testing.T) {
+	waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateFailed})
+	agent := &endingTurnConversation{liveReconnectedConversation: keptAgent()}
+	h := waiting.reconnect(t, agent)
+	sendHuman(t, h.ctrl, "fourth")
+
+	agent.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "other-turn", TurnState: domain.TurnStateCompleted})
+	assertNothingSent(t, agent.fakeConversation)
+	// The agent stops reporting its turn before the turn's end arrives here.
+	agent.ended.Store(true)
+	agent.emit(ports.ChatEvent{
+		Kind: ports.ChatEventTurnCompleted, ProviderConversationID: "child-thread",
+		ProviderTurnID: "child-turn", TurnState: domain.TurnStateCompleted,
+	})
+	agent.end(domain.TurnStateCompleted, nil)
+
+	if got := awaitSentTexts(agent.fakeConversation, 1); !slices.Equal(got, []string{"second"}) {
+		t.Fatalf("sent to the agent = %q, want the oldest waiting message", got)
+	}
+}
+
 // A turn that hangs ends with its agent. That closes what waits, as it does with
 // a recorded turn: those messages show as not delivered, another session that
 // sent one is told once, and the next message goes.
