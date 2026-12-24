@@ -50,7 +50,7 @@ func forceEnd(ctx context.Context, dataDir, sessionID string, hooks proctree.Hoo
 	}
 	// A service started from the agent's shell, whose starter exited, is no longer
 	// in the agent's tree but still in its group, which is ended as a whole.
-	if ownProcessGroup() == d.ProviderPID {
+	if inAgentGroup(d.ProviderPID, d.ProviderStart) {
 		return proctree.ErrHoldsSelf
 	}
 	identities, err := hooks.Identities(ctx)

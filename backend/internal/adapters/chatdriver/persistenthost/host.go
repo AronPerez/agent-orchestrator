@@ -748,7 +748,7 @@ func shutdown(ctx context.Context, dataDir, sessionID string, quick bool) error 
 	}
 	defer func() { _ = conn.Close() }()
 	// A hung host keeps the request and acts on it later, so leave first.
-	if err := leaveAgentGroup(d.ProviderPID); err != nil {
+	if err := leaveAgentGroup(d.ProviderPID, d.ProviderStart); err != nil {
 		return err
 	}
 	finishHandshake := bindConnToContext(handshakeCtx, conn)

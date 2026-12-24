@@ -97,7 +97,7 @@ func endOrphanedProvider(d Descriptor, probe error) error {
 		if d.ProviderPID == 0 {
 			return nil
 		}
-		if err := leaveAgentGroup(d.ProviderPID); err != nil {
+		if err := leaveAgentGroup(d.ProviderPID, d.ProviderStart); err != nil {
 			return err
 		}
 		if !endProviderGroup(d.ProviderPID, d.ProviderStart) {
@@ -109,7 +109,7 @@ func endOrphanedProvider(d Descriptor, probe error) error {
 	if !only || slices.ContainsFunc(pids, func(pid int) bool { return pid != d.PID }) {
 		return probe
 	}
-	if err := leaveAgentGroup(d.ProviderPID); err != nil {
+	if err := leaveAgentGroup(d.ProviderPID, d.ProviderStart); err != nil {
 		return errors.Join(probe, err)
 	}
 	if !endProviderGroup(d.ProviderPID, d.ProviderStart) {
