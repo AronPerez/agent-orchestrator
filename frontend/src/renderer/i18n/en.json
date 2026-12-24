@@ -21,6 +21,8 @@
 	"issueArtifact.adding": "Adding…",
 	"chat.a2ui.unavailable": "Couldn't show the surface “{{title}}”.",
 	"chat.archived.placeholder": "Send a message to restore this session",
+	"chat.notDelivered.to": "Not delivered to <session>{{name}}</session>",
+	"chat.notDelivered.turn": "Not delivered: the agent stopped first",
 	"chat.fileCard.patchTruncated": "This patch is longer than Orchestrator stores, so it stops early. The whole change is in the worktree and in the turn’s diff.",
 	"chat.fileCard.lineAdded": "Added",
 	"chat.fileCard.lineRemoved": "Removed",

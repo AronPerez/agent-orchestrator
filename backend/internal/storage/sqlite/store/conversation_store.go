@@ -2200,28 +2200,34 @@ func terminalActivityStatus(state domain.TurnState) domain.ActivityStatus {
 // SettleOrphanedTurns fails work left in flight by a dead controller. A restart
 // on the same provider branch can name its conversation to keep held intake.
 func (s *Store) SettleOrphanedTurns(ctx context.Context, session domain.SessionID, resumedConversationID string, now time.Time) error {
-	q, unlock := s.conversationWriter(ctx)
-	defer unlock()
-	heldConversationID, err := heldQueueForSettlement(ctx, q, resumedConversationID, now)
-	if err != nil {
-		return err
+	if q, ok := ctx.Value(conversationProjectionTxKey{}).(*gen.Queries); !ok || q == nil {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
 	}
-	if err := q.FailOrphanedConversationActivities(ctx,
-		gen.FailOrphanedConversationActivitiesParams{
-			UpdatedAt:          now,
-			HandledBySessionID: session,
-		}); err != nil {
-		return errors.Errorf("settle orphaned activities for %s: %w", session, err)
-	}
-	if err := q.SettleOrphanedConversationTurns(ctx,
-		gen.SettleOrphanedConversationTurnsParams{
-			CompletedAt:        sql.NullTime{Time: now, Valid: true},
-			HandledBySessionID: session,
-			HeldConversationID: heldConversationID,
-		}); err != nil {
-		return errors.Errorf("settle orphaned turns for %s: %w", session, err)
-	}
-	return nil
+	return s.inTx(ctx, "settle orphaned turns", func(q *gen.Queries) error {
+		heldConversationID, err := heldQueueForSettlement(ctx, q, resumedConversationID, now)
+		if err != nil {
+			return err
+		}
+		if err := q.FailOrphanedConversationActivities(ctx,
+			gen.FailOrphanedConversationActivitiesParams{
+				UpdatedAt:          now,
+				HandledBySessionID: session,
+			}); err != nil {
+			return errors.Errorf("settle orphaned activities for %s: %w", session, err)
+		}
+		return s.settleMarkingUndelivered(ctx, q, session, now, func() error {
+			if err := q.SettleOrphanedConversationTurns(ctx,
+				gen.SettleOrphanedConversationTurnsParams{
+					CompletedAt:        sql.NullTime{Time: now, Valid: true},
+					HandledBySessionID: session,
+					HeldConversationID: heldConversationID,
+				}); err != nil {
+				return errors.Errorf("settle orphaned turns for %s: %w", session, err)
+			}
+			return nil
+		})
+	})
 }
 
 // The failure records the hold. Inferring one from history here would undo a
@@ -2323,7 +2329,7 @@ func (s *Store) cleanupOwnedControllerWorkWithMode(
 	keepHeldQueue, interruptOnQuit bool,
 ) (owned bool, err error) {
 	if q, ok := ctx.Value(conversationProjectionTxKey{}).(*gen.Queries); ok && q != nil {
-		return cleanupOwnedControllerWork(ctx, q, session, conversationID, generation, now, keepHeldQueue, interruptOnQuit)
+		return s.cleanupOwnedControllerWork(ctx, q, session, conversationID, generation, now, keepHeldQueue, interruptOnQuit)
 	}
 
 	s.writeMu.Lock()
@@ -2331,7 +2337,7 @@ func (s *Store) cleanupOwnedControllerWorkWithMode(
 
 	err = s.inTx(ctx, "clean up owned Chat controller work", func(q *gen.Queries) error {
 		var cleanupErr error
-		owned, cleanupErr = cleanupOwnedControllerWork(
+		owned, cleanupErr = s.cleanupOwnedControllerWork(
 			ctx, q, session, conversationID, generation, now, keepHeldQueue, interruptOnQuit)
 		return cleanupErr
 	})
@@ -2427,7 +2433,7 @@ func settleEndedOrchestratorTurns(ctx context.Context, q *gen.Queries, now time.
 	return nil
 }
 
-func cleanupOwnedControllerWork(
+func (s *Store) cleanupOwnedControllerWork(
 	ctx context.Context,
 	q *gen.Queries,
 	session domain.SessionID,
@@ -2481,12 +2487,14 @@ func cleanupOwnedControllerWork(
 				return false, err
 			}
 		}
-		if err := q.SettleStoppedControllerTurns(ctx,
-			gen.SettleStoppedControllerTurnsParams{
-				CompletedAt:        sql.NullTime{Time: now, Valid: true},
-				HandledBySessionID: session,
-				HeldConversationID: heldConversationID,
-			}); err != nil {
+		if err := s.settleMarkingUndelivered(ctx, q, session, now, func() error {
+			return q.SettleStoppedControllerTurns(ctx,
+				gen.SettleStoppedControllerTurnsParams{
+					CompletedAt:        sql.NullTime{Time: now, Valid: true},
+					HandledBySessionID: session,
+					HeldConversationID: heldConversationID,
+				})
+		}); err != nil {
 			return false, errors.Errorf("settle orphaned turns for %s: %w", session, err)
 		}
 	}

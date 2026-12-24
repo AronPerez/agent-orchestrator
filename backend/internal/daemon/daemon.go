@@ -1166,6 +1166,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		return sessionSvc.Send(ctx, id, message, nil)
 	}, nil)
 	chatSvc.SetReportCoordinator(reportCoordinator)
+	if err := wireUndeliveredNotices(chatSvc, reportSessions); err != nil {
+		return err
+	}
 	reportDeliveryDone, unsubscribeReportActivity := startReportCoordinator(ctx, cdcPipe.Broadcaster, reportCoordinator)
 	contractStart := make(chan struct{})
 	contractCoordinator := sessioncontract.New(

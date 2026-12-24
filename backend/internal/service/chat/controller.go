@@ -96,6 +96,9 @@ type Store interface {
 	SettleOrphanedTurns(ctx context.Context, session domain.SessionID, resumedConversationID string, now time.Time) error
 	SettleUnboundRunningTurn(ctx context.Context, conversationID string, session domain.SessionID, turnID string, now time.Time) error
 	CleanupOwnedControllerWork(ctx context.Context, session domain.SessionID, conversationID, generation string, keepHeldQueue bool, now time.Time) (bool, error)
+	OnMessagesUndelivered(listener func(receiver domain.SessionID, since time.Time))
+	ListUndeliveredMessagesOfReceiver(ctx context.Context, receiver domain.SessionID, since time.Time) ([]domain.UndeliveredMessage, error)
+	ListUndeliveredMessagesOfSender(ctx context.Context, sender domain.SessionID) ([]domain.UndeliveredMessage, error)
 	CleanupOwnedControllerWorkForQuit(ctx context.Context, session domain.SessionID, conversationID, generation string, now time.Time) (bool, error)
 	CleanupOwnedReviewControllerWork(ctx context.Context, reviewID, conversationID, generation string, now time.Time) (bool, error)
 	CleanupRestartedReviewControllerWork(ctx context.Context, reviewID, conversationID, generation, replacedGeneration string, now time.Time) error

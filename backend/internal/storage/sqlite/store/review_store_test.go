@@ -1385,10 +1385,11 @@ func TestReviewNoticeChatDeliveryDistinguishesOrphanedTurns(t *testing.T) {
 		name       string
 		providerID string
 		started    bool
+		failure    string
 	}{
-		{"never_started", "", false},
-		{"started_at_only", "", true},
-		{"provider_bound", "provider-turn-1", true},
+		{"never_started", "", false, domain.TurnErrorNeverDelivered},
+		{"started_at_only", "", true, "controller ended before the turn completed"},
+		{"provider_bound", "provider-turn-1", true, "controller ended before the turn completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, session, conversation := conversationFixture(t)
@@ -1409,7 +1410,7 @@ func TestReviewNoticeChatDeliveryDistinguishesOrphanedTurns(t *testing.T) {
 				t.Fatal(err)
 			}
 			state, failure, started, found, err := s.ReviewNoticeChatDelivery(ctx, session, clientID)
-			if err != nil || !found || state != domain.TurnStateFailed || failure != "controller ended before the turn completed" || started != tc.started {
+			if err != nil || !found || state != domain.TurnStateFailed || failure != tc.failure || started != tc.started {
 				t.Fatalf("orphaned relay: state=%q failure=%q started=%v want=%v found=%v err=%v", state, failure, started, tc.started, found, err)
 			}
 		})

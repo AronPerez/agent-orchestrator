@@ -19,7 +19,7 @@ import { CloudMessageAttachments } from "./CloudMessageAttachments";
 import { splitCloudAttachmentReferences } from "../../lib/cloud-attachments";
 import { createContext, Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentPropsWithRef, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { agentModelsQueryOptions } from "../../hooks/useAgentModelsQuery";
 import { agentLabel } from "../../lib/agent-options";
@@ -155,6 +155,8 @@ import { useSettings } from "../../hooks/useSettings";
 import { aoToolView, formatMcpToolDisplay, mcpToolArguments, mcpToolName, type AOToolView, type McpIconKind } from "../../lib/mcp-tool";
 import { isWebLink, openLinkInSystemBrowser } from "../../lib/external-link-policy";
 import { useComposerTokenRenderer } from "./sentComposerTokens";
+import { UNDELIVERED_ERROR, undeliveredReceiver } from "./undelivered";
+import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
 import { ActivityTitle, ArtifactLinkReport, ChatMarkdown, ReplyArtifactCards, SessionLabelLink, useChatFileDefaultOpen, UserMarkdown } from "./ChatMarkdown";
 import { HighlightedCode } from "./HighlightedCode";
 import { ProviderMark } from "./ProviderMark";
@@ -935,6 +937,8 @@ const NODE_RUNTIME_NOISE = /^\(node:\d+\)|^\(Use `node --trace-/;
 
 type FormattedTurnFailure =
 	| { kind: "stopped"; label: string }
+	// Closed before the agent received it.
+	| { kind: "undelivered" }
 	| { kind: "failed"; summary?: string; technicalDetails?: string };
 
 /** Reads a balanced JSON object starting at index 0 of `text`, or undefined. */
@@ -985,6 +989,9 @@ export function formatTurnFailure(error: string | undefined): FormattedTurnFailu
 
 	if (/^controller ended before the turn completed$/i.test(raw)) {
 		return { kind: "stopped", label: TURN_OUTCOME_COPY.unknown.label };
+	}
+	if (raw === UNDELIVERED_ERROR) {
+		return { kind: "undelivered" };
 	}
 
 	const withoutPrefix = raw.replace(ACP_ERROR_PREFIX, "").trim();
@@ -1082,6 +1089,7 @@ export function TurnOutcome({
 	login?: TurnOutcomeLogin;
 	usageLimit?: ConversationUsageLimit;
 } & TurnActionsProps) {
+	const { t } = useTranslation();
 	const bubble = useContext(BubbleReplies);
 	// No Stop in a bot's chat: an interrupted turn shows only when something else says why.
 	if (bubble && state === "interrupted" && !sessionEnded && !stoppedBy && !error) return null;
@@ -1140,13 +1148,14 @@ export function TurnOutcome({
 	const endedWithSession = state === "interrupted" && sessionEnded ? sessionEnded : undefined;
 	const needsDeepSeekKey = state === "failed" && failureCode === "provider_key_missing" && onConfigure;
 	const formattedFailure = state === "failed" && !needsDeepSeekKey ? formatTurnFailure(error) : undefined;
-	const stoppedGracefully = formattedFailure?.kind === "stopped";
+	const stoppedGracefully = formattedFailure?.kind === "stopped" || formattedFailure?.kind === "undelivered";
 	const copy = endedWithSession ? TURN_OUTCOME_COPY.session_ended
 		: stoppedGracefully ? TURN_OUTCOME_COPY.interrupted
 		: TURN_OUTCOME_COPY[state];
 	const stoppedByPerson = state === "interrupted" && !endedWithSession ? stoppedBy : undefined;
 	const label = endedWithSession ? sessionEndedLabel(endedWithSession)
-		: stoppedGracefully ? formattedFailure.label
+		: formattedFailure?.kind === "undelivered" ? t("chat.notDelivered.turn")
+		: formattedFailure?.kind === "stopped" ? formattedFailure.label
 		: stoppedByPerson ? turnStoppedLabel(stoppedByPerson)
 		: copy.label;
 	const Icon = copy.icon;
@@ -2140,6 +2149,7 @@ export function FromCommentThreadCard({ thread, className }: { thread: NonNullab
  * durable origin field, never from a prefix parsed out of the text.
  */
 export function OriginMessage({ message, queued }: { message: ConversationMessage; queued?: boolean }) {
+	const { t } = useTranslation();
 	const senderSessionId = message.senderSessionId?.trim();
 	const senderProjectId = message.senderProjectId?.trim();
 	const senderLabel = message.senderDisplayName?.trim() || senderSessionId;
@@ -2147,7 +2157,22 @@ export function OriginMessage({ message, queued }: { message: ConversationMessag
 		? `ao://sessions/${encodeURIComponent(senderProjectId)}/${encodeURIComponent(senderSessionId)}`
 		: undefined;
 	const visibleText = senderSessionId ? stripSteerSenderPrefix(message.text, senderSessionId) : message.text;
-	const label = senderSessionId ? (
+	const undelivered = undeliveredReceiver(message.clientMessageId, message.text);
+	const label = undelivered ? (
+		<Trans
+			{...VALUES_AS_TYPED}
+			t={t}
+			i18nKey="chat.notDelivered.to"
+			values={{ name: undelivered.name }}
+			components={{
+				session: (
+					<SessionLabelLink href={undelivered.href} className="relative z-10 font-medium text-foreground">
+						{undelivered.name}
+					</SessionLabelLink>
+				),
+			}}
+		/>
+	) : senderSessionId ? (
 		<>
 			Message from{" "}
 			{senderHref ? (
@@ -2171,7 +2196,8 @@ export function OriginMessage({ message, queued }: { message: ConversationMessag
 			queued={queued}
 			icon={senderSessionId ? "agent" : "system"}
 		>
-			<ChatMarkdown text={visibleText} muted safeOrigin className="whitespace-pre-wrap text-sm leading-relaxed" />
+			{/* The undelivered note keeps line breaks inside paragraphs only: its two parts sit one gap apart. */}
+			<ChatMarkdown text={visibleText} muted safeOrigin className={cn("text-sm leading-relaxed", undelivered ? "[&_p]:whitespace-pre-wrap" : "whitespace-pre-wrap")} />
 		</AutomationMessageFrame>
 	);
 }

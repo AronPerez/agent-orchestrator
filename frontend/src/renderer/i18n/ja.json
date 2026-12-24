@@ -21,6 +21,8 @@
 	"issueArtifact.adding": "追加中…",
 	"chat.a2ui.unavailable": "サーフェス「{{title}}」を表示できませんでした。",
 	"chat.archived.placeholder": "メッセージを送信するとこのセッションが復元されます",
+	"chat.notDelivered.to": "<session>{{name}}</session> に配信されませんでした",
+	"chat.notDelivered.turn": "配信されませんでした: 先にエージェントが停止しました",
 	"chat.fileCard.patchTruncated": "このパッチは Orchestrator が保存できる長さを超えているため、途中で切れています。変更全体はワークツリーとこのターンの差分にあります。",
 	"chat.fileCard.lineAdded": "追加",
 	"chat.fileCard.lineRemoved": "削除",

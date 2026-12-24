@@ -1006,6 +1006,70 @@ WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
         AND move.policy = 'drain'
         AND move.phase NOT IN ('completed', 'failed', 'cancelled', 'recovery_required'))));
 
+-- Waiting messages the agent provably never received: dispatch records the
+-- attempt before it sends anything.
+-- name: ListNeverDeliveredTurns :many
+SELECT id FROM conversation_turns
+WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
+  AND state = 'queued' AND promotion_started_at IS NULL AND provider_delivery_state = 'none'
+  AND provider_turn_id = '' AND started_at IS NULL AND rolled_back_at IS NULL;
+
+-- name: MarkClosedTurnNeverDelivered :execrows
+UPDATE conversation_turns
+SET error_message = sqlc.arg(error_message)
+WHERE id = sqlc.arg(id) AND state = 'failed'
+  AND error_message = 'controller ended before the turn completed';
+
+-- A sender is told once per message: a note in its chat settles that, unless the
+-- note itself was closed before the sender's agent got it.
+-- name: ListUndeliveredMessagesOfReceiver :many
+SELECT t.id AS turn_id, t.handled_by_session_id AS receiver_session_id, m.sender_session_id, m.text,
+    (SELECT COUNT(*) FROM conversation_messages AS note
+     JOIN conversations AS c ON c.id = note.conversation_id
+     WHERE c.current_session_id = m.sender_session_id
+       AND (note.client_message_id = CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id
+         OR (note.client_message_id > CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id || ':'
+             AND note.client_message_id < CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id || ';'))) AS lost_notes
+FROM conversation_turns AS t
+JOIN conversation_messages AS m ON m.turn_id = t.id AND m.role = 'user'
+WHERE t.handled_by_session_id = sqlc.arg(session_id) AND t.completed_at >= sqlc.arg(since)
+  AND t.state = 'failed' AND t.error_message = sqlc.arg(error_message)
+  AND m.sender_session_id <> '' AND m.sender_session_id <> t.handled_by_session_id
+  AND NOT EXISTS (
+      SELECT 1 FROM conversation_messages AS note
+     JOIN conversations AS c ON c.id = note.conversation_id
+      LEFT JOIN conversation_turns AS carried ON carried.id = note.turn_id
+      WHERE c.current_session_id = m.sender_session_id
+        AND (note.client_message_id = CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id
+          OR (note.client_message_id > CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id || ':'
+              AND note.client_message_id < CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id || ';'))
+        AND NOT (carried.state IS 'failed' AND carried.error_message IS sqlc.arg(error_message)))
+ORDER BY t.rowid;
+
+-- name: ListUndeliveredMessagesOfSender :many
+SELECT t.id AS turn_id, t.handled_by_session_id AS receiver_session_id, m.sender_session_id, m.text,
+    (SELECT COUNT(*) FROM conversation_messages AS note
+     JOIN conversations AS c ON c.id = note.conversation_id
+     WHERE c.current_session_id = m.sender_session_id
+       AND (note.client_message_id = CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id
+         OR (note.client_message_id > CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id || ':'
+             AND note.client_message_id < CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id || ';'))) AS lost_notes
+FROM conversation_messages AS m
+JOIN conversation_turns AS t ON t.id = m.turn_id
+WHERE m.sender_session_id = sqlc.arg(session_id) AND m.role = 'user'
+  AND t.state = 'failed' AND t.error_message = sqlc.arg(error_message)
+  AND m.sender_session_id <> '' AND m.sender_session_id <> t.handled_by_session_id
+  AND NOT EXISTS (
+      SELECT 1 FROM conversation_messages AS note
+     JOIN conversations AS c ON c.id = note.conversation_id
+      LEFT JOIN conversation_turns AS carried ON carried.id = note.turn_id
+      WHERE c.current_session_id = m.sender_session_id
+        AND (note.client_message_id = CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id
+          OR (note.client_message_id > CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id || ':'
+              AND note.client_message_id < CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id || ';'))
+        AND NOT (carried.state IS 'failed' AND carried.error_message IS sqlc.arg(error_message)))
+ORDER BY t.rowid;
+
 -- A replaced Chat orchestrator's controller closes what was handed to it. What
 -- it never received stays queued for the next orchestrator.
 -- name: SettleRetiredControllerTurns :exec
