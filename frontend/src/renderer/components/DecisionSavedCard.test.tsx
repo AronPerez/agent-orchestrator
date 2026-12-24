@@ -391,14 +391,14 @@ describe("the Answer saved card", () => {
 		expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 1 });
 	});
 
-	it("names every pick of a several-option answer and marks no single option as the answer", async () => {
-		const several = { ...saved, choice: "several", option: undefined, chosenLabel: "At the first alert; After ten minutes" } as DecisionCall;
+	it("lists every pick of a several-option answer and marks them all when it is changed", async () => {
+		const several: DecisionCall = { ...saved, choice: "several", option: undefined, chosenOptions: [1, 2], chosenLabel: "At the first alert; After ten minutes" };
 		serve([several]);
 		callView();
-		expect(await card()).toHaveTextContent("At the first alert; After ten minutes");
+		const items = within(await card()).getAllByRole("listitem");
+		expect(items.map((item) => item.textContent)).toEqual(["At the first alert", "After ten minutes"]);
 		await userEvent.click(screen.getByRole("button", { name: "Change answer" }));
-		expect(options()).toBeInTheDocument();
-		expect(document.querySelector("[data-chosen]")).not.toBeInTheDocument();
+		expect(within(options()!).getAllByRole("listitem").map((item) => item.dataset.chosen)).toEqual(["true", "true"]);
 	});
 
 	it("comes back when the person keeps the answer after all", async () => {

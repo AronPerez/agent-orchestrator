@@ -9,7 +9,7 @@ function key(call: DecisionCall, surface: Surface) {
 }
 
 function facts(call: DecisionCall) {
-	return JSON.stringify([call.state, call.standingEntryId, call.title, call.context, call.options, call.links, call.reference, call.recommendWhy, call.result, call.choice, call.option, call.note, call.decided, call.retired]);
+	return JSON.stringify([call.state, call.standingEntryId, call.title, call.context, call.options, call.links, call.reference, call.recommendWhy, call.result, call.choice, call.option, call.note, call.decided, call.retired, ...(call.chosenOptions ? [call.chosenOptions] : [])]);
 }
 
 export function readDecisionNotes(call: DecisionCall, surface: Surface): Draft["notes"] {
