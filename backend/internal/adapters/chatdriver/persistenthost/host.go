@@ -136,6 +136,9 @@ type Descriptor struct {
 	Token                string    `json:"token"`
 	PID                  int       `json:"pid"`
 	StartedAt            time.Time `json:"startedAt"`
+	// The host's own boot and start, so a forced end never takes a later process
+	// with its pid for it. Hosts from before this have none.
+	HostStart string `json:"hostStart,omitempty"`
 	// The agent's process group (its pid), boot and leader start: how a stop ends it if the host is killed.
 	ProviderPID   int    `json:"providerPid,omitempty"`
 	ProviderStart string `json:"providerStart,omitempty"`
@@ -870,6 +873,7 @@ func Run(ctx context.Context, cfg Config) error {
 		OwnershipFingerprint: cfg.OwnershipFingerprint,
 		Address:              listener.Addr().String(), Token: token, PID: os.Getpid(), StartedAt: time.Now().UTC(),
 		ProviderPID: child.Process.Pid, ProviderStart: providerStartRecord(child.Process.Pid),
+		HostStart: providerStartRecord(os.Getpid()),
 	}
 	if err := writeDescriptor(cfg.DataDir, d); err != nil {
 		_ = killProviderProcess(context.WithoutCancel(ctx), child)
