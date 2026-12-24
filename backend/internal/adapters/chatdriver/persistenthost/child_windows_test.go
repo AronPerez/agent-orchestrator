@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
+	"github.com/aoagents/agent-orchestrator/backend/internal/procmem"
 )
 
 func TestReadDescriptorRetriesSharingViolation(t *testing.T) {
@@ -132,6 +133,14 @@ func TestWindowsProviderJobReapsGrandchild(t *testing.T) {
 				_ = Shutdown(context.Background(), dataDir, cfg.SessionID)
 			})
 			d := awaitDescriptor(t, dataDir, cfg.SessionID)
+			// The host runs in this process: it recorded the start a forced end reads.
+			identities, err := procmem.Identities(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if own := identities[os.Getpid()].Start; own == "" || d.HostStart != own {
+				t.Fatalf("recorded host start %q, want %q", d.HostStart, own)
+			}
 			var pid int
 			deadline := time.Now().Add(3 * time.Second)
 			for time.Now().Before(deadline) {

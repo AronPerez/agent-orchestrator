@@ -577,6 +577,57 @@ func TestForceEndHoldsAHostFromBeforeToTheTimeBound(t *testing.T) {
 	})
 }
 
+// Windows and BSD cannot read a boot and start, so their hosts record the start
+// the process reading shows. The switch takes that path; the processes are made
+// up, past any real process id, and every signal is only recorded.
+func TestForceEndTellsAHostByTheStartInItsProcessReading(t *testing.T) {
+	recorded := recordsBootStart
+	recordsBootStart = false
+	t.Cleanup(func() { recordsBootStart = recorded })
+	const host, agent = 9000001, 9000002
+	for name, tc := range map[string]struct {
+		now     string // the start the forced end reads for the host's pid
+		ends    bool
+		refuses bool
+	}{
+		"the same start":               {now: "recorded", ends: true},
+		"a later process took its pid": {now: "another"},
+		"the start cannot be read now": {refuses: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			// An agent record of this boot, so its group, which is empty, is proven gone.
+			if err := writeDescriptor(dataDir, Descriptor{
+				Version: ProtocolVersion, SessionID: "made-up", Address: "127.0.0.1:1", Token: "token",
+				PID: host, StartedAt: time.Now(), HostStart: "recorded",
+				ProviderPID: agent, ProviderStart: providerStartRecord(os.Getpid()),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			table := map[int]procmem.Identity{
+				host:  {PPID: 1, Start: tc.now, StartedAt: time.Now().Add(-time.Second)},
+				agent: {PPID: host, Start: "agent", StartedAt: time.Now()},
+			}
+			var killed []int
+			hooks := proctree.Hooks{
+				Identities: func(context.Context) (map[int]procmem.Identity, error) { return maps.Clone(table), nil },
+				Kill:       func(pid int) error { killed = append(killed, pid); delete(table, pid); return nil },
+				Wait:       100 * time.Millisecond,
+				Poll:       time.Millisecond,
+			}
+			err := forceEnd(context.Background(), dataDir, "made-up", hooks)
+			slices.Sort(killed)
+			var want []int
+			if tc.ends {
+				want = []int{host, agent}
+			}
+			if (err != nil) != tc.refuses || !slices.Equal(killed, want) {
+				t.Fatalf("forceEnd = %v, killed %v; want refusal %v, killed %v", err, killed, tc.refuses, want)
+			}
+		})
+	}
+}
+
 // Every chat of a shared host records the host's start.
 func TestSharedHostRecordsItsStartForEveryChat(t *testing.T) {
 	cfg, host, _, _ := sharedPool(t, "first", "second")

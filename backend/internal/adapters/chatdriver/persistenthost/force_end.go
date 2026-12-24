@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,11 +12,16 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/procmem"
 	"github.com/aoagents/agent-orchestrator/backend/internal/proctree"
 )
 
 // staleSlack covers clock steps and the coarseness of process start times.
 const staleSlack = time.Minute
+
+// recordsBootStart is true where a process's boot and leader start can be read.
+// A var so tests can take the other path.
+var recordsBootStart = runtime.GOOS == "darwin" || runtime.GOOS == "linux"
 
 // ErrSharedHost refuses a forced end of a process that other chats use.
 var ErrSharedHost = errors.New("chat host: other chats use this agent process")
@@ -62,7 +68,7 @@ func forceEnd(ctx context.Context, dataDir, sessionID string, hooks proctree.Hoo
 	var roots []ports.ProcessRoot
 	// The record was written by the running host: a later start took its pid. One
 	// that took it at once is told apart by the start the host recorded.
-	hostStart := providerStartRecord(d.PID)
+	hostStart := hostStartRecord(d.PID, identities)
 	if _, running := identities[d.PID]; running && d.HostStart != "" && hostStart == "" {
 		return errors.Errorf("cannot tell whether process %d is the chat host", d.PID)
 	}
@@ -180,6 +186,16 @@ func holdTree(ctx context.Context, tree []proctree.Process, hooks proctree.Hooks
 		return tree, errors.Errorf("freeze chat host process tree: %w", err)
 	}
 	return tree, nil
+}
+
+// hostStartRecord is the start a chat host records for itself and a forced end
+// compares: "<boot> <start>", as hosts already running recorded it, and where
+// that cannot be read (Windows, BSD) the start identities shows for pid.
+func hostStartRecord(pid int, identities map[int]procmem.Identity) string {
+	if recordsBootStart {
+		return providerStartRecord(pid)
+	}
+	return identities[pid].Start
 }
 
 // endListed ends what an earlier try listed, for a chat whose host is no longer
