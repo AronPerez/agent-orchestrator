@@ -89,9 +89,11 @@ describe("useTerminateSession", () => {
 	// The top bar cuts a failure off before it says what happened, so an
 	// orchestrator's goes to a toast. A worker's stays where it was.
 	it.each([
-		["orchestrator", ["Could not archive do the thing"], 0],
-		["worker", [], 1],
-	] as const)("reports a failed %s archive in one place", async (kind, titles, topbarErrors) => {
+		["a named orchestrator", "orchestrator", session.title, ["Could not archive Orchestrator"], 0],
+		// Without a display name the title is the session id, which means nothing to a reader.
+		["an unnamed orchestrator", "orchestrator", session.id, ["Could not archive Orchestrator"], 0],
+		["a worker", "worker", session.title, [], 1],
+	] as const)("reports a failed archive of %s in one place", async (_case, kind, title, titles, topbarErrors) => {
 		const reason = "The session's agent could not be stopped, so this action was not completed. Waiting messages were kept; try again in a moment.";
 		postMock.mockRejectedValue(new Error(reason));
 		useUiStore.setState({ globalToasts: [] });
@@ -100,7 +102,7 @@ describe("useTerminateSession", () => {
 			{ wrapper: wrapper(newQueryClient()) },
 		);
 		await act(async () => {
-			await result.current.terminate.mutateAsync({ ...session, kind }).catch(() => undefined);
+			await result.current.terminate.mutateAsync({ ...session, kind, title }).catch(() => undefined);
 		});
 		const toasts = useUiStore.getState().globalToasts;
 		expect(toasts.map((toast) => toast.title)).toEqual(titles);

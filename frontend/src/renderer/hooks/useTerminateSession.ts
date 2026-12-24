@@ -224,7 +224,8 @@ export function useTerminateSession(options: TerminateSessionOptions = {}) {
 			for (const [key, sessions] of ctx?.cloud ?? []) queryClient.setQueryData(key, sessions);
 			// A toast shows an orchestrator's whole reason; the top bar cuts it off.
 			if (isOrchestratorSession(session)) {
-				useUiStore.getState().showGlobalToast(t("shell.couldNotArchiveNamed", { name: session.title }), error.message, {
+				// An orchestrator has no display name, so its title is the session id.
+				useUiStore.getState().showGlobalToast(t("shell.couldNotArchiveNamed", { name: t("shell.orchestrator") }), error.message, {
 					tone: "error",
 					dismissible: true,
 					durationMs: ARCHIVE_ERROR_TOAST_MS,
