@@ -5011,18 +5011,21 @@ func (q *Queries) SelectConversationNativeForkAvailableAfterSequence(ctx context
 }
 
 const selectConversationPromptOrigins = `-- name: SelectConversationPromptOrigins :many
-SELECT DISTINCT CAST(turn_id AS TEXT) AS turn_id, origin
+SELECT DISTINCT CAST(turn_id AS TEXT) AS turn_id, origin,
+       CAST(client_message_id LIKE 'session-brief:%' AS BOOLEAN) AS is_session_brief
 FROM conversation_messages
 WHERE conversation_id = ?1
   AND turn_id IS NOT NULL AND role = 'user' AND origin IN ('human', 'automation')
 `
 
 type SelectConversationPromptOriginsRow struct {
-	TurnID string
-	Origin domain.MessageOrigin
+	TurnID         string
+	Origin         domain.MessageOrigin
+	IsSessionBrief bool
 }
 
 // Prompt eligibility must survive the original message falling outside a page.
+// A session's brief keeps its human origin and also counts as an event prompt.
 func (q *Queries) SelectConversationPromptOrigins(ctx context.Context, conversationID string) ([]SelectConversationPromptOriginsRow, error) {
 	rows, err := q.db.QueryContext(ctx, selectConversationPromptOrigins, conversationID)
 	if err != nil {
@@ -5032,7 +5035,7 @@ func (q *Queries) SelectConversationPromptOrigins(ctx context.Context, conversat
 	items := []SelectConversationPromptOriginsRow{}
 	for rows.Next() {
 		var i SelectConversationPromptOriginsRow
-		if err := rows.Scan(&i.TurnID, &i.Origin); err != nil {
+		if err := rows.Scan(&i.TurnID, &i.Origin, &i.IsSessionBrief); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -5584,7 +5587,10 @@ SELECT conversation_turns.id, conversation_turns.conversation_id, conversation_t
            SELECT 1 FROM conversation_messages AS event
            WHERE event.turn_id = conversation_turns.id
              AND event.conversation_id = conversation_turns.conversation_id
-             AND event.role = 'user' AND event.origin = 'automation'
+             AND event.role = 'user'
+             -- A session's brief is shown as that session's message, so its
+             -- turn counts as event-started too.
+             AND (event.origin = 'automation' OR event.client_message_id LIKE 'session-brief:%')
        ) AS has_event_prompt
 FROM conversation_turns
 JOIN active_path AS path ON path.branch_id = conversation_turns.branch_id

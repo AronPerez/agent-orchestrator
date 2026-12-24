@@ -5512,6 +5512,9 @@ func (s *Store) conversationPromptOrigins(ctx context.Context, conversationID st
 			turns[row.TurnID] = map[domain.MessageOrigin]bool{}
 		}
 		turns[row.TurnID][row.Origin] = true
+		if row.IsSessionBrief {
+			turns[row.TurnID][domain.MessageOriginAutomation] = true
+		}
 	}
 	return turns, nil
 }

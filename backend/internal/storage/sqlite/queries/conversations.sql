@@ -1538,7 +1538,10 @@ SELECT sqlc.embed(conversation_turns),
            SELECT 1 FROM conversation_messages AS event
            WHERE event.turn_id = conversation_turns.id
              AND event.conversation_id = conversation_turns.conversation_id
-             AND event.role = 'user' AND event.origin = 'automation'
+             AND event.role = 'user'
+             -- A session's brief is shown as that session's message, so its
+             -- turn counts as event-started too.
+             AND (event.origin = 'automation' OR event.client_message_id LIKE 'session-brief:%')
        ) AS has_event_prompt
 FROM conversation_turns
 JOIN active_path AS path ON path.branch_id = conversation_turns.branch_id
@@ -2803,8 +2806,10 @@ WHERE conversation_id = sqlc.arg(conversation_id)
   AND retry_of_turn_id IS NOT NULL;
 
 -- Prompt eligibility must survive the original message falling outside a page.
+-- A session's brief keeps its human origin and also counts as an event prompt.
 -- name: SelectConversationPromptOrigins :many
-SELECT DISTINCT CAST(turn_id AS TEXT) AS turn_id, origin
+SELECT DISTINCT CAST(turn_id AS TEXT) AS turn_id, origin,
+       CAST(client_message_id LIKE 'session-brief:%' AS BOOLEAN) AS is_session_brief
 FROM conversation_messages
 WHERE conversation_id = sqlc.arg(conversation_id)
   AND turn_id IS NOT NULL AND role = 'user' AND origin IN ('human', 'automation');

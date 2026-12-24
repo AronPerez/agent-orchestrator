@@ -12,6 +12,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
 const briefText = "Sort the sample invoices by date."
@@ -184,5 +185,32 @@ func TestSessionBriefIsRetriedAfterAUsageLimitAsAnyBrief(t *testing.T) {
 	if resent.Text != briefText || !domain.IsSessionBrief(resent.ClientMessageID) ||
 		resent.SenderSessionID != string(sender) || resent.SenderDisplayName != "Builder" {
 		t.Fatalf("resent row = %+v, want it still marked as the session's", resent)
+	}
+}
+
+// The reply shows a brief as the sending session's message, so its turn has to
+// count as one an event started: that is what keeps "Retry this turn" offered.
+func TestSessionBriefTurnCanBeRetriedAsAnEventTurn(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	_, turnID := startSessionBrief(t, h, briefText)
+	source, err := h.st.TurnByID(ctx, turnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: source.ProviderTurnID,
+		TurnState: domain.TurnStateFailed, Err: errors.New("request timed out")})
+	full := failedTurnSnapshot(t, h, turnID)
+	page, err := h.st.LoadConversationSnapshotPage(ctx, h.ctrl.ConversationID(), 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, snapshot := range map[string]store.ConversationSnapshot{"full": full, "page": page} {
+		turn, found := turnByID(snapshot, turnID)
+		// The human fact stays: a usage limit and a refused login are offered on it.
+		if !found || !turn.HasEventPrompt || !turn.HasHumanPrompt {
+			t.Fatalf("%s snapshot: event = %v, human = %v, found = %v, want both facts",
+				name, turn.HasEventPrompt, turn.HasHumanPrompt, found)
+		}
 	}
 }
