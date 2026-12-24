@@ -553,7 +553,8 @@ func (s *Service) CompleteMove(ctx context.Context, id domain.SessionID, in Move
 				s.moveLog().WarnContext(ctx, "move: release the branch in the moved worktree", "session", id, "err", err)
 			}
 		}
-		if _, err := s.manager.RequestKill(ctx, id); err != nil {
+		// A move is not the person archiving: what the agent started here stays.
+		if _, err := s.manager.RequestKill(sessionmanager.KeepStartedPrograms(ctx), id); err != nil {
 			return domain.Session{}, toAPIError(err)
 		}
 	}
