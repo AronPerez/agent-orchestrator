@@ -2202,8 +2202,8 @@ func TestCleanupOwnedControllerWorkForQuitIsGenerationFenced(t *testing.T) {
 	if got := turns["quit-running-turn"]; got.State != domain.TurnStateInterrupted || got.ErrorMessage != "" {
 		t.Errorf("running turn = (%q, %q), want (%q, \"\")", got.State, got.ErrorMessage, domain.TurnStateInterrupted)
 	}
-	if got := turns["quit-queued-turn"]; got.State != domain.TurnStateCancelled || got.ErrorMessage != "" {
-		t.Errorf("queued turn = (%q, %q), want (%q, \"\")", got.State, got.ErrorMessage, domain.TurnStateCancelled)
+	if got := turns["quit-queued-turn"]; got.State != domain.TurnStateFailed || got.ErrorMessage != domain.TurnErrorNeverDelivered {
+		t.Errorf("queued turn = (%q, %q), want (%q, %q)", got.State, got.ErrorMessage, domain.TurnStateFailed, domain.TurnErrorNeverDelivered)
 	}
 	if got := turns["quit-reserved-turn"]; got.State != domain.TurnStateInterrupted || got.ErrorMessage != "" {
 		t.Errorf("reserved turn = (%q, %q), want (%q, \"\")", got.State, got.ErrorMessage, domain.TurnStateInterrupted)
