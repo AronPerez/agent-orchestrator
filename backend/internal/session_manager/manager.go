@@ -747,9 +747,6 @@ type Manager struct {
 	// commitAttribution reports the Orchestrator attribution beta; nil is off.
 	commitAttributionMu sync.Mutex
 	commitAttribution   func(context.Context) bool
-	// a2uiChat reports the A2UI chat surfaces beta; nil is off.
-	a2uiChatMu sync.Mutex
-	a2uiChat   func(context.Context) bool
 	// canvas reports the design canvas setting; nil is off.
 	canvasMu sync.Mutex
 	canvas   func(context.Context) bool

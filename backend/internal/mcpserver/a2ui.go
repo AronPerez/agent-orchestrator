@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,36 +19,31 @@ import (
 
 const a2uiToolName = "a2ui_render"
 
-// The a2ui_render tool is offered only while the A2UI chat surfaces beta was
-// on as a Claude Code or Codex chat started; the session manager then sets
-// config.EnvA2UIChat on this server to the guide's path. The daemon checks the
-// beta again on every publish, so turning it off stops new surfaces at once.
-
-// a2uiGuide returns the A2UI guide's path when this server offers a2ui_render.
-// A side chat's server is a clone of its main chat's with its own session id,
-// which the daemon matches to the side chat's running turn.
-func a2uiGuide() (string, bool) {
-	guide := strings.TrimSpace(os.Getenv(config.EnvA2UIChat))
+func (s *server) a2uiGuide() (string, bool) {
+	guide := strings.TrimSpace(s.cfg.A2UIGuide)
 	if guide == "" {
 		return "", false
 	}
 	if guide == legacyA2UIMarker {
-		guide = installedA2UIGuide()
+		guide = installedA2UIGuide(s.cfg.DataDir)
 	}
 	return guide, true
 }
 
-// legacyA2UIMarker is what chats started before the guide path moved here
-// carry; their saved server configuration keeps it across daemon upgrades.
 const legacyA2UIMarker = "1"
 
-// installedA2UIGuide is the guide in this daemon's data directory.
-func installedA2UIGuide() string {
-	cfg, err := config.Load()
-	if err != nil || cfg.DataDir == "" {
+func installedA2UIGuide(dataDir string) string {
+	dir := strings.TrimSpace(dataDir)
+	if dir == "" {
+		cfg, err := config.Load()
+		if err == nil {
+			dir = cfg.DataDir
+		}
+	}
+	if dir == "" {
 		return "the A2UI guide, skills/using-ao/commands/a2ui.md in Orchestrator's data directory"
 	}
-	return filepath.ToSlash(filepath.Join(cfg.DataDir, "skills", "using-ao", "commands", "a2ui.md"))
+	return filepath.ToSlash(filepath.Join(dir, "skills", "using-ao", "commands", "a2ui.md"))
 }
 
 // a2uiRequest mirrors the daemon's PublishA2UIRequest.
@@ -66,9 +60,8 @@ type a2uiResponse struct {
 	Warnings   []string          `json:"warnings"`
 }
 
-// addA2UITool offers a2ui_render when this server was started with the beta on.
 func (s *server) addA2UITool() {
-	guide, ok := a2uiGuide()
+	guide, ok := s.a2uiGuide()
 	if !ok {
 		return
 	}
@@ -96,7 +89,7 @@ func (s *server) callA2UIRender(ctx context.Context, raw json.RawMessage) *mcp.C
 	if len(messages) == 0 || messages[0] != '[' {
 		return mcpToolError(errors.New("messages must be a JSON array of A2UI v1.0 messages: createSurface, then updateComponents"))
 	}
-	sessionID := strings.TrimSpace(os.Getenv("AO_SESSION_ID"))
+	sessionID := s.cfg.sessionID()
 	if sessionID == "" {
 		return mcpToolError(errors.New("ao mcp must run inside an Orchestrator chat session (AO_SESSION_ID is not set)"))
 	}
@@ -130,7 +123,7 @@ func a2uiTool(guide string) *mcp.Tool {
 	return &mcp.Tool{
 		Name:  a2uiToolName,
 		Title: "Render A2UI surface",
-		Description: "Beta. Shows a small native, read-only surface in this chat thread, directly above your final reply: " +
+		Description: "Shows a small native, read-only surface in this chat thread, directly above your final reply: " +
 			"a table of peer items (PRs, sessions, checks, artifacts), a status list, or typed links to Orchestrator objects. " +
 			"It is drawn with Orchestrator's own components, so it matches the app in both themes. " +
 			"Send A2UI v1.0 messages for one surface in Orchestrator's chat catalog: Text, Column, Row, Table, Status and EntityLink. " +

@@ -1,7 +1,7 @@
 // Package a2ui checks the A2UI surfaces agents publish into their chat thread
 // before the daemon stores them. A2UI (a2ui.org, protocol v1.0) describes UI as
 // JSON: a flat list of components from a catalog the app defines, plus a data
-// model. Orchestrator's chat catalog is read-only in this pilot: text, layout,
+// model. Orchestrator's chat catalog is read-only: text, layout,
 // tables, statuses and typed links to Orchestrator objects. It has no buttons,
 // inputs, functions, URLs or HTML, so a surface can show something but never
 // act, and the host, not the agent, resolves every link.
@@ -43,8 +43,8 @@ const (
 	maxProblems     = 25
 )
 
-// Harness reports whether the pilot is offered to an agent: Claude Code and
-// Codex, the two measured writing valid surfaces for this catalog.
+// Harness reports whether A2UI chat surfaces are offered to an agent: Claude
+// Code and Codex, the two measured writing valid surfaces for this catalog.
 func Harness(harness domain.AgentHarness) bool {
 	return harness == domain.HarnessClaudeCode || harness == domain.HarnessCodex
 }
