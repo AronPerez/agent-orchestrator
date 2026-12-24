@@ -58,6 +58,7 @@ type APIDeps struct {
 	CodexAccounts     controllers.CodexAccountService
 	AgentAccounts     controllers.AgentAccountService
 	Projects          projectsvc.Manager
+	WorkerSuggestions controllers.WorkerSuggester
 	Sessions          controllers.SessionService
 	SessionMoves      controllers.SessionMover
 	ArtifactVersions  controllers.ArtifactVersionService
@@ -319,7 +320,8 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		codexAccounts: &controllers.CodexAccountsController{Svc: deps.CodexAccounts},
 		agentAccounts: newAgentAccountsController(deps),
 		projects: &controllers.ProjectsController{
-			Mgr: deps.Projects,
+			Mgr:         deps.Projects,
+			Suggestions: deps.WorkerSuggestions,
 		},
 		sessionForks: &controllers.SessionForksController{Svc: deps.SessionForks, HostID: deps.HostID},
 		sessions: &controllers.SessionsController{

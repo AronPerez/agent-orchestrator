@@ -23,6 +23,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/sessionimport"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/systemcheck"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/systeminstall"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/workersuggest"
 	"github.com/aoagents/agent-orchestrator/backend/pkg/contract"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
@@ -485,6 +486,16 @@ type FollowUpIDParam struct {
 // as the path parameter.
 type ProjectIDParam struct {
 	ID string `path:"id" description:"Project identifier (registry key)."`
+}
+
+// SuggestWorkersRequest is the body of POST /projects/{id}/worker-suggestions.
+type SuggestWorkersRequest struct {
+	Goal string `json:"goal" required:"true" description:"What the workers should achieve. Long goals are cut."`
+}
+
+// SuggestWorkersResponse lists proposed workers. Nothing has been started.
+type SuggestWorkersResponse struct {
+	Workers []workersuggest.Worker `json:"workers" nullable:"false"`
 }
 
 // ProjectRepoParam addresses one repo of a project.
