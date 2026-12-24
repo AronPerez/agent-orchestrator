@@ -85,8 +85,8 @@ marked blocking interrupts them for nothing.
 The human picks one option unless the call was raised with `--choose several`.
 Add it when more than one option may be right, for example which of four checks
 to run before a release. Never add it when the options exclude each other, such
-as "Merge now" and "Wait for Friday". Result questions and plan approvals always
-take one answer.
+as "Merge now" and "Wait for Friday". Result questions, plan approvals and team
+requests always take one answer.
 
 ## Accepting a result
 
