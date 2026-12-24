@@ -110,6 +110,38 @@ describe("A bot's reply while it streams", () => {
 	});
 });
 
+describe("SteerMessage from an automation that names no sender", () => {
+	const steer = (text: string, detail: { authoredByUser?: boolean } = {}) => ({
+		kind: "activity" as const, id: "steer-1", turnId: "t", sequence: 2, revision: 0,
+		activityKind: "system" as const, status: "completed" as const, summary: text,
+		detail: { event: "steer" as const, text, origin: "automation", ...detail }, createdAt: "2026-06-15T12:00:00Z",
+	});
+
+	// Orchestrator's own prompt into a busy worker, and a message steered in from a session on another computer.
+	it.each([
+		"You have reached your time limit. Wrap up the current safe step.",
+		"[from paper-lantern-2 on h_studio] The staging build is ready.",
+	])("is a closed Automation update row, never the person's bubble: %s", (text) => {
+		render(<SteerMessage activity={steer(text)} sessionId="s" apiBaseUrl={null} />);
+		const row = screen.getByRole("button", { name: /^Automation update/ });
+		expect(row).toHaveAttribute("aria-expanded", "false");
+		expect(screen.queryByText(text)).toBeNull();
+		expect(screen.queryByText("Steered")).toBeNull();
+		expect(document.querySelector("[data-chat-focus-bubble]")).toBeNull();
+		fireEvent.click(row);
+		expect(row).toHaveAttribute("aria-expanded", "true");
+		expect(screen.getByText(text)).toBeInTheDocument();
+	});
+
+	it("keeps the person's own words, relayed as automation, in their bubble", () => {
+		render(<SteerMessage activity={steer("Move this button left", { authoredByUser: true })} sessionId="s" apiBaseUrl={null} />);
+		expect(screen.getByText("Move this button left")).toBeInTheDocument();
+		expect(document.querySelector("[data-chat-focus-bubble]")).not.toBeNull();
+		expect(screen.getByText("Steered")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: /^Automation update/ })).toBeNull();
+	});
+});
+
 describe("SteerMessage in a bubbles chat", () => {
 	const steer = (createdAt: string) => ({
 		kind: "activity" as const, id: "steer-1", turnId: "t", sequence: 2, revision: 0,

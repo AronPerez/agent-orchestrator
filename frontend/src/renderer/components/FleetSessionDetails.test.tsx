@@ -146,7 +146,17 @@ describe("FleetSessionDetails", () => {
 			expect(screen.getByText("Time limit reached")).toBeInTheDocument();
 		});
 
-		it.each(["met", "blocked", "limit_hit"] as const)("shows an ended contract (%s) without a time, and runs no clock", (contractOutcome) => {
+		it("keeps saying the limit is reached once it is recorded, even when the app clock is behind, and runs no clock", () => {
+			const interval = vi.spyOn(window, "setInterval");
+			const reached = { ...worker, goal, timeboxDeadlineAt: "2026-11-03T12:00:00Z", contractOutcome: "limit_hit" as const };
+			const view = renderDetails(reached);
+			expect(screen.getByText("Time limit reached")).toBeInTheDocument();
+			expect(interval).not.toHaveBeenCalled();
+			view.rerender(<FleetSessionDetails onClose={vi.fn()} onOpen={vi.fn()} roleLabel="Worker" session={{ ...reached, isTerminated: true }} statusLabel="Terminated" />);
+			expect(screen.queryByText("Time limit reached")).not.toBeInTheDocument();
+		});
+
+		it.each(["met", "blocked"] as const)("shows an ended contract (%s) without a time, and runs no clock", (contractOutcome) => {
 			const interval = vi.spyOn(window, "setInterval");
 			renderDetails({ ...worker, goal, timeboxDeadlineAt: "2026-11-03T12:00:00Z", contractOutcome });
 			expect(heading()).toBeInTheDocument();

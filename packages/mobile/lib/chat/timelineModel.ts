@@ -247,7 +247,7 @@ function mergeQueuedPullRequestFeedback(groups: ConversationGroup[]): Conversati
  * settles into its own "Worked for" row instead of folding the steer away with
  * it, and the steer starts a fresh Working row and reply. Only the last part
  * carries the real turn's live state, outcome, actions and plan. A steer another
- * session or a labelled automation sent stays in the work (isAutomationSteer).
+ * session or a labelled automation sent stays in the work (namesSteerSender).
  */
 function splitAtSteers(group: ConversationGroup, cutAt?: string): ConversationGroup[] {
 	const turn = group.turn;
@@ -258,7 +258,7 @@ function splitAtSteers(group: ConversationGroup, cutAt?: string): ConversationGr
 	// their own first item, so loading still older rows above them changes
 	// nothing in them.
 	const ends = cutAt === undefined;
-	const starts = group.items.flatMap((item, index) => isHumanSteer(item) ? [index] : []);
+	const starts = group.items.flatMap((item, index) => startsSteerPart(item) ? [index] : []);
 	if (starts.length === 0) {
 		return [ends
 			? { ...group, endsTurn: true, sourceTurn: turn }
@@ -319,19 +319,27 @@ function steerKey(item: ConversationItem): string {
 	return item.kind === "activity" && typeof item.detail?.clientMessageId === "string" && item.detail.clientMessageId ? item.detail.clientMessageId : item.id;
 }
 
-/** A steer the person typed: not one another session or a labelled automation sent. */
-function isHumanSteer(item: ConversationItem): boolean {
-	return item.kind === "activity" && isSteerItem(item) && !isAutomationSteer(item.detail);
+/** A steer that opens its own part of the turn: not one another session or a labelled automation sent. */
+function startsSteerPart(item: ConversationItem): boolean {
+	return item.kind === "activity" && isSteerItem(item) && !namesSteerSender(item.detail);
 }
 
 /**
- * Whether another agent sent this steer: an AO session that names itself, or an
- * automation with a label (a Cloud orchestrator's message steered into a busy
- * worker names only its label). As on the desktop's SteerMessage. Such a steer
- * stays in the work, and its row is drawn as its sender's.
+ * Whether another agent sent this steer and said who: an AO session that names
+ * itself, or an automation with a label (a Cloud orchestrator's message steered
+ * into a busy worker names only its label). Such a steer stays in the work.
+ */
+export function namesSteerSender(detail: ActivityDetail | undefined): boolean {
+	return Boolean(detail?.senderSessionId?.trim()) || (detail?.origin === "automation" && Boolean(detail.senderDisplayName?.trim()));
+}
+
+/**
+ * Whether this steer is not the person's: one that names its sender, or an
+ * automation that names nobody (the time limit prompt, a send from another
+ * computer) and does not carry their own words. As on the desktop's SteerMessage.
  */
 export function isAutomationSteer(detail: ActivityDetail | undefined): boolean {
-	return Boolean(detail?.senderSessionId?.trim()) || (detail?.origin === "automation" && Boolean(detail.senderDisplayName?.trim()));
+	return namesSteerSender(detail) || (detail?.origin === "automation" && !detail.authoredByUser);
 }
 
 /**
