@@ -6,7 +6,7 @@ import { useDecisionInbox } from "../../hooks/useDecisionInbox";
 import { purgeFileAttachments, type FileAttachmentPayload } from "../../hooks/useFileAttachments";
 import { useRemoteWorkspaces, useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
 import { getApiBaseUrl } from "../../lib/api-client";
-import { readBlobAsBase64 } from "../../lib/attachment-uploads";
+import { INLINE_ATTACHMENT_BYTES, readBlobAsBase64 } from "../../lib/attachment-uploads";
 import { chatDraftScopeKey, readChatSessionDraft, writeChatAttachments, writeChatComposerText, type ChatDraftAttachment, type ChatDraftScope } from "../../lib/chat-drafts";
 import { clientForSessionHost } from "../../lib/host-clients";
 import { LOCAL_HOST } from "../../lib/hosts";
@@ -162,9 +162,13 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, hasText, goalOpen,
 			const origin = hostId ? stagedFrom.origin : stagedFrom.origin ?? getApiBaseUrl();
 			const unreadable = new Error(t("chat.draft.readAttachmentFailed"));
 			if (origin === undefined || !stagedFrom.sessionId) throw unreadable;
-			const response = await fetch(attachmentURL(origin, stagedFrom.sessionId, attachment.path)).catch(() => undefined);
+			// Raw, or the service answers for a Markdown file with a page made from it.
+			const response = await fetch(`${attachmentURL(origin, stagedFrom.sessionId, attachment.path)}?raw=true`).catch(() => undefined);
 			if (!response?.ok) throw unreadable;
-			return { mimeType: attachment.mimeType, name: attachment.name, data: await readBlobAsBase64(await response.blob()) };
+			const blob = await response.blob();
+			const file = { mimeType: attachment.mimeType, name: attachment.name };
+			// As the message box does: a large file is uploaded, not put in the request.
+			return blob.size > INLINE_ATTACHMENT_BYTES ? { ...file, data: "", file: blob } : { ...file, data: await readBlobAsBase64(blob) };
 		},
 	});
 

@@ -2,8 +2,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef, useState } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { newChatDraftScope, readChatSessionDraft, writeChatComposerText } from "../../lib/chat-drafts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setApiBaseUrl } from "../../lib/api-client";
+import { newChatDraftScope, readChatSessionDraft, writeChatAttachments, writeChatComposerText } from "../../lib/chat-drafts";
 import { resetSwarmDaemon, swarmSends, type SwarmDaemon } from "../../test/swarm-daemon";
 import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
 import type { ChatComposerHandle } from "../chat/ChatComposer";
@@ -16,6 +17,7 @@ const h = vi.hoisted(() => ({
 	workspaces: [] as WorkspaceSummary[],
 	config: {} as { sessionInterface?: "chat" | "tui" },
 	decisions: [] as Array<{ sourceHostId: string; call: Record<string, unknown> }>,
+	stagedFrom: {} as { origin?: string; sessionId?: string },
 }));
 
 vi.mock("../../lib/host-clients", async (original) => {
@@ -55,7 +57,7 @@ function Harness({ goalOpen }: { goalOpen: boolean }) {
 	});
 	const swarm = useNewTaskSwarm({
 		enabled: true, hostId: undefined, projectId: "proj-1", hasText: Boolean(text.trim()), goalOpen, preparing: false,
-		composerRef, draftScope, heldAttachments: [], stagedFrom: { origin: undefined, sessionId: undefined },
+		composerRef, draftScope, heldAttachments: [], stagedFrom: { origin: h.stagedFrom.origin, sessionId: h.stagedFrom.sessionId },
 		agents: undefined, defaultAgent: "codex", tray: <p>tray proj-1</p>,
 	});
 	// The Goal line, and so the button, is drawn inside the message box's form.
@@ -102,6 +104,8 @@ beforeEach(() => {
 	h.workspaces = project([orchestrator()]);
 	h.config = {};
 	h.decisions = [];
+	h.stagedFrom = {};
+	writeChatAttachments(draftScope, []);
 	writeChatComposerText(draftScope, GOAL);
 });
 
@@ -454,5 +458,52 @@ describe("after Start swarm", () => {
 		await waitFor(() => expect(screen.queryByRole("heading", { name: "Swarm request" })).not.toBeInTheDocument());
 		fireEvent.keyDown(document.body, { key: "Escape" });
 		expect(useSwarmStore.getState().requests["local:proj-1"]).toBeUndefined();
+	});
+});
+
+describe("files staged on the New task page", () => {
+	beforeEach(() => setApiBaseUrl("http://127.0.0.1:3001"));
+	afterEach(() => {
+		setApiBaseUrl(null);
+		vi.unstubAllGlobals();
+	});
+
+	// The preview route shows Markdown as a page unless the file itself is asked for.
+	function stagedOnTheService(name: string, mimeType: string, contents: string) {
+		h.stagedFrom = { origin: "http://127.0.0.1:3001", sessionId: "prep-1" };
+		writeChatAttachments(draftScope, [{ id: "file-1", path: `.ao/attachments/${name}`, name, mimeType, bytes: contents.length }]);
+		const uploaded: number[] = [];
+		vi.stubGlobal("fetch", vi.fn(async (input: string | Request) => {
+			if (typeof input !== "string") {
+				uploaded.push((await input.blob()).size);
+				return Response.json({ uploadId: "upload-1" });
+			}
+			const url = new URL(input);
+			const rendered = mimeType === "text/markdown" && url.searchParams.get("raw") !== "true";
+			return new Response(rendered ? "<html>a page</html>" : contents);
+		}));
+		return uploaded;
+	}
+
+	const staged = () => h.daemon.calls.find((call) => call.path === "/api/v1/sessions/{sessionId}/attachments")?.body?.attachments;
+
+	it("sends a Markdown file as written, not as the page shown for it", async () => {
+		stagedOnTheService("notes.md", "text/markdown", "# Notes");
+		const { user } = renderPage();
+
+		await startSwarmFromPlan(user);
+
+		await waitFor(() => expect(staged()).toEqual([{ mimeType: "text/markdown", data: btoa("# Notes") }]));
+	});
+
+	it("uploads a large file instead of putting it in the request", async () => {
+		const size = 10 * 1024 * 1024 + 1;
+		const uploaded = stagedOnTheService("trace.bin", "application/octet-stream", "x".repeat(size));
+		const { user } = renderPage();
+
+		await startSwarmFromPlan(user);
+
+		await waitFor(() => expect(staged()).toEqual([{ mimeType: "application/octet-stream", uploadId: "upload-1" }]));
+		expect(uploaded).toEqual([size]);
 	});
 });
