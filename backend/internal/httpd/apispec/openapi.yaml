@@ -28454,6 +28454,7 @@ components:
           enum:
           - option
           - other
+          - several
           type: string
         note:
           maxLength: 1000
@@ -28462,6 +28463,12 @@ components:
           type: boolean
         option:
           type: integer
+        options:
+          description: Option numbers, with choice several. Send it only for a call
+            whose choose field is set.
+          items:
+            type: integer
+          type: array
         seenResultRevision:
           type: string
       required:
@@ -35157,9 +35164,24 @@ components:
           enum:
           - option
           - other
+          - several
+          type: string
+        choose:
+          description: 'Set when the service that owns the call takes more than one
+            option: several when the asking session expects it, any when the person
+            may choose to. Absent means one only.'
+          enum:
+          - any
+          - several
           type: string
         chosenLabel:
           type: string
+        chosenOptions:
+          description: Option numbers of a several answer, in the call's order. option
+            is left out then.
+          items:
+            type: integer
+          type: array
         context:
           type: string
         decided:
@@ -35363,6 +35385,10 @@ components:
           type: string
         option:
           type: integer
+        options:
+          items:
+            type: integer
+          type: array
         reason:
           description: On an outcome the system recorded because the session ended.
           enum:
@@ -40621,6 +40647,13 @@ components:
       type: object
     RaiseDecisionRequest:
       properties:
+        choose:
+          description: one when the options exclude each other, several when more
+            than one may be right. Left out, the person decides.
+          enum:
+          - one
+          - several
+          type: string
         context:
           maxLength: 1000
           type: string

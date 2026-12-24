@@ -9275,10 +9275,12 @@ export interface components {
         };
         AnswerDecisionRequest: {
             /** @enum {string} */
-            choice: "option" | "other";
+            choice: "option" | "other" | "several";
             note?: string;
             onlyWhileNeedsYou?: boolean;
             option?: number;
+            /** @description Option numbers, with choice several. Send it only for a call whose choose field is set. */
+            options?: number[];
             seenResultRevision?: string;
         };
         AppMemoryResponse: {
@@ -11993,8 +11995,15 @@ export interface components {
             autonomyMode?: "off" | "observe" | "on";
             changedAfterClose?: boolean;
             /** @enum {string} */
-            choice?: "option" | "other";
+            choice?: "option" | "other" | "several";
+            /**
+             * @description Set when the service that owns the call takes more than one option: several when the asking session expects it, any when the person may choose to. Absent means one only.
+             * @enum {string}
+             */
+            choose?: "any" | "several";
             chosenLabel?: string;
+            /** @description Option numbers of a several answer, in the call's order. option is left out then. */
+            chosenOptions?: number[];
             context: string;
             decided?: components["schemas"]["DecisionDecidedResponse"];
             deliveredFallback?: boolean;
@@ -12080,6 +12089,7 @@ export interface components {
             link?: string;
             note?: string;
             option?: number;
+            options?: number[];
             /**
              * @description On an outcome the system recorded because the session ended.
              * @enum {string}
@@ -14133,6 +14143,11 @@ export interface components {
             url: string;
         };
         RaiseDecisionRequest: {
+            /**
+             * @description one when the options exclude each other, several when more than one may be right. Left out, the person decides.
+             * @enum {string}
+             */
+            choose?: "one" | "several";
             context: string;
             /** @description Decision kind id from GET /api/v1/decisions/kinds. Required when the project is in observe mode. */
             kind?: string;
