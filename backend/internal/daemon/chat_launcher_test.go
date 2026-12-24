@@ -166,9 +166,9 @@ type faultyRelay struct {
 	clientIDs []string
 }
 
-func (c *faultyRelay) RelaySessionChatTurn(ctx context.Context, id domain.SessionID, text, clientID string, options ports.MessageDeliveryOptions) (string, error) {
+func (c *faultyRelay) RelaySessionChatTurnState(ctx context.Context, id domain.SessionID, text, clientID string, options ports.MessageDeliveryOptions) (string, domain.TurnState, error) {
 	if id != c.recipient {
-		return c.chatLauncher.RelaySessionChatTurn(ports.WithParked(ctx), id, text, clientID, options)
+		return c.chatLauncher.RelaySessionChatTurnState(ports.WithParked(ctx), id, text, clientID, options)
 	}
 	c.mu.Lock()
 	c.clientIDs = append(c.clientIDs, clientID)
@@ -179,9 +179,9 @@ func (c *faultyRelay) RelaySessionChatTurn(ctx context.Context, id domain.Sessio
 		ctx = ports.WithParked(ctx)
 	}
 	if c.fault != nil && (first || c.always) {
-		return "", c.fault(ctx, c.t, c.store, c.chatLauncher, id, text, clientID)
+		return "", "", c.fault(ctx, c.t, c.store, c.chatLauncher, id, text, clientID)
 	}
-	return c.chatLauncher.RelaySessionChatTurn(ctx, id, text, clientID, options)
+	return c.chatLauncher.RelaySessionChatTurnState(ctx, id, text, clientID, options)
 }
 
 func (c *faultyRelay) sends() []string {

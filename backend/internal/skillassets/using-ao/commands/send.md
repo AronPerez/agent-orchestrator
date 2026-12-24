@@ -31,6 +31,7 @@ is still read as a flag, so put `--` before it:
 ## What it prints
 
 A plain send prints one line with what the daemon knew when it answered:
+For a send to another computer, the line also names that computer.
 
 | Line | What the daemon knows |
 |---|---|

@@ -252,7 +252,7 @@ func (c *commandContext) printSendDelivery(opts sendOptions, delivery string) {
 	if opts.steer || opts.result != nil {
 		return
 	}
-	session := strings.TrimSpace(opts.session)
+	session := strings.TrimSpace(opts.session) + c.resolvedBySuffix()
 	var line string
 	switch delivery {
 	case "seen_active":
