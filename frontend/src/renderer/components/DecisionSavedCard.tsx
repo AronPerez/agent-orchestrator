@@ -35,6 +35,11 @@ export function savedDeliveryText(
 	return t("decisions.saved.deliveryPending", { session: shortSessionName(call.ownerSessionName || call.ownerSessionId), machine });
 }
 
+/** The labels of a several-option answer, in the call's order; none for any other answer. */
+function severalLabels(call: DecisionCall): string[] {
+	return call.choice === "several" ? (call.chosenOptions ?? []).map((position) => call.options[position - 1]?.label ?? String(position)) : [];
+}
+
 function answerText(call: DecisionCall, t: TFunction): string {
 	if (call.choice === "other") return call.note || t("decisions.somethingElse");
 	return call.options[(call.option ?? 0) - 1]?.label ?? call.chosenLabel ?? "";
@@ -50,6 +55,7 @@ export function DecisionSavedCard({ call, delivery, stoppedOwner = false, takeFo
 	const { t } = useTranslation();
 	const id = useId();
 	const title = useRef<HTMLHeadingElement>(null);
+	const several = severalLabels(call);
 	useLayoutEffect(() => {
 		const own = title.current;
 		if (hadFocus?.current === call.id && document.activeElement === document.body) own?.focus();
@@ -67,7 +73,16 @@ export function DecisionSavedCard({ call, delivery, stoppedOwner = false, takeFo
 				{t("decisions.saved.title")}
 			</h3>
 			<Separator />
-			<p className="whitespace-pre-wrap break-words text-sm font-medium text-foreground">{answerText(call, t)}</p>
+			{several.length > 0 ? (
+				<ul className="flex flex-col gap-1">
+					{several.map((label, index) => (
+						<li key={`${index}:${label}`} className="flex items-start gap-2 text-sm font-medium text-foreground">
+							<Check aria-hidden="true" className="mt-0.5 size-icon-sm shrink-0" />
+							<span className="min-w-0 break-words">{label}</span>
+						</li>
+					))}
+				</ul>
+			) : <p className="whitespace-pre-wrap break-words text-sm font-medium text-foreground">{answerText(call, t)}</p>}
 			{call.note && call.choice !== "other" ? <p className="whitespace-pre-wrap break-words text-control text-foreground">{call.note}</p> : null}
 			{delivery ? <p data-decision-receipt="" className="break-words text-xs text-muted-foreground">{delivery}</p> : null}
 			{stoppedOwner ? <p className="break-words text-xs text-muted-foreground">{t("moveSession.notResumed")}</p> : null}

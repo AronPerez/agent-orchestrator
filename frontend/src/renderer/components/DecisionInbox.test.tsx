@@ -239,6 +239,16 @@ describe("DecisionInbox", () => {
 			expect(screen.getByRole("button", { name: "Ship today" })).toHaveAccessibleDescription("Recommended: Ship today · The soak found nothing in the last ten releases.");
 		});
 
+		it("opens the call, not send, when the call takes several options", async () => {
+			const onAnswer = vi.fn();
+			const onOpen = vi.fn();
+			const several = { ...entry, call: { ...entry.call, choose: "several" as const } };
+			render(<DecisionInbox {...props(onAnswer, onOpen)} entries={[several]} />);
+			await userEvent.click(screen.getByRole("button", { name: "Ship today" }));
+			expect(onAnswer).not.toHaveBeenCalled();
+			expect(onOpen).toHaveBeenCalledWith(several);
+		});
+
 		it("opens the call, not send, when the recommendation needs a note", async () => {
 			const onAnswer = vi.fn();
 			const onOpen = vi.fn();

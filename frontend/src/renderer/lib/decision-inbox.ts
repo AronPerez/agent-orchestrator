@@ -46,15 +46,24 @@ export function decisionOpensHere(entry: DecisionInboxEntry, localStates: Readon
 	return entry.sourceHostId === LOCAL_HOST || localStates.get(entry.call.id) === "needs_you";
 }
 
+/** The option positions of a call's current answer: none for "Something else" or no answer. */
+export function decisionPickedOptions(call: Pick<DecisionCall, "choice" | "option" | "chosenOptions">): number[] {
+	if (call.choice === "several") return call.chosenOptions ?? [];
+	return call.choice === "option" && call.option ? [call.option] : [];
+}
+
 /**
  * One answer to a call. The bell sends an offered option; the page can also
- * send "Something else" (`choice: "other"`) and an optional note.
+ * send several options (`choice: "several"`), "Something else"
+ * (`choice: "other"`) and an optional note.
  */
 export type DecisionInboxAnswer = {
 	sourceHostId: HostId;
 	callId: string;
-	choice?: "option" | "other";
+	choice?: "option" | "other" | "several";
 	option?: number;
+	/** Two or more positions, only for a call whose `choose` field is set. */
+	options?: number[];
 	note?: string;
 	onlyWhileNeedsYou?: true;
 	seenResultRevision?: string;
@@ -124,6 +133,7 @@ function answerBody(input: DecisionInboxAnswer) {
 	return {
 		choice,
 		...(choice === "option" ? { option: input.option } : {}),
+		...(choice === "several" ? { options: input.options } : {}),
 		...(note ? { note } : {}),
 		...(input.onlyWhileNeedsYou ? { onlyWhileNeedsYou: true } : {}),
 		...(input.seenResultRevision ? { seenResultRevision: input.seenResultRevision } : {}),

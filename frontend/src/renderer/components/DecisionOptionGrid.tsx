@@ -6,6 +6,7 @@ import { onFirstClick } from "../lib/first-click";
 import { cn } from "../lib/utils";
 import { DecisionOptionHeading } from "./DecisionOptionHeading";
 import { Button } from "./ui/button";
+import { Checkbox } from "./ui/checkbox";
 
 type DecisionOption = DecisionCall["options"][number];
 
@@ -22,13 +23,16 @@ const COLUMNS: Record<number, string> = {
 /**
  * A call's options side by side in one surface, so they can be compared at a
  * glance. With `onChoose` each option carries its own button and one click
- * answers; without it the options are read only, as for a call that is closed.
- * The recommended option stands out until there is a pick; then the pick does.
+ * answers. With `onToggle` each carries a box instead, several can be ticked
+ * and something else sends them. With neither the options are read only, as
+ * for a call that is closed. The recommended option stands out until there is
+ * a pick; then the pick does. Among boxes only the ticked ones stand out.
  */
 export function DecisionOptionGrid({
 	options,
 	chosen,
 	onChoose,
+	onToggle,
 	blocked,
 	disabled,
 	pending,
@@ -39,10 +43,12 @@ export function DecisionOptionGrid({
 	blockedDescriptionId,
 }: {
 	options: readonly DecisionOption[];
-	/** One-based position of the standing or final pick. It stays marked while the options can be chosen again. */
-	chosen?: number;
+	/** One-based positions of the standing or final picks, or of the ticked boxes. They stay marked while the options can be chosen again. */
+	chosen?: number | readonly number[];
 	/** Left out, the options are shown without buttons. */
 	onChoose?: (option: number) => void;
+	/** Given in place of `onChoose`, each option has a box that ticks and unticks it. */
+	onToggle?: (option: number) => void;
 	/** One-based positions that cannot be chosen, such as a standing pick that would only be sent again. */
 	blocked?: ReadonlySet<number>;
 	disabled?: boolean;
@@ -60,6 +66,7 @@ export function DecisionOptionGrid({
 }) {
 	const { t } = useTranslation();
 	const id = useId();
+	const picks = typeof chosen === "number" ? [chosen] : (chosen ?? []);
 	return (
 		<ul
 			aria-label={t("decisions.options")}
@@ -68,9 +75,9 @@ export function DecisionOptionGrid({
 		>
 			{options.map((option, index) => {
 				const position = index + 1;
-				const isChosen = chosen === position;
+				const isChosen = picks.includes(position);
 				// The other options fade only once the pick is final; while they can still be chosen they stay readable.
-				const dimmed = chosen !== undefined && !isChosen && !onChoose;
+				const dimmed = picks.length > 0 && !isChosen && !onChoose && !onToggle;
 				const sending = pending === position;
 				// The reason is part of what the recommended option's button says, beside what it leads to.
 				const reasonId = option.recommended && recommendWhy ? `${id}-reason` : undefined;
@@ -80,7 +87,7 @@ export function DecisionOptionGrid({
 						key={`${position}:${option.label}`}
 						data-chosen={isChosen || undefined}
 						data-dimmed={dimmed || undefined}
-						className={cn("flex min-w-0 flex-col gap-1 bg-card p-4", (chosen === undefined ? option.recommended && standsOut === "recommended" : isChosen) && "bg-interactive-hover")}
+						className={cn("flex min-w-0 flex-col gap-1 bg-card p-4", (picks.length === 0 && !onToggle ? option.recommended && standsOut === "recommended" : isChosen) && "bg-interactive-hover")}
 					>
 						<DecisionOptionHeading
 							label={option.label}
@@ -91,13 +98,24 @@ export function DecisionOptionGrid({
 							reasonId={reasonId}
 						/>
 						{option.consequence ? <span id={consequenceId} className="mt-0.5 flex-1 break-words text-control leading-normal text-muted-foreground">{option.consequence}</span> : null}
-						{isChosen ? (
+						{isChosen && !onToggle ? (
 							<span className="mt-1 flex items-center gap-1 text-caption font-medium text-foreground">
 								<Check aria-hidden="true" className="size-icon-sm" />
 								{t("decisions.chosen")}
 							</span>
 						) : null}
-						{onChoose ? (
+						{onToggle ? (
+							<label className="mt-2 flex min-h-control-sm items-center gap-2 self-start text-control font-medium text-foreground">
+								<Checkbox
+									checked={isChosen}
+									disabled={disabled}
+									aria-label={t("decisions.chooseOption", { option: option.label })}
+									aria-describedby={[consequenceId, reasonId].filter(Boolean).join(" ") || undefined}
+									onCheckedChange={() => onToggle(position)}
+								/>
+								{t(isChosen ? "decisions.chosen" : "decisions.choose")}
+							</label>
+						) : onChoose ? (
 							<Button
 								type="button"
 								size="sm"
