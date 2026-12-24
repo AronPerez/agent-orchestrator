@@ -2463,25 +2463,35 @@ func (q *Queries) ListSubagentOutcomes(ctx context.Context, sessionID *domain.Se
 }
 
 const listUndeliveredMessagesOfReceiver = `-- name: ListUndeliveredMessagesOfReceiver :many
-SELECT t.id AS turn_id, t.handled_by_session_id AS receiver_session_id, m.sender_session_id, m.text
+SELECT t.id AS turn_id, t.handled_by_session_id AS receiver_session_id, m.sender_session_id, m.text,
+    (SELECT COUNT(*) FROM conversation_messages AS note
+     JOIN conversations AS c ON c.id = note.conversation_id
+     WHERE c.current_session_id = m.sender_session_id
+       AND (note.client_message_id = CAST(?1 AS TEXT) || t.id
+         OR (note.client_message_id > CAST(?1 AS TEXT) || t.id || ':'
+             AND note.client_message_id < CAST(?1 AS TEXT) || t.id || ';'))) AS lost_notes
 FROM conversation_turns AS t
 JOIN conversation_messages AS m ON m.turn_id = t.id AND m.role = 'user'
-WHERE t.handled_by_session_id = ?1 AND t.completed_at >= ?2
-  AND t.state = 'failed' AND t.error_message = ?3
+WHERE t.handled_by_session_id = ?2 AND t.completed_at >= ?3
+  AND t.state = 'failed' AND t.error_message = ?4
   AND m.sender_session_id <> '' AND m.sender_session_id <> t.handled_by_session_id
   AND NOT EXISTS (
-      SELECT 1 FROM conversation_messages AS told
-      JOIN conversations AS c ON c.id = told.conversation_id
+      SELECT 1 FROM conversation_messages AS note
+     JOIN conversations AS c ON c.id = note.conversation_id
+      LEFT JOIN conversation_turns AS carried ON carried.id = note.turn_id
       WHERE c.current_session_id = m.sender_session_id
-        AND told.client_message_id = CAST(?4 AS TEXT) || t.id)
+        AND (note.client_message_id = CAST(?1 AS TEXT) || t.id
+          OR (note.client_message_id > CAST(?1 AS TEXT) || t.id || ':'
+              AND note.client_message_id < CAST(?1 AS TEXT) || t.id || ';'))
+        AND NOT (carried.state IS 'failed' AND carried.error_message IS ?4))
 ORDER BY t.rowid
 `
 
 type ListUndeliveredMessagesOfReceiverParams struct {
+	NoticePrefix string
 	SessionID    domain.SessionID
 	Since        sql.NullTime
 	ErrorMessage string
-	NoticePrefix string
 }
 
 type ListUndeliveredMessagesOfReceiverRow struct {
@@ -2489,16 +2499,17 @@ type ListUndeliveredMessagesOfReceiverRow struct {
 	ReceiverSessionID domain.SessionID
 	SenderSessionID   string
 	Text              string
+	LostNotes         int64
 }
 
-// Messages other sessions sent that closed before the agent got them, and whose
-// senders hold no note about it yet.
+// A sender is told once per message: a note in its chat settles that, unless the
+// note itself was closed before the sender's agent got it.
 func (q *Queries) ListUndeliveredMessagesOfReceiver(ctx context.Context, arg ListUndeliveredMessagesOfReceiverParams) ([]ListUndeliveredMessagesOfReceiverRow, error) {
 	rows, err := q.db.QueryContext(ctx, listUndeliveredMessagesOfReceiver,
+		arg.NoticePrefix,
 		arg.SessionID,
 		arg.Since,
 		arg.ErrorMessage,
-		arg.NoticePrefix,
 	)
 	if err != nil {
 		return nil, err
@@ -2512,6 +2523,7 @@ func (q *Queries) ListUndeliveredMessagesOfReceiver(ctx context.Context, arg Lis
 			&i.ReceiverSessionID,
 			&i.SenderSessionID,
 			&i.Text,
+			&i.LostNotes,
 		); err != nil {
 			return nil, err
 		}
@@ -2527,24 +2539,34 @@ func (q *Queries) ListUndeliveredMessagesOfReceiver(ctx context.Context, arg Lis
 }
 
 const listUndeliveredMessagesOfSender = `-- name: ListUndeliveredMessagesOfSender :many
-SELECT t.id AS turn_id, t.handled_by_session_id AS receiver_session_id, m.sender_session_id, m.text
+SELECT t.id AS turn_id, t.handled_by_session_id AS receiver_session_id, m.sender_session_id, m.text,
+    (SELECT COUNT(*) FROM conversation_messages AS note
+     JOIN conversations AS c ON c.id = note.conversation_id
+     WHERE c.current_session_id = m.sender_session_id
+       AND (note.client_message_id = CAST(?1 AS TEXT) || t.id
+         OR (note.client_message_id > CAST(?1 AS TEXT) || t.id || ':'
+             AND note.client_message_id < CAST(?1 AS TEXT) || t.id || ';'))) AS lost_notes
 FROM conversation_messages AS m
 JOIN conversation_turns AS t ON t.id = m.turn_id
-WHERE m.sender_session_id = ?1 AND m.sender_session_id <> '' AND m.role = 'user'
-  AND t.state = 'failed' AND t.error_message = ?2
-  AND m.sender_session_id <> t.handled_by_session_id
+WHERE m.sender_session_id = ?2 AND m.role = 'user'
+  AND t.state = 'failed' AND t.error_message = ?3
+  AND m.sender_session_id <> '' AND m.sender_session_id <> t.handled_by_session_id
   AND NOT EXISTS (
-      SELECT 1 FROM conversation_messages AS told
-      JOIN conversations AS c ON c.id = told.conversation_id
+      SELECT 1 FROM conversation_messages AS note
+     JOIN conversations AS c ON c.id = note.conversation_id
+      LEFT JOIN conversation_turns AS carried ON carried.id = note.turn_id
       WHERE c.current_session_id = m.sender_session_id
-        AND told.client_message_id = CAST(?3 AS TEXT) || t.id)
+        AND (note.client_message_id = CAST(?1 AS TEXT) || t.id
+          OR (note.client_message_id > CAST(?1 AS TEXT) || t.id || ':'
+              AND note.client_message_id < CAST(?1 AS TEXT) || t.id || ';'))
+        AND NOT (carried.state IS 'failed' AND carried.error_message IS ?3))
 ORDER BY t.rowid
 `
 
 type ListUndeliveredMessagesOfSenderParams struct {
+	NoticePrefix string
 	SessionID    string
 	ErrorMessage string
-	NoticePrefix string
 }
 
 type ListUndeliveredMessagesOfSenderRow struct {
@@ -2552,10 +2574,11 @@ type ListUndeliveredMessagesOfSenderRow struct {
 	ReceiverSessionID domain.SessionID
 	SenderSessionID   string
 	Text              string
+	LostNotes         int64
 }
 
 func (q *Queries) ListUndeliveredMessagesOfSender(ctx context.Context, arg ListUndeliveredMessagesOfSenderParams) ([]ListUndeliveredMessagesOfSenderRow, error) {
-	rows, err := q.db.QueryContext(ctx, listUndeliveredMessagesOfSender, arg.SessionID, arg.ErrorMessage, arg.NoticePrefix)
+	rows, err := q.db.QueryContext(ctx, listUndeliveredMessagesOfSender, arg.NoticePrefix, arg.SessionID, arg.ErrorMessage)
 	if err != nil {
 		return nil, err
 	}
@@ -2568,6 +2591,7 @@ func (q *Queries) ListUndeliveredMessagesOfSender(ctx context.Context, arg ListU
 			&i.ReceiverSessionID,
 			&i.SenderSessionID,
 			&i.Text,
+			&i.LostNotes,
 		); err != nil {
 			return nil, err
 		}

@@ -9,8 +9,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
@@ -31,7 +33,7 @@ type noteBox struct {
 
 func (b *noteBox) notices() chatsvc.UndeliveredNotices {
 	return chatsvc.UndeliveredNotices{
-		Send: func(ctx context.Context, to domain.SessionID, text, id string) error {
+		SendTerminal: func(ctx context.Context, to domain.SessionID, text, id string) error {
 			note := sentNote{to: to, text: text, id: id}
 			b.mu.Lock()
 			b.notes = append(b.notes, note)
@@ -52,17 +54,50 @@ func (b *noteBox) sent() []sentNote {
 	return slices.Clone(b.notes)
 }
 
-// otherSession adds a second chat session, a worker, to the store.
-func otherSession(t *testing.T, st *store.Store, name string) domain.SessionID {
+// otherSession adds a second worker to the store, in a chat or a terminal.
+func otherSession(t *testing.T, st *store.Store, name string, mode domain.SessionMode) domain.SessionID {
 	t.Helper()
 	record, err := st.CreateSession(context.Background(), domain.SessionRecord{
 		ProjectID: testProject, Kind: domain.KindWorker, Harness: domain.HarnessCodex,
-		Mode: domain.SessionModeChat, DisplayName: name,
+		Mode: mode, DisplayName: name,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return record.ID
+}
+
+// runChat starts id's chat on svc, whose next agent is agent.
+func runChat(t *testing.T, svc *chatsvc.Service, st *store.Store, id domain.SessionID, agent *fakeConversation) *harness {
+	t.Helper()
+	return &harness{st: st, ctrl: startChat(t, svc, id), conv: agent}
+}
+
+// notesIn returns the notes in id's chat.
+func notesIn(t *testing.T, st *store.Store, id domain.SessionID) []domain.ConversationMessage {
+	t.Helper()
+	conversation, err := st.ConversationForSession(context.Background(), id)
+	if errors.Is(err, store.ErrConversationNotFound) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := st.ConversationMessages(context.Background(), conversation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(messages, func(m domain.ConversationMessage) bool {
+		return !strings.HasPrefix(m.ClientMessageID, domain.UndeliveredNoticePrefix)
+	})
+}
+
+func noteIDs(notes []domain.ConversationMessage) []string {
+	ids := make([]string, len(notes))
+	for i, note := range notes {
+		ids[i] = note.ClientMessageID
+	}
+	return ids
 }
 
 // queueBehindWork leaves ctrl working on one turn with messages waiting behind
@@ -101,15 +136,19 @@ func relayed(sender domain.SessionID, text string) ports.ChatUserMessage {
 	}
 }
 
+// daemons keeps each one's ids apart in a shared store.
+var daemons atomic.Int32
+
 // nextDaemon serves the same store with fresh agents, one per start.
 func nextDaemon(t *testing.T, st *store.Store, box *noteBox, agents ...ports.ChatConversation) *chatsvc.Service {
 	t.Helper()
+	daemon := daemons.Add(1)
 	var ids atomic.Int32
 	svc := chatsvc.New(chatsvc.Options{
 		Store: st, Reader: fullSnapshotReader(st), Sessions: st,
 		Drivers: fakeRegistry{driver: &sequenceDriver{conversations: agents}},
 		Log:     slog.New(slog.DiscardHandler),
-		NewID:   func() string { return fmt.Sprintf("next-%d", ids.Add(1)) },
+		NewID:   func() string { return fmt.Sprintf("daemon%d-%d", daemon, ids.Add(1)) },
 	})
 	svc.SetUndeliveredNotices(box.notices())
 	t.Cleanup(func() {
@@ -119,14 +158,16 @@ func nextDaemon(t *testing.T, st *store.Store, box *noteBox, agents ...ports.Cha
 	return svc
 }
 
-func startChat(t *testing.T, svc *chatsvc.Service, id domain.SessionID) {
+func startChat(t *testing.T, svc *chatsvc.Service, id domain.SessionID) *chatsvc.Controller {
 	t.Helper()
-	if _, err := svc.Start(context.Background(), chatsvc.StartConfig{
+	ctrl, err := svc.Start(context.Background(), chatsvc.StartConfig{
 		SessionID: id, ProjectID: testProject, Harness: domain.HarnessCodex, WorkspacePath: t.TempDir(),
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("Start %s: %v", id, err)
 	}
 	svc.WaitForUndeliveredNotices()
+	return ctrl
 }
 
 func stopChat(t *testing.T, svc *chatsvc.Service, id domain.SessionID) {
@@ -156,7 +197,7 @@ func TestSenderIsToldOnceAboutEachMessageThatNeverArrived(t *testing.T) {
 	h := newHarness(t)
 	box := &noteBox{}
 	h.svc.SetUndeliveredNotices(box.notices())
-	sender := otherSession(t, h.st, "Builder")
+	sender := otherSession(t, h.st, "Builder", domain.SessionModeTUI)
 	nameReceiver(t, h.st, "Planner", false)
 	waiting := queueBehindWork(t, h, relayed(sender, "please check"), relayed(sender, "and this"))
 
@@ -186,13 +227,8 @@ func TestSenderIsToldWhenTheNextStartClosesItsMessage(t *testing.T) {
 	// A kept provider: the daemon detaches and leaves the queue in place.
 	kept := &terminatingConversation{fakeConversation: newFakeConversation()}
 	first := nextDaemon(t, st, box, kept)
-	ctrl, err := first.Start(context.Background(), chatsvc.StartConfig{
-		SessionID: testSession, ProjectID: testProject, Harness: domain.HarnessCodex, WorkspacePath: t.TempDir(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sender := otherSession(t, st, "Builder")
+	ctrl := startChat(t, first, testSession)
+	sender := otherSession(t, st, "Builder", domain.SessionModeTUI)
 	queueBehindWork(t, &harness{st: st, ctrl: ctrl, conv: kept.fakeConversation}, relayed(sender, "please check"))
 	first.StopAll(context.Background())
 	first.WaitForUndeliveredNotices()
@@ -214,18 +250,145 @@ func TestSenderIsToldAtItsNextStartWhatShutdownClosed(t *testing.T) {
 	h := newHarness(t)
 	box := &noteBox{}
 	h.svc.SetUndeliveredNotices(box.notices())
-	sender := otherSession(t, h.st, "Builder")
-	queueBehindWork(t, h, relayed(sender, "please check"))
+	sender := otherSession(t, h.st, "Builder", domain.SessionModeChat)
+	waiting := queueBehindWork(t, h, relayed(sender, "please check"))
 	h.svc.StopAll(context.Background())
 	h.svc.WaitForUndeliveredNotices()
-	if got := box.sent(); len(got) != 0 {
+	if got := notesIn(t, h.st, sender); len(got) != 0 {
 		t.Fatalf("notes during shutdown = %+v", got)
 	}
 
 	startChat(t, nextDaemon(t, h.st, box, newFakeConversation()), sender)
 
+	want := []string{domain.UndeliveredNoticePrefix + waiting[0]}
+	if got := noteIDs(notesIn(t, h.st, sender)); !slices.Equal(got, want) {
+		t.Fatalf("notes = %v, want %v", got, want)
+	}
+}
+
+// Ending a Chat orchestrator closes its waiting messages with no controller.
+func TestSenderIsToldWhenItsMessageIsClosedWithoutAController(t *testing.T) {
+	h := newHarness(t)
+	box := &noteBox{}
+	h.svc.SetUndeliveredNotices(box.notices())
+	sender := otherSession(t, h.st, "Builder", domain.SessionModeTUI)
+	queueBehindWork(t, h, relayed(sender, "please check"))
+	ctx := context.Background()
+	conversation, err := h.st.ConversationForSession(ctx, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.CloseRetiredController(ctx, testSession, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.st.CleanupOwnedControllerWork(ctx, testSession, conversation.ID, "", false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.WaitForUndeliveredNotices()
+
 	if got := box.sent(); len(got) != 1 || got[0].to != sender {
 		t.Fatalf("notes = %+v, want one to %s", got, sender)
+	}
+}
+
+// A note is never a reason to start an agent.
+func TestNoteNeverStartsItsSender(t *testing.T) {
+	for name, asleep := range map[string]bool{"stopped": false, "asleep": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			box := &noteBox{}
+			h.svc.SetUndeliveredNotices(box.notices())
+			var wakes atomic.Int32
+			h.svc.SetWakeCallback(func(context.Context, domain.SessionID) error {
+				wakes.Add(1)
+				return nil
+			})
+			sender := otherSession(t, h.st, "Builder", domain.SessionModeChat)
+			sleep := func(at *time.Time) {
+				record, _, err := h.st.GetSession(context.Background(), sender)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if applied, err := h.st.SetSessionHibernated(context.Background(), sender, record.Revision, at); err != nil || !applied {
+					t.Fatalf("set hibernated = %v, %v", applied, err)
+				}
+			}
+			if asleep {
+				now := time.Now()
+				sleep(&now)
+			}
+			waiting := queueBehindWork(t, h, relayed(sender, "please check"))
+
+			stopChat(t, h.svc, testSession)
+
+			if got := notesIn(t, h.st, sender); len(got) != 0 || len(box.sent()) != 0 || wakes.Load() != 0 {
+				t.Fatalf("notes = %+v, terminal sends = %+v, wakes = %d; want the sender left alone", got, box.sent(), wakes.Load())
+			}
+			if asleep {
+				// A resume clears the sleep marker before it starts the chat.
+				sleep(nil)
+			}
+			startChat(t, nextDaemon(t, h.st, box, newFakeConversation()), sender)
+			want := []string{domain.UndeliveredNoticePrefix + waiting[0]}
+			if got := noteIDs(notesIn(t, h.st, sender)); !slices.Equal(got, want) {
+				t.Fatalf("notes = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A note must not write into a conversation another program has or wrote to.
+func TestNoteIsHeldFromAChatAnotherProgramUses(t *testing.T) {
+	for name, wrote := range map[string]bool{"open elsewhere": false, "written elsewhere": true} {
+		t.Run(name, func(t *testing.T) {
+			// testSession is the sender here: its provider can be stopped and resumed.
+			h, conv, _ := resumingHarness(t, false)
+			ctx := context.Background()
+			box := &noteBox{}
+			h.svc.SetUndeliveredNotices(box.notices())
+			receiver := otherSession(t, h.st, "Planner", domain.SessionModeChat)
+			record, _, err := h.st.GetSession(ctx, receiver)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.st.CreateConversation(ctx, "receiver-chat", domain.ConversationScopeSession, testProject, receiver, h.now()); err != nil {
+				t.Fatal(err)
+			}
+			asleep := h.now()
+			if applied, err := h.st.SetSessionHibernated(ctx, receiver, record.Revision, &asleep); err != nil || !applied {
+				t.Fatalf("set hibernated = %v, %v", applied, err)
+			}
+			woke := make(chan struct{}, 1)
+			h.svc.SetWakeCallback(func(context.Context, domain.SessionID) error {
+				woke <- struct{}{}
+				return nil
+			})
+			if _, err := h.svc.RelaySessionChatTurn(ports.WithParked(ctx), receiver, "please check", "brief-1",
+				ports.MessageDeliveryOptions{SenderSessionID: string(testSession)}); err != nil {
+				t.Fatal(err)
+			}
+			h.svc.SetOtherWriterCheck(func(context.Context, domain.SessionRecord, time.Time) (bool, bool) {
+				return !wrote, wrote
+			})
+			before := conv.sendCallCount()
+
+			if err := h.st.SettleOrphanedTurns(ctx, receiver, "", h.now()); err != nil {
+				t.Fatal(err)
+			}
+			h.svc.WaitForUndeliveredNotices()
+
+			if owed, err := h.st.ListUndeliveredMessagesOfSender(ctx, testSession); err != nil || len(owed) != 1 {
+				t.Fatalf("owed = %+v, %v; want the note still owed", owed, err)
+			}
+			if got := notesIn(t, h.st, testSession); len(got) != 0 || conv.sendCallCount() != before {
+				t.Fatalf("notes = %+v, provider sends = %d; want none", got, conv.sendCallCount()-before)
+			}
+			if wrote {
+				// The check stopped a running agent to reload it, so it starts again.
+				expectWake(t, woke)
+			}
+		})
 	}
 }
 
@@ -242,7 +405,7 @@ func TestNoNoteWithoutASenderThatCanHearIt(t *testing.T) {
 			return relayed("p1-99", "hello")
 		},
 		"an archived sender": func(t *testing.T, h *harness, _ *noteBox) ports.ChatUserMessage {
-			sender := otherSession(t, h.st, "Builder")
+			sender := otherSession(t, h.st, "Builder", domain.SessionModeTUI)
 			record, _, err := h.st.GetSession(context.Background(), sender)
 			if err != nil {
 				t.Fatal(err)
@@ -254,7 +417,7 @@ func TestNoNoteWithoutASenderThatCanHearIt(t *testing.T) {
 			return relayed(sender, "hello")
 		},
 		"a sender being archived": func(t *testing.T, h *harness, box *noteBox) ports.ChatUserMessage {
-			sender := otherSession(t, h.st, "Builder")
+			sender := otherSession(t, h.st, "Builder", domain.SessionModeTUI)
 			box.archiving = []domain.SessionID{sender}
 			return relayed(sender, "hello")
 		},
@@ -266,9 +429,10 @@ func TestNoNoteWithoutASenderThatCanHearIt(t *testing.T) {
 			queueBehindWork(t, h, message(t, h, box))
 
 			stopChat(t, h.svc, testSession)
+			startChat(t, nextDaemon(t, h.st, box, newFakeConversation()), testSession)
 
-			if got := box.sent(); len(got) != 0 {
-				t.Fatalf("notes = %+v, want none", got)
+			if got := box.sent(); len(got) != 0 || len(notesIn(t, h.st, testSession)) != 0 {
+				t.Fatalf("notes = %+v and %+v, want none", got, notesIn(t, h.st, testSession))
 			}
 		})
 	}
@@ -283,7 +447,7 @@ func TestNoteAboutAnArchivedSessionDoesNotAskToSendAgain(t *testing.T) {
 				box.archiving = []domain.SessionID{testSession}
 			}
 			h.svc.SetUndeliveredNotices(box.notices())
-			sender := otherSession(t, h.st, "Builder")
+			sender := otherSession(t, h.st, "Builder", domain.SessionModeTUI)
 			queueBehindWork(t, h, relayed(sender, "please check"))
 			nameReceiver(t, h.st, "Planner", terminated)
 
@@ -299,42 +463,78 @@ func TestNoteAboutAnArchivedSessionDoesNotAskToSendAgain(t *testing.T) {
 	}
 }
 
-// A note has no sender, so losing it cannot set off another one.
-func TestUndeliveredNoteSetsOffNoFurtherNote(t *testing.T) {
+// A note has no sender, so losing it sets off no note about the note; the next
+// start of its own chat sends it again, once.
+func TestNoteLostWithItsSenderIsSentAgainAtTheNextStart(t *testing.T) {
 	st := openStore(t)
 	box := &noteBox{}
 	receiverAgent, senderAgent := newFakeConversation(), newFakeConversation()
 	senderAgent.turnSeq = 10
 	svc := nextDaemon(t, st, box, receiverAgent, senderAgent)
-	start := func(id domain.SessionID, agent *fakeConversation) *harness {
-		ctrl, err := svc.Start(context.Background(), chatsvc.StartConfig{
-			SessionID: id, ProjectID: testProject, Harness: domain.HarnessCodex, WorkspacePath: t.TempDir(),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &harness{st: st, ctrl: ctrl, conv: agent}
-	}
-	receiver := start(testSession, receiverAgent)
-	sender := otherSession(t, st, "Builder")
-	busy := start(sender, senderAgent)
+	receiver := runChat(t, svc, st, testSession, receiverAgent)
+	sender := otherSession(t, st, "Builder", domain.SessionModeChat)
+	busy := runChat(t, svc, st, sender, senderAgent)
 	queueBehindWork(t, busy)
-	box.relay = func(ctx context.Context, note sentNote) error {
-		_, err := svc.RelaySessionChatTurn(ctx, note.to, note.text, note.id, ports.MessageDeliveryOptions{})
-		return err
-	}
-	queueBehindWork(t, receiver, relayed(sender, "please check"))
+	waiting := queueBehindWork(t, receiver, relayed(sender, "please check"))
 	stopChat(t, svc, testSession)
-	busy.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
-		return slices.ContainsFunc(s.Messages, func(m domain.ConversationMessage) bool {
-			return strings.Contains(m.Text, "was not delivered")
-		})
-	})
+	first := domain.UndeliveredNoticePrefix + waiting[0]
+	if got := noteIDs(notesIn(t, st, sender)); !slices.Equal(got, []string{first}) {
+		t.Fatalf("notes = %v, want %s waiting in the running sender's chat", got, first)
+	}
 
 	stopChat(t, svc, sender)
 
-	if got := box.sent(); len(got) != 1 {
-		t.Fatalf("notes = %+v, want the first one only", got)
+	if got := notesIn(t, st, sender); len(got) != 1 {
+		t.Fatalf("notes after the sender stopped = %+v, want the closed one only", got)
+	}
+	again := []string{first, first + ":1"}
+	for range 2 {
+		fresh := newFakeConversation()
+		fresh.turnSeq = 20
+		next := nextDaemon(t, st, box, fresh)
+		startChat(t, next, sender)
+		if got := noteIDs(notesIn(t, st, sender)); !slices.Equal(got, again) {
+			t.Fatalf("notes = %v, want %v", got, again)
+		}
+		next.StopAll(context.Background())
+	}
+}
+
+// Notes wait behind each other like any messages, so five are at most two turns.
+func TestFiveNotesReachTheSenderInAtMostTwoTurns(t *testing.T) {
+	st := openStore(t)
+	box := &noteBox{}
+	receiverAgent, senderAgent := newFakeConversation(), newFakeConversation()
+	senderAgent.turnSeq = 10
+	svc := nextDaemon(t, st, box, receiverAgent, senderAgent)
+	receiver := runChat(t, svc, st, testSession, receiverAgent)
+	sender := otherSession(t, st, "Builder", domain.SessionModeChat)
+	idle := runChat(t, svc, st, sender, senderAgent)
+	var messages []ports.ChatUserMessage
+	for i := range 5 {
+		messages = append(messages, relayed(sender, fmt.Sprintf("brief %d", i)))
+	}
+	queueBehindWork(t, receiver, messages...)
+
+	stopChat(t, svc, testSession)
+
+	if got := notesIn(t, st, sender); len(got) != 5 {
+		t.Fatalf("notes = %d, want 5", len(got))
+	}
+	if got := senderAgent.sendCallCount(); got != 1 {
+		t.Fatalf("turns before the first note is done = %d, want 1", got)
+	}
+	senderAgent.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-11"})
+	senderAgent.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-11",
+		TurnState: domain.TurnStateCompleted})
+	idle.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		return senderAgent.sendCallCount() == 2
+	})
+	second := senderAgent.sentTexts()[1]
+	for i := 1; i < 5; i++ {
+		if !strings.Contains(second, fmt.Sprintf("brief %d", i)) {
+			t.Fatalf("second turn = %q, want the other four notes", second)
+		}
 	}
 }
 
@@ -349,7 +549,7 @@ func TestCutOffNoteIsSentAgainWithoutTheQuote(t *testing.T) {
 		return nil
 	}
 	h.svc.SetUndeliveredNotices(box.notices())
-	sender := otherSession(t, h.st, "Builder")
+	sender := otherSession(t, h.st, "Builder", domain.SessionModeTUI)
 	waiting := queueBehindWork(t, h, relayed(sender, "a very long brief"))
 
 	stopChat(t, h.svc, testSession)

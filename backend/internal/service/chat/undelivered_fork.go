@@ -11,6 +11,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
 // undeliveredReason says why, in the note to a sender.
@@ -21,9 +22,9 @@ const undeliveredNoticeLimit = time.Minute
 
 // UndeliveredNotices reaches the senders of messages that never arrived.
 type UndeliveredNotices struct {
-	// Send delivers one note to a chat or terminal session. It must treat a
+	// SendTerminal delivers one note to a terminal session. It must treat a
 	// repeated clientMessageID as the same note.
-	Send func(ctx context.Context, id domain.SessionID, text, clientMessageID string) error
+	SendTerminal func(ctx context.Context, id domain.SessionID, text, clientMessageID string) error
 	// Archiving reports that a session is being ended right now.
 	Archiving func(domain.SessionID) bool
 }
@@ -38,6 +39,7 @@ type undeliveredState struct {
 // session manager.
 func (s *Service) SetUndeliveredNotices(notices UndeliveredNotices) {
 	s.undelivered.notices = notices
+	s.store.OnMessagesUndelivered(s.tellSendersOf)
 }
 
 // tellSendersOf tells whoever sent what closing receiver's work since then left
@@ -55,10 +57,10 @@ func (s *Service) tellSender(sender domain.SessionID) {
 	})
 }
 
-// tellUndelivered runs apart from the close that set it off: the caller can hold
-// a controller gate, and a send takes the sender's.
+// tellUndelivered runs apart from the close that set it off: the close has not
+// committed yet, its caller can hold a controller gate, and a send takes the sender's.
 func (s *Service) tellUndelivered(list func(context.Context) ([]domain.UndeliveredMessage, error)) {
-	if s.undelivered.notices.Send == nil || s.undelivered.closing.Load() {
+	if s.undelivered.notices.SendTerminal == nil || s.undelivered.closing.Load() {
 		return
 	}
 	s.undelivered.pending.Add(1)
@@ -109,10 +111,44 @@ func (s *Service) sendUndeliveredNote(ctx context.Context, message domain.Undeli
 	}
 	quoted := strings.TrimPrefix(message.Text, "[from "+string(message.Sender)+"] ")
 	id := domain.UndeliveredNoticePrefix + message.TurnID
-	err = s.undelivered.notices.Send(ctx, message.Sender, note+"\n\nYour message:\n"+quoted, id)
+	if message.LostNotes > 0 {
+		// A closed note keeps its id, so the next one needs its own.
+		id = fmt.Sprintf("%s:%d", id, message.LostNotes)
+	}
+	full := note + "\n\nYour message:\n" + quoted
+	if domain.NormalizeSessionMode(sender.Mode) == domain.SessionModeChat {
+		return s.noteRunningChat(ctx, sender, full, id)
+	}
+	err = s.undelivered.notices.SendTerminal(ctx, message.Sender, full, id)
 	if errors.Is(err, domain.ErrReportDeliveryTruncated) {
 		// The terminal cut the note: say what was lost without quoting it.
-		err = s.undelivered.notices.Send(ctx, message.Sender, note, id+":recovery")
+		err = s.undelivered.notices.SendTerminal(ctx, message.Sender, note, id+":recovery")
 	}
+	return errors.WithStack(err)
+}
+
+// noteRunningChat puts a note in sender's chat only while its agent runs: a note
+// is never a reason to start one. A note not sent here is owed until it starts.
+func (s *Service) noteRunningChat(ctx context.Context, sender domain.SessionRecord, text, clientMessageID string) error {
+	restarting, err := s.checkOtherWriter(ctx, sender)
+	if restarting {
+		// It was running until this check stopped it; its start sends the note.
+		s.startBackgroundWake(sender.ID)
+		return nil
+	}
+	if err != nil {
+		return errors.WithStack(err)
+	}
+	controller, release, err := s.admitController(ctx, sender.ID, queueIfAsleep)
+	if errors.Is(err, errAsleep) || errors.Is(err, ErrNoController) {
+		return nil
+	}
+	if err != nil {
+		return errors.WithStack(err)
+	}
+	defer release()
+	_, err = controller.Send(ctx, ports.ChatUserMessage{
+		Text: text, ClientMessageID: clientMessageID, Origin: domain.MessageOriginAutomation,
+	})
 	return errors.WithStack(err)
 }

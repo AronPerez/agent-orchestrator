@@ -96,6 +96,7 @@ type Store interface {
 	SettleOrphanedTurns(ctx context.Context, session domain.SessionID, resumedConversationID string, now time.Time) error
 	SettleUnboundRunningTurn(ctx context.Context, conversationID string, session domain.SessionID, turnID string, now time.Time) error
 	CleanupOwnedControllerWork(ctx context.Context, session domain.SessionID, conversationID, generation string, keepHeldQueue bool, now time.Time) (bool, error)
+	OnMessagesUndelivered(listener func(receiver domain.SessionID, since time.Time))
 	ListUndeliveredMessagesOfReceiver(ctx context.Context, receiver domain.SessionID, since time.Time) ([]domain.UndeliveredMessage, error)
 	ListUndeliveredMessagesOfSender(ctx context.Context, sender domain.SessionID) ([]domain.UndeliveredMessage, error)
 	CleanupOwnedControllerWorkForQuit(ctx context.Context, session domain.SessionID, conversationID, generation string, now time.Time) (bool, error)
@@ -293,9 +294,7 @@ type Controller struct {
 	onUsageLimitResetMissing func(context.Context, string, string)
 	// onTurnFinished is told each primary turn that completed, to raise the
 	// bell's "replied" notification when the user's own message started it.
-	onTurnFinished func(ctx context.Context, session domain.SessionID, conversationID, providerTurnID string, at time.Time)
-	// onWorkClosed is told when this controller's stop closed its session's work.
-	onWorkClosed     func(session domain.SessionID, since time.Time)
+	onTurnFinished   func(ctx context.Context, session domain.SessionID, conversationID, providerTurnID string, at time.Time)
 	onChatDelta      func(domain.ChatDeltaEvent)
 	onUrgentWrite    func()
 	pendingLiveDelta *domain.ChatDeltaEvent
@@ -4457,9 +4456,6 @@ func (c *Controller) cleanupOwnedControllerWork(ctx context.Context, now time.Ti
 	}
 	hadRunningWork := c.hasUnexpectedRunningWorkOnStop(ctx)
 	owned, err := c.store.CleanupOwnedControllerWork(ctx, c.sessionID, c.conversation.ID, c.generation, keepHeldQueue, now)
-	if err == nil && owned && c.onWorkClosed != nil {
-		c.onWorkClosed(c.sessionID, now)
-	}
 	if err == nil && owned && hadRunningWork {
 		c.mu.Lock()
 		c.failedWorkOnStop = true

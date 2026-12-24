@@ -15,4 +15,6 @@ type UndeliveredMessage struct {
 	Receiver SessionID
 	Sender   SessionID
 	Text     string
+	// LostNotes counts the notes about it closed before Sender's agent got them.
+	LostNotes int
 }

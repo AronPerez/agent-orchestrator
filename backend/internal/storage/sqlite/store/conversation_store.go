@@ -2216,7 +2216,7 @@ func (s *Store) SettleOrphanedTurns(ctx context.Context, session domain.SessionI
 			}); err != nil {
 			return errors.Errorf("settle orphaned activities for %s: %w", session, err)
 		}
-		return settleMarkingUndelivered(ctx, q, session, func() error {
+		return s.settleMarkingUndelivered(ctx, q, session, now, func() error {
 			if err := q.SettleOrphanedConversationTurns(ctx,
 				gen.SettleOrphanedConversationTurnsParams{
 					CompletedAt:        sql.NullTime{Time: now, Valid: true},
@@ -2329,7 +2329,7 @@ func (s *Store) cleanupOwnedControllerWorkWithMode(
 	keepHeldQueue, interruptOnQuit bool,
 ) (owned bool, err error) {
 	if q, ok := ctx.Value(conversationProjectionTxKey{}).(*gen.Queries); ok && q != nil {
-		return cleanupOwnedControllerWork(ctx, q, session, conversationID, generation, now, keepHeldQueue, interruptOnQuit)
+		return s.cleanupOwnedControllerWork(ctx, q, session, conversationID, generation, now, keepHeldQueue, interruptOnQuit)
 	}
 
 	s.writeMu.Lock()
@@ -2337,7 +2337,7 @@ func (s *Store) cleanupOwnedControllerWorkWithMode(
 
 	err = s.inTx(ctx, "clean up owned Chat controller work", func(q *gen.Queries) error {
 		var cleanupErr error
-		owned, cleanupErr = cleanupOwnedControllerWork(
+		owned, cleanupErr = s.cleanupOwnedControllerWork(
 			ctx, q, session, conversationID, generation, now, keepHeldQueue, interruptOnQuit)
 		return cleanupErr
 	})
@@ -2433,7 +2433,7 @@ func settleEndedOrchestratorTurns(ctx context.Context, q *gen.Queries, now time.
 	return nil
 }
 
-func cleanupOwnedControllerWork(
+func (s *Store) cleanupOwnedControllerWork(
 	ctx context.Context,
 	q *gen.Queries,
 	session domain.SessionID,
@@ -2487,7 +2487,7 @@ func cleanupOwnedControllerWork(
 				return false, err
 			}
 		}
-		if err := settleMarkingUndelivered(ctx, q, session, func() error {
+		if err := s.settleMarkingUndelivered(ctx, q, session, now, func() error {
 			return q.SettleStoppedControllerTurns(ctx,
 				gen.SettleStoppedControllerTurnsParams{
 					CompletedAt:        sql.NullTime{Time: now, Valid: true},
