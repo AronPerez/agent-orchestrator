@@ -69,6 +69,9 @@ func endProviderGroup(pid int, record string) bool {
 // ownProcessGroup is this service's process group.
 var ownProcessGroup = syscall.Getpgrp
 
+// leaveProcessGroup moves this service alone into a group of its own.
+var leaveProcessGroup = func() error { return syscall.Setpgid(0, 0) }
+
 // killProviderGroup ends at once every process of the agent's group.
 func killProviderGroup(pid int) { _ = syscall.Kill(-pid, syscall.SIGKILL) }
 
