@@ -1,0 +1,283 @@
+package lifecycle
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+)
+
+// A notice sent to a Chat session is only queued: the agent reads it when its
+// turn starts. A restart, an exit, a failed wake or a Stop can close that turn
+// first, while the record that the notice was sent stays, so it would never go
+// out again. Every CI, merge-conflict, changes-requested and "pull request
+// moved" notice is therefore owed until the delivery check shows it arrived.
+// Review comment notices read their own delivery back and are not owed.
+
+const (
+	movedNoticeKeyPrefix = "moved:"
+	// lostNoticeLimit is how many times one notice may be closed unread before
+	// AO stops sending it.
+	lostNoticeLimit = 3
+	// wakeFailedPrefix starts the error of a turn whose session could not wake
+	// (service/chat/hibernate.go); such a turn never reached the agent.
+	wakeFailedPrefix = "could not wake the agent: "
+)
+
+// owedNotice is one queued notice, kept with its PR's dedup state.
+type owedNotice struct {
+	Session domain.SessionID `json:"session"`
+	// ClientID names the queued Chat message. It is empty once that message was
+	// found lost and the notice waits to go again.
+	ClientID string `json:"clientId,omitempty"`
+	Sig      string `json:"sig"`
+	Lost     int    `json:"lost,omitempty"`
+}
+
+// PRMovedResender sends a "pull request moved" notice again and records it with
+// TrackMovedNotice.
+type PRMovedResender func(ctx context.Context, from, to domain.SessionID, pr domain.PullRequest)
+
+// SetPRMovedResender late-binds the sender of "pull request moved" notices.
+func (m *Manager) SetPRMovedResender(resend PRMovedResender) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.prMovedResend = resend
+}
+
+// noticeLost reports that a turn closed without the agent ever receiving it.
+// Other failures may have reached the agent, so they count as delivered: a
+// notice is better missed than given twice.
+func noticeLost(turn domain.TurnState, failure string, started bool) bool {
+	if started {
+		return false
+	}
+	switch turn {
+	case domain.TurnStateInterrupted:
+		return true
+	case domain.TurnStateFailed:
+		return failure == domain.TurnErrorNeverDelivered || strings.HasPrefix(failure, wakeFailedPrefix)
+	}
+	return false
+}
+
+// oweNoticeLocked records that session has key's notice queued. A new signature
+// is a new notice, with its own count of losses. Caller holds react.mu.
+func (m *Manager) oweNoticeLocked(key, sig string, session domain.SessionID, clientID string) {
+	owed := owedNotice{Session: session, ClientID: clientID, Sig: nudgeSigTag(sig)}
+	if prev, ok := m.react.owed[key]; ok && prev.Sig == owed.Sig {
+		owed.Lost = prev.Lost
+	}
+	m.react.owed[key] = owed
+}
+
+// chatNoticeOwed reports whether a PR nudge just accepted for id is one to
+// follow up: a CI, merge-conflict or changes-requested nudge in a Chat session.
+func (m *Manager) chatNoticeOwed(ctx context.Context, id domain.SessionID, prURL, key string) bool {
+	target, ok := parseNudgeKey(key)
+	if !ok || target.kind == "comment" || prURL == "" {
+		return false
+	}
+	if _, ok := m.store.(reviewNoticeChatStore); !ok {
+		return false
+	}
+	rec, found, err := m.store.GetSession(ctx, id)
+	if err != nil || !found || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
+		return false
+	}
+	if target.kind == "review" {
+		// Chat drops a replaced review before delivery, so following it up would
+		// queue and drop it on every PR check.
+		if stale, _, err := m.queuedReviewStale(ctx, target); err != nil || stale {
+			return false
+		}
+	}
+	return true
+}
+
+// OwesNotice reports whether a notice about prURL has not yet been seen to
+// arrive, so the observer hands an unchanged PR to the lifecycle again.
+func (m *Manager) OwesNotice(ctx context.Context, prURL string) bool {
+	keys, err := m.owedKeys(ctx, prURL)
+	if err != nil {
+		slog.Default().WarnContext(ctx, "lifecycle: read owed PR notices", "pr", prURL, "err", err)
+	}
+	return len(keys) > 0
+}
+
+func (m *Manager) owedKeys(ctx context.Context, prURL string) ([]string, error) {
+	m.react.mu.Lock()
+	defer m.react.mu.Unlock()
+	if prURL == "" {
+		return nil, nil
+	}
+	if err := m.ensurePRLoadedLocked(ctx, prURL); err != nil {
+		return nil, err
+	}
+	var keys []string
+	for key := range m.react.owed {
+		if reactionKeyTargetsPR(key, prURL) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
+}
+
+// settleOwedNotices reads back every notice owed for prURL. A delivered one is
+// forgotten. A lost PR nudge forgets that it was sent, so the observation being
+// applied sends it again if its condition still shows. A lost "pull request
+// moved" notice is sent again while the PR is still another session's.
+func (m *Manager) settleOwedNotices(ctx context.Context, prURL string) error {
+	chat, ok := m.store.(reviewNoticeChatStore)
+	if !ok || m.guard == nil {
+		return nil
+	}
+	keys, err := m.owedKeys(ctx, prURL)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		resend, err := m.settleOwedNotice(ctx, chat, prURL, key)
+		if err != nil {
+			return err
+		}
+		// Outside every lock: the resender records the new message itself.
+		if resend != nil {
+			resend()
+		}
+	}
+	return nil
+}
+
+func (m *Manager) settleOwedNotice(ctx context.Context, chat reviewNoticeChatStore, prURL, key string) (func(), error) {
+	defer m.react.lockKey(key)()
+	m.react.mu.Lock()
+	owed, ok := m.react.owed[key]
+	m.react.mu.Unlock()
+	if !ok || owed.ClientID == "" {
+		return nil, nil
+	}
+	from, moved := strings.CutPrefix(key, movedNoticeKeyPrefix+prURL+":")
+	var pr domain.PullRequest
+	gone := false // nobody left to tell
+	if moved {
+		var found bool
+		var err error
+		if pr, found, err = m.store.GetPR(ctx, prURL); err != nil {
+			return nil, err
+		}
+		rec, live, err := m.store.GetSession(ctx, domain.SessionID(from))
+		if err != nil {
+			return nil, err
+		}
+		gone = !found || pr.SessionID == domain.SessionID(from) || !live || rec.IsTerminated
+		// An exited agent cannot be sent to; look again once it is back.
+		if !gone && rec.Activity.State == domain.ActivityExited {
+			return nil, nil
+		}
+	}
+	fate := owedDone
+	if !gone {
+		var err error
+		if fate, err = readOwedFate(ctx, chat, prURL, owed); err != nil || fate == owedWaits {
+			return nil, err
+		}
+	}
+
+	m.mu.Lock()
+	send := m.prMovedResend
+	m.mu.Unlock()
+	m.react.mu.Lock()
+	defer m.react.mu.Unlock()
+	var resend func()
+	if fate == owedDone {
+		// The signature stays seen, so a delivered notice is not repeated.
+		delete(m.react.owed, key)
+	} else {
+		owed.ClientID, owed.Lost = "", owed.Lost+1
+		m.react.owed[key] = owed
+		switch {
+		case !moved:
+			delete(m.react.seen, key)
+		case send != nil:
+			to := pr.SessionID
+			resend = func() { send(ctx, domain.SessionID(from), to, pr) }
+		}
+	}
+	return resend, m.persistPRSignaturesLocked(ctx, prURL)
+}
+
+// owedFate is what a queued notice's Chat turn says to do with its record.
+type owedFate int
+
+const (
+	owedWaits owedFate = iota // look again later
+	owedDone                  // delivered, moot or given up: forget it
+	owedLost                  // send it again
+)
+
+func readOwedFate(ctx context.Context, chat reviewNoticeChatStore, prURL string, owed owedNotice) (owedFate, error) {
+	turn, failure, started, found, err := chat.ReviewNoticeChatDelivery(ctx, owed.Session, owed.ClientID)
+	// Not found may be a message still waiting for a controller handoff.
+	if err != nil || !found || turn == domain.TurnStateQueued {
+		return owedWaits, err
+	}
+	if !noticeLost(turn, failure, started) {
+		return owedDone, nil
+	}
+	if owed.Lost+1 >= lostNoticeLimit {
+		slog.Default().WarnContext(ctx, "lifecycle: notice gave up; its chat turns closed before the agent read it", "session", owed.Session, "pr", prURL, "attempts", owed.Lost+1)
+		return owedDone, nil
+	}
+	return owedLost, nil
+}
+
+// ensurePRLoadedLocked merges prURL's stored dedup state on first use. Caller
+// holds react.mu.
+func (m *Manager) ensurePRLoadedLocked(ctx context.Context, prURL string) error {
+	if m.react.loaded[prURL] {
+		return nil
+	}
+	if err := m.loadPRSignaturesLocked(ctx, prURL); err != nil {
+		return err
+	}
+	m.react.loaded[prURL] = true
+	return nil
+}
+
+// pruneOwed drops the lost PR nudges whose condition prURL no longer shows.
+// keep is the merge-conflict key while the provider has not cleared it.
+func (m *Manager) pruneOwed(ctx context.Context, prURL string, nudges []pendingNudge, keep string) error {
+	built := map[string]bool{keep: true}
+	for _, n := range nudges {
+		built[n.key] = true
+	}
+	m.react.mu.Lock()
+	defer m.react.mu.Unlock()
+	pruned := false
+	for key, owed := range m.react.owed {
+		if owed.ClientID == "" && !built[key] && reactionKeyTargetsPR(key, prURL) && !strings.HasPrefix(key, movedNoticeKeyPrefix) {
+			delete(m.react.owed, key)
+			pruned = true
+		}
+	}
+	if !pruned {
+		return nil
+	}
+	return m.persistPRSignaturesLocked(ctx, prURL)
+}
+
+// TrackMovedNotice records that from's Chat has the "pull request moved" notice
+// about prURL, now to's, queued under clientID.
+func (m *Manager) TrackMovedNotice(ctx context.Context, prURL string, from, to domain.SessionID, clientID string) error {
+	key := movedNoticeKeyPrefix + prURL + ":" + string(from)
+	defer m.react.lockKey(key)()
+	m.react.mu.Lock()
+	defer m.react.mu.Unlock()
+	if err := m.ensurePRLoadedLocked(ctx, prURL); err != nil {
+		return err
+	}
+	m.oweNoticeLocked(key, string(to), from, clientID)
+	return m.persistPRSignaturesLocked(ctx, prURL)
+}
