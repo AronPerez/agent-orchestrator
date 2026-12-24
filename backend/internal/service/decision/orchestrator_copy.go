@@ -45,13 +45,20 @@ func (d *Deliverer) readOrchestratorCopy(ctx context.Context, owner domain.Sessi
 		return orchestratorCopy{}, nil
 	}
 	// A message sent along with another one completes without its own mark.
-	arrived := turn.ProviderDeliveryState == domain.ProviderDeliveryAccepted || turn.State == domain.TurnStateCompleted
-	neverSent := turn.ProviderDeliveryState == domain.ProviderDeliveryNone &&
-		(turn.State == domain.TurnStateFailed || turn.State == domain.TurnStateCancelled)
-	if neverSent {
+	if turn.ProviderDeliveryState == domain.ProviderDeliveryAccepted || turn.State == domain.TurnStateCompleted {
+		return orchestratorCopy{session: turn.HandledBySessionID, arrived: true}, nil
+	}
+	// Otherwise wait only for a copy that can still produce output by itself. A
+	// turn that ended without any does not count, even one set to resume after a
+	// usage limit, and neither does the turn of an archived orchestrator.
+	if turn.State != domain.TurnStateQueued && turn.State != domain.TurnStateRunning {
 		return orchestratorCopy{}, nil
 	}
-	return orchestratorCopy{session: turn.HandledBySessionID, arrived: arrived}, nil
+	orchestrator, found, err := d.store.GetSession(ctx, turn.HandledBySessionID)
+	if err != nil || !found || orchestrator.IsTerminated {
+		return orchestratorCopy{}, err
+	}
+	return orchestratorCopy{session: turn.HandledBySessionID}, nil
 }
 
 // settleOrchestratorCopy records the orchestrator as the receiver once its copy

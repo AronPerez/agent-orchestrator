@@ -63,6 +63,11 @@ func (d *operationDelivery) keepCopyInChat(id domain.SessionID, call domain.Deci
 	}
 }
 
+// The states the orchestrator's copy can be in. A turn starts queued and unsent.
+func (d *operationDelivery) running() error {
+	return d.fixture.store.MarkTurnDispatching(context.Background(), copyTurn)
+}
+
 func (d *operationDelivery) attempted() error {
 	return d.fixture.store.MarkTurnProviderDeliveryAttempted(context.Background(), copyTurn)
 }
@@ -75,6 +80,17 @@ func (d *operationDelivery) settled(state domain.TurnState) func() error {
 	return func() error {
 		return d.fixture.store.SettleTurnByID(context.Background(), copyTurn, state, "", d.clock)
 	}
+}
+
+func (d *operationDelivery) resumingAfterUsageLimit() error {
+	reset := d.clock.Add(time.Hour)
+	return d.fixture.store.SetTurnAutoResume(context.Background(), "project-chat", copyTurn, &reset, true, "")
+}
+
+type copySteps func(*operationDelivery) []func() error
+
+func runningWithoutOutput(d *operationDelivery) []func() error {
+	return []func() error{d.running, d.attempted}
 }
 
 // handOver stops the asking session so that its answer goes to the orchestrator,
@@ -95,18 +111,16 @@ func (d *operationDelivery) triesOn(id domain.SessionID) int {
 	return tries
 }
 
-func TestDelivererHoldsAnUnsettledHandoverBackFromTheAskingSession(t *testing.T) {
+func TestDelivererHoldsAHandoverThatCanStillProduceOutput(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
-		copy    func(*operationDelivery) []func() error
+		copy    copySteps
 		restart bool
 	}{
-		{"unconfirmed", func(d *operationDelivery) []func() error { return []func() error{d.attempted} }, false},
-		{"unconfirmed across a service restart", func(d *operationDelivery) []func() error { return []func() error{d.attempted} }, true},
-		{"failed after it was sent", func(d *operationDelivery) []func() error {
-			return []func() error{d.attempted, d.settled(domain.TurnStateFailed)}
-		}, false},
-		{"still queued", func(*operationDelivery) []func() error { return nil }, false},
+		{"running without output", runningWithoutOutput, false},
+		{"held across a service restart", runningWithoutOutput, true},
+		// Saved but not yet sent: the chat's queue sends it by itself.
+		{"queued", func(*operationDelivery) []func() error { return nil }, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := newChatCopyDelivery(t)
@@ -145,7 +159,7 @@ func TestDelivererKeepsTheOrchestratorAllowedToRecordWhileItHoldsItsCopy(t *test
 	d := newChatCopyDelivery(t)
 	w1, orch := d.fixture.w1, d.fixture.orch
 	call := answeredCall(t, d.fixture, w1)
-	d.keepCopyInChat(orch, call, d.attempted)
+	d.keepCopyInChat(orch, call, d.running, d.attempted)
 	d.handOver(w1, ports.ErrDeliveryUnconfirmed)
 	d.restart()
 	grants := grantRecorder{}
@@ -170,17 +184,28 @@ func TestDelivererKeepsTheOrchestratorAllowedToRecordWhileItHoldsItsCopy(t *test
 	}
 }
 
-func TestDelivererRecordsTheOrchestratorThatGotTheHandover(t *testing.T) {
+// The orchestrator acknowledges after the pass that sent to it, and the asking
+// session is back before the next one.
+func TestDelivererRecordsAHandoverAcknowledgedSinceTheLastPass(t *testing.T) {
 	for _, tt := range []struct {
-		name string
-		copy func(*operationDelivery) []func() error
+		name     string
+		copy     copySteps
+		archived bool
 	}{
-		{"accepted", func(d *operationDelivery) []func() error { return []func() error{d.attempted, d.accepted} }},
+		{"still working on it", func(d *operationDelivery) []func() error {
+			return []func() error{d.running, d.attempted, d.accepted}
+		}, false},
+		{"finished with it", func(d *operationDelivery) []func() error {
+			return []func() error{d.running, d.attempted, d.accepted, d.settled(domain.TurnStateCompleted)}
+		}, false},
+		{"archived since", func(d *operationDelivery) []func() error {
+			return []func() error{d.running, d.attempted, d.accepted}
+		}, true},
 		// A queued message sent along with another one settles without a
 		// delivery mark of its own.
 		{"sent with another message", func(d *operationDelivery) []func() error {
 			return []func() error{d.settled(domain.TurnStateCompleted)}
-		}},
+		}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := newChatCopyDelivery(t)
@@ -188,9 +213,11 @@ func TestDelivererRecordsTheOrchestratorThatGotTheHandover(t *testing.T) {
 			call := answeredCall(t, d.fixture, w1)
 			d.keepCopyInChat(orch, call, tt.copy(d)...)
 			d.handOver(w1, ports.ErrDeliveryUnconfirmed)
-			d.restart()
+			if tt.archived {
+				terminateDecisionSession(t, d.fixture, orch)
+			}
 
-			d.pass(time.Minute, w1, nil, 0)
+			d.pass(3*time.Second, w1, nil, 0)
 
 			d.wantSentTo()
 			stored := getDecisionCall(t, d.fixture, call.ID)
@@ -201,14 +228,38 @@ func TestDelivererRecordsTheOrchestratorThatGotTheHandover(t *testing.T) {
 	}
 }
 
-func TestDelivererGivesTheAskingSessionAnAnswerTheOrchestratorNeverGot(t *testing.T) {
-	for _, state := range []domain.TurnState{domain.TurnStateFailed, domain.TurnStateCancelled} {
-		t.Run(string(state), func(t *testing.T) {
+func TestDelivererStopsHoldingWhenTheOrchestratorCanNoLongerAnswer(t *testing.T) {
+	finished := func(state domain.TurnState) copySteps {
+		return func(d *operationDelivery) []func() error {
+			return []func() error{d.running, d.attempted, d.settled(state)}
+		}
+	}
+	neverSent := func(state domain.TurnState) copySteps {
+		return func(d *operationDelivery) []func() error { return []func() error{d.settled(state)} }
+	}
+	for _, tt := range []struct {
+		name     string
+		copy     copySteps
+		archived bool
+	}{
+		{"failed before it was sent", neverSent(domain.TurnStateFailed), false},
+		{"cancelled before it was sent", neverSent(domain.TurnStateCancelled), false},
+		{"failed without output", finished(domain.TurnStateFailed), false},
+		{"stopped without output", finished(domain.TurnStateInterrupted), false},
+		{"usage limit with automatic resume on", func(d *operationDelivery) []func() error {
+			return append(finished(domain.TurnStateFailed)(d), d.resumingAfterUsageLimit)
+		}, false},
+		{"orchestrator archived", runningWithoutOutput, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			d := newChatCopyDelivery(t)
 			w1, orch := d.fixture.w1, d.fixture.orch
 			call := answeredCall(t, d.fixture, w1)
-			d.keepCopyInChat(orch, call, d.settled(state))
+			d.keepCopyInChat(orch, call, tt.copy(d)...)
 			d.handOver(w1, ports.ErrDeliveryUnconfirmed)
+			if tt.archived {
+				terminateDecisionSession(t, d.fixture, orch)
+			}
 
 			d.pass(time.Minute, w1, nil, 0)
 			d.pass(time.Minute, w1, nil, 0)
@@ -225,7 +276,7 @@ func TestDelivererDeliversAChangedAnswerWhileTheEarlierHandoverIsUnsettled(t *te
 	d := newChatCopyDelivery(t)
 	w1, orch := d.fixture.w1, d.fixture.orch
 	call := answeredCall(t, d.fixture, w1)
-	d.keepCopyInChat(orch, call, d.attempted)
+	d.keepCopyInChat(orch, call, d.running, d.attempted)
 	d.handOver(w1, ports.ErrDeliveryUnconfirmed)
 
 	changed, err := d.fixture.service.Answer(context.Background(), Actor{Surface: domain.RequestSurfaceCLI}, call.ID, AnswerInput{
@@ -246,7 +297,7 @@ func TestDelivererDoesNotHoldAnOrchestratorsOwnAnswerBack(t *testing.T) {
 	d := newChatCopyDelivery(t)
 	orch := d.fixture.orch
 	call := answeredCall(t, d.fixture, orch)
-	d.keepCopyInChat(orch, call, d.attempted)
+	d.keepCopyInChat(orch, call, d.running, d.attempted)
 	d.pass(0, orch, ports.ErrDeliveryUnconfirmed, 1)
 	d.messenger.before = nil
 	d.pass(time.Minute, orch, nil, 0)
