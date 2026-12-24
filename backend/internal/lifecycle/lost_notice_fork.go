@@ -13,9 +13,9 @@ import (
 // A notice sent to a Chat session is only queued: the agent reads it when its
 // turn starts. A crash, an exit, a failed wake or a Stop can close that turn
 // first, while the record that the notice was sent stays, so it would never go
-// out again. Every CI, merge-conflict, changes-requested and "pull request
-// moved" notice is therefore owed until the delivery check shows it arrived.
-// Review comment notices read their own delivery back and are not owed.
+// out again. Every CI, merge-conflict, changes-requested, review comment and
+// "pull request moved" notice is therefore owed until the delivery check shows
+// it arrived.
 //
 // Quitting the app cancels waiting turns, and a cancelled turn is never sent
 // again, so a notice waiting then stays unsent.
@@ -38,6 +38,9 @@ type owedNotice struct {
 	ClientID string `json:"clientId,omitempty"`
 	Fact     string `json:"fact"`
 	Lost     int    `json:"lost,omitempty"`
+	// Sig is a review comment notice's signature, which is recorded as seen only
+	// once the notice arrived.
+	Sig string `json:"sig,omitempty"`
 }
 
 // spent reports that every try is used up. The entry stays while its condition
@@ -98,6 +101,7 @@ func (m *Manager) oweNoticeLocked(key, sig string, session domain.SessionID, cli
 
 // chatNoticeOwed reports whether a PR nudge just accepted for id is one to
 // follow up: a CI, merge-conflict or changes-requested nudge in a Chat session.
+// A Chat review comment nudge is owed by sendChatReviewFeedback instead.
 func (m *Manager) chatNoticeOwed(ctx context.Context, id domain.SessionID, prURL, key string) bool {
 	target, ok := parseNudgeKey(key)
 	if !ok || target.kind == "comment" || prURL == "" {
@@ -179,6 +183,9 @@ func (m *Manager) settleOwedNotice(ctx context.Context, chat reviewNoticeChatSto
 	m.react.mu.Lock()
 	owed, ok := m.react.owed[key]
 	m.react.mu.Unlock()
+	if ok && strings.HasPrefix(key, "comment:") {
+		return nil, m.settleCommentNotice(ctx, chat, prURL, key, owed)
+	}
 	from, moved := strings.CutPrefix(key, movedNoticeKeyPrefix+prURL+":")
 	// A lost PR nudge waits for the observation to build it again.
 	if !ok || (owed.ClientID == "" && !moved) {
@@ -237,6 +244,37 @@ func (m *Manager) settleOwedNotice(ctx context.Context, chat reviewNoticeChatSto
 		resend = func() { send(ctx, domain.SessionID(from), to, pr) }
 	}
 	return resend, m.persistPRSignaturesLocked(ctx, prURL)
+}
+
+// settleCommentNotice is settleOwedNotice for a review comment notice. Its tries
+// are the sends the comment relay already counts, and it is seen only once it
+// arrived, so a session since moved to its terminal is not told again. Caller
+// holds key's send lock.
+func (m *Manager) settleCommentNotice(ctx context.Context, chat reviewNoticeChatStore, prURL, key string, owed owedNotice) error {
+	fate := owedLost
+	if owed.ClientID != "" {
+		var err error
+		if fate, err = readOwedFate(ctx, chat, owed); err != nil || fate == owedWaits {
+			return err
+		}
+	}
+	m.react.mu.Lock()
+	defer m.react.mu.Unlock()
+	switch attempts := m.react.attempts[key]; {
+	case fate == owedDone:
+		m.react.seen[key] = owed.Sig
+		delete(m.react.owed, key)
+	case attempts >= reviewMaxNudge:
+		slog.Default().WarnContext(ctx, "lifecycle: notice gave up; the agent never read it", "session", owed.Session, "pr", prURL, "attempts", attempts)
+		delete(m.react.owed, key)
+	case owed.ClientID != "":
+		// Waits for the observation to build it again, or to drop it.
+		owed.ClientID = ""
+		m.react.owed[key] = owed
+	default:
+		return nil
+	}
+	return m.persistPRSignaturesLocked(ctx, prURL)
 }
 
 // movedSending reports that key's resend may still be on its way.
