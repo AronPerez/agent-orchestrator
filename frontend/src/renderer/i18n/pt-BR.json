@@ -21,6 +21,8 @@
 	"issueArtifact.adding": "Adicionando…",
 	"chat.a2ui.unavailable": "Não foi possível mostrar a superfície “{{title}}”.",
 	"chat.archived.placeholder": "Envie uma mensagem para restaurar esta sessão",
+	"chat.notDelivered.to": "Não entregue a <session>{{name}}</session>",
+	"chat.notDelivered.turn": "Não entregue: o agente parou antes",
 	"chat.fileCard.patchTruncated": "Este patch é maior do que o Orchestrator armazena, então termina antes. A alteração completa está na worktree e no diff do turno.",
 	"chat.fileCard.lineAdded": "Adicionada",
 	"chat.fileCard.lineRemoved": "Removida",

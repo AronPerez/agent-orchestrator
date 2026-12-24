@@ -95,7 +95,7 @@ func TestArchivingAWorkerForcesItsAgentToEnd(t *testing.T) {
 		if err != nil || !rec.IsTerminated || ends.calls != 2 {
 			t.Fatalf("worker = terminated %v (%v) after %d forced ends, want archived", rec.IsTerminated, err, ends.calls)
 		}
-		lab.requireTurn("archived", lab.queued, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+		lab.requireTurn("archived", lab.queued, domain.TurnStateFailed, lab.first.ID, domain.TurnErrorNeverDelivered)
 	})
 
 	t.Run("a confirmed stop needs no force", func(t *testing.T) {
@@ -198,7 +198,7 @@ func TestArchivingATicketWorkerKeepsItsWaitingMessageOnlyWhenRefused(t *testing.
 			}
 			message := ""
 			if !refused {
-				message = restartedTurnError
+				message = domain.TurnErrorNeverDelivered
 			}
 			lab.requireTurn(tc.name, lab.queued, tc.state, lab.first.ID, message)
 			if rec, _, err := lab.store.GetSession(ctx, lab.first.ID); err != nil || rec.IsTerminated == refused {
@@ -219,7 +219,7 @@ func TestArchivingATicketWorkerKeepsItsWaitingMessageOnlyWhenRefused(t *testing.
 		if _, err := lab.manager.Kill(ctx, lab.first.ID); err != nil {
 			t.Fatalf("second archive: %v", err)
 		}
-		lab.requireTurn("archived", lab.queued, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+		lab.requireTurn("archived", lab.queued, domain.TurnStateFailed, lab.first.ID, domain.TurnErrorNeverDelivered)
 	})
 
 	t.Run("an ordinary stop closes it", func(t *testing.T) {
@@ -227,7 +227,7 @@ func TestArchivingATicketWorkerKeepsItsWaitingMessageOnlyWhenRefused(t *testing.
 		if err := lab.chat.Stop(ctx, lab.first.ID); err != nil {
 			t.Fatal(err)
 		}
-		lab.requireTurn("stopped", lab.queued, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+		lab.requireTurn("stopped", lab.queued, domain.TurnStateFailed, lab.first.ID, domain.TurnErrorNeverDelivered)
 	})
 }
 

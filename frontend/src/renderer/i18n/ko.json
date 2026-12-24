@@ -21,6 +21,8 @@
 	"issueArtifact.adding": "추가 중…",
 	"chat.a2ui.unavailable": "서피스 \"{{title}}\"을(를) 표시할 수 없습니다.",
 	"chat.archived.placeholder": "메시지를 보내면 이 세션이 복원됩니다",
+	"chat.notDelivered.to": "<session>{{name}}</session>에게 전달되지 않음",
+	"chat.notDelivered.turn": "전달되지 않음: 에이전트가 먼저 중지되었습니다",
 	"chat.fileCard.patchTruncated": "이 패치는 Orchestrator가 저장하는 길이보다 길어서 중간에 끝납니다. 전체 변경 사항은 워크트리와 이 턴의 diff에 있습니다.",
 	"chat.fileCard.lineAdded": "추가됨",
 	"chat.fileCard.lineRemoved": "삭제됨",

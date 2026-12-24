@@ -193,6 +193,7 @@ type Service struct {
 	mcpOriginsCache    map[mcpOriginsKey]mcpOriginsEntry
 	aoMCPMu            sync.Mutex
 	aoMCP              func(sessionID, computerUseTarget string) (ports.ChatMCPServerConfig, bool)
+	undelivered        undeliveredState
 }
 
 // MCPServerOrigins resolves configured remote MCP server origins by server name.
@@ -299,6 +300,8 @@ func (s *Service) heardUser(ctx context.Context, record domain.SessionRecord, ms
 // has constructed both services.
 func (s *Service) SetReportCoordinator(coordinator *reportsvc.Coordinator) {
 	s.reports = coordinator
+	// A close can put reports back, which the coordinator must then hear about.
+	s.store.OnMessagesUndelivered(s.undeliveredClosed)
 }
 
 // controllerGate serializes start/stop for one session without making provider
@@ -1807,6 +1810,8 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	if owner.Kind == domain.ConversationOwnerSession {
 		// A live reconnect can bring back tasks that kept running.
 		s.publishBackgroundTasksChanged(cfg.SessionID)
+		// Notes that found this agent not running are owed to it now.
+		s.tellSender(cfg.SessionID)
 		if liveReconnect {
 			s.resumeAfterLiveReconnect(ctx, controller)
 		}
@@ -2656,6 +2661,8 @@ func (s *Service) TerminateAll(ctx context.Context) error {
 
 // StopAll detaches every controller for daemon replacement.
 func (s *Service) StopAll(ctx context.Context) {
+	// A note sent now would be closed with the rest; it waits for the next start.
+	s.undelivered.closing.Store(true)
 	if s.sides != nil {
 		s.sides.stopAll()
 	}

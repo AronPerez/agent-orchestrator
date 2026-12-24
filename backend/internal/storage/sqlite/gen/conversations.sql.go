@@ -2258,6 +2258,38 @@ func (q *Queries) ListLatestTurnOutcomesBySessions(ctx context.Context, jsonEach
 	return items, nil
 }
 
+const listNeverDeliveredTurns = `-- name: ListNeverDeliveredTurns :many
+SELECT id FROM conversation_turns
+WHERE handled_by_session_id = ?1
+  AND state = 'queued' AND promotion_started_at IS NULL AND provider_delivery_state = 'none'
+  AND provider_turn_id = '' AND started_at IS NULL AND rolled_back_at IS NULL
+`
+
+// Waiting messages the agent provably never received: dispatch records the
+// attempt before it sends anything.
+func (q *Queries) ListNeverDeliveredTurns(ctx context.Context, handledBySessionID domain.SessionID) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listNeverDeliveredTurns, handledBySessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPendingDecisionCards = `-- name: ListPendingDecisionCards :many
 SELECT conversation_id, request_id
 FROM conversation_activities
@@ -2430,6 +2462,150 @@ func (q *Queries) ListSubagentOutcomes(ctx context.Context, sessionID *domain.Se
 	return items, nil
 }
 
+const listUndeliveredMessagesOfReceiver = `-- name: ListUndeliveredMessagesOfReceiver :many
+SELECT t.id AS turn_id, t.handled_by_session_id AS receiver_session_id, m.sender_session_id, m.text,
+    (SELECT COUNT(*) FROM conversation_messages AS note
+     JOIN conversations AS c ON c.id = note.conversation_id
+     WHERE c.current_session_id = m.sender_session_id
+       AND (note.client_message_id = CAST(?1 AS TEXT) || t.id
+         OR (note.client_message_id > CAST(?1 AS TEXT) || t.id || ':'
+             AND note.client_message_id < CAST(?1 AS TEXT) || t.id || ';'))) AS lost_notes
+FROM conversation_turns AS t
+JOIN conversation_messages AS m ON m.turn_id = t.id AND m.role = 'user'
+WHERE t.handled_by_session_id = ?2 AND t.completed_at >= ?3
+  AND t.state = 'failed' AND t.error_message = ?4
+  AND m.sender_session_id <> '' AND m.sender_session_id <> t.handled_by_session_id
+  AND NOT EXISTS (
+      SELECT 1 FROM conversation_messages AS note
+     JOIN conversations AS c ON c.id = note.conversation_id
+      LEFT JOIN conversation_turns AS carried ON carried.id = note.turn_id
+      WHERE c.current_session_id = m.sender_session_id
+        AND (note.client_message_id = CAST(?1 AS TEXT) || t.id
+          OR (note.client_message_id > CAST(?1 AS TEXT) || t.id || ':'
+              AND note.client_message_id < CAST(?1 AS TEXT) || t.id || ';'))
+        AND NOT (carried.state IS 'failed' AND carried.error_message IS ?4))
+ORDER BY t.rowid
+`
+
+type ListUndeliveredMessagesOfReceiverParams struct {
+	NoticePrefix string
+	SessionID    domain.SessionID
+	Since        sql.NullTime
+	ErrorMessage string
+}
+
+type ListUndeliveredMessagesOfReceiverRow struct {
+	TurnID            string
+	ReceiverSessionID domain.SessionID
+	SenderSessionID   string
+	Text              string
+	LostNotes         int64
+}
+
+// A sender is told once per message: a note in its chat settles that, unless the
+// note itself was closed before the sender's agent got it.
+func (q *Queries) ListUndeliveredMessagesOfReceiver(ctx context.Context, arg ListUndeliveredMessagesOfReceiverParams) ([]ListUndeliveredMessagesOfReceiverRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUndeliveredMessagesOfReceiver,
+		arg.NoticePrefix,
+		arg.SessionID,
+		arg.Since,
+		arg.ErrorMessage,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUndeliveredMessagesOfReceiverRow{}
+	for rows.Next() {
+		var i ListUndeliveredMessagesOfReceiverRow
+		if err := rows.Scan(
+			&i.TurnID,
+			&i.ReceiverSessionID,
+			&i.SenderSessionID,
+			&i.Text,
+			&i.LostNotes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUndeliveredMessagesOfSender = `-- name: ListUndeliveredMessagesOfSender :many
+SELECT t.id AS turn_id, t.handled_by_session_id AS receiver_session_id, m.sender_session_id, m.text,
+    (SELECT COUNT(*) FROM conversation_messages AS note
+     JOIN conversations AS c ON c.id = note.conversation_id
+     WHERE c.current_session_id = m.sender_session_id
+       AND (note.client_message_id = CAST(?1 AS TEXT) || t.id
+         OR (note.client_message_id > CAST(?1 AS TEXT) || t.id || ':'
+             AND note.client_message_id < CAST(?1 AS TEXT) || t.id || ';'))) AS lost_notes
+FROM conversation_messages AS m
+JOIN conversation_turns AS t ON t.id = m.turn_id
+WHERE m.sender_session_id = ?2 AND m.role = 'user'
+  AND t.state = 'failed' AND t.error_message = ?3
+  AND m.sender_session_id <> '' AND m.sender_session_id <> t.handled_by_session_id
+  AND NOT EXISTS (
+      SELECT 1 FROM conversation_messages AS note
+     JOIN conversations AS c ON c.id = note.conversation_id
+      LEFT JOIN conversation_turns AS carried ON carried.id = note.turn_id
+      WHERE c.current_session_id = m.sender_session_id
+        AND (note.client_message_id = CAST(?1 AS TEXT) || t.id
+          OR (note.client_message_id > CAST(?1 AS TEXT) || t.id || ':'
+              AND note.client_message_id < CAST(?1 AS TEXT) || t.id || ';'))
+        AND NOT (carried.state IS 'failed' AND carried.error_message IS ?3))
+ORDER BY t.rowid
+`
+
+type ListUndeliveredMessagesOfSenderParams struct {
+	NoticePrefix string
+	SessionID    string
+	ErrorMessage string
+}
+
+type ListUndeliveredMessagesOfSenderRow struct {
+	TurnID            string
+	ReceiverSessionID domain.SessionID
+	SenderSessionID   string
+	Text              string
+	LostNotes         int64
+}
+
+func (q *Queries) ListUndeliveredMessagesOfSender(ctx context.Context, arg ListUndeliveredMessagesOfSenderParams) ([]ListUndeliveredMessagesOfSenderRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUndeliveredMessagesOfSender, arg.NoticePrefix, arg.SessionID, arg.ErrorMessage)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUndeliveredMessagesOfSenderRow{}
+	for rows.Next() {
+		var i ListUndeliveredMessagesOfSenderRow
+		if err := rows.Scan(
+			&i.TurnID,
+			&i.ReceiverSessionID,
+			&i.SenderSessionID,
+			&i.Text,
+			&i.LostNotes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVisibleRunningTurnsForConversation = `-- name: ListVisibleRunningTurnsForConversation :many
 WITH RECURSIVE active_path(branch_id, max_sequence) AS (
     SELECT conversations.active_branch_id, CAST(NULL AS INTEGER)
@@ -2490,6 +2666,26 @@ func (q *Queries) ListVisibleRunningTurnsForConversation(ctx context.Context, co
 		return nil, err
 	}
 	return items, nil
+}
+
+const markClosedTurnNeverDelivered = `-- name: MarkClosedTurnNeverDelivered :execrows
+UPDATE conversation_turns
+SET error_message = ?1
+WHERE id = ?2 AND state = 'failed'
+  AND error_message = 'controller ended before the turn completed'
+`
+
+type MarkClosedTurnNeverDeliveredParams struct {
+	ErrorMessage string
+	ID           string
+}
+
+func (q *Queries) MarkClosedTurnNeverDelivered(ctx context.Context, arg MarkClosedTurnNeverDeliveredParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markClosedTurnNeverDelivered, arg.ErrorMessage, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const markConversationCompacted = `-- name: MarkConversationCompacted :exec

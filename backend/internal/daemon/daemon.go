@@ -1166,6 +1166,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		return sessionSvc.Send(ctx, id, message, nil)
 	}, nil)
 	chatSvc.SetReportCoordinator(reportCoordinator)
+	if err := wireUndeliveredNotices(chatSvc, reportSessions); err != nil {
+		return err
+	}
 	reportDeliveryDone, unsubscribeReportActivity := startReportCoordinator(ctx, cdcPipe.Broadcaster, reportCoordinator)
 	contractStart := make(chan struct{})
 	contractCoordinator := sessioncontract.New(
@@ -1934,6 +1937,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		DecisionIdentity:            decisionSync.repairer,
 		UsageProviderLimits:         newProviderLimits(cfg),
 		BrowserRuntime:              browserBroker,
+		ForkReadAgentSwitchPolicy: func(ctx context.Context) (bool, string, bool, error) {
+			policy, err := telemetryPolicy.Read(ctx)
+			return policy.Present, policy.ConsentGeneration, policy.EventsEnabled, err
+		},
 	})
 	if err != nil {
 		stop()

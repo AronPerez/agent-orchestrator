@@ -21,6 +21,8 @@
 	"issueArtifact.adding": "Добавление…",
 	"chat.a2ui.unavailable": "Не удалось показать поверхность «{{title}}».",
 	"chat.archived.placeholder": "Отправьте сообщение, чтобы восстановить этот сеанс",
+	"chat.notDelivered.to": "Не доставлено получателю <session>{{name}}</session>",
+	"chat.notDelivered.turn": "Не доставлено: агент остановился раньше",
 	"chat.fileCard.patchTruncated": "Этот патч длиннее, чем хранит Orchestrator, поэтому он обрывается. Полное изменение есть в рабочем дереве и в диффе этого хода.",
 	"chat.fileCard.lineAdded": "Добавлено",
 	"chat.fileCard.lineRemoved": "Удалено",

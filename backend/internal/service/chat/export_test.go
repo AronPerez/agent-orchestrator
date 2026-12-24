@@ -88,3 +88,6 @@ func (c *Controller) QueuedSwitchDeferred() bool {
 	defer c.mu.Unlock()
 	return c.queuedSwitchDeferred
 }
+
+// WaitForUndeliveredNotices waits for the notes a close set off.
+func (s *Service) WaitForUndeliveredNotices() { s.undelivered.pending.Wait() }
