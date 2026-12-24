@@ -157,7 +157,7 @@ Start one run of a scheduled automation now, without waiting for its schedule. P
 ao automation run <id> [--json]
 ```
 
-The run starts on the scheduler's next pass. It runs even while the automation is turned off, and it does not turn the automation on or change its schedule or next run. It is a manual start, so a paused launch configuration does not refuse it and its failure does not count toward that pause. It is refused with `AUTOMATION_RUN_IN_PROGRESS` (409) while the automation has a run waiting, starting or running; the error names that run. It is refused with `AGENT_STOP_UNCONFIRMED` (409) when this command tries to close the last run's orchestrator and cannot stop it; no new run is queued. Automations that run when called cannot be run now, because their prompt is filled from each call.
+The run starts on the scheduler's next pass. It runs even while the automation is turned off, and it does not turn the automation on or change its schedule or next run. It is a manual start, so a paused launch configuration does not refuse it and its failure does not count toward that pause. It is refused with `AUTOMATION_RUN_IN_PROGRESS` (409) while the automation has a run waiting, starting or running; the error names that run, except that for a run which is closing and not closed yet the message says the last run could not be closed. It is refused with `AGENT_STOP_UNCONFIRMED` (409) when this command tries to close the last run's orchestrator and cannot stop it; no new run is queued. Automations that run when called cannot be run now, because their prompt is filled from each call.
 
 ---
 

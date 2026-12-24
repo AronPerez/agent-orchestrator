@@ -1285,13 +1285,14 @@ describe("AutomationsView", () => {
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	});
 
-	it("shows the daemon's own words when Run now cannot close the last run", async () => {
+	// The press that finds the close refused, and one made while the run is still closing.
+	it.each(["AGENT_STOP_UNCONFIRMED", "AUTOMATION_RUN_IN_PROGRESS"])("shows the daemon's own words when Run now cannot close the last run (%s)", async (code) => {
 		const user = userEvent.setup();
 		const sentence = "The last run could not be closed, so a new one was not started. Try again in a moment. If it keeps failing, restart this computer, then run it again.";
 		mocks.automations = [{ id: "a1", projectId: "demo", displayName: "Morning triage", prompt: "Review", kind: "orchestrator", harness: "codex", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=30;BYSECOND=0", timezone: "UTC", enabled: true, trigger: "schedule" }];
 		mocks.runs = [];
 		// What useRunAutomation throws for the daemon's 409.
-		mocks.runLocal.mockRejectedValueOnce(apiErrorException({ error: "conflict", code: "AGENT_STOP_UNCONFIRMED", message: sentence }));
+		mocks.runLocal.mockRejectedValueOnce(apiErrorException({ error: "conflict", code, message: sentence }));
 		renderView();
 		await openDetails(user, "Morning triage");
 		await user.click(screen.getByRole("button", { name: "Run Morning triage now" }));
