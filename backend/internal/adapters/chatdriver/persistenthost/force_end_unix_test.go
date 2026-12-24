@@ -577,13 +577,13 @@ func TestForceEndHoldsAHostFromBeforeToTheTimeBound(t *testing.T) {
 	})
 }
 
-// Windows and BSD cannot read a boot and start, so their hosts record the start
-// the process reading shows. The switch takes that path; the processes are made
-// up, past any real process id, and every signal is only recorded.
+// Windows hosts record the start the process reading shows. The switch takes
+// that path; the processes are made up, past any real process id, and every
+// signal is only recorded.
 func TestForceEndTellsAHostByTheStartInItsProcessReading(t *testing.T) {
-	recorded := recordsBootStart
-	recordsBootStart = false
-	t.Cleanup(func() { recordsBootStart = recorded })
+	onWindows := windowsHostStart
+	windowsHostStart = true
+	t.Cleanup(func() { windowsHostStart = onWindows })
 	const host, agent = 9000001, 9000002
 	for name, tc := range map[string]struct {
 		now     string // the start the forced end reads for the host's pid

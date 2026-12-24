@@ -137,8 +137,8 @@ type Descriptor struct {
 	Token                string    `json:"token"`
 	PID                  int       `json:"pid"`
 	StartedAt            time.Time `json:"startedAt"`
-	// The host's own boot and start, or on Windows and BSD its start alone, so a
-	// forced end never takes a later process with its pid for it. Hosts from
+	// The host's own boot and start, on Windows its start alone, so a forced end
+	// never takes a later process with its pid for it. BSD hosts and hosts from
 	// before this have none.
 	HostStart string `json:"hostStart,omitempty"`
 	// The agent's process group (its pid), boot and leader start: how a stop ends it if the host is killed.
@@ -871,7 +871,7 @@ func Run(ctx context.Context, cfg Config) error {
 	defer closeProviderTree()
 
 	var identities map[int]procmem.Identity
-	if !recordsBootStart {
+	if windowsHostStart {
 		// Unread records nothing, which leaves a forced end its time bound.
 		identities, _ = procmem.Identities(ctx)
 	}

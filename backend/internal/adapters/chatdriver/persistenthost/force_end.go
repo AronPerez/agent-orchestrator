@@ -19,9 +19,9 @@ import (
 // staleSlack covers clock steps and the coarseness of process start times.
 const staleSlack = time.Minute
 
-// recordsBootStart is true where a process's boot and leader start can be read.
-// A var so tests can take the other path.
-var recordsBootStart = runtime.GOOS == "darwin" || runtime.GOOS == "linux"
+// windowsHostStart takes a host's start from the process reading, on Windows
+// only. A var so tests can take that path.
+var windowsHostStart = runtime.GOOS == "windows"
 
 // ErrSharedHost refuses a forced end of a process that other chats use.
 var ErrSharedHost = errors.New("chat host: other chats use this agent process")
@@ -189,13 +189,14 @@ func holdTree(ctx context.Context, tree []proctree.Process, hooks proctree.Hooks
 }
 
 // hostStartRecord is the start a chat host records for itself and a forced end
-// compares: "<boot> <start>", as hosts already running recorded it, and where
-// that cannot be read (Windows, BSD) the start identities shows for pid.
+// compares: "<boot> <start>", empty where that cannot be read, and on Windows the
+// start identities shows for pid, a creation time that reads the same in any
+// process.
 func hostStartRecord(pid int, identities map[int]procmem.Identity) string {
-	if recordsBootStart {
-		return providerStartRecord(pid)
+	if windowsHostStart {
+		return identities[pid].Start
 	}
-	return identities[pid].Start
+	return providerStartRecord(pid)
 }
 
 // endListed ends what an earlier try listed, for a chat whose host is no longer
