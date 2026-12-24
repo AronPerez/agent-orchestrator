@@ -413,6 +413,28 @@ func listedOnly(t *testing.T) (dataDir string, table map[int]procmem.Identity, f
 	return dataDir, table, frozen, hooks
 }
 
+// Where nothing can be stopped, this service can show up after the tree was
+// checked. Nothing is killed, and this process is not listed for a later try.
+func TestForceEndKillsNothingWhenThisProcessShowsUpAtTheKill(t *testing.T) {
+	dataDir, table, _, hooks := listedOnly(t)
+	hooks.Freeze, hooks.Resume = nil, nil
+	var killed []int
+	hooks.Kill = func(pid int) error { killed = append(killed, pid); return nil }
+	read, readings := hooks.Identities, 0
+	hooks.Identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
+		if readings++; readings == 2 {
+			table[os.Getpid()] = procmem.Identity{PPID: 1000, Start: "self", StartedAt: time.Now()}
+		}
+		return read(ctx)
+	}
+
+	err := forceEnd(context.Background(), dataDir, "listed", hooks)
+	if !errors.Is(err, proctree.ErrHoldsSelf) || len(killed) != 0 {
+		t.Fatalf("forceEnd = %v, killed %v; want a refusal that kills nothing", err, killed)
+	}
+	requireListed(t, Config{DataDir: dataDir, SessionID: "listed"}, 1000)
+}
+
 // A listed process that is not stopped could start a child as it is killed, and
 // the child would have no parent left to be found by.
 func TestForceEndStopsWhatIsListedBeforeKillingIt(t *testing.T) {
