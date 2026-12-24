@@ -206,19 +206,32 @@ func (l *startedList) lookUp(ctx context.Context) ([]proctree.Process, error) {
 	return slices.Concat(ours, below, detached), errors.Join(agentErr, err)
 }
 
-// underRoots lists what is under a terminal session's roots. The runtime is
-// asked for them only now that identities are read: a pane it still names has
-// held its pid since before that, so what they show under it is the pane's.
+// underRoots lists what is under a terminal session's roots.
+//
+// A tmux pane's pid has no start bound, and can have been another process's
+// when identities were read, or be one's by now. So a root counts only if the
+// same process holds its pid both then and after the runtime has named it.
 func (l *startedList) underRoots(ctx context.Context, identities map[int]procmem.Identity) ([]proctree.Process, error) {
 	if l.ops.roots == nil {
 		return nil, nil
 	}
-	roots, err := l.ops.roots(ctx)
+	named, err := l.ops.roots(ctx)
 	if err != nil {
 		return nil, errors.Errorf("name the terminal's processes: %w", err)
 	}
-	if len(roots) == 0 {
+	if len(named) == 0 {
 		return nil, nil
+	}
+	after, err := l.ops.identities(ctx)
+	if err != nil {
+		return nil, errors.Errorf("read process identities: %w", err)
+	}
+	var roots []ports.ProcessRoot
+	for _, root := range named {
+		before, known := identities[root.PID]
+		if now, alive := after[root.PID]; known && alive && now.Start == before.Start {
+			roots = append(roots, root)
+		}
 	}
 	tree, err := proctree.Capture(identities, roots)
 	if err != nil {

@@ -85,6 +85,29 @@ func TestArchiveTakesNothingBelowAPaneGoneWhenTheProcessesAreRead(t *testing.T) 
 	lab.requireLeft("pane", "server")
 }
 
+// A pane made or restarted after the processes were read can have the pid one of
+// them had, and be named under it.
+func TestArchiveTakesNothingBelowAPaneMadeAfterTheProcessesWereRead(t *testing.T) {
+	// "pane" stands for the process that had the pid then.
+	lab := newTerminalLab(t, treeNode{Name: "pane", Children: []treeNode{program("server", thisChat)}})
+	pid, identities := lab.pid("pane"), lab.ops.identities
+	reads := 0
+	lab.ops.identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
+		all, err := identities(ctx)
+		if reads++; reads > 1 {
+			now := all[pid]
+			now.Start += "-new-pane"
+			all[pid] = now
+		}
+		return all, err
+	}
+	lab.names(ports.ProcessRoot{PID: pid})
+
+	lab.archive()
+
+	lab.requireLeft("pane", "server")
+}
+
 func TestArchiveNeverSignalsAReusedPIDBelowAPane(t *testing.T) {
 	lab := newTerminalLab(t, treeNode{Name: "pane", Children: []treeNode{
 		program("reused", thisChat), program("server", thisChat),
