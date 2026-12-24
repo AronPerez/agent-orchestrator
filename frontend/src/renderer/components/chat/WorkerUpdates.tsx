@@ -799,7 +799,8 @@ export function FromAgent({ item, queued, children }: { item: ConversationItem; 
 			) : <span className={SENDER_NAME}>{name}</span>}
 		</SenderRow>
 	);
-	return session?.kind === "orchestrator" && source?.workspace.identity && href ? (
+	// A goal keeps the plain row whoever sent it, an orchestrator with a project bot included.
+	return !goal && session?.kind === "orchestrator" && source?.workspace.identity && href ? (
 		<OrchestratorSender workspace={source.workspace} href={href} update={update}>{row}</OrchestratorSender>
 	) : row;
 }

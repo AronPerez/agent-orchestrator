@@ -18,6 +18,7 @@ import { ChatLinkProvider, useChatLinkWorkspaces } from "./ChatMarkdown";
 import { BotEraLook, BubbleReplies, ChatBotIdentity } from "./ChatTimelineItems";
 import type { SubagentPanelHost } from "./SubagentPanel";
 import { TaskNamedLine, usePlainReferences } from "./WorkerUpdates";
+import { settingsQueryKey } from "../../hooks/useSettings";
 import { workspaceQueryKey } from "../../hooks/useWorkspaceQuery";
 import { chatFixtureEmpty } from "../../lib/chat-fixture";
 import { clientForSessionHost } from "../../lib/host-clients";
@@ -1954,6 +1955,29 @@ describe("tracked goals in the orchestrator chat", () => {
 		renderOrchestrator([goal("t1", 1)], vi.fn(), sender, "orchestrator", "queued");
 
 		expect(screen.getByTestId("agent-message")).toHaveTextContent("Queued");
+	});
+
+	// A project bot exists only in Orchestrator V2, which shows a wake turn that asked for an approval.
+	it("keeps the plain row for a goal from an orchestrator that has a project bot", () => {
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+		queryClient.setQueryData(settingsQueryKey, { orchestratorMode: "v2" });
+		queryClient.setQueryData(workspaceQueryKey, [{
+			id: "other", name: "other", path: "/tmp/other", identity: { name: "Nova", color: "blue" },
+			sessions: [{ id: "other-orchestrator", workspaceId: "other", title: "Orchestrator", provider: "codex", kind: "orchestrator", status: "idle", prs: [] }],
+		}]);
+		const approval: ConversationActivity = { kind: "activity", id: "t1-approval", turnId: "t1", sequence: 11, revision: 0, activityKind: "approval", status: "completed", summary: "Run ao spawn", createdAt: at(1) };
+		render(
+			<QueryClientProvider client={queryClient}>
+				<TooltipProvider>
+					<ChatWorkspace snapshot={snapshot([{ ...goal("t1", 1), senderSessionId: "other-orchestrator", senderProjectId: "other" }, approval])} sessionRole="orchestrator" orchestratorV2 />
+				</TooltipProvider>
+			</QueryClientProvider>,
+		);
+
+		const row = screen.getByTestId("agent-message");
+		expect(row).not.toHaveTextContent("Nova");
+		expect(row.querySelector("img")).toHaveAttribute("src", codexLogo);
+		expect(within(row).getByRole("link", { name: "Orchestrator" })).toHaveAttribute("href", "ao://sessions/other/other-orchestrator");
 	});
 
 	it("keeps an ordinary message from the same session folded", () => {
