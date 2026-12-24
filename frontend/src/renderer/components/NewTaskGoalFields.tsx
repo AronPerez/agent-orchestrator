@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { goalNeedsTimeLimit, type NewTaskGoalDraft } from "../stores/new-task-goal-store";
 import { Button } from "./ui/button";
@@ -10,12 +10,14 @@ const NO_LIMIT = "none";
 const TIME_LIMITS = [1800, 3600, 7200, 14_400];
 
 /** The optional goal and time limit under the New task page's brief. */
-export function NewTaskGoalFields({ open, onOpen, draft, onChange, disabled }: {
+export function NewTaskGoalFields({ open, onOpen, draft, onChange, disabled, action }: {
 	open: boolean;
 	onOpen: () => void;
 	draft: NewTaskGoalDraft | undefined;
 	onChange: (draft: NewTaskGoalDraft | undefined) => void;
 	disabled?: boolean;
+	/** Drawn at the end of the shut Goal line. */
+	action?: ReactNode;
 }) {
 	const { t } = useTranslation();
 	const id = useId();
@@ -79,20 +81,23 @@ export function NewTaskGoalFields({ open, onOpen, draft, onChange, disabled }: {
 					<p id={`${id}-note`} className="text-xs text-muted-foreground">{t("newTask.timeLimitNote")}</p>
 				</>
 			) : (
-				<Button
-					type="button"
-					variant="quiet"
-					size="xs"
-					className="-ml-2 self-start"
-					aria-expanded={false}
-					disabled={disabled}
-					onClick={() => {
-						focusGoal.current = true;
-						onOpen();
-					}}
-				>
-					{t("inspector.goal")}
-				</Button>
+				<div className="flex items-center justify-between gap-3">
+					<Button
+						type="button"
+						variant="quiet"
+						size="xs"
+						className="-ml-2"
+						aria-expanded={false}
+						disabled={disabled}
+						onClick={() => {
+							focusGoal.current = true;
+							onOpen();
+						}}
+					>
+						{t("inspector.goal")}
+					</Button>
+					{action}
+				</div>
 			)}
 		</div>
 	);

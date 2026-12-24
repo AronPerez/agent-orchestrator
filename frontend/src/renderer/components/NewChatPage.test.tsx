@@ -17,6 +17,7 @@ import type { ChatWorkspaceProps } from "./chat/ChatWorkspace";
 import { NewChatPage } from "./NewChatPage";
 import { NEW_TASK_GOAL_KEY, useNewTaskGoalStore } from "../stores/new-task-goal-store";
 import { useUiStore } from "../stores/ui-store";
+import { useSwarmStore } from "./new-task/swarm-request";
 import { rememberStandaloneAgent } from "../lib/cloud-standalone-agents";
 import * as launchRequests from "../lib/new-task-launch-requests";
 import { CLOUD_STANDALONE_WORKSPACE_ID, STANDALONE_WORKSPACE_ID } from "../types/workspace";
@@ -49,6 +50,7 @@ const h = vi.hoisted(() => ({
 	offering: { ready: false, loaded: false, org: undefined as { id: string } | undefined, features: [] as string[], maxAttachmentBytes: undefined as number | undefined },
 	workspaces: [] as Array<Record<string, unknown>>,
 	preparedSessionId: "",
+	swarmRoutes: false,
 	autoCompact: undefined as { value?: "200k" | "1m" | "off"; beforeStart?: boolean; onChange: (value?: "200k" | "1m" | "off") => void } | undefined,
 }));
 
@@ -116,6 +118,8 @@ vi.mock("./TaskComposer", () => ({
 	}),
 }));
 vi.mock("../hooks/useCloudOffering", () => ({ useCloudOffering: () => h.offering }));
+// Which routes the service has is tested with the swarm itself.
+vi.mock("./new-task/useSwarmAvailability", () => ({ useSwarmAvailability: ({ enabled }: { enabled: boolean }) => h.swarmRoutes && enabled }));
 vi.mock("../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: () => ({ data: h.workspaces }),
 	useCloudProjectsQuery: () => ({ data: [], isPending: false }),
@@ -224,6 +228,8 @@ beforeEach(() => {
 	h.offering = { ready: false, loaded: false, org: undefined, features: [], maxAttachmentBytes: undefined };
 	h.workspaces = [{ id: "proj-1", name: "Project", kind: "project", sessions: [] }];
 	h.preparedSessionId = "";
+	h.swarmRoutes = false;
+	useSwarmStore.setState({ requests: {}, sending: {}, plans: {} });
 	useNewTaskGoalStore.setState({ drafts: {} });
 	window.localStorage.clear();
 });
@@ -1967,5 +1973,69 @@ describe("NewChatPage goal and time limit", () => {
 			read.mockRestore();
 			prune.mockRestore();
 		}
+	});
+});
+
+describe("NewChatPage and a swarm", () => {
+	const planButton = () => screen.queryByRole("button", { name: "Plan swarm" });
+	const typed = () => act(() => h.workspace!.onHasTextChange!(true));
+	const send = async () => {
+		await act(async () => { await h.workspace!.onSend!("Add a print view", undefined, "cid-1"); });
+	};
+
+	it("offers Plan swarm on the Goal line while there is text and the Goal field is shut", async () => {
+		h.swarmRoutes = true;
+		const user = userEvent.setup();
+		renderPage();
+		expect(planButton()).toBeNull();
+
+		typed();
+		expect(planButton()).toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Goal" }));
+
+		expect(planButton()).toBeNull();
+	});
+
+	it("offers no swarm for a Cloud project", () => {
+		h.swarmRoutes = true;
+		h.isCloudProject = true;
+		renderPage();
+
+		typed();
+
+		expect(planButton()).toBeNull();
+	});
+
+	it("comes back with an unanswered request in place of the writing box, for its project only", () => {
+		useSwarmStore.setState({
+			requests: { "local:proj-1": { projectId: "proj-1", orchestratorId: "orch-1", clientMessageId: "ao-task-1", text: "Add a print view", goal: "Add a print view", draftText: "Add a print view", workers: [], paths: [], createdAt: new Date().toISOString() } },
+		});
+		const page = renderPage();
+
+		expect(screen.getByRole("heading", { name: "Swarm request" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Goal" }).closest(".hidden")).not.toBeNull();
+		act(() => page.showProject("proj-2"));
+
+		expect(screen.queryByRole("heading", { name: "Swarm request" })).toBeNull();
+		expect(screen.getByRole("button", { name: "Goal" }).closest(".hidden")).toBeNull();
+	});
+
+	it("sends a plain task exactly as before with Plan swarm on offer", async () => {
+		h.launch.mockResolvedValue("sess-1");
+		renderPage();
+		await send();
+		const before = h.launch.mock.calls[0];
+		cleanup();
+		h.launch.mockClear();
+		window.localStorage.clear();
+
+		h.swarmRoutes = true;
+		renderPage();
+		typed();
+		expect(planButton()).toBeInTheDocument();
+		await send();
+
+		expect(h.launch.mock.calls[0]).toEqual(before);
+		expect(useSwarmStore.getState().requests).toEqual({});
 	});
 });

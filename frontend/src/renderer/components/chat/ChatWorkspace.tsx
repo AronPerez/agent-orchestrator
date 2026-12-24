@@ -916,6 +916,7 @@ export interface ChatWorkspaceProps {
 	/** Keep files the workspace cannot take yet in the composer, sent with the message. */
 	holdAttachments?: boolean;
 	onHeldAttachmentsChange?: ComponentProps<typeof ChatComposer>["onHeldAttachmentsChange"];
+	onHasTextChange?: ComponentProps<typeof ChatComposer>["onHasTextChange"];
 	/** Why this chat takes no files, for a draft that brought some (ChatComposer). */
 	attachmentsRefusal?: string;
 	/** Drawn in the chat box above its toolbar, with why it holds Send back, if it does. */
@@ -1234,6 +1235,7 @@ function ChatWorkspaceContent({
 	showSetupStep = true,
 	holdAttachments,
 	onHeldAttachmentsChange,
+	onHasTextChange,
 	attachmentsRefusal,
 	composerFields,
 	composerFieldsBlocked,
@@ -3522,6 +3524,7 @@ function ChatWorkspaceContent({
 										cloudAttachments={cloudAttachments}
 										holdAttachments={newWorkDisabled ? undefined : holdAttachments}
 										onHeldAttachmentsChange={onHeldAttachmentsChange}
+										onHasTextChange={onHasTextChange}
 										attachmentsRefusal={attachmentsRefusal}
 										fields={composerFields}
 										nativeImages={queueEdit?.clientMessageId ? queueEdit.nativeImages ?? nativeImages : nativeImages}

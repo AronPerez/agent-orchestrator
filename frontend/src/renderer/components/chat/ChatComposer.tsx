@@ -551,6 +551,7 @@ export const ChatComposer = memo(function ChatComposer({
 	onCancelQueuedEdit,
 	onQueuedDraftChange,
 	onDraftEmptyChange,
+	onHasTextChange,
 	onDraftInput,
 	queuedDraftScope,
 	onQueuedAttachmentsChange,
@@ -767,6 +768,8 @@ export const ChatComposer = memo(function ChatComposer({
 	onQueuedDraftChange?: (text: string) => void;
 	/** Called when the draft turns empty or non-empty, including after a restore. */
 	onDraftEmptyChange?: (empty: boolean) => void;
+	/** Called when the typed text turns blank or not; files do not count. */
+	onHasTextChange?: (hasText: boolean) => void;
 	/** Every edit of the draft text or move of its caret, with the text and caret after it. */
 	onDraftInput?: (text: string, caret?: number) => void;
 	queuedDraftScope?: ChatDraftScope;
@@ -1840,6 +1843,9 @@ export const ChatComposer = memo(function ChatComposer({
 			onDraftEmptyChange(!hasDraft);
 		});
 	}, [hasDraft, onDraftEmptyChange]);
+	useEffect(() => {
+		onHasTextChange?.(hasText);
+	}, [hasText, onHasTextChange]);
 	// A remote session's queue lives on its own host's daemon, not this one.
 	useComposerDraftSignal(remoteHost ? undefined : draftSessionId, hasDraft);
 	const savingQueuedEdit = Boolean(editingQueuedTurnId);
