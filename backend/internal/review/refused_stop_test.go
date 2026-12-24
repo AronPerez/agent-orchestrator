@@ -11,6 +11,7 @@ import (
 
 	"github.com/getsentry/sentry-go"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe/reaper"
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe/sentryobs"
@@ -38,26 +39,46 @@ func (*reportTransport) FlushWithContext(context.Context) bool { return true }
 func (*reportTransport) Close()                                {}
 func (r *reportTransport) SendEvent(event *sentry.Event)       { r.events <- event }
 
+// wantStopOwed fails unless the reviewer is still to be stopped: the request is
+// pending, its handle is kept, and the reply a caller reads says its run failed
+// for reason, not that the reviewer was stopped.
+func wantStopOwed(t *testing.T, s *lifecycleEngine, reason domain.ReviewFailureReason) {
+	t.Helper()
+	res, err := s.List(context.Background(), s.worker.ID)
+	if err != nil || len(res.Runs) != 1 {
+		t.Fatalf("List = %+v, %v; want the one run", res.Runs, err)
+	}
+	wantRun(t, res.Runs[0], domain.ReviewRunFailed, reason)
+	if handle, stops := s.review(t).ReviewerHandleID, s.pendingStops(); handle == "" || len(stops) != 1 {
+		t.Fatalf("stop treated as done: handle=%q stops=%+v", handle, stops)
+	}
+}
+
 // A refused force-stop is tried again on every pass, but the same refusal does
 // not fail every pass: the reaper logs and reports whatever a pass returns.
 func TestRefusedReviewerStopIsLoggedPerReasonAndReportedOnce(t *testing.T) {
-	// Each sets up a reviewer that the next passes have to force-stop.
-	paths := map[string]func(*testing.T, *lifecycleEngine, *scriptedStopLauncher){
-		"after a cancel": func(t *testing.T, s *lifecycleEngine, launcher *scriptedStopLauncher) {
+	// Each sets up a reviewer that the next passes have to force-stop, and
+	// returns why its run ends.
+	paths := map[string]func(*testing.T, *lifecycleEngine, *scriptedStopLauncher) domain.ReviewFailureReason{
+		"after a cancel": func(t *testing.T, s *lifecycleEngine, launcher *scriptedStopLauncher) domain.ReviewFailureReason {
 			s.restart(t, launcher.fakeLauncher, RunLifecycleConfig{})
 			s.launcher = launcher
 			s.trigger(t)
 			if _, err := s.Cancel(context.Background(), s.worker.ID); err != nil {
 				t.Fatal(err)
 			}
-			// The kill that follows the cancel timeout is the first one refused.
+			// The kill that follows the cancel timeout is the first one refused,
+			// here inside a List call, whose reply must not call it cancelled.
 			s.advance(DefaultRunLifecycleConfig().CancelTimeout)
+			wantStopOwed(t, s, domain.ReviewFailureCancelUnconfirmed)
+			return domain.ReviewFailureCancelUnconfirmed
 		},
-		"left by a previous daemon": func(t *testing.T, s *lifecycleEngine, launcher *scriptedStopLauncher) {
+		"left by a previous daemon": func(t *testing.T, s *lifecycleEngine, launcher *scriptedStopLauncher) domain.ReviewFailureReason {
 			s.trigger(t)
 			launcher.spawned = false
 			s.restartBeforeBoot(t, launcher.fakeLauncher, RunLifecycleConfig{})
 			s.launcher = launcher
+			return domain.ReviewFailureDaemonRestarted
 		},
 	}
 	for name, arrange := range paths {
@@ -80,7 +101,7 @@ func TestRefusedReviewerStopIsLoggedPerReasonAndReportedOnce(t *testing.T) {
 
 			launcher := &scriptedStopLauncher{fakeLauncher: &fakeLauncher{handle: "review-mer-1"}, err: proctree.ErrHoldsSelf}
 			s := newLifecycleEngine(t, launcher.fakeLauncher)
-			arrange(t, &s, launcher)
+			reason := arrange(t, &s, launcher)
 
 			// passes runs three reaper cycles, each of which must try the stop
 			// again and hand the reaper want to log, then counts the log lines
@@ -101,6 +122,7 @@ func TestRefusedReviewerStopIsLoggedPerReasonAndReportedOnce(t *testing.T) {
 				if got := strings.Count(logs.String(), proctree.ErrHoldsSelf.Error()); got != refusalLines {
 					t.Fatalf("%s: refusal logged %d times, want %d:\n%s", when, got, refusalLines, logs.String())
 				}
+				wantStopOwed(t, &s, reason)
 			}
 
 			passes("first refusal", nil, 1)
