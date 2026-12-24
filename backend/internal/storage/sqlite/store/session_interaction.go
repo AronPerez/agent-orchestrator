@@ -44,8 +44,12 @@ func (s *Store) recordSessionInteraction(ctx context.Context, q *gen.Queries, db
 		if err != nil {
 			return err
 		}
-		if source.IsTerminated || source.Kind != domain.KindOrchestrator || target.Kind != domain.KindWorker ||
-			source.ProjectID == nil || target.ProjectID == nil || *source.ProjectID == "" || *source.ProjectID != *target.ProjectID || source.ID == target.ID {
+		managed, err := managerDirects(ctx, q, source, target)
+		if err != nil {
+			return err
+		}
+		if !managed && (source.IsTerminated || source.Kind != domain.KindOrchestrator || target.Kind != domain.KindWorker ||
+			source.ProjectID == nil || target.ProjectID == nil || *source.ProjectID == "" || *source.ProjectID != *target.ProjectID || source.ID == target.ID) {
 			return nil
 		}
 	}
