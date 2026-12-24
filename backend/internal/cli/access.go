@@ -117,6 +117,8 @@ func newTokenCommand(ctx *commandContext) *cobra.Command {
 		Short: "Make and revoke tokens for agents outside the app",
 		Long: `Make and revoke tokens for agents outside the app.
 
+Only you make and revoke them: an agent's session is refused, and asks you.
+
 An agent that sets AO_TOKEN to a token is held to the token's grant: a level,
 limited to projects when you name them. read looks. operate also runs work:
 it starts, messages, forks, restores and stops sessions, answers their

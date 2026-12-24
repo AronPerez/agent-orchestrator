@@ -117,7 +117,9 @@ func queueBehindWork(t *testing.T, h *harness, messages ...ports.ChatUserMessage
 	})
 	var waiting []string
 	for i, msg := range messages {
-		msg.ClientMessageID = fmt.Sprintf("waiting-%d", i)
+		if msg.ClientMessageID == "" {
+			msg.ClientMessageID = fmt.Sprintf("waiting-%d", i)
+		}
 		turn, err := h.ctrl.Send(ctx, msg)
 		if err != nil {
 			t.Fatal(err)
@@ -401,6 +403,12 @@ func TestNoNoteWithoutASenderThatCanHearIt(t *testing.T) {
 		"Orchestrator itself": func(*testing.T, *harness, *noteBox) ports.ChatUserMessage { return daemonOwn },
 		"the session itself": func(*testing.T, *harness, *noteBox) ports.ChatUserMessage {
 			return relayed(testSession, "note to self")
+		},
+		"a worker's brief from the session that started it": func(t *testing.T, h *harness, _ *noteBox) ports.ChatUserMessage {
+			return ports.ChatUserMessage{
+				Text: "the brief", Origin: domain.MessageOriginHuman, ClientMessageID: domain.SessionBriefClientIDPrefix + "1",
+				SenderSessionID: string(otherSession(t, h.st, "Builder", domain.SessionModeTUI)),
+			}
 		},
 		"a sender that is gone": func(*testing.T, *harness, *noteBox) ports.ChatUserMessage {
 			return relayed("p1-99", "hello")

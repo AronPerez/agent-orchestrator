@@ -1,6 +1,15 @@
 -- name: InsertTerminalTurn :exec
-INSERT INTO session_terminal_turns (session_id, harness, native_session_id, user_request, requested_at)
-VALUES (sqlc.arg(session_id), sqlc.arg(harness), sqlc.arg(native_session_id), sqlc.arg(user_request), sqlc.arg(requested_at));
+INSERT INTO session_terminal_turns (session_id, harness, native_session_id, user_request, requested_at, provider_turn_id)
+VALUES (sqlc.arg(session_id), sqlc.arg(harness), sqlc.arg(native_session_id), sqlc.arg(user_request), sqlc.arg(requested_at), sqlc.arg(provider_turn_id));
+
+-- name: AppendTerminalTurnFollowUp :exec
+-- Keeps what a person typed during the newest turn apart from its request.
+UPDATE session_terminal_turns
+SET follow_up_request = CASE session_terminal_turns.follow_up_request
+        WHEN '' THEN sqlc.arg(follow_up_request)
+        ELSE session_terminal_turns.follow_up_request || char(10) || char(10) || sqlc.arg(follow_up_request)
+    END
+WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = sqlc.arg(session_id));
 
 -- name: AppendTerminalTurnRequest :execrows
 -- Joins a request to the session's newest turn while that turn is still open
@@ -17,7 +26,7 @@ WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns 
 
 -- name: OpenTerminalTurnRequest :one
 -- The request of the session's newest turn while it is still open on the same thread.
-SELECT user_request, requested_at FROM session_terminal_turns
+SELECT user_request, requested_at, provider_turn_id FROM session_terminal_turns
 WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = sqlc.arg(session_id))
   AND session_terminal_turns.responded_at IS NULL
   AND session_terminal_turns.harness = sqlc.arg(harness)
@@ -30,6 +39,17 @@ SET agent_response = sqlc.arg(agent_response), responded_at = sqlc.arg(responded
 WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = sqlc.arg(session_id))
   AND session_terminal_turns.responded_at IS NULL;
 
+-- name: NewestTerminalTurnPromptID :one
+SELECT provider_turn_id FROM session_terminal_turns
+WHERE session_id = sqlc.arg(session_id)
+ORDER BY id DESC
+LIMIT 1;
+
+-- name: SetTerminalTurnPromptID :execrows
+UPDATE session_terminal_turns
+SET provider_turn_id = sqlc.arg(provider_turn_id)
+WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = sqlc.arg(session_id));
+
 -- name: TrimTerminalTurns :exec
 DELETE FROM session_terminal_turns
 WHERE session_terminal_turns.session_id = sqlc.arg(session_id) AND session_terminal_turns.id <= (
@@ -37,9 +57,9 @@ WHERE session_terminal_turns.session_id = sqlc.arg(session_id) AND session_termi
     ORDER BY t.id DESC LIMIT 1 OFFSET sqlc.arg(keep));
 
 -- name: ListTerminalTurns :many
-SELECT harness, user_request, agent_response, requested_at
+SELECT harness, user_request, agent_response, requested_at, follow_up_request
 FROM session_terminal_turns
-WHERE session_id = sqlc.arg(session_id)
+WHERE session_id = sqlc.arg(session_id) AND user_request <> ''
 ORDER BY id;
 
 -- name: DeleteTerminalTurnsForThread :exec

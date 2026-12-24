@@ -366,7 +366,7 @@ func findMessagesAt(ctx context.Context, conversation domain.ConversationRecord,
 }
 
 func findableMessage(message domain.ConversationMessage) bool {
-	return !message.Continuation && message.Origin != domain.MessageOriginAutomation && message.Origin != domain.MessageOriginDaemon && (message.Role == domain.MessageRoleUser || message.Role == domain.MessageRoleAssistant)
+	return !message.Continuation && !domain.IsSessionBrief(message.ClientMessageID) && message.Origin != domain.MessageOriginAutomation && message.Origin != domain.MessageOriginDaemon && (message.Role == domain.MessageRoleUser || message.Role == domain.MessageRoleAssistant)
 }
 
 // FindConversationWindow reveals a result without loading intervening history.

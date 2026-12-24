@@ -183,7 +183,8 @@ export function DecisionInbox({
 /**
  * A waiting call in short: what is asked, what is recommended, one button that
  * takes the recommendation, and Open for the full view with the other options.
- * A recommendation that needs a note opens the call instead of sending.
+ * The button opens the call instead of sending when the recommendation needs a
+ * note, or when the call takes several options.
  */
 function ShortCard({ entry, disabled, pendingOption, onAnswer, onOpen }: {
 	entry: DecisionInboxEntry;
@@ -224,7 +225,7 @@ function ShortCard({ entry, disabled, pendingOption, onAnswer, onOpen }: {
 						aria-busy={sending || undefined}
 						// The button names only the option; the line above says it is recommended and why.
 						aria-describedby={recommendationId}
-						onClick={() => decisionOptionRequiresNote(call, index + 1) ? onOpen(entry) : onAnswer(entry, index + 1)}
+						onClick={() => call.choose === "several" || decisionOptionRequiresNote(call, index + 1) ? onOpen(entry) : onAnswer(entry, index + 1)}
 					>
 						{sending ? <LoaderCircle className="size-icon-sm shrink-0 animate-spin" aria-hidden="true" /> : null}
 						<span className="truncate">{recommended.label}</span>

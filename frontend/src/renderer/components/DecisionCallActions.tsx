@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { decisionActionSeen, isBareNetworkError, useDecisionAction, useDecisionAnswer, useDecisionAnswerHold, useLostDecisionActions } from "../hooks/useDecisionInbox";
 import { detailView } from "../lib/decision-answer-guard";
 import { apiErrorCode, apiErrorRequestId } from "../lib/api-client";
-import { decisionOptionRequiresNote, type DecisionCall } from "../lib/decision-inbox";
+import { decisionOptionRequiresNote, decisionPickedOptions, type DecisionCall } from "../lib/decision-inbox";
 import { clearDecisionNotes, readDecisionNotes, writeDecisionNote } from "../lib/decision-note-drafts";
 import { isWebLink } from "../lib/external-link-policy";
 import { onFirstClick } from "../lib/first-click";
@@ -26,6 +26,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 const OUTCOME_MAX = 300;
 const OTHER = "other";
+/** The ticked options of a call that takes several, sent together. */
+const SEVERAL = "several";
 /** How long a fresh receipt is shown before the next waiting call takes its place. */
 export const DECISION_RECEIPT_MS = 1000;
 
@@ -85,6 +87,7 @@ function choiceNow(now: DecisionCall["options"], { choice, options }: Review) {
 }
 
 function choiceButton(form: Element | null | undefined, choice: string, somethingElse: string) {
+	if (choice === SEVERAL) return form?.querySelector<HTMLButtonElement>("button[data-decision-send-picks]") ?? undefined;
 	if (choice === OTHER) return Array.from(form?.querySelectorAll("button") ?? []).find((button) => button.textContent === somethingElse);
 	return form?.querySelectorAll<HTMLButtonElement>("ul > li > button")[Number(choice) - 1];
 }
@@ -274,7 +277,7 @@ export function DecisionCallActions({
 			if (review) return review;
 			const form = find("[data-decision-answer-form]");
 			const sent = answer.variables?.callId === call.id ? answer.variables : undefined;
-			const choice = sent && (sent.choice === "other" ? OTHER : String(sent.option));
+			const choice = sent && (sent.choice === "other" ? OTHER : call.choose === "several" ? SEVERAL : String(sent.option));
 			// "Something else" is sent by the form's own Send, which takes its button's place.
 			const submit = choice === OTHER ? form?.querySelector<HTMLButtonElement>('button[type="submit"]') : undefined;
 			return answerButton(form, submit ?? (choice ? choiceButton(form, choice, t("decisions.somethingElse")) : undefined));
@@ -295,8 +298,8 @@ export function DecisionCallActions({
 			</p>
 			{decisionAcceptsAnswer(call) ? (
 				<AnswerForm
-					// A changed standing answer or state starts the form over from the new facts.
-					key={`${call.state}:${call.standingEntryId ?? ""}`}
+					// Another call, or a changed standing answer or state, starts the form over from the new facts.
+					key={`${call.id}:${call.state}:${call.standingEntryId ?? ""}`}
 					call={call}
 					reviewFirstAnswer={reviewFirstAnswer && call.state === "needs_you" && (!call.standingEntryId || call.delivery === "outdated")}
 					resultCurrentId={resultCurrentId}
@@ -321,7 +324,7 @@ export function DecisionCallActions({
 					extraActions={extraActions}
 					onChange={stayHere}
 					onward={onward}
-					onAnswer={(choice, note) => {
+					onAnswer={(choice, note, picks) => {
 						reset();
 						stayHere();
 						// Only a first answer moves on; a changed one was opened on purpose.
@@ -333,8 +336,9 @@ export function DecisionCallActions({
 							view,
 							sourceHostId: LOCAL_HOST,
 							callId: call.id,
-							choice: choice === OTHER ? "other" : "option",
-							option: choice === OTHER ? undefined : Number(choice),
+							choice: choice === OTHER ? "other" : choice === SEVERAL ? "several" : "option",
+							option: choice === OTHER || choice === SEVERAL ? undefined : Number(choice),
+							options: choice === SEVERAL ? picks : undefined,
 							note,
 							...(call.result ? { seenResultRevision: call.result.workspaceRevision } : {}),
 							...(reviewFirstAnswer && call.state === "needs_you" && (!call.standingEntryId || call.delivery === "outdated") ? { onlyWhileNeedsYou: true as const } : {}),
@@ -448,7 +452,8 @@ type AnswerFormProps = {
 	unconfirmed: boolean;
 	dismissUnchecked: boolean;
 	extraActions?: ReactNode;
-	onAnswer: (choice: string, note: string) => void;
+	/** `picks` goes with the choice "several". */
+	onAnswer: (choice: string, note: string, picks?: number[]) => void;
 	onDismiss: (note: string) => void;
 	/** The person asked to change a standing answer. */
 	onChange?: () => void;
@@ -464,7 +469,8 @@ function ChosenSomethingElse() {
 /** The answer a call already has, as the form's own choice value and note. */
 function standingAnswer(call: DecisionCall): { choice: string; note: string } | undefined {
 	if (call.state !== "in_progress" || !call.choice) return undefined;
-	return { choice: call.choice === "other" ? OTHER : String(call.option ?? ""), note: call.note ?? "" };
+	const choice = call.choice === "other" ? OTHER : call.choice === "several" ? SEVERAL : String(call.option ?? "");
+	return { choice, note: call.note ?? "" };
 }
 
 /**
@@ -516,7 +522,7 @@ function AnswerAmongOptions({ call }: { call: DecisionCall }) {
 	const { t } = useTranslation();
 	return (
 		<>
-			{call.options.length > 0 ? <DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} recommendWhy={call.recommendWhy} /> : null}
+			{call.options.length > 0 ? <DecisionOptionGrid options={call.options} chosen={decisionPickedOptions(call)} recommendWhy={call.recommendWhy} /> : null}
 			{call.choice === "other" ? <ChosenSomethingElse /> : null}
 			{call.note ? <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-muted-foreground">{call.note}</p> : null}
 			{/* The receipt: what was sent, to whom and when, and what is still to come. */}
@@ -600,6 +606,12 @@ function AnswerChoices({ call, busy, saving, unconfirmed, dismissUnchecked, extr
 			onReviewClosed?.({ ...review, focused: held && (document.activeElement === document.body || within(document.activeElement)) });
 		};
 	}, [review, onReviewClosed]);
+	// A call raised to take several has a box on each option and one button for what is ticked.
+	const several = call.choose === "several" && call.options.length > 0;
+	const standingPicks = standing ? decisionPickedOptions(call) : [];
+	const [ticked, setTicked] = useState(standingPicks);
+	const ticking = several && ticked.length > 0;
+	const toggle = (position: number) => setTicked((current) => current.includes(position) ? current.filter((other) => other !== position) : [...current, position].sort((a, b) => a - b));
 	// "Something else" is an answer of its own: it needs the note and has its own Send.
 	const [otherOpen, setOtherOpen] = useState(standing?.choice === OTHER);
 	const [noteOpen, setNoteOpen] = useState(Boolean(reviewDraft || savedNotes.answer || standing?.note));
@@ -625,7 +637,9 @@ function AnswerChoices({ call, busy, saving, unconfirmed, dismissUnchecked, extr
 	const noteShown = (!reviewFirstAnswer || Boolean(savedNotes.answer)) && (noteOpen || otherOpen);
 	const blockedAll = busy || unconfirmed;
 	// Sending the standing answer again would only append and deliver a copy.
-	const repeatsStanding = (choice: string) => standing?.choice === choice && noteUnchanged;
+	const repeatsStanding = (choice: string) => noteUnchanged && (choice === SEVERAL
+		? standingPicks.length === ticked.length && standingPicks.every((position) => ticked.includes(position))
+		: standing?.choice === choice);
 	const askForNote = () => {
 		setNoteOpen(true);
 		setNoteAsked((count) => count + 1);
@@ -643,15 +657,19 @@ function AnswerChoices({ call, busy, saving, unconfirmed, dismissUnchecked, extr
 		}
 		setSent(choice);
 		clearDecisionNotes(call, "page");
-		onAnswer(choice, note);
+		if (choice !== SEVERAL) onAnswer(choice, note);
+		// One ticked box is an ordinary one-option answer.
+		else if (ticked.length === 1) onAnswer(String(ticked[0]), note);
+		else onAnswer(SEVERAL, note, ticked);
 	};
 	const noteErrorId = `${id}-note-error`;
 	const hintId = `${id}-hint`;
 	const hint = standing ? t("decisions.changeHint") : call.state === "dismissed" ? t("decisions.reopenHint") : undefined;
-	const standingOption = standing && standing.choice !== OTHER ? Number(standing.choice) : undefined;
 
 	if (reviewFirstAnswer && reviewedChoice !== undefined) {
-		const selected = reviewedChoice === OTHER ? undefined : call.options[Number(reviewedChoice) - 1];
+		const reviewedPositions = reviewedChoice === SEVERAL ? ticked : reviewedChoice === OTHER ? [] : [Number(reviewedChoice)];
+		const picked = reviewedPositions.flatMap((position) => call.options[position - 1] ?? []);
+		const onlyRecommended = picked.length === 1 && picked[0]?.recommended;
 		const recommended = call.options.find((option) => option.recommended);
 		const required = reviewedChoice === OTHER || decisionOptionRequiresNote(call, Number(reviewedChoice));
 		const recipient = shortSessionName(call.ownerSessionName || call.ownerSessionId);
@@ -682,8 +700,16 @@ function AnswerChoices({ call, busy, saving, unconfirmed, dismissUnchecked, extr
 							{machineLabel ? <span>{t("decisions.detailMachine")} <span className="font-medium text-foreground">{machineLabel}</span></span> : null}
 						</p>
 					)}
-					<DecisionOptionHeading label={selected?.label ?? t("decisions.somethingElse")} recommended={selected?.recommended} bylineShown={Boolean(call.recommendWhy)} />
-					{selected?.consequence ? <p className="break-words text-control text-muted-foreground">{selected.consequence}</p> : null}
+					{reviewedChoice === OTHER ? <DecisionOptionHeading label={t("decisions.somethingElse")} bylineShown={Boolean(call.recommendWhy)} /> : (
+						<ul className="flex flex-col gap-2">
+							{picked.map((option, index) => (
+								<li key={`${reviewedPositions[index]}:${option.label}`} className="flex flex-col gap-1">
+									<DecisionOptionHeading label={option.label} recommended={option.recommended} bylineShown={Boolean(call.recommendWhy)} />
+									{option.consequence ? <p className="break-words text-control text-muted-foreground">{option.consequence}</p> : null}
+								</li>
+							))}
+						</ul>
+					)}
 				</div>
 				{call.recommendWhy && recommended ? (
 					<>
@@ -691,7 +717,7 @@ function AnswerChoices({ call, busy, saving, unconfirmed, dismissUnchecked, extr
 						<div className="flex items-start gap-2 text-control">
 							<SquareTerminal aria-hidden="true" className="mt-0.5 size-icon-sm shrink-0 text-muted-foreground" />
 							<div className="flex min-w-0 flex-col gap-1 break-words">
-								<p className="text-muted-foreground"><NamedSession session={recipient} sentence={(session) => selected?.recommended ? t("decisions.reviewRecommendsThis", { session }) : t("decisions.reviewRecommends", { session, option: recommended.label })} /></p>
+								<p className="text-muted-foreground"><NamedSession session={recipient} sentence={(session) => onlyRecommended ? t("decisions.reviewRecommendsThis", { session }) : t("decisions.reviewRecommends", { session, option: recommended.label })} /></p>
 								<p className="text-foreground">{call.recommendWhy}</p>
 							</div>
 						</div>
@@ -763,11 +789,12 @@ function AnswerChoices({ call, busy, saving, unconfirmed, dismissUnchecked, extr
 				<DecisionOptionGrid
 					options={call.options}
 					// The standing pick stays marked, so changing only the note cannot be mistaken for a new pick.
-					chosen={standingOption}
+					chosen={several ? ticked : standingPicks}
 					// A standing "Something else" is no option's: none of them poses as the current answer.
 					standsOut={standing?.choice === OTHER ? "none" : "recommended"}
-					onChoose={(option) => send(String(option))}
-					blocked={new Set([...(standingOption !== undefined && noteUnchanged ? [standingOption] : []), ...(call.result?.freshness === "outdated" ? [1] : [])])}
+					onChoose={several ? undefined : (option) => send(String(option))}
+					onToggle={several ? toggle : undefined}
+					blocked={new Set([...(standing?.choice !== SEVERAL && noteUnchanged ? standingPicks : []), ...(call.result?.freshness === "outdated" ? [1] : [])])}
 					blockedDescriptionId={call.result?.freshness === "outdated" ? resultCurrentId : undefined}
 					disabled={blockedAll}
 					pending={busy && sent !== undefined && sent !== OTHER ? Number(sent) : undefined}
@@ -804,7 +831,12 @@ function AnswerChoices({ call, busy, saving, unconfirmed, dismissUnchecked, extr
 				</div>
 			) : null}
 			<div className="flex flex-wrap items-center gap-2">
-				{otherOpen && !reviewFirstAnswer ? (
+				{several && (ticking || reviewFirstAnswer || !otherOpen) ? (
+					<Button type="button" variant="primary" size="sm" data-decision-send-picks="" disabled={blockedAll || !ticking || repeatsStanding(SEVERAL)} aria-busy={(busy && sent === SEVERAL) || undefined} onClick={onFirstClick(() => send(SEVERAL))}>
+						{t(reviewFirstAnswer ? "decisions.reviewChoice" : "decisions.send")}
+					</Button>
+				) : null}
+				{ticking ? null : otherOpen && !reviewFirstAnswer ? (
 					<Button type="submit" variant="primary" size="sm" disabled={blockedAll || repeatsStanding(OTHER)} aria-busy={(busy && sent === OTHER) || undefined} onClick={onFirstClick()}>
 						{t("decisions.send")}
 					</Button>

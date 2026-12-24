@@ -149,6 +149,10 @@ For a terminal orchestrator, `done` confirms its own turn only: its history
 has no records of the workers it started, so check those with `ao session ls
 --include-terminated` (finished workers are hidden without it).
 
+A message that reaches a terminal Claude Code orchestrator while it works on a
+task leaves that task's record alone: the task reads `done` at the end of the
+turn, and that one reply can answer the new message too.
+
 A task that arrives while a terminal orchestrator is busy is never recorded, so
 its id is never confirmed: it stays `starting`, and waiting again does not help.
 A session's brief that quotes a whole session delivery, opening and closing

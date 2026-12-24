@@ -228,6 +228,9 @@ In a terminal session, a message from another session is listed under its `[from
 header (`[via <id> on <machine>]` from a machine in `ao hosts`) only if it arrived
 between turns: one that arrives mid-turn is not listed, so a goal sent then stays
 unconfirmed for `ao task wait`.
+In a terminal Claude Code orchestrator, what a person types while a turn is
+running is listed under that turn's request; `--json` gives it apart, as
+`followUps`.
 
 **Syntax:**
 ```

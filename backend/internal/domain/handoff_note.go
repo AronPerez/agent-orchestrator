@@ -23,6 +23,10 @@ type TerminalTurn struct {
 	NativeSessionID string
 	UserRequest     string
 	RequestedAt     time.Time
+	// ProviderTurnID is the agent's id for the turn. It is set only where a
+	// message sent during a turn is known to repeat it: a Claude Code
+	// orchestrator.
+	ProviderTurnID string
 }
 
 // HandoffTurn is one turn of a session in the form the handoff note and the
@@ -35,6 +39,18 @@ type HandoffTurn struct {
 	// Unfinished marks a turn that ended before the agent finished it: it was
 	// interrupted, failed, or lost in a crash. Its request may still be open.
 	Unfinished bool `json:"unfinished,omitempty"`
+	// FollowUps is what a person typed into a terminal session while this turn
+	// was running, after UserRequest.
+	FollowUps string `json:"followUps,omitempty"`
+}
+
+// Request is everything the user asked in the turn: the request that opened it,
+// then what they typed while it ran.
+func (t HandoffTurn) Request() string {
+	if t.FollowUps == "" {
+		return t.UserRequest
+	}
+	return t.UserRequest + "\n\n" + t.FollowUps
 }
 
 // HandoffNoteInput is everything a handoff note is rendered from. Turns holds
@@ -133,7 +149,7 @@ const (
 func BuildHandoffNote(in HandoffNoteInput) string {
 	turns := make([]handoffnote.Turn, len(in.Turns))
 	for index, turn := range in.Turns {
-		turns[index] = handoffnote.Turn{UserRequest: turn.UserRequest, AgentResponse: turn.AgentResponse, At: turn.At, Harness: string(turn.Harness), Unfinished: turn.Unfinished}
+		turns[index] = handoffnote.Turn{UserRequest: turn.Request(), AgentResponse: turn.AgentResponse, At: turn.At, Harness: string(turn.Harness), Unfinished: turn.Unfinished}
 	}
 	artifacts := make([]handoffnote.Artifact, len(in.Artifacts))
 	for index, file := range in.Artifacts {

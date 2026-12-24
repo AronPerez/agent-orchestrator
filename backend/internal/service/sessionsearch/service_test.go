@@ -259,6 +259,27 @@ func TestSweepStampSkipsUnchangedButDetectsNewWork(t *testing.T) {
 	}
 }
 
+// Chat search leaves a brief another session sent out, like that session's other
+// messages. Search across sessions must still find the worker by it.
+func TestSearchFindsAWorkerByTheBriefAnotherSessionSent(t *testing.T) {
+	f := newFixture(t, sessionsearch.TranscriptRoots{})
+	session := seedChatSession(t, f.store, "proj", "sess-brief", "conv-brief")
+	if _, err := f.store.AppendUserMessage(context.Background(), "conv-brief", session.ID, "generation-brief",
+		domain.ConversationMessage{
+			ID: "msg-brief", Origin: domain.MessageOriginHuman, Text: "count the zebra invoices",
+			ClientMessageID: domain.SessionBriefClientIDPrefix + "1", SenderSessionID: "proj-9",
+		}, "turn-1", testNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.IndexChat(context.Background(), conversationFor(t, f.store, string(session.ID))); err != nil {
+		t.Fatal(err)
+	}
+	results := search(t, f.svc, "zebra")
+	if len(results.Results) != 1 || results.Results[0].SessionID != string(session.ID) || results.Results[0].MessageID != "msg-brief" {
+		t.Fatalf("results = %+v, want the worker found by its brief", results.Results)
+	}
+}
+
 func TestIndexChatDropsRolledBackContent(t *testing.T) {
 	f := newFixture(t, sessionsearch.TranscriptRoots{})
 	session := seedChatSession(t, f.store, "proj", "sess-1", "conv-1")

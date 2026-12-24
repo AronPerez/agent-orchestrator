@@ -28464,6 +28464,7 @@ components:
           enum:
           - option
           - other
+          - several
           type: string
         note:
           maxLength: 1000
@@ -28472,6 +28473,12 @@ components:
           type: boolean
         option:
           type: integer
+        options:
+          description: Option numbers, with choice several. Send more than one only
+            for a call whose choose field is several.
+          items:
+            type: integer
+          type: array
         seenResultRevision:
           type: string
       required:
@@ -35167,9 +35174,22 @@ components:
           enum:
           - option
           - other
+          - several
+          type: string
+        choose:
+          description: several when the call was raised to take more than one option.
+            Absent means it takes one.
+          enum:
+          - several
           type: string
         chosenLabel:
           type: string
+        chosenOptions:
+          description: Option numbers of a several answer, in the call's order. option
+            is left out then.
+          items:
+            type: integer
+          type: array
         context:
           type: string
         decided:
@@ -35383,6 +35403,10 @@ components:
           type: string
         option:
           type: integer
+        options:
+          items:
+            type: integer
+          type: array
         reason:
           description: On an outcome the system recorded because the session ended.
           enum:
@@ -40641,6 +40665,12 @@ components:
       type: object
     RaiseDecisionRequest:
       properties:
+        choose:
+          description: several when more than one option may be right. Left out, the
+            person picks one.
+          enum:
+          - several
+          type: string
         context:
           maxLength: 1000
           type: string
@@ -42571,6 +42601,8 @@ components:
           type: string
         at:
           format: date-time
+          type: string
+        followUps:
           type: string
         harness:
           type: string

@@ -82,8 +82,23 @@ export type BoardSessionPresentation = {
 	contractStalled?: boolean;
 };
 
-export function sessionContractDeadline(session: Pick<BoardSessionPresentation, "timeboxDeadlineAt" | "contractOutcome" | "isTerminated"> & Partial<Pick<BoardSessionPresentation, "status">>): string | undefined {
-	return session.isTerminated || session.status === "terminated" || session.contractOutcome ? undefined : session.timeboxDeadlineAt;
+type SessionContract = Pick<BoardSessionPresentation, "timeboxDeadlineAt" | "contractOutcome" | "isTerminated"> & Partial<Pick<BoardSessionPresentation, "status">>;
+
+function sessionContractDeadline(session: SessionContract): string | undefined {
+	if (session.isTerminated || session.status === "terminated") return undefined;
+	return session.contractOutcome && session.contractOutcome !== "limit_hit" ? undefined : session.timeboxDeadlineAt;
+}
+
+/**
+ * The deadline a session's screens show, and the time to read it against. Once
+ * the service records that the limit ran out, that record decides: an app clock
+ * that runs behind must not count down again, so no clock runs.
+ */
+export function useSessionContractTime(session: SessionContract): { deadline?: string; now: number } {
+	const deadline = sessionContractDeadline(session);
+	const reached = deadline !== undefined && session.contractOutcome === "limit_hit";
+	const clock = useMinuteClock(deadline !== undefined && !reached);
+	return { deadline, now: reached ? Date.parse(deadline) : clock };
 }
 
 export type BoardSessionStatusPresentation = {
@@ -334,8 +349,7 @@ export function SessionCardView({
 	translate,
 	usage,
 }: SessionCardViewProps) {
-	const contractDeadline = sessionContractDeadline(session);
-	const contractNow = useMinuteClock(Boolean(contractDeadline));
+	const { deadline: contractDeadline, now: contractNow } = useSessionContractTime(session);
 	const badge = getSessionStatusView(session.status, translate);
 	const statusPresentation = session.statusPresentation;
 	const needsAttention = boardSessionNeedsAttention(session);

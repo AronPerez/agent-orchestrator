@@ -93,7 +93,7 @@ func (c *DecisionsController) raise(w http.ResponseWriter, r *http.Request) {
 	}
 	input := decisionsvc.RaiseInput{
 		Title: req.Title, Context: req.Context, Options: options, Links: links, Reference: req.Reference, ResultReportID: req.ResultReportID,
-		Urgency: req.Urgency, Kind: req.Kind, RecommendWhy: req.RecommendWhy,
+		Urgency: req.Urgency, Kind: req.Kind, RecommendWhy: req.RecommendWhy, Choose: req.Choose,
 	}
 	if req.Prediction != nil {
 		input.Prediction = &domain.DecisionPrediction{Option: req.Prediction.Option, Why: req.Prediction.Why, Undo: req.Prediction.Undo}
@@ -359,7 +359,7 @@ func (c *DecisionsController) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	call, err := c.Svc.Answer(r.Context(), decisionActor(r), chi.URLParam(r, "id"), decisionsvc.AnswerInput{
-		Choice: req.Choice, Option: req.Option, Note: req.Note, OnlyWhileNeedsYou: req.OnlyWhileNeedsYou, SeenResultRevision: req.SeenResultRevision,
+		Choice: req.Choice, Option: req.Option, Options: req.Options, Note: req.Note, OnlyWhileNeedsYou: req.OnlyWhileNeedsYou, SeenResultRevision: req.SeenResultRevision,
 		// A header, not a body field: daemons that predate it ignore an unknown
 		// header but would reject an unknown body field.
 		IdempotencyKey: strings.TrimSpace(r.Header.Get("Idempotency-Key")),
@@ -476,7 +476,7 @@ func decisionCallResponse(call domain.DecisionCall) DecisionCallResponse {
 		StreamSessionID: string(call.Raised.StreamSessionID), StreamName: call.Raised.StreamName,
 		HostID: call.Origin, MachineLabel: call.Raised.MachineLabel,
 		OwnerSessionID: string(call.Raised.OwnerSessionID), OwnerSessionName: call.Raised.OwnerSessionName,
-		RaisedAt: call.RaisedAt, Choice: call.Choice, Option: call.Option, ChosenLabel: call.ChosenLabel(), Note: call.Note,
+		RaisedAt: call.RaisedAt, Choice: call.Choice, Option: call.Option, ChosenOptions: call.ChosenOptions, ChosenLabel: call.ChosenLabel(), Note: call.Note,
 		AnswerSurface: string(call.AnswerSurface), StandingEntryID: call.StandingEntryID, AnswerKeyDigest: call.AnswerKeyDigest,
 		Outcome: call.Outcome, OutcomeLink: call.OutcomeLink, OutcomeReason: call.OutcomeReason,
 		Retired: call.Retired, Delivery: string(call.Delivery), DeliveredTo: string(call.DeliveredTo),
@@ -497,6 +497,9 @@ func decisionCallResponse(call domain.DecisionCall) DecisionCallResponse {
 	}
 	if kind, ok := domain.LookupDecisionKind(string(call.Raised.Kind)); ok {
 		response.KindLabel = kind.Label
+	}
+	if call.TakesSeveral() {
+		response.Choose = domain.DecisionChooseSeveral
 	}
 	if prediction := call.Raised.Prediction; prediction != nil {
 		response.Prediction = &DecisionPredictionPayload{Option: prediction.Option, Why: prediction.Why, Undo: prediction.Undo}
@@ -535,6 +538,7 @@ func decisionEntryResponse(entry domain.DecisionEntry) DecisionEntryResponse {
 		var payload domain.DecisionAnsweredPayload
 		if json.Unmarshal(entry.Payload, &payload) == nil {
 			response.Choice, response.Option, response.Note = payload.Choice, payload.Option, payload.Note
+			response.Options = payload.Options
 			response.AnswerKeyDigest = payload.KeyDigest()
 		}
 	case domain.DecisionKindDecided:

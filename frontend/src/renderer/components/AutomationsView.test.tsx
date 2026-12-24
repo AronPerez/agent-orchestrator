@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
+import { apiErrorException } from "../lib/api-error-exception";
 import { AUTOMATION_TEMPLATES } from "../lib/automation-templates";
 import { AutomationChangedError } from "../lib/automation-host-error";
 import { CloudCpError } from "../lib/cloud-cp";
@@ -1165,9 +1166,10 @@ describe("AutomationsView", () => {
 		expect(within(details).getByText("Demo · Codex")).toBeInTheDocument();
 		await userEvent.click(within(details).getByRole("switch", { name: "Disable Morning triage" }));
 		expect(mocks.update).toHaveBeenCalledWith({ id: "active", body: { enabled: false } });
-		expect(screen.getByRole("alert")).toHaveTextContent("Could not pause");
+		expect(within(details).getByRole("alert")).toHaveTextContent("Could not pause");
 		await userEvent.click(within(details).getByRole("button", { name: "Close" }));
 		expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+		expect(screen.getByRole("alert")).toHaveTextContent("Could not pause");
 		expect(row).toHaveFocus();
 	});
 
@@ -1278,10 +1280,45 @@ describe("AutomationsView", () => {
 		const runNow = within(details).getByRole("button", { name: "Run Morning triage now" });
 		await user.click(runNow);
 		expect(mocks.runLocal).toHaveBeenCalledWith("a1");
-		expect(screen.getByRole("alert")).toHaveTextContent("This automation already has a run in progress (r3)");
+		expect(within(details).getByRole("alert")).toHaveTextContent("This automation already has a run in progress (r3)");
 		await user.click(runNow);
 		expect(mocks.runLocal).toHaveBeenCalledTimes(2);
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
+	// The press that finds the close refused, and one made while the run is still closing.
+	it.each(["AGENT_STOP_UNCONFIRMED", "AUTOMATION_RUN_IN_PROGRESS"])("shows the daemon's own words when Run now cannot close the last run (%s)", async (code) => {
+		const user = userEvent.setup();
+		const sentence = "The last run could not be closed, so a new one was not started. Try again in a moment. If it keeps failing, restart this computer, then run it again.";
+		mocks.automations = [{ id: "a1", projectId: "demo", displayName: "Morning triage", prompt: "Review", kind: "orchestrator", harness: "codex", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=30;BYSECOND=0", timezone: "UTC", enabled: true, trigger: "schedule" }];
+		mocks.runs = [];
+		// What useRunAutomation throws for the daemon's 409.
+		mocks.runLocal.mockRejectedValueOnce(apiErrorException({ error: "conflict", code, message: sentence }));
+		renderView();
+		await openDetails(user, "Morning triage");
+		await user.click(screen.getByRole("button", { name: "Run Morning triage now" }));
+		expect(within(screen.getByRole("complementary", { name: "Morning triage" })).getByRole("alert").textContent).toBe(sentence);
+	});
+
+	it("keeps one automation's failure out of another's details", async () => {
+		const user = userEvent.setup();
+		const base = { projectId: "demo", prompt: "Review", kind: "worker", harness: "codex", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=30;BYSECOND=0", timezone: "UTC", enabled: true, trigger: "schedule" };
+		mocks.automations = [{ ...base, id: "a1", displayName: "Morning triage" }, { ...base, id: "a2", displayName: "Night triage" }];
+		mocks.runs = [];
+		let fail!: (error: Error) => void;
+		mocks.runLocal.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+		renderView();
+		await openDetails(user, "Morning triage");
+		await user.click(screen.getByRole("button", { name: "Run Morning triage now" }));
+		// The answer arrives after another automation's details have taken the pane.
+		await openDetails(user, "Night triage");
+		await act(async () => fail(new Error("Refused")));
+		const other = screen.getByRole("complementary", { name: "Night triage" });
+		expect(within(other).queryByRole("alert")).not.toBeInTheDocument();
+		expect(screen.getByRole("alert")).toHaveTextContent("Refused");
+		// Back on the one that failed, its details say so again.
+		await openDetails(user, "Morning triage");
+		expect(within(screen.getByRole("complementary", { name: "Morning triage" })).getByRole("alert")).toHaveTextContent("Refused");
 	});
 
 	it("holds Run now while a run is open and offers none for a when-called automation", async () => {
@@ -1800,11 +1837,11 @@ describe("AO Cloud automations", () => {
 		const message = "This automation's project was deleted, so it can't run or change. Delete the automation.";
 		mocks.runNow.mockRejectedValue(refusal());
 		await user.click(within(details).getByRole("button", { name: "Run Nightly debt now" }));
-		expect(await screen.findByText(message)).toHaveAttribute("role", "alert");
+		expect(await within(details).findByText(message)).toHaveAttribute("role", "alert");
 		mocks.updateCloud.mockRejectedValue(refusal());
 		await user.click(within(details).getByRole("switch", { name: "Enable Nightly debt" }));
 		await waitFor(() => expect(mocks.updateCloud).toHaveBeenCalledWith({ id: "c1", body: { enabled: true } }));
-		expect(await screen.findByText(message)).toHaveAttribute("role", "alert");
+		expect(await within(details).findByText(message)).toHaveAttribute("role", "alert");
 
 		// An edit's save shows it on the form.
 		mocks.updateCloudError = refusal();
@@ -1896,7 +1933,7 @@ describe("AO Cloud automations", () => {
 		mocks.runNow.mockRejectedValue(new CloudCpError("Your plan's worker slots are full.", { status: 409, code: "WORKER_SLOTS_FULL" }));
 		const details = await openCloudDetails(user, "Nightly debt");
 		await user.click(within(details).getByRole("button", { name: "Run Nightly debt now" }));
-		expect(await screen.findByText("Your plan has no room for another session right now, so the run couldn't start. Free a session or wait for your limit to reset, then try again.")).toHaveAttribute("role", "alert");
+		expect(await within(details).findByText("Your plan has no room for another session right now, so the run couldn't start. Free a session or wait for your limit to reset, then try again.")).toHaveAttribute("role", "alert");
 		expect(screen.queryByText(/its limit is 0/)).toBeNull();
 	});
 
@@ -2335,7 +2372,7 @@ describe("AO Cloud automations", () => {
 		expect(await screen.findByRole("tooltip")).toHaveTextContent("Turning it on makes it run as you, with your Codex login in Orchestrator Cloud.");
 		await user.click(toggle);
 		expect(mocks.updateCloud).toHaveBeenCalledWith({ id: "c1", body: { enabled: true } });
-		expect(await screen.findByText("Turning it on makes it run as you. Log in to Codex in Orchestrator Cloud first.")).toBeInTheDocument();
+		expect(await within(details).findByText("Turning it on makes it run as you. Log in to Codex in Orchestrator Cloud first.")).toBeInTheDocument();
 	});
 
 	it("tells an editor who is not its run-as person that saving makes it run as them", async () => {
@@ -2362,7 +2399,7 @@ describe("AO Cloud automations", () => {
 		expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 		await user.click(toggle);
 		// The refusal names the agent whose login is missing.
-		expect(await screen.findByText("Log in to Codex in Orchestrator Cloud first: the automation runs with that login.")).toBeInTheDocument();
+		expect(await within(details).findByText("Log in to Codex in Orchestrator Cloud first: the automation runs with that login.")).toBeInTheDocument();
 		await user.click(within(details).getByRole("button", { name: "Edit Nightly debt" }));
 		const dialog = screen.getByRole("dialog", { name: "Edit automation" });
 		expect(within(dialog).queryByText(/Saving makes it run as you/)).not.toBeInTheDocument();
@@ -2426,7 +2463,7 @@ describe("AO Cloud automations", () => {
 		// A reason that already leads with the status says it once.
 		expect(within(details).getByRole("button", { name: "Skipped: a session of this automation was moving to another computer." })).toBeInTheDocument();
 		await user.click(within(details).getByRole("button", { name: "Run Nightly debt now" }));
-		expect(await screen.findByText("A session of this automation is moving to another computer. Run it again once the move finishes.")).toHaveAttribute("role", "alert");
+		expect(await within(details).findByText("A session of this automation is moving to another computer. Run it again once the move finishes.")).toHaveAttribute("role", "alert");
 	});
 
 	it("names a skipped run's status pill with its reason, saying Skipped once", async () => {
@@ -2563,7 +2600,7 @@ describe("AutomationsView on other hosts", () => {
 		await user.click(within(details).getByRole("switch", { name: "Disable Box review" }));
 		expect(mocks.update).toHaveBeenCalledWith({ id: "b1", body: { enabled: false } });
 		expect(mocks.mutatedOn.at(-1)).toBe("box-a");
-		expect(await screen.findByRole("alert")).toHaveTextContent("M4 Mini: Failed to update automation");
+		expect(await within(details).findByRole("alert")).toHaveTextContent("M4 Mini: Failed to update automation");
 		await user.click(within(details).getByRole("button", { name: "Run Box review now" }));
 		expect(mocks.runLocal).toHaveBeenCalledWith("b1");
 		expect(mocks.hookHosts.run.at(-1)).toBe("box-a");

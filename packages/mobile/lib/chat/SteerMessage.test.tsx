@@ -51,9 +51,21 @@ describe("the steered note", () => {
 		expect(draw({ event: "steer", text: "CI is red", origin: "automation", senderDisplayName: "Orchestrator" }).align).toBe("flex-start");
 	});
 
-	it("reads an automation without a label as the person's, as the desktop does", () => {
-		expect(isAutomationSteer({ event: "steer", origin: "automation" })).toBe(false);
+	// Orchestrator's time limit into a busy worker, or a send from another computer: not the person's.
+	it("reads an automation without a label as an automation, with no note, as it reads unsteered", () => {
+		expect(isAutomationSteer({ event: "steer", origin: "automation" })).toBe(true);
+		act(() => { renderer = create(<SteerNote detail={{ event: "steer", text: "Wrap up", origin: "automation" }} />); });
+		expect(renderer!.toJSON()).toBeNull();
+	});
+
+	it("keeps the note on a steered pull request event", () => {
+		expect(draw({ event: "steer", origin: "automation", pullRequestEvent: { kind: "mergeConflict", pr: { number: 7 } } as never }).text).toBe("Steered");
+	});
+
+	it("reads the person's own words relayed as automation as theirs, as the desktop does", () => {
+		expect(isAutomationSteer({ event: "steer", origin: "automation", authoredByUser: true })).toBe(false);
 		expect(isAutomationSteer({ event: "steer", senderSessionId: "  " })).toBe(false);
+		expect(draw({ event: "steer", text: "Move this left", origin: "automation", authoredByUser: true })).toMatchObject({ text: "Steered", align: "flex-end" });
 		expect(steerNoteText(undefined)).toBe("Steered");
 	});
 });
