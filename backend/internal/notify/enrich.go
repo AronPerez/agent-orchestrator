@@ -81,7 +81,7 @@ func bodyForIntent(intent Intent) string {
 		if failure := strings.TrimSpace(intent.TurnFailure); failure != "" {
 			return strings.TrimSuffix(failure, ".") + ". Open the session to see the error and continue."
 		}
-		return cmp.Or(strings.TrimSpace(intent.Body), "Your agent is waiting on you to continue.")
+		return cmp.Or(strings.TrimSpace(intent.Body), domain.NeedsInputBody)
 	case domain.NotificationSessionStalled:
 		return "Your worker stopped without reporting after one automatic nudge."
 	case domain.NotificationReadyToMerge:

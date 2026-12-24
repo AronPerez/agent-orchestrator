@@ -224,10 +224,7 @@ describe("WorkspaceReviewPane", () => {
 		);
 		await screen.findByTestId("review-patch");
 		const header = container.querySelector(`[data-review-item-id="${target.key}:src/App.tsx"]`);
-		// bg-background resolves to transparent in a translucent dark window, so
-		// the rows scrolling under the sticky header would show through it.
-		expect(header).toHaveClass("bg-[var(--solid-bg-primary,var(--color-bg-primary))]");
-		expect(header).not.toHaveClass("bg-background");
+		expect(header).toHaveClass("bg-background", "in-data-[window-translucent=true]:bg-(--solid-bg-primary)");
 	});
 
 	it("shows an empty review as Ruto's drawing, its message and the way to the file tree", async () => {

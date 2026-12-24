@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/hookutil"
+	"github.com/aoagents/agent-orchestrator/backend/internal/box"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/filesnapshot"
@@ -330,6 +331,12 @@ func (w *Workspace) Create(ctx context.Context, cfg ports.WorkspaceConfig) (port
 	if err != nil {
 		return ports.WorkspaceInfo{}, err
 	}
+	source := repo
+	if root := box.Root(path); root != "" {
+		if repo, err = w.openWalledRepo(ctx, source, root, &cfg); err != nil {
+			return ports.WorkspaceInfo{}, err
+		}
+	}
 	if info, ok, err := w.existingWorktree(ctx, repo, path, cfg); err != nil {
 		return ports.WorkspaceInfo{}, err
 	} else if ok {
@@ -400,7 +407,7 @@ func (w *Workspace) Create(ctx context.Context, cfg ports.WorkspaceConfig) (port
 		baseSHA = seedSHA
 	}
 	w.deleteOrphanedFileSnapshots(ctx, repo)
-	return ports.WorkspaceInfo{Path: path, Branch: cfg.Branch, BaseSHA: baseSHA, BaseRef: baseRef, SessionID: cfg.SessionID, ProjectID: cfg.ProjectID, RepoPath: repo}, nil
+	return ports.WorkspaceInfo{Path: path, Branch: cfg.Branch, BaseSHA: baseSHA, BaseRef: baseRef, SessionID: cfg.SessionID, ProjectID: cfg.ProjectID, RepoPath: source}, nil
 }
 
 // rollbackPreparedAdd cleans only the exact registered worktree, without
@@ -1510,6 +1517,10 @@ func (w *Workspace) Restore(ctx context.Context, cfg ports.WorkspaceConfig) (por
 	if err != nil {
 		return ports.WorkspaceInfo{}, err
 	}
+	source := repo
+	if root := box.Root(path); root != "" {
+		repo = box.Repo(root)
+	}
 	records, err := w.listRecords(ctx, repo)
 	if err != nil {
 		return ports.WorkspaceInfo{}, err
@@ -1530,7 +1541,7 @@ func (w *Workspace) Restore(ctx context.Context, cfg ports.WorkspaceConfig) (por
 			if branch == "" {
 				branch = cfg.Branch
 			}
-			return ports.WorkspaceInfo{Path: path, Branch: branch, BaseRef: cfg.BaseRef, SessionID: cfg.SessionID, ProjectID: cfg.ProjectID, RepoPath: repo}, nil
+			return ports.WorkspaceInfo{Path: path, Branch: branch, BaseRef: cfg.BaseRef, SessionID: cfg.SessionID, ProjectID: cfg.ProjectID, RepoPath: source}, nil
 		}
 		// The registration outlived its directory (issue #2775: a session's git
 		// worktree registration and DB row survived a deletion that removed only
@@ -1574,7 +1585,7 @@ func (w *Workspace) Restore(ctx context.Context, cfg ports.WorkspaceConfig) (por
 	if err != nil {
 		return ports.WorkspaceInfo{}, err
 	}
-	return ports.WorkspaceInfo{Path: path, Branch: recreateBranch, BaseRef: baseRef, BaseSHA: next.BaseSHA, SessionID: cfg.SessionID, ProjectID: cfg.ProjectID, RepoPath: repo}, nil
+	return ports.WorkspaceInfo{Path: path, Branch: recreateBranch, BaseRef: baseRef, BaseSHA: next.BaseSHA, SessionID: cfg.SessionID, ProjectID: cfg.ProjectID, RepoPath: source}, nil
 }
 
 // startAfterMerge returns a new branch and the up-to-date base to start it from
@@ -2530,6 +2541,9 @@ func (w *Workspace) repoPath(project domain.ProjectID) (string, error) {
 }
 
 func (w *Workspace) repoPathForInfo(info ports.WorkspaceInfo) (string, error) {
+	if root := box.Root(info.Path); root != "" {
+		return box.Repo(root), nil
+	}
 	if info.RepoPath != "" {
 		repo, err := physicalAbs(info.RepoPath)
 		if err != nil {
@@ -2695,6 +2709,8 @@ func (w *Workspace) managedPath(cfg ports.WorkspaceConfig) (string, error) {
 	if cfg.Kind == domain.KindOrchestrator {
 		prefix := resolvedSessionPrefix(cfg)
 		path = filepath.Join(w.managedRoot, string(cfg.ProjectID), "orchestrator", prefix+"-orchestrator")
+	} else if cfg.Walled {
+		path = filepath.Join(w.managedRoot, box.Dir, string(cfg.ProjectID), string(cfg.SessionID))
 	} else {
 		path = filepath.Join(w.managedRoot, string(cfg.ProjectID), string(cfg.SessionID))
 	}

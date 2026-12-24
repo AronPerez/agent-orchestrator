@@ -22,6 +22,7 @@ import (
 var orchestratorOnlyRoutes = map[string]string{
 	"POST /api/v1/sessions":                                            "ao spawn",
 	"POST /api/v1/projects/{id}/backlog":                               "queuing a worker",
+	"POST /api/v1/cloud-spawns":                                        "ao spawn",
 	"POST /api/v1/orchestrators":                                       "starting an orchestrator",
 	"POST /api/v1/orchestrators/delegate":                              "delegating a task",
 	"POST /api/v1/sessions/{sessionId}/fork":                           "forking a session",

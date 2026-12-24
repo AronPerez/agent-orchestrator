@@ -2440,7 +2440,7 @@ describe("toSnapshot", () => {
 		if (expectedAction) expect(item.inputResponse?.content).toEqual(content);
 	});
 
-	it("keeps the sender's clientMessageId on a user message so its echo can be matched", () => {
+	it("keeps the client ID and routing when a queued message replaces its echo", () => {
 		const snapshot = toSnapshot({
 			conversationId: "c1",
 			sessionId: "s1",
@@ -2448,7 +2448,7 @@ describe("toSnapshot", () => {
 			mode: "chat",
 			controller: "ready",
 			latestSequence: 1,
-			turns: [],
+			turns: [{ id: "t1", state: "queued", requestedAt: "2026-10-08T00:00:00Z", switchTo: "codex", resetContext: true }],
 			messages: [
 				{
 					kind: "message",
@@ -2470,6 +2470,7 @@ describe("toSnapshot", () => {
 
 		const message = snapshot.items.find((item) => item.kind === "message");
 		expect(message).toMatchObject({ id: "m1", clientMessageId: "client-1" });
+		expect(snapshot.turns[0]).toMatchObject({ id: "t1", switchTo: "codex", resetContext: true });
 	});
 });
 

@@ -26,6 +26,11 @@ and holds no AO state. On Linux an AppImage (and `ao start` for one) writes
 `xdg-mime` default for `ao-app://` and `ao://` (`~/.config/mimeapps.list`): xdg-open
 only finds URL handlers there. It holds only `Exec` and `MimeType`, deb/rpm builds
 never write it, and the app removes it once the file it names is gone (or delete it).
+Session-owned simulators and emulators also live in the platform device folders
+(`~/Library/Developer/CoreSimulator/Devices` and `~/.android/avd` by default).
+Orchestrator records ownership under `~/.ao`, writes each emulator's configuration
+and ownership token in its AVD folder, and deletes only off, unused, unrenamed
+devices it made, with simulator logs, 3 days after the session ended and last use.
 `frontend/src/main.ts` pins Electron's `userData` to
 `~/.ao/electron`; do not remove that override. See the hard rule in `AGENTS.md`.
 

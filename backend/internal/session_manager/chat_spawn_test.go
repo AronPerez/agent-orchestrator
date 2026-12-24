@@ -277,7 +277,7 @@ func (l *recordingLauncher) SendIfIdle(_ context.Context, _ domain.SessionID, ms
 	return l.idleSent, l.idleErr
 }
 
-func (l *recordingLauncher) StopChat(_ context.Context, id domain.SessionID) error { //nolint:unparam
+func (l *recordingLauncher) StopChat(_ context.Context, id domain.SessionID) error { //nolint:unparam // implements the launcher interface
 
 	l.stopped = append(l.stopped, id)
 	return l.stopErr
