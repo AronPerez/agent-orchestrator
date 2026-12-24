@@ -7,7 +7,8 @@ workspaces. Every session uses one interface mode at a time.
 
 A TUI session runs its agent inside a native PTY/ConPTY runtime, with tmux as a
 legacy or fallback runtime. A Chat session runs a native protocol controller
-without an agent terminal runtime. Detached hosts keep turns running when
+without an agent terminal runtime. Detached chat hosts (`ao-chat-host`, or
+`ao chat-host` when that program is not beside `ao`) keep turns running when
 the daemon or desktop app restarts. Compatible Codex chats share an app-server
 and keep separate thread subscriptions, approval requests and replay buffers.
 Codex chats with extra skill roots use dedicated hosts. Compatible Claude chats
@@ -16,6 +17,10 @@ replay journal and Claude process. Reviewers and side chats use dedicated hosts.
 The ACP host also preserves connection setup, JSON-RPC
 correlation, pending interactions, and acknowledged prompt replay while the
 replacement daemon rebuilds its typed controller.
+
+Most Chat sessions get Orchestrator's tools from an MCP server run by
+`ao-mcp`, or by `ao mcp` when that program is not beside `ao`. Claude Code and
+Codex chats can instead reach the server over HTTP on the daemon.
 
 A durable handoff can move a compatible native conversation between TUI and
 Chat, but both controllers are never live at once. The daemon coordinates both
@@ -354,7 +359,7 @@ backend/internal/
 │   ├── runtime/         # native PTY/ConPTY (legacy/fallback tmux) runtimes
 │   ├── workspace/       # git worktree and standalone-directory adapters
 │   ├── scm/             # GitHub/GitLab
-│   └── tracker/         # GitHub/GitLab trackers
+│   └── tracker/         # GitHub, GitLab and Linear trackers
 ├── daemon/              # Production wiring
 └── config/              # Environment-based configuration
 ```

@@ -15,6 +15,9 @@ graph TD
     Core --> Ports["ports<br/>interfaces to external systems"]
     Adapters["adapters/*<br/>agents, runtimes, workspaces, SCM"] --> Ports
     Core --> Store["storage/sqlite, cdc"]
+    Core -->|"session_manager, review"| Adapters
+    Core -->|"session_manager: sessionfork, sessionimport"| Service
+    Core -->|"session_manager"| MCP["mcpserver<br/>agent tools over MCP"]
     Ports --> Domain["domain<br/>shared vocabulary"]
     Daemon["daemon<br/>wires everything"] -.-> Entry
     Daemon -.-> Service
@@ -22,7 +25,9 @@ graph TD
     Daemon -.-> Adapters
 ```
 
-`cli` reaches the rest over HTTP, not by import.
+`cli` calls the running daemon over HTTP. It also imports other packages
+directly, for example `daemon` for `ao daemon`, `storage/sqlite` for
+`ao import`, and several `adapters`.
 
 ## Package ownership
 
