@@ -2,6 +2,7 @@ package chat_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -212,5 +213,33 @@ func TestSessionBriefTurnCanBeRetriedAsAnEventTurn(t *testing.T) {
 			t.Fatalf("%s snapshot: event = %v, human = %v, found = %v, want both facts",
 				name, turn.HasEventPrompt, turn.HasHumanPrompt, found)
 		}
+	}
+}
+
+func TestQueuedSessionBriefSentIntoARunningTurnKeepsItsSender(t *testing.T) {
+	h, provider := steerHarness(t)
+	sender, turnID := startSessionBrief(t, h, briefText)
+
+	if _, err := h.svc.PromoteQueuedTurn(context.Background(), testSession, turnID); err != nil {
+		t.Fatalf("PromoteQueuedTurn: %v", err)
+	}
+	if steers := provider.steers(); len(steers) != 1 || steers[0].msg.Text != briefText {
+		t.Fatalf("steered = %+v, want the brief as written", steers)
+	}
+
+	snapshot := h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return len(steerMarkers(s)) == 1 })
+	var detail struct {
+		Text              string `json:"text"`
+		ClientMessageID   string `json:"clientMessageId"`
+		SenderSessionID   string `json:"senderSessionId"`
+		SenderProjectID   string `json:"senderProjectId"`
+		SenderDisplayName string `json:"senderDisplayName"`
+	}
+	if err := json.Unmarshal(steerMarkers(snapshot)[0].activity.Detail, &detail); err != nil {
+		t.Fatalf("decode steer detail: %v", err)
+	}
+	if detail.Text != briefText || !domain.IsSessionBrief(detail.ClientMessageID) || detail.SenderSessionID != string(sender) ||
+		detail.SenderProjectID != string(testProject) || detail.SenderDisplayName != "Builder" {
+		t.Fatalf("steer entry = %+v, want the brief with its sender", detail)
 	}
 }
