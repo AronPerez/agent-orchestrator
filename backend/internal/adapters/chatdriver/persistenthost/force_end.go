@@ -166,6 +166,9 @@ func endListed(ctx context.Context, dataDir, sessionID string, listed []proctree
 // listed.
 func endTree(ctx context.Context, dataDir, sessionID string, tree []proctree.Process, hooks proctree.Hooks) error {
 	left, err := proctree.Kill(ctx, tree, hooks)
+	// This process is never listed: a later try would refuse for it even once it
+	// no longer ran under the agent.
+	left = proctree.WithoutSelf(left)
 	if len(left) == 0 {
 		return err
 	}

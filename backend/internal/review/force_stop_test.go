@@ -250,29 +250,49 @@ func TestForceStopResumesWhenThisServiceShowsUpWhileStopping(t *testing.T) {
 	}
 }
 
-// Where nothing can be stopped, this service can show up after the tree was
-// held. The kill leaves it alone, and the runtime that may hold it stays up.
-func TestForceStopKeepsTheRuntimeWhenThisServiceShowsUpWhileKilling(t *testing.T) {
-	l, rt, table := reviewerOverService(false)
-	readings := 0
-	l.forceStop.identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
-		identities, err := table.identities(ctx)
-		// The capture and the hold read the table before the kill does.
-		if readings++; readings <= 2 {
-			delete(identities, os.Getpid())
-		}
-		return identities, err
-	}
-	stopped, err := l.ForceStop(context.Background(), "review-mer-1")
-	if stopped || !errors.Is(err, proctree.ErrHoldsSelf) {
-		t.Fatalf("ForceStop = %v, %v; want a refusal", stopped, err)
-	}
-	if slices.Contains(table.killed, os.Getpid()) || rt.destroyed != "" {
-		t.Fatalf("killed %v, tore down %q; want this process and the runtime left alone", table.killed, rt.destroyed)
-	}
-	isSelf := func(p capturedProcess) bool { return p.PID == os.Getpid() }
-	if kept := l.stops.take("review-mer-1"); slices.ContainsFunc(kept, isSelf) {
-		t.Fatalf("kept %v for the next try, want this process left out", kept)
+// This service can show up only at the kill's reading: always possible where
+// nothing can be stopped, and elsewhere if stopping failed. Nothing is killed,
+// the runtime that may hold it stays up, and what was stopped runs again.
+func TestForceStopKillsNothingWhenThisServiceShowsUpAtTheKill(t *testing.T) {
+	for name, tc := range map[string]struct {
+		canStop bool
+		// before is how many readings come ahead of the kill's.
+		before int
+	}{
+		"they cannot be stopped":   {before: 2},
+		"processes can be stopped": {canStop: true, before: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, rt, table := reviewerOverService(tc.canStop)
+			readings := 0
+			l.forceStop.identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
+				identities, err := table.identities(ctx)
+				if readings++; readings <= tc.before {
+					delete(identities, os.Getpid())
+				}
+				return identities, err
+			}
+			stopped, err := l.ForceStop(context.Background(), "review-mer-1")
+			if stopped || !errors.Is(err, proctree.ErrHoldsSelf) {
+				t.Fatalf("ForceStop = %v, %v; want a refusal", stopped, err)
+			}
+			if len(table.killed) != 0 || rt.destroyed != "" {
+				t.Fatalf("killed %v, tore down %q; want nothing ended", table.killed, rt.destroyed)
+			}
+			slices.Sort(table.frozen)
+			slices.Sort(table.resumed)
+			if tc.canStop == (len(table.frozen) == 0) || !slices.Equal(table.frozen, table.resumed) {
+				t.Fatalf("stopped %v, resumed %v; want whatever was stopped running again", table.frozen, table.resumed)
+			}
+			var kept []int
+			for _, p := range l.stops.take("review-mer-1") {
+				kept = append(kept, p.PID)
+			}
+			slices.Sort(kept)
+			if !slices.Equal(kept, []int{9000001, 9000002}) {
+				t.Fatalf("kept %v for the next try, want the reviewer's two", kept)
+			}
+		})
 	}
 }
 

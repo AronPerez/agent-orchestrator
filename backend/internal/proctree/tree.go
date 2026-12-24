@@ -165,6 +165,11 @@ func FreezeTree(ctx context.Context, tree []Process, hooks Hooks) ([]Process, er
 	return tree, errors.New("process tree kept growing while being frozen")
 }
 
+func isSelf(p Process) bool { return p.PID == os.Getpid() }
+
+// WithoutSelf returns tree with this process left out, changing tree in place.
+func WithoutSelf(tree []Process) []Process { return slices.DeleteFunc(tree, isSelf) }
+
 // Hold adds what tree has started since it was captured and, where processes
 // can be stopped, stops all of it, so that nothing more is started while it is
 // ended. It refuses a tree holding this process with ErrHoldsSelf, which an
@@ -179,19 +184,17 @@ func Hold(ctx context.Context, tree []Process, hooks Hooks) ([]Process, error) {
 	if err != nil {
 		return tree, errors.Errorf("read process identities: %w", err)
 	}
-	self := os.Getpid()
-	isSelf := func(p Process) bool { return p.PID == self }
 	// A reading that fails part way can have added this process already.
 	tree, err = Extend(tree, identities)
 	if slices.ContainsFunc(tree, isSelf) {
-		return slices.DeleteFunc(tree, isSelf), ErrHoldsSelf
+		return WithoutSelf(tree), ErrHoldsSelf
 	}
 	if err != nil || hooks.Freeze == nil {
 		return tree, err
 	}
 	// FreezeTree reads again and stops what is new in one step, so the step that
 	// stops leaves this process alone too.
-	shown, freeze := false, hooks.Freeze
+	self, shown, freeze := os.Getpid(), false, hooks.Freeze
 	hooks.Freeze = func(pid int) error {
 		if pid == self {
 			shown = true
@@ -201,7 +204,7 @@ func Hold(ctx context.Context, tree []Process, hooks Hooks) ([]Process, error) {
 	}
 	tree, err = FreezeTree(ctx, tree, hooks)
 	if shown || slices.ContainsFunc(tree, isSelf) {
-		return slices.DeleteFunc(tree, isSelf), ErrHoldsSelf
+		return WithoutSelf(tree), ErrHoldsSelf
 	}
 	if err != nil {
 		return tree, errors.Errorf("freeze process tree: %w", err)
@@ -300,8 +303,10 @@ func Merge(previous, current []Process) []Process {
 
 // Kill kills every captured process still running as the same process and
 // waits for all of them to go. It returns the processes not confirmed gone:
-// survivors, any whose identity cannot be read now (never signalled, since they
-// cannot be proven to be ours), and this process, which it never signals.
+// survivors, and any whose identity cannot be read now (never signalled, since
+// they cannot be proven to be ours). A tree that holds this process at any
+// reading is refused with ErrHoldsSelf and returned whole: nothing is signalled
+// from that reading on.
 func Kill(ctx context.Context, tree []Process, hooks Hooks) ([]Process, error) {
 	if len(tree) == 0 {
 		return nil, nil
@@ -314,7 +319,12 @@ func Kill(ctx context.Context, tree []Process, hooks Hooks) ([]Process, error) {
 			return tree, errors.Errorf("read process identities: %w", err)
 		}
 		// Anything a captured process spawned before it died is ours too.
-		if tree, err = Extend(tree, identities); err != nil {
+		tree, err = Extend(tree, identities)
+		// Checked in the reading that signals are sent from, and before them.
+		if slices.ContainsFunc(tree, isSelf) {
+			return tree, ErrHoldsSelf
+		}
+		if err != nil {
 			return tree, err
 		}
 		var remaining []Process
@@ -330,7 +340,7 @@ func Kill(ctx context.Context, tree []Process, hooks Hooks) ([]Process, error) {
 				continue // the pid was reused: ours is gone
 			}
 			remaining = append(remaining, captured)
-			if !killed[captured.PID] && captured.PID != os.Getpid() {
+			if !killed[captured.PID] {
 				killed[captured.PID] = true
 				_ = hooks.Kill(captured.PID)
 			}
