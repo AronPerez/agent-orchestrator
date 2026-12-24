@@ -64,13 +64,6 @@ function vitestTarget(lanes, all, files) {
   return related.join(' ');
 }
 
-export function storageGroups(packages = '') {
-  const alone = ['./internal/storage/sqlite', './internal/service/chat'];
-  const selected = packages.split(' ').filter(Boolean);
-  const rest = selected.filter(pkg => !alone.includes(pkg)).join(' ');
-  return [...alone.filter(pkg => selected.includes(pkg)), ...(rest ? [rest] : [])];
-}
-
 export function outputs(pick) {
   return [
     `lanes=${JSON.stringify(pick.lanes)}`,
@@ -79,7 +72,7 @@ export function outputs(pick) {
     `vitest=${pick.vitest}`,
     `go_core=${pick.goCore ?? ''}`,
     `go_core_shards=${JSON.stringify(pick.goCoreShards ?? [0])}`,
-    `go_storage=${JSON.stringify(storageGroups(pick.goStorage))}`,
+    `go_storage=${pick.goStorage ?? ''}`,
   ].join('\n') + '\n';
 }
 

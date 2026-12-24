@@ -1432,13 +1432,12 @@ func (c *conversation) setSessionOption(ctx context.Context, sessionID string, o
 	if err != nil {
 		// An optional setting the chosen model lacks is skipped; session/set_model
 		// does not return the new model's options to check in advance.
-		if option.skips(err) {
+		skipped := option.skips(err)
+		if isACPInvalidParams(err) || skipped {
 			c.revertRestored(option.ID)
-			// An optional setting the chosen model lacks is skipped; session/set_model
-			// does not return the new model's options to check in advance.
-			if option.Optional {
-				return nil
-			}
+		}
+		if skipped {
+			return nil
 		}
 		if isACPMethodNotFound(err) {
 			return errors.Errorf("%w: session/set_config_option %q", ErrACPSetterUnsupported, option.ID)
