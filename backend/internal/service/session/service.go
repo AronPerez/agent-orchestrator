@@ -2830,10 +2830,14 @@ func mapSessionError(err error) error {
 		return apierr.Conflict("CHAT_AUTH_REQUIRED", "The agent is installed but not authenticated", nil)
 	case errors.As(err, &relaunchErr) && errors.Is(err, ports.ErrAgentAuthRequired):
 		return apierr.Conflict("AGENT_AUTH_REQUIRED", "The agent is installed but the project credential was rejected", nil)
+	// Both refusals are also inconclusive recoveries, so they come first. An
+	// orchestrator refused by a subagent carries both, so its own leads.
 	case errors.Is(err, sessionmanager.ErrAgentStopUnconfirmed):
-		// Also an inconclusive recovery, so this comes first.
 		return apierr.Conflict("AGENT_STOP_UNCONFIRMED",
 			"The session's agent could not be stopped, so this action was not completed. Waiting messages were kept; try again in a moment.", nil)
+	case errors.Is(err, sessionmanager.ErrWorkerStopUnconfirmed):
+		return apierr.Conflict("AGENT_STOP_UNCONFIRMED",
+			"The agent could not be stopped, so the session was not archived. Try again in a moment. If it keeps failing, restart this computer, then archive it.", nil)
 	case errors.Is(err, ports.ErrChatRecoveryInconclusive):
 		// Checked before the envelope's transient mapping: a recovery that cannot
 		// safely take over a still-running provider fails the same way on every

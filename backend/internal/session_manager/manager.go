@@ -122,6 +122,9 @@ var (
 	// ErrAgentStopUnconfirmed refuses to restart or archive an orchestrator whose
 	// agent did not stop. Its waiting messages are kept.
 	ErrAgentStopUnconfirmed = errors.New("session: agent stop could not be confirmed")
+	// ErrWorkerStopUnconfirmed refuses to archive a worker whose agent could be
+	// neither stopped nor forced to end. Its folder and waiting messages stay.
+	ErrWorkerStopUnconfirmed = errors.New("session: the worker's agent could not be stopped")
 	// ErrInterfaceHandoffUnsupported means the harness has not proven that its
 	// TUI resume identity and Chat protocol identity name the same conversation.
 	ErrInterfaceHandoffUnsupported = errors.New("session: interface handoff unsupported")
@@ -615,6 +618,10 @@ type Manager struct {
 	// killTeardown bounds Kill's detached teardown. Zero means
 	// killTeardownBudget; tests shrink it to prove what survives its expiry.
 	killTeardown time.Duration
+	// forceEndChat ends a chat host and everything under it. chatLeftovers says
+	// whether an earlier one may have left processes running.
+	forceEndChat  func(ctx context.Context, dataDir, sessionID string) error
+	chatLeftovers func(dataDir, sessionID string) bool
 	// killResumeWait bounds Kill's wait for an in-flight resume. Zero means
 	// killResumeWaitBudget; tests shrink it to prove Kill still gives up.
 	killResumeWait time.Duration
@@ -1462,6 +1469,8 @@ func New(d Deps) *Manager {
 		taskPreparationTTL:             defaultTaskPreparationTTL,
 		openTranscriptFile:             os.Open,
 		lookPath:                       d.LookPath,
+		forceEndChat:                   persistenthost.ForceEnd,
+		chatLeftovers:                  persistenthost.HasLeftovers,
 		kiroEffortProbe:                kiroagent.ProbeEffortFlag,
 		executable:                     d.Executable,
 		newLaunchID:                    d.NewLaunchID,
@@ -4714,14 +4723,30 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 	if trackedIntake {
 		rec = *intakeOwner.Session
 	}
-	if rec.Kind == domain.KindOrchestrator {
-		// An ended orchestrator's waiting messages are the next one's, so this does not drop them.
-		if err := m.stopRetiredChat(ctx, rec, !rec.IsTerminated); err != nil {
+	// An orchestrator or a live worker stops first, so a refusal changes nothing else.
+	// A ticket's worker stops in turn below: its refusal leaves the row and controller as they were.
+	stopsFirst := rec.Kind == domain.KindOrchestrator || (!rec.IsTerminated && !trackedIntake && m.chat != nil)
+	// A worker that has moved off chat can still have what a forced end left of
+	// it. The chat stops look for that themselves.
+	if !rec.IsTerminated && domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
+		if err := m.endWorkerAgent(ctx, id, nil); err != nil {
+			return KillResult{}, errors.Errorf("kill %s: %w: %w", id, ErrWorkerStopUnconfirmed, err)
+		}
+	}
+	if stopsFirst {
+		if err := m.stopRetiredChat(ctx, rec); err != nil {
 			return KillResult{}, errors.Errorf("kill %s: %w", id, err)
 		}
 	}
 	if err := m.EndSubagents(ctx, id); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: end subagents: %w", id, err)
+	}
+	// Closed only now, so that a refusal above leaves them waiting. An ended
+	// orchestrator's are the next one's, so those stay.
+	if stopsFirst && !rec.IsTerminated && m.chat != nil && domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat {
+		if err := m.dropUnsentGoals(ctx, rec); err != nil {
+			return KillResult{}, errors.Errorf("kill %s: %w", id, err)
+		}
 	}
 	intakeRecovery, pendingIntake, err := m.store.GetPendingTrackerIntakeRecovery(ctx, id)
 	if err != nil {
@@ -4779,7 +4804,15 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 	capacityRecorded := false
 	chatOwnerStopped := false
 	if domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat {
-		externalOwnerStopped = (rec.Kind == domain.KindOrchestrator && m.chat != nil) || m.stopChatBestEffort(ctx, id)
+		switch {
+		case stopsFirst && m.chat != nil:
+		case trackedIntake && !rec.IsTerminated && m.chat != nil:
+			if err := m.stopTicketWorkerChat(ctx, rec); err != nil {
+				return KillResult{}, errors.Errorf("kill %s: %w", id, err)
+			}
+		default:
+			externalOwnerStopped = m.stopChatBestEffort(ctx, id)
+		}
 		chatOwnerStopped = externalOwnerStopped
 	} else if pendingIntake && !intakeRecovery.CapacityReleased && trackerIntakeHasRuntimeEvidence(rec, intakeRecovery) {
 		if err := m.stopTrackerIntakeRuntimeOwners(ctx, persistedOwner, intakeRecovery); err != nil {
@@ -4994,7 +5027,7 @@ func (m *Manager) retireForReplacement(ctx context.Context, id domain.SessionID,
 	if idleOnly && (rec.Activity.State == domain.ActivityActive || rec.Activity.State == domain.ActivityBlocked) {
 		return errors.Errorf("retire replacement %s: %w", id, ErrSessionTurnActive)
 	}
-	if err := m.stopRetiredChat(ctx, rec, false); err != nil {
+	if err := m.stopRetiredChat(ctx, rec); err != nil {
 		return errors.Errorf("retire replacement %s: %w", id, err)
 	}
 	if err := m.EndSubagents(ctx, id); err != nil {
@@ -5088,8 +5121,9 @@ type orchestratorTurnStore interface {
 	SettleEndedOrchestratorTurns(ctx context.Context, now time.Time) error
 }
 
-// stopRetiredChat fails when the agent may still be writing in the orchestrator folder.
-func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord, archiving bool) error {
+// stopRetiredChat fails when the agent may still be writing in the session's folder.
+// A worker's agent is first forced to end; an orchestrator's is only ever refused.
+func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord) error {
 	if m.chat == nil || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
 		return nil
 	}
@@ -5118,17 +5152,54 @@ func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord,
 	case <-time.After(retiredChatStopBudget):
 		err = context.DeadlineExceeded
 	}
+	refusal := ErrAgentStopUnconfirmed
+	if rec.Kind != domain.KindOrchestrator {
+		refusal = ErrWorkerStopUnconfirmed
+		err = m.endWorkerAgent(ctx, rec.ID, err)
+	}
 	if pid, gone := persistenthost.OnlyHostExited(err); gone {
-		return m.passExitedHost(ctx, rec, pid, err, archiving)
+		m.passExitedHost(rec, pid, err)
+		return nil
 	}
 	if err != nil {
-		return errors.Errorf("controller stop unconfirmed: %w: %w: %w", ErrAgentStopUnconfirmed, ports.ErrChatRecoveryInconclusive, err)
+		return errors.Errorf("controller stop unconfirmed: %w: %w: %w", refusal, ports.ErrChatRecoveryInconclusive, err)
 	}
-	err = m.recordTicketStoppedController(context.WithoutCancel(ctx), rec)
-	if err == nil && archiving {
-		err = m.dropUnsentGoals(ctx, rec)
+	return m.recordTicketStoppedController(context.WithoutCancel(ctx), rec)
+}
+
+// stopTicketWorkerChat stops a ticket's worker while its controller is current,
+// forcing the agent to end if it must. An error changes nothing.
+func (m *Manager) stopTicketWorkerChat(ctx context.Context, rec domain.SessionRecord) error {
+	err := m.endWorkerAgent(ctx, rec.ID, m.chat.StopChat(ctx, rec.ID))
+	if _, gone := persistenthost.OnlyHostExited(err); err != nil && !gone {
+		return errors.Errorf("controller stop unconfirmed: %w: %w: %w", ErrWorkerStopUnconfirmed, ports.ErrChatRecoveryInconclusive, err)
 	}
-	return err
+	return m.recordTicketStoppedController(ctx, rec)
+}
+
+// endWorkerAgent forces the end of a worker's agent when its stop was not
+// confirmed, or when an earlier forced end left processes behind. It returns nil
+// once nothing of the agent runs.
+func (m *Manager) endWorkerAgent(ctx context.Context, id domain.SessionID, stopErr error) error {
+	// A killed host whose agent is gone needs no force: the stop path proved it.
+	if _, gone := persistenthost.OnlyHostExited(stopErr); (stopErr == nil || gone) && !m.chatLeftovers(m.dataDir, string(id)) {
+		return stopErr
+	}
+	if err := m.forceEndChat(ctx, m.dataDir, string(id)); err != nil {
+		return errors.Join(stopErr, errors.Errorf("force the agent to end: %w", err))
+	}
+	m.logger.Warn("chat agent did not stop and was forced to end", "sessionID", id, "error", stopErr)
+	if m.chat == nil {
+		return nil
+	}
+	// Drop the controller of the ended agent. It keeps reporting the first
+	// stop's error, which says nothing about the agent now.
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retiredChatStopBudget)
+	defer cancel()
+	if err := m.chat.StopChat(stopCtx, id); err != nil {
+		m.logger.Debug("close the controller of an ended agent", "sessionID", id, "error", err)
+	}
+	return nil
 }
 
 func (m *Manager) stopPreviewBestEffort(ctx context.Context, id domain.SessionID) {

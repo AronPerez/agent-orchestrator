@@ -759,7 +759,6 @@ func TestArchiveStaysPossibleWithoutAnUnconfirmedOrchestratorStop(t *testing.T) 
 		chat ChatLauncher
 	}{
 		"orchestrator without a chat service": {kind: domain.KindOrchestrator},
-		"worker whose chat host hangs":        {kind: domain.KindWorker, chat: failingStopLauncher{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, st, _, _ := newLifecycleManager()

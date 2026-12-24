@@ -29,6 +29,9 @@ func configureProviderProcess(cmd *exec.Cmd) {
 // endProviderGroup: the provider tree died with its host's Job Object.
 func endProviderGroup(int, string) bool { return true }
 
+// killProviderGroup has nothing to do: ending the host ends its Job Object.
+func killProviderGroup(int) {}
+
 // startProviderProcess puts the suspended bridge in a kill-on-close Job Object
 // before its first instruction can spawn descendants. The host is not in the
 // job. Closing it before Run's final child.Wait terminates descendants whose

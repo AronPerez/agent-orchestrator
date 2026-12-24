@@ -81,3 +81,27 @@ func TestRefusedAgentStopHasItsOwnReadableError(t *testing.T) {
 		t.Fatalf("%s is not reported as a daemon fault", mapped.Code)
 	}
 }
+
+func TestRefusedWorkerArchiveSaysWhatToDo(t *testing.T) {
+	worker := aoerrors.Errorf("kill mer-1: controller stop unconfirmed: %w: %w: %w",
+		sessionmanager.ErrWorkerStopUnconfirmed, ports.ErrChatRecoveryInconclusive, context.DeadlineExceeded)
+	const workers = "The agent could not be stopped, so the session was not archived. Try again in a moment. If it keeps failing, restart this computer, then archive it."
+	for _, tc := range []struct {
+		name    string
+		failure error
+		want    string
+	}{
+		{"worker", worker, workers},
+		// An orchestrator refused by one of its subagents keeps its own sentence.
+		{"orchestrator", aoerrors.Errorf("%w: %w", sessionmanager.ErrAgentStopUnconfirmed, worker),
+			"The session's agent could not be stopped, so this action was not completed. Waiting messages were kept; try again in a moment."},
+	} {
+		var mapped *apierr.Error
+		if !errors.As(toAPIError(tc.failure), &mapped) || mapped.Kind != apierr.KindConflict || mapped.Code != "AGENT_STOP_UNCONFIRMED" {
+			t.Fatalf("%s: toAPIError = %v, want conflict AGENT_STOP_UNCONFIRMED", tc.name, mapped)
+		}
+		if mapped.Message != tc.want {
+			t.Errorf("%s: message = %q, want %q", tc.name, mapped.Message, tc.want)
+		}
+	}
+}

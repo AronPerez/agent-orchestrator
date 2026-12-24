@@ -661,10 +661,14 @@ func (m *Manager) cleanupChatHost(ctx context.Context, id domain.SessionID) {
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		return
 	}
-	if err := persistenthost.Shutdown(ctx, m.dataDir, string(id)); err != nil {
+	err := persistenthost.Shutdown(ctx, m.dataDir, string(id))
+	if err != nil {
 		m.logger.Warn("chat host shutdown failed", "sessionID", id, "error", err)
+	}
+	if err != nil || m.chatLeftovers(m.dataDir, string(id)) {
 		// Retain host.json / host.lock while the host may still be running so AO
-		// can still track and stop it; only drop the persisted task records.
+		// can still track and stop it, and the list of what a forced end left;
+		// only drop the persisted task records.
 		if rmErr := os.Remove(filepath.Join(dir, "background-tasks.json")); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 			m.logger.Warn("background task file cleanup failed", "sessionID", id, "error", rmErr)
 		}
