@@ -4185,3 +4185,46 @@ func TestProjectInstructionsJoinsBothRoles(t *testing.T) {
 		t.Fatalf("with a missing rules file = %q, %v; want the inline rules", got, err)
 	}
 }
+
+func TestProjectOrchestratorAgentReportsOwnAgentSettings(t *testing.T) {
+	for name, want := range map[string]bool{
+		"ANTHROPIC_BASE_URL": true, "ANTHROPIC_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true, "ANTHROPIC_FOUNDRY_RESOURCE": true,
+		"CLAUDE_CODE_OAUTH_TOKEN": true, "CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_USE_BEDROCK": true,
+		"AWS_PROFILE": true, "GOOGLE_APPLICATION_CREDENTIALS": true, "GCLOUD_PROJECT": true, "CLOUD_ML_REGION": true, "CLOUDSDK_CONFIG": true,
+		"HOME": true, "USERPROFILE": true, "XDG_CONFIG_HOME": true, "HTTP_PROXY": true, "https_proxy": true, "ALL_PROXY": true,
+		"DATABASE_URL": false, "HOMEBREW_NO_AUTO_UPDATE": false, "NODE_ENV": false,
+	} {
+		for _, running := range []bool{false, true} {
+			m, st, _ := newChatManager(t, &recordingLauncher{})
+			project := st.projects[string(chatTestProject)]
+			project.Config.Env = map[string]string{name: ""}
+			st.projects[string(chatTestProject)] = project
+			if running {
+				st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessClaudeCode}
+			}
+			agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+			if err != nil || agent.OwnSettings != want {
+				t.Errorf("%s (running %v): OwnSettings = %v, %v; want %v", name, running, agent.OwnSettings, err, want)
+			}
+		}
+	}
+}
+
+func TestProjectOrchestratorAgentReportsOwnAgentSettingsOfWorkspaceRepos(t *testing.T) {
+	m, st, _ := newChatManager(t, &recordingLauncher{})
+	project := st.projects[string(chatTestProject)]
+	project.Kind = domain.ProjectKindWorkspace
+	st.projects[string(chatTestProject)] = project
+	st.workspaceRepo = map[string][]domain.WorkspaceRepoRecord{string(chatTestProject): {
+		{ProjectID: chatTestProject, Name: "api", Setup: domain.WorkspaceRepoSetup{Env: map[string]string{"ANTHROPIC_BASE_URL": "https://gateway.example"}}},
+	}}
+	agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+	if err != nil || !agent.OwnSettings {
+		t.Fatalf("OwnSettings = %v, %v; want true", agent.OwnSettings, err)
+	}
+
+	st.workspaceRepoErr = errors.New("repos unreadable")
+	if _, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject); err == nil {
+		t.Fatal("an unreadable repo list must not read as no settings")
+	}
+}

@@ -2,6 +2,7 @@ package sessionmanager
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -14,8 +15,22 @@ type defaultAccountEnv interface {
 	DefaultLaunchEnv(context.Context, domain.AgentHarness) (map[string]string, error)
 }
 
+// Project variables that count as the project's own agent settings.
+var (
+	agentSettingPrefixes = []string{"ANTHROPIC_", "CLAUDE_", "AWS_", "GOOGLE_", "GCLOUD_", "CLOUD_ML_", "CLOUDSDK_"}
+	agentSettingNames    = []string{"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}
+)
+
 // ProjectOrchestratorAgent is the running orchestrator's agent and model, or a new one's.
 func (m *Manager) ProjectOrchestratorAgent(ctx context.Context, projectID domain.ProjectID) (ports.ProjectAgent, error) {
+	project, err := m.loadProject(ctx, projectID)
+	if err != nil {
+		return ports.ProjectAgent{}, err
+	}
+	own, err := m.hasOwnAgentSettings(ctx, project)
+	if err != nil {
+		return ports.ProjectAgent{}, err
+	}
 	sessions, err := m.store.ListSessions(ctx, projectID)
 	if err != nil {
 		return ports.ProjectAgent{}, errors.Errorf("list sessions for %s: %w", projectID, err)
@@ -27,16 +42,35 @@ func (m *Manager) ProjectOrchestratorAgent(ctx context.Context, projectID domain
 		}
 	}
 	if running.ID != "" {
-		return ports.ProjectAgent{ProjectID: projectID, SessionID: running.ID, Harness: running.Harness, Model: running.Metadata.Model}, nil
-	}
-	project, err := m.loadProject(ctx, projectID)
-	if err != nil {
-		return ports.ProjectAgent{}, err
+		return ports.ProjectAgent{ProjectID: projectID, SessionID: running.ID, Harness: running.Harness, Model: running.Metadata.Model, OwnSettings: own}, nil
 	}
 	harness := effectiveHarness("", domain.KindOrchestrator, project.Config)
 	spawn := m.withSavedModelDefault(ctx, ports.SpawnConfig{ProjectID: projectID, Kind: domain.KindOrchestrator, Harness: harness}, project.Config)
 	config := applySpawnAgentConfig(effectiveAgentConfig(harness, domain.KindOrchestrator, project.Config), spawn.AgentConfig)
-	return ports.ProjectAgent{ProjectID: projectID, Harness: harness, Model: config.Model}, nil
+	return ports.ProjectAgent{ProjectID: projectID, Harness: harness, Model: config.Model, OwnSettings: own}, nil
+}
+
+// hasOwnAgentSettings reads the env of the project and its workspace repos, failing if unreadable.
+func (m *Manager) hasOwnAgentSettings(ctx context.Context, project domain.ProjectRecord) (bool, error) {
+	envs := []map[string]string{project.Config.Env}
+	if project.Kind.WithDefault() == domain.ProjectKindWorkspace {
+		repos, err := m.store.ListWorkspaceRepos(ctx, project.ID)
+		if err != nil {
+			return false, errors.Errorf("list repos for %s: %w", project.ID, err)
+		}
+		for _, repo := range repos {
+			envs = append(envs, repo.Setup.Env)
+		}
+	}
+	for _, env := range envs {
+		for key := range env {
+			name := strings.ToUpper(key)
+			if slices.Contains(agentSettingNames, name) || slices.ContainsFunc(agentSettingPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // ProjectInstructions is the project's rules for both roles, less any unreadable rules file.

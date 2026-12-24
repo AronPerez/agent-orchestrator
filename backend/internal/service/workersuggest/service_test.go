@@ -27,6 +27,7 @@ func (f fakeProjects) GetProject(_ context.Context, id string) (domain.ProjectRe
 
 type fakePlanner struct {
 	harness domain.AgentHarness
+	own     bool
 	notes   string
 	run     func(context.Context) (string, error)
 
@@ -36,7 +37,7 @@ type fakePlanner struct {
 }
 
 func (f *fakePlanner) ProjectOrchestratorAgent(_ context.Context, id domain.ProjectID) (ports.ProjectAgent, error) {
-	return ports.ProjectAgent{ProjectID: id, Harness: f.harness, Model: "planning-model"}, nil
+	return ports.ProjectAgent{ProjectID: id, Harness: f.harness, Model: "planning-model", OwnSettings: f.own}, nil
 }
 
 func (f *fakePlanner) ProjectInstructions(context.Context, domain.ProjectID) (string, error) {
@@ -251,6 +252,18 @@ func TestAvailableOnlyForAClaudeCodeOrchestrator(t *testing.T) {
 		if got := newService(&fakePlanner{harness: harness}).Available(context.Background(), "mer"); got != want {
 			t.Errorf("Available(%q) = %v, want %v", harness, got, want)
 		}
+	}
+}
+
+func TestNotOfferedForAProjectWithItsOwnAgentSettings(t *testing.T) {
+	planner := &fakePlanner{harness: domain.HarnessClaudeCode, own: true, run: answer(oneWorker)}
+	service := newService(planner)
+	if service.Available(context.Background(), "mer") {
+		t.Error("Available = true")
+	}
+	_, err := service.Suggest(context.Background(), "mer", "goal")
+	if code(err) != "WORKER_SUGGESTIONS_UNSUPPORTED" || planner.runs() != 0 {
+		t.Fatalf("error = %v after %d runs", err, planner.runs())
 	}
 }
 

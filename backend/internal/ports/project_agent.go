@@ -9,4 +9,6 @@ type ProjectAgent struct {
 	SessionID domain.SessionID
 	Harness   domain.AgentHarness
 	Model     string
+	// OwnSettings is set when the project has agent settings of its own.
+	OwnSettings bool
 }

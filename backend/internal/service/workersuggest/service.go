@@ -74,7 +74,7 @@ func New(deps Deps) *Service {
 // Available reports whether the project can get suggestions.
 func (s *Service) Available(ctx context.Context, id domain.ProjectID) bool {
 	agent, err := s.deps.Planner.ProjectOrchestratorAgent(ctx, id)
-	return err == nil && agent.Harness == domain.HarnessClaudeCode
+	return err == nil && supported(agent)
 }
 
 // Suggest returns the workers the project's orchestrator agent proposes for
@@ -95,7 +95,7 @@ func (s *Service) Suggest(ctx context.Context, id domain.ProjectID, goal string)
 	if err != nil {
 		return nil, errors.Errorf("resolve orchestrator agent: %w", err)
 	}
-	if agent.Harness != domain.HarnessClaudeCode {
+	if !supported(agent) {
 		return nil, unsupported()
 	}
 
@@ -170,6 +170,10 @@ func (s *Service) begin(ctx context.Context, id domain.ProjectID) (context.Conte
 		cancel(nil)
 		close(current.done)
 	}
+}
+
+func supported(agent ports.ProjectAgent) bool {
+	return agent.Harness == domain.HarnessClaudeCode && !agent.OwnSettings
 }
 
 func unsupported() error {
