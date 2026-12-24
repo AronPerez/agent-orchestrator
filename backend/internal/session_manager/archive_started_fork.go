@@ -6,6 +6,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
 type keepStartedKey struct{}
@@ -21,12 +22,13 @@ func KeepsStartedPrograms(ctx context.Context) bool {
 	return ctx.Value(keepStartedKey{}) != nil
 }
 
-// listStartedPrograms lists what an archived chat's agent started, while it can
-// still be found, and returns what ends it. Call that only once the agent is
+// listStartedPrograms lists what an archived session's agent started, while it
+// can still be found, and returns what ends it. Call that only once the agent is
 // confirmed stopped. Best effort: the archive never fails for such a program.
 // The logs name processes only by pid and program.
 func (m *Manager) listStartedPrograms(ctx context.Context, rec domain.SessionRecord) func() {
-	if m.chat == nil || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat || KeepsStartedPrograms(ctx) {
+	chat := domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat
+	if KeepsStartedPrograms(ctx) || (chat && m.chat == nil) || (!chat && m.listTerminalStarted == nil) {
 		return func() {}
 	}
 	warn := func(msg string, err error) {
@@ -34,9 +36,21 @@ func (m *Manager) listStartedPrograms(ctx context.Context, rec domain.SessionRec
 			m.logger.Warn(msg, "sessionID", rec.ID, "error", pathInError.ReplaceAllString(err.Error(), "<path>"))
 		}
 	}
-	end, left, err := m.listChatStarted(ctx, persistenthost.ArchivedChat{
+	session := persistenthost.ArchivedChat{
 		DataDir: m.dataDir, SessionID: string(rec.ID), Created: rec.CreatedAt, Folder: m.ownFolder(ctx, rec),
-	})
+	}
+	var (
+		end  func(context.Context) ([]persistenthost.Program, error)
+		left []persistenthost.Program
+		err  error
+	)
+	if chat {
+		end, left, err = m.listChatStarted(ctx, session)
+	} else {
+		roots, rootsErr := m.terminalRoots(ctx, rec)
+		warn("archive: could not look below the session's terminal", rootsErr)
+		end, left, err = m.listTerminalStarted(ctx, session, roots)
+	}
 	warn("archive: could not look for everything the agent started", err)
 	if len(left) > 0 {
 		m.logger.Warn("archive: left programs running, not proven to be this session's",
@@ -50,6 +64,17 @@ func (m *Manager) listStartedPrograms(ctx context.Context, rec domain.SessionRec
 		}
 		warn("archive: programs the agent started may still be running", err)
 	}
+}
+
+// terminalRoots names the processes a terminal session's programs are under: its
+// live panes, or its PTY host.
+func (m *Manager) terminalRoots(ctx context.Context, rec domain.SessionRecord) ([]ports.ProcessRoot, error) {
+	handle := runtimeHandle(rec.Metadata)
+	inspector, ok := m.runtime.(ports.RuntimeProcessRootBoundInspector)
+	if handle.ID == "" || !ok {
+		return nil, nil
+	}
+	return inspector.BoundedProcessRoots(ctx, handle)
 }
 
 // ownFolder is the workspace folder rec has to itself, or "" when it has none:

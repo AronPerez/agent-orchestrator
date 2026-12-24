@@ -155,7 +155,14 @@ func ListStarted(ctx context.Context, chat ArchivedChat) (end func(context.Conte
 	return listStarted(ctx, chat, defaultStartedOps())
 }
 
-func listStarted(ctx context.Context, chat ArchivedChat, ops startedOps) (func(context.Context) ([]Program, error), []Program, error) {
+// ListStartedBelow is ListStarted for a terminal session, whose programs are
+// under roots, its live panes or its PTY host, or lost their parent. The roots
+// themselves are the runtime's to end. Call it, too, before anything stops.
+func ListStartedBelow(ctx context.Context, session ArchivedChat, roots []ports.ProcessRoot) (end func(context.Context) ([]Program, error), left []Program, err error) {
+	return listStarted(ctx, session, defaultStartedOps(), roots...)
+}
+
+func listStarted(ctx context.Context, chat ArchivedChat, ops startedOps, roots ...ports.ProcessRoot) (func(context.Context) ([]Program, error), []Program, error) {
 	nothing := func(context.Context) ([]Program, error) { return nil, nil }
 	ctx, cancel := context.WithTimeout(ctx, ops.budget)
 	defer cancel()
@@ -166,7 +173,7 @@ func listStarted(ctx context.Context, chat ArchivedChat, ops startedOps) (func(c
 	// A lookup that hangs is left behind: it only reads.
 	go func() {
 		defer close(done)
-		ours, err = l.lookUp(ctx)
+		ours, err = l.lookUp(ctx, roots)
 	}()
 	select {
 	case <-done:
@@ -179,17 +186,42 @@ func listStarted(ctx context.Context, chat ArchivedChat, ops startedOps) (func(c
 	return func(ctx context.Context) ([]Program, error) { return l.end(ctx, ours) }, l.left, err
 }
 
-func (l *startedList) lookUp(ctx context.Context) ([]proctree.Process, error) {
+func (l *startedList) lookUp(ctx context.Context, roots []ports.ProcessRoot) ([]proctree.Process, error) {
 	identities, err := l.ops.identities(ctx)
 	if err != nil {
 		return nil, errors.Errorf("read process identities: %w", err)
 	}
 	ours, agentErr := l.underAgent(ctx, identities)
+	below, belowErr := l.underRoots(identities, roots)
+	agentErr = errors.Join(agentErr, belowErr)
 	if errors.Is(agentErr, proctree.ErrHoldsSelf) {
 		return nil, agentErr
 	}
 	detached, err := l.detached(ctx, identities)
-	return append(ours, detached...), errors.Join(agentErr, err)
+	return slices.Concat(ours, below, detached), errors.Join(agentErr, err)
+}
+
+// underRoots lists what is under a terminal session's roots.
+func (l *startedList) underRoots(identities map[int]procmem.Identity, roots []ports.ProcessRoot) ([]proctree.Process, error) {
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	tree, err := proctree.Capture(identities, roots)
+	if err != nil {
+		return nil, err
+	}
+	var below []proctree.Process
+	for _, p := range tree {
+		if p.PID == l.ops.self() {
+			return nil, proctree.ErrHoldsSelf
+		}
+		if slices.ContainsFunc(roots, func(root ports.ProcessRoot) bool { return root.PID == p.PID }) {
+			l.marks[p.PID] = startedMark{proven: true}
+			continue
+		}
+		below = append(below, p)
+	}
+	return l.judge(below, identities), nil
 }
 
 // underAgent lists what is under the chat's running agent.
