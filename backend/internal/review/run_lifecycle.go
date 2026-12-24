@@ -9,7 +9,9 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/observe/sentryobs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/proctree"
 )
 
 // RunLifecycleConfig holds the time limits of review runs. Every active run
@@ -122,6 +124,9 @@ type runLifecycleState struct {
 	// trigger held their lock; later passes retry them without blocking.
 	bootPending map[domain.SessionID]bool
 	stops       map[string]pendingStop
+	// refusals holds, per review id, the refused force-stop last logged, or ""
+	// once the stop failed some other way. An entry means it was reported.
+	refusals map[string]string
 }
 
 func newRunLifecycleState(config RunLifecycleConfig, startedAt time.Time, awaitBoot bool) runLifecycleState {
@@ -132,6 +137,7 @@ func newRunLifecycleState(config RunLifecycleConfig, startedAt time.Time, awaitB
 		awaitBoot:   awaitBoot,
 		bootPending: make(map[domain.SessionID]bool),
 		stops:       make(map[string]pendingStop),
+		refusals:    make(map[string]string),
 	}
 }
 
@@ -954,7 +960,9 @@ func (e *Engine) forceKill(ctx stdctx.Context, run domain.ReviewRun, review doma
 	stopped, err := e.forceStop(ctx, review)
 	delete(probes, review.ID)
 	if err != nil || !stopped {
-		slog.Default().WarnContext(ctx, "force-kill reviewer after cancel timeout was not confirmed", "run", run.ID, "review", review.ID, "err", err)
+		if err == nil || e.noteStopFailure(ctx, review, err) != nil {
+			slog.Default().WarnContext(ctx, "force-kill reviewer after cancel timeout was not confirmed", "run", run.ID, "review", review.ID, "err", err)
+		}
 		// The run ends cancel_unconfirmed, but the reviewer may still be
 		// running: keep force-stopping it on later passes, with the processes
 		// this attempt captured, until its death is confirmed.
@@ -1101,7 +1109,7 @@ func (e *Engine) sweepSessionLocked(ctx stdctx.Context, workerID domain.SessionI
 			// Keep the obligation: its runs are final now, so nothing else
 			// would bring this reviewer back to a later pass.
 			e.addStop(pendingStop{review: review, since: now, immediate: true})
-			errs = append(errs, err)
+			errs = append(errs, e.noteStopFailure(ctx, review, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -1214,9 +1222,40 @@ func (e *Engine) settleStops(ctx stdctx.Context, observed map[domain.SessionID]m
 		}
 		err := e.settleStopLocked(ctx, stop, observed[workerID])
 		unlock()
-		errs = append(errs, err)
+		errs = append(errs, e.noteStopFailure(ctx, stop.review, err))
 	}
 	return errors.Join(errs...)
+}
+
+// noteStopFailure returns what a failed stop of review leaves for the reaper
+// pass to report. A refusal to end a reviewer that this service runs under
+// leaves nothing: the stop is tried again on every pass, and the reaper would
+// log and report it each time. It is logged here when its reason is new, and
+// reported once per reviewer.
+func (e *Engine) noteStopFailure(ctx stdctx.Context, review domain.Review, err error) error {
+	if err == nil {
+		return nil
+	}
+	refusal := ""
+	if errors.Is(err, proctree.ErrHoldsSelf) {
+		refusal = err.Error()
+	}
+	e.runs.mu.Lock()
+	last, reported := e.runs.refusals[review.ID]
+	if reported || refusal != "" {
+		e.runs.refusals[review.ID] = refusal
+	}
+	e.runs.mu.Unlock()
+	if refusal == "" {
+		return err
+	}
+	if refusal != last {
+		slog.Default().ErrorContext(ctx, "review: force-stop of a reviewer refused, trying again on later passes", "review", review.ID, "session", review.SessionID, "err", err)
+	}
+	if !reported {
+		sentryobs.CaptureBackground(ctx, err, "reaper", "reaper_tick", nil)
+	}
+	return nil
 }
 
 func (e *Engine) settleStopLocked(ctx stdctx.Context, stop pendingStop, observed map[string]reviewerProbe) error {
