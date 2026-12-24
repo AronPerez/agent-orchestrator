@@ -70,9 +70,25 @@ func (s *Store) RecordTerminalTurnDelivery(ctx context.Context, turn domain.Term
 			return nil
 		}
 		// The running turn's reply would pass for this message's, so only end its record.
-		return q.CloseTerminalTurn(ctx, gen.CloseTerminalTurnParams{
+		ended := gen.CloseTerminalTurnParams{
 			RespondedAt: sql.NullTime{Time: turn.RequestedAt, Valid: true}, SessionID: string(turn.SessionID),
+		}
+		if err := q.CloseTerminalTurn(ctx, ended); err != nil || turn.ProviderTurnID == "" {
+			return err
+		}
+		// Note the running turn's id, so a request that arrives later in it is
+		// not taken to have opened it.
+		noted, err := q.SetTerminalTurnPromptID(ctx, gen.SetTerminalTurnPromptIDParams{
+			ProviderTurnID: turn.ProviderTurnID, SessionID: string(turn.SessionID),
 		})
+		if err != nil || noted > 0 {
+			return err
+		}
+		// With no turn yet, an empty ended one holds it. History leaves it out.
+		if err := insertTerminalTurn(ctx, q, turn, ""); err != nil {
+			return err
+		}
+		return q.CloseTerminalTurn(ctx, ended)
 	})
 }
 
@@ -96,6 +112,15 @@ func sameTerminalSignal(open gen.OpenTerminalTurnRequestRow, turn domain.Termina
 }
 
 func insertTerminalTurn(ctx context.Context, q *gen.Queries, turn domain.TerminalTurn, text string) error {
+	// An id the newest turn already holds means this message arrived during a
+	// running turn it did not open, so it is kept without one.
+	newest, err := q.NewestTerminalTurnPromptID(ctx, string(turn.SessionID))
+	switch {
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return err
+	case newest == turn.ProviderTurnID:
+		turn.ProviderTurnID = ""
+	}
 	if err := q.InsertTerminalTurn(ctx, gen.InsertTerminalTurnParams{
 		SessionID: string(turn.SessionID), Harness: string(turn.Harness),
 		NativeSessionID: turn.NativeSessionID, UserRequest: text, RequestedAt: turn.RequestedAt,

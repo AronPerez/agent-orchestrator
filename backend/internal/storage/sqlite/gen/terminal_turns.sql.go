@@ -131,7 +131,7 @@ func (q *Queries) InsertTerminalTurn(ctx context.Context, arg InsertTerminalTurn
 const listTerminalTurns = `-- name: ListTerminalTurns :many
 SELECT harness, user_request, agent_response, requested_at, follow_up_request
 FROM session_terminal_turns
-WHERE session_id = ?1
+WHERE session_id = ?1 AND user_request <> ''
 ORDER BY id
 `
 
@@ -172,6 +172,20 @@ func (q *Queries) ListTerminalTurns(ctx context.Context, sessionID string) ([]Li
 	return items, nil
 }
 
+const newestTerminalTurnPromptID = `-- name: NewestTerminalTurnPromptID :one
+SELECT provider_turn_id FROM session_terminal_turns
+WHERE session_id = ?1
+ORDER BY id DESC
+LIMIT 1
+`
+
+func (q *Queries) NewestTerminalTurnPromptID(ctx context.Context, sessionID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, newestTerminalTurnPromptID, sessionID)
+	var provider_turn_id string
+	err := row.Scan(&provider_turn_id)
+	return provider_turn_id, err
+}
+
 const openTerminalTurnRequest = `-- name: OpenTerminalTurnRequest :one
 SELECT user_request, requested_at, provider_turn_id FROM session_terminal_turns
 WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = ?1)
@@ -198,6 +212,25 @@ func (q *Queries) OpenTerminalTurnRequest(ctx context.Context, arg OpenTerminalT
 	var i OpenTerminalTurnRequestRow
 	err := row.Scan(&i.UserRequest, &i.RequestedAt, &i.ProviderTurnID)
 	return i, err
+}
+
+const setTerminalTurnPromptID = `-- name: SetTerminalTurnPromptID :execrows
+UPDATE session_terminal_turns
+SET provider_turn_id = ?1
+WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = ?2)
+`
+
+type SetTerminalTurnPromptIDParams struct {
+	ProviderTurnID string
+	SessionID      string
+}
+
+func (q *Queries) SetTerminalTurnPromptID(ctx context.Context, arg SetTerminalTurnPromptIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setTerminalTurnPromptID, arg.ProviderTurnID, arg.SessionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const trimTerminalTurns = `-- name: TrimTerminalTurns :exec

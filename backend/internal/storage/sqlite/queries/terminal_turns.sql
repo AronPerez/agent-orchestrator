@@ -39,6 +39,17 @@ SET agent_response = sqlc.arg(agent_response), responded_at = sqlc.arg(responded
 WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = sqlc.arg(session_id))
   AND session_terminal_turns.responded_at IS NULL;
 
+-- name: NewestTerminalTurnPromptID :one
+SELECT provider_turn_id FROM session_terminal_turns
+WHERE session_id = sqlc.arg(session_id)
+ORDER BY id DESC
+LIMIT 1;
+
+-- name: SetTerminalTurnPromptID :execrows
+UPDATE session_terminal_turns
+SET provider_turn_id = sqlc.arg(provider_turn_id)
+WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = sqlc.arg(session_id));
+
 -- name: TrimTerminalTurns :exec
 DELETE FROM session_terminal_turns
 WHERE session_terminal_turns.session_id = sqlc.arg(session_id) AND session_terminal_turns.id <= (
@@ -48,7 +59,7 @@ WHERE session_terminal_turns.session_id = sqlc.arg(session_id) AND session_termi
 -- name: ListTerminalTurns :many
 SELECT harness, user_request, agent_response, requested_at, follow_up_request
 FROM session_terminal_turns
-WHERE session_id = sqlc.arg(session_id)
+WHERE session_id = sqlc.arg(session_id) AND user_request <> ''
 ORDER BY id;
 
 -- name: DeleteTerminalTurnsForThread :exec
