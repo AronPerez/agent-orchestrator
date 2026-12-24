@@ -275,6 +275,8 @@ func TestIsCoordinationMessage(t *testing.T) {
 		{message: strings.Replace(WrapReportDelivery("report-3", "worker finished\nsecond report"), "second report", "", 1), want: true},
 		// A TUI dropped the head: the footer alone still marks AO's delivery.
 		{message: WrapReportDelivery("report-4", "worker finished")[len(`<ao-report-delivery id="report-4">`):], want: true},
+		// Typed text ending like a footer lacks the closing line a cut delivery keeps.
+		{message: `why is <ao-report-delivery-end id="report-4" sum="00"/>`},
 		{message: "fix the login bug"},
 		{message: "please mention <ao-handoff-request in the docs"},
 		{message: ""},

@@ -1297,6 +1297,7 @@ func TestHookConversationFactsKeepsAPersonsPasteTags(t *testing.T) {
 	for name, prompt := range map[string]string{
 		"a typed tag":                     "what writes </pasted_content> here?",
 		"a typed report footer":           `why does <ao-report-delivery-end id="report-batch:1" sum="00"/> show up?`,
+		"typing that ends like a footer":  `why is <ao-report-delivery-end id="report-batch:1" sum="00"/>`,
 		"a tag in the person's paste":     "<pasted_content id=\"eead\">\nwhat writes </pasted_content> here?\n</pasted_content id=\"eead\">",
 		"words before a delivery":         "look at this:\n" + envelope,
 		"words after a delivery":          envelope + "\nalso look at the exporter",

@@ -102,13 +102,15 @@ func TruncatedReportDeliveryTurnID(id string) string {
 }
 
 // truncatedReportDeliveryID recognises an AO envelope whose head a TUI dropped:
-// it ends with the id footer, and no opening tag for that id appears anywhere.
+// it ends with the closing tag and the id footer, and no opening tag for that id
+// appears anywhere. Typed text that only ends like a footer stays the person's.
 // A human quoting a whole delivery after their own text keeps the opening tag,
 // so their prompt stays human.
 func truncatedReportDeliveryID(message string) (string, bool) {
 	message = strings.TrimSpace(unwrapPastedContent(message))
 	i, id, _ := reportDeliveryFooterOf(message)
-	if i < 0 || strings.Contains(message, reportDeliveryPrefix+id+`">`) {
+	if i < 0 || strings.Contains(message, reportDeliveryPrefix+id+`">`) ||
+		!strings.HasSuffix(strings.TrimSpace(message[:i]), "</ao-report-delivery>") {
 		return "", false
 	}
 	return id, true
