@@ -613,6 +613,7 @@ if (typeof window !== "undefined") {
 		},
 		appState: {
 			firstRunLaunch: () => false,
+			sideBySide: () => false,
 			getMigration: async () => ({ status: "pending" }),
 			setMigration: async () => undefined,
 			getExperimentCohort: async () => null,

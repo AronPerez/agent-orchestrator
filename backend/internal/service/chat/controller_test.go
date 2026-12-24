@@ -26,6 +26,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/askuser"
 )
 
 // These run against a real SQLite store rather than a mock, because the point is
@@ -4088,6 +4089,43 @@ func TestResolvingOneOfMultipleApprovalsKeepsWaitingInput(t *testing.T) {
 	}
 	if got := countActivitySignals(h.activity.snapshot(), domain.ActivityActive, "chat.approval.resolved"); got != 1 {
 		t.Fatalf("active resolution signals after final approval = %d, want 1", got)
+	}
+}
+
+func TestSkippedCodexQuestionAfterCompletedTurnLeavesSessionIdle(t *testing.T) {
+	h := newHarnessForHarness(t, domain.HarnessCodex)
+	ctx := context.Background()
+	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "go", ClientMessageID: "c1"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	h.conv.emit(
+		ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-1"},
+		ports.ChatEvent{
+			Kind: ports.ChatEventInputRequested, ProviderTurnID: "provider-turn-1",
+			ProviderItemID: "q1", RequestID: "q1",
+			Input: &ports.ChatInputRequest{Mode: ports.ChatInputModeForm, Message: "Which?"},
+		},
+	)
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		return len(s.Activities) == 1 && s.Activities[0].Status == domain.ActivityStatusPending
+	})
+	h.conv.emit(
+		ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateCompleted},
+		ports.ChatEvent{Kind: ports.ChatEventInputResolved, RequestID: "q1", Detail: []byte(`{"action":"cancel"}`)},
+		ports.ChatEvent{Kind: ports.ChatEventMessageCompleted, ProviderTurnID: "provider-turn-1", ProviderItemID: "after-skip", Text: "done"},
+	)
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		return slices.ContainsFunc(s.Messages, func(m domain.ConversationMessage) bool { return m.ProviderItemID == "after-skip" })
+	})
+	signals := h.activity.snapshot()
+	if len(signals) == 0 || signals[len(signals)-1].State != domain.ActivityIdle {
+		t.Fatalf("session after skipped question = %+v, want idle", signals)
+	}
+	if pending, err := h.st.HasPendingConversationInteractions(ctx, h.ctrl.ConversationID()); err != nil || pending {
+		t.Fatalf("pending interactions = %v, %v; signals: %+v", pending, err, signals)
+	}
+	if running, err := h.st.ListVisibleRunningTurnProviderIDs(ctx, h.ctrl.ConversationID()); err != nil || len(running) != 0 {
+		t.Fatalf("running turns = %v, %v; signals: %+v", running, err, signals)
 	}
 }
 
@@ -8200,4 +8238,79 @@ func TestStartTurnsOpenCodeCompactionOffInThePreparedEnvironment(t *testing.T) {
 	if got, want := started.Env["OPENCODE_CONFIG_CONTENT"], `{"compaction":{"auto":false},"model":"a/b"}`; got != want {
 		t.Fatalf("OpenCode config = %s, want %s", got, want)
 	}
+}
+
+func TestAskUserReturnsTheAnswerOrSendsALateOneAsTheNextMessage(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	questions := []askuser.Question{{Question: "Which first?", Options: []askuser.Option{{Label: "Tests"}, {Label: "Docs"}}}}
+
+	answered := make(chan askuser.Response, 1)
+	go func() {
+		response, err := h.ctrl.AskQuestions(ctx, questions, time.Minute)
+		if err != nil {
+			t.Error(err)
+		}
+		answered <- response
+	}()
+	shown := h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return len(s.Activities) == 1 })
+	if shown.Activities[0].Kind != domain.ActivityKindUserInput || shown.Activities[0].Status != domain.ActivityStatusPending {
+		t.Fatalf("question activity = %+v", shown.Activities[0])
+	}
+	if err := h.ctrl.ResolveInput(ctx, shown.Activities[0].RequestID, ports.ChatInputResponse{
+		Action: ports.ChatInputActionAccept, Content: map[string]any{"question_0": "Docs"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-answered; got.Status != askuser.StatusAnswered || len(got.Answers) != 1 || !slices.Equal(got.Answers[0].Answers, []string{"Docs"}) {
+		t.Fatalf("answer = %+v", got)
+	}
+	if sent := h.conv.sentMessages(); len(sent) != 0 {
+		t.Fatalf("an answered call also sent %+v", sent)
+	}
+
+	late, err := h.ctrl.AskQuestions(ctx, questions, 0)
+	if err != nil || late.Status != askuser.StatusPending || late.RequestID == "" {
+		t.Fatalf("unanswered ask = %+v, %v", late, err)
+	}
+	asked := countActivitySignals(h.activity.snapshot(), domain.ActivityWaitingInput, "chat.input.requested")
+	h.conv.emit(
+		ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "turn-1"},
+		ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "turn-1", TurnState: domain.TurnStateCompleted},
+	)
+	h.awaitSnapshot(t, func(store.ConversationSnapshot) bool {
+		return countActivitySignals(h.activity.snapshot(), domain.ActivityWaitingInput, "chat.input.requested") == asked+1
+	})
+	if hasActivitySignal(h.activity.snapshot(), domain.ActivityIdle, "chat.turn.completed") {
+		t.Fatalf("the turn ended idle with the question open: %v", h.activity.snapshot())
+	}
+	h.conv.emit(
+		ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "turn-2"},
+		ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "turn-2", TurnState: domain.TurnStateCompleted},
+	)
+	h.awaitSnapshot(t, func(store.ConversationSnapshot) bool {
+		return hasActivitySignal(h.activity.snapshot(), domain.ActivityIdle, "chat.turn.completed")
+	})
+	if got := countActivitySignals(h.activity.snapshot(), domain.ActivityWaitingInput, "chat.input.requested"); got != asked+1 {
+		t.Fatalf("the open question was announced %d times, want once", got-asked)
+	}
+	err = h.ctrl.ResolveInput(ctx, late.RequestID, ports.ChatInputResponse{
+		Action: ports.ChatInputActionAccept, Content: map[string]any{"question_0_custom": "Both"},
+	})
+	var asMessage *ports.ChatInputAnswerMessage
+	if !errors.As(err, &asMessage) || !strings.Contains(asMessage.Text, "Both") {
+		t.Fatalf("late answer = %v, want it returned as the next message", err)
+	}
+	if sent := h.conv.sentMessages(); len(sent) != 0 {
+		t.Fatalf("the controller sent the late answer itself: %+v", sent)
+	}
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		resolved := 0
+		for _, activity := range s.Activities {
+			if activity.Kind == domain.ActivityKindUserInput && activity.Status == domain.ActivityStatusResolved {
+				resolved++
+			}
+		}
+		return resolved == 2
+	})
 }
