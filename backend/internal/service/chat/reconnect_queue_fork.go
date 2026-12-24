@@ -29,6 +29,16 @@ func (s *Service) resumeAfterLiveReconnect(ctx context.Context, c *Controller) {
 	c.tryTriggerEndpointRefresh()
 }
 
+// watchUnrecordedTurn covers a turn the chat host reports running at a live
+// reconnect. The daemon before this one may have read its start and never saved
+// it: its end then matches no turn AO holds and drains nothing, so ask again when
+// it ends. Call before c.start.
+func (s *Service) watchUnrecordedTurn(c *Controller) {
+	if agent, ok := c.conv.(ports.ChatLiveTurnReporter); ok && agent.LiveTurnActive() {
+		c.onUnrecordedTurnCompleted = func() { s.resumeAfterLiveReconnect(c.bgCtx, c) }
+	}
+}
+
 // reconnectReleasesQueue reports that messages wait and nothing holds them. Only
 // a completed turn releases them, as when one ends: a failed or stopped turn
 // leaves them held, and stores no hold to say so.

@@ -293,6 +293,8 @@ type Controller struct {
 	canRefreshEndpoint       func() bool
 	endpointRefresh          func(domain.SessionID, *Controller)
 	onUsageLimitResetMissing func(context.Context, string, string)
+	// onUnrecordedTurnCompleted is set by watchUnrecordedTurn.
+	onUnrecordedTurnCompleted func()
 	// onTurnFinished is told each primary turn that completed, to raise the
 	// bell's "replied" notification when the user's own message started it.
 	onTurnFinished   func(ctx context.Context, session domain.SessionID, conversationID, providerTurnID string, at time.Time)
@@ -5204,6 +5206,11 @@ func (c *Controller) afterProject(ctx context.Context, event ports.ChatEvent, pr
 			c.mu.Unlock()
 			if asked {
 				_ = c.drainLocked(ctx, true) // drain logs failures.
+			} else if c.onUnrecordedTurnCompleted != nil && settledTurnState(event) == domain.TurnStateCompleted &&
+				(event.ProviderConversationID == "" || event.ProviderConversationID == c.conv.ProviderConversationID()) {
+				// Off this goroutine: it holds sendMu, which would make the check
+				// skip a stale endpoint's refresh.
+				c.bgWG.Go(c.onUnrecordedTurnCompleted)
 			} else if !c.busy() {
 				c.requestEndpointRefreshLocked(false)
 			}

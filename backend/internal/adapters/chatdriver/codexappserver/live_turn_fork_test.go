@@ -43,8 +43,18 @@ func TestReconnectReportsATurnOfItsOwnThread(t *testing.T) {
 				t.Fatalf("Reconnect: %v", err)
 			}
 			defer func() { _ = conv.Close() }()
-			if got := conv.(ports.ChatLiveTurnReporter).LiveTurnActive(); got != tc.want {
+			live := conv.(ports.ChatLiveTurnReporter)
+			if got := live.LiveTurnActive(); got != tc.want {
 				t.Fatalf("LiveTurnActive() = %v, want %v", got, tc.want)
+			}
+			if !tc.want {
+				return
+			}
+			// The queue is asked again on this event, so the turn must be gone by then.
+			srv.push(`{"method":"turn/completed","params":{"threadId":"thread-survived","turn":{"id":"own-turn","status":"completed"}}}`)
+			nextEvent(t, conv.Events(), ports.ChatEventTurnCompleted)
+			if live.LiveTurnActive() {
+				t.Fatal("LiveTurnActive() = true after the turn completed")
 			}
 		})
 	}
