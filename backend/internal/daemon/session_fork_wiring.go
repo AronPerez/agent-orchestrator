@@ -398,11 +398,10 @@ func (n prMovedNotice) tell(ctx context.Context, from, to domain.SessionID, pr d
 		n.log.Warn("session fork: tell session its PR moved", "session", from, "pr", pr.URL, "err", err)
 		return
 	}
-	if clientID == "" {
-		return
-	}
+	// An empty id records a send that cannot be read back, which ends any notice
+	// still owed, so it is not sent again.
 	if err := n.track(ctx, pr.URL, from, to, clientID); err != nil {
-		n.log.Warn("session fork: keep the PR moved notice until it arrives", "session", from, "pr", pr.URL, "err", err)
+		n.log.Warn("session fork: record the PR moved notice", "session", from, "pr", pr.URL, "err", err)
 	}
 }
 

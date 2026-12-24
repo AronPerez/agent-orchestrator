@@ -25,6 +25,9 @@ const (
 	// lostNoticeLimit is how many times one notice may be closed unread before
 	// AO stops sending it for that fact.
 	lostNoticeLimit = 3
+	// wakeFailedPrefix starts the error of a turn whose session could not wake
+	// (service/chat/hibernate.go); such a turn never reached the agent.
+	wakeFailedPrefix = "could not wake the agent: "
 	// movedResendWait is how long a "pull request moved" resend has to record
 	// itself before it is tried again. Longer than the sender's own budget.
 	movedResendWait = 5 * time.Minute
@@ -62,10 +65,20 @@ func (m *Manager) SetPRMovedResender(resend PRMovedResender) {
 	m.prMovedResend = resend
 }
 
-// noticeLost reports that a turn closed without ever starting, the rule review
-// comment notices follow. A cancelled turn was withdrawn and stays gone.
-func noticeLost(turn domain.TurnState, started bool) bool {
-	return !started && (turn == domain.TurnStateFailed || turn == domain.TurnStateInterrupted)
+// noticeLost reports that a turn closed without the agent ever receiving it.
+// Other failures may have reached the agent, so they count as delivered: a
+// notice is better missed than given twice. A cancelled turn was withdrawn.
+func noticeLost(turn domain.TurnState, failure string, started bool) bool {
+	if started {
+		return false
+	}
+	switch turn {
+	case domain.TurnStateInterrupted:
+		return true
+	case domain.TurnStateFailed:
+		return failure == domain.TurnErrorNeverDelivered || strings.HasPrefix(failure, wakeFailedPrefix)
+	}
+	return false
 }
 
 // noticeFact is what a notice is about, so that its tries are counted per
@@ -272,12 +285,12 @@ const (
 )
 
 func readOwedFate(ctx context.Context, chat reviewNoticeChatStore, owed owedNotice) (owedFate, error) {
-	turn, _, started, found, err := chat.ReviewNoticeChatDelivery(ctx, owed.Session, owed.ClientID)
+	turn, failure, started, found, err := chat.ReviewNoticeChatDelivery(ctx, owed.Session, owed.ClientID)
 	// Not found may be a message still waiting for a controller handoff.
 	if err != nil || !found || turn == domain.TurnStateQueued {
 		return owedWaits, err
 	}
-	if !noticeLost(turn, started) {
+	if !noticeLost(turn, failure, started) {
 		return owedDone, nil
 	}
 	return owedLost, nil
@@ -318,8 +331,9 @@ func (m *Manager) pruneOwed(ctx context.Context, prURL string, nudges []pendingN
 	return m.persistPRSignaturesLocked(ctx, prURL)
 }
 
-// TrackMovedNotice records that from's Chat has the "pull request moved" notice
-// about prURL, now to's, queued under clientID.
+// TrackMovedNotice records a sent "pull request moved" notice to from about
+// prURL, now to's. clientID names the message queued in from's Chat. It is empty
+// for a send that cannot be read back, such as a paste: nothing is owed then.
 func (m *Manager) TrackMovedNotice(ctx context.Context, prURL string, from, to domain.SessionID, clientID string) error {
 	key := movedNoticeKeyPrefix + prURL + ":" + string(from)
 	defer m.react.lockKey(key)()
@@ -328,6 +342,12 @@ func (m *Manager) TrackMovedNotice(ctx context.Context, prURL string, from, to d
 	if err := m.ensurePRLoadedLocked(ctx, prURL); err != nil {
 		return err
 	}
-	m.oweNoticeLocked(key, string(to), from, clientID)
+	if clientID != "" {
+		m.oweNoticeLocked(key, string(to), from, clientID)
+	} else if _, owed := m.react.owed[key]; owed {
+		delete(m.react.owed, key)
+	} else {
+		return nil
+	}
 	return m.persistPRSignaturesLocked(ctx, prURL)
 }

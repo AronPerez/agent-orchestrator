@@ -20,26 +20,33 @@ func (s movedSessions) GetSession(_ context.Context, id domain.SessionID) (domai
 }
 
 // A Chat notice can be closed before the agent reads it, so it is sent under an
-// id the lifecycle can read its delivery back from.
-func TestPRMovedNoticeIsTrackedForAChat(t *testing.T) {
+// id the lifecycle can read its delivery back from. Any other send that worked
+// is recorded with no id, which ends a notice still owed, so it is not repeated.
+func TestPRMovedNoticeIsRecordedOnceSent(t *testing.T) {
 	const url = "https://github.com/acme/repo/pull/7"
 	sendFailed := errors.New("send failed")
 	for _, tc := range []struct {
-		name    string
-		mode    domain.SessionMode
-		sendErr error
-		queued  bool
-		tracked bool
+		name     string
+		mode     domain.SessionMode // empty: the sender cannot be read
+		sendErr  error
+		queued   bool
+		recorded bool
 	}{
-		{name: "running chat", mode: domain.SessionModeChat, tracked: true},
-		{name: "sleeping chat", mode: domain.SessionModeChat, sendErr: chatsvc.ErrNoController, queued: true, tracked: true},
+		{name: "running chat", mode: domain.SessionModeChat, recorded: true},
+		{name: "sleeping chat", mode: domain.SessionModeChat, sendErr: chatsvc.ErrNoController, queued: true, recorded: true},
 		{name: "failed send", mode: domain.SessionModeChat, sendErr: sendFailed},
-		{name: "terminal", mode: domain.SessionModeTUI},
+		{name: "terminal", mode: domain.SessionModeTUI, recorded: true},
+		{name: "unreadable sender", recorded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var sentID, queuedID, trackedID string
+			recorded := false
+			sessions := movedSessions{}
+			if tc.mode != "" {
+				sessions["w-0"] = domain.SessionRecord{ID: "w-0", Mode: tc.mode}
+			}
 			notice := prMovedNotice{
-				sessions: movedSessions{"w-0": {ID: "w-0", Mode: tc.mode}},
+				sessions: sessions,
 				log:      slog.Default(),
 				send: func(ctx context.Context, _ domain.SessionID, _ string) error {
 					sentID = ports.ClientMessageIDFromContext(ctx)
@@ -53,7 +60,7 @@ func TestPRMovedNoticeIsTrackedForAChat(t *testing.T) {
 					if prURL != url || from != "w-0" || to != "w-1" {
 						t.Fatalf("tracked %s from %s to %s", prURL, from, to)
 					}
-					trackedID = clientID
+					recorded, trackedID = true, clientID
 					return nil
 				},
 			}
@@ -66,8 +73,8 @@ func TestPRMovedNoticeIsTrackedForAChat(t *testing.T) {
 			if tc.queued && queuedID != sentID {
 				t.Fatalf("queued under %q, sent under %q", queuedID, sentID)
 			}
-			if tc.tracked != (trackedID != "") || (tc.tracked && trackedID != sentID) {
-				t.Fatalf("tracked %q, sent %q", trackedID, sentID)
+			if recorded != tc.recorded || (recorded && trackedID != sentID) {
+				t.Fatalf("recorded = %v as %q, sent %q", recorded, trackedID, sentID)
 			}
 		})
 	}

@@ -91,7 +91,6 @@ func TestLostNoticeIsSentAgain(t *testing.T) {
 		{"closed before delivery", domain.TurnStateFailed, domain.TurnErrorNeverDelivered},
 		{"wake failed", domain.TurnStateFailed, "could not wake the agent: provider exited"},
 		{"stopped", domain.TurnStateInterrupted, ""},
-		{"failed before it started", domain.TurnStateFailed, "conversation: steer delivery uncertain"},
 	}
 	for _, tc := range lostNotices {
 		for _, closed := range closes {
@@ -119,7 +118,7 @@ func TestLostNoticeIsSentAgain(t *testing.T) {
 	}
 }
 
-// A turn that started, ran or was withdrawn is not sent again.
+// Anything that may have reached the agent, or was withdrawn, is not sent again.
 func TestReceivedNoticeIsNotSentAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -130,6 +129,7 @@ func TestReceivedNoticeIsNotSentAgain(t *testing.T) {
 		{"running", domain.TurnStateRunning, "", false},
 		{"failed after it started", domain.TurnStateFailed, "controller ended before the turn completed", true},
 		{"stopped after it started", domain.TurnStateInterrupted, "", true},
+		{"uncertain steer", domain.TurnStateFailed, "conversation: steer delivery uncertain", false},
 		{"recovered", domain.TurnStateRecovered, "", false},
 		{"removed by the user", domain.TurnStateCancelled, "", false},
 	} {
@@ -314,6 +314,36 @@ func TestLostMovedNoticeIsSentAgain(t *testing.T) {
 			t.Fatalf("resends = %d, want %d", *resends, lostNoticeLimit-1)
 		}
 		f.wantOwed(false, "gave up")
+	})
+
+	// A paste cannot be read back, so the sender records it with no message id.
+	t.Run("pasted into the terminal, once", func(t *testing.T) {
+		f, _ := setup(t)
+		lose(f, firstID)
+		from := f.st.sessions["w-0"]
+		from.Mode = domain.SessionModeTUI
+		f.st.sessions["w-0"] = from
+
+		now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
+		m := New(f.st, f.relay)
+		m.clock = func() time.Time { return now }
+		pastes := 0
+		m.SetPRMovedResender(func(ctx context.Context, from, to domain.SessionID, pr domain.PullRequest) {
+			pastes++
+			if err := m.TrackMovedNotice(ctx, pr.URL, from, to, ""); err != nil {
+				t.Fatal(err)
+			}
+		})
+		for range 3 {
+			if err := m.ApplyPRObservation(ctx, "w-1", ports.PRObservation{Fetched: true, URL: donePR}); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(movedResendWait)
+		}
+		if pastes != 1 {
+			t.Fatalf("pastes = %d, want 1", pastes)
+		}
+		f.wantOwed(false, "pasted")
 	})
 
 	t.Run("tried again when the resend did not go out", func(t *testing.T) {
