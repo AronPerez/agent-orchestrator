@@ -21,6 +21,8 @@
 	"issueArtifact.adding": "正在添加…",
 	"chat.a2ui.unavailable": "无法显示界面“{{title}}”。",
 	"chat.archived.placeholder": "发送消息即可恢复此会话",
+	"chat.notDelivered.to": "未能送达 <session>{{name}}</session>",
+	"chat.notDelivered.turn": "未送达：智能体先停止了",
 	"chat.fileCard.patchTruncated": "此补丁超过了 Orchestrator 存储的长度，因此提前截断。完整的更改在工作树和本轮的差异中。",
 	"chat.fileCard.lineAdded": "新增",
 	"chat.fileCard.lineRemoved": "删除",
