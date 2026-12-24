@@ -73,6 +73,53 @@ func TestBuildSystemPrompt_WorkerIncludesRulesAndOrchestrator(t *testing.T) {
 	}
 }
 
+// trackedTaskText is the approved wording, written out here so that a change to
+// the prompt's copy fails.
+const trackedTaskText = "When you hand the project's orchestrator a piece of work and need to know whether it was picked up and finished, use `ao task start \"<brief>\"` and follow it with `ao task status <task-id>`. Use `ao send` for notes, answers and reports."
+
+// The daemon refuses `ao task start` to a V2 worker under an orchestrator, so
+// only a V1 worker is told about it.
+func TestBuildSystemPrompt_OnlyAV1WorkerWithAnOrchestratorLearnsWhenToStartATrackedTask(t *testing.T) {
+	for _, chat := range []bool{false, true} {
+		for _, startedByUser := range []bool{false, true} {
+			for _, parentID := range []string{"", "mer-orchestrator", "mer-2"} {
+				cfg := systemPromptConfig{
+					Role:                  sessionPromptRoleWorker,
+					Project:               promptProject{ID: "mer", Name: "Mercury"},
+					OrchestratorSessionID: "mer-orchestrator",
+					Chat:                  chat,
+					StartedByUser:         startedByUser,
+					ParentSessionID:       parentID,
+				}
+				got := buildSystemPromptText(cfg)
+				if n := strings.Count(got, trackedTaskText); n != 1 {
+					t.Fatalf("v1 chat=%v startedByUser=%v parent=%q: tracked task text appears %d times, want 1:\n%s", chat, startedByUser, parentID, n, got)
+				}
+				cfg.V2 = true
+				if got := buildSystemPromptText(cfg); strings.Contains(got, "ao task start") {
+					t.Fatalf("v2 chat=%v startedByUser=%v parent=%q: prompt tells it to start a tracked task:\n%s", chat, startedByUser, parentID, got)
+				}
+			}
+		}
+	}
+}
+
+func TestBuildSystemPrompt_SessionsWithNoOrchestratorToHandWorkToOmitTheTrackedTaskText(t *testing.T) {
+	project := promptProject{ID: "mer", Name: "Mercury"}
+	for name, cfg := range map[string]systemPromptConfig{
+		"orchestrator": {Role: sessionPromptRoleOrchestrator, Project: project},
+		"solo worker":  {Role: sessionPromptRoleWorker, Project: project},
+		"standalone":   {Role: sessionPromptRoleWorker, Standalone: true, OrchestratorSessionID: "mer-orchestrator"},
+	} {
+		for _, v2 := range []bool{false, true} {
+			cfg.V2 = v2
+			if got := buildSystemPromptText(cfg); strings.Contains(got, "ao task start") {
+				t.Errorf("%s v2=%v: prompt tells it to start a tracked task:\n%s", name, v2, got)
+			}
+		}
+	}
+}
+
 func TestSystemPromptGuardAllowsHighLevelRoleAndBehaviorSummary(t *testing.T) {
 	got := systemPromptGuard()
 	for _, want := range []string{
