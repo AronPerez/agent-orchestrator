@@ -123,6 +123,9 @@ func (m *Manager) runBackgroundTask(ctx context.Context, id domain.SessionID, sy
 	if rec.IsTerminated {
 		return "", errors.Errorf("session %s is terminated", id)
 	}
+	if err := m.checkOneOffRun(ctx, rec.ProjectID, rec.Harness); err != nil {
+		return "", err
+	}
 	content := m.taskNamingAttachments(ctx, id, attachments)
 	if strings.TrimSpace(prompt) == "" && len(content) == 0 {
 		return "", errors.New("background task prompt is empty")
