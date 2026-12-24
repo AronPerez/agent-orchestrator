@@ -74,14 +74,14 @@ func TestSessionOptionsForwardsEffortAsOMPEffortOption(t *testing.T) {
 			settings: ports.ChatTurnSettings{Effort: "high"},
 			// OMP ACP advertises "thinking" (category: thought_level), not
 			// "effort" or "thought_level".
-			want: []acpdriver.SessionOption{{ID: "thinking", Value: "high"}},
+			want: []acpdriver.SessionOption{{ID: "thinking", Value: "high", SkipInternalError: "Unknown ACP thinking level:"}},
 		},
 		{
 			name:     "model and effort",
 			settings: ports.ChatTurnSettings{Model: "zai/glm-5.2", Effort: "medium"},
 			want: []acpdriver.SessionOption{
 				{ID: "model", Value: "zai/glm-5.2"},
-				{ID: "thinking", Value: "medium"},
+				{ID: "thinking", Value: "medium", SkipInternalError: "Unknown ACP thinking level:"},
 			},
 		},
 		{

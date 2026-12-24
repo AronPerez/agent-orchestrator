@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,25 +16,6 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 )
-
-func TestMain(m *testing.M) {
-	if len(os.Args) >= 8 && os.Args[1] == "chat-host" {
-		if os.Args[5] != string(persistenthost.ProtocolACP) || os.Args[7] != "--" {
-			os.Exit(2)
-		}
-		err := persistenthost.Run(context.Background(), persistenthost.Config{
-			SessionID: os.Args[2], DataDir: os.Args[3], Workdir: os.Args[4],
-			Env: os.Environ(), Argv: os.Args[8:], Protocol: persistenthost.ProtocolACP,
-			OwnershipFingerprint: os.Args[6],
-		})
-		if err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
-	os.Exit(m.Run())
-}
 
 // Run explicitly with AO_LIVE_OPENCODE_ACP=1. It uses the user's existing
 // OpenCode executable, configuration, providers, and credentials; CI never
