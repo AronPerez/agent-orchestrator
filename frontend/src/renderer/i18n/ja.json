@@ -643,7 +643,7 @@
 	"session.contract.minutesLeft": "残り {{count}} 分",
 	"session.contract.hoursLeft": "残り {{count}} 時間",
 	"session.contract.daysLeft": "残り {{count}} 日",
-	"session.contract.timeboxElapsed": "タイムボックス終了",
+	"session.contract.timeboxElapsed": "制限時間に達しました",
 	"session.importedNotOpened": "インポート済み・まだ開いていません",
 	"session.turnFailed": "ターンが失敗しました",
 	"session.turnFailure.modelUnavailable": "このアカウントではモデルを利用できません",

@@ -663,7 +663,7 @@
 	"session.contract.minutesLeft": "Осталось {{count}} мин.",
 	"session.contract.hoursLeft": "Осталось {{count}} ч.",
 	"session.contract.daysLeft": "Осталось {{count}} дн.",
-	"session.contract.timeboxElapsed": "Таймбокс истёк",
+	"session.contract.timeboxElapsed": "Лимит времени достигнут",
 	"session.importedNotOpened": "Импортирован, ещё не открыт",
 	"session.turnFailed": "Ход не удался",
 	"session.turnFailure.modelUnavailable": "Модель недоступна для этой учётной записи",
