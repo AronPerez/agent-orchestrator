@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -280,6 +281,34 @@ func said(child, id, text string) RecordedUpdate {
 	return RecordedUpdate{Launch: "launch", Child: child, Update: &acpsdk.SessionUpdate{AgentMessageChunk: &acpsdk.SessionUpdateAgentMessageChunk{
 		MessageId: &id, Content: acpsdk.TextBlock(text),
 	}}}
+}
+
+// awaitingReader notes what it was asked, in order.
+type awaitingReader struct{ calls []string }
+
+func (r *awaitingReader) Read(context.Context) ([]RecordedUpdate, error) {
+	r.calls = append(r.calls, "read")
+	return nil, nil
+}
+
+func (*awaitingReader) Busy() bool { return false }
+
+func (r *awaitingReader) AwaitPrompt() { r.calls = append(r.calls, "await") }
+
+// A reader is told to wait for a prompt on the first read after a turn's last
+// one. A new reader, as after a reattach to a running turn, is not.
+func TestRecordReaderAwaitsAPromptOnlyAfterATurnEnded(t *testing.T) {
+	reader := &awaitingReader{}
+	conv, follower := recordTestConversation("turn-1", 4, reader)
+	conv.readSubagentRecords(context.Background(), follower, "turn-1")
+	conv.drainSubagentRecords()
+	conv.activeTurn = "turn-2"
+	conv.readSubagentRecords(context.Background(), follower, "turn-2")
+	conv.readSubagentRecords(context.Background(), follower, "turn-2")
+
+	if got, want := strings.Join(reader.calls, " "), "read read await read read"; got != want {
+		t.Fatalf("reader calls = %q, want %q", got, want)
+	}
 }
 
 func TestRecordPollDoesNotStartWhileTheTurnSettles(t *testing.T) {

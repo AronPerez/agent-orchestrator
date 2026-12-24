@@ -113,6 +113,8 @@ type recordReader struct {
 	// belonged to an earlier turn and is never filed on this one.
 	turnSeq int64
 	turnAt  int64
+	// awaiting is set from the end of a turn until the next prompt is read.
+	awaiting bool
 	// launchCalls are the parent's launch call ids; launchOf maps a child's
 	// name to the launch that started it.
 	launchCalls map[string]bool
@@ -167,6 +169,9 @@ func (r *recordReader) current(child *childLog) bool {
 }
 
 func (r *recordReader) Busy() bool {
+	if r.awaiting {
+		return false
+	}
 	for _, child := range r.order {
 		if child.launch == "" {
 			continue
@@ -207,6 +212,10 @@ func (r *recordReader) Read(ctx context.Context) ([]acpdriver.RecordedUpdate, er
 			r.parentEvent(event)
 		}
 	}
+	// The children's logs stay unread, so nothing of the new turn is lost.
+	if r.awaiting {
+		return nil, nil
+	}
 	var out []acpdriver.RecordedUpdate
 	for _, child := range r.order {
 		if child.launch == "" {
@@ -229,10 +238,14 @@ func (r *recordReader) Read(ctx context.Context) ([]acpdriver.RecordedUpdate, er
 	return out, nil
 }
 
+// AwaitPrompt holds the records back until a new prompt is in the parent's log:
+// until then, whatever is unread belongs to the turn that ended.
+func (r *recordReader) AwaitPrompt() { r.awaiting = true }
+
 // startTurn moves the turn's start to a new prompt. What was waiting from the
 // turn before is that turn's: it is never filed on this one.
 func (r *recordReader) startTurn(event deepseekharness.NativeHistoryEvent) {
-	r.turnSeq, r.turnAt = event.Seq, event.Time
+	r.turnSeq, r.turnAt, r.awaiting = event.Seq, event.Time, false
 	for _, child := range r.order {
 		child.ends = nil
 		child.runs, child.endCount, child.released = 0, 0, 0
