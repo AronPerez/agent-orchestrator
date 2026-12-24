@@ -26,7 +26,7 @@ const (
 
 const (
 	stallNudgeMessage = "You stopped without reporting. Continue working, or report done, stuck, or needs input."
-	timeboxMessage    = "Your timebox has ended. Wrap up the current safe step and report done, stuck, or needs input now."
+	timeboxMessage    = "You have reached your time limit. Wrap up the current safe step and report done, stuck, or needs input now."
 )
 
 // Store supplies the durable facts and narrowly fenced writes used by the

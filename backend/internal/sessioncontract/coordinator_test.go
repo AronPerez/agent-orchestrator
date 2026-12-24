@@ -3,6 +3,7 @@ package sessioncontract
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -340,6 +341,9 @@ func TestEvaluateSessionExpiresTimeboxExactlyOnce(t *testing.T) {
 	result, err := c.EvaluateSession(context.Background(), id)
 	if err != nil || result.Action != ActionLimitHit || store.sessions[id].ContractOutcome != domain.SessionContractOutcomeLimitHit || len(nudger.calls) != 1 {
 		t.Fatalf("first result=%+v session=%+v calls=%v err=%v", result, store.sessions[id], nudger.calls, err)
+	}
+	if want := " You have reached your time limit. Wrap up the current safe step and report done, stuck, or needs input now."; !strings.HasSuffix(nudger.calls[0], want) {
+		t.Fatalf("prompt = %q, want it to end with %q", nudger.calls[0], want)
 	}
 	result, err = c.EvaluateSession(context.Background(), id)
 	if err != nil || result.Action != ActionNone || len(nudger.calls) != 1 {
