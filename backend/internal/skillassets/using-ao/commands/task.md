@@ -198,6 +198,25 @@ A terminal (TUI) worker is read from its recorded turns the same way. One whose
 agent records no turns never reads `done`, so the task stays `running`; check
 that worker with `ao session get <id>`.
 
+A Chat orchestrator may ask the user before it starts a team for a task, with a
+decision call (reference `goal-staffing`) whose options are "Start the team" and
+"Do not start". That call keeps the task open after the orchestrator's turn ends:
+
+- `needs_input` while the call is unanswered. Answer it in Decisions.
+- `queued` once it is answered to go ahead, until the answer reaches the
+  orchestrator; then the turn that got it, and the workers that turn starts,
+  count for the task as above.
+- `failed` after "Do not start" or a dismissal with no worker started. Changing
+  the answer to "Start the team" opens the task again.
+- `failed` if the orchestrator is archived or replaced while the call is
+  unanswered, or before the answer reaches it, with no worker started. A later
+  answer is sent on marked stale and starts nothing, as is one for a task whose
+  turn was stopped.
+
+A waiting task has no running turn, so Stop cannot stop it: answer "Do not
+start", dismiss the call, or end the orchestrator. A host too old to record which
+turn asked reads the task `done` when that turn ends.
+
 ## Reading the result
 
 - `fix` is set when the cause is known. For `needs_input` it names the session

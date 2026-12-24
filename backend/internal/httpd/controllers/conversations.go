@@ -120,6 +120,9 @@ type ConversationsController struct {
 	// Tasks serves task status through Root. Nil answers the route 501.
 	Tasks TaskStatusFunc
 	Root  http.Handler
+	// Staffing reads a task's team requests for callers that cannot read the
+	// ledger themselves. Nil leaves them out.
+	Staffing domain.StaffingReader
 	// DecisionCards answers decision cards (request ids with
 	// domain.DecisionCardRequestPrefix) through the ledger, never the agent.
 	// Nil leaves them unanswerable here.

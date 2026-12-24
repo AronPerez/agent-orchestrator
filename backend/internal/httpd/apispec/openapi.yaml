@@ -7002,6 +7002,16 @@ paths:
           description: Comma-separated call ids to look up, at most 100; unknown ids
             are left out. Takes precedence over q and scope.
           type: string
+      - description: 'Comma-separated turn ids: list the team requests raised from
+          them. Takes precedence over ids, q and scope. An older service ignores it,
+          so skip calls whose originTurnId does not match.'
+        in: query
+        name: originTurnId
+        schema:
+          description: 'Comma-separated turn ids: list the team requests raised from
+            them. Takes precedence over ids, q and scope. An older service ignores
+            it, so skip calls whose originTurnId does not match.'
+          type: string
       responses:
         "200":
           content:
@@ -35184,6 +35194,12 @@ components:
           type: string
         decided:
           $ref: '#/components/schemas/DecisionDecidedResponse'
+        deliveredAnswerEntryIds:
+          description: Answer entries already sent to a session. Set only when listing
+            by originTurnId.
+          items:
+            type: string
+          type: array
         deliveredFallback:
           type: boolean
         deliveredTo:
@@ -35221,6 +35237,10 @@ components:
           items:
             $ref: '#/components/schemas/DecisionOptionPayload'
           type: array
+        originTurnId:
+          description: 'Set on a team request: the turn of the raising session that
+            asked it.'
+          type: string
         outcome:
           type: string
         outcomeAt:

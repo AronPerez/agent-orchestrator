@@ -198,6 +198,7 @@ type DecisionRaisedPayload struct {
 	Options          []DecisionOption `json:"options"`
 	Links            []DecisionLink   `json:"links,omitempty"`
 	Reference        string           `json:"reference,omitempty"`
+	OriginTurnID     string           `json:"originTurnId,omitempty"`
 	Page             *DecisionPageRef `json:"page,omitempty"`
 	ProjectID        ProjectID        `json:"projectId,omitempty"`
 	ProjectName      string           `json:"projectName,omitempty"`
@@ -242,9 +243,9 @@ func (p DecisionRaisedPayload) EffectiveUrgency() string {
 }
 
 // SingleAnswerOnly reports whether this kind of call takes one answer whatever
-// Choose says: a result review or a plan approval.
+// Choose says: a result review, a plan approval or a team request.
 func (p DecisionRaisedPayload) SingleAnswerOnly() bool {
-	return p.Result != nil || p.Reference == PlanFirstDecisionReference
+	return p.Result != nil || p.Reference == PlanFirstDecisionReference || IsGoalStaffingCall(p)
 }
 
 // DecisionChoiceOption, DecisionChoiceOther and DecisionChoiceSeveral

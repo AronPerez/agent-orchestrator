@@ -150,6 +150,7 @@ type DecisionCallResponse struct {
 	RecommendWhy      string                  `json:"recommendWhy,omitempty" description:"One line on why the recommended option is recommended. Absent on calls raised without one."`
 	Links             []DecisionLinkPayload   `json:"links"`
 	Reference         string                  `json:"reference,omitempty"`
+	OriginTurnID      string                  `json:"originTurnId,omitempty" description:"Set on a team request: the turn of the raising session that asked it."`
 	ProjectID         string                  `json:"projectId,omitempty"`
 	ProjectName       string                  `json:"projectName,omitempty"`
 	StreamSessionID   string                  `json:"streamSessionId,omitempty"`
@@ -192,6 +193,8 @@ type DecisionCallResponse struct {
 	// Decided is set when the call is a decision a session made on the
 	// person's behalf. Its title is what was decided and its context why.
 	Decided *DecisionDecidedResponse `json:"decided,omitempty"`
+	// DeliveredAnswerEntryIDs is filled only when calls are listed by originTurnId.
+	DeliveredAnswerEntryIDs []string `json:"deliveredAnswerEntryIds,omitempty" description:"Answer entries already sent to a session. Set only when listing by originTurnId."`
 }
 
 // DecisionDecidedResponse is what a decision made on the person's behalf
@@ -269,10 +272,11 @@ type DecisionObserveResponse struct {
 
 // ListDecisionsQuery selects a decision scope or full-text search.
 type ListDecisionsQuery struct {
-	Scope string `query:"scope,omitempty" enum:"mine,needs_you,decided" description:"Which calls to list. Defaults to needs_you. Ignored when q is given."`
-	Q     string `query:"q,omitempty" description:"Search words. When given, the response is the search result."`
-	Limit int    `query:"limit,omitempty" minimum:"1" description:"Most search results to return. Defaults to 20; values above 100 are capped. Ignored when q is absent."`
-	IDs   string `query:"ids,omitempty" description:"Comma-separated call ids to look up, at most 100; unknown ids are left out. Takes precedence over q and scope."`
+	Scope        string `query:"scope,omitempty" enum:"mine,needs_you,decided" description:"Which calls to list. Defaults to needs_you. Ignored when q is given."`
+	Q            string `query:"q,omitempty" description:"Search words. When given, the response is the search result."`
+	Limit        int    `query:"limit,omitempty" minimum:"1" description:"Most search results to return. Defaults to 20; values above 100 are capped. Ignored when q is absent."`
+	IDs          string `query:"ids,omitempty" description:"Comma-separated call ids to look up, at most 100; unknown ids are left out. Takes precedence over q and scope."`
+	OriginTurnID string `query:"originTurnId,omitempty" description:"Comma-separated turn ids: list the team requests raised from them. Takes precedence over ids, q and scope. An older service ignores it, so skip calls whose originTurnId does not match."`
 }
 
 // DecisionBoardResponse is the Decisions page snapshot: every active call plus
