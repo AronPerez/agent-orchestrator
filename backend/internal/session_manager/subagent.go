@@ -495,7 +495,10 @@ func (m *Manager) checkSubagentHealth(ctx context.Context, rec domain.SessionRec
 	if errors.Is(err, persistenthost.ErrIncompatible) {
 		return m.stopIncompatibleSubagent(ctx, rec)
 	}
-	if errors.Is(err, ports.ErrChatHostNotRunning) || errors.Is(err, ErrSubagentInvalid) || errors.Is(err, ErrIncompleteHandle) {
+	if errors.Is(err, ports.ErrChatHostNotRunning) {
+		return m.recordAgentLost(ctx, rec)
+	}
+	if errors.Is(err, ErrSubagentInvalid) || errors.Is(err, ErrIncompleteHandle) {
 		return m.recordAgentExited(ctx, rec)
 	}
 	return err
