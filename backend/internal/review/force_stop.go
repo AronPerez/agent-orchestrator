@@ -35,6 +35,9 @@ func (h forceStopHooks) tree() proctree.Hooks {
 // capturedProcess is one reviewer process.
 type capturedProcess = proctree.Process
 
+// errOutlived reports processes still there after a kill that ran to its end.
+var errOutlived = errors.New("reviewer processes not confirmed gone after force-stop")
+
 // forceStopState remembers, per reviewer handle, the captured processes a
 // force-stop could not confirm gone. A retry cannot rediscover them: the
 // first attempt already tore down the runtime that knew their roots.
@@ -79,8 +82,9 @@ func (l *agentLauncher) forceStopHooks() forceStopHooks {
 // stop is confirmed only once every captured process is gone. A process whose
 // identity cannot be read is never killed and never counted as gone.
 // Processes not yet confirmed gone are carried into the next attempt. A tree
-// holding this service is refused: the runtime stays, and nothing is killed once
-// this service is seen in the tree.
+// holding this service is refused, and nothing is killed once it is seen there.
+// The runtime may be what holds it, so the runtime is torn down only after a
+// kill that ran to its end.
 func (l *agentLauncher) ForceStop(ctx context.Context, handleID string) (bool, error) {
 	if handleID == "" {
 		return true, nil
@@ -117,8 +121,9 @@ func (l *agentLauncher) ForceStop(ctx context.Context, handleID string) (bool, e
 	// Kill the whole tree before tearing the runtime down, so nothing it
 	// spawns can outlive the ownership roots unseen.
 	stopped, err := l.stopCaptured(ctx, handleID, tree, hooks)
-	if errors.Is(err, proctree.ErrHoldsSelf) {
-		// The runtime may be what holds this service now.
+	// A kill that stopped short cannot say whether this service runs under the
+	// runtime now.
+	if err != nil && !errors.Is(err, errOutlived) {
 		return false, err
 	}
 	destroyErr := l.runtime.Destroy(ctx, handle)
@@ -181,7 +186,7 @@ func (l *agentLauncher) stopCaptured(ctx context.Context, handleID string, tree 
 		for _, p := range remaining {
 			pids = append(pids, p.PID)
 		}
-		return false, errors.Errorf("reviewer processes not confirmed gone after force-stop: %v", pids)
+		return false, errors.Errorf("%w: %v", errOutlived, pids)
 	}
 	return true, nil
 }

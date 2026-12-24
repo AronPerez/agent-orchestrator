@@ -296,6 +296,66 @@ func TestForceStopKillsNothingWhenThisServiceShowsUpAtTheKill(t *testing.T) {
 	}
 }
 
+// A kill that could not read the processes cannot tell whether this service is
+// one of them, so the runtime stays up for a later pass.
+func TestForceStopKeepsTheRuntimeWhenTheKillCannotReadTheProcesses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		canStop bool
+		// before is how many readings come ahead of the kill's.
+		before int
+		spoil  func(map[int]procmem.Identity) (map[int]procmem.Identity, error)
+	}{
+		// The reading ends at the unreadable process, before it reaches this one.
+		"an unreadable process hides this service": {before: 2, spoil: func(identities map[int]procmem.Identity) (map[int]procmem.Identity, error) {
+			identities[9000003] = procmem.Identity{PPID: 9000001}
+			identities[os.Getpid()] = procmem.Identity{PPID: 9000003, Start: "service"}
+			return identities, nil
+		}},
+		"the reading fails": {canStop: true, before: 4, spoil: func(map[int]procmem.Identity) (map[int]procmem.Identity, error) {
+			return nil, errors.New("no reading")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, rt, table := reviewerOverService(tc.canStop)
+			readings := 0
+			l.forceStop.identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
+				identities, err := table.identities(ctx)
+				delete(identities, os.Getpid())
+				if readings++; readings > tc.before {
+					return tc.spoil(identities)
+				}
+				return identities, err
+			}
+			stopped, err := l.ForceStop(context.Background(), "review-mer-1")
+			if stopped || err == nil {
+				t.Fatalf("ForceStop = %v, %v; want it not confirmed", stopped, err)
+			}
+			if len(table.killed) != 0 || rt.destroyed != "" {
+				t.Fatalf("killed %v, tore down %q; want nothing ended", table.killed, rt.destroyed)
+			}
+			if kept := l.stops.take("review-mer-1"); len(kept) != 2 {
+				t.Fatalf("kept %v for the next try, want the reviewer's two", kept)
+			}
+		})
+	}
+}
+
+// Processes that outlive a kill that could read them were all seen, so the
+// runtime is still torn down.
+func TestForceStopTearsDownTheRuntimeWhenProcessesOutliveTheKill(t *testing.T) {
+	l, rt, table := reviewerOverService(false)
+	l.forceStop.identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
+		identities, err := table.identities(ctx)
+		delete(identities, os.Getpid())
+		return identities, err
+	}
+	l.forceStop.kill = func(int) error { return nil }
+	stopped, err := l.ForceStop(context.Background(), "review-mer-1")
+	if stopped || err == nil || rt.destroyed != "review-mer-1" {
+		t.Fatalf("ForceStop = %v, %v, tore down %q; want it not confirmed and the runtime gone", stopped, err, rt.destroyed)
+	}
+}
+
 // Processes kept from an earlier attempt are killed without a fresh capture, so
 // they are checked for this service too.
 func TestKeptSurvivorsHoldingThisServiceAreNotSignalled(t *testing.T) {
