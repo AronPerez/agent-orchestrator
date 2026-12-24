@@ -130,7 +130,9 @@ func sessionOptions(settings ports.ChatTurnSettings) []acpdriver.SessionOption {
 		options = append(options, acpdriver.SessionOption{ID: "model", Value: model})
 	}
 	if effort := strings.TrimSpace(settings.Effort); effort != "" {
-		options = append(options, acpdriver.SessionOption{ID: "effort", Value: effort})
+		// Command Code answers method not found, not invalid params, for a
+		// model with no effort setting.
+		options = append(options, acpdriver.SessionOption{ID: "effort", Value: effort, Optional: true, SkipUnsupported: true})
 	}
 	return options
 }

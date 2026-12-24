@@ -6,7 +6,7 @@ const projectId = "lantern-kite";
 const sessionId = "lantern-kite-worker";
 const at = "2026-03-04T10:00:00Z";
 
-async function openNarrowChat(page: Page, { sidebar, running, planMode }: { sidebar: number; running?: boolean; planMode?: boolean }) {
+async function openNarrowChat(page: Page, { sidebar, running, planMode, sideChat }: { sidebar: number; running?: boolean; planMode?: boolean; sideChat?: boolean }) {
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await page.setViewportSize({ width: 960, height: 640 });
 	await page.addInitScript((width) => {
@@ -21,6 +21,10 @@ async function openNarrowChat(page: Page, { sidebar, running, planMode }: { side
 		const turn = (id: string, state: string) => ({ id, state, providerTurnId: id, requestedAt: at, startedAt: at, completedAt: state === "completed" ? at : undefined });
 		const message = (turnId: string, sequence: number, text: string) => ({ kind: "message", id: `m-${sequence}`, turnId, sequence, revision: 0, role: "user", origin: "human", text, streaming: false, createdAt: at, content: [] });
 		let json: unknown = { status: "ok" };
+		const side = { id: "side-1", sessionId, mainConversationId: "conversation-lantern", contextMode: "native", createdAt: at, updatedAt: at, label: "Side", state: "ready", hasWork: false, model: "copper", effort: "xhigh" };
+		if (pathname === `${conversation}/side-chats`) return route.fulfill({ json: { sides: [side] } });
+		if (pathname === `${conversation}/side-chats/side-1`) return route.fulfill({ json: { snapshot: { side, turns: [], messages: [], activities: [], latestSequence: 0, oldestSequence: 0, hasMoreBefore: false } } });
+		if (pathname.endsWith("/draft")) return route.fulfill({ json: { contentJson: "" } });
 		if (pathname.startsWith("/api/v1/agents/readiness")) json = { agents: [agentReadiness("claude-code", "Claude Code")] };
 		else if (pathname === `/api/v1/projects/${projectId}`) json = { status: "ok", project: { id: projectId, agent: "claude-code", config: { worker: { agent: "claude-code" } } } };
 		else if (pathname === `${conversation}/config-options`) {
@@ -60,12 +64,26 @@ async function openNarrowChat(page: Page, { sidebar, running, planMode }: { side
 	await page.goto(`/#/projects/${projectId}/sessions/${sessionId}`);
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
 	await expect(page.getByRole("button", { name: "Mode", exact: true })).toBeVisible({ timeout: 15_000 });
+	if (sideChat) {
+		await page.getByRole("button", { name: "Open a panel", exact: true }).click();
+		await page.getByTestId("inspector-launcher-item-sideChat").click();
+		await page.locator('[data-side-id="side-1"]').first().click();
+		const editor = page.getByRole("combobox", { name: "Side chat question", exact: true });
+		await expect(editor).toBeVisible();
+		await editor.fill("Compare the retry options");
+		const inset = await editor.evaluate((element) => {
+			const form = element.closest("form")!;
+			return document.querySelector('[data-testid="panel-inspector"]')!.getBoundingClientRect().width - form.getBoundingClientRect().width;
+		});
+		await page.getByTestId("panel-inspector").evaluate((element, width) => element.style.setProperty("--ao-inspector-w", `${width}px`), 207 + inset);
+	}
 }
 
 /** What the chat box's button row paints on top of what, and where Send sits in it. */
-function footer(page: Page) {
-	return page.evaluate(() => {
-		const tools = document.querySelector('[role="group"][aria-label="Message tools"]')!;
+function footer(page: Page, sideChat = false) {
+	return page.evaluate((sideChat) => {
+		const root = sideChat ? document.querySelector('[aria-label="Side chat question"]')!.closest("form")! : document;
+		const tools = root.querySelector('[role="group"][aria-label="Message tools"]')!;
 		const form = tools.closest("form")!.getBoundingClientRect();
 		const selector = 'button, [role="progressbar"]';
 		const controls = Array.from(tools.parentElement!.querySelectorAll(selector)).map((control) => {
@@ -92,7 +110,7 @@ function footer(page: Page) {
 		const outside = controls.filter((control) => control.right > form.right + 0.5 || control.left < form.left - 0.5).map((control) => control.name);
 		const send = controls.at(-1)!;
 		return { width: Math.round(form.width), collisions, outside, send: { name: send.name, fromRight: Math.round(form.right - send.right), fromBottom: Math.round(form.bottom - send.bottom), width: Math.round(send.right - send.left) } };
-	});
+	}, sideChat);
 }
 
 // Maximums, not exact widths: the Linux shell starts the chat 8px further right than the macOS one.
@@ -101,13 +119,14 @@ const cases = [
 	{ name: "with the widest sidebar", sidebar: 420, maxWidth: 210 },
 	{ name: "with a running turn and a queued message", sidebar: 420, maxWidth: 210, running: true },
 	{ name: "in plan mode", sidebar: 420, maxWidth: 210, planMode: true },
+	{ name: "in a side chat", sidebar: 420, maxWidth: 210, planMode: true, sideChat: true },
 ];
 
 for (const narrow of cases) {
 	test(`chat box controls stay apart ${narrow.name} @T0`, async ({ page }) => {
 		await openNarrowChat(page, narrow);
-		await expect.poll(async () => (await footer(page)).width).toBeLessThanOrEqual(narrow.maxWidth);
-		await expect.poll(() => footer(page)).toEqual({
+		await expect.poll(async () => (await footer(page, "sideChat" in narrow && narrow.sideChat)).width).toBeLessThanOrEqual(narrow.maxWidth);
+		await expect.poll(() => footer(page, "sideChat" in narrow && narrow.sideChat)).toEqual({
 			width: expect.any(Number),
 			collisions: [],
 			outside: [],

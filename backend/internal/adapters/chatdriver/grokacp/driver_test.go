@@ -132,7 +132,7 @@ func TestSessionOptions(t *testing.T) {
 	}
 	want := []acpdriver.SessionOption{
 		{ID: "model", Value: "grok-4.7"},
-		{ID: "reasoning_effort", Value: "xhigh"},
+		{ID: "reasoning_effort", Value: "xhigh", Optional: true},
 	}
 	got := sessionOptions(ports.ChatTurnSettings{Model: " grok-4.7 ", Effort: " xhigh ", Approval: ports.PermissionModeAuto})
 	if !reflect.DeepEqual(got, want) {

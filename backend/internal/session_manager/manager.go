@@ -4715,7 +4715,8 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 		rec = *intakeOwner.Session
 	}
 	if rec.Kind == domain.KindOrchestrator {
-		if err := m.stopRetiredChat(ctx, rec, true); err != nil {
+		// An ended orchestrator's waiting messages are the next one's, so this does not drop them.
+		if err := m.stopRetiredChat(ctx, rec, !rec.IsTerminated); err != nil {
 			return KillResult{}, errors.Errorf("kill %s: %w", id, err)
 		}
 	}
@@ -5092,20 +5093,16 @@ func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord,
 	if m.chat == nil || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
 		return nil
 	}
-	// Recorded while the controller is still current, so a replacement that fails
-	// later leaves the old orchestrator reading exited, not working.
-	retire := func() error {
-		if err := m.recordAgentExited(ctx, rec); err != nil {
-			return err
-		}
-		if st, ok := m.store.(orchestratorTurnStore); ok {
-			return st.CloseRetiredController(ctx, rec.ID, m.clock())
-		}
-		return nil
+	// Retired before the stop: the stop ends the agent's event stream, and that fails
+	// the queue of a controller that is still current, even when the stop is refused.
+	// What the agent already sent is written first, and the exit is recorded while the
+	// controller is current, so the old orchestrator reads exited, not working.
+	m.flushChatOutput(ctx, rec.ID)
+	if err := m.recordAgentExited(ctx, rec); err != nil {
+		return err
 	}
-	// An archive that succeeds drops unsent goals, so it retires only when refused.
-	if !archiving {
-		if err := retire(); err != nil {
+	if st, ok := m.store.(orchestratorTurnStore); ok {
+		if err := st.CloseRetiredController(ctx, rec.ID, m.clock()); err != nil {
 			return err
 		}
 	}
@@ -5122,14 +5119,10 @@ func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord,
 		err = context.DeadlineExceeded
 	}
 	if pid, gone := persistenthost.OnlyHostExited(err); gone {
-		return m.passExitedHost(ctx, rec, pid, err, archiving, retire)
+		return m.passExitedHost(ctx, rec, pid, err, archiving)
 	}
 	if err != nil {
-		err = errors.Errorf("controller stop unconfirmed: %w: %w: %w", ErrAgentStopUnconfirmed, ports.ErrChatRecoveryInconclusive, err)
-		if archiving {
-			err = errors.Join(err, retire())
-		}
-		return err
+		return errors.Errorf("controller stop unconfirmed: %w: %w: %w", ErrAgentStopUnconfirmed, ports.ErrChatRecoveryInconclusive, err)
 	}
 	err = m.recordTicketStoppedController(context.WithoutCancel(ctx), rec)
 	if err == nil && archiving {
@@ -8495,7 +8488,8 @@ func (m *Manager) sendWithConfirmationStop(
 		}
 	}
 
-	if _, coordination := domain.CoordinationDeliveryID(message); !coordination && !options.AuthoredByUser && strings.TrimSpace(message) != "" {
+	// A sender's header makes it a session's message, even when its text ends like a report's footer.
+	if _, coordination := domain.CoordinationDeliveryID(message); (!coordination || domain.HasSessionSenderHeader(message)) && !options.AuthoredByUser && strings.TrimSpace(message) != "" {
 		deliveryID := clientMessageID
 		if deliveryID == "" {
 			deliveryID = "session-send:" + m.newLaunchID()
