@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,9 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -3736,5 +3739,301 @@ func TestProviderSwitchTargetThatCannotStartIsRecheckedAndNamed(t *testing.T) {
 				t.Fatalf("failure codes = %v, want [%s]", failures.codes, tc.code)
 			}
 		})
+	}
+}
+
+func TestProviderSwitchRefreshesAOMCPServerAndSideChats(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	dataDir := t.TempDir()
+	workspace := t.TempDir()
+	wantGuide := filepath.ToSlash(filepath.Join(dataDir, "skills", "using-ao", "commands", "a2ui.md"))
+
+	mgr := sessionmanager.New(sessionmanager.Deps{DataDir: dataDir})
+	mgr.SetAOMCP(func(sessionID, _ string) (ports.ChatMCPServerConfig, bool) {
+		return ports.ChatMCPServerConfig{
+			Name:    "ao",
+			Type:    "http",
+			URL:     "http://127.0.0.1:4321/mcp/s/" + sessionID + "/ao",
+			Headers: map[string]string{"Authorization": "Bearer hmac-" + sessionID},
+		}, true
+	})
+
+	record, _, err := st.GetSession(ctx, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Harness = domain.HarnessGemini
+	record.Metadata.WorkspacePath = workspace
+	if err := st.UpdateSession(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+
+	otherServer := ports.ChatMCPServerConfig{
+		Name:    "linear",
+		Type:    "http",
+		URL:     "http://127.0.0.1:4321/mcp/s/" + string(testSession) + "/connectors/linear",
+		Env:     map[string]string{},
+		Headers: map[string]string{"Authorization": "Bearer conn-secret"},
+		Relay: &ports.ChatMCPServerConfig{
+			Name:    "linear",
+			Type:    "stdio",
+			Command: "/opt/ao-mcp",
+			Env: map[string]string{
+				"AO_MCP_RELAY_URL":           "http://127.0.0.1:4321/mcp/s/" + string(testSession) + "/connectors/linear",
+				"AO_MCP_RELAY_AUTHORIZATION": "Bearer conn-secret",
+			},
+			Headers: map[string]string{},
+		},
+	}
+
+	var (
+		mu          sync.Mutex
+		mainStarts  []ports.ChatStartConfig
+		mainResumes []ports.ChatResumeConfig
+		sideStarts  []ports.ChatStartConfig
+		sideConvs   []*fakeConversation
+		failNext    error
+		convSeq     int
+	)
+	driver := &connectedSideForkDriver{}
+	driver.start = func(cfg ports.ChatStartConfig) (ports.ChatConversation, error) {
+		mu.Lock()
+		if cfg.SessionID == testSession {
+			if failNext != nil {
+				err := failNext
+				failNext = nil
+				mu.Unlock()
+				return nil, err
+			}
+			convSeq++
+			conv := newFakeConversation()
+			conv.providerConversationID = fmt.Sprintf("main-%d", convSeq)
+			mainStarts = append(mainStarts, cfg)
+			mu.Unlock()
+			return conv, nil
+		}
+		conv := newFakeConversation()
+		conv.providerConversationID = "side-" + string(cfg.SessionID)
+		sideStarts = append(sideStarts, cfg)
+		sideConvs = append(sideConvs, conv)
+		mu.Unlock()
+		return conv, nil
+	}
+	driver.resume = func(cfg ports.ChatResumeConfig) (ports.ChatConversation, error) {
+		mu.Lock()
+		mainResumes = append(mainResumes, cfg)
+		mu.Unlock()
+		conv := newFakeConversation()
+		conv.providerConversationID = cfg.ProviderConversationID
+		return conv, nil
+	}
+
+	var ids atomic.Int64
+	svc := chatsvc.New(chatsvc.Options{
+		Store: st, Reader: fullSnapshotReader(st), Sessions: st, Drivers: fakeRegistry{driver: driver},
+		AppRunID: "switch-a2ui", DataDir: dataDir,
+		NewID: func() string { return fmt.Sprintf("sw-%d", ids.Add(1)) },
+	})
+	svc.SetTargetAOMCPBuilder(mgr)
+	svc.SetAOMCP(func(hostID, _ string) (ports.ChatMCPServerConfig, bool) {
+		return ports.ChatMCPServerConfig{
+			Name:    "ao",
+			Type:    "http",
+			URL:     "http://127.0.0.1:4321/mcp/side/" + hostID + "/ao",
+			Headers: map[string]string{"Authorization": "Bearer hmac-" + hostID},
+		}, true
+	})
+
+	initialEnv := map[string]string{
+		"AO_SESSION_ID": string(testSession),
+		"AO_RUN_FILE":   "/ao-test/running.json",
+		"AO_DATA_DIR":   dataDir,
+	}
+	initialServers := append(mgr.AOMCPServersForHarness(ctx, domain.HarnessGemini, workspace, initialEnv), otherServer)
+	if _, err := svc.Start(ctx, chatsvc.StartConfig{
+		SessionID: testSession, ProjectID: testProject, Harness: domain.HarnessGemini,
+		DataDir: dataDir, WorkspacePath: workspace, Env: initialEnv,
+		Permissions: ports.PermissionModeAuto, MCPServers: initialServers,
+	}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := svc.InitializeSideChats(ctx); err != nil {
+		t.Fatalf("InitializeSideChats: %v", err)
+	}
+	t.Cleanup(func() { svc.StopAll(ctx) })
+
+	assertSupportedAO := func(t *testing.T, label string, cfg ports.ChatStartConfig, wantSession, wantURL, wantAuth, wantSideID string) {
+		t.Helper()
+		if cfg.WorkspacePath != workspace {
+			t.Fatalf("%s: workspace = %q, want %q", label, cfg.WorkspacePath, workspace)
+		}
+		if len(cfg.MCPServers) != 2 {
+			t.Fatalf("%s: MCPServers = %+v, want ao + linear", label, cfg.MCPServers)
+		}
+		ao := cfg.MCPServers[0]
+		if ao.Name != "ao" || ao.Type != "http" || ao.URL != wantURL || ao.Headers["Authorization"] != wantAuth {
+			t.Fatalf("%s: ao server = %+v", label, ao)
+		}
+		if ao.Relay == nil || ao.Relay.Env[config.EnvA2UIChat] != wantGuide ||
+			ao.Relay.Env["AO_SESSION_ID"] != wantSession || ao.Relay.Env["AO_RUN_FILE"] != "/ao-test/running.json" ||
+			ao.Relay.Env["AO_DATA_DIR"] != dataDir || ao.Relay.Env["AO_SIDE_CONVERSATION_ID"] != wantSideID {
+			t.Fatalf("%s: ao relay = %+v", label, ao.Relay)
+		}
+		if !reflect.DeepEqual(cfg.MCPServers[1], otherServer) {
+			t.Fatalf("%s: other server changed = %+v, want %+v", label, cfg.MCPServers[1], otherServer)
+		}
+	}
+
+	assertUnsupportedAO := func(t *testing.T, label string, cfg ports.ChatStartConfig, wantSession, wantSideID string) {
+		t.Helper()
+		if cfg.WorkspacePath != workspace {
+			t.Fatalf("%s: workspace = %q, want %q", label, cfg.WorkspacePath, workspace)
+		}
+		if len(cfg.MCPServers) != 2 {
+			t.Fatalf("%s: MCPServers = %+v, want ao + linear", label, cfg.MCPServers)
+		}
+		ao := cfg.MCPServers[0]
+		if ao.Name != "ao" || ao.Type != "stdio" || ao.Relay != nil || len(ao.Headers) != 0 {
+			t.Fatalf("%s: ao server = %+v, want stdio without HTTP", label, ao)
+		}
+		if ao.Env[config.EnvA2UIChat] != "" || ao.Env["AO_SESSION_ID"] != wantSession ||
+			ao.Env["AO_RUN_FILE"] != "/ao-test/running.json" || ao.Env["AO_DATA_DIR"] != dataDir ||
+			ao.Env["AO_SIDE_CONVERSATION_ID"] != wantSideID {
+			t.Fatalf("%s: ao env = %v, want no AO_A2UI_CHAT", label, ao.Env)
+		}
+		if !reflect.DeepEqual(cfg.MCPServers[1], otherServer) {
+			t.Fatalf("%s: other server changed = %+v, want %+v", label, cfg.MCPServers[1], otherServer)
+		}
+	}
+
+	openSide := func(t *testing.T, key string) (domain.SideConversation, ports.ChatStartConfig, *fakeConversation) {
+		t.Helper()
+		side, err := svc.CreateIndependentSideChat(ctx, testSession, chatsvc.SideCreateRequest{IdempotencyKey: key, ForceNew: true})
+		if err != nil {
+			t.Fatalf("CreateIndependentSideChat(%s): %v", key, err)
+		}
+		if _, err := svc.SendSideQuestion(ctx, testSession, side.ID, ports.ChatUserMessage{Text: "check", ClientMessageID: "q-" + key}); err != nil {
+			t.Fatalf("SendSideQuestion(%s): %v", key, err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			snap, err := svc.SideSnapshot(ctx, testSession, side.ID, time.Time{}, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.Side.State == "ready" && len(snap.Turns) == 1 && snap.Turns[0].ProviderTurnID != "" {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return side, sideStarts[len(sideStarts)-1], sideConvs[len(sideConvs)-1]
+	}
+
+	finishSide := func(t *testing.T, sideID string, conv *fakeConversation) {
+		t.Helper()
+		snap, err := svc.SideSnapshot(ctx, testSession, sideID, time.Time{}, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: snap.Turns[0].ProviderTurnID, TurnState: domain.TurnStateCompleted})
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			s, err := svc.SideSnapshot(ctx, testSession, sideID, time.Time{}, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(s.Turns) == 1 && s.Turns[0].State == "completed" {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("side %s turn did not complete", sideID)
+	}
+
+	if err := svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{
+		TargetHarness: domain.HarnessClaudeCode, IdempotencyKey: "gemini-to-claude",
+	}); err != nil {
+		t.Fatalf("SwitchProvider gemini->claude: %v", err)
+	}
+	mu.Lock()
+	claudeCfg := mainStarts[len(mainStarts)-1]
+	mu.Unlock()
+	assertSupportedAO(t, "gemini->claude main", claudeCfg, string(testSession),
+		"http://127.0.0.1:4321/mcp/s/"+string(testSession)+"/ao", "Bearer hmac-"+string(testSession), "")
+
+	claudeSide, claudeSideCfg, claudeSideConv := openSide(t, "after-claude")
+	claudeSideSession := claudeSideCfg.Env["AO_SESSION_ID"]
+	assertSupportedAO(t, "gemini->claude side", claudeSideCfg, claudeSideSession,
+		"http://127.0.0.1:4321/mcp/side/"+claudeSideSession+"/ao", "Bearer hmac-"+claudeSideSession, claudeSide.ID)
+	if _, err := svc.PublishA2UI(ctx, domain.SessionID(claudeSideSession), chatsvc.A2UIInput{
+		Title: "Summary", Messages: json.RawMessage(a2uiSurface),
+	}); err != nil {
+		t.Fatalf("PublishA2UI on side after gemini->claude: %v", err)
+	}
+	finishSide(t, claudeSide.ID, claudeSideConv)
+
+	if err := svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{
+		TargetHarness: domain.HarnessGemini, IdempotencyKey: "claude-to-gemini",
+	}); err != nil {
+		t.Fatalf("SwitchProvider claude->gemini: %v", err)
+	}
+	mu.Lock()
+	geminiCfg := mainStarts[len(mainStarts)-1]
+	mu.Unlock()
+	assertUnsupportedAO(t, "claude->gemini main", geminiCfg, string(testSession), "")
+
+	geminiSide, geminiSideCfg, geminiSideConv := openSide(t, "after-gemini")
+	geminiSideSession := geminiSideCfg.Env["AO_SESSION_ID"]
+	assertUnsupportedAO(t, "claude->gemini side", geminiSideCfg, geminiSideSession, geminiSide.ID)
+	if _, err := svc.PublishA2UI(ctx, domain.SessionID(geminiSideSession), chatsvc.A2UIInput{
+		Title: "Summary", Messages: json.RawMessage(a2uiSurface),
+	}); !errors.Is(err, chatsvc.ErrA2UIHarness) {
+		t.Fatalf("PublishA2UI on side after claude->gemini = %v, want ErrA2UIHarness", err)
+	}
+	finishSide(t, geminiSide.ID, geminiSideConv)
+
+	if err := svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{
+		TargetHarness: domain.HarnessCodex, IdempotencyKey: "gemini-to-codex",
+	}); err != nil {
+		t.Fatalf("SwitchProvider gemini->codex: %v", err)
+	}
+	mu.Lock()
+	codexCfg := mainStarts[len(mainStarts)-1]
+	mu.Unlock()
+	assertSupportedAO(t, "gemini->codex main", codexCfg, string(testSession),
+		"http://127.0.0.1:4321/mcp/s/"+string(testSession)+"/ao", "Bearer hmac-"+string(testSession), "")
+
+	codexSide, codexSideCfg, codexSideConv := openSide(t, "after-codex")
+	codexSideSession := codexSideCfg.Env["AO_SESSION_ID"]
+	assertSupportedAO(t, "gemini->codex side", codexSideCfg, codexSideSession,
+		"http://127.0.0.1:4321/mcp/side/"+codexSideSession+"/ao", "Bearer hmac-"+codexSideSession, codexSide.ID)
+	finishSide(t, codexSide.ID, codexSideConv)
+
+	mu.Lock()
+	failNext = errors.New("target start boom")
+	resumesBefore := len(mainResumes)
+	mu.Unlock()
+	if err := svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{
+		TargetHarness: domain.HarnessGemini, IdempotencyKey: "codex-to-gemini-fail",
+	}); err == nil {
+		t.Fatal("SwitchProvider succeeded, want target start failure")
+	}
+	mu.Lock()
+	if len(mainResumes) != resumesBefore+1 {
+		mu.Unlock()
+		t.Fatalf("resumes = %d, want source restore", len(mainResumes)-resumesBefore)
+	}
+	restored := mainResumes[len(mainResumes)-1]
+	mu.Unlock()
+	if restored.WorkspacePath != workspace || len(restored.MCPServers) != 2 ||
+		restored.MCPServers[0].Type != "http" || restored.MCPServers[0].Headers["Authorization"] != "Bearer hmac-"+string(testSession) ||
+		restored.MCPServers[0].Relay == nil || restored.MCPServers[0].Relay.Env[config.EnvA2UIChat] != wantGuide ||
+		!reflect.DeepEqual(restored.MCPServers[1], otherServer) {
+		t.Fatalf("restored source config = %+v", restored)
+	}
+	afterFail, _, err := st.GetSession(ctx, testSession)
+	if err != nil || afterFail.Harness != domain.HarnessCodex {
+		t.Fatalf("session after failed switch = %+v, %v; want codex", afterFail, err)
 	}
 }

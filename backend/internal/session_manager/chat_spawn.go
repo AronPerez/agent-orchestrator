@@ -11,6 +11,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
+	"github.com/aoagents/agent-orchestrator/backend/internal/box"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -581,6 +582,14 @@ func (m *Manager) aoMCPServer(sessionID, computerUseTarget string) (ports.ChatMC
 
 func supportsHTTPMCP(harness domain.AgentHarness) bool {
 	return harness == domain.HarnessClaudeCode || harness == domain.HarnessCodex
+}
+
+// AOMCPServersForHarness builds the session's "ao" tool server for harness.
+func (m *Manager) AOMCPServersForHarness(ctx context.Context, harness domain.AgentHarness, workspace string, env map[string]string) []ports.ChatMCPServerConfig {
+	if box.Root(workspace) != "" {
+		return nil
+	}
+	return m.aoMCPServers(ctx, harness, maps.Clone(env))
 }
 
 // aoMCPServers is the tool server every chat session gets: `ao mcp` from the

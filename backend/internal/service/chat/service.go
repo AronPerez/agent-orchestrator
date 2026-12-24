@@ -185,6 +185,7 @@ type Service struct {
 	terminalSwitcher   TerminalProviderSwitcher
 	agentChoices       AgentChoiceRecorder
 	targetEnv          TargetEnvPreparer
+	targetAOMCP        TargetAOMCPBuilder
 	agentReadiness     ports.AgentReadinessProvider
 	mcpOrigins         MCPServerOrigins
 	mcpOriginsMu       sync.Mutex

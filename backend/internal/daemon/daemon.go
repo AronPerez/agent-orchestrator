@@ -915,6 +915,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	if augmenter, ok := wiredSessMgr.(chatsvc.TargetEnvPreparer); ok {
 		chatSvc.SetTargetEnvPreparer(augmenter)
 	}
+	if aoMCPBuilder, ok := wiredSessMgr.(chatsvc.TargetAOMCPBuilder); ok {
+		chatSvc.SetTargetAOMCPBuilder(aoMCPBuilder)
+	}
 	if recorder, ok := wiredSessMgr.(chatsvc.AgentChoiceRecorder); ok {
 		chatSvc.SetAgentChoiceRecorder(recorder)
 	}
@@ -2959,3 +2962,5 @@ var _ interface {
 
 // The routines controller finds the pause route's service by its interface.
 var _ controllers.RoutinePauser = (*projectsvc.Service)(nil)
+
+var _ chatsvc.TargetAOMCPBuilder = (*sessionmanager.Manager)(nil)
