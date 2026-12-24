@@ -5255,6 +5255,10 @@ func (m *Manager) stopTicketWorkerChat(ctx context.Context, rec domain.SessionRe
 	return m.recordTicketStoppedController(ctx, rec)
 }
 
+// pathInError matches a file path in an error's text, which can name the person's
+// home folder. It runs to the next colon, so it takes spaces and a second path.
+var pathInError = regexp.MustCompile(`(?:[A-Za-z]:)?[\\/][^:\n]*`)
+
 // endWorkerAgent forces the end of a worker's agent when its stop was not
 // confirmed, or when an earlier forced end left processes behind. It returns nil
 // once nothing of the agent runs.
@@ -5264,6 +5268,7 @@ func (m *Manager) endWorkerAgent(ctx context.Context, id domain.SessionID, stopE
 		return stopErr
 	}
 	if err := m.forceEndChat(ctx, m.dataDir, string(id)); err != nil {
+		m.logger.Warn("forced end of a chat agent was refused", "sessionID", id, "reason", pathInError.ReplaceAllString(err.Error(), "[path]"))
 		return errors.Join(stopErr, errors.Errorf("force the agent to end: %w", err))
 	}
 	m.logger.Warn("chat agent did not stop and was forced to end", "sessionID", id, "error", stopErr)
