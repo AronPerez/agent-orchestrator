@@ -42552,6 +42552,8 @@ components:
         at:
           format: date-time
           type: string
+        followUps:
+          type: string
         harness:
           type: string
         unfinished:

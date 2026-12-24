@@ -14875,6 +14875,7 @@ export interface components {
             agentResponse: string;
             /** Format: date-time */
             at: string;
+            followUps?: string;
             harness?: string;
             unfinished?: boolean;
             userRequest: string;

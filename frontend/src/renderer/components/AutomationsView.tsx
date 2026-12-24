@@ -137,6 +137,7 @@ const STATUS_FILTERS: StatusFilter[] = ["all", "enabled", "paused"];
 const SORT_ORDERS: SortOrder[] = ["nextRun", "name", "created"];
 // The quiet captions over the form's and the details panel's sections.
 const FORM_CAPTION_CLASS = "text-xs font-medium text-muted-foreground";
+const ACTION_ERROR_CLASS = "rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive";
 const TEMPLATE_ICONS = { daily_pr_review_v1: GitPullRequest, daily_issue_triage_v1: ListChecks, weekly_release_notes_v1: FileText };
 
 /** "Yesterday, 9:15 AM" to "Tomorrow, …", then "Mon, 9:00 AM" within the coming week, "Fri, Nov 13, 9:15 AM" otherwise, and the year when it isn't this one. */
@@ -316,7 +317,8 @@ export function AutomationsView() {
 	const [deleteTarget, setDeleteTarget] = useState<ListedAutomation | null>(null);
 	// The selected row's key: local:<id>, host:<host>:<id> or cloud:<id>.
 	const [selectedId, setSelectedId] = useState<string | null>(null);
-	const [actionError, setActionError] = useState<string | null>(null);
+	// The last action that failed from the details, and the row it was for.
+	const [actionError, setActionError] = useState<{ key: string | null; message: string } | null>(null);
 	const cloudItems = cloud.available ? cloud.data : undefined;
 	const automations = [
 		...all.hosts.flatMap((host) => host.automations.map((item) => listHosted(item, host.hostId))),
@@ -388,7 +390,7 @@ export function AutomationsView() {
 		try {
 			await update.mutateAsync({ id: item.id, body: { enabled } });
 		} catch (error) {
-			setActionError(failureMessage(error, selectedHost, t("automations.updateError")));
+			setActionError({ key: selectedId, message: failureMessage(error, selectedHost, t("automations.updateError")) });
 		}
 	}
 	async function runAutomationNow(item: Automation) {
@@ -396,7 +398,7 @@ export function AutomationsView() {
 		try {
 			await runNow.mutateAsync(item.id);
 		} catch (error) {
-			setActionError(failureMessage(error, selectedHost, String(error)));
+			setActionError({ key: selectedId, message: failureMessage(error, selectedHost, String(error)) });
 		}
 	}
 	const clearFilters = () => {
@@ -412,6 +414,7 @@ export function AutomationsView() {
 	const hostOption = hostOptions.find((option) => option.id === hostFilter);
 
 	const emptyShown = !all.isLoading && !localError && !hasAutomations;
+	const selectedError = actionError && actionError.key === selected?.key ? actionError.message : undefined;
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -423,7 +426,7 @@ export function AutomationsView() {
 				    in the middle of that space; Radix's inner box has to stretch for that. */}
 				<ScrollArea.Viewport className={cn("h-full w-full overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60", emptyShown && "[&>div]:flex! [&>div]:min-h-full [&>div]:flex-col")} tabIndex={0}>
 				<div className={cn("@container pt-4 pr-4 pb-4 pl-(--space-4_5)", emptyShown && "flex flex-1 flex-col")}>
-					{actionError ? <p role="alert" className="mb-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{actionError}</p> : null}
+					{actionError ? <p role="alert" className={cn("mb-3", ACTION_ERROR_CLASS)}>{actionError.message}</p> : null}
 					{localLoading ? <p role="status" className="px-3 py-8 text-center text-sm text-muted-foreground">{t("automations.loading")}</p> : null}
 					{localError ? <p role="alert" className="text-sm text-destructive">{localError.message}</p> : null}
 					{all.hosts.filter((host) => !isLocal(host.hostId) && (host.stale || host.status === "error")).map((host) => (
@@ -544,12 +547,12 @@ export function AutomationsView() {
 			</ScrollArea.Root>
 			{selected?.cloud ? (
 				<CloudAutomationDetails key={selected.key} item={selected.cloud} userId={cloud.userId} sessionTerminated={sessionTerminated} projectName={projectName(selected.projectId)} busy={updateCloud.isPending}
-					onClose={closeDetails} onEdit={() => setCloudEditTarget({ ...selected.cloud! })} onDelete={() => setDeleteTarget(selected)} onError={setActionError}
+					onClose={closeDetails} onEdit={() => setCloudEditTarget({ ...selected.cloud! })} onDelete={() => setDeleteTarget(selected)} error={selectedError} onError={(message) => setActionError(message ? { key: selected.key, message } : null)}
 					onToggle={(enabled) => updateCloud.mutateAsync({ id: selected.cloud!.id, body: { enabled } })} />
 			) : selected?.local ? (
 				<AutomationDetails key={selected.key} item={selected.local} hostId={selected.hostId ?? LOCAL_HOST} hostLabel={entryHostLabel(selected)} unavailable={staleHosts.has(selected.hostId ?? LOCAL_HOST)} projectName={entryProjectName(selected)} busy={update.isPending}
 					onClose={closeDetails} onEdit={() => openEdit(selected)} onDelete={() => setDeleteTarget(selected)} onToggle={(enabled) => toggle(selected.local!, enabled)}
-					runNowPending={runNow.isPending} onRunNow={() => void runAutomationNow(selected.local!)} />
+					error={selectedError} runNowPending={runNow.isPending} onRunNow={() => void runAutomationNow(selected.local!)} />
 			) : null}
 			</main>
 			<AutomationFormDialog initialTemplateId={createDraft?.template} open={Boolean(createDraft)} workspaces={workspaces} harnesses={harnesses} hosts={formHosts} hostWorkspaces={remoteWorkspaces} initialHostId={hostFilter || undefined} onHostChange={setCreateHost} cloudOrgId={cloud.available ? cloud.orgId : undefined} cloudCalls={cloud.calls} cloudAccountId={cloud.accountId} cloudHarnesses={chatHarnesses} connectedCloudHarnesses={connectedCloudHarnesses} busy={create.isPending || createCloud.isPending} error={create.error ? failureMessage(create.error, createHost, "") : cloudAutomationErrorMessage(createCloud.error, t, { harness: createCloud.variables?.harness, saving: true })} onOpenChange={(open) => { if (!open) { setCreateDraft(null); createCloud.reset(); } }} onSubmit={async (input) => {
@@ -791,13 +794,18 @@ const RUNS_PAGE_SIZE = 5;
  * the list when there is room, at the width its handle sets; in its place in a
  * narrow window, closed with the X that closeRef names.
  */
-function DetailsPanel({ label, closeRef, children }: { label: string; closeRef: RefObject<HTMLButtonElement | null>; children: ReactNode }) {
+function DetailsPanel({ label, error, closeRef, children }: { label: string; error?: string; closeRef: RefObject<HTMLButtonElement | null>; children: ReactNode }) {
 	const asideRef = useRef<HTMLElement>(null);
 	// A narrow window hides the list, and the row that had focus with it, so focus moves into the panel.
 	useEffect(() => {
 		const list = asideRef.current?.previousElementSibling;
 		if (list && window.getComputedStyle(list).display === "none") closeRef.current?.focus();
 	}, []);
+	// The line lands above where a scrolled panel is, so bring it into view. A wide window hides it, and this does nothing.
+	const errorRef = useRef<HTMLParagraphElement>(null);
+	useEffect(() => {
+		errorRef.current?.scrollIntoView?.({ block: "nearest" });
+	}, [error]);
 	const getResizeTargets = useCallback(() => [asideRef.current], []);
 	// At most DETAILS_MAX_WIDTH_PX, and never so wide that the list loses its minimum.
 	const maxWidth = useCallback(() => {
@@ -819,7 +827,11 @@ function DetailsPanel({ label, closeRef, children }: { label: string; closeRef: 
 		<aside ref={asideRef} id={AUTOMATION_DETAILS_ID} aria-label={label}
 			className="relative flex min-h-0 flex-1 flex-col @3xl/automations:w-(--automation-details-w) @3xl/automations:max-w-[max(340px,calc(100%-480px))] @3xl/automations:flex-none @3xl/automations:border-s @3xl/automations:border-border">
 			<div className="min-h-0 flex-1 overflow-y-auto">
-				<div className="flex flex-col gap-6 p-4">{children}</div>
+				<div className="flex flex-col gap-6 p-4">
+					{/* A narrow window hides the list and its error line, so the details say it. */}
+					{error ? <p ref={errorRef} role="alert" className={cn("@3xl/automations:hidden", ACTION_ERROR_CLASS)}>{error}</p> : null}
+					{children}
+				</div>
 			</div>
 			{/* Outside the scroller so it spans the panel's full height; a narrow window has nothing beside it to resize against. */}
 			<ResizeHandle side="left" edge={() => asideRef.current} className="hidden @3xl/automations:block" data-testid="automation-details-resize-handle" onPointerDown={onPointerDown} onDoubleClick={onDoubleClick} />
@@ -874,7 +886,7 @@ function RunNowButton({ name, running, pending, disabled = false, onRun }: { nam
 }
 
 /** The selected automation beside the list: its actions, schedule, runs and prompt. */
-function AutomationDetails({ item, hostId, hostLabel, unavailable = false, projectName, busy, runNowPending, onClose, onEdit, onDelete, onToggle, onRunNow }: { item: Automation; hostId: HostId; hostLabel?: string; unavailable?: boolean; projectName: string; busy: boolean; runNowPending: boolean; onClose: () => void; onEdit?: () => void; onDelete: () => void; onToggle: (enabled: boolean) => Promise<void>; onRunNow: () => void }) {
+function AutomationDetails({ item, hostId, hostLabel, unavailable = false, projectName, busy, error, runNowPending, onClose, onEdit, onDelete, onToggle, onRunNow }: { item: Automation; hostId: HostId; hostLabel?: string; unavailable?: boolean; projectName: string; busy: boolean; error?: string; runNowPending: boolean; onClose: () => void; onEdit?: () => void; onDelete: () => void; onToggle: (enabled: boolean) => Promise<void>; onRunNow: () => void }) {
 	const runs = useAutomationRuns(item.id, hostId);
 	const runSupported = useAutomationRunSupported(hostId);
 	const navigate = useNavigate();
@@ -892,7 +904,7 @@ function AutomationDetails({ item, hostId, hostLabel, unavailable = false, proje
 	const closeRef = useRef<HTMLButtonElement>(null);
 	const [visibleRuns, setVisibleRuns] = useState(RUNS_PAGE_SIZE);
 	return (
-		<DetailsPanel label={item.displayName} closeRef={closeRef}>
+		<DetailsPanel label={item.displayName} error={error} closeRef={closeRef}>
 				<header className="flex flex-col gap-3">
 					<div className="flex items-start gap-2">
 						<div className="min-w-0 flex-1">
@@ -1019,7 +1031,7 @@ function AutomationDetails({ item, hostId, hostLabel, unavailable = false, proje
  * organization sees it and may run it now; only the person it runs as, its
  * creator and admins change it (canEdit).
  */
-function CloudAutomationDetails({ item, userId, sessionTerminated, projectName, busy, onClose, onEdit, onDelete, onToggle, onError }: { item: CloudAutomation; userId?: string; sessionTerminated: ReadonlyMap<string, boolean>; projectName: string; busy: boolean; onClose: () => void; onEdit: () => void; onDelete: () => void; onToggle: (enabled: boolean) => Promise<unknown>; onError: (message: string | null) => void }) {
+function CloudAutomationDetails({ item, userId, sessionTerminated, projectName, busy, error, onClose, onEdit, onDelete, onToggle, onError }: { item: CloudAutomation; userId?: string; sessionTerminated: ReadonlyMap<string, boolean>; projectName: string; busy: boolean; error?: string; onClose: () => void; onEdit: () => void; onDelete: () => void; onToggle: (enabled: boolean) => Promise<unknown>; onError: (message: string | null) => void }) {
 	const runs = useCloudAutomationRuns(item.id);
 	const runNow = useRunCloudAutomationNow();
 	const subscribe = useSubscribeCloudAutomation();
@@ -1060,7 +1072,7 @@ function CloudAutomationDetails({ item, userId, sessionTerminated, projectName, 
 	}
 	const toggleSwitch = <Switch checked={item.enabled} disabled={busy || !item.canEdit} aria-label={t(item.enabled ? "automations.disable" : "automations.enable", { name: item.displayName })} onCheckedChange={(checked) => void toggle(checked)} />;
 	return (
-		<DetailsPanel label={item.displayName} closeRef={closeRef}>
+		<DetailsPanel label={item.displayName} error={error} closeRef={closeRef}>
 			<header className="flex flex-col gap-3">
 				<div className="flex items-start gap-2">
 					<div className="min-w-0 flex-1">

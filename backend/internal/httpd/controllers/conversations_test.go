@@ -369,6 +369,31 @@ func TestConversationSnapshotCarriesTheSendersClientMessageID(t *testing.T) {
 	}
 }
 
+// A brief another session sent is stored as the worker's opening brief, and
+// shown to clients as that session's message, which nobody edits in place.
+func TestConversationSnapshotShowsASessionBriefAsThatSessionsMessage(t *testing.T) {
+	now := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
+	body := conversationSnapshotBody(t, chatsvc.Snapshot{
+		Conversation: domain.ConversationRecord{ID: "conversation-1"},
+		SessionID:    domain.SessionID("p1-2"),
+		Messages: []domain.ConversationMessage{
+			{ID: "brief", TurnID: "t1", Sequence: 1, Role: domain.MessageRoleUser, Origin: domain.MessageOriginHuman, Text: "the task",
+				ClientMessageID: domain.SessionBriefClientIDPrefix + "1", SenderSessionID: "p1-1", SenderDisplayName: "Builder", CreatedAt: now},
+			{ID: "typed", TurnID: "t2", Sequence: 2, Role: domain.MessageRoleUser, Origin: domain.MessageOriginHuman, Text: "thanks", CreatedAt: now},
+		},
+	})
+
+	messages := body["messages"].([]any)
+	brief := messages[0].(map[string]any)
+	if brief["origin"] != "automation" || brief["senderSessionId"] != "p1-1" || brief["senderDisplayName"] != "Builder" || brief["editAvailable"] == true {
+		t.Fatalf("brief = %#v, want the sending session's message with no edit", brief)
+	}
+	typed := messages[1].(map[string]any)
+	if typed["origin"] != "human" || typed["editAvailable"] != true {
+		t.Fatalf("typed = %#v, want the user's own editable message", typed)
+	}
+}
+
 func TestConversationSnapshotCarriesHumanPromptFactWithoutPagedMessage(t *testing.T) {
 	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 	body := conversationSnapshotBody(t, chatsvc.Snapshot{

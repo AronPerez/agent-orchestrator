@@ -47,6 +47,22 @@ func TestBuildHandoffNoteTiersTurnsAndCountsTheRest(t *testing.T) {
 	}
 }
 
+func TestBuildHandoffNoteKeepsFollowUpsUnderTheRequest(t *testing.T) {
+	turns := handoffTestTurns(1)
+	turns[0].FollowUps = "also add an exporter"
+	got := BuildHandoffNote(HandoffNoteInput{
+		SwitchID: "switch-1", SourceHarness: HarnessClaudeCode, TargetHarness: HarnessCodex, Turns: turns, Terminal: true,
+	})
+	joined := turns[0]
+	joined.UserRequest, joined.FollowUps = "request-01\n\nalso add an exporter", ""
+	want := BuildHandoffNote(HandoffNoteInput{
+		SwitchID: "switch-1", SourceHarness: HarnessClaudeCode, TargetHarness: HarnessCodex, Turns: []HandoffTurn{joined}, Terminal: true,
+	})
+	if got != want {
+		t.Fatalf("note with follow-ups differs from one with them in the request:\n%s", got)
+	}
+}
+
 func TestBuildHandoffNoteGivesTheResponseWhatTheRequestLeaves(t *testing.T) {
 	long := strings.Repeat("r", 20_000)
 	got := BuildHandoffNote(HandoffNoteInput{
