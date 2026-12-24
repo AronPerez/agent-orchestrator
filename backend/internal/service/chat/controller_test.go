@@ -4092,6 +4092,43 @@ func TestResolvingOneOfMultipleApprovalsKeepsWaitingInput(t *testing.T) {
 	}
 }
 
+func TestSkippedCodexQuestionAfterCompletedTurnLeavesSessionIdle(t *testing.T) {
+	h := newHarnessForHarness(t, domain.HarnessCodex)
+	ctx := context.Background()
+	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "go", ClientMessageID: "c1"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	h.conv.emit(
+		ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-1"},
+		ports.ChatEvent{
+			Kind: ports.ChatEventInputRequested, ProviderTurnID: "provider-turn-1",
+			ProviderItemID: "q1", RequestID: "q1",
+			Input: &ports.ChatInputRequest{Mode: ports.ChatInputModeForm, Message: "Which?"},
+		},
+	)
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		return len(s.Activities) == 1 && s.Activities[0].Status == domain.ActivityStatusPending
+	})
+	h.conv.emit(
+		ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateCompleted},
+		ports.ChatEvent{Kind: ports.ChatEventInputResolved, RequestID: "q1", Detail: []byte(`{"action":"cancel"}`)},
+		ports.ChatEvent{Kind: ports.ChatEventMessageCompleted, ProviderTurnID: "provider-turn-1", ProviderItemID: "after-skip", Text: "done"},
+	)
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		return slices.ContainsFunc(s.Messages, func(m domain.ConversationMessage) bool { return m.ProviderItemID == "after-skip" })
+	})
+	signals := h.activity.snapshot()
+	if len(signals) == 0 || signals[len(signals)-1].State != domain.ActivityIdle {
+		t.Fatalf("session after skipped question = %+v, want idle", signals)
+	}
+	if pending, err := h.st.HasPendingConversationInteractions(ctx, h.ctrl.ConversationID()); err != nil || pending {
+		t.Fatalf("pending interactions = %v, %v; signals: %+v", pending, err, signals)
+	}
+	if running, err := h.st.ListVisibleRunningTurnProviderIDs(ctx, h.ctrl.ConversationID()); err != nil || len(running) != 0 {
+		t.Fatalf("running turns = %v, %v; signals: %+v", running, err, signals)
+	}
+}
+
 // A late answer for a stopped controller keeps its history write but must not
 // make the session read Active again after it was reported Exited.
 func TestUndeliveredAnswerAfterStopLeavesSessionExited(t *testing.T) {
