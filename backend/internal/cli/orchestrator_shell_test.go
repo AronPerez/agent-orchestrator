@@ -18,9 +18,38 @@ var orchestratorRefusedCommands = []string{
 	"account default", "agent-process", "browser batch", "browser chrome",
 	"browser-host", "chat-bridge", "chat-host", "claude-login", "codex-login", "completion", "connector add",
 	"connector connect", "connector disable", "connector disconnect", "connector enable", "connector import",
-	"connector remove", "connector test", "daemon", "decision", "dev", "device setup", "hooks", "import", "launch", "login", "logout",
-	"mcp", "opencode-v2-auth", "pane run", "pane send", "pty-host", "remote", "remote-host", "review post-github", "serve",
-	"service", "setup", "skills", "start", "stop", "token create", "token revoke", "triage", "unreal-provider", "update",
+	"connector remove", "connector test", "daemon", "decision answer", "decision dismiss", "decision identity",
+	"decision link", "decision observe", "decision overrule", "decision retire", "decision sync", "dev", "device setup",
+	"hooks", "import", "launch", "login", "logout", "mcp", "opencode-v2-auth", "pane run", "pane send", "pty-host",
+	"remote", "remote-host", "review post-github", "serve", "service", "setup", "skills", "start", "stop", "token create",
+	"token revoke", "triage", "unreal-provider", "update",
+}
+
+func TestAnOrchestratorRaisesAndRecordsDecisionsAndLeavesAnsweringToThePerson(t *testing.T) {
+	allowed := []string{"carried-out", "decide", "kinds", "list", "ls", "outcome", "raise", "search", "show", "withdraw"}
+	refused := []string{"answer", "dismiss", "identity", "link", "observe", "overrule", "retire", "sync"}
+
+	// Policy is what a local orchestrator's commands are checked against.
+	policy := localshell.Policy{}
+	commands := []string{
+		`ao decision raise --title "Which colour?" --context "A new label" --option "Blue :: calm" --option "Red :: loud" --recommend 1 --recommend-why "easier to read"`,
+		`ao --json decision ls --decided`,
+	}
+	for _, sub := range allowed {
+		commands = append(commands, "ao decision "+sub)
+	}
+	for _, command := range commands {
+		if reason := policy.Command(command, ""); reason != "" {
+			t.Errorf("%s is refused: %s", command, reason)
+		}
+	}
+	for _, sub := range refused {
+		for _, command := range []string{"ao decision " + sub, "ao --json decision " + sub, "zsh -lc 'ao decision " + sub + "'"} {
+			if policy.Command(command, "") == "" {
+				t.Errorf("%s is allowed", command)
+			}
+		}
+	}
 }
 
 func TestEveryCommandIsAllowedOrRefusedForAnOrchestrator(t *testing.T) {
@@ -75,6 +104,8 @@ var (
 // orchestratorSafeFlags look like they carry a command, but the orchestrator cannot run one with them. A new match
 // belongs here only if that holds; otherwise block the flag in localshell's Policy.
 var orchestratorSafeFlags = []string{
+	// A project id; its help mentions the person's shell.
+	"decision kinds --project",
 	// Setup hooks: the daemon refuses them from a V2 agent (ORCHESTRATOR_ACCESS_USER_ONLY).
 	"orchestrator set-config --post-create", "orchestrator set-config --pre-remove", "orchestrator set-config --verify",
 	"project set-config --post-create", "project set-config --pre-remove", "project set-config --verify",
