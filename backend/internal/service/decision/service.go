@@ -39,6 +39,7 @@ type Store interface {
 	ListDecisionStreams(context.Context) ([]domain.DecisionStream, error)
 	ListDecisionStreamsFor(context.Context, []domain.SessionID) ([]domain.DecisionStream, error)
 	SearchDecisionCalls(context.Context, string, domain.ProjectID, bool, int) ([]domain.DecisionCall, error)
+	ListDecisionCallsByOriginTurn(context.Context, []string) ([]domain.DecisionCall, error)
 }
 
 // Deps supplies the decision service's persistence, identity, clock and hooks.
@@ -182,6 +183,8 @@ type RaiseInput struct {
 	Options   []domain.DecisionOption
 	Links     []domain.DecisionLink
 	Reference string
+	// OriginTurnID is the running turn of the raising session; kept only for a team request.
+	OriginTurnID string
 	// Urgency is blocking or can_wait; empty means can_wait.
 	Urgency string
 	// Kind is one of domain.DecisionKinds; required in observe mode.
@@ -287,6 +290,9 @@ func (s *Service) Raise(ctx context.Context, actor Actor, input RaiseInput) (dom
 			return domain.DecisionCall{}, err
 		}
 		payload.Result = result
+	}
+	if session.Kind == domain.KindOrchestrator && domain.IsGoalStaffingCall(payload) {
+		payload.OriginTurnID = input.OriginTurnID
 	}
 	if payload.Urgency == "" {
 		payload.Urgency = domain.DecisionUrgencyCanWait

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -842,5 +844,51 @@ func TestDecisionsAPI_ResultRepositoryCommits(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type fakeStaffingService struct {
+	*fakeDecisionService
+	turnIDs []string
+}
+
+func (f *fakeStaffingService) StaffingCalls(_ context.Context, turnIDs, _ []string) ([]domain.StaffingCall, error) {
+	f.turnIDs = turnIDs
+	call := domain.DecisionCall{ID: "dec_7", Raised: domain.DecisionRaisedPayload{OriginTurnID: "t1"}}
+	return []domain.StaffingCall{{Call: call, DeliveredEntryIDs: []string{"dent_1", "dent_2"}}}, nil
+}
+
+type fixedCallerTurn string
+
+func (t fixedCallerTurn) CallerTurnID(context.Context, domain.SessionID) string { return string(t) }
+
+func TestDecisionsAPI_TeamRequestKeepsItsTurnAndIsReadByIt(t *testing.T) {
+	svc := &fakeStaffingService{fakeDecisionService: &fakeDecisionService{}}
+	router := chi.NewRouter()
+	router.Use(caller.Middleware)
+	(&controllers.DecisionsController{Svc: svc, Turns: fixedCallerTurn("t1")}).Register(router)
+	send := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set(caller.Header, "orch-1")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+	for body, want := range map[string]string{
+		strings.Replace(raiseDecisionBody, `{`, `{"reference":"goal-staffing",`, 1): "t1",
+		raiseDecisionBody: "",
+	} {
+		if w := send(http.MethodPost, "/decisions", body); w.Code != http.StatusCreated || svc.raise.OriginTurnID != want {
+			t.Fatalf("raise status=%d body=%s turn=%q, want %q", w.Code, w.Body, svc.raise.OriginTurnID, want)
+		}
+	}
+	w := send(http.MethodGet, "/decisions?originTurnId=t1,t2", "")
+	var got controllers.ListDecisionsResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("list status=%d body=%s err=%v", w.Code, w.Body, err)
+	}
+	if !reflect.DeepEqual(svc.turnIDs, []string{"t1", "t2"}) || len(got.Calls) != 1 || got.Calls[0].OriginTurnID != "t1" ||
+		!reflect.DeepEqual(got.Calls[0].DeliveredAnswerEntryIDs, []string{"dent_1", "dent_2"}) {
+		t.Fatalf("turns=%v calls=%s", svc.turnIDs, w.Body)
 	}
 }

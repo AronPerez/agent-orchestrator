@@ -197,6 +197,7 @@ type DecisionRaisedPayload struct {
 	Options          []DecisionOption `json:"options"`
 	Links            []DecisionLink   `json:"links,omitempty"`
 	Reference        string           `json:"reference,omitempty"`
+	OriginTurnID     string           `json:"originTurnId,omitempty"`
 	Page             *DecisionPageRef `json:"page,omitempty"`
 	ProjectID        ProjectID        `json:"projectId,omitempty"`
 	ProjectName      string           `json:"projectName,omitempty"`

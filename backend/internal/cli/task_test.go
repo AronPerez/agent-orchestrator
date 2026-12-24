@@ -246,6 +246,7 @@ type taskDaemon struct {
 	routes map[string]func() (int, string)
 	// taskRoute serves GET /sessions/{id}/task with the daemon's evaluator.
 	taskRoute bool
+	ledger    domain.StaffingReader
 	handler   http.Handler
 }
 
@@ -277,7 +278,7 @@ func newTaskDaemon(t *testing.T) *taskDaemon {
 		d.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if session, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/task"); ok && taskRoute && route == nil {
-			serveTaskRoute(w, r, d.handler, session)
+			serveTaskRoute(w, r, d.handler, session, d.ledger)
 			return
 		}
 		if route == nil {
@@ -3853,8 +3854,8 @@ func TestTaskWaitUntilDoneRefusals(t *testing.T) {
 	})
 }
 
-func serveTaskRoute(w http.ResponseWriter, r *http.Request, root http.Handler, session string) {
-	status, err := daemonTaskStatus(r, root, session, r.URL.Query().Get("turn"))
+func serveTaskRoute(w http.ResponseWriter, r *http.Request, root http.Handler, session string, ledger domain.StaffingReader) {
+	status, err := daemonTaskStatus(r, root, session, r.URL.Query().Get("turn"), ledger)
 	var api apiResponseError
 	switch {
 	case errors.As(err, &api):
@@ -3908,7 +3909,7 @@ func TestTaskRouteDefaultsToTheLatestTaskTurn(t *testing.T) {
 	d := doneTaskDaemon(t, `{"id":"t1","state":"completed"},{"id":"tD","state":"running"}`, spawnedW1,
 		`{"id":"u1","turnId":"t1","sequence":1,"role":"user","text":"ship it"},{"id":"u2","turnId":"tD","sequence":5,"role":"user","text":"report","clientMessageId":"report-batch:ab12"}`,
 		`{"sessionId":"repo-w1","deliveryState":"acknowledged","deliveredTurnId":"tD"}`)
-	got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "")
+	got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "", nil)
 	if err != nil || got.TaskID != "repo-orch:t1" || got.Status != taskStatusRunning || !strings.Contains(got.Reason, "answering its workers' reports") {
 		t.Fatalf("latest = %+v, %v", got, err)
 	}
@@ -3934,7 +3935,7 @@ func TestTaskRouteDefaultsToTheLatestTaskTurn(t *testing.T) {
 		}
 		return 200, `{"hasMoreBefore":true,"oldestSequence":50,"turns":[{"id":"tD","state":"completed"}],"messages":[{"id":"u2","turnId":"tD","sequence":50,"role":"user","text":"report","clientMessageId":"report-batch:ab12"}]}`
 	})
-	if got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", ""); err != nil || got.TaskID != "repo-orch:t1" {
+	if got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "", nil); err != nil || got.TaskID != "repo-orch:t1" {
 		t.Fatalf("latest behind a page of reports = %+v, %v", got, err)
 	}
 }
@@ -3957,7 +3958,7 @@ func TestTaskRouteRefusals(t *testing.T) {
 		{"repo-t", "first", http.StatusConflict, "SESSION_MODE_MISMATCH"},
 		{"repo-t", "tui-1800000000000", http.StatusConflict, "SESSION_MODE_MISMATCH"},
 	} {
-		_, err := daemonTaskStatus(req, d.handler, tc.session, tc.turn)
+		_, err := daemonTaskStatus(req, d.handler, tc.session, tc.turn, nil)
 		var api interface{ APIError() (int, string, string) }
 		if !errors.As(err, &api) {
 			t.Fatalf("%s %q: err = %v", tc.session, tc.turn, err)
@@ -3977,7 +3978,7 @@ func TestTaskRouteSubReadsKeepTheCaller(t *testing.T) {
 	})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-1/task", nil)
 	req.Header.Set("Authorization", "Bearer aot_scoped")
-	_, _ = daemonTaskStatus(req, root, "repo-1", "first")
+	_, _ = daemonTaskStatus(req, root, "repo-1", "first", nil)
 	if len(seen) == 0 || seen[0] != "GET /api/v1/sessions/repo-1 Bearer aot_scoped" {
 		t.Fatalf("sub-reads = %q", seen)
 	}
@@ -4028,5 +4029,203 @@ func TestTaskRouteKeepsAWorkerGrantRefusal(t *testing.T) {
 	}
 	if codes[true] != codes[false] || codes[false] == 0 {
 		t.Fatalf("exit codes with and without the route = %v", codes)
+	}
+}
+
+var teamOrchestrator = strings.Replace(doneOrchestrator, `"mode":"chat"`, `"kind":"orchestrator","mode":"chat"`, 1)
+
+func teamTurn(id, state string) string { return `{"id":"` + id + `","state":"` + state + `"}` }
+
+func teamAnswer(turn, entry, extra string) string {
+	return `{"id":"m-` + turn + `","turnId":"` + turn + `","role":"user","clientMessageId":"decision:` + entry + `","text":` +
+		jsonQuote("Decision on your call \"Start a team for this request?\"\nao://decisions/dec_1\n"+extra) + `}`
+}
+
+func teamCall(id, origin, state, choice string, option int, standing, delivery string) string {
+	return fmt.Sprintf(`{"id":%q,"originTurnId":%q,"ownerSessionId":"repo-orch","state":%q,"choice":%q,"option":%d,"standingEntryId":%q,"delivery":%q,"deliveredAnswerEntryIds":[%q]}`,
+		id, origin, state, choice, option, standing, delivery, standing)
+}
+
+func teamDaemon(t *testing.T, turns, messages, activities, calls string) *taskDaemon {
+	t.Helper()
+	d := doneTaskDaemon(t, turns, activities, messages, "")
+	d.set("GET /api/v1/sessions/repo-orch", 200, teamOrchestrator)
+	d.set("GET /api/v1/decisions", 200, `{"calls":[`+calls+`]}`)
+	return d
+}
+
+func TestTaskStatusTeamRequest(t *testing.T) {
+	asked, done2, run2 := teamTurn("t1", "completed"), teamTurn("t2", "completed"), teamTurn("t2", "running")
+	yes := teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "sent")
+	no := teamCall("dec_1", "t1", "in_progress", "option", 2, "dent-1", "sent")
+	open := teamCall("dec_1", "t1", "needs_you", "", 0, "", "")
+	spawnedInAnswer := strings.ReplaceAll(spawnedW1, `"t1"`, `"t2"`)
+	for _, tc := range []struct {
+		name, turns, messages, activities, calls string
+		want, wantReason                         string
+		wantWorkers                              int
+	}{
+		{name: "waiting for the answer", turns: asked, calls: open, want: taskStatusNeedsInput, wantReason: "team request"},
+		{name: "waiting while the turn still runs", turns: teamTurn("t1", "running"), calls: open, want: taskStatusNeedsInput, wantReason: "team request"},
+		{name: "a stopped goal stays failed", turns: teamTurn("t1", "interrupted"), calls: open, want: taskStatusFailed, wantReason: "interrupted"},
+		{name: "a withdrawn call ends the wait", turns: asked, calls: teamCall("dec_1", "t1", "withdrawn", "", 0, "", ""), want: taskStatusDone},
+		{name: "an older service ignores the filter", turns: asked, calls: `{"id":"dec_9","state":"needs_you"}`, want: taskStatusDone},
+		{
+			name: "approved and not delivered is queued", turns: asked,
+			calls: teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "pending"),
+			want:  taskStatusQueued, wantReason: "waiting to reach the orchestrator",
+		},
+		{name: "approved answer turn running", turns: asked + "," + run2, messages: teamAnswer("t2", "dent-1", ""), calls: yes, want: taskStatusRunning},
+		{
+			name: "approved counts the workers the answer turn started", turns: asked + "," + done2, messages: teamAnswer("t2", "dent-1", ""),
+			activities: spawnedInAnswer, calls: yes, want: taskStatusDone, wantWorkers: 1,
+		},
+		{
+			name: "a retried answer turn", turns: asked + `,{"id":"t2","state":"failed"},{"id":"t3","state":"running","retryOfTurnId":"t2"}`,
+			messages: teamAnswer("t2", "dent-1", ""), calls: yes, want: taskStatusRunning,
+		},
+		{
+			name: "a stale answer turn does not join", turns: asked + "," + run2,
+			messages: teamAnswer("t2", "dent-1", domain.StaleDecisionAnswerPrefix+"the goal was stopped."), calls: yes, want: taskStatusDone,
+		},
+		{name: "declined", turns: asked, calls: no, want: taskStatusFailed, wantReason: "declined"},
+		{name: "declined and delivered", turns: asked + "," + done2, messages: teamAnswer("t2", "dent-1", ""), calls: no, want: taskStatusFailed, wantReason: "declined"},
+		{name: "dismissed", turns: asked, calls: teamCall("dec_1", "t1", "dismissed", "", 0, "dent-1", "sent"), want: taskStatusFailed, wantReason: "declined"},
+		{name: "something else continues", turns: asked + "," + done2, messages: teamAnswer("t2", "dent-1", ""), calls: teamCall("dec_1", "t1", "in_progress", "other", 0, "dent-1", "sent"), want: taskStatusDone},
+		{
+			name: "no changed to start, not yet delivered", turns: asked + "," + done2, messages: teamAnswer("t2", "dent-1", ""),
+			calls: teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-2", "pending"), want: taskStatusQueued,
+		},
+		{
+			name: "no changed to start, delivered", turns: asked + "," + done2 + "," + teamTurn("t3", "running"),
+			messages: teamAnswer("t2", "dent-1", "") + "," + teamAnswer("t3", "dent-2", ""),
+			calls:    teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-2", "sent"), want: taskStatusRunning,
+		},
+		{
+			name: "a further call from the answer turn", turns: asked + "," + done2, messages: teamAnswer("t2", "dent-1", ""),
+			calls: yes + "," + teamCall("dec_2", "t2", "needs_you", "", 0, "", ""), want: taskStatusNeedsInput,
+		},
+		{
+			name: "one declined and one approved", turns: asked + "," + done2, messages: teamAnswer("t2", "dent-1", ""),
+			activities: spawnedInAnswer, calls: yes + "," + teamCall("dec_2", "t2", "in_progress", "option", 2, "dent-2", "sent"),
+			want: taskStatusDone, wantWorkers: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			teamDaemon(t, tc.turns, tc.messages, tc.activities, tc.calls)
+			out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", "repo-orch:t1", "--json")
+			got := taskJSON(t, out)
+			if got.Status != tc.want || !strings.Contains(got.Reason, tc.wantReason) || len(got.SessionIDs) != 1+tc.wantWorkers {
+				t.Fatalf("status = %+v, want %s (%q) with %d workers", got, tc.want, tc.wantReason, tc.wantWorkers)
+			}
+		})
+	}
+}
+
+func TestTaskStatusTeamRequestOfAnEndedOrchestrator(t *testing.T) {
+	ended := strings.Replace(teamOrchestrator, `"mode":"chat"`, `"mode":"chat","isTerminated":true`, 1)
+	exited := strings.Replace(teamOrchestrator, `"state":"idle"`, `"state":"exited"`, 1)
+	asked := teamTurn("t1", "completed")
+	open := teamCall("dec_1", "t1", "needs_you", "", 0, "", "")
+	pending := teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "pending")
+	unsent := teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "no_session")
+	sent := teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "sent")
+	for _, tc := range []struct {
+		name, session, turns, messages, activities, calls string
+		want, wantReason, wantFix                         string
+	}{
+		{name: "call open", session: ended, turns: asked, calls: open, want: taskStatusFailed, wantReason: "archived before the task finished", wantFix: "new --request-id"},
+		{name: "approved, not delivered", session: ended, turns: asked, calls: pending, want: taskStatusFailed, wantReason: "archived"},
+		{name: "approved, nobody to deliver to", session: ended, turns: asked, calls: unsent, want: taskStatusFailed, wantReason: "archived"},
+		{name: "a queued answer turn passes on", session: ended, turns: asked + "," + teamTurn("t2", "queued"), messages: teamAnswer("t2", "dent-1", ""), calls: sent, want: taskStatusQueued},
+		{name: "workers already started", session: ended, turns: asked, activities: spawnedW1, calls: open, want: taskStatusDone},
+		{name: "exited, call open", session: exited, turns: asked, calls: open, want: taskStatusNeedsInput},
+		{name: "exited, approved", session: exited, turns: asked, calls: pending, want: taskStatusQueued},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := teamDaemon(t, tc.turns, tc.messages, tc.activities, tc.calls)
+			d.set("GET /api/v1/sessions/repo-orch", 200, tc.session)
+			out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", "repo-orch:t1", "--json")
+			got := taskJSON(t, out)
+			if got.Status != tc.want || !strings.Contains(got.Reason, tc.wantReason) || !strings.Contains(got.Fix, tc.wantFix) {
+				t.Fatalf("status = %+v, want %s (%q, fix %q)", got, tc.want, tc.wantReason, tc.wantFix)
+			}
+		})
+	}
+}
+
+func TestTaskStatusTeamRequestAfterTheOrchestratorWasReplaced(t *testing.T) {
+	asked := teamTurn("t1", "completed")
+	for _, tc := range []struct {
+		name, turns, messages, calls, want, wantReason string
+	}{
+		{
+			name: "call open", turns: asked, calls: teamCall("dec_1", "t1", "needs_you", "", 0, "", ""),
+			want: taskStatusFailed, wantReason: "restarted or replaced after repo-old",
+		},
+		{
+			name: "the new one runs the queued answer", turns: asked + "," + teamTurn("t2", "running"), messages: teamAnswer("t2", "dent-1", ""),
+			calls: teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "sent"), want: taskStatusRunning,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := teamDaemon(t, tc.turns, tc.messages, "", strings.ReplaceAll(tc.calls, `"ownerSessionId":"repo-orch"`, `"ownerSessionId":"repo-old"`))
+			d.set("GET /api/v1/sessions/repo-old", 200, `{"session":{"id":"repo-old","projectId":"repo","kind":"orchestrator","mode":"chat","isTerminated":true,"provisionState":"ready","activity":{"state":"exited"}}}`)
+			d.set("GET /api/v1/sessions/repo-old/conversation", 200, `{"turns":[]}`)
+			d.set("GET /api/v1/sessions", 200, `{"sessions":[{"id":"repo-orch","projectId":"repo","mode":"chat","createdAt":"2027-01-01T00:00:00Z"}]}`)
+			out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", "repo-old:t1", "--json")
+			got := taskJSON(t, out)
+			if got.Status != tc.want || !strings.Contains(got.Reason, tc.wantReason) {
+				t.Fatalf("status = %+v, want %s (%q)", got, tc.want, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestTaskWaitTeamRequest(t *testing.T) {
+	d := teamDaemon(t, teamTurn("t1", "completed"), "", "", teamCall("dec_1", "t1", "needs_you", "", 0, "", ""))
+	out, _, err := executeCLI(t, fakeClockDeps(), "task", "wait", "repo-orch:t1", "--json")
+	if got := taskJSON(t, out); ExitCode(err) != taskExitNeedsInput || got.Status != taskStatusNeedsInput {
+		t.Fatalf("wait on an open call = %+v, %v", got, err)
+	}
+	d.set("GET /api/v1/decisions", 200, `{"calls":[`+teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "pending")+`]}`)
+	out, _, err = executeCLI(t, fakeClockDeps(), "task", "wait", "repo-orch:t1", "--timeout", "10s", "--json")
+	if got := taskJSON(t, out); ExitCode(err) != taskExitStillQueued || got.Status != taskStatusQueued || !strings.Contains(got.Reason, "waiting to reach the orchestrator") {
+		t.Fatalf("wait on an undelivered yes = %+v, %v", got, err)
+	}
+}
+
+func TestTaskStatusLatestSkipsATeamAnswer(t *testing.T) {
+	turns := teamTurn("t1", "completed") + "," + teamTurn("t2", "completed")
+	calls := teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "sent")
+	for name, messages := range map[string]string{
+		"answered":     teamAnswer("t2", "dent-1", ""),
+		"stale answer": teamAnswer("t2", "dent-1", domain.StaleDecisionAnswerPrefix+"the goal was stopped."),
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := teamDaemon(t, turns, messages, "", calls)
+			got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "latest", nil)
+			if err != nil || got.TaskID != "repo-orch:t1" {
+				t.Fatalf("latest = %+v, %v, want repo-orch:t1", got, err)
+			}
+		})
+	}
+}
+
+func TestTaskTeamRequestForATokenCaller(t *testing.T) {
+	d := teamDaemon(t, teamTurn("t1", "completed"), "", "", "")
+	d.set("GET /api/v1/decisions", 403, `{"error":"forbidden","code":"GRANT_REFUSED","message":"not yours"}`)
+	d.taskRoute = true
+	d.ledger = func(context.Context, []string, []string) ([]domain.StaffingCall, error) {
+		return []domain.StaffingCall{{Call: domain.DecisionCall{
+			ID: "dec_1", State: domain.DecisionStateNeedsYou,
+			Raised: domain.DecisionRaisedPayload{OriginTurnID: "t1", OwnerSessionID: "repo-orch"},
+		}}}, nil
+	}
+	for _, args := range [][]string{{"status", "repo-orch:t1"}, {"wait", "repo-orch:t1"}} {
+		out, _, _ := executeCLI(t, fakeClockDeps(), append(append([]string{"task"}, args...), "--json")...)
+		if got := taskJSON(t, out); got.Status != taskStatusNeedsInput {
+			t.Fatalf("task %s = %+v, want needs_input", args[0], got)
+		}
 	}
 }

@@ -11997,6 +11997,8 @@ export interface components {
             chosenLabel?: string;
             context: string;
             decided?: components["schemas"]["DecisionDecidedResponse"];
+            /** @description Answer entries already sent to a session. Set only when listing by originTurnId. */
+            deliveredAnswerEntryIds?: string[];
             deliveredFallback?: boolean;
             deliveredTo?: string;
             deliveredToName?: string;
@@ -12012,6 +12014,8 @@ export interface components {
             note?: string;
             option?: number;
             options: components["schemas"]["DecisionOptionPayload"][];
+            /** @description Set on a team request: the turn of the raising session that asked it. */
+            originTurnId?: string;
             outcome?: string;
             /** Format: date-time */
             outcomeAt?: null | string;
@@ -25998,6 +26002,8 @@ export interface operations {
                 limit?: number;
                 /** @description Comma-separated call ids to look up, at most 100; unknown ids are left out. Takes precedence over q and scope. */
                 ids?: string;
+                /** @description Comma-separated turn ids: list the team requests raised from them. Takes precedence over ids, q and scope. An older service ignores it, so skip calls whose originTurnId does not match. */
+                originTurnId?: string;
             };
             header?: never;
             path?: never;
