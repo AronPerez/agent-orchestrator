@@ -128,6 +128,14 @@ describe("LegacyGlobalToast", () => {
 		expect(useUiStore.getState().globalToasts.map((toast) => toast.nonce)).toEqual([1, 3]);
 	});
 
+	it("draws an error on a solid background so the screen behind it cannot show through", () => {
+		useUiStore.getState().showGlobalToast("Broken", "Why it broke", "error");
+		render(<LegacyGlobalToast />);
+
+		expect(screen.getByRole("alert")).toHaveClass("bg-[var(--color-bg-import-modal)]", "border-destructive/40");
+		expect(screen.getByRole("alert")).not.toHaveClass("bg-destructive/10");
+	});
+
 	it("offers manual dismissal when requested", () => {
 		useUiStore.getState().showGlobalToast("Dismiss me", undefined, { dismissible: true });
 		render(<LegacyGlobalToast />);

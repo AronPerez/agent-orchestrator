@@ -3175,6 +3175,7 @@
 	"shell.workspaceCleanupDirty": "Worktree has uncommitted changes. Retry cleanup after you save them.",
 	"shell.archivingNamed": "{{title}} wird archiviert…",
 	"shell.archivingNamedAria": "{{title}} wird archiviert",
+	"shell.couldNotArchiveNamed": "{{name}} konnte nicht archiviert werden",
 	"shell.archivingSession": "Sitzung wird archiviert",
 	"shell.newProject": "Neues Projekt",
 	"shell.newProjectOnThisComputer": "Neues Projekt auf diesem Computer",

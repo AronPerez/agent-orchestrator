@@ -141,8 +141,8 @@ function GlobalToastItem({ toast }: { toast: Toast }) {
 	return (
 		<section
 			aria-live={isError ? "assertive" : "polite"}
-			className={`${exiting ? "toast-exit" : "toast-enter"} pointer-events-auto flex rounded-welcome-panel ${isSuccess ? "items-center gap-2 px-3 py-2" : "items-start gap-3 px-3.5 py-3"} text-xs shadow-[var(--shadow-import-modal)] ${
-				isError ? "border border-destructive/40 bg-destructive/10" : "border border-(--color-border-overlay) bg-[var(--color-bg-import-modal)]"
+			className={`${exiting ? "toast-exit" : "toast-enter"} pointer-events-auto flex rounded-welcome-panel ${isSuccess ? "items-center gap-2 px-3 py-2" : "items-start gap-3 px-3.5 py-3"} bg-[var(--color-bg-import-modal)] text-xs shadow-[var(--shadow-import-modal)] ${
+				isError ? "border border-destructive/40" : "border border-(--color-border-overlay)"
 			}`}
 			role={isError ? "alert" : "status"}
 			data-global-toast=""

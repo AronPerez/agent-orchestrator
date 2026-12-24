@@ -3175,6 +3175,7 @@
 	"shell.workspaceCleanupDirty": "Worktree has uncommitted changes. Retry cleanup after you save them.",
 	"shell.archivingNamed": "{{title}} をアーカイブ中…",
 	"shell.archivingNamedAria": "{{title}} をアーカイブ中",
+	"shell.couldNotArchiveNamed": "{{name}} をアーカイブできませんでした",
 	"shell.archivingSession": "セッションをアーカイブ中",
 	"shell.newProject": "新しいプロジェクト",
 	"shell.newProjectOnThisComputer": "このコンピューターに新しいプロジェクト",

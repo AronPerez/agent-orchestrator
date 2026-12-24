@@ -85,8 +85,8 @@ func TestRemovingAProjectWhoseOrchestratorWillNotStopEndsNothing(t *testing.T) {
 
 	chat.hung[orchestrator] = true
 	var refused *apierr.Error
-	if _, err := projects.Remove(ctx, project.ID); !errors.As(err, &refused) || refused.Code != "CHAT_RECOVERY_INCONCLUSIVE" {
-		t.Errorf("remove = %v, want CHAT_RECOVERY_INCONCLUSIVE", err)
+	if _, err := projects.Remove(ctx, project.ID); !errors.As(err, &refused) || refused.Code != "AGENT_STOP_UNCONFIRMED" {
+		t.Errorf("remove = %v, want AGENT_STOP_UNCONFIRMED", err)
 	}
 	requireEnded("refused", false)
 	if _, err := projects.Add(ctx, projectsvc.AddInput{Path: repo}); !errors.As(err, &refused) || refused.Code != "PATH_ALREADY_REGISTERED" {
