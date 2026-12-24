@@ -1,3 +1,4 @@
+import { BotReplyRow } from "./BotReplyRow";
 import { uiUsage } from "../../lib/ui-usage-telemetry";
 import { AppLink } from "../AppLink";
 import { TurnForkButton } from "../SessionForkControls";
@@ -17,7 +18,7 @@ import { ToolImageThumbsRow } from "./ToolImageThumbs";
 import { useSentAttachmentPreview } from "../../lib/sent-attachment-previews";
 import { CloudMessageAttachments } from "./CloudMessageAttachments";
 import { splitCloudAttachmentReferences } from "../../lib/cloud-attachments";
-import { createContext, Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentPropsWithRef, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { createContext, Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type ComponentPropsWithRef, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Trans, useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -148,7 +149,7 @@ const activityIcon: Record<ActivityKind, typeof SquareTerminal> = {
 };
 import { cn } from "../../lib/utils";
 import { caretNotation, stripAnsi } from "../../lib/ansi";
-import { getApiBaseUrl } from "../../lib/api-client";
+import { apiErrorMessage, getApiBaseUrl } from "../../lib/api-client";
 import { readArtifactRef, readMediaRef, readRenderRef } from "../../lib/render-frame";
 import { readA2uiRef } from "../../lib/a2ui";
 import { useSettings } from "../../hooks/useSettings";
@@ -157,7 +158,7 @@ import { isWebLink, openLinkInSystemBrowser } from "../../lib/external-link-poli
 import { useComposerTokenRenderer } from "./sentComposerTokens";
 import { UNDELIVERED_ERROR, undeliveredReceiver } from "./undelivered";
 import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
-import { ActivityTitle, ArtifactLinkReport, ChatMarkdown, ReplyArtifactCards, SessionLabelLink, useChatFileDefaultOpen, UserMarkdown } from "./ChatMarkdown";
+import { ActivityTitle, ArtifactLinkReport, ChatMarkdown, ReplyArtifactCards, SessionLabelLink, TurnArtifactPaths, useChatFileDefaultOpen, UserMarkdown } from "./ChatMarkdown";
 import { HighlightedCode } from "./HighlightedCode";
 import { ProviderMark } from "./ProviderMark";
 import { BotMessageAction, BotMessageActions, BotReactionMarker, BotReplyPreview, ChatBotIdentity, REPLY_PREFIX } from "./BotMessageActions";
@@ -241,10 +242,20 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
 	minute: "2-digit",
 	hourCycle: "h23",
 });
-const dateFormatter = new Intl.DateTimeFormat(undefined, {
+const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
 	month: "short",
 	day: "numeric",
+	hour: "2-digit",
+	minute: "2-digit",
+	hourCycle: "h23",
+});
+const yearDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
 	year: "numeric",
+	month: "short",
+	day: "numeric",
+	hour: "2-digit",
+	minute: "2-digit",
+	hourCycle: "h23",
 });
 
 const ORIGIN_REPORT_PREVIEW_LENGTH = 240;
@@ -1096,19 +1107,34 @@ export function TurnOutcome({
 	// A usage limit has its own notice, whose resume action stands in for Retry. The
 	// turn still closes on the shared row, so copy and undo stay where they always are.
 	if (state === "failed" && usageLimit) {
+		const limitNotice = retry ? (
+			<UsageLimitNotice
+				usageLimit={usageLimit}
+				onResume={retry.onRetry}
+				pending={retry.pending}
+				disabled={retry.disabled}
+				error={retry.error}
+			/>
+		) : null;
+		if (bubble) {
+			return (
+				<div className="group/message flex min-w-0 items-start gap-2" data-turn-outcome={state} data-outcome-bubble="">
+					<div className="flex min-w-0 flex-1 flex-col gap-1.5">
+						<div data-testid="usage-limit-marker" className={cn(REPLY_BUBBLE_CLASS, "whitespace-pre-wrap wrap-anywhere")}>
+							{t("chat.usageLimit.botSaid")}
+							{error ? <div className="mt-1.5 text-xs text-muted-foreground">{linkifiedProviderErrorText(error)}</div> : null}
+						</div>
+						{limitNotice}
+						<TurnActions copyText={copyText} onRollback={onRollback} rollbackDisabled={rollbackDisabled} timestamp={timestamp} />
+					</div>
+				</div>
+			);
+		}
 		return (
 			<div className="group/message flex min-w-0 flex-col gap-2" data-turn-outcome={state}>
 				<UsageLimitMarker />
 				{error ? <div className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-foreground">{linkifiedProviderErrorText(error)}</div> : null}
-				{retry ? (
-					<UsageLimitNotice
-						usageLimit={usageLimit}
-						onResume={retry.onRetry}
-						pending={retry.pending}
-						disabled={retry.disabled}
-						error={retry.error}
-					/>
-				) : null}
+				{limitNotice}
 				<TurnActions
 					copyText={copyText}
 					onRollback={onRollback}
@@ -1603,6 +1629,13 @@ export const TurnActionsCopyOnly = createContext(false);
  */
 export const BubbleReplies = createContext(false);
 
+/** AO Cloud: how a queued message is deleted while it is being steered. */
+export const PendingSteerDelete = createContext<{
+	canDelete: (turnId: string) => boolean;
+	onDelete: (turnId: string) => Promise<unknown>;
+	deletingTurnId?: string;
+} | undefined>(undefined);
+
 /** On in a project orchestrator's bubbles chat: the subagents it starts show only in the Subagents panel. */
 export const HideSubagentLaunches = createContext(false);
 
@@ -1612,8 +1645,38 @@ export const HideTurnChanges = createContext(false);
 
 /** The reply the "New messages" line sits above: the first that arrived while the reader was away. */
 export const FirstNewMessage = createContext<string | undefined>(undefined);
-/** The user's messages that show the time above them (a chat drawn as bubbles). */
-export const TimeStampedMessages = createContext<ReadonlySet<string>>(new Set());
+/** The messages that show the time above them (a chat drawn as bubbles), read per message so a new stamp redraws only its own message. */
+export type TimeStamps = { has: (id: string) => boolean; subscribe: (onChange: () => void) => () => void };
+const NO_TIME_STAMPS: TimeStamps = { has: () => false, subscribe: () => () => {} };
+export const TimeStampedMessages = createContext<TimeStamps>(NO_TIME_STAMPS);
+
+function useTimeStamped(id: string): boolean {
+	const stamps = useContext(TimeStampedMessages);
+	return useSyncExternalStore(stamps.subscribe, () => stamps.has(id));
+}
+
+/** One TimeStamps for the life of the chat, telling only the messages whose stamp came or went. */
+export function useTimeStamps(stamped: ReadonlySet<string>): TimeStamps {
+	const latest = useRef(stamped);
+	latest.current = stamped;
+	const [stamps] = useState(() => {
+		const listeners = new Set<() => void>();
+		return {
+			listeners,
+			has: (id: string) => latest.current.has(id),
+			subscribe: (onChange: () => void) => {
+				listeners.add(onChange);
+				return () => {
+					listeners.delete(onChange);
+				};
+			},
+		};
+	});
+	useLayoutEffect(() => {
+		for (const onChange of stamps.listeners) onChange();
+	}, [stamped, stamps]);
+	return stamps;
+}
 
 /** A bubble with its right-click Copy menu (BubbleCopyMenu), or as it is when there is no text to copy. */
 function BubbleMenu({ text, children }: { text: string | undefined; children: ReactElement }) {
@@ -1672,16 +1735,39 @@ export function formatTime(iso: string): string {
 	return Number.isNaN(parsed.getTime()) ? "" : timeFormatter.format(parsed);
 }
 
-const dayWords = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const stampTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const stampDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const stampDateWithYear = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const dayWordsByLanguage = new Map<string | undefined, Intl.RelativeTimeFormat>();
+function dayWords(language: string | undefined): Intl.RelativeTimeFormat {
+	let words = dayWordsByLanguage.get(language);
+	if (!words) dayWordsByLanguage.set(language, (words = new Intl.RelativeTimeFormat(language, { numeric: "auto" })));
+	return words;
+}
 
-/** The line above a message that opens a new stretch of a chat: "Today 20:30". */
-export function formatDayStamp(iso: string, now = new Date()): string {
+/** The line above a message that opens a new stretch of a chat: "Today 4:12 pm", "Yesterday 9:30 am", "Dec 3, 9:30 am". The day word is in `language` (the app's), the time in the reader's locale and hour cycle. */
+export function formatDayStamp(iso: string, now = new Date(), language?: string): string {
 	const parsed = new Date(iso);
 	if (Number.isNaN(parsed.getTime())) return "";
 	const daysAgo = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()).getTime()) / 86_400_000);
-	if (daysAgo < 0 || daysAgo > 1) return `${dateFormatter.format(parsed)} ${timeFormatter.format(parsed)}`;
-	const day = dayWords.format(-daysAgo, "day");
-	return `${day.charAt(0).toUpperCase()}${day.slice(1)} ${timeFormatter.format(parsed)}`;
+	if (daysAgo < 0 || daysAgo > 1) return (parsed.getFullYear() === now.getFullYear() ? stampDate : stampDateWithYear).format(parsed);
+	const day = dayWords(language).format(-daysAgo, "day");
+	return `${day.charAt(0).toLocaleUpperCase(language)}${day.slice(1)} ${stampTime.format(parsed)}`;
+}
+
+function formatStampTime(iso: string): string {
+	const parsed = new Date(iso);
+	return Number.isNaN(parsed.getTime()) ? "" : stampTime.format(parsed);
+}
+
+/** The time over a message that opens a new group in a bubbles chat: after a quiet spell, or the first of a day (chatTimeStamps). */
+export function MessageTimeStamp({ createdAt, className }: { createdAt: string; className?: string }) {
+	const { i18n } = useTranslation();
+	return (
+		<time className={cn("block w-full pb-2 text-center text-xs tabular-nums text-muted-foreground", className)} dateTime={createdAt} data-message-time-stamp="">
+			{formatDayStamp(createdAt, undefined, i18n.language)}
+		</time>
+	);
 }
 
 export function formatMessageTimestamp(iso: string, now = new Date()): string {
@@ -1693,7 +1779,7 @@ export function formatMessageTimestamp(iso: string, now = new Date()): string {
 	const daysAgo = Math.round((today - messageDay) / 86_400_000);
 	if (daysAgo === 0) return timeFormatter.format(parsed);
 	if (daysAgo === 1) return `Yesterday · ${timeFormatter.format(parsed)}`;
-	return dateFormatter.format(parsed);
+	return (parsed.getFullYear() === now.getFullYear() ? dateTimeFormatter : yearDateTimeFormatter).format(parsed);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1709,9 +1795,10 @@ export function humanBubbleClass(queued?: boolean): string {
 	);
 }
 
-/** The time a message was sent. `timeOnly` leaves the day out, for a chat whose day stamps already say it. */
+/** The time a message was sent. `timeOnly` leaves the day out, for a chat whose day stamps already say it; a bubbles chat writes it as its stamps do. */
 export function MessageTimestamp({ createdAt, timeOnly }: { createdAt: string; timeOnly?: boolean }) {
-	const text = timeOnly ? formatTime(createdAt) : formatMessageTimestamp(createdAt);
+	const bubble = useContext(BubbleReplies);
+	const text = timeOnly ? (bubble ? formatStampTime(createdAt) : formatTime(createdAt)) : formatMessageTimestamp(createdAt);
 	return (
 		<span className="shrink-0 px-0.5 text-caption tabular-nums text-passive" aria-label={`Sent ${text}`}>
 			{text}
@@ -1883,8 +1970,7 @@ export function HumanMessage({
 	// In a chat drawn as bubbles the time, Edit and Copy sit beside the bubble, on its left, as the reply's Copy sits on its right.
 	const bubbleChat = useContext(BubbleReplies);
 	// Only a turn drawn as bubbles: a bot's chat keeps the orchestrator's history above its switch line as it was.
-	const stamps = useContext(TimeStampedMessages);
-	const timeStamped = bubbleChat && stamps.has(message.id) && !queued;
+	const timeStamped = useTimeStamped(message.id) && bubbleChat && !queued;
 	const messageActions = (
 		<>
 			<MessageTimestamp createdAt={message.createdAt} timeOnly={bubbleChat} />
@@ -1924,11 +2010,7 @@ export function HumanMessage({
 			data-chat-message-revision={!queued && !editing ? message.revision : undefined}
 			data-chat-message-role={!queued && !editing ? message.role : undefined}
 		>
-			{timeStamped ? (
-				<time className={cn("self-center pb-2 text-xs tabular-nums text-muted-foreground", animateIn && "chat-bot-row-enter")} dateTime={message.createdAt} data-message-time-stamp="">
-					{formatDayStamp(message.createdAt)}
-				</time>
-			) : null}
+			{timeStamped ? <MessageTimeStamp createdAt={message.createdAt} className={cn(animateIn && "chat-bot-row-enter")} /> : null}
 						{carried ? carried.batches.map((batch, index) => <ArtifactCommentsLine batch={batch} createdAt={message.createdAt} key={`${index}:${batch.path}`} queued={queued} />) : null}
 			{message.authorName && !aside ? (
 				<span className="max-w-full truncate px-1 text-xs text-muted-foreground" data-chat-message-author>
@@ -2248,7 +2330,7 @@ function AutomationMessageFrame({
 					</span>
 				) : (
 					<time id={stateId} className={cn("shrink-0 tabular-nums", hoverText)} dateTime={createdAt}>
-						{formatTime(createdAt)}
+						{formatMessageTimestamp(createdAt)}
 					</time>
 				)}
 				<ChevronRight
@@ -2306,6 +2388,7 @@ export const AssistantMessage = memo(function AssistantMessage({
 	const visibleText = useSmoothStreamingText(message);
 	const bubble = useContext(BubbleReplies);
 	const firstNew = useContext(FirstNewMessage) === message.id;
+	const timeStamped = useTimeStamped(message.id) && bubble;
 	// A reply that lands while the reader watches grows in, and so does each bubble it
 	// adds as it streams (each mounts with the class); one read from history is just there.
 	const bubblesEnter = useChatEntrance(`reply:${message.id}`, message.sequence);
@@ -2335,7 +2418,7 @@ export const AssistantMessage = memo(function AssistantMessage({
 	const showActions = rowCopy || rowBotActions || rollbackReady || retryReady;
 	// Replies in a row read as one group: a reply that opens or closes on a text
 	// bubble joins the reply beside it (styles.css closes the gap and the corners).
-	const startsOnBubble = bubbleParts?.[0]?.kind === "text" && !firstNew;
+	const startsOnBubble = bubbleParts?.[0]?.kind === "text" && !firstNew && !timeStamped;
 	const endsOnBubble = bubbleParts?.at(-1)?.kind === "text" && artifactLinks.length === 0 && !beforeActions && !showActions;
 	return (
 		<div
@@ -2350,6 +2433,7 @@ export const AssistantMessage = memo(function AssistantMessage({
 			data-chat-message-revision={!renderingStreaming ? message.revision : undefined}
 			data-chat-message-role={!renderingStreaming ? message.role : undefined}
 		>
+			{timeStamped ? <MessageTimeStamp createdAt={message.createdAt} /> : null}
 			{firstNew ? (
 				// Fades in with a reply that lands while the reader watches; one the chat opened on is just there.
 				<div role="separator" className={cn("flex items-center gap-3 pb-3 text-xs text-muted-foreground", bubblesEnter && "chat-live-label")} data-new-messages="">
@@ -2583,7 +2667,7 @@ const LIVE_RECONNECT_CHIP =
  * this row fades out where it is and "Worked for" opens at the top of the turn, with
  * the turn's total, so nothing appears to travel between the two.
  */
-export function LiveResponseStatus({ entranceKey, startedAt, startupLabel, failed = false, task, step, stepStartedAt, blocked = false, compaction, reconnect, startupPeek, children }: {
+export function LiveResponseStatus({ entranceKey, startedAt, startupLabel, failed = false, task, step, call, stepStartedAt, blocked = false, compaction, reconnect, startupPeek, children }: {
 	/** Names this row across remounts (windowing), so its label's entrance plays once. */
 	entranceKey?: string;
 	startedAt?: string;
@@ -2598,6 +2682,8 @@ export function LiveResponseStatus({ entranceKey, startedAt, startupLabel, faile
 	 */
 	step?: ConversationActivity;
 	stepStartedAt?: string;
+	/** The tool call a bot's row follows in a bubbles chat (useBotCall): under way, or just finished. */
+	call?: ConversationActivity;
 	/** The turn waits on the reader (a question or an approval); a bot's row says so. */
 	blocked?: boolean;
 	/**
@@ -2666,15 +2752,20 @@ export function LiveResponseStatus({ entranceKey, startedAt, startupLabel, faile
 	const rowClass = "-mx-1 flex h-7 select-none items-center gap-2 px-1 py-0";
 	// What a bot's working row says in a bubbles chat. It always has words ("Working on
 	// it" with nothing more specific, as while its reply is written above) and stays one
-	// line tall for the whole turn; while it only waits (on something, or on the reader), the face rests.
+	// line tall for the whole turn, following the tool call under way or just finished; while it
+	// only waits (on something, or on the reader), the face rests.
 	const said = startupLabel ?? (compacting ? t("chat.compaction.running") : undefined);
-	const phrase = said ? undefined : blocked ? "you" : workingPhrase(step ? { kind: step.activityKind, icon: structuredStep?.icon, verb: structuredStep?.verb } : undefined, task);
+	const callParts = call && !said && !blocked ? liveStepParts(call) : undefined;
+	const callPhrase = call && callParts ? workingPhrase({ kind: call.activityKind, icon: callParts.icon, verb: callParts.verb }, task) : undefined;
+	const heldWait = callPhrase === "waiting" && call && !stepInProgress(call);
+	const stepPhrase = workingPhrase(step ? { kind: step.activityKind, icon: structuredStep?.icon, verb: structuredStep?.verb } : undefined, task);
+	const phrase = said ? undefined : blocked ? "you" : (!heldWait && callPhrase) || (stepPhrase === "waiting" && stepSettled ? "thinking" : stepPhrase);
 	// A bot's bubbles chat says what it is doing beside its face (the only place the face shows), and
 	// nothing else. A failed start and a provider retry keep the row that explains them.
 	if (bubbles && markOverride !== undefined && !failed && !(reconnect && !startupLabel)) {
 		return (
 			<div className={cn("min-w-0", labelEnters && entranceKey && "chat-bot-row-enter")} hidden={hideStartup && Boolean(startupLabel)}>
-				<BotWorkingBubble face={markOverride} label={said} phrase={phrase} resting={phrase === "waiting" || phrase === "you"} />
+				<BotWorkingBubble face={markOverride} label={said} phrase={phrase} resting={phrase === "you" || (phrase === "waiting" && !stepSettled)} />
 			</div>
 		);
 	}
@@ -2951,6 +3042,9 @@ export const ActivityRow = memo(function ActivityRow({
 	else if (activity.detail?.event === "workspace.setup") content = <ProjectSetupRow activity={activity} />;
 	else if (activity.detail?.event === "account.switched") content = <AccountSwitchedRow accountId={activity.detail.accountId} />;
 	else if (activity.detail?.event === "account.limit_handoff") content = <AccountHandoffRow accountId={activity.detail.accountId} retry={activity.detail.retry} />;
+	else if (activity.detail?.event === "bot_reply" && activity.detail.botReply) content = (
+		<BotReplyRow reply={activity.detail.botReply} createdAt={activity.createdAt} />
+	);
 	else if (activity.detail?.event === "orchestrator_message" && activity.detail.orchestratorMessage) content = <OrchestratorMessageRow activity={activity} message={activity.detail.orchestratorMessage} />;
 	else if (renderRef || mediaRef || artifactRef) content = (
 		<div className="min-w-0" data-chat-activity-id={activity.id}>
@@ -5233,6 +5327,12 @@ export function SteerMessage({
 	apiBaseUrl?: string | null;
 	onSelectAnnotation?: (annotation: { text: string; messageId?: string; revision?: number }) => void;
 }) {
+	const { t } = useTranslation();
+	const steerDelete = useContext(PendingSteerDelete);
+	const [deleteError, setDeleteError] = useState<string>();
+	const queuedTurnId = activity.detail?.pending ? activity.detail.queuedTurnId : undefined;
+	const deletableTurnId = queuedTurnId && steerDelete?.canDelete(queuedTurnId) ? queuedTurnId : undefined;
+	const deleting = Boolean(deletableTurnId && steerDelete?.deletingTurnId === deletableTurnId);
 	// A bubbles chat sends every message straight in, so "Steered" marks nothing there.
 	const bubbleChat = useContext(BubbleReplies);
 	const annotations = steerAnnotations(activity.detail?.content);
@@ -5368,14 +5468,35 @@ export function SteerMessage({
 					) : null}
 				</>
 			)}
-			{bubbleChat && !automationSteer && !activity.detail?.deliveredBeforeDelete ? null : (
+			{bubbleChat && !automationSteer && !activity.detail?.deliveredBeforeDelete ? (
+				activity.detail?.pending ? <span className="sr-only">{t("chat.steer.pending")}</span> : null
+			) : (
 			<span className="flex items-center gap-1 text-xs text-muted-foreground">
 				<CornerDownRight aria-hidden="true" className="size-icon-xs" />
 				{activity.detail?.deliveredBeforeDelete
 					? "Steered: the agent took it before your delete could stop it"
-					: "Steered"}
+					: activity.detail?.pending ? t(deleting ? "deleteSession.deleting" : "chat.steer.pending") : "Steered"}
+				{deletableTurnId ? (
+					<Button
+						type="button"
+						variant="destructive-ghost"
+						size="icon-xs"
+						// The row keeps its height when the agent takes the steer.
+						className="-my-1"
+						disabled={deleting}
+						onClick={() => {
+							setDeleteError(undefined);
+							steerDelete?.onDelete(deletableTurnId).catch((error: unknown) => setDeleteError(apiErrorMessage(error, t("chat.steer.deleteFailed"))));
+						}}
+						aria-label={t("chat.steer.delete")}
+						title={t("chat.steer.delete")}
+					>
+						<Trash2 aria-hidden="true" className="size-icon-xs" />
+					</Button>
+				) : null}
 			</span>
 			)}
+			{deletableTurnId && deleteError ? <p role="alert" className="text-xs text-destructive">{deleteError}</p> : null}
 		</div>
 	);
 }
@@ -5836,6 +5957,7 @@ function fileChangeIcon(status: DiffStatus): StepIcon {
  * appears in both.
  */
 export function TurnResults({
+	children,
 	diff,
 	reportedArtifacts,
 	items,
@@ -5843,6 +5965,7 @@ export function TurnResults({
 	onOpenFile,
 	onOpenArtifact,
 }: {
+	children?: ReactNode;
 	/** Absent for an agent that reports no diffs, or a turn that only wrote artifacts. */
 	diff?: TurnDiff;
 	/** The artifacts the daemon saw the turn create or edit. */
@@ -5855,14 +5978,18 @@ export function TurnResults({
 }) {
 	const source = useChatArtifactFiles();
 	const hideChanges = useContext(HideTurnChanges);
-	const pathHints = useMemo(() => turnPathHints(items), [items]);
-	const split = useMemo(
-		() => splitTurnArtifacts(diff, source?.sessionId, source?.artifacts, (path) => resolveTurnFilePath(path, pathHints), reportedArtifacts),
-		[diff, source?.sessionId, source?.artifacts, pathHints, reportedArtifacts],
-	);
+	const split = useMemo(() => {
+		if (!diff && !reportedArtifacts?.length) return { artifacts: [], files: [] };
+		const pathHints = turnPathHints(diff ? items : undefined);
+		return splitTurnArtifacts(diff, source?.sessionId, source?.artifacts, (path) => resolveTurnFilePath(path, pathHints), reportedArtifacts);
+	}, [diff, source?.sessionId, source?.artifacts, items, reportedArtifacts]);
 	const files = useMemo<TurnDiff | undefined>(() => (diff ? { ...diff, files: split.files } : undefined), [diff, split.files]);
+	const turnPaths = useMemo(() => source && split.artifacts.length
+		? { sessionId: source.sessionId, paths: new Set(split.artifacts.map(({ artifact }) => artifact.path)) }
+		: undefined, [source, split.artifacts]);
 	return (
 		<>
+			<TurnArtifactPaths.Provider value={turnPaths}>{children}</TurnArtifactPaths.Provider>
 			{split.artifacts.length > 0 && source ? (
 				<TurnArtifacts artifacts={split.artifacts} sessionId={source.sessionId} cloud={source.cloud} onOpenArtifact={onOpenArtifact} />
 			) : null}

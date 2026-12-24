@@ -233,30 +233,43 @@ func (s *Service) refreshWorkspaceManifestOnce(ctx context.Context, id domain.Se
 		manifest   WorkspaceManifest
 		generation uint64
 		fresh      bool
+		retry      bool
 	}
-	v, err, _ := s.manifestGroup.Do(string(id), func() (any, error) {
+	load := func() (any, error) {
 		generation := s.workspaceManifests.beginRefresh(id)
 		manifest, err := s.computeWorkspaceManifest(ctx, id)
 		if err != nil {
 			s.workspaceManifests.fail(id)
+			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+				// Live callers can start another scan with their own context.
+				return refreshResult{retry: true}, nil
+			}
 			return refreshResult{}, err
 		}
-		return refreshResult{
-			manifest:   manifest,
-			generation: generation,
-			fresh:      s.workspaceManifests.publish(id, manifest, generation),
-		}, nil
-	})
-	if err != nil {
-		return WorkspaceManifest{}, false, err
+		return refreshResult{manifest: manifest, generation: generation, fresh: s.workspaceManifests.publish(id, manifest, generation)}, nil
 	}
-	result, ok := v.(refreshResult)
-	if !ok {
-		return WorkspaceManifest{}, false, errors.Errorf("refresh workspace manifest: unexpected singleflight result type %T", v)
+	for ctx.Err() == nil {
+		done := s.manifestGroup.DoChan(string(id), load)
+		select {
+		case <-ctx.Done():
+			return WorkspaceManifest{}, false, ctx.Err()
+		case r := <-done:
+			if err := ctx.Err(); err != nil {
+				return WorkspaceManifest{}, false, err
+			}
+			if r.Err != nil {
+				return WorkspaceManifest{}, false, r.Err
+			}
+			result, ok := r.Val.(refreshResult)
+			if !ok {
+				return WorkspaceManifest{}, false, errors.Errorf("refresh workspace manifest: unexpected singleflight result type %T", r.Val)
+			}
+			if !result.retry {
+				return result.manifest, result.fresh && s.workspaceManifests.isGenerationFresh(id, result.generation), nil
+			}
+		}
 	}
-	// A joined flight may have started before a reconcile invalidated it, so its
-	// generation is re-checked, not only its publish result.
-	return result.manifest, result.fresh && s.workspaceManifests.isGenerationFresh(id, result.generation), nil
+	return WorkspaceManifest{}, false, ctx.Err()
 }
 
 func (s *Service) refreshWorkspaceManifestInBackground(id domain.SessionID) {

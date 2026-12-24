@@ -245,25 +245,6 @@ export function getSessionTimelinePillView(
 	return getPortableSessionTimelinePillView(status, translator(t));
 }
 
-/** Live labels for the current locale (getters re-resolve on each access). */
-export const attentionZoneLabel: Record<AttentionZone, string> = {
-	get merge() {
-		return getAttentionZoneViewForZone("merge").label;
-	},
-	get action() {
-		return getAttentionZoneViewForZone("action").label;
-	},
-	get pending() {
-		return getAttentionZoneViewForZone("pending").label;
-	},
-	get working() {
-		return getAttentionZoneViewForZone("working").label;
-	},
-	get done() {
-		return getAttentionZoneViewForZone("done").label;
-	},
-};
-
 export {
 	attentionZone,
 	attentionZoneOrder,
