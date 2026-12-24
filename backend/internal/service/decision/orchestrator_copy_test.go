@@ -31,8 +31,8 @@ func newChatCopyDelivery(t *testing.T) *operationDelivery {
 	return d
 }
 
-// keepCopyInChat makes every send to id leave its message in the project's chat,
-// as the real chat does before the agent has answered. became says what then
+// keepCopyInChat makes the first send to id leave its message in the project's
+// chat, as the real chat does before the agent has answered. became says what then
 // happened to that turn.
 func (d *operationDelivery) keepCopyInChat(id domain.SessionID, call domain.DecisionCall, became ...func() error) {
 	d.t.Helper()
@@ -42,6 +42,7 @@ func (d *operationDelivery) keepCopyInChat(id domain.SessionID, call domain.Deci
 		if to != id {
 			return
 		}
+		d.messenger.before = nil
 		conversation, err := store.CreateConversation(ctx, "project-chat", domain.ConversationScopeProject, "shop", id, d.clock)
 		if err != nil {
 			d.t.Fatalf("create project chat: %v", err)
@@ -89,6 +90,49 @@ func (d *operationDelivery) resumingAfterUsageLimit() error {
 
 type copySteps func(*operationDelivery) []func() error
 
+const leadTurn = "lead-turn"
+
+// sentWithAnother puts the copy into another turn's input, as draining the queue
+// does, leaves that turn running and then applies became to it.
+func sentWithAnother(became ...func(*operationDelivery) error) copySteps {
+	return func(d *operationDelivery) []func() error {
+		ctx, store, orch := context.Background(), d.fixture.store, d.fixture.orch
+		lead := func() error {
+			if _, err := store.AppendUserMessage(ctx, "project-chat", orch, "gen-1", domain.ConversationMessage{
+				ID: "lead", Text: "first in the queue", Origin: domain.MessageOriginHuman, ClientMessageID: "lead",
+			}, leadTurn, d.clock); err != nil {
+				return err
+			}
+			if err := store.MarkTurnDispatching(ctx, leadTurn); err != nil {
+				return err
+			}
+			if err := store.BindTurnToProvider(ctx, leadTurn, "provider-lead", d.clock); err != nil {
+				return err
+			}
+			if err := store.MarkTurnProviderDeliveryAttempted(ctx, leadTurn); err != nil {
+				return err
+			}
+			if _, err := store.ReserveQueuedTurnForPromotion(ctx, "project-chat", copyTurn, d.clock); err != nil {
+				return err
+			}
+			return store.CompleteQueuedBatch(ctx, "project-chat", []string{copyTurn}, "provider-lead", "", d.clock)
+		}
+		steps := []func() error{lead}
+		for _, step := range became {
+			steps = append(steps, func() error { return step(d) })
+		}
+		return steps
+	}
+}
+
+func leadAcknowledged(d *operationDelivery) error {
+	return d.fixture.store.MarkTurnProviderDeliveryAccepted(context.Background(), leadTurn)
+}
+
+func leadFailed(d *operationDelivery) error {
+	return d.fixture.store.SettleTurnByID(context.Background(), leadTurn, domain.TurnStateFailed, "", d.clock)
+}
+
 func runningWithoutOutput(d *operationDelivery) []func() error {
 	return []func() error{d.running, d.attempted}
 }
@@ -121,6 +165,7 @@ func TestDelivererHoldsAHandoverThatCanStillProduceOutput(t *testing.T) {
 		{"held across a service restart", runningWithoutOutput, true},
 		// Saved but not yet sent: the chat's queue sends it by itself.
 		{"queued", func(*operationDelivery) []func() error { return nil }, false},
+		{"sent with another message whose turn is running", sentWithAnother(), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := newChatCopyDelivery(t)
@@ -201,6 +246,7 @@ func TestDelivererRecordsAHandoverAcknowledgedSinceTheLastPass(t *testing.T) {
 		{"archived since", func(d *operationDelivery) []func() error {
 			return []func() error{d.running, d.attempted, d.accepted}
 		}, true},
+		{"sent with another message that was acknowledged", sentWithAnother(leadAcknowledged), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := newChatCopyDelivery(t)
@@ -241,9 +287,9 @@ func TestDelivererStopsHoldingWhenTheOrchestratorCanNoLongerAnswer(t *testing.T)
 		{"cancelled before it was sent", unsent(domain.TurnStateCancelled), false},
 		{"failed without output", finished(domain.TurnStateFailed), false},
 		{"stopped without output", finished(domain.TurnStateInterrupted), false},
-		// A message queued behind another one and sent along with it completes
-		// with no delivery mark, possibly before the agent was given the text.
-		{"completed with another message, never acknowledged", unsent(domain.TurnStateCompleted), false},
+		// The copy itself reads completed here, possibly before the agent was given
+		// the text.
+		{"sent with another message whose turn failed without output", sentWithAnother(leadFailed), false},
 		{"usage limit with automatic resume on", func(d *operationDelivery) []func() error {
 			return append(finished(domain.TurnStateFailed)(d), d.resumingAfterUsageLimit)
 		}, false},
@@ -267,6 +313,102 @@ func TestDelivererStopsHoldingWhenTheOrchestratorCanNoLongerAnswer(t *testing.T)
 				t.Fatalf("stored delivery = %+v", stored)
 			}
 		})
+	}
+}
+
+// A crash leaves the turn reading running until the orchestrator is resumed.
+func TestDelivererStopsHoldingForACrashedOrchestrator(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		copy copySteps
+	}{
+		{"copy running", runningWithoutOutput},
+		{"copy queued", func(*operationDelivery) []func() error { return nil }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := newChatCopyDelivery(t)
+			w1, orch := d.fixture.w1, d.fixture.orch
+			call := answeredCall(t, d.fixture, w1)
+			d.keepCopyInChat(orch, call, tt.copy(d)...)
+			d.handOver(w1, ports.ErrDeliveryUnconfirmed)
+			setDecisionSessionActivity(t, d.fixture, orch, domain.ActivityExited)
+			d.messenger.errs[orch] = ErrSessionEnded
+
+			d.pass(time.Minute, w1, nil, 0)
+			d.pass(time.Minute, w1, nil, 0)
+
+			d.wantSentTo(w1)
+			// Resuming the orchestrator closes the old copy, so it cannot run again.
+			if err := d.fixture.store.SettleOrphanedTurns(context.Background(), orch, "", d.clock); err != nil {
+				t.Fatal(err)
+			}
+			turn, err := d.fixture.store.TurnByID(context.Background(), copyTurn)
+			if err != nil || turn.State != domain.TurnStateFailed {
+				t.Fatalf("old copy after a resume = %q, %v; want failed", turn.State, err)
+			}
+		})
+	}
+}
+
+func TestDelivererKeepsHoldingWhileAnExitedOrchestratorCanStillAnswer(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		refusal error
+	}{
+		// The exited reading is stale: the send reaches the chat, which already
+		// holds the message and will not send it again.
+		{"controller still live", ports.ErrDeliveryUnconfirmed},
+		{"resume or agent change in progress", ErrSessionBusy},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := newChatCopyDelivery(t)
+			w1, orch := d.fixture.w1, d.fixture.orch
+			call := answeredCall(t, d.fixture, w1)
+			d.keepCopyInChat(orch, call, d.running, d.attempted)
+			d.handOver(w1, ports.ErrDeliveryUnconfirmed)
+			setDecisionSessionActivity(t, d.fixture, orch, domain.ActivityExited)
+
+			for _, wait := range []time.Duration{time.Minute, 24 * time.Hour} {
+				d.messenger.errs[orch] = tt.refusal
+				d.pass(wait, w1, nil, 1)
+			}
+
+			d.wantSentTo()
+			if got := d.triesOn(w1); got != 1 {
+				t.Fatalf("tries on the asking session = %d, want only the one before the hand-over", got)
+			}
+		})
+	}
+}
+
+type terminalSessionStore struct {
+	DeliveryStore
+	id domain.SessionID
+}
+
+func (s terminalSessionStore) GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error) {
+	record, ok, err := s.DeliveryStore.GetSession(ctx, id)
+	if id == s.id {
+		record.Mode = domain.SessionModeTUI
+	}
+	return record, ok, err
+}
+
+// A terminal session takes any send as new input, so it is never asked.
+func TestDelivererDoesNotSendToAnExitedOrchestratorNowInATerminal(t *testing.T) {
+	d := newChatCopyDelivery(t)
+	w1, orch := d.fixture.w1, d.fixture.orch
+	call := answeredCall(t, d.fixture, w1)
+	d.keepCopyInChat(orch, call, d.running, d.attempted)
+	d.handOver(w1, ports.ErrDeliveryUnconfirmed)
+	setDecisionSessionActivity(t, d.fixture, orch, domain.ActivityExited)
+	d.deliverer.store = terminalSessionStore{DeliveryStore: d.fixture.store, id: orch}
+
+	d.pass(time.Minute, w1, nil, 0)
+
+	d.wantSentTo(w1)
+	if got := d.triesOn(orch); got != 1 {
+		t.Fatalf("tries on the orchestrator = %d, want only the hand-over", got)
 	}
 }
 
@@ -297,7 +439,6 @@ func TestDelivererDoesNotHoldAnOrchestratorsOwnAnswerBack(t *testing.T) {
 	call := answeredCall(t, d.fixture, orch)
 	d.keepCopyInChat(orch, call, d.running, d.attempted)
 	d.pass(0, orch, ports.ErrDeliveryUnconfirmed, 1)
-	d.messenger.before = nil
 	d.pass(time.Minute, orch, nil, 0)
 
 	d.wantSentTo(orch)

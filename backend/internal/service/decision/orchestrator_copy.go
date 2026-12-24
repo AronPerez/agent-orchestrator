@@ -23,7 +23,7 @@ type orchestratorCopy struct {
 
 // readOrchestratorCopy reads the stored receipt, so the answer is the same after a
 // service restart. A terminal orchestrator keeps no receipt.
-func (d *Deliverer) readOrchestratorCopy(ctx context.Context, owner domain.SessionRecord, entryID string) (orchestratorCopy, error) {
+func (d *Deliverer) readOrchestratorCopy(ctx context.Context, owner domain.SessionRecord, call domain.DecisionCall) (orchestratorCopy, error) {
 	// The project's orchestrators share one chat.
 	conversation, err := d.store.ProjectConversation(ctx, owner.ProjectID)
 	if errors.Is(err, domain.ErrNoConversation) {
@@ -32,11 +32,15 @@ func (d *Deliverer) readOrchestratorCopy(ctx context.Context, owner domain.Sessi
 	if err != nil {
 		return orchestratorCopy{}, err
 	}
-	message, found, err := d.store.ConversationMessageByClientID(ctx, conversation.ID, chatDeliveryIDPrefix+entryID)
+	message, found, err := d.store.ConversationMessageByClientID(ctx, conversation.ID, chatDeliveryIDPrefix+call.StandingEntryID)
 	if err != nil || !found {
 		return orchestratorCopy{}, err
 	}
 	turn, err := d.store.TurnByID(ctx, message.TurnID)
+	// A message sent with another one is judged by the turn that carried it.
+	if err == nil && turn.DeliveredWithTurnID != "" {
+		turn, err = d.store.TurnByID(ctx, turn.DeliveredWithTurnID)
+	}
 	if err != nil {
 		return orchestratorCopy{}, err
 	}
@@ -44,8 +48,7 @@ func (d *Deliverer) readOrchestratorCopy(ctx context.Context, owner domain.Sessi
 	if turn.HandledBySessionID == owner.ID {
 		return orchestratorCopy{}, nil
 	}
-	// Only this mark shows the agent has it. A completed turn does not: a message
-	// sent along with another one completes before the agent confirms either.
+	// Only this mark shows the agent has it.
 	if turn.ProviderDeliveryState == domain.ProviderDeliveryAccepted {
 		return orchestratorCopy{session: turn.HandledBySessionID, arrived: true}, nil
 	}
@@ -59,7 +62,24 @@ func (d *Deliverer) readOrchestratorCopy(ctx context.Context, owner domain.Sessi
 	if err != nil || !found || orchestrator.IsTerminated {
 		return orchestratorCopy{}, err
 	}
+	// A crash leaves the turn reading running until the orchestrator is resumed.
+	if orchestrator.Activity.State == domain.ActivityExited && d.orchestratorGone(ctx, orchestrator, call) {
+		return orchestratorCopy{}, nil
+	}
 	return orchestratorCopy{session: turn.HandledBySessionID}, nil
+}
+
+// orchestratorGone reports that nothing live can take an exited orchestrator's
+// turn. "exited" alone can be stale, so it asks the send path: that refuses a
+// gone session before reaching the chat (session_manager.DeliverDecisionAnswer),
+// and a chat that already holds the message does not send it again.
+func (d *Deliverer) orchestratorGone(ctx context.Context, orchestrator domain.SessionRecord, call domain.DecisionCall) bool {
+	// A terminal session would take the send as new input.
+	if domain.NormalizeSessionMode(orchestrator.Mode) != domain.SessionModeChat {
+		return true
+	}
+	err := d.messenger.DeliverAsPerson(ctx, orchestrator.ID, DeliveryMessage(call, OwnerEnded), call.StandingEntryID, d.now().UTC())
+	return errors.Is(err, ErrSessionEnded)
 }
 
 // settleOrchestratorCopy records the orchestrator as the receiver once its copy

@@ -398,7 +398,7 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall, gateH
 			return retry, false
 		}
 		// An answer the orchestrator may already have is not sent here as well.
-		held, err := d.readOrchestratorCopy(ctx, owner, call.StandingEntryID)
+		held, err := d.readOrchestratorCopy(ctx, owner, call)
 		if err != nil {
 			unlock()
 			d.logFailure(call.ID, "read the orchestrator's copy", err)
