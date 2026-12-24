@@ -124,7 +124,7 @@ func TestSessionOptionsMapsModelAndEffort(t *testing.T) {
 	})
 	want := []acpdriver.SessionOption{
 		{ID: "model", Value: "claude-opus-5-5"},
-		{ID: "effort", Value: "high"},
+		{ID: "effort", Value: "high", Optional: true, SkipUnsupported: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d options %v, want %d", len(got), got, len(want))

@@ -24,7 +24,10 @@ func TestForkSwitchPolicyKeepsOptOutAndLoopbackBoundary(t *testing.T) {
 	calls := 0
 	var purgeErr error
 	r := chi.NewRouter()
-	mountForkAgentSwitchPolicy(r, dir, func(context.Context) error { calls++; return purgeErr })
+	mountForkAgentSwitchPolicy(r, func(ctx context.Context) (bool, string, bool, error) {
+		policy, err := policyauthority.New(filepath.Join(dir, policyauthority.FileName)).Read(ctx)
+		return policy.Present, policy.ConsentGeneration, policy.EventsEnabled, err
+	}, func(context.Context) error { calls++; return purgeErr })
 	call := func(host, origin, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "http://"+host+"/internal/agent-switch-observability/"+path, strings.NewReader(body))
 		if origin != "" {

@@ -26,14 +26,13 @@ const acpProfile = "acp"
 // credentials; AO adds no environment overlay of its own.
 func New(plugin nativeacp.Plugin, log *slog.Logger) ports.ChatDriver {
 	return nativeacp.New(plugin, nativeacp.Config{
-		Harness:              domain.HarnessDeepSeek,
-		Configure:            configure,
-		NativeHistoryReplay:  nativeHistoryReplay,
-		SessionOptions:       sessionOptions,
-		PromptFailureCode:    promptFailureCode,
-		SessionPreamble:      SessionPreamble,
-		PermissionPolicy:     permissionPolicy,
-		ValidateTurnSettings: validateTurnSettings,
+		Harness:             domain.HarnessDeepSeek,
+		Configure:           configure,
+		NativeHistoryReplay: nativeHistoryReplay,
+		SessionOptions:      sessionOptions,
+		PromptFailureCode:   promptFailureCode,
+		SessionPreamble:     SessionPreamble,
+		PermissionPolicy:    permissionPolicy,
 		// Subagents leave their work only in the session store; see subagents.go.
 		SubagentRecords: subagentRecords(),
 	}, log)
@@ -65,11 +64,11 @@ func configure(ctx context.Context, cfg acpdriver.LaunchConfig) ([]string, map[s
 }
 
 // deepseekEfforts maps AO's provider-neutral reasoning-effort vocabulary onto
-// the levels DeepSeek Harness advertises (off, low, high, max). Harness has no
-// middle level, so AO's "medium" takes Harness's own default balance. Values not
-// listed here pass through unchanged: a model that grows a level keeps working,
-// and an unrecognized value is rejected by the agent rather than silently
-// replaced.
+// DeepSeek Harness's levels (off, low, high, max). Harness has no middle level,
+// so AO's "medium" takes Harness's own default balance. Harness builds its
+// levels from each model's catalog, so values not listed here pass through
+// unchanged and Harness decides: one the model lists is applied, and one it
+// refuses is skipped rather than replaced with another.
 var deepseekEfforts = map[string]string{
 	"none":    "off",
 	"minimal": "off",
@@ -91,7 +90,7 @@ func sessionOptions(settings ports.ChatTurnSettings) []acpdriver.SessionOption {
 		options = append(options, acpdriver.SessionOption{ID: "model", Value: model})
 	}
 	if effort := strings.TrimSpace(settings.Effort); effort != "" {
-		options = append(options, acpdriver.SessionOption{ID: "reasoning_effort", Value: deepseekEffort(effort)})
+		options = append(options, acpdriver.SessionOption{ID: "reasoning_effort", Value: deepseekEffort(effort), Optional: true})
 	}
 	if len(options) == 0 {
 		return nil
@@ -120,24 +119,6 @@ func deepseekEffort(effort string) string {
 		return mapped
 	}
 	return effort
-}
-
-// ValidateTurnSettings rejects a turn setting that cannot reach the session, so
-// the failure surfaces before DAO creates durable state rather than part-way
-// through the first turn. Harness model values are the opaque strings its own
-// session catalog advertises, so the model is only checked for presence; the
-// effort must resolve to one of the four advertised levels.
-func validateTurnSettings(_ ports.PermissionMode, settings ports.ChatTurnSettings) error {
-	effort := strings.TrimSpace(settings.Effort)
-	if effort == "" {
-		return nil
-	}
-	switch deepseekEffort(effort) {
-	case "off", "low", "high", "max":
-		return nil
-	default:
-		return errors.Errorf("%w: DeepSeek Harness reasoning effort %q is not one of off, low, high, max", ports.ErrChatConfigOptionInvalid, settings.Effort)
-	}
 }
 
 // permissionPolicy is AO's side of accept-edits and auto. DeepSeek Harness asks
