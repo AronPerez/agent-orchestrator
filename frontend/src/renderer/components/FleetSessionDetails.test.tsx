@@ -143,7 +143,7 @@ describe("FleetSessionDetails", () => {
 
 		it("says when the time has run out", () => {
 			renderDetails({ ...worker, goal, timeboxDeadlineAt: "2026-11-03T09:59:00Z" });
-			expect(screen.getByText("Timebox elapsed")).toBeInTheDocument();
+			expect(screen.getByText("Time limit reached")).toBeInTheDocument();
 		});
 
 		it.each(["met", "blocked", "limit_hit"] as const)("shows an ended contract (%s) without a time, and runs no clock", (contractOutcome) => {
@@ -151,7 +151,7 @@ describe("FleetSessionDetails", () => {
 			renderDetails({ ...worker, goal, timeboxDeadlineAt: "2026-11-03T12:00:00Z", contractOutcome });
 			expect(heading()).toBeInTheDocument();
 			expect(screen.getByText(goal)).toBeInTheDocument();
-			expect(screen.queryByText(/left$|Timebox elapsed/)).not.toBeInTheDocument();
+			expect(screen.queryByText(/left$|Time limit reached/)).not.toBeInTheDocument();
 			expect(interval).not.toHaveBeenCalled();
 		});
 
