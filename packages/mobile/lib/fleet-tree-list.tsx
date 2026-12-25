@@ -253,12 +253,7 @@ function FleetSessionDetails({
 	const manager = parent ? `Reports to ${parent.session.title}`
 		: parentUnavailable ? [parentUnavailable, node.parentAddress?.sessionId].filter(Boolean).join(" · ")
 			: "No recorded parent";
-	const work = [
-		worker?.issueId,
-		worker?.branchNaming ? undefined : worker?.branch,
-		...pullRequests.map((pr) => [`PR #${pr.number}`, prLifecycle(pr), prRowStatus(pr)?.text].filter(Boolean).join(" · ")),
-		worker?.artifacts?.length ? `Artifacts: ${worker.artifacts.length} · Open session to inspect` : undefined,
-	].filter(Boolean);
+	const branch = worker?.branchNaming ? undefined : worker?.branch;
 
 	return (
 		<View
@@ -294,7 +289,16 @@ function FleetSessionDetails({
 				{worker ? (
 					<View style={styles.detailsBody}>
 						<Text accessibilityRole="header" style={styles.title}>Work</Text>
-						{work.map((line) => <Text key={line} style={styles.detail}>{line}</Text>)}
+						{worker.issueId ? <Text style={styles.detail}>{worker.issueId}</Text> : null}
+						{branch ? <Text style={styles.detail}>{branch}</Text> : null}
+						{pullRequests.map((pr) => (
+							<Text key={pr.url} style={styles.detail}>
+								{[`PR #${pr.number}`, prLifecycle(pr), prRowStatus(pr)?.text].filter(Boolean).join(" · ")}
+							</Text>
+						))}
+						{worker.artifacts?.length ? (
+							<Text style={styles.detail}>{`Artifacts: ${worker.artifacts.length} · Open session to inspect`}</Text>
+						) : null}
 						{pullRequests.length ? null : <Text style={styles.detail}>No linked pull requests.</Text>}
 					</View>
 				) : null}
@@ -919,8 +923,9 @@ export function FleetTreeList({
 		const onMachine = item.otherMachine
 			? `On ${hostsById.get(item.node.machineId)?.name ?? item.node.machineId}`
 			: undefined;
+		const connection = item.otherMachine ? connectionLabel(hostsById.get(item.node.machineId)) : undefined;
 		const parentUnavailable = parentUnavailableText(item.node);
-		const detail = [role, visual.label, onMachine, parentUnavailable].filter(Boolean).join(" · ");
+		const detail = [role, visual.label, onMachine, connection, parentUnavailable].filter(Boolean).join(" · ");
 		const descendants = rollupText(item.node.children, visible.leadIns);
 		const source = item.node.session.source;
 		if (isWorkerSession(source)) {
@@ -928,6 +933,7 @@ export function FleetTreeList({
 			const projectName = [
 				role,
 				onMachine,
+				connection,
 				parentUnavailable,
 				descendants,
 			].filter(Boolean).join(" · ");
@@ -968,6 +974,7 @@ export function FleetTreeList({
 					role,
 					visual.label,
 					onMachine,
+					connection,
 					parentUnavailable,
 					descendants,
 				].filter(Boolean).join(", ")}
@@ -1012,6 +1019,10 @@ export function FleetTreeList({
 
 	const total = countAll(stateCounts);
 	const matched = countAll(countMobileFleetStates(fleetSessions(visible.projects), visible.leadIns));
+	const unreadMachines = filter === "action" ? hosts.flatMap((host) => {
+		const connection = connectionLabel(host);
+		return connection ? [`${host.name || host.hostId} · ${connection}`] : [];
+	}) : [];
 	const header = (
 		<>
 			{ListHeaderComponent}
@@ -1048,8 +1059,8 @@ export function FleetTreeList({
 			{narrowedBy && matched === 0 && !(searching && archiveShown) ? (
 				<EmptyState
 					icon="search"
-					title={searching ? "No matches" : filter === "action" ? "Nothing needs you" : "No sessions here"}
-					message={searching ? "Try a different name, session ID, branch or pull request." : "This filter has no current matches."}
+					title={searching ? "No matches" : filter === "action" && !unreadMachines.length ? "Nothing needs you" : "No sessions here"}
+					message={searching ? "Try a different name, session ID, branch or pull request." : unreadMachines.join("\n") || "This filter has no current matches."}
 					action={filter ? <Button title="View all sessions" variant="secondary" onPress={() => setFilter(undefined)} /> : undefined}
 				/>
 			) : null}

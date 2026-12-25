@@ -198,6 +198,10 @@ function toggleTeam(view: ReactTestRenderer, id: string, hostId?: string) {
 function texts(view: ReactTestRenderer): string[] {
 	return view.root.findAllByType("Text" as never).map((node) => [node.props.children].flat().join(""));
 }
+function projectRows(view: ReactTestRenderer): string[] {
+	return view.root.findAllByType("Pressable" as never)
+		.map((row) => String(row.props.accessibilityLabel)).filter((label) => /^(project|other), /i.test(label));
+}
 
 afterEach(() => {
 	act(() => {
@@ -290,7 +294,7 @@ describe("FleetTreeList", () => {
 
 		expect(view.root.findAllByType("WorkerListRow" as never).map((row) => row.props.session.id)).toEqual(["Grandparent", "Parent", "Child"]);
 		expect(view.root.findByProps({ accessibilityLabel: "Archive, 3 sessions" })).toBeTruthy();
-		expect(view.root.findAllByProps({ accessibilityLabel: "other, No sessions" })).toHaveLength(0);
+		expect(projectRows(view)).toEqual(["Project, 1 working"]);
 		expect(fixtures.archiveOptions).toMatchObject({ active: false, exhaustive: false });
 	});
 
@@ -344,6 +348,30 @@ describe("FleetTreeList", () => {
 		]);
 	});
 
+	it("marks cached sessions under a lead on another machine while their own machine is unreachable", () => {
+		const list = (connection: MobileFleetHost["connection"]) => fleetList([
+			{ ...worker("Lead"), hostId: "mac", hostName: "Mac" },
+			worker("Task", { parentHostId: "mac", parentSessionId: "Lead" }),
+		], [], connection, [{ hostId: "mac", name: "Mac", connection: "open" }], [
+			orchestrator("orch", { parentHostId: "mac", parentSessionId: "Lead" }),
+		]);
+		let view!: ReactTestRenderer;
+		act(() => { view = create(list("closed")); });
+		mountedViews.push(view);
+		toggleTeam(view, "Lead", "mac");
+
+		for (const [connection, words] of [
+			["closed", ["On Build box", "Offline"]],
+			["connecting", ["On Build box", "Connecting…"]],
+			["open", ["On Build box"]],
+		] as const) {
+			act(() => view.update(list(connection)));
+			expect(workerRow(view, "Task")!.props.projectName).toBe(["Worker", ...words].join(" · "));
+			expect(texts(view)).toContain(["Orchestrator", "Working", ...words].join(" · "));
+			expect(view.root.findByProps({ accessibilityLabel: ["Orchestrator", "Orchestrator", "Working", ...words].join(", ") })).toBeTruthy();
+		}
+	});
+
 	it("keeps a cross-host child as a marked root when its parent machine is offline or unknown", () => {
 		const view = render([
 			{ ...worker("Parent"), hostId: "mac", hostName: "Mac" },
@@ -381,7 +409,7 @@ describe("FleetTreeList", () => {
 			expect.objectContaining({ signal: expect.any(AbortSignal) }),
 		);
 		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-		expect(view.root.findAllByProps({ accessibilityLabel: "project, No sessions" })).toHaveLength(0);
+		expect(projectRows(view)).toEqual(["project, 1 working", "Project, 1 working"]);
 	});
 
 	it("looks up a cross-host parent for an orchestrator child", () => {
@@ -710,6 +738,36 @@ describe("FleetTreeList", () => {
 		expect(shownRows(view)).toEqual(["box/Lead", "box/Asks"]);
 		act(() => chip().props.onPress());
 		expect(shownRows(view)).toEqual(["box/Lead"]);
+	});
+
+	it("does not say nothing needs you while a machine cannot be read", () => {
+		const list = (status: DashboardSession["status"], mac: MobileFleetHost["connection"], studio: MobileFleetHost["connection"], query = "") =>
+			fleetList([worker("Asks", { status })], [], "open", [
+				{ hostId: "mac", name: "Mac", connection: mac },
+				{ hostId: "studio", name: "", connection: studio },
+			], [], { query });
+		let view!: ReactTestRenderer;
+		act(() => { view = create(list("needs_input", "closed", "connecting")); });
+		mountedViews.push(view);
+		const empty = () => view.root.findAllByType("EmptyState" as never).map(({ props }) => [props.title, props.message]);
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		expect(shownRows(view)).toEqual(["box/Asks"]);
+		expect(empty()).toEqual([]);
+
+		act(() => view.update(list("working", "closed", "connecting")));
+		expect(empty()).toEqual([["No sessions here", "Mac · Offline\nstudio · Connecting…"]]);
+		act(() => view.update(list("working", "closed", "connecting", "nothing like it")));
+		expect(empty()).toEqual([["No matches", "Try a different name, session ID, branch or pull request."]]);
+		act(() => view.update(list("working", "open", "connecting")));
+		expect(empty()).toEqual([["No sessions here", "studio · Connecting…"]]);
+		act(() => view.update(list("working", "open", "open")));
+		expect(empty()).toEqual([["Nothing needs you", "This filter has no current matches."]]);
+
+		act(() => view.update(list("working", "closed", "open")));
+		expect(empty()).toEqual([["No sessions here", "Mac · Offline"]]);
+		act(() => view.root.findByType("EmptyState" as never).props.action.props.onPress());
+		expect(empty()).toEqual([]);
+		expect(shownRows(view)).toEqual(["box/Asks"]);
 	});
 
 	it("shows one session's details over the list and returns to the same row and search", () => {
