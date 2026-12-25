@@ -16,6 +16,7 @@ import type { ConversationActivity } from "../../types/conversation";
 import type { WorkspaceSession } from "../../types/workspace";
 import { AgentAvatar } from "../AgentAvatar";
 import { cardQuestions } from "../chat/BotQuestionCard";
+import { approvalWording } from "../chat/ChatTimelineItems";
 import { stagedAttachmentParts } from "../chat/messageAttachments";
 import { SessionMarkerIcon } from "../SessionMarkerGlyph";
 import { SessionOpenQuestions } from "../SessionOpenQuestions";
@@ -43,7 +44,7 @@ const STATE_KEYS = {
 } as const satisfies Record<SwarmPanelState, string>;
 
 const WORKER_STATES = {
-	needsYou: { label: "decisions.state.needsYou", icon: <SessionMarkerIcon aria-hidden="true" marker="input" />, tone: "text-muted-foreground" },
+	needsYou: { label: "decisions.state.needsYou", icon: <SessionMarkerIcon aria-hidden="true" marker="input" />, tone: "text-status-in-review" },
 	working: { label: "chat.subagent.state.working", icon: <span aria-hidden="true" className="size-1.5 rounded-full bg-status-working" />, tone: "text-muted-foreground" },
 	waiting: { label: "swarm.worker.waiting", icon: <Clock3 aria-hidden="true" className="size-icon-xs" />, tone: "text-muted-foreground" },
 	done: { label: "chat.subagent.state.done", icon: <CircleCheck aria-hidden="true" className="size-icon-xs text-success" />, tone: "text-muted-foreground" },
@@ -106,11 +107,14 @@ function WorkerRow({ row, onOpen }: { row: SwarmWorkerRow; onOpen: (sessionId: s
 function Question({ question, asker, hostId, onOpen }: { question: SwarmQuestion; asker?: WorkspaceSession; hostId?: HostId; onOpen: (sessionId: string) => void }) {
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
-	const { sessionId, activity } = question;
-	// Buttons answer one single choice; anything else is answered in its chat.
-	const cards = cardQuestions(activity as unknown as ConversationActivity, asker?.provider);
+	const { sessionId } = question;
+	const activity = question.activity as unknown as ConversationActivity;
+	// Buttons answer one single choice; anything else is answered in its chat,
+	// and a permission is never given from here.
+	const approval = activity.activityKind === "approval" ? approvalWording(activity) : undefined;
+	const cards = approval ? undefined : cardQuestions(activity, asker?.provider);
 	const card = cards?.length === 1 && !cards[0]!.multi ? cards[0] : undefined;
-	const message = typeof activity.detail?.message === "string" ? activity.detail.message : activity.summary;
+	const message = approval?.question ?? (typeof activity.detail?.message === "string" ? activity.detail.message : activity.summary);
 	const answer = useMutation({
 		mutationFn: async (value: string) => {
 			const { error } = await clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/conversation/inputs/{requestId}/resolve", {
@@ -129,6 +133,12 @@ function Question({ question, asker, hostId, onOpen }: { question: SwarmQuestion
 	return (
 		<div className="flex min-w-0 flex-col items-start gap-2 rounded-lg border border-border p-3" role="group" aria-label={card?.prompt ?? message}>
 			<p className="w-full text-sm font-medium text-foreground wrap-anywhere">{card?.prompt ?? message}</p>
+			{/* A plan is too long to repeat here; its title already names it. */}
+			{approval && approval.plan === undefined ? (
+				<p className="line-clamp-4 w-full font-mono text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere" title={approval.subject}>
+					{approval.subject}
+				</p>
+			) : null}
 			<p className="text-sm text-muted-foreground">
 				<Trans
 					{...VALUES_AS_TYPED}
@@ -173,7 +183,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: { swarm: Swarm; host
 					<div className="-mx-3 border-b border-border px-3">
 						{/* The line's right end is kept free for the panel's own actions. */}
 						<div className="flex min-h-control-form items-center justify-between gap-2">
-							<p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+							<p role="status" className={cn("flex items-center gap-1.5 text-xs", state === "needsYou" ? "text-status-in-review" : "text-muted-foreground")}>
 								{state === "needsYou" ? <SessionMarkerIcon aria-hidden="true" marker="input" /> : null}
 								{t(STATE_KEYS[state])}
 							</p>

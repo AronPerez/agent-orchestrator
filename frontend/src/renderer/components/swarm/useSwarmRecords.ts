@@ -18,8 +18,30 @@ import {
 
 /** How often a swarm that can still change is read again. */
 const SWARM_POLL_MS = 5_000;
+/** And how often a chat with none, so a new goal or a retry shows. */
+const SWARM_IDLE_POLL_MS = 30_000;
+/** The most the service gives in one page, and how many are searched. */
+const SWARM_PAGE_SIZE = 200;
+const SWARM_MAX_PAGES = 5;
 
 export const swarmPageKey = (hostId: HostId | undefined, sessionId: string) => ["swarm-session", hostId ?? LOCAL_HOST, sessionId] as const;
+
+/** This chat's records, newest first: pages are followed until a person's swarm is among them. */
+async function readChatSwarms(hostId: HostId | undefined, projectId: string, sessionId: string): Promise<Swarm[]> {
+	const swarms: Swarm[] = [];
+	let cursor: string | undefined;
+	for (let page = 0; page < SWARM_MAX_PAGES; page++) {
+		const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/swarms", {
+			params: { query: { projectId, sessionId, limit: SWARM_PAGE_SIZE, cursor } },
+		});
+		if (error || !data?.swarms) throw new Error("swarms unreadable");
+		swarms.push(...data.swarms);
+		cursor = data.nextCursor;
+		// A chat can hold many goals no person sent.
+		if (!cursor || chatSwarm(swarms, sessionId)) break;
+	}
+	return swarms;
+}
 
 /**
  * The swarm a chat shows. `swarm` stays undefined while unread, and on a
@@ -30,16 +52,12 @@ export function useChatSwarm({ hostId, projectId, sessionId, enabled }: { hostId
 		queryKey: ["swarms", hostId ?? LOCAL_HOST, projectId, sessionId],
 		enabled,
 		retry: false,
-		queryFn: async () => {
-			const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/swarms", {
-				params: { query: { projectId, sessionId } },
-			});
-			if (error || !data?.swarms) throw new Error("swarms unreadable");
-			return data.swarms;
-		},
+		queryFn: () => readChatSwarms(hostId, projectId, sessionId),
 		refetchInterval: ({ state }) => {
-			const swarm = state.data && chatSwarm(state.data, sessionId);
-			return swarm && isLiveSwarm(swarm) ? SWARM_POLL_MS : false;
+			// Never read: the service keeps no swarm record.
+			if (!state.data) return false;
+			const swarm = chatSwarm(state.data, sessionId);
+			return swarm && isLiveSwarm(swarm) ? SWARM_POLL_MS : SWARM_IDLE_POLL_MS;
 		},
 	});
 	const swarm = useMemo(() => (query.data ? chatSwarm(query.data, sessionId) : undefined), [query.data, sessionId]);
@@ -97,7 +115,8 @@ export function useSwarmStatus(swarm: Swarm, hostId?: HostId) {
 		const session = sessions.get(id);
 		return session && sessionCalls(board, session, hostId ?? LOCAL_HOST).length > 0 ? [session] : [];
 	});
-	const rows = swarmWorkerRows(swarm, sessions, paused);
+	const asking = new Set([...questions.map((question) => question.sessionId), ...callers.map((caller) => caller.id)]);
+	const rows = swarmWorkerRows(swarm, sessions, paused, asking);
 	const state = swarmPanelState(swarm, { needsYou: questions.length > 0 || callers.length > 0, paused, rows });
 	return { sessions, rows, state, questions, callers };
 }

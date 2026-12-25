@@ -6,13 +6,13 @@ import type { Swarm } from "./swarm-record";
 
 const { reads, reply } = vi.hoisted(() => ({
 	reads: [] as { path: string; query: unknown }[],
-	reply: { current: {} as { data?: unknown; error?: unknown } },
+	reply: { current: {} as { data?: unknown; error?: unknown }, byCursor: {} as Record<string, { data?: unknown }> },
 }));
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
 		GET: async (path: string, options: { params: { query: unknown } }) => {
 			reads.push({ path, query: options.params.query });
-			return reply.current;
+			return reply.byCursor[(options.params.query as { cursor?: string }).cursor ?? ""] ?? reply.current;
 		},
 	}),
 }));
@@ -45,6 +45,7 @@ const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 beforeEach(() => {
 	vi.useFakeTimers({ shouldAdvanceTime: true });
 	reads.length = 0;
+	reply.byCursor = {};
 });
 afterEach(() => vi.useRealTimers());
 
@@ -54,18 +55,42 @@ describe("useChatSwarm", () => {
 		const { result } = read();
 
 		await waitFor(() => expect(result.current.swarm?.id).toBe("sw1"));
-		expect(reads[0]).toEqual({ path: "/api/v1/swarms", query: { projectId: "storefront", sessionId: "chat" } });
+		expect(reads[0]).toEqual({ path: "/api/v1/swarms", query: { projectId: "storefront", sessionId: "chat", limit: 200 } });
 		await wait(11_000);
 		expect(reads).toHaveLength(3);
 	});
 
-	it("reads a finished swarm once", async () => {
-		reply.current = { data: { swarms: [swarm({ state: "done" })] } };
+	it("reads a chat with no live swarm again every half minute, so a new or retried goal shows", async () => {
+		reply.current = { data: { swarms: [swarm({ state: "failed" })] } };
+		const { result } = read();
+
+		await waitFor(() => expect(result.current.swarm?.state).toBe("failed"));
+		await wait(20_000);
+		expect(reads).toHaveLength(1);
+		reply.current = { data: { swarms: [swarm()] } };
+		await wait(11_000);
+		await waitFor(() => expect(result.current.swarm?.state).toBe("open"));
+	});
+
+	// Goals sent by a command or a session land in the orchestrator's chat too.
+	const commands = (id: string) => swarm({ id, startedInSessionId: undefined, startedFrom: "command", recipientSessionId: "chat" });
+
+	it("follows the next page only until it finds a swarm of the person's", async () => {
+		reply.current = { data: { swarms: [commands("sw9")], nextCursor: "two" } };
+		reply.byCursor = { two: { data: { swarms: [swarm()], nextCursor: "three" } } };
 		const { result } = read();
 
 		await waitFor(() => expect(result.current.swarm?.id).toBe("sw1"));
-		await wait(30_000);
-		expect(reads).toHaveLength(1);
+		expect(reads.map((r) => (r.query as { cursor?: string }).cursor)).toEqual([undefined, "two"]);
+	});
+
+	it("stops after five pages", async () => {
+		reply.current = { data: { swarms: [commands("sw9")], nextCursor: "more" } };
+		const { result } = read();
+
+		await waitFor(() => expect(result.current.isPending).toBe(false));
+		expect(result.current.swarm).toBeUndefined();
+		expect(reads).toHaveLength(5);
 	});
 
 	it("shows nothing on a service that keeps no swarm record", async () => {
@@ -74,7 +99,7 @@ describe("useChatSwarm", () => {
 
 		await waitFor(() => expect(result.current.isPending).toBe(false));
 		expect(result.current.swarm).toBeUndefined();
-		await wait(30_000);
+		await wait(61_000);
 		expect(reads).toHaveLength(1);
 	});
 });

@@ -62,17 +62,22 @@ function liveState(session: WorkspaceSession | undefined): "needsYou" | "working
 	return isAgentActivityWorking(session.activity) ? "working" : undefined;
 }
 
-function workerRow(worker: SwarmWorker, session: WorkspaceSession | undefined, pausedUntil: string | undefined): Omit<SwarmWorkerRow, "key"> {
+function workerRow(worker: SwarmWorker, session: WorkspaceSession | undefined, pausedUntil: string | undefined, asked: boolean): Omit<SwarmWorkerRow, "key"> {
 	const base = { sessionId: worker.sessionId, name: worker.name, agent: worker.agent, reused: Boolean(worker.reused) };
 	const canOpen = Boolean(worker.sessionId);
 	if (neverStarted(worker)) return { ...base, state: "notStarted", line: worker.reason, canOpen: false };
 	if (worker.reasonCode === "session_deleted") return { ...base, state: "deleted", canOpen: false };
+	const live = liveState(session);
+	// Needing the person outranks the record's word, finished or not. A paused
+	// account alone is not a question.
+	if (asked || (pausedUntil === undefined && live === "needsYou")) {
+		return { ...base, state: "needsYou", line: worker.state === "failed" ? worker.reason : session?.latestMessage, canOpen };
+	}
 	// The record follows a minute behind, so a pause still ahead outranks its word.
 	if (pausedUntil && worker.state !== "finished" && worker.state !== "stopped") return { ...base, state: "waiting", pausedUntil, canOpen };
 	if (worker.state === "finished") return { ...base, state: "done", line: session?.latestMessage, canOpen };
 	if (worker.state === "failed") return { ...base, state: "failed", line: worker.reason, canOpen };
 	if (worker.state === "stopped") return { ...base, state: "stopped", line: session?.latestMessage, canOpen };
-	const live = liveState(session);
 	const state = worker.state === "working" ? (pausedUntil !== undefined ? "waiting" : (live ?? "working")) : live;
 	return { ...base, state, line: session?.latestMessage, canOpen };
 }
@@ -89,12 +94,25 @@ const ORDER: Record<SwarmWorkerStateWord | "none", number> = {
 	deleted: 6,
 };
 
-/** `paused` holds each usage-limited session and when its limit resets, "" when unknown. */
-export function swarmWorkerRows(swarm: Swarm, sessions: Map<string, WorkspaceSession>, paused: Map<string, string>): SwarmWorkerRow[] {
+/**
+ * `paused` holds each usage-limited session and when its limit resets, "" when
+ * unknown. `asking` holds the started workers with a waiting question or call.
+ */
+export function swarmWorkerRows(
+	swarm: Swarm,
+	sessions: Map<string, WorkspaceSession>,
+	paused: Map<string, string>,
+	asking: ReadonlySet<string> = new Set(),
+): SwarmWorkerRow[] {
 	return swarm.workers
 		.map((worker, index) => ({
 			key: worker.sessionId || `${index}:${worker.name}`,
-			...workerRow(worker, worker.sessionId ? sessions.get(worker.sessionId) : undefined, worker.sessionId ? paused.get(worker.sessionId) : undefined),
+			...workerRow(
+				worker,
+				worker.sessionId ? sessions.get(worker.sessionId) : undefined,
+				worker.sessionId ? paused.get(worker.sessionId) : undefined,
+				!worker.reused && asking.has(worker.sessionId ?? ""),
+			),
 		}))
 		.sort((a, b) => ORDER[a.state ?? "none"] - ORDER[b.state ?? "none"]);
 }
@@ -132,9 +150,10 @@ function fromTurn(page: ConversationPage, turnId: string | undefined, goalTurnId
 }
 
 /**
- * The questions waiting in this swarm's chats: any of a worker it started, and
- * the goal session's only when asked in the goal's own turn, since that session
- * also holds other goals and ordinary chat.
+ * What waits for the person in this swarm's chats: any question of a worker it
+ * started, and the goal session's questions and permission prompts only from the
+ * goal's own turn, since that session also holds other goals and ordinary chat.
+ * A worker's permission prompt is left to its row.
  */
 export function pendingSwarmQuestions(swarm: Swarm, pages: Map<string, ConversationPage>): SwarmQuestion[] {
 	const workers = swarm.workers.filter((worker) => !worker.reused && worker.sessionId).map((worker) => worker.sessionId!);
@@ -144,7 +163,7 @@ export function pendingSwarmQuestions(swarm: Swarm, pages: Map<string, Conversat
 		return page.activities
 			.filter(
 				(activity) =>
-					activity.activityKind === "user_input" &&
+					(activity.activityKind === "user_input" || (activity.activityKind === "approval" && sessionId === swarm.recipientSessionId)) &&
 					activity.status === "pending" &&
 					Boolean(activity.requestId) &&
 					!activity.requestId!.startsWith(DECISION_CARD_PREFIX) &&

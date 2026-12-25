@@ -33,6 +33,7 @@ vi.mock("../../lib/host-clients", () => ({
 	}),
 }));
 
+import { cardQuestions } from "../chat/BotQuestionCard";
 import { SwarmPanel } from "./SwarmPanel";
 
 const worker = (overrides: Partial<SwarmWorker> = {}): SwarmWorker => ({ sessionId: "w1", name: "Keyboard review", agent: "claude-code", state: "working", ...overrides });
@@ -216,6 +217,44 @@ describe("SwarmPanel", () => {
 		redraw();
 		expect(screen.queryByRole("button", { name: "Open decision" })).not.toBeInTheDocument();
 		expect(screen.getByText("In progress")).toBeInTheDocument();
+	});
+
+	it("says Needs you in the row too of a finished worker with an open call", () => {
+		load(session("w1"));
+		loadCalls(call("d1", "w1", "Which order for the sizes?"));
+		draw(swarm({ state: "done", workers: [worker({ state: "finished" })] }));
+		expect(screen.getByRole("status")).toHaveTextContent("Needs you");
+		const row = screen.getByRole("button", { name: /Keyboard review/ });
+		expect(row).toHaveTextContent("Needs you");
+		// The words are amber: a question to the person never takes the red.
+		expect(screen.getByRole("status")).toHaveClass("text-status-in-review");
+		expect(within(row).getByText("Needs you")).toHaveClass("text-status-in-review");
+	});
+
+	it("shows the orchestrator's permission prompt of this goal, to be answered in its chat", async () => {
+		const asks = { kind: "orchestrator" as const, status: "needs_input" as const, activity: { state: "blocked" as const, lastActivityAt: "2026-12-24T20:00:00Z" } };
+		load(session("orch", asks));
+		const approval = (status: string) => ({
+			turns: [{ id: "turn-1" }],
+			activities: [{ id: "p1", requestId: "req-9", turnId: "turn-1", activityKind: "approval", status, summary: "npm run seed", detail: { command: "npm run seed", subjectKind: "command" } }],
+		});
+		pages.current = { orch: approval("pending") };
+		expect(cardQuestions(approval("pending").activities[0] as never)).toBeUndefined();
+		// Also before the first worker exists.
+		const { client } = draw(swarm({ workers: [] }));
+
+		const box = await screen.findByRole("group", { name: "Do you want to run this command?" });
+		expect(box).toHaveTextContent("npm run seed");
+		expect(screen.getByRole("status")).toHaveTextContent("Needs you");
+		// The link to its chat is the only control: nothing is allowed from here.
+		expect(within(box).getAllByRole("button")).toHaveLength(1);
+		await userEvent.click(within(box).getByRole("button", { name: "Project orchestrator" }));
+		expect(navigateMock).toHaveBeenCalled();
+
+		pages.current = { orch: approval("completed") };
+		await client.invalidateQueries();
+		await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("In progress"));
+		expect(screen.queryByRole("group", { name: "Do you want to run this command?" })).not.toBeInTheDocument();
 	});
 
 	it("offers the result once finished", async () => {

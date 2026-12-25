@@ -5522,9 +5522,8 @@ export function ApprovalCard({
 }) {
 	const resolved = activity.status !== "pending";
 	const decisions = orderedApprovalDecisions(activity.decisions ?? []);
-	const detail = activity.detail;
-	const command = detail?.command ?? activity.summary;
 	const subjectKind = approvalSubjectKind(activity);
+	const { command, plan, subject, question } = approvalWording(activity);
 	const rejectOnceDecision = decisions.find(
 		(decision) => approvalDecisionKind(decision) === "reject_once",
 	);
@@ -5550,13 +5549,10 @@ export function ApprovalCard({
 	const repeatedKinds = repeatedDecisionKinds(decisions);
 	// A plan exit (ACP switch_mode carrying the plan) is not a command: its options are
 	// the agent's own ("No, keep planning"), so they keep the agent's wording.
-	const plan = approvalPlanText(activity);
 	const decisionLabel = (decision: DecisionOption) =>
 		(plan !== undefined || repeatedKinds.has(approvalDecisionKind(decision) ?? "")) && decision.label.trim()
 			? decision.label
 			: approvalDecisionLabel(decision, subjectKind);
-	const subject = detail?.rawCommand ?? command;
-	const question = detail?.reason ?? (plan !== undefined ? command : approvalPrompt(subjectKind));
 	const requestId = activity.requestId ?? "";
 	const cardRef = useRef<HTMLDivElement>(null);
 
@@ -5748,6 +5744,18 @@ export function ApprovalCard({
 			)}
 		</div>
 	);
+}
+
+/** What a permission request asks and what it is about, in the card's words. */
+export function approvalWording(activity: ConversationActivity) {
+	const command = activity.detail?.command ?? activity.summary;
+	const plan = approvalPlanText(activity);
+	return {
+		command,
+		plan,
+		subject: activity.detail?.rawCommand ?? command,
+		question: activity.detail?.reason ?? (plan !== undefined ? command : approvalPrompt(approvalSubjectKind(activity))),
+	};
 }
 
 /** The plan an agent asks to leave plan mode with: ACP switch_mode, the plan in its input. */

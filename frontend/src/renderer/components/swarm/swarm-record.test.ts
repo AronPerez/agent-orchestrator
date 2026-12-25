@@ -221,6 +221,23 @@ describe("needs you against waiting", () => {
 		expect(stands(overrides)).toEqual(["needsYou", "needsYou"]);
 	});
 
+	it.each(["working", "finished", "failed", "stopped"] as const)("says so in the row of a %s worker with a waiting question or call", (recorded) => {
+		const value = swarm({ workers: [worker({ state: recorded })] });
+		const rows = swarmWorkerRows(value, sessions(session("w1", idle)), new Map(), new Set(["w1"]));
+		expect(rows[0].state).toBe("needsYou");
+		expect(swarmPanelState(value, { needsYou: true, paused: new Map(), rows })).toBe("needsYou");
+	});
+
+	it("says so for a finished worker whose session asks again", () => {
+		expect(stands(asking, worker({ state: "finished" }))).toEqual(["needsYou", "needsYou"]);
+	});
+
+	it("leaves a paused worker paused until it really asks", () => {
+		const paused = new Map([["w1", "2026-12-24T21:45:00Z"]]);
+		const rows = swarmWorkerRows(swarm({ workers: [worker()] }), sessions(session("w1", asking)), paused);
+		expect(rows[0]).toMatchObject({ state: "waiting", pausedUntil: "2026-12-24T21:45:00Z" });
+	});
+
 	it("only waits when the worker waits for another session", () => {
 		const waitingOn = { sessionId: "orch", note: "n", reportId: "r", since: at };
 		expect(stands({ ...idle, waitingOn })).toEqual(["waiting", "inProgress"]);
@@ -275,6 +292,20 @@ describe("waiting chat questions", () => {
 			["orch", "a"],
 			["orch", "b"],
 		]);
+	});
+
+	it("takes the goal session's permission prompt only from this swarm's turn or a retry of it", () => {
+		const approval = (id: string, turnId: string, overrides: Record<string, unknown> = {}) => activity(id, turnId, { activityKind: "approval", ...overrides });
+		const found = pendingSwarmQuestions(
+			swarm({ workers: [] }),
+			new Map([["orch", page(approval("a", "turn-1"), approval("b", "turn-2"), approval("c", "turn-3"), approval("d", "turn-1", { status: "completed" }))]]),
+		);
+		expect(found.map((question) => question.activity.id)).toEqual(["a", "b"]);
+	});
+
+	it("leaves a worker's permission prompt to its row", () => {
+		const found = pendingSwarmQuestions(swarm({ workers: [worker()] }), new Map([["w1", page(activity("a", "turn-9", { activityKind: "approval" }))]]));
+		expect(found).toEqual([]);
 	});
 
 	it("takes any question of a started worker, not of a reused one, and never a decision card", () => {
