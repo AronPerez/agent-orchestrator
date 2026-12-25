@@ -51,7 +51,7 @@ type Store interface {
 	MarkTurnsStopped(ctx context.Context, turnIDs []string, by domain.SessionID, at time.Time) ([]string, error)
 	UnmarkTurnsStopped(ctx context.Context, turnIDs []string) error
 	SwarmLastAnswer(ctx context.Context, turnIDs []string) (string, error)
-	SwarmSendsFrom(ctx context.Context, sender domain.SessionID, since time.Time) ([]domain.SwarmSend, error)
+	SwarmSendsFrom(ctx context.Context, project domain.ProjectID, sender domain.SessionID, since time.Time) ([]domain.SwarmSend, error)
 	SwarmSendsTo(ctx context.Context, session domain.SessionID) ([]domain.SwarmSend, error)
 	SwarmSubagentCount(ctx context.Context, session domain.SessionID) (int64, error)
 	SwarmFingerprint(ctx context.Context, project domain.ProjectID, sessions []domain.SessionID, since time.Time) (string, error)
@@ -404,7 +404,7 @@ func (s *Service) addRefused(ctx context.Context, swarm *domain.Swarm, turnIDs [
 
 // addReused adds the sessions that existed before the goal and were sent work during it.
 func (s *Service) addReused(ctx context.Context, swarm *domain.Swarm, goal goalRead) error {
-	sends, err := s.store.SwarmSendsFrom(ctx, goal.holder, swarm.RequestedAt)
+	sends, err := s.store.SwarmSendsFrom(ctx, swarm.ProjectID, goal.holder, swarm.RequestedAt)
 	if err != nil {
 		return err
 	}
