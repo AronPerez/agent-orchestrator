@@ -2907,7 +2907,7 @@ describe("placing cards by hand", () => {
 		expect(readPositions(projectScope).get(keyOf("store-218"))).toEqual(place);
 	});
 
-	it("gives a displaced card its saved place back once the card dropped there is undone, even after another card moved", async () => {
+	it("gives a displaced card its saved place back once the card dropped there is undone, even after it or another card moved", async () => {
 		const under = (parent: string, item: WorkspaceSession) => ({ ...item, parentSessionId: parent });
 		const teams = [manager, worker("tax-lead", "Tax lead"), under("tax-lead", tax), worker("retry-lead", "Retry lead"), under("retry-lead", retries), timeout];
 		const fleet = <FleetOverview localWorkspaces={[workspace("storefront", "Storefront", teams)]} onOpen={vi.fn()} scope={scope} />;
@@ -2932,6 +2932,15 @@ describe("placing cards by hand", () => {
 		expect(at("Fix checkout timeout")).toEqual(third);
 		expect(at("Check payment retries")).toEqual(displaced);
 		expect(saved("store-218")).toEqual(place);
+
+		const arrangement = [...readPositions(projectScope)];
+		nudge("Check payment retries", "ArrowDown");
+		expect(at("Check payment retries")).toEqual({ x: displaced.x, y: displaced.y + 12 });
+		expect(saved("store-218")).toEqual({ x: displaced.x, y: displaced.y + 12 });
+		await undo();
+		expect(at("Confirm tax rounding")).toEqual(place);
+		expect(at("Check payment retries")).toEqual(displaced);
+		expect([...readPositions(projectScope)]).toEqual(arrangement);
 
 		await undo();
 		expect(notice()).toBe("Previous position restored.");

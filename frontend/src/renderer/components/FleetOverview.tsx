@@ -121,7 +121,7 @@ const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "
 const FLEET_COLLAPSE_STORAGE_KEY = "ao.fleet.branch-state.v1";
 const NO_KEYS: ReadonlySet<string> = new Set();
 
-type CardMove = { key: string; from?: Point; outrankedBy: ReadonlySet<string> };
+type CardMove = { key: string; from?: Point; savedPlace?: Point; outrankedBy: ReadonlySet<string> };
 type Arrangement = { positions: Positions; moves: readonly CardMove[] };
 type FleetLayout = FleetCanvasDirection | "mine";
 
@@ -1143,18 +1143,18 @@ export function FleetOverview({
 		const from = box.parentKey && isFleetStackKey(box.parentKey) ? undefined : { x: box.x, y: box.y };
 		const saved = [...placedByHand.keys()];
 		const outrankedBy = new Set(saved.slice(saved.indexOf(key) + 1));
-		keepArrangement(rankedPositions(moved, key), [...(arrangement?.moves ?? []), { key, from, outrankedBy }], t(isNarrowed ? "fleet.movedHere" : "fleet.moved"));
+		keepArrangement(rankedPositions(moved, key), [...(arrangement?.moves ?? []), { key, from, savedPlace: placedByHand.get(key), outrankedBy }], t(isNarrowed ? "fleet.movedHere" : "fleet.moved"));
 	};
 	const moves = arrangement?.moves ?? [];
 	const lastMove = moves.findLast((made) => unfoldedByKey.has(made.key));
-	const undoMove = ({ key, from, outrankedBy }: CardMove) => {
+	const undoMove = ({ key, from, savedPlace, outrankedBy }: CardMove) => {
 		flushSync(() => setTemporaryOpenKeys(new Set([...temporaryOpenKeys, ...keysAbove(key)])));
 		canvasRef.current?.revealCard(key);
 		let positions: Positions = new Map([...placedByHand].filter(([placed]) => placed !== key));
 		if (from) {
 			const restored = moveCard(canvasRef.current?.footprints() ?? [], key, from);
 			if (!restored) return say(t("fleet.undoBlocked"));
-			positions = rankedPositions(restored, key, outrankedBy);
+			positions = rankedPositions(new Map([...restored, [key, savedPlace ?? from]]), key, outrankedBy);
 		}
 		keepArrangement(positions, moves.filter((made) => made !== lastMove), t("fleet.undone"));
 	};
