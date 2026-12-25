@@ -14,6 +14,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
@@ -46,6 +47,17 @@ func TestATokenReadsOnlyItsProjectsSwarms(t *testing.T) {
 	}
 }
 
+// noStatus reports no live status, so a feed reads the stored turns.
+type noStatus struct{}
+
+func (noStatus) Goal(context.Context, domain.SessionID, string) (domain.TaskStatus, error) {
+	return domain.TaskStatus{}, errors.New("no status")
+}
+
+func (noStatus) Worker(context.Context, domain.SessionID) (domain.TaskStatus, error) {
+	return domain.TaskStatus{}, errors.New("no status")
+}
+
 func TestATokenForAnotherProjectDoesNotFindASwarm(t *testing.T) {
 	ctx, at := context.Background(), time.Now().UTC()
 	store := sqlitetest.MustOpen(t)
@@ -69,7 +81,7 @@ func TestATokenForAnotherProjectDoesNotFindASwarm(t *testing.T) {
 	if _, err := store.AppendUserMessage(ctx, conv.ID, boss.ID, "generation", goal, "turn-1", at); err != nil {
 		t.Fatal(err)
 	}
-	swarms := swarmsvc.New(swarmsvc.Deps{Store: store, Log: slog.New(slog.DiscardHandler)})
+	swarms := swarmsvc.New(swarmsvc.Deps{Store: store, Reader: noStatus{}, Log: slog.New(slog.DiscardHandler)})
 	page, err := swarms.List(ctx, "", domain.SwarmFilter{}, "")
 	if err != nil || len(page.Swarms) != 1 {
 		t.Fatalf("seeded swarms = %+v, %v", page.Swarms, err)
