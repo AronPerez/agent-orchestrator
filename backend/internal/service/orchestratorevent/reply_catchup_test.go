@@ -366,32 +366,102 @@ func TestOnlyTheUsersOwnDeliveredReplyIsCaughtUp(t *testing.T) {
 	}
 }
 
+// Every way a due reminder with the user reaches the orchestrator or is given up on: none may do either while the
+// replies cannot be read, the other work held with it still goes out, and it fires once they read.
 func TestRemindersWaitWhileRepliesCannotBeRead(t *testing.T) {
-	r := newOutcomeRig(t)
-	reminder := r.nudge(domain.FollowUpUserReplied)
-	r.timerAt("fu_worker", r.now.Add(time.Hour))
-	r.now = r.now.Add(3 * time.Hour)
-	store := r.hook()
-	store.failing = true
+	healthPass := func(r *outcomeRig) {
+		if err := r.h.Tick(r.ctx); err == nil {
+			r.t.Error("tick = nil, want the failed catch-up")
+		}
+		r.runDue()
+	}
+	for _, tc := range []struct {
+		name string
+		// prepare sets the path up while replies still read.
+		prepare func(r *outcomeRig)
+		// run takes the path.
+		run func(r *outcomeRig)
+		// sent is what the path must still send.
+		sent string
+		// gaveUp means the reminder had used its attempts, so firing it moves it to the digest.
+		gaveUp bool
+	}{
+		{name: "a health pass", run: healthPass, sent: "fu_worker is due"},
+		{
+			name: "the last nudge",
+			prepare: func(r *outcomeRig) {
+				r.now = r.now.Add(2*time.Hour + domain.WakeGatherWindow)
+				r.tick(r.h)
+			},
+			run: healthPass, sent: "fu_worker is due", gaveUp: true,
+		},
+		{
+			name: "the unpause wake",
+			prepare: func(r *outcomeRig) {
+				r.setPaused(true)
+				r.tick(r.h)
+				r.setPaused(false)
+			},
+			run: healthPass, sent: "fu_worker came due",
+		},
+		{
+			name: "the first scan after a start, and each report wake",
+			prepare: func(r *outcomeRig) {
+				r.report(r.session(domain.KindWorker), domain.ReportNeedsInput, "which region?")
+				r.restart()
+			},
+			run: func(r *outcomeRig) { r.runDue() }, sent: "which region?",
+		},
+		{
+			name: "a wake for something else",
+			run: func(r *outcomeRig) {
+				if err := r.filter.Handle(r.ctx, domain.FollowUpDueEvent(r.followUp("fu_worker"), r.now)); err != nil {
+					r.t.Fatal(err)
+				}
+			},
+			sent: "fu_worker is due",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newOutcomeRig(t)
+			reminder := r.nudge(domain.FollowUpUserReplied)
+			if tc.prepare != nil {
+				tc.prepare(r)
+			}
+			r.timerAt("fu_worker", r.now.Add(time.Hour))
+			r.now = r.now.Add(3 * time.Hour)
+			before, sentBefore := r.followUp(reminder), len(r.delivery.sent)
+			store := r.hook()
+			store.failing = true
 
-	if err := r.h.Tick(r.ctx); err == nil {
-		t.Error("tick = nil, want the failed catch-up")
-	}
-	events, err := r.filter.DueEvents(r.ctx, "proj", r.now)
-	if err != nil || len(events) != 0 {
-		t.Errorf("due events = %+v, %v; want the reminder held", events, err)
-	}
-	if got := r.followUp(reminder); got.Status != domain.FollowUpOpen || got.Attempts != 0 {
-		t.Errorf("reminder = %+v, want held", got)
-	}
-	if got := r.followUp("fu_worker"); got.Status != domain.FollowUpFired {
-		t.Errorf("worker timer = %s, want fired", got.Status)
-	}
+			tc.run(r)
 
-	store.failing = false
-	r.tick(r.h)
-	if got := r.followUp(reminder); got.Attempts != 1 {
-		t.Errorf("reminder = %+v, want it fired once the replies read", got)
+			var said strings.Builder
+			for _, sent := range r.delivery.sent[sentBefore:] {
+				said.WriteString(sent.message)
+			}
+			if got := said.String(); !strings.Contains(got, tc.sent) {
+				t.Errorf("sent = %q, want %q in it", got, tc.sent)
+			}
+			// The status block still names the reminder as open; only these words say it is due.
+			for _, due := range []string{reminder + " came due", reminder + " with the user"} {
+				if got := said.String(); strings.Contains(got, due) {
+					t.Errorf("sent = %q, want the reminder held", got)
+				}
+			}
+			if got := r.followUp(reminder); got.Status != domain.FollowUpOpen || got.Attempts != before.Attempts {
+				t.Errorf("reminder = %+v, want it as it was: %+v", got, before)
+			}
+
+			store.failing = false
+			r.tick(r.h)
+			r.runDue()
+			if tc.gaveUp {
+				r.wantStatus(reminder, domain.FollowUpTimedOut)
+			} else if got := r.followUp(reminder); got.Attempts != before.Attempts+1 {
+				t.Errorf("reminder = %+v, want it fired once the replies read", got)
+			}
+		})
 	}
 }
 
