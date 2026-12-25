@@ -37,6 +37,7 @@ import { getAttentionZoneViewForZone, getSessionStatusView } from "../lib/sessio
 import { cn } from "../lib/utils";
 import { CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import { FleetCanvas, type FleetCanvasCard, type FleetCanvasHandle } from "./FleetCanvas";
+import { EmptyState } from "./EmptyState";
 import { FleetSessionDetails } from "./FleetSessionDetails";
 import { FilterChip, ToolbarSearch } from "./PageToolbar";
 import { Button } from "./ui/button";
@@ -429,7 +430,8 @@ function FleetStatusList({ results, otherMachines, selectedKey, onPick, onOpen, 
 	const focusCard = (key?: string) => {
 		if (key) entryRefs.current.get(key)?.focus();
 	};
-	useImperativeHandle(ref, () => ({ focusCard, focusTabStop: () => focusCard(tabStopKey) }));
+	const focusTabStop = () => entryRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
+	useImperativeHandle(ref, () => ({ focusCard, focusTabStop }));
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>, key: string) => {
 		const position = results.findIndex((result) => result.key === key);
 		let handled = true;
@@ -552,7 +554,8 @@ export function FleetOverview({
 	const setQuery = onQueryChange ?? setOwnQuery;
 	const deferredQuery = useDeferredValue(query);
 	const [searchOpen, setSearchOpen] = useState(false);
-	const searchShown = searchOpen || query !== "";
+	// Text carried over from the board opens the field, which then stays until it is closed.
+	if (query !== "" && !searchOpen) setSearchOpen(true);
 	const [stateFilter, setStateFilter] = useState<FleetState>();
 	const [teamKey, setTeamKey] = useState<string>();
 	const [groupBy, setGroupBy] = useState<FleetGroupBy>("manager");
@@ -1055,20 +1058,36 @@ export function FleetOverview({
 		target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left, clientY: box.bottom }));
 	};
 
+	// Typed words may be what hides everything, so their message comes before the filter's.
+	const [emptyTitle, emptyHint] = searchWords
+		? [t("fleet.searchEmptyTitle"), t("fleet.searchEmptyHint")]
+		: stateFilter === "action"
+			? [
+				t(teamKey ? "fleet.nothingNeedsYouInTeam" : "fleet.nothingNeedsYou"),
+				t("fleet.stillWorking", { count: stateCounts.get("working") ?? 0 }),
+			]
+			: [t("fleet.noneHere"), t("fleet.noneHereHint")];
+	const emptyAction = searchWords ? (
+		// The button leaves with the empty state, so the field it cleared takes focus.
+		<Button onClick={() => { setQuery(""); openSearch(); }} size="sm" variant="secondary">{t("board.searchClear")}</Button>
+	) : (
+		<Button onClick={() => stateFilter ? setStateFilter(undefined) : setTeamKey(undefined)} size="sm" variant="secondary">{t("fleet.viewAll")}</Button>
+	);
 	const emptyMessage: ReactNode = (
-		<div className="flex flex-1 flex-col items-start gap-2 p-6 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" ref={emptyRef} tabIndex={0}>
-			<p className="text-sm text-muted-foreground">{t(isNarrowed ? "fleet.noMatches" : "fleet.empty")}</p>
-			{searchWords ? (
-				<Button onClick={() => setQuery("")} size="sm" variant="secondary">{t("board.searchClear")}</Button>
-			) : stateFilter ? (
-				<Button onClick={() => setStateFilter(undefined)} size="sm" variant="secondary">{t("fleet.viewAll")}</Button>
-			) : null}
+		<div
+			className={cn("flex flex-1 flex-col p-6 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring", isNarrowed && "justify-center")}
+			ref={emptyRef}
+			tabIndex={0}
+		>
+			{isNarrowed
+				? <EmptyState actions={emptyAction} description={emptyHint} title={emptyTitle} />
+				: <p className="text-sm text-muted-foreground">{t("fleet.empty")}</p>}
 		</div>
 	);
 
 	return (
 		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col">
-			{searchShown || stateFilter || teamKey ? (
+			{searchOpen || stateFilter || teamKey ? (
 				<div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
 					{teamKey ? (
 						<>
@@ -1086,7 +1105,7 @@ export function FleetOverview({
 							removeLabel={t("fleet.clearFilter", { filter: stateView(stateFilter, t).label })}
 						/>
 					) : null}
-					{searchShown ? (
+					{searchOpen ? (
 						<div
 							className="ms-auto flex min-w-0 items-center gap-1"
 							onKeyDown={(event) => {

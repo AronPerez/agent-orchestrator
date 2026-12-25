@@ -1500,7 +1500,7 @@ describe("FleetOverview", () => {
 
 			await chooseStatus("Idle");
 			expect(screen.queryByRole("tree")).not.toBeInTheDocument();
-			expect(screen.getByText("No sessions match.")).toBeInTheDocument();
+			expect(screen.getByText("No matches")).toBeInTheDocument();
 
 			await chooseStatus("All");
 			expect(titles()).toEqual(["This computer", "Beta", "Tidy the changelog"]);
@@ -1674,7 +1674,7 @@ describe("Fleet map menu", () => {
 
 		await chooseStatus("Ready to merge");
 		expect(screen.queryByRole("tree")).not.toBeInTheDocument();
-		expect(screen.getByText("No sessions match.")).toBeInTheDocument();
+		expect(screen.getByText("No sessions here")).toBeInTheDocument();
 		expect(await statusCounts()).toEqual(["All5", "Needsyou2", "Readytomerge0", "Inreview0", "Working2", "Idle1"]);
 		await userEvent.click(screen.getByRole("button", { name: "Clear Ready to merge filter" }));
 		expect(card("Confirm tax rounding")).toHaveAttribute("aria-selected", "true");
@@ -1803,7 +1803,7 @@ describe("Fleet map menu", () => {
 		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
 		await chooseTeam("Checkout release");
 		await userEvent.type(await openSearch(), "refund");
-		expect(screen.getByText("No sessions match.")).toBeInTheDocument();
+		expect(screen.getByText("No matches")).toBeInTheDocument();
 
 		await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
 		expect(card("Checkout release")).toBeInTheDocument();
@@ -1819,7 +1819,7 @@ describe("Fleet map menu", () => {
 	it("closes search on Escape and offers to view all sessions when a status matches nothing", async () => {
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [session("w", "Busy worker")])]} onOpen={vi.fn()} />);
 		await userEvent.type(await openSearch(), "nothing");
-		expect(screen.getByText("No sessions match.")).toBeInTheDocument();
+		expect(screen.getByText("No matches")).toBeInTheDocument();
 		await userEvent.keyboard("{Escape}");
 		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
 		expect(screen.getByRole("treeitem", { name: /^Busy worker/ })).toBeInTheDocument();
@@ -1837,6 +1837,73 @@ describe("Fleet map menu", () => {
 		await closeMenus();
 		await userEvent.click(viewAll);
 		expect(screen.getByRole("treeitem", { name: /^Busy worker/ })).toBeInTheDocument();
+	});
+
+	it("says why a view is empty, for the whole fleet and for the focused team", async () => {
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		const under = (parentSessionId: string) => ({ parentSessionId });
+		render(
+			<FleetOverview
+				localWorkspaces={[workspace("project", "Project", [
+					lead,
+					session("alpha", "Alpha manager", "working", under("lead")),
+					session("a1", "Alpha worker", "working", under("alpha")),
+					session("beta", "Beta manager", "working", under("lead")),
+					session("b1", "Beta worker", "needs_input", under("beta")),
+				])]}
+				onOpen={vi.fn()}
+			/>,
+		);
+		const heading = (name: string) => screen.getByRole("heading", { name });
+
+		await chooseTeam("Alpha manager");
+		await chooseStatus("Needs you");
+		expect(heading("Nothing needs you in this team")).toBeInTheDocument();
+		expect(screen.getByText("2 sessions are working. You can leave Fleet open or check progress.")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "View all sessions" }));
+		expect(screen.getByRole("treeitem", { name: /^Alpha worker/ })).toBeInTheDocument();
+		expect(screen.queryByRole("treeitem", { name: /^Beta worker/ })).not.toBeInTheDocument();
+
+		await chooseStatus("Ready to merge");
+		expect(heading("No sessions here")).toBeInTheDocument();
+		expect(screen.getByText("This filter has no current matches.")).toBeInTheDocument();
+
+		// Typed words may be what hides them, so the search message wins over the filter's.
+		await chooseStatus("Needs you");
+		await userEvent.type(await openSearch(), "zzz");
+		expect(heading("No matches")).toBeInTheDocument();
+		expect(screen.getByText("Try a different name, session ID, branch or pull request.")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "View all sessions" })).not.toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
+		expect(screen.getByRole("searchbox", { name: "Search fleet" })).toHaveFocus();
+		expect(heading("Nothing needs you in this team")).toBeInTheDocument();
+	});
+
+	it("leaves the team out of the empty message for the whole fleet, and counts one session as one", async () => {
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [session("w", "Busy worker")])]} onOpen={vi.fn()} />);
+		await chooseStatus("Needs you");
+		expect(screen.getByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
+		expect(screen.getByText("1 session is working. You can leave Fleet open or check progress.")).toBeInTheDocument();
+	});
+
+	it("offers a way out of a team whose every session is archived and hidden", async () => {
+		const gone = { isTerminated: true };
+		render(
+			<FleetOverview
+				localWorkspaces={[workspace("project", "Project", [
+					session("boss", "Old manager", "terminated", gone),
+					session("old", "Old worker", "terminated", { ...gone, parentSessionId: "boss" }),
+					session("other", "Other work"),
+				])]}
+				onOpen={vi.fn()}
+			/>,
+		);
+		await showArchived();
+		await chooseTeam("Old manager");
+		await showArchived();
+		expect(screen.getByRole("heading", { name: "No sessions here" })).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "View all sessions" }));
+		expect(screen.getByRole("treeitem", { name: /^Other work/ })).toBeInTheDocument();
 	});
 
 	it("keeps a focused team through a filter or fold and drops it once the manager is gone", async () => {

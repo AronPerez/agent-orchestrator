@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { installFakeAgent, installFakeBridge } from "./support/fake-bridge";
 import { installSessionGoals } from "./support/session-goals";
 
@@ -85,7 +85,8 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 	const working = page.getByRole("menuitemradio", { name: /^Working/ });
 	await working.focus();
 	await page.keyboard.press("Enter");
-	await expect(page.getByText("No sessions match.")).toBeVisible();
+	await expect(page.getByRole("heading", { name: "No matches" })).toBeVisible();
+	await page.screenshot({ path: testInfo.outputPath("fleet-empty.png") });
 	await page.getByRole("button", { name: "Clear Working filter" }).click();
 	await expect(tree.getByRole("treeitem")).toHaveCount(4);
 	await page.getByRole("button", { name: "Close search" }).click();
@@ -282,4 +283,104 @@ test("Fleet goals preserve list lines, including blank and Windows lines @T0", a
 	await expect(details.getByRole("button", { name: "Show more" })).toBeVisible();
 	await page.getByRole("treeitem", { name: /^List goal, Worker/ }).click();
 	await expect(details.getByRole("button", { name: "Show more" })).toBeVisible();
+});
+
+const panOf = (tree: Locator) => tree.evaluate((element: HTMLElement) => ({
+	x: element.style.getPropertyValue("--fleet-pan-x"),
+	y: element.style.getPropertyValue("--fleet-pan-y"),
+}));
+
+test("closing the menu or search leaves the whole-fleet map where it was panned @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	await installFakeBridge(page);
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	// The first card is the map's tab stop, the one focus goes back to.
+	const first = tree.getByRole("treeitem").first();
+	await expect(first).toBeInViewport();
+	const panAway = async () => {
+		const fitted = await panOf(tree);
+		await tree.hover({ position: { x: 500, y: 500 } });
+		await page.mouse.wheel(900, 700);
+		await expect.poll(() => panOf(tree)).not.toEqual(fitted);
+		await expect(first).not.toBeInViewport();
+		return panOf(tree);
+	};
+	const emptySpace = async () => {
+		const box = (await tree.boundingBox())!;
+		return { x: box.width - 40, y: box.height - 90 };
+	};
+	const panned = await panAway();
+
+	// Pointer: the menu from empty space, dismissed.
+	await tree.click({ button: "right", position: await emptySpace() });
+	await expect(menu).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	await expect(first).toBeFocused();
+	expect(await panOf(tree)).toEqual(panned);
+
+	// Keyboard: from the focused card, still off screen.
+	await page.keyboard.press("Shift+F10");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	await expect(first).toBeFocused();
+	expect(await panOf(tree)).toEqual(panned);
+
+	// A submenu, then out of it and out of the menu.
+	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("ArrowDown");
+	await page.keyboard.press("ArrowRight");
+	await expect(page.getByRole("menuitemradio", { name: /^All/ })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	expect(await panOf(tree)).toEqual(panned);
+
+	// Search opened and closed without typing.
+	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("Enter");
+	const search = page.getByRole("searchbox", { name: "Search fleet" });
+	await expect(search).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(search).toHaveCount(0);
+	await expect(first).toBeFocused();
+	expect(await panOf(tree)).toEqual(panned);
+
+	// Arrow keys still bring the card they move to into view.
+	await page.keyboard.press("ArrowDown");
+	await expect.poll(() => panOf(tree)).not.toEqual(panned);
+	await expect(tree.locator('[role="treeitem"]:focus')).toBeInViewport();
+});
+
+test("closing the menu leaves the status list where it was scrolled @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 420 });
+	await installFakeAgent(page, {
+		workers: Array.from({ length: 20 }, (_, index) => ({ id: `listed-${index}`, title: `Listed worker ${index + 1}` })),
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	await tree.click({ button: "right", position: { x: 12, y: 12 } });
+	await menu.getByRole("menuitem", { name: /^Group sessions/ }).click();
+	await page.getByRole("menuitemradio", { name: /^By status/ }).click();
+	await expect(menu).toHaveCount(0);
+	const last = page.getByRole("listitem").getByRole("button").last();
+	await last.scrollIntoViewIfNeeded();
+	const scrolled = () => last.evaluate((element) => {
+		let box = element.parentElement;
+		while (box && box.scrollHeight <= box.clientHeight) box = box.parentElement;
+		return box?.scrollTop ?? 0;
+	});
+	const before = await scrolled();
+	expect(before).toBeGreaterThan(0);
+	// The list's own padding, not an entry.
+	const bounds = (await last.boundingBox())!;
+	await page.mouse.click(bounds.x - 6, bounds.y + bounds.height / 2, { button: "right" });
+	await expect(menu).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	expect(await scrolled()).toBe(before);
 });

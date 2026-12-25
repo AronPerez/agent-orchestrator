@@ -2907,6 +2907,36 @@ describe("SessionsBoard search while Fleet is shown", () => {
 		expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveValue("");
 	});
 
+	it("keeps the field and its focus while a search carried over from the board is retyped", async () => {
+		await showFleet();
+		await userEvent.click(screen.getByRole("button", { name: "Board" }));
+		await userEvent.type(screen.getByRole("searchbox", { name: "Search through board" }), "theme");
+		await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+
+		const field = screen.getByRole("searchbox", { name: "Search fleet" });
+		await userEvent.clear(field);
+		expect(field).toBeInTheDocument();
+		expect(field).toHaveFocus();
+		await userEvent.keyboard("login");
+		await waitFor(() => expect(card("Theme picker")).not.toBeInTheDocument());
+		expect(card("Fix login redirect")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Board" }));
+		expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveValue("login");
+	});
+
+	it("keeps the field when a carried-over search that matches nothing is cleared", async () => {
+		await showFleet();
+		await userEvent.click(screen.getByRole("button", { name: "Board" }));
+		await userEvent.type(screen.getByRole("searchbox", { name: "Search through board" }), "nothing");
+		await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+
+		await userEvent.click(await screen.findByRole("button", { name: "Clear search" }));
+		const field = screen.getByRole("searchbox", { name: "Search fleet" });
+		expect(field).toHaveValue("");
+		expect(field).toHaveFocus();
+		expect(card("Fix login redirect")).toBeInTheDocument();
+	});
+
 	it("opens the field from More actions in a narrow window", async () => {
 		vi.stubGlobal("innerWidth", 390);
 		await showFleet();

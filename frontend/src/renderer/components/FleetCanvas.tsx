@@ -26,7 +26,11 @@ export type FleetCanvasCard = {
 	pileState?: string;
 };
 
-export type FleetCanvasHandle = { focusCard: (key: string) => void; focusTabStop: () => void };
+export type FleetCanvasHandle = {
+	focusCard: (key: string) => void;
+	/** Hands focus back to the view without moving it, after a menu or field closes. */
+	focusTabStop: () => void;
+};
 
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 1.5;
@@ -152,7 +156,8 @@ export function FleetCanvas({
 		cardRefs.current.get(key)?.focus({ preventScroll: true });
 		reveal(key);
 	};
-	useImperativeHandle(ref, () => ({ focusCard, focusTabStop: () => focusCard(tabStopKey) }));
+	const focusTabStop = () => cardRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
+	useImperativeHandle(ref, () => ({ focusCard, focusTabStop }));
 
 	useEffect(() => {
 		const surface = surfaceRef.current;
