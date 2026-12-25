@@ -90,3 +90,26 @@ func TestAFeedIsReadWithoutATaskStatus(t *testing.T) {
 		t.Fatalf("feed = %+v", feed.Entries)
 	}
 }
+
+type copierFunc func(func(context.Context, domain.SessionID))
+
+func (f copierFunc) SetBeforeDelete(copyOut func(context.Context, domain.SessionID)) { f(copyOut) }
+
+// A delete can only copy once the reader has the routes to read through.
+func TestSwarmRecordCopiesBeforeADelete(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	reader := &swarmReader{read: func(*http.Request, http.Handler, string, string, domain.StaffingReader, domain.QueuedWorkReader) (domain.TaskStatus, error) {
+		return domain.TaskStatus{}, nil
+	}}
+	svc := swarmsvc.New(swarmsvc.Deps{Store: sqlitetest.MustOpen(t), Reader: reader})
+	var wired func(context.Context, domain.SessionID)
+	ready := false
+	done := startSwarmRecord(ctx, svc, reader, http.NotFoundHandler(), copierFunc(func(copyOut func(context.Context, domain.SessionID)) {
+		wired, ready = copyOut, reader.root != nil
+	}))
+	cancel()
+	<-done
+	if wired == nil || !ready {
+		t.Fatalf("copy wired = %v, with the routes set = %v", wired != nil, ready)
+	}
+}

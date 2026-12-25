@@ -47,14 +47,21 @@ func (s *swarmReader) status(ctx context.Context, session domain.SessionID, turn
 	return status, err
 }
 
+// deleteCopier runs a function just before it permanently deletes a session.
+type deleteCopier interface {
+	SetBeforeDelete(func(context.Context, domain.SessionID))
+}
+
 // startSwarmRecord keeps the swarm records current until ctx ends.
-func startSwarmRecord(ctx context.Context, svc *swarmsvc.Service, reader *swarmReader, root http.Handler) <-chan struct{} {
+func startSwarmRecord(ctx context.Context, svc *swarmsvc.Service, reader *swarmReader, root http.Handler, sessions deleteCopier) <-chan struct{} {
 	reader.root = root
 	done := make(chan struct{})
 	if reader.read == nil {
 		close(done)
 		return done
 	}
+	// Set only now that the copy has routes to read through.
+	sessions.SetBeforeDelete(svc.CopyBeforeDelete)
 	go func() {
 		defer close(done)
 		defer sentryobs.RecoverBackground()
