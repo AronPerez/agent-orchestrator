@@ -28,6 +28,7 @@ type RetentionStore interface {
 }
 
 // Retention deletes delivered reports and digest items older than each project's retention.reportsDays, once a day.
+// The last done report of an ended session stays as long as the session row does.
 type Retention struct {
 	store RetentionStore
 	// exclusive runs each delete with report delivery paused, so a delete never races a claim.

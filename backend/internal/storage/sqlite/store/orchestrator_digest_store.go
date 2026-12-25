@@ -92,6 +92,7 @@ func (s *Store) SetReportsWakeKey(ctx context.Context, ids []string, wakeKey str
 }
 
 // ListRetainableReportIDs returns up to limit of a project's delivered reports created before cutoff, oldest first.
+// It leaves out the last done report of each ended session.
 func (s *Store) ListRetainableReportIDs(ctx context.Context, projectID domain.ProjectID, cutoff time.Time, limit int) ([]string, error) {
 	ids, err := s.qr.ListRetainableReportIDs(ctx, gen.ListRetainableReportIDsParams{ProjectID: string(projectID), Cutoff: cutoff.UTC(), RowLimit: int64(limit)})
 	if err != nil {
