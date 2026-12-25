@@ -13,6 +13,19 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
+const countSwarmRetries = `-- name: CountSwarmRetries :one
+SELECT COUNT(*) FROM conversation_turns
+WHERE retry_of_turn_id IS NOT NULL
+  AND handled_by_session_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j)
+`
+
+func (q *Queries) CountSwarmRetries(ctx context.Context, sessionIds string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSwarmRetries, sessionIds)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countSwarmSubagents = `-- name: CountSwarmSubagents :one
 SELECT COUNT(*) FROM sessions WHERE parent_session_id = ?1 AND kind = 'subagent'
 `
@@ -233,6 +246,34 @@ func (q *Queries) MarkSwarmTurnsStopped(ctx context.Context, arg MarkSwarmTurnsS
 	return items, nil
 }
 
+const reopenSwarmsForGoalRetry = `-- name: ReopenSwarmsForGoalRetry :exec
+UPDATE swarm_requests
+SET state = 'open', ended_at = NULL, reason = '', reason_code = '', stopped_by_session_id = ''
+WHERE state IN ('failed', 'stopped')
+  AND turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j)
+`
+
+// The goal's own turn sent again is followed again, stopped or not.
+func (q *Queries) ReopenSwarmsForGoalRetry(ctx context.Context, turnIds string) error {
+	_, err := q.db.ExecContext(ctx, reopenSwarmsForGoalRetry, turnIds)
+	return err
+}
+
+const reopenSwarmsForWorkerRetry = `-- name: ReopenSwarmsForWorkerRetry :exec
+UPDATE swarm_requests
+SET state = 'open', ended_at = NULL, reason = '', reason_code = ''
+WHERE state = 'failed'
+  AND EXISTS (
+    SELECT 1 FROM json_each(swarm_requests.workers_json) AS w
+    WHERE json_extract(w.value, '$.sessionId') = CAST(?1 AS TEXT)
+      AND json_extract(w.value, '$.reused') IS NULL)
+`
+
+func (q *Queries) ReopenSwarmsForWorkerRetry(ctx context.Context, sessionID string) error {
+	_, err := q.db.ExecContext(ctx, reopenSwarmsForWorkerRetry, sessionID)
+	return err
+}
+
 const selectSwarmBacklogFacts = `-- name: SelectSwarmBacklogFacts :many
 SELECT CAST(id || ' ' || status AS TEXT)
 FROM backlog_tasks
@@ -258,6 +299,72 @@ func (q *Queries) SelectSwarmBacklogFacts(ctx context.Context, arg SelectSwarmBa
 			return nil, err
 		}
 		items = append(items, column_1)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const selectSwarmChildFacts = `-- name: SelectSwarmChildFacts :many
+SELECT CAST(id AS TEXT) FROM sessions
+WHERE parent_session_id <> '' AND kind = 'worker'
+  AND parent_session_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j)
+ORDER BY id
+`
+
+func (q *Queries) SelectSwarmChildFacts(ctx context.Context, sessionIds string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmChildFacts, sessionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const selectSwarmChildren = `-- name: SelectSwarmChildren :many
+SELECT id FROM sessions
+WHERE parent_session_id <> '' AND parent_session_id = ?1
+  AND kind = 'worker' AND project_id = ?2
+ORDER BY created_at, id
+`
+
+type SelectSwarmChildrenParams struct {
+	ParentSessionID string
+	ProjectID       *domain.ProjectID
+}
+
+// The literal term lets SQLite use the partial index on the parent.
+func (q *Queries) SelectSwarmChildren(ctx context.Context, arg SelectSwarmChildrenParams) ([]domain.SessionID, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmChildren, arg.ParentSessionID, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []domain.SessionID{}
+	for rows.Next() {
+		var id domain.SessionID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -319,6 +426,8 @@ FROM conversation_messages AS m
 JOIN conversation_turns AS t ON t.id = m.turn_id
 JOIN sessions AS s ON s.id = t.handled_by_session_id
 WHERE m.role = 'user' AND m.sender_session_id = ?1
+  -- The literal term lets SQLite use the partial index on the sender.
+  AND m.sender_session_id <> ''
   AND s.kind = 'worker' AND m.created_at >= ?2
 ORDER BY m.created_at
 `
@@ -546,9 +655,11 @@ func (q *Queries) SelectSwarmTurns(ctx context.Context, turnIds string) ([]Selec
 const unmarkSwarmTurnsStopped = `-- name: UnmarkSwarmTurnsStopped :exec
 UPDATE conversation_turns
 SET stopped_at = NULL, stopped_by_session_id = ''
-WHERE id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j)
+WHERE state IN ('queued', 'running')
+  AND id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j)
 `
 
+// A turn that has ended keeps its mark: another press may be what ended it.
 func (q *Queries) UnmarkSwarmTurnsStopped(ctx context.Context, turnIds string) error {
 	_, err := q.db.ExecContext(ctx, unmarkSwarmTurnsStopped, turnIds)
 	return err

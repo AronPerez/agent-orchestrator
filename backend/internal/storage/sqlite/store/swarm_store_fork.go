@@ -21,7 +21,10 @@ const (
 
 // recordSwarm writes a goal's swarm record in the transaction that writes the goal.
 func recordSwarm(ctx context.Context, q *gen.Queries, session domain.SessionID, reviewID, retryOfTurnID string, msg domain.ConversationMessage, turnID string, now time.Time) error {
-	if reviewID != "" || retryOfTurnID != "" || msg.SpawnOpeningPrompt || !strings.HasPrefix(msg.ClientMessageID, domain.GoalMessageIDPrefix) {
+	if reviewID == "" && retryOfTurnID != "" {
+		return reopenSwarms(ctx, q, session, retryOfTurnID)
+	}
+	if reviewID != "" || msg.SpawnOpeningPrompt || !strings.HasPrefix(msg.ClientMessageID, domain.GoalMessageIDPrefix) {
 		return nil
 	}
 	params := gen.InsertSwarmRequestParams{
@@ -37,6 +40,34 @@ func recordSwarm(ctx context.Context, q *gen.Queries, session domain.SessionID, 
 	}
 	if err := q.InsertSwarmRequest(ctx, params); err != nil {
 		return errors.Errorf("record swarm: %w", err)
+	}
+	return nil
+}
+
+// reopenSwarms follows a failed swarm again when work of its own is sent again:
+// the goal's turn or a retry of it, or any turn of a worker it started.
+func reopenSwarms(ctx context.Context, q *gen.Queries, session domain.SessionID, retryOfTurnID string) error {
+	var lineage []string
+	for id := retryOfTurnID; id != "" && len(lineage) < maxRetryLineageHops; {
+		lineage = append(lineage, id)
+		turn, err := q.SelectConversationTurnByID(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return errors.Errorf("read retried turn %s: %w", id, err)
+		}
+		id = turn.RetryOfTurnID.String
+	}
+	ids, err := jsonList(lineage)
+	if err != nil {
+		return err
+	}
+	if err := q.ReopenSwarmsForGoalRetry(ctx, ids); err != nil {
+		return errors.Errorf("reopen the retried goal's swarm: %w", err)
+	}
+	if err := q.ReopenSwarmsForWorkerRetry(ctx, string(session)); err != nil {
+		return errors.Errorf("reopen the swarms of retried worker %s: %w", session, err)
 	}
 	return nil
 }
@@ -97,8 +128,27 @@ func swarmsFromRows(rows []gen.SwarmRequest) ([]domain.Swarm, error) {
 	return out, nil
 }
 
-// SaveSwarm stores what the watcher learned about a swarm.
-func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm) error {
+// SwarmRetryCount counts the turns these sessions were sent again.
+func (s *Store) SwarmRetryCount(ctx context.Context, sessions []domain.SessionID) (int64, error) {
+	ids, err := jsonList(sessions)
+	if err != nil {
+		return 0, err
+	}
+	count, err := s.qr.CountSwarmRetries(ctx, ids)
+	if err != nil {
+		return 0, errors.Errorf("count swarm retries: %w", err)
+	}
+	return count, nil
+}
+
+// SaveSwarm stores what the watcher learned about a swarm. It saves nothing when
+// one of sessions was sent a turn again since retries was counted: the reading
+// predates it.
+func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm, sessions []domain.SessionID, retries int64) error {
+	ids, err := jsonList(sessions)
+	if err != nil {
+		return err
+	}
 	workers, err := json.Marshal(swarm.Workers)
 	if err != nil {
 		return errors.Errorf("encode the workers of swarm %s: %w", swarm.ID, err)
@@ -109,6 +159,13 @@ func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	now, err := s.qw.CountSwarmRetries(ctx, ids)
+	if err != nil {
+		return errors.Errorf("count swarm retries: %w", err)
+	}
+	if now != retries {
+		return nil
+	}
 	if err := s.qw.UpdateSwarmRequest(ctx, gen.UpdateSwarmRequestParams{
 		ID: swarm.ID, RecipientSessionID: string(swarm.RecipientSessionID), State: string(swarm.State), Reason: swarm.Reason,
 		ReasonCode:         string(swarm.ReasonCode),
@@ -181,7 +238,8 @@ func (s *Store) MarkTurnsStopped(ctx context.Context, turnIDs []string, by domai
 	return marked, nil
 }
 
-// UnmarkTurnsStopped takes back the marks of a press that did not work.
+// UnmarkTurnsStopped takes back the marks of a press that did not work, from
+// the turns that are still unfinished.
 func (s *Store) UnmarkTurnsStopped(ctx context.Context, turnIDs []string) error {
 	ids, err := jsonList(turnIDs)
 	if err != nil {
@@ -237,6 +295,15 @@ func (s *Store) SwarmSendsTo(ctx context.Context, session domain.SessionID) ([]d
 	return out, nil
 }
 
+// SwarmChildren returns the project's workers that parent started.
+func (s *Store) SwarmChildren(ctx context.Context, project domain.ProjectID, parent domain.SessionID) ([]domain.SessionID, error) {
+	ids, err := s.qr.SelectSwarmChildren(ctx, gen.SelectSwarmChildrenParams{ParentSessionID: string(parent), ProjectID: &project})
+	if err != nil {
+		return nil, errors.Errorf("read the workers %s started: %w", parent, err)
+	}
+	return ids, nil
+}
+
 // SwarmSubagentCount counts the subagent sessions a session started.
 func (s *Store) SwarmSubagentCount(ctx context.Context, session domain.SessionID) (int64, error) {
 	count, err := s.qr.CountSwarmSubagents(ctx, string(session))
@@ -268,8 +335,12 @@ func (s *Store) SwarmFingerprint(ctx context.Context, project domain.ProjectID, 
 	if err != nil {
 		return "", errors.Errorf("read swarm backlog facts: %w", err)
 	}
+	childFacts, err := s.qr.SelectSwarmChildFacts(ctx, ids)
+	if err != nil {
+		return "", errors.Errorf("read swarm child facts: %w", err)
+	}
 	var out strings.Builder
-	for _, facts := range [][]string{sessionFacts, turnFacts, reportFacts, backlogFacts} {
+	for _, facts := range [][]string{sessionFacts, turnFacts, reportFacts, backlogFacts, childFacts} {
 		out.WriteString(strings.Join(facts, "\n"))
 		out.WriteByte('\x00')
 	}

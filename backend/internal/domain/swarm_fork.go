@@ -81,17 +81,19 @@ type Swarm struct {
 
 // SwarmWorker is one worker of a swarm, copied so it outlives the session.
 type SwarmWorker struct {
-	SessionID     SessionID          `json:"sessionId,omitempty" description:"Absent for a start that was refused."`
-	BacklogTaskID BacklogTaskID      `json:"backlogTaskId,omitempty"`
-	Name          string             `json:"name"`
-	Agent         string             `json:"agent,omitempty"`
-	Reused        bool               `json:"reused,omitempty" description:"It existed before the goal, so it has no state, files or token totals."`
-	State         SwarmWorkerState   `json:"state,omitempty" enum:"working,finished,failed,stopped"`
-	Reason        string             `json:"reason,omitempty" description:"Free text an agent or the start reported."`
-	ReasonCode    SwarmReasonCode    `json:"reasonCode,omitempty" enum:"session_deleted,never_started" description:"A reason the service gives itself. Allow for codes added later."`
-	Files         []string           `json:"files,omitempty" description:"Names of the files it registered."`
-	PullRequests  []SwarmPullRequest `json:"pullRequests,omitempty"`
-	Usage         *SwarmUsage        `json:"usage,omitempty" description:"Absent when its agent reports no usage."`
+	SessionID     SessionID     `json:"sessionId,omitempty" description:"Absent for a start that was refused."`
+	BacklogTaskID BacklogTaskID `json:"backlogTaskId,omitempty"`
+	// StartedBySessionID names the worker that started this one.
+	StartedBySessionID SessionID          `json:"startedBySessionId,omitempty" description:"The worker that started it; absent when the goal's session did."`
+	Name               string             `json:"name"`
+	Agent              string             `json:"agent,omitempty"`
+	Reused             bool               `json:"reused,omitempty" description:"It existed before the goal, so it has no state, files or token totals."`
+	State              SwarmWorkerState   `json:"state,omitempty" enum:"working,finished,failed,stopped"`
+	Reason             string             `json:"reason,omitempty" description:"Free text an agent or the start reported."`
+	ReasonCode         SwarmReasonCode    `json:"reasonCode,omitempty" enum:"session_deleted,never_started" description:"A reason the service gives itself. Allow for codes added later."`
+	Files              []string           `json:"files,omitempty" description:"Names of the files it registered."`
+	PullRequests       []SwarmPullRequest `json:"pullRequests,omitempty"`
+	Usage              *SwarmUsage        `json:"usage,omitempty" description:"Absent when its agent reports no usage."`
 }
 
 // SwarmPullRequest is one pull request a worker opened.

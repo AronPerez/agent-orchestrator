@@ -60,9 +60,11 @@ WHERE stopped_at IS NULL
 RETURNING id;
 
 -- name: UnmarkSwarmTurnsStopped :exec
+-- A turn that has ended keeps its mark: another press may be what ended it.
 UPDATE conversation_turns
 SET stopped_at = NULL, stopped_by_session_id = ''
-WHERE id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j);
+WHERE state IN ('queued', 'running')
+  AND id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j);
 
 -- name: SelectSwarmLastAnswer :one
 SELECT text FROM conversation_messages
@@ -77,6 +79,8 @@ FROM conversation_messages AS m
 JOIN conversation_turns AS t ON t.id = m.turn_id
 JOIN sessions AS s ON s.id = t.handled_by_session_id
 WHERE m.role = 'user' AND m.sender_session_id = sqlc.arg(sender_session_id)
+  -- The literal term lets SQLite use the partial index on the sender.
+  AND m.sender_session_id <> ''
   AND s.kind = 'worker' AND m.created_at >= sqlc.arg(since)
 ORDER BY m.created_at;
 
@@ -86,6 +90,40 @@ FROM conversation_messages AS m
 JOIN conversation_turns AS t ON t.id = m.turn_id
 WHERE m.role = 'user' AND t.handled_by_session_id = sqlc.arg(session_id)
 ORDER BY m.created_at, m.sequence;
+
+-- name: SelectSwarmChildren :many
+-- The literal term lets SQLite use the partial index on the parent.
+SELECT id FROM sessions
+WHERE parent_session_id <> '' AND parent_session_id = sqlc.arg(parent_session_id)
+  AND kind = 'worker' AND project_id = sqlc.arg(project_id)
+ORDER BY created_at, id;
+
+-- name: SelectSwarmChildFacts :many
+SELECT CAST(id AS TEXT) FROM sessions
+WHERE parent_session_id <> '' AND kind = 'worker'
+  AND parent_session_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(session_ids) AS TEXT)) AS j)
+ORDER BY id;
+
+-- name: CountSwarmRetries :one
+SELECT COUNT(*) FROM conversation_turns
+WHERE retry_of_turn_id IS NOT NULL
+  AND handled_by_session_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(session_ids) AS TEXT)) AS j);
+
+-- name: ReopenSwarmsForGoalRetry :exec
+-- The goal's own turn sent again is followed again, stopped or not.
+UPDATE swarm_requests
+SET state = 'open', ended_at = NULL, reason = '', reason_code = '', stopped_by_session_id = ''
+WHERE state IN ('failed', 'stopped')
+  AND turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j);
+
+-- name: ReopenSwarmsForWorkerRetry :exec
+UPDATE swarm_requests
+SET state = 'open', ended_at = NULL, reason = '', reason_code = ''
+WHERE state = 'failed'
+  AND EXISTS (
+    SELECT 1 FROM json_each(swarm_requests.workers_json) AS w
+    WHERE json_extract(w.value, '$.sessionId') = CAST(sqlc.arg(session_id) AS TEXT)
+      AND json_extract(w.value, '$.reused') IS NULL);
 
 -- name: CountSwarmSubagents :one
 SELECT COUNT(*) FROM sessions WHERE parent_session_id = sqlc.arg(session_id) AND kind = 'subagent';

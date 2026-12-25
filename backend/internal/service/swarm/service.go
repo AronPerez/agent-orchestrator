@@ -35,7 +35,9 @@ type Reader interface {
 type Store interface {
 	ListSwarms(ctx context.Context, filter domain.SwarmFilter) ([]domain.Swarm, error)
 	ListUnsettledSwarms(ctx context.Context) ([]domain.Swarm, error)
-	SaveSwarm(ctx context.Context, swarm domain.Swarm) error
+	SaveSwarm(ctx context.Context, swarm domain.Swarm, sessions []domain.SessionID, retries int64) error
+	SwarmRetryCount(ctx context.Context, sessions []domain.SessionID) (int64, error)
+	SwarmChildren(ctx context.Context, project domain.ProjectID, parent domain.SessionID) ([]domain.SessionID, error)
 	SwarmTurns(ctx context.Context, turnIDs []string) (map[string]domain.SwarmTurn, error)
 	SwarmStopTargets(ctx context.Context, session domain.SessionID, runningOnly bool) ([]string, error)
 	MarkTurnsStopped(ctx context.Context, turnIDs []string, by domain.SessionID, at time.Time) ([]string, error)
@@ -73,6 +75,8 @@ type Service struct {
 type readMark struct {
 	facts string
 	at    time.Time
+	// failed is the last reading's error, so the same one is reported once.
+	failed string
 }
 
 // New builds a Service.
@@ -130,7 +134,6 @@ func (s *Service) Sweep(ctx context.Context) error {
 		mark, err := s.update(ctx, swarm)
 		if err != nil {
 			failures = append(failures, errors.Errorf("swarm %s: %w", swarm.ID, err))
-			continue
 		}
 		seen[swarm.ID] = mark
 	}
@@ -150,16 +153,29 @@ func (s *Service) update(ctx context.Context, swarm domain.Swarm) (readMark, err
 		return readMark{}, err
 	}
 	now := s.now()
-	if last, ok := s.seen[swarm.ID]; ok && last.facts == facts && now.Sub(last.at) < rereadAfter {
+	last, known := s.seen[swarm.ID]
+	if known && last.facts == facts && now.Sub(last.at) < rereadAfter {
 		return last, nil
 	}
+	mark := readMark{facts: facts, at: now}
+	if err = s.readAndSave(ctx, swarm, sessions); err != nil {
+		mark.failed = err.Error()
+		if mark.failed == last.failed {
+			err = nil
+		}
+	}
+	return mark, err
+}
+
+func (s *Service) readAndSave(ctx context.Context, swarm domain.Swarm, sessions []domain.SessionID) error {
+	retries, err := s.store.SwarmRetryCount(ctx, sessions)
+	if err != nil {
+		return err
+	}
 	if err := s.read(ctx, &swarm); err != nil {
-		return readMark{}, err
+		return err
 	}
-	if err := s.store.SaveSwarm(ctx, swarm); err != nil {
-		return readMark{}, err
-	}
-	return readMark{facts: facts, at: now}, nil
+	return s.store.SaveSwarm(ctx, swarm, sessions, retries)
 }
 
 // goalRead is one reading of a goal, shared by the steps that record it.
@@ -221,6 +237,10 @@ func (s *Service) read(ctx context.Context, swarm *domain.Swarm) error {
 	if err := s.addWorkers(ctx, swarm, goal); err != nil {
 		return err
 	}
+	added, err := s.addChildren(ctx, swarm)
+	if err != nil {
+		return err
+	}
 	finished, err := s.readWorkers(ctx, swarm, goal, open)
 	if err != nil {
 		return err
@@ -232,6 +252,13 @@ func (s *Service) read(ctx context.Context, swarm *domain.Swarm) error {
 	swarm.Result = cmp.Or(answer, swarm.Result)
 	if open {
 		s.settle(swarm, goal, finished)
+		// One started after the goal ended, but before this reading, is not part of it.
+		if ended := swarm.EndedAt; ended != nil {
+			swarm.Workers = slices.DeleteFunc(swarm.Workers, func(worker domain.SwarmWorker) bool {
+				created, isNew := added[worker.SessionID]
+				return isNew && created.After(*ended)
+			})
+		}
 	}
 	return nil
 }
@@ -313,6 +340,39 @@ func (s *Service) addReused(ctx context.Context, swarm *domain.Swarm, goal goalR
 	return nil
 }
 
+// addChildren adds the workers the swarm's own workers started, and theirs,
+// from when the goal was sent until the swarm ended. It returns when each one
+// added now was created.
+func (s *Service) addChildren(ctx context.Context, swarm *domain.Swarm) (map[domain.SessionID]time.Time, error) {
+	added := map[domain.SessionID]time.Time{}
+	// The list grows as it is walked, which follows a child's own workers too.
+	for i := 0; i < len(swarm.Workers); i++ {
+		parent := swarm.Workers[i]
+		if parent.Reused || parent.SessionID == "" {
+			continue
+		}
+		ids, err := s.store.SwarmChildren(ctx, swarm.ProjectID, parent.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			if workerAt(swarm, id) >= 0 {
+				continue
+			}
+			rec, found, err := s.store.GetSession(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if !found || !rec.CreatedAt.After(swarm.RequestedAt) || swarm.EndedAt != nil && rec.CreatedAt.After(*swarm.EndedAt) {
+				continue
+			}
+			swarm.Workers = append(swarm.Workers, domain.SwarmWorker{SessionID: id, Name: string(id), StartedBySessionID: parent.SessionID})
+			added[id] = rec.CreatedAt
+		}
+	}
+	return added, nil
+}
+
 // readWorkers updates each started worker and returns when the finished ones stopped working.
 func (s *Service) readWorkers(ctx context.Context, swarm *domain.Swarm, goal goalRead, open bool) (time.Time, error) {
 	var finished time.Time
@@ -336,7 +396,8 @@ func (s *Service) readWorkers(ctx context.Context, swarm *domain.Swarm, goal goa
 		if err != nil {
 			return finished, err
 		}
-		if worker.State != domain.SwarmWorkerWorking && turn.CompletedAt != nil && turn.CompletedAt.After(finished) {
+		// A worker's own worker does not move when the goal ended.
+		if worker.StartedBySessionID == "" && worker.State != domain.SwarmWorkerWorking && turn.CompletedAt != nil && turn.CompletedAt.After(finished) {
 			finished = *turn.CompletedAt
 		}
 		if err := s.copyWorker(ctx, worker, goal, members); err != nil {

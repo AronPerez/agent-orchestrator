@@ -45884,6 +45884,10 @@ components:
         sessionId:
           description: Absent for a start that was refused.
           type: string
+        startedBySessionId:
+          description: The worker that started it; absent when the goal's session
+            did.
+          type: string
         state:
           enum:
           - working

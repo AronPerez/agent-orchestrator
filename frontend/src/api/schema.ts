@@ -16197,6 +16197,8 @@ export interface components {
             reused?: boolean;
             /** @description Absent for a start that was refused. */
             sessionId?: string;
+            /** @description The worker that started it; absent when the goal's session did. */
+            startedBySessionId?: string;
             /** @enum {string} */
             state?: "working" | "finished" | "failed" | "stopped";
             /** @description Absent when its agent reports no usage. */
