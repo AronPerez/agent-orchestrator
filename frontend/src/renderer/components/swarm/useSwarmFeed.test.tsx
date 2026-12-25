@@ -1,0 +1,160 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createFeedService, feedEntry, feedSwarm, FEED_PATH } from "./swarm-feed-service.fixtures";
+
+const { fake } = vi.hoisted(() => ({ fake: {} as { get: (path: string, query: { cursor?: string }) => unknown } }));
+vi.mock("../../lib/host-clients", () => ({
+	clientForSessionHost: () => ({
+		GET: async (path: string, options: { params: { query: { cursor?: string } } }) => fake.get(path, options.params.query),
+	}),
+}));
+
+import { useSwarmFeed } from "./useSwarmFeed";
+
+const service = createFeedService();
+fake.get = (path, query) => {
+	expect(path).toBe(FEED_PATH);
+	return service.get(query);
+};
+
+type Props = { state?: "open" | "done"; enabled?: boolean; live?: boolean; all?: boolean };
+
+function read(initialProps: Props = {}) {
+	const client = new QueryClient();
+	return renderHook(({ state = "open", enabled = true, live = true, all = false }: Props) => useSwarmFeed(feedSwarm({ state }), { enabled, live, all }), {
+		initialProps,
+		wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+	});
+}
+
+/** Lets `ms` pass, and the update a read then hands over. */
+const pass = async (ms = 0) => {
+	await act(() => vi.advanceTimersByTimeAsync(ms));
+	await act(() => vi.advanceTimersByTimeAsync(1));
+};
+const lines = (view: ReturnType<typeof read>) => view.result.current.entries.map((entry) => entry.text);
+
+beforeEach(() => {
+	service.reset();
+	vi.useFakeTimers();
+});
+afterEach(() => vi.useRealTimers());
+
+describe("useSwarmFeed", () => {
+	it("reads the newest page again every five seconds, and a known entry replaces the old one", async () => {
+		service.write(feedEntry(1), feedEntry(2, { id: "question:q1", kind: "question", to: undefined, state: "pending" }));
+		const view = read();
+		await pass();
+		expect(view.result.current.supported).toBe(true);
+		expect(lines(view)).toEqual(["Line 2", "Line 1"]);
+
+		service.write(feedEntry(2, { id: "question:q1", kind: "question", to: undefined, state: "resolved" }), feedEntry(3));
+		await pass(5_000);
+		expect(lines(view)).toEqual(["Line 3", "Line 2", "Line 1"]);
+		expect(view.result.current.entries[1]!.state).toBe("resolved");
+		expect(service.reads).toEqual([undefined, undefined]);
+	});
+
+	it("reads once while only the workers show, and at once on coming to the list", async () => {
+		service.write(feedEntry(1));
+		const view = read({ live: false });
+		await pass();
+		await pass(20_000);
+		expect(service.reads).toHaveLength(1);
+
+		view.rerender({ live: true });
+		await pass();
+		expect(service.reads).toHaveLength(2);
+	});
+
+	it("reads once more when the swarm ends, and no more", async () => {
+		service.write(feedEntry(1));
+		const view = read();
+		await pass();
+
+		service.write(feedEntry(2));
+		view.rerender({ state: "done" });
+		await pass();
+		expect(lines(view)).toEqual(["Line 2", "Line 1"]);
+		await pass(20_000);
+		expect(service.reads).toHaveLength(2);
+	});
+
+	it("reads an older page once, on asking, and keeps it through later reads", async () => {
+		service.pageSize = 2;
+		service.write(feedEntry(1), feedEntry(2), feedEntry(3), feedEntry(4));
+		const view = read();
+		await pass();
+		expect(lines(view)).toEqual(["Line 4", "Line 3"]);
+		expect(view.result.current.hasEarlier).toBe(true);
+
+		await act(async () => view.result.current.loadEarlier());
+		await pass();
+		expect(lines(view)).toEqual(["Line 4", "Line 3", "Line 2", "Line 1"]);
+		expect(view.result.current.hasEarlier).toBe(false);
+
+		service.reads = [];
+		await pass(5_000);
+		expect(service.reads).toEqual([undefined]);
+		expect(lines(view)).toHaveLength(4);
+		expect(view.result.current.hasEarlier).toBe(false);
+	});
+
+	it("follows the pages back to what it holds when more than one page arrived", async () => {
+		service.pageSize = 2;
+		service.write(feedEntry(1), feedEntry(2));
+		const view = read();
+		await pass();
+
+		service.write(feedEntry(3), feedEntry(4), feedEntry(5), feedEntry(6), feedEntry(7));
+		await pass(5_000);
+		expect(lines(view)).toEqual(["Line 7", "Line 6", "Line 5", "Line 4", "Line 3", "Line 2", "Line 1"]);
+	});
+
+	it("reads every page when all of them are wanted", async () => {
+		service.pageSize = 2;
+		service.write(...[1, 2, 3, 4, 5].map((minute) => feedEntry(minute)));
+		const view = read({ all: true });
+		for (let turn = 0; turn < 5; turn++) await pass();
+		expect(lines(view)).toHaveLength(5);
+		expect(view.result.current.hasEarlier).toBe(false);
+	});
+
+	it("says a service without the route has no feed, and stops asking", async () => {
+		service.failure = { status: 404, code: "ROUTE_NOT_FOUND" };
+		const view = read();
+		await pass();
+		await pass(20_000);
+		expect(view.result.current.supported).toBe(false);
+		expect(view.result.current.failed).toBe(false);
+		expect(service.reads).toHaveLength(1);
+	});
+
+	it("keeps what was read when a read fails, and reads again on retry", async () => {
+		service.write(feedEntry(1));
+		const view = read();
+		await pass();
+
+		service.failure = { status: 500, code: "INTERNAL" };
+		await pass(5_000);
+		expect(view.result.current.failed).toBe(true);
+		expect(lines(view)).toEqual(["Line 1"]);
+
+		service.failure = undefined;
+		service.write(feedEntry(2));
+		await act(async () => view.result.current.retry());
+		await pass();
+		expect(view.result.current.failed).toBe(false);
+		expect(lines(view)).toEqual(["Line 2", "Line 1"]);
+	});
+
+	it("says reports may be missing for a deleted session", async () => {
+		service.gaps = { deletedSessions: ["w2"], reportsMayBeMissing: false };
+		const view = read();
+		await pass();
+		expect(view.result.current.reportsMissing).toBe(true);
+		expect(view.result.current.deletedSessions).toEqual(["w2"]);
+	});
+});
