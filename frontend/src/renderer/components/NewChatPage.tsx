@@ -16,7 +16,7 @@ import { purgeFileAttachments, type FileAttachmentPayload } from "../hooks/useFi
 import { apiErrorMessage } from "../lib/api-client";
 import { PLAN_REFUSAL_CODES } from "../lib/cloud-cp/client";
 import { dropReportPrompt, sessionNameFromBrief } from "../lib/report-problem";
-import { chatDraftScopeKey, getChatComposerMutation, loadChatSessionDraft, newChatDraftScope, readChatSessionDraft, subscribeChatDraftRuntime, writeChatAttachments, writeChatComposerText } from "../lib/chat-drafts";
+import { chatDraftScopeKey, getChatComposerMutation, loadChatSessionDraft, newChatDraftScope, readChatSessionDraft, returnUnsentChatComposerDelivery, subscribeChatDraftRuntime, writeChatAttachments, writeChatComposerText } from "../lib/chat-drafts";
 import { isTerminalLaunch, pruneTerminalLaunchRequests, readTerminalLaunchRequest, writeTerminalLaunchRequest, type PendingLaunch } from "../lib/new-task-launch-requests";
 import { labelForHost } from "../lib/host-clients";
 import { LOCAL_HOST } from "../lib/hosts";
@@ -335,6 +335,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		}
 	};
 
+	if (!liveSend.current && !getChatComposerMutation(draftScope).pending) releaseHeldSend(hostKey, draftScope);
 	// A send whose response was lost is retried with the same request id. It is saved
 	// with its project and request, so the retry repeats exactly that request, even
 	// after a reload; the page returns to that project until it is resolved.
@@ -385,8 +386,10 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	useEffect(() => {
 		void pruneTerminalLaunchRequests(hostKey, protectedTerminalIds).catch(() => undefined);
 	}, [hostKey, protectedTerminalIds]);
+	// A start that has returned keeps its record only for a reload; the page may move on.
+	const startedLaunch = useRef<string | undefined>(undefined);
 	useEffect(() => {
-		if (!pendingLaunch || pendingLaunch.projectId === projectId) return;
+		if (!pendingLaunch || pendingLaunch.projectId === projectId || pendingLaunch.clientMessageId === startedLaunch.current) return;
 		void navigate({
 			to: pagePath,
 			search: { project: pendingLaunch.projectId === STANDALONE_WORKSPACE_ID ? undefined : pendingLaunch.projectId, host: hostId, report },
@@ -594,7 +597,10 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			// A saved send belongs to its own project; the page is on its way back there.
 			if (saved && saved.projectId !== target.projectId) throw new Error(t("newTask.unableToStart"));
 			if (!taskRef.current.canSubmit && (saved || live.terminal || taskRef.current.projectLoading)) {
+				// A new send has sent and recorded nothing until this wait ends.
+				if (!saved) markHeldSend(hostKey, clientMessageId);
 				await until(() => !mounted.current || taskRef.current.canSubmit || Boolean(taskRef.current.remoteLoadError), 10_000);
+				markHeldSend(hostKey);
 			}
 			if (!mounted.current || !taskRef.current.canSubmit) {
 				// The composer shows this reason with the returned brief, so the notice below steps aside.
@@ -656,12 +662,16 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			live.inFlight = true;
 			if (live.resetRequested) detach(live);
 			const sessionId = await launching;
+			startedLaunch.current = clientMessageId;
 			opening.showInSession(sessionId);
-			if (!live.terminal) resolveLaunch(clientMessageId);
 			// A background start gave its goal up when it let go; what is there now is the next task's.
 			if (!live.detached && replay.goal) clearGoal();
 			await openSession(sessionId, brief, settings, replay.mode ?? launch.effectiveInterface, target, live);
+			// Kept until the composer is about to settle the send, so a reload while the
+			// session opens can still retry this same start.
+			if (!live.terminal) resolveLaunch(clientMessageId);
 		} catch (error) {
+			startedLaunch.current = undefined;
 			if (live.detached) {
 				clearPendingLaunch(hostKey, clientMessageId);
 				reportBackgroundStartFailure(t, live, hostId, live.followUp ? `${text}\n\n${live.followUp.text}` : text, error);
@@ -1132,6 +1142,33 @@ function reportBackgroundStartFailure(t: TFunction, live: LiveSend, hostId: stri
 }
 
 const PENDING_LAUNCH_KEY = "ao.newTask.pendingLaunch.v1";
+const heldSendKey = (hostKey: string) => `ao.newTask.heldSend.v1:${hostKey}`;
+
+/** Names this host's send that is still waiting for the page to load; with no id, none is. */
+function markHeldSend(hostKey: string, clientMessageId?: string): void {
+	try {
+		if (clientMessageId) window.localStorage.setItem(heldSendKey(hostKey), clientMessageId);
+		else window.localStorage.removeItem(heldSendKey(hostKey));
+	} catch {
+		// Unmarked, a reload leaves the draft locked for a retry, which is the safe side.
+	}
+}
+
+/**
+ * Gives a send that was still waiting when the page was reloaded back to the box,
+ * unlocked: it never left. A launch record for the same send means it may have.
+ */
+function releaseHeldSend(hostKey: string, scope: { sessionId: string; incarnation: string }): void {
+	let held: string | null = null;
+	try {
+		held = window.localStorage.getItem(heldSendKey(hostKey));
+	} catch {
+		return;
+	}
+	if (!held || readPendingLaunches()[hostKey]?.clientMessageId === held) return;
+	if (readChatSessionDraft(scope).composer.delivery?.clientMessageId === held && !returnUnsentChatComposerDelivery(scope, held).ok) return;
+	markHeldSend(hostKey);
+}
 
 function readPendingLaunches(): Record<string, PendingLaunch> {
 	try {
