@@ -1,9 +1,10 @@
-import { select } from "d3-selection";
+import { pointer, select } from "d3-selection";
 import { zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3-zoom";
-import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Maximize2, Minus, Plus } from "@/components/app-icons";
-import { layoutFleetCanvas, type FleetCanvasBox, type FleetCanvasConnector, type FleetCanvasDirection } from "../lib/fleet-canvas-layout";
+import { fleetCanvasFootprints, layoutFleetCanvas, moveFleetCanvasBox, type FleetCanvasBox, type FleetCanvasConnector, type FleetCanvasDirection, type FleetCanvasHeading } from "../lib/fleet-canvas-layout";
+import { moveCard, type Point, type Positions } from "../lib/fleet-positions";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Pressable } from "./ui/pressable";
@@ -36,6 +37,7 @@ export type FleetCanvasHandle = {
 export type FleetMapHandle = FleetCanvasHandle & {
 	/** After the map chose a new view, moves the keyboard to the framed card if the returning card is out of view. */
 	focusFramedIfHidden: (returnTo?: HTMLElement) => boolean;
+	footprints: () => readonly FleetCanvasBox[];
 };
 
 const MIN_ZOOM = 0.1;
@@ -48,10 +50,20 @@ const COUNT_LINE_HEIGHT = 18;
 const COUNTS_GAP = 8;
 const GROUND_DOT_SPACING = 20;
 const CAPTION_SEPARATOR = " · ";
+const DRAG_FROM = 5;
+const NUDGES: Record<string, Point | undefined> = {
+	ArrowUp: { x: 0, y: -12 },
+	ArrowDown: { x: 0, y: 12 },
+	ArrowLeft: { x: -12, y: 0 },
+	ArrowRight: { x: 12, y: 0 },
+};
 
-const arrowhead = ({ x, y }: FleetCanvasConnector["tip"], direction: FleetCanvasDirection) => direction === "right"
-	? `M ${x - 5} ${y - 4} L ${x} ${y} L ${x - 5} ${y + 4}`
-	: `M ${x - 4} ${y - 5} L ${x} ${y} L ${x + 4} ${y - 5}`;
+const ARROW_BACK: Record<FleetCanvasHeading, Point> = { down: { x: 0, y: -5 }, up: { x: 0, y: 5 }, right: { x: -5, y: 0 }, left: { x: 5, y: 0 } };
+const arrowhead = ({ x, y }: FleetCanvasConnector["tip"], heading: FleetCanvasHeading) => {
+	const back = ARROW_BACK[heading];
+	const [side, rise] = back.x ? [0, 4] : [4, 0];
+	return `M ${x + back.x - side} ${y + back.y - rise} L ${x} ${y} L ${x + back.x + side} ${y + back.y + rise}`;
+};
 const shiftIntoView = (start: number, end: number, limit: number) => {
 	if (start < MARGIN) return MARGIN - start;
 	return end > limit ? limit - end : 0;
@@ -63,9 +75,13 @@ export function FleetCanvas({
 	selectedKey,
 	pile,
 	viewKey,
-	direction = "down",
+	direction,
+	positions,
+	movable,
 	firstResultKey,
 	stackView,
+	onMove,
+	onMoveBlocked,
 	onPick,
 	onDetach,
 	onOpen,
@@ -79,8 +95,12 @@ export function FleetCanvas({
 	pile: boolean;
 	viewKey: string;
 	direction?: FleetCanvasDirection;
+	positions?: Positions;
+	movable: boolean;
 	firstResultKey?: string;
 	stackView: (state: string, count: number) => { label: string; dotClassName: string };
+	onMove: (key: string, to: Point) => void;
+	onMoveBlocked: () => void;
 	onPick: (key: string) => void;
 	onDetach: (key: string, element: HTMLElement) => void;
 	onOpen: (key: string) => void;
@@ -108,7 +128,11 @@ export function FleetCanvas({
 	// The card of a view the map chose by itself, until the keyboard or a hand pan has been on the map since.
 	const framedKey = useRef<string>(undefined);
 	const held = useRef<{ key: string; x: number; y: number }>(undefined);
-	const [pendingCard, setPendingCard] = useState<{ key: string; focus: boolean }>();
+	const [pendingCard, setPendingCard] = useState<{ key: string; focus: boolean; still?: boolean }>();
+	const drag = useRef<{ key: string; pointerId: number; press: Point; grabbed: Point; from: Point; carrying: boolean }>(undefined);
+	const [carried, setCarried] = useState<{ key: string; to: Point }>();
+	const clickEndsDrag = useRef(false);
+	const keepsView = useRef(false);
 	const closedOverKey = useRef<string>(undefined);
 	const selectedPath = useRef<{ key: string; above: string[] }>(undefined);
 
@@ -123,11 +147,13 @@ export function FleetCanvas({
 				pileState: card.pileState,
 				below: card.counts ? COUNTS_GAP + (card.countLines ?? 1) * COUNT_LINE_HEIGHT : 0,
 			})),
-			{ pile: piles, openStacks, direction },
+			{ pile: piles, openStacks, direction, positions },
 		),
-		[cards, piles, openStacks, direction],
+		[cards, piles, openStacks, direction, positions],
 	);
 	const boxesByKey = useMemo(() => new Map(layout.boxes.map((box) => [box.key, box])), [layout]);
+	if (carried && !boxesByKey.has(carried.key)) setCarried(undefined);
+	const drawn = useMemo(() => carried && boxesByKey.has(carried.key) ? moveFleetCanvasBox(layout, carried.key, carried.to) : layout, [boxesByKey, carried, layout]);
 	const childrenByKey = useMemo(() => {
 		const children = new Map<string | undefined, FleetCanvasBox[]>();
 		for (const box of layout.boxes) children.set(box.parentKey, [...(children.get(box.parentKey) ?? []), box]);
@@ -148,7 +174,10 @@ export function FleetCanvas({
 		const behavior = behaviorRef.current;
 		if (surface && behavior) select(surface).call(behavior.transform, zoomIdentity.translate(next.x, next.y).scale(next.k));
 	};
-	const drawnAtScale = (k: number) => ({ k, x: Math.max(MARGIN, (size.width - layout.width * k) / 2) - shift.x * k, y: MARGIN - shift.y * k });
+	const drawnAtScale = (k: number) => {
+		const { x, y } = layout.origin ?? { x: 0, y: 0 };
+		return { k, x: Math.max(MARGIN, (size.width - layout.width * k) / 2) - (x + shift.x) * k, y: MARGIN - (y + shift.y) * k };
+	};
 	const fittedScale = () => {
 		const room = { width: size.width - 2 * MARGIN, height: size.height - MARGIN - CONTROLS_CLEARANCE };
 		return Math.min(1, Math.max(MIN_ZOOM, Math.min(room.width / layout.width, room.height / layout.height)));
@@ -201,10 +230,10 @@ export function FleetCanvas({
 		return target;
 	};
 	const openStack = (key: string) => setOpenStacks((current) => current.has(key) ? current : new Set(current).add(key));
-	const focusBox = (key: string) => {
+	const focusBox = (key: string, still = false) => {
 		setFocusedKey(key);
 		cardRefs.current.get(key)?.focus({ preventScroll: true });
-		follow(key);
+		if (!still) follow(key);
 	};
 	const focusCard = (key?: string) => {
 		if (!key) return;
@@ -233,7 +262,8 @@ export function FleetCanvas({
 	const focusTabStop = () => {
 		if (!focusFramedIfHidden()) cardRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
 	};
-	useImperativeHandle(ref, () => ({ revealCard, focusCard, focusTabStop, focusFramedIfHidden }));
+	const footprints = () => fleetCanvasFootprints(layout);
+	useImperativeHandle(ref, () => ({ revealCard, focusCard, focusTabStop, focusFramedIfHidden, footprints }));
 
 	useEffect(() => {
 		const surface = surfaceRef.current;
@@ -282,12 +312,16 @@ export function FleetCanvas({
 		fittedView.current = shown;
 		drawnDirection.current = direction;
 		drawnStacks.current = stacksOn;
+		if (keepsView.current) return;
 		// The Stacks button asks to see everything, so it fits as Fit does.
 		if (stacksSwitched) return fit();
 		// A turned drawing keeps the session the person was on. A menu closing only parks focus on the root, which does not count.
 		const wasOn = turned && cardsByKey.get(focusedKey ?? "")?.session ? focusedKey : undefined;
 		framedKey.current = enter(selectedKey ?? wasOn);
 	}, [shown, size.width, size.height]);
+	useEffect(() => {
+		keepsView.current = false;
+	});
 	useEffect(() => {
 		if (selectedKey) follow(selectedKey);
 		else if (view.current === "fit") fit();
@@ -320,7 +354,7 @@ export function FleetCanvas({
 		if (!pendingCard) return;
 		const stack = boxesByKey.has(pendingCard.key) ? undefined : closedStackOf(pendingCard.key);
 		if (stack) return openStack(stack.key);
-		if (pendingCard.focus) focusBox(pendingCard.key);
+		if (pendingCard.focus) focusBox(pendingCard.key, pendingCard.still);
 		else follow(pendingCard.key);
 		setPendingCard(undefined);
 	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only a new request or drawing can settle it
@@ -342,12 +376,69 @@ export function FleetCanvas({
 		if (card?.session) onPick(box.key);
 		else if (box.kind === "stack" || card?.expanded !== undefined) toggle(box);
 	};
+	const moveTo = (key: string, to: Point, still: boolean) => {
+		if (!moveCard(footprints(), key, to)) return onMoveBlocked();
+		keepsView.current = true;
+		view.current = "free";
+		framedKey.current = undefined;
+		onMove(key, to);
+		setPendingCard({ key, focus: true, still });
+	};
+	const pointOnMap = (event: PointerEvent<HTMLElement>): Point => {
+		const [x, y] = zoomTransform(surfaceRef.current!).invert(pointer(event.nativeEvent, surfaceRef.current!));
+		return { x, y };
+	};
+	const startDrag = (event: PointerEvent<HTMLElement>, box: FleetCanvasBox) => {
+		if (event.button !== 0 || event.ctrlKey || !event.isPrimary || (event.target as Element).closest("button")) return;
+		drag.current = {
+			key: box.key,
+			pointerId: event.pointerId,
+			press: { x: event.clientX, y: event.clientY },
+			grabbed: pointOnMap(event),
+			from: { x: box.x, y: box.y },
+			carrying: false,
+		};
+	};
+	const cancelDrag = () => {
+		if (drag.current?.carrying) clickEndsDrag.current = true;
+		drag.current = undefined;
+		setCarried(undefined);
+	};
+	const placeUnder = (event: PointerEvent<HTMLElement>, { grabbed, from }: { grabbed: Point; from: Point }): Point => {
+		const now = pointOnMap(event);
+		return { x: from.x + Math.round(now.x - grabbed.x), y: from.y + Math.round(now.y - grabbed.y) };
+	};
+	const continueDrag = (event: PointerEvent<HTMLElement>) => {
+		const grip = drag.current;
+		if (!grip || grip.pointerId !== event.pointerId) return;
+		if (!(event.buttons & 1)) return cancelDrag();
+		if (!grip.carrying) {
+			if (Math.hypot(event.clientX - grip.press.x, event.clientY - grip.press.y) < DRAG_FROM) return;
+			grip.carrying = true;
+			cardRefs.current.get(grip.key)?.setPointerCapture(event.pointerId);
+		}
+		setCarried({ key: grip.key, to: placeUnder(event, grip) });
+	};
+	const endDrag = (event: PointerEvent<HTMLElement>) => {
+		const grip = drag.current;
+		if (!grip || grip.pointerId !== event.pointerId) return;
+		cancelDrag();
+		const to = placeUnder(event, grip);
+		if (grip.carrying && boxesByKey.has(grip.key) && (to.x !== grip.from.x || to.y !== grip.from.y)) moveTo(grip.key, to, true);
+	};
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>, box: FleetCanvasBox) => {
 		const onChevron = event.target !== event.currentTarget;
 		if (onChevron && (event.key === "Enter" || event.key === " ")) return;
-		const siblings = childrenByKey.get(box.parentKey) ?? [];
-		const position = siblings.indexOf(box);
 		const card = cardsByKey.get(box.key);
+		const nudge = event.shiftKey && !onChevron && movable && card?.session ? NUDGES[event.key] : undefined;
+		if (nudge || (carried && event.key === "Escape")) {
+			event.preventDefault();
+			if (!nudge) cancelDrag();
+			else if (!carried) moveTo(box.key, { x: box.x + nudge.x, y: box.y + nudge.y }, false);
+			return;
+		}
+		const siblings = childrenByKey.get(box.parentKey) ?? [];
+		const position = siblings.findIndex((sibling) => sibling.key === box.key);
 		let handled = true;
 		switch (event.key) {
 			case "ArrowDown": {
@@ -391,7 +482,13 @@ export function FleetCanvas({
 			};
 		},
 		role: "treeitem" as const,
-		style: { left: box.x + shift.x, top: box.y + shift.y, width: box.width, height: box.height },
+		style: {
+			left: box.x + shift.x,
+			top: box.y + shift.y,
+			width: box.width,
+			height: box.height,
+			...(carried?.key === box.key ? { transition: "none", zIndex: 1 } : {}),
+		},
 		tabIndex: tabStopKey === box.key ? 0 : -1,
 	});
 	const cardClassName = "fleet-canvas-card absolute flex cursor-default items-center rounded-lg border border-border bg-surface text-control hover:bg-interactive-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
@@ -425,10 +522,11 @@ export function FleetCanvas({
 			<Pressable asChild key={box.key} onClick={() => activate(box)} onDoubleClick={card.session ? () => onOpen(box.key) : undefined}>
 				<div
 					{...itemProps(box)}
+					onPointerDown={movable && card.session ? (event) => startDrag(event, box) : undefined}
 					aria-expanded={card.expanded}
 					aria-label={card.label}
 					aria-selected={card.session ? selected : undefined}
-					className={cn(cardClassName, "gap-2.5 pl-2 pr-1.5", selected && "border-border-strong bg-interactive-hover", card.muted && "text-muted-foreground")}
+					className={cn(cardClassName, "gap-2.5 pl-2 pr-1.5", movable && card.session && "cursor-grab active:cursor-grabbing", (selected || carried?.key === box.key) && "border-border-strong bg-interactive-hover", card.muted && "text-muted-foreground")}
 					title={card.title}
 				>
 					<span className={cn("fleet-canvas-mark flex size-8 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground", card.iconClassName)}>
@@ -473,20 +571,20 @@ export function FleetCanvas({
 			</Pressable>
 		);
 	};
-	const lineOf = (key: string, path: string, tip: FleetCanvasConnector["tip"], strong: boolean) => (
+	const lineOf = (key: string, { path, tip, heading }: Pick<FleetCanvasConnector, "path" | "tip" | "heading">, strong: boolean) => (
 		<g className={strong ? "fleet-canvas-line-strong" : "fleet-canvas-line"} key={`${key}${strong ? ":strong" : ""}`}>
 			<path d={path} />
-			<path d={arrowhead(tip, direction)} strokeLinecap="round" strokeLinejoin="round" />
+			<path d={arrowhead(tip, heading)} strokeLinecap="round" strokeLinejoin="round" />
 		</g>
 	);
 	const trayOnPath = (stackKey: string) => pathKeys.has(stackKey) && activeKey !== stackKey;
 	const lines = (strong: boolean) => [
-		...layout.connectors
+		...drawn.connectors
 			.filter((connector) => pathKeys.has(connector.toKey) === strong)
-			.map((connector) => lineOf(connector.toKey, connector.path, connector.tip, strong)),
-		...layout.trays
+			.map((connector) => lineOf(connector.toKey, connector, strong)),
+		...drawn.trays
 			.filter((tray) => trayOnPath(tray.stackKey) === strong)
-			.map((tray) => lineOf(`tray:${tray.stackKey}`, tray.connector.path, tray.connector.tip, strong)),
+			.map((tray) => lineOf(`tray:${tray.stackKey}`, tray.connector, strong)),
 	];
 
 	return (
@@ -496,10 +594,22 @@ export function FleetCanvas({
 			data-tiles={transform.k < TILE_ZOOM ? "" : undefined}
 			data-zoom={transform.k.toFixed(3)}
 			onBlur={() => setHasFocus(false)}
+			onClickCapture={(event) => {
+				if (!clickEndsDrag.current || !event.detail) return;
+				clickEndsDrag.current = false;
+				event.stopPropagation();
+			}}
 			onFocus={() => {
 				framedKey.current = undefined;
 				setHasFocus(true);
 			}}
+			onLostPointerCapture={cancelDrag}
+			onPointerCancel={cancelDrag}
+			onPointerDownCapture={() => {
+				clickEndsDrag.current = false;
+			}}
+			onPointerMove={continueDrag}
+			onPointerUp={endDrag}
 			ref={surfaceRef}
 			role="tree"
 			style={{
@@ -511,13 +621,13 @@ export function FleetCanvas({
 		>
 			<div
 				className="fleet-canvas-tree absolute left-0 top-0 origin-top-left"
-				style={{ "--fleet-width": `${layout.width}px`, "--fleet-height": `${layout.height}px` } as CSSProperties}
+				style={{ "--fleet-width": `${drawn.width}px`, "--fleet-height": `${drawn.height}px` } as CSSProperties}
 			>
-				<svg aria-hidden="true" className="fleet-canvas-connectors pointer-events-none absolute overflow-visible" height={layout.height} style={{ "--fleet-left": `${shift.x}px`, "--fleet-top": `${shift.y}px` } as CSSProperties} width={layout.width}>
+				<svg aria-hidden="true" className="fleet-canvas-connectors pointer-events-none absolute overflow-visible" height={drawn.height} style={{ "--fleet-left": `${shift.x}px`, "--fleet-top": `${shift.y}px` } as CSSProperties} width={drawn.width}>
 					{lines(false)}
 					{lines(true)}
 				</svg>
-				{layout.trays.map((tray) => (
+				{drawn.trays.map((tray) => (
 					<div
 						aria-hidden="true"
 						className="fleet-canvas-tray absolute rounded-lg border border-border"
@@ -525,7 +635,7 @@ export function FleetCanvas({
 						style={{ "--fleet-left": `${tray.x + shift.x}px`, "--fleet-top": `${tray.y + shift.y}px`, "--fleet-width": `${tray.width}px`, "--fleet-height": `${tray.height}px` } as CSSProperties}
 					/>
 				))}
-				{layout.boxes.map((box) => {
+				{drawn.boxes.map((box) => {
 					if (box.kind === "stack") return stackOf(box);
 					const card = cardsByKey.get(box.key);
 					return card ? cardOf(box, card) : null;

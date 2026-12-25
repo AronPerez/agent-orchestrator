@@ -656,3 +656,147 @@ test("an open five-worker tray stands to the right of its stack, left to right @
 	}
 	await page.screenshot({ path: testInfo.outputPath("fleet-tray-right.png") });
 });
+
+test("a placed card keeps its spot through arrival, layouts, filters and reload @T0", async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	const under = { parentSessionId: "fake-proj-orchestrator" };
+	const asking = { ...under, status: "needs_input", activity: "waiting_input" as const };
+	await installFakeAgent(page, {
+		workers: [
+			{ id: "store-214", title: "Confirm tax rounding", ...asking },
+			{ id: "store-216", title: "Fix checkout timeout", ...asking },
+			{ id: "store-218", title: "Check payment retries", ...under },
+		],
+	});
+	const openFleet = async () => {
+		await page.goto("/#/projects/fake-proj");
+		await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	};
+	await openFleet();
+	const url = page.url();
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	const panel = page.getByRole("complementary", { name: "Session details" });
+	const notice = page.getByRole("region", { name: "Session fleet" }).getByRole("status");
+	const card = (title: string) => tree.getByRole("treeitem", { name: new RegExp(`^${title},`) });
+	const tax = card("Confirm tax rounding");
+	const at = (locator: Locator) => locator.evaluate((element: HTMLElement) => ({ x: parseFloat(element.style.left), y: parseFloat(element.style.top) }));
+	const everywhere = () => tree.getByRole("treeitem").evaluateAll((items) =>
+		Object.fromEntries(items.map((item) => [item.getAttribute("title"), `${(item as HTMLElement).style.left} ${(item as HTMLElement).style.top}`])));
+	const stored = () => page.evaluate(() => Object.fromEntries(Object.entries(localStorage).filter(([key]) => key.startsWith("ao.fleet.positions"))));
+	const drag = async (locator: Locator, x: number, y: number) => {
+		const box = (await locator.boundingBox())!;
+		const [fromX, fromY] = [box.x + box.width / 2, box.y + box.height / 2];
+		await page.mouse.move(fromX, fromY);
+		await page.mouse.down();
+		await page.mouse.move(fromX + x, fromY + y, { steps: 5 });
+		return () => page.mouse.up();
+	};
+	const choose = async (submenu: RegExp, name: RegExp | string) => {
+		await tree.click({ button: "right", position: { x: 4, y: 4 } });
+		await menu.getByRole("menuitem", { name: submenu }).click();
+		await page.getByRole("menuitemradio", { name }).click();
+		await expect(menu).toHaveCount(0);
+	};
+	const undo = async () => {
+		await tree.click({ button: "right", position: { x: 4, y: 4 } });
+		await menu.getByRole("menuitem", { name: "Undo" }).click();
+		await expect(menu).toHaveCount(0);
+	};
+	await expect(tax).toBeVisible();
+	const automatic = await everywhere();
+	const start = await at(tax);
+
+	for (let step = 0; step < 3; step += 1) await page.getByRole("button", { name: "Zoom in" }).click();
+	await expect(tree).toHaveAttribute("data-zoom", "1.500");
+	await tax.focus();
+	const view = await panOf(tree);
+	const drop = await drag(tax, 18, 0);
+	expect(await at(tax)).toEqual({ x: start.x + 12, y: start.y });
+	await drop();
+	await expect(notice).toHaveText("Moved in My layout. Right-click to undo.");
+	expect(await everywhere()).toEqual({ ...automatic, "Confirm tax rounding": `${start.x + 12}px ${start.y}px` });
+	expect(await panOf(tree)).toEqual(view);
+	await expect(panel).toHaveCount(0);
+	expect(page.url()).toBe(url);
+	await expect(tax).toBeFocused();
+	await tax.click();
+	await expect(panel).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(panel).toHaveCount(0);
+
+	await page.getByRole("button", { name: "Fit to view" }).click();
+	const moved = await everywhere();
+	await page.evaluate((worker) => window.__aoFakeAgent!.createWorker(worker), { id: "store-400", title: "Validate order totals", ...under });
+	await expect(card("Validate order totals")).toBeVisible();
+	expect(await everywhere()).toMatchObject(moved);
+	await undo();
+	await expect(notice).toHaveText("Previous position restored.");
+	expect(await at(tax)).toEqual(start);
+
+	await (await drag(tax, 230, 6))();
+	await expect(notice).toHaveText("Space occupied. Card returned to its previous position.");
+	await expect(notice).toBeVisible();
+	expect(await at(tax)).toEqual(start);
+	await page.screenshot({ path: testInfo.outputPath("fleet-occupied.png") });
+
+	const carried = await drag(tax, -40, 150);
+	await page.screenshot({ path: testInfo.outputPath("fleet-carrying.png") });
+	await carried();
+	await page.keyboard.press("Shift+ArrowDown");
+	await page.keyboard.press("Shift+ArrowLeft");
+	await expect(tax).toBeFocused();
+	const mine = await everywhere();
+	expect(await at(tax)).toEqual({ x: start.x - 52, y: start.y + 162 });
+	await page.screenshot({ path: testInfo.outputPath("fleet-my-layout.png") });
+	const saved = await stored();
+
+	const beforePan = await panOf(tree);
+	const room = (await tree.boundingBox())!;
+	await page.mouse.move(room.x + 40, room.y + room.height - 120);
+	await page.mouse.down();
+	await page.mouse.move(room.x + 90, room.y + room.height - 90, { steps: 4 });
+	await page.mouse.up();
+	expect(await panOf(tree)).not.toEqual(beforePan);
+	expect(await everywhere()).toEqual(mine);
+
+	await choose(/^Statuses/, /^Needs you/);
+	const narrowed = await everywhere();
+	await (await drag(tax, -60, 120))();
+	await expect(notice).toHaveText("Moved in this view only. Right-click to undo.");
+	expect(await everywhere()).not.toEqual(narrowed);
+	await tree.click({ button: "right", position: { x: 4, y: 4 } });
+	await expect(menu.getByText("Drag to rearrange this view only")).toBeVisible();
+	await page.screenshot({ path: testInfo.outputPath("fleet-temporary-menu.png") });
+	await page.keyboard.press("Escape");
+	await page.getByRole("button", { name: "Clear Needs you filter" }).click();
+	expect(await everywhere()).toEqual(mine);
+	expect(await stored()).toEqual(saved);
+
+	await choose(/^Layout/, "Left to right");
+	expect(await everywhere()).not.toEqual(mine);
+	await choose(/^Layout/, "My layout");
+	expect(await everywhere()).toEqual(mine);
+
+	await page.reload();
+	await openFleet();
+	await page.evaluate((worker) => window.__aoFakeAgent!.createWorker(worker), { id: "store-400", title: "Validate order totals", ...under });
+	await expect(card("Validate order totals")).toBeVisible();
+	await page.emulateMedia({ colorScheme: "light" });
+	await page.setViewportSize({ width: 640, height: 900 });
+	await choose(/^Layout/, "My layout");
+	expect(await everywhere()).toEqual(mine);
+	await tax.focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	await expect(notice).toBeVisible();
+	await expect(tax).toBeInViewport({ ratio: 1 });
+	await page.screenshot({ path: testInfo.outputPath("fleet-my-layout-narrow.png") });
+
+	await page.goto("/#/fleet");
+	await expect(tax).toBeVisible();
+	await tree.click({ button: "right", position: { x: 4, y: 4 } });
+	await menu.getByRole("menuitem", { name: /^Layout/ }).click();
+	await expect(page.getByRole("menuitemradio", { name: "Left to right" })).toBeVisible();
+	await expect(page.getByRole("menuitemradio", { name: "My layout" })).toHaveCount(0);
+});

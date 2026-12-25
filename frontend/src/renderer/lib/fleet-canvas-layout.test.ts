@@ -1,15 +1,19 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { fleetProjectKey, fleetSessionKey } from "@aoagents/product-ui";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	FLEET_CARD_HEIGHT,
 	FLEET_CARD_WIDTH,
 	FLEET_STACK_HEIGHT,
+	fleetCanvasFootprints,
 	fleetStackKey,
 	layoutFleetCanvas,
+	moveFleetCanvasBox,
 	type FleetCanvasBox,
 	type FleetCanvasItem,
 	type FleetCanvasLayout,
 } from "./fleet-canvas-layout";
+import { moveCard, readPositions, writePositions, type Point, type Positions } from "./fleet-positions";
 
 const item = (key: string, parentKey?: string, extra: Partial<FleetCanvasItem> = {}): FleetCanvasItem => ({
 	key,
@@ -392,5 +396,201 @@ describe("layoutFleetCanvas", () => {
 				expect(overlaps(box, other), `${box.key} overlaps ${other.key}`).toBe(false);
 			}
 		}
+	});
+});
+
+describe("a person's own arrangement", () => {
+	const session = (id: string, machineId = "local") => fleetSessionKey("storefront", machineId, id);
+	const [manager, key, sibling] = ["release", "store-214", "store-216"].map((id) => session(id)) as [string, string, string];
+	const items = [item(manager), item(key, manager), item(sibling, manager)];
+	const saved: Positions = new Map([[manager, { x: 220, y: 0 }], [key, { x: 40, y: 80 }], [sibling, { x: 400, y: 80 }]]);
+	const pointsOf = (layout: FleetCanvasLayout) => new Map(layout.boxes.map(({ key, x, y }): [string, Point] => [key, { x, y }]));
+	const expectClear = (layout: FleetCanvasLayout) => {
+		for (const [index, box] of layout.boxes.entries()) {
+			for (const other of layout.boxes.slice(index + 1)) expect(overlaps(box, other), `${box.key} overlaps ${other.key}`).toBe(false);
+			for (const tray of layout.trays) expect(overlaps(box, tray), `${box.key} and a tray`).toBe(box.parentKey === tray.stackKey);
+		}
+	};
+	const expectJoined = (layout: FleetCanvasLayout) => {
+		for (const connector of layout.connectors) {
+			const [from, to] = [boxOf(layout, connector.fromKey), boxOf(layout, connector.toKey)];
+			const points = cornersOf(connector.path);
+			const touches = (point: Point, box: Rectangle, by: number) =>
+				point.x >= box.x - by && point.x <= box.x + box.width + by && point.y >= box.y - by && point.y <= box.y + box.height + by;
+			expect(touches(points[0]!, from, 0), `${connector.toKey} leaves its parent`).toBe(true);
+			expect(points.at(-1)).toEqual(connector.tip);
+			expect(touches(connector.tip, to, 2), `${connector.toKey} is reached`).toBe(true);
+		}
+	};
+
+	it("nudge, undo and arrival preserve unrelated coordinates", () => {
+		const before = layoutFleetCanvas(items, { positions: saved });
+		expect(pointsOf(before)).toEqual(new Map(saved));
+
+		const moved = moveCard(before.boxes, key, { x: 52, y: 80 });
+		expect(moved?.get(key)).toEqual({ x: 52, y: 80 });
+		expect(moved?.get(sibling)).toEqual({ x: 400, y: 80 });
+		expect(moveCard(before.boxes, key, { x: 400, y: 80 })).toBeUndefined();
+
+		const newcomers = [item(session("store-400"), manager), item(session("store-214", "build-box"), manager)];
+		const joined = layoutFleetCanvas([items[0]!, ...newcomers, ...items.slice(1)], { positions: moved });
+		const afterJoin = pointsOf(joined);
+		expect(afterJoin.get(key)).toEqual({ x: 52, y: 80 });
+		expect(afterJoin.get(sibling)).toEqual({ x: 400, y: 80 });
+		expect(afterJoin.get(manager)).toEqual({ x: 220, y: 0 });
+		expect(afterJoin.get(session("store-214", "build-box"))).not.toEqual(afterJoin.get(key));
+		expectClear(joined);
+		expectJoined(joined);
+
+		const afterUndo = moveCard(joined.boxes, key, { x: 40, y: 80 })!;
+		expect(afterUndo.get(key)).toEqual({ x: 40, y: 80 });
+		expect(afterUndo.get(sibling)).toEqual({ x: 400, y: 80 });
+
+		const crowded = layoutFleetCanvas([...items, item("blocker", manager)], { positions: new Map([...moved!, ["blocker", { x: -210, y: 80 }]]) });
+		expect(moveCard(crowded.boxes, key, { x: 40, y: 80 })).toBeUndefined();
+		const blockedUndo = pointsOf(crowded);
+		expect(blockedUndo.get(key)).toEqual({ x: 52, y: 80 });
+	});
+
+	it("rejects a drop on the counts under a folded card, and keeps newcomers off them", () => {
+		const layout = layoutFleetCanvas([items[0]!, { ...items[1]!, below: 44 }, items[2]!], { positions: saved });
+
+		expect(boxOf(layout, key).below).toBe(44);
+		expect(moveCard(layout.boxes, sibling, { x: 40, y: 150 })).toBeUndefined();
+		expect(moveCard(layout.boxes, sibling, { x: 40, y: 190 })).toBeDefined();
+	});
+
+	it("leaves a stack and its tray where they are, and lets a worker out of the tray", () => {
+		const stackKey = fleetStackKey(manager, "working");
+		const workers = children(manager, "w", 6, { pileState: "working" });
+		const everyone = [items[0]!, ...workers, items[1]!];
+		const openStacks = new Set([stackKey]);
+		const drawn = layoutFleetCanvas(everyone, { openStacks });
+		const footprints = fleetCanvasFootprints(drawn);
+		const tray = drawn.trays[0]!;
+
+		expect(moveCard(footprints, key, { x: tray.x + 4, y: tray.y + 4 })).toBeUndefined();
+		const start = boxOf(drawn, key);
+		const moved = moveCard(footprints, key, { x: start.x + 60, y: start.y - 24 })!;
+		expect([...moved.keys()].sort()).toEqual([manager, key, stackKey].sort());
+
+		const placed = layoutFleetCanvas(everyone, { openStacks, positions: moved });
+		expect(pointsOf(placed).get(stackKey)).toEqual(pointsOf(drawn).get(stackKey));
+		expect(placed.trays[0]).toMatchObject({ x: tray.x, y: tray.y, width: tray.width, height: tray.height });
+		expectClear(placed);
+		expectJoined(placed);
+
+		const out = moveCard(footprints, "w2", { x: tray.x, y: tray.y + tray.height + 40 })!;
+		const taken = layoutFleetCanvas(everyone, { openStacks, positions: out });
+		expect(boxOf(taken, "w2")).toMatchObject({ parentKey: manager, x: tray.x, y: tray.y + tray.height + 40 });
+		expect(boxOf(taken, stackKey).pile?.memberKeys).toEqual(["w1", "w3", "w4", "w5", "w6"]);
+		expect(pointsOf(taken).get(stackKey)).toEqual(pointsOf(drawn).get(stackKey));
+		expectClear(taken);
+	});
+
+	it("does not pile a placed card when a fifth sibling joins", () => {
+		const four = [item(manager), ...children(manager, "w", 4, { pileState: "working" })];
+		const drawn = layoutFleetCanvas(four);
+		const moved = moveCard(drawn.boxes, "w1", { x: boxOf(drawn, "w1").x, y: boxOf(drawn, "w1").y + 12 })!;
+		const joined = layoutFleetCanvas([...four, item("w5", manager, { pileState: "working" })], { positions: moved });
+
+		expect(joined.boxes.every((box) => box.kind === "card")).toBe(true);
+		for (const [placedKey, point] of moved) expect(pointsOf(joined).get(placedKey)).toEqual(point);
+		expectClear(joined);
+	});
+
+	it.each(["down", "right"] as const)("keeps every line on its cards after a move from a wrapped %s drawing, and off the others", (direction) => {
+		const many = [item("root"), ...children("root", "c", 12), item("leaf", "c3")];
+		const drawn = layoutFleetCanvas(many, { direction });
+		const last = boxOf(drawn, "c12");
+		const layout = layoutFleetCanvas(many, { positions: moveCard(drawn.boxes, "c12", { x: last.x + 12, y: last.y + 12 }) });
+
+		expect(boxOf(layout, "c12")).toMatchObject({ x: last.x + 12, y: last.y + 12, parentKey: "root" });
+		expect(layout.connectors).toHaveLength(13);
+		expectJoined(layout);
+		for (const connector of layout.connectors) {
+			expect(connector.heading).toBe(direction);
+			for (const box of layout.boxes) {
+				if (box.key !== connector.fromKey && box.key !== connector.toKey) {
+					expect(crosses(connector.path, box), `${connector.toKey} line through ${box.key}`).toBe(false);
+				}
+			}
+		}
+		expect(layout.width).toBeGreaterThanOrEqual(last.x + 12 + FLEET_CARD_WIDTH);
+	});
+
+	it("draws lines and bounds around a card moved above and left of its parent", () => {
+		const layout = layoutFleetCanvas(items, { positions: new Map([...saved, [key, { x: -300, y: -200 }]]) });
+
+		expectJoined(layout);
+		expect(layout.origin).toEqual({ x: -300, y: -200 });
+		expect([layout.width, layout.height]).toEqual([948, 332]);
+		expect(layout.connectors.find((connector) => connector.toKey === key)?.heading).toBe("up");
+	});
+
+	it("carries a card and its lines under the pointer without moving anything else", () => {
+		const layout = layoutFleetCanvas(items, { positions: saved });
+		const carried = moveFleetCanvasBox(layout, key, { x: 390, y: 84 });
+
+		expect(pointsOf(carried)).toEqual(new Map([...saved, [key, { x: 390, y: 84 }]]));
+		expectJoined(carried);
+		expect(carried.connectors.find((connector) => connector.toKey === sibling)).toEqual(layout.connectors.find((connector) => connector.toKey === sibling));
+	});
+
+	it("keeps the newest of two saved cards that share a place, and clears the other", () => {
+		const layout = layoutFleetCanvas(items, { positions: new Map([[key, { x: 40, y: 80 }], [manager, { x: 220, y: 0 }], [sibling, { x: 60, y: 90 }]]) });
+
+		expect(pointsOf(layout).get(sibling)).toEqual({ x: 60, y: 90 });
+		expectClear(layout);
+	});
+
+	describe("storage", () => {
+		const globalScope = "global";
+		const scope = fleetProjectKey("storefront", "local");
+		const otherMachineScope = fleetProjectKey("storefront", "build-box");
+		let entries: Map<string, string>;
+		beforeEach(() => {
+			entries = new Map();
+			vi.stubGlobal("window", { localStorage: {
+				getItem: (name: string) => entries.get(name) ?? null,
+				setItem: (name: string, value: string) => { entries.set(name, value); },
+			} });
+		});
+		afterEach(() => vi.unstubAllGlobals());
+
+		it("keeps each map's positions apart", () => {
+			expect(writePositions(globalScope, saved)).toBe(true);
+			const beforeTemporaryMove = readPositions(globalScope);
+			expect(beforeTemporaryMove).toEqual(saved);
+
+			expect(writePositions(scope, new Map([[key, { x: 1.5, y: -2 }], [fleetStackKey(manager, "working"), { x: 5, y: 5 }]]))).toBe(true);
+			expect(readPositions(scope)).toEqual(new Map([[key, { x: 1.5, y: -2 }]]));
+			expect(readPositions(globalScope)).toEqual(beforeTemporaryMove);
+			expect(readPositions(otherMachineScope).size).toBe(0);
+		});
+
+		it("keeps every card of a large map, and never reports a partial save as saved", () => {
+			const large = new Map(Array.from({ length: 2_500 }, (_, index) => [fleetSessionKey("storefront", "local", `store-${index}`), { x: index * 268, y: 80 }]));
+			expect(writePositions(scope, large)).toBe(true);
+			expect(readPositions(scope)).toEqual(large);
+
+			expect(writePositions(scope, new Map([...large, [key, { x: Number.POSITIVE_INFINITY, y: 80 }]]))).toBe(false);
+			expect(readPositions(scope)).toEqual(large);
+		});
+
+		it("ignores what it cannot read and says when it cannot save", () => {
+			writePositions(scope, saved);
+			const [name] = [...entries.keys()];
+			for (const malformed of ["not json", "null", "[]", "{}", '"text"', "[1,2]"]) {
+				entries.set(name!, malformed);
+				expect(readPositions(scope).size, malformed).toBe(0);
+			}
+			entries.set(name!, `[["bad",{"x":null,"y":2}],["far",{"x":1e999,"y":2}],["text",{"x":"1","y":2}],[3,{"x":1,"y":2}],["good",{"x":1,"y":2}],null]`);
+			expect(readPositions(scope)).toEqual(new Map([["good", { x: 1, y: 2 }]]));
+
+			vi.stubGlobal("window", { localStorage: { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("full"); } } });
+			expect(writePositions(scope, saved)).toBe(false);
+			expect(readPositions(scope).size).toBe(0);
+		});
 	});
 });

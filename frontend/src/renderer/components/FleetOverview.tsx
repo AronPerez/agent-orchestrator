@@ -1,6 +1,7 @@
 import {
 	buildFleetTree,
 	emptyFleetRollup,
+	fleetProjectKey,
 	fleetResultKeys,
 	fleetRollupStatus,
 	fleetSessionKey,
@@ -32,7 +33,8 @@ import { ArrowLeft, Bot, Check, ChevronLeft, ChevronRight, Folder, Monitor, Serv
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import type { MessageKey } from "../i18n";
 import { boardSearchText, boardSearchTokens } from "../lib/board-search";
-import type { FleetCanvasDirection } from "../lib/fleet-canvas-layout";
+import { isFleetStackKey, type FleetCanvasDirection } from "../lib/fleet-canvas-layout";
+import { moveCard, readPositions, writePositions, type Point, type Positions } from "../lib/fleet-positions";
 import { scopeFleetTree } from "../lib/fleet-scope";
 import { LOCAL_HOST } from "../lib/hosts";
 import { getAttentionZoneViewForZone, getSessionStatusView } from "../lib/session-presentation";
@@ -48,6 +50,7 @@ import {
 	ContextMenu,
 	ContextMenuContent,
 	ContextMenuItem,
+	ContextMenuLabel,
 	ContextMenuSeparator,
 	ContextMenuSub,
 	ContextMenuSubContent,
@@ -118,6 +121,13 @@ type ScmRollup = {
 const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "done"];
 const FLEET_COLLAPSE_STORAGE_KEY = "ao.fleet.branch-state.v1";
 const NO_KEYS: ReadonlySet<string> = new Set();
+
+type CardMove = { key: string; from?: Point };
+type Arrangement = { positions: Positions; moves: readonly CardMove[] };
+type FleetLayout = FleetCanvasDirection | "mine";
+
+const WHOLE_FLEET = "global";
+const savedArrangement = (scope: string) => ({ scope, positions: readPositions(scope), moves: [] as readonly CardMove[], saved: true });
 
 function readCollapsePreferences(): FleetCollapsePreferences {
 	try {
@@ -584,6 +594,7 @@ export function FleetOverview({
 	const [teamKey, setTeamKey] = useState<string>();
 	const [groupBy, setGroupBy] = useState<FleetGroupBy>("manager");
 	const [direction, setDirection] = useState<FleetCanvasDirection>("down");
+	const [showsMine, setShowsMine] = useState(false);
 	// Folds made while the tree is narrowed last only as long as that search and state do.
 	const [foldsWhileNarrowed, setFoldsWhileNarrowed] = useState({ narrowedBy: "", keys: NO_KEYS });
 	const [temporaryOpenKeys, setTemporaryOpenKeys] = useState<ReadonlySet<string>>(NO_KEYS);
@@ -688,6 +699,16 @@ export function FleetOverview({
 	const teamKeys = useMemo(() => teamKey ? fleetTeamKeys(allProjects, teamKey) : undefined, [allProjects, teamKey]);
 	const isNarrowed = Boolean(teamKey || stateFilter || searchWords);
 	const narrowedBy = isNarrowed ? JSON.stringify([teamKey ?? "", stateFilter ?? "", searchWords]) : "";
+	const positionScope = scoped ? fleetProjectKey(scopeProjectId, scopeMachineId) : WHOLE_FLEET;
+	const [mine, setMine] = useState(() => savedArrangement(positionScope));
+	if (mine.scope !== positionScope) setMine(savedArrangement(positionScope));
+	const layout: FleetLayout = showsMine && mine.positions.size ? "mine" : direction;
+	const arrangementKey = (shown: FleetLayout) => JSON.stringify([positionScope, narrowedBy, groupBy, shown]);
+	const [temporary, setTemporary] = useState<Arrangement & { view: string }>();
+	if (temporary && temporary.view !== arrangementKey(layout)) setTemporary(undefined);
+	const arrangement: Arrangement | undefined = isNarrowed ? temporary : layout === "mine" ? mine : undefined;
+	const movable = groupBy === "manager" && (isNarrowed || layout === "mine" || !mine.positions.size);
+	const [notice, setNotice] = useState<{ text: string; view: string; id: number }>();
 	const { projects: visibleProjects, leadIns } = useMemo(() => {
 		if (!teamKeys && !stateFilter && !searchWords) {
 			return showArchived ? { projects: allProjects, leadIns: NO_KEYS } : archivedAsContext(allProjects);
@@ -1091,8 +1112,62 @@ export function FleetOverview({
 	const layoutChoices: MenuChoice[] = [
 		{ value: "down", label: t("fleet.layoutDown") },
 		{ value: "right", label: t("fleet.layoutRight") },
+		...(mine.positions.size ? [{ value: "mine", label: t("fleet.layoutMine") }] : []),
 	];
+	const chooseLayout = (value: string) => {
+		setShowsMine(value === "mine");
+		if (value !== "mine") setDirection(value as FleetCanvasDirection);
+	};
 	const teamTitle = teamKey ? managers.find((manager) => manager.key === teamKey)?.session.title : undefined;
+
+	const keysAbove = (key: string) => {
+		const above = new Set<string>();
+		let row = everyRowByKey.get(key);
+		while (row && "parentKey" in row && row.parentKey) {
+			above.add(row.parentKey);
+			row = everyRowByKey.get(row.parentKey);
+		}
+		return above;
+	};
+	const say = (text: string, shown = layout) => setNotice((current) => ({ text, view: arrangementKey(shown), id: (current?.id ?? 0) + 1 }));
+	const keepArrangement = (positions: Positions, moves: readonly CardMove[], message: string) => {
+		if (isNarrowed) {
+			setTemporary({ view: arrangementKey(layout), positions, moves });
+			return say(message);
+		}
+		const saved = writePositions(positionScope, positions);
+		setMine({ scope: positionScope, positions, moves, saved });
+		setShowsMine(true);
+		say(saved ? message : t("fleet.moveNotSaved"), "mine");
+	};
+	const placedByHand = arrangement?.positions ?? new Map<string, Point>();
+	const withUndrawn = (drawn: Positions) => new Map([...[...placedByHand].filter(([key]) => !drawn.has(key)), ...drawn]);
+	const move = (key: string, to: Point) => {
+		const boxes = canvasRef.current?.footprints() ?? [];
+		const box = boxes.find((candidate) => candidate.key === key);
+		const moved = moveCard(boxes, key, to);
+		if (!box || !moved) return;
+		const from = box.parentKey && isFleetStackKey(box.parentKey) ? undefined : { x: box.x, y: box.y };
+		keepArrangement(withUndrawn(moved), [...(arrangement?.moves ?? []), { key, from }], t(isNarrowed ? "fleet.movedHere" : "fleet.moved"));
+	};
+	const moves = arrangement?.moves ?? [];
+	const lastMove = moves.findLast((made) => unfoldedByKey.has(made.key));
+	const undoMove = ({ key, from }: CardMove) => {
+		flushSync(() => setTemporaryOpenKeys(new Set([...temporaryOpenKeys, ...keysAbove(key)])));
+		canvasRef.current?.revealCard(key);
+		let positions = new Map(placedByHand);
+		if (from) {
+			const restored = moveCard(canvasRef.current?.footprints() ?? [], key, from);
+			if (!restored) return say(t("fleet.undoBlocked"));
+			positions = withUndrawn(restored);
+		} else positions.delete(key);
+		keepArrangement(positions, moves.filter((made) => made !== lastMove), t("fleet.undone"));
+	};
+	const noticeText = notice?.view === arrangementKey(layout) ? notice.text
+		: layout === "mine" && !isNarrowed && !mine.saved ? t("fleet.moveNotSaved") : undefined;
+	const clearNotice = () => {
+		if (notice) setNotice(undefined);
+	};
 
 	const drawnView = () => groupBy === "status" ? listRef.current : canvasRef.current;
 	const focusMap = () => {
@@ -1116,15 +1191,9 @@ export function FleetOverview({
 
 	const stepTo = (index: number) => {
 		const key = resultKeys[index]!;
-		const above = new Set<string>();
-		let row = everyRowByKey.get(key);
-		while (row && "parentKey" in row && row.parentKey) {
-			above.add(row.parentKey);
-			row = everyRowByKey.get(row.parentKey);
-		}
 		// At either end the pressed button turns off and cannot keep the keyboard.
 		titleTakesFocus.current = index === 0 || index === resultKeys.length - 1;
-		setTemporaryOpenKeys(above);
+		setTemporaryOpenKeys(keysAbove(key));
 		setSelectedKey(key);
 		canvasRef.current?.revealCard(key);
 		listRef.current?.revealCard(key);
@@ -1242,11 +1311,11 @@ export function FleetOverview({
 			<div className="@container relative flex min-h-0 flex-1">
 				<ContextMenu>
 					<ContextMenuTrigger asChild>
-						<div className="flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={openMenuFromKeyboard}>
+						<div className="flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={openMenuFromKeyboard} onKeyDownCapture={clearNotice} onPointerDownCapture={clearNotice}>
 							{empty ? emptyMessage : (
 								<>
 									{/* Kept mounted under By status, so zoom, pan and open stacks come back with it. */}
-									<div className="flex min-h-0 flex-1" hidden={groupBy === "status"}>
+									<div className="relative flex min-h-0 flex-1" hidden={groupBy === "status"}>
 										<FleetCanvas
 											cards={cards}
 											label={t("fleet.hierarchy")}
@@ -1262,10 +1331,17 @@ export function FleetOverview({
 												const view = stateView(state as FleetState, t);
 												return { label: t("fleet.stack", { count, state: view.label }), dotClassName: view.dotClassName };
 											}}
-											viewKey={JSON.stringify([scopeMachineId, scopeProjectId, groupBy, direction, narrowedBy, showArchived])}
-											direction={direction}
+											viewKey={JSON.stringify([scopeMachineId, scopeProjectId, groupBy, layout, narrowedBy, showArchived])}
+											direction={layout === "mine" && !isNarrowed ? undefined : direction}
+											positions={arrangement?.positions}
+											movable={movable}
+											onMove={move}
+											onMoveBlocked={() => say(t("fleet.moveBlocked"))}
 											firstResultKey={resultKeys.find((key) => rowsByKey.has(key))}
 										/>
+										<p className="pointer-events-none absolute inset-x-3 bottom-12 flex justify-center" role="status">
+											{noticeText ? <span className="rounded-md border border-border bg-overlay px-2 py-1 text-xs text-muted-foreground" key={notice?.id}>{noticeText}</span> : null}
+										</p>
 									</div>
 									{groupBy === "status" ? (
 										<FleetStatusList
@@ -1312,7 +1388,7 @@ export function FleetOverview({
 							value={stateFilter ?? ""}
 						/>
 						{groupBy === "manager" ? (
-							<MenuChoices choices={layoutChoices} label={t("fleet.layout")} onChoose={(value) => setDirection(value as FleetCanvasDirection)} value={direction} />
+							<MenuChoices choices={layoutChoices} label={t("fleet.layout")} onChoose={chooseLayout} value={layout} />
 						) : null}
 						<MenuChoices choices={teamChoices} label={t("fleet.focusTeam")} onChoose={(value) => setTeamKey(value || undefined)} value={teamKey ?? ""} />
 						<MenuChoices choices={groupChoices} label={t("fleet.groupSessions")} onChoose={(value) => setGroupBy(value as FleetGroupBy)} value={groupBy} />
@@ -1321,6 +1397,13 @@ export function FleetOverview({
 							<span className="flex-1">{t("fleet.showArchived")}</span>
 							<MenuCheck checked={showArchived} />
 						</ContextMenuItem>
+						{movable && !empty ? (
+							<>
+								<ContextMenuSeparator />
+								<ContextMenuLabel>{t(isNarrowed ? "fleet.moveHintHere" : "fleet.moveHint")}</ContextMenuLabel>
+								{lastMove ? <ContextMenuItem onSelect={() => undoMove(lastMove)}>{t("fleet.undo")}</ContextMenuItem> : null}
+							</>
+						) : null}
 					</ContextMenuContent>
 				</ContextMenu>
 				{selectedSession && !empty ? (

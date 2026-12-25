@@ -1,9 +1,11 @@
+import { fleetProjectKey, fleetSessionKey } from "@aoagents/product-ui";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { toWorkspaceSession } from "../hooks/useWorkspaceQuery";
+import { readPositions, writePositions } from "../lib/fleet-positions";
 import { LOCAL_HOST } from "../lib/hosts";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
 import { FleetOverview } from "./FleetOverview";
@@ -2585,5 +2587,358 @@ describe("Fleet map menu", () => {
 		await userEvent.click(card("Confirm tax rounding"));
 		fireEvent.contextMenu(screen.getByRole("group", { name: "Details for Confirm tax rounding" }));
 		expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+	});
+});
+
+describe("placing cards by hand", () => {
+	const manager = session("release", "Checkout release", "working", { kind: "orchestrator" });
+	const worker = (id: string, title: string, status: WorkspaceSession["status"] = "working") => session(id, title, status, { parentSessionId: manager.id });
+	const tax = worker("store-214", "Confirm tax rounding", "needs_input");
+	const timeout = worker("store-216", "Fix checkout timeout", "needs_input");
+	const retries = worker("store-218", "Check payment retries");
+	const sessions = [manager, tax, timeout, retries];
+	const storefront = (extra: WorkspaceSession[] = [], overrides: Partial<WorkspaceSummary> = {}) =>
+		workspace("storefront", "Storefront", [...sessions, ...extra], overrides);
+	const scope = { projectId: "storefront", machineId: LOCAL_HOST };
+	const projectScope = fleetProjectKey("storefront", LOCAL_HOST);
+	const keyOf = (id: string, machineId: string = LOCAL_HOST) => fleetSessionKey("storefront", machineId, id);
+	const card = (name: string) => screen.getByRole("treeitem", { name: new RegExp(`^${name}`) });
+	const at = (name: string) => ({ x: parseFloat(card(name).style.left), y: parseFloat(card(name).style.top) });
+	const everywhere = () => Object.fromEntries(screen.getAllByRole("treeitem").map((item) => [item.getAttribute("title"), [item.style.left, item.style.top]]));
+	const notice = () => screen.getByRole("region", { name: "Session fleet" }).querySelector('[role="status"]')!.textContent;
+	let pointer = { clientX: 300, clientY: 300 };
+	const press = (element: HTMLElement, init: MouseEventInit = {}) => {
+		pointer = { clientX: 300, clientY: 300 };
+		fireEvent.pointerDown(element, { button: 0, buttons: 1, isPrimary: true, pointerId: 1, ...pointer, ...init });
+	};
+	const carry = (element: HTMLElement, x: number, y: number) => {
+		pointer = { clientX: 300 + x, clientY: 300 + y };
+		fireEvent.pointerMove(element, { buttons: 1, isPrimary: true, pointerId: 1, ...pointer });
+	};
+	const release = (element: HTMLElement) => {
+		fireEvent.pointerUp(element, { button: 0, buttons: 0, isPrimary: true, pointerId: 1, ...pointer });
+		fireEvent.click(element, { detail: 1 });
+	};
+	const drag = (name: string, x: number, y: number) => {
+		press(card(name));
+		carry(card(name), x, y);
+		release(card(name));
+	};
+	const nudge = (name: string, key: string) => {
+		act(() => card(name).focus());
+		fireEvent.keyDown(card(name), { key, shiftKey: true });
+	};
+	const chooseLayout = async (name: string) => {
+		const layouts = await openSubmenu(/^Layout/);
+		await userEvent.click(within(layouts).getByRole("menuitemradio", { name }));
+	};
+	const layoutNames = async () => {
+		const names = within(await openSubmenu(/^Layout/)).getAllByRole("menuitemradio").map((item) => item.textContent);
+		await closeMenus();
+		return names;
+	};
+	const undo = async () => userEvent.click(within(await openMapMenu()).getByRole("menuitem", { name: "Undo" }));
+	const offersUndo = async () => {
+		const offered = within(await openMapMenu()).queryByRole("menuitem", { name: "Undo" }) !== null;
+		await closeMenus();
+		return offered;
+	};
+
+	beforeEach(() => {
+		window.localStorage.clear();
+		vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
+		vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
+		Element.prototype.setPointerCapture = vi.fn();
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+		Reflect.deleteProperty(Element.prototype, "setPointerCapture");
+	});
+
+	it("makes My layout from the first drag at 150%, keeps the view, and never inspects or opens the card", async () => {
+		const onOpen = vi.fn();
+		render(<FleetOverview localWorkspaces={[storefront()]} onOpen={onOpen} scope={scope} />);
+		expect(await layoutNames()).toEqual(["Top down", "Left to right"]);
+		for (let step = 0; step < 3; step += 1) await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+		expect(screen.getByRole("tree")).toHaveAttribute("data-zoom", "1.500");
+		const [before, view] = [everywhere(), screen.getByRole("tree").getAttribute("style")];
+		const start = at("Confirm tax rounding");
+
+		press(card("Confirm tax rounding"));
+		carry(card("Confirm tax rounding"), 18, 0);
+		expect(at("Confirm tax rounding")).toEqual({ x: start.x + 12, y: start.y });
+		expect(readPositions(projectScope).size).toBe(0);
+		release(card("Confirm tax rounding"));
+
+		expect(everywhere()).toEqual({ ...before, "Confirm tax rounding": [`${start.x + 12}px`, `${start.y}px`] });
+		expect(screen.getByRole("tree").getAttribute("style")).toBe(view);
+		expect(notice()).toBe("Moved in My layout. Right-click to undo.");
+		expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+		expect(onOpen).not.toHaveBeenCalled();
+		expect(card("Confirm tax rounding")).toHaveFocus();
+		expect(readPositions(projectScope).get(keyOf("store-214"))).toEqual({ x: start.x + 12, y: start.y });
+		expect(await layoutNames()).toEqual(["Top down", "Left to right", "My layout"]);
+
+		await userEvent.click(card("Confirm tax rounding"));
+		expect(screen.getByRole("group", { name: "Details for Confirm tax rounding" })).toBeInTheDocument();
+	});
+
+	it("brings My layout back from both automatic layouts and a reload, and keeps saved cards still when a worker joins", async () => {
+		const view = render(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
+		const automatic = everywhere();
+		drag("Confirm tax rounding", -30, 90);
+		const mine = everywhere();
+
+		await chooseLayout("Left to right");
+		expect(everywhere()).not.toEqual(mine);
+		drag("Confirm tax rounding", 0, 200);
+		nudge("Fix checkout timeout", "ArrowDown");
+		await chooseLayout("Top down");
+		expect(everywhere()).toEqual(automatic);
+		await chooseLayout("My layout");
+		expect(everywhere()).toEqual(mine);
+
+		view.unmount();
+		const again = render(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
+		expect(everywhere()).toEqual(automatic);
+		expect(await offersUndo()).toBe(false);
+		await chooseLayout("My layout");
+		expect(everywhere()).toEqual(mine);
+
+		again.rerender(<FleetOverview localWorkspaces={[storefront([worker("store-400", "Validate order totals")])]} onOpen={vi.fn()} scope={scope} />);
+		expect(everywhere()).toMatchObject(mine);
+		expect(card("Validate order totals")).toBeInTheDocument();
+
+		again.rerender(<FleetOverview localWorkspaces={[workspace("storefront", "Storefront", [manager, timeout])]} onOpen={vi.fn()} scope={scope} />);
+		nudge("Fix checkout timeout", "ArrowDown");
+		again.rerender(<FleetOverview localWorkspaces={[]} onOpen={vi.fn()} scope={scope} />);
+		again.rerender(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
+		expect(everywhere()["Confirm tax rounding"]).toEqual(mine["Confirm tax rounding"]);
+		expect(at("Fix checkout timeout").y).toBe(parseFloat(mine["Fix checkout timeout"]![1]!) + 12);
+	});
+
+	it("starts only after 5 pixels with the main button on a session card, and a cancelled drag changes nothing", async () => {
+		render(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
+		const before = everywhere();
+		drag("Confirm tax rounding", 3, 3);
+		expect(screen.getByRole("group", { name: "Details for Confirm tax rounding" })).toBeInTheDocument();
+		fireEvent.keyDown(card("Confirm tax rounding"), { key: "Escape" });
+
+		for (const [target, init] of [
+			[card("Confirm tax rounding"), { button: 2, buttons: 2 }],
+			[card("Confirm tax rounding"), { ctrlKey: true }],
+			[within(card("Checkout release")).getByRole("button", { name: /^Collapse/ }), {}],
+			[card("This computer"), {}],
+		] as const) {
+			press(target, init);
+			carry(target, 60, 60);
+			expect(everywhere()).toEqual(before);
+			fireEvent.pointerUp(target, { pointerId: 1 });
+		}
+
+		press(card("Confirm tax rounding"));
+		carry(card("Confirm tax rounding"), 60, 60);
+		expect(everywhere()).not.toEqual(before);
+		fireEvent.pointerCancel(card("Confirm tax rounding"), { pointerId: 1 });
+		expect(everywhere()).toEqual(before);
+		carry(card("Confirm tax rounding"), 90, 90);
+		expect(everywhere()).toEqual(before);
+		expect(await layoutNames()).toEqual(["Top down", "Left to right"]);
+	});
+
+	it("moves the focused card 12 pixels with Shift and an arrow, and says when a space is taken", async () => {
+		render(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
+		const start = at("Confirm tax rounding");
+		nudge("Confirm tax rounding", "ArrowDown");
+		nudge("Confirm tax rounding", "ArrowLeft");
+		expect(at("Confirm tax rounding")).toEqual({ x: start.x - 12, y: start.y + 12 });
+		expect(card("Confirm tax rounding")).toHaveFocus();
+
+		nudge("Confirm tax rounding", "ArrowRight");
+		nudge("Confirm tax rounding", "ArrowRight");
+		const beside = everywhere();
+		nudge("Confirm tax rounding", "ArrowRight");
+		expect(everywhere()).toEqual(beside);
+		expect(notice()).toBe("Space occupied. Card returned to its previous position.");
+		drag("Confirm tax rounding", 268, 0);
+		expect(everywhere()).toEqual(beside);
+		expect(notice()).toBe("Space occupied. Card returned to its previous position.");
+
+		fireEvent.keyDown(card("Confirm tax rounding"), { key: "ArrowRight" });
+		expect(card("Fix checkout timeout")).toHaveFocus();
+		expect(notice()).toBe("");
+	});
+
+	it("undoes one move at a time, newest first", async () => {
+		render(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
+		const start = at("Confirm tax rounding");
+		drag("Confirm tax rounding", 0, 200);
+		drag("Check payment retries", 0, 150);
+		const moved = at("Confirm tax rounding");
+		await undo();
+		expect(notice()).toBe("Previous position restored.");
+		expect(at("Confirm tax rounding")).toEqual(moved);
+
+		await undo();
+		expect(at("Confirm tax rounding")).toEqual(start);
+		expect(await offersUndo()).toBe(false);
+	});
+
+	it("explains an undo a newcomer blocks, and undoes it once the space is free", async () => {
+		const machine = JSON.stringify(["machine", "storefront", LOCAL_HOST]);
+		writePositions(projectScope, new Map([
+			[machine, { x: 220, y: -100 }], [keyOf("release"), { x: 220, y: 0 }], [keyOf("store-214"), { x: 220, y: 96 }],
+			[keyOf("store-216"), { x: 600, y: 96 }], [keyOf("store-218"), { x: 900, y: 96 }],
+		]));
+		const only = [workspace("storefront", "Storefront", [manager, tax])];
+		const { rerender } = render(<FleetOverview localWorkspaces={only} onOpen={vi.fn()} scope={scope} />);
+		await chooseLayout("My layout");
+		drag("Confirm tax rounding", 0, 200);
+		rerender(<FleetOverview localWorkspaces={[workspace("storefront", "Storefront", [manager, worker("store-400", "Validate order totals")])]} onOpen={vi.fn()} scope={scope} />);
+		expect(at("Validate order totals")).toEqual({ x: 220, y: 96 });
+		const blocking = [workspace("storefront", "Storefront", [manager, worker("store-400", "Validate order totals"), tax])];
+		rerender(<FleetOverview localWorkspaces={blocking} onOpen={vi.fn()} scope={scope} />);
+		const newcomer = at("Validate order totals");
+		expect(Math.abs(newcomer.x - 220)).toBeLessThan(248);
+		expect(newcomer.y).toBe(96);
+
+		await undo();
+		expect(notice()).toBe("Another card occupies that space. Move it before undoing.");
+		expect(at("Confirm tax rounding")).toEqual({ x: 220, y: 296 });
+		expect(await offersUndo()).toBe(true);
+		rerender(<FleetOverview localWorkspaces={only} onOpen={vi.fn()} scope={scope} />);
+		await undo();
+		expect(at("Confirm tax rounding")).toEqual({ x: 220, y: 96 });
+	});
+
+	it("opens a folded team to undo a move in it, and still keeps the card off a taken space", async () => {
+		const newcomer = worker("store-400", "Validate order totals");
+		const team = (...workers: WorkspaceSession[]) => <FleetOverview localWorkspaces={[workspace("storefront", "Storefront", [manager, ...workers])]} onOpen={vi.fn()} scope={scope} />;
+		const fold = () => userEvent.click(within(card("Checkout release")).getByRole("button", { name: /^Collapse/ }));
+		const { rerender } = render(team(tax));
+		const start = at("Confirm tax rounding");
+		drag("Confirm tax rounding", 0, 200);
+		rerender(team(newcomer));
+		expect(at("Validate order totals")).toEqual(start);
+		rerender(team(newcomer, tax));
+		const saved = readPositions(projectScope);
+		await fold();
+		expect(screen.queryByRole("treeitem", { name: /^Confirm tax rounding/ })).not.toBeInTheDocument();
+
+		await undo();
+		expect(notice()).toBe("Another card occupies that space. Move it before undoing.");
+		expect(readPositions(projectScope)).toEqual(saved);
+		expect(at("Confirm tax rounding")).toEqual({ x: start.x, y: start.y + 200 });
+		expect(card("Validate order totals")).toBeInTheDocument();
+		expect(await offersUndo()).toBe(true);
+
+		rerender(team(tax));
+		await fold();
+		await undo();
+		expect(notice()).toBe("Previous position restored.");
+		expect(at("Confirm tax rounding")).toEqual(start);
+		expect(await offersUndo()).toBe(false);
+	});
+
+	it("keeps a move made while narrowed to that view, with its own undo", async () => {
+		render(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
+		drag("Check payment retries", 0, 60);
+		const mine = everywhere();
+		const saved = readPositions(projectScope);
+
+		await chooseStatus("Needs you");
+		expect(await offersUndo()).toBe(false);
+		const narrowed = everywhere();
+		drag("Confirm tax rounding", 0, 60);
+		drag("Fix checkout timeout", 0, 90);
+		expect(notice()).toBe("Moved in this view only. Right-click to undo.");
+		expect(everywhere()).not.toEqual(narrowed);
+		expect(readPositions(projectScope)).toEqual(saved);
+		await undo();
+		await undo();
+		expect(everywhere()).toEqual(narrowed);
+		expect(await offersUndo()).toBe(false);
+
+		drag("Confirm tax rounding", 0, 60);
+		await userEvent.click(screen.getByRole("button", { name: "Clear Needs you filter" }));
+		expect(notice()).toBe("");
+		expect(everywhere()).toEqual(mine);
+		expect(await offersUndo()).toBe(true);
+		await chooseStatus("Needs you");
+		expect(everywhere()).toEqual(narrowed);
+
+		drag("Confirm tax rounding", 0, 60);
+		await chooseGrouping("By status");
+		await chooseGrouping("By manager");
+		expect(everywhere()).toEqual(narrowed);
+		drag("Confirm tax rounding", 0, 60);
+		await chooseLayout("Left to right");
+		await chooseLayout("Top down");
+		expect(everywhere()).toEqual(narrowed);
+		expect(readPositions(projectScope)).toEqual(saved);
+	});
+
+	it("keeps a map per project and machine, and same-named workers apart in the whole fleet", async () => {
+		const remote = storefront([], { hostId: "build-box" });
+		const props = {
+			localWorkspaces: [storefront()],
+			remoteWorkspaces: [{ ...remote, sessions: remote.sessions.map((item) => ({ ...item, hostId: "build-box", parentHostId: item.parentSessionId ? "build-box" : undefined })) }],
+			remoteHosts: [host("build-box", "Build box", "connected")],
+			onOpen: vi.fn(),
+		};
+		const { rerender, unmount } = render(<FleetOverview {...props} />);
+		const [here, there] = screen.getAllByRole("treeitem", { name: /^Confirm tax rounding/ }) as [HTMLElement, HTMLElement];
+		const place = here.getAttribute("style");
+		press(there);
+		carry(there, 0, 300);
+		release(there);
+		expect(here.getAttribute("style")).toBe(place);
+		const saved = readPositions("global");
+		expect(saved.get(keyOf("store-214"))).not.toEqual(saved.get(keyOf("store-214", "build-box")));
+
+		rerender(<FleetOverview {...props} scope={scope} />);
+		expect(await layoutNames()).toEqual(["Top down", "Left to right"]);
+		drag("Confirm tax rounding", 0, 80);
+		expect(readPositions("global")).toEqual(saved);
+		unmount();
+		render(<FleetOverview {...props} scope={{ ...scope, machineId: "build-box" }} />);
+		expect(await layoutNames()).toEqual(["Top down", "Left to right"]);
+		expect(await offersUndo()).toBe(false);
+	});
+
+	it("says an arrangement that could not be saved lasts only for now, and still works", async () => {
+		const { rerender } = render(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
+		const full = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("full"); });
+		const unsaved = "Could not save this arrangement. It lasts until you leave Fleet.";
+		const start = at("Confirm tax rounding");
+		drag("Confirm tax rounding", 0, 60);
+		expect(notice()).toBe(unsaved);
+		expect(at("Confirm tax rounding").y).toBe(start.y + 60);
+		fireEvent.keyDown(card("Confirm tax rounding"), { key: "ArrowRight" });
+		rerender(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
+		expect(notice()).toBe(unsaved);
+		await chooseLayout("Top down");
+		await chooseLayout("My layout");
+		expect(at("Confirm tax rounding").y).toBe(start.y + 60);
+
+		full.mockRestore();
+		nudge("Confirm tax rounding", "ArrowDown");
+		expect(notice()).toBe("Moved in My layout. Right-click to undo.");
+	});
+
+	it("lets one worker out of an open tray and puts it back with undo", async () => {
+		const piled = Array.from({ length: 6 }, (_, index) => worker(`piled-${index}`, `Piled ${index}`));
+		render(<FleetOverview localWorkspaces={[workspace("storefront", "Storefront", [manager, tax, ...piled])]} onOpen={vi.fn()} scope={scope} />);
+		fireEvent.click(screen.getByRole("treeitem", { name: "6 Working" }));
+		const before = everywhere();
+		const place = at("Piled 5");
+		drag("Piled 5", 0, 300);
+		expect(at("Piled 5")).toEqual({ x: place.x, y: place.y + 300 });
+		expect(card("Piled 5")).toHaveAttribute("aria-level", "3");
+		expect(card("Piled 5")).toHaveFocus();
+		expect(screen.getByRole("treeitem", { name: "5 Working" })).toBeInTheDocument();
+		expect([...readPositions(projectScope).keys()].some((key) => key.includes("stack"))).toBe(false);
+		await undo();
+		expect(everywhere()).toEqual(before);
 	});
 });

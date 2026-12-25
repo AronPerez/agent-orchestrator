@@ -1,3 +1,5 @@
+import type { Point, Positions } from "./fleet-positions";
+
 export const FLEET_CARD_WIDTH = 248;
 export const FLEET_CARD_HEIGHT = 52;
 export const FLEET_STACK_HEIGHT = 40;
@@ -18,6 +20,8 @@ const TRAY_PADDING = 12;
 const TRAY_DROP = 30;
 const TRAY_TIP_INSET = 24;
 const TRAY_CORRIDOR = 24;
+const CLEARANCE = 6;
+const MIN_RUN = 16;
 
 export type FleetCanvasItem = {
 	key: string;
@@ -36,16 +40,20 @@ export type FleetCanvasBox = {
 	y: number;
 	width: number;
 	height: number;
+	below?: number;
 	pile?: FleetCanvasPile;
 };
 
 export type FleetCanvasPile = { state: string; memberKeys: string[]; open: boolean };
+
+export type FleetCanvasHeading = "down" | "right" | "up" | "left";
 
 export type FleetCanvasConnector = {
 	fromKey: string;
 	toKey: string;
 	path: string;
 	tip: { x: number; y: number };
+	heading: FleetCanvasHeading;
 };
 
 export type FleetCanvasTray = {
@@ -54,23 +62,32 @@ export type FleetCanvasTray = {
 	y: number;
 	width: number;
 	height: number;
-	connector: Pick<FleetCanvasConnector, "path" | "tip">;
+	connector: FleetCanvasRoute;
 };
+
+type FleetCanvasRoute = Pick<FleetCanvasConnector, "path" | "tip" | "heading">;
 
 export type FleetCanvasLayout = {
 	boxes: FleetCanvasBox[];
 	connectors: FleetCanvasConnector[];
 	trays: FleetCanvasTray[];
+	origin?: Point;
 	width: number;
 	height: number;
 };
 
 export type FleetCanvasDirection = "down" | "right";
 
-export type FleetCanvasOptions = { pile?: boolean; openStacks?: ReadonlySet<string>; direction?: FleetCanvasDirection };
+export type FleetCanvasOptions = {
+	pile?: boolean;
+	openStacks?: ReadonlySet<string>;
+	direction?: FleetCanvasDirection;
+	positions?: Positions;
+};
 
 // Everything is worked out as if drawn top down (x across siblings, y down the levels); `turn` writes it for the direction.
 type Axes = {
+	direction: FleetCanvasDirection;
 	turn: (x: number, y: number) => { x: number; y: number };
 	deeperCommand: "V" | "H";
 	acrossCommand: "H" | "V";
@@ -80,6 +97,7 @@ type Axes = {
 
 const AXES: Record<FleetCanvasDirection, Axes> = {
 	down: {
+		direction: "down",
 		turn: (x, y) => ({ x, y }),
 		deeperCommand: "V",
 		acrossCommand: "H",
@@ -87,6 +105,7 @@ const AXES: Record<FleetCanvasDirection, Axes> = {
 		card: (height, below) => ({ across: FLEET_CARD_WIDTH, deep: height, trail: below, port: FLEET_CARD_WIDTH / 2 }),
 	},
 	right: {
+		direction: "right",
 		turn: (x, y) => ({ x: y, y: x }),
 		deeperCommand: "H",
 		acrossCommand: "V",
@@ -101,6 +120,7 @@ type LayoutNode = {
 	kind: "card" | "stack";
 	level: number;
 	height: number;
+	below: number;
 	across: number;
 	deep: number;
 	trail: number;
@@ -132,6 +152,8 @@ export function fleetStackKey(parentKey: string, state: string): string {
 	return JSON.stringify(["stack", parentKey, state]);
 }
 
+export const isFleetStackKey = (key: string): boolean => key.startsWith('["stack",');
+
 function createNode(axes: Axes, key: string, kind: LayoutNode["kind"], parent: LayoutNode | undefined, below = 0): LayoutNode {
 	const height = kind === "stack" ? FLEET_STACK_HEIGHT : FLEET_CARD_HEIGHT;
 	return {
@@ -140,6 +162,7 @@ function createNode(axes: Axes, key: string, kind: LayoutNode["kind"], parent: L
 		kind,
 		level: parent ? parent.level + 1 : 1,
 		height,
+		below,
 		...axes.card(height, below),
 		children: [],
 		rows: [],
@@ -191,13 +214,13 @@ function pileChildren(axes: Axes, parent: LayoutNode, openStacks: ReadonlySet<st
 	});
 }
 
-function buildTrees(axes: Axes, items: readonly FleetCanvasItem[], { pile = true, openStacks = new Set() }: FleetCanvasOptions): LayoutNode[] {
+function buildTrees(axes: Axes, items: readonly FleetCanvasItem[], { pile = true, openStacks = new Set(), positions }: FleetCanvasOptions): LayoutNode[] {
 	const nodes = new Map<string, LayoutNode>();
 	const roots: LayoutNode[] = [];
 	for (const item of items) {
 		const parent = item.parentKey === undefined ? undefined : nodes.get(item.parentKey);
 		const node = createNode(axes, item.key, "card", parent, item.below);
-		node.pileState = item.pileState;
+		node.pileState = positions?.has(item.key) ? undefined : item.pileState;
 		nodes.set(item.key, node);
 		(parent ? parent.children : roots).push(node);
 	}
@@ -297,7 +320,7 @@ function connect(axes: Axes, parent: LayoutNode, child: LayoutNode): FleetCanvas
 	const busY = child.y - BUS_RISE;
 	const railX = parent.contentLeft + RAIL_OFFSET;
 	const route = busY === firstBusY ? dropInto(axes, fromX, busY, tip) : `${alongRail(axes, fromX, firstBusY, railX)} ${dropInto(axes, railX, busY, tip)}`;
-	return { fromKey: parent.key, toKey: child.key, tip: axes.turn(tip.x, tip.y), path: `M ${pointOf(axes, fromX, parent.y + parent.deep)} ${route}` };
+	return { fromKey: parent.key, toKey: child.key, heading: axes.direction, tip: axes.turn(tip.x, tip.y), path: `M ${pointOf(axes, fromX, parent.y + parent.deep)} ${route}` };
 }
 
 function connectTray(axes: Axes, stack: LayoutNode, tray: NonNullable<LayoutNode["tray"]>): FleetCanvasTray["connector"] {
@@ -309,13 +332,13 @@ function connectTray(axes: Axes, stack: LayoutNode, tray: NonNullable<LayoutNode
 			x: Math.max(tray.x + TRAY_TIP_INSET, Math.min(fromX, tray.x + tray.width - TRAY_TIP_INSET)),
 			y: tray.y - TIP_GAP,
 		};
-		return { tip: axes.turn(tip.x, tip.y), path: `${start} ${dropInto(axes, fromX, turnY, tip)}` };
+		return { heading: axes.direction, tip: axes.turn(tip.x, tip.y), path: `${start} ${dropInto(axes, fromX, turnY, tip)}` };
 	}
 	const { busY, corridorX } = tray.detour;
 	const tip = { x: tray.x + tray.width - TRAY_TIP_INSET, y: tray.y - TIP_GAP };
 	const downCorridor = dropInto(axes, fromX, busY, { x: corridorX, y: turnY - CORNER });
 	const intoTray = `Q ${pointOf(axes, corridorX, turnY)} ${pointOf(axes, corridorX - CORNER, turnY)} ${axes.acrossCommand} ${tip.x + CORNER} Q ${pointOf(axes, tip.x, turnY)} ${pointOf(axes, tip.x, turnY + CORNER)} ${axes.deeperCommand} ${tip.y}`;
-	return { tip: axes.turn(tip.x, tip.y), path: `${start} ${downCorridor} ${intoTray}` };
+	return { heading: axes.direction, tip: axes.turn(tip.x, tip.y), path: `${start} ${downCorridor} ${intoTray}` };
 }
 
 function collect(axes: Axes, node: LayoutNode, layout: FleetCanvasLayout): void {
@@ -327,6 +350,7 @@ function collect(axes: Axes, node: LayoutNode, layout: FleetCanvasLayout): void 
 		...axes.turn(node.x, node.y),
 		width: FLEET_CARD_WIDTH,
 		height: node.height,
+		...(node.below ? { below: node.below } : {}),
 		...(node.pile ? { pile: node.pile } : {}),
 	});
 	if (node.tray) {
@@ -341,8 +365,165 @@ function collect(axes: Axes, node: LayoutNode, layout: FleetCanvasLayout): void 
 	}
 }
 
+type Area = Pick<FleetCanvasBox, "x" | "y" | "width" | "height" | "below">;
+
+const bottomOf = ({ y, height, below = 0 }: Area) => y + height + below;
+
+export const fleetCanvasClash = (a: Area, b: Area, gap = CLEARANCE): boolean =>
+	a.x < b.x + b.width + gap && b.x < a.x + a.width + gap && a.y < bottomOf(b) + gap && b.y < bottomOf(a) + gap;
+
+function roundedPath(points: readonly Point[]): string {
+	const bends = points.filter((point, index) => {
+		const [before, after] = [points[index - 1], points[index + 1]];
+		return !before || !after || !((before.x === point.x && point.x === after.x) || (before.y === point.y && point.y === after.y));
+	});
+	const lineTo = (from: Point, to: Point) => from.x === to.x ? `V ${to.y}` : `H ${to.x}`;
+	const lengthOf = (from: Point, to: Point) => Math.abs(to.x - from.x) + Math.abs(to.y - from.y);
+	const towards = (from: Point, to: Point, distance: number): Point => ({
+		x: from.x + Math.sign(to.x - from.x) * distance,
+		y: from.y + Math.sign(to.y - from.y) * distance,
+	});
+	const parts = bends.slice(1).map((point, index) => {
+		const [before, after] = [bends[index]!, bends[index + 2]];
+		if (!after) return lineTo(before, point);
+		const radius = Math.min(CORNER, lengthOf(before, point) / 2, lengthOf(point, after) / 2);
+		const [enter, leave] = [towards(point, before, radius), towards(point, after, radius)];
+		return `${lineTo(before, enter)} Q ${point.x} ${point.y} ${leave.x} ${leave.y}`;
+	});
+	return [`M ${bends[0]!.x} ${bends[0]!.y}`, ...parts].join(" ");
+}
+
+function route(from: Area, to: Area, direction: FleetCanvasDirection, others: readonly Area[], tipInset?: number): FleetCanvasRoute {
+	const down = Math.max(to.y - from.y - from.height, from.y - to.y - to.height);
+	const across = Math.max(to.x - from.x - from.width, from.x - to.x - to.width);
+	const [run, otherRun] = direction === "down" ? [down, across] : [across, down];
+	const keepsDirection = run >= MIN_RUN || run >= otherRun;
+	const vertical = keepsDirection === (direction === "down");
+	const { turn } = AXES[vertical ? "down" : "right"];
+	const turned = (area: Area) => ({
+		...turn(area.x, area.y),
+		width: vertical ? area.width : bottomOf(area) - area.y,
+		height: vertical ? bottomOf(area) - area.y : area.width,
+	});
+	const [source, target] = [turned({ ...from, below: 0 }), turned({ ...to, below: 0 })];
+	const ahead = target.y >= source.y;
+	const sign = ahead ? 1 : -1;
+	const start = { x: source.x + source.width / 2, y: ahead ? source.y + source.height : source.y };
+	const tip = {
+		x: tipInset === undefined ? target.x + target.width / 2 : Math.max(target.x + tipInset, Math.min(start.x, target.x + target.width - tipInset)),
+		y: ahead ? target.y - TIP_GAP : target.y + target.height + TIP_GAP,
+	};
+	const firstBus = start.y + sign * Math.min(BUS_RISE, Math.abs(tip.y - start.y) / 2);
+	const lastBus = tip.y - sign * (BUS_RISE - TIP_GAP);
+	const [top, bottom] = [Math.min(firstBus, tip.y), Math.max(firstBus, tip.y)];
+	const inWay = others.map(turned).filter((area) => area.y < bottom && area.y + area.height > top);
+	let channel = tip.x;
+	for (let blocker; (blocker = inWay.find((area) => area.x < channel && channel < area.x + area.width)); ) channel = blocker.x - SIBLING_GAP / 2;
+	const straight = channel === tip.x || (lastBus - firstBus) * sign <= 0;
+	const points = [
+		start,
+		{ x: start.x, y: firstBus },
+		...(straight ? [] : [{ x: channel, y: firstBus }, { x: channel, y: lastBus }]),
+		{ x: tip.x, y: straight ? firstBus : lastBus },
+		tip,
+	];
+	const heading = vertical ? (ahead ? "down" : "up") : ahead ? "right" : "left";
+	return { heading, tip: turn(tip.x, tip.y), path: roundedPath(points.map((point) => turn(point.x, point.y))) };
+}
+
+function measured(layout: Omit<FleetCanvasLayout, "origin" | "width" | "height">): FleetCanvasLayout {
+	const areas: Area[] = [...layout.boxes, ...layout.trays];
+	const origin = { x: Math.min(...areas.map((area) => area.x)), y: Math.min(...areas.map((area) => area.y)) };
+	return {
+		...layout,
+		origin,
+		width: Math.max(...areas.map((area) => area.x + area.width)) - origin.x,
+		height: Math.max(...areas.map(bottomOf)) - origin.y,
+	};
+}
+
+function placedDirection(items: readonly FleetCanvasItem[], positions: Positions): FleetCanvasDirection {
+	let lean = 0;
+	for (const { key, parentKey } of items) {
+		const [from, to] = [positions.get(parentKey ?? ""), positions.get(key)];
+		if (!from || !to) continue;
+		if (to.x >= from.x + FLEET_CARD_WIDTH) lean += 1;
+		if (to.y >= from.y + FLEET_CARD_HEIGHT) lean -= 1;
+	}
+	return lean > 0 ? "right" : "down";
+}
+
+function arrange(automatic: FleetCanvasLayout, positions: Positions, direction: FleetCanvasDirection): FleetCanvasLayout {
+	const drawn = new Map(automatic.boxes.map((box) => [box.key, box]));
+	const placed = new Map<string, FleetCanvasBox>();
+	const trays = new Map<string, FleetCanvasTray>();
+	const taken: Area[] = [];
+	const settle = (box: FleetCanvasBox) => {
+		placed.set(box.key, box);
+		taken.push(box);
+	};
+	const clear = <Placed extends Area>(area: Placed): Placed => {
+		let settled = area;
+		for (let blocker; (blocker = taken.find((other) => fleetCanvasClash(settled, other))); ) {
+			settled = { ...settled, y: bottomOf(blocker) + (direction === "down" ? ROW_GAP : SIBLING_GAP) };
+		}
+		return settled;
+	};
+	const withParent = <Placed extends Area>(area: Placed, parentKey?: string): Placed => {
+		const [from, to] = [drawn.get(parentKey ?? ""), placed.get(parentKey ?? "")];
+		return from && to ? { ...area, x: area.x + to.x - from.x, y: area.y + to.y - from.y } : area;
+	};
+	for (const [key, point] of [...positions].reverse()) {
+		const box = drawn.get(key);
+		if (box && !taken.some((other) => fleetCanvasClash({ ...box, ...point, below: 0 }, { ...other, below: 0 }, 0))) settle({ ...box, ...point });
+	}
+	for (const box of automatic.boxes) {
+		const tray = box.parentKey === undefined ? undefined : trays.get(box.parentKey);
+		if (tray) {
+			const from = automatic.trays.find(({ stackKey }) => stackKey === tray.stackKey)!;
+			placed.set(box.key, { ...box, x: box.x + tray.x - from.x, y: box.y + tray.y - from.y });
+			continue;
+		}
+		if (!placed.has(box.key)) settle(clear({ ...withParent(box, box.parentKey), ...positions.get(box.key) }));
+		const open = automatic.trays.find(({ stackKey }) => stackKey === box.key);
+		if (!open) continue;
+		const settled = clear(withParent(open, box.key));
+		trays.set(box.key, settled);
+		taken.push(settled);
+	}
+	const routed = (from: Area, to: Area, tipInset?: number) => route(from, to, direction, taken.filter((area) => area !== from && area !== to), tipInset);
+	return measured({
+		boxes: automatic.boxes.map((box) => placed.get(box.key)!),
+		connectors: automatic.connectors.map(({ fromKey, toKey }) => ({ fromKey, toKey, ...routed(placed.get(fromKey)!, placed.get(toKey)!) })),
+		trays: [...trays.values()].map((tray) => ({ ...tray, connector: routed(placed.get(tray.stackKey)!, tray, TRAY_TIP_INSET) })),
+	});
+}
+
+export function fleetCanvasFootprints(layout: FleetCanvasLayout): FleetCanvasBox[] {
+	return [
+		...layout.boxes,
+		...layout.trays.map(({ stackKey, x, y, width, height }): FleetCanvasBox => ({ key: `tray:${stackKey}`, parentKey: stackKey, kind: "stack", level: 0, x, y, width, height })),
+	];
+}
+
+export function moveFleetCanvasBox(layout: FleetCanvasLayout, key: string, to: Point): FleetCanvasLayout {
+	const boxes = layout.boxes.map((box) => box.key === key ? { ...box, ...to } : box);
+	const byKey = new Map(boxes.map((box) => [box.key, box]));
+	return measured({
+		boxes,
+		trays: layout.trays,
+		connectors: layout.connectors.map((connector) => {
+			if (connector.fromKey !== key && connector.toKey !== key) return connector;
+			const [from, to] = [byKey.get(connector.fromKey)!, byKey.get(connector.toKey)!];
+			const direction = connector.heading === "down" || connector.heading === "up" ? "down" : "right";
+			return { ...connector, ...route(from, to, direction, boxes.filter((box) => box !== from && box !== to)) };
+		}),
+	});
+}
+
 export function layoutFleetCanvas(items: readonly FleetCanvasItem[], options: FleetCanvasOptions = {}): FleetCanvasLayout {
-	const direction = options.direction ?? "down";
+	const positions = options.positions?.size ? options.positions : undefined;
+	const direction = options.direction ?? (positions ? placedDirection(items, positions) : "down");
 	const axes = AXES[direction];
 	const trees = buildTrees(axes, items, options);
 	trees.forEach((tree) => measure(axes, tree));
@@ -360,5 +541,5 @@ export function layoutFleetCanvas(items: readonly FleetCanvasItem[], options: Fl
 	const size = axes.turn(down ? widest : end, down ? end : Math.max(0, ...trees.map((tree) => tree.treeHeight)));
 	layout.width = size.x;
 	layout.height = size.y;
-	return layout;
+	return positions && layout.boxes.length ? arrange(layout, positions, direction) : layout;
 }
