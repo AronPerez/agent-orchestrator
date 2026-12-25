@@ -186,7 +186,7 @@ import {
 } from "../hooks/useWorkspaceQuery";
 import { withOptimisticSessionTitle } from "../hooks/optimistic-session-titles";
 import { subscribeChatReveal } from "../lib/chat-context-bus";
-import { isMobileWidth } from "../hooks/use-mobile";
+import { isMobileWidth, useIsMobile } from "../hooks/use-mobile";
 import { uncoverSession } from "../lib/uncover-session";
 import { peekSessionSearchReveal, subscribeSessionSearchReveal } from "../lib/session-search-reveal";
 import { cloudCheckoutOnOpen } from "../../../../packages/shared/cloud/session-lifecycle";
@@ -841,7 +841,13 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	const hostRefused = remoteCode === "BAD_PASSWORD" || remoteCode === "HOST_API_INCOMPATIBLE";
 	const session = hostId ? (!hostRefused && remoteSessionQuery.data?.workspaceId === (projectId ?? remoteSessionQuery.data?.workspaceId) ? remoteSessionQuery.data : undefined)
 		: ambiguousRoute ? undefined : listedSession ?? directCloudSession ?? scopedFallback;
-	useReportSessionRead(session, hostId);
+	// A narrow window's open side panel fills the session (SessionInspectorRail), so the
+	// chat under it is off screen: nothing there is read or watched. The hook follows a
+	// resize; the plain test is already right on the first render.
+	const narrow = useIsMobile() || isMobileWidth();
+	const panelOpen = useUiStore((state) => inspectorIsOpen(state.inspectorSessions, uiSessionId));
+	const chatUnderPanel = narrow && panelOpen;
+	useReportSessionRead(chatUnderPanel ? undefined : session, hostId);
 	// The Files review offers only what the session's kind of project has.
 	const remoteSessionProject = useRemoteSessionProject(sessionId, hostId);
 	const sessionWorkspace = hostId ? undefined : workspaces.find((workspace) => workspace.id === session?.workspaceId);
@@ -3063,12 +3069,11 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	// takes the agent's terminal off screen while the route still points here.
 	// Publish which one is showing: the notification runtime lives outside this
 	// subtree and must not treat "on the session route" as "watching the agent".
-	// A file, PR or group tab in front covers it too.
-	const terminalCovered = Boolean(mainActiveFilePath || activeWorkspaceTabKey || sessionPaneHidden || activePRUrl || workspaceCovered);
+	// A file, PR or group tab in front covers it too, as does a filled side panel.
+	const terminalCovered = Boolean(mainActiveFilePath || activeWorkspaceTabKey || sessionPaneHidden || activePRUrl || workspaceCovered || chatUnderPanel);
 	// Another panel tab, a file or a chat coming forward leaves the maximized swarm
 	// first. So does closing the panel, or having no swarm left to show.
 	const noSwarm = !chatSwarm.shown;
-	const panelOpen = useUiStore((state) => inspectorIsOpen(state.inspectorSessions, uiSessionId));
 	useEffect(() => {
 		setSwarmPoppedOut(false);
 	}, [noSwarm, panelOpen, inspectorView, activePRUrl, mainActiveFilePath, mainReviewerChatId, activeWorkspaceTabKey, sessionPaneHidden]);
@@ -3952,15 +3957,16 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			{session?.cloud && !hostId ? (
 				<CloudSessionNotificationReader
 					// Read only with the conversation in front: a file, PR or group tab, a
-					// reviewer chat, a split without the session's pane, or maximized Files covers it.
-					conversationShown={!(mainActiveFilePath || activeWorkspaceTabKey || mainReviewerChatId || sessionPaneHidden || activePRUrl || workspaceCovered)}
+					// reviewer chat, a split without the session's pane, maximized Files or a
+					// filled side panel covers it.
+					conversationShown={!(terminalCovered || mainReviewerChatId)}
 					orgId={session.cloud.orgId}
 					sessionId={session.id}
 				/>
 			) : session && !session.cloud && notificationsRevamp ? (
 				<SessionNotificationReader
 					// The same rule, and the agent's own terminal must be the one shown.
-					conversationShown={routedTerminalTarget.kind === "worker" && !(mainActiveFilePath || activeWorkspaceTabKey || mainReviewerChatId || sessionPaneHidden || activePRUrl || workspaceCovered)}
+					conversationShown={routedTerminalTarget.kind === "worker" && !(terminalCovered || mainReviewerChatId)}
 					hostId={hostId}
 					sessionId={session.id}
 				/>

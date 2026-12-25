@@ -829,6 +829,14 @@ vi.mock("./CloudSessionNotificationReader", () => ({
 		<span data-conversation-shown={conversationShown ? "true" : "false"} data-testid="cloud-notification-reader" />
 	),
 }));
+// What the session view tells the local notification reader, on every render its effect sees.
+const readerShown = vi.hoisted(() => [] as boolean[]);
+vi.mock("./SessionNotificationReader", () => ({
+	SessionNotificationReader: ({ conversationShown = true }: { conversationShown?: boolean }) => {
+		useEffect(() => void readerShown.push(conversationShown), [conversationShown]);
+		return null;
+	},
+}));
 const { browserDestroy, browserOpenLink, browserViewOptions, browserViewState } = vi.hoisted(() => ({
 	browserDestroy: vi.fn(),
 	browserOpenLink: vi.fn(async (_url: string) => undefined),
@@ -1637,6 +1645,57 @@ describe("SessionView", () => {
 		fireEvent.click(screen.getByRole("button", { name: "open reviewer chat" }));
 		expect(screen.getByTestId("reviewer-chat-surface")).toBeInTheDocument();
 		expect(shown()).toBe("false");
+	});
+
+	// Under 768 px the open side panel lies over the whole chat (SessionInspectorRail).
+	it("counts the chat under a filled side panel as neither read nor watched", async () => {
+		const width = window.innerWidth;
+		const attended = vi.spyOn(aoBridge.attention, "get").mockResolvedValue(true);
+		const session = workspaces[0].sessions.find((candidate) => candidate.id === "sess-1")!;
+		Object.assign(session, { unread: true, replyAt: "2026-06-10T00:00:00Z" });
+		useUiStore.setState({ developerMode: true, notificationsRevamp: true });
+		chatViewPostMock.mockReset().mockResolvedValue({ error: undefined });
+		const markedRead = () => chatViewPostMock.mock.calls.filter(([path]) => path === "/api/v1/sessions/{sessionId}/read").length;
+		const watched = () => useUiStore.getState().visibleTerminalKindBySession["sess-1"];
+		readerShown.length = 0;
+		window.innerWidth = 390;
+		try {
+			render(<SessionView sessionId="sess-1" />);
+			await act(async () => {});
+			expect(readerShown).toEqual([false]);
+			expect(watched()).toBeUndefined();
+			expect(markedRead()).toBe(0);
+
+			act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
+			expect(readerShown.at(-1)).toBe(true);
+			expect(watched()).toBe("worker");
+			await waitFor(() => expect(markedRead()).toBe(1));
+		} finally {
+			window.innerWidth = width;
+			attended.mockRestore();
+			delete session.unread;
+			delete session.replyAt;
+		}
+	});
+
+	it("tells the cloud notification reader the chat is covered under a filled side panel", async () => {
+		const width = window.innerWidth;
+		const cloudSession: WorkspaceSession = { ...workerSession("sess-1"), workspaceId: "cloud-project", mode: "chat", cloud: { orgId: "cloud-org" } };
+		workspaceQueryState.data = [
+			...workspaces,
+			{ id: "cloud-project", name: "Cloud project", kind: "cloud", path: "", sessions: [cloudSession] },
+		];
+		window.innerWidth = 390;
+		try {
+			render(<SessionView cloudOrgId="cloud-org" projectId="cloud-project" sessionId="sess-1" />);
+			await act(async () => {});
+			const shown = () => screen.getByTestId("cloud-notification-reader").getAttribute("data-conversation-shown");
+			expect(shown()).toBe("false");
+			act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
+			expect(shown()).toBe("true");
+		} finally {
+			window.innerWidth = width;
+		}
 	});
 
 	// A Cloud thread opens on the PR's diff in the centre: Cloud's Files view takes no thread request.
