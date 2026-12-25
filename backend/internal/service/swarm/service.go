@@ -330,8 +330,8 @@ type goalRead struct {
 	turnIDs []string
 	turns   map[string]domain.SwarmTurn
 	holder  domain.SessionID
-	// takenAt is when the goal's turn ended without ever starting, as one sent
-	// now into a running turn does. What happened before is not this goal's.
+	// takenAt is when another turn took the goal in, as "send now" does, and
+	// zero otherwise. What happened before is not this goal's.
 	takenAt time.Time
 }
 
@@ -373,7 +373,8 @@ func (s *Service) readGoal(ctx context.Context, swarm domain.Swarm) (goalRead, e
 		}
 	}
 	goal.turns, err = s.store.SwarmTurns(ctx, goal.turnIDs)
-	if asked := goal.turns[swarm.TurnID]; asked.StartedAt == nil && asked.CompletedAt != nil {
+	// Only a turn taken into another completes without ever starting.
+	if asked := goal.turns[swarm.TurnID]; asked.State == domain.TurnStateCompleted && asked.StartedAt == nil && asked.CompletedAt != nil {
 		goal.takenAt = *asked.CompletedAt
 	}
 	return goal, err

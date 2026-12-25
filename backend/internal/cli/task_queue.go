@@ -43,6 +43,9 @@ func (c *commandContext) addQueuedWork(ctx context.Context, sess taskSession, ev
 		return err
 	}
 	for _, task := range tasks {
+		if task.CreatedAt.Before(eval.takenAt) {
+			continue
+		}
 		current := slices.Contains(eval.current, task.OriginTurnID)
 		switch domain.BacklogTaskStatus(task.Status) {
 		case domain.BacklogQueued, domain.BacklogStarting:
@@ -135,7 +138,7 @@ func (c *commandContext) serviceQueuedTasks(ctx context.Context, turns []string)
 		if !slices.Contains(turns, task.OriginTurnID) {
 			continue
 		}
-		dto := backlogTaskDTO{ProjectID: string(task.ProjectID), Status: string(task.Status), OriginTurnID: task.OriginTurnID}
+		dto := backlogTaskDTO{ProjectID: string(task.ProjectID), Status: string(task.Status), OriginTurnID: task.OriginTurnID, CreatedAt: task.CreatedAt}
 		if task.SessionID != nil {
 			dto.SessionID = string(*task.SessionID)
 		}

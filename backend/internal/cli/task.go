@@ -1051,6 +1051,7 @@ type taskActivity struct {
 	ActivityKind string         `json:"activityKind"`
 	Status       string         `json:"status"`
 	Detail       map[string]any `json:"detail"`
+	CreatedAt    time.Time      `json:"createdAt"`
 }
 
 type taskMessage struct {
@@ -1226,7 +1227,8 @@ func (conv *taskConversation) takenBy(turnID string) (string, taskActivity) {
 		}
 	}
 	for _, act := range conv.Activities {
-		if detailString(act.Detail, "event") == "steer" && detailString(act.Detail, "sourceTurnId") == target {
+		// A direct steer's note names no turn, which must not match "no turn".
+		if target != "" && detailString(act.Detail, "event") == "steer" && detailString(act.Detail, "sourceTurnId") == target {
 			return act.TurnID, act
 		}
 	}
@@ -1840,6 +1842,9 @@ type taskEvaluation struct {
 	// readsQueue: the task names a turn, so what its turns queued is its work.
 	readsQueue bool
 	queue      taskQueue
+	// takenAt is when a turn took in a goal sent now. What that turn queued
+	// before is an earlier goal's.
+	takenAt time.Time
 	// teamCalls are the team requests raised by the goal's turns.
 	teamCalls []taskTeamCall
 }
@@ -2018,7 +2023,7 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 	turns := slices.Sorted(maps.Keys(chain))
 	eval := func(status, reason string) taskEvaluation {
 		return taskEvaluation{status: status, reason: reason, spawned: spawned, spawnedNow: spawnedNow, turnID: turn.ID,
-			turns: turns, current: current, teamCalls: teamCalls}
+			turns: turns, current: current, teamCalls: teamCalls, takenAt: sentNow.CreatedAt}
 	}
 
 	// Only the live attempt can still be answered: an approval left pending on

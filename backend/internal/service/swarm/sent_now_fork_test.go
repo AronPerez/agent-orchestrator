@@ -56,6 +56,16 @@ func TestAGoalSentNowIsRecordedFromWhenTheTurnTookIt(t *testing.T) {
 		t.Fatalf("while the turn runs: state = %s, workers = %q", got.State, names(got))
 	}
 
+	// The earlier goal owns the turn, so its record keeps everything in it,
+	// what was done for the goal sent into it included.
+	first := func() domain.Swarm {
+		all := w.swarms(domain.SwarmFilter{})
+		return all[slices.IndexFunc(all, func(s domain.Swarm) bool { return s.TurnID == "first" })]
+	}
+	if got, want := names(first()), []string{"earlier", "later", "refused-after", "refused-before"}; !slices.Equal(got, want) {
+		t.Fatalf("earlier goal's workers = %q, want %q", got, want)
+	}
+
 	ended := w.settle("first", domain.TurnStateCompleted)
 	// The turn is older than the goal, so the orchestrator going idle is what
 	// gets the record read again.
