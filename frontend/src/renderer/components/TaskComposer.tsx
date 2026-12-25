@@ -2073,9 +2073,12 @@ export function useTaskLaunch({ projectId, hostId }: {
 			!isCloudProject && agentsQuery.isPending ||
 			isCloudProject && selectedAgent === "" && cloudConnectionsQuery.isPending
 		),
-		// A check that failed found nothing. A later send goes without it; one that
-		// was waiting for it hands its brief back instead.
-		launchCheckFailed: Boolean(usesChatPermissions && permissionDiscovery.isLoadingError || endpointSessions && customModels.isLoadingError),
+		// The checks that failed and found nothing, each named by what it checked. A
+		// later send goes without one; a send that waited for it hands its brief back.
+		failedLaunchChecks: [
+			...(usesChatPermissions && permissionDiscovery.isLoadingError ? [`permissions:${selectedAgent}`] : []),
+			...(endpointSessions && customModels.isLoadingError ? ["endpoints"] : []),
+		],
 		isSubmitting,
 		isDirty: modelTouched || effortTouched || attachments.length > 0,
 		error,

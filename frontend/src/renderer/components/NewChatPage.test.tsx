@@ -114,6 +114,7 @@ vi.mock("./TaskComposer", () => ({
 		isCloudProject: h.isCloudProject,
 		canSubmit: h.canSubmit,
 		readinessPending: h.readinessPending,
+		failedLaunchChecks: [],
 		catalogProjectId: "proj-1",
 		launchSnapshot: (terminal = false) => ({ ...h.replay, ...(terminal ? { branch: null, mode: "tui" } : {}) }),
 		effectiveInterface: "chat",

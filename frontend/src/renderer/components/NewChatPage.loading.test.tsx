@@ -30,6 +30,9 @@ const h = vi.hoisted(() => ({
 	workspaces: { data: [{ id: "proj-1", name: "Project", kind: "project", sessions: [] }] },
 	remoteWorkspaces: { data: [] },
 	org: { org: { id: "org-1" } },
+	// The one other machine this app is connected to.
+	hosts: ["host-2"],
+	hostConnection: { baseUrl: "https://host-2.example.test", label: "Host 2" },
 }));
 
 /** Answers `read` with `value` once it is let through. */
@@ -60,6 +63,19 @@ vi.mock("../hooks/useWorkspaceQuery", async (original) => ({
 	useCloudProjectsQuery: () => ({ data: h.cloudProjects, isPending: false }),
 	useCachedProjectListed: () => false,
 }));
+vi.mock("../hooks/useHostConnection", async (original) => ({
+	...await original<typeof import("../hooks/useHostConnection")>(),
+	useConnectedHosts: () => h.hosts,
+	useHostConnection: (hostId?: string) => hostId ? h.hostConnection : {},
+}));
+vi.mock("../lib/host-clients", async (original) => {
+	const { apiClient } = await import("../lib/api-client");
+	return {
+		...await original<typeof import("../lib/host-clients")>(),
+		clientForHost: () => apiClient,
+		clientForSessionHost: () => apiClient,
+	};
+});
 vi.mock("../hooks/useCloudOrg", () => ({ useCloudOrg: () => h.org }));
 vi.mock("../hooks/useCloudCp", () => {
 	const client = {
@@ -105,7 +121,7 @@ beforeEach(() => {
 	h.get.mockReset().mockImplementation(async (path: string) => {
 		if (path === "/api/v1/projects/{id}") return read("project", () => ({ data: { status: "ok", project: { id: "proj-1", config: h.projectConfig } } }));
 		if (path === "/api/v1/agents/readiness") return read("agents", () => ({ data: { agents: [agentReadiness("codex", "Codex")] } }));
-		if (path === "/api/v1/settings") return read("settings", () => ({ data: { defaultSessionMode: "chat", chatHarnesses: ["codex"] } }));
+		if (path === "/api/v1/settings") return read("settings", () => ({ data: { defaultSessionMode: "chat", chatHarnesses: ["codex", "claude-code"] } }));
 		if (path === "/api/v1/agents/chat/permission-modes") return read("permissions", () => ({ data: { agents: [{ agent: "codex", modes: h.permissionModes }], unavailable: [] } }));
 		if (path.includes("/models")) return { data: { agent: "codex", selectionMode: "text", models: [], allowCustom: true, refreshRecommended: false } };
 		return { data: {} };
@@ -144,11 +160,11 @@ const delegated = () => h.post.mock.calls
 
 const box = () => screen.getByLabelText("Message the agent");
 
-function renderPage(projectId = "proj-1") {
+function renderPage(projectId = "proj-1", hostId?: string) {
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	render(
 		<QueryClientProvider client={queryClient}>
-			<TooltipProvider><NewChatPage projectId={projectId} /></TooltipProvider>
+			<TooltipProvider><NewChatPage projectId={projectId} hostId={hostId} /></TooltipProvider>
 		</QueryClientProvider>,
 	);
 	return queryClient;
@@ -265,6 +281,66 @@ describe("Enter on New task while the page is still loading", () => {
 		await waitFor(() => expect(lexicalEditorText(box())).toBe("Review the report"));
 		expect(screen.getByText("Unable to start task")).toBeInTheDocument();
 		expect(h.createSession).not.toHaveBeenCalled();
+	});
+
+	/** Lets `name` fail and the page take that in, before anything is sent. */
+	async function failBeforeEnter(name: Read, gate: Gate) {
+		await waitFor(() => expect(h.asked).toContain(name));
+		await act(async () => gate.fail());
+		await settle();
+	}
+
+	it("keeps a Cloud send when the endpoint check failed before Enter and settings are still loading", async () => {
+		h.cloudProjects = [{ id: "cloud-1", displayName: "Cloud", repositoryUrl: "https://example.com/repo", defaultBranch: "main", config: workerProject }];
+		const endpoints = hold("endpoints");
+		const settings = hold("settings");
+		renderPage("cloud-1");
+		await failBeforeEnter("endpoints", endpoints);
+		await enterWhileReading("settings");
+		await settle();
+		expect(lexicalEditorText(box())).toBe("");
+		expect(h.createSession).not.toHaveBeenCalled();
+
+		await act(async () => settings.open());
+
+		await waitFor(() => expect(h.createSession).toHaveBeenCalledOnce());
+		expect(h.createSession.mock.calls[0]?.[1]).toMatchObject({ prompt: "Review the report", harness: "codex" });
+		expect(h.createSession.mock.calls[0]?.[1]).not.toHaveProperty("modelConnectionId");
+	});
+
+	// Only a project on another machine still waits for the agent list once the
+	// permission check has run.
+	async function enterAfterRemotePermissionCheckFailed() {
+		h.projectConfig = workerProject;
+		const permissions = hold("permissions");
+		const agents = hold("agents");
+		const queryClient = renderPage("proj-1", "host-2");
+		await failBeforeEnter("permissions", permissions);
+		await enterWhileReading("agents");
+		await settle();
+		expect(lexicalEditorText(box())).toBe("");
+		expect(delegated()).toHaveLength(0);
+		return { agents, queryClient };
+	}
+
+	it("keeps a send when the permission check failed before Enter and the agent list is still loading", async () => {
+		const { agents } = await enterAfterRemotePermissionCheckFailed();
+
+		await act(async () => agents.open());
+
+		await waitFor(() => expect(delegated()).toHaveLength(1));
+	});
+
+	it("gives the text back when a check that had not failed at Enter fails during the wait", async () => {
+		const { queryClient } = await enterAfterRemotePermissionCheckFailed();
+
+		// The project's agent changes while the send waits, and that agent's check fails too.
+		h.projectConfig = { worker: { agent: "claude-code" } };
+		await act(async () => { await queryClient.invalidateQueries({ queryKey: ["project", "host-2", "proj-1"] }); });
+
+		await waitFor(() => expect(lexicalEditorText(box())).toBe("Review the report"));
+		expect(screen.getByText("Unable to start task")).toBeInTheDocument();
+		expect(delegated()).toHaveLength(0);
 	});
 
 	it.each(["agents", "settings", "permissions"] as const)("starts a swarm, never a plain task, while %s is still loading", async (held) => {

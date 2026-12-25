@@ -595,7 +595,9 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			if (saved && saved.projectId !== target.projectId) throw new Error(t("newTask.unableToStart"));
 			// A new send pressed while the page was still reading what a start needs.
 			const held = !saved && !live.terminal && !taskRef.current.canSubmit && taskRef.current.readinessPending;
-			const heldCheckFailed = () => held && taskRef.current.launchCheckFailed;
+			// A check that had already failed at Enter is not one the send waited for.
+			const failedAtEnter = held ? taskRef.current.failedLaunchChecks : [];
+			const heldCheckFailed = () => held && taskRef.current.failedLaunchChecks.some((check) => !failedAtEnter.includes(check));
 			if (!taskRef.current.canSubmit && (saved || live.terminal || held)) {
 				await until(() => !mounted.current || taskRef.current.canSubmit || Boolean(taskRef.current.remoteLoadError) || heldCheckFailed(), 10_000);
 			}
