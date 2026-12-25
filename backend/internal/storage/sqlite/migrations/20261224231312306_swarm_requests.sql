@@ -40,7 +40,7 @@ END;
 
 -- +goose StatementBegin
 CREATE TRIGGER swarm_requests_project_removed AFTER UPDATE OF archived_at ON projects
-WHEN NEW.archived_at IS NOT NULL
+WHEN OLD.archived_at IS NULL AND NEW.archived_at IS NOT NULL
 BEGIN
     DELETE FROM swarm_requests WHERE project_id = NEW.id;
 END;

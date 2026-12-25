@@ -294,6 +294,12 @@ func TestAGoalIsRecordedWithItsMessage(t *testing.T) {
 	if n := len(w.swarms(domain.SwarmFilter{})); n != 0 {
 		t.Fatalf("rows left after the project was removed = %d", n)
 	}
+	// The timestamp repair rewrites archived_at on an archived project.
+	w.goal(boss, "late", domain.ConversationMessage{})
+	w.must(w.store.UpsertProject(w.ctx, domain.ProjectRecord{ID: "shop", Path: t.TempDir(), RegisteredAt: w.clock, ArchivedAt: w.tick()}))
+	if n := len(w.swarms(domain.SwarmFilter{})); n != 1 {
+		t.Fatalf("rows left after archived_at was written again = %d", n)
+	}
 }
 
 func TestASweepEndsASwarmAndCopiesItsWorkers(t *testing.T) {
@@ -911,6 +917,23 @@ func TestARetryOfANewlyFoundWorkerIsNotOverwritten(t *testing.T) {
 		w.retry(worker, "again", "build")
 		w.reader.goals[boss] = status("running", "goal", boss, worker)
 		w.reader.workers[worker] = status("running", "again", worker)
+	}
+	w.sweep()
+	w.reopened()
+}
+
+// The reading found who holds the goal now, so its retries are not counted yet.
+func TestARetryOnAReplacementHolderIsNotOverwritten(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	next := w.session("shop", domain.KindOrchestrator, "next boss")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.work(next, "", "moved")
+	w.settle("moved", domain.TurnStateFailed)
+	w.reader.goals[boss] = failed("moved", "boom", next)
+	w.reader.during = func() {
+		w.retry(next, "again", "moved")
+		w.reader.goals[boss] = status("running", "again", next)
 	}
 	w.sweep()
 	w.reopened()

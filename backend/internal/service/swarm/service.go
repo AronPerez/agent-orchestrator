@@ -173,8 +173,9 @@ func (s *Service) update(ctx context.Context, swarm domain.Swarm) (readMark, err
 	return mark, err
 }
 
-// readAndSave saves a reading unless a retry may have overtaken it. A worker the
-// reading itself found has not had its retries counted, so it is read again.
+// readAndSave saves a reading unless a retry may have overtaken it. A holder or
+// worker the reading itself found has not had its retries counted, so it is read
+// again.
 func (s *Service) readAndSave(ctx context.Context, swarm domain.Swarm, sessions []domain.SessionID) error {
 	for range 2 {
 		retries, err := s.store.SwarmRetryCount(ctx, sessions)
@@ -186,10 +187,16 @@ func (s *Service) readAndSave(ctx context.Context, swarm domain.Swarm, sessions 
 		if err := s.read(ctx, &reading); err != nil {
 			return err
 		}
-		counted := len(sessions)
+		found := []domain.SessionID{reading.RecipientSessionID}
 		for _, worker := range reading.Workers {
-			if !worker.Reused && worker.SessionID != "" && !slices.Contains(sessions, worker.SessionID) {
-				sessions = append(sessions, worker.SessionID)
+			if !worker.Reused && worker.SessionID != "" {
+				found = append(found, worker.SessionID)
+			}
+		}
+		counted := len(sessions)
+		for _, id := range found {
+			if !slices.Contains(sessions, id) {
+				sessions = append(sessions, id)
 			}
 		}
 		if len(sessions) == counted {
