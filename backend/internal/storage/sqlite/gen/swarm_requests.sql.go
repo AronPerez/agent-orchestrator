@@ -492,29 +492,34 @@ func (q *Queries) SelectSwarmLastAnswer(ctx context.Context, turnIds string) (st
 }
 
 const selectSwarmOpenRequests = `-- name: SelectSwarmOpenRequests :many
-SELECT created_at FROM conversation_activities
+SELECT request_id, created_at FROM conversation_activities
 WHERE conversation_id = ?1 AND turn_id IS NULL
   AND kind IN ('approval', 'user_input') AND status = 'pending'
   AND NOT (kind = 'user_input' AND request_id GLOB 'ao-decision:*')
 ORDER BY sequence
 `
 
-// When each request no turn holds was asked, as a woken agent's and AO's own
+type SelectSwarmOpenRequestsRow struct {
+	RequestID string
+	CreatedAt time.Time
+}
+
+// Each request no turn holds and when it was asked, as a woken agent's and AO's own
 // questions are. One a turn holds cannot outlive it: still pending once that
 // turn ends, it is stale.
-func (q *Queries) SelectSwarmOpenRequests(ctx context.Context, conversationID string) ([]time.Time, error) {
+func (q *Queries) SelectSwarmOpenRequests(ctx context.Context, conversationID string) ([]SelectSwarmOpenRequestsRow, error) {
 	rows, err := q.db.QueryContext(ctx, selectSwarmOpenRequests, conversationID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []time.Time{}
+	items := []SelectSwarmOpenRequestsRow{}
 	for rows.Next() {
-		var created_at time.Time
-		if err := rows.Scan(&created_at); err != nil {
+		var i SelectSwarmOpenRequestsRow
+		if err := rows.Scan(&i.RequestID, &i.CreatedAt); err != nil {
 			return nil, err
 		}
-		items = append(items, created_at)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
