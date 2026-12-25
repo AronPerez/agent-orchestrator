@@ -75,7 +75,6 @@ type workerStart struct{ method, path, body string }
 var ownStarts = []workerStart{
 	{http.MethodPost, "/api/v1/sessions", `{"projectId":"p1","kind":"worker"}`},
 	{http.MethodPost, "/api/v1/sessions", `{"projectId":"p1"}`},
-	{http.MethodPost, "/api/v1/cloud-spawns", `{"projectId":"p1","kind":"worker"}`},
 	{http.MethodPost, "/api/v1/projects/p1/backlog", `{"prompt":"x"}`},
 	{http.MethodDelete, "/api/v1/backlog/own", ""},
 	{http.MethodPost, "/api/v1/backlog/own/bump", `{}`},
@@ -91,8 +90,6 @@ var otherStarts = []workerStart{
 	{http.MethodPost, "/api/v1/sessions", `{"kind":"worker"}`},
 	{http.MethodPost, "/api/v1/sessions", `{"projectId":"p1","kind":"orchestrator"}`},
 	{http.MethodPost, "/api/v1/sessions", `not json`},
-	{http.MethodPost, "/api/v1/cloud-spawns", `{"projectId":"p2","kind":"worker"}`},
-	{http.MethodPost, "/api/v1/cloud-spawns", `{"projectId":"p1","kind":"orchestrator"}`},
 	{http.MethodPost, "/api/v1/projects/p2/backlog", `{"prompt":"x"}`},
 	{http.MethodDelete, "/api/v1/backlog/other", ""},
 	{http.MethodDelete, "/api/v1/backlog/missing", ""},
@@ -106,6 +103,13 @@ var otherStarts = []workerStart{
 	{http.MethodDelete, "/api/v1/automations/orch", ""},
 	{http.MethodPost, "/api/v1/automations/other/run", ""},
 	{http.MethodPost, "/api/v1/automations/missing/run", ""},
+}
+
+// cloudStarts stay with the orchestrator, whatever the project's setting says.
+var cloudStarts = []workerStart{
+	{http.MethodPost, "/api/v1/cloud-spawns", `{"projectId":"p1","kind":"worker"}`},
+	{http.MethodPost, "/api/v1/cloud-spawns", `{"projectId":"p2","kind":"worker"}`},
+	{http.MethodPost, "/api/v1/cloud-spawns", `{"projectId":"p1","kind":"orchestrator"}`},
 }
 
 const onlyTheOrchestratorStarts = "Only the orchestrator starts workers"
@@ -167,11 +171,22 @@ func TestWorkerGuardKeepsTheOrchestratorsOtherCommandsWhenWorkerStartsAreAllowed
 	}
 }
 
+func TestWorkerGuardKeepsACloudStartWithTheOrchestrator(t *testing.T) {
+	for name, projects := range map[string]startProjects{"setting off": {}, "setting on": {"p1": true}} {
+		t.Run(name, func(t *testing.T) {
+			h := workerStartsRouter(domain.OrchestratorModeV2, projects)
+			for _, call := range cloudStarts {
+				wantRefused(t, h, call, "a Cloud start is for the orchestrator, not a worker.")
+			}
+		})
+	}
+}
+
 // The setting is for orchestrated workers only: everyone else keeps what they have with it off.
 func TestWorkerGuardLeavesTheOrchestratorStandaloneSessionsAndThePersonAsTheyAre(t *testing.T) {
 	h := workerStartsRouter(domain.OrchestratorModeV2, startProjects{})
 	for _, from := range []string{"", "ao-1", "standalone-1"} {
-		for _, call := range slices.Concat(ownStarts, otherStarts) {
+		for _, call := range slices.Concat(ownStarts, otherStarts, cloudStarts) {
 			if rec := guardedCall(t, h, call.method, call.path, from, call.body); rec.Code != http.StatusOK {
 				t.Errorf("%s %s from %q = %d, want 200", call.method, call.path, from, rec.Code)
 			}
@@ -182,7 +197,7 @@ func TestWorkerGuardLeavesTheOrchestratorStandaloneSessionsAndThePersonAsTheyAre
 func TestWorkerGuardLeavesV1WorkersAsTheyAreWhateverTheSettingSays(t *testing.T) {
 	for _, projects := range []startProjects{{}, {"p1": true}} {
 		h := workerStartsRouter(domain.OrchestratorModeV1, projects)
-		for _, call := range slices.Concat(ownStarts, otherStarts) {
+		for _, call := range slices.Concat(ownStarts, otherStarts, cloudStarts) {
 			if rec := guardedCall(t, h, call.method, call.path, "ao-2", call.body); rec.Code != http.StatusOK {
 				t.Errorf("%v: %s %s from a V1 worker = %d, want 200", projects, call.method, call.path, rec.Code)
 			}

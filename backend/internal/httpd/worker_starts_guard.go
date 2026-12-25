@@ -29,7 +29,6 @@ type startScheduleReader interface {
 // opens to its own workers. Each reports whether the request stays with workers in that project.
 var workerStartRoutes = map[string]func(*workerGuard, *http.Request, *chi.Context, domain.ProjectID) bool{
 	"POST /api/v1/sessions":                       (*workerGuard).startsOwnWorker,
-	"POST /api/v1/cloud-spawns":                   (*workerGuard).startsOwnWorker,
 	"POST /api/v1/projects/{id}/backlog":          (*workerGuard).queuesInOwnProject,
 	"DELETE /api/v1/backlog/{taskId}":             (*workerGuard).ownQueuedTask,
 	"POST /api/v1/backlog/{taskId}/bump":          (*workerGuard).ownQueuedTask,
