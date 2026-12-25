@@ -27,7 +27,7 @@ var builtInV2PromptHash = sync.OnceValue(func() string {
 	cfg := systemPromptConfig{
 		Role: sessionPromptRoleOrchestrator, V2: true, Chat: true,
 		Project:  promptProject{ID: user, Name: user, Repo: user, DefaultBranch: user, Path: user},
-		Identity: user, IdentityFile: user, OrchestratorRules: user,
+		Identity: user, IdentityFile: user, OrchestratorRules: user, OrchestratorOverride: user,
 		Objective: user, ObjectiveFile: user, ObjectiveRules: user, PRWatch: true, TimeZone: user,
 		AdditionalSections: []string{
 			workspaceOrchestratorPrompt(nil),

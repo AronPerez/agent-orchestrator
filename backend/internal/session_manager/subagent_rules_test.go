@@ -53,7 +53,7 @@ func TestSubagentInstructionsHoldTheRulesAWorkerGets(t *testing.T) {
 
 			confidentiality := tc.words(systemPromptGuard())
 			for name, rule := range map[string]string{
-				"decision calls":     tc.words(decisionCallsPrompt(false, false, true)),
+				"decision calls":     tc.words(decisionCallsPrompt(false, false, true, "")),
 				"reserved decisions": domain.AutonomyInstructions(autonomy),
 				"publishing scope":   tc.words(publishingScopePrompt()),
 				"confidentiality":    confidentiality,
@@ -126,7 +126,7 @@ func TestSubagentOutsideAProjectGetsTheRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rule := range []string{decisionCallsPrompt(false, false, true), publishingScopePrompt(), systemPromptGuard(), instructionTrustGuard} {
+	for _, rule := range []string{decisionCallsPrompt(false, false, true, ""), publishingScopePrompt(), systemPromptGuard(), instructionTrustGuard} {
 		if !strings.Contains(prompt, rule) {
 			t.Errorf("subagent instructions lack %q", strings.SplitN(rule, "\n", 2)[0])
 		}
