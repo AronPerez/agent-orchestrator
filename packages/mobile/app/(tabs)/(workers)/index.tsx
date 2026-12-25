@@ -29,6 +29,7 @@ import { useScrollToTopOnReselect } from "../../../lib/boardTabReselect";
 import { Button, EmptyState } from "../../../lib/ui";
 import { WorkerBoardList, type BoardRow } from "../../../lib/worker-board-list";
 import { FleetTreeList, type MobileFleetRow } from "../../../lib/fleet-tree-list";
+import type { MobileFleetHost } from "../../../lib/fleet-tree-model";
 import { useMenuRowWidths } from "../../../lib/useMenuRowWidth";
 import type { ArchiveSource } from "../../../lib/archive/useArchivedSessions";
 import { latestEventAt } from "../../../lib/archive/archiveOrder";
@@ -39,7 +40,7 @@ import { sameJson } from "../../../lib/keepUnchanged";
 import { workerFilterMenu } from "../../../lib/worker-filter-menu";
 import { useWorkerSearch, WorkerSearchBackdrop, WorkerSearchField, WorkerSearchSpacer } from "../../../lib/worker-search-bar";
 import { WORKER_SEARCH_FIELD_HEIGHT } from "../../../lib/worker-search-field.types";
-import { classifyLink, EMPTY_LINK_TRACKER } from "../../../lib/linkHealth";
+import { classifyLink, EMPTY_LINK_TRACKER, isPhoneOffline } from "../../../lib/linkHealth";
 import { WorkerMachineState } from "../../../lib/worker-machine-state";
 import { useRefreshActions } from "../../../lib/useRefreshActions";
 import { WorkerEnvironmentFilter } from "../../../lib/worker-environment-filter";
@@ -106,6 +107,14 @@ export default function FleetScreen() {
 		[environmentsKey, freshness],
 	);
 	const environments = useMachineOrder(machinesByName);
+	const fleetHosts: MobileFleetHost[] = hostStates.map(({ hostId, name, connection }) => ({ hostId, name, connection, freshness: freshness.get(hostId) }));
+	// Cloud is not polled as a machine, so its last read says how current it is.
+	if (cloud) fleetHosts.push({
+		hostId: cloud.hostId,
+		name: cloud.name,
+		connection: cloudSessionsLoaded || cloudSessionsError ? cloud.connection : "connecting",
+		freshness: cloudSessionsError ? "unreachable" : undefined,
+	});
 	const editMachines = useCallback(() => router.push("/sheets/machines"), [router]);
 	// Experiment: every project's orchestrator as a row of squares, scoped like
 	// the board: to the machine chip, and to the project the filter picked.
@@ -531,11 +540,8 @@ export default function FleetScreen() {
 					onInspectingChange={setInspecting}
 					sessions={projectSessions}
 					orchestrators={allOrchestrators}
-					hosts={[...hostStates, ...(cloud ? [cloud] : [])].map((host) => ({
-						hostId: host.hostId,
-						name: host.name,
-						connection: host.connection,
-					}))}
+					hosts={fleetHosts}
+					phoneOffline={isPhoneOffline(phoneNetwork)}
 					listRef={fleetListRef}
 					contentBottomInset={space.xxl + tabBar.inset}
 					contentInsetAdjustmentBehavior="automatic"

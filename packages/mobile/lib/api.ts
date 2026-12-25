@@ -205,6 +205,8 @@ export type OrchestratorLink = {
 	replyAt?: string | null;
 	/** When the chat last moved: its latest message either way, else its last event. */
 	activityAt?: string | null;
+	/** The project's other running orchestrators, left when a replacement did not stop the old one. */
+	otherLive?: OrchestratorLink[];
 };
 
 export type ProjectInfo = {
@@ -868,9 +870,12 @@ export async function getSessions(cfg: ServerConfig, _projectId?: string, init?:
 		// (the daemon lists them oldest to newest).
 		if (!cur || cur.isTerminated) bestByProject.set(s.projectId, s);
 	}
-	const orchestrators = [...bestByProject.values()].map((s) =>
-		mapOrchestrator(s, nameOf.get(s.projectId ?? "") ?? s.projectId ?? "", identityOf.get(s.projectId ?? "")),
-	);
+	const toLink = (s: WireSession) =>
+		mapOrchestrator(s, nameOf.get(s.projectId ?? "") ?? s.projectId ?? "", identityOf.get(s.projectId ?? ""));
+	const orchestrators = [...bestByProject.values()].map((best) => {
+		const otherLive = rawOrchestrators.filter((s) => s.projectId === best.projectId && s !== best && !s.isTerminated).map(toLink);
+		return { ...toLink(best), ...(otherLive.length ? { otherLive } : {}) };
+	});
 
 	return { sessions, orchestrators, orchestratorId: null, stats: {}, projects, archive };
 }

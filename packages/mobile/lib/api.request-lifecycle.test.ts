@@ -72,6 +72,17 @@ it("does not fan out board requests after the sessions body is cancelled", async
 	expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+it("keeps every live orchestrator of a project, with one of them as its main one", async () => {
+	const row = (id: string, projectId: string, isTerminated = false) => ({ id, projectId, kind: "orchestrator", isTerminated });
+	vi.mocked(fetch).mockImplementation(async (url) => new Response(JSON.stringify(
+		String(url).includes("/orchestrators")
+			? { sessions: [row("ended", "p1", true), row("live-1", "p1"), row("live-2", "p1"), row("ended-later", "p1", true), row("only", "p2")] }
+			: { sessions: [], projects: [], archived: { total: 0 } },
+	)));
+	const { orchestrators } = await getSessions(config);
+	expect(orchestrators.map((item) => [item.id, item.otherLive?.map((other) => other.id)])).toEqual([["live-1", ["live-2"]], ["only", undefined]]);
+});
+
 // Setup requests wait as long as the daemon does, but only while the machine
 // answers its liveness check: a Mac that went to sleep ends the request as
 // unreachable within seconds, through the request layer's own cancel, and is

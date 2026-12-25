@@ -12,12 +12,15 @@ import {
 import { toSessionStatus, type SessionStatus } from "../../product-ui/src/session-models";
 import type { DashboardPR, DashboardSession, OrchestratorLink } from "./api";
 import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedRows";
+import type { MachineFreshness } from "./machineFreshness";
 import { sessionTitle } from "./sessionStatus";
 
 export type MobileFleetHost = {
 	hostId: string;
 	name: string;
 	connection: "closed" | "connecting" | "open";
+	/** How current its rows are; absent means live. */
+	freshness?: MachineFreshness;
 };
 
 export type MobileFleetSession = FleetTreeSession & {
@@ -54,6 +57,13 @@ function pullRequestStatus(pr: DashboardPR): SessionStatus {
 
 export const sessionPullRequests = (session: DashboardSession): DashboardPR[] =>
 	session.prs?.length ? session.prs : session.pr ? [session.pr] : [];
+
+/** Every running orchestrator as its own row, where other screens show one per project. */
+export const allLiveOrchestrators = (orchestrators: readonly HostedOrchestrator[]): HostedOrchestrator[] =>
+	orchestrators.flatMap((main) => [
+		main,
+		...(main.otherLive ?? []).map((other) => ({ ...other, hostId: main.hostId, hostName: main.hostName })),
+	]);
 
 const optionalStatus = (value: string | null | undefined) => value ? toSessionStatus(value) : undefined;
 

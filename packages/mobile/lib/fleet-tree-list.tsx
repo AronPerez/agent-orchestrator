@@ -41,6 +41,7 @@ import {
 	writeFleetCollapsePreferences,
 } from "./fleet-collapse-store";
 import {
+	allLiveOrchestrators,
 	buildMobileFleetTree,
 	countMobileFleetStates,
 	indexMobileFleet,
@@ -53,6 +54,7 @@ import {
 	type MobileFleetHost,
 	type MobileFleetSession,
 } from "./fleet-tree-model";
+import { freshnessLine } from "./machineFreshness";
 import { haptics } from "./haptics";
 import {
 	hostedRowKey,
@@ -215,6 +217,18 @@ function connectionLabel(host: MobileFleetHost | undefined): string | undefined 
 	return host?.connection === "closed" ? "Offline" : undefined;
 }
 
+/** Why an empty "Needs you" list cannot be trusted, in the words the app uses for each cause. */
+function unreadReasons(hosts: readonly MobileFleetHost[], phoneOffline: boolean): string[] {
+	const staleText = (machine?: string, freshness?: MobileFleetHost["freshness"]) =>
+		freshnessLine({ machine, freshness, lastSyncAt: 0, phoneOffline, now: 0 })?.text;
+	const reasons = phoneOffline ? [staleText()] : hosts.map((host) => {
+		const name = host.name || host.hostId;
+		const connection = connectionLabel(host);
+		return connection ? `${name} · ${connection}` : staleText(name, host.freshness);
+	});
+	return reasons.filter((reason) => reason !== undefined);
+}
+
 function FleetSessionDetails({
 	entry: { node, parent },
 	host,
@@ -310,8 +324,9 @@ function FleetSessionDetails({
 export function FleetTreeList({
 	projects,
 	sessions,
-	orchestrators,
+	orchestrators: mainOrchestrators,
 	hosts,
+	phoneOffline = false,
 	archiveSources = [],
 	query,
 	onInspectingChange,
@@ -329,6 +344,8 @@ export function FleetTreeList({
 	sessions: readonly HostedSession[];
 	orchestrators: readonly HostedOrchestrator[];
 	hosts: readonly MobileFleetHost[];
+	/** The phone has no network, so no machine's rows are current. */
+	phoneOffline?: boolean;
 	archiveSources?: readonly ArchiveSource[];
 	query: string;
 	onInspectingChange?(inspecting: boolean): void;
@@ -378,6 +395,7 @@ export function FleetTreeList({
 		return () => { active = false; };
 	}, []);
 
+	const orchestrators = useMemo(() => allLiveOrchestrators(mainOrchestrators), [mainOrchestrators]);
 	const liveSessions = useMemo(() => sessions.filter((session) => !isArchived(session)), [sessions]);
 	const inlineArchive = useMemo(() => sessions.filter(isArchived), [sessions]);
 	const hostsById = useMemo(() => new Map(hosts.map((host) => [host.hostId, host])), [hosts]);
@@ -1025,10 +1043,7 @@ export function FleetTreeList({
 
 	const total = countAll(stateCounts);
 	const matched = countAll(countMobileFleetStates(fleetSessions(visible.projects), visible.leadIns));
-	const unreadMachines = filter === "action" ? hosts.flatMap((host) => {
-		const connection = connectionLabel(host);
-		return connection ? [`${host.name || host.hostId} · ${connection}`] : [];
-	}) : [];
+	const unread = filter === "action" ? unreadReasons(hosts, phoneOffline) : [];
 	const header = (
 		<>
 			{ListHeaderComponent}
@@ -1065,8 +1080,8 @@ export function FleetTreeList({
 			{narrowedBy && matched === 0 && !(searching && archiveShown) ? (
 				<EmptyState
 					icon="search"
-					title={searching ? "No matches" : filter === "action" && !unreadMachines.length ? "Nothing needs you" : "No sessions here"}
-					message={searching ? "Try a different name, session ID, branch or pull request." : unreadMachines.join("\n") || "This filter has no current matches."}
+					title={searching ? "No matches" : filter === "action" && !unread.length ? "Nothing needs you" : "No sessions here"}
+					message={searching ? "Try a different name, session ID, branch or pull request." : unread.join("\n") || "This filter has no current matches."}
 					action={filter ? <Button title="View all sessions" variant="secondary" onPress={() => setFilter(undefined)} /> : undefined}
 				/>
 			) : null}

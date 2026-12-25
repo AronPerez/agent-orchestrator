@@ -799,6 +799,35 @@ describe("FleetTreeList", () => {
 		expect(shownRows(view)).toEqual(["box/Asks"]);
 	});
 
+	it("does not say nothing needs you from rows that may be out of date", () => {
+		const list = (freshness: MobileFleetHost["freshness"], phoneOffline = false, status: DashboardSession["status"] = "working") =>
+			fleetList([worker("Asks", { status })], [], "open", [
+				{ hostId: "mac", name: "Mac", connection: "open", freshness },
+			], [], { phoneOffline });
+		let view!: ReactTestRenderer;
+		act(() => { view = create(list("lagging", false, "needs_input")); });
+		mountedViews.push(view);
+		const empty = () => view.root.findAllByType("EmptyState" as never).map(({ props }) => [props.title, props.message]);
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		act(() => view.update(list("lagging")));
+		expect(empty()).toEqual([["No sessions here", "Reconnecting to Mac…"]]);
+		act(() => view.update(list("unreachable")));
+		expect(empty()).toEqual([["No sessions here", "Can't reach Mac"]]);
+		act(() => view.update(list("live", true)));
+		expect(empty()).toEqual([["No sessions here", "You're offline"]]);
+		act(() => view.update(list("live")));
+		expect(empty()).toEqual([["Nothing needs you", "This filter has no current matches."]]);
+	});
+
+	it("shows a second live orchestrator of one project, and counts it when it needs you", () => {
+		const view = render([], [], "open", [], [
+			orchestrator("first", { otherLive: [orchestrator("second", { status: "needs_input" })] }),
+		]);
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		expect(view.root.findAllByType("EmptyState" as never)).toHaveLength(0);
+		expect(texts(view)).toContain("Orchestrator");
+	});
+
 	it("shows one session's details over the list and returns to the same row and search", () => {
 		const inspecting = vi.fn();
 		const view = renderTwins({ query: "task", onInspectingChange: inspecting });
