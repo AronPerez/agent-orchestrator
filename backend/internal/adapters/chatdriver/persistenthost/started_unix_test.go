@@ -707,13 +707,15 @@ func TestArchiveLeavesOnlyTheProgramWhoseFolderIsSlowToRead(t *testing.T) {
 	lab := newStartedLab(t, idleAgent(), false)
 	lab.detach(program("slow", thisChat))
 	lab.detach(program("server", thisChat))
-	slow, read := lab.pid("slow"), lab.ops.workingDir
+	slow := lab.pid("slow")
+	// Both folders are answered here: a real read on a busy machine can take
+	// longer than the short budget below.
 	lab.ops.workingDir = func(ctx context.Context, pid int) (string, error) {
 		if pid == slow {
 			<-ctx.Done()
 			return "", ctx.Err()
 		}
-		return read(ctx, pid)
+		return lab.chat.Folder, nil
 	}
 	lab.ops.folderBudget = 100 * time.Millisecond
 
