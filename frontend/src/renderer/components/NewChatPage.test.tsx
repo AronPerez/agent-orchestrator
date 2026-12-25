@@ -1075,6 +1075,49 @@ describe("NewChatPage", () => {
 		expect(useUiStore.getState().globalToast).toBeNull();
 	});
 
+	// The composer holds the send while it is in flight, as it does in the app.
+	const sendHeld = () => {
+		prepareChatComposerDelivery(draftScope, { kind: "send", optimistic: true, clientMessageId: "cid-1", requestText: "Fix the build", composerText: "Fix the build", attachments: [] });
+	};
+
+	it.each([
+		{ case: "its launch record says it may have left", held: "cid-1", recorded: true },
+		{ case: "the mark names another send", held: "cid-0", recorded: false },
+	])("keeps a send locked when $case", ({ held, recorded }) => {
+		sendHeld();
+		window.localStorage.setItem("ao.newTask.heldSend.v1:local", held);
+		if (recorded) window.localStorage.setItem("ao.newTask.pendingLaunch.v1", JSON.stringify({ local: { clientMessageId: "cid-1", projectId: "proj-1", replay: h.replay, settings: {} } }));
+		renderPage();
+		expect(readChatSessionDraft(draftScope).composer).toMatchObject({ text: "", delivery: { clientMessageId: "cid-1", state: "dispatching" } });
+	});
+
+	it("keeps the retry record until the new session has opened", async () => {
+		h.launch.mockResolvedValue("sess-1");
+		const page = renderPage();
+		sendHeld();
+		let opened!: () => void;
+		const refresh = vi.spyOn(page, "invalidateQueries").mockReturnValue(new Promise<void>((resolve) => { opened = resolve; }));
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace!.onSend!("Fix the build", undefined, "cid-1")); });
+		await waitFor(() => expect(refresh).toHaveBeenCalled());
+		const record = () => JSON.parse(window.localStorage.getItem("ao.newTask.pendingLaunch.v1") ?? "{}");
+		expect(record().local).toMatchObject({ clientMessageId: "cid-1" });
+		await act(async () => { opened(); await sent; });
+		expect(record()).toEqual({});
+	});
+
+	it("lets a move to another project stand while the new session opens", async () => {
+		h.launch.mockResolvedValue("sess-1");
+		const page = renderPage();
+		sendHeld();
+		const refresh = vi.spyOn(page, "invalidateQueries").mockReturnValue(new Promise<void>(() => undefined));
+		act(() => { void h.workspace!.onSend!("Fix the build", undefined, "cid-1"); });
+		await waitFor(() => expect(refresh).toHaveBeenCalled());
+		h.navigate.mockClear();
+		act(() => page.showProject("proj-2"));
+		expect(h.navigate).not.toHaveBeenCalled();
+	});
+
 	it("requires a new explicit ready send before allowing a background start", async () => {
 		useUiStore.setState({ newChatBackgroundStarts: [] });
 		h.canSubmit = false;
