@@ -11,7 +11,7 @@ import { clientForSessionHost } from "../../lib/host-clients";
 import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
 import { LOCAL_HOST, sessionUiKey, type HostId } from "../../lib/hosts";
 import { sessionNavigateTarget } from "../../lib/navigate-to-session";
-import { requestSessionSearchReveal } from "../../lib/session-search-reveal";
+import { requestSessionChat, requestSessionSearchReveal } from "../../lib/session-search-reveal";
 import { cn } from "../../lib/utils";
 import { formatResetTime } from "../../lib/usage-limits";
 import type { ConversationActivity } from "../../types/conversation";
@@ -30,7 +30,7 @@ import { recordedGoal, type Swarm, type SwarmPanelState, type SwarmQuestion, typ
 import { entryMessageId, patchSwarmView, swarmViewKey, useSwarmView, type SwarmTab, type SwarmUpdate } from "./swarm-feed";
 import { SwarmReplay } from "./SwarmReplay";
 import { SwarmUpdates } from "./SwarmUpdates";
-import { useSwarmFeed, type SwarmFeedState } from "./useSwarmFeed";
+import { isWaitingQuestion, useSwarmFeed, type SwarmFeedState } from "./useSwarmFeed";
 import { swarmPageKey, useSwarmStatus } from "./useSwarmRecords";
 
 const STATE_KEYS = {
@@ -181,9 +181,11 @@ function useSwarmSurface({ swarm, hostId, onViewResult }: SwarmSurfaceProps, fee
 	const { t } = useTranslation();
 	const navigate = useNavigate();
 	const status = useSwarmStatus(swarm, hostId);
-	// Opening a chat leaves the full window first, or it would open underneath.
+	// Opening a chat leaves the full window first, or it would open underneath,
+	// and puts away a file or shell selected over it.
 	const open = (sessionId: string) => {
 		onLeave?.();
+		requestSessionChat(sessionUiKey(sessionId, hostId));
 		void navigate(sessionNavigateTarget(swarm.projectId, sessionId, hostId ?? LOCAL_HOST));
 	};
 	const viewResult = onViewResult && (() => {
@@ -201,9 +203,9 @@ function useSwarmSurface({ swarm, hostId, onViewResult }: SwarmSurfaceProps, fee
 		const sessionId = update.chat?.sessionId ?? update.from.sessionId;
 		if (gone.includes(sessionId)) return undefined;
 		return () => {
-			const waiting = update.kind === "question" && update.state === "pending";
-			if (update.chat && !waiting) requestSessionSearchReveal(sessionUiKey(sessionId, hostId), { messageId: entryMessageId(update.id), text: "" });
 			open(sessionId);
+			// After opening, so the row to go to replaces the plain request for the chat.
+			if (update.chat && !isWaitingQuestion(update)) requestSessionSearchReveal(sessionUiKey(sessionId, hostId), { messageId: entryMessageId(update.id), text: "" });
 		};
 	};
 	const failure = status.state === "failed" || status.state === "stopped";

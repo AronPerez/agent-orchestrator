@@ -101,10 +101,11 @@ describe("Swarm updates", () => {
 		expect(onViewResult).toHaveBeenCalled();
 	});
 
-	it("opens an entry's chat at its message, and a report's sender", async () => {
+	it("opens an entry's chat at its message, and a report's sender or a waiting question's chat with no row", async () => {
 		service.write(
 			feedEntry(1, { id: "message:row-7", chat: { sessionId: "w1", sequence: 7 } }),
 			feedEntry(2, { id: "report:r", kind: "report", from: { sessionId: "w2", name: "Keyboard review" }, chat: undefined, text: "Halfway." }),
+			feedEntry(3, { id: "question:q", kind: "question", from: { sessionId: "w3", name: "Docs pass" }, to: undefined, state: "pending", chat: { sessionId: "w3", sequence: 3 }, text: "Run the tests?" }),
 		);
 		panel();
 		await openTab("Updates");
@@ -115,8 +116,12 @@ describe("Swarm updates", () => {
 
 		screen.getByRole("button", { name: /Halfway/ }).focus();
 		await userEvent.keyboard("{Enter}");
-		expect(peekSessionSearchReveal("w2")).toBeUndefined();
+		// No row, but the chat comes forward over a file or shell left open there.
+		expect(peekSessionSearchReveal("w2")).toEqual({ messageId: "", text: "" });
 		expect(navigateMock).toHaveBeenLastCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "storefront", sessionId: "w2" } });
+
+		await userEvent.click(screen.getByRole("button", { name: /Run the tests/ }));
+		expect(peekSessionSearchReveal("w3")).toEqual({ messageId: "", text: "" });
 	});
 
 	it("says earlier reports may be missing in both tabs, and opens nothing of a deleted session", async () => {

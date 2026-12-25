@@ -158,7 +158,8 @@ function Chat({ of, unavailable = false, swarmOf = of }: { of: WorkspaceSession;
 		if (!h.reveals) return;
 		return subscribeSessionSearchReveal(of.id, () => {
 			const next = takeSessionSearchReveal(of.id);
-			if (next) setReveal({ ...next, id: crypto.randomUUID() });
+			// As the chat surface does: a request with no row only brings the chat forward.
+			if (next?.messageId) setReveal({ ...next, id: crypto.randomUUID() });
 		});
 	}, [of.id]);
 	const [olderLoaded, setOlderLoaded] = useState(false);

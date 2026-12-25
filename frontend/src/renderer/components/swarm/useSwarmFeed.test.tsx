@@ -134,6 +134,52 @@ describe("useSwarmFeed", () => {
 		expect(lines(view)).toEqual(["Line 7", "Line 6", "Line 5", "Line 4", "Line 3", "Line 2", "Line 1"]);
 	});
 
+	const question = (state: string) => feedEntry(1, { id: "question:q1", kind: "question", to: undefined, state });
+	const later = (count: number) => Array.from({ length: count }, (_, index) => feedEntry(index + 2));
+	const stateOf = (view: ReturnType<typeof read>) => view.result.current.entries.find((entry) => entry.id === "question:q1")?.state;
+	/** A held question still waiting, with `count` entries newer than it. */
+	async function waitingBehind(count: number, pageSize: number) {
+		service.pageSize = pageSize;
+		service.write(question("pending"));
+		const view = read();
+		await pass();
+		service.write(...later(count));
+		await pass(5_000);
+		service.reads = [];
+		return view;
+	}
+
+	it("reads back to a waiting question behind the newest page, until it is answered", async () => {
+		const view = await waitingBehind(5, 2);
+		service.write(question("resolved"));
+		await pass(5_000);
+		expect(stateOf(view)).toBe("resolved");
+		expect(service.reads).toHaveLength(3);
+		expect(lines(view)).toHaveLength(6);
+
+		service.reads = [];
+		await pass(5_000);
+		expect(service.reads).toEqual([undefined]);
+		expect(lines(view)).toHaveLength(6);
+	});
+
+	it("reads back to a waiting question once more when the swarm ends", async () => {
+		const view = await waitingBehind(5, 2);
+		service.write(question("resolved"));
+		view.rerender({ state: "done" });
+		await pass();
+		expect(stateOf(view)).toBe("resolved");
+	});
+
+	it("reads back no more than ten pages for a waiting question", async () => {
+		const view = await waitingBehind(6, 1);
+		service.write(question("resolved"), ...later(12));
+		await pass(5_000);
+		expect(service.reads).toHaveLength(10);
+		expect(stateOf(view)).toBe("pending");
+		expect(lines(view)).toHaveLength(13);
+	});
+
 	it("reads every page when all of them are wanted", async () => {
 		service.pageSize = 2;
 		service.write(...[1, 2, 3, 4, 5].map((minute) => feedEntry(minute)));

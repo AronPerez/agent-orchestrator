@@ -29,6 +29,9 @@ export function isOlderEntry(a: { at: string; id: string }, b: { at: string; id:
 	return difference < 0 || (difference === 0 && a.id < b.id);
 }
 
+/** A permission or choice not answered yet. Its answer changes the entry where it stands. */
+export const isWaitingQuestion = (entry: { kind: string; state?: string }) => entry.kind === "question" && entry.state === "pending";
+
 /** Null on a service without the route. */
 async function readFeedPage(swarm: Swarm, hostId: HostId | undefined, cursor?: string, limit?: number): Promise<SwarmFeedPage | null> {
 	const { data, error, response } = await clientForSessionHost(hostId).GET("/api/v1/swarms/{swarmId}/feed", {
@@ -44,7 +47,8 @@ async function readFeedPage(swarm: Swarm, hostId: HostId | undefined, cursor?: s
 /**
  * What the sessions of one swarm said. The newest page is read again every five
  * seconds while `live` and the swarm is open, and once more when it ends. Older
- * pages are read once; `all` reads every one of them.
+ * pages are read once, unless a question still waiting is held that far back;
+ * `all` reads every one of them.
  */
 export function useSwarmFeed(swarm: Swarm, { hostId, enabled, live, all }: { hostId?: HostId; enabled: boolean; live: boolean; all: boolean }) {
 	const queryClient = useQueryClient();
@@ -58,10 +62,14 @@ export function useSwarmFeed(swarm: Swarm, { hostId, enabled, live, all }: { hos
 		queryFn: async (): Promise<Feed | null> => {
 			let page = await readFeedPage(swarm, hostId, undefined, limit);
 			if (!page) return null;
-			const newestHeld = queryClient.getQueryData<Feed | null>(queryKey)?.entries[0];
+			const before = queryClient.getQueryData<Feed | null>(queryKey)?.entries ?? NO_ENTRIES;
+			const newestHeld = before[0];
 			const fresh = [...page.entries];
-			const stillAhead = () => Boolean(newestHeld && page?.nextCursor && fresh.length && isOlderEntry(newestHeld, fresh[fresh.length - 1]!));
-			for (let pages = 1; pages < FEED_CATCH_UP_PAGES && stillAhead(); pages++) {
+			/** Whether the pages read so far stop short of `entry`. */
+			const shortOf = (entry?: SwarmFeedEntry) => Boolean(entry && page?.nextCursor && fresh.length && isOlderEntry(entry, fresh[fresh.length - 1]!));
+			// A waiting question is never newer than the newest held, so reaching it reaches both.
+			const readBackTo = before.findLast(isWaitingQuestion) ?? newestHeld;
+			for (let pages = 1; pages < FEED_CATCH_UP_PAGES && shortOf(readBackTo); pages++) {
 				const next: SwarmFeedPage | null = await readFeedPage(swarm, hostId, page.nextCursor, limit);
 				if (!next) break;
 				page = next;
@@ -74,7 +82,7 @@ export function useSwarmFeed(swarm: Swarm, { hostId, enabled, live, all }: { hos
 			// what is older than that is kept. None of it where they never met.
 			if (!page.nextCursor || !last) return { entries: fresh, gaps: page.gaps };
 			const seen = new Set(fresh.map((entry) => entry.id));
-			const kept = stillAhead() ? [] : (held?.entries ?? []).filter((entry) => !seen.has(entry.id) && isOlderEntry(entry, last));
+			const kept = shortOf(newestHeld) ? [] : (held?.entries ?? []).filter((entry) => !seen.has(entry.id) && isOlderEntry(entry, last));
 			return {
 				entries: [...fresh, ...kept],
 				gaps: page.gaps,
