@@ -466,6 +466,7 @@ func (f *Filter) hold(ctx context.Context, self domain.ReportRecord, earlier []d
 	if err != nil {
 		return err
 	}
+	kind = wakeKind(self, kind)
 	switch {
 	case watched, routineResult, kind == domain.OrchestratorEventNeedsInput, kind == domain.OrchestratorEventStuck, kind == domain.OrchestratorEventBlocked, kind == domain.OrchestratorEventDone,
 		kind == domain.OrchestratorEventSilent && config.SilentWorkers.WithDefault() == domain.SilentWorkersWake:
@@ -514,6 +515,7 @@ func (f *Filter) applyDefault(ctx context.Context, self domain.ReportRecord, ear
 	if self.TargetSessionID != "" {
 		return nil
 	}
+	kind = wakeKind(self, kind)
 	switch kind {
 	case domain.OrchestratorEventNeedsInput, domain.OrchestratorEventStuck, domain.OrchestratorEventBlocked:
 		at, err := f.gatherFrom(ctx, self.ProjectID, self.CreatedAt)

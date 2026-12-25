@@ -20,8 +20,9 @@ ao follow-up cancel <id>
 `checkpoint`, `blocked`, `needs_input`, `stuck`, `done`, `silent` or `any`;
 `blocked`, `needs_input` and `stuck` each match a worker's blocked report. With `--user`,
 `<event>` is `user_replied` (any message from the user), `question_answered`
-or `user_returned` (the user is back at the app). The text is up to 1000
-characters.
+or `user_returned` (the user is back at the app). Their answer to a decision
+call, or its dismissal, counts for the first two once you receive it. The text
+is up to 1000 characters.
 
 ## When it fires
 
