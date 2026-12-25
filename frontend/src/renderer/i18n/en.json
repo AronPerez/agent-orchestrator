@@ -990,6 +990,7 @@
 	"browser.queuedCount": "Queued ({{count}})",
 	"browser.recentlyClosed": "Recently closed",
 	"browser.reload": "Reload",
+	"browser.openRefused": "Couldn't read this session's browser setting, so no browser was opened. Select Reload once the connection is back.",
 	"files.reload": "Reload",
 	"browser.reopenTab": "Reopen {{title}}",
 	"browser.reopenClosedTab": "Reopen closed tab",

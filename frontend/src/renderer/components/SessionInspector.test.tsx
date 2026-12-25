@@ -10946,6 +10946,7 @@ describe("SessionInspector modular sidebar", () => {
       annotationAction: vi.fn(async () => undefined),
       browserRuntimeConnected: true,
       browserRuntimeError: undefined,
+      openRefused: false,
       takeBrowserControl: vi.fn(async () => undefined),
       reconnectBrowserRuntime: vi.fn(async () => undefined),
     });

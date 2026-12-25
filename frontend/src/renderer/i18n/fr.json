@@ -1050,6 +1050,7 @@
 	"browser.reopenTab": "Rouvrir {{title}}",
 	"browser.reopenClosedTab": "Rouvrir l'onglet fermé",
 	"browser.reload": "Actualiser",
+	"browser.openRefused": "Impossible de lire le réglage du navigateur de cette session, aucun navigateur n’a donc été ouvert. Sélectionnez Actualiser une fois la connexion rétablie.",
 	"files.reload": "Actualiser",
 	"browser.retryAnnotation": "Réessayer l'annotation",
 	"browser.runtimeDisconnected": "Le moteur du navigateur est déconnecté.",

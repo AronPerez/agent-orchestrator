@@ -161,6 +161,21 @@ describe("BrowserPanelView with the live browser hook", () => {
 		return view;
 	}
 
+	it("says why no browser opened, and Reload opens it", async () => {
+		// What the invoke rejects with while the session's browser setting is unreadable.
+		vi.mocked(window.ao!.browser.ensure).mockRejectedValueOnce(
+			new Error("Error invoking remote method 'browser:ensure': Error: Could not read this session's browser setting, so no browser was opened. Retry once Orchestrator or the remote host is connected."),
+		);
+		render(<Harness onTogglePopOut={() => undefined} sessionId="sess-1" unrelated={0} />);
+		expect(await screen.findByTestId("browser-preview-error")).toHaveTextContent(
+			"Couldn't read this session's browser setting, so no browser was opened. Select Reload once the connection is back.",
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+		await waitFor(() => expect(address().value).toBe("alpha.test"));
+		expect(screen.queryByTestId("browser-preview-error")).not.toBeInTheDocument();
+	});
+
 	it("shows pushed navigation and loading state across unrelated parent renders", async () => {
 		const { rerender } = await renderHarness();
 		expect(screen.getByTestId("browser-panel")).toHaveAttribute("data-browser-native-page", "live");

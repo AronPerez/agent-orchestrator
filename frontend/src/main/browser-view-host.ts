@@ -30,6 +30,7 @@ import {
   type BrowserProfileUsage,
   type BrowserProfileViewState,
 } from "../shared/browser-profiles";
+import { BROWSER_POLICY_UNKNOWN_MESSAGE } from "../shared/browser-policy";
 import { attachAppShortcuts } from "./app-shortcuts";
 import {
   agentCommandStarted,
@@ -1141,12 +1142,15 @@ export function createBrowserViewHost(
 
   // Refreshes the project's Temporary policy for a session with no live browser
   // and no choice of its own; a live browser keeps the profile it opened with.
+  // While the policy cannot be read, no browser is opened for the session.
   const resolveProjectTemporary = async (sessionId: string): Promise<void> => {
     const lookup = options.isProjectBrowserTemporary;
     if (!lookup || viewIdsBySessionId.has(sessionId)) return;
     if (options.browserProfileStore?.getSessionProfileId(sessionId) !== undefined) return;
-    const temporary = await lookup(sessionId).catch(() => false);
+    const temporary = await lookup(sessionId).catch(() => undefined);
     if (viewIdsBySessionId.has(sessionId)) return;
+    if (temporary === undefined)
+      throw browserError("BROWSER_TARGET_UNAVAILABLE", BROWSER_POLICY_UNKNOWN_MESSAGE);
     if (temporary) projectTemporarySessionIds.add(sessionId);
     else projectTemporarySessionIds.delete(sessionId);
   };

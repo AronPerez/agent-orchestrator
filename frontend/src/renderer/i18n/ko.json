@@ -1027,6 +1027,7 @@
 	"browser.reopenTab": "{{title}} 다시 열기",
 	"browser.reopenClosedTab": "닫은 탭 다시 열기",
 	"browser.reload": "새로고침",
+	"browser.openRefused": "이 세션의 브라우저 설정을 읽을 수 없어 브라우저를 열지 않았습니다. 연결이 복구되면 새로고침을 선택하세요.",
 	"files.reload": "새로고침",
 	"browser.retryAnnotation": "주석 다시 시도",
 	"browser.runtimeDisconnected": "브라우저 런타임 연결이 끊겼습니다.",

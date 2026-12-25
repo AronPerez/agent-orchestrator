@@ -19,6 +19,7 @@ import {
 	shouldHandleAppShortcutInBrowserContext,
 } from "./browser-view-host";
 import { browserProfilePartition, type BrowserProfile } from "../shared/browser-profiles";
+import { createProjectBrowserTemporaryLookup } from "./browser-project-policy";
 import type { BrowserProfileStore } from "./browser-profile-store";
 import type { BrowserHistoryStore } from "./browser-history-store";
 import {
@@ -2911,6 +2912,76 @@ describe("browser profile partitions and replacement", () => {
 		expect(bindings["worker-1"]).toBeUndefined();
 	});
 
+	describe("while the session's browser policy is unknown", () => {
+		const local = "worker-1";
+		const remote = remoteBrowserSessionId("h_box", "worker-1");
+		// How each outage looks to the lookup until the daemon or host is back.
+		const outages = {
+			"a daemon still starting after the timeout": { sessionId: local, port: false, host: true, answer: true },
+			"two failed lookups": { sessionId: local, port: true, host: true, answer: false },
+			"a remote host that is not connected": { sessionId: remote, port: true, host: false, answer: true },
+			"a remote host that does not answer": { sessionId: remote, port: true, host: true, answer: false },
+		};
+		const cases = Object.keys(outages).flatMap((name) => [true, false].map((temporaryFlag) => ({ name: name as keyof typeof outages, temporaryFlag })));
+
+		it.each(cases)("opens no browser after $name (--temporary-browser: $temporaryFlag), then opens the right one", async ({ name, temporaryFlag }) => {
+			const outage = outages[name];
+			let down = true;
+			const lookup = createProjectBrowserTemporaryLookup({
+				daemonPort: () => (down && !outage.port ? undefined : 4321),
+				hostApi: () => (down && !outage.host ? undefined : { url: "http://127.0.0.1:5000/token" }),
+				readyTimeoutMs: 5,
+				readyPollMs: 1,
+				retryDelayMs: 1,
+				log: vi.fn(),
+				fetch: (async (url: string) => {
+					if (down && !outage.answer) return new Response("{}", { status: 502 });
+					return new Response(JSON.stringify(url.includes("/sessions/")
+						? { session: { projectId: "p", browserTemporary: temporaryFlag } }
+						: { status: "ok", project: { config: {} } }));
+				}) as unknown as typeof fetch,
+			});
+			const prepare = vi.fn();
+			const { host, invoke, constructorOptions } = setupTabHost(
+				fakeBrowserProfileStore(profile, {}, profile.id), false, undefined, undefined, undefined,
+				{ isProjectBrowserTemporary: lookup }, prepare,
+			);
+			const refused = {
+				code: "BROWSER_TARGET_UNAVAILABLE",
+				message: "Could not read this session's browser setting, so no browser was opened. Retry once Orchestrator or the remote host is connected.",
+			};
+
+			await expect(invoke("browser:ensure", outage.sessionId)).rejects.toMatchObject(refused);
+			await expect(host.execute(outage.sessionId, "tab-new")).rejects.toMatchObject(refused);
+			await expect(host.execute(outage.sessionId, "profile")).rejects.toMatchObject(refused);
+			expect(constructorOptions).toHaveLength(0);
+			expect(prepare).not.toHaveBeenCalled();
+
+			down = false;
+			await invoke("browser:ensure", outage.sessionId);
+			const partition = constructorOptions[0]!.webPreferences.partition;
+			if (temporaryFlag) expect(partition).toMatch(/^persist:ao-browser-temporary-/);
+			else expect(partition?.startsWith(browserProfilePartition(profile.id))).toBe(true);
+
+			// An earlier answer does not stand in for one that cannot be read now.
+			await host.execute(outage.sessionId, "__destroy-session", { force: true });
+			down = true;
+			const opened = constructorOptions.length;
+			await expect(invoke("browser:ensure", outage.sessionId)).rejects.toMatchObject(refused);
+			expect(constructorOptions).toHaveLength(opened);
+		});
+
+		it("still opens the profile the person picked for the session", async () => {
+			const lookup = vi.fn(async (): Promise<boolean> => { throw new Error("unreachable"); });
+			const { invoke, constructorOptions } = setupTabHost(
+				fakeBrowserProfileStore(profile, { "worker-1": profile.id }), false, undefined, undefined, undefined,
+				{ isProjectBrowserTemporary: lookup },
+			);
+			await invoke("browser:ensure", "worker-1");
+			expect(constructorOptions[0]!.webPreferences.partition).toBe(browserProfilePartition(profile.id));
+		});
+	});
+
 	describe("while the project lookup is pending", () => {
 		const heldLookup = () => {
 			let release!: (temporary: boolean) => void;
@@ -2964,14 +3035,14 @@ describe("browser profile partitions and replacement", () => {
 		});
 	});
 
-	it("falls back to the default profile when the project lookup fails", async () => {
-		const { host, invoke } = setupTabHost(
+	it("opens no browser when the project lookup itself throws", async () => {
+		const { invoke, constructorOptions } = setupTabHost(
 			fakeBrowserProfileStore(profile, {}, profile.id),
 			false, undefined, undefined, undefined,
 			{ isProjectBrowserTemporary: async () => { throw new Error("daemon down"); } },
 		);
-		const ensured = (await invoke("browser:ensure", "worker-1")) as BrowserNavState;
-		expect(host.getProfileState(ensured.viewId)).toMatchObject({ profileId: profile.id, temporary: false });
+		await expect(invoke("browser:ensure", "worker-1")).rejects.toMatchObject({ code: "BROWSER_TARGET_UNAVAILABLE" });
+		expect(constructorOptions).toHaveLength(0);
 	});
 
 	it("keeps a session explicitly switched to Temporary out of the default profile, even across reconstruction", async () => {

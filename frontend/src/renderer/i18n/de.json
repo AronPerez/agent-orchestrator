@@ -1027,6 +1027,7 @@
 	"browser.reopenTab": "{{title}} erneut öffnen",
 	"browser.reopenClosedTab": "Geschlossenen Tab erneut öffnen",
 	"browser.reload": "Neu laden",
+	"browser.openRefused": "Die Browsereinstellung dieser Sitzung konnte nicht gelesen werden, daher wurde kein Browser geöffnet. Wähle „Neu laden“, sobald die Verbindung wiederhergestellt ist.",
 	"files.reload": "Neu laden",
 	"browser.retryAnnotation": "Annotation erneut versuchen",
 	"browser.runtimeDisconnected": "Browser-Laufzeit getrennt.",

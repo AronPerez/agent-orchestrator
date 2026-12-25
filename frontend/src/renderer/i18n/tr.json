@@ -951,6 +951,7 @@
 	"browser.queuedCount": "Sırada ({{count}})",
 	"browser.recentlyClosed": "Son kapatılanlar",
 	"browser.reload": "Yeniden yükle",
+	"browser.openRefused": "Bu oturumun tarayıcı ayarı okunamadığı için tarayıcı açılmadı. Bağlantı geri geldiğinde Yeniden yükle’yi seçin.",
 	"files.reload": "Yeniden yükle",
 	"browser.reopenTab": "{{title}} öğesini yeniden aç",
 	"browser.reopenClosedTab": "Kapatılan sekmeyi yeniden aç",

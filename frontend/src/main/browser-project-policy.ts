@@ -3,14 +3,12 @@ import { remoteUrl } from "./remote-request";
 
 // Reads whether a session was started with a Temporary browser, or its project
 // is always Temporary, from the session's own daemon. A failed lookup is
-// retried once; if it still fails it answers false, with a warning, so the
-// browser falls back to the default profile instead of blocking.
+// retried once. It never guesses: while the setting cannot be read it rejects,
+// so no browser opens (false would open the signed-in default profile).
 
 const LOOKUP_TIMEOUT_MS = 3_000;
-// Right after launch the daemon may not be ready yet. Wait for it briefly
-// rather than opening an always-Temporary project's session in the
-// persistent profile: opening first and switching later would load the page
-// with the user's saved cookies, which is what the setting rules out.
+// Right after launch the daemon may not be ready yet. Wait for it briefly, so
+// a browser opened then is not refused.
 const DAEMON_READY_TIMEOUT_MS = 2_000;
 const DAEMON_READY_POLL_MS = 100;
 const RETRY_DELAY_MS = 250;
@@ -92,16 +90,16 @@ export function createProjectBrowserTemporaryLookup(
 		const hostId = remoteHostOfBrowserSession(sessionId);
 		const api = await waitForApi(hostId);
 		if (!api) {
-			log(`AO: daemon not ready; opening session ${sessionId}'s browser without its project browser setting`);
-			return false;
+			log(`AO: daemon not ready; could not read session ${sessionId}'s project browser setting`);
+			throw new LookupFailed("daemon not ready");
 		}
 		for (let attempt = 1; ; attempt += 1) {
 			try {
 				return await read(api, sessionId, hostId);
 			} catch (error) {
 				if (attempt >= 2) {
-					log(`AO: could not read session ${sessionId}'s project browser setting (${(error as Error).message}); using the default profile`);
-					return false;
+					log(`AO: could not read session ${sessionId}'s project browser setting (${(error as Error).message})`);
+					throw error;
 				}
 				await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
 			}
