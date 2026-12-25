@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -282,5 +284,59 @@ func TestAQuestionOfARetriedTurnStaysClosedAfterARestart(t *testing.T) {
 				t.Errorf("the question is %s as %q", got, action)
 			}
 		})
+	}
+}
+
+// A project's chat goes on under a new orchestrator. It must not be given an
+// answer to a question the one before it asked.
+func TestAQuestionOfAReplacedOrchestratorStaysClosedAfterARestart(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	daemon := func(name string, session domain.SessionID, conv ports.ChatConversation, thread string) *harness {
+		t.Helper()
+		var ids atomic.Int32
+		svc := chatsvc.New(chatsvc.Options{
+			Store: st, Reader: fullSnapshotReader(st), Sessions: st,
+			Drivers: fakeRegistry{driver: fakeDriver{conv: conv}}, Log: slog.New(slog.DiscardHandler),
+			NewID: func() string { return fmt.Sprintf("%s-%d", name, ids.Add(1)) },
+		})
+		t.Cleanup(func() { svc.StopAll(context.Background()) })
+		ctrl, err := svc.Start(ctx, chatsvc.StartConfig{
+			SessionID: session, ProjectID: testProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex,
+			WorkspacePath: t.TempDir(), ProviderConversationID: thread,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &harness{st: st, ctrl: ctrl, svc: svc}
+	}
+	first := daemon("first", testSession, newFakeConversation(), "")
+	old := first.leaveOpen(t, askuser.Question{Question: "Which first?"})
+	if err := first.svc.Stop(ctx, testSession); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	replacement, err := st.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: testProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex, Mode: domain.SessionModeChat,
+		ProvisionState: domain.SessionProvisionProvisioning, Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
+		CreatedAt: now, UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := daemon("second", replacement.ID, &terminatingConversation{fakeConversation: newFakeConversation()}, "")
+	if got, _ := second.request(t, old); got != domain.ActivityStatusPending {
+		t.Fatalf("before the restart the old question is %s, so this test shows nothing", got)
+	}
+	own := second.leaveOpen(t, askuser.Question{Question: "And then?"})
+	second.svc.StopAll(ctx)
+
+	after := daemon("after", replacement.ID, keptAgent(), "thread-1")
+	if got, action := after.request(t, old); got != domain.ActivityStatusFailed || action != "" || after.svc.CanAnswer(replacement.ID, old) {
+		t.Errorf("the replaced orchestrator's question is %s as %q, answerable %v, want it expired", got, action, after.svc.CanAnswer(replacement.ID, old))
+	}
+	if got, _ := after.request(t, own); got != domain.ActivityStatusPending || !after.svc.CanAnswer(replacement.ID, own) {
+		t.Errorf("the new orchestrator's own question is %s, answerable %v", got, after.svc.CanAnswer(replacement.ID, own))
 	}
 }

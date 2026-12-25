@@ -202,8 +202,23 @@ func (c *Controller) restoreAskQuestions(ctx context.Context, rows ConversationR
 	// With no turn running, the end of the one that asked told the user of it.
 	announced := c.state != ports.ChatControllerBusy
 	c.mu.Unlock()
+	// A project's chat goes on under a new orchestrator, which starts after this.
+	contextStart := int64(0)
+	for _, activity := range rows.Activities {
+		if strings.HasPrefix(activity.ProviderItemID, domain.ConversationContextResetProviderItemID("")) {
+			contextStart = max(contextStart, activity.Sequence)
+		}
+	}
 	for _, activity := range rows.Activities {
 		if activity.Status != domain.ActivityStatusPending || !strings.HasPrefix(activity.RequestID, askRequestPrefix) {
+			continue
+		}
+		if activity.Sequence < contextStart {
+			// The agent that asked is gone, so its question has expired.
+			activity.Status = domain.ActivityStatusFailed
+			if err := c.store.UpsertActivity(ctx, c.conversation.ID, "", activity, c.now()); err != nil {
+				c.log.Warn("expire a replaced agent's question failed", "session", c.sessionID, "request", activity.RequestID, "error", err)
+			}
 			continue
 		}
 		if questionOvertaken(activity, rows) {
