@@ -53,6 +53,8 @@ type Filter struct {
 	store FilterStore
 	waker Waker
 	now   func() time.Time
+	// replyCatchUp updates the follow-ups a stored reply answers.
+	replyCatchUp ReplyCatchUp
 }
 
 // NewFilter constructs a Filter. now defaults to time.Now.
@@ -137,8 +139,18 @@ func (f *Filter) plainName(ctx context.Context, id domain.SessionID) string {
 	return string(id)
 }
 
+// SetReplyCatchUp runs catchUp before follow-ups are listed for a message, and leaves out those with the user while
+// it fails. The health loop reports the failure. Set it before the report coordinator starts.
+func (f *Filter) SetReplyCatchUp(catchUp ReplyCatchUp) {
+	f.replyCatchUp = catchUp
+}
+
 // DueEvents renders the project's follow-ups due by at; each closes once its message is sent.
 func (f *Filter) DueEvents(ctx context.Context, projectID domain.ProjectID, at time.Time) ([]reportsvc.DueEvent, error) {
+	holdUser := false
+	if f.replyCatchUp != nil {
+		holdUser = f.replyCatchUp(ctx, projectID) != nil
+	}
 	timers, err := f.store.ListDueOrchestratorTimers(ctx, at)
 	if err != nil {
 		return nil, err
@@ -153,7 +165,7 @@ func (f *Filter) DueEvents(ctx context.Context, projectID domain.ProjectID, at t
 			continue
 		}
 		if fu.ForUser() {
-			if UserFollowUpExhausted(fu) {
+			if holdUser || UserFollowUpExhausted(fu) {
 				continue
 			}
 			out = append(out, f.userDueEvent(fu, at))
