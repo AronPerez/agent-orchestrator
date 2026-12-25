@@ -327,10 +327,20 @@ ORDER BY r.created_at, r.id;
 UPDATE reports SET wake_key = sqlc.arg(wake_key)
 WHERE id IN (sqlc.slice(ids));
 
+-- The last done report of a session is its result, so it is never listed: open
+-- or ended, it stays, with its outputs, as long as the session row does. A later
+-- report is what marks that result superseded, so the newest report of a session
+-- with a done report is never listed either.
 -- name: ListRetainableReportIDs :many
-SELECT id FROM reports
-WHERE project_id = sqlc.arg(project_id) AND created_at < sqlc.arg(cutoff) AND delivery_state = 'acknowledged'
-ORDER BY created_at, id
+SELECT r.id FROM reports r
+WHERE r.project_id = sqlc.arg(project_id) AND r.created_at < sqlc.arg(cutoff) AND r.delivery_state = 'acknowledged'
+  AND NOT (r.state = 'done'
+    AND r.id = (SELECT d.id FROM reports d WHERE d.session_id = r.session_id AND d.state = 'done'
+      ORDER BY d.created_at DESC, d.id DESC LIMIT 1))
+  AND NOT (r.id = (SELECT l.id FROM reports l WHERE l.session_id = r.session_id
+      ORDER BY l.created_at DESC, l.id DESC LIMIT 1)
+    AND EXISTS (SELECT 1 FROM reports d WHERE d.session_id = r.session_id AND d.state = 'done'))
+ORDER BY r.created_at, r.id
 LIMIT sqlc.arg(row_limit);
 
 -- name: DeleteReportsByIDs :execrows
