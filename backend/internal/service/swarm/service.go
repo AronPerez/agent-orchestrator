@@ -8,11 +8,14 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
+	"github.com/aoagents/agent-orchestrator/backend/internal/observe/sentryobs"
 )
 
 const (
@@ -32,6 +35,8 @@ const (
 	// endHoldLimit is the longest a session working without a turn keeps a done
 	// goal open: nothing ages a chat session's "active".
 	endHoldLimit = 30 * time.Minute
+	// copyLimit is the longest a delete waits for the copy taken before it.
+	copyLimit = 5 * time.Second
 
 	taskDone   = "done"
 	taskFailed = "failed"
@@ -45,6 +50,8 @@ var ErrSessionGone = errors.New("the session no longer exists")
 
 var errNewWorkers = errors.New("workers kept appearing while the goal was read")
 
+var errCopied = errors.New("a worker was copied before its delete while the goal was read")
+
 // Reader reads a goal or one of its workers as `ao task status` does.
 type Reader interface {
 	Goal(ctx context.Context, session domain.SessionID, turn string) (domain.TaskStatus, error)
@@ -56,7 +63,7 @@ type Store interface {
 	ListSwarms(ctx context.Context, filter domain.SwarmFilter) ([]domain.Swarm, error)
 	CountSwarms(ctx context.Context, filter domain.SwarmFilter) (int64, error)
 	ListUnsettledSwarms(ctx context.Context) ([]domain.Swarm, error)
-	SaveSwarm(ctx context.Context, swarm domain.Swarm, sessions []domain.SessionID, retries int64) error
+	SaveSwarm(ctx context.Context, swarm domain.Swarm, was domain.SwarmState, sessions []domain.SessionID, retries int64) error
 	SwarmRetryCount(ctx context.Context, sessions []domain.SessionID) (int64, error)
 	SwarmChildren(ctx context.Context, project domain.ProjectID, parent domain.SessionID) ([]domain.SessionID, error)
 	SwarmTurns(ctx context.Context, turnIDs []string) (map[string]domain.SwarmTurn, error)
@@ -98,6 +105,14 @@ type Service struct {
 	attaching func(domain.SessionRecord) bool
 	// seen is touched by Sweep alone.
 	seen map[string]readMark
+	// copyMu orders the two writers of a record. copies counts the workers
+	// copied before a delete: a reading listed before one is not saved.
+	copyMu sync.Mutex
+	copies atomic.Int64
+	// pressMu makes a press's marks and their count one step. pressed counts,
+	// by turn, the presses that rely on the mark a press made.
+	pressMu sync.Mutex
+	pressed map[string]int
 }
 
 type readMark struct {
@@ -132,7 +147,10 @@ func New(deps Deps) *Service {
 	if deps.Attaching == nil {
 		deps.Attaching = func(domain.SessionRecord) bool { return false }
 	}
-	return &Service{store: deps.Store, reader: deps.Reader, now: deps.Now, log: deps.Log, attaching: deps.Attaching, seen: map[string]readMark{}}
+	return &Service{
+		store: deps.Store, reader: deps.Reader, now: deps.Now, log: deps.Log, attaching: deps.Attaching,
+		seen: map[string]readMark{}, pressed: map[string]int{},
+	}
 }
 
 // List returns a page of the recorded swarms, newest first. A calling session
@@ -219,6 +237,7 @@ func (s *Service) Run(ctx context.Context) {
 
 // Sweep updates every unsettled swarm something has happened to.
 func (s *Service) Sweep(ctx context.Context) error {
+	copies := s.copies.Load() // before the records are listed
 	swarms, err := s.store.ListUnsettledSwarms(ctx)
 	if err != nil {
 		return err
@@ -226,7 +245,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 	var failures []error
 	seen := make(map[string]readMark, len(swarms))
 	for _, swarm := range swarms {
-		mark, err := s.update(ctx, swarm)
+		mark, err := s.update(ctx, swarm, copies)
 		if err != nil {
 			failures = append(failures, errors.Errorf("swarm %s: %w", swarm.ID, err))
 		}
@@ -236,7 +255,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-func (s *Service) update(ctx context.Context, swarm domain.Swarm) (readMark, error) {
+func (s *Service) update(ctx context.Context, swarm domain.Swarm, copies int64) (readMark, error) {
 	now := s.now()
 	open := swarm.State == domain.SwarmOpen
 	last, known := s.seen[swarm.ID]
@@ -266,10 +285,13 @@ func (s *Service) update(ctx context.Context, swarm domain.Swarm) (readMark, err
 		return last, nil
 	}
 	mark := readMark{facts: facts, at: now, looked: now, attaching: attaching}
-	mark.holding, err = s.readAndSave(ctx, swarm, sessions, last.holding, attaching)
+	mark.holding, err = s.readAndSave(ctx, swarm, sessions, last.holding, attaching, copies)
+	// Nothing was saved. No facts, so the next sweep reads it again.
 	if errors.Is(err, errNewWorkers) {
-		// No facts, so the next sweep reads it again.
 		return readMark{holding: holding{workedAt: last.workedAt}}, nil
+	}
+	if errors.Is(err, errCopied) {
+		return readMark{holding: last.holding}, nil
 	}
 	if err != nil {
 		mark.failed, mark.holding = err.Error(), last.holding
@@ -289,10 +311,11 @@ func (s *Service) look(ctx context.Context, swarm domain.Swarm, sessions []domai
 	return facts, attaching, err
 }
 
-// readAndSave saves a reading unless a retry may have overtaken it. A holder or
-// worker the reading itself found has not had its retries counted, so it is read
-// again. held and attaching are passed to read, and its answer returned.
-func (s *Service) readAndSave(ctx context.Context, swarm domain.Swarm, sessions []domain.SessionID, held holding, attaching bool) (holding, error) {
+// readAndSave saves a reading unless a retry or a copy taken before a delete may
+// have overtaken it. A holder or worker the reading itself found has not had its
+// retries counted, so it is read again. held and attaching are passed to read,
+// and its answer returned.
+func (s *Service) readAndSave(ctx context.Context, swarm domain.Swarm, sessions []domain.SessionID, held holding, attaching bool, copies int64) (holding, error) {
 	for range 2 {
 		retries, err := s.store.SwarmRetryCount(ctx, sessions)
 		if err != nil {
@@ -317,10 +340,20 @@ func (s *Service) readAndSave(ctx context.Context, swarm domain.Swarm, sessions 
 			}
 		}
 		if len(sessions) == counted {
-			return next, s.store.SaveSwarm(ctx, reading, sessions, retries)
+			return next, s.save(ctx, reading, swarm.State, sessions, retries, copies)
 		}
 	}
 	return holding{}, errNewWorkers
+}
+
+// save stores a reading unless a worker was copied since its records were listed.
+func (s *Service) save(ctx context.Context, reading domain.Swarm, was domain.SwarmState, sessions []domain.SessionID, retries, copies int64) error {
+	s.copyMu.Lock()
+	defer s.copyMu.Unlock()
+	if s.copies.Load() != copies {
+		return errCopied
+	}
+	return s.store.SaveSwarm(ctx, reading, was, sessions, retries)
 }
 
 // goalRead is one reading of a goal, shared by the steps that record it.
@@ -658,11 +691,7 @@ func (s *Service) readWorkers(ctx context.Context, swarm *domain.Swarm, goal goa
 	members := startedMembers(swarm.Workers, goal.holder)
 	for i := range swarm.Workers {
 		worker := &swarm.Workers[i]
-		if worker.Reused || worker.SessionID == "" {
-			continue
-		}
-		// An ended swarm still reads a worker that joined late and has no state yet.
-		if !open && worker.State != "" && worker.State != domain.SwarmWorkerWorking {
+		if !stillRead(*worker, open) {
 			continue
 		}
 		turn, err := s.readWorker(ctx, worker)
@@ -678,6 +707,15 @@ func (s *Service) readWorkers(ctx context.Context, swarm *domain.Swarm, goal goa
 		}
 	}
 	return finished, nil
+}
+
+// stillRead reports a worker a reading of its record looks at. An ended swarm
+// still reads a worker that joined late and has no state yet.
+func stillRead(worker domain.SwarmWorker, open bool) bool {
+	if worker.Reused || worker.SessionID == "" {
+		return false
+	}
+	return open || worker.State == "" || worker.State == domain.SwarmWorkerWorking
 }
 
 func (s *Service) readWorker(ctx context.Context, worker *domain.SwarmWorker) (domain.SwarmTurn, error) {
@@ -848,6 +886,50 @@ func (s *Service) settle(swarm *domain.Swarm, goal goalRead, workersFinished tim
 	swarm.EndedAt = &ended
 }
 
+// CopyBeforeDelete records what a worker about to be permanently deleted did,
+// in each record that still reads it. The delete goes on whatever happens here.
+// The delete's context is not used: the record is the daemon's own, and what the
+// caller may read must not limit it.
+func (s *Service) CopyBeforeDelete(_ context.Context, id domain.SessionID) {
+	defer sentryobs.RecoverBackground()
+	ctx, cancel := context.WithTimeout(context.Background(), copyLimit)
+	defer cancel()
+	s.copyMu.Lock()
+	defer s.copyMu.Unlock()
+	swarms, err := s.store.ListUnsettledSwarms(ctx)
+	if err != nil {
+		s.log.Warn("worker not recorded before its delete", "session", id, "error", err)
+		return
+	}
+	for _, swarm := range swarms {
+		at := workerAt(&swarm, id)
+		if at < 0 || !stillRead(swarm.Workers[at], swarm.State == domain.SwarmOpen) {
+			continue
+		}
+		s.copies.Add(1)
+		if err := s.copyDeleted(ctx, swarm, at); err != nil {
+			s.log.Warn("worker not recorded before its delete", "session", id, "swarm", swarm.ID, "error", err)
+		}
+	}
+}
+
+// copyDeleted reads the worker at index at into its record and saves it.
+func (s *Service) copyDeleted(ctx context.Context, swarm domain.Swarm, at int) error {
+	goal, err := s.readGoal(ctx, swarm)
+	if err != nil {
+		return err
+	}
+	worker := &swarm.Workers[at]
+	if _, err := s.readWorker(ctx, worker); err != nil {
+		return err
+	}
+	if err := s.copyWorker(ctx, worker, goal, startedMembers(swarm.Workers, goal.holder)); err != nil {
+		return err
+	}
+	// No retries to count: the record's state alone says a retry reopened it.
+	return s.store.SaveSwarm(ctx, swarm, swarm.State, nil, 0)
+}
+
 // Press is one press of Stop, of a queued goal's removal or of ending a session.
 type Press struct {
 	// Turn names the one queued turn being removed.
@@ -857,11 +939,14 @@ type Press struct {
 }
 
 // Press marks the turns a press is about to end, before it ends them, so no
-// reading finds them ended and unmarked. The returned call takes the marks
-// back, and is made only if the press did not work.
+// reading finds them ended and unmarked. The returned call takes the press back,
+// and is made only if the press did not work. A mark is removed once every press
+// that relies on it is taken back.
 func (s *Service) Press(ctx context.Context, by, session domain.SessionID, press Press) (undo func()) {
+	s.pressMu.Lock()
+	defer s.pressMu.Unlock()
 	turns := []string{press.Turn}
-	var marked []string
+	var marked, held []string
 	var err error
 	if press.Turn == "" {
 		turns, err = s.store.SwarmStopTargets(ctx, session, press.RunningOnly)
@@ -872,11 +957,30 @@ func (s *Service) Press(ctx context.Context, by, session domain.SessionID, press
 	if err != nil {
 		s.log.Warn("stop not recorded", "session", session, "error", err)
 	}
+	for _, turn := range marked {
+		delete(s.pressed, turn) // a new mark: earlier presses counted another one
+	}
+	for _, turn := range turns {
+		if slices.Contains(marked, turn) || s.pressed[turn] > 0 {
+			s.pressed[turn]++
+			held = append(held, turn)
+		}
+	}
 	return func() {
-		if len(marked) == 0 {
+		s.pressMu.Lock()
+		defer s.pressMu.Unlock()
+		var unmark []string
+		for _, turn := range held {
+			s.pressed[turn]--
+			if s.pressed[turn] <= 0 {
+				delete(s.pressed, turn)
+				unmark = append(unmark, turn)
+			}
+		}
+		if len(unmark) == 0 {
 			return
 		}
-		if err := s.store.UnmarkTurnsStopped(context.WithoutCancel(ctx), marked); err != nil {
+		if err := s.store.UnmarkTurnsStopped(context.WithoutCancel(ctx), unmark); err != nil {
 			s.log.Warn("refused stop still recorded", "session", session, "error", err)
 		}
 	}

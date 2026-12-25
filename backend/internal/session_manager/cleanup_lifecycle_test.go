@@ -581,6 +581,27 @@ func TestDeleteSession_FlushesUsageBeforeTheRecordGoes(t *testing.T) {
 	}
 }
 
+func TestDeleteSession_CopiesBeforeTheRecordGoes(t *testing.T) {
+	m, st, _, _ := newManager()
+	seedTerminal(st, "mer-1", domain.SessionMetadata{})
+	var copied []domain.SessionID
+	m.SetBeforeDelete(func(_ context.Context, id domain.SessionID) {
+		if _, ok := st.sessions[id]; ok {
+			copied = append(copied, id)
+		}
+	})
+	st.sessions["mer-2"] = mkLive("mer-2")
+	if err := m.DeleteSession(ctx, "mer-2", false); !errors.Is(err, ErrSessionNotTerminated) {
+		t.Fatalf("DeleteSession of a live session = %v", err)
+	}
+	if err := m.DeleteSession(ctx, "mer-1", false); err != nil {
+		t.Fatalf("DeleteSession = %v", err)
+	}
+	if !slices.Equal(copied, []domain.SessionID{"mer-1"}) {
+		t.Fatalf("copied before delete = %v, want only the deleted session", copied)
+	}
+}
+
 type usageFlusherFunc func(context.Context)
 
 func (f usageFlusherFunc) Flush(ctx context.Context) { f(ctx) }

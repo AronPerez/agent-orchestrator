@@ -597,6 +597,9 @@ func (m *Manager) DeleteSession(ctx context.Context, id domain.SessionID, cleanu
 	if err := m.deleteSubagents(ctx, rec, cleanup); err != nil {
 		return errors.Errorf("delete %s: %w", id, err)
 	}
+	if copyOut := m.beforeDelete.Load(); copyOut != nil {
+		(*copyOut)(ctx, id)
+	}
 	deleted, err := deleter.DeleteTerminatedSession(ctx, id)
 	if err != nil {
 		return errors.Errorf("delete %s: %w", id, err)

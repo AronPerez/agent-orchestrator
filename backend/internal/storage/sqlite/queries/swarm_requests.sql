@@ -90,12 +90,14 @@ WHERE state = 'open' OR workers_json LIKE '%"state":"working"%'
 ORDER BY requested_at;
 
 -- name: UpdateSwarmRequest :exec
+-- was is the state the reading began from. A record a retry has reopened since
+-- is left as it is, and read again.
 UPDATE swarm_requests
 SET recipient_session_id = sqlc.arg(recipient_session_id), state = sqlc.arg(state), reason = sqlc.arg(reason),
     reason_code = sqlc.arg(reason_code),
     stopped_by_session_id = sqlc.arg(stopped_by_session_id), result = sqlc.arg(result),
     workers_json = sqlc.arg(workers_json), ended_at = sqlc.arg(ended_at)
-WHERE id = sqlc.arg(id);
+WHERE id = sqlc.arg(id) AND state = sqlc.arg(was);
 
 -- name: SelectSwarmTurns :many
 SELECT id, handled_by_session_id, state, requested_at, started_at, completed_at, stopped_at, stopped_by_session_id
@@ -103,9 +105,10 @@ FROM conversation_turns
 WHERE id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j);
 
 -- name: SelectSwarmStopTargets :many
+-- Marked ones too: a second press relies on the mark the first one made.
 SELECT id, state FROM conversation_turns
 WHERE handled_by_session_id = sqlc.arg(session_id) AND handled_by_review_id IS NULL
-  AND state IN ('running', 'queued') AND stopped_at IS NULL;
+  AND state IN ('running', 'queued');
 
 -- name: MarkSwarmTurnsStopped :many
 UPDATE conversation_turns
@@ -206,14 +209,34 @@ SET state = 'open', ended_at = NULL, reason = '', reason_code = '', stopped_by_s
 WHERE state IN ('failed', 'stopped')
   AND turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j);
 
+-- name: SelectSwarmStartingTurns :many
+-- The turns that started a session: the one whose entry records the spawn, and
+-- the one that queued it.
+SELECT CAST(a.turn_id AS TEXT) FROM conversation_activities AS a
+WHERE a.provider_item_id = 'ao-action:session.spawned:' || CAST(sqlc.arg(session_id) AS TEXT)
+  -- The literal term lets SQLite use the partial index on the item.
+  AND a.provider_item_id <> '' AND a.turn_id IS NOT NULL
+UNION
+SELECT b.origin_turn_id FROM backlog_tasks AS b
+WHERE b.session_id = CAST(sqlc.arg(session_id) AS TEXT) AND b.origin_turn_id <> '';
+
 -- name: ReopenSwarmsForWorkerRetry :exec
+-- A failed record is followed again for a worker it lists, and for one the next
+-- reading would list: one started by the goal's turn or a retry of it, or by a
+-- turn that a listed worker's report reached.
 UPDATE swarm_requests
 SET state = 'open', ended_at = NULL, reason = '', reason_code = ''
 WHERE state = 'failed'
-  AND EXISTS (
-    SELECT 1 FROM json_each(swarm_requests.workers_json) AS w
-    WHERE json_extract(w.value, '$.sessionId') = CAST(sqlc.arg(session_id) AS TEXT)
-      AND json_extract(w.value, '$.reused') IS NULL);
+  AND (EXISTS (
+         SELECT 1 FROM json_each(swarm_requests.workers_json) AS w
+         WHERE json_extract(w.value, '$.sessionId') = CAST(sqlc.arg(session_id) AS TEXT)
+           AND json_extract(w.value, '$.reused') IS NULL)
+    OR swarm_requests.turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(starting_turn_ids) AS TEXT)) AS j)
+    OR EXISTS (
+         SELECT 1 FROM json_each(swarm_requests.workers_json) AS w
+         JOIN reports AS r ON r.session_id = json_extract(w.value, '$.sessionId')
+         WHERE json_extract(w.value, '$.reused') IS NULL
+           AND r.delivered_turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(starting_turn_ids) AS TEXT)) AS j)));
 
 -- name: CountSwarmSubagents :one
 SELECT COUNT(*) FROM sessions WHERE parent_session_id = sqlc.arg(session_id) AND kind = 'subagent';

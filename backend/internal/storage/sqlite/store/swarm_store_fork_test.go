@@ -39,7 +39,7 @@ func TestSwarmsOfAChatIncludeAGoalThatMovedOn(t *testing.T) {
 	}
 	moved := swarms[0]
 	moved.RecipientSessionID = newer
-	if err := s.SaveSwarm(ctx, moved, nil, 0); err != nil {
+	if err := s.SaveSwarm(ctx, moved, moved.State, nil, 0); err != nil {
 		t.Fatalf("move the goal: %v", err)
 	}
 

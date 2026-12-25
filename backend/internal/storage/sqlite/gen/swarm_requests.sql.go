@@ -350,14 +350,28 @@ const reopenSwarmsForWorkerRetry = `-- name: ReopenSwarmsForWorkerRetry :exec
 UPDATE swarm_requests
 SET state = 'open', ended_at = NULL, reason = '', reason_code = ''
 WHERE state = 'failed'
-  AND EXISTS (
-    SELECT 1 FROM json_each(swarm_requests.workers_json) AS w
-    WHERE json_extract(w.value, '$.sessionId') = CAST(?1 AS TEXT)
-      AND json_extract(w.value, '$.reused') IS NULL)
+  AND (EXISTS (
+         SELECT 1 FROM json_each(swarm_requests.workers_json) AS w
+         WHERE json_extract(w.value, '$.sessionId') = CAST(?1 AS TEXT)
+           AND json_extract(w.value, '$.reused') IS NULL)
+    OR swarm_requests.turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?2 AS TEXT)) AS j)
+    OR EXISTS (
+         SELECT 1 FROM json_each(swarm_requests.workers_json) AS w
+         JOIN reports AS r ON r.session_id = json_extract(w.value, '$.sessionId')
+         WHERE json_extract(w.value, '$.reused') IS NULL
+           AND r.delivered_turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?2 AS TEXT)) AS j)))
 `
 
-func (q *Queries) ReopenSwarmsForWorkerRetry(ctx context.Context, sessionID string) error {
-	_, err := q.db.ExecContext(ctx, reopenSwarmsForWorkerRetry, sessionID)
+type ReopenSwarmsForWorkerRetryParams struct {
+	SessionID       string
+	StartingTurnIds string
+}
+
+// A failed record is followed again for a worker it lists, and for one the next
+// reading would list: one started by the goal's turn or a retry of it, or by a
+// turn that a listed worker's report reached.
+func (q *Queries) ReopenSwarmsForWorkerRetry(ctx context.Context, arg ReopenSwarmsForWorkerRetryParams) error {
+	_, err := q.db.ExecContext(ctx, reopenSwarmsForWorkerRetry, arg.SessionID, arg.StartingTurnIds)
 	return err
 }
 
@@ -620,6 +634,41 @@ func (q *Queries) SelectSwarmSessionFacts(ctx context.Context, sessionIds string
 	return items, nil
 }
 
+const selectSwarmStartingTurns = `-- name: SelectSwarmStartingTurns :many
+SELECT CAST(a.turn_id AS TEXT) FROM conversation_activities AS a
+WHERE a.provider_item_id = 'ao-action:session.spawned:' || CAST(?1 AS TEXT)
+  -- The literal term lets SQLite use the partial index on the item.
+  AND a.provider_item_id <> '' AND a.turn_id IS NOT NULL
+UNION
+SELECT b.origin_turn_id FROM backlog_tasks AS b
+WHERE b.session_id = CAST(?1 AS TEXT) AND b.origin_turn_id <> ''
+`
+
+// The turns that started a session: the one whose entry records the spawn, and
+// the one that queued it.
+func (q *Queries) SelectSwarmStartingTurns(ctx context.Context, sessionID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmStartingTurns, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var a_turn_id string
+		if err := rows.Scan(&a_turn_id); err != nil {
+			return nil, err
+		}
+		items = append(items, a_turn_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const selectSwarmSteersFrom = `-- name: SelectSwarmSteersFrom :many
 SELECT t.handled_by_session_id, a.created_at
 FROM sessions AS s
@@ -722,7 +771,7 @@ func (q *Queries) SelectSwarmSteersTo(ctx context.Context, sessionID domain.Sess
 const selectSwarmStopTargets = `-- name: SelectSwarmStopTargets :many
 SELECT id, state FROM conversation_turns
 WHERE handled_by_session_id = ?1 AND handled_by_review_id IS NULL
-  AND state IN ('running', 'queued') AND stopped_at IS NULL
+  AND state IN ('running', 'queued')
 `
 
 type SelectSwarmStopTargetsRow struct {
@@ -730,6 +779,7 @@ type SelectSwarmStopTargetsRow struct {
 	State domain.TurnState
 }
 
+// Marked ones too: a second press relies on the mark the first one made.
 func (q *Queries) SelectSwarmStopTargets(ctx context.Context, sessionID domain.SessionID) ([]SelectSwarmStopTargetsRow, error) {
 	rows, err := q.db.QueryContext(ctx, selectSwarmStopTargets, sessionID)
 	if err != nil {
@@ -872,7 +922,7 @@ SET recipient_session_id = ?1, state = ?2, reason = ?3,
     reason_code = ?4,
     stopped_by_session_id = ?5, result = ?6,
     workers_json = ?7, ended_at = ?8
-WHERE id = ?9
+WHERE id = ?9 AND state = ?10
 `
 
 type UpdateSwarmRequestParams struct {
@@ -885,8 +935,11 @@ type UpdateSwarmRequestParams struct {
 	WorkersJson        string
 	EndedAt            sql.NullTime
 	ID                 string
+	Was                string
 }
 
+// was is the state the reading began from. A record a retry has reopened since
+// is left as it is, and read again.
 func (q *Queries) UpdateSwarmRequest(ctx context.Context, arg UpdateSwarmRequestParams) error {
 	_, err := q.db.ExecContext(ctx, updateSwarmRequest,
 		arg.RecipientSessionID,
@@ -898,6 +951,7 @@ func (q *Queries) UpdateSwarmRequest(ctx context.Context, arg UpdateSwarmRequest
 		arg.WorkersJson,
 		arg.EndedAt,
 		arg.ID,
+		arg.Was,
 	)
 	return err
 }

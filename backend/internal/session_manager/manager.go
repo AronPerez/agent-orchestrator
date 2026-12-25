@@ -545,6 +545,7 @@ type Manager struct {
 	chatRouteMu         sync.Mutex
 	chatRouteSeq        map[domain.SessionID]uint64
 	usageFlusher        UsageFlusher
+	beforeDelete        atomic.Pointer[func(context.Context, domain.SessionID)]
 	importArchive       ImportArchiveRefresher
 	branchStates        BranchStateRecorder
 	// messenger is a sessionguard.Guard wrapping the raw messenger, so every
@@ -1143,6 +1144,12 @@ type UsageFlusher interface {
 // SetUsageFlusher completes daemon wiring before request handling begins.
 func (m *Manager) SetUsageFlusher(flusher UsageFlusher) {
 	m.usageFlusher = flusher
+}
+
+// SetBeforeDelete runs copyOut just before a permanent delete removes a
+// session's record. It may be set while deletes already run.
+func (m *Manager) SetBeforeDelete(copyOut func(context.Context, domain.SessionID)) {
+	m.beforeDelete.Store(&copyOut)
 }
 
 // SetBranchStateRecorder completes daemon wiring before request handling begins.
