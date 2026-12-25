@@ -1996,7 +1996,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		Wake:         cdcPipe.sessionChanges(),
 		IdleInterval: previewIdlePollInterval,
 	}).Start(ctx)
-	swarmDone := startSwarmRecord(ctx, swarmSvc, swarmReads, srv.Handler())
+	swarmDone := startSwarmRecord(ctx, swarmSvc, swarmReads, srv.Handler(), sessMgr)
 	_ = os.Unsetenv(browserruntime.RuntimeAddressEnv)
 	if ln, addr, err := browserruntime.Listen(cfg.RunFilePath); err != nil {
 		log.Warn("browser runtime: listener unavailable; agent browser control disabled", "err", err)
