@@ -7,7 +7,7 @@ import { swarmKey } from "./swarm-request";
 import { useSwarm } from "./useSwarm";
 
 /** A swarm from New task: the Swarm mode of its message box. */
-export function useNewTaskSwarm({ enabled, hostId, projectId, preparing, paused, composerRef, draftScope, heldAttachments, stagedFrom }: {
+export function useNewTaskSwarm({ enabled, hostId, projectId, preparing, paused, composerRef, draftScope, heldAttachments, stagedFrom, defaultAgent }: {
 	/** Whether this page's project can take a swarm at all. */
 	enabled: boolean;
 	hostId?: string;
@@ -21,6 +21,8 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, preparing, paused,
 	heldAttachments: FileAttachmentPayload[];
 	/** Where the writing box's staged files are read from. */
 	stagedFrom: { origin: string | undefined; sessionId: string | undefined };
+	/** The agent a new worker row starts with. */
+	defaultAgent?: string;
 }): { box: SwarmBox } {
 	return useSwarm({
 		requestKey: swarmKey(hostId, projectId),
@@ -33,5 +35,6 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, preparing, paused,
 		stagedFrom,
 		preparing,
 		paused,
+		defaultAgent,
 	});
 }

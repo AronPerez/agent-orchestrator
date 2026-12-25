@@ -1147,7 +1147,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 			{refreshError && !hostUnreachable ? <p role="alert" className="px-4 py-2 text-xs text-destructive">{refreshError}</p> : null}
 			{sideChatContainer ? createPortal(sideChats.panel, sideChatContainer) : null}
 			{accountSwitch.dialog}
-			<ChatSwarm session={session} hostId={hostId} unavailable={Boolean(newWorkDisabled) || savedCopy} composerRef={composerRef} assetBaseUrl={assetBaseUrl} onBox={setSwarmBox} />
+			<ChatSwarm session={session} hostId={hostId} unavailable={Boolean(newWorkDisabled) || savedCopy} composerRef={composerRef} assetBaseUrl={assetBaseUrl} latestSequence={renderSnapshot?.latestSequence} onBox={setSwarmBox} />
 			<ForkSessionContext.Provider value={session}>
 			<SwarmBoxContext.Provider value={swarmBox}>
 			<ChatWorkspace

@@ -1,29 +1,47 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import type { FileAttachmentPayload } from "../../hooks/useFileAttachments";
+import { isSupportedImageAttachment, type FileAttachment, type FileAttachmentPayload } from "../../hooks/useFileAttachments";
 import { useLatestCallback } from "../../hooks/useStable";
 import { useRemoteWorkspaces, useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
+import { agentLabel } from "../../lib/agent-options";
 import { getApiBaseUrl } from "../../lib/api-client";
-import { INLINE_ATTACHMENT_BYTES, readBlobAsBase64 } from "../../lib/attachment-uploads";
+import { INLINE_ATTACHMENT_BYTES, readBlobAsBase64, type OutgoingAttachment } from "../../lib/attachment-uploads";
 import { readChatSessionDraft, type ChatDraftAttachment, type ChatDraftScope } from "../../lib/chat-drafts";
 import { LOCAL_HOST } from "../../lib/hosts";
 import { sessionNavigateTarget } from "../../lib/navigate-to-session";
 import { useUiStore } from "../../stores/ui-store";
 import { findProjectOrchestrator } from "../../types/workspace";
 import type { ChatComposerHandle } from "../chat/ChatComposer";
-import { attachmentURL } from "../chat/messageAttachments";
+import { attachmentURL, labelInlineImages } from "../chat/messageAttachments";
+import { UnsentMessageStrip } from "../chat/UnsentMessageStrip";
 import { StartSwarmMenuItem } from "./StartSwarmMenuItem";
-import type { SwarmBox } from "./SwarmBoxContext";
-import { SwarmNotice } from "./SwarmNotice";
-import { checkSwarm, dropSwarmRequest, forgetSwarmRequest, setSwarmOn, setSwarmPlan, startSwarm, useSwarmStore, type SwarmCheckResult, type SwarmFile, type SwarmWorker } from "./swarm-request";
+import type { SwarmBox, SwarmCardView } from "./SwarmBoxContext";
+import { SwarmUsageLimit } from "./SwarmStrips";
+import { SwarmWorkerRows } from "./SwarmWorkerRows";
+import {
+	checkSwarm, dropSwarmRequest, forgetSwarmRequest, restoreSwarmRequest, retrySwarm, setSwarmOn, setSwarmWorkers, startSwarm, useSwarmStore,
+	type ReadStagedFile, type SwarmFile, type SwarmRequest, type SwarmWorker,
+} from "./swarm-request";
 import { useSwarmAvailability } from "./useSwarmAvailability";
 
 const NO_WORKERS: SwarmWorker[] = [];
+const NO_SENT: SwarmRequest[] = [];
 const BOX_RETRY_MS = 200;
+/** What a send took out of a box, by swarmKey: files not staged anywhere live only here. */
+const taken = new Map<string, FileAttachment[]>();
 
-/** One message box's swarm: its Swarm mode and the send. */
-export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId, composerRef, draftScope, heldAttachments, stagedFrom, preparing, paused }: {
+const restoredFile = ({ id, path, name, mimeType, bytes }: ChatDraftAttachment): FileAttachment => ({ id, name, mimeType, bytes, stagedPath: path });
+
+/** The goal as the card and the strip show it, with images named rather than pathed. */
+function shownGoal(request: SwarmRequest): string {
+	const images = request.boxFiles.filter((file) => isSupportedImageAttachment(file.mimeType)).map((file) => file.path);
+	return labelInlineImages(request.draftText, images);
+}
+
+/** One message box's swarm: its Swarm mode, the send, and what is known of it. */
+export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId, composerRef, draftScope, heldAttachments, stagedFrom, preparing, paused, latestSequence, defaultAgent }: {
+	/** By swarmKey. */
 	requestKey: string;
 	/** The chat asking; absent on New task. */
 	sourceSessionId?: string;
@@ -41,17 +59,24 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	stagedFrom: { origin: string | undefined; sessionId: string | undefined };
 	/** Files are still on their way into the box. */
 	preparing?: boolean;
+	/** The newest row of the asking chat, after which a sent goal stands. */
+	latestSequence?: number;
+	/** The agent a new worker row starts with. */
+	defaultAgent?: string;
 }) {
 	const { t } = useTranslation();
 	const navigate = useNavigate();
 	const request = useSwarmStore((state) => state.requests[requestKey]);
-	const sending = useSwarmStore((state) => state.sending[requestKey]);
-	const plan = useSwarmStore((state) => state.plans[requestKey]);
+	const busy = useSwarmStore((state) => state.busy[requestKey]);
+	const looked = useSwarmStore((state) => state.looked[requestKey]);
+	const sent = useSwarmStore((state) => state.sent[requestKey]) ?? NO_SENT;
+	const discarded = useSwarmStore((state) => state.discarded[requestKey]);
 	const local = useWorkspaceQuery({ enabled: !hostId }).data;
 	const remote = useRemoteWorkspaces().data;
 	const workspaces = (hostId ? remote?.filter((workspace) => workspace.hostId === hostId) : local) ?? [];
 	const orchestrator = findProjectOrchestrator(workspaces, projectId);
 	const draftId = draftScope.sessionId;
+	const workers = useSwarmStore((state) => state.workers[draftId]) ?? NO_WORKERS;
 	const saved = useSwarmStore((state) => Boolean(state.on[draftId]));
 	const on = saved && shown;
 	const { availability, terminal, confirm } = useSwarmAvailability({
@@ -60,47 +85,29 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		projectId,
 		orchestrator,
 	});
+	/** Why the last send was refused; empty when no reason was given. */
+	const [error, setError] = useState<string>();
 
-	const [checking, setChecking] = useState(false);
-	/** What the last check said of a message it did not find. */
-	const [checked, setChecked] = useState<{ clientMessageId: string; result: Exclude<SwarmCheckResult, "sent"> }>();
-
-	const confirmed = shown && !sending && request?.confirmed ? request : undefined;
-	const unanswered = shown && !sending && request && !request.confirmed ? request : undefined;
-	const checkResult = unanswered && checked?.clientMessageId === unanswered.clientMessageId ? checked.result : undefined;
-	// The orchestrator has the goal: the box is an ordinary one again.
-	const confirmedId = confirmed?.clientMessageId;
-	useEffect(() => {
-		if (confirmedId) setSwarmOn(draftId, false);
-	}, [confirmedId, draftId]);
-
-	// What was sent leaves the box, and the request is done with. The box may be
-	// holding a recalled or queued message just then, and leaves it without drawing
-	// this again.
-	useEffect(() => {
-		if (!confirmed) return;
-		const clear = () => {
-			if (composerRef.current?.clearSent?.(confirmed.draftText, confirmed.boxFileIds ?? [])) forgetSwarmRequest(requestKey);
-		};
-		clear();
-		const timer = window.setInterval(clear, BOX_RETRY_MS);
-		return () => window.clearInterval(timer);
-	}, [composerRef, confirmed, requestKey]);
+	/** A file read from the chat it is staged in. */
+	const readStaged: ReadStagedFile = async (sessionId, { path, name, mimeType }) => {
+		const origin = hostId ? stagedFrom.origin : stagedFrom.origin ?? getApiBaseUrl();
+		const unreadable = new Error(t("chat.draft.readAttachmentFailed"));
+		if (origin === undefined) throw unreadable;
+		// Raw, or the service answers for a Markdown file with a page made from it.
+		const response = await fetch(`${attachmentURL(origin, sessionId, path)}?raw=true`).catch(() => undefined);
+		if (!response?.ok) throw unreadable;
+		const blob = await response.blob();
+		const file: Omit<OutgoingAttachment, "data"> = { mimeType, name };
+		// As the message box does: a large file is uploaded, not put in the request.
+		return blob.size > INLINE_ATTACHMENT_BYTES ? { ...file, data: "", file: blob } : { ...file, data: await readBlobAsBase64(blob) };
+	};
 
 	const stagedFile = (attachment: ChatDraftAttachment): SwarmFile => ({
 		path: attachment.path,
 		mimeType: attachment.mimeType,
 		read: async () => {
-			const origin = hostId ? stagedFrom.origin : stagedFrom.origin ?? getApiBaseUrl();
-			const unreadable = new Error(t("chat.draft.readAttachmentFailed"));
-			if (origin === undefined || !stagedFrom.sessionId) throw unreadable;
-			// Raw, or the service answers for a Markdown file with a page made from it.
-			const response = await fetch(`${attachmentURL(origin, stagedFrom.sessionId, attachment.path)}?raw=true`).catch(() => undefined);
-			if (!response?.ok) throw unreadable;
-			const blob = await response.blob();
-			const file = { mimeType: attachment.mimeType, name: attachment.name };
-			// As the message box does: a large file is uploaded, not put in the request.
-			return blob.size > INLINE_ATTACHMENT_BYTES ? { ...file, data: "", file: blob } : { ...file, data: await readBlobAsBase64(blob) };
+			if (!stagedFrom.sessionId) throw new Error(t("chat.draft.readAttachmentFailed"));
+			return readStaged(stagedFrom.sessionId, attachment);
 		},
 	});
 
@@ -114,90 +121,144 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		}
 		const draft = readChatSessionDraft(draftScope).composer;
 		if (!draft.text.trim()) return;
-		// The check found no sign of the last one, so this press takes its place.
-		if (checkResult === "missing") dropSwarmRequest(requestKey);
-		await startSwarm({
+		setError(undefined);
+		const result = await startSwarm({
 			hostId,
 			projectId,
 			sessionId: sourceSessionId,
 			confirm,
-			goal: draft.text,
 			draftText: draft.text,
-			boxFileIds: [...draft.attachments.map(({ id }) => id), ...(composerRef.current?.fileIds?.() ?? [])],
-			workers: useSwarmStore.getState().plans[requestKey]?.workers ?? NO_WORKERS,
+			workers: useSwarmStore.getState().workers[draftId] ?? NO_WORKERS,
 			files: [
 				...draft.attachments.map(stagedFile),
 				...(heldAttachments ?? []).map((held): SwarmFile => ({ mimeType: held.mimeType, read: async () => held })),
 			],
+			boxFiles: draft.attachments,
+			boxSessionId: stagedFrom.sessionId,
+			afterSequence: latestSequence,
+			take: () => {
+				const files = composerRef.current?.takeSent?.(draftId, draft.text);
+				if (!files) return false;
+				taken.set(requestKey, files);
+				// The box is an ordinary one again.
+				setSwarmOn(draftId, false);
+				setSwarmWorkers(draftId, []);
+				return true;
+			},
 		});
+		if (result.status === "unsaved") useUiStore.getState().showGlobalToast(t("chat.draft.saveFailed"), undefined, "error");
 	});
+
+	// Nothing was sent: the text, rows and files go back. The box may be holding a
+	// recalled or queued message just then, and leaves it without drawing this again.
+	const back = request?.back ? request : undefined;
+	useEffect(() => {
+		if (!back) return;
+		const put = () => {
+			if (useSwarmStore.getState().requests[requestKey] !== back) return;
+			const files = taken.get(requestKey) ?? back.boxFiles.map(restoredFile);
+			if (!composerRef.current?.putBack?.(draftId, back.draftText, files)) return;
+			taken.delete(requestKey);
+			setSwarmWorkers(draftId, [...back.workers, ...(useSwarmStore.getState().workers[draftId] ?? NO_WORKERS)]);
+			setSwarmOn(draftId, true);
+			setError(back.back?.error);
+			forgetSwarmRequest(requestKey);
+		};
+		put();
+		const timer = window.setInterval(put, BOX_RETRY_MS);
+		return () => window.clearInterval(timer);
+	}, [back, composerRef, draftId, requestKey]);
+
+	// A send that got no answer is looked for, with no press from anyone.
+	const unanswered = request && !request.back && !busy && request.orchestratorId && request.text !== undefined ? request : undefined;
+	useEffect(() => {
+		if (unanswered) void checkSwarm(requestKey, orchestrator?.id);
+	}, [unanswered, requestKey, orchestrator?.id]);
 
 	const turnOff = useLatestCallback(() => {
 		setSwarmOn(draftId, false);
-		// A failure belongs to the press that was turned down.
-		const held = useSwarmStore.getState().plans[requestKey];
-		if (held?.error !== undefined) setSwarmPlan(requestKey, { workers: held.workers });
+		// A refusal belongs to the press that was turned down.
+		setError(undefined);
 	});
 	const toggle = useLatestCallback(() => (on ? turnOff() : setSwarmOn(draftId, true)));
-
-	const check = useLatestCallback(async () => {
-		if (!unanswered) return;
-		setChecking(true);
-		try {
-			const result = await checkSwarm(requestKey, orchestrator?.id);
-			if (result !== "sent") setChecked({ clientMessageId: unanswered.clientMessageId, result });
-		} finally {
-			setChecking(false);
-		}
+	const retry = useLatestCallback(() => void retrySwarm(requestKey, orchestrator?.id, readStaged));
+	const discard = useLatestCallback(() => dropSwarmRequest(requestKey));
+	const undo = useLatestCallback(() => restoreSwarmRequest(requestKey));
+	const openOrchestrator = useLatestCallback(() => {
+		// The chat the goal was sent to, or the project's current one once that is gone.
+		const sentTo = request?.orchestratorId;
+		const target = workspaces.some((workspace) => workspace.sessions.some((session) => session.id === sentTo)) ? sentTo : orchestrator?.id;
+		if (target) void navigate(sessionNavigateTarget(projectId, target, hostId ?? LOCAL_HOST));
 	});
+	const focusGoal = useLatestCallback(() => composerRef.current?.focus());
 
-	const goToSession = useLatestCallback((sessionId: string) => void navigate(sessionNavigateTarget(projectId, sessionId, hostId ?? LOCAL_HOST)));
-	// The chat the message was sent to, or the project's current one once that is gone.
-	const orchestratorChat = workspaces.some((workspace) => workspace.sessions.some((session) => session.id === unanswered?.orchestratorId))
-		? unanswered?.orchestratorId
-		: orchestrator?.id;
-
-	// Out, or unanswered and not known to be lost.
-	const pending = Boolean(sending || (request && checkResult !== "missing"));
-	const toggleRow = on || (shown && availability !== "never");
-	const waiting = Boolean(paused || pending || availability === "loading");
+	// Out, unanswered, or still able to be brought back: one goal at a time.
+	const pending = Boolean(busy || request || discarded);
+	const toggleRow = on || (shown && (availability !== "never" || terminal));
+	const waiting = Boolean(paused || pending || availability === "loading" || (terminal && !on));
+	const terminalReason = terminal ? t("swarm.terminalOrchestrator") : undefined;
 	const menuItem = useMemo(
-		() => (toggleRow ? <StartSwarmMenuItem on={on} disabled={waiting} onSelect={toggle} /> : undefined),
-		[toggleRow, on, waiting, toggle],
+		() => (toggleRow ? <StartSwarmMenuItem on={on} disabled={waiting} reason={on ? undefined : terminalReason} onSelect={toggle} /> : undefined),
+		[toggleRow, on, waiting, terminalReason, toggle],
+	);
+	const rows = useMemo(
+		() => <SwarmWorkerRows draftId={draftId} hostId={hostId} defaultAgent={defaultAgent || "codex"} onDone={focusGoal} />,
+		[draftId, hostId, defaultAgent, focusGoal],
 	);
 
-	// With nothing out, the box says what stands in the way.
-	const idle = on && !sending && !request;
-	const error = idle ? plan?.error : undefined;
-	const inTerminal = idle && terminal;
-	const sendingNow = shown && Boolean(sending);
-	const openable = checkResult === "unknown" ? orchestratorChat : undefined;
-	const unansweredId = unanswered?.clientMessageId;
-	const notice = useMemo(
-		() => (sendingNow || unansweredId || inTerminal || error !== undefined ? (
-			<SwarmNotice
-				sending={sendingNow}
-				terminal={inTerminal}
-				unanswered={Boolean(unansweredId)}
-				error={error}
-				checkResult={checkResult}
-				checking={checking}
-				onCheck={check}
-				onDiscard={() => dropSwarmRequest(requestKey)}
-				onOpenOrchestrator={openable ? () => goToSession(openable) : undefined}
+	const unfinished = discarded ?? (request && !request.back ? request : undefined);
+	const lost = unfinished && looked?.clientMessageId === unfinished.clientMessageId ? looked : undefined;
+	const status: SwarmCardView["status"] = discarded ? "discarded"
+		: busy || !unanswered ? "sending"
+		: lost?.missing ? "notDelivered" : "noReply";
+	const droppable = !discarded && Boolean(lost);
+	const cards = useMemo(() => {
+		// New task has no chat of its own to show a card in.
+		if (!sourceSessionId) return [];
+		const view = (of: SwarmRequest, state: SwarmCardView["status"], canDrop = false): SwarmCardView => ({
+			id: of.clientMessageId, status: state, droppable: canDrop, goal: shownGoal(of),
+			workers: of.workers, createdAt: of.createdAt, afterSequence: of.afterSequence,
+		});
+		const delivered = sent.map((of) => view(of, "sent"));
+		return unfinished ? [...delivered, view(unfinished, status, droppable)] : delivered;
+	}, [sourceSessionId, sent, unfinished, status, droppable]);
+
+	const limitedId = on && orchestrator?.lastTurnFailure?.usageLimited ? orchestrator.id : undefined;
+	const limitedTurnId = orchestrator?.lastTurnFailure?.turnId;
+	const stripRequest = sourceSessionId ? undefined : unfinished;
+	const limit = useMemo(
+		() => (limitedId ? <SwarmUsageLimit orchestratorId={limitedId} turnId={limitedTurnId} hostId={hostId} /> : null),
+		[limitedId, limitedTurnId, hostId],
+	);
+	const strip = useMemo(() => {
+		if (!stripRequest) return null;
+		if (status === "discarded") return <UnsentMessageStrip discarded onUndo={undo} />;
+		return (
+			<UnsentMessageStrip
+				text={[shownGoal(stripRequest), ...stripRequest.workers.map((worker) => `${agentLabel(worker.agent)} · ${worker.task}`)].join("\n")}
+				attachmentCount={stripRequest.boxFiles.length}
+				sending={status === "sending"}
+				retryDisabled={false}
+				onRetry={retry}
+				onDiscard={droppable ? discard : undefined}
+				label={status === "noReply" ? t("swarm.noReply") : undefined}
 			/>
-		) : null),
-		[sendingNow, unansweredId, inTerminal, error, checkResult, checking, openable, requestKey, check, goToSession],
-	);
+		);
+	}, [stripRequest, status, droppable, retry, discard, undo, t]);
 
+	const unwritten = workers.some((worker) => !worker.task.trim());
+	const sendTitle = terminalReason ?? (unwritten ? t("swarm.describeTasks")
+		: workers.length > 0 ? t("swarm.sendAndStartWith", { count: workers.length }) : t("swarm.sendAndStart"));
+	const sendOff = on && (terminal || unwritten);
 	// A Swarm mode saved on a draft may no longer be usable here, or not be known to be yet.
 	const blocked = Boolean(preparing || paused || pending || availability !== "ready");
+	const refusal = on && error !== undefined ? error || t("chat.draft.prepareFailed") : undefined;
 	// A saved mode this box does not show, as in an ended chat. An ordinary send
 	// that takes the draft turns it off, or it would return over an empty box.
 	const dropUnshown = useMemo(() => (saved && !shown ? () => setSwarmOn(draftId, false) : undefined), [saved, shown, draftId]);
 	const box = useMemo<SwarmBox>(
-		() => ({ draftSessionId: draftId, on, blocked, send, turnOff, menuItem, notice, dropUnshown }),
-		[draftId, on, blocked, send, turnOff, menuItem, notice, dropUnshown],
+		() => ({ draftSessionId: draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, error: refusal, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown }),
+		[draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, refusal, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown],
 	);
 
 	return { box };

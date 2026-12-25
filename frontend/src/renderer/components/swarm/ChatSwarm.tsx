@@ -14,13 +14,15 @@ import { useSwarm } from "./useSwarm";
  * A component of its own, so that following the session list redraws this and
  * not the whole chat screen.
  */
-export function ChatSwarm({ session, hostId, unavailable, composerRef, assetBaseUrl, onBox }: {
+export function ChatSwarm({ session, hostId, unavailable, composerRef, assetBaseUrl, latestSequence, onBox }: {
 	session: WorkspaceSession;
 	hostId?: string;
 	/** The chat takes no new work just now. */
 	unavailable: boolean;
 	composerRef: RefObject<ChatComposerHandle | null>;
 	assetBaseUrl?: string;
+	/** The chat's newest row. */
+	latestSequence?: number;
 	onBox: (box: SwarmBox) => void;
 }) {
 	const eligible = !session.cloud && session.mode !== "tui" && sessionIsActive(session) &&
@@ -38,6 +40,8 @@ export function ChatSwarm({ session, hostId, unavailable, composerRef, assetBase
 		// The chat box's own saved draft.
 		draftScope: { sessionId: uiSessionId, incarnation: session.createdAt ?? uiSessionId },
 		stagedFrom: { origin: assetBaseUrl, sessionId: session.id },
+		latestSequence,
+		defaultAgent: session.provider,
 	});
 
 	useEffect(() => onBox(box), [box, onBox]);

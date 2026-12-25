@@ -146,7 +146,7 @@ it("says why Send is held in Swarm mode while the chat's host is away", async ()
 	const field = await screen.findByRole("combobox", { name: "Message the agent" });
 	await act(async () => { await disconnectHost("box-a"); });
 	await typeInLexicalEditor(field, "Shorten the titles.");
-	const send = screen.getByRole("button", { name: "Send message" });
+	const send = screen.getByRole("button", { name: "Send and start swarm" });
 	expect(send).toBeDisabled();
 
 	await userEvent.hover(send.parentElement!);

@@ -12,7 +12,7 @@ import { TooltipProvider } from "../ui/tooltip";
 import { purgeFileAttachments, type FileAttachmentPayload } from "../../hooks/useFileAttachments";
 import { SwarmBoxContext } from "./SwarmBoxContext";
 import { OptionMenu, OptionMenuContent, OptionMenuTrigger } from "../ui/option-menu";
-import { useSwarmStore } from "./swarm-request";
+import { useSwarmStore, type SwarmRequest } from "./swarm-request";
 import { useNewTaskSwarm } from "./NewTaskSwarm";
 import { useUiStore } from "../../stores/ui-store";
 
@@ -31,6 +31,8 @@ const h = vi.hoisted(() => ({
 	/** A start of the page's own is on its way. */
 	paused: false,
 	held: [] as Array<{ mimeType: string; data: string; name?: string }>,
+	/** The box cannot give its text up just now. */
+	boxHeld: false,
 }));
 
 vi.mock("../../lib/host-clients", async (original) => {
@@ -51,9 +53,14 @@ vi.mock("../../hooks/useProjectSettingsQuery", () => ({
 	}),
 }));
 vi.mock("../../hooks/useDecisionInbox", () => ({ useDecisionInbox: () => ({ entries: [] }) }));
+vi.mock("../../hooks/useAgentReadinessQuery", async (original) => ({
+	...await original<typeof import("../../hooks/useAgentReadinessQuery")>(),
+	useAgentReadinessQuery: () => ({ data: undefined }),
+}));
 
 const GOAL = "Add a print view to the reading list.";
-const IN_TERMINAL = "This project’s orchestrator runs in a terminal, so it can’t start a swarm. Turn Swarm off to send normally.";
+const IN_TERMINAL = "The project orchestrator runs in a terminal.";
+const DISCARD = "Discard unsent message";
 const draftScope = newChatDraftScope(undefined);
 const session = (id: string, over: Partial<WorkspaceSession> = {}) =>
 	({ id, workspaceId: "proj-1", title: id, provider: "codex", kind: "worker", mode: "chat", status: "working", createdAt: "2026-01-01T00:00:00Z", ...over }) as WorkspaceSession;
@@ -66,8 +73,13 @@ function Harness() {
 		ref.current = {
 			hasUnsavedText: () => h.unsaved, hasPendingAttachments: () => h.filesPending, focus: vi.fn(), isEmpty: () => false, takeDraft: () => undefined,
 			setDraft: (next: string) => writeChatComposerText(draftScope, next),
-			clearSent: (sent: string) => {
-				if (readChatSessionDraft(draftScope).composer.text === sent) writeChatComposerText(draftScope, "");
+			takeSent: (_id: string, sent: string) => {
+				if (h.boxHeld || readChatSessionDraft(draftScope).composer.text !== sent) return null;
+				writeChatComposerText(draftScope, "");
+				return [];
+			},
+			putBack: (_id: string, text: string) => {
+				writeChatComposerText(draftScope, text);
 				return true;
 			},
 		};
@@ -85,15 +97,17 @@ function Harness() {
 				<OptionMenuContent>{box.menuItem}</OptionMenuContent>
 			</OptionMenu>
 			{box.on ? <button type="button" onClick={box.turnOff}>Swarm is on</button> : null}
-			{box.notice}
-			<button type="button" disabled={box.blocked} onClick={box.send}>Send</button>
+			{box.on ? box.rows : null}
+			{box.strip}
+			{box.error ? <p role="alert">{box.error}</p> : null}
+			<button type="button" disabled={box.blocked || box.sendOff} title={box.sendTitle} onClick={box.send}>Send</button>
 		</>
 	);
 }
 
 function renderPage() {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-	render(<QueryClientProvider client={client}><Harness /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><TooltipProvider><Harness /></TooltipProvider></QueryClientProvider>);
 	return { user: userEvent.setup() };
 }
 
@@ -103,6 +117,14 @@ const press = (user: User, name: string | RegExp) => user.click(screen.getByRole
 const swarmRow = () => screen.queryByRole("menuitem", { name: /swarm/i });
 const marker = () => screen.queryByRole("button", { name: "Swarm is on" });
 const boxText = () => readChatSessionDraft(draftScope).composer.text;
+const strip = () => screen.getByTestId("unsent-message-strip");
+const noStrip = () => expect(screen.queryByTestId("unsent-message-strip")).not.toBeInTheDocument();
+const stripSays = (text: string) => waitFor(() => expect(strip()).toHaveTextContent(text));
+const trash = () => screen.queryByRole("button", { name: DISCARD });
+const posts = () => h.daemon.calls.filter((call) => call.method === "POST");
+const saved = (over: Partial<SwarmRequest> = {}): SwarmRequest => ({
+	projectId: "proj-1", orchestratorId: "orch-1", clientMessageId: "ao-task-1", text: GOAL, draftText: GOAL, workers: [], boxFiles: [], files: [], createdAt: new Date().toISOString(), ...over,
+});
 const sentText = () => swarmSends(h.daemon)[0].body!.text as string;
 
 async function openMenu(user: User) {
@@ -122,7 +144,7 @@ async function startSwarm(user: User) {
 
 beforeEach(() => {
 	window.localStorage.clear();
-	useSwarmStore.setState({ requests: {}, sending: {}, plans: {}, on: {} });
+	useSwarmStore.setState({ requests: {}, busy: {}, looked: {}, sent: {}, discarded: {}, on: {}, workers: {} });
 	resetSwarmDaemon(h.daemon);
 	h.navigate.mockReset();
 	h.workspaces = project([orchestrator()]);
@@ -135,6 +157,7 @@ beforeEach(() => {
 	h.enabled = true;
 	h.paused = false;
 	h.held = [];
+	h.boxHeld = false;
 	writeChatAttachments(draftScope, []);
 	writeChatComposerText(draftScope, GOAL);
 });
@@ -150,8 +173,6 @@ describe("where Start swarm is offered", () => {
 	});
 
 	it.each([
-		["the orchestrator is a terminal one", () => { h.workspaces = project([orchestrator({ mode: "tui" })]); }],
-		["the project starts terminal orchestrators", () => { h.workspaces = project([]); h.config = { sessionInterface: "tui" }; }],
 		["the service has no task route", () => { h.daemon.taskRefusal = { status: 404, code: "ROUTE_NOT_FOUND" }; }],
 		["the service cannot read tasks", () => { h.daemon.taskRefusal = { status: 501, code: "NOT_IMPLEMENTED" }; }],
 		["the project takes no swarm", () => { h.enabled = false; }],
@@ -162,6 +183,20 @@ describe("where Start swarm is offered", () => {
 		await openMenu(user);
 
 		expect(swarmRow()).not.toBeInTheDocument();
+	});
+
+	it.each([
+		["the orchestrator is a terminal one", () => { h.workspaces = project([orchestrator({ mode: "tui" })]); }],
+		["the project starts terminal orchestrators", () => { h.workspaces = project([]); h.config = { sessionInterface: "tui" }; }],
+	])("stays in the menu, disabled, with the reason when %s", async (_name, arrange) => {
+		arrange();
+		const { user } = renderPage();
+
+		await openMenu(user);
+
+		const row = await screen.findByRole("menuitem", { name: /^Start swarm/ });
+		expect(row).toHaveAttribute("aria-disabled", "true");
+		expect(row).toHaveTextContent(IN_TERMINAL);
 	});
 
 	it("stays in the menu, disabled, while the page's own start is on its way", async () => {
@@ -185,21 +220,22 @@ describe("where Start swarm is offered", () => {
 });
 
 describe("Send on New task with Swarm on", () => {
-	it.each([["an orchestrator runs", [orchestrator()]], ["none runs yet", []]])("sends the goal once when %s, then clears the box and turns Swarm off", async (_name, sessions) => {
+	it.each([["an orchestrator runs", [orchestrator()]], ["none runs yet", []]])("sends the goal once when %s, with the box emptied and Swarm off", async (_name, sessions) => {
 		h.workspaces = project(sessions);
 		const { user } = renderPage();
 
 		await startSwarm(user);
 
-		await waitFor(() => expect(boxText()).toBe(""));
-		expect(swarmSends(h.daemon)).toHaveLength(1);
+		await waitFor(() => expect(swarmSends(h.daemon)).toHaveLength(1));
 		expect(sentText()).toBe(GOAL);
+		expect(boxText()).toBe("");
 		expect(marker()).not.toBeInTheDocument();
 		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 		// Nothing to follow here: the next one can be asked straight away.
+		await waitFor(noStrip);
 		expect(useSwarmStore.getState().requests).toEqual({});
 		await openMenu(user);
-		expect(await screen.findByRole("menuitem", { name: /^Start swarm/ })).toBeInTheDocument();
+		expect(await screen.findByRole("menuitem", { name: /^Start swarm/ })).not.toHaveAttribute("aria-disabled", "true");
 	});
 
 	it("tells the orchestrator the swarm was started from New task", async () => {
@@ -212,37 +248,42 @@ describe("Send on New task with Swarm on", () => {
 		expect(swarmSends(h.daemon)[0].body).not.toHaveProperty("startedInSessionId");
 	});
 
-	it("says it is sending and takes no second press", async () => {
+	it("shows the goal and workers as sending, takes no second swarm, and offers nothing to press", async () => {
 		h.daemon.send = "hold";
+		useSwarmStore.setState({ workers: { [draftScope.sessionId]: [{ agent: "codex", task: "Filter saved items." }] } });
 		const { user } = renderPage();
 
 		await startSwarm(user);
 
-		expect(await screen.findByText("Sending request...")).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
-		expect(boxText()).toBe(GOAL);
+		await stripSays("Sending…");
+		expect(strip()).toHaveTextContent(`${GOAL} Codex · Filter saved items.`);
+		expect(strip().querySelectorAll("button")).toHaveLength(0);
+		expect(boxText()).toBe("");
+		await openMenu(user);
+		expect(await screen.findByRole("menuitem", { name: /^Start swarm/ })).toHaveAttribute("aria-disabled", "true");
+		await user.keyboard("{Escape}");
 		await waitFor(() => expect(h.daemon.answer).toBeDefined());
 		await act(async () => h.daemon.answer!());
-		await waitFor(() => expect(boxText()).toBe(""));
+		await waitFor(noStrip);
 		expect(swarmSends(h.daemon)).toHaveLength(1);
 	});
 
 	it.each([
 		["it is running", () => { h.workspaces = project([orchestrator({ mode: "tui" })]); }],
 		["none runs yet", () => { h.workspaces = project([]); h.config = { sessionInterface: "tui" }; }],
-	])("keeps a saved Swarm mode, with Send off and the reason, when the orchestrator runs in a terminal and %s", async (_name, arrange) => {
+	])("keeps a saved Swarm mode, with Send off and the reason on it, when the orchestrator runs in a terminal and %s", async (_name, arrange) => {
 		useSwarmStore.setState({ on: { [draftScope.sessionId]: true } });
 		arrange();
 		const { user } = renderPage();
 		await settle();
 
-		expect(screen.getByText(IN_TERMINAL)).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+		expect(screen.getByRole("button", { name: "Send" })).toHaveAttribute("title", IN_TERMINAL);
+		expect(screen.queryByText(IN_TERMINAL)).not.toBeInTheDocument();
 		await press(user, "Swarm is on");
 
 		expect(marker()).not.toBeInTheDocument();
-		expect(screen.queryByText(IN_TERMINAL)).not.toBeInTheDocument();
-		expect(h.daemon.calls.filter((call) => call.method === "POST")).toEqual([]);
+		expect(posts()).toEqual([]);
 	});
 
 	it("starts no orchestrator when the settings read at Send says it would run in a terminal", async () => {
@@ -252,9 +293,11 @@ describe("Send on New task with Swarm on", () => {
 
 		await startSwarm(user);
 
-		expect(await screen.findByRole("alert")).toHaveTextContent(IN_TERMINAL);
-		expect(h.daemon.calls.filter((call) => call.method === "POST")).toEqual([]);
+		await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+		expect(posts()).toEqual([]);
 		expect(boxText()).toBe(GOAL);
+		expect(marker()).toBeInTheDocument();
+		noStrip();
 	});
 
 	it("waits for files still on their way", async () => {
@@ -273,6 +316,7 @@ describe("Send on New task with Swarm on", () => {
 		await settle();
 
 		expect(swarmSends(h.daemon)).toHaveLength(0);
+		expect(boxText()).toBe(GOAL);
 	});
 
 	it("sends nothing when the box's text cannot be saved", async () => {
@@ -286,7 +330,20 @@ describe("Send on New task with Swarm on", () => {
 		expect(useUiStore.getState().globalToast).toBeTruthy();
 	});
 
-	it("keeps text rewritten while the send was out", async () => {
+	it("sends nothing while the box cannot give its text up", async () => {
+		h.boxHeld = true;
+		const { user } = renderPage();
+
+		await startSwarm(user);
+		await settle();
+
+		expect(posts()).toEqual([]);
+		expect(boxText()).toBe(GOAL);
+		expect(marker()).toBeInTheDocument();
+		noStrip();
+	});
+
+	it("keeps what is typed while the send is out", async () => {
 		h.daemon.send = "hold";
 		const { user } = renderPage();
 		await startSwarm(user);
@@ -300,8 +357,9 @@ describe("Send on New task with Swarm on", () => {
 		expect(marker()).not.toBeInTheDocument();
 	});
 
-	it("says why a start failed and keeps the text and Swarm", async () => {
+	it("puts the goal and workers back with the service's reason when a start is refused", async () => {
 		h.daemon.spawnFails = true;
+		useSwarmStore.setState({ workers: { [draftScope.sessionId]: [{ agent: "codex", task: "Filter saved items." }] } });
 		const { user } = renderPage();
 
 		await startSwarm(user);
@@ -309,34 +367,80 @@ describe("Send on New task with Swarm on", () => {
 		expect(await screen.findByRole("alert")).toHaveTextContent("Sign in to the agent first");
 		expect(boxText()).toBe(GOAL);
 		expect(marker()).toBeInTheDocument();
+		expect(screen.getByRole("textbox", { name: "Worker 1 task" })).toHaveValue("Filter saved items.");
+		noStrip();
 	});
 
-	it("checks a lost reply from the box, then clears it, sending nothing more", async () => {
+	it("settles a lost reply from the record with no press, sending nothing more", async () => {
 		h.daemon.send = "lose-reply";
 		const { user } = renderPage();
+
 		await startSwarm(user);
-		expect(await screen.findByText("No reply yet. Check before starting another swarm.")).toBeInTheDocument();
-		expect(boxText()).toBe(GOAL);
 
-		await press(user, "Check status");
-
-		await waitFor(() => expect(boxText()).toBe(""));
-		expect(marker()).not.toBeInTheDocument();
+		await waitFor(() => expect(h.daemon.calls.some((call) => call.path === "/api/v1/swarms")).toBe(true));
+		await waitFor(noStrip);
+		expect(boxText()).toBe("");
 		expect(useSwarmStore.getState().requests).toEqual({});
 		expect(swarmSends(h.daemon)).toHaveLength(1);
 	});
 
-	it("comes back with an unanswered request after a restart and sends nothing", async () => {
-		useSwarmStore.setState({
-			requests: { "local:proj-1": { projectId: "proj-1", orchestratorId: "orch-1", clientMessageId: "ao-task-1", text: GOAL, draftText: GOAL, workers: [], paths: [], createdAt: new Date().toISOString() } },
-			on: { [draftScope.sessionId]: true },
-		});
+	it("says there is no reply while the record cannot be read, with no trash, and Retry only looks", async () => {
+		h.daemon.send = "lose-reply";
+		h.daemon.recordRoute = "unreadable";
+		const { user } = renderPage();
+		await startSwarm(user);
+		await stripSays("No reply yet");
+		expect(trash()).not.toBeInTheDocument();
+		expect(boxText()).toBe("");
+
+		await press(user, /^Retry/);
+		await settle();
+
+		expect(swarmSends(h.daemon)).toHaveLength(1);
+		expect(strip()).toHaveTextContent("No reply yet");
+		h.daemon.recordRoute = "ok";
+		await press(user, /^Retry/);
+		await waitFor(noStrip);
+		expect(swarmSends(h.daemon)).toHaveLength(1);
+	});
+
+	it("says a goal that did not arrive was not sent, and Retry sends it once, with the same id", async () => {
+		h.daemon.send = "lose-request";
+		const { user } = renderPage();
+		await startSwarm(user);
+		await stripSays("Not sent");
+		h.daemon.send = "accept";
+
+		await press(user, /^Retry/);
+
+		await waitFor(noStrip);
+		const sends = swarmSends(h.daemon);
+		expect(sends).toHaveLength(2);
+		expect(sends[1].body).toEqual(sends[0].body);
+	});
+
+	it("throws a goal that did not arrive away only with an Undo to bring it back", async () => {
+		h.daemon.send = "lose-request";
+		const { user } = renderPage();
+		await startSwarm(user);
+		await stripSays("Not sent");
+
+		await press(user, DISCARD);
+
+		expect(strip()).toHaveTextContent("Unsent message discarded");
+		await press(user, "Undo");
+		expect(strip()).toHaveTextContent(GOAL);
+		expect(swarmSends(h.daemon)).toHaveLength(1);
+	});
+
+	it("comes back with an unanswered request after a restart, looks it up and sends nothing", async () => {
+		h.daemon.recordRoute = "unreadable";
+		useSwarmStore.setState({ requests: { "local:proj-1": saved() } });
 		renderPage();
 
-		expect(screen.getByText("No reply yet. Check before starting another swarm.")).toBeInTheDocument();
-		expect(marker()).toBeInTheDocument();
-		await settle();
-		expect(swarmSends(h.daemon)).toHaveLength(0);
+		await stripSays("No reply yet");
+		expect(strip()).toHaveTextContent(GOAL);
+		expect(posts()).toEqual([]);
 	});
 });
 
@@ -435,8 +539,8 @@ describe("the files in New task's box after a swarm", () => {
 		attach("held.txt");
 		await waitFor(() => expect(tile("held.txt")).toBeInTheDocument());
 
-		await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
-		await user.click(screen.getByRole("button", { name: "Send message" }));
+		await waitFor(() => expect(screen.getByRole("button", { name: "Send and start swarm" })).toBeEnabled());
+		await user.click(screen.getByRole("button", { name: "Send and start swarm" }));
 		await waitFor(() => expect(h.daemon.answer).toBeDefined());
 		if (rewritten) writeChatComposerText(draftScope, rewritten);
 		attach("later.txt");

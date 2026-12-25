@@ -20,7 +20,10 @@ export function UnsentMessageStrip(props:
 		sending: boolean;
 		retryDisabled: boolean;
 		onRetry: () => void;
-		onDiscard: () => void;
+		/** Absent where the message may have arrived, so it cannot be thrown away. */
+		onDiscard?: () => void;
+		/** Said instead of "Not sent". */
+		label?: string;
 	}
 	| { discarded: true; onUndo: () => void },
 ) {
@@ -39,7 +42,7 @@ export function UnsentMessageStrip(props:
 		);
 	}
 
-	const { text, attachmentCount, emptyText, sending, retryDisabled, onRetry, onDiscard } = props;
+	const { text, attachmentCount, emptyText, sending, retryDisabled, onRetry, onDiscard, label } = props;
 	const hasText = Boolean(text.trim());
 	const preview = text.replace(/\s+/g, " ").trim() || emptyText || t("chat.unsent.attachmentsOnly");
 	return (
@@ -51,7 +54,7 @@ export function UnsentMessageStrip(props:
 					<CircleAlert aria-hidden="true" className="size-icon-sm shrink-0 text-status-needs-you" />
 				)}
 				<span className={cn("shrink-0 text-xs font-medium", sending ? "text-muted-foreground" : "text-status-needs-you")}>
-					{t(sending ? "chat.unsent.sending" : "chat.unsent.label")}
+					{sending ? t("chat.unsent.sending") : label ?? t("chat.unsent.label")}
 				</span>
 				<p className={cn("min-w-0 flex-1 truncate text-xs leading-relaxed", sending ? "text-muted-foreground" : "text-foreground")} title={expanded ? undefined : text}>
 					{expanded ? t("chat.unsent.retryHint") : preview}
@@ -73,16 +76,18 @@ export function UnsentMessageStrip(props:
 							<RotateCw aria-hidden="true" className="size-icon-sm shrink-0" />
 							{t("chat.unsent.retry")}
 						</Button>
-						<Button
-							type="button"
-							variant="destructive-ghost"
-							size="icon-sm"
-							onClick={onDiscard}
-							aria-label={t("chat.unsent.discard")}
-							title={t("chat.unsent.discard")}
-						>
-							<Trash2 aria-hidden="true" className="size-icon-sm shrink-0" />
-						</Button>
+						{onDiscard ? (
+							<Button
+								type="button"
+								variant="destructive-ghost"
+								size="icon-sm"
+								onClick={onDiscard}
+								aria-label={t("chat.unsent.discard")}
+								title={t("chat.unsent.discard")}
+							>
+								<Trash2 aria-hidden="true" className="size-icon-sm shrink-0" />
+							</Button>
+						) : null}
 					</div>
 				)}
 			</div>

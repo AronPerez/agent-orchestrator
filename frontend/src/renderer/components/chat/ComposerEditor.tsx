@@ -2006,6 +2006,8 @@ export const ComposerEditor = memo(forwardRef<
 		savedMentions?: () => readonly ComposerMention[];
 		/** A short box (one line at rest), for a reply rather than a message to the agent. */
 		compact?: boolean;
+		/** Rests as high as one line of text, for a box with fields under its goal. */
+		oneLine?: boolean;
 		trackCaret?: boolean;
 		onBlur?: () => void;
 		onChange: (snapshot: ComposerEditorSnapshot) => void;
@@ -2033,6 +2035,7 @@ export const ComposerEditor = memo(forwardRef<
 		onImagesRemoved,
 		savedMentions,
 		compact = false,
+		oneLine = false,
 		trackCaret,
 		onBlur,
 		onChange,
@@ -2078,7 +2081,7 @@ export const ComposerEditor = memo(forwardRef<
 	const readSavedMentions = useCallback(() => savedMentionsRef.current?.() ?? [], []);
 	const flushPendingSnapshotRef = useRef<() => void>(() => {});
 
-	const restingHeight = compact ? "min-h-9" : "min-h-14";
+	const restingHeight = compact ? "min-h-9" : oneLine ? "min-h-7" : "min-h-14";
 	const composerText = cn("px-[7px] text-body! leading-6", compact ? "py-1" : "pb-1");
 	const placeholderNode = useCallback(
 		() => (

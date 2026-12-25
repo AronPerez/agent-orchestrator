@@ -280,6 +280,8 @@ import { aoActionName, dropRepeatedTerminations, isFailedSpawn, isOrdinaryActivi
 import { isFailedCall } from "./activity-command";
 import { TurnPlan } from "./TurnPlan";
 import { ComposerModeItems, TurnSettingsBar, type ApprovalModeLimits } from "./TurnSettingsBar";
+import { SwarmBoxContext, type SwarmCardView } from "../swarm/SwarmBoxContext";
+import { SwarmCard } from "../swarm/SwarmCard";
 import { ElicitationDock, ElicitationHistory } from "./ElicitationDock";
 import { BotQuestion, BotQuestionCard, cardQuestions } from "./BotQuestionCard";
 import { useBotCall } from "./BotWorkingBubble";
@@ -2792,7 +2794,9 @@ function ChatWorkspaceContent({
 	// Older history remains above whatever is loaded (a page of only PR updates,
 	// say): the chat is not new, so it stays docked with its earlier messages to load.
 	const openedDocked = settledDocked !== false || Boolean(hasOlder);
-	const conversationEmpty = !openedDocked && !arrivingWithHistory && !hasVisibleItems && !turn && !limitedTurn && (localEchos?.length ?? 0) === 0 && (!hasStartup || sessionRole === "orchestrator");
+	const swarmBox = useContext(SwarmBoxContext);
+	const swarmCards = swarmBox?.draftSessionId === draftScope.sessionId ? swarmBox.cards : NO_SWARM_CARDS;
+	const conversationEmpty = !openedDocked && !arrivingWithHistory && !hasVisibleItems && !turn && !limitedTurn && (localEchos?.length ?? 0) === 0 && swarmCards.length === 0 && (!hasStartup || sessionRole === "orchestrator");
 	// With comments, the composer keeps the messages' column (the Timeline's), whose margin holds their icons.
 	const commentColumn = Boolean(useContext(CommentMarkersContext));
 	const welcomeKind: WelcomeKind = artifactSession ? "artifact" : sessionRole === "orchestrator" ? "orchestrator" : "chat";
@@ -3241,6 +3245,7 @@ function ChatWorkspaceContent({
 								{conversationEmpty ? <ForkTextCopyNotice /> : null}
 								<BotQuestion.Provider value={botQuestion}>
 								<Timeline
+									swarmCards={swarmCards}
 									shownAt={panelShownAt}
 									timelineStart={timelineStart}
 									timelineStartWithOlder={timelineStartWithOlder}
@@ -4524,6 +4529,8 @@ function minimapCrowdsText(track: HTMLElement, content: HTMLElement): boolean {
 	return contentRect.left - trackRect.right < MINIMAP_TEXT_CLEARANCE_PX;
 }
 
+const NO_SWARM_CARDS: SwarmCardView[] = [];
+
 /**
  * The conversation transcript: turn grouping, live status, "Worked for", and
  * scroll follow. Exported so a side chat renders its transcript with exactly
@@ -4542,6 +4549,7 @@ export function Timeline({
 	onForeignAnnotation,
 	annotationNavigationRef,
 	composerReserveRef,
+	swarmCards = NO_SWARM_CARDS,
 	snapshot: sourceSnapshot,
 	assetBaseUrl,
 	remoteHost,
@@ -4594,6 +4602,8 @@ export function Timeline({
 	findRequest,
 	onFindRequestHandled,
 }: {
+	/** Goals this chat sent to a swarm. */
+	swarmCards?: SwarmCardView[];
 	/** Shown before the first message once the oldest messages are loaded, such as a bot's setup answers. */
 	timelineStart?: ReactNode;
 	/** Shows `timelineStart` before the oldest messages are loaded too, such as a bot's open setup question. */
@@ -5777,6 +5787,26 @@ export function Timeline({
 		),
 		[localEchos, snapshot.turns],
 	);
+	// Goals sent to a swarm stand in the chat like messages, each after what was
+	// there at Send. The orchestrator's own chat shows the message itself instead.
+	const swarmItems = useMemo(
+		() => swarmCards
+			.filter((card) => !snapshot.items.some((item) => item.kind === "message" && item.role === "user" && item.clientMessageId === card.id))
+			.map((card): ConversationMessage => ({
+				kind: "message",
+				id: `swarm:${card.id}`,
+				turnId: `swarm:${card.id}`,
+				clientMessageId: card.id,
+				sequence: (card.afterSequence ?? snapshot.latestSequence) + 0.02,
+				revision: 0,
+				role: "user",
+				origin: "human",
+				text: card.goal,
+				streaming: false,
+				createdAt: card.createdAt,
+			})),
+		[swarmCards, snapshot.items, snapshot.latestSequence],
+	);
 	const timelineItems = useStableList(
 		[
 			...withSwitchMarkerKeys(items.filter(
@@ -5789,6 +5819,7 @@ export function Timeline({
 					!isModelReroute(item),
 			), localEchos),
 			...localItems,
+			...swarmItems,
 		],
 		itemKey,
 		sameContent,
@@ -5832,6 +5863,7 @@ export function Timeline({
 		if (added.size > 0) setNewHumanMessageIds(added);
 	}, [timelineItems, snapshot.latestSequence, openingStartedAt, snapshot.turns]);
 	const previousEchoIds = useRef<ReadonlySet<string>>(new Set(localEchos.map((echo) => echo.clientMessageId)));
+	const previousCardIds = useRef<ReadonlySet<string>>(new Set(swarmCards.map((card) => card.id)));
 	const previousComposerSends = useRef(composerSends);
 	const previousSends = useRef({ sessionId: snapshot.sessionId, ids: sentMessageIds });
 	useLayoutEffect(() => {
@@ -5843,13 +5875,15 @@ export function Timeline({
 	useLayoutEffect(() => {
 		const ids = new Set(localEchos.map((echo) => echo.clientMessageId));
 		// A send shows as a new local echo or as a send the main transcript took.
-		const sent = [...ids].some((id) => !previousEchoIds.current.has(id)) || composerSends !== previousComposerSends.current;
+		const sent = [...ids].some((id) => !previousEchoIds.current.has(id)) || composerSends !== previousComposerSends.current ||
+			swarmCards.some((card) => !previousCardIds.current.has(card.id));
+		previousCardIds.current = new Set(swarmCards.map((card) => card.id));
 		previousEchoIds.current = ids;
 		previousComposerSends.current = composerSends;
 		if (!sent) return;
 		// The reader just sent: bring them to their prompt even if they had scrolled away.
 		requestGlideToEnd();
-	}, [composerSends, localEchos, requestGlideToEnd]);
+	}, [composerSends, localEchos, requestGlideToEnd, swarmCards]);
 	// The brief that started this chat reads as working from the moment it was
 	// sent, through the agent connecting, until its turn settles.
 	const openingPending = Boolean(openingStartedAt) && !openingTurnSettled(snapshot, controllerStopped);
@@ -8854,6 +8888,7 @@ const TimelineItem = memo(function TimelineItem({
 	// A bot's chat (drawn as bubbles) offers no Edit on the user's messages.
 	const bubbleChat = useContext(BubbleReplies);
 	if (item.kind === "message") {
+		if (item.id.startsWith("swarm:") && item.clientMessageId) return <SwarmCard id={item.clientMessageId} />;
 		if (item.role === "assistant") {
 			return (
 				<CommentTarget finished={!item.streaming && !live} kind="agent_message" sequence={item.sequence} text={item.text}>

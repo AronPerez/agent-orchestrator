@@ -14,11 +14,14 @@ func TestAGoalSentThroughChatKeepsWhereItWasAsked(t *testing.T) {
 	check := func(t *testing.T, svc *chatsvc.Service, st *sqlite.Store, session domain.SessionID) {
 		t.Helper()
 		ctx := context.Background()
-		if _, err := svc.Send(ctx, session, ports.ChatUserMessage{
-			Text: "ship it", ClientMessageID: domain.GoalMessageIDPrefix + "1", Origin: domain.MessageOriginHuman,
-			StartedInSessionID: session, StartedFrom: domain.SwarmFromCommand,
-		}); err != nil {
-			t.Fatal(err)
+		// Sent twice, as the app's Retry does when a reply was lost: still one swarm.
+		for range 2 {
+			if _, err := svc.Send(ctx, session, ports.ChatUserMessage{
+				Text: "ship it", ClientMessageID: domain.GoalMessageIDPrefix + "1", Origin: domain.MessageOriginHuman,
+				StartedInSessionID: session, StartedFrom: domain.SwarmFromCommand,
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		got, err := st.ListSwarms(ctx, domain.SwarmFilter{})
 		if err != nil || len(got) != 1 || got[0].StartedInSessionID != session || got[0].StartedFrom != domain.SwarmFromCommand {

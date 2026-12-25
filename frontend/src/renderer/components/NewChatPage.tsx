@@ -816,6 +816,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		draftScope,
 		heldAttachments,
 		stagedFrom: { origin: remoteBase, sessionId: preparedId },
+		defaultAgent: task.agent.value,
 	});
 	const startingStandaloneTitle = echo && !hostId && projectId === STANDALONE_WORKSPACE_ID
 		? briefName(echo.text) || t("chat.startup.startingSession")

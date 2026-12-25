@@ -69,7 +69,7 @@ import {
 	type ReactNode,
 	type Ref,
 } from "react";
-import { ArrowUp, AtSign, CornerUpRight, Mic, Paperclip, Play, Plus, Square, Users } from "@/components/app-icons";
+import { ArrowUp, AtSign, CornerUpRight, File, MessageSquare, Mic, Paperclip, Play, Plus, Quote, Square, Users } from "@/components/app-icons";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { SendsDirectly } from "./chatBubble";
 import { useDictation } from "./useDictation";
@@ -77,16 +77,17 @@ import { useComposerDraftSignal } from "./useComposerDraftSignal";
 import { DictationMeter } from "./DictationMeter";
 import { OptionMenu, OptionMenuContent, OptionMenuLabel, OptionMenuTrigger } from "../ui/option-menu";
 import { ComposerMenuRow, ModePill } from "./TurnSettingsBar";
+import { StaysInDraft, type DraftNote } from "../swarm/StaysInDraft";
 import { SwarmBoxContext, SwarmModeContext, type SwarmBox } from "../swarm/SwarmBoxContext";
 import { ArtifactMenuEntry, ArtifactMenuLoading, type ArtifactFileReader } from "./ComposerArtifactEntry";
 import { LazyChunkBoundary } from "../LazyChunkBoundary";
 import type { ArtifactRow } from "../../lib/artifacts";
 import { Button, GHOST_PILL_CLASS } from "../ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
-import { formatCapturedFileReferences, type ChatFileReference } from "../../../shared/chat-file-reference";
+import { fileReferenceLabel, formatCapturedFileReferences, type ChatFileReference } from "../../../shared/chat-file-reference";
 import { chatDraftAnnotations, writeChatFileReferences } from "../../lib/chat-drafts";
 import { BotReplyPreview, REPLY_PREFIX } from "./BotMessageActions";
-import { ChatAnnotationSummary } from "./ChatAnnotationSummary";
+import { annotationQuote, ChatAnnotationSummary } from "./ChatAnnotationSummary";
 import { UnsentMessageStrip } from "./UnsentMessageStrip";
 import { cn } from "../../lib/utils";
 import { useUiStore } from "../../stores/ui-store";
@@ -457,14 +458,14 @@ export type ChatComposerHandle = {
 	isEmpty(): boolean;
 	/** Files still being read or prepared, which land in the draft once done. */
 	hasPendingAttachments?(): boolean;
-	/** The files in the box now. */
-	fileIds?(): string[];
 	/**
-	 * Takes out of the box what was sent from somewhere other than Send: the text
-	 * if it is unchanged, and these files. False while the box cannot
-	 * be read, so the caller asks again.
+	 * Takes out what a swarm sends from this draft: the text if it is unchanged,
+	 * and the files, returned with their bytes and still staged. Null when the box
+	 * cannot give them up just now, and then nothing is taken.
 	 */
-	clearSent?(text: string, fileIds: readonly string[]): boolean;
+	takeSent?(draftSessionId: string, text: string): FileAttachment[] | null;
+	/** Puts back what was taken, before anything typed since. False while the box holds something else. */
+	putBack?(draftSessionId: string, text: string, files: FileAttachment[]): boolean;
 	/** Replaces the draft with text, saved like typed input, and focuses the editor. */
 	setDraft(text: string): void;
 	/**
@@ -1862,6 +1863,8 @@ export const ChatComposer = memo(function ChatComposer({
 	// With Swarm on, Send hands the box to the swarm: nothing is queued or steered
 	// here. A queued edit and a message waiting to be retried keep the press.
 	const swarmSends = Boolean(swarm?.on) && !savingQueuedEdit && !queuedEditRecovery && !durableDelivery;
+	// The box shows Swarm mode, except while it holds a queued message being edited.
+	const swarmOn = Boolean(swarm?.on) && !editingQueuedTurnId;
 	// What the chip holds can be sent on its own, but is not a draft: Stop, Continue and steering stay as they are.
 	const contextOnly = contextSendable && !savingQueuedEdit;
 	const acceptedMutationWaiting = Boolean(
@@ -1892,7 +1895,7 @@ export const ChatComposer = memo(function ChatComposer({
 			!submitting,
 	);
 	const canSend = swarmSends
-		? hasText && !swarm?.blocked && !disabled && !typingLocked && !draftMutationPending && !fileAttachments.preparing
+		? hasText && !swarm?.blocked && !swarm?.sendOff && !disabled && !typingLocked && !draftMutationPending && !fileAttachments.preparing
 		: (hasText || staged || stripReferences.length > 0 || pendingCanvasComments.length > 0 || contextOnly) &&
 		(savingQueuedEdit || !busy) &&
 		!disabled &&
@@ -1929,7 +1932,7 @@ export const ChatComposer = memo(function ChatComposer({
 	// A chat that sends directly has no other way to send: the modifier does not turn a steer into a queue.
 	const steersDraft = canSteerDraft && (!sendsDirectly && enterSends && modifierHeld ? !defaultSteers : defaultSteers);
 	const showsSteer = steersDraft && !durableDelivery && !queuedEditRecovery && !swarmSends;
-	const sendActionLabel = translateDraft(durableDelivery && !submitting
+	const sendActionLabel = swarmSends ? t("swarm.sendAndStart") : translateDraft(durableDelivery && !submitting
 		? durableDelivery.state === "accepted"
 			? "chat.draft.clearMessage"
 			: "chat.draft.retryMessage"
@@ -2872,24 +2875,38 @@ export const ChatComposer = memo(function ChatComposer({
 		const snapshot = editor.current?.getSnapshot();
 		if (snapshot) onEditorChange(snapshot);
 	}, [onEditorChange, sentMessagesScope]);
-	const clearSent = useLatestCallback((sent: string, fileIds: readonly string[]): boolean => {
-		// A queued or recalled message, or a send still settling, holds the box.
-		if (!draftScope || editingQueuedTurnId || historyBrowse.current || composerMutation.pending || durableDelivery) return false;
+	/** Whether this draft's own box can be rewritten from outside: not with a queued or recalled message in it. */
+	const holdsDraft = (ownerId: string) =>
+		draftScope?.sessionId === ownerId && !editingQueuedTurnId && !historyBrowse.current && !composerMutation.pending && !durableDelivery;
+	const rewriteDraft = (text: string) => {
+		editor.current?.setText(text, "end", [], { preserveFocus: true });
+		const snapshot = editor.current?.getSnapshot();
+		if (snapshot) onEditorChange(snapshot);
+		flushPendingDraftPersist();
+	};
+	const takeSent = useLatestCallback((ownerId: string, sent: string): FileAttachment[] | null => {
+		if (!draftScope || !holdsDraft(ownerId)) return null;
 		flushPendingDraftPersist();
 		const saved = readChatSessionDraft(draftScope).composer;
-		const taken = stripAttachments.filter(({ file }) => fileIds.includes(file.id));
+		const files = fileAttachments.getAttachments();
 		// A saved file with no tile yet would be left behind.
-		if (saved.attachments.some(({ id }) => fileIds.includes(id) && !taken.some((entry) => entry.file.id === id))) return false;
-		const unchanged = Boolean(sent) && saved.text === sent;
-		if (unchanged) {
-			editor.current?.setText("", "end", [], { preserveFocus: true });
-			const snapshot = editor.current?.getSnapshot();
-			if (snapshot) onEditorChange(snapshot);
-			flushPendingDraftPersist();
+		if (saved.text !== sent || saved.attachments.some(({ id }) => !files.some((file) => file.id === id))) return null;
+		rewriteDraft("");
+		// Not released: the files come back if nothing is sent.
+		for (const file of files) fileAttachments.remove(file.id);
+		return files;
+	});
+	const putBack = useLatestCallback((ownerId: string, text: string, files: FileAttachment[]): boolean => {
+		if (!draftScope || !holdsDraft(ownerId)) return false;
+		flushPendingDraftPersist();
+		const typed = readChatSessionDraft(draftScope).composer.text;
+		rewriteDraft(!typed.trim() ? text : typed.includes(text) ? typed : `${text}\n\n${typed}`);
+		const held = fileAttachments.getAttachments();
+		const missing = files.filter((file) => !held.some(({ id }) => id === file.id));
+		if (missing.length > 0) {
+			fileAttachments.restoreAttachments([...missing, ...held]);
+			persistAttachments([...missing, ...held]);
 		}
-		// A file a rewritten message still names stays with it.
-		const gone = taken.filter(({ path }) => unchanged || !path || !saved.text.includes(path));
-		if (gone.length > 0) dropStripFiles(gone);
 		return true;
 	});
 	useImperativeHandle(
@@ -2903,8 +2920,8 @@ export const ChatComposer = memo(function ChatComposer({
 			},
 			isEmpty: () => !hasDraft,
 			hasPendingAttachments: () => fileAttachments.preparing || fileAttachments.hasPendingReads(),
-			fileIds: () => fileAttachments.getAttachments().map(({ id }) => id),
-			clearSent,
+			takeSent,
+			putBack,
 			setDraft: (text: string) => {
 				editor.current?.setText(text);
 				const snapshot = editor.current?.getSnapshot();
@@ -2926,7 +2943,7 @@ export const ChatComposer = memo(function ChatComposer({
 				return { text, send: held?.text === text };
 			},
 		}),
-		[clearSent, draftScope, fileAttachments.getAttachments, fileAttachments.hasPendingReads, fileAttachments.preparing, flushPendingDraftPersist, focusEditor, hasDraft, onEditorChange, persistComposerText, setHeldSubmit],
+		[takeSent, putBack, draftScope, fileAttachments.getAttachments, fileAttachments.hasPendingReads, fileAttachments.preparing, flushPendingDraftPersist, focusEditor, hasDraft, onEditorChange, persistComposerText, setHeldSubmit],
 	);
 
 	const mentionFromAddMenu = useRef(false);
@@ -3188,11 +3205,50 @@ export const ChatComposer = memo(function ChatComposer({
 		return pending;
 	}
 
+	function removeCanvasComment(commentId: string) {
+		// A send in progress has already taken this comment's text with it.
+		if (!canvasSessionId || submitInFlight.current) return;
+		// Removing it here deletes the comment from the canvas too.
+		setCanvas((canvas) => ({ ...canvas, comments: canvas.comments.filter((item) => item.id !== commentId) }));
+		void resolveCanvasComments(canvasSessionId, [commentId]).then(
+			(canvas) => storeCanvas(queryClient, canvasSessionId, canvas),
+			() => void queryClient.invalidateQueries({ queryKey: sessionCanvasQueryKey(canvasSessionId) }),
+		);
+		editor.current?.focus();
+	}
+
+	function removeAnnotation(annotationId: string | undefined) {
+		if (!draftScope || submitInFlight.current || !annotationId) return;
+		const result = fileReferences.some((ref) => ref.id === annotationId)
+			? writeChatFileReferences(draftScope, fileReferences.filter((ref) => ref.id !== annotationId))
+			: writeChatExcerptReferences(draftScope, chatReferences.filter((item) => item.id !== annotationId));
+		composerRevision.current = result.draft.composer.revision;
+		setTextDraftPersistenceError(result.ok ? null : "chat.draft.saveFailed");
+	}
+
+	/** What a swarm leaves behind: quotes, file lines and canvas comments. */
+	const draftNotes = (): DraftNote[] => [
+		...stripReferences.map((annotation) => ({
+			id: annotation.id ?? annotation.text,
+			icon: "fileReference" in annotation ? File : Quote,
+			label: "fileReference" in annotation ? fileReferenceLabel(annotation.fileReference) : annotationQuote(annotation, t),
+			disabled: controlsDisabled || draftMutationPending,
+			onRemove: () => removeAnnotation(annotation.id),
+		})),
+		...pendingCanvasComments.map((comment) => ({
+			id: comment.id,
+			icon: MessageSquare,
+			label: t("swarm.canvasComment"),
+			onRemove: () => removeCanvasComment(comment.id),
+		})),
+	];
+
 	function sendToSwarm(box: SwarmBox) {
-		if (box.blocked || !textRef.current.trim() || fileAttachments.preparing || fileAttachments.hasPendingReads()) return;
+		if (box.blocked || box.sendOff || !textRef.current.trim() || fileAttachments.preparing || fileAttachments.hasPendingReads()) return;
 		// A recalled message being sent becomes the draft, as with any send.
 		persistComposerText(textRef.current);
-		box.send();
+		// After the key press: the editor applies no change made while handling one.
+		queueMicrotask(box.send);
 	}
 
 	/** Wait for the previous send to settle, then send this draft. */
@@ -4304,11 +4360,13 @@ export const ChatComposer = memo(function ChatComposer({
 							{elicitation}
 						</div>
 					) : null}
-					{unsentStrip ? (
-						<div className={cn("relative z-10 mx-auto mb-2 w-[calc(100%-2rem)]", unsentEnters && "queue-dock-enter")} data-composer-float-card="">
+					{unsentStrip || swarm?.strip ? (
+						<div className={cn("relative z-10 mx-auto mb-2 flex w-[calc(100%-2rem)] flex-col gap-2", unsentStrip && unsentEnters && "queue-dock-enter")} data-composer-float-card="">
 							{unsentStrip}
+							{swarm?.strip}
 						</div>
 					) : null}
+					{swarm?.error ? <p role="alert" className="mx-4 mb-2 text-xs text-destructive">{swarm.error}</p> : null}
 					<ComposerBand band={trayBand} />
 					{resetContext && offersClearCommand ? (
 						<div className="mx-4 mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground" role="status">
@@ -4322,6 +4380,7 @@ export const ChatComposer = memo(function ChatComposer({
 						</div>
 					) : null}
 					{notice}
+					{swarm?.limit}
 				</div>
 				{form}
 			</div>
@@ -4472,12 +4531,12 @@ export const ChatComposer = memo(function ChatComposer({
 						</motion.div>
 					) : null}
 				</AnimatePresence>
-				{!preparingSend && (contextChip || (staged && !stripConcealed) || pendingAttachments.length > 0 || artifactPreviews.length > 0 || stripReferences.length > 0 || pendingCanvasComments.length > 0) ? (
+				{!preparingSend && (contextChip || (staged && !stripConcealed) || pendingAttachments.length > 0 || artifactPreviews.length > 0 || (!swarmOn && (stripReferences.length > 0 || pendingCanvasComments.length > 0))) ? (
 					<AttachmentStrip
 						// The top and right padding leave room for each tile's corner remove control and its focus ring.
 						// The top is pulled back by as much, so the tiles keep the composer's own padding above them.
 						className="-mr-1 -mt-2.5 max-w-none pr-2.5 pt-2.5"
-						itemCount={stripAttachments.length + pendingAttachments.length + artifactPreviews.length + pendingCanvasComments.length}
+						itemCount={stripAttachments.length + pendingAttachments.length + artifactPreviews.length + (swarmOn ? 0 : pendingCanvasComments.length)}
 						data-testid="composer-attachments-and-annotations"
 					>
 						{contextChip}
@@ -4560,7 +4619,7 @@ export const ChatComposer = memo(function ChatComposer({
 								</ul>
 							</MediaGalleryProvider>
 						) : null}
-						{pendingCanvasComments.length > 0 ? (
+						{!swarmOn && pendingCanvasComments.length > 0 ? (
 							<ul className="contents" aria-label="Canvas comments">
 								{pendingCanvasComments.map((comment) => {
 									const tile = canvasCommentTile(comment, canvasFrames);
@@ -4571,23 +4630,13 @@ export const ChatComposer = memo(function ChatComposer({
 											frame={tile.frame}
 											target={tile.target}
 											removeLabel={`Remove comment “${tile.text}”`}
-											onRemove={() => {
-												// A send in progress has already taken this comment's text with it.
-												if (!canvasSessionId || submitInFlight.current) return;
-												// Removing it here deletes the comment from the canvas too.
-												setCanvas((canvas) => ({ ...canvas, comments: canvas.comments.filter((item) => item.id !== comment.id) }));
-												void resolveCanvasComments(canvasSessionId, [comment.id]).then(
-													(canvas) => storeCanvas(queryClient, canvasSessionId, canvas),
-													() => void queryClient.invalidateQueries({ queryKey: sessionCanvasQueryKey(canvasSessionId) }),
-												);
-												editor.current?.focus();
-											}}
+											onRemove={() => removeCanvasComment(comment.id)}
 										/>
 									);
 								})}
 							</ul>
 						) : null}
-						{stripReferences.length > 0 ? (
+						{!swarmOn && stripReferences.length > 0 ? (
 							<ChatAnnotationSummary
 								appearance="card"
 								annotations={stripReferences}
@@ -4601,24 +4650,12 @@ export const ChatComposer = memo(function ChatComposer({
 									composerRevision.current = result.draft.composer.revision;
 									setTextDraftPersistenceError(result.ok ? null : "chat.draft.saveFailed");
 								}}
-								onRemove={(excerpt) => {
-									if (!draftScope || submitInFlight.current || !excerpt.id) return;
-         if (fileReferences.some(ref => ref.id === excerpt.id)) {
-          const result = writeChatFileReferences(draftScope, fileReferences.filter(ref => ref.id !== excerpt.id));
-          composerRevision.current = result.draft.composer.revision;
-          setTextDraftPersistenceError(result.ok ? null : "chat.draft.saveFailed"); return;
-         }
-									const result = writeChatExcerptReferences(
-										draftScope,
-										chatReferences.filter((item) => item.id !== excerpt.id),
-									);
-									composerRevision.current = result.draft.composer.revision;
-									setTextDraftPersistenceError(result.ok ? null : "chat.draft.saveFailed");
-								}}
+								onRemove={(excerpt) => removeAnnotation(excerpt.id)}
 							/>
 						) : null}
 					</AttachmentStrip>
 				) : null}
+				{swarmOn && (stripReferences.length > 0 || pendingCanvasComments.length > 0) ? <StaysInDraft notes={draftNotes()} /> : null}
 
 				<ComposerEditor
 					ref={editor}
@@ -4633,9 +4670,11 @@ export const ChatComposer = memo(function ChatComposer({
 					concealed={preparingSend || (sendConcealed && !optimisticSend)}
 					label="Message the agent"
 					savedMentions={readSavedMentions}
+					oneLine={swarmOn}
 					placeholder={
 						disabledPlaceholder ?? (disabled
 							? "The controller is not connected"
+							: swarmOn ? t("swarm.placeholder")
 							: nextMessageQueues && !(sendsDirectly && canSteerDraft)
 								? runningPlaceholder
 								: emptyPlaceholder ?? DEFAULT_CHAT_PLACEHOLDER)
@@ -4652,6 +4691,8 @@ export const ChatComposer = memo(function ChatComposer({
 					onKeyDown={stableEditorKeyDown}
 					onPaste={stableEditorPaste}
 				/>
+
+				{swarmOn && hasText ? swarm?.rows : null}
 
 				{attachmentError ? (
 					<p role="alert" className="px-1.5 text-xs leading-snug text-destructive">
@@ -4703,8 +4744,6 @@ export const ChatComposer = memo(function ChatComposer({
 						{translateDraft(steerRefusal ?? steerOutcomeNotice)}
 					</p>
 				) : null}
-
-				{swarm?.notice}
 
 				{fields}
 				<div className="flex min-h-7 flex-wrap items-end gap-1" data-composer-footer="">
@@ -4849,15 +4888,15 @@ export const ChatComposer = memo(function ChatComposer({
 								)}
 							</>
 						) : null}
-						{settings}
-						{swarm?.on && !editingQueuedTurnId ? (
+						{swarmOn ? null : settings}
+						{swarmOn ? (
 							<ModePill
 								icon={Users}
 								label={t("swarm.marker")}
 								title={t("swarm.markerTitle")}
 								ariaLabel={t("swarm.markerLabel")}
 								disabled={disabled}
-								onClick={swarm.turnOff}
+								onClick={() => swarm?.turnOff()}
 							/>
 						) : null}
 					</div>
@@ -4987,7 +5026,7 @@ export const ChatComposer = memo(function ChatComposer({
 									</Button>
 								</span>
 							</TooltipTrigger>
-							<TooltipContent side="bottom">{canStopTurn ? (stopping ? "Stopping…" : "Stop turn") : canContinueTurn ? "Continue from where it stopped" : (swarmSends ? offlineReason : sendBlockedReason) ?? (durableDelivery ? sendActionLabel : sendHint)}</TooltipContent>
+							<TooltipContent side="bottom">{canStopTurn ? (stopping ? "Stopping…" : "Stop turn") : canContinueTurn ? "Continue from where it stopped" : swarmSends ? offlineReason ?? swarm?.sendTitle : sendBlockedReason ?? (durableDelivery ? sendActionLabel : sendHint)}</TooltipContent>
 						</Tooltip>
 					</div>
 				</div>

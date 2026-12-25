@@ -92,6 +92,8 @@ vi.mock("./chat/ChatWorkspace", async () => {
 							<OptionMenuContent>{swarm.menuItem}</OptionMenuContent>
 						</OptionMenu>
 					) : null}
+					{swarm?.on ? swarm.rows : null}
+					{swarm?.strip}
 				</>
 			);
 		},
@@ -251,7 +253,7 @@ beforeEach(() => {
 	h.workspaces = [{ id: "proj-1", name: "Project", kind: "project", sessions: [] }];
 	h.preparedSessionId = "";
 	h.swarmRoutes = false;
-	useSwarmStore.setState({ requests: {}, sending: {}, plans: {}, on: {} });
+	useSwarmStore.setState({ requests: {}, busy: {}, looked: {}, sent: {}, discarded: {}, on: {}, workers: {} });
 	useNewTaskGoalStore.setState({ drafts: {} });
 	window.localStorage.clear();
 });
@@ -2017,6 +2019,18 @@ describe("NewChatPage and a swarm", () => {
 		expect(screen.queryByRole("button", { name: /swarm/i })).toBeNull();
 	});
 
+	it("starts a worker row with the agent the page has chosen", async () => {
+		h.swarmRoutes = true;
+		h.harness = "claude-code";
+		const user = userEvent.setup();
+		renderPage();
+
+		await toggleSwarm(user);
+		await user.click(screen.getByRole("button", { name: "Add worker" }));
+
+		expect(screen.getByRole("button", { name: "Worker 1 agent" })).toHaveTextContent("Claude Code");
+	});
+
 	it("switches between Goal and Swarm, keeping what was typed", async () => {
 		h.swarmRoutes = true;
 		const user = userEvent.setup();
@@ -2067,16 +2081,15 @@ describe("NewChatPage and a swarm", () => {
 
 	it("keeps the writing box in place with an unanswered request, for its project only", async () => {
 		useSwarmStore.setState({
-			requests: { "local:proj-1": { projectId: "proj-1", orchestratorId: "orch-1", clientMessageId: "ao-task-1", text: "Add a print view", draftText: "Add a print view", workers: [], paths: [], createdAt: new Date().toISOString() } },
+			requests: { "local:proj-1": { projectId: "proj-1", orchestratorId: "orch-1", clientMessageId: "ao-task-1", text: "Add a print view", draftText: "Add a print view", workers: [], boxFiles: [], files: [], createdAt: new Date().toISOString() } },
 		});
 		const page = renderPage();
 
 		expect(screen.getByRole("button", { name: "Goal" }).closest(".hidden")).toBeNull();
-		expect(screen.queryByRole("heading", { name: "Swarm request" })).toBeNull();
-		expect(h.swarm!.notice).toBeTruthy();
+		expect(screen.getByTestId("unsent-message-strip")).toHaveTextContent("Add a print view");
 		act(() => page.showProject("proj-2"));
 
-		expect(h.swarm?.notice).toBeFalsy();
+		expect(screen.queryByTestId("unsent-message-strip")).toBeNull();
 	});
 
 	it("sends a plain task exactly as before with Start swarm on offer", async () => {
