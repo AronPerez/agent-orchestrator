@@ -73,7 +73,7 @@ func (q *Queries) InsertSwarmRequest(ctx context.Context, arg InsertSwarmRequest
 }
 
 const listSwarmRequests = `-- name: ListSwarmRequests :many
-SELECT id, project_id, client_message_id, recipient_session_id, sent_to_session_id, asked_by_session_id, asked_by_name, started_in_session_id, started_in_name, started_from, goal, turn_id, requested_at, ended_at, state, reason, stopped_by_session_id, result, workers_json, result_sent_at FROM swarm_requests
+SELECT id, project_id, client_message_id, recipient_session_id, sent_to_session_id, asked_by_session_id, asked_by_name, started_in_session_id, started_in_name, started_from, goal, turn_id, requested_at, ended_at, state, reason, reason_code, stopped_by_session_id, result, workers_json, result_sent_at FROM swarm_requests
 WHERE (?1 IS NULL OR project_id = ?1)
   AND (?2 IS NULL
        OR recipient_session_id = ?2
@@ -125,6 +125,7 @@ func (q *Queries) ListSwarmRequests(ctx context.Context, arg ListSwarmRequestsPa
 			&i.EndedAt,
 			&i.State,
 			&i.Reason,
+			&i.ReasonCode,
 			&i.StoppedBySessionID,
 			&i.Result,
 			&i.WorkersJson,
@@ -144,7 +145,7 @@ func (q *Queries) ListSwarmRequests(ctx context.Context, arg ListSwarmRequestsPa
 }
 
 const listUnsettledSwarmRequests = `-- name: ListUnsettledSwarmRequests :many
-SELECT id, project_id, client_message_id, recipient_session_id, sent_to_session_id, asked_by_session_id, asked_by_name, started_in_session_id, started_in_name, started_from, goal, turn_id, requested_at, ended_at, state, reason, stopped_by_session_id, result, workers_json, result_sent_at FROM swarm_requests
+SELECT id, project_id, client_message_id, recipient_session_id, sent_to_session_id, asked_by_session_id, asked_by_name, started_in_session_id, started_in_name, started_from, goal, turn_id, requested_at, ended_at, state, reason, reason_code, stopped_by_session_id, result, workers_json, result_sent_at FROM swarm_requests
 WHERE state = 'open' OR workers_json LIKE '%"state":"working"%'
 ORDER BY requested_at
 `
@@ -176,6 +177,7 @@ func (q *Queries) ListUnsettledSwarmRequests(ctx context.Context) ([]SwarmReques
 			&i.EndedAt,
 			&i.State,
 			&i.Reason,
+			&i.ReasonCode,
 			&i.StoppedBySessionID,
 			&i.Result,
 			&i.WorkersJson,
@@ -555,15 +557,17 @@ func (q *Queries) UnmarkSwarmTurnsStopped(ctx context.Context, turnIds string) e
 const updateSwarmRequest = `-- name: UpdateSwarmRequest :exec
 UPDATE swarm_requests
 SET recipient_session_id = ?1, state = ?2, reason = ?3,
-    stopped_by_session_id = ?4, result = ?5,
-    workers_json = ?6, ended_at = ?7
-WHERE id = ?8
+    reason_code = ?4,
+    stopped_by_session_id = ?5, result = ?6,
+    workers_json = ?7, ended_at = ?8
+WHERE id = ?9
 `
 
 type UpdateSwarmRequestParams struct {
 	RecipientSessionID string
 	State              string
 	Reason             string
+	ReasonCode         string
 	StoppedBySessionID string
 	Result             string
 	WorkersJson        string
@@ -576,6 +580,7 @@ func (q *Queries) UpdateSwarmRequest(ctx context.Context, arg UpdateSwarmRequest
 		arg.RecipientSessionID,
 		arg.State,
 		arg.Reason,
+		arg.ReasonCode,
 		arg.StoppedBySessionID,
 		arg.Result,
 		arg.WorkersJson,

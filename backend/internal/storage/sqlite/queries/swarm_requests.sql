@@ -37,6 +37,7 @@ ORDER BY requested_at;
 -- name: UpdateSwarmRequest :exec
 UPDATE swarm_requests
 SET recipient_session_id = sqlc.arg(recipient_session_id), state = sqlc.arg(state), reason = sqlc.arg(reason),
+    reason_code = sqlc.arg(reason_code),
     stopped_by_session_id = sqlc.arg(stopped_by_session_id), result = sqlc.arg(result),
     workers_json = sqlc.arg(workers_json), ended_at = sqlc.arg(ended_at)
 WHERE id = sqlc.arg(id);

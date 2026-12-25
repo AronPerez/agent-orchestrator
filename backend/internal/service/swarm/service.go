@@ -281,7 +281,7 @@ func (s *Service) addRefused(ctx context.Context, swarm *domain.Swarm, turnIDs [
 		if failed && task.SessionID == nil && !known {
 			swarm.Workers = append(swarm.Workers, domain.SwarmWorker{
 				BacklogTaskID: task.ID, Name: task.Name, Agent: string(task.Harness),
-				State: domain.SwarmWorkerFailed, Reason: cmp.Or(task.ErrorMessage, "the worker never started"),
+				State: domain.SwarmWorkerFailed, Reason: task.ErrorMessage, ReasonCode: domain.SwarmReasonNeverStarted,
 			})
 		}
 	}
@@ -350,7 +350,7 @@ func (s *Service) readWorker(ctx context.Context, worker *domain.SwarmWorker) (d
 	status, err := s.reader.Worker(ctx, worker.SessionID)
 	if errors.Is(err, ErrSessionGone) {
 		if worker.State == "" || worker.State == domain.SwarmWorkerWorking {
-			worker.State, worker.Reason = domain.SwarmWorkerFailed, "the session was deleted"
+			worker.State, worker.Reason, worker.ReasonCode = domain.SwarmWorkerFailed, "", domain.SwarmReasonSessionDeleted
 		}
 		return domain.SwarmTurn{}, nil
 	}
@@ -362,6 +362,7 @@ func (s *Service) readWorker(ctx context.Context, worker *domain.SwarmWorker) (d
 		return domain.SwarmTurn{}, err
 	}
 	turn := turns[status.TurnID]
+	worker.ReasonCode = ""
 	switch status.Status {
 	case taskDone:
 		worker.State, worker.Reason = domain.SwarmWorkerFinished, ""
@@ -434,9 +435,9 @@ func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goal
 		cost := float64(nanos) / 1e9
 		total.CostUSD = &cost
 	}
-	var reasons []string
+	var reasons []domain.SwarmInexactReason
 	if input.missing || cached.missing || output.missing {
-		reasons = append(reasons, "some token counts are missing")
+		reasons = append(reasons, domain.SwarmInexactMissingCounts)
 	}
 	outside, err := s.sentOtherWork(ctx, rec.ID, goal, members)
 	if err != nil {
@@ -444,18 +445,18 @@ func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goal
 	}
 	switch {
 	case domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat:
-		reasons = append(reasons, "a terminal session's messages are not recorded, so other work cannot be ruled out")
+		reasons = append(reasons, domain.SwarmInexactUnrecordedMessages)
 	case outside:
-		reasons = append(reasons, "it was also sent work outside this goal")
+		reasons = append(reasons, domain.SwarmInexactOtherWork)
 	}
 	subagents, err := s.store.SwarmSubagentCount(ctx, rec.ID)
 	if err != nil {
 		return nil, err
 	}
 	if subagents > 0 {
-		reasons = append(reasons, "its own subagents are not counted")
+		reasons = append(reasons, domain.SwarmInexactSubagents)
 	}
-	total.Exact, total.InexactReason = len(reasons) == 0, strings.Join(reasons, "; ")
+	total.Exact, total.InexactReasons = len(reasons) == 0, reasons
 	return total, nil
 }
 
@@ -481,7 +482,7 @@ func (s *Service) settle(swarm *domain.Swarm, goal goalRead, workersFinished tim
 	turn := goal.turns[cmp.Or(goal.status.TurnID, swarm.TurnID)]
 	switch {
 	case goal.gone:
-		swarm.State, swarm.Reason = domain.SwarmFailed, "the session that held the goal was deleted"
+		swarm.State, swarm.ReasonCode = domain.SwarmFailed, domain.SwarmReasonGoalSessionDeleted
 	case goal.status.Status == taskDone:
 		swarm.State, swarm.Reason = domain.SwarmDone, ""
 	case goal.status.Status == taskFailed && turn.StoppedAt != nil && turn.State != domain.TurnStateCompleted:

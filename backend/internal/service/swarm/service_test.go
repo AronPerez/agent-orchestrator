@@ -39,6 +39,30 @@ type facts struct {
 	*sqlite.Store
 	prs   map[domain.SessionID][]domain.PullRequest
 	usage map[domain.SessionID][]domain.UsageModelAggregate
+	// tasks are the queued starts of each goal turn.
+	tasks     map[string][]domain.BacklogTask
+	terminal  map[domain.SessionID]bool
+	subagents map[domain.SessionID]int64
+}
+
+func (f facts) ListBacklogTasks(_ context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error) {
+	var out []domain.BacklogTask
+	for _, turn := range filter.OriginTurnIDs {
+		out = append(out, f.tasks[turn]...)
+	}
+	return out, nil
+}
+
+func (f facts) GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error) {
+	rec, found, err := f.Store.GetSession(ctx, id)
+	if f.terminal[id] {
+		rec.Mode = domain.SessionModeTUI
+	}
+	return rec, found, err
+}
+
+func (f facts) SwarmSubagentCount(_ context.Context, id domain.SessionID) (int64, error) {
+	return f.subagents[id], nil
 }
 
 func (f facts) ListPRsBySession(_ context.Context, id domain.SessionID) ([]domain.PullRequest, error) {
@@ -62,7 +86,8 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	w := &world{t: t, ctx: context.Background(), clock: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC), convs: map[domain.SessionID]string{}}
-	w.store = facts{Store: sqlitetest.MustOpen(t), prs: map[domain.SessionID][]domain.PullRequest{}, usage: map[domain.SessionID][]domain.UsageModelAggregate{}}
+	w.store = facts{Store: sqlitetest.MustOpen(t), prs: map[domain.SessionID][]domain.PullRequest{}, usage: map[domain.SessionID][]domain.UsageModelAggregate{},
+		tasks: map[string][]domain.BacklogTask{}, terminal: map[domain.SessionID]bool{}, subagents: map[domain.SessionID]int64{}}
 	w.reader = &reader{goals: map[domain.SessionID]domain.TaskStatus{}, workers: map[domain.SessionID]domain.TaskStatus{}, gone: map[domain.SessionID]bool{}}
 	w.restart()
 	for _, id := range []string{"shop", "other"} {
@@ -482,11 +507,14 @@ func TestReplacedAndDeletedSessions(t *testing.T) {
 	w.clock = w.clock.Add(10 * time.Minute)
 	w.sweep()
 	got := w.only()
-	if got.State != domain.SwarmFailed || got.Reason == "" || got.EndedAt == nil || got.SentToSessionID != boss {
+	if got.State != domain.SwarmFailed || got.ReasonCode != domain.SwarmReasonGoalSessionDeleted || got.Reason != "" || got.EndedAt == nil || got.SentToSessionID != boss {
 		t.Fatalf("deleted manager = %+v", got)
 	}
 	if len(got.Workers) != 1 || got.Workers[0].SessionID != builder || got.Workers[0].Name != "builder" || got.Workers[0].State != domain.SwarmWorkerFailed {
 		t.Fatalf("deleted worker = %+v", got.Workers)
+	}
+	if worker := got.Workers[0]; worker.ReasonCode != domain.SwarmReasonSessionDeleted || worker.Reason != "" {
+		t.Fatalf("deleted worker's reason = %q, %q", worker.ReasonCode, worker.Reason)
 	}
 }
 
@@ -521,7 +549,7 @@ func TestAWorkerStillBusyAtTheEndIsFollowed(t *testing.T) {
 	if worker.State != domain.SwarmWorkerFinished || worker.Usage == nil {
 		t.Fatalf("followed worker = %+v", worker)
 	}
-	if u := worker.Usage; u.Exact || u.InexactReason == "" || u.CachedInputTokens != nil {
+	if u := worker.Usage; u.Exact || !slices.Equal(u.InexactReasons, []domain.SwarmInexactReason{domain.SwarmInexactMissingCounts}) || u.CachedInputTokens != nil {
 		t.Fatalf("a missing count read as exact: %+v", u)
 	}
 
@@ -534,8 +562,47 @@ func TestAWorkerStillBusyAtTheEndIsFollowed(t *testing.T) {
 	w.reader.goals[other] = status("done", "second-goal", other, builder)
 	w.sweep()
 	second := w.swarms(domain.SwarmFilter{ClientMessageID: "ao-task-second-goal"})[0]
-	if u := second.Workers[0].Usage; u == nil || u.Exact || u.InexactReason == "" {
+	if u := second.Workers[0].Usage; u == nil || u.Exact || !slices.Equal(u.InexactReasons, []domain.SwarmInexactReason{domain.SwarmInexactOtherWork}) {
 		t.Fatalf("work sent from outside the goal read as exact: %+v", u)
+	}
+}
+
+func TestAStartThatNeverStartedIsNamedByCode(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.store.tasks["goal"] = []domain.BacklogTask{
+		{ID: "task-1", Name: "silent", Status: domain.BacklogExpired},
+		{ID: "task-2", Name: "refused", Status: domain.BacklogFailed, ErrorMessage: "no such model"},
+	}
+	w.reader.goals[boss] = status("running", "goal", boss)
+	w.sweep()
+	got := w.only().Workers
+	if len(got) != 2 {
+		t.Fatalf("workers = %+v", got)
+	}
+	for i, reason := range []string{"", "no such model"} {
+		if got[i].State != domain.SwarmWorkerFailed || got[i].ReasonCode != domain.SwarmReasonNeverStarted || got[i].Reason != reason {
+			t.Errorf("%s = %+v", got[i].Name, got[i])
+		}
+	}
+}
+
+func TestATerminalWorkerWithSubagentsSaysWhyItsTotalIsNotExact(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	builder := w.session("shop", domain.KindWorker, "builder")
+	n := int64(5)
+	w.store.usage[builder] = []domain.UsageModelAggregate{{ModelID: "model-a", Tokens: domain.UsageTokenMetrics{InputTokens: &n, CachedInputTokens: &n, OutputTokens: &n}}}
+	w.store.terminal[builder], w.store.subagents[builder] = true, 2
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.reader.goals[boss] = status("running", "goal", boss, builder)
+	w.reader.workers[builder] = status("running", "build", builder)
+	w.sweep()
+	u := w.only().Workers[0].Usage
+	want := []domain.SwarmInexactReason{domain.SwarmInexactUnrecordedMessages, domain.SwarmInexactSubagents}
+	if u == nil || u.Exact || !slices.Equal(u.InexactReasons, want) {
+		t.Fatalf("usage = %+v", u)
 	}
 }
 

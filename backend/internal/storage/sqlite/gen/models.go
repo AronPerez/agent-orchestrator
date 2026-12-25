@@ -1346,6 +1346,7 @@ type SwarmRequest struct {
 	EndedAt            sql.NullTime
 	State              string
 	Reason             string
+	ReasonCode         string
 	StoppedBySessionID string
 	Result             string
 	WorkersJson        string

@@ -201,6 +201,7 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersTaskStatusResponse":                        "TaskStatusResponse",
 	"ControllersSwarmListResponse":                         "SwarmListResponse",
 	"DomainSwarm":                                          "Swarm",
+	"DomainSwarmInexactReason":                             "SwarmInexactReason",
 	"DomainSwarmPullRequest":                               "SwarmPullRequest",
 	"DomainSwarmUsage":                                     "SwarmUsage",
 	"DomainSwarmWorker":                                    "SwarmWorker",

@@ -16128,7 +16128,13 @@ export interface components {
             goal: string;
             id: string;
             projectId: string;
+            /** @description Free text an agent reported. */
             reason?: string;
+            /**
+             * @description A reason the service gives itself. Allow for codes added later.
+             * @enum {string}
+             */
+            reasonCode?: "goal_session_deleted";
             /** @description The session that holds the goal now. */
             recipientSessionId: string;
             /** Format: date-time */
@@ -16152,6 +16158,8 @@ export interface components {
             turnId: string;
             workers: components["schemas"]["SwarmWorker"][];
         };
+        /** @enum {string} */
+        SwarmInexactReason: "missing_counts" | "unrecorded_messages" | "other_work" | "subagents";
         SwarmListResponse: {
             swarms: components["schemas"]["Swarm"][];
         };
@@ -16165,7 +16173,8 @@ export interface components {
             costUsd?: null | number;
             /** @description False when the total may cover other work or misses some. */
             exact: boolean;
-            inexactReason?: string;
+            /** @description Why the total is not exact. Allow for codes added later. */
+            inexactReasons?: components["schemas"]["SwarmInexactReason"][];
             inputTokens?: null | number;
             model?: string;
             outputTokens?: null | number;
@@ -16177,7 +16186,13 @@ export interface components {
             files?: string[];
             name: string;
             pullRequests?: components["schemas"]["SwarmPullRequest"][];
+            /** @description Free text an agent or the start reported. */
             reason?: string;
+            /**
+             * @description A reason the service gives itself. Allow for codes added later.
+             * @enum {string}
+             */
+            reasonCode?: "session_deleted" | "never_started";
             /** @description It existed before the goal, so it has no state, files or token totals. */
             reused?: boolean;
             /** @description Absent for a start that was refused. */

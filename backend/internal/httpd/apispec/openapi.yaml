@@ -45735,6 +45735,12 @@ components:
         projectId:
           type: string
         reason:
+          description: Free text an agent reported.
+          type: string
+        reasonCode:
+          description: A reason the service gives itself. Allow for codes added later.
+          enum:
+          - goal_session_deleted
           type: string
         recipientSessionId:
           description: The session that holds the goal now.
@@ -45787,6 +45793,13 @@ components:
       - state
       - workers
       type: object
+    SwarmInexactReason:
+      enum:
+      - missing_counts
+      - unrecorded_messages
+      - other_work
+      - subagents
+      type: string
     SwarmListResponse:
       properties:
         swarms:
@@ -45820,8 +45833,11 @@ components:
         exact:
           description: False when the total may cover other work or misses some.
           type: boolean
-        inexactReason:
-          type: string
+        inexactReasons:
+          description: Why the total is not exact. Allow for codes added later.
+          items:
+            $ref: '#/components/schemas/SwarmInexactReason'
+          type: array
         inputTokens:
           type:
           - "null"
@@ -45853,6 +45869,13 @@ components:
             $ref: '#/components/schemas/SwarmPullRequest'
           type: array
         reason:
+          description: Free text an agent or the start reported.
+          type: string
+        reasonCode:
+          description: A reason the service gives itself. Allow for codes added later.
+          enum:
+          - session_deleted
+          - never_started
           type: string
         reused:
           description: It existed before the goal, so it has no state, files or token

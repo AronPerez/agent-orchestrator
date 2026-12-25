@@ -16,6 +16,7 @@ CREATE TABLE swarm_requests (
     ended_at              TIMESTAMP,
     state                 TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done', 'failed', 'stopped')),
     reason                TEXT NOT NULL DEFAULT '',
+    reason_code           TEXT NOT NULL DEFAULT '',
     stopped_by_session_id TEXT NOT NULL DEFAULT '',
     result                TEXT NOT NULL DEFAULT '',
     workers_json          TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(workers_json)),

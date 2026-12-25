@@ -83,7 +83,7 @@ func swarmsFromRows(rows []gen.SwarmRequest) ([]domain.Swarm, error) {
 			StartedInSessionID: domain.SessionID(row.StartedInSessionID), StartedInName: row.StartedInName,
 			StartedFrom: row.StartedFrom,
 			Goal:        row.Goal, TurnID: row.TurnID, RequestedAt: row.RequestedAt, EndedAt: nullTimePtr(row.EndedAt),
-			State: domain.SwarmState(row.State), Reason: row.Reason,
+			State: domain.SwarmState(row.State), Reason: row.Reason, ReasonCode: domain.SwarmReasonCode(row.ReasonCode),
 			StoppedBySessionID: domain.SessionID(row.StoppedBySessionID), Result: row.Result,
 		}
 		if err := json.Unmarshal([]byte(row.WorkersJson), &swarm.Workers); err != nil {
@@ -111,6 +111,7 @@ func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm) error {
 	defer s.writeMu.Unlock()
 	if err := s.qw.UpdateSwarmRequest(ctx, gen.UpdateSwarmRequestParams{
 		ID: swarm.ID, RecipientSessionID: string(swarm.RecipientSessionID), State: string(swarm.State), Reason: swarm.Reason,
+		ReasonCode:         string(swarm.ReasonCode),
 		StoppedBySessionID: string(swarm.StoppedBySessionID), Result: swarm.Result, WorkersJson: string(workers), EndedAt: ended,
 	}); err != nil {
 		return errors.Errorf("save swarm %s: %w", swarm.ID, err)
