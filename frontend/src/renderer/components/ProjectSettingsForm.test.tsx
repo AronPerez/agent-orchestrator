@@ -3426,6 +3426,16 @@ describe("ProjectSettingsForm in Orchestrator V2, the settings V1 has", () => {
 				stored = { ...stored, config: { ...stored.config, orchestrator: { ...stored.config.orchestrator, agentConfig: { model } } } };
 				queryClient.setQueryData(projectQueryKey("shop"), stored);
 			},
+			arriveName: (name: string) => {
+				stored = { ...stored, identity: { ...stored.identity, name } };
+				queryClient.setQueryData(projectQueryKey("shop"), stored);
+			},
+			/** Reads of the project fail until the next readAgain. */
+			failReads: (reply: object) => getMock.mockResolvedValue(reply),
+			readAgain: async () => {
+				mockProject(stored);
+				await queryClient.invalidateQueries({ queryKey: projectQueryKey("shop") });
+			},
 		};
 	}
 
@@ -3506,6 +3516,41 @@ describe("ProjectSettingsForm in Orchestrator V2, the settings V1 has", () => {
 		const name = await beginEdit("Name");
 		await waitFor(() => expect(name).toHaveValue("storefront"));
 		await autosaveWindow();
+		expect(patchMock).not.toHaveBeenCalled();
+	});
+
+	it("keeps a name being edited when a read brings another", async () => {
+		const { arriveName } = openStoredForm(true);
+		await retype("Name", "Atlas");
+
+		act(() => arriveName("Vega"));
+		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+		expect(screen.getByLabelText("Name")).toHaveValue("Atlas");
+		await waitFor(() => expect(patchMock).toHaveBeenCalledWith("/api/v1/projects/{id}/identity", { params: { path: { id: "shop" } }, body: { name: "Atlas" } }));
+	});
+
+	it.each([
+		["an error", { data: undefined, error: { message: "Project read failed" } }],
+		["a degraded project", { data: { status: "degraded" }, error: undefined }],
+	])("shows the derived name from a later read when the one after a rename returns %s", async (_name, reply) => {
+		const { failReads, readAgain } = openStoredForm(true, { name: "recipes-app", nameSet: false });
+		const stored = putMock.getMockImplementation()!;
+		putMock.mockImplementationOnce(async (...args) => {
+			const saved = await stored(...args);
+			failReads(reply);
+			return saved;
+		});
+		await retype("Project name", "storefront{Enter}");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		await autosaveWindow();
+
+		await act(readAgain);
+
+		const name = await beginEdit("Name");
+		await waitFor(() => expect(name).toHaveValue("storefront"));
+		await userEvent.click(screen.getByRole("switch", { name: "Show background updates" }));
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(2));
 		expect(patchMock).not.toHaveBeenCalled();
 	});
 

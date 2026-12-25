@@ -196,10 +196,8 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 				: result.values ?? values;
 			saved.current = JSON.stringify(normalized);
 			failedKey.current = undefined;
-			setDraft((latestDraft) => {
-				if (JSON.stringify(latestDraft) === JSON.stringify(values)) return normalized;
-				// A name the save itself changed shows even when another field changed meanwhile.
-				const current = latestDraft.displayName === values.displayName ? { ...latestDraft, displayName: normalized.displayName } : latestDraft;
+			setDraft((current) => {
+				if (JSON.stringify(current) === JSON.stringify(values)) return normalized;
 				if (!newerRefresh && normalized.orchestratorAgent !== values.orchestratorAgent && current.orchestratorAgent === values.orchestratorAgent && current.orchestratorModel === values.orchestratorModel) {
 					return { ...current, orchestratorAgent: normalized.orchestratorAgent, orchestratorModel: normalized.orchestratorModel, orchestratorMode: normalized.orchestratorMode, orchestratorEffort: normalized.orchestratorEffort, orchestratorPermissions: normalized.orchestratorPermissions };
 				}
@@ -217,6 +215,16 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 			setError(cause instanceof Error ? cause.message : t("settings.project.saveFailed"));
 		},
 	});
+	// An orchestrator nobody named is named after its project, so V2's Name takes the stored one
+	// from whichever read brings it, unless it is being edited. A save in flight goes first.
+	const storedName = useRef(initialValues.displayName);
+	useEffect(() => {
+		if (!capabilities.orchestrator || mutation.isPending || storedName.current === initialValues.displayName) return;
+		storedName.current = initialValues.displayName;
+		const baseline = JSON.parse(saved.current) as ProjectSettingsDraft;
+		saved.current = JSON.stringify({ ...baseline, displayName: initialValues.displayName });
+		setDraft((current) => current.displayName === baseline.displayName ? { ...current, displayName: initialValues.displayName } : current);
+	}, [capabilities.orchestrator, initialValues.displayName, mutation.isPending]);
 	const dirty = JSON.stringify(draft) !== saved.current;
 	const unsaved = dirty || mutation.isPending;
 	useEffect(() => {

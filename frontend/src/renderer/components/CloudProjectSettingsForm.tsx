@@ -65,10 +65,10 @@ function CloudSettingsAdapter({ project, section, onSaveState, asOrchestrator }:
 	const queryClient = useQueryClient();
 	const saved = useRef(cloudProjectSettingsDraft(project));
 	// Orchestrator V2 names the page after the orchestrator; the project's own name has its own row.
-	const savedName = useRef(project.identity?.name ?? project.displayName);
+	const orchestratorName = project.identity?.name ?? project.displayName;
 	const row = useWorkspaceQuery().data?.find((candidate) => candidate.id === project.id && candidate.cloudOrgId === project.orgId);
 	const projectList = useCloudProjectsQuery({ enabled: asOrchestrator });
-	const editorDraft = (values: CloudProjectSettingsDraft) => ({ ...toEditorDraft(values), ...(asOrchestrator ? { displayName: savedName.current, projectName: values.displayName } : {}) });
+	const editorDraft = (values: CloudProjectSettingsDraft, name = orchestratorName) => ({ ...toEditorDraft(values), ...(asOrchestrator ? { displayName: name, projectName: values.displayName } : {}) });
 	// Coder settings belong only to a project that runs on Coder: the provider
 	// stored on the project, else the org's default, and only while the org's
 	// offering includes coder. Any other project (and every B2C org) sees none.
@@ -88,14 +88,15 @@ function CloudSettingsAdapter({ project, section, onSaveState, asOrchestrator }:
 		queryClient.setQueryData(cloudProjectSettingsQueryKey(baseUrl, project.orgId, project.id), updated);
 		void queryClient.invalidateQueries({ queryKey: cloudProjectsQueryKey });
 	};
-	const save = async (values: ProjectSettingsDraft) => {
+	const save = async (values: ProjectSettingsDraft, baseline: ProjectSettingsDraft) => {
 		const patch = cloudProjectSettingsPatch(saved.current, { ...toCloudDraft(values), ...(asOrchestrator ? { displayName: values.projectName?.trim() ?? saved.current.displayName } : {}) });
 		let updated: CloudCpProject | undefined;
 		const name = values.displayName.trim();
+		let savedName = values.displayName;
 		// First, so a name another orchestrator has stops the save before anything else changes.
-		if (asOrchestrator && name !== savedName.current) {
+		if (asOrchestrator && name !== baseline.displayName.trim()) {
 			updated = (await client.setOrchestratorIdentity(project.orgId, project.id, { name })).project;
-			savedName.current = updated.identity?.name ?? name;
+			savedName = updated.identity?.name ?? name;
 			// Shown at once: the rename stands even when the rest of the save fails.
 			publish(updated);
 		}
@@ -118,11 +119,9 @@ function CloudSettingsAdapter({ project, section, onSaveState, asOrchestrator }:
 		}
 		if (updated) {
 			saved.current = cloudProjectSettingsDraft(updated);
-			// A name nobody chose follows the project's.
-			savedName.current = updated.identity?.name ?? savedName.current;
 			publish(updated);
 		}
-		return { values: editorDraft(saved.current) };
+		return { values: editorDraft(saved.current, savedName) };
 	};
 	const extra = usesCoder || intakeVisible ? <>
 		{intakeVisible ? <CloudIntakeStatus project={project} /> : null}

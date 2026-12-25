@@ -515,6 +515,21 @@ describe("Cloud project settings", () => {
 		expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Recipes");
 	});
 
+	it("takes a V2 orchestrator's name from a later read, and sends none", async () => {
+		project.identity = { name: "Nova", color: "blue", objective: "" } as CloudCpProject["identity"];
+		mocks.workspaces = [{ id: "project", cloudOrgId: "org" }];
+		mount("general", vi.fn(), true);
+		await userEvent.click(await screen.findByRole("button", { name: "Edit Name" }));
+
+		project = { ...project, identity: { ...project.identity!, name: "Vega" } };
+		await act(() => queryClient.invalidateQueries());
+
+		await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Vega"));
+		await userEvent.click(screen.getByRole("switch", { name: "Show background updates" }));
+		await waitFor(() => expect(mocks.patch).toHaveBeenLastCalledWith("org", "project", { config: { digest: { enabled: true } } }));
+		expect(mocks.identity).not.toHaveBeenCalled();
+	});
+
 	it("shows a V2 orchestrator's new name even when the rest of the save fails", async () => {
 		project.identity = { name: "Nova", color: "blue", objective: "" } as CloudCpProject["identity"];
 		mocks.identity.mockImplementation(async (_org: string, _id: string, { name }: { name: string }) => ({ project: { ...project, identity: { ...project.identity!, name } } }));

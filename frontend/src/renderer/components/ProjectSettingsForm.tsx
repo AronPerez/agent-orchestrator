@@ -396,14 +396,8 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		});
 		if (error) throw apiErrorException(error);
 		if (data?.project?.config) savedProject.current = data.project;
-		// A name nobody chose follows the project's, and the save's reply does not carry it.
-		let shownName = values.displayName;
-		if (asOrchestrator && values.projectName?.trim() !== baseline.projectName?.trim()) {
-			const renamed = await client.GET("/api/v1/projects/{id}", { params: { path: { id: projectId } } }).catch(() => undefined);
-			shownName = (renamed?.data?.project as Project | undefined)?.identity?.name ?? shownName;
-		}
 		const stored = data?.project?.config?.orchestrator;
-		return { values: { ...values, displayName: shownName, orchestratorAgent: stored?.agent ?? values.orchestratorAgent, orchestratorModel: stored?.agentConfig?.model ?? next.orchestrator?.agentConfig?.model ?? "" } };
+		return { values: { ...values, orchestratorAgent: stored?.agent ?? values.orchestratorAgent, orchestratorModel: stored?.agentConfig?.model ?? next.orchestrator?.agentConfig?.model ?? "" } };
 	};
 	const save = async (values: ProjectSettingsDraft, baseline: ProjectSettingsDraft) => {
 		try {
