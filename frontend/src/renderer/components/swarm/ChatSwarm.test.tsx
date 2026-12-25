@@ -684,6 +684,15 @@ describe("Send with Swarm on", () => {
 		await expectStartAgain(user);
 	});
 
+	it("tells the orchestrator which chat the swarm was started from", async () => {
+		const { user } = renderChat();
+
+		await startedSwarm(user);
+
+		expect(swarmSends(h.daemon)[0].body!.startedInSessionId).toBe(worker.id);
+		expect(swarmSends(h.daemon)[0].body).not.toHaveProperty("startedFrom");
+	});
+
 	it("sends the orchestrator's own chat its goal once", async () => {
 		const { user } = renderChat(orchestrator);
 

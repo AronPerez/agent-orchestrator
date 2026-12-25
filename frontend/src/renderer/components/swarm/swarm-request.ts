@@ -258,7 +258,13 @@ async function deliver(key: string, start: SwarmStart): Promise<SwarmStartResult
 	try {
 		const { data, error, response } = await clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/conversation/messages", {
 			params: { path: { sessionId: orchestratorId } },
-			body: { text, clientMessageId: request.clientMessageId, ...(images.length > 0 ? { attachments: images } : {}) },
+			body: {
+				text,
+				clientMessageId: request.clientMessageId,
+				// For the service's swarm record: where the person asked.
+				...(start.sessionId ? { startedInSessionId: start.sessionId } : { startedFrom: "new_task" }),
+				...(images.length > 0 ? { attachments: images } : {}),
+			},
 			...(images.length > 0 ? { headers: { "X-AO-Attachment-Upload": "1" } } : {}),
 			signal: AbortSignal.timeout(images.length > 0 ? SEND_IMAGES_ANSWER_TIMEOUT_MS : SEND_ANSWER_TIMEOUT_MS),
 		});

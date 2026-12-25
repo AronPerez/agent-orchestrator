@@ -202,6 +202,16 @@ describe("Send on New task with Swarm on", () => {
 		expect(await screen.findByRole("menuitem", { name: /^Start swarm/ })).toBeInTheDocument();
 	});
 
+	it("tells the orchestrator the swarm was started from New task", async () => {
+		const { user } = renderPage();
+
+		await startSwarm(user);
+
+		await waitFor(() => expect(swarmSends(h.daemon)).toHaveLength(1));
+		expect(swarmSends(h.daemon)[0].body!.startedFrom).toBe("new_task");
+		expect(swarmSends(h.daemon)[0].body).not.toHaveProperty("startedInSessionId");
+	});
+
 	it("says it is sending and takes no second press", async () => {
 		h.daemon.send = "hold";
 		const { user } = renderPage();
