@@ -39,6 +39,53 @@ beforeEach(() => {
 });
 
 describe("starting a swarm", () => {
+	const held = { id: "held-1", name: "notes.md", mimeType: "text/markdown", bytes: 7, data: "IyBOb3Rlcw==" };
+	/** As the box does: it hands over its files and empties. */
+	const taking = (swarm: Awaited<ReturnType<typeof load>>) => () => {
+		swarm.takenFiles.set(KEY, [held]);
+		return true;
+	};
+
+	it("records that files held only in memory were part of the goal, for after a restart", async () => {
+		const first = await load();
+		// The app closes while this one is still being read.
+		void first.startSwarm({ ...start, files: [{ mimeType: "text/markdown", read: () => new Promise<never>(() => {}) }] });
+		await vi.waitFor(() => expect(saved()[KEY]).toBeDefined());
+
+		vi.resetModules();
+		const second = await load();
+
+		expect(second.useSwarmStore.getState().requests[KEY]).toMatchObject({ unsavedFiles: true, back: {} });
+	});
+
+	it("records no such thing for files that have a saved copy", async () => {
+		const swarm = await load();
+		let savedAtSend: unknown;
+		daemon.onSend = () => { savedAtSend = saved()[KEY]; };
+
+		await swarm.startSwarm(withImage);
+
+		expect(savedAtSend).toBeDefined();
+		expect(savedAtSend).not.toHaveProperty("unsavedFiles");
+	});
+
+	it("lets go of the files taken from the box once the goal arrives", async () => {
+		const swarm = await load();
+
+		await expect(swarm.startSwarm({ ...start, take: taking(swarm) })).resolves.toEqual({ status: "sent" });
+
+		expect(swarm.takenFiles.has(KEY)).toBe(false);
+	});
+
+	it("holds on to them while nothing was sent, for the box to take back", async () => {
+		const swarm = await load();
+		daemon.send = { status: 400, code: "BAD_REQUEST", message: "no" };
+
+		await expect(swarm.startSwarm({ ...start, take: taking(swarm) })).resolves.toMatchObject({ status: "refused" });
+
+		expect(swarm.takenFiles.get(KEY)).toEqual([held]);
+	});
+
 	it("saves the request before sending it, then keeps the goal for its chat only", async () => {
 		const swarm = await load();
 		let savedAtSend: unknown;
@@ -639,6 +686,16 @@ describe("throwing a kept goal away", () => {
 
 		expect(swarm.useSwarmStore.getState().discarded[KEY]).toBeUndefined();
 		expect(released()).toEqual([["orch-1", [".ao/attachments/new-1.png"]], ["worker-1", [image.path]]]);
+	});
+
+	it("lets go of the files taken from the box only once Undo is gone", async () => {
+		const swarm = await dropped();
+		swarm.takenFiles.set(KEY, []);
+
+		expect(swarm.takenFiles.has(KEY)).toBe(true);
+		await vi.advanceTimersByTimeAsync(10_000);
+
+		expect(swarm.takenFiles.has(KEY)).toBe(false);
 	});
 
 	it("holds off a new swarm while Undo is there", async () => {

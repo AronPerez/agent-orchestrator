@@ -20,7 +20,7 @@ import type { SwarmBox, SwarmCardView } from "./SwarmBoxContext";
 import { SwarmUsageLimit } from "./SwarmStrips";
 import { SwarmWorkerRows } from "./SwarmWorkerRows";
 import {
-	checkSwarm, dropSwarmRequest, forgetSwarmRequest, restoreSwarmRequest, retrySwarm, setSwarmOn, setSwarmWorkers, startSwarm, useSwarmStore,
+	checkSwarm, dropSwarmRequest, forgetSwarmRequest, restoreSwarmRequest, retrySwarm, setSwarmOn, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
 	type ReadStagedFile, type SwarmFile, type SwarmRequest, type SwarmWorker,
 } from "./swarm-request";
 import { useSwarmAvailability } from "./useSwarmAvailability";
@@ -28,8 +28,6 @@ import { useSwarmAvailability } from "./useSwarmAvailability";
 const NO_WORKERS: SwarmWorker[] = [];
 const NO_SENT: SwarmRequest[] = [];
 const BOX_RETRY_MS = 200;
-/** What a send took out of a box, by swarmKey: files not staged anywhere live only here. */
-const taken = new Map<string, FileAttachment[]>();
 
 const restoredFile = ({ id, path, name, mimeType, bytes }: ChatDraftAttachment): FileAttachment => ({ id, name, mimeType, bytes, stagedPath: path });
 
@@ -139,7 +137,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 			take: () => {
 				const files = composerRef.current?.takeSent?.(draftId, draft.text);
 				if (!files) return false;
-				taken.set(requestKey, files);
+				takenFiles.set(requestKey, files);
 				// The box is an ordinary one again.
 				setSwarmOn(draftId, false);
 				setSwarmWorkers(draftId, []);
@@ -156,18 +154,20 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		if (!back) return;
 		const put = () => {
 			if (useSwarmStore.getState().requests[requestKey] !== back) return;
-			const files = taken.get(requestKey) ?? back.boxFiles.map(restoredFile);
-			if (!composerRef.current?.putBack?.(draftId, back.draftText, files)) return;
-			taken.delete(requestKey);
+			const held = takenFiles.get(requestKey);
+			if (!composerRef.current?.putBack?.(draftId, back.draftText, held ?? back.boxFiles.map(restoredFile))) return;
+			takenFiles.delete(requestKey);
 			setSwarmWorkers(draftId, [...back.workers, ...(useSwarmStore.getState().workers[draftId] ?? NO_WORKERS)]);
 			setSwarmOn(draftId, true);
-			setError(back.back?.error);
+			// A restart lost the files that had no saved copy.
+			const lost = back.unsavedFiles && !held;
+			setError(lost ? [back.back?.error, t("newTask.backgroundFilesNotRestored")].filter(Boolean).join(" ") : back.back?.error);
 			forgetSwarmRequest(requestKey);
 		};
 		put();
 		const timer = window.setInterval(put, BOX_RETRY_MS);
 		return () => window.clearInterval(timer);
-	}, [back, composerRef, draftId, requestKey]);
+	}, [back, composerRef, draftId, requestKey, t]);
 
 	// A send that got no answer is looked for, with no press from anyone.
 	const unanswered = request && !request.back && !busy && request.orchestratorId && request.text !== undefined ? request : undefined;
