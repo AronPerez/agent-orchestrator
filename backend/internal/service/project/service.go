@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/gitdefault"
@@ -352,6 +353,9 @@ func (m *Service) canonicalGitHubRepo(ctx context.Context, origin string) ports.
 // check and the store write — two concurrent calls for the same path would both
 // pass FindProjectByPath and then race on those mutations.
 func (m *Service) Add(ctx context.Context, in AddInput) (Project, error) {
+	if caller.From(ctx) != "" && in.Config != nil && in.Config.WorkersMayStartWorkers {
+		return Project{}, refuseWorkerStarts()
+	}
 	if strings.TrimSpace(in.Path) == "" && (in.Name != nil || in.Repos != nil) {
 		return m.addOwned(ctx, in)
 	}

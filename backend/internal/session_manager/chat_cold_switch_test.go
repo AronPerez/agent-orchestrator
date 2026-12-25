@@ -3,8 +3,11 @@ package sessionmanager
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/box"
+	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -99,5 +102,46 @@ func TestLaunchColdChatSwitchCarriesTheSourceChatsPermissions(t *testing.T) {
 	}
 	if got.Permissions != ports.PermissionModeDefault {
 		t.Fatalf("target launch permissions = %q, want the source chat's %q", got.Permissions, ports.PermissionModeDefault)
+	}
+}
+
+func TestLaunchColdChatSwitchSetsA2UIPerTargetHarness(t *testing.T) {
+	m, st, _ := newChatManager(t, &recordingLauncher{})
+	seedExitedChatSession(st, "mer-1")
+
+	var claude ChatStart
+	if err := m.LaunchColdChatSwitch(context.Background(), "mer-1", domain.HarnessClaudeCode, func(_ context.Context, cfg ChatStart) error {
+		claude = cfg
+		return nil
+	}); err != nil {
+		t.Fatalf("cold switch to claude-code: %v", err)
+	}
+	if len(claude.MCPServers) != 1 || claude.MCPServers[0].Env[config.EnvA2UIChat] != a2uiGuide(m.dataDir) {
+		t.Fatalf("claude-code MCPServers = %+v, want AO_A2UI_CHAT", claude.MCPServers)
+	}
+
+	var gemini ChatStart
+	if err := m.LaunchColdChatSwitch(context.Background(), "mer-1", domain.HarnessGemini, func(_ context.Context, cfg ChatStart) error {
+		gemini = cfg
+		return nil
+	}); err != nil {
+		t.Fatalf("cold switch to gemini: %v", err)
+	}
+	if len(gemini.MCPServers) != 1 || gemini.MCPServers[0].Env[config.EnvA2UIChat] != "" {
+		t.Fatalf("gemini MCPServers = %+v, want no AO_A2UI_CHAT", gemini.MCPServers)
+	}
+
+	rec := st.sessions["mer-1"]
+	rec.Metadata.WorkspacePath = filepath.Join("/work", box.Dir, string(chatTestProject), "mer-1")
+	st.sessions["mer-1"] = rec
+	var walled ChatStart
+	if err := m.LaunchColdChatSwitch(context.Background(), "mer-1", domain.HarnessClaudeCode, func(_ context.Context, cfg ChatStart) error {
+		walled = cfg
+		return nil
+	}); err != nil {
+		t.Fatalf("cold switch in walled workspace: %v", err)
+	}
+	if len(walled.MCPServers) != 0 {
+		t.Fatalf("walled MCPServers = %+v, want none", walled.MCPServers)
 	}
 }

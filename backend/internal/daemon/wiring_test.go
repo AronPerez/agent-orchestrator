@@ -1510,7 +1510,7 @@ func (*fakeSessionLifecycle) SetComputerUseSessionTarget(func(context.Context, s
 }
 func (*fakeSessionLifecycle) SetSessionConnectors(func(context.Context, sessionmanager.SessionConnectorsInput) []ports.ChatMCPServerConfig) {
 }
-func (*fakeSessionLifecycle) SetAOMCP(func(string, string) (ports.ChatMCPServerConfig, bool)) {
+func (*fakeSessionLifecycle) SetAOMCP(func(string, string, bool) (ports.ChatMCPServerConfig, bool)) {
 }
 func (*fakeSessionLifecycle) SetDevicesOffered(func() bool)                          {}
 func (*fakeSessionLifecycle) SetCommitAttributionEnabled(func(context.Context) bool) {}
@@ -1526,7 +1526,6 @@ func (*fakeSessionLifecycle) RetryVersionMoves(context.Context) error           
 func (*fakeSessionLifecycle) ResumeAfterQuit(context.Context) error                     { return nil }
 func (*fakeSessionLifecycle) NoteInterruptedWork(context.Context) error                 { return nil }
 func (*fakeSessionLifecycle) ObserveChatVersionSwitch(domain.SessionID, string, string) {}
-func (*fakeSessionLifecycle) SetA2UIChatEnabled(func(context.Context) bool)             {}
 func (*fakeSessionLifecycle) MarkHarnessUpdated(context.Context, domain.AgentHarness, string, time.Time) error {
 	return nil
 }
@@ -1786,5 +1785,99 @@ func TestNewAOMCPServiceDistinguishesBtwPrefixedSessionFromSideHost(t *testing.T
 	svc.ServeSide(fakeW, fakeReq, "btw-1")
 	if fakeW.Code != http.StatusUnauthorized {
 		t.Fatalf("non-side btw-1 on side endpoint = %d, want 401", fakeW.Code)
+	}
+}
+
+func TestNewAOMCPServiceOffersA2UIToolForSupportedHarnesses(t *testing.T) {
+	dataDir := t.TempDir()
+	svc := newAOMCPService(config.Config{Port: 3011, DataDir: dataDir}, "test", aoMCPDeps{
+		getSession: func(_ context.Context, id domain.SessionID) (domain.SessionRecord, bool, error) {
+			switch id {
+			case "claude-1":
+				return domain.SessionRecord{ID: id, Harness: domain.HarnessClaudeCode}, true, nil
+			case "codex-1":
+				return domain.SessionRecord{ID: id, Harness: domain.HarnessCodex}, true, nil
+			case "gemini-1":
+				return domain.SessionRecord{ID: id, Harness: domain.HarnessGemini}, true, nil
+			default:
+				return domain.SessionRecord{}, false, nil
+			}
+		},
+		sideByHostID: func(hostID string) (domain.SideConversation, bool) {
+			switch hostID {
+			case "side-claude":
+				return domain.SideConversation{ID: "s1", SessionID: "gemini-1", ProviderHostID: hostID, Harness: domain.HarnessClaudeCode}, true
+			case "side-gemini":
+				return domain.SideConversation{ID: "s2", SessionID: "claude-1", ProviderHostID: hostID, Harness: domain.HarnessGemini}, true
+			default:
+				return domain.SideConversation{}, false
+			}
+		},
+	})
+	defer svc.Wait()
+
+	const listBody = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	listTools := func(url string, headers map[string]string, serve func(http.ResponseWriter, *http.Request)) string {
+		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(listBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", headers["Authorization"])
+		w := httptest.NewRecorder()
+		serve(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("tools/list status = %d %s", w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{"claude-1", true},
+		{"codex-1", true},
+		{"gemini-1", false},
+	} {
+		u, h, ok := svc.ForSession(tc.id)
+		if !ok {
+			t.Fatalf("ForSession(%s) returned ok=false", tc.id)
+		}
+		body := listTools(u, h, func(w http.ResponseWriter, r *http.Request) { svc.ServeSession(w, r, tc.id) })
+		if got := strings.Contains(body, `"name":"a2ui_render"`); got != tc.want {
+			t.Fatalf("session %s a2ui_render=%v, want %v", tc.id, got, tc.want)
+		}
+	}
+
+	switchURL, switchHeaders, ok := svc.ForSessionWithOptions("gemini-1", mcpserver.EndpointOptions{A2UI: true})
+	if !ok || switchHeaders[mcpserver.HeaderA2UI] != "1" {
+		t.Fatalf("ForSessionWithOptions(gemini-1, A2UI) = %v ok=%v", switchHeaders, ok)
+	}
+	req := httptest.NewRequest(http.MethodPost, switchURL, strings.NewReader(listBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	for k, v := range switchHeaders {
+		req.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	svc.ServeSession(w, req, "gemini-1")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"a2ui_render"`) {
+		t.Fatalf("switching session tools/list = %d %s, want a2ui_render", w.Code, w.Body.String())
+	}
+
+	for _, tc := range []struct {
+		hostID string
+		want   bool
+	}{
+		{"side-claude", true},
+		{"side-gemini", false},
+	} {
+		u, h, ok := svc.ForSide(tc.hostID)
+		if !ok {
+			t.Fatalf("ForSide(%s) returned ok=false", tc.hostID)
+		}
+		body := listTools(u, h, func(w http.ResponseWriter, r *http.Request) { svc.ServeSide(w, r, tc.hostID) })
+		if got := strings.Contains(body, `"name":"a2ui_render"`); got != tc.want {
+			t.Fatalf("side %s a2ui_render=%v, want %v", tc.hostID, got, tc.want)
+		}
 	}
 }

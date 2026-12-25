@@ -3,7 +3,7 @@ package sqlite
 import "testing"
 
 func TestMigrationSwarmRequestsRoundTrip(t *testing.T) {
-	const before, after int64 = 20261224190647192, 20261224231312306
+	const before, after int64 = 20261224224125409, 20261224231312306
 	db := openMigratedDatabaseCopy(t, before)
 	count := func(query string) int {
 		t.Helper()

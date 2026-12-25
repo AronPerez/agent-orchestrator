@@ -19,7 +19,7 @@ import (
 // `ao mcp` without it), so the agent sees html_preview and html_render in its
 // tool list, the catalog tools for reading and running other sessions
 // (catalog.go), the design canvas tools when the canvas is on (canvas.go),
-// a2ui_render while the A2UI beta is on (a2ui.go), and the computer use tools when the session has computer use
+// a2ui_render for supported chat sessions (a2ui.go), and the computer use tools when the session has computer use
 // (cua.go). The agent's harness spawns it outside the shell sandbox, so it
 // reaches the loopback daemon even when the agent's own shell commands cannot.
 // The protocol (framing, version negotiation, lifecycle, errors) is the
@@ -125,7 +125,7 @@ func newServer(daemon Daemon, cfg SessionConfig, version string) *server {
 }
 
 func (s *server) reportedToolName(name string) string {
-	if IsFixedTool(name) && (s.cfg.Canvas || !isCanvasTool(name)) {
+	if IsFixedTool(name) && (s.cfg.Canvas || !isCanvasTool(name)) && (strings.TrimSpace(s.cfg.A2UIGuide) != "" || name != a2uiToolName) {
 		return name
 	}
 	s.cuaMu.Lock()

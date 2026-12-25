@@ -1,12 +1,15 @@
 package mcpserver
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 )
@@ -48,14 +51,14 @@ func a2uiListed(t *testing.T) mcpListedTool {
 	return mcpListedTool{}
 }
 
-func TestA2UIToolOnlyWithTheBeta(t *testing.T) {
+func TestA2UIToolOfferedWhenGuideConfigured(t *testing.T) {
 	t.Setenv(config.EnvA2UIChat, "")
 	if names := toolNames(t); strings.Contains(strings.Join(names, ","), "a2ui_render") {
-		t.Fatalf("a2ui_render offered without the beta: %v", names)
+		t.Fatalf("a2ui_render offered without guide config: %v", names)
 	}
 	reply := runMCP(t, mcpCall("a2ui_render", map[string]any{"title": "x", "messages": json.RawMessage(a2uiMessages)}))[0]
 	if reply.Error == nil || !strings.Contains(reply.Error.Message, "unknown tool") {
-		t.Fatalf("call without the beta = %+v", reply)
+		t.Fatalf("call without guide config = %+v", reply)
 	}
 
 	t.Setenv(config.EnvA2UIChat, "/ao/skills/using-ao/commands/a2ui.md")
@@ -66,6 +69,9 @@ func TestA2UIToolOnlyWithTheBeta(t *testing.T) {
 	}
 	if !strings.Contains(last.Description, "read /ao/skills/using-ao/commands/a2ui.md") {
 		t.Fatalf("description does not name the guide: %q", last.Description)
+	}
+	if strings.Contains(strings.ToLower(last.Description), "beta") {
+		t.Fatalf("description still calls A2UI beta: %q", last.Description)
 	}
 
 	// A chat started before the guide path moved here carries "1"; it is
@@ -136,5 +142,35 @@ func TestA2UIRenderRefusals(t *testing.T) {
 	reply = runMCP(t, mcpCall("a2ui_render", map[string]any{"title": "x", "messages": json.RawMessage(a2uiMessages)}))[0]
 	if !reply.Result.IsError || !strings.Contains(reply.Result.Content[0].Text, "read-only") {
 		t.Fatalf("daemon refusal not passed to the agent: %+v", reply.Result)
+	}
+}
+
+func TestA2UIRenderUsesSessionConfigWithoutEnv(t *testing.T) {
+	t.Setenv(config.EnvA2UIChat, "")
+	t.Setenv("AO_SESSION_ID", "")
+	srv, capture := a2uiServer(t, http.StatusCreated, `{"activityId":"a2","surfaceId":"prs"}`)
+	cfg := SessionConfig{SessionID: "aa-99", A2UIGuide: "/ao/skills/using-ao/commands/a2ui.md"}
+	s := newServer(NewLoopbackDaemonClient(srv.URL, srv.Client(), srv.Client(), cfg), cfg, "test")
+
+	ctx := context.Background()
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	if _, err := s.mcp.Connect(ctx, serverTransport, nil); err != nil {
+		t.Fatal(err)
+	}
+	client, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+
+	res, err := client.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "a2ui_render",
+		Arguments: map[string]any{"title": "Open PRs", "messages": json.RawMessage(a2uiMessages)},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("CallTool: %v %+v", err, res)
+	}
+	if capture.path != "/api/v1/sessions/aa-99/a2ui" || capture.method != http.MethodPost {
+		t.Fatalf("hit %s %s, want POST /api/v1/sessions/aa-99/a2ui", capture.method, capture.path)
 	}
 }

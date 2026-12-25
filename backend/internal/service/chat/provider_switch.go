@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -48,6 +49,16 @@ type TargetEnvPreparer interface {
 // SetTargetEnvPreparer gives the service where to build a switch target's env.
 func (s *Service) SetTargetEnvPreparer(preparer TargetEnvPreparer) {
 	s.targetEnv = preparer
+}
+
+// TargetAOMCPBuilder refreshes the "ao" tool server for a switch's target harness.
+type TargetAOMCPBuilder interface {
+	AOMCPServersForLiveSwitch(context.Context, domain.AgentHarness, string, map[string]string, *ports.ChatMCPServerConfig) []ports.ChatMCPServerConfig
+}
+
+// SetTargetAOMCPBuilder gives the service where to build a switch target's "ao" tool server.
+func (s *Service) SetTargetAOMCPBuilder(builder TargetAOMCPBuilder) {
+	s.targetAOMCP = builder
 }
 
 // SetAgentReadiness lets a switch whose target could not start mark that agent for a recheck.
@@ -891,6 +902,7 @@ func (s *Service) switchProviderAgent(ctx context.Context, id domain.SessionID, 
 	// Code's saved setup token) reads as signed out and the start fails as an
 	// unavailable driver.
 	s.useTargetEnv(id, &targetCfg)
+	s.useTargetAOMCP(operationCtx, &targetCfg)
 	targetCfg.ProviderSwitch = &domain.ChatProviderSwitch{
 		ConversationID: conversation.ID, SourceBranchID: activeBranch.ID,
 		SourceSequence: conversation.LatestSequence, Bootstrap: handoffNote, ResetContext: request.ResetContext,
@@ -1046,6 +1058,80 @@ func (s *Service) useTargetEnv(id domain.SessionID, cfg *StartConfig) {
 	cfg.PrepareControllerEnv = func(ctx context.Context, owner domain.SessionControllerOwner) (map[string]string, error) {
 		return preparer.PrepareChatEnvForHarness(ctx, id, harness, owner)
 	}
+}
+
+func (s *Service) useTargetAOMCP(ctx context.Context, cfg *StartConfig) {
+	if s.targetAOMCP == nil {
+		return
+	}
+	var existing *ports.ChatMCPServerConfig
+	for i := range cfg.MCPServers {
+		if cfg.MCPServers[i].Name == "ao" {
+			server := cloneMCPServerConfig(cfg.MCPServers[i])
+			existing = &server
+			break
+		}
+	}
+	rebuilt := s.targetAOMCP.AOMCPServersForLiveSwitch(ctx, cfg.Harness, cfg.WorkspacePath, aoMCPEnv(cfg), existing)
+	cfg.MCPServers = replaceAOMCPServers(cfg.MCPServers, rebuilt)
+}
+
+func aoMCPEnv(cfg *StartConfig) map[string]string {
+	env := make(map[string]string, len(cfg.Env)+3)
+	maps.Copy(env, cfg.Env)
+	fill := func(source map[string]string) {
+		for _, key := range []string{"AO_SESSION_ID", "AO_RUN_FILE", "AO_DATA_DIR"} {
+			if env[key] == "" && source[key] != "" {
+				env[key] = source[key]
+			}
+		}
+	}
+	for _, server := range cfg.MCPServers {
+		if server.Name != "ao" {
+			continue
+		}
+		fill(server.Env)
+		if server.Relay != nil {
+			fill(server.Relay.Env)
+		}
+	}
+	if env["AO_SESSION_ID"] == "" && cfg.SessionID != "" {
+		env["AO_SESSION_ID"] = string(cfg.SessionID)
+	}
+	if env["AO_DATA_DIR"] == "" && cfg.DataDir != "" {
+		env["AO_DATA_DIR"] = cfg.DataDir
+	}
+	return env
+}
+
+func replaceAOMCPServers(existing, rebuilt []ports.ChatMCPServerConfig) []ports.ChatMCPServerConfig {
+	insertAt := -1
+	others := make([]ports.ChatMCPServerConfig, 0, len(existing))
+	for _, server := range existing {
+		if server.Name == "ao" {
+			if insertAt < 0 {
+				insertAt = len(others)
+			}
+			continue
+		}
+		others = append(others, server)
+	}
+	if len(rebuilt) == 0 {
+		if len(others) == 0 {
+			return nil
+		}
+		return others
+	}
+	if insertAt < 0 {
+		insertAt = 0
+	}
+	out := make([]ports.ChatMCPServerConfig, 0, len(others)+len(rebuilt))
+	out = append(out, others[:insertAt]...)
+	for _, server := range rebuilt {
+		out = append(out, cloneMCPServerConfig(server))
+	}
+	out = append(out, others[insertAt:]...)
+	return out
 }
 
 func preserveResetSettings(request *domain.ProviderSwitchRequest, settings domain.ConversationSettings) {

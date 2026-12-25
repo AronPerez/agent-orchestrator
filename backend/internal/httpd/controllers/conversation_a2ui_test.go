@@ -68,7 +68,6 @@ func TestPublishA2UIRoute(t *testing.T) {
 		want string
 	}{
 		{fmt.Errorf("%w: component \"go\" is a Button", chatsvc.ErrA2UIInvalid), http.StatusBadRequest, "A2UI_INVALID"},
-		{chatsvc.ErrA2UIDisabled, http.StatusConflict, "A2UI_DISABLED"},
 		{chatsvc.ErrA2UIHarness, http.StatusConflict, "A2UI_UNSUPPORTED_AGENT"},
 		{chatsvc.ErrNoActiveTurn, http.StatusConflict, "A2UI_NO_ACTIVE_TURN"},
 		{chatsvc.ErrNotChatMode, http.StatusConflict, "SESSION_MODE_MISMATCH"},

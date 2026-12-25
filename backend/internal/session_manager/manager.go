@@ -628,6 +628,9 @@ type Manager struct {
 	chatLeftovers func(dataDir, sessionID string) bool
 	// listChatStarted lists what a chat's agent started, while it can still be found.
 	listChatStarted func(context.Context, persistenthost.ArchivedChat) (func(context.Context) ([]persistenthost.Program, error), []persistenthost.Program, error)
+	// listTerminalStarted is listChatStarted for a terminal session, under its
+	// runtime's roots. Set on a Mac only: elsewhere the runtime ends them itself.
+	listTerminalStarted func(context.Context, persistenthost.ArchivedChat, func(context.Context) ([]ports.ProcessRoot, error)) (func(context.Context) ([]persistenthost.Program, error), []persistenthost.Program, error)
 	// killResumeWait bounds Kill's wait for an in-flight resume. Zero means
 	// killResumeWaitBudget; tests shrink it to prove Kill still gives up.
 	killResumeWait time.Duration
@@ -739,7 +742,7 @@ type Manager struct {
 	connectorsMu      sync.Mutex
 	connectors        func(context.Context, SessionConnectorsInput) []ports.ChatMCPServerConfig
 	aoMCPMu           sync.Mutex
-	aoMCP             func(sessionID, computerUseTarget string) (ports.ChatMCPServerConfig, bool)
+	aoMCP             func(sessionID, computerUseTarget string, a2ui bool) (ports.ChatMCPServerConfig, bool)
 	// devicesOffered reports whether devices are on (Developer mode) and the
 	// user opted in; nil is off.
 	devicesMu      sync.Mutex
@@ -747,9 +750,6 @@ type Manager struct {
 	// commitAttribution reports the Orchestrator attribution beta; nil is off.
 	commitAttributionMu sync.Mutex
 	commitAttribution   func(context.Context) bool
-	// a2uiChat reports the A2UI chat surfaces beta; nil is off.
-	a2uiChatMu sync.Mutex
-	a2uiChat   func(context.Context) bool
 	// canvas reports the design canvas setting; nil is off.
 	canvasMu sync.Mutex
 	canvas   func(context.Context) bool
@@ -1505,6 +1505,9 @@ func New(d Deps) *Manager {
 		terminateOnPRMergeDefault: d.TerminateOnPRMerge,
 		workspaceGates:            make(map[domain.ProjectID]*sync.Mutex),
 	}
+	if runtime.GOOS == "darwin" {
+		m.listTerminalStarted = persistenthost.ListStartedBelow
+	}
 	if m.clock == nil {
 		// UTC so spawn-stamped CreatedAt/UpdatedAt match every other session
 		// write (rename, activity) — all of which use time.Now().UTC(). A local
@@ -1589,6 +1592,9 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		if v2 {
 			cfg.ParentSessionID = from
 		}
+	}
+	if err := m.parentToStartingWorker(ctx, &cfg); err != nil {
+		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
 	}
 	if cfg.ClientRequestID != "" {
 		existing, found, err := m.store.GetSessionByClientRequestID(ctx, cfg.ClientRequestID)
@@ -4802,13 +4808,16 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 			return KillResult{}, errors.Errorf("kill %s: %w: %w", id, ErrWorkerStopUnconfirmed, err)
 		}
 	}
-	// Listed before the first stop, while the agent still ties them to the chat.
+	// Listed before the first stop, while the agent still ties them to the session.
 	endStarted := m.listStartedPrograms(ctx, rec)
+	isChat := domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat
 	if stopsFirst {
 		if err := m.stopRetiredChat(ctx, rec); err != nil {
 			return KillResult{}, errors.Errorf("kill %s: %w", id, err)
 		}
-		endStarted()
+		if isChat {
+			endStarted()
+		}
 	}
 	if err := m.EndSubagents(ctx, id); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: end subagents: %w", id, err)
@@ -4910,6 +4919,10 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 		}
 	} else if err := m.stopSessionController(ctx, rec); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: runtime: %w", id, err)
+	}
+	// A terminal's runtime is stopped by now: a stop that failed returned above.
+	if !isChat {
+		endStarted()
 	}
 	if trackedIntake && !externalOwnerStopped {
 		return KillResult{}, errors.Errorf("kill %s: controller stop unconfirmed: %w", id, ports.ErrChatRecoveryInconclusive)
@@ -9849,8 +9862,9 @@ func promptProjectContext(projectID domain.ProjectID, project domain.ProjectReco
 		DefaultBranch: cfg.DefaultBranch,
 		Path:          project.Path,
 
-		WorkersRequestReview: cfg.WorkersRequestReview,
-		Autonomy:             cfg.Autonomy,
+		WorkersRequestReview:   cfg.WorkersRequestReview,
+		WorkersMayStartWorkers: cfg.WorkersMayStartWorkers,
+		Autonomy:               cfg.Autonomy,
 	}
 }
 

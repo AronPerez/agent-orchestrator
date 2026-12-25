@@ -5,7 +5,8 @@ import (
 	"time"
 )
 
-// ArchivedChat is the chat whose programs are listed.
+// ArchivedChat is the session whose programs are listed: a chat, or a terminal
+// session.
 type ArchivedChat struct {
 	DataDir, SessionID string
 	Created            time.Time

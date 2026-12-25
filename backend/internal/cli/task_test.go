@@ -247,6 +247,7 @@ type taskDaemon struct {
 	// taskRoute serves GET /sessions/{id}/task with the daemon's evaluator.
 	taskRoute bool
 	ledger    domain.StaffingReader
+	queue     domain.QueuedWorkReader
 	handler   http.Handler
 }
 
@@ -278,7 +279,7 @@ func newTaskDaemon(t *testing.T) *taskDaemon {
 		d.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if session, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/task"); ok && taskRoute && route == nil {
-			serveTaskRoute(w, r, d.handler, session, d.ledger)
+			serveTaskRoute(w, r, d.handler, session, d.ledger, d.queue)
 			return
 		}
 		if route == nil {
@@ -2288,7 +2289,7 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 	// The swarm record reads a goal with no app request behind it.
 	bare, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://127.0.0.1", nil)
 	must(err)
-	alone, err := daemonTaskStatus(bare, router, string(first.ID), "handed-on-goal", nil)
+	alone, err := daemonTaskStatus(bare, router, string(first.ID), "handed-on-goal", nil, nil)
 	if err != nil || alone.Status != taskStatusRunning || !slices.Equal(alone.SessionIDs, []string{string(first.ID), string(worker.ID)}) || !strings.Contains(alone.Reason, "queued") {
 		t.Fatalf("goal read with no app request = %+v, %v", alone, err)
 	}
@@ -2297,7 +2298,7 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 	}
 	// A worker is read by itself, a terminal one too, and a gone one says so.
 	reading := bare.WithContext(domain.WithWorkerRead(context.Background()))
-	busy, err := daemonTaskStatus(reading, router, string(worker.ID), "", nil)
+	busy, err := daemonTaskStatus(reading, router, string(worker.ID), "", nil, nil)
 	if err != nil || busy.TurnID == "" || busy.Status == taskStatusDone || busy.Status == taskStatusFailed {
 		t.Fatalf("worker read = %+v, %v", busy, err)
 	}
@@ -2306,10 +2307,10 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 		CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	})
 	must(err)
-	if got, err := daemonTaskStatus(reading, router, string(terminal.ID), "", nil); err != nil || got.Status == "" {
+	if got, err := daemonTaskStatus(reading, router, string(terminal.ID), "", nil, nil); err != nil || got.Status == "" {
 		t.Fatalf("terminal worker read = %+v, %v", got, err)
 	}
-	_, err = daemonTaskStatus(reading, router, "repo-999", "", nil)
+	_, err = daemonTaskStatus(reading, router, "repo-999", "", nil, nil)
 	var gone apiResponseError
 	if !errors.As(err, &gone) || gone.ErrorBody.Code != "SESSION_NOT_FOUND" {
 		t.Fatalf("a deleted session read = %v", err)
@@ -3887,8 +3888,8 @@ func TestTaskWaitUntilDoneRefusals(t *testing.T) {
 	})
 }
 
-func serveTaskRoute(w http.ResponseWriter, r *http.Request, root http.Handler, session string, ledger domain.StaffingReader) {
-	status, err := daemonTaskStatus(r, root, session, r.URL.Query().Get("turn"), ledger)
+func serveTaskRoute(w http.ResponseWriter, r *http.Request, root http.Handler, session string, ledger domain.StaffingReader, queue domain.QueuedWorkReader) {
+	status, err := daemonTaskStatus(r, root, session, r.URL.Query().Get("turn"), ledger, queue)
 	var api apiResponseError
 	switch {
 	case errors.As(err, &api):
@@ -3942,7 +3943,7 @@ func TestTaskRouteDefaultsToTheLatestTaskTurn(t *testing.T) {
 	d := doneTaskDaemon(t, `{"id":"t1","state":"completed"},{"id":"tD","state":"running"}`, spawnedW1,
 		`{"id":"u1","turnId":"t1","sequence":1,"role":"user","text":"ship it"},{"id":"u2","turnId":"tD","sequence":5,"role":"user","text":"report","clientMessageId":"report-batch:ab12"}`,
 		`{"sessionId":"repo-w1","deliveryState":"acknowledged","deliveredTurnId":"tD"}`)
-	got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "", nil)
+	got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "", nil, nil)
 	if err != nil || got.TaskID != "repo-orch:t1" || got.Status != taskStatusRunning || !strings.Contains(got.Reason, "answering its workers' reports") {
 		t.Fatalf("latest = %+v, %v", got, err)
 	}
@@ -3968,7 +3969,7 @@ func TestTaskRouteDefaultsToTheLatestTaskTurn(t *testing.T) {
 		}
 		return 200, `{"hasMoreBefore":true,"oldestSequence":50,"turns":[{"id":"tD","state":"completed"}],"messages":[{"id":"u2","turnId":"tD","sequence":50,"role":"user","text":"report","clientMessageId":"report-batch:ab12"}]}`
 	})
-	if got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "", nil); err != nil || got.TaskID != "repo-orch:t1" {
+	if got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "", nil, nil); err != nil || got.TaskID != "repo-orch:t1" {
 		t.Fatalf("latest behind a page of reports = %+v, %v", got, err)
 	}
 }
@@ -3991,7 +3992,7 @@ func TestTaskRouteRefusals(t *testing.T) {
 		{"repo-t", "first", http.StatusConflict, "SESSION_MODE_MISMATCH"},
 		{"repo-t", "tui-1800000000000", http.StatusConflict, "SESSION_MODE_MISMATCH"},
 	} {
-		_, err := daemonTaskStatus(req, d.handler, tc.session, tc.turn, nil)
+		_, err := daemonTaskStatus(req, d.handler, tc.session, tc.turn, nil, nil)
 		var api interface{ APIError() (int, string, string) }
 		if !errors.As(err, &api) {
 			t.Fatalf("%s %q: err = %v", tc.session, tc.turn, err)
@@ -4011,7 +4012,7 @@ func TestTaskRouteSubReadsKeepTheCaller(t *testing.T) {
 	})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-1/task", nil)
 	req.Header.Set("Authorization", "Bearer aot_scoped")
-	_, _ = daemonTaskStatus(req, root, "repo-1", "first", nil)
+	_, _ = daemonTaskStatus(req, root, "repo-1", "first", nil, nil)
 	if len(seen) == 0 || seen[0] != "GET /api/v1/sessions/repo-1 Bearer aot_scoped" {
 		t.Fatalf("sub-reads = %q", seen)
 	}
@@ -4302,7 +4303,7 @@ func TestTaskStatusLatestSkipsATeamAnswer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := teamDaemon(t, turns, messages, "", calls)
-			got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "latest", nil)
+			got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "latest", nil, nil)
 			if err != nil || got.TaskID != "repo-orch:t1" {
 				t.Fatalf("latest = %+v, %v, want repo-orch:t1", got, err)
 			}

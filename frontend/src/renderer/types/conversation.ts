@@ -597,9 +597,9 @@ export interface RenderRef {
 }
 
 /**
- * A read-only A2UI surface an agent published with `a2ui_render` (the A2UI chat
- * surfaces beta), shown inline in its turn. `messages` are A2UI v1.0 messages
- * the daemon checked against Orchestrator's chat catalog.
+ * A read-only A2UI surface an agent published with `a2ui_render`, shown inline
+ * in its turn. `messages` are A2UI v1.0 messages the daemon checked against
+ * Orchestrator's chat catalog.
  */
 export interface A2uiRef {
 	title: string;
@@ -723,7 +723,7 @@ export interface SystemEventDetail {
 		| "provider_switch"
 		| "context_reset"
 		| "render"
-		/** A read-only A2UI surface (beta). */
+		/** A read-only A2UI surface. */
 		| "a2ui"
 		| "media"
 		| "artifact"

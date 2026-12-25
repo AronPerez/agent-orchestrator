@@ -18,7 +18,7 @@ func (f apiFailure) APIError() (int, string, string) {
 }
 
 func TestSwarmReader(t *testing.T) {
-	reader := &swarmReader{read: func(r *http.Request, _ http.Handler, session, turn string, _ domain.StaffingReader) (domain.TaskStatus, error) {
+	reader := &swarmReader{read: func(r *http.Request, _ http.Handler, session, turn string, _ domain.StaffingReader, _ domain.QueuedWorkReader) (domain.TaskStatus, error) {
 		if session == "live" {
 			return domain.TaskStatus{Phase: turn, Harness: map[bool]string{true: "worker", false: "goal"}[domain.IsWorkerRead(r.Context())]}, nil
 		}

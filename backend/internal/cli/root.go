@@ -544,7 +544,10 @@ type commandContext struct {
 	browserResultObserver func(action string, result map[string]any)
 	local                 *localDaemon
 	ledger                domain.StaffingReader
+	queue                 domain.QueuedWorkReader
 	noTaskRoute           bool
+	// routeErr is why the last task route read failed, if the host has one.
+	routeErr error
 }
 
 func shouldEmitCLIInvocation(cmd *cobra.Command) bool {

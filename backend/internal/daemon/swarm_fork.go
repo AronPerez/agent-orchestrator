@@ -32,7 +32,8 @@ func (s *swarmReader) status(ctx context.Context, session domain.SessionID, turn
 	if err != nil {
 		return domain.TaskStatus{}, err
 	}
-	status, err := s.read(req, s.root, string(session), turn, s.staffing)
+	// No token, so the backlog is read directly and needs no queue reader.
+	status, err := s.read(req, s.root, string(session), turn, s.staffing, nil)
 	var api interface{ APIError() (int, string, string) }
 	if errors.As(err, &api) {
 		if _, code, _ := api.APIError(); code == "SESSION_NOT_FOUND" {

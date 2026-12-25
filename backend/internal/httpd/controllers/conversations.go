@@ -126,6 +126,9 @@ type ConversationsController struct {
 	Staffing domain.StaffingReader
 	// Swarms notes Stop presses for the swarm records. Nil notes none.
 	Swarms SwarmRecord
+	// QueuedWork reads the workers a task queued, for callers that cannot read
+	// the backlog. Task status reports their state only.
+	QueuedWork domain.QueuedWorkReader
 	// DecisionCards answers decision cards (request ids with
 	// domain.DecisionCardRequestPrefix) through the ledger, never the agent.
 	// Nil leaves them unanswerable here.
