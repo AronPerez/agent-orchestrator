@@ -185,7 +185,6 @@ export function buildSampleApiFixtures(now = new Date()) {
 
 	return {
 		"/api/v1/settings": {
-			a2uiChat: false,
 			accountHandoff: false,
 			archiveOnMerge: true,
 			canvas: false,

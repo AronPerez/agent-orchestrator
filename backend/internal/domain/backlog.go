@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -156,3 +157,6 @@ type BacklogFilter struct {
 	// OriginTurnIDs, when set, keeps only tasks queued by one of these turns.
 	OriginTurnIDs []string
 }
+
+// QueuedWorkReader returns the tasks queued by any of turnIDs, ended ones included.
+type QueuedWorkReader func(ctx context.Context, turnIDs []string) ([]BacklogTask, error)

@@ -23,6 +23,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/sessionimport"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/systemcheck"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/systeminstall"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/workersuggest"
 	"github.com/aoagents/agent-orchestrator/backend/pkg/contract"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
@@ -80,6 +81,8 @@ type RaiseDecisionRequest struct {
 	Prediction *DecisionPredictionPayload `json:"prediction,omitempty"`
 	// RecommendWhy says in one line why the recommended option is recommended.
 	RecommendWhy string `json:"recommendWhy,omitempty" maxLength:"200"`
+	// Choose raises a call that takes more than one option.
+	Choose string `json:"choose,omitempty" enum:"several" description:"several when more than one option may be right. Left out, the person picks one."`
 }
 
 // DecisionPredictionPayload is the option a session would have picked on its
@@ -95,8 +98,9 @@ type DecisionPredictionPayload struct {
 type AnswerDecisionRequest struct {
 	SeenResultRevision string `json:"seenResultRevision,omitempty"`
 
-	Choice            string `json:"choice" enum:"option,other"`
+	Choice            string `json:"choice" enum:"option,other,several"`
 	Option            int    `json:"option,omitempty"`
+	Options           []int  `json:"options,omitempty" description:"Option numbers, with choice several. Send more than one only for a call whose choose field is several."`
 	Note              string `json:"note,omitempty" maxLength:"1000"`
 	OnlyWhileNeedsYou bool   `json:"onlyWhileNeedsYou,omitempty"`
 }
@@ -147,6 +151,7 @@ type DecisionCallResponse struct {
 	RecommendWhy      string                  `json:"recommendWhy,omitempty" description:"One line on why the recommended option is recommended. Absent on calls raised without one."`
 	Links             []DecisionLinkPayload   `json:"links"`
 	Reference         string                  `json:"reference,omitempty"`
+	OriginTurnID      string                  `json:"originTurnId,omitempty" description:"Set on a team request: the turn of the raising session that asked it."`
 	ProjectID         string                  `json:"projectId,omitempty"`
 	ProjectName       string                  `json:"projectName,omitempty"`
 	StreamSessionID   string                  `json:"streamSessionId,omitempty"`
@@ -156,8 +161,10 @@ type DecisionCallResponse struct {
 	OwnerSessionID    string                  `json:"ownerSessionId"`
 	OwnerSessionName  string                  `json:"ownerSessionName"`
 	RaisedAt          time.Time               `json:"raisedAt"`
-	Choice            string                  `json:"choice,omitempty" enum:"option,other"`
+	Choose            string                  `json:"choose,omitempty" enum:"several" description:"several when the call was raised to take more than one option. Absent means it takes one."`
+	Choice            string                  `json:"choice,omitempty" enum:"option,other,several"`
 	Option            int                     `json:"option,omitempty"`
+	ChosenOptions     []int                   `json:"chosenOptions,omitempty" description:"Option numbers of a several answer, in the call's order. option is left out then."`
 	ChosenLabel       string                  `json:"chosenLabel,omitempty"`
 	Note              string                  `json:"note,omitempty"`
 	AnsweredAt        *time.Time              `json:"answeredAt,omitempty"`
@@ -187,6 +194,8 @@ type DecisionCallResponse struct {
 	// Decided is set when the call is a decision a session made on the
 	// person's behalf. Its title is what was decided and its context why.
 	Decided *DecisionDecidedResponse `json:"decided,omitempty"`
+	// DeliveredAnswerEntryIDs is filled only when calls are listed by originTurnId.
+	DeliveredAnswerEntryIDs []string `json:"deliveredAnswerEntryIds,omitempty" description:"Answer entries already sent to a session. Set only when listing by originTurnId."`
 }
 
 // DecisionDecidedResponse is what a decision made on the person's behalf
@@ -264,10 +273,11 @@ type DecisionObserveResponse struct {
 
 // ListDecisionsQuery selects a decision scope or full-text search.
 type ListDecisionsQuery struct {
-	Scope string `query:"scope,omitempty" enum:"mine,needs_you,decided" description:"Which calls to list. Defaults to needs_you. Ignored when q is given."`
-	Q     string `query:"q,omitempty" description:"Search words. When given, the response is the search result."`
-	Limit int    `query:"limit,omitempty" minimum:"1" description:"Most search results to return. Defaults to 20; values above 100 are capped. Ignored when q is absent."`
-	IDs   string `query:"ids,omitempty" description:"Comma-separated call ids to look up, at most 100; unknown ids are left out. Takes precedence over q and scope."`
+	Scope        string `query:"scope,omitempty" enum:"mine,needs_you,decided" description:"Which calls to list. Defaults to needs_you. Ignored when q is given."`
+	Q            string `query:"q,omitempty" description:"Search words. When given, the response is the search result."`
+	Limit        int    `query:"limit,omitempty" minimum:"1" description:"Most search results to return. Defaults to 20; values above 100 are capped. Ignored when q is absent."`
+	IDs          string `query:"ids,omitempty" description:"Comma-separated call ids to look up, at most 100; unknown ids are left out. Takes precedence over q and scope."`
+	OriginTurnID string `query:"originTurnId,omitempty" description:"Comma-separated turn ids: list the team requests raised from them. Takes precedence over ids, q and scope. An older service ignores it, so skip calls whose originTurnId does not match."`
 }
 
 // DecisionBoardResponse is the Decisions page snapshot: every active call plus
@@ -307,6 +317,7 @@ type DecisionEntryResponse struct {
 	AuthorSession string    `json:"authorSession,omitempty"`
 	Choice        string    `json:"choice,omitempty"`
 	Option        int       `json:"option,omitempty"`
+	Options       []int     `json:"options,omitempty"`
 	Note          string    `json:"note,omitempty"`
 	ForEntry      string    `json:"forEntry,omitempty"`
 	Text          string    `json:"text,omitempty"`
@@ -475,6 +486,16 @@ type FollowUpIDParam struct {
 // as the path parameter.
 type ProjectIDParam struct {
 	ID string `path:"id" description:"Project identifier (registry key)."`
+}
+
+// SuggestWorkersRequest is the body of POST /projects/{id}/worker-suggestions.
+type SuggestWorkersRequest struct {
+	Goal string `json:"goal" required:"true" description:"What the workers should achieve. Long goals are cut."`
+}
+
+// SuggestWorkersResponse lists proposed workers. Nothing has been started.
+type SuggestWorkersResponse struct {
+	Workers []workersuggest.Worker `json:"workers" nullable:"false"`
 }
 
 // ProjectRepoParam addresses one repo of a project.
@@ -1054,7 +1075,8 @@ type SessionView struct {
 	// LastUserMessageAt is the latest real user-authored task direction time.
 	// Lifecycle and internal automation updates do not advance it.
 	LastUserMessageAt *time.Time `json:"lastUserMessageAt,omitempty"`
-	// LastInteractionAt includes human direction and same-project orchestrator messages.
+	// LastInteractionAt includes human direction, same-project orchestrator messages
+	// and, in Orchestrator V2, a manager's messages to the workers it started.
 	LastInteractionAt *time.Time `json:"lastInteractionAt,omitempty"`
 	// TurnID names a terminal session's current turn. Send it with Stop turn so
 	// a turn that started after the person chose Stop is not stopped. Omitted
@@ -4990,6 +5012,24 @@ type SendConversationMessageRequest struct {
 	// BotMentions are the other orchestrators picked in the composer. The message
 	// is also sent to each. Only a picked mention goes here, never text naming one.
 	BotMentions []ConversationBotMentionRequest `json:"botMentions,omitempty" maxItems:"5"`
+	// StartedInSessionID and StartedFrom go on the swarm record of a person's
+	// goal, and are ignored on anything else.
+	StartedInSessionID domain.SessionID `json:"startedInSessionId,omitempty" description:"On a person's goal, the chat where they pressed Start swarm. Ignored otherwise."`
+	StartedFrom        string           `json:"startedFrom,omitempty" description:"On a person's goal, new_task or command. Anything else is ignored."`
+}
+
+// SwarmListQuery filters the swarm records.
+type SwarmListQuery struct {
+	ProjectID       string `query:"projectId,omitempty" description:"Only this project's. A calling session always gets its own project."`
+	SessionID       string `query:"sessionId,omitempty" description:"Only those this session holds, asked for or was started from."`
+	ClientMessageID string `query:"clientMessageId,omitempty" description:"Only the goal sent with this client message id."`
+	State           string `query:"state,omitempty" enum:"open,done,failed,stopped"`
+	Limit           int    `query:"limit,omitempty" minimum:"1" description:"At most this many, newest first. Default 50, at most 200."`
+}
+
+// SwarmListResponse is the swarm records, newest first.
+type SwarmListResponse struct {
+	Swarms []domain.Swarm `json:"swarms"`
 }
 
 // ConversationBotMentionRequest names one mentioned orchestrator by its project.
@@ -5895,7 +5935,7 @@ type PublishRenderResponse struct {
 }
 
 // PublishA2UIRequest is a read-only A2UI surface an agent shows in its chat
-// thread (beta).
+// thread.
 type PublishA2UIRequest struct {
 	Title    string           `json:"title" minLength:"1" maxLength:"200" description:"Short name for the surface."`
 	Messages []map[string]any `json:"messages" description:"A2UI v1.0 messages for one surface in Orchestrator's read-only chat catalog: createSurface first, then updateComponents and optional updateDataModel."`
@@ -6097,8 +6137,6 @@ type SettingsResponse struct {
 	CommitAttribution bool `json:"commitAttribution" description:"Beta: new sessions add a Co-authored-by: orchestrator-inc[bot] trailer to commits and an Generated by Orchestrator line to PR bodies, unless the project turns them off."`
 	// SkillSharing gives every agent the user's skills it does not load itself.
 	SkillSharing bool `json:"skillSharing" description:"Sessions get the user's skills from ~/.agents, ~/.claude and ~/.codex that their agent does not load itself, inside Orchestrator only. A running session follows at its next resume."`
-	// A2UIChat is the A2UI chat surfaces beta.
-	A2UIChat bool `json:"a2uiChat" description:"Beta: new Claude Code and Codex chats get the a2ui_render tool, which shows read-only tables, statuses and links in the thread. While off, publishing a surface is refused."`
 	// Canvas is the design canvas (Developer mode).
 	Canvas bool `json:"canvas" description:"Developer mode: new chat sessions get the design canvas tools and the app shows the Canvas tab."`
 	// NotificationsRevamp mirrors the app's Notifications revamp preview.
@@ -6255,11 +6293,6 @@ type PackSkillRequest struct {
 
 // UpdateSkillSharingRequest switches skill sharing.
 type UpdateSkillSharingRequest struct {
-	Enabled *bool `json:"enabled"`
-}
-
-// UpdateA2UIChatRequest switches the A2UI chat surfaces beta.
-type UpdateA2UIChatRequest struct {
 	Enabled *bool `json:"enabled"`
 }
 
@@ -7382,6 +7415,7 @@ type TaskStatusResponse struct {
 	Phase      string   `json:"phase,omitempty"`
 	TurnID     string   `json:"turnId,omitempty"`
 	Harness    string   `json:"harness,omitempty"`
+	Turns      []string `json:"-"`
 }
 
 // PRWatchIDParam names one of a session's pull request watches.

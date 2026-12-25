@@ -42,6 +42,25 @@ func TestSessionHistory_PrintsTurnsForTheCurrentSession(t *testing.T) {
 	}
 }
 
+// What a person typed while the turn was running reads under its request.
+func TestSessionHistory_PrintsFollowUpsUnderTheRequest(t *testing.T) {
+	cfg := setConfigEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"turns":[{"userRequest":"first ask","followUps":"and this","agentResponse":"both done","at":"2026-10-11T09:01:00Z"}],"total":1,"offset":0}`))
+	}))
+	t.Cleanup(srv.Close)
+	writeRunFileFor(t, cfg, srv)
+
+	out, errOut, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, "session", "history", "demo-1")
+	if err != nil {
+		t.Fatalf("session history failed: %v\nstderr=%s", err, errOut)
+	}
+	if want := "User:\nfirst ask\n\nand this\n\nAssistant:\nboth done"; !strings.Contains(out, want) {
+		t.Fatalf("output is missing %q:\n%s", want, out)
+	}
+}
+
 // A turn that stopped before it finished says so, so a refusal (a billing or
 // quota error, say) cannot read as one the agent answered in full.
 func TestSessionHistory_MarksTurnsStoppedBeforeFinishing(t *testing.T) {

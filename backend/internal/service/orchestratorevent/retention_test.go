@@ -2,6 +2,7 @@ package orchestratorevent
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -10,7 +11,12 @@ import (
 
 func (f *flow) delivered(worker domain.SessionID, note string) domain.ReportRecord {
 	f.t.Helper()
-	rec := f.report(worker, domain.ReportCheckpoint, note)
+	return f.deliveredAs(worker, domain.ReportCheckpoint, note)
+}
+
+func (f *flow) deliveredAs(worker domain.SessionID, state domain.ReportState, note string, outputs ...domain.ReportOutput) domain.ReportRecord {
+	f.t.Helper()
+	rec := f.report(worker, state, note, outputs...)
 	if ok, err := f.store.RetireFilteredReport(f.ctx, rec.ID, domain.ReportFilterHold, "test", f.now); err != nil || !ok {
 		f.t.Fatalf("retire %s: %v %v", rec.ID, ok, err)
 	}
@@ -151,14 +157,7 @@ func TestRetentionKeepsTheLatestReportOfAnOpenSession(t *testing.T) {
 	older := f.delivered(open, "first pass")
 	latest := f.delivered(open, "all done")
 	gone := f.delivered(closed, "finished long ago")
-	rec, _, err := f.store.GetSession(f.ctx, closed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec.IsTerminated, rec.UpdatedAt = true, f.now
-	if err := f.store.UpdateSession(f.ctx, rec); err != nil {
-		t.Fatal(err)
-	}
+	f.end(closed)
 	f.now = f.now.Add(61 * 24 * time.Hour)
 	if err := NewRetention(f.store, f.coordinator.Exclusive, nil, nil).Run(f.ctx, f.projects(), f.now); err != nil {
 		t.Fatal(err)
@@ -168,6 +167,132 @@ func TestRetentionKeepsTheLatestReportOfAnOpenSession(t *testing.T) {
 	}
 	if f.exists(older.ID) || f.exists(gone.ID) {
 		t.Fatalf("kept older=%v closed=%v, want both deleted", f.exists(older.ID), f.exists(gone.ID))
+	}
+}
+
+func TestRetentionKeepsTheLastDoneReportOfEverySession(t *testing.T) {
+	f := newFlow(t)
+	finished, unfinished, open := f.session(domain.KindWorker), f.session(domain.KindWorker), f.session(domain.KindWorker)
+	pr := domain.ReportOutput{Kind: domain.ReportOutputPRCreated, Reference: "https://github.com/example/repo/pull/1"}
+	first := f.deliveredAs(finished, domain.ReportDone, "first result")
+	result := f.deliveredAs(finished, domain.ReportDone, "final result", pr)
+	dropped := f.delivered(unfinished, "gave up")
+	standing := f.deliveredAs(open, domain.ReportDone, "done once")
+	current := f.delivered(open, "working again")
+	f.end(finished)
+	f.end(unfinished)
+	f.now = f.now.Add(61 * 24 * time.Hour)
+	if err := NewRetention(f.store, f.coordinator.Exclusive, nil, nil).Run(f.ctx, f.projects(), f.now); err != nil {
+		t.Fatal(err)
+	}
+	if !f.exists(result.ID) {
+		t.Fatal("deleted the finished session's result")
+	}
+	if got := f.get(result.ID).Outputs; !slices.Equal(got, []domain.ReportOutput{pr}) {
+		t.Fatalf("outputs of the result = %v", got)
+	}
+	if !f.exists(current.ID) || !f.exists(standing.ID) {
+		t.Fatalf("open session: latest report kept=%v, last done report kept=%v", f.exists(current.ID), f.exists(standing.ID))
+	}
+	for _, rec := range []domain.ReportRecord{first, dropped} {
+		if f.exists(rec.ID) {
+			t.Fatalf("kept an old report: %s", rec.Note)
+		}
+	}
+	if ok, err := f.store.DeleteTerminatedSession(f.ctx, finished); err != nil || !ok {
+		t.Fatalf("delete session: %v %v", ok, err)
+	}
+	if f.exists(result.ID) {
+		t.Fatal("the deleted session's result is still there")
+	}
+}
+
+func TestRetentionKeepsAResultThroughLaterWorkAndTheEnd(t *testing.T) {
+	f := newFlow(t)
+	worker := f.session(domain.KindWorker)
+	result := f.deliveredAs(worker, domain.ReportDone, "finished")
+	f.delivered(worker, "one more look")
+	f.now = f.now.Add(61 * 24 * time.Hour)
+	r := NewRetention(f.store, f.coordinator.Exclusive, nil, nil)
+	if err := r.Run(f.ctx, f.projects(), f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.end(worker)
+	if err := r.Run(f.ctx, f.projects(), f.now.Add(RetentionInterval)); err != nil {
+		t.Fatal(err)
+	}
+	if !f.exists(result.ID) {
+		t.Fatal("the session ended without a new done report and its result is gone")
+	}
+}
+
+func TestRetentionKeepsAnOvertakenResultMarkedAsOvertaken(t *testing.T) {
+	f := newFlow(t)
+	overtaken, standing := f.session(domain.KindWorker), f.session(domain.KindWorker)
+	result := f.deliveredAs(overtaken, domain.ReportDone, "finished")
+	between := f.delivered(overtaken, "started again")
+	newest := f.delivered(overtaken, "still at it")
+	earlier := f.delivered(standing, "on the way")
+	final := f.deliveredAs(standing, domain.ReportDone, "finished")
+	f.end(overtaken)
+	f.end(standing)
+	f.now = f.now.Add(61 * 24 * time.Hour)
+	if err := NewRetention(f.store, f.coordinator.Exclusive, nil, nil).Run(f.ctx, f.projects(), f.now); err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []domain.ReportRecord{result, newest, final} {
+		if !f.exists(rec.ID) {
+			t.Fatalf("deleted a kept report: %s", rec.Note)
+		}
+	}
+	for _, rec := range []domain.ReportRecord{between, earlier} {
+		if f.exists(rec.ID) {
+			t.Fatalf("kept an old report: %s", rec.Note)
+		}
+	}
+	got, err := f.store.ListLatestDoneReportsForSessions(f.ctx, []domain.SessionID{overtaken, standing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[overtaken].ID != result.ID || !got[overtaken].Superseded || got[standing].ID != final.ID || got[standing].Superseded {
+		t.Fatalf("results = %+v, want only the one with later work superseded", got)
+	}
+}
+
+func TestRetentionDeletesBehindMoreKeptResultsThanOneBatch(t *testing.T) {
+	f := newFlow(t)
+	var results, old []string
+	for range 5 {
+		worker := f.session(domain.KindWorker)
+		results = append(results, f.deliveredAs(worker, domain.ReportDone, "finished").ID)
+		f.end(worker)
+	}
+	open := f.session(domain.KindWorker)
+	for range 5 {
+		old = append(old, f.delivered(open, "old").ID)
+	}
+	latest := f.delivered(open, "latest")
+	f.now = f.now.Add(61 * 24 * time.Hour)
+
+	// The row limit is spent on reports that may go, not on the kept results in front of them.
+	ids, err := f.store.ListRetainableReportIDs(f.ctx, "proj", f.now, 2)
+	if err != nil || !slices.Equal(ids, old[:2]) {
+		t.Fatalf("retainable = %v, %v, want %v", ids, err, old[:2])
+	}
+	r := NewRetention(f.store, f.coordinator.Exclusive, nil, nil)
+	r.batch = 2
+	if err := r.Run(f.ctx, f.projects(), f.now); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range append(results, latest.ID) {
+		if !f.exists(id) {
+			t.Fatalf("deleted kept report %s", id)
+		}
+	}
+	for _, id := range old {
+		if f.exists(id) {
+			t.Fatalf("report %s behind the kept results is still there", id)
+		}
 	}
 }
 

@@ -287,7 +287,7 @@ func (c *Cards) Resolve(
 	default:
 		return apierr.Invalid("DECISION_CARD_ACTION_INVALID", "A card is answered with accept, decline or cancel.", nil)
 	}
-	answer, answered, err := domain.DecisionCardAnswer(callID, content)
+	answer, answered, err := domain.DecisionCardAnswer(callID, content, domain.DecisionCardHasCheckboxes(callID, card.Detail))
 	if err != nil {
 		return invalidDecision(err)
 	}
@@ -303,7 +303,7 @@ func (c *Cards) Resolve(
 		return err
 	}
 	_, err = c.svc.Answer(ctx, actor, callID, AnswerInput{
-		Choice: answer.Choice, Option: answer.Option, Note: answer.Note,
+		Choice: answer.Choice, Option: answer.Option, Options: answer.Options, Note: answer.Note,
 		IdempotencyKey: requestID, OnlyWhileNeedsYou: true, SeenResultRevision: detail.WorkspaceRevision,
 	})
 	if isWrongState(err) {

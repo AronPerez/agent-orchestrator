@@ -154,7 +154,7 @@ func (v *validator) createSurface(where string, body map[string]any) {
 			}
 		case "sendDataModel":
 			if value != false {
-				v.fail("%s: sendDataModel is not available; this pilot is read-only and sends nothing back to the agent", where)
+				v.fail("%s: sendDataModel is not available; A2UI chat surfaces are read-only and send nothing back to the agent", where)
 			}
 		case "metadata":
 			v.fail("%s: %q is not available", where, key)

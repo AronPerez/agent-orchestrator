@@ -6,7 +6,7 @@ import { isBareNetworkError, useDecisionAnswerHold, useDecisionBoard, useDecisio
 import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
 import { apiErrorRequestId } from "../lib/api-client";
 import { detailView } from "../lib/decision-answer-guard";
-import { decisionKeys, type DecisionCall, type DecisionHistoryEntry } from "../lib/decision-inbox";
+import { decisionKeys, decisionPickedOptions, type DecisionCall, type DecisionHistoryEntry } from "../lib/decision-inbox";
 import { affectedDecisionSessions } from "../lib/decision-affected-sessions";
 import { sessionNameAndId } from "../lib/session-name-id";
 import { decisionMaterial, decisionTextParts, type DecisionTextPart } from "../lib/decision-references";
@@ -456,7 +456,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 					) : null}
 					{showsSaved && call.state === "done" && call.context ? <DecisionContext key={call.id} callId={call.id} waitOver={waitedContext === call.id} onWaitOver={setWaitedContext} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null}
 					{showsSaved || decisionAcceptsAnswer(call) || call.options.length === 0 ? null : (
-						<DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} recommendWhy={call.recommendWhy} />
+						<DecisionOptionGrid options={call.options} chosen={decisionPickedOptions(call)} recommendWhy={call.recommendWhy} />
 					)}
 					{call.note && !showsSaved && !decisionAcceptsAnswer(call) ? <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-muted-foreground">{call.note}</p> : null}
 					{call.outcome ? (
@@ -559,9 +559,10 @@ function HistoryWhat({ item, call, machine }: { item: DecisionHistoryEntry; call
 			? t("decisions.history.raisedBy", { session: shortSessionName(item.hostId === call.hostId && item.authorSession === call.ownerSessionId ? call.ownerSessionName || item.authorSession : item.authorSession) })
 			: t("decisions.history.raised");
 		case "answered": {
+			const named = (position: number) => call.options[position - 1]?.label ?? String(position);
 			const choice = item.choice === "other"
 				? t("decisions.somethingElse")
-				: call.options[(item.option ?? 0) - 1]?.label ?? String(item.option ?? "");
+				: item.options ? item.options.map(named).join("; ") : call.options[(item.option ?? 0) - 1]?.label ?? String(item.option ?? "");
 			return t("decisions.history.answered", { choice });
 		}
 		case "dismissed": return t("decisions.history.dismissed");

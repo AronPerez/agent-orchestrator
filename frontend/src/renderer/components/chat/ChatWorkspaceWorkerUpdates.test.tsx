@@ -1531,6 +1531,37 @@ describe("agent messages in a worker chat", () => {
 		expect(within(message).getByRole("link", { name: "Sibling worker" })).toHaveAttribute("href", "ao://sessions/proj/proj-7");
 	});
 
+	// The brief a session started this worker with, as the daemon reports it.
+	const brief = (sender: string): ConversationMessage => ({
+		...sent("Check the sample export.\n\n- one row each\n- oldest first\n- skip drafts\n\nReport back when done.", sender),
+		text: "Check the sample export.\n\n- one row each\n- oldest first\n- skip drafts\n\nReport back when done.",
+		clientMessageId: "session-brief:1",
+		senderDisplayName: "Release planning",
+	});
+
+	it("draws the brief that started the worker like a later message, folded after five lines", () => {
+		const scrollHeight = vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+			return this.classList.contains("line-clamp-5") ? 200 : 0;
+		});
+		renderOrchestrator([brief("proj-1"), reply("t1", 2, "Started.")], vi.fn(), workspaces, "worker");
+
+		const message = screen.getByTestId("agent-message");
+		expect(within(message).getByRole("link", { name: "Orchestrator" })).toHaveAttribute("href", "ao://sessions/proj/proj-1");
+		expect(message).toHaveTextContent("Check the sample export.");
+		expect(message.querySelector(".line-clamp-5")).not.toBeNull();
+		expect(within(message).getByRole("button", { name: "Show more" })).toBeInTheDocument();
+		expect(document.querySelector(".cursor-chat-human-message")).toBeNull();
+		scrollHeight.mockRestore();
+	});
+
+	it("keeps the brief of a sender this chat cannot find as that session's closed row", () => {
+		renderOrchestrator([brief("proj-404"), reply("t1", 2, "Started.")], vi.fn(), workspaces, "worker");
+
+		expect(screen.queryByTestId("agent-message")).not.toBeInTheDocument();
+		expect(document.querySelector(".cursor-chat-origin-message")).toHaveTextContent("Message from Release planning");
+		expect(document.querySelector(".cursor-chat-human-message")).toBeNull();
+	});
+
 	it("leaves a message whose sender this chat cannot find as it was", async () => {
 		const user = userEvent.setup();
 		renderOrchestrator([sent("Rebased on main.", "proj-404"), reply("t1", 2, "Noted.")], vi.fn(), workspaces, "worker");

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -123,8 +124,8 @@ func TestDecisionCardAnswerMapsTheForm(t *testing.T) {
 		{"another card's leftover answer is ignored", map[string]any{"question_0": "1", c: "Revert"}, DecisionAnsweredPayload{Choice: DecisionChoiceOther, Note: "Revert"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, answered, err := DecisionCardAnswer("dec_1", tc.content)
-			if err != nil || !answered || got != tc.want {
+			got, answered, err := DecisionCardAnswer("dec_1", tc.content, false)
+			if err != nil || !answered || !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("answer = %+v answered=%v err=%v, want %+v", got, answered, err, tc.want)
 			}
 		})
@@ -138,7 +139,7 @@ func TestDecisionCardAnswerMapsTheForm(t *testing.T) {
 		"only another card's":    {other: "1"},
 		"only an agent question": {"question_0": "1", "question_0_custom": "x"},
 	} {
-		if got, answered, err := DecisionCardAnswer("dec_1", content); err != nil || answered {
+		if got, answered, err := DecisionCardAnswer("dec_1", content, false); err != nil || answered {
 			t.Fatalf("%s: answer = %+v answered=%v err=%v, want no answer", name, got, answered, err)
 		}
 	}
@@ -148,7 +149,7 @@ func TestDecisionCardAnswerMapsTheForm(t *testing.T) {
 		"array":         {q: []any{"1"}},
 		"note not text": {c: 7},
 	} {
-		if got, _, err := DecisionCardAnswer("dec_1", content); err == nil {
+		if got, _, err := DecisionCardAnswer("dec_1", content, false); err == nil {
 			t.Fatalf("%s: answer = %+v, want an error", name, got)
 		}
 	}

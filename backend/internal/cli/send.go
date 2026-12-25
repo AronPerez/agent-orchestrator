@@ -73,6 +73,7 @@ type conversationMessageAPIRequest struct {
 	SenderName         string `json:"senderName,omitempty"`
 	AutomationAuthored bool   `json:"automationAuthored,omitempty"`
 	RecoverOnly        bool   `json:"recoverOnly,omitempty"`
+	StartedFrom        string `json:"startedFrom,omitempty"`
 }
 
 type steerOrSendAPIResponse struct {

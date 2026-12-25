@@ -3,7 +3,7 @@ import { Feather } from "../icons";
 import type { Theme } from "../theme";
 import { useTheme, useThemedStyles } from "../ThemeProvider";
 import { iconSize, space, type } from "../tokens";
-import { isAutomationSteer } from "./timelineModel";
+import { isAutomationSteer, namesSteerSender } from "./timelineModel";
 import type { ActivityDetail } from "./types";
 
 export { isAutomationSteer };
@@ -19,6 +19,8 @@ export function steerNoteText(detail: ActivityDetail | undefined): string {
 export function SteerNote({ detail }: { detail: ActivityDetail | undefined }) {
 	const t = useTheme();
 	const styles = useThemedStyles(makeStyles);
+	// An automation that names nobody reads as it does unsteered: no note.
+	if (isAutomationSteer(detail) && !namesSteerSender(detail) && !detail?.pullRequestEvent && !detail?.deliveredBeforeDelete) return null;
 	return <View style={[styles.note, isAutomationSteer(detail) ? styles.start : styles.end]}>
 		<Feather name="corner-down-right" size={iconSize.xs} color={t.textTertiary} />
 		<Text style={styles.text}>{steerNoteText(detail)}</Text>

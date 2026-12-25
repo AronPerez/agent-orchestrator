@@ -12,7 +12,7 @@ ao whoami [--json]
 | Caller | How the daemon knows it | Limit |
 |---|---|---|
 | `user` | No token, on this machine | None |
-| `session` | `AO_SESSION_ID`, set in every session | None |
+| `session` | `AO_SESSION_ID`, set in every session | No grant. App-wide settings are the user's ([project.md](project.md)) |
 | `token` | `AO_TOKEN=aoa_...`, outside a session | The token's grant |
 
 Inside a session the caller is always the session. `AO_TOKEN` is not sent
@@ -73,8 +73,11 @@ user which action and level were refused; only they can widen the grant.
 
 ## Tokens for agents outside the app: ao token
 
-Run these only when the user asks for a token. They answer only to a caller
-with no grant on the machine itself.
+Only the user creates or revokes a token. When one is needed, ask the user to do
+it in the app: `ao token create` or `ao token revoke` in a terminal tab. A
+session that runs either is refused with `SETTINGS_USER_ONLY`. You may run
+`ao token ls`. All three answer only to a caller with no grant on the machine
+itself.
 
 ```
 ao token create <name> [--level read|operate|manage] [--project <id>]... [--expires 30d] [--json]
@@ -83,8 +86,7 @@ ao token revoke <id-or-name>
 ```
 
 - `--level` defaults to `read`.
-- `--expires` defaults to `30d`. `--expires never` makes a token with no end;
-  use it only when the user asks for one.
+- `--expires` defaults to `30d`. `--expires never` makes a token with no end.
 - Only `read` is a hard limit. A token that can start or message a session
   (`operate` and `manage`) can have that session run any command as the user,
   so those levels are for an agent the user trusts with the machine. They
@@ -105,7 +107,7 @@ ao token revoke <id-or-name>
   machine-wide settings, the default account, automations. It can read settings.
 - A token that has expired no longer holds its name or counts toward the
   limit of 64 tokens.
-- `create` prints the secret once. Give it to the other agent as `AO_TOKEN`.
+- `create` prints the secret once. The other agent gets it as `AO_TOKEN`.
   Never write it into a file in the repository, a commit, a PR or a chat message
   that leaves the machine.
 - With remote access on (`ao remote-host`), the token also works from another

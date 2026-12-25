@@ -41,7 +41,10 @@ type DecisionService interface {
 }
 
 // DecisionsController owns the /decisions routes.
-type DecisionsController struct{ Svc DecisionService }
+type DecisionsController struct {
+	Svc   DecisionService
+	Turns CallerTurns
+}
 
 // Register mounts decision call routes on r.
 func (c *DecisionsController) Register(r chi.Router) {
@@ -90,12 +93,16 @@ func (c *DecisionsController) raise(w http.ResponseWriter, r *http.Request) {
 	}
 	input := decisionsvc.RaiseInput{
 		Title: req.Title, Context: req.Context, Options: options, Links: links, Reference: req.Reference, ResultReportID: req.ResultReportID,
-		Urgency: req.Urgency, Kind: req.Kind, RecommendWhy: req.RecommendWhy,
+		Urgency: req.Urgency, Kind: req.Kind, RecommendWhy: req.RecommendWhy, Choose: req.Choose,
 	}
 	if req.Prediction != nil {
 		input.Prediction = &domain.DecisionPrediction{Option: req.Prediction.Option, Why: req.Prediction.Why, Undo: req.Prediction.Undo}
 	}
-	call, err := c.Svc.Raise(r.Context(), decisionActor(r), input)
+	actor := decisionActor(r)
+	if c.Turns != nil && strings.TrimSpace(req.Reference) == domain.GoalStaffingDecisionReference {
+		input.OriginTurnID = c.Turns.CallerTurnID(r.Context(), actor.Session)
+	}
+	call, err := c.Svc.Raise(r.Context(), actor, input)
 	if err != nil {
 		envelope.WriteErrorWithCode(w, r, err, "DECISION_RAISE_FAILED", "Unable to raise decision")
 		return
@@ -112,6 +119,10 @@ func (c *DecisionsController) list(w http.ResponseWriter, r *http.Request) {
 	values := r.URL.Query()
 	query := strings.TrimSpace(values.Get("q"))
 	_, hasQuery := values["q"]
+	if raw, byTurn := values["originTurnId"]; byTurn {
+		c.listStaffing(w, r, commaList(raw))
+		return
+	}
 	var (
 		calls []domain.DecisionCall
 		err   error
@@ -124,15 +135,7 @@ func (c *DecisionsController) list(w http.ResponseWriter, r *http.Request) {
 			apispec.NotImplemented(w, r, http.MethodGet, "/api/v1/decisions?ids=")
 			return
 		}
-		var ids []string
-		for _, raw := range rawIDs {
-			for _, id := range strings.Split(raw, ",") {
-				if id = strings.TrimSpace(id); id != "" {
-					ids = append(ids, id)
-				}
-			}
-		}
-		calls, err = lookup.Lookup(r.Context(), ids)
+		calls, err = lookup.Lookup(r.Context(), commaList(rawIDs))
 	} else if hasQuery {
 		limit, ok := decisionSearchLimit(values)
 		if !ok {
@@ -155,6 +158,39 @@ func (c *DecisionsController) list(w http.ResponseWriter, r *http.Request) {
 	response := ListDecisionsResponse{Calls: make([]DecisionCallResponse, len(calls))}
 	for i := range calls {
 		response.Calls[i] = decisionCallResponse(calls[i])
+	}
+	envelope.WriteJSON(w, http.StatusOK, response)
+}
+
+func commaList(values []string) []string {
+	var out []string
+	for _, raw := range values {
+		for _, value := range strings.Split(raw, ",") {
+			if value = strings.TrimSpace(value); value != "" {
+				out = append(out, value)
+			}
+		}
+	}
+	return out
+}
+
+func (c *DecisionsController) listStaffing(w http.ResponseWriter, r *http.Request, turnIDs []string) {
+	ledger, ok := c.Svc.(interface {
+		StaffingCalls(context.Context, []string, []string) ([]domain.StaffingCall, error)
+	})
+	if !ok {
+		apispec.NotImplemented(w, r, http.MethodGet, "/api/v1/decisions?originTurnId=")
+		return
+	}
+	calls, err := ledger.StaffingCalls(r.Context(), turnIDs, nil)
+	if err != nil {
+		envelope.WriteErrorWithCode(w, r, err, "DECISION_LIST_FAILED", "Unable to list decisions")
+		return
+	}
+	response := ListDecisionsResponse{Calls: make([]DecisionCallResponse, len(calls))}
+	for i := range calls {
+		response.Calls[i] = decisionCallResponse(calls[i].Call)
+		response.Calls[i].DeliveredAnswerEntryIDs = calls[i].DeliveredEntryIDs
 	}
 	envelope.WriteJSON(w, http.StatusOK, response)
 }
@@ -323,7 +359,7 @@ func (c *DecisionsController) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	call, err := c.Svc.Answer(r.Context(), decisionActor(r), chi.URLParam(r, "id"), decisionsvc.AnswerInput{
-		Choice: req.Choice, Option: req.Option, Note: req.Note, OnlyWhileNeedsYou: req.OnlyWhileNeedsYou, SeenResultRevision: req.SeenResultRevision,
+		Choice: req.Choice, Option: req.Option, Options: req.Options, Note: req.Note, OnlyWhileNeedsYou: req.OnlyWhileNeedsYou, SeenResultRevision: req.SeenResultRevision,
 		// A header, not a body field: daemons that predate it ignore an unknown
 		// header but would reject an unknown body field.
 		IdempotencyKey: strings.TrimSpace(r.Header.Get("Idempotency-Key")),
@@ -435,12 +471,12 @@ func decisionCallResponse(call domain.DecisionCall) DecisionCallResponse {
 	response := DecisionCallResponse{
 		ID: call.ID, Link: domain.DecisionCallURL(call.ID), State: string(call.State), StateLabel: call.State.Label(),
 		Title: call.Raised.Title, Context: call.Raised.Context, Options: options, RecommendWhy: call.Raised.RecommendWhy,
-		Links: links, Reference: call.Raised.Reference,
+		Links: links, Reference: call.Raised.Reference, OriginTurnID: call.Raised.OriginTurnID,
 		ProjectID: string(call.Raised.ProjectID), ProjectName: call.Raised.ProjectName,
 		StreamSessionID: string(call.Raised.StreamSessionID), StreamName: call.Raised.StreamName,
 		HostID: call.Origin, MachineLabel: call.Raised.MachineLabel,
 		OwnerSessionID: string(call.Raised.OwnerSessionID), OwnerSessionName: call.Raised.OwnerSessionName,
-		RaisedAt: call.RaisedAt, Choice: call.Choice, Option: call.Option, ChosenLabel: call.ChosenLabel(), Note: call.Note,
+		RaisedAt: call.RaisedAt, Choice: call.Choice, Option: call.Option, ChosenOptions: call.ChosenOptions, ChosenLabel: call.ChosenLabel(), Note: call.Note,
 		AnswerSurface: string(call.AnswerSurface), StandingEntryID: call.StandingEntryID, AnswerKeyDigest: call.AnswerKeyDigest,
 		Outcome: call.Outcome, OutcomeLink: call.OutcomeLink, OutcomeReason: call.OutcomeReason,
 		Retired: call.Retired, Delivery: string(call.Delivery), DeliveredTo: string(call.DeliveredTo),
@@ -461,6 +497,9 @@ func decisionCallResponse(call domain.DecisionCall) DecisionCallResponse {
 	}
 	if kind, ok := domain.LookupDecisionKind(string(call.Raised.Kind)); ok {
 		response.KindLabel = kind.Label
+	}
+	if call.TakesSeveral() {
+		response.Choose = domain.DecisionChooseSeveral
 	}
 	if prediction := call.Raised.Prediction; prediction != nil {
 		response.Prediction = &DecisionPredictionPayload{Option: prediction.Option, Why: prediction.Why, Undo: prediction.Undo}
@@ -499,6 +538,7 @@ func decisionEntryResponse(entry domain.DecisionEntry) DecisionEntryResponse {
 		var payload domain.DecisionAnsweredPayload
 		if json.Unmarshal(entry.Payload, &payload) == nil {
 			response.Choice, response.Option, response.Note = payload.Choice, payload.Option, payload.Note
+			response.Options = payload.Options
 			response.AnswerKeyDigest = payload.KeyDigest()
 		}
 	case domain.DecisionKindDecided:

@@ -77,6 +77,7 @@ var catalog = []Action{
 	everyProject("notification.list", LevelRead, http.MethodGet, "/api/v1/notifications"),
 	everyProject("notification.mark-read", LevelOperate, http.MethodPatch, "/api/v1/notifications/{id}"),
 	{ID: "report.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/reports", Project: ProjectQuery, Key: "projectId"},
+	{ID: "swarm.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/swarms", Project: ProjectQuery, Key: "projectId"},
 
 	{ID: "session.spawn", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/sessions", Project: ProjectBody, Key: "projectId"},
 	{ID: "orchestrator.spawn", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/orchestrators", Project: ProjectBody, Key: "projectId"},

@@ -1,9 +1,8 @@
-# A2UI chat surfaces (beta)
+# A2UI chat surfaces
 
 `a2ui_render` shows a small, native, **read-only** surface in your chat thread,
 directly above your final reply. Orchestrator draws it with its own components,
-so it matches the app in light and dark themes. The user turns the beta on in
-**Settings > Advanced**; Claude Code and Codex chats started while it is on get
+so it matches the app in light and dark themes. Claude Code and Codex chats get
 the tool from Orchestrator's `ao` tool server.
 
 Use it when peer items or statuses read better as rows than as prose: open PRs

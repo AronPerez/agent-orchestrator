@@ -3729,6 +3729,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/worker-suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Suggest the workers a goal needs; starts and saves nothing */
+        post: operations["suggestProjectWorkers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/clone": {
         parameters: {
             query?: never;
@@ -4578,7 +4595,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Show an agent's read-only A2UI surface in its chat thread (beta) */
+        /** Show an agent's read-only A2UI surface in its chat thread */
         post: operations["publishSessionA2UI"];
         delete?: never;
         options?: never;
@@ -7818,23 +7835,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/settings/a2ui-chat": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** Turn the A2UI chat surfaces beta on or off */
-        patch: operations["updateA2UIChat"];
-        trace?: never;
-    };
     "/api/v1/settings/account-handoff": {
         parameters: {
             query?: never;
@@ -8357,6 +8357,23 @@ export interface paths {
         get: operations["exportSideChatLaunch"];
         put?: never;
         post: operations["recoverSideChatLaunch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/swarms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the goals sent to orchestrators and the workers each one started, newest first */
+        get: operations["listSwarms"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -9275,10 +9292,12 @@ export interface components {
         };
         AnswerDecisionRequest: {
             /** @enum {string} */
-            choice: "option" | "other";
+            choice: "option" | "other" | "several";
             note?: string;
             onlyWhileNeedsYou?: boolean;
             option?: number;
+            /** @description Option numbers, with choice several. Send more than one only for a call whose choose field is several. */
+            options?: number[];
             seenResultRevision?: string;
         };
         AppMemoryResponse: {
@@ -11993,10 +12012,19 @@ export interface components {
             autonomyMode?: "off" | "observe" | "on";
             changedAfterClose?: boolean;
             /** @enum {string} */
-            choice?: "option" | "other";
+            choice?: "option" | "other" | "several";
+            /**
+             * @description several when the call was raised to take more than one option. Absent means it takes one.
+             * @enum {string}
+             */
+            choose?: "several";
             chosenLabel?: string;
+            /** @description Option numbers of a several answer, in the call's order. option is left out then. */
+            chosenOptions?: number[];
             context: string;
             decided?: components["schemas"]["DecisionDecidedResponse"];
+            /** @description Answer entries already sent to a session. Set only when listing by originTurnId. */
+            deliveredAnswerEntryIds?: string[];
             deliveredFallback?: boolean;
             deliveredTo?: string;
             deliveredToName?: string;
@@ -12012,6 +12040,8 @@ export interface components {
             note?: string;
             option?: number;
             options: components["schemas"]["DecisionOptionPayload"][];
+            /** @description Set on a team request: the turn of the raising session that asked it. */
+            originTurnId?: string;
             outcome?: string;
             /** Format: date-time */
             outcomeAt?: null | string;
@@ -12080,6 +12110,7 @@ export interface components {
             link?: string;
             note?: string;
             option?: number;
+            options?: number[];
             /**
              * @description On an outcome the system recorded because the session ended.
              * @enum {string}
@@ -13856,6 +13887,7 @@ export interface components {
             path: string;
             repo: string;
             rootManaged?: boolean;
+            workerSuggestions?: boolean;
             workspaceRepos?: components["schemas"]["WorkspaceRepo"][];
         };
         ProjectClonePreparationCleanupInput: {
@@ -13907,6 +13939,7 @@ export interface components {
             verify?: string[];
             worker?: components["schemas"]["RoleOverride"];
             workerContracts?: components["schemas"]["DomainWorkerContractConfig"];
+            workersMayStartWorkers?: boolean;
             workersRequestReview?: boolean;
         };
         ProjectGetResponse: {
@@ -14133,6 +14166,11 @@ export interface components {
             url: string;
         };
         RaiseDecisionRequest: {
+            /**
+             * @description several when more than one option may be right. Left out, the person picks one.
+             * @enum {string}
+             */
+            choose?: "several";
             context: string;
             /** @description Decision kind id from GET /api/v1/decisions/kinds. Required when the project is in observe mode. */
             kind?: string;
@@ -14667,6 +14705,10 @@ export interface components {
             excerpts?: components["schemas"]["ConversationExcerptReferenceRequest"][];
             fileReferences?: components["schemas"]["ConversationFileReferenceRequest"][];
             resources?: components["schemas"]["ConversationResourceContentRequest"][];
+            /** @description On a person's goal, new_task or command. Anything else is ignored. */
+            startedFrom?: string;
+            /** @description On a person's goal, the chat where they pressed Start swarm. Ignored otherwise. */
+            startedInSessionId?: string;
             text: string;
         };
         SendConversationMessageResponse: {
@@ -14875,6 +14917,7 @@ export interface components {
             agentResponse: string;
             /** Format: date-time */
             at: string;
+            followUps?: string;
             harness?: string;
             unfinished?: boolean;
             userRequest: string;
@@ -15557,8 +15600,6 @@ export interface components {
             enabled: null | boolean;
         };
         SettingsResponse: {
-            /** @description Beta: new Claude Code and Codex chats get the a2ui_render tool, which shows read-only tables, statuses and links in the thread. While off, publishing a surface is refused. */
-            a2uiChat: boolean;
             /** @description A Chat turn refused for a usage limit moves its session to another signed-in account of the same agent with room, and the prompt is retried there once (Settings, Agent accounts). */
             accountHandoff: boolean;
             /** @description A worker session is archived once all its pull requests merge. Off keeps sessions open after merge. Applies to open and future worker sessions. */
@@ -16066,6 +16107,103 @@ export interface components {
             /** @description Review verdict: approved or changes_requested. */
             verdict: string;
         };
+        SuggestWorkersRequest: {
+            /** @description What the workers should achieve. Long goals are cut. */
+            goal: string;
+        };
+        SuggestWorkersResponse: {
+            workers: components["schemas"]["SuggestedWorker"][];
+        };
+        SuggestedWorker: {
+            agent: string;
+            task: string;
+        };
+        Swarm: {
+            askedByName?: string;
+            /** @description The session that sent the goal; absent for a person. */
+            askedBySessionId?: string;
+            clientMessageId: string;
+            /** Format: date-time */
+            endedAt?: null | string;
+            goal: string;
+            id: string;
+            projectId: string;
+            /** @description Free text an agent reported. */
+            reason?: string;
+            /**
+             * @description A reason the service gives itself. Allow for codes added later.
+             * @enum {string}
+             */
+            reasonCode?: "goal_session_deleted";
+            /** @description The session that holds the goal now. */
+            recipientSessionId: string;
+            /** Format: date-time */
+            requestedAt: string;
+            /** @description The last answer the goal's session gave. */
+            result?: string;
+            /** @description The session the goal was first sent to. */
+            sentToSessionId: string;
+            /**
+             * @description Where a person asked; absent when unknown.
+             * @enum {string}
+             */
+            startedFrom?: "new_task" | "command";
+            startedInName?: string;
+            /** @description The chat where a person pressed Start swarm. */
+            startedInSessionId?: string;
+            /** @enum {string} */
+            state: "open" | "done" | "failed" | "stopped";
+            /** @description The session that stopped it; absent for a person. */
+            stoppedBySessionId?: string;
+            turnId: string;
+            workers: components["schemas"]["SwarmWorker"][];
+        };
+        /** @enum {string} */
+        SwarmInexactReason: "missing_counts" | "unrecorded_messages" | "other_work" | "subagents";
+        SwarmListResponse: {
+            swarms: components["schemas"]["Swarm"][];
+        };
+        SwarmPullRequest: {
+            number?: number;
+            title?: string;
+            url: string;
+        };
+        SwarmUsage: {
+            cachedInputTokens?: null | number;
+            costUsd?: null | number;
+            /** @description False when the total may cover other work or misses some. */
+            exact: boolean;
+            /** @description Why the total is not exact. Allow for codes added later. */
+            inexactReasons?: components["schemas"]["SwarmInexactReason"][];
+            inputTokens?: null | number;
+            model?: string;
+            outputTokens?: null | number;
+        };
+        SwarmWorker: {
+            agent?: string;
+            backlogTaskId?: string;
+            /** @description Names of the files it registered. */
+            files?: string[];
+            name: string;
+            pullRequests?: components["schemas"]["SwarmPullRequest"][];
+            /** @description Free text an agent or the start reported. */
+            reason?: string;
+            /**
+             * @description A reason the service gives itself. Allow for codes added later.
+             * @enum {string}
+             */
+            reasonCode?: "session_deleted" | "never_started";
+            /** @description It existed before the goal, so it has no state, files or token totals. */
+            reused?: boolean;
+            /** @description Absent for a start that was refused. */
+            sessionId?: string;
+            /** @description The worker that started it; absent when the goal's session did. */
+            startedBySessionId?: string;
+            /** @enum {string} */
+            state?: "working" | "finished" | "failed" | "stopped";
+            /** @description Absent when its agent reports no usage. */
+            usage?: components["schemas"]["SwarmUsage"];
+        };
         SwitchAgentRequest: {
             /** @description Optional retry key. Reusing it with a different request is rejected. */
             idempotencyKey?: string;
@@ -16258,9 +16396,6 @@ export interface components {
         UnregisterPushDeviceResponse: {
             deleted: boolean;
             token: string;
-        };
-        UpdateA2UIChatRequest: {
-            enabled: null | boolean;
         };
         UpdateAccountHandoffRequest: {
             enabled: null | boolean;
@@ -25998,6 +26133,8 @@ export interface operations {
                 limit?: number;
                 /** @description Comma-separated call ids to look up, at most 100; unknown ids are left out. Takes precedence over q and scope. */
                 ids?: string;
+                /** @description Comma-separated turn ids: list the team requests raised from them. Takes precedence over ids, q and scope. An older service ignores it, so skip calls whose originTurnId does not match. */
+                originTurnId?: string;
             };
             header?: never;
             path?: never;
@@ -30925,6 +31062,87 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ListProjectTicketsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    suggestProjectWorkers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project identifier (registry key). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuggestWorkersRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuggestWorkersResponse"];
                 };
             };
             /** @description Bad Request */
@@ -47659,57 +47877,6 @@ export interface operations {
             };
         };
     };
-    updateA2UIChat: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateA2UIChatRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsResponse"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIError"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIError"];
-                };
-            };
-            /** @description Not Implemented */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIError"];
-                };
-            };
-        };
-    };
     updateAccountHandoff: {
         parameters: {
             query?: never;
@@ -49424,6 +49591,63 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listSwarms: {
+        parameters: {
+            query?: {
+                /** @description Only this project's. A calling session always gets its own project. */
+                projectId?: string;
+                /** @description Only those this session holds, asked for or was started from. */
+                sessionId?: string;
+                /** @description Only the goal sent with this client message id. */
+                clientMessageId?: string;
+                state?: "open" | "done" | "failed" | "stopped";
+                /** @description At most this many, newest first. Default 50, at most 200. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SwarmListResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };

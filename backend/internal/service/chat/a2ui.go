@@ -16,10 +16,7 @@ const maxA2UITitleRunes = 200
 // wrapped message lists every problem.
 var ErrA2UIInvalid = errors.New("invalid A2UI surface")
 
-// ErrA2UIDisabled reports that the A2UI chat surfaces beta is off.
-var ErrA2UIDisabled = errors.New("A2UI chat surfaces are off; the user can turn the beta on in Settings > Advanced")
-
-// ErrA2UIHarness reports an agent the pilot is not offered to.
+// ErrA2UIHarness reports an agent that does not support A2UI chat surfaces.
 var ErrA2UIHarness = errors.New("A2UI chat surfaces are available to Claude Code and Codex sessions only")
 
 // A2UIInput is a surface an agent shows in its thread: A2UI v1.0 messages for
@@ -58,12 +55,7 @@ type A2UIActivity struct {
 // catalog and shows it in the turn the agent is running, above its reply. id is
 // the session's, or the one a side chat's own tools run under, which puts the
 // surface in that side chat.
-// The beta setting is read on every publish, so turning it off stops new
-// surfaces even in chats that started with the tool.
 func (s *Service) PublishA2UI(ctx context.Context, id domain.SessionID, in A2UIInput) (A2UIResult, error) {
-	if s.a2uiChat == nil || !s.a2uiChat(ctx) {
-		return A2UIResult{}, ErrA2UIDisabled
-	}
 	title := strings.TrimSpace(in.Title)
 	if n := len([]rune(title)); n == 0 || n > maxA2UITitleRunes {
 		return A2UIResult{}, errors.Errorf("%w: the title must be 1-%d characters", ErrA2UIInvalid, maxA2UITitleRunes)

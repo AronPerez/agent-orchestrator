@@ -90,7 +90,8 @@ type ProjectConfig struct {
 	Concurrency AutomatedSessionLimits `json:"concurrency,omitempty" description:"Limits only sessions started from this project's backlog. Manual starts and issue intake use separate capacity. Omitted or zero fields use 3 active sessions and 2 starts per scheduler tick."`
 
 	// OrchestratorPrompt, when set, replaces the built-in orchestrator standing
-	// instructions for this project's orchestrator sessions. The confidentiality
+	// instructions for this project's orchestrator sessions; an Orchestrator V2
+	// orchestrator keeps its own and gets this text too. The confidentiality
 	// guard is still appended. Empty = built-in default. Used literally.
 	OrchestratorPrompt string `json:"orchestratorPrompt,omitempty"`
 
@@ -142,6 +143,10 @@ type ProjectConfig struct {
 	// Read at spawn, when the worker prompt is built.
 	WorkersRequestReview bool `json:"workersRequestReview,omitempty"`
 
+	// WorkersMayStartWorkers lets an Orchestrator V2 orchestrator's workers start,
+	// queue and schedule workers in this project. Only the user changes it.
+	WorkersMayStartWorkers bool `json:"workersMayStartWorkers,omitempty"`
+
 	// CollisionRadar configures paths omitted from project overlap warnings.
 	// A basename applies in every repository directory; a slash-containing path
 	// is matched exactly against the workspace-relative changed path.
@@ -168,7 +173,7 @@ type ProjectConfig struct {
 	// SilentWorkers says what a V2 worker's silent stop does; empty means log.
 	SilentWorkers SilentWorkersMode `json:"silentWorkers,omitempty"`
 
-	// Paused holds every wake of a V2 orchestrator except the user's own messages.
+	// Paused holds every wake of a V2 orchestrator except messages.
 	Paused bool `json:"paused,omitempty"`
 
 	// Routines wake a V2 orchestrator on a schedule.

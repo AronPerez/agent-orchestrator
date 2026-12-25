@@ -152,7 +152,6 @@ import { caretNotation, stripAnsi } from "../../lib/ansi";
 import { apiErrorMessage, getApiBaseUrl } from "../../lib/api-client";
 import { readArtifactRef, readMediaRef, readRenderRef } from "../../lib/render-frame";
 import { readA2uiRef } from "../../lib/a2ui";
-import { useSettings } from "../../hooks/useSettings";
 import { aoToolView, formatMcpToolDisplay, mcpToolArguments, mcpToolName, type AOToolView, type McpIconKind } from "../../lib/mcp-tool";
 import { isWebLink, openLinkInSystemBrowser } from "../../lib/external-link-policy";
 import { useComposerTokenRenderer } from "./sentComposerTokens";
@@ -210,7 +209,6 @@ import {
 	fileChangeFiles,
 	reviewedPaths,
 	type ActivityKind,
-	type A2uiRef,
 	type ConversationActivity,
 	type ConversationBranchPoint,
 	type ConversationMessage,
@@ -2226,6 +2224,8 @@ export function FromCommentThreadCard({ thread, className }: { thread: NonNullab
 	);
 }
 
+const AUTOMATION_UPDATE_LABEL = "Automation update";
+
 /**
  * A message from a worker, automation, or the daemon. Attribution comes from the
  * durable origin field, never from a prefix parsed out of the text.
@@ -2267,7 +2267,7 @@ export function OriginMessage({ message, queued }: { message: ConversationMessag
 		</>
 	) : (
 		<span className="font-medium text-foreground">
-			{message.senderLabel ?? (message.origin === "daemon" ? "System prompt" : "Automation update")}
+			{message.senderLabel ?? (message.origin === "daemon" ? "System prompt" : AUTOMATION_UPDATE_LABEL)}
 		</span>
 	);
 
@@ -2966,31 +2966,8 @@ function DeliveryNote({ state }: { state: DeliveryState }) {
 /* activities                                                                  */
 /* -------------------------------------------------------------------------- */
 
-// The @a2ui packages load only when a chat holds an A2UI surface (beta).
+// The @a2ui packages load only when a chat holds an A2UI surface.
 const A2uiSurfaceRow = lazy(() => import("./a2ui/A2uiSurfaceRow"));
-
-/**
- * An A2UI surface draws only while the A2UI chat surfaces beta is on. Off (or
- * before settings load), it is the one-line row with its title and the A2UI
- * code is never loaded, so switching the beta off turns it fully off.
- */
-function A2uiActivity({
-	activity,
-	repeats,
-	surface,
-}: {
-	activity: ConversationActivity;
-	repeats?: readonly ConversationActivity[];
-	surface: A2uiRef;
-}) {
-	const { settings } = useSettings();
-	if (!settings?.a2uiChat) return <GenericActivityRow activity={activity} repeats={repeats} />;
-	return (
-		<Suspense fallback={null}>
-			<A2uiSurfaceRow activityId={activity.id} surface={surface} />
-		</Suspense>
-	);
-}
 
 /**
  * One activity, routed to the renderer for its kind.
@@ -3051,7 +3028,11 @@ export const ActivityRow = memo(function ActivityRow({
 			{renderRef ? <RenderFrame render={renderRef} /> : mediaRef ? <InlineMedia media={mediaRef} /> : <ReportedArtifactRow artifact={artifactRef!} />}
 		</div>
 	);
-	else if (a2uiRef) content = <A2uiActivity activity={activity} repeats={repeats} surface={a2uiRef} />;
+	else if (a2uiRef) content = (
+		<Suspense fallback={null}>
+			<A2uiSurfaceRow activityId={activity.id} surface={a2uiRef} />
+		</Suspense>
+	);
 	else content = <GenericActivityRow activity={activity} repeats={repeats} />;
 
 	if (!toolActivity) return content;
@@ -5345,7 +5326,11 @@ export function SteerMessage({
 	const senderLabel = activity.detail?.senderDisplayName?.trim() || senderSessionId;
 	// From another AO session, or from the orchestrator that spawned this one (a Cloud
 	// orchestrator's message steered into a busy worker names only its label).
-	const automationSteer = Boolean(senderSessionId) || (activity.detail?.origin === "automation" && Boolean(senderLabel));
+	const namedSteer = Boolean(senderSessionId) || (activity.detail?.origin === "automation" && Boolean(senderLabel));
+	// One that names nobody (the time limit prompt, a send from another computer) is still
+	// not the person's, unless it carries their own words: it reads as it does unsteered.
+	const unnamedSteer = !namedSteer && activity.detail?.origin === "automation" && !activity.detail.authoredByUser;
+	const automationSteer = namedSteer || unnamedSteer;
 	const senderHref = senderSessionId && senderProjectId
 		? `ao://sessions/${encodeURIComponent(senderProjectId)}/${encodeURIComponent(senderSessionId)}`
 		: undefined;
@@ -5370,7 +5355,7 @@ export function SteerMessage({
 	const automationBody = (
 		<>
 			{body ? (
-				<ChatMarkdown text={body} muted className="whitespace-pre-wrap text-sm leading-relaxed" />
+				<ChatMarkdown text={body} muted safeOrigin={unnamedSteer} className="whitespace-pre-wrap text-sm leading-relaxed" />
 			) : null}
 				{annotations.length > 0 ? <SentAnnotations annotations={annotations} onSelect={onSelectAnnotation} className={cn("max-w-full items-start", body && "mt-2")} /> : null}
 				<StagedAttachmentItems
@@ -5403,7 +5388,9 @@ export function SteerMessage({
 			{carried ? carried.batches.map((batch, index) => <ArtifactCommentsLine batch={batch} createdAt={activity.createdAt} key={`${index}:${batch.path}`} />) : null}
 			{automationSteer ? (
 				<AutomationMessageFrame
-					label={
+					label={unnamedSteer ? (
+						<span className="font-medium text-foreground">{AUTOMATION_UPDATE_LABEL}</span>
+					) : (
 						<>
 							Steered by{" "}
 							{senderHref ? (
@@ -5414,9 +5401,9 @@ export function SteerMessage({
 								<span className="font-medium text-foreground">{senderLabel}</span>
 							)}
 						</>
-					}
+					)}
 					createdAt={activity.createdAt}
-					icon="steer"
+					icon={unnamedSteer ? "system" : "steer"}
 				>
 					{automationBody}
 				</AutomationMessageFrame>
@@ -5468,7 +5455,7 @@ export function SteerMessage({
 					) : null}
 				</>
 			)}
-			{bubbleChat && !automationSteer && !activity.detail?.deliveredBeforeDelete ? (
+			{(unnamedSteer || (bubbleChat && !automationSteer)) && !activity.detail?.deliveredBeforeDelete ? (
 				activity.detail?.pending ? <span className="sr-only">{t("chat.steer.pending")}</span> : null
 			) : (
 			<span className="flex items-center gap-1 text-xs text-muted-foreground">

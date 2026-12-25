@@ -23,7 +23,7 @@ func (e statusError) APIError() (int, string, string) {
 func TestTaskStatusRoute(t *testing.T) {
 	root := http.NotFoundHandler()
 	var err error
-	ctrl := &controllers.ConversationsController{Root: root, Tasks: func(r *http.Request, got http.Handler, session, turn string) (domain.TaskStatus, error) {
+	ctrl := &controllers.ConversationsController{Root: root, Tasks: func(r *http.Request, got http.Handler, session, turn string, _ domain.StaffingReader, _ domain.QueuedWorkReader) (domain.TaskStatus, error) {
 		if got == nil || session != "s" || turn != "t1" {
 			t.Errorf("root=%v session=%q turn=%q", got, session, turn)
 		}

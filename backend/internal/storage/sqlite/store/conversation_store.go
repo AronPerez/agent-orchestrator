@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1393,14 +1394,30 @@ func (s *Store) TurnStart(ctx context.Context, conversationID, providerTurnID st
 	if err != nil {
 		return domain.TurnStart{}, false, errors.Errorf("select turn lead message %s: %w", origin.ID, err)
 	}
-	return domain.TurnStart{
+	start := domain.TurnStart{
 		TurnID:           turn.ID,
 		Origin:           lead.Origin,
 		SenderSessionID:  lead.SenderSessionID,
 		AuthoredByUser:   lead.AuthoredByUser != 0,
 		FirstUserMessage: lead.FirstUserMessage != 0,
 		Reply:            reply,
-	}, true, nil
+	}
+	// A session's brief can lead a turn that also carries what the user typed
+	// while the chat was being set up. The user is waiting on that turn.
+	if domain.IsSessionBrief(lead.ClientMessageID) {
+		members, err := s.qr.SelectBatchedUserMessages(ctx, gen.SelectBatchedUserMessagesParams{ConversationID: conversationID, PromotedToTurnID: nullableString(origin.ID)})
+		if err != nil {
+			return domain.TurnStart{}, false, errors.Errorf("select messages delivered with turn %s: %w", origin.ID, err)
+		}
+		for _, member := range members {
+			if domain.UserSentMessage(member.Origin, member.SenderSessionID, member.AuthoredByUser != 0) {
+				start.Origin, start.SenderSessionID, start.AuthoredByUser = member.Origin, member.SenderSessionID, member.AuthoredByUser != 0
+				start.FirstUserMessage = false
+				break
+			}
+		}
+	}
+	return start, true, nil
 }
 
 // LatestVisibleUserTurnSettled checks the current branch's latest user prompt
@@ -1640,6 +1657,9 @@ func (s *Store) appendUserMessage(
 			CreatedAt:           now,
 			UpdatedAt:           now,
 		}); err != nil {
+			return err
+		}
+		if err := recordSwarm(ctx, q, session, reviewID, retryOfTurnID, msg, turnID, now); err != nil {
 			return err
 		}
 		if retryOfTurnID == "" && domain.UserSentMessage(msg.Origin, msg.SenderSessionID, msg.AuthoredByUser) {
@@ -2322,8 +2342,8 @@ func (s *Store) CleanupOwnedControllerWorkKeepingWaiting(
 }
 
 // CleanupOwnedControllerWorkForQuit settles owned work during an explicit
-// desktop quit: running turns are marked interrupted and non-drain-held queued
-// turns are cancelled cleanly instead of failing with a controller-ended error.
+// desktop quit: started work is marked interrupted, and what the agent never
+// received ends as on any other stop.
 func (s *Store) CleanupOwnedControllerWorkForQuit(
 	ctx context.Context,
 	session domain.SessionID,
@@ -2483,34 +2503,34 @@ func (s *Store) cleanupOwnedControllerWork(
 			return false, errors.Errorf("settle detached subagent activities in %s: %w", conversationID, err)
 		}
 	}
-	if interruptOnQuit {
-		if err := q.InterruptStoppedControllerTurns(ctx,
-			gen.InterruptStoppedControllerTurnsParams{
-				CompletedAt:        sql.NullTime{Time: now, Valid: true},
-				HandledBySessionID: session,
-			}); err != nil {
-			return false, errors.Errorf("interrupt stopped turns for %s: %w", session, err)
+	var heldConversationID string
+	if keepWaiting && currentOwner {
+		heldConversationID = conversationID
+	} else if keepHeldQueue && currentOwner {
+		heldConversationID, err = heldQueueForSettlement(ctx, q, conversationID, now)
+		if err != nil {
+			return false, err
 		}
-	} else {
-		var heldConversationID string
-		if keepWaiting && currentOwner {
-			heldConversationID = conversationID
-		} else if keepHeldQueue && currentOwner {
-			heldConversationID, err = heldQueueForSettlement(ctx, q, conversationID, now)
-			if err != nil {
-				return false, err
-			}
-		}
-		if err := s.settleMarkingUndelivered(ctx, q, session, now, func() error {
-			return q.SettleStoppedControllerTurns(ctx,
-				gen.SettleStoppedControllerTurnsParams{
+	}
+	if err := s.settleMarkingUndelivered(ctx, q, session, now, func() error {
+		// A quit ends started work first, so only what still waits is failed below.
+		if interruptOnQuit {
+			if err := q.InterruptStoppedControllerTurns(ctx,
+				gen.InterruptStoppedControllerTurnsParams{
 					CompletedAt:        sql.NullTime{Time: now, Valid: true},
 					HandledBySessionID: session,
-					HeldConversationID: heldConversationID,
-				})
-		}); err != nil {
-			return false, errors.Errorf("settle orphaned turns for %s: %w", session, err)
+				}); err != nil {
+				return errors.Errorf("interrupt stopped turns: %w", err)
+			}
 		}
+		return q.SettleStoppedControllerTurns(ctx,
+			gen.SettleStoppedControllerTurnsParams{
+				CompletedAt:        sql.NullTime{Time: now, Valid: true},
+				HandledBySessionID: session,
+				HeldConversationID: heldConversationID,
+			})
+	}); err != nil {
+		return false, errors.Errorf("settle orphaned turns for %s: %w", session, err)
 	}
 	if err := q.FailPendingConversationRequestsForSession(ctx,
 		gen.FailPendingConversationRequestsForSessionParams{
@@ -3411,7 +3431,8 @@ func (s *Store) ClaimQueuedBatch(ctx context.Context, conversationID string, dis
 			})
 		}
 		domain.TypedFirst(batch)
-		if len(batch) > 0 && domain.UserSentMessage(batch[0].Origin, batch[0].SenderSessionID, batch[0].AuthoredByUser) {
+		// Any of them: a session's brief leads the batch ahead of the user's own.
+		if slices.ContainsFunc(batch, domain.QueuedTurn.UserSent) {
 			if err := q.RecordConversationEngaged(ctx, gen.RecordConversationEngagedParams{EngagedAt: timeToNullTime(now.UTC()), ConversationID: conversationID}); err != nil {
 				return err
 			}
@@ -3557,6 +3578,8 @@ func (s *Store) ReserveQueuedTurnForPromotion(
 		TurnID: row.ID, Text: row.Text, ClientMessageID: row.ClientMessageID,
 		Origin: row.Origin, AuthoredByUser: row.AuthoredByUser != 0,
 		DeliveryContentJSON: row.DeliveryContentJson,
+		SenderSessionID:     row.SenderSessionID,
+		SenderProjectID:     row.SenderProjectID,
 		SenderDisplayName:   row.SenderDisplayName,
 	}, nil
 }
@@ -5494,6 +5517,9 @@ func (s *Store) conversationPromptOrigins(ctx context.Context, conversationID st
 			turns[row.TurnID] = map[domain.MessageOrigin]bool{}
 		}
 		turns[row.TurnID][row.Origin] = true
+		if row.IsSessionBrief {
+			turns[row.TurnID][domain.MessageOriginAutomation] = true
+		}
 	}
 	return turns, nil
 }
@@ -5978,6 +6004,10 @@ func (s *Store) RetryPrompt(ctx context.Context, conversationID, turnID string) 
 		return domain.RetryPrompt{}, errors.Errorf("read retry prompt %s: %w", turnID, err)
 	}
 	prompt := domain.RetryPrompt{
+		ClientMessageID:     row.ClientMessageID,
+		SenderSessionID:     row.SenderSessionID,
+		SenderProjectID:     row.SenderProjectID,
+		SenderDisplayName:   row.SenderDisplayName,
 		Continuation:        row.Continuation != 0,
 		Text:                row.Text,
 		ProviderInputText:   row.ProviderInputText,

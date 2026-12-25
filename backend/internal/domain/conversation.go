@@ -815,6 +815,10 @@ type QueuedTurn struct {
 // be dispatched again. Unlike QueuedTurn, its source was already sent and
 // settled; ActiveLineage says whether it still belongs to the visible branch.
 type RetryPrompt struct {
+	ClientMessageID     string
+	SenderSessionID     string
+	SenderProjectID     string
+	SenderDisplayName   string
 	Continuation        bool
 	Text                string
 	ProviderInputText   string
@@ -856,13 +860,20 @@ func UserSentMessage(origin MessageOrigin, senderSessionID string, authoredByUse
 	return authoredByUser || (origin == MessageOriginHuman && senderSessionID == "")
 }
 
+// UserSent reports whether the queued message is the user's own send.
+func (q QueuedTurn) UserSent() bool {
+	return UserSentMessage(q.Origin, q.SenderSessionID, q.AuthoredByUser)
+}
+
 // TypedFirst orders a claimed queue batch with the user's own messages first,
 // each group in enqueue order: the agent reads what the user wrote before what
 // arrived around it, and the first typed message leads the turn, so the
 // timeline draws the user's message with the rest under it.
 func TypedFirst(batch []QueuedTurn) {
 	slices.SortStableFunc(batch, func(a, b QueuedTurn) int {
-		typed := func(q QueuedTurn) bool { return UserSentMessage(q.Origin, q.SenderSessionID, q.AuthoredByUser) }
+		// A session's brief keeps the place the brief has: ahead of anything the
+		// user queued behind it.
+		typed := func(q QueuedTurn) bool { return q.UserSent() || IsSessionBrief(q.ClientMessageID) }
 		switch {
 		case typed(a) == typed(b):
 			return 0
@@ -881,6 +892,17 @@ const (
 	ReviewFeedbackClientIDPrefix = "review-feedback:"
 	ReviewDoneClientIDPrefix     = "review-done:"
 )
+
+// SessionBriefClientIDPrefix marks the opening brief of a worker that another
+// session started. The row is stored as the brief it is, so retry, skills and
+// the queue treat it as any opening brief; clients are told it is that
+// session's message.
+const SessionBriefClientIDPrefix = "session-brief:"
+
+// IsSessionBrief reports whether a client message id is such a brief's.
+func IsSessionBrief(clientMessageID string) bool {
+	return strings.HasPrefix(clientMessageID, SessionBriefClientIDPrefix)
+}
 
 // PRFeedbackClientID reports whether a client message id is PR feedback AO
 // relayed, as opposed to a message a person or another agent sent.
@@ -916,6 +938,9 @@ type ConversationMessage struct {
 	// exposes it through the conversation message response.
 	AuthoredByUser     bool `json:"-"`
 	SpawnOpeningPrompt bool `json:"-"`
+	// StartedInSessionID and StartedFrom are read only when a goal is written, for its swarm record.
+	StartedInSessionID SessionID `json:"-"`
+	StartedFrom        string    `json:"-"`
 	// Streaming is true while more deltas are expected.
 	Streaming bool `json:"streaming"`
 	// ProviderItemID deduplicates provider observations of the same message.

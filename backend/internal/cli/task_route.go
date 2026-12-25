@@ -45,9 +45,12 @@ func (d localDaemon) send(ctx context.Context, method, path string, payload []by
 	return rec.Result(), nil
 }
 
-func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string) (domain.TaskStatus, error) {
-	c := &commandContext{deps: Deps{Now: time.Now}, local: &localDaemon{caller: r, root: root}}
+func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string, ledger domain.StaffingReader, queue domain.QueuedWorkReader) (domain.TaskStatus, error) {
+	c := &commandContext{deps: Deps{Now: time.Now}, local: &localDaemon{caller: r, root: root}, ledger: ledger, queue: queue}
 	ctx := r.Context()
+	if domain.IsWorkerRead(ctx) {
+		return c.workerStatus(ctx, sessionID)
+	}
 	id := taskID{session: sessionID, strict: true}
 	switch turn {
 	case "first":
@@ -57,7 +60,17 @@ func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string
 		if err := c.getJSON(ctx, path, &conv); err != nil {
 			return domain.TaskStatus{}, err
 		}
-		for page := 0; conv.latestTaskTurn() == "" && page < taskHistoryPageLimit && conv.HasMoreBefore && conv.OldestSequence > 0; page++ {
+		latest := func() (string, error) {
+			if err := c.readStaffing(ctx, &conv); err != nil && !refusedByGrant(err) {
+				return "", err
+			}
+			return conv.latestTaskTurn(), nil
+		}
+		goal, err := latest()
+		if err != nil {
+			return domain.TaskStatus{}, err
+		}
+		for page := 0; goal == "" && page < taskHistoryPageLimit && conv.HasMoreBefore && conv.OldestSequence > 0; page++ {
 			var older taskConversation
 			if err := c.getJSON(ctx, path+"?beforeSequence="+strconv.FormatInt(conv.OldestSequence, 10), &older); err != nil {
 				return domain.TaskStatus{}, err
@@ -66,8 +79,11 @@ func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string
 				break
 			}
 			conv.prepend(older)
+			if goal, err = latest(); err != nil {
+				return domain.TaskStatus{}, err
+			}
 		}
-		id.turn = conv.latestTaskTurn()
+		id.turn = goal
 		id.latest = id.turn == ""
 	default:
 		id.turn = turn
@@ -89,7 +105,7 @@ func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string
 		return domain.TaskStatus{}, apiResponseError{StatusCode: http.StatusNotImplemented, ErrorBody: apiError{Code: "TASK_STATUS_UNSUPPORTED", Message: obs.unsupported.Error()}}
 	}
 	out := domain.TaskStatus{Status: res.Status, TaskID: res.TaskID, SessionIDs: res.SessionIDs, Reason: res.Reason, Fix: res.Fix,
-		Phase: obs.phase, TurnID: obs.turnID, Harness: obs.harness}
+		Phase: obs.phase, TurnID: obs.turnID, Turns: obs.turns, Harness: obs.harness}
 	if res.sess != nil {
 		out.URL = res.sess.URL
 	}
@@ -102,14 +118,14 @@ func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string
 func (conv *taskConversation) latestTaskTurn() string {
 	latest := ""
 	for i := len(conv.Turns) - 1; i >= 0; i-- {
-		reportOnly, asked := true, false
+		notAGoal, asked := true, false
 		for _, msg := range conv.Messages {
 			if msg.TurnID == conv.Turns[i].ID && msg.Role == "user" {
 				asked = true
-				reportOnly = reportOnly && strings.HasPrefix(msg.ClientMessageID, reportDeliveryPrefix)
+				notAGoal = notAGoal && (strings.HasPrefix(msg.ClientMessageID, reportDeliveryPrefix) || conv.isTeamAnswer(msg))
 			}
 		}
-		if asked && reportOnly {
+		if asked && notAGoal {
 			continue
 		}
 		if conv.Turns[i].State == "running" {
@@ -124,7 +140,10 @@ func (conv *taskConversation) latestTaskTurn() string {
 
 func (c *commandContext) observeTaskRoute(ctx context.Context, id taskID) (taskObservation, bool) {
 	turn := id.turn
-	if turn == "" {
+	switch {
+	case turn == "" && id.latest:
+		turn = "latest"
+	case turn == "":
 		turn = "first"
 	}
 	var got struct {
@@ -144,7 +163,11 @@ func (c *commandContext) observeTaskRoute(ctx context.Context, id taskID) (taskO
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.ErrorBody.Code == "ROUTE_NOT_FOUND" {
 		c.noTaskRoute = true
 	}
+	c.routeErr = nil
 	if err != nil {
+		if !hostLacksRoute(err) {
+			c.routeErr = err
+		}
 		return taskObservation{}, false
 	}
 	res := taskResult{Status: got.Status, TaskID: got.TaskID, SessionIDs: got.SessionIDs, Reason: got.Reason, Fix: got.Fix,

@@ -3,6 +3,7 @@ package httpd
 import (
 	"context"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -58,6 +59,7 @@ type APIDeps struct {
 	CodexAccounts     controllers.CodexAccountService
 	AgentAccounts     controllers.AgentAccountService
 	Projects          projectsvc.Manager
+	WorkerSuggestions controllers.WorkerSuggester
 	Sessions          controllers.SessionService
 	SessionMoves      controllers.SessionMover
 	ArtifactVersions  controllers.ArtifactVersionService
@@ -116,6 +118,8 @@ type APIDeps struct {
 	ConversationSearch controllers.ConversationSearch
 	// TaskStatus evaluates GET /sessions/{id}/task; nil answers 501.
 	TaskStatus controllers.TaskStatusFunc
+	// Swarms keeps the swarm records. Nil answers the route 501.
+	Swarms controllers.SwarmRecord
 	// Settings is the daemon-owned preference surface.
 	Settings controllers.SettingsService
 	// ClaudeInChrome reports the Claude in Chrome settings page; nil answers 501.
@@ -261,6 +265,7 @@ type API struct {
 	reviews       *controllers.ReviewsController
 	notifications *controllers.NotificationsController
 	reports       *controllers.ReportsController
+	swarms        *controllers.SwarmsController
 	decisions     *controllers.DecisionsController
 	decisionSync  *controllers.DecisionSyncController
 	decisionPeers *controllers.DecisionPeersController
@@ -316,10 +321,12 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		codexAccounts: &controllers.CodexAccountsController{Svc: deps.CodexAccounts},
 		agentAccounts: newAgentAccountsController(deps),
 		projects: &controllers.ProjectsController{
-			Mgr: deps.Projects,
+			Mgr:         deps.Projects,
+			Suggestions: deps.WorkerSuggestions,
 		},
 		sessionForks: &controllers.SessionForksController{Svc: deps.SessionForks, HostID: deps.HostID},
 		sessions: &controllers.SessionsController{
+			Swarms:                   deps.Swarms,
 			Svc:                      deps.Sessions,
 			Projects:                 deps.Projects,
 			Activity:                 deps.Activity,
@@ -353,7 +360,8 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		reviews:       &controllers.ReviewsController{Svc: deps.Reviews, AutoReview: deps.AutoReview},
 		notifications: &controllers.NotificationsController{Svc: deps.Notifications, Stream: deps.NotificationStream},
 		reports:       &controllers.ReportsController{Svc: deps.Reports},
-		decisions:     &controllers.DecisionsController{Svc: deps.Decisions},
+		swarms:        &controllers.SwarmsController{Svc: deps.Swarms},
+		decisions:     &controllers.DecisionsController{Svc: deps.Decisions, Turns: callerTurns(deps.Sessions)},
 		decisionSync:  &controllers.DecisionSyncController{Svc: deps.DecisionSync, Devices: syncDeviceRegistry(deps.AccessDevices)},
 		decisionPeers: &controllers.DecisionPeersController{Svc: deps.DecisionPeers},
 		decisionID:    &controllers.DecisionIdentityController{Svc: deps.DecisionIdentity},
@@ -369,7 +377,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		shellTerms:    &controllers.ShellTerminalsController{Svc: deps.ShellTerminals},
 		repoSetup:     &controllers.RepoSetupController{Svc: deps.RepoSetup},
 		connectors:    &controllers.ConnectorsController{Svc: deps.Connectors, Log: loggerOrDefault(log)},
-		conversations: &controllers.ConversationsController{Svc: deps.Conversations, BotMentions: deps.BotMentions, Renders: attachmentstore.New(cfg.DataDir), Search: deps.ConversationSearch, UserMessages: userMessageRecorder(deps.Sessions), Models: deps.Agents, DecisionCards: deps.DecisionCards, Tasks: deps.TaskStatus},
+		conversations: &controllers.ConversationsController{Svc: deps.Conversations, BotMentions: deps.BotMentions, Renders: attachmentstore.New(cfg.DataDir), Search: deps.ConversationSearch, UserMessages: userMessageRecorder(deps.Sessions), Models: deps.Agents, DecisionCards: deps.DecisionCards, Tasks: deps.TaskStatus, Staffing: staffingReader(deps.Decisions), QueuedWork: queuedWorkReader(deps.Backlog), Swarms: deps.Swarms},
 		settings:      &controllers.SettingsController{Svc: deps.Settings, ClaudeInChrome: deps.ClaudeInChrome, DataDir: cfg.DataDir, Orchestrators: orchestratorModeMarker(deps.Sessions)},
 		access:        &controllers.AccessController{Registry: deps.Access},
 		dev:           &controllers.DevController{Import: deps.DevImport},
@@ -629,6 +637,7 @@ func (a *API) Register(root chi.Router) {
 			a.reviews.Register(r)
 			a.notifications.Register(r)
 			a.reports.Register(r)
+			a.swarms.Register(r)
 			a.decisions.Register(r)
 			a.decisionSync.Register(r)
 			a.decisionPeers.Register(r)
@@ -783,6 +792,25 @@ func orchestratorModeMarker(sessions any) controllers.OrchestratorModeMarker {
 func callerTurns(sessions any) controllers.CallerTurns {
 	turns, _ := sessions.(controllers.CallerTurns)
 	return turns
+}
+
+func staffingReader(decisions any) domain.StaffingReader {
+	if ledger, ok := decisions.(interface {
+		StaffingCalls(context.Context, []string, []string) ([]domain.StaffingCall, error)
+	}); ok {
+		return ledger.StaffingCalls
+	}
+	return nil
+}
+
+func queuedWorkReader(backlog controllers.BacklogService) domain.QueuedWorkReader {
+	if backlog == nil {
+		return nil
+	}
+	return func(ctx context.Context, turnIDs []string) ([]domain.BacklogTask, error) {
+		// Every one of them: a queued worker left off a page would read as none.
+		return backlog.List(ctx, domain.BacklogFilter{OriginTurnIDs: turnIDs, IncludeHistory: true, Limit: math.MaxInt32})
+	}
 }
 
 func userMessageRecorder(sessions any) controllers.UserMessageRecorder {

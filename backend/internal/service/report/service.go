@@ -168,7 +168,7 @@ func (s *Service) CreateImmediateOnce(ctx context.Context, input CreateInput, ke
 	now := s.now().UTC()
 	sum := sha256.Sum256([]byte(key))
 	rec := domain.ReportRecord{
-		ID: fmt.Sprintf("rpt_contract_%x", sum[:16]), SessionID: session.ID, ProjectID: session.ProjectID, TargetSessionID: target,
+		ID: fmt.Sprintf("%s%x", domain.StallReportIDPrefix, sum[:16]), SessionID: session.ID, ProjectID: session.ProjectID, TargetSessionID: target,
 		State: input.State, Note: input.Note, Message: input.Message, Outputs: input.Outputs,
 		CreatedAt: now, DeliveryState: domain.ReportPending, AvailableAt: now, RepeatCount: 1,
 	}
@@ -598,7 +598,7 @@ func contractOutcomeForReport(session domain.SessionRecord, state domain.ReportS
 			return domain.SessionContractOutcomeNone
 		}
 		return domain.SessionContractOutcomeMet
-	case domain.ReportNeedsInput, domain.ReportStuck:
+	case domain.ReportNeedsInput, domain.ReportStuck, domain.ReportBlocked:
 		return domain.SessionContractOutcomeBlocked
 	default:
 		return domain.SessionContractOutcomeNone

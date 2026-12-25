@@ -404,6 +404,9 @@ var shippedMigrations = map[int64]string{
 	20261223095155257: "20261223095155257_allow_perplexity_harness.sql",
 	20261223150657288: "20261223150657288_session_search_stamp_indexes.sql",
 	20261224060000000: "20261224060000000_allow_freebuff_harness.sql",
+	20261224190647192: "20261224190647192_terminal_turn_provider_turn_id.sql",
+	20261224224125409: "20261224224125409_drop_a2ui_chat.sql",
+	20261224231312306: "20261224231312306_swarm_requests.sql",
 }
 
 // burnedVersion reports version numbers that must never be (re)used: they

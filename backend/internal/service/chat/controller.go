@@ -2033,6 +2033,8 @@ func (c *Controller) sendLocked(
 		SenderDisplayName:   msg.SenderDisplayName,
 		AuthoredByUser:      msg.AuthoredByUser,
 		SpawnOpeningPrompt:  msg.SpawnOpeningPrompt,
+		StartedInSessionID:  msg.StartedInSessionID,
+		StartedFrom:         msg.StartedFrom,
 		Continuation:        msg.Continuation,
 		InteractionAt:       msg.InteractionAt,
 		ExpectedOwnerID:     msg.ExpectedOwnerID,
@@ -2272,6 +2274,13 @@ func (c *Controller) retryTurnLocked(ctx context.Context, turnID string, autoRes
 		DeliveryContentJSON: prompt.DeliveryContentJSON,
 		Continuation:        prompt.Continuation,
 		AuthoredByUser:      prompt.AuthoredByUser,
+	}
+	if domain.IsSessionBrief(prompt.ClientMessageID) {
+		key = domain.SessionBriefClientIDPrefix + key
+		retryMessage.ClientMessageID = key
+		retryMessage.SenderSessionID = prompt.SenderSessionID
+		retryMessage.SenderProjectID = prompt.SenderProjectID
+		retryMessage.SenderDisplayName = prompt.SenderDisplayName
 	}
 	var created bool
 	if autoResume {

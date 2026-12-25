@@ -679,6 +679,18 @@ describe("SessionInspector tabs", () => {
 		);
 		expect(screen.getByText("Completed worker contract")).toBeInTheDocument();
 		expect(screen.queryByText(/m left$/)).not.toBeInTheDocument();
+
+		view.rerender(
+			<SessionContractSummary
+				session={{
+					contractOutcome: "limit_hit",
+					goal: "Over its time",
+					timeboxDeadlineAt: deadline,
+				}}
+			/>,
+		);
+		expect(screen.getByText("Time limit reached")).toBeInTheDocument();
+		expect(screen.queryByText(/m left$/)).not.toBeInTheDocument();
 	});
 
 	describe("open questions", () => {

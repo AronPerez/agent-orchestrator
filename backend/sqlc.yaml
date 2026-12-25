@@ -295,8 +295,6 @@ sql:
             go_type: "bool"
           - column: "app_settings.skill_sharing"
             go_type: "bool"
-          - column: "app_settings.a2ui_chat"
-            go_type: "bool"
           - column: "app_settings.canvas"
             go_type: "bool"
           - column: "app_settings.limit_history"

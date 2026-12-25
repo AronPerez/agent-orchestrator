@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
+	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
 )
@@ -19,23 +20,29 @@ import (
 // guardedRouter serves every orchestrator-only route behind the worker guard
 // and echoes the request body, so a test sees what reached the handler.
 func guardedRouter(mode domain.OrchestratorMode, worker bool) http.Handler {
+	return guardedRouterWith(&workerGuard{
+		mode: func(context.Context) domain.OrchestratorMode { return mode },
+		orchestratedWorker: func(_ context.Context, id domain.SessionID) domain.ProjectID {
+			if worker && id == "ao-2" {
+				return "p1"
+			}
+			return ""
+		},
+	})
+}
+
+func guardedRouterWith(guard *workerGuard) http.Handler {
 	r := chi.NewRouter()
 	r.Use(caller.Middleware)
-	guard := &workerGuard{
-		routes: r,
-		mode:   func(context.Context) domain.OrchestratorMode { return mode },
-		orchestratedWorker: func(_ context.Context, id domain.SessionID) bool {
-			return worker && id == "ao-2"
-		},
-	}
+	guard.routes = r
 	r.Use(guard.middleware)
 	echo := func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		_, _ = w.Write(body)
 	}
 	for key := range orchestratorOnlyRoutes {
-		_, pattern, _ := strings.Cut(key, " ")
-		r.Post(pattern, echo)
+		method, pattern, _ := strings.Cut(key, " ")
+		r.Method(method, pattern, http.HandlerFunc(echo))
 	}
 	for key := range projectAdminRoutes {
 		method, pattern, _ := strings.Cut(key, " ")
@@ -49,11 +56,12 @@ func guardedRouter(mode domain.OrchestratorMode, worker bool) http.Handler {
 	r.Post("/api/v1/reports", echo)
 	r.Get("/api/v1/sessions", echo)
 	r.Get("/api/v1/projects", echo)
+	r.Get("/api/v1/access/tokens", echo)
 	return r
 }
 
 // In Orchestrator V2 no agent session adds, removes, moves or re-wires
-// projects; the user still can, and V1 agents keep every command.
+// projects; the user still can, and so can V1 agents.
 func TestWorkerGuardRefusesProjectAdminFromV2Agents(t *testing.T) {
 	calls := []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/projects"},
@@ -243,29 +251,59 @@ func TestOrchestratedWorkerCheckCoversAWorkersSubagents(t *testing.T) {
 		},
 		orchestrators: map[domain.ProjectID]bool{"p1": true},
 	})
-	for id, want := range map[domain.SessionID]bool{
-		"worker": true, "sub": true, "orch": false, "orchsub": false, "solo": false, "solo-sub": false, "missing": false,
-		"subsub": true, "orchsub2": false, "loop-a": false,
+	for id, want := range map[domain.SessionID]domain.ProjectID{
+		"worker": "p1", "sub": "p1", "orch": "", "orchsub": "", "solo": "", "solo-sub": "", "missing": "",
+		"subsub": "p1", "orchsub2": "", "loop-a": "",
 	} {
 		if got := check(context.Background(), id); got != want {
-			t.Errorf("%s: orchestrated worker = %v, want %v", id, got, want)
+			t.Errorf("%s: orchestrated worker of %q, want %q", id, got, want)
 		}
 	}
 }
 
-// Agents cannot change what agents may do on this machine in Orchestrator V2.
-func TestWorkerGuardKeepsAgentAccessSettingsForTheUserInV2(t *testing.T) {
-	v2, v1 := guardedRouter(domain.OrchestratorModeV2, false), guardedRouter(domain.OrchestratorModeV1, false)
+// permissionChange is a body that every listed route refuses from an agent.
+const permissionChange = `{"permissions":"default"}`
+
+// userSettingPath is a route key as a method and a concrete path.
+func userSettingPath(key string) (method, path string) {
+	method, pattern, _ := strings.Cut(key, " ")
+	return method, strings.NewReplacer("{agent}", "codex", "{tokenId}", "tok_1").Replace(pattern)
+}
+
+// Only the user changes app-wide settings, with both orchestrator modes. A
+// request without a caller session is the user's: the app sends none, and
+// neither does a session's terminal tab.
+func TestWorkerGuardKeepsAppWideSettingsForTheUser(t *testing.T) {
+	for _, mode := range []domain.OrchestratorMode{domain.OrchestratorModeV1, domain.OrchestratorModeV2} {
+		h := guardedRouter(mode, false)
+		for key, command := range userSettingRoutes {
+			method, path := userSettingPath(key)
+			rec := guardedCall(t, h, method, path, "ao-1", permissionChange)
+			want := command + " is not available to agents. Ask the user to do it in the app."
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "SETTINGS_USER_ONLY") || !strings.Contains(rec.Body.String(), want) {
+				t.Fatalf("%s: %s from an agent = %d %s, want SETTINGS_USER_ONLY: %s", mode, key, rec.Code, rec.Body.String(), want)
+			}
+			if rec := guardedCall(t, h, method, path, "", permissionChange); rec.Code != http.StatusOK {
+				t.Fatalf("%s: %s from the user = %d, want 200", mode, key, rec.Code)
+			}
+		}
+		if rec := guardedCall(t, h, http.MethodGet, "/api/v1/access/tokens", "ao-1", ""); rec.Code != http.StatusOK {
+			t.Fatalf("%s: listing tokens from an agent = %d, want 200", mode, rec.Code)
+		}
+	}
+}
+
+// The served router refuses the same requests, so each listed route is one it
+// really has. It is built with no orchestrator mode to read.
+func TestRouterKeepsAppWideSettingsForTheUser(t *testing.T) {
+	r := NewRouterWithControl(config.Config{}, nil, nil, APIDeps{}, ControlDeps{})
 	for key := range userSettingRoutes {
-		method, path, _ := strings.Cut(key, " ")
-		if rec := guardedCall(t, v2, method, path, "ao-1", `{}`); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "SETTINGS_USER_ONLY") {
-			t.Fatalf("%s from a V2 agent = %d %s, want SETTINGS_USER_ONLY", key, rec.Code, rec.Body.String())
+		method, path := userSettingPath(key)
+		if rec := guardedCall(t, r, method, path, "ao-1", permissionChange); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "SETTINGS_USER_ONLY") {
+			t.Errorf("%s from an agent = %d %s, want SETTINGS_USER_ONLY", key, rec.Code, rec.Body.String())
 		}
-		if rec := guardedCall(t, v2, method, path, "", `{}`); rec.Code != http.StatusOK {
-			t.Fatalf("%s from the user = %d, want 200", key, rec.Code)
-		}
-		if rec := guardedCall(t, v1, method, path, "ao-1", `{}`); rec.Code != http.StatusOK {
-			t.Fatalf("%s from a V1 agent = %d, want 200", key, rec.Code)
+		if rec := guardedCall(t, r, method, path, "", permissionChange); strings.Contains(rec.Body.String(), "SETTINGS_USER_ONLY") {
+			t.Errorf("%s from the user = %d %s, want it served", key, rec.Code, rec.Body.String())
 		}
 	}
 }
@@ -296,13 +334,74 @@ func TestWorkerGuardRefusesV2AgentsSwitchingASessionToBypass(t *testing.T) {
 func TestWorkerGuardRefusesUserOnlyRequestsWhenTheModeCannotBeRead(t *testing.T) {
 	r := chi.NewRouter()
 	r.Use(caller.Middleware)
+	reads := 0
 	guard := &workerGuard{
 		routes: r, mode: func(context.Context) domain.OrchestratorMode { return domain.OrchestratorModeV1 },
-		loadMode: func(context.Context) (domain.OrchestratorMode, error) { return "", errors.New("settings unavailable") },
+		loadMode: func(context.Context) (domain.OrchestratorMode, error) {
+			reads++
+			return "", errors.New("settings unavailable")
+		},
 	}
 	r.Use(guard.middleware)
-	r.Delete("/api/v1/projects/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+	r.Delete("/api/v1/projects/{id}", ok)
+	for key := range userSettingRoutes {
+		method, pattern, _ := strings.Cut(key, " ")
+		r.Method(method, pattern, http.HandlerFunc(ok))
+	}
+	for key := range userSettingRoutes {
+		method, path := userSettingPath(key)
+		if rec := guardedCall(t, r, method, path, "ao-1", permissionChange); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "SETTINGS_USER_ONLY") {
+			t.Fatalf("%s with an unreadable mode = %d %s, want SETTINGS_USER_ONLY", key, rec.Code, rec.Body.String())
+		}
+	}
+	if reads != 0 {
+		t.Fatalf("mode reads for app-wide settings = %d, want 0", reads)
+	}
 	if rec := guardedCall(t, r, http.MethodDelete, "/api/v1/projects/p1", "ao-1", ""); rec.Code < http.StatusInternalServerError {
 		t.Fatalf("project rm with an unreadable mode = %d, want a server error", rec.Code)
+	}
+	if rec := guardedCall(t, r, http.MethodPatch, "/api/v1/settings/harness-defaults/codex", "ao-1", `{"defaultModel":"m"}`); rec.Code < http.StatusInternalServerError {
+		t.Fatalf("model change with an unreadable mode = %d, want a server error", rec.Code)
+	}
+}
+
+// With V1 an agent may set an agent's default model, effort and offered
+// models. A change that names permissions, or a body that cannot be read, is the
+// user's; with V2 the whole route is.
+func TestWorkerGuardSplitsAgentDefaultsByWhatChanges(t *testing.T) {
+	const path = "/api/v1/settings/harness-defaults/claude-code"
+	for _, tc := range []struct {
+		body   string
+		v1, v2 int
+	}{
+		{`{"defaultModel":"opus"}`, http.StatusOK, http.StatusForbidden},
+		{`{"defaultEffort":"high"}`, http.StatusOK, http.StatusForbidden},
+		{`{"disabledModels":["m"]}`, http.StatusOK, http.StatusForbidden},
+		{`{"defaultModel":"permissions","permissions":null}`, http.StatusOK, http.StatusForbidden},
+		{`{"permissions":"bypass-permissions"}`, http.StatusForbidden, http.StatusForbidden},
+		{`{"permissions":""}`, http.StatusForbidden, http.StatusForbidden},
+		{`{"Permissions":"auto"}`, http.StatusForbidden, http.StatusForbidden},
+		{`{"defaultModel":"opus","permissions":"auto"}`, http.StatusForbidden, http.StatusForbidden},
+		{`{"defaultModel":`, http.StatusForbidden, http.StatusForbidden},
+		{`{"defaultModel":1}`, http.StatusForbidden, http.StatusForbidden},
+		{``, http.StatusForbidden, http.StatusForbidden},
+	} {
+		for mode, want := range map[domain.OrchestratorMode]int{domain.OrchestratorModeV1: tc.v1, domain.OrchestratorModeV2: tc.v2} {
+			h := guardedRouter(mode, false)
+			rec := guardedCall(t, h, http.MethodPatch, path, "ao-1", tc.body)
+			if rec.Code != want {
+				t.Errorf("%s: %q from an agent = %d %s, want %d", mode, tc.body, rec.Code, rec.Body.String(), want)
+			}
+			if want == http.StatusOK && rec.Body.String() != tc.body {
+				t.Errorf("%s: handler read %q, want the whole body %q", mode, rec.Body.String(), tc.body)
+			}
+			if want == http.StatusForbidden && !strings.Contains(rec.Body.String(), "SETTINGS_USER_ONLY") {
+				t.Errorf("%s: %q refusal = %s, want SETTINGS_USER_ONLY", mode, tc.body, rec.Body.String())
+			}
+			if rec := guardedCall(t, h, http.MethodPatch, path, "", tc.body); rec.Code != http.StatusOK || rec.Body.String() != tc.body {
+				t.Errorf("%s: %q from the user = %d %q, want 200 with the body intact", mode, tc.body, rec.Code, rec.Body.String())
+			}
+		}
 	}
 }

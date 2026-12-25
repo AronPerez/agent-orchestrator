@@ -15,15 +15,19 @@ import (
 type turnRecordingStore struct {
 	*fakeStore
 	calls []string
+	// turnIDs are the provider turn ids of the requests and deliveries in calls.
+	turnIDs []string
 }
 
 func (s *turnRecordingStore) RecordTerminalTurnRequest(_ context.Context, turn domain.TerminalTurn) error {
 	s.calls = append(s.calls, "request:"+string(turn.Harness)+":"+turn.NativeSessionID+":"+turn.UserRequest)
+	s.turnIDs = append(s.turnIDs, turn.ProviderTurnID)
 	return nil
 }
 
 func (s *turnRecordingStore) RecordTerminalTurnDelivery(_ context.Context, turn domain.TerminalTurn) error {
 	s.calls = append(s.calls, "delivery:"+turn.UserRequest)
+	s.turnIDs = append(s.turnIDs, turn.ProviderTurnID)
 	return nil
 }
 
@@ -95,6 +99,46 @@ func TestTerminalTurnsAreRecordedFromHooksInTerminalModeOnly(t *testing.T) {
 			}
 			if !reflect.DeepEqual(store.calls, tc.want) {
 				t.Fatalf("recorded %q, want %q", store.calls, tc.want)
+			}
+		})
+	}
+}
+
+// Only a Claude Code orchestrator's turns keep the provider's turn id: a message
+// sent during one repeats it, so it can leave the running turn alone.
+func TestTerminalTurnsKeepThePromptIDForClaudeCodeOrchestratorsOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		kind    domain.SessionKind
+		harness domain.AgentHarness
+		calls   []string
+		turnIDs []string
+	}{
+		{"Claude Code orchestrator", domain.KindOrchestrator, domain.HarnessClaudeCode,
+			[]string{"request:claude-code:thread-1:fix the importer", "delivery:"}, []string{"prompt-1", "prompt-1"}},
+		{"Claude Code worker", domain.KindWorker, domain.HarnessClaudeCode,
+			[]string{"request:claude-code:thread-1:fix the importer", "response:"}, []string{""}},
+		{"Codex orchestrator", domain.KindOrchestrator, domain.HarnessCodex,
+			[]string{"request:codex:thread-1:fix the importer", "response:"}, []string{""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &turnRecordingStore{fakeStore: newFakeStore()}
+			store.sessions["s-1"] = domain.SessionRecord{ID: "s-1", Kind: tc.kind, Harness: tc.harness, Mode: domain.SessionModeTUI,
+				Metadata: domain.SessionMetadata{RuntimeLaunchID: "launch", AgentSessionID: "thread-1", AgentSessionIDLaunchID: "launch"}}
+			manager := New(store, nil)
+			for _, signal := range []ports.ActivitySignal{
+				{TurnUserRequest: "fix the importer"},
+				// AO's own message.
+				{ConversationCheckpointOrigin: domain.ConversationCheckpointOriginCoordination},
+			} {
+				signal.Valid, signal.State, signal.LaunchID = true, domain.ActivityActive, "launch"
+				signal.Event, signal.ProviderTurnID = "user-prompt-submit", "prompt-1"
+				if err := manager.ApplyActivitySignal(context.Background(), "s-1", signal); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(store.calls, tc.calls) || !reflect.DeepEqual(store.turnIDs, tc.turnIDs) {
+				t.Fatalf("recorded %q with ids %q, want %q with %q", store.calls, store.turnIDs, tc.calls, tc.turnIDs)
 			}
 		})
 	}

@@ -139,7 +139,10 @@ func (m *Manager) orchestratorV2Prompt(ctx context.Context, cfg *systemPromptCon
 		return err
 	}
 	cfg.V2 = true
-	shown, err := m.orchestratorIdentity(ctx, withoutObjective(project))
+	// The user's orchestrator prompt has its own section too.
+	withoutPrompt := withoutObjective(project)
+	withoutPrompt.Config.OrchestratorPrompt = ""
+	shown, err := m.orchestratorIdentity(ctx, withoutPrompt)
 	if err != nil {
 		return err
 	}

@@ -44,6 +44,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/previewserver"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
+	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
 	usagesvc "github.com/aoagents/agent-orchestrator/backend/internal/service/usage"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionartifacts"
@@ -228,7 +229,9 @@ type UsageHookRecorder interface {
 // SessionsController owns the session routes. Nil keeps routes registered but
 // returns OpenAPI-backed 501s.
 type SessionsController struct {
-	Svc      SessionService
+	Svc SessionService
+	// Swarms notes a session being ended for the swarm records. Nil notes none.
+	Swarms   SwarmRecord
 	Projects interface {
 		LaunchEnv(context.Context, domain.ProjectID) (map[string]string, error)
 	}
@@ -2831,8 +2834,10 @@ func (c *SessionsController) kill(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
 		return
 	}
+	undoStop := noteStop(r, c.Swarms, sessionID(r), swarmsvc.Press{RunningOnly: true})
 	result, err := c.Svc.RequestKill(sessionsvc.WithActionCaller(r.Context(), in.CallerSessionID), sessionID(r))
 	if err != nil {
+		undoStop()
 		envelope.WriteError(w, r, err)
 		return
 	}

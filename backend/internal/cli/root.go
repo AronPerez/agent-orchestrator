@@ -22,6 +22,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/opencode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/daemon"
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 	"github.com/aoagents/agent-orchestrator/backend/internal/procmem"
@@ -542,7 +543,11 @@ type commandContext struct {
 	// command's structured result; `ao browser batch` uses it to judge steps.
 	browserResultObserver func(action string, result map[string]any)
 	local                 *localDaemon
+	ledger                domain.StaffingReader
+	queue                 domain.QueuedWorkReader
 	noTaskRoute           bool
+	// routeErr is why the last task route read failed, if the host has one.
+	routeErr error
 }
 
 func shouldEmitCLIInvocation(cmd *cobra.Command) bool {

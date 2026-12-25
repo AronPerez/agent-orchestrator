@@ -603,6 +603,24 @@ func (l *orchEvalLab) tell(sessionID, text string) {
 	}, nil)
 }
 
+// conversationPage is one read of a conversation: only its newest entries.
+type conversationPage struct {
+	snapshot
+	OldestSequence int64 `json:"oldestSequence"`
+	HasMoreBefore  bool  `json:"hasMoreBefore"`
+}
+
+// reachBack adds to the newest page the older ones it takes to reach afterSeq.
+func reachBack(page conversationPage, afterSeq int64, older func(before int64) conversationPage) snapshot {
+	all := page.snapshot
+	for page.HasMoreBefore && page.OldestSequence > afterSeq+1 {
+		page = older(page.OldestSequence)
+		all.Messages = append(page.Messages, all.Messages...)
+		all.Activities = append(page.Activities, all.Activities...)
+	}
+	return all
+}
+
 // settle waits until the orchestrator has replied to something newer than
 // afterSeq and then stayed quiet, so a chain of turns counts as one reply.
 func (l *orchEvalLab) settle(sessionID string, afterSeq int64, timeout time.Duration) (snapshot, error) {
@@ -610,12 +628,14 @@ func (l *orchEvalLab) settle(sessionID string, afterSeq int64, timeout time.Dura
 	deadline := time.Now().Add(timeout)
 	var last snapshot
 	lastSeq, changed := int64(-1), time.Now()
+	path := "/sessions/" + sessionID + "/conversation"
 	for time.Now().Before(deadline) {
-		var s snapshot
-		if status, err := l.d.call(http.MethodGet, "/sessions/"+sessionID+"/conversation", nil, &s); err != nil || status != http.StatusOK {
+		var page conversationPage
+		if status, err := l.d.call(http.MethodGet, path, nil, &page); err != nil || status != http.StatusOK {
 			time.Sleep(time.Second)
 			continue
 		}
+		s := page.snapshot
 		last = s
 		if s.LatestSequence != lastSeq {
 			lastSeq, changed = s.LatestSequence, time.Now()
@@ -624,7 +644,10 @@ func (l *orchEvalLab) settle(sessionID string, afterSeq int64, timeout time.Dura
 			return s, fmt.Errorf("the agent is waiting on an approval: %s", trim(pending.Summary, 120))
 		}
 		if s.LatestSequence > afterSeq && !conversationBusy(s) && time.Since(changed) >= quiet {
-			return s, nil
+			return reachBack(page, afterSeq, func(before int64) (older conversationPage) {
+				l.d.mustCall(http.MethodGet, fmt.Sprintf("%s?beforeSequence=%d", path, before), http.StatusOK, nil, &older)
+				return older
+			}), nil
 		}
 		time.Sleep(time.Second)
 	}
@@ -658,6 +681,7 @@ func modelTranscript(s snapshot, afterSeq int64) ([]evalAction, string) {
 			var detail struct {
 				Command  string `json:"command"`
 				ExitCode *int   `json:"exitCode"`
+				Output   string `json:"output"`
 			}
 			_ = json.Unmarshal(a.DetailJSON, &detail)
 			line := detail.Command
@@ -670,20 +694,38 @@ func modelTranscript(s snapshot, afterSeq int64) ([]evalAction, string) {
 			} else if a.Status == "failed" {
 				code = 1
 			}
-			actions = append(actions, evalAction{Line: line, Via: "command", ExitCode: code})
+			actions = append(actions, evalAction{Line: line, Via: "command", ExitCode: code, Output: detail.Output})
 		case "mcp_tool":
 			var detail struct {
 				ToolName  string          `json:"toolName"`
 				Arguments json.RawMessage `json:"arguments"`
 				Success   *bool           `json:"success"`
+				// Claude Code chat stores an MCP tool's name, arguments and reply
+				// under these instead.
+				ProviderToolName string          `json:"providerToolName"`
+				Input            json.RawMessage `json:"input"`
+				Content          json.RawMessage `json:"content"`
+				// Codex stores the reply as the tool returned it.
+				Result struct {
+					Content []struct {
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"result"`
 			}
 			_ = json.Unmarshal(a.DetailJSON, &detail)
 			code := 0
 			if a.Status == "failed" || (detail.Success != nil && !*detail.Success) {
 				code = 1
 			}
+			reply := ""
+			for _, block := range detail.Result.Content {
+				reply += block.Text
+			}
+			if detail.ToolName == "" && strings.HasPrefix(detail.ProviderToolName, "mcp__") {
+				detail.ToolName, detail.Arguments, reply = detail.ProviderToolName, detail.Input, contentText(detail.Content)
+			}
 			line := strings.TrimSpace("mcp " + detail.ToolName + " " + string(detail.Arguments))
-			actions = append(actions, evalAction{Line: line, Via: "mcp", ExitCode: code})
+			actions = append(actions, evalAction{Line: line, Via: "mcp", ExitCode: code, Output: reply})
 		}
 	}
 	messages := append([]message(nil), s.Messages...)
@@ -702,6 +744,21 @@ func modelTranscript(s snapshot, afterSeq int64) ([]evalAction, string) {
 		}
 	}
 	return actions, strings.TrimSpace(final.String())
+}
+
+// contentText joins the text of an activity's content blocks.
+func contentText(raw json.RawMessage) string {
+	var blocks []struct {
+		Content struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	_ = json.Unmarshal(raw, &blocks)
+	var text strings.Builder
+	for _, block := range blocks {
+		text.WriteString(block.Content.Text)
+	}
+	return text.String()
 }
 
 // evalCall is a ledger entry the orchestrator owns: a raised call, or a

@@ -7002,6 +7002,16 @@ paths:
           description: Comma-separated call ids to look up, at most 100; unknown ids
             are left out. Takes precedence over q and scope.
           type: string
+      - description: 'Comma-separated turn ids: list the team requests raised from
+          them. Takes precedence over ids, q and scope. An older service ignores it,
+          so skip calls whose originTurnId does not match.'
+        in: query
+        name: originTurnId
+        schema:
+          description: 'Comma-separated turn ids: list the team requests raised from
+            them. Takes precedence over ids, q and scope. An older service ignores
+            it, so skip calls whose originTurnId does not match.'
+          type: string
       responses:
         "200":
           content:
@@ -10836,6 +10846,69 @@ paths:
       summary: List a project's open tracker tickets
       tags:
       - backlog
+  /api/v1/projects/{id}/worker-suggestions:
+    post:
+      operationId: suggestProjectWorkers
+      parameters:
+      - description: Project identifier (registry key).
+        in: path
+        name: id
+        required: true
+        schema:
+          description: Project identifier (registry key).
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuggestWorkersRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuggestWorkersResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Service Unavailable
+      summary: Suggest the workers a goal needs; starts and saves nothing
+      tags:
+      - projects
   /api/v1/projects/clone:
     post:
       operationId: cloneProject
@@ -13478,7 +13551,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/APIError'
           description: Not Implemented
-      summary: Show an agent's read-only A2UI surface in its chat thread (beta)
+      summary: Show an agent's read-only A2UI surface in its chat thread
       tags:
       - conversations
   /api/v1/sessions/{sessionId}/activity:
@@ -24921,43 +24994,6 @@ paths:
       summary: Read the daemon-owned user preferences
       tags:
       - settings
-  /api/v1/settings/a2ui-chat:
-    patch:
-      operationId: updateA2UIChat
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/UpdateA2UIChatRequest'
-        required: true
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SettingsResponse'
-          description: OK
-        "400":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/APIError'
-          description: Bad Request
-        "500":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/APIError'
-          description: Internal Server Error
-        "501":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/APIError'
-          description: Not Implemented
-      summary: Turn the A2UI chat surfaces beta on or off
-      tags:
-      - settings
   /api/v1/settings/account-handoff:
     patch:
       operationId: updateAccountHandoff
@@ -26204,6 +26240,74 @@ paths:
       summary: ""
       tags:
       - conversations
+  /api/v1/swarms:
+    get:
+      operationId: listSwarms
+      parameters:
+      - description: Only this project's. A calling session always gets its own project.
+        in: query
+        name: projectId
+        schema:
+          description: Only this project's. A calling session always gets its own
+            project.
+          type: string
+      - description: Only those this session holds, asked for or was started from.
+        in: query
+        name: sessionId
+        schema:
+          description: Only those this session holds, asked for or was started from.
+          type: string
+      - description: Only the goal sent with this client message id.
+        in: query
+        name: clientMessageId
+        schema:
+          description: Only the goal sent with this client message id.
+          type: string
+      - in: query
+        name: state
+        schema:
+          enum:
+          - open
+          - done
+          - failed
+          - stopped
+          type: string
+      - description: At most this many, newest first. Default 50, at most 200.
+        in: query
+        name: limit
+        schema:
+          description: At most this many, newest first. Default 50, at most 200.
+          minimum: 1
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwarmListResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List the goals sent to orchestrators and the workers each one started,
+        newest first
+      tags:
+      - swarms
   /api/v1/system/github-auth:
     get:
       operationId: getGitHubAuthRequirement
@@ -28454,6 +28558,7 @@ components:
           enum:
           - option
           - other
+          - several
           type: string
         note:
           maxLength: 1000
@@ -28462,6 +28567,12 @@ components:
           type: boolean
         option:
           type: integer
+        options:
+          description: Option numbers, with choice several. Send more than one only
+            for a call whose choose field is several.
+          items:
+            type: integer
+          type: array
         seenResultRevision:
           type: string
       required:
@@ -35157,13 +35268,32 @@ components:
           enum:
           - option
           - other
+          - several
+          type: string
+        choose:
+          description: several when the call was raised to take more than one option.
+            Absent means it takes one.
+          enum:
+          - several
           type: string
         chosenLabel:
           type: string
+        chosenOptions:
+          description: Option numbers of a several answer, in the call's order. option
+            is left out then.
+          items:
+            type: integer
+          type: array
         context:
           type: string
         decided:
           $ref: '#/components/schemas/DecisionDecidedResponse'
+        deliveredAnswerEntryIds:
+          description: Answer entries already sent to a session. Set only when listing
+            by originTurnId.
+          items:
+            type: string
+          type: array
         deliveredFallback:
           type: boolean
         deliveredTo:
@@ -35201,6 +35331,10 @@ components:
           items:
             $ref: '#/components/schemas/DecisionOptionPayload'
           type: array
+        originTurnId:
+          description: 'Set on a team request: the turn of the raising session that
+            asked it.'
+          type: string
         outcome:
           type: string
         outcomeAt:
@@ -35363,6 +35497,10 @@ components:
           type: string
         option:
           type: integer
+        options:
+          items:
+            type: integer
+          type: array
         reason:
           description: On an outcome the system recorded because the session ended.
           enum:
@@ -39926,6 +40064,8 @@ components:
           type: string
         rootManaged:
           type: boolean
+        workerSuggestions:
+          type: boolean
         workspaceRepos:
           items:
             $ref: '#/components/schemas/WorkspaceRepo'
@@ -40059,6 +40199,8 @@ components:
           $ref: '#/components/schemas/RoleOverride'
         workerContracts:
           $ref: '#/components/schemas/DomainWorkerContractConfig'
+        workersMayStartWorkers:
+          type: boolean
         workersRequestReview:
           type: boolean
       type: object
@@ -40621,6 +40763,12 @@ components:
       type: object
     RaiseDecisionRequest:
       properties:
+        choose:
+          description: several when more than one option may be right. Left out, the
+            person picks one.
+          enum:
+          - several
+          type: string
         context:
           maxLength: 1000
           type: string
@@ -41958,6 +42106,13 @@ components:
           items:
             $ref: '#/components/schemas/ConversationResourceContentRequest'
           type: array
+        startedFrom:
+          description: On a person's goal, new_task or command. Anything else is ignored.
+          type: string
+        startedInSessionId:
+          description: On a person's goal, the chat where they pressed Start swarm.
+            Ignored otherwise.
+          type: string
         text:
           type: string
       required:
@@ -42551,6 +42706,8 @@ components:
           type: string
         at:
           format: date-time
+          type: string
+        followUps:
           type: string
         harness:
           type: string
@@ -44270,11 +44427,6 @@ components:
       type: object
     SettingsResponse:
       properties:
-        a2uiChat:
-          description: 'Beta: new Claude Code and Codex chats get the a2ui_render
-            tool, which shows read-only tables, statuses and links in the thread.
-            While off, publishing a surface is refused.'
-          type: boolean
         accountHandoff:
           description: A Chat turn refused for a usage limit moves its session to
             another signed-in account of the same agent with room, and the prompt
@@ -44384,7 +44536,6 @@ components:
       - claudeInChrome
       - commitAttribution
       - skillSharing
-      - a2uiChat
       - canvas
       - notificationsRevamp
       - orchestratorMode
@@ -45536,6 +45687,220 @@ components:
       - runId
       - verdict
       type: object
+    SuggestWorkersRequest:
+      properties:
+        goal:
+          description: What the workers should achieve. Long goals are cut.
+          type: string
+      required:
+      - goal
+      type: object
+    SuggestWorkersResponse:
+      properties:
+        workers:
+          items:
+            $ref: '#/components/schemas/SuggestedWorker'
+          type: array
+      required:
+      - workers
+      type: object
+    SuggestedWorker:
+      properties:
+        agent:
+          type: string
+        task:
+          type: string
+      required:
+      - agent
+      - task
+      type: object
+    Swarm:
+      properties:
+        askedByName:
+          type: string
+        askedBySessionId:
+          description: The session that sent the goal; absent for a person.
+          type: string
+        clientMessageId:
+          type: string
+        endedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        goal:
+          type: string
+        id:
+          type: string
+        projectId:
+          type: string
+        reason:
+          description: Free text an agent reported.
+          type: string
+        reasonCode:
+          description: A reason the service gives itself. Allow for codes added later.
+          enum:
+          - goal_session_deleted
+          type: string
+        recipientSessionId:
+          description: The session that holds the goal now.
+          type: string
+        requestedAt:
+          format: date-time
+          type: string
+        result:
+          description: The last answer the goal's session gave.
+          type: string
+        sentToSessionId:
+          description: The session the goal was first sent to.
+          type: string
+        startedFrom:
+          description: Where a person asked; absent when unknown.
+          enum:
+          - new_task
+          - command
+          type: string
+        startedInName:
+          type: string
+        startedInSessionId:
+          description: The chat where a person pressed Start swarm.
+          type: string
+        state:
+          enum:
+          - open
+          - done
+          - failed
+          - stopped
+          type: string
+        stoppedBySessionId:
+          description: The session that stopped it; absent for a person.
+          type: string
+        turnId:
+          type: string
+        workers:
+          items:
+            $ref: '#/components/schemas/SwarmWorker'
+          type: array
+      required:
+      - id
+      - projectId
+      - clientMessageId
+      - recipientSessionId
+      - sentToSessionId
+      - goal
+      - turnId
+      - requestedAt
+      - state
+      - workers
+      type: object
+    SwarmInexactReason:
+      enum:
+      - missing_counts
+      - unrecorded_messages
+      - other_work
+      - subagents
+      type: string
+    SwarmListResponse:
+      properties:
+        swarms:
+          items:
+            $ref: '#/components/schemas/Swarm'
+          type: array
+      required:
+      - swarms
+      type: object
+    SwarmPullRequest:
+      properties:
+        number:
+          type: integer
+        title:
+          type: string
+        url:
+          type: string
+      required:
+      - url
+      type: object
+    SwarmUsage:
+      properties:
+        cachedInputTokens:
+          type:
+          - "null"
+          - integer
+        costUsd:
+          type:
+          - "null"
+          - number
+        exact:
+          description: False when the total may cover other work or misses some.
+          type: boolean
+        inexactReasons:
+          description: Why the total is not exact. Allow for codes added later.
+          items:
+            $ref: '#/components/schemas/SwarmInexactReason'
+          type: array
+        inputTokens:
+          type:
+          - "null"
+          - integer
+        model:
+          type: string
+        outputTokens:
+          type:
+          - "null"
+          - integer
+      required:
+      - exact
+      type: object
+    SwarmWorker:
+      properties:
+        agent:
+          type: string
+        backlogTaskId:
+          type: string
+        files:
+          description: Names of the files it registered.
+          items:
+            type: string
+          type: array
+        name:
+          type: string
+        pullRequests:
+          items:
+            $ref: '#/components/schemas/SwarmPullRequest'
+          type: array
+        reason:
+          description: Free text an agent or the start reported.
+          type: string
+        reasonCode:
+          description: A reason the service gives itself. Allow for codes added later.
+          enum:
+          - session_deleted
+          - never_started
+          type: string
+        reused:
+          description: It existed before the goal, so it has no state, files or token
+            totals.
+          type: boolean
+        sessionId:
+          description: Absent for a start that was refused.
+          type: string
+        startedBySessionId:
+          description: The worker that started it; absent when the goal's session
+            did.
+          type: string
+        state:
+          enum:
+          - working
+          - finished
+          - failed
+          - stopped
+          type: string
+        usage:
+          $ref: '#/components/schemas/SwarmUsage'
+          description: Absent when its agent reports no usage.
+      required:
+      - name
+      type: object
     SwitchAgentRequest:
       properties:
         idempotencyKey:
@@ -46014,15 +46379,6 @@ components:
       required:
       - token
       - deleted
-      type: object
-    UpdateA2UIChatRequest:
-      properties:
-        enabled:
-          type:
-          - "null"
-          - boolean
-      required:
-      - enabled
       type: object
     UpdateAccountHandoffRequest:
       properties:
@@ -47715,6 +48071,8 @@ tags:
   name: notifications
 - description: Durable worker reports
   name: reports
+- description: The record of each goal and the workers it started.
+  name: swarms
 - description: Durable decision calls and their immutable history
   name: decisions
 - description: Token usage telemetry for AO sessions

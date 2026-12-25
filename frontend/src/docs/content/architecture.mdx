@@ -11,7 +11,7 @@ Orchestrator is a local, single-user system built around a long-running Go daemo
 
 ## System overview
 
-<Diagram label="Clients talk to the Go daemon, which owns storage, agents and pull-request data" caption="Every client is an HTTP client of the daemon. Only the daemon opens SQLite or starts agents.">
+<Diagram label="Clients talk to the Go daemon, which owns storage, agents and pull-request data" caption="Every client is an HTTP client of the daemon. The daemon opens SQLite and starts session agents. Two commands also work without it: ao import opens SQLite, and ao triage starts a coding agent.">
 	<DiagramColumn title="Clients">
 		<DiagramNode icon="dashboard" title="Desktop app" detail="Electron and React" />
 		<DiagramNode icon="terminal" title="ao CLI" detail="Optional" />
@@ -29,7 +29,7 @@ Orchestrator is a local, single-user system built around a long-running Go daemo
 	</DiagramColumn>
 </Diagram>
 
-The desktop app finds, starts, and supervises the daemon. Its renderer uses a generated typed client to call the API. The CLI is also an HTTP client; it does not open SQLite or launch agent adapters directly.
+The desktop app finds, starts, and supervises the daemon. Its renderer uses a generated typed client to call the API. The CLI is also an HTTP client, with two commands that act on their own: `ao import` opens SQLite while the daemon is stopped, and `ao triage` starts a coding agent so you can report a bug when the daemon is down.
 
 ## Sessions and worktrees
 
@@ -70,7 +70,7 @@ All application state stays under `~/.ao`, including the run file, managed workt
 
 HTTP controllers validate requests and call domain services. Services decide how data is read and changed. Session and lifecycle managers coordinate multi-step work. External systems connect through Go interfaces and adapters.
 
-Adapters currently support 44 agent harnesses, native PTY and ConPTY hosts, tmux for older sessions and fallback launches, Git worktrees, native Chat drivers, and GitHub/GitLab source-control observation. Orchestrator uses the provider binaries and sign-ins already installed on the machine.
+Adapters cover the [supported agents](/plugins/agents), native PTY and ConPTY hosts, tmux for older sessions and fallback launches, Git worktrees, native Chat drivers, and GitHub/GitLab source-control observation. Orchestrator uses the provider binaries and sign-ins already installed on the machine.
 
 Issue intake from GitHub or GitLab requires opt-in in both daemon and project settings. Orchestrator reads issues but does not change them. Recurring Automations run through a local scheduler. These features are separate from repository lifecycle reactions.
 

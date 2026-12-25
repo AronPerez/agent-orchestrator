@@ -55,6 +55,8 @@ type DeliveryStore interface {
 	ProjectConversation(context.Context, domain.ProjectID) (domain.ConversationRecord, error)
 	ConversationMessageByClientID(context.Context, string, string) (domain.ConversationMessage, bool, error)
 	TurnByID(context.Context, string) (domain.ConversationTurn, error)
+	RetryTurnIDForSource(context.Context, string, string) (string, bool, error)
+	ListDecisionCallsByOriginTurn(context.Context, []string) ([]domain.DecisionCall, error)
 }
 
 // DelivererDeps configures decision answer delivery.
@@ -73,6 +75,8 @@ type DelivererDeps struct {
 	// WatchOrchestratorStart returns a check that reports whether a start or
 	// replacement of the project's orchestrator ran since the call. It must not block.
 	WatchOrchestratorStart func(domain.ProjectID) func() bool
+	// Arrived is told which session has the person's answer or dismissal, and since when. Optional.
+	Arrived func(context.Context, domain.SessionID, time.Time)
 }
 
 // Deliverer sends pending standing answers and records their delivery state.
@@ -89,6 +93,7 @@ type Deliverer struct {
 	log            *slog.Logger
 	fallback       FallbackOutcomeAuthorizer
 	watchStart     func(domain.ProjectID) func() bool
+	arrived        func(context.Context, domain.SessionID, time.Time)
 	mutationGate   *MutationGate
 	wake           chan struct{}
 	mu             sync.Mutex
@@ -133,8 +138,8 @@ func NewDeliverer(d DelivererDeps) *Deliverer {
 		store:             d.Store, messenger: d.Messenger, hostID: d.HostID,
 		now: d.Now, newID: d.NewID, retryDelay: d.RetryDelay, attemptTimeout: d.AttemptTimeout, log: d.Log,
 		fallback: d.FallbackAuthorizer, mutationGate: d.MutationGate, wake: make(chan struct{}, 1),
-		watchStart: d.WatchOrchestratorStart,
-		waits:      make(map[string]*answerWait),
+		watchStart: d.WatchOrchestratorStart, arrived: d.Arrived,
+		waits: make(map[string]*answerWait),
 	}
 }
 
@@ -408,9 +413,34 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall, gateH
 			defer unlock()
 			return d.settleOrchestratorCopy(ctx, call, held)
 		}
-		err = d.messenger.DeliverAsPerson(ctx, owner.ID, DeliveryMessage(call, NoHandover), call.StandingEntryID, d.now().UTC())
+		text, other := DeliveryMessage(call, NoHandover), ""
+		staffing := isStaffingAnswer(call)
+		if staffing {
+			stopped, err := d.goalStopped(ctx, owner.ProjectID, call)
+			if err != nil {
+				unlock()
+				d.logFailure(call.ID, "read the goal's turns", err)
+				return true, false
+			}
+			other = answerMessage(call, NoHandover, staleGoalStopped)
+			if stopped {
+				text, other = other, text
+			}
+		}
+		sendOwner := func(text string) error {
+			return d.messenger.DeliverAsPerson(ctx, owner.ID, text, call.StandingEntryID, d.now().UTC())
+		}
+		err = sendOwner(text)
+		// An earlier unconfirmed attempt used the other words.
+		if other != "" && errors.Is(err, domain.ErrClientMessageConflict) {
+			err = sendOwner(other)
+		}
 		dismissed := call.StandingKind == domain.DecisionKindDismissed
-		outlasted := !dismissed && d.operationOutlasted(call, err)
+		// Only the owner needs a dismissal, and a team starts only for the
+		// orchestrator that asked: both wait without a limit until the owner can
+		// take it or is terminated.
+		ownerOnly := dismissed || staffing
+		outlasted := !ownerOnly && d.operationOutlasted(call, err)
 		switch {
 		case err == nil:
 			if !d.applyPlanFirstAnswer(ctx, owner, call) {
@@ -423,12 +453,9 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall, gateH
 			})
 			unlock()
 			return !recorded, true
-		case dismissed && (errors.Is(err, ErrSessionEnded) || errors.Is(err, ErrSessionBusy)):
+		case ownerOnly && (errors.Is(err, ErrSessionEnded) || errors.Is(err, ErrSessionBusy)):
 			unlock()
-			// Nothing has to be carried out after a dismissal, so only the owner
-			// needs it. It waits without a limit until the owner can take it or
-			// is terminated.
-			d.logHeldDismissal(call, err)
+			d.logHeld(call, err)
 			return true, false
 		case errors.Is(err, ErrSessionEnded), outlasted:
 			unlock()
@@ -532,8 +559,9 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 		revokeAttempt()
 		return retry, false
 	}
-	err := send(DeliveryMessage(call, handover))
-	for _, text := range earlierHandoverTexts(call, handover) {
+	first, earlier := fallbackTexts(call, handover)
+	err := send(first)
+	for _, text := range earlier {
 		if !errors.Is(err, domain.ErrClientMessageConflict) {
 			break
 		}
@@ -631,6 +659,7 @@ func (d *Deliverer) record(ctx context.Context, call domain.DecisionCall, payloa
 		d.logFailure(call.ID, "record delivery", err)
 		return false
 	}
+	d.sayArrived(ctx, call, payload)
 	return true
 }
 
@@ -675,9 +704,9 @@ func (d *Deliverer) logWaitingForOrchestrator(call domain.DecisionCall, orchestr
 	d.log.Warn("decision answer waits for the stopped project orchestrator", "call", call.ID, "session", orchestrator)
 }
 
-// logHeldDismissal logs once per entry, whether its owner is busy, stopped or
-// moves between the two.
-func (d *Deliverer) logHeldDismissal(call domain.DecisionCall, err error) {
+// logHeld logs once per entry that only its owner can take, whether that owner
+// is busy, stopped or moves between the two.
+func (d *Deliverer) logHeld(call domain.DecisionCall, err error) {
 	if !errors.Is(err, ErrSessionBusy) {
 		d.logWaiting(call)
 		return

@@ -193,7 +193,7 @@ func (o *Outcomes) ComposeWake(ctx context.Context, in reportsvc.WakeInput) (rep
 		return reportsvc.Wake{Key: key, Text: b.String(), Input: in}, true
 	}
 	b.WriteString("\n\nStatus:\n" + o.status(ctx, in.ProjectID))
-	b.WriteString("\n\n" + orchestratorv2.WakeEnding)
+	b.WriteString("\n\n" + orchestratorv2.LocalWakeEnding)
 	return reportsvc.Wake{Key: key, Text: b.String(), Input: in}, true
 }
 
@@ -238,6 +238,9 @@ func reportWhy(r domain.ReportRecord, fired []domain.OrchestratorFollowUp) strin
 		return fmt.Sprintf("%s %s. Your watch on %s was waiting for this.", name, stateVerb(r.State), name)
 	case domain.ReportReasonTimerSatisfied:
 		return fmt.Sprintf("%s %s. Your timer on %s was waiting for this, so it closed early.", name, stateVerb(r.State), name)
+	}
+	if r.IsStallAlert() {
+		return fmt.Sprintf("%s %s.", name, stateVerb(domain.ReportSilent))
 	}
 	switch r.State {
 	case domain.ReportNeedsInput, domain.ReportStuck, domain.ReportBlocked, domain.ReportDone, domain.ReportSilent:

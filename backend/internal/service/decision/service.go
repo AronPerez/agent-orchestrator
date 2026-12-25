@@ -39,6 +39,7 @@ type Store interface {
 	ListDecisionStreams(context.Context) ([]domain.DecisionStream, error)
 	ListDecisionStreamsFor(context.Context, []domain.SessionID) ([]domain.DecisionStream, error)
 	SearchDecisionCalls(context.Context, string, domain.ProjectID, bool, int) ([]domain.DecisionCall, error)
+	ListDecisionCallsByOriginTurn(context.Context, []string) ([]domain.DecisionCall, error)
 }
 
 // Deps supplies the decision service's persistence, identity, clock and hooks.
@@ -182,6 +183,8 @@ type RaiseInput struct {
 	Options   []domain.DecisionOption
 	Links     []domain.DecisionLink
 	Reference string
+	// OriginTurnID is the running turn of the raising session; kept only for a team request.
+	OriginTurnID string
 	// Urgency is blocking or can_wait; empty means can_wait.
 	Urgency string
 	// Kind is one of domain.DecisionKinds; required in observe mode.
@@ -192,6 +195,9 @@ type RaiseInput struct {
 	Prediction *domain.DecisionPrediction
 	// RecommendWhy says in one line why the recommended option is recommended.
 	RecommendWhy string
+	// Choose is domain.DecisionChooseSeveral when more than one option may be
+	// right, and empty for a call that takes one.
+	Choose string
 }
 
 // AnswerInput identifies an offered option or a person-authored alternative.
@@ -200,7 +206,9 @@ type AnswerInput struct {
 
 	Choice string
 	Option int
-	Note   string
+	// Options are the picks of a domain.DecisionChoiceSeveral answer.
+	Options []int
+	Note    string
 	// IdempotencyKey, when set, makes a repeat of the same attempt return the
 	// answer already recorded instead of appending another.
 	IdempotencyKey string
@@ -279,7 +287,7 @@ func (s *Service) Raise(ctx context.Context, actor Actor, input RaiseInput) (dom
 		StreamSessionID: origin.streamSessionID, StreamName: origin.streamName,
 		MachineLabel: origin.machineLabel, OwnerSessionID: session.ID, OwnerSessionName: sessionName(session),
 		Urgency: input.Urgency, Kind: domain.DecisionKindID(input.Kind), Prediction: input.Prediction,
-		RecommendWhy: input.RecommendWhy,
+		RecommendWhy: input.RecommendWhy, Choose: input.Choose,
 	}
 	if input.ResultReportID != "" {
 		result, err := s.resultForReport(ctx, session, input.ResultReportID)
@@ -287,6 +295,9 @@ func (s *Service) Raise(ctx context.Context, actor Actor, input RaiseInput) (dom
 			return domain.DecisionCall{}, err
 		}
 		payload.Result = result
+	}
+	if session.Kind == domain.KindOrchestrator && domain.IsGoalStaffingCall(payload) {
+		payload.OriginTurnID = input.OriginTurnID
 	}
 	if payload.Urgency == "" {
 		payload.Urgency = domain.DecisionUrgencyCanWait
@@ -558,12 +569,18 @@ func (s *Service) Answer(ctx context.Context, actor Actor, callID string, input 
 	if call.State != domain.DecisionStateNeedsYou && call.State != domain.DecisionStateInProgress && call.State != domain.DecisionStateDismissed {
 		return domain.DecisionCall{}, wrongState(call, `This call is closed. Its state is "%s".`)
 	}
-	payload := domain.DecisionAnsweredPayload{Choice: input.Choice, Option: input.Option, Note: strings.TrimSpace(input.Note), SeenResultRevision: input.SeenResultRevision}
+	payload := domain.NormalizeDecisionAnswer(domain.DecisionAnsweredPayload{
+		Choice: input.Choice, Option: input.Option, Options: input.Options,
+		Note: strings.TrimSpace(input.Note), SeenResultRevision: input.SeenResultRevision,
+	})
 	if input.IdempotencyKey != "" {
 		payload.IdempotencyKeyDigest = domain.DecisionIdempotencyKeyDigest(input.IdempotencyKey)
 	}
 	if err := domain.ValidateDecisionAnswer(len(call.Raised.Options), payload); err != nil {
 		return domain.DecisionCall{}, invalidDecision(err)
+	}
+	if payload.Choice == domain.DecisionChoiceSeveral && !call.TakesSeveral() {
+		return domain.DecisionCall{}, invalidDecision(&domain.DecisionRuleError{Rule: "one_answer_only", Message: "This call takes one answer. Pick one option."})
 	}
 	if call.Raised.Result != nil && call.Origin == s.hostID && payload.Choice == domain.DecisionChoiceOption && payload.Option == 1 && payload.SeenResultRevision != "" {
 		current, captureErr := s.resultRevision(ctx, call.Raised.Result.SessionID)
@@ -1096,6 +1113,7 @@ func normalizeRaiseInput(input RaiseInput) RaiseInput {
 	}
 	input.Links = links
 	input.Urgency = strings.TrimSpace(input.Urgency)
+	input.Choose = strings.TrimSpace(input.Choose)
 	input.Kind = strings.TrimSpace(input.Kind)
 	if input.Prediction != nil {
 		prediction := *input.Prediction
