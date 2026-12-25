@@ -268,6 +268,7 @@ var ErrStyledTerminalOutputUnavailable = errors.New("runtime: styled terminal ou
 // exit instead of attempting to reattach to the dead command.
 var ErrRuntimeProcessExited = errors.New("runtime: process exited")
 
+// RuntimeRestarter restarts a command while preserving its runtime host.
 type RuntimeRestarter interface {
 	Restart(ctx context.Context, handle RuntimeHandle, cfg RuntimeConfig) (RuntimeHandle, error)
 }
@@ -679,7 +680,8 @@ var (
 	// ErrRuntimeCommandLineTooLong reports that the fully escaped command line
 	// exceeds the host operating system's process-creation limit.
 	ErrRuntimeCommandLineTooLong = errors.New("runtime: command line too long")
-	ErrRuntimeUnavailable        = errors.New("runtime: infrastructure unavailable")
+	// ErrRuntimeUnavailable reports unavailable runtime infrastructure.
+	ErrRuntimeUnavailable = errors.New("runtime: infrastructure unavailable")
 	// ErrRuntimeProbeInconclusive reports that a liveness probe could not inspect
 	// a possibly-live runtime (for example a transient socket error, missing
 	// compatible client, or client/server protocol mismatch). Callers must

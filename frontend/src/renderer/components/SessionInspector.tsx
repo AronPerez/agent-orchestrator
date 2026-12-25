@@ -423,7 +423,7 @@ export const SessionInspector = memo(function SessionInspector({
 	const dockedSet = new Set(dockedViews);
 	const dockHosts = useDockPanelHosts(uiSessionId ?? "");
 	const tabSessionIds = [...new Set([...(storedOpenTabs ?? internalOpenTabs), requestedView, ...dockedViews].flatMap((id) => sessionTabId(id) ?? []))]
-		.filter((id) => id !== uiSessionId && !sessionTabs?.sessions.some((candidate) => candidate.id === id || sessionUiKey(candidate.id, candidate.hostId ?? hostId) === id));
+		.filter((id) => id !== uiSessionId && !sessionTabs?.sessions.some((candidate) => sessionUiKey(candidate.id, candidate.hostId ?? hostId) === id));
 	const otherTabSessions = useSessionTabSessions(tabSessionIds);
 	const navigateToSession = useNavigateToSession();
 	const sessionTabOwn = (tabSession: WorkspaceSession) => sessionTabs?.sessions.includes(tabSession) === true;
@@ -627,7 +627,7 @@ export const SessionInspector = memo(function SessionInspector({
 	const sessionTabFor = (target: InspectorView | undefined) => {
 		const id = sessionTabId(target);
 		if (id === undefined) return undefined;
-		return sessionTabs?.sessions.find((candidate) => candidate.id === id || sessionUiKey(candidate.id, candidate.hostId ?? hostId) === id) ?? otherTabSessions.sessions.find((candidate) => sessionUiKey(candidate.id, candidate.hostId) === id);
+		return sessionTabs?.sessions.find((candidate) => sessionUiKey(candidate.id, candidate.hostId ?? hostId) === id) ?? otherTabSessions.sessions.find((candidate) => sessionUiKey(candidate.id, candidate.hostId) === id);
 	};
 	const storedTabIds = uiSessionId ? (storedOpenTabs ?? internalOpenTabs) : internalOpenTabs;
 	// The launcher's Pull request opens the next listed PR without a tab, or the first.

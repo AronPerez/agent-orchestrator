@@ -149,6 +149,10 @@ vi.mock("../lib/host-clients", async (importOriginal) => ({
   clientForHost: () => ({ GET: getMock, POST: postMock, PATCH: patchMock, PUT: putMock }),
 }));
 
+vi.mock("./SessionTabChat", () => ({
+  SessionTabChat: ({ session, hostId }: { session: WorkspaceSession; hostId?: string }) => <p>chat of {hostId ?? "local"}/{session.id}</p>,
+}));
+
 const pullRequestListRow = (n: number) => {
   const row = screen.getAllByTestId("pull-request-list-row").find((element) => element.textContent?.includes(`#${n}`));
   if (!row) throw new Error(`no pull request row for #${n}`);
@@ -3090,6 +3094,22 @@ describe("SessionInspector PR section", () => {
     rerender(inspector([]));
     await waitFor(() => expect(screen.queryByRole("tab", { name: "Fix login" })).not.toBeInTheDocument());
     expect(screen.queryByText("chat of worker-a")).not.toBeInTheDocument();
+  });
+
+  it("keeps a selected local chat separate from a remote bot worker with the same ID", async () => {
+    const local = session([], { id: "worker-a", title: "Local chat", mode: "chat" });
+    const remote = { ...local, title: "Remote worker", hostId: "box-a" };
+    const onOpenPage = vi.fn();
+    renderWithQuery(
+      <SessionInspector orchestrator hostId="box-a" session={session([])} view="session:worker-a" sessionTabs={{ sessions: [remote], pending: false, render: () => <p>remote worker chat</p>, onOpenPage }} />,
+      [{ id: "ws-1", name: "my-app", path: "/repo", sessions: [local] }],
+    );
+    expect(await screen.findByRole("tab", { name: "Local chat" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("chat of local/worker-a")).toBeInTheDocument();
+    expect(screen.queryByText("remote worker chat")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open worker" }));
+    expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "ws-1", sessionId: "worker-a" } });
+    expect(onOpenPage).not.toHaveBeenCalled();
   });
 
   it("adds a comment to the session's chat as a quote to build on", async () => {
