@@ -18,7 +18,7 @@ export function FleetPage() {
 	return (
 		<div className="relative flex h-full min-h-0 flex-col bg-background text-foreground" data-testid="fleet-page">
 			<PageTopbar lead={<PageTopbarTitle>{t("fleet.tab")}</PageTopbarTitle>} />
-			{localWorkspaces.isError ? <p className="px-4 py-2 text-xs text-destructive" role="alert">{t("fleet.stale")}</p> : null}
+			{localWorkspaces.isError ? <p className="px-4 py-2 text-xs text-destructive" role="alert">{t(localWorkspaces.data === undefined ? "shell.couldNotLoadSessions" : "fleet.stale")}</p> : null}
 			<FleetOverview
 				localHostId={localHostId}
 				localWorkspaces={localWorkspaces.data ?? []}

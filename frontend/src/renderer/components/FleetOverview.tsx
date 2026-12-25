@@ -723,6 +723,10 @@ export function FleetOverview({
 			sessions.map((session) => [fleetSessionKey(project.id, machine.id, session.id), session] as const))),
 		[fleet],
 	);
+	const machinesWithSessions = useMemo(
+		() => new Set(fleet.scopes.flatMap(({ machine, sessions }) => sessions.length ? [machine.id] : [])),
+		[fleet],
+	);
 	if (selectedKey && !sessionsByKey.has(selectedKey)) setSelectedKey(undefined);
 	// A filter or fold keeps the focused team; a manager that left the fleet cannot.
 	if (teamKey && !sessionsByKey.has(teamKey)) setTeamKey(undefined);
@@ -953,6 +957,10 @@ export function FleetOverview({
 	const sessionStatus = (row: SessionRow) => row.node.session.displayStatus
 		? getDisplayStatusLabel(row.node.session.displayStatus, (key, values) => t(key as MessageKey, values))
 		: getSessionStatusView(row.node.session.status, t).label;
+	const hasSavedSessionList = (machineId: string) => machineId === scopeMachineId
+		|| machinesWithSessions.has(machineId)
+		|| Boolean(remoteLoadedSessionHostIds?.includes(machineId)
+			&& (scopedHostIds.has(machineId) || remoteLoadedProjectHostIds?.includes(machineId)));
 	/** Why what is shown from a machine may be out of date or missing. */
 	const machineWarning = (machineId: string) => {
 		if (machineId === LOCAL_HOST) {
@@ -963,7 +971,9 @@ export function FleetOverview({
 		if (host?.failureReason === "unauthorized") return t("remote.passwordRejected");
 		if (host?.status === "connecting") return t("session.statusChecking");
 		if (host?.status === "offline") return t("remote.offline");
-		if (remoteReadState(machineId) === "failed" || (remoteProjectFailed && machineId === scopeMachineId)) return t("fleet.stale");
+		if (remoteReadState(machineId) === "failed" || (remoteProjectFailed && machineId === scopeMachineId)) {
+			return t(hasSavedSessionList(machineId) ? "fleet.stale" : "shell.couldNotLoadSessions");
+		}
 		if (remoteReadState(machineId) === "pending") return t("session.statusChecking");
 		return undefined;
 	};
@@ -1388,11 +1398,10 @@ export function FleetOverview({
 	/** Machines this view depends on that are not fully read, so finding nobody waiting proves nothing. */
 	const unreadMachines = () => {
 		const withWork = scoped || teamKey ? machinesWithWork({ localWorkspaces, remoteWorkspaces, localHostId, scope, teamKey }) : undefined;
-		const withSessions = new Set(fleet.scopes.flatMap(({ machine, sessions }) => sessions.length ? [machine.id] : []));
 		// A machine with nothing saved could hold part of any team. A project's own tab does not take on such a machine.
 		const matters = (machineId: string) => !withWork || machineId === scopeMachineId || withWork.has(machineId)
-			|| (!scoped && !withSessions.has(machineId));
-		return [...new Set([LOCAL_HOST, ...hostOrder, ...withSessions])]
+			|| (!scoped && !machinesWithSessions.has(machineId));
+		return [...new Set([LOCAL_HOST, ...hostOrder, ...machinesWithSessions])]
 			.filter((machineId) => matters(machineId) && machineWarning(machineId))
 			.map((machineId) => `${machineLabel(machineId)} · ${machineWarning(machineId)}`);
 	};

@@ -251,7 +251,7 @@ describe("FleetPage", () => {
 
 				answer(undefined);
 				await readAgain(client);
-				expect(await screen.findByRole("alert")).toBeInTheDocument();
+				expect(await screen.findByRole("alert")).toHaveTextContent("Could not refresh sessions. Showing the last snapshot.");
 				for (const grouping of [/^By status/, /^By manager/]) {
 					await choose(/^Group sessions/, grouping);
 					expectNoAllClear("This computer · Could not refresh sessions. Showing the last snapshot.");
@@ -271,13 +271,28 @@ describe("FleetPage", () => {
 				const client = newClient();
 				answer(undefined);
 				open(client);
-				await screen.findByRole("alert");
+				expect(await screen.findByRole("alert")).toHaveTextContent(/^Could not load sessions\.$/);
 				await choose(/^Statuses/, /^Needs you/);
 				expectNoAllClear("This computer · Could not load sessions.");
 
 				answer(lead());
 				await readAgain(client);
 				await expectAllClear();
+				expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+			});
+
+			it("speaks of a snapshot when an empty list had loaded before the refresh failed", async () => {
+				const client = newClient();
+				answer({ projects: [], sessions: [] });
+				open(client);
+				await waitFor(() => expect(client.getQueryData(workspaceQueryKey)).toEqual([]));
+				expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+				answer(undefined);
+				await readAgain(client);
+				expect(await screen.findByRole("alert")).toHaveTextContent("Could not refresh sessions. Showing the last snapshot.");
+				await choose(/^Statuses/, /^Needs you/);
+				expectNoAllClear("This computer · Could not refresh sessions. Showing the last snapshot.");
 			});
 		});
 	});

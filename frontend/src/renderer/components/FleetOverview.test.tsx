@@ -2451,6 +2451,8 @@ describe("Fleet map menu", () => {
 			expect(screen.queryByText(/working|Private cached worker/)).not.toBeInTheDocument();
 		};
 		const stale = "Old Mac · Could not refresh sessions. Showing the last snapshot.";
+		const notLoaded = "Old Mac · Could not load sessions.";
+		const projectOnly = workspace("store", "Store", [], { hostId: "old-mac" });
 
 		it.each<[string, string, Partial<Parameters<typeof FleetOverview>[0]>]>([
 			["offline and never read", "Old Mac · Offline", { remoteHosts: offline }],
@@ -2458,8 +2460,12 @@ describe("Fleet map menu", () => {
 			["connecting", "Old Mac · Checking…", { remoteHosts: [host("old-mac", "Old Mac", "connecting")] }],
 			["waiting for its first projects", "Old Mac · Checking…", { remoteLoadedProjectHostIds: [], remoteLoadedSessionHostIds: [] }],
 			["waiting for its first sessions", "Old Mac · Checking…", { remoteLoadedSessionHostIds: [], remoteWorkspaces: [workspace("store", "Store", [], { hostId: "old-mac" })] }],
-			["failing and never read", stale, { remoteFailedHostIds: ["old-mac"] }],
+			["failing and never read", notLoaded, { remoteFailedHostIds: ["old-mac"], remoteLoadedProjectHostIds: [], remoteLoadedSessionHostIds: [] }],
+			["failing with only its projects read", notLoaded, { remoteFailedHostIds: ["old-mac"], remoteLoadedSessionHostIds: [], remoteWorkspaces: [projectOnly] }],
+			["failing after it was read and empty", stale, { remoteFailedHostIds: ["old-mac"] }],
+			["failing after its sessions were read beside saved projects", stale, { remoteFailedHostIds: ["old-mac"], remoteLoadedProjectHostIds: [], remoteWorkspaces: [projectOnly] }],
 			["failing with cached work", stale, { remoteFailedHostIds: ["old-mac"], remoteWorkspaces: [saved()] }],
+			["failing since it reconnected, with cached work", stale, { remoteFailedHostIds: ["old-mac"], remoteLoadedProjectHostIds: [], remoteLoadedSessionHostIds: [], remoteWorkspaces: [saved()] }],
 			["refusing access", "Old Mac · Access rejected", { remoteHosts: refused, remoteWorkspaces: [saved({ status: "needs_input" })] }],
 		])("names a machine that is %s, in both groupings, until it is read", async (_, warning, unread) => {
 			const { rerender } = render(view(unread));
@@ -2525,6 +2531,15 @@ describe("Fleet map menu", () => {
 			expect(clear()).toBeInTheDocument();
 			rerender(view({ remoteHosts: offline, remoteWorkspaces: [saved()], scope: { projectId: "store", machineId: "old-mac" } }));
 			expectWarning("Old Mac · Offline");
+		});
+
+		it.each<[string, Partial<Parameters<typeof FleetOverview>[0]>]>([
+			["its board cannot refresh it", { remoteProjectFailed: true }],
+			["only the shell's lists fail", { remoteFailedHostIds: ["old-mac"] }],
+		])("on a remote project's own tab keeps speaking of the board's snapshot when %s", async (_, failure) => {
+			render(view({ remoteLoadedProjectHostIds: [], remoteLoadedSessionHostIds: [], remoteWorkspaces: [projectOnly], scope: { projectId: "store", machineId: "old-mac" }, ...failure }));
+			await chooseStatus("Needs you");
+			expectWarning(stale);
 		});
 
 		it("in a focused team names a machine that holds its work or was never read", async () => {
