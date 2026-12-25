@@ -121,7 +121,61 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 			t.Errorf("%s: status = %s (%s), want %s", step, got.Status, got.Reason, status)
 		}
 	}
+	// ask leaves a request pending in a chat that no turn shows.
+	ask := func(conv domain.ConversationRecord, kind domain.ActivityKind, request string) {
+		t.Helper()
+		must(store.UpsertActivity(ctx, conv.ID, "", domain.ConversationActivity{
+			ID: request, ProviderItemID: request, RequestID: request, Kind: kind,
+			Status: domain.ActivityStatusPending, Summary: "may I", Detail: []byte(`{}`),
+		}, start))
+	}
+	answer := func(conv domain.ConversationRecord, request string) {
+		t.Helper()
+		must(store.ResolveApproval(ctx, conv.ID, request, `{}`, start))
+	}
+	wantAsk := func(step string, rec domain.SessionRecord) {
+		t.Helper()
+		out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":goal", "--json")
+		got := taskJSON(t, out)
+		if got.Status != taskStatusNeedsInput || got.Reason != "the agent is waiting for your answer or approval" ||
+			!strings.Contains(got.Fix, "session "+string(rec.ID)+" ") {
+			t.Errorf("%s: status = %s (%s; %s), want needs_input naming %s", step, got.Status, got.Reason, got.Fix, rec.ID)
+		}
+	}
 	want("everyone finished", taskStatusDone)
+
+	act(builder, domain.ActivityWaitingInput, time.Second)
+	ask(builderConv, domain.ActivityKindApproval, "approval-1")
+	wantAsk("a woken worker asks for approval", builder)
+	// A long wait is still a wait, and the provider may call itself active in it.
+	act(builder, domain.ActivityWaitingInput, time.Hour)
+	wantAsk("the approval has waited an hour", builder)
+	act(builder, domain.ActivityActive, time.Second)
+	wantAsk("the agent reads active with the approval open", builder)
+	act(builder, domain.ActivityBlocked, time.Second)
+	wantAsk("the agent reads blocked with the approval open", builder)
+	act(builder, domain.ActivityWaitingInput, time.Second)
+	answer(builderConv, "approval-1")
+	want("a waiting state with nothing pending", taskStatusDone)
+
+	ask(bossConv, domain.ActivityKindUserInput, "ao-ask-1")
+	wantAsk("the orchestrator asked a question", boss)
+	answer(bossConv, "ao-ask-1")
+
+	ask(bossConv, domain.ActivityKindUserInput, domain.DecisionCardRequestPrefix+"call")
+	want("a decision card is open", taskStatusDone)
+	answer(bossConv, domain.DecisionCardRequestPrefix+"call")
+
+	// A request the dead or not yet attached controller left cannot be answered.
+	ask(builderConv, domain.ActivityKindApproval, "approval-2")
+	act(builder, domain.ActivityExited, 0)
+	want("its agent died with a request open", taskStatusDone)
+	act(builder, domain.ActivityWaitingInput, time.Second)
+	attaching[builder.ID] = true
+	want("the service restarted with a request open", taskStatusRunning)
+	delete(attaching, builder.ID)
+	answer(builderConv, "approval-2")
+	act(builder, domain.ActivityIdle, 0)
 
 	act(boss, domain.ActivityActive, time.Second)
 	want("the orchestrator was woken", taskStatusRunning)
@@ -152,6 +206,9 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	turn(boss, bossConv, "another")
 	act(boss, domain.ActivityActive, time.Second)
 	want("the orchestrator works on another turn", taskStatusDone)
+	ask(bossConv, domain.ActivityKindApproval, "approval-3")
+	want("the other turn asks for approval", taskStatusDone)
+	answer(bossConv, "approval-3")
 	completed("another")
 	want("that turn ended and the orchestrator is still at work", taskStatusRunning)
 
@@ -172,7 +229,7 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 // that has only just ended still counts.
 func TestTaskStatusWaitsOutAJobThatJustEnded(t *testing.T) {
 	d := doneTaskDaemon(t, `{"id":"t1","state":"completed"}`, spawnedW1, "", "")
-	quiet := func(context.Context, []string) (bool, error) { return false, nil }
+	quiet := func(context.Context, []string) (domain.TurnlessWork, error) { return domain.TurnlessWork{}, nil }
 	read := func(endedAgo time.Duration, turnless domain.TurnlessWorkReader) domain.TaskStatus {
 		t.Helper()
 		d.set("GET /api/v1/sessions/repo-w1/background-tasks", 200, `{"tasks":[{"description":"npm test","state":"completed","endedAt":"`+
@@ -198,7 +255,9 @@ func TestTaskStatusWaitsOutAJobThatJustEnded(t *testing.T) {
 // An unread session is not a finished one.
 func TestTaskStatusFailsWhenItCannotTellWhoIsAtWork(t *testing.T) {
 	d := doneTaskDaemon(t, `{"id":"t1","state":"completed"}`, spawnedW1, "", "")
-	broken := func(context.Context, []string) (bool, error) { return false, errors.New("database is locked") }
+	broken := func(context.Context, []string) (domain.TurnlessWork, error) {
+		return domain.TurnlessWork{}, errors.New("database is locked")
+	}
 	_, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "t1", nil, nil, broken)
 	if err == nil || !strings.Contains(err.Error(), "database is locked") {
 		t.Fatalf("err = %v", err)

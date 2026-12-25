@@ -77,6 +77,8 @@ type Store interface {
 	SwarmSubagentCount(ctx context.Context, session domain.SessionID) (int64, error)
 	SwarmFingerprint(ctx context.Context, project domain.ProjectID, sessions []domain.SessionID, since time.Time) (string, error)
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
+	ConversationForSession(ctx context.Context, session domain.SessionID) (domain.ConversationRecord, error)
+	HasPendingConversationInteractions(ctx context.Context, conversationID string) (bool, error)
 	ListSessionArtifacts(ctx context.Context, id domain.SessionID) ([]domain.SessionArtifactRecord, error)
 	ListPRsBySession(ctx context.Context, id domain.SessionID) ([]domain.PullRequest, error)
 	ListUsageModelAggregates(ctx context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error)
@@ -526,22 +528,35 @@ func (s *Service) holdDone(ctx context.Context, sessionIDs []string, held holdin
 	return next, now.Sub(next.quietSince) < endConfirm, false, nil
 }
 
-// WorkingWithoutTurn is what holds a done goal open, read once for a command
-// that keeps no earlier readings: a chat not attached to again yet, or one at
+// TurnlessWork is what no turn shows of these sessions, read once for a command
+// that keeps no earlier readings: one that waits on an approval or a question,
+// or else one still at work, which is a chat not attached to again yet or one at
 // work with no turn for less than endHoldLimit.
-func (s *Service) WorkingWithoutTurn(ctx context.Context, sessionIDs []string) (bool, error) {
+func (s *Service) TurnlessWork(ctx context.Context, sessionIDs []string) (domain.TurnlessWork, error) {
 	ids := asSessionIDs(sessionIDs)
-	attaching, err := s.anyAttaching(ctx, ids)
-	if err != nil || attaching {
-		return attaching, err
+	var work domain.TurnlessWork
+	_, err := s.anyChat(ctx, ids, func(rec domain.SessionRecord) (bool, error) {
+		asks, err := s.asksWithoutTurn(ctx, rec)
+		if asks {
+			work.Waiting = string(rec.ID)
+		}
+		return asks, err
+	})
+	if err != nil || work.Waiting != "" {
+		return work, err
 	}
-	return s.anyChat(ctx, ids, func(rec domain.SessionRecord) (bool, error) {
+	work.Working, err = s.anyAttaching(ctx, ids)
+	if err != nil || work.Working {
+		return work, err
+	}
+	work.Working, err = s.anyChat(ctx, ids, func(rec domain.SessionRecord) (bool, error) {
 		// Only a change of state moves this time, so it says since when.
 		if s.now().Sub(rec.Activity.LastActivityAt) >= endHoldLimit {
 			return false, nil
 		}
 		return s.worksWithoutTurn(ctx, rec)
 	})
+	return work, err
 }
 
 // asSessionIDs types the session ids a task status lists.
@@ -557,8 +572,34 @@ func asSessionIDs(raw []string) []domain.SessionID {
 // again yet. A sleeping one never is, so it is not waited for.
 func (s *Service) anyAttaching(ctx context.Context, ids []domain.SessionID) (bool, error) {
 	return s.anyChat(ctx, ids, func(rec domain.SessionRecord) (bool, error) {
-		return rec.HibernatedAt == nil && s.attaching(rec), nil
+		return s.reattaching(rec), nil
 	})
+}
+
+func (s *Service) reattaching(rec domain.SessionRecord) bool {
+	return rec.HibernatedAt == nil && s.attaching(rec)
+}
+
+// asksWithoutTurn reports a chat with an approval or a question open and no turn
+// running that would show it. A decision card is not one.
+func (s *Service) asksWithoutTurn(ctx context.Context, rec domain.SessionRecord) (bool, error) {
+	// What a dead agent asked, or a chat not attached to again, cannot be answered.
+	if rec.Activity.State == domain.ActivityExited || s.reattaching(rec) {
+		return false, nil
+	}
+	conversation, err := s.store.ConversationForSession(ctx, rec.ID)
+	if errors.Is(err, domain.ErrNoConversation) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	pending, err := s.store.HasPendingConversationInteractions(ctx, conversation.ID)
+	if err != nil || !pending {
+		return false, err
+	}
+	running, err := s.store.SwarmStopTargets(ctx, rec.ID, true)
+	return err == nil && len(running) == 0, err
 }
 
 // worksWithoutTurn reports a chat at work with no turn queued or running, as an

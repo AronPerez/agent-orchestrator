@@ -5,9 +5,17 @@ import (
 	"time"
 )
 
-// TurnlessWorkReader reports whether one of these sessions is a chat still at
-// work that no turn shows, as one woken by its own background job is.
-type TurnlessWorkReader func(ctx context.Context, sessionIDs []string) (bool, error)
+// TurnlessWork is what the chats of a task are at that no turn shows, as when
+// one is woken by its own background job.
+type TurnlessWork struct {
+	// Waiting is a session with an approval or a question open, or "".
+	Waiting string
+	// Working reports one still at work. It is not set when Waiting is.
+	Working bool
+}
+
+// TurnlessWorkReader reads TurnlessWork for these sessions.
+type TurnlessWorkReader func(ctx context.Context, sessionIDs []string) (TurnlessWork, error)
 
 // WakeGrace is how long after a background job ends the agent it wakes may
 // still show no work at all.

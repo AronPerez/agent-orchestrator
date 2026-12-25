@@ -22,7 +22,7 @@ type SwarmRecord interface {
 	Get(ctx context.Context, caller domain.SessionID, project domain.ProjectID, id string) (domain.Swarm, error)
 	Feed(ctx context.Context, caller domain.SessionID, project domain.ProjectID, id, cursor string, limit int64) (domain.SwarmFeed, error)
 	Press(ctx context.Context, by, session domain.SessionID, press swarmsvc.Press) (undo func())
-	WorkingWithoutTurn(ctx context.Context, sessionIDs []string) (bool, error)
+	TurnlessWork(ctx context.Context, sessionIDs []string) (domain.TurnlessWork, error)
 }
 
 // SwarmsController serves the swarm records, which no route writes.

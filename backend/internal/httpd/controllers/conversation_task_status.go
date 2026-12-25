@@ -20,7 +20,7 @@ func (c *ConversationsController) taskStatus(w http.ResponseWriter, r *http.Requ
 	}
 	var turnless domain.TurnlessWorkReader
 	if c.Swarms != nil {
-		turnless = c.Swarms.WorkingWithoutTurn
+		turnless = c.Swarms.TurnlessWork
 	}
 	status, err := c.Tasks(r, c.Root, string(sessionID(r)), r.URL.Query().Get("turn"), c.Staffing, c.QueuedWork, turnless)
 	if err != nil {
