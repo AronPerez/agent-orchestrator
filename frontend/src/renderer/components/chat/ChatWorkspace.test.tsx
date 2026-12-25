@@ -2494,6 +2494,12 @@ describe("ChatWorkspace timeline", () => {
 		expect(onInterrupt).toHaveBeenCalledOnce();
 	});
 
+	// A Cloud chat passes no handler until a worker has taken the message.
+	it("offers no Stop in a bot's chat while nothing can stop the turn", () => {
+		workingBotChat({});
+		expect(screen.queryByRole("button", { name: "Stop turn" })).not.toBeInTheDocument();
+	});
+
 	it("draws a bubbles chat's failed turn as a bubble of the bot's, with no rows, and says nothing for a stopped one", () => {
 		const turnId = "turn-ended";
 		const snapshot = (turn: Partial<ConversationSnapshot["turns"][number]>): ConversationSnapshot => ({
