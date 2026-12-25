@@ -118,14 +118,7 @@ func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string
 func (conv *taskConversation) latestTaskTurn() string {
 	latest := ""
 	for i := len(conv.Turns) - 1; i >= 0; i-- {
-		notAGoal, asked := true, false
-		for _, msg := range conv.Messages {
-			if msg.TurnID == conv.Turns[i].ID && msg.Role == "user" {
-				asked = true
-				notAGoal = notAGoal && (strings.HasPrefix(msg.ClientMessageID, reportDeliveryPrefix) || conv.isAnswer(msg))
-			}
-		}
-		if asked && notAGoal {
+		if !conv.isGoalTurn(i) {
 			continue
 		}
 		if conv.Turns[i].State == "running" {
@@ -135,7 +128,25 @@ func (conv *taskConversation) latestTaskTurn() string {
 			latest = conv.Turns[i].ID
 		}
 	}
+	// No goal's own turn runs: a late answer may still be acted on for one.
+	if goal, ok := conv.answeredGoal(); ok && conv.isGoalTurn(goal) {
+		return conv.Turns[goal].ID
+	}
 	return latest
+}
+
+// isGoalTurn reports a turn that was not sent only worker reports and answers.
+// A retry is judged by the turn it retried.
+func (conv *taskConversation) isGoalTurn(i int) bool {
+	sent := conv.unretried(conv.Turns[i].ID)
+	notAGoal, asked := true, false
+	for _, msg := range conv.Messages {
+		if msg.TurnID == sent && msg.Role == "user" {
+			asked = true
+			notAGoal = notAGoal && (strings.HasPrefix(msg.ClientMessageID, reportDeliveryPrefix) || conv.isAnswer(msg))
+		}
+	}
+	return !asked || !notAGoal
 }
 
 func (c *commandContext) observeTaskRoute(ctx context.Context, id taskID) (taskObservation, bool) {

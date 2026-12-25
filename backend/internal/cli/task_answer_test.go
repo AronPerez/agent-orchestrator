@@ -70,21 +70,29 @@ func TestTaskStatusCountsTheTurnALateAnswerStarts(t *testing.T) {
 			Summary: "spawn", Detail: []byte(`{"action":"session.spawned","targetSessionId":"` + string(worker.ID) + `"}`),
 		}, start))
 	}
-	// ask leaves a question pending, under a provider turn or, as ask_user does, none.
-	ask := func(providerTurn, request string) {
+	// askIn leaves a question pending, under a provider turn or, as ask_user does, none.
+	askIn := func(conv domain.ConversationRecord, providerTurn, request string) {
 		t.Helper()
-		must(store.UpsertActivity(ctx, bossConv.ID, providerTurn, domain.ConversationActivity{
+		must(store.UpsertActivity(ctx, conv.ID, providerTurn, domain.ConversationActivity{
 			ID: request, ProviderItemID: request, RequestID: request, Kind: domain.ActivityKindUserInput,
 			Status: domain.ActivityStatusPending, Summary: "which one", Detail: []byte(`{}`),
 		}, tick()))
 	}
-	// reply answers a question too late for the call that asked, so the answer
+	// replyIn answers a question too late for the call that asked, so the answer
 	// is queued as the next message.
+	replyIn := func(rec domain.SessionRecord, conv domain.ConversationRecord, request, id string, attempt int) {
+		t.Helper()
+		must(store.ResolveApproval(ctx, conv.ID, request, `{"action":"accept"}`, start))
+		msg := (&ports.ChatInputAnswerMessage{Text: "that one", Attempt: attempt}).UserMessage(request)
+		queue(rec, conv, id, msg.ClientMessageID, "")
+	}
+	ask := func(providerTurn, request string) {
+		t.Helper()
+		askIn(bossConv, providerTurn, request)
+	}
 	reply := func(request, id string, attempt int) {
 		t.Helper()
-		must(store.ResolveApproval(ctx, bossConv.ID, request, `{"action":"accept"}`, start))
-		msg := (&ports.ChatInputAnswerMessage{Text: "that one", Attempt: attempt}).UserMessage(request)
-		queue(boss, bossConv, id, msg.ClientMessageID, "")
+		replyIn(boss, bossConv, request, id, attempt)
 	}
 
 	router := serveTaskChats(t, cfg, store, func(domain.SessionRecord) bool { return false })
@@ -214,4 +222,106 @@ func TestTaskStatusCountsTheTurnALateAnswerStarts(t *testing.T) {
 	run("answer-f")
 	want("the goal that asked", "f", taskStatusRunning)
 	want("the goal sent into its turn", "g", taskStatusDone)
+	completed("answer-f")
+
+	// A question asked inside an answer's turn is still the same goal's.
+	turn(boss, bossConv, "h")
+	ask("", "ao-ask-h")
+	completed("h")
+	reply("ao-ask-h", "answer-h", 0)
+	run("answer-h")
+	ask("", "ao-ask-h2")
+	completed("answer-h")
+	want("the answer's turn asked again", "h", taskStatusNeedsInput)
+	reply("ao-ask-h2", "answer-h2", 0)
+	run("answer-h2")
+	want("the second answer is acted on", "h", taskStatusRunning)
+	completed("answer-h2")
+
+	// A woken agent asks after other work ran: that is not this goal's question.
+	turn(boss, bossConv, "unrelated")
+	completed("unrelated")
+	ask("", "ao-ask-woken")
+	want("a woken question after other work", "h", taskStatusDone)
+	reply("ao-ask-woken", "answer-woken", 0)
+	run("answer-woken")
+	want("its late answer", "h", taskStatusDone)
+	completed("answer-woken")
+
+	// latest reads a session by its id alone, as the status route and then the
+	// CLI by itself pick its task.
+	latest := func(step string, rec domain.SessionRecord, goal, status string) {
+		t.Helper()
+		bare := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+string(rec.ID)+"/task", nil)
+		got, err := daemonTaskStatus(bare, router, string(rec.ID), "latest", nil, nil, nil)
+		must(err)
+		if got.TaskID != string(rec.ID)+":"+goal || got.Status != status {
+			t.Errorf("%s: latest task = %s %s (%s), want %s of %s", step, got.TaskID, got.Status, got.Reason, status, goal)
+		}
+		if own := local.observeTask(ctx, taskID{session: string(rec.ID), latest: true}).result; own.Status != status {
+			t.Errorf("%s: latest task read in the CLI = %s (%s), want %s", step, own.Status, own.Reason, status)
+		}
+	}
+
+	// A follow-up turn between a worker's question and its answer hides neither.
+	turn(first, firstConv, "asked")
+	askIn(firstConv, "", "ao-ask-worker")
+	completed("asked")
+	turn(first, firstConv, "follow-up")
+	completed("follow-up")
+	replyIn(first, firstConv, "ao-ask-worker", "answer-worker", 0)
+	latest("a worker's answer waits", first, "asked", taskStatusQueued)
+	want("a worker's answer waits", "goal", taskStatusRunning)
+	run("answer-worker")
+	latest("a worker acts on its answer", first, "asked", taskStatusRunning)
+	want("a worker acts on its answer", "goal", taskStatusRunning)
+	completed("answer-worker")
+	latest("the worker's answer was acted on", first, "follow-up", taskStatusDone)
+
+	// The session's latest task is the one being acted on, however many answers
+	// back its question was, and a retried answer is still no task of its own.
+	turn(boss, bossConv, "i")
+	ask("", "ao-ask-i")
+	completed("i")
+	reply("ao-ask-i", "answer-i", 0)
+	run("answer-i")
+	ask("", "ao-ask-i2")
+	completed("answer-i")
+	turn(boss, bossConv, "j")
+	completed("j")
+	reply("ao-ask-i2", "answer-i2", 0)
+	latest("an earlier goal's answer waits", boss, "i", taskStatusQueued)
+	run("answer-i2")
+	latest("an earlier goal's answer is acted on", boss, "i", taskStatusRunning)
+	settle("answer-i2", domain.TurnStateFailed)
+	queue(boss, bossConv, "answer-i2-again", "retry-attempt/answer-i2-again", "answer-i2")
+	run("answer-i2-again")
+	latest("the answer is retried", boss, "i", taskStatusRunning)
+	completed("answer-i2-again")
+	latest("the retry finished", boss, "j", taskStatusDone)
+
+	// A goal that is running is the latest, whatever answer waits behind it.
+	turn(boss, bossConv, "k")
+	ask("", "ao-ask-k")
+	completed("k")
+	turn(boss, bossConv, "l")
+	reply("ao-ask-k", "answer-k", 0)
+	latest("a goal runs while an earlier answer waits", boss, "l", taskStatusRunning)
+	completed("l")
+	latest("then the answer is next", boss, "k", taskStatusQueued)
+	run("answer-k")
+	completed("answer-k")
+
+	// A question a report's turn asked has no goal of its own to stand for.
+	queue(boss, bossConv, "report", reportDeliveryPrefix+"1", "")
+	run("report")
+	ask("", "ao-ask-report")
+	completed("report")
+	turn(boss, bossConv, "m")
+	completed("m")
+	reply("ao-ask-report", "answer-report", 0)
+	run("answer-report")
+	if got := record("latest"); got.TaskID != string(boss.ID)+":m" {
+		t.Errorf("a report's question answered late: latest task = %s, want the newest goal", got.TaskID)
+	}
 }

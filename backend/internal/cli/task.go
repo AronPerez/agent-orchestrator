@@ -24,7 +24,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
-	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
 // `ao task` is the scripted way for another tool or coding agent to hand
@@ -1239,32 +1238,6 @@ func (conv *taskConversation) takenBy(turnID string) (string, taskActivity) {
 	return target, taskActivity{}
 }
 
-// askedIn returns the turn that asked the question msg answers, and that
-// question. Only an answer given after the asking call stopped waiting is a
-// message. A question no turn holds, as ask_user's are, was asked by the last
-// turn to start before it. The chat API gives whole seconds, so a turn of the
-// same second started after it: an agent takes longer than that to ask.
-func (conv *taskConversation) askedIn(msg taskMessage) (string, taskActivity) {
-	request, ok := ports.ChatInputAnswerRequestID(msg.ClientMessageID)
-	if !ok || msg.Role != "user" {
-		return "", taskActivity{}
-	}
-	i := slices.IndexFunc(conv.Activities, func(act taskActivity) bool { return act.RequestID == request })
-	if i < 0 {
-		return "", taskActivity{}
-	}
-	question := conv.Activities[i]
-	asked, askedStart := question.TurnID, time.Time{}
-	if asked == "" {
-		for _, turn := range conv.Turns {
-			if turn.StartedAt != nil && turn.StartedAt.Before(question.CreatedAt) && !turn.StartedAt.Before(askedStart) {
-				asked, askedStart = turn.ID, *turn.StartedAt
-			}
-		}
-	}
-	return asked, question
-}
-
 func (conv *taskConversation) turnEnded(turnID string) bool {
 	if conv == nil || turnID == "" {
 		return false
@@ -1996,6 +1969,11 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 			goals = []int{len(conv.Turns) - 1}
 		}
 		idx = conv.currentTurn(goals)
+		// A late answer not yet acted on to the end is the work of the goal that
+		// asked, however many turns ended since.
+		if goal, ok := conv.answeredGoal(); ok && conv.Turns[idx].State != "running" {
+			idx = goal
+		}
 	case len(conv.Turns) > 0 && !conv.HasMoreBefore:
 		idx = 0
 	}

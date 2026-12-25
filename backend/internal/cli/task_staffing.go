@@ -89,26 +89,6 @@ func (conv *taskConversation) isTeamAnswer(msg taskMessage) bool {
 	})
 }
 
-// isAnswer reports a message that answers a team request or a late question of
-// a turn: it continues that goal and is never a new one.
-func (conv *taskConversation) isAnswer(msg taskMessage) bool {
-	asked, _ := conv.askedIn(msg)
-	return asked != "" || conv.isTeamAnswer(msg)
-}
-
-func (conv *taskConversation) onlyAnswers(turnID string) bool {
-	found := false
-	for _, msg := range conv.Messages {
-		if msg.TurnID == turnID && msg.Role == "user" {
-			if !conv.isAnswer(msg) {
-				return false
-			}
-			found = true
-		}
-	}
-	return found
-}
-
 // answerTurns returns the turns that carried an answer of call to the
 // orchestrator. A stale answer starts nothing, so its turn is left out.
 func (conv *taskConversation) answerTurns(call taskStaffingCall) (turns []int, team taskTeamCall) {

@@ -197,7 +197,8 @@ work and not for this task.
 A question answered after its turn ended reaches the agent as a new message. The
 turn that takes it counts for the task that asked, with the workers it starts:
 the task reads `queued` while that answer waits for its turn, then `running`. A
-question skipped or withdrawn starts nothing.
+session read by its id alone gives that task until the answer has been acted on,
+though later turns ended first. A question skipped or withdrawn starts nothing.
 
 Each worker is read at the turn it is running now (otherwise its latest), so
 follow-up work the orchestrator sends it (such as review findings) keeps the
