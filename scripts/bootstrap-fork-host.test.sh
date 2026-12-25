@@ -121,7 +121,7 @@ case "${1:-}" in
 		printf '%s\n' '#!/bin/sh' > "$tmp/bin/cloudflared"; chmod +x "$tmp/bin/cloudflared"
 		TEST_ARCH=x64 run --ref develop || fail 'source run failed'
 		grep -qE '^clone .*--branch develop https://github.com/AronPerez/agent-orchestrator.git ' "$TEST_LOG_DIR/git.log" || fail 'did not clone the fork at develop'
-		for step in '^ci$' '^run build:daemon$' '^run build:tmux$' '^run build:acp-runtime$' '^run build:host$'; do
+		for step in '^ci$' '^run build:daemon$' '^run build:tmux --if-present$' '^run build:acp-runtime$' '^run build:host$'; do
 			grep -qE "$step" "$TEST_LOG_DIR/npm.log" || fail "missing npm step $step"
 		done
 		[[ "$(cat "$TEST_SETUP_ARGS")" == "--bundle "*"/frontend/dist-host/ao-host-linux-x64.tar.gz --tunnel" ]] || fail "installer args: $(cat "$TEST_SETUP_ARGS")"

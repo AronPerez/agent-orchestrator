@@ -25,6 +25,7 @@ import { TooltipProvider } from "./ui/tooltip";
 
 const {
 	attachMock,
+	captureInputMock,
 	getMock,
 	postMock,
 	prepareForActivationMock,
@@ -45,6 +46,7 @@ const {
 } = vi.hoisted(
 	() => ({
 		attachMock: vi.fn(() => vi.fn()),
+		captureInputMock: vi.fn(),
 		getMock: vi.fn(async (_path: string, _options: unknown) => ({ data: undefined })),
 		postMock: vi.fn(),
 		prepareForActivationMock: vi.fn(async (): Promise<void> => undefined),
@@ -62,6 +64,7 @@ const {
 			runtimeUnavailable?: boolean;
 			waitForInitialOutput?: boolean;
 			shellTerminalHandleId?: string;
+			awaitingHandle?: boolean;
 		}>,
 		cloudMuxOptions: [] as Array<{
 			kind: "agent" | "workspace";
@@ -80,6 +83,24 @@ const navigateToSessionMock = vi.hoisted(() => vi.fn());
 vi.mock("../lib/navigate-to-session", async (original) => ({
 	...(await original<typeof import("../lib/navigate-to-session")>()),
 	useNavigateToSession: () => navigateToSessionMock,
+}));
+
+// What the pane hands the terminal for dropped files, and the session organization's attachment limit.
+const dropSetup = vi.hoisted(() => ({
+	maxAttachmentBytes: undefined as number | undefined,
+	props: undefined as { saveDroppedFile?: unknown; droppedFileMaxBytes?: number } | undefined,
+}));
+// Read through a function: an assignment in a test would otherwise narrow it for the checks that follow.
+const droppedFileProps = () => dropSetup.props;
+const adoptedShells = vi.hoisted(() => new Map<string, string>());
+vi.mock("../hooks/useShellTerminals", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../hooks/useShellTerminals")>()),
+	adoptedShellHandle: (handleId: string) => adoptedShells.get(handleId),
+	shellTabIdentity: (handleId: string) => [...adoptedShells].find(([, adopted]) => adopted === handleId)?.[0] ?? handleId,
+}));
+
+vi.mock("../hooks/useCloudOffering", () => ({
+	useCloudOffering: () => ({ features: dropSetup.maxAttachmentBytes === undefined ? [] : ["attachments"], maxAttachmentBytes: dropSetup.maxAttachmentBytes }),
 }));
 
 const cloudRestoreMock = vi.hoisted(() => vi.fn(async () => ({})));
@@ -109,17 +130,6 @@ vi.mock("../lib/api-client", () => ({
 	},
 	hasTrustedApiBaseUrl: () => false,
 	apiErrorMessage: (_error: unknown, fallback: string) => fallback,
-}));
-
-// What the pane hands the terminal for dropped files, and the session organization's attachment limit.
-const dropSetup = vi.hoisted(() => ({
-	maxAttachmentBytes: undefined as number | undefined,
-	props: undefined as { saveDroppedFile?: unknown; droppedFileMaxBytes?: number } | undefined,
-}));
-// Read through a function: an assignment in a test would otherwise narrow it for the checks that follow.
-const droppedFileProps = () => dropSetup.props;
-vi.mock("../hooks/useCloudOffering", () => ({
-	useCloudOffering: () => ({ features: dropSetup.maxAttachmentBytes === undefined ? [] : ["attachments"], maxAttachmentBytes: dropSetup.maxAttachmentBytes }),
 }));
 
 vi.mock("./XtermTerminal", () => ({
@@ -185,11 +195,20 @@ vi.mock("./XtermTerminal", () => ({
 vi.mock("../hooks/useTerminalSession", () => ({
 	useTerminalSession: (
 		_session: WorkspaceSession | undefined,
-		options: { coverInitialReplay?: boolean; createMux?: () => unknown; exitNotice?: string; runtimeUnavailable?: boolean; waitForInitialOutput?: boolean; shellTerminalHandleId?: string },
+		options: {
+			coverInitialReplay?: boolean;
+			createMux?: () => unknown;
+			exitNotice?: string;
+			waitForInitialOutput?: boolean;
+			shellTerminalHandleId?: string;
+			awaitingHandle?: boolean;
+			runtimeUnavailable?: boolean;
+		},
 	) => {
 		terminalSessionOptions.push(options);
 		return {
 			attach: attachMock,
+			captureInput: captureInputMock,
 			state: terminalState.value,
 			error: terminalError.value,
 			replaySettled: replaySettled.value,
@@ -789,8 +808,8 @@ describe("TerminalPane empty states", () => {
 		}
 	});
 
-	it("selects a temporary shell without attaching xterm to its temporary handle", () => {
-		const shell = {
+	it("keeps one xterm from a pending shell tab to the shell the daemon creates", async () => {
+		const pending = {
 			handleId: "pending-shell:test",
 			sessionId: worker.id,
 			workingDir: "",
@@ -798,25 +817,46 @@ describe("TerminalPane empty states", () => {
 			createdAt: "2026-08-31T00:00:00Z",
 			optimistic: true,
 		} satisfies ShellTerminal;
-		const view = renderCachedPane({
-			session: worker,
-			sessions: [worker],
-			// The authoritative shell can replace the optimistic cache row before
-			// the selected target changes. A pending handle itself is the contract.
-			shellTerminals: [],
-			terminalTarget: {
+		const created = {
+			handleId: "shell-1",
+			sessionId: worker.id,
+			workingDir: "/repo",
+			title: "Terminal 1",
+			createdAt: "2026-08-31T00:00:01Z",
+		} satisfies ShellTerminal;
+		const targetFor = (shell: ShellTerminal) =>
+			({
 				generation: shell.createdAt,
 				kind: "shell",
 				handleId: shell.handleId,
 				sessionId: worker.id,
 				title: shell.title,
-			},
+			}) satisfies TerminalTarget;
+		const view = renderCachedPane({
+			session: worker,
+			sessions: [worker],
+			shellTerminals: [pending],
+			terminalTarget: targetFor(pending),
 		});
 		try {
-			expect(screen.getByTestId("optimistic-terminal")).toBeInTheDocument();
-			expect(screen.queryByTestId("xterm")).not.toBeInTheDocument();
+			const terminal = await waitFor(() => activeXterm());
+			expect(terminalSessionOptions.at(-1)?.awaitingHandle).toBe(true);
 			expect(terminalSessionOptions.at(-1)?.shellTerminalHandleId).toBeUndefined();
+			const mounts = xtermMounts.value;
+
+			adoptedShells.set(pending.handleId, created.handleId);
+			act(() => {
+				view.queryClient.setQueryData(shellTerminalsQueryKey, [created]);
+			});
+			view.show(worker, targetFor(created));
+
+			expect(activeXterm()).toBe(terminal);
+			expect(xtermMounts.value).toBe(mounts);
+			expect(xtermUnmounts.value).toBe(0);
+			expect(terminalSessionOptions.at(-1)?.awaitingHandle).toBe(false);
+			expect(terminalSessionOptions.at(-1)?.shellTerminalHandleId).toBe(created.handleId);
 		} finally {
+			adoptedShells.clear();
 			view.restore();
 		}
 	});
@@ -1965,7 +2005,7 @@ describe("providerScrollsByKeyboard", () => {
 		expect(providerScrollsByKeyboard("codex")).toBe(false);
 		expect(providerScrollsByKeyboard("claude-code")).toBe(false);
 		// Muse writes its transcript to the normal buffer. PageUp is ignored by
-		// Muse, so wheel input must stay on the SGR -> tmux copy-mode path.
+		// Muse, so wheel input must stay on the SGR path.
 		expect(providerScrollsByKeyboard("muse")).toBe(false);
 	});
 

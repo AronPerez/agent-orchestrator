@@ -153,7 +153,7 @@ func TestTicketHandledChatStopGuardsTeardown(t *testing.T) {
 			case "CommitTransfer":
 				_, err = m.CommitTransfer(ctx, rec.ID, transferID, dest)
 			case "keepWorkspace":
-				_, err = m.kill(ctx, rec.ID, keepWorkspace)
+				_, err = m.kill(ctx, rec.ID, keepWorkspace, nil)
 			}
 			if !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
 				t.Errorf("unconfirmed Chat stop did not refuse teardown: %v", err)

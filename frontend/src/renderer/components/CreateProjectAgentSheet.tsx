@@ -12,6 +12,7 @@ import type { components } from "../../api/schema";
 import { AGENT_OPTIONS, agentLabel } from "../lib/agent-options";
 import {
 	buildRankedAgentOptions,
+	listedAgentId,
 	isLaunchableAgent,
 	DEFAULT_AGENT_PRIORITY_RANK,
 	type AgentInfo,
@@ -324,7 +325,7 @@ export const RequiredAgentField = memo(function RequiredAgentField({
 	labelClassName,
 	contentClassName,
 	triggerVariant,
-	value,
+	value: savedValue,
 	variant = "stacked",
 	noneLabel,
 }: {
@@ -356,6 +357,7 @@ export const RequiredAgentField = memo(function RequiredAgentField({
 	noneLabel?: string;
 }) {
 	const { t } = useTranslation();
+	const value = listedAgentId(savedValue, agents);
 	const fallbackAgents: AgentInfo[] = AGENT_OPTIONS.map((agent) => unknownAgentReadiness(agent, agentLabel(agent)));
 	const options = buildRankedAgentOptions({
 		agents,

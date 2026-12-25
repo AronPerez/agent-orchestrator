@@ -352,6 +352,9 @@ vi.mock("../hooks/useCloudOrg", () => ({
 // The shell layout opens standalone terminals; this suite only covers the
 // shortcut subscriptions, so the mutation is stubbed rather than driven.
 vi.mock("../hooks/useShellTerminals", () => ({
+	adoptedShellHandle: () => undefined,
+	isPendingShellHandle: (handleId: string) => handleId.startsWith("pending-shell:"),
+	shellTabIdentity: (handleId: string) => handleId,
 	useShellTerminals: () => ({ data: [], isSuccess: true }),
 	useOpenShellTerminal: (hostId?: string) => ({
 		open: (input: { projectId?: string; sessionId?: string }) => {
@@ -502,7 +505,7 @@ import { Route } from "../routes/_shell";
 import { apiClient, setApiDaemonStatus } from "../lib/api-client";
 import { refreshDaemonStatus } from "../lib/daemon-status";
 import { setEventsConnectionState } from "../lib/events-connection";
-const ShellRouteComponent = Route.options.component as ComponentType;
+const ShellRouteComponent = Route.options.component as ComponentType & { preload?: () => Promise<void> };
 
 /**
  * The mocked hooks read plain mutable state, so nothing tells a memoized
@@ -675,6 +678,7 @@ describe("shell workspace startup", () => {
 	// The shell lazy-loads the starting chat; warm the module so the first render
 	// that needs it resolves within findBy's default timeout.
 	beforeAll(async () => {
+		await ShellRouteComponent.preload?.();
 		await import("../components/chat/OrchestratorStartingChat");
 	}, 30_000);
 	it.each(["unauthenticated", "sign-out", "account switch"] as const)("keeps a local-paired remote route usable on %s with Developer mode off", async (change) => {

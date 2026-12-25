@@ -19,6 +19,32 @@ import { clearOptimisticSessionKill, trackOptimisticSessionKill } from "./optimi
 import { clearOptimisticProjectRemoval, trackOptimisticProjectRemoval } from "./optimistic-project-removals";
 import { remoteSessionsQueryKey, remoteWorkspaceQueryKey, toLocalWorkspaceSession, toWorkspaceSession, useCachedRemoteWorkspaces, useRemoteProjectQuery, useRemoteWorkspaces, useWorkspaceQuery, useWorkspaceSession } from "./useWorkspaceQuery";
 
+import { useRecentMenuSessions } from "../components/SessionsSubmenu";
+import { useSessionTabSessions } from "./useSessionTabSessions";
+import { sessionTabId, sessionTabView } from "../lib/session-panel";
+
+it("keeps account-free remote chats in recent menus and resolves tabs by host", async () => {
+	await prepareTwoHosts();
+	const chat = { id: "session-1", projectId: "project-1", harness: "codex", mode: "chat", status: "working", prs: [] };
+	localGet.mockImplementation(async (path: string) => path === "/api/v1/projects"
+		? { data: { projects: [{ id: "project-1", name: "Local", path: "/local" }] } }
+		: { data: { sessions: [chat] } });
+	vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => Response.json((input instanceof Request ? input.url : String(input)).endsWith("/projects")
+		? { projects: [{ id: "project-1", name: "Remote", path: "/remote" }] }
+		: { sessions: [chat] })));
+	const key = sessionTabId(sessionTabView(chat.id, "box-a"))!;
+	const { result } = renderHook(() => ({
+		all: useRecentMenuSessions([], 5),
+		withoutRemote: useRecentMenuSessions([key], 5),
+		tab: useSessionTabSessions([key]),
+	}), { wrapper });
+	await waitFor(() => expect(result.current.all).toHaveLength(2));
+	expect(result.current.all.map((session) => sessionUiKey(session.id, session.hostId))).toEqual(expect.arrayContaining([chat.id, key]));
+	expect(result.current.withoutRemote.map((session) => session.hostId)).toEqual([undefined]);
+	await waitFor(() => expect(result.current.tab.pending).toBe(false));
+	expect(result.current.tab.sessions.map((session) => session.hostId)).toEqual(["box-a"]);
+});
+
 it("preserves session waits from local and remote session responses", () => {
 	const waitingOn = { sessionId: "target", reportId: "report", note: "Waiting for results", since: "2026-12-20T16:00:00Z" };
 	const response = { id: "worker", status: "working", harness: "codex", waitingOn } as Parameters<typeof toWorkspaceSession>[0];

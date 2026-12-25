@@ -5,7 +5,6 @@ package sessionmanager
 import (
 	"context"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/runtime/conpty"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/runtime/tmux"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
@@ -66,17 +64,13 @@ func startedPID(t *testing.T, dir, name string) int {
 	return 0
 }
 
-// Archiving a terminal session ends what it started, on tmux, which older
-// sessions run on, and on the PTY host, which new ones do.
+// Archiving a terminal session ends what it started on the PTY host.
 func TestArchiveEndsWhatATerminalSessionStarted(t *testing.T) {
-	// Short, for tmux's socket path.
 	root, err := os.MkdirTemp("/private/tmp", "ao-term-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
-	t.Setenv("TMUX_TMPDIR", root)
-	t.Setenv("TMUX", "")
 	// Without it, a -race build sleeps a second before it exits.
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	exe, err := os.Executable()
@@ -85,16 +79,6 @@ func TestArchiveEndsWhatATerminalSessionStarted(t *testing.T) {
 	}
 
 	for name, newRuntime := range map[string]func(t *testing.T) runtimeController{
-		"tmux": func(t *testing.T) runtimeController {
-			binary, err := exec.LookPath("tmux")
-			if err != nil {
-				t.Skip("no tmux")
-			}
-			socket := "ao-term-" + strconv.Itoa(os.Getpid())
-			// The server of this test's own socket, under its own TMUX_TMPDIR.
-			t.Cleanup(func() { _ = exec.Command(binary, "-L", socket, "kill-server").Run() }) //nolint:gosec // Test-owned socket.
-			return tmux.New(tmux.Options{Binary: binary, SocketName: socket, Shell: "/bin/sh"})
-		},
 		"pty host": func(*testing.T) runtimeController {
 			return conpty.New(conpty.Options{RunFilePath: filepath.Join(root, "running.json")})
 		},

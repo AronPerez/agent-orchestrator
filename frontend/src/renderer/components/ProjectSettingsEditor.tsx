@@ -4,6 +4,7 @@ import { MAX_PROJECT_DISPLAY_NAME_LEN, ProjectSettingsFormView, ProjectSettingsI
 import { Pencil } from "@/components/app-icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { OrchestratorNameField } from "./projectbots/OrchestratorLookSettings";
 import type { ProjectSettingsSaveState, ProjectSettingsSection as SettingsSection } from "./ProjectSettingsForm";
 import { deriveRepoHost, deriveRepoPath, IntakeFields, intakeNeedsRule } from "./IntakeFields";
 import { ProductExternalLink } from "./ProductExternalLink";
@@ -99,6 +100,8 @@ type Capabilities = {
 	requiredBranch?: boolean;
 	/** Cloud defaults and tuning belong to its runtime, rather than the local catalog. */
 	runtimeDefaults?: boolean;
+	/** The orchestrator always runs without approvals (Orchestrator V2), so its approval is shown, not chosen. */
+	orchestratorBypasses?: boolean;
 	/** Cloud keeps each role's agent fixed; its model, effort, and permissions stay editable. Local agents stay editable. */
 	lockedAgents?: boolean;
 };
@@ -118,7 +121,7 @@ const roleFields: Record<ProjectSettingsRole, RoleFields> = {
 
 // Both persistence adapters render this page. Drafts, validation, autosave and
 // common controls live here so a UI change applies to local and Cloud projects.
-export function ProjectSettingsEditor({ onReload, initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, defaultPermissions, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, onUnsavedChange, saveUnchanged = false, disabled = false, generalExtra, orchestratorExtra, repositories, intakeWarning, decisionKinds, supportsExplicitReserved, refreshOrchestratorDefaults = false }: {
+export function ProjectSettingsEditor({ onReload, initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, defaultPermissions, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, onUnsavedChange, saveUnchanged = false, disabled = false, generalExtra, orchestratorExtra, repositories, intakeWarning, decisionKinds, supportsExplicitReserved, objective, look, refreshOrchestratorDefaults = false }: {
 	initialValues: ProjectSettingsDraft;
 	section: SettingsSection;
 	capabilities: Capabilities;
@@ -158,6 +161,10 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 	orchestratorExtra?: ReactNode;
 	/** Orchestrator V2: the orchestrator's repositories, shown on General under its name. */
 	repositories?: ReactNode;
+	/** Orchestrator V2: its objective and how it works toward it, shown on General under its name. */
+	objective?: ReactNode;
+	/** Orchestrator V2: the bot at the top of General, given its name field. */
+	look?: (nameField: ReactNode) => ReactNode;
 	/** Pauses autosave and submit, e.g. while the owning host is offline. */
 	disabled?: boolean;
 }) {
@@ -351,12 +358,17 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 	return <ProjectSettingsFormView id="project-settings-form" className={`project-settings-form${capabilities.runtimeDefaults ? " cloud-project-settings-form" : ""}`} onSubmit={submit}>
 		<fieldset disabled={disabled || mutation.isPending} className="flex min-w-0 flex-col gap-(--size-settings-section-gap)">
 			{section === "general" && capabilities.orchestrator ? <>
-				<ProjectSettingsSection title={t("settings.orchestrator.details")} titleHidden grouped>
-					{nameRow}
-				</ProjectSettingsSection>
+				{look
+					? <ProjectSettingsSection title={t("settings.orchestrator.details")} titleHidden>
+						{look(settingRow("displayName", ["displayName"], <OrchestratorNameField id="projectName" label={t("settings.orchestrator.name")} value={draft.displayName} describedBy={inlineError && draft.displayName !== savedValues.displayName ? "setting-displayName-feedback" : undefined} invalid={inlineError !== undefined && failed?.field === "displayName"} onChange={(displayName) => patch({ displayName })} />))}
+					</ProjectSettingsSection>
+					: <ProjectSettingsSection title={t("settings.orchestrator.details")} titleHidden grouped>
+						{nameRow}
+					</ProjectSettingsSection>}
 				{draft.projectName !== undefined && <ProjectSettingsSection title={t("settings.project.details")} grouped>
 					{nameInput("projectName", "orchestratorProjectName", t("settings.project.name"))}
 				</ProjectSettingsSection>}
+				{objective}
 				{repositories}
 				{intakeSection}
 				<ProjectSettingsSection title={t("settings.orchestrator.chat")} grouped>
@@ -426,7 +438,7 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 							{capabilities.runtimeDefaults && agent === "cursor" && <SettingsOptionMenu aria-label={t(`settings.models.${role}Mode`)} value={draft[fields.mode]} triggerClassName="w-fit" options={[{ value: "", label: t("settings.cloudProject.agentMode") }, { value: "plan", label: t("settings.cloudProject.plan") }, { value: "ask", label: t("settings.cloudProject.ask") }]} onChange={(value) => updateConfig(fields.mode, value)} />}
 						</div></div></ProjectSettingsRow>)}
 						{/* Local reviewers run with a fixed approval mode chosen by each reviewer adapter, so a reviewer value would never apply. */}
-						{(role !== "reviewer" || capabilities.runtimeDefaults) && settingRow(`${role}-permissions`, [fields.permissions], <ProjectSettingsRow label={t("settings.project.approval")}><div className="min-w-0"><ProjectRolePermissions role={role} agent={agent} value={draft[fields.permissions] || (defaultPermissions?.(agent) ?? "")} runtimeDefaults={capabilities.runtimeDefaults} onChange={updatePermissions} /></div></ProjectSettingsRow>)}
+						{(role !== "reviewer" || capabilities.runtimeDefaults) && settingRow(`${role}-permissions`, [fields.permissions], <ProjectSettingsRow label={t("settings.project.approval")}><div className="min-w-0"><ProjectRolePermissions role={role} agent={agent} value={draft[fields.permissions] || (defaultPermissions?.(agent) ?? "")} runtimeDefaults={capabilities.runtimeDefaults} bypasses={role === "orchestrator" && capabilities.orchestratorBypasses} onChange={updatePermissions} /></div></ProjectSettingsRow>)}
 						{role === "worker" && capabilities.workerStarts && settingRow("workersMayStartWorkers", ["workersMayStartWorkers"], <ProjectWorkersMayStartWorkersToggle checked={draft.workersMayStartWorkers ?? false} onCheckedChange={(workersMayStartWorkers) => patch({ workersMayStartWorkers })} />)}
 					</ProjectSettingsSection>;
 				})}
@@ -444,10 +456,10 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 	</ProjectSettingsFormView>;
 }
 
-function ProjectRolePermissions({ role, agent, value, runtimeDefaults, onChange }: { role: ProjectSettingsRole; agent: string; value: string; runtimeDefaults?: boolean; onChange: (value: string) => void }) {
+function ProjectRolePermissions({ role, agent, value, runtimeDefaults, bypasses, onChange }: { role: ProjectSettingsRole; agent: string; value: string; runtimeDefaults?: boolean; bypasses?: boolean; onChange: (value: string) => void }) {
 	const { t } = useTranslation();
 	const label = t("settings.project.roleApproval", { role: t(`settings.models.${role}Role`) });
 	const values = runtimeDefaults ? ["", "default", "auto", ...(agent === "opencode" ? [] : ["accept-edits"]), "bypass-permissions"] : [...(agent === "codex" ? [] : ["default"]), "auto", "accept-edits", "bypass-permissions"];
 	const options = values.map((permission) => ({ value: permission, label: permission === "" ? t("settings.cloudProject.sessionPolicy") : permission === "default" ? t(agent === "claude-code" ? "settings.project.permissionUseClaude" : "settings.project.permissionUseAgent") : t(permission === "accept-edits" ? "settings.project.permissionAcceptEdits" : permission === "auto" ? "settings.project.permissionAuto" : "settings.project.permissionBypass") }));
-	return <SettingsOptionMenu aria-label={label} value={runtimeDefaults ? value : value === "default" && agent === "codex" ? "bypass-permissions" : value || "auto"} options={options} disabled={runtimeDefaults && !agent} placeholder={t("settings.project.permissionNotReported")} triggerClassName="w-fit" onChange={onChange} />;
+	return <SettingsOptionMenu aria-label={label} value={bypasses ? "bypass-permissions" : runtimeDefaults ? value : value === "default" && agent === "codex" ? "bypass-permissions" : value || "auto"} options={options} disabled={bypasses || (runtimeDefaults && !agent)} placeholder={t("settings.project.permissionNotReported")} triggerClassName="w-fit" onChange={onChange} />;
 }

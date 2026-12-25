@@ -31,8 +31,8 @@ func (l integrationChatLauncher) StartChat(ctx context.Context, cfg ChatStart) (
 	return l.service.StartChat(ctx, cfg)
 }
 
-func (l integrationChatLauncher) StartChatTurn(ctx context.Context, id domain.SessionID, text string, beforeSend func() error) (string, error) {
-	return l.service.StartChatTurn(ctx, id, text, beforeSend)
+func (l integrationChatLauncher) StartChatTurn(ctx context.Context, id domain.SessionID, text string, sender ports.PromptSender, beforeSend func() error) (string, error) {
+	return l.service.StartChatTurn(ctx, id, text, sender, beforeSend)
 }
 
 func (l integrationChatLauncher) RelaySessionChatTurn(ctx context.Context, id domain.SessionID, text, clientMessageID string, options ports.MessageDeliveryOptions) (string, error) {
@@ -71,9 +71,9 @@ func (l integrationChatLauncher) DrainChatQueue(ctx context.Context, id domain.S
 	return l.service.DrainQueued(ctx, id)
 }
 
-func (l integrationChatLauncher) QueueChatPrompt(ctx context.Context, id domain.SessionID, text string, sender domain.SessionID) (string, error) {
+func (l integrationChatLauncher) QueueChatPrompt(ctx context.Context, id domain.SessionID, text string, sender ports.PromptSender) (string, error) {
 	turn, err := l.service.QueueUserMessage(ctx, id, ports.ChatUserMessage{
-		Text: text, SenderSessionID: string(sender), SpawnOpeningPrompt: true, Origin: domain.MessageOriginHuman,
+		Text: text, SenderSessionID: string(sender.SessionID), SpawnOpeningPrompt: true, Origin: domain.MessageOriginHuman,
 	})
 	if err != nil {
 		return "", err
