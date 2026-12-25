@@ -11,6 +11,7 @@ import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OPEN_BROWSER_OVERLAY_SELECTOR } from "../lib/dom-selectors";
 import { aoBridge } from "../lib/bridge";
+import { BROWSER_POLICY_UNKNOWN_MESSAGE } from "../../shared/browser-policy";
 import { INSPECTOR_SWEEP_START } from "../lib/inspector-width";
 
 type BrowserTabsState = import("../../main/browser-view-host").BrowserTabsState;
@@ -270,6 +271,43 @@ describe("useBrowserView", () => {
 		resetConsumedPreviewTriggersForTest();
 		resetClosedTabsForTest();
 		resetNativeViewCacheForTest();
+	});
+
+	// What the invoke rejects with while the session's browser setting is unreadable.
+	const refusal = new Error(`Error invoking remote method 'browser:ensure': Error: ${BROWSER_POLICY_UNKNOWN_MESSAGE}`);
+
+	it("marks a refused browser and runs the open again on reload", async () => {
+		const bridge = setupBridge();
+		bridge.ensure.mockRejectedValueOnce(refusal);
+		const { result } = renderHook(() => useBrowserView({ sessionId: "sess-1", active: true, poppedOut: false }));
+
+		await waitFor(() => expect(result.current.openRefused).toBe(true));
+		expect(result.current.viewId).toBe("");
+
+		await act(() => result.current.reload());
+		await waitFor(() => expect(result.current.viewId).toBe("42:sess-1"));
+		expect(result.current.openRefused).toBe(false);
+		expect(bridge.ensure).toHaveBeenCalledTimes(2);
+	});
+
+	it("opens no tab while refused, and a later new tab tries again", async () => {
+		const bridge = setupBridge();
+		bridge.ensure.mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal);
+		const { result, unmount } = renderHook(() => useBrowserView({ sessionId: "sess-1", active: true, poppedOut: false }));
+		await waitFor(() => expect(result.current.openRefused).toBe(true));
+
+		let opened: boolean | undefined;
+		await act(async () => { opened = await result.current.openTab(); });
+		expect(opened).toBe(false);
+		await act(() => result.current.openLink("https://example.com/"));
+		await waitFor(() => expect(result.current.viewId).toBe("42:sess-1"));
+		expect(result.current.openRefused).toBe(false);
+
+		// The view opened by the link is this panel's, so leaving hides it.
+		await act(async () => { await Promise.resolve(); });
+		bridge.setBounds.mockClear();
+		unmount();
+		expect(bridge.setBounds).toHaveBeenCalledWith(expect.objectContaining({ viewId: "42:sess-1", visible: false }));
 	});
 
 	it("ensures a scoped browser view and reports the measured slot bounds", async () => {
