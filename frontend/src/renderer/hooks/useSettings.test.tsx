@@ -10,7 +10,7 @@ vi.mock("../lib/api-client", () => ({
 	apiErrorMessage: () => "request failed",
 }));
 
-import { settingsQueryKey, useSettings, useSettingsPolling, useUpdateA2UIChat } from "./useSettings";
+import { settingsQueryKey, useSettings, useSettingsPolling } from "./useSettings";
 
 function wrapper(queryClient: QueryClient) {
 	return ({ children }: { children: ReactNode }) => (
@@ -21,22 +21,6 @@ function wrapper(queryClient: QueryClient) {
 beforeEach(() => {
 	getMock.mockReset();
 	patchMock.mockReset();
-});
-
-describe("useUpdateA2UIChat", () => {
-	it("applies the confirmed switch-off even when the refetch fails", async () => {
-		getMock.mockResolvedValueOnce({ data: { a2uiChat: true }, error: undefined });
-		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-		const { result } = renderHook(() => ({ read: useSettings(), update: useUpdateA2UIChat() }), { wrapper: wrapper(queryClient) });
-		await waitFor(() => expect(result.current.read.settings?.a2uiChat).toBe(true));
-
-		patchMock.mockResolvedValue({ data: { a2uiChat: false }, error: undefined });
-		getMock.mockRejectedValue(new Error("daemon busy"));
-		act(() => result.current.update.update(false));
-
-		await waitFor(() => expect(patchMock).toHaveBeenCalledWith("/api/v1/settings/a2ui-chat", { body: { enabled: false } }));
-		await waitFor(() => expect(result.current.read.settings?.a2uiChat).toBe(false));
-	});
 });
 
 describe("useSettings tracker intake gate", () => {

@@ -21,8 +21,6 @@ var (
 	justifies         = []string{"start", "end", "spaceBetween"}
 	liveModes         = []string{"off", "polite", "assertive"}
 
-	// interactiveComponents act on the agent or the app. The read-only pilot
-	// has none of them.
 	interactiveComponents = []string{"Button", "ChoiceList", "ChoicePicker", "CheckBox", "TextField", "Slider", "DateTimeInput", "MultipleChoice"}
 )
 
@@ -82,12 +80,12 @@ func (v *componentValidator) component(id string, c component) {
 	name, _ := c["component"].(string)
 	where := fmt.Sprintf("component %q (%s)", id, name)
 	if _, ok := c["action"]; ok {
-		v.fail("%s: actions are not available; this pilot is read-only, so nothing on a surface can act. Ask in your reply text instead", where)
+		v.fail("%s: actions are not available; A2UI chat surfaces are read-only, so nothing on a surface can act. Ask in your reply text instead", where)
 	}
 	props, known := componentSpecs[name]
 	switch {
 	case slices.Contains(interactiveComponents, name):
-		v.fail("component %q is a %s: this pilot is read-only, so the chat catalog has no buttons or inputs. Ask the question in your reply text and let the person answer there", id, name)
+		v.fail("component %q is a %s: A2UI chat surfaces are read-only, so the chat catalog has no buttons or inputs. Ask the question in your reply text and let the person answer there", id, name)
 		return
 	case !known:
 		v.fail("component %q: %q is not in Orchestrator's chat catalog; use one of %s", id, name, strings.Join(catalogComponents, ", "))

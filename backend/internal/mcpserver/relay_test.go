@@ -901,3 +901,59 @@ func TestHTTPServiceBindsLaunchComputerUseTargetInHMAC(t *testing.T) {
 		t.Fatalf("seenTargets = %v, want [host-mac-1]", seenTargets)
 	}
 }
+
+func TestHTTPServiceBindsLaunchA2UIInHMAC(t *testing.T) {
+	dataDir := t.TempDir()
+	httpSvc := NewHTTPService(HTTPServiceOptions{
+		BaseURL: "http://127.0.0.1:3011",
+		DataDir: dataDir,
+		Version: "test",
+		SessionLookup: func(_ context.Context, sessionID string) (SessionConfig, bool) {
+			return SessionConfig{SessionID: sessionID}, true
+		},
+		OnToolCalled: func(string, bool) {},
+	})
+	defer httpSvc.Wait()
+
+	const listBody = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	send := func(url string, headers map[string]string, sessionID string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(listBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		httpSvc.ServeSession(w, req, sessionID)
+		return w
+	}
+
+	plainURL, plainHeaders, ok := httpSvc.ForSessionWithOptions("sess-plain", EndpointOptions{})
+	if !ok || plainHeaders[HeaderA2UI] != "" {
+		t.Fatalf("plain headers = %v ok=%v", plainHeaders, ok)
+	}
+	forgedHeaders := map[string]string{"Authorization": plainHeaders["Authorization"], HeaderA2UI: "1"}
+	if w := send(plainURL, forgedHeaders, "sess-plain"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("forged A2UI header status = %d, want 401", w.Code)
+	}
+	if w := send(plainURL, plainHeaders, "sess-plain"); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"name":"a2ui_render"`) {
+		t.Fatalf("plain request = %d %s, want 200 without a2ui_render", w.Code, w.Body.String())
+	}
+
+	a2uiURL, a2uiHeaders, ok := httpSvc.ForSessionWithOptions("sess-a2ui", EndpointOptions{ComputerUseTarget: "host-mac-1", A2UI: true})
+	if !ok || a2uiHeaders[HeaderA2UI] != "1" || a2uiHeaders[HeaderComputerUseTarget] != "host-mac-1" {
+		t.Fatalf("a2ui headers = %v ok=%v", a2uiHeaders, ok)
+	}
+	stripped := map[string]string{"Authorization": a2uiHeaders["Authorization"], HeaderComputerUseTarget: "host-mac-1"}
+	if w := send(a2uiURL, stripped, "sess-a2ui"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("stripped A2UI header status = %d, want 401", w.Code)
+	}
+	invalid := map[string]string{"Authorization": a2uiHeaders["Authorization"], HeaderComputerUseTarget: "host-mac-1", HeaderA2UI: "yes"}
+	if w := send(a2uiURL, invalid, "sess-a2ui"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid A2UI header status = %d, want 401", w.Code)
+	}
+	w := send(a2uiURL, a2uiHeaders, "sess-a2ui")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"a2ui_render"`) {
+		t.Fatalf("valid A2UI request = %d %s, want 200 with a2ui_render", w.Code, w.Body.String())
+	}
+}

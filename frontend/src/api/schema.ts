@@ -4595,7 +4595,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Show an agent's read-only A2UI surface in its chat thread (beta) */
+        /** Show an agent's read-only A2UI surface in its chat thread */
         post: operations["publishSessionA2UI"];
         delete?: never;
         options?: never;
@@ -7833,23 +7833,6 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
-        trace?: never;
-    };
-    "/api/v1/settings/a2ui-chat": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** Turn the A2UI chat surfaces beta on or off */
-        patch: operations["updateA2UIChat"];
         trace?: never;
     };
     "/api/v1/settings/account-handoff": {
@@ -15595,8 +15578,6 @@ export interface components {
             enabled: null | boolean;
         };
         SettingsResponse: {
-            /** @description Beta: new Claude Code and Codex chats get the a2ui_render tool, which shows read-only tables, statuses and links in the thread. While off, publishing a surface is refused. */
-            a2uiChat: boolean;
             /** @description A Chat turn refused for a usage limit moves its session to another signed-in account of the same agent with room, and the prompt is retried there once (Settings, Agent accounts). */
             accountHandoff: boolean;
             /** @description A worker session is archived once all its pull requests merge. Off keeps sessions open after merge. Applies to open and future worker sessions. */
@@ -16307,9 +16288,6 @@ export interface components {
         UnregisterPushDeviceResponse: {
             deleted: boolean;
             token: string;
-        };
-        UpdateA2UIChatRequest: {
-            enabled: null | boolean;
         };
         UpdateAccountHandoffRequest: {
             enabled: null | boolean;
@@ -47769,57 +47747,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsResponse"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIError"];
-                };
-            };
-            /** @description Not Implemented */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIError"];
-                };
-            };
-        };
-    };
-    updateA2UIChat: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateA2UIChatRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsResponse"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIError"];
                 };
             };
             /** @description Internal Server Error */

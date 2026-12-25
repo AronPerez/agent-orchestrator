@@ -257,6 +257,9 @@ func (s *Service) coldSwitchProvider(
 		targetCfg.Harness = request.TargetHarness
 		targetCfg.ProviderConversationID = ""
 		targetCfg.ReconnectOnly = false
+		if base.Harness != request.TargetHarness {
+			s.useTargetAOMCP(operationCtx, &targetCfg)
+		}
 		targetCfg.ProviderSwitch = &domain.ChatProviderSwitch{
 			ConversationID: conversation.ID, SourceBranchID: activeBranch.ID,
 			SourceSequence: conversation.LatestSequence, Bootstrap: handoffNote, ResetContext: request.ResetContext,

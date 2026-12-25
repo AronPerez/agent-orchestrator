@@ -1,7 +1,6 @@
 /**
- * A read-only A2UI surface an agent published into its thread (the A2UI chat
- * surfaces beta). Loaded lazily, so the @a2ui packages are fetched only when a
- * chat holds a surface.
+ * A read-only A2UI surface an agent published into its thread. Loaded lazily,
+ * so the @a2ui packages are fetched only when a chat holds a surface.
  *
  * The daemon validated the messages against the catalog before storing them;
  * the message processor checks them again here. A surface it refuses is not

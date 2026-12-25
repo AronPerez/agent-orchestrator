@@ -152,7 +152,6 @@ import { caretNotation, stripAnsi } from "../../lib/ansi";
 import { apiErrorMessage, getApiBaseUrl } from "../../lib/api-client";
 import { readArtifactRef, readMediaRef, readRenderRef } from "../../lib/render-frame";
 import { readA2uiRef } from "../../lib/a2ui";
-import { useSettings } from "../../hooks/useSettings";
 import { aoToolView, formatMcpToolDisplay, mcpToolArguments, mcpToolName, type AOToolView, type McpIconKind } from "../../lib/mcp-tool";
 import { isWebLink, openLinkInSystemBrowser } from "../../lib/external-link-policy";
 import { useComposerTokenRenderer } from "./sentComposerTokens";
@@ -210,7 +209,6 @@ import {
 	fileChangeFiles,
 	reviewedPaths,
 	type ActivityKind,
-	type A2uiRef,
 	type ConversationActivity,
 	type ConversationBranchPoint,
 	type ConversationMessage,
@@ -2968,31 +2966,8 @@ function DeliveryNote({ state }: { state: DeliveryState }) {
 /* activities                                                                  */
 /* -------------------------------------------------------------------------- */
 
-// The @a2ui packages load only when a chat holds an A2UI surface (beta).
+// The @a2ui packages load only when a chat holds an A2UI surface.
 const A2uiSurfaceRow = lazy(() => import("./a2ui/A2uiSurfaceRow"));
-
-/**
- * An A2UI surface draws only while the A2UI chat surfaces beta is on. Off (or
- * before settings load), it is the one-line row with its title and the A2UI
- * code is never loaded, so switching the beta off turns it fully off.
- */
-function A2uiActivity({
-	activity,
-	repeats,
-	surface,
-}: {
-	activity: ConversationActivity;
-	repeats?: readonly ConversationActivity[];
-	surface: A2uiRef;
-}) {
-	const { settings } = useSettings();
-	if (!settings?.a2uiChat) return <GenericActivityRow activity={activity} repeats={repeats} />;
-	return (
-		<Suspense fallback={null}>
-			<A2uiSurfaceRow activityId={activity.id} surface={surface} />
-		</Suspense>
-	);
-}
 
 /**
  * One activity, routed to the renderer for its kind.
@@ -3053,7 +3028,11 @@ export const ActivityRow = memo(function ActivityRow({
 			{renderRef ? <RenderFrame render={renderRef} /> : mediaRef ? <InlineMedia media={mediaRef} /> : <ReportedArtifactRow artifact={artifactRef!} />}
 		</div>
 	);
-	else if (a2uiRef) content = <A2uiActivity activity={activity} repeats={repeats} surface={a2uiRef} />;
+	else if (a2uiRef) content = (
+		<Suspense fallback={null}>
+			<A2uiSurfaceRow activityId={activity.id} surface={a2uiRef} />
+		</Suspense>
+	);
 	else content = <GenericActivityRow activity={activity} repeats={repeats} />;
 
 	if (!toolActivity) return content;
