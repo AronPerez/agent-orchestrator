@@ -8,13 +8,13 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
-// SwarmGoalHolders returns every session that held the goal's turn or a retry of it.
-func (s *Store) SwarmGoalHolders(ctx context.Context, turnID string) ([]domain.SessionID, error) {
-	holders, err := s.qr.SelectSwarmGoalHolders(ctx, turnID)
+// SwarmGoalLineage returns the goal's turn and every retry of it.
+func (s *Store) SwarmGoalLineage(ctx context.Context, turnID string) ([]string, error) {
+	turns, err := s.qr.SelectSwarmGoalLineage(ctx, turnID)
 	if err != nil {
-		return nil, errors.Errorf("read the holders of goal turn %s: %w", turnID, err)
+		return nil, errors.Errorf("read the retries of goal turn %s: %w", turnID, err)
 	}
-	return holders, nil
+	return turns, nil
 }
 
 // SwarmFeedRows returns the newest entries of each source that query selects, up

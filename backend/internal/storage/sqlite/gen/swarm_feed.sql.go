@@ -389,35 +389,33 @@ func (q *Queries) SelectSwarmFeedSteers(ctx context.Context, arg SelectSwarmFeed
 	return items, nil
 }
 
-const selectSwarmGoalHolders = `-- name: SelectSwarmGoalHolders :many
+const selectSwarmGoalLineage = `-- name: SelectSwarmGoalLineage :many
 
 WITH RECURSIVE goal(id) AS (
     SELECT CAST(?1 AS TEXT)
     UNION
     SELECT t.id FROM conversation_turns AS t JOIN goal ON t.retry_of_turn_id = goal.id
 )
-SELECT DISTINCT t.handled_by_session_id
-FROM goal CROSS JOIN conversation_turns AS t ON t.id = goal.id
-ORDER BY t.handled_by_session_id
+SELECT CAST(goal.id AS TEXT) FROM goal ORDER BY goal.id
 `
 
 // The feed of one swarm: what its sessions said to each other. Each query reads one
 // source, newest first, from after the entry named by after_at and after_id. The
 // literal before each id is the prefix the entry carries.
-// Every session that held the goal's turn or a retry of it.
-func (q *Queries) SelectSwarmGoalHolders(ctx context.Context, turnID string) ([]domain.SessionID, error) {
-	rows, err := q.db.QueryContext(ctx, selectSwarmGoalHolders, turnID)
+// The goal's turn and every retry of it.
+func (q *Queries) SelectSwarmGoalLineage(ctx context.Context, turnID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmGoalLineage, turnID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []domain.SessionID{}
+	items := []string{}
 	for rows.Next() {
-		var handled_by_session_id domain.SessionID
-		if err := rows.Scan(&handled_by_session_id); err != nil {
+		var goal_id string
+		if err := rows.Scan(&goal_id); err != nil {
 			return nil, err
 		}
-		items = append(items, handled_by_session_id)
+		items = append(items, goal_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

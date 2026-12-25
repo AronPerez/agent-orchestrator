@@ -2,16 +2,14 @@
 -- source, newest first, from after the entry named by after_at and after_id. The
 -- literal before each id is the prefix the entry carries.
 
--- name: SelectSwarmGoalHolders :many
--- Every session that held the goal's turn or a retry of it.
+-- name: SelectSwarmGoalLineage :many
+-- The goal's turn and every retry of it.
 WITH RECURSIVE goal(id) AS (
     SELECT CAST(sqlc.arg(turn_id) AS TEXT)
     UNION
     SELECT t.id FROM conversation_turns AS t JOIN goal ON t.retry_of_turn_id = goal.id
 )
-SELECT DISTINCT t.handled_by_session_id
-FROM goal CROSS JOIN conversation_turns AS t ON t.id = goal.id
-ORDER BY t.handled_by_session_id;
+SELECT CAST(goal.id AS TEXT) FROM goal ORDER BY goal.id;
 
 -- name: SelectSwarmFeedMessages :many
 SELECT m.id, m.created_at, m.sender_session_id, t.handled_by_session_id,

@@ -2,6 +2,7 @@ package swarm_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -344,4 +345,96 @@ func TestASwarmFeedMarksAStartedWorkerGivenOtherWork(t *testing.T) {
 	if got := lines(w.feed("", 0).Entries); !slices.Contains(got, "report tester> testing [checkpoint]") {
 		t.Fatalf("work given after the end marked the worker: %q", got)
 	}
+}
+
+// steer puts a message into a worker's running turn, from a session or a person.
+func (w *world) steer(to, from domain.SessionID, turn, id, text string) {
+	w.t.Helper()
+	detail := map[string]any{"event": "steer", "text": text}
+	if from != "" {
+		detail["senderSessionId"] = from
+	}
+	w.activity(to, turn, id, domain.ActivityKindSystem, domain.ActivityStatusCompleted, "steer", "", detail)
+}
+
+func TestATaskSteeredIntoAWorkerIsOtherWork(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	outsider := w.session("shop", domain.KindOrchestrator, "outsider")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	builder := w.spawn("shop", domain.KindWorker, "builder", boss)
+	tester := w.spawn("shop", domain.KindWorker, "tester", boss)
+	n := int64(5)
+	for _, worker := range []domain.SessionID{builder, tester} {
+		w.store.usage[worker] = []domain.UsageModelAggregate{{ModelID: "model-a", Tokens: domain.UsageTokenMetrics{InputTokens: &n, CachedInputTokens: &n, OutputTokens: &n}}}
+	}
+	w.say(boss, builder, "build", "build it")
+	w.run("build")
+	w.say(boss, tester, "test", "test it")
+	w.run("test")
+	w.steer(builder, outsider, "build", "from-outside", "and this too")
+	w.steer(tester, boss, "test", "from-boss", "the blue one")
+	w.steer(tester, "", "test", "from-person", "typed by the person")
+	w.swarmOf(boss, builder, tester)
+
+	wantLines(t, w.feed("", 0).Entries,
+		"message boss>builder build it (other work?)",
+		"message boss>tester test it",
+		"message boss>tester the blue one",
+	)
+	for _, worker := range w.only().Workers {
+		var want []domain.SwarmInexactReason
+		if worker.SessionID == builder {
+			want = []domain.SwarmInexactReason{domain.SwarmInexactOtherWork}
+		}
+		if worker.Usage == nil || !slices.Equal(worker.Usage.InexactReasons, want) {
+			t.Errorf("%s totals = %+v, want reasons %v", worker.Name, worker.Usage, want)
+		}
+	}
+}
+
+func TestTheOrchestratorsOwnAsksOutsideItsGoalAreMarked(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	builder := w.spawn("shop", domain.KindWorker, "builder", boss)
+	w.say(boss, builder, "build", "build it")
+	ask := func(turn, text string) {
+		w.activity(boss, turn, "ask-"+turn, domain.ActivityKindApproval, domain.ActivityStatusPending, text, "req-"+turn, nil)
+	}
+	ask("goal", "in the goal?")
+	w.report(boss, "", "rpt_goal", domain.ReportCheckpoint, "planning")
+	w.swarmOf(boss, builder)
+	w.settle("goal", domain.TurnStateFailed)
+	_, err := w.store.AppendRetryUserMessage(w.ctx, w.convs[boss], boss, "generation",
+		domain.ConversationMessage{ID: "message-again", ClientMessageID: "again", Role: domain.MessageRoleUser, Origin: domain.MessageOriginDaemon, Text: "do goal"},
+		"again", "goal", w.tick())
+	w.must(err)
+	w.run("again")
+	ask("again", "in the retry?")
+	w.settle("again", domain.TurnStateCompleted)
+	_, err = w.message(boss, "second", domain.ConversationMessage{Text: "a second goal"})
+	w.must(err)
+	w.run("second")
+	ask("second", "about the second goal?")
+	w.report(boss, "", "rpt_second", domain.ReportCheckpoint, "on the second")
+	w.report(builder, boss, "rpt_back", domain.ReportDone, "built")
+
+	want := []string{
+		"message boss>builder build it",
+		"question boss> in the goal? [pending]",
+		"report boss> planning [checkpoint]",
+		"question boss> in the retry? [pending]",
+		"question boss> about the second goal? [pending] (other work?)",
+		"report boss> on the second [checkpoint] (other work?)",
+		"report builder>boss built [done]",
+	}
+	wantLines(t, w.feed("", 0).Entries, want...)
+
+	// A switch to terminal mode ends the live status; the stored turns still answer.
+	w.store.terminal[boss] = true
+	w.reader.fail[boss] = errors.New("SESSION_MODE_MISMATCH")
+	wantLines(t, w.feed("", 0).Entries, want...)
 }

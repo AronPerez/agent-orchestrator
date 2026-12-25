@@ -60,7 +60,7 @@ type Store interface {
 	ListPRsBySession(ctx context.Context, id domain.SessionID) ([]domain.PullRequest, error)
 	ListUsageModelAggregates(ctx context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error)
 	ListBacklogTasks(ctx context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error)
-	SwarmGoalHolders(ctx context.Context, turnID string) ([]domain.SessionID, error)
+	SwarmGoalLineage(ctx context.Context, turnID string) ([]string, error)
 	SwarmFeedRows(ctx context.Context, query domain.SwarmFeedQuery) ([]domain.SwarmFeedEntry, error)
 	GetProject(ctx context.Context, id string) (domain.ProjectRecord, bool, error)
 }
