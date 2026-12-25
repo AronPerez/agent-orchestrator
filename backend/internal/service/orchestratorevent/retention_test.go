@@ -170,15 +170,14 @@ func TestRetentionKeepsTheLatestReportOfAnOpenSession(t *testing.T) {
 	}
 }
 
-func TestRetentionKeepsTheLastDoneReportOfAnEndedSession(t *testing.T) {
+func TestRetentionKeepsTheLastDoneReportOfEverySession(t *testing.T) {
 	f := newFlow(t)
 	finished, unfinished, open := f.session(domain.KindWorker), f.session(domain.KindWorker), f.session(domain.KindWorker)
 	pr := domain.ReportOutput{Kind: domain.ReportOutputPRCreated, Reference: "https://github.com/example/repo/pull/1"}
 	first := f.deliveredAs(finished, domain.ReportDone, "first result")
 	result := f.deliveredAs(finished, domain.ReportDone, "final result", pr)
-	after := f.delivered(finished, "tidying up")
 	dropped := f.delivered(unfinished, "gave up")
-	superseded := f.deliveredAs(open, domain.ReportDone, "done once")
+	standing := f.deliveredAs(open, domain.ReportDone, "done once")
 	current := f.delivered(open, "working again")
 	f.end(finished)
 	f.end(unfinished)
@@ -192,10 +191,10 @@ func TestRetentionKeepsTheLastDoneReportOfAnEndedSession(t *testing.T) {
 	if got := f.get(result.ID).Outputs; !slices.Equal(got, []domain.ReportOutput{pr}) {
 		t.Fatalf("outputs of the result = %v", got)
 	}
-	if !f.exists(current.ID) {
-		t.Fatal("deleted the open session's latest report")
+	if !f.exists(current.ID) || !f.exists(standing.ID) {
+		t.Fatalf("open session: latest report kept=%v, last done report kept=%v", f.exists(current.ID), f.exists(standing.ID))
 	}
-	for _, rec := range []domain.ReportRecord{first, after, dropped, superseded} {
+	for _, rec := range []domain.ReportRecord{first, dropped} {
 		if f.exists(rec.ID) {
 			t.Fatalf("kept an old report: %s", rec.Note)
 		}
@@ -205,6 +204,58 @@ func TestRetentionKeepsTheLastDoneReportOfAnEndedSession(t *testing.T) {
 	}
 	if f.exists(result.ID) {
 		t.Fatal("the deleted session's result is still there")
+	}
+}
+
+func TestRetentionKeepsAResultThroughLaterWorkAndTheEnd(t *testing.T) {
+	f := newFlow(t)
+	worker := f.session(domain.KindWorker)
+	result := f.deliveredAs(worker, domain.ReportDone, "finished")
+	f.delivered(worker, "one more look")
+	f.now = f.now.Add(61 * 24 * time.Hour)
+	r := NewRetention(f.store, f.coordinator.Exclusive, nil, nil)
+	if err := r.Run(f.ctx, f.projects(), f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.end(worker)
+	if err := r.Run(f.ctx, f.projects(), f.now.Add(RetentionInterval)); err != nil {
+		t.Fatal(err)
+	}
+	if !f.exists(result.ID) {
+		t.Fatal("the session ended without a new done report and its result is gone")
+	}
+}
+
+func TestRetentionKeepsAnOvertakenResultMarkedAsOvertaken(t *testing.T) {
+	f := newFlow(t)
+	overtaken, standing := f.session(domain.KindWorker), f.session(domain.KindWorker)
+	result := f.deliveredAs(overtaken, domain.ReportDone, "finished")
+	between := f.delivered(overtaken, "started again")
+	newest := f.delivered(overtaken, "still at it")
+	earlier := f.delivered(standing, "on the way")
+	final := f.deliveredAs(standing, domain.ReportDone, "finished")
+	f.end(overtaken)
+	f.end(standing)
+	f.now = f.now.Add(61 * 24 * time.Hour)
+	if err := NewRetention(f.store, f.coordinator.Exclusive, nil, nil).Run(f.ctx, f.projects(), f.now); err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []domain.ReportRecord{result, newest, final} {
+		if !f.exists(rec.ID) {
+			t.Fatalf("deleted a kept report: %s", rec.Note)
+		}
+	}
+	for _, rec := range []domain.ReportRecord{between, earlier} {
+		if f.exists(rec.ID) {
+			t.Fatalf("kept an old report: %s", rec.Note)
+		}
+	}
+	got, err := f.store.ListLatestDoneReportsForSessions(f.ctx, []domain.SessionID{overtaken, standing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[overtaken].ID != result.ID || !got[overtaken].Superseded || got[standing].ID != final.ID || got[standing].Superseded {
+		t.Fatalf("results = %+v, want only the one with later work superseded", got)
 	}
 }
 
