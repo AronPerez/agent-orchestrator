@@ -5,7 +5,7 @@ import { setSwarmSuggestedFor, setSwarmWorkers, useSwarmStore, type SwarmWorker 
 
 // Asking the service for workers for a box's goal. A box is known by its draft's
 // id and has at most one run going. What must outlive the window, the rows and
-// the goal they were suggested for, is in swarm-request.
+// what they were suggested for, is in swarm-request.
 
 /** A run by itself starts once nothing was typed for this long. */
 export const SUGGEST_AFTER_MS = 1500;
@@ -41,6 +41,9 @@ export function suggestionGoal(text: string): string {
 	const goal = text.trim();
 	return /^\/(clear|model|compact)(\s|$)/.test(goal) ? "" : goal;
 }
+
+/** What rows are suggested for: the project asked, on its host, and the goal. */
+export const suggestedKey = (hostId: string | undefined, projectId: string, goal: string) => JSON.stringify([hostId ?? "", projectId, goal]);
 
 /** The request is closed, which ends the run; its answer is never used. */
 function abort(draftId: string) {
@@ -133,7 +136,7 @@ export async function suggestWorkers(draftId: string, { hostId, projectId, editi
 				const rows = useSwarmStore.getState().workers[draftId] ?? [];
 				onLanding();
 				setSwarmWorkers(draftId, mergeSuggestions(rows, suggestions, editingRow()));
-				setSwarmSuggestedFor(draftId, goal);
+				setSwarmSuggestedFor(draftId, suggestedKey(hostId, projectId, goal));
 				set("running", draftId, undefined);
 				set("landed", draftId, suggestions.length);
 				return;

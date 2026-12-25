@@ -268,6 +268,29 @@ describe("a run by itself", () => {
 		expect(button("Suggest workers")).toBeInTheDocument();
 	});
 
+	it("offers Suggest again in another project, whose rows were made for the first", async () => {
+		const { user } = renderPage();
+		await suggested(user);
+		expect(suggestionButtons()).toEqual([]);
+
+		await press(user, "Other project");
+		expect(tasks()).toEqual([PRINT.task, TESTS.task]);
+		expect(suggestionButtons()).toEqual(["Suggest again"]);
+		await wait();
+		expect(asks()).toHaveLength(1);
+
+		// Back in the project they were made for, they fit again.
+		await press(user, "Other project");
+		expect(suggestionButtons()).toEqual([]);
+
+		await press(user, "Other project");
+		await press(user, "Suggest again");
+		expect(lastAsk()).toMatchObject({ projectId: "proj-2", goal: GOAL });
+		await lastAsk().answer(DOCS);
+		expect(tasks()).toEqual([DOCS.task]);
+		expect(suggestionButtons()).toEqual([]);
+	});
+
 	it("does not start after the chat was switched away and back", async () => {
 		const { user } = renderPage({ text: "" });
 		await turnOn(user);

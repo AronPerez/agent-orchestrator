@@ -5,7 +5,7 @@ import { useLatestCallback } from "../../hooks/useStable";
 import { LoaderCircle, WandSparkles } from "../app-icons";
 import { Button } from "../ui/button";
 import { useSwarmStore, type SwarmWorker } from "./swarm-request";
-import { disarmSuggestions, stopSuggesting, SUGGEST_AFTER_MS, suggestionGoal, suggestWorkers, useSuggestionStore } from "./worker-suggestions";
+import { disarmSuggestions, stopSuggesting, SUGGEST_AFTER_MS, suggestedKey, suggestionGoal, suggestWorkers, useSuggestionStore } from "./worker-suggestions";
 
 const NO_WORKERS: SwarmWorker[] = [];
 
@@ -61,8 +61,8 @@ export function SwarmSuggest({ draftId, hostId, projectId, limited, editingRow, 
 		// The text, so that every key starts the wait over.
 	}, [coming, text, draftId, run]);
 
-	// Nothing shows ahead of a run by itself, nor over rows that still fit the goal.
-	const shown = usable && (running || (goal !== "" && !coming && (workers.length === 0 || ended || suggestedFor !== goal)));
+	// Nothing shows ahead of a run by itself, nor over rows that still fit the goal and project.
+	const shown = usable && (running || (goal !== "" && !coming && (workers.length === 0 || ended || suggestedFor !== suggestedKey(hostId, projectId, goal))));
 	const again = suggestedFor !== undefined && workers.length > 0;
 	return (
 		<>

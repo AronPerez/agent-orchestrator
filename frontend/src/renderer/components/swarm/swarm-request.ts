@@ -26,7 +26,7 @@ export type SwarmStart = {
 	/** The writing box's text at this press: the goal. */
 	draftText: string;
 	workers: SwarmWorker[];
-	/** The goal those rows were last suggested for, put back with them. */
+	/** What those rows were last suggested for, put back with them. */
 	suggestedFor?: string;
 	files: SwarmFile[];
 	/** The box's own staged files, put back if nothing is sent. */
@@ -105,7 +105,7 @@ type SwarmState = {
 	on: Record<string, true>;
 	/** Each box's requested workers, by its draft's id, kept the same way. */
 	workers: Record<string, SwarmWorker[]>;
-	/** By draft id, the goal its rows were last suggested for, kept the same way. */
+	/** By draft id, the project and goal its rows were last suggested for, kept the same way. */
 	suggestedFor: Record<string, string>;
 	/**
 	 * By a chat's UI key, the goal started there in this window whose first worker
@@ -231,9 +231,9 @@ export function setSwarmWorkers(draftId: string, workers: SwarmWorker[]) {
 	writeJson(WORKERS_STORAGE_KEY, useSwarmStore.getState().workers);
 }
 
-export function setSwarmSuggestedFor(draftId: string, goal: string | undefined) {
-	if (useSwarmStore.getState().suggestedFor[draftId] === goal) return;
-	setEntry("suggestedFor", draftId, goal);
+export function setSwarmSuggestedFor(draftId: string, key: string | undefined) {
+	if (useSwarmStore.getState().suggestedFor[draftId] === key) return;
+	setEntry("suggestedFor", draftId, key);
 	writeJson(SUGGESTED_FOR_STORAGE_KEY, useSwarmStore.getState().suggestedFor);
 }
 
