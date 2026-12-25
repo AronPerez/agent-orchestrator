@@ -184,7 +184,8 @@ const agentId = (label: string) => Object.entries(AGENT_LABELS).find(([, known])
 
 /** A recorded goal as the person wrote it, and the workers they asked for. */
 export function recordedGoal(goal: string): { text: string; workers: { agent: string; task: string }[] } {
-	const body = stagedAttachmentParts(goal).body;
+	// A goal that was only images keeps no words, so its list can start the message.
+	const body = `\n\n${stagedAttachmentParts(goal).body}`;
 	const at = body.lastIndexOf(`\n\n${REQUESTED_WORKERS_HEADING}\n`);
 	if (at < 0) return { text: body.trim(), workers: [] };
 	// One numbered line a worker; a task's further lines are indented.

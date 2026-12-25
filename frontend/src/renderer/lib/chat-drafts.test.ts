@@ -30,6 +30,7 @@ import {
 	prepareChatInlineEditDelivery,
 	readChatSessionDraft,
 	restoreUnsentChatComposerDelivery,
+	returnUnsentChatComposerDelivery,
 	reviveUnsentChatComposerDelivery,
 	subscribeChatDraftRuntime,
 	writeChatAttachments,
@@ -180,6 +181,20 @@ describe("optimistic composer drafts", () => {
 			expect(restored.delivery).toEqual(prepared.mutation);
 			if (kind === "reset") expect(restored.resetContext).toBe(true);
 		}
+	});
+
+	it("returns a send that never left to the box, above what was typed since", () => {
+		const storage = new MemoryStorage();
+		const prepared = prepareChatComposerDelivery("unsent", input, storage);
+		if (!prepared.ok) throw new Error("Failed to prepare test delivery");
+		writeChatComposerText("unsent", "next draft", storage);
+		writeChatAttachments("unsent", [next], storage);
+		expect(returnUnsentChatComposerDelivery("unsent", "another-send", storage).ok).toBe(false);
+		expect(readChatSessionDraft("unsent", storage).composer.delivery).toEqual(prepared.mutation);
+		expect(returnUnsentChatComposerDelivery("unsent", input.clientMessageId, storage).ok).toBe(true);
+		const returned = readChatSessionDraft("unsent", storage).composer;
+		expect(returned).toMatchObject({ text: `${input.composerText}\n\nnext draft`, attachments: [sent, next] });
+		expect(returned.delivery).toBeUndefined();
 	});
 
 	it("keeps the editable draft intact when optimistic preparation cannot persist", () => {

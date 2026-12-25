@@ -19,6 +19,8 @@ export type SwarmDaemon = {
 	onRecordRead?: () => void;
 	/** Paths handed out so far, so a second staging gets new ones. */
 	staged: number;
+	/** What a staged file's name starts with; the service's own start with "attachment". */
+	stagedName: string;
 	activities: Record<string, Array<Record<string, unknown>>>;
 	turns: Record<string, Array<Record<string, unknown>>>;
 	/** Every chat page says there is more history before it, as a very busy chat does. */
@@ -49,7 +51,7 @@ export type SwarmDaemon = {
 
 export function resetSwarmDaemon(daemon: SwarmDaemon) {
 	Object.assign(daemon, {
-		calls: [], chats: {}, records: {}, swarms: [], recordRoute: "ok", onRecordRead: undefined, staged: 0, activities: {}, turns: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, holdSpawn: false, stageFails: false, holdTask: false, unreadable: [], terminated: [],
+		calls: [], chats: {}, records: {}, swarms: [], recordRoute: "ok", onRecordRead: undefined, staged: 0, stagedName: "new", activities: {}, turns: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, holdSpawn: false, stageFails: false, holdTask: false, unreadable: [], terminated: [],
 		capabilities: [], send: "accept", onSend: undefined, answer: undefined, suggestions: undefined, holdSuggestions: false,
 		task: { status: "running", reason: "", sessionIds: ["orch-1"] }, taskRefusal: undefined,
 	} satisfies { [K in keyof Required<SwarmDaemon>]: SwarmDaemon[K] });
@@ -71,7 +73,9 @@ export function swarmClient(daemon: SwarmDaemon) {
 				const { clientMessageId = "", sessionId: chat, state } = options.params?.query ?? {};
 				if (chat) {
 					const own = daemon.swarms.filter((swarm) => [swarm.startedInSessionId, swarm.recipientSessionId, swarm.sentToSessionId].includes(chat));
-					return { data: { swarms: own.filter((swarm) => !state || swarm.state === state) }, response: { status: 200 } };
+					const live = (swarm: Swarm) => swarm.state === "open" || swarm.workers.some((worker) => worker.state === "working");
+					const asked = own.filter((swarm) => (!state || (state === "active" ? live(swarm) : swarm.state === state)) && (!clientMessageId || swarm.clientMessageId === clientMessageId));
+					return { data: { swarms: asked }, response: { status: 200 } };
 				}
 				const holder = daemon.records[clientMessageId];
 				return { data: { swarms: holder ? [{ clientMessageId, orchestratorSessionId: holder }] : [] }, response: { status: 200 } };
@@ -102,7 +106,7 @@ export function swarmClient(daemon: SwarmDaemon) {
 			if (path === "/api/v1/sessions/{sessionId}/attachments") {
 				if (daemon.stageFails) return { error: { code: "ATTACHMENT_TOO_LARGE", message: "Too large" }, response: { status: 413 } };
 				const files = body.attachments as unknown[];
-				return { data: { paths: files.map(() => `.ao/attachments/new-${++daemon.staged}.png`) }, response: { status: 200 } };
+				return { data: { paths: files.map(() => `.ao/attachments/${daemon.stagedName}-${++daemon.staged}.png`) }, response: { status: 200 } };
 			}
 			if (path === "/api/v1/sessions/{sessionId}/attachments/leases") return { data: { missing: [] }, response: { status: 200 } };
 			if (path === "/api/v1/projects/{id}/worker-suggestions") {

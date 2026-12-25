@@ -55,6 +55,35 @@ test("ordinary Chat readiness leaves an editable draft until a new explicit send
 	}
 });
 
+for (const followUp of ["", "Keep the old order"]) {
+	test(`a reload while a send waits for its project leaves an unsent, editable draft${followUp ? " with what was typed since" : ""} @T0`, async ({ page, baseURL }) => {
+		const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, holdProject: true });
+		try {
+			fixture.releasePermissions();
+			await expect.poll(() => fixture.projectLoaded).toBe(true);
+			await fixture.task.fill("Add a size filter");
+			await expect(fixture.sendButton).toBeEnabled();
+			await fixture.task.press("Enter");
+			await expect(fixture.task).not.toContainText("Add a size filter");
+			if (followUp) await fixture.task.fill(followUp);
+			await page.reload();
+			await expect(fixture.task).toContainText("Add a size filter");
+			await expect(fixture.task).toContainText(followUp);
+			await expect(fixture.task).toHaveAttribute("contenteditable", "true");
+			await expect(page.getByRole("button", { name: "Retry message safely", exact: true })).toHaveCount(0);
+			expect(fixture.requests).toHaveLength(0);
+			fixture.releaseProject();
+			await expect(fixture.sendButton).toBeEnabled();
+			await fixture.sendButton.click();
+			await expect.poll(() => fixture.requests.length).toBe(1);
+			expect(fixture.requests[0]).toMatchObject({ brief: followUp ? `Add a size filter\n\n${followUp}` : "Add a size filter" });
+			expect(fixture.pageErrors).toEqual([]);
+		} finally {
+			fixture.releaseProject();
+		}
+	});
+}
+
 test("ordinary Chat retry details must be saved before the first launch @T0", async ({ page, baseURL }, info) => {
 	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
 	fixture.releasePermissions();
