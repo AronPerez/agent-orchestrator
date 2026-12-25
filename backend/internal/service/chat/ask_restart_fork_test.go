@@ -3,6 +3,7 @@ package chat_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -338,5 +339,127 @@ func TestAQuestionOfAReplacedOrchestratorStaysClosedAfterARestart(t *testing.T) 
 	}
 	if got, _ := after.request(t, own); got != domain.ActivityStatusPending || !after.svc.CanAnswer(replacement.ID, own) {
 		t.Errorf("the new orchestrator's own question is %s, answerable %v", got, after.svc.CanAnswer(replacement.ID, own))
+	}
+}
+
+// A switch to another agent or account goes on with a question open when it is
+// forced. The agent that takes over must not be given an answer to it, neither
+// at once nor after a restart.
+func TestAQuestionOpenAtASwitchExpires(t *testing.T) {
+	ctx := context.Background()
+	question := askuser.Question{Question: "Which first?"}
+	attach := func(t *testing.T, st *sqlite.Store, name string, conv ports.ChatConversation) *harness {
+		t.Helper()
+		record, _, err := st.GetSession(ctx, testSession)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids atomic.Int32
+		svc := chatsvc.New(chatsvc.Options{
+			Store: st, Reader: fullSnapshotReader(st), Sessions: st,
+			Drivers: fakeRegistry{driver: fakeDriver{conv: conv}}, Log: slog.New(slog.DiscardHandler),
+			NewID: func() string { return fmt.Sprintf("%s-%d", name, ids.Add(1)) },
+		})
+		t.Cleanup(func() { svc.StopAll(context.Background()) })
+		ctrl, err := svc.Start(ctx, chatsvc.StartConfig{
+			SessionID: testSession, ProjectID: testProject, Harness: record.Harness,
+			WorkspacePath: t.TempDir(), ProviderConversationID: record.Metadata.ProviderConversationID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &harness{st: st, ctrl: ctrl, svc: svc}
+	}
+	forced := func(t *testing.T, svc *chatsvc.Service, reset bool) {
+		t.Helper()
+		result, err := svc.SwitchProviderReport(ctx, testSession, domain.ProviderSwitchRequest{
+			TargetHarness: domain.HarnessClaudeCode, IdempotencyKey: "forced", Force: true, ResetContext: reset,
+		})
+		if err != nil || !result.FailedApprovals {
+			t.Fatalf("forced switch = %+v, %v, want it to report the closed question", result, err)
+		}
+	}
+	// Each leaves a question open, switches, and returns the chat on the new agent.
+	for name, switched := range map[string]func(t *testing.T) (*harness, string){
+		"agent": func(t *testing.T) (*harness, string) {
+			h, _, _ := newEditHarness(t, false)
+			request := h.leaveOpen(t, question)
+			forced(t, h.svc, false)
+			return h, request
+		},
+		"agent, starting afresh": func(t *testing.T) (*harness, string) {
+			h, _, _ := newEditHarness(t, false)
+			request := h.leaveOpen(t, question)
+			forced(t, h.svc, true)
+			return h, request
+		},
+		"agent that had exited": func(t *testing.T) (*harness, string) {
+			h, _, _ := newEditHarness(t, false)
+			request := h.leaveOpen(t, question)
+			svc, _ := coldSwitchAfterDaemonRestart(t, h)
+			forced(t, svc, false)
+			return &harness{st: h.st, ctrl: h.ctrl, svc: svc}, request
+		},
+		"agent that had exited, with a message waiting": func(t *testing.T) (*harness, string) {
+			h, _, _ := newEditHarness(t, false)
+			for _, text := range []string{"go", "waits"} {
+				if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: text, ClientMessageID: text, Origin: domain.MessageOriginHuman}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			request := h.leaveOpen(t, question)
+			h.conv.emit(
+				ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-1"},
+				ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateFailed, Err: errors.New(timedUsageLimit)},
+			)
+			h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+				states := turnStateByText(t, s)
+				return states["go"] == domain.TurnStateFailed && states["waits"] == domain.TurnStateQueued
+			})
+			svc, _ := coldSwitchAfterDaemonRestart(t, h)
+			if keep, err := svc.HeldQueueMayStay(ctx, h.ctrl.ConversationID()); err != nil || !keep {
+				t.Fatalf("the switch keeps the message = %v, %v, so this test shows nothing", keep, err)
+			}
+			forced(t, svc, false)
+			return &harness{st: h.st, ctrl: h.ctrl, svc: svc}, request
+		},
+		"account": func(t *testing.T) (*harness, string) {
+			h := newHarness(t)
+			request := h.leaveOpen(t, question)
+			if err := h.svc.PrepareChatHandoff(ctx, testSession, domain.SessionInterfaceTransitionInterrupt); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.svc.Stop(ctx, testSession); err != nil {
+				t.Fatal(err)
+			}
+			startAccountMove(t, h.st, testSession, domain.SessionInterfaceTransitionSourceStopped)
+			return attach(t, h.st, "moved", &terminatingConversation{fakeConversation: newFakeConversation()}), request
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, old := switched(t)
+			expired := func(when string, h *harness) {
+				t.Helper()
+				if got, action := h.request(t, old); got != domain.ActivityStatusFailed || action != "" || h.svc.CanAnswer(testSession, old) {
+					t.Errorf("%s the old agent's question is %s as %q, answerable %v, want it expired", when, got, action, h.svc.CanAnswer(testSession, old))
+				}
+			}
+			expired("after the switch", h)
+			current, err := h.svc.Controller(testSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			own := (&harness{ctrl: current}).leaveOpen(t, question)
+			h.svc.StopAll(ctx)
+
+			agent := keptAgent()
+			agent.providerConversationID = current.ProviderConversationID()
+			after := attach(t, h.st, "after", agent)
+			expired("after the restart", after)
+			if got, _ := after.request(t, own); got != domain.ActivityStatusPending || !after.svc.CanAnswer(testSession, own) {
+				t.Errorf("the new agent's own question is %s, answerable %v", got, after.svc.CanAnswer(testSession, own))
+			}
+			assertNothingSent(t, agent.fakeConversation)
+		})
 	}
 }
