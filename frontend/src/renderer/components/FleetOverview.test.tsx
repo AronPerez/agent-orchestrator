@@ -2567,6 +2567,29 @@ describe("Fleet map menu", () => {
 			expectWarning("Old Mac · Offline");
 		});
 
+		it("on a project's own tab names a machine that refused access and lost what was saved from it", async () => {
+			const { rerender } = render(view({ remoteWorkspaces: [inRelease], scope: store }));
+			await chooseStatus("Needs you");
+			expect(clear()).toBeInTheDocument();
+			rerender(view({ remoteHosts: refused, scope: store }));
+			expectWarning("Old Mac · Access rejected");
+			await chooseTeam("Receipts");
+			expectWarning("Old Mac · Access rejected");
+		});
+
+		it.each<[string, string, Partial<Parameters<typeof FleetOverview>[0]>]>([
+			["is still being read", "Checking…", {}],
+			["could not be read", "Could not load saved hosts.", { remoteHostsFailed: true }],
+		])("gives no all-clear, on the page or a project's tab, while the list of saved machines %s", async (_, warning, unread) => {
+			const { rerender } = render(view({ remoteHosts: [], remoteHostsLoaded: false, ...unread }));
+			await chooseStatus("Needs you");
+			expectWarning(warning);
+			rerender(view({ remoteHosts: [], remoteHostsLoaded: false, ...unread, scope: store }));
+			expectWarning(warning);
+			rerender(view({ remoteHosts: [] }));
+			expect(clear()).toBeInTheDocument();
+		});
+
 		it.each<[string, Partial<Parameters<typeof FleetOverview>[0]>]>([
 			["its board cannot refresh it", { remoteProjectFailed: true }],
 			["only the shell's lists fail", { remoteFailedHostIds: ["old-mac"] }],

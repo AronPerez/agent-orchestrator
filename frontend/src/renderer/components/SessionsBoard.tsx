@@ -522,6 +522,8 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 					searchInputRef={searchInputRef}
 					ref={fleetRef}
 					remoteHosts={fleetRemoteHosts}
+					remoteHostsLoaded={shell?.remoteHostsSettled}
+					remoteHostsFailed={shell?.remoteHostsFailed}
 					remoteWorkspaces={fleetRemoteWorkspaces}
 					remoteFailedHostIds={shell?.remoteFailedHostIds}
 					remoteLoadedProjectHostIds={shell?.remoteLoadedProjectHostIds}

@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installFakeAgent, installFakeBridge } from "./support/fake-bridge";
 import { installSessionGoals } from "./support/session-goals";
 
@@ -1027,4 +1027,84 @@ test("Show in Fleet returns to the remote card with local duplicate present @T0"
 	await expect(page).toHaveURL(/#\/fleet$/);
 	await expectReturned();
 	expect(sent).toEqual([]);
+});
+
+test.describe("Needs you while another machine's waiting worker cannot be read", () => {
+	type Machines = { list: "ok" | "fails"; connect: "ok" | "refused" };
+	const machines = (page: Page, next: Partial<Machines>) => page.evaluate((change) => {
+		Object.assign((window as unknown as { machines: Machines }).machines, change);
+		window.dispatchEvent(new Event("ao:remote-hosts-changed"));
+	}, next);
+
+	test.beforeEach(async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+		await installFakeAgent(page, { projectId: "store", projectName: "store", orchestrator: { mode: "chat" }, workers: [{ id: "store-216", mode: "chat", parentSessionId: "store-orchestrator", title: "Fix checkout timeout", status: "working", activity: "active" }] });
+		const now = new Date().toISOString();
+		const waiting = { id: "store-214", mode: "chat", parentSessionId: "store-orchestrator", projectId: "store", displayName: "Confirm tax rounding", kind: "worker", harness: "codex", status: "needs_input", activity: { state: "waiting_input", lastActivityAt: now }, parentHostId: "h_local", isTerminated: false, createdAt: now, updatedAt: now, prs: [] };
+		await page.route("http://127.0.0.1:8080/api/v1/identity", (route) => route.fulfill({ json: { hostId: "h_local" } }));
+		await page.route("**/box/api/v1/**", (route) => {
+			const { pathname } = new URL(route.request().url());
+			if (pathname.endsWith("/projects")) return route.fulfill({ json: { projects: [{ id: "store", name: "store", path: "/repos/store", kind: "single_repo" }] } });
+			if (pathname.endsWith("/sessions")) return route.fulfill({ json: { sessions: [waiting] } });
+			return route.fulfill({ status: 404, json: {} });
+		});
+	});
+
+	const start = (page: Page, first: Machines) => page.addInitScript((state) => {
+		localStorage.setItem("ao.remoteHosts", "true");
+		const base = `${location.origin}/box`;
+		const machine = { hostId: "build-box", label: "Build Mac", url: base, base };
+		const { ao } = window as unknown as { ao: { remotes: Record<string, unknown> } };
+		Object.assign(window, { machines: state });
+		Object.assign(ao.remotes, {
+			list: async () => {
+				if (state.list === "fails") throw new Error("Error invoking remote method 'remotes:list': SyntaxError: Unexpected end of JSON input");
+				return [machine];
+			},
+			connect: async () => {
+				if (state.connect === "refused") throw new Error(`Error invoking remote method 'remotes:connect': Error: host ${base} is unauthorized`);
+				return machine;
+			},
+		});
+	}, first);
+	const tree = (page: Page) => page.getByRole("tree", { name: "Session hierarchy" });
+	const waitingWorker = (page: Page) => tree(page).getByRole("treeitem", { name: /^Confirm tax rounding,/ });
+	const openNeedsYou = async (page: Page, place: "Fleet page" | "project tab") => {
+		await page.goto(place === "Fleet page" ? "/#/fleet" : "/#/projects/store");
+		if (place === "project tab") await page.getByRole("button", { name: "Fleet", exact: true }).click();
+		await expect(tree(page).getByRole("treeitem", { name: /^Fix checkout timeout,/ })).toBeVisible();
+		await tree(page).click({ button: "right", position: { x: 4, y: 4 } });
+		await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Statuses/ }).click();
+		await page.getByRole("menuitemradio", { name: /^Needs you/ }).click();
+		await expect(page.getByRole("menu")).toHaveCount(0);
+	};
+	const expectNoAllClear = async (page: Page, warning: string) => {
+		const fleet = page.getByRole("region", { name: "Session fleet" });
+		await expect(fleet.getByText(warning, { exact: true })).toBeVisible();
+		await expect(fleet.getByRole("heading", { name: "No sessions here" })).toBeVisible();
+		await expect(fleet.getByText(/Nothing needs you|is working|Confirm tax rounding/)).toHaveCount(0);
+	};
+
+	for (const place of ["Fleet page", "project tab"] as const) {
+		test(`the ${place} says the saved machines could not be read, until they are @T0`, async ({ page }, testInfo) => {
+			await start(page, { list: "fails", connect: "ok" });
+			await openNeedsYou(page, place);
+			await expectNoAllClear(page, "Could not load saved hosts.");
+			await page.screenshot({ path: testInfo.outputPath("machine-list-failed.png") });
+			await machines(page, { list: "ok" });
+			await expect(waitingWorker(page)).toBeVisible();
+		});
+
+		test(`the ${place} names a machine that starts refusing access, until it is let in @T0`, async ({ page }, testInfo) => {
+			await start(page, { list: "ok", connect: "ok" });
+			await openNeedsYou(page, place);
+			await expect(waitingWorker(page)).toBeVisible();
+			await machines(page, { connect: "refused" });
+			await expectNoAllClear(page, "Build Mac · Access rejected");
+			await page.screenshot({ path: testInfo.outputPath("machine-refused.png") });
+			await machines(page, { connect: "ok" });
+			await expect(waitingWorker(page)).toBeVisible();
+		});
+	}
 });

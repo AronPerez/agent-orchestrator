@@ -464,7 +464,7 @@ function ShellLayout() {
 	useSyncNotificationsRevamp();
 	const workspaceQuery = useWorkspaceQuery();
 	const workspaces = workspaceQuery.data ?? [];
-	const { hosts: remoteHosts, listed: remoteHostsListed, settled: remoteHostsSettled, retryNow: retryRemoteHostsNow } = useRemoteHosts();
+	const { hosts: remoteHosts, listed: remoteHostsListed, listFailed: remoteHostsFailed, settled: remoteHostsSettled, retryNow: retryRemoteHostsNow } = useRemoteHosts();
 	useHostUpdatePolling(remoteHosts);
 	useOrchestratorModeHostSync();
 	const remoteHostIdsKey = remoteHosts.map((host) => host.hostId).join("\0");
@@ -1870,6 +1870,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			remoteLoadedProjectHostIds,
 			remoteLoadedSessionHostIds,
 			remoteHostsSettled,
+			remoteHostsFailed,
 			removeProject: stableRemoveProject,
 			retryRemoteHosts: stableRetryRemoteHosts,
 			validateImport: stableValidateImport,
@@ -1883,6 +1884,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			remoteLoadedProjectHostIds,
 			remoteLoadedSessionHostIds,
 			remoteHostsSettled,
+			remoteHostsFailed,
 			stableCloneProject,
 			stableCreateProject,
 			stableInitializeProjectRepository,
