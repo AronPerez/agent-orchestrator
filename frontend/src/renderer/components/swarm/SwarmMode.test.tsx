@@ -17,62 +17,58 @@ const planOption = (currentValue: "agent" | "plan"): ChatConfigOption => ({
 	choices: [{ value: "agent", name: "Agent" }, { value: "plan", name: "Plan" }],
 });
 
-function bar(swarmOn: boolean, props: Partial<Parameters<typeof TurnSettingsBar>[0]>, turnOff = vi.fn()) {
+type LeavePlan = { current: (() => void) | undefined };
+
+function bar(swarmOn: boolean, props: Partial<Parameters<typeof TurnSettingsBar>[0]>, leavePlan: LeavePlan = { current: undefined }, turnOff = vi.fn()) {
 	return (
-		<SwarmModeContext.Provider value={{ on: swarmOn, turnOff }}>
+		<SwarmModeContext.Provider value={{ on: swarmOn, turnOff, leavePlan }}>
 			<TurnSettingsBar models={[]} settings={{}} {...props} />
 		</SwarmModeContext.Provider>
 	);
 }
 
-describe("turning Swarm on", () => {
-	it("switches Plan off", () => {
+// ChatSwarm.test chooses Start swarm in the real box; this is what the row there hands it.
+describe("the way out of Plan that the settings row gives Start swarm", () => {
+	it("switches the chat's own Plan setting off, keeping the other settings", () => {
 		const onChange = vi.fn();
-		const { rerender } = render(bar(false, { settings: { planMode: true, model: "gpt-a" }, onChange }));
+		const leavePlan: LeavePlan = { current: undefined };
+		render(bar(false, { settings: { planMode: true, model: "gpt-a" }, onChange }, leavePlan));
 		expect(onChange).not.toHaveBeenCalled();
 
-		rerender(bar(true, { settings: { planMode: true, model: "gpt-a" }, onChange }));
+		leavePlan.current!();
 
 		expect(onChange).toHaveBeenCalledExactlyOnceWith({ planMode: undefined, model: "gpt-a" });
 	});
 
 	it("leaves a provider's own Plan mode", () => {
 		const onChangeConfigOption = vi.fn();
-		const props = { configOptions: [planOption("plan")], onChangeConfigOption };
-		const { rerender } = render(bar(false, props));
+		const leavePlan: LeavePlan = { current: undefined };
+		render(bar(false, { configOptions: [planOption("plan")], onChangeConfigOption }, leavePlan));
 
-		rerender(bar(true, props));
+		leavePlan.current!();
 
 		expect(onChangeConfigOption).toHaveBeenCalledExactlyOnceWith("mode", { value: "agent" });
 	});
 
-	it("switches Plan off where the box opens with both", () => {
-		const onChange = vi.fn();
+	it("is nothing while Plan is off", () => {
+		const leavePlan: LeavePlan = { current: undefined };
 
-		render(bar(true, { settings: { planMode: true }, onChange }));
+		render(bar(false, { onChange: vi.fn(), configOptions: [planOption("agent")], onChangeConfigOption: vi.fn() }, leavePlan));
 
-		expect(onChange).toHaveBeenCalledExactlyOnceWith({ planMode: undefined });
-	});
-
-	it("changes nothing while Plan is off", () => {
-		const onChange = vi.fn();
-		const onChangeConfigOption = vi.fn();
-		const { rerender } = render(bar(false, { onChange, configOptions: [planOption("agent")], onChangeConfigOption }));
-
-		rerender(bar(true, { onChange, configOptions: [planOption("agent")], onChangeConfigOption }));
-
-		expect(onChange).not.toHaveBeenCalled();
-		expect(onChangeConfigOption).not.toHaveBeenCalled();
+		expect(leavePlan.current).toBeUndefined();
 	});
 
 	// The agent can enter Plan mode on its own; that is nobody choosing, and Send
 	// must not move from the orchestrator back to this agent.
-	it("stays on when Plan comes on by itself", () => {
+	it("is not used by itself, whether Swarm comes on or Plan does", () => {
 		const turnOff = vi.fn();
 		const onChangeConfigOption = vi.fn();
-		const { rerender } = render(bar(true, { configOptions: [planOption("agent")], onChangeConfigOption }, turnOff));
+		const props = (mode: "agent" | "plan") => ({ configOptions: [planOption(mode)], onChangeConfigOption });
+		const { rerender } = render(bar(false, props("plan"), undefined, turnOff));
 
-		rerender(bar(true, { configOptions: [planOption("plan")], onChangeConfigOption }, turnOff));
+		rerender(bar(true, props("plan"), undefined, turnOff));
+		rerender(bar(true, props("agent"), undefined, turnOff));
+		rerender(bar(true, props("plan"), undefined, turnOff));
 
 		expect(turnOff).not.toHaveBeenCalled();
 		expect(onChangeConfigOption).not.toHaveBeenCalled();
@@ -86,7 +82,7 @@ describe("choosing Plan mode in the + menu", () => {
 	])("switches Swarm off with %s", async (_name, props) => {
 		const turnOff = vi.fn();
 		render(
-			<SwarmModeContext.Provider value={{ on: true, turnOff }}>
+			<SwarmModeContext.Provider value={{ on: true, turnOff, leavePlan: { current: undefined } }}>
 				<OptionMenu>
 					<OptionMenuTrigger aria-label="Add">+</OptionMenuTrigger>
 					<OptionMenuContent>

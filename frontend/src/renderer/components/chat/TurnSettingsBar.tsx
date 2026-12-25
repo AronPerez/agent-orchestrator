@@ -443,14 +443,15 @@ export function TurnSettingsBar({
 		if (settings.planMode) onChange?.({ ...settings, planMode: undefined });
 		else if (grouped.executionMode && planLeaveValue) applyOption(grouped.executionMode.id, { value: planLeaveValue });
 	};
-	// Turning Swarm on switches Plan off. Only that change does it: an agent that
-	// enters Plan mode by itself must not move Send back to this chat.
-	const swarmOn = Boolean(swarm?.on);
-	const hadSwarm = useRef(false);
+	// Start swarm calls this. Nothing here reacts to Swarm or Plan changing: an agent
+	// that enters Plan mode by itself must not move Send back to this chat.
+	const planLeaver = swarm?.leavePlan;
 	useEffect(() => {
-		const turnedOn = swarmOn && !hadSwarm.current;
-		hadSwarm.current = swarmOn;
-		if (turnedOn && (settings.planMode || planning)) leavePlan();
+		if (!planLeaver) return;
+		planLeaver.current = settings.planMode || planning ? leavePlan : undefined;
+		return () => {
+			planLeaver.current = undefined;
+		};
 	});
 	// While planning, a provider whose one mode setting holds plan shows the mode it returns to.
 	const shownModeOption = modeOption && planning && planLeaveValue

@@ -1,4 +1,4 @@
-import { createContext, type ReactNode } from "react";
+import { createContext, type RefObject, type ReactNode } from "react";
 import type { SwarmWorker } from "./swarm-request";
 
 /** A goal sent from a chat, as that chat shows it. */
@@ -53,4 +53,7 @@ export type SwarmBox = {
 export const SwarmBoxContext = createContext<SwarmBox | undefined>(undefined);
 
 /** Set by that message box for its own settings and menu, where Plan mode is chosen. */
-export const SwarmModeContext = createContext<Pick<SwarmBox, "on" | "turnOff"> | undefined>(undefined);
+export const SwarmModeContext = createContext<(Pick<SwarmBox, "on" | "turnOff"> & {
+	/** Put there by the settings row while Plan is on, for Start swarm to switch it off. */
+	leavePlan: RefObject<(() => void) | undefined>;
+}) | undefined>(undefined);
