@@ -106,6 +106,73 @@ describe("FleetSessionDetails", () => {
 		expect(resolveHost).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		["a needs_input status", { status: "needs_input" }],
+		["an agent waiting for input", { activity: { state: "waiting_input", lastActivityAt: worker.updatedAt } }],
+		["a blocked agent", { activity: { state: "blocked", lastActivityAt: worker.updatedAt } }],
+		["a Needs input row", { displayStatus: "Needs input" }],
+	] satisfies [string, Partial<WorkspaceSession>][])("offers Reply for %s, which only opens the session", (_, facts) => {
+		const { open, close } = renderDetails({ ...worker, ...facts });
+		expect(screen.queryByRole("button", { name: "Open session" })).not.toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+		expect(open).toHaveBeenCalledTimes(1);
+		expect(close).not.toHaveBeenCalled();
+		expect(screen.queryByText("Waiting for your answer in the session.")).not.toBeInTheDocument();
+		expect(get).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["failing checks", { status: "ci_failed" }],
+		["no recent signal", { status: "no_signal" }],
+		["a terminated session with a stale request", { status: "terminated", isTerminated: true, activity: { state: "waiting_input", lastActivityAt: worker.updatedAt } }],
+		["a terminated status without the flag", { status: "terminated", activity: { state: "waiting_input", lastActivityAt: worker.updatedAt } }],
+		["the terminated flag without the status", { status: "needs_input", isTerminated: true }],
+	] satisfies [string, Partial<WorkspaceSession>][])("keeps Open session for %s", (_, facts) => {
+		renderDetails({ ...worker, ...facts });
+		expect(screen.getByRole("button", { name: "Open session" })).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Reply" })).not.toBeInTheDocument();
+	});
+
+	it("keeps a branch that is still being named private, and shows the real one", () => {
+		const provisional: WorkspaceSession = { ...worker, branch: "wip/provisional", branchNaming: true };
+		const view = renderDetails(provisional);
+		expect(screen.queryByText("wip/provisional")).not.toBeInTheDocument();
+		view.rerender(<FleetSessionDetails onClose={vi.fn()} onOpen={vi.fn()} roleLabel="Worker" session={{ ...provisional, branchNaming: false, branch: "fix/login" }} statusLabel="Working" />);
+		expect(screen.getByText("fix/login")).toBeInTheDocument();
+	});
+
+	it("says the session ID once, above the reason and role, then the actions", () => {
+		const open = vi.fn();
+		const focusTeam = vi.fn();
+		const view = render(
+			<FleetSessionDetails onClose={vi.fn()} onFocusTeam={focusTeam} onOpen={open} roleLabel="Worker" session={{ ...worker, id: "store-214" }} statusLabel="Needs input" />,
+		);
+		const id = screen.getByText("store-214");
+		const reason = screen.getByText("Worker · Needs input");
+		const action = screen.getByRole("button", { name: "Open session" });
+		const team = screen.getByRole("button", { name: "Focus team" });
+		for (const [before, after] of [[screen.getByRole("heading", { level: 2, name: "Implement login" }), id], [id, reason], [reason, action], [action, team]]) {
+			expect(before!.compareDocumentPosition(after!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		}
+		fireEvent.click(team);
+		expect(focusTeam).toHaveBeenCalledTimes(1);
+		expect(open).not.toHaveBeenCalled();
+
+		view.rerender(<FleetSessionDetails onClose={vi.fn()} onOpen={open} roleLabel="Worker" session={{ ...worker, id: "store-214", title: "" }} statusLabel="Working" />);
+		expect(screen.getByRole("heading", { level: 2, name: "store-214" })).toBeInTheDocument();
+		expect(screen.getAllByText("store-214")).toHaveLength(1);
+		expect(screen.queryByRole("button", { name: "Focus team" })).not.toBeInTheDocument();
+	});
+
+	it("leaves out a parent the view already shows and keeps the context it is given", () => {
+		render(
+			<FleetSessionDetails context={["On Build box · Offline", "Parent unavailable"]} onClose={vi.fn()} onOpen={vi.fn()} parentName={null} roleLabel="Worker" session={worker} statusLabel="Working" />,
+		);
+		expect(screen.queryByText(/Spawned by|No recorded parent/)).not.toBeInTheDocument();
+		expect(screen.getByText("On Build box · Offline")).toBeInTheDocument();
+		expect(screen.getByText("Parent unavailable")).toBeInTheDocument();
+	});
+
 	describe("goal", () => {
 		const now = new Date("2026-11-03T10:00:00Z");
 		const goal = "Update an archive list and keep the existing sort order.";

@@ -1,13 +1,16 @@
 import type { ChatDraftExcerptReference } from "../../lib/chat-drafts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { fleetSessionKey } from "@aoagents/product-ui";
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatConfigOption, ChatModel, ConversationMessage, ConversationSnapshot, TurnSettings } from "../../types/conversation";
-import type { WorkspaceSession } from "../../types/workspace";
+import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
+import type { FleetReturn } from "../../hooks/useOpenFleetSession";
 import { useUiStore } from "../../stores/ui-store";
-import { workspaceQueryKey } from "../../hooks/useWorkspaceQuery";
+import { workspaceQueryKey, workspaceQueryKeyForHost } from "../../hooks/useWorkspaceQuery";
 import { agentReadinessQueryKey } from "../../hooks/useAgentReadinessQuery";
 import type { AgentSwitchProps } from "./AgentSwitchPicker";
 import type { ConnectorRestart } from "./ConnectorProposalDock";
@@ -110,6 +113,8 @@ const sideMocks = vi.hoisted(() => ({
 	loaded: false,
 	pending: false,
 	activeId: "existing-side" as string | undefined,
+	showInFleet: undefined as undefined | (() => void),
+	showInFleetClears: undefined as string | undefined,
 	attach: undefined as undefined | ((excerpt: ChatDraftExcerptReference) => Promise<void>),
 	agentSwitch: undefined as AgentSwitchProps | undefined,
 	retryControl: undefined as { resumeOnPick?: (turnId: string) => Promise<unknown>; retry: (turnId: string) => unknown } | undefined,
@@ -231,6 +236,8 @@ vi.mock("./ChatWorkspace", async () => {
 			snapshot,
 			shellTarget,
 			onAddToSideChat,
+			onShowInFleet,
+			showInFleetClears,
 			onSend,
 			onStageAttachments,
 			settingsReady,
@@ -254,6 +261,8 @@ vi.mock("./ChatWorkspace", async () => {
 			onStageAttachments?: unknown;
 			settingsReady?: boolean;
 			onAddToSideChat?: typeof sideMocks.attach;
+			onShowInFleet?: () => void;
+			showInFleetClears?: string;
 			composerNotice?: ReactNode;
 			findRequest?: { id: string; query: string; messageId?: string };
 			onFindRequestHandled?: (id: string) => void;
@@ -283,6 +292,8 @@ vi.mock("./ChatWorkspace", async () => {
 			sideMocks.connectorRestart = connectorDock?.props.restart;
 			sideMocks.connectorsMenu = connectorsMenu;
 			sideMocks.attach = onAddToSideChat;
+			sideMocks.showInFleet = onShowInFleet;
+			sideMocks.showInFleetClears = showInFleetClears;
 			sideMocks.agentSwitch = agentSwitch;
 			sideMocks.retryControl = retryControl;
 			sideMocks.rollback = onRollback;
@@ -345,7 +356,7 @@ vi.mock("./ChatWorkspace", async () => {
 	};
 });
 
-import { sessionUiKey } from "../../lib/hosts";
+import { LOCAL_HOST, sessionUiKey } from "../../lib/hosts";
 import { ReportChatSetUp, STALLED_SETUP_MS } from "./ChatTimelineItems";
 import { SessionChatSurface } from "./SessionChatSurface";
 import { rememberLaunchSettings } from "./LaunchSettingsBar";
@@ -2837,6 +2848,68 @@ describe("selection side-chat operation ownership", () => {
 		view.unmount();
 		await act(async()=>{resolve({id:"old-side"});await expect(request).rejects.toThrow("no longer active");});
 		expect(sideMocks.show).not.toHaveBeenCalled();
+	});
+});
+
+describe("SessionChatSurface Show in Fleet", () => {
+	const remote: WorkspaceSession = { ...session, id: "store-214", workspaceId: "store", workspaceName: "Store", title: "Confirm tax rounding", hostId: "build-box" };
+	const targetKey = fleetSessionKey("store", "build-box", "store-214");
+	const origin: FleetReturn = { targetKey, scope: { projectId: "store", machineId: LOCAL_HOST }, query: "tax", filter: "action", groupBy: "manager", layout: "mine", showArchived: false };
+	const mount = (target: WorkspaceSession, hostId?: string, fleetReturn?: FleetReturn, workspaces?: WorkspaceSummary[]) => {
+		const history = createMemoryHistory({ initialEntries: ["/"] });
+		const rootRoute = createRootRoute();
+		const router = createRouter({ history, routeTree: rootRoute.addChildren(["/", "/chat", "/fleet", "/projects/$projectId"].map((path) => createRoute({ getParentRoute: () => rootRoute, path }))) });
+		history.push("/chat", { fleetReturn });
+		const client = new QueryClient();
+		if (workspaces) client.setQueryData(workspaceQueryKeyForHost(hostId), workspaces);
+		const view = (current: WorkspaceSession) => <RouterContextProvider router={router as never}><Wrapper client={client}><SessionChatSurface session={current} hostId={hostId} /></Wrapper></RouterContextProvider>;
+		const { rerender } = render(view(target));
+		return { history, update: (current: WorkspaceSession) => rerender(view(current)) };
+	};
+
+	it("returns to the project the chat was opened from and says which filter has to go", async () => {
+		const { history, update } = mount({ ...remote, status: "needs_input" }, "build-box", origin);
+		expect(sideMocks.showInFleetClears).toBeUndefined();
+		update({ ...remote, status: "working" });
+		expect(sideMocks.showInFleetClears).toBe("Needs you");
+		update({ ...remote, status: "working", title: "Round the totals" });
+		expect(sideMocks.showInFleetClears).toBe("Needs you, “tax”");
+
+		act(() => sideMocks.showInFleet!());
+		await waitFor(() => expect(history.location.pathname).toBe("/projects/store"));
+		expect(history.location.state.fleetReturn).toEqual(origin);
+		expect(history.location.href).not.toContain("tax");
+		expect(conversationCommandState.send).not.toHaveBeenCalled();
+	});
+
+	it.each<[string, WorkspaceSession, string | undefined, FleetReturn | undefined]>([
+		["a chat opened directly", remote, "build-box", undefined],
+		["another machine's session with the same ID", { ...remote, hostId: undefined }, undefined, origin],
+	])("goes to the whole fleet from %s", async (_name, target, hostId, fleetReturn) => {
+		const { history } = mount(target, hostId, fleetReturn);
+		expect(sideMocks.showInFleetClears).toBeUndefined();
+		act(() => sideMocks.showInFleet!());
+		await waitFor(() => expect(history.location.pathname).toBe("/fleet"));
+		expect(history.location.state.fleetReturn).toEqual({ targetKey: fleetSessionKey("store", hostId ?? LOCAL_HOST, "store-214"), query: "", groupBy: "manager", layout: "down", showArchived: false });
+	});
+
+	it("is offered only for sessions Fleet draws", () => {
+		const project = (sessions: WorkspaceSession[]): WorkspaceSummary[] => [{ id: "proj-1", name: "my-app", path: "/my-app", sessions }];
+		mount(session, undefined, undefined, project([session]));
+		expect(sideMocks.showInFleet).toBeDefined();
+		mount(session, undefined, undefined, project([]));
+		expect(sideMocks.showInFleet).toBeUndefined();
+	});
+
+	it.each([[undefined], ["build-box"]])("is not offered for another project's session with the same ID on one machine (%s)", (hostId) => {
+		const projects = (own: WorkspaceSession[]): WorkspaceSummary[] => [
+			{ id: "proj-1", name: "my-app", path: "/my-app", sessions: own },
+			{ id: "proj-2", name: "other", path: "/other", sessions: [{ ...session, workspaceId: "proj-2" }] },
+		];
+		mount(session, hostId, undefined, projects([]));
+		expect(sideMocks.showInFleet).toBeUndefined();
+		mount(session, hostId, undefined, projects([session]));
+		expect(sideMocks.showInFleet).toBeDefined();
 	});
 });
 

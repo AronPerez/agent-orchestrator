@@ -62,6 +62,7 @@ export const WorkerListRow = memo(
 	treeDepth,
 	treeExpanded,
 	onTreeToggle,
+	onInspect,
 }: {
 	session: DashboardSession;
 	/** Fallback for primary-only rows; hosted sessions carry their own host ID. */
@@ -100,6 +101,7 @@ export const WorkerListRow = memo(
 	treeDepth?: number;
 	treeExpanded?: boolean;
 	onTreeToggle?(): void;
+	onInspect?: () => void;
 }) {
 	const t = useTheme();
 	const styles = useThemedStyles(makeStyles);
@@ -280,7 +282,7 @@ export const WorkerListRow = memo(
 				label: `${treeExpanded ? "Collapse" : "Expand"} branch`,
 				onAction: onTreeToggle,
 			} : undefined}
-			onPress={openSession}
+			onPress={onInspect ?? openSession}
 			actions={contextActions}
 			onAction={runAction}
 			onSwipeOpen={onSwipeOpen}
@@ -353,7 +355,7 @@ export const WorkerListRow = memo(
 		prev.onRenameStart === next.onRenameStart && prev.onRenameCancel === next.onRenameCancel &&
 		prev.onRename === next.onRename && prev.onSetPinned === next.onSetPinned && prev.onSetRead === next.onSetRead &&
 		prev.onDelete === next.onDelete && prev.onResume === next.onResume && prev.onRestore === next.onRestore &&
-		prev.onTreeToggle === next.onTreeToggle,
+		prev.onTreeToggle === next.onTreeToggle && prev.onInspect === next.onInspect,
 );
 
 /** What a screen reader says for a worker's row, as the board says it. */

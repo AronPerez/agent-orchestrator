@@ -36,6 +36,7 @@ import { setApiBaseUrl } from "../../lib/api-client";
 import { useUiStore } from "../../stores/ui-store";
 import { handOffComposerDraft, hasChatComposer, hasChatSurface } from "../../lib/chat-context-bus";
 import { STANDALONE_WORKSPACE_ID, type WorkspaceSession } from "../../types/workspace";
+import { SwarmBoxContext, type SwarmBox } from "../swarm/SwarmBoxContext";
 import {
 	getChatComposerMutation,
 	getChatInlineEditMutation,
@@ -311,6 +312,91 @@ describe("ChatWorkspace saved effort the agent does not offer", () => {
 		fireEvent.click(await screen.findByRole("menuitem", { name: "Clear effort" }));
 		expect(onClearSavedEffort).toHaveBeenCalledExactlyOnceWith({ ...settings, reasoningEffort: undefined });
 		expect(onChooseConfigOption).not.toHaveBeenCalled();
+	});
+});
+
+describe("ChatWorkspace Show in Fleet", () => {
+	const planOption = [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default", choices: [{ value: "default", name: "Default" }, { value: "plan", name: "Plan" }] }] as const;
+	const agentSwitch = { projectId: "p", onPendingChange: vi.fn() };
+	const openAdd = async () => {
+		await userEvent.click(screen.getByRole("button", { name: "Add" }));
+		return screen.findByRole("menu");
+	};
+
+	it("runs once from the + menu, sends nothing and keeps the draft", async () => {
+		const onShowInFleet = vi.fn();
+		const onSend = vi.fn();
+		render(<ChatWorkspace snapshot={{ ...chatFixtureSettled, capabilities: [] }} agentSwitch={agentSwitch} onStageAttachments={vi.fn()} onSend={onSend} onShowInFleet={onShowInFleet} />);
+		const composer = screen.getByRole("combobox", { name: "Message the agent" });
+		await typeInLexicalEditor(composer, "Half a thought");
+		const menu = await openAdd();
+		expect(within(menu).queryByRole("menuitem", { name: /^Plan mode/ })).not.toBeInTheDocument();
+		await userEvent.click(within(menu).getByRole("menuitem", { name: /^Show in Fleet\s*Find this session on the map$/ }));
+		expect(onShowInFleet).toHaveBeenCalledTimes(1);
+		expect(onSend).not.toHaveBeenCalled();
+		expect(composer).toHaveTextContent("Half a thought");
+	});
+
+	it("stands beside Plan mode and says which filter it clears", async () => {
+		const onChooseConfigOption = vi.fn();
+		render(<ChatWorkspace snapshot={chatFixtureSettled} agentSwitch={agentSwitch} onStageAttachments={vi.fn()} onSend={vi.fn()} configOptions={[...planOption] as never} onChooseConfigOption={onChooseConfigOption} onShowInFleet={vi.fn()} showInFleetClears="Needs you" />);
+		const menu = await openAdd();
+		expect(within(menu).getByRole("menuitem", { name: /^Plan mode/ })).toBeInTheDocument();
+		await userEvent.click(within(menu).getByRole("menuitem", { name: /^Show in Fleet\s*Clear Needs you to show this session$/ }));
+		expect(onChooseConfigOption).not.toHaveBeenCalled();
+	});
+
+	it("is absent where the session has no place in Fleet", async () => {
+		render(<ChatWorkspace snapshot={chatFixtureSettled} agentSwitch={agentSwitch} onStageAttachments={vi.fn()} onSend={vi.fn()} />);
+		expect(within(await openAdd()).queryByRole("menuitem", { name: /^Show in Fleet/ })).not.toBeInTheDocument();
+	});
+
+	describe("where files cannot be attached", () => {
+		const worker: WorkspaceSession = { id: chatFixtureSettled.sessionId, workspaceId: "p", workspaceName: "P", title: "Worker", provider: "codex", kind: "worker", mode: "chat", status: "working", updatedAt: "2026-12-24T12:00:00Z", prs: [] };
+		const states: [string, Partial<ComponentProps<typeof ChatWorkspace>>][] = [
+			["an ended chat", { session: { ...worker, status: "terminated", isTerminated: true } }],
+			["the saved copy of an offline chat", { session: worker, savedCopy: true, newWorkDisabled: true }],
+			["the saved copy of an ended offline chat", { session: { ...worker, status: "terminated", isTerminated: true }, savedCopy: true, newWorkDisabled: true }],
+		];
+		const mount = (props: Partial<ComponentProps<typeof ChatWorkspace>>) => {
+			const calls = { onSend: vi.fn(), onChooseSettings: vi.fn(), onChooseConfigOption: vi.fn(), onSteer: vi.fn(), onContinueTurn: vi.fn() };
+			const swarm = { draftSessionId: chatFixtureSettled.sessionId, cards: [], menuItem: <div role="menuitem">Start swarm</div> } as Partial<SwarmBox> as SwarmBox;
+			render(
+				<SwarmBoxContext.Provider value={swarm}>
+					<ChatWorkspace snapshot={{ ...chatFixtureSettled, capabilities: ["plan_mode"] }} agentSwitch={agentSwitch} configOptions={[...planOption] as never} {...calls} {...props} />
+				</SwarmBoxContext.Provider>,
+			);
+			return () => { for (const call of Object.values(calls)) expect(call).not.toHaveBeenCalled(); };
+		};
+
+		it.each(states)("is the one thing the + offers in %s, by mouse and by keyboard", async (_name, props) => {
+			const onShowInFleet = vi.fn();
+			const expectNothingElseRan = mount({ ...props, onShowInFleet });
+			const menu = await openAdd();
+			expect(within(menu).getAllByRole("menuitem").map((row) => row.textContent)).toEqual(["Show in FleetFind this session on the map"]);
+			expect(document.querySelector('input[type="file"]')).toBeNull();
+			await userEvent.click(within(menu).getByRole("menuitem"));
+			expect(onShowInFleet).toHaveBeenCalledTimes(1);
+
+			const add = screen.getByRole("button", { name: "Add" });
+			await waitFor(() => expect(add).toHaveFocus());
+			await userEvent.keyboard("{Enter}");
+			expect(await screen.findByRole("menuitem", { name: /^Show in Fleet/ })).toHaveFocus();
+			await userEvent.keyboard("{Escape}");
+			await waitFor(() => expect(add).toHaveFocus());
+			expect(onShowInFleet).toHaveBeenCalledTimes(1);
+			await userEvent.keyboard("{Enter}");
+			await screen.findByRole("menuitem", { name: /^Show in Fleet/ });
+			await userEvent.keyboard("{Enter}");
+			expect(onShowInFleet).toHaveBeenCalledTimes(2);
+			expectNothingElseRan();
+		});
+
+		it.each(states)("leaves no + in %s that Fleet does not draw", (_name, props) => {
+			mount(props);
+			expect(screen.getByRole("group", { name: "Message tools" })).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: /^(Add|Attach a file)$/ })).not.toBeInTheDocument();
+		});
 	});
 });
 

@@ -1,5 +1,5 @@
 import { getSessionStatusView } from "../lib/session-presentation";
-import { toKanbanColumn } from "@aoagents/product-ui";
+import { fleetSessionKey, toKanbanColumn } from "@aoagents/product-ui";
 import { appI18n } from "../i18n";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -42,6 +42,10 @@ const {
 	return {
 		routerListeners: listeners,
 		fakeRouter: {
+			history: {
+				location: { href: "/", state: {} as { fleetReturn?: object } },
+				replace: vi.fn(),
+			},
 			subscribe: (_type: string, listener: (event: { pathChanged: boolean }) => void) => {
 				listeners.add(listener);
 				return () => {
@@ -2858,6 +2862,187 @@ describe("SessionsBoard search", () => {
 		await waitFor(() => expect(screen.getAllByTestId("board-session-card")).toHaveLength(1));
 		expect(screen.getByText("Other work")).toBeInTheDocument();
 		expect(searchField()).toHaveValue("");
+	});
+});
+
+describe("SessionsBoard search while Fleet is shown", () => {
+	async function showFleet() {
+		workspaceQueryMock.mockReturnValue({
+			data: [workspaceWithSessions([
+				boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" }),
+				boardSession({ id: "ao-13", title: "Theme picker", status: "idle" }),
+			])],
+			isError: false,
+			isSuccess: true,
+		});
+		renderBoard("p1");
+		await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+	}
+	const card = (name: string) => screen.queryByRole("treeitem", { name: new RegExp(`^${name}`) });
+	const pressFind = () => {
+		const mac = isMacPlatform();
+		Object.defineProperty(screen.getByTestId("board"), "getClientRects", { configurable: true, value: () => [{ top: 0, bottom: 30 }] });
+		fireEvent.keyDown(window, { key: "f", code: "KeyF", metaKey: mac, ctrlKey: !mac });
+	};
+
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("shows one field only on search, on Cmd/Ctrl+F, and gives the query back to the board", async () => {
+		await showFleet();
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+
+		pressFind();
+		const field = await screen.findByRole("searchbox", { name: "Search fleet" });
+		await waitFor(() => expect(field).toHaveFocus());
+		expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+		await userEvent.keyboard("theme");
+		await waitFor(() => expect(card("Fix login redirect")).not.toBeInTheDocument());
+		expect(card("Theme picker")).toBeInTheDocument();
+
+		await userEvent.click(screen.getByRole("button", { name: "Board" }));
+		expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveValue("theme");
+		await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+		expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+		await userEvent.click(screen.getByRole("searchbox", { name: "Search fleet" }));
+		await userEvent.keyboard("{Escape}");
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		expect(card("Fix login redirect")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Board" }));
+		expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveValue("");
+	});
+
+	it("keeps the field and its focus while a search carried over from the board is retyped", async () => {
+		await showFleet();
+		await userEvent.click(screen.getByRole("button", { name: "Board" }));
+		await userEvent.type(screen.getByRole("searchbox", { name: "Search through board" }), "theme");
+		await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+
+		const field = screen.getByRole("searchbox", { name: "Search fleet" });
+		await userEvent.clear(field);
+		expect(field).toBeInTheDocument();
+		expect(field).toHaveFocus();
+		await userEvent.keyboard("login");
+		await waitFor(() => expect(card("Theme picker")).not.toBeInTheDocument());
+		expect(card("Fix login redirect")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Board" }));
+		expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveValue("login");
+	});
+
+	it("keeps the field when a carried-over search that matches nothing is cleared", async () => {
+		await showFleet();
+		await userEvent.click(screen.getByRole("button", { name: "Board" }));
+		await userEvent.type(screen.getByRole("searchbox", { name: "Search through board" }), "nothing");
+		await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+
+		await userEvent.click(await screen.findByRole("button", { name: "Clear search" }));
+		const field = screen.getByRole("searchbox", { name: "Search fleet" });
+		expect(field).toHaveValue("");
+		expect(field).toHaveFocus();
+		expect(card("Fix login redirect")).toBeInTheDocument();
+	});
+
+	it("opens the field from More actions in a narrow window", async () => {
+		vi.stubGlobal("innerWidth", 390);
+		await showFleet();
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: "Search through board" }));
+		await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search fleet" })).toHaveFocus());
+		expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+	});
+});
+
+describe("SessionsBoard Fleet after a failed refresh", () => {
+	it("names this computer instead of an all-clear, in both groupings, until a refresh succeeds", async () => {
+		window.localStorage.clear();
+		const read = (isError: boolean) => workspaceQueryMock.mockReturnValue({
+			data: [workspaceWithSessions([boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" })])],
+			isError,
+			isSuccess: !isError,
+		});
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const board = () => <QueryClientProvider client={client}><TooltipProvider><SessionsBoard projectId="p1" /></TooltipProvider></QueryClientProvider>;
+		read(false);
+		const { rerender } = render(board());
+		await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+		const fleet = within(screen.getByRole("region", { name: "Session fleet" }));
+		const choose = async (submenu: RegExp, item: RegExp) => {
+			fireEvent.contextMenu(screen.queryByRole("tree") ?? fleet.getByRole("heading").parentElement!);
+			await userEvent.click(await screen.findByRole("menuitem", { name: submenu }));
+			await userEvent.click(within(await screen.findByRole("menu", { name: submenu })).getByRole("menuitemradio", { name: item }));
+		};
+		await choose(/^Statuses/, /^Needs you/);
+		expect(fleet.getByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
+
+		read(true);
+		rerender(board());
+		for (const grouping of [/^By status/, /^By manager/]) {
+			await choose(/^Group sessions/, grouping);
+			expect(fleet.getByRole("heading", { name: "No sessions here" })).toBeInTheDocument();
+			expect(fleet.getByText("This computer · Could not refresh sessions. Showing the last snapshot.")).toBeInTheDocument();
+			expect(fleet.queryByText(/Nothing needs you|working/)).not.toBeInTheDocument();
+		}
+
+		read(false);
+		rerender(board());
+		expect(fleet.getByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
+		expect(fleet.getByText(/^1 session is working\./)).toBeInTheDocument();
+	});
+});
+
+describe("SessionsBoard returning from a chat to Fleet", () => {
+	const targetKey = fleetSessionKey("p1", LOCAL_HOST, "ao-12");
+	const showProject = (sessions: WorkspaceSession[]) =>
+		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions(sessions), { ...workspaceWithSessions([]), id: "p2", name: "Elsewhere" }], isError: false, isSuccess: true });
+	const comeBack = (overrides: object = {}) => {
+		const fleetReturn = { targetKey, scope: { projectId: "p1", machineId: LOCAL_HOST }, query: "login", filter: "action", groupBy: "manager", layout: "down", showArchived: false, ...overrides };
+		fakeRouter.history.location = { href: "/projects/p1", state: { fleetReturn } };
+		return fleetReturn;
+	};
+	const card = (name: string) => screen.getByRole("treeitem", { name: new RegExp(`^${name}`) });
+
+	beforeEach(() => {
+		window.localStorage.clear();
+		fakeRouter.history.replace.mockReset();
+	});
+	afterEach(() => { fakeRouter.history.location = { href: "/", state: {} }; });
+
+	it("opens Fleet on the worker, once, and keeps the search it still matches", async () => {
+		comeBack();
+		showProject([boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" }), boardSession({ id: "ao-13", title: "Theme picker", status: "needs_input" })]);
+		renderBoard("p1");
+
+		expect(screen.getByRole("button", { name: "Fleet" })).toHaveAttribute("aria-pressed", "true");
+		await waitFor(() => expect(card("Fix login redirect")).toHaveFocus());
+		expect(card("Fix login redirect")).toHaveAttribute("aria-selected", "true");
+		expect(screen.getByRole("searchbox", { name: "Search fleet" })).toHaveValue("login");
+		expect(screen.queryByRole("button", { name: "Clear Needs you filter" })).not.toBeInTheDocument();
+		expect(fakeRouter.history.replace).toHaveBeenCalledExactlyOnceWith("/projects/p1", { fleetReturn: undefined });
+		expect(navigateMock).not.toHaveBeenCalled();
+
+		await userEvent.click(screen.getByRole("button", { name: "Board" }));
+		await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+		expect(card("Fix login redirect")).toHaveAttribute("aria-selected", "false");
+	});
+
+	it("starts on the board for another project's return", () => {
+		comeBack({ scope: { projectId: "p1", machineId: "build-box" } });
+		showProject([boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" })]);
+		renderBoard("p1");
+		expect(screen.getByRole("button", { name: "Board" })).toHaveAttribute("aria-pressed", "true");
+	});
+
+	it("looks in the whole fleet once this project is gone", async () => {
+		const { scope: _scope, ...view } = comeBack();
+		workspaceQueryMock.mockReturnValue({ data: undefined, isError: false, isSuccess: false });
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const page = renderBoardWithClient(client, "p1");
+		expect(navigateMock).not.toHaveBeenCalled();
+		page.unmount();
+
+		workspaceQueryMock.mockReturnValue({ data: [], isError: false, isSuccess: true });
+		renderBoard("p1");
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledExactlyOnceWith({ to: "/fleet", replace: true, state: { fleetReturn: view } }));
 	});
 });
 

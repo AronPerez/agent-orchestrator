@@ -188,6 +188,8 @@ export type SharedRead = {
 	projects: SharedCloudProject[];
 	/** By session id. */
 	access: Record<string, SharedSessionAccess>;
+	/** Some project's sessions failed to read, so its last known ones stand in. */
+	stale?: boolean;
 };
 
 /**
@@ -209,6 +211,7 @@ export async function loadSharedProjects(
 	}
 	const previous = new Map((options.previous?.projects ?? []).map((project) => [project.key, project]));
 	const groups = groupSharedProjects(items ?? [], options.activeOrgId);
+	let stale = false;
 	const projects = await mapLimited(groups, SHARED_READ_CONCURRENCY, async (group): Promise<SharedCloudProject> => {
 		const project = group[0]!.project;
 		const key = sharedProjectKey(project.orgId, project.id);
@@ -219,6 +222,7 @@ export async function loadSharedProjects(
 			const known = previous.get(key);
 			if (!known) throw cause;
 			sessions = known.sessions;
+			stale = true;
 		}
 		return { key, orgId: project.orgId, project, share: cloudShareOf(group), sessions: sessions ?? [] };
 	});
@@ -251,7 +255,7 @@ export async function loadSharedProjects(
 			}
 		});
 	}
-	return { projects: sortSharedProjects(projects), access };
+	return { projects: sortSharedProjects(projects), access, ...(stale ? { stale } : {}) };
 }
 
 export type CloudSessionOrg = {

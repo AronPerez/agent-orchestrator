@@ -1,4 +1,4 @@
-import { buildFleetTree, type FleetTreeScope, type FleetTreeSession } from "@aoagents/product-ui";
+import { buildFleetTree, narrowFleet, type FleetTreeScope, type FleetTreeSession } from "@aoagents/product-ui";
 import { describe, expect, it } from "vitest";
 import { scopeFleetTree } from "./fleet-scope";
 
@@ -71,6 +71,30 @@ describe("scopeFleetTree", () => {
 		expect(adoptedParents.get(machine.sessions[1]!.key)?.session.title).toBe("orch");
 		expect(machine.rollup).toMatchObject({ working: 2, pending: 1 });
 		expect(projects[0]!.rollup).toEqual(machine.rollup);
+	});
+
+	it("narrows to one machine's copy of a session and keeps the parent it has elsewhere", () => {
+		const scopes = [
+			scope("alpha", "local", [session("release"), session("store-214", { parentSessionId: "release" })]),
+			scope("alpha", "build-mac", [
+				session("store-214", { parentHostId: "local", parentSessionId: "release", status: "needs_input" }),
+			]),
+		];
+		const tree = buildFleetTree(scopes);
+		const localManager = tree[0]!.machines[0]!.sessions[0]!;
+		const [localChild, remoteChild] = localManager.children;
+		const scoped = scopeFleetTree(tree, scopes[1]!);
+
+		expect(scoped.adoptedParents.get(remoteChild!.key)?.key).toBe(localManager.key);
+		expect(remoteChild!.key).not.toBe(localChild!.key);
+
+		const own = narrowFleet(scoped.projects, (node) => node.session.id === "store-214");
+		expect(own.projects[0]!.machines[0]!.sessions.map((node) => node.key)).toEqual([remoteChild!.key]);
+		expect(own.leadIns.size).toBe(0);
+
+		const whole = narrowFleet(tree, (node) => node.key === remoteChild!.key);
+		expect([...whole.leadIns]).toEqual([localManager.key]);
+		expect(whole.projects[0]!.machines[0]!.sessions[0]!.children.map((node) => node.key)).toEqual([remoteChild!.key]);
 	});
 
 	it("still draws a project whose every session hangs under a parent elsewhere", () => {

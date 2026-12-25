@@ -1,18 +1,26 @@
 import {
 	buildFleetTree,
+	fleetRollupStatus,
+	fleetState,
+	resolveFleetCollapsedKeys,
+	type FleetCollapsePreferences,
 	type FleetProjectNode,
+	type FleetSessionNode,
+	type FleetState,
 	type FleetTreeSession,
 } from "../../product-ui/src/fleet-tree";
 import { toSessionStatus, type SessionStatus } from "../../product-ui/src/session-models";
-import { attentionZone, type AttentionZone } from "../../product-ui/src/session-presentation";
 import type { DashboardPR, DashboardSession, OrchestratorLink } from "./api";
 import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedRows";
+import type { MachineFreshness } from "./machineFreshness";
 import { sessionTitle } from "./sessionStatus";
 
 export type MobileFleetHost = {
 	hostId: string;
 	name: string;
 	connection: "closed" | "connecting" | "open";
+	/** How current its rows are; absent means live. */
+	freshness?: MachineFreshness;
 };
 
 export type MobileFleetSession = FleetTreeSession & {
@@ -30,7 +38,10 @@ type MobileFleetInput = {
 };
 
 const scopeKey = (hostId: string, projectId: string) => JSON.stringify([hostId, projectId]);
-const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "done"];
+
+/** The project heading Fleet shows, also when the machine did not list the project. */
+export const mobileFleetProjectName = (projectId: string, name: string | undefined): string =>
+	name ?? (projectId || "Standalone");
 
 function pullRequestStatus(pr: DashboardPR): SessionStatus {
 	if (pr.ciStatus === "failing") return "ci_failed";
@@ -44,28 +55,31 @@ function pullRequestStatus(pr: DashboardPR): SessionStatus {
 	return "pr_open";
 }
 
-function sessionRollupStatus(session: DashboardSession, liveStatus: SessionStatus): SessionStatus {
-	const normalizedLive = liveStatus === "merged" && !session.isTerminated ? "idle" : liveStatus;
-	const pullRequests = session.prs?.length ? session.prs : session.pr ? [session.pr] : [];
-	const statuses = new Set(
-		pullRequests
+export const sessionPullRequests = (session: DashboardSession): DashboardPR[] =>
+	session.prs?.length ? session.prs : session.pr ? [session.pr] : [];
+
+/** Every running orchestrator as its own row, where other screens show one per project. */
+export const allLiveOrchestrators = (orchestrators: readonly HostedOrchestrator[]): HostedOrchestrator[] =>
+	orchestrators.flatMap((main) => [
+		main,
+		...(main.otherLive ?? []).map((other) => ({ ...other, hostId: main.hostId, hostName: main.hostName })),
+	]);
+
+const optionalStatus = (value: string | null | undefined) => value ? toSessionStatus(value) : undefined;
+
+function sessionRollupStatus(session: DashboardSession, status: SessionStatus): SessionStatus {
+	const pullRequests = sessionPullRequests(session);
+	return fleetRollupStatus({
+		status,
+		isTerminated: session.isTerminated,
+		activity: session.activity,
+		displayStatus: session.displayStatus,
+		scmStatus: optionalStatus(session.scmStatus),
+		openPrStatuses: pullRequests
 			.filter((pr) => pr.state !== "merged" && pr.state !== "closed")
 			.map(pullRequestStatus),
-	);
-	const deliveryStatus = ([
-		"ci_failed",
-		"changes_requested",
-		"commented",
-		"draft",
-		"review_pending",
-		"pr_open",
-		"approved",
-		"mergeable",
-	] as const).find((status) => statuses.has(status));
-	if (!deliveryStatus) return normalizedLive;
-	return rollupOrder.indexOf(attentionZone(normalizedLive)) <= rollupOrder.indexOf(attentionZone(deliveryStatus))
-		? normalizedLive
-		: deliveryStatus;
+		hasMergedPr: pullRequests.some((pr) => pr.state === "merged"),
+	});
 }
 
 /** Adapt the phone's host-qualified cache to the shared project → machine tree. */
@@ -87,6 +101,7 @@ export function buildMobileFleetTree({
 	};
 	for (const item of orchestrators) {
 		const terminated = item.isTerminal === true;
+		const status = toSessionStatus(item.status ?? undefined, terminated);
 		add(item.hostId, item.projectId, {
 			id: item.id,
 			projectId: item.projectId,
@@ -95,7 +110,16 @@ export function buildMobileFleetTree({
 			parentHostId: item.parentHostId,
 			parentSessionId: item.parentSessionId,
 			kind: "orchestrator",
-			status: toSessionStatus(item.status ?? undefined, terminated),
+			status,
+			rollupStatus: fleetRollupStatus({
+				status,
+				isTerminated: terminated,
+				activity: item.activity,
+				displayStatus: item.displayStatus,
+				scmStatus: optionalStatus(item.scmStatus),
+				openPrStatuses: [],
+				hasMergedPr: false,
+			}),
 			isTerminated: terminated,
 			source: item,
 		});
@@ -124,7 +148,7 @@ export function buildMobileFleetTree({
 		return {
 			project: {
 				id: first.projectId,
-				name: project?.name ?? (first.projectId || "Standalone"),
+				name: mobileFleetProjectName(first.projectId, project?.name),
 			},
 			machine: {
 				id: first.hostId,
@@ -140,4 +164,71 @@ export function buildMobileFleetTree({
 		const machines = project.machines.filter((machine) => machine.sessions.length > 0);
 		return machines.length > 0 ? [{ ...project, machines }] : [];
 	});
+}
+
+export function mobileFleetSearchText(
+	{ id, title, source }: Pick<MobileFleetSession, "id" | "title" | "source">,
+	projectName: string,
+): string {
+	const worker = "branch" in source ? source : undefined;
+	return [
+		title,
+		id,
+		projectName,
+		worker?.branchNaming ? undefined : worker?.branch,
+		...(worker ? sessionPullRequests(worker).map((pr) => `#${pr.number}`) : []),
+	].filter(Boolean).join("\n").toLowerCase();
+}
+
+export type MobileFleetNode = FleetSessionNode<MobileFleetSession>;
+export type MobileFleetEntry = { node: MobileFleetNode; parent?: MobileFleetNode };
+
+export function indexMobileFleet(projects: readonly FleetProjectNode<MobileFleetSession>[]): Map<string, MobileFleetEntry> {
+	const entries = new Map<string, MobileFleetEntry>();
+	const visit = (node: MobileFleetNode, parent?: MobileFleetNode) => {
+		entries.set(node.key, { node, parent });
+		for (const child of node.children) visit(child, node);
+	};
+	for (const project of projects) for (const machine of project.machines) for (const node of machine.sessions) visit(node);
+	return entries;
+}
+
+export const isMobileFleetTeam = ({ node, parent }: MobileFleetEntry): boolean =>
+	node.children.length > 0 && (node.role !== "orchestrator" || parent !== undefined);
+
+export function mobileFleetCollapsedKeys(
+	projects: readonly FleetProjectNode<MobileFleetSession>[],
+	preferences: FleetCollapsePreferences,
+	entries: ReadonlyMap<string, MobileFleetEntry>,
+	expandedTeamKey: string | undefined,
+): Set<string> {
+	const leaf = (node: MobileFleetNode): MobileFleetNode => ({ ...node, children: [] });
+	const collapsed = resolveFleetCollapsedKeys(projects.map((project) => ({
+		...project,
+		machines: project.machines.map((machine) => ({
+			...machine,
+			sessions: machine.sessions.map((node) =>
+				node.role === "orchestrator" ? { ...node, children: node.children.map(leaf) } : leaf(node)),
+		})),
+	})), preferences);
+	for (const [key, entry] of entries) if (isMobileFleetTeam(entry)) collapsed.add(key);
+	let open = expandedTeamKey ? entries.get(expandedTeamKey) : undefined;
+	while (open && isMobileFleetTeam(open)) {
+		collapsed.delete(open.node.key);
+		open = open.parent ? entries.get(open.parent.key) : undefined;
+	}
+	return collapsed;
+}
+
+export function countMobileFleetStates(
+	nodes: readonly MobileFleetNode[],
+	leadIns: ReadonlySet<string>,
+): Record<FleetState, number> {
+	const counts: Record<FleetState, number> = { action: 0, merge: 0, pending: 0, working: 0, idle: 0, done: 0 };
+	const visit = (node: MobileFleetNode) => {
+		if (!leadIns.has(node.key)) counts[fleetState(node)] += 1;
+		node.children.forEach(visit);
+	};
+	nodes.forEach(visit);
+	return counts;
 }

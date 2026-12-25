@@ -15,6 +15,7 @@ import TerminalSessionScreen from "../../lib/session/TerminalSessionScreen";
 import {
 	archivedRouteSession,
 	currentSessionLookup,
+	listedSession,
 	sessionLookupDue,
 	sessionLookupKey,
 	sessionRouteView,
@@ -80,7 +81,7 @@ function SessionRouteContent() {
 	const loading = useAppSelector((state) => state.loading);
 	const hostMatches = hostRouteMatches(routeHostId, currentHostId);
 	const inLists = useAppSelector(
-		(state) => (hostMatches ? state.sessions.find((item) => item.id === id) ?? state.orchestrators.find((item) => item.id === id) : undefined),
+		(state) => (hostMatches ? listedSession(state, id) : undefined),
 		sameSessionItem,
 	);
 	const isListed = Boolean(inLists);

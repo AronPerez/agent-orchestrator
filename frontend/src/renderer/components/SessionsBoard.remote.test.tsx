@@ -1,5 +1,7 @@
+import { fleetSessionKey } from "@aoagents/product-ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useUiStore } from "../stores/ui-store";
 import { ArchiveModalHost } from "./ArchiveModalHost";
@@ -191,14 +193,14 @@ it("opens Fleet on A and B with equal project/session IDs and keeps GET/Open on 
 	expect(screen.queryByText("Local worker")).toBeNull();
 	fireEvent.click(screen.getByRole("treeitem", { name: /^Fix login, Worker/ }));
 	fireEvent.click(screen.getByRole("button", { name: "Open session" }));
-	expect(mocks.navigate).toHaveBeenLastCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-a", projectId: "shared", sessionId: "worker-1" } });
+	expect(mocks.navigate).toHaveBeenLastCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-a", projectId: "shared", sessionId: "worker-1" }, state: { fleetReturn: expect.objectContaining({ targetKey: fleetSessionKey("shared", "box-a", "worker-1"), scope: { projectId: "shared", machineId: "box-a" } }) } });
 	showHost("box-b");
 	expect(screen.queryByRole("region", { name: "Session fleet" })).toBeNull();
 	fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
 	expect(screen.queryByText("Fix login")).toBeNull();
 	fireEvent.click(screen.getByRole("treeitem", { name: /^Fix billing, Worker/ }));
 	fireEvent.click(screen.getByRole("button", { name: "Open session" }));
-	expect(mocks.navigate).toHaveBeenLastCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-b", projectId: "shared", sessionId: "worker-1" } });
+	expect(mocks.navigate).toHaveBeenLastCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-b", projectId: "shared", sessionId: "worker-1" }, state: { fleetReturn: expect.objectContaining({ targetKey: fleetSessionKey("shared", "box-b", "worker-1"), scope: { projectId: "shared", machineId: "box-b" } }) } });
 	expect(localReadsOtherThanIdentity()).toHaveLength(0);
 });
 
@@ -217,7 +219,10 @@ it("passes full remote lineage to Fleet, including an archived orchestrator ance
 	fireEvent.click(screen.getByRole("button", { name: "Collapse Manager" }));
 	expect(screen.queryByRole("treeitem", { name: /^Child, Worker/ })).toBeNull();
 	fireEvent.click(manager);
-	expect(within(screen.getByRole("group", { name: "Selected session" })).getByText("Spawned by Archived orchestrator")).toBeVisible();
+	const details = within(screen.getByRole("group", { name: "Selected session" }));
+	expect(details.getByRole("heading", { name: "Manager" })).toBeVisible();
+	expect(details.getByText("On Host box-a")).toBeVisible();
+	expect(details.queryByText(/Spawned by/)).toBeNull();
 });
 
 it("keeps cached Fleet accessible offline and does not query the local daemon", () => {
@@ -237,9 +242,47 @@ it("labels a remote Fleet snapshot stale when its project refresh fails", async 
 	mocks.projectFailed = true;
 	renderBoard("box-a");
 	fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
-	expect(screen.getByText("Could not refresh sessions. Showing the last snapshot.")).toHaveAttribute("role", "alert");
+	expect(screen.getByText("Could not refresh sessions. Showing the last snapshot.", { selector: "[role=alert]" })).toBeVisible();
+	expect(screen.getByRole("treeitem", { name: "Host box-a, Could not refresh sessions. Showing the last snapshot." })).toBeVisible();
 	fireEvent.click(screen.getByRole("treeitem", { name: /^Fix login, Worker/ }));
 	expect(screen.getByRole("group", { name: "Selected session" })).toBeVisible();
+});
+
+it("names the remote machine when its project refresh fails and nobody is waiting, and not this computer's unrelated failure", async () => {
+	const { showHost } = renderBoard("box-a");
+	fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
+	const fleet = within(screen.getByRole("region", { name: "Session fleet" }));
+	const choose = async (submenu: RegExp, item: RegExp) => {
+		fireEvent.contextMenu(screen.queryByRole("tree") ?? fleet.getByRole("heading").parentElement!);
+		await userEvent.click(await screen.findByRole("menuitem", { name: submenu }));
+		await userEvent.click(within(await screen.findByRole("menu", { name: submenu })).getByRole("menuitemradio", { name: item }));
+	};
+	const expectAllClear = () => {
+		expect(fleet.getByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
+		expect(fleet.getByText(/^1 session is working\./)).toBeInTheDocument();
+	};
+	const expectWarning = (warning: string) => {
+		expect(fleet.getByRole("heading", { name: "No sessions here" })).toBeInTheDocument();
+		expect(fleet.getByText(warning)).toBeInTheDocument();
+		expect(fleet.queryByText(/Nothing needs you|working|This computer/)).not.toBeInTheDocument();
+	};
+	await choose(/^Statuses/, /^Needs you/);
+	expectAllClear();
+
+	mocks.projectFailed = true;
+	showHost("box-a");
+	for (const grouping of [/^By status/, /^By manager/]) {
+		await choose(/^Group sessions/, grouping);
+		expectWarning("Host box-a · Could not refresh sessions. Showing the last snapshot.");
+	}
+	mocks.connected = ["box-b"];
+	showHost("box-a");
+	expectWarning("box-a · Offline");
+
+	mocks.connected = ["box-a", "box-b"];
+	mocks.projectFailed = false;
+	showHost("box-a");
+	expectAllClear();
 });
 
 it("does not require Developer mode to open a locally paired host's Fleet", async () => {

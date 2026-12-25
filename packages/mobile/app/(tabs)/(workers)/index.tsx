@@ -1,9 +1,10 @@
 import { useFocusEffect, useNavigation, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Keyboard, Platform, StyleSheet, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ViewInstance } from "react-native";
+import { ActivityIndicator, FlatList, Keyboard, Platform, Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ViewInstance } from "react-native";
 import { useLargeTitle } from "../../../lib/largeTitle";
 import { useTabBarFrost } from "../../../lib/frost";
+import { AppSymbol } from "../../../lib/AppSymbol";
 import { boardTitle } from "../../../lib/board-tabs";
 import { isArchived } from "../../../lib/agentsView";
 import { FreshnessLine } from "../../../lib/FreshnessLine";
@@ -28,6 +29,7 @@ import { useScrollToTopOnReselect } from "../../../lib/boardTabReselect";
 import { Button, EmptyState } from "../../../lib/ui";
 import { WorkerBoardList, type BoardRow } from "../../../lib/worker-board-list";
 import { FleetTreeList, type MobileFleetRow } from "../../../lib/fleet-tree-list";
+import type { MobileFleetHost } from "../../../lib/fleet-tree-model";
 import { useMenuRowWidths } from "../../../lib/useMenuRowWidth";
 import type { ArchiveSource } from "../../../lib/archive/useArchivedSessions";
 import { latestEventAt } from "../../../lib/archive/archiveOrder";
@@ -37,7 +39,8 @@ import { hostedProjectKey, type HostedProjectRow, type HostedSession } from "../
 import { sameJson } from "../../../lib/keepUnchanged";
 import { workerFilterMenu } from "../../../lib/worker-filter-menu";
 import { useWorkerSearch, WorkerSearchBackdrop, WorkerSearchField, WorkerSearchSpacer } from "../../../lib/worker-search-bar";
-import { classifyLink, EMPTY_LINK_TRACKER } from "../../../lib/linkHealth";
+import { WORKER_SEARCH_FIELD_HEIGHT } from "../../../lib/worker-search-field.types";
+import { classifyLink, EMPTY_LINK_TRACKER, isPhoneOffline } from "../../../lib/linkHealth";
 import { WorkerMachineState } from "../../../lib/worker-machine-state";
 import { useRefreshActions } from "../../../lib/useRefreshActions";
 import { WorkerEnvironmentFilter } from "../../../lib/worker-environment-filter";
@@ -52,7 +55,7 @@ import {
 	workerProjectLabel,
 	workerProjectOptions,
 } from "../../../lib/worker-controls";
-import { space } from "../../../lib/tokens";
+import { gutter, iconSize, press, radius, space, type } from "../../../lib/tokens";
 import { hostedProjectSections } from "../../../lib/hostedRows";
 import { OrchestratorStrip } from "../../../lib/orchestrator-strip";
 import { useStripOrderLoaded } from "../../../lib/stripOrder";
@@ -104,6 +107,19 @@ export default function FleetScreen() {
 		[environmentsKey, freshness],
 	);
 	const environments = useMachineOrder(machinesByName);
+	const fleetHosts: MobileFleetHost[] = hostStates.map(({ hostId, name, connection }) => ({ hostId, name, connection, freshness: freshness.get(hostId) }));
+	const { entries: sharedEntries, loaded: sharedLoaded, error: sharedError, stale: sharedStale } = useSharedProjects();
+	// Cloud is not polled as a machine, so its last reads say how current it is:
+	// the person's own sessions, and the ones others share with them.
+	if (cloud) {
+		const failed = Boolean(cloudSessionsError || sharedError || sharedStale);
+		fleetHosts.push({
+			hostId: cloud.hostId,
+			name: cloud.name,
+			connection: failed || (cloudSessionsLoaded && sharedLoaded) ? cloud.connection : "connecting",
+			freshness: failed ? "unreachable" : undefined,
+		});
+	}
 	const editMachines = useCallback(() => router.push("/sheets/machines"), [router]);
 	// Experiment: every project's orchestrator as a row of squares, scoped like
 	// the board: to the machine chip, and to the project the filter picked.
@@ -164,11 +180,11 @@ export default function FleetScreen() {
 	const search = useWorkerSearch();
 	const boardListRef = useRef<FlatList<BoardRow>>(null);
 	const fleetListRef = useRef<FlatList<MobileFleetRow>>(null);
+	const coveredListRef = useRef<null>(null);
 
 	// Sessions people shared with this person work here as their own Cloud
 	// workers do: under Cloud and All machines, in any project filter that
 	// isn't one of the person's own projects.
-	const { entries: sharedEntries } = useSharedProjects();
 	const sharedRows = useRef<ReturnType<typeof createSharedBoardRows> | null>(null);
 	sharedRows.current ??= createSharedBoardRows();
 	const { sessions: sharedSessions, projects: sharedProjects } = useMemo(() => sharedRows.current!(sharedEntries, allSessions), [sharedEntries, allSessions]);
@@ -177,17 +193,22 @@ export default function FleetScreen() {
 		() => sharedSessions.map((session) => ({ ...session, hostId: CLOUD_HOST_ID, hostName: CLOUD_HOST_NAME })),
 		[sharedSessions],
 	);
+	const fleetProjects = useMemo(
+		() => sharedProjects.length ? [...allProjects, ...sharedProjects.map((project) => ({ ...project, hostName: CLOUD_HOST_NAME }))] : allProjects,
+		[allProjects, sharedProjects],
+	);
 	const boardSessions = useMemo(() => sharedHosted.length ? [...allSessions, ...sharedHosted] : allSessions, [allSessions, sharedHosted]);
 	const projectSessions = useMemo(
 		() => filterWorkersByEnvironmentAndProject(boardSessions, workerEnvironmentId, workerProjectId, allProjects),
 		[boardSessions, allProjects, workerEnvironmentId, workerProjectId],
 	);
-	const showFleetHierarchy = !search.open && workerEnvironmentId === ALL_WORKER_ENVIRONMENTS
+	const [inspecting, setInspecting] = useState(false);
+	const showFleetHierarchy = workerEnvironmentId === ALL_WORKER_ENVIRONMENTS
 		&& workerProjectId === ALL_WORKER_PROJECTS
 		&& allProjects.length > 0
 		&& (projectSessions.some((session) => !isArchived(session))
 			|| allOrchestrators.some((orchestrator) => orchestrator.isTerminal !== true));
-	useScrollToTopOnReselect("(workers)", showFleetHierarchy ? fleetListRef : boardListRef);
+	useScrollToTopOnReselect("(workers)", inspecting ? coveredListRef : showFleetHierarchy ? fleetListRef : boardListRef);
 	// Each machine that pages its archive, narrowed by the same machine and
 	// project filters as the live list. Keyed on the facts it reads, because
 	// hostStates is a new array on every poll.
@@ -352,6 +373,13 @@ export default function FleetScreen() {
 	// title comes into the bar once the strip has scrolled under it, when only
 	// workers are on screen.
 	const navigation = useNavigation();
+	useEffect(() => {
+		if (Platform.OS !== "ios" || !inspecting) return;
+		const tab = navigation.getParent();
+		const setScrollToTop = (scrollToTop: boolean) => tab?.setOptions({ specialEffects: { repeatedTabSelection: { popToRoot: true, scrollToTop } } });
+		setScrollToTop(false);
+		return () => setScrollToTop(true);
+	}, [inspecting, navigation]);
 	const barHeight = useHeaderHeight();
 	const stripOrderLoaded = useStripOrderLoaded();
 	const stripShown = !unpaired && stripOrderLoaded && orchestratorRows.length > 0;
@@ -411,6 +439,18 @@ export default function FleetScreen() {
 		<>
 			{largeTitle.header}
 			<WorkerSearchSpacer search={search} onShown={revealSearch} />
+			{showFleetHierarchy && !searchOpen ? (
+				<Pressable
+					accessibilityLabel="Search workers"
+					accessibilityRole="button"
+					onPress={startSearch}
+					style={({ pressed }) => [styles.searchEntry, pressed && styles.searchEntryPressed]}
+					testID="fleet-search"
+				>
+					<AppSymbol name="search" size={iconSize.md} color={t.textTertiary} />
+					<Text style={styles.searchEntryLabel}>Search workers</Text>
+				</Pressable>
+			) : null}
 			{largeTitle.accessory}
 			<AccountExpiredBanner />
 			{showsEnvironmentFilter(environments) ? (
@@ -499,14 +539,13 @@ export default function FleetScreen() {
 				<FleetTreeList
 					onScroll={largeTitle.onScroll}
 					archiveSources={archiveSources}
-					projects={allProjects}
+					projects={fleetProjects}
+					query={search.query}
+					onInspectingChange={setInspecting}
 					sessions={projectSessions}
 					orchestrators={allOrchestrators}
-					hosts={[...hostStates, ...(cloud ? [cloud] : [])].map((host) => ({
-						hostId: host.hostId,
-						name: host.name,
-						connection: host.connection,
-					}))}
+					hosts={fleetHosts}
+					phoneOffline={isPhoneOffline(phoneNetwork)}
 					listRef={fleetListRef}
 					contentBottomInset={space.xxl + tabBar.inset}
 					contentInsetAdjustmentBehavior="automatic"
@@ -550,10 +589,10 @@ export default function FleetScreen() {
 			{/* After the list, never before it (see the board's own note on the large
 			    title), pinned where its spacer rests at the top of the list. Under the
 			    bars' edge, which on Android holds the pinned freshness line and Retry. */}
-			<WorkerSearchBackdrop search={search} top={searchPinTop} />
+			{inspecting ? null : <WorkerSearchBackdrop search={search} top={searchPinTop} />}
 			{/* Over the rows and under what floats: the bars' frost. */}
 			{largeTitle.edge}
-			<WorkerSearchField search={search} style={[styles.pinnedSearch, { top: searchPinTop }]} />
+			<WorkerSearchField search={search} style={[styles.pinnedSearch, { top: searchPinTop }, inspecting && styles.covered]} />
 			{tabBar.frost}
 			{unpaired ? (
 				// Settings is where pairing starts; there is nothing yet to filter
@@ -563,7 +602,7 @@ export default function FleetScreen() {
 				// New task is the round button beside the tab bar (see
 				// app/(tabs)/_layout), which starts it on this page's filters through
 				// `setNewTaskHandler`; the header keeps settings and alerts.
-				<BoardHeaderItems unread={unreadCount} filter={filterMenu} />
+				<BoardHeaderItems unread={unreadCount} filter={inspecting ? null : filterMenu} />
 			)}
 		</View>
 	);
@@ -580,6 +619,21 @@ const makeStyles = (t: Theme) =>
 		// view to follow and stayed expanded over the rows.
 		screen: { flex: 1 },
 		pinnedSearch: { position: "absolute", left: 0, right: 0 },
+		covered: { display: "none" },
+		searchEntry: {
+			height: WORKER_SEARCH_FIELD_HEIGHT,
+			flexDirection: "row",
+			alignItems: "center",
+			gap: space.sm,
+			marginHorizontal: gutter,
+			marginVertical: space.sm,
+			paddingHorizontal: space.md,
+			borderRadius: radius.pill,
+			borderCurve: "continuous",
+			backgroundColor: t.bgElevated,
+		},
+		searchEntryPressed: { opacity: press.opacity },
+		searchEntryLabel: { ...type.body, color: t.textTertiary },
 		center: { flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 60 },
 		errorActions: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: space.sm, alignItems: "center" },
 	});

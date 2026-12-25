@@ -7,6 +7,8 @@ vi.mock("expo/fetch", () => ({ fetch: vi.fn() }));
 import { fetch as expoFetch } from "expo/fetch";
 import { ApiError, setOrchestratorIdentity, addProjectRepo, apiRequest, createOrchestratorProject, delegateTask, setOrchestratorAgent, getAgentModels, getArchivedPRSessions, getArchivedSessions, getPreview, getSession, getSessions, getSettings, launchOrchestrator, mobileReachablePreviewURL, pinSession, renameSession, restoreSession, resumeSessionAgent, setOrchestratorNotifications, setSessionAutoInjectCI, setSessionAutoInjectReview, setSessionAutoReview, spawnSession, unpinSession, resetArchivePagingProbes } from "./api";
 import * as chatApi from "./chat/api";
+import { flattenFleetSessions } from "../../product-ui/src/fleet-tree";
+import { buildMobileFleetTree } from "./fleet-tree-model";
 import { UNREACHABLE_ACTION_COPY, UnreachableError, userFacingError } from "./connectionError";
 import type { ServerConfig } from "./config";
 
@@ -265,6 +267,73 @@ describe("mobile Chat API boundaries", () => {
 		expect(worker).toMatchObject({
 			lastInteractionAt: "2026-12-15T10:00:00Z", lastUserMessageAt: "2026-12-15T09:59:00Z",
 			replyAt: "2026-12-15T10:02:00Z", readAt: "2026-12-15T10:01:00Z", unread: true,
+		});
+	});
+
+	it("carries a worker's written goal, and none from an older daemon, a blank one or an orchestrator", async () => {
+		const row = { projectId: "p-1", mode: "chat" };
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(response({ archived: NO_ARCHIVE, sessions: [
+				{ ...row, id: "written", kind: "worker", goal: "  Ship the login fix\n" },
+				{ ...row, id: "older" },
+				{ ...row, id: "blank", goal: " \n" },
+				{ ...row, id: "number", goal: 7 },
+				{ ...row, id: "null", goal: null },
+				{ ...row, id: "object", goal: { text: "Ship" } },
+			] }))
+			.mockResolvedValueOnce(response({ sessions: [
+				{ ...row, id: "lead", kind: "orchestrator", goal: "Run the project" },
+			] }))
+			.mockResolvedValueOnce(response({ projects: [] }))
+			.mockResolvedValueOnce(response({ session: { ...row, id: "past-lead", kind: "orchestrator", goal: "Run the project" } }));
+
+		const result = await getSessions(cfg);
+
+		expect(result.sessions).toHaveLength(6);
+		expect(result.sessions.filter((session) => "goal" in session).map(({ id, goal }) => [id, goal]))
+			.toEqual([["written", "Ship the login fix"]]);
+		expect(result.orchestrators.map((orchestrator) => orchestrator.id)).toEqual(["lead"]);
+		expect(result.orchestrators[0]).not.toHaveProperty("goal");
+		expect(await getSession(cfg, "past-lead")).not.toHaveProperty("goal");
+	});
+
+	it("carries the daemon's source-control and display status through to the Fleet counts", async () => {
+		const prs = [
+			{ number: 1, url: "bottom", state: "open", ci: "passing", review: "approved", mergeability: "mergeable", reviewComments: false },
+			{ number: 2, url: "child", state: "open", ci: "passing", review: "review_required", mergeability: "blocked", reviewComments: false },
+		];
+		const settled = { projectId: "p-1", mode: "chat", status: "idle", activity: { state: "idle" }, prs };
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(response({ archived: NO_ARCHIVE, sessions: [
+				{ ...settled, id: "explicit", scmStatus: "mergeable" },
+				{ ...settled, id: "omitted" },
+			] }))
+			.mockResolvedValueOnce(response({ sessions: [
+				{ id: "asking", projectId: "p-1", kind: "orchestrator", mode: "chat", status: "working", displayStatus: " Needs input " },
+				{ id: "delivering", projectId: "p-2", kind: "orchestrator", mode: "chat", status: "idle", scmStatus: "review_pending" },
+			] }))
+			.mockResolvedValueOnce(response({ projects: [] }));
+
+		const result = await getSessions(cfg);
+
+		expect(result.sessions[0]).toMatchObject({ id: "explicit", scmStatus: "mergeable" });
+		expect(result.sessions[1]).not.toHaveProperty("scmStatus");
+		expect(result.orchestrators.find((o) => o.id === "asking")).toMatchObject({ displayStatus: "Needs input" });
+		expect(result.orchestrators.find((o) => o.id === "delivering")).toMatchObject({ scmStatus: "review_pending" });
+
+		const host = { hostId: "mac", hostName: "Mac" };
+		const tree = buildMobileFleetTree({
+			projects: [],
+			sessions: result.sessions.map((session) => ({ ...session, ...host })),
+			orchestrators: result.orchestrators.map((orchestrator) => ({ ...orchestrator, ...host })),
+			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
+		});
+		const nodes = tree.flatMap((project) => project.machines.flatMap((machine) => flattenFleetSessions(machine.sessions, new Set())));
+		expect(Object.fromEntries(nodes.map(({ node }) => [node.session.id, node.zone]))).toEqual({
+			explicit: "merge",
+			omitted: "pending",
+			asking: "action",
+			delivering: "pending",
 		});
 	});
 

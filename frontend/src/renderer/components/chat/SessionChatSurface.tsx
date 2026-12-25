@@ -29,6 +29,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, ty
 import { hashKey, type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { canResumeAgent } from "../../hooks/useCanResumeAgent";
 import { daemonTurnIds } from "./background-turns";
+import { useShowInFleet } from "../../hooks/useOpenFleetSession";
 import { useOrchestratorMode } from "../../hooks/useOrchestratorMode";
 import { useSettings } from "../../hooks/useSettings";
 import { useLoopbackReach } from "../../hooks/useHostLoopback";
@@ -75,7 +76,7 @@ import type { ChatSkill, ConversationItem, ConversationSnapshot, McpServer, Turn
 const NO_MCP_SERVERS: readonly McpServer[] = [];
 const BTW_SKILL: ChatSkill = { name: "btw", displayName: "btw", description: "Open a new side chat", source: "AO" };
 import type { TerminalTarget } from "../../types/terminal";
-import { isOrchestratorSession, STANDALONE_WORKSPACE_ID, sessionIsActive, workerSessions, type WorkspaceSession, type WorkspaceSummary } from "../../types/workspace";
+import { CLOUD_PROJECT_KIND, isOrchestratorSession, STANDALONE_WORKSPACE_ID, sessionIsActive, workerSessions, type WorkspaceSession, type WorkspaceSummary } from "../../types/workspace";
 import { agentModelDisplayLabel } from "../../lib/agent-model-choices";
 import { ComposerErrorNotice, PendingModelSwitchNotice, hasPendingEffortDiff, switchEffort, type PendingAgentSwitch } from "./AgentSwitchPicker";
 import { AGENT_SWITCH_FAILED } from "../../lib/composer-send-failure";
@@ -313,6 +314,8 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	// usual heading. Until the list is known it stays on "first task", so a
 	// project just added never switches heading as the list arrives.
 	const { data: cachedProjects } = useQuery<WorkspaceSummary[]>({ queryKey: workspaceQueryKeyForHost(hostId), enabled: false });
+	const showInFleet = useShowInFleet(session, hostId);
+	const inFleet = !session.cloud && (!cachedProjects || cachedProjects.some((project) => project.id === session.workspaceId && project.kind !== CLOUD_PROJECT_KIND && project.sessions.some((known) => known.id === session.id)));
 	const orchestratorProject = session.kind === "orchestrator" ? cachedProjects?.find((project) => project.id === session.workspaceId) : undefined;
 	const orchestratorHeading = session.kind === "orchestrator" && !(orchestratorProject && workerSessions(orchestratorProject.sessions).length > 0)
 		? t("chat.welcome.orchestratorFirstHeading")
@@ -1371,6 +1374,8 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 			<HiddenWorkerReportsContext.Provider value={hiddenWorkerReports}>
 			<ChatWorkspace
 				showSetupStep={showSetupStep}
+				onShowInFleet={inFleet ? showInFleet.show : undefined}
+				showInFleetClears={showInFleet.clears}
 				onAddToSideChat={sideEnabled && (sideChats.activeId || sideCreationEnabled) ? attachToSide : undefined}
 				subagentPanel={subagentPanel}
 				checkingSideChatAvailability={sideEnabled && !sideChats.activeId && (!snapshot || snapshot.capabilities === undefined)}

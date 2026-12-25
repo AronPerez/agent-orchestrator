@@ -1,6 +1,6 @@
 import { BoardTopbarMenu, useNarrowBoardSearch } from "./BoardTopbarMenu";
 import { BoardTopbarTitle } from "./BoardTopbarTitle";
-import { FleetOverview } from "./FleetOverview";
+import { FleetOverview, type FleetOverviewHandle } from "./FleetOverview";
 import { AddToQueueDialog } from "./backlog/AddToQueue";
 import { QueuedLane, queuedLaneLeftOpen, unfoldQueuedLane } from "./backlog/QueuedLane";
 import { canQueue as canQueueWorkspace } from "../lib/backlog-projects";
@@ -71,7 +71,7 @@ import { offlineReason } from "../lib/remote-host-offline";
 import { cn } from "../lib/utils";
 import { useConnectedHosts } from "../hooks/useHostConnection";
 import { useLocalHostId } from "../hooks/useLocalHostId";
-import { useOpenFleetSession } from "../hooks/useOpenFleetSession";
+import { useFleetReturn, useOpenFleetSession } from "../hooks/useOpenFleetSession";
 import { LOCAL_HOST, refKey, sessionUiKey } from "../lib/hosts";
 import { useShellMaybe } from "../lib/shell-context";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
@@ -109,11 +109,10 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	const savedHost = hostId ? shell?.remoteHosts?.find((host) => host.hostId === hostId) : undefined;
 	const hostLabel = hostId ? labelForHost(hostId) ?? savedHost?.label ?? hostId : undefined;
 	const scopeKey = refKey({ host: hostId ?? LOCAL_HOST, id: projectId ?? "all" });
-	const [view, setView] = useState<"board" | "fleet">("board");
+	const [savedReturn, forgetReturn] = useFleetReturn();
+	const returnTo = savedReturn?.scope && refKey({ host: savedReturn.scope.machineId, id: savedReturn.scope.projectId }) === scopeKey ? savedReturn : undefined;
+	const [view, setView] = useState<"board" | "fleet">(returnTo ? "fleet" : "board");
 	const boardRef = useRef<HTMLDivElement>(null);
-	useEffect(() => {
-		setView("board");
-	}, [scopeKey]);
 	// Lanes follow the daemon's delivery order: building -> validating ->
 	// in review -> ready. The middle two are one review-feedback loop, split by
 	// whose turn it is.
@@ -259,6 +258,8 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	if (searchScope !== scopeKey) {
 		setSearchScope(scopeKey);
 		setSearchQuery("");
+		setView("board");
+		forgetReturn();
 	}
 	// Typing narrows on a deferred render; clearing (or a new scope) restores
 	// the whole board at once instead of one render with the old query.
@@ -267,6 +268,9 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	const searchInputRef = useRef<HTMLInputElement>(null);
 	const { narrow, menuButtonRef, leavesFromMenu, searchShown, searchLayout, openSearch, searchEvents } = useNarrowBoardSearch(searchQuery, searchInputRef);
 	const searching = boardSearchTokens(deferredSearchQuery).length > 0;
+	// Set while Fleet is drawn. It has its own field, drawn once asked for, over this same query.
+	const fleetRef = useRef<FleetOverviewHandle>(null);
+	const openViewSearch = () => fleetRef.current ? fleetRef.current.openSearch() : openSearch();
 	// Fork: a search also matches the card's project name and the status text it
 	// renders, which the find bar this replaced matched (#201, 1e9f2733).
 	const visibleBoardSessions = filterBoardSessions(boardSessions, deferredSearchQuery, (session) => [
@@ -283,7 +287,8 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	// front. The board takes it while its field is on screen, unless a dialog,
 	// terminal, editor or another field has focus, or a chat on screen owns it.
 	const canFocusSearch = useCallback(() => {
-		const input = searchInputRef.current ?? menuButtonRef.current;
+		// Under Fleet there may be no field yet, so the board itself says whether it is on screen.
+		const input = searchInputRef.current ?? (fleetRef.current ? boardRef.current : menuButtonRef.current);
 		if (!input || input.getClientRects().length === 0 || isSettingsPageOpen() || useUiStore.getState().archiveModal) return false;
 		const focused = document.activeElement;
 		if (focused === input) return true;
@@ -293,7 +298,7 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 		}
 		return !Array.from(document.querySelectorAll("[data-chat-find-surface]")).some((surface) => surface.getClientRects().length > 0);
 	}, [menuButtonRef]);
-	useAppShortcut("find-in-chat", openSearch, true, canFocusSearch);
+	useAppShortcut("find-in-chat", openViewSearch, true, canFocusSearch);
 	const boardLabels = sessionsBoardLabels(t, workerLabels);
 	const presentation = useBoardPresentation({
 		projectId,
@@ -307,7 +312,8 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	const showProjectEmpty = hostId
 		? connected && remoteProjectQuery.isSuccess && Boolean(workspace) && liveSessions.length === 0
 		: presentation.showProjectEmpty;
-	const boardLoadFailed = !hostId && (presentation.workspaceStartupState === "error" || localWorkspaceQuery.isError);
+	const localLoadFailed = presentation.workspaceStartupState === "error" || localWorkspaceQuery.isError;
+	const boardLoadFailed = !hostId && localLoadFailed;
 	// The queue lives on the project's own machine; Cloud and scratch projects have none.
 	const canQueue = Boolean(projectId && canQueueWorkspace(workspace) && !guest) && !(usesPreviewWorkspaceData && !hostId);
 	const backlog = useBacklog(projectId ?? "", { hostId, enabled: canQueue && (!hostId || connected) });
@@ -371,6 +377,17 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	// A fleet row can be a session on another machine, drawn under its parent here.
 	const openFleetSession = useOpenFleetSession();
 	const showFleet = canShowFleet && view === "fleet";
+	const endReturn = (place: "here" | "elsewhere") => {
+		forgetReturn();
+		if (returnTo && place === "elsewhere") void navigate({ to: "/fleet", replace: true, state: { fleetReturn: { ...returnTo, scope: undefined } } });
+	};
+	const projectSettled = hostId
+		? remoteProjectQuery.isSuccess || (savedHost?.status !== "connecting" && (remoteProjectQuery.isError || !connected))
+		: localWorkspaceQuery.isSuccess;
+	const returnLeavesProject = Boolean(returnTo) && projectSettled && !canShowFleet;
+	useEffect(() => {
+		if (returnLeavesProject) endReturn("elsewhere");
+	});
 	const localHostId = useLocalHostId(showFleet);
 	// The board's own read of a remote project is the freshest copy of it; the
 	// rest of the fleet comes from the same cached lists as the Fleet page.
@@ -427,7 +444,8 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 		});
 	};
 
-	const search = searchShown ? (
+	const fleetShown = showFleet && Boolean(workspace);
+	const search = searchShown && !fleetShown ? (
 		<div className={searchLayout.field} {...searchEvents}>
 			<ToolbarSearch persistent inputRef={searchInputRef} label={t("board.search")} query={searchQuery} onQueryChange={setSearchQuery} shortcut="find-in-chat" />
 		</div>
@@ -471,10 +489,10 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 		<WorkerLabelContext.Provider value={workerLabels}>
 		<div className="relative flex h-full min-h-0 flex-col bg-background text-foreground" data-testid="board" data-telemetry-surface="board" ref={boardRef} data-host-id={hostId} data-project-id={projectId}>
 			<PageTopbar
-				className={searchLayout.bar}
+				className={fleetShown ? undefined : searchLayout.bar}
 				data-telemetry-zone="board.topbar"
 				lead={showWelcome ? undefined : <BoardTopbarTitle label={boardLabel} hostLabel={hostLabel} />}
-				actions={showWelcome ? undefined : <>{actions}{narrow ? <BoardTopbarMenu actions={menuActions} buttonRef={menuButtonRef} onLeave={guest && leavesFromMenu ? leaveProject : undefined} onSearch={openSearch} /> : null}</>}
+				actions={showWelcome ? undefined : <>{actions}{narrow ? <BoardTopbarMenu actions={menuActions} buttonRef={menuButtonRef} onLeave={guest && leavesFromMenu ? leaveProject : undefined} onSearch={openViewSearch} /> : null}</>}
 			/>
 			{!showWelcome && narrow ? <BoardTerminationFeedback key={scopeKey} projectId={showProjectControls ? projectId : undefined} hostId={hostId}>{message}</BoardTerminationFeedback> : null}
 			{connected && remoteProjectQuery.isError ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("shell.couldNotLoadProjects")}</p> : null}
@@ -482,7 +500,7 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 
 			{canShowFleet ? (
 				<div className="flex gap-1 border-b border-border px-3 py-2" role="group" aria-label={t("fleet.view")}>
-					<Button variant={view === "board" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "board"} onClick={() => setView("board")}>{t("shell.board")}</Button>
+					<Button variant={view === "board" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "board"} onClick={() => { setView("board"); forgetReturn(); }}>{t("shell.board")}</Button>
 					<Button variant={view === "fleet" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "fleet"} onClick={() => setView("fleet")}>{t("fleet.tab")}</Button>
 				</div>
 			) : null}
@@ -494,13 +512,21 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 					scope={{ projectId: workspace.id, machineId: hostId ?? LOCAL_HOST }}
 					localHostId={localHostId}
 					localWorkspaces={localWorkspaceQuery.data ?? []}
+					localWorkspacesLoaded={localWorkspaceQuery.data !== undefined}
+					localWorkspacesFailed={localLoadFailed}
 					onOpen={openFleetSession}
-					query={deferredSearchQuery}
+					returnTo={returnTo}
+					onReturnTaken={endReturn}
+					query={searchQuery}
+					onQueryChange={setSearchQuery}
+					searchInputRef={searchInputRef}
+					ref={fleetRef}
 					remoteHosts={fleetRemoteHosts}
 					remoteWorkspaces={fleetRemoteWorkspaces}
 					remoteFailedHostIds={shell?.remoteFailedHostIds}
 					remoteLoadedProjectHostIds={shell?.remoteLoadedProjectHostIds}
 					remoteLoadedSessionHostIds={shell?.remoteLoadedSessionHostIds}
+					remoteProjectFailed={remoteProjectQuery.isError}
 				/>
 			</> : <>
 			<div className={cn("relative min-h-0 flex-1 overflow-hidden", hostOffline && workspace && "opacity-75")} data-host-offline={hostOffline && workspace ? "" : undefined}>

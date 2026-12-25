@@ -8,6 +8,15 @@ import type { ConnStatus } from "../store";
 
 export type RouteSession = DashboardSession | OrchestratorLink;
 
+/** The board's current row for an id, including a project's other running orchestrators. */
+export function listedSession(
+	{ sessions, orchestrators }: { sessions: readonly DashboardSession[]; orchestrators: readonly OrchestratorLink[] },
+	id: string | undefined,
+): RouteSession | undefined {
+	return sessions.find((item) => item.id === id)
+		?? orchestrators.flatMap((main) => [main, ...(main.otherLive ?? [])]).find((item) => item.id === id);
+}
+
 /** What `GET /sessions/{id}` has said about an id the board's lists do not hold. */
 export type SessionLookup =
 	| { state: "pending" }
