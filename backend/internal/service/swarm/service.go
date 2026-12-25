@@ -31,7 +31,7 @@ const (
 	rereadAfter = 5 * time.Minute
 	// endConfirm is how far apart two readings must both find a goal done:
 	// between a background task's end and the turn it starts, nothing shows.
-	endConfirm = 3 * time.Second
+	endConfirm = domain.WakeGrace
 	// endHoldLimit is the longest a session working without a turn keeps a done
 	// goal open: nothing ages a chat session's "active".
 	endHoldLimit = 30 * time.Minute
@@ -493,10 +493,7 @@ func (s *Service) endOpen(ctx context.Context, swarm *domain.Swarm, goal goalRea
 // times for a reading that does not count. sessionIDs are those the reading
 // waited for.
 func (s *Service) holdDone(ctx context.Context, sessionIDs []string, held holding, attaching bool) (next holding, hold, goesOn bool, err error) {
-	waitedFor := make([]domain.SessionID, len(sessionIDs))
-	for i, id := range sessionIDs {
-		waitedFor[i] = domain.SessionID(id)
-	}
+	waitedFor := asSessionIDs(sessionIDs)
 	if !attaching {
 		// The reading may have found a worker that was not watched yet.
 		if attaching, err = s.anyAttaching(ctx, waitedFor); err != nil {
@@ -527,6 +524,33 @@ func (s *Service) holdDone(ctx context.Context, sessionIDs []string, held holdin
 		next.quietSince = now
 	}
 	return next, now.Sub(next.quietSince) < endConfirm, false, nil
+}
+
+// WorkingWithoutTurn is what holds a done goal open, read once for a command
+// that keeps no earlier readings: a chat not attached to again yet, or one at
+// work with no turn for less than endHoldLimit.
+func (s *Service) WorkingWithoutTurn(ctx context.Context, sessionIDs []string) (bool, error) {
+	ids := asSessionIDs(sessionIDs)
+	attaching, err := s.anyAttaching(ctx, ids)
+	if err != nil || attaching {
+		return attaching, err
+	}
+	return s.anyChat(ctx, ids, func(rec domain.SessionRecord) (bool, error) {
+		// Only a change of state moves this time, so it says since when.
+		if s.now().Sub(rec.Activity.LastActivityAt) >= endHoldLimit {
+			return false, nil
+		}
+		return s.worksWithoutTurn(ctx, rec)
+	})
+}
+
+// asSessionIDs types the session ids a task status lists.
+func asSessionIDs(raw []string) []domain.SessionID {
+	ids := make([]domain.SessionID, len(raw))
+	for i, id := range raw {
+		ids[i] = domain.SessionID(id)
+	}
+	return ids
 }
 
 // anyAttaching reports a chat among these sessions that is not attached to

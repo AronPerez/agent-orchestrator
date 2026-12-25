@@ -176,6 +176,13 @@ orchestrator started for the task, not just its own turn:
   orchestrator turns those reports started have finished (their workers
   count too), and none of these sessions has a background task running.
 
+A Chat agent that a finished background task wakes works with no turn. While
+one of these sessions does, the task stays `running` (`the agent is working on
+it`), and it does for a few seconds after a background task ends, and after a
+restart until the daemon has attached to the chat again. Such work stops
+counting after 30 minutes, so a session stuck as working cannot hold a task
+open for good.
+
 Each worker is read at the turn it is running now (otherwise its latest), so
 follow-up work the orchestrator sends it (such as review findings) keeps the
 task `running`, and an approval pending on the running turn reads

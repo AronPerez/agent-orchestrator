@@ -1,0 +1,206 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/config"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
+	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
+	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
+)
+
+// A chat agent woken by its own background job works with no turn, so the turns
+// alone read a goal done while the agent is at work again.
+func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
+	ctx := context.Background()
+	cfg := setConfigEnv(t)
+	store := sqlitetest.MustOpen(t)
+	start := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(store.UpsertProject(ctx, domain.ProjectRecord{ID: "repo", Path: t.TempDir(), RegisteredAt: start}))
+
+	// chat is a ready chat session with its own conversation.
+	chat := func(kind domain.SessionKind) (domain.SessionRecord, domain.ConversationRecord) {
+		t.Helper()
+		rec, err := store.CreateSession(ctx, domain.SessionRecord{
+			ProjectID: "repo", Kind: kind, Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeChat,
+			ProvisionState: domain.SessionProvisionProvisioning, CreatedAt: start, UpdatedAt: start,
+			Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: start},
+		})
+		must(err)
+		scope := domain.ConversationScopeSession
+		if kind == domain.KindOrchestrator {
+			scope = domain.ConversationScopeProject
+		}
+		conv, err := store.CreateConversation(ctx, "conv-"+string(rec.ID), scope, "repo", rec.ID, start)
+		must(err)
+		return rec, conv
+	}
+	// turn is a message to a session whose turn has started.
+	turn := func(rec domain.SessionRecord, conv domain.ConversationRecord, id string) {
+		t.Helper()
+		// The store takes a message with no controller only for a starting session.
+		_, err := store.SetSessionProvisionState(ctx, rec.ID, domain.SessionProvisionProvisioning, "", start)
+		must(err)
+		_, err = store.AppendUserMessage(ctx, conv.ID, rec.ID, "", domain.ConversationMessage{
+			ID: "message-" + id, Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: id,
+		}, id, start)
+		must(err)
+		_, err = store.SetSessionProvisionState(ctx, rec.ID, domain.SessionProvisionReady, "", start)
+		must(err)
+		must(store.MarkTurnDispatching(ctx, id))
+		must(store.BindTurnToProvider(ctx, id, "provider-"+id, start))
+	}
+	completed := func(id string) {
+		t.Helper()
+		must(store.SettleTurnByID(ctx, id, domain.TurnStateCompleted, "", start.Add(time.Minute)))
+	}
+
+	boss, bossConv := chat(domain.KindOrchestrator)
+	builder, builderConv := chat(domain.KindWorker)
+	turn(boss, bossConv, "goal")
+	must(store.UpsertActivity(ctx, bossConv.ID, "provider-goal", domain.ConversationActivity{
+		ID: "spawn", ProviderItemID: "spawn", Kind: domain.ActivityKindAOAction, Status: domain.ActivityStatusCompleted,
+		Summary: "spawn", Detail: []byte(`{"action":"session.spawned","targetSessionId":"` + string(builder.ID) + `"}`),
+	}, start))
+	turn(builder, builderConv, "work")
+	completed("goal")
+	completed("work")
+
+	attaching := map[domain.SessionID]bool{}
+	router := httpd.NewRouterWithControl(config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, httpd.APIDeps{
+		Conversations: chatsvc.New(chatsvc.Options{Store: store, Sessions: store, PageReader: chatsvc.SnapshotPageReaderFunc(
+			func(ctx context.Context, conversationID string, before, after, limit int64) (chatsvc.ConversationRows, error) {
+				rows, err := store.LoadConversationSnapshotRange(ctx, conversationID, before, after, limit)
+				return chatsvc.ConversationRows{
+					Conversation: rows.Conversation, ActiveBranch: rows.ActiveBranch, Turns: rows.Turns, Messages: rows.Messages,
+					Activities: rows.Activities, BatchedDeliveries: rows.BatchedDeliveries,
+					OldestSequence: rows.OldestSequence, HasMoreBefore: rows.HasMoreBefore,
+				}, err
+			})}),
+		Sessions:   sessionsvc.NewWithDeps(sessionsvc.Deps{Store: store}),
+		Reports:    reportsvc.New(reportsvc.Deps{Store: store}),
+		Swarms:     swarmsvc.New(swarmsvc.Deps{Store: store, Attaching: func(rec domain.SessionRecord) bool { return attaching[rec.ID] }}),
+		TaskStatus: daemonTaskStatus,
+	}, httpd.ControlDeps{})
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+	writeRunFileFor(t, cfg, server)
+	clearCallerEnv(t)
+
+	// act puts a session in an activity it has been in for since.
+	act := func(rec domain.SessionRecord, state domain.ActivityState, since time.Duration) {
+		t.Helper()
+		got, _, err := store.GetSession(ctx, rec.ID)
+		must(err)
+		got.Activity = domain.Activity{State: state, LastActivityAt: time.Now().UTC().Add(-since)}
+		must(store.UpdateSession(ctx, got))
+	}
+	want := func(step, status string) {
+		t.Helper()
+		out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":goal", "--json")
+		got := taskJSON(t, out)
+		if got.Status != status || status == taskStatusRunning && got.Reason != "the agent is working on it" {
+			t.Errorf("%s: status = %s (%s), want %s", step, got.Status, got.Reason, status)
+		}
+	}
+	want("everyone finished", taskStatusDone)
+
+	act(boss, domain.ActivityActive, time.Second)
+	want("the orchestrator was woken", taskStatusRunning)
+	act(boss, domain.ActivityIdle, 0)
+	want("its wake finished", taskStatusDone)
+
+	act(builder, domain.ActivityActive, time.Second)
+	want("a worker was woken", taskStatusRunning)
+	act(builder, domain.ActivityBlocked, time.Second)
+	want("the woken worker waits on permission", taskStatusRunning)
+	act(builder, domain.ActivityExited, 0)
+	want("its agent died, and the job with it", taskStatusDone)
+
+	// Nothing else ages a chat's "active".
+	act(builder, domain.ActivityActive, 29*time.Minute)
+	want("working for under half an hour", taskStatusRunning)
+	act(builder, domain.ActivityActive, 30*time.Minute)
+	want("working with no turn for half an hour", taskStatusDone)
+
+	// After a restart the stored activity says nothing until the chat is back.
+	act(builder, domain.ActivityIdle, 0)
+	attaching[builder.ID] = true
+	want("the service restarted", taskStatusRunning)
+	delete(attaching, builder.ID)
+	want("the chat attached again", taskStatusDone)
+
+	// Work that a turn shows is that turn's, not this goal's.
+	turn(boss, bossConv, "another")
+	act(boss, domain.ActivityActive, time.Second)
+	want("the orchestrator works on another turn", taskStatusDone)
+	completed("another")
+	want("that turn ended and the orchestrator is still at work", taskStatusRunning)
+
+	// The swarm record reads with no turnless reader and holds the end itself.
+	bare := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+string(boss.ID)+"/task", nil)
+	if got, err := daemonTaskStatus(bare, router, string(boss.ID), "goal", nil, nil, nil); err != nil || got.Status != taskStatusDone {
+		t.Errorf("the record's read while the orchestrator is at work = %+v, %v; want done", got, err)
+	}
+
+	got, _, err := store.GetSession(ctx, boss.ID)
+	must(err)
+	got.IsTerminated = true
+	must(store.UpdateSession(ctx, got))
+	want("the session ended", taskStatusDone)
+}
+
+// Between a background job's end and the work it wakes nothing shows, so a job
+// that has only just ended still counts.
+func TestTaskStatusWaitsOutAJobThatJustEnded(t *testing.T) {
+	d := doneTaskDaemon(t, `{"id":"t1","state":"completed"}`, spawnedW1, "", "")
+	quiet := func(context.Context, []string) (bool, error) { return false, nil }
+	read := func(endedAgo time.Duration, turnless domain.TurnlessWorkReader) domain.TaskStatus {
+		t.Helper()
+		d.set("GET /api/v1/sessions/repo-w1/background-tasks", 200, `{"tasks":[{"description":"npm test","state":"completed","endedAt":"`+
+			time.Now().UTC().Add(-endedAgo).Format(time.RFC3339Nano)+`"}]}`)
+		got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "t1", nil, nil, turnless)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := read(time.Second, quiet); got.Status != taskStatusRunning || got.Reason != "the agent is working on it" {
+		t.Errorf("a job that ended a second ago: %s (%s), want running", got.Status, got.Reason)
+	}
+	if got := read(domain.WakeGrace+time.Second, quiet); got.Status != taskStatusDone {
+		t.Errorf("a job that ended past the wake window: %s (%s), want done", got.Status, got.Reason)
+	}
+	// The swarm record waits out this window with its own two readings.
+	if got := read(time.Second, nil); got.Status != taskStatusDone {
+		t.Errorf("the record's read of a job that ended a second ago: %s (%s), want done", got.Status, got.Reason)
+	}
+}
+
+// An unread session is not a finished one.
+func TestTaskStatusFailsWhenItCannotTellWhoIsAtWork(t *testing.T) {
+	d := doneTaskDaemon(t, `{"id":"t1","state":"completed"}`, spawnedW1, "", "")
+	broken := func(context.Context, []string) (bool, error) { return false, errors.New("database is locked") }
+	_, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "t1", nil, nil, broken)
+	if err == nil || !strings.Contains(err.Error(), "database is locked") {
+		t.Fatalf("err = %v", err)
+	}
+}

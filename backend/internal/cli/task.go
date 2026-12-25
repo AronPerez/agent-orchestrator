@@ -1517,7 +1517,7 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 		res.Status, res.Reason = taskStatusRunning, pending
 	}
 	if strict && res.Status == taskStatusDone {
-		busy, err := c.busyBackgroundTask(ctx, append([]string{worker}, eval.spawned...))
+		busy, err := c.busyAgent(ctx, append([]string{worker}, eval.spawned...))
 		if err != nil {
 			return taskObservation{result: failedTask(id.String(), sessions, err.Error(), "").withCause(err), harness: sess.Harness, readFailed: true, transient: isTransientReadErr(err)}
 		}
@@ -1652,12 +1652,18 @@ func (conv *taskConversation) finalReply(turnID string) string {
 	return reply
 }
 
-func (c *commandContext) busyBackgroundTask(ctx context.Context, sessions []string) (string, error) {
+// busyAgent says why finished turns do not finish a task yet: a background job
+// still runs, or, where the daemon can tell, an agent works with no turn or a
+// job ended too recently for the agent it wakes to show.
+func (c *commandContext) busyAgent(ctx context.Context, sessions []string) (string, error) {
+	const atWork = "the agent is working on it"
+	waking := false
 	for _, session := range sessions {
 		var got struct {
 			Tasks []struct {
-				Description string `json:"description"`
-				State       string `json:"state"`
+				Description string     `json:"description"`
+				State       string     `json:"state"`
+				EndedAt     *time.Time `json:"endedAt"`
 			} `json:"tasks"`
 		}
 		if err := c.getJSON(ctx, "sessions/"+url.PathEscape(session)+"/background-tasks", &got); err != nil {
@@ -1671,9 +1677,20 @@ func (c *commandContext) busyBackgroundTask(ctx context.Context, sessions []stri
 			if task.State == "running" || task.State == "paused" {
 				return fmt.Sprintf("session %s still has a background task running: %s", session, task.Description), nil
 			}
+			waking = waking || task.EndedAt != nil && c.deps.Now().Sub(*task.EndedAt) < domain.WakeGrace
 		}
 	}
-	return "", nil
+	if c.turnless == nil {
+		return "", nil
+	}
+	if waking {
+		return atWork, nil
+	}
+	working, err := c.turnless(ctx, sessions)
+	if err != nil || !working {
+		return "", err
+	}
+	return atWork, nil
 }
 
 // waitingWorkersResult describes the workers that need a person: those with

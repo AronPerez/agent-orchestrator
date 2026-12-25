@@ -55,6 +55,10 @@ func (s *swarmRecordStub) Feed(_ context.Context, reader domain.SessionID, proje
 		Gaps: domain.SwarmFeedGaps{DeletedSessions: []domain.SessionID{}}}, nil
 }
 
+func (s *swarmRecordStub) WorkingWithoutTurn(context.Context, []string) (bool, error) {
+	return false, nil
+}
+
 func (s *swarmRecordStub) Press(_ context.Context, by, session domain.SessionID, press swarmsvc.Press) func() {
 	i := len(s.presses)
 	s.presses = append(s.presses, stopPress{by: by, session: session, press: press})
