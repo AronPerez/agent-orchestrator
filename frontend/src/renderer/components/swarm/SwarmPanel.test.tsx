@@ -23,8 +23,11 @@ vi.mock("../../hooks/useWorkspaceQuery", () => ({
 }));
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
-		GET: async (_path: string, options: { params: { path: { sessionId: string } } }) => ({
-			data: pages.current[options.params.path.sessionId] ?? { activities: [], turns: [] },
+		GET: async (path: string, options: { params: { path: { sessionId: string } } }) => ({
+			data:
+				path === "/api/v1/swarms/{swarmId}/feed"
+					? { entries: [], gaps: { deletedSessions: [], reportsMayBeMissing: false } }
+					: (pages.current[options.params.path.sessionId] ?? { activities: [], turns: [] }),
 		}),
 		POST: async (path: string, options: { params: unknown; body: unknown }) => {
 			posts.push({ path, params: options.params, body: options.body });
@@ -124,6 +127,11 @@ describe("SwarmPanel", () => {
 
 	it("opens a worker's chat from its row, with the mouse or the keyboard", async () => {
 		draw(swarm());
+		await screen.findByRole("tab", { name: "Workers" });
+		// The tabs come first, then the row.
+		await userEvent.tab();
+		expect(screen.getByRole("tab", { name: "Workers" })).toHaveFocus();
+		await userEvent.tab();
 		await userEvent.tab();
 		expect(screen.getByRole("button", { name: /Keyboard review/ })).toHaveFocus();
 		await userEvent.keyboard("{Enter}");

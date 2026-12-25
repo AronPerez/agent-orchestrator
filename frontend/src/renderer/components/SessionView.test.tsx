@@ -274,7 +274,24 @@ vi.mock("../hooks/useSessionInterfaceTransition", async (importOriginal) => ({
 const { swarmRecords } = vi.hoisted(() => ({ swarmRecords: [] as unknown[] }));
 
 // Which swarm the screen hands its panel; what the panel draws is tested with it.
-vi.mock("./swarm/SwarmPanel", () => ({ SwarmPanel: ({ swarm }: { swarm: { goal: string } }) => <div data-testid="swarm-panel">{swarm.goal}</div> }));
+vi.mock("./swarm/SwarmPanel", () => ({
+	SwarmPanel: ({ swarm, onToggleMaximized }: { swarm: { goal: string }; onToggleMaximized: (maximized: boolean) => void }) => (
+		<div data-testid="swarm-panel">
+			{swarm.goal}
+			<button type="button" onClick={() => onToggleMaximized(true)}>
+				maximize swarm
+			</button>
+		</div>
+	),
+	SwarmFullView: ({ swarm, onClose }: { swarm: { goal: string }; onClose: () => void }) => (
+		<div data-testid="swarm-full">
+			{swarm.goal}
+			<button type="button" onClick={onClose}>
+				return swarm
+			</button>
+		</div>
+	),
+}));
 
 vi.mock("../lib/api-client", () => ({
 	apiClient: {
@@ -6560,6 +6577,42 @@ describe("SessionView", () => {
 			act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
 			act(() => useUiStore.getState().setInspectorOpen("sess-1", true));
 			expect(panel()).toHaveTextContent("Count the pages");
+		} finally {
+			swarmRecords.length = 0;
+		}
+	});
+
+	it("maximizes the swarm over the window until Escape, the button, another tab or the panel closing", async () => {
+		workerSession("sess-1").mode = "chat";
+		useUiStore.setState({ inspectorSessions: { "sess-1": { isOpen: true, view: "swarm" } } });
+		swarmRecords.push({
+			id: "sw1", projectId: "proj-1", clientMessageId: "ao-task-1", goal: "Tidy the settings page", state: "open",
+			recipientSessionId: "sess-orch", sentToSessionId: "sess-orch", startedInSessionId: "sess-1", turnId: "turn-1",
+			requestedAt: "2026-06-10T00:00:00Z", workers: [{ sessionId: "w1", name: "Keyboard review", agent: "codex", state: "working" }],
+		});
+		try {
+			render(<SessionView sessionId="sess-1" />);
+			const maximize = async () => {
+				fireEvent.click(await screen.findByRole("button", { name: "maximize swarm" }));
+				expect(screen.getByRole("dialog", { name: "Swarm" })).toContainElement(screen.getByTestId("swarm-full"));
+			};
+			const closed = (after: string) => waitFor(() => expect(screen.queryByTestId("swarm-full"), after).not.toBeInTheDocument());
+
+			await maximize();
+			fireEvent.keyDown(screen.getByRole("dialog", { name: "Swarm" }), { key: "Escape" });
+			await closed("Escape");
+
+			await maximize();
+			fireEvent.click(screen.getByRole("button", { name: "return swarm" }));
+			await closed("the return button");
+
+			await maximize();
+			fireEvent.click(screen.getByRole("tab", { name: "Reviews" }));
+			await closed("another tab");
+
+			await maximize();
+			act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
+			await closed("closing the panel");
 		} finally {
 			swarmRecords.length = 0;
 		}
