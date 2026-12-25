@@ -1,4 +1,4 @@
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { AoError } from "../../../../packages/shared/telemetry/ao-error";
 import { isLiveSwarm, recordedGoal, type Swarm } from "../components/swarm/swarm-record";
@@ -77,6 +77,22 @@ function useSettled(value: string): string {
 	return settled;
 }
 
+/** Every swarm read from one computer, each as it was last read. */
+function lastRead(queryClient: QueryClient, hostId: HostId | undefined): Swarm[] {
+	const reads = queryClient.getQueryCache().findAll({ queryKey: ["swarm-list", hostId ?? LOCAL_HOST] });
+	const swarms = new Map<string, Swarm>();
+	for (const read of reads.sort((a, b) => a.state.dataUpdatedAt - b.state.dataUpdatedAt)) {
+		for (const swarm of (read.state.data as HostSwarms | undefined)?.swarms ?? []) swarms.set(swarm.id, swarm);
+	}
+	return [...swarms.values()];
+}
+
+/** The find box's text, looked for where the service looks for it. */
+function mentions(swarm: Swarm, project: string, q: string): boolean {
+	const workers = swarm.workers.flatMap((worker) => [worker.name, ...(worker.files ?? []), ...(worker.pullRequests ?? []).map((pull) => pull.title)]);
+	return [swarm.goal, swarm.result, project, ...workers].some((text) => text?.toLowerCase().includes(q.toLowerCase()));
+}
+
 const newestFirst = (a: SwarmEntry, b: SwarmEntry) => Date.parse(b.swarm.requestedAt) - Date.parse(a.swarm.requestedAt);
 
 export type SwarmList = {
@@ -92,7 +108,18 @@ export type SwarmList = {
 	retry: () => void;
 };
 
-export function useSwarmList({ filter, search, everything }: { filter: SwarmFilter; search: string; everything: boolean }): SwarmList {
+export function useSwarmList({
+	filter,
+	search,
+	everything,
+	projectName,
+}: {
+	filter: SwarmFilter;
+	search: string;
+	everything: boolean;
+	projectName: (swarm: Swarm, hostId: HostId | undefined) => string;
+}): SwarmList {
+	const queryClient = useQueryClient();
 	const q = useSettled(search.trim());
 	const hosts = useSwarmHosts();
 	const wantsOpen = filter === "all" || filter === "active";
@@ -114,20 +141,37 @@ export function useSwarmList({ filter, search, everything }: { filter: SwarmFilt
 	const isPending = q !== search.trim() || queries.some((query) => query.isLoading);
 	const failed = !isPending && queries.some((query) => query.isError) && !queries.some((query) => query.data);
 
+	// A computer that does not answer cannot be asked for a new filter or
+	// search, so what it last sent is filtered here.
+	const answers = (results: typeof open, index: number) => hosts[index]!.connected && !(results[index]?.isError && !results[index]?.data);
+	const kept = hosts.map(({ hostId }, index) =>
+		answers(open, index) && answers(listed, index)
+			? []
+			: lastRead(queryClient, hostId).filter((swarm) => (!readState || swarm.state === readState) && (!q || mentions(swarm, projectName(swarm, hostId), q))),
+	);
+
 	// The query results are new objects on every render; this says when they changed.
-	const stamp = [...open, ...listed].map((query) => `${query.dataUpdatedAt}:${query.isError}`).join();
+	const stamp = [
+		...[...open, ...listed].map((query) => `${query.dataUpdatedAt}:${query.isError}`),
+		...kept.map((swarms) => swarms.map((swarm) => swarm.id).join()),
+	].join();
 	const next = useMemo(() => {
+		const rowsOf = (results: typeof open, index: number) => (answers(results, index) ? (results[index]?.data?.swarms ?? []) : kept[index]!);
 		const entries = (results: typeof open, keep: (swarm: Swarm) => boolean) =>
 			hosts
 				.flatMap((host, index) => {
-					const query = results[index];
-					const offline = !host.connected || Boolean(query?.isError);
-					return (query?.data?.swarms ?? []).filter(keep).map((swarm) => ({ swarm, hostId: host.hostId, offline }));
+					const offline = !host.connected || Boolean(results[index]?.isError);
+					return rowsOf(results, index)
+						.filter(keep)
+						.map((swarm) => ({ swarm, hostId: host.hostId, offline }));
 				})
 				.sort(newestFirst);
-		const openEntries = wantsOpen ? entries(open, () => true) : [];
+		const openEntries = wantsOpen ? entries(open, (swarm) => swarm.state === "open") : [];
 		const ended = wantsEnded ? entries(listed, (swarm) => swarm.state !== "open") : [];
-		const total = wantsEnded ? listed.reduce((sum, query) => sum + (query.data?.total ?? 0), 0) : 0;
+		// A computer that cannot be asked gives no count; its own rows are the count.
+		const total = wantsEnded
+			? listed.reduce((sum, query, index) => sum + (answers(listed, index) ? (query.data?.total ?? 0) : rowsOf(listed, index).length), 0)
+			: 0;
 		// The unfiltered count includes the open ones.
 		const openListed = filter === "all" ? openEntries.length : 0;
 		return { open: openEntries, ended, endedTotal: Math.max(ended.length, total - openListed) };

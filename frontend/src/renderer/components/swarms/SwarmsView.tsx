@@ -34,8 +34,8 @@ export function SwarmsView() {
 	const router = useRouter();
 	const navigate = useNavigate();
 	const { filter, search, allPast, allWaiting } = useSwarmListStore();
-	const list = useSwarmList({ filter, search, everything: allPast });
 	const { sessionsOf, projectName } = useSwarmSessions();
+	const list = useSwarmList({ filter, search, everything: allPast, projectName });
 	const answering = list.open.filter((entry) => !entry.offline);
 	const statuses = useSwarmStatuses(answering, sessionsOf);
 	const scroller = useRef<HTMLDivElement>(null);

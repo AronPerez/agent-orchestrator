@@ -95,7 +95,8 @@ export function workerTokens(worker: SwarmWorker): WorkerTokens | undefined {
 }
 
 export function swarmTokens(swarm: Swarm): { total: number; doubt?: TokenDoubt } {
-	const counted = swarm.workers.map(workerTokens);
+	// A worker that never started used none, so it leaves nothing out of the total.
+	const counted = swarm.workers.filter((worker) => worker.reasonCode !== "never_started").map(workerTokens);
 	const total = counted.reduce((sum, tokens) => sum + (tokens ? tokens.input + tokens.output : 0), 0);
 	const partial = counted.some((tokens) => !tokens || tokens.doubt === "partial");
 	return { total, doubt: partial ? "partial" : counted.some((tokens) => tokens?.doubt === "notExact") ? "notExact" : undefined };

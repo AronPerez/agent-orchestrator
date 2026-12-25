@@ -206,6 +206,38 @@ describe("See all swarms", () => {
 		await waitFor(() => expect(row("Near goal")).toHaveTextContent("Last seen working"));
 	});
 
+	it("filters, searches and shows all of what an offline computer last sent", async () => {
+		computer("local", []);
+		computer("h_near", [
+			running({ id: "run", goal: "Near running" }),
+			swarm({ id: "stop", goal: "Near stopped", state: "stopped", workers: [worker({ files: ["holiday-audit.csv"] })] }),
+			...Array.from({ length: 14 }, (_, index) => swarm({ id: `d${index}`, goal: `Near done ${index}`, requestedAt: at(100 + index) })),
+		]);
+		app.saved = [{ hostId: "h_near", label: "Near" }];
+		app.connected = ["h_near"];
+		const view = draw(<SwarmsView />);
+		await screen.findByText("Near stopped");
+		app.connected = [];
+		view.redraw(<SwarmsView />);
+
+		await userEvent.click(screen.getByRole("button", { name: "Finished" }));
+		await userEvent.click(await screen.findByRole("button", { name: "Show all 14 past swarms" }));
+		expect(rows("Past swarms")).toHaveLength(14);
+		expect(screen.queryByText("Near stopped")).not.toBeInTheDocument();
+
+		await userEvent.click(screen.getByRole("button", { name: "Stopped" }));
+		expect(rows("Past swarms")).toHaveLength(1);
+		await userEvent.click(screen.getByRole("button", { name: "Active" }));
+		expect(rows("In progress")).toHaveLength(1);
+
+		await userEvent.click(screen.getByRole("button", { name: "All" }));
+		// A file's name finds it, as the service's own search does.
+		await userEvent.type(screen.getByRole("searchbox", { name: "Find a swarm" }), "HOLIDAY");
+		await waitFor(() => expect(screen.queryByText("Near running")).not.toBeInTheDocument());
+		expect(rows("Past swarms")).toHaveLength(1);
+		expect(row("Near stopped")).toBeInTheDocument();
+	});
+
 	it("moves between rows with the arrows and returns to the row it opened", async () => {
 		computer("local", [swarm({ id: "a", goal: "First goal", requestedAt: at(10) }), swarm({ id: "b", goal: "Second goal", requestedAt: at(20) })]);
 		const view = draw(<SwarmsView />);
@@ -251,8 +283,9 @@ describe("a swarm's page", () => {
 		expect(screen.getByText("Today · 2:00 PM – 2:15 PM")).toBeInTheDocument();
 		expect(screen.getByText("Both sizes filter now.")).toBeInTheDocument();
 		const workers = group("Workers");
-		// The refused worker reported nothing, so the total is not the whole.
-		expect(workers).toHaveTextContent("Partial · 21,500 tokens");
+		// The refused worker never ran, so the total is still the whole.
+		expect(workers).toHaveTextContent("21,500 tokens");
+		expect(workers).not.toHaveTextContent("Partial");
 		expect(workers).toHaveTextContent("Didn’t start");
 		expect(screen.getByRole("button", { name: "Swarms" })).toHaveFocus();
 
