@@ -2031,7 +2031,7 @@ describe("NewChatPage and a swarm", () => {
 		expect(screen.getByRole("button", { name: "Worker 1 agent" })).toHaveTextContent("Claude Code");
 	});
 
-	it("switches between Goal and Swarm, keeping what was typed", async () => {
+	it("takes the Goal row out of the box while Swarm is on, keeping what was typed", async () => {
 		h.swarmRoutes = true;
 		const user = userEvent.setup();
 		renderPage();
@@ -2042,11 +2042,11 @@ describe("NewChatPage and a swarm", () => {
 
 		expect(h.swarm!.on).toBe(true);
 		expect(screen.queryByRole("textbox", { name: "Goal" })).toBeNull();
-		await user.click(screen.getByRole("button", { name: "Goal" }));
+		expect(screen.queryByRole("button", { name: "Goal" })).toBeNull();
 
-		expect(h.swarm!.on).toBe(false);
+		act(() => h.swarm!.turnOff());
+
 		expect(screen.getByRole("textbox", { name: "Goal" })).toHaveValue("Ship the report");
-		await waitFor(() => expect(swarmRow()).toBeTruthy());
 	});
 
 	it("says the computer is not connected, and holds the swarm until it is", async () => {

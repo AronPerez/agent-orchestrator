@@ -937,14 +937,11 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 					</>
 				}
 				onSend={send}
-				composerFields={takesGoal && (!pending || awaitingLaunch) ? (
+				// A swarm takes no goal or time limit; what was typed waits for Swarm to go off.
+				composerFields={takesGoal && (!pending || awaitingLaunch) && (frozen || !swarmBox.on) ? (
 					<NewTaskGoalFields
-						// Swarm and the Goal fields switch each other off; the goal typed is kept.
-						open={frozen ? Boolean(savedGoal) : goalOpen && !swarmBox.on}
-						onOpen={() => {
-							swarmBox.turnOff();
-							setGoalOpen(true);
-						}}
+						open={frozen ? Boolean(savedGoal) : goalOpen}
+						onOpen={() => setGoalOpen(true)}
 						draft={frozen ? savedGoal : goalDraft}
 						onChange={(draft) => setGoalDraft(hostKey, draft)}
 						disabled={frozen}

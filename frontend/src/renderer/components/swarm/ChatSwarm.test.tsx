@@ -985,7 +985,10 @@ describe("the box with Swarm on", () => {
 
 		await turnOn(user);
 
-		expect(tools()).toEqual(["Add", "Swarm mode is on. Turn it off"]);
+		expect(tools()).toEqual(["Add"]);
+		// The marker stands where the approval picker was, before the mic and Send.
+		const controls = screen.getByRole("group", { name: "Send message controls" });
+		expect(within(controls).getAllByRole("button")[0]).toBe(marker());
 		expect(approval()).not.toBeInTheDocument();
 		expect(messageBox().className).not.toContain("min-h-14");
 		await user.click(marker()!);

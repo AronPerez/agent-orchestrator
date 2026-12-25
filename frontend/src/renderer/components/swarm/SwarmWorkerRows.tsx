@@ -42,10 +42,12 @@ export function SwarmWorkerRows({ draftId, hostId, defaultAgent, onDone }: {
 		<div className="flex cursor-default flex-col gap-1 border-t border-border px-1.75 pt-1" data-testid="swarm-worker-rows">
 			<ul ref={list} className="flex flex-col gap-1">
 				{workers.map((worker, index) => (
-					<li key={index} className="flex min-w-0 items-start gap-2">
-						<div className="w-36 shrink-0">
+					<li key={index} className="flex min-w-0 items-center gap-1">
+						{/* Pulled left so the agent's icon lines up with the goal text. */}
+						<div className="-ml-2 w-36 shrink-0">
 							<RequiredAgentField
 								variant="chip"
+								triggerVariant="ghost"
 								id={`swarm-worker-${index}`}
 								label={t("swarm.workerAgent", { number: index + 1 })}
 								placeholder={t("swarm.workerAgent", { number: index + 1 })}
@@ -53,7 +55,6 @@ export function SwarmWorkerRows({ draftId, hostId, defaultAgent, onDone }: {
 								agents={agents}
 								hostId={hostId}
 								onChange={(agent) => change(index, { agent })}
-								triggerClassName="-ml-2"
 							/>
 						</div>
 						<textarea
@@ -63,7 +64,8 @@ export function SwarmWorkerRows({ draftId, hostId, defaultAgent, onDone }: {
 							placeholder={t("swarm.taskPlaceholder")}
 							onChange={(event) => change(index, { task: event.target.value })}
 							onKeyDown={onTaskKeyDown}
-							className="field-sizing-content min-w-0 flex-1 cursor-text resize-none self-center bg-transparent text-body leading-6 text-foreground outline-none placeholder:text-passive"
+							// Important: the message box sizes every textarea in it for its own input.
+							className="field-sizing-content min-w-0 flex-1 cursor-text resize-none bg-transparent text-body! leading-6 text-foreground outline-none placeholder:text-passive"
 						/>
 						<Button
 							type="button"

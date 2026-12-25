@@ -4889,6 +4889,11 @@ export const ChatComposer = memo(function ChatComposer({
 							</>
 						) : null}
 						{swarmOn ? null : settings}
+					</div>
+					</SwarmModeContext.Provider>
+
+					<div role="group" aria-label="Send message controls" className={cn("ml-auto flex h-7 shrink-0 items-center", dictating ? "gap-1" : "gap-2")}>
+						{/* Where the approval picker stands when Swarm is off. */}
 						{swarmOn ? (
 							<ModePill
 								icon={Users}
@@ -4899,10 +4904,6 @@ export const ChatComposer = memo(function ChatComposer({
 								onClick={() => swarm?.turnOff()}
 							/>
 						) : null}
-					</div>
-					</SwarmModeContext.Provider>
-
-					<div role="group" aria-label="Send message controls" className={cn("ml-auto flex h-7 shrink-0 items-center", dictating ? "gap-1" : "gap-2")}>
 						{showSteerButton && !swarmSends && !sendsDirectly && canSteerDraft && (hasText || staged) && !durableDelivery && !queuedEditRecovery ? (
 							<Button
 								type="button"
