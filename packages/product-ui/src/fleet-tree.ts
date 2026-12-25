@@ -232,7 +232,7 @@ type ParentResolution<Session extends FleetTreeSession> = {
 };
 
 const fleetAddressKey = (machineId: string, sessionId: string): string => JSON.stringify([machineId, sessionId]);
-const isArchived = (item: FleetTreeSession): boolean => Boolean(item.isTerminated) || item.status === "terminated";
+export const isFleetSessionArchived = (item: FleetTreeSession): boolean => Boolean(item.isTerminated) || item.status === "terminated";
 
 export function buildFleetTree<Session extends FleetTreeSession>(
 	scopes: readonly FleetTreeScope<Session>[],
@@ -308,7 +308,7 @@ export function buildFleetTree<Session extends FleetTreeSession>(
 	const showArchived = options.showArchived === true;
 	const included = new Set<SessionEntry<Session>>();
 	for (const entry of entries) {
-		if (!showArchived && isArchived(entry.session)) continue;
+		if (!showArchived && isFleetSessionArchived(entry.session)) continue;
 		let current: SessionEntry<Session> | undefined = entry;
 		while (current && !included.has(current)) {
 			included.add(current);
@@ -343,7 +343,7 @@ export function buildFleetTree<Session extends FleetTreeSession>(
 			role: item.kind === "orchestrator" ? "orchestrator" : recordedChildren.length ? "manager" : "worker",
 			parentUnavailable,
 			parentUnavailableReason: parentUnavailable ? reason ?? "missing" : undefined,
-			zone: isArchived(item) ? "done" : attentionZone(item.rollupStatus ?? item.status),
+			zone: isFleetSessionArchived(item) ? "done" : attentionZone(item.rollupStatus ?? item.status),
 			rollup,
 			children: childNodes,
 		};

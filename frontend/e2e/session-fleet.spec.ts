@@ -299,8 +299,7 @@ test("Fleet steps between results and returns the keyboard to a visible card, wi
 	const next = panel.getByRole("button", { name: "Next result" });
 	const previous = panel.getByRole("button", { name: "Previous result" });
 
-	// By pointer: with the tray closed over the pick, stepping opens it at the next card.
-	// The project's orchestrator is the first of six results, so worker N is result N + 1.
+	// The project's orchestrator is the first of the six results.
 	await stack.click();
 	await worker(1).click();
 	await expect(panel.getByText("2 of 6", { exact: true })).toBeVisible();
@@ -313,7 +312,6 @@ test("Fleet steps between results and returns the keyboard to a visible card, wi
 	await expect(worker(2)).toHaveAttribute("aria-selected", "true");
 	await expect(worker(2)).toBeInViewport({ ratio: 1 });
 
-	// By keyboard, with the panel beside the map and then over it.
 	for (const [width, from] of [[1280, 2], [640, 3]] as const) {
 		await page.setViewportSize({ width, height: 900 });
 		if (!(await panel.count())) await worker(from).click();
@@ -329,7 +327,6 @@ test("Fleet steps between results and returns the keyboard to a visible card, wi
 		await expect(worker(from + 1)).toBeInViewport({ ratio: 1 });
 	}
 
-	// The last result turns Next off, so the session's name takes the keyboard.
 	await worker(4).click();
 	await next.focus();
 	await page.keyboard.press("Enter");

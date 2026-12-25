@@ -125,6 +125,8 @@ describe("FleetSessionDetails", () => {
 		["failing checks", { status: "ci_failed" }],
 		["no recent signal", { status: "no_signal" }],
 		["a terminated session with a stale request", { status: "terminated", isTerminated: true, activity: { state: "waiting_input", lastActivityAt: worker.updatedAt } }],
+		["a terminated status without the flag", { status: "terminated", activity: { state: "waiting_input", lastActivityAt: worker.updatedAt } }],
+		["the terminated flag without the status", { status: "needs_input", isTerminated: true }],
 	] satisfies [string, Partial<WorkspaceSession>][])("keeps Open session for %s", (_, facts) => {
 		renderDetails({ ...worker, ...facts });
 		expect(screen.getByRole("button", { name: "Open session" })).toBeInTheDocument();
@@ -156,7 +158,6 @@ describe("FleetSessionDetails", () => {
 		expect(focusTeam).toHaveBeenCalledTimes(1);
 		expect(open).not.toHaveBeenCalled();
 
-		// Without a title the ID is the heading, and is not said again.
 		view.rerender(<FleetSessionDetails onClose={vi.fn()} onOpen={open} roleLabel="Worker" session={{ ...worker, id: "store-214", title: "" }} statusLabel="Working" />);
 		expect(screen.getByRole("heading", { level: 2, name: "store-214" })).toBeInTheDocument();
 		expect(screen.getAllByText("store-214")).toHaveLength(1);

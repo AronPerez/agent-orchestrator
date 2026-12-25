@@ -9,7 +9,6 @@ import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
 import { FleetOverview } from "./FleetOverview";
 
 const realDetails = vi.hoisted(() => ({ shown: false }));
-// Fleet must not read anything to show or open a session: both ways to reach a daemon are watched.
 const daemonRead = vi.hoisted(() => vi.fn());
 vi.mock("../lib/api-client", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../lib/api-client")>()),
@@ -578,7 +577,6 @@ describe("FleetOverview", () => {
 
 		await userEvent.click(child);
 		const details = screen.getByRole("group", { name: "Details for Remote worker" });
-		// The line into the card already says who spawned it; the machine stays.
 		expect(details).not.toHaveTextContent("Spawned by");
 		expect(details).toHaveTextContent("On Build box");
 		await userEvent.click(within(details).getByRole("button", { name: "Open session" }));
@@ -2031,19 +2029,16 @@ describe("Fleet map menu", () => {
 			await userEvent.click(next());
 			expect(card("Fix checkout timeout")).toHaveAttribute("aria-selected", "true");
 			expect(position()).toBe("2 of 3");
-			// The keyboard stays on the button, to press it again.
 			expect(next()).toHaveFocus();
 			await userEvent.keyboard("{Enter}");
 			expect(card("Review refund policy")).toHaveAttribute("aria-selected", "true");
 			expect(position()).toBe("3 of 3");
 			expect(next()).toBeDisabled();
-			// A disabled button cannot hold the keyboard; the new session's name takes it.
 			expect(title()).toHaveFocus();
 			expect(title()).toHaveTextContent("Review refund policy");
 			await userEvent.click(previous());
 			expect(position()).toBe("2 of 3");
 
-			// A manager kept on the map only to lead to its workers is not a result.
 			await userEvent.click(card("Checkout release"));
 			expect(position()).toBeUndefined();
 			expect(screen.queryByRole("button", { name: /^(Next|Previous) result$/ })).not.toBeInTheDocument();
@@ -2138,7 +2133,6 @@ describe("Fleet map menu", () => {
 			await userEvent.click(previous());
 			expect(hidden()).not.toBeInTheDocument();
 
-			// Folding it by hand while inside is the person's choice, and stays.
 			await userEvent.click(next());
 			fold(reporting());
 			expect(hidden()).not.toBeInTheDocument();
@@ -2189,7 +2183,6 @@ describe("Fleet map menu", () => {
 
 			expect(onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "store-214" }), "build-box");
 			expect(daemonRead).not.toHaveBeenCalled();
-			// Opening is all a click does: the question is still waiting.
 			expect(screen.getByRole("button", { name: "Reply" })).toBeInTheDocument();
 		});
 
@@ -2221,7 +2214,6 @@ describe("Fleet map menu", () => {
 				<FleetOverview
 					localWorkspaces={[workspace("project", "Project", [
 						session("lead", "Lead", "working", { kind: "orchestrator" }),
-						// Archived is what the record says, not what its pull request says.
 						session("old", "Old manager", "merged", { ...under("lead"), isTerminated: true }),
 						session("w", "Live worker", "working", under("old")),
 						session("landed", "Landed worker", "merged", { ...under("lead"), isTerminated: false }),

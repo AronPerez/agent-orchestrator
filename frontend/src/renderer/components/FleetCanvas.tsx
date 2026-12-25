@@ -27,9 +27,7 @@ export type FleetCanvasCard = {
 };
 
 export type FleetCanvasHandle = {
-	/** Makes a card visible, opening the pile over it, without taking the keyboard. */
 	revealCard: (key: string) => void;
-	/** Gives a card the keyboard once it is drawn; one that has left hands it to what it hung from. */
 	focusCard: (key: string) => void;
 	/** Hands focus back to the view without moving it, after a menu or field closes. */
 	focusTabStop: () => void;
@@ -92,11 +90,8 @@ export function FleetCanvas({
 	const fittedView = useRef<string>(undefined);
 	const staysFitted = useRef(false);
 	const held = useRef<{ key: string; x: number; y: number }>(undefined);
-	// A card asked for before it is drawn: its tray or branch has yet to open.
-	const [wanted, setWanted] = useState<{ key: string; focus: boolean }>();
-	// The picked card whose tray the person closed over it, which therefore stays closed.
-	const tuckedKey = useRef<string>(undefined);
-	/** What the picked card last hung from, nearest first, for when it has left. */
+	const [pendingCard, setPendingCard] = useState<{ key: string; focus: boolean }>();
+	const closedOverKey = useRef<string>(undefined);
 	const selectedPath = useRef<{ key: string; above: string[] }>(undefined);
 
 	const piles = pile && stacksOn;
@@ -171,14 +166,14 @@ export function FleetCanvas({
 		if (!key) return;
 		if (boxesByKey.has(key)) return focusBox(key);
 		const stack = closedStackOf(key);
-		if (stack) return tuckedKey.current === key ? focusBox(stack.key) : setWanted({ key, focus: true });
+		if (stack) return closedOverKey.current === key ? focusBox(stack.key) : setPendingCard({ key, focus: true });
 		const path = selectedPath.current;
 		const survivor = (path?.key === key ? path.above.find((above) => boxesByKey.has(above)) : undefined) ?? tabStopKey;
 		if (survivor) focusBox(survivor);
 	};
 	const revealCard = (key: string) => {
-		tuckedKey.current = undefined;
-		setWanted({ key, focus: false });
+		closedOverKey.current = undefined;
+		setPendingCard({ key, focus: false });
 	};
 	const focusTabStop = () => cardRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
 	useImperativeHandle(ref, () => ({ revealCard, focusCard, focusTabStop }));
@@ -233,39 +228,38 @@ export function FleetCanvas({
 		if (box) setShift({ x: anchor.x - box.x, y: anchor.y - box.y });
 		held.current = undefined;
 	}, [layout]);
-	// A pick stays drawn when its siblings pile up around it, unless the person closed that pile.
 	useLayoutEffect(() => {
-		if (tuckedKey.current !== selectedKey) tuckedKey.current = undefined;
+		if (closedOverKey.current !== selectedKey) closedOverKey.current = undefined;
 		if (!selectedKey) return;
 		let box = boxesByKey.get(selectedKey);
 		if (box) {
-			tuckedKey.current = undefined;
+			closedOverKey.current = undefined;
 			const above: string[] = [];
 			while (box?.parentKey) {
 				above.push(box.parentKey);
 				box = boxesByKey.get(box.parentKey);
 			}
 			selectedPath.current = { key: selectedKey, above };
-		} else if (tuckedKey.current !== selectedKey && closedStackOf(selectedKey)) {
-			setWanted({ key: selectedKey, focus: false });
+		} else if (closedOverKey.current !== selectedKey && closedStackOf(selectedKey)) {
+			setPendingCard({ key: selectedKey, focus: false });
 		}
-	// oxlint-disable-next-line react-hooks/exhaustive-deps -- its helpers read the layout of this render; only a new drawing or pick can cover the card
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only a new drawing or pick can cover the card
 	}, [layout, selectedKey]);
 	useLayoutEffect(() => {
-		if (!wanted) return;
-		const stack = boxesByKey.has(wanted.key) ? undefined : closedStackOf(wanted.key);
+		if (!pendingCard) return;
+		const stack = boxesByKey.has(pendingCard.key) ? undefined : closedStackOf(pendingCard.key);
 		if (stack) return openStack(stack.key);
-		if (wanted.focus) focusBox(wanted.key);
-		else reveal(wanted.key);
-		setWanted(undefined);
-	// oxlint-disable-next-line react-hooks/exhaustive-deps -- its helpers read the layout of this render; only a new request or drawing can settle it
-	}, [wanted, layout]);
+		if (pendingCard.focus) focusBox(pendingCard.key);
+		else reveal(pendingCard.key);
+		setPendingCard(undefined);
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only a new request or drawing can settle it
+	}, [pendingCard, layout]);
 
 	const toggle = (box: FleetCanvasBox) => {
 		held.current = { key: box.key, x: box.x + shift.x, y: box.y + shift.y };
 		staysFitted.current = false;
 		if (box.kind !== "stack") return onToggle(box.key);
-		if (selectedKey && box.pile!.open && box.pile!.memberKeys.includes(selectedKey)) tuckedKey.current = selectedKey;
+		if (selectedKey && box.pile!.open && box.pile!.memberKeys.includes(selectedKey)) closedOverKey.current = selectedKey;
 		setOpenStacks((current) => {
 			const next = new Set(current);
 			if (!next.delete(box.key)) next.add(box.key);

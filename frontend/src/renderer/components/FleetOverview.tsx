@@ -8,6 +8,7 @@ import {
 	fleetStateOrder,
 	fleetTeamKeys,
 	getDisplayStatusLabel,
+	isFleetSessionArchived,
 	limitFleetCollapsePreferences,
 	narrowFleet,
 	parseFleetCollapsePreferences,
@@ -349,15 +350,8 @@ function sessionRollupStatus(session: WorkspaceSession): SessionStatus {
 	});
 }
 
-/** As the tree builder reads it: from the record, never from a pull request. */
-const isArchived = (session: WorkspaceSession) => Boolean(session.isTerminated) || session.status === "terminated";
-
-/**
- * With archived sessions hidden, one still drawn is only there to lead to live
- * work: a lead-in, left out of the roll-ups as a narrowed view's are.
- */
 function archivedAsContext(projects: FleetProjectNode<WorkspaceSession>[]) {
-	const live = narrowFleet(projects, (node) => !isArchived(node.session));
+	const live = narrowFleet(projects, (node) => !isFleetSessionArchived(node.session));
 	if (!live.leadIns.size) return { projects, leadIns: live.leadIns };
 	const recounted = new Map(live.projects.map((project) => [project.key, project]));
 	return {
@@ -585,10 +579,8 @@ export function FleetOverview({
 	const [groupBy, setGroupBy] = useState<FleetGroupBy>("manager");
 	// Folds made while the tree is narrowed last only as long as that search and state do.
 	const [foldsWhileNarrowed, setFoldsWhileNarrowed] = useState({ narrowedBy: "", keys: NO_KEYS });
-	// Folds over the result being stepped to stay open until the next step, and are not remembered.
-	const [openedKeys, setOpenedKeys] = useState<ReadonlySet<string>>(NO_KEYS);
+	const [temporaryOpenKeys, setTemporaryOpenKeys] = useState<ReadonlySet<string>>(NO_KEYS);
 	const detailsTitleRef = useRef<HTMLHeadingElement>(null);
-	/** Set when the pressed control is about to go: the session's name takes the keyboard. */
 	const titleTakesFocus = useRef(false);
 	const shownPick = useRef<{ key: string; parentKey: string }>(undefined);
 	const lostPick = useRef<{ key: string; parentKey: string }>(undefined);
@@ -689,7 +681,7 @@ export function FleetOverview({
 		}
 		const words = searchWords ? searchWords.split(" ") : [];
 		return narrowFleet(allProjects, (node) => {
-			if (!showArchived && isArchived(node.session)) return false;
+			if (!showArchived && isFleetSessionArchived(node.session)) return false;
 			if (teamKeys && !teamKeys.has(node.key)) return false;
 			if (stateFilter && fleetState(node) !== stateFilter) return false;
 			const text = words.length ? `${boardSearchText(node.session)}\n${node.session.workspaceName.toLowerCase()}` : "";
@@ -706,7 +698,7 @@ export function FleetOverview({
 		let sessionTotal = 0;
 		const visit = (node: FleetSessionNode<WorkspaceSession>) => {
 			if (node.role === "manager") managers.push(node);
-			if ((showArchived || !isArchived(node.session)) && (!teamKeys || teamKeys.has(node.key))) {
+			if ((showArchived || !isFleetSessionArchived(node.session)) && (!teamKeys || teamKeys.has(node.key))) {
 				const state = fleetState(node);
 				stateCounts.set(state, (stateCounts.get(state) ?? 0) + 1);
 				sessionTotal += 1;
@@ -749,8 +741,8 @@ export function FleetOverview({
 		return keys;
 	}, [collapsePreferences, hostGroups, isNarrowed, narrowedFolds, scoped, visibleProjects]);
 	const collapsed = useMemo(
-		() => openedKeys.size ? new Set([...foldedKeys].filter((key) => !openedKeys.has(key))) : foldedKeys,
-		[foldedKeys, openedKeys],
+		() => temporaryOpenKeys.size ? new Set([...foldedKeys].filter((key) => !temporaryOpenKeys.has(key))) : foldedKeys,
+		[foldedKeys, temporaryOpenKeys],
 	);
 	const rows = useMemo(
 		// A machine with nothing to show cannot match, so it leaves with the rest.
@@ -822,7 +814,7 @@ export function FleetOverview({
 	}, [hostGroups, leadIns, visibleProjects]);
 	const toggle = (key: string) => {
 		const folding = !collapsed.has(key);
-		if (openedKeys.has(key)) setOpenedKeys(new Set([...openedKeys].filter((opened) => opened !== key)));
+		if (temporaryOpenKeys.has(key)) setTemporaryOpenKeys(new Set([...temporaryOpenKeys].filter((opened) => opened !== key)));
 		if (isNarrowed) {
 			const keys = new Set(narrowedFolds);
 			if (folding) keys.add(key);
@@ -883,7 +875,6 @@ export function FleetOverview({
 		if (remoteReadState(machine.id) === "pending") return t("session.statusChecking");
 		return undefined;
 	};
-	/** What the panel says about a session's place: a machine that is not this one, and a parent it cannot draw. */
 	const detailsContext = (row: SessionRow): string[] => {
 		const { machineId } = row.node;
 		const machine = machinesById.get(machineId);
@@ -963,14 +954,12 @@ export function FleetOverview({
 	// The status list has no folds, so a session folded away on the map still shows its details there.
 	const selectedRow = selectedKey ? (groupBy === "status" ? unfoldedByKey : rowsByKey).get(selectedKey) : undefined;
 	const selectedSession = selectedRow?.kind === "session" ? selectedRow : undefined;
-	/** The session's own row if it manages, else the nearest manager drawn above it. */
 	const managerOf = (row: SessionRow): SessionRow | undefined => {
 		let current: SessionRow | undefined = row;
 		while (current && current.node.role !== "manager") current = unfoldedByKey.get(current.parentKey);
 		return current;
 	};
 	const manager = selectedSession && managerOf(selectedSession);
-	// The map draws the line from a parent that sits above; the status list draws none.
 	const parentShown = selectedSession && groupBy === "manager" && unfoldedByKey.has(selectedSession.parentKey);
 	const titleOf = (row: FleetOverviewRow) => row.kind === "host" ? row.group.machine.name
 		: row.kind === "machine" ? row.project?.name ?? row.node.machine.name
@@ -1118,9 +1107,8 @@ export function FleetOverview({
 		}
 		// At either end the pressed button turns off and cannot keep the keyboard.
 		titleTakesFocus.current = index === 0 || index === resultKeys.length - 1;
-		setOpenedKeys(above);
+		setTemporaryOpenKeys(above);
 		setSelectedKey(key);
-		// The map too while the list is drawn, so it comes back with the pick in view.
 		canvasRef.current?.revealCard(key);
 		listRef.current?.revealCard(key);
 	};
@@ -1136,7 +1124,6 @@ export function FleetOverview({
 	useLayoutEffect(() => {
 		if (selectedSession) shownPick.current = { key: selectedSession.key, parentKey: selectedSession.parentKey };
 	});
-	// The panel left with the keyboard in it: its session went, or stopped matching.
 	useEffect(() => {
 		const lost = lostPick.current;
 		lostPick.current = undefined;

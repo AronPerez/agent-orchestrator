@@ -217,7 +217,10 @@ it("passes full remote lineage to Fleet, including an archived orchestrator ance
 	fireEvent.click(screen.getByRole("button", { name: "Collapse Manager" }));
 	expect(screen.queryByRole("treeitem", { name: /^Child, Worker/ })).toBeNull();
 	fireEvent.click(manager);
-	expect(within(screen.getByRole("group", { name: "Selected session" })).getByText("Spawned by Archived orchestrator")).toBeVisible();
+	const details = within(screen.getByRole("group", { name: "Selected session" }));
+	expect(details.getByRole("heading", { name: "Manager" })).toBeVisible();
+	expect(details.getByText("On Host box-a")).toBeVisible();
+	expect(details.queryByText(/Spawned by/)).toBeNull();
 });
 
 it("keeps cached Fleet accessible offline and does not query the local daemon", () => {

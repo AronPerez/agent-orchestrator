@@ -1,4 +1,4 @@
-import { useSessionContractTime } from "@aoagents/product-ui";
+import { isFleetSessionArchived, useSessionContractTime } from "@aoagents/product-ui";
 import { type CSSProperties, type KeyboardEvent, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { ExternalLink, GitBranch } from "@/components/app-icons";
@@ -60,10 +60,8 @@ export function FleetSessionDetails({
 	statusLabel: string;
 	/** Parent title or qualified address; undefined when no parent is recorded, null when the view already draws it. */
 	parentName?: string | null;
-	/** Where the session is, and what is wrong with its place, when that needs saying. */
 	context?: readonly string[];
 	onOpen: () => void;
-	/** Set when the session has a team that is not the one already in view. */
 	onFocusTeam?: () => void;
 	onClose: () => void;
 	titleRef?: Ref<HTMLHeadingElement>;
@@ -73,8 +71,7 @@ export function FleetSessionDetails({
 	const { t } = useTranslation();
 	const goal = session.goal?.trim();
 	const branch = sessionBranchPresentation(session).branch;
-	// Opening the chat is all Reply does. A stopped session cannot be waiting on anyone.
-	const awaitsReply = !session.isTerminated && sessionNeedsInput(session);
+	const awaitsReply = !isFleetSessionArchived(session) && sessionNeedsInput(session);
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
 		if (event.key !== "Escape") return;
 		event.preventDefault();
