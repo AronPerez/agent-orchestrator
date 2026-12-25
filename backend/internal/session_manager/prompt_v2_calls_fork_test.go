@@ -19,10 +19,11 @@ const usersPrompt = "Deploy on Fridays only, and keep your project's board tidy.
 func TestV2OrchestratorRaisesCallsAndQueuesTheWorkItStarts(t *testing.T) {
 	v2 := orchestratorV2SystemPrompt(promptProject{ID: "mer", Name: "Mercury"})
 	for _, want := range []string{
-		"A choice they have to make is a decision call (`ao decision raise`), never a chat question",
-		"For any other blocker, ask with your ask-the-user question tool",
+		"A choice for them is a decision call (`ao decision raise`), never a chat question",
+		"For other blockers, ask with your ask-the-user question tool",
 		"Only unasked work adds `--queue-if-full`.",
-		"Queued: `ao task ls --orchestrator mer`; keep no list of your own.",
+		"Queued: `ao task ls --orchestrator mer`; keep no other list.",
+		"While you are paused, only messages wake you;",
 	} {
 		if !strings.Contains(v2, want) {
 			t.Errorf("V2 prompt is missing %q", want)
