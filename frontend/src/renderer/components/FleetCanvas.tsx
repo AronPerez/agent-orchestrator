@@ -34,7 +34,7 @@ export type FleetCanvasHandle = {
 };
 
 export type FleetMapHandle = FleetCanvasHandle & {
-	/** Moves the keyboard to the framed card if the card focus would return to is out of view. */
+	/** After the map chose a new view, moves the keyboard to the framed card if the returning card is out of view. */
 	focusFramedIfHidden: (returnTo?: HTMLElement) => boolean;
 };
 
@@ -105,6 +105,7 @@ export function FleetCanvas({
 	const view = useRef<"whole" | "part" | "fit" | "free">("free");
 	const drawnDirection = useRef(direction);
 	const drawnStacks = useRef(true);
+	// The card of a view the map chose by itself, until the keyboard or a hand pan has been on the map since.
 	const framedKey = useRef<string>(undefined);
 	const held = useRef<{ key: string; x: number; y: number }>(undefined);
 	const [pendingCard, setPendingCard] = useState<{ key: string; focus: boolean }>();
@@ -195,9 +196,9 @@ export function FleetCanvas({
 		applyTransform(drawnAtScale(whole ? k : 1));
 		view.current = whole ? "whole" : "part";
 		const target = drawnKey(kept) ?? drawnKey(firstResultKey) ?? layout.boxes[0]?.key;
-		framedKey.current = target;
 		// Moved onto a card the person was on, the view is theirs: a later resize must not go back to the first match.
 		if (!whole && target && reveal(target) && kept) view.current = "free";
+		return target;
 	};
 	const openStack = (key: string) => setOpenStacks((current) => current.has(key) ? current : new Set(current).add(key));
 	const focusBox = (key: string) => {
@@ -218,14 +219,19 @@ export function FleetCanvas({
 		closedOverKey.current = undefined;
 		setPendingCard({ key, focus: false });
 	};
-	const focusTabStop = () => cardRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
 	const focusFramedIfHidden = (returnTo?: HTMLElement) => {
+		const framed = framedKey.current;
+		// By status hides the canvas, which must not take the keyboard from the list.
+		if (!framed || surfaceRef.current?.closest("[hidden]")) return false;
 		const key = returnTo ? [...cardRefs.current].find(([, card]) => card.contains(returnTo))?.[0] : tabStopKey;
 		const off = key === undefined ? undefined : offViewOf(key);
 		// A whole drawing sits exactly on the margins, so rounding alone is not out of view.
-		if (!framedKey.current || !off || (Math.abs(off.dx) < 1 && Math.abs(off.dy) < 1)) return false;
-		focusBox(framedKey.current);
+		if (!off || (Math.abs(off.dx) < 1 && Math.abs(off.dy) < 1)) return false;
+		focusBox(framed);
 		return true;
+	};
+	const focusTabStop = () => {
+		if (!focusFramedIfHidden()) cardRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
 	};
 	useImperativeHandle(ref, () => ({ revealCard, focusCard, focusTabStop, focusFramedIfHidden }));
 
@@ -241,7 +247,10 @@ export function FleetCanvas({
 				return !mouse.button && !mouse.ctrlKey && !(event.target as Element).closest('[role="treeitem"], button');
 			})
 			.on("zoom", (event: { sourceEvent: Event | null; transform: { x: number; y: number; k: number } }) => {
-				if (event.sourceEvent) view.current = "free";
+				if (event.sourceEvent) {
+					view.current = "free";
+					framedKey.current = undefined;
+				}
 				setTransform({ x: event.transform.x, y: event.transform.y, k: event.transform.k });
 			});
 		const selection = select(surface);
@@ -252,6 +261,7 @@ export function FleetCanvas({
 			const { k } = zoomTransform(surface);
 			selection.call(behavior.translateBy, -event.deltaX / k, -event.deltaY / k);
 			view.current = "free";
+			framedKey.current = undefined;
 		};
 		surface.addEventListener("wheel", pan, { passive: false });
 		const observer = new ResizeObserver(() => setSize({ width: surface.clientWidth, height: surface.clientHeight }));
@@ -276,7 +286,7 @@ export function FleetCanvas({
 		if (stacksSwitched) return fit();
 		// A turned drawing keeps the session the person was on. A menu closing only parks focus on the root, which does not count.
 		const wasOn = turned && cardsByKey.get(focusedKey ?? "")?.session ? focusedKey : undefined;
-		enter(selectedKey ?? wasOn);
+		framedKey.current = enter(selectedKey ?? wasOn);
 	}, [shown, size.width, size.height]);
 	useEffect(() => {
 		if (selectedKey) follow(selectedKey);
@@ -486,7 +496,10 @@ export function FleetCanvas({
 			data-tiles={transform.k < TILE_ZOOM ? "" : undefined}
 			data-zoom={transform.k.toFixed(3)}
 			onBlur={() => setHasFocus(false)}
-			onFocus={() => setHasFocus(true)}
+			onFocus={() => {
+				framedKey.current = undefined;
+				setHasFocus(true);
+			}}
 			ref={surfaceRef}
 			role="tree"
 			style={{

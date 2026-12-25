@@ -437,19 +437,19 @@ test("closing the menu leaves the status list where it was scrolled @T0", async 
 	expect(await scrolled()).toBe(before);
 });
 
+const waitingWorkers = Array.from({ length: 120 }, (_, index) => ({
+	id: `asking-${index}`,
+	title: `Asking worker ${index + 1}`,
+	parentSessionId: "fake-proj-orchestrator",
+	status: "needs_input",
+	activity: "waiting_input" as const,
+}));
+
 for (const [scope, route] of [["the whole fleet", "/#/fleet"], ["one project", "/#/projects/fake-proj"]] as const) {
 	test(`120 waiting workers keep readable names on ${scope}, top down and left to right @T0`, async ({ page }, testInfo) => {
 		await page.setViewportSize({ width: 1280, height: 900 });
 		await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
-		await installFakeAgent(page, {
-			workers: Array.from({ length: 120 }, (_, index) => ({
-				id: `asking-${index}`,
-				title: `Asking worker ${index + 1}`,
-				parentSessionId: "fake-proj-orchestrator",
-				status: "needs_input",
-				activity: "waiting_input" as const,
-			})),
-		});
+		await installFakeAgent(page, { workers: waitingWorkers });
 		await page.goto(route);
 		if (scope === "one project") await page.getByRole("button", { name: "Fleet", exact: true }).click();
 		const tree = page.getByRole("tree", { name: "Session hierarchy" });
@@ -568,6 +568,52 @@ for (const [scope, route] of [["the whole fleet", "/#/fleet"], ["one project", "
 		await page.screenshot({ path: testInfo.outputPath("fleet-120-narrow-menu.png") });
 	});
 }
+
+test("a redrawn 120-worker map keeps the keyboard on a card in view @T0", async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 640, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	await installFakeAgent(page, { workers: waitingWorkers });
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	const root = tree.getByRole("treeitem").first();
+	const first = tree.getByRole("treeitem", { name: /^Asking worker 1,/ });
+	// From the machine card, by keyboard alone, with nothing focused by hand afterwards.
+	const choose = async (submenu: RegExp, name: RegExp | string) => {
+		await root.focus();
+		await page.keyboard.press("Shift+F10");
+		await menu.getByRole("menuitem", { name: submenu }).press("Enter");
+		await page.getByRole("menuitemradio", { name }).press("Enter");
+		await expect(menu).toHaveCount(0);
+	};
+	const framed = async (shot: string) => {
+		await expect(tree).toHaveAttribute("data-zoom", "1.000");
+		await page.screenshot({ path: testInfo.outputPath(`${shot}.png`) });
+		await expect(first).toBeFocused();
+		await expect(first).toBeInViewport({ ratio: 1 });
+	};
+	await expect(root).toBeVisible();
+
+	await choose(/^Statuses/, /^Needs you/);
+	await framed("filter-down-narrow");
+
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await choose(/^Statuses/, /^All/);
+	await choose(/^Layout/, "Left to right");
+	await choose(/^Statuses/, /^Needs you/);
+	await framed("filter-right");
+
+	// Search narrows the map, and closing it draws the whole list again.
+	await root.focus();
+	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("Enter");
+	const search = page.getByRole("searchbox", { name: "Search fleet" });
+	await search.fill("Asking worker 120");
+	await expect(tree.getByRole("treeitem", { name: /^Asking worker \d+,/ })).toHaveCount(1);
+	await page.keyboard.press("Escape");
+	await expect(search).toHaveCount(0);
+	await framed("search-closed");
+});
 
 test("an open five-worker tray stands to the right of its stack, left to right @T0", async ({ page }, testInfo) => {
 	await page.setViewportSize({ width: 1280, height: 900 });

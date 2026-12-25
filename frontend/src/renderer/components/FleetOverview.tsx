@@ -605,7 +605,6 @@ export function FleetOverview({
 		};
 	}, []);
 	const canvasRef = useRef<FleetMapHandle>(null);
-	const turnedByMenu = useRef(false);
 	const listRef = useRef<FleetCanvasHandle>(null);
 	const emptyRef = useRef<HTMLDivElement>(null);
 	const ownSearchRef = useRef<HTMLInputElement>(null);
@@ -1288,8 +1287,6 @@ export function FleetOverview({
 						aria-label={t("fleet.options")}
 						collisionPadding={8}
 						onCloseAutoFocus={(event) => {
-							const turned = turnedByMenu.current;
-							turnedByMenu.current = false;
 							if (searchRequested.current) {
 								searchRequested.current = false;
 								event.preventDefault();
@@ -1299,7 +1296,7 @@ export function FleetOverview({
 							// Where the menu opened may be gone, or in the map that By status hides.
 							const opener = menuFocusReturnTarget();
 							const target = opener && !opener.closest("[hidden]") ? opener : undefined;
-							if (turned && canvasRef.current?.focusFramedIfHidden(target)) event.preventDefault();
+							if (canvasRef.current?.focusFramedIfHidden(target)) event.preventDefault();
 							else if (!target) {
 								event.preventDefault();
 								focusMap();
@@ -1315,15 +1312,7 @@ export function FleetOverview({
 							value={stateFilter ?? ""}
 						/>
 						{groupBy === "manager" ? (
-							<MenuChoices
-								choices={layoutChoices}
-								label={t("fleet.layout")}
-								onChoose={(value) => {
-									turnedByMenu.current = value !== direction;
-									setDirection(value as FleetCanvasDirection);
-								}}
-								value={direction}
-							/>
+							<MenuChoices choices={layoutChoices} label={t("fleet.layout")} onChoose={(value) => setDirection(value as FleetCanvasDirection)} value={direction} />
 						) : null}
 						<MenuChoices choices={teamChoices} label={t("fleet.focusTeam")} onChoose={(value) => setTeamKey(value || undefined)} value={teamKey ?? ""} />
 						<MenuChoices choices={groupChoices} label={t("fleet.groupSessions")} onChoose={(value) => setGroupBy(value as FleetGroupBy)} value={groupBy} />

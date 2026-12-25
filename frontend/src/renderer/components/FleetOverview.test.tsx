@@ -1718,6 +1718,46 @@ describe("FleetOverview", () => {
 			expectInRoom(card("Request 0"));
 		});
 
+		it.each([
+			["Left to right", 960],
+			["Top down", 640],
+		] as const)("gives the keyboard to the framed request when a status filter redraws the map, %s at %i px", async (layout, width) => {
+			resizeTo(width);
+			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} />);
+			await chooseLayout(layout);
+			const root = screen.getAllByRole("treeitem")[0]!;
+			act(() => root.focus());
+
+			const menu = await openMapMenu(root);
+			await userEvent.click(within(menu).getByRole("menuitem", { name: /^Statuses/ }));
+			await userEvent.click(await screen.findByRole("menuitemradio", { name: /^Needs you/ }));
+
+			await waitFor(() => expect(card("Request 0")).toHaveFocus());
+			expectInRoom(card("Request 0"));
+		});
+
+		it("gives the keyboard to the framed request when closing search redraws the map", async () => {
+			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} />);
+			await chooseLayout("Left to right");
+			await chooseStatus("Needs you");
+			act(() => screen.getAllByRole("treeitem")[0]!.focus());
+
+			await userEvent.type(await openSearch(), "Request 11");
+			await userEvent.click(screen.getByRole("button", { name: "Close search" }));
+
+			expect(card("Request 0")).toHaveFocus();
+			expectInRoom(card("Request 0"));
+		});
+
+		it("never hands the keyboard to the map that By status hides", async () => {
+			resizeTo(640);
+			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} query="Request" />);
+
+			await chooseGrouping("By status");
+
+			await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole("listitem")[0]!.querySelector("button")));
+		});
+
 		it("leaves focus and pan alone when the menu closes without turning the drawing", async () => {
 			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} />);
 			await chooseStatus("Needs you");
@@ -1737,6 +1777,11 @@ describe("FleetOverview", () => {
 				await waitFor(() => expect(root).toHaveFocus());
 				expect(drawnAt(root)).toEqual(panned);
 			}
+
+			await openSearch();
+			await userEvent.click(screen.getByRole("button", { name: "Close search" }));
+			expect(root).toHaveFocus();
+			expect(drawnAt(root)).toEqual(panned);
 		});
 
 		it("keeps the keyboard on a card that is still in sight after a turn", async () => {
