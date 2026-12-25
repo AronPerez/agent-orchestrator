@@ -26277,12 +26277,14 @@ paths:
           - active
           type: string
       - description: Only those whose goal, answer, project name, worker name, file
-          name or pull request title contains this text.
+          name or pull request title contains this text. Letter case is ignored for
+          English letters only.
         in: query
         name: q
         schema:
           description: Only those whose goal, answer, project name, worker name, file
-            name or pull request title contains this text.
+            name or pull request title contains this text. Letter case is ignored
+            for English letters only.
           type: string
       - description: Only the one that started this worker. A reused worker does not
           count.
@@ -45944,9 +45946,9 @@ components:
         backlogTaskId:
           type: string
         endedAt:
-          description: When its last turn ended. Absent while it works, for a reused
-            worker, when no turn end was recorded (as for a terminal session), and
-            on records that ended before this was recorded.
+          description: When its last turn ended. Absent for a worker still working,
+            a reused worker and a terminal worker, whenever no turn end was recorded,
+            and on records that ended before this was recorded.
           format: date-time
           type:
           - "null"

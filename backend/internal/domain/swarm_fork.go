@@ -95,7 +95,7 @@ type SwarmWorker struct {
 	PullRequests       []SwarmPullRequest `json:"pullRequests,omitempty"`
 	Usage              *SwarmUsage        `json:"usage,omitempty" description:"Absent when its agent reports no usage."`
 	StartedAt          *time.Time         `json:"startedAt,omitempty" description:"When its session was created. Absent for a reused worker, a refused start, a session deleted before it was read, and records that ended before this was recorded."`
-	EndedAt            *time.Time         `json:"endedAt,omitempty" description:"When its last turn ended. Absent while it works, for a reused worker, when no turn end was recorded (as for a terminal session), and on records that ended before this was recorded."`
+	EndedAt            *time.Time         `json:"endedAt,omitempty" description:"When its last turn ended. Absent for a worker still working, a reused worker and a terminal worker, whenever no turn end was recorded, and on records that ended before this was recorded."`
 }
 
 // SwarmPullRequest is one pull request a worker opened.

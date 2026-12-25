@@ -16211,7 +16211,7 @@ export interface components {
             backlogTaskId?: string;
             /**
              * Format: date-time
-             * @description When its last turn ended. Absent while it works, for a reused worker, when no turn end was recorded (as for a terminal session), and on records that ended before this was recorded.
+             * @description When its last turn ended. Absent for a worker still working, a reused worker and a terminal worker, whenever no turn end was recorded, and on records that ended before this was recorded.
              */
             endedAt?: null | string;
             /** @description Names of the files it registered. */
@@ -49648,7 +49648,7 @@ export interface operations {
                 clientMessageId?: string;
                 /** @description active selects the open ones and those with a worker still working. */
                 state?: "open" | "done" | "failed" | "stopped" | "active";
-                /** @description Only those whose goal, answer, project name, worker name, file name or pull request title contains this text. */
+                /** @description Only those whose goal, answer, project name, worker name, file name or pull request title contains this text. Letter case is ignored for English letters only. */
                 q?: string;
                 /** @description Only the one that started this worker. A reused worker does not count. */
                 workerSessionId?: string;
