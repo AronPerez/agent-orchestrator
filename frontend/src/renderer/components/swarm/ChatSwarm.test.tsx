@@ -1508,6 +1508,7 @@ describe("a chat's recorded swarms", () => {
 			// As the service names them, so the app reads them back as its own.
 			h.daemon.stagedName = "attachment";
 			writeChatAttachments(scope(worker), [{ id: "shot", path: image, name: "shot.png", mimeType: "image/png", bytes: 2 }]);
+			h.sidePanel = true;
 			const { user, client } = renderChat(worker, { text });
 			act(() => setSwarmWorkers(worker.id, workers));
 			await startedSwarm(user);
@@ -1523,6 +1524,11 @@ describe("a chat's recorded swarms", () => {
 			expect(card()).not.toHaveTextContent(".ao/attachments");
 			expect(card()).not.toHaveTextContent("Requested workers");
 			for (const each of workers) expect(card()).toHaveTextContent(each.task);
+
+			// The right panel's goal line says the same, and nothing else.
+			await openMenu(user);
+			await user.click(await screen.findByRole("menuitem", { name: /View swarm/ }));
+			expect(within(await screen.findByTestId("swarm-panel")).getByText(says)).toBeInTheDocument();
 		});
 	});
 
