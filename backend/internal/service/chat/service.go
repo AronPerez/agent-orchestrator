@@ -93,11 +93,9 @@ type Service struct {
 	media             MediaFiles
 	dataDir           string
 	skillSharing      func(context.Context) bool
-	// a2uiChat reports the A2UI chat surfaces beta; nil is off.
-	a2uiChat        func(context.Context) bool
-	reconcileOutput func(context.Context, domain.SessionID) error
-	renderCheck     RenderCheck
-	renderMeasure   RenderMeasure
+	reconcileOutput   func(context.Context, domain.SessionID) error
+	renderCheck       RenderCheck
+	renderMeasure     RenderMeasure
 	// renderMeasures tracks background measures, so tests can wait for them.
 	renderMeasures        sync.WaitGroup
 	sides                 *sideManager
@@ -187,6 +185,7 @@ type Service struct {
 	terminalSwitcher   TerminalProviderSwitcher
 	agentChoices       AgentChoiceRecorder
 	targetEnv          TargetEnvPreparer
+	targetAOMCP        TargetAOMCPBuilder
 	agentReadiness     ports.AgentReadinessProvider
 	mcpOrigins         MCPServerOrigins
 	mcpOriginsMu       sync.Mutex
@@ -394,9 +393,6 @@ type Options struct {
 	// shared skill's instructions to a message, even in sessions launched while
 	// it was on. Nil is off.
 	SkillSharingEnabled func(context.Context) bool
-	// A2UIChatEnabled reports the A2UI chat surfaces beta, read on every
-	// publish. Nil is off.
-	A2UIChatEnabled func(context.Context) bool
 	// PRChanged is told when a finished agent command probably changed the
 	// session's pull request (`gh pr merge`, `git push`), so the SCM observer
 	// can re-read it early. Nil leaves it to the regular poll.
@@ -481,7 +477,6 @@ func New(opts Options) *Service {
 		media:                  media,
 		dataDir:                opts.DataDir,
 		skillSharing:           opts.SkillSharingEnabled,
-		a2uiChat:               opts.A2UIChatEnabled,
 		reconcileOutput:        opts.ReconcileOutputType,
 		hibernationEnabled:     opts.HibernationEnabled,
 		orchestratorsBypass:    opts.OrchestratorPermissionsFixed,
@@ -2681,6 +2676,8 @@ func (s *Service) StopForOwner(ctx context.Context, owner domain.ConversationOwn
 
 // TerminateAll stops every owned provider on explicit desktop quit.
 func (s *Service) TerminateAll(ctx context.Context) error {
+	// A note sent now would start work that the quit cuts off; it waits for the next start.
+	s.undelivered.closing.Store(true)
 	if s.sides != nil {
 		s.sides.stopAll()
 	}

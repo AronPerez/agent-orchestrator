@@ -41,9 +41,6 @@ type AppSettings struct {
 	CommitAttribution bool
 	// SkillSharing gives every agent the user's skills it does not load itself.
 	SkillSharing bool
-	// A2UIChat gives new Claude Code and Codex chats the read-only A2UI
-	// surface tool (beta).
-	A2UIChat bool
 	// Canvas is the design canvas (Developer mode): new chat sessions get the
 	// canvas tools.
 	Canvas bool
@@ -91,7 +88,6 @@ func (s *Store) GetAppSettings(ctx context.Context) (AppSettings, error) {
 		ClaudeInChrome:      domain.ClaudeInChromeMode(row.ClaudeInChrome),
 		CommitAttribution:   row.CommitAttribution,
 		SkillSharing:        row.SkillSharing,
-		A2UIChat:            row.A2uiChat,
 		Canvas:              row.Canvas,
 		NotificationsRevamp: row.NotificationsRevamp,
 		OrchestratorMode:    domain.OrchestratorMode(row.OrchestratorMode).WithDefault(),
@@ -213,19 +209,6 @@ func (s *Store) SetSkillSharing(ctx context.Context, enabled bool, now time.Time
 		UpdatedAt:    now,
 	}); err != nil {
 		return errors.Errorf("set skill sharing: %w", err)
-	}
-	return nil
-}
-
-// SetA2UIChat persists whether new chats get the A2UI surface tool.
-func (s *Store) SetA2UIChat(ctx context.Context, enabled bool, now time.Time) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if err := s.qw.SetA2UIChat(ctx, gen.SetA2UIChatParams{
-		A2uiChat:  enabled,
-		UpdatedAt: now,
-	}); err != nil {
-		return errors.Errorf("set a2ui chat: %w", err)
 	}
 	return nil
 }

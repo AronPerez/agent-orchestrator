@@ -22,7 +22,6 @@ type SettingsService interface {
 	SetStandaloneDefault(ctx context.Context, value domain.StandaloneDefault) (settingssvc.Snapshot, error)
 	SetChatHibernationEnabled(ctx context.Context, enabled bool) (settingssvc.Snapshot, error)
 	SetSkillSharing(ctx context.Context, enabled bool) (settingssvc.Snapshot, error)
-	SetA2UIChat(ctx context.Context, enabled bool) (settingssvc.Snapshot, error)
 	SetCanvas(ctx context.Context, enabled bool) (settingssvc.Snapshot, error)
 	SetVersionRefresh(ctx context.Context, enabled bool) (settingssvc.Snapshot, error)
 	SetComputerUse(ctx context.Context, enabled bool) (settingssvc.Snapshot, error)
@@ -63,7 +62,6 @@ func (c *SettingsController) Register(r chi.Router) { //nolint:dupl // route tab
 	r.Patch("/settings/cloud-offering", c.setCloudOffering)
 	r.Patch("/settings/chat-hibernation", c.setChatHibernation)
 	r.Patch("/settings/skill-sharing", c.setSkillSharing)
-	r.Patch("/settings/a2ui-chat", c.setA2UIChat)
 	c.registerSharedSkills(r)
 	r.Patch("/settings/canvas", c.setCanvas)
 	r.Patch("/settings/notifications-revamp", c.setNotificationsRevamp)
@@ -180,28 +178,6 @@ func (c *SettingsController) setSkillSharing(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	snapshot, err := c.Svc.SetSkillSharing(r.Context(), *req.Enabled)
-	if err != nil {
-		envelope.WriteError(w, r, err)
-		return
-	}
-	envelope.WriteJSON(w, http.StatusOK, c.response(snapshot))
-}
-
-func (c *SettingsController) setA2UIChat(w http.ResponseWriter, r *http.Request) {
-	if c.Svc == nil {
-		apispec.NotImplemented(w, r, "PATCH", "/api/v1/settings/a2ui-chat")
-		return
-	}
-	var req UpdateA2UIChatRequest
-	if !decodeConversationBody(w, r, &req) {
-		return
-	}
-	if req.Enabled == nil {
-		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation",
-			"A2UI_CHAT_INVALID", "enabled must be true or false", nil)
-		return
-	}
-	snapshot, err := c.Svc.SetA2UIChat(r.Context(), *req.Enabled)
 	if err != nil {
 		envelope.WriteError(w, r, err)
 		return
@@ -572,7 +548,6 @@ func (c *SettingsController) response(snapshot settingssvc.Snapshot) SettingsRes
 		ClaudeInChrome:         claudeInChromeModeToWire(snapshot.ClaudeInChrome),
 		CommitAttribution:      snapshot.CommitAttribution,
 		SkillSharing:           snapshot.SkillSharing,
-		A2UIChat:               snapshot.A2UIChat,
 		Canvas:                 snapshot.Canvas,
 		NotificationsRevamp:    snapshot.NotificationsRevamp,
 		OrchestratorMode:       snapshot.OrchestratorMode.WithDefault(),

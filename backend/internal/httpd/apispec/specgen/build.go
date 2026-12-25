@@ -292,7 +292,6 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersUpdateComputerUseRequest":                  "UpdateComputerUseRequest",
 	"ControllersUpdateCommitAttributionRequest":            "UpdateCommitAttributionRequest",
 	"ControllersUpdateSkillSharingRequest":                 "UpdateSkillSharingRequest",
-	"ControllersUpdateA2UIChatRequest":                     "UpdateA2UIChatRequest",
 	"ControllersPublishA2UIRequest":                        "PublishA2UIRequest",
 	"ControllersPublishA2UIResponse":                       "PublishA2UIResponse",
 	"ControllersLocalSkillResponse":                        "LocalSkillResponse",
@@ -503,6 +502,9 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersCodexAccountIDParam":                      "CodexAccountIDParam",
 	"ControllersCodexAccountLoginIDParam":                 "CodexAccountLoginIDParam",
 	"ControllersGetProjectResponse":                       "ProjectGetResponse",
+	"ControllersSuggestWorkersRequest":                    "SuggestWorkersRequest",
+	"ControllersSuggestWorkersResponse":                   "SuggestWorkersResponse",
+	"WorkersuggestWorker":                                 "SuggestedWorker",
 	"ControllersProjectOrDegraded":                        "ProjectOrDegraded",
 	"ControllersListSessionsQuery":                        "ListSessionsQuery",
 	"ControllersListDirsQuery":                            "ListDirsQuery",
@@ -2672,17 +2674,6 @@ func shellTerminalOperations() []operation {
 			},
 		},
 		{
-			method: http.MethodPatch, path: "/api/v1/settings/a2ui-chat", id: "updateA2UIChat", tag: "settings",
-			summary: "Turn the A2UI chat surfaces beta on or off",
-			reqBody: controllers.UpdateA2UIChatRequest{},
-			resps: []respUnit{
-				{http.StatusOK, controllers.SettingsResponse{}},
-				{http.StatusBadRequest, envelope.APIError{}},
-				{http.StatusInternalServerError, envelope.APIError{}},
-				{http.StatusNotImplemented, envelope.APIError{}},
-			},
-		},
-		{
 			method: http.MethodPatch, path: "/api/v1/settings/orchestrator-mode", id: "updateOrchestratorMode", tag: "settings",
 			summary: "Switch the app between Orchestrator V1 (projects) and V2 (bots)",
 			reqBody: controllers.UpdateOrchestratorModeRequest{},
@@ -3439,7 +3430,7 @@ func shellTerminalOperations() []operation {
 		},
 		{
 			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/a2ui", id: "publishSessionA2UI", tag: "conversations",
-			summary:    "Show an agent's read-only A2UI surface in its chat thread (beta)",
+			summary:    "Show an agent's read-only A2UI surface in its chat thread",
 			pathParams: []any{controllers.SessionIDParam{}},
 			reqBody:    controllers.PublishA2UIRequest{},
 			resps: []respUnit{
@@ -5379,6 +5370,21 @@ func projectOperations() []operation {
 				{http.StatusNotFound, envelope.APIError{}},
 				{http.StatusConflict, envelope.APIError{}},
 				{http.StatusInternalServerError, envelope.APIError{}},
+			},
+		},
+		{
+			method: http.MethodPost, path: "/api/v1/projects/{id}/worker-suggestions", id: "suggestProjectWorkers", tag: "projects",
+			summary:    "Suggest the workers a goal needs; starts and saves nothing",
+			pathParams: []any{controllers.ProjectIDParam{}},
+			reqBody:    controllers.SuggestWorkersRequest{},
+			resps: []respUnit{
+				{http.StatusOK, controllers.SuggestWorkersResponse{}},
+				{http.StatusBadRequest, envelope.APIError{}},
+				{http.StatusNotFound, envelope.APIError{}},
+				{http.StatusConflict, envelope.APIError{}},
+				{http.StatusInternalServerError, envelope.APIError{}},
+				{http.StatusNotImplemented, envelope.APIError{}},
+				{http.StatusServiceUnavailable, envelope.APIError{}},
 			},
 		},
 		{

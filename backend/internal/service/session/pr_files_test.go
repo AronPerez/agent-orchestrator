@@ -447,3 +447,142 @@ func TestPRFilesFetchBothRevisionsFromMatchingBaseRemote(t *testing.T) {
 		t.Fatal("persisted base and head revisions were not both fetched")
 	}
 }
+
+// An archived worker keeps its session row and pull request, not its folder.
+func TestPRFilesOpenFromTheProjectRepositoryOnceTheWorkerFolderIsGone(t *testing.T) {
+	repo := newWorkspaceRepo(t)
+	runGit(t, repo, "remote", "add", "origin", "https://example.test/acme/repo.git")
+	base := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
+	writeWorkspaceFile(t, repo, "README.md", "pull request\n")
+	runGit(t, repo, "commit", "-am", "pr change")
+	head := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
+	gone := filepath.Join(t.TempDir(), "gone")
+	pr := domain.PullRequest{Number: 42, URL: "https://example.test/acme/repo/-/merge_requests/42", Provider: "gitlab", Host: "example.test", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}
+
+	st := newFakeStore()
+	st.projects["p"] = domain.ProjectRecord{ID: "p", Path: repo}
+	st.sessions["ao-1"] = domain.SessionRecord{ID: "ao-1", ProjectID: "p", Metadata: domain.SessionMetadata{WorkspacePath: gone}}
+	st.worktrees["ao-1"] = []domain.SessionWorktreeRecord{{WorktreePath: gone}}
+	st.prs["ao-1"] = []domain.PullRequest{pr}
+	svc := &Service{store: st}
+	ctx := context.Background()
+
+	files, err := svc.ListPRFiles(ctx, "ao-1", 42, "")
+	if err != nil || len(files.Files) != 1 || files.Files[0].Path != "README.md" {
+		t.Fatalf("files = %#v, err = %v", files, err)
+	}
+	detail, err := svc.GetPRFile(ctx, "ao-1", 42, "", "README.md", nil)
+	if err != nil || detail.Content != "pull request\n" {
+		t.Fatalf("file = %#v, err = %v", detail, err)
+	}
+	history, err := svc.GetWorkspaceHistory(ctx, "ao-1", WorkspaceView{PRNumber: 42})
+	if err != nil || len(history.Commits) != 1 || history.Commits[0].SHA != head {
+		t.Fatalf("history = %#v, err = %v", history, err)
+	}
+
+	wantCode := func(code string) {
+		t.Helper()
+		var apiErr *apierr.Error
+		if _, err := svc.ListPRFiles(ctx, "ao-1", 42, ""); !errors.As(err, &apiErr) || apiErr.Code != code {
+			t.Fatalf("err = %v, want %s", err, code)
+		}
+	}
+	st.prs["ao-1"][0].Repo = "acme/other"
+	wantCode("PR_SOURCE_REPOSITORY_NOT_FOUND")
+	st.prs["ao-2"], st.prs["ao-1"] = []domain.PullRequest{pr}, nil
+	wantCode("PR_NOT_FOUND")
+	delete(st.sessions, "ao-1")
+	wantCode("SESSION_NOT_FOUND")
+}
+
+func TestPRFilesOpenFromAProjectChildRepositoryOnceTheWorkerFolderIsGone(t *testing.T) {
+	root := newWorkspaceRepo(t)
+	child := filepath.Join(root, "libs", "child")
+	writeWorkspaceFile(t, child, "child.txt", "base\n")
+	runGit(t, child, "init")
+	runGit(t, child, "config", "user.email", "test@example.test")
+	runGit(t, child, "config", "user.name", "Test")
+	runGit(t, child, "remote", "add", "origin", "https://example.test/acme/child.git")
+	runGit(t, child, "add", "child.txt")
+	runGit(t, child, "commit", "-m", "base")
+	base := strings.TrimSpace(runGit(t, child, "rev-parse", "HEAD"))
+	writeWorkspaceFile(t, child, "child.txt", "pull request\n")
+	runGit(t, child, "commit", "-am", "change")
+	head := strings.TrimSpace(runGit(t, child, "rev-parse", "HEAD"))
+
+	st := newFakeStore()
+	st.projects["p"] = domain.ProjectRecord{ID: "p", Path: root, Kind: domain.ProjectKindWorkspace}
+	st.workspaceRepos = map[string][]domain.WorkspaceRepoRecord{"p": {{ProjectID: "p", Name: "child", RelativePath: "libs/child"}}}
+	st.sessions["ao-1"] = domain.SessionRecord{ID: "ao-1", ProjectID: "p", Metadata: domain.SessionMetadata{WorkspacePath: filepath.Join(t.TempDir(), "gone")}}
+	st.prs["ao-1"] = []domain.PullRequest{{Number: 7, URL: "https://example.test/acme/child/-/merge_requests/7", Provider: "gitlab", Host: "example.test", Repo: "acme/child", BaseSHA: base, HeadSHA: head}}
+
+	files, err := (&Service{store: st}).ListPRFiles(context.Background(), "ao-1", 7, "")
+	if err != nil || len(files.Files) != 1 || files.Files[0].Path != "child.txt" {
+		t.Fatalf("files = %#v, err = %v", files, err)
+	}
+}
+
+// Fetching missing commits writes into the person's own repository.
+func TestPRFilesFetchIntoTheProjectRepositoryWithoutMovingThePersonsCheckout(t *testing.T) {
+	upstream := filepath.Join(t.TempDir(), "upstream.git")
+	if err := os.MkdirAll(upstream, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, upstream, "init", "--bare")
+	runGit(t, upstream, "symbolic-ref", "HEAD", "refs/heads/main")
+
+	checkout := newWorkspaceRepo(t)
+	runGit(t, checkout, "branch", "-M", "main")
+	runGit(t, checkout, "remote", "add", "origin", "https://github.com/acme/repo.git")
+	runGit(t, checkout, "config", "url.file://"+upstream+".insteadOf", "https://github.com/acme/repo.git")
+	runGit(t, checkout, "push", "origin", "main")
+
+	source := filepath.Join(t.TempDir(), "source")
+	runGit(t, checkout, "clone", upstream, source)
+	runGit(t, source, "config", "user.email", "test@example.test")
+	runGit(t, source, "config", "user.name", "Test")
+	writeWorkspaceFile(t, source, "base.txt", "base advanced\n")
+	runGit(t, source, "add", "base.txt")
+	runGit(t, source, "commit", "-m", "advance base")
+	base := strings.TrimSpace(runGit(t, source, "rev-parse", "HEAD"))
+	writeWorkspaceFile(t, source, "feature.txt", "feature\n")
+	runGit(t, source, "add", "feature.txt")
+	runGit(t, source, "commit", "-m", "feature")
+	head := strings.TrimSpace(runGit(t, source, "rev-parse", "HEAD"))
+	runGit(t, source, "push", "origin", base+":refs/heads/main", head+":refs/pull/42/head")
+
+	writeWorkspaceFile(t, checkout, "README.md", "staged\n")
+	runGit(t, checkout, "add", "README.md")
+	writeWorkspaceFile(t, checkout, "README.md", "unstaged\n")
+	writeWorkspaceFile(t, checkout, ".git/FETCH_HEAD", "the person's own fetch\n")
+	state := func() string {
+		t.Helper()
+		parts := []string{
+			runGit(t, checkout, "symbolic-ref", "HEAD"),
+			runGit(t, checkout, "--no-optional-locks", "status", "--porcelain"),
+			runGit(t, checkout, "for-each-ref", "--exclude=refs/ao/pr", "--format=%(refname) %(objectname)"),
+		}
+		for _, rel := range []string{"README.md", ".git/index", ".git/FETCH_HEAD"} {
+			data, err := os.ReadFile(filepath.Join(checkout, rel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts = append(parts, rel+"="+string(data))
+		}
+		return strings.Join(parts, "\n")
+	}
+	before := state()
+
+	st := newFakeStore()
+	st.projects["p"] = domain.ProjectRecord{ID: "p", Path: checkout}
+	st.sessions["ao-1"] = domain.SessionRecord{ID: "ao-1", ProjectID: "p", Metadata: domain.SessionMetadata{WorkspacePath: filepath.Join(t.TempDir(), "gone")}}
+	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://github.com/acme/repo/pull/42", Provider: "github", Host: "github.com", Repo: "acme/repo", TargetBranch: "main", BaseSHA: base, HeadSHA: head}}
+
+	files, err := (&Service{store: st}).ListPRFiles(context.Background(), "ao-1", 42, "")
+	if err != nil || len(files.Files) != 1 || files.Files[0].Path != "feature.txt" {
+		t.Fatalf("files = %#v, err = %v", files, err)
+	}
+	if after := state(); after != before {
+		t.Fatalf("the person's repository changed\nbefore:\n%q\nafter:\n%q", before, after)
+	}
+}

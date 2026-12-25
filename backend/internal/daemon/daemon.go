@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/a2ui"
 	"github.com/aoagents/agent-orchestrator/backend/internal/access"
 	agyagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agy"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/binaryutil"
@@ -123,6 +124,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/systeminstall"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/terminaltitle"
 	usagesvc "github.com/aoagents/agent-orchestrator/backend/internal/service/usage"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/workersuggest"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionartifacts"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessioncontract"
@@ -599,7 +601,6 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		Renders:             attachmentstore.New(cfg.DataDir),
 		DataDir:             cfg.DataDir,
 		SkillSharingEnabled: settingsSvc.SkillSharingEnabled,
-		A2UIChatEnabled:     settingsSvc.A2UIChatEnabled,
 		ReconcileOutputType: lcStack.LCM.ReconcileSessionOutputType,
 		HibernationEnabled:  settingsSvc.ChatHibernationEnabled,
 		// V2 orchestrators run with permissions bypassed and offer no mode picker.
@@ -914,6 +915,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	if augmenter, ok := wiredSessMgr.(chatsvc.TargetEnvPreparer); ok {
 		chatSvc.SetTargetEnvPreparer(augmenter)
 	}
+	if aoMCPBuilder, ok := wiredSessMgr.(chatsvc.TargetAOMCPBuilder); ok {
+		chatSvc.SetTargetAOMCPBuilder(aoMCPBuilder)
+	}
 	if recorder, ok := wiredSessMgr.(chatsvc.AgentChoiceRecorder); ok {
 		chatSvc.SetAgentChoiceRecorder(recorder)
 	}
@@ -1058,7 +1062,6 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// first poll spawns already sees the setting.
 	sessMgr.SetCommitAttributionEnabled(settingsSvc.CommitAttributionEnabled)
 	sessMgr.SetSkillSharingEnabled(settingsSvc.SkillSharingEnabled)
-	sessMgr.SetA2UIChatEnabled(settingsSvc.A2UIChatEnabled)
 	// The design canvas (Developer mode) gives new chat sessions the canvas tools.
 	sessMgr.SetCanvasEnabled(settingsSvc.CanvasEnabled)
 	// Claude in Chrome applies to every Claude Code launch; a change restarts
@@ -1116,6 +1119,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	backlogSvc := backlogsvc.New(backlogsvc.Deps{Store: store, Spawner: sessionSvc, Tracker: tracker, Capacity: backlogCapacity{accounts: agentAccountSvc, sessions: sessionSvc, agents: agentSvc}, Logger: log})
 	projectSvc := projectsvc.NewWithDeps(projectsvc.Deps{Store: store, Sessions: sessionSvc, DefaultHarness: domain.AgentHarness(cfg.Agent), PreferredAgent: preferredProjectAgent(agentSvc), Telemetry: telemetrySink, Milestones: installMilestones(cfg), Logger: log, GitHubRepos: githubRepos, OnConfigChanged: sessionSvc.SignalProjectOverlapRadar, PauseBacklog: backlogSvc.PauseProject, DataDir: cfg.DataDir, ProjectFiles: sessMgr, SupportsChat: chatDrivers.SupportsChat, OrchestratorMode: settingsSvc.LoadOrchestratorMode})
 	sessMgr.SetOwnedRootRepairer(projectSvc)
+	var workerSuggestions controllers.WorkerSuggester
+	if planner, ok := sessMgr.(workersuggest.Planner); ok {
+		workerSuggestions = workersuggest.New(workersuggest.Deps{Projects: store, Planner: planner, Agents: agentSvc, SupportsChat: chatDrivers.SupportsChat})
+	}
 	// Neither project creation nor session start saves an uninstalled fallback:
 	// when no launchable agent is found, empty roles stay empty so the next
 	// start fills them once an agent is installed.
@@ -1184,7 +1191,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			return err
 		}),
 		notificationWriter,
-		sessioncontract.Config{Logger: log, StartAfter: contractStart},
+		sessioncontract.Config{Logger: log, StartAfter: contractStart, Mode: settingsSvc.OrchestratorMode},
 	)
 	lcStack.contractDone = contractCoordinator.Start(ctx)
 	subagentSessions, ok := sessMgr.(subagentsvc.Sessions)
@@ -1328,8 +1335,11 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		sideByHostID:  chatSvc.SideByHostID,
 		canvasEnabled: settingsSvc.CanvasEnabled,
 	})
-	sessMgr.SetAOMCP(func(sessionID, computerUseTarget string) (ports.ChatMCPServerConfig, bool) {
-		return aoMCPServerConfig(aoMCP.ForSessionWithComputerUse(sessionID, computerUseTarget))
+	sessMgr.SetAOMCP(func(sessionID, computerUseTarget string, a2ui bool) (ports.ChatMCPServerConfig, bool) {
+		return aoMCPServerConfig(aoMCP.ForSessionWithOptions(sessionID, mcpserver.EndpointOptions{
+			ComputerUseTarget: computerUseTarget,
+			A2UI:              a2ui,
+		}))
 	})
 	chatSvc.SetAOMCP(func(hostID, computerUseTarget string) (ports.ChatMCPServerConfig, bool) {
 		return aoMCPServerConfig(aoMCP.ForSideWithComputerUse(hostID, computerUseTarget))
@@ -1816,6 +1826,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		SessionForks:       sessionForkSvc,
 		Awake:              awakeSvc,
 		Projects:           projectSvc,
+		WorkerSuggestions:  workerSuggestions,
 		ArtifactVersions:   lcStack.ArtifactVersions,
 		ShareLinks:         sessionSvc.ShareLinks(),
 		HostID:             hostIdentity.HostID,
@@ -2887,7 +2898,7 @@ type aoMCPDeps struct {
 }
 
 func newAOMCPService(cfg config.Config, buildVersion string, deps aoMCPDeps) *mcpserver.HTTPService {
-	buildConfig := func(lookupCtx context.Context, callerID string, lookupID domain.SessionID, sideConversationID string) (mcpserver.SessionConfig, bool) {
+	buildConfig := func(lookupCtx context.Context, callerID string, lookupID domain.SessionID, sideConversationID string, harness domain.AgentHarness) (mcpserver.SessionConfig, bool) {
 		if deps.getSession == nil {
 			return mcpserver.SessionConfig{}, false
 		}
@@ -2895,10 +2906,18 @@ func newAOMCPService(cfg config.Config, buildVersion string, deps aoMCPDeps) *mc
 		if err != nil || !ok {
 			return mcpserver.SessionConfig{}, false
 		}
+		if harness == "" {
+			harness = rec.Harness
+		}
+		a2uiGuide := ""
+		if a2ui.Harness(harness) {
+			a2uiGuide = filepath.ToSlash(filepath.Join(skillassets.Dir(cfg.DataDir), "commands", "a2ui.md"))
+		}
 		return mcpserver.SessionConfig{
 			SessionID:          callerID,
 			SideConversationID: sideConversationID,
 			Canvas:             deps.canvasEnabled != nil && deps.canvasEnabled(lookupCtx),
+			A2UIGuide:          a2uiGuide,
 			DataDir:            cfg.DataDir,
 			RunFile:            cfg.RunFilePath,
 			WorkspacePath:      rec.Metadata.WorkspacePath,
@@ -2912,7 +2931,7 @@ func newAOMCPService(cfg config.Config, buildVersion string, deps aoMCPDeps) *mc
 		AgentBrowserURL: cfg.AgentBrowserURL,
 		Version:         buildVersion,
 		SessionLookup: func(lookupCtx context.Context, sessionID string) (mcpserver.SessionConfig, bool) {
-			return buildConfig(lookupCtx, sessionID, domain.SessionID(sessionID), "")
+			return buildConfig(lookupCtx, sessionID, domain.SessionID(sessionID), "", "")
 		},
 		SideLookup: func(lookupCtx context.Context, hostID string) (mcpserver.SessionConfig, bool) {
 			if deps.sideByHostID == nil {
@@ -2922,7 +2941,7 @@ func newAOMCPService(cfg config.Config, buildVersion string, deps aoMCPDeps) *mc
 			if !ok {
 				return mcpserver.SessionConfig{}, false
 			}
-			return buildConfig(lookupCtx, hostID, side.SessionID, side.ID)
+			return buildConfig(lookupCtx, hostID, side.SessionID, side.ID, side.Harness)
 		},
 	})
 }
@@ -2946,3 +2965,5 @@ var _ interface {
 
 // The routines controller finds the pause route's service by its interface.
 var _ controllers.RoutinePauser = (*projectsvc.Service)(nil)
+
+var _ chatsvc.TargetAOMCPBuilder = (*sessionmanager.Manager)(nil)

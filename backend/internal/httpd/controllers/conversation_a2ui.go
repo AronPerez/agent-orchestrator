@@ -58,8 +58,6 @@ func (c *ConversationsController) publishA2UI(w http.ResponseWriter, r *http.Req
 		})
 	case errors.Is(err, chatsvc.ErrA2UIInvalid):
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "A2UI_INVALID", err.Error(), nil)
-	case errors.Is(err, chatsvc.ErrA2UIDisabled):
-		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "A2UI_DISABLED", err.Error(), nil)
 	case errors.Is(err, chatsvc.ErrA2UIHarness):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "A2UI_UNSUPPORTED_AGENT", err.Error(), nil)
 	case errors.Is(err, chatsvc.ErrNoActiveTurn):

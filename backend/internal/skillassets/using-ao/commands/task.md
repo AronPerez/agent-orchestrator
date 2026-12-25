@@ -194,9 +194,34 @@ are ignored. One queued by an earlier attempt still counts until it finishes,
 but its failure does not. A task queued while the daemon could not name the one
 running turn that sent it is not counted.
 
+An agent-token caller cannot list the backlog, so the daemon reads it for the
+task and reports state only: no queued name, brief, backlog id, launch error or
+count, and a failure reads `a queued worker did not start`. A queued worker in a
+project the token does not cover is never named: the task stays `running` until
+that worker's session ends.
+
 A terminal (TUI) worker is read from its recorded turns the same way. One whose
 agent records no turns never reads `done`, so the task stays `running`; check
 that worker with `ao session get <id>`.
+
+A Chat orchestrator may ask the user before it starts a team for a task, with a
+decision call (reference `goal-staffing`) whose options are "Start the team" and
+"Do not start". That call keeps the task open after the orchestrator's turn ends:
+
+- `needs_input` while the call is unanswered. Answer it in Decisions.
+- `queued` once it is answered to go ahead, until the answer reaches the
+  orchestrator; then the turn that got it, and the workers that turn starts,
+  count for the task as above.
+- `failed` after "Do not start" or a dismissal with no worker started. Changing
+  the answer to "Start the team" opens the task again.
+- `failed` if the orchestrator is archived or replaced while the call is
+  unanswered, or before the answer reaches it, with no worker started. A later
+  answer is sent on marked stale and starts nothing, as is one for a task whose
+  turn was stopped.
+
+A waiting task has no running turn, so Stop cannot stop it: answer "Do not
+start", dismiss the call, or end the orchestrator. A host too old to record which
+turn asked reads the task `done` when that turn ends.
 
 ## Reading the result
 
@@ -331,7 +356,6 @@ ao task bump <task-id> [--priority urgent|high|normal|low] [--json]
 Without `--priority`, the task moves to the front of its current priority band. With it, the task moves to the front of the selected band.
 
 Use these commands with a machine's daemon. The backlog is unavailable on
-Orchestrator Cloud and to agent-token callers, so task status for an agent-token
-caller does not count queued workers: a task can read `done` while some still
-wait. A backlog id from `add` is
+Orchestrator Cloud and to agent-token callers; their task status still counts
+queued workers (see above). A backlog id from `add` is
 used with `ls`, `rm` and `bump`. Once started, follow its linked session.

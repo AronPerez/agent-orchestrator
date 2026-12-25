@@ -39,6 +39,24 @@ func earlierHandoverTexts(call domain.DecisionCall, handover Handover) []string 
 	return texts
 }
 
+// Why the answer to a team request starts nothing.
+const (
+	staleOwnerEnded  = "the orchestrator that asked has ended or been replaced"
+	staleGoalStopped = "the goal was stopped"
+)
+
+// fallbackTexts is the message for the project orchestrator, and the words an
+// earlier unconfirmed attempt may have used.
+func fallbackTexts(call domain.DecisionCall, handover Handover) (string, []string) {
+	if !isStaffingAnswer(call) {
+		return DeliveryMessage(call, handover), earlierHandoverTexts(call, handover)
+	}
+	// A team request is handed over only once its orchestrator has ended. The
+	// next one shares its chat, so what that one was sent may be there already.
+	return answerMessage(call, handover, staleOwnerEnded),
+		[]string{DeliveryMessage(call, NoHandover), answerMessage(call, NoHandover, staleGoalStopped)}
+}
+
 // DeliveryMessage is the text sent into a session for the call's standing
 // answer, dismissal or overrule.
 func DeliveryMessage(call domain.DecisionCall, handover Handover) string {
@@ -48,7 +66,7 @@ func DeliveryMessage(call domain.DecisionCall, handover Handover) string {
 	if call.StandingKind == domain.DecisionKindOverruled {
 		return overruleMessage(call, handover)
 	}
-	return answerMessage(call, handover)
+	return answerMessage(call, handover, "")
 }
 
 // bindingLine tells the receiving session, and any session it relays the
@@ -65,7 +83,9 @@ func handoverOpening(words string, call domain.DecisionCall, handover Handover) 
 	return fmt.Sprintf("%s %q, which has ended: %q\n", words, call.Raised.OwnerSessionName, call.Raised.Title)
 }
 
-func answerMessage(call domain.DecisionCall, handover Handover) string {
+// answerMessage asks the receiver to carry the answer out, or, when stale says
+// why, to start nothing.
+func answerMessage(call domain.DecisionCall, handover Handover, stale string) string {
 	var message strings.Builder
 	switch {
 	case handover != NoHandover:
@@ -96,10 +116,15 @@ func answerMessage(call domain.DecisionCall, handover Handover) string {
 		fmt.Fprintf(&message, "Note: %s\n", call.Note)
 	}
 	fmt.Fprintln(&message)
-	fmt.Fprintln(&message, bindingLine)
-	if handover != NoHandover {
+	switch {
+	case stale != "":
+		fmt.Fprintf(&message, "%s%s. Start no workers for it. The requester has to ask again.\n", domain.StaleDecisionAnswerPrefix, stale)
+		fmt.Fprintln(&message, "Record what happened in one line:")
+	case handover != NoHandover:
+		fmt.Fprintln(&message, bindingLine)
 		fmt.Fprintln(&message, "Carry this out, or hand it to a worker. When it is done, record what happened in one line:")
-	} else {
+	default:
+		fmt.Fprintln(&message, bindingLine)
 		fmt.Fprintln(&message, "Carry this out. When it is done, record what happened in one line:")
 	}
 	fmt.Fprintf(&message, "ao decision outcome %s --for-answer %s --text %q\n", call.ID, call.StandingEntryID, "<what happened>")

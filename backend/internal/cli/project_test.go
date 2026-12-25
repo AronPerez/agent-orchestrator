@@ -396,7 +396,7 @@ func TestProjectConfigFlagsListsEveryFieldFlag(t *testing.T) {
 // partial updates prove they preserve every config field they do not change.
 const storedProjectConfig = `{"sessionPrefix":"old","env":{"KEEP":"1"},"preRemove":["make clean"],"verify":["go test ./..."],` +
 	`"agentConfig":{"model":"m1","effort":"high"},"worker":{"agent":"codex","agentConfig":{"effort":"medium"}},` +
-	`"reviewers":[{"harness":"claude-code","agentConfig":{"effort":"max"}}],"workersRequestReview":true,"browserTemporary":true,` +
+	`"reviewers":[{"harness":"claude-code","agentConfig":{"effort":"max"}}],"workersRequestReview":true,"browserTemporary":true,"workersMayStartWorkers":true,` +
 	`"workerContracts":{"stallMinutes":17},"autonomy":{"mode":"observe","reserved":["production","design"]}}`
 
 type projectConfigCapture struct {

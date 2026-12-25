@@ -142,6 +142,10 @@ type ProjectConfig struct {
 	// Read at spawn, when the worker prompt is built.
 	WorkersRequestReview bool `json:"workersRequestReview,omitempty"`
 
+	// WorkersMayStartWorkers lets an Orchestrator V2 orchestrator's workers start,
+	// queue and schedule workers in this project. Only the user changes it.
+	WorkersMayStartWorkers bool `json:"workersMayStartWorkers,omitempty"`
+
 	// CollisionRadar configures paths omitted from project overlap warnings.
 	// A basename applies in every repository directory; a slash-containing path
 	// is matched exactly against the workspace-relative changed path.

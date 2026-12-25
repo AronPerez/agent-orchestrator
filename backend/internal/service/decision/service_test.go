@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -651,5 +652,85 @@ func TestResultRaiseChecksParentHost(t *testing.T) {
 				t.Fatalf("error=%v appended=%d, want code %q", err, len(*f.appended), tc.wantCode)
 			}
 		})
+	}
+}
+
+func teamRequestInput() RaiseInput {
+	return RaiseInput{
+		Title: "Start a team for this request?", Context: "A worker asks for two workers.",
+		Reference: domain.GoalStaffingDecisionReference, OriginTurnID: "turn-7",
+		Options: []domain.DecisionOption{
+			{Label: "Start the team", Consequence: "Two workers start.", Recommended: true},
+			{Label: "Do not start", Consequence: "Nothing starts."},
+		},
+	}
+}
+
+func TestRaiseKeepsTheTurnOfATeamRequest(t *testing.T) {
+	fixture := newDecisionService(t)
+	ctx := context.Background()
+	threeOptions, otherReference := teamRequestInput(), teamRequestInput()
+	threeOptions.Options = append(threeOptions.Options, domain.DecisionOption{Label: "Start one", Consequence: "One worker starts."})
+	otherReference.Reference = "rollout"
+	for _, tc := range []struct {
+		name    string
+		session domain.SessionID
+		input   RaiseInput
+		want    string
+	}{
+		{name: "the orchestrator's team request", session: fixture.orch, input: teamRequestInput(), want: "turn-7"},
+		{name: "a worker's", session: fixture.w1, input: teamRequestInput()},
+		{name: "three options", session: fixture.orch, input: threeOptions},
+		{name: "another reference", session: fixture.orch, input: otherReference},
+	} {
+		call, err := fixture.service.Raise(ctx, Actor{Session: tc.session}, tc.input)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		stored := getDecisionCall(t, fixture, call.ID)
+		if stored.Raised.OriginTurnID != tc.want {
+			t.Errorf("%s: origin turn = %q, want %q", tc.name, stored.Raised.OriginTurnID, tc.want)
+		}
+	}
+}
+
+func TestStaffingCallsReadsByTurnAndListsDeliveredAnswers(t *testing.T) {
+	fixture := newDecisionService(t)
+	ctx := context.Background()
+	call, err := fixture.service.Raise(ctx, Actor{Session: fixture.orch}, teamRequestInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := fixture.service.Raise(ctx, Actor{Session: fixture.orch}, validRaiseInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliverer := newTestDeliverer(fixture.store, newFakeDecisionMessenger(), "h_a")
+	answer := func(option int) string {
+		t.Helper()
+		answered, err := fixture.service.Answer(ctx, Actor{Surface: domain.RequestSurfaceCLI}, call.ID, AnswerInput{Choice: domain.DecisionChoiceOption, Option: option})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := deliverer.RunDue(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return answered.StandingEntryID
+	}
+	first, second := answer(2), answer(1)
+
+	got, err := fixture.service.StaffingCalls(ctx, []string{"turn-7", "turn-8"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Call.ID != call.ID || !slices.Equal(got[0].DeliveredEntryIDs, []string{first, second}) || got[0].Call.Option != 1 {
+		t.Fatalf("by turn = %+v, want %s with %s then %s", got, call.ID, first, second)
+	}
+	got, err = fixture.service.StaffingCalls(ctx, nil, []string{other.ID, call.ID, "dec_missing"})
+	if err != nil || len(got) != 1 || got[0].Call.ID != call.ID {
+		t.Fatalf("by id = %+v, %v, want only the team request", got, err)
+	}
+	if got, err := fixture.service.StaffingCalls(ctx, []string{"turn-9"}, nil); err != nil || len(got) != 0 {
+		t.Fatalf("unknown turn = %+v, %v", got, err)
 	}
 }

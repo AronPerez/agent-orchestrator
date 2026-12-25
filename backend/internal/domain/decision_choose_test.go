@@ -167,6 +167,11 @@ func TestValidateDecisionRaiseChoose(t *testing.T) {
 	if rule := decisionRuleName(ValidateDecisionRaise(plan)); rule != "several_not_offered" {
 		t.Fatalf("plan approval: rule = %q", rule)
 	}
+	team := threeOptionRaise()
+	team.Reference, team.Options, team.Choose = GoalStaffingDecisionReference, team.Options[:2], DecisionChooseSeveral
+	if rule := decisionRuleName(ValidateDecisionRaise(team)); rule != "several_not_offered" {
+		t.Fatalf("team request: rule = %q", rule)
+	}
 }
 
 func TestDecisionCallTakesSeveralOnlyWhenRaisedSo(t *testing.T) {
@@ -182,6 +187,7 @@ func TestDecisionCallTakesSeveralOnlyWhenRaisedSo(t *testing.T) {
 		"result review":          {DecisionCall{Raised: DecisionRaisedPayload{Result: &DecisionResult{}, Choose: DecisionChooseSeveral}}, false},
 		"plan approval":          {DecisionCall{Raised: DecisionRaisedPayload{Reference: PlanFirstDecisionReference, Choose: DecisionChooseSeveral}}, false},
 		"not a question":         {DecisionCall{Raised: several, Decided: &DecisionDecidedDetail{}}, false},
+		"team request":           {DecisionCall{Raised: DecisionRaisedPayload{Reference: GoalStaffingDecisionReference, Options: make([]DecisionOption, 2), Choose: DecisionChooseSeveral}}, false},
 	} {
 		if got := test.call.TakesSeveral(); got != test.want {
 			t.Errorf("%s: takes several = %t", name, got)

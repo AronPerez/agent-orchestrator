@@ -12,6 +12,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/workspace/forkseed"
 	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/box"
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -625,27 +626,58 @@ func (m *Manager) modeOutsideV2(ctx context.Context, parent domain.SessionRecord
 // actsForV2Orchestrator reports a V2 orchestrator, or a subagent whose parents
 // lead to one. An unreadable parent or mode is an error, never a "no".
 func (m *Manager) actsForV2Orchestrator(ctx context.Context, id domain.SessionID) (bool, error) {
+	rec, ok, err := m.actingFor(ctx, id)
+	if err != nil || !ok || rec.Kind != domain.KindOrchestrator {
+		return false, err
+	}
+	mode, err := m.readOrchestratorMode(ctx)
+	return mode == domain.OrchestratorModeV2, err
+}
+
+// actingFor is the session id acts for: itself, or for a subagent the session
+// at the top of its chain. Not ok when that session cannot be found.
+func (m *Manager) actingFor(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error) {
 	seen := map[domain.SessionID]bool{}
 	for !seen[id] {
 		seen[id] = true
 		rec, ok, err := m.store.GetSession(ctx, id)
 		if err != nil {
-			return false, errors.Errorf("load parent session %s: %w", id, err)
+			return domain.SessionRecord{}, false, errors.Errorf("load parent session %s: %w", id, err)
 		}
-		if !ok {
-			return false, nil
+		if !ok || rec.Kind != domain.KindSubagent || rec.ParentSessionID == "" {
+			return rec, ok, nil
 		}
-		if rec.Kind == domain.KindSubagent && rec.ParentSessionID != "" {
-			id = rec.ParentSessionID
-			continue
-		}
-		if rec.Kind != domain.KindOrchestrator {
-			return false, nil
-		}
-		mode, err := m.readOrchestratorMode(ctx)
-		return mode == domain.OrchestratorModeV2, err
+		id = rec.ParentSessionID
 	}
-	return false, nil
+	return domain.SessionRecord{}, false, nil
+}
+
+// parentToStartingWorker makes a V2 orchestrator's worker the parent of every worker it, or its
+// subagent, starts or queues, whatever the request says: its mode applies and results go back to it.
+func (m *Manager) parentToStartingWorker(ctx context.Context, cfg *ports.SpawnConfig) error {
+	id := domain.SessionID(caller.From(ctx))
+	if id == "" && cfg.RequireParentSession {
+		id = cfg.ParentSessionID // a queued start names who queued it
+	}
+	if id == "" || cfg.Kind != domain.KindWorker || cfg.CloudOrigin != nil {
+		return nil
+	}
+	rec, ok, err := m.actingFor(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !ok || rec.Kind != domain.KindWorker || rec.ProjectID == "" {
+		return nil
+	}
+	mode, err := m.readOrchestratorMode(ctx)
+	if err != nil || mode != domain.OrchestratorModeV2 {
+		return err
+	}
+	_, active, err := m.activeOrchestratorSessionID(ctx, rec.ProjectID)
+	if active {
+		cfg.ParentSessionID, cfg.ParentHostID = rec.ID, ""
+	}
+	return err
 }
 
 // clampToParent keeps a session started from another session no looser than it. Empty leaves the usual default.
@@ -763,7 +795,17 @@ func (m *Manager) subagentSystemPrompt(ctx context.Context, project domain.Proje
 		}
 		sections = append(sections, words(workspace, repoNames...))
 	}
-	sections = append(sections, m.skillIndexPrompt(ctx, id, true), timeZonePrompt(userTimeZone(ctx, m.dataDir)))
+	// A worker's standing rules. A subagent files no ao report (its final message
+	// is its result), so the decision text is the one without the report steps.
+	sections = append(sections,
+		m.skillIndexPrompt(ctx, id, true),
+		words(decisionCallsPrompt(false, false, true)),
+		domain.AutonomyInstructions(project.Config.Autonomy),
+		words(publishingScopePrompt()),
+		timeZonePrompt(userTimeZone(ctx, m.dataDir)),
+		words(systemPromptGuard()),
+		instructionTrustGuard,
+	)
 	sections = slices.DeleteFunc(sections, func(section string) bool { return strings.TrimSpace(section) == "" })
 	return strings.Join(sections, "\n\n"), nil
 }

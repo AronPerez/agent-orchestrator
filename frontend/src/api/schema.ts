@@ -3729,6 +3729,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/worker-suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Suggest the workers a goal needs; starts and saves nothing */
+        post: operations["suggestProjectWorkers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/clone": {
         parameters: {
             query?: never;
@@ -4578,7 +4595,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Show an agent's read-only A2UI surface in its chat thread (beta) */
+        /** Show an agent's read-only A2UI surface in its chat thread */
         post: operations["publishSessionA2UI"];
         delete?: never;
         options?: never;
@@ -7816,23 +7833,6 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
-        trace?: never;
-    };
-    "/api/v1/settings/a2ui-chat": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** Turn the A2UI chat surfaces beta on or off */
-        patch: operations["updateA2UIChat"];
         trace?: never;
     };
     "/api/v1/settings/account-handoff": {
@@ -12006,6 +12006,8 @@ export interface components {
             chosenOptions?: number[];
             context: string;
             decided?: components["schemas"]["DecisionDecidedResponse"];
+            /** @description Answer entries already sent to a session. Set only when listing by originTurnId. */
+            deliveredAnswerEntryIds?: string[];
             deliveredFallback?: boolean;
             deliveredTo?: string;
             deliveredToName?: string;
@@ -12021,6 +12023,8 @@ export interface components {
             note?: string;
             option?: number;
             options: components["schemas"]["DecisionOptionPayload"][];
+            /** @description Set on a team request: the turn of the raising session that asked it. */
+            originTurnId?: string;
             outcome?: string;
             /** Format: date-time */
             outcomeAt?: null | string;
@@ -13866,6 +13870,7 @@ export interface components {
             path: string;
             repo: string;
             rootManaged?: boolean;
+            workerSuggestions?: boolean;
             workspaceRepos?: components["schemas"]["WorkspaceRepo"][];
         };
         ProjectClonePreparationCleanupInput: {
@@ -13917,6 +13922,7 @@ export interface components {
             verify?: string[];
             worker?: components["schemas"]["RoleOverride"];
             workerContracts?: components["schemas"]["DomainWorkerContractConfig"];
+            workersMayStartWorkers?: boolean;
             workersRequestReview?: boolean;
         };
         ProjectGetResponse: {
@@ -15573,8 +15579,6 @@ export interface components {
             enabled: null | boolean;
         };
         SettingsResponse: {
-            /** @description Beta: new Claude Code and Codex chats get the a2ui_render tool, which shows read-only tables, statuses and links in the thread. While off, publishing a surface is refused. */
-            a2uiChat: boolean;
             /** @description A Chat turn refused for a usage limit moves its session to another signed-in account of the same agent with room, and the prompt is retried there once (Settings, Agent accounts). */
             accountHandoff: boolean;
             /** @description A worker session is archived once all its pull requests merge. Off keeps sessions open after merge. Applies to open and future worker sessions. */
@@ -16082,6 +16086,17 @@ export interface components {
             /** @description Review verdict: approved or changes_requested. */
             verdict: string;
         };
+        SuggestWorkersRequest: {
+            /** @description What the workers should achieve. Long goals are cut. */
+            goal: string;
+        };
+        SuggestWorkersResponse: {
+            workers: components["schemas"]["SuggestedWorker"][];
+        };
+        SuggestedWorker: {
+            agent: string;
+            task: string;
+        };
         SwitchAgentRequest: {
             /** @description Optional retry key. Reusing it with a different request is rejected. */
             idempotencyKey?: string;
@@ -16274,9 +16289,6 @@ export interface components {
         UnregisterPushDeviceResponse: {
             deleted: boolean;
             token: string;
-        };
-        UpdateA2UIChatRequest: {
-            enabled: null | boolean;
         };
         UpdateAccountHandoffRequest: {
             enabled: null | boolean;
@@ -26014,6 +26026,8 @@ export interface operations {
                 limit?: number;
                 /** @description Comma-separated call ids to look up, at most 100; unknown ids are left out. Takes precedence over q and scope. */
                 ids?: string;
+                /** @description Comma-separated turn ids: list the team requests raised from them. Takes precedence over ids, q and scope. An older service ignores it, so skip calls whose originTurnId does not match. */
+                originTurnId?: string;
             };
             header?: never;
             path?: never;
@@ -30941,6 +30955,87 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ListProjectTicketsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    suggestProjectWorkers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project identifier (registry key). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuggestWorkersRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuggestWorkersResponse"];
                 };
             };
             /** @description Bad Request */
@@ -47653,57 +47748,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsResponse"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIError"];
-                };
-            };
-            /** @description Not Implemented */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIError"];
-                };
-            };
-        };
-    };
-    updateA2UIChat: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateA2UIChatRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsResponse"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIError"];
                 };
             };
             /** @description Internal Server Error */

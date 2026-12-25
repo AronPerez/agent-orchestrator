@@ -5,8 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Settings } from "../../hooks/useSettings";
 import { useUiStore } from "../../stores/ui-store";
 
-const { settingsMock, updateRetentionMock, updateCommitAttributionMock, updateA2UIChatMock, updateSkillSharingMock, skillSharingError, updateArchiveOnMergeMock } = vi.hoisted(() => ({
-	updateA2UIChatMock: vi.fn(),
+const { settingsMock, updateRetentionMock, updateCommitAttributionMock, updateSkillSharingMock, skillSharingError, updateArchiveOnMergeMock } = vi.hoisted(() => ({
 	updateSkillSharingMock: vi.fn(),
 	updateArchiveOnMergeMock: vi.fn(),
 	skillSharingError: { current: undefined as string | undefined },
@@ -23,7 +22,6 @@ vi.mock("../../hooks/useSettings", () => ({
 	useUpdateSessionRetention: () => ({ update: updateRetentionMock, saving: false, error: undefined }),
 	useUpdateSkillSharing: () => ({ update: updateSkillSharingMock, saving: false, error: skillSharingError.current }),
 	useUpdateCommitAttribution: () => ({ update: updateCommitAttributionMock, saving: false, error: undefined }),
-	useUpdateA2UIChat: () => ({ update: updateA2UIChatMock, saving: false, error: undefined }),
 	useUpdateCanvas: () => ({ update: vi.fn(), saving: false, error: undefined }),
 	useUpdateArchiveOnMerge: () => ({ update: updateArchiveOnMergeMock, saving: false, error: undefined }),
 }));
@@ -125,28 +123,6 @@ describe("Orchestrator attribution beta switch", () => {
 	});
 });
 
-describe("A2UI chat surfaces beta switch", () => {
-	const name = "A2UI chat surfaces (beta)";
-
-	it("only appears in Developer Mode and is off by default", () => {
-		settingsMock.mockReturnValue(settings({}));
-		useUiStore.setState({ developerMode: false });
-		renderSection();
-		expect(screen.queryByRole("switch", { name })).not.toBeInTheDocument();
-	});
-
-	it("reflects the daemon setting and saves a change to it", async () => {
-		updateA2UIChatMock.mockReset();
-		settingsMock.mockReturnValue(settings({ a2uiChat: false }));
-		useUiStore.setState({ developerMode: true });
-		renderSection();
-		const toggle = screen.getByRole("switch", { name });
-		expect(toggle).not.toBeChecked();
-		await userEvent.click(toggle);
-		expect(updateA2UIChatMock).toHaveBeenCalledWith(true);
-	});
-});
-
 describe("Orchestrator V2 switch", () => {
 	const name = "Orchestrator V2";
 
@@ -160,7 +136,6 @@ describe("Orchestrator V2 switch", () => {
 		expect(screen.getByRole("switch", { name })).toHaveAttribute("aria-checked", String(on));
 		// The other Developer mode rows stay hidden.
 		expect(screen.queryByRole("switch", { name: "Orchestrator attribution (beta)" })).not.toBeInTheDocument();
-		expect(screen.queryByRole("switch", { name: "A2UI chat surfaces (beta)" })).not.toBeInTheDocument();
 	});
 
 	it("is hidden on a daemon that predates the setting", () => {
