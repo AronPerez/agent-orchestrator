@@ -1131,7 +1131,9 @@ export function FleetOverview({
 		const ranked = [...[...drawn.keys()].filter((placed) => !placedByHand.has(placed)), ...placedByHand.keys()].filter((placed) => placed !== key);
 		const above = ranked.findIndex((placed) => outrankedBy.has(placed));
 		ranked.splice(above < 0 ? ranked.length : above, 0, key);
-		return new Map(ranked.map((placed) => [placed, drawn.get(placed) ?? placedByHand.get(placed)!]));
+		// A collision can draw a card away from its saved place, so only the moved card and new ones take the drawn one.
+		const places = new Map([...drawn, ...placedByHand, [key, drawn.get(key)!]]);
+		return new Map(ranked.map((placed) => [placed, places.get(placed)!]));
 	};
 	const move = (key: string, to: Point) => {
 		const boxes = canvasRef.current?.footprints() ?? [];

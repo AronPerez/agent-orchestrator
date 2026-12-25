@@ -2907,6 +2907,46 @@ describe("placing cards by hand", () => {
 		expect(readPositions(projectScope).get(keyOf("store-218"))).toEqual(place);
 	});
 
+	it("gives a displaced card its saved place back once the card dropped there is undone, even after another card moved", async () => {
+		const under = (parent: string, item: WorkspaceSession) => ({ ...item, parentSessionId: parent });
+		const teams = [manager, worker("tax-lead", "Tax lead"), under("tax-lead", tax), worker("retry-lead", "Retry lead"), under("retry-lead", retries), timeout];
+		const fleet = <FleetOverview localWorkspaces={[workspace("storefront", "Storefront", teams)]} onOpen={vi.fn()} scope={scope} />;
+		const saved = (id: string) => readPositions(projectScope).get(keyOf(id));
+		const { unmount } = render(fleet);
+		drag("Fix checkout timeout", 0, 160);
+		const [start, place, third] = [at("Confirm tax rounding"), at("Check payment retries"), at("Fix checkout timeout")];
+		await userEvent.click(within(card("Retry lead")).getByRole("button", { name: /^Collapse/ }));
+		drag("Confirm tax rounding", place.x - start.x, place.y - start.y);
+		expect(at("Confirm tax rounding")).toEqual(place);
+		await userEvent.click(within(card("Retry lead")).getByRole("button", { name: /^Expand/ }));
+		const displaced = at("Check payment retries");
+		expect(displaced).not.toEqual(place);
+
+		nudge("Fix checkout timeout", "ArrowDown");
+		expect(at("Fix checkout timeout")).toEqual({ x: third.x, y: third.y + 12 });
+		expect(at("Confirm tax rounding")).toEqual(place);
+		expect(at("Check payment retries")).toEqual(displaced);
+		expect(saved("store-218")).toEqual(place);
+
+		await undo();
+		expect(at("Fix checkout timeout")).toEqual(third);
+		expect(at("Check payment retries")).toEqual(displaced);
+		expect(saved("store-218")).toEqual(place);
+
+		await undo();
+		expect(notice()).toBe("Previous position restored.");
+		expect(at("Confirm tax rounding")).toEqual(start);
+		expect(at("Check payment retries")).toEqual(place);
+		expect(saved("store-214")).toEqual(start);
+		expect(saved("store-218")).toEqual(place);
+		const mine = everywhere();
+
+		unmount();
+		render(fleet);
+		await chooseLayout("My layout");
+		expect(everywhere()).toEqual(mine);
+	});
+
 	it("never opens a card dragged right after a click, and still opens it on a double-click", () => {
 		const onOpen = vi.fn();
 		render(<FleetOverview localWorkspaces={[storefront()]} onOpen={onOpen} scope={scope} />);
