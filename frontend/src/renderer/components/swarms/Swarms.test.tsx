@@ -1,0 +1,406 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetSwarmDaemon, swarmClient, type SwarmDaemon } from "../../test/swarm-daemon";
+import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
+import type { Swarm, SwarmWorker } from "../swarm/swarm-record";
+
+const app = vi.hoisted(() => ({
+	navigate: vi.fn(),
+	back: vi.fn(),
+	daemons: {} as Record<string, unknown>,
+	connected: [] as string[],
+	saved: [] as { hostId: string; label: string }[],
+	local: [] as unknown[],
+	calls: [] as unknown[],
+	artifacts: [] as unknown[],
+	prs: [] as unknown[],
+	/** Pull requests whose files the service cannot list. */
+	unreadableDiffs: [] as number[],
+}));
+
+vi.mock("@tanstack/react-router", () => ({
+	useNavigate: () => app.navigate,
+	useRouter: () => ({ history: { canGoBack: () => true, back: app.back } }),
+}));
+vi.mock("../../hooks/useDecisionInbox", () => ({ useDecisionBoard: () => ({ isError: false, data: { calls: app.calls, servingHostId: "h_here" } }) }));
+vi.mock("../../hooks/useHostConnection", () => ({ useConnectedHosts: () => app.connected }));
+vi.mock("../../hooks/useWorkspaceQuery", () => ({
+	useWorkspaceQuery: () => ({ data: app.local }),
+	useRemoteWorkspaces: () => ({ data: [] }),
+	useRemoteHostWorkspacesQuery: () => ({ isSuccess: true, isError: false, data: [] }),
+	useCachedRemoteWorkspaces: () => [],
+}));
+vi.mock("../../lib/shell-context", () => ({ useShellMaybe: () => ({ remoteHosts: app.saved }) }));
+vi.mock("../../lib/host-clients", () => ({
+	clientForSessionHost: (hostId?: string) => {
+		const daemon = swarmClient(app.daemons[hostId ?? "local"] as SwarmDaemon);
+		return {
+			...daemon,
+			GET: async (path: string, options: { params: { path?: { prNumber?: number } } }) => {
+				if (path !== "/api/v1/sessions/{sessionId}/pr/{prNumber}/files") return daemon.GET(path, options as never);
+				return app.unreadableDiffs.includes(options.params.path!.prNumber!) ? { error: { code: "PR_NOT_FOUND" } } : { data: { files: [] } };
+			},
+		};
+	},
+}));
+vi.mock("../../hooks/useAllArtifacts", () => ({ useAllArtifacts: () => ({ groups: [{ rows: app.artifacts }], pending: false }) }));
+vi.mock("../../hooks/useSessionScmSummary", () => ({ useSessionScmSummary: () => ({ isLoading: false, data: { prs: app.prs } }) }));
+vi.mock("../PageTopbar", () => ({ PageTopbar: () => null }));
+vi.mock("../PRFiles", () => ({ PRFiles: () => <div>the changed files</div> }));
+vi.mock("../ArtifactPreviewModal", () => ({ ArtifactPreviewModal: ({ artifact }: { artifact: { path: string } | null }) => (artifact ? <div role="dialog">{artifact.path}</div> : null) }));
+vi.mock("../chat/ChatMarkdown", () => ({ ChatMarkdown: ({ text }: { text: string }) => <p>{text}</p> }));
+vi.mock("../ProductExternalLink", () => ({ ProductExternalLink: ({ children, ...props }: { children: ReactNode }) => <a {...props}>{children}</a> }));
+
+import { useUiStore } from "../../stores/ui-store";
+import { useSwarmStore } from "../swarm/swarm-request";
+import { resetSwarmList } from "./swarm-list-store";
+import { SwarmRecordView } from "./SwarmRecordView";
+import { SwarmsView } from "./SwarmsView";
+
+const NOW = new Date(2026, 11, 24, 15, 0);
+const at = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60_000).toISOString();
+
+const worker = (overrides: Partial<SwarmWorker> = {}): SwarmWorker => ({ sessionId: "w1", name: "Keyboard review", agent: "claude-code", state: "finished", ...overrides });
+const swarm = (overrides: Partial<Swarm> = {}): Swarm => ({
+	id: "sw1",
+	projectId: "storefront",
+	clientMessageId: "ao-task-1",
+	recipientSessionId: "orch",
+	sentToSessionId: "orch",
+	startedInSessionId: "chat",
+	startedInName: "Wishlist work",
+	goal: "Add a size filter to the wishlist.",
+	turnId: "turn-1",
+	requestedAt: at(60),
+	endedAt: at(45),
+	state: "done",
+	workers: [worker()],
+	...overrides,
+});
+const running = (overrides: Partial<Swarm> = {}) => swarm({ state: "open", endedAt: undefined, workers: [worker({ state: "working" })], ...overrides });
+
+const session = (id: string, overrides: Partial<WorkspaceSession> = {}) =>
+	({ id, workspaceId: "storefront", title: id, provider: "codex", status: "working", activity: { state: "active", lastActivityAt: at(1) }, ...overrides }) as WorkspaceSession;
+const load = (...sessions: WorkspaceSession[]) => {
+	app.local = [{ id: "storefront", name: "Storefront", path: "/s", sessions }] as WorkspaceSummary[];
+};
+
+const computer = (id: string, swarms: Swarm[] = []): SwarmDaemon => {
+	const daemon = {} as SwarmDaemon;
+	resetSwarmDaemon(daemon);
+	daemon.swarms = swarms;
+	app.daemons[id] = daemon;
+	return daemon;
+};
+
+let client: QueryClient;
+const draw = (node: ReactNode) => {
+	const view = render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
+	return { ...view, redraw: (next: ReactNode) => view.rerender(<QueryClientProvider client={client}>{next}</QueryClientProvider>) };
+};
+const group = (name: string) => screen.getByRole("region", { name });
+const rows = (name: string) => within(group(name)).getAllByRole("button").filter((button) => button.dataset.swarm);
+const row = (goal: string) => screen.getByText(goal).closest("button")!;
+
+beforeEach(() => {
+	vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
+	client = new QueryClient();
+	resetSwarmList();
+	app.navigate.mockReset();
+	app.back.mockReset();
+	Object.assign(app, { daemons: {}, connected: [], saved: [], calls: [], artifacts: [], prs: [], unreadableDiffs: [] });
+	load(session("orch", { kind: "orchestrator" }), session("w1"));
+});
+afterEach(() => vi.useRealTimers());
+
+describe("See all swarms", () => {
+	it("groups what waits, what runs and what ended", async () => {
+		computer("local", [
+			running({ id: "a", goal: "Waiting goal", workers: [worker({ sessionId: "w1", state: "working" })] }),
+			running({ id: "b", goal: "Running goal", workers: [worker({ sessionId: "w2", state: "working" })] }),
+			swarm({ id: "c", goal: "Ended goal" }),
+		]);
+		app.calls = [{ id: "call-1", title: "Keep the old filter?", state: "needs_you", hostId: "h_here", ownerSessionId: "w1", raisedAt: at(5) }];
+		draw(<SwarmsView />);
+
+		await screen.findByText("Ended goal");
+		expect(rows("Waiting for you")).toHaveLength(1);
+		expect(row("Waiting goal")).toHaveTextContent("Storefront · 2:00 PM · Keep the old filter?");
+		expect(row("Waiting goal")).toHaveTextContent("Needs you");
+		expect(rows("In progress")).toHaveLength(1);
+		expect(row("Running goal")).toHaveTextContent("Working");
+		expect(rows("Past swarms")).toHaveLength(1);
+		expect(row("Ended goal")).toHaveTextContent("Finished");
+	});
+
+	it("shows twelve past swarms, then every one of 240 on Show all", async () => {
+		computer("local", Array.from({ length: 240 }, (_, index) => swarm({ id: `s${index}`, goal: `Goal ${index}`, requestedAt: at(100 + index) })));
+		draw(<SwarmsView />);
+
+		const more = await screen.findByRole("button", { name: "Show all 240 past swarms" });
+		expect(rows("Past swarms")).toHaveLength(12);
+		await userEvent.click(more);
+		await waitFor(() => expect(rows("Past swarms")).toHaveLength(240));
+		expect(screen.queryByRole("button", { name: /Show all/ })).not.toBeInTheDocument();
+	});
+
+	it("narrows by state and by the find box, and clears both when nothing matches", async () => {
+		computer("local", [swarm({ id: "a", goal: "Finished filter" }), swarm({ id: "b", goal: "Stopped banner", state: "stopped" }), running({ id: "c", goal: "Running search" })]);
+		draw(<SwarmsView />);
+		await screen.findByText("Finished filter");
+
+		await userEvent.click(screen.getByRole("button", { name: "Stopped" }));
+		await waitFor(() => expect(screen.queryByText("Finished filter")).not.toBeInTheDocument());
+		expect(screen.getByText("Stopped banner")).toBeInTheDocument();
+		expect(screen.queryByText("Running search")).not.toBeInTheDocument();
+
+		await userEvent.click(screen.getByRole("button", { name: "Active" }));
+		await screen.findByText("Running search");
+		expect(screen.queryByText("Stopped banner")).not.toBeInTheDocument();
+
+		await userEvent.type(screen.getByRole("searchbox", { name: "Find a swarm" }), "nothing like this");
+		await screen.findByText("No matches");
+		await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+		await screen.findByText("Finished filter");
+		expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+		expect(screen.getByRole("searchbox", { name: "Find a swarm" })).toHaveFocus();
+	});
+
+	it.each(["gone", "no-count"] as const)("says none are recorded where the service is too old (%s)", async (recordRoute) => {
+		computer("local", [swarm()]).recordRoute = recordRoute;
+		draw(<SwarmsView />);
+		expect(await screen.findByText("No swarms recorded yet")).toBeInTheDocument();
+	});
+
+	it("merges a second computer and leaves out one whose service is too old", async () => {
+		computer("local", [swarm({ id: "a", goal: "Here goal" })]);
+		computer("h_near", [swarm({ id: "b", goal: "Near goal" })]);
+		computer("h_old", [swarm({ id: "c", goal: "Old goal" })]).recordRoute = "gone";
+		app.saved = [{ hostId: "h_near", label: "Near" }, { hostId: "h_old", label: "Old" }];
+		app.connected = ["h_near", "h_old"];
+		const view = draw(<SwarmsView />);
+
+		await screen.findByText("Near goal");
+		expect(screen.getByText("Here goal")).toBeInTheDocument();
+		expect(screen.queryByText("Old goal")).not.toBeInTheDocument();
+
+		await userEvent.click(row("Near goal"));
+		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: { host: "h_near" } });
+		view.unmount();
+	});
+
+	it("keeps an offline computer's rows as last seen", async () => {
+		computer("local", []);
+		computer("h_near", [running({ id: "b", goal: "Near goal" })]);
+		app.saved = [{ hostId: "h_near", label: "Near" }];
+		app.connected = ["h_near"];
+		const view = draw(<SwarmsView />);
+		await screen.findByText("Near goal");
+		expect(row("Near goal")).toHaveTextContent("Working");
+
+		app.connected = [];
+		view.redraw(<SwarmsView />);
+		await waitFor(() => expect(row("Near goal")).toHaveTextContent("Last seen working"));
+	});
+
+	it("filters, searches and shows all of what an offline computer last sent", async () => {
+		computer("local", []);
+		computer("h_near", [
+			running({ id: "run", goal: "Near running" }),
+			swarm({ id: "stop", goal: "Near stopped", state: "stopped", workers: [worker({ files: ["holiday-audit.csv"] })] }),
+			...Array.from({ length: 14 }, (_, index) => swarm({ id: `d${index}`, goal: `Near done ${index}`, requestedAt: at(100 + index) })),
+		]);
+		app.saved = [{ hostId: "h_near", label: "Near" }];
+		app.connected = ["h_near"];
+		const view = draw(<SwarmsView />);
+		await screen.findByText("Near stopped");
+		app.connected = [];
+		view.redraw(<SwarmsView />);
+
+		await userEvent.click(screen.getByRole("button", { name: "Finished" }));
+		await userEvent.click(await screen.findByRole("button", { name: "Show all 14 past swarms" }));
+		expect(rows("Past swarms")).toHaveLength(14);
+		expect(screen.queryByText("Near stopped")).not.toBeInTheDocument();
+
+		await userEvent.click(screen.getByRole("button", { name: "Stopped" }));
+		expect(rows("Past swarms")).toHaveLength(1);
+		await userEvent.click(screen.getByRole("button", { name: "Active" }));
+		expect(rows("In progress")).toHaveLength(1);
+
+		await userEvent.click(screen.getByRole("button", { name: "All" }));
+		// A file's name finds it, as the service's own search does.
+		await userEvent.type(screen.getByRole("searchbox", { name: "Find a swarm" }), "HOLIDAY");
+		await waitFor(() => expect(screen.queryByText("Near running")).not.toBeInTheDocument());
+		expect(rows("Past swarms")).toHaveLength(1);
+		expect(row("Near stopped")).toBeInTheDocument();
+	});
+
+	it("moves between rows with the arrows and returns to the row it opened", async () => {
+		computer("local", [swarm({ id: "a", goal: "First goal", requestedAt: at(10) }), swarm({ id: "b", goal: "Second goal", requestedAt: at(20) })]);
+		const view = draw(<SwarmsView />);
+		await screen.findByText("Second goal");
+
+		row("First goal").focus();
+		await userEvent.keyboard("{ArrowDown}");
+		expect(row("Second goal")).toHaveFocus();
+		await userEvent.keyboard("{Home}");
+		expect(row("First goal")).toHaveFocus();
+		await userEvent.keyboard("{End}{Enter}");
+		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: {} });
+
+		view.unmount();
+		draw(<SwarmsView />);
+		await waitFor(() => expect(row("Second goal")).toHaveFocus());
+		await userEvent.keyboard("{Escape}");
+		expect(app.back).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("a swarm's page", () => {
+	const page = async (value: Swarm, hostId?: string) => {
+		computer(hostId ?? "local", [value]);
+		const view = draw(<SwarmRecordView hostId={hostId} swarmId={value.id} />);
+		await screen.findByRole("heading", { level: 2, name: value.goal });
+		return view;
+	};
+
+	it("shows the goal, who asked, when, the reply and each worker's tokens", async () => {
+		await page(
+			swarm({
+				result: "Both sizes filter now.",
+				workers: [
+					worker({ usage: { inputTokens: 20_000, outputTokens: 1_500, exact: true } }),
+					worker({ sessionId: "w2", name: "Small screens", state: "failed", reasonCode: "never_started", reason: "Agent unavailable" }),
+				],
+			}),
+		);
+
+		expect(screen.getByText("Storefront")).toBeInTheDocument();
+		expect(screen.getByText("You asked in Wishlist work")).toBeInTheDocument();
+		expect(screen.getByText("Today · 2:00 PM – 2:15 PM")).toBeInTheDocument();
+		expect(screen.getByText("Both sizes filter now.")).toBeInTheDocument();
+		const workers = group("Workers");
+		// The refused worker never ran, so the total is still the whole.
+		expect(workers).toHaveTextContent("21,500 tokens");
+		expect(workers).not.toHaveTextContent("Partial");
+		expect(workers).toHaveTextContent("Didn’t start");
+		expect(screen.getByRole("button", { name: "Swarms" })).toHaveFocus();
+
+		const usage = within(workers).getByRole("button", { name: /Keyboard review/ });
+		await userEvent.click(usage);
+		expect(workers).toHaveTextContent("Input 20,000 tokens");
+		expect(workers).toHaveTextContent("Output 1,500 tokens");
+		await userEvent.keyboard("{Escape}");
+		expect(workers).not.toHaveTextContent("Input 20,000 tokens");
+		expect(usage).toHaveFocus();
+		await userEvent.keyboard("{Escape}");
+		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms" });
+	});
+
+	it("names the session that asked", async () => {
+		await page(swarm({ askedByName: "Release planning", startedInSessionId: undefined }));
+		expect(screen.getByText("Release planning").closest("p")).toHaveTextContent("Storefront·Asked by Release planning");
+	});
+
+	it("says a goal came from New task, and only that the reader asked where the chat is not known", async () => {
+		await page(swarm({ startedFrom: "new_task", startedInSessionId: undefined, startedInName: undefined }));
+		expect(screen.getByText("You asked in New task")).toBeInTheDocument();
+		computer("local", [swarm({ id: "sw2", goal: "Older goal", startedInName: undefined })]);
+		draw(<SwarmRecordView swarmId="sw2" />);
+		expect(await screen.findByText("You asked")).toBeInTheDocument();
+	});
+
+	it("opens a file's words in place and says which file is gone", async () => {
+		app.artifacts = [{ sessionId: "w1", path: "notes.md", kind: "markdown", rawUrl: "http://files.test/notes.md", updatedAt: at(40) }];
+		const fetched = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("Both sizes work."));
+		await page(swarm({ workers: [worker({ files: ["notes.md", "lost.md"] })] }));
+		const files = group("Files");
+
+		expect(within(files).getByText("File unavailable")).toBeInTheDocument();
+		const open = within(files).getByRole("button", { name: "Open" });
+		await userEvent.click(open);
+		expect(await within(files).findByText("Both sizes work.")).toBeInTheDocument();
+		expect(open).toHaveTextContent("Close");
+		await userEvent.keyboard("{Escape}");
+		expect(within(files).queryByText("Both sizes work.")).not.toBeInTheDocument();
+		expect(open).toHaveFocus();
+		fetched.mockRestore();
+	});
+
+	it("reads a diff in the page, and links to GitHub where it cannot", async () => {
+		const pull = (number: number) => ({ number, title: `Change ${number}`, url: `https://github.com/acme/shop/pull/${number}` });
+		app.prs = [1, 2].map((number) => ({ ...pull(number), headSha: "abc", sourceBranch: "work" }));
+		app.unreadableDiffs = [2];
+		await page(swarm({ workers: [worker({ pullRequests: [pull(1), pull(2)] }), worker({ sessionId: "deleted", name: "Gone", reasonCode: "session_deleted", pullRequests: [pull(3)] })] }));
+		const pulls = group("Pull requests");
+
+		await userEvent.click(await within(pulls).findByRole("button", { name: "View diff" }));
+		expect(within(pulls).getByText("the changed files")).toBeInTheDocument();
+		await waitFor(() => expect(within(pulls).getAllByRole("link", { name: "Open on GitHub" }).map((link) => link.getAttribute("href"))).toEqual([pull(2).url, pull(3).url]));
+	});
+
+	it("offers the same goal's running swarm, in its chat's side panel", async () => {
+		load(session("orch", { kind: "orchestrator", mode: "chat" }), session("w1"));
+		const ended = swarm({ state: "stopped" });
+		computer("local", [ended, running({ id: "again", goal: "Add a size  filter to the wishlist.", requestedAt: at(5) }), running({ id: "other", goal: "Something else." })]);
+		draw(<SwarmRecordView swarmId={ended.id} />);
+
+		await userEvent.click(await screen.findByRole("button", { name: "View active swarm" }));
+		expect(useSwarmStore.getState().chosen.orch).toBe("again");
+		expect(app.navigate).toHaveBeenCalledTimes(1);
+		// A chat not opened before sets itself up as it loads: the panel asked for stays in front.
+		useUiStore.getState().initializeInspectorSession("orch", false, true);
+		expect(useUiStore.getState().inspectorSessions.orch?.view).toBe("swarm");
+	});
+
+	it("opens the running swarm's own page where its session has no chat view", async () => {
+		load(session("orch", { kind: "orchestrator", mode: "tui" }), session("w1"));
+		const ended = swarm({ state: "stopped" });
+		computer("local", [ended, running({ id: "again", requestedAt: at(5) })]);
+		draw(<SwarmRecordView swarmId={ended.id} />);
+
+		await userEvent.click(await screen.findByRole("button", { name: "View active swarm" }));
+		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "again" }, search: {} });
+	});
+
+	it("offers no running swarm where none has the same goal", async () => {
+		await page(swarm({ state: "stopped" }));
+		expect(screen.queryByRole("button", { name: "View active swarm" })).not.toBeInTheDocument();
+	});
+
+	it("says who stopped it", async () => {
+		await page(swarm({ state: "stopped" }));
+		expect(screen.getByText("Stopped by you")).toBeInTheDocument();
+	});
+
+	it("shows the question that waits, with a way to its decision", async () => {
+		app.calls = [{ id: "call-1", title: "Keep the old filter?", state: "needs_you", hostId: "h_here", ownerSessionId: "w1", raisedAt: at(5) }];
+		await page(running());
+
+		expect(within(group("Decision needed")).getByText("Keep the old filter?")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Open decision" }));
+		expect(app.navigate).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs", call: "call-1" } });
+	});
+
+	it("keeps what it read when the computer goes offline, and holds Open chat", async () => {
+		app.saved = [{ hostId: "h_near", label: "Near" }];
+		app.connected = ["h_near"];
+		const value = running();
+		const view = await page(value, "h_near");
+
+		app.connected = [];
+		view.redraw(<SwarmRecordView hostId="h_near" swarmId={value.id} />);
+		expect(await screen.findByText("Offline. Current status is unknown.")).toBeInTheDocument();
+		expect(group("Workers")).toHaveTextContent("Status unknown");
+		expect(screen.getByRole("button", { name: "Open chat" })).toBeDisabled();
+	});
+
+	it("says when there is no such record", async () => {
+		computer("local", []);
+		draw(<SwarmRecordView swarmId="nothing" />);
+		expect(await screen.findByText("This swarm isn’t recorded here.")).toBeInTheDocument();
+	});
+});
