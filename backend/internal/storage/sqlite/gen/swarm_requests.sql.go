@@ -19,6 +19,7 @@ WHERE (?1 IS NULL OR r.id = ?1)
   AND (?2 IS NULL OR r.project_id = ?2)
   AND (?3 IS NULL
        OR r.recipient_session_id = ?3
+       OR r.sent_to_session_id = ?3
        OR r.started_in_session_id = ?3
        OR r.asked_by_session_id = ?3)
   AND (?4 IS NULL OR r.client_message_id = ?4)
@@ -146,6 +147,7 @@ WHERE (?1 IS NULL OR r.id = ?1)
   AND (?2 IS NULL OR r.project_id = ?2)
   AND (?3 IS NULL
        OR r.recipient_session_id = ?3
+       OR r.sent_to_session_id = ?3
        OR r.started_in_session_id = ?3
        OR r.asked_by_session_id = ?3)
   AND (?4 IS NULL OR r.client_message_id = ?4)
@@ -846,6 +848,21 @@ WHERE state IN ('queued', 'running')
 // A turn that has ended keeps its mark: another press may be what ended it.
 func (q *Queries) UnmarkSwarmTurnsStopped(ctx context.Context, turnIds string) error {
 	_, err := q.db.ExecContext(ctx, unmarkSwarmTurnsStopped, turnIds)
+	return err
+}
+
+const updateSwarmGoal = `-- name: UpdateSwarmGoal :exec
+UPDATE swarm_requests SET goal = ?1 WHERE turn_id = ?2
+`
+
+type UpdateSwarmGoalParams struct {
+	Goal   string
+	TurnID string
+}
+
+// turn_id is the goal's own turn, so no other message's edit matches.
+func (q *Queries) UpdateSwarmGoal(ctx context.Context, arg UpdateSwarmGoalParams) error {
+	_, err := q.db.ExecContext(ctx, updateSwarmGoal, arg.Goal, arg.TurnID)
 	return err
 }
 

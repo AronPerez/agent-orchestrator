@@ -1,12 +1,11 @@
 import { useContext } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { agentLabel } from "../../lib/agent-options";
-import { AgentAvatar } from "../AgentAvatar";
-import { Loader2, RotateCw, Trash2, Users } from "../app-icons";
+import { Loader2, RotateCw, Trash2 } from "../app-icons";
 import { humanBubbleClass } from "../chat/ChatTimelineItems";
 import { UnsentMessageStrip } from "../chat/UnsentMessageStrip";
 import { Button } from "../ui/button";
 import { SwarmBoxContext } from "./SwarmBoxContext";
+import { SwarmAskedWorkers, SwarmMark } from "./SwarmGoal";
 
 /** A goal sent from this chat: what was asked, and how its delivery went. */
 export function SwarmCard({ id }: { id: string }) {
@@ -21,21 +20,9 @@ export function SwarmCard({ id }: { id: string }) {
 	return (
 		<div className="flex min-w-0 flex-col items-end gap-1" data-testid="swarm-card">
 			<div className={humanBubbleClass()}>
-				<p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-					<Users aria-hidden="true" className="size-icon-sm shrink-0" />
-					{t("swarm.marker")}
-				</p>
+				<SwarmMark />
 				<p className="mt-1.25 whitespace-pre-wrap wrap-anywhere">{card.goal}</p>
-				{card.workers.length > 0 ? (
-					<ul className="mt-2 flex flex-col gap-0.5 border-t border-border pt-2">
-						{card.workers.map((worker, index) => (
-							<li key={index} className="flex min-w-0 items-start gap-1.5">
-								<AgentAvatar provider={worker.agent} className="mt-1 size-icon-sm shrink-0" decorative />
-								<span className="min-w-0 wrap-anywhere">{`${agentLabel(worker.agent)} · ${worker.task}`}</span>
-							</li>
-						))}
-					</ul>
-				) : null}
+				<SwarmAskedWorkers workers={card.workers} />
 			</div>
 			{card.status === "sending" ? (
 				<p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -58,6 +45,7 @@ export function SwarmCard({ id }: { id: string }) {
 					) : null}
 				</div>
 			) : null}
+			{card.footer}
 		</div>
 	);
 }

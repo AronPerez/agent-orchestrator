@@ -8,7 +8,7 @@ import { GitHubIcon } from "./GitHubIcon";
 import { artifactFileIcon } from "./artifact-file-icon";
 import { ArtifactShareMark } from "./ArtifactShareMark";
 import { useReconciledShareLinks, type ShareAccessByUrl } from "./ShareArtifactPopover";
-import { Chat, CheckWaves, Clock3, Folder, Frame, List, Monitor, MousePointerClick, Package, Smartphone, SquareTerminal } from "@/components/app-icons";
+import { Chat, CheckWaves, Clock3, Folder, Frame, List, Monitor, MousePointerClick, Package, Smartphone, SquareTerminal, Users } from "@/components/app-icons";
 import { CloudDesktopPanel } from "./CloudDesktopPanel";
 import { useCloudDesktopStats } from "./CloudDesktopRevealWatcher";
 import { SessionCanvasView } from "./SessionCanvasView";
@@ -194,6 +194,7 @@ const INSPECTOR_SURFACES: Record<InspectorPanel, UiSurface> = {
 	device: "inspector_device",
 	sideChat: "inspector_side_chat",
 	subagents: "inspector_subagents",
+	swarm: "inspector_swarm",
 	files: "inspector_files",
 	artifacts: "inspector_artifacts",
 	canvas: "inspector_canvas",
@@ -212,11 +213,11 @@ export type { InspectorView } from "@aoagents/product-ui";
 
 type ListedPanel = Exclude<InspectorPanel, "session">;
 // Computer use is listed only once the session has made a call (availableViewDefs).
-const LAUNCHER_ORDER: readonly ListedPanel[] = ["summary", "browser", "desktop", "files", "reviews", "pullRequests", "device", "computerUse", "artifacts", "canvas", "sideChat", "subagents", "task"];
+const LAUNCHER_ORDER: readonly ListedPanel[] = ["summary", "browser", "desktop", "files", "reviews", "pullRequests", "device", "computerUse", "artifacts", "canvas", "sideChat", "subagents", "swarm", "task"];
 
 const VIEW_DEFS: {
 	id: ListedPanel;
-	labelKey: "inspector.summary" | "inspector.reviewTab" | "inspector.browser" | "inspector.desktop" | "inspector.device" | "inspector.computerUse" | "inspector.sideChat" | "inspector.subagents" | "inspector.files" | "artifacts.title" | "inspector.canvas" | "backgroundTasks.title" | "inspector.pullRequest" | "pullRequests.title";
+	labelKey: "inspector.summary" | "inspector.reviewTab" | "inspector.browser" | "inspector.desktop" | "inspector.device" | "inspector.computerUse" | "inspector.sideChat" | "inspector.subagents" | "inspector.swarm" | "inspector.files" | "artifacts.title" | "inspector.canvas" | "backgroundTasks.title" | "inspector.pullRequest" | "pullRequests.title";
 	icon: ReactNode;
 }[] = [
 	{ id: "summary", labelKey: "inspector.summary", icon: <List /> },
@@ -228,6 +229,7 @@ const VIEW_DEFS: {
 	{ id: "computerUse", labelKey: "inspector.computerUse", icon: <MousePointerClick aria-hidden="true" /> },
 	{ id: "sideChat", labelKey: "inspector.sideChat", icon: <Chat /> },
 	{ id: "subagents", labelKey: "inspector.subagents", icon: <SubagentIcon aria-hidden="true" /> },
+	{ id: "swarm", labelKey: "inspector.swarm", icon: <Users aria-hidden="true" /> },
 	{ id: "artifacts", labelKey: "artifacts.title", icon: <Package /> },
 	{ id: "canvas", labelKey: "inspector.canvas", icon: <Frame aria-hidden="true" /> },
 	{ id: "task", labelKey: "backgroundTasks.title", icon: <SquareTerminal /> },
@@ -278,6 +280,8 @@ export const SessionInspector = memo(function SessionInspector({
 	browserView,
 	sideChatView,
 	subagentsView,
+	swarmView,
+	swarmPending = false,
 	view: viewProp,
 	onViewChange,
 	standaloneAgent = false,
@@ -321,6 +325,10 @@ export const SessionInspector = memo(function SessionInspector({
 	sideChatView?: ReactNode;
 	/** The chat's Subagents panel; the tab shows only while the chat has subagents to list. */
 	subagentsView?: ReactNode;
+	/** The chat's swarm; the tab shows only while the chat has one. */
+	swarmView?: ReactNode;
+	/** The swarm record is still being read, so a missing swarm view is not yet known. */
+	swarmPending?: boolean;
 	/** Controlled active tab. Omit to let the inspector own its own selection. */
 	view?: InspectorView;
 	onViewChange?: (view: InspectorView) => void;
@@ -673,6 +681,7 @@ export const SessionInspector = memo(function SessionInspector({
 		|| (entry.id === "computerUse" && hasComputerUse)
 		|| (entry.id === "sideChat" && sideChatView !== undefined)
 		|| (entry.id === "subagents" && subagentsView !== undefined)
+		|| (entry.id === "swarm" && swarmView !== undefined)
 		|| (entry.id === "task" && Boolean(taskTabs?.length))
 		|| (entry.id === "artifacts" && ((session?.artifactFiles?.length ?? 0) > 0 || artifactRequestPending))
 		|| (entry.id === "canvas" && canvasShown))
@@ -680,6 +689,7 @@ export const SessionInspector = memo(function SessionInspector({
 			// The host passes a side chat view only where side chats can run.
 			&& (entry.id !== "sideChat" || sideChatView !== undefined)
 			&& (entry.id !== "subagents" || subagentsView !== undefined)
+			&& (entry.id !== "swarm" || swarmView !== undefined)
 			&& (entry.id !== "desktop" || cloudDesktopAvailable)
 			&& (entry.id !== "device" || deviceAvailable)
 			&& (entry.id !== "computerUse" || hasComputerUse)
@@ -722,6 +732,7 @@ export const SessionInspector = memo(function SessionInspector({
 	// session the Subagents tab is briefly missing. Show Summary through that gap but
 	// keep the reader's choice, so the tab comes back selected.
 	const awaitingSubagents = (requestedView === "subagents" && subagentsView === undefined) || awaitingPR
+		|| (requestedView === "swarm" && swarmPending)
 		|| (sessionTabId(requestedView) !== undefined && sessionTabs?.pending === true);
 	// A panel docked in the center pane and asked for from outside the sidebar
 	// (a subagent's row, an artifact's link) comes forward where it is, before
@@ -1175,6 +1186,7 @@ export const SessionInspector = memo(function SessionInspector({
 	const panelNodes: Record<string, ReactNode> = {
 		sideChat: sideChatView ?? <p className="p-4 text-xs text-muted-foreground">{t("sideChat.unavailable")}</p>,
 		subagents: subagentsView,
+		swarm: swarmView,
 		artifacts: session ? (
 						<SessionArtifactsView active={dockedSet.has("artifacts") ? prTabState.active === panelTabId("artifacts") : isInspectorVisible && view === "artifacts"} hostId={hostId} key={sessionUiKey(session.id, hostId)} onRequestConsumed={onArtifactRequestConsumed} request={artifactRequest} session={session} />
 					) : undefined,
@@ -1223,6 +1235,7 @@ export const SessionInspector = memo(function SessionInspector({
 			<SessionInspectorShellView
 				sideChatView={dockedSet.has("sideChat") ? undefined : panelNodes.sideChat}
 				subagentsView={dockedSet.has("subagents") ? undefined : panelNodes.subagents}
+				swarmView={dockedSet.has("swarm") ? undefined : panelNodes.swarm}
 				activeView={view}
 				ariaLabel={t(workerLabels ? "worker.details" : "inspector.aria")}
 				artifactsView={dockedSet.has("artifacts") ? undefined : panelNodes.artifacts}

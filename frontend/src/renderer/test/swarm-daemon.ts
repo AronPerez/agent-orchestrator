@@ -1,3 +1,5 @@
+import type { Swarm } from "../components/swarm/swarm-record";
+
 // A stand-in for the daemon as a swarm uses it. It keeps the orchestrator chats
 // it was sent, so a lost reply and a lost request can be told apart the way the
 // real one would.
@@ -10,6 +12,8 @@ export type SwarmDaemon = {
 	chats: Record<string, Array<Record<string, unknown>>>;
 	/** The service's swarm record, by delivery id: the chat that first got the goal. */
 	records: Record<string, string>;
+	/** The records the service lists for a chat. */
+	swarms: Swarm[];
 	/** "gone" answers as a service too old to have the route. */
 	recordRoute: "ok" | "gone" | "unreadable";
 	onRecordRead?: () => void;
@@ -41,7 +45,7 @@ export type SwarmDaemon = {
 
 export function resetSwarmDaemon(daemon: SwarmDaemon) {
 	Object.assign(daemon, {
-		calls: [], chats: {}, records: {}, recordRoute: "ok", onRecordRead: undefined, staged: 0, activities: {}, turns: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, holdSpawn: false, stageFails: false, holdTask: false, unreadable: [], terminated: [],
+		calls: [], chats: {}, records: {}, swarms: [], recordRoute: "ok", onRecordRead: undefined, staged: 0, activities: {}, turns: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, holdSpawn: false, stageFails: false, holdTask: false, unreadable: [], terminated: [],
 		capabilities: [], send: "accept", onSend: undefined, answer: undefined,
 		task: { status: "running", reason: "", sessionIds: ["orch-1"] }, taskRefusal: undefined,
 	} satisfies { [K in keyof Required<SwarmDaemon>]: SwarmDaemon[K] });
@@ -49,7 +53,7 @@ export function resetSwarmDaemon(daemon: SwarmDaemon) {
 
 export const swarmSends = (daemon: SwarmDaemon) => daemon.calls.filter((call) => call.path.endsWith("/conversation/messages"));
 
-type Options = { params?: { path?: { sessionId?: string }; query?: { clientMessageId?: string } }; body?: Record<string, unknown>; signal?: AbortSignal };
+type Options = { params?: { path?: { sessionId?: string }; query?: { clientMessageId?: string; sessionId?: string; state?: string } }; body?: Record<string, unknown>; signal?: AbortSignal };
 
 export function swarmClient(daemon: SwarmDaemon) {
 	return {
@@ -60,7 +64,11 @@ export function swarmClient(daemon: SwarmDaemon) {
 				daemon.onRecordRead?.();
 				if (daemon.recordRoute === "unreadable") throw new TypeError("Failed to fetch");
 				if (daemon.recordRoute === "gone") return { error: { code: "ROUTE_NOT_FOUND", message: "route not found" }, response: { status: 404 } };
-				const clientMessageId = options.params?.query?.clientMessageId ?? "";
+				const { clientMessageId = "", sessionId: chat, state } = options.params?.query ?? {};
+				if (chat) {
+					const own = daemon.swarms.filter((swarm) => [swarm.startedInSessionId, swarm.recipientSessionId, swarm.sentToSessionId].includes(chat));
+					return { data: { swarms: own.filter((swarm) => !state || swarm.state === state) }, response: { status: 200 } };
+				}
 				const holder = daemon.records[clientMessageId];
 				return { data: { swarms: holder ? [{ clientMessageId, orchestratorSessionId: holder }] : [] }, response: { status: 200 } };
 			}

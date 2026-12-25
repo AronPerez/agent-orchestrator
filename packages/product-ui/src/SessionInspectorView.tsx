@@ -49,6 +49,7 @@ const INSPECTOR_TELEMETRY_NAMES: Record<InspectorPanel, string> = {
 	device: "device",
 	sideChat: "side_chat",
 	subagents: "subagents",
+	swarm: "swarm",
 	files: "files",
 	artifacts: "artifacts",
 	canvas: "canvas",
@@ -60,7 +61,7 @@ const INSPECTOR_TELEMETRY_NAMES: Record<InspectorPanel, string> = {
 };
 
 /** The kinds of panel the inspector can show. */
-export type InspectorPanel = "summary" | "reviews" | "browser" | "desktop" | "device" | "sideChat" | "subagents" | "files" | "artifacts" | "canvas" | "task" | "computerUse" | "pr" | "pullRequests" | "session";
+export type InspectorPanel = "summary" | "reviews" | "browser" | "desktop" | "device" | "sideChat" | "subagents" | "swarm" | "files" | "artifacts" | "canvas" | "task" | "computerUse" | "pr" | "pullRequests" | "session";
 /** A tab's id: a panel, one pull request's own tab (`pr:<url>`), one browser tab (`browser:<tabId>`), or one worker session's chat (`session:<id>`). */
 export type InspectorView = Exclude<InspectorPanel, "session"> | `pr:${string}` | `browser:${string}` | `session:${string}`;
 
@@ -244,6 +245,7 @@ export function SessionInspectorShellView({
 	computerUseView,
 	sideChatView,
 	subagentsView,
+	swarmView,
 	filesView,
 	isVisible = true,
 	launcherTabs = [],
@@ -278,6 +280,7 @@ export function SessionInspectorShellView({
 	computerUseView?: ReactNode;
 	sideChatView?: ReactNode;
 	subagentsView?: ReactNode;
+	swarmView?: ReactNode;
 	filesView?: ReactNode;
 	isVisible?: boolean;
 	launcherTabs?: InspectorLauncherItem[];
@@ -544,11 +547,11 @@ export function SessionInspectorShellView({
 				className={cn(
 					inspectorBodyBaseClass,
 					!isVisible && "invisible pointer-events-none",
-					activeKind !== "browser" && activeKind !== "files" && activeKind !== "sideChat" && activeKind !== "subagents" && activeKind !== "artifacts" && activeKind !== "canvas" && activeKind !== "task" && activeKind !== "desktop" && activeKind !== "device" && activeKind !== "computerUse" && activeKind !== "pr" && activeKind !== "pullRequests" && activeKind !== "session" && inspectorScrollableBodyClass,
+					activeKind !== "browser" && activeKind !== "files" && activeKind !== "sideChat" && activeKind !== "subagents" && activeKind !== "swarm" && activeKind !== "artifacts" && activeKind !== "canvas" && activeKind !== "task" && activeKind !== "desktop" && activeKind !== "device" && activeKind !== "computerUse" && activeKind !== "pr" && activeKind !== "pullRequests" && activeKind !== "session" && inspectorScrollableBodyClass,
 					// Read-only details opt out of the app-wide `user-select: none` so they can be copied.
 					(activeKind === "summary" || activeKind === "reviews" || activeKind === "pr") && "select-text",
 					// The PR view scrolls itself, under its own sticky tabs.
-					(activeKind === "sideChat" || activeKind === "subagents" || activeKind === "artifacts" || activeKind === "canvas" || activeKind === "task" || activeKind === "desktop" || activeKind === "device" || activeKind === "computerUse" || activeKind === "pr" || activeKind === "pullRequests" || activeKind === "session") && "p-0 overflow-hidden",
+					(activeKind === "sideChat" || activeKind === "subagents" || activeKind === "swarm" || activeKind === "artifacts" || activeKind === "canvas" || activeKind === "task" || activeKind === "desktop" || activeKind === "device" || activeKind === "computerUse" || activeKind === "pr" || activeKind === "pullRequests" || activeKind === "session") && "p-0 overflow-hidden",
 					activeKind === "browser" &&
 						!browserPoppedOut &&
 						"session-inspector__body--browser p-0 overflow-hidden [&>[role=tabpanel]]:border-0 [&>[role=tabpanel]]:rounded-none",
@@ -564,6 +567,7 @@ export function SessionInspectorShellView({
 				{activeView === "device" ? deviceView : null}
 				{activeView === "sideChat" ? sideChatView : null}
 				{activeView === "subagents" ? subagentsView : null}
+				{activeView === "swarm" ? swarmView : null}
 				{activeView === "files" ? filesView : null}
 				{activeView === "artifacts" ? artifactsView : null}
 				{activeView === "canvas" ? canvasView : null}

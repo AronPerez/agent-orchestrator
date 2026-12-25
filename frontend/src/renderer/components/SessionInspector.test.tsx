@@ -4942,6 +4942,50 @@ describe("SessionInspector tabs", () => {
     expect(screen.getByTestId("subagents-slot")).toBeInTheDocument();
   });
 
+  it("offers a Swarm tab while the chat has a swarm", async () => {
+    mockCommonGets([], "", []);
+    renderWithQuery(<SessionInspector session={session([])} swarmView={<div data-testid="swarm-slot" />} />);
+    await openPanel("swarm");
+
+    expect(screen.getByRole("tab", { name: "Swarm" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("swarm-slot")).toBeInTheDocument();
+  });
+
+  it("keeps a Swarm selection while the swarm is still being read", () => {
+    mockCommonGets([], "", []);
+    const onViewChange = vi.fn();
+    const inspector = (swarmView?: ReactNode) => (
+      <SessionInspector session={session([])} swarmView={swarmView} swarmPending={!swarmView} view="swarm" onViewChange={onViewChange} />
+    );
+    const { rerender, queryClient } = renderWithQuery(inspector());
+    expect(screen.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
+    expect(onViewChange).not.toHaveBeenCalled();
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>{inspector(<div data-testid="swarm-slot" />)}</TooltipProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("tab", { name: "Swarm" })).toHaveAttribute("aria-selected", "true");
+    expect(onViewChange).not.toHaveBeenCalled();
+  });
+
+  it("adds the Swarm tab to an orchestrator's inspector only when the chat has one", () => {
+    mockCommonGets([], "", []);
+    const orchestratorInspector = (swarmView?: ReactNode) => (
+      <SessionInspector orchestrator session={session([], { kind: "orchestrator" })} swarmView={swarmView} view="swarm" />
+    );
+    const { rerender, queryClient } = renderWithQuery(orchestratorInspector());
+    expect(screen.queryByRole("tab", { name: "Swarm" })).not.toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>{orchestratorInspector(<div data-testid="swarm-slot" />)}</TooltipProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId("swarm-slot")).toBeInTheDocument();
+  });
+
   it("offers a Computer Use tab once the session has made a computer-use call", async () => {
     const respond = commonGetsResponder([], "", [reviewState(1, "needs_review")]);
     getMock.mockImplementation(async (path: string) =>

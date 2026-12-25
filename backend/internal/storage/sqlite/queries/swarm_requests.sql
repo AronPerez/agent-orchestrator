@@ -22,6 +22,7 @@ WHERE (sqlc.narg(id) IS NULL OR r.id = sqlc.narg(id))
   AND (sqlc.narg(project_id) IS NULL OR r.project_id = sqlc.narg(project_id))
   AND (sqlc.narg(session_id) IS NULL
        OR r.recipient_session_id = sqlc.narg(session_id)
+       OR r.sent_to_session_id = sqlc.narg(session_id)
        OR r.started_in_session_id = sqlc.narg(session_id)
        OR r.asked_by_session_id = sqlc.narg(session_id))
   AND (sqlc.narg(client_message_id) IS NULL OR r.client_message_id = sqlc.narg(client_message_id))
@@ -55,6 +56,7 @@ WHERE (sqlc.narg(id) IS NULL OR r.id = sqlc.narg(id))
   AND (sqlc.narg(project_id) IS NULL OR r.project_id = sqlc.narg(project_id))
   AND (sqlc.narg(session_id) IS NULL
        OR r.recipient_session_id = sqlc.narg(session_id)
+       OR r.sent_to_session_id = sqlc.narg(session_id)
        OR r.started_in_session_id = sqlc.narg(session_id)
        OR r.asked_by_session_id = sqlc.narg(session_id))
   AND (sqlc.narg(client_message_id) IS NULL OR r.client_message_id = sqlc.narg(client_message_id))
@@ -76,6 +78,10 @@ WHERE (sqlc.narg(id) IS NULL OR r.id = sqlc.narg(id))
               OR EXISTS (SELECT 1 FROM json_each(w.value, '$.files') AS f WHERE instr(lower(f.value), lower(sqlc.narg(query))) > 0)
               OR EXISTS (SELECT 1 FROM json_each(w.value, '$.pullRequests') AS pr
                   WHERE instr(lower(json_extract(pr.value, '$.title')), lower(sqlc.narg(query))) > 0)));
+
+-- name: UpdateSwarmGoal :exec
+-- turn_id is the goal's own turn, so no other message's edit matches.
+UPDATE swarm_requests SET goal = sqlc.arg(goal) WHERE turn_id = sqlc.arg(turn_id);
 
 -- name: ListUnsettledSwarmRequests :many
 -- A swarm that has ended is still followed while one of its workers works.

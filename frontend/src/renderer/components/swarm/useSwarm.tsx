@@ -20,7 +20,7 @@ import type { SwarmBox, SwarmCardView } from "./SwarmBoxContext";
 import { SwarmUsageLimit } from "./SwarmStrips";
 import { SwarmWorkerRows } from "./SwarmWorkerRows";
 import {
-	checkSwarm, dropSwarmRequest, forgetSwarmRequest, restoreSwarmRequest, retrySwarm, setSwarmOn, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
+	checkSwarm, dropSwarmRequest, forgetSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, setSwarmOn, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
 	type ReadStagedFile, type SwarmFile, type SwarmRequest, type SwarmWorker,
 } from "./swarm-request";
 import { useSwarmAvailability } from "./useSwarmAvailability";
@@ -174,6 +174,25 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	useEffect(() => {
 		if (unanswered) void checkSwarm(requestKey, orchestrator?.id);
 	}, [unanswered, requestKey, orchestrator?.id]);
+
+	// New task has no chat to show the swarm in: once the record has the goal, the
+	// app goes to the orchestrator's, where the panel opens. A service with no
+	// record keeps the person here.
+	useEffect(() => {
+		if (sourceSessionId) return;
+		let left = false;
+		const unsubscribe = useSwarmStore.subscribe((state, previous) => {
+			const goal = state.sent[requestKey]?.at(-1);
+			if (!goal?.orchestratorId || goal === previous.sent[requestKey]?.at(-1)) return;
+			void readRecord(goal).then((record) => {
+				if (!left && record === "found") void navigate(sessionNavigateTarget(projectId, goal.orchestratorId!, hostId ?? LOCAL_HOST));
+			});
+		});
+		return () => {
+			left = true;
+			unsubscribe();
+		};
+	}, [sourceSessionId, requestKey, projectId, hostId, navigate]);
 
 	const turnOff = useLatestCallback(() => {
 		setSwarmOn(draftId, false);

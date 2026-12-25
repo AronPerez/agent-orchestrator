@@ -330,10 +330,16 @@ type goalRead struct {
 	turnIDs []string
 	turns   map[string]domain.SwarmTurn
 	holder  domain.SessionID
+	// takenAt is when another turn took the goal in, as "send now" does, and
+	// zero otherwise. What happened before is not this goal's.
+	takenAt time.Time
 }
 
 // during reports whether at falls inside one of the goal's turns.
 func (g goalRead) during(at, now time.Time) bool {
+	if at.Before(g.takenAt) {
+		return false
+	}
 	for _, turn := range g.turns {
 		if turn.StartedAt == nil {
 			continue
@@ -367,6 +373,10 @@ func (s *Service) readGoal(ctx context.Context, swarm domain.Swarm) (goalRead, e
 		}
 	}
 	goal.turns, err = s.store.SwarmTurns(ctx, goal.turnIDs)
+	// Only a turn taken into another completes without ever starting.
+	if asked := goal.turns[swarm.TurnID]; asked.State == domain.TurnStateCompleted && asked.StartedAt == nil && asked.CompletedAt != nil {
+		goal.takenAt = *asked.CompletedAt
+	}
 	return goal, err
 }
 
@@ -522,7 +532,7 @@ func (s *Service) anyChat(ctx context.Context, ids []domain.SessionID, is func(d
 // addWorkers adds the workers the goal started, refused starts and reused ones.
 func (s *Service) addWorkers(ctx context.Context, swarm *domain.Swarm, goal goalRead) error {
 	addStarted(swarm, goal.status.SessionIDs)
-	if err := s.addRefused(ctx, swarm, goal.turnIDs); err != nil {
+	if err := s.addRefused(ctx, swarm, goal); err != nil {
 		return err
 	}
 	if goal.gone {
@@ -553,15 +563,15 @@ func addStarted(swarm *domain.Swarm, sessionIDs []string) {
 }
 
 // addRefused adds the starts that failed before any session existed.
-func (s *Service) addRefused(ctx context.Context, swarm *domain.Swarm, turnIDs []string) error {
-	tasks, err := s.store.ListBacklogTasks(ctx, domain.BacklogFilter{OriginTurnIDs: turnIDs, IncludeHistory: true})
+func (s *Service) addRefused(ctx context.Context, swarm *domain.Swarm, goal goalRead) error {
+	tasks, err := s.store.ListBacklogTasks(ctx, domain.BacklogFilter{OriginTurnIDs: goal.turnIDs, IncludeHistory: true})
 	if err != nil {
 		return err
 	}
 	for _, task := range tasks {
 		failed := task.Status == domain.BacklogFailed || task.Status == domain.BacklogExpired
 		known := slices.ContainsFunc(swarm.Workers, func(worker domain.SwarmWorker) bool { return worker.BacklogTaskID == task.ID })
-		if failed && task.SessionID == nil && !known {
+		if failed && task.SessionID == nil && !known && !task.CreatedAt.Before(goal.takenAt) {
 			swarm.Workers = append(swarm.Workers, domain.SwarmWorker{
 				BacklogTaskID: task.ID, Name: task.Name, Agent: string(task.Harness),
 				State: domain.SwarmWorkerFailed, Reason: task.ErrorMessage, ReasonCode: domain.SwarmReasonNeverStarted,
