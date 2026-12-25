@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
 	sessioncaller "github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
@@ -38,7 +39,7 @@ func (c *SwarmsController) get(w http.ResponseWriter, r *http.Request) {
 		apispec.NotImplemented(w, r, "GET", "/api/v1/swarms/{swarmId}")
 		return
 	}
-	swarm, err := c.Svc.Get(r.Context(), domain.SessionID(sessioncaller.From(r.Context())),
+	swarm, err := c.Svc.Get(r.Context(), readingSession(r),
 		domain.ProjectID(r.URL.Query().Get("projectId")), chi.URLParam(r, "swarmId"))
 	if err != nil {
 		envelope.WriteError(w, r, err)
@@ -73,12 +74,21 @@ func (c *SwarmsController) list(w http.ResponseWriter, r *http.Request) {
 		}
 		filter.Limit = limit
 	}
-	page, err := c.Svc.List(r.Context(), domain.SessionID(sessioncaller.From(r.Context())), filter, query.Get("cursor"))
+	page, err := c.Svc.List(r.Context(), readingSession(r), filter, query.Get("cursor"))
 	if err != nil {
 		envelope.WriteError(w, r, err)
 		return
 	}
 	envelope.WriteJSON(w, http.StatusOK, SwarmListResponse{Swarms: page.Swarms, NextCursor: page.NextCursor, Total: page.Total})
+}
+
+// readingSession is the calling session whose project bounds a read. A token
+// limited to projects reads the project it names, so it has no such session.
+func readingSession(r *http.Request) domain.SessionID {
+	if grant := access.CallerFrom(r.Context()).Grant; grant != nil && len(grant.Projects) > 0 {
+		return ""
+	}
+	return domain.SessionID(sessioncaller.From(r.Context()))
 }
 
 // noteStop records a Stop press before it acts. The returned call takes that

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/access"
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
@@ -79,21 +80,37 @@ func TestATokenForAnotherProjectDoesNotFindASwarm(t *testing.T) {
 	}
 	router := NewRouterWithControl(config.Config{}, slog.New(slog.DiscardHandler), nil, APIDeps{Access: registry, Swarms: swarms}, ControlDeps{})
 
-	for project, want := range map[string]int{"api": http.StatusOK, "web": http.StatusNotFound} {
-		grant, err := access.NewGrant(access.LevelRead, []string{project}, time.Time{})
+	// The last case also sends a session of another project.
+	for _, tc := range []struct {
+		project string
+		session domain.SessionID
+		found   bool
+	}{{project: "api", found: true}, {project: "web"}, {project: "web", session: boss.ID}} {
+		grant, err := access.NewGrant(access.LevelRead, []string{tc.project}, time.Time{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, secret, err := registry.Create(project+" reader", grant, time.Now())
+		_, secret, err := registry.Create(tc.project+" reader "+string(tc.session), grant, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/swarms/"+page.Swarms[0].ID+"?projectId="+project, nil)
-		req.Header.Set("Authorization", "Bearer "+secret)
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		if w.Code != want || (want == http.StatusNotFound) != strings.Contains(w.Body.String(), "SWARM_NOT_FOUND") {
-			t.Errorf("a token for %s: %d %s, want %d", project, w.Code, w.Body.String(), want)
+		get := func(path string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/swarms"+path+"?projectId="+tc.project, nil)
+			req.Header.Set("Authorization", "Bearer "+secret)
+			req.Header.Set(caller.Header, string(tc.session))
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			return w
+		}
+		status, refusal, total := http.StatusNotFound, "SWARM_NOT_FOUND", `"total":0`
+		if tc.found {
+			status, refusal, total = http.StatusOK, `"swarm":`, `"total":1`
+		}
+		if w := get("/" + page.Swarms[0].ID); w.Code != status || !strings.Contains(w.Body.String(), refusal) {
+			t.Errorf("%+v one swarm: %d %s", tc, w.Code, w.Body.String())
+		}
+		if w := get(""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), total) {
+			t.Errorf("%+v list: %d %s", tc, w.Code, w.Body.String())
 		}
 	}
 }
