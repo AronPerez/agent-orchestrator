@@ -28,7 +28,6 @@ import {
 	workspaceFilesRefetchInterval,
 } from "../hooks/useSessionWorkspaceFiles";
 import { useFilesReviewSelection } from "../hooks/useFilesReviewSelection";
-import { useIsMobile } from "../hooks/use-mobile";
 import { EmptyState } from "./EmptyState";
 import { subscribeWorkspaceFileChanges } from "../lib/workspace-file-events";
 import { buildChangedOnlyTree, buildWorkspaceFileTree, sessionWorkspaceTreeQueryOptions, type TreeNode } from "../hooks/useSessionWorkspaceTree";
@@ -429,9 +428,7 @@ function SessionFileExplorerContent({
 		</>
 	);
 
-	// A narrow window's panel already fills it.
-	const narrow = useIsMobile();
-	const maximizeButton = onToggleMaximized && (isMaximized || !narrow) ? (
+	const maximizeButton = onToggleMaximized ? (
 		<Tooltip>
 			{/* Closing the overlay hands focus back to this button, and a tooltip
 			    that opens on that focus stays up until the pointer comes back.

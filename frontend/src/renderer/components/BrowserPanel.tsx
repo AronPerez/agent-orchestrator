@@ -20,7 +20,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useDocumentFlag } from "../hooks/useElementFlag";
-import { useIsMobile } from "../hooks/use-mobile";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
@@ -457,8 +456,6 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 }: BrowserPanelProps & { annotationQueue: BrowserAnnotationQueueModel; browserView: BrowserViewModel }) {
 	const { t } = useTranslation();
 	const prefersReducedMotion = useReducedMotion();
-	// A narrow window's panel already fills it.
-	const narrow = useIsMobile();
 	const sessionEnded = Boolean(session && !sessionIsActive(session));
 	const {
 		viewId,
@@ -1622,7 +1619,7 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 						</DropdownMenuContent>
 					</DropdownMenu>
 				) : null}
-				{onTogglePopOut && (poppedOut || !narrow) ? (
+				{onTogglePopOut ? (
 					<BrowserControlTooltip label={t(poppedOut ? "common.returnToPanel" : "common.maximize")}>
 						<Button
 							aria-label={t(poppedOut ? "common.returnToPanel" : "common.maximize")}

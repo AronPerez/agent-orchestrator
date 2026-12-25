@@ -36,7 +36,7 @@ import { sessionWorkspaceFilesQueryKey } from "../hooks/useSessionWorkspaceFiles
 import { sessionInterfaceTransitionQueryKey } from "../hooks/useSessionInterfaceTransition";
 import { workspaceQueryKey } from "../hooks/useWorkspaceQuery";
 import { agentReadiness } from "../test/agent-readiness-fixtures";
-import { useUiStore } from "../stores/ui-store";
+import { inspectorIsOpen, useUiStore } from "../stores/ui-store";
 import { runAppShortcut } from "../hooks/useAppShortcut";
 import { leaveInspectorShortcutScope } from "../lib/inspector-shortcut-scope";
 import { useSessionGitActionStore } from "../stores/session-git-action-store";
@@ -3155,6 +3155,23 @@ describe("SessionInspector PR section", () => {
     await userEvent.click(screen.getByRole("button", { name: "Open worker" }));
     expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "ws-1", sessionId: "worker-a" } });
     expect(onOpenPage).not.toHaveBeenCalled();
+  });
+
+  it("closes a panel left open where it would hide a session tab's page in a narrow window", async () => {
+    const width = window.innerWidth;
+    const local = session([], { id: "worker-a", title: "Local chat", mode: "chat" });
+    useUiStore.getState().setInspectorOpen("worker-a", true);
+    renderWithQuery(
+      <SessionInspector orchestrator session={session([])} view="session:worker-a" />,
+      [{ id: "ws-1", name: "my-app", path: "/repo", sessions: [local] }],
+    );
+    try {
+      window.innerWidth = 390;
+      await userEvent.click(await screen.findByRole("button", { name: "Open worker" }));
+      expect(inspectorIsOpen(useUiStore.getState().inspectorSessions, "worker-a")).toBe(false);
+    } finally {
+      window.innerWidth = width;
+    }
   });
 
   it("adds a comment to the session's chat as a quote to build on", async () => {

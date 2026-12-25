@@ -186,7 +186,7 @@ import {
 } from "../hooks/useWorkspaceQuery";
 import { withOptimisticSessionTitle } from "../hooks/optimistic-session-titles";
 import { subscribeChatReveal } from "../lib/chat-context-bus";
-import { isMobileWidth } from "../hooks/use-mobile";
+import { uncoverSession } from "../lib/uncover-session";
 import { peekSessionSearchReveal, subscribeSessionSearchReveal } from "../lib/session-search-reveal";
 import { cloudCheckoutOnOpen } from "../../../../packages/shared/cloud/session-lifecycle";
 import { cloudChatStartingInPlace, cloudLifecycleStage, cloudSessionFacts, cloudStartupProblem, cloudWaitingOnProvider, isCloudPausedStage, isWorkspaceFailure, requestCloudWorkspaceCheckout, resumeCloudSession } from "../lib/cloud-lifecycle";
@@ -1733,21 +1733,18 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			[uiSessionId]: activateSessionFile(current[uiSessionId] ?? EMPTY_SESSION_FILE_TABS, null),
 		}));
 	}, [setActiveShellTerminal, uiSessionId]);
-	// A panel that fills a narrow window would hide what was just opened in the session.
-	const uncoverSession = useCallback(() => {
-		if (isMobileWidth()) setInspectorOpenForSession(uiSessionId, false);
-	}, [setInspectorOpenForSession, uiSessionId]);
+	const uncoverThisSession = useCallback(() => uncoverSession(uiSessionId), [uiSessionId]);
 	// A jump to a chat row, such as a swarm's result or update. Read before the chat
 	// takes it: a link from another session's panel lands as this one mounts.
 	useLayoutEffect(() => {
-		if (peekSessionSearchReveal(uiSessionId)) uncoverSession();
-		return subscribeSessionSearchReveal(uiSessionId, uncoverSession);
-	}, [uiSessionId, uncoverSession]);
+		if (peekSessionSearchReveal(uiSessionId)) uncoverThisSession();
+		return subscribeSessionSearchReveal(uiSessionId, uncoverThisSession);
+	}, [uiSessionId, uncoverThisSession]);
 	// "Ask in chat" from a file tab brings the session's Chat surface forward.
 	useEffect(() => subscribeChatReveal(uiSessionId, () => {
 		selectSessionTerminal();
-		uncoverSession();
-	}), [selectSessionTerminal, uiSessionId, uncoverSession]);
+		uncoverThisSession();
+	}), [selectSessionTerminal, uiSessionId, uncoverThisSession]);
 	const selectReviewerTerminal = useCallback((target: ReviewerTerminalTarget) => {
 		deactivatePRTab(uiSessionId);
 		setReviewerChatId(null);
@@ -1774,16 +1771,16 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		return request?.sessionId === uiSessionId ? request : undefined;
 	});
 	useEffect(() => {
-		if (chatFocusRequest) uncoverSession();
+		if (chatFocusRequest) uncoverThisSession();
 		if (chatFocusRequest?.reviewId) selectReviewerChat(chatFocusRequest.reviewId);
 		else if (chatFocusRequest && session?.mode === "chat") selectSessionTerminal();
-	}, [chatFocusRequest, session?.mode, selectReviewerChat, selectSessionTerminal, uncoverSession]);
+	}, [chatFocusRequest, session?.mode, selectReviewerChat, selectSessionTerminal, uncoverThisSession]);
 	const openCenterFile = useCallback(
 		(path: string, options?: FileOpenOptions) => {
 			const filePath = path;
 			// Live paths retain their existing identities; snapshots coexist with them.
 			path = sessionFileTabKey(path, options?.source);
-			uncoverSession();
+			uncoverThisSession();
 			deactivatePRTab(uiSessionId);
 			setReviewerChatId(null);
 			setActiveShellTerminal(null);
@@ -1816,18 +1813,18 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 				[uiSessionId]: openSessionFile(current[uiSessionId] ?? EMPTY_SESSION_FILE_TABS, path),
 			}));
 		},
-		[setActiveShellTerminal, uiSessionId, dirtyFiles, uncoverSession],
+		[setActiveShellTerminal, uiSessionId, dirtyFiles, uncoverThisSession],
 	);
 	const openReviewerTerminalFromPanel = useLatestCallback((target: ReviewerTerminalTarget) => {
-		uncoverSession();
+		uncoverThisSession();
 		selectReviewerTerminal(target);
 	});
 	const openReviewerChatFromPanel = useLatestCallback((reviewId: string) => {
-		uncoverSession();
+		uncoverThisSession();
 		selectReviewerChat(reviewId);
 	});
 	const showSessionAfterWorkerMessage = useLatestCallback(() => {
-		uncoverSession();
+		uncoverThisSession();
 		selectSessionTerminal();
 	});
 

@@ -4,11 +4,15 @@ import { useTranslation } from "react-i18next";
 import { useBotLastMessage } from "../../hooks/useBotLastMessage";
 import { useCloudSessionPresence } from "../../hooks/useCloudSessionPresence";
 import { SESSION_HOLD_LIMIT_MS } from "../../hooks/useHeldSession";
+import { isMobileWidth } from "../../hooks/use-mobile";
+import { useLatestCallback } from "../../hooks/useStable";
 import { readsSessionChatHistory, useHistoryReadHold } from "../../hooks/useSwitchHistoryRead";
 import { useWorkspaceSession } from "../../hooks/useWorkspaceQuery";
 import { OpenSessionInPanel } from "../../lib/bot-navigation";
 import { useBotSetupRecord } from "../../lib/bot-setup";
+import { subscribeChatReveal } from "../../lib/chat-context-bus";
 import { cloudStartupProblem } from "../../lib/cloud-lifecycle";
+import { sessionUiKey } from "../../lib/hosts";
 import { useBotChatStyle } from "../../stores/ui-store";
 import { inspectorMaxWidthCss } from "../../lib/inspector-width";
 import { noDragStyle, PageTopbar, PageTopbarTrailingAction } from "../PageTopbar";
@@ -155,6 +159,12 @@ export function BotChatSurface({ bot, hostId, headerBadge, noHome, noHomeFailed,
 	const covered = settingUp && historyWaitedOut !== homeSessionId;
 	// Reading its chat counts as using it, so it is not idle-paused under the reader.
 	useCloudSessionPresence(home?.cloud?.orgId, home?.cloud ? home.id : undefined, Boolean(home?.cloud));
+	// "Ask in chat" from the panel: a panel that fills a narrow window would hide the chat it went to.
+	const chatKey = home ? sessionUiKey(home.id, hostId ?? home.hostId) : "";
+	const closePanelOverChat = useLatestCallback(() => {
+		if (isMobileWidth()) onPanelOpenChange(false);
+	});
+	useEffect(() => (chatKey ? subscribeChatReveal(chatKey, closePanelOverChat) : undefined), [chatKey, closePanelOverChat]);
 	const splitRef = useRef<HTMLDivElement | null>(null);
 	const [settledClosed, setSettledClosed] = useState(!panelOpen);
 	useLayoutEffect(() => {

@@ -7,7 +7,6 @@ import { ChevronLeft, ChevronRight, Code2, Eye, FolderOpen, Maximize2, Minimize2
 import { isInlineArtifactUrl } from "../../shared/agent-page-url";
 import type { OpenArtifactsTargetId } from "../../shared/editor-handoff";
 import { useOpenSessionArtifacts } from "../hooks/useEditorHandoff";
-import { useIsMobile } from "../hooks/use-mobile";
 import { cloudArtifactFileUrl, useCloudArtifactAccess, usePinnedArtifactUrl } from "../hooks/useCloudArtifacts";
 import { useHostServesMediaVersions, useRestoreArtifactVersion, type CloudArtifactVersions } from "../hooks/useArtifactVersions";
 import { useArtifactFileChanges } from "../hooks/useArtifactFileChanges";
@@ -58,6 +57,7 @@ import { BrowserIcon } from "./icons";
 import { PanelMessage, RetryButton } from "./WorkspaceDiffView";
 import { GridSpacer, useVirtualGridRows } from "../hooks/useVirtualGridRows";
 import { artifactRenameContext, listArtifactPaths, type ListedArtifactPaths } from "../lib/artifact-note-paths";
+import { uncoverSession } from "../lib/uncover-session";
 
 export type ArtifactOpenRequest = { feedback?: boolean; key: number; path: string };
 
@@ -822,8 +822,6 @@ export function SessionArtifactsView({
 	const [htmlSourcePath, setHtmlSourcePath] = useState<string | null>(initial.htmlSource ? initial.path : null);
 	const [toolbarHost, setToolbarHost] = useState<HTMLElement | null>(null);
 	const [fullscreen, setFullscreen] = useState(false);
-	// A narrow window's panel already fills it.
-	const narrow = useIsMobile();
 	const [previewVersion, setPreviewVersion] = useState<number | null>(initial.previewVersion);
 	const shareAvailable = useShareAvailable();
 	const [zoomController] = useState(() => new ArtifactZoomController(initial.zoom));
@@ -1173,23 +1171,21 @@ export function SessionArtifactsView({
 							// Comments wait on the file, or on its link once published, until sent to this session's agent.
 							<LocalArtifactCommentsButton queueKey={artifactCommentsKey(session.id, selected.path, hostId, selected.id)} slug={commentsSlug} />
 						) : null}
-						{fullscreen || !narrow ? (
-							<Tooltip>
-								<TooltipTrigger asChild>
-									<Button
-										aria-label={t(fullscreen ? "common.returnToPanel" : "common.maximize")}
-										aria-pressed={fullscreen}
-										onClick={() => { if (cloud && !fullscreen) pinned.refresh(); setFullscreen((current) => !current); }}
-										size="icon-sm"
-										type="button"
-										variant="quiet"
-									>
-										{fullscreen ? <Minimize2 aria-hidden="true" className="size-icon-sm" /> : <Maximize2 aria-hidden="true" className="size-icon-sm" />}
-									</Button>
-								</TooltipTrigger>
-								<TooltipContent side="bottom">{t(fullscreen ? "common.returnToPanel" : "common.maximize")}</TooltipContent>
-							</Tooltip>
-						) : null}
+						<Tooltip>
+							<TooltipTrigger asChild>
+								<Button
+									aria-label={t(fullscreen ? "common.returnToPanel" : "common.maximize")}
+									aria-pressed={fullscreen}
+									onClick={() => { if (cloud && !fullscreen) pinned.refresh(); setFullscreen((current) => !current); }}
+									size="icon-sm"
+									type="button"
+									variant="quiet"
+								>
+									{fullscreen ? <Minimize2 aria-hidden="true" className="size-icon-sm" /> : <Maximize2 aria-hidden="true" className="size-icon-sm" />}
+								</Button>
+							</TooltipTrigger>
+							<TooltipContent side="bottom">{t(fullscreen ? "common.returnToPanel" : "common.maximize")}</TooltipContent>
+						</Tooltip>
 					</div>
 				</div>
 				<div className="group/viewer relative min-h-0 flex-1" ref={setContent}>
@@ -1267,7 +1263,7 @@ export function SessionArtifactsView({
 				{/* Full screen hides the session's chat, and a session in a terminal has none: its notes
 				    and a line to the agent come along. */}
 				{(fullscreen || !hasChatSurface) && owner && !archived ? (
-					<ArtifactChatDock hostId={hostId} maxBytes={cloud ? undefined : DAEMON_SEND_MAX_BYTES} onOpenSession={fullscreen ? exitFullscreen : undefined} send={dockSend} sessionId={session.id} />
+					<ArtifactChatDock hostId={hostId} maxBytes={cloud ? undefined : DAEMON_SEND_MAX_BYTES} onOpenSession={fullscreen ? () => { exitFullscreen(); uncoverSession(uiKey); } : undefined} send={dockSend} sessionId={session.id} />
 				) : null}
 			</ArtifactViewerFrame>
 			</ArtifactBarContext.Provider>

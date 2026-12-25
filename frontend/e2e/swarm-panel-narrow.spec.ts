@@ -6,6 +6,7 @@ import { openInspectorPanel } from "./support/open-inspector";
 const projectId = "lantern-kite";
 const sessionId = "lantern-kite-worker";
 const at = "2026-03-04T10:00:00Z";
+const workerBrief = "Wait longer between each retry.";
 const filePath = "src/upload/retry.ts";
 const before = "export const retries = 3;\n";
 const after = `${before}export const backoffMs = 250;\n`;
@@ -55,7 +56,9 @@ async function openChatWithSwarm(page: Page, width: number, state: "open" | "don
 	});
 	await page.route("http://127.0.0.1:8080/api/v1/**", async (route) => {
 		const pathname = new URL(route.request().url()).pathname;
-		const conversation = `/api/v1/sessions/${sessionId}/conversation`;
+		// The worker's chat is the one the swarm's row opens.
+		const chatOf = pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/conversation/)?.[1] ?? sessionId;
+		const conversation = `/api/v1/sessions/${chatOf}/conversation`;
 		const file = { path: filePath, status: "modified", additions: 1, deletions: 0, size: 64, binary: false, editable: true, fileFingerprint: "fp-1" };
 		let json: unknown = { status: "ok" };
 		if (pathname.endsWith("/draft")) json = { contentJson: "" };
@@ -83,7 +86,7 @@ async function openChatWithSwarm(page: Page, width: number, state: "open" | "don
 		else if (pathname === conversation) {
 			json = {
 				conversationId: "conversation-lantern",
-				sessionId,
+				sessionId: chatOf,
 				harness: "claude-code",
 				mode: "chat",
 				controller: "ready",
@@ -92,7 +95,7 @@ async function openChatWithSwarm(page: Page, width: number, state: "open" | "don
 				oldestSequence: 1,
 				hasMoreBefore: false,
 				turns: [{ id: "turn-1", state: "completed", providerTurnId: "turn-1", requestedAt: at, startedAt: at, completedAt: at }],
-				messages: [{ kind: "message", id: "m-1", turnId: "turn-1", sequence: 1, revision: 0, role: "user", origin: "human", text: record.goal, streaming: false, createdAt: at, content: [] }],
+				messages: [{ kind: "message", id: "m-1", turnId: "turn-1", sequence: 1, revision: 0, role: "user", origin: "human", text: chatOf === sessionId ? record.goal : workerBrief, streaming: false, createdAt: at, content: [] }],
 				activities: [],
 				settings: {},
 			};
@@ -159,7 +162,10 @@ test("@P1 what the filled panel opens in the session comes into view", async ({ 
 	await openInspectorPanel(page, "files");
 	await expectFillsSession(page);
 	await expect(panel.getByRole("button", { name: "Edit file" }).or(panel.getByRole("button", { name: "Open full file" })).first()).toBeVisible();
-	await expect(panel.getByRole("button", { name: "Maximize" })).toHaveCount(0);
+	// Maximize still takes the whole window here, and comes back to the filled panel.
+	await panel.getByRole("button", { name: "Maximize" }).click();
+	await page.getByRole("button", { name: "Return to panel" }).click();
+	await expectFillsSession(page);
 	await panel.getByRole("button", { name: "Open full file" }).click();
 	await expect(panel).toBeHidden();
 	await expect(page.getByRole("tab", { name: /retry\.ts/ })).toBeVisible();
@@ -167,7 +173,23 @@ test("@P1 what the filled panel opens in the session comes into view", async ({ 
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
 	await openInspectorPanel(page, "browser");
 	await expectFillsSession(page);
-	await expect(panel.getByRole("button", { name: "Maximize" })).toHaveCount(0);
+	await panel.getByRole("button", { name: "Maximize" }).click();
+	await page.getByTestId("browser-toolbar").getByRole("button", { name: "Return to panel" }).click();
+	await expectFillsSession(page);
+});
+
+test("@P1 a worker opened from the filled panel shows its chat, though its own panel was left open", async ({ page }) => {
+	await openChatWithSwarm(page, 390);
+	const panel = page.getByTestId("panel-inspector");
+	await page.goto(`/#/projects/${projectId}/sessions/worker-backoff`);
+	await page.getByRole("button", { name: "Open inspector panel" }).click();
+	await expectFillsSession(page);
+	await page.goto(`/#/projects/${projectId}/sessions/${sessionId}`);
+
+	await panel.getByTestId("swarm-panel").getByRole("button", { name: /Backoff timing/ }).click();
+	await expect(page).toHaveURL(/worker-backoff/);
+	await expect(panel).toBeHidden();
+	await expect(page.getByText(workerBrief)).toBeInViewport();
 });
 
 test("@P1 a wide window keeps the swarm panel beside the chat", async ({ page }) => {

@@ -78,6 +78,7 @@ import { useBackgroundTasks, useReleaseTaskOutputs } from "../hooks/useBackgroun
 import { BackgroundTasksPanel } from "./BackgroundTaskPanel";
 import { supportsBackgroundTasks } from "./BackgroundTasks";
 import { projectNavigateTarget, sessionNavigateTarget } from "../lib/navigate-to-session";
+import { uncoverSession } from "../lib/uncover-session";
 import { sessionNameAndId } from "../lib/session-name-id";
 import { defaultReviewerHarness, WORKER_DEFAULT_REVIEWERS } from "../lib/reviewer-harnesses";
 import { cloudSessionsQueryKey, noteSessionStopRequested, useWorkspaceProjectSessions, workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
@@ -429,7 +430,10 @@ export const SessionInspector = memo(function SessionInspector({
 	const sessionTabOwn = (tabSession: WorkspaceSession) => sessionTabs?.sessions.includes(tabSession) === true;
 	const renderSessionTab = (tabSession: WorkspaceSession) => sessionTabOwn(tabSession) ? sessionTabs!.render(tabSession) : <SessionTabChat key={sessionUiKey(tabSession.id, tabSession.hostId)} hostId={tabSession.hostId} session={tabSession} />;
 	const openSessionTabPage = (tabSession: WorkspaceSession) => {
-		if (sessionTabOwn(tabSession)) sessionTabs!.onOpenPage(tabSession);
+		// A session the page's owner listed without a host is on this inspector's.
+		const own = sessionTabOwn(tabSession);
+		uncoverSession(sessionUiKey(tabSession.id, own ? tabSession.hostId ?? hostId : tabSession.hostId));
+		if (own) sessionTabs!.onOpenPage(tabSession);
 		else navigateToSession(tabSession.workspaceId, tabSession.id, tabSession.hostId);
 	};
 	const revealSignalKey = `${artifactRequest?.key ?? ""}:${prTabState.sidebar?.key ?? ""}`;
