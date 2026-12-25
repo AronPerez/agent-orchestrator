@@ -3657,7 +3657,7 @@ body.is-resizing-x [data-slot="inspector-container"] {
 /* A rail that fills a narrow window (SessionInspectorRail): the session under it
  * neither shows through its top band nor takes focus, and there is no second
  * panel to leave a gap for. */
-.session-split[data-inspector-fills] > #terminal {
+.session-split[data-inspector-fills] > [data-panel]:first-child {
 	visibility: hidden;
 }
 

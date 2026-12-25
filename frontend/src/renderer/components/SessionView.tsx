@@ -186,6 +186,7 @@ import {
 } from "../hooks/useWorkspaceQuery";
 import { withOptimisticSessionTitle } from "../hooks/optimistic-session-titles";
 import { subscribeChatReveal } from "../lib/chat-context-bus";
+import { isMobileWidth } from "../hooks/use-mobile";
 import { uncoverSession } from "../lib/uncover-session";
 import { peekSessionSearchReveal, subscribeSessionSearchReveal } from "../lib/session-search-reveal";
 import { cloudCheckoutOnOpen } from "../../../../packages/shared/cloud/session-lifecycle";
@@ -2455,8 +2456,9 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		// tab is `pr:<url>` and a docked panel's `pr:panel:<view>`; in the sidebar
 		// they are `pr:<url>` and the panel's own view.
 		const removeMover = registerDockMover({
+			// A panel filling a narrow window lies over the chat's strip: nothing docks there.
 			canMove: (tabId, from) => from === "sidebar"
-				? Boolean(prTabUrl(tabId)) || isDockableView(tabId)
+				? !isMobileWidth() && (Boolean(prTabUrl(tabId)) || isDockableView(tabId))
 				: Boolean(prTabUrl(tabId)),
 			move: ({ tabId, from, to, before }) => {
 				const state = dockStateRef.current;

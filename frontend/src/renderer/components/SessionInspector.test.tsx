@@ -5169,6 +5169,35 @@ describe("SessionInspector tabs", () => {
     await waitFor(() => expect(screen.getByTestId("front-tab")).toBeEmptyDOMElement());
   });
 
+  it("closes a panel filling a narrow window when a view docked beside the chat is newly asked for", () => {
+    mockCommonGets([], "", []);
+    const width = window.innerWidth;
+    const key = sessionUiKey("sess-1");
+    const panelOpen = () => inspectorIsOpen(useUiStore.getState().inspectorSessions, key);
+    const inspector = (view: "summary" | "reviews") => <SessionInspector session={session([])} view={view} />;
+    openPRTab(key, panelTabId("reviews"));
+    useUiStore.getState().setInspectorOpen(key, true);
+    try {
+      window.innerWidth = 390;
+      // Opening the panel on a choice made earlier leaves it open.
+      const { rerender, queryClient, unmount } = renderWithQuery(inspector("reviews"));
+      expect(panelOpen()).toBe(true);
+      const show = (view: "summary" | "reviews") => rerender(
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>{inspector(view)}</TooltipProvider>
+        </QueryClientProvider>,
+      );
+      show("summary");
+      expect(panelOpen()).toBe(true);
+      show("reviews");
+      expect(panelOpen()).toBe(false);
+      unmount();
+    } finally {
+      window.innerWidth = width;
+      resetPRTabs();
+    }
+  });
+
   it("keeps the Reviews tab available for draft PRs", async () => {
     mockCommonGets([], "", [reviewState(1, "needs_review")]);
     renderWithQuery(<SessionInspector session={session([pr(1, "draft")])} />);

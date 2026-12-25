@@ -11,6 +11,7 @@ import { act, fireEvent, render as rtlRender, renderHook, screen, waitFor, withi
 import userEvent from "@testing-library/user-event";
 import { activatePRTab, deactivatePRTab, openPRTab, resetPRTabs } from "../lib/pr-tabs";
 import { panelTabId } from "../lib/dock-panels";
+import { dockMoverFor } from "../lib/tab-dock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionView } from "./SessionView";
 import { aoBridge } from "../lib/bridge";
@@ -1337,6 +1338,19 @@ describe("SessionView", () => {
 			expect(document.querySelector('[data-docked-panel="reviews"]')).not.toBeNull();
 		} finally {
 			resetPRTabs();
+		}
+	});
+
+	it("docks no sidebar tab beside the chat while the panel fills a narrow window", () => {
+		const width = window.innerWidth;
+		render(<SessionView sessionId="sess-1" />);
+		try {
+			expect(dockMoverFor("reviews", "sidebar")).toBeDefined();
+			window.innerWidth = 390;
+			expect(dockMoverFor("reviews", "sidebar")).toBeUndefined();
+			expect(dockMoverFor("pr:https://github.com/acme/app/pull/7", "sidebar")).toBeUndefined();
+		} finally {
+			window.innerWidth = width;
 		}
 	});
 

@@ -774,8 +774,15 @@ export const SessionInspector = memo(function SessionInspector({
 	// A panel docked in the center pane and asked for from outside the sidebar
 	// (a subagent's row, an artifact's link) comes forward where it is, before
 	// the sidebar falls back to another tab below.
+	// A panel filling a narrow window would hide it, so a new request closes the
+	// panel. A choice already made when the panel opens does not, or it could not open.
+	const lastAskedRef = useRef({ session: uiSessionId, view: requestedView });
 	useEffect(() => {
-		if (uiSessionId && dockedKey.split("\n").includes(requestedView)) activatePRTab(uiSessionId, panelTabId(requestedView));
+		const last = lastAskedRef.current;
+		lastAskedRef.current = { session: uiSessionId, view: requestedView };
+		if (!uiSessionId || !dockedKey.split("\n").includes(requestedView)) return;
+		activatePRTab(uiSessionId, panelTabId(requestedView));
+		if (last.session === uiSessionId && last.view !== requestedView) uncoverSession(uiSessionId);
 	}, [dockedKey, requestedView, uiSessionId]);
 	// Likewise the Canvas tab is missing until its first reading arrives.
 	const awaitingCanvas = requestedView === "canvas" && canvasAvailable && canvasQuery.isPending;
