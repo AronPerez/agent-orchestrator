@@ -15,8 +15,8 @@ const (
 		"`ao send --session mer-orchestrator --message \"<your message>\"`"
 	orchestratorHelp   = "If CI or review follow-up needs parallel help, ask the orchestrator to spawn additional worker sessions."
 	orchestratorReview = "before running `ao review trigger`, ask the user or the orchestrator whether to start"
-	starterHelp        = "If CI or review follow-up needs parallel help, ask the session that started you."
-	starterReview      = "before running `ao review trigger`, ask the user or the session that started you whether to start"
+	starterHelp        = "If CI or review follow-up needs parallel help, ask the session that started you (the orchestrator if that session has ended)."
+	starterReview      = "before running `ao review trigger`, ask the user or the session that started you (the orchestrator if that session has ended) whether to start"
 )
 
 func builderConfig(v2, allowed bool, parentID string) systemPromptConfig {
@@ -59,6 +59,15 @@ func TestV2BuilderThatMayStartWorkersKeepsItsOwnParallelHelpLine(t *testing.T) {
 		"If CI or review follow-up needs parallel help, start another worker session where you work.",
 		"`ao send --session mer-2 --message \"<your message>\"`",
 	}, []string{starterHelp})
+}
+
+func TestV2BuilderWithNoOrchestratorIsNotSentToOne(t *testing.T) {
+	cfg := builderConfig(true, false, "mer-2")
+	cfg.OrchestratorSessionID = ""
+	wantText(t, "builder", buildSystemPromptText(cfg), []string{
+		"needs parallel help, ask the session that started you.",
+		"ask the user or the session that started you whether to start",
+	}, []string{"orchestrator if that session has ended"})
 }
 
 // Managers, and workers whose manager is gone, keep bringing their requests to the orchestrator.

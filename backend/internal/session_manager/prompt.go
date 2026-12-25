@@ -764,7 +764,7 @@ func workerSystemPrompt(project promptProject, hasOrchestrator bool, parentID st
 	case v2 && hasOrchestrator && project.WorkersMayStartWorkers:
 		parallelHelp = "If CI or review follow-up needs parallel help, start another worker session where you work."
 	case v2 && parentID != "" && !v2Reports:
-		parallelHelp = "If CI or review follow-up needs parallel help, ask the session that started you."
+		parallelHelp = "If CI or review follow-up needs parallel help, ask " + starterToAsk(hasOrchestrator) + "."
 	}
 	return workerPromptText(workerScope{
 		owner:        "project",
@@ -780,6 +780,15 @@ func workerSystemPrompt(project promptProject, hasOrchestrator bool, parentID st
 		projectID:    project.ID,
 		parallelHelp: parallelHelp,
 	})
+}
+
+// starterToAsk names who a worker another worker started asks. Its prompt is not rebuilt
+// when that session ends, so it says where to go then.
+func starterToAsk(hasOrchestrator bool) string {
+	if hasOrchestrator {
+		return "the session that started you (the orchestrator if that session has ended)"
+	}
+	return "the session that started you"
 }
 
 // workerPromptText is a worker's role, task source, lifecycle, PR/MR, CI and
@@ -877,7 +886,7 @@ func workerNativeReviewPrompt(project promptProject, hasOrchestrator, builder bo
 	askWho := "the user"
 	switch {
 	case builder:
-		askWho = "the user or the session that started you"
+		askWho = "the user or " + starterToAsk(hasOrchestrator)
 	case hasOrchestrator:
 		askWho = "the user or the orchestrator"
 	}
