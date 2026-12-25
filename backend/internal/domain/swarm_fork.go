@@ -94,6 +94,8 @@ type SwarmWorker struct {
 	Files              []string           `json:"files,omitempty" description:"Names of the files it registered."`
 	PullRequests       []SwarmPullRequest `json:"pullRequests,omitempty"`
 	Usage              *SwarmUsage        `json:"usage,omitempty" description:"Absent when its agent reports no usage."`
+	StartedAt          *time.Time         `json:"startedAt,omitempty" description:"When its session was created. Absent for a reused worker, a refused start, a session deleted before it was read, and records that ended before this was recorded."`
+	EndedAt            *time.Time         `json:"endedAt,omitempty" description:"When its last turn ended. Absent for a worker still working, a reused worker and a terminal worker, whenever no turn end was recorded, and on records that ended before this was recorded."`
 }
 
 // SwarmPullRequest is one pull request a worker opened.
@@ -120,13 +122,38 @@ const (
 	SwarmFromCommand = "command"
 )
 
+// SwarmActive selects, in a filter only, the open swarms and those with a worker
+// still working.
+const SwarmActive SwarmState = "active"
+
 // SwarmFilter selects swarms; an empty field selects all.
 type SwarmFilter struct {
+	ID              string
 	ProjectID       ProjectID
 	SessionID       SessionID
 	ClientMessageID string
 	State           SwarmState
-	Limit           int64
+	// Query is plain text matched against the values a swarm shows.
+	Query string
+	// WorkerSessionID selects the swarm that started that worker.
+	WorkerSessionID SessionID
+	// After skips to what follows this place in the list.
+	After *SwarmPosition
+	Limit int64
+}
+
+// SwarmPosition is a place in the list, which runs newest first.
+type SwarmPosition struct {
+	RequestedAt time.Time
+	ID          string
+}
+
+// SwarmPage is one page of a swarm list.
+type SwarmPage struct {
+	Swarms     []Swarm
+	NextCursor string
+	// Total counts every match, whatever the page.
+	Total int64
 }
 
 // SwarmTurn is what a swarm reads from one conversation turn.

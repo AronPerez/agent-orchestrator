@@ -16,14 +16,17 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 )
 
 type swarmRecordStub struct {
-	reader  domain.SessionID
-	filter  domain.SwarmFilter
-	presses []stopPress
+	reader       domain.SessionID
+	filter       domain.SwarmFilter
+	cursor, next string
+	total        int64
+	presses      []stopPress
 }
 
 type stopPress struct {
@@ -32,9 +35,17 @@ type stopPress struct {
 	undone      bool
 }
 
-func (s *swarmRecordStub) List(_ context.Context, reader domain.SessionID, filter domain.SwarmFilter) ([]domain.Swarm, error) {
-	s.reader, s.filter = reader, filter
-	return []domain.Swarm{{ID: "swarm-1", SentToSessionID: "p1-1"}}, nil
+func (s *swarmRecordStub) List(_ context.Context, reader domain.SessionID, filter domain.SwarmFilter, cursor string) (domain.SwarmPage, error) {
+	s.reader, s.filter, s.cursor = reader, filter, cursor
+	return domain.SwarmPage{Swarms: []domain.Swarm{{ID: "swarm-1", SentToSessionID: "p1-1"}}, NextCursor: s.next, Total: s.total}, nil
+}
+
+func (s *swarmRecordStub) Get(_ context.Context, reader domain.SessionID, project domain.ProjectID, id string) (domain.Swarm, error) {
+	s.reader, s.filter = reader, domain.SwarmFilter{ID: id, ProjectID: project}
+	if id != "swarm-1" {
+		return domain.Swarm{}, apierr.NotFound("SWARM_NOT_FOUND", "no such swarm")
+	}
+	return domain.Swarm{ID: id}, nil
 }
 
 func (s *swarmRecordStub) Press(_ context.Context, by, session domain.SessionID, press swarmsvc.Press) func() {
@@ -106,6 +117,27 @@ func TestSwarmList(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &got); err != nil || len(got.Swarms) != 1 || got.Swarms[0].SentToSessionID != "p1-1" {
 		t.Fatalf("body = %s (%v)", body, err)
 	}
+	if !strings.Contains(body, `"total":0`) || strings.Contains(body, "nextCursor") {
+		t.Fatalf("an empty last page = %s", body)
+	}
+
+	record.next, record.total = "page-2", 7
+	_, body = call(t, srv, http.MethodGet, "/swarms?q=50%25+off&cursor=page-1&state=active&workerSessionId=p1-3", "", "")
+	want = domain.SwarmFilter{State: domain.SwarmActive, Query: "50% off", WorkerSessionID: "p1-3"}
+	if record.filter != want || record.cursor != "page-1" || !strings.Contains(body, `"total":7`) || !strings.Contains(body, `"nextCursor":"page-2"`) {
+		t.Fatalf("filter=%+v cursor=%q body=%s", record.filter, record.cursor, body)
+	}
+
+	status, body = call(t, srv, http.MethodGet, "/swarms/swarm-1?projectId=p1", "", "p1-9")
+	want = domain.SwarmFilter{ID: "swarm-1", ProjectID: "p1"}
+	if status != http.StatusOK || record.reader != "p1-9" || record.filter != want || !strings.Contains(body, `"swarm":{"id":"swarm-1"`) {
+		t.Fatalf("one swarm = %d %s, filter %+v", status, body, record.filter)
+	}
+	// An older service answers ROUTE_NOT_FOUND, so an unknown id must not.
+	if status, body := call(t, srv, http.MethodGet, "/swarms/swarm-9", "", ""); status != http.StatusNotFound || !strings.Contains(body, "SWARM_NOT_FOUND") {
+		t.Fatalf("unknown swarm = %d %s", status, body)
+	}
+
 	for _, query := range []string{"state=finished", "limit=0", "limit=many"} {
 		if status, _ := call(t, srv, http.MethodGet, "/swarms?"+query, "", ""); status != http.StatusBadRequest {
 			t.Errorf("%s: status %d, want 400", query, status)

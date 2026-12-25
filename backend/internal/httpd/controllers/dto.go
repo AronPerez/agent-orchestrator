@@ -5023,13 +5023,29 @@ type SwarmListQuery struct {
 	ProjectID       string `query:"projectId,omitempty" description:"Only this project's. A calling session always gets its own project."`
 	SessionID       string `query:"sessionId,omitempty" description:"Only those this session holds, asked for or was started from."`
 	ClientMessageID string `query:"clientMessageId,omitempty" description:"Only the goal sent with this client message id."`
-	State           string `query:"state,omitempty" enum:"open,done,failed,stopped"`
+	State           string `query:"state,omitempty" enum:"open,done,failed,stopped,active" description:"active selects the open ones and those with a worker still working."`
+	Q               string `query:"q,omitempty" description:"Only those whose goal, answer, project name, worker name, file name or pull request title contains this text. Letter case is ignored for unaccented Latin letters only."`
+	WorkerSessionID string `query:"workerSessionId,omitempty" description:"Only the one that started this worker. A reused worker does not count."`
 	Limit           int    `query:"limit,omitempty" minimum:"1" description:"At most this many, newest first. Default 50, at most 200."`
+	Cursor          string `query:"cursor,omitempty" description:"The nextCursor of the page before, with the same filters."`
 }
 
-// SwarmListResponse is the swarm records, newest first.
+// SwarmListResponse is one page of the swarm records, newest first.
 type SwarmListResponse struct {
-	Swarms []domain.Swarm `json:"swarms"`
+	Swarms     []domain.Swarm `json:"swarms"`
+	NextCursor string         `json:"nextCursor,omitempty" description:"Resumes the list after this page; absent on the last one."`
+	Total      int64          `json:"total" description:"Every match, whatever the page."`
+}
+
+// SwarmPathQuery names one swarm and, for a token limited to projects, its project.
+type SwarmPathQuery struct {
+	SwarmID   string `path:"swarmId"`
+	ProjectID string `query:"projectId,omitempty" description:"Read it only if it is this project's. A calling session always gets its own project."`
+}
+
+// SwarmResponse is one swarm record.
+type SwarmResponse struct {
+	Swarm domain.Swarm `json:"swarm"`
 }
 
 // ConversationBotMentionRequest names one mentioned orchestrator by its project.
