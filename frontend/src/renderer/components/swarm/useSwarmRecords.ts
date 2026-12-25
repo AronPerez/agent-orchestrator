@@ -28,15 +28,15 @@ const SWARM_MAX_PAGES = 5;
 export const swarmPageKey = (hostId: HostId | undefined, sessionId: string) => ["swarm-session", hostId ?? LOCAL_HOST, sessionId] as const;
 
 /**
- * This chat's records, newest first: pages are followed until an open swarm of
- * the person's is among them. Null on a service without the route.
+ * This chat's records, newest first: pages are followed until a person's swarm
+ * is among them. Null on a service without the route.
  */
-async function readChatSwarms(hostId: HostId | undefined, projectId: string, sessionId: string): Promise<Swarm[] | null> {
+async function readSwarmPages(hostId: HostId | undefined, projectId: string, sessionId: string, state?: "open"): Promise<Swarm[] | null> {
 	const swarms: Swarm[] = [];
 	let cursor: string | undefined;
 	for (let page = 0; page < SWARM_MAX_PAGES; page++) {
 		const { data, error, response } = await clientForSessionHost(hostId).GET("/api/v1/swarms", {
-			params: { query: { projectId, sessionId, limit: SWARM_PAGE_SIZE, cursor } },
+			params: { query: { projectId, sessionId, limit: SWARM_PAGE_SIZE, cursor, state } },
 		});
 		if (error || !data?.swarms) {
 			if (response.status === 501 || apiErrorCode(error) === "ROUTE_NOT_FOUND") return null;
@@ -44,10 +44,17 @@ async function readChatSwarms(hostId: HostId | undefined, projectId: string, ses
 		}
 		swarms.push(...data.swarms);
 		cursor = data.nextCursor;
-		// A newer finished swarm, or many goals no person sent, can come before it.
-		if (!cursor || chatSwarm(swarms, sessionId)?.state === "open") break;
+		// A chat can hold many goals no person sent.
+		if (!cursor || chatSwarm(swarms, sessionId)) break;
 	}
 	return swarms;
+}
+
+/** A person's open swarm, however many goals came after it; else their newest one. */
+async function readChatSwarms(hostId: HostId | undefined, projectId: string, sessionId: string): Promise<Swarm[] | null> {
+	const open = await readSwarmPages(hostId, projectId, sessionId, "open");
+	if (!open || chatSwarm(open, sessionId)) return open;
+	return readSwarmPages(hostId, projectId, sessionId);
 }
 
 /**
