@@ -7,7 +7,8 @@ import (
 
 // OpenRequest is an approval or question a chat has open that no turn holds.
 type OpenRequest struct {
-	Session string
+	Session   string
+	RequestID string
 	// AskedIn is the turn that last started before it was asked, or "".
 	AskedIn string
 }
