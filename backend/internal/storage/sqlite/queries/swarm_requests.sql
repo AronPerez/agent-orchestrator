@@ -115,6 +115,19 @@ SELECT id, state FROM conversation_turns
 WHERE handled_by_session_id = sqlc.arg(session_id) AND handled_by_review_id IS NULL
   AND state IN ('running', 'queued');
 
+-- name: SelectSwarmOpenRequest :one
+-- A request the user can still answer: HasPendingConversationInteractions
+-- without one whose turn was rolled back, which the chat no longer shows.
+SELECT EXISTS (
+    SELECT 1
+    FROM conversation_activities AS a
+    LEFT JOIN conversation_turns AS t ON t.id = a.turn_id
+    WHERE a.conversation_id = sqlc.arg(conversation_id)
+      AND a.kind IN ('approval', 'user_input') AND a.status = 'pending'
+      AND NOT (a.kind = 'user_input' AND a.request_id GLOB 'ao-decision:*')
+      AND t.rolled_back_at IS NULL
+);
+
 -- name: MarkSwarmTurnsStopped :many
 UPDATE conversation_turns
 SET stopped_at = sqlc.arg(stopped_at), stopped_by_session_id = sqlc.arg(stopped_by_session_id)

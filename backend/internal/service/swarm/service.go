@@ -78,7 +78,7 @@ type Store interface {
 	SwarmFingerprint(ctx context.Context, project domain.ProjectID, sessions []domain.SessionID, since time.Time) (string, error)
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
 	ConversationForSession(ctx context.Context, session domain.SessionID) (domain.ConversationRecord, error)
-	HasPendingConversationInteractions(ctx context.Context, conversationID string) (bool, error)
+	SwarmOpenRequest(ctx context.Context, conversationID string) (bool, error)
 	ListSessionArtifacts(ctx context.Context, id domain.SessionID) ([]domain.SessionArtifactRecord, error)
 	ListPRsBySession(ctx context.Context, id domain.SessionID) ([]domain.PullRequest, error)
 	ListUsageModelAggregates(ctx context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error)
@@ -594,8 +594,8 @@ func (s *Service) asksWithoutTurn(ctx context.Context, rec domain.SessionRecord)
 	if err != nil {
 		return false, err
 	}
-	pending, err := s.store.HasPendingConversationInteractions(ctx, conversation.ID)
-	if err != nil || !pending {
+	open, err := s.store.SwarmOpenRequest(ctx, conversation.ID)
+	if err != nil || !open {
 		return false, err
 	}
 	running, err := s.store.SwarmStopTargets(ctx, rec.ID, true)

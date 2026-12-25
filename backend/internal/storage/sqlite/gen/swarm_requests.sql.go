@@ -491,6 +491,27 @@ func (q *Queries) SelectSwarmLastAnswer(ctx context.Context, turnIds string) (st
 	return text, err
 }
 
+const selectSwarmOpenRequest = `-- name: SelectSwarmOpenRequest :one
+SELECT EXISTS (
+    SELECT 1
+    FROM conversation_activities AS a
+    LEFT JOIN conversation_turns AS t ON t.id = a.turn_id
+    WHERE a.conversation_id = ?1
+      AND a.kind IN ('approval', 'user_input') AND a.status = 'pending'
+      AND NOT (a.kind = 'user_input' AND a.request_id GLOB 'ao-decision:*')
+      AND t.rolled_back_at IS NULL
+)
+`
+
+// A request the user can still answer: HasPendingConversationInteractions
+// without one whose turn was rolled back, which the chat no longer shows.
+func (q *Queries) SelectSwarmOpenRequest(ctx context.Context, conversationID string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, selectSwarmOpenRequest, conversationID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const selectSwarmReportFacts = `-- name: SelectSwarmReportFacts :many
 SELECT CAST(id || ' ' || delivery_state AS TEXT)
 FROM reports

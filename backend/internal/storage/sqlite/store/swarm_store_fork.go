@@ -283,6 +283,16 @@ func (s *Store) SwarmTurns(ctx context.Context, turnIDs []string) (map[string]do
 	return out, nil
 }
 
+// SwarmOpenRequest reports an approval or question the user can still answer: a
+// pending one whose turn was not rolled back.
+func (s *Store) SwarmOpenRequest(ctx context.Context, conversationID string) (bool, error) {
+	open, err := s.qr.SelectSwarmOpenRequest(ctx, conversationID)
+	if err != nil {
+		return false, errors.Errorf("read the open requests of %s: %w", conversationID, err)
+	}
+	return open, nil
+}
+
 // SwarmStopTargets returns the session's unfinished turns.
 func (s *Store) SwarmStopTargets(ctx context.Context, session domain.SessionID, runningOnly bool) ([]string, error) {
 	rows, err := s.qr.SelectSwarmStopTargets(ctx, session)

@@ -121,10 +121,10 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 			t.Errorf("%s: status = %s (%s), want %s", step, got.Status, got.Reason, status)
 		}
 	}
-	// ask leaves a request pending in a chat that no turn shows.
-	ask := func(conv domain.ConversationRecord, kind domain.ActivityKind, request string) {
+	// ask leaves a request pending in a chat, filed under a provider turn or none.
+	ask := func(conv domain.ConversationRecord, providerTurn string, kind domain.ActivityKind, request string) {
 		t.Helper()
-		must(store.UpsertActivity(ctx, conv.ID, "", domain.ConversationActivity{
+		must(store.UpsertActivity(ctx, conv.ID, providerTurn, domain.ConversationActivity{
 			ID: request, ProviderItemID: request, RequestID: request, Kind: kind,
 			Status: domain.ActivityStatusPending, Summary: "may I", Detail: []byte(`{}`),
 		}, start))
@@ -135,18 +135,28 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	}
 	wantAsk := func(step string, rec domain.SessionRecord) {
 		t.Helper()
-		out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":goal", "--json")
+		out, _, err := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":goal", "--json")
 		got := taskJSON(t, out)
 		if got.Status != taskStatusNeedsInput || got.Reason != "the agent is waiting for your answer or approval" ||
+			ExitCode(err) != taskExitNeedsInput ||
 			!strings.Contains(got.Fix, "session "+string(rec.ID)+" ") {
 			t.Errorf("%s: status = %s (%s; %s), want needs_input naming %s", step, got.Status, got.Reason, got.Fix, rec.ID)
+		}
+	}
+	// The swarm record reads with no turnless reader and holds the end itself.
+	recordReadsDone := func(step string) {
+		t.Helper()
+		bare := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+string(boss.ID)+"/task", nil)
+		if got, err := daemonTaskStatus(bare, router, string(boss.ID), "goal", nil, nil, nil); err != nil || got.Status != taskStatusDone {
+			t.Errorf("the record's read while %s = %+v, %v; want done", step, got, err)
 		}
 	}
 	want("everyone finished", taskStatusDone)
 
 	act(builder, domain.ActivityWaitingInput, time.Second)
-	ask(builderConv, domain.ActivityKindApproval, "approval-1")
+	ask(builderConv, "", domain.ActivityKindApproval, "approval-1")
 	wantAsk("a woken worker asks for approval", builder)
+	recordReadsDone("a request is open")
 	// A long wait is still a wait, and the provider may call itself active in it.
 	act(builder, domain.ActivityWaitingInput, time.Hour)
 	wantAsk("the approval has waited an hour", builder)
@@ -158,16 +168,16 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	answer(builderConv, "approval-1")
 	want("a waiting state with nothing pending", taskStatusDone)
 
-	ask(bossConv, domain.ActivityKindUserInput, "ao-ask-1")
+	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-1")
 	wantAsk("the orchestrator asked a question", boss)
 	answer(bossConv, "ao-ask-1")
 
-	ask(bossConv, domain.ActivityKindUserInput, domain.DecisionCardRequestPrefix+"call")
+	ask(bossConv, "", domain.ActivityKindUserInput, domain.DecisionCardRequestPrefix+"call")
 	want("a decision card is open", taskStatusDone)
 	answer(bossConv, domain.DecisionCardRequestPrefix+"call")
 
 	// A request the dead or not yet attached controller left cannot be answered.
-	ask(builderConv, domain.ActivityKindApproval, "approval-2")
+	ask(builderConv, "", domain.ActivityKindApproval, "approval-2")
 	act(builder, domain.ActivityExited, 0)
 	want("its agent died with a request open", taskStatusDone)
 	act(builder, domain.ActivityWaitingInput, time.Second)
@@ -176,6 +186,30 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	delete(attaching, builder.ID)
 	answer(builderConv, "approval-2")
 	act(builder, domain.ActivityIdle, 0)
+
+	// The goal's own turn can end with its question still open.
+	ask(bossConv, "provider-goal", domain.ActivityKindUserInput, "ao-ask-2")
+	act(boss, domain.ActivityWaitingInput, time.Minute)
+	wantAsk("the goal's turn ended with a question open", boss)
+	// The answer reaches the agent as its next message.
+	answer(bossConv, "ao-ask-2")
+	turn(boss, bossConv, "reply")
+	completed("reply")
+	act(boss, domain.ActivityIdle, 0)
+	want("the question was answered and that turn ended", taskStatusDone)
+
+	ask(bossConv, "provider-goal", domain.ActivityKindUserInput, "ao-ask-3")
+	must(store.FailPendingInputs(ctx, bossConv.ID, start))
+	want("the question was withdrawn", taskStatusDone)
+
+	// Nothing closes a question its turn is rolled back with, and the chat hides it.
+	turn(boss, bossConv, "later")
+	ask(bossConv, "provider-later", domain.ActivityKindUserInput, "ao-ask-4")
+	completed("later")
+	wantAsk("a later turn left a question open", boss)
+	_, err := store.RollbackTurns(ctx, bossConv.ID, "later", start.Add(time.Minute))
+	must(err)
+	want("that turn was rolled back", taskStatusDone)
 
 	act(boss, domain.ActivityActive, time.Second)
 	want("the orchestrator was woken", taskStatusRunning)
@@ -206,17 +240,13 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	turn(boss, bossConv, "another")
 	act(boss, domain.ActivityActive, time.Second)
 	want("the orchestrator works on another turn", taskStatusDone)
-	ask(bossConv, domain.ActivityKindApproval, "approval-3")
+	ask(bossConv, "", domain.ActivityKindApproval, "approval-3")
 	want("the other turn asks for approval", taskStatusDone)
 	answer(bossConv, "approval-3")
 	completed("another")
 	want("that turn ended and the orchestrator is still at work", taskStatusRunning)
 
-	// The swarm record reads with no turnless reader and holds the end itself.
-	bare := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+string(boss.ID)+"/task", nil)
-	if got, err := daemonTaskStatus(bare, router, string(boss.ID), "goal", nil, nil, nil); err != nil || got.Status != taskStatusDone {
-		t.Errorf("the record's read while the orchestrator is at work = %+v, %v; want done", got, err)
-	}
+	recordReadsDone("the orchestrator is at work")
 
 	got, _, err := store.GetSession(ctx, boss.ID)
 	must(err)
