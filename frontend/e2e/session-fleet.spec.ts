@@ -741,7 +741,8 @@ test("an open five-worker tray stands to the right of its stack, left to right @
 	expect(memberBox.x).toBeGreaterThan(trayBox.x);
 	await page.getByRole("button", { name: "Fit to view" }).click();
 	for (let number = 1; number <= 5; number += 1) {
-		await expect(tree.getByRole("treeitem", { name: new RegExp(`^Turned worker ${number},`) })).toBeInViewport({ ratio: 1 });
+		// A scaled card can measure a rounding error under 1.
+		await expect(tree.getByRole("treeitem", { name: new RegExp(`^Turned worker ${number},`) })).toBeInViewport({ ratio: 0.999 });
 	}
 	await page.screenshot({ path: testInfo.outputPath("fleet-tray-right.png") });
 });
@@ -930,6 +931,8 @@ test("a card dragged right after a click moves without opening, and a double-cli
 });
 
 test("Show in Fleet returns to the remote card with local duplicate present @T0", async ({ page }, testInfo) => {
+	// Four full page loads and four trips through a chat.
+	test.slow();
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
 	const worker = { id: "store-214", mode: "chat" as const, parentSessionId: "store-orchestrator" };
