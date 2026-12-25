@@ -52,7 +52,7 @@ import { CloudMark } from "./CloudMark";
 import { HomeRecents } from "./HomeRecents";
 import { ProjectIcon } from "./ProjectIcon";
 import { NewTaskGoalFields } from "./NewTaskGoalFields";
-import { useNewTaskSwarm } from "./new-task/NewTaskSwarm";
+import { useNewTaskSwarm } from "./swarm/NewTaskSwarm";
 import { SessionTabsTopbar } from "./PageTopbar";
 import { useTaskLaunch, type DelegateTaskBody, type LaunchReplay } from "./TaskComposer";
 import { agentAccountChoiceOption, agentAccountUsable, oneRowPerLogin, useAgentAccounts } from "../hooks/useAgentAccounts";
@@ -803,13 +803,11 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		if (!report && !frozen) dropReportPrompt(draftScope);
 	}, [draftScope, frozen, report]);
 	pendingRef.current = pending;
-	const [hasText, setHasText] = useState(false);
 	// A swarm hands the goal to the project's orchestrator instead of starting one worker.
 	const swarm = useNewTaskSwarm({
 		enabled: takesGoal && !frozen,
 		hostId,
 		projectId,
-		hasText,
 		goalOpen,
 		preparing: attachmentsPreparing,
 		composerRef,
@@ -948,7 +946,6 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 							draft={frozen ? savedGoal : goalDraft}
 							onChange={(draft) => setGoalDraft(hostKey, draft)}
 							disabled={frozen}
-							action={swarm.button}
 						/>
 					) : undefined}
 					composerFieldsBlocked={!frozen && goalIncomplete ? t("newTask.goalNeedsTimeLimit") : !frozen && !task.canSubmit && !(task.projectLoading && task.readinessPending) ? task.remoteLoadError ?? (task.readinessPending ? t("common.loading") : typeof task.modelWarning === "string" ? task.modelWarning : t("newTask.unableToStart")) : undefined}
@@ -990,7 +987,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 						</>
 					)}
 					draftNotice={home ? <>{notice}{frozen || report ? null : <HomeRecents />}</> : notice}
-					onHasTextChange={setHasText}
+					draftMenuItems={swarm.menuItem}
 				/>
 			</div>
 			{swarm.dialog}

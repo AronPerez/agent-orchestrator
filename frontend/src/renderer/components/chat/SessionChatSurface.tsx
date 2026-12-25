@@ -89,6 +89,8 @@ import { useUiStore } from "../../stores/ui-store";
 import { useTranscriptTiming } from "../../lib/performance-telemetry";
 import { ReportChatSetUp, STALLED_SETUP_MS } from "./ChatTimelineItems";
 import { CONTINUE_STOPPED_TURN_PROMPT, ChatWorkspace, SENT_OUTSIDE_TRANSCRIPT, continuableTurnId, type ChatFindRequest } from "./ChatWorkspace";
+import type { ChatComposerHandle } from "./ChatComposer";
+import { ChatSwarm } from "../swarm/ChatSwarm";
 import { ChatGoalBar } from "./ChatGoalBar";
 import { stagedAttachmentParts } from "./messageAttachments";
 import { useConversationGoal } from "../../hooks/useConversationGoal";
@@ -983,6 +985,8 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	const conversationShown = Boolean(snapshot) && renderSnapshot === snapshot;
 	const showingSavedPage = Boolean(savedSnapshot) && renderSnapshot === savedSnapshot;
 	const savedCopy = hostUnreachable || showingSavedPage;
+	const composerRef = useRef<ChatComposerHandle | null>(null);
+	const [swarmRow, setSwarmRow] = useState<ReactNode>();
 	const appliedReveal = useRef<SessionSearchReveal | undefined>(undefined);
 	useEffect(() => {
 		if (!heldReveal || !conversationShown) return;
@@ -1141,6 +1145,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 			{refreshError && !hostUnreachable ? <p role="alert" className="px-4 py-2 text-xs text-destructive">{refreshError}</p> : null}
 			{sideChatContainer ? createPortal(sideChats.panel, sideChatContainer) : null}
 			{accountSwitch.dialog}
+			<ChatSwarm session={session} hostId={hostId} unavailable={Boolean(newWorkDisabled) || savedCopy} composerRef={composerRef} assetBaseUrl={assetBaseUrl} onMenuItem={setSwarmRow} />
 			<ForkSessionContext.Provider value={session}>
 			<ChatWorkspace
 				showSetupStep={showSetupStep}
@@ -1154,6 +1159,8 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				key={uiSessionId}
 				uiSessionId={uiSessionId}
 				assetBaseUrl={assetBaseUrl}
+				composerRef={composerRef}
+				draftMenuItems={swarmRow}
 				remoteHostId={hostId}
 				snapshot={shownSnapshot ?? renderSnapshot}
 				wakeTurnIds={wakeTurnIds}

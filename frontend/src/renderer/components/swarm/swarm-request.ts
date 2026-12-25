@@ -13,12 +13,14 @@ import { proseBesideImages, withAttachmentReferences } from "../chat/messageAtta
 
 export type SwarmWorker = { agent: string; task: string };
 
-/** A file on the New task page. `path` is how the goal text names it today. */
+/** A file in the message box. `path` is how the goal text names it today. */
 export type SwarmFile = { path?: string; mimeType: string; read: () => Promise<OutgoingAttachment> };
 
 export type SwarmStart = {
 	hostId?: string;
 	projectId: string;
+	/** The chat it was asked from; absent on New task. */
+	sessionId?: string;
 	goal: string;
 	/** The writing box's text at this press, so only that text is cleared. */
 	draftText: string;
@@ -29,6 +31,9 @@ export type SwarmStart = {
 export type SwarmRequest = {
 	projectId: string;
 	hostId?: string;
+	/** The chat it was asked from; absent on New task. */
+	sessionId?: string;
+	/** The recipient, which in the orchestrator's own chat is `sessionId` too. */
 	orchestratorId: string;
 	clientMessageId: string;
 	/** Exactly what was sent. */
@@ -38,6 +43,9 @@ export type SwarmRequest = {
 	workers: SwarmWorker[];
 	/** Files staged for this message, released if it is refused or dropped. */
 	paths: string[];
+	/** The message box's own files that went with it, to take out of the box once confirmed. */
+	boxPaths?: string[];
+	boxCleared?: boolean;
 	createdAt: string;
 	confirmed?: boolean;
 	turnId?: string;
@@ -54,9 +62,10 @@ export type SwarmCheckResult = "sent" | "missing" | "unknown";
 /** What the person asked for, kept until the orchestrator has the goal. */
 export type SwarmPlan = { workers: SwarmWorker[]; error?: string };
 
-/** One project's swarm on one computer. */
-export function swarmKey(hostId: string | undefined, projectId: string): string {
-	return `${hostId ?? LOCAL_HOST}:${projectId}`;
+/** New task's swarm for one project on one computer, or one chat's. */
+export function swarmKey(hostId: string | undefined, projectId: string, sessionId?: string): string {
+	const project = `${hostId ?? LOCAL_HOST}:${projectId}`;
+	return sessionId ? `${project}:${sessionId}` : project;
 }
 
 type SwarmState = {
@@ -200,9 +209,12 @@ async function deliver(key: string, start: SwarmStart): Promise<SwarmStartResult
 		return refused(error);
 	}
 
+	const boxPaths = start.files.flatMap((file) => file.path ?? []);
 	const request: SwarmRequest = {
 		projectId,
 		...(hostId ? { hostId } : {}),
+		...(start.sessionId ? { sessionId: start.sessionId } : {}),
+		...(boxPaths.length > 0 ? { boxPaths } : {}),
 		orchestratorId,
 		clientMessageId: `ao-task-${crypto.randomUUID()}`,
 		text,
@@ -243,7 +255,7 @@ async function deliver(key: string, start: SwarmStart): Promise<SwarmStartResult
 
 /** One press, at most one send: a press while another is pending or kept does nothing. */
 export async function startSwarm(start: SwarmStart): Promise<SwarmStartResult> {
-	const key = swarmKey(start.hostId, start.projectId);
+	const key = swarmKey(start.hostId, start.projectId, start.sessionId);
 	const { requests, sending } = useSwarmStore.getState();
 	if (sending[key] || requests[key]) return { status: "ignored" };
 	setEntry("sending", key, { goal: start.goal });
@@ -325,7 +337,25 @@ export async function checkSwarm(key: string, currentOrchestratorId?: string): P
 	return (await hasEnded(request)) === replaced ? "missing" : "unknown";
 }
 
-/** Removes a confirmed request from New task; its files belong to the sent message. */
+/**
+ * Drops the turn of a goal that "Send now" moved into another turn. The chat
+ * stops listing that turn, so the task route calls it lost, or never ends it.
+ */
+export async function followSwarm(key: string) {
+	const request = useSwarmStore.getState().requests[key];
+	if (!request?.confirmed || !request.turnId) return;
+	const found = await findGoal(request, request.orchestratorId);
+	if (typeof found === "string" || found.turnId) return;
+	const current = useSwarmStore.getState().requests[key];
+	if (current?.clientMessageId === request.clientMessageId) keep(key, { ...current, turnId: undefined });
+}
+
+export function markSwarmBoxCleared(key: string) {
+	const request = useSwarmStore.getState().requests[key];
+	if (request) keep(key, { ...request, boxCleared: true });
+}
+
+/** Removes a confirmed request; its files belong to the sent message. */
 export function forgetSwarmRequest(key: string) {
 	keep(key, undefined);
 }

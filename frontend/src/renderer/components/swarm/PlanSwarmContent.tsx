@@ -97,9 +97,10 @@ export function PlanSwarmContent({ projectName, goal, onSaveGoal, workers, onWor
 			{editor?.kind === "goal" ? (
 				<div className="flex flex-col gap-2">
 					<label htmlFor={`${id}-goal`} className="text-sm font-semibold text-foreground">{t("inspector.goal")}</label>
-					<Textarea id={`${id}-goal`} autoFocus value={editor.value} onChange={(event) => onEditor({ kind: "goal", value: event.target.value })} />
+					<Textarea id={`${id}-goal`} autoFocus value={editor.value} placeholder={t("swarm.goalPlaceholder")} onChange={(event) => onEditor({ kind: "goal", value: event.target.value })} />
 					<div className="flex justify-end gap-2">
-						<Button variant="secondary" size="sm" onClick={() => onEditor(undefined)}>{t("swarm.cancel")}</Button>
+						{/* With no goal yet there is no review to go back to. */}
+						<Button variant="secondary" size="sm" onClick={() => (goal.trim() ? onEditor(undefined) : onBack())}>{t("swarm.cancel")}</Button>
 						<Button variant="primary" size="sm" disabled={!editor.value.trim()} onClick={() => {
 							onSaveGoal(withImagePaths(editor.value));
 							onEditor(undefined);

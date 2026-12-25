@@ -17,7 +17,7 @@ import type { ChatWorkspaceProps } from "./chat/ChatWorkspace";
 import { NewChatPage } from "./NewChatPage";
 import { NEW_TASK_GOAL_KEY, useNewTaskGoalStore } from "../stores/new-task-goal-store";
 import { useUiStore } from "../stores/ui-store";
-import { useSwarmStore } from "./new-task/swarm-request";
+import { useSwarmStore } from "./swarm/swarm-request";
 import { rememberStandaloneAgent } from "../lib/cloud-standalone-agents";
 import * as launchRequests from "../lib/new-task-launch-requests";
 import { CLOUD_STANDALONE_WORKSPACE_ID, STANDALONE_WORKSPACE_ID } from "../types/workspace";
@@ -119,7 +119,7 @@ vi.mock("./TaskComposer", () => ({
 }));
 vi.mock("../hooks/useCloudOffering", () => ({ useCloudOffering: () => h.offering }));
 // Which routes the service has is tested with the swarm itself.
-vi.mock("./new-task/useSwarmAvailability", () => ({ useSwarmAvailability: ({ enabled }: { enabled: boolean }) => h.swarmRoutes && enabled }));
+vi.mock("./swarm/useSwarmAvailability", () => ({ useSwarmAvailability: ({ enabled }: { enabled: boolean }) => h.swarmRoutes && enabled }));
 vi.mock("../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: () => ({ data: h.workspaces }),
 	useCloudProjectsQuery: () => ({ data: [], isPending: false }),
@@ -1977,23 +1977,23 @@ describe("NewChatPage goal and time limit", () => {
 });
 
 describe("NewChatPage and a swarm", () => {
-	const planButton = () => screen.queryByRole("button", { name: "Plan swarm" });
-	const typed = () => act(() => h.workspace!.onHasTextChange!(true));
+	/** The row New task hands the box for its + menu. */
+	const swarmRow = () => h.workspace!.draftMenuItems;
+	const swarmButton = () => screen.queryByRole("button", { name: /swarm/i });
 	const send = async () => {
 		await act(async () => { await h.workspace!.onSend!("Add a print view", undefined, "cid-1"); });
 	};
 
-	it("offers Plan swarm on the Goal line while there is text and the Goal field is shut", async () => {
+	it("hands the + menu Start swarm, with no button elsewhere, while the Goal field is shut", async () => {
 		h.swarmRoutes = true;
 		const user = userEvent.setup();
 		renderPage();
-		expect(planButton()).toBeNull();
 
-		typed();
-		expect(planButton()).toBeInTheDocument();
+		await waitFor(() => expect(swarmRow()).toBeTruthy());
+		expect(swarmButton()).toBeNull();
 		await user.click(screen.getByRole("button", { name: "Goal" }));
 
-		expect(planButton()).toBeNull();
+		expect(swarmRow()).toBeFalsy();
 	});
 
 	it("offers no swarm for a Cloud project", () => {
@@ -2001,9 +2001,8 @@ describe("NewChatPage and a swarm", () => {
 		h.isCloudProject = true;
 		renderPage();
 
-		typed();
-
-		expect(planButton()).toBeNull();
+		expect(swarmRow()).toBeFalsy();
+		expect(swarmButton()).toBeNull();
 	});
 
 	it("comes back with an unanswered request in place of the writing box, for its project only", () => {
@@ -2020,7 +2019,7 @@ describe("NewChatPage and a swarm", () => {
 		expect(screen.getByRole("button", { name: "Goal" }).closest(".hidden")).toBeNull();
 	});
 
-	it("sends a plain task exactly as before with Plan swarm on offer", async () => {
+	it("sends a plain task exactly as before with Start swarm on offer", async () => {
 		h.launch.mockResolvedValue("sess-1");
 		renderPage();
 		await send();
@@ -2031,8 +2030,7 @@ describe("NewChatPage and a swarm", () => {
 
 		h.swarmRoutes = true;
 		renderPage();
-		typed();
-		expect(planButton()).toBeInTheDocument();
+		await waitFor(() => expect(swarmRow()).toBeTruthy());
 		await send();
 
 		expect(h.launch.mock.calls[0]).toEqual(before);

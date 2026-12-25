@@ -456,6 +456,14 @@ export type ChatComposerHandle = {
 	isEmpty(): boolean;
 	/** Files still being read or prepared, which land in the draft once done. */
 	hasPendingAttachments?(): boolean;
+	/** Puts the focus back on the + button. */
+	focusAddMenu?(): void;
+	/**
+	 * Takes out of the box what was sent from somewhere other than Send: the text
+	 * if it is unchanged, and the files at these paths. False while the box cannot
+	 * be read, so the caller asks again.
+	 */
+	clearSent?(text: string, paths: readonly string[]): boolean;
 	/** Replaces the draft with text, saved like typed input, and focuses the editor. */
 	setDraft(text: string): void;
 	/**
@@ -520,6 +528,7 @@ export const ChatComposer = memo(function ChatComposer({
 	fields,
 	settings,
 	addMenuItems,
+	draftMenuItems,
 	artifactPicker,
 	artifactProjectId,
 	approval,
@@ -551,7 +560,6 @@ export const ChatComposer = memo(function ChatComposer({
 	onCancelQueuedEdit,
 	onQueuedDraftChange,
 	onDraftEmptyChange,
-	onHasTextChange,
 	onDraftInput,
 	queuedDraftScope,
 	onQueuedAttachmentsChange,
@@ -632,6 +640,8 @@ export const ChatComposer = memo(function ChatComposer({
 	settings?: ReactNode;
 	/** Mode rows for the add menu. With them the plus button opens a menu instead of the file picker. */
 	addMenuItems?: ReactNode;
+	/** Rows of the + menu that act on the draft, so not while it holds a queued or recalled message. */
+	draftMenuItems?: ReactNode;
 	/**
 	 * Offers the person's artifacts in the add menu (an Artifacts submenu and
 	 * Browse all), so the plus button opens a menu even without mode rows. A
@@ -768,8 +778,6 @@ export const ChatComposer = memo(function ChatComposer({
 	onQueuedDraftChange?: (text: string) => void;
 	/** Called when the draft turns empty or non-empty, including after a restore. */
 	onDraftEmptyChange?: (empty: boolean) => void;
-	/** Called when the typed text turns blank or not; files do not count. */
-	onHasTextChange?: (hasText: boolean) => void;
 	/** Every edit of the draft text or move of its caret, with the text and caret after it. */
 	onDraftInput?: (text: string, caret?: number) => void;
 	queuedDraftScope?: ChatDraftScope;
@@ -1020,6 +1028,8 @@ export const ChatComposer = memo(function ChatComposer({
 	const [addMenuOpen, setAddMenuOpen] = useState(false);
 	// The + menu shows its own rows, or the artifact list in their place.
 	const [addMenuView, setAddMenuView] = useState<"root" | "artifacts">("root");
+	/** The box showed a recalled message when the menu opened. */
+	const [addMenuRecalling, setAddMenuRecalling] = useState(false);
 	const [artifactBrowseOpen, setArtifactBrowseOpen] = useState(false);
 	// Artifacts being read before they attach, and why the last one could not be.
 	const [artifactReads, setArtifactReads] = useState(0);
@@ -1843,9 +1853,6 @@ export const ChatComposer = memo(function ChatComposer({
 			onDraftEmptyChange(!hasDraft);
 		});
 	}, [hasDraft, onDraftEmptyChange]);
-	useEffect(() => {
-		onHasTextChange?.(hasText);
-	}, [hasText, onHasTextChange]);
 	// A remote session's queue lives on its own host's daemon, not this one.
 	useComposerDraftSignal(remoteHost ? undefined : draftSessionId, hasDraft);
 	const savingQueuedEdit = Boolean(editingQueuedTurnId);
@@ -2858,6 +2865,26 @@ export const ChatComposer = memo(function ChatComposer({
 		const snapshot = editor.current?.getSnapshot();
 		if (snapshot) onEditorChange(snapshot);
 	}, [onEditorChange, sentMessagesScope]);
+	const clearSent = useLatestCallback((sent: string, paths: readonly string[]): boolean => {
+		// A queued or recalled message, or a send still settling, holds the box.
+		if (!draftScope || editingQueuedTurnId || historyBrowse.current || composerMutation.pending || durableDelivery) return false;
+		flushPendingDraftPersist();
+		const saved = readChatSessionDraft(draftScope).composer;
+		const taken = stripAttachments.filter(({ path }) => path !== undefined && paths.includes(path));
+		// A saved file with no tile yet would be left behind.
+		if (saved.attachments.some(({ path }) => paths.includes(path) && !taken.some((entry) => entry.path === path))) return false;
+		const unchanged = Boolean(sent) && saved.text === sent;
+		if (unchanged) {
+			editor.current?.setText("", "end", [], { preserveFocus: true });
+			const snapshot = editor.current?.getSnapshot();
+			if (snapshot) onEditorChange(snapshot);
+			flushPendingDraftPersist();
+		}
+		// A file a rewritten message still names stays with it.
+		const gone = taken.filter(({ path }) => unchanged || !saved.text.includes(path!));
+		if (gone.length > 0) dropStripFiles(gone);
+		return true;
+	});
 	useImperativeHandle(
 		focusRef,
 		() => ({
@@ -2869,6 +2896,8 @@ export const ChatComposer = memo(function ChatComposer({
 			},
 			isEmpty: () => !hasDraft,
 			hasPendingAttachments: () => fileAttachments.preparing || fileAttachments.hasPendingReads(),
+			focusAddMenu: () => addMenuTrigger.current?.focus(),
+			clearSent,
 			setDraft: (text: string) => {
 				editor.current?.setText(text);
 				const snapshot = editor.current?.getSnapshot();
@@ -2890,7 +2919,7 @@ export const ChatComposer = memo(function ChatComposer({
 				return { text, send: held?.text === text };
 			},
 		}),
-		[draftScope, fileAttachments.hasPendingReads, fileAttachments.preparing, flushPendingDraftPersist, focusEditor, hasDraft, onEditorChange, persistComposerText, setHeldSubmit],
+		[clearSent, draftScope, fileAttachments.hasPendingReads, fileAttachments.preparing, flushPendingDraftPersist, focusEditor, hasDraft, onEditorChange, persistComposerText, setHeldSubmit],
 	);
 
 	const mentionFromAddMenu = useRef(false);
@@ -4683,11 +4712,12 @@ export const ChatComposer = memo(function ChatComposer({
 									</Suspense>
 									</LazyChunkBoundary>
 								) : null}
-								{addMenuItems || artifactPicker ? (
+								{addMenuItems || artifactPicker || draftMenuItems ? (
 									<OptionMenu
 										open={addMenuOpen}
 										onOpenChange={(open) => {
 											setAddMenuOpen(open);
+											if (open) setAddMenuRecalling(Boolean(historyBrowse.current));
 											if (open && artifactPicker) void loadArtifactPicker();
 											if (!open) setAddMenuView("root");
 											// Measured on open: the panel sits on the chat box, as wide as it.
@@ -4765,6 +4795,7 @@ export const ChatComposer = memo(function ChatComposer({
 															}}
 														/>
 													) : null}
+													{editingQueuedTurnId || addMenuRecalling ? null : draftMenuItems}
 													{addMenuItems}
 												</>
 											)}

@@ -1,13 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef, useState } from "react";
+import { createRef, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setApiBaseUrl } from "../../lib/api-client";
 import { newChatDraftScope, readChatSessionDraft, writeChatAttachments, writeChatComposerText } from "../../lib/chat-drafts";
 import { resetSwarmDaemon, swarmSends, type SwarmDaemon } from "../../test/swarm-daemon";
 import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
 import type { ChatComposerHandle } from "../chat/ChatComposer";
+import { OptionMenu, OptionMenuContent, OptionMenuTrigger } from "../ui/option-menu";
 import { useSwarmStore } from "./swarm-request";
 import { useNewTaskSwarm } from "./NewTaskSwarm";
 
@@ -18,6 +19,7 @@ const h = vi.hoisted(() => ({
 	config: {} as { sessionInterface?: "chat" | "tui" },
 	decisions: [] as Array<{ sourceHostId: string; call: Record<string, unknown> }>,
 	stagedFrom: {} as { origin?: string; sessionId?: string },
+	filesPending: false,
 }));
 
 vi.mock("../../lib/host-clients", async (original) => {
@@ -50,18 +52,31 @@ function Harness({ goalOpen }: { goalOpen: boolean }) {
 	const [composerRef] = useState(() => {
 		const ref = createRef<ChatComposerHandle>() as { current: ChatComposerHandle };
 		ref.current = {
-			hasUnsavedText: () => false, hasPendingAttachments: () => false, focus: vi.fn(), isEmpty: () => false, takeDraft: () => undefined,
+			hasUnsavedText: () => false, hasPendingAttachments: () => h.filesPending, focus: vi.fn(), isEmpty: () => false, takeDraft: () => undefined,
 			setDraft: (next: string) => { writeChatComposerText(draftScope, next); setText(next); },
 		};
 		return ref;
 	});
+	const addButton = useRef<HTMLButtonElement>(null);
+	composerRef.current.focusAddMenu = () => addButton.current?.focus();
 	const swarm = useNewTaskSwarm({
-		enabled: true, hostId: undefined, projectId: "proj-1", hasText: Boolean(text.trim()), goalOpen, preparing: false,
+		enabled: true, hostId: undefined, projectId: "proj-1", goalOpen, preparing: false,
 		composerRef, draftScope, heldAttachments: [], stagedFrom: { origin: h.stagedFrom.origin, sessionId: h.stagedFrom.sessionId },
 		agents: undefined, defaultAgent: "codex", tray: <p>tray proj-1</p>,
 	});
-	// The Goal line, and so the button, is drawn inside the message box's form.
-	return <><form onSubmit={(event) => { event.preventDefault(); submitted(); }}>{swarm.button}</form>{swarm.page}{swarm.dialog}</>;
+	// The row is drawn in the + menu of the message box, which is a form.
+	return (
+		<>
+			<form onSubmit={(event) => { event.preventDefault(); submitted(); }}>
+				<OptionMenu>
+					<OptionMenuTrigger ref={addButton} aria-label="Add">{text}</OptionMenuTrigger>
+					<OptionMenuContent>{swarm.menuItem}</OptionMenuContent>
+				</OptionMenu>
+			</form>
+			{swarm.page}
+			{swarm.dialog}
+		</>
+	);
 }
 
 function renderPage({ goalOpen = false } = {}) {
@@ -72,12 +87,15 @@ function renderPage({ goalOpen = false } = {}) {
 	return { user: userEvent.setup(), visitAgain: () => rerender(view(++visit)) };
 }
 
-const planButton = () => screen.findByRole("button", { name: "Plan swarm" });
+const addButton = () => screen.getByRole("button", { name: "Add" });
+const startRow = () => screen.queryByRole("menuitem", { name: /^Start swarm/ });
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
 const press = (user: ReturnType<typeof userEvent.setup>, name: string | RegExp) => user.click(screen.getByRole("button", { name }));
 const sentText = () => swarmSends(h.daemon)[0].body!.text as string;
 
 async function openPlan(user: ReturnType<typeof userEvent.setup>) {
-	await user.click(await planButton());
+	await user.click(addButton());
+	await user.click(await screen.findByRole("menuitem", { name: /^Start swarm/ }));
 	return screen.findByRole("dialog", { name: "Plan swarm" });
 }
 
@@ -105,15 +123,20 @@ beforeEach(() => {
 	h.config = {};
 	h.decisions = [];
 	h.stagedFrom = {};
+	h.filesPending = false;
 	writeChatAttachments(draftScope, []);
 	writeChatComposerText(draftScope, GOAL);
 });
 
-describe("where Plan swarm is offered", () => {
-	it("is offered once a project with a chat orchestrator has text", async () => {
-		renderPage();
+describe("where Start swarm is offered", () => {
+	it.each([["with text in the box", GOAL], ["with an empty box", ""]])("is in the + menu %s", async (_name, text) => {
+		writeChatComposerText(draftScope, text);
+		const { user } = renderPage();
 
-		expect(await planButton()).toBeInTheDocument();
+		await user.click(addButton());
+
+		const row = await screen.findByRole("menuitem", { name: /^Start swarm/ });
+		expect(row).toHaveTextContent("Review a goal and workers");
 	});
 
 	it.each([
@@ -121,22 +144,57 @@ describe("where Plan swarm is offered", () => {
 		["the project starts terminal orchestrators", () => { h.workspaces = project([]); h.config = { sessionInterface: "tui" }; }],
 		["the service has no task route", () => { h.daemon.taskRefusal = { status: 404, code: "ROUTE_NOT_FOUND" }; }],
 		["the service cannot read tasks", () => { h.daemon.taskRefusal = { status: 501, code: "NOT_IMPLEMENTED" }; }],
-		["the writing box is empty", () => { writeChatComposerText(draftScope, ""); }],
 	])("is not offered when %s", async (_name, arrange) => {
 		arrange();
-		renderPage();
+		const { user } = renderPage();
 
-		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+		await settle();
+		await user.click(addButton());
 
-		expect(screen.queryByRole("button", { name: "Plan swarm" })).not.toBeInTheDocument();
+		expect(startRow()).not.toBeInTheDocument();
 	});
 
 	it("is not offered while the Goal field is open", async () => {
-		renderPage({ goalOpen: true });
+		const { user } = renderPage({ goalOpen: true });
 
-		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+		await settle();
+		await user.click(addButton());
 
-		expect(screen.queryByRole("button", { name: "Plan swarm" })).not.toBeInTheDocument();
+		expect(startRow()).not.toBeInTheDocument();
+	});
+});
+
+describe("with nothing in the box", () => {
+	beforeEach(() => writeChatComposerText(draftScope, ""));
+	const goalBox = () => screen.getByRole("textbox", { name: "Goal" });
+
+	it("asks for the goal first, with the cursor in it, then sends it", async () => {
+		const { user } = renderPage();
+		await openPlan(user);
+
+		expect(goalBox()).toHaveFocus();
+		expect(goalBox()).toHaveAttribute("placeholder", "What should the swarm do?");
+		expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+		await user.type(goalBox(), "Add page numbers.");
+		await press(user, "Save");
+		await press(user, "Start swarm");
+
+		await waitFor(() => expect(swarmSends(h.daemon)).toHaveLength(1));
+		expect(sentText()).toBe("Add page numbers.");
+	});
+
+	it.each([
+		["Cancel", (user: ReturnType<typeof userEvent.setup>) => press(user, "Cancel")],
+		["Escape", (user: ReturnType<typeof userEvent.setup>) => user.keyboard("{Escape}")],
+	])("closes on %s and returns to the + button", async (_name, leave) => {
+		const { user } = renderPage();
+		await openPlan(user);
+
+		await leave(user);
+
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+		await waitFor(() => expect(addButton()).toHaveFocus());
+		expect(swarmSends(h.daemon)).toHaveLength(0);
 	});
 });
 
@@ -200,7 +258,7 @@ describe("planning a swarm", () => {
 		expect(screen.getByRole("button", { name: "Start swarm" })).toBeInTheDocument();
 	});
 
-	it("goes Back with the text and workers untouched, focus on Plan swarm", async () => {
+	it("goes Back with the text and workers untouched, focus on the + button", async () => {
 		const { user } = renderPage();
 		await openPlan(user);
 		await addWorker(user, 1, "Lay out the page.");
@@ -208,10 +266,31 @@ describe("planning a swarm", () => {
 		await press(user, "Back");
 
 		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-		await waitFor(() => expect(screen.getByRole("button", { name: "Plan swarm" })).toHaveFocus());
+		await waitFor(() => expect(addButton()).toHaveFocus());
 		expect(readChatSessionDraft(draftScope).composer.text).toBe(GOAL);
 		expect(await openPlan(user)).toHaveTextContent("Lay out the page.");
 		expect(swarmSends(h.daemon)).toHaveLength(0);
+	});
+
+	it("returns to the + button on Escape", async () => {
+		const { user } = renderPage();
+		await openPlan(user);
+
+		await user.keyboard("{Escape}");
+
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+		await waitFor(() => expect(addButton()).toHaveFocus());
+	});
+
+	it("holds Start swarm while a file is still being read into the box", async () => {
+		h.filesPending = true;
+		const { user } = renderPage();
+		await openPlan(user);
+		expect(screen.getByRole("button", { name: "Start swarm" })).toBeDisabled();
+
+		h.filesPending = false;
+
+		await waitFor(() => expect(screen.getByRole("button", { name: "Start swarm" })).toBeEnabled());
 	});
 
 	it("sends the goal as edited in the dialog and writes it back to the box", async () => {
@@ -503,7 +582,6 @@ describe("after Start swarm", () => {
 		expect(screen.getByRole("heading", { name: "Swarm request" })).toBeInTheDocument();
 		expect(screen.getByText("Did the swarm start?")).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "View request" })).toBeInTheDocument();
-		expect(screen.queryByRole("button", { name: "Plan swarm" })).not.toBeInTheDocument();
 		expect(h.daemon.calls).toHaveLength(0);
 	});
 
