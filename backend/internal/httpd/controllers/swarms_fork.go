@@ -20,6 +20,7 @@ import (
 type SwarmRecord interface {
 	List(ctx context.Context, caller domain.SessionID, filter domain.SwarmFilter, cursor string) (domain.SwarmPage, error)
 	Get(ctx context.Context, caller domain.SessionID, project domain.ProjectID, id string) (domain.Swarm, error)
+	Feed(ctx context.Context, caller domain.SessionID, project domain.ProjectID, id, cursor string, limit int64) (domain.SwarmFeed, error)
 	Press(ctx context.Context, by, session domain.SessionID, press swarmsvc.Press) (undo func())
 }
 
@@ -32,6 +33,7 @@ type SwarmsController struct {
 func (c *SwarmsController) Register(r chi.Router) {
 	r.Get("/swarms", c.list)
 	r.Get("/swarms/{swarmId}", c.get)
+	r.Get("/swarms/{swarmId}/feed", c.feed)
 }
 
 func (c *SwarmsController) get(w http.ResponseWriter, r *http.Request) {
@@ -46,6 +48,30 @@ func (c *SwarmsController) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	envelope.WriteJSON(w, http.StatusOK, SwarmResponse{Swarm: swarm})
+}
+
+func (c *SwarmsController) feed(w http.ResponseWriter, r *http.Request) {
+	if c.Svc == nil {
+		apispec.NotImplemented(w, r, "GET", "/api/v1/swarms/{swarmId}/feed")
+		return
+	}
+	query := r.URL.Query()
+	var limit int64
+	if raw := query.Get("limit"); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed < 1 || parsed > swarmsvc.MaxFeedPageSize {
+			envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_LIMIT", "limit must be between 1 and 200", nil)
+			return
+		}
+		limit = parsed
+	}
+	feed, err := c.Svc.Feed(r.Context(), readingSession(r), domain.ProjectID(query.Get("projectId")),
+		chi.URLParam(r, "swarmId"), query.Get("cursor"), limit)
+	if err != nil {
+		envelope.WriteError(w, r, err)
+		return
+	}
+	envelope.WriteJSON(w, http.StatusOK, SwarmFeedResponse{Entries: feed.Entries, NextCursor: feed.NextCursor, Gaps: feed.Gaps})
 }
 
 func (c *SwarmsController) list(w http.ResponseWriter, r *http.Request) {

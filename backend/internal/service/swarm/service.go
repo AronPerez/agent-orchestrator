@@ -60,6 +60,9 @@ type Store interface {
 	ListPRsBySession(ctx context.Context, id domain.SessionID) ([]domain.PullRequest, error)
 	ListUsageModelAggregates(ctx context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error)
 	ListBacklogTasks(ctx context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error)
+	SwarmGoalHolders(ctx context.Context, turnID string) ([]domain.SessionID, error)
+	SwarmFeedRows(ctx context.Context, query domain.SwarmFeedQuery) ([]domain.SwarmFeedEntry, error)
+	GetProject(ctx context.Context, id string) (domain.ProjectRecord, bool, error)
 }
 
 // Deps wires a Service.
@@ -131,7 +134,7 @@ func (s *Service) List(ctx context.Context, caller domain.SessionID, filter doma
 	}
 	if int64(len(swarms)) > limit {
 		swarms = swarms[:limit]
-		page.NextCursor = encodeCursor(swarms[limit-1])
+		page.NextCursor = encodeCursor(swarms[limit-1].RequestedAt, swarms[limit-1].ID)
 	}
 	page.Swarms = swarms
 	return page, nil
@@ -149,8 +152,9 @@ func (s *Service) Get(ctx context.Context, caller domain.SessionID, project doma
 	return page.Swarms[0], nil
 }
 
-func encodeCursor(last domain.Swarm) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(last.RequestedAt.UTC().Format(time.RFC3339Nano) + "\n" + last.ID))
+// encodeCursor names a place in a newest-first list.
+func encodeCursor(at time.Time, id string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(at.UTC().Format(time.RFC3339Nano) + "\n" + id))
 }
 
 func decodeCursor(raw string) (domain.SwarmPosition, error) {

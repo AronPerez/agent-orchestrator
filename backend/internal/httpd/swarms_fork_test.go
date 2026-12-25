@@ -34,7 +34,8 @@ func TestATokenReadsOnlyItsProjectsSwarms(t *testing.T) {
 	router := NewRouterWithControl(config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, APIDeps{Access: registry}, ControlDeps{})
 
 	for query, refused := range map[string]bool{"?projectId=api": false, "?projectId=web": true, "": true, "?sessionId=web-1": true,
-		"/swarm-1?projectId=api": false, "/swarm-1?projectId=web": true, "/swarm-1": true} {
+		"/swarm-1?projectId=api": false, "/swarm-1?projectId=web": true, "/swarm-1": true,
+		"/swarm-1/feed?projectId=api": false, "/swarm-1/feed?projectId=web": true, "/swarm-1/feed": true} {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/swarms"+query, nil)
 		req.Header.Set("Authorization", "Bearer "+secret)
 		w := httptest.NewRecorder()
@@ -108,6 +109,9 @@ func TestATokenForAnotherProjectDoesNotFindASwarm(t *testing.T) {
 		}
 		if w := get("/" + page.Swarms[0].ID); w.Code != status || !strings.Contains(w.Body.String(), refusal) {
 			t.Errorf("%+v one swarm: %d %s", tc, w.Code, w.Body.String())
+		}
+		if w := get("/" + page.Swarms[0].ID + "/feed"); w.Code != status || (w.Code == http.StatusOK) != strings.Contains(w.Body.String(), `"entries":`) {
+			t.Errorf("%+v feed: %d %s", tc, w.Code, w.Body.String())
 		}
 		if w := get(""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), total) {
 			t.Errorf("%+v list: %d %s", tc, w.Code, w.Body.String())

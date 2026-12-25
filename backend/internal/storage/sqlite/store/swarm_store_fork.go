@@ -194,8 +194,10 @@ func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm, sessions []do
 	return nil
 }
 
+// jsonList encodes ids for json_each. No ids must read as no rows, and "null" is
+// one NULL row, which makes NOT IN match nothing.
 func jsonList[T ~string](values []T) (string, error) {
-	encoded, err := json.Marshal(values)
+	encoded, err := json.Marshal(append([]T{}, values...))
 	if err != nil {
 		return "", errors.Errorf("encode ids: %w", err)
 	}
