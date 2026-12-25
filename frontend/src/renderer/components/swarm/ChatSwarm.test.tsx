@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { aoBridge } from "../../lib/bridge";
 import { setApiBaseUrl } from "../../lib/api-client";
 import { chatFixtureEmpty } from "../../lib/chat-fixture";
 import { sessionCanvasQueryKey } from "../../hooks/useSessionCanvas";
@@ -23,7 +24,7 @@ import { SwarmPanel } from "./SwarmPanel";
 import type { Swarm, SwarmWorker } from "./swarm-record";
 import { setSwarmOn, setSwarmWorkers, useSwarmStore } from "./swarm-request";
 import { useUiStore } from "../../stores/ui-store";
-import { peekSessionSearchReveal, resetSessionSearchReveals, subscribeSessionSearchReveal, takeSessionSearchReveal, type SessionSearchReveal } from "../../lib/session-search-reveal";
+import { peekSessionSearchReveal, requestSessionSearchReveal, resetSessionSearchReveals, subscribeSessionSearchReveal, takeSessionSearchReveal, type SessionSearchReveal } from "../../lib/session-search-reveal";
 
 const h = vi.hoisted(() => ({
 	daemon: {} as SwarmDaemon,
@@ -88,7 +89,7 @@ vi.mock("../../hooks/useWorkspaceQuery", async (original) => {
 	};
 	return {
 		...await original<typeof import("../../hooks/useWorkspaceQuery")>(),
-		useWorkspaceQuery: () => ({ data: useSyncExternalStore(subscribe, () => h.workspaces) }),
+		useWorkspaceQuery: () => ({ data: useSyncExternalStore(subscribe, () => h.workspaces), isSuccess: true }),
 		useRemoteWorkspaces: () => ({ data: [] }),
 	};
 });
@@ -1370,7 +1371,7 @@ describe("a chat's recorded swarms", () => {
 	it("shows a finished swarm's answer and files after the goal, and no status line", async () => {
 		shown(record({
 			state: "done", endedAt: "2026-01-01T01:00:00Z", result: "Both titles wrap now.",
-			workers: [started("w1", { state: "finished", files: ["/data/artifacts/w1/notes.md"] }), started("w2", { state: "finished", reused: true, files: ["/data/artifacts/w2/other.md"] })],
+			workers: [started("w1", { state: "finished", files: ["notes.md"] }), started("w2", { state: "finished", reused: true, files: ["other.md"] })],
 		}));
 
 		const result = await screen.findByTestId("swarm-result");
@@ -1522,6 +1523,167 @@ describe("a chat's recorded swarms", () => {
 
 			await reached();
 		}, 10_000);
+	});
+
+	// The orchestrator's own chat, or the one that got the goal: the goal is a message there.
+	describe("in the chat that got the goal", () => {
+		type Item = ConversationSnapshot["items"][number];
+		const message = (id: string, over: Record<string, unknown>) =>
+			({ kind: "message", id, turnId: "turn-goal", role: "user", origin: "human", streaming: false, text: "", sequence: 1, revision: 0, createdAt: "2026-01-01T00:00:00Z", ...over }) as Item;
+		const goal = (over: Record<string, unknown> = {}) => message("goal-message", { clientMessageId: "ao-task-1", text: SENT, ...over });
+		const answer = (id: string, text: string, over: Record<string, unknown> = {}) =>
+			message(id, { turnId: "turn-wake", role: "assistant", origin: "agent", text, sequence: 3, createdAt: "2026-01-01T00:50:00Z", ...over });
+		const chat = (...items: Item[]) => ({ turns: [turn("turn-goal", "completed"), turn("turn-wake", "completed")], items, latestSequence: Math.max(0, ...items.map((item) => item.sequence)) });
+		const row = (id: string) => document.querySelector<HTMLElement>(`[data-chat-message-id="${id}"]`)!;
+		const goalRow = () => row("goal-message");
+		const rowSays = (text: string | RegExp, id = "goal-message") => waitFor(() => expect(row(id)).toHaveTextContent(text));
+		const opened = (swarm: Swarm | undefined, ...items: Item[]) => {
+			h.daemon.swarms = swarm ? [swarm] : [];
+			h.snapshot = chat(...items);
+			h.workspaces = project([orchestrator, worker, session("w1", { title: "Keyboard review" })]);
+			return renderChat(orchestrator, { text: "" });
+		};
+		const done = record({
+			state: "done", endedAt: "2026-01-01T01:00:00Z", result: "Both titles wrap now.",
+			workers: [started("w1", { state: "finished", files: ["notes.md"] }), started("w2", { state: "finished", reused: true, files: ["other.md"] })],
+		});
+
+		it("draws the goal as a swarm in its own message row, copying what was sent", async () => {
+			const { user } = opened(record(), goal());
+
+			await rowSays("Waiting for workers…");
+			expect(goalRow()).toHaveTextContent("Swarm");
+			expect(goalRow()).toHaveTextContent("Fix long titles.");
+			expect(goalRow()).toHaveTextContent("Claude Code · Review the keyboard");
+			expect(goalRow()).toHaveTextContent("Codex · Add a test for long titles");
+			expect(goalRow()).not.toHaveTextContent("Requested workers");
+			expect(cards()).toHaveLength(0);
+
+			const copied = vi.spyOn(aoBridge.clipboard, "writeText").mockResolvedValue(undefined);
+			await user.click(within(goalRow()).getByRole("button", { name: "Copy user message" }));
+			expect(copied).toHaveBeenCalledWith(SENT);
+			copied.mockRestore();
+		});
+
+		it.each([["a goal sent there from another chat", {}], ["a goal from New task", { startedInSessionId: undefined, startedFrom: "new_task" as const }]])(
+			"says Swarm started and opens the panel from %s",
+			async (_from, over) => {
+				const { user } = opened(record({ ...over, workers: [started("w1")] }), goal());
+				await rowSays("Swarm started");
+				expect(goalRow()).not.toHaveTextContent("Review the keyboard");
+
+				await user.click(within(goalRow()).getByRole("button", { name: "View swarm" }));
+
+				expect(useUiStore.getState().inspectorSessions[orchestrator.id]).toMatchObject({ view: "swarm", isOpen: true });
+			},
+		);
+
+		it("puts the workers' files under the answer it already holds, with no second answer", async () => {
+			const { user } = opened(done, goal(), answer("first-reply", "Starting the workers.", { turnId: "turn-goal", sequence: 2, createdAt: "2026-01-01T00:00:10Z" }), answer("answer-message", "Both titles wrap now."));
+
+			await rowSays("notes.md", "answer-message");
+			expect(row("answer-message")).not.toHaveTextContent("other.md");
+			expect(row("first-reply")).not.toHaveTextContent("notes.md");
+			expect(screen.getAllByText("Both titles wrap now.")).toHaveLength(1);
+			expect(screen.queryByTestId("swarm-result")).not.toBeInTheDocument();
+			expect(screen.queryByText("Project orchestrator")).not.toBeInTheDocument();
+			expect(goalRow()).not.toHaveTextContent("Swarm started");
+
+			await user.click(within(row("answer-message")).getByRole("button", { name: "Open" }));
+
+			await waitFor(() => expect(h.navigate).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: "w1" }) })));
+		});
+
+		it("keeps each of two goals' rows and files to itself, though their answers read the same", async () => {
+			const second = record({
+				id: "sw2", clientMessageId: "ao-task-2", turnId: "turn-goal-2", goal: "Count the pages.", state: "done",
+				requestedAt: "2026-01-01T02:00:00Z", endedAt: "2026-01-01T03:00:00Z", result: "Done.",
+				workers: [started("w2", { state: "finished", files: ["pages.md"] })],
+			});
+			h.daemon.swarms = [second, record({ ...done, result: "Done." })];
+			h.snapshot = chat(
+				goal(), answer("answer-message", "Done."),
+				message("goal-2", { turnId: "turn-goal-2", clientMessageId: "ao-task-2", text: "Count the pages.", sequence: 4, createdAt: "2026-01-01T02:00:00Z" }),
+				answer("answer-2", "Done.", { turnId: "turn-goal-2", sequence: 5, createdAt: "2026-01-01T02:30:00Z" }),
+			);
+			h.workspaces = project([orchestrator, worker]);
+			renderChat(orchestrator, { text: "" });
+
+			await rowSays("notes.md", "answer-message");
+			await rowSays("pages.md", "answer-2");
+			expect(row("answer-message")).not.toHaveTextContent("pages.md");
+			expect(row("answer-2")).not.toHaveTextContent("notes.md");
+			expect(goalRow()).toHaveTextContent("Fix long titles.");
+			expect(row("goal-2")).toHaveTextContent("Swarm");
+		});
+
+		it("says on a queued goal what was asked, not how it was sent", async () => {
+			h.daemon.swarms = [record()];
+			h.snapshot = { turns: [turn("busy", "running"), turn("turn-goal", "queued")], items: [goal()] };
+			renderChat(orchestrator, { text: "" });
+
+			const queued = () => document.querySelector<HTMLElement>(".queue-dock-row-content")!;
+			await waitFor(() => expect(queued()).toHaveTextContent("Swarm"));
+			expect(queued()).toHaveTextContent("Fix long titles.");
+			expect(queued()).not.toHaveTextContent("Requested workers");
+			expect(goalRow()).toBeNull();
+			expect(cards()).toHaveLength(0);
+		});
+
+		it("draws a goal loaded from further back as a swarm, and a request to show it reaches that row", async () => {
+			h.reveals = true;
+			h.daemon.swarms = [record()];
+			h.snapshot = { turns: [turn("late", "completed")], items: [{ ...userMessage("late", "A later question."), sequence: 40, createdAt: "2026-01-02T00:00:00Z" }], latestSequence: 40, oldestSequence: 40 };
+			h.older = [goal()];
+			renderChat(orchestrator, { text: "" });
+			await settle();
+			expect(cards()).toHaveLength(0);
+
+			act(() => requestSessionSearchReveal(orchestrator.id, { messageId: "goal-message", text: "" }));
+
+			await waitFor(() => expect(goalRow().querySelector("[data-chat-message-body]")).toHaveClass("chat-annotation-target"));
+			await rowSays("Waiting for workers…");
+			expect(goalRow()).not.toHaveTextContent("Requested workers");
+		});
+
+		it("draws a goal sent from this chat as a swarm before the record is read, and once only", async () => {
+			const { user, show } = renderChat(orchestrator);
+			await startedSwarm(user, orchestrator);
+			const id = useSwarmStore.getState().sent[`local:proj-1:${orchestrator.id}`]![0]!.clientMessageId;
+			expect(cards()).toHaveLength(1);
+
+			h.snapshot = chat(goal({ clientMessageId: id, text: GOAL }));
+			show(orchestrator);
+
+			expect(goalRow()).toHaveTextContent("Swarm");
+			expect(cards()).toHaveLength(0);
+		});
+
+		it("reads the record again when a goal arrives in the open chat", async () => {
+			const { show } = opened(undefined);
+			await settle();
+
+			h.daemon.swarms = [record()];
+			h.snapshot = chat(goal());
+			show(orchestrator);
+
+			await rowSays("Waiting for workers…");
+		});
+
+		it.each([
+			["a swarm no person started", () => opened(record({ startedInSessionId: undefined }), goal())],
+			["a service without the record", () => {
+				h.daemon.recordRoute = "gone";
+				return opened(record(), goal());
+			}],
+		])("leaves the message as it was for %s", async (_case, open) => {
+			open();
+			await settle();
+
+			expect(goalRow()).toHaveTextContent("Requested workers");
+			expect(goalRow()).not.toHaveTextContent("Swarm");
+			expect(screen.queryByRole("button", { name: "View swarm" })).not.toBeInTheDocument();
+		});
 	});
 });
 

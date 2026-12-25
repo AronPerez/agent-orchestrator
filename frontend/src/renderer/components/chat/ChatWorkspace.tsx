@@ -280,10 +280,11 @@ import { aoActionName, dropRepeatedTerminations, isFailedSpawn, isOrdinaryActivi
 import { isFailedCall } from "./activity-command";
 import { TurnPlan } from "./TurnPlan";
 import { ComposerModeItems, TurnSettingsBar, type ApprovalModeLimits } from "./TurnSettingsBar";
-import { SwarmBoxContext, type SwarmBox, type SwarmCardView } from "../swarm/SwarmBoxContext";
+import { SwarmBoxContext, SwarmRowsContext, type SwarmBox, type SwarmCardView } from "../swarm/SwarmBoxContext";
 import { SwarmCard } from "../swarm/SwarmCard";
-import { SwarmResult } from "../swarm/SwarmChatViews";
+import { SwarmFiles, SwarmResult } from "../swarm/SwarmChatViews";
 import { swarmResultId } from "../swarm/openSwarm";
+import { useSwarmRows } from "../swarm/useSwarmRows";
 import { ElicitationDock, ElicitationHistory } from "./ElicitationDock";
 import { BotQuestion, BotQuestionCard, cardQuestions } from "./BotQuestionCard";
 import { useBotCall } from "./BotWorkingBubble";
@@ -2800,6 +2801,7 @@ function ChatWorkspaceContent({
 	const ownSwarmBox = swarmBox?.draftSessionId === draftScope.sessionId ? swarmBox : undefined;
 	const swarmCards = ownSwarmBox?.cards ?? NO_SWARM_CARDS;
 	const swarmResults = ownSwarmBox?.results ?? NO_SWARM_RESULTS;
+	const swarmRows = useSwarmRows(ownSwarmBox, snapshot.items);
 	const conversationEmpty = !openedDocked && !arrivingWithHistory && !hasVisibleItems && !turn && !limitedTurn && (localEchos?.length ?? 0) === 0 && swarmCards.length === 0 && (!hasStartup || sessionRole === "orchestrator");
 	// With comments, the composer keeps the messages' column (the Timeline's), whose margin holds their icons.
 	const commentColumn = Boolean(useContext(CommentMarkersContext));
@@ -3086,6 +3088,7 @@ function ChatWorkspaceContent({
  <BotReactions.Provider value={visibleReactions}>
  <BotMessageAction.Provider value={botActionsEnabled ? actOnBotMessage : undefined}>
  <FileAnnotationContext.Provider value={fileAnnotationContext}>
+ <SwarmRowsContext.Provider value={swarmRows}>
 		<section
 			ref={surfaceRef}
 			data-chat-find-scope=""
@@ -3605,6 +3608,7 @@ function ChatWorkspaceContent({
 				onClose={() => setConfirming(undefined)}
 			/>
 		</section>
+ </SwarmRowsContext.Provider>
  </FileAnnotationContext.Provider>
  </BotMessageAction.Provider>
  </BotReactions.Provider>
@@ -8902,10 +8906,13 @@ const TimelineItem = memo(function TimelineItem({
 }) {
 	// A bot's chat (drawn as bubbles) offers no Edit on the user's messages.
 	const bubbleChat = useContext(BubbleReplies);
+	const swarmRows = useContext(SwarmRowsContext);
 	if (item.kind === "message") {
 		if (item.id.startsWith("swarm:") && item.clientMessageId) return <SwarmCard id={item.clientMessageId} />;
 		if (item.id.startsWith(swarmResultId(""))) return <SwarmResult id={item.id.slice(swarmResultId("").length)} />;
 		if (item.role === "assistant") {
+			// A swarm's answer to a goal this chat got: its workers' files go under it.
+			const made = swarmRows?.files.get(item.id);
 			return (
 				<CommentTarget finished={!item.streaming && !live} kind="agent_message" sequence={item.sequence} text={item.text}>
 					<AssistantMessage
@@ -8914,7 +8921,7 @@ const TimelineItem = memo(function TimelineItem({
 						live={live}
 						onRollback={onRollback}
 						rollbackDisabled={rollbackDisabled}
-						beforeActions={beforeActions}
+						beforeActions={made ? <>{beforeActions}<SwarmFiles swarm={made.swarm} hostId={made.hostId} /></> : beforeActions}
 						retry={retry}
 					/>
 				</CommentTarget>
@@ -8968,6 +8975,7 @@ const TimelineItem = memo(function TimelineItem({
 					activateBranchError={activateBranchError}
 					onSelectAnnotation={onSelectAnnotation}
 					status={status}
+					swarm={item.clientMessageId ? swarmRows?.goals?.get(item.clientMessageId) : undefined}
 				/>
 				</CommentTarget>
 			);

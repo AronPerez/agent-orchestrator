@@ -5,7 +5,7 @@ import { panelTabId } from "../../lib/dock-panels";
 import { activatePRTab, isPRTabOpen } from "../../lib/pr-tabs";
 import { requestSessionSearchReveal } from "../../lib/session-search-reveal";
 import { useUiStore } from "../../stores/ui-store";
-import type { Swarm } from "./swarm-record";
+import { findSwarmAnswer, type Swarm } from "./swarm-record";
 import { forgetAwaitedSwarm, useSwarmStore } from "./swarm-request";
 
 /** The chat row that holds a swarm's answer, where the chat did not get the goal itself. */
@@ -32,7 +32,7 @@ async function findAnswer(swarm: Swarm, sessionId: string, hostId?: HostId): Pro
 			params: { path: { sessionId }, query: { limit: 200, beforeSequence } },
 		});
 		if (!data) return undefined;
-		const answer = data.messages.findLast((message) => message.turnId === swarm.turnId && message.role === "assistant");
+		const answer = findSwarmAnswer(swarm, data.messages);
 		if (answer) return answer.id;
 		const older = data.oldestSequence;
 		// Also stops a chat that would hand out the same page again.

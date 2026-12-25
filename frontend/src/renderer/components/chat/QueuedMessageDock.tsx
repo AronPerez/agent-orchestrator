@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import {
 	DndContext,
@@ -28,6 +28,9 @@ import { useSentAttachmentPreview } from "../../lib/sent-attachment-previews";
 import { withoutAnnotationPlaceholder } from "./ChatTimelineItems";
 import { parseBrowserAnnotationMessage, type ParsedBrowserAnnotationItem } from "../../../shared/browser-annotations";
 import { formatFileChatReference } from "../../../shared/file-annotations";
+import { recordedGoal } from "../swarm/swarm-record";
+import { SwarmRowsContext } from "../swarm/SwarmBoxContext";
+import { SwarmMark } from "../swarm/SwarmGoal";
 
 export type QueuedMessage = {
 	resetContext?: boolean;
@@ -208,6 +211,9 @@ function QueuedMessageRowContent({
 	const { body, attachments } = annotations
 		? { body: message.text, attachments: [] as string[] }
 		: stagedAttachmentParts(withoutAnnotationPlaceholder(message.text, references.length));
+	const swarmRows = useContext(SwarmRowsContext);
+	// A swarm's goal reads as one here too, without the list of workers sent with it.
+	const swarmGoal = Boolean(message.clientMessageId && swarmRows?.goals?.has(message.clientMessageId));
 	const images = attachments.filter((path) => IMAGE_ATTACHMENT_PATH.test(path));
 	const originalNames = readAttachmentNames();
 	const imageLabel = (index: number) => t("chat.image.numbered", { index });
@@ -215,7 +221,7 @@ function QueuedMessageRowContent({
 	const fileNames = attachments
 		.filter((path) => !images.includes(path))
 		.map((path) => originalNames[path] ?? attachmentName(path));
-	const typed = labelInlineImages(body, images, imageLabel);
+	const typed = labelInlineImages(swarmGoal ? recordedGoal(body).text : body, images, imageLabel);
 	// Without a way to read the files (a remote host offline), images read as their names.
 	const imageSource = images.length > 0 && attachmentSource && attachmentSource.apiBaseUrl !== null
 		? { sessionId: attachmentSource.sessionId, apiBaseUrl: attachmentSource.apiBaseUrl }
@@ -255,6 +261,7 @@ function QueuedMessageRowContent({
 				className="size-icon-xs shrink-0 text-passive"
 			/>
 			<div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+				{swarmGoal ? <div className="shrink-0"><SwarmMark /></div> : null}
 				{imageSource ? (
 					<span className="flex shrink-0 items-center gap-1" data-testid="queued-message-images">
 						{images.slice(0, ROW_IMAGE_LIMIT).map((path) => (

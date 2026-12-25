@@ -192,6 +192,24 @@ export function recordedGoal(goal: string): { text: string; workers: { agent: st
 	return { text: body.slice(0, at).trim(), workers };
 }
 
+/** The files a swarm's own workers made. A reused worker's may be from other work. */
+export function swarmFiles(swarm: Swarm): { sessionId: string; path: string }[] {
+	return swarm.workers.flatMap(({ sessionId, reused, files = [] }) =>
+		reused || !sessionId ? [] : files.map((path) => ({ sessionId, path })));
+}
+
+/** The message a record's answer was read from: the last reply of the goal, in whichever of its turns. */
+export function findSwarmAnswer<T extends { role: string; text: string; createdAt: string }>(swarm: Swarm, messages: readonly T[]): T | undefined {
+	if (!swarm.result) return undefined;
+	const asked = Date.parse(swarm.requestedAt);
+	const ended = swarm.endedAt ? Date.parse(swarm.endedAt) : Infinity;
+	return messages.findLast((message) => {
+		if (message.role !== "assistant" || message.text !== swarm.result) return false;
+		const at = Date.parse(message.createdAt);
+		return at >= asked && at <= ended;
+	});
+}
+
 /** What a settled swarm has to say in the chat. */
 export function swarmAnswer(swarm: Swarm): string | undefined {
 	if (swarm.state === "done") return swarm.result || undefined;

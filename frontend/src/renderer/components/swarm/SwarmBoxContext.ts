@@ -18,6 +18,22 @@ export type SwarmCardView = {
 	footer?: ReactNode;
 };
 
+/** A goal drawn as a swarm in a message the chat holds itself. */
+export type SwarmGoalView = Pick<SwarmCardView, "workers" | "footer"> & {
+	/** The service's record of it, once read. */
+	swarm?: Swarm;
+	hostId?: string;
+};
+
+/**
+ * What a chat's message rows draw of its swarms: goals by delivery id, and the
+ * records whose files go under an answer, by that message's id.
+ */
+export const SwarmRowsContext = createContext<{
+	goals?: ReadonlyMap<string, SwarmGoalView>;
+	files: ReadonlyMap<string, { swarm: Swarm; hostId?: string }>;
+} | undefined>(undefined);
+
 /** A message box's Swarm mode. While it is on, Send hands the box to the project's orchestrator. */
 export type SwarmBox = {
 	/** The draft it belongs to: any other message box near by is left alone. */
@@ -46,6 +62,10 @@ export type SwarmBox = {
 	cards: SwarmCardView[];
 	/** The answers of settled swarms this chat started, from the swarm record. */
 	results?: { swarm: Swarm; hostId?: string }[];
+	/** By delivery id. Absent where the service keeps no swarm record. */
+	goals?: ReadonlyMap<string, SwarmGoalView>;
+	/** Reads the record again, for a message that may be a goal it has not listed. */
+	reread?: () => void;
 	/** The message box's way to this chat's swarm. */
 	entry?: ReactNode;
 	retry: () => void;

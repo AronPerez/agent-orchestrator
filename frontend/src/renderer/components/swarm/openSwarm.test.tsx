@@ -74,8 +74,11 @@ describe("the panel opening by itself", () => {
 });
 
 describe("View result in the chat that got the goal", () => {
-	const done = { id: "sw1", recipientSessionId: "chat", sentToSessionId: "chat", turnId: "turn-goal", requestedAt: "2026-01-02T00:00:00Z" } as Swarm;
-	const message = (id: string, turnId: string, createdAt: string) => ({ id, turnId, createdAt, role: "assistant" });
+	const done = {
+		id: "sw1", recipientSessionId: "chat", sentToSessionId: "chat", turnId: "turn-goal", state: "done",
+		requestedAt: "2026-01-02T00:00:00Z", endedAt: "2026-01-02T02:00:00Z", result: "Both titles wrap now.",
+	} as Swarm;
+	const message = (id: string, turnId: string, createdAt: string, text = "Looking.") => ({ id, turnId, createdAt, text, role: "assistant" });
 	const page = (messages: object[], oldestSequence: number, hasMoreBefore = true) => ({ data: { messages, oldestSequence, hasMoreBefore } });
 
 	beforeEach(() => {
@@ -85,11 +88,22 @@ describe("View result in the chat that got the goal", () => {
 
 	it("reads further back until it finds the answer", async () => {
 		read.mockResolvedValueOnce(page([message("later", "turn-9", "2026-01-03T00:00:00Z")], 50));
-		read.mockResolvedValueOnce(page([message("answer", "turn-goal", "2026-01-02T01:00:00Z")], 10));
+		read.mockResolvedValueOnce(page([message("answer", "turn-goal", "2026-01-02T01:00:00Z", done.result)], 10));
 
 		await viewSwarmResult(done, "chat");
 
 		expect(read.mock.calls.map(([, options]) => options.params.query)).toEqual([{ limit: 200 }, { limit: 200, beforeSequence: 50 }]);
+		expect(peekSessionSearchReveal("chat")).toMatchObject({ messageId: "answer" });
+	});
+
+	it("goes to the goal's last reply, given in a later turn", async () => {
+		read.mockResolvedValue(page([
+			message("first", "turn-goal", "2026-01-02T00:00:10Z"),
+			message("answer", "turn-wake", "2026-01-02T01:00:00Z", done.result),
+		], 1, false));
+
+		await viewSwarmResult(done, "chat");
+
 		expect(peekSessionSearchReveal("chat")).toMatchObject({ messageId: "answer" });
 	});
 

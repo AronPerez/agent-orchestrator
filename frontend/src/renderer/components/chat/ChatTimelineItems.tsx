@@ -162,6 +162,9 @@ import { HighlightedCode } from "./HighlightedCode";
 import { ProviderMark } from "./ProviderMark";
 import { BotMessageAction, BotMessageActions, BotReactionMarker, BotReplyPreview, ChatBotIdentity, REPLY_PREFIX } from "./BotMessageActions";
 import { CopyButton } from "./CopyButton";
+import { recordedGoal } from "../swarm/swarm-record";
+import type { SwarmGoalView } from "../swarm/SwarmBoxContext";
+import { SwarmAskedWorkers, SwarmMark } from "../swarm/SwarmGoal";
 import { CHAT_BOX_CLASS, ChatBoxHeader } from "./ChatBox";
 import { FileDiffCard, FileReadCard, fileCardPath, readFileLines } from "./ChatFileCard";
 import { ChatFileIcon } from "./ChatFileIcon";
@@ -1889,8 +1892,11 @@ export function HumanMessage({
 	activateBranchError,
 	onSelectAnnotation,
 	status,
+	swarm,
 }: {
 	message: ConversationMessage;
+	/** Set where this message is a swarm's goal: its mark, the workers asked for and how it stands. */
+	swarm?: SwarmGoalView;
 	/** The staged paths are relative to this session's workspace. */
 	sessionId: string;
 	/** The live daemon origin; passed by the timeline so daemon restarts refresh images. */
@@ -2103,20 +2109,24 @@ export function HumanMessage({
 							className={cn(humanBubbleClass(queued), animateIn && "chat-human-message-enter")}
 							ref={besideBubble ? tightBubbleRef : undefined}
 						>
+							{swarm ? <div className="mb-1.25"><SwarmMark /></div> : null}
 							<CollapsibleHumanBody stateKey={visibleMessageText}>
 								{body ? (
 									<div data-chat-message-body="" className={USER_BODY_CLASS} onCopy={(event) => copyWholeMessageAsTyped(event, body)}>
 										<UserMarkdown
-											text={body}
+											// The list of workers is for the orchestrator: its rows stand under the goal.
+											text={swarm ? recordedGoal(body).text : body}
 											renderText={renderText}
 										/>
 									</div>
 								) : null}
 							</CollapsibleHumanBody>
+							{swarm ? <SwarmAskedWorkers workers={swarm.workers} /> : null}
 						</div>
 						</BubbleMenu>
 						</div>
 					) : null}
+					{swarm?.footer}
 				</>
 			)}
 			{editing || (besideBubble && !status && !(branchPoint && onActivateBranch)) ? null : (

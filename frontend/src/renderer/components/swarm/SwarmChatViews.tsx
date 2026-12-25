@@ -11,7 +11,7 @@ import { formatResetTime, UsageLimitMarker } from "../chat/UsageLimitNotice";
 import { SessionMarkerIcon } from "../SessionMarkerGlyph";
 import { Button } from "../ui/button";
 import { openSwarmPanel, swarmResultId, viewSwarmResult } from "./openSwarm";
-import { swarmAnswer, swarmCardState, type Swarm } from "./swarm-record";
+import { swarmAnswer, swarmCardState, swarmFiles, type Swarm } from "./swarm-record";
 import { SwarmBoxContext } from "./SwarmBoxContext";
 import { useHostSessions, useSwarmStatus } from "./useSwarmRecords";
 
@@ -117,11 +117,6 @@ export function SwarmResult({ id }: { id: string }) {
 function SwarmAnswer({ swarm, hostId }: Props) {
 	const { t } = useTranslation();
 	const orchestrator = useHostSessions(hostId).get(swarm.recipientSessionId);
-	const openLink = useSessionLinkNavigation(hostId);
-	// A reused worker's files may be from other work.
-	const files = swarm.workers.flatMap((worker) =>
-		worker.reused || !worker.sessionId ? [] : (worker.files ?? []).map((path) => ({ sessionId: worker.sessionId!, path })),
-	);
 	return (
 		<div className="flex min-w-0 flex-col gap-2 text-sm text-foreground" data-testid="swarm-result" data-chat-focus-id={swarmResultId(swarm.id)}>
 			<p className="flex items-center gap-2 font-medium">
@@ -129,19 +124,28 @@ function SwarmAnswer({ swarm, hostId }: Props) {
 				{t("swarm.orchestrator")}
 			</p>
 			<ChatMarkdown text={swarmAnswer(swarm) ?? ""} />
-			{files.length > 0 ? (
-				<ul className="flex flex-col gap-1 border-t border-border pt-2">
-					{files.map(({ sessionId, path }) => (
-						<li key={`${sessionId}/${path}`} className="flex min-w-0 items-center gap-2">
-							<FileText aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground" />
-							<span className="min-w-0 flex-1 truncate font-medium" title={path}>{path.slice(path.lastIndexOf("/") + 1)}</span>
-							<Button type="button" variant="secondary" size="sm" onClick={() => openLink(artifactLink(swarm.projectId, sessionId, path))}>
-								{t("swarm.open")}
-							</Button>
-						</li>
-					))}
-				</ul>
-			) : null}
+			<SwarmFiles swarm={swarm} hostId={hostId} />
 		</div>
+	);
+}
+
+/** The files a swarm's workers made, under its answer. */
+export function SwarmFiles({ swarm, hostId }: Props) {
+	const { t } = useTranslation();
+	const openLink = useSessionLinkNavigation(hostId);
+	const files = swarmFiles(swarm);
+	if (files.length === 0) return null;
+	return (
+		<ul className="flex flex-col gap-1 border-t border-border pt-2">
+			{files.map(({ sessionId, path }) => (
+				<li key={`${sessionId}/${path}`} className="flex min-w-0 items-center gap-2">
+					<FileText aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground" />
+					<span className="min-w-0 flex-1 truncate font-medium" title={path}>{path.slice(path.lastIndexOf("/") + 1)}</span>
+					<Button type="button" variant="secondary" size="sm" onClick={() => openLink(artifactLink(swarm.projectId, sessionId, path))}>
+						{t("swarm.open")}
+					</Button>
+				</li>
+			))}
+		</ul>
 	);
 }

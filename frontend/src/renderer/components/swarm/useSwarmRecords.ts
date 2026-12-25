@@ -88,7 +88,7 @@ export function useChatSwarm({ hostId, projectId, sessionId, enabled }: { hostId
 		if (enabled && sent > 0) void refetch();
 	}, [enabled, sent, refetch]);
 	const swarm = useMemo(() => (query.data ? chatSwarm(query.data, sessionId) : undefined), [query.data, sessionId]);
-	return { swarm, swarms: query.data ?? NO_SWARMS, isPending: enabled && query.isPending, refetch };
+	return { swarm, swarms: query.data ?? NO_SWARMS, unrecorded: query.data === null, isPending: enabled && query.isPending, refetch };
 }
 
 /** The sessions of one computer, by id. */
