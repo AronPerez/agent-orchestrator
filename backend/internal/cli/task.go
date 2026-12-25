@@ -1960,8 +1960,8 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 		// follow-up waits behind it. Preferring it keeps a pending approval on
 		// it visible as needs_input instead of hiding it behind "queued".
 		var goals []int
-		for i, turn := range conv.Turns {
-			if !conv.onlyAnswers(turn.ID) {
+		for i := range conv.Turns {
+			if !conv.onlyAnswers(i) {
 				goals = append(goals, i)
 			}
 		}
@@ -1969,9 +1969,7 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 			goals = []int{len(conv.Turns) - 1}
 		}
 		idx = conv.currentTurn(goals)
-		// A late answer not yet acted on to the end is the work of the goal that
-		// asked, however many turns ended since.
-		if goal, ok := conv.answeredGoal(); ok && conv.Turns[idx].State != "running" {
+		if goal, ok := conv.standIn(idx); ok {
 			idx = goal
 		}
 	case len(conv.Turns) > 0 && !conv.HasMoreBefore:
@@ -2075,12 +2073,8 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 	// an earlier, failed attempt is stale. The session-wide activity state is
 	// not used here, since it is read before the conversation and can describe
 	// another turn.
-	if turn.State == "running" {
-		for _, act := range conv.Activities {
-			if (act.ActivityKind == "approval" || act.ActivityKind == "user_input") && act.Status == "pending" && act.TurnID == turn.ID {
-				return eval(taskStatusNeedsInput, taskReasonAsking)
-			}
-		}
+	if turn.State == "running" && conv.waitsForUser(turn.ID) {
+		return eval(taskStatusNeedsInput, taskReasonAsking)
 	}
 
 	switch turn.State {

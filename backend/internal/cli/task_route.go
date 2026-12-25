@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -116,7 +115,7 @@ func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string
 }
 
 func (conv *taskConversation) latestTaskTurn() string {
-	latest := ""
+	latest := -1
 	for i := len(conv.Turns) - 1; i >= 0; i-- {
 		if !conv.isGoalTurn(i) {
 			continue
@@ -124,29 +123,17 @@ func (conv *taskConversation) latestTaskTurn() string {
 		if conv.Turns[i].State == "running" {
 			return conv.Turns[i].ID
 		}
-		if latest == "" {
-			latest = conv.Turns[i].ID
+		if latest < 0 {
+			latest = i
 		}
 	}
-	// No goal's own turn runs: a late answer may still be acted on for one.
-	if goal, ok := conv.answeredGoal(); ok && conv.isGoalTurn(goal) {
-		return conv.Turns[goal].ID
+	if latest < 0 {
+		return ""
 	}
-	return latest
-}
-
-// isGoalTurn reports a turn that was not sent only worker reports and answers.
-// A retry is judged by the turn it retried.
-func (conv *taskConversation) isGoalTurn(i int) bool {
-	sent := conv.unretried(conv.Turns[i].ID)
-	notAGoal, asked := true, false
-	for _, msg := range conv.Messages {
-		if msg.TurnID == sent && msg.Role == "user" {
-			asked = true
-			notAGoal = notAGoal && (strings.HasPrefix(msg.ClientMessageID, reportDeliveryPrefix) || conv.isAnswer(msg))
-		}
+	if goal, ok := conv.standIn(latest); ok {
+		latest = goal
 	}
-	return !asked || !notAGoal
+	return conv.Turns[latest].ID
 }
 
 func (c *commandContext) observeTaskRoute(ctx context.Context, id taskID) (taskObservation, bool) {

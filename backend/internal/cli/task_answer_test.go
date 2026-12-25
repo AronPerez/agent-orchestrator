@@ -106,11 +106,13 @@ func TestTaskStatusCountsTheTurnALateAnswerStarts(t *testing.T) {
 		}
 		return got
 	}
+	// ledger holds the team requests, as the daemon hands them to a status read.
+	var ledger domain.StaffingReader
 	// record is what the swarm record reads, with no turnless reader.
 	record := func(goal string) domain.TaskStatus {
 		t.Helper()
 		bare := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+string(boss.ID)+"/task", nil)
-		got, err := daemonTaskStatus(bare, router, string(boss.ID), goal, nil, nil, nil)
+		got, err := daemonTaskStatus(bare, router, string(boss.ID), goal, ledger, nil, nil)
 		must(err)
 		return got
 	}
@@ -253,11 +255,12 @@ func TestTaskStatusCountsTheTurnALateAnswerStarts(t *testing.T) {
 	latest := func(step string, rec domain.SessionRecord, goal, status string) {
 		t.Helper()
 		bare := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+string(rec.ID)+"/task", nil)
-		got, err := daemonTaskStatus(bare, router, string(rec.ID), "latest", nil, nil, nil)
+		got, err := daemonTaskStatus(bare, router, string(rec.ID), "latest", ledger, nil, nil)
 		must(err)
 		if got.TaskID != string(rec.ID)+":"+goal || got.Status != status {
 			t.Errorf("%s: latest task = %s %s (%s), want %s of %s", step, got.TaskID, got.Status, got.Reason, status, goal)
 		}
+		local.ledger = ledger
 		if own := local.observeTask(ctx, taskID{session: string(rec.ID), latest: true}).result; own.Status != status {
 			t.Errorf("%s: latest task read in the CLI = %s (%s), want %s", step, own.Status, own.Reason, status)
 		}
@@ -321,7 +324,83 @@ func TestTaskStatusCountsTheTurnALateAnswerStarts(t *testing.T) {
 	completed("m")
 	reply("ao-ask-report", "answer-report", 0)
 	run("answer-report")
-	if got := record("latest"); got.TaskID != string(boss.ID)+":m" {
-		t.Errorf("a report's question answered late: latest task = %s, want the newest goal", got.TaskID)
+	latest("a report's question answered late leaves the newest goal", boss, "m", taskStatusDone)
+	completed("answer-report")
+
+	// Two late answers at once: the one being acted on is the latest task.
+	turn(boss, bossConv, "p")
+	ask("", "ao-ask-p")
+	completed("p")
+	turn(boss, bossConv, "q")
+	ask("", "ao-ask-q")
+	ask("", "ao-ask-q2")
+	completed("q")
+	reply("ao-ask-p", "answer-p", 0)
+	reply("ao-ask-q", "answer-q", 0)
+	run("answer-p")
+	latest("one answer runs and one waits", boss, "p", taskStatusRunning)
+	want("one answer runs and one waits", "q", taskStatusQueued)
+	completed("answer-p")
+	latest("the other answer waits", boss, "q", taskStatusQueued)
+	reply("ao-ask-q2", "answer-q2", 0)
+	run("answer-q")
+	want("one of its answers runs and one waits", "q", taskStatusRunning)
+	completed("answer-q")
+	want("the second of its answers waits", "q", taskStatusQueued)
+	run("answer-q2")
+	completed("answer-q2")
+	want("both acted on", "q", taskStatusDone)
+
+	// A newer goal that waits its turn is not hidden behind an earlier answer,
+	// unless the answer's turn waits for the user.
+	turn(boss, bossConv, "r")
+	ask("", "ao-ask-r")
+	completed("r")
+	reply("ao-ask-r", "answer-r", 0)
+	queue(boss, bossConv, "s", "", "")
+	latest("a newer goal waits behind a waiting answer", boss, "s", taskStatusQueued)
+	run("answer-r")
+	latest("a newer goal waits behind a running answer", boss, "s", taskStatusQueued)
+	want("its answer is acted on", "r", taskStatusRunning)
+	must(store.UpsertActivity(ctx, bossConv.ID, "provider-answer-r", domain.ConversationActivity{
+		ID: "may-i", ProviderItemID: "may-i", RequestID: "may-i", Kind: domain.ActivityKindApproval,
+		Status: domain.ActivityStatusPending, Summary: "may I", Detail: []byte(`{}`),
+	}, tick()))
+	latest("the answer's turn asks for approval", boss, "r", taskStatusNeedsInput)
+	must(store.ResolveApproval(ctx, bossConv.ID, "may-i", `{}`, start))
+	completed("answer-r")
+	run("s")
+	latest("the newer goal runs", boss, "s", taskStatusRunning)
+	completed("s")
+
+	// A question asked in the turn that got a team answer is the goal's that
+	// asked for the team.
+	third, thirdConv := chat(domain.KindWorker)
+	ledger = func(context.Context, []string, []string) ([]domain.StaffingCall, error) {
+		return []domain.StaffingCall{{Call: domain.DecisionCall{
+			ID: "team", Choice: domain.DecisionChoiceOption, Option: 1,
+			StandingEntryID: "team-yes", Raised: domain.DecisionRaisedPayload{OwnerSessionID: boss.ID, OriginTurnID: "teamwork"},
+		}}}, nil
 	}
+	turn(boss, bossConv, "teamwork")
+	spawn("provider-teamwork", third)
+	turn(third, thirdConv, "third-work")
+	completed("third-work")
+	completed("teamwork")
+	queue(boss, bossConv, "team-answer", answerDeliveryPrefix+"team-yes", "")
+	run("team-answer")
+	ask("", "ao-ask-team")
+	completed("team-answer")
+	// A newer goal is done, so only the walk back through the team answer finds
+	// the goal that asked.
+	turn(boss, bossConv, "u")
+	completed("u")
+	reply("ao-ask-team", "team-late", 0)
+	run("team-late")
+	latest("a team answer's question is answered late", boss, "teamwork", taskStatusRunning)
+	if got := local.observeTask(ctx, taskID{session: string(boss.ID), latest: true}).result; !slices.Contains(got.SessionIDs, string(third.ID)) {
+		t.Errorf("after a team answer's question the CLI reads %v, want the goal's own worker", got.SessionIDs)
+	}
+	completed("team-late")
+	latest("and acted on", boss, "u", taskStatusDone)
 }

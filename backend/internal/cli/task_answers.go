@@ -2,6 +2,7 @@ package cli
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -43,62 +44,107 @@ func (conv *taskConversation) isAnswer(msg taskMessage) bool {
 	return asked != "" || conv.isTeamAnswer(msg)
 }
 
-// unretried returns the turn that the retries ending at turnID began from.
-func (conv *taskConversation) unretried(turnID string) string {
-	for i := conv.findTurn(turnID); i >= 0 && conv.Turns[i].RetryOfTurnID != ""; i = conv.findTurn(turnID) {
-		turnID = conv.Turns[i].RetryOfTurnID
+// sentTo returns the messages the turn at i was sent. A retry was sent what the
+// turn it retried was.
+func (conv *taskConversation) sentTo(i int) []taskMessage {
+	turnID := conv.Turns[i].ID
+	for at := i; at >= 0 && conv.Turns[at].RetryOfTurnID != ""; at = conv.findTurn(turnID) {
+		turnID = conv.Turns[at].RetryOfTurnID
 	}
-	return turnID
-}
-
-// onlyAnswers reports a turn sent nothing but answers, or a retry of one.
-func (conv *taskConversation) onlyAnswers(turnID string) bool {
-	found, sent := false, conv.unretried(turnID)
+	var sent []taskMessage
 	for _, msg := range conv.Messages {
-		if msg.TurnID == sent && msg.Role == "user" {
-			if !conv.isAnswer(msg) {
-				return false
-			}
-			found = true
+		if msg.TurnID == turnID && msg.Role == "user" {
+			sent = append(sent, msg)
 		}
 	}
-	return found
+	return sent
 }
 
-// askerOf returns the turn whose late question the turn at i answers, or -1.
+// onlyAnswers reports a turn sent nothing but answers.
+func (conv *taskConversation) onlyAnswers(i int) bool {
+	sent := conv.sentTo(i)
+	return len(sent) > 0 && !slices.ContainsFunc(sent, func(msg taskMessage) bool { return !conv.isAnswer(msg) })
+}
+
+// isGoalTurn reports a turn that was not sent only worker reports and answers.
+func (conv *taskConversation) isGoalTurn(i int) bool {
+	sent := conv.sentTo(i)
+	return len(sent) == 0 || slices.ContainsFunc(sent, func(msg taskMessage) bool {
+		return !strings.HasPrefix(msg.ClientMessageID, reportDeliveryPrefix) && !conv.isAnswer(msg)
+	})
+}
+
+// takesLateAnswer reports a turn that was sent the answer to a late question.
+func (conv *taskConversation) takesLateAnswer(i int) bool {
+	return slices.ContainsFunc(conv.sentTo(i), func(msg taskMessage) bool {
+		asked, _ := conv.askedIn(msg)
+		return asked != ""
+	})
+}
+
+// askerOf returns the turn whose late question or team request the turn at i
+// answers, or -1.
 func (conv *taskConversation) askerOf(i int) int {
-	sent := conv.unretried(conv.Turns[i].ID)
-	for _, msg := range conv.Messages {
-		if msg.TurnID != sent {
-			continue
-		}
+	for _, msg := range conv.sentTo(i) {
 		if asked, _ := conv.askedIn(msg); asked != "" {
 			return conv.findTurn(asked)
+		}
+		if call, ok := conv.teamCall(msg); ok {
+			return conv.findTurn(call.OriginTurnID)
 		}
 	}
 	return -1
 }
 
-// answeredGoal returns the goal that a late answer running, else waiting, is for:
-// the turn that asked, back through answers that asked again.
-func (conv *taskConversation) answeredGoal() (int, bool) {
+// answeredGoal returns the goal that a late answer running, else waiting, is
+// for, and the answer's turn. It is the turn that asked, back through any
+// answers that asked again.
+func (conv *taskConversation) answeredGoal() (goal, answer int, ok bool) {
 	for _, state := range []string{"running", "queued"} {
 		for i := len(conv.Turns) - 1; i >= 0; i-- {
-			if conv.Turns[i].State != state {
+			if conv.Turns[i].State != state || !conv.takesLateAnswer(i) {
 				continue
 			}
 			goal := i
-			for conv.onlyAnswers(conv.Turns[goal].ID) {
+			for conv.onlyAnswers(goal) {
 				asker := conv.askerOf(goal)
 				if asker < 0 {
 					break
 				}
 				goal = asker
 			}
-			if goal != i {
-				return goal, true
+			// A worker report's turn can ask too, and is no goal.
+			if conv.isGoalTurn(goal) {
+				return goal, i, true
 			}
 		}
 	}
-	return 0, false
+	return 0, 0, false
+}
+
+// standIn returns the goal a session's latest read takes instead of the turn at
+// latest, for a late answer not yet acted on. A turn that runs comes first, and
+// so does a newer one that waits to, unless the answer's turn waits for the
+// user, which only its own goal shows.
+func (conv *taskConversation) standIn(latest int) (int, bool) {
+	goal, answer, ok := conv.answeredGoal()
+	if !ok {
+		return 0, false
+	}
+	switch conv.Turns[latest].State {
+	case "running":
+		return 0, false
+	case "queued":
+		if !conv.waitsForUser(conv.Turns[answer].ID) {
+			return 0, false
+		}
+	}
+	return goal, true
+}
+
+// waitsForUser reports a turn with an approval or question of its own still open.
+func (conv *taskConversation) waitsForUser(turnID string) bool {
+	return slices.ContainsFunc(conv.Activities, func(act taskActivity) bool {
+		return (act.ActivityKind == "approval" || act.ActivityKind == "user_input") && act.Status == "pending" && act.TurnID == turnID
+	})
 }

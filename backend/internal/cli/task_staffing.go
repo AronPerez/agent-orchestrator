@@ -79,14 +79,24 @@ func linkedCallID(text string) string {
 // isTeamAnswer reports a message that carries the answer to a team request,
 // stale or not: it continues a goal and is never a new one.
 func (conv *taskConversation) isTeamAnswer(msg taskMessage) bool {
+	_, ok := conv.teamCall(msg)
+	return ok
+}
+
+// teamCall returns the team request whose answer msg carries.
+func (conv *taskConversation) teamCall(msg taskMessage) (taskStaffingCall, bool) {
 	entry, ok := answerEntry(msg)
 	if !ok {
-		return false
+		return taskStaffingCall{}, false
 	}
 	linked := linkedCallID(msg.Text)
-	return slices.ContainsFunc(conv.Staffing, func(call taskStaffingCall) bool {
+	i := slices.IndexFunc(conv.Staffing, func(call taskStaffingCall) bool {
 		return call.ID == linked || call.answeredBy(entry)
 	})
+	if i < 0 {
+		return taskStaffingCall{}, false
+	}
+	return conv.Staffing[i], true
 }
 
 // answerTurns returns the turns that carried an answer of call to the
