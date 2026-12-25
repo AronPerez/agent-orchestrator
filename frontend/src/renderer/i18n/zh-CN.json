@@ -4857,6 +4857,8 @@
 	"settings.project.autoReviewToggle": "Auto review PRs",
 	"settings.project.workersRequestReviewDescription": "When enabled, new workers start an Orchestrator review of their own PR once it is ready, and again after each fix. When disabled, workers ask before starting one.",
 	"settings.project.workersRequestReviewToggle": "Workers request a built-in review",
+	"settings.project.workerStartsDescription": "还允许它们更改队列和 Worker 定时计划，包括你的。",
+	"settings.project.workerStartsToggle": "Worker 可以启动 Worker",
 	"settings.project.browser": "浏览器",
 	"settings.project.browserStartDefault": "默认配置文件",
 	"settings.project.browserStartDescription": "临时浏览器以未登录状态启动，没有已保存的 Cookie 或登录信息，并在会话结束时清除。仅适用于新浏览器；已打开的浏览器保留其配置文件。",

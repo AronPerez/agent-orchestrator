@@ -10,7 +10,7 @@ function render(ui: ReactElement) {
 	return rtlRender(<TooltipProvider>{ui}</TooltipProvider>);
 }
 
-const { getMock, putMock, patchMock, postMock, navigateMock, closeSettingsMock, openGlobalSettingsMock, setOrchestratorReplacementErrorMock, captureOrchestratorReplacementFailureMock, ensureAgentReadinessMock, trackerIntakeGate, commitAttributionGate, modelVisibilityGate, defaultPermissionsGate, applySelectionMock } = vi.hoisted(() => ({
+const { getMock, putMock, patchMock, postMock, navigateMock, closeSettingsMock, openGlobalSettingsMock, setOrchestratorReplacementErrorMock, captureOrchestratorReplacementFailureMock, ensureAgentReadinessMock, trackerIntakeGate, commitAttributionGate, modelVisibilityGate, defaultPermissionsGate, workerStartsGate, applySelectionMock } = vi.hoisted(() => ({
 	applySelectionMock: vi.fn(),
 	getMock: vi.fn(),
 	putMock: vi.fn(),
@@ -26,6 +26,7 @@ const { getMock, putMock, patchMock, postMock, navigateMock, closeSettingsMock, 
 	commitAttributionGate: { enabled: false },
 	modelVisibilityGate: { disabledModels: [] as string[] },
 	defaultPermissionsGate: { claude: undefined as string | undefined },
+	workerStartsGate: { supported: undefined as boolean | undefined },
 }));
 
 vi.mock("../lib/apply-orchestrator-selection", async (importOriginal) => ({ ...await importOriginal<typeof import("../lib/apply-orchestrator-selection")>(), applyOrchestratorSelection: applySelectionMock }));
@@ -57,7 +58,7 @@ vi.mock("../lib/orchestrator-replacement-telemetry", () => ({
 }));
 
 vi.mock("../hooks/useSettings", () => ({
-	useSettings: () => ({ settings: { trackerIntakeEnabled: trackerIntakeGate.enabled, commitAttribution: commitAttributionGate.enabled, harnessDefaults: { codex: { disabledModels: modelVisibilityGate.disabledModels }, "claude-code": { permissions: defaultPermissionsGate.claude } } }, isLoading: false, error: undefined }),
+	useSettings: () => ({ settings: { trackerIntakeEnabled: trackerIntakeGate.enabled, commitAttribution: commitAttributionGate.enabled, harnessDefaults: { codex: { disabledModels: modelVisibilityGate.disabledModels }, "claude-code": { permissions: defaultPermissionsGate.claude } }, workerStartsSetting: workerStartsGate.supported }, isLoading: false, error: undefined }),
 }));
 
 vi.mock("../lib/api-client", () => ({
@@ -214,6 +215,7 @@ beforeEach(() => {
 	commitAttributionGate.enabled = false;
 	modelVisibilityGate.disabledModels = [];
 	defaultPermissionsGate.claude = undefined;
+	workerStartsGate.supported = true;
 	putMock.mockResolvedValue({ data: { project: {} }, error: undefined });
 	postMock.mockResolvedValue({
 		data: { orchestrator: { id: "proj-1-orch-2" } },
@@ -542,6 +544,48 @@ describe("ProjectSettingsForm", () => {
 			params: { path: { id: "shop" } },
 			body: expect.objectContaining({ config: expect.objectContaining({ digest: { enabled: true } }) }),
 		});
+	});
+
+	const workerStarts = "Workers can start workers";
+	const mockShop = (config: Record<string, unknown> = {}) =>
+		mockProject({
+			id: "shop", name: "shop-web", kind: "single_repo", path: "/repo/shop", repo: "", defaultBranch: "main",
+			config: { worker: { agent: "codex" }, orchestrator: { agent: "claude-code" }, sessionPrefix: "cook", ...config },
+		} as unknown as Parameters<typeof mockProject>[0]);
+	/** What the save sends over the wire, where an unset key is left out. */
+	const sentConfig = () => JSON.parse(JSON.stringify(putMock.mock.calls[0][1].body.config)) as Record<string, unknown>;
+
+	it.each([
+		["turns on", undefined, false, true],
+		["turns off", true, true, undefined],
+	])("in Orchestrator V2 %s workers starting workers", async (_name, stored, shown, sent) => {
+		mockShop({ workersMayStartWorkers: stored });
+		renderSettings("shop", undefined, "agents", true);
+
+		const toggle = await screen.findByRole("switch", { name: workerStarts });
+		expect(toggle).toHaveAttribute("aria-checked", String(shown));
+		await userEvent.click(toggle);
+		submitSettings();
+
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		expect(sentConfig().workersMayStartWorkers).toBe(sent);
+		expect(sentConfig()).toMatchObject({ sessionPrefix: "cook", worker: { agent: "codex" }, orchestrator: { agent: "claude-code" } });
+	});
+
+	it.each([
+		["project settings", false, true, true],
+		["a service without the setting", true, undefined, undefined],
+	])("offers no worker starts switch in %s, and a save keeps what was stored", async (_name, asOrchestrator, supported, stored) => {
+		workerStartsGate.supported = supported;
+		mockShop({ workersMayStartWorkers: stored });
+		renderSettings("shop", undefined, "agents", asOrchestrator);
+
+		await screen.findByRole("button", { name: "Worker agent" });
+		expect(screen.queryByRole("switch", { name: workerStarts })).not.toBeInTheDocument();
+		submitSettings();
+
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		expect(sentConfig().workersMayStartWorkers).toBe(stored);
 	});
 
 	it("in Orchestrator V2 puts the project rows on General, without the folder and repository lines or Import chats", async () => {

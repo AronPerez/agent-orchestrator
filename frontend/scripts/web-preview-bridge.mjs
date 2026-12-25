@@ -208,6 +208,7 @@ export function buildSampleApiFixtures(now = new Date()) {
 			standaloneDefault: {},
 			trackerIntakeEnabled: false,
 			versionRefresh: false,
+			workerStartsSetting: true,
 		},
 		"/api/v1/notifications": {
 			notifications: [

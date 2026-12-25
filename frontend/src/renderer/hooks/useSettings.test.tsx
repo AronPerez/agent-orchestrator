@@ -41,6 +41,18 @@ describe("useSettings tracker intake gate", () => {
 	});
 });
 
+describe("useSettings worker starts setting", () => {
+	// Absent stays absent: a daemon without the field must not be sent the project setting.
+	it.each([true, undefined])("passes workerStartsSetting=%s through", async (workerStartsSetting) => {
+		getMock.mockResolvedValue({ data: { workerStartsSetting }, error: undefined });
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const { result } = renderHook(() => useSettings(), { wrapper: wrapper(queryClient) });
+
+		await waitFor(() => expect(result.current.settings).toBeDefined());
+		expect(result.current.settings?.workerStartsSetting).toBe(workerStartsSetting);
+	});
+});
+
 describe("useSettings polling", () => {
 	afterEach(() => {
 		vi.useRealTimers();

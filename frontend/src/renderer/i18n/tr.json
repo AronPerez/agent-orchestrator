@@ -3306,6 +3306,8 @@
 	"settings.project.autoReviewToggle": "PR'leri otomatik incele",
 	"settings.project.workersRequestReviewDescription": "Açıldığında, yeni çalışanlar kendi PR'ları hazır olduğunda ve her düzeltmeden sonra bir Orchestrator incelemesi başlatır. Kapatıldığında, incelemeyi başlatmadan önce sorarlar.",
 	"settings.project.workersRequestReviewToggle": "Çalışanlar yerleşik inceleme istesin",
+	"settings.project.workerStartsDescription": "Ayrıca kuyruğu ve sizinkiler dahil çalışan zamanlamalarını değiştirebilirler.",
+	"settings.project.workerStartsToggle": "Çalışanlar çalışan başlatabilir",
 	"settings.project.browser": "Tarayıcı",
 	"settings.project.browserStartDefault": "Varsayılan profil",
 	"settings.project.browserStartDescription": "Geçici tarayıcı, kayıtlı çerez veya oturum açma olmadan, oturumu kapalı başlar ve oturum bittiğinde temizlenir. Yeni tarayıcılara uygulanır; zaten açık olan profilini korur.",
