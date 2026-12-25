@@ -47,6 +47,14 @@ func TestLevelsNest(t *testing.T) {
 	}
 }
 
+func TestReadingASwarmsFeedNeedsTheSameLevelAsReadingAChat(t *testing.T) {
+	feed, ok := ActionByID("swarm.feed")
+	chat, chatOK := ActionByID("session.conversation")
+	if !ok || !chatOK || feed.Level != chat.Level {
+		t.Fatalf("swarm.feed = %+v, session.conversation = %+v", feed, chat)
+	}
+}
+
 func TestCatalogIsConsistent(t *testing.T) {
 	ids, routes := map[string]bool{}, map[string]bool{}
 	for _, action := range Catalog() {

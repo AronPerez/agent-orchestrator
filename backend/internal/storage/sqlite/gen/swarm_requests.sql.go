@@ -618,6 +618,47 @@ func (q *Queries) SelectSwarmSessionFacts(ctx context.Context, sessionIds string
 	return items, nil
 }
 
+const selectSwarmSteersTo = `-- name: SelectSwarmSteersTo :many
+SELECT CAST(json_extract(NULLIF(a.detail_json, ''), '$.senderSessionId') AS TEXT) AS sender_session_id, a.created_at
+FROM conversation_turns AS t
+CROSS JOIN conversation_activities AS a ON a.turn_id = t.id
+WHERE t.handled_by_session_id = ?1 AND a.kind = 'system'
+  AND json_extract(NULLIF(a.detail_json, ''), '$.event') = 'steer'
+  AND json_extract(NULLIF(a.detail_json, ''), '$.sourceTurnId') IS NULL
+  AND json_extract(NULLIF(a.detail_json, ''), '$.senderSessionId') <> ''
+ORDER BY a.created_at
+`
+
+type SelectSwarmSteersToRow struct {
+	SenderSessionID string
+	CreatedAt       time.Time
+}
+
+// What another session put into one of this session's running turns. It has no
+// message row; a queued message sent as a steer keeps its own, so it is left out.
+func (q *Queries) SelectSwarmSteersTo(ctx context.Context, sessionID domain.SessionID) ([]SelectSwarmSteersToRow, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmSteersTo, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SelectSwarmSteersToRow{}
+	for rows.Next() {
+		var i SelectSwarmSteersToRow
+		if err := rows.Scan(&i.SenderSessionID, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const selectSwarmStopTargets = `-- name: SelectSwarmStopTargets :many
 SELECT id, state FROM conversation_turns
 WHERE handled_by_session_id = ?1 AND handled_by_review_id IS NULL

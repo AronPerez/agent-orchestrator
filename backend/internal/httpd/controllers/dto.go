@@ -5048,6 +5048,21 @@ type SwarmResponse struct {
 	Swarm domain.Swarm `json:"swarm"`
 }
 
+// SwarmFeedQuery selects a page of one swarm's feed.
+type SwarmFeedQuery struct {
+	SwarmID   string `path:"swarmId"`
+	ProjectID string `query:"projectId,omitempty" description:"Read it only if it is this project's. A calling session always gets its own project."`
+	Limit     int    `query:"limit,omitempty" minimum:"1" maximum:"200" description:"At most this many, newest first. Default 100."`
+	Cursor    string `query:"cursor,omitempty" description:"The nextCursor of the page before."`
+}
+
+// SwarmFeedResponse is one page of what a swarm's sessions said, newest first.
+type SwarmFeedResponse struct {
+	Entries    []domain.SwarmFeedEntry `json:"entries"`
+	NextCursor string                  `json:"nextCursor,omitempty" description:"Resumes the feed after this page; absent on the last one."`
+	Gaps       domain.SwarmFeedGaps    `json:"gaps"`
+}
+
 // ConversationBotMentionRequest names one mentioned orchestrator by its project.
 type ConversationBotMentionRequest struct {
 	ProjectID domain.ProjectID `json:"projectId"`

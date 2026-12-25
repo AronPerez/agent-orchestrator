@@ -140,6 +140,18 @@ JOIN conversation_turns AS t ON t.id = m.turn_id
 WHERE m.role = 'user' AND t.handled_by_session_id = sqlc.arg(session_id)
 ORDER BY m.created_at, m.sequence;
 
+-- name: SelectSwarmSteersTo :many
+-- What another session put into one of this session's running turns. It has no
+-- message row; a queued message sent as a steer keeps its own, so it is left out.
+SELECT CAST(json_extract(NULLIF(a.detail_json, ''), '$.senderSessionId') AS TEXT) AS sender_session_id, a.created_at
+FROM conversation_turns AS t
+CROSS JOIN conversation_activities AS a ON a.turn_id = t.id
+WHERE t.handled_by_session_id = sqlc.arg(session_id) AND a.kind = 'system'
+  AND json_extract(NULLIF(a.detail_json, ''), '$.event') = 'steer'
+  AND json_extract(NULLIF(a.detail_json, ''), '$.sourceTurnId') IS NULL
+  AND json_extract(NULLIF(a.detail_json, ''), '$.senderSessionId') <> ''
+ORDER BY a.created_at;
+
 -- name: SelectSwarmChildren :many
 -- The literal term lets SQLite use the partial index on the parent.
 SELECT id FROM sessions

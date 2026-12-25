@@ -194,8 +194,10 @@ func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm, sessions []do
 	return nil
 }
 
+// jsonList encodes ids for json_each. No ids must read as no rows, and "null" is
+// one NULL row, which makes NOT IN match nothing.
 func jsonList[T ~string](values []T) (string, error) {
-	encoded, err := json.Marshal(values)
+	encoded, err := json.Marshal(append([]T{}, values...))
 	if err != nil {
 		return "", errors.Errorf("encode ids: %w", err)
 	}
@@ -300,15 +302,23 @@ func (s *Store) SwarmSendsFrom(ctx context.Context, sender domain.SessionID, sin
 	return out, nil
 }
 
-// SwarmSendsTo returns every user message of a session's chat, the opening one marked.
+// SwarmSendsTo returns every user message of a session's chat, the opening one
+// marked, and every message another session steered into it.
 func (s *Store) SwarmSendsTo(ctx context.Context, session domain.SessionID) ([]domain.SwarmSend, error) {
 	rows, err := s.qr.SelectSwarmSendsTo(ctx, session)
 	if err != nil {
 		return nil, errors.Errorf("read messages to %s: %w", session, err)
 	}
-	out := make([]domain.SwarmSend, len(rows))
+	steers, err := s.qr.SelectSwarmSteersTo(ctx, session)
+	if err != nil {
+		return nil, errors.Errorf("read steers to %s: %w", session, err)
+	}
+	out := make([]domain.SwarmSend, 0, len(rows)+len(steers))
 	for i, row := range rows {
-		out[i] = domain.SwarmSend{SessionID: session, Sender: domain.SessionID(row.SenderSessionID), At: row.CreatedAt, Opening: i == 0}
+		out = append(out, domain.SwarmSend{SessionID: session, Sender: domain.SessionID(row.SenderSessionID), At: row.CreatedAt, Opening: i == 0})
+	}
+	for _, row := range steers {
+		out = append(out, domain.SwarmSend{SessionID: session, Sender: domain.SessionID(row.SenderSessionID), At: row.CreatedAt})
 	}
 	return out, nil
 }

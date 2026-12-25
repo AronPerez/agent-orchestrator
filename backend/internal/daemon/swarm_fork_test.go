@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
 type apiFailure string
@@ -37,5 +39,54 @@ func TestSwarmReader(t *testing.T) {
 	}
 	if _, err := reader.Goal(ctx, "CHAT_NOT_FOUND", "turn-1"); err == nil || errors.Is(err, swarmsvc.ErrSessionGone) {
 		t.Fatalf("another failure = %v", err)
+	}
+}
+
+// A daemon started without a task status function, as by backend/main.go, still
+// answers a feed from the stored turns.
+func TestAFeedIsReadWithoutATaskStatus(t *testing.T) {
+	ctx, at := context.Background(), time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+	reader := &swarmReader{}
+	if _, err := reader.Goal(ctx, "boss", "goal"); err == nil || errors.Is(err, swarmsvc.ErrSessionGone) {
+		t.Fatalf("read with no task status = %v", err)
+	}
+
+	store := sqlitetest.MustOpen(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(store.UpsertProject(ctx, domain.ProjectRecord{ID: "shop", Path: t.TempDir(), RegisteredAt: at}))
+	boss, err := store.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: "shop", Kind: domain.KindOrchestrator, Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeChat,
+		ProvisionState: domain.SessionProvisionProvisioning, CreatedAt: at, UpdatedAt: at,
+		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: at},
+	})
+	must(err)
+	conv, err := store.CreateConversation(ctx, "conv", domain.ConversationScopeSession, "shop", boss.ID, at)
+	must(err)
+	_, err = store.AppendUserMessage(ctx, conv.ID, boss.ID, "generation", domain.ConversationMessage{
+		ID: "message", ClientMessageID: domain.GoalMessageIDPrefix + "goal", Role: domain.MessageRoleUser,
+		Origin: domain.MessageOriginHuman, Text: "do it",
+	}, "goal", at)
+	must(err)
+	_, err = store.CreateReport(ctx, domain.ReportRecord{
+		ID: "rpt", SessionID: boss.ID, ProjectID: "shop", State: domain.ReportCheckpoint, Note: "planning",
+		CreatedAt: at.Add(time.Second), DeliveryState: domain.ReportPending, AvailableAt: at, RepeatCount: 1,
+	})
+	must(err)
+
+	svc := swarmsvc.New(swarmsvc.Deps{Store: store, Reader: reader})
+	page, err := svc.List(ctx, "", domain.SwarmFilter{ProjectID: "shop"}, "")
+	must(err)
+	if len(page.Swarms) != 1 {
+		t.Fatalf("swarms = %+v", page.Swarms)
+	}
+	feed, err := svc.Feed(ctx, "", "shop", page.Swarms[0].ID, "", 0)
+	must(err)
+	if len(feed.Entries) != 1 || feed.Entries[0].Text != "planning" {
+		t.Fatalf("feed = %+v", feed.Entries)
 	}
 }

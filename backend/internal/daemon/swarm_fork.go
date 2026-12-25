@@ -28,6 +28,10 @@ func (s *swarmReader) Worker(ctx context.Context, session domain.SessionID) (dom
 }
 
 func (s *swarmReader) status(ctx context.Context, session domain.SessionID, turn string) (domain.TaskStatus, error) {
+	// backend/main.go starts a daemon that has none.
+	if s.read == nil {
+		return domain.TaskStatus{}, errors.New("this daemon has no task status")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1", http.NoBody)
 	if err != nil {
 		return domain.TaskStatus{}, err
