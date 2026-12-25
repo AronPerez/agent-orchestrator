@@ -1623,7 +1623,22 @@ func (m *Service) SetInstructions(ctx context.Context, id domain.ProjectID, in S
 		s := *v
 		return &s
 	}
-	row, ok, err := m.store.SetProjectInstructions(ctx, string(id), normalize(in.AgentRules), normalize(in.OrchestratorRules))
+	agentRules, orchestratorRules := normalize(in.AgentRules), normalize(in.OrchestratorRules)
+	m.addMu.Lock()
+	defer m.addMu.Unlock()
+	if caller.From(ctx) != "" {
+		current, err := m.activeProject(ctx, id)
+		if err != nil {
+			return Project{}, err
+		}
+		changes := func(next *string, stored string) bool { return next != nil && *next != stored }
+		if changes(agentRules, current.Config.AgentRules) || changes(orchestratorRules, current.Config.OrchestratorRules) {
+			if err := m.refuseOtherAgent(ctx, current.ID); err != nil {
+				return Project{}, err
+			}
+		}
+	}
+	row, ok, err := m.store.SetProjectInstructions(ctx, string(id), agentRules, orchestratorRules)
 	if err != nil {
 		return Project{}, configWriteError(err, "PROJECT_INSTRUCTIONS_UPDATE_FAILED", "Failed to update project instructions")
 	}

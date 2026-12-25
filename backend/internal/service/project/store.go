@@ -29,4 +29,6 @@ type Store interface {
 	SetProjectIdentity(ctx context.Context, id string, identity domain.OrchestratorIdentity, morningBrief *bool) (bool, error)
 	EnsureProjectOrchestratorID(ctx context.Context, id string) (string, error)
 	ListRepositoryRenames(ctx context.Context) ([]domain.RepositoryRename, error)
+	// GetSession tells a project's orchestrator from other agents.
+	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
 }

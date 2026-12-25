@@ -8397,6 +8397,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/swarms/{swarmId}/feed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read what the sessions of one swarm said to each other, newest first */
+        get: operations["getSwarmFeed"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/github-auth": {
         parameters: {
             query?: never;
@@ -16176,6 +16193,50 @@ export interface components {
             stoppedBySessionId?: string;
             turnId: string;
             workers: components["schemas"]["SwarmWorker"][];
+        };
+        SwarmChatRef: {
+            /** Format: int64 */
+            sequence: number;
+            sessionId: string;
+        };
+        SwarmFeedEntry: {
+            /** Format: date-time */
+            at: string;
+            /** @description Where the whole entry is in a chat; absent on a report. */
+            chat?: components["schemas"]["SwarmChatRef"];
+            from: components["schemas"]["SwarmFeedParty"];
+            /** @description Stable for one entry: replace an entry already held with the same id. */
+            id: string;
+            /**
+             * @description Allow for kinds added later.
+             * @enum {string}
+             */
+            kind: "assignment" | "message" | "report" | "question";
+            /** @description One side also has work outside this swarm, so the entry may belong to that. */
+            mayBeOtherWork: boolean;
+            /** @description A report's state or a question's status. */
+            state?: string;
+            /** @description At most the first 600 characters. */
+            text: string;
+            /** @description Absent on a question, and on a report whose receiver is unknown or in another project. */
+            to?: components["schemas"]["SwarmFeedParty"];
+            truncated: boolean;
+        };
+        SwarmFeedGaps: {
+            /** @description Their chats and reports are gone; messages they sent into other chats stay. */
+            deletedSessions: string[];
+            /** @description The swarm is older than the project keeps delivered reports. */
+            reportsMayBeMissing: boolean;
+        };
+        SwarmFeedParty: {
+            name?: string;
+            sessionId: string;
+        };
+        SwarmFeedResponse: {
+            entries: components["schemas"]["SwarmFeedEntry"][];
+            gaps: components["schemas"]["SwarmFeedGaps"];
+            /** @description Resumes the feed after this page; absent on the last one. */
+            nextCursor?: string;
         };
         /** @enum {string} */
         SwarmInexactReason: "missing_counts" | "unrecorded_messages" | "other_work" | "subagents";
@@ -49724,6 +49785,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SwarmResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getSwarmFeed: {
+        parameters: {
+            query?: {
+                /** @description Read it only if it is this project's. A calling session always gets its own project. */
+                projectId?: string;
+                /** @description At most this many, newest first. Default 100. */
+                limit?: number;
+                /** @description The nextCursor of the page before. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                swarmId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SwarmFeedResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
                 };
             };
             /** @description Not Found */

@@ -14,6 +14,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
@@ -34,7 +35,8 @@ func TestATokenReadsOnlyItsProjectsSwarms(t *testing.T) {
 	router := NewRouterWithControl(config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, APIDeps{Access: registry}, ControlDeps{})
 
 	for query, refused := range map[string]bool{"?projectId=api": false, "?projectId=web": true, "": true, "?sessionId=web-1": true,
-		"/swarm-1?projectId=api": false, "/swarm-1?projectId=web": true, "/swarm-1": true} {
+		"/swarm-1?projectId=api": false, "/swarm-1?projectId=web": true, "/swarm-1": true,
+		"/swarm-1/feed?projectId=api": false, "/swarm-1/feed?projectId=web": true, "/swarm-1/feed": true} {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/swarms"+query, nil)
 		req.Header.Set("Authorization", "Bearer "+secret)
 		w := httptest.NewRecorder()
@@ -43,6 +45,17 @@ func TestATokenReadsOnlyItsProjectsSwarms(t *testing.T) {
 			t.Errorf("%q: %d %s, refused want %v", query, w.Code, w.Body.String(), refused)
 		}
 	}
+}
+
+// noStatus reports no live status, so a feed reads the stored turns.
+type noStatus struct{}
+
+func (noStatus) Goal(context.Context, domain.SessionID, string) (domain.TaskStatus, error) {
+	return domain.TaskStatus{}, errors.New("no status")
+}
+
+func (noStatus) Worker(context.Context, domain.SessionID) (domain.TaskStatus, error) {
+	return domain.TaskStatus{}, errors.New("no status")
 }
 
 func TestATokenForAnotherProjectDoesNotFindASwarm(t *testing.T) {
@@ -68,7 +81,7 @@ func TestATokenForAnotherProjectDoesNotFindASwarm(t *testing.T) {
 	if _, err := store.AppendUserMessage(ctx, conv.ID, boss.ID, "generation", goal, "turn-1", at); err != nil {
 		t.Fatal(err)
 	}
-	swarms := swarmsvc.New(swarmsvc.Deps{Store: store, Log: slog.New(slog.DiscardHandler)})
+	swarms := swarmsvc.New(swarmsvc.Deps{Store: store, Reader: noStatus{}, Log: slog.New(slog.DiscardHandler)})
 	page, err := swarms.List(ctx, "", domain.SwarmFilter{}, "")
 	if err != nil || len(page.Swarms) != 1 {
 		t.Fatalf("seeded swarms = %+v, %v", page.Swarms, err)
@@ -108,6 +121,9 @@ func TestATokenForAnotherProjectDoesNotFindASwarm(t *testing.T) {
 		}
 		if w := get("/" + page.Swarms[0].ID); w.Code != status || !strings.Contains(w.Body.String(), refusal) {
 			t.Errorf("%+v one swarm: %d %s", tc, w.Code, w.Body.String())
+		}
+		if w := get("/" + page.Swarms[0].ID + "/feed"); w.Code != status || (w.Code == http.StatusOK) != strings.Contains(w.Body.String(), `"entries":`) {
+			t.Errorf("%+v feed: %d %s", tc, w.Code, w.Body.String())
 		}
 		if w := get(""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), total) {
 			t.Errorf("%+v list: %d %s", tc, w.Code, w.Body.String())

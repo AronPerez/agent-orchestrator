@@ -43,10 +43,13 @@ func (s *scan) git(args []value) {
 				s.chdir(args[1], true)
 			}
 			args = args[min(2, len(args)):]
-		case "-c", "--git-dir", "--work-tree", "--namespace", "--config-env":
+		case "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--shallow-file", "--super-prefix":
 			args = args[min(2, len(args)):]
 		case "--version", "--help", "-h", "-v":
-			return
+			if args[0].known {
+				return
+			}
+			fallthrough
 		default:
 			args = args[1:]
 		}
@@ -59,7 +62,9 @@ func (s *scan) git(args []value) {
 		s.block("name the git command directly")
 		return
 	}
-	if long(rest, "--help") || !s.gitWrites(sub.text, rest) {
+	// Right after the command, git reads --help as a request for its help page.
+	help := len(rest) > 0 && rest[0] == value{"--help", true}
+	if help || !s.gitWrites(sub.text, rest) {
 		return
 	}
 	if sub.text == "push" {
@@ -117,7 +122,8 @@ func (s *scan) gitWrites(sub string, args []value) bool {
 		if long(args, "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l") {
 			return false
 		}
-		return len(ops) != 1 || long(args, "--unset", "--unset-all", "--add", "--replace-all", "--edit", "-e", "--remove-section", "--rename-section")
+		// --help after a name is the value to store.
+		return len(ops) != 1 || long(args, "--help", "--unset", "--unset-all", "--add", "--replace-all", "--edit", "-e", "--remove-section", "--rename-section")
 	}
 	return true
 }

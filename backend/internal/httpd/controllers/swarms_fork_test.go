@@ -26,6 +26,7 @@ type swarmRecordStub struct {
 	filter       domain.SwarmFilter
 	cursor, next string
 	total        int64
+	feedLimit    int64
 	presses      []stopPress
 }
 
@@ -46,6 +47,12 @@ func (s *swarmRecordStub) Get(_ context.Context, reader domain.SessionID, projec
 		return domain.Swarm{}, apierr.NotFound("SWARM_NOT_FOUND", "no such swarm")
 	}
 	return domain.Swarm{ID: id}, nil
+}
+
+func (s *swarmRecordStub) Feed(_ context.Context, reader domain.SessionID, project domain.ProjectID, id, cursor string, limit int64) (domain.SwarmFeed, error) {
+	s.reader, s.filter, s.cursor, s.feedLimit = reader, domain.SwarmFilter{ID: id, ProjectID: project}, cursor, limit
+	return domain.SwarmFeed{Entries: []domain.SwarmFeedEntry{{ID: "report:r1"}}, NextCursor: s.next,
+		Gaps: domain.SwarmFeedGaps{DeletedSessions: []domain.SessionID{}}}, nil
 }
 
 func (s *swarmRecordStub) Press(_ context.Context, by, session domain.SessionID, press swarmsvc.Press) func() {
@@ -140,6 +147,27 @@ func TestSwarmList(t *testing.T) {
 
 	for _, query := range []string{"state=finished", "limit=0", "limit=many"} {
 		if status, _ := call(t, srv, http.MethodGet, "/swarms?"+query, "", ""); status != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", query, status)
+		}
+	}
+}
+
+func TestSwarmFeed(t *testing.T) {
+	record := &swarmRecordStub{next: "page-2"}
+	srv := swarmServer(t, record, &stoppableStub{cancelQueuedStub: &cancelQueuedStub{fakeConversationService: &fakeConversationService{}}})
+
+	status, body := call(t, srv, http.MethodGet, "/swarms/swarm-1/feed?projectId=p1&cursor=page-1&limit=200", "", "p1-9")
+	want := domain.SwarmFilter{ID: "swarm-1", ProjectID: "p1"}
+	if status != http.StatusOK || record.reader != "p1-9" || record.filter != want || record.cursor != "page-1" || record.feedLimit != 200 {
+		t.Fatalf("status=%d reader=%q filter=%+v cursor=%q limit=%d", status, record.reader, record.filter, record.cursor, record.feedLimit)
+	}
+	for _, part := range []string{`"entries":[{"id":"report:r1"`, `"nextCursor":"page-2"`, `"gaps":{"deletedSessions":[],"reportsMayBeMissing":false}`} {
+		if !strings.Contains(body, part) {
+			t.Errorf("body = %s, want %s", body, part)
+		}
+	}
+	for _, query := range []string{"limit=0", "limit=201", "limit=many"} {
+		if status, _ := call(t, srv, http.MethodGet, "/swarms/swarm-1/feed?"+query, "", ""); status != http.StatusBadRequest {
 			t.Errorf("%s: status %d, want 400", query, status)
 		}
 	}

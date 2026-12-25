@@ -26383,6 +26383,71 @@ paths:
       summary: Read one goal sent to an orchestrator and the workers it started
       tags:
       - swarms
+  /api/v1/swarms/{swarmId}/feed:
+    get:
+      operationId: getSwarmFeed
+      parameters:
+      - description: Read it only if it is this project's. A calling session always
+          gets its own project.
+        in: query
+        name: projectId
+        schema:
+          description: Read it only if it is this project's. A calling session always
+            gets its own project.
+          type: string
+      - description: At most this many, newest first. Default 100.
+        in: query
+        name: limit
+        schema:
+          description: At most this many, newest first. Default 100.
+          maximum: 200
+          minimum: 1
+          type: integer
+      - description: The nextCursor of the page before.
+        in: query
+        name: cursor
+        schema:
+          description: The nextCursor of the page before.
+          type: string
+      - in: path
+        name: swarmId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwarmFeedResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Read what the sessions of one swarm said to each other, newest first
+      tags:
+      - swarms
   /api/v1/system/github-auth:
     get:
       operationId: getGitHubAuthRequirement
@@ -45872,6 +45937,103 @@ components:
       - requestedAt
       - state
       - workers
+      type: object
+    SwarmChatRef:
+      properties:
+        sequence:
+          format: int64
+          type: integer
+        sessionId:
+          type: string
+      required:
+      - sessionId
+      - sequence
+      type: object
+    SwarmFeedEntry:
+      properties:
+        at:
+          format: date-time
+          type: string
+        chat:
+          $ref: '#/components/schemas/SwarmChatRef'
+          description: Where the whole entry is in a chat; absent on a report.
+        from:
+          $ref: '#/components/schemas/SwarmFeedParty'
+        id:
+          description: 'Stable for one entry: replace an entry already held with the
+            same id.'
+          type: string
+        kind:
+          description: Allow for kinds added later.
+          enum:
+          - assignment
+          - message
+          - report
+          - question
+          type: string
+        mayBeOtherWork:
+          description: One side also has work outside this swarm, so the entry may
+            belong to that.
+          type: boolean
+        state:
+          description: A report's state or a question's status.
+          type: string
+        text:
+          description: At most the first 600 characters.
+          type: string
+        to:
+          $ref: '#/components/schemas/SwarmFeedParty'
+          description: Absent on a question, and on a report whose receiver is unknown
+            or in another project.
+        truncated:
+          type: boolean
+      required:
+      - id
+      - at
+      - kind
+      - from
+      - text
+      - truncated
+      - mayBeOtherWork
+      type: object
+    SwarmFeedGaps:
+      properties:
+        deletedSessions:
+          description: Their chats and reports are gone; messages they sent into other
+            chats stay.
+          items:
+            type: string
+          type: array
+        reportsMayBeMissing:
+          description: The swarm is older than the project keeps delivered reports.
+          type: boolean
+      required:
+      - deletedSessions
+      - reportsMayBeMissing
+      type: object
+    SwarmFeedParty:
+      properties:
+        name:
+          type: string
+        sessionId:
+          type: string
+      required:
+      - sessionId
+      type: object
+    SwarmFeedResponse:
+      properties:
+        entries:
+          items:
+            $ref: '#/components/schemas/SwarmFeedEntry'
+          type: array
+        gaps:
+          $ref: '#/components/schemas/SwarmFeedGaps'
+        nextCursor:
+          description: Resumes the feed after this page; absent on the last one.
+          type: string
+      required:
+      - entries
+      - gaps
       type: object
     SwarmInexactReason:
       enum:
