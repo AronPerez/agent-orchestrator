@@ -150,8 +150,7 @@ async function openFilesTab(page: Page, id: string, project: string, selectedPat
 }
 
 async function openReviewFile(inspector: Locator, mode: "file" | "diff") {
-	await inspector.getByRole("button", { name: "More actions", exact: true }).click();
-	await inspector.page().getByRole("menuitem", { name: mode === "file" ? "Open full file" : "Open diff in center" }).click();
+	await inspector.getByRole("button", { name: mode === "file" ? "Open full file" : "Open diff in center" }).click();
 }
 
 const REVIEW = "#inspector";
@@ -444,8 +443,7 @@ test.describe("Add to chat from highlighted code", () => {
 
 	test("in a split diff, old-side lines keep their old numbers", async ({ page }) => {
 		const { inspector } = await openChatSession(page);
-		await inspector.getByRole("button", { name: "View options" }).click();
-		await page.getByRole("menuitemradio", { name: "Split" }).click();
+		await inspector.getByRole("button", { name: "Split diff view" }).click();
 		const oldRow = (line: number) => page.locator(`${REVIEW} diffs-container [data-deletions] [data-line="${line}"]`).first();
 		await selectText(page, oldRow(6), oldRow(7));
 		await askButton(page).getByRole("button", { name: "Add to chat" }).click();
