@@ -22,7 +22,9 @@ import { Route as ShellDecisionsRouteImport } from './routes/_shell.decisions'
 import { Route as ShellBacklogRouteImport } from './routes/_shell.backlog'
 import { Route as ShellAutomationsRouteImport } from './routes/_shell.automations'
 import { Route as ShellArtifactsRouteImport } from './routes/_shell.artifacts'
+import { Route as ShellSwarmsIndexRouteImport } from './routes/_shell.swarms.index'
 import { Route as ShellSessionsIndexRouteImport } from './routes/_shell.sessions.index'
+import { Route as ShellSwarmsSwarmIdRouteImport } from './routes/_shell.swarms.$swarmId'
 import { Route as ShellSessionsSessionIdRouteImport } from './routes/_shell.sessions.$sessionId'
 import { Route as ShellProjectsProjectIdRouteImport } from './routes/_shell.projects.$projectId'
 import { Route as ShellOrchestratorsOrchestratorIdRouteImport } from './routes/_shell.orchestrators.$orchestratorId'
@@ -96,10 +98,20 @@ const ShellArtifactsRoute = ShellArtifactsRouteImport.update({
   path: '/artifacts',
   getParentRoute: () => ShellRoute,
 } as any)
+const ShellSwarmsIndexRoute = ShellSwarmsIndexRouteImport.update({
+  id: '/swarms/',
+  path: '/swarms/',
+  getParentRoute: () => ShellRoute,
+} as any)
 const ShellSessionsIndexRoute = ShellSessionsIndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => ShellSessionsRoute,
+} as any)
+const ShellSwarmsSwarmIdRoute = ShellSwarmsSwarmIdRouteImport.update({
+  id: '/swarms/$swarmId',
+  path: '/swarms/$swarmId',
+  getParentRoute: () => ShellRoute,
 } as any)
 const ShellSessionsSessionIdRoute = ShellSessionsSessionIdRouteImport.update({
   id: '/$sessionId',
@@ -164,7 +176,9 @@ export interface FileRoutesByFullPath {
   '/orchestrators/$orchestratorId': typeof ShellOrchestratorsOrchestratorIdRoute
   '/projects/$projectId': typeof ShellProjectsProjectIdRoute
   '/sessions/$sessionId': typeof ShellSessionsSessionIdRoute
+  '/swarms/$swarmId': typeof ShellSwarmsSwarmIdRoute
   '/sessions/': typeof ShellSessionsIndexRoute
+  '/swarms/': typeof ShellSwarmsIndexRoute
   '/projects/$projectId/settings': typeof ShellProjectsProjectIdSettingsRoute
   '/host/$hostId/project/$projectId': typeof ShellHostHostIdProjectProjectIdRoute
   '/host/$hostId/session/$sessionId': typeof ShellHostHostIdSessionSessionIdRoute
@@ -186,7 +200,9 @@ export interface FileRoutesByTo {
   '/orchestrators/$orchestratorId': typeof ShellOrchestratorsOrchestratorIdRoute
   '/projects/$projectId': typeof ShellProjectsProjectIdRoute
   '/sessions/$sessionId': typeof ShellSessionsSessionIdRoute
+  '/swarms/$swarmId': typeof ShellSwarmsSwarmIdRoute
   '/sessions': typeof ShellSessionsIndexRoute
+  '/swarms': typeof ShellSwarmsIndexRoute
   '/projects/$projectId/settings': typeof ShellProjectsProjectIdSettingsRoute
   '/host/$hostId/project/$projectId': typeof ShellHostHostIdProjectProjectIdRoute
   '/host/$hostId/session/$sessionId': typeof ShellHostHostIdSessionSessionIdRoute
@@ -211,7 +227,9 @@ export interface FileRoutesById {
   '/_shell/orchestrators/$orchestratorId': typeof ShellOrchestratorsOrchestratorIdRoute
   '/_shell/projects/$projectId': typeof ShellProjectsProjectIdRoute
   '/_shell/sessions/$sessionId': typeof ShellSessionsSessionIdRoute
+  '/_shell/swarms/$swarmId': typeof ShellSwarmsSwarmIdRoute
   '/_shell/sessions/': typeof ShellSessionsIndexRoute
+  '/_shell/swarms/': typeof ShellSwarmsIndexRoute
   '/_shell/projects/$projectId_/settings': typeof ShellProjectsProjectIdSettingsRoute
   '/_shell/host/$hostId/project/$projectId': typeof ShellHostHostIdProjectProjectIdRoute
   '/_shell/host/$hostId/session/$sessionId': typeof ShellHostHostIdSessionSessionIdRoute
@@ -236,7 +254,9 @@ export interface FileRouteTypes {
     | '/orchestrators/$orchestratorId'
     | '/projects/$projectId'
     | '/sessions/$sessionId'
+    | '/swarms/$swarmId'
     | '/sessions/'
+    | '/swarms/'
     | '/projects/$projectId/settings'
     | '/host/$hostId/project/$projectId'
     | '/host/$hostId/session/$sessionId'
@@ -258,7 +278,9 @@ export interface FileRouteTypes {
     | '/orchestrators/$orchestratorId'
     | '/projects/$projectId'
     | '/sessions/$sessionId'
+    | '/swarms/$swarmId'
     | '/sessions'
+    | '/swarms'
     | '/projects/$projectId/settings'
     | '/host/$hostId/project/$projectId'
     | '/host/$hostId/session/$sessionId'
@@ -282,7 +304,9 @@ export interface FileRouteTypes {
     | '/_shell/orchestrators/$orchestratorId'
     | '/_shell/projects/$projectId'
     | '/_shell/sessions/$sessionId'
+    | '/_shell/swarms/$swarmId'
     | '/_shell/sessions/'
+    | '/_shell/swarms/'
     | '/_shell/projects/$projectId_/settings'
     | '/_shell/host/$hostId/project/$projectId'
     | '/_shell/host/$hostId/session/$sessionId'
@@ -387,12 +411,26 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ShellArtifactsRouteImport
       parentRoute: typeof ShellRoute
     }
+    '/_shell/swarms/': {
+      id: '/_shell/swarms/'
+      path: '/swarms'
+      fullPath: '/swarms/'
+      preLoaderRoute: typeof ShellSwarmsIndexRouteImport
+      parentRoute: typeof ShellRoute
+    }
     '/_shell/sessions/': {
       id: '/_shell/sessions/'
       path: '/'
       fullPath: '/sessions/'
       preLoaderRoute: typeof ShellSessionsIndexRouteImport
       parentRoute: typeof ShellSessionsRoute
+    }
+    '/_shell/swarms/$swarmId': {
+      id: '/_shell/swarms/$swarmId'
+      path: '/swarms/$swarmId'
+      fullPath: '/swarms/$swarmId'
+      preLoaderRoute: typeof ShellSwarmsSwarmIdRouteImport
+      parentRoute: typeof ShellRoute
     }
     '/_shell/sessions/$sessionId': {
       id: '/_shell/sessions/$sessionId'
@@ -482,6 +520,8 @@ interface ShellRouteChildren {
   ShellIndexRoute: typeof ShellIndexRoute
   ShellOrchestratorsOrchestratorIdRoute: typeof ShellOrchestratorsOrchestratorIdRoute
   ShellProjectsProjectIdRoute: typeof ShellProjectsProjectIdRoute
+  ShellSwarmsSwarmIdRoute: typeof ShellSwarmsSwarmIdRoute
+  ShellSwarmsIndexRoute: typeof ShellSwarmsIndexRoute
   ShellProjectsProjectIdSettingsRoute: typeof ShellProjectsProjectIdSettingsRoute
   ShellHostHostIdProjectProjectIdRoute: typeof ShellHostHostIdProjectProjectIdRoute
   ShellHostHostIdSessionSessionIdRoute: typeof ShellHostHostIdSessionSessionIdRoute
@@ -504,6 +544,8 @@ const ShellRouteChildren: ShellRouteChildren = {
   ShellIndexRoute: ShellIndexRoute,
   ShellOrchestratorsOrchestratorIdRoute: ShellOrchestratorsOrchestratorIdRoute,
   ShellProjectsProjectIdRoute: ShellProjectsProjectIdRoute,
+  ShellSwarmsSwarmIdRoute: ShellSwarmsSwarmIdRoute,
+  ShellSwarmsIndexRoute: ShellSwarmsIndexRoute,
   ShellProjectsProjectIdSettingsRoute: ShellProjectsProjectIdSettingsRoute,
   ShellHostHostIdProjectProjectIdRoute: ShellHostHostIdProjectProjectIdRoute,
   ShellHostHostIdSessionSessionIdRoute: ShellHostHostIdSessionSessionIdRoute,

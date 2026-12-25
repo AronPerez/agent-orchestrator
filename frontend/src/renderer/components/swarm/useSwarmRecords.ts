@@ -1,9 +1,11 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { AoError } from "../../../../../packages/shared/telemetry/ao-error";
+import type { components } from "../../../api/schema";
 import { useDecisionBoard } from "../../hooks/useDecisionInbox";
 import { useCachedRemoteWorkspaces, useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
 import { apiErrorCode } from "../../lib/api-client";
+import type { DecisionCall } from "../../lib/decision-inbox";
 import { clientForSessionHost } from "../../lib/host-clients";
 import { LOCAL_HOST, sessionUiKey, type HostId } from "../../lib/hosts";
 import { sessionNeedsInput } from "../../lib/session-presentation";
@@ -133,17 +135,31 @@ export function useHostSessions(hostId: HostId | undefined): Map<string, Workspa
 	);
 }
 
-/** How a swarm stands, from its record and the sessions working on it. */
-export function useSwarmStatus(swarm: Swarm, hostId?: HostId) {
-	const sessions = useHostSessions(hostId);
-	const workerIds = swarm.workers.filter((worker) => !worker.reused && worker.sessionId).map((worker) => worker.sessionId!);
+type ConversationPage = components["schemas"]["ConversationSnapshotResponse"];
+export type SwarmOnHost = { swarm: Swarm; hostId?: HostId };
+type Sessions = Map<string, WorkspaceSession>;
+
+const workerIdsOf = (swarm: Swarm) => swarm.workers.filter((worker) => !worker.reused && worker.sessionId).map((worker) => worker.sessionId!);
+
+/**
+ * How several swarms stand, from their records and the sessions working on them.
+ * `sessionsOf` holds each computer's sessions by id.
+ */
+export function useSwarmStatuses(entries: readonly SwarmOnHost[], sessionsOf: (hostId: HostId | undefined) => Sessions) {
 	// A chat is read only while its session says something there waits, or its account ran out.
-	const read = [swarm.recipientSessionId, ...workerIds].filter((id) => {
-		const session = sessions.get(id);
-		return session && !session.isTerminated && (sessionNeedsInput(session) || session.lastTurnFailure?.usageLimited);
+	const reads = new Map<string, { hostId?: HostId; sessionId: string }>();
+	const wanted = entries.map(({ swarm, hostId }) => {
+		const sessions = sessionsOf(hostId);
+		return [swarm.recipientSessionId, ...workerIdsOf(swarm)].filter((id) => {
+			const session = sessions.get(id);
+			const due = session && !session.isTerminated && (sessionNeedsInput(session) || session.lastTurnFailure?.usageLimited);
+			if (due) reads.set(sessionUiKey(id, hostId), { hostId, sessionId: id });
+			return due;
+		});
 	});
+	const list = [...reads.values()];
 	const results = useQueries({
-		queries: read.map((sessionId) => ({
+		queries: list.map(({ hostId, sessionId }) => ({
 			queryKey: swarmPageKey(hostId, sessionId),
 			queryFn: async () => {
 				const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/conversation", {
@@ -156,8 +172,18 @@ export function useSwarmStatus(swarm: Swarm, hostId?: HostId) {
 			retry: false,
 		})),
 	});
-	const pages = new Map(read.flatMap((id, index) => (results[index]?.data ? [[id, results[index]!.data!] as const] : [])));
+	const read = new Map(list.flatMap(({ hostId, sessionId }, index) => (results[index]?.data ? [[sessionUiKey(sessionId, hostId), results[index]!.data!] as const] : [])));
+	const board = useDecisionBoard();
+	return entries.map(({ swarm, hostId }, at) => {
+		const pages = new Map(wanted[at]!.flatMap((id) => {
+			const page = read.get(sessionUiKey(id, hostId));
+			return page ? [[id, page] as const] : [];
+		}));
+		return swarmStatus(swarm, hostId, sessionsOf(hostId), wanted[at]!, pages, board);
+	});
+}
 
+function swarmStatus(swarm: Swarm, hostId: HostId | undefined, sessions: Sessions, read: string[], pages: Map<string, ConversationPage>, board: ReturnType<typeof useDecisionBoard>) {
 	const paused = new Map<string, string>();
 	for (const id of read) {
 		const failure = sessions.get(id)?.lastTurnFailure;
@@ -168,13 +194,21 @@ export function useSwarmStatus(swarm: Swarm, hostId?: HostId) {
 	}
 
 	const questions = pendingSwarmQuestions(swarm, pages);
-	const board = useDecisionBoard();
-	const callers = workerIds.flatMap((id) => {
+	const calls: DecisionCall[] = [];
+	const callers = workerIdsOf(swarm).flatMap((id) => {
 		const session = sessions.get(id);
-		return session && sessionCalls(board, session, hostId ?? LOCAL_HOST).length > 0 ? [session] : [];
+		const waiting = session ? sessionCalls(board, session, hostId ?? LOCAL_HOST) : [];
+		calls.push(...waiting);
+		return waiting.length > 0 ? [session!] : [];
 	});
 	const asking = new Set([...questions.map((question) => question.sessionId), ...callers.map((caller) => caller.id)]);
 	const rows = swarmWorkerRows(swarm, sessions, paused, asking);
 	const state = swarmPanelState(swarm, { needsYou: questions.length > 0 || callers.length > 0, paused, rows });
-	return { sessions, rows, state, questions, callers, paused };
+	return { sessions, rows, state, questions, calls, callers, paused };
+}
+
+/** How a swarm stands, from its record and the sessions working on it. */
+export function useSwarmStatus(swarm: Swarm, hostId?: HostId) {
+	const sessions = useHostSessions(hostId);
+	return useSwarmStatuses([{ swarm, hostId }], () => sessions)[0]!;
 }
