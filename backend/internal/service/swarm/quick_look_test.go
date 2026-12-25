@@ -3,6 +3,8 @@ package swarm_test
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -290,20 +292,64 @@ func TestAnOpenRequestHoldsTheEndUntilItIsClosed(t *testing.T) {
 	}
 }
 
-// The answer to a request, and what it led to, are in the open swarm's feed.
-func TestASwarmHeldByARequestEndsAfterItsAnswer(t *testing.T) {
+// An answer that leads to nothing more ends the record when that is noticed, not
+// at the earlier turn's end: the record's feed shows what was asked meanwhile.
+func TestARequestAnsweredWithNoMoreWorkEndsTheSwarmThen(t *testing.T) {
 	w, boss, builder := openGoal(t)
 	w.finish(boss, builder)
 	w.ask(builder, "", "ask", domain.ActivityKindApproval)
 	w.sweepFor(10*time.Second, nil)
 	w.clock = w.clock.Add(time.Hour)
 	w.sweep()
-	asked := w.clock
 	w.resolve(builder, "ask")
+	answered := w.clock
 	w.doing(builder, domain.ActivityIdle)
 	w.within(6*time.Second, isDone)
-	if got := w.only(); got.EndedAt.Before(asked) {
-		t.Fatalf("ended at %s, want not before the last look at the request %s", got.EndedAt, asked)
+	if got := w.only(); got.EndedAt.Before(answered) || got.EndedAt.After(w.clock) {
+		t.Fatalf("ended at %s, want between the answer %s and now %s", got.EndedAt, answered, w.clock)
+	}
+}
+
+// What a worker does with the answer is the goal's, with a turn or without one.
+func TestWorkAfterAnAnswerStaysInTheRecord(t *testing.T) {
+	for _, inTurn := range []bool{false, true} {
+		t.Run(fmt.Sprintf("in a turn=%v", inTurn), func(t *testing.T) {
+			w, boss, builder := openGoal(t)
+			w.finish(boss, builder)
+			w.ask(builder, "", "ask", domain.ActivityKindUserInput)
+			w.sweepFor(10*time.Second, nil)
+			w.clock = w.clock.Add(time.Hour)
+			w.sweep()
+
+			w.resolve(builder, "ask")
+			if inTurn {
+				_, err := w.message(builder, "answer", domain.ConversationMessage{})
+				w.must(err)
+				w.run("answer")
+				w.reader.goals[boss] = status("running", "goal", boss, builder)
+				w.reader.workers[builder] = status("running", "answer", builder)
+			}
+			w.doing(builder, domain.ActivityActive)
+			w.sweepFor(10*time.Second, nil)
+			w.stillOpen("at work on the answer")
+			tester := w.spawn("shop", domain.KindWorker, "tester", builder)
+			w.reader.workers[tester] = status("done", "test", tester)
+			w.report(builder, boss, "late", domain.ReportDone, "built it the way you chose")
+
+			if inTurn {
+				w.settle("answer", domain.TurnStateCompleted)
+				w.reader.goals[boss] = status("done", "goal", boss, builder)
+				w.reader.workers[builder] = status("done", "answer", builder)
+			}
+			w.doing(builder, domain.ActivityIdle)
+			w.within(6*time.Second, isDone)
+			if got := w.only(); len(got.Workers) != 2 || got.Workers[1].SessionID != tester {
+				t.Fatalf("workers = %+v, want the one started after the answer too", got.Workers)
+			}
+			if got := lines(w.feed("", 0).Entries); !slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, "the way you chose") }) {
+				t.Fatalf("feed = %q, want what was said after the answer", got)
+			}
+		})
 	}
 }
 
