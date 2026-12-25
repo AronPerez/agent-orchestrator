@@ -233,15 +233,8 @@ func tokenGoalDaemon(t *testing.T, queued ...domain.BacklogTask) *taskDaemon {
 	d.set("GET /api/v1/sessions/repo-w9", 403, `{"error":"forbidden","code":"GRANT_REFUSED","message":"limited","details":{"reason":"project"}}`)
 	d.taskRoute = true
 	d.ledger = func(context.Context, []string, []string) ([]domain.StaffingCall, error) { return nil, nil }
-	d.queue = func(_ context.Context, turns []string) ([]domain.BacklogTask, error) {
-		var out []domain.BacklogTask
-		for _, task := range queued {
-			if slices.Contains(turns, task.OriginTurnID) {
-				out = append(out, task)
-			}
-		}
-		return out, nil
-	}
+	// It returns every task, as the store does for an empty turn list.
+	d.queue = func(context.Context, []string) ([]domain.BacklogTask, error) { return queued, nil }
 	return d
 }
 
@@ -256,6 +249,8 @@ func requireStatusOnly(t *testing.T, out string) {
 
 func TestTaskStatusCountsQueuedWorkersForATokenCaller(t *testing.T) {
 	orch, withW1 := []string{"repo-orch"}, []string{"repo-orch", "repo-w1"}
+	otherTurn := goalQueueTask(domain.BacklogQueued, "repo", "")
+	otherTurn.OriginTurnID = "t9"
 	for _, tc := range []struct {
 		name         string
 		task         domain.BacklogTask
@@ -263,6 +258,7 @@ func TestTaskStatusCountsQueuedWorkersForATokenCaller(t *testing.T) {
 		want, reason string
 		sessions     []string
 	}{
+		{name: "queued by another turn", task: otherTurn, want: taskStatusDone, sessions: orch},
 		{name: "still queued", task: goalQueueTask(domain.BacklogQueued, "repo", ""), want: taskStatusRunning, reason: "queued work", sessions: orch},
 		{name: "starting", task: goalQueueTask(domain.BacklogStarting, "repo", ""), want: taskStatusRunning, reason: "queued work", sessions: orch},
 		{name: "queued into another project", task: goalQueueTask(domain.BacklogQueued, "other", ""), want: taskStatusRunning, reason: "queued work", sessions: orch},

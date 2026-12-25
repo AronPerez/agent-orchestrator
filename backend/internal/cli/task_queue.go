@@ -122,12 +122,18 @@ func (c *commandContext) serviceQueuedTasks(ctx context.Context, turns []string)
 	if err != nil {
 		return nil, err
 	}
-	tasks := make([]backlogTaskDTO, len(queued))
-	for i, task := range queued {
-		tasks[i] = backlogTaskDTO{ProjectID: string(task.ProjectID), Status: string(task.Status), OriginTurnID: task.OriginTurnID}
-		if task.SessionID != nil {
-			tasks[i].SessionID = string(*task.SessionID)
+	var tasks []backlogTaskDTO
+	for _, task := range queued {
+		// As for the HTTP read: with no turns to filter by, the store lists
+		// every project's tasks.
+		if !slices.Contains(turns, task.OriginTurnID) {
+			continue
 		}
+		dto := backlogTaskDTO{ProjectID: string(task.ProjectID), Status: string(task.Status), OriginTurnID: task.OriginTurnID}
+		if task.SessionID != nil {
+			dto.SessionID = string(*task.SessionID)
+		}
+		tasks = append(tasks, dto)
 	}
 	return tasks, nil
 }
