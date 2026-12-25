@@ -31,7 +31,7 @@ const (
 	rereadAfter = 5 * time.Minute
 	// endConfirm is how far apart two readings must both find a goal done:
 	// between a background task's end and the turn it starts, nothing shows.
-	endConfirm = 3 * time.Second
+	endConfirm = domain.WakeGrace
 	// endHoldLimit is the longest a session working without a turn keeps a done
 	// goal open: nothing ages a chat session's "active".
 	endHoldLimit = 30 * time.Minute
@@ -77,6 +77,8 @@ type Store interface {
 	SwarmSubagentCount(ctx context.Context, session domain.SessionID) (int64, error)
 	SwarmFingerprint(ctx context.Context, project domain.ProjectID, sessions []domain.SessionID, since time.Time) (string, error)
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
+	ConversationForSession(ctx context.Context, session domain.SessionID) (domain.ConversationRecord, error)
+	SwarmOpenRequests(ctx context.Context, conversationID string) ([]string, error)
 	ListSessionArtifacts(ctx context.Context, id domain.SessionID) ([]domain.SessionArtifactRecord, error)
 	ListPRsBySession(ctx context.Context, id domain.SessionID) ([]domain.PullRequest, error)
 	ListUsageModelAggregates(ctx context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error)
@@ -493,10 +495,7 @@ func (s *Service) endOpen(ctx context.Context, swarm *domain.Swarm, goal goalRea
 // times for a reading that does not count. sessionIDs are those the reading
 // waited for.
 func (s *Service) holdDone(ctx context.Context, sessionIDs []string, held holding, attaching bool) (next holding, hold, goesOn bool, err error) {
-	waitedFor := make([]domain.SessionID, len(sessionIDs))
-	for i, id := range sessionIDs {
-		waitedFor[i] = domain.SessionID(id)
-	}
+	waitedFor := asSessionIDs(sessionIDs)
 	if !attaching {
 		// The reading may have found a worker that was not watched yet.
 		if attaching, err = s.anyAttaching(ctx, waitedFor); err != nil {
@@ -529,12 +528,74 @@ func (s *Service) holdDone(ctx context.Context, sessionIDs []string, held holdin
 	return next, now.Sub(next.quietSince) < endConfirm, false, nil
 }
 
+// TurnlessWork is what no turn shows of these sessions, read once for a command
+// that keeps no earlier readings: the approvals and questions they have open,
+// and whether one is still at work, which is a chat not attached to again yet or
+// one at work with no turn for less than endHoldLimit.
+func (s *Service) TurnlessWork(ctx context.Context, sessionIDs []string) (domain.TurnlessWork, error) {
+	ids := asSessionIDs(sessionIDs)
+	var work domain.TurnlessWork
+	_, err := s.anyChat(ctx, ids, func(rec domain.SessionRecord) (bool, error) {
+		askedIn, err := s.openRequests(ctx, rec)
+		for _, turn := range askedIn {
+			work.Waiting = append(work.Waiting, domain.OpenRequest{Session: string(rec.ID), AskedIn: turn})
+		}
+		return false, err
+	})
+	if err != nil {
+		return work, err
+	}
+	work.Working, err = s.anyAttaching(ctx, ids)
+	if err != nil || work.Working {
+		return work, err
+	}
+	work.Working, err = s.anyChat(ctx, ids, func(rec domain.SessionRecord) (bool, error) {
+		// Only a change of state moves this time, so it says since when.
+		if s.now().Sub(rec.Activity.LastActivityAt) >= endHoldLimit {
+			return false, nil
+		}
+		return s.worksWithoutTurn(ctx, rec)
+	})
+	return work, err
+}
+
+// asSessionIDs types the session ids a task status lists.
+func asSessionIDs(raw []string) []domain.SessionID {
+	ids := make([]domain.SessionID, len(raw))
+	for i, id := range raw {
+		ids[i] = domain.SessionID(id)
+	}
+	return ids
+}
+
 // anyAttaching reports a chat among these sessions that is not attached to
 // again yet. A sleeping one never is, so it is not waited for.
 func (s *Service) anyAttaching(ctx context.Context, ids []domain.SessionID) (bool, error) {
 	return s.anyChat(ctx, ids, func(rec domain.SessionRecord) (bool, error) {
-		return rec.HibernatedAt == nil && s.attaching(rec), nil
+		return s.reattaching(rec), nil
 	})
+}
+
+func (s *Service) reattaching(rec domain.SessionRecord) bool {
+	return rec.HibernatedAt == nil && s.attaching(rec)
+}
+
+// openRequests lists the approvals and questions a chat has open that no turn
+// holds, as the turn each was asked in. A turn running meanwhile does not hide
+// one: it may be other work. A decision card is not one.
+func (s *Service) openRequests(ctx context.Context, rec domain.SessionRecord) ([]string, error) {
+	// What a dead agent asked, or a chat not attached to again, cannot be answered.
+	if rec.Activity.State == domain.ActivityExited || s.reattaching(rec) {
+		return nil, nil
+	}
+	conversation, err := s.store.ConversationForSession(ctx, rec.ID)
+	if errors.Is(err, domain.ErrNoConversation) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.store.SwarmOpenRequests(ctx, conversation.ID)
 }
 
 // worksWithoutTurn reports a chat at work with no turn queued or running, as an

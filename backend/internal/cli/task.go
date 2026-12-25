@@ -49,6 +49,8 @@ const (
 	taskStatusQueued = "queued"
 )
 
+const taskReasonAsking = "the agent is waiting for your answer or approval"
+
 // Exit codes for task statuses that are not success.
 const (
 	taskExitFailed     = 1
@@ -1517,11 +1519,17 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 		res.Status, res.Reason = taskStatusRunning, pending
 	}
 	if strict && res.Status == taskStatusDone {
-		busy, err := c.busyBackgroundTask(ctx, append([]string{worker}, eval.spawned...))
+		asking, busy, err := c.busyAgent(ctx, append([]string{worker}, eval.spawned...), func(request domain.OpenRequest) bool {
+			// The task's own chat also takes other work, whose requests are not its.
+			return request.Session != worker || slices.Contains(eval.turns, request.AskedIn)
+		})
 		if err != nil {
 			return taskObservation{result: failedTask(id.String(), sessions, err.Error(), "").withCause(err), harness: sess.Harness, readFailed: true, transient: isTransientReadErr(err)}
 		}
-		if busy != "" {
+		switch {
+		case asking != "":
+			res.Status, res.Reason, res.Fix = taskStatusNeedsInput, taskReasonAsking, answerInSessionFix(asking, id.String())
+		case busy != "":
 			res.Status, res.Reason = taskStatusRunning, busy
 		}
 	}
@@ -1652,12 +1660,29 @@ func (conv *taskConversation) finalReply(turnID string) string {
 	return reply
 }
 
-func (c *commandContext) busyBackgroundTask(ctx context.Context, sessions []string) (string, error) {
+// busyAgent says why finished turns do not finish a task yet. asking is a
+// session that waits on the user with no turn, and whose request counts for this
+// task. busy is why the task still runs: a background job, or, where the daemon
+// can tell, an agent that works with no turn or a job that ended too recently for
+// the agent it wakes to show.
+func (c *commandContext) busyAgent(ctx context.Context, sessions []string, counts func(domain.OpenRequest) bool) (asking, busy string, err error) {
+	var turnless domain.TurnlessWork
+	if c.turnless != nil {
+		turnless, err = c.turnless(ctx, sessions)
+		if err != nil {
+			return "", "", err
+		}
+		if i := slices.IndexFunc(turnless.Waiting, counts); i >= 0 {
+			return turnless.Waiting[i].Session, "", nil
+		}
+	}
+	waking := false
 	for _, session := range sessions {
 		var got struct {
 			Tasks []struct {
-				Description string `json:"description"`
-				State       string `json:"state"`
+				Description string     `json:"description"`
+				State       string     `json:"state"`
+				EndedAt     *time.Time `json:"endedAt"`
 			} `json:"tasks"`
 		}
 		if err := c.getJSON(ctx, "sessions/"+url.PathEscape(session)+"/background-tasks", &got); err != nil {
@@ -1665,15 +1690,19 @@ func (c *commandContext) busyBackgroundTask(ctx context.Context, sessions []stri
 			if refusedByGrant(err) || errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusNotImplemented) {
 				continue
 			}
-			return "", fmt.Errorf("read background tasks of %s: %w", session, err)
+			return "", "", fmt.Errorf("read background tasks of %s: %w", session, err)
 		}
 		for _, task := range got.Tasks {
 			if task.State == "running" || task.State == "paused" {
-				return fmt.Sprintf("session %s still has a background task running: %s", session, task.Description), nil
+				return "", fmt.Sprintf("session %s still has a background task running: %s", session, task.Description), nil
 			}
+			waking = waking || task.EndedAt != nil && c.deps.Now().Sub(*task.EndedAt) < domain.WakeGrace
 		}
 	}
-	return "", nil
+	if c.turnless != nil && (waking || turnless.Working) {
+		busy = "the agent is working on it"
+	}
+	return "", busy, nil
 }
 
 // waitingWorkersResult describes the workers that need a person: those with
@@ -2033,7 +2062,7 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 	if turn.State == "running" {
 		for _, act := range conv.Activities {
 			if (act.ActivityKind == "approval" || act.ActivityKind == "user_input") && act.Status == "pending" && act.TurnID == turn.ID {
-				return eval(taskStatusNeedsInput, "the agent is waiting for your answer or approval")
+				return eval(taskStatusNeedsInput, taskReasonAsking)
 			}
 		}
 	}

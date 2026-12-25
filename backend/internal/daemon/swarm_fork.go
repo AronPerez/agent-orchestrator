@@ -36,8 +36,10 @@ func (s *swarmReader) status(ctx context.Context, session domain.SessionID, turn
 	if err != nil {
 		return domain.TaskStatus{}, err
 	}
-	// No token, so the backlog is read directly and needs no queue reader.
-	status, err := s.read(req, s.root, string(session), turn, s.staffing, nil)
+	// No token, so the backlog is read directly and needs no queue reader. No
+	// turnless reader either: the record holds a done goal open itself, over the
+	// readings it keeps, and needs to see when the turns said done.
+	status, err := s.read(req, s.root, string(session), turn, s.staffing, nil, nil)
 	var api interface{ APIError() (int, string, string) }
 	if errors.As(err, &api) {
 		if _, code, _ := api.APIError(); code == "SESSION_NOT_FOUND" {

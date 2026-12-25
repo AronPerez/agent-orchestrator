@@ -545,6 +545,7 @@ type commandContext struct {
 	local                 *localDaemon
 	ledger                domain.StaffingReader
 	queue                 domain.QueuedWorkReader
+	turnless              domain.TurnlessWorkReader
 	noTaskRoute           bool
 	// routeErr is why the last task route read failed, if the host has one.
 	routeErr error
