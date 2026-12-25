@@ -125,7 +125,7 @@ type recordingLauncher struct {
 	drained  []domain.SessionID
 }
 
-func (l *recordingLauncher) QueueChatPrompt(_ context.Context, _ domain.SessionID, text string, _ domain.SessionID) (string, error) {
+func (l *recordingLauncher) QueueChatPrompt(_ context.Context, _ domain.SessionID, text string, _ ports.PromptSender) (string, error) {
 	if l.queueErr != nil {
 		return "", l.queueErr
 	}
@@ -248,7 +248,7 @@ func (l *recordingLauncher) StartChat(ctx context.Context, cfg ChatStart) (ChatS
 	return started, nil
 }
 
-func (l *recordingLauncher) StartChatTurn(_ context.Context, _ domain.SessionID, text string, beforeSend func() error) (string, error) {
+func (l *recordingLauncher) StartChatTurn(_ context.Context, _ domain.SessionID, text string, _ ports.PromptSender, beforeSend func() error) (string, error) {
 	if l.turnBeforeSendErr != nil {
 		return "", l.turnBeforeSendErr
 	}
@@ -2788,7 +2788,7 @@ type deadlineConsumingChatLauncher struct {
 	cancel context.CancelFunc
 }
 
-func (l *deadlineConsumingChatLauncher) StartChatTurn(_ context.Context, _ domain.SessionID, text string, beforeSend func() error) (string, error) {
+func (l *deadlineConsumingChatLauncher) StartChatTurn(_ context.Context, _ domain.SessionID, text string, _ ports.PromptSender, beforeSend func() error) (string, error) {
 	if beforeSend != nil {
 		if err := beforeSend(); err != nil {
 			return "", err
@@ -2839,7 +2839,7 @@ func TestChatSpawn_RollbackGivesEachCleanupStepAFreshDeadline(t *testing.T) {
 	}
 }
 
-func (l *deadlineConsumingChatLauncher) QueueChatPrompt(_ context.Context, _ domain.SessionID, _ string, _ domain.SessionID) (string, error) {
+func (l *deadlineConsumingChatLauncher) QueueChatPrompt(_ context.Context, _ domain.SessionID, _ string, _ ports.PromptSender) (string, error) {
 	return "", nil
 }
 

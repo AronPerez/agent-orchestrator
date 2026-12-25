@@ -327,9 +327,11 @@ type SessionArtifactFileUpdate struct {
 }
 
 // SessionArtifactVersion is one immutable snapshot of a session artifact file.
+// It belongs to the artifact, whose path when it was read is Path.
 // Its content is the blob named by SHA256 in the session's version store;
 // ModTime is the file's observed modification time when it was captured.
 type SessionArtifactVersion struct {
+	ArtifactID  string
 	SessionID   SessionID
 	Path        string
 	Version     int64
@@ -569,6 +571,7 @@ type SessionRecord struct {
 	WorkspaceLayout           SessionWorkspaceLayout `json:"-"`
 	IdentityRevisionTold      int64                  `json:"-"`
 	CloudOrigin               *CloudOrigin           `json:"cloudOrigin,omitempty"`
+	BrowserTemporary          bool                   `json:"browserTemporary,omitempty"`
 	// ClientRequestID binds one manual task creation attempt to its durable row.
 	// A retry may return this row only after ClientRequestCommitted is set.
 	ClientRequestID        string       `json:"-"`
@@ -883,6 +886,13 @@ func (s SessionRecord) BorrowsWorkspace() bool {
 func (s SessionRecord) RuntimeReleased() bool {
 	launch := s.Metadata.RuntimeLaunchID
 	return s.Activity.State == ActivityExited && launch != "" && s.Metadata.RuntimeReleasedLaunchID == launch
+}
+
+// MidTurnForMergeArchive distinguishes a finished turn from an unanswered prompt.
+func (r SessionRecord) MidTurnForMergeArchive() bool {
+	return r.Activity.State == ActivityActive || r.Activity.State == ActivityBlocked ||
+		(r.Activity.State == ActivityWaitingInput &&
+			r.Metadata.ConversationCheckpointState == ConversationCheckpointPrompt && !r.Metadata.ConversationCheckpointUnsettled)
 }
 
 // SessionControllerOwner is the durable identity of the process/controller

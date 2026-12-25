@@ -139,7 +139,7 @@ func TestTerminalProgramsAreListedOnAMacOnly(t *testing.T) {
 	if got, want := m.listTerminalStarted != nil, runtime.GOOS == "darwin"; got != want {
 		t.Fatalf("lists terminal programs = %t on %s, want %t", got, runtime.GOOS, want)
 	}
-	selected := runtimeselect.New(slog.Default(), filepath.Join(t.TempDir(), "running.json"))
+	selected := runtimeselect.New(filepath.Join(t.TempDir(), "running.json"))
 	if _, ok := selected.(ports.RuntimeProcessRootBoundInspector); !ok && runtime.GOOS == "darwin" {
 		t.Fatalf("the runtime %T does not name its process roots", selected)
 	}

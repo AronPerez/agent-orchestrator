@@ -131,7 +131,7 @@ func TestQueuedSessionBriefReachesTheAgentAsAnyBrief(t *testing.T) {
 func startSessionBrief(t *testing.T, h *harness, text string) (domain.SessionID, string) {
 	t.Helper()
 	sender := otherSession(t, h.st, "Builder", domain.SessionModeChat)
-	turnID, err := h.svc.StartChatTurn(ports.WithBriefSender(context.Background(), sender), testSession, text, nil)
+	turnID, err := h.svc.StartChatTurn(ports.WithBriefSender(context.Background(), sender), testSession, text, ports.PromptSender{SessionID: sender}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

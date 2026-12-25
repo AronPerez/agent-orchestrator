@@ -65,9 +65,7 @@ async function openNarrowChat(page: Page, { sidebar, running, planMode, sideChat
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
 	await expect(page.getByRole("button", { name: "Mode", exact: true })).toBeVisible({ timeout: 15_000 });
 	if (sideChat) {
-		await page.getByRole("button", { name: "Open a panel", exact: true }).click();
-		await page.getByTestId("inspector-launcher-item-sideChat").click();
-		await page.locator('[data-side-id="side-1"]').first().click();
+		await page.getByTestId("panel-inspector").getByRole("tab", { name: "Side", exact: true }).click();
 		const editor = page.getByRole("combobox", { name: "Side chat question", exact: true });
 		await expect(editor).toBeVisible();
 		await editor.fill("Compare the retry options");

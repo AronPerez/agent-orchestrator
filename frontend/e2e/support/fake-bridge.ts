@@ -211,6 +211,11 @@ export async function installFakeBridge(page: Page, opts: FakeBridgeOptions = {}
 				artifactSnapshot: {
 					request: async () => false,
 				},
+				cloudMove: {
+					uploadArtifacts: async () => ({ left: [] }),
+					downloadArtifacts: async () => ({ files: [], left: [] }),
+					onArtifactsProgress: () => () => undefined,
+				},
 				cloudArtifact: {
 					fetch: async () => new Uint8Array(),
 					fetchShared: async () => ({ bytes: new Uint8Array(), name: "", contentType: "" }),
@@ -1364,6 +1369,11 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 				},
 				artifactSnapshot: {
 					request: async () => false,
+				},
+				cloudMove: {
+					uploadArtifacts: async () => ({ left: [] }),
+					downloadArtifacts: async () => ({ files: [], left: [] }),
+					onArtifactsProgress: () => () => undefined,
 				},
 				cloudArtifact: {
 					fetch: async () => new Uint8Array(),
