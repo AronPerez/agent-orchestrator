@@ -327,6 +327,14 @@ func prContainsCommit(ctx context.Context, root string, pr domain.PullRequest, s
 
 func (s *Service) prFileSource(ctx context.Context, id domain.SessionID, number int, sourceURL string) (domain.SessionRecord, domain.PullRequest, error) {
 	rec, err := s.sessionWorkspaceRecord(ctx, id)
+	var apiErr *apierr.Error
+	folderGone := errors.As(err, &apiErr) && apiErr.Code == "SESSION_WORKSPACE_NOT_FOUND"
+	if folderGone {
+		if rec, _, err = s.store.GetSession(ctx, id); err != nil {
+			err = errors.Errorf("get %s: %w", id, err)
+		}
+		rec.Metadata.WorkspacePath = ""
+	}
 	if err != nil {
 		return domain.SessionRecord{}, domain.PullRequest{}, err
 	}
@@ -346,7 +354,7 @@ func (s *Service) prFileSource(ctx context.Context, id domain.SessionID, number 
 			return domain.SessionRecord{}, domain.PullRequest{}, err
 		}
 		rec.Metadata.WorkspacePath = root
-		if err := ensurePRRevisionObjects(ctx, root, remote, pr); err != nil {
+		if err := ensurePRRevisionObjects(ctx, root, remote, pr, folderGone); err != nil {
 			return domain.SessionRecord{}, domain.PullRequest{}, err
 		}
 		return rec, pr, nil
@@ -359,36 +367,33 @@ func (s *Service) prFileSource(ctx context.Context, id domain.SessionID, number 
 // repositories, and a fork checkout can keep the PR base repository on a
 // non-origin remote. A remote can still use a renamed repository's old name.
 func (s *Service) prWorkspaceRoot(ctx context.Context, rec domain.SessionRecord, pr domain.PullRequest) (string, string, error) {
-	rows, err := s.store.ListSessionWorktrees(ctx, rec.ID)
+	folders, err := s.prRepositoryFolders(ctx, rec)
 	if err != nil {
 		return "", "", err
 	}
 	renames := s.repositoryRenames(ctx)
-	if len(rows) == 0 {
-		rows = []domain.SessionWorktreeRecord{{WorktreePath: rec.Metadata.WorkspacePath}}
-	}
 	// A remote with the PR's exact name wins over one matched only through a
 	// recorded rename, which can be stale once another repository reuses the
 	// old name.
 	renamedRoot, renamedRemote := "", ""
-	for _, row := range rows {
-		if strings.TrimSpace(row.WorktreePath) == "" {
+	for _, folder := range folders {
+		if strings.TrimSpace(folder) == "" {
 			continue
 		}
-		remotes, remoteErr := gitWorkspaceOutput(ctx, row.WorktreePath, "remote")
+		remotes, remoteErr := gitWorkspaceOutput(ctx, folder, "remote")
 		if remoteErr != nil {
 			continue
 		}
 		for _, remote := range strings.Fields(remotes) {
-			rawURL, urlErr := gitWorkspaceOutput(ctx, row.WorktreePath, "config", "--get", "remote."+remote+".url")
+			rawURL, urlErr := gitWorkspaceOutput(ctx, folder, "config", "--get", "remote."+remote+".url")
 			if urlErr != nil {
 				continue
 			}
 			if remoteURLMatchesPR(rawURL, pr, nil) {
-				return row.WorktreePath, remote, nil
+				return folder, remote, nil
 			}
 			if renamedRoot == "" && remoteURLMatchesPR(rawURL, pr, renames) {
-				renamedRoot, renamedRemote = row.WorktreePath, remote
+				renamedRoot, renamedRemote = folder, remote
 			}
 		}
 	}
@@ -396,6 +401,37 @@ func (s *Service) prWorkspaceRoot(ctx context.Context, rec domain.SessionRecord,
 		return renamedRoot, renamedRemote, nil
 	}
 	return "", "", apierr.NotFound("PR_SOURCE_REPOSITORY_NOT_FOUND", "No registered workspace repository matches the selected pull request")
+}
+
+// prRepositoryFolders uses the project's repositories when WorkspacePath is empty: the folder is gone.
+func (s *Service) prRepositoryFolders(ctx context.Context, rec domain.SessionRecord) ([]string, error) {
+	if rec.Metadata.WorkspacePath != "" {
+		rows, err := s.store.ListSessionWorktrees(ctx, rec.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) == 0 {
+			return []string{rec.Metadata.WorkspacePath}, nil
+		}
+		folders := make([]string, 0, len(rows))
+		for _, row := range rows {
+			folders = append(folders, row.WorktreePath)
+		}
+		return folders, nil
+	}
+	project, ok, err := s.sessionProject(ctx, rec)
+	if err != nil || !ok {
+		return nil, err
+	}
+	repos, err := s.store.ListWorkspaceRepos(ctx, project.ID)
+	if err != nil {
+		return nil, err
+	}
+	folders := []string{project.Path}
+	for _, repo := range repos {
+		folders = append(folders, repo.SourcePathUnder(project.Path))
+	}
+	return folders, nil
 }
 
 // repositoryRenames maps "host/old-name" to the provider's current name for
@@ -450,8 +486,9 @@ func remoteURLMatchesPR(rawURL string, pr domain.PullRequest, renames map[string
 
 // ensurePRRevisionObjects fetches provider-owned review refs only when the
 // persisted immutable SHAs are absent. Fetch updates git object/ref storage but
-// never HEAD, the index, or worktree files.
-func ensurePRRevisionObjects(ctx context.Context, root, remote string, pr domain.PullRequest) error {
+// never HEAD, the index, or worktree files. In the person's own checkout it also
+// leaves remote-tracking refs and FETCH_HEAD alone.
+func ensurePRRevisionObjects(ctx context.Context, root, remote string, pr domain.PullRequest, ownCheckout bool) error {
 	baseExists := gitCommitExists(ctx, root, pr.BaseSHA)
 	headExists := gitCommitExists(ctx, root, pr.HeadSHA)
 	if baseExists && headExists {
@@ -471,7 +508,11 @@ func ensurePRRevisionObjects(ctx context.Context, root, remote string, pr domain
 	}
 	if strings.TrimSpace(remote) != "" && len(refspecs) > 0 {
 		fetchCtx, cancel := context.WithTimeout(ctx, workspaceReviewTimeout)
-		_, _ = gitWorkspaceOutput(fetchCtx, root, append([]string{"fetch", "--no-tags", remote}, refspecs...)...)
+		args := []string{"fetch", "--no-tags", remote}
+		if ownCheckout {
+			args = []string{"-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", remote}
+		}
+		_, _ = gitWorkspaceOutput(fetchCtx, root, append(args, refspecs...)...)
 		cancel()
 	}
 	if !gitCommitExists(ctx, root, pr.BaseSHA) || !gitCommitExists(ctx, root, pr.HeadSHA) {
