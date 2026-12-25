@@ -288,6 +288,9 @@ type sessionLifecycle interface {
 	SetOwnedRootRepairer(repairer sessionmanager.OwnedRootRepairer)
 	ReconcileStartupSafety(ctx context.Context) error
 	ReconcileBackground(ctx context.Context) error
+	// SessionStatusReadiness reads "checking" until this daemon has settled a
+	// session's agent after starting.
+	SessionStatusReadiness(rec domain.SessionRecord) string
 	HibernateIdleChats(ctx context.Context) error
 	HibernateIdleSubagents(ctx context.Context) error
 	// ReconcileWorkspaceCleanup finishes interrupted workspace cleanups and
