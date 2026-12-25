@@ -1178,6 +1178,68 @@ describe("FleetOverview", () => {
 			expect(screen.getByRole("treeitem", { name: /^Lead,/ })).toHaveFocus();
 		});
 
+		const pickByKeyboard = async (element: HTMLElement) => {
+			act(() => element.focus());
+			await userEvent.keyboard(" ");
+			expect(panel()).toBeInTheDocument();
+			expect(element).toHaveFocus();
+		};
+
+		it("keeps the keyboard on the picked card when a fifth sibling piles it", async () => {
+			const { rerender } = render(<FleetOverview localWorkspaces={builders(workers(4, "working", "Builder"))} onOpen={vi.fn()} />);
+			await pickByKeyboard(builder(1)!);
+
+			rerender(<FleetOverview localWorkspaces={builders(workers(5, "working", "Builder"))} onOpen={vi.fn()} />);
+			expect(builder(1)).toHaveFocus();
+			await userEvent.keyboard("{Escape}");
+			expect(panel()).not.toBeInTheDocument();
+			expect(builder(1)).toHaveFocus();
+		});
+
+		it("hands the keyboard from a removed card to the surviving stack, then the parent", async () => {
+			const all = workers(6, "working", "Builder");
+			const { rerender } = render(<FleetOverview localWorkspaces={builders(all)} onOpen={vi.fn()} />);
+			await userEvent.click(screen.getByRole("treeitem", { name: "6 Working" }));
+			await pickByKeyboard(builder(1)!);
+
+			rerender(<FleetOverview localWorkspaces={builders(all.slice(1))} onOpen={vi.fn()} />);
+			expect(panel()).not.toBeInTheDocument();
+			expect(screen.getByRole("treeitem", { name: "5 Working" })).toHaveFocus();
+
+			await pickByKeyboard(builder(2)!);
+			rerender(<FleetOverview localWorkspaces={builders(all.slice(2))} onOpen={vi.fn()} />);
+			expect(screen.getByRole("treeitem", { name: /^Lead,/ })).toHaveFocus();
+		});
+
+		it("follows a focused status-list entry to its new state, then to its parent", async () => {
+			const [first, second] = workers(2, "working", "Builder");
+			const { rerender } = render(<FleetOverview localWorkspaces={builders([first!, second!])} onOpen={vi.fn()} />);
+			await chooseGrouping("By status");
+			const entry = (name: RegExp) => screen.getByRole("button", { name });
+			await pickByKeyboard(entry(/^Builder 1/));
+
+			rerender(<FleetOverview localWorkspaces={builders([{ ...first!, status: "needs_input" }, second!])} onOpen={vi.fn()} />);
+			expect(entry(/^Builder 1/)).toHaveFocus();
+			expect(entry(/^Builder 1/)).toHaveAttribute("aria-pressed", "true");
+
+			rerender(<FleetOverview localWorkspaces={builders([second!])} onOpen={vi.fn()} />);
+			expect(panel()).not.toBeInTheDocument();
+			expect(entry(/^Lead/)).toHaveFocus();
+		});
+
+		it("leaves the keyboard on another control when the picked card is piled or removed", async () => {
+			const { rerender } = render(<FleetOverview localWorkspaces={builders(workers(4, "working", "Builder"))} onOpen={vi.fn()} />);
+			await pickByKeyboard(builder(1)!);
+			const stacks = screen.getByRole("button", { name: "Stacks" });
+			act(() => stacks.focus());
+
+			rerender(<FleetOverview localWorkspaces={builders(workers(5, "working", "Builder"))} onOpen={vi.fn()} />);
+			expect(builder(1)).toHaveAttribute("aria-selected", "true");
+			expect(stacks).toHaveFocus();
+			rerender(<FleetOverview localWorkspaces={builders(workers(5, "working", "Builder").slice(1))} onOpen={vi.fn()} />);
+			expect(stacks).toHaveFocus();
+		});
+
 		it("opens the tray over a worker picked in the status list when the map comes back", async () => {
 			render(<FleetOverview localWorkspaces={builders(workers(5, "working", "Builder"))} onOpen={vi.fn()} />);
 			await chooseGrouping("By status");

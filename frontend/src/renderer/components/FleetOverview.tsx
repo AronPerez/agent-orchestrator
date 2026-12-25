@@ -430,7 +430,7 @@ type FleetResult = {
 };
 
 /** By status: the same matches as the map, listed under their state with who each reports to. */
-function FleetStatusList({ results, otherMachines, selectedKey, onPick, onOpen, onEscape, ref }: {
+function FleetStatusList({ results, otherMachines, selectedKey, onPick, onOpen, onEscape, onDetach, ref }: {
 	results: readonly FleetResult[];
 	/** Saved machines with no sessions cached, said here as the map says them. */
 	otherMachines: readonly string[];
@@ -438,6 +438,7 @@ function FleetStatusList({ results, otherMachines, selectedKey, onPick, onOpen, 
 	onPick: (key: string) => void;
 	onOpen: (key: string) => void;
 	onEscape: () => boolean;
+	onDetach: (key: string, element: HTMLElement) => void;
 	ref?: Ref<FleetCanvasHandle>;
 }) {
 	const { t } = useTranslation();
@@ -490,8 +491,12 @@ function FleetStatusList({ results, otherMachines, selectedKey, onPick, onOpen, 
 										onFocus={() => setFocusedKey(result.key)}
 										onKeyDown={(event) => handleKeyDown(event, result.key)}
 										ref={(element: HTMLElement | null) => {
-											if (element) entryRefs.current.set(result.key, element);
-											else entryRefs.current.delete(result.key);
+											if (!element) return;
+											entryRefs.current.set(result.key, element);
+											return () => {
+												onDetach(result.key, element);
+												entryRefs.current.delete(result.key);
+											};
 										}}
 										tabIndex={result.key === tabStopKey ? 0 : -1}
 									>
@@ -584,6 +589,12 @@ export function FleetOverview({
 	const titleTakesFocus = useRef(false);
 	const shownPick = useRef<{ key: string; parentKey: string }>(undefined);
 	const lostPick = useRef<{ key: string; parentKey: string }>(undefined);
+	const focusedPick = useRef<{ key: string; parentKey: string; element: HTMLElement }>(undefined);
+	const detachPick = (key: string, element: HTMLElement) => {
+		const picked = shownPick.current;
+		if (picked?.key === key && element.contains(document.activeElement)) focusedPick.current = { ...picked, element };
+		else if (focusedPick.current?.element === element) focusedPick.current = undefined;
+	};
 	// Runs as the panel leaves, while what had the keyboard is still in it.
 	const detailsRef = useCallback((panel: HTMLElement | null) => {
 		if (!panel) return;
@@ -1122,11 +1133,13 @@ export function FleetOverview({
 		detailsTitleRef.current?.focus();
 	}, [selectedKey, teamKey]);
 	useLayoutEffect(() => {
-		if (selectedSession) shownPick.current = { key: selectedSession.key, parentKey: selectedSession.parentKey };
+		shownPick.current = selectedSession && { key: selectedSession.key, parentKey: selectedSession.parentKey };
 	});
 	useEffect(() => {
-		const lost = lostPick.current;
+		const focused = focusedPick.current;
+		const lost = lostPick.current ?? (focused && !focused.element.isConnected ? focused : undefined);
 		lostPick.current = undefined;
+		focusedPick.current = undefined;
 		if (!lost || (document.activeElement && document.activeElement !== document.body)) return;
 		if (emptyRef.current) (emptyRef.current.querySelector("button") ?? emptyRef.current).focus();
 		else if (groupBy !== "status") canvasRef.current?.focusCard(lost.key);
@@ -1234,6 +1247,7 @@ export function FleetOverview({
 											onEscape={dismissDetails}
 											onOpen={openResult}
 											onPick={pick}
+											onDetach={detachPick}
 											onToggle={toggle}
 											pile={!isNarrowed}
 											ref={canvasRef}
@@ -1250,6 +1264,7 @@ export function FleetOverview({
 											onEscape={dismissDetails}
 											onOpen={openResult}
 											onPick={pick}
+											onDetach={detachPick}
 											otherMachines={otherMachines}
 											ref={listRef}
 											results={results}

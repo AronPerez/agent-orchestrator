@@ -58,6 +58,7 @@ export function FleetCanvas({
 	viewKey,
 	stackView,
 	onPick,
+	onDetach,
 	onOpen,
 	onToggle,
 	onEscape,
@@ -70,6 +71,7 @@ export function FleetCanvas({
 	viewKey: string;
 	stackView: (state: string, count: number) => { label: string; dotClassName: string };
 	onPick: (key: string) => void;
+	onDetach: (key: string, element: HTMLElement) => void;
 	onOpen: (key: string) => void;
 	onToggle: (key: string) => void;
 	onEscape: () => boolean;
@@ -312,8 +314,12 @@ export function FleetCanvas({
 		onPointerEnter: () => setHoveredKey(box.key),
 		onPointerLeave: () => setHoveredKey(undefined),
 		ref: (element: HTMLElement | null) => {
-			if (element) cardRefs.current.set(box.key, element);
-			else cardRefs.current.delete(box.key);
+			if (!element) return;
+			cardRefs.current.set(box.key, element);
+			return () => {
+				onDetach(box.key, element);
+				cardRefs.current.delete(box.key);
+			};
 		},
 		role: "treeitem" as const,
 		style: { left: box.x + shift.x, top: box.y + shift.y, width: box.width, height: box.height },
