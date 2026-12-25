@@ -2842,4 +2842,15 @@ describe("SessionChatSurface Show in Fleet", () => {
 		mount(session, undefined, undefined, project([]));
 		expect(sideMocks.showInFleet).toBeUndefined();
 	});
+
+	it.each([[undefined], ["build-box"]])("is not offered for another project's session with the same ID on one machine (%s)", (hostId) => {
+		const projects = (own: WorkspaceSession[]): WorkspaceSummary[] => [
+			{ id: "proj-1", name: "my-app", path: "/my-app", sessions: own },
+			{ id: "proj-2", name: "other", path: "/other", sessions: [{ ...session, workspaceId: "proj-2" }] },
+		];
+		mount(session, hostId, undefined, projects([]));
+		expect(sideMocks.showInFleet).toBeUndefined();
+		mount(session, hostId, undefined, projects([session]));
+		expect(sideMocks.showInFleet).toBeDefined();
+	});
 });

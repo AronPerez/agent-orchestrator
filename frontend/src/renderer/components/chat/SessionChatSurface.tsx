@@ -310,7 +310,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	// project just added never switches heading as the list arrives.
 	const { data: cachedProjects } = useQuery<WorkspaceSummary[]>({ queryKey: workspaceQueryKeyForHost(hostId), enabled: false });
 	const showInFleet = useShowInFleet(session, hostId);
-	const inFleet = !session.cloud && (!cachedProjects || cachedProjects.some((project) => project.kind !== CLOUD_PROJECT_KIND && project.sessions.some((known) => known.id === session.id)));
+	const inFleet = !session.cloud && (!cachedProjects || cachedProjects.some((project) => project.id === session.workspaceId && project.kind !== CLOUD_PROJECT_KIND && project.sessions.some((known) => known.id === session.id)));
 	const orchestratorProject = session.kind === "orchestrator" ? cachedProjects?.find((project) => project.id === session.workspaceId) : undefined;
 	const orchestratorHeading = session.kind === "orchestrator" && !(orchestratorProject && workerSessions(orchestratorProject.sessions).length > 0)
 		? t("chat.welcome.orchestratorFirstHeading")

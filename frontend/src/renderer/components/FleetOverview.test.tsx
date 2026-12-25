@@ -3186,14 +3186,91 @@ describe("coming back from a chat", () => {
 		expect(localTwin()).toHaveAttribute("aria-selected", "false");
 	});
 
-	it("asks for the whole fleet once the worker has left this project's own, after every machine has answered", () => {
+	describe("under a manager on another machine", () => {
+		const crewKey = fleetSessionKey("store", "den", "crew");
+		const den = workspace("store", "Store", [session("crew", "Release crew")], { hostId: "den" });
+		const inCrew = onBuildMac(twin("working", { parentHostId: "den", parentSessionId: "crew" }));
+		const hosts = (status: RemoteHost["status"] = "connected") => [host("build-box", "Build Mac", "connected"), host("den", "Den Mac", status)];
+		const read = (...hostIds: string[]) => ({ remoteLoadedProjectHostIds: hostIds, remoteLoadedSessionHostIds: hostIds });
+		const waiting = { localWorkspaces: [local()], remoteHosts: hosts(), remoteWorkspaces: [inCrew], ...read("build-box") };
+		const arrived = { ...waiting, remoteWorkspaces: [inCrew, den], ...read("build-box", "den") };
+		const worker = () => card(/^Confirm tax rounding/);
+		const folds = JSON.stringify({ [crewKey]: true });
+
+		beforeEach(() => window.localStorage.setItem("ao.fleet.branch-state.v1", folds));
+
+		it.each<[string, Partial<Parameters<typeof FleetOverview>[0]>]>([
+			["still being read", waiting],
+			["still connecting, with its last copy", { ...arrived, remoteHosts: hosts("connecting") }],
+		])("waits for one that is %s, keeps its team and opens its saved fold once", async (_name, before) => {
+			const returnTo = origin({ teamKey: crewKey });
+			const screenView = render(view({ ...before, returnTo }));
+			expect(worker()).toHaveAttribute("aria-selected", "false");
+
+			screenView.rerender(view({ ...arrived, returnTo }));
+			await waitFor(() => expect(worker()).toHaveFocus());
+			expect(worker()).toHaveAttribute("aria-selected", "true");
+			await userEvent.click(screen.getByRole("button", { name: "All teams" }));
+			expect(worker()).toHaveAttribute("aria-selected", "true");
+			expect(window.localStorage.getItem("ao.fleet.branch-state.v1")).toBe(folds);
+
+			act(() => card(/^Release crew/).focus());
+			screenView.rerender(view({ ...arrived, remoteWorkspaces: [inCrew, { ...den }], returnTo }));
+			expect(card(/^Release crew/)).toHaveFocus();
+		});
+
+		it("waits for one further up, over a manager that is already known", async () => {
+			const crew = local(session("crew", "Release crew", "working", { parentHostId: "den", parentSessionId: "boss" }));
+			const boss = workspace("store", "Store", [session("boss", "Program lead")], { hostId: "den" });
+			const props = { ...waiting, localWorkspaces: [crew], remoteWorkspaces: [onBuildMac(twin("working", { parentSessionId: "crew" }))], returnTo: origin() };
+			window.localStorage.setItem("ao.fleet.branch-state.v1", JSON.stringify({ [fleetSessionKey("store", "den", "boss")]: true }));
+			const screenView = render(view(props));
+			expect(worker()).toHaveAttribute("aria-selected", "false");
+			screenView.rerender(view({ ...props, ...read("build-box", "den"), remoteWorkspaces: [...props.remoteWorkspaces, boss] }));
+			await waitFor(() => expect(worker()).toHaveFocus());
+			expect(worker()).toHaveAttribute("aria-selected", "true");
+		});
+
+		it("leaves the person where they went when the manager arrives after they moved on", async () => {
+			const screenView = render(view({ ...waiting, returnTo: origin() }));
+			await userEvent.click(card(/^Checkout release/));
+			screenView.rerender(view({ ...arrived, returnTo: origin() }));
+			expect(card(/^Checkout release/)).toHaveAttribute("aria-selected", "true");
+			expect(screen.queryByRole("treeitem", { name: /^Confirm tax rounding/ })).not.toBeInTheDocument();
+		});
+
+		it.each<[string, Partial<Parameters<typeof FleetOverview>[0]>]>([
+			["is offline", { remoteHosts: hosts("offline") }],
+			["refused the password", { remoteHosts: [hosts()[0]!, { ...host("den", "Den Mac", "offline"), failureReason: "unauthorized" }] }],
+			["could not be read", { remoteFailedHostIds: ["den"] }],
+			["no longer has it", read("build-box", "den")],
+			["is not saved here", { remoteHosts: [hosts()[0]!] }],
+		])("goes to the worker at once when the manager's machine %s", async (_name, props) => {
+			render(view({ ...waiting, ...props, returnTo: origin() }));
+			await waitFor(() => expect(worker()).toHaveFocus());
+			expect(worker()).toHaveAttribute("aria-selected", "true");
+		});
+
+		it("does not wait for a machine the worker has nothing to do with", async () => {
+			render(view({ ...waiting, remoteWorkspaces: [onBuildMac(twin("working"))], returnTo: origin() }));
+			await waitFor(() => expect(worker()).toHaveFocus());
+		});
+
+		it("does not wait for a manager that this project's own Fleet never draws", async () => {
+			const adopted = workspace("store", "Store", [{ ...lead, parentHostId: "den", parentSessionId: "crew" }]);
+			render(view({ ...waiting, localWorkspaces: [adopted], remoteWorkspaces: [onBuildMac(twin("working"))], scope, returnTo: origin({ scope }) }));
+			await waitFor(() => expect(worker()).toHaveFocus());
+		});
+	});
+
+	it("asks for the whole fleet as soon as the worker is known to have left this project's own", () => {
 		const onReturnTaken = vi.fn();
-		const elsewhere = [onBuildMac(twin("working", { parentHostId: undefined, parentSessionId: undefined }))];
-		const props = { scope, onReturnTaken, returnTo: origin({ scope }), remoteWorkspaces: elsewhere };
+		const slow = [host("build-box", "Build Mac", "connected"), host("den", "Den Mac", "connecting")];
+		const props = { scope, onReturnTaken, returnTo: origin({ scope }), remoteHosts: slow };
 		const screenView = render(view({ ...props, localHostId: undefined }));
-		screenView.rerender(view({ ...props, remoteHosts: [host("build-box", "Build Mac", "connected"), host("den", "Den Mac", "connecting")] }));
+		screenView.rerender(view({ ...props, remoteWorkspaces: [onBuildMac(twin("working", { parentHostId: "den" }))] }));
 		expect(onReturnTaken).not.toHaveBeenCalled();
-		screenView.rerender(view(props));
+		screenView.rerender(view({ ...props, remoteWorkspaces: [onBuildMac(twin("working", { parentHostId: undefined, parentSessionId: undefined }))] }));
 		expect(onReturnTaken).toHaveBeenCalledExactlyOnceWith("elsewhere");
 	});
 });

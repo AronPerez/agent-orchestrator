@@ -1193,26 +1193,36 @@ export function FleetOverview({
 		setPendingReturn(undefined);
 		onReturnTaken?.(place);
 	};
-	const returnSettled = localHostId !== undefined && remoteHosts.every((host) =>
-		host.status === "offline" || (host.status === "connected" && remoteReadState(host.hostId) !== "pending"));
+	const returnMachineId = pendingReturn && (JSON.parse(pendingReturn.targetKey) as string[])[2]!;
+	const machinePending = (machineId: string) => {
+		if (machineId === LOCAL_HOST) return false;
+		const host = hostsById.get(machineId);
+		if (!host) return !localHostId;
+		return host.status === "connecting" || (host.status === "connected" && remoteReadState(machineId) === "pending");
+	};
 	useLayoutEffect(() => {
 		if (!pendingReturn) return;
 		const { targetKey } = pendingReturn;
 		const session = sessionsByKey.get(targetKey);
 		if (session && !showArchived && isFleetSessionArchived(session)) return setShowArchived(true);
-		if (!session || !fleetTeamKeys(allProjects, targetKey).size) {
-			if (scoped && returnSettled) endReturn("elsewhere");
+		const drawnHere = fleetTeamKeys(allProjects, targetKey).size > 0;
+		const holdsTarget = (node: FleetSessionNode<WorkspaceSession>): boolean => node.key === targetKey || node.children.some(holdsTarget);
+		const root = fleet.projects.flatMap((project) => project.machines.flatMap((machine) => machine.sessions)).find(holdsTarget);
+		const awaitedMachineId = root ? (root.parentUnavailable ? root.parentAddress?.machineId : undefined) : returnMachineId;
+		const outsideScope = scoped && drawnHere && awaitedMachineId !== scopeMachineId;
+		if (awaitedMachineId && !outsideScope && machinePending(awaitedMachineId)) return;
+		if (!session || !drawnHere) {
+			if (scoped) endReturn("elsewhere");
 			return;
 		}
-		if (!localHostId && session.parentHostId && !hostsById.has(session.parentHostId)) return;
 		const conflicts = fleetReturnConflicts(session, pendingReturn);
 		setQuery(conflicts.query ? "" : pendingReturn.query);
 		setStateFilter(conflicts.filter ? undefined : pendingReturn.filter);
 		setTeamKey(pendingReturn.teamKey && fleetTeamKeys(allProjects, pendingReturn.teamKey).has(targetKey) ? pendingReturn.teamKey : undefined);
 		setRevealKey(targetKey);
 		endReturn("here");
-	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only the request or newly read sessions can settle it
-	}, [pendingReturn, sessionsByKey, allProjects, showArchived, returnSettled, localHostId, hostsById]);
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only the request or what the machines have answered can settle it
+	}, [pendingReturn, sessionsByKey, allProjects, showArchived, localHostId, hostsById, remoteFailedHostIds, remoteLoadedProjectHostIds, remoteLoadedSessionHostIds]);
 	useLayoutEffect(() => {
 		if (!revealKey) return;
 		if (selectedKey !== revealKey) {
@@ -1235,11 +1245,10 @@ export function FleetOverview({
 		};
 	});
 	const missingReturn = () => {
-		if (!pendingReturn || sessionsByKey.has(pendingReturn.targetKey)) return undefined;
-		const machineId = (JSON.parse(pendingReturn.targetKey) as string[])[2]!;
-		if (machineId === LOCAL_HOST) return localWorkspaces.length ? t("session.notFound") : undefined;
-		const host = hostsById.get(machineId);
-		return host && (host.status !== "connected" || host.failureReason === "unauthorized" || remoteReadState(machineId) !== "ready")
+		if (!pendingReturn || !returnMachineId || sessionsByKey.has(pendingReturn.targetKey)) return undefined;
+		if (returnMachineId === LOCAL_HOST) return localWorkspaces.length ? t("session.notFound") : undefined;
+		const host = hostsById.get(returnMachineId);
+		return host && (host.status !== "connected" || host.failureReason === "unauthorized" || remoteReadState(returnMachineId) !== "ready")
 			? `${host.label} · ${unscopedMachineLabel(host)}`
 			: t("session.notFound");
 	};
