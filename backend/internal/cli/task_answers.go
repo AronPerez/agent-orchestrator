@@ -96,36 +96,50 @@ func (conv *taskConversation) askerOf(i int) int {
 	return -1
 }
 
-// answeredGoal returns the goal that a late answer running, else waiting, is
-// for, and the answer's turn. It is the turn that asked, back through any
-// answers that asked again.
+// answeredGoal returns the goal that a late answer is for, and the answer's
+// turn: the answer running, else one waiting, else the newest one if it failed
+// or was stopped and no newer goal followed it.
 func (conv *taskConversation) answeredGoal() (goal, answer int, ok bool) {
 	for _, state := range []string{"running", "queued"} {
 		for i := len(conv.Turns) - 1; i >= 0; i-- {
 			if conv.Turns[i].State != state || !conv.takesLateAnswer(i) {
 				continue
 			}
-			goal := i
-			for conv.onlyAnswers(goal) {
-				asker := conv.askerOf(goal)
-				if asker < 0 {
-					break
-				}
-				goal = asker
-			}
-			// A worker report's turn can ask too, and is no goal.
-			if conv.isGoalTurn(goal) {
+			if goal, ok := conv.goalOf(i); ok {
 				return goal, i, true
 			}
+		}
+	}
+	for i := len(conv.Turns) - 1; i >= 0; i-- {
+		if conv.takesLateAnswer(i) {
+			state := conv.Turns[i].State
+			goal, ok = conv.goalOf(i)
+			return goal, i, ok && (state == "failed" || state == "interrupted")
+		}
+		if conv.isGoalTurn(i) {
+			break
 		}
 	}
 	return 0, 0, false
 }
 
+// goalOf follows the turn at i back through any answers to the turn that asked.
+// A worker report's turn can ask too, and is no goal.
+func (conv *taskConversation) goalOf(i int) (int, bool) {
+	for conv.onlyAnswers(i) {
+		asker := conv.askerOf(i)
+		if asker < 0 {
+			break
+		}
+		i = asker
+	}
+	return i, conv.isGoalTurn(i)
+}
+
 // standIn returns the goal a session's latest read takes instead of the turn at
-// latest, for a late answer not yet acted on. A turn that runs comes first, and
-// so does a newer one that waits to, unless the answer's turn waits for the
-// user, which only its own goal shows.
+// latest, for a late answer not yet acted on or one that failed. A turn that
+// runs comes first, and so does a newer one that waits to, unless the answer's
+// turn waits for the user, which only its own goal shows.
 func (conv *taskConversation) standIn(latest int) (int, bool) {
 	goal, answer, ok := conv.answeredGoal()
 	if !ok {
