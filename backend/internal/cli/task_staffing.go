@@ -89,11 +89,18 @@ func (conv *taskConversation) isTeamAnswer(msg taskMessage) bool {
 	})
 }
 
-func (conv *taskConversation) onlyTeamAnswers(turnID string) bool {
+// isAnswer reports a message that answers a team request or a late question of
+// a turn: it continues that goal and is never a new one.
+func (conv *taskConversation) isAnswer(msg taskMessage) bool {
+	asked, _ := conv.askedIn(msg)
+	return asked != "" || conv.isTeamAnswer(msg)
+}
+
+func (conv *taskConversation) onlyAnswers(turnID string) bool {
 	found := false
 	for _, msg := range conv.Messages {
 		if msg.TurnID == turnID && msg.Role == "user" {
-			if !conv.isTeamAnswer(msg) {
+			if !conv.isAnswer(msg) {
 				return false
 			}
 			found = true

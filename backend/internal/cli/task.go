@@ -24,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
 // `ao task` is the scripted way for another tool or coding agent to hand
@@ -1053,6 +1054,7 @@ type taskActivity struct {
 	ActivityKind string         `json:"activityKind"`
 	Status       string         `json:"status"`
 	Detail       map[string]any `json:"detail"`
+	RequestID    string         `json:"requestId"`
 	CreatedAt    time.Time      `json:"createdAt"`
 }
 
@@ -1235,6 +1237,32 @@ func (conv *taskConversation) takenBy(turnID string) (string, taskActivity) {
 		}
 	}
 	return target, taskActivity{}
+}
+
+// askedIn returns the turn that asked the question msg answers, and that
+// question. Only an answer given after the asking call stopped waiting is a
+// message. A question no turn holds, as ask_user's are, was asked by the last
+// turn to start before it. The chat API gives whole seconds, so a turn of the
+// same second started after it: an agent takes longer than that to ask.
+func (conv *taskConversation) askedIn(msg taskMessage) (string, taskActivity) {
+	request, ok := ports.ChatInputAnswerRequestID(msg.ClientMessageID)
+	if !ok || msg.Role != "user" {
+		return "", taskActivity{}
+	}
+	i := slices.IndexFunc(conv.Activities, func(act taskActivity) bool { return act.RequestID == request })
+	if i < 0 {
+		return "", taskActivity{}
+	}
+	question := conv.Activities[i]
+	asked, askedStart := question.TurnID, time.Time{}
+	if asked == "" {
+		for _, turn := range conv.Turns {
+			if turn.StartedAt != nil && turn.StartedAt.Before(question.CreatedAt) && !turn.StartedAt.Before(askedStart) {
+				asked, askedStart = turn.ID, *turn.StartedAt
+			}
+		}
+	}
+	return asked, question
 }
 
 func (conv *taskConversation) turnEnded(turnID string) bool {
@@ -1960,7 +1988,7 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 		// it visible as needs_input instead of hiding it behind "queued".
 		var goals []int
 		for i, turn := range conv.Turns {
-			if !conv.onlyTeamAnswers(turn.ID) {
+			if !conv.onlyAnswers(turn.ID) {
 				goals = append(goals, i)
 			}
 		}
@@ -1991,7 +2019,7 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 
 	// A failed turn the user retried continues as its retry. The whole chain
 	// is the task: its approvals and the workers it started all count. So do
-	// the turns that answered its team requests.
+	// the turns that answered its team requests and its late questions.
 	chain := map[string]bool{}
 	follow := func(idx int) int {
 		chain[conv.Turns[idx].ID] = true
@@ -2011,8 +2039,19 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 	}
 	ends := []int{follow(idx)}
 	var teamCalls []taskTeamCall
+	_, sentNow := conv.takenBy(turnID)
 	for grew := true; grew; {
 		grew = false
+		for _, msg := range conv.Messages {
+			asked, question := conv.askedIn(msg)
+			// What a turn asked before a goal was sent into it is an earlier goal's.
+			if !chain[asked] || asked == sentNow.TurnID && question.Sequence < sentNow.Sequence {
+				continue
+			}
+			if i := conv.findTurn(msg.TurnID); i >= 0 && !chain[conv.Turns[i].ID] {
+				ends, grew = append(ends, follow(i)), true
+			}
+		}
 		for _, call := range conv.Staffing {
 			origin := conv.findTurn(call.OriginTurnID)
 			if origin < 0 || !chain[conv.Turns[origin].ID] || slices.ContainsFunc(teamCalls, func(seen taskTeamCall) bool { return seen.ID == call.ID }) {
@@ -2035,7 +2074,6 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 
 	var spawned, spawnedNow []string
 	// What a turn started before a goal was sent into it is an earlier goal's.
-	_, sentNow := conv.takenBy(turnID)
 	for _, act := range conv.Activities {
 		if act.TurnID == sentNow.TurnID && act.Sequence < sentNow.Sequence {
 			continue

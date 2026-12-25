@@ -122,7 +122,7 @@ func (conv *taskConversation) latestTaskTurn() string {
 		for _, msg := range conv.Messages {
 			if msg.TurnID == conv.Turns[i].ID && msg.Role == "user" {
 				asked = true
-				notAGoal = notAGoal && (strings.HasPrefix(msg.ClientMessageID, reportDeliveryPrefix) || conv.isTeamAnswer(msg))
+				notAGoal = notAGoal && (strings.HasPrefix(msg.ClientMessageID, reportDeliveryPrefix) || conv.isAnswer(msg))
 			}
 		}
 		if asked && notAGoal {

@@ -1285,6 +1285,16 @@ func (m *ChatInputAnswerMessage) UserMessage(requestID string) ChatUserMessage {
 	return ChatUserMessage{Text: m.Text, Origin: domain.MessageOriginHuman, ClientMessageID: id}
 }
 
+// ChatInputAnswerRequestID returns the request that the answer sent under this
+// client message ID answers.
+func ChatInputAnswerRequestID(clientMessageID string) (string, bool) {
+	id, ok := strings.CutPrefix(clientMessageID, ChatInputAnswerPrefix)
+	if retry, again := strings.CutPrefix(id, "retry:"); again {
+		_, id, _ = strings.Cut(retry, ":")
+	}
+	return id, ok && id != ""
+}
+
 // ErrChatReplyUndelivered means the answer was committed locally but the
 // provider transport refused the write. The saved answer must still be kept in
 // history, and the caller is told the delivery failed.
