@@ -746,7 +746,14 @@ func (s *scan) ao(args []value) {
 			path = append(path, a.text)
 		}
 	}
-	if !Orchestrator.AOCommandAllowed(path...) {
+	// The shared rules read every word: a help word counts only on its own.
+	var words []string
+	for _, a := range args {
+		if !a.known || a.text != "--json" {
+			words = append(words, a.text)
+		}
+	}
+	if !Orchestrator.AOCommandAllowed(words...) {
 		s.block("ao " + strings.Join(path, " ") + " is not available to an orchestrator")
 		return
 	}
