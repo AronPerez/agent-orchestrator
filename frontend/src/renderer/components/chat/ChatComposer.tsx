@@ -532,6 +532,7 @@ export const ChatComposer = memo(function ChatComposer({
 	fields,
 	settings,
 	addMenuItems,
+	navigationMenuItem,
 	artifactPicker,
 	artifactProjectId,
 	approval,
@@ -643,6 +644,7 @@ export const ChatComposer = memo(function ChatComposer({
 	settings?: ReactNode;
 	/** Mode rows for the add menu. With them the plus button opens a menu instead of the file picker. */
 	addMenuItems?: ReactNode;
+	navigationMenuItem?: ReactNode;
 	/**
 	 * Offers the person's artifacts in the add menu (an Artifacts submenu and
 	 * Browse all), so the plus button opens a menu even without mode rows. A
@@ -4783,113 +4785,114 @@ export const ChatComposer = memo(function ChatComposer({
 									</Suspense>
 									</LazyChunkBoundary>
 								) : null}
-								{addMenuItems || artifactPicker || swarm?.menuItem ? (
-									<OptionMenu
-										open={addMenuOpen}
-										onOpenChange={(open) => {
-											setAddMenuOpen(open);
-											if (open) setAddMenuRecalling(Boolean(historyBrowse.current));
-											if (open && artifactPicker) void loadArtifactPicker();
-											if (!open) setAddMenuView("root");
-											// Measured on open: the panel sits on the chat box, as wide as it.
-											const button = addMenuTrigger.current;
-											const box = button?.closest("form")?.getBoundingClientRect();
-											const origin = button?.getBoundingClientRect();
-											if (open && box && origin) setAddMenuBox({ lift: origin.top - box.top + 6, shift: box.left - origin.left, width: box.width });
-										}}
-									>
-										<OptionMenuTrigger variant="ghost"
-											ref={addMenuTrigger}
-											showCaret={false}
-											disabled={Boolean(disabled || (submitting && !takesNextFiles))}
-											aria-label="Add"
-											title="Add files or change mode"
-											className={cn("size-7 shrink-0 justify-center rounded-full bg-transparent p-0 text-muted-foreground hover:text-foreground data-[state=open]:text-foreground", GHOST_PILL_CLASS)}
-										>
-											<Plus aria-hidden="true" className="size-icon-sm" />
-										</OptionMenuTrigger>
-										<OptionMenuContent
-											align="start"
-											side="top"
-											sideOffset={addMenuBox?.lift}
-											alignOffset={addMenuBox?.shift}
-											avoidCollisions={false}
-											style={addMenuBox ? { width: addMenuBox.width } : undefined}
-											className="max-w-none text-label!"
-											onCloseAutoFocus={(event) => {
-												if (!mentionFromAddMenu.current) return;
-												mentionFromAddMenu.current = false;
-												event.preventDefault();
-												startMention();
-											}}
-										>
-											{artifactPicker && addMenuView === "artifacts" ? (
-												<LazyChunkBoundary>
-												<Suspense fallback={<ArtifactMenuLoading onBack={() => setAddMenuView("root")} />}>
-												<ArtifactMenuPanel
-													sessionId={artifactSessionId}
-													projectId={artifactProjectId}
-													onAdd={attachArtifacts}
-													onBrowse={() => setArtifactBrowseOpen(true)}
-													onClose={() => {
-														setAddMenuOpen(false);
-														setAddMenuView("root");
-													}}
-													onBack={() => setAddMenuView("root")}
-												/>
-												</Suspense>
-												</LazyChunkBoundary>
-											) : (
-												<>
-													<OptionMenuLabel>Add</OptionMenuLabel>
-													<ComposerMenuRow
-														icon={Paperclip}
-														title="Files"
-														description="Attach files to this message"
-														disabled={queuedEditRecovery || attachBlocked}
-														onSelect={() => filePicker.current?.click()}
-													/>
-													{artifactPicker ? (
-														<ArtifactMenuEntry
-															disabled={queuedEditRecovery || attachBlocked}
-															onOpen={() => setAddMenuView("artifacts")}
-														/>
-													) : null}
-													{filePaths.length > 0 || references || mentionSource || bots ? (
-														<ComposerMenuRow
-															icon={AtSign}
-															title="Mention"
-															description={references ? "Reference a file, session or pull request" : mentionSource ? "Reference a file, person or team" : "Reference a file"}
-															disabled={typingLocked || editorDisabled}
-															onSelect={() => {
-																mentionFromAddMenu.current = true;
-															}}
-														/>
-													) : null}
-													{editingQueuedTurnId || addMenuRecalling ? null : swarm?.menuItem}
-													{addMenuItems}
-												</>
-											)}
-										</OptionMenuContent>
-									</OptionMenu>
-								) : (
-								<span className="inline-flex">
-									<Button
-										type="button"
-										variant="quiet"
-										size="icon-sm"
-										shape="pill"
-										disabled={Boolean(disabled) || queuedEditRecovery || attachBlocked}
-										onClick={() => filePicker.current?.click()}
-										data-telemetry-id="composer.attach"
-										aria-label="Attach a file"
-										className="shrink-0"
-									>
-										<Plus aria-hidden="true" className="size-icon-sm" />
-									</Button>
-								</span>
-								)}
 							</>
+						) : null}
+						{navigationMenuItem || (canAttach && (addMenuItems || artifactPicker || swarm?.menuItem)) ? (
+							<OptionMenu
+								open={addMenuOpen}
+								onOpenChange={(open) => {
+									setAddMenuOpen(open);
+									if (open) setAddMenuRecalling(Boolean(historyBrowse.current));
+									if (open && canAttach && artifactPicker) void loadArtifactPicker();
+									if (!open) setAddMenuView("root");
+									// Measured on open: the panel sits on the chat box, as wide as it.
+									const button = addMenuTrigger.current;
+									const box = button?.closest("form")?.getBoundingClientRect();
+									const origin = button?.getBoundingClientRect();
+									if (open && box && origin) setAddMenuBox({ lift: origin.top - box.top + 6, shift: box.left - origin.left, width: box.width });
+								}}
+							>
+								<OptionMenuTrigger variant="ghost"
+									ref={addMenuTrigger}
+									showCaret={false}
+									disabled={canAttach && Boolean(disabled || (submitting && !takesNextFiles))}
+									aria-label="Add"
+									title={canAttach ? "Add files or change mode" : "Add"}
+									className={cn("size-7 shrink-0 justify-center rounded-full bg-transparent p-0 text-muted-foreground hover:text-foreground data-[state=open]:text-foreground", GHOST_PILL_CLASS)}
+								>
+									<Plus aria-hidden="true" className="size-icon-sm" />
+								</OptionMenuTrigger>
+								<OptionMenuContent
+									align="start"
+									side="top"
+									sideOffset={addMenuBox?.lift}
+									alignOffset={addMenuBox?.shift}
+									avoidCollisions={false}
+									style={addMenuBox ? { width: addMenuBox.width } : undefined}
+									className="max-w-none text-label!"
+									onCloseAutoFocus={(event) => {
+										if (!mentionFromAddMenu.current) return;
+										mentionFromAddMenu.current = false;
+										event.preventDefault();
+										startMention();
+									}}
+								>
+									{!canAttach ? navigationMenuItem : artifactPicker && addMenuView === "artifacts" ? (
+										<LazyChunkBoundary>
+										<Suspense fallback={<ArtifactMenuLoading onBack={() => setAddMenuView("root")} />}>
+										<ArtifactMenuPanel
+											sessionId={artifactSessionId}
+											projectId={artifactProjectId}
+											onAdd={attachArtifacts}
+											onBrowse={() => setArtifactBrowseOpen(true)}
+											onClose={() => {
+												setAddMenuOpen(false);
+												setAddMenuView("root");
+											}}
+											onBack={() => setAddMenuView("root")}
+										/>
+										</Suspense>
+										</LazyChunkBoundary>
+									) : (
+										<>
+											<OptionMenuLabel>Add</OptionMenuLabel>
+											<ComposerMenuRow
+												icon={Paperclip}
+												title="Files"
+												description="Attach files to this message"
+												disabled={queuedEditRecovery || attachBlocked}
+												onSelect={() => filePicker.current?.click()}
+											/>
+											{artifactPicker ? (
+												<ArtifactMenuEntry
+													disabled={queuedEditRecovery || attachBlocked}
+													onOpen={() => setAddMenuView("artifacts")}
+												/>
+											) : null}
+											{filePaths.length > 0 || references || mentionSource || bots ? (
+												<ComposerMenuRow
+													icon={AtSign}
+													title="Mention"
+													description={references ? "Reference a file, session or pull request" : mentionSource ? "Reference a file, person or team" : "Reference a file"}
+													disabled={typingLocked || editorDisabled}
+													onSelect={() => {
+														mentionFromAddMenu.current = true;
+													}}
+												/>
+											) : null}
+											{editingQueuedTurnId || addMenuRecalling ? null : swarm?.menuItem}
+											{addMenuItems}
+											{navigationMenuItem}
+										</>
+									)}
+								</OptionMenuContent>
+							</OptionMenu>
+						) : canAttach ? (
+						<span className="inline-flex">
+							<Button
+								type="button"
+								variant="quiet"
+								size="icon-sm"
+								shape="pill"
+								disabled={Boolean(disabled) || queuedEditRecovery || attachBlocked}
+								onClick={() => filePicker.current?.click()}
+								data-telemetry-id="composer.attach"
+								aria-label="Attach a file"
+								className="shrink-0"
+							>
+								<Plus aria-hidden="true" className="size-icon-sm" />
+							</Button>
+						</span>
 						) : null}
 						{swarmOn ? null : settings}
 					</div>

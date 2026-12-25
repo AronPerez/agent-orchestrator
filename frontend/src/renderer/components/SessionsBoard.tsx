@@ -511,6 +511,7 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 					scope={{ projectId: workspace.id, machineId: hostId ?? LOCAL_HOST }}
 					localHostId={localHostId}
 					localWorkspaces={localWorkspaceQuery.data ?? []}
+					localWorkspacesLoaded={localWorkspaceQuery.data !== undefined}
 					onOpen={openFleetSession}
 					returnTo={returnTo}
 					onReturnTaken={endReturn}

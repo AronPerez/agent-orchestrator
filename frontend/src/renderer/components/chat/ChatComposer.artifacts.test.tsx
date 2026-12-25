@@ -4,6 +4,7 @@ import { Activity, type ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ArtifactGroup } from "../../lib/artifacts";
+import { OptionMenuItem } from "../ui/option-menu";
 import { TooltipProvider } from "../ui/tooltip";
 import { lexicalEditorText, typeInLexicalEditor } from "../../test/lexical";
 import { ChatComposer } from "./ChatComposer";
@@ -59,6 +60,20 @@ describe("ChatComposer artifact picker", () => {
 	it("keeps the plain attach button without the picker", () => {
 		render(<ChatComposer onSend={vi.fn()} onStageAttachments={vi.fn()} />, { wrapper: Providers });
 		expect(screen.getByRole("button", { name: "Attach a file" })).toBeInTheDocument();
+	});
+
+	it("offers only the navigation row where files cannot be attached", async () => {
+		const onSelect = vi.fn();
+		const actions = { artifactPicker: true, addMenuItems: <OptionMenuItem>Plan mode</OptionMenuItem> };
+		const composer = (navigationMenuItem?: ReactNode) => <ChatComposer draftSessionId="composer-navigation" disabled onSend={vi.fn()} {...actions} navigationMenuItem={navigationMenuItem} />;
+		const view = render(composer(), { wrapper: Providers });
+		expect(screen.queryByRole("button", { name: "Add" })).not.toBeInTheDocument();
+		view.rerender(composer(<OptionMenuItem onSelect={onSelect}>Show in Fleet</OptionMenuItem>));
+		await userEvent.click(screen.getByRole("button", { name: "Add" }));
+		await userEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem"));
+		expect(onSelect).toHaveBeenCalledTimes(1);
+		view.rerender(composer());
+		expect(screen.queryByRole("button", { name: "Add" })).not.toBeInTheDocument();
 	});
 
 	it("attaches a picked artifact as a file with the message", async () => {

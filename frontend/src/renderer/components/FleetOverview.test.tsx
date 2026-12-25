@@ -3256,6 +3256,23 @@ describe("coming back from a chat", () => {
 			await waitFor(() => expect(worker()).toHaveFocus());
 		});
 
+		it.each<[string, Partial<Parameters<typeof FleetOverview>[0]>]>([
+			["runs on another machine", arrived],
+			["is not in this project's own Fleet", { ...arrived, remoteWorkspaces: [onBuildMac(twin("working"))], scope: { projectId: "store", machineId: "build-box" }, returnTo: origin({ scope: { projectId: "store", machineId: "build-box" } }) }],
+		])("does not wait for this computer's own list when the manager %s", async (_name, props) => {
+			render(view({ returnTo: origin(), ...props, localWorkspaces: [], localWorkspacesLoaded: false }));
+			await waitFor(() => expect(worker()).toHaveFocus());
+		});
+
+		it("says a worker of this computer is missing only once its own list is loaded", () => {
+			const returnTo = origin({ targetKey: fleetSessionKey("store", LOCAL_HOST, "store-214") });
+			const props = { ...waiting, localWorkspaces: [], remoteWorkspaces: [], returnTo };
+			const screenView = render(view({ ...props, localWorkspacesLoaded: false }));
+			expect(screen.queryByText(/^Session not found/)).not.toBeInTheDocument();
+			screenView.rerender(view(props));
+			expect(screen.getByText(/^Session not found/)).toBeInTheDocument();
+		});
+
 		it("does not wait for a manager that this project's own Fleet never draws", async () => {
 			const adopted = workspace("store", "Store", [{ ...lead, parentHostId: "den", parentSessionId: "crew" }]);
 			render(view({ ...waiting, localWorkspaces: [adopted], remoteWorkspaces: [onBuildMac(twin("working"))], scope, returnTo: origin({ scope }) }));

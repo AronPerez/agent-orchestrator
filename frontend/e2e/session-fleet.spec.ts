@@ -925,5 +925,12 @@ test("Show in Fleet returns to the remote card with local duplicate present @T0"
 	await expect(page).toHaveURL(/#\/fleet$/);
 	await expectReturned();
 	await expect(needsYou).toHaveCount(0);
+
+	Object.assign(remoteWorker, { status: "terminated", isTerminated: true });
+	await page.goto("/#/host/build-box/project/store/session/store-214");
+	await page.reload();
+	await showInFleet("Find this session on the map", "show-in-fleet-ended-menu.png");
+	await expect(page).toHaveURL(/#\/fleet$/);
+	await expectReturned();
 	expect(sent).toEqual([]);
 });

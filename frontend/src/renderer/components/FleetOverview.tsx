@@ -511,6 +511,7 @@ function fleetSessions(workspace: WorkspaceSummary, localHostId: string | undefi
 export function FleetOverview({
 	localHostId,
 	localWorkspaces,
+	localWorkspacesLoaded = true,
 	remoteWorkspaces = [],
 	remoteHosts = [],
 	remoteFailedHostIds,
@@ -543,6 +544,7 @@ export function FleetOverview({
 	/** This computer's stable daemon host ID, used by remote rows to address local parents. */
 	localHostId?: string;
 	localWorkspaces: readonly WorkspaceSummary[];
+	localWorkspacesLoaded?: boolean;
 	remoteWorkspaces?: readonly WorkspaceSummary[];
 	remoteHosts?: readonly RemoteHost[];
 	remoteFailedHostIds?: readonly string[];
@@ -1195,7 +1197,7 @@ export function FleetOverview({
 	};
 	const returnMachineId = pendingReturn && (JSON.parse(pendingReturn.targetKey) as string[])[2]!;
 	const machinePending = (machineId: string) => {
-		if (machineId === LOCAL_HOST) return false;
+		if (machineId === LOCAL_HOST) return !localWorkspacesLoaded;
 		const host = hostsById.get(machineId);
 		if (!host) return !localHostId;
 		return host.status === "connecting" || (host.status === "connected" && remoteReadState(machineId) === "pending");
@@ -1222,7 +1224,7 @@ export function FleetOverview({
 		setRevealKey(targetKey);
 		endReturn("here");
 	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only the request or what the machines have answered can settle it
-	}, [pendingReturn, sessionsByKey, allProjects, showArchived, localHostId, hostsById, remoteFailedHostIds, remoteLoadedProjectHostIds, remoteLoadedSessionHostIds]);
+	}, [pendingReturn, sessionsByKey, allProjects, showArchived, localWorkspacesLoaded, localHostId, hostsById, remoteFailedHostIds, remoteLoadedProjectHostIds, remoteLoadedSessionHostIds]);
 	useLayoutEffect(() => {
 		if (!revealKey) return;
 		if (selectedKey !== revealKey) {
@@ -1246,7 +1248,7 @@ export function FleetOverview({
 	});
 	const missingReturn = () => {
 		if (!pendingReturn || !returnMachineId || sessionsByKey.has(pendingReturn.targetKey)) return undefined;
-		if (returnMachineId === LOCAL_HOST) return localWorkspaces.length ? t("session.notFound") : undefined;
+		if (returnMachineId === LOCAL_HOST) return localWorkspacesLoaded ? t("session.notFound") : undefined;
 		const host = hostsById.get(returnMachineId);
 		return host && (host.status !== "connected" || host.failureReason === "unauthorized" || remoteReadState(returnMachineId) !== "ready")
 			? `${host.label} · ${unscopedMachineLabel(host)}`

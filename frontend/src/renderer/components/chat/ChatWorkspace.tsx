@@ -2616,31 +2616,28 @@ function ChatWorkspaceContent({
 		[draftSettings, agentSwitch, stableUsage, compactsAt, meterCompact, meterCompactBlocked, composerSettings, terminated, quotaSign, runningQuota, watchAgyQuota, activeRemoteHostId, agyModel, showSwitchCoachmark, snapshot.sessionId, switchCoachmarkBusy],
 	);
 	const composerAddMenuItems = useMemo(
-		() => {
-			const modeItems = agentSwitch && !terminated ? (
-				<ComposerModeItems
-					configOptions={configOptions ?? []}
-					settings={stableSettings}
-					nativePlan={canPlanMode}
-					onChange={newWorkDisabled ? undefined : onChooseSettings}
-					onChangeConfigOption={newWorkDisabled ? undefined : onChooseConfigOption}
-					disabled={configOptionPending || controllerTransitioning}
-				/>
-			) : undefined;
-			if (!onShowInFleet) return modeItems;
-			return (
-				<>
-					{modeItems}
-					<ComposerMenuRow
-						icon={Network}
-						title={t("fleet.showInFleet")}
-						description={showInFleetClears ? t("fleet.showInFleetClears", { filter: showInFleetClears }) : t("fleet.showInFleetHint")}
-						onSelect={onShowInFleet}
-					/>
-				</>
-			);
-		},
-		[agentSwitch, terminated, configOptions, stableSettings, canPlanMode, newWorkDisabled, onChooseSettings, onChooseConfigOption, configOptionPending, controllerTransitioning, onShowInFleet, showInFleetClears, t],
+		() => agentSwitch && !terminated ? (
+			<ComposerModeItems
+				configOptions={configOptions ?? []}
+				settings={stableSettings}
+				nativePlan={canPlanMode}
+				onChange={newWorkDisabled ? undefined : onChooseSettings}
+				onChangeConfigOption={newWorkDisabled ? undefined : onChooseConfigOption}
+				disabled={configOptionPending || controllerTransitioning}
+			/>
+		) : undefined,
+		[agentSwitch, terminated, configOptions, stableSettings, canPlanMode, newWorkDisabled, onChooseSettings, onChooseConfigOption, configOptionPending, controllerTransitioning],
+	);
+	const composerNavigationMenuItem = useMemo(
+		() => onShowInFleet ? (
+			<ComposerMenuRow
+				icon={Network}
+				title={t("fleet.showInFleet")}
+				description={showInFleetClears ? t("fleet.showInFleetClears", { filter: showInFleetClears }) : t("fleet.showInFleetHint")}
+				onSelect={onShowInFleet}
+			/>
+		) : undefined,
+		[onShowInFleet, showInFleetClears, t],
 	);
 	const composerContextChip = useMemo(
 		() => (artifactNotes.length > 0 ? <ArtifactNotesCards entries={artifactNotes} onOpen={openArtifactNote} /> : undefined),
@@ -3481,6 +3478,7 @@ function ChatWorkspaceContent({
 										commandErrorDetail={queueDraftError != null || (queueEdit && !queueEdit.clientMessageId && !queuedMessages.some((entry) => entry.turnId === queueEdit.turnId)) ? undefined : commandErrorDetail}
 										settings={composerSettingsSlot}
 										addMenuItems={composerAddMenuItems}
+										navigationMenuItem={composerNavigationMenuItem}
 										artifactPicker
 										artifactProjectId={session?.workspaceId && session.workspaceId !== STANDALONE_WORKSPACE_ID ? session.workspaceId : undefined}
 										busy={busy}

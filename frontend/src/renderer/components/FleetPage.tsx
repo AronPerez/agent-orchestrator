@@ -22,6 +22,7 @@ export function FleetPage() {
 			<FleetOverview
 				localHostId={localHostId}
 				localWorkspaces={localWorkspaces.data ?? []}
+				localWorkspacesLoaded={localWorkspaces.data !== undefined}
 				onOpen={openSession}
 				returnTo={returnTo}
 				onReturnTaken={forgetReturn}

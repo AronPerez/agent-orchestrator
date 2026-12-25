@@ -1,13 +1,18 @@
 import { fleetSessionKey } from "@aoagents/product-ui";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
 import type { FleetReturn } from "../hooks/useOpenFleetSession";
+import { workspaceQueryKey, workspaceQueryOptions } from "../hooks/useWorkspaceQuery";
+import { LOCAL_HOST } from "../lib/hosts";
 import { FleetPage } from "./FleetPage";
 
-const { fleetProps, navigateMock, realFleet } = vi.hoisted(() => ({
+const { fleetProps, getMock, navigateMock, realFleet, realQuery } = vi.hoisted(() => ({
 	realFleet: { shown: false },
+	realQuery: { used: false },
+	getMock: vi.fn(),
 	fleetProps: { current: undefined as undefined | {
 		localHostId?: string;
 		localWorkspaces: readonly WorkspaceSummary[];
@@ -33,9 +38,17 @@ const store = (hostId?: string) => ({
 	sessions: [{ id: "store-214", workspaceId: "store", workspaceName: "Store", title: "Confirm tax rounding", provider: "codex", kind: "worker", status: "needs_input", updatedAt: "2026-12-24T12:00:00Z", prs: [], hostId }],
 }) as WorkspaceSummary;
 
-vi.mock("../hooks/useWorkspaceQuery", () => ({
-	useWorkspaceQuery: () => ({ data: localWorkspaces, isError: false }),
+vi.mock("../hooks/useWorkspaceQuery", async (importOriginal) => {
+	const original = await importOriginal<typeof import("../hooks/useWorkspaceQuery")>();
+	return { ...original, useWorkspaceQuery: () => realQuery.used ? original.useWorkspaceQuery() : { data: localWorkspaces, isError: false } };
+});
+vi.mock("../lib/api-client", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../lib/api-client")>()),
+	apiClient: { GET: getMock },
+	hasTrustedApiBaseUrl: () => true,
 }));
+vi.mock("../hooks/useCloudCp", () => ({ useCloudCp: () => ({ ready: false, loading: false, baseUrl: "" }) }));
+vi.mock("../hooks/useCloudOrg", () => ({ useCloudOrg: () => ({ ready: false, isLoading: false }) }));
 
 vi.mock("../hooks/useLocalHostId", () => ({ useLocalHostId: () => "h_local" }));
 
@@ -62,6 +75,9 @@ vi.mock("./FleetOverview", async (importOriginal) => {
 describe("FleetPage", () => {
 	beforeEach(() => {
 		realFleet.shown = false;
+		realQuery.used = false;
+		getMock.mockReset();
+		window.localStorage.clear();
 		localWorkspaces.splice(1);
 		remoteWorkspaces.splice(1);
 		fleetProps.current = undefined;
@@ -113,5 +129,92 @@ describe("FleetPage", () => {
 		page.unmount();
 		render(<RouterContextProvider router={router as never}><FleetPage /></RouterContextProvider>);
 		for (const card of screen.getAllByRole("treeitem", { name: /^Confirm tax rounding/ })) expect(card).toHaveAttribute("aria-selected", "false");
+	});
+
+	describe("with this computer's own list read for real", () => {
+		const leadKey = fleetSessionKey("store", LOCAL_HOST, "lead");
+		const folds = JSON.stringify({ [leadKey]: true });
+		const answer = (data: { projects: object[]; sessions: object[] } | undefined) => getMock.mockImplementation(async (path: string) =>
+			data ? { data: path === "/api/v1/projects" ? { projects: data.projects } : { sessions: data.sessions } } : { error: { message: "not yet" } });
+		const lead = (displayName = "Checkout release") => ({
+			projects: [{ id: "store", name: "Store", path: "/store", kind: "single_repo" }],
+			sessions: [{ id: "lead", projectId: "store", displayName, kind: "orchestrator", harness: "codex", status: "working", activity: { state: "active" }, isTerminated: false, createdAt: "2026-12-24T12:00:00Z", updatedAt: "2026-12-24T12:00:00Z", prs: [] }],
+		});
+		const worker = () => screen.getByRole("treeitem", { name: /^Confirm tax rounding/ });
+		const comeBack = (client: QueryClient) => {
+			realFleet.shown = true;
+			realQuery.used = true;
+			window.localStorage.setItem("ao.fleet.branch-state.v1", folds);
+			const onBuildBox = store("build-box");
+			remoteWorkspaces.push({ ...onBuildBox, sessions: onBuildBox.sessions.map((session) => ({ ...session, parentHostId: "h_local", parentSessionId: "lead" })) });
+			const history = createMemoryHistory({ initialEntries: ["/"] });
+			const router = createRouter({ history, routeTree: createRootRoute() });
+			history.push("/fleet", { fleetReturn: { targetKey: fleetSessionKey("store", "build-box", "store-214"), query: "", groupBy: "manager", layout: "down", showArchived: false } });
+			render(<QueryClientProvider client={client}><RouterContextProvider router={router as never}><FleetPage /></RouterContextProvider></QueryClientProvider>);
+		};
+		const newClient = () => new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+		const readAgain = (client: QueryClient) => act(() => client.refetchQueries({ queryKey: workspaceQueryKey }));
+
+		it("waits out a failed first read, then opens the local manager's saved fold once", async () => {
+			const client = newClient();
+			answer(undefined);
+			comeBack(client);
+			expect(await screen.findByRole("alert")).toBeInTheDocument();
+			expect(worker()).toHaveAttribute("aria-selected", "false");
+
+			answer(lead());
+			await readAgain(client);
+			await waitFor(() => expect(worker()).toHaveFocus());
+			expect(worker()).toHaveAttribute("aria-selected", "true");
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+			expect(window.localStorage.getItem("ao.fleet.branch-state.v1")).toBe(folds);
+
+			act(() => screen.getByRole("treeitem", { name: /^Checkout release/ }).focus());
+			answer(lead("Checkout release, renamed"));
+			await readAgain(client);
+			expect(await screen.findByRole("treeitem", { name: /^Checkout release, renamed/ })).toHaveFocus();
+			expect(worker()).toHaveAttribute("aria-selected", "true");
+		});
+
+		it("leaves the person where they went when the list recovers after they moved on", async () => {
+			const client = newClient();
+			answer(undefined);
+			comeBack(client);
+			await screen.findByRole("alert");
+			fireEvent.pointerDown(document.body);
+			answer(lead());
+			await readAgain(client);
+			expect(await screen.findByRole("treeitem", { name: /^Checkout release/ })).toHaveAttribute("aria-expanded", "false");
+			expect(screen.queryByRole("group", { name: "Selected session" })).not.toBeInTheDocument();
+		});
+
+		it("goes to the worker at once when the list is loaded and empty", async () => {
+			answer({ projects: [], sessions: [] });
+			comeBack(newClient());
+			await waitFor(() => expect(worker()).toHaveFocus());
+			expect(worker()).toHaveAttribute("aria-selected", "true");
+		});
+
+		it("opens the saved fold on an ordinary first read, and a later failed read moves nothing", async () => {
+			const client = newClient();
+			answer(lead());
+			comeBack(client);
+			await waitFor(() => expect(worker()).toHaveFocus());
+			answer(undefined);
+			await readAgain(client);
+			expect(await screen.findByRole("alert")).toBeInTheDocument();
+			expect(worker()).toHaveFocus();
+		});
+
+		it("goes to the worker at once over an earlier copy whose last read failed", async () => {
+			const client = newClient();
+			answer(lead());
+			await client.fetchQuery(workspaceQueryOptions);
+			answer(undefined);
+			await client.fetchQuery({ ...workspaceQueryOptions, staleTime: 0, retry: false }).catch(() => undefined);
+			comeBack(client);
+			await waitFor(() => expect(worker()).toHaveFocus());
+			expect(screen.getByRole("alert")).toBeInTheDocument();
+		});
 	});
 });
