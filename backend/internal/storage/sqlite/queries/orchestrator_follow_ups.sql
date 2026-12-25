@@ -118,11 +118,17 @@ ORDER BY m.sequence DESC
 LIMIT 1;
 
 -- name: GetLatestUserReplySteer :one
--- The same for a reply added to a running turn, which makes no message row.
-SELECT s.created_at FROM conversations AS c
-JOIN conversation_steer_deliveries AS s ON s.conversation_id = c.id
-WHERE c.scope = 'project' AND c.project_id = sqlc.arg(project_id) AND s.state = 'accepted'
-  AND json_extract(s.request_json, '$.origin') = 'human'
-  AND COALESCE(json_extract(s.request_json, '$.senderSessionId'), '') = ''
-ORDER BY s.created_at DESC
+-- The same for a reply added to a running turn, which makes no message row, only an activity. A queued message sent
+-- along later records one too and is left out: it is a message above, at the time it was written.
+SELECT a.created_at FROM conversations AS c
+JOIN conversation_activities AS a ON a.conversation_id = c.id
+WHERE c.scope = 'project' AND c.project_id = sqlc.arg(project_id)
+  AND a.kind = 'system' AND a.status = 'completed'
+  AND CASE WHEN json_valid(a.detail_json) THEN
+    json_extract(a.detail_json, '$.event') = 'steer'
+    AND json_extract(a.detail_json, '$.origin') = 'human'
+    AND json_extract(a.detail_json, '$.senderSessionId') IS NULL
+    AND json_extract(a.detail_json, '$.sourceTurnId') IS NULL
+  END
+ORDER BY a.created_at DESC
 LIMIT 1;

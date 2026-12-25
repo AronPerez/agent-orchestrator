@@ -2,6 +2,7 @@ package orchestratorevent
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,7 +91,8 @@ func decisionCopy(entry string) domain.ConversationMessage {
 	return domain.ConversationMessage{Text: "Decision on your call", Origin: domain.MessageOriginAutomation, AuthoredByUser: true, ClientMessageID: "decision:" + entry}
 }
 
-// steered records a reply added to a running turn, which makes no message row.
+// steered records a reply added to a running turn, which makes no message row. An accepted one leaves an activity
+// that says who sent it, as the request does.
 func (r *outcomeRig) steered(id, request string, accept bool) time.Time {
 	r.t.Helper()
 	chat := r.chat()
@@ -102,6 +104,7 @@ func (r *outcomeRig) steered(id, request string, accept bool) time.Time {
 	if accept {
 		err = r.store.CompleteSteerDelivery(r.ctx, chat, "steer-"+id, "provider-"+id, domain.ConversationActivity{
 			ID: "activity-" + id, Kind: domain.ActivityKindSystem, Status: domain.ActivityStatusCompleted,
+			Detail: []byte(`{"event":"steer",` + strings.TrimPrefix(request, "{")),
 		}, r.now)
 	} else {
 		err = r.store.RejectSteerDelivery(r.ctx, chat, "steer-"+id, domain.ConversationSteerRejectionKind("refused"), "no running turn", r.now)
