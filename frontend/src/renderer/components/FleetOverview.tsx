@@ -763,24 +763,21 @@ export function FleetOverview({
 		// While narrowed, every branch is open so the matches show; saved folds come back after.
 		if (isNarrowed) return narrowedFolds;
 		const keys = resolveFleetCollapsedKeys(visibleProjects, collapsePreferences);
-		// A machine is the top of the whole-fleet tree, so it starts open whatever
-		// its size; its projects keep the size default. A person's fold still wins.
+		// The top of the tree starts open whatever its size: machines, their projects
+		// and top sessions. Only deeper large branches start folded, and a person's
+		// own choice always wins.
 		for (const group of hostGroups) {
 			if (collapsePreferences[group.key]) keys.add(group.key);
 		}
-		// A project's own tab opens on its machines and their top sessions; only
-		// deeper large branches start folded. Explicit choices still win.
-		if (scoped) {
-			for (const project of visibleProjects) {
-				for (const machine of project.machines) {
-					for (const key of [machine.key, ...machine.sessions.map((session) => session.key)]) {
-						if (collapsePreferences[key] === undefined) keys.delete(key);
-					}
+		for (const project of visibleProjects) {
+			for (const machine of project.machines) {
+				for (const key of [machine.key, ...machine.sessions.map((session) => session.key)]) {
+					if (collapsePreferences[key] === undefined) keys.delete(key);
 				}
 			}
 		}
 		return keys;
-	}, [collapsePreferences, hostGroups, isNarrowed, narrowedFolds, scoped, visibleProjects]);
+	}, [collapsePreferences, hostGroups, isNarrowed, narrowedFolds, visibleProjects]);
 	const collapsed = useMemo(
 		() => temporaryOpenKeys.size ? new Set([...foldedKeys].filter((key) => !temporaryOpenKeys.has(key))) : foldedKeys,
 		[foldedKeys, temporaryOpenKeys],

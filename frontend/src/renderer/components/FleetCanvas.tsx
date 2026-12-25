@@ -47,12 +47,15 @@ const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 1.5;
 const ZOOM_STEP = 1.2;
 const TILE_ZOOM = 0.5;
+// Card titles are 13px, and DESIGN.md lets nothing a person reads go below 11px.
+const READABLE_ZOOM = 11 / 13;
 const MARGIN = 24;
 const CONTROLS_CLEARANCE = 56;
 const COUNT_LINE_HEIGHT = 18;
 const COUNTS_GAP = 8;
 const GROUND_DOT_SPACING = 20;
-const CAPTION_SEPARATOR = " · ";
+// No-break spaces: a plain one would collapse at the start of a fact's own box.
+const CAPTION_SEPARATOR = "\u00a0·\u00a0";
 const DRAG_FROM = 5;
 const NUDGES: Record<string, Point | undefined> = {
 	ArrowUp: { x: 0, y: -12 },
@@ -227,7 +230,7 @@ export function FleetCanvas({
 	const enter = (kept?: string) => {
 		if (!size.width || !size.height || !layout.width) return;
 		const k = fittedScale();
-		const whole = k >= TILE_ZOOM;
+		const whole = k >= READABLE_ZOOM;
 		applyTransform(drawnAtScale(whole ? k : 1));
 		view.current = whole ? "whole" : "part";
 		const target = drawnKey(kept) ?? drawnKey(firstResultKey) ?? layout.boxes[0]?.key;
@@ -337,7 +340,11 @@ export function FleetCanvas({
 	useEffect(() => {
 		if (selectedKey) follow(selectedKey);
 		else if (view.current === "fit") fit();
-		else if (view.current !== "free") enter();
+		else if (view.current !== "free") {
+			enter();
+			// Kept readable, the drawing may no longer show the session the keyboard is on.
+			if (hasFocus && focusedKey && cardsByKey.get(focusedKey)?.session) reveal(focusedKey);
+		}
 	}, [selectedKey, size.width, size.height]);
 	useLayoutEffect(() => {
 		const anchor = held.current;
@@ -535,7 +542,7 @@ export function FleetCanvas({
 	};
 	const cardOf = (box: FleetCanvasBox, card: FleetCanvasCard) => {
 		const selected = card.session && box.key === selectedKey;
-		const facts = [...card.caption.map((text) => ({ text, alert: false })), ...(card.alert ? [{ text: card.alert, alert: true }] : [])];
+		const separator = <span aria-hidden="true">{CAPTION_SEPARATOR}</span>;
 		return (
 			<Pressable asChild key={box.key} onClick={() => activate(box)} onDoubleClick={card.session ? () => onOpen(box.key) : undefined}>
 				<div
@@ -544,7 +551,7 @@ export function FleetCanvas({
 					aria-expanded={card.expanded}
 					aria-label={card.label}
 					aria-selected={card.session ? selected : undefined}
-					className={cn(cardClassName, "gap-2.5 pl-2 pr-1.5", movable && card.session && "cursor-grab active:cursor-grabbing", (selected || carried?.key === box.key) && "border-border-strong bg-interactive-hover", card.muted && "text-muted-foreground")}
+					className={cn(cardClassName, "gap-2.5 pl-2 pr-1.5", movable && card.session && "cursor-grab active:cursor-grabbing", carried?.key === box.key && "border-border-strong bg-interactive-hover", selected && "border-logo-accent-text bg-logo-accent-text/10 hover:bg-logo-accent-text/10", card.muted && "text-muted-foreground")}
 					title={card.title}
 				>
 					<span className={cn("fleet-canvas-mark flex size-8 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground", card.iconClassName)}>
@@ -552,14 +559,16 @@ export function FleetCanvas({
 					</span>
 					<span className="fleet-canvas-detail flex min-w-0 flex-1 flex-col">
 						<span className="truncate font-medium leading-5">{card.title}</span>
-						{facts.length ? (
-							<span className="truncate text-xs leading-4 text-muted-foreground">
-								{facts.map((fact, index) => (
-									<Fragment key={fact.text}>
-										{index ? <span aria-hidden="true">{CAPTION_SEPARATOR}</span> : null}
-										<span className={fact.alert ? "text-destructive" : undefined}>{fact.text}</span>
-									</Fragment>
-								))}
+						{card.caption.length ? (
+							<span className="flex text-xs leading-4 text-muted-foreground">
+								{/* What gives way when they do not all fit: the later facts, then the first, never the alert. */}
+								<span className="flex min-w-0">
+									<span className="max-w-full shrink-0 truncate">{card.caption[0]}</span>
+									<span className="truncate">
+										{card.caption.slice(1).map((fact) => <Fragment key={fact}>{separator}<span>{fact}</span></Fragment>)}
+									</span>
+								</span>
+								{card.alert ? <span className="shrink-0">{separator}<span className="text-destructive">{card.alert}</span></span> : null}
 							</span>
 						) : null}
 					</span>

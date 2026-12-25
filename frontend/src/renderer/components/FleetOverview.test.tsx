@@ -386,6 +386,7 @@ describe("FleetOverview", () => {
 		});
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [coordinator, worker])]} onOpen={vi.fn()} />);
 
+		expect(screen.getByRole("treeitem", { name: /Ship release/ })).toHaveTextContent("Worker · Working · PRs: 2 · Checks failing");
 		// Each ancestor carries the roll-up once it is folded, innermost first.
 		const rows = [
 			screen.getByRole("treeitem", { name: /Ship release/ }),
@@ -898,25 +899,36 @@ describe("FleetOverview", () => {
 		expect(screen.queryByRole("treeitem", { name: /^Project 0/ })).not.toBeInTheDocument();
 	});
 
-	it("starts a large branch collapsed, keeps its rollup visible, and remembers an explicit expansion", async () => {
-		const busy = Array.from({ length: 8 }, (_, index) => session(`worker-${index}`, `Worker ${index}`));
-		const view = render(<FleetOverview localWorkspaces={[workspace("project", "Busy project", busy)]} onOpen={vi.fn()} />);
+	it.each([
+		["the whole fleet", undefined, /^Alpha/],
+		["a project's own tab", { projectId: "project", machineId: LOCAL_HOST }, /^This computer/],
+	])("opens %s on its top sessions, folds only deeper large branches, and remembers a person's choices", async (_, scope, topName) => {
+		const lead = session("lead", "Coordinator", "working", { kind: "orchestrator" });
+		const manager = session("manager", "Busy manager", "working", { parentSessionId: "lead" });
+		const workers = Array.from({ length: 8 }, (_, index) => session(`worker-${index}`, `Worker ${index}`, "working", { parentSessionId: "manager" }));
+		const shown = () => render(<FleetOverview localWorkspaces={[workspace("project", "Alpha", [lead, manager, ...workers])]} onOpen={vi.fn()} scope={scope} />);
+		const row = (name: RegExp) => screen.getByRole("treeitem", { name });
+		const view = shown();
 
-		const project = screen.getByRole("treeitem", { name: /^Busy project/ });
-		expect(project).toHaveAttribute("aria-expanded", "false");
-		expect(project).toHaveTextContent("8 Working");
+		expect(row(topName)).toHaveAttribute("aria-expanded", "true");
+		expect(row(/^Coordinator/)).toHaveAttribute("aria-expanded", "true");
+		expect(row(/^Busy manager/)).toHaveAttribute("aria-expanded", "false");
+		expect(row(/^Busy manager/)).toHaveTextContent("8 Working");
 		expect(screen.queryByText("Worker 0")).not.toBeInTheDocument();
 
 		// Opened, its eight working sessions are one stack; the stack opens into them.
-		await userEvent.click(project);
-		await userEvent.click(screen.getByRole("treeitem", { name: "8 Working" }));
+		await userEvent.click(screen.getByRole("button", { name: "Expand Busy manager" }));
+		await userEvent.click(row(/^8 Working/));
 		expect(screen.getByText("Worker 0")).toBeInTheDocument();
-		expect(Object.values(JSON.parse(window.localStorage.getItem("ao.fleet.branch-state.v1") ?? "{}"))).toContain(false);
+		expect(fold(row(topName))).toHaveTextContent("10 Working");
 
 		view.unmount();
-		render(<FleetOverview localWorkspaces={[workspace("project", "Busy project", busy)]} onOpen={vi.fn()} />);
-		expect(screen.getByRole("treeitem", { name: /^Busy project/ })).toHaveAttribute("aria-expanded", "true");
-		expect(screen.getByRole("treeitem", { name: "8 Working" })).toHaveAttribute("aria-expanded", "false");
+		shown();
+		expect(row(topName)).toHaveAttribute("aria-expanded", "false");
+		expect(row(topName)).toHaveTextContent("10 Working");
+		await userEvent.click(row(topName));
+		expect(row(/^Busy manager/)).toHaveAttribute("aria-expanded", "true");
+		expect(row(/^8 Working/)).toHaveAttribute("aria-expanded", "false");
 	});
 
 	it("evicts the oldest collapse choice when storage is full", async () => {
@@ -1013,22 +1025,6 @@ describe("FleetOverview", () => {
 		expect(child).toHaveAttribute("aria-level", "3");
 		expect(within(child).getByText("On Build box")).toBeInTheDocument();
 		expect(fold(screen.getByRole("treeitem", { name: /^This computer/ }))).toHaveTextContent("1 Needs you");
-	});
-
-	it("opens a project-scoped tree on its machine and top sessions, folding only deeper large branches", () => {
-		const orchestrator = session("orch", "Coordinator", "working", { kind: "orchestrator" });
-		const manager = session("manager", "Busy manager", "working", { parentSessionId: "orch" });
-		const workers = Array.from({ length: 8 }, (_, index) => session(`worker-${index}`, `Worker ${index}`, "working", { parentSessionId: "manager" }));
-		const local = workspace("project", "Alpha", [orchestrator, manager, ...workers]);
-		const view = render(<FleetOverview localWorkspaces={[local]} onOpen={vi.fn()} />);
-		expect(screen.getByRole("treeitem", { name: /^Alpha/ })).toHaveAttribute("aria-expanded", "false");
-
-		view.unmount();
-		render(<FleetOverview localWorkspaces={[local]} onOpen={vi.fn()} scope={{ projectId: "project", machineId: LOCAL_HOST }} />);
-		expect(screen.getByRole("treeitem", { name: /^This computer/ })).toHaveAttribute("aria-expanded", "true");
-		expect(screen.getByRole("treeitem", { name: /^Coordinator/ })).toHaveAttribute("aria-expanded", "true");
-		expect(screen.getByRole("treeitem", { name: /^Busy manager/ })).toHaveAttribute("aria-expanded", "false");
-		expect(screen.queryByText("Worker 0")).not.toBeInTheDocument();
 	});
 
 	it("shows an empty project's machine with no sessions", () => {
@@ -1439,7 +1435,7 @@ describe("FleetOverview", () => {
 		const zoom = () => Number(screen.getByRole("tree").getAttribute("data-zoom"));
 
 		expect(zoom()).toBe(1);
-		resizeTo(800);
+		resizeTo(1000);
 		expect(zoom()).toBeLessThan(1);
 		resizeTo(1200);
 		expect(zoom()).toBe(1);
@@ -1493,6 +1489,11 @@ describe("FleetOverview", () => {
 		fireEvent.keyDown(card, { key: " " });
 		fireEvent.blur(card);
 		expect(strongLines()).toBe(3);
+		// The pointer moves the line, never the mark on the picked card.
+		const hovered = screen.getByRole("treeitem", { name: /^Other worker/ });
+		fireEvent.pointerEnter(hovered);
+		expect(card).toHaveClass("border-logo-accent-text");
+		expect(hovered).not.toHaveClass("border-logo-accent-text");
 	});
 
 	it("keeps the view where the person left it when the fleet changes, and fits it again when they change what is shown", async () => {
@@ -1642,14 +1643,32 @@ describe("FleetOverview", () => {
 			expect(tree()).toHaveAttribute("data-tiles");
 		});
 
-		it("does not turn an automatic view into tiles when its room shrinks", () => {
+		it("draws a small team at full size when fitting it would make its names too small to read", async () => {
+			resizeTo(700);
+			render(<FleetOverview localWorkspaces={fleet("working", 4)} onOpen={vi.fn()} />);
+			expect(zoom()).toBe("1.000");
+			expectInRoom(card("Lead"));
+
+			await userEvent.click(screen.getByRole("button", { name: "Fit to view" }));
+			expect(Number(zoom())).toBeLessThan(0.7);
+		});
+
+		it("keeps an automatic view readable, and on the keyboard's card, while its room shrinks", () => {
 			resizeTo(1200);
 			render(<FleetOverview localWorkspaces={fleet("working", 4)} onOpen={vi.fn()} />);
 			expect(zoom()).toBe("1.000");
 
-			resizeTo(500);
+			resizeTo(800);
 			expect(zoom()).toBe("1.000");
 			expectInRoom(card("Lead"));
+
+			resizeTo(1200);
+			act(() => card("Request 3").focus());
+			resizeTo(500);
+			expect(zoom()).toBe("1.000");
+			expectInRoom(card("Request 3"));
+			resizeTo(1000);
+			expect(Number(zoom())).toBeCloseTo(952 / 1052, 2);
 		});
 
 		it("keeps the picked card in view and on the same parent when the layout changes", async () => {
