@@ -27,6 +27,16 @@ CREATE INDEX swarm_requests_requested ON swarm_requests (project_id, requested_a
 ALTER TABLE conversation_turns ADD COLUMN stopped_at TIMESTAMP;
 ALTER TABLE conversation_turns ADD COLUMN stopped_by_session_id TEXT NOT NULL DEFAULT '';
 
+-- A chat Stop can keep a queued turn for the next agent. Once it runs, the
+-- press did not stop it.
+-- +goose StatementBegin
+CREATE TRIGGER swarm_stop_mark_outlived AFTER UPDATE OF state ON conversation_turns
+WHEN OLD.state = 'queued' AND NEW.state NOT IN ('queued', 'cancelled', 'interrupted') AND NEW.stopped_at IS NOT NULL
+BEGIN
+    UPDATE conversation_turns SET stopped_at = NULL, stopped_by_session_id = '' WHERE id = NEW.id;
+END;
+-- +goose StatementEnd
+
 -- +goose StatementBegin
 CREATE TRIGGER swarm_requests_project_removed AFTER UPDATE OF archived_at ON projects
 WHEN NEW.archived_at IS NOT NULL
@@ -37,6 +47,7 @@ END;
 
 -- +goose Down
 DROP TRIGGER swarm_requests_project_removed;
+DROP TRIGGER swarm_stop_mark_outlived;
 ALTER TABLE conversation_turns DROP COLUMN stopped_by_session_id;
 ALTER TABLE conversation_turns DROP COLUMN stopped_at;
 DROP TABLE swarm_requests;

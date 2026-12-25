@@ -28,12 +28,12 @@ func (c *ConversationsController) cancelQueuedTurn(w http.ResponseWriter, r *htt
 		return
 	}
 	sessionID, turnID := domain.SessionID(chi.URLParam(r, "sessionId")), chi.URLParam(r, "turnId")
-	removed := noteStop(r, c.Swarms, sessionID, swarmsvc.Press{Turn: turnID})
+	undoStop := noteStop(r, c.Swarms, sessionID, swarmsvc.Press{Turn: turnID})
 	if err := c.Svc.CancelQueuedTurn(r.Context(), sessionID, turnID); err != nil {
+		undoStop()
 		writeQueuedTurnMutationError(w, r, err)
 		return
 	}
-	removed()
 	w.WriteHeader(http.StatusNoContent)
 }
 

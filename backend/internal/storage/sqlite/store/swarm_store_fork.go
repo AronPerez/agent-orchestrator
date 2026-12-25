@@ -162,18 +162,34 @@ func (s *Store) SwarmStopTargets(ctx context.Context, session domain.SessionID, 
 	return out, nil
 }
 
-// MarkTurnsStopped records who pressed Stop; an empty by is a person.
-func (s *Store) MarkTurnsStopped(ctx context.Context, turnIDs []string, by domain.SessionID, at time.Time) error {
+// MarkTurnsStopped records who pressed Stop; an empty by is a person. It
+// returns the turns that carried no mark before.
+func (s *Store) MarkTurnsStopped(ctx context.Context, turnIDs []string, by domain.SessionID, at time.Time) ([]string, error) {
+	ids, err := jsonList(turnIDs)
+	if err != nil {
+		return nil, err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	marked, err := s.qw.MarkSwarmTurnsStopped(ctx, gen.MarkSwarmTurnsStoppedParams{
+		TurnIds: ids, StoppedAt: timeToNullTime(at), StoppedBySessionID: string(by),
+	})
+	if err != nil {
+		return nil, errors.Errorf("mark turns stopped: %w", err)
+	}
+	return marked, nil
+}
+
+// UnmarkTurnsStopped takes back the marks of a press that did not work.
+func (s *Store) UnmarkTurnsStopped(ctx context.Context, turnIDs []string) error {
 	ids, err := jsonList(turnIDs)
 	if err != nil {
 		return err
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if err := s.qw.MarkSwarmTurnsStopped(ctx, gen.MarkSwarmTurnsStoppedParams{
-		TurnIds: ids, StoppedAt: timeToNullTime(at), StoppedBySessionID: string(by),
-	}); err != nil {
-		return errors.Errorf("mark turns stopped: %w", err)
+	if err := s.qw.UnmarkSwarmTurnsStopped(ctx, ids); err != nil {
+		return errors.Errorf("unmark turns: %w", err)
 	}
 	return nil
 }

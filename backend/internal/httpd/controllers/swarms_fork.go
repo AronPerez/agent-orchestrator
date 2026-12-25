@@ -18,7 +18,7 @@ import (
 // SwarmRecord lists the swarm records and notes the Stop presses that end them.
 type SwarmRecord interface {
 	List(ctx context.Context, caller domain.SessionID, filter domain.SwarmFilter) ([]domain.Swarm, error)
-	Press(ctx context.Context, by, session domain.SessionID, press swarmsvc.Press) (confirm func())
+	Press(ctx context.Context, by, session domain.SessionID, press swarmsvc.Press) (undo func())
 }
 
 // SwarmsController serves the swarm records, which no route writes.
@@ -63,9 +63,9 @@ func (c *SwarmsController) list(w http.ResponseWriter, r *http.Request) {
 	envelope.WriteJSON(w, http.StatusOK, SwarmListResponse{Swarms: swarms})
 }
 
-// noteStop readies the record of a Stop press. The returned call saves it, and
-// is made only once the press has worked.
-func noteStop(r *http.Request, record SwarmRecord, session domain.SessionID, press swarmsvc.Press) (confirm func()) {
+// noteStop records a Stop press before it acts. The returned call takes that
+// back, and is made only if the press did not work.
+func noteStop(r *http.Request, record SwarmRecord, session domain.SessionID, press swarmsvc.Press) (undo func()) {
 	if record == nil {
 		return func() {}
 	}

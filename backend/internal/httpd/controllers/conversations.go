@@ -1511,12 +1511,12 @@ func (c *ConversationsController) stopTurn(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	sessionID := domain.SessionID(chi.URLParam(r, "sessionId"))
-	stopped := noteStop(r, c.Swarms, sessionID, swarmsvc.Press{})
+	undoStop := noteStop(r, c.Swarms, sessionID, swarmsvc.Press{})
 	if err := svc.StopTurn(r.Context(), sessionID, strings.TrimSpace(req.TurnID)); err != nil {
+		undoStop()
 		writeConversationError(w, r, err)
 		return
 	}
-	stopped()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1553,7 +1553,7 @@ func (c *ConversationsController) interrupt(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	sessionID := domain.SessionID(chi.URLParam(r, "sessionId"))
-	stopped := noteStop(r, c.Swarms, sessionID, swarmsvc.Press{})
+	undoStop := noteStop(r, c.Swarms, sessionID, swarmsvc.Press{})
 	var err error
 	if targeted, ok := c.Svc.(interface {
 		InterruptTurn(context.Context, domain.SessionID, string) error
@@ -1563,10 +1563,10 @@ func (c *ConversationsController) interrupt(w http.ResponseWriter, r *http.Reque
 		err = c.Svc.Interrupt(r.Context(), sessionID)
 	}
 	if err != nil {
+		undoStop()
 		writeConversationError(w, r, err)
 		return
 	}
-	stopped()
 	w.WriteHeader(http.StatusNoContent)
 }
 

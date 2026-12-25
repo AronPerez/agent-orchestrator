@@ -38,7 +38,8 @@ type Store interface {
 	SaveSwarm(ctx context.Context, swarm domain.Swarm) error
 	SwarmTurns(ctx context.Context, turnIDs []string) (map[string]domain.SwarmTurn, error)
 	SwarmStopTargets(ctx context.Context, session domain.SessionID, runningOnly bool) ([]string, error)
-	MarkTurnsStopped(ctx context.Context, turnIDs []string, by domain.SessionID, at time.Time) error
+	MarkTurnsStopped(ctx context.Context, turnIDs []string, by domain.SessionID, at time.Time) ([]string, error)
+	UnmarkTurnsStopped(ctx context.Context, turnIDs []string) error
 	SwarmLastAnswer(ctx context.Context, turnIDs []string) (string, error)
 	SwarmSendsFrom(ctx context.Context, sender domain.SessionID, since time.Time) ([]domain.SwarmSend, error)
 	SwarmSendsTo(ctx context.Context, session domain.SessionID) ([]domain.SwarmSend, error)
@@ -327,7 +328,8 @@ func (s *Service) readWorkers(ctx context.Context, swarm *domain.Swarm, goal goa
 		if worker.Reused || worker.SessionID == "" {
 			continue
 		}
-		if !open && worker.State != domain.SwarmWorkerWorking {
+		// An ended swarm still reads a worker that joined late and has no state yet.
+		if !open && worker.State != "" && worker.State != domain.SwarmWorkerWorking {
 			continue
 		}
 		turn, err := s.readWorker(ctx, worker)
@@ -510,22 +512,28 @@ type Press struct {
 	RunningOnly bool
 }
 
-// Press notes the turns a press is about to end. The returned call records who
-// pressed it, and is made only once the press has worked.
-func (s *Service) Press(ctx context.Context, by, session domain.SessionID, press Press) (confirm func()) {
+// Press marks the turns a press is about to end, before it ends them, so no
+// reading finds them ended and unmarked. The returned call takes the marks
+// back, and is made only if the press did not work.
+func (s *Service) Press(ctx context.Context, by, session domain.SessionID, press Press) (undo func()) {
 	turns := []string{press.Turn}
+	var marked []string
+	var err error
 	if press.Turn == "" {
-		var err error
-		if turns, err = s.store.SwarmStopTargets(ctx, session, press.RunningOnly); err != nil {
-			s.log.Warn("stop not recorded", "session", session, "error", err)
-		}
+		turns, err = s.store.SwarmStopTargets(ctx, session, press.RunningOnly)
+	}
+	if err == nil && len(turns) > 0 {
+		marked, err = s.store.MarkTurnsStopped(ctx, turns, by, s.now())
+	}
+	if err != nil {
+		s.log.Warn("stop not recorded", "session", session, "error", err)
 	}
 	return func() {
-		if len(turns) == 0 {
+		if len(marked) == 0 {
 			return
 		}
-		if err := s.store.MarkTurnsStopped(context.WithoutCancel(ctx), turns, by, s.now()); err != nil {
-			s.log.Warn("stop not recorded", "session", session, "error", err)
+		if err := s.store.UnmarkTurnsStopped(context.WithoutCancel(ctx), marked); err != nil {
+			s.log.Warn("refused stop still recorded", "session", session, "error", err)
 		}
 	}
 }

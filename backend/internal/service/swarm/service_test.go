@@ -379,7 +379,7 @@ func TestHowASwarmEndsWithoutBeingDone(t *testing.T) {
 			w.run("build")
 			for _, session := range []domain.SessionID{boss, builder} {
 				if tc.press {
-					w.svc.Press(w.ctx, tc.by, session, swarm.Press{})()
+					w.svc.Press(w.ctx, tc.by, session, swarm.Press{})
 				}
 			}
 			w.settle("goal", domain.TurnStateInterrupted)
@@ -395,6 +395,20 @@ func TestHowASwarmEndsWithoutBeingDone(t *testing.T) {
 	}
 }
 
+// marked lists which of the turns carry a stop mark.
+func (w *world) marked(turnIDs ...string) []string {
+	w.t.Helper()
+	turns, err := w.store.SwarmTurns(w.ctx, turnIDs)
+	w.must(err)
+	var out []string
+	for _, id := range turnIDs {
+		if turns[id].StoppedAt != nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func TestAPressMarksOnlyWhatItStops(t *testing.T) {
 	w := newWorld(t)
 	boss := w.session("shop", domain.KindOrchestrator, "boss")
@@ -402,33 +416,52 @@ func TestAPressMarksOnlyWhatItStops(t *testing.T) {
 	w.run("running")
 	w.goal(boss, "queued", domain.ConversationMessage{})
 	w.goal(boss, "other-queued", domain.ConversationMessage{})
-	marked := func() []string {
-		turns, err := w.store.SwarmTurns(w.ctx, []string{"running", "queued", "other-queued"})
-		w.must(err)
-		var out []string
-		for _, id := range []string{"running", "queued", "other-queued"} {
-			if turns[id].StoppedAt != nil {
-				out = append(out, id)
-			}
-		}
-		return out
-	}
+	marked := func() []string { return w.marked("running", "queued", "other-queued") }
 
-	w.svc.Press(w.ctx, "", boss, swarm.Press{RunningOnly: true})
-	if got := marked(); got != nil {
-		t.Fatalf("marked before the stop was confirmed: %v", got)
-	}
-	w.svc.Press(w.ctx, "", boss, swarm.Press{Turn: "queued"})()
+	w.svc.Press(w.ctx, "", boss, swarm.Press{Turn: "queued"})
 	if got := marked(); !slices.Equal(got, []string{"queued"}) {
 		t.Fatalf("removing one queued goal marked %v", got)
 	}
-	w.svc.Press(w.ctx, "", boss, swarm.Press{RunningOnly: true})()
+	w.svc.Press(w.ctx, "", boss, swarm.Press{RunningOnly: true})
 	if got := marked(); !slices.Equal(got, []string{"running", "queued"}) {
 		t.Fatalf("ending the session marked %v", got)
 	}
-	w.svc.Press(w.ctx, "", boss, swarm.Press{})()
+	w.svc.Press(w.ctx, "", boss, swarm.Press{})
 	if got := marked(); len(got) != 3 {
 		t.Fatalf("Stop marked %v", got)
+	}
+}
+
+func TestARefusedPressTakesBackOnlyItsOwnMarks(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	w.goal(boss, "running", domain.ConversationMessage{})
+	w.run("running")
+	w.goal(boss, "queued", domain.ConversationMessage{})
+
+	w.svc.Press(w.ctx, "", boss, swarm.Press{Turn: "queued"})
+	w.svc.Press(w.ctx, "", boss, swarm.Press{Turn: "queued"})()
+	w.svc.Press(w.ctx, "", boss, swarm.Press{})()
+	if got := w.marked("running", "queued"); !slices.Equal(got, []string{"queued"}) {
+		t.Fatalf("after two refused presses the marks are %v", got)
+	}
+}
+
+// A chat Stop can keep queued work for the next agent, which then runs it.
+func TestAQueuedGoalThatStillRunsLosesTheStopMark(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	w.goal(boss, "running", domain.ConversationMessage{})
+	w.run("running")
+	w.goal(boss, "kept", domain.ConversationMessage{})
+	w.goal(boss, "dropped", domain.ConversationMessage{})
+
+	w.svc.Press(w.ctx, "", boss, swarm.Press{})
+	w.settle("running", domain.TurnStateInterrupted)
+	w.settle("dropped", domain.TurnStateCancelled)
+	w.run("kept")
+	if got := w.marked("running", "kept", "dropped"); !slices.Equal(got, []string{"running", "dropped"}) {
+		t.Fatalf("marks = %v", got)
 	}
 }
 
@@ -519,6 +552,46 @@ func TestASessionReadsOnlyItsOwnProject(t *testing.T) {
 			if len(got) != want || got == nil {
 				t.Fatalf("%s reading %q = %d swarms (%v), want %d", caller, project, len(got), got == nil, want)
 			}
+		}
+	}
+}
+
+func TestAWorkerThatJoinsAfterTheEndIsRead(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	builder := w.session("shop", domain.KindWorker, "builder")
+	helper := w.session("shop", domain.KindWorker, "helper")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	_, err := w.message(helper, "ask", domain.ConversationMessage{Origin: domain.MessageOriginAutomation, SenderSessionID: string(boss)})
+	w.must(err)
+	w.settle("goal", domain.TurnStateFailed)
+	ended := domain.TaskStatus{Status: "failed", TurnID: "goal", Turns: []string{"goal"}, SessionIDs: []string{string(boss), string(builder)}}
+	w.reader.goals[boss] = ended
+	w.reader.workers[builder] = status("running", "build", builder)
+	w.sweep()
+
+	late := w.session("shop", domain.KindWorker, "late")
+	w.store.prs[late] = []domain.PullRequest{{URL: "https://example.test/pr/2"}}
+	ended.SessionIDs = append(ended.SessionIDs, string(helper), string(late))
+	w.reader.goals[boss] = ended
+	// The last working one finishes in the same pass, so nothing reads the row again.
+	for _, worker := range []domain.SessionID{builder, helper, late} {
+		w.reader.workers[worker] = status("done", "work", worker)
+	}
+	w.clock = w.clock.Add(10 * time.Minute)
+	w.sweep()
+
+	got := w.only()
+	if len(got.Workers) != 3 {
+		t.Fatalf("workers = %+v", got.Workers)
+	}
+	for _, worker := range got.Workers {
+		if worker.State != domain.SwarmWorkerFinished || worker.Reused {
+			t.Errorf("%s = state %q, reused %v", worker.Name, worker.State, worker.Reused)
+		}
+		if worker.SessionID == late && len(worker.PullRequests) != 1 {
+			t.Errorf("late worker's pull requests = %v", worker.PullRequests)
 		}
 	}
 }

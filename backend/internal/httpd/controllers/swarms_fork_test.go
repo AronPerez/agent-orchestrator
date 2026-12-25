@@ -29,7 +29,7 @@ type swarmRecordStub struct {
 type stopPress struct {
 	by, session domain.SessionID
 	press       swarmsvc.Press
-	saved       bool
+	undone      bool
 }
 
 func (s *swarmRecordStub) List(_ context.Context, reader domain.SessionID, filter domain.SwarmFilter) ([]domain.Swarm, error) {
@@ -40,7 +40,7 @@ func (s *swarmRecordStub) List(_ context.Context, reader domain.SessionID, filte
 func (s *swarmRecordStub) Press(_ context.Context, by, session domain.SessionID, press swarmsvc.Press) func() {
 	i := len(s.presses)
 	s.presses = append(s.presses, stopPress{by: by, session: session, press: press})
-	return func() { s.presses[i].saved = true }
+	return func() { s.presses[i].undone = true }
 }
 
 type stoppableStub struct {
@@ -130,10 +130,10 @@ func TestAStopIsNotedOnlyWhenItWorks(t *testing.T) {
 		}
 	}
 	want := []stopPress{
-		{session: "p1-1", saved: true},
-		{by: "p1-9", session: "p1-1", saved: true},
-		{session: "p1-1", press: swarmsvc.Press{Turn: "turn-2"}, saved: true},
-		{by: "p1-9", session: "ao-1", press: swarmsvc.Press{RunningOnly: true}, saved: true},
+		{session: "p1-1"},
+		{by: "p1-9", session: "p1-1"},
+		{session: "p1-1", press: swarmsvc.Press{Turn: "turn-2"}},
+		{by: "p1-9", session: "ao-1", press: swarmsvc.Press{RunningOnly: true}},
 	}
 	if !slices.Equal(record.presses, want) {
 		t.Fatalf("presses = %+v", record.presses)
@@ -146,9 +146,12 @@ func TestAStopIsNotedOnlyWhenItWorks(t *testing.T) {
 			t.Fatalf("%s: status %d, want a failure", path, status)
 		}
 	}
+	if len(record.presses) != 3 {
+		t.Fatalf("refused presses = %+v", record.presses)
+	}
 	for _, press := range record.presses {
-		if press.saved {
-			t.Fatalf("a refused press was saved: %+v", press)
+		if !press.undone {
+			t.Fatalf("a refused press kept its mark: %+v", press)
 		}
 	}
 }

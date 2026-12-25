@@ -2834,13 +2834,13 @@ func (c *SessionsController) kill(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
 		return
 	}
-	ended := noteStop(r, c.Swarms, sessionID(r), swarmsvc.Press{RunningOnly: true})
+	undoStop := noteStop(r, c.Swarms, sessionID(r), swarmsvc.Press{RunningOnly: true})
 	result, err := c.Svc.RequestKill(sessionsvc.WithActionCaller(r.Context(), in.CallerSessionID), sessionID(r))
 	if err != nil {
+		undoStop()
 		envelope.WriteError(w, r, err)
 		return
 	}
-	ended()
 	// The session is already archived here, so a failed delete must not fail
 	// the request: the caller would roll back an archive that happened. The
 	// response reports it instead and the files stay on disk.

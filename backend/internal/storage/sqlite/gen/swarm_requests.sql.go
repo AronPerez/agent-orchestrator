@@ -194,11 +194,12 @@ func (q *Queries) ListUnsettledSwarmRequests(ctx context.Context) ([]SwarmReques
 	return items, nil
 }
 
-const markSwarmTurnsStopped = `-- name: MarkSwarmTurnsStopped :exec
+const markSwarmTurnsStopped = `-- name: MarkSwarmTurnsStopped :many
 UPDATE conversation_turns
 SET stopped_at = ?1, stopped_by_session_id = ?2
 WHERE stopped_at IS NULL
   AND id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?3 AS TEXT)) AS j)
+RETURNING id
 `
 
 type MarkSwarmTurnsStoppedParams struct {
@@ -207,9 +208,27 @@ type MarkSwarmTurnsStoppedParams struct {
 	TurnIds            string
 }
 
-func (q *Queries) MarkSwarmTurnsStopped(ctx context.Context, arg MarkSwarmTurnsStoppedParams) error {
-	_, err := q.db.ExecContext(ctx, markSwarmTurnsStopped, arg.StoppedAt, arg.StoppedBySessionID, arg.TurnIds)
-	return err
+func (q *Queries) MarkSwarmTurnsStopped(ctx context.Context, arg MarkSwarmTurnsStoppedParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, markSwarmTurnsStopped, arg.StoppedAt, arg.StoppedBySessionID, arg.TurnIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const selectSwarmBacklogFacts = `-- name: SelectSwarmBacklogFacts :many
@@ -520,6 +539,17 @@ func (q *Queries) SelectSwarmTurns(ctx context.Context, turnIds string) ([]Selec
 		return nil, err
 	}
 	return items, nil
+}
+
+const unmarkSwarmTurnsStopped = `-- name: UnmarkSwarmTurnsStopped :exec
+UPDATE conversation_turns
+SET stopped_at = NULL, stopped_by_session_id = ''
+WHERE id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j)
+`
+
+func (q *Queries) UnmarkSwarmTurnsStopped(ctx context.Context, turnIds string) error {
+	_, err := q.db.ExecContext(ctx, unmarkSwarmTurnsStopped, turnIds)
+	return err
 }
 
 const updateSwarmRequest = `-- name: UpdateSwarmRequest :exec
