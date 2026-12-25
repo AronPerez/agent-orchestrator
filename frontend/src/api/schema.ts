@@ -13939,6 +13939,7 @@ export interface components {
             verify?: string[];
             worker?: components["schemas"]["RoleOverride"];
             workerContracts?: components["schemas"]["DomainWorkerContractConfig"];
+            workersMayStartWorkers?: boolean;
             workersRequestReview?: boolean;
         };
         ProjectGetResponse: {

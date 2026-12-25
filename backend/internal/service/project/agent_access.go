@@ -10,18 +10,19 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 )
 
+// refuseWorkerStarts is the refusal of an agent's change to workersMayStartWorkers,
+// which only the user changes, with either orchestrator mode.
+func refuseWorkerStarts() error {
+	return apierr.Forbidden("WORKER_STARTS_USER_ONLY",
+		"Only the user changes whether workers may start workers. Leave workersMayStartWorkers as it is, or ask the user to change it.")
+}
+
 // refuseAgentAccessChange keeps an Orchestrator V2 agent from widening its own
 // access through the config: permission modes, env and hook commands are the
-// user's. The rest of the config stays open to it. Callers hold addMu.
+// user's. The rest of the config stays open to it. With either orchestrator mode,
+// workersMayStartWorkers is the user's to change. Callers hold addMu.
 func (m *Service) refuseAgentAccessChange(ctx context.Context, id string, next domain.ProjectConfig) error {
-	if caller.From(ctx) == "" || m.mode == nil {
-		return nil
-	}
-	mode, err := m.mode(ctx)
-	if err != nil {
-		return apierr.Internal("ORCHESTRATOR_MODE_UNREADABLE", "Failed to read the orchestrator mode")
-	}
-	if mode.WithDefault() != domain.OrchestratorModeV2 {
+	if caller.From(ctx) == "" {
 		return nil
 	}
 	row, ok, err := m.store.GetProject(ctx, id)
@@ -30,6 +31,19 @@ func (m *Service) refuseAgentAccessChange(ctx context.Context, id string, next d
 	}
 	if !ok || !row.ArchivedAt.IsZero() {
 		return apierr.NotFound("PROJECT_NOT_FOUND", "Unknown project")
+	}
+	if row.Config.WorkersMayStartWorkers != next.WorkersMayStartWorkers {
+		return refuseWorkerStarts()
+	}
+	if m.mode == nil {
+		return nil
+	}
+	mode, err := m.mode(ctx)
+	if err != nil {
+		return apierr.Internal("ORCHESTRATOR_MODE_UNREADABLE", "Failed to read the orchestrator mode")
+	}
+	if mode.WithDefault() != domain.OrchestratorModeV2 {
+		return nil
 	}
 	if sameAccess(row.Config, next) {
 		// Unreal Agent runs only bypassed, so choosing it for workers allows bypass.
