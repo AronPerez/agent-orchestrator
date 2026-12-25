@@ -188,7 +188,7 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	act(builder, domain.ActivityIdle, 0)
 
 	// The goal's own turn can end with its question still open.
-	ask(bossConv, "provider-goal", domain.ActivityKindUserInput, "ao-ask-2")
+	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-2")
 	act(boss, domain.ActivityWaitingInput, time.Minute)
 	wantAsk("the goal's turn ended with a question open", boss)
 	// The answer reaches the agent as its next message.
@@ -198,18 +198,17 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	act(boss, domain.ActivityIdle, 0)
 	want("the question was answered and that turn ended", taskStatusDone)
 
-	ask(bossConv, "provider-goal", domain.ActivityKindUserInput, "ao-ask-3")
+	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-3")
 	must(store.FailPendingInputs(ctx, bossConv.ID, start))
 	want("the question was withdrawn", taskStatusDone)
 
-	// Nothing closes a question its turn is rolled back with, and the chat hides it.
-	turn(boss, bossConv, "later")
-	ask(bossConv, "provider-later", domain.ActivityKindUserInput, "ao-ask-4")
-	completed("later")
-	wantAsk("a later turn left a question open", boss)
-	_, err := store.RollbackTurns(ctx, bossConv.ID, "later", start.Add(time.Minute))
-	must(err)
-	want("that turn was rolled back", taskStatusDone)
+	// A request a turn holds cannot outlive it, and nothing closes this one.
+	turn(boss, bossConv, "attempt")
+	ask(bossConv, "provider-attempt", domain.ActivityKindApproval, "approval-4")
+	must(store.SettleTurnByID(ctx, "attempt", domain.TurnStateFailed, "", start.Add(time.Minute)))
+	turn(boss, bossConv, "retry")
+	completed("retry")
+	want("a failed turn left an approval pending and its retry finished", taskStatusDone)
 
 	act(boss, domain.ActivityActive, time.Second)
 	want("the orchestrator was woken", taskStatusRunning)

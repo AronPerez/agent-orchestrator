@@ -283,8 +283,7 @@ func (s *Store) SwarmTurns(ctx context.Context, turnIDs []string) (map[string]do
 	return out, nil
 }
 
-// SwarmOpenRequest reports an approval or question the user can still answer: a
-// pending one whose turn was not rolled back.
+// SwarmOpenRequest reports a pending approval or question that no turn holds.
 func (s *Store) SwarmOpenRequest(ctx context.Context, conversationID string) (bool, error) {
 	open, err := s.qr.SelectSwarmOpenRequest(ctx, conversationID)
 	if err != nil {

@@ -493,18 +493,15 @@ func (q *Queries) SelectSwarmLastAnswer(ctx context.Context, turnIds string) (st
 
 const selectSwarmOpenRequest = `-- name: SelectSwarmOpenRequest :one
 SELECT EXISTS (
-    SELECT 1
-    FROM conversation_activities AS a
-    LEFT JOIN conversation_turns AS t ON t.id = a.turn_id
-    WHERE a.conversation_id = ?1
-      AND a.kind IN ('approval', 'user_input') AND a.status = 'pending'
-      AND NOT (a.kind = 'user_input' AND a.request_id GLOB 'ao-decision:*')
-      AND t.rolled_back_at IS NULL
+    SELECT 1 FROM conversation_activities
+    WHERE conversation_id = ?1 AND turn_id IS NULL
+      AND kind IN ('approval', 'user_input') AND status = 'pending'
+      AND NOT (kind = 'user_input' AND request_id GLOB 'ao-decision:*')
 )
 `
 
-// A request the user can still answer: HasPendingConversationInteractions
-// without one whose turn was rolled back, which the chat no longer shows.
+// A request no turn holds, as a woken agent's and AO's own questions are. One
+// a turn holds cannot outlive it: still pending once that turn ends, it is stale.
 func (q *Queries) SelectSwarmOpenRequest(ctx context.Context, conversationID string) (bool, error) {
 	row := q.db.QueryRowContext(ctx, selectSwarmOpenRequest, conversationID)
 	var exists bool

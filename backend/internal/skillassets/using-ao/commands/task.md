@@ -183,11 +183,10 @@ restart until the daemon has attached to the chat again. Such work stops
 counting after 30 minutes, so a session stuck as working cannot hold a task
 open for good.
 
-An approval or question that one of these sessions has open with no turn running
-reads `needs_input` (exit `3`), with the session to answer in named in `fix`.
-This includes a question still open after the task's own turn ended. It lasts
-until the request is answered or withdrawn, its turn is rolled back, or its
-agent is gone. A decision call is not such a request.
+A woken agent's approval or question, or an `ask_user` question still open after
+its turn ended (the task's own turn too), reads `needs_input` (exit `3`), with
+the session to answer in named in `fix`. It lasts until the request is answered
+or withdrawn, or its agent is gone. A decision call is not such a request.
 
 Each worker is read at the turn it is running now (otherwise its latest), so
 follow-up work the orchestrator sends it (such as review findings) keeps the

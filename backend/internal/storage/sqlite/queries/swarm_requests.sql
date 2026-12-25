@@ -116,16 +116,13 @@ WHERE handled_by_session_id = sqlc.arg(session_id) AND handled_by_review_id IS N
   AND state IN ('running', 'queued');
 
 -- name: SelectSwarmOpenRequest :one
--- A request the user can still answer: HasPendingConversationInteractions
--- without one whose turn was rolled back, which the chat no longer shows.
+-- A request no turn holds, as a woken agent's and AO's own questions are. One
+-- a turn holds cannot outlive it: still pending once that turn ends, it is stale.
 SELECT EXISTS (
-    SELECT 1
-    FROM conversation_activities AS a
-    LEFT JOIN conversation_turns AS t ON t.id = a.turn_id
-    WHERE a.conversation_id = sqlc.arg(conversation_id)
-      AND a.kind IN ('approval', 'user_input') AND a.status = 'pending'
-      AND NOT (a.kind = 'user_input' AND a.request_id GLOB 'ao-decision:*')
-      AND t.rolled_back_at IS NULL
+    SELECT 1 FROM conversation_activities
+    WHERE conversation_id = sqlc.arg(conversation_id) AND turn_id IS NULL
+      AND kind IN ('approval', 'user_input') AND status = 'pending'
+      AND NOT (kind = 'user_input' AND request_id GLOB 'ao-decision:*')
 );
 
 -- name: MarkSwarmTurnsStopped :many
