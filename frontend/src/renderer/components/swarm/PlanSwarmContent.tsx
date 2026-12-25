@@ -46,6 +46,7 @@ export function PlanSwarmContent({ projectName, goal, onSaveGoal, workers, onWor
 	const withImagePaths = (text: string) =>
 		images.reduce((result, path, index) => result.split(`[${imageLabel(index + 1)}]`).join(path), text);
 	const number = editor?.kind === "worker" ? (editor.index ?? workers.length) + 1 : 0;
+	const adding = editor?.kind === "worker" && editor.index === undefined;
 
 	const saveWorker = () => {
 		if (editor?.kind !== "worker" || !editor.task.trim()) return;
@@ -82,7 +83,7 @@ export function PlanSwarmContent({ projectName, goal, onSaveGoal, workers, onWor
 					</Button>
 				)}
 				<Button variant="secondary" size="sm" onClick={() => onEditor(undefined)}>{t("swarm.cancel")}</Button>
-				<Button variant="primary" size="sm" disabled={!editor.task.trim()} onClick={saveWorker}>{t("swarm.save")}</Button>
+				<Button variant="primary" size="sm" disabled={!editor.task.trim()} onClick={saveWorker}>{t(adding ? "swarm.addWorker" : "swarm.save")}</Button>
 			</div>
 		</div>
 	) : null;
@@ -124,10 +125,13 @@ export function PlanSwarmContent({ projectName, goal, onSaveGoal, workers, onWor
 					<p className="text-control font-medium text-foreground">
 						{workers.length === 0 ? t("swarm.workersOptional") : t("swarm.requested", { count: workers.length })}
 					</p>
-					<Button variant="quiet" size="sm" disabled={Boolean(editor)} onClick={() => onEditor({ kind: "worker", agent: defaultAgent, task: "" })}>
-						<Plus aria-hidden="true" />
-						{t("swarm.addWorker")}
-					</Button>
+					{/* While a new worker's form is open, its own button carries these words. */}
+					{adding ? null : (
+						<Button variant="quiet" size="sm" disabled={Boolean(editor)} onClick={() => onEditor({ kind: "worker", agent: defaultAgent, task: "" })}>
+							<Plus aria-hidden="true" />
+							{t("swarm.addWorker")}
+						</Button>
+					)}
 				</div>
 				<div className="max-h-72 overflow-y-auto">
 					{workers.length === 0 ? null : (
@@ -153,7 +157,7 @@ export function PlanSwarmContent({ projectName, goal, onSaveGoal, workers, onWor
 							)}
 						</ul>
 					)}
-					{editor?.kind === "worker" && editor.index === undefined ? workerEditor : null}
+					{adding ? workerEditor : null}
 				</div>
 			</div>
 

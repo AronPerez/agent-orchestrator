@@ -105,7 +105,8 @@ const taskBox = (number: number) => screen.getByRole("textbox", { name: `Worker 
 async function addWorker(user: ReturnType<typeof userEvent.setup>, number: number, task: string) {
 	await press(user, "Add worker");
 	await user.type(taskBox(number), task);
-	await press(user, "Save");
+	// The form's own button; the opener is gone while it is open.
+	await press(user, "Add worker");
 }
 
 async function startSwarmFromPlan(user: ReturnType<typeof userEvent.setup>) {
@@ -245,12 +246,14 @@ describe("planning a swarm", () => {
 		expect(sentText()).toBe(`${GOAL}\n\nRequested workers (you may change them):\n1. Codex: Lay out the page. Use two columns.\n2. Codex: Write the tests.`);
 	});
 
-	it("cannot save a worker without a task, and Escape closes that editor before the dialog", async () => {
+	it("cannot add a worker without a task, and Escape closes that editor before the dialog", async () => {
 		const { user } = renderPage();
 		await openPlan(user);
 		await press(user, "Add worker");
 
-		expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+		// One button of that name: the form's own.
+		expect(screen.getByRole("button", { name: "Add worker" })).toBeDisabled();
+		expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "Start swarm" })).not.toBeInTheDocument();
 		await user.keyboard("{Escape}");
 
@@ -451,6 +454,9 @@ describe("after Start swarm", () => {
 
 		const dialog = await screen.findByRole("dialog", { name: "Waiting for your decision" });
 		expect(dialog).toHaveTextContent("Page layout asks: Which paper size?");
+		// Waiting on the person is the amber question mark, not the clock of a request still out.
+		const line = within(dialog).getByText("Page layout asks: Which paper size?").parentElement!;
+		expect(line.querySelector("svg")).toHaveClass("icon-question-mark", "text-status-in-review");
 		await press(user, "Open decision");
 		expect(h.navigate).toHaveBeenCalledWith({ to: "/decisions", search: { call: "call-7" } });
 	});

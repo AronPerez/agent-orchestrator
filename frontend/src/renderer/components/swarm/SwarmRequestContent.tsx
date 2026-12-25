@@ -6,7 +6,7 @@ import { getSessionStatusView } from "../../lib/session-presentation";
 import { cn } from "../../lib/utils";
 import type { WorkspaceSession } from "../../types/workspace";
 import { AgentAvatar } from "../AgentAvatar";
-import { ArrowUpRight, ChevronRight, CircleAlert, Clock, RefreshCw } from "../app-icons";
+import { ArrowUpRight, ChevronRight, CircleAlert, Clock, QuestionMark, RefreshCw } from "../app-icons";
 import { labelInlineImages } from "../chat/messageAttachments";
 import { Button } from "../ui/button";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog";
@@ -80,7 +80,7 @@ export function SwarmRequestContent({ state, projectName, goal, progress, worker
 			{state === "unconfirmed" ? (
 				<Line icon={clock}>{t(checkResult === "missing" ? "swarm.notReceived" : cannotTell ? "swarm.cannotTell" : "swarm.noReply")}</Line>
 			) : null}
-			{waiting ? <Line icon={clock}>{t("swarm.decisionAsked", { worker: waiting.worker, title: waiting.title })}</Line> : null}
+			{waiting ? <Line icon={<QuestionMark aria-hidden="true" className="size-icon-md text-status-in-review" />}>{t("swarm.decisionAsked", { worker: waiting.worker, title: waiting.title })}</Line> : null}
 			{showWorkers && progress.phase === "failed" && progress.reason ? <Line icon={alert}>{progress.reason}</Line> : null}
 
 			{/* One block, so the line about a worker that failed sits right under the rows. */}
