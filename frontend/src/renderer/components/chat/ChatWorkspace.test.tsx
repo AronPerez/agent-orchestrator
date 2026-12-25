@@ -18,6 +18,7 @@ import { activityRevealScrollDelta, ChatWorkspace, CHAT_WELCOME_HEADINGS, ORCHES
 import { onComposerSent } from "../../lib/guided-tour-signals";
 import { AssistantMessage, BubbleReplies, ChatBotIdentity, HideTurnChanges, HumanMessage, LiveWorkingMarkOverride, OriginMessage, ReportChatSetUp } from "./ChatTimelineItems";
 import { AutomationMessage } from "./AutomationMessage";
+import { SendsDirectly } from "./chatBubble";
 import { cloudPullRequestAutomation } from "../../../../../packages/shared/chat/pull-request-automation";
 import { ChatLinkProvider } from "./ChatMarkdown";
 import {
@@ -2472,15 +2473,25 @@ describe("ChatWorkspace timeline", () => {
 		for (const row of turns) expect(row.textContent).not.toBe("");
 	});
 
-	it("gives a bubbles chat no Stop while a turn runs; the button stays Send", () => {
+	/** A bot's chat (drawn as bubbles) with a turn running and nothing asking for an answer. */
+	function workingBotChat(props: Partial<ComponentProps<typeof ChatWorkspace>>) {
 		const snapshot = structuredClone(chatFixture);
 		snapshot.items = snapshot.items.filter((item) => !(item.kind === "activity" && item.activityKind === "approval" && item.status === "pending"));
 		render(
-			<BubbleReplies.Provider value>
-				<ChatWorkspace snapshot={snapshot} onInterrupt={vi.fn()} />
-			</BubbleReplies.Provider>,
+			<SendsDirectly.Provider value>
+				<BubbleReplies.Provider value>
+					<ChatWorkspace snapshot={snapshot} onSend={vi.fn()} onStageAttachments={vi.fn()} {...props} />
+				</BubbleReplies.Provider>
+			</SendsDirectly.Provider>,
 		);
-		expect(screen.queryByRole("button", { name: "Stop turn" })).not.toBeInTheDocument();
+		return screen.getByRole("combobox", { name: "Message the agent" });
+	}
+
+	it("shows Stop in a bot's chat while a turn runs, and it stops the turn", async () => {
+		const onInterrupt = vi.fn();
+		workingBotChat({ onInterrupt });
+		await userEvent.click(screen.getByRole("button", { name: "Stop turn" }));
+		expect(onInterrupt).toHaveBeenCalledOnce();
 	});
 
 	it("draws a bubbles chat's failed turn as a bubble of the bot's, with no rows, and says nothing for a stopped one", () => {
@@ -2875,12 +2886,59 @@ describe("ChatWorkspace timeline", () => {
 		expect(row).not.toHaveAttribute("data-bubble-joined");
 	});
 
-	it("does not stop a bubbles chat's turn on Escape: it has no Stop", () => {
+	it("stops a bot chat's turn on Escape", () => {
 		const onInterrupt = vi.fn();
-		const snapshot = structuredClone(chatFixture);
-		snapshot.items = snapshot.items.filter((item) => !(item.kind === "activity" && item.activityKind === "approval" && item.status === "pending"));
-		render(<BubbleReplies.Provider value><ChatWorkspace snapshot={snapshot} onInterrupt={onInterrupt} /></BubbleReplies.Provider>);
-		fireEvent.keyDown(screen.getByLabelText("Message the agent"), { key: "Escape" });
+		fireEvent.keyDown(workingBotChat({ onInterrupt }), { key: "Escape" });
+		expect(onInterrupt).toHaveBeenCalledOnce();
+	});
+
+	it("still joins a message sent in a bot's chat to the running reply", async () => {
+		const onInterrupt = vi.fn();
+		const onSteer = vi.fn().mockResolvedValue({ status: "accepted" });
+		const onSend = vi.fn();
+		const composer = workingBotChat({ onInterrupt, onSteer, onSend });
+		await typeInLexicalEditor(composer, "Also the export button");
+		expect(screen.queryByRole("button", { name: "Stop turn" })).not.toBeInTheDocument();
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() => expect(onSteer).toHaveBeenCalledOnce());
+		expect(onSteer.mock.calls[0]![0]).toBe("Also the export button");
+		expect(onSend).not.toHaveBeenCalled();
+		expect(onInterrupt).not.toHaveBeenCalled();
+	});
+
+	it("closes a bot chat's open menu on Escape before Escape stops the turn", async () => {
+		const onInterrupt = vi.fn();
+		workingBotChat({ onInterrupt });
+		await userEvent.click(screen.getByRole("button", { name: "Add" }));
+		expect(await screen.findByRole("menu")).toBeInTheDocument();
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+		expect(onInterrupt).not.toHaveBeenCalled();
+		await userEvent.keyboard("{Escape}");
+		expect(onInterrupt).toHaveBeenCalledOnce();
+	});
+
+	it("closes a bot chat's suggestion list on Escape before Escape stops the turn", async () => {
+		const onInterrupt = vi.fn();
+		const composer = workingBotChat({ onInterrupt, skills: [{ name: "review", displayName: "review" }] });
+		await typeInLexicalEditor(composer, "/");
+		expect(await screen.findByRole("listbox")).toBeInTheDocument();
+		fireEvent.keyDown(composer, { key: "Escape" });
+		await waitFor(() => expect(screen.queryByRole("listbox")).not.toBeInTheDocument());
+		expect(onInterrupt).not.toHaveBeenCalled();
+		fireEvent.keyDown(composer, { key: "Escape" });
+		expect(onInterrupt).toHaveBeenCalledOnce();
+	});
+
+	it("leaves a bot chat's turn running on Escape while a dialog is open", () => {
+		const onInterrupt = vi.fn();
+		const composer = workingBotChat({ onInterrupt });
+		const dialog = document.createElement("div");
+		dialog.setAttribute("role", "dialog");
+		dialog.setAttribute("data-state", "open");
+		document.body.append(dialog);
+		fireEvent.keyDown(composer, { key: "Escape" });
+		dialog.remove();
 		expect(onInterrupt).not.toHaveBeenCalled();
 	});
 
