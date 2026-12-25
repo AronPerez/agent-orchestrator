@@ -3,6 +3,7 @@ import { Columns2, Maximize2, Minimize2, Rows3, Search } from "@/components/app-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useCloudCp } from "../../hooks/useCloudCp";
+import { useIsMobile } from "../../hooks/use-mobile";
 import { useCloudSessionStartRequestInFlight, useCloudWorkspaceReady } from "../../hooks/useCloudWorkspaceReady";
 import { cloudFilesManifest, cloudFilesReviewDataSource, cloudWorkspaceReviewSummaryQueryOptions, reviewSummaryPollingStopped, useCloudWorkspaceReviewEvents } from "../../hooks/useCloudWorkspaceReview";
 import { useFileAnnotation } from "../../hooks/useFileAnnotation";
@@ -47,6 +48,8 @@ const noAnnotation: FileAnnotationModel = { targets: [], status: "idle", error: 
 
 export function CloudWorkspaceExplorer({ annotation = noAnnotation, session, isMaximized = false, onOpenFile, onSplitChange, onToggleMaximized, split: controlledSplit }: CloudWorkspaceExplorerProps) {
 	const { t } = useTranslation();
+	// A narrow window's panel already fills it.
+	const narrow = useIsMobile();
 	const { client, ready, baseUrl } = useCloudCp();
 	const orgId = session.cloud?.orgId;
 	const enabled = ready && orgId !== undefined;
@@ -169,7 +172,7 @@ export function CloudWorkspaceExplorer({ annotation = noAnnotation, session, isM
 					<Button aria-selected={!showChanges} data-active={!showChanges} role="tab" className="text-caption" onClick={() => setShowChanges(false)} size="xs" variant="ghost">{t("files.allFiles")}</Button>
 				</div> : null}
 				{showChanges ? <Tooltip><TooltipTrigger asChild><Button aria-label={split ? t("files.unifiedDiff") : t("files.splitDiff")} aria-pressed={split} onClick={() => { const next = !split; if (controlledSplit === undefined) setInternalSplit(next); onSplitChange?.(next); }} size="icon-sm" variant="ghost">{split ? <Columns2 className="size-icon-sm" /> : <Rows3 className="size-icon-sm" />}</Button></TooltipTrigger><TooltipContent>{split ? t("files.unifiedDiff") : t("files.splitDiff")}</TooltipContent></Tooltip> : null}
-				{onToggleMaximized ? <Tooltip><TooltipTrigger asChild><Button aria-label={isMaximized ? t("common.returnToPanel") : t("common.maximize")} onClick={() => onToggleMaximized(!isMaximized)} size="icon-sm" variant="ghost">{isMaximized ? <Minimize2 className="size-icon-sm" /> : <Maximize2 className="size-icon-sm" />}</Button></TooltipTrigger><TooltipContent>{isMaximized ? t("common.returnToPanel") : t("common.maximize")}</TooltipContent></Tooltip> : null}
+				{onToggleMaximized && (isMaximized || !narrow) ? <Tooltip><TooltipTrigger asChild><Button aria-label={isMaximized ? t("common.returnToPanel") : t("common.maximize")} onClick={() => onToggleMaximized(!isMaximized)} size="icon-sm" variant="ghost">{isMaximized ? <Minimize2 className="size-icon-sm" /> : <Maximize2 className="size-icon-sm" />}</Button></TooltipTrigger><TooltipContent>{isMaximized ? t("common.returnToPanel") : t("common.maximize")}</TooltipContent></Tooltip> : null}
 			</header>
 			{switchable ? <div aria-label={t("files.repositories", { defaultValue: "Repositories" })} className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-surface px-2 py-1" role="tablist">
 				{[...repositories].sort((a, b) => Number(Boolean(b.main)) - Number(Boolean(a.main))).map((entry) => {

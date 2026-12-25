@@ -1,0 +1,183 @@
+import { expect, test, type Page } from "@playwright/test";
+import { agentReadiness } from "../src/renderer/test/agent-readiness-fixtures";
+import { installFakeAgent } from "./support/fake-bridge";
+import { openInspectorPanel } from "./support/open-inspector";
+
+const projectId = "lantern-kite";
+const sessionId = "lantern-kite-worker";
+const at = "2026-03-04T10:00:00Z";
+const filePath = "src/upload/retry.ts";
+const before = "export const retries = 3;\n";
+const after = `${before}export const backoffMs = 250;\n`;
+const patch = [
+	`diff --git a/${filePath} b/${filePath}`,
+	"index 1111111..2222222 100644",
+	`--- a/${filePath}`,
+	`+++ b/${filePath}`,
+	"@@ -1,1 +1,2 @@",
+	" export const retries = 3;",
+	"+export const backoffMs = 250;",
+	"",
+].join("\n");
+
+const worker = (id: string, name: string, state: string) => ({ sessionId: id, name, agent: "claude-code", state });
+const swarm = (state: "open" | "done") => ({
+	id: "sw-1",
+	projectId,
+	clientMessageId: "ao-task-1",
+	recipientSessionId: `${projectId}-orchestrator`,
+	sentToSessionId: `${projectId}-orchestrator`,
+	startedInSessionId: sessionId,
+	goal: "Make the upload client retry a dropped connection.",
+	turnId: "turn-1",
+	requestedAt: at,
+	state,
+	...(state === "done" ? { result: "Uploads now retry three times." } : {}),
+	workers: [
+		worker("worker-backoff", "Backoff timing", state === "done" ? "done" : "working"),
+		worker("worker-tests", "Upload tests", state === "done" ? "done" : "working"),
+		worker("worker-docs", "Retry notes", state === "done" ? "done" : "working"),
+	],
+});
+
+async function openChatWithSwarm(page: Page, width: number, state: "open" | "done" = "open") {
+	const record = swarm(state);
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await page.setViewportSize({ width, height: 844 });
+	await page.addInitScript(() => localStorage.setItem("ao.activeTime.v1", "0"));
+	await installFakeAgent(page, {
+		projectId,
+		projectName: projectId,
+		workers: [
+			{ id: sessionId, provider: "claude-code", title: "Retry the upload client", mode: "chat" },
+			...record.workers.map((entry) => ({ id: entry.sessionId, provider: "claude-code", title: entry.name, mode: "chat" as const })),
+		],
+	});
+	await page.route("http://127.0.0.1:8080/api/v1/**", async (route) => {
+		const pathname = new URL(route.request().url()).pathname;
+		const conversation = `/api/v1/sessions/${sessionId}/conversation`;
+		const file = { path: filePath, status: "modified", additions: 1, deletions: 0, size: 64, binary: false, editable: true, fileFingerprint: "fp-1" };
+		let json: unknown = { status: "ok" };
+		if (pathname.endsWith("/draft")) json = { contentJson: "" };
+		else if (pathname.startsWith("/api/v1/agents/readiness")) json = { agents: [agentReadiness("claude-code", "Claude Code")] };
+		else if (pathname === `/api/v1/projects/${projectId}`) json = { status: "ok", project: { id: projectId, agent: "claude-code", config: {} } };
+		else if (pathname === "/api/v1/swarms") json = { swarms: [record] };
+		else if (pathname === `/api/v1/swarms/${record.id}/feed`) {
+			json = {
+				entries: [{ id: "report-1", kind: "report", at, from: { sessionId: "worker-backoff", name: "Backoff timing" }, state: "done", text: "Retries now wait longer each time.", mayBeOtherWork: false, truncated: false }],
+				gaps: { deletedSessions: [], reportsMayBeMissing: false },
+			};
+		} else if (pathname === `/api/v1/sessions/${sessionId}/workspace/manifest`) {
+			json = { sessionId, workspaceVersion: "workspace-1", files: [file], sections: { committed: [], staged: [], unstaged: [file], untracked: [] }, commits: [], summary: { additions: 1, deletions: 0, files: 1 }, truncated: false };
+		} else if (pathname === `/api/v1/sessions/${sessionId}/workspace/diffs`) {
+			json = { sessionId, workspaceVersion: "workspace-1", groups: [{ repository: "", patch, truncated: false, includedPaths: [filePath], deferred: [] }] };
+		} else if (pathname === `/api/v1/sessions/${sessionId}/workspace/file`) {
+			json = { ...file, sessionId, content: after, contentTruncated: false, deleted: false, diff: patch, diffTruncated: false, workspaceVersion: "workspace-1" };
+		} else if (pathname === `/api/v1/sessions/${sessionId}/workspace/file/revision`) {
+			const side = new URL(route.request().url()).searchParams.get("side");
+			const content = side === "before" ? before : after;
+			json = { sessionId, path: filePath, side, exists: true, binary: false, truncated: false, content, size: content.length, revision: `fp-${side}`, workspaceVersion: "workspace-1" };
+		} else if (pathname === `${conversation}/config-options`) json = { options: [] };
+		else if (pathname === `${conversation}/models`) json = { models: [], selected: {} };
+		else if (pathname === `${conversation}/skills`) json = { skills: [] };
+		else if (pathname === conversation) {
+			json = {
+				conversationId: "conversation-lantern",
+				sessionId,
+				harness: "claude-code",
+				mode: "chat",
+				controller: "ready",
+				capabilities: ["interrupt"],
+				latestSequence: 1,
+				oldestSequence: 1,
+				hasMoreBefore: false,
+				turns: [{ id: "turn-1", state: "completed", providerTurnId: "turn-1", requestedAt: at, startedAt: at, completedAt: at }],
+				messages: [{ kind: "message", id: "m-1", turnId: "turn-1", sequence: 1, revision: 0, role: "user", origin: "human", text: record.goal, streaming: false, createdAt: at, content: [] }],
+				activities: [],
+				settings: {},
+			};
+		}
+		await route.fulfill({ json });
+	});
+	await page.goto(`/#/projects/${projectId}/sessions/${sessionId}`);
+	if (state === "open") await page.getByRole("button", { name: "View swarm" }).first().click();
+	else {
+		// A finished swarm's chat links to the result; its panel is in the panel's own menu.
+		await page.getByRole("button", { name: "Open inspector panel" }).click();
+		await page.getByTestId("inspector-add-tab").click();
+		await page.getByTestId("inspector-launcher-item-swarm").click();
+	}
+	await expect(page.getByTestId("swarm-panel")).toBeVisible();
+}
+
+/** The window's own controls that the filled panel's top row would otherwise lie under. */
+const windowControls = (page: Page) => [
+	page.locator('[data-slot="titlebar-nav"]'),
+	page.getByTestId("panel-topbar-controls").getByRole("button", { name: /Notifications/ }),
+];
+
+async function expectFillsSession(page: Page) {
+	const panel = page.getByTestId("panel-inspector");
+	const split = (await page.getByTestId("panel-group").boundingBox())!;
+	await expect.poll(async () => (await panel.boundingBox())!.width).toBe(split.width);
+	expect((await panel.boundingBox())!.x).toBe(split.x);
+}
+
+test("@P1 the swarm panel fills a phone-width screen, and closing it returns to the chat", async ({ page }) => {
+	await openChatWithSwarm(page, 390);
+	const panel = page.getByTestId("panel-inspector");
+	await expectFillsSession(page);
+	for (const name of ["Workers", "Updates", "Replay"]) {
+		await expect(panel.getByRole("tab", { name, exact: true })).toBeInViewport({ ratio: 1 });
+	}
+	for (const name of ["Summary", "Swarm"]) {
+		await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name, exact: true })).toBeInViewport({ ratio: 1 });
+	}
+	await expect(panel.getByRole("button", { name: "Maximize" })).toHaveCount(0);
+	for (const control of windowControls(page)) await expect(control).toBeHidden();
+	// Nothing of the window lies over the panel's top row.
+	const tabs = panel.locator(".session-inspector__tablist");
+	await tabs.getByRole("tab", { name: "Summary", exact: true }).click();
+	await tabs.getByRole("tab", { name: "Swarm", exact: true }).click();
+	await expect(page.getByTestId("swarm-panel")).toBeVisible();
+
+	await page.getByRole("button", { name: "Close inspector panel" }).click();
+	await expect(panel).toBeHidden();
+	for (const control of windowControls(page)) await expect(control).toBeVisible();
+	await expect(page.getByRole("button", { name: "View swarm" }).first()).toBeInViewport();
+});
+
+test("@P1 what the filled panel opens in the session comes into view", async ({ page }) => {
+	await openChatWithSwarm(page, 390, "done");
+	const panel = page.getByTestId("panel-inspector");
+
+	await panel.getByRole("button", { name: "View result in chat" }).click();
+	await expect(panel).toBeHidden();
+	await expect(page.getByText("Uploads now retry three times.")).toBeInViewport();
+
+	await page.getByRole("button", { name: "Open inspector panel" }).click();
+	await openInspectorPanel(page, "files");
+	await expectFillsSession(page);
+	await expect(panel.getByRole("button", { name: "Edit file" }).or(panel.getByRole("button", { name: "Open full file" })).first()).toBeVisible();
+	await expect(panel.getByRole("button", { name: "Maximize" })).toHaveCount(0);
+	await panel.getByRole("button", { name: "Open full file" }).click();
+	await expect(panel).toBeHidden();
+	await expect(page.getByRole("tab", { name: /retry\.ts/ })).toBeVisible();
+
+	await page.getByRole("button", { name: "Open inspector panel" }).click();
+	await openInspectorPanel(page, "browser");
+	await expectFillsSession(page);
+	await expect(panel.getByRole("button", { name: "Maximize" })).toHaveCount(0);
+});
+
+test("@P1 a wide window keeps the swarm panel beside the chat", async ({ page }) => {
+	await openChatWithSwarm(page, 1280);
+	const panel = page.getByTestId("panel-inspector");
+	const split = (await page.getByTestId("panel-group").boundingBox())!;
+	expect((await panel.boundingBox())!.width).toBeLessThan(split.width);
+	await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+	await expect(panel.getByRole("button", { name: "Maximize" })).toBeVisible();
+	await expect(page.getByTestId("inspector-resize-handle")).toBeVisible();
+	await expect(page.getByTestId("panel-topbar-controls")).toBeVisible();
+	await expect(page.locator('[data-slot="titlebar-nav"]')).toBeVisible();
+});

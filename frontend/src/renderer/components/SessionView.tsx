@@ -183,6 +183,8 @@ import {
 } from "../hooks/useWorkspaceQuery";
 import { withOptimisticSessionTitle } from "../hooks/optimistic-session-titles";
 import { subscribeChatReveal } from "../lib/chat-context-bus";
+import { isMobileWidth } from "../hooks/use-mobile";
+import { peekSessionSearchReveal, subscribeSessionSearchReveal } from "../lib/session-search-reveal";
 import { cloudCheckoutOnOpen } from "../../../../packages/shared/cloud/session-lifecycle";
 import { cloudChatStartingInPlace, cloudLifecycleStage, cloudSessionFacts, cloudStartupProblem, cloudWaitingOnProvider, isCloudPausedStage, isWorkspaceFailure, requestCloudWorkspaceCheckout, resumeCloudSession } from "../lib/cloud-lifecycle";
 import { cloudWorkerStartingWait, recordCloudWorkspaceStartupEvent } from "../lib/cloud-worker-starting";
@@ -1726,8 +1728,21 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			[uiSessionId]: activateSessionFile(current[uiSessionId] ?? EMPTY_SESSION_FILE_TABS, null),
 		}));
 	}, [setActiveShellTerminal, uiSessionId]);
+	// A panel that fills a narrow window would hide what was just opened in the session.
+	const uncoverSession = useCallback(() => {
+		if (isMobileWidth()) setInspectorOpenForSession(uiSessionId, false);
+	}, [setInspectorOpenForSession, uiSessionId]);
+	// A jump to a chat row, such as a swarm's result or update. Read before the chat
+	// takes it: a link from another session's panel lands as this one mounts.
+	useLayoutEffect(() => {
+		if (peekSessionSearchReveal(uiSessionId)) uncoverSession();
+		return subscribeSessionSearchReveal(uiSessionId, uncoverSession);
+	}, [uiSessionId, uncoverSession]);
 	// "Ask in chat" from a file tab brings the session's Chat surface forward.
-	useEffect(() => subscribeChatReveal(uiSessionId, selectSessionTerminal), [selectSessionTerminal, uiSessionId]);
+	useEffect(() => subscribeChatReveal(uiSessionId, () => {
+		selectSessionTerminal();
+		uncoverSession();
+	}), [selectSessionTerminal, uiSessionId, uncoverSession]);
 	const selectReviewerTerminal = useCallback((target: ReviewerTerminalTarget) => {
 		deactivatePRTab(uiSessionId);
 		setReviewerChatId(null);
@@ -1754,14 +1769,16 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		return request?.sessionId === uiSessionId ? request : undefined;
 	});
 	useEffect(() => {
+		if (chatFocusRequest) uncoverSession();
 		if (chatFocusRequest?.reviewId) selectReviewerChat(chatFocusRequest.reviewId);
 		else if (chatFocusRequest && session?.mode === "chat") selectSessionTerminal();
-	}, [chatFocusRequest, session?.mode, selectReviewerChat, selectSessionTerminal]);
+	}, [chatFocusRequest, session?.mode, selectReviewerChat, selectSessionTerminal, uncoverSession]);
 	const openCenterFile = useCallback(
 		(path: string, options?: FileOpenOptions) => {
 			const filePath = path;
 			// Live paths retain their existing identities; snapshots coexist with them.
 			path = sessionFileTabKey(path, options?.source);
+			uncoverSession();
 			deactivatePRTab(uiSessionId);
 			setReviewerChatId(null);
 			setActiveShellTerminal(null);
@@ -1794,8 +1811,20 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 				[uiSessionId]: openSessionFile(current[uiSessionId] ?? EMPTY_SESSION_FILE_TABS, path),
 			}));
 		},
-		[setActiveShellTerminal, uiSessionId, dirtyFiles],
+		[setActiveShellTerminal, uiSessionId, dirtyFiles, uncoverSession],
 	);
+	const openReviewerTerminalFromPanel = useLatestCallback((target: ReviewerTerminalTarget) => {
+		uncoverSession();
+		selectReviewerTerminal(target);
+	});
+	const openReviewerChatFromPanel = useLatestCallback((reviewId: string) => {
+		uncoverSession();
+		selectReviewerChat(reviewId);
+	});
+	const showSessionAfterWorkerMessage = useLatestCallback(() => {
+		uncoverSession();
+		selectSessionTerminal();
+	});
 
 	const markCenterFileEditingConsumed = useCallback((path: string, requestKey: number) => {
 		consumedCenterEditingRequestsRef.current.add(`${uiSessionId}:${path}:${requestKey}`);
@@ -4454,9 +4483,9 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 							onOpenFiles={browserOnly ? undefined : handleOpenFiles}
 							onOpenReviewFile={handleOpenReviewFile}
 							onViewPRThreadInDiff={handleViewThreadInDiff}
-							onOpenReviewerTerminal={selectReviewerTerminal}
-							onOpenReviewerChat={selectReviewerChat}
-							onWorkerMessageSent={showChatSurface || reviewerChatId ? selectSessionTerminal : undefined}
+							onOpenReviewerTerminal={openReviewerTerminalFromPanel}
+							onOpenReviewerChat={openReviewerChatFromPanel}
+							onWorkerMessageSent={showChatSurface || reviewerChatId ? showSessionAfterWorkerMessage : undefined}
 							onToggleBrowserPopOut={handleToggleBrowserPopOut}
 							onViewChange={transitionInspectorView}
 							view={inspectorView}

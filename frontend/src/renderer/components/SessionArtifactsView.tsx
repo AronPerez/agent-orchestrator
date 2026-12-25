@@ -7,6 +7,7 @@ import { ChevronLeft, Code2, Eye, FolderOpen, Maximize2, Minimize2, SquareTermin
 import { isInlineArtifactUrl } from "../../shared/agent-page-url";
 import type { OpenArtifactsTargetId } from "../../shared/editor-handoff";
 import { useOpenSessionArtifacts } from "../hooks/useEditorHandoff";
+import { useIsMobile } from "../hooks/use-mobile";
 import { cloudArtifactFileUrl, useCloudArtifactAccess, usePinnedArtifactUrl } from "../hooks/useCloudArtifacts";
 import { useHostServesMediaVersions, useRestoreArtifactVersion, type CloudArtifactVersions } from "../hooks/useArtifactVersions";
 import { useArtifactFileChanges } from "../hooks/useArtifactFileChanges";
@@ -816,6 +817,8 @@ export function SessionArtifactsView({
 	const [htmlSourcePath, setHtmlSourcePath] = useState<string | null>(initial.htmlSource ? initial.path : null);
 	const [toolbarHost, setToolbarHost] = useState<HTMLElement | null>(null);
 	const [fullscreen, setFullscreen] = useState(false);
+	// A narrow window's panel already fills it.
+	const narrow = useIsMobile();
 	const [previewVersion, setPreviewVersion] = useState<number | null>(initial.previewVersion);
 	const shareAvailable = useShareAvailable();
 	const [zoomController] = useState(() => new ArtifactZoomController(initial.zoom));
@@ -1139,21 +1142,23 @@ export function SessionArtifactsView({
 							// Comments wait on the file, or on its link once published, until sent to this session's agent.
 							<LocalArtifactCommentsButton queueKey={artifactCommentsKey(session.id, selected.path, hostId, selected.id)} slug={commentsSlug} />
 						) : null}
-						<Tooltip>
-							<TooltipTrigger asChild>
-								<Button
-									aria-label={t(fullscreen ? "common.returnToPanel" : "common.maximize")}
-									aria-pressed={fullscreen}
-									onClick={() => { if (cloud && !fullscreen) pinned.refresh(); setFullscreen((current) => !current); }}
-									size="icon-sm"
-									type="button"
-									variant="quiet"
-								>
-									{fullscreen ? <Minimize2 aria-hidden="true" className="size-icon-sm" /> : <Maximize2 aria-hidden="true" className="size-icon-sm" />}
-								</Button>
-							</TooltipTrigger>
-							<TooltipContent side="bottom">{t(fullscreen ? "common.returnToPanel" : "common.maximize")}</TooltipContent>
-						</Tooltip>
+						{fullscreen || !narrow ? (
+							<Tooltip>
+								<TooltipTrigger asChild>
+									<Button
+										aria-label={t(fullscreen ? "common.returnToPanel" : "common.maximize")}
+										aria-pressed={fullscreen}
+										onClick={() => { if (cloud && !fullscreen) pinned.refresh(); setFullscreen((current) => !current); }}
+										size="icon-sm"
+										type="button"
+										variant="quiet"
+									>
+										{fullscreen ? <Minimize2 aria-hidden="true" className="size-icon-sm" /> : <Maximize2 aria-hidden="true" className="size-icon-sm" />}
+									</Button>
+								</TooltipTrigger>
+								<TooltipContent side="bottom">{t(fullscreen ? "common.returnToPanel" : "common.maximize")}</TooltipContent>
+							</Tooltip>
+						) : null}
 					</div>
 				</div>
 				<div className="relative min-h-0 flex-1" ref={setContent}>
