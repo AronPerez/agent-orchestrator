@@ -44,7 +44,9 @@ func (h *harness) restartKeepingAgent(t *testing.T) (*harness, *fakeConversation
 	return waitingChat{st: h.st}.reconnect(t, agent), agent.fakeConversation
 }
 
-func (h *harness) requestStatus(t *testing.T, requestID string) domain.ActivityStatus {
+// request returns a question's status and the action it was closed with, which
+// the card words: accept, decline (Skipped) or cancel (Cancelled).
+func (h *harness) request(t *testing.T, requestID string) (domain.ActivityStatus, string) {
 	t.Helper()
 	shown, err := h.st.LoadConversationSnapshot(context.Background(), h.ctrl.ConversationID())
 	if err != nil {
@@ -52,11 +54,17 @@ func (h *harness) requestStatus(t *testing.T, requestID string) domain.ActivityS
 	}
 	for _, activity := range shown.Activities {
 		if activity.RequestID == requestID {
-			return activity.Status
+			var detail struct {
+				Action string `json:"action"`
+			}
+			if err := json.Unmarshal(activity.Detail, &detail); err != nil {
+				t.Fatal(err)
+			}
+			return activity.Status, detail.Action
 		}
 	}
 	t.Fatalf("no request %s in %+v", requestID, shown.Activities)
-	return ""
+	return "", ""
 }
 
 func TestAQuestionKeepsWorkingAfterARestart(t *testing.T) {
@@ -92,12 +100,15 @@ func TestAQuestionKeepsWorkingAfterARestart(t *testing.T) {
 				for range restarts {
 					h, agent = h.restartKeepingAgent(t)
 				}
-				if got := h.requestStatus(t, request); got != domain.ActivityStatusPending || !h.svc.CanAnswer(testSession, request) {
+				if got, _ := h.request(t, request); got != domain.ActivityStatusPending || !h.svc.CanAnswer(testSession, request) {
 					t.Fatalf("after the restart the question is %s, answerable %v", got, h.svc.CanAnswer(testSession, request))
 				}
 
 				var err error
+				closedAs := tc.response.Action
 				if tc.own != "" {
+					// As without a restart.
+					closedAs = ports.ChatInputActionCancel
 					_, err = h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: tc.own, ClientMessageID: "own", Origin: domain.MessageOriginHuman})
 				} else {
 					err = h.svc.ResolveInput(ctx, testSession, request, tc.response)
@@ -105,8 +116,8 @@ func TestAQuestionKeepsWorkingAfterARestart(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := h.requestStatus(t, request); got != domain.ActivityStatusResolved || h.svc.CanAnswer(testSession, request) {
-					t.Errorf("once answered the question is %s, answerable %v", got, h.svc.CanAnswer(testSession, request))
+				if got, action := h.request(t, request); got != domain.ActivityStatusResolved || action != string(closedAs) || h.svc.CanAnswer(testSession, request) {
+					t.Errorf("once answered the question is %s as %q, want %q, answerable %v", got, action, closedAs, h.svc.CanAnswer(testSession, request))
 				}
 				if got := agent.sentTexts(); !slices.Equal(got, tc.sent) {
 					t.Errorf("sent to the agent = %q, want %q", got, tc.sent)
@@ -190,8 +201,8 @@ func TestAQuestionTheUserWrotePastStaysClosedAfterARestart(t *testing.T) {
 			}
 
 			h, _ = h.restartKeepingAgent(t)
-			if got := h.requestStatus(t, "ao-ask-lost"); got != tc.want {
-				t.Errorf("the question is %s, want %s", got, tc.want)
+			if got, action := h.request(t, "ao-ask-lost"); got != tc.want || (action == "cancel") != (tc.want == domain.ActivityStatusResolved) {
+				t.Errorf("the question is %s as %q, want %s", got, action, tc.want)
 			}
 			if got, want := h.svc.CanAnswer(testSession, "ao-ask-lost"), tc.want == domain.ActivityStatusPending; got != want {
 				t.Errorf("answerable = %v, want %v", got, want)
@@ -224,7 +235,7 @@ func TestAWaitingMessageDoesNotCloseAQuestionAtARestart(t *testing.T) {
 	if got := awaitSentTexts(agent, 1); !slices.Equal(got, []string{"later"}) {
 		t.Fatalf("sent to the agent = %q", got)
 	}
-	if got := h.requestStatus(t, request); got != domain.ActivityStatusResolved {
+	if got, _ := h.request(t, request); got != domain.ActivityStatusResolved {
 		t.Errorf("once the message was sent the question is %s", got)
 	}
 }
@@ -267,8 +278,8 @@ func TestAQuestionOfARetriedTurnStaysClosedAfterARestart(t *testing.T) {
 			if got := h.svc.CanAnswer(testSession, request); got == retried {
 				t.Errorf("answerable = %v", got)
 			}
-			if got := h.requestStatus(t, request); (got == domain.ActivityStatusResolved) != retried {
-				t.Errorf("the question is %s", got)
+			if got, action := h.request(t, request); (got == domain.ActivityStatusResolved) != retried || (action == "cancel") != retried {
+				t.Errorf("the question is %s as %q", got, action)
 			}
 		})
 	}
