@@ -385,6 +385,8 @@ test("details over a narrow map hold the keyboard until they close or the map is
 	await page.setViewportSize({ width: 1280, height: 720 });
 	await expect(panel).toHaveCSS("position", "static");
 	await expect(title).toBeFocused();
+	// The stylesheet uncovers the map a moment before the map takes focus again; this line leaves with the latter.
+	await expect(panel.getByText(/^Spawned by/)).toHaveCount(0);
 	await worker.focus();
 	await page.keyboard.press("ArrowLeft");
 	await expect(tree.locator('[role="treeitem"][title="Covered worker 2"]')).toBeFocused();
@@ -460,7 +462,7 @@ test("closing the menu or search leaves the whole-fleet map where it was panned 
 	await expect(tree.locator('[role="treeitem"]:focus')).toBeInViewport();
 });
 
-test("closing the menu leaves the status list where it was scrolled @T0", async ({ page }) => {
+test("closing the menu or search keeps the status list in place, or on the worker once search redraws it @T0", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 420 });
 	await installFakeAgent(page, {
 		workers: Array.from({ length: 20 }, (_, index) => ({ id: `listed-${index}`, title: `Listed worker ${index + 1}` })),
@@ -488,6 +490,36 @@ test("closing the menu leaves the status list where it was scrolled @T0", async 
 	await page.keyboard.press("Escape");
 	await expect(menu).toHaveCount(0);
 	expect(await scrolled()).toBe(before);
+
+	// Search shortens the list, which puts it back at its top; closing search goes back down to the worker.
+	const entries = page.getByRole("region", { name: "Session fleet" }).getByRole("listitem");
+	const worker = entries.getByRole("button", { name: /^Listed worker 20/ });
+	const search = page.getByRole("searchbox", { name: "Search fleet" });
+	await worker.focus();
+	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("Enter");
+	await expect(search).toBeFocused();
+	await page.keyboard.type("listed-3");
+	await expect(entries).toHaveCount(1);
+	await page.keyboard.press("Escape");
+	await expect(search).toHaveCount(0);
+	await expect(worker).toBeFocused();
+	await expect(worker).toBeInViewport({ ratio: 1 });
+
+	// Search opened and closed without typing leaves a list the person scrolled where it is.
+	await worker.hover();
+	await page.mouse.wheel(0, -2000);
+	await expect.poll(scrolled).toBe(0);
+	await page.mouse.wheel(0, 60);
+	await expect.poll(scrolled).toBe(60);
+	await expect(worker).not.toBeInViewport();
+	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("Enter");
+	await expect(search).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(search).toHaveCount(0);
+	await expect(worker).toBeFocused();
+	expect(await scrolled()).toBe(60);
 });
 
 const waitingWorkers = Array.from({ length: 120 }, (_, index) => ({

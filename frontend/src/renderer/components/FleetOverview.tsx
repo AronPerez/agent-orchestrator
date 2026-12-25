@@ -427,13 +427,17 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 	const { t } = useTranslation();
 	const [focusedKey, setFocusedKey] = useState<string>();
 	const entryRefs = useRef(new Map<string, HTMLElement>());
-	const reachedView = useRef<string>(undefined);
+	// Whether an entry has had the keyboard since the list was last redrawn. If so, only the person has scrolled it.
+	const reached = useRef(false);
+	useLayoutEffect(() => {
+		reached.current = false;
+	}, [viewKey]);
 	const tabStopKey = results.some((result) => result.key === focusedKey) ? focusedKey : results[0]?.key;
 	const focusCard = (key?: string) => {
 		if (key) entryRefs.current.get(key)?.focus();
 	};
 	const focusTabStop = (kept: readonly string[] = []) => {
-		const key = reachedView.current === viewKey ? undefined : kept.find((candidate) => entryRefs.current.has(candidate));
+		const key = reached.current ? undefined : kept.find((candidate) => entryRefs.current.has(candidate));
 		if (key) focusCard(key);
 		else entryRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
 	};
@@ -478,7 +482,7 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 										onDoubleClick={() => onOpen(result.key)}
 										onFocus={() => {
 											setFocusedKey(result.key);
-											reachedView.current = viewKey;
+											reached.current = true;
 											onReach(result.key);
 										}}
 										onKeyDown={(event) => handleKeyDown(event, result.key)}
