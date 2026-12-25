@@ -34,6 +34,8 @@ export type SwarmBox = {
 	limit: ReactNode;
 	/** Why the last send was refused, said where the box's own refusals are. */
 	error?: string;
+	/** Puts that reason away; the box keeps what it holds. */
+	dismissError: () => void;
 	/** What Send does with Swarm on, or why it is off. */
 	sendTitle: string;
 	/** A row has no task yet, or the orchestrator cannot take a swarm. */

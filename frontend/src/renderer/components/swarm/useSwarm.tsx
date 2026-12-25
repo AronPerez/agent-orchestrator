@@ -181,6 +181,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		setError(undefined);
 	});
 	const toggle = useLatestCallback(() => (on ? turnOff() : setSwarmOn(draftId, true)));
+	const dismissError = useLatestCallback(() => setError(undefined));
 	const retry = useLatestCallback(() => void retrySwarm(requestKey, orchestrator?.id, readStaged));
 	const discard = useLatestCallback(() => dropSwarmRequest(requestKey));
 	const undo = useLatestCallback(() => restoreSwarmRequest(requestKey));
@@ -257,8 +258,8 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	// that takes the draft turns it off, or it would return over an empty box.
 	const dropUnshown = useMemo(() => (saved && !shown ? () => setSwarmOn(draftId, false) : undefined), [saved, shown, draftId]);
 	const box = useMemo<SwarmBox>(
-		() => ({ draftSessionId: draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, error: refusal, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown }),
-		[draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, refusal, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown],
+		() => ({ draftSessionId: draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, error: refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown }),
+		[draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown],
 	);
 
 	return { box };

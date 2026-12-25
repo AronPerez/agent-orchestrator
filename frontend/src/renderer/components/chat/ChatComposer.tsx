@@ -77,6 +77,7 @@ import { useComposerDraftSignal } from "./useComposerDraftSignal";
 import { DictationMeter } from "./DictationMeter";
 import { OptionMenu, OptionMenuContent, OptionMenuLabel, OptionMenuTrigger } from "../ui/option-menu";
 import { ComposerMenuRow, ModePill } from "./TurnSettingsBar";
+import { ComposerErrorNotice } from "./AgentSwitchPicker";
 import { StaysInDraft, type DraftNote } from "../swarm/StaysInDraft";
 import { SwarmBoxContext, SwarmModeContext, type SwarmBox } from "../swarm/SwarmBoxContext";
 import { ArtifactMenuEntry, ArtifactMenuLoading, type ArtifactFileReader } from "./ComposerArtifactEntry";
@@ -4366,7 +4367,6 @@ export const ChatComposer = memo(function ChatComposer({
 							{swarm?.strip}
 						</div>
 					) : null}
-					{swarm?.error ? <p role="alert" className="mx-4 mb-2 text-xs text-destructive">{swarm.error}</p> : null}
 					<ComposerBand band={trayBand} />
 					{resetContext && offersClearCommand ? (
 						<div className="mx-4 mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground" role="status">
@@ -4380,6 +4380,7 @@ export const ChatComposer = memo(function ChatComposer({
 						</div>
 					) : null}
 					{notice}
+					{swarm?.error ? <ComposerErrorNotice title={t("chat.unsent.label")} message={swarm.error} onDismiss={swarm.dismissError} /> : null}
 					{swarm?.limit}
 				</div>
 				{form}

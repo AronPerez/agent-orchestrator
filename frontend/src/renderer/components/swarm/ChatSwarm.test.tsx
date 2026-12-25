@@ -876,6 +876,24 @@ describe("Send with Swarm on", () => {
 		expect(cards()).toEqual([]);
 	});
 
+	it("says a refused send in the box's notice, and dismissing it keeps the goal and workers", async () => {
+		h.daemon.send = { status: 400, code: "CHAT_MESSAGE_TOO_LONG", message: "The message is too long" };
+		setSwarmWorkers(worker.id, [{ agent: "codex", task: "Shorten the titles." }]);
+		const { user } = renderChat();
+		await startSwarm(user);
+
+		const notice = await screen.findByRole("alert");
+		expect(notice).toHaveAttribute("data-composer-notice");
+		expect(notice).toHaveTextContent("Not sent");
+		expect(notice).toHaveTextContent("The message is too long");
+		await user.click(within(notice).getByRole("button", { name: "Dismiss" }));
+
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		expect(boxText()).toBe(GOAL);
+		expect(marker()).toBeInTheDocument();
+		expect(taskBox(1)).toHaveValue("Shorten the titles.");
+	});
+
 	it("puts a refused goal back once a recalled message is put away", async () => {
 		h.snapshot = withPastMessage;
 		h.daemon.spawnFails = true;
