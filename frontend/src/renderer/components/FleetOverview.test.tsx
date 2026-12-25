@@ -1544,6 +1544,176 @@ describe("FleetOverview", () => {
 		height.mockRestore();
 	});
 
+	describe("a large set of requests on a 960 × 720 canvas", () => {
+		const room = { width: 960, height: 720 };
+		let resized: ResizeObserverCallback[] = [];
+		beforeEach(() => {
+			Object.assign(room, { width: 960, height: 720 });
+			resized = [];
+			vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => room.width);
+			vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(() => room.height);
+			vi.stubGlobal("ResizeObserver", class {
+				constructor(callback: ResizeObserverCallback) {
+					resized.push(callback);
+				}
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			});
+		});
+		afterEach(() => {
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+		});
+
+		const resizeTo = (width: number, height = 720) => {
+			Object.assign(room, { width, height });
+			act(() => resized.forEach((callback) => callback([], {} as ResizeObserver)));
+		};
+		const fleet = (leadStatus: WorkspaceSession["status"] = "working", count = 120) => [workspace("project", "Project", [
+			session("lead", "Lead", leadStatus, { kind: "orchestrator" }),
+			...Array.from({ length: count }, (_, index) => session(`ask-${index}`, `Request ${index}`, "needs_input", { parentSessionId: "lead" })),
+		])];
+		const tree = () => screen.getByRole("tree");
+		const zoom = () => tree().getAttribute("data-zoom");
+		const card = (name: string) => screen.getByRole("treeitem", { name: new RegExp(`^${name},`) });
+		const expectInRoom = (element: HTMLElement) => {
+			const { left, top, bottom } = drawnAt(element);
+			expect(left).toBeGreaterThanOrEqual(24);
+			expect(left + Number(zoom()) * parseFloat(element.style.width)).toBeLessThanOrEqual(room.width - 24);
+			expect(top).toBeGreaterThanOrEqual(24);
+			expect(bottom).toBeLessThanOrEqual(room.height - 56);
+		};
+		const chooseLayout = async (name: "Top down" | "Left to right") => {
+			const layouts = await openSubmenu(/^Layout/);
+			await userEvent.click(within(layouts).getByRole("menuitemradio", { name }));
+		};
+		const panAway = () => fireEvent.wheel(tree(), { deltaX: 40, deltaY: 30 });
+
+		it.each([
+			["the whole fleet", undefined],
+			["one project", { projectId: "project", machineId: LOCAL_HOST }],
+		])("filtering 120 requests preserves labels on %s, in both layouts", async (_, scope) => {
+			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} scope={scope} />);
+			await chooseStatus("Needs you");
+
+			for (const layout of ["Top down", "Left to right", "Top down"] as const) {
+				await chooseLayout(layout);
+				expect(tree()).not.toHaveAttribute("data-tiles");
+				expect(zoom()).toBe("1.000");
+				expectInRoom(card("Request 0"));
+			}
+			await userEvent.click(screen.getByRole("button", { name: "Fit to view" }));
+			expect(tree()).toHaveAttribute("data-tiles");
+		});
+
+		it("keeps a deliberate fit and zoom through resize, and the person's pan through refresh", async () => {
+			const { rerender } = render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} />);
+			await chooseStatus("Needs you");
+			resizeTo(620, 500);
+			expect(zoom()).toBe("1.000");
+			expectInRoom(card("Request 0"));
+
+			panAway();
+			const panned = drawnAt(card("Request 0"));
+			rerender(<FleetOverview localWorkspaces={fleet("idle")} onOpen={vi.fn()} />);
+			resizeTo(960);
+			expect(drawnAt(card("Request 0"))).toEqual(panned);
+			await chooseGrouping("By status");
+			await chooseGrouping("By manager");
+			expect(drawnAt(card("Request 0"))).toEqual(panned);
+
+			for (let step = 0; step < 4; step += 1) await userEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+			expect(tree()).toHaveAttribute("data-tiles");
+			const chosen = zoom();
+			resizeTo(700);
+			expect(zoom()).toBe(chosen);
+
+			fireEvent.keyDown(card("Lead"), { key: "0" });
+			const fitted = Number(zoom());
+			expect(fitted).toBeLessThan(0.5);
+			resizeTo(500, 400);
+			expect(Number(zoom())).toBeLessThan(fitted);
+			expect(tree()).toHaveAttribute("data-tiles");
+		});
+
+		it("does not turn an automatic view into tiles when its room shrinks", () => {
+			resizeTo(1200);
+			render(<FleetOverview localWorkspaces={fleet("working", 4)} onOpen={vi.fn()} />);
+			expect(zoom()).toBe("1.000");
+
+			resizeTo(500);
+			expect(zoom()).toBe("1.000");
+			expectInRoom(card("Lead"));
+		});
+
+		it("keeps the picked card in view and on the same parent when the layout changes", async () => {
+			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} />);
+			await chooseStatus("Needs you");
+			await userEvent.click(card("Request 60"));
+			await chooseLayout("Left to right");
+
+			expect(card("Request 60")).toHaveAttribute("aria-selected", "true");
+			expect(zoom()).toBe("1.000");
+			expectInRoom(card("Request 60"));
+			expect(parseFloat(card("Request 60").style.left)).toBeGreaterThanOrEqual(parseFloat(card("Lead").style.left) + 248);
+			expect(screen.getByRole("group", { name: "Details for Request 60" })).toHaveTextContent("Worker");
+
+			await chooseGrouping("By status");
+			const menu = await openMapMenu();
+			expect(within(menu).queryByRole("menuitem", { name: /^Layout/ })).not.toBeInTheDocument();
+			await closeMenus();
+			await chooseGrouping("By manager");
+			const layouts = await openSubmenu(/^Layout/);
+			expect(within(layouts).getByRole("menuitemradio", { name: "Left to right" })).toHaveAttribute("aria-checked", "true");
+			await closeMenus();
+
+			await chooseLayout("Top down");
+			expectInRoom(card("Request 60"));
+
+			const details = screen.getByRole("group", { name: "Details for Request 60" });
+			await userEvent.click(within(details).getByRole("button", { name: "Close details" }));
+			expect(card("Request 60")).toHaveFocus();
+			expectInRoom(card("Request 60"));
+		});
+
+		it("moves through a left-to-right tree with the arrow keys that point the way", async () => {
+			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} />);
+			await chooseStatus("Needs you");
+			await chooseLayout("Left to right");
+			const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+			const expectAt = (name: string) => {
+				expect(card(name)).toHaveFocus();
+				expectInRoom(card(name));
+			};
+
+			card("Lead").focus();
+			press("ArrowRight");
+			expectAt("Request 0");
+			press("ArrowDown");
+			expectAt("Request 1");
+			press("ArrowUp");
+			expectAt("Request 0");
+			press("ArrowLeft");
+			expectAt("Lead");
+			press("End");
+			expectAt("Request 119");
+		});
+
+		it("keeps the card the person was on in view when the layout changes with nothing picked", async () => {
+			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} />);
+			await chooseStatus("Needs you");
+			act(() => card("Lead").focus());
+			fireEvent.keyDown(card("Lead"), { key: "End" });
+
+			const menu = await openMapMenu(card("Request 119"));
+			await userEvent.click(within(menu).getByRole("menuitem", { name: /^Layout/ }));
+			await userEvent.click(await screen.findByRole("menuitemradio", { name: "Left to right" }));
+
+			expectInRoom(card("Request 119"));
+		});
+	});
+
 	describe("narrowing by search and state", () => {
 		const titles = () => screen.queryAllByRole("treeitem").map((row) => row.getAttribute("aria-label")!.split(",")[0]);
 		const manager = session("manager", "Release manager", "working");

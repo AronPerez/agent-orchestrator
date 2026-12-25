@@ -436,3 +436,143 @@ test("closing the menu leaves the status list where it was scrolled @T0", async 
 	await expect(menu).toHaveCount(0);
 	expect(await scrolled()).toBe(before);
 });
+
+for (const [scope, route] of [["the whole fleet", "/#/fleet"], ["one project", "/#/projects/fake-proj"]] as const) {
+	test(`120 waiting workers keep readable names on ${scope}, top down and left to right @T0`, async ({ page }, testInfo) => {
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+		await installFakeAgent(page, {
+			workers: Array.from({ length: 120 }, (_, index) => ({
+				id: `asking-${index}`,
+				title: `Asking worker ${index + 1}`,
+				parentSessionId: "fake-proj-orchestrator",
+				status: "needs_input",
+				activity: "waiting_input" as const,
+			})),
+		});
+		await page.goto(route);
+		if (scope === "one project") await page.getByRole("button", { name: "Fleet", exact: true }).click();
+		const tree = page.getByRole("tree", { name: "Session hierarchy" });
+		const menu = page.getByRole("menu", { name: "Fleet options" });
+		const openMenu = () => tree.click({ button: "right", position: { x: 4, y: 4 } });
+		const chooseLayout = async (name: string) => {
+			await openMenu();
+			await menu.getByRole("menuitem", { name: /^Layout/ }).click();
+			await page.getByRole("menuitemradio", { name }).click();
+			await expect(menu).toHaveCount(0);
+		};
+		const workers = tree.getByRole("treeitem", { name: /^Asking worker \d+,/ });
+		const first = workers.first();
+		const readable = async () => {
+			await expect(tree).not.toHaveAttribute("data-tiles");
+			await expect(tree).toHaveAttribute("data-zoom", "1.000");
+			await expect(first).toBeInViewport({ ratio: 1 });
+			await expect(first.getByText(/^Asking worker \d+$/)).toBeVisible();
+			const [room, card] = [(await tree.boundingBox())!, (await first.boundingBox())!];
+			expect(card.x).toBeGreaterThanOrEqual(room.x);
+			expect(card.x + card.width).toBeLessThanOrEqual(room.x + room.width);
+			expect(card.y + card.height).toBeLessThanOrEqual(room.y + room.height - 56);
+		};
+
+		await openMenu();
+		await menu.getByRole("menuitem", { name: /^Statuses/ }).click();
+		await page.getByRole("menuitemradio", { name: /^Needs you/ }).click();
+		await expect(workers).toHaveCount(120);
+		// Size the window so the canvas itself is 960 by 720.
+		const room = (await tree.boundingBox())!;
+		await page.setViewportSize({ width: Math.round(1280 + 960 - room.width), height: Math.round(900 + 720 - room.height) });
+		await expect.poll(async () => tree.evaluate((element) => [element.clientWidth, element.clientHeight])).toEqual([960, 720]);
+		await readable();
+		await page.screenshot({ path: testInfo.outputPath("fleet-120-down.png") });
+
+		await chooseLayout("Left to right");
+		await readable();
+		await page.screenshot({ path: testInfo.outputPath("fleet-120-right.png") });
+		const manager = tree.getByRole("treeitem", { name: /^Project orchestrator,/ });
+		const [from, to] = [(await manager.boundingBox())!, (await first.boundingBox())!];
+		expect(to.x).toBeGreaterThanOrEqual(from.x + from.width);
+
+		// The arrow keys point the way the tree now runs.
+		await first.focus();
+		await page.keyboard.press("ArrowLeft");
+		await expect(manager).toBeFocused();
+		await page.keyboard.press("ArrowRight");
+		await expect(first).toBeFocused();
+		await page.keyboard.press("ArrowDown");
+		await expect(workers.nth(1)).toBeFocused();
+		await expect(workers.nth(1)).toBeInViewport({ ratio: 1 });
+
+		// A pan by pointer, and the menu after it, leave the view where it was put.
+		const before = await panOf(tree);
+		await page.mouse.move(room.x + 900, room.y + 650);
+		await page.mouse.down();
+		await page.mouse.move(room.x + 700, room.y + 560, { steps: 4 });
+		await page.mouse.up();
+		await expect.poll(() => panOf(tree)).not.toEqual(before);
+		const panned = await panOf(tree);
+		// The drag started on empty map, so the card takes the keyboard again first.
+		await workers.nth(1).focus();
+		await page.keyboard.press("Shift+F10");
+		await expect(menu).toBeVisible();
+		await page.screenshot({ path: testInfo.outputPath("fleet-120-menu.png") });
+		await page.keyboard.press("Escape");
+		await expect(menu).toHaveCount(0);
+		expect(await panOf(tree)).toEqual(panned);
+
+		// Picking opens the panel beside the map and keeps the picked card in view.
+		await workers.nth(1).press("Space");
+		await expect(page.getByRole("complementary", { name: "Session details" })).toBeVisible();
+		await expect(workers.nth(1)).toBeInViewport({ ratio: 1 });
+		await expect(tree).not.toHaveAttribute("data-tiles");
+		await page.keyboard.press("Escape");
+
+		await page.getByRole("button", { name: "Fit to view" }).click();
+		await expect(tree).toHaveAttribute("data-tiles", "");
+		await page.setViewportSize({ width: 640, height: 900 });
+		await expect(tree).toHaveAttribute("data-tiles", "");
+
+		await chooseLayout("Top down");
+		await readable();
+		await openMenu();
+		await menu.getByRole("menuitem", { name: /^Layout/ }).click();
+		const submenu = page.getByRole("menu").filter({ has: page.getByRole("menuitemradio", { name: "Top down" }) });
+		for (const surface of [menu, submenu]) {
+			await expect.poll(async () => {
+				const box = await surface.boundingBox();
+				return box !== null && box.x >= 0 && box.y >= 0 && box.x + box.width <= 640 && box.y + box.height <= 900;
+			}).toBe(true);
+		}
+		await page.screenshot({ path: testInfo.outputPath("fleet-120-narrow-menu.png") });
+	});
+}
+
+test("an open five-worker tray stands to the right of its stack, left to right @T0", async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
+	await installFakeAgent(page, {
+		workers: Array.from({ length: 5 }, (_, index) => ({ id: `turned-${index}`, title: `Turned worker ${index + 1}`, parentSessionId: "fake-proj-orchestrator" })),
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	await tree.click({ button: "right", position: { x: 4, y: 4 } });
+	await page.getByRole("menuitem", { name: /^Layout/ }).click();
+	await page.getByRole("menuitemradio", { name: "Left to right" }).click();
+	await expect(page.getByRole("menu", { name: "Fleet options" })).toHaveCount(0);
+	const stack = tree.getByRole("treeitem", { name: /^\d+ Working$/ });
+	await stack.focus();
+	await page.keyboard.press("ArrowRight");
+	await page.keyboard.press("ArrowRight");
+	const member = tree.getByRole("treeitem", { name: /^Turned worker 1,/ });
+	await expect(member).toBeFocused();
+	await page.keyboard.press("ArrowDown");
+	await expect(tree.getByRole("treeitem", { name: /^Turned worker 2,/ })).toBeFocused();
+	const tray = tree.locator(".fleet-canvas-tray");
+	const [stackBox, trayBox, memberBox] = [(await stack.boundingBox())!, (await tray.boundingBox())!, (await member.boundingBox())!];
+	expect(trayBox.x).toBeGreaterThanOrEqual(stackBox.x + stackBox.width);
+	expect(memberBox.x).toBeGreaterThan(trayBox.x);
+	await page.getByRole("button", { name: "Fit to view" }).click();
+	for (let number = 1; number <= 5; number += 1) {
+		await expect(tree.getByRole("treeitem", { name: new RegExp(`^Turned worker ${number},`) })).toBeInViewport({ ratio: 1 });
+	}
+	await page.screenshot({ path: testInfo.outputPath("fleet-tray-right.png") });
+});

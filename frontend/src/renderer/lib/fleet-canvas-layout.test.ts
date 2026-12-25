@@ -292,6 +292,80 @@ describe("layoutFleetCanvas", () => {
 		expect(layoutFleetCanvas([])).toEqual({ boxes: [], connectors: [], trays: [], width: 0, height: 0 });
 	});
 
+	it("rightward tree keeps card dimensions and trays clear", () => {
+		const stackKey = fleetStackKey("root", "done");
+		const items = [
+			item("root"),
+			item("folded", "root", { below: 44 }),
+			item("manager", "root"),
+			...children("manager", "m", 7),
+			...children("root", "t", 5, { pileState: "done" }),
+			...children("root", "w", 5, { pileState: "working" }),
+			item("second"),
+			item("alone", "second"),
+		];
+		const openStacks = new Set([stackKey, fleetStackKey("root", "working")]);
+		const down = layoutFleetCanvas(items, { openStacks });
+		const right = layoutFleetCanvas(items, { openStacks, direction: "right" });
+		const middle = (box: Rectangle) => box.y + box.height / 2;
+		const taken = right.boxes.map((box) => (box.key === "folded" ? { ...box, height: box.height + 44 } : box));
+
+		expect(new Set(keys(right))).toEqual(new Set(keys(down)));
+		for (const box of right.boxes) {
+			expect([box.width, box.height]).toEqual([FLEET_CARD_WIDTH, box.kind === "stack" ? FLEET_STACK_HEIGHT : FLEET_CARD_HEIGHT]);
+			if (box.parentKey) expect(box.x).toBeGreaterThanOrEqual(boxOf(right, box.parentKey).x + FLEET_CARD_WIDTH);
+		}
+		for (const [index, box] of taken.entries()) {
+			expect(box.x + box.width).toBeLessThanOrEqual(right.width);
+			expect(box.y).toBeGreaterThanOrEqual(0);
+			expect(box.y + box.height).toBeLessThanOrEqual(right.height);
+			for (const other of taken.slice(index + 1)) expect(overlaps(box, other), `${box.key} overlaps ${other.key}`).toBe(false);
+		}
+		expect(boxOf(right, "second").x).toBe(boxOf(right, "root").x);
+		expect(boxOf(right, "second").y).toBeGreaterThan(boxOf(right, "root").y);
+		for (const connector of right.connectors) {
+			const [parent, child] = [boxOf(right, connector.fromKey), boxOf(right, connector.toKey)];
+			expect(connector.tip).toEqual({ x: child.x - 2, y: middle(child) });
+			expect(connector.path.startsWith(`M ${parent.x + parent.width} ${middle(parent)} `)).toBe(true);
+			expect(connector.path.endsWith(` H ${child.x - 2}`)).toBe(true);
+			for (const box of taken) {
+				if (box.key !== parent.key && box.key !== child.key) {
+					expect(crosses(connector.path, box), `${connector.toKey} line through ${box.key}`).toBe(false);
+				}
+			}
+		}
+		expect(right.trays).toHaveLength(2);
+		for (const tray of right.trays) {
+			const stack = boxOf(right, tray.stackKey);
+			expect(tray.x).toBeGreaterThanOrEqual(stack.x + stack.width);
+			expect(tray).toMatchObject({ width: 2 * FLEET_CARD_WIDTH + 36, height: 4 * FLEET_CARD_HEIGHT + 60 });
+			expect(tray.x + tray.width).toBeLessThanOrEqual(right.width);
+			expect(tray.y + tray.height).toBeLessThanOrEqual(right.height);
+			expect(tray.connector.tip.x).toBe(tray.x - 2);
+			expect(tray.connector.tip.y).toBeGreaterThan(tray.y);
+			expect(tray.connector.tip.y).toBeLessThan(tray.y + tray.height);
+			expect(tray.connector.path.startsWith(`M ${stack.x + stack.width} ${middle(stack)} `)).toBe(true);
+			expect(tray.connector.path.endsWith(` H ${tray.x - 2}`)).toBe(true);
+			for (const box of taken) {
+				expect(overlaps(box, tray), `${box.key} and the tray of ${tray.stackKey}`).toBe(box.parentKey === tray.stackKey);
+				if (box.key !== stack.key) expect(crosses(tray.connector.path, box), `tray line through ${box.key}`).toBe(false);
+			}
+			for (const other of right.trays) {
+				if (other !== tray) expect(overlaps(tray, other) || crosses(tray.connector.path, other)).toBe(false);
+			}
+		}
+	});
+
+	it("turns rows into columns left to right, five cards to a column", () => {
+		const layout = layoutFleetCanvas([item("root"), ...children("root", "c", 7)], { direction: "right" });
+		const at = (key: string) => [boxOf(layout, key).x, boxOf(layout, key).y];
+
+		expect(["c1", "c2", "c5", "c6", "c7"].map(at)).toEqual([[292, 28], [292, 100], [292, 316], [584, 28], [584, 100]]);
+		expect(at("root")).toEqual([0, 158]);
+		expect(layout).toMatchObject({ width: 832, height: 368 });
+		expect(layout.connectors).toHaveLength(7);
+	});
+
 	it("never lets two boxes overlap in a wide and deep fleet", () => {
 		const items: FleetCanvasItem[] = [];
 		for (const machine of ["m1", "m2", "m3"]) {

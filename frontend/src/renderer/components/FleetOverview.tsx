@@ -32,6 +32,7 @@ import { ArrowLeft, Bot, Check, ChevronLeft, ChevronRight, Folder, Monitor, Serv
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import type { MessageKey } from "../i18n";
 import { boardSearchText, boardSearchTokens } from "../lib/board-search";
+import type { FleetCanvasDirection } from "../lib/fleet-canvas-layout";
 import { scopeFleetTree } from "../lib/fleet-scope";
 import { LOCAL_HOST } from "../lib/hosts";
 import { getAttentionZoneViewForZone, getSessionStatusView } from "../lib/session-presentation";
@@ -582,6 +583,7 @@ export function FleetOverview({
 	const [stateFilter, setStateFilter] = useState<FleetState>();
 	const [teamKey, setTeamKey] = useState<string>();
 	const [groupBy, setGroupBy] = useState<FleetGroupBy>("manager");
+	const [direction, setDirection] = useState<FleetCanvasDirection>("down");
 	// Folds made while the tree is narrowed last only as long as that search and state do.
 	const [foldsWhileNarrowed, setFoldsWhileNarrowed] = useState({ narrowedBy: "", keys: NO_KEYS });
 	const [temporaryOpenKeys, setTemporaryOpenKeys] = useState<ReadonlySet<string>>(NO_KEYS);
@@ -1086,6 +1088,10 @@ export function FleetOverview({
 		{ value: "manager", label: t("fleet.byManager") },
 		{ value: "status", label: t("fleet.byStatus") },
 	];
+	const layoutChoices: MenuChoice[] = [
+		{ value: "down", label: t("fleet.layoutDown") },
+		{ value: "right", label: t("fleet.layoutRight") },
+	];
 	const teamTitle = teamKey ? managers.find((manager) => manager.key === teamKey)?.session.title : undefined;
 
 	const drawnView = () => groupBy === "status" ? listRef.current : canvasRef.current;
@@ -1256,7 +1262,9 @@ export function FleetOverview({
 												const view = stateView(state as FleetState, t);
 												return { label: t("fleet.stack", { count, state: view.label }), dotClassName: view.dotClassName };
 											}}
-											viewKey={`${narrowedBy}\n${showArchived}`}
+											viewKey={JSON.stringify([scopeMachineId, scopeProjectId, groupBy, direction, narrowedBy, showArchived])}
+											direction={direction}
+											firstResultKey={resultKeys.find((key) => rowsByKey.has(key))}
 										/>
 									</div>
 									{groupBy === "status" ? (
@@ -1301,6 +1309,9 @@ export function FleetOverview({
 							onChoose={(value) => setStateFilter((value || undefined) as FleetState | undefined)}
 							value={stateFilter ?? ""}
 						/>
+						{groupBy === "manager" ? (
+							<MenuChoices choices={layoutChoices} label={t("fleet.layout")} onChoose={(value) => setDirection(value as FleetCanvasDirection)} value={direction} />
+						) : null}
 						<MenuChoices choices={teamChoices} label={t("fleet.focusTeam")} onChoose={(value) => setTeamKey(value || undefined)} value={teamKey ?? ""} />
 						<MenuChoices choices={groupChoices} label={t("fleet.groupSessions")} onChoose={(value) => setGroupBy(value as FleetGroupBy)} value={groupBy} />
 						<ContextMenuSeparator />
