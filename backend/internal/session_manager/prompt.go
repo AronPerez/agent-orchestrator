@@ -205,20 +205,26 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		usersOwn := cfg.V2 && cfg.StartedByUser && !hasParent
 		hasWorkerReports = orchestratorID != "" || hasParent || cfg.Automation || usersOwn
 		v2Reports = v2Worker || usersOwn
+		// A V2 worker another worker started brings its requests to that worker.
+		builder := cfg.V2 && parentID != "" && !v2Reports
 		// A task the user started never messages the orchestrator unasked.
 		if v2Worker && !usersOwn {
 			resolvedCallTo = orchestratorID
 		}
 		sections = append(sections, words(workerSystemPrompt(cfg.Project, orchestratorID != "", parentID, hasParent, cfg.Automation, cfg.V2, v2Reports, usersOwn)))
 		if orchestratorID != "" {
-			sections = append(sections, words(orchestratorv2.OrchestratorCoordination(orchestratorID, usersOwn)))
+			coordination := orchestratorv2.OrchestratorCoordination(orchestratorID, usersOwn)
+			if builder {
+				coordination = orchestratorv2.BuilderCoordination(parentID, orchestratorID)
+			}
+			sections = append(sections, words(coordination))
 			// The daemon refuses `ao task start` to a V2 worker under an orchestrator.
 			if !cfg.V2 {
 				sections = append(sections, trackedTaskPrompt)
 			}
 		}
 		if strings.TrimSpace(cfg.Project.Repo) != "" {
-			sections = append(sections, words(workerNativeReviewPrompt(cfg.Project, orchestratorID != "")))
+			sections = append(sections, words(workerNativeReviewPrompt(cfg.Project, orchestratorID != "", builder)))
 		}
 		subagents := subagentsPrompt(cfg.Chat)
 		// The daemon opens or refuses starts to every V2 worker under an orchestrator,
@@ -754,8 +760,11 @@ func workerSystemPrompt(project promptProject, hasOrchestrator bool, parentID st
 		finalReport, stopWhen = "send your final report (`ao report --done`)", "on your own after your final report" //nolint:gosec // Prompt text, not a credential.
 	}
 	parallelHelp := "If CI or review follow-up needs parallel help, ask the orchestrator to spawn additional worker sessions."
-	if v2 && hasOrchestrator && project.WorkersMayStartWorkers {
+	switch {
+	case v2 && hasOrchestrator && project.WorkersMayStartWorkers:
 		parallelHelp = "If CI or review follow-up needs parallel help, start another worker session where you work."
+	case v2 && parentID != "" && !v2Reports:
+		parallelHelp = "If CI or review follow-up needs parallel help, ask the session that started you."
 	}
 	return workerPromptText(workerScope{
 		owner:        "project",
@@ -864,9 +873,12 @@ When CI passes and your task is complete, always ` + finalReport + `. If CI fail
 // opt-in decides whether the worker requests it on its own when its PR is
 // ready, or checks first. This is for an AO worker's own implementation PR;
 // an AO approval is never presented as a GitHub approval.
-func workerNativeReviewPrompt(project promptProject, hasOrchestrator bool) string {
+func workerNativeReviewPrompt(project promptProject, hasOrchestrator, builder bool) string {
 	askWho := "the user"
-	if hasOrchestrator {
+	switch {
+	case builder:
+		askWho = "the user or the session that started you"
+	case hasOrchestrator:
 		askWho = "the user or the orchestrator"
 	}
 	policy := `This project leaves starting a review to people: before running ` + "`" + `ao review trigger` + "`" + `, ask ` + askWho + ` whether to start a built-in review of your PR, and run it once they agree or ask for one.`
