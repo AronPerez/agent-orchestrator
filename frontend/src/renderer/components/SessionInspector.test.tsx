@@ -14,6 +14,9 @@ import type { ComponentProps, ReactNode } from "react";
 import { InspectorSection } from "@aoagents/product-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityTimeline, PRSummaryCard, resetPRFocus, SessionContractSummary, SessionInspector } from "./SessionInspector";
+import { SwarmPanel } from "./swarm/SwarmPanel";
+import { patchSwarmView, swarmViewKey } from "./swarm/swarm-feed";
+import { createFeedService, feedEntry, feedSwarm, FEED_PATH } from "./swarm/swarm-feed-service.fixtures";
 import { subscribeChatComposerText } from "../lib/chat-context-bus";
 import { sessionUiKey } from "../lib/hosts";
 import { resetDiffViewOptionsForTests, setDiffViewOption } from "../lib/diff-view-options";
@@ -4993,6 +4996,48 @@ describe("SessionInspector tabs", () => {
 
     expect(screen.getByRole("tab", { name: "Swarm" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("swarm-slot")).toBeInTheDocument();
+  });
+
+  it("pauses real swarm updates with inspector visibility and resumes them when shown", async () => {
+    vi.useFakeTimers();
+    const feed = createFeedService();
+    feed.write(feedEntry(1));
+    const currentSwarm = feedSwarm({ id: "inspector-visibility", projectId: "ws-1" });
+    patchSwarmView(swarmViewKey(undefined, currentSwarm.id), { tab: "updates" });
+    const fallback = commonGetsResponder();
+    getMock.mockImplementation((path: string, options?: { params?: { query?: { cursor?: string } } }) =>
+      path === FEED_PATH ? Promise.resolve(feed.get(options?.params?.query ?? {})) : fallback(path),
+    );
+    const current = session([]);
+    const inspector = (visible: boolean) => (
+      <SessionInspector isInspectorVisible={visible} session={current} view="swarm"
+        swarmView={<SwarmPanel swarm={currentSwarm} />} />
+    );
+    const view = renderWithQuery(inspector(true));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.getByTestId("swarm-panel")).toHaveTextContent("Line 1");
+    const reads = feed.reads.length;
+
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <TooltipProvider>{inspector(false)}</TooltipProvider>
+      </QueryClientProvider>,
+    );
+    feed.write(feedEntry(2));
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.queryByText("Line 2")).not.toBeInTheDocument();
+    expect(feed.reads).toHaveLength(reads);
+
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <TooltipProvider>{inspector(true)}</TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.getByTestId("swarm-panel")).toHaveTextContent("Line 2");
+    expect(feed.reads.length).toBeGreaterThan(reads);
   });
 
   it("keeps a Swarm selection while the swarm is still being read", () => {
