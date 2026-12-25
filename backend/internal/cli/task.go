@@ -1047,6 +1047,7 @@ type taskTurn struct {
 type taskActivity struct {
 	ID           string         `json:"id"`
 	TurnID       string         `json:"turnId"`
+	Sequence     int64          `json:"sequence"`
 	ActivityKind string         `json:"activityKind"`
 	Status       string         `json:"status"`
 	Detail       map[string]any `json:"detail"`
@@ -1203,20 +1204,33 @@ func (c *commandContext) goalHolder(ctx context.Context, ended taskSession, turn
 }
 
 // findTurn returns the index of the turn that carries turnID, following a
-// queued message that was batched into another turn.
+// queued message that another turn took in.
 func (conv *taskConversation) findTurn(turnID string) int {
-	target := turnID
-	for _, batched := range conv.BatchedDeliveries {
-		if batched.TurnID == target && batched.DeliveredWithTurnID != "" {
-			target = batched.DeliveredWithTurnID
-		}
-	}
+	target, _ := conv.takenBy(turnID)
 	for i, turn := range conv.Turns {
 		if turn.ID == target {
 			return i
 		}
 	}
 	return -1
+}
+
+// takenBy resolves a queued message's turn to the one that took it: a batched
+// delivery, or "send now" into a running turn. The latter leaves only a steer
+// note on that turn, returned with it.
+func (conv *taskConversation) takenBy(turnID string) (string, taskActivity) {
+	target := turnID
+	for _, batched := range conv.BatchedDeliveries {
+		if batched.TurnID == target && batched.DeliveredWithTurnID != "" {
+			target = batched.DeliveredWithTurnID
+		}
+	}
+	for _, act := range conv.Activities {
+		if detailString(act.Detail, "event") == "steer" && detailString(act.Detail, "sourceTurnId") == target {
+			return act.TurnID, act
+		}
+	}
+	return target, taskActivity{}
 }
 
 func (conv *taskConversation) turnEnded(turnID string) bool {
@@ -1986,7 +2000,12 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 	}
 
 	var spawned, spawnedNow []string
+	// What a turn started before a goal was sent into it is an earlier goal's.
+	_, sentNow := conv.takenBy(turnID)
 	for _, act := range conv.Activities {
+		if act.TurnID == sentNow.TurnID && act.Sequence < sentNow.Sequence {
+			continue
+		}
 		if chain[act.TurnID] && act.ActivityKind == "ao_action" && detailString(act.Detail, "action") == "session.spawned" {
 			if target := detailString(act.Detail, "targetSessionId"); target != "" && target != sess.ID && !slices.Contains(spawned, target) {
 				spawned = append(spawned, target)
