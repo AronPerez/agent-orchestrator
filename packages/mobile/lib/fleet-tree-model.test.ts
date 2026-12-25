@@ -153,6 +153,38 @@ describe("buildMobileFleetTree", () => {
 		expect(tree[0]!.rollup).toMatchObject({ action: 1, working: 1 });
 	});
 
+	it("counts by the daemon's source-control status, and by the pull requests when it sends none", () => {
+		const stack: DashboardSession["prs"] = [
+			{ number: 1, url: "bottom", state: "open", mergeability: { state: "mergeable", mergeable: true } },
+			{ number: 2, url: "child", state: "open", reviewDecision: "pending" },
+		];
+		const settled: Partial<DashboardSession> = { status: "idle", activity: "idle", prs: stack };
+		const tree = buildMobileFleetTree({
+			projects: [project("mac")],
+			sessions: [
+				worker("explicit", "mac", "same", { ...settled, scmStatus: "mergeable" }),
+				worker("omitted", "mac", "same", settled),
+				worker("active", "mac", "same", { activity: "active", scmStatus: "ci_failed" }),
+				worker("waiting", "mac", "same", { activity: "waiting_input", scmStatus: "mergeable" }),
+			],
+			orchestrators: [
+				orchestrator("asking", "mac", "same", { displayStatus: "Needs input" }),
+				orchestrator("delivering", "mac", "same", { status: "idle", scmStatus: "review_pending" }),
+			],
+			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
+		});
+
+		expect(Object.fromEntries(flattenFleetSessions(tree[0]!.machines[0]!.sessions, new Set())
+			.map(({ node }) => [node.session.id, node.zone]))).toEqual({
+			explicit: "merge",
+			omitted: "pending",
+			active: "working",
+			waiting: "action",
+			asking: "action",
+			delivering: "pending",
+		});
+	});
+
 	it("does not join a cross-host parent to a colliding local session", () => {
 		const tree = buildMobileFleetTree({
 			projects: [project("box")],

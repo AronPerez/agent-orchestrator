@@ -92,6 +92,8 @@ export type DashboardSession = {
 	 * wire so clients print it without a mapping table.
 	 */
 	displayStatus?: string | null;
+	/** Stack-aware pull-request status, apart from what the agent is doing. Absent without pull requests and from older daemons. */
+	scmStatus?: string | null;
 	attentionLevel?: AttentionLevel | string | null;
 	activity?: string | null;
 	// Which agent CLI drives this session (claude-code, codex, …). Parsed off the
@@ -182,6 +184,8 @@ export type OrchestratorLink = {
 	terminalHandleId?: string;
 	projectName: string;
 	status?: string | null;
+	displayStatus?: string | null;
+	scmStatus?: string | null;
 	activity?: string | null;
 	/** Agent CLI driving this orchestrator — drives its brand mark. */
 	harness?: string | null;
@@ -339,6 +343,7 @@ type WireSession = {
 	status?: string | null;
 	kanbanColumn?: string | null;
 	displayStatus?: string | null;
+	scmStatus?: string | null;
 	branch?: string;
 	createdAt?: string;
 	updatedAt?: string;
@@ -433,6 +438,7 @@ function mapSession(s: WireSession): DashboardSession {
 		status: s.status ?? null,
 		kanbanColumn: isKanbanColumn(s.kanbanColumn) ? s.kanbanColumn : null,
 		displayStatus: s.displayStatus?.trim() || null,
+		...(s.scmStatus ? { scmStatus: s.scmStatus } : {}),
 		activity: activityString(s.activity),
 		harness: s.harness ?? null,
 		reviewerHarness: s.reviewerHarness ?? null,
@@ -483,6 +489,8 @@ function mapOrchestrator(s: WireSession, projectName: string, identity?: Orchest
 		terminalHandleId: s.terminalHandleId,
 		projectName,
 		status: s.status ?? null,
+		displayStatus: s.displayStatus?.trim() || null,
+		...(s.scmStatus ? { scmStatus: s.scmStatus } : {}),
 		activity: activityString(s.activity),
 		harness: s.harness ?? null,
 		mode: s.mode === "chat" ? "chat" : "tui",

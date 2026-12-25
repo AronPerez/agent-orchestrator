@@ -43,6 +43,8 @@ function pullRequestStatus(pr: DashboardPR): SessionStatus {
 	return "pr_open";
 }
 
+const optionalStatus = (value: string | null | undefined) => value ? toSessionStatus(value) : undefined;
+
 function sessionRollupStatus(session: DashboardSession, status: SessionStatus): SessionStatus {
 	const pullRequests = session.prs?.length ? session.prs : session.pr ? [session.pr] : [];
 	return fleetRollupStatus({
@@ -50,6 +52,7 @@ function sessionRollupStatus(session: DashboardSession, status: SessionStatus): 
 		isTerminated: session.isTerminated,
 		activity: session.activity,
 		displayStatus: session.displayStatus,
+		scmStatus: optionalStatus(session.scmStatus),
 		openPrStatuses: pullRequests
 			.filter((pr) => pr.state !== "merged" && pr.state !== "closed")
 			.map(pullRequestStatus),
@@ -90,6 +93,8 @@ export function buildMobileFleetTree({
 				status,
 				isTerminated: terminated,
 				activity: item.activity,
+				displayStatus: item.displayStatus,
+				scmStatus: optionalStatus(item.scmStatus),
 				openPrStatuses: [],
 				hasMergedPr: false,
 			}),
