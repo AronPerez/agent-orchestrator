@@ -52,7 +52,9 @@ export function SwarmWorkerRows({ draftId, hostId, projectId, limited, defaultAg
 			rowKeys.set(changed, rowKey(worker));
 			return changed;
 		}));
-	const editingRow = () => Array.from(list.current?.children ?? []).findIndex((row) => row.contains(document.activeElement));
+	// The row with the focus, or with its agent menu open: that is drawn outside the row.
+	const editingRow = () => Array.from(list.current?.children ?? []).findIndex((row) =>
+		row.contains(document.activeElement) || row.querySelector('[aria-expanded="true"]') !== null);
 	const onTaskKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (event.nativeEvent.isComposing || (event.key !== "Enter" && event.key !== "Escape") || event.shiftKey) return;
 		event.preventDefault();

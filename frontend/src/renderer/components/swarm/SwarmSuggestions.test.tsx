@@ -291,6 +291,22 @@ describe("a run by itself", () => {
 		expect(suggestionButtons()).toEqual([]);
 	});
 
+	it("keeps the row whose agent menu is open when a run lands", async () => {
+		const { user } = renderPage();
+		await suggested(user);
+		await type(" In colour.");
+		await press(user, "Suggest again");
+
+		// The menu is drawn outside its row, and takes the focus there.
+		await press(user, "Worker 2 agent");
+		await lastAsk().answer(DOCS);
+		await user.click(screen.getByRole("menuitem", { name: /^Claude Code/ }));
+		await flush();
+
+		expect(tasks()).toEqual([DOCS.task, TESTS.task]);
+		expect(useSwarmStore.getState().workers[scopes[0].sessionId]?.[1]).toMatchObject({ agent: "claude-code", task: TESTS.task });
+	});
+
 	it("does not start after the chat was switched away and back", async () => {
 		const { user } = renderPage({ text: "" });
 		await turnOn(user);
