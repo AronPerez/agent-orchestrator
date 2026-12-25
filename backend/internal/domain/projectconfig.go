@@ -169,7 +169,7 @@ type ProjectConfig struct {
 	// SilentWorkers says what a V2 worker's silent stop does; empty means log.
 	SilentWorkers SilentWorkersMode `json:"silentWorkers,omitempty"`
 
-	// Paused holds every wake of a V2 orchestrator except the user's own messages.
+	// Paused holds every wake of a V2 orchestrator except messages.
 	Paused bool `json:"paused,omitempty"`
 
 	// Routines wake a V2 orchestrator on a schedule.

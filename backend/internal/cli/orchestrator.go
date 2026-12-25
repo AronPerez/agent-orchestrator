@@ -49,7 +49,7 @@ func newOrchestratorCommand(ctx *commandContext) *cobra.Command {
 // for `set-config <id> --paused true|false`.
 func newOrchestratorPauseCommand(ctx *commandContext, paused bool) *cobra.Command {
 	var asJSON bool
-	use, short, done := "pause", "Hold every wake except the user's messages until unpaused", "paused"
+	use, short, done := "pause", "Hold every wake except messages until unpaused", "paused"
 	if !paused {
 		use, short, done = "unpause", "Resume wakes and deliver what was held while paused", "unpaused"
 	}

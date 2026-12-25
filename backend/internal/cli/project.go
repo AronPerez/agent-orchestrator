@@ -550,7 +550,7 @@ func newConfigSetCommand(ctx *commandContext, noun, short, long string) *cobra.C
 	f.StringArrayVar(&opts.reviewers, "reviewer", nil, "Reviewer harness that reviews worker PRs (e.g. claude-code); only the first one given runs")
 	f.StringVar(&opts.silentWorkers, "silent-workers", "", "Orchestrator V2: when a worker stops mid-task without reporting: log (default), wake or off")
 	f.StringVar(&opts.doneReports, "done-reports", "", "Orchestrator V2: whether a worker's done report wakes the orchestrator: wake (default) or log")
-	f.StringVar(&opts.paused, "paused", "", "Orchestrator V2: true holds every wake except your own messages until set to false")
+	f.StringVar(&opts.paused, "paused", "", "Orchestrator V2: true holds every wake except messages until set to false")
 	f.StringVar(&opts.digest, "digest", "", "Orchestrator V2: on shows the user a \"While you were away\" summary in the chat; off (default) keeps nothing for it")
 	f.StringVar(&opts.configJSON, "config-json", "", "Full config as a JSON object (overrides field flags)")
 	f.BoolVar(&opts.clear, "clear", false, "Clear all config")

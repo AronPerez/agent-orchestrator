@@ -167,6 +167,6 @@ ao orchestrator ls --json
 # Replace your rules and wake on every done report
 ao orchestrator set-config my-orch --orchestrator-rules "<text>" --done-reports wake
 
-# Hold every wake until unpaused
+# Hold every wake except messages until unpaused
 ao orchestrator pause my-orch
 ```
