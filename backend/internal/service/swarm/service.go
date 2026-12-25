@@ -460,16 +460,23 @@ func (s *Service) addChildren(ctx context.Context, swarm *domain.Swarm) (map[dom
 	return added, nil
 }
 
-// readWorkers updates each started worker and returns when the finished ones stopped working.
-func (s *Service) readWorkers(ctx context.Context, swarm *domain.Swarm, goal goalRead, open bool) (time.Time, error) {
-	var finished time.Time
+// startedMembers are the workers the goal started, whose messages to each other
+// are this goal's. The holder's count only while the goal runs.
+func startedMembers(workers []domain.SwarmWorker, holder domain.SessionID) map[domain.SessionID]bool {
 	members := map[domain.SessionID]bool{}
-	for _, worker := range swarm.Workers {
+	for _, worker := range workers {
 		if !worker.Reused {
 			members[worker.SessionID] = true
 		}
 	}
-	delete(members, goal.holder)
+	delete(members, holder)
+	return members
+}
+
+// readWorkers updates each started worker and returns when the finished ones stopped working.
+func (s *Service) readWorkers(ctx context.Context, swarm *domain.Swarm, goal goalRead, open bool) (time.Time, error) {
+	var finished time.Time
+	members := startedMembers(swarm.Workers, goal.holder)
 	for i := range swarm.Workers {
 		worker := &swarm.Workers[i]
 		if worker.Reused || worker.SessionID == "" {
@@ -592,7 +599,7 @@ func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goal
 	if input.missing || cached.missing || output.missing {
 		reasons = append(reasons, domain.SwarmInexactMissingCounts)
 	}
-	outside, err := s.sentOtherWork(ctx, rec.ID, goal, members)
+	outside, err := s.sentOtherWork(ctx, rec.ID, goal, members, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -615,13 +622,17 @@ func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goal
 
 // sentOtherWork reports a message from a session outside this goal. A person's
 // message counts as this goal's, and so does the brief that opened the chat.
-func (s *Service) sentOtherWork(ctx context.Context, worker domain.SessionID, goal goalRead, members map[domain.SessionID]bool) (bool, error) {
+// Messages after until, when it is given, are not looked at.
+func (s *Service) sentOtherWork(ctx context.Context, worker domain.SessionID, goal goalRead, members map[domain.SessionID]bool, until *time.Time) (bool, error) {
 	sends, err := s.store.SwarmSendsTo(ctx, worker)
 	if err != nil {
 		return false, err
 	}
 	now := s.now()
 	for _, send := range sends {
+		if until != nil && send.At.After(*until) {
+			continue
+		}
 		if send.Opening || send.Sender == "" || members[send.Sender] || send.Sender == goal.holder && goal.during(send.At, now) {
 			continue
 		}

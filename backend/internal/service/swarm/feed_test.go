@@ -119,13 +119,14 @@ func TestASwarmFeedShowsWhatItsSessionsSaidToEachOther(t *testing.T) {
 	w.swarmOf(boss, builder)
 
 	got := w.feed("", 0)
+	// The builder was also sent a message from outside, so its entries are marked.
 	wantLines(t, got.Entries,
-		"assignment boss>builder Build the pay button.",
-		"message builder>boss "+strings.Repeat("é", 600),
-		"message boss>builder Use the blue one.",
-		"question builder> Run the migration? [pending]",
-		"report builder> half way [checkpoint]",
-		"report builder>boss Button is in. [done]",
+		"assignment boss>builder Build the pay button. (other work?)",
+		"message builder>boss "+strings.Repeat("é", 600)+" (other work?)",
+		"message boss>builder Use the blue one. (other work?)",
+		"question builder> Run the migration? [pending] (other work?)",
+		"report builder> half way [checkpoint] (other work?)",
+		"report builder>boss Button is in. [done] (other work?)",
 	)
 	report, question, steer, long := got.Entries[0], got.Entries[2], got.Entries[3], got.Entries[4]
 	if report.ID != "report:rpt_done" || report.Chat != nil || report.Truncated {
@@ -290,5 +291,57 @@ func TestOneSwarmsFeedIsReadOnlyByItsProject(t *testing.T) {
 	}
 	if got, err := w.svc.Feed(w.ctx, boss, "other", id, "", 0); err != nil || len(got.Entries) != 0 {
 		t.Errorf("own project = %+v, %v", got, err)
+	}
+}
+
+func TestASwarmFeedMarksAStartedWorkerGivenOtherWork(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	outsider := w.session("shop", domain.KindOrchestrator, "outsider")
+	lead := w.session("shop", domain.KindWorker, "lead")
+	w.goal(boss, "goal", domain.ConversationMessage{Origin: domain.MessageOriginAutomation, SenderSessionID: string(lead), SenderDisplayName: "lead"})
+	w.run("goal")
+	builder := w.spawn("shop", domain.KindWorker, "builder", boss)
+	tester := w.spawn("shop", domain.KindWorker, "tester", boss)
+	writer := w.spawn("shop", domain.KindWorker, "writer", boss)
+	w.say(boss, builder, "build", "build it")
+	w.say(boss, writer, "write", "write it")
+	w.say(boss, tester, "test", "test it")
+	_, err := w.message(tester, "typed", domain.ConversationMessage{Text: "typed by the person"})
+	w.must(err)
+	w.say(boss, tester, "more", "and this")
+	// The orchestrator has other work too, and stays unmarked.
+	w.say(outsider, boss, "elsewhere", "about something else")
+	w.say(outsider, builder, "extra", "one more thing")
+	// The totals count the asker's own message to a started worker as other work.
+	w.say(lead, writer, "aside", "while you are at it")
+	w.report(builder, "", "rpt_builder", domain.ReportCheckpoint, "half way")
+	w.report(tester, "", "rpt_tester", domain.ReportCheckpoint, "testing")
+	w.swarmOf(boss, builder, tester, writer)
+
+	wantLines(t, w.feed("", 0).Entries,
+		"message lead>boss do goal (other work?)",
+		"message boss>builder build it (other work?)",
+		"message boss>writer write it (other work?)",
+		"message boss>tester test it",
+		"message boss>tester and this",
+		"message lead>writer while you are at it (other work?)",
+		"report builder> half way [checkpoint] (other work?)",
+		"report tester> testing [checkpoint]",
+	)
+
+	// Work given after the swarm ended cannot be what its entries were about.
+	w.settle("goal", domain.TurnStateCompleted)
+	w.reader.goals[boss] = status("done", "goal", boss, builder, tester, writer)
+	w.reader.workers[builder] = status("done", "build", builder)
+	w.reader.workers[tester] = status("done", "more", tester)
+	w.reader.workers[writer] = status("done", "aside", writer)
+	w.sweep()
+	if w.only().EndedAt == nil {
+		t.Fatal("the swarm did not end")
+	}
+	w.say(outsider, tester, "later", "afterwards")
+	if got := lines(w.feed("", 0).Entries); !slices.Contains(got, "report tester> testing [checkpoint]") {
+		t.Fatalf("work given after the end marked the worker: %q", got)
 	}
 }

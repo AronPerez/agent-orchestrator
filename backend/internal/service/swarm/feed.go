@@ -61,6 +61,9 @@ func (s *Service) Feed(ctx context.Context, caller domain.SessionID, project dom
 		query.Members = appendSession(slices.Clone(query.Speakers), asker)
 		names[asker], other[asker] = swarm.AskedByName, true
 	}
+	if err := s.markOtherWork(ctx, swarm, other); err != nil {
+		return feed, err
+	}
 
 	entries, err := s.store.SwarmFeedRows(ctx, query)
 	if err != nil {
@@ -87,6 +90,30 @@ func (s *Service) Feed(ctx context.Context, caller domain.SessionID, project dom
 	feed.Entries = append(feed.Entries, entries...)
 	feed.Gaps, err = s.feedGaps(ctx, swarm, query.Members)
 	return feed, err
+}
+
+// markOtherWork adds to other each started worker that was also given other
+// work before the swarm ended, by the same test its usage totals use. The goal's
+// holder is not marked: it nearly always has other work.
+func (s *Service) markOtherWork(ctx context.Context, swarm domain.Swarm, other map[domain.SessionID]bool) error {
+	goal, err := s.readGoal(ctx, swarm)
+	if err != nil {
+		return err
+	}
+	members := startedMembers(swarm.Workers, goal.holder)
+	for _, worker := range swarm.Workers {
+		if worker.SessionID == "" || worker.Reused || worker.SessionID == goal.holder {
+			continue
+		}
+		outside, err := s.sentOtherWork(ctx, worker.SessionID, goal, members, swarm.EndedAt)
+		if err != nil {
+			return err
+		}
+		if outside {
+			other[worker.SessionID] = true
+		}
+	}
+	return nil
 }
 
 // feedGaps says what the feed of an old swarm can no longer show.
