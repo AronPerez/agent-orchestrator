@@ -45,8 +45,8 @@ func (d localDaemon) send(ctx context.Context, method, path string, payload []by
 	return rec.Result(), nil
 }
 
-func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string, ledger domain.StaffingReader, queue domain.QueuedWorkReader) (domain.TaskStatus, error) {
-	c := &commandContext{deps: Deps{Now: time.Now}, local: &localDaemon{caller: r, root: root}, ledger: ledger, queue: queue}
+func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string, ledger domain.StaffingReader, queue domain.QueuedWorkReader, turnless domain.TurnlessWorkReader) (domain.TaskStatus, error) {
+	c := &commandContext{deps: Deps{Now: time.Now}, local: &localDaemon{caller: r, root: root}, ledger: ledger, queue: queue, turnless: turnless}
 	ctx := r.Context()
 	if domain.IsWorkerRead(ctx) {
 		return c.workerStatus(ctx, sessionID)

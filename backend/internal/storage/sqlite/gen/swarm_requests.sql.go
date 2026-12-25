@@ -491,6 +491,40 @@ func (q *Queries) SelectSwarmLastAnswer(ctx context.Context, turnIds string) (st
 	return text, err
 }
 
+const selectSwarmOpenRequests = `-- name: SelectSwarmOpenRequests :many
+SELECT created_at FROM conversation_activities
+WHERE conversation_id = ?1 AND turn_id IS NULL
+  AND kind IN ('approval', 'user_input') AND status = 'pending'
+  AND NOT (kind = 'user_input' AND request_id GLOB 'ao-decision:*')
+ORDER BY sequence
+`
+
+// When each request no turn holds was asked, as a woken agent's and AO's own
+// questions are. One a turn holds cannot outlive it: still pending once that
+// turn ends, it is stale.
+func (q *Queries) SelectSwarmOpenRequests(ctx context.Context, conversationID string) ([]time.Time, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmOpenRequests, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []time.Time{}
+	for rows.Next() {
+		var created_at time.Time
+		if err := rows.Scan(&created_at); err != nil {
+			return nil, err
+		}
+		items = append(items, created_at)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const selectSwarmReportFacts = `-- name: SelectSwarmReportFacts :many
 SELECT CAST(id || ' ' || delivery_state AS TEXT)
 FROM reports
@@ -829,6 +863,39 @@ func (q *Queries) SelectSwarmTurnFacts(ctx context.Context, arg SelectSwarmTurnF
 			return nil, err
 		}
 		items = append(items, column_1)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const selectSwarmTurnStarts = `-- name: SelectSwarmTurnStarts :many
+SELECT id, started_at FROM conversation_turns
+WHERE conversation_id = ?1 AND started_at IS NOT NULL
+`
+
+type SelectSwarmTurnStartsRow struct {
+	ID        string
+	StartedAt sql.NullTime
+}
+
+func (q *Queries) SelectSwarmTurnStarts(ctx context.Context, conversationID string) ([]SelectSwarmTurnStartsRow, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmTurnStarts, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SelectSwarmTurnStartsRow{}
+	for rows.Next() {
+		var i SelectSwarmTurnStartsRow
+		if err := rows.Scan(&i.ID, &i.StartedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

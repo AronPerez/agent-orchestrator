@@ -176,6 +176,22 @@ orchestrator started for the task, not just its own turn:
   orchestrator turns those reports started have finished (their workers
   count too), and none of these sessions has a background task running.
 
+A Chat agent that a finished background task wakes works with no turn. While
+one of these sessions does, the task stays `running` (`the agent is working on
+it`), and it does for a few seconds after a background task ends, and after a
+restart until the daemon has attached to the chat again. Such work stops
+counting after 30 minutes, so a session stuck as working cannot hold a task
+open for good.
+
+A woken agent's approval or question, or an `ask_user` question still open after
+its turn ended (the task's own turn too), reads `needs_input` (exit `3`), with
+the session to answer in named in `fix`. It lasts until the request is answered
+or withdrawn, or its agent is gone, whether or not another turn is running in
+that chat meanwhile. A decision call is not such a request. In the
+chat of the session the task was sent to, a request belongs to the turn that last
+started before it: asked after a later turn of other work, it counts for that
+work and not for this task.
+
 Each worker is read at the turn it is running now (otherwise its latest), so
 follow-up work the orchestrator sends it (such as review findings) keeps the
 task `running`, and an approval pending on the running turn reads

@@ -20,7 +20,10 @@ func (f apiFailure) APIError() (int, string, string) {
 }
 
 func TestSwarmReader(t *testing.T) {
-	reader := &swarmReader{read: func(r *http.Request, _ http.Handler, session, turn string, _ domain.StaffingReader, _ domain.QueuedWorkReader) (domain.TaskStatus, error) {
+	reader := &swarmReader{read: func(r *http.Request, _ http.Handler, session, turn string, _ domain.StaffingReader, _ domain.QueuedWorkReader, turnless domain.TurnlessWorkReader) (domain.TaskStatus, error) {
+		if turnless != nil {
+			t.Error("the record holds a done goal open itself, so its reads take no turnless reader")
+		}
 		if session == "live" {
 			return domain.TaskStatus{Phase: turn, Harness: map[bool]string{true: "worker", false: "goal"}[domain.IsWorkerRead(r.Context())]}, nil
 		}
@@ -98,7 +101,7 @@ func (f copierFunc) SetBeforeDelete(copyOut func(context.Context, domain.Session
 // A delete can only copy once the reader has the routes to read through.
 func TestSwarmRecordCopiesBeforeADelete(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	reader := &swarmReader{read: func(*http.Request, http.Handler, string, string, domain.StaffingReader, domain.QueuedWorkReader) (domain.TaskStatus, error) {
+	reader := &swarmReader{read: func(*http.Request, http.Handler, string, string, domain.StaffingReader, domain.QueuedWorkReader, domain.TurnlessWorkReader) (domain.TaskStatus, error) {
 		return domain.TaskStatus{}, nil
 	}}
 	svc := swarmsvc.New(swarmsvc.Deps{Store: sqlitetest.MustOpen(t), Reader: reader})

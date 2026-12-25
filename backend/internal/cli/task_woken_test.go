@@ -1,0 +1,353 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/config"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
+	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
+	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
+)
+
+// A chat agent woken by its own background job works with no turn, so the turns
+// alone read a goal done while the agent is at work again.
+func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
+	ctx := context.Background()
+	cfg := setConfigEnv(t)
+	store := sqlitetest.MustOpen(t)
+	start := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(store.UpsertProject(ctx, domain.ProjectRecord{ID: "repo", Path: t.TempDir(), RegisteredAt: start}))
+
+	// tick orders turns and requests, as which came first decides whose a request is.
+	clock := start
+	tick := func() time.Time {
+		clock = clock.Add(time.Millisecond)
+		return clock
+	}
+
+	// chat is a ready chat session with its own conversation.
+	chat := func(kind domain.SessionKind) (domain.SessionRecord, domain.ConversationRecord) {
+		t.Helper()
+		rec, err := store.CreateSession(ctx, domain.SessionRecord{
+			ProjectID: "repo", Kind: kind, Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeChat,
+			ProvisionState: domain.SessionProvisionProvisioning, CreatedAt: start, UpdatedAt: start,
+			Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: start},
+		})
+		must(err)
+		scope := domain.ConversationScopeSession
+		if kind == domain.KindOrchestrator {
+			scope = domain.ConversationScopeProject
+		}
+		conv, err := store.CreateConversation(ctx, "conv-"+string(rec.ID), scope, "repo", rec.ID, start)
+		must(err)
+		return rec, conv
+	}
+	// turn is a message to a session whose turn has started, or its retry.
+	turn := func(rec domain.SessionRecord, conv domain.ConversationRecord, id string, retryOf ...string) {
+		t.Helper()
+		// The store takes a message with no controller only for a starting session.
+		_, err := store.SetSessionProvisionState(ctx, rec.ID, domain.SessionProvisionProvisioning, "", start)
+		must(err)
+		msg := domain.ConversationMessage{ID: "message-" + id, Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: id}
+		if len(retryOf) > 0 {
+			_, err = store.AppendRetryUserMessage(ctx, conv.ID, rec.ID, "", msg, id, retryOf[0], start)
+		} else {
+			_, err = store.AppendUserMessage(ctx, conv.ID, rec.ID, "", msg, id, start)
+		}
+		must(err)
+		_, err = store.SetSessionProvisionState(ctx, rec.ID, domain.SessionProvisionReady, "", start)
+		must(err)
+		must(store.MarkTurnDispatching(ctx, id))
+		must(store.BindTurnToProvider(ctx, id, "provider-"+id, tick()))
+	}
+	completed := func(id string) {
+		t.Helper()
+		must(store.SettleTurnByID(ctx, id, domain.TurnStateCompleted, "", start.Add(time.Minute)))
+	}
+
+	boss, bossConv := chat(domain.KindOrchestrator)
+	builder, builderConv := chat(domain.KindWorker)
+	turn(boss, bossConv, "goal")
+	must(store.UpsertActivity(ctx, bossConv.ID, "provider-goal", domain.ConversationActivity{
+		ID: "spawn", ProviderItemID: "spawn", Kind: domain.ActivityKindAOAction, Status: domain.ActivityStatusCompleted,
+		Summary: "spawn", Detail: []byte(`{"action":"session.spawned","targetSessionId":"` + string(builder.ID) + `"}`),
+	}, start))
+	turn(builder, builderConv, "work")
+	completed("goal")
+	completed("work")
+
+	attaching := map[domain.SessionID]bool{}
+	router := httpd.NewRouterWithControl(config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, httpd.APIDeps{
+		Conversations: chatsvc.New(chatsvc.Options{Store: store, Sessions: store, PageReader: chatsvc.SnapshotPageReaderFunc(
+			func(ctx context.Context, conversationID string, before, after, limit int64) (chatsvc.ConversationRows, error) {
+				rows, err := store.LoadConversationSnapshotRange(ctx, conversationID, before, after, limit)
+				return chatsvc.ConversationRows{
+					Conversation: rows.Conversation, ActiveBranch: rows.ActiveBranch, Turns: rows.Turns, Messages: rows.Messages,
+					Activities: rows.Activities, BatchedDeliveries: rows.BatchedDeliveries,
+					OldestSequence: rows.OldestSequence, HasMoreBefore: rows.HasMoreBefore,
+				}, err
+			})}),
+		Sessions:   sessionsvc.NewWithDeps(sessionsvc.Deps{Store: store}),
+		Reports:    reportsvc.New(reportsvc.Deps{Store: store}),
+		Swarms:     swarmsvc.New(swarmsvc.Deps{Store: store, Attaching: func(rec domain.SessionRecord) bool { return attaching[rec.ID] }}),
+		TaskStatus: daemonTaskStatus,
+	}, httpd.ControlDeps{})
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+	writeRunFileFor(t, cfg, server)
+	clearCallerEnv(t)
+
+	// act puts a session in an activity it has been in for since.
+	act := func(rec domain.SessionRecord, state domain.ActivityState, since time.Duration) {
+		t.Helper()
+		got, _, err := store.GetSession(ctx, rec.ID)
+		must(err)
+		got.Activity = domain.Activity{State: state, LastActivityAt: time.Now().UTC().Add(-since)}
+		must(store.UpdateSession(ctx, got))
+	}
+	want := func(step, status string) {
+		t.Helper()
+		out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":goal", "--json")
+		got := taskJSON(t, out)
+		if got.Status != status || status == taskStatusRunning && got.Reason != "the agent is working on it" {
+			t.Errorf("%s: status = %s (%s), want %s", step, got.Status, got.Reason, status)
+		}
+	}
+	// ask leaves a request pending in a chat, filed under a provider turn or none.
+	ask := func(conv domain.ConversationRecord, providerTurn string, kind domain.ActivityKind, request string) {
+		t.Helper()
+		must(store.UpsertActivity(ctx, conv.ID, providerTurn, domain.ConversationActivity{
+			ID: request, ProviderItemID: request, RequestID: request, Kind: kind,
+			Status: domain.ActivityStatusPending, Summary: "may I", Detail: []byte(`{}`),
+		}, tick()))
+	}
+	answer := func(conv domain.ConversationRecord, request string) {
+		t.Helper()
+		must(store.ResolveApproval(ctx, conv.ID, request, `{}`, start))
+	}
+	wantAsk := func(step string, rec domain.SessionRecord) {
+		t.Helper()
+		out, _, err := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":goal", "--json")
+		got := taskJSON(t, out)
+		if got.Status != taskStatusNeedsInput || got.Reason != "the agent is waiting for your answer or approval" ||
+			ExitCode(err) != taskExitNeedsInput ||
+			!strings.Contains(got.Fix, "session "+string(rec.ID)+" ") {
+			t.Errorf("%s: status = %s (%s; %s), want needs_input naming %s", step, got.Status, got.Reason, got.Fix, rec.ID)
+		}
+	}
+	// The swarm record reads with no turnless reader and holds the end itself.
+	recordReadsDone := func(step string) {
+		t.Helper()
+		bare := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+string(boss.ID)+"/task", nil)
+		if got, err := daemonTaskStatus(bare, router, string(boss.ID), "goal", nil, nil, nil); err != nil || got.Status != taskStatusDone {
+			t.Errorf("the record's read while %s = %+v, %v; want done", step, got, err)
+		}
+	}
+	want("everyone finished", taskStatusDone)
+
+	act(builder, domain.ActivityWaitingInput, time.Second)
+	ask(builderConv, "", domain.ActivityKindApproval, "approval-1")
+	wantAsk("a woken worker asks for approval", builder)
+	recordReadsDone("a request is open")
+	// A long wait is still a wait, and the provider may call itself active in it.
+	act(builder, domain.ActivityWaitingInput, time.Hour)
+	wantAsk("the approval has waited an hour", builder)
+	act(builder, domain.ActivityActive, time.Second)
+	wantAsk("the agent reads active with the approval open", builder)
+	act(builder, domain.ActivityBlocked, time.Second)
+	wantAsk("the agent reads blocked with the approval open", builder)
+	act(builder, domain.ActivityWaitingInput, time.Second)
+	answer(builderConv, "approval-1")
+	want("a waiting state with nothing pending", taskStatusDone)
+
+	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-1")
+	wantAsk("the orchestrator asked a question", boss)
+	answer(bossConv, "ao-ask-1")
+
+	ask(bossConv, "", domain.ActivityKindUserInput, domain.DecisionCardRequestPrefix+"call")
+	want("a decision card is open", taskStatusDone)
+	answer(bossConv, domain.DecisionCardRequestPrefix+"call")
+
+	// A request the dead or not yet attached controller left cannot be answered.
+	ask(builderConv, "", domain.ActivityKindApproval, "approval-2")
+	act(builder, domain.ActivityExited, 0)
+	want("its agent died with a request open", taskStatusDone)
+	act(builder, domain.ActivityWaitingInput, time.Second)
+	attaching[builder.ID] = true
+	want("the service restarted with a request open", taskStatusRunning)
+	delete(attaching, builder.ID)
+	answer(builderConv, "approval-2")
+	act(builder, domain.ActivityIdle, 0)
+
+	// The goal's own turn can end with its question still open.
+	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-2")
+	act(boss, domain.ActivityWaitingInput, time.Minute)
+	wantAsk("the goal's turn ended with a question open", boss)
+	must(store.FailPendingInputs(ctx, bossConv.ID, start))
+	want("the question was withdrawn", taskStatusDone)
+
+	// The answer reaches the agent as its next message.
+	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-3")
+	wantAsk("the goal's turn left another question", boss)
+	// The times here are all within one second, and still say which came first.
+	turn(boss, bossConv, "soon")
+	completed("soon")
+	wantAsk("a later turn started in the same second", boss)
+	// Other work running in the chat does not hide the question.
+	turn(boss, bossConv, "meanwhile")
+	act(boss, domain.ActivityActive, time.Second)
+	wantAsk("another turn runs with the goal's question open", boss)
+	waited, _, err := executeCLI(t, fakeClockDeps(), "task", "wait", string(boss.ID)+":goal", "--until", "done", "--json")
+	if got := taskJSON(t, waited); got.Status != taskStatusNeedsInput || ExitCode(err) != taskExitNeedsInput {
+		t.Errorf("waiting while another turn runs: %s (%s), %v; want needs_input", got.Status, got.Reason, err)
+	}
+	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-meanwhile")
+	answer(bossConv, "ao-ask-3")
+	want("only the running turn's question is open", taskStatusDone)
+	answer(bossConv, "ao-ask-meanwhile")
+	completed("meanwhile")
+	// A worker's own running turn is the task's, so it reads as at work.
+	turn(builder, builderConv, "aside")
+	ask(builderConv, "", domain.ActivityKindUserInput, "ao-ask-aside")
+	out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":goal", "--json")
+	if got := taskJSON(t, out); got.Status != taskStatusRunning {
+		t.Errorf("a worker asks while running other work: %s (%s), want running", got.Status, got.Reason)
+	}
+	answer(builderConv, "ao-ask-aside")
+	completed("aside")
+	turn(boss, bossConv, "reply")
+	completed("reply")
+	act(boss, domain.ActivityIdle, 0)
+	want("the question was answered and that turn ended", taskStatusDone)
+
+	// Another task sent into the same chat asks: its question, not this goal's.
+	turn(boss, bossConv, "b")
+	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-b")
+	completed("b")
+	want("a later task left a question open", taskStatusDone)
+	out, _, err = executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":b", "--json")
+	if got := taskJSON(t, out); got.Status != taskStatusNeedsInput || ExitCode(err) != taskExitNeedsInput {
+		t.Errorf("the task that asked: %s (%s), %v; want needs_input", got.Status, got.Reason, err)
+	}
+	// Its worker's request still counts beside that question.
+	ask(builderConv, "", domain.ActivityKindApproval, "approval-5")
+	wantAsk("a worker asks while a later task's question is open", builder)
+	answer(builderConv, "approval-5")
+	answer(bossConv, "ao-ask-b")
+
+	// A task's turn fails with an approval open, which nothing then closes, and
+	// its retry finishes the task.
+	turn(boss, bossConv, "second")
+	ask(bossConv, "provider-second", domain.ActivityKindApproval, "approval-4")
+	must(store.SettleTurnByID(ctx, "second", domain.TurnStateFailed, "", start.Add(time.Minute)))
+	turn(boss, bossConv, "second-again", "second")
+	completed("second-again")
+	out, _, err = executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":second", "--json")
+	if got := taskJSON(t, out); got.Status != taskStatusDone || err != nil {
+		t.Errorf("a retried task with its failed attempt's approval pending: %s (%s), %v; want done", got.Status, got.Reason, err)
+	}
+	if pending, err := store.HasPendingConversationInteractions(ctx, bossConv.ID); err != nil || !pending {
+		t.Errorf("the failed attempt's approval is pending = %v, %v; want it still pending", pending, err)
+	}
+	want("an earlier task beside that stale approval", taskStatusDone)
+
+	act(boss, domain.ActivityActive, time.Second)
+	want("the orchestrator was woken", taskStatusRunning)
+	act(boss, domain.ActivityIdle, 0)
+	want("its wake finished", taskStatusDone)
+
+	act(builder, domain.ActivityActive, time.Second)
+	want("a worker was woken", taskStatusRunning)
+	act(builder, domain.ActivityBlocked, time.Second)
+	want("the woken worker is blocked", taskStatusRunning)
+	act(builder, domain.ActivityExited, 0)
+	want("its agent died, and the job with it", taskStatusDone)
+
+	// Nothing else ages a chat's "active".
+	act(builder, domain.ActivityActive, 29*time.Minute)
+	want("working for under half an hour", taskStatusRunning)
+	act(builder, domain.ActivityActive, 30*time.Minute)
+	want("working with no turn for half an hour", taskStatusDone)
+
+	// After a restart the stored activity says nothing until the chat is back.
+	act(builder, domain.ActivityIdle, 0)
+	attaching[builder.ID] = true
+	want("the service restarted", taskStatusRunning)
+	delete(attaching, builder.ID)
+	want("the chat attached again", taskStatusDone)
+
+	// Work that a turn shows is that turn's, not this goal's.
+	turn(boss, bossConv, "another")
+	act(boss, domain.ActivityActive, time.Second)
+	want("the orchestrator works on another turn", taskStatusDone)
+	ask(bossConv, "", domain.ActivityKindApproval, "approval-3")
+	want("the other turn asks for approval", taskStatusDone)
+	answer(bossConv, "approval-3")
+	completed("another")
+	want("that turn ended and the orchestrator is still at work", taskStatusRunning)
+
+	recordReadsDone("the orchestrator is at work")
+
+	got, _, err := store.GetSession(ctx, boss.ID)
+	must(err)
+	got.IsTerminated = true
+	must(store.UpdateSession(ctx, got))
+	want("the session ended", taskStatusDone)
+}
+
+// Between a background job's end and the work it wakes nothing shows, so a job
+// that has only just ended still counts.
+func TestTaskStatusWaitsOutAJobThatJustEnded(t *testing.T) {
+	d := doneTaskDaemon(t, `{"id":"t1","state":"completed"}`, spawnedW1, "", "")
+	quiet := func(context.Context, []string) (domain.TurnlessWork, error) { return domain.TurnlessWork{}, nil }
+	read := func(endedAgo time.Duration, turnless domain.TurnlessWorkReader) domain.TaskStatus {
+		t.Helper()
+		d.set("GET /api/v1/sessions/repo-w1/background-tasks", 200, `{"tasks":[{"description":"npm test","state":"completed","endedAt":"`+
+			time.Now().UTC().Add(-endedAgo).Format(time.RFC3339Nano)+`"}]}`)
+		got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "t1", nil, nil, turnless)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := read(time.Second, quiet); got.Status != taskStatusRunning || got.Reason != "the agent is working on it" {
+		t.Errorf("a job that ended a second ago: %s (%s), want running", got.Status, got.Reason)
+	}
+	if got := read(domain.WakeGrace+time.Second, quiet); got.Status != taskStatusDone {
+		t.Errorf("a job that ended past the wake window: %s (%s), want done", got.Status, got.Reason)
+	}
+	// The swarm record waits out this window with its own two readings.
+	if got := read(time.Second, nil); got.Status != taskStatusDone {
+		t.Errorf("the record's read of a job that ended a second ago: %s (%s), want done", got.Status, got.Reason)
+	}
+}
+
+// An unread session is not a finished one.
+func TestTaskStatusFailsWhenItCannotTellWhoIsAtWork(t *testing.T) {
+	d := doneTaskDaemon(t, `{"id":"t1","state":"completed"}`, spawnedW1, "", "")
+	broken := func(context.Context, []string) (domain.TurnlessWork, error) {
+		return domain.TurnlessWork{}, errors.New("database is locked")
+	}
+	_, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "t1", nil, nil, broken)
+	if err == nil || !strings.Contains(err.Error(), "database is locked") {
+		t.Fatalf("err = %v", err)
+	}
+}

@@ -11,14 +11,18 @@ import (
 )
 
 // TaskStatusFunc reads a task as `ao task status` does, through root as r's caller.
-type TaskStatusFunc func(r *http.Request, root http.Handler, sessionID, turn string, staffing domain.StaffingReader, queue domain.QueuedWorkReader) (domain.TaskStatus, error)
+type TaskStatusFunc func(r *http.Request, root http.Handler, sessionID, turn string, staffing domain.StaffingReader, queue domain.QueuedWorkReader, turnless domain.TurnlessWorkReader) (domain.TaskStatus, error)
 
 func (c *ConversationsController) taskStatus(w http.ResponseWriter, r *http.Request) {
 	if c.Tasks == nil || c.Root == nil {
 		apispec.NotImplemented(w, r, http.MethodGet, "/api/v1/sessions/{sessionId}/task")
 		return
 	}
-	status, err := c.Tasks(r, c.Root, string(sessionID(r)), r.URL.Query().Get("turn"), c.Staffing, c.QueuedWork)
+	var turnless domain.TurnlessWorkReader
+	if c.Swarms != nil {
+		turnless = c.Swarms.TurnlessWork
+	}
+	status, err := c.Tasks(r, c.Root, string(sessionID(r)), r.URL.Query().Get("turn"), c.Staffing, c.QueuedWork, turnless)
 	if err != nil {
 		var api interface{ APIError() (int, string, string) }
 		if !errors.As(err, &api) {
