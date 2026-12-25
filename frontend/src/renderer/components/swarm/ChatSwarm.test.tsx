@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setApiBaseUrl } from "../../lib/api-client";
 import { chatFixtureEmpty } from "../../lib/chat-fixture";
@@ -17,11 +17,13 @@ import type { ChatComposerHandle } from "../chat/ChatComposer";
 import { ChatWorkspace } from "../chat/ChatWorkspace";
 import { TooltipProvider } from "../ui/tooltip";
 import { ChatSwarm } from "./ChatSwarm";
+import { viewSwarmResult } from "./openSwarm";
 import { SwarmBoxContext, type SwarmBox } from "./SwarmBoxContext";
+import { SwarmPanel } from "./SwarmPanel";
 import type { Swarm, SwarmWorker } from "./swarm-record";
 import { setSwarmOn, setSwarmWorkers, useSwarmStore } from "./swarm-request";
 import { useUiStore } from "../../stores/ui-store";
-import { peekSessionSearchReveal, resetSessionSearchReveals } from "../../lib/session-search-reveal";
+import { peekSessionSearchReveal, resetSessionSearchReveals, subscribeSessionSearchReveal, takeSessionSearchReveal, type SessionSearchReveal } from "../../lib/session-search-reveal";
 
 const h = vi.hoisted(() => ({
 	daemon: {} as SwarmDaemon,
@@ -57,6 +59,12 @@ const h = vi.hoisted(() => ({
 	steer: vi.fn(async () => undefined),
 	/** What the chat on screen holds besides its session. */
 	snapshot: {} as Partial<ConversationSnapshot>,
+	/** The chat takes requests to show a row, as the surface around it does. */
+	reveals: false,
+	/** Messages further back than what the chat has loaded. */
+	older: undefined as ConversationSnapshot["items"] | undefined,
+	/** The swarm whose panel stands beside the chat. */
+	panel: undefined as Swarm | undefined,
 }));
 
 vi.mock("../../lib/host-clients", async (original) => {
@@ -131,16 +139,34 @@ function Chat({ of, unavailable = false, swarmOf = of }: { of: WorkspaceSession;
 			return box && h.boxHeld ? { ...box, takeSent: () => null } : box;
 		},
 	}), []);
+	const [reveal, setReveal] = useState<SessionSearchReveal & { id: string }>();
+	useEffect(() => {
+		if (!h.reveals) return;
+		return subscribeSessionSearchReveal(of.id, () => {
+			const next = takeSessionSearchReveal(of.id);
+			if (next) setReveal({ ...next, id: crypto.randomUUID() });
+		});
+	}, [of.id]);
+	const [olderLoaded, setOlderLoaded] = useState(false);
+	const older = h.older && {
+		items: olderLoaded ? [...h.older, ...(h.snapshot.items ?? [])] : (h.snapshot.items ?? []),
+		hasMoreBefore: !olderLoaded,
+		oldestSequence: olderLoaded ? 1 : h.snapshot.oldestSequence,
+	};
 	return (
 		<>
 			<SwarmBoxContext.Provider value={swarmBox}>
 				<ChatWorkspace
 					snapshot={{
-						...chatFixtureEmpty, sessionId: of.id, ...h.snapshot,
+						...chatFixtureEmpty, sessionId: of.id, ...h.snapshot, ...older,
 						...(h.plan === "chat" ? { capabilities: ["plan_mode" as const], settings: { planMode: planOn || undefined } } : {}),
 					}}
 					session={of}
 					composerRef={composerRef}
+					annotationNavigationRequest={reveal}
+					onAnnotationNavigationHandled={() => setReveal(undefined)}
+					hasOlder={older?.hasMoreBefore}
+					onLoadOlder={() => setOlderLoaded(true)}
 					onSend={h.send}
 					onChooseSettings={h.pickers ? () => {} : undefined}
 					{...planSettings}
@@ -153,6 +179,7 @@ function Chat({ of, unavailable = false, swarmOf = of }: { of: WorkspaceSession;
 					filePaths={["README.md"]}
 				/>
 			</SwarmBoxContext.Provider>
+			{h.panel ? <SwarmPanel swarm={h.panel} onViewResult={() => void viewSwarmResult(h.panel!, of.id)} /> : null}
 			<ChatSwarm session={swarmOf} unavailable={unavailable} composerRef={swarmRef} latestSequence={h.snapshot.latestSequence ?? 0} onBox={setSwarmBox} />
 		</>
 	);
@@ -253,6 +280,9 @@ beforeEach(() => {
 	h.compact.mockClear();
 	h.editQueued.mockClear();
 	h.snapshot = {};
+	h.reveals = false;
+	h.older = undefined;
+	h.panel = undefined;
 	h.boxHeld = false;
 	h.pickers = false;
 	h.plan = undefined;
@@ -1443,6 +1473,55 @@ describe("a chat's recorded swarms", () => {
 		await user.click(screen.getByRole("menuitem", { name: /View result\s*See the result in chat/ }));
 
 		expect(peekSessionSearchReveal(worker.id)).toMatchObject({ messageId: "swarm-result:sw1" });
+	});
+
+	describe("going to the answer", () => {
+		const done = record({ state: "done", endedAt: "2026-01-01T01:00:00Z", result: "Both titles wrap now.", workers: [started("w1", { state: "finished" })] });
+		const reached = async () => {
+			const answer = await screen.findByTestId("swarm-result");
+			await waitFor(() => expect(answer).toHaveClass("chat-annotation-target"));
+			// Past the chat's retries for a row it cannot find.
+			await act(() => new Promise((resolve) => setTimeout(resolve, 2_000)));
+			expect(screen.queryByText(/could not be brought into view/)).not.toBeInTheDocument();
+		};
+
+		beforeEach(() => {
+			h.reveals = true;
+		});
+
+		it.each<[string, (user: User) => Promise<void>]>([
+			["the message box", async (user) => user.click(await entry("View result"))],
+			["the + menu", async (user) => {
+				await openMenu(user);
+				await user.click(await screen.findByRole("menuitem", { name: /View result\s*See the result in chat/ }));
+			}],
+			["the panel", async (user) => user.click(await entry("View result in chat"))],
+		])("marks it from %s", async (_from, click) => {
+			h.panel = done;
+			const { user } = shown(done);
+			await screen.findByTestId("swarm-result");
+
+			await click(user);
+
+			await reached();
+		}, 10_000);
+
+		it("loads back to an answer further back than the loaded messages", async () => {
+			h.snapshot = {
+				turns: [turn("late", "completed")],
+				items: [{ ...userMessage("late", "A later question."), sequence: 40, createdAt: "2026-01-02T00:00:00Z" }],
+				latestSequence: 40,
+				oldestSequence: 40,
+			};
+			h.older = [userMessage("done", PAST_MESSAGE)];
+			const { user } = shown(done);
+			const button = await entry("View result");
+			expect(screen.queryByTestId("swarm-result")).not.toBeInTheDocument();
+
+			await user.click(button);
+
+			await reached();
+		}, 10_000);
 	});
 });
 

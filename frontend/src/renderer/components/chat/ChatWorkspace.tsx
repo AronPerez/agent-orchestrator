@@ -6445,8 +6445,12 @@ export function Timeline({
 			setAnnotationTarget(undefined);
 			return;
 		}
-		const source = Array.from(scrollContent.current?.querySelectorAll<HTMLElement>("[data-chat-message-id], [data-chat-activity-id]") ?? [])
-			.find((element) => (element.dataset.chatMessageId ?? element.dataset.chatActivityId) === annotationTarget.messageId);
+		const rows = (selector: string) => Array.from(scrollContent.current?.querySelectorAll<HTMLElement>(selector) ?? []);
+		// A row that is no saved message, such as a swarm's answer, has only its
+		// focus id, so nothing offers to quote it or comment on it.
+		const source = rows("[data-chat-message-id], [data-chat-activity-id]")
+			.find((element) => (element.dataset.chatMessageId ?? element.dataset.chatActivityId) === annotationTarget.messageId)
+			?? rows("[data-chat-focus-id]").find((element) => element.dataset.chatFocusId === annotationTarget.messageId);
 		if (!source) {
 			const keys = revealKeys(groups[index], (item) => item.id === annotationTarget.messageId);
 			if (keys.some((key) => !activityDisclosureOverrides[key])) {
