@@ -92,7 +92,7 @@ func (h *HealthLoop) unpauseProject(ctx context.Context, project domain.ProjectR
 		return err
 	}
 	for _, f := range due {
-		if f.ProjectID == projectID && !matched[f.ID] && (!t.holdUser || !f.ForUser()) {
+		if f.ProjectID == projectID && !matched[f.ID] && (!t.holdUser || !f.ForUser()) && !UserFollowUpExhausted(f) {
 			payload.FollowUps = append(payload.FollowUps, domain.FollowUpDuePayloadOf(f))
 		}
 	}
