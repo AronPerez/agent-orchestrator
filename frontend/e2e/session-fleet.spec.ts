@@ -120,7 +120,7 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 
 	await page.setViewportSize({ width: 640, height: 900 });
 	await page.emulateMedia({ colorScheme: "light" });
-	await expect(page.getByRole("button", { name: "Open session" })).toBeVisible();
+	await expect(page.getByRole("button", { name: "Reply" })).toBeVisible();
 	await page.screenshot({ path: testInfo.outputPath("fleet-narrow.png"), fullPage: true });
 	// The menu and its submenu stay inside a narrow window.
 	await panel.getByRole("button", { name: "Close details" }).click();
@@ -137,7 +137,7 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 	await page.screenshot({ path: testInfo.outputPath("fleet-narrow-menu.png") });
 	await page.keyboard.press("Escape");
 	await page.getByRole("treeitem", { name: /^Resolve reviewer feedback on terminal polish, Worker/ }).click();
-	await page.getByRole("button", { name: "Open session" }).click();
+	await page.getByRole("button", { name: "Reply" }).click();
 	await expect(page).toHaveURL(/sessions\/demo-needs-input/);
 });
 
@@ -283,6 +283,61 @@ test("Fleet goals preserve list lines, including blank and Windows lines @T0", a
 	await expect(details.getByRole("button", { name: "Show more" })).toBeVisible();
 	await page.getByRole("treeitem", { name: /^List goal, Worker/ }).click();
 	await expect(details.getByRole("button", { name: "Show more" })).toBeVisible();
+});
+
+test("Fleet steps between results and returns the keyboard to a visible card, wide and narrow @T0", async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	await installFakeAgent(page, {
+		workers: Array.from({ length: 5 }, (_, index) => ({ id: `stepped-${index}`, title: `Stepped worker ${index + 1}` })),
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const stack = tree.getByRole("treeitem", { name: /^\d+ Working$/ });
+	const worker = (number: number) => tree.getByRole("treeitem", { name: new RegExp(`^Stepped worker ${number},`) });
+	const panel = page.getByRole("complementary", { name: "Session details" });
+	const next = panel.getByRole("button", { name: "Next result" });
+	const previous = panel.getByRole("button", { name: "Previous result" });
+
+	// By pointer: with the tray closed over the pick, stepping opens it at the next card.
+	// The project's orchestrator is the first of six results, so worker N is result N + 1.
+	await stack.click();
+	await worker(1).click();
+	await expect(panel.getByText("2 of 6", { exact: true })).toBeVisible();
+	await previous.click();
+	await expect(previous).toBeDisabled();
+	await next.click();
+	await stack.click();
+	await expect(worker(1)).toHaveCount(0);
+	await next.click();
+	await expect(worker(2)).toHaveAttribute("aria-selected", "true");
+	await expect(worker(2)).toBeInViewport({ ratio: 1 });
+
+	// By keyboard, with the panel beside the map and then over it.
+	for (const [width, from] of [[1280, 2], [640, 3]] as const) {
+		await page.setViewportSize({ width, height: 900 });
+		if (!(await panel.count())) await worker(from).click();
+		await next.focus();
+		await page.keyboard.press("Enter");
+		await expect(panel.getByText(`${from + 2} of 6`, { exact: true })).toBeVisible();
+		await expect(next).toBeFocused();
+		await expect.poll(() => panel.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+		await page.screenshot({ path: testInfo.outputPath(`fleet-step-${width}.png`) });
+		await page.keyboard.press("Escape");
+		await expect(panel).toHaveCount(0);
+		await expect(worker(from + 1)).toBeFocused();
+		await expect(worker(from + 1)).toBeInViewport({ ratio: 1 });
+	}
+
+	// The last result turns Next off, so the session's name takes the keyboard.
+	await worker(4).click();
+	await next.focus();
+	await page.keyboard.press("Enter");
+	await expect(next).toBeDisabled();
+	await expect(panel.getByRole("heading", { level: 2, name: "Stepped worker 5" })).toBeFocused();
+	await panel.getByRole("button", { name: "Close details" }).press("Enter");
+	await expect(worker(5)).toBeFocused();
+	await expect(worker(5)).toBeInViewport({ ratio: 1 });
 });
 
 const panOf = (tree: Locator) => tree.evaluate((element: HTMLElement) => ({

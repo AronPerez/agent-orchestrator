@@ -1,9 +1,11 @@
 import { useSessionContractTime } from "@aoagents/product-ui";
-import { type CSSProperties, type KeyboardEvent } from "react";
+import { type CSSProperties, type KeyboardEvent, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { ExternalLink, GitBranch } from "@/components/app-icons";
 import type { WorkspaceSession } from "../types/workspace";
 import { formatContractTimeLeft } from "../lib/format-time";
+import { sessionBranchPresentation } from "../lib/session-branch";
+import { sessionNeedsInput } from "../lib/session-presentation";
 import { sessionVerificationDisplay, sessionVerificationPresentation } from "../lib/session-verification";
 import { cn } from "../lib/utils";
 import { AppLink } from "./AppLink";
@@ -45,23 +47,34 @@ export function FleetSessionDetails({
 	roleLabel,
 	statusLabel,
 	parentName,
+	context,
 	onOpen,
+	onFocusTeam,
 	onClose,
+	titleRef,
 	className,
 	style,
 }: {
 	session: WorkspaceSession;
 	roleLabel: string;
 	statusLabel: string;
-	/** Parent title or qualified address; undefined when no parent is recorded. */
-	parentName?: string;
+	/** Parent title or qualified address; undefined when no parent is recorded, null when the view already draws it. */
+	parentName?: string | null;
+	/** Where the session is, and what is wrong with its place, when that needs saying. */
+	context?: readonly string[];
 	onOpen: () => void;
+	/** Set when the session has a team that is not the one already in view. */
+	onFocusTeam?: () => void;
 	onClose: () => void;
+	titleRef?: Ref<HTMLHeadingElement>;
 	className?: string;
 	style?: CSSProperties;
 }) {
 	const { t } = useTranslation();
 	const goal = session.goal?.trim();
+	const branch = sessionBranchPresentation(session).branch;
+	// Opening the chat is all Reply does. A stopped session cannot be waiting on anyone.
+	const awaitsReply = !session.isTerminated && sessionNeedsInput(session);
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
 		if (event.key !== "Escape") return;
 		event.preventDefault();
@@ -78,28 +91,44 @@ export function FleetSessionDetails({
 			style={style}
 		>
 			<div className="space-y-2">
-				<div className="flex items-start justify-between gap-3">
-					<h2 className="min-w-0 break-words text-sm font-semibold">{session.title}</h2>
-					<Button variant="secondary" size="sm" onClick={onOpen}>
-						{t("notify.openSessionTitle")}
+				<h2
+					className="break-words rounded-xs text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring"
+					ref={titleRef}
+					tabIndex={-1}
+				>
+					{session.title || session.id}
+				</h2>
+				{session.title && session.title !== session.id ? (
+					<p className="break-all font-mono text-xs text-muted-foreground">{session.id}</p>
+				) : null}
+				<p className="text-sm">{roleLabel} · {statusLabel}</p>
+				{parentName === null ? null : (
+					<p className="text-xs text-muted-foreground">
+						{parentName ? t("fleet.spawnedBy", { name: parentName }) : t("fleet.noParentExplanation")}
+					</p>
+				)}
+				{context?.map((line) => <p className="text-xs text-muted-foreground" key={line}>{line}</p>)}
+				<div className="flex flex-wrap gap-2 pt-1">
+					<Button variant="primary" size="sm" onClick={onOpen}>
+						{awaitsReply ? t("fleet.reply") : t("notify.openSessionTitle")}
 						<ExternalLink className="size-icon-xs" />
 					</Button>
+					{onFocusTeam ? (
+						<Button variant="secondary" size="sm" onClick={onFocusTeam}>
+							{t("fleet.focusTeamAction")}
+						</Button>
+					) : null}
 				</div>
-				<p className="break-all font-mono text-xs text-muted-foreground">{session.id}</p>
-				<p className="text-sm">{roleLabel} · {statusLabel}</p>
-				<p className="text-xs text-muted-foreground">
-					{parentName ? t("fleet.spawnedBy", { name: parentName }) : t("fleet.noParentExplanation")}
-				</p>
 			</div>
 			{goal ? <FleetSessionGoal goal={goal} session={session} /> : null}
 			<FleetSessionVerification session={session} />
 			<div className="space-y-2">
 				<h3 className="text-sm font-medium">{t("fleet.work")}</h3>
 				{session.issueId ? <p className="text-xs">{session.issueId}</p> : null}
-				{session.branch ? (
+				{branch ? (
 					<p className="flex items-center gap-2 break-all text-xs text-muted-foreground">
 						<GitBranch className="size-icon-xs shrink-0" />
-						{session.branch}
+						{branch}
 					</p>
 				) : null}
 				{session.prs?.length ? (

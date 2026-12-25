@@ -9,21 +9,25 @@ import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
 import { FleetOverview } from "./FleetOverview";
 
 const realDetails = vi.hoisted(() => ({ shown: false }));
+// Fleet must not read anything to show or open a session: both ways to reach a daemon are watched.
+const daemonRead = vi.hoisted(() => vi.fn());
+vi.mock("../lib/api-client", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../lib/api-client")>()),
+	apiClient: { GET: daemonRead },
+}));
+vi.mock("../lib/host-clients", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../lib/host-clients")>()),
+	clientForSessionHost: () => ({ GET: daemonRead }),
+}));
 // The details block is covered in FleetSessionDetails.test.tsx; here only what
 // the tree hands it matters, unless a test asks for the real one.
 vi.mock("./FleetSessionDetails", async (importOriginal) => {
 	const { FleetSessionDetails: RealDetails } = await importOriginal<typeof import("./FleetSessionDetails")>();
-	return { FleetSessionDetails: (props: {
-		session: WorkspaceSession;
-		parentName?: string;
-		roleLabel: string;
-		statusLabel: string;
-		onOpen: () => void;
-		onClose: () => void;
-	}) => realDetails.shown ? <RealDetails {...props} /> : (
+	return { FleetSessionDetails: (props: Parameters<typeof RealDetails>[0]) => realDetails.shown ? <RealDetails {...props} /> : (
 		<div role="group" aria-label={`Details for ${props.session.title}`}>
 			<p>{`${props.roleLabel} · ${props.statusLabel}`}</p>
-			<p>{props.parentName ? `Spawned by ${props.parentName}` : "No recorded parent"}</p>
+			{props.parentName === null ? null : <p>{props.parentName ? `Spawned by ${props.parentName}` : "No recorded parent"}</p>}
+			{props.context?.map((line) => <p key={line}>{line}</p>)}
 			<button type="button" onClick={props.onOpen}>Open session</button>
 			<button type="button" onClick={props.onClose}>Close details</button>
 		</div>
@@ -574,7 +578,9 @@ describe("FleetOverview", () => {
 
 		await userEvent.click(child);
 		const details = screen.getByRole("group", { name: "Details for Remote worker" });
-		expect(details).toHaveTextContent("Spawned by Coordinator");
+		// The line into the card already says who spawned it; the machine stays.
+		expect(details).not.toHaveTextContent("Spawned by");
+		expect(details).toHaveTextContent("On Build box");
 		await userEvent.click(within(details).getByRole("button", { name: "Open session" }));
 		expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "worker" }), "build-box");
 	});
@@ -1050,7 +1056,7 @@ describe("FleetOverview", () => {
 		expect(card).toHaveAttribute("aria-selected", "true");
 		const details = within(panel()!).getByRole("group", { name: "Details for Picked worker" });
 		expect(details).toHaveTextContent("Worker · Working");
-		expect(details).toHaveTextContent("Spawned by Coordinator");
+		expect(details).not.toHaveTextContent("Spawned by");
 		expect(screen.getByRole("tree")).not.toContainElement(panel());
 		expect(onOpen).not.toHaveBeenCalled();
 
@@ -1121,6 +1127,66 @@ describe("FleetOverview", () => {
 		// A branch of eight or more starts folded, so each of these stays under that.
 		const workers = (count: number, status: WorkspaceSession["status"], name: string) =>
 			Array.from({ length: count }, (_, index) => session(`${name}-${index}`, `${name} ${index + 1}`, status, { parentSessionId: "lead" }));
+
+		const panel = () => screen.queryByRole("complementary", { name: "Session details" });
+		const builders = (list: WorkspaceSession[]) => [workspace("project", "Project", [lead, ...list])];
+		const builder = (number: number) => screen.queryByRole("treeitem", { name: new RegExp(`^Builder ${number},`) });
+		const closeFromKeyboard = async () => {
+			act(() => within(panel()!).getAllByRole("button", { name: "Close details" })[0]!.focus());
+			await userEvent.keyboard("{Enter}");
+		};
+
+		it("keeps the picked worker drawn when a fifth sibling piles them, and returns the keyboard to it", async () => {
+			const { rerender } = render(<FleetOverview localWorkspaces={builders(workers(4, "working", "Builder"))} onOpen={vi.fn()} />);
+			await userEvent.click(builder(1)!);
+
+			rerender(<FleetOverview localWorkspaces={builders(workers(5, "working", "Builder"))} onOpen={vi.fn()} />);
+			expect(screen.getByRole("treeitem", { name: "5 Working" })).toHaveAttribute("aria-expanded", "true");
+			expect(builder(1)).toHaveAttribute("aria-selected", "true");
+			await closeFromKeyboard();
+
+			expect(panel()).not.toBeInTheDocument();
+			expect(builder(1)).toHaveFocus();
+		});
+
+		it("leaves a tray closed once the person closes it over the picked worker", async () => {
+			render(<FleetOverview localWorkspaces={builders(workers(5, "working", "Builder"))} onOpen={vi.fn()} />);
+			const stack = screen.getByRole("treeitem", { name: "5 Working" });
+			await userEvent.click(stack);
+			await userEvent.click(builder(1)!);
+			await userEvent.click(stack);
+			expect(builder(1)).not.toBeInTheDocument();
+
+			await closeFromKeyboard();
+			expect(stack).toHaveAttribute("aria-expanded", "false");
+			expect(stack).toHaveFocus();
+		});
+
+		it("moves the keyboard to the surviving stack, then the parent, when the picked worker leaves", async () => {
+			const all = workers(6, "working", "Builder");
+			const { rerender } = render(<FleetOverview localWorkspaces={builders(all)} onOpen={vi.fn()} />);
+			await userEvent.click(screen.getByRole("treeitem", { name: "6 Working" }));
+			await userEvent.click(builder(1)!);
+			act(() => within(panel()!).getByRole("button", { name: "Open session" }).focus());
+
+			rerender(<FleetOverview localWorkspaces={builders(all.slice(1))} onOpen={vi.fn()} />);
+			expect(panel()).not.toBeInTheDocument();
+			expect(screen.getByRole("treeitem", { name: "5 Working" })).toHaveFocus();
+
+			await userEvent.click(builder(2)!);
+			act(() => within(panel()!).getByRole("button", { name: "Open session" }).focus());
+			rerender(<FleetOverview localWorkspaces={builders(all.slice(2))} onOpen={vi.fn()} />);
+			expect(screen.queryByRole("treeitem", { name: /^\d+ Working$/ })).not.toBeInTheDocument();
+			expect(screen.getByRole("treeitem", { name: /^Lead,/ })).toHaveFocus();
+		});
+
+		it("opens the tray over a worker picked in the status list when the map comes back", async () => {
+			render(<FleetOverview localWorkspaces={builders(workers(5, "working", "Builder"))} onOpen={vi.fn()} />);
+			await chooseGrouping("By status");
+			await userEvent.click(screen.getByRole("button", { name: /^Builder 3/ }));
+			await chooseGrouping("By manager");
+			expect(builder(3)).toHaveAttribute("aria-selected", "true");
+		});
 
 		it("piles five sessions in one state under their parent into one stack, and opens it into its sessions", async () => {
 			render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers(5, "working", "Builder")])]} onOpen={vi.fn()} />);
@@ -1938,6 +2004,257 @@ describe("Fleet map menu", () => {
 		expect(await statusCounts()).toEqual(["All1", "Needsyou0", "Readytomerge0", "Inreview0", "Working0", "Idle0", "Terminated1"]);
 		await chooseStatus("Terminated");
 		expect(screen.getByRole("treeitem", { name: /^Archived worker/ })).toBeInTheDocument();
+	});
+
+	describe("moving between results from the details", () => {
+		beforeEach(() => {
+			realDetails.shown = true;
+			daemonRead.mockReset();
+		});
+		afterEach(() => {
+			realDetails.shown = false;
+		});
+
+		const panel = () => screen.queryByRole("complementary", { name: "Session details" });
+		const next = () => screen.getByRole("button", { name: "Next result" });
+		const previous = () => screen.getByRole("button", { name: "Previous result" });
+		const title = () => within(panel()!).getByRole("heading", { level: 2 });
+		const position = () => within(panel()!).queryByText(/^\d+ of \d+$/)?.textContent;
+
+		it("steps through the matches in team order, skipping the managers that only lead to them", async () => {
+			render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+			await chooseStatus("Needs you");
+			await userEvent.click(card("Confirm tax rounding"));
+			expect(position()).toBe("1 of 3");
+			expect(previous()).toBeDisabled();
+
+			await userEvent.click(next());
+			expect(card("Fix checkout timeout")).toHaveAttribute("aria-selected", "true");
+			expect(position()).toBe("2 of 3");
+			// The keyboard stays on the button, to press it again.
+			expect(next()).toHaveFocus();
+			await userEvent.keyboard("{Enter}");
+			expect(card("Review refund policy")).toHaveAttribute("aria-selected", "true");
+			expect(position()).toBe("3 of 3");
+			expect(next()).toBeDisabled();
+			// A disabled button cannot hold the keyboard; the new session's name takes it.
+			expect(title()).toHaveFocus();
+			expect(title()).toHaveTextContent("Review refund policy");
+			await userEvent.click(previous());
+			expect(position()).toBe("2 of 3");
+
+			// A manager kept on the map only to lead to its workers is not a result.
+			await userEvent.click(card("Checkout release"));
+			expect(position()).toBeUndefined();
+			expect(screen.queryByRole("button", { name: /^(Next|Previous) result$/ })).not.toBeInTheDocument();
+		});
+
+		it("focuses the worker's team, steps inside it, and keeps the filter across All teams", async () => {
+			render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+			await chooseStatus("Needs you");
+			await userEvent.click(card("Confirm tax rounding"));
+			await userEvent.click(screen.getByRole("button", { name: "Focus team" }));
+
+			expect(screen.queryByRole("treeitem", { name: /^Review refund policy/ })).not.toBeInTheDocument();
+			expect(card("Confirm tax rounding")).toHaveAttribute("aria-selected", "true");
+			expect(screen.queryByRole("button", { name: "Focus team" })).not.toBeInTheDocument();
+			expect(title()).toHaveFocus();
+			expect(position()).toBe("1 of 2");
+			await userEvent.click(next());
+			expect(position()).toBe("2 of 2");
+			expect(next()).toBeDisabled();
+
+			await userEvent.click(screen.getByRole("button", { name: "All teams" }));
+			expect(screen.getByRole("button", { name: "Clear Needs you filter" })).toBeInTheDocument();
+			expect(position()).toBe("2 of 3");
+			await userEvent.click(next());
+			expect(card("Review refund policy")).toHaveAttribute("aria-selected", "true");
+		});
+
+		it("offers Focus team to a manager or a manager's worker, and not above them", async () => {
+			const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+			const under = (parentSessionId: string) => ({ parentSessionId });
+			render(
+				<FleetOverview
+					localWorkspaces={[workspace("project", "Project", [
+						lead,
+						session("boss", "Release manager", "working", under("lead")),
+						session("w", "Team worker", "working", under("boss")),
+						session("solo", "Solo worker", "working", under("lead")),
+					])]}
+					onOpen={vi.fn()}
+				/>,
+			);
+			const focusTeam = () => screen.queryByRole("button", { name: "Focus team" });
+			for (const name of ["Lead", "Solo worker"]) {
+				await userEvent.click(card(name));
+				expect(focusTeam()).not.toBeInTheDocument();
+			}
+			await userEvent.click(card("Release manager"));
+			expect(focusTeam()).toBeInTheDocument();
+			await userEvent.click(card("Team worker"));
+			await userEvent.click(focusTeam()!);
+			expect(screen.queryByRole("treeitem", { name: /^Solo worker/ })).not.toBeInTheDocument();
+			expect(card("Release manager")).toBeInTheDocument();
+		});
+
+		it("steps in the status list's order and keeps the picked entry in view", async () => {
+			const scrolled: (string | null)[] = [];
+			const original = Element.prototype.scrollIntoView;
+			Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this.textContent); };
+			try {
+				render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+				await chooseGrouping("By status");
+				await userEvent.click(result("Review refund policy"));
+				expect(position()).toBe("3 of 11");
+				await userEvent.click(next());
+				expect(result("Add refund metrics")).toHaveAttribute("aria-pressed", "true");
+				expect(position()).toBe("4 of 11");
+				expect(scrolled.at(-1)).toContain("Add refund metrics");
+				expect(next()).toHaveFocus();
+				await userEvent.keyboard("{Escape}");
+				expect(panel()).not.toBeInTheDocument();
+				expect(result("Add refund metrics")).toHaveFocus();
+			} finally {
+				Element.prototype.scrollIntoView = original;
+			}
+		});
+
+		it("opens a folded branch only while a result inside it is stepped to, and saves nothing", async () => {
+			render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+			const reporting = () => card("Receipts & reporting");
+			const hidden = () => screen.queryByRole("treeitem", { name: /^Review refund policy/ });
+			fold(reporting());
+			const saved = window.localStorage.getItem("ao.fleet.branch-state.v1");
+
+			await userEvent.click(card("Reconcile test orders"));
+			await userEvent.click(next());
+			expect(reporting()).toHaveAttribute("aria-selected", "true");
+			expect(hidden()).not.toBeInTheDocument();
+			await userEvent.click(next());
+			expect(hidden()).toHaveAttribute("aria-selected", "true");
+			expect(position()).toBe("8 of 11");
+			expect(window.localStorage.getItem("ao.fleet.branch-state.v1")).toBe(saved);
+			await userEvent.click(previous());
+			expect(hidden()).not.toBeInTheDocument();
+
+			// Folding it by hand while inside is the person's choice, and stays.
+			await userEvent.click(next());
+			fold(reporting());
+			expect(hidden()).not.toBeInTheDocument();
+			expect(panel()).not.toBeInTheDocument();
+		});
+
+		it("returns to the card from the header buttons with Escape", async () => {
+			render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+			await userEvent.click(card("Confirm tax rounding"));
+			await userEvent.click(next());
+			await userEvent.keyboard("{Escape}");
+			expect(panel()).not.toBeInTheDocument();
+			expect(card("Fix checkout timeout")).toHaveFocus();
+		});
+
+		it("gives the keyboard to the empty state's action when the picked session stops matching", async () => {
+			const fleet = (status: WorkspaceSession["status"]) => [workspace("project", "Project", [session("w", "Asking worker", status)])];
+			const { rerender } = render(<FleetOverview localWorkspaces={fleet("needs_input")} onOpen={vi.fn()} />);
+			await chooseStatus("Needs you");
+			await userEvent.click(card("Asking worker"));
+			act(() => screen.getByRole("button", { name: "Reply" }).focus());
+
+			rerender(<FleetOverview localWorkspaces={fleet("working")} onOpen={vi.fn()} />);
+			expect(panel()).not.toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "View all sessions" })).toHaveFocus();
+		});
+
+		it("Reply opens only the matching remote question", async () => {
+			const onOpen = vi.fn();
+			const question = (status: WorkspaceSession["status"], hostId?: string) =>
+				workspace("storefront", "Storefront", [session("store-214", "Confirm tax rounding", status, { hostId })], { hostId });
+			render(
+				<FleetOverview
+					localWorkspaces={[question("working")]}
+					onOpen={onOpen}
+					remoteHosts={[host("build-box", "Build box", "connected")]}
+					remoteWorkspaces={[question("needs_input", "build-box")]}
+				/>,
+			);
+			const [local, remote] = screen.getAllByRole("treeitem", { name: /^Confirm tax rounding/ });
+
+			await userEvent.click(local!);
+			expect(screen.queryByRole("button", { name: "Reply" })).not.toBeInTheDocument();
+			expect(within(panel()!).queryByText(/^On /)).not.toBeInTheDocument();
+			await userEvent.click(remote!);
+			expect(within(panel()!).getByText("On Build box")).toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+
+			expect(onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "store-214" }), "build-box");
+			expect(daemonRead).not.toHaveBeenCalled();
+			// Opening is all a click does: the question is still waiting.
+			expect(screen.getByRole("button", { name: "Reply" })).toBeInTheDocument();
+		});
+
+		it("repeats the parent only where the view does not draw it, and keeps real warnings", async () => {
+			render(
+				<FleetOverview
+					localWorkspaces={[workspace("storefront", "Storefront", [release, tax])]}
+					onOpen={vi.fn()}
+					remoteHosts={[host("build-box", "Build box", "offline")]}
+					remoteWorkspaces={[workspace("far", "Far", [session("lost", "Lost worker", "working", { hostId: "build-box", parentSessionId: "gone" })], { hostId: "build-box" })]}
+				/>,
+			);
+			await userEvent.click(card("Confirm tax rounding"));
+			expect(panel()).not.toHaveTextContent("Spawned by");
+
+			await userEvent.click(card("Lost worker"));
+			expect(panel()).toHaveTextContent("Spawned by Build box/gone");
+			expect(panel()).toHaveTextContent("On Build box · Offline");
+			expect(panel()).toHaveTextContent("Parent unavailable");
+
+			await chooseGrouping("By status");
+			await userEvent.click(result("Confirm tax rounding"));
+			expect(panel()).toHaveTextContent("Spawned by Checkout release");
+		});
+
+		it("keeps an archived manager as context until archived sessions are shown", async () => {
+			const under = (parentSessionId: string) => ({ parentSessionId });
+			render(
+				<FleetOverview
+					localWorkspaces={[workspace("project", "Project", [
+						session("lead", "Lead", "working", { kind: "orchestrator" }),
+						// Archived is what the record says, not what its pull request says.
+						session("old", "Old manager", "merged", { ...under("lead"), isTerminated: true }),
+						session("w", "Live worker", "working", under("old")),
+						session("landed", "Landed worker", "merged", { ...under("lead"), isTerminated: false }),
+					])]}
+					onOpen={vi.fn()}
+				/>,
+			);
+			const statuses = ["All3", "Needsyou0", "Readytomerge0", "Inreview0", "Working2", "Idle1"];
+			expect(await statusCounts()).toEqual(statuses);
+			const manager = fold(card("Old manager"));
+			expect(manager).toHaveTextContent("1 Working");
+			const lead = fold(card("Lead"));
+			expect(lead).toHaveTextContent("1 Working");
+			expect(lead).toHaveTextContent("1 Idle");
+			expect(lead).not.toHaveTextContent("Terminated");
+			fireEvent.click(within(lead).getByRole("button", { name: /^Expand / }));
+			fireEvent.click(within(card("Old manager")).getByRole("button", { name: /^Expand / }));
+
+			await userEvent.click(card("Old manager"));
+			expect(panel()).toBeInTheDocument();
+			expect(position()).toBeUndefined();
+			await userEvent.click(card("Live worker"));
+			expect(position()).toMatch(/ of 3$/);
+			await chooseGrouping("By status");
+			expect(results()).toEqual(["Lead", "Live worker", "Landed worker"]);
+
+			await showArchived();
+			expect(results()).toContain("Old manager");
+			expect(position()).toMatch(/ of 4$/);
+			expect(await statusCounts()).toEqual(["All4", "Needsyou0", "Readytomerge0", "Inreview0", "Working2", "Idle1", "Terminated1"]);
+			await userEvent.click(result("Old manager"));
+			expect(position()).toBe("4 of 4");
+		});
 	});
 
 	it("leaves the zoom controls and details panel out of the map menu", async () => {
