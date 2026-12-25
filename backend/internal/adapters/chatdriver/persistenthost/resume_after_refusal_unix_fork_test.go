@@ -16,6 +16,32 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/proctree"
 )
 
+func TestChangedProviderOwnerAfterOrderlyShutdown(t *testing.T) {
+	ctx := context.Background()
+	cfg := Config{SessionID: "changed-owner", DataDir: t.TempDir(), Workdir: t.TempDir(),
+		Env:  append(os.Environ(), "AO_CHAT_HOST_PROVIDER_HELPER=1"),
+		Argv: []string{os.Args[0], "-test.run=TestProviderHelper"}, Protocol: ProtocolACP, OwnershipFingerprint: "owner"}
+	first, err := ConnectOrStart(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Shutdown(context.Background(), cfg.DataDir, cfg.SessionID) })
+	_ = first.Stdin.Close()
+	if err := Shutdown(ctx, cfg.DataDir, cfg.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	cfg.OwnershipFingerprint = "different-owner"
+	next, err := ConnectOrStart(ctx, cfg)
+	if err != nil {
+		t.Fatalf("orderly shutdown blocked changed owner: %v", err)
+	}
+	t.Cleanup(func() { _ = next.Stdin.Close() })
+	d, err := readDescriptor(cfg.DataDir, cfg.SessionID)
+	if err != nil || d.OwnershipFingerprint != cfg.OwnershipFingerprint {
+		t.Fatalf("replacement descriptor = %+v, %v", d, err)
+	}
+}
+
 // A forced end that was refused leaves an agent that may still run. Starting the
 // chat again then reaches that same agent or is refused: never a second one.
 func TestStartingAChatAgainAfterARefusedForcedEndNeverStartsASecondAgent(t *testing.T) {

@@ -453,7 +453,7 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	const menuActions = projectId && !guest && (!hostId || connected) ? projectActions : undefined;
 	const emptyProjectFeedback = showProjectEmpty && !queueNeedsLane;
 	const projectControls = <ProjectBoardActions actions={projectActions} placement="header" quiet={narrow ? emptyProjectFeedback : showProjectEmpty} cloud={workspace?.kind === CLOUD_PROJECT_KIND} feedbackOnly={narrow} />;
-	const offlineStatus = <HostOfflineStatus host={savedHost} label={hostLabel ?? ""} updatedAt={workspace ? remoteProjectQuery.dataUpdatedAt : undefined} wrap={narrow} />;
+	const offlineStatus = <HostOfflineStatus host={savedHost} hostId={hostId} label={hostLabel ?? ""} updatedAt={workspace ? remoteProjectQuery.dataUpdatedAt : undefined} wrap={narrow} />;
 	const showProjectControls = projectId && (!hostId || connected);
 	const message = narrow && (hostOffline ? offlineStatus : showProjectControls && !guest && !emptyProjectFeedback && projectActions.spawnError ? projectControls : null);
 	const actions = showProjectControls ? (

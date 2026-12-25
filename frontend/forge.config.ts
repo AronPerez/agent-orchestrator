@@ -9,12 +9,10 @@ import MakerNSIS from "./makers/maker-nsis";
 import MakerDMG, { isSigningConfigured, sealDmg, verifyDmg, verifyMacArtifact } from "./makers/maker-dmg";
 import { machoHasX86_64Slice } from "./makers/macho-archs";
 import MakerAppImage from "./makers/maker-appimage";
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { BUNDLED_TMUX_VERSION } from "./scripts/tmux-version.mjs";
 import { checkMacDmgLayout } from "./scripts/build-mac-dmg.mjs";
 import { buildSwiftHelper } from "./scripts/swift-helper-cache.mjs";
 import { assertPackagingNode } from "./scripts/packaging-node-guard.mjs";
@@ -170,7 +168,6 @@ export function extraResourcesForPlatform(platform: NodeJS.Platform): string[] {
 		// macOS 26+ Liquid Glass app icon (CFBundleIconName below), precompiled
 		// from assets/brand/AO.icon by scripts/generate-brand-assets.swift.
 		...(platform === "darwin" ? ["assets/Assets.car"] : []),
-		...(platform === "darwin" || platform === "linux" ? ["tmux"] : []),
 		"assets/icon.png",
 		"assets/icon.ico",
 		"assets/trayIconTemplate.png",
@@ -349,7 +346,7 @@ const config: ForgeConfig = {
 		},
 		// Assert the native resource survived Electron Packager's copy/asar/sign
 		// pipeline. A source build succeeding is not enough: a missing extraResource
-		// would otherwise publish an app that silently fell back to machine tmux.
+		// would otherwise publish an app that breaks only when it is used.
 		postPackage: async (_forgeConfig, packageResult) => {
 			if (packageResult.platform !== "darwin" && packageResult.platform !== "linux") return;
 			for (const outputPath of packageResult.outputPaths) {
@@ -368,26 +365,6 @@ const config: ForgeConfig = {
 					if (!existsSync(cloudflared)) throw new Error(`packaged cloudflared missing from ${cloudflared}`);
 					const cloudflaredVersion = spawnSync(cloudflared, ["--version"], { encoding: "utf8", timeout: 10_000 });
 					if (cloudflaredVersion.status !== 0) throw new Error(`packaged cloudflared failed to run at ${cloudflared}: ${cloudflaredVersion.error?.message || cloudflaredVersion.stderr}`);
-				}
-				const binary = path.join(resourcesPath, "tmux", "bin", "tmux");
-				if (!existsSync(binary)) throw new Error(`packaged tmux missing from ${binary}`);
-				const version = spawnSync(binary, ["-V"], { encoding: "utf8" });
-				if (version.status !== 0 || version.stdout.trim() !== `tmux ${BUNDLED_TMUX_VERSION}`) {
-					throw new Error(`packaged tmux failed verification at ${binary}: ${version.stderr || version.stdout}`);
-				}
-				const socket = path.join(tmpdir(), `ao-tmux-smoke-${process.pid}.sock`);
-				const smoke = spawnSync(binary, ["-S", socket, "-f", "/dev/null", "new-session", "-d", "true"], {
-					encoding: "utf8",
-					timeout: 5_000,
-				});
-				try {
-					if (smoke.error || smoke.status !== 0) {
-						const detail = smoke.error?.message || smoke.stderr || smoke.stdout;
-						throw new Error(`packaged tmux could not create a session at ${binary}: ${detail}`);
-					}
-				} finally {
-					spawnSync(binary, ["-S", socket, "kill-server"], { stdio: "ignore" });
-					rmSync(socket, { force: true });
 				}
 			}
 		},

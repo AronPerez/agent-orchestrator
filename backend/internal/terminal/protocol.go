@@ -101,6 +101,8 @@ type serverMsg struct {
 	Cols  uint16 `json:"cols,omitempty"`
 	Rows  uint16 `json:"rows,omitempty"`
 	Error string `json:"error,omitempty"`
+	// InputRefused marks an "error" that dropped one write; the attachment stays open.
+	InputRefused bool `json:"inputRefused,omitempty"`
 	// ReplayBoundary on "opened" promises a "replay-end" after the attach replay.
 	ReplayBoundary bool `json:"replayBoundary,omitempty"`
 	// KeepsHidden on "opened": no restart here drops a draft in a parked terminal, so a client may park one.

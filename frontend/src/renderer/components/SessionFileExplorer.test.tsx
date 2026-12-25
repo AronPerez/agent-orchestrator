@@ -115,7 +115,7 @@ function renderWithQuery(children: ReactNode) {
 describe("SessionFileExplorer", () => {
 	beforeEach(() => {
 		window.localStorage.clear();
-		useUiStore.setState({ inspectorSessions: {} });
+		useUiStore.setState({ developerMode: false, prView: false, inspectorSessions: {} });
 		getMock.mockReset().mockResolvedValue({
 			data: {
 				sessionId: "sess-1",
@@ -577,16 +577,24 @@ describe("SessionFileExplorer", () => {
 		expect(screen.queryByRole("button", { name: "Wrap lines" })).not.toBeInTheDocument();
 	});
 
-	it("switches the diff layout directly", async () => {
+	it("switches the diff layout directly and uses View options only with the PR view", async () => {
 		window.localStorage.setItem("ao.files.diffStyle", "unified");
 		const onSplitChange = vi.fn();
-		renderWithQuery(<SessionFileExplorer onSplitChange={onSplitChange} sessionId="sess-explorer-3" />);
+		const view = renderWithQuery(<SessionFileExplorer onSplitChange={onSplitChange} sessionId="sess-explorer-3" />);
 		expect(await screen.findByTestId("review-pane")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button",{name:"Split diff view"}));
   expect(screen.getByRole("button",{name:"Unified diff view"})).toHaveAttribute("aria-pressed","true");
 
 		expect(onSplitChange).toHaveBeenCalledWith(true);
 		expect(window.localStorage.getItem("ao.files.diffStyle")).toBe("split");
+		view.unmount();
+		act(() => useUiStore.setState({ developerMode: true, prView: true }));
+		renderWithQuery(<SessionFileExplorer onSplitChange={onSplitChange} sessionId="sess-explorer-preview" />);
+		expect(await screen.findByTestId("review-pane")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Unified diff view" })).not.toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "View options" }));
+		await userEvent.click(screen.getByRole("menuitemradio", { name: "Unified" }));
+		expect(onSplitChange).toHaveBeenLastCalledWith(false);
 	});
 
 	it("collapses and expands all files with one click", async () => {

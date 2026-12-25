@@ -38,7 +38,7 @@ vi.mock("./TerminalPane", () => ({ TerminalPane: ({ session, terminalTarget, inp
 import { baseUrlForHost, connectHost, disconnectHost } from "../lib/host-clients";
 import { conversationConfigOptionsQueryKey, conversationQueryKey, refreshRemoteConversationOnce } from "../hooks/useConversation";
 import { reviewerConversationQueryKey } from "../hooks/useReviewerConversation";
-import { remoteWorkspaceQueryKey } from "../hooks/useWorkspaceQuery";
+import { remoteWorkspaceQueryKey, workspaceQueryKey } from "../hooks/useWorkspaceQuery";
 import { shellTerminalsQueryKey, shellTerminalsQueryKeyForHost } from "../hooks/useShellTerminals";
 import { agentReadiness } from "../test/agent-readiness-fixtures";
 import { SessionView } from "./SessionView";
@@ -60,7 +60,7 @@ function conversationBody(body: Record<string, unknown> = {}) {
 
 afterEach(async () => {
 	setChatDraftBoundary(sessionUiKey("session-1", "box-a"), "queued-edit", undefined);
-	useUiStore.setState({ inspectorSessions: {} });
+	useUiStore.setState({ developerMode: false, prView: false, inspectorSessions: {} });
 	await disconnectHost("box-a");
 	await disconnectHost("box-b");
 	vi.unstubAllGlobals();
@@ -781,6 +781,7 @@ it("resolves an approval and interrupts Box B despite equal IDs on Box A and loc
 });
 
 it("shows a normal inspector and reads its changed files from the remote host only", async () => {
+	useUiStore.setState({ developerMode: true, prView: true });
 	HTMLElement.prototype.scrollTo = vi.fn();
 	const requests: string[] = [];
 	localGet.mockReset();
@@ -808,6 +809,7 @@ it("shows a normal inspector and reads its changed files from the remote host on
 	}));
 	await connectHost("http://box-a:3001");
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	queryClient.setQueryData(workspaceQueryKey, []);
 	renderRemoteSession(queryClient);
 	await userEvent.click(await screen.findByRole("button", { name: "Open inspector panel" }));
 	expect(await screen.findByRole("complementary", { name: "Session inspector" })).toBeInTheDocument();
@@ -820,11 +822,12 @@ it("shows a normal inspector and reads its changed files from the remote host on
 	expect(inspector.style.getPropertyValue("--ao-inspector-w")).toBe(`${initialWidth + 100}px`);
 	await screen.findByRole("combobox", { name: "Message the agent" });
 	expect(screen.getByText("Box A")).toBeInTheDocument();
-	expect(screen.getByRole("link", { name: "Open PR #42" })).toHaveAttribute("href", "https://github.com/acme/app/pull/42");
+	expect(screen.getByRole("button", { name: /^PR #42.*Fix login/ })).toBeInTheDocument();
 	await userEvent.click(await screen.findByTestId("inspector-add-tab"));
 	await userEvent.click(await screen.findByTestId("inspector-launcher-item-files"));
 	expect(await screen.findByRole("region", { name: "Session files" })).toBeInTheDocument();
-	await userEvent.click(await screen.findByRole("button", { name: "Open full file" }));
+	await userEvent.click(await screen.findByRole("button", { name: "More actions" }));
+	await userEvent.click(await screen.findByRole("menuitem", { name: "Open full file" }));
 	expect(screen.getByRole("tab", { name: "page.tsx" })).toBeInTheDocument();
 	expect(screen.getByTestId("session-file-workspace")).toBeInTheDocument();
 	await userEvent.click(screen.getByRole("button", { name: "Maximize" }));
@@ -1038,7 +1041,9 @@ it("opens a TUI host file in a shared center tab and renames on that host", asyn
 		return Response.json({});
 	}));
 	await connectHost("http://box-a:3001");
-	renderRemoteSession(new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	queryClient.setQueryData(workspaceQueryKey, []);
+	renderRemoteSession(queryClient);
 	expect(await screen.findByTestId("remote-terminal-base")).toHaveTextContent("http://127.0.0.1:4000");
 	await userEvent.click(screen.getByRole("button", { name: "Open inspector panel" }));
 	await userEvent.click(await screen.findByTestId("inspector-add-tab"));
@@ -1423,8 +1428,10 @@ it("opens a shell tab on Box B without attaching a local or Box A terminal", asy
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 	queryClient.setQueryData(shellTerminalsQueryKey, "local-sentinel");
 	queryClient.setQueryData(shellTerminalsQueryKeyForHost("box-a"), "box-a-sentinel");
+	queryClient.setQueryData(workspaceQueryKey, []);
 	renderRemoteSession(queryClient, "box-b");
-	await userEvent.click(await screen.findByRole("button", { name: "New terminal" }));
+	await userEvent.click(await screen.findByRole("button", { name: "New tab" }));
+	await userEvent.click(await screen.findByRole("menuitem", { name: "New terminal" }));
 	await waitFor(() => expect(shellPosts).toEqual(["http://127.0.0.1:4001/api/v1/shell-terminals"]));
 	const shellPane = await screen.findByTestId("chat-shell-terminal");
 	expect(within(shellPane).getByTestId("remote-terminal-base")).toHaveAttribute("data-host-id", "box-b");

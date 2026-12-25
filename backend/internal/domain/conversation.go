@@ -636,6 +636,10 @@ type ConversationTurn struct {
 	// DeliveredWithTurnID is the turn that carried this turn's message, set when
 	// it was batched with another or sent into a running turn. Not on the wire.
 	DeliveredWithTurnID string `json:"-"`
+	// Model and ReasoningEffort record what the turn was dispatched with so
+	// pending changes during active execution stay distinct from what is running.
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 	// ProviderInputText identifies a combined native prompt during history replay.
 	// The public transcript continues to use the individual message rows.
 	ProviderInputText string `json:"-"`

@@ -17,6 +17,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
 // maxDisplayNameLen caps the sidebar label set by `--name`. Mirrored by the
@@ -27,34 +29,35 @@ const (
 )
 
 type spawnOptions struct {
-	project         string
-	standalone      bool
-	harness         string
-	kind            string
-	mode            string
-	branch          string
-	baseBranch      string
-	prompt          string
-	goal            string
-	timebox         string
-	issue           string
-	name            string
-	model           string
-	output          string
-	effort          string
-	permission      string
-	account         string
-	claimPR         string
-	noTakeover      bool
-	review          bool
-	planFirst       bool
-	queue           bool
-	queueIfFull     bool
-	priority        string
-	requestID       string
-	skipAgentCheck  bool
-	json            bool
-	trackerProvider string
+	project          string
+	standalone       bool
+	harness          string
+	kind             string
+	mode             string
+	branch           string
+	baseBranch       string
+	prompt           string
+	goal             string
+	timebox          string
+	issue            string
+	name             string
+	model            string
+	output           string
+	effort           string
+	permission       string
+	account          string
+	claimPR          string
+	noTakeover       bool
+	review           bool
+	planFirst        bool
+	queue            bool
+	queueIfFull      bool
+	priority         string
+	requestID        string
+	skipAgentCheck   bool
+	json             bool
+	trackerProvider  string
+	temporaryBrowser bool
 	// removedRepo catches the removed --repo flag, so using it is a clear
 	// usage error rather than an unknown flag.
 	removedRepo []string
@@ -86,6 +89,7 @@ type spawnRequest struct {
 	DisplayName         string `json:"displayName"`
 	DisplayNameExplicit bool   `json:"displayNameExplicit,omitempty"`
 	TerminateOnPRMerge  *bool  `json:"terminateOnPrMerge,omitempty"`
+	BrowserTemporary    bool   `json:"browserTemporary,omitempty"`
 	// Async publishes a Chat session as starting, with its prompt queued, before
 	// the worktree and agent are up, as the desktop's new task does. The CLI
 	// then waits for the start to settle so failures still reach the caller.
@@ -244,6 +248,7 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				opts.project = project.ID
 			}
 
+			namedHarness := strings.TrimSpace(opts.harness)
 			opts.harness = resolveSpawnHarness(opts.harness, opts.kind, project)
 
 			if isScratchProject(project) {
@@ -262,6 +267,9 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				if err := ctx.preflightSpawnAgentAuth(cmd.Context(), cmd, opts.harness); err != nil {
 					return err
 				}
+			}
+			if namedHarness == "" && domain.OtherOpenCode(domain.AgentHarness(opts.harness)) != "" {
+				opts.harness = ""
 			}
 			claimRef := ""
 			if opts.claimPR != "" {
@@ -306,6 +314,7 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				PlanFirst:           opts.planFirst,
 				DisplayName:         name,
 				DisplayNameExplicit: true,
+				BrowserTemporary:    opts.temporaryBrowser,
 				Async:               !opts.standalone,
 			}
 			if opts.requestID != "" {
@@ -422,6 +431,7 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 	f.StringVar(&opts.claimPR, "claim-pr", "", "Claim PR ownership metadata only for the spawned session; does not check out the PR branch")
 	f.BoolVar(&opts.noTakeover, "no-takeover", false, "Refuse if another active session owns the claimed PR (requires --claim-pr)")
 	f.BoolVar(&opts.review, "review", false, "Claim the PR to review it, not work on it: start with automatic CI and review-comment fixing and native auto-review off; implies --no-takeover (requires --claim-pr)")
+	f.BoolVar(&opts.temporaryBrowser, "temporary-browser", false, "Start the session's browser signed out and separate from every other session; its data is cleared when the session ends")
 	f.BoolVar(&opts.skipAgentCheck, "skip-agent-check", false, "Skip CLI readiness warnings (the daemon still validates launch readiness)")
 	f.BoolVar(&opts.queue, "queue", false, "Queue a project worker for the backlog scheduler")
 	f.BoolVar(&opts.queueIfFull, "queue-if-full", false, "Start a project worker when it has a free backlog slot and is next in order, or leave it queued")

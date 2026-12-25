@@ -97,7 +97,7 @@ func (m *Manager) beginAsyncChatSpawn(ctx context.Context, in asyncChatSpawn) (d
 		}
 	}
 	if in.prompt != "" {
-		if _, err := m.chat.QueueChatPrompt(withBriefSender(ctx, in.cfg), id, in.prompt, ""); err != nil {
+		if _, err := m.chat.QueueChatPrompt(withBriefSender(ctx, in.cfg), id, in.prompt, automationPromptSender(in.cfg)); err != nil {
 			rollback()
 			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnDeliverPrompt, err)
 		}

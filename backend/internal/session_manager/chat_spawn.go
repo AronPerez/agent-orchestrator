@@ -47,7 +47,7 @@ type ChatLauncher interface {
 	// StartChatTurn delivers the initial prompt as a normal turn. There is no
 	// paste-and-Enter equivalent in chat mode: the provider either accepts the
 	// turn or reports why.
-	StartChatTurn(ctx context.Context, id domain.SessionID, text string, beforeSend func() error) (string, error)
+	StartChatTurn(ctx context.Context, id domain.SessionID, text string, sender ports.PromptSender, beforeSend func() error) (string, error)
 	// RelaySessionChatTurn preserves delivery identity, authorship, and acceptance
 	// time. A durable clientMessageID makes queued retries idempotent.
 	RelaySessionChatTurn(ctx context.Context, id domain.SessionID, text, clientMessageID string, options ports.MessageDeliveryOptions) (string, error)
@@ -60,8 +60,7 @@ type ChatLauncher interface {
 	// QueueChatPrompt records the opening prompt as a queued turn instead of
 	// sending it. An asynchronous spawn has no controller yet; DrainChatQueue
 	// delivers this turn, and anything the user typed after it, in order.
-	// sender is the session whose agent wrote it, or empty.
-	QueueChatPrompt(ctx context.Context, id domain.SessionID, text string, sender domain.SessionID) (string, error)
+	QueueChatPrompt(ctx context.Context, id domain.SessionID, text string, sender ports.PromptSender) (string, error)
 	// DrainChatQueue dispatches what accumulated while the session had no
 	// controller.
 	DrainChatQueue(ctx context.Context, id domain.SessionID) error
@@ -525,7 +524,7 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 		if in.cfg.TrackerIntakeLimits != nil {
 			beforeSend = func() error { return m.markTrackerIntakeDeliveryPossible(ctx, id) }
 		}
-		if _, err := m.chat.StartChatTurn(withBriefSender(ctx, in.cfg), id, in.prompt, beforeSend); err != nil {
+		if _, err := m.chat.StartChatTurn(withBriefSender(ctx, in.cfg), id, in.prompt, openingPromptSender(in.cfg, in.record), beforeSend); err != nil {
 			if in.cfg.TrackerIntakeLimits != nil {
 				reservation, pending, recoveryErr := m.store.GetPendingTrackerIntakeRecovery(ctx, id)
 				if recoveryErr != nil || (pending && reservation.DeliveryPossible) {
@@ -566,6 +565,24 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 	}
 
 	return m.getRecord(ctx, id)
+}
+
+// openingPromptSender is who wrote a spawn's opening prompt: its automation or the
+// parent that started it, unless the prompt continues a moved or forked conversation.
+func openingPromptSender(cfg ports.SpawnConfig, rec domain.SessionRecord) ports.PromptSender {
+	if cfg.Transfer != nil || cfg.MovedHere || cfg.Fork != nil {
+		return ports.PromptSender{}
+	}
+	sender := automationPromptSender(cfg)
+	sender.SessionID = rec.ParentSessionID
+	return sender
+}
+
+func automationPromptSender(cfg ports.SpawnConfig) ports.PromptSender {
+	if cfg.AutomationRunID == nil {
+		return ports.PromptSender{}
+	}
+	return ports.PromptSender{AutomationRunID: *cfg.AutomationRunID, AutomationName: cfg.DisplayName}
 }
 
 // SetAOMCP configures the loopback Streamable HTTP MCP endpoint for the built-in "ao" tool server.
@@ -996,6 +1013,15 @@ func (m *Manager) resumeChatControllerWithWorkspace(
 	if m.chat == nil {
 		return RestoreResult{}, errors.Errorf("%s %s: %w: chat mode is not available in this build",
 			operation, rec.ID, ports.ErrChatUnsupported)
+	}
+	if !reconnectOnly {
+		moved, releaseMove, err := m.moveToOpenCode2(ctx, operation, rec, project, ws.Path)
+		if err != nil {
+			return RestoreResult{}, err
+		}
+		defer releaseMove()
+		prepareRestoredWorkspace = prepareRestoredWorkspace || moved.Harness != rec.Harness
+		rec = moved
 	}
 	// Recorded only once the controller is live: a failed resume keeps the account.
 	commitComputerLogin, releaseComputerLogin := m.beginImportedComputerLogin(ctx, rec)

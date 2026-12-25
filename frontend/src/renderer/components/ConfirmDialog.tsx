@@ -85,6 +85,7 @@ export function ConfirmDialog({
 	return (
 		<Dialog open={open} onOpenChange={(next) => { if (busy && !next) return; onOpenChange(next); }}>
 			<DialogContent
+				{...(description ? {} : { "aria-describedby": undefined })}
 				aria-busy={busy || undefined}
 				data-dialog-layout="confirm"
 				showCloseButton={false}
@@ -116,9 +117,9 @@ export function ConfirmDialog({
 
 				<div ref={setHeader} data-slot="dialog-header" data-dialog-header="" tabIndex={scrollableHeader && headerOverflows ? 0 : undefined} className={cn(settingsDialogHeaderClass, "border-b-0 p-5", scrollableHeader && "min-h-0 shrink overflow-y-auto settings-thin-scrollbar focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring")}>
 					<DialogTitle className={cn("settings-dialog-title text-base", scrollableHeader && "wrap-anywhere")}>{title}</DialogTitle>
-					<DialogDescription asChild>
+					{description ? <DialogDescription asChild>
 						<div className="text-control leading-5 text-settings-muted">{description}</div>
-					</DialogDescription>
+					</DialogDescription> : null}
 				</div>
 
 				{children ? <div data-slot="dialog-body" className={cn(settingsDialogBodyClass, "px-5 pt-0 pb-3")}>{children}</div> : null}
