@@ -2,10 +2,16 @@ package sessionmanager
 
 import (
 	"context"
+	"maps"
+	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/localshell"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/orchestratorv2"
 )
 
 const usersPrompt = "Deploy on Fridays only, and keep your project's board tidy."
@@ -164,4 +170,55 @@ func TestV2WorkerOfAWorkerKeepsTheHandoffItsReportsHave(t *testing.T) {
 			t.Errorf("V2 handoff is missing %q in:%s", want, got)
 		}
 	}
+}
+
+func TestTheCommandPolicyAllowsEveryCommandTheV2TextNames(t *testing.T) {
+	guide, err := os.ReadFile("../skillassets/using-ao/orchestrator-v2.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := buildSystemPromptText(systemPromptConfig{
+		Role: sessionPromptRoleOrchestrator, V2: true,
+		Project: promptProject{ID: "mer", Name: "Mercury", Autonomy: domain.AutonomyConfig{Mode: domain.AutonomyOn}},
+	})
+	// The guide's table escapes its pipes.
+	text := prompt + "\n" + orchestratorv2.LocalWakeEnding + "\n" + strings.ReplaceAll(string(guide), `\|`, "|")
+	named := map[string]bool{}
+	for _, span := range regexp.MustCompile("`(ao [^`\n]+)`").FindAllStringSubmatch(text, -1) {
+		if strings.HasPrefix(span[1], "ao <") {
+			continue // any command, as in ao <command> --help
+		}
+		for _, command := range spelledOut(span[1]) {
+			named[command] = true
+			if reason := (localshell.Policy{}).Command(command, ""); reason != "" {
+				t.Errorf("the text names %q, which is refused: %s", command, reason)
+			}
+		}
+	}
+	// Proof that the commands this text depends on were among those checked.
+	commands := slices.Collect(maps.Keys(named))
+	for _, want := range []string{"ao task ls", "ao task bump", "ao task rm", "ao spawn --queue-if-full", "ao decision raise", "ao decision decide"} {
+		if !slices.ContainsFunc(commands, func(command string) bool { return strings.HasPrefix(command, want) }) {
+			t.Errorf("the V2 text no longer names %q", want)
+		}
+	}
+}
+
+var commandPlaceholder = regexp.MustCompile(`<[^<>]*>`)
+
+// spelledOut turns a command as the text writes it into commands a shell could run: each placeholder gets a value,
+// and a choice of words such as add|list becomes one command each.
+func spelledOut(command string) []string {
+	command = commandPlaceholder.ReplaceAllString(command, "x")
+	for _, field := range strings.Fields(command) {
+		if !strings.Contains(field, "|") {
+			continue
+		}
+		var commands []string
+		for _, choice := range strings.Split(field, "|") {
+			commands = append(commands, spelledOut(strings.Replace(command, field, choice, 1))...)
+		}
+		return commands
+	}
+	return []string{command}
 }
