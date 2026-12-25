@@ -84,9 +84,10 @@ watch more or all of their PRs; a new objective starts again at 5.
 ### ao orchestrator pause / unpause
 
 Shorthand for `ao orchestrator set-config <id> --paused true|false`. While
-paused, nothing wakes the orchestrator except the user's messages, which still
-bring waiting reports along. Pausing takes effect at once, without a restart, so
-the `orchestrator.yaml` in the orchestrator's prompt can be older.
+paused, nothing wakes the orchestrator except messages. Only what the user writes
+in its chat brings waiting reports along; a message from a session or an
+automation does not. Pausing takes effect at once, without a restart, so the
+`orchestrator.yaml` in the orchestrator's prompt can be older.
 
 Nothing held is lost:
 
@@ -166,6 +167,6 @@ ao orchestrator ls --json
 # Replace your rules and wake on every done report
 ao orchestrator set-config my-orch --orchestrator-rules "<text>" --done-reports wake
 
-# Hold every wake until unpaused
+# Hold every wake except messages until unpaused
 ao orchestrator pause my-orch
 ```

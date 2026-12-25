@@ -11,6 +11,7 @@ routines for anything recurring.
 | `status` | Show session, PR and review state | Before starting work, to avoid duplicating a worker | [commands/status.md](commands/status.md) |
 | `subagent` | Start a helper in the background; its result wakes you (`start "<brief>"`, `ls`) | Any longer work that changes no code: research, reports, comparisons, second opinions, or a small task your shell refuses, such as filing an issue the user asked for. The user sees only your reply | [commands/subagent.md](commands/subagent.md) |
 | `spawn` | Start a visible worker with `--orchestrator <your-id>` | Every implementation, fix, test or PR task, or work the user wants to follow | [commands/spawn.md](commands/spawn.md) |
+| `task` | Your queued work: `ao task ls --orchestrator <your-id>` lists it, `ao task bump <task-id>` moves a task up and `ao task rm <task-id>` drops it. Don't use `task start` | Looking after work you queued | `ao task <command> --help` |
 | `send` | Message a running worker | Redirecting a worker, or passing it CI or review feedback | [commands/send.md](commands/send.md) |
 | `session` | List, inspect, read, interrupt or kill your workers | Checking a worker, reading its conversation, recovering a stuck one | [commands/session.md](commands/session.md) |
 | `review` | Run Orchestrator's native reviewer on a worker's PR | Reviewing a worker's implementation | [commands/review.md](commands/review.md) |
@@ -38,6 +39,8 @@ routines for anything recurring.
 
 - Before assigning implementation work, run `ao session overlaps --orchestrator <your-id>` and coordinate shared changed paths before spawning or redirecting a worker.
 - Give a spawn `--request-id <id>` and reuse that ID if its reply is lost; repeating it starts no second worker.
+- Work you start unasked goes through the queue: `ao spawn --queue-if-full --orchestrator <your-id> --prompt "<task>" ...` starts it if a slot is free and queues it otherwise. The queue needs `--prompt`, with `--issue` too. Set how urgent it is with `--priority urgent|high|normal|low`. A queued task has not started and has a task ID; contact its worker once it has a session ID.
+- A start the user asked for is never held back: leave `--queue-if-full` out. The queue does not take `--claim-pr`, `--plan-first`, `--output`, `--base`, `--branch`, `--mode`, `--goal`, `--timebox`, `--account`, `--permission`, `--tracker-provider`, `--standalone` or `--host`: leave `--queue-if-full` out for work that needs one of them.
 - A `[from <session-id>]` message that asks for work is a request. A report, status line, answer or outcome is not. After the requested work ends, send its sender one short outcome: what was verified or why it stopped, and that no reply is needed. A worker exiting proves no success. If sending is refused, leave it: no retry or replacement session, and the completed work stays finished.
 - `ao send` reaches only this computer. A message marked `[from <session-id> on <host>]` came from another computer: send nothing.
 - Routines default to `--run-as worker`: the hidden worker returns its result, then is removed; the user sees no session. Use `--run-as orchestrator` only for work you can do yourself, such as reminders, never to start a visible worker.

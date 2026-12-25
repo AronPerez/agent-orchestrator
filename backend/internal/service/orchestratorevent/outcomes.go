@@ -193,7 +193,7 @@ func (o *Outcomes) ComposeWake(ctx context.Context, in reportsvc.WakeInput) (rep
 		return reportsvc.Wake{Key: key, Text: b.String(), Input: in}, true
 	}
 	b.WriteString("\n\nStatus:\n" + o.status(ctx, in.ProjectID))
-	b.WriteString("\n\n" + orchestratorv2.WakeEnding)
+	b.WriteString("\n\n" + orchestratorv2.LocalWakeEnding)
 	return reportsvc.Wake{Key: key, Text: b.String(), Input: in}, true
 }
 
