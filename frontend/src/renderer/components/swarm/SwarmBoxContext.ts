@@ -1,4 +1,5 @@
-import { createContext, type RefObject, type ReactNode } from "react";
+import { createContext, type ReactNode, type RefObject } from "react";
+import type { Swarm } from "./swarm-record";
 import type { SwarmWorker } from "./swarm-request";
 
 /** A goal sent from a chat, as that chat shows it. */
@@ -13,6 +14,8 @@ export type SwarmCardView = {
 	createdAt: string;
 	/** The newest row of the chat at Send; the card stands after it. */
 	afterSequence?: number;
+	/** How the swarm record says it stands, once the service has the goal. */
+	footer?: ReactNode;
 };
 
 /** A message box's Swarm mode. While it is on, Send hands the box to the project's orchestrator. */
@@ -41,6 +44,10 @@ export type SwarmBox = {
 	/** A row has no task yet, or the orchestrator cannot take a swarm. */
 	sendOff: boolean;
 	cards: SwarmCardView[];
+	/** The answers of settled swarms this chat started, from the swarm record. */
+	results?: { swarm: Swarm; hostId?: string }[];
+	/** The message box's way to this chat's swarm. */
+	entry?: ReactNode;
 	retry: () => void;
 	discard: () => void;
 	undo: () => void;
@@ -53,7 +60,7 @@ export type SwarmBox = {
 export const SwarmBoxContext = createContext<SwarmBox | undefined>(undefined);
 
 /** Set by that message box for its own settings and menu, where Plan mode is chosen. */
-export const SwarmModeContext = createContext<(Pick<SwarmBox, "on" | "turnOff"> & {
+export const SwarmModeContext = createContext<(Pick<SwarmBox, "on" | "turnOff" | "entry"> & {
 	/** Put there by the settings row while Plan is on, for Start swarm to switch it off. */
 	leavePlan: RefObject<(() => void) | undefined>;
 }) | undefined>(undefined);

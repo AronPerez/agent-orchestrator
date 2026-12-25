@@ -23,6 +23,7 @@ import type { SessionInterfaceTransitionStatus } from "../hooks/useSessionInterf
 import { conversationQueryKey } from "../hooks/useConversation";
 import type { BrowserTabsState } from "../../main/browser-view-host";
 import type { ObservedBrowserAgentActivity } from "../hooks/useBrowserView";
+import { useSwarmStore } from "./swarm/swarm-request";
 import { inspectorIsOpen, rememberedFileDisplayMode, useUiStore, type InspectorView } from "../stores/ui-store";
 import { useTerminalResetStore } from "../stores/terminal-reset-store";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
@@ -269,13 +270,15 @@ vi.mock("../hooks/useSessionInterfaceTransition", async (importOriginal) => ({
 	}),
 }));
 
+const { swarmRecords } = vi.hoisted(() => ({ swarmRecords: [] as unknown[] }));
+
 vi.mock("../lib/api-client", () => ({
 	apiClient: {
 		// The move banner reads the agent's ask to move, and a chat reads its swarm;
 		// the queued answers are for the reviews.
 		GET: vi.fn((path: string, ...args: unknown[]) => {
 			if (path.endsWith("/move-request")) return Promise.resolve({ error: { code: "NO_MOVE_REQUEST" } });
-			if (path === "/api/v1/swarms") return Promise.resolve({ data: { swarms: [] } });
+			if (path === "/api/v1/swarms") return Promise.resolve({ data: { swarms: swarmRecords } });
 			return reviewGetMock(path, ...args);
 		}),
 		POST: vi.fn((path: string, ...args: unknown[]) =>
@@ -6507,6 +6510,26 @@ describe("SessionView", () => {
 			expect(screen.queryByTestId("session-file-workspace")).not.toBeInTheDocument();
 		} finally {
 			delete worker.artifactFiles;
+		}
+	});
+
+	it("opens the Swarm panel once a swarm started here has its first worker", async () => {
+		workerSession("sess-1").mode = "chat";
+		// The panel was closed earlier: the remembered view alone is not "open".
+		useUiStore.setState({ inspectorSessions: { "sess-1": { isOpen: false, view: "swarm" } } });
+		useSwarmStore.setState({ awaited: { "sess-1": "ao-task-1" } });
+		swarmRecords.push({
+			id: "sw1", projectId: "proj-1", clientMessageId: "ao-task-1", goal: "Tidy the settings page", state: "open",
+			recipientSessionId: "sess-orch", sentToSessionId: "sess-orch", startedInSessionId: "sess-1", turnId: "turn-1",
+			requestedAt: "2026-06-10T00:00:00Z", workers: [{ sessionId: "w1", name: "Keyboard review", agent: "codex", state: "working" }],
+		});
+		try {
+			render(<SessionView sessionId="sess-1" />);
+
+			await waitFor(() => expect(inspectorOpen("sess-1")).toBe(true));
+			expect(useUiStore.getState().inspectorSessions["sess-1"]?.view).toBe("swarm");
+		} finally {
+			swarmRecords.length = 0;
 		}
 	});
 

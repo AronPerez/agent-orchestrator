@@ -17,22 +17,12 @@ import type { WorkspaceSession } from "../../types/workspace";
 import { AgentAvatar } from "../AgentAvatar";
 import { cardQuestions } from "../chat/BotQuestionCard";
 import { approvalWording } from "../chat/ChatTimelineItems";
-import { stagedAttachmentParts } from "../chat/messageAttachments";
 import { SessionMarkerIcon } from "../SessionMarkerGlyph";
 import { SessionOpenQuestions } from "../SessionOpenQuestions";
 import { Button } from "../ui/button";
 import { Pressable } from "../ui/pressable";
-import type { Swarm, SwarmPanelState, SwarmQuestion, SwarmWorkerRow, SwarmWorkerStateWord } from "./swarm-record";
+import { recordedGoal, type Swarm, type SwarmPanelState, type SwarmQuestion, type SwarmWorkerRow, type SwarmWorkerStateWord } from "./swarm-record";
 import { swarmPageKey, useSwarmStatus } from "./useSwarmRecords";
-
-// What the app appends to a goal for the orchestrator's agent. It is not part of the person's goal.
-const REQUESTED_WORKERS = "\n\nRequested workers (you may change them):";
-
-const goalText = (goal: string) => {
-	const body = stagedAttachmentParts(goal).body;
-	const at = body.indexOf(REQUESTED_WORKERS);
-	return (at < 0 ? body : body.slice(0, at)).trim();
-};
 
 const STATE_KEYS = {
 	inProgress: "swarm.state.inProgress",
@@ -174,7 +164,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: { swarm: Swarm; host
 	const navigate = useNavigate();
 	const { sessions, rows, state, questions, callers } = useSwarmStatus(swarm, hostId);
 	const open = (sessionId: string) => void navigate(sessionNavigateTarget(swarm.projectId, sessionId, hostId ?? LOCAL_HOST));
-	const goal = goalText(swarm.goal);
+	const goal = recordedGoal(swarm.goal).text;
 	const failure = state === "failed" || state === "stopped";
 	const reason = !failure ? undefined : swarm.reasonCode === "goal_session_deleted" ? t("swarm.worker.sessionDeleted") : swarm.reason;
 	return (

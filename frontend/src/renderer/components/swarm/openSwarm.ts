@@ -1,0 +1,67 @@
+import { useEffect } from "react";
+import { clientForSessionHost } from "../../lib/host-clients";
+import { sessionUiKey, type HostId } from "../../lib/hosts";
+import { panelTabId } from "../../lib/dock-panels";
+import { activatePRTab, isPRTabOpen } from "../../lib/pr-tabs";
+import { requestSessionSearchReveal } from "../../lib/session-search-reveal";
+import { useUiStore } from "../../stores/ui-store";
+import type { Swarm } from "./swarm-record";
+import { forgetAwaitedSwarm, useSwarmStore } from "./swarm-request";
+
+/** The chat row that holds a swarm's answer, where the chat did not get the goal itself. */
+export const swarmResultId = (swarmId: string) => `swarm-result:${swarmId}`;
+
+/** Brings a chat's swarm panel forward. It starts nothing. */
+export function openSwarmPanel(sessionKey: string) {
+	// Opened now, so it does not open again by itself.
+	forgetAwaitedSwarm(sessionKey);
+	const tab = panelTabId("swarm");
+	if (isPRTabOpen(sessionKey, tab)) {
+		activatePRTab(sessionKey, tab);
+		return;
+	}
+	useUiStore.getState().openInspectorTab(sessionKey, "swarm");
+	useUiStore.getState().setInspectorOpen(sessionKey, true);
+}
+
+/** The orchestrator's answer to the goal, read back from the newest messages until the chat is older than the goal. */
+async function findAnswer(swarm: Swarm, sessionId: string, hostId?: HostId): Promise<string | undefined> {
+	const asked = Date.parse(swarm.requestedAt);
+	for (let beforeSequence: number | undefined; ; ) {
+		const { data } = await clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/conversation", {
+			params: { path: { sessionId }, query: { limit: 200, beforeSequence } },
+		});
+		if (!data) return undefined;
+		const answer = data.messages.findLast((message) => message.turnId === swarm.turnId && message.role === "assistant");
+		if (answer) return answer.id;
+		const older = data.oldestSequence;
+		// Also stops a chat that would hand out the same page again.
+		const further = data.hasMoreBefore && older !== undefined && (beforeSequence === undefined || older < beforeSequence);
+		if (!further || data.messages.some((message) => Date.parse(message.createdAt) < asked)) return undefined;
+		beforeSequence = older;
+	}
+}
+
+/** Takes the chat the person is in to the answer of a settled swarm; the panel where the answer cannot be found. */
+export async function viewSwarmResult(swarm: Swarm, sessionId: string, hostId?: HostId) {
+	const sessionKey = sessionUiKey(sessionId, hostId);
+	// The chat that got the goal has the answer as a message of its own.
+	const ownMessage = sessionId === swarm.recipientSessionId || sessionId === swarm.sentToSessionId;
+	const messageId = ownMessage ? await findAnswer(swarm, sessionId, hostId).catch(() => undefined) : swarmResultId(swarm.id);
+	if (messageId) requestSessionSearchReveal(sessionKey, { messageId, text: "" });
+	else openSwarmPanel(sessionKey);
+}
+
+/**
+ * Opens the panel once for a swarm started in this window, when its first worker
+ * shows. Leaving the chat first, or opening the panel first, gives that up.
+ */
+export function useOpenSwarmPanelOnFirstWorker(swarm: Swarm | undefined, sessionKey: string, showingSwarm: boolean) {
+	const awaited = useSwarmStore((state) => state.awaited[sessionKey]);
+	const arrived = Boolean(awaited && swarm?.clientMessageId === awaited && swarm.workers.length > 0);
+	useEffect(() => {
+		if (arrived) openSwarmPanel(sessionKey);
+		else if (showingSwarm) forgetAwaitedSwarm(sessionKey);
+	}, [arrived, showingSwarm, sessionKey]);
+	useEffect(() => () => forgetAwaitedSwarm(sessionKey), [sessionKey]);
+}

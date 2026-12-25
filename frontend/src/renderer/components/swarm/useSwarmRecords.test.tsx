@@ -68,7 +68,8 @@ describe("useChatSwarm", () => {
 		await waitFor(() => expect(result.current.swarm?.id).toBe("sw1"));
 		expect(reads[0]).toEqual({ path: "/api/v1/swarms", query: { projectId: "storefront", sessionId: "chat", limit: 200, state: "open" } });
 		await wait(11_000);
-		expect(reads).toHaveLength(3);
+		// Each reading is two: the open swarms, then the newest page.
+		expect(reads).toHaveLength(6);
 	});
 
 	it("reads a chat with no live swarm again every half minute, so a new or retried goal shows", async () => {
@@ -92,7 +93,7 @@ describe("useChatSwarm", () => {
 		const { result } = read();
 
 		await waitFor(() => expect(result.current.swarm?.id).toBe("sw1"));
-		expect(reads.map((r) => (r.query as { cursor?: string }).cursor)).toEqual([undefined, "two"]);
+		expect(reads.map((r) => (r.query as { cursor?: string }).cursor)).toEqual([undefined, "two", undefined, "two"]);
 	});
 
 	it("stops after five pages of each read", async () => {
@@ -111,7 +112,7 @@ describe("useChatSwarm", () => {
 		const { result } = read();
 
 		await waitFor(() => expect(result.current.swarm?.id).toBe("sw1"));
-		expect(reads).toHaveLength(1);
+		expect(reads).toHaveLength(2);
 	});
 
 	it("shows the newest settled swarm of a chat with none open", async () => {

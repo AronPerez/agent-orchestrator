@@ -1,6 +1,9 @@
 import type { components } from "../../../api/schema";
+import { AGENT_LABELS } from "../../lib/agent-options";
 import { isAgentActivityWorking, sessionNeedsInput } from "../../lib/session-presentation";
 import type { WorkspaceSession } from "../../types/workspace";
+import { stagedAttachmentParts } from "../chat/messageAttachments";
+import { REQUESTED_WORKERS_HEADING } from "./swarm-request";
 
 // What the service's swarm record and the app's own session reads say about a
 // swarm. The record supplies the goal, the workers and how they ended; whether
@@ -171,4 +174,26 @@ export function pendingSwarmQuestions(swarm: Swarm, pages: Map<string, Conversat
 			)
 			.map((activity) => ({ sessionId, activity }));
 	});
+}
+
+const agentId = (label: string) => Object.entries(AGENT_LABELS).find(([, known]) => known === label)?.[0] ?? label;
+
+/** A recorded goal as the person wrote it, and the workers they asked for. */
+export function recordedGoal(goal: string): { text: string; workers: { agent: string; task: string }[] } {
+	const body = stagedAttachmentParts(goal).body;
+	const at = body.lastIndexOf(`\n\n${REQUESTED_WORKERS_HEADING}\n`);
+	if (at < 0) return { text: body.trim(), workers: [] };
+	// One numbered line a worker; a task's further lines are indented.
+	const list = body.slice(at).trim().slice(REQUESTED_WORKERS_HEADING.length + 1).split(/\n(?=\d+\. )/);
+	const workers = list.flatMap((line) => {
+		const found = /^\d+\. ([^:]+): ([\s\S]*)$/.exec(line);
+		return found ? [{ agent: agentId(found[1]!), task: found[2]!.replace(/\n {3}/g, "\n") }] : [];
+	});
+	return { text: body.slice(0, at).trim(), workers };
+}
+
+/** What a settled swarm has to say in the chat. */
+export function swarmAnswer(swarm: Swarm): string | undefined {
+	if (swarm.state === "done") return swarm.result || undefined;
+	return swarm.state === "failed" ? swarm.result || swarm.reason || undefined : undefined;
 }

@@ -870,7 +870,7 @@ export const ChatComposer = memo(function ChatComposer({
 	const swarmBox = useContext(SwarmBoxContext);
 	const swarm = swarmBox && swarmBox.draftSessionId === draftSessionId ? swarmBox : undefined;
 	const leavePlan = useRef<() => void>(undefined);
-	const swarmMode = useMemo(() => swarm && { on: swarm.on, turnOff: swarm.turnOff, leavePlan }, [swarm]);
+	const swarmMode = useMemo(() => swarm && { on: swarm.on, turnOff: swarm.turnOff, entry: swarm.entry, leavePlan }, [swarm]);
 	// Comments pinned on the design canvas wait here as tiles until a message
 	// takes them to the agent. Only a local session's own composer offers them.
 	const canvasSessionId = assetSessionId ?? draftSessionId;

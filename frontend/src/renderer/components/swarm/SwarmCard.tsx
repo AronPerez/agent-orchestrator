@@ -58,6 +58,7 @@ export function SwarmCard({ id }: { id: string }) {
 					) : null}
 				</div>
 			) : null}
+			{card.footer}
 		</div>
 	);
 }

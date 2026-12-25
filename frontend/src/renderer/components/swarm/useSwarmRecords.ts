@@ -1,10 +1,10 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useDecisionBoard } from "../../hooks/useDecisionInbox";
 import { useCachedRemoteWorkspaces, useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
 import { apiErrorCode } from "../../lib/api-client";
 import { clientForSessionHost } from "../../lib/host-clients";
-import { LOCAL_HOST, type HostId } from "../../lib/hosts";
+import { LOCAL_HOST, sessionUiKey, type HostId } from "../../lib/hosts";
 import { sessionNeedsInput } from "../../lib/session-presentation";
 import type { WorkspaceSession } from "../../types/workspace";
 import { sessionCalls } from "../SessionOpenQuestions";
@@ -16,6 +16,7 @@ import {
 	swarmWorkerRows,
 	type Swarm,
 } from "./swarm-record";
+import { swarmKey, useSwarmStore } from "./swarm-request";
 
 /** How often a swarm that can still change is read again. */
 const SWARM_POLL_MS = 5_000;
@@ -24,6 +25,7 @@ const SWARM_IDLE_POLL_MS = 30_000;
 /** The most the service gives in one page, and how many are searched. */
 const SWARM_PAGE_SIZE = 200;
 const SWARM_MAX_PAGES = 5;
+const NO_SWARMS: Swarm[] = [];
 
 export const swarmPageKey = (hostId: HostId | undefined, sessionId: string) => ["swarm-session", hostId ?? LOCAL_HOST, sessionId] as const;
 
@@ -50,11 +52,13 @@ async function readSwarmPages(hostId: HostId | undefined, projectId: string, ses
 	return swarms;
 }
 
-/** A person's open swarm, however many goals came after it; else their newest one. */
+/** A person's open swarm, however many goals came after it, and the chat's newest page. */
 async function readChatSwarms(hostId: HostId | undefined, projectId: string, sessionId: string): Promise<Swarm[] | null> {
 	const open = await readSwarmPages(hostId, projectId, sessionId, "open");
-	if (!open || chatSwarm(open, sessionId)) return open;
-	return readSwarmPages(hostId, projectId, sessionId);
+	const recent = open && (await readSwarmPages(hostId, projectId, sessionId));
+	if (!open || !recent) return null;
+	const listed = new Set(recent.map((swarm) => swarm.id));
+	return [...recent, ...open.filter((swarm) => !listed.has(swarm.id))];
 }
 
 /**
@@ -62,6 +66,10 @@ async function readChatSwarms(hostId: HostId | undefined, projectId: string, ses
  * service that does not keep the record; `isPending` covers the first read.
  */
 export function useChatSwarm({ hostId, projectId, sessionId, enabled }: { hostId?: HostId; projectId: string; sessionId: string; enabled: boolean }) {
+	// A swarm just started here: read until its first worker shows.
+	const awaited = useSwarmStore((state) => state.awaited[sessionUiKey(sessionId, hostId)]);
+	// How many goals this chat has sent that the service has.
+	const sent = useSwarmStore((state) => state.sent[swarmKey(hostId, projectId, sessionId)]?.length ?? 0);
 	const query = useQuery({
 		queryKey: ["swarms", hostId ?? LOCAL_HOST, projectId, sessionId],
 		enabled,
@@ -71,15 +79,20 @@ export function useChatSwarm({ hostId, projectId, sessionId, enabled }: { hostId
 			// The service keeps no swarm record. A read that failed is asked again.
 			if (state.data === null) return false;
 			const swarm = state.data && chatSwarm(state.data, sessionId);
-			return swarm && isLiveSwarm(swarm) ? SWARM_POLL_MS : SWARM_IDLE_POLL_MS;
+			return awaited || (swarm && isLiveSwarm(swarm)) ? SWARM_POLL_MS : SWARM_IDLE_POLL_MS;
 		},
 	});
+	const { refetch } = query;
+	// The record is written with the goal, so it is there once the service has it.
+	useEffect(() => {
+		if (enabled && sent > 0) void refetch();
+	}, [enabled, sent, refetch]);
 	const swarm = useMemo(() => (query.data ? chatSwarm(query.data, sessionId) : undefined), [query.data, sessionId]);
-	return { swarm, isPending: enabled && query.isPending, refetch: query.refetch };
+	return { swarm, swarms: query.data ?? NO_SWARMS, isPending: enabled && query.isPending, refetch };
 }
 
 /** The sessions of one computer, by id. */
-function useHostSessions(hostId: HostId | undefined): Map<string, WorkspaceSession> {
+export function useHostSessions(hostId: HostId | undefined): Map<string, WorkspaceSession> {
 	const local = useWorkspaceQuery({ includeCloud: false, enabled: !hostId }).data;
 	const remote = useCachedRemoteWorkspaces(hostId);
 	const workspaces = hostId ? remote : local;
@@ -132,5 +145,5 @@ export function useSwarmStatus(swarm: Swarm, hostId?: HostId) {
 	const asking = new Set([...questions.map((question) => question.sessionId), ...callers.map((caller) => caller.id)]);
 	const rows = swarmWorkerRows(swarm, sessions, paused, asking);
 	const state = swarmPanelState(swarm, { needsYou: questions.length > 0 || callers.length > 0, paused, rows });
-	return { sessions, rows, state, questions, callers };
+	return { sessions, rows, state, questions, callers, paused };
 }
