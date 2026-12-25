@@ -3345,6 +3345,8 @@
 	"settings.project.autoReviewToggle": "Auto review PRs",
 	"settings.project.workersRequestReviewDescription": "When enabled, new workers start an Orchestrator review of their own PR once it is ready, and again after each fix. When disabled, workers ask before starting one.",
 	"settings.project.workersRequestReviewToggle": "Workers request a built-in review",
+	"settings.project.workerStartsDescription": "Also lets them change the queue and worker schedules, including yours.",
+	"settings.project.workerStartsToggle": "Workers can start workers",
 	"settings.project.browser": "Browser",
 	"settings.project.browserStartDefault": "Default profile",
 	"settings.project.browserStartDescription": "A temporary browser starts signed out, with no saved cookies or sign-ins, and is cleared when the worker ends. Applies to new browsers; one already open keeps its profile.",

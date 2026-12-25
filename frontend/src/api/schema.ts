@@ -15624,6 +15624,8 @@ export interface components {
             trackerIntakeEnabled: boolean;
             /** @description After a harness update, idle open sessions restart on the new release instead of running the old one until they happen to restart. */
             versionRefresh: boolean;
+            /** @description The service accepts the project setting workersMayStartWorkers. A service without this field does not. */
+            workerStartsSetting: boolean;
         };
         ShareLinkAccessRequest: {
             /** @enum {string} */

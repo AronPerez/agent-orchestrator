@@ -44447,6 +44447,10 @@ components:
           description: After a harness update, idle open sessions restart on the new
             release instead of running the old one until they happen to restart.
           type: boolean
+        workerStartsSetting:
+          description: The service accepts the project setting workersMayStartWorkers.
+            A service without this field does not.
+          type: boolean
       required:
       - standaloneDefault
       - defaultSessionMode
@@ -44470,6 +44474,7 @@ components:
       - cloudEnabled
       - cloudControlPlaneUrl
       - trackerIntakeEnabled
+      - workerStartsSetting
       type: object
     ShareLinkAccessRequest:
       properties:

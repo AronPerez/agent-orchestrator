@@ -312,6 +312,11 @@ export function ProjectWorkersRequestReviewToggle({ checked, onCheckedChange }: 
 	return <ProjectToggleRow id="project-workers-request-review" label={t("settings.project.workersRequestReviewToggle")} description={t("settings.project.workersRequestReviewDescription")} checked={checked} onCheckedChange={onCheckedChange} />;
 }
 
+export function ProjectWorkersMayStartWorkersToggle({ checked, onCheckedChange }: { checked: boolean; onCheckedChange: (checked: boolean) => void }) {
+	const { t } = useTranslation();
+	return <ProjectToggleRow id="project-workers-may-start-workers" label={t("settings.project.workerStartsToggle")} description={t("settings.project.workerStartsDescription")} checked={checked} onCheckedChange={onCheckedChange} />;
+}
+
 /** Orchestrator V2: whether what it handled without you waits in the chat under "While you were away". */
 export function OrchestratorSummaryToggle({ checked, onCheckedChange }: { checked: boolean; onCheckedChange: (checked: boolean) => void }) {
 	const { t } = useTranslation();

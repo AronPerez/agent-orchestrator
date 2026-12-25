@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next";
 import type { ProjectSettingsSaveState, ProjectSettingsSection as SettingsSection } from "./ProjectSettingsForm";
 import { deriveRepoHost, deriveRepoPath, IntakeFields, intakeNeedsRule } from "./IntakeFields";
 import { ProductExternalLink } from "./ProductExternalLink";
-import { AgentModelField, ProjectAttributionToggles, ProjectAutoReviewToggle, ProjectBrowserStartSelect, OrchestratorSummaryToggle, ProjectCoAuthorCommitsToggle, ProjectWorkersRequestReviewToggle } from "./settings/ProjectAgentRoleControls";
+import { AgentModelField, ProjectAttributionToggles, ProjectAutoReviewToggle, ProjectBrowserStartSelect, OrchestratorSummaryToggle, ProjectCoAuthorCommitsToggle, ProjectWorkersMayStartWorkersToggle, ProjectWorkersRequestReviewToggle } from "./settings/ProjectAgentRoleControls";
 import { ProjectAutonomyControls } from "./settings/ProjectAutonomyControls";
 import { SettingsOptionMenu } from "./settings/SettingsOptionMenu";
 import type { AutonomyMode, DecisionKindOption } from "../lib/project-autonomy";
@@ -38,6 +38,8 @@ export type ProjectSettingsDraft = {
 	concurrencyStartsPerTick?: string;
 	/** Local-only: workers may ask AO to review their own PRs. */
 	workersRequestReview?: boolean;
+	/** Orchestrator V2: workers may start workers. */
+	workersMayStartWorkers?: boolean;
 	/** Local-only: sessions open their desktop browser in a temporary profile. */
 	browserTemporary?: boolean;
 	/** Orchestrator V2: show the user a "While you were away" summary in the chat. */
@@ -77,6 +79,8 @@ type Capabilities = {
 	reviewer: boolean;
 	requiredAgents: boolean;
 	workersRequestReview?: boolean;
+	/** The service takes the worker starts setting. */
+	workerStarts?: boolean;
 	workerContracts?: boolean;
 	concurrency?: boolean;
 	browserTemporary?: boolean;
@@ -390,6 +394,7 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 						</div></div></ProjectSettingsRow>)}
 						{/* Local reviewers run with a fixed approval mode chosen by each reviewer adapter, so a reviewer value would never apply. */}
 						{(role !== "reviewer" || capabilities.runtimeDefaults) && settingRow(`${role}-permissions`, [fields.permissions], <ProjectSettingsRow label={t("settings.project.approval")}><div className="min-w-0"><ProjectRolePermissions role={role} agent={agent} value={draft[fields.permissions] || (defaultPermissions?.(agent) ?? "")} runtimeDefaults={capabilities.runtimeDefaults} onChange={updatePermissions} /></div></ProjectSettingsRow>)}
+						{role === "worker" && capabilities.workerStarts && settingRow("workersMayStartWorkers", ["workersMayStartWorkers"], <ProjectWorkersMayStartWorkersToggle checked={draft.workersMayStartWorkers ?? false} onCheckedChange={(workersMayStartWorkers) => patch({ workersMayStartWorkers })} />)}
 					</ProjectSettingsSection>;
 				})}
 				{capabilities.requiredAgents && (!draft.workerAgent || !draft.orchestratorAgent) && <p className="px-(--settings-row-inset) text-xs text-error" role="alert">{t("settings.project.agentsRequired")}</p>}

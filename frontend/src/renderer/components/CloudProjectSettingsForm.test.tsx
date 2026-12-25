@@ -100,6 +100,12 @@ beforeEach(() => {
 });
 
 describe("Cloud project settings", () => {
+	it("offers no worker starts switch", async () => {
+		mount("agents", vi.fn(), true);
+		await screen.findByRole("button", { name: "Worker agent" });
+		expect(screen.queryByRole("switch", { name: "Workers can start workers" })).not.toBeInTheDocument();
+	});
+
 	it.each([
 		["worker", "Worker", "codex"], ["worker", "Worker", "claude-code"],
 		["orchestrator", "Orchestrator", "codex"], ["orchestrator", "Orchestrator", "claude-code"],
