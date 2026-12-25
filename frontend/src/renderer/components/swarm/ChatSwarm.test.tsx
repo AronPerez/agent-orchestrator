@@ -1405,6 +1405,61 @@ describe("a chat's recorded swarms", () => {
 		expect(within(card()).getByRole("button", { name: "View swarm" })).toBeInTheDocument();
 	});
 
+	const DRAWN = ["Fix long titles.", "Both titles wrap now.", "Sort the sizes.", "Sizes are in order."];
+	/** Two settled goals, one after the other, by the service's clock. */
+	const settled = (firstId: string, secondId: string) => [
+		record({ clientMessageId: firstId, goal: DRAWN[0], state: "done", endedAt: "2026-01-01T01:00:00Z", result: DRAWN[1] }),
+		record({ id: "sw2", clientMessageId: secondId, goal: DRAWN[2], requestedAt: "2026-01-01T02:00:00Z", endedAt: "2026-01-01T03:00:00Z", state: "done", result: DRAWN[3] }),
+	];
+	const drawnOrder = () => [...cards(), ...screen.queryAllByTestId("swarm-result")]
+		.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+		.map((row) => row.textContent);
+	const inOrder = DRAWN.map((text) => expect.stringContaining(text));
+	const sentIds = () => (useSwarmStore.getState().sent[`local:proj-1:${worker.id}`] ?? []).map((of) => of.clientMessageId);
+	// A chat whose counter is past its last row, as after an edit hid later ones.
+	const chatAt = (latestSequence: number) => {
+		h.snapshot = { turns: [turn("done", "completed")], items: [userMessage("done", PAST_MESSAGE)], latestSequence };
+	};
+
+	it("keeps each answer under its own goal after a reload, the records newest first", async () => {
+		h.daemon.swarms = settled("ao-task-1", "ao-task-2").reverse();
+		h.workspaces = project([worker, orchestrator]);
+		renderChat(worker, { text: "" });
+
+		await screen.findByText(DRAWN[3]!);
+		expect(drawnOrder()).toEqual(inOrder);
+	});
+
+	it.each([["", 1], [", with the counter past the last row", 7]])("keeps each answer under its own goal while they are sent here%s", async (_name, latestSequence) => {
+		chatAt(latestSequence);
+		const { user, client } = renderChat(worker, { text: DRAWN[0] });
+		const listed = async (swarms: Swarm[]) => {
+			h.daemon.swarms = swarms;
+			await client.invalidateQueries({ queryKey: ["swarms"] });
+		};
+		await startedSwarm(user);
+		await listed(settled(sentIds()[0]!, "unsent").slice(0, 1));
+		await screen.findByText(DRAWN[1]!);
+		act(() => h.composer.current!.setDraft(DRAWN[2]!));
+		await startedSwarm(user);
+		await listed(settled(sentIds()[0]!, sentIds()[1]!).reverse());
+
+		await screen.findByText(DRAWN[3]!);
+		expect(drawnOrder()).toEqual(inOrder);
+	});
+
+	it("keeps a goal sent from another window under the one sent here, with the counter past the last row", async () => {
+		chatAt(7);
+		const { user, client } = renderChat(worker, { text: DRAWN[0] });
+		await startedSwarm(user);
+
+		h.daemon.swarms = settled(sentIds()[0]!, "sent-elsewhere").reverse();
+		await client.invalidateQueries({ queryKey: ["swarms"] });
+
+		await screen.findByText(DRAWN[3]!);
+		expect(drawnOrder()).toEqual(inOrder);
+	});
+
 	it("takes over the card drawn at Send, never a second one", async () => {
 		const { user, client } = renderChat();
 		await startedSwarm(user);
@@ -1415,6 +1470,18 @@ describe("a chat's recorded swarms", () => {
 
 		await cardSays("Waiting for workers…");
 		expect(cards()).toHaveLength(1);
+	});
+
+	it("keeps the answer under a goal sent from here when the service's clock is behind", async () => {
+		const { user, client } = renderChat();
+		await startedSwarm(user);
+		const id = useSwarmStore.getState().sent[`local:proj-1:${worker.id}`]![0]!.clientMessageId;
+
+		h.daemon.swarms = [record({ clientMessageId: id, goal: GOAL, state: "done", endedAt: "2026-01-01T01:00:00Z", result: "Done and tested." })];
+		await client.invalidateQueries({ queryKey: ["swarms"] });
+
+		const result = await screen.findByTestId("swarm-result");
+		expect(card().compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
 	it("draws no card for a goal this chat already shows as its own message", async () => {

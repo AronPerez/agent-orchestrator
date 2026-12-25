@@ -30,8 +30,8 @@ const NO_SWARMS: Swarm[] = [];
 export const swarmPageKey = (hostId: HostId | undefined, sessionId: string) => ["swarm-session", hostId ?? LOCAL_HOST, sessionId] as const;
 
 /**
- * This chat's records, newest first: pages are followed until a person's swarm
- * is among them. Null on a service without the route.
+ * This chat's records, newest first, to the page cap, since each goal is drawn
+ * in the chat. The open ones stop at a person's swarm. Null without the route.
  */
 async function readSwarmPages(hostId: HostId | undefined, projectId: string, sessionId: string, state?: "open"): Promise<Swarm[] | null> {
 	const swarms: Swarm[] = [];
@@ -47,7 +47,7 @@ async function readSwarmPages(hostId: HostId | undefined, projectId: string, ses
 		swarms.push(...data.swarms);
 		cursor = data.nextCursor;
 		// A chat can hold many goals no person sent.
-		if (!cursor || chatSwarm(swarms, sessionId)) break;
+		if (!cursor || (state === "open" && chatSwarm(swarms, sessionId))) break;
 	}
 	return swarms;
 }

@@ -41,7 +41,9 @@ export function useRecordedSwarms(box: SwarmBox, session: WorkspaceSession, host
 		// The card drawn at Send is taken over where it stands, never drawn twice.
 		const kept = box.cards.map((card): SwarmCardView => {
 			const of = recorded.get(card.id);
-			return of && card.status === "sent" ? { ...card, workers: awaitingWorkers(of) ? card.workers : [], footer: footer(of) } : card;
+			if (!of || card.status !== "sent") return card;
+			// Ordered by the service's clock, as its answer is.
+			return { ...card, createdAt: of.requestedAt, workers: awaitingWorkers(of) ? card.workers : [], footer: footer(of) };
 		});
 		const drawn = new Set(box.cards.map((card) => card.id));
 		const restored = startedHere.filter((of) => !drawn.has(of.clientMessageId)).map((of): SwarmCardView => {

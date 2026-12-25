@@ -87,13 +87,13 @@ describe("useChatSwarm", () => {
 	// Goals sent by a command or a session land in the orchestrator's chat too.
 	const commands = (id: string) => swarm({ id, startedInSessionId: undefined, startedFrom: "command", recipientSessionId: "chat" });
 
-	it("follows the next page only until it finds an open swarm of the person's", async () => {
+	it("reads the open ones only to a person's swarm, and the whole list to its end", async () => {
 		reply.current = { data: { swarms: [commands("sw9")], nextCursor: "two" } };
-		reply.byCursor = { two: { data: { swarms: [swarm()], nextCursor: "three" } } };
+		reply.byCursor = { two: { data: { swarms: [swarm()], nextCursor: "three" } }, three: { data: { swarms: [] } } };
 		const { result } = read();
 
 		await waitFor(() => expect(result.current.swarm?.id).toBe("sw1"));
-		expect(reads.map((r) => (r.query as { cursor?: string }).cursor)).toEqual([undefined, "two", undefined, "two"]);
+		expect(reads.map((r) => (r.query as { cursor?: string }).cursor)).toEqual([undefined, "two", undefined, "two", "three"]);
 	});
 
 	it("stops after five pages of each read", async () => {
@@ -112,7 +112,17 @@ describe("useChatSwarm", () => {
 		const { result } = read();
 
 		await waitFor(() => expect(result.current.swarm?.id).toBe("sw1"));
-		expect(reads).toHaveLength(2);
+		// One of the open ones, five of the list.
+		expect(reads).toHaveLength(6);
+	});
+
+	it("lists a person's older swarm from a later page, behind a newer one on the first", async () => {
+		reply.current = { data: { swarms: [swarm({ id: "sw2", state: "done", requestedAt: "2026-12-24T21:00:00Z" })], nextCursor: "two" } };
+		reply.byCursor = { two: { data: { swarms: [swarm({ state: "done" })] } } };
+		reply.open = { data: { swarms: [] } };
+		const { result } = read();
+
+		await waitFor(() => expect(result.current.swarms.map((of) => of.id)).toEqual(["sw2", "sw1"]));
 	});
 
 	it("shows the newest settled swarm of a chat with none open", async () => {

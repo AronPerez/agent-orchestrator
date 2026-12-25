@@ -5807,20 +5807,25 @@ export function Timeline({
 			const time = Date.parse(at);
 			return snapshot.items.findLast((item) => Date.parse(item.createdAt) <= time)?.sequence ?? (snapshot.hasMoreBefore ? undefined : 0);
 		};
+		// The counter at Send can be past the last row, where an answer's place is taken from a row.
+		const lastRowBy = (sent: number) => snapshot.items.findLast((item) => item.sequence <= sent)?.sequence ?? sent;
 		const row = (id: string, sequence: number, createdAt: string, role: ConversationMessage["role"], text: string, clientMessageId?: string): ConversationMessage =>
 			({ kind: "message", id, turnId: id, clientMessageId, sequence, revision: 0, role, origin: "human", text, streaming: false, createdAt });
 		const cards = swarmCards
 			.filter((card) => !snapshot.items.some((item) => item.kind === "message" && item.role === "user" && item.clientMessageId === card.id))
 			.flatMap((card) => {
-				const at = card.afterSequence ?? after(card.createdAt);
-				return at === undefined ? [] : [row(`swarm:${card.id}`, at + 0.02, card.createdAt, "user", card.goal, card.id)];
+				const at = card.afterSequence === undefined ? after(card.createdAt) : lastRowBy(card.afterSequence);
+				return at === undefined ? [] : [row(`swarm:${card.id}`, at, card.createdAt, "user", card.goal, card.id)];
 			});
 		const results = swarmResults.flatMap(({ swarm }) => {
 			const endedAt = swarm.endedAt ?? swarm.requestedAt;
 			const at = after(endedAt);
-			return at === undefined ? [] : [row(swarmResultId(swarm.id), at + 0.03, endedAt, "assistant", "")];
+			return at === undefined ? [] : [row(swarmResultId(swarm.id), at, endedAt, "assistant", "")];
 		});
-		return [...cards, ...results];
+		// Rows after the same message stand in the order they happened.
+		return [...cards, ...results]
+			.sort((a, b) => a.sequence - b.sequence || Date.parse(a.createdAt) - Date.parse(b.createdAt))
+			.map((placed, index) => ({ ...placed, sequence: placed.sequence + 0.02 + index / 1e6 }));
 	}, [swarmCards, swarmResults, snapshot.items, snapshot.hasMoreBefore]);
 	const timelineItems = useStableList(
 		[
