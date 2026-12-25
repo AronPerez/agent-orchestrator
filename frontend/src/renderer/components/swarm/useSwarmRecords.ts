@@ -1,5 +1,6 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
+import { AoError } from "../../../../../packages/shared/telemetry/ao-error";
 import { useDecisionBoard } from "../../hooks/useDecisionInbox";
 import { useCachedRemoteWorkspaces, useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
 import { apiErrorCode } from "../../lib/api-client";
@@ -42,7 +43,7 @@ async function readSwarmPages(hostId: HostId | undefined, projectId: string, ses
 		});
 		if (error || !data?.swarms) {
 			if (response.status === 501 || apiErrorCode(error) === "ROUTE_NOT_FOUND") return null;
-			throw new Error("swarms unreadable");
+			throw new AoError("SWARMS_UNREADABLE", "swarms unreadable");
 		}
 		swarms.push(...data.swarms);
 		cursor = data.nextCursor;
@@ -122,7 +123,7 @@ export function useSwarmStatus(swarm: Swarm, hostId?: HostId) {
 				const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/conversation", {
 					params: { path: { sessionId }, query: { limit: 100 } },
 				});
-				if (error || !data) throw new Error("conversation unreadable");
+				if (error || !data) throw new AoError("SWARM_CONVERSATION_UNREADABLE", "conversation unreadable");
 				return data;
 			},
 			refetchInterval: SWARM_POLL_MS,
