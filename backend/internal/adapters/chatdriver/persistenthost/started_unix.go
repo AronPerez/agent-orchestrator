@@ -116,6 +116,8 @@ type startedOps struct {
 	budget     time.Duration
 	// folderBudget is the longest one program's folder is waited for.
 	folderBudget time.Duration
+	// roots names a terminal session's live panes, or its PTY host. Nil for a chat.
+	roots func(context.Context) ([]ports.ProcessRoot, error)
 }
 
 func defaultStartedOps() startedOps {
@@ -155,6 +157,16 @@ func ListStarted(ctx context.Context, chat ArchivedChat) (end func(context.Conte
 	return listStarted(ctx, chat, defaultStartedOps())
 }
 
+// ListStartedBelow is ListStarted for a terminal session, whose programs are
+// under its live panes or its PTY host, which roots names, or lost their parent.
+// The roots themselves are the runtime's to end. Call it, too, before anything
+// stops.
+func ListStartedBelow(ctx context.Context, session ArchivedChat, roots func(context.Context) ([]ports.ProcessRoot, error)) (end func(context.Context) ([]Program, error), left []Program, err error) {
+	ops := defaultStartedOps()
+	ops.roots = roots
+	return listStarted(ctx, session, ops)
+}
+
 func listStarted(ctx context.Context, chat ArchivedChat, ops startedOps) (func(context.Context) ([]Program, error), []Program, error) {
 	nothing := func(context.Context) ([]Program, error) { return nil, nil }
 	ctx, cancel := context.WithTimeout(ctx, ops.budget)
@@ -185,11 +197,58 @@ func (l *startedList) lookUp(ctx context.Context) ([]proctree.Process, error) {
 		return nil, errors.Errorf("read process identities: %w", err)
 	}
 	ours, agentErr := l.underAgent(ctx, identities)
+	below, belowErr := l.underRoots(ctx, identities)
+	agentErr = errors.Join(agentErr, belowErr)
 	if errors.Is(agentErr, proctree.ErrHoldsSelf) {
 		return nil, agentErr
 	}
 	detached, err := l.detached(ctx, identities)
-	return append(ours, detached...), errors.Join(agentErr, err)
+	return slices.Concat(ours, below, detached), errors.Join(agentErr, err)
+}
+
+// underRoots lists what is under a terminal session's roots.
+//
+// A tmux pane's pid has no start bound, and can have been another process's
+// when identities were read, or be one's by now. So a root counts only if the
+// same process holds its pid both then and after the runtime has named it.
+func (l *startedList) underRoots(ctx context.Context, identities map[int]procmem.Identity) ([]proctree.Process, error) {
+	if l.ops.roots == nil {
+		return nil, nil
+	}
+	named, err := l.ops.roots(ctx)
+	if err != nil {
+		return nil, errors.Errorf("name the terminal's processes: %w", err)
+	}
+	if len(named) == 0 {
+		return nil, nil
+	}
+	after, err := l.ops.identities(ctx)
+	if err != nil {
+		return nil, errors.Errorf("read process identities: %w", err)
+	}
+	var roots []ports.ProcessRoot
+	for _, root := range named {
+		before, known := identities[root.PID]
+		if now, alive := after[root.PID]; known && alive && now.Start == before.Start {
+			roots = append(roots, root)
+		}
+	}
+	tree, err := proctree.Capture(identities, roots)
+	if err != nil {
+		return nil, err
+	}
+	var below []proctree.Process
+	for _, p := range tree {
+		if p.PID == l.ops.self() {
+			return nil, proctree.ErrHoldsSelf
+		}
+		if slices.ContainsFunc(roots, func(root ports.ProcessRoot) bool { return root.PID == p.PID }) {
+			l.marks[p.PID] = startedMark{proven: true}
+			continue
+		}
+		below = append(below, p)
+	}
+	return l.judge(below, identities), nil
 }
 
 // underAgent lists what is under the chat's running agent.
