@@ -9123,6 +9123,7 @@
 	"swarm.checkStatus": "Status prüfen",
 	"swarm.discard": "Anfrage verwerfen",
 	"swarm.openOrchestrator": "Orchestrator öffnen",
+	"swarm.terminalOrchestrator": "Der Orchestrator dieses Projekts läuft in einem Terminal und kann daher keinen Schwarm starten. Schalte Schwarm aus, um normal zu senden.",
 	"bots.sessions.noPullRequest_one": "Dieser Worker hat keinen Pull Request.",
 	"bots.sessions.noPullRequest_other": "Keiner dieser {{count}} Worker hat einen Pull Request.",
 	"bots.sessions.showAll_one": "Worker anzeigen",

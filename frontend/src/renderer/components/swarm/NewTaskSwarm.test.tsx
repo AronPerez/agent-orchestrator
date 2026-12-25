@@ -21,6 +21,8 @@ const h = vi.hoisted(() => ({
 	navigate: vi.fn(),
 	workspaces: [] as WorkspaceSummary[],
 	config: {} as { sessionInterface?: "chat" | "tui" },
+	/** What reading the settings again, at Send, finds; `config` when unset. */
+	reread: undefined as { sessionInterface?: "chat" | "tui" } | undefined,
 	stagedFrom: {} as { origin?: string; sessionId?: string },
 	filesPending: false,
 	unsaved: false,
@@ -43,11 +45,15 @@ vi.mock("../../hooks/useWorkspaceQuery", async (original) => ({
 	useRemoteWorkspaces: () => ({ data: [] }),
 }));
 vi.mock("../../hooks/useProjectSettingsQuery", () => ({
-	useProjectSettingsQuery: () => ({ query: { data: { config: h.config } }, hostConnected: true }),
+	useProjectSettingsQuery: () => ({
+		query: { data: { config: h.config }, refetch: async () => ({ data: { config: h.reread ?? h.config } }) },
+		hostConnected: true,
+	}),
 }));
 vi.mock("../../hooks/useDecisionInbox", () => ({ useDecisionInbox: () => ({ entries: [] }) }));
 
 const GOAL = "Add a print view to the reading list.";
+const IN_TERMINAL = "This project’s orchestrator runs in a terminal, so it can’t start a swarm. Turn Swarm off to send normally.";
 const draftScope = newChatDraftScope(undefined);
 const session = (id: string, over: Partial<WorkspaceSession> = {}) =>
 	({ id, workspaceId: "proj-1", title: id, provider: "codex", kind: "worker", mode: "chat", status: "working", createdAt: "2026-01-01T00:00:00Z", ...over }) as WorkspaceSession;
@@ -121,6 +127,7 @@ beforeEach(() => {
 	h.navigate.mockReset();
 	h.workspaces = project([orchestrator()]);
 	h.config = {};
+	h.reread = undefined;
 	h.stagedFrom = {};
 	h.filesPending = false;
 	h.unsaved = false;
@@ -208,6 +215,36 @@ describe("Send on New task with Swarm on", () => {
 		await act(async () => h.daemon.answer!());
 		await waitFor(() => expect(boxText()).toBe(""));
 		expect(swarmSends(h.daemon)).toHaveLength(1);
+	});
+
+	it.each([
+		["it is running", () => { h.workspaces = project([orchestrator({ mode: "tui" })]); }],
+		["none runs yet", () => { h.workspaces = project([]); h.config = { sessionInterface: "tui" }; }],
+	])("keeps a saved Swarm mode, with Send off and the reason, when the orchestrator runs in a terminal and %s", async (_name, arrange) => {
+		useSwarmStore.setState({ on: { [draftScope.sessionId]: true } });
+		arrange();
+		const { user } = renderPage();
+		await settle();
+
+		expect(screen.getByText(IN_TERMINAL)).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+		await press(user, "Swarm is on");
+
+		expect(marker()).not.toBeInTheDocument();
+		expect(screen.queryByText(IN_TERMINAL)).not.toBeInTheDocument();
+		expect(h.daemon.calls.filter((call) => call.method === "POST")).toEqual([]);
+	});
+
+	it("starts no orchestrator when the settings read at Send says it would run in a terminal", async () => {
+		h.workspaces = project([]);
+		h.reread = { sessionInterface: "tui" };
+		const { user } = renderPage();
+
+		await startSwarm(user);
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(IN_TERMINAL);
+		expect(h.daemon.calls.filter((call) => call.method === "POST")).toEqual([]);
+		expect(boxText()).toBe(GOAL);
 	});
 
 	it("waits for files still on their way", async () => {

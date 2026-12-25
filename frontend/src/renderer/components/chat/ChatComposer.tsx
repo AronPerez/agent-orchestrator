@@ -3145,6 +3145,8 @@ export const ChatComposer = memo(function ChatComposer({
 		// Sending waits for dictation to finish, so the message carries the final words.
 		const dictationCompletion = dictation.finish("send");
 		if (!dictationCompletion) countSend();
+		// A queued or recalled message is other text, so it leaves a saved Swarm mode alone.
+		const dropUnshownSwarm = savingQueuedEdit || historyBrowse.current ? undefined : swarm?.dropUnshown;
 		// Sending a recalled message makes it the message, not a history position.
 		historyBrowse.current = null;
 		restoreFocusAfterSubmission.current =
@@ -3173,6 +3175,8 @@ export const ChatComposer = memo(function ChatComposer({
 			sendAwaitsDictation.current = false;
 			const held = heldDuringSubmit.current;
 			heldDuringSubmit.current = null;
+			// The send took the draft: accepted, or no longer in the box.
+			if (submitAccepted.current || !textRef.current.trim()) dropUnshownSwarm?.();
 			// A message entered during a send that did not go through stays in the box:
 			// sending it now would put it ahead of the one being retried.
 			if (held && (held.own || submitAccepted.current)) setHeldSubmit(held);

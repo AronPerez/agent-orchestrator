@@ -28,6 +28,8 @@ export type SwarmStart = {
 	boxFileIds?: string[];
 	workers: SwarmWorker[];
 	files: SwarmFile[];
+	/** Asked before an orchestrator is started; what it throws stops the send. */
+	confirm?: () => Promise<void>;
 };
 
 export type SwarmRequest = {
@@ -208,6 +210,7 @@ async function deliver(key: string, start: SwarmStart): Promise<SwarmStartResult
 	let text: string;
 	let images: Awaited<ReturnType<typeof inlineImages>>;
 	try {
+		await start.confirm?.();
 		orchestratorId = await spawnOrchestrator(projectId, "new_task", false, undefined, undefined, hostId);
 		const files = await Promise.all(start.files.map((file) => file.read()));
 		if (files.length > 0) {

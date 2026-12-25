@@ -138,7 +138,10 @@ vi.mock("./TaskComposer", () => ({
 }));
 vi.mock("../hooks/useCloudOffering", () => ({ useCloudOffering: () => h.offering }));
 // Which routes the service has is tested with the swarm itself.
-vi.mock("./swarm/useSwarmAvailability", () => ({ useSwarmAvailability: ({ enabled }: { enabled: boolean }) => h.swarmRoutes && enabled }));
+vi.mock("./swarm/useSwarmAvailability", () => ({
+	useSwarmAvailability: ({ enabled }: { enabled: boolean }) =>
+		({ availability: h.swarmRoutes && enabled ? "ready" : "never", terminal: false, confirm: async () => undefined }),
+}));
 vi.mock("../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: () => ({ data: h.workspaces }),
 	useCloudProjectsQuery: () => ({ data: [], isPending: false }),

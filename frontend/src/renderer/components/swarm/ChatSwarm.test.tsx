@@ -28,6 +28,10 @@ const h = vi.hoisted(() => ({
 	screenRenders: 0,
 	/** Undefined while the project's settings load. */
 	config: {} as { sessionInterface?: "chat" | "tui" } | undefined,
+	/** The settings read gave up. */
+	settingsFailed: false,
+	/** What reading the settings again, at Send, finds. */
+	readSettings: vi.fn(),
 	compact: vi.fn(async () => undefined),
 	editQueued: vi.fn(async () => undefined),
 	composer: { current: null } as { current: ChatComposerHandle | null },
@@ -62,7 +66,7 @@ vi.mock("../../hooks/useWorkspaceQuery", async (original) => {
 	};
 });
 vi.mock("../../hooks/useProjectSettingsQuery", () => ({
-	useProjectSettingsQuery: () => ({ query: { data: h.config && { config: h.config } }, hostConnected: true }),
+	useProjectSettingsQuery: () => ({ query: { data: h.config && { config: h.config }, isError: h.settingsFailed, refetch: h.readSettings }, hostConnected: true }),
 }));
 
 const GOAL = "Fix long titles in the reading list.";
@@ -135,6 +139,8 @@ const withPastMessage = { turns: [turn("done", "completed")], items: [userMessag
 const NO_REPLY = "No reply yet. Check before starting another swarm.";
 const NOT_RECEIVED = "The orchestrator did not get this request.";
 const CANNOT_TELL = "Could not tell whether it arrived. Look in the orchestrator’s chat.";
+const IN_TERMINAL = "This project’s orchestrator runs in a terminal, so it can’t start a swarm. Turn Swarm off to send normally.";
+const posts = () => h.daemon.calls.filter((call) => call.method === "POST");
 
 /** Up in the box: an earlier message shows while the typed text is held aside. */
 async function recallMessage() {
@@ -189,6 +195,8 @@ beforeEach(() => {
 	h.boxHeld = false;
 	h.workspaces = project([orchestrator, worker, session("worker-2")]);
 	h.config = {};
+	h.settingsFailed = false;
+	h.readSettings.mockReset().mockImplementation(async () => ({ data: { config: h.config } }));
 });
 
 describe("Start swarm in a chat's + menu", () => {
@@ -327,6 +335,103 @@ describe("Start swarm in a chat's + menu", () => {
 		expect(await swarmRow()).toHaveAttribute("aria-disabled", "true");
 	});
 
+	it.each([
+		["the project's settings", "Project settings could not be read", () => {
+			h.config = undefined;
+			h.settingsFailed = true;
+			h.readSettings.mockRejectedValue(new Error("Project settings could not be read"));
+		}],
+		["the service check", "Failed to fetch", () => { h.daemon.unreadable = ["task"]; }],
+	])("can be chosen when %s could not be read, and Send starts nothing if it still cannot", async (_name, reason, arrange) => {
+		h.workspaces = project([worker]);
+		arrange();
+		const { user } = renderChat();
+
+		await startSwarm(user);
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+		expect(posts()).toEqual([]);
+		expect(boxText()).toBe(GOAL);
+	});
+
+	it.each([
+		["the project's settings", () => {
+			h.config = undefined;
+			h.settingsFailed = true;
+			h.readSettings.mockResolvedValue({ data: { config: {} } });
+		}, () => undefined],
+		["the service check", () => { h.daemon.unreadable = ["task"]; }, () => { h.daemon.unreadable = []; }],
+	])("starts the swarm when %s can be read at Send", async (_name, arrange, recover) => {
+		h.workspaces = project([worker]);
+		arrange();
+		const { user } = renderChat();
+		await turnOn(user);
+		await settle();
+		recover();
+
+		await user.click(sendButton());
+
+		await waitFor(() => expect(boxText()).toBe(""));
+		expect(swarmSends(h.daemon)).toHaveLength(1);
+	});
+
+	it.each([
+		["had failed before", () => { h.config = undefined; h.settingsFailed = true; }],
+		["said Chat before", () => undefined],
+	])("starts no orchestrator when the settings %s and now say it runs in a terminal", async (_name, arrange) => {
+		h.workspaces = project([worker]);
+		arrange();
+		h.readSettings.mockResolvedValue({ data: { config: { sessionInterface: "tui" } } });
+		const { user } = renderChat();
+
+		await startSwarm(user);
+
+		expect(await screen.findByText(IN_TERMINAL)).toBeInTheDocument();
+		expect(posts()).toEqual([]);
+		expect(boxText()).toBe(GOAL);
+	});
+
+	it("keeps the unanswered request's notice when the orchestrator turns out to run in a terminal", async () => {
+		h.daemon.send = "lose-request";
+		const { user } = renderChat();
+		await startSwarm(user);
+		expect(await screen.findByText(NO_REPLY)).toBeInTheDocument();
+
+		act(() => {
+			h.workspaces = project([worker, session("orch-1", { kind: "orchestrator", mode: "tui" })]);
+			h.listeners.forEach((listener) => listener());
+		});
+
+		expect(screen.getByRole("button", { name: "Check status" })).toBeEnabled();
+		expect(screen.queryByText(IN_TERMINAL)).not.toBeInTheDocument();
+	});
+
+	it.each([
+		["it is running", () => { h.workspaces = project([worker, session("orch-1", { kind: "orchestrator", mode: "tui" })]); }],
+		["none runs yet", () => { h.workspaces = project([worker]); h.config = { sessionInterface: "tui" }; }],
+	])("says why Send is off when the orchestrator runs in a terminal and %s", async (_name, arrange) => {
+		useSwarmStore.setState({ on: { [worker.id]: true } });
+		arrange();
+		const { user } = renderChat();
+		await settle();
+
+		expect(screen.getByText(IN_TERMINAL)).toBeInTheDocument();
+		expect(sendButton()).toBeDisabled();
+		pressEnter();
+		await settle();
+		expect(posts()).toEqual([]);
+		expect(h.send).not.toHaveBeenCalled();
+		await openMenu(user);
+		expect(await swarmRow()).not.toHaveAttribute("aria-disabled");
+		await user.keyboard("{Escape}");
+
+		await press(user, "Swarm mode is on. Turn it off");
+
+		expect(screen.queryByText(IN_TERMINAL)).not.toBeInTheDocument();
+		expect(sendButton()).toBeEnabled();
+		expect(boxText()).toBe(GOAL);
+	});
+
 	it("can be chosen while the agent is replying", async () => {
 		h.snapshot = { turns: [turn("running", "running")] };
 		const { user } = renderChat();
@@ -350,6 +455,28 @@ describe("Start swarm in a chat's + menu", () => {
 		expect(sendButton()).toBeDisabled();
 	});
 
+	it.each([
+		["the project's settings are still loading", () => { h.workspaces = project([worker]); h.config = undefined; }],
+		["the service has not answered yet", () => { h.daemon.holdTask = true; }],
+		["the service turns out to have no task route", () => { h.daemon.taskRefusal = { status: 404, code: "ROUTE_NOT_FOUND" }; }],
+	])("sends nothing with a saved Swarm mode while %s, and can still turn it off", async (_name, arrange) => {
+		useSwarmStore.setState({ on: { [worker.id]: true } });
+		arrange();
+		const { user } = renderChat();
+		await settle();
+
+		expect(sendButton()).toBeDisabled();
+		pressEnter();
+		await settle();
+
+		expect(posts()).toEqual([]);
+		expect(h.send).not.toHaveBeenCalled();
+		expect(screen.queryByText(IN_TERMINAL)).not.toBeInTheDocument();
+		await press(user, "Swarm mode is on. Turn it off");
+		expect(marker()).not.toBeInTheDocument();
+		expect(boxText()).toBe(GOAL);
+	});
+
 	it("is disabled while a request is unconfirmed, and again usable once known not to have arrived", async () => {
 		h.daemon.send = "lose-request";
 		const { user } = renderChat();
@@ -367,7 +494,150 @@ describe("Start swarm in a chat's + menu", () => {
 	});
 });
 
+describe("an ended chat with a saved Swarm mode", () => {
+	const ended = session("worker-1", { status: "terminated", isTerminated: true });
+	const key = "local:proj-1:worker-1";
+	const WORKERS = [{ agent: "codex", task: "Shorten the titles." }];
+	const savedOn = () => Boolean(useSwarmStore.getState().on[worker.id]);
+	beforeEach(() => {
+		useSwarmStore.setState({ on: { [worker.id]: true }, plans: { [key]: { workers: WORKERS } } });
+	});
+
+	/** A send that stays out until it is answered, as one that restores the chat does. */
+	function holdSend() {
+		let accept = () => {};
+		h.send.mockImplementationOnce(() => new Promise<undefined>((resolve) => { accept = () => resolve(undefined); }));
+		return () => act(async () => accept());
+	}
+
+	it("gives an ordinary Send to its own agent, and is not in Swarm mode once restored", async () => {
+		const accept = holdSend();
+		const { user, show } = renderChat(ended);
+		await settle();
+		expect(marker()).not.toBeInTheDocument();
+
+		await user.click(sendButton());
+		await waitFor(() => expect(h.send).toHaveBeenCalledTimes(1));
+		show(worker);
+		await accept();
+		await settle();
+
+		expect(posts()).toEqual([]);
+		expect(marker()).not.toBeInTheDocument();
+		expect(savedOn()).toBe(false);
+		expect(useSwarmStore.getState().plans[key]?.workers).toEqual(WORKERS);
+	});
+
+	it("keeps the mode when the chat cannot be restored and the text comes back", async () => {
+		h.send.mockRejectedValueOnce(Object.assign(new Error("The chat could not be restored"), { code: "SESSION_RESTORE_FAILED" }));
+		const { user, show } = renderChat(ended);
+		await settle();
+
+		await user.click(sendButton());
+		await waitFor(() => expect(h.send).toHaveBeenCalledTimes(1));
+		await settle();
+		show(worker);
+		await settle();
+
+		expect(boxText()).toBe(GOAL);
+		expect(marker()).toBeInTheDocument();
+	});
+
+	it("turns the mode off when an unanswered Send has already taken the text out of the box", async () => {
+		h.send.mockRejectedValueOnce(new Error("No reply"));
+		const { user, show } = renderChat(ended);
+		await settle();
+
+		await user.click(sendButton());
+		await waitFor(() => expect(h.send).toHaveBeenCalledTimes(1));
+		await settle();
+		show(worker);
+		await settle();
+
+		expect(boxText()).toBe("");
+		expect(savedOn()).toBe(false);
+	});
+
+	it("brings back the goal, the marker and the workers when restored without sending", async () => {
+		const { show } = renderChat(ended);
+		await settle();
+		expect(marker()).not.toBeInTheDocument();
+
+		show(worker);
+		await settle();
+
+		expect(marker()).toBeInTheDocument();
+		expect(boxText()).toBe(GOAL);
+		expect(useSwarmStore.getState().plans[key]?.workers).toEqual(WORKERS);
+	});
+
+	it("stays in Swarm mode after saving an edit to a queued message", async () => {
+		h.snapshot = { turns: [turn("running", "running"), turn("queued", "queued")], items: [userMessage("queued", PAST_MESSAGE)] };
+		const { user } = renderChat(ended);
+		await press(user, "Edit queued message");
+		await waitFor(() => expect(messageBox()).toHaveTextContent(PAST_MESSAGE));
+
+		pressEnter();
+		await waitFor(() => expect(h.editQueued).toHaveBeenCalled());
+		await settle();
+
+		expect(savedOn()).toBe(true);
+	});
+
+	it("stays in Swarm mode after sending a recalled message", async () => {
+		h.snapshot = withPastMessage;
+		renderChat(ended);
+		await settle();
+		await recallMessage();
+
+		pressEnter();
+		await waitFor(() => expect(h.send).toHaveBeenCalledTimes(1));
+		await settle();
+
+		expect(savedOn()).toBe(true);
+	});
+
+	it("leaves on a mode chosen while an ordinary Send is still out", async () => {
+		useSwarmStore.setState({ on: {} });
+		const accept = holdSend();
+		const { user } = renderChat();
+		await settle();
+		await user.click(sendButton());
+		await waitFor(() => expect(h.send).toHaveBeenCalledTimes(1));
+
+		act(() => setSwarmOn(worker.id, true));
+		await accept();
+		await settle();
+
+		expect(savedOn()).toBe(true);
+	});
+});
+
 describe("Send with Swarm on", () => {
+	it("says it is sending from the press on, and takes no second press while the settings are read", async () => {
+		h.workspaces = project([worker]);
+		let answer = () => {};
+		h.readSettings.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve({ data: { config: {} } }); }));
+		const { user } = renderChat();
+
+		await startSwarm(user);
+
+		expect(screen.getByText("Sending request...")).toBeInTheDocument();
+		expect(sendButton()).toBeDisabled();
+		pressEnter();
+		pressEnter({ metaKey: true, ctrlKey: true });
+		await settle();
+		expect(h.readSettings).toHaveBeenCalledTimes(1);
+		expect(posts()).toEqual([]);
+
+		await act(async () => answer());
+
+		await waitFor(() => expect(boxText()).toBe(""));
+		expect(posts().filter((call) => call.path === "/api/v1/orchestrators")).toHaveLength(1);
+		expect(swarmSends(h.daemon)).toHaveLength(1);
+		expect(h.send).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		["the Send button", async (user: User) => { await user.click(sendButton()); }],
 		["Enter", async () => { pressEnter(); }],

@@ -9123,6 +9123,7 @@
 	"swarm.checkStatus": "상태 확인",
 	"swarm.discard": "요청 삭제",
 	"swarm.openOrchestrator": "오케스트레이터 열기",
+	"swarm.terminalOrchestrator": "이 프로젝트의 오케스트레이터는 터미널에서 실행되므로 스웜을 시작할 수 없습니다. 평소처럼 보내려면 스웜을 끄세요.",
 	"bots.sessions.noPullRequest_one": "이 워커에는 풀 리퀘스트가 없습니다.",
 	"bots.sessions.noPullRequest_other": "워커 {{count}}개 중 풀 리퀘스트가 있는 워커이 없습니다.",
 	"bots.sessions.showAll_one": "워커 표시",

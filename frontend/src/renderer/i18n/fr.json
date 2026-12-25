@@ -9415,6 +9415,7 @@
 	"swarm.checkStatus": "Vérifier l’état",
 	"swarm.discard": "Abandonner la demande",
 	"swarm.openOrchestrator": "Ouvrir l’orchestrateur",
+	"swarm.terminalOrchestrator": "L’orchestrateur de ce projet s’exécute dans un terminal et ne peut donc pas lancer d’essaim. Désactivez Essaim pour envoyer normalement.",
 	"bots.sessions.noPullRequest_one": "Ce worker n’a pas de pull request.",
 	"bots.sessions.noPullRequest_many": "Aucun de ces {{count}} workers n’a de pull request.",
 	"bots.sessions.noPullRequest_other": "Aucun de ces {{count}} workers n’a de pull request.",

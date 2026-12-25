@@ -13,6 +13,8 @@ export type SwarmBox = {
 	menuItem: ReactNode;
 	/** What the box says of the last send. */
 	notice: ReactNode;
+	/** Set while the draft has a saved Swarm mode that this box does not show. */
+	dropUnshown?: () => void;
 };
 
 /** Read by the message box whose draft it names. */

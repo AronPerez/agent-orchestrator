@@ -9415,6 +9415,7 @@
 	"swarm.checkStatus": "Verificar status",
 	"swarm.discard": "Descartar solicitação",
 	"swarm.openOrchestrator": "Abrir orchestrator",
+	"swarm.terminalOrchestrator": "O orchestrator deste projeto é executado em um terminal, por isso não pode iniciar um enxame. Desative o Enxame para enviar normalmente.",
 	"bots.sessions.noPullRequest_one": "Este worker não tem pull request.",
 	"bots.sessions.noPullRequest_many": "Nenhum destes {{count}} workers tem pull request.",
 	"bots.sessions.noPullRequest_other": "Nenhum destes {{count}} workers tem pull request.",

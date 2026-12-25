@@ -9089,6 +9089,7 @@
 	"swarm.checkStatus": "Durumu kontrol et",
 	"swarm.discard": "İsteği sil",
 	"swarm.openOrchestrator": "Düzenleyiciyi aç",
+	"swarm.terminalOrchestrator": "Bu projenin düzenleyicisi bir terminalde çalıştığı için sürü başlatamaz. Normal şekilde göndermek için Sürü’yü kapatın.",
 	"settings.cloudProject.repositoriesUnavailable": "Bu orkestratörün depoları yüklenemedi.",
 	"mention.section.orchestrators": "Orkestratörler",
 	"mention.bot.notHere": "Bunu bir orkestratörü @ ile anmadan gönderin veya normal bir mesajda anın.",

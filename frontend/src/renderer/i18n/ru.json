@@ -9679,6 +9679,7 @@
 	"swarm.checkStatus": "Проверить статус",
 	"swarm.discard": "Удалить запрос",
 	"swarm.openOrchestrator": "Открыть оркестратор",
+	"swarm.terminalOrchestrator": "Оркестратор этого проекта работает в терминале и поэтому не может запустить рой. Отключите «Рой», чтобы отправить как обычно.",
 	"bots.sessions.noPullRequest_one": "Ни у одного из {{count}} воркера нет пул-реквеста.",
 	"bots.sessions.noPullRequest_few": "Ни у одного из {{count}} воркеров нет пул-реквеста.",
 	"bots.sessions.noPullRequest_many": "Ни у одного из {{count}} воркеров нет пул-реквеста.",

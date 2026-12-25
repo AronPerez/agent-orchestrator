@@ -9415,6 +9415,7 @@
 	"swarm.checkStatus": "Comprobar estado",
 	"swarm.discard": "Descartar solicitud",
 	"swarm.openOrchestrator": "Abrir orquestador",
+	"swarm.terminalOrchestrator": "El orquestador de este proyecto se ejecuta en un terminal, así que no puede iniciar un enjambre. Desactiva Enjambre para enviar con normalidad.",
 	"bots.sessions.noPullRequest_one": "Este worker no tiene pull request.",
 	"bots.sessions.noPullRequest_many": "Ninguno de estos {{count}} workers tiene pull request.",
 	"bots.sessions.noPullRequest_other": "Ninguno de estos {{count}} workers tiene pull request.",

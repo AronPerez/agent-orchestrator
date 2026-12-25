@@ -52,8 +52,9 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	const workspaces = (hostId ? remote?.filter((workspace) => workspace.hostId === hostId) : local) ?? [];
 	const orchestrator = findProjectOrchestrator(workspaces, projectId);
 	const draftId = draftScope.sessionId;
-	const on = useSwarmStore((state) => Boolean(state.on[draftId])) && shown;
-	const availability = useSwarmAvailability({
+	const saved = useSwarmStore((state) => Boolean(state.on[draftId]));
+	const on = saved && shown;
+	const { availability, terminal, confirm } = useSwarmAvailability({
 		enabled: shown,
 		hostId,
 		projectId,
@@ -119,6 +120,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 			hostId,
 			projectId,
 			sessionId: sourceSessionId,
+			confirm,
 			goal: draft.text,
 			draftText: draft.text,
 			boxFileIds: [...draft.attachments.map(({ id }) => id), ...(composerRef.current?.fileIds?.() ?? [])],
@@ -164,14 +166,18 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		[toggleRow, on, waiting, toggle],
 	);
 
-	const error = on && !sending && !request ? plan?.error : undefined;
+	// With nothing out, the box says what stands in the way.
+	const idle = on && !sending && !request;
+	const error = idle ? plan?.error : undefined;
+	const inTerminal = idle && terminal;
 	const sendingNow = shown && Boolean(sending);
 	const openable = checkResult === "unknown" ? orchestratorChat : undefined;
 	const unansweredId = unanswered?.clientMessageId;
 	const notice = useMemo(
-		() => (sendingNow || unansweredId || error !== undefined ? (
+		() => (sendingNow || unansweredId || inTerminal || error !== undefined ? (
 			<SwarmNotice
 				sending={sendingNow}
+				terminal={inTerminal}
 				unanswered={Boolean(unansweredId)}
 				error={error}
 				checkResult={checkResult}
@@ -181,13 +187,17 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 				onOpenOrchestrator={openable ? () => goToSession(openable) : undefined}
 			/>
 		) : null),
-		[sendingNow, unansweredId, error, checkResult, checking, openable, requestKey, check, goToSession],
+		[sendingNow, unansweredId, inTerminal, error, checkResult, checking, openable, requestKey, check, goToSession],
 	);
 
-	const blocked = Boolean(preparing || paused || pending);
+	// A Swarm mode saved on a draft may no longer be usable here, or not be known to be yet.
+	const blocked = Boolean(preparing || paused || pending || availability !== "ready");
+	// A saved mode this box does not show, as in an ended chat. An ordinary send
+	// that takes the draft turns it off, or it would return over an empty box.
+	const dropUnshown = useMemo(() => (saved && !shown ? () => setSwarmOn(draftId, false) : undefined), [saved, shown, draftId]);
 	const box = useMemo<SwarmBox>(
-		() => ({ draftSessionId: draftId, on, blocked, send, turnOff, menuItem, notice }),
-		[draftId, on, blocked, send, turnOff, menuItem, notice],
+		() => ({ draftSessionId: draftId, on, blocked, send, turnOff, menuItem, notice, dropUnshown }),
+		[draftId, on, blocked, send, turnOff, menuItem, notice, dropUnshown],
 	);
 
 	return { box };

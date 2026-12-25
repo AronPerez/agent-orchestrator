@@ -9123,6 +9123,7 @@
 	"swarm.checkStatus": "状態を確認",
 	"swarm.discard": "リクエストを破棄",
 	"swarm.openOrchestrator": "オーケストレーターを開く",
+	"swarm.terminalOrchestrator": "このプロジェクトのオーケストレーターはターミナルで動作しているため、スウォームを開始できません。通常どおり送信するには、スウォームをオフにしてください。",
 	"bots.sessions.noPullRequest_one": "このワーカーにはプルリクエストがありません。",
 	"bots.sessions.noPullRequest_other": "{{count}} 件のワーカーのいずれにもプルリクエストがありません。",
 	"bots.sessions.showAll_one": "ワーカーを表示",

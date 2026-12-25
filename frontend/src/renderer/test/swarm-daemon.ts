@@ -16,7 +16,7 @@ export type SwarmDaemon = {
 	stageFails: boolean;
 	/** The task route has not answered yet. */
 	holdTask: boolean;
-	/** Reads that fail, as "chat:<session>" or "session:<session>". */
+	/** Reads that fail, as "chat:<session>", "session:<session>" or "task". */
 	unreadable: string[];
 	terminated: string[];
 	capabilities: string[];
@@ -48,6 +48,7 @@ export function swarmClient(daemon: SwarmDaemon) {
 			daemon.calls.push({ method: "GET", path, sessionId });
 			if (path === "/api/v1/sessions/{sessionId}/task") {
 				if (daemon.holdTask) await new Promise<never>(() => undefined);
+				if (daemon.unreadable.includes("task")) throw new TypeError("Failed to fetch");
 				const refusal = daemon.taskRefusal;
 				if (refusal) return { error: { code: refusal.code, message: refusal.code }, response: { status: refusal.status } };
 				if (!sessionId.startsWith("orch-")) return { error: { code: "SESSION_NOT_FOUND", message: "session not found" }, response: { status: 404 } };

@@ -9096,6 +9096,7 @@
 	"swarm.checkStatus": "Check status",
 	"swarm.discard": "Discard request",
 	"swarm.openOrchestrator": "Open orchestrator",
+	"swarm.terminalOrchestrator": "This project’s orchestrator runs in a terminal, so it can’t start a swarm. Turn Swarm off to send normally.",
 	"bots.sessions.noPullRequest_one": "This worker has no pull request.",
 	"bots.sessions.noPullRequest_other": "None of these {{count}} workers has a pull request.",
 	"bots.sessions.showAll_one": "Show the worker",

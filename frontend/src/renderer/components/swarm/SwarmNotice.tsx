@@ -3,8 +3,10 @@ import { Button } from "../ui/button";
 import type { SwarmCheckResult } from "./swarm-request";
 
 /** What the message box says of a swarm's send: on its way, unanswered, or turned down. */
-export function SwarmNotice({ sending, unanswered, error, checkResult, checking, onCheck, onDiscard, onOpenOrchestrator }: {
+export function SwarmNotice({ sending, terminal, unanswered, error, checkResult, checking, onCheck, onDiscard, onOpenOrchestrator }: {
 	sending: boolean;
+	/** The project's orchestrator runs in a terminal, so Send is off. */
+	terminal: boolean;
 	unanswered: boolean;
 	/** Why the last press was turned down; empty when no reason was given. */
 	error?: string;
@@ -17,8 +19,8 @@ export function SwarmNotice({ sending, unanswered, error, checkResult, checking,
 	onOpenOrchestrator?: () => void;
 }) {
 	const { t } = useTranslation();
-	if (sending) {
-		return <p role="status" className="px-1.5 text-xs leading-snug text-muted-foreground">{t("swarm.sending")}</p>;
+	if (sending || terminal) {
+		return <p role="status" className="px-1.5 text-xs leading-snug text-muted-foreground">{t(sending ? "swarm.sending" : "swarm.terminalOrchestrator")}</p>;
 	}
 	if (!unanswered) {
 		return <p role="alert" className="px-1.5 text-xs leading-snug text-destructive">{error || t("chat.draft.prepareFailed")}</p>;
