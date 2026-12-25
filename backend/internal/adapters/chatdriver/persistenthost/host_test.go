@@ -748,7 +748,20 @@ func TestConnectOrStartReplacesDeadHostOfChangedProviderOwner(t *testing.T) {
 	}
 
 	cfg.OwnershipFingerprint = "different-owner"
-	if _, err := ConnectOrStart(context.Background(), cfg); err != nil {
+	_, err = ConnectOrStart(context.Background(), cfg)
+	if runtime.GOOS != "windows" {
+		// Fork: an unclean Unix exit stays fenced until reboot.
+		var restartRequired *RestartRequiredError
+		if !errors.Is(err, ErrOwnershipInconclusive) || !errors.As(err, &restartRequired) {
+			t.Fatalf("dead host replacement error = %v, want restart-required ownership fence", err)
+		}
+		retained, readErr := readDescriptor(dataDir, cfg.SessionID)
+		if readErr != nil || retained.PID != d.PID || retained.OwnershipFingerprint != d.OwnershipFingerprint {
+			t.Fatalf("refused replacement changed descriptor: %+v, %v", retained, readErr)
+		}
+		return
+	}
+	if err != nil {
 		t.Fatalf("dead host blocked its replacement: %v", err)
 	}
 	t.Cleanup(func() { _ = Shutdown(context.Background(), dataDir, cfg.SessionID) })
