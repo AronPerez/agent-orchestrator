@@ -36,6 +36,10 @@ type MobileFleetInput = {
 
 const scopeKey = (hostId: string, projectId: string) => JSON.stringify([hostId, projectId]);
 
+/** The project heading Fleet shows, also when the machine did not list the project. */
+export const mobileFleetProjectName = (projectId: string, name: string | undefined): string =>
+	name ?? (projectId || "Standalone");
+
 function pullRequestStatus(pr: DashboardPR): SessionStatus {
 	if (pr.ciStatus === "failing") return "ci_failed";
 	if (pr.isDraft) return "draft";
@@ -134,7 +138,7 @@ export function buildMobileFleetTree({
 		return {
 			project: {
 				id: first.projectId,
-				name: project?.name ?? (first.projectId || "Standalone"),
+				name: mobileFleetProjectName(first.projectId, project?.name),
 			},
 			machine: {
 				id: first.hostId,

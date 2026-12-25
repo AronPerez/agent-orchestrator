@@ -755,6 +755,37 @@ describe("FleetTreeList", () => {
 		expect(shownRows(view)).toEqual(before);
 	});
 
+	it("finds and inspects sessions by the project heading shown on their machine", async () => {
+		const billing = (hostId: string, hostName: string, displayName: string): HostedSession =>
+			({ ...worker("ao-41", { projectId: "billing-service", displayName }), hostId, hostName });
+		const sessions = [
+			billing("box", "Build box", "Fix checkout"),
+			billing("mac", "Mac", "Write docs"),
+			worker("ao-42", { projectId: "", displayName: "Update notes" }),
+		];
+		const projects: HostedProject[] = [{ id: "billing-service", name: "Invoices", hostId: "mac", hostName: "Mac" }];
+		const list = (query: string) => fleetList(sessions, [], "open", twinHosts, [], { projects, query });
+		let view!: ReactTestRenderer;
+		await act(async () => { view = create(list("")); });
+		mountedViews.push(view);
+
+		for (const [heading, id, hostId, machine] of [
+			["billing-service", "ao-41", "box", "Build box"],
+			["Invoices", "ao-41", "mac", "Mac"],
+			["Standalone", "ao-42", "box", "Build box"],
+		] as const) {
+			act(() => view.update(list("")));
+			expect(texts(view)).toContain(heading);
+			act(() => view.update(list(heading)));
+			expect(shownRows(view), heading).toEqual([`${hostId}/${id}`]);
+
+			act(() => workerRow(view, id, hostId)!.props.onInspect());
+			expect(texts(view)).toContain(`${heading} · ${machine}`);
+			act(() => view.root.findByProps({ accessibilityLabel: "Back to results" }).props.onPress());
+			expect(shownRows(view)).toEqual([`${hostId}/${id}`]);
+		}
+	});
+
 	it("takes Back before an open search, also after returning from the chat", () => {
 		const endSearch = vi.fn(() => true);
 		function SearchedFleet() {

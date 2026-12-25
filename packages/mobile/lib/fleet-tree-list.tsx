@@ -46,6 +46,7 @@ import {
 	indexMobileFleet,
 	isMobileFleetTeam,
 	mobileFleetCollapsedKeys,
+	mobileFleetProjectName,
 	mobileFleetSearchText,
 	sessionPullRequests,
 	type MobileFleetEntry,
@@ -226,7 +227,7 @@ function FleetSessionDetails({
 }: {
 	entry: MobileFleetEntry;
 	host: MobileFleetHost | undefined;
-	projectName: string | undefined;
+	projectName: string;
 	contentBottomInset: number;
 	contentInsetAdjustmentBehavior?: ScrollViewProps["contentInsetAdjustmentBehavior"];
 	overlayTopInset: number;
@@ -593,15 +594,20 @@ export function FleetTreeList({
 		() => new Map(projects.map((project) => [hostedRowKey(project.hostId, project.id), project.name])),
 		[projects],
 	);
+	const projectNameFor = useCallback(
+		(hostId: string, projectId: string) =>
+			mobileFleetProjectName(projectId, projectNames.get(hostedRowKey(hostId, projectId))),
+		[projectNames],
+	);
 	const entries = useMemo(() => indexMobileFleet(tree), [tree]);
 	const live = useMemo(() => narrowFleet(tree, (node) => !isFleetSessionArchived(node.session)), [tree]);
 	const stateCounts = useMemo(() => countMobileFleetStates(fleetSessions(live.projects), live.leadIns), [live]);
 	const matchesSearch = useCallback(
 		(session: Pick<MobileFleetSession, "id" | "title" | "source">, hostId: string, projectId: string) => {
-			const text = mobileFleetSearchText(session, projectNames.get(hostedRowKey(hostId, projectId)) ?? "");
+			const text = mobileFleetSearchText(session, projectNameFor(hostId, projectId));
 			return searchWords.every((word) => text.includes(word));
 		},
-		[projectNames, searchWords],
+		[projectNameFor, searchWords],
 	);
 	const visible = useMemo(() => narrowedBy
 		? narrowFleet(tree, (node) => !isFleetSessionArchived(node.session)
@@ -1083,7 +1089,7 @@ export function FleetTreeList({
 					key={selected.node.key}
 					entry={selected}
 					host={hostsById.get(selected.node.machineId)}
-					projectName={projectNames.get(hostedRowKey(selected.node.machineId, selected.node.projectId))}
+					projectName={projectNameFor(selected.node.machineId, selected.node.projectId)}
 					contentBottomInset={contentBottomInset}
 					contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
 					overlayTopInset={overlayTopInset}
