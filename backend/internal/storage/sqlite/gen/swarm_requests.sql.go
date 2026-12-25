@@ -955,3 +955,19 @@ func (q *Queries) UpdateSwarmRequest(ctx context.Context, arg UpdateSwarmRequest
 	)
 	return err
 }
+
+const updateSwarmWorkers = `-- name: UpdateSwarmWorkers :exec
+UPDATE swarm_requests SET workers_json = ?1 WHERE id = ?2
+`
+
+type UpdateSwarmWorkersParams struct {
+	WorkersJson string
+	ID          string
+}
+
+// The copy taken before a delete writes the workers alone, which a retry that
+// reopens the record leaves as they are.
+func (q *Queries) UpdateSwarmWorkers(ctx context.Context, arg UpdateSwarmWorkersParams) error {
+	_, err := q.db.ExecContext(ctx, updateSwarmWorkers, arg.WorkersJson, arg.ID)
+	return err
+}

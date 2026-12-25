@@ -188,6 +188,32 @@ func (s *Store) SwarmRetryCount(ctx context.Context, sessions []domain.SessionID
 	return count, nil
 }
 
+// SaveSwarmWorkers stores what was copied of a swarm's workers, in whatever
+// state a retry has put the record since it was read. The copy has a deadline,
+// so the wait for the writer ends with ctx.
+func (s *Store) SaveSwarmWorkers(ctx context.Context, id string, workers []domain.SwarmWorker) error {
+	encoded, err := encodeWorkers(id, workers)
+	if err != nil {
+		return err
+	}
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return errors.Errorf("save the workers of swarm %s: %w", id, err)
+	}
+	defer s.writeMu.Unlock()
+	if err := s.qw.UpdateSwarmWorkers(ctx, gen.UpdateSwarmWorkersParams{ID: id, WorkersJson: encoded}); err != nil {
+		return errors.Errorf("save the workers of swarm %s: %w", id, err)
+	}
+	return nil
+}
+
+func encodeWorkers(id string, workers []domain.SwarmWorker) (string, error) {
+	encoded, err := json.Marshal(workers)
+	if err != nil {
+		return "", errors.Errorf("encode the workers of swarm %s: %w", id, err)
+	}
+	return string(encoded), nil
+}
+
 // SaveSwarm stores what the watcher learned about a swarm. It saves nothing when
 // one of sessions was sent a turn again since retries was counted, or the record
 // is no longer in the state the reading began from: the reading predates that.
@@ -196,15 +222,14 @@ func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm, was domain.Sw
 	if err != nil {
 		return err
 	}
-	workers, err := json.Marshal(swarm.Workers)
+	workers, err := encodeWorkers(swarm.ID, swarm.Workers)
 	if err != nil {
-		return errors.Errorf("encode the workers of swarm %s: %w", swarm.ID, err)
+		return err
 	}
 	var ended sql.NullTime
 	if swarm.EndedAt != nil {
 		ended = timeToNullTime(*swarm.EndedAt)
 	}
-	// The save before a delete has a deadline, so the wait ends with ctx.
 	if err := s.writeMu.LockContext(ctx); err != nil {
 		return errors.Errorf("save swarm %s: %w", swarm.ID, err)
 	}
@@ -219,7 +244,7 @@ func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm, was domain.Sw
 	if err := s.qw.UpdateSwarmRequest(ctx, gen.UpdateSwarmRequestParams{
 		ID: swarm.ID, RecipientSessionID: string(swarm.RecipientSessionID), State: string(swarm.State), Reason: swarm.Reason,
 		ReasonCode:         string(swarm.ReasonCode),
-		StoppedBySessionID: string(swarm.StoppedBySessionID), Result: swarm.Result, WorkersJson: string(workers), EndedAt: ended,
+		StoppedBySessionID: string(swarm.StoppedBySessionID), Result: swarm.Result, WorkersJson: workers, EndedAt: ended,
 		Was: string(was),
 	}); err != nil {
 		return errors.Errorf("save swarm %s: %w", swarm.ID, err)

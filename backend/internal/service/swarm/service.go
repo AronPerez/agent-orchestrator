@@ -64,6 +64,7 @@ type Store interface {
 	CountSwarms(ctx context.Context, filter domain.SwarmFilter) (int64, error)
 	ListUnsettledSwarms(ctx context.Context) ([]domain.Swarm, error)
 	SaveSwarm(ctx context.Context, swarm domain.Swarm, was domain.SwarmState, sessions []domain.SessionID, retries int64) error
+	SaveSwarmWorkers(ctx context.Context, id string, workers []domain.SwarmWorker) error
 	SwarmRetryCount(ctx context.Context, sessions []domain.SessionID) (int64, error)
 	SwarmChildren(ctx context.Context, project domain.ProjectID, parent domain.SessionID) ([]domain.SessionID, error)
 	SwarmTurns(ctx context.Context, turnIDs []string) (map[string]domain.SwarmTurn, error)
@@ -920,10 +921,13 @@ func (s *Service) CopyBeforeDelete(_ context.Context, id domain.SessionID) {
 		if at < 0 || !stillRead(swarm.Workers[at], swarm.State == domain.SwarmOpen) {
 			continue
 		}
-		s.copies.Add(1)
 		if err := s.copyDeleted(ctx, swarm, at); err != nil {
 			s.log.Warn("worker not recorded before its delete", "session", id, "swarm", swarm.ID, "error", err)
+			continue
 		}
+		// After the write: a sweep that took the count before this listed the
+		// record without it.
+		s.copies.Add(1)
 	}
 }
 
@@ -940,8 +944,8 @@ func (s *Service) copyDeleted(ctx context.Context, swarm domain.Swarm, at int) e
 	if err := s.copyWorker(ctx, worker, goal, startedMembers(swarm.Workers, goal.holder)); err != nil {
 		return err
 	}
-	// No retries to count: the record's state alone says a retry reopened it.
-	return s.store.SaveSwarm(ctx, swarm, swarm.State, nil, 0)
+	// The workers alone, so a retry that reopened the record since costs nothing.
+	return s.store.SaveSwarmWorkers(ctx, swarm.ID, swarm.Workers)
 }
 
 // Press is one press of Stop, of a queued goal's removal or of ending a session.

@@ -83,6 +83,11 @@ WHERE (sqlc.narg(id) IS NULL OR r.id = sqlc.narg(id))
 -- turn_id is the goal's own turn, so no other message's edit matches.
 UPDATE swarm_requests SET goal = sqlc.arg(goal) WHERE turn_id = sqlc.arg(turn_id);
 
+-- name: UpdateSwarmWorkers :exec
+-- The copy taken before a delete writes the workers alone, which a retry that
+-- reopens the record leaves as they are.
+UPDATE swarm_requests SET workers_json = sqlc.arg(workers_json) WHERE id = sqlc.arg(id);
+
 -- name: ListUnsettledSwarmRequests :many
 -- A swarm that has ended is still followed while one of its workers works.
 SELECT * FROM swarm_requests

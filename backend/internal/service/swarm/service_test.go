@@ -1308,6 +1308,12 @@ func TestAWorkerThatJoinsAfterTheEndIsRead(t *testing.T) {
 func (w *world) remove(id domain.SessionID) {
 	w.t.Helper()
 	w.svc.CopyBeforeDelete(w.ctx, id)
+	w.drop(id)
+}
+
+// drop takes a session's rows away, with nothing copied first.
+func (w *world) drop(id domain.SessionID) {
+	w.t.Helper()
 	rec, _, err := w.store.GetSession(w.ctx, id)
 	w.must(err)
 	rec.IsTerminated = true
@@ -1501,5 +1507,60 @@ func TestAReadingAfterTheSubagentsAreDeletedKeepsTheTotalInexact(t *testing.T) {
 	u := w.kept(builder).Usage
 	if u == nil || *u.OutputTokens != 9 || u.Exact || !slices.Equal(u.InexactReasons, []domain.SwarmInexactReason{domain.SwarmInexactSubagents}) {
 		t.Fatalf("usage after the subagents went = %+v", u)
+	}
+}
+
+// A retry can reopen the record between the copy's reading and its save.
+func TestARetryDuringTheCopyDoesNotDropIt(t *testing.T) {
+	w, builder, peer := busyRecord(t)
+	w.settle("check", domain.TurnStateFailed)
+	w.done(builder, "build")
+	w.reader.hold = func() { w.retry(peer, "again", "check") }
+	w.remove(builder)
+	wholeRecord(t, w.kept(builder))
+	if got := w.only(); got.State != domain.SwarmOpen {
+		t.Fatalf("the retry was undone: %+v", got)
+	}
+}
+
+// A sweep can list the records while a copy is still being taken, and read the
+// worker after its delete.
+func TestASweepThatListsDuringACopyDoesNotReplaceIt(t *testing.T) {
+	w, builder, _ := busyRecord(t)
+	w.done(builder, "build")
+	w.clock = w.clock.Add(time.Minute)
+	held, release, copied := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	w.reader.hold = func() {
+		close(held)
+		<-release
+	}
+	go func() {
+		defer close(copied)
+		w.svc.CopyBeforeDelete(w.ctx, builder)
+	}()
+	<-held
+	w.reader.during = func() {
+		close(release)
+		<-copied
+		w.drop(builder)
+	}
+	w.sweep()
+	wholeRecord(t, w.kept(builder))
+}
+
+// A copy that failed wrote nothing, so a reading in flight is still the best
+// there is.
+func TestAFailedCopyDoesNotDropAReading(t *testing.T) {
+	w, builder, peer := busyRecord(t)
+	w.clock = w.clock.Add(time.Minute)
+	w.done(peer, "check")
+	w.reader.during = func() {
+		w.reader.fail[builder] = errors.New("the task status cannot be read")
+		w.svc.CopyBeforeDelete(w.ctx, builder)
+		delete(w.reader.fail, builder)
+	}
+	w.sweep()
+	if got := w.kept(peer); got.State != domain.SwarmWorkerFinished {
+		t.Fatalf("the reading in flight was dropped: %+v", got)
 	}
 }
