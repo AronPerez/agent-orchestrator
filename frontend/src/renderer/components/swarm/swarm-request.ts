@@ -38,17 +38,14 @@ export type SwarmRequest = {
 	clientMessageId: string;
 	/** Exactly what was sent. */
 	text: string;
-	goal: string;
 	draftText: string;
 	workers: SwarmWorker[];
 	/** Files staged for this message, released if it is refused or dropped. */
 	paths: string[];
 	/** The message box's own files that went with it, to take out of the box once confirmed. */
 	boxPaths?: string[];
-	boxCleared?: boolean;
 	createdAt: string;
 	confirmed?: boolean;
-	turnId?: string;
 };
 
 export type SwarmStartResult =
@@ -72,12 +69,15 @@ type SwarmState = {
 	/** By swarmKey, one request each, kept across restarts. */
 	requests: Record<string, SwarmRequest>;
 	/** Presses still on their way, from before anything is saved. */
-	sending: Record<string, { goal: string }>;
+	sending: Record<string, true>;
 	/** For this run of the app. */
 	plans: Record<string, SwarmPlan>;
+	/** Message boxes with Swarm on, by their draft's id, kept across restarts with the drafts. */
+	on: Record<string, true>;
 };
 
 const STORAGE_KEY = "ao.newTask.swarm.v1";
+const ON_STORAGE_KEY = "ao.swarm.on.v1";
 const SEND_ANSWER_TIMEOUT_MS = 60_000;
 // Images travel inside the request, which takes far longer to upload over a slow link.
 const SEND_IMAGES_ANSWER_TIMEOUT_MS = 10 * 60_000;
@@ -104,7 +104,29 @@ function load(): Record<string, SwarmRequest> {
 	}
 }
 
-export const useSwarmStore = create<SwarmState>(() => ({ requests: load(), sending: {}, plans: {} }));
+function loadOn(): Record<string, true> {
+	try {
+		const stored: unknown = JSON.parse(window.localStorage.getItem(ON_STORAGE_KEY) ?? "[]");
+		return Array.isArray(stored) ? Object.fromEntries(stored.map((id) => [String(id), true as const])) : {};
+	} catch {
+		return {};
+	}
+}
+
+export const useSwarmStore = create<SwarmState>(() => ({ requests: load(), sending: {}, plans: {}, on: loadOn() }));
+
+export function setSwarmOn(draftId: string, value: boolean) {
+	if (Boolean(useSwarmStore.getState().on[draftId]) === value) return;
+	const on = { ...useSwarmStore.getState().on };
+	if (value) on[draftId] = true;
+	else delete on[draftId];
+	useSwarmStore.setState({ on });
+	try {
+		window.localStorage.setItem(ON_STORAGE_KEY, JSON.stringify(Object.keys(on)));
+	} catch {
+		// Off again after a restart, with the text still in the box.
+	}
+}
 
 /** Stores the request, reporting whether it would survive a restart. */
 function keep(key: string, request: SwarmRequest | undefined): boolean {
@@ -218,7 +240,6 @@ async function deliver(key: string, start: SwarmStart): Promise<SwarmStartResult
 		orchestratorId,
 		clientMessageId: `ao-task-${crypto.randomUUID()}`,
 		text,
-		goal: start.goal,
 		draftText: start.draftText,
 		workers: start.workers,
 		paths,
@@ -238,7 +259,7 @@ async function deliver(key: string, start: SwarmStart): Promise<SwarmStartResult
 			signal: AbortSignal.timeout(images.length > 0 ? SEND_IMAGES_ANSWER_TIMEOUT_MS : SEND_ANSWER_TIMEOUT_MS),
 		});
 		if (!error && data) {
-			keep(key, { ...request, confirmed: true, turnId: data.turnId });
+			keep(key, { ...request, confirmed: true });
 			return { status: "sent" };
 		}
 		// A 4xx other than a timeout means the daemon did not take the message.
@@ -258,7 +279,7 @@ export async function startSwarm(start: SwarmStart): Promise<SwarmStartResult> {
 	const key = swarmKey(start.hostId, start.projectId, start.sessionId);
 	const { requests, sending } = useSwarmStore.getState();
 	if (sending[key] || requests[key]) return { status: "ignored" };
-	setEntry("sending", key, { goal: start.goal });
+	setEntry("sending", key, true);
 	setSwarmPlan(key, { workers: start.workers });
 	try {
 		const result = await deliver(key, start);
@@ -270,7 +291,7 @@ export async function startSwarm(start: SwarmStart): Promise<SwarmStartResult> {
 	}
 }
 
-async function findGoal(request: SwarmRequest, sessionId: string): Promise<{ turnId?: string } | "absent" | "unreadable"> {
+async function findGoal(request: SwarmRequest, sessionId: string): Promise<"found" | "absent" | "unreadable"> {
 	const horizon = Date.parse(request.createdAt) - CHECK_CLOCK_MARGIN_MS;
 	let beforeSequence: number | undefined;
 	try {
@@ -279,14 +300,12 @@ async function findGoal(request: SwarmRequest, sessionId: string): Promise<{ tur
 				params: { path: { sessionId }, query: { limit: CHECK_PAGE_SIZE, ...(beforeSequence === undefined ? {} : { beforeSequence }) } },
 			});
 			if (error || !data) return "unreadable";
-			const goal = data.messages.find((message) => message.clientMessageId === request.clientMessageId);
-			if (goal) return { turnId: goal.turnId };
+			if (data.messages.some((message) => message.clientMessageId === request.clientMessageId)) return "found";
 			// "Send now" steers a queued message into the running turn and leaves only this note of it.
-			// No turn id: that turn's workers are not this swarm's.
 			const steered = data.activities.some(
 				(activity) => activity.detail?.event === "steer" && activity.detail.clientMessageId === request.clientMessageId,
 			);
-			if (steered) return {};
+			if (steered) return "found";
 			if (!data.hasMoreBefore || data.messages.some((message) => Date.parse(message.createdAt) < horizon)) return "absent";
 			if (data.oldestSequence === undefined) return "unreadable";
 			beforeSequence = data.oldestSequence;
@@ -325,34 +344,16 @@ export async function checkSwarm(key: string, currentOrchestratorId?: string): P
 	const replaced = Boolean(currentOrchestratorId && currentOrchestratorId !== request.orchestratorId);
 	const saved = await findGoal(request, request.orchestratorId);
 	let found = saved;
-	if (typeof found === "string" && replaced) found = await findGoal(request, currentOrchestratorId!);
+	if (found !== "found" && replaced) found = await findGoal(request, currentOrchestratorId!);
 	// The request may have been dropped while the chat was being read.
 	if (useSwarmStore.getState().requests[key]?.clientMessageId !== request.clientMessageId) return "unknown";
-	if (typeof found !== "string") {
-		keep(key, { ...request, confirmed: true, turnId: found.turnId });
+	if (found === "found") {
+		keep(key, { ...request, confirmed: true });
 		setSwarmPlan(key, undefined);
 		return "sent";
 	}
 	if (!currentOrchestratorId || saved !== "absent" || found !== "absent") return "unknown";
 	return (await hasEnded(request)) === replaced ? "missing" : "unknown";
-}
-
-/**
- * Drops the turn of a goal that "Send now" moved into another turn. The chat
- * stops listing that turn, so the task route calls it lost, or never ends it.
- */
-export async function followSwarm(key: string) {
-	const request = useSwarmStore.getState().requests[key];
-	if (!request?.confirmed || !request.turnId) return;
-	const found = await findGoal(request, request.orchestratorId);
-	if (typeof found === "string" || found.turnId) return;
-	const current = useSwarmStore.getState().requests[key];
-	if (current?.clientMessageId === request.clientMessageId) keep(key, { ...current, turnId: undefined });
-}
-
-export function markSwarmBoxCleared(key: string) {
-	const request = useSwarmStore.getState().requests[key];
-	if (request) keep(key, { ...request, boxCleared: true });
 }
 
 /** Removes a confirmed request; its files belong to the sent message. */

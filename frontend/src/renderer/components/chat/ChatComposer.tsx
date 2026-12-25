@@ -69,14 +69,15 @@ import {
 	type ReactNode,
 	type Ref,
 } from "react";
-import { ArrowUp, AtSign, CornerUpRight, Mic, Paperclip, Play, Plus, Square } from "@/components/app-icons";
+import { ArrowUp, AtSign, CornerUpRight, Mic, Paperclip, Play, Plus, Square, Users } from "@/components/app-icons";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { SendsDirectly } from "./chatBubble";
 import { useDictation } from "./useDictation";
 import { useComposerDraftSignal } from "./useComposerDraftSignal";
 import { DictationMeter } from "./DictationMeter";
 import { OptionMenu, OptionMenuContent, OptionMenuLabel, OptionMenuTrigger } from "../ui/option-menu";
-import { ComposerMenuRow } from "./TurnSettingsBar";
+import { ComposerMenuRow, ModePill } from "./TurnSettingsBar";
+import { SwarmBoxContext, SwarmModeContext, type SwarmBox } from "../swarm/SwarmBoxContext";
 import { ArtifactMenuEntry, ArtifactMenuLoading, type ArtifactFileReader } from "./ComposerArtifactEntry";
 import { LazyChunkBoundary } from "../LazyChunkBoundary";
 import type { ArtifactRow } from "../../lib/artifacts";
@@ -456,8 +457,6 @@ export type ChatComposerHandle = {
 	isEmpty(): boolean;
 	/** Files still being read or prepared, which land in the draft once done. */
 	hasPendingAttachments?(): boolean;
-	/** Puts the focus back on the + button. */
-	focusAddMenu?(): void;
 	/**
 	 * Takes out of the box what was sent from somewhere other than Send: the text
 	 * if it is unchanged, and the files at these paths. False while the box cannot
@@ -528,7 +527,6 @@ export const ChatComposer = memo(function ChatComposer({
 	fields,
 	settings,
 	addMenuItems,
-	draftMenuItems,
 	artifactPicker,
 	artifactProjectId,
 	approval,
@@ -640,8 +638,6 @@ export const ChatComposer = memo(function ChatComposer({
 	settings?: ReactNode;
 	/** Mode rows for the add menu. With them the plus button opens a menu instead of the file picker. */
 	addMenuItems?: ReactNode;
-	/** Rows of the + menu that act on the draft, so not while it holds a queued or recalled message. */
-	draftMenuItems?: ReactNode;
 	/**
 	 * Offers the person's artifacts in the add menu (an Artifacts submenu and
 	 * Browse all), so the plus button opens a menu even without mode rows. A
@@ -864,6 +860,8 @@ export const ChatComposer = memo(function ChatComposer({
 		[draftSessionId, draftSessionIncarnation],
 	);
 	const draftScopeKey = draftScope ? chatDraftScopeKey(draftScope) : undefined;
+	const swarmBox = useContext(SwarmBoxContext);
+	const swarm = swarmBox && swarmBox.draftSessionId === draftSessionId ? swarmBox : undefined;
 	// Comments pinned on the design canvas wait here as tiles until a message
 	// takes them to the agent. Only a local session's own composer offers them.
 	const canvasSessionId = assetSessionId ?? draftSessionId;
@@ -1856,6 +1854,9 @@ export const ChatComposer = memo(function ChatComposer({
 	// A remote session's queue lives on its own host's daemon, not this one.
 	useComposerDraftSignal(remoteHost ? undefined : draftSessionId, hasDraft);
 	const savingQueuedEdit = Boolean(editingQueuedTurnId);
+	// With Swarm on, Send hands the box to the swarm: nothing is queued or steered
+	// here. A queued edit and a message waiting to be retried keep the press.
+	const swarmSends = Boolean(swarm?.on) && !savingQueuedEdit && !queuedEditRecovery && !durableDelivery;
 	// What the chip holds can be sent on its own, but is not a draft: Stop, Continue and steering stay as they are.
 	const contextOnly = contextSendable && !savingQueuedEdit;
 	const acceptedMutationWaiting = Boolean(
@@ -1885,8 +1886,9 @@ export const ChatComposer = memo(function ChatComposer({
 			draftScope &&
 			!submitting,
 	);
-	const canSend =
-		(hasText || staged || stripReferences.length > 0 || pendingCanvasComments.length > 0 || contextOnly) &&
+	const canSend = swarmSends
+		? hasText && !swarm?.blocked && !disabled && !typingLocked && !draftMutationPending && !fileAttachments.preparing
+		: (hasText || staged || stripReferences.length > 0 || pendingCanvasComments.length > 0 || contextOnly) &&
 		(savingQueuedEdit || !busy) &&
 		!disabled &&
 		!typingLocked &&
@@ -1901,14 +1903,14 @@ export const ChatComposer = memo(function ChatComposer({
 	const sendActionLoading = !sendActionEnabled && !starting && (submitting || steerPending || savingQueuedEditPending || sendPending);
 	// A plain send while a turn runs is queued, so the button says so instead of
 	// looking identical to an immediate send.
-	const queuesDraft = Boolean(willQueue && !savingQueuedEdit && !queuedEditRecovery);
+	const queuesDraft = Boolean(willQueue && !savingQueuedEdit && !queuedEditRecovery && !swarmSends);
 	// A send of this box is still on its way. The box clears before the surface
 	// hears of the send (its echo and pending state arrive a task later), and the
 	// turn it starts reaches the snapshot later still, so this is what says a next
 	// message would wait, from the frame the draft clears until the surface's own
 	// willQueue takes over. A failed send ends it with `submitting`.
 	const ownSendInFlight = optimisticSend || (submitting && !savingQueuedEdit);
-	const nextMessageQueues = Boolean(willQueue) || ownSendInFlight;
+	const nextMessageQueues = (Boolean(willQueue) || ownSendInFlight) && !swarmSends;
 	// Cmd/Ctrl+Enter or Cmd/Ctrl+click steers the current draft into the running
 	// turn; the send button only shows it while the modifier is held. When Enter
 	// inserts newlines, Cmd/Ctrl+Enter is the send key, so the modifier delivers
@@ -1921,7 +1923,7 @@ export const ChatComposer = memo(function ChatComposer({
 	const defaultSteers = (sendsDirectly || chatFollowUpMode === "steer") && canSteerDraft;
 	// A chat that sends directly has no other way to send: the modifier does not turn a steer into a queue.
 	const steersDraft = canSteerDraft && (!sendsDirectly && enterSends && modifierHeld ? !defaultSteers : defaultSteers);
-	const showsSteer = steersDraft && !durableDelivery && !queuedEditRecovery;
+	const showsSteer = steersDraft && !durableDelivery && !queuedEditRecovery && !swarmSends;
 	const sendActionLabel = translateDraft(durableDelivery && !submitting
 		? durableDelivery.state === "accepted"
 			? "chat.draft.clearMessage"
@@ -1960,17 +1962,17 @@ export const ChatComposer = memo(function ChatComposer({
 			? "save edit"
 			: showsSteer
 				? "steer"
-				: willQueue
+				: willQueue && !swarmSends
 					? "queue"
 					: "send";
-	const alternateHint = !sendsDirectly && !menuOpen && !savingQueuedEdit && canSteerDraft && enterSends
+	const alternateHint = !sendsDirectly && !menuOpen && !savingQueuedEdit && !swarmSends && canSteerDraft && enterSends
 		? `; ${modEnterHint} to ${defaultSteers ? "queue" : "steer"}`
 		: "";
 	const sendHint = sendsDirectly && showsSteer
 		? `${sendKeyHint} to send; ${newlineHint}`
 		: showsSteer && !menuOpen && enterSends && modifierHeld
 		? "Steer into running turn"
-		: !showsSteer && !menuOpen && enterSends && modifierHeld && defaultSteers
+		: !showsSteer && !swarmSends && !menuOpen && enterSends && modifierHeld && defaultSteers
 			? "Queue for next turn"
 			: `${sendKeyHint} to ${primaryActionHint}${alternateHint}; ${newlineHint}`;
 	const runningPlaceholder = queuePlaceholder ?? (
@@ -2896,7 +2898,6 @@ export const ChatComposer = memo(function ChatComposer({
 			},
 			isEmpty: () => !hasDraft,
 			hasPendingAttachments: () => fileAttachments.preparing || fileAttachments.hasPendingReads(),
-			focusAddMenu: () => addMenuTrigger.current?.focus(),
 			clearSent,
 			setDraft: (text: string) => {
 				editor.current?.setText(text);
@@ -3075,12 +3076,15 @@ export const ChatComposer = memo(function ChatComposer({
 	function submit(event?: FormEvent, forceSteer?: boolean, input?: SendInput): Promise<void> {
 		event?.preventDefault();
 		flushPendingDraftPersist();
-			if (sendBlockedReason || !durableDelivery && canSendDraft?.() === false) return Promise.resolve();
+		// The swarm goes to the project's orchestrator, so what holds back this
+		// chat's agent does not hold it. /compact still compacts this chat.
+		const startsSwarm = () => swarmSends && !(textRef.current.trim() === "/compact" && onCompact) ? swarm : undefined;
+		if (!startsSwarm() && (sendBlockedReason || !durableDelivery && canSendDraft?.() === false)) return Promise.resolve();
 		// Only a person's Enter or click on a new message is counted: never a held
 		// draft sent later, a repeat Enter on the message already sending, /model, /compact
 		// or saving an edit to a queued message, which sends nothing new.
 		const countSend = () => {
-			if (savingQueuedEdit) return;
+			if (savingQueuedEdit || startsSwarm()) return;
 			const draft = textRef.current.trim();
 			if (draft === "/compact" && onCompact) return;
 			if (input && !typingLocked && (draft || fileAttachments.attachments.length > 0 || contextReferences.length > 0)) {
@@ -3145,14 +3149,20 @@ export const ChatComposer = memo(function ChatComposer({
 			document.activeElement?.getAttribute("aria-label") === "Message the agent";
 		setSubmitting(true);
 		sendAwaitsDictation.current = Boolean(dictationCompletion);
+		const deliver = () => {
+			const box = startsSwarm();
+			if (!box) return performSubmit(forceSteer);
+			sendToSwarm(box);
+			return Promise.resolve();
+		};
 		const pending = dictationCompletion
 			? dictationCompletion.then((completed) => {
 					sendAwaitsDictation.current = false;
 					if (!completed) return undefined;
 					countSend();
-					return performSubmit(forceSteer);
+					return deliver();
 				})
-			: performSubmit(forceSteer);
+			: deliver();
 		submitInFlight.current = pending;
 		const release = () => {
 			if (submitInFlight.current !== pending) return;
@@ -3167,6 +3177,13 @@ export const ChatComposer = memo(function ChatComposer({
 		};
 		void pending.then(release, release);
 		return pending;
+	}
+
+	function sendToSwarm(box: SwarmBox) {
+		if (box.blocked || !textRef.current.trim() || fileAttachments.preparing || fileAttachments.hasPendingReads()) return;
+		// A recalled message being sent becomes the draft, as with any send.
+		persistComposerText(textRef.current);
+		box.send();
 	}
 
 	/** Wait for the previous send to settle, then send this draft. */
@@ -4678,8 +4695,11 @@ export const ChatComposer = memo(function ChatComposer({
 					</p>
 				) : null}
 
+				{swarm?.notice}
+
 				{fields}
 				<div className="flex min-h-7 flex-wrap items-end gap-1" data-composer-footer="">
+					<SwarmModeContext.Provider value={swarm}>
 					<div role="group" aria-label="Message tools" className="flex min-w-0 grow basis-20 items-end gap-1">
 						{canAttach ? (
 							<>
@@ -4712,7 +4732,7 @@ export const ChatComposer = memo(function ChatComposer({
 									</Suspense>
 									</LazyChunkBoundary>
 								) : null}
-								{addMenuItems || artifactPicker || draftMenuItems ? (
+								{addMenuItems || artifactPicker || swarm?.menuItem ? (
 									<OptionMenu
 										open={addMenuOpen}
 										onOpenChange={(open) => {
@@ -4795,7 +4815,7 @@ export const ChatComposer = memo(function ChatComposer({
 															}}
 														/>
 													) : null}
-													{editingQueuedTurnId || addMenuRecalling ? null : draftMenuItems}
+													{editingQueuedTurnId || addMenuRecalling ? null : swarm?.menuItem}
 													{addMenuItems}
 												</>
 											)}
@@ -4821,10 +4841,21 @@ export const ChatComposer = memo(function ChatComposer({
 							</>
 						) : null}
 						{settings}
+						{swarm?.on && !editingQueuedTurnId ? (
+							<ModePill
+								icon={Users}
+								label={t("swarm.marker")}
+								title={t("swarm.markerTitle")}
+								ariaLabel={t("swarm.markerLabel")}
+								disabled={disabled}
+								onClick={swarm.turnOff}
+							/>
+						) : null}
 					</div>
+					</SwarmModeContext.Provider>
 
 					<div role="group" aria-label="Send message controls" className={cn("ml-auto flex h-7 shrink-0 items-center", dictating ? "gap-1" : "gap-2")}>
-						{showSteerButton && !sendsDirectly && canSteerDraft && (hasText || staged) && !durableDelivery && !queuedEditRecovery ? (
+						{showSteerButton && !swarmSends && !sendsDirectly && canSteerDraft && (hasText || staged) && !durableDelivery && !queuedEditRecovery ? (
 							<Button
 								type="button"
 								variant="ghost"
@@ -4947,7 +4978,7 @@ export const ChatComposer = memo(function ChatComposer({
 									</Button>
 								</span>
 							</TooltipTrigger>
-							<TooltipContent side="bottom">{canStopTurn ? (stopping ? "Stopping…" : "Stop turn") : canContinueTurn ? "Continue from where it stopped" : sendBlockedReason ?? (durableDelivery ? sendActionLabel : sendHint)}</TooltipContent>
+							<TooltipContent side="bottom">{canStopTurn ? (stopping ? "Stopping…" : "Stop turn") : canContinueTurn ? "Continue from where it stopped" : (swarmSends ? undefined : sendBlockedReason) ?? (durableDelivery ? sendActionLabel : sendHint)}</TooltipContent>
 						</Tooltip>
 					</div>
 				</div>

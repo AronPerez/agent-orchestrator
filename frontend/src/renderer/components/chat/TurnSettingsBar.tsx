@@ -18,7 +18,7 @@
  */
 
 import { uiUsage, useTelemetrySurface } from "../../lib/ui-usage-telemetry";
-import { Fragment, useEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from "react";
+import { Fragment, useContext, useEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { Check, ChevronDown, Hand, ListTodo, PencilLine, ShieldAlert, ShieldCheck, ShieldX, SlidersHorizontal, TriangleAlert, type AppIcon } from "@/components/app-icons";
 import { useTranslation } from "react-i18next";
 import {
@@ -43,6 +43,7 @@ import { agentLabel } from "../../lib/agent-options";
 import { AgentModelPicker, autoCompactKind, ToggleRow, type AgentSwitchProps, type PickerSource } from "./AgentSwitchPicker";
 import { ModelMenuChoices } from "./ModelMenuChoices";
 import { queryShown } from "../../lib/dom-selectors";
+import { SwarmModeContext } from "../swarm/SwarmBoxContext";
 import {
 	AGY_MODEL_EFFORT,
 	choiceIsEnabled,
@@ -321,7 +322,9 @@ export function TurnSettingsBar({
 	const grouped = partitionConfigOptions(displayConfigOptions, harness !== "agy");
 	const optionDisabled = Boolean(disabled || configPending || rememberPermissionsPending);
 	const settingsProblem = [error, rememberPermissionsError].filter(Boolean).join(" · ") || undefined;
+	const swarm = useContext(SwarmModeContext);
 	const applyOption = (optionId: string, value: ChatConfigOptionValue) => {
+		if (swarm?.on && choosesPlan(configOptions, optionId, value)) swarm.turnOff();
 		if (harness === "agy" && onChange && optionId === "mode" && "value" in value && value.value === AGY_AO_APPROVAL_CHOICE) {
 			pickApprovalMode(settings.approvalMode === "bypass-permissions" ? "bypass-permissions" : "auto");
 			return;
@@ -440,6 +443,15 @@ export function TurnSettingsBar({
 		if (settings.planMode) onChange?.({ ...settings, planMode: undefined });
 		else if (grouped.executionMode && planLeaveValue) applyOption(grouped.executionMode.id, { value: planLeaveValue });
 	};
+	// Turning Swarm on switches Plan off. Only that change does it: an agent that
+	// enters Plan mode by itself must not move Send back to this chat.
+	const swarmOn = Boolean(swarm?.on);
+	const hadSwarm = useRef(false);
+	useEffect(() => {
+		const turnedOn = swarmOn && !hadSwarm.current;
+		hadSwarm.current = swarmOn;
+		if (turnedOn && (settings.planMode || planning)) leavePlan();
+	});
 	// While planning, a provider whose one mode setting holds plan shows the mode it returns to.
 	const shownModeOption = modeOption && planning && planLeaveValue
 		? { ...modeOption, currentValue: planLeaveValue }
@@ -769,20 +781,14 @@ export function TurnSettingsBar({
 							</Picker>
 						) : null}
 						{showPlanPill ? (
-							<Button
-								type="button"
-								variant="quiet"
-								size="sm"
-								aria-pressed
+							<ModePill
+								icon={ListTodo}
+								label="Plan"
+								title="Plan mode is on. Click to turn it off"
+								ariaLabel="Plan mode is on. Turn it off"
 								disabled={optionDisabled}
 								onClick={leavePlan}
-								aria-label="Plan mode is on. Turn it off"
-								title="Plan mode is on. Click to turn it off"
-								className="rounded-lg"
-							>
-								<ListTodo aria-hidden="true" className="size-icon-sm shrink-0" />
-								<span>Plan</span>
-							</Button>
+							/>
 						) : null}
 					</div>
 				) : null}
@@ -1511,6 +1517,23 @@ function PermissionRow({
 	);
 }
 
+/** The marker on the chat box's options row for a mode that is on. A press turns it off. */
+export function ModePill({ icon: Icon, label, title, ariaLabel, disabled, onClick }: {
+	icon: AppIcon;
+	label: string;
+	title: string;
+	ariaLabel: string;
+	disabled?: boolean;
+	onClick: () => void;
+}) {
+	return (
+		<Button type="button" variant="quiet" size="sm" aria-pressed disabled={disabled} onClick={onClick} aria-label={ariaLabel} title={title} className="rounded-lg">
+			<Icon aria-hidden="true" className="size-icon-sm shrink-0" />
+			<span>{label}</span>
+		</Button>
+	);
+}
+
 /** A row of the chat box's add menu: an icon, what it is, and what choosing it does. */
 export function ComposerMenuRow({
 	icon: Icon,
@@ -1535,6 +1558,12 @@ export function ComposerMenuRow({
 			{checked ? <Check aria-hidden="true" className="ml-auto size-icon-sm shrink-0 text-foreground" /> : null}
 		</OptionMenuItem>
 	);
+}
+
+/** Whether this pick puts a provider into its own Plan mode. */
+function choosesPlan(options: ChatConfigOption[] | undefined, optionId: string, value: ChatConfigOptionValue): boolean {
+	const choice = "value" in value ? options?.find((option) => option.id === optionId)?.choices.find((entry) => entry.value === value.value) : undefined;
+	return Boolean(choice && isPlanChoice(choice));
 }
 
 /** Claude Code turns Ultracode on for a turn when the user's message names it. */
@@ -1563,6 +1592,7 @@ export function ComposerModeItems({
 	disabled?: boolean;
 }) {
 	const grouped = partitionConfigOptions(configOptions);
+	const swarm = useContext(SwarmModeContext);
 	const apply = (optionId: string, value: ChatConfigOptionValue) => {
 		if (onChangeConfigOption) void Promise.resolve(onChangeConfigOption(optionId, value)).catch(() => {});
 	};
@@ -1579,7 +1609,11 @@ export function ComposerModeItems({
 		? planTarget ? () => apply(executionMode.id, { value: planTarget }) : undefined
 		: nativePlan && onChange ? () => onChange({ ...settings, planMode: settings.planMode ? undefined : true }) : undefined;
 	const rows = [
-		...(togglePlan ? [{ icon: ListTodo, title: "Plan mode", on: planOn, toggle: togglePlan }] : []),
+		...(togglePlan ? [{ icon: ListTodo, title: "Plan mode", on: planOn, toggle: () => {
+			// Choosing Plan switches Swarm off.
+			if (!planOn) swarm?.turnOff();
+			togglePlan();
+		} }] : []),
 		...(onChangeConfigOption ? grouped.toggles.filter((option) => !isFastOption(option)) : []).map((option) => ({
 			icon: SlidersHorizontal,
 			title: option.name,

@@ -17,6 +17,7 @@ import type { ChatWorkspaceProps } from "./chat/ChatWorkspace";
 import { NewChatPage } from "./NewChatPage";
 import { NEW_TASK_GOAL_KEY, useNewTaskGoalStore } from "../stores/new-task-goal-store";
 import { useUiStore } from "../stores/ui-store";
+import type { SwarmBox } from "./swarm/SwarmBoxContext";
 import { useSwarmStore } from "./swarm/swarm-request";
 import { rememberStandaloneAgent } from "../lib/cloud-standalone-agents";
 import * as launchRequests from "../lib/new-task-launch-requests";
@@ -40,6 +41,7 @@ const h = vi.hoisted(() => ({
 	projectLoading: false,
 	replay: { agent: "codex", model: "gpt-6", effort: "high", approvalMode: undefined as string | undefined, mode: undefined as string | undefined },
 	workspace: undefined as ChatWorkspaceProps | undefined,
+	swarm: undefined as SwarmBox | undefined,
 	harness: "codex",
 	chatModels: [{ id: "gpt-6", displayName: "GPT-6", default: true }] as ChatModel[],
 	model: "gpt-6",
@@ -72,12 +74,29 @@ vi.mock("./chat/AgentSwitchPicker", async (original) => ({
 	},
 }));
 vi.mock("./settings/MobileDevicesSection", () => ({ mobileDevicesQueryKey: ["mobile-devices"], fetchDevices: async () => [] }));
-vi.mock("./chat/ChatWorkspace", () => ({
-	ChatWorkspace: (props: ChatWorkspaceProps) => {
-		h.workspace = props;
-		return <>{props.composerFields}{props.draftNotice}</>;
-	},
-}));
+vi.mock("./chat/ChatWorkspace", async () => {
+	const { useContext } = await import("react");
+	const { SwarmBoxContext } = await import("./swarm/SwarmBoxContext");
+	const { OptionMenu, OptionMenuContent, OptionMenuTrigger } = await import("./ui/option-menu");
+	return {
+		ChatWorkspace: (props: ChatWorkspaceProps) => {
+			h.workspace = props;
+			const swarm = useContext(SwarmBoxContext);
+			h.swarm = swarm;
+			return (
+				<>
+					{props.composerFields}{props.draftNotice}
+					{swarm?.menuItem ? (
+						<OptionMenu>
+							<OptionMenuTrigger aria-label="Add">+</OptionMenuTrigger>
+							<OptionMenuContent>{swarm.menuItem}</OptionMenuContent>
+						</OptionMenu>
+					) : null}
+				</>
+			);
+		},
+	};
+});
 vi.mock("./TaskComposer", () => ({
 	useTaskLaunch: () => ({
 		launch: h.launch,
@@ -229,7 +248,7 @@ beforeEach(() => {
 	h.workspaces = [{ id: "proj-1", name: "Project", kind: "project", sessions: [] }];
 	h.preparedSessionId = "";
 	h.swarmRoutes = false;
-	useSwarmStore.setState({ requests: {}, sending: {}, plans: {} });
+	useSwarmStore.setState({ requests: {}, sending: {}, plans: {}, on: {} });
 	useNewTaskGoalStore.setState({ drafts: {} });
 	window.localStorage.clear();
 });
@@ -1977,23 +1996,40 @@ describe("NewChatPage goal and time limit", () => {
 });
 
 describe("NewChatPage and a swarm", () => {
-	/** The row New task hands the box for its + menu. */
-	const swarmRow = () => h.workspace!.draftMenuItems;
-	const swarmButton = () => screen.queryByRole("button", { name: /swarm/i });
+	const swarmRow = () => h.swarm?.menuItem;
 	const send = async () => {
 		await act(async () => { await h.workspace!.onSend!("Add a print view", undefined, "cid-1"); });
 	};
+	const toggleSwarm = async (user: ReturnType<typeof userEvent.setup>) => {
+		await user.click(await screen.findByRole("button", { name: "Add" }));
+		await user.click(await screen.findByRole("menuitem", { name: /^Start swarm/ }));
+	};
 
-	it("hands the + menu Start swarm, with no button elsewhere, while the Goal field is shut", async () => {
+	it("hands its message box Start swarm, with no button elsewhere", async () => {
 		h.swarmRoutes = true;
-		const user = userEvent.setup();
 		renderPage();
 
 		await waitFor(() => expect(swarmRow()).toBeTruthy());
-		expect(swarmButton()).toBeNull();
+		expect(h.swarm!.draftSessionId).toBe(h.workspace!.uiSessionId);
+		expect(screen.queryByRole("button", { name: /swarm/i })).toBeNull();
+	});
+
+	it("switches between Goal and Swarm, keeping what was typed", async () => {
+		h.swarmRoutes = true;
+		const user = userEvent.setup();
+		renderPage();
+		await user.click(screen.getByRole("button", { name: "Goal" }));
+		await user.type(screen.getByRole("textbox", { name: "Goal" }), "Ship the report");
+
+		await toggleSwarm(user);
+
+		expect(h.swarm!.on).toBe(true);
+		expect(screen.queryByRole("textbox", { name: "Goal" })).toBeNull();
 		await user.click(screen.getByRole("button", { name: "Goal" }));
 
-		expect(swarmRow()).toBeFalsy();
+		expect(h.swarm!.on).toBe(false);
+		expect(screen.getByRole("textbox", { name: "Goal" })).toHaveValue("Ship the report");
+		await waitFor(() => expect(swarmRow()).toBeTruthy());
 	});
 
 	it("offers no swarm for a Cloud project", () => {
@@ -2002,21 +2038,21 @@ describe("NewChatPage and a swarm", () => {
 		renderPage();
 
 		expect(swarmRow()).toBeFalsy();
-		expect(swarmButton()).toBeNull();
+		expect(screen.queryByRole("button", { name: /swarm/i })).toBeNull();
 	});
 
-	it("comes back with an unanswered request in place of the writing box, for its project only", () => {
+	it("keeps the writing box in place with an unanswered request, for its project only", async () => {
 		useSwarmStore.setState({
-			requests: { "local:proj-1": { projectId: "proj-1", orchestratorId: "orch-1", clientMessageId: "ao-task-1", text: "Add a print view", goal: "Add a print view", draftText: "Add a print view", workers: [], paths: [], createdAt: new Date().toISOString() } },
+			requests: { "local:proj-1": { projectId: "proj-1", orchestratorId: "orch-1", clientMessageId: "ao-task-1", text: "Add a print view", draftText: "Add a print view", workers: [], paths: [], createdAt: new Date().toISOString() } },
 		});
 		const page = renderPage();
 
-		expect(screen.getByRole("heading", { name: "Swarm request" })).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: "Goal" }).closest(".hidden")).not.toBeNull();
+		expect(screen.getByRole("button", { name: "Goal" }).closest(".hidden")).toBeNull();
+		expect(screen.queryByRole("heading", { name: "Swarm request" })).toBeNull();
+		expect(h.swarm!.notice).toBeTruthy();
 		act(() => page.showProject("proj-2"));
 
-		expect(screen.queryByRole("heading", { name: "Swarm request" })).toBeNull();
-		expect(screen.getByRole("button", { name: "Goal" }).closest(".hidden")).toBeNull();
+		expect(h.swarm?.notice).toBeFalsy();
 	});
 
 	it("sends a plain task exactly as before with Start swarm on offer", async () => {

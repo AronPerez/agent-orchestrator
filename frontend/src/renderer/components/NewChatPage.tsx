@@ -53,6 +53,7 @@ import { HomeRecents } from "./HomeRecents";
 import { ProjectIcon } from "./ProjectIcon";
 import { NewTaskGoalFields } from "./NewTaskGoalFields";
 import { useNewTaskSwarm } from "./swarm/NewTaskSwarm";
+import { SwarmBoxContext } from "./swarm/SwarmBoxContext";
 import { SessionTabsTopbar } from "./PageTopbar";
 import { useTaskLaunch, type DelegateTaskBody, type LaunchReplay } from "./TaskComposer";
 import { agentAccountChoiceOption, agentAccountUsable, oneRowPerLogin, useAgentAccounts } from "../hooks/useAgentAccounts";
@@ -804,19 +805,15 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	}, [draftScope, frozen, report]);
 	pendingRef.current = pending;
 	// A swarm hands the goal to the project's orchestrator instead of starting one worker.
-	const swarm = useNewTaskSwarm({
+	const { box: swarmBox } = useNewTaskSwarm({
 		enabled: takesGoal && !frozen,
 		hostId,
 		projectId,
-		goalOpen,
 		preparing: attachmentsPreparing,
 		composerRef,
 		draftScope,
 		heldAttachments,
 		stagedFrom: { origin: remoteBase, sessionId: preparedId },
-		agents: task.agent.agents,
-		defaultAgent: task.agent.value || "claude-code",
-		tray: <NewChatProjectPicker projectId={projectId} hostId={hostId} disabled onChange={() => undefined} />,
 	});
 	const startingStandaloneTitle = echo && !hostId && projectId === STANDALONE_WORKSPACE_ID
 		? briefName(echo.text) || t("chat.startup.startingSession")
@@ -890,111 +887,111 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			</div>
 			{/* The placeholder bar above is its drag region; without it (bar-less panel) this keeps the top edge draggable. */}
 			<BareTopbarDragStrip />
-			{swarm.page}
-			{/* Kept mounted behind the swarm card, so the box keeps what it holds. */}
-			<div className={swarm.page ? "hidden" : "contents"}>
-				<ChatWorkspace
-					// A different project is a different worktree: the composer reloads its
-					// draft (text kept, staged files dropped above). So does a draft written
-					// from outside this page.
-					key={`${projectId}:${draftRevision}`}
-					snapshot={snapshot}
-					onSessionLinkOpen={openSessionLink}
-					uiSessionId={draftId}
-					assetBaseUrl={remoteBase}
-					assetSessionId={preparedId ?? ""}
-					remoteHostId={hostId}
-					// The pending launch below tracks its own unanswered send.
-					parkUnsentSends={false}
-					// The session is titled after its brief, so the tab already reads that way.
-					sessionTitle={echo ? sessionNameFromBrief(stagedAttachmentParts(echo.text).body) : t("command.newTask")}
-					sessionRole="worker"
-					hideHeader
-					centerInWindow
-					welcomeHeading={report ? t("report.heading") : undefined}
-					localEchos={echo ? [echo] : undefined}
-					openingStartedAt={echo?.createdAt}
-					// A local chat's session composer takes over what is typed while it starts.
-					followUpWhileOpening={!task.isCloudProject && task.effectiveInterface === "chat" && !fallbackStarting && !pendingLaunch?.terminal && !liveSend.current?.terminal}
-					composerRef={composerRef}
-					// A Cloud task whose control plane takes no files offers none. A send
-					// whose answer was lost keeps the files it went with until its outcome
-					// is known: its retry carries them under the same request, and only a
-					// new send meets a target that takes none.
-					holdAttachments={!task.isCloudProject || Boolean(cloudFiles) || Boolean(pendingLaunch)}
-					cloudAttachments={cloudFiles}
-					attachmentsRefusal={pendingLaunch ? undefined : attachmentsRefusal}
-					onHeldAttachmentsChange={onHeldAttachmentsChange}
-					onStageAttachments={workspaceReady ? stagePrepared : undefined}
-					filePaths={workspaceFiles.data?.paths}
-					filePathsTruncated={workspaceFiles.data?.truncated}
-					filePathsLoading={workspaceFiles.isLoading}
-					skills={skills}
-					emptyComposerPlaceholder={task.isCloudProject ? t("chat.welcome.cloudPlaceholder") : undefined}
-					composerTray={
-						<>
-							<NewChatProjectPicker projectId={projectId} hostId={hostId} disabled={frozen || report} onChange={(project) => void navigate({ to: pagePath, search: { project, host: hostId }, replace: true })} />
-							{developerMode ? <NewChatHostPicker projectId={projectId} hostId={hostId} disabled={frozen || report} onChange={switchHost} /> : null}
-							{hostId ? null : <MobileConnected />}
-						</>
-					}
-					onSend={send}
-					composerFields={takesGoal && (!pending || awaitingLaunch) ? (
-						<NewTaskGoalFields
-							open={frozen ? Boolean(savedGoal) : goalOpen}
-							onOpen={() => setGoalOpen(true)}
-							draft={frozen ? savedGoal : goalDraft}
-							onChange={(draft) => setGoalDraft(hostKey, draft)}
-							disabled={frozen}
+			<SwarmBoxContext.Provider value={swarmBox}>
+			<ChatWorkspace
+				// A different project is a different worktree: the composer reloads its
+				// draft (text kept, staged files dropped above). So does a draft written
+				// from outside this page.
+				key={`${projectId}:${draftRevision}`}
+				snapshot={snapshot}
+				onSessionLinkOpen={openSessionLink}
+				uiSessionId={draftId}
+				assetBaseUrl={remoteBase}
+				assetSessionId={preparedId ?? ""}
+				remoteHostId={hostId}
+				// The pending launch below tracks its own unanswered send.
+				parkUnsentSends={false}
+				// The session is titled after its brief, so the tab already reads that way.
+				sessionTitle={echo ? sessionNameFromBrief(stagedAttachmentParts(echo.text).body) : t("command.newTask")}
+				sessionRole="worker"
+				hideHeader
+				centerInWindow
+				welcomeHeading={report ? t("report.heading") : undefined}
+				localEchos={echo ? [echo] : undefined}
+				openingStartedAt={echo?.createdAt}
+				// A local chat's session composer takes over what is typed while it starts.
+				followUpWhileOpening={!task.isCloudProject && task.effectiveInterface === "chat" && !fallbackStarting && !pendingLaunch?.terminal && !liveSend.current?.terminal}
+				composerRef={composerRef}
+				// A Cloud task whose control plane takes no files offers none. A send
+				// whose answer was lost keeps the files it went with until its outcome
+				// is known: its retry carries them under the same request, and only a
+				// new send meets a target that takes none.
+				holdAttachments={!task.isCloudProject || Boolean(cloudFiles) || Boolean(pendingLaunch)}
+				cloudAttachments={cloudFiles}
+				attachmentsRefusal={pendingLaunch ? undefined : attachmentsRefusal}
+				onHeldAttachmentsChange={onHeldAttachmentsChange}
+				onStageAttachments={workspaceReady ? stagePrepared : undefined}
+				filePaths={workspaceFiles.data?.paths}
+				filePathsTruncated={workspaceFiles.data?.truncated}
+				filePathsLoading={workspaceFiles.isLoading}
+				skills={skills}
+				emptyComposerPlaceholder={task.isCloudProject ? t("chat.welcome.cloudPlaceholder") : undefined}
+				composerTray={
+					<>
+						<NewChatProjectPicker projectId={projectId} hostId={hostId} disabled={frozen || report} onChange={(project) => void navigate({ to: pagePath, search: { project, host: hostId }, replace: true })} />
+						{developerMode ? <NewChatHostPicker projectId={projectId} hostId={hostId} disabled={frozen || report} onChange={switchHost} /> : null}
+						{hostId ? null : <MobileConnected />}
+					</>
+				}
+				onSend={send}
+				composerFields={takesGoal && (!pending || awaitingLaunch) ? (
+					<NewTaskGoalFields
+						// Swarm and the Goal fields switch each other off; the goal typed is kept.
+						open={frozen ? Boolean(savedGoal) : goalOpen && !swarmBox.on}
+						onOpen={() => {
+							swarmBox.turnOff();
+							setGoalOpen(true);
+						}}
+						draft={frozen ? savedGoal : goalDraft}
+						onChange={(draft) => setGoalDraft(hostKey, draft)}
+						disabled={frozen}
+					/>
+				) : undefined}
+				composerFieldsBlocked={!frozen && goalIncomplete ? t("newTask.goalNeedsTimeLimit") : !frozen && !task.canSubmit && !(task.projectLoading && task.readinessPending) ? task.remoteLoadError ?? (task.readinessPending ? t("common.loading") : typeof task.modelWarning === "string" ? task.modelWarning : t("newTask.unableToStart")) : undefined}
+				canSendDraft={() => mounted.current && (!liveSend.current || liveSend.current.inFlight) && (taskRef.current.canSubmit || taskRef.current.projectLoading && taskRef.current.readinessPending) && targetRef.current.projectId === projectId && targetRef.current.hostId === hostId && useUiStore.getState().newChatResetNonce === resetNonce && (!takesGoal || !goalNeedsTimeLimit(useNewTaskGoalStore.getState().drafts[hostKey]))}
+				busy={pending}
+				// The Cloud session started for this task is still coming up.
+				// The session's own composer controls from the start: the same bar, held
+				// still once sent, with the agent at the top of the model menu.
+				draftSettings={frozen ? (frozenSettings ? <LaunchSettingsBar {...frozenSettings} /> : null) : (
+					<>
+						<TurnSettingsBar
+							models={barSettings.models}
+							settings={barSettings.settings}
+							harness={harness}
+							onChange={providerOptions && hasProviderPermissionMode(providerOptions) ? undefined : task.chooseTurnSettings}
+							configOptions={providerOptions}
+							onChangeConfigOption={providerOptions ? chooseProviderOption : undefined}
+							showApprovalMode={barSettings.showApprovalMode}
+							unsetModelLabel={barSettings.unsetModelLabel}
+							approvalModes={barSettings.approvalModes}
+							// The session's own picker, so the bar is the one the chat keeps. With no
+							// session to switch yet, picking another agent changes it at once.
+							agentSwitch={{
+								projectId: task.catalogProjectId,
+								cloudOrgId: task.catalogCloudOrgId,
+								endpointCatalogs: task.catalogEndpointCatalogs,
+								hostId,
+								agents: task.agentChoices,
+								disabled: task.agent.disabled,
+								onPendingChange: (next) => {
+									if (next) task.switchAgent(next.harness, { model: next.model, effort: switchEffort(next) });
+								},
+								account: accountChoice,
+								...(offersUltracode ? { ultracode: { on: ultracodeOn, onChange: setUltracodeOn } } : {}),
+								...(task.autoCompact ? { autoCompact: task.autoCompact } : {}),
+							}}
+							autoSelectEffortOnOpen
 						/>
-					) : undefined}
-					composerFieldsBlocked={!frozen && goalIncomplete ? t("newTask.goalNeedsTimeLimit") : !frozen && !task.canSubmit && !(task.projectLoading && task.readinessPending) ? task.remoteLoadError ?? (task.readinessPending ? t("common.loading") : typeof task.modelWarning === "string" ? task.modelWarning : t("newTask.unableToStart")) : undefined}
-					canSendDraft={() => mounted.current && (!liveSend.current || liveSend.current.inFlight) && (taskRef.current.canSubmit || taskRef.current.projectLoading && taskRef.current.readinessPending) && targetRef.current.projectId === projectId && targetRef.current.hostId === hostId && useUiStore.getState().newChatResetNonce === resetNonce && (!takesGoal || !goalNeedsTimeLimit(useNewTaskGoalStore.getState().drafts[hostKey]))}
-					busy={pending}
-					// The Cloud session started for this task is still coming up.
-					// The session's own composer controls from the start: the same bar, held
-					// still once sent, with the agent at the top of the model menu.
-					draftSettings={frozen ? (frozenSettings ? <LaunchSettingsBar {...frozenSettings} /> : null) : (
-						<>
-							<TurnSettingsBar
-								models={barSettings.models}
-								settings={barSettings.settings}
-								harness={harness}
-								onChange={providerOptions && hasProviderPermissionMode(providerOptions) ? undefined : task.chooseTurnSettings}
-								configOptions={providerOptions}
-								onChangeConfigOption={providerOptions ? chooseProviderOption : undefined}
-								showApprovalMode={barSettings.showApprovalMode}
-								unsetModelLabel={barSettings.unsetModelLabel}
-								approvalModes={barSettings.approvalModes}
-								// The session's own picker, so the bar is the one the chat keeps. With no
-								// session to switch yet, picking another agent changes it at once.
-								agentSwitch={{
-									projectId: task.catalogProjectId,
-									cloudOrgId: task.catalogCloudOrgId,
-									endpointCatalogs: task.catalogEndpointCatalogs,
-									hostId,
-									agents: task.agentChoices,
-									disabled: task.agent.disabled,
-									onPendingChange: (next) => {
-										if (next) task.switchAgent(next.harness, { model: next.model, effort: switchEffort(next) });
-									},
-									account: accountChoice,
-									...(offersUltracode ? { ultracode: { on: ultracodeOn, onChange: setUltracodeOn } } : {}),
-									...(task.autoCompact ? { autoCompact: task.autoCompact } : {}),
-								}}
-								autoSelectEffortOnOpen
-							/>
-						</>
-					)}
-					draftNotice={home ? <>{notice}{frozen || report ? null : <HomeRecents />}</> : notice}
-					draftMenuItems={swarm.menuItem}
-				/>
-			</div>
-			{swarm.dialog}
+					</>
+				)}
+				draftNotice={home ? <>{notice}{frozen || report ? null : <HomeRecents />}</> : notice}
+			/>
+			</SwarmBoxContext.Provider>
 			{/* Try Cloud for someone who only works locally: one quiet line at the bottom
 			    that never moves the composer, gone once a task is on its way. */}
 			<div className="pointer-events-none absolute inset-x-0 bottom-8">
-				<TryCloudNudge hidden={task.isCloudProject || Boolean(hostId) || frozen || Boolean(swarm.page) || Boolean(echo) || Boolean(report) || Boolean(backgroundStart) || errorToastShown} />
+				<TryCloudNudge hidden={task.isCloudProject || Boolean(hostId) || frozen || Boolean(echo) || Boolean(report) || Boolean(backgroundStart) || errorToastShown} />
 			</div>
 		</div>
 	);

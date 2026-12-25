@@ -34,7 +34,7 @@ beforeEach(() => {
 });
 
 describe("starting a swarm", () => {
-	it("saves the request before sending it, then keeps the turn the daemon gave", async () => {
+	it("saves the request before sending it, then keeps it as confirmed", async () => {
 		const swarm = await load();
 		let savedAtSend: unknown;
 		daemon.onSend = () => { savedAtSend = saved()[KEY]; };
@@ -48,7 +48,7 @@ describe("starting a swarm", () => {
 		expect(body.text).toBe(start.goal);
 		expect(body).not.toHaveProperty("approvalMode");
 		expect(savedAtSend).toMatchObject({ orchestratorId: "orch-1", clientMessageId: body.clientMessageId, text: body.text });
-		expect(saved()[KEY]).toMatchObject({ turnId: "turn-1" });
+		expect(saved()[KEY]).toMatchObject({ confirmed: true });
 		expect(daemon.calls[0]).toMatchObject({ path: "/api/v1/orchestrators", body: { projectId: "proj-1", clean: false } });
 		expect(daemon.calls[0].body).not.toHaveProperty("approvalMode");
 	});
@@ -103,7 +103,7 @@ describe("starting a swarm", () => {
 		const swarm = await load();
 
 		const pending = swarm.startSwarm(start);
-		expect(swarm.useSwarmStore.getState().sending[KEY]).toEqual({ goal: start.goal });
+		expect(swarm.useSwarmStore.getState().sending[KEY]).toBe(true);
 		await pending;
 
 		expect(swarm.useSwarmStore.getState().sending[KEY]).toBeUndefined();
@@ -141,7 +141,7 @@ describe("starting a swarm", () => {
 		await expect(swarm.startSwarm(start)).resolves.toEqual({ status: "unconfirmed" });
 
 		expect(saved()[KEY]).toMatchObject({ orchestratorId: "orch-1" });
-		expect(saved()[KEY].turnId).toBeUndefined();
+		expect(saved()[KEY]).not.toHaveProperty("confirmed");
 	});
 
 	it("sends nothing when the request cannot be saved", async () => {
@@ -270,7 +270,7 @@ describe("checking whether a swarm started", () => {
 
 		await expect(swarm.checkSwarm(KEY, "orch-1")).resolves.toBe("sent");
 
-		expect(saved()[KEY]).toMatchObject({ turnId: "turn-1" });
+		expect(saved()[KEY]).toMatchObject({ confirmed: true });
 		expect(daemon.calls.every((call) => call.method === "GET")).toBe(true);
 	});
 
@@ -298,7 +298,7 @@ describe("checking whether a swarm started", () => {
 
 		await expect(swarm.checkSwarm(KEY, "orch-2")).resolves.toBe("sent");
 
-		expect(saved()[KEY]).toMatchObject({ confirmed: true, turnId: "turn-queued" });
+		expect(saved()[KEY]).toMatchObject({ confirmed: true });
 	});
 
 	// "Send now" moves a queued goal into the running turn: the chat stops listing
@@ -311,8 +311,6 @@ describe("checking whether a swarm started", () => {
 		await expect(swarm.checkSwarm(KEY, "orch-2")).resolves.toBe("sent");
 
 		expect(saved()[KEY]).toMatchObject({ confirmed: true });
-		// The running turn's workers are not this swarm's.
-		expect(saved()[KEY]).not.toHaveProperty("turnId");
 		expect(daemon.calls.every((call) => call.method === "GET")).toBe(true);
 	});
 
@@ -391,7 +389,7 @@ describe("checking whether a swarm started", () => {
 
 		const reloaded = await load();
 
-		expect(reloaded.useSwarmStore.getState().requests[KEY]).toMatchObject({ projectId: "proj-1", orchestratorId: "orch-1", goal: start.goal });
+		expect(reloaded.useSwarmStore.getState().requests[KEY]).toMatchObject({ projectId: "proj-1", orchestratorId: "orch-1", text: start.goal });
 		expect(reloaded.useSwarmStore.getState().sending).toEqual({});
 		expect(daemon.calls).toEqual([]);
 		await expect(reloaded.startSwarm(start)).resolves.toEqual({ status: "ignored" });
@@ -432,7 +430,7 @@ describe("a swarm asked from a chat", () => {
 		expect(kept[KEY]).not.toHaveProperty("sessionId");
 	});
 
-	it("remembers which of the box's files went with it, until the box is cleared", async () => {
+	it("remembers which of the box's files went with it", async () => {
 		const swarm = await load();
 		const file = { path: ".ao/attachments/a.png", mimeType: "image/png", read: async () => ({ mimeType: "image/png", data: "AA==" }) };
 
@@ -440,37 +438,27 @@ describe("a swarm asked from a chat", () => {
 
 		const key = swarm.swarmKey(undefined, "proj-1", "worker-1");
 		expect(saved()[key]).toMatchObject({ boxPaths: [".ao/attachments/a.png"] });
-		expect(saved()[key]).not.toHaveProperty("boxCleared");
-		swarm.markSwarmBoxCleared(key);
-		expect(saved()[key]).toMatchObject({ boxCleared: true });
+	});
+});
+
+describe("Swarm on or off for a message box", () => {
+	it("is kept across a restart", async () => {
+		const first = await load();
+		first.setSwarmOn("worker-1", true);
+		first.setSwarmOn("new-chat:local", true);
+		first.setSwarmOn("new-chat:local", false);
+		vi.resetModules();
+
+		const { useSwarmStore } = await load();
+
+		expect(useSwarmStore.getState().on).toEqual({ "worker-1": true });
 	});
 
-	// "Send now" hides the queued turn, so the task route can no longer say anything true about it.
-	it("stops following a turn whose message was steered into another", async () => {
-		const swarm = await load();
-		await swarm.startSwarm(fromChat);
-		const key = swarm.swarmKey(undefined, "proj-1", "worker-1");
-		const { clientMessageId } = saved()[key];
-		daemon.chats["orch-1"] = [];
-		daemon.activities["orch-1"] = [{ turnId: "turn-running", activityKind: "system", detail: { event: "steer", clientMessageId } }];
+	it("reads as off where the saved list cannot be read", async () => {
+		window.localStorage.setItem("ao.swarm.on.v1", "{broken");
 
-		await swarm.followSwarm(key);
+		const { useSwarmStore } = await load();
 
-		expect(saved()[key]).toMatchObject({ confirmed: true });
-		expect(saved()[key]).not.toHaveProperty("turnId");
-	});
-
-	it.each([
-		["the chat still lists its message", () => {}],
-		["the chat cannot be read", () => { daemon.unreadable = ["chat:orch-1"]; }],
-	])("goes on following its turn while %s", async (_name, arrange) => {
-		const swarm = await load();
-		await swarm.startSwarm(fromChat);
-		arrange();
-		const key = swarm.swarmKey(undefined, "proj-1", "worker-1");
-
-		await swarm.followSwarm(key);
-
-		expect(saved()[key]).toMatchObject({ turnId: "turn-1" });
+		expect(useSwarmStore.getState().on).toEqual({});
 	});
 });
