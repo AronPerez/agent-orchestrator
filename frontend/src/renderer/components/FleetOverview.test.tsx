@@ -1754,6 +1754,26 @@ describe("FleetOverview", () => {
 			expectInRoom(card("Request 0"));
 		});
 
+		it.each([
+			["with the words still in it", false],
+			["after clearing its words", true],
+		])("keeps the found request in view when search closes %s, once its details are closed", async (_, clearsFirst) => {
+			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} />);
+			await chooseStatus("Needs you");
+			const search = await openSearch();
+			await userEvent.type(search, "ask-110");
+			await userEvent.click(card("Request 110"));
+			await userEvent.keyboard("{Escape}");
+			if (clearsFirst) await userEvent.clear(search);
+			await userEvent.click(screen.getByRole("button", { name: "Close search" }));
+
+			expect(card("Request 0")).toBeInTheDocument();
+			expect(card("Request 110")).toHaveFocus();
+			expectInRoom(card("Request 110"));
+			expect(card("Request 110")).toHaveAttribute("aria-selected", "false");
+			expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+		});
+
 		it("never hands the keyboard to the map that By status hides", async () => {
 			resizeTo(640);
 			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} query="Request" />);
@@ -2237,6 +2257,53 @@ describe("Fleet map menu", () => {
 		expect(screen.getByRole("treeitem", { name: /^Busy worker/ })).toBeInTheDocument();
 	});
 
+	it.each([
+		["Clear Working filter", () => chooseStatus("Working"), false],
+		["Clear Working filter", () => chooseStatus("Working"), true],
+		["All teams", () => chooseTeam("Receipts & reporting"), false],
+		["View all sessions", () => chooseStatus("Ready to merge"), false],
+		["View all sessions", () => chooseStatus("Ready to merge"), true],
+	])("hands the keyboard from %s back to the worker it was on", async (button, narrow, picked) => {
+		// Without its one ready session, Ready to merge puts Fleet in its empty state.
+		render(<FleetOverview localWorkspaces={[{ ...storefront, sessions: storefront.sessions.filter(({ id }) => id !== "store-221") }]} onOpen={vi.fn()} scope={scope} />);
+		if (picked) await userEvent.click(card("Rebuild invoice PDF"));
+		else act(() => card("Rebuild invoice PDF").focus());
+		await narrow();
+		act(() => screen.getByRole("button", { name: button }).focus());
+		await userEvent.keyboard("{Enter}");
+
+		expect(screen.queryByRole("button", { name: button })).not.toBeInTheDocument();
+		expect(card("Rebuild invoice PDF")).toHaveFocus();
+		expect(card("Rebuild invoice PDF")).toHaveAttribute("aria-selected", String(picked));
+		await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+		expect(screen.getByRole("menu", { name: "Fleet options" })).toBeInTheDocument();
+	});
+
+	it("hands the keyboard from a cleared filter to the fold or stack that holds the worker, and opens neither", async () => {
+		// Five working under one manager make a stack; the waiting ones would push it past its default fold.
+		const crowd = Array.from({ length: 4 }, (_, index) => session(`crowd-${index}`, `Crowd ${index}`, "working", under("release")));
+		render(<FleetOverview localWorkspaces={[{ ...storefront, sessions: [...storefront.sessions.filter(({ status }) => status !== "needs_input"), ...workspace("storefront", "Storefront", crowd).sessions] }]} onOpen={vi.fn()} scope={scope} />);
+		fold(card("Receipts & reporting"));
+		await chooseStatus("Working");
+		for (const [worker, holder] of [["Rebuild invoice PDF", "Receipts & reporting"], ["Crowd 3", "5 Working"]] as const) {
+			if (!screen.queryByRole("button", { name: "Clear Working filter" })) await chooseStatus("Working");
+			act(() => card(worker).focus());
+			await userEvent.click(screen.getByRole("button", { name: "Clear Working filter" }));
+			expect(card(holder)).toHaveFocus();
+			expect(card(holder)).toHaveAttribute("aria-expanded", "false");
+		}
+	});
+
+	it("hands the keyboard from a cleared filter to the same entry of the status list", async () => {
+		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+		await chooseGrouping("By status");
+		await chooseStatus("Working");
+		act(() => result("Rebuild invoice PDF").focus());
+		await userEvent.click(screen.getByRole("button", { name: "Clear Working filter" }));
+		expect(results()).toHaveLength(11);
+		expect(result("Rebuild invoice PDF")).toHaveFocus();
+	});
+
 	it("says why a view is empty, for the whole fleet and for the focused team", async () => {
 		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
 		const under = (parentSessionId: string) => ({ parentSessionId });
@@ -2480,6 +2547,82 @@ describe("Fleet map menu", () => {
 			await userEvent.keyboard("{Escape}");
 			expect(panel()).not.toBeInTheDocument();
 			expect(card("Fix checkout timeout")).toHaveFocus();
+		});
+
+		describe("over the map, where Fleet is narrow", () => {
+			const stylesheet = document.createElement("style");
+			let resized: ResizeObserverCallback[] = [];
+			const setNarrow = (narrow: boolean) => {
+				// jsdom has no container queries: this stands in for the panel's own breakpoint.
+				stylesheet.textContent = narrow ? "aside { position: absolute; }" : "";
+				act(() => resized.forEach((callback) => callback([], {} as ResizeObserver)));
+			};
+			beforeEach(() => {
+				resized = [];
+				vi.stubGlobal("ResizeObserver", class {
+					constructor(callback: ResizeObserverCallback) {
+						resized.push(callback);
+					}
+					observe() {}
+					unobserve() {}
+					disconnect() {}
+				});
+				document.head.append(stylesheet);
+			});
+			afterEach(() => {
+				stylesheet.remove();
+				vi.unstubAllGlobals();
+			});
+			const covered = () => screen.getByRole("tree").closest("[inert]") !== null;
+
+			it("takes the keyboard into the details, names the manager, and gives the card back on Escape", async () => {
+				setNarrow(true);
+				render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+				expect(covered()).toBe(false);
+				act(() => card("Fix checkout timeout").focus());
+				await userEvent.keyboard(" ");
+
+				expect(covered()).toBe(true);
+				expect(title()).toHaveFocus();
+				expect(panel()).toHaveTextContent("Spawned by Checkout release");
+				await userEvent.click(next());
+				expect(next()).toHaveFocus();
+				await userEvent.keyboard("{Escape}");
+				expect(covered()).toBe(false);
+				expect(card("Check payment retries")).toHaveFocus();
+			});
+
+			it("takes the keyboard off the map only while a resize leaves the details over it", async () => {
+				setNarrow(false);
+				render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+				await userEvent.click(card("Confirm tax rounding"));
+				expect(card("Confirm tax rounding")).toHaveFocus();
+				expect(panel()).not.toHaveTextContent("Spawned by");
+
+				setNarrow(true);
+				expect(covered()).toBe(true);
+				expect(title()).toHaveFocus();
+				expect(panel()).toHaveTextContent("Spawned by Checkout release");
+
+				setNarrow(false);
+				expect(covered()).toBe(false);
+				expect(title()).toHaveFocus();
+				expect(panel()).not.toHaveTextContent("Spawned by");
+			});
+
+			it("keeps the keyboard in the details when a filter or search is cleared above them", async () => {
+				setNarrow(true);
+				render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+				await chooseStatus("Needs you");
+				await userEvent.type(await openSearch(), "tax");
+				await userEvent.click(card("Confirm tax rounding"));
+				for (const button of ["Clear Needs you filter", "Close search"]) {
+					await userEvent.click(screen.getByRole("button", { name: button }));
+					expect(title()).toHaveFocus();
+				}
+				await userEvent.click(screen.getByRole("button", { name: "Close details" }));
+				expect(card("Confirm tax rounding")).toHaveFocus();
+			});
 		});
 
 		it("gives the keyboard to the empty state's action when the picked session stops matching", async () => {

@@ -30,8 +30,11 @@ export type FleetCanvasCard = {
 export type FleetCanvasHandle = {
 	revealCard: (key: string) => void;
 	focusCard: (key: string) => void;
-	/** Hands focus back to the view without moving it, after a menu or field closes. */
-	focusTabStop: () => void;
+	/**
+	 * Hands focus back to the view without moving it, after a menu or field closes.
+	 * A view redrawn meanwhile goes to the first of `kept` it draws: a worker, then what it is under.
+	 */
+	focusTabStop: (kept?: readonly string[]) => void;
 };
 
 export type FleetMapHandle = FleetCanvasHandle & {
@@ -83,6 +86,7 @@ export function FleetCanvas({
 	onMove,
 	onMoveBlocked,
 	onPick,
+	onReach,
 	onDetach,
 	onOpen,
 	onToggle,
@@ -102,6 +106,8 @@ export function FleetCanvas({
 	onMove: (key: string, to: Point) => void;
 	onMoveBlocked: () => void;
 	onPick: (key: string) => void;
+	/** The keyboard is on this session's card. */
+	onReach: (key: string) => void;
 	onDetach: (key: string, element: HTMLElement) => void;
 	onOpen: (key: string) => void;
 	onToggle: (key: string) => void;
@@ -250,8 +256,8 @@ export function FleetCanvas({
 	};
 	const focusFramedIfHidden = (returnTo?: HTMLElement) => {
 		const framed = framedKey.current;
-		// By status hides the canvas, which must not take the keyboard from the list.
-		if (!framed || surfaceRef.current?.closest("[hidden]")) return false;
+		// A canvas that By status hides or narrow details cover must not take the keyboard.
+		if (!framed || surfaceRef.current?.closest("[hidden], [inert]")) return false;
 		const key = returnTo ? [...cardRefs.current].find(([, card]) => card.contains(returnTo))?.[0] : tabStopKey;
 		const off = key === undefined ? undefined : offViewOf(key);
 		// A whole drawing sits exactly on the margins, so rounding alone is not out of view.
@@ -259,8 +265,12 @@ export function FleetCanvas({
 		focusBox(framed);
 		return true;
 	};
-	const focusTabStop = () => {
-		if (!focusFramedIfHidden()) cardRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
+	const focusTabStop = (kept: readonly string[] = []) => {
+		// Only a view the map chose, or has yet to choose, may move; one the person panned stays.
+		const redrawn = framedKey.current !== undefined || fittedView.current !== shown;
+		const key = redrawn ? kept.map(drawnKey).find(Boolean) : undefined;
+		if (key) focusBox(key);
+		else if (!focusFramedIfHidden()) cardRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
 	};
 	const footprints = () => fleetCanvasFootprints(layout);
 	useImperativeHandle(ref, () => ({ revealCard, focusCard, focusTabStop, focusFramedIfHidden, footprints }));
@@ -309,14 +319,16 @@ export function FleetCanvas({
 		if (!size.width || !size.height || fittedView.current === shown || surfaceRef.current?.closest("[hidden]")) return;
 		const turned = drawnDirection.current !== direction;
 		const stacksSwitched = drawnStacks.current !== stacksOn;
+		const firstView = fittedView.current === undefined;
 		fittedView.current = shown;
 		drawnDirection.current = direction;
 		drawnStacks.current = stacksOn;
 		if (keepsView.current) return;
 		// The Stacks button asks to see everything, so it fits as Fit does.
 		if (stacksSwitched) return fit();
-		// A turned drawing keeps the session the person was on. A menu closing only parks focus on the root, which does not count.
-		const wasOn = turned && cardsByKey.get(focusedKey ?? "")?.session ? focusedKey : undefined;
+		// A turned drawing keeps the session the person was on, and a new one the session it was handed.
+		// A menu closing only parks focus on the root, which does not count.
+		const wasOn = (turned || firstView) && cardsByKey.get(focusedKey ?? "")?.session ? focusedKey : undefined;
 		framedKey.current = enter(selectedKey ?? wasOn);
 	}, [shown, size.width, size.height]);
 	useEffect(() => {
@@ -472,7 +484,10 @@ export function FleetCanvas({
 	};
 	const itemProps = (box: FleetCanvasBox) => ({
 		"aria-level": box.level,
-		onFocus: () => setFocusedKey(box.key),
+		onFocus: () => {
+			setFocusedKey(box.key);
+			if (cardsByKey.get(box.key)?.session) onReach(box.key);
+		},
 		onKeyDown: (event: KeyboardEvent<HTMLElement>) => handleKeyDown(event, box),
 		onPointerEnter: () => setHoveredKey(box.key),
 		onPointerLeave: () => setHoveredKey(undefined),

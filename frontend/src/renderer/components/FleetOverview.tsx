@@ -410,12 +410,15 @@ type FleetResult = {
 };
 
 /** By status: the same matches as the map, listed under their state with who each reports to. */
-function FleetStatusList({ results, otherMachines, selectedKey, onPick, onOpen, onEscape, onDetach, ref }: {
+function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick, onReach, onOpen, onEscape, onDetach, ref }: {
 	results: readonly FleetResult[];
+	/** Changes when the person changes which sessions are listed. */
+	viewKey: string;
 	/** Saved machines with no sessions cached, said here as the map says them. */
 	otherMachines: readonly string[];
 	selectedKey?: string;
 	onPick: (key: string) => void;
+	onReach: (key: string) => void;
 	onOpen: (key: string) => void;
 	onEscape: () => boolean;
 	onDetach: (key: string, element: HTMLElement) => void;
@@ -424,11 +427,16 @@ function FleetStatusList({ results, otherMachines, selectedKey, onPick, onOpen, 
 	const { t } = useTranslation();
 	const [focusedKey, setFocusedKey] = useState<string>();
 	const entryRefs = useRef(new Map<string, HTMLElement>());
+	const reachedView = useRef<string>(undefined);
 	const tabStopKey = results.some((result) => result.key === focusedKey) ? focusedKey : results[0]?.key;
 	const focusCard = (key?: string) => {
 		if (key) entryRefs.current.get(key)?.focus();
 	};
-	const focusTabStop = () => entryRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
+	const focusTabStop = (kept: readonly string[] = []) => {
+		const key = reachedView.current === viewKey ? undefined : kept.find((candidate) => entryRefs.current.has(candidate));
+		if (key) focusCard(key);
+		else entryRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
+	};
 	const revealCard = (key: string) => entryRefs.current.get(key)?.scrollIntoView?.({ block: "nearest" });
 	useImperativeHandle(ref, () => ({ revealCard, focusCard, focusTabStop }));
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>, key: string) => {
@@ -468,7 +476,11 @@ function FleetStatusList({ results, otherMachines, selectedKey, onPick, onOpen, 
 										)}
 										onClick={() => onPick(result.key)}
 										onDoubleClick={() => onOpen(result.key)}
-										onFocus={() => setFocusedKey(result.key)}
+										onFocus={() => {
+											setFocusedKey(result.key);
+											reachedView.current = viewKey;
+											onReach(result.key);
+										}}
 										onKeyDown={(event) => handleKeyDown(event, result.key)}
 										ref={(element: HTMLElement | null) => {
 											if (!element) return;
@@ -585,10 +597,24 @@ export function FleetOverview({
 		if (picked?.key === key && element.contains(document.activeElement)) focusedPick.current = { ...picked, element };
 		else if (focusedPick.current?.element === element) focusedPick.current = undefined;
 	};
-	// Runs as the panel leaves, while what had the keyboard is still in it.
+	// The last session the keyboard was on, in either view. It outlives a view that a filter empties.
+	const reachedKey = useRef<string>(undefined);
+	const reach = (key: string) => {
+		reachedKey.current = key;
+	};
+	const mapRef = useRef<HTMLDivElement>(null);
+	const [panelOverlays, setPanelOverlays] = useState(false);
 	const detailsRef = useCallback((panel: HTMLElement | null) => {
 		if (!panel) return;
+		// The panel's own breakpoint decides whether it stands beside the map or over it.
+		const measure = () => setPanelOverlays(getComputedStyle(panel).position === "absolute");
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(panel);
+		// Runs as the panel leaves, while what had the keyboard is still in it.
 		return () => {
+			observer.disconnect();
+			setPanelOverlays(false);
 			if (panel.contains(document.activeElement)) lostPick.current = shownPick.current;
 		};
 	}, []);
@@ -1164,24 +1190,31 @@ export function FleetOverview({
 		if (notice) setNotice(undefined);
 	};
 
+	const mapCovered = panelOverlays && Boolean(selectedSession) && !empty;
 	const drawnView = () => groupBy === "status" ? listRef.current : canvasRef.current;
-	const focusMap = () => {
+	const focusMap = (kept?: readonly string[]) => {
 		if (emptyRef.current) emptyRef.current.focus();
-		else drawnView()?.focusTabStop();
+		// Read from the page: what was just drawn may have covered the map.
+		else if (mapRef.current?.hasAttribute("inert")) detailsTitleRef.current?.focus();
+		else drawnView()?.focusTabStop(kept);
+	};
+	/** Drops a search, status or team from a control that leaves with it, and keeps the worker the person was on. */
+	const widen = (drop: () => void) => {
+		const key = selectedKey ?? reachedKey.current;
+		const kept = key ? [key, ...keysAbove(key)] : [];
+		// The focus target is whatever the wider map draws, so draw it first.
+		flushSync(drop);
+		focusMap(kept);
 	};
 	const openSearch = () => {
 		flushSync(() => setSearchOpen(true));
 		searchRef.current?.focus();
 		searchRef.current?.select();
 	};
-	const closeSearch = () => {
-		// The focus target is whatever the unsearched map draws, so draw it first.
-		flushSync(() => {
-			setQuery("");
-			setSearchOpen(false);
-		});
-		focusMap();
-	};
+	const closeSearch = () => widen(() => {
+		setQuery("");
+		setSearchOpen(false);
+	});
 	useImperativeHandle(ref, () => ({ openSearch }));
 
 	const stepTo = (index: number) => {
@@ -1267,6 +1300,11 @@ export function FleetOverview({
 		detailsTitleRef.current?.focus();
 	}, [selectedKey, teamKey]);
 	useLayoutEffect(() => {
+		if (!mapCovered) return;
+		const active = document.activeElement;
+		if (!active || active === document.body || mapRef.current?.contains(active)) detailsTitleRef.current?.focus();
+	}, [mapCovered]);
+	useLayoutEffect(() => {
 		shownPick.current = selectedSession && { key: selectedSession.key, parentKey: selectedSession.parentKey };
 	});
 	useEffect(() => {
@@ -1291,6 +1329,8 @@ export function FleetOverview({
 	const dismissDetails = () => {
 		if (!selectedKey) return false;
 		setSelectedKey(undefined);
+		// The card cannot take the keyboard while covered, and the panel leaves only with the next render.
+		mapRef.current?.removeAttribute("inert");
 		// A session the status list only has as context has no entry to return to.
 		if (groupBy === "status" && !resultKeys.includes(selectedKey)) listRef.current?.focusTabStop();
 		else drawnView()?.focusCard(selectedKey);
@@ -1318,7 +1358,7 @@ export function FleetOverview({
 		// The button leaves with the empty state, so the field it cleared takes focus.
 		<Button onClick={() => { setQuery(""); openSearch(); }} size="sm" variant="secondary">{t("board.searchClear")}</Button>
 	) : (
-		<Button onClick={() => stateFilter ? setStateFilter(undefined) : setTeamKey(undefined)} size="sm" variant="secondary">{t("fleet.viewAll")}</Button>
+		<Button onClick={() => widen(() => stateFilter ? setStateFilter(undefined) : setTeamKey(undefined))} size="sm" variant="secondary">{t("fleet.viewAll")}</Button>
 	);
 	const emptyMessage: ReactNode = (
 		<div
@@ -1339,7 +1379,7 @@ export function FleetOverview({
 				<div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
 					{teamKey ? (
 						<>
-							<Button onClick={() => setTeamKey(undefined)} size="sm" variant="quiet">
+							<Button onClick={() => widen(() => setTeamKey(undefined))} size="sm" variant="quiet">
 								<ArrowLeft aria-hidden="true" />
 								{t("fleet.allTeams")}
 							</Button>
@@ -1349,7 +1389,7 @@ export function FleetOverview({
 					{stateFilter ? (
 						<FilterChip
 							label={stateView(stateFilter, t).label}
-							onRemove={() => setStateFilter(undefined)}
+							onRemove={() => widen(() => setStateFilter(undefined))}
 							removeLabel={t("fleet.clearFilter", { filter: stateView(stateFilter, t).label })}
 						/>
 					) : null}
@@ -1371,7 +1411,7 @@ export function FleetOverview({
 			<div className="@container relative flex min-h-0 flex-1">
 				<ContextMenu>
 					<ContextMenuTrigger asChild>
-						<div className="flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={openMenuFromKeyboard} onKeyDownCapture={clearNotice} onPointerDownCapture={clearNotice}>
+						<div className="flex min-h-0 min-w-0 flex-1 flex-col" inert={mapCovered} onKeyDown={openMenuFromKeyboard} onKeyDownCapture={clearNotice} onPointerDownCapture={clearNotice} ref={mapRef}>
 							{empty ? emptyMessage : (
 								<>
 									{/* Kept mounted under By status, so zoom, pan and open stacks come back with it. */}
@@ -1382,6 +1422,7 @@ export function FleetOverview({
 											onEscape={dismissDetails}
 											onOpen={openResult}
 											onPick={pick}
+											onReach={reach}
 											onDetach={detachPick}
 											onToggle={toggle}
 											pile={!isNarrowed}
@@ -1408,10 +1449,12 @@ export function FleetOverview({
 											onEscape={dismissDetails}
 											onOpen={openResult}
 											onPick={pick}
+											onReach={reach}
 											onDetach={detachPick}
 											otherMachines={otherMachines}
 											ref={listRef}
 											results={results}
+											viewKey={narrowedBy}
 											selectedKey={selectedSession?.key}
 										/>
 									) : null}
@@ -1429,9 +1472,9 @@ export function FleetOverview({
 								openSearch();
 								return;
 							}
-							// Where the menu opened may be gone, or in the map that By status hides.
+							// Where the menu opened may be gone, or in a map that By status hides or details cover.
 							const opener = menuFocusReturnTarget();
-							const target = opener && !opener.closest("[hidden]") ? opener : undefined;
+							const target = opener && !opener.closest("[hidden], [inert]") ? opener : undefined;
 							if (canvasRef.current?.focusFramedIfHidden(target)) event.preventDefault();
 							else if (!target) {
 								event.preventDefault();
@@ -1502,7 +1545,7 @@ export function FleetOverview({
 							context={detailsContext(selectedSession)}
 							onFocusTeam={focusTeam}
 							onOpen={() => openSession(selectedSession.node)}
-							parentName={parentShown ? null : parentName(selectedSession.node)}
+							parentName={parentShown && !mapCovered ? null : parentName(selectedSession.node)}
 							roleLabel={roleLabel(selectedSession)}
 							session={selectedSession.node.session}
 							statusLabel={sessionStatus(selectedSession)}

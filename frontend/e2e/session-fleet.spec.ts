@@ -337,6 +337,59 @@ test("Fleet steps between results and returns the keyboard to a visible card, wi
 	await expect(worker(5)).toBeInViewport({ ratio: 1 });
 });
 
+test("details over a narrow map hold the keyboard until they close or the map is uncovered @T0", async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 960, height: 720 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	await installFakeAgent(page, {
+		workers: [
+			{ id: "release", title: "Checkout release", parentSessionId: "fake-proj-orchestrator" },
+			...Array.from({ length: 5 }, (_, index) => ({ id: `covered-${index}`, title: `Covered worker ${index + 1}`, parentSessionId: "release" })),
+		],
+	});
+	await page.goto("/#/projects/fake-proj");
+	await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	const tree = page.locator('[role="tree"][aria-label="Session hierarchy"]');
+	const worker = tree.locator('[role="treeitem"][title="Covered worker 3"]');
+	const panel = page.getByRole("complementary", { name: "Session details" });
+	const title = panel.getByRole("heading", { level: 2, name: "Covered worker 3" });
+	const onMap = () => tree.evaluate((element) => element.contains(document.activeElement));
+
+	await tree.locator("[data-fleet-stack]").click();
+	await worker.focus();
+	await page.keyboard.press("Space");
+	await expect(panel).toHaveCSS("position", "absolute");
+	await expect(title).toBeFocused();
+	await expect(panel.getByText("Spawned by Checkout release", { exact: true })).toBeVisible();
+	await page.keyboard.press("ArrowLeft");
+	await expect(title).toBeFocused();
+	for (const key of ["Tab", "Shift+Tab"]) {
+		for (let turn = 0; turn < 8; turn += 1) {
+			await page.keyboard.press(key);
+			expect(await onMap()).toBe(false);
+		}
+	}
+	await page.screenshot({ path: testInfo.outputPath("details-over-map.png") });
+	await title.focus();
+	await page.keyboard.press("Escape");
+	await expect(panel).toHaveCount(0);
+	await expect(worker).toBeFocused();
+	await expect(worker).toBeInViewport({ ratio: 1 });
+
+	await page.setViewportSize({ width: 1280, height: 720 });
+	await page.keyboard.press("Space");
+	await expect(panel).toHaveCSS("position", "static");
+	await expect(worker).toBeFocused();
+	await expect(panel.getByText(/^Spawned by/)).toHaveCount(0);
+	await page.setViewportSize({ width: 960, height: 720 });
+	await expect(title).toBeFocused();
+	await page.setViewportSize({ width: 1280, height: 720 });
+	await expect(panel).toHaveCSS("position", "static");
+	await expect(title).toBeFocused();
+	await worker.focus();
+	await page.keyboard.press("ArrowLeft");
+	await expect(tree.locator('[role="treeitem"][title="Covered worker 2"]')).toBeFocused();
+});
+
 const panOf = (tree: Locator) => tree.evaluate((element: HTMLElement) => ({
 	x: element.style.getPropertyValue("--fleet-pan-x"),
 	y: element.style.getPropertyValue("--fleet-pan-y"),
