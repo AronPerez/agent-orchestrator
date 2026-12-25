@@ -7,6 +7,7 @@ import { closeThreadInView, peekOpenAside, peekThreadInView, resetOpenAsides } f
 import { CloudCpError } from "../lib/cloud-cp/errors";
 import { publishLiveCloudNotificationEvent } from "../lib/cloud-notifications";
 import { useNotificationPreferencesStore } from "../stores/notification-preferences-store";
+import { useUiStore } from "../stores/ui-store";
 import { CloudMentionRuntime, useOpenThreadInSession } from "./CloudMentionRuntime";
 
 const mocks = vi.hoisted(() => ({
@@ -258,6 +259,20 @@ describe("CloudMentionRuntime", () => {
 		act(() => { for (const listener of mocks.clickListeners) listener("cloud-mention:n-1"); });
 		expect(mocks.navigate).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "project-1", sessionId: "session-1" } });
 		expect(peekMentionFocus()).toMatchObject({ sessionId: "session-1", sequence: 42 });
+	});
+
+	it("closes a side panel left over that chat, on a narrow window", () => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		useUiStore.setState({ inspectorSessions: { "session-1": { isOpen: true, view: "summary" } } });
+		try {
+			renderRuntime();
+			act(() => publishLiveCloudNotificationEvent(event(row())));
+			act(() => { for (const listener of mocks.clickListeners) listener("cloud-mention:n-1"); });
+			expect(useUiStore.getState().inspectorSessions["session-1"]?.isOpen).toBe(false);
+		} finally {
+			window.innerWidth = width;
+		}
 	});
 });
 
