@@ -4379,12 +4379,12 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 							// last had, so each chat needs its own or its panel shows over the next chat's.
 							sideChatView={showSideChatTab ? <div key={uiSessionId} ref={setSideChatContainer} className="h-full min-h-0 flex-1" /> : undefined}
 							subagentsView={subagentsAvailable ? <div key={uiSessionId} ref={setSubagentContainer} className="h-full min-h-0 flex-1" /> : undefined}
-							swarmView={chatSwarm.swarm ? (
+							swarmView={chatSwarm.shown ? (
 								<SwarmPanel
 									key={uiSessionId}
-									swarm={chatSwarm.swarm}
+									swarm={chatSwarm.shown}
 									hostId={hostId}
-									onViewResult={swarmAnswer(chatSwarm.swarm) ? () => void viewSwarmResult(chatSwarm.swarm!, sessionId, hostId) : undefined}
+									onViewResult={swarmAnswer(chatSwarm.shown) ? () => void viewSwarmResult(chatSwarm.shown!, sessionId, hostId) : undefined}
 								/>
 							) : undefined}
 							swarmPending={chatSwarm.isPending}

@@ -13,6 +13,7 @@ import { Button } from "../ui/button";
 import { openSwarmPanel, swarmResultId, viewSwarmResult } from "./openSwarm";
 import { swarmAnswer, swarmCardState, swarmFiles, type Swarm } from "./swarm-record";
 import { SwarmBoxContext } from "./SwarmBoxContext";
+import { chooseSwarm } from "./swarm-request";
 import { useHostSessions, useSwarmStatus } from "./useSwarmRecords";
 
 type Props = { swarm: Swarm; hostId?: HostId };
@@ -49,7 +50,7 @@ export function SwarmCardStatus({ swarm, hostId, sessionId }: ChatProps) {
 		<>
 			<div role="status" className="flex flex-wrap items-center justify-end gap-x-2 text-xs text-muted-foreground">
 				<span>{t(CARD_LINES[line])}</span>
-				<Button type="button" variant="quiet" size="sm" onClick={() => openSwarmPanel(sessionUiKey(sessionId, hostId))}>
+				<Button type="button" variant="quiet" size="sm" onClick={() => openSwarmPanel(sessionUiKey(sessionId, hostId), swarm.id)}>
 					{t("swarm.view")}
 					<ChevronRight aria-hidden="true" className="size-icon-sm shrink-0" />
 				</Button>
@@ -62,6 +63,14 @@ export function SwarmCardStatus({ swarm, hostId, sessionId }: ChatProps) {
 			) : null}
 		</>
 	);
+}
+
+/** The message box's and + menu's way to the chat's own swarm, dropping a choice made under a goal. */
+function viewChatSwarm(swarm: Swarm, sessionId: string, hostId: HostId | undefined, toResult: boolean) {
+	const sessionKey = sessionUiKey(sessionId, hostId);
+	if (!toResult) return openSwarmPanel(sessionKey);
+	chooseSwarm(sessionKey, undefined);
+	void viewSwarmResult(swarm, sessionId, hostId);
 }
 
 /** The message box's way to this chat's swarm. */
@@ -77,7 +86,7 @@ export function SwarmEntry({ swarm, hostId, sessionId }: ChatProps) {
 			variant="ghost"
 			size="sm"
 			// "View result" goes to the answer in the chat; the other two open the panel.
-			onClick={() => (answered && !needsYou ? void viewSwarmResult(swarm, sessionId, hostId) : openSwarmPanel(sessionUiKey(sessionId, hostId)))}
+			onClick={() => viewChatSwarm(swarm, sessionId, hostId, answered && !needsYou)}
 		>
 			{needsYou ? (
 				<span className="flex items-center gap-1.5 text-status-in-review">
@@ -103,7 +112,7 @@ export function SwarmViewRow({ swarm, hostId, sessionId }: ChatProps) {
 			icon={Users}
 			title={t(answered ? "swarm.viewResultShort" : "swarm.view")}
 			description={t(answered ? "swarm.seeResult" : "swarm.seeActivity")}
-			onSelect={() => (answered ? void viewSwarmResult(swarm, sessionId, hostId) : openSwarmPanel(sessionUiKey(sessionId, hostId)))}
+			onSelect={() => viewChatSwarm(swarm, sessionId, hostId, answered)}
 		/>
 	);
 }

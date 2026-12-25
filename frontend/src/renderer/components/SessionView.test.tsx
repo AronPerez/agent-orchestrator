@@ -24,6 +24,7 @@ import { conversationQueryKey } from "../hooks/useConversation";
 import type { BrowserTabsState } from "../../main/browser-view-host";
 import type { ObservedBrowserAgentActivity } from "../hooks/useBrowserView";
 import { useSwarmStore } from "./swarm/swarm-request";
+import { openSwarmPanel } from "./swarm/openSwarm";
 import { inspectorIsOpen, rememberedFileDisplayMode, useUiStore, type InspectorView } from "../stores/ui-store";
 import { useTerminalResetStore } from "../stores/terminal-reset-store";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
@@ -271,6 +272,9 @@ vi.mock("../hooks/useSessionInterfaceTransition", async (importOriginal) => ({
 }));
 
 const { swarmRecords } = vi.hoisted(() => ({ swarmRecords: [] as unknown[] }));
+
+// Which swarm the screen hands its panel; what the panel draws is tested with it.
+vi.mock("./swarm/SwarmPanel", () => ({ SwarmPanel: ({ swarm }: { swarm: { goal: string } }) => <div data-testid="swarm-panel">{swarm.goal}</div> }));
 
 vi.mock("../lib/api-client", () => ({
 	apiClient: {
@@ -889,8 +893,10 @@ vi.mock("./SessionInspector", async () => {
 		onViewChange,
 		onViewPRThreadInDiff,
 		onWorkerMessageSent,
+		swarmView,
 		view,
 	}: {
+		swarmView?: ReactNode;
 		artifactRequest?: { feedback?: boolean; path: string; key: number } | null;
 		filesView?: ReactNode;
 		isInspectorVisible?: boolean;
@@ -910,6 +916,7 @@ vi.mock("./SessionInspector", async () => {
 		inspectorVisibilityRenders.push(isInspectorVisible);
 		return (
 			<div>
+				{swarmView}
 				<button role="tab" type="button" onClick={() => onViewChange?.("summary")}>
 					Summary
 				</button>
@@ -6528,6 +6535,31 @@ describe("SessionView", () => {
 
 			await waitFor(() => expect(inspectorOpen("sess-1")).toBe(true));
 			expect(useUiStore.getState().inspectorSessions["sess-1"]?.view).toBe("swarm");
+		} finally {
+			swarmRecords.length = 0;
+		}
+	});
+
+	it("shows in the Swarm panel the swarm chosen under a goal, until the panel closes", async () => {
+		workerSession("sess-1").mode = "chat";
+		useUiStore.setState({ inspectorSessions: {} });
+		const running = (id: string, goal: string, requestedAt: string) => ({
+			id, projectId: "proj-1", clientMessageId: `ao-task-${id}`, goal, state: "open", requestedAt,
+			recipientSessionId: "sess-orch", sentToSessionId: "sess-orch", startedInSessionId: "sess-1", turnId: `turn-${id}`,
+			workers: [{ sessionId: `w-${id}`, name: "Keyboard review", agent: "codex", state: "working" }],
+		});
+		swarmRecords.push(running("sw2", "Count the pages", "2026-06-10T01:00:00Z"), running("sw1", "Tidy the settings page", "2026-06-10T00:00:00Z"));
+		try {
+			render(<SessionView sessionId="sess-1" />);
+			const panel = () => screen.getByTestId("swarm-panel");
+			await waitFor(() => expect(panel()).toHaveTextContent("Count the pages"));
+
+			act(() => openSwarmPanel("sess-1", "sw1"));
+			expect(panel()).toHaveTextContent("Tidy the settings page");
+
+			act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
+			act(() => useUiStore.getState().setInspectorOpen("sess-1", true));
+			expect(panel()).toHaveTextContent("Count the pages");
 		} finally {
 			swarmRecords.length = 0;
 		}

@@ -79,6 +79,17 @@ describe("which swarm a chat shows", () => {
 		expect(chatSwarm([newer, newest], "chat")?.id).toBe("newest");
 	});
 
+	it("of several open ones takes the newest with workers, else the oldest", () => {
+		const working = { workers: [{ sessionId: "w1", name: "Review", agent: "codex", state: "working" as const }] };
+		const first = swarm({ id: "first", requestedAt: "2026-12-24T19:00:00Z" });
+		const second = swarm({ id: "second", requestedAt: "2026-12-24T20:00:00Z" });
+		const third = swarm({ id: "third", requestedAt: "2026-12-24T21:00:00Z" });
+		// A goal that waits in the queue is open already, with nobody on it.
+		expect(chatSwarm([second, first], "chat")?.id).toBe("first");
+		expect(chatSwarm([third, { ...second, ...working }, { ...first, ...working }], "chat")?.id).toBe("second");
+		expect(chatSwarm([third, second, { ...first, ...working }], "chat")?.id).toBe("first");
+	});
+
 	it("is followed while it is open or a worker still works", () => {
 		expect(isLiveSwarm(swarm())).toBe(true);
 		expect(isLiveSwarm(swarm({ state: "done" }))).toBe(false);

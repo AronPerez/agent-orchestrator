@@ -42,12 +42,16 @@ export function isPersonsSwarm(swarm: Swarm): boolean {
 	return Boolean(swarm.startedInSessionId) || swarm.startedFrom === "new_task";
 }
 
-/** The swarm a chat shows: an open one, else its newest. */
+/**
+ * The chat's own swarm: the newest open one with workers, else the oldest open
+ * one (a later goal may only be waiting in the queue), else the newest.
+ */
 export function chatSwarm(swarms: Swarm[], sessionId: string): Swarm | undefined {
 	const own = swarms
 		.filter((swarm) => isPersonsSwarm(swarm) && [swarm.startedInSessionId, swarm.recipientSessionId, swarm.sentToSessionId].includes(sessionId))
 		.sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
-	return own.find((swarm) => swarm.state === "open") ?? own[0];
+	const open = own.filter((swarm) => swarm.state === "open");
+	return open.find((swarm) => swarm.workers.length > 0) ?? open.at(-1) ?? own[0];
 }
 
 /** Whether the record can still change. */

@@ -62,12 +62,14 @@ async function readChatSwarms(hostId: HostId | undefined, projectId: string, ses
 }
 
 /**
- * The swarm a chat shows. `swarm` stays undefined while unread, and on a
- * service that does not keep the record; `isPending` covers the first read.
+ * A chat's swarms. `swarm` is the chat's own, undefined while unread and on a
+ * service that does not keep the record; `shown` is the panel's, the one chosen
+ * under a goal if any; `isPending` covers the first read.
  */
 export function useChatSwarm({ hostId, projectId, sessionId, enabled }: { hostId?: HostId; projectId: string; sessionId: string; enabled: boolean }) {
+	const sessionKey = sessionUiKey(sessionId, hostId);
 	// A swarm just started here: read until its first worker shows.
-	const awaited = useSwarmStore((state) => state.awaited[sessionUiKey(sessionId, hostId)]);
+	const awaited = useSwarmStore((state) => state.awaited[sessionKey]);
 	// How many goals this chat has sent that the service has.
 	const sent = useSwarmStore((state) => state.sent[swarmKey(hostId, projectId, sessionId)]?.length ?? 0);
 	const query = useQuery({
@@ -88,7 +90,9 @@ export function useChatSwarm({ hostId, projectId, sessionId, enabled }: { hostId
 		if (enabled && sent > 0) void refetch();
 	}, [enabled, sent, refetch]);
 	const swarm = useMemo(() => (query.data ? chatSwarm(query.data, sessionId) : undefined), [query.data, sessionId]);
-	return { swarm, swarms: query.data ?? NO_SWARMS, unrecorded: query.data === null, isPending: enabled && query.isPending, refetch };
+	const chosen = useSwarmStore((state) => state.chosen[sessionKey]);
+	const shown = query.data?.find((of) => of.id === chosen) ?? swarm;
+	return { swarm, shown, swarms: query.data ?? NO_SWARMS, unrecorded: query.data === null, isPending: enabled && query.isPending, refetch };
 }
 
 /** The sessions of one computer, by id. */

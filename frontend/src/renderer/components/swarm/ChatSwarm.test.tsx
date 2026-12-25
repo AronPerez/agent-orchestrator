@@ -18,12 +18,13 @@ import type { ChatComposerHandle } from "../chat/ChatComposer";
 import { ChatWorkspace } from "../chat/ChatWorkspace";
 import { TooltipProvider } from "../ui/tooltip";
 import { ChatSwarm } from "./ChatSwarm";
-import { viewSwarmResult } from "./openSwarm";
+import { useOpenSwarmPanelOnFirstWorker, viewSwarmResult } from "./openSwarm";
+import { useChatSwarm } from "./useSwarmRecords";
 import { SwarmBoxContext, type SwarmBox } from "./SwarmBoxContext";
 import { SwarmPanel } from "./SwarmPanel";
 import type { Swarm, SwarmWorker } from "./swarm-record";
 import { setSwarmOn, setSwarmWorkers, useSwarmStore } from "./swarm-request";
-import { useUiStore } from "../../stores/ui-store";
+import { inspectorIsOpen, useUiStore } from "../../stores/ui-store";
 import { peekSessionSearchReveal, requestSessionSearchReveal, resetSessionSearchReveals, subscribeSessionSearchReveal, takeSessionSearchReveal, type SessionSearchReveal } from "../../lib/session-search-reveal";
 
 const h = vi.hoisted(() => ({
@@ -66,6 +67,8 @@ const h = vi.hoisted(() => ({
 	older: undefined as ConversationSnapshot["items"] | undefined,
 	/** The swarm whose panel stands beside the chat. */
 	panel: undefined as Swarm | undefined,
+	/** The chat's own panel stands beside it, as on the session screen. */
+	sidePanel: false,
 }));
 
 vi.mock("../../lib/host-clients", async (original) => {
@@ -112,6 +115,14 @@ const scope = (of: WorkspaceSession) => ({ sessionId: of.id, incarnation: of.cre
 const userMessage = (turnId: string, text: string): ConversationSnapshot["items"][number] =>
 	({ kind: "message", id: `${turnId}-message`, turnId, role: "user", origin: "human", streaming: false, text, sequence: 1, revision: 0, createdAt: "2026-01-01T00:00:00Z" });
 const turn = (id: string, state: "running" | "queued" | "completed") => ({ id, state, requestedAt: "2026-01-01T00:00:00Z" });
+
+/** The panel as the session screen mounts it. */
+function SidePanel({ of }: { of: WorkspaceSession }) {
+	const swarm = useChatSwarm({ projectId: of.workspaceId, sessionId: of.id, enabled: true });
+	const open = useUiStore((state) => inspectorIsOpen(state.inspectorSessions, of.id) && state.inspectorSessions[of.id]?.view === "swarm");
+	useOpenSwarmPanelOnFirstWorker(swarm.swarm, of.id, open);
+	return open && swarm.shown ? <SwarmPanel swarm={swarm.shown} /> : null;
+}
 
 function Chat({ of, unavailable = false, swarmOf = of }: { of: WorkspaceSession; unavailable?: boolean; swarmOf?: WorkspaceSession }) {
 	const composerRef = useRef<ChatComposerHandle | null>(null);
@@ -181,6 +192,7 @@ function Chat({ of, unavailable = false, swarmOf = of }: { of: WorkspaceSession;
 				/>
 			</SwarmBoxContext.Provider>
 			{h.panel ? <SwarmPanel swarm={h.panel} onViewResult={() => void viewSwarmResult(h.panel!, of.id)} /> : null}
+			{h.sidePanel ? <SidePanel of={of} /> : null}
 			<ChatSwarm session={swarmOf} unavailable={unavailable} composerRef={swarmRef} latestSequence={h.snapshot.latestSequence ?? 0} onBox={setSwarmBox} />
 		</>
 	);
@@ -273,7 +285,7 @@ beforeEach(() => {
 	window.localStorage.clear();
 	// The box keeps its files in memory too, past the storage.
 	for (const id of ["worker-1", "worker-2", "orch-1"]) purgeFileAttachments(chatDraftScopeKey(scope(session(id))));
-	useSwarmStore.setState({ requests: {}, busy: {}, looked: {}, sent: {}, discarded: {}, on: {}, workers: {}, awaited: {} });
+	useSwarmStore.setState({ requests: {}, busy: {}, looked: {}, sent: {}, discarded: {}, on: {}, workers: {}, awaited: {}, chosen: {} });
 	resetSwarmDaemon(h.daemon);
 	h.navigate.mockReset();
 	h.send.mockClear();
@@ -284,6 +296,7 @@ beforeEach(() => {
 	h.reveals = false;
 	h.older = undefined;
 	h.panel = undefined;
+	h.sidePanel = false;
 	h.boxHeld = false;
 	h.pickers = false;
 	h.plan = undefined;
@@ -1617,6 +1630,121 @@ describe("a chat's recorded swarms", () => {
 			expect(row("answer-2")).not.toHaveTextContent("notes.md");
 			expect(goalRow()).toHaveTextContent("Fix long titles.");
 			expect(row("goal-2")).toHaveTextContent("Swarm");
+		});
+
+		describe("with two goals", () => {
+			const second = (over: Partial<Swarm> = {}) => record({
+				id: "sw2", clientMessageId: "ao-task-2", turnId: "turn-goal-2", goal: "Count the pages.", requestedAt: "2026-01-01T02:00:00Z", ...over,
+			});
+			const secondGoal = () => message("goal-2", { turnId: "turn-goal-2", clientMessageId: "ao-task-2", text: "Count the pages.", sequence: 4, createdAt: "2026-01-01T02:00:00Z" });
+			const panel = () => screen.getByTestId("swarm-panel");
+			const panelSays = (text: string) => waitFor(() => expect(panel()).toHaveTextContent(text));
+			const sidebar = () => useUiStore.getState().inspectorSessions[orchestrator.id];
+			const viewOn = async (user: ReturnType<typeof userEvent.setup>, id: string) => {
+				await rowSays(/View swarm/, id);
+				await user.click(within(row(id)).getByRole("button", { name: "View swarm" }));
+			};
+			/** The message box's button; the others stand under a goal. */
+			const boxButton = () => {
+				const found = screen.getAllByRole("button", { name: "View swarm" }).find((button) => !button.closest("[data-chat-message-id]"));
+				expect(found, "the message box's View swarm").toBeDefined();
+				return found!;
+			};
+			const both = (first: Partial<Swarm>, later: Partial<Swarm>) => {
+				h.sidePanel = true;
+				const rendered = opened(undefined, goal(), secondGoal());
+				h.daemon.swarms = [second(later), record(first)];
+				return rendered;
+			};
+
+			it("shows the running one while the other waits in the queue", async () => {
+				h.sidePanel = true;
+				h.daemon.swarms = [second(), record({ workers: [started("w1")] })];
+				h.snapshot = { turns: [turn("turn-goal", "running"), turn("turn-goal-2", "queued")], items: [goal(), secondGoal()] };
+				h.workspaces = project([orchestrator, worker, session("w1", { title: "Keyboard review" })]);
+				const { user } = renderChat(orchestrator, { text: "" });
+				await rowSays("Swarm started");
+
+				await user.click(boxButton());
+
+				await panelSays("Fix long titles.");
+				expect(panel()).not.toHaveTextContent("Count the pages.");
+			});
+
+			it("opens the one asked for under each goal while both run, and the box drops that choice", async () => {
+				const { user } = both({ workers: [started("w1")] }, { workers: [started("w2")] });
+
+				await viewOn(user, "goal-message");
+				await panelSays("Fix long titles.");
+				await viewOn(user, "goal-2");
+				await panelSays("Count the pages.");
+				await viewOn(user, "goal-message");
+				await panelSays("Fix long titles.");
+
+				await user.click(boxButton());
+
+				await panelSays("Count the pages.");
+			});
+
+			it("drops the choice from the + menu as well", async () => {
+				const { user } = both({ workers: [started("w1")] }, { workers: [started("w2")] });
+				await viewOn(user, "goal-message");
+				await panelSays("Fix long titles.");
+
+				await openMenu(user);
+				await user.click(await screen.findByRole("menuitem", { name: /View swarm/ }));
+
+				await panelSays("Count the pages.");
+			});
+
+			it("opens an older one that ended, as it ended", async () => {
+				const { user } = both({ state: "done", endedAt: "2026-01-01T01:00:00Z", workers: [started("w1", { state: "finished" })] }, { workers: [started("w2")] });
+				await rowSays("Finished");
+
+				await viewOn(user, "goal-message");
+
+				await panelSays("Fix long titles.");
+				expect(panel()).toHaveTextContent("Finished");
+			});
+
+			it("goes back to its own rule once the chosen record is gone", async () => {
+				const { user, client } = both({ workers: [started("w1")] }, { workers: [started("w2")] });
+				await viewOn(user, "goal-message");
+				await panelSays("Fix long titles.");
+
+				h.daemon.swarms = [second({ workers: [started("w2")] })];
+				await act(() => client.invalidateQueries({ queryKey: ["swarms"] }));
+
+				await panelSays("Count the pages.");
+			});
+
+			it("keeps a chosen goal in the panel when the other's first worker shows", async () => {
+				const { user, client } = both({ workers: [started("w1")] }, {});
+				await viewOn(user, "goal-message");
+				await panelSays("Fix long titles.");
+				act(() => useSwarmStore.setState({ awaited: { [orchestrator.id]: "ao-task-2" } }));
+
+				h.daemon.swarms = [second({ workers: [started("w2")] }), record({ workers: [started("w1")] })];
+				await act(() => client.invalidateQueries({ queryKey: ["swarms"] }));
+				await rowSays("Swarm started", "goal-2");
+
+				expect(panel()).toHaveTextContent("Fix long titles.");
+				expect(panel()).not.toHaveTextContent("Count the pages.");
+			});
+
+			it("opens a closed panel on the new one, once", async () => {
+				const { user, client } = both({ workers: [started("w1")] }, {});
+				await viewOn(user, "goal-message");
+				await panelSays("Fix long titles.");
+				act(() => useUiStore.getState().setInspectorOpen(orchestrator.id, false));
+				act(() => useSwarmStore.setState({ awaited: { [orchestrator.id]: "ao-task-2" } }));
+
+				h.daemon.swarms = [second({ workers: [started("w2")] }), record({ workers: [started("w1")] })];
+				await act(() => client.invalidateQueries({ queryKey: ["swarms"] }));
+
+				await panelSays("Count the pages.");
+				expect(sidebar()).toMatchObject({ view: "swarm", isOpen: true });
+			});
 		});
 
 		it("says on a queued goal what was asked, not how it was sent", async () => {

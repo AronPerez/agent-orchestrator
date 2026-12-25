@@ -1,9 +1,9 @@
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { openPRTab, resetPRTabs, usePRTabs } from "../../lib/pr-tabs";
+import { activatePRTab, closePRTab, openPRTab, resetPRTabs, usePRTabs } from "../../lib/pr-tabs";
 import { peekSessionSearchReveal, resetSessionSearchReveals } from "../../lib/session-search-reveal";
 import { useUiStore } from "../../stores/ui-store";
-import { useOpenSwarmPanelOnFirstWorker, viewSwarmResult } from "./openSwarm";
+import { openSwarmPanel, useOpenSwarmPanelOnFirstWorker, viewSwarmResult } from "./openSwarm";
 import type { Swarm, SwarmWorker } from "./swarm-record";
 import { useSwarmStore } from "./swarm-request";
 
@@ -73,6 +73,72 @@ describe("the panel opening by itself", () => {
 	});
 });
 
+describe("a swarm chosen under a goal", () => {
+	const chosen = () => useSwarmStore.getState().chosen.chat;
+
+	beforeEach(() => useSwarmStore.setState({ awaited: {}, chosen: {} }));
+
+	it("is kept while the panel is open and dropped with it", () => {
+		const { rerender } = chat(undefined);
+		act(() => openSwarmPanel("chat", "sw1"));
+		rerender({ record: swarm(), showing: true });
+		expect(chosen()).toBe("sw1");
+
+		// Another tab of the panel in front: the panel is still open.
+		act(() => useUiStore.getState().openInspectorTab("chat", "summary"));
+		expect(chosen()).toBe("sw1");
+
+		act(() => useUiStore.getState().setInspectorOpen("chat", false));
+		expect(chosen()).toBeUndefined();
+	});
+
+	it("is dropped when its tab is closed", () => {
+		chat(undefined);
+		act(() => openSwarmPanel("chat", "sw1"));
+		expect(chosen()).toBe("sw1");
+
+		act(() => useUiStore.getState().closeInspectorTab("chat", "swarm"));
+
+		expect(chosen()).toBeUndefined();
+	});
+
+	it("is kept by a panel docked beside the chat until that closes", () => {
+		openPRTab("chat", "panel:swarm");
+		chat(undefined);
+		act(() => openSwarmPanel("chat", "sw1"));
+		expect(chosen()).toBe("sw1");
+
+		act(() => closePRTab("chat", "panel:swarm"));
+
+		expect(chosen()).toBeUndefined();
+	});
+
+	it("is not moved by another swarm's first worker, even from a tab docked aside", () => {
+		openPRTab("chat", "panel:swarm");
+		openPRTab("chat", "https://github.com/acme/app/pull/7");
+		const tabs = renderHook(() => usePRTabs("chat"));
+		const { rerender } = chat(undefined);
+		act(() => openSwarmPanel("chat", "sw1"));
+		act(() => activatePRTab("chat", "https://github.com/acme/app/pull/7"));
+		act(() => useSwarmStore.setState({ awaited: { chat: "ao-task-1" } }));
+
+		rerender({ record: swarm([worker]), showing: false });
+
+		expect(chosen()).toBe("sw1");
+		expect(tabs.result.current.active).toBe("https://github.com/acme/app/pull/7");
+		expect(awaited()).toBeUndefined();
+	});
+
+	it("gives way to a press that names no swarm", () => {
+		openSwarmPanel("chat", "sw1");
+		expect(chosen()).toBe("sw1");
+
+		openSwarmPanel("chat");
+
+		expect(chosen()).toBeUndefined();
+	});
+});
+
 describe("View result in the chat that got the goal", () => {
 	const done = {
 		id: "sw1", recipientSessionId: "chat", sentToSessionId: "chat", turnId: "turn-goal", state: "done",
@@ -128,6 +194,7 @@ describe("View result in the chat that got the goal", () => {
 		expect(read).toHaveBeenCalledTimes(1);
 		expect(peekSessionSearchReveal("chat")).toBeUndefined();
 		expect(view()).toMatchObject({ view: "swarm", isOpen: true });
+		expect(useSwarmStore.getState().chosen.chat).toBe("sw1");
 	});
 
 	it("opens the panel when the chat cannot be read", async () => {

@@ -106,6 +106,11 @@ type SwarmState = {
 	 * is still to come, when the panel opens by itself. Never saved.
 	 */
 	awaited: Record<string, string>;
+	/**
+	 * By a chat's UI key, the swarm chosen under its goal, which the panel then
+	 * shows for as long as it is open. Never saved.
+	 */
+	chosen: Record<string, string>;
 };
 
 const STORAGE_KEY = "ao.newTask.swarm.v1";
@@ -182,6 +187,7 @@ export const useSwarmStore = create<SwarmState>(() => ({
 	on: loadOn(),
 	workers: loadWorkers(),
 	awaited: {},
+	chosen: {},
 }));
 
 /** What a send took out of a box, by swarmKey: files not staged anywhere live only here. */
@@ -292,6 +298,10 @@ function handBack(key: string, request: SwarmRequest, error?: string): SwarmStar
 }
 
 const awaitedAt = (request: SwarmRequest, sessionId: string) => sessionUiKey(sessionId, request.hostId);
+
+export function chooseSwarm(sessionKey: string, swarmId: string | undefined) {
+	if (useSwarmStore.getState().chosen[sessionKey] !== swarmId) setEntry("chosen", sessionKey, swarmId);
+}
 
 export function forgetAwaitedSwarm(sessionKey: string) {
 	if (useSwarmStore.getState().awaited[sessionKey] !== undefined) setEntry("awaited", sessionKey, undefined);

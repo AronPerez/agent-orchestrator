@@ -2,19 +2,20 @@ import { useEffect } from "react";
 import { clientForSessionHost } from "../../lib/host-clients";
 import { sessionUiKey, type HostId } from "../../lib/hosts";
 import { panelTabId } from "../../lib/dock-panels";
-import { activatePRTab, isPRTabOpen } from "../../lib/pr-tabs";
+import { activatePRTab, isPRTabOpen, usePRTabs } from "../../lib/pr-tabs";
 import { requestSessionSearchReveal } from "../../lib/session-search-reveal";
-import { useUiStore } from "../../stores/ui-store";
+import { inspectorIsOpen, useUiStore } from "../../stores/ui-store";
 import { findSwarmAnswer, type Swarm } from "./swarm-record";
-import { forgetAwaitedSwarm, useSwarmStore } from "./swarm-request";
+import { chooseSwarm, forgetAwaitedSwarm, useSwarmStore } from "./swarm-request";
 
 /** The chat row that holds a swarm's answer, where the chat did not get the goal itself. */
 export const swarmResultId = (swarmId: string) => `swarm-result:${swarmId}`;
 
-/** Brings a chat's swarm panel forward. It starts nothing. */
-export function openSwarmPanel(sessionKey: string) {
+/** Brings a chat's swarm panel forward, on the swarm named or else the chat's own. It starts nothing. */
+export function openSwarmPanel(sessionKey: string, swarmId?: string) {
 	// Opened now, so it does not open again by itself.
 	forgetAwaitedSwarm(sessionKey);
+	chooseSwarm(sessionKey, swarmId);
 	const tab = panelTabId("swarm");
 	if (isPRTabOpen(sessionKey, tab)) {
 		activatePRTab(sessionKey, tab);
@@ -49,19 +50,28 @@ export async function viewSwarmResult(swarm: Swarm, sessionId: string, hostId?: 
 	const ownMessage = sessionId === swarm.recipientSessionId || sessionId === swarm.sentToSessionId;
 	const messageId = ownMessage ? await findAnswer(swarm, sessionId, hostId).catch(() => undefined) : swarmResultId(swarm.id);
 	if (messageId) requestSessionSearchReveal(sessionKey, { messageId, text: "" });
-	else openSwarmPanel(sessionKey);
+	else openSwarmPanel(sessionKey, swarm.id);
 }
 
 /**
  * Opens the panel once for a swarm started in this window, when its first worker
- * shows. Leaving the chat first, or opening the panel first, gives that up.
+ * shows. Leaving the chat first, or opening the panel first, gives that up. A
+ * swarm chosen under a goal stays chosen only while the panel is open.
  */
 export function useOpenSwarmPanelOnFirstWorker(swarm: Swarm | undefined, sessionKey: string, showingSwarm: boolean) {
 	const awaited = useSwarmStore((state) => state.awaited[sessionKey]);
 	const arrived = Boolean(awaited && swarm?.clientMessageId === awaited && swarm.workers.length > 0);
+	// Open in the sidebar, whichever tab is in front, or docked beside the chat.
+	const listed = useUiStore((state) => inspectorIsOpen(state.inspectorSessions, sessionKey) && Boolean(state.inspectorSessions[sessionKey]?.openTabs?.includes("swarm")));
+	const docked = usePRTabs(sessionKey).open.includes(panelTabId("swarm"));
+	const open = listed || docked;
 	useEffect(() => {
-		if (arrived) openSwarmPanel(sessionKey);
-		else if (showingSwarm) forgetAwaitedSwarm(sessionKey);
+		if (!open) chooseSwarm(sessionKey, undefined);
+	}, [open, sessionKey]);
+	useEffect(() => {
+		// A panel the person opened on a goal is not moved off it.
+		if (arrived && !useSwarmStore.getState().chosen[sessionKey]) openSwarmPanel(sessionKey);
+		else if (arrived || showingSwarm) forgetAwaitedSwarm(sessionKey);
 	}, [arrived, showingSwarm, sessionKey]);
 	useEffect(() => () => forgetAwaitedSwarm(sessionKey), [sessionKey]);
 }
