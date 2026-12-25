@@ -10,6 +10,9 @@ import {
 	fleetSessionKey,
 	fleetRollupStatus,
 	fleetState,
+	fleetResultKeys,
+	fleetTeamKeys,
+	narrowFleet,
 	type FleetTreeScope,
 } from "./fleet-tree";
 import type { SessionStatus } from "./session-models";
@@ -420,5 +423,63 @@ describe("buildFleetTree", () => {
 		expect(remembered["0"]).toBeUndefined();
 		expect(remembered.newest).toBe(false);
 		expect(limitFleetCollapsePreferences({ ...full, newest: false })).toEqual(remembered);
+	});
+});
+
+describe("narrowFleet", () => {
+	const key = (sessionId: string, machineId = "laptop") => fleetSessionKey("ao", machineId, sessionId);
+
+	it("keeps a parent only to lead to its match, and counts the match alone", () => {
+		const tree = buildFleetTree([
+			scope("ao", "laptop", [
+				session("manager", "working"),
+				session("blocked", "needs_input", { parentSessionId: "manager" }),
+				session("busy", "working", { parentSessionId: "manager" }),
+			]),
+			scope("docs", "laptop", [session("writer", "working")]),
+		]);
+		const managerNode = tree[0]!.machines[0]!.sessions[0]!;
+		const narrowed = narrowFleet(tree, (node) => node.session.id === "blocked");
+
+		expect([...narrowed.leadIns]).toEqual([managerNode.key]);
+		expect(narrowed.projects.map((project) => project.project.id)).toEqual(["ao"]);
+		expect(narrowed.projects[0]!.rollup).toMatchObject({ action: 1, working: 0 });
+		expect(narrowed.projects[0]!.machines[0]!.rollup).toEqual(narrowed.projects[0]!.rollup);
+		expect(narrowed.projects[0]!.machines[0]!.sessions[0]!.children.map((node) => node.key)).toEqual([key("blocked")]);
+		expect(managerNode.children).toHaveLength(2);
+	});
+
+	it("focuses a manager and everything under it, on any machine, with what leads there as context", () => {
+		const tree = buildFleetTree([
+			scope("ao", "laptop", [
+				session("lead", "working"),
+				session("manager", "working", { parentSessionId: "lead" }),
+				session("worker", "idle", { parentSessionId: "manager" }),
+				session("outsider", "needs_input", { parentSessionId: "lead" }),
+			]),
+			scope("ao", "server", [session("manager", "needs_input", { parentHostId: "laptop", parentSessionId: "manager" })]),
+		]);
+		const team = fleetTeamKeys(tree, key("manager"));
+		expect(team).toEqual(new Set([key("manager"), key("worker"), key("manager", "server")]));
+
+		const narrowed = narrowFleet(tree, (node) => team.has(node.key));
+		expect([...narrowed.leadIns]).toEqual([key("lead")]);
+		expect(narrowed.projects[0]!.rollup).toMatchObject({ action: 1, working: 2 });
+		expect(fleetTeamKeys(tree, key("gone")).size).toBe(0);
+	});
+
+	it("lists matches in drawn order without context, and by state first for By status", () => {
+		const tree = buildFleetTree([scope("ao", "laptop", [
+			session("manager", "working"),
+			session("settled", "idle", { parentSessionId: "manager" }),
+			session("busy", "working", { parentSessionId: "manager" }),
+			session("blocked", "needs_input", { parentSessionId: "manager" }),
+			session("asking", "needs_input", { parentSessionId: "manager" }),
+		])]);
+		const { projects, leadIns } = narrowFleet(tree, (node) => node.session.id !== "manager");
+		const drawn = flattenFleetSessions(projects[0]!.machines[0]!.sessions, new Set()).map((row) => row.node);
+
+		expect(fleetResultKeys(drawn, leadIns, "manager")).toEqual(["settled", "busy", "blocked", "asking"].map((id) => key(id)));
+		expect(fleetResultKeys(drawn, leadIns, "status")).toEqual(["blocked", "asking", "busy", "settled"].map((id) => key(id)));
 	});
 });

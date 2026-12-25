@@ -2,9 +2,12 @@ import {
 	buildFleetTree,
 	emptyFleetRollup,
 	fleetRollupStatus,
+	fleetSessionKey,
 	fleetState,
+	fleetStateOrder,
 	getDisplayStatusLabel,
 	limitFleetCollapsePreferences,
+	narrowFleet,
 	parseFleetCollapsePreferences,
 	rememberFleetCollapsePreference,
 	resolveFleetCollapsedKeys,
@@ -14,6 +17,7 @@ import {
 	type FleetProjectNode,
 	type FleetRollup,
 	type FleetSessionNode,
+	type FleetState,
 	type SessionStatus,
 } from "@aoagents/product-ui";
 import { useMemo, useRef, useState } from "react";
@@ -93,9 +97,6 @@ type ScmRollup = {
 };
 
 const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "done"];
-/** A session's state as Fleet says it (`fleetState`), with idle listed after Working. */
-type FleetState = AttentionZone | "idle";
-const stateOrder: FleetState[] = ["action", "merge", "pending", "working", "idle", "done"];
 const FLEET_COLLAPSE_STORAGE_KEY = "ao.fleet.branch-state.v1";
 const NO_KEYS: ReadonlySet<string> = new Set();
 
@@ -257,7 +258,7 @@ function stateView(state: FleetState, t: TFunction): { label: string; dotClassNa
 /** What a roll-up says, in order: idle sessions are taken out of Working and counted on their own. */
 function rollupEntries(rollup: FleetRollup, idle: number, t: TFunction): RollupEntry[] {
 	const count = (state: FleetState) => state === "idle" ? idle : state === "working" ? rollup.working - idle : rollup[state];
-	return stateOrder
+	return fleetStateOrder
 		.map((state) => ({ key: state, count: count(state), ...stateView(state, t) }))
 		.filter((entry) => entry.count > 0);
 }
@@ -329,43 +330,6 @@ function sessionRollupStatus(session: WorkspaceSession): SessionStatus {
 		openPrStatuses: session.prs.filter((pr) => pr.state === "open" || pr.state === "draft").map(fleetPrStatus),
 		hasMergedPr: session.prs.some((pr) => pr.state === "merged"),
 	});
-}
-
-/**
- * The tree with only the sessions that match and the rows that lead to them.
- * Roll-ups are counted again over the matches alone, so a row folded while the
- * tree is narrowed counts its matches: not everything it held before, and not
- * a parent that is only there to lead to one (`leadIns`, by key).
- */
-function narrowFleet(
-	projects: readonly FleetProjectNode<WorkspaceSession>[],
-	matches: (node: FleetSessionNode<WorkspaceSession>) => boolean,
-): { projects: FleetProjectNode<WorkspaceSession>[]; leadIns: ReadonlySet<string> } {
-	const leadIns = new Set<string>();
-	const sum = (rollups: readonly FleetRollup[]) => {
-		const total = emptyFleetRollup();
-		for (const rollup of rollups) for (const zone of rollupOrder) total[zone] += rollup[zone];
-		return total;
-	};
-	const withOwn = (node: FleetSessionNode<WorkspaceSession>) =>
-		leadIns.has(node.key) ? node.rollup : { ...node.rollup, [node.zone]: node.rollup[node.zone] + 1 };
-	const narrowSessions = (nodes: readonly FleetSessionNode<WorkspaceSession>[]): FleetSessionNode<WorkspaceSession>[] =>
-		nodes.flatMap((node) => {
-			const children = narrowSessions(node.children);
-			if (!matches(node)) {
-				if (!children.length) return [];
-				leadIns.add(node.key);
-			}
-			return [{ ...node, children, rollup: sum(children.map(withOwn)) }];
-		});
-	const narrowed = projects.flatMap((project) => {
-		const machines = project.machines.flatMap((machine) => {
-			const sessions = narrowSessions(machine.sessions);
-			return sessions.length ? [{ ...machine, sessions, rollup: sum(sessions.map(withOwn)) }] : [];
-		});
-		return machines.length ? [{ ...project, machines, rollup: sum(machines.map((machine) => machine.rollup)) }] : [];
-	});
-	return { projects: narrowed, leadIns };
 }
 
 function hasChildren(row: FleetOverviewRow): boolean {
@@ -476,6 +440,13 @@ export function FleetOverview({
 		];
 		return { scopes, projects: orderProjects(buildFleetTree(scopes, { showArchived, knownMachines })) };
 	}, [hostsById, localHostId, localWorkspaces, showArchived, t, visibleRemoteWorkspaces]);
+	// A filter or fold only hides the picked session; it is unpicked once it has left the fleet.
+	const sessionKeys = useMemo(
+		() => new Set(fleet.scopes.flatMap(({ project, machine, sessions }) =>
+			sessions.map((session) => fleetSessionKey(project.id, machine.id, session.id)))),
+		[fleet],
+	);
+	if (selectedKey && !sessionKeys.has(selectedKey)) setSelectedKey(undefined);
 	const scopeProjectId = scope?.projectId;
 	const scopeMachineId = scope?.machineId;
 	const scoped = scopeProjectId !== undefined && scopeMachineId !== undefined;
@@ -492,7 +463,7 @@ export function FleetOverview({
 		const narrowed = scopeFleetTree(fleet.projects, target);
 		return { projects: orderProjects(narrowed.projects), adoptedParents: narrowed.adoptedParents };
 	}, [fleet, hostsById, scoped, scopeMachineId, scopeProjectId, t]);
-	// Searched as the board searches: every word, in a session's title, ID, branch or PR numbers.
+	// Searched as the board searches: every word, in a session's title, ID, branch, PR numbers or project.
 	const searchWords = boardSearchTokens(pageQuery ?? ownQuery).join(" ");
 	const isNarrowed = Boolean(stateFilter || searchWords);
 	const narrowedBy = `${stateFilter ?? ""}\n${searchWords}`;
@@ -501,7 +472,7 @@ export function FleetOverview({
 		const words = searchWords ? searchWords.split(" ") : [];
 		return narrowFleet(allProjects, (node) => {
 			if (stateFilter && fleetState(node) !== stateFilter) return false;
-			const text = words.length ? boardSearchText(node.session) : "";
+			const text = words.length ? `${boardSearchText(node.session)}\n${node.session.workspaceName.toLowerCase()}` : "";
 			return words.every((word) => text.includes(word));
 		});
 	}, [allProjects, searchWords, stateFilter]);
@@ -512,7 +483,8 @@ export function FleetOverview({
 	const stateCounts = useMemo(() => {
 		const counts = new Map<FleetState, number>();
 		const visit = (node: FleetSessionNode<WorkspaceSession>) => {
-			counts.set(fleetState(node), (counts.get(fleetState(node)) ?? 0) + 1);
+			const state = fleetState(node);
+			counts.set(state, (counts.get(state) ?? 0) + 1);
 			node.children.forEach(visit);
 		};
 		for (const project of allProjects) for (const machine of project.machines) machine.sessions.forEach(visit);
@@ -810,7 +782,7 @@ export function FleetOverview({
 		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col">
 			<div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 border-b border-border px-3 py-2">
 				<div aria-label={t("fleet.states")} className="me-auto flex min-w-0 flex-wrap items-center gap-1" role="group">
-					{stateOrder.filter((state) => stateCounts.get(state) || state === stateFilter).map((state) => {
+					{fleetStateOrder.filter((state) => stateCounts.get(state) || state === stateFilter).map((state) => {
 						const view = stateView(state, t);
 						return (
 							<Button aria-pressed={state === stateFilter} key={state} onClick={() => setStateFilter(state === stateFilter ? undefined : state)} size="sm" variant="quiet">

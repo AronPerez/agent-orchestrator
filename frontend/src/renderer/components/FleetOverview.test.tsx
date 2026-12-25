@@ -1166,6 +1166,11 @@ describe("FleetOverview", () => {
 
 		rerender(<FleetOverview localWorkspaces={fleet([lead])} onOpen={vi.fn()} />);
 		expect(panel()).not.toBeInTheDocument();
+
+		// A session that was really gone comes back unpicked.
+		rerender(<FleetOverview localWorkspaces={fleet([lead, worker("working")])} onOpen={vi.fn()} />);
+		expect(screen.getByRole("treeitem", { name: /^Picked worker/ })).toHaveAttribute("aria-selected", "false");
+		expect(panel()).not.toBeInTheDocument();
 	});
 
 	it("holds a card where it is drawn when the person opens or closes it, with its line still on it", () => {
@@ -1400,6 +1405,37 @@ describe("FleetOverview", () => {
 
 			await userEvent.clear(search);
 			expect(titles()).toHaveLength(7);
+		});
+
+		it("search includes project and counts only matches, not the context above them", async () => {
+			render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} />);
+			const search = screen.getByRole("searchbox", { name: "Search fleet" });
+
+			await userEvent.type(search, "Alpha deploy");
+			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Answer deploy question"]);
+			const alpha = fold(screen.getByRole("treeitem", { name: /^Alpha/ }));
+			expect(alpha).toHaveTextContent("1 Needs you");
+			expect(alpha).not.toHaveTextContent("Working");
+
+			await userEvent.clear(search);
+			await userEvent.type(search, "beta");
+			expect(titles()).toEqual(["This computer", "Beta", "Tidy the changelog"]);
+		});
+
+		it("keeps a picked session through a filter that hides it or leaves it only as context", async () => {
+			render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} />);
+			const panel = () => screen.queryByRole("complementary", { name: "Session details" });
+
+			await userEvent.click(screen.getByRole("treeitem", { name: /^Release manager/ }));
+			await userEvent.click(stateButton(/^Needs you/));
+			expect(screen.getByRole("treeitem", { name: /^Release manager/ })).toHaveAttribute("aria-selected", "true");
+
+			await userEvent.type(screen.getByRole("searchbox", { name: "Search fleet" }), "tidy");
+			expect(panel()).not.toBeInTheDocument();
+			await userEvent.clear(screen.getByRole("searchbox", { name: "Search fleet" }));
+			await userEvent.click(stateButton(/^Needs you/));
+			expect(screen.getByRole("treeitem", { name: /^Release manager/ })).toHaveAttribute("aria-selected", "true");
+			expect(panel()).toBeInTheDocument();
 		});
 
 		it("shows one state at a time, counts the whole fleet on the buttons, and combines with a search", async () => {

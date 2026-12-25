@@ -22,6 +22,9 @@ export type FleetTreeScope<Session extends FleetTreeSession> = {
 };
 
 export type FleetRollup = Record<AttentionZone, number>;
+/** A session's state as Fleet says it: the attention zones, with idle on its own. */
+export type FleetState = AttentionZone | "idle";
+export type FleetGroupBy = "manager" | "status";
 export type FleetSessionRole = "orchestrator" | "manager" | "worker";
 export type FleetSessionAddress = { machineId: string; sessionId: string };
 /**
@@ -126,6 +129,7 @@ function addSession(target: FleetRollup, node: FleetSessionNode<FleetTreeSession
 
 const AWAITING_REVIEW: DisplayStatus = "Awaiting review";
 const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "done"];
+export const fleetStateOrder: readonly FleetState[] = ["action", "merge", "pending", "working", "idle", "done"];
 
 /**
  * The status a session is counted by, from facts each client adapts from its
@@ -187,7 +191,7 @@ export function fleetRollupStatus({
  * session and file it under Working, so a branch with nothing running read as
  * busy; here idle is a state of its own.
  */
-export function fleetState(node: FleetSessionNode<FleetTreeSession>): AttentionZone | "idle" {
+export function fleetState(node: FleetSessionNode<FleetTreeSession>): FleetState {
 	return node.zone === "working" && (node.session.rollupStatus ?? node.session.status) === "idle"
 		? "idle"
 		: node.zone;
@@ -448,6 +452,77 @@ export function resolveFleetCollapsedKeys<Session extends FleetTreeSession>(
 		if (project.machines.length) resolve(project.key, projectCount);
 	}
 	return collapsed;
+}
+
+/**
+ * The tree with only the sessions that match and the rows that lead to them.
+ * Roll-ups are counted again over the matches alone, so a row folded while the
+ * tree is narrowed counts its matches: not everything it held before, and not
+ * a parent that is only there to lead to one (`leadIns`, by key).
+ */
+export function narrowFleet<Session extends FleetTreeSession>(
+	projects: readonly FleetProjectNode<Session>[],
+	matches: (node: FleetSessionNode<Session>) => boolean,
+): { projects: FleetProjectNode<Session>[]; leadIns: ReadonlySet<string> } {
+	const leadIns = new Set<string>();
+	const rollupOf = (nodes: readonly FleetSessionNode<Session>[]) => {
+		const total = emptyFleetRollup();
+		for (const node of nodes) {
+			if (leadIns.has(node.key)) addRollup(total, node.rollup);
+			else addSession(total, node);
+		}
+		return total;
+	};
+	const narrowSessions = (nodes: readonly FleetSessionNode<Session>[]): FleetSessionNode<Session>[] =>
+		nodes.flatMap((node) => {
+			const children = narrowSessions(node.children);
+			if (!matches(node)) {
+				if (!children.length) return [];
+				leadIns.add(node.key);
+			}
+			return [{ ...node, children, rollup: rollupOf(children) }];
+		});
+	const narrowed = projects.flatMap((project) => {
+		const machines = project.machines.flatMap((machine) => {
+			const sessions = narrowSessions(machine.sessions);
+			return sessions.length ? [{ ...machine, sessions, rollup: rollupOf(sessions) }] : [];
+		});
+		if (!machines.length) return [];
+		const rollup = emptyFleetRollup();
+		for (const machine of machines) addRollup(rollup, machine.rollup);
+		return [{ ...project, machines, rollup }];
+	});
+	return { projects: narrowed, leadIns };
+}
+
+/** The keys of one session and everything under it; empty when it is not in the tree. */
+export function fleetTeamKeys<Session extends FleetTreeSession>(
+	projects: readonly FleetProjectNode<Session>[],
+	teamKey: string,
+): ReadonlySet<string> {
+	const keys = new Set<string>();
+	const visit = (node: FleetSessionNode<Session>, inTeam: boolean) => {
+		const included = inTeam || node.key === teamKey;
+		if (included) keys.add(node.key);
+		for (const child of node.children) visit(child, included);
+	};
+	for (const project of projects) {
+		for (const machine of project.machines) for (const node of machine.sessions) visit(node, false);
+	}
+	return keys;
+}
+
+/** The matches in drawn order, without lead-ins; By status orders them by state first. */
+export function fleetResultKeys<Session extends FleetTreeSession>(
+	drawn: readonly FleetSessionNode<Session>[],
+	leadIns: ReadonlySet<string>,
+	groupBy: FleetGroupBy,
+): string[] {
+	const matched = drawn.filter((node) => !leadIns.has(node.key));
+	if (groupBy === "status") {
+		matched.sort((left, right) => fleetStateOrder.indexOf(fleetState(left)) - fleetStateOrder.indexOf(fleetState(right)));
+	}
+	return matched.map((node) => node.key);
 }
 
 /** Parse untrusted client storage without allowing it to grow the view model unboundedly. */
