@@ -30,6 +30,7 @@ import {
   type BrowserProfileUsage,
   type BrowserProfileViewState,
 } from "../shared/browser-profiles";
+import { BROWSER_POLICY_UNKNOWN_MESSAGE } from "../shared/browser-policy";
 import { attachAppShortcuts } from "./app-shortcuts";
 import {
   agentCommandStarted,
@@ -1149,7 +1150,7 @@ export function createBrowserViewHost(
     const temporary = await lookup(sessionId).catch(() => undefined);
     if (viewIdsBySessionId.has(sessionId)) return;
     if (temporary === undefined)
-      throw browserError("BROWSER_TARGET_UNAVAILABLE", "PENDING-WORDING");
+      throw browserError("BROWSER_TARGET_UNAVAILABLE", BROWSER_POLICY_UNKNOWN_MESSAGE);
     if (temporary) projectTemporarySessionIds.add(sessionId);
     else projectTemporarySessionIds.delete(sessionId);
   };

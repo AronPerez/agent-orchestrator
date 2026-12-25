@@ -1030,6 +1030,7 @@
 	"browser.queuedCount": "В очереди ({{count}})",
 	"browser.recentlyClosed": "Недавно закрытые",
 	"browser.reload": "Перезагрузить",
+	"browser.openRefused": "Не удалось прочитать настройку браузера этой сессии, поэтому браузер не открыт. Выберите «Перезагрузить», когда соединение восстановится.",
 	"files.reload": "Перезагрузить",
 	"browser.reopenTab": "Открыть снова {{title}}",
 	"browser.reopenClosedTab": "Открыть закрытую вкладку",

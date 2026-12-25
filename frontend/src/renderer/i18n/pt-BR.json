@@ -1050,6 +1050,7 @@
 	"browser.reopenTab": "Reabrir {{title}}",
 	"browser.reopenClosedTab": "Reabrir aba fechada",
 	"browser.reload": "Recarregar",
+	"browser.openRefused": "Não foi possível ler a configuração do navegador desta sessão, por isso nenhum navegador foi aberto. Selecione Recarregar quando a conexão voltar.",
 	"files.reload": "Recarregar",
 	"browser.retryAnnotation": "Tentar anotação novamente",
 	"browser.runtimeDisconnected": "O runtime do navegador foi desconectado.",

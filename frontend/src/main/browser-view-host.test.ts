@@ -2946,7 +2946,10 @@ describe("browser profile partitions and replacement", () => {
 				fakeBrowserProfileStore(profile, {}, profile.id), false, undefined, undefined, undefined,
 				{ isProjectBrowserTemporary: lookup }, prepare,
 			);
-			const refused = { code: "BROWSER_TARGET_UNAVAILABLE" };
+			const refused = {
+				code: "BROWSER_TARGET_UNAVAILABLE",
+				message: "Could not read this session's browser setting, so no browser was opened. Retry once Orchestrator or the remote host is connected.",
+			};
 
 			await expect(invoke("browser:ensure", outage.sessionId)).rejects.toMatchObject(refused);
 			await expect(host.execute(outage.sessionId, "tab-new")).rejects.toMatchObject(refused);
