@@ -74,12 +74,14 @@ func openGoal(t *testing.T) (w *world, boss, builder domain.SessionID) {
 }
 
 // finish ends the goal's turn and its worker, as the status reading then says.
-func (w *world) finish(boss, builder domain.SessionID) {
+// It returns when the turn ended.
+func (w *world) finish(boss, builder domain.SessionID) time.Time {
 	w.t.Helper()
 	w.answer("goal", "all shipped")
-	w.settle("goal", domain.TurnStateCompleted)
+	at := w.settle("goal", domain.TurnStateCompleted)
 	w.reader.goals[boss] = status("done", "goal", boss, builder)
 	w.reader.workers[builder] = status("done", "build", builder)
+	return at
 }
 
 func (w *world) stillOpen(why string) {
@@ -220,6 +222,48 @@ func TestAnAgentWorkingWithoutATurnHoldsTheEnd(t *testing.T) {
 	}
 }
 
+// The open swarm's feed shows what is said while its end is held, so the end it
+// then gets must not leave that out. A restart during the hold changes nothing.
+func TestWhatWasSaidWhileTheEndWasHeldStaysInTheFeed(t *testing.T) {
+	w, boss, builder := openGoal(t)
+	finished := w.finish(boss, builder)
+	w.doing(builder, domain.ActivityActive)
+	w.sweepFor(10*time.Second, nil)
+	w.report(builder, boss, "late", domain.ReportDone, "the late build passed")
+	w.restart()
+	w.sweepFor(10*time.Second, nil)
+	w.stillOpen("still working")
+	shown := lines(w.feed("", 0).Entries)
+
+	w.doing(builder, domain.ActivityIdle)
+	w.within(6*time.Second, isDone)
+	wantLines(t, w.feed("", 0).Entries, shown...)
+	if got := w.only(); !got.EndedAt.After(finished) {
+		t.Fatalf("ended at %s, want after the turn's end %s", got.EndedAt, finished)
+	}
+}
+
+// The turns of work the goal went back to say when it ended, as for any goal.
+func TestAGoalThatWentBackToWorkEndsWithItsTurnsAgain(t *testing.T) {
+	w, boss, builder := openGoal(t)
+	w.finish(boss, builder)
+	w.doing(builder, domain.ActivityActive)
+	w.sweepFor(10*time.Second, nil)
+
+	w.doing(builder, domain.ActivityIdle)
+	w.work(boss, builder, "more")
+	w.reader.goals[boss] = status("running", "goal", boss, builder)
+	w.sweepFor(10*time.Second, nil)
+	finished := w.settle("more", domain.TurnStateCompleted)
+	done := status("done", "goal", boss, builder)
+	done.Turns = []string{"goal", "more"}
+	w.reader.goals[boss] = done
+	w.within(6*time.Second, isDone)
+	if got := w.only(); !got.EndedAt.Equal(finished) {
+		t.Fatalf("ended at %s, want the later turn's end %s", got.EndedAt, finished)
+	}
+}
+
 func TestWhatDoesNotHoldTheEnd(t *testing.T) {
 	for name, arrange := range map[string]func(w *world, boss, builder domain.SessionID){
 		"a worker waits for input": func(w *world, _, builder domain.SessionID) { w.doing(builder, domain.ActivityWaitingInput) },
@@ -345,7 +389,7 @@ func TestARestartWithoutABackgroundTaskEndsTheSwarmSoon(t *testing.T) {
 			if ofWorker {
 				chat = builder
 			}
-			w.finish(boss, builder)
+			finished := w.finish(boss, builder)
 			w.restart()
 			w.attaching[chat] = true
 			w.sweepFor(time.Minute, nil)
@@ -353,6 +397,9 @@ func TestARestartWithoutABackgroundTaskEndsTheSwarmSoon(t *testing.T) {
 
 			w.attaching[chat] = false
 			w.within(6*time.Second, isDone)
+			if got := w.only(); !got.EndedAt.Equal(finished) {
+				t.Fatalf("ended at %s, want the turn's end %s", got.EndedAt, finished)
+			}
 		})
 	}
 }

@@ -104,12 +104,20 @@ type readMark struct {
 	facts string
 	// at is the last reading, looked the last time the swarm was looked at.
 	at, looked time.Time
-	// doneSince is when readings of a still open swarm began to find it done.
-	doneSince time.Time
+	holding
 	// attaching is set while a chat of an open swarm is not attached to again.
 	attaching bool
 	// failed is the last reading's error, so the same one is reported once.
 	failed string
+}
+
+// holding is what the readings of an open swarm that reads done carry to the
+// next one. A reading that does not find it done drops it.
+type holding struct {
+	// doneSince is when they began to find it done.
+	doneSince time.Time
+	// worked is set once one of them found a chat at work with no turn.
+	worked bool
 }
 
 // New builds a Service.
@@ -242,7 +250,7 @@ func (s *Service) update(ctx context.Context, swarm domain.Swarm) (readMark, err
 	}
 	facts, attaching, err := s.look(ctx, swarm, sessions)
 	if err != nil {
-		return readMark{looked: now, doneSince: last.doneSince, failed: err.Error()}, err
+		return readMark{looked: now, holding: last.holding, failed: err.Error()}, err
 	}
 	reread := rereadAfter
 	if open && last.failed == "" {
@@ -257,12 +265,13 @@ func (s *Service) update(ctx context.Context, swarm domain.Swarm) (readMark, err
 		return last, nil
 	}
 	mark := readMark{facts: facts, at: now, looked: now, attaching: attaching}
-	mark.doneSince, err = s.readAndSave(ctx, swarm, sessions, last.doneSince, attaching)
+	mark.holding, err = s.readAndSave(ctx, swarm, sessions, last.holding, attaching)
 	if errors.Is(err, errNewWorkers) {
-		return readMark{}, nil // no mark, so the next sweep reads it again
+		// No facts, so the next sweep reads it again.
+		return readMark{holding: holding{worked: last.worked}}, nil
 	}
 	if err != nil {
-		mark.failed, mark.doneSince = err.Error(), last.doneSince
+		mark.failed, mark.holding = err.Error(), last.holding
 		if mark.failed == last.failed {
 			err = nil
 		}
@@ -281,18 +290,18 @@ func (s *Service) look(ctx context.Context, swarm domain.Swarm, sessions []domai
 
 // readAndSave saves a reading unless a retry may have overtaken it. A holder or
 // worker the reading itself found has not had its retries counted, so it is read
-// again. doneSince and attaching are passed to read, and its answer returned.
-func (s *Service) readAndSave(ctx context.Context, swarm domain.Swarm, sessions []domain.SessionID, doneSince time.Time, attaching bool) (time.Time, error) {
+// again. held and attaching are passed to read, and its answer returned.
+func (s *Service) readAndSave(ctx context.Context, swarm domain.Swarm, sessions []domain.SessionID, held holding, attaching bool) (holding, error) {
 	for range 2 {
 		retries, err := s.store.SwarmRetryCount(ctx, sessions)
 		if err != nil {
-			return time.Time{}, err
+			return holding{}, err
 		}
 		reading := swarm
 		reading.Workers = slices.Clone(swarm.Workers)
-		since, err := s.read(ctx, &reading, doneSince, attaching)
+		next, err := s.read(ctx, &reading, held, attaching)
 		if err != nil {
-			return time.Time{}, err
+			return holding{}, err
 		}
 		found := []domain.SessionID{reading.RecipientSessionID}
 		for _, worker := range reading.Workers {
@@ -307,10 +316,10 @@ func (s *Service) readAndSave(ctx context.Context, swarm domain.Swarm, sessions 
 			}
 		}
 		if len(sessions) == counted {
-			return since, s.store.SaveSwarm(ctx, reading, sessions, retries)
+			return next, s.store.SaveSwarm(ctx, reading, sessions, retries)
 		}
 	}
-	return time.Time{}, errNewWorkers
+	return holding{}, errNewWorkers
 }
 
 // goalRead is one reading of a goal, shared by the steps that record it.
@@ -360,55 +369,63 @@ func (s *Service) readGoal(ctx context.Context, swarm domain.Swarm) (goalRead, e
 	return goal, err
 }
 
-// read records one reading. It returns when an open swarm began to read done
-// without ending, zero otherwise. attaching is taken before the reading, so one
-// made while a chat was still unattached never counts.
-func (s *Service) read(ctx context.Context, swarm *domain.Swarm, doneSince time.Time, attaching bool) (time.Time, error) {
+// read records one reading. held is what the earlier readings of an open swarm
+// found, and it returns the same for the next one. attaching is taken before the
+// reading, so one made while a chat was still unattached never counts.
+func (s *Service) read(ctx context.Context, swarm *domain.Swarm, held holding, attaching bool) (holding, error) {
 	goal, err := s.readGoal(ctx, *swarm)
 	if err != nil {
-		return time.Time{}, err
+		return holding{}, err
 	}
 	open := swarm.State == domain.SwarmOpen
 	if open {
 		swarm.RecipientSessionID = goal.holder
 	}
 	if err := s.addWorkers(ctx, swarm, goal); err != nil {
-		return time.Time{}, err
+		return holding{}, err
 	}
 	added, err := s.addChildren(ctx, swarm)
 	if err != nil {
-		return time.Time{}, err
+		return holding{}, err
 	}
 	finished, err := s.readWorkers(ctx, swarm, goal, open)
 	if err != nil {
-		return time.Time{}, err
+		return holding{}, err
 	}
 	answer, err := s.store.SwarmLastAnswer(ctx, goal.turnIDs)
 	if err != nil {
-		return time.Time{}, err
+		return holding{}, err
 	}
 	swarm.Result = cmp.Or(answer, swarm.Result)
 	if !open {
-		return time.Time{}, nil
+		return holding{}, nil
 	}
-	return s.endOpen(ctx, swarm, goal, finished, added, doneSince, attaching)
+	return s.endOpen(ctx, swarm, goal, finished, added, held, attaching)
 }
 
 // endOpen ends an open swarm once the reading says its goal is over and nothing
-// holds it. It returns when the readings began to find it done while it is held.
+// holds it.
 func (s *Service) endOpen(ctx context.Context, swarm *domain.Swarm, goal goalRead, finished time.Time,
-	added map[domain.SessionID]time.Time, doneSince time.Time, attaching bool,
-) (time.Time, error) {
-	var held time.Time
+	added map[domain.SessionID]time.Time, held holding, attaching bool,
+) (holding, error) {
+	var next holding
 	s.settle(swarm, goal, finished)
+	// The open swarm's feed showed what was said while a chat worked past its
+	// turns, so the swarm ends now, not at the last stored finish.
+	if swarm.State == domain.SwarmDone && held.worked {
+		now := s.now()
+		swarm.EndedAt = &now
+	}
 	ended := swarm.EndedAt
 	if swarm.State == domain.SwarmDone {
-		since, hold, goesOn, err := s.holdDone(ctx, goal.status.SessionIDs, doneSince, attaching)
+		since, hold, goesOn, err := s.holdDone(ctx, goal.status.SessionIDs, held.doneSince, attaching)
 		if err != nil {
-			return doneSince, err
+			return held, err
 		}
 		if hold {
-			held, swarm.State, swarm.EndedAt = since, domain.SwarmOpen, nil
+			// An attach hold has no since, and says nothing about work.
+			next = holding{doneSince: since, worked: held.worked || goesOn && !since.IsZero()}
+			swarm.State, swarm.EndedAt = domain.SwarmOpen, nil
 		}
 		if goesOn {
 			ended = nil // so a worker started now is the goal's own
@@ -421,7 +438,7 @@ func (s *Service) endOpen(ctx context.Context, swarm *domain.Swarm, goal goalRea
 			return isNew && created.After(*ended)
 		})
 	}
-	return held, nil
+	return next, nil
 }
 
 // holdDone says whether a goal read done stays open for now, and whether its
