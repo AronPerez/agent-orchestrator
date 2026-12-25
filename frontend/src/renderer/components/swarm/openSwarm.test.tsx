@@ -107,6 +107,19 @@ describe("View result in the chat that got the goal", () => {
 		expect(peekSessionSearchReveal("chat")).toMatchObject({ messageId: "answer" });
 	});
 
+	it("passes over the person's own questions, answered in between and after", async () => {
+		read.mockResolvedValue(page([
+			message("first", "turn-goal", "2026-01-02T00:00:10Z"),
+			message("asked-between", "turn-ask", "2026-01-02T00:30:00Z", "It is in the header."),
+			message("answer", "turn-wake", "2026-01-02T01:00:00Z", done.result),
+			message("asked-after", "turn-ask-2", "2026-01-02T01:30:00Z", "Yes, both pages."),
+		], 1, false));
+
+		await viewSwarmResult(done, "chat");
+
+		expect(peekSessionSearchReveal("chat")).toMatchObject({ messageId: "answer" });
+	});
+
 	it("opens the panel once the chat is older than the goal and has no answer", async () => {
 		read.mockResolvedValue(page([message("earlier", "turn-0", "2026-01-01T00:00:00Z")], 50));
 

@@ -1536,6 +1536,8 @@ describe("a chat's recorded swarms", () => {
 		const chat = (...items: Item[]) => ({ turns: [turn("turn-goal", "completed"), turn("turn-wake", "completed")], items, latestSequence: Math.max(0, ...items.map((item) => item.sequence)) });
 		const row = (id: string) => document.querySelector<HTMLElement>(`[data-chat-message-id="${id}"]`)!;
 		const goalRow = () => row("goal-message");
+		const queuedRow = () => document.querySelector<HTMLElement>(".queue-dock-row-content")!;
+		const goalQueued = () => ({ turns: [turn("busy", "running"), turn("turn-goal", "queued")], items: [goal()] });
 		const rowSays = (text: string | RegExp, id = "goal-message") => waitFor(() => expect(row(id)).toHaveTextContent(text));
 		const opened = (swarm: Swarm | undefined, ...items: Item[]) => {
 			h.daemon.swarms = swarm ? [swarm] : [];
@@ -1619,15 +1621,28 @@ describe("a chat's recorded swarms", () => {
 
 		it("says on a queued goal what was asked, not how it was sent", async () => {
 			h.daemon.swarms = [record()];
-			h.snapshot = { turns: [turn("busy", "running"), turn("turn-goal", "queued")], items: [goal()] };
+			h.snapshot = goalQueued();
 			renderChat(orchestrator, { text: "" });
 
-			const queued = () => document.querySelector<HTMLElement>(".queue-dock-row-content")!;
-			await waitFor(() => expect(queued()).toHaveTextContent("Swarm"));
-			expect(queued()).toHaveTextContent("Fix long titles.");
-			expect(queued()).not.toHaveTextContent("Requested workers");
+			await waitFor(() => expect(queuedRow()).toHaveTextContent("Swarm"));
+			expect(queuedRow()).toHaveTextContent("Fix long titles.");
+			expect(queuedRow()).not.toHaveTextContent("Requested workers");
 			expect(goalRow()).toBeNull();
 			expect(cards()).toHaveLength(0);
+		});
+
+		it("edits a queued goal as it was sent, the workers asked for included", async () => {
+			h.daemon.swarms = [record()];
+			h.snapshot = goalQueued();
+			const { user } = renderChat(orchestrator, { text: "" });
+			await waitFor(() => expect(queuedRow()).toHaveTextContent("Swarm"));
+
+			await press(user, "Edit queued message");
+			await waitFor(() => expect(messageBox()).toHaveTextContent("Requested workers"));
+			pressEnter();
+
+			await waitFor(() => expect(h.editQueued).toHaveBeenCalled());
+			expect(h.editQueued.mock.calls[0]).toContain(SENT);
 		});
 
 		it("draws a goal loaded from further back as a swarm, and a request to show it reaches that row", async () => {
