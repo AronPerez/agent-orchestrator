@@ -6,6 +6,7 @@ import { RequiredAgentField } from "../CreateProjectAgentSheet";
 import { Button } from "../ui/button";
 import { setSwarmWorkers, useSwarmStore, type SwarmWorker } from "./swarm-request";
 import { SwarmSuggest } from "./SwarmSuggest";
+import { useKeepSendInView } from "./useKeepSendInView";
 
 const NO_WORKERS: SwarmWorker[] = [];
 
@@ -42,6 +43,7 @@ export function SwarmWorkerRows({ draftId, hostId, projectId, limited, defaultAg
 		added.current = false;
 		list.current?.querySelector<HTMLTextAreaElement>("li:last-child textarea")?.focus();
 	}, [workers.length]);
+	useKeepSendInView(list);
 
 	const change = (index: number, next: Partial<SwarmWorker>) =>
 		setSwarmWorkers(draftId, workers.map((worker, at) => {
@@ -64,11 +66,12 @@ export function SwarmWorkerRows({ draftId, hostId, projectId, limited, defaultAg
 
 	return (
 		<div className="flex cursor-default flex-col gap-1 border-t border-border px-1.75 pt-1" data-testid="swarm-worker-rows">
-			<ul ref={list} className="flex flex-col gap-1">
+			{/* Pulled left so the agent's icon lines up with the goal text. The list is pulled, not the row:
+			    a list that scrolls would cut off what reaches past it. */}
+			<ul ref={list} className="-ml-2 flex flex-col gap-1">
 				{workers.map((worker, index) => (
-					<li key={rowKey(worker)} className="flex min-w-0 items-center gap-1">
-						{/* Pulled left so the agent's icon lines up with the goal text. */}
-						<div className="-ml-2 w-36 shrink-0">
+					<li key={rowKey(worker)} className="flex min-w-0 shrink-0 items-center gap-1">
+						<div className="w-36 shrink-0">
 							<RequiredAgentField
 								variant="chip"
 								triggerVariant="ghost"
