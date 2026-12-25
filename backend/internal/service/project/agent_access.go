@@ -88,7 +88,7 @@ func (m *Service) refuseOtherAgent(ctx context.Context, id string) error {
 		return nil
 	}
 	return apierr.Forbidden("ORCHESTRATOR_SETTINGS_RESTRICTED",
-		"In Orchestrator V2, only the user and this project's orchestrator change its instructions, orchestrator prompt, identity and objective, reserved decisions, routines and pause. Ask the user, who can change it in project settings or ask the project's orchestrator.")
+		"In Orchestrator V2, only the user and this project's orchestrator change its instructions, orchestrator prompt, identity and objective, reserved decisions, routines and pause. Ask the user, who can change them in Orchestrator settings or ask this project's orchestrator.")
 }
 
 // sameOrchestratorSettings reports whether a and b tell the orchestrator the
