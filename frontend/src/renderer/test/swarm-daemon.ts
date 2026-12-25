@@ -1,3 +1,4 @@
+import type { createFeedService } from "../components/swarm/swarm-feed-service.fixtures";
 import type { Swarm } from "../components/swarm/swarm-record";
 
 // A stand-in for the daemon as a swarm uses it. It keeps the orchestrator chats
@@ -16,6 +17,8 @@ export type SwarmDaemon = {
 	swarms: Swarm[];
 	/** "gone" answers as a service too old to have the route. */
 	recordRoute: "ok" | "gone" | "unreadable";
+	/** The feed route, for a test that reads updates. */
+	feed?: ReturnType<typeof createFeedService>;
 	onRecordRead?: () => void;
 	/** Paths handed out so far, so a second staging gets new ones. */
 	staged: number;
@@ -51,7 +54,7 @@ export type SwarmDaemon = {
 
 export function resetSwarmDaemon(daemon: SwarmDaemon) {
 	Object.assign(daemon, {
-		calls: [], chats: {}, records: {}, swarms: [], recordRoute: "ok", onRecordRead: undefined, staged: 0, stagedName: "new", activities: {}, turns: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, holdSpawn: false, stageFails: false, holdTask: false, unreadable: [], terminated: [],
+		calls: [], chats: {}, records: {}, swarms: [], recordRoute: "ok", feed: undefined, onRecordRead: undefined, staged: 0, stagedName: "new", activities: {}, turns: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, holdSpawn: false, stageFails: false, holdTask: false, unreadable: [], terminated: [],
 		capabilities: [], send: "accept", onSend: undefined, answer: undefined, suggestions: undefined, holdSuggestions: false,
 		task: { status: "running", reason: "", sessionIds: ["orch-1"] }, taskRefusal: undefined,
 	} satisfies { [K in keyof Required<SwarmDaemon>]: SwarmDaemon[K] });
@@ -59,7 +62,7 @@ export function resetSwarmDaemon(daemon: SwarmDaemon) {
 
 export const swarmSends = (daemon: SwarmDaemon) => daemon.calls.filter((call) => call.path.endsWith("/conversation/messages"));
 
-type Options = { params?: { path?: { sessionId?: string }; query?: { clientMessageId?: string; sessionId?: string; state?: string } }; body?: Record<string, unknown>; signal?: AbortSignal };
+type Options = { params?: { path?: { sessionId?: string }; query?: { clientMessageId?: string; sessionId?: string; state?: string; cursor?: string } }; body?: Record<string, unknown>; signal?: AbortSignal };
 
 export function swarmClient(daemon: SwarmDaemon) {
 	return {
@@ -80,6 +83,7 @@ export function swarmClient(daemon: SwarmDaemon) {
 				const holder = daemon.records[clientMessageId];
 				return { data: { swarms: holder ? [{ clientMessageId, orchestratorSessionId: holder }] : [] }, response: { status: 200 } };
 			}
+			if (path === "/api/v1/swarms/{swarmId}/feed" && daemon.feed) return daemon.feed.get(options.params?.query ?? {});
 			if (path === "/api/v1/sessions/{sessionId}/task") {
 				if (daemon.holdTask) await new Promise<never>(() => undefined);
 				if (daemon.unreadable.includes("task")) throw new TypeError("Failed to fetch");

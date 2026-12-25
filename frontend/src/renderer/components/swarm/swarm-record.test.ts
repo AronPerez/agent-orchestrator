@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceSession } from "../../types/workspace";
+import { withAttachmentReferences } from "../chat/messageAttachments";
 import {
 	chatSwarm,
 	isLiveSwarm,
 	isPersonsSwarm,
 	pendingSwarmQuestions,
+	recordedGoal,
 	swarmCardState,
 	swarmPanelState,
 	swarmWorkerRows,
@@ -329,5 +331,32 @@ describe("waiting chat questions", () => {
 			]),
 		);
 		expect(found.map((question) => question.activity.id)).toEqual(["a"]);
+	});
+});
+
+describe("a recorded goal with pictures", () => {
+	const first = ".ao/attachments/attachment-a1.png";
+	const second = ".ao/attachments/attachment-b2.jpg";
+	const notes = ".ao/attachments/attachment-c3.pdf";
+	const asked = "Requested workers (you may change them):\n1. Codex: Check narrow windows";
+
+	it("names a picture where it stood among the words", () => {
+		const goal = withAttachmentReferences(`Match ${second} to ${first}.`, [first, second]);
+		expect(recordedGoal(goal)).toEqual({ text: "Match [Image 2] to [Image 1].", workers: [] });
+	});
+
+	it("names the pictures of a goal that had no words, and no other file", () => {
+		const goal = withAttachmentReferences("", [first, notes, second]);
+		expect(recordedGoal(goal)).toEqual({ text: "[Image 1] [Image 2]", workers: [] });
+	});
+
+	it("names the pictures, not the workers heading, when only workers were asked for beside them", () => {
+		const goal = withAttachmentReferences(asked, [first]);
+		expect(recordedGoal(goal)).toEqual({ text: "[Image 1]", workers: [{ agent: "codex", task: "Check narrow windows" }] });
+	});
+
+	// The chat row and the queued list take the file list off first and name pictures themselves.
+	it("leaves a path alone once the file list is off", () => {
+		expect(recordedGoal(`Match ${first} exactly.`).text).toBe(`Match ${first} exactly.`);
 	});
 });

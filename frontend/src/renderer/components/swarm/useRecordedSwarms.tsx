@@ -1,7 +1,6 @@
 import { useCallback, useMemo } from "react";
 import type { HostId } from "../../lib/hosts";
 import type { WorkspaceSession } from "../../types/workspace";
-import { IMAGE_ATTACHMENT_PATH, labelInlineImages, stagedAttachmentParts } from "../chat/messageAttachments";
 import { isPersonsSwarm, recordedGoal, swarmAnswer, type Swarm } from "./swarm-record";
 import type { SwarmBox, SwarmCardView, SwarmGoalView } from "./SwarmBoxContext";
 import { SwarmCardStatus, SwarmEntry, SwarmViewRow } from "./SwarmChatViews";
@@ -42,10 +41,7 @@ export function useRecordedSwarms(box: SwarmBox, session: WorkspaceSession, host
 		// What a card says once the record is read, ordered by the service's clock as its answer is.
 		const recordedCard = (of: Swarm) => {
 			const goal = recordedGoal(of.goal);
-			// Images read by number, as at Send; a goal that was only images has no words to hold them.
-			const images = stagedAttachmentParts(of.goal).attachments.filter((path) => IMAGE_ATTACHMENT_PATH.test(path));
-			const text = labelInlineImages(goal.text || images.join(" "), images);
-			return { goal: text, workers: awaitingWorkers(of) ? goal.workers : [], createdAt: of.requestedAt, footer: footer(of) };
+			return { goal: goal.text, workers: awaitingWorkers(of) ? goal.workers : [], createdAt: of.requestedAt, footer: footer(of) };
 		};
 		// The card drawn at Send is taken over where it stands, never drawn twice.
 		const kept = box.cards.map((card): SwarmCardView => {

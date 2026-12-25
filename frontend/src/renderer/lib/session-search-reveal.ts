@@ -52,6 +52,16 @@ export function requestSessionSearchReveal(sessionId: string, reveal: SessionSea
 }
 
 /**
+ * Brings the opened session's chat forward, over a file or shell left selected
+ * there, with no row to go to: a match with no message id.
+ */
+export function requestSessionChat(sessionId: string): void {
+	if (!sessionId) return;
+	pending.set(sessionId, { messageId: "", text: "" });
+	notify(sessionId);
+}
+
+/**
  * Takes the pending match for a session, clearing it so a later mount does not
  * replay the jump. Returns undefined when there is nothing to reveal.
  */

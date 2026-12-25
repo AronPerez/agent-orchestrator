@@ -282,6 +282,7 @@ func (l *lifecycleStack) Stop() {
 // cannot remove worktrees on shutdown. Explicit desktop quit may stop agent
 // processes; ordinary daemon replacement still preserves them for adoption.
 type sessionLifecycle interface {
+	deleteCopier
 	Reconcile(ctx context.Context) error
 	WriteProjectFiles(ctx context.Context, projectID domain.ProjectID) error
 	RefreshReposFiles(ctx context.Context) error
