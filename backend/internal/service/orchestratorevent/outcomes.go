@@ -239,6 +239,9 @@ func reportWhy(r domain.ReportRecord, fired []domain.OrchestratorFollowUp) strin
 	case domain.ReportReasonTimerSatisfied:
 		return fmt.Sprintf("%s %s. Your timer on %s was waiting for this, so it closed early.", name, stateVerb(r.State), name)
 	}
+	if r.IsStallAlert() {
+		return fmt.Sprintf("%s %s.", name, stateVerb(domain.ReportSilent))
+	}
 	switch r.State {
 	case domain.ReportNeedsInput, domain.ReportStuck, domain.ReportBlocked, domain.ReportDone, domain.ReportSilent:
 		return fmt.Sprintf("%s %s.", name, stateVerb(r.State))

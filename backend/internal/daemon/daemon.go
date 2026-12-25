@@ -1703,6 +1703,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		MutationGate:           decisionMutationGate,
 		FallbackAuthorizer:     decisionSvc,
 		WatchOrchestratorStart: sessionSvc.WatchOrchestratorStart,
+		Arrived:                wakeOutcomes.DecisionArrived,
 	})
 	decisionDeliveryDone := decisionDeliverer.Start(ctx)
 	endedSessionsDone, unsubscribeEndedSessions := startEndedSessionSweeper(ctx, cdcPipe.Broadcaster, decisionSvc, log)
