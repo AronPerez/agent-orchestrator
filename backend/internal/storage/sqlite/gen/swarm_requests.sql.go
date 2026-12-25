@@ -849,6 +849,21 @@ func (q *Queries) UnmarkSwarmTurnsStopped(ctx context.Context, turnIds string) e
 	return err
 }
 
+const updateSwarmGoal = `-- name: UpdateSwarmGoal :exec
+UPDATE swarm_requests SET goal = ?1 WHERE turn_id = ?2
+`
+
+type UpdateSwarmGoalParams struct {
+	Goal   string
+	TurnID string
+}
+
+// turn_id is the goal's own turn, so no other message's edit matches.
+func (q *Queries) UpdateSwarmGoal(ctx context.Context, arg UpdateSwarmGoalParams) error {
+	_, err := q.db.ExecContext(ctx, updateSwarmGoal, arg.Goal, arg.TurnID)
+	return err
+}
+
 const updateSwarmRequest = `-- name: UpdateSwarmRequest :exec
 UPDATE swarm_requests
 SET recipient_session_id = ?1, state = ?2, reason = ?3,

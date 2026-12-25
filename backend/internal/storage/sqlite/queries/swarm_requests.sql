@@ -77,6 +77,10 @@ WHERE (sqlc.narg(id) IS NULL OR r.id = sqlc.narg(id))
               OR EXISTS (SELECT 1 FROM json_each(w.value, '$.pullRequests') AS pr
                   WHERE instr(lower(json_extract(pr.value, '$.title')), lower(sqlc.narg(query))) > 0)));
 
+-- name: UpdateSwarmGoal :exec
+-- turn_id is the goal's own turn, so no other message's edit matches.
+UPDATE swarm_requests SET goal = sqlc.arg(goal) WHERE turn_id = sqlc.arg(turn_id);
+
 -- name: ListUnsettledSwarmRequests :many
 -- A swarm that has ended is still followed while one of its workers works.
 SELECT * FROM swarm_requests
