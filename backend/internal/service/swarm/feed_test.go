@@ -168,7 +168,7 @@ func TestASwarmFeedKeepsToItsTimeAndDropsWhatWasUndone(t *testing.T) {
 	ended := w.settle("goal", domain.TurnStateCompleted)
 	w.reader.goals[boss] = status("done", "goal", boss, builder)
 	w.reader.workers[builder] = status("done", "kept", builder)
-	w.sweep()
+	w.sweepToEnd()
 	if got := w.only(); got.EndedAt == nil || !got.EndedAt.Equal(ended) {
 		t.Fatalf("the swarm did not end with its goal: %+v", got)
 	}
@@ -337,7 +337,7 @@ func TestASwarmFeedMarksAStartedWorkerGivenOtherWork(t *testing.T) {
 	w.reader.workers[builder] = status("done", "build", builder)
 	w.reader.workers[tester] = status("done", "more", tester)
 	w.reader.workers[writer] = status("done", "aside", writer)
-	w.sweep()
+	w.sweepToEnd()
 	if w.only().EndedAt == nil {
 		t.Fatal("the swarm did not end")
 	}
