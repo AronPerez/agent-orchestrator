@@ -204,7 +204,10 @@ func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm, was domain.Sw
 	if swarm.EndedAt != nil {
 		ended = timeToNullTime(*swarm.EndedAt)
 	}
-	s.writeMu.Lock()
+	// The save before a delete has a deadline, so the wait ends with ctx.
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return errors.Errorf("save swarm %s: %w", swarm.ID, err)
+	}
 	defer s.writeMu.Unlock()
 	now, err := s.qw.CountSwarmRetries(ctx, ids)
 	if err != nil {
