@@ -323,6 +323,7 @@ export const RequiredAgentField = memo(function RequiredAgentField({
 	managementLabel: managementLabelOverride,
 	labelClassName,
 	contentClassName,
+	triggerVariant,
 	value,
 	variant = "stacked",
 	noneLabel,
@@ -347,6 +348,8 @@ export const RequiredAgentField = memo(function RequiredAgentField({
 	managementLabel?: string;
 	labelClassName?: string;
 	contentClassName?: string;
+	/** Chip variant: "ghost" leaves it unfilled at rest. */
+	triggerVariant?: "secondary" | "ghost";
 	value: string;
 	variant?: "stacked" | "settings-row" | "settings-control" | "chip";
 	/** Settings variants: a first choice with an empty value, for "no agent chosen". */
@@ -448,6 +451,7 @@ export const RequiredAgentField = memo(function RequiredAgentField({
 				disabled={disabled}
 				onChange={onChange}
 				menuAlign="start"
+				triggerVariant={triggerVariant}
 				triggerClassName={cn(
 					"composer-chip composer-toolbar-option w-full justify-between",
 					invalid && "text-error",
