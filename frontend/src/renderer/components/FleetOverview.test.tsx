@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
@@ -121,6 +121,54 @@ function mappedSessionWithFailingPR(): WorkspaceSession {
 		workspacePublished: true,
 	};
 	return toWorkspaceSession(view, { id: "project", name: "Project" });
+}
+
+async function openMapMenu(target?: HTMLElement) {
+	// The map, else the first state heading of the status list, else the empty state; never the details panel.
+	const region = () => screen.getByRole("region", { name: "Session fleet" });
+	fireEvent.contextMenu(target ?? screen.queryByRole("tree") ?? region().querySelector("h3") ?? region().querySelector("p")!);
+	return screen.findByRole("menu", { name: "Fleet options" });
+}
+
+async function openSubmenu(name: RegExp) {
+	const menu = await openMapMenu();
+	await userEvent.click(within(menu).getByRole("menuitem", { name }));
+	return screen.findByRole("menu", { name });
+}
+
+async function chooseStatus(label: string) {
+	const statuses = await openSubmenu(/^Statuses/);
+	await userEvent.click(within(statuses).getByRole("menuitemradio", { name: new RegExp(`^${label}`) }));
+}
+
+async function chooseTeam(name: string) {
+	const teams = await openSubmenu(/^Focus a team/);
+	await userEvent.click(within(teams).getByRole("menuitemradio", { name }));
+}
+
+async function chooseGrouping(name: "By manager" | "By status") {
+	const groupings = await openSubmenu(/^Group sessions/);
+	await userEvent.click(within(groupings).getByRole("menuitemradio", { name }));
+}
+
+const closeMenus = () => userEvent.keyboard("{Escape}");
+
+async function statusCounts() {
+	const statuses = await openSubmenu(/^Statuses/);
+	const rows = within(statuses).getAllByRole("menuitemradio").map((row) => row.textContent!.replace(/\s/g, ""));
+	await closeMenus();
+	return rows;
+}
+
+async function showArchived() {
+	const menu = await openMapMenu();
+	await userEvent.click(within(menu).getByRole("menuitemcheckbox", { name: "Show archived" }));
+}
+
+async function openSearch() {
+	const menu = await openMapMenu();
+	await userEvent.click(within(menu).getByRole("menuitem", { name: "Search fleet" }));
+	return screen.getByRole("searchbox", { name: "Search fleet" });
 }
 
 /** A row counts what is under it only while it is folded, so fold it to read its roll-up. */
@@ -412,9 +460,8 @@ describe("FleetOverview", () => {
 	describe("a session whose agent is running", () => {
 		const running = { activity: { state: "active" as const, lastActivityAt: "2026-11-17T12:00:00Z" } };
 		const stopped = { activity: { state: "idle" as const, lastActivityAt: "2026-11-17T12:00:00Z" } };
-		const states = () => within(screen.getByRole("group", { name: "Show one state" })).getAllByRole("button").map((button) => button.textContent);
 
-		it("counts as Working whatever its pull request says, and by its pull request once the agent stops", () => {
+		it("counts as Working whatever its pull request says, and by its pull request once the agent stops", async () => {
 			const prStates = [
 				{ scmStatus: "commented" as const, prs: [pr(1, { reviewComments: true })] },
 				{ scmStatus: "ci_failed" as const, prs: [pr(2, { ci: "failing" })] },
@@ -425,7 +472,7 @@ describe("FleetOverview", () => {
 			const fleet = (activity: typeof running | typeof stopped) =>
 				[workspace("project", "Project", prStates.map((state, index) => session(`s${index}`, `Session ${index}`, "working", { ...state, ...activity })))];
 			const view = render(<FleetOverview localWorkspaces={fleet(running)} onOpen={vi.fn()} />);
-			expect(states()).toEqual(["Working5"]);
+			expect(await statusCounts()).toEqual(["All5", "Needsyou0", "Readytomerge0", "Inreview0", "Working5", "Idle0"]);
 			const project = fold(screen.getByRole("treeitem", { name: /^Project/ }));
 			expect(project).toHaveTextContent("5 Working");
 			expect(project).not.toHaveTextContent("Needs you");
@@ -435,10 +482,10 @@ describe("FleetOverview", () => {
 			window.localStorage.clear();
 
 			render(<FleetOverview localWorkspaces={fleet(stopped)} onOpen={vi.fn()} />);
-			expect(states()).toEqual(["Needs you3", "Ready to merge1", "In review1"]);
+			expect(await statusCounts()).toEqual(["All5", "Needsyou3", "Readytomerge1", "Inreview1", "Working0", "Idle0"]);
 		});
 
-		it("still needs you when it is waiting on you", () => {
+		it("still needs you when it is waiting on you", async () => {
 			const comments = { scmStatus: "commented" as const, prs: [pr(1, { reviewComments: true })] };
 			render(<FleetOverview
 				localWorkspaces={[workspace("project", "Project", [
@@ -449,13 +496,13 @@ describe("FleetOverview", () => {
 				])]}
 				onOpen={vi.fn()}
 			/>);
-			expect(states()).toEqual(["Needs you2", "Working1"]);
+			expect(await statusCounts()).toEqual(["All3", "Needsyou2", "Readytomerge0", "Inreview0", "Working1", "Idle0"]);
 		});
 
-		it("counts as Working after its work merged, not Idle", () => {
+		it("counts as Working after its work merged, not Idle", async () => {
 			const merged = session("merged", "Tidy up after merge", "merged", { isTerminated: false, scmStatus: "merged", prs: [pr(1, { state: "merged" })], ...running });
 			render(<FleetOverview localWorkspaces={[workspace("project", "Project", [merged])]} onOpen={vi.fn()} />);
-			expect(states()).toEqual(["Working1"]);
+			expect(await statusCounts()).toEqual(["All1", "Needsyou0", "Readytomerge0", "Inreview0", "Working1", "Idle0"]);
 		});
 	});
 
@@ -465,7 +512,7 @@ describe("FleetOverview", () => {
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [active, archived])]} onOpen={vi.fn()} />);
 
 		expect(screen.queryByText("Archived worker")).not.toBeInTheDocument();
-		await userEvent.click(screen.getByRole("button", { name: "Show archived" }));
+		await showArchived();
 		expect(screen.getByText("Archived worker")).toBeInTheDocument();
 
 		const project = screen.getByRole("treeitem", { name: /^Project/ });
@@ -487,7 +534,7 @@ describe("FleetOverview", () => {
 			parentSessionId: "deleted-parent",
 		});
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [orphan])]} onOpen={vi.fn()} />);
-		await userEvent.click(screen.getByRole("button", { name: "Show archived" }));
+		await showArchived();
 
 		const row = screen.getByRole("treeitem", { name: /Archived orphan.*Archived.*Parent unavailable/ });
 		expect(row).not.toHaveAccessibleName(/No sessions/);
@@ -752,19 +799,17 @@ describe("FleetOverview", () => {
 		const waiting = session("guide", "Write the migration guide", "idle", { displayStatus: "Awaiting review" });
 		const resting = session("rest", "Resting worker", "idle", { displayStatus: "Idle" });
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [waiting, resting])]} onOpen={vi.fn()} />);
-		const states = within(screen.getByRole("group", { name: "Show one state" }));
 
 		expect(screen.getByRole("treeitem", { name: /^Write the migration guide, Worker, Awaiting review/ })).toBeInTheDocument();
-		expect(states.getByRole("button", { name: /^In review/ })).toHaveTextContent("In review1");
-		expect(states.getByRole("button", { name: /^Idle/ })).toHaveTextContent("Idle1");
+		expect(await statusCounts()).toEqual(["All2", "Needsyou0", "Readytomerge0", "Inreview1", "Working0", "Idle1"]);
 
-		await userEvent.click(states.getByRole("button", { name: /^Idle/ }));
+		await chooseStatus("Idle");
 		expect(screen.getByRole("treeitem", { name: /^Resting worker/ })).toBeInTheDocument();
 		expect(screen.queryByRole("treeitem", { name: /^Write the migration guide/ })).not.toBeInTheDocument();
-		await userEvent.click(states.getByRole("button", { name: /^In review/ }));
+		await chooseStatus("In review");
 		expect(screen.getByRole("treeitem", { name: /^Write the migration guide/ })).toBeInTheDocument();
 		expect(screen.queryByRole("treeitem", { name: /^Resting worker/ })).not.toBeInTheDocument();
-		await userEvent.click(states.getByRole("button", { name: /^In review/ }));
+		await chooseStatus("All");
 
 		const project = fold(screen.getByRole("treeitem", { name: /^Project/ }));
 		expect(project.getAttribute("aria-label")).toMatch(/1 In review, 1 Idle/);
@@ -784,7 +829,7 @@ describe("FleetOverview", () => {
 			{ name: "Old", counted: "1 Terminated", row: session("old", "Archived work", "terminated", { isTerminated: true }) },
 		];
 		render(<FleetOverview localWorkspaces={observations.map(({ name, row }) => workspace(row.id, name, [row]))} onOpen={vi.fn()} />);
-		await userEvent.click(screen.getByRole("button", { name: "Show archived" }));
+		await showArchived();
 
 		for (const { name, counted } of observations) {
 			const project = fold(screen.getByRole("treeitem", { name: new RegExp(`^${name}`) }));
@@ -1120,11 +1165,11 @@ describe("FleetOverview", () => {
 			expect(screen.getAllByRole("treeitem", { name: /^Asker \d/ })).toHaveLength(5);
 		});
 
-		it("draws every match while a state button narrows the fleet", async () => {
+		it("draws every match while a status filter narrows the fleet", async () => {
 			render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers(5, "idle", "Sleeper")])]} onOpen={vi.fn()} />);
 
 			expect(screen.getByRole("treeitem", { name: "5 Idle" })).toBeInTheDocument();
-			await userEvent.click(within(screen.getByRole("group", { name: "Show one state" })).getByRole("button", { name: /^Idle/ }));
+			await chooseStatus("Idle");
 			expect(screen.queryByRole("treeitem", { name: "5 Idle" })).not.toBeInTheDocument();
 			expect(screen.getAllByRole("treeitem", { name: /^Sleeper \d/ })).toHaveLength(5);
 			// Nothing piles while the fleet is narrowed, so there is nothing for the Stacks button to turn off.
@@ -1335,14 +1380,14 @@ describe("FleetOverview", () => {
 		expect(screen.getByRole("treeitem", { name: /^Steady worker, Worker, Idle/ })).toBeInTheDocument();
 		expect(zoom()).toBe(chosen);
 
-		await userEvent.click(within(screen.getByRole("group", { name: "Show one state" })).getByRole("button", { name: /^Idle/ }));
+		await chooseStatus("Idle");
 		expect(zoom()).toBe("1.000");
 		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
 		expect(zoom()).not.toBe("1.000");
 		await userEvent.click(screen.getByRole("button", { name: "Fit to view" }));
 		expect(zoom()).toBe("1.000");
-		// Turning stacks off or on changes what is shown too; it is available once the state button is released.
-		await userEvent.click(within(screen.getByRole("group", { name: "Show one state" })).getByRole("button", { name: /^Idle/ }));
+		// Turning stacks off or on changes what is shown too; it is available once the status filter is cleared.
+		await userEvent.click(screen.getByRole("button", { name: "Clear Idle filter" }));
 		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
 		expect(zoom()).not.toBe("1.000");
 		await userEvent.click(screen.getByRole("button", { name: "Stacks" }));
@@ -1375,7 +1420,6 @@ describe("FleetOverview", () => {
 
 	describe("narrowing by search and state", () => {
 		const titles = () => screen.queryAllByRole("treeitem").map((row) => row.getAttribute("aria-label")!.split(",")[0]);
-		const stateButton = (name: RegExp) => within(screen.getByRole("group", { name: "Show one state" })).getByRole("button", { name });
 		const manager = session("manager", "Release manager", "working");
 		const blocked = session("blocked", "Answer deploy question", "needs_input", { parentSessionId: manager.id });
 		const docs = session("docs", "Write release notes", "idle", { parentSessionId: manager.id, prs: [pr(12, { state: "merged" })] });
@@ -1384,7 +1428,7 @@ describe("FleetOverview", () => {
 
 		it("keeps the sessions a search matches and the rows that lead to them", async () => {
 			render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} />);
-			const search = screen.getByRole("searchbox", { name: "Search fleet" });
+			const search = await openSearch();
 
 			await userEvent.type(search, "DEPLOY");
 			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Answer deploy question"]);
@@ -1409,7 +1453,7 @@ describe("FleetOverview", () => {
 
 		it("search includes project and counts only matches, not the context above them", async () => {
 			render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} />);
-			const search = screen.getByRole("searchbox", { name: "Search fleet" });
+			const search = await openSearch();
 
 			await userEvent.type(search, "Alpha deploy");
 			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Answer deploy question"]);
@@ -1427,41 +1471,38 @@ describe("FleetOverview", () => {
 			const panel = () => screen.queryByRole("complementary", { name: "Session details" });
 
 			await userEvent.click(screen.getByRole("treeitem", { name: /^Release manager/ }));
-			await userEvent.click(stateButton(/^Needs you/));
+			await chooseStatus("Needs you");
 			expect(screen.getByRole("treeitem", { name: /^Release manager/ })).toHaveAttribute("aria-selected", "true");
 
-			await userEvent.type(screen.getByRole("searchbox", { name: "Search fleet" }), "tidy");
+			await userEvent.type(await openSearch(), "tidy");
 			expect(panel()).not.toBeInTheDocument();
 			await userEvent.clear(screen.getByRole("searchbox", { name: "Search fleet" }));
-			await userEvent.click(stateButton(/^Needs you/));
+			await chooseStatus("All");
 			expect(screen.getByRole("treeitem", { name: /^Release manager/ })).toHaveAttribute("aria-selected", "true");
 			expect(panel()).toBeInTheDocument();
 		});
 
-		it("shows one state at a time, counts the whole fleet on the buttons, and combines with a search", async () => {
+		it("shows one status at a time, counts the whole fleet in Statuses, and combines with a search", async () => {
 			render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} />);
-			expect(stateButton(/^Needs you/)).toHaveTextContent("Needs you1");
-			expect(stateButton(/^Working/)).toHaveTextContent("Working2");
-			expect(stateButton(/^Idle/)).toHaveTextContent("Idle1");
-			// A state nothing is in has no button.
-			expect(within(screen.getByRole("group", { name: "Show one state" })).getAllByRole("button")).toHaveLength(3);
+			const whole = ["All4", "Needsyou1", "Readytomerge0", "Inreview0", "Working2", "Idle1"];
+			expect(await statusCounts()).toEqual(whole);
 
-			await userEvent.click(stateButton(/^Working/));
-			expect(stateButton(/^Working/)).toHaveAttribute("aria-pressed", "true");
+			await chooseStatus("Working");
+			const statuses = await openSubmenu(/^Statuses/);
+			expect(within(statuses).getByRole("menuitemradio", { name: /^Working/ })).toHaveAttribute("aria-checked", "true");
+			await closeMenus();
 			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Beta", "Tidy the changelog"]);
 
-			await userEvent.type(screen.getByRole("searchbox", { name: "Search fleet" }), "tidy");
+			await userEvent.type(await openSearch(), "tidy");
 			expect(titles()).toEqual(["This computer", "Beta", "Tidy the changelog"]);
 			// The numbers do not move with what is typed.
-			expect(stateButton(/^Working/)).toHaveTextContent("Working2");
+			expect(await statusCounts()).toEqual(whole);
 
-			await userEvent.click(stateButton(/^Idle/));
-			expect(stateButton(/^Working/)).toHaveAttribute("aria-pressed", "false");
+			await chooseStatus("Idle");
 			expect(screen.queryByRole("tree")).not.toBeInTheDocument();
 			expect(screen.getByText("No sessions match.")).toBeInTheDocument();
 
-			await userEvent.click(stateButton(/^Idle/));
-			expect(stateButton(/^Idle/)).toHaveAttribute("aria-pressed", "false");
+			await chooseStatus("All");
 			expect(titles()).toEqual(["This computer", "Beta", "Tidy the changelog"]);
 		});
 
@@ -1470,17 +1511,17 @@ describe("FleetOverview", () => {
 			fold(screen.getByRole("treeitem", { name: /^Alpha/ }));
 			expect(screen.queryByRole("treeitem", { name: /^Answer deploy question/ })).not.toBeInTheDocument();
 
-			await userEvent.click(stateButton(/^Needs you/));
+			await chooseStatus("Needs you");
 			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Answer deploy question"]);
 			// A fold made while narrowed counts only the matches, not the manager that leads to one, and is not remembered.
 			const alpha = fold(screen.getByRole("treeitem", { name: /^Alpha/ }));
 			expect(alpha).toHaveTextContent("1 Needs you");
 			expect(alpha).not.toHaveTextContent("Working");
 			expect(alpha).not.toHaveTextContent("Idle");
-			await userEvent.click(stateButton(/^Idle/));
+			await chooseStatus("Idle");
 			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Write release notes"]);
 
-			await userEvent.click(stateButton(/^Idle/));
+			await chooseStatus("All");
 			expect(screen.getByRole("treeitem", { name: /^Alpha/ })).toHaveAttribute("aria-expanded", "false");
 			expect(titles()).toEqual(["This computer", "Alpha", "Beta", "Tidy the changelog"]);
 		});
@@ -1490,7 +1531,7 @@ describe("FleetOverview", () => {
 			const idle = session("idle", "Write release notes", "idle", { parentSessionId: lead.id });
 			render(<FleetOverview localWorkspaces={[workspace("alpha", "Alpha", [lead, idle])]} onOpen={vi.fn()} />);
 
-			await userEvent.click(stateButton(/^Idle/));
+			await chooseStatus("Idle");
 			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Write release notes"]);
 			// The manager's own row still says what is its own.
 			expect(screen.getByRole("treeitem", { name: /^Release manager/ })).toHaveTextContent("PRs: 1");
@@ -1505,12 +1546,12 @@ describe("FleetOverview", () => {
 
 		it("opens the whole tree again on returning to a search or state that was folded before", async () => {
 			render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} />);
-			await userEvent.click(stateButton(/^Needs you/));
+			await chooseStatus("Needs you");
 			fold(screen.getByRole("treeitem", { name: /^Alpha/ }));
 			expect(screen.queryByRole("treeitem", { name: /^Answer deploy question/ })).not.toBeInTheDocument();
 
-			await userEvent.click(stateButton(/^Needs you/));
-			await userEvent.click(stateButton(/^Needs you/));
+			await chooseStatus("All");
+			await chooseStatus("Needs you");
 			expect(screen.getByRole("treeitem", { name: /^Alpha/ })).toHaveAttribute("aria-expanded", "true");
 			expect(screen.getByRole("treeitem", { name: /^Answer deploy question/ })).toBeInTheDocument();
 		});
@@ -1518,19 +1559,20 @@ describe("FleetOverview", () => {
 		it("leaves out machines with nothing to match and narrows a project's own tab", async () => {
 			const view = render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} remoteHosts={[host("m4", "M4 Mini", "connected")]} />);
 			expect(screen.getByRole("treeitem", { name: /^M4 Mini/ })).toBeInTheDocument();
-			await userEvent.click(stateButton(/^Idle/));
+			await chooseStatus("Idle");
 			expect(screen.queryByRole("treeitem", { name: /^M4 Mini/ })).not.toBeInTheDocument();
 			view.unmount();
 
-			// A project's tab is searched from its page's own field, so Fleet draws none.
+			// A project's tab has no field until a search is made.
 			const scope = { projectId: "alpha", machineId: LOCAL_HOST };
 			const tab = render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} query="" scope={scope} />);
 			expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
 			// Only this project's sessions are counted.
-			expect(stateButton(/^Working/)).toHaveTextContent("Working1");
+			expect(await statusCounts()).toEqual(["All3", "Needsyou1", "Readytomerge0", "Inreview0", "Working1", "Idle1"]);
 			expect(titles()).toHaveLength(4);
 			tab.rerender(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} query="notes" scope={scope} />);
 			expect(titles()).toEqual(["This computer", "Release manager", "Write release notes"]);
+			expect(screen.getAllByRole("searchbox")).toHaveLength(1);
 		});
 	});
 	it("keeps this project's session spawned from another machine as a root that names its parent", async () => {
@@ -1552,5 +1594,291 @@ describe("FleetOverview", () => {
 		expect(screen.queryByText("M6 coordinator")).not.toBeInTheDocument();
 		await userEvent.click(row);
 		expect(screen.getByRole("group", { name: "Details for Rotation aide" })).toHaveTextContent("Spawned by M6 coordinator");
+	});
+});
+
+describe("Fleet map menu", () => {
+	beforeEach(() => window.localStorage.clear());
+
+	const activity = (state: "active" | "idle") => ({ activity: { state, lastActivityAt: "2026-11-17T12:00:00Z" } });
+	const under = (parentSessionId: string) => ({ parentSessionId });
+	const lead = session("store-orchestrator", "Storefront lead", "working", { kind: "orchestrator" });
+	const release = session("release", "Checkout release", "working", under(lead.id));
+	const reporting = session("reporting", "Receipts & reporting", "working", under(lead.id));
+	const tax = session("store-214", "Confirm tax rounding", "needs_input", under(release.id));
+	const storefront = workspace("storefront", "Storefront", [
+		lead,
+		release,
+		reporting,
+		tax,
+		session("store-215", "Review refund policy", "needs_input", under(reporting.id)),
+		session("store-216", "Fix checkout timeout", "needs_input", under(release.id)),
+		session("store-217", "Rebuild invoice PDF", "working", under(reporting.id)),
+		session("store-218", "Check payment retries", "working", under(release.id)),
+		session("store-219", "Update receipt copy", "review_pending", under(reporting.id)),
+		session("store-220", "Reconcile test orders", "idle", { ...under(release.id), ...activity("idle") }),
+		session("store-221", "Add refund metrics", "mergeable", under(reporting.id)),
+	]);
+	const scope = { projectId: "storefront", machineId: LOCAL_HOST };
+	const whole = ["All11", "Needsyou3", "Readytomerge1", "Inreview1", "Working5", "Idle1"];
+	const card = (name: string) => screen.getByRole("treeitem", { name: new RegExp(`^${name}`) });
+	const results = () => screen.getAllByRole("listitem").map((item) => item.querySelector("button span.font-medium")!.textContent);
+	const result = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}`) });
+
+	it("Statuses owns every filter even with zero matches", async () => {
+		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+		expect(screen.queryByRole("group", { name: "Show one state" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		const expandedManager = card("Checkout release");
+
+		let rootMenu = await openMapMenu(within(expandedManager).getByRole("button", { name: "Collapse Checkout release" }));
+		expect(screen.getByRole("menuitem", { name: /^Statuses/ })).toBeVisible();
+		expect(within(rootMenu).getByRole("menuitem", { name: /^Focus a team/ })).toHaveTextContent("All teams");
+		expect(within(rootMenu).getByRole("menuitem", { name: /^Group sessions/ })).toHaveTextContent("By manager");
+		expect(screen.queryByText("More statuses")).toBeNull();
+		expect(within(rootMenu).queryByText("Needs you")).toBeNull();
+		expect(within(rootMenu).queryByRole("menuitemradio")).toBeNull();
+		await closeMenus();
+		expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+		expect(expandedManager).toHaveAttribute("aria-expanded", "true");
+
+		act(() => expandedManager.focus());
+		await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+		rootMenu = screen.getByRole("menu", { name: "Fleet options" });
+		await closeMenus();
+		expect(expandedManager).toHaveFocus();
+		await userEvent.keyboard("{ContextMenu}");
+		rootMenu = screen.getByRole("menu", { name: "Fleet options" });
+		await closeMenus();
+
+		await openMapMenu(screen.getByRole("tree"));
+		await userEvent.click(screen.getByRole("menuitem", { name: /^Statuses/ }));
+		const statuses = await screen.findByRole("menu", { name: /^Statuses/ });
+		const statusRows = within(statuses).getAllByRole("menuitemradio");
+		expect(statusRows.map((row) => row.textContent?.replace(/\s/g, ""))).toEqual(whole);
+		expect(statusRows[0]).toHaveAttribute("aria-checked", "true");
+		await closeMenus();
+
+		const search = await openSearch();
+		expect(search).toHaveFocus();
+		expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+		await chooseStatus("Needs you");
+		await userEvent.click(card("Confirm tax rounding"));
+		const details = () => screen.getByRole("group", { name: "Details for Confirm tax rounding" });
+		expect(details()).toBeInTheDocument();
+
+		await chooseTeam("Checkout release");
+		expect(await statusCounts()).toEqual(["All5", "Needsyou2", "Readytomerge0", "Inreview0", "Working2", "Idle1"]);
+		expect(screen.queryByRole("treeitem", { name: /^Review refund policy/ })).not.toBeInTheDocument();
+		expect(details()).toBeInTheDocument();
+
+		await chooseStatus("Ready to merge");
+		expect(screen.queryByRole("tree")).not.toBeInTheDocument();
+		expect(screen.getByText("No sessions match.")).toBeInTheDocument();
+		expect(await statusCounts()).toEqual(["All5", "Needsyou2", "Readytomerge0", "Inreview0", "Working2", "Idle1"]);
+		await userEvent.click(screen.getByRole("button", { name: "Clear Ready to merge filter" }));
+		expect(card("Confirm tax rounding")).toHaveAttribute("aria-selected", "true");
+
+		await chooseStatus("Needs you");
+		await userEvent.click(screen.getByRole("button", { name: "All teams" }));
+		expect(card("Review refund policy")).toBeInTheDocument();
+		expect(card("Confirm tax rounding")).toHaveAttribute("aria-selected", "true");
+		expect(details()).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Clear Needs you filter" })).toBeInTheDocument();
+		await chooseTeam("All teams");
+		expect(await statusCounts()).toEqual(whole);
+	});
+
+	it("lists matches by state with the real reporting name and keeps the pick across groupings", async () => {
+		const onOpen = vi.fn();
+		render(<FleetOverview localWorkspaces={[storefront]} onOpen={onOpen} scope={scope} />);
+		await userEvent.click(card("Confirm tax rounding"));
+
+		await chooseGrouping("By status");
+		expect(screen.queryByRole("tree")).not.toBeInTheDocument();
+		expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual([
+			"Needs you · 3", "Ready to merge · 1", "In review · 1", "Working · 5", "Idle · 1",
+		]);
+		expect(results()).toEqual([
+			"Confirm tax rounding", "Fix checkout timeout", "Review refund policy",
+			"Add refund metrics",
+			"Update receipt copy",
+			"Storefront lead", "Checkout release", "Check payment retries", "Receipts & reporting", "Rebuild invoice PDF",
+			"Reconcile test orders",
+		]);
+		expect(result("Confirm tax rounding")).toHaveTextContent("Reports to Checkout release");
+		expect(result("Review refund policy")).toHaveTextContent("Reports to Receipts & reporting");
+		expect(result("Checkout release")).toHaveTextContent("Reports to Storefront lead");
+		expect(result("Storefront lead")).not.toHaveTextContent("Reports to");
+		expect(result("Confirm tax rounding")).toHaveAttribute("aria-pressed", "true");
+		expect(screen.getByRole("group", { name: "Details for Confirm tax rounding" })).toBeInTheDocument();
+
+		act(() => result("Confirm tax rounding").focus());
+		await userEvent.keyboard("{ArrowDown}");
+		expect(result("Fix checkout timeout")).toHaveFocus();
+		await userEvent.keyboard("{End}");
+		expect(result("Reconcile test orders")).toHaveFocus();
+		await userEvent.keyboard("{Home}{Enter}");
+		expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "store-214" }), undefined);
+		await userEvent.dblClick(result("Review refund policy"));
+		expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "store-215" }), undefined);
+		await userEvent.keyboard("{Escape}");
+		expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+
+		await userEvent.click(result("Fix checkout timeout"));
+		await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+		expect(screen.getByRole("menu", { name: "Fleet options" })).toBeInTheDocument();
+		await closeMenus();
+		expect(result("Fix checkout timeout")).toHaveFocus();
+
+		await chooseGrouping("By manager");
+		expect(card("Fix checkout timeout")).toHaveAttribute("aria-selected", "true");
+
+		await chooseTeam("Checkout release");
+		await chooseStatus("Needs you");
+		await chooseGrouping("By status");
+		expect(results()).toEqual(["Confirm tax rounding", "Fix checkout timeout"]);
+		expect(result("Confirm tax rounding")).toHaveTextContent("Reports to Checkout release");
+		expect(screen.getByRole("heading").textContent).toBe("Needs you · 2");
+	});
+
+	it("moves focus to the view drawn when the grouping changes or the picked session is not listed", async () => {
+		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+		const regroup = async (target: HTMLElement, name: string) => {
+			act(() => target.focus());
+			await openMapMenu(target);
+			await userEvent.click(screen.getByRole("menuitem", { name: /^Group sessions/ }));
+			await userEvent.click(await screen.findByRole("menuitemradio", { name }));
+		};
+		await regroup(card("Confirm tax rounding"), "By status");
+		await waitFor(() => expect(result("Confirm tax rounding")).toHaveFocus());
+		await regroup(result("Confirm tax rounding"), "By manager");
+		await waitFor(() => expect(screen.getByRole("tree").contains(document.activeElement)).toBe(true));
+
+		// Picked on the map, then left out of the list by a filter that keeps it only as context.
+		await userEvent.click(card("Checkout release"));
+		await chooseStatus("Needs you");
+		await chooseGrouping("By status");
+		// The panel's own header button, the first of the two close controls.
+		await userEvent.click(screen.getAllByRole("button", { name: "Close details" })[0]!);
+		expect(result("Confirm tax rounding")).toHaveFocus();
+	});
+
+	it("keeps host-first order and machine-qualified teams on the whole-fleet route", async () => {
+		const onOpen = vi.fn();
+		const team = (hostId: string | undefined) => [
+			session("boss", "Release manager", "working", { hostId }),
+			session("same", "Fix cache", "needs_input", { hostId, parentSessionId: "boss" }),
+		];
+		render(
+			<FleetOverview
+				localWorkspaces={[workspace("project", "Alpha", team(undefined))]}
+				onOpen={onOpen}
+				remoteHosts={[host("build-box", "Build box", "offline")]}
+				remoteWorkspaces={[workspace("project", "Alpha", team("build-box"), { hostId: "build-box" })]}
+			/>,
+		);
+
+		await chooseGrouping("By status");
+		expect(results()).toEqual(["Fix cache", "Fix cache", "Release manager", "Release manager"]);
+		const [local, remote] = screen.getAllByRole("button", { name: /^Fix cache/ });
+		expect(local).not.toHaveTextContent("Build box");
+		expect(remote).toHaveTextContent("Build box");
+		expect(remote).toHaveTextContent("Offline");
+		await userEvent.dblClick(remote!);
+		expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "same" }), "build-box");
+
+		const teams = await openSubmenu(/^Focus a team/);
+		expect(within(teams).getAllByRole("menuitemradio").map((row) => row.textContent)).toEqual([
+			"All teams",
+			"Release managerAlpha · This computer",
+			"Release managerAlpha · Build box",
+		]);
+		await userEvent.click(within(teams).getByRole("menuitemradio", { name: /Build box$/ }));
+		expect(results()).toEqual(["Fix cache", "Release manager"]);
+		expect(screen.getByRole("button", { name: /^Fix cache/ })).toHaveTextContent("Build box");
+	});
+
+	it("searches inside the focused team and keeps a manager out of the count when it only leads", async () => {
+		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+		await chooseTeam("Checkout release");
+		await userEvent.type(await openSearch(), "refund");
+		expect(screen.getByText("No sessions match.")).toBeInTheDocument();
+
+		await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
+		expect(card("Checkout release")).toBeInTheDocument();
+		await chooseStatus("Needs you");
+		const manager = fold(card("Checkout release"));
+		expect(manager).toHaveTextContent("2 Needs you");
+		// Its own caption says Working; its roll-up must not count itself, a lead-in.
+		expect(manager).not.toHaveTextContent(/\d Working/);
+		await chooseGrouping("By status");
+		expect(results()).toEqual(["Confirm tax rounding", "Fix checkout timeout"]);
+	});
+
+	it("closes search on Escape and offers to view all sessions when a status matches nothing", async () => {
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [session("w", "Busy worker")])]} onOpen={vi.fn()} />);
+		await userEvent.type(await openSearch(), "nothing");
+		expect(screen.getByText("No sessions match.")).toBeInTheDocument();
+		await userEvent.keyboard("{Escape}");
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		expect(screen.getByRole("treeitem", { name: /^Busy worker/ })).toBeInTheDocument();
+		expect(screen.getByRole("treeitem", { name: /^This computer/ })).toHaveFocus();
+
+		await openSearch();
+		await userEvent.click(screen.getByRole("button", { name: "Close search" }));
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+
+		await chooseStatus("Idle");
+		const viewAll = screen.getByRole("button", { name: "View all sessions" });
+		act(() => viewAll.focus());
+		await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+		expect(screen.getByRole("menu", { name: "Fleet options" })).toBeInTheDocument();
+		await closeMenus();
+		await userEvent.click(viewAll);
+		expect(screen.getByRole("treeitem", { name: /^Busy worker/ })).toBeInTheDocument();
+	});
+
+	it("keeps a focused team through a filter or fold and drops it once the manager is gone", async () => {
+		const fleet = (sessions: WorkspaceSession[]) => [workspace("project", "Project", sessions)];
+		const boss = session("boss", "Release manager", "working");
+		const worker = session("worker", "Team worker", "working", { parentSessionId: "boss" });
+		const other = session("other", "Other work", "working");
+		const view = render(<FleetOverview localWorkspaces={fleet([boss, worker, other])} onOpen={vi.fn()} />);
+
+		await chooseTeam("Release manager");
+		expect(screen.queryByRole("treeitem", { name: /^Other work/ })).not.toBeInTheDocument();
+		fold(screen.getByRole("treeitem", { name: /^Release manager/ }));
+		await chooseStatus("Idle");
+		await chooseStatus("All");
+		expect(screen.getByRole("treeitem", { name: /^Release manager/ })).toHaveAttribute("aria-expanded", "true");
+		expect(screen.queryByRole("treeitem", { name: /^Other work/ })).not.toBeInTheDocument();
+
+		view.rerender(<FleetOverview localWorkspaces={fleet([other])} onOpen={vi.fn()} />);
+		expect(screen.getByRole("treeitem", { name: /^Other work/ })).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "All teams" })).not.toBeInTheDocument();
+		view.rerender(<FleetOverview localWorkspaces={fleet([boss, worker, other])} onOpen={vi.fn()} />);
+		expect(screen.getByRole("treeitem", { name: /^Other work/ })).toBeInTheDocument();
+	});
+
+	it("keeps the Done filter in Statuses when archived work is shown", async () => {
+		const gone = session("gone", "Archived worker", "terminated", { isTerminated: true });
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [gone])]} onOpen={vi.fn()} />);
+		expect(screen.getByText("No sessions to display.")).toBeInTheDocument();
+		expect(await statusCounts()).toEqual(["All0", "Needsyou0", "Readytomerge0", "Inreview0", "Working0", "Idle0"]);
+		await showArchived();
+		expect(screen.getByRole("treeitem", { name: /^Archived worker/ })).toBeInTheDocument();
+		expect(await statusCounts()).toEqual(["All1", "Needsyou0", "Readytomerge0", "Inreview0", "Working0", "Idle0", "Terminated1"]);
+		await chooseStatus("Terminated");
+		expect(screen.getByRole("treeitem", { name: /^Archived worker/ })).toBeInTheDocument();
+	});
+
+	it("leaves the zoom controls and details panel out of the map menu", async () => {
+		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+		fireEvent.contextMenu(screen.getByRole("button", { name: "Zoom in" }));
+		expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+		await userEvent.click(card("Confirm tax rounding"));
+		fireEvent.contextMenu(screen.getByRole("group", { name: "Details for Confirm tax rounding" }));
+		expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 	});
 });

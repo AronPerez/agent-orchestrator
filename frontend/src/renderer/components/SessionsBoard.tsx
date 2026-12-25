@@ -1,6 +1,6 @@
 import { BoardTopbarMenu, useNarrowBoardSearch } from "./BoardTopbarMenu";
 import { BoardTopbarTitle } from "./BoardTopbarTitle";
-import { FleetOverview } from "./FleetOverview";
+import { FleetOverview, type FleetOverviewHandle } from "./FleetOverview";
 import { AddToQueueDialog } from "./backlog/AddToQueue";
 import { QueuedLane, queuedLaneLeftOpen, unfoldQueuedLane } from "./backlog/QueuedLane";
 import { canQueue as canQueueWorkspace } from "../lib/backlog-projects";
@@ -267,6 +267,9 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	const searchInputRef = useRef<HTMLInputElement>(null);
 	const { narrow, menuButtonRef, leavesFromMenu, searchShown, searchLayout, openSearch, searchEvents } = useNarrowBoardSearch(searchQuery, searchInputRef);
 	const searching = boardSearchTokens(deferredSearchQuery).length > 0;
+	// Set while Fleet is drawn. It has its own field, drawn once asked for, over this same query.
+	const fleetRef = useRef<FleetOverviewHandle>(null);
+	const openViewSearch = () => fleetRef.current ? fleetRef.current.openSearch() : openSearch();
 	// Fork: a search also matches the card's project name and the status text it
 	// renders, which the find bar this replaced matched (#201, 1e9f2733).
 	const visibleBoardSessions = filterBoardSessions(boardSessions, deferredSearchQuery, (session) => [
@@ -283,7 +286,8 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	// front. The board takes it while its field is on screen, unless a dialog,
 	// terminal, editor or another field has focus, or a chat on screen owns it.
 	const canFocusSearch = useCallback(() => {
-		const input = searchInputRef.current ?? menuButtonRef.current;
+		// Under Fleet there may be no field yet, so the board itself says whether it is on screen.
+		const input = searchInputRef.current ?? (fleetRef.current ? boardRef.current : menuButtonRef.current);
 		if (!input || input.getClientRects().length === 0 || isSettingsPageOpen() || useUiStore.getState().archiveModal) return false;
 		const focused = document.activeElement;
 		if (focused === input) return true;
@@ -293,7 +297,7 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 		}
 		return !Array.from(document.querySelectorAll("[data-chat-find-surface]")).some((surface) => surface.getClientRects().length > 0);
 	}, [menuButtonRef]);
-	useAppShortcut("find-in-chat", openSearch, true, canFocusSearch);
+	useAppShortcut("find-in-chat", openViewSearch, true, canFocusSearch);
 	const boardLabels = sessionsBoardLabels(t, workerLabels);
 	const presentation = useBoardPresentation({
 		projectId,
@@ -427,7 +431,8 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 		});
 	};
 
-	const search = searchShown ? (
+	const fleetShown = showFleet && Boolean(workspace);
+	const search = searchShown && !fleetShown ? (
 		<div className={searchLayout.field} {...searchEvents}>
 			<ToolbarSearch persistent inputRef={searchInputRef} label={t("board.search")} query={searchQuery} onQueryChange={setSearchQuery} shortcut="find-in-chat" />
 		</div>
@@ -471,10 +476,10 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 		<WorkerLabelContext.Provider value={workerLabels}>
 		<div className="relative flex h-full min-h-0 flex-col bg-background text-foreground" data-testid="board" data-telemetry-surface="board" ref={boardRef} data-host-id={hostId} data-project-id={projectId}>
 			<PageTopbar
-				className={searchLayout.bar}
+				className={fleetShown ? undefined : searchLayout.bar}
 				data-telemetry-zone="board.topbar"
 				lead={showWelcome ? undefined : <BoardTopbarTitle label={boardLabel} hostLabel={hostLabel} />}
-				actions={showWelcome ? undefined : <>{actions}{narrow ? <BoardTopbarMenu actions={menuActions} buttonRef={menuButtonRef} onLeave={guest && leavesFromMenu ? leaveProject : undefined} onSearch={openSearch} /> : null}</>}
+				actions={showWelcome ? undefined : <>{actions}{narrow ? <BoardTopbarMenu actions={menuActions} buttonRef={menuButtonRef} onLeave={guest && leavesFromMenu ? leaveProject : undefined} onSearch={openViewSearch} /> : null}</>}
 			/>
 			{!showWelcome && narrow ? <BoardTerminationFeedback key={scopeKey} projectId={showProjectControls ? projectId : undefined} hostId={hostId}>{message}</BoardTerminationFeedback> : null}
 			{connected && remoteProjectQuery.isError ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("shell.couldNotLoadProjects")}</p> : null}
@@ -495,7 +500,10 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 					localHostId={localHostId}
 					localWorkspaces={localWorkspaceQuery.data ?? []}
 					onOpen={openFleetSession}
-					query={deferredSearchQuery}
+					query={searchQuery}
+					onQueryChange={setSearchQuery}
+					searchInputRef={searchInputRef}
+					ref={fleetRef}
 					remoteHosts={fleetRemoteHosts}
 					remoteWorkspaces={fleetRemoteWorkspaces}
 					remoteFailedHostIds={shell?.remoteFailedHostIds}

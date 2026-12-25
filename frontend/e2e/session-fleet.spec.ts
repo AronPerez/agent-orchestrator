@@ -49,24 +49,93 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 	// Picking another session swaps what the one panel shows.
 	await expect(page.getByRole("group", { name: "Selected session" })).toHaveCount(1);
 	await expect(details.getByText(/CI:/)).toBeVisible();
-	// The project's own search field narrows its Fleet tab: the match stays with the cards that lead to it.
-	const rowCount = await page.getByRole("tree", { name: "Session hierarchy" }).getByRole("treeitem").count();
-	await page.getByRole("searchbox", { name: "Search through board" }).fill("reviewer feedback");
-	await expect(page.getByRole("tree", { name: "Session hierarchy" }).getByRole("treeitem")).toHaveCount(4);
+	// Search and the status filters live in the map's menu; the Board keeps its own field.
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const rowCount = await tree.getByRole("treeitem").count();
+	await expect(page.getByRole("searchbox")).toHaveCount(0);
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	// Empty map space, by pointer.
+	await tree.click({ button: "right", position: { x: 12, y: 12 } });
+	await expect(menu).toBeVisible();
+	await expect(menu.getByText("Needs you")).toHaveCount(0);
+	await page.screenshot({ path: testInfo.outputPath("fleet-menu.png") });
+	await menu.getByRole("menuitem", { name: /^Search fleet/ }).click();
+	const search = page.getByRole("searchbox", { name: "Search fleet" });
+	await expect(search).toBeFocused();
+	await expect(page.getByRole("searchbox")).toHaveCount(1);
+	await search.fill("reviewer feedback");
+	// The match stays with the cards that lead to it.
+	await expect(tree.getByRole("treeitem")).toHaveCount(4);
 	await expect(page.getByRole("treeitem", { name: /^Build screenshot-ready dashboard data, Manager/ })).toBeVisible();
 	await expect(details.getByText(/CI:/)).toBeVisible();
-	// A state button narrows it further, and a second press lets go.
-	const working = page.getByRole("group", { name: "Show one state" }).getByRole("button", { name: /^Working/ });
-	await working.click();
+
+	// The same menu from a card, by keyboard. A status that matches nothing says so.
+	const card = page.getByRole("treeitem", { name: /^Resolve reviewer feedback on terminal polish, Worker/ });
+	await card.focus();
+	await page.keyboard.press("Shift+F10");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	await expect(card).toBeFocused();
+	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("ArrowDown");
+	await expect(menu.getByRole("menuitem", { name: /^Statuses/ })).toBeFocused();
+	await page.keyboard.press("ArrowRight");
+	await expect(page.getByRole("menuitemradio", { name: /^All/ })).toBeFocused();
+	const working = page.getByRole("menuitemradio", { name: /^Working/ });
+	await working.focus();
+	await page.keyboard.press("Enter");
 	await expect(page.getByText("No sessions match.")).toBeVisible();
-	await working.click();
-	await page.getByRole("searchbox", { name: "Search through board" }).fill("");
-	await expect(page.getByRole("tree", { name: "Session hierarchy" }).getByRole("treeitem")).toHaveCount(rowCount);
-	await expect(page.getByRole("searchbox", { name: "Search fleet" })).toHaveCount(0);
+	await page.getByRole("button", { name: "Clear Working filter" }).click();
+	await expect(tree.getByRole("treeitem")).toHaveCount(4);
+	await page.getByRole("button", { name: "Close search" }).click();
+	await expect(tree.getByRole("treeitem")).toHaveCount(rowCount);
+	await expect(page.getByRole("searchbox")).toHaveCount(0);
+
+	// Opening the menu on a branch's fold control leaves the branch open.
+	const fold = page.getByRole("button", { name: "Collapse Build screenshot-ready dashboard data" });
+	await fold.click({ button: "right" });
+	await expect(menu).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	await expect(page.getByRole("treeitem", { name: /^Build screenshot-ready dashboard data, Manager/ })).toHaveAttribute("aria-expanded", "true");
+	await expect(fold).toBeVisible();
+
+	// By status lists the same sessions under their state, with who each reports to.
+	await tree.click({ button: "right", position: { x: 12, y: 12 } });
+	await menu.getByRole("menuitem", { name: /^Group sessions/ }).click();
+	await page.getByRole("menuitemradio", { name: /^By status/ }).click();
+	await expect(page.getByRole("heading", { name: /^Needs you · \d+/ })).toBeVisible();
+	await expect(page.getByText("Reports to Build screenshot-ready dashboard data").first()).toBeVisible();
+	await page.screenshot({ path: testInfo.outputPath("fleet-by-status.png") });
+	const entry = page.getByRole("button", { name: /^Resolve reviewer feedback on terminal polish/ });
+	await expect(entry).toHaveAttribute("aria-pressed", "true");
+	await entry.focus();
+	await page.keyboard.press("Shift+F10");
+	await expect(menu).toBeVisible();
+	await menu.getByRole("menuitem", { name: /^Group sessions/ }).click();
+	await page.getByRole("menuitemradio", { name: /^By manager/ }).click();
+	await expect(tree.getByRole("treeitem")).toHaveCount(rowCount);
+
 	await page.setViewportSize({ width: 640, height: 900 });
 	await page.emulateMedia({ colorScheme: "light" });
 	await expect(page.getByRole("button", { name: "Open session" })).toBeVisible();
 	await page.screenshot({ path: testInfo.outputPath("fleet-narrow.png"), fullPage: true });
+	// The menu and its submenu stay inside a narrow window.
+	await panel.getByRole("button", { name: "Close details" }).click();
+	await tree.click({ button: "right", position: { x: 600, y: 600 } });
+	await menu.getByRole("menuitem", { name: /^Statuses/ }).click();
+	const submenu = page.getByRole("menu").filter({ has: page.getByRole("menuitemradio", { name: /^All/ }) });
+	await expect(submenu).toBeVisible();
+	for (const surface of [menu, submenu]) {
+		await expect.poll(async () => {
+			const box = await surface.boundingBox();
+			return box !== null && box.x >= 0 && box.y >= 0 && box.x + box.width <= 640 && box.y + box.height <= 900;
+		}).toBe(true);
+	}
+	await page.screenshot({ path: testInfo.outputPath("fleet-narrow-menu.png") });
+	await page.keyboard.press("Escape");
+	await page.getByRole("treeitem", { name: /^Resolve reviewer feedback on terminal polish, Worker/ }).click();
 	await page.getByRole("button", { name: "Open session" }).click();
 	await expect(page).toHaveURL(/sessions\/demo-needs-input/);
 });

@@ -2861,6 +2861,63 @@ describe("SessionsBoard search", () => {
 	});
 });
 
+describe("SessionsBoard search while Fleet is shown", () => {
+	async function showFleet() {
+		workspaceQueryMock.mockReturnValue({
+			data: [workspaceWithSessions([
+				boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" }),
+				boardSession({ id: "ao-13", title: "Theme picker", status: "idle" }),
+			])],
+			isError: false,
+			isSuccess: true,
+		});
+		renderBoard("p1");
+		await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+	}
+	const card = (name: string) => screen.queryByRole("treeitem", { name: new RegExp(`^${name}`) });
+	const pressFind = () => {
+		const mac = isMacPlatform();
+		Object.defineProperty(screen.getByTestId("board"), "getClientRects", { configurable: true, value: () => [{ top: 0, bottom: 30 }] });
+		fireEvent.keyDown(window, { key: "f", code: "KeyF", metaKey: mac, ctrlKey: !mac });
+	};
+
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("shows one field only on search, on Cmd/Ctrl+F, and gives the query back to the board", async () => {
+		await showFleet();
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+
+		pressFind();
+		const field = await screen.findByRole("searchbox", { name: "Search fleet" });
+		await waitFor(() => expect(field).toHaveFocus());
+		expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+		await userEvent.keyboard("theme");
+		await waitFor(() => expect(card("Fix login redirect")).not.toBeInTheDocument());
+		expect(card("Theme picker")).toBeInTheDocument();
+
+		await userEvent.click(screen.getByRole("button", { name: "Board" }));
+		expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveValue("theme");
+		await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+		expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+		await userEvent.click(screen.getByRole("searchbox", { name: "Search fleet" }));
+		await userEvent.keyboard("{Escape}");
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		expect(card("Fix login redirect")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Board" }));
+		expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveValue("");
+	});
+
+	it("opens the field from More actions in a narrow window", async () => {
+		vi.stubGlobal("innerWidth", 390);
+		await showFleet();
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: "Search through board" }));
+		await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search fleet" })).toHaveFocus());
+		expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+	});
+});
+
 describe("SessionsBoard in a narrow window", () => {
 	const worker = () => boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" });
 	const orchestratorSession = () => boardSession({ id: "orch-1", title: "Orchestrator", status: "idle", kind: "orchestrator", activity: { state: "idle", lastActivityAt: "2026-01-01T00:00:00Z" } });

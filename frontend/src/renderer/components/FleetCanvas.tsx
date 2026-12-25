@@ -26,7 +26,7 @@ export type FleetCanvasCard = {
 	pileState?: string;
 };
 
-export type FleetCanvasHandle = { focusCard: (key: string) => void };
+export type FleetCanvasHandle = { focusCard: (key: string) => void; focusTabStop: () => void };
 
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 1.5;
@@ -152,7 +152,7 @@ export function FleetCanvas({
 		cardRefs.current.get(key)?.focus({ preventScroll: true });
 		reveal(key);
 	};
-	useImperativeHandle(ref, () => ({ focusCard }));
+	useImperativeHandle(ref, () => ({ focusCard, focusTabStop: () => focusCard(tabStopKey) }));
 
 	useEffect(() => {
 		const surface = surfaceRef.current;
@@ -162,7 +162,8 @@ export function FleetCanvas({
 			.filter((event: Event) => {
 				if (event.type === "dblclick") return false;
 				if (event.type === "wheel") return (event as WheelEvent).ctrlKey || (event as WheelEvent).metaKey;
-				return !(event as MouseEvent).button && !(event.target as Element).closest('[role="treeitem"], button');
+				const mouse = event as MouseEvent;
+				return !mouse.button && !mouse.ctrlKey && !(event.target as Element).closest('[role="treeitem"], button');
 			})
 			.on("zoom", (event: { sourceEvent: Event | null; transform: { x: number; y: number; k: number } }) => {
 				if (event.sourceEvent) staysFitted.current = false;
@@ -401,7 +402,11 @@ export function FleetCanvas({
 					return card ? cardOf(box, card) : null;
 				})}
 			</div>
-			<div className="absolute bottom-3 left-3 flex cursor-default items-center gap-0.5 rounded-md border border-border bg-surface p-0.5">
+			<div
+				className="absolute bottom-3 left-3 flex cursor-default items-center gap-0.5 rounded-md border border-border bg-surface p-0.5"
+				// The controls are not the map: a right-click here opens no map menu.
+				onContextMenu={(event) => event.stopPropagation()}
+			>
 				<Button aria-label={t("fleet.zoomOut")} onClick={() => zoomBy(1 / ZOOM_STEP)} size="icon-sm" variant="quiet"><Minus /></Button>
 				<span className="w-10 text-center text-xs tabular-nums text-muted-foreground">{Math.round(transform.k * 100)}%</span>
 				<Button aria-label={t("fleet.zoomIn")} onClick={() => zoomBy(ZOOM_STEP)} size="icon-sm" variant="quiet"><Plus /></Button>
