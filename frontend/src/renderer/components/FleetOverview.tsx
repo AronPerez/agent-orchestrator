@@ -38,7 +38,7 @@ import { LOCAL_HOST } from "../lib/hosts";
 import { getAttentionZoneViewForZone, getSessionStatusView } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
 import { CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
-import { FleetCanvas, type FleetCanvasCard, type FleetCanvasHandle } from "./FleetCanvas";
+import { FleetCanvas, type FleetCanvasCard, type FleetCanvasHandle, type FleetMapHandle } from "./FleetCanvas";
 import { EmptyState } from "./EmptyState";
 import { FleetSessionDetails } from "./FleetSessionDetails";
 import { FilterChip, ToolbarSearch } from "./PageToolbar";
@@ -604,7 +604,8 @@ export function FleetOverview({
 			if (panel.contains(document.activeElement)) lostPick.current = shownPick.current;
 		};
 	}, []);
-	const canvasRef = useRef<FleetCanvasHandle>(null);
+	const canvasRef = useRef<FleetMapHandle>(null);
+	const turnedByMenu = useRef(false);
 	const listRef = useRef<FleetCanvasHandle>(null);
 	const emptyRef = useRef<HTMLDivElement>(null);
 	const ownSearchRef = useRef<HTMLInputElement>(null);
@@ -1287,6 +1288,8 @@ export function FleetOverview({
 						aria-label={t("fleet.options")}
 						collisionPadding={8}
 						onCloseAutoFocus={(event) => {
+							const turned = turnedByMenu.current;
+							turnedByMenu.current = false;
 							if (searchRequested.current) {
 								searchRequested.current = false;
 								event.preventDefault();
@@ -1294,8 +1297,10 @@ export function FleetOverview({
 								return;
 							}
 							// Where the menu opened may be gone, or in the map that By status hides.
-							const target = menuFocusReturnTarget();
-							if (!target || target.closest("[hidden]")) {
+							const opener = menuFocusReturnTarget();
+							const target = opener && !opener.closest("[hidden]") ? opener : undefined;
+							if (turned && canvasRef.current?.focusFramedIfHidden(target)) event.preventDefault();
+							else if (!target) {
 								event.preventDefault();
 								focusMap();
 							}
@@ -1310,7 +1315,15 @@ export function FleetOverview({
 							value={stateFilter ?? ""}
 						/>
 						{groupBy === "manager" ? (
-							<MenuChoices choices={layoutChoices} label={t("fleet.layout")} onChoose={(value) => setDirection(value as FleetCanvasDirection)} value={direction} />
+							<MenuChoices
+								choices={layoutChoices}
+								label={t("fleet.layout")}
+								onChoose={(value) => {
+									turnedByMenu.current = value !== direction;
+									setDirection(value as FleetCanvasDirection);
+								}}
+								value={direction}
+							/>
 						) : null}
 						<MenuChoices choices={teamChoices} label={t("fleet.focusTeam")} onChoose={(value) => setTeamKey(value || undefined)} value={teamKey ?? ""} />
 						<MenuChoices choices={groupChoices} label={t("fleet.groupSessions")} onChoose={(value) => setGroupBy(value as FleetGroupBy)} value={groupBy} />

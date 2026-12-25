@@ -484,23 +484,46 @@ for (const [scope, route] of [["the whole fleet", "/#/fleet"], ["one project", "
 		await expect.poll(async () => tree.evaluate((element) => [element.clientWidth, element.clientHeight])).toEqual([960, 720]);
 		await readable();
 		await page.screenshot({ path: testInfo.outputPath("fleet-120-down.png") });
+		const manager = tree.getByRole("treeitem", { name: /^Project orchestrator,/ });
+		// The same keys follow the same relationships whichever way the tree runs.
+		const arrows = async () => {
+			await first.focus();
+			await page.keyboard.press("ArrowUp");
+			await expect(manager).toBeFocused();
+			await page.keyboard.press("ArrowDown");
+			await expect(first).toBeFocused();
+			await page.keyboard.press("ArrowRight");
+			await expect(workers.nth(1)).toBeFocused();
+			await expect(workers.nth(1)).toBeInViewport({ ratio: 1 });
+			await page.keyboard.press("ArrowLeft");
+			await expect(first).toBeFocused();
+		};
+		await arrows();
 
-		await chooseLayout("Left to right");
+		// Turned from the keyboard while on a card the new framing leaves behind, without focusing anything after.
+		const root = tree.getByRole("treeitem").first();
+		const focused = tree.locator('[role="treeitem"]:focus');
+		const turnFromRoot = async (name: string) => {
+			await root.focus();
+			await page.keyboard.press("Shift+F10");
+			await menu.getByRole("menuitem", { name: /^Layout/ }).press("Enter");
+			await page.getByRole("menuitemradio", { name }).press("Enter");
+			await expect(menu).toHaveCount(0);
+			await expect(focused).toBeInViewport({ ratio: 1 });
+		};
+		await turnFromRoot("Left to right");
 		await readable();
 		await page.screenshot({ path: testInfo.outputPath("fleet-120-right.png") });
-		const manager = tree.getByRole("treeitem", { name: /^Project orchestrator,/ });
 		const [from, to] = [(await manager.boundingBox())!, (await first.boundingBox())!];
 		expect(to.x).toBeGreaterThanOrEqual(from.x + from.width);
-
-		// The arrow keys point the way the tree now runs.
-		await first.focus();
-		await page.keyboard.press("ArrowLeft");
-		await expect(manager).toBeFocused();
+		await arrows();
+		await turnFromRoot("Top down");
+		await readable();
+		await turnFromRoot("Left to right");
+		await readable();
+		await arrows();
 		await page.keyboard.press("ArrowRight");
-		await expect(first).toBeFocused();
-		await page.keyboard.press("ArrowDown");
 		await expect(workers.nth(1)).toBeFocused();
-		await expect(workers.nth(1)).toBeInViewport({ ratio: 1 });
 
 		// A pan by pointer, and the menu after it, leave the view where it was put.
 		const before = await panOf(tree);
@@ -554,18 +577,29 @@ test("an open five-worker tray stands to the right of its stack, left to right @
 	});
 	await page.goto("/#/fleet");
 	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const stack = tree.getByRole("treeitem", { name: /^\d+ Working$/ });
+	const member = tree.getByRole("treeitem", { name: /^Turned worker 1,/ });
+	const openAndWalk = async () => {
+		await expect(stack).toHaveAttribute("aria-expanded", "false");
+		await stack.focus();
+		await page.keyboard.press("ArrowDown");
+		await expect(stack).toHaveAttribute("aria-expanded", "true");
+		await page.keyboard.press("ArrowDown");
+		await expect(member).toBeFocused();
+		await page.keyboard.press("ArrowRight");
+		await expect(tree.getByRole("treeitem", { name: /^Turned worker 2,/ })).toBeFocused();
+		await page.keyboard.press("ArrowLeft");
+		await expect(member).toBeFocused();
+		await page.keyboard.press("ArrowUp");
+		await expect(stack).toBeFocused();
+	};
+	await openAndWalk();
+	await page.keyboard.press("Space");
 	await tree.click({ button: "right", position: { x: 4, y: 4 } });
 	await page.getByRole("menuitem", { name: /^Layout/ }).click();
 	await page.getByRole("menuitemradio", { name: "Left to right" }).click();
 	await expect(page.getByRole("menu", { name: "Fleet options" })).toHaveCount(0);
-	const stack = tree.getByRole("treeitem", { name: /^\d+ Working$/ });
-	await stack.focus();
-	await page.keyboard.press("ArrowRight");
-	await page.keyboard.press("ArrowRight");
-	const member = tree.getByRole("treeitem", { name: /^Turned worker 1,/ });
-	await expect(member).toBeFocused();
-	await page.keyboard.press("ArrowDown");
-	await expect(tree.getByRole("treeitem", { name: /^Turned worker 2,/ })).toBeFocused();
+	await openAndWalk();
 	const tray = tree.locator(".fleet-canvas-tray");
 	const [stackBox, trayBox, memberBox] = [(await stack.boundingBox())!, (await tray.boundingBox())!, (await member.boundingBox())!];
 	expect(trayBox.x).toBeGreaterThanOrEqual(stackBox.x + stackBox.width);

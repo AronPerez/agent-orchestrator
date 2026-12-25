@@ -1677,10 +1677,10 @@ describe("FleetOverview", () => {
 			expectInRoom(card("Request 60"));
 		});
 
-		it("moves through a left-to-right tree with the arrow keys that point the way", async () => {
+		it.each(["Top down", "Left to right"] as const)("keeps the arrow keys' meaning, %s", async (layout) => {
 			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} />);
 			await chooseStatus("Needs you");
-			await chooseLayout("Left to right");
+			await chooseLayout(layout);
 			const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
 			const expectAt = (name: string) => {
 				expect(card(name)).toHaveFocus();
@@ -1688,16 +1688,68 @@ describe("FleetOverview", () => {
 			};
 
 			card("Lead").focus();
-			press("ArrowRight");
-			expectAt("Request 0");
 			press("ArrowDown");
-			expectAt("Request 1");
-			press("ArrowUp");
 			expectAt("Request 0");
+			press("ArrowRight");
+			expectAt("Request 1");
 			press("ArrowLeft");
+			expectAt("Request 0");
+			press("ArrowUp");
 			expectAt("Lead");
 			press("End");
 			expectAt("Request 119");
+		});
+
+		it.each([
+			["from the card above the team", true],
+			["with no card focused", false],
+		])("gives the keyboard to the framed request when a turn %s leaves focus out of sight", async (_, fromCard) => {
+			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} />);
+			await chooseStatus("Needs you");
+			const root = screen.getAllByRole("treeitem")[0]!;
+			if (fromCard) act(() => root.focus());
+			else act(() => (document.activeElement as HTMLElement).blur());
+
+			const menu = await openMapMenu(fromCard ? root : undefined);
+			await userEvent.click(within(menu).getByRole("menuitem", { name: /^Layout/ }));
+			await userEvent.click(await screen.findByRole("menuitemradio", { name: "Left to right" }));
+
+			await waitFor(() => expect(card("Request 0")).toHaveFocus());
+			expectInRoom(card("Request 0"));
+		});
+
+		it("leaves focus and pan alone when the menu closes without turning the drawing", async () => {
+			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} />);
+			await chooseStatus("Needs you");
+			const root = screen.getAllByRole("treeitem")[0]!;
+			act(() => root.focus());
+			panAway();
+			const panned = drawnAt(root);
+
+			for (const dismiss of [true, false]) {
+				const menu = await openMapMenu(root);
+				if (dismiss) await closeMenus();
+				else {
+					await userEvent.click(within(menu).getByRole("menuitem", { name: /^Layout/ }));
+					await userEvent.click(await screen.findByRole("menuitemradio", { name: "Top down" }));
+				}
+				await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+				await waitFor(() => expect(root).toHaveFocus());
+				expect(drawnAt(root)).toEqual(panned);
+			}
+		});
+
+		it("keeps the keyboard on a card that is still in sight after a turn", async () => {
+			render(<FleetOverview localWorkspaces={fleet("working", 4)} onOpen={vi.fn()} />);
+			const root = screen.getAllByRole("treeitem")[0]!;
+			act(() => root.focus());
+
+			const menu = await openMapMenu(root);
+			await userEvent.click(within(menu).getByRole("menuitem", { name: /^Layout/ }));
+			await userEvent.click(await screen.findByRole("menuitemradio", { name: "Left to right" }));
+
+			await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+			await waitFor(() => expect(root).toHaveFocus());
 		});
 
 		it("keeps the card the person was on in view when the layout changes with nothing picked", async () => {

@@ -33,6 +33,11 @@ export type FleetCanvasHandle = {
 	focusTabStop: () => void;
 };
 
+export type FleetMapHandle = FleetCanvasHandle & {
+	/** Moves the keyboard to the framed card if the card focus would return to is out of view. */
+	focusFramedIfHidden: (returnTo?: HTMLElement) => boolean;
+};
+
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 1.5;
 const ZOOM_STEP = 1.2;
@@ -47,7 +52,6 @@ const CAPTION_SEPARATOR = " · ";
 const arrowhead = ({ x, y }: FleetCanvasConnector["tip"], direction: FleetCanvasDirection) => direction === "right"
 	? `M ${x - 5} ${y - 4} L ${x} ${y} L ${x - 5} ${y + 4}`
 	: `M ${x - 4} ${y - 5} L ${x} ${y} L ${x + 4} ${y - 5}`;
-const TURNED_KEYS: Record<string, string> = { ArrowRight: "ArrowDown", ArrowLeft: "ArrowUp", ArrowDown: "ArrowRight", ArrowUp: "ArrowLeft" };
 const shiftIntoView = (start: number, end: number, limit: number) => {
 	if (start < MARGIN) return MARGIN - start;
 	return end > limit ? limit - end : 0;
@@ -82,7 +86,7 @@ export function FleetCanvas({
 	onOpen: (key: string) => void;
 	onToggle: (key: string) => void;
 	onEscape: () => boolean;
-	ref?: Ref<FleetCanvasHandle>;
+	ref?: Ref<FleetMapHandle>;
 }) {
 	const { t } = useTranslation();
 	const [openStacks, setOpenStacks] = useState<ReadonlySet<string>>(new Set());
@@ -101,6 +105,7 @@ export function FleetCanvas({
 	const view = useRef<"whole" | "part" | "fit" | "free">("free");
 	const drawnDirection = useRef(direction);
 	const drawnStacks = useRef(true);
+	const framedKey = useRef<string>(undefined);
 	const held = useRef<{ key: string; x: number; y: number }>(undefined);
 	const [pendingCard, setPendingCard] = useState<{ key: string; focus: boolean }>();
 	const closedOverKey = useRef<string>(undefined);
@@ -158,17 +163,22 @@ export function FleetCanvas({
 		if (surface && behavior) select(surface).call(behavior.scaleBy, factor);
 		view.current = "free";
 	};
-	const reveal = (key: string) => {
+	/** How far the view would have to move to show a card. */
+	const offViewOf = (key: string) => {
 		const surface = surfaceRef.current;
 		const box = boxesByKey.get(key);
-		if (!surface || !box || !size.width || !size.height) return false;
+		if (!surface || !box || !size.width || !size.height) return;
 		const current = zoomTransform(surface);
 		const left = current.x + (box.x + shift.x) * current.k;
 		const top = current.y + (box.y + shift.y) * current.k;
 		const dx = shiftIntoView(left, left + box.width * current.k, size.width - MARGIN);
 		const dy = shiftIntoView(top, top + box.height * current.k, size.height - CONTROLS_CLEARANCE);
-		if (!dx && !dy) return false;
-		applyTransform({ k: current.k, x: current.x + dx, y: current.y + dy });
+		return { current, dx, dy };
+	};
+	const reveal = (key: string) => {
+		const off = offViewOf(key);
+		if (!off || (!off.dx && !off.dy)) return false;
+		applyTransform({ k: off.current.k, x: off.current.x + off.dx, y: off.current.y + off.dy });
 		return true;
 	};
 	const follow = (key: string) => {
@@ -185,6 +195,7 @@ export function FleetCanvas({
 		applyTransform(drawnAtScale(whole ? k : 1));
 		view.current = whole ? "whole" : "part";
 		const target = drawnKey(kept) ?? drawnKey(firstResultKey) ?? layout.boxes[0]?.key;
+		framedKey.current = target;
 		// Moved onto a card the person was on, the view is theirs: a later resize must not go back to the first match.
 		if (!whole && target && reveal(target) && kept) view.current = "free";
 	};
@@ -208,7 +219,15 @@ export function FleetCanvas({
 		setPendingCard({ key, focus: false });
 	};
 	const focusTabStop = () => cardRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
-	useImperativeHandle(ref, () => ({ revealCard, focusCard, focusTabStop }));
+	const focusFramedIfHidden = (returnTo?: HTMLElement) => {
+		const key = returnTo ? [...cardRefs.current].find(([, card]) => card.contains(returnTo))?.[0] : tabStopKey;
+		const off = key === undefined ? undefined : offViewOf(key);
+		// A whole drawing sits exactly on the margins, so rounding alone is not out of view.
+		if (!framedKey.current || !off || (Math.abs(off.dx) < 1 && Math.abs(off.dy) < 1)) return false;
+		focusBox(framedKey.current);
+		return true;
+	};
+	useImperativeHandle(ref, () => ({ revealCard, focusCard, focusTabStop, focusFramedIfHidden }));
 
 	useEffect(() => {
 		const surface = surfaceRef.current;
@@ -320,7 +339,7 @@ export function FleetCanvas({
 		const position = siblings.indexOf(box);
 		const card = cardsByKey.get(box.key);
 		let handled = true;
-		switch ((direction === "right" && TURNED_KEYS[event.key]) || event.key) {
+		switch (event.key) {
 			case "ArrowDown": {
 				const first = childrenByKey.get(box.key)?.[0];
 				if (first) focusCard(first.key);
@@ -500,7 +519,7 @@ export function FleetCanvas({
 				})}
 			</div>
 			<div
-				className="absolute bottom-3 left-3 flex cursor-default items-center gap-0.5 rounded-md border border-border bg-surface p-0.5"
+				className="absolute bottom-3 left-3 flex cursor-default items-center gap-0.5 rounded-md border border-border bg-overlay p-0.5"
 				// The controls are not the map: a right-click here opens no map menu.
 				onContextMenu={(event) => event.stopPropagation()}
 			>
