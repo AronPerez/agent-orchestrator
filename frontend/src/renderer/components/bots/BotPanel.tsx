@@ -360,7 +360,6 @@ export function BotPanel({ bot, className, home, hostId, open = true }: { bot: B
 					<BotSessionList filters={filters} onFilters={setFilters} />
 				</Section>
 			) : null}
-			<RoutinesSection />
 			<FollowUpsSection />
 			{ops.readOnly ? null : <BotReposSection bot={bot} capped />}
 		</div>

@@ -29,6 +29,10 @@ async function expectDragCopies(page: Page, target: Locator, text: string) {
 }
 
 test("inspector details can be drag-selected and copied @T0", async ({ page }) => {
+	await page.addInitScript(() => {
+		localStorage.setItem("ao.developerMode", "true");
+		localStorage.setItem("ao.prView", "true");
+	});
 	await page.goto("/#/projects/ao-demo/sessions/demo-needs-input");
 	const inspector = await openInspector(page);
 	await inspector.getByRole("button", { name: /^PR #318/ }).click();
