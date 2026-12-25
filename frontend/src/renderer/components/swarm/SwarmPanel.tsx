@@ -75,7 +75,7 @@ function WorkerRow({ row, onOpen }: { row: SwarmWorkerRow; onOpen: (sessionId: s
 	const line = resets ? t("swarm.worker.pausedUntil", { ...VALUES_AS_TYPED, time: resets }) : row.line;
 	const content = (
 		<>
-			<AgentAvatar decorative provider={row.agent ?? "claude-code"} className="mt-0.5 size-icon-md shrink-0" />
+			<AgentAvatar decorative provider={row.agent ?? ""} className="mt-0.5 size-icon-md shrink-0" />
 			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 				{/* In a narrow panel the agent and state move down before the name is cut. */}
 				<span className="flex min-w-0 flex-wrap items-center gap-x-2">

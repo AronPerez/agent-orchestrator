@@ -135,6 +135,14 @@ describe("SwarmPanel", () => {
 		expect(screen.getByText("Waiting for workers…")).toBeInTheDocument();
 	});
 
+	it("draws no agent's mark for a worker the record names no agent for", () => {
+		draw(swarm({ workers: [worker({ agent: undefined })] }));
+
+		const row = screen.getByRole("button", { name: /Keyboard review/ });
+		expect(row.querySelector("img")).toBeNull();
+		expect(row).not.toHaveTextContent("Claude Code");
+	});
+
 	it("shows a partial start, a reused and a deleted worker", () => {
 		load(session("w1"), session("old"));
 		draw(
