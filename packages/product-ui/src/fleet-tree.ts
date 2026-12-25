@@ -1,4 +1,4 @@
-import type { SessionStatus } from "./session-models";
+import type { DisplayStatus, SessionStatus } from "./session-models";
 import { attentionZone, type AttentionZone } from "./session-presentation";
 
 export type FleetTreeSession = {
@@ -122,6 +122,75 @@ function addRollup(target: FleetRollup, source: FleetRollup): void {
 function addSession(target: FleetRollup, node: FleetSessionNode<FleetTreeSession>): void {
 	target[node.zone] += 1;
 	addRollup(target, node.rollup);
+}
+
+const AWAITING_REVIEW: DisplayStatus = "Awaiting review";
+const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "done"];
+
+/**
+ * The status a session is counted by, from facts each client adapts from its
+ * own session and pull request fields.
+ */
+export function fleetRollupStatus({
+	status,
+	isTerminated,
+	activity,
+	displayStatus,
+	scmStatus,
+	openPrStatuses,
+	hasMergedPr,
+}: {
+	status: SessionStatus;
+	isTerminated?: boolean;
+	activity?: string | null;
+	displayStatus?: string | null;
+	scmStatus?: SessionStatus;
+	openPrStatuses: readonly SessionStatus[];
+	hasMergedPr: boolean;
+}): SessionStatus {
+	// The waiting signals of the desktop's sessionNeedsInput.
+	if (
+		status === "needs_input" ||
+		activity === "waiting_input" ||
+		activity === "blocked" ||
+		displayStatus === "Blocked" ||
+		displayStatus === "Needs input"
+	) return "needs_input";
+	// A running agent is working, whatever its pull request says: comments,
+	// failing checks or requested changes are what it is working on, and they
+	// count again the moment it stops.
+	if (activity === "active") return "working";
+	const liveStatus = status === "merged" && !isTerminated ? "idle" : status;
+	const derivedStatus = ([
+		"ci_failed",
+		"changes_requested",
+		"commented",
+		"draft",
+		"review_pending",
+		"pr_open",
+		"approved",
+		"mergeable",
+	] as const).find((candidate) => openPrStatuses.includes(candidate));
+	const deliveryStatus = scmStatus ?? derivedStatus ?? (hasMergedPr ? "merged" : undefined);
+	if (!deliveryStatus) {
+		// Files a settled agent left for review, with no pull request to say so: in review, as its row says.
+		return liveStatus === "idle" && displayStatus === AWAITING_REVIEW ? "review_pending" : liveStatus;
+	}
+	const deliveryZone = deliveryStatus === "merged" ? "done" : attentionZone(deliveryStatus);
+	return rollupOrder.indexOf(attentionZone(liveStatus)) <= rollupOrder.indexOf(deliveryZone)
+		? liveStatus
+		: deliveryStatus;
+}
+
+/**
+ * A node's state as Fleet says it. The shared zones have no place for an idle
+ * session and file it under Working, so a branch with nothing running read as
+ * busy; here idle is a state of its own.
+ */
+export function fleetState(node: FleetSessionNode<FleetTreeSession>): AttentionZone | "idle" {
+	return node.zone === "working" && (node.session.rollupStatus ?? node.session.status) === "idle"
+		? "idle"
+		: node.zone;
 }
 
 // JSON keys keep arbitrary host/project/session IDs unambiguous. A session keeps

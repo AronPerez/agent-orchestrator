@@ -8,6 +8,8 @@ import {
 	rememberFleetCollapsePreference,
 	resolveFleetCollapsedKeys,
 	fleetSessionKey,
+	fleetRollupStatus,
+	fleetState,
 	type FleetTreeScope,
 } from "./fleet-tree";
 import type { SessionStatus } from "./session-models";
@@ -40,6 +42,56 @@ const scope = (
 	machine: { id: machineId, name: machineId.toUpperCase(), reachable: true },
 	sessions,
 	...extra,
+});
+
+const facts = (over: Partial<Parameters<typeof fleetRollupStatus>[0]> = {}): Parameters<typeof fleetRollupStatus>[0] => ({
+	status: "working",
+	openPrStatuses: [],
+	hasMergedPr: false,
+	...over,
+});
+
+describe("fleetRollupStatus", () => {
+	it("running fix, settled review and absent activity agree", () => {
+		const observations = {
+			activeFix: facts({ activity: "active", openPrStatuses: ["ci_failed"] }),
+			missingActivityWithFailingCheck: facts({ openPrStatuses: ["ci_failed"] }),
+			waitingForInput: facts({ activity: "waiting_input" }),
+			awaitingReview: facts({ status: "idle", activity: "idle", displayStatus: "Awaiting review" }),
+			idleWithoutWork: facts({ status: "idle", activity: "idle" }),
+			archived: facts({ status: "terminated", isTerminated: true }),
+		};
+		const tree = buildFleetTree([
+			scope("ao", "laptop", Object.entries(observations).map(([id, input]) =>
+				session(id, input.status, { isTerminated: input.isTerminated, rollupStatus: fleetRollupStatus(input) }))),
+		], { showArchived: true });
+
+		expect(Object.fromEntries(tree[0]!.machines[0]!.sessions.map((node) => [node.session.id, fleetState(node)])))
+			.toEqual({
+				activeFix: "working",
+				missingActivityWithFailingCheck: "action",
+				waitingForInput: "action",
+				awaitingReview: "pending",
+				idleWithoutWork: "idle",
+				archived: "done",
+			});
+	});
+
+	it.each<[string, Partial<Parameters<typeof fleetRollupStatus>[0]>, SessionStatus]>([
+		["input status while running", { status: "needs_input", activity: "active" }, "needs_input"],
+		["blocked activity", { status: "idle", activity: "blocked" }, "needs_input"],
+		["blocked display status while running", { activity: "active", displayStatus: "Blocked" }, "needs_input"],
+		["input display status", { displayStatus: "Needs input" }, "needs_input"],
+		["input above an open request", { status: "needs_input", scmStatus: "pr_open" }, "needs_input"],
+		["explicit source control over open requests", { scmStatus: "pr_open", openPrStatuses: ["ci_failed"] }, "pr_open"],
+		["ordered open requests", { openPrStatuses: ["mergeable", "draft", "commented"] }, "commented"],
+		["ready request on a settled agent", { status: "idle", openPrStatuses: ["mergeable"] }, "mergeable"],
+		["merged session still running its agent", { status: "merged", hasMergedPr: true }, "idle"],
+		["merged work over file review", { status: "idle", displayStatus: "Awaiting review", hasMergedPr: true }, "idle"],
+		["file review only once settled", { displayStatus: "Awaiting review" }, "working"],
+	])("keeps %s", (_name, input, expected) => {
+		expect(fleetRollupStatus(facts(input))).toBe(expected);
+	});
 });
 
 describe("buildFleetTree", () => {

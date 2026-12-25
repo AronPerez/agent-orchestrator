@@ -1,14 +1,14 @@
 import {
-	attentionZone,
 	buildFleetTree,
 	emptyFleetRollup,
+	fleetRollupStatus,
+	fleetState,
 	getDisplayStatusLabel,
 	limitFleetCollapsePreferences,
 	parseFleetCollapsePreferences,
 	rememberFleetCollapsePreference,
 	resolveFleetCollapsedKeys,
 	type AttentionZone,
-	type DisplayStatus,
 	type FleetCollapsePreferences,
 	type FleetMachineNode,
 	type FleetProjectNode,
@@ -25,7 +25,7 @@ import type { MessageKey } from "../i18n";
 import { boardSearchText, boardSearchTokens } from "../lib/board-search";
 import { scopeFleetTree } from "../lib/fleet-scope";
 import { LOCAL_HOST } from "../lib/hosts";
-import { getAttentionZoneViewForZone, getSessionStatusView, sessionNeedsInput } from "../lib/session-presentation";
+import { getAttentionZoneViewForZone, getSessionStatusView } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
 import { CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import { FleetCanvas, type FleetCanvasCard, type FleetCanvasHandle } from "./FleetCanvas";
@@ -93,12 +93,7 @@ type ScmRollup = {
 };
 
 const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "done"];
-const AWAITING_REVIEW: DisplayStatus = "Awaiting review";
-/**
- * A session's state as Fleet says it. The shared zones have no place for an
- * idle session and file it under Working, so a branch with nothing running
- * read as busy; here idle is a state of its own, after Working.
- */
+/** A session's state as Fleet says it (`fleetState`), with idle listed after Working. */
 type FleetState = AttentionZone | "idle";
 const stateOrder: FleetState[] = ["action", "merge", "pending", "working", "idle", "done"];
 const FLEET_COLLAPSE_STORAGE_KEY = "ao.fleet.branch-state.v1";
@@ -324,41 +319,17 @@ function fleetPrStatus(pr: WorkspaceSession["prs"][number]): SessionStatus {
 	return "pr_open";
 }
 
-function fleetRollupStatus(session: WorkspaceSession): SessionStatus {
-	// A running agent is working, whatever its pull request says: comments,
-	// failing checks or requested changes are what it is working on, and they
-	// count again the moment it stops. Only an agent that is waiting on the
-	// person is theirs to act on while it runs.
-	if (session.activity?.state === "active" && !sessionNeedsInput(session)) return "working";
-	const liveStatus = session.status === "merged" && !session.isTerminated ? "idle" : session.status;
-	const active = session.prs.filter((pr) => pr.state === "open" || pr.state === "draft");
-	const statuses = new Set(active.map(fleetPrStatus));
-	const derivedStatus = ([
-		"ci_failed",
-		"changes_requested",
-		"commented",
-		"draft",
-		"review_pending",
-		"pr_open",
-		"approved",
-		"mergeable",
-	] as const).find((status) => statuses.has(status));
-	const deliveryStatus = session.scmStatus ?? derivedStatus ??
-		(session.prs.some((pr) => pr.state === "merged") ? "merged" : undefined);
-	if (!deliveryStatus) {
-		// Files a settled agent left for review, with no pull request to say so: in review, as its row says.
-		const filesAwaitReview = liveStatus === "idle" && session.displayStatus === AWAITING_REVIEW;
-		return filesAwaitReview ? "review_pending" : liveStatus;
-	}
-	const deliveryZone = deliveryStatus === "merged" ? "done" : attentionZone(deliveryStatus);
-	return rollupOrder.indexOf(attentionZone(liveStatus)) <= rollupOrder.indexOf(deliveryZone)
-		? liveStatus
-		: deliveryStatus;
+function sessionRollupStatus(session: WorkspaceSession): SessionStatus {
+	return fleetRollupStatus({
+		status: session.status,
+		isTerminated: session.isTerminated,
+		activity: session.activity?.state,
+		displayStatus: session.displayStatus,
+		scmStatus: session.scmStatus,
+		openPrStatuses: session.prs.filter((pr) => pr.state === "open" || pr.state === "draft").map(fleetPrStatus),
+		hasMergedPr: session.prs.some((pr) => pr.state === "merged"),
+	});
 }
-
-const isIdle = (node: FleetSessionNode<WorkspaceSession>) =>
-	node.zone === "working" && fleetRollupStatus(node.session) === "idle";
-const fleetState = (node: FleetSessionNode<WorkspaceSession>): FleetState => isIdle(node) ? "idle" : node.zone;
 
 /**
  * The tree with only the sessions that match and the rows that lead to them.
@@ -411,7 +382,7 @@ function fleetSessions(workspace: WorkspaceSummary, localHostId: string | undefi
 	return workspace.sessions.map((session) => ({
 		...session,
 		...(localHostId && session.parentHostId === localHostId ? { parentHostId: LOCAL_HOST } : {}),
-		rollupStatus: fleetRollupStatus(session),
+		rollupStatus: sessionRollupStatus(session),
 	}));
 }
 
@@ -602,7 +573,7 @@ export function FleetOverview({
 		const visitSession = (node: FleetSessionNode<WorkspaceSession>): number => {
 			const under = node.children.reduce((total, child) => total + visitSession(child), 0);
 			values.set(node.key, under);
-			return under + (isIdle(node) && !leadIns.has(node.key) ? 1 : 0);
+			return under + (fleetState(node) === "idle" && !leadIns.has(node.key) ? 1 : 0);
 		};
 		for (const project of visibleProjects) {
 			for (const machine of project.machines) {

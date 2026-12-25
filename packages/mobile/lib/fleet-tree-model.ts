@@ -1,10 +1,10 @@
 import {
 	buildFleetTree,
+	fleetRollupStatus,
 	type FleetProjectNode,
 	type FleetTreeSession,
 } from "../../product-ui/src/fleet-tree";
 import { toSessionStatus, type SessionStatus } from "../../product-ui/src/session-models";
-import { attentionZone, type AttentionZone } from "../../product-ui/src/session-presentation";
 import type { DashboardPR, DashboardSession, OrchestratorLink } from "./api";
 import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedRows";
 import { sessionTitle } from "./sessionStatus";
@@ -30,7 +30,6 @@ type MobileFleetInput = {
 };
 
 const scopeKey = (hostId: string, projectId: string) => JSON.stringify([hostId, projectId]);
-const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "done"];
 
 function pullRequestStatus(pr: DashboardPR): SessionStatus {
 	if (pr.ciStatus === "failing") return "ci_failed";
@@ -44,28 +43,18 @@ function pullRequestStatus(pr: DashboardPR): SessionStatus {
 	return "pr_open";
 }
 
-function sessionRollupStatus(session: DashboardSession, liveStatus: SessionStatus): SessionStatus {
-	const normalizedLive = liveStatus === "merged" && !session.isTerminated ? "idle" : liveStatus;
+function sessionRollupStatus(session: DashboardSession, status: SessionStatus): SessionStatus {
 	const pullRequests = session.prs?.length ? session.prs : session.pr ? [session.pr] : [];
-	const statuses = new Set(
-		pullRequests
+	return fleetRollupStatus({
+		status,
+		isTerminated: session.isTerminated,
+		activity: session.activity,
+		displayStatus: session.displayStatus,
+		openPrStatuses: pullRequests
 			.filter((pr) => pr.state !== "merged" && pr.state !== "closed")
 			.map(pullRequestStatus),
-	);
-	const deliveryStatus = ([
-		"ci_failed",
-		"changes_requested",
-		"commented",
-		"draft",
-		"review_pending",
-		"pr_open",
-		"approved",
-		"mergeable",
-	] as const).find((status) => statuses.has(status));
-	if (!deliveryStatus) return normalizedLive;
-	return rollupOrder.indexOf(attentionZone(normalizedLive)) <= rollupOrder.indexOf(attentionZone(deliveryStatus))
-		? normalizedLive
-		: deliveryStatus;
+		hasMergedPr: pullRequests.some((pr) => pr.state === "merged"),
+	});
 }
 
 /** Adapt the phone's host-qualified cache to the shared project → machine tree. */
@@ -87,6 +76,7 @@ export function buildMobileFleetTree({
 	};
 	for (const item of orchestrators) {
 		const terminated = item.isTerminal === true;
+		const status = toSessionStatus(item.status ?? undefined, terminated);
 		add(item.hostId, item.projectId, {
 			id: item.id,
 			projectId: item.projectId,
@@ -95,7 +85,14 @@ export function buildMobileFleetTree({
 			parentHostId: item.parentHostId,
 			parentSessionId: item.parentSessionId,
 			kind: "orchestrator",
-			status: toSessionStatus(item.status ?? undefined, terminated),
+			status,
+			rollupStatus: fleetRollupStatus({
+				status,
+				isTerminated: terminated,
+				activity: item.activity,
+				openPrStatuses: [],
+				hasMergedPr: false,
+			}),
 			isTerminated: terminated,
 			source: item,
 		});

@@ -770,6 +770,28 @@ describe("FleetOverview", () => {
 		expect(project.getAttribute("aria-label")).toMatch(/1 In review, 1 Idle/);
 	});
 
+	it("running fix, settled review and absent activity agree", async () => {
+		const activity = (state: NonNullable<WorkspaceSession["activity"]>["state"]) =>
+			({ activity: { state, lastActivityAt: "2026-11-17T12:00:00Z" } });
+		const failing = { prs: [pr(1, { ci: "failing" })] };
+		// One project each, so every folded project row counts exactly one session.
+		const observations = [
+			{ name: "Active fix", counted: "1 Working", row: session("fix", "Fix checks", "working", { ...failing, ...activity("active") }) },
+			{ name: "Missing activity", counted: "1 Needs you", row: session("quiet", "Quiet checks", "working", failing) },
+			{ name: "Waiting", counted: "1 Needs you", row: session("asked", "Asked a question", "working", activity("waiting_input")) },
+			{ name: "Review", counted: "1 In review", row: session("guide", "Write the guide", "idle", { ...activity("idle"), displayStatus: "Awaiting review" }) },
+			{ name: "Resting", counted: "1 Idle", row: session("rest", "Nothing to do", "idle", activity("idle")) },
+			{ name: "Old", counted: "1 Terminated", row: session("old", "Archived work", "terminated", { isTerminated: true }) },
+		];
+		render(<FleetOverview localWorkspaces={observations.map(({ name, row }) => workspace(row.id, name, [row]))} onOpen={vi.fn()} />);
+		await userEvent.click(screen.getByRole("button", { name: "Show archived" }));
+
+		for (const { name, counted } of observations) {
+			const project = fold(screen.getByRole("treeitem", { name: new RegExp(`^${name}`) }));
+			expect(project).toHaveTextContent(counted);
+		}
+	});
+
 	it("shows no Working count for a branch whose sessions are all idle", () => {
 		const manager = session("manager", "Release manager", "idle");
 		const worker = session("worker", "Fix the build", "idle", { parentSessionId: manager.id });

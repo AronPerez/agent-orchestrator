@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { flattenFleetSessions } from "../../product-ui/src/fleet-tree";
+import { flattenFleetSessions, fleetState } from "../../product-ui/src/fleet-tree";
 import type { DashboardSession, OrchestratorLink } from "./api";
 import { buildMobileFleetTree } from "./fleet-tree-model";
 import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedRows";
@@ -95,6 +95,62 @@ describe("buildMobileFleetTree", () => {
 		});
 
 		expect(tree[0]!.rollup).toMatchObject({ action: 2, working: 0 });
+	});
+
+	it("running fix, settled review and absent activity agree", () => {
+		const failing: Partial<DashboardSession> = { prs: [{ number: 1, url: "u", state: "open", ciStatus: "failing" }] };
+		const tree = buildMobileFleetTree({
+			projects: [project("mac")],
+			sessions: [
+				worker("activeFix", "mac", "same", { ...failing, activity: "active" }),
+				worker("missingActivityWithFailingCheck", "mac", "same", failing),
+				worker("waitingForInput", "mac", "same", { activity: "waiting_input" }),
+				worker("awaitingReview", "mac", "same", { status: "idle", activity: "idle", displayStatus: "Awaiting review" }),
+				// The phone tree draws an archived session only above a live one.
+				worker("archived", "mac", "same", { status: "terminated", isTerminated: true }),
+				worker("idleWithoutWork", "mac", "same", { status: "idle", activity: "idle", parentSessionId: "archived" }),
+			],
+			orchestrators: [],
+			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
+		});
+		const nodes = Object.fromEntries(flattenFleetSessions(tree[0]!.machines[0]!.sessions, new Set())
+			.map(({ node }) => [node.session.id, node]));
+
+		expect(Object.fromEntries(Object.entries(nodes).map(([id, node]) => [id, node.zone]))).toEqual({
+			activeFix: "working",
+			missingActivityWithFailingCheck: "action",
+			waitingForInput: "action",
+			awaitingReview: "pending",
+			idleWithoutWork: "working",
+			archived: "done",
+		});
+		expect(fleetState(nodes.idleWithoutWork!)).toBe("idle");
+	});
+
+	it("counts an orchestrator by the same waiting rules as a worker", () => {
+		const tree = buildMobileFleetTree({
+			projects: [project("mac")],
+			sessions: [],
+			orchestrators: [orchestrator("orch", "mac", "same", { activity: "waiting_input" })],
+			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
+		});
+
+		expect(tree[0]!.rollup).toMatchObject({ action: 1, working: 0 });
+	});
+
+	it("falls back to the single pull request and ignores closed ones", () => {
+		const failing = { number: 1, url: "u", state: "open", ciStatus: "failing" } as const;
+		const tree = buildMobileFleetTree({
+			projects: [project("mac")],
+			sessions: [
+				worker("single", "mac", "same", { pr: failing }),
+				worker("closed", "mac", "same", { prs: [{ ...failing, state: "closed" }] }),
+			],
+			orchestrators: [],
+			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
+		});
+
+		expect(tree[0]!.rollup).toMatchObject({ action: 1, working: 1 });
 	});
 
 	it("does not join a cross-host parent to a colliding local session", () => {
