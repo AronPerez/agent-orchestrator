@@ -9243,6 +9243,8 @@
 	"swarms.couldNotStart": "{{name}} konnte nicht starten.",
 	"swarms.reply": "Antwort des Projekt-Orchestrators",
 	"swarms.fileUnavailable": "Datei nicht verfügbar",
+	"swarms.useAgain": "Ziel erneut verwenden",
+	"swarms.stillRunning": "Die Arbeit läuft noch",
 	"swarms.viewDiff": "Diff anzeigen",
 	"swarms.reused": "Wiederverwendet",
 	"swarms.stillWorking": "Läuft noch",

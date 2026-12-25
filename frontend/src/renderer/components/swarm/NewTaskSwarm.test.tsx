@@ -16,6 +16,11 @@ import { OptionMenu, OptionMenuContent, OptionMenuTrigger } from "../ui/option-m
 import { useSwarmStore, type SwarmRequest } from "./swarm-request";
 import { useNewTaskSwarm } from "./NewTaskSwarm";
 import { useUiStore } from "../../stores/ui-store";
+import { withAttachmentReferences } from "../chat/messageAttachments";
+import { askGoalAgain, useGoalAgain, useGoalAgainStore } from "../swarms/useGoalAgain";
+import { REQUESTED_WORKERS_HEADING } from "./swarm-request";
+import type { Swarm } from "./swarm-record";
+import { useSuggestionStore } from "./worker-suggestions";
 
 const h = vi.hoisted(() => ({
 	daemon: {} as SwarmDaemon,
@@ -34,6 +39,9 @@ const h = vi.hoisted(() => ({
 	held: [] as Array<{ mimeType: string; data: string; name?: string }>,
 	/** The box cannot give its text up just now. */
 	boxHeld: false,
+	/** The box stages a file as soon as it is attached. */
+	staging: true,
+	attached: [] as File[],
 }));
 
 vi.mock("../../lib/host-clients", async (original) => {
@@ -72,7 +80,11 @@ function Harness() {
 	const [composerRef] = useState(() => {
 		const ref = createRef<ChatComposerHandle>() as { current: ChatComposerHandle };
 		ref.current = {
-			hasUnsavedText: () => h.unsaved, hasPendingAttachments: () => h.filesPending, focus: vi.fn(), isEmpty: () => false, takeDraft: () => undefined,
+			hasUnsavedText: () => h.unsaved, hasPendingAttachments: () => h.filesPending, focus: vi.fn(), isEmpty: () => !readChatSessionDraft(draftScope).composer.text, takeDraft: () => undefined,
+			attach: async (files: File[]) => {
+				h.attached = files;
+				return files.map((_file, index) => (h.staging ? `.ao/attachments/image-n${index}.png` : undefined));
+			},
 			setDraft: (next: string) => writeChatComposerText(draftScope, next),
 			takeSent: (_id: string, sent: string) => {
 				if (h.boxHeld || readChatSessionDraft(draftScope).composer.text !== sent) return null;
@@ -86,7 +98,9 @@ function Harness() {
 		};
 		return ref;
 	});
+	const again = useGoalAgain({ enabled: h.enabled, hostId: undefined, projectId: "proj-1", composerRef, draftScope, origin: "http://service", staging: h.staging });
 	const { box } = useNewTaskSwarm({
+		holds: again.holds,
 		enabled: h.enabled, hostId: undefined, projectId: "proj-1", preparing: h.preparing,
 		composerRef, draftScope, heldAttachments: h.held, stagedFrom: { origin: h.stagedFrom.origin, sessionId: h.stagedFrom.sessionId }, paused: h.paused,
 	});
@@ -101,6 +115,8 @@ function Harness() {
 			{box.on ? box.rows : null}
 			{box.strip}
 			{box.error ? <p role="alert">{box.error}</p> : null}
+			{again.filesNotice}
+			{again.dialog}
 			<button type="button" disabled={box.blocked || box.sendOff} title={box.sendTitle} onClick={box.send}>Send</button>
 		</>
 	);
@@ -108,8 +124,9 @@ function Harness() {
 
 function renderPage() {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-	render(<QueryClientProvider client={client}><TooltipProvider><Harness /></TooltipProvider></QueryClientProvider>);
-	return { user: userEvent.setup() };
+	const page = () => <QueryClientProvider client={client}><TooltipProvider><Harness /></TooltipProvider></QueryClientProvider>;
+	const view = render(page());
+	return { user: userEvent.setup(), redraw: () => view.rerender(page()) };
 }
 
 type User = ReturnType<typeof userEvent.setup>;
@@ -159,6 +176,9 @@ beforeEach(() => {
 	h.paused = false;
 	h.held = [];
 	h.boxHeld = false;
+	h.staging = true;
+	h.attached = [];
+	useGoalAgainStore.setState({ asked: undefined });
 	writeChatAttachments(draftScope, []);
 	writeChatComposerText(draftScope, GOAL);
 });
@@ -596,5 +616,125 @@ describe("the files in New task's box after a swarm", () => {
 		expect(tile("staged.txt")).not.toBeInTheDocument();
 		expect(tile("later.txt")).toBeInTheDocument();
 		expect(boxText()).toBe(rewritten ?? "");
+	});
+});
+
+describe("a goal asked for again", () => {
+	const PICTURE = ".ao/attachments/image-a1.png";
+	const LOG = ".ao/attachments/attachment-b2.log";
+	const WORDS = "Match the header.";
+	const asked = `${REQUESTED_WORKERS_HEADING}\n1. Codex: Check narrow windows`;
+	const old = (goal = withAttachmentReferences(`Match ${PICTURE} in the header.\n\n${asked}`, [PICTURE, LOG]), over: Partial<Swarm> = {}) => ({
+		id: "sw1", projectId: "proj-1", clientMessageId: "ao-task-0", recipientSessionId: "orch-0", sentToSessionId: "orch-0",
+		goal, requestedAt: "2026-01-02T00:00:00Z", state: "done", workers: [], ...over,
+	}) as Swarm;
+	const serve = (files: Record<string, string>) =>
+		vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+			const path = /\/preview\/files\/(.+)\?raw=true$/.exec(String(input))?.[1] ?? "";
+			return path in files ? new Response(files[path]) : new Response("", { status: 404 });
+		}));
+	const filled = () => waitFor(() => expect(marker()).toBeInTheDocument());
+	const running = () => old(WORDS, { id: "sw2", state: "open", requestedAt: "2026-01-03T00:00:00Z" });
+	const warning = () => screen.queryByRole("dialog", { name: "Work is still running" });
+
+	beforeEach(() => {
+		writeChatComposerText(draftScope, "");
+		useUiStore.setState({ globalToast: null });
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("puts its words and files in the box with Swarm on, each picture at its new copy", async () => {
+		serve({ [PICTURE]: "pixels", [LOG]: "failed once" });
+		askGoalAgain({ swarm: old() });
+		renderPage();
+
+		await filled();
+
+		expect(boxText()).toBe("Match .ao/attachments/image-n0.png in the header.");
+		expect(h.attached.map((file) => file.name)).toEqual(["image-a1.png", "attachment-b2.log"]);
+		// Suggestions run again, as for any turn-on.
+		expect(useSuggestionStore.getState().armed[draftScope.sessionId]).toBe(true);
+		expect(useGoalAgainStore.getState().asked).toBeUndefined();
+		expect(screen.queryByText("File unavailable")).not.toBeInTheDocument();
+	});
+
+	it("names a file it could not read, and sends none of it", async () => {
+		serve({ [LOG]: "failed once" });
+		askGoalAgain({ swarm: old() });
+		const { user } = renderPage();
+
+		await filled();
+
+		expect(screen.getByRole("alert")).toHaveTextContent("File unavailable");
+		expect(screen.getByRole("alert")).toHaveTextContent("image-a1.png");
+		expect(boxText()).toBe("Match [Image 1] in the header.");
+		expect(h.attached.map((file) => file.name)).toEqual(["attachment-b2.log"]);
+		await press(user, "Dismiss");
+		expect(screen.queryByText("File unavailable")).not.toBeInTheDocument();
+	});
+
+	it("leaves a box that already holds words as it is, and says why", async () => {
+		writeChatComposerText(draftScope, GOAL);
+		serve({});
+		askGoalAgain({ swarm: old() });
+		renderPage();
+
+		await waitFor(() => expect(useUiStore.getState().globalToast?.title).toBe("Send or clear the message box, then restore this one."));
+		expect(boxText()).toBe(GOAL);
+		expect(marker()).not.toBeInTheDocument();
+		expect(useGoalAgainStore.getState().asked).toBeUndefined();
+	});
+
+	it("waits until a picture can be staged, so its path can follow", async () => {
+		h.staging = false;
+		serve({ [PICTURE]: "pixels", [LOG]: "failed once" });
+		askGoalAgain({ swarm: old() });
+		const { redraw } = renderPage();
+		await settle();
+		expect(boxText()).toBe("");
+
+		h.staging = true;
+		redraw();
+
+		await filled();
+		expect(boxText()).toBe("Match .ao/attachments/image-n0.png in the header.");
+	});
+
+	it("waits for the project the goal was in", async () => {
+		askGoalAgain({ swarm: old(WORDS, { projectId: "proj-2" }) });
+		renderPage();
+		await settle();
+
+		expect(boxText()).toBe("");
+		expect(useGoalAgainStore.getState().asked).toBeDefined();
+	});
+
+	it("warns at Send that the same goal is still running, and sends nothing", async () => {
+		h.daemon.swarms = [running()];
+		askGoalAgain({ swarm: old(WORDS) });
+		const { user } = renderPage();
+		await filled();
+		await settle();
+
+		await press(user, "Send");
+
+		expect(await screen.findByRole("dialog", { name: "Work is still running" })).toHaveTextContent(WORDS);
+		expect(posts()).toHaveLength(0);
+		await press(user, "View swarm");
+		expect(h.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "sw2" }, search: {} });
+		expect(warning()).not.toBeInTheDocument();
+	});
+
+	it("sends a repeated goal that is not running", async () => {
+		h.daemon.swarms = [old(WORDS)];
+		askGoalAgain({ swarm: old(WORDS) });
+		const { user } = renderPage();
+		await filled();
+		await settle();
+
+		await press(user, "Send");
+
+		await waitFor(() => expect(swarmSends(h.daemon)).toHaveLength(1));
+		expect(warning()).not.toBeInTheDocument();
 	});
 });

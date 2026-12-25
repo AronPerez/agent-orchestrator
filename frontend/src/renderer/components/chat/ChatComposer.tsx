@@ -470,6 +470,8 @@ export type ChatComposerHandle = {
 	putBack?(draftSessionId: string, text: string, files: FileAttachment[]): boolean;
 	/** Replaces the draft with text, saved like typed input, and focuses the editor. */
 	setDraft(text: string): void;
+	/** Attaches files as a pick would. Answers where each was staged; undefined for one that was not. */
+	attach?(files: File[]): Promise<(string | undefined)[]>;
 	/**
 	 * Takes the typed text for the surface that replaces this one, with whether
 	 * Enter was pressed on exactly that text. The saved draft is cleared, so it
@@ -2963,6 +2965,11 @@ export const ChatComposer = memo(function ChatComposer({
 				return Boolean(unsavedText.current);
 			},
 			isEmpty: () => !hasDraft,
+			attach: async (files: File[]) => {
+				const ids = new Map(files.map((file) => [file, crypto.randomUUID()]));
+				const added = await attachFilesRef.current(files, ids);
+				return files.map((file) => added.find((attachment) => attachment.id === ids.get(file))?.stagedPath);
+			},
 			hasPendingAttachments: () => fileAttachments.preparing || fileAttachments.hasPendingReads(),
 			takeSent,
 			putBack,
@@ -4428,6 +4435,7 @@ export const ChatComposer = memo(function ChatComposer({
 					) : null}
 					{notice}
 					{swarm?.error ? <ComposerErrorNotice title={t("chat.unsent.label")} message={swarm.error} onDismiss={swarm.dismissError} /> : null}
+					{swarm?.filesNotice}
 					{swarm?.limit}
 					{swarm?.suggestionNotice}
 				</div>

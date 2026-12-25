@@ -9537,6 +9537,8 @@
 	"swarms.couldNotStart": "{{name}} não conseguiu iniciar.",
 	"swarms.reply": "Resposta do orquestrador do projeto",
 	"swarms.fileUnavailable": "Arquivo indisponível",
+	"swarms.useAgain": "Usar o objetivo novamente",
+	"swarms.stillRunning": "O trabalho ainda está em andamento",
 	"swarms.viewDiff": "Ver diff",
 	"swarms.reused": "Reutilizado",
 	"swarms.stillWorking": "Ainda em andamento",

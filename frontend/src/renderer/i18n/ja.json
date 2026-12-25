@@ -9243,6 +9243,8 @@
 	"swarms.couldNotStart": "{{name}} は開始できませんでした。",
 	"swarms.reply": "プロジェクトのオーケストレーターの返信",
 	"swarms.fileUnavailable": "ファイルを利用できません",
+	"swarms.useAgain": "目標をもう一度使う",
+	"swarms.stillRunning": "作業はまだ実行中です",
 	"swarms.viewDiff": "差分を表示",
 	"swarms.reused": "再利用",
 	"swarms.stillWorking": "まだ実行中",

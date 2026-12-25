@@ -7,7 +7,7 @@ import { sessionNavigateTarget } from "../../lib/navigate-to-session";
 import { requestSessionChat } from "../../lib/session-search-reveal";
 import { useUiStore } from "../../stores/ui-store";
 import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
-import { ArrowRight, Bot, ChevronLeft, MessagesSquare } from "../app-icons";
+import { ArrowRight, Bot, ChevronLeft, MessagesSquare, RotateCw } from "../app-icons";
 import { ChatMarkdown } from "../chat/ChatMarkdown";
 import { PageTopbar } from "../PageTopbar";
 import { openSwarmPanel } from "../swarm/openSwarm";
@@ -21,6 +21,7 @@ import { SwarmRecordFiles, SwarmRecordPulls, SwarmSection } from "./SwarmRecordM
 import { SwarmRecordWorkers } from "./SwarmRecordWorkers";
 import { SwarmStandingLabel } from "./SwarmStandingLabel";
 import { useSwarmEscape } from "./useSwarmEscape";
+import { askGoalAgain } from "./useGoalAgain";
 
 export function SwarmRecordView({ swarmId, hostId }: { swarmId: string; hostId?: HostId }) {
 	const { t } = useTranslation();
@@ -110,7 +111,7 @@ function SwarmRecord({ entry, back, origin }: { entry: SwarmEntry; back: () => v
 	const { swarm, hostId, offline } = entry;
 	const { t, i18n } = useTranslation();
 	const navigate = useNavigate();
-	const { sessionsOf, projectName } = useSwarmSessions();
+	const { sessionsOf, projectName, hasProject } = useSwarmSessions();
 	const sessions = sessionsOf(hostId);
 	const status = useSwarmStatus(swarm, hostId);
 	const [openKey, setOpenKey] = useState<string>();
@@ -229,6 +230,11 @@ function SwarmRecord({ entry, back, origin }: { entry: SwarmEntry; back: () => v
 						<Button onClick={() => viewActive(active)} size="sm" variant="quiet">
 							{t("swarms.viewActive")}
 							<ArrowRight aria-hidden="true" className="size-icon-sm" />
+						</Button>
+					) : swarm.state !== "open" && !offline && hasProject(swarm, hostId) ? (
+						<Button onClick={() => askGoalAgain(entry)} size="sm" variant="quiet">
+							<RotateCw aria-hidden="true" className="size-icon-sm" />
+							{t("swarms.useAgain")}
 						</Button>
 					) : null}
 				</div>

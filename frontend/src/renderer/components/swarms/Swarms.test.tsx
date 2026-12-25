@@ -14,6 +14,8 @@ const app = vi.hoisted(() => ({
 	connected: [] as string[],
 	saved: [] as { hostId: string; label: string }[],
 	local: [] as unknown[],
+	/** The saved computers' projects. */
+	remote: [] as unknown[],
 	calls: [] as unknown[],
 	artifacts: [] as unknown[],
 	prs: [] as unknown[],
@@ -29,7 +31,7 @@ vi.mock("../../hooks/useDecisionInbox", () => ({ useDecisionBoard: () => ({ isEr
 vi.mock("../../hooks/useHostConnection", () => ({ useConnectedHosts: () => app.connected }));
 vi.mock("../../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: () => ({ data: app.local }),
-	useRemoteWorkspaces: () => ({ data: [] }),
+	useRemoteWorkspaces: () => ({ data: app.remote }),
 	useRemoteHostWorkspacesQuery: () => ({ isSuccess: true, isError: false, data: [] }),
 	useCachedRemoteWorkspaces: () => [],
 }));
@@ -55,6 +57,7 @@ vi.mock("../chat/ChatMarkdown", () => ({ ChatMarkdown: ({ text }: { text: string
 vi.mock("../ProductExternalLink", () => ({ ProductExternalLink: ({ children, ...props }: { children: ReactNode }) => <a {...props}>{children}</a> }));
 
 import { useUiStore } from "../../stores/ui-store";
+import { useGoalAgainStore } from "./useGoalAgain";
 import { useSwarmStore } from "../swarm/swarm-request";
 import { HomeSwarms } from "./HomeSwarms";
 import { resetSwarmList, useSwarmListStore } from "./swarm-list-store";
@@ -107,6 +110,8 @@ const rows = (name: string) => within(group(name)).getAllByRole("button").filter
 const row = (goal: string) => screen.getByText(goal).closest("button")!;
 
 beforeEach(() => {
+	app.remote = [];
+	useGoalAgainStore.setState({ asked: undefined });
 	vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
 	client = new QueryClient();
 	resetSwarmList();
@@ -349,7 +354,9 @@ describe("a swarm's page", () => {
 		computer("local", [ended, running({ id: "again", goal: "Add a size  filter to the wishlist.", requestedAt: at(5) }), running({ id: "other", goal: "Something else." })]);
 		draw(<SwarmRecordView swarmId={ended.id} />);
 
-		await userEvent.click(await screen.findByRole("button", { name: "View active swarm" }));
+		expect(await screen.findByRole("button", { name: "View active swarm" })).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Use goal again" })).not.toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "View active swarm" }));
 		expect(useSwarmStore.getState().chosen.orch).toBe("again");
 		expect(app.navigate).toHaveBeenCalledTimes(1);
 		// A chat not opened before sets itself up as it loads: the panel asked for stays in front.
@@ -365,6 +372,21 @@ describe("a swarm's page", () => {
 
 		await userEvent.click(await screen.findByRole("button", { name: "View active swarm" }));
 		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "again" }, search: {} });
+	});
+
+	it("offers to use an ended goal again, in New task for its project", async () => {
+		await page(swarm({ state: "stopped" }));
+		await userEvent.click(await screen.findByRole("button", { name: "Use goal again" }));
+		expect(useGoalAgainStore.getState().asked?.swarm.id).toBe("sw1");
+		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "storefront" });
+	});
+
+	it.each([
+		["a swarm still running", () => running()],
+		["a swarm whose project was removed", () => swarm({ projectId: "gone" })],
+	])("offers no goal to use again for %s", async (_name, make) => {
+		await page(make());
+		expect(screen.queryByRole("button", { name: "Use goal again" })).not.toBeInTheDocument();
 	});
 
 	it("offers no running swarm where none has the same goal", async () => {
@@ -384,6 +406,19 @@ describe("a swarm's page", () => {
 		expect(within(group("Decision needed")).getByText("Keep the old filter?")).toBeInTheDocument();
 		await userEvent.click(screen.getByRole("button", { name: "Open decision" }));
 		expect(app.navigate).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs", call: "call-1" } });
+	});
+
+	it("offers no goal to use again while its computer is offline", async () => {
+		app.saved = [{ hostId: "h_near", label: "Near" }];
+		app.connected = ["h_near"];
+		app.remote = [{ id: "storefront", hostId: "h_near", name: "Storefront", path: "/s", sessions: [] }];
+		const value = swarm({ state: "stopped" });
+		const view = await page(value, "h_near");
+		expect(await screen.findByRole("button", { name: "Use goal again" })).toBeInTheDocument();
+
+		app.connected = [];
+		view.redraw(<SwarmRecordView hostId="h_near" swarmId={value.id} />);
+		await waitFor(() => expect(screen.queryByRole("button", { name: "Use goal again" })).not.toBeInTheDocument());
 	});
 
 	it("keeps what it read when the computer goes offline, and holds Open chat", async () => {

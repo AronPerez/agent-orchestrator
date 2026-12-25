@@ -9209,6 +9209,8 @@
 	"swarms.couldNotStart": "{{name}} başlatılamadı.",
 	"swarms.reply": "Proje orkestratörünün yanıtı",
 	"swarms.fileUnavailable": "Dosya kullanılamıyor",
+	"swarms.useAgain": "Hedefi yeniden kullan",
+	"swarms.stillRunning": "Çalışma hâlâ sürüyor",
 	"swarms.viewDiff": "Diff'i göster",
 	"swarms.reused": "Yeniden kullanıldı",
 	"swarms.stillWorking": "Hâlâ çalışıyor",

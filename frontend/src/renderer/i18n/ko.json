@@ -9243,6 +9243,8 @@
 	"swarms.couldNotStart": "{{name}}을(를) 시작하지 못했습니다.",
 	"swarms.reply": "프로젝트 오케스트레이터의 답변",
 	"swarms.fileUnavailable": "파일을 사용할 수 없음",
+	"swarms.useAgain": "목표 다시 사용",
+	"swarms.stillRunning": "작업이 아직 실행 중입니다",
 	"swarms.viewDiff": "diff 보기",
 	"swarms.reused": "재사용됨",
 	"swarms.stillWorking": "아직 작업 중",

@@ -9537,6 +9537,8 @@
 	"swarms.couldNotStart": "{{name}} n’a pas pu démarrer.",
 	"swarms.reply": "Réponse de l’orchestrateur du projet",
 	"swarms.fileUnavailable": "Fichier indisponible",
+	"swarms.useAgain": "Réutiliser l’objectif",
+	"swarms.stillRunning": "Le travail est toujours en cours",
 	"swarms.viewDiff": "Voir le diff",
 	"swarms.reused": "Réutilisé",
 	"swarms.stillWorking": "Toujours en cours",

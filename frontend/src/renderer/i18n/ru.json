@@ -9803,6 +9803,8 @@
 	"swarms.couldNotStart": "Не удалось запустить {{name}}.",
 	"swarms.reply": "Ответ оркестратора проекта",
 	"swarms.fileUnavailable": "Файл недоступен",
+	"swarms.useAgain": "Использовать цель снова",
+	"swarms.stillRunning": "Работа ещё идёт",
 	"swarms.viewDiff": "Показать diff",
 	"swarms.reused": "Использован повторно",
 	"swarms.stillWorking": "Всё ещё в работе",

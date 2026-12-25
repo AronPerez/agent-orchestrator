@@ -9225,6 +9225,8 @@
 	"swarms.couldNotStart": "{{name}} 未能启动。",
 	"swarms.reply": "项目编排器的回复",
 	"swarms.fileUnavailable": "文件不可用",
+	"swarms.useAgain": "再次使用目标",
+	"swarms.stillRunning": "工作仍在进行中",
 	"swarms.viewDiff": "查看差异",
 	"swarms.reused": "复用",
 	"swarms.stillWorking": "仍在运行",

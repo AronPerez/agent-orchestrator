@@ -9216,6 +9216,8 @@
 	"swarms.couldNotStart": "{{name}} couldn’t start.",
 	"swarms.reply": "Project orchestrator’s reply",
 	"swarms.fileUnavailable": "File unavailable",
+	"swarms.useAgain": "Use goal again",
+	"swarms.stillRunning": "Work is still running",
 	"swarms.viewDiff": "View diff",
 	"swarms.reused": "Reused",
 	"swarms.stillWorking": "Still working",

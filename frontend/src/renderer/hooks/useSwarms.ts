@@ -234,9 +234,8 @@ export function useSwarmRecord(swarmId: string, hostId: HostId | undefined) {
 
 const goalKey = (goal: string) => recordedGoal(goal).text.trim().toLowerCase().replace(/\s+/g, " ");
 
-/** For an ended swarm, one still open with the same goal in the same project. */
-export function useActiveRepeat({ swarm, hostId, offline }: SwarmEntry): Swarm | undefined {
-	const wanted = !offline && swarm.state !== "open";
+/** Finds a swarm still open in a project with the same goal. Reads nothing until it is wanted. */
+export function useOpenRepeats(hostId: HostId | undefined, wanted: boolean): (projectId: string, goal: string) => Swarm | undefined {
 	// The same read as the list of open swarms, so the two share it.
 	const open = useQuery({
 		queryKey: listKey(hostId, "open", "", true),
@@ -246,8 +245,16 @@ export function useActiveRepeat({ swarm, hostId, offline }: SwarmEntry): Swarm |
 		gcTime: KEEP_MS,
 		refetchInterval: IDLE_POLL_MS,
 	});
-	const goal = goalKey(swarm.goal);
-	return wanted ? open.data?.swarms.find((other) => other.state === "open" && other.projectId === swarm.projectId && goalKey(other.goal) === goal) : undefined;
+	return (projectId, goal) => {
+		if (!wanted) return undefined;
+		const key = goalKey(goal);
+		return open.data?.swarms.find((other) => other.state === "open" && other.projectId === projectId && goalKey(other.goal) === key);
+	};
+}
+
+/** For an ended swarm, one still open with the same goal in the same project. */
+export function useActiveRepeat({ swarm, hostId, offline }: SwarmEntry): Swarm | undefined {
+	return useOpenRepeats(hostId, !offline && swarm.state !== "open")(swarm.projectId, swarm.goal);
 }
 
 /** Each computer's sessions and project names, for what a record only names by id. */
@@ -275,6 +282,7 @@ export function useSwarmSessions() {
 			sessionsOf: (hostId: HostId | undefined) => sessions.get(hostId ?? LOCAL_HOST) ?? none,
 			/** A removed project has only its id left. */
 			projectName: (swarm: Swarm, hostId: HostId | undefined) => projects.get(sessionUiKey(swarm.projectId, hostId)) ?? swarm.projectId,
+			hasProject: (swarm: Swarm, hostId: HostId | undefined) => projects.has(sessionUiKey(swarm.projectId, hostId)),
 		};
 	}, [local, remote]);
 }
