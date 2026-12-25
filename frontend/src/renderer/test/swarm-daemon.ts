@@ -43,6 +43,10 @@ export type SwarmDaemon = {
 	onSend?: () => void;
 	/** Answers the held send; set while one is held. */
 	answer?: () => void;
+	/** The workers the service suggests; unset, it cannot be asked. */
+	suggestions?: Array<{ agent: string; task: string }>;
+	/** A suggestion run waits for `answer`. */
+	holdSuggestions?: boolean;
 	/** The task route's reply, and the refusal an older service gives instead. */
 	task: { status: string; reason: string; sessionIds: string[] };
 	taskRefusal?: { status: number; code: string };
@@ -51,7 +55,7 @@ export type SwarmDaemon = {
 export function resetSwarmDaemon(daemon: SwarmDaemon) {
 	Object.assign(daemon, {
 		calls: [], chats: {}, records: {}, swarms: [], recordRoute: "ok", feed: undefined, onRecordRead: undefined, staged: 0, stagedName: "new", activities: {}, turns: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, holdSpawn: false, stageFails: false, holdTask: false, unreadable: [], terminated: [],
-		capabilities: [], send: "accept", onSend: undefined, answer: undefined,
+		capabilities: [], send: "accept", onSend: undefined, answer: undefined, suggestions: undefined, holdSuggestions: false,
 		task: { status: "running", reason: "", sessionIds: ["orch-1"] }, taskRefusal: undefined,
 	} satisfies { [K in keyof Required<SwarmDaemon>]: SwarmDaemon[K] });
 }
@@ -109,6 +113,10 @@ export function swarmClient(daemon: SwarmDaemon) {
 				return { data: { paths: files.map(() => `.ao/attachments/${daemon.stagedName}-${++daemon.staged}.png`) }, response: { status: 200 } };
 			}
 			if (path === "/api/v1/sessions/{sessionId}/attachments/leases") return { data: { missing: [] }, response: { status: 200 } };
+			if (path === "/api/v1/projects/{id}/worker-suggestions") {
+				if (daemon.holdSuggestions) await new Promise<void>((resolve) => { daemon.answer = resolve; });
+				return { data: { workers: daemon.suggestions ?? [] }, response: { status: 200 } };
+			}
 			daemon.onSend?.();
 			const behaviour = daemon.send;
 			if (behaviour === "hold") await new Promise<void>((resolve, reject) => {

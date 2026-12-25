@@ -27,6 +27,8 @@ export interface ChatLoginBandProps {
 	error?: string;
 	/** No login has taken yet: a send says only that it is sending, and a failed one keeps Log in on offer. */
 	signedOut?: boolean;
+	/** No message was refused, so the signed-out band says only that and offers the login. */
+	nothingToResend?: boolean;
 }
 
 /**
@@ -34,7 +36,7 @@ export interface ChatLoginBandProps {
  * and what to do about it, then how the login is going. It sits where the user was
  * about to write, so the timeline keeps only a quiet line under the message.
  */
-export function ChatLoginBand({ harness, agent, host, state, queued, onLogin, onSendAgain, error, signedOut }: ChatLoginBandProps) {
+export function ChatLoginBand({ harness, agent, host, state, queued, onLogin, onSendAgain, error, signedOut, nothingToResend }: ChatLoginBandProps) {
 	const { t } = useTranslation();
 	let mark;
 	let title: string;
@@ -81,7 +83,7 @@ export function ChatLoginBand({ harness, agent, host, state, queued, onLogin, on
 	} else {
 		mark = <AgentAvatar provider={harness} decorative className="size-4 shrink-0" />;
 		title = host ? t("chat.login.signedOutOnHost", { agent, host }) : t("chat.login.signedOut", { agent });
-		detail = queued ? t("chat.login.sendsOnceIn") : t("chat.login.sendAgainOnceIn");
+		detail = nothingToResend ? undefined : queued ? t("chat.login.sendsOnceIn") : t("chat.login.sendAgainOnceIn");
 		// A login fixed before the daemon looks again (a terminal, a token that
 		// refreshed) is sent from here, without a trip through the Harness page.
 		action = (

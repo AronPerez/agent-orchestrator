@@ -80,6 +80,7 @@ import { ComposerMenuRow, ModePill } from "./TurnSettingsBar";
 import { ComposerErrorNotice } from "./AgentSwitchPicker";
 import { StaysInDraft, type DraftNote } from "../swarm/StaysInDraft";
 import { SwarmBoxContext, SwarmModeContext, type SwarmBox } from "../swarm/SwarmBoxContext";
+import { noteSwarmGoal, stopSuggesting } from "../swarm/worker-suggestions";
 import { ArtifactMenuEntry, ArtifactMenuLoading, type ArtifactFileReader } from "./ComposerArtifactEntry";
 import { LazyChunkBoundary } from "../LazyChunkBoundary";
 import type { ArtifactRow } from "../../lib/artifacts";
@@ -961,6 +962,16 @@ export const ChatComposer = memo(function ChatComposer({
 	// The DOM event is the source of truth while React catches up with the draft
 	// transition. This keeps Enter-after-fast-typing from observing stale state.
 	const textRef = useRef("");
+	// While Swarm is on, the box's text is the goal that workers are suggested for.
+	const swarmGoalBox = useRef<string | undefined>(undefined);
+	const noteGoal = useCallback(() => {
+		if (swarmGoalBox.current) noteSwarmGoal(swarmGoalBox.current, textRef.current);
+	}, []);
+	// A box taken away, as for a queued message's edit, has no Stop, so its run ends.
+	// Read as it leaves, so that it names the draft the box last showed.
+	useEffect(() => () => {
+		if (swarmGoalBox.current) stopSuggesting(swarmGoalBox.current);
+	}, []);
 	/**
 	 * What Enter does while the agent is working.
 	 *
@@ -1287,7 +1298,8 @@ export const ChatComposer = memo(function ChatComposer({
 		}
 		cancelPendingDraftPersist();
 		persistComposerTextForScope(draftScope, text, true, mountedRef.current);
-	}, [cancelPendingDraftPersist, draftScope, persistComposerTextForScope]);
+		noteGoal();
+	}, [cancelPendingDraftPersist, draftScope, noteGoal, persistComposerTextForScope]);
 	const onEditorBlur = useCallback(() => flushPendingDraftPersist(true, false), [flushPendingDraftPersist]);
 	useLayoutEffect(() => {
 		mountedRef.current = true;
@@ -1884,6 +1896,7 @@ export const ChatComposer = memo(function ChatComposer({
 	const swarmSends = Boolean(swarm?.on) && !savingQueuedEdit && !queuedEditRecovery && !durableDelivery;
 	// The box shows Swarm mode, except while it holds a queued message being edited.
 	const swarmOn = Boolean(swarm?.on) && !editingQueuedTurnId;
+	swarmGoalBox.current = swarmOn ? draftSessionId : undefined;
 	// What the chip holds can be sent on its own, but is not a draft: Stop, Continue and steering stay as they are.
 	const contextOnly = contextSendable && !savingQueuedEdit;
 	const acceptedMutationWaiting = Boolean(
@@ -2848,6 +2861,7 @@ export const ChatComposer = memo(function ChatComposer({
 		if (historyBrowse.current && snapshot.text !== historyBrowse.current.shown) historyBrowse.current = null;
 		const previousText = textRef.current;
 		textRef.current = snapshot.text;
+		noteGoal();
 		// A real draft erased by hand (not cleared by a send, not a recalled message) was given up on.
 		const trimmed = snapshot.text.trim();
 		if (submitInFlight.current || historyBrowse.current) {
@@ -2889,7 +2903,7 @@ export const ChatComposer = memo(function ChatComposer({
 			dismissedKeyRef.current = null;
 			setDismissedKey(null);
 		}
-	}, [draftScopeKey, onDraftInput, onQueuedDraftChange, optimisticSend, scheduleDraftPersist]);
+	}, [draftScopeKey, noteGoal, onDraftInput, onQueuedDraftChange, optimisticSend, scheduleDraftPersist]);
 	// A walk holds one branch's prompts. Once another branch or conversation is
 	// active they are abandoned history, so put the user's own draft back.
 	const walkedScope = useRef(sentMessagesScope);
@@ -2973,6 +2987,10 @@ export const ChatComposer = memo(function ChatComposer({
 		}),
 		[takeSent, putBack, draftScope, fileAttachments.getAttachments, fileAttachments.hasPendingReads, fileAttachments.preparing, flushPendingDraftPersist, focusEditor, hasDraft, onEditorChange, persistComposerText, setHeldSubmit],
 	);
+
+	// A restored or switched-to draft, which no key press reports. Declared after
+	// the effects that load a draft, so that its text is there to read.
+	useEffect(noteGoal, [noteGoal, swarmOn, draftSessionId, hasText]);
 
 	const mentionFromAddMenu = useRef(false);
 	const startMention = useCallback(() => {
@@ -4409,6 +4427,7 @@ export const ChatComposer = memo(function ChatComposer({
 					{notice}
 					{swarm?.error ? <ComposerErrorNotice title={t("chat.unsent.label")} message={swarm.error} onDismiss={swarm.dismissError} /> : null}
 					{swarm?.limit}
+					{swarm?.suggestionNotice}
 				</div>
 				{form}
 			</div>

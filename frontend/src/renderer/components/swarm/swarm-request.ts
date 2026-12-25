@@ -12,7 +12,8 @@ import { proseBesideImages, withAttachmentReferences } from "../chat/messageAtta
 // A swarm is one goal message to the project's orchestrator. This module owns
 // that message: what it says, that it starts one swarm only, and what is known about it.
 
-export type SwarmWorker = { agent: string; task: string };
+/** `suggested` marks a row the service proposed that the person has not touched. */
+export type SwarmWorker = { agent: string; task: string; suggested?: true };
 
 /** A file in the message box. `path` is how the goal text names it today. */
 export type SwarmFile = { path?: string; mimeType: string; read: () => Promise<OutgoingAttachment> };
@@ -25,6 +26,8 @@ export type SwarmStart = {
 	/** The writing box's text at this press: the goal. */
 	draftText: string;
 	workers: SwarmWorker[];
+	/** What those rows were last suggested for, put back with them. */
+	suggestedFor?: string;
 	files: SwarmFile[];
 	/** The box's own staged files, put back if nothing is sent. */
 	boxFiles?: ChatDraftAttachment[];
@@ -50,6 +53,7 @@ export type SwarmRequest = {
 	createdAt: string;
 	draftText: string;
 	workers: SwarmWorker[];
+	suggestedFor?: string;
 	boxFiles: ChatDraftAttachment[];
 	boxSessionId?: string;
 	afterSequence?: number;
@@ -101,6 +105,8 @@ type SwarmState = {
 	on: Record<string, true>;
 	/** Each box's requested workers, by its draft's id, kept the same way. */
 	workers: Record<string, SwarmWorker[]>;
+	/** By draft id, the project and goal its rows were last suggested for, kept the same way. */
+	suggestedFor: Record<string, string>;
 	/**
 	 * By a chat's UI key, the goal started there in this window whose first worker
 	 * is still to come, when the panel opens by itself. Never saved.
@@ -116,6 +122,7 @@ type SwarmState = {
 const STORAGE_KEY = "ao.newTask.swarm.v1";
 const ON_STORAGE_KEY = "ao.swarm.on.v1";
 const WORKERS_STORAGE_KEY = "ao.swarm.workers.v1";
+const SUGGESTED_FOR_STORAGE_KEY = "ao.swarm.goals.v1";
 export const SWARM_UNDO_MS = 5000;
 const SEND_ANSWER_TIMEOUT_MS = 60_000;
 // Images travel inside the request, which takes far longer to upload over a slow link.
@@ -178,6 +185,12 @@ function loadWorkers(): Record<string, SwarmWorker[]> {
 		Array.isArray(entry[1]) && entry[1].every((worker) => typeof worker?.agent === "string" && typeof worker.task === "string")));
 }
 
+function loadSuggestedFor(): Record<string, string> {
+	const stored = readJson(SUGGESTED_FOR_STORAGE_KEY);
+	if (!stored || typeof stored !== "object") return {};
+	return Object.fromEntries(Object.entries(stored).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+}
+
 export const useSwarmStore = create<SwarmState>(() => ({
 	requests: loadRequests(),
 	busy: {},
@@ -186,6 +199,7 @@ export const useSwarmStore = create<SwarmState>(() => ({
 	discarded: {},
 	on: loadOn(),
 	workers: loadWorkers(),
+	suggestedFor: loadSuggestedFor(),
 	awaited: {},
 	chosen: {},
 }));
@@ -215,6 +229,12 @@ export function setSwarmOn(draftId: string, value: boolean) {
 export function setSwarmWorkers(draftId: string, workers: SwarmWorker[]) {
 	setEntry("workers", draftId, workers.length > 0 ? workers : undefined);
 	writeJson(WORKERS_STORAGE_KEY, useSwarmStore.getState().workers);
+}
+
+export function setSwarmSuggestedFor(draftId: string, key: string | undefined) {
+	if (useSwarmStore.getState().suggestedFor[draftId] === key) return;
+	setEntry("suggestedFor", draftId, key);
+	writeJson(SUGGESTED_FOR_STORAGE_KEY, useSwarmStore.getState().suggestedFor);
 }
 
 /** Stores one request over what is stored now, so that another window's stay. Reports whether it would survive a restart. */
@@ -395,6 +415,7 @@ export async function startSwarm(start: SwarmStart): Promise<SwarmStartResult> {
 		createdAt: new Date().toISOString(),
 		draftText: start.draftText,
 		workers: start.workers,
+		...(start.suggestedFor === undefined ? {} : { suggestedFor: start.suggestedFor }),
 		boxFiles: start.boxFiles ?? [],
 		// A file with no path has no saved copy.
 		...(start.files.some((file) => !file.path) ? { unsavedFiles: true as const } : {}),

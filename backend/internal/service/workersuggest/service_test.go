@@ -196,7 +196,6 @@ func TestSuggestReadsTheAnswerStrictly(t *testing.T) {
 		{"control characters are removed", list(row("codex", "Fix\x1b[31m the\x00\n\ttest\u202e now")), []Worker{{Agent: "codex", Task: "Fix[31m the test now"}}},
 		{"long tasks are cut", list(row("codex", strings.Repeat("é", maxTaskRunes+9))), []Worker{{Agent: "codex", Task: strings.Repeat("é", maxTaskRunes)}}},
 		{"rows are capped", list(many...), kept},
-		{"no workers", `{"workers":[]}`, []Worker{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			planner := &fakePlanner{harness: domain.HarnessClaudeCode, run: answer(tt.raw)}
@@ -220,6 +219,35 @@ func TestSuggestReadsTheAnswerStrictly(t *testing.T) {
 			planner := &fakePlanner{harness: domain.HarnessClaudeCode, run: answer(raw)}
 			got, err := newService(planner).Suggest(context.Background(), "mer", "goal")
 			if got != nil || code(err) != "WORKER_SUGGESTIONS_UNREADABLE" || strings.Contains(err.Error(), "secret-marker") {
+				t.Fatalf("Suggest = %#v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestSuggestAsksForAtLeastOneWorker(t *testing.T) {
+	planner := &fakePlanner{harness: domain.HarnessClaudeCode, run: answer(oneWorker)}
+	if _, err := newService(planner).Suggest(context.Background(), "mer", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	const want = "Propose at least one worker, as few as the goal needs, never more than 8."
+	if !strings.Contains(planner.systems[0], want) {
+		t.Fatalf("system = %q, want it to say %q", planner.systems[0], want)
+	}
+}
+
+// A reply that leaves no worker to show is a failed run, not an empty answer.
+func TestSuggestFailsWhenNoWorkerIsLeft(t *testing.T) {
+	for name, raw := range map[string]string{
+		"an empty list":                   `{"workers":[]}`,
+		"only agents that are not listed": `{"workers":[{"agent":"gemini","task":"a"},{"agent":"cursor","task":"b"},{"agent":"kimi","task":"c"}]}`,
+		"only tasks with no text":         `{"workers":[{"agent":"codex","task":" \n "},{"agent":"claude-code","task":""}]}`,
+		"a mix of both":                   `{"workers":[{"agent":"gemini","task":"a"},{"agent":"codex","task":""}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			planner := &fakePlanner{harness: domain.HarnessClaudeCode, run: answer(raw)}
+			got, err := newService(planner).Suggest(context.Background(), "mer", "goal")
+			if got != nil || code(err) != "WORKER_SUGGESTIONS_FAILED" {
 				t.Fatalf("Suggest = %#v, %v", got, err)
 			}
 		})
