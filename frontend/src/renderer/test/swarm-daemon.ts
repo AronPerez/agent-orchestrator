@@ -14,6 +14,8 @@ export type SwarmDaemon = {
 	orchestratorId: string;
 	spawnFails: boolean;
 	stageFails: boolean;
+	/** The task route has not answered yet. */
+	holdTask: boolean;
 	/** Reads that fail, as "chat:<session>" or "session:<session>". */
 	unreadable: string[];
 	terminated: string[];
@@ -29,7 +31,7 @@ export type SwarmDaemon = {
 
 export function resetSwarmDaemon(daemon: SwarmDaemon) {
 	Object.assign(daemon, {
-		calls: [], chats: {}, activities: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, stageFails: false, unreadable: [], terminated: [],
+		calls: [], chats: {}, activities: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, stageFails: false, holdTask: false, unreadable: [], terminated: [],
 		capabilities: [], send: "accept", onSend: undefined, answer: undefined,
 		task: { status: "running", reason: "", sessionIds: ["orch-1"] }, taskRefusal: undefined,
 	} satisfies { [K in keyof Required<SwarmDaemon>]: SwarmDaemon[K] });
@@ -45,6 +47,7 @@ export function swarmClient(daemon: SwarmDaemon) {
 			const sessionId = options.params?.path?.sessionId ?? "";
 			daemon.calls.push({ method: "GET", path, sessionId });
 			if (path === "/api/v1/sessions/{sessionId}/task") {
+				if (daemon.holdTask) await new Promise<never>(() => undefined);
 				const refusal = daemon.taskRefusal;
 				if (refusal) return { error: { code: refusal.code, message: refusal.code }, response: { status: refusal.status } };
 				if (!sessionId.startsWith("orch-")) return { error: { code: "SESSION_NOT_FOUND", message: "session not found" }, response: { status: 404 } };

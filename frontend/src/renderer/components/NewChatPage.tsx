@@ -806,7 +806,8 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	pendingRef.current = pending;
 	// A swarm hands the goal to the project's orchestrator instead of starting one worker.
 	const { box: swarmBox } = useNewTaskSwarm({
-		enabled: takesGoal && !frozen,
+		enabled: takesGoal,
+		paused: frozen,
 		hostId,
 		projectId,
 		preparing: attachmentsPreparing,

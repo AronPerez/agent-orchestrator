@@ -1,13 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef, useState } from "react";
+import { createRef, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setApiBaseUrl } from "../../lib/api-client";
-import { newChatDraftScope, readChatSessionDraft, writeChatAttachments, writeChatComposerText } from "../../lib/chat-drafts";
+import { chatDraftScopeKey, newChatDraftScope, readChatSessionDraft, writeChatAttachments, writeChatComposerText } from "../../lib/chat-drafts";
 import { resetSwarmDaemon, swarmSends, type SwarmDaemon } from "../../test/swarm-daemon";
 import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
-import type { ChatComposerHandle } from "../chat/ChatComposer";
+import { ChatComposer, type ChatComposerHandle } from "../chat/ChatComposer";
+import { TooltipProvider } from "../ui/tooltip";
+import { purgeFileAttachments, type FileAttachmentPayload } from "../../hooks/useFileAttachments";
+import { SwarmBoxContext } from "./SwarmBoxContext";
 import { OptionMenu, OptionMenuContent, OptionMenuTrigger } from "../ui/option-menu";
 import { useSwarmStore } from "./swarm-request";
 import { useNewTaskSwarm } from "./NewTaskSwarm";
@@ -23,6 +26,8 @@ const h = vi.hoisted(() => ({
 	unsaved: false,
 	preparing: false,
 	enabled: true,
+	/** A start of the page's own is on its way. */
+	paused: false,
 	held: [] as Array<{ mimeType: string; data: string; name?: string }>,
 }));
 
@@ -55,12 +60,16 @@ function Harness() {
 		ref.current = {
 			hasUnsavedText: () => h.unsaved, hasPendingAttachments: () => h.filesPending, focus: vi.fn(), isEmpty: () => false, takeDraft: () => undefined,
 			setDraft: (next: string) => writeChatComposerText(draftScope, next),
+			clearSent: (sent: string) => {
+				if (readChatSessionDraft(draftScope).composer.text === sent) writeChatComposerText(draftScope, "");
+				return true;
+			},
 		};
 		return ref;
 	});
 	const { box } = useNewTaskSwarm({
 		enabled: h.enabled, hostId: undefined, projectId: "proj-1", preparing: h.preparing,
-		composerRef, draftScope, heldAttachments: h.held, stagedFrom: { origin: h.stagedFrom.origin, sessionId: h.stagedFrom.sessionId },
+		composerRef, draftScope, heldAttachments: h.held, stagedFrom: { origin: h.stagedFrom.origin, sessionId: h.stagedFrom.sessionId }, paused: h.paused,
 	});
 	// The message box draws these; here they stand on their own.
 	return (
@@ -117,6 +126,7 @@ beforeEach(() => {
 	h.unsaved = false;
 	h.preparing = false;
 	h.enabled = true;
+	h.paused = false;
 	h.held = [];
 	writeChatAttachments(draftScope, []);
 	writeChatComposerText(draftScope, GOAL);
@@ -145,6 +155,15 @@ describe("where Start swarm is offered", () => {
 		await openMenu(user);
 
 		expect(swarmRow()).not.toBeInTheDocument();
+	});
+
+	it("stays in the menu, disabled, while the page's own start is on its way", async () => {
+		h.paused = true;
+		const { user } = renderPage();
+
+		await openMenu(user);
+
+		expect(await screen.findByRole("menuitem", { name: /^Start swarm/ })).toHaveAttribute("aria-disabled", "true");
 	});
 
 	it("is not on where the project takes no swarm, whatever the box last had", async () => {
@@ -318,5 +337,70 @@ describe("files staged on the New task page", () => {
 
 		await waitFor(() => expect(staged()).toEqual([{ mimeType: "application/octet-stream", uploadId: "upload-1" }]));
 		expect(uploaded).toEqual([size]);
+	});
+});
+
+/** The real message box, as New task holds it before a session is prepared: a file added here stays in the box. */
+function Box() {
+	const composerRef = useRef<ChatComposerHandle | null>(null);
+	const [held, setHeld] = useState<FileAttachmentPayload[]>([]);
+	// As the page does: a draft written from outside the box redraws it.
+	const revision = useUiStore((state) => state.newChatDraftRevision);
+	const { box } = useNewTaskSwarm({
+		enabled: true, hostId: undefined, projectId: "proj-1", preparing: false, paused: false,
+		composerRef, draftScope, heldAttachments: held, stagedFrom: { origin: h.stagedFrom.origin, sessionId: h.stagedFrom.sessionId },
+	});
+	return (
+		<SwarmBoxContext.Provider value={box}>
+			<ChatComposer key={revision} draftSessionId={draftScope.sessionId} draftSessionIncarnation={draftScope.incarnation} holdAttachments onHeldAttachmentsChange={setHeld} focusRef={composerRef} onSend={vi.fn()} />
+		</SwarmBoxContext.Provider>
+	);
+}
+
+describe("the files in New task's box after a swarm", () => {
+	beforeEach(() => {
+		purgeFileAttachments(chatDraftScopeKey(draftScope));
+		useSwarmStore.setState({ on: { [draftScope.sessionId]: true } });
+	});
+	afterEach(() => {
+		setApiBaseUrl(null);
+		vi.unstubAllGlobals();
+	});
+
+	function renderBox() {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		render(<QueryClientProvider client={client}><TooltipProvider><Box /></TooltipProvider></QueryClientProvider>);
+		return { user: userEvent.setup() };
+	}
+	const attach = (name: string) =>
+		fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File([name], name, { type: "text/plain" })] } });
+	const tile = (name: string) => screen.queryByRole("button", { name: `Remove ${name}` });
+
+	it.each([
+		["the text is as it was sent", undefined],
+		["the text was rewritten meanwhile", "Add a search box."],
+	])("takes out the files that were sent and keeps one added after Send, when %s", async (_name, rewritten) => {
+		h.stagedFrom = { origin: "http://127.0.0.1:3001", sessionId: "prep-1" };
+		vi.stubGlobal("fetch", vi.fn(async () => new Response("staged")));
+		writeChatAttachments(draftScope, [{ id: "file-1", path: ".ao/attachments/staged.txt", name: "staged.txt", mimeType: "text/plain", bytes: 6 }]);
+		h.daemon.send = "hold";
+		const { user } = renderBox();
+		attach("held.txt");
+		await waitFor(() => expect(tile("held.txt")).toBeInTheDocument());
+
+		await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
+		await user.click(screen.getByRole("button", { name: "Send message" }));
+		await waitFor(() => expect(h.daemon.answer).toBeDefined());
+		if (rewritten) writeChatComposerText(draftScope, rewritten);
+		attach("later.txt");
+		await waitFor(() => expect(tile("later.txt")).toBeInTheDocument());
+		await act(async () => h.daemon.answer!());
+
+		await waitFor(() => expect(useSwarmStore.getState().requests).toEqual({}));
+		expect(h.daemon.calls.find((call) => call.path === "/api/v1/sessions/{sessionId}/attachments")?.body?.attachments).toHaveLength(2);
+		await waitFor(() => expect(tile("held.txt")).not.toBeInTheDocument());
+		expect(tile("staged.txt")).not.toBeInTheDocument();
+		expect(tile("later.txt")).toBeInTheDocument();
+		expect(boxText()).toBe(rewritten ?? "");
 	});
 });

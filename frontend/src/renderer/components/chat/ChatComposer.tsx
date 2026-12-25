@@ -457,12 +457,14 @@ export type ChatComposerHandle = {
 	isEmpty(): boolean;
 	/** Files still being read or prepared, which land in the draft once done. */
 	hasPendingAttachments?(): boolean;
+	/** The files in the box now. */
+	fileIds?(): string[];
 	/**
 	 * Takes out of the box what was sent from somewhere other than Send: the text
-	 * if it is unchanged, and the files at these paths. False while the box cannot
+	 * if it is unchanged, and these files. False while the box cannot
 	 * be read, so the caller asks again.
 	 */
-	clearSent?(text: string, paths: readonly string[]): boolean;
+	clearSent?(text: string, fileIds: readonly string[]): boolean;
 	/** Replaces the draft with text, saved like typed input, and focuses the editor. */
 	setDraft(text: string): void;
 	/**
@@ -2867,14 +2869,14 @@ export const ChatComposer = memo(function ChatComposer({
 		const snapshot = editor.current?.getSnapshot();
 		if (snapshot) onEditorChange(snapshot);
 	}, [onEditorChange, sentMessagesScope]);
-	const clearSent = useLatestCallback((sent: string, paths: readonly string[]): boolean => {
+	const clearSent = useLatestCallback((sent: string, fileIds: readonly string[]): boolean => {
 		// A queued or recalled message, or a send still settling, holds the box.
 		if (!draftScope || editingQueuedTurnId || historyBrowse.current || composerMutation.pending || durableDelivery) return false;
 		flushPendingDraftPersist();
 		const saved = readChatSessionDraft(draftScope).composer;
-		const taken = stripAttachments.filter(({ path }) => path !== undefined && paths.includes(path));
+		const taken = stripAttachments.filter(({ file }) => fileIds.includes(file.id));
 		// A saved file with no tile yet would be left behind.
-		if (saved.attachments.some(({ path }) => paths.includes(path) && !taken.some((entry) => entry.path === path))) return false;
+		if (saved.attachments.some(({ id }) => fileIds.includes(id) && !taken.some((entry) => entry.file.id === id))) return false;
 		const unchanged = Boolean(sent) && saved.text === sent;
 		if (unchanged) {
 			editor.current?.setText("", "end", [], { preserveFocus: true });
@@ -2883,7 +2885,7 @@ export const ChatComposer = memo(function ChatComposer({
 			flushPendingDraftPersist();
 		}
 		// A file a rewritten message still names stays with it.
-		const gone = taken.filter(({ path }) => unchanged || !saved.text.includes(path!));
+		const gone = taken.filter(({ path }) => unchanged || !path || !saved.text.includes(path));
 		if (gone.length > 0) dropStripFiles(gone);
 		return true;
 	});
@@ -2898,6 +2900,7 @@ export const ChatComposer = memo(function ChatComposer({
 			},
 			isEmpty: () => !hasDraft,
 			hasPendingAttachments: () => fileAttachments.preparing || fileAttachments.hasPendingReads(),
+			fileIds: () => fileAttachments.getAttachments().map(({ id }) => id),
 			clearSent,
 			setDraft: (text: string) => {
 				editor.current?.setText(text);
@@ -2920,7 +2923,7 @@ export const ChatComposer = memo(function ChatComposer({
 				return { text, send: held?.text === text };
 			},
 		}),
-		[clearSent, draftScope, fileAttachments.hasPendingReads, fileAttachments.preparing, flushPendingDraftPersist, focusEditor, hasDraft, onEditorChange, persistComposerText, setHeldSubmit],
+		[clearSent, draftScope, fileAttachments.getAttachments, fileAttachments.hasPendingReads, fileAttachments.preparing, flushPendingDraftPersist, focusEditor, hasDraft, onEditorChange, persistComposerText, setHeldSubmit],
 	);
 
 	const mentionFromAddMenu = useRef(false);

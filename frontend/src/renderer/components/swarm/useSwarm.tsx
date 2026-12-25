@@ -16,18 +16,21 @@ import { attachmentURL } from "../chat/messageAttachments";
 import { StartSwarmMenuItem } from "./StartSwarmMenuItem";
 import type { SwarmBox } from "./SwarmBoxContext";
 import { SwarmNotice } from "./SwarmNotice";
-import { checkSwarm, dropSwarmRequest, setSwarmOn, setSwarmPlan, startSwarm, useSwarmStore, type SwarmCheckResult, type SwarmFile, type SwarmWorker } from "./swarm-request";
+import { checkSwarm, dropSwarmRequest, forgetSwarmRequest, setSwarmOn, setSwarmPlan, startSwarm, useSwarmStore, type SwarmCheckResult, type SwarmFile, type SwarmWorker } from "./swarm-request";
 import { useSwarmAvailability } from "./useSwarmAvailability";
 
 const NO_WORKERS: SwarmWorker[] = [];
+const BOX_RETRY_MS = 200;
 
 /** One message box's swarm: its Swarm mode and the send. */
-export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId, composerRef, draftScope, heldAttachments, stagedFrom, preparing }: {
+export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId, composerRef, draftScope, heldAttachments, stagedFrom, preparing, paused }: {
 	requestKey: string;
 	/** The chat asking; absent on New task. */
 	sourceSessionId?: string;
-	/** Whether this box takes swarms. */
+	/** Whether this box can ever take a swarm. */
 	shown: boolean;
+	/** It cannot just now: Start swarm stays, disabled, and Send does nothing with Swarm on. */
+	paused?: boolean;
 	hostId?: string;
 	projectId: string;
 	composerRef: RefObject<ChatComposerHandle | null>;
@@ -50,8 +53,8 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	const orchestrator = findProjectOrchestrator(workspaces, projectId);
 	const draftId = draftScope.sessionId;
 	const on = useSwarmStore((state) => Boolean(state.on[draftId])) && shown;
-	const available = useSwarmAvailability({
-		enabled: shown && !request && !sending,
+	const availability = useSwarmAvailability({
+		enabled: shown,
 		hostId,
 		projectId,
 		orchestrator,
@@ -69,6 +72,19 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	useEffect(() => {
 		if (confirmedId) setSwarmOn(draftId, false);
 	}, [confirmedId, draftId]);
+
+	// What was sent leaves the box, and the request is done with. The box may be
+	// holding a recalled or queued message just then, and leaves it without drawing
+	// this again.
+	useEffect(() => {
+		if (!confirmed) return;
+		const clear = () => {
+			if (composerRef.current?.clearSent?.(confirmed.draftText, confirmed.boxFileIds ?? [])) forgetSwarmRequest(requestKey);
+		};
+		clear();
+		const timer = window.setInterval(clear, BOX_RETRY_MS);
+		return () => window.clearInterval(timer);
+	}, [composerRef, confirmed, requestKey]);
 
 	const stagedFile = (attachment: ChatDraftAttachment): SwarmFile => ({
 		path: attachment.path,
@@ -105,6 +121,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 			sessionId: sourceSessionId,
 			goal: draft.text,
 			draftText: draft.text,
+			boxFileIds: [...draft.attachments.map(({ id }) => id), ...(composerRef.current?.fileIds?.() ?? [])],
 			workers: useSwarmStore.getState().plans[requestKey]?.workers ?? NO_WORKERS,
 			files: [
 				...draft.attachments.map(stagedFile),
@@ -138,10 +155,13 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		? unanswered?.orchestratorId
 		: orchestrator?.id;
 
-	const toggleRow = on || available || (shown && Boolean(sending || request));
+	// Out, or unanswered and not known to be lost.
+	const pending = Boolean(sending || (request && checkResult !== "missing"));
+	const toggleRow = on || (shown && availability !== "never");
+	const waiting = Boolean(paused || pending || availability === "loading");
 	const menuItem = useMemo(
-		() => (toggleRow ? <StartSwarmMenuItem on={on} onSelect={toggle} /> : undefined),
-		[toggleRow, on, toggle],
+		() => (toggleRow ? <StartSwarmMenuItem on={on} disabled={waiting} onSelect={toggle} /> : undefined),
+		[toggleRow, on, waiting, toggle],
 	);
 
 	const error = on && !sending && !request ? plan?.error : undefined;
@@ -164,11 +184,11 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		[sendingNow, unansweredId, error, checkResult, checking, openable, requestKey, check, goToSession],
 	);
 
-	const blocked = Boolean(preparing || sending || (request && checkResult !== "missing"));
+	const blocked = Boolean(preparing || paused || pending);
 	const box = useMemo<SwarmBox>(
 		() => ({ draftSessionId: draftId, on, blocked, send, turnOff, menuItem, notice }),
 		[draftId, on, blocked, send, turnOff, menuItem, notice],
 	);
 
-	return { box, confirmed };
+	return { box };
 }

@@ -17,7 +17,7 @@ import { ChatWorkspace } from "../chat/ChatWorkspace";
 import { TooltipProvider } from "../ui/tooltip";
 import { ChatSwarm } from "./ChatSwarm";
 import { SwarmBoxContext, type SwarmBox } from "./SwarmBoxContext";
-import { useSwarmStore } from "./swarm-request";
+import { setSwarmOn, useSwarmStore } from "./swarm-request";
 
 const h = vi.hoisted(() => ({
 	daemon: {} as SwarmDaemon,
@@ -26,7 +26,8 @@ const h = vi.hoisted(() => ({
 	listeners: new Set<() => void>(),
 	/** How often the screen holding the chat has been drawn. */
 	screenRenders: 0,
-	config: {} as { sessionInterface?: "chat" | "tui" },
+	/** Undefined while the project's settings load. */
+	config: {} as { sessionInterface?: "chat" | "tui" } | undefined,
 	compact: vi.fn(async () => undefined),
 	editQueued: vi.fn(async () => undefined),
 	composer: { current: null } as { current: ChatComposerHandle | null },
@@ -61,7 +62,7 @@ vi.mock("../../hooks/useWorkspaceQuery", async (original) => {
 	};
 });
 vi.mock("../../hooks/useProjectSettingsQuery", () => ({
-	useProjectSettingsQuery: () => ({ query: { data: { config: h.config } }, hostConnected: true }),
+	useProjectSettingsQuery: () => ({ query: { data: h.config && { config: h.config } }, hostConnected: true }),
 }));
 
 const GOAL = "Fix long titles in the reading list.";
@@ -312,12 +313,57 @@ describe("Start swarm in a chat's + menu", () => {
 		expect(h.screenRenders).toBe(drawn);
 	});
 
-	it("is not offered while the chat takes no new work", async () => {
-		const { user } = renderChat(worker, { unavailable: true });
+	it.each([
+		["the project's settings are still loading", worker, false, () => { h.workspaces = project([worker]); h.config = undefined; }],
+		["the service has not answered yet", worker, false, () => { h.daemon.holdTask = true; }],
+		["the chat takes no new work", worker, true, () => {}],
+		["the chat is still being set up", session("worker-1", { provisionState: "provisioning" }), false, () => {}],
+	])("stays in the menu, disabled, while %s", async (_name, of, unavailable, arrange) => {
+		arrange();
+		const { user } = renderChat(of, { unavailable });
 
 		await openMenu(user);
 
-		expect(anySwarmRow()).not.toBeInTheDocument();
+		expect(await swarmRow()).toHaveAttribute("aria-disabled", "true");
+	});
+
+	it("can be chosen while the agent is replying", async () => {
+		h.snapshot = { turns: [turn("running", "running")] };
+		const { user } = renderChat();
+
+		await openMenu(user);
+
+		expect(await swarmRow()).not.toHaveAttribute("aria-disabled");
+	});
+
+	it("keeps Send from this chat's agent while the chat takes no new work", async () => {
+		useSwarmStore.setState({ on: { [worker.id]: true } });
+		renderChat(worker, { unavailable: true });
+		await settle();
+
+		expect(marker()).toBeInTheDocument();
+		pressEnter();
+		await settle();
+
+		expect(h.send).not.toHaveBeenCalled();
+		expect(swarmSends(h.daemon)).toHaveLength(0);
+		expect(sendButton()).toBeDisabled();
+	});
+
+	it("is disabled while a request is unconfirmed, and again usable once known not to have arrived", async () => {
+		h.daemon.send = "lose-request";
+		const { user } = renderChat();
+		await startSwarm(user);
+		expect(await screen.findByText(NO_REPLY)).toBeInTheDocument();
+
+		await openMenu(user);
+		expect(await swarmRow()).toHaveAttribute("aria-disabled", "true");
+		await user.keyboard("{Escape}");
+
+		await press(user, "Check status");
+		expect(await screen.findByText(NOT_RECEIVED)).toBeInTheDocument();
+		await openMenu(user);
+		expect(await swarmRow()).not.toHaveAttribute("aria-disabled");
 	});
 });
 
@@ -644,7 +690,10 @@ describe("a box holding something else when the send is confirmed", () => {
 		await waitFor(() => expect(marker()).not.toBeInTheDocument());
 		expect(boxText()).toBe(GOAL);
 		expect(Object.keys(useSwarmStore.getState().requests)).toEqual(["local:proj-1:worker-1"]);
-		await turnOn(user);
+		await openMenu(user);
+		expect(await swarmRow()).toHaveAttribute("aria-disabled", "true");
+		await user.keyboard("{Escape}");
+		act(() => setSwarmOn(worker.id, true));
 		expect(sendButton()).toBeDisabled();
 		h.boxHeld = false;
 

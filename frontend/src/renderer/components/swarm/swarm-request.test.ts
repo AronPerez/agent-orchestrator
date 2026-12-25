@@ -434,10 +434,10 @@ describe("a swarm asked from a chat", () => {
 		const swarm = await load();
 		const file = { path: ".ao/attachments/a.png", mimeType: "image/png", read: async () => ({ mimeType: "image/png", data: "AA==" }) };
 
-		await swarm.startSwarm({ ...fromChat, files: [file] });
+		await swarm.startSwarm({ ...fromChat, files: [file], boxFileIds: ["file-1"] });
 
 		const key = swarm.swarmKey(undefined, "proj-1", "worker-1");
-		expect(saved()[key]).toMatchObject({ boxPaths: [".ao/attachments/a.png"] });
+		expect(saved()[key]).toMatchObject({ boxFileIds: ["file-1"] });
 	});
 });
 

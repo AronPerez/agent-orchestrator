@@ -8,16 +8,19 @@ import type { WorkspaceSession } from "../../types/workspace";
 // An id no session has, so asking about its task only shows whether the route exists.
 const PROBE_SESSION_ID = "swarm-route-probe";
 
+/** "never" leaves no way to start a swarm here; "loading" is not known yet. */
+export type SwarmAvailability = "never" | "loading" | "ready";
+
 /**
- * Whether a swarm can be started and followed here: the orchestrator has to be
- * a Chat one and the service has to know the task route.
+ * Whether a swarm can be started here: the orchestrator has to be a Chat one and
+ * the service has to know the task route.
  */
 export function useSwarmAvailability({ enabled, hostId, projectId, orchestrator }: {
 	enabled: boolean;
 	hostId?: string;
 	projectId: string;
 	orchestrator: WorkspaceSession | undefined;
-}): boolean {
+}): SwarmAvailability {
 	// With none running, the project's setting says what Start would open.
 	const settings = useProjectSettingsQuery(projectId, hostId, enabled && !orchestrator).query.data;
 	const route = useQuery({
@@ -31,7 +34,7 @@ export function useSwarmAvailability({ enabled, hostId, projectId, orchestrator 
 			return !(response.status === 501 || apiErrorCode(error) === "ROUTE_NOT_FOUND");
 		},
 	});
-	if (!enabled || route.data !== true) return false;
-	if (orchestrator) return orchestrator.mode !== "tui";
-	return Boolean(settings) && settings?.config?.sessionInterface !== "tui";
+	const terminal = orchestrator ? orchestrator.mode === "tui" : settings?.config?.sessionInterface === "tui";
+	if (!enabled || route.data === false || terminal) return "never";
+	return route.data && (orchestrator || settings) ? "ready" : "loading";
 }

@@ -24,6 +24,8 @@ export type SwarmStart = {
 	goal: string;
 	/** The writing box's text at this press, so only that text is cleared. */
 	draftText: string;
+	/** The files the box holds at this press, so only those are cleared. */
+	boxFileIds?: string[];
 	workers: SwarmWorker[];
 	files: SwarmFile[];
 };
@@ -43,7 +45,7 @@ export type SwarmRequest = {
 	/** Files staged for this message, released if it is refused or dropped. */
 	paths: string[];
 	/** The message box's own files that went with it, to take out of the box once confirmed. */
-	boxPaths?: string[];
+	boxFileIds?: string[];
 	createdAt: string;
 	confirmed?: boolean;
 };
@@ -231,12 +233,11 @@ async function deliver(key: string, start: SwarmStart): Promise<SwarmStartResult
 		return refused(error);
 	}
 
-	const boxPaths = start.files.flatMap((file) => file.path ?? []);
 	const request: SwarmRequest = {
 		projectId,
 		...(hostId ? { hostId } : {}),
 		...(start.sessionId ? { sessionId: start.sessionId } : {}),
-		...(boxPaths.length > 0 ? { boxPaths } : {}),
+		...(start.boxFileIds?.length ? { boxFileIds: start.boxFileIds } : {}),
 		orchestratorId,
 		clientMessageId: `ao-task-${crypto.randomUUID()}`,
 		text,
