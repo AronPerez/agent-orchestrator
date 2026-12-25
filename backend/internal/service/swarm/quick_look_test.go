@@ -243,6 +243,29 @@ func TestWhatWasSaidWhileTheEndWasHeldStaysInTheFeed(t *testing.T) {
 	}
 }
 
+// A background task started after such work reads as running with no new turn,
+// and may end without waking anyone.
+func TestARunningReadingWithNoNewTurnKeepsWhatWasSaid(t *testing.T) {
+	w, boss, builder := openGoal(t)
+	finished := w.finish(boss, builder)
+	w.doing(builder, domain.ActivityActive)
+	w.sweepFor(10*time.Second, nil)
+	w.report(builder, boss, "late", domain.ReportDone, "the late build passed")
+	w.sweepFor(10*time.Second, nil)
+	shown := lines(w.feed("", 0).Entries)
+
+	w.reader.goals[boss] = status("running", "goal", boss, builder)
+	w.doing(builder, domain.ActivityIdle)
+	w.sweepFor(10*time.Second, nil)
+	w.reader.goals[boss] = status("done", "goal", boss, builder)
+	w.doing(boss, domain.ActivityIdle)
+	w.within(6*time.Second, isDone)
+	wantLines(t, w.feed("", 0).Entries, shown...)
+	if got := w.only(); !got.EndedAt.After(finished) {
+		t.Fatalf("ended at %s, want after the turn's end %s", got.EndedAt, finished)
+	}
+}
+
 // The turns of work the goal went back to say when it ended, as for any goal.
 func TestAGoalThatWentBackToWorkEndsWithItsTurnsAgain(t *testing.T) {
 	w, boss, builder := openGoal(t)
@@ -262,6 +285,29 @@ func TestAGoalThatWentBackToWorkEndsWithItsTurnsAgain(t *testing.T) {
 	if got := w.only(); !got.EndedAt.Equal(finished) {
 		t.Fatalf("ended at %s, want the later turn's end %s", got.EndedAt, finished)
 	}
+}
+
+// The end of a hold needs two quiet looks too: the turn an agent's work leads to
+// may not show yet.
+func TestOneQuietLookAfterAHoldDoesNotEndASwarm(t *testing.T) {
+	w, boss, builder := openGoal(t)
+	w.finish(boss, builder)
+	w.doing(builder, domain.ActivityActive)
+	w.sweepFor(time.Minute, nil)
+	for _, state := range []domain.ActivityState{domain.ActivityIdle, domain.ActivityActive, domain.ActivityIdle} {
+		w.doing(builder, state)
+		w.sweepFor(swarm.SweepInterval, nil)
+		w.stillOpen("after one look at " + string(state))
+	}
+
+	w.reader.goals[boss] = status("running", "goal", boss, builder)
+	w.doing(boss, domain.ActivityIdle)
+	w.sweepFor(10*time.Second, nil)
+	w.stillOpen("working again")
+
+	w.reader.goals[boss] = status("done", "goal", boss, builder)
+	w.doing(boss, domain.ActivityIdle)
+	w.within(6*time.Second, isDone)
 }
 
 func TestWhatDoesNotHoldTheEnd(t *testing.T) {
