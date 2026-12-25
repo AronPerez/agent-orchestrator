@@ -1408,12 +1408,10 @@ function ChatWorkspaceContent({
 			item.status === "pending" &&
 			(!item.turnId || item.turnId === turn?.id),
 	);
-	// A bot's chat has no Stop, so Escape does not stop its turn either.
 	const bubbleChat = useContext(BubbleReplies);
 	const handleChatKeyDown = useCallback(
 		(event: ReactKeyboardEvent<HTMLElement>) => {
 			if (
-				bubbleChat ||
 				newWorkDisabled ||
 				event.key !== "Escape" ||
 				// Portaled content (the Subagents panel in the inspector) still bubbles keys
@@ -1432,7 +1430,7 @@ function ChatWorkspaceContent({
 			event.preventDefault();
 			onInterrupt();
 		},
-		[bubbleChat, hasPendingInteraction, newWorkDisabled, onInterrupt, turn],
+		[hasPendingInteraction, newWorkDisabled, onInterrupt, turn],
 	);
 	const handleChatSurfaceClick = useCallback((event: ReactMouseEvent<HTMLElement>) => {
 		const target = event.target;
@@ -3450,8 +3448,8 @@ function ChatWorkspaceContent({
 										queuedDraftScope={queueEdit ? draftScope : undefined}
 										onQueuedAttachmentsChange={changeQueuedStagedAttachments}
 										onQueuedRetainedAttachmentsChange={changeQueuedRetainedAttachments}
-										// A bot's chat has no Stop: a message sent while it works steers it instead.
-										onInterrupt={turn && !bubbleChat && !newWorkDisabled && !openingStarting && !accountMoveQueues ? stableInterrupt : undefined}
+										// A bot's chat offers Stop only once something can stop the turn.
+										onInterrupt={turn && (!bubbleChat || onInterrupt) && !newWorkDisabled && !openingStarting && !accountMoveQueues ? stableInterrupt : undefined}
 										stopping={stoppingTurn}
 										onContinue={canContinue && !queueEdit && !openingStarting ? stableContinueTurn : undefined}
 										commandError={queueDraftError ?? (queueEdit && !queueEdit.clientMessageId && !queuedMessages.some((entry) => entry.turnId === queueEdit.turnId) ? "chat.draft.queueMissing" : commandError)}
