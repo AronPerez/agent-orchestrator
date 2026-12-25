@@ -117,6 +117,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	// One draft per host, so switching project keeps what was typed.
 	const hostKey = hostId ?? "local";
 	const { baseUrl: remoteBase } = useHostConnection(hostId);
+	const offline = Boolean(hostId) && !remoteBase;
 	const draftId = `new-chat:${hostKey}`;
 	const developerMode = useUiStore((state) => state.developerMode);
 	const draftRevision = useUiStore((state) => state.newChatDraftRevision);
@@ -807,7 +808,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	// A swarm hands the goal to the project's orchestrator instead of starting one worker.
 	const { box: swarmBox } = useNewTaskSwarm({
 		enabled: takesGoal,
-		paused: frozen,
+		paused: frozen || offline,
 		hostId,
 		projectId,
 		preparing: attachmentsPreparing,
@@ -948,6 +949,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 						disabled={frozen}
 					/>
 				) : undefined}
+				offlineReason={offline ? t("remote.hostOffline") : undefined}
 				composerFieldsBlocked={!frozen && goalIncomplete ? t("newTask.goalNeedsTimeLimit") : !frozen && !task.canSubmit && !(task.projectLoading && task.readinessPending) ? task.remoteLoadError ?? (task.readinessPending ? t("common.loading") : typeof task.modelWarning === "string" ? task.modelWarning : t("newTask.unableToStart")) : undefined}
 				canSendDraft={() => mounted.current && (!liveSend.current || liveSend.current.inFlight) && (taskRef.current.canSubmit || taskRef.current.projectLoading && taskRef.current.readinessPending) && targetRef.current.projectId === projectId && targetRef.current.hostId === hostId && useUiStore.getState().newChatResetNonce === resetNonce && (!takesGoal || !goalNeedsTimeLimit(useNewTaskGoalStore.getState().drafts[hostKey]))}
 				busy={pending}

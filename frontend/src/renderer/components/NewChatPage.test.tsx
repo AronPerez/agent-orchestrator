@@ -205,10 +205,10 @@ afterEach(() => {
 	resetTerminalComposer = undefined;
 });
 
-function renderPage() {
+function renderPage(hostId?: string) {
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	let mount = 0;
-	const page = (projectId: string) => <QueryClientProvider client={queryClient}><NewChatPage key={mount} projectId={projectId} /></QueryClientProvider>;
+	const page = (projectId: string) => <QueryClientProvider client={queryClient}><NewChatPage key={mount} projectId={projectId} hostId={hostId} /></QueryClientProvider>;
 	const { rerender, unmount } = render(page("proj-1"));
 	return Object.assign(queryClient, {
 		unmount,
@@ -2033,6 +2033,27 @@ describe("NewChatPage and a swarm", () => {
 		expect(h.swarm!.on).toBe(false);
 		expect(screen.getByRole("textbox", { name: "Goal" })).toHaveValue("Ship the report");
 		await waitFor(() => expect(swarmRow()).toBeTruthy());
+	});
+
+	it("says the computer is not connected, and holds the swarm until it is", async () => {
+		h.swarmRoutes = true;
+		renderPage("box-a");
+
+		expect(h.workspace!.offlineReason).toBe("Host is offline. Check its address and password.");
+		await waitFor(() => expect(swarmRow()).toBeTruthy());
+		expect(h.swarm!.blocked).toBe(true);
+	});
+
+	it("treats no other held start as a lost connection", async () => {
+		h.swarmRoutes = true;
+		h.canSubmit = false;
+		h.remoteLoadError = "No agent is ready.";
+		renderPage();
+
+		expect(h.workspace!.composerFieldsBlocked).toBe("No agent is ready.");
+		expect(h.workspace!.offlineReason).toBeUndefined();
+		await waitFor(() => expect(swarmRow()).toBeTruthy());
+		expect(h.swarm!.blocked).toBe(false);
 	});
 
 	it("offers no swarm for a Cloud project", () => {

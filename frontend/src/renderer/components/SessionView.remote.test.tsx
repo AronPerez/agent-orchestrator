@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { typeInLexicalEditor } from "../test/lexical";
 import { setChatDraftBoundary } from "../lib/chat-draft-boundary";
 import { sessionUiKey } from "../lib/hosts";
@@ -46,6 +46,7 @@ import { SessionTopbarProvider } from "./SessionTopbarPortal";
 import { PageTopbarSurface } from "./PageTopbar";
 import { TooltipProvider } from "./ui/tooltip";
 import { ShellProvider, type ShellContextValue } from "../lib/shell-context";
+import { useSwarmStore } from "./swarm/swarm-request";
 
 function renderRemoteSession(queryClient: QueryClient, hostId = "box-a") {
 	return render(<QueryClientProvider client={queryClient}>
@@ -121,6 +122,37 @@ it("keeps equal local, Box A, and Box B session IDs isolated through chat sends"
 });
 
 const HOST_AWAY = "Host is offline. You can send when it connects.";
+
+it("says why Send is held in Swarm mode while the chat's host is away", async () => {
+	localGet.mockReset();
+	localPost.mockReset();
+	remoteConnect.mockResolvedValue({ hostId: "box-a", label: "Box A", url: "http://box-a:3001", base: "http://127.0.0.1:4000" });
+	vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+		const request = input instanceof Request ? input : new Request(input);
+		const path = new URL(request.url).pathname;
+		if (path.endsWith("/projects")) return Response.json({ projects: [{ id: "project-1", name: "Remote", path: "/remote" }] });
+		if (path.endsWith("/sessions")) return Response.json({ sessions: [{ id: "session-1", projectId: "project-1", harness: "codex", status: "working", mode: "chat", prs: [] }] });
+		if (path.endsWith("/conversation")) return Response.json(conversationBody());
+		return Response.json({});
+	}));
+	useSwarmStore.setState({ on: { [sessionUiKey("session-1", "box-a")]: true } });
+	// Neither the mode nor the typed text may reach the tests after this one.
+	onTestFinished(() => {
+		useSwarmStore.setState({ on: {} });
+		window.localStorage.clear();
+	});
+	await connectHost("http://box-a:3001");
+	renderRemoteSession(new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+	const field = await screen.findByRole("combobox", { name: "Message the agent" });
+	await act(async () => { await disconnectHost("box-a"); });
+	await typeInLexicalEditor(field, "Shorten the titles.");
+	const send = screen.getByRole("button", { name: "Send message" });
+	expect(send).toBeDisabled();
+
+	await userEvent.hover(send.parentElement!);
+
+	expect(await screen.findByRole("tooltip")).toHaveTextContent(HOST_AWAY);
+});
 
 it("keeps a remote chat readable and open for typing while its host is away, and sends only once it is back", async () => {
 	localGet.mockReset();

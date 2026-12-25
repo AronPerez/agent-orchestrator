@@ -30,6 +30,9 @@ const h = vi.hoisted(() => ({
 	config: {} as { sessionInterface?: "chat" | "tui" } | undefined,
 	/** The settings read gave up. */
 	settingsFailed: false,
+	/** Why the surface says a message cannot go, and whether that is for want of a connection. */
+	blockedReason: undefined as string | undefined,
+	offlineReason: undefined as string | undefined,
 	/** What reading the settings again, at Send, finds. */
 	readSettings: vi.fn(),
 	compact: vi.fn(async () => undefined),
@@ -99,6 +102,8 @@ function Chat({ of, unavailable = false, swarmOf = of }: { of: WorkspaceSession;
 					session={of}
 					composerRef={composerRef}
 					onSend={h.send}
+					sendBlockedReason={h.blockedReason}
+					offlineReason={h.offlineReason}
 					onStageAttachments={h.stage}
 					onSteer={h.steer}
 					onCompact={h.compact}
@@ -196,6 +201,8 @@ beforeEach(() => {
 	h.workspaces = project([orchestrator, worker, session("worker-2")]);
 	h.config = {};
 	h.settingsFailed = false;
+	h.blockedReason = undefined;
+	h.offlineReason = undefined;
 	h.readSettings.mockReset().mockImplementation(async () => ({ data: { config: h.config } }));
 });
 
@@ -584,7 +591,7 @@ describe("an ended chat with a saved Swarm mode", () => {
 		expect(savedOn()).toBe(true);
 	});
 
-	it("stays in Swarm mode after sending a recalled message", async () => {
+	it("leaves Swarm mode after sending a recalled message", async () => {
 		h.snapshot = withPastMessage;
 		renderChat(ended);
 		await settle();
@@ -594,7 +601,7 @@ describe("an ended chat with a saved Swarm mode", () => {
 		await waitFor(() => expect(h.send).toHaveBeenCalledTimes(1));
 		await settle();
 
-		expect(savedOn()).toBe(true);
+		expect(savedOn()).toBe(false);
 	});
 
 	it("leaves on a mode chosen while an ordinary Send is still out", async () => {
@@ -614,6 +621,23 @@ describe("an ended chat with a saved Swarm mode", () => {
 });
 
 describe("Send with Swarm on", () => {
+	it.each([
+		["says why when the computer is not connected", "Host is offline. You can send when it connects.", true],
+		["gives no other reason, which is about this chat's own agent", "Sign in to Codex to send.", false],
+	])("on a held Send, %s", async (_name, reason, offline) => {
+		useSwarmStore.setState({ on: { [worker.id]: true } });
+		h.blockedReason = reason;
+		h.offlineReason = offline ? reason : undefined;
+		const { user } = renderChat(worker, { unavailable: offline });
+		await settle();
+
+		await user.hover(sendButton().parentElement!);
+
+		const tooltip = await screen.findByRole("tooltip");
+		if (offline) expect(tooltip).toHaveTextContent(reason);
+		else expect(tooltip).not.toHaveTextContent(reason);
+	});
+
 	it("says it is sending from the press on, and takes no second press while the settings are read", async () => {
 		h.workspaces = project([worker]);
 		let answer = () => {};

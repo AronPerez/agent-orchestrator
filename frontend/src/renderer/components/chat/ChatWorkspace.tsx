@@ -687,6 +687,8 @@ export interface ChatWorkspaceProps {
 	/** Overrides the ordinary empty-chat hint, without changing artifact or orchestrator guidance. */
 	emptyComposerPlaceholder?: string;
 	sendBlockedReason?: string;
+	/** Set while this chat's computer is not connected. */
+	offlineReason?: string;
 	/** The snapshot is a saved copy, so its controller state says nothing about the agent now. */
 	savedCopy?: boolean;
 	importBlock?: AgentBlock;
@@ -1136,6 +1138,7 @@ function ChatWorkspaceContent({
 	composerLockedPlaceholder,
 	emptyComposerPlaceholder,
 	sendBlockedReason,
+	offlineReason,
 	savedCopy = false,
 	importBlock,
 	settingsLocked = false,
@@ -3471,6 +3474,7 @@ function ChatWorkspaceContent({
 										restoring={restoring}
 										disabled={composerDisabled}
 										sendBlockedReason={composerFieldsBlocked ?? sendBlockedReason}
+										offlineReason={offlineReason}
 										canSendDraft={canSendDraft}
 										// Signed out: nothing typed could be sent until the login takes. The box
 										// keeps its look; the agent and model can still be changed.

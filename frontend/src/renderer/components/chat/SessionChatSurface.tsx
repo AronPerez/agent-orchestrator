@@ -986,6 +986,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	const conversationShown = Boolean(snapshot) && renderSnapshot === snapshot;
 	const showingSavedPage = Boolean(savedSnapshot) && renderSnapshot === savedSnapshot;
 	const savedCopy = hostUnreachable || showingSavedPage;
+	const offlineReason = hostUnreachable && !newWorkDisabled ? t("remote.sendWhenConnected") : undefined;
 	const composerRef = useRef<ChatComposerHandle | null>(null);
 	const [swarmBox, setSwarmBox] = useState<SwarmBox>();
 	const appliedReveal = useRef<SessionSearchReveal | undefined>(undefined);
@@ -1169,7 +1170,8 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				timelineEnd={hostId ? null : <CloudSuggestionChatCard sessionId={session.id} />}
 				newWorkDisabled={newWorkDisabled || savedCopy}
 				composerLockedPlaceholder={hostUnreachable && newWorkDisabled ? t("remote.offlineCopy") : showingSavedPage ? "Loading conversation…" : restoreInFlight ? t("shell.restoringSession") : undefined}
-				sendBlockedReason={hostUnreachable && !newWorkDisabled ? t("remote.sendWhenConnected") : undefined}
+				sendBlockedReason={offlineReason}
+				offlineReason={offlineReason}
 				savedCopy={savedCopy}
 				importBlock={importBlock}
 				onLinkOpen={openLinkInBrowser}
