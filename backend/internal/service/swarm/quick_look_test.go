@@ -49,6 +49,24 @@ func (w *world) doing(id domain.SessionID, state domain.ActivityState) {
 	w.must(w.store.UpdateSession(w.ctx, rec))
 }
 
+// ask leaves an approval or a question open, as a woken agent does when turn is "".
+func (w *world) ask(id domain.SessionID, turn, request string, kind domain.ActivityKind) {
+	w.t.Helper()
+	if turn != "" {
+		turn = "provider-" + turn
+	}
+	w.must(w.store.UpsertActivity(w.ctx, w.convs[id], turn, domain.ConversationActivity{
+		ID: request, Kind: kind, Status: domain.ActivityStatusPending, Summary: "which?", RequestID: request, Detail: []byte(`{}`),
+	}, w.tick()))
+	w.doing(id, domain.ActivityWaitingInput)
+}
+
+// resolve closes a request as an answer or a skip does.
+func (w *world) resolve(id domain.SessionID, request string) {
+	w.t.Helper()
+	w.must(w.store.ResolveApproval(w.ctx, w.convs[id], request, `{}`, w.tick()))
+}
+
 // sweepToEnd takes both looks a done reading needs to end a swarm.
 func (w *world) sweepToEnd() {
 	w.t.Helper()
@@ -222,6 +240,84 @@ func TestAnAgentWorkingWithoutATurnHoldsTheEnd(t *testing.T) {
 	}
 }
 
+// A woken agent can stop at an approval or a question, and a person may take
+// hours to answer it.
+func TestAnOpenRequestHoldsTheEndUntilItIsClosed(t *testing.T) {
+	approval, question := domain.ActivityKindApproval, domain.ActivityKindUserInput
+	for name, tc := range map[string]struct {
+		kind       domain.ActivityKind
+		ofGoalChat bool
+		closed     func(w *world, asker domain.SessionID)
+	}{
+		"a worker's approval, answered": {kind: approval, closed: func(w *world, asker domain.SessionID) {
+			w.resolve(asker, "ask")
+			w.doing(asker, domain.ActivityActive)
+			w.sweepFor(time.Minute, nil)
+			w.stillOpen("at work again after the answer")
+			w.doing(asker, domain.ActivityIdle)
+		}},
+		"a worker's question, skipped": {kind: question, closed: func(w *world, asker domain.SessionID) {
+			w.resolve(asker, "ask")
+			w.doing(asker, domain.ActivityIdle)
+		}},
+		"the orchestrator's question, expired": {kind: question, ofGoalChat: true, closed: func(w *world, asker domain.SessionID) {
+			w.must(w.store.FailPendingInputs(w.ctx, w.convs[asker], w.tick()))
+			w.doing(asker, domain.ActivityIdle)
+		}},
+		"the agent exits": {kind: approval, closed: func(w *world, asker domain.SessionID) { w.doing(asker, domain.ActivityExited) }},
+		"a restart loses the question": {kind: question, closed: func(w *world, _ domain.SessionID) {
+			w.restart()
+			w.lost["ask"] = true
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, boss, builder := openGoal(t)
+			asker := builder
+			if tc.ofGoalChat {
+				asker = boss
+			}
+			w.finish(boss, builder)
+			w.ask(asker, "", "ask", tc.kind)
+			w.sweepFor(10*time.Second, nil)
+			w.stillOpen("waiting for an answer")
+			w.clock = w.clock.Add(3 * time.Hour)
+			w.sweepFor(10*time.Second, nil)
+			w.stillOpen("still waiting hours later")
+
+			tc.closed(w, asker)
+			w.within(6*time.Second, isDone)
+		})
+	}
+}
+
+// The answer to a request, and what it led to, are in the open swarm's feed.
+func TestASwarmHeldByARequestEndsAfterItsAnswer(t *testing.T) {
+	w, boss, builder := openGoal(t)
+	w.finish(boss, builder)
+	w.ask(builder, "", "ask", domain.ActivityKindApproval)
+	w.sweepFor(10*time.Second, nil)
+	w.clock = w.clock.Add(time.Hour)
+	w.sweep()
+	asked := w.clock
+	w.resolve(builder, "ask")
+	w.doing(builder, domain.ActivityIdle)
+	w.within(6*time.Second, isDone)
+	if got := w.only(); got.EndedAt.Before(asked) {
+		t.Fatalf("ended at %s, want not before the last look at the request %s", got.EndedAt, asked)
+	}
+}
+
+// A request can close without any watched fact moving.
+func TestARequestThatClosesUnseenHoldsTheEndAMinuteAtMost(t *testing.T) {
+	w, boss, builder := openGoal(t)
+	w.finish(boss, builder)
+	w.ask(builder, "", "ask", domain.ActivityKindUserInput)
+	w.sweepFor(10*time.Second, nil)
+	w.stillOpen("waiting for an answer")
+	w.lost["ask"] = true
+	w.within(time.Minute+6*time.Second, isDone)
+}
+
 // The open swarm's feed shows what is said while its end is held, so the end it
 // then gets must not leave that out. A restart during the hold changes nothing.
 func TestWhatWasSaidWhileTheEndWasHeldStaysInTheFeed(t *testing.T) {
@@ -312,8 +408,26 @@ func TestOneQuietLookAfterAHoldDoesNotEndASwarm(t *testing.T) {
 
 func TestWhatDoesNotHoldTheEnd(t *testing.T) {
 	for name, arrange := range map[string]func(w *world, boss, builder domain.SessionID){
-		"a worker waits for input": func(w *world, _, builder domain.SessionID) { w.doing(builder, domain.ActivityWaitingInput) },
-		"a worker's agent exited":  func(w *world, _, builder domain.SessionID) { w.doing(builder, domain.ActivityExited) },
+		"a worker waits for input with no request open": func(w *world, _, builder domain.SessionID) { w.doing(builder, domain.ActivityWaitingInput) },
+		"a failed turn that was retried left a request": func(w *world, _, builder domain.SessionID) {
+			w.work(builder, "", "build")
+			w.ask(builder, "build", "ask", domain.ActivityKindApproval)
+			w.settle("build", domain.TurnStateFailed)
+			w.retry(builder, "again", "build")
+			w.run("again")
+			w.settle("again", domain.TurnStateCompleted)
+		},
+		"nothing can answer a worker's question any more": func(w *world, _, builder domain.SessionID) {
+			w.ask(builder, "", "ask", domain.ActivityKindUserInput)
+			w.lost["ask"] = true
+		},
+		"other work in the orchestrator's chat asks": func(w *world, boss, _ domain.SessionID) {
+			_, err := w.message(boss, "other", domain.ConversationMessage{})
+			w.must(err)
+			w.run("other")
+			w.ask(boss, "", "ask", domain.ActivityKindUserInput)
+		},
+		"a worker's agent exited": func(w *world, _, builder domain.SessionID) { w.doing(builder, domain.ActivityExited) },
 		"a worker was archived": func(w *world, _, builder domain.SessionID) {
 			rec, _, err := w.store.Store.GetSession(w.ctx, builder)
 			w.must(err)
