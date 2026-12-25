@@ -40131,6 +40131,8 @@ components:
           $ref: '#/components/schemas/RoleOverride'
         workerContracts:
           $ref: '#/components/schemas/DomainWorkerContractConfig'
+        workersMayStartWorkers:
+          type: boolean
         workersRequestReview:
           type: boolean
       type: object

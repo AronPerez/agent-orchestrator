@@ -1593,6 +1593,9 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 			cfg.ParentSessionID = from
 		}
 	}
+	if err := m.parentToStartingWorker(ctx, &cfg); err != nil {
+		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
+	}
 	if cfg.ClientRequestID != "" {
 		existing, found, err := m.store.GetSessionByClientRequestID(ctx, cfg.ClientRequestID)
 		if err != nil {
@@ -9859,8 +9862,9 @@ func promptProjectContext(projectID domain.ProjectID, project domain.ProjectReco
 		DefaultBranch: cfg.DefaultBranch,
 		Path:          project.Path,
 
-		WorkersRequestReview: cfg.WorkersRequestReview,
-		Autonomy:             cfg.Autonomy,
+		WorkersRequestReview:   cfg.WorkersRequestReview,
+		WorkersMayStartWorkers: cfg.WorkersMayStartWorkers,
+		Autonomy:               cfg.Autonomy,
 	}
 }
 
