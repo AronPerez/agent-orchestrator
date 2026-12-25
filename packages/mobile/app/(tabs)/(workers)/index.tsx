@@ -108,13 +108,18 @@ export default function FleetScreen() {
 	);
 	const environments = useMachineOrder(machinesByName);
 	const fleetHosts: MobileFleetHost[] = hostStates.map(({ hostId, name, connection }) => ({ hostId, name, connection, freshness: freshness.get(hostId) }));
-	// Cloud is not polled as a machine, so its last read says how current it is.
-	if (cloud) fleetHosts.push({
-		hostId: cloud.hostId,
-		name: cloud.name,
-		connection: cloudSessionsLoaded || cloudSessionsError ? cloud.connection : "connecting",
-		freshness: cloudSessionsError ? "unreachable" : undefined,
-	});
+	const { entries: sharedEntries, loaded: sharedLoaded, error: sharedError, stale: sharedStale } = useSharedProjects();
+	// Cloud is not polled as a machine, so its last reads say how current it is:
+	// the person's own sessions, and the ones others share with them.
+	if (cloud) {
+		const failed = Boolean(cloudSessionsError || sharedError || sharedStale);
+		fleetHosts.push({
+			hostId: cloud.hostId,
+			name: cloud.name,
+			connection: failed || (cloudSessionsLoaded && sharedLoaded) ? cloud.connection : "connecting",
+			freshness: failed ? "unreachable" : undefined,
+		});
+	}
 	const editMachines = useCallback(() => router.push("/sheets/machines"), [router]);
 	// Experiment: every project's orchestrator as a row of squares, scoped like
 	// the board: to the machine chip, and to the project the filter picked.
@@ -180,7 +185,6 @@ export default function FleetScreen() {
 	// Sessions people shared with this person work here as their own Cloud
 	// workers do: under Cloud and All machines, in any project filter that
 	// isn't one of the person's own projects.
-	const { entries: sharedEntries } = useSharedProjects();
 	const sharedRows = useRef<ReturnType<typeof createSharedBoardRows> | null>(null);
 	sharedRows.current ??= createSharedBoardRows();
 	const { sessions: sharedSessions, projects: sharedProjects } = useMemo(() => sharedRows.current!(sharedEntries, allSessions), [sharedEntries, allSessions]);

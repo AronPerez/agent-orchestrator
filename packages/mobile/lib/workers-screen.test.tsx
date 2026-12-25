@@ -40,6 +40,7 @@ const fixtures = vi.hoisted(() => {
 		notificationsUnread: 0,
 		stripOrderLoaded: true,
 		sharedEntries: [] as unknown[],
+		sharedRead: { loaded: true, error: null as string | null, stale: false },
 		theme: new Proxy({}, { get: (_, key) => `#${String(key)}` }),
 	};
 });
@@ -97,7 +98,7 @@ vi.mock("./cloud/CloudProvider", () => ({ useCloud: () => ({
 	sessionsLoaded: fixtures.cloudSessionsLoaded, sessionsError: fixtures.cloudSessionsError,
 	refreshSessions: async () => {}, watch: () => () => {},
 }) }));
-vi.mock("./cloud/useSharedProjects", () => ({ useSharedProjects: () => ({ entries: fixtures.sharedEntries, loaded: true, error: null }) }));
+vi.mock("./cloud/useSharedProjects", () => ({ useSharedProjects: () => ({ entries: fixtures.sharedEntries, ...fixtures.sharedRead }) }));
 vi.mock("./store", () => ({ useApp: () => ({
 	configured: fixtures.configured, configResolved: true, connection: fixtures.connection, loading: false, error: fixtures.error, cloud: fixtures.cloud,
 	config: { hostId: "mac" }, configForHost: (hostId: string) => ({ hostId }),
@@ -267,6 +268,7 @@ beforeEach(() => {
 	fixtures.projects = [];
 	fixtures.orchestrators = [];
 	fixtures.sharedEntries = [];
+	fixtures.sharedRead = { loaded: true, error: null, stale: false };
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	fixtures.refreshAll.mockClear();
 	fixtures.scrollToOffset.mockClear();
@@ -635,6 +637,16 @@ describe("Workers fleet hierarchy", () => {
 		fixtures.cloudSessionsLoaded = true;
 		act(() => renderer.update(<FleetScreen />));
 		expect(cloudHost()).toMatchObject({ connection: "open", freshness: undefined });
+
+		// Sessions others share with the person are a separate Cloud read.
+		fixtures.sharedRead = { loaded: false, error: null, stale: false };
+		act(() => renderer.update(<FleetScreen />));
+		expect(cloudHost()).toMatchObject({ connection: "connecting" });
+		for (const failed of [{ error: "Shared failed" }, { stale: true }]) {
+			fixtures.sharedRead = { loaded: true, error: null, stale: false, ...failed };
+			act(() => renderer.update(<FleetScreen />));
+			expect(cloudHost()).toMatchObject({ connection: "open", freshness: "unreachable" });
+		}
 	});
 
 	it("keeps the hierarchy while searching every machine and project, and the flat board for one machine", () => {
