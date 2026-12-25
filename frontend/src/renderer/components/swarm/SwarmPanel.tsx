@@ -19,7 +19,7 @@ import type { WorkspaceSession } from "../../types/workspace";
 import { AgentAvatar } from "../AgentAvatar";
 import { cardQuestions } from "../chat/BotQuestionCard";
 import { approvalWording } from "../chat/ChatTimelineItems";
-import { InspectorPanelVisibleContext } from "../inspector-panel-visible";
+import { InspectorPanelVisibleContext } from "../InspectorPanelVisibleContext";
 import { SessionMarkerIcon } from "../SessionMarkerGlyph";
 import { SessionOpenQuestions } from "../SessionOpenQuestions";
 import { Button } from "../ui/button";

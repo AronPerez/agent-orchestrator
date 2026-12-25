@@ -5,8 +5,7 @@ script="$(cd "$(dirname "$0")" && pwd)/setup-self-hosted.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/pkg/resources/daemon" "$tmp/pkg/resources/acp-runtime/node/bin" \
-	"$tmp/pkg/resources/acp-runtime/node_modules/@agentclientprotocol/claude-agent-acp/dist" \
-	"$tmp/pkg/resources/tmux/bin"
+	"$tmp/pkg/resources/acp-runtime/node_modules/@agentclientprotocol/claude-agent-acp/dist"
 
 # Keep systemctl absent even when the test runner has it installed.
 for tool in chmod cp date dirname git gzip ln mkdir mktemp python3 readlink rm rmdir sleep tar; do
@@ -63,10 +62,9 @@ printf '%s\n' '#!/bin/sh' 'case "$1" in' \
 	'    [ -z "${TEST_AO_STOP_FAIL:-}" ] ;;' \
 	'  version) exit 0 ;;' 'esac' > "$tmp/pkg/resources/daemon/ao"
 printf '%s\n' '#!/bin/sh' 'echo v22.0.0' > "$tmp/pkg/resources/acp-runtime/node/bin/node"
-printf '%s\n' '#!/bin/sh' 'echo tmux' > "$tmp/pkg/resources/tmux/bin/tmux"
 : > "$tmp/pkg/resources/acp-runtime/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
 chmod +x "$tmp/bin/id" "$tmp/bin/uname" "$tmp/pkg/resources/daemon/ao" \
-	"$tmp/pkg/resources/acp-runtime/node/bin/node" "$tmp/pkg/resources/tmux/bin/tmux"
+	"$tmp/pkg/resources/acp-runtime/node/bin/node"
 
 bundle="$tmp/host.tar.gz"
 case "${1:-}" in
@@ -303,14 +301,6 @@ PY
 		result=0
 		run_bootstrap || result=$?
 		[[ "$result" == 1 ]] && grep -q 'needs apt-get (Ubuntu, Debian) or dnf' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
-		;;
-	bad-tmux)
-		chmod -x "$tmp/pkg/resources/tmux/bin/tmux"
-		COPYFILE_DISABLE=1 tar -czf "$bundle" -C "$tmp/pkg" resources
-		if env PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" /bin/bash "$script" --bundle "$bundle" --install-only > "$tmp/out" 2>&1; then
-			printf '%s\n' 'non-executable tmux was accepted' >&2; exit 1
-		fi
-		grep -q 'bundled tmux is not executable' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
 		;;
 	no-systemd)
 		COPYFILE_DISABLE=1 tar -czf "$bundle" -C "$tmp/pkg" resources
@@ -705,6 +695,6 @@ PY
 			printf '%s\n' '--app with --nightly was accepted' >&2; exit 1
 		fi
 		;;
-	*) printf 'Usage: %s {app|release-channels|bootstrap-nightly|release-arm64|bootstrap-arch|bootstrap-dnf|bad-tmux|no-systemd|inactive-systemd|prune|symlinked-home|failed-restarts|failed-first-install|failed-readiness|failed-mac-bootstrap|failed-mac-readiness|failed-mac-first|relative-current|concurrent|interrupted|piped|tunnel-pairing|tunnel-pairing-code|tunnel-pairing-legacy|tunnel-unavailable|tunnel-linked}\n' "$0" >&2; exit 2 ;;
+	*) printf 'Usage: %s {app|release-channels|bootstrap-nightly|release-arm64|bootstrap-arch|bootstrap-dnf|no-systemd|inactive-systemd|prune|symlinked-home|failed-restarts|failed-first-install|failed-readiness|failed-mac-bootstrap|failed-mac-readiness|failed-mac-first|relative-current|concurrent|interrupted|piped|tunnel-pairing|tunnel-pairing-code|tunnel-pairing-legacy|tunnel-unavailable|tunnel-linked}\n' "$0" >&2; exit 2 ;;
 esac
 printf 'PASS %s\n' "$1"

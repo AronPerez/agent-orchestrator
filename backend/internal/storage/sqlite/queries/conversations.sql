@@ -315,6 +315,12 @@ WHERE parent_branch_id IS NULL
         )
   );
 
+-- name: ReplaceConversationBranchProvider :exec
+UPDATE conversation_branches
+SET provider_conversation_id = sqlc.arg(provider_conversation_id)
+WHERE conversation_branches.provider_conversation_id = sqlc.arg(expected_provider_conversation_id)
+  AND conversation_id IN (SELECT c.id FROM conversations AS c WHERE c.current_session_id = sqlc.arg(session_id));
+
 -- name: InsertConversationBranch :exec
 INSERT INTO conversation_branches (
     id, conversation_id, session_id, provider_conversation_id,
@@ -838,6 +844,10 @@ UPDATE conversation_turns
 SET provider_delivery_state = 'accepted'
 WHERE conversation_id = ? AND provider_turn_id = ? AND provider_turn_id <> ''
   AND provider_delivery_state <> 'accepted';
+-- name: SetConversationTurnDispatchedSettings :exec
+UPDATE conversation_turns
+SET model = ?, reasoning_effort = ?
+WHERE id = ? AND conversation_id = ?;
 
 -- name: SettleConversationTurn :exec
 UPDATE conversation_turns
@@ -1718,6 +1728,7 @@ SELECT conversation_turns.id,
        conversation_messages.sender_session_id,
        conversation_messages.sender_project_id,
        conversation_messages.sender_display_name,
+       conversation_messages.authored_by_user,
        conversation_turns.provider_switch_json
 FROM conversation_turns
 JOIN conversation_messages
@@ -3134,3 +3145,11 @@ SELECT text FROM conversation_messages
 WHERE conversation_id = ? AND turn_id = ? AND role = 'assistant'
 ORDER BY sequence DESC
 LIMIT 1;
+
+-- name: GetSwitchContinueOutcome :one
+SELECT result_json FROM switch_continue_outcomes
+WHERE conversation_id = ? AND idempotency_key = ?;
+
+-- name: SaveSwitchContinueOutcome :exec
+INSERT INTO switch_continue_outcomes (conversation_id, idempotency_key, result_json)
+VALUES (?, ?, ?);

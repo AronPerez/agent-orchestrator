@@ -12,7 +12,7 @@ import (
 // this daemon does not know leaves the brief as it is.
 func (s *Service) attributeBrief(ctx context.Context, msg ports.ChatUserMessage) ports.ChatUserMessage {
 	sender := ports.BriefSender(ctx)
-	if sender == "" || !msg.SpawnOpeningPrompt || msg.SenderSessionID != "" || s.sessions == nil {
+	if sender == "" || !msg.SpawnOpeningPrompt || s.sessions == nil {
 		return msg
 	}
 	record, found, err := s.sessions.GetSession(ctx, sender)
@@ -22,7 +22,9 @@ func (s *Service) attributeBrief(ctx context.Context, msg ports.ChatUserMessage)
 	msg.SenderSessionID = string(sender)
 	msg.SenderProjectID = string(record.ProjectID)
 	msg.SenderDisplayName = strings.TrimSpace(record.DisplayName)
-	msg.ClientMessageID = domain.SessionBriefClientIDPrefix + s.newID()
+	if msg.ClientMessageID == "" {
+		msg.ClientMessageID = domain.SessionBriefClientIDPrefix + s.newID()
+	}
 	return msg
 }
 

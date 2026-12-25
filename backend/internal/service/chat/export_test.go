@@ -102,3 +102,8 @@ func (s *Service) SetLostAgentCheck(gone func(domain.SessionID) bool, waits ...t
 
 // WaitForLostAgentChecks waits for the looks a lost connection set off.
 func (s *Service) WaitForLostAgentChecks() { s.lostAgents.Wait() }
+
+// HoldProviderSwitch keeps a session's agent switches waiting until it is released.
+func (s *Service) HoldProviderSwitch(id domain.SessionID) (release func(), err error) {
+	return s.lockProviderSwitch(context.Background(), id)
+}

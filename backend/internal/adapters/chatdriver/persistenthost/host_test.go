@@ -724,6 +724,49 @@ func TestConnectOrStartRejectsChangedProviderOwner(t *testing.T) {
 	}
 }
 
+func TestConnectOrStartReplacesDeadHostOfChangedProviderOwner(t *testing.T) {
+	dataDir := t.TempDir()
+	cfg := Config{SessionID: "dead-owner", DataDir: dataDir, Workdir: t.TempDir(),
+		Env:  append(os.Environ(), "AO_CHAT_HOST_PROVIDER_HELPER=1"),
+		Argv: []string{os.Args[0], "-test.run=TestProviderHelper"}, OwnershipFingerprint: "owner"}
+	if _, err := ConnectOrStart(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	d, err := readDescriptor(dataDir, cfg.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := os.FindProcess(d.PID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := host.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); processalive.Alive(d.PID) && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cfg.OwnershipFingerprint = "different-owner"
+	_, err = ConnectOrStart(context.Background(), cfg)
+	if runtime.GOOS != "windows" {
+		// Fork: an unclean Unix exit stays fenced until reboot.
+		var restartRequired *RestartRequiredError
+		if !errors.Is(err, ErrOwnershipInconclusive) || !errors.As(err, &restartRequired) {
+			t.Fatalf("dead host replacement error = %v, want restart-required ownership fence", err)
+		}
+		retained, readErr := readDescriptor(dataDir, cfg.SessionID)
+		if readErr != nil || retained.PID != d.PID || retained.OwnershipFingerprint != d.OwnershipFingerprint {
+			t.Fatalf("refused replacement changed descriptor: %+v, %v", retained, readErr)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("dead host blocked its replacement: %v", err)
+	}
+	t.Cleanup(func() { _ = Shutdown(context.Background(), dataDir, cfg.SessionID) })
+}
+
 func TestConnectOrStartPreparesOnlyWhenLaunchingProvider(t *testing.T) {
 	t.Run("live host", func(t *testing.T) {
 		dataDir := t.TempDir()

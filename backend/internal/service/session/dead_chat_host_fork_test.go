@@ -134,7 +134,7 @@ func (l *launchRecorder) Spawn(ctx context.Context, cfg ports.SpawnConfig) (doma
 }
 
 // SendAutomationPrompt is never called: the automation does not continue a session.
-func (*launchRecorder) SendAutomationPrompt(context.Context, domain.SessionID, string, string, string) error {
+func (*launchRecorder) SendAutomationPrompt(context.Context, domain.SessionID, string, string, string, string) error {
 	return nil
 }
 

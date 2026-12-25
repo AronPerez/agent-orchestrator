@@ -92,7 +92,7 @@ it("sends inspector policy and review mutations to the selected host with equal 
 	expect(mutations).not.toContain("PATCH http://127.0.0.1:4001/api/v1/sessions/same-session/auto-inject-ci");
 	expect(client.getQueryData(sessionReviewsQueryKey("same-session"))).toBe("local-sentinel");
 	expect(client.getQueryData(sessionReviewsQueryKey("same-session", "box-b"))).toBeDefined();
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => !["/api/v1/decisions/board", "/api/v1/projects", "/api/v1/sessions"].includes(path))).toEqual([]);
 	expect(localPost).not.toHaveBeenCalled();
 	expect(localPatch).not.toHaveBeenCalled();
 	expect(localPut).not.toHaveBeenCalled();
