@@ -260,6 +260,8 @@ export function FleetCanvas({
 	};
 	const revealCard = (key: string) => {
 		closedOverKey.current = undefined;
+		// The keyboard, held elsewhere for now, returns to the card just shown.
+		setFocusedKey(key);
 		setPendingCard({ key, focus: false });
 	};
 	const focusFramedIfHidden = (returnTo?: HTMLElement) => {
@@ -342,10 +344,6 @@ export function FleetCanvas({
 	useEffect(() => {
 		keepsView.current = false;
 	});
-	useEffect(() => {
-		// The details panel can step to another card while it holds the keyboard, which then returns to that card.
-		if (selectedKey) setFocusedKey(selectedKey);
-	}, [selectedKey]);
 	useEffect(() => {
 		if (selectedKey) follow(selectedKey);
 		else if (view.current === "fit") fit();

@@ -434,10 +434,6 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 	useLayoutEffect(() => {
 		reached.current = false;
 	}, [viewKey]);
-	useEffect(() => {
-		// As on the map, the keyboard returns to the session the details panel stepped to.
-		if (selectedKey) setFocusedKey(selectedKey);
-	}, [selectedKey]);
 	const tabStopKey = results.some((result) => result.key === focusedKey) ? focusedKey : results[0]?.key;
 	const focusCard = (key?: string) => {
 		if (key) entryRefs.current.get(key)?.focus();
@@ -447,7 +443,11 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 		if (key) focusCard(key);
 		else entryRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
 	};
-	const revealCard = (key: string) => entryRefs.current.get(key)?.scrollIntoView?.({ block: "nearest" });
+	const revealCard = (key: string) => {
+		// As on the map, the keyboard returns to the session the details panel stepped to.
+		setFocusedKey(key);
+		entryRefs.current.get(key)?.scrollIntoView?.({ block: "nearest" });
+	};
 	useImperativeHandle(ref, () => ({ revealCard, focusCard, focusTabStop }));
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>, key: string) => {
 		const position = results.findIndex((result) => result.key === key);

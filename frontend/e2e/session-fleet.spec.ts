@@ -378,6 +378,12 @@ for (const view of ["map", "status list"] as const) {
 		await expect(card).toBeFocused();
 		await expect(panel.getByRole("heading", { level: 2, name: title })).toBeVisible();
 		expect(await card.boundingBox()).toEqual(before);
+		if (view === "status list") return;
+
+		// The list opens at its top, far above this worker, so the keyboard starts on an entry in view.
+		await choose(/^Group sessions/, "By status");
+		const entry = page.getByRole("listitem").getByRole("button").and(page.locator(":focus"));
+		await expect(entry).toBeInViewport({ ratio: 0.999 });
 	});
 }
 
