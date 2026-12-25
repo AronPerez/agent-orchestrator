@@ -3,13 +3,17 @@ import { useLayoutEffect, type RefObject } from "react";
 /** The least the list is held to: about one full task. */
 const LEAST_HEIGHT = 144;
 
-/** The lowest the message box can reach and still be seen: the window's edge, or that of a box around it. */
-function lowestSeen(box: Element) {
-	let lowest = window.innerHeight;
+/** The highest and lowest the message box can reach and still be seen: the window's edges, or those of a box around it. */
+function seen(box: Element) {
+	let top = 0;
+	let bottom = window.innerHeight;
 	for (let up = box.parentElement; up; up = up.parentElement) {
-		if (getComputedStyle(up).overflowY !== "visible") lowest = Math.min(lowest, up.getBoundingClientRect().bottom);
+		if (getComputedStyle(up).overflowY === "visible") continue;
+		const edges = up.getBoundingClientRect();
+		top = Math.max(top, edges.top);
+		bottom = Math.min(bottom, edges.bottom);
 	}
-	return lowest;
+	return { top, bottom };
 }
 
 /** Leaves the list whole while the message box fits. Otherwise gives it the most height that does. */
@@ -20,8 +24,10 @@ function fit(list: HTMLElement) {
 	const scrolled = list.scrollTop;
 	list.style.maxHeight = "";
 	list.style.overflowY = "";
-	const lowest = lowestSeen(box);
-	const cutOff = () => box.getBoundingClientRect().bottom > lowest;
+	const { top, bottom } = seen(box);
+	// The first notice over the box, which a long list in a chat pushes off the top.
+	const notice = box.parentElement?.querySelector("[data-composer-notice]");
+	const cutOff = () => box.getBoundingClientRect().bottom > bottom || (!!notice && notice.getBoundingClientRect().top < top);
 	if (!cutOff()) return;
 	list.style.overflowY = "auto";
 	let fits = LEAST_HEIGHT;
@@ -37,8 +43,8 @@ function fit(list: HTMLElement) {
 }
 
 /**
- * The buttons under a list in the message box, Send among them, stay in view:
- * a list too long for the room left scrolls on its own.
+ * The buttons under a list in the message box, Send among them, stay in view,
+ * and so do the notices over it: a list too long for the room left scrolls on its own.
  */
 export function useKeepSendInView(list: RefObject<HTMLElement | null>) {
 	// Before paint, after every change to the rows.
@@ -55,7 +61,10 @@ export function useKeepSendInView(list: RefObject<HTMLElement | null>) {
 			// Not inside the callback: fitting resizes what is watched.
 			frame = requestAnimationFrame(() => fit(node));
 		});
-		for (let up: Element | null = node.closest("form"); up; up = up.parentElement) watch.observe(up);
+		const box = node.closest("form");
+		// What holds the notices: a new one can leave every box around the form the same size.
+		if (box?.previousElementSibling) watch.observe(box.previousElementSibling);
+		for (let up: Element | null = box; up; up = up.parentElement) watch.observe(up);
 		return () => {
 			watch.disconnect();
 			cancelAnimationFrame(frame);

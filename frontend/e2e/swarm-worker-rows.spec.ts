@@ -13,8 +13,9 @@ const LONG_TASK =
 const SHORT_TASK = "Write a short install guide in the README.";
 
 type Place = "New task" | "session chat";
+const SUGGEST_FAILED = "The agent could not be reached.";
 
-async function startSwarm(page: Page, place: Place, width: number, height: number) {
+async function startSwarm(page: Page, place: Place, width: number, height: number, { suggestionsFail = false } = {}) {
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await page.setViewportSize({ width, height });
 	await installFakeAgent(page, { projectId, projectName: projectId, workers: [{ id: sessionId, provider: "codex", title: "Long titles", mode: "chat" }] });
@@ -25,8 +26,9 @@ async function startSwarm(page: Page, place: Place, width: number, height: numbe
 		if (pathname === "/api/v1/settings") json = { defaultSessionMode: "chat", chatHarnesses: ["codex"] };
 		else if (pathname === "/api/v1/agents/chat/permission-modes") json = { agents: [{ agent: "codex", modes: ["default", "auto"] }] };
 		else if (pathname.startsWith("/api/v1/agents/readiness")) json = { agents: [agentReadiness("codex", "Codex")] };
-		else if (pathname === `/api/v1/projects/${projectId}`) json = { status: "ok", project: { id: projectId, agent: "codex", config: { worker: { agent: "codex" } } } };
+		else if (pathname === `/api/v1/projects/${projectId}`) json = { status: "ok", project: { id: projectId, agent: "codex", config: { worker: { agent: "codex" } }, workerSuggestions: suggestionsFail } };
 		else if (pathname === "/api/v1/swarms") json = { swarms: [] };
+		else if (pathname.endsWith("/worker-suggestions")) return route.fulfill({ status: 500, json: { error: "internal", code: "INTERNAL", message: SUGGEST_FAILED } });
 		else if (pathname.endsWith("/draft")) json = { contentJson: "" };
 		else if (pathname === `${conversation}/models`) json = { models: [], selected: {} };
 		else if (pathname === `${conversation}/skills`) json = { skills: [] };
@@ -74,7 +76,7 @@ async function startSwarm(page: Page, place: Place, width: number, height: numbe
 		}).toPass({ timeout: 5_000 });
 	};
 	const scrolls = () => list.evaluate((node) => getComputedStyle(node).overflowY === "auto" && node.scrollHeight > node.clientHeight + 1);
-	return { goal, list, send, add, tasks, addWorkers, expectSendInView, scrolls };
+	return { goal, list, send, add, tasks, addWorkers, settle, expectSendInView, scrolls };
 }
 
 for (const place of ["New task", "session chat"] as const) {
@@ -84,6 +86,26 @@ for (const place of ["New task", "session chat"] as const) {
 			await swarm.addWorkers(count);
 			await swarm.expectSendInView();
 			expect(await swarm.scrolls()).toBe(true);
+		});
+	}
+
+	for (const [width, height] of [[960, 640], [1440, 923]] as const) {
+		test(`${place}: the word that suggesting failed stays in view over a long list at ${width}x${height} @T0`, async ({ page }) => {
+			const swarm = await startSwarm(page, place, width, height, { suggestionsFail: true });
+			await swarm.addWorkers(8);
+			const listHeight = () => swarm.list.evaluate((list) => list.clientHeight);
+			const before = await listHeight();
+			await page.getByRole("button", { name: "Suggest workers" }).click();
+			const failed = page.getByRole("alert").filter({ hasText: SUGGEST_FAILED });
+			await expect(async () => {
+				await swarm.settle();
+				await expect(failed).toBeInViewport({ ratio: 1, timeout: 0 });
+			}).toPass({ timeout: 5_000 });
+			await swarm.expectSendInView();
+			// Dismissed, the list takes the room back.
+			await failed.getByRole("button", { name: "Dismiss" }).click();
+			await expect(failed).toHaveCount(0);
+			await expect.poll(listHeight).toBe(before);
 		});
 	}
 
