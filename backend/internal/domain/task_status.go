@@ -8,9 +8,9 @@ import (
 // TurnlessWork is what the chats of a task are at that no turn shows, as when
 // one is woken by its own background job.
 type TurnlessWork struct {
-	// Waiting is a session with an approval or a question open, or "".
-	Waiting string
-	// Working reports one still at work. It is not set when Waiting is.
+	// Waiting is the sessions with an approval or a question open.
+	Waiting []string
+	// Working reports one still at work.
 	Working bool
 }
 

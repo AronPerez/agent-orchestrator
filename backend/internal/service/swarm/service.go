@@ -529,20 +529,20 @@ func (s *Service) holdDone(ctx context.Context, sessionIDs []string, held holdin
 }
 
 // TurnlessWork is what no turn shows of these sessions, read once for a command
-// that keeps no earlier readings: one that waits on an approval or a question,
-// or else one still at work, which is a chat not attached to again yet or one at
-// work with no turn for less than endHoldLimit.
+// that keeps no earlier readings: those that wait on an approval or a question,
+// and whether one is still at work, which is a chat not attached to again yet or
+// one at work with no turn for less than endHoldLimit.
 func (s *Service) TurnlessWork(ctx context.Context, sessionIDs []string) (domain.TurnlessWork, error) {
 	ids := asSessionIDs(sessionIDs)
 	var work domain.TurnlessWork
 	_, err := s.anyChat(ctx, ids, func(rec domain.SessionRecord) (bool, error) {
 		asks, err := s.asksWithoutTurn(ctx, rec)
 		if asks {
-			work.Waiting = string(rec.ID)
+			work.Waiting = append(work.Waiting, string(rec.ID))
 		}
-		return asks, err
+		return false, err
 	})
-	if err != nil || work.Waiting != "" {
+	if err != nil {
 		return work, err
 	}
 	work.Working, err = s.anyAttaching(ctx, ids)

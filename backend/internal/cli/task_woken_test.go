@@ -36,6 +36,13 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	}
 	must(store.UpsertProject(ctx, domain.ProjectRecord{ID: "repo", Path: t.TempDir(), RegisteredAt: start}))
 
+	// tick orders turns and requests, as which came first decides whose a request is.
+	clock := start
+	tick := func() time.Time {
+		clock = clock.Add(time.Millisecond)
+		return clock
+	}
+
 	// chat is a ready chat session with its own conversation.
 	chat := func(kind domain.SessionKind) (domain.SessionRecord, domain.ConversationRecord) {
 		t.Helper()
@@ -69,7 +76,7 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 		_, err = store.SetSessionProvisionState(ctx, rec.ID, domain.SessionProvisionReady, "", start)
 		must(err)
 		must(store.MarkTurnDispatching(ctx, id))
-		must(store.BindTurnToProvider(ctx, id, "provider-"+id, start))
+		must(store.BindTurnToProvider(ctx, id, "provider-"+id, tick()))
 	}
 	completed := func(id string) {
 		t.Helper()
@@ -130,7 +137,7 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 		must(store.UpsertActivity(ctx, conv.ID, providerTurn, domain.ConversationActivity{
 			ID: request, ProviderItemID: request, RequestID: request, Kind: kind,
 			Status: domain.ActivityStatusPending, Summary: "may I", Detail: []byte(`{}`),
-		}, start))
+		}, tick()))
 	}
 	answer := func(conv domain.ConversationRecord, request string) {
 		t.Helper()
@@ -194,16 +201,32 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-2")
 	act(boss, domain.ActivityWaitingInput, time.Minute)
 	wantAsk("the goal's turn ended with a question open", boss)
+	must(store.FailPendingInputs(ctx, bossConv.ID, start))
+	want("the question was withdrawn", taskStatusDone)
+
 	// The answer reaches the agent as its next message.
-	answer(bossConv, "ao-ask-2")
+	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-3")
+	wantAsk("the goal's turn left another question", boss)
+	answer(bossConv, "ao-ask-3")
 	turn(boss, bossConv, "reply")
 	completed("reply")
 	act(boss, domain.ActivityIdle, 0)
 	want("the question was answered and that turn ended", taskStatusDone)
 
-	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-3")
-	must(store.FailPendingInputs(ctx, bossConv.ID, start))
-	want("the question was withdrawn", taskStatusDone)
+	// Another task sent into the same chat asks: its question, not this goal's.
+	turn(boss, bossConv, "b")
+	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-b")
+	completed("b")
+	want("a later task left a question open", taskStatusDone)
+	out, _, err := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":b", "--json")
+	if got := taskJSON(t, out); got.Status != taskStatusNeedsInput || ExitCode(err) != taskExitNeedsInput {
+		t.Errorf("the task that asked: %s (%s), %v; want needs_input", got.Status, got.Reason, err)
+	}
+	// Its worker's request still counts beside that question.
+	ask(builderConv, "", domain.ActivityKindApproval, "approval-5")
+	wantAsk("a worker asks while a later task's question is open", builder)
+	answer(builderConv, "approval-5")
+	answer(bossConv, "ao-ask-b")
 
 	// A task's turn fails with an approval open, which nothing then closes, and
 	// its retry finishes the task.
@@ -212,7 +235,7 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	must(store.SettleTurnByID(ctx, "second", domain.TurnStateFailed, "", start.Add(time.Minute)))
 	turn(boss, bossConv, "second-again", "second")
 	completed("second-again")
-	out, _, err := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":second", "--json")
+	out, _, err = executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":second", "--json")
 	if got := taskJSON(t, out); got.Status != taskStatusDone || err != nil {
 		t.Errorf("a retried task with its failed attempt's approval pending: %s (%s), %v; want done", got.Status, got.Reason, err)
 	}
