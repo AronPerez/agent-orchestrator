@@ -29,6 +29,7 @@ import (
 	decisionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/decision"
 	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
 	subagentsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/subagent"
+	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
 	"github.com/aoagents/agent-orchestrator/backend/pkg/askuser"
 )
 
@@ -123,6 +124,8 @@ type ConversationsController struct {
 	// Staffing reads a task's team requests for callers that cannot read the
 	// ledger themselves. Nil leaves them out.
 	Staffing domain.StaffingReader
+	// Swarms notes Stop presses for the swarm records. Nil notes none.
+	Swarms SwarmRecord
 	// QueuedWork reads the workers a task queued, for callers that cannot read
 	// the backlog. Task status reports their state only.
 	QueuedWork domain.QueuedWorkReader
@@ -1296,6 +1299,9 @@ func chatUserMessage(req SendConversationMessageRequest, sessionID string) (port
 		ClientMessageID: req.ClientMessageID,
 		Origin:          domain.MessageOriginHuman,
 		Continuation:    req.Continuation,
+
+		StartedInSessionID: req.StartedInSessionID,
+		StartedFrom:        req.StartedFrom,
 	}, nil
 }
 
@@ -1507,7 +1513,10 @@ func (c *ConversationsController) stopTurn(w http.ResponseWriter, r *http.Reques
 			"INVALID_BODY", "request body is not valid JSON", nil)
 		return
 	}
-	if err := svc.StopTurn(r.Context(), domain.SessionID(chi.URLParam(r, "sessionId")), strings.TrimSpace(req.TurnID)); err != nil {
+	sessionID := domain.SessionID(chi.URLParam(r, "sessionId"))
+	undoStop := noteStop(r, c.Swarms, sessionID, swarmsvc.Press{})
+	if err := svc.StopTurn(r.Context(), sessionID, strings.TrimSpace(req.TurnID)); err != nil {
+		undoStop()
 		writeConversationError(w, r, err)
 		return
 	}
@@ -1547,6 +1556,7 @@ func (c *ConversationsController) interrupt(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	sessionID := domain.SessionID(chi.URLParam(r, "sessionId"))
+	undoStop := noteStop(r, c.Swarms, sessionID, swarmsvc.Press{})
 	var err error
 	if targeted, ok := c.Svc.(interface {
 		InterruptTurn(context.Context, domain.SessionID, string) error
@@ -1556,6 +1566,7 @@ func (c *ConversationsController) interrupt(w http.ResponseWriter, r *http.Reque
 		err = c.Svc.Interrupt(r.Context(), sessionID)
 	}
 	if err != nil {
+		undoStop()
 		writeConversationError(w, r, err)
 		return
 	}

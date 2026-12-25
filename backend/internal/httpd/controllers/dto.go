@@ -5012,6 +5012,24 @@ type SendConversationMessageRequest struct {
 	// BotMentions are the other orchestrators picked in the composer. The message
 	// is also sent to each. Only a picked mention goes here, never text naming one.
 	BotMentions []ConversationBotMentionRequest `json:"botMentions,omitempty" maxItems:"5"`
+	// StartedInSessionID and StartedFrom go on the swarm record of a person's
+	// goal, and are ignored on anything else.
+	StartedInSessionID domain.SessionID `json:"startedInSessionId,omitempty" description:"On a person's goal, the chat where they pressed Start swarm. Ignored otherwise."`
+	StartedFrom        string           `json:"startedFrom,omitempty" description:"On a person's goal, new_task or command. Anything else is ignored."`
+}
+
+// SwarmListQuery filters the swarm records.
+type SwarmListQuery struct {
+	ProjectID       string `query:"projectId,omitempty" description:"Only this project's. A calling session always gets its own project."`
+	SessionID       string `query:"sessionId,omitempty" description:"Only those this session holds, asked for or was started from."`
+	ClientMessageID string `query:"clientMessageId,omitempty" description:"Only the goal sent with this client message id."`
+	State           string `query:"state,omitempty" enum:"open,done,failed,stopped"`
+	Limit           int    `query:"limit,omitempty" minimum:"1" description:"At most this many, newest first. Default 50, at most 200."`
+}
+
+// SwarmListResponse is the swarm records, newest first.
+type SwarmListResponse struct {
+	Swarms []domain.Swarm `json:"swarms"`
 }
 
 // ConversationBotMentionRequest names one mentioned orchestrator by its project.
@@ -7397,6 +7415,7 @@ type TaskStatusResponse struct {
 	Phase      string   `json:"phase,omitempty"`
 	TurnID     string   `json:"turnId,omitempty"`
 	Harness    string   `json:"harness,omitempty"`
+	Turns      []string `json:"-"`
 }
 
 // PRWatchIDParam names one of a session's pull request watches.

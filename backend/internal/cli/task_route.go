@@ -48,6 +48,9 @@ func (d localDaemon) send(ctx context.Context, method, path string, payload []by
 func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string, ledger domain.StaffingReader, queue domain.QueuedWorkReader) (domain.TaskStatus, error) {
 	c := &commandContext{deps: Deps{Now: time.Now}, local: &localDaemon{caller: r, root: root}, ledger: ledger, queue: queue}
 	ctx := r.Context()
+	if domain.IsWorkerRead(ctx) {
+		return c.workerStatus(ctx, sessionID)
+	}
 	id := taskID{session: sessionID, strict: true}
 	switch turn {
 	case "first":
@@ -102,7 +105,7 @@ func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string
 		return domain.TaskStatus{}, apiResponseError{StatusCode: http.StatusNotImplemented, ErrorBody: apiError{Code: "TASK_STATUS_UNSUPPORTED", Message: obs.unsupported.Error()}}
 	}
 	out := domain.TaskStatus{Status: res.Status, TaskID: res.TaskID, SessionIDs: res.SessionIDs, Reason: res.Reason, Fix: res.Fix,
-		Phase: obs.phase, TurnID: obs.turnID, Harness: obs.harness}
+		Phase: obs.phase, TurnID: obs.turnID, Turns: obs.turns, Harness: obs.harness}
 	if res.sess != nil {
 		out.URL = res.sess.URL
 	}

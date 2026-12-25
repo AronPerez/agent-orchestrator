@@ -120,6 +120,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/shellagent"
 	shelltermsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/shellterm"
 	subagentsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/subagent"
+	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/systemcheck"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/systeminstall"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/terminaltitle"
@@ -1820,6 +1821,8 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// Devices are a Developer mode preview: the desktop turns them on through
 	// PUT /devices/availability, and only then do new sessions hear of them.
 	sessMgr.SetDevicesOffered(deviceSvc.Offered)
+	swarmReads := &swarmReader{read: taskStatus, staffing: decisionSvc.StaffingCalls}
+	swarmSvc := swarmsvc.New(swarmsvc.Deps{Store: store, Reader: swarmReads, Log: log})
 	srv, err := httpd.NewWithDeps(cfg, log, termMgr, httpd.APIDeps{
 		OrchestratorMode:     settingsSvc.OrchestratorMode,
 		LoadOrchestratorMode: settingsSvc.LoadOrchestratorMode,
@@ -1894,6 +1897,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		BotMentions:        botMentions,
 		ConversationSearch: store,
 		TaskStatus:         taskStatus,
+		Swarms:             swarmSvc,
 		Settings:           settingsSvc,
 		ClaudeInChrome:     chromeStatus,
 		CDC:                store,
@@ -1986,6 +1990,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		Wake:         cdcPipe.sessionChanges(),
 		IdleInterval: previewIdlePollInterval,
 	}).Start(ctx)
+	swarmDone := startSwarmRecord(ctx, swarmSvc, swarmReads, srv.Handler())
 	_ = os.Unsetenv(browserruntime.RuntimeAddressEnv)
 	if ln, addr, err := browserruntime.Listen(cfg.RunFilePath); err != nil {
 		log.Warn("browser runtime: listener unavailable; agent browser control disabled", "err", err)
@@ -2356,6 +2361,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		log.Error("device support shutdown", "err", err)
 	}
 	<-previewDone
+	<-swarmDone
 	// Daemon replacement detaches providers. Explicit desktop quit stops processes
 	// while keeping the sessions and worktrees available for resume.
 	chatStopTimeout := cfg.ShutdownTimeout

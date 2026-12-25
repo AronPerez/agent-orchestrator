@@ -156,7 +156,9 @@ func TestTimestampRepairTriggerInventory(t *testing.T) {
 	// rows only ever hold canonical timestamps (the table postdates the legacy
 	// encodings), and repair removes any emitted CDC rows transactionally.
 	// Conversation message CDC changes only on inserts or revision changes, which repair never writes.
-	const reviewed = "f90d81a1ec4982e03a1c6a386119e953ce16320c671b1ea0e5f2f2cffa0f868f"
+	// swarm_stop_mark_outlived fires only on updates of conversation_turns.state, which repair never writes.
+	// swarm_requests_project_removed fires only when archived_at goes from NULL to set; repair keeps NULL and set as they are.
+	const reviewed = "e5ccc969ea7e9f5762696d6e944f6fe44f1c5a86d08c9242553995522e268e42"
 	if got := fmt.Sprintf("%x", hash.Sum(nil)); got != reviewed {
 		t.Fatalf("timestamp trigger inventory changed; review preservation logic before updating fingerprint: %s", got)
 	}

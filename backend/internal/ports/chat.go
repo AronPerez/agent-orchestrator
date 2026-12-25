@@ -583,6 +583,10 @@ type ChatUserMessage struct {
 	// SpawnOpeningPrompt excludes the task brief delivered during session creation
 	// from direct Chat message usage, regardless of who requested the spawn.
 	SpawnOpeningPrompt bool
+	// StartedInSessionID is the chat where a person pressed Start swarm.
+	StartedInSessionID domain.SessionID
+	// StartedFrom is where a person asked: new_task or command.
+	StartedFrom string
 	// AgentNote travels to the agent with the message, hidden from the chat.
 	AgentNote string
 	// MentionedProjectIDs is part of the request's identity, so a retry cannot change who it is shared with.

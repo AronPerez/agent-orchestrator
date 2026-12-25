@@ -12,4 +12,5 @@ type TaskStatus struct {
 	Phase      string
 	TurnID     string
 	Harness    string
+	Turns      []string
 }

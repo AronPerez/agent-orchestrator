@@ -1,0 +1,154 @@
+-- name: InsertSwarmRequest :exec
+INSERT OR IGNORE INTO swarm_requests (
+    id, project_id, client_message_id, recipient_session_id, sent_to_session_id, asked_by_session_id, asked_by_name,
+    started_in_session_id, started_in_name, started_from, goal, turn_id, requested_at
+)
+SELECT
+    CAST(sqlc.arg(id) AS TEXT), recipient.project_id, CAST(sqlc.arg(client_message_id) AS TEXT), recipient.id, recipient.id,
+    CAST(sqlc.arg(asked_by_session_id) AS TEXT),
+    CAST(COALESCE(NULLIF(CAST(sqlc.arg(asked_by_name) AS TEXT), ''), asker.display_name, '') AS TEXT),
+    CAST(COALESCE(started.id, '') AS TEXT), CAST(COALESCE(started.display_name, '') AS TEXT),
+    CAST(sqlc.arg(started_from) AS TEXT),
+    CAST(sqlc.arg(goal) AS TEXT), CAST(sqlc.arg(turn_id) AS TEXT), sqlc.arg(requested_at)
+FROM sessions AS recipient
+LEFT JOIN sessions AS asker ON asker.id = CAST(sqlc.arg(asked_by_session_id) AS TEXT)
+LEFT JOIN sessions AS started
+    ON started.id = CAST(sqlc.arg(started_in_session_id) AS TEXT) AND started.project_id = recipient.project_id
+WHERE recipient.id = sqlc.arg(recipient_session_id);
+
+-- name: ListSwarmRequests :many
+SELECT * FROM swarm_requests
+WHERE (sqlc.narg(project_id) IS NULL OR project_id = sqlc.narg(project_id))
+  AND (sqlc.narg(session_id) IS NULL
+       OR recipient_session_id = sqlc.narg(session_id)
+       OR started_in_session_id = sqlc.narg(session_id)
+       OR asked_by_session_id = sqlc.narg(session_id))
+  AND (sqlc.narg(client_message_id) IS NULL OR client_message_id = sqlc.narg(client_message_id))
+  AND (sqlc.narg(state) IS NULL OR state = sqlc.narg(state))
+ORDER BY requested_at DESC, id
+LIMIT sqlc.arg(row_limit);
+
+-- name: ListUnsettledSwarmRequests :many
+-- A swarm that has ended is still followed while one of its workers works.
+SELECT * FROM swarm_requests
+WHERE state = 'open' OR workers_json LIKE '%"state":"working"%'
+ORDER BY requested_at;
+
+-- name: UpdateSwarmRequest :exec
+UPDATE swarm_requests
+SET recipient_session_id = sqlc.arg(recipient_session_id), state = sqlc.arg(state), reason = sqlc.arg(reason),
+    reason_code = sqlc.arg(reason_code),
+    stopped_by_session_id = sqlc.arg(stopped_by_session_id), result = sqlc.arg(result),
+    workers_json = sqlc.arg(workers_json), ended_at = sqlc.arg(ended_at)
+WHERE id = sqlc.arg(id);
+
+-- name: SelectSwarmTurns :many
+SELECT id, handled_by_session_id, state, requested_at, started_at, completed_at, stopped_at, stopped_by_session_id
+FROM conversation_turns
+WHERE id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j);
+
+-- name: SelectSwarmStopTargets :many
+SELECT id, state FROM conversation_turns
+WHERE handled_by_session_id = sqlc.arg(session_id) AND handled_by_review_id IS NULL
+  AND state IN ('running', 'queued') AND stopped_at IS NULL;
+
+-- name: MarkSwarmTurnsStopped :many
+UPDATE conversation_turns
+SET stopped_at = sqlc.arg(stopped_at), stopped_by_session_id = sqlc.arg(stopped_by_session_id)
+WHERE stopped_at IS NULL AND state IN ('queued', 'running')
+  AND id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j)
+RETURNING id;
+
+-- name: UnmarkSwarmTurnsStopped :exec
+-- A turn that has ended keeps its mark: another press may be what ended it.
+UPDATE conversation_turns
+SET stopped_at = NULL, stopped_by_session_id = ''
+WHERE state IN ('queued', 'running')
+  AND id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j);
+
+-- name: SelectSwarmLastAnswer :one
+SELECT text FROM conversation_messages
+WHERE role = 'assistant' AND trim(text) <> ''
+  AND turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j)
+ORDER BY sequence DESC
+LIMIT 1;
+
+-- name: SelectSwarmSendsFrom :many
+SELECT t.handled_by_session_id, m.sender_session_id, m.created_at
+FROM conversation_messages AS m
+JOIN conversation_turns AS t ON t.id = m.turn_id
+JOIN sessions AS s ON s.id = t.handled_by_session_id
+WHERE m.role = 'user' AND m.sender_session_id = sqlc.arg(sender_session_id)
+  -- The literal term lets SQLite use the partial index on the sender.
+  AND m.sender_session_id <> ''
+  AND s.kind = 'worker' AND m.created_at >= sqlc.arg(since)
+ORDER BY m.created_at;
+
+-- name: SelectSwarmSendsTo :many
+SELECT t.handled_by_session_id, m.sender_session_id, m.created_at
+FROM conversation_messages AS m
+JOIN conversation_turns AS t ON t.id = m.turn_id
+WHERE m.role = 'user' AND t.handled_by_session_id = sqlc.arg(session_id)
+ORDER BY m.created_at, m.sequence;
+
+-- name: SelectSwarmChildren :many
+-- The literal term lets SQLite use the partial index on the parent.
+SELECT id FROM sessions
+WHERE parent_session_id <> '' AND parent_session_id = sqlc.arg(parent_session_id)
+  AND kind = 'worker' AND project_id = sqlc.arg(project_id)
+ORDER BY created_at, id;
+
+-- name: SelectSwarmChildFacts :many
+SELECT CAST(id AS TEXT) FROM sessions
+WHERE parent_session_id <> '' AND kind = 'worker'
+  AND parent_session_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(session_ids) AS TEXT)) AS j)
+ORDER BY id;
+
+-- name: CountSwarmRetries :one
+SELECT COUNT(*) FROM conversation_turns
+WHERE retry_of_turn_id IS NOT NULL
+  AND handled_by_session_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(session_ids) AS TEXT)) AS j);
+
+-- name: ReopenSwarmsForGoalRetry :exec
+-- The goal's own turn sent again is followed again, stopped or not.
+UPDATE swarm_requests
+SET state = 'open', ended_at = NULL, reason = '', reason_code = '', stopped_by_session_id = ''
+WHERE state IN ('failed', 'stopped')
+  AND turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j);
+
+-- name: ReopenSwarmsForWorkerRetry :exec
+UPDATE swarm_requests
+SET state = 'open', ended_at = NULL, reason = '', reason_code = ''
+WHERE state = 'failed'
+  AND EXISTS (
+    SELECT 1 FROM json_each(swarm_requests.workers_json) AS w
+    WHERE json_extract(w.value, '$.sessionId') = CAST(sqlc.arg(session_id) AS TEXT)
+      AND json_extract(w.value, '$.reused') IS NULL);
+
+-- name: CountSwarmSubagents :one
+SELECT COUNT(*) FROM sessions WHERE parent_session_id = sqlc.arg(session_id) AND kind = 'subagent';
+
+-- name: SelectSwarmSessionFacts :many
+SELECT CAST(id || ' ' || activity_state || ' ' || is_terminated || ' ' || provision_state || ' ' || updated_at AS TEXT)
+FROM sessions
+WHERE id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(session_ids) AS TEXT)) AS j)
+ORDER BY id;
+
+-- name: SelectSwarmTurnFacts :many
+SELECT CAST(id || ' ' || state AS TEXT)
+FROM conversation_turns
+WHERE handled_by_session_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(session_ids) AS TEXT)) AS j)
+  AND requested_at >= sqlc.arg(since)
+ORDER BY id;
+
+-- name: SelectSwarmReportFacts :many
+SELECT CAST(id || ' ' || delivery_state AS TEXT)
+FROM reports
+WHERE session_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(session_ids) AS TEXT)) AS j)
+ORDER BY id;
+
+-- name: SelectSwarmBacklogFacts :many
+SELECT CAST(id || ' ' || status AS TEXT)
+FROM backlog_tasks
+WHERE project_id = sqlc.arg(project_id) AND created_at >= sqlc.arg(since)
+ORDER BY id;
