@@ -1181,7 +1181,6 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	if err := wireUndeliveredNotices(chatSvc, reportSessions); err != nil {
 		return err
 	}
-	reportDeliveryDone, unsubscribeReportActivity := startReportCoordinator(ctx, cdcPipe.Broadcaster, reportCoordinator)
 	contractStart := make(chan struct{})
 	contractCoordinator := sessioncontract.New(
 		store,
@@ -1234,6 +1233,8 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	healthLoop.AddTickHook(wakeOutcomes)
 	healthLoop.SetReplyCatchUp(wakeOutcomes.CatchUpReplies)
 	wakeFilter.SetReplyCatchUp(wakeOutcomes.CatchUpReplies)
+	// The first scan runs at once, so it starts after the filter can count a stored reply.
+	reportDeliveryDone, unsubscribeReportActivity := startReportCoordinator(ctx, cdcPipe.Broadcaster, reportCoordinator)
 	lcStack.SetOrchestratorTurnEnded(func(rec domain.SessionRecord) { wakeOutcomes.TurnEnded(ctx, rec) })
 	healthLoop.AddAnyModeTickHook(orchestratorevent.NewRetention(store, reportCoordinator.Exclusive, wakeOutcomes.OpenWakeReports, log))
 	healthDone := healthLoop.Start(ctx)
