@@ -2062,10 +2062,20 @@ export function useTaskLaunch({ projectId, hostId }: {
 		isCloudProject,
 		isCoderCloudProject,
 		canSubmit,
-		readinessPending: !remoteLoadError && (settings === undefined || cloudCatalogLoading || endpointDiscoveryPending || usesChatPermissions && permissionDiscovery.isPending || !isCloudProject && !isStandalone && projectQuery.isPending || !isCloudProject && agentsQuery.isPending),
-		projectLoading: !isCloudProject && !isStandalone && Boolean(projectId) && projectQuery.isPending &&
-			hostConnected && settings !== undefined && agentsQuery.isSuccess && !remoteLoadError &&
-			!cloudCatalogLoading && !endpointDiscoveryPending && (!usesChatPermissions || !permissionDiscovery.isPending),
+		// Something a start needs is still being read, so a send waits for it. A Cloud
+		// project with no agent of its own takes one from the account's connections.
+		readinessPending: !remoteLoadError && (
+			settings === undefined ||
+			cloudCatalogLoading ||
+			endpointDiscoveryPending ||
+			usesChatPermissions && permissionDiscovery.isPending ||
+			!isCloudProject && !isStandalone && projectQuery.isPending ||
+			!isCloudProject && agentsQuery.isPending ||
+			isCloudProject && selectedAgent === "" && cloudConnectionsQuery.isPending
+		),
+		// A check that failed found nothing. A later send goes without it; one that
+		// was waiting for it hands its brief back instead.
+		launchCheckFailed: Boolean(usesChatPermissions && permissionDiscovery.isLoadingError || endpointSessions && customModels.isLoadingError),
 		isSubmitting,
 		isDirty: modelTouched || effortTouched || attachments.length > 0,
 		error,

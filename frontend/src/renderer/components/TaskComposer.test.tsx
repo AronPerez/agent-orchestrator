@@ -5198,7 +5198,7 @@ describe("useTaskLaunch on the new chat page", () => {
 			return null;
 		}
 		render(<Wrap><Launcher /></Wrap>);
-		await waitFor(() => expect(task.projectLoading).toBe(true));
+		await waitFor(() => expect(task.readinessPending).toBe(true));
 		await act(async () => resolveProject({ data: { status: "ok", project: { id: "proj-1", config: {} } } }));
 		await waitFor(() => expect(task.remoteLoadError).toBe("No agent is ready. Set one up in Settings."));
 		await waitFor(() => expect(h.post).toHaveBeenCalledWith("/api/v1/projects/{id}/tasks/prepare", expect.anything()));
@@ -5225,7 +5225,7 @@ describe("useTaskLaunch on the new chat page", () => {
 			return null;
 		}
 		render(<Wrap><Launcher /></Wrap>);
-		await waitFor(() => expect(task.projectLoading).toBe(true));
+		await waitFor(() => expect(task.readinessPending).toBe(true));
 		expect(task.canSubmit).toBe(false);
 		await act(async () => resolveProject({ data: { status: "ok", project: { id: "proj-1", agent: "codex", config: {} } } }));
 		await waitFor(() => expect(h.get).toHaveBeenCalledWith("/api/v1/agents/chat/permission-modes", expect.anything()));
@@ -5251,14 +5251,13 @@ describe("useTaskLaunch on the new chat page", () => {
 		await waitFor(() => expect(h.get).toHaveBeenCalledWith("/api/v1/projects/{id}", expect.anything()));
 		expect(task.remoteLoadError).toBeUndefined();
 		expect(task.readinessPending).toBe(true);
-		await waitFor(() => expect(task.projectLoading).toBe(true));
 		expect(task.canSubmit).toBe(false);
 		await act(async () => resolveProject({ data: { status: "ok", project: { id: "proj-1", config: {} } } }));
 		await waitFor(() => expect(task.canSubmit).toBe(true));
 		expect(task.agent.value).toBe("codex");
 	});
 
-	it("does not admit project loading while the agent list is still loading", async () => {
+	it("stays pending while the agent list is still loading", async () => {
 		h.agentCatalog = undefined;
 		h.get.mockImplementation(async (path: string) => {
 			if (path === "/api/v1/projects/{id}") return new Promise(() => undefined);
@@ -5271,10 +5270,11 @@ describe("useTaskLaunch on the new chat page", () => {
 		}
 		render(<Wrap><Launcher /></Wrap>);
 		await waitFor(() => expect(h.get).toHaveBeenCalledWith("/api/v1/projects/{id}", expect.anything()));
-		expect(task.projectLoading).toBe(false);
+		expect(task.readinessPending).toBe(true);
+		expect(task.canSubmit).toBe(false);
 	});
 
-	it("does not admit project loading while settings are still loading", async () => {
+	it("stays pending while settings are still loading", async () => {
 		h.agentCatalog = { agents: [agentReadiness("codex", "Codex")] };
 		h.get.mockImplementation(async (path: string) => {
 			if (path === "/api/v1/projects/{id}" || path === "/api/v1/settings") return new Promise(() => undefined);
@@ -5287,7 +5287,8 @@ describe("useTaskLaunch on the new chat page", () => {
 		}
 		render(<Wrap><Launcher /></Wrap>);
 		await waitFor(() => expect(h.get).toHaveBeenCalledWith("/api/v1/settings", expect.anything()));
-		expect(task.projectLoading).toBe(false);
+		expect(task.readinessPending).toBe(true);
+		expect(task.canSubmit).toBe(false);
 	});
 
 	it("reports a project load failure when a ready agent has loaded", async () => {

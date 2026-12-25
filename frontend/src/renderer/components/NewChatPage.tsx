@@ -593,10 +593,13 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			}
 			// A saved send belongs to its own project; the page is on its way back there.
 			if (saved && saved.projectId !== target.projectId) throw new Error(t("newTask.unableToStart"));
-			if (!taskRef.current.canSubmit && (saved || live.terminal || taskRef.current.projectLoading)) {
-				await until(() => !mounted.current || taskRef.current.canSubmit || Boolean(taskRef.current.remoteLoadError), 10_000);
+			// A new send pressed while the page was still reading what a start needs.
+			const held = !saved && !live.terminal && !taskRef.current.canSubmit && taskRef.current.readinessPending;
+			const heldCheckFailed = () => held && taskRef.current.launchCheckFailed;
+			if (!taskRef.current.canSubmit && (saved || live.terminal || held)) {
+				await until(() => !mounted.current || taskRef.current.canSubmit || Boolean(taskRef.current.remoteLoadError) || heldCheckFailed(), 10_000);
 			}
-			if (!mounted.current || !taskRef.current.canSubmit) {
+			if (!mounted.current || !taskRef.current.canSubmit || heldCheckFailed()) {
 				// The composer shows this reason with the returned brief, so the notice below steps aside.
 				setReportedLoadError(taskRef.current.remoteLoadError);
 				throw Object.assign(new Error(taskRef.current.remoteLoadError ?? t("newTask.unableToStart")), { code: "TASK_NOT_READY" });
@@ -948,8 +951,8 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 					/>
 				) : undefined}
 				offlineReason={offline ? t("remote.hostOffline") : undefined}
-				composerFieldsBlocked={!frozen && goalIncomplete ? t("newTask.goalNeedsTimeLimit") : !frozen && !task.canSubmit && !(task.projectLoading && task.readinessPending) ? task.remoteLoadError ?? (task.readinessPending ? t("common.loading") : typeof task.modelWarning === "string" ? task.modelWarning : t("newTask.unableToStart")) : undefined}
-				canSendDraft={() => mounted.current && (!liveSend.current || liveSend.current.inFlight) && (taskRef.current.canSubmit || taskRef.current.projectLoading && taskRef.current.readinessPending) && targetRef.current.projectId === projectId && targetRef.current.hostId === hostId && useUiStore.getState().newChatResetNonce === resetNonce && (!takesGoal || !goalNeedsTimeLimit(useNewTaskGoalStore.getState().drafts[hostKey]))}
+				composerFieldsBlocked={!frozen && goalIncomplete ? t("newTask.goalNeedsTimeLimit") : !frozen && !task.canSubmit && !task.readinessPending ? task.remoteLoadError ?? (typeof task.modelWarning === "string" ? task.modelWarning : t("newTask.unableToStart")) : undefined}
+				canSendDraft={() => mounted.current && (!liveSend.current || liveSend.current.inFlight) && (taskRef.current.canSubmit || taskRef.current.readinessPending) && targetRef.current.projectId === projectId && targetRef.current.hostId === hostId && useUiStore.getState().newChatResetNonce === resetNonce && (!takesGoal || !goalNeedsTimeLimit(useNewTaskGoalStore.getState().drafts[hostKey]))}
 				busy={pending}
 				// The Cloud session started for this task is still coming up.
 				// The session's own composer controls from the start: the same bar, held

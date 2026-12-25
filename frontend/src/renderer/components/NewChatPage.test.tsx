@@ -12,6 +12,7 @@ import { takeComposerHandoff, watchComposerHandoff } from "../lib/chat-context-b
 import { REPORT_PROBLEM_PROMPT } from "../lib/report-problem";
 import type { ApprovalMode, ChatModel } from "../types/conversation";
 import { rememberChatSettingsTemplate } from "../lib/chat-settings-template";
+import { launchSettingsFor } from "./chat/LaunchSettingsBar";
 import type { AgentSwitchProps, PickerSource } from "./chat/AgentSwitchPicker";
 import type { ChatWorkspaceProps } from "./chat/ChatWorkspace";
 import { NewChatPage } from "./NewChatPage";
@@ -38,7 +39,6 @@ const h = vi.hoisted(() => ({
 	remoteLoadErrorAction: undefined as { label: string; onClick: () => void } | undefined,
 	canSubmit: true,
 	readinessPending: false,
-	projectLoading: false,
 	replay: { agent: "codex", model: "gpt-6", effort: "high", approvalMode: undefined as string | undefined, mode: undefined as string | undefined },
 	workspace: undefined as ChatWorkspaceProps | undefined,
 	swarm: undefined as SwarmBox | undefined,
@@ -114,7 +114,6 @@ vi.mock("./TaskComposer", () => ({
 		isCloudProject: h.isCloudProject,
 		canSubmit: h.canSubmit,
 		readinessPending: h.readinessPending,
-		projectLoading: h.projectLoading,
 		catalogProjectId: "proj-1",
 		launchSnapshot: (terminal = false) => ({ ...h.replay, ...(terminal ? { branch: null, mode: "tui" } : {}) }),
 		effectiveInterface: "chat",
@@ -222,7 +221,6 @@ function renderPage(hostId?: string) {
 
 beforeEach(() => {
 	h.readinessPending = false;
-	h.projectLoading = false;
 	window.localStorage.removeItem("ao.newTask.pendingLaunch.v1");
 	h.navigate.mockReset();
 	h.launch.mockReset();
@@ -262,7 +260,6 @@ describe("NewChatPage", () => {
 	it("waits for a project to load before sending the brief, goal and time limit once", async () => {
 		h.canSubmit = false;
 		h.readinessPending = true;
-		h.projectLoading = true;
 		h.launch.mockResolvedValue("sess-1");
 		useNewTaskGoalStore.getState().setDraft("local", { goal: "Finish the report", timeboxSeconds: 7200 });
 		const page = renderPage();
@@ -279,7 +276,6 @@ describe("NewChatPage", () => {
 		expect(h.workspace!.canSendDraft!()).toBe(false);
 		h.canSubmit = true;
 		h.readinessPending = false;
-		h.projectLoading = false;
 		act(() => page.refresh());
 		await act(async () => { await sent; });
 		expect(h.launch).toHaveBeenCalledOnce();
@@ -292,7 +288,6 @@ describe("NewChatPage", () => {
 	it("does not admit a second send while the project is loading", async () => {
 		h.canSubmit = false;
 		h.readinessPending = true;
-		h.projectLoading = true;
 		h.launch.mockResolvedValue("sess-1");
 		const page = renderPage();
 		let sent!: Promise<unknown>;
@@ -301,16 +296,36 @@ describe("NewChatPage", () => {
 		if (secondAllowed) void Promise.resolve(h.workspace!.onSend!("Review the report", undefined, "cid-again")).catch(() => undefined);
 		expect(secondAllowed).toBe(false);
 		h.canSubmit = true;
-		h.projectLoading = false;
 		act(() => page.refresh());
 		await act(async () => { await sent; });
 		expect(h.launch).toHaveBeenCalledOnce();
 	});
 
+	it("starts with the agent, model and approval chosen when it goes out, not those at Enter", async () => {
+		h.canSubmit = false;
+		h.readinessPending = true;
+		h.launch.mockResolvedValue("sess-1");
+		const page = renderPage();
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace!.onSend!("Review the report", undefined, "cid-changed")); });
+		h.harness = "claude-code";
+		h.model = "opus";
+		h.approvalMode = "bypass-permissions";
+		h.replay = { agent: "claude-code", model: "opus", effort: "high", approvalMode: "bypass-permissions", mode: undefined };
+		h.canSubmit = true;
+		h.readinessPending = false;
+		act(() => page.refresh());
+		await act(async () => { await sent; });
+		expect(h.launch).toHaveBeenCalledWith("Review the report", expect.objectContaining({
+			replay: expect.objectContaining({ agent: "claude-code", model: "opus", approvalMode: "bypass-permissions" }),
+		}));
+		// The session's bar is handed the same choices.
+		expect(launchSettingsFor(page, "sess-1")).toMatchObject({ harness: "claude-code", settings: { model: "opus", approvalMode: "bypass-permissions" } });
+	});
+
 	it("returns a project load failure to the waiting send", async () => {
 		h.canSubmit = false;
 		h.readinessPending = true;
-		h.projectLoading = true;
 		writeChatComposerText(draftScope, "Review the report");
 		useNewTaskGoalStore.getState().setDraft("local", { goal: "Finish the report", timeboxSeconds: 7200 });
 		const page = renderPage();
@@ -318,7 +333,6 @@ describe("NewChatPage", () => {
 		act(() => { sent = Promise.resolve(h.workspace!.onSend!("Review the report", undefined, "cid-error")).catch((error: unknown) => error); });
 		h.remoteLoadError = "Project lookup failed";
 		h.readinessPending = false;
-		h.projectLoading = false;
 		act(() => page.refresh());
 		let result: unknown;
 		await act(async () => { result = await sent; });
@@ -336,7 +350,6 @@ describe("NewChatPage", () => {
 		try {
 			h.canSubmit = false;
 			h.readinessPending = true;
-			h.projectLoading = true;
 			writeChatComposerText(draftScope, "Review the report");
 			useNewTaskGoalStore.getState().setDraft("local", { goal: "Finish the report", timeboxSeconds: 7200 });
 			renderPage();
@@ -367,7 +380,6 @@ describe("NewChatPage", () => {
 		try {
 			h.canSubmit = false;
 			h.readinessPending = true;
-			h.projectLoading = true;
 			writeChatComposerText(draftScope, "Review the report");
 			useNewTaskGoalStore.getState().setDraft("local", { goal: "Finish the report", timeboxSeconds: 7200 });
 			const page = renderPage();
@@ -377,7 +389,6 @@ describe("NewChatPage", () => {
 			expect(readChatSessionDraft(draftScope).composer.text).toBe("");
 			if (reason === "failure") {
 				h.remoteLoadError = "Project lookup failed";
-				h.projectLoading = false;
 				act(() => page.refresh());
 			}
 			await act(async () => { await vi.advanceTimersByTimeAsync(reason === "failure" ? 100 : 10_000); await sent; });
@@ -392,12 +403,10 @@ describe("NewChatPage", () => {
 	it.each(["leave", "change project"])("starts nothing if the user chooses to %s while the project loads", async (change) => {
 		h.canSubmit = false;
 		h.readinessPending = true;
-		h.projectLoading = true;
 		const page = renderPage();
 		let sent!: Promise<unknown>;
 		act(() => { sent = Promise.resolve(h.workspace!.onSend!("Review the report", undefined, "cid-left")).catch((error: unknown) => error); });
 		h.canSubmit = true;
-		h.projectLoading = false;
 		act(() => { if (change === "leave") page.unmount(); else page.showProject("proj-2"); });
 		await act(async () => { await sent; });
 		expect(h.launch).not.toHaveBeenCalled();
@@ -804,15 +813,18 @@ describe("NewChatPage", () => {
 		expect(openSettings).toHaveBeenCalledOnce();
 	});
 
-	it("blocks fresh sends during loading and rechecks the original page after preparation", () => {
+	it("takes a send during loading, not after a load that cannot start, and rechecks the original page", () => {
 		h.canSubmit = false;
 		h.readinessPending = true;
 		const page = renderPage();
-		expect(h.workspace?.composerFieldsBlocked).toBe("Loading…");
+		expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
 		const admitted = h.workspace!.canSendDraft!;
+		expect(admitted()).toBe(true);
+		h.readinessPending = false;
+		page.refresh();
+		expect(h.workspace?.composerFieldsBlocked).toBe("Unable to start task");
 		expect(admitted()).toBe(false);
 		h.canSubmit = true;
-		h.readinessPending = false;
 		page.refresh();
 		expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
 		expect(admitted()).toBe(true);
