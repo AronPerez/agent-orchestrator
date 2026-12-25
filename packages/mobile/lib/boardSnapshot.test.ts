@@ -33,6 +33,19 @@ describe("the saved board", () => {
 		expect(parseBoard(null, "host.a")).toBeNull();
 	});
 
+	it("leaves only a worker's goal out of what it stores, and the live row as it was", () => {
+		const live = { id: "web-1", displayName: "Fix flaky login test", branch: "fix/login", unread: false, prs: [{ number: 214 }], goal: "Private goal text" };
+		const other = { id: "web-2", displayName: "Write docs", issueId: null };
+		const sessions = [live, other] as never[];
+		const text = serializeBoard(board({ sessions }))!;
+		const { goal, ...kept } = live;
+
+		expect(text).not.toContain(goal);
+		expect(parseBoard(text, "host.a", 2_000)).toEqual({ v: 1, ...board({ sessions: [kept, other] as never[] }) });
+		expect(live.goal).toBe("Private goal text");
+		expect(sessions[0]).toBe(live);
+	});
+
 	it("is not saved when too large for one stored value", () => {
 		const huge = board({ sessions: [{ id: "x".repeat(BOARD_MAX_BYTES) } as never] });
 		expect(serializeBoard(huge)).toBeNull();

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { installFakeAgent, installFakeBridge } from "./support/fake-bridge";
 import { installSessionGoals } from "./support/session-goals";
 
@@ -49,25 +49,95 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 	// Picking another session swaps what the one panel shows.
 	await expect(page.getByRole("group", { name: "Selected session" })).toHaveCount(1);
 	await expect(details.getByText(/CI:/)).toBeVisible();
-	// The project's own search field narrows its Fleet tab: the match stays with the cards that lead to it.
-	const rowCount = await page.getByRole("tree", { name: "Session hierarchy" }).getByRole("treeitem").count();
-	await page.getByRole("searchbox", { name: "Search through board" }).fill("reviewer feedback");
-	await expect(page.getByRole("tree", { name: "Session hierarchy" }).getByRole("treeitem")).toHaveCount(4);
+	// Search and the status filters live in the map's menu; the Board keeps its own field.
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const rowCount = await tree.getByRole("treeitem").count();
+	await expect(page.getByRole("searchbox")).toHaveCount(0);
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	// Empty map space, by pointer.
+	await tree.click({ button: "right", position: { x: 12, y: 12 } });
+	await expect(menu).toBeVisible();
+	await expect(menu.getByText("Needs you")).toHaveCount(0);
+	await page.screenshot({ path: testInfo.outputPath("fleet-menu.png") });
+	await menu.getByRole("menuitem", { name: /^Search fleet/ }).click();
+	const search = page.getByRole("searchbox", { name: "Search fleet" });
+	await expect(search).toBeFocused();
+	await expect(page.getByRole("searchbox")).toHaveCount(1);
+	await search.fill("reviewer feedback");
+	// The match stays with the cards that lead to it.
+	await expect(tree.getByRole("treeitem")).toHaveCount(4);
 	await expect(page.getByRole("treeitem", { name: /^Build screenshot-ready dashboard data, Manager/ })).toBeVisible();
 	await expect(details.getByText(/CI:/)).toBeVisible();
-	// A state button narrows it further, and a second press lets go.
-	const working = page.getByRole("group", { name: "Show one state" }).getByRole("button", { name: /^Working/ });
-	await working.click();
-	await expect(page.getByText("No sessions match.")).toBeVisible();
-	await working.click();
-	await page.getByRole("searchbox", { name: "Search through board" }).fill("");
-	await expect(page.getByRole("tree", { name: "Session hierarchy" }).getByRole("treeitem")).toHaveCount(rowCount);
-	await expect(page.getByRole("searchbox", { name: "Search fleet" })).toHaveCount(0);
+
+	// The same menu from a card, by keyboard. A status that matches nothing says so.
+	const card = page.getByRole("treeitem", { name: /^Resolve reviewer feedback on terminal polish, Worker/ });
+	await card.focus();
+	await page.keyboard.press("Shift+F10");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	await expect(card).toBeFocused();
+	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("ArrowDown");
+	await expect(menu.getByRole("menuitem", { name: /^Statuses/ })).toBeFocused();
+	await page.keyboard.press("ArrowRight");
+	await expect(page.getByRole("menuitemradio", { name: /^All/ })).toBeFocused();
+	const working = page.getByRole("menuitemradio", { name: /^Working/ });
+	await working.focus();
+	await page.keyboard.press("Enter");
+	await expect(page.getByRole("heading", { name: "No matches" })).toBeVisible();
+	await page.screenshot({ path: testInfo.outputPath("fleet-empty.png") });
+	await page.getByRole("button", { name: "Clear Working filter" }).click();
+	await expect(tree.getByRole("treeitem")).toHaveCount(4);
+	await page.getByRole("button", { name: "Close search" }).click();
+	await expect(tree.getByRole("treeitem")).toHaveCount(rowCount);
+	await expect(page.getByRole("searchbox")).toHaveCount(0);
+
+	// Opening the menu on a branch's fold control leaves the branch open.
+	const fold = page.getByRole("button", { name: "Collapse Build screenshot-ready dashboard data" });
+	await fold.click({ button: "right" });
+	await expect(menu).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	await expect(page.getByRole("treeitem", { name: /^Build screenshot-ready dashboard data, Manager/ })).toHaveAttribute("aria-expanded", "true");
+	await expect(fold).toBeVisible();
+
+	// By status lists the same sessions under their state, with who each reports to.
+	await tree.click({ button: "right", position: { x: 12, y: 12 } });
+	await menu.getByRole("menuitem", { name: /^Group sessions/ }).click();
+	await page.getByRole("menuitemradio", { name: /^By status/ }).click();
+	await expect(page.getByRole("heading", { name: /^Needs you · \d+/ })).toBeVisible();
+	await expect(page.getByText("Reports to Build screenshot-ready dashboard data").first()).toBeVisible();
+	await page.screenshot({ path: testInfo.outputPath("fleet-by-status.png") });
+	const entry = page.getByRole("button", { name: /^Resolve reviewer feedback on terminal polish/ });
+	await expect(entry).toHaveAttribute("aria-pressed", "true");
+	await entry.focus();
+	await page.keyboard.press("Shift+F10");
+	await expect(menu).toBeVisible();
+	await menu.getByRole("menuitem", { name: /^Group sessions/ }).click();
+	await page.getByRole("menuitemradio", { name: /^By manager/ }).click();
+	await expect(tree.getByRole("treeitem")).toHaveCount(rowCount);
+
 	await page.setViewportSize({ width: 640, height: 900 });
 	await page.emulateMedia({ colorScheme: "light" });
-	await expect(page.getByRole("button", { name: "Open session" })).toBeVisible();
+	await expect(page.getByRole("button", { name: "Reply" })).toBeVisible();
 	await page.screenshot({ path: testInfo.outputPath("fleet-narrow.png"), fullPage: true });
-	await page.getByRole("button", { name: "Open session" }).click();
+	// The menu and its submenu stay inside a narrow window.
+	await panel.getByRole("button", { name: "Close details" }).click();
+	await tree.click({ button: "right", position: { x: 600, y: 600 } });
+	await menu.getByRole("menuitem", { name: /^Statuses/ }).click();
+	const submenu = page.getByRole("menu").filter({ has: page.getByRole("menuitemradio", { name: /^All/ }) });
+	await expect(submenu).toBeVisible();
+	for (const surface of [menu, submenu]) {
+		await expect.poll(async () => {
+			const box = await surface.boundingBox();
+			return box !== null && box.x >= 0 && box.y >= 0 && box.x + box.width <= 640 && box.y + box.height <= 900;
+		}).toBe(true);
+	}
+	await page.screenshot({ path: testInfo.outputPath("fleet-narrow-menu.png") });
+	await page.keyboard.press("Escape");
+	await page.getByRole("treeitem", { name: /^Resolve reviewer feedback on terminal polish, Worker/ }).click();
+	await page.getByRole("button", { name: "Reply" }).click();
 	await expect(page).toHaveURL(/sessions\/demo-needs-input/);
 });
 
@@ -213,4 +283,748 @@ test("Fleet goals preserve list lines, including blank and Windows lines @T0", a
 	await expect(details.getByRole("button", { name: "Show more" })).toBeVisible();
 	await page.getByRole("treeitem", { name: /^List goal, Worker/ }).click();
 	await expect(details.getByRole("button", { name: "Show more" })).toBeVisible();
+});
+
+test("Fleet steps between results and returns the keyboard to a visible card, wide and narrow @T0", async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	await installFakeAgent(page, {
+		workers: Array.from({ length: 5 }, (_, index) => ({ id: `stepped-${index}`, title: `Stepped worker ${index + 1}` })),
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const stack = tree.getByRole("treeitem", { name: /^\d+ Working$/ });
+	const worker = (number: number) => tree.getByRole("treeitem", { name: new RegExp(`^Stepped worker ${number},`) });
+	const panel = page.getByRole("complementary", { name: "Session details" });
+	const next = panel.getByRole("button", { name: "Next result" });
+	const previous = panel.getByRole("button", { name: "Previous result" });
+
+	// The project's orchestrator is the first of the six results.
+	await stack.click();
+	await worker(1).click();
+	await expect(panel.getByText("2 of 6", { exact: true })).toBeVisible();
+	await previous.click();
+	await expect(previous).toBeDisabled();
+	await next.click();
+	await stack.click();
+	await expect(worker(1)).toHaveCount(0);
+	await next.click();
+	await expect(worker(2)).toHaveAttribute("aria-selected", "true");
+	await expect(worker(2)).toBeInViewport({ ratio: 1 });
+
+	for (const [width, from] of [[1280, 2], [640, 3]] as const) {
+		await page.setViewportSize({ width, height: 900 });
+		if (!(await panel.count())) await worker(from).click();
+		await next.focus();
+		await page.keyboard.press("Enter");
+		await expect(panel.getByText(`${from + 2} of 6`, { exact: true })).toBeVisible();
+		await expect(next).toBeFocused();
+		await expect.poll(() => panel.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+		await page.screenshot({ path: testInfo.outputPath(`fleet-step-${width}.png`) });
+		await page.keyboard.press("Escape");
+		await expect(panel).toHaveCount(0);
+		await expect(worker(from + 1)).toBeFocused();
+		await expect(worker(from + 1)).toBeInViewport({ ratio: 1 });
+	}
+
+	await worker(4).click();
+	await next.focus();
+	await page.keyboard.press("Enter");
+	await expect(next).toBeDisabled();
+	await expect(panel.getByRole("heading", { level: 2, name: "Stepped worker 5" })).toBeFocused();
+	await panel.getByRole("button", { name: "Close details" }).press("Enter");
+	await expect(worker(5)).toBeFocused();
+	await expect(worker(5)).toBeInViewport({ ratio: 1 });
+});
+
+test("details over a narrow map hold the keyboard until they close or the map is uncovered @T0", async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 960, height: 720 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	await installFakeAgent(page, {
+		workers: [
+			{ id: "release", title: "Checkout release", parentSessionId: "fake-proj-orchestrator" },
+			...Array.from({ length: 5 }, (_, index) => ({ id: `covered-${index}`, title: `Covered worker ${index + 1}`, parentSessionId: "release" })),
+		],
+	});
+	await page.goto("/#/projects/fake-proj");
+	await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	const tree = page.locator('[role="tree"][aria-label="Session hierarchy"]');
+	const worker = tree.locator('[role="treeitem"][title="Covered worker 3"]');
+	const panel = page.getByRole("complementary", { name: "Session details" });
+	const title = panel.getByRole("heading", { level: 2, name: "Covered worker 3" });
+	const onMap = () => tree.evaluate((element) => element.contains(document.activeElement));
+
+	await tree.locator("[data-fleet-stack]").click();
+	await worker.focus();
+	await page.keyboard.press("Space");
+	await expect(panel).toHaveCSS("position", "absolute");
+	await expect(title).toBeFocused();
+	await expect(panel.getByText("Spawned by Checkout release", { exact: true })).toBeVisible();
+	await page.keyboard.press("ArrowLeft");
+	await expect(title).toBeFocused();
+	for (const key of ["Tab", "Shift+Tab"]) {
+		for (let turn = 0; turn < 8; turn += 1) {
+			await page.keyboard.press(key);
+			expect(await onMap()).toBe(false);
+		}
+	}
+	await page.screenshot({ path: testInfo.outputPath("details-over-map.png") });
+	await title.focus();
+	await page.keyboard.press("Escape");
+	await expect(panel).toHaveCount(0);
+	await expect(worker).toBeFocused();
+	await expect(worker).toBeInViewport({ ratio: 1 });
+
+	await page.setViewportSize({ width: 1280, height: 720 });
+	await page.keyboard.press("Space");
+	await expect(panel).toHaveCSS("position", "static");
+	await expect(worker).toBeFocused();
+	await expect(panel.getByText(/^Spawned by/)).toHaveCount(0);
+	await page.setViewportSize({ width: 960, height: 720 });
+	await expect(title).toBeFocused();
+	await page.setViewportSize({ width: 1280, height: 720 });
+	await expect(panel).toHaveCSS("position", "static");
+	await expect(title).toBeFocused();
+	// The stylesheet uncovers the map a moment before the map takes focus again; this line leaves with the latter.
+	await expect(panel.getByText(/^Spawned by/)).toHaveCount(0);
+	await worker.focus();
+	await page.keyboard.press("ArrowLeft");
+	await expect(tree.locator('[role="treeitem"][title="Covered worker 2"]')).toBeFocused();
+});
+
+const panOf = (tree: Locator) => tree.evaluate((element: HTMLElement) => ({
+	x: element.style.getPropertyValue("--fleet-pan-x"),
+	y: element.style.getPropertyValue("--fleet-pan-y"),
+}));
+
+test("closing the menu or search leaves the whole-fleet map where it was panned @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	await installFakeBridge(page);
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	// The first card is the map's tab stop, the one focus goes back to.
+	const first = tree.getByRole("treeitem").first();
+	await expect(first).toBeInViewport();
+	const panAway = async () => {
+		const fitted = await panOf(tree);
+		await tree.hover({ position: { x: 500, y: 500 } });
+		await page.mouse.wheel(900, 700);
+		await expect.poll(() => panOf(tree)).not.toEqual(fitted);
+		await expect(first).not.toBeInViewport();
+		return panOf(tree);
+	};
+	const emptySpace = async () => {
+		const box = (await tree.boundingBox())!;
+		return { x: box.width - 40, y: box.height - 90 };
+	};
+	const panned = await panAway();
+
+	// Pointer: the menu from empty space, dismissed.
+	await tree.click({ button: "right", position: await emptySpace() });
+	await expect(menu).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	await expect(first).toBeFocused();
+	expect(await panOf(tree)).toEqual(panned);
+
+	// Keyboard: from the focused card, still off screen.
+	await page.keyboard.press("Shift+F10");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	await expect(first).toBeFocused();
+	expect(await panOf(tree)).toEqual(panned);
+
+	// A submenu, then out of it and out of the menu.
+	await page.keyboard.press("Shift+F10");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
+	await page.keyboard.press("ArrowDown");
+	await expect(menu.getByRole("menuitem", { name: /^Statuses/ })).toBeFocused();
+	await page.keyboard.press("ArrowRight");
+	await expect(page.getByRole("menuitemradio", { name: /^All/ })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	await expect(first).toBeFocused();
+	expect(await panOf(tree)).toEqual(panned);
+
+	// Search opened and closed without typing.
+	await page.keyboard.press("Shift+F10");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
+	await page.keyboard.press("Enter");
+	const search = page.getByRole("searchbox", { name: "Search fleet" });
+	await expect(search).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(search).toHaveCount(0);
+	await expect(first).toBeFocused();
+	expect(await panOf(tree)).toEqual(panned);
+
+	// Arrow keys still bring the card they move to into view.
+	await page.keyboard.press("ArrowDown");
+	await expect.poll(() => panOf(tree)).not.toEqual(panned);
+	await expect(tree.locator('[role="treeitem"]:focus')).toBeInViewport();
+});
+
+test("closing the menu or search keeps the status list in place, or on the worker once search redraws it @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 420 });
+	await installFakeAgent(page, {
+		workers: Array.from({ length: 20 }, (_, index) => ({ id: `listed-${index}`, title: `Listed worker ${index + 1}` })),
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	await tree.click({ button: "right", position: { x: 12, y: 12 } });
+	await menu.getByRole("menuitem", { name: /^Group sessions/ }).click();
+	await page.getByRole("menuitemradio", { name: /^By status/ }).click();
+	await expect(menu).toHaveCount(0);
+	const last = page.getByRole("listitem").getByRole("button").last();
+	await last.scrollIntoViewIfNeeded();
+	const scrolled = () => last.evaluate((element) => {
+		let box = element.parentElement;
+		while (box && box.scrollHeight <= box.clientHeight) box = box.parentElement;
+		return box?.scrollTop ?? 0;
+	});
+	const before = await scrolled();
+	expect(before).toBeGreaterThan(0);
+	// The list's own padding, not an entry.
+	const bounds = (await last.boundingBox())!;
+	await page.mouse.click(bounds.x - 6, bounds.y + bounds.height / 2, { button: "right" });
+	await expect(menu).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+	expect(await scrolled()).toBe(before);
+
+	// Search shortens the list, which puts it back at its top; closing search goes back down to the worker.
+	const entries = page.getByRole("region", { name: "Session fleet" }).getByRole("listitem");
+	const worker = entries.getByRole("button", { name: /^Listed worker 20/ });
+	const search = page.getByRole("searchbox", { name: "Search fleet" });
+	await worker.focus();
+	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("Enter");
+	await expect(search).toBeFocused();
+	await page.keyboard.type("listed-3");
+	await expect(entries).toHaveCount(1);
+	await page.keyboard.press("Escape");
+	await expect(search).toHaveCount(0);
+	await expect(worker).toBeFocused();
+	await expect(worker).toBeInViewport({ ratio: 1 });
+
+	// Search opened and closed without typing leaves a list the person scrolled where it is.
+	await worker.hover();
+	await page.mouse.wheel(0, -2000);
+	await expect.poll(scrolled).toBe(0);
+	await page.mouse.wheel(0, 60);
+	await expect.poll(scrolled).toBe(60);
+	await expect(worker).not.toBeInViewport();
+	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("Enter");
+	await expect(search).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(search).toHaveCount(0);
+	await expect(worker).toBeFocused();
+	expect(await scrolled()).toBe(60);
+});
+
+const waitingWorkers = Array.from({ length: 120 }, (_, index) => ({
+	id: `asking-${index}`,
+	title: `Asking worker ${index + 1}`,
+	parentSessionId: "fake-proj-orchestrator",
+	status: "needs_input",
+	activity: "waiting_input" as const,
+}));
+
+for (const [scope, route] of [["the whole fleet", "/#/fleet"], ["one project", "/#/projects/fake-proj"]] as const) {
+	test(`120 waiting workers keep readable names on ${scope}, top down and left to right @T0`, async ({ page }, testInfo) => {
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+		await installFakeAgent(page, { workers: waitingWorkers });
+		await page.goto(route);
+		if (scope === "one project") await page.getByRole("button", { name: "Fleet", exact: true }).click();
+		const tree = page.getByRole("tree", { name: "Session hierarchy" });
+		const menu = page.getByRole("menu", { name: "Fleet options" });
+		const openMenu = () => tree.click({ button: "right", position: { x: 4, y: 4 } });
+		const chooseLayout = async (name: string) => {
+			await openMenu();
+			await menu.getByRole("menuitem", { name: /^Layout/ }).click();
+			await page.getByRole("menuitemradio", { name }).click();
+			await expect(menu).toHaveCount(0);
+		};
+		const workers = tree.getByRole("treeitem", { name: /^Asking worker \d+,/ });
+		const first = workers.first();
+		const readable = async () => {
+			await expect(tree).not.toHaveAttribute("data-tiles");
+			await expect(tree).toHaveAttribute("data-zoom", "1.000");
+			await expect(first).toBeInViewport({ ratio: 1 });
+			await expect(first.getByText(/^Asking worker \d+$/)).toBeVisible();
+			const [room, card] = [(await tree.boundingBox())!, (await first.boundingBox())!];
+			expect(card.x).toBeGreaterThanOrEqual(room.x);
+			expect(card.x + card.width).toBeLessThanOrEqual(room.x + room.width);
+			expect(card.y + card.height).toBeLessThanOrEqual(room.y + room.height - 56);
+		};
+
+		await openMenu();
+		await menu.getByRole("menuitem", { name: /^Statuses/ }).click();
+		await page.getByRole("menuitemradio", { name: /^Needs you/ }).click();
+		await expect(workers).toHaveCount(120);
+		// Size the window so the canvas itself is 960 by 720.
+		const room = (await tree.boundingBox())!;
+		await page.setViewportSize({ width: Math.round(1280 + 960 - room.width), height: Math.round(900 + 720 - room.height) });
+		await expect.poll(async () => tree.evaluate((element) => [element.clientWidth, element.clientHeight])).toEqual([960, 720]);
+		await readable();
+		await page.screenshot({ path: testInfo.outputPath("fleet-120-down.png") });
+		const manager = tree.getByRole("treeitem", { name: /^Project orchestrator,/ });
+		// The same keys follow the same relationships whichever way the tree runs.
+		const arrows = async () => {
+			await first.focus();
+			await page.keyboard.press("ArrowUp");
+			await expect(manager).toBeFocused();
+			await page.keyboard.press("ArrowDown");
+			await expect(first).toBeFocused();
+			await page.keyboard.press("ArrowRight");
+			await expect(workers.nth(1)).toBeFocused();
+			await expect(workers.nth(1)).toBeInViewport({ ratio: 1 });
+			await page.keyboard.press("ArrowLeft");
+			await expect(first).toBeFocused();
+		};
+		await arrows();
+
+		// Turned from the keyboard while on a card the new framing leaves behind, without focusing anything after.
+		const root = tree.getByRole("treeitem").first();
+		const focused = tree.locator('[role="treeitem"]:focus');
+		const turnFromRoot = async (name: string) => {
+			await root.focus();
+			await page.keyboard.press("Shift+F10");
+			await menu.getByRole("menuitem", { name: /^Layout/ }).press("Enter");
+			await page.getByRole("menuitemradio", { name }).press("Enter");
+			await expect(menu).toHaveCount(0);
+			await expect(focused).toBeInViewport({ ratio: 1 });
+		};
+		await turnFromRoot("Left to right");
+		await readable();
+		await page.screenshot({ path: testInfo.outputPath("fleet-120-right.png") });
+		const [from, to] = [(await manager.boundingBox())!, (await first.boundingBox())!];
+		expect(to.x).toBeGreaterThanOrEqual(from.x + from.width);
+		await arrows();
+		await turnFromRoot("Top down");
+		await readable();
+		await turnFromRoot("Left to right");
+		await readable();
+		await arrows();
+		await page.keyboard.press("ArrowRight");
+		await expect(workers.nth(1)).toBeFocused();
+
+		// A pan by pointer, and the menu after it, leave the view where it was put.
+		const before = await panOf(tree);
+		await page.mouse.move(room.x + 900, room.y + 650);
+		await page.mouse.down();
+		await page.mouse.move(room.x + 700, room.y + 560, { steps: 4 });
+		await page.mouse.up();
+		await expect.poll(() => panOf(tree)).not.toEqual(before);
+		const panned = await panOf(tree);
+		// The drag started on empty map, so the card takes the keyboard again first.
+		await workers.nth(1).focus();
+		await page.keyboard.press("Shift+F10");
+		await expect(menu).toBeVisible();
+		await page.screenshot({ path: testInfo.outputPath("fleet-120-menu.png") });
+		await page.keyboard.press("Escape");
+		await expect(menu).toHaveCount(0);
+		expect(await panOf(tree)).toEqual(panned);
+
+		// Picking opens the panel beside the map and keeps the picked card in view.
+		await workers.nth(1).press("Space");
+		await expect(page.getByRole("complementary", { name: "Session details" })).toBeVisible();
+		await expect(workers.nth(1)).toBeInViewport({ ratio: 1 });
+		await expect(tree).not.toHaveAttribute("data-tiles");
+		await page.keyboard.press("Escape");
+
+		await page.getByRole("button", { name: "Fit to view" }).click();
+		await expect(tree).toHaveAttribute("data-tiles", "");
+		await page.setViewportSize({ width: 640, height: 900 });
+		await expect(tree).toHaveAttribute("data-tiles", "");
+
+		await chooseLayout("Top down");
+		await readable();
+		await openMenu();
+		await menu.getByRole("menuitem", { name: /^Layout/ }).click();
+		const submenu = page.getByRole("menu").filter({ has: page.getByRole("menuitemradio", { name: "Top down" }) });
+		for (const surface of [menu, submenu]) {
+			await expect.poll(async () => {
+				const box = await surface.boundingBox();
+				return box !== null && box.x >= 0 && box.y >= 0 && box.x + box.width <= 640 && box.y + box.height <= 900;
+			}).toBe(true);
+		}
+		await page.screenshot({ path: testInfo.outputPath("fleet-120-narrow-menu.png") });
+	});
+}
+
+test("a redrawn 120-worker map keeps the keyboard on a card in view @T0", async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 640, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	await installFakeAgent(page, { workers: waitingWorkers });
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	const root = tree.getByRole("treeitem").first();
+	const first = tree.getByRole("treeitem", { name: /^Asking worker 1,/ });
+	// From the machine card, by keyboard alone, with nothing focused by hand afterwards.
+	const choose = async (submenu: RegExp, name: RegExp | string) => {
+		await root.focus();
+		await page.keyboard.press("Shift+F10");
+		await menu.getByRole("menuitem", { name: submenu }).press("Enter");
+		await page.getByRole("menuitemradio", { name }).press("Enter");
+		await expect(menu).toHaveCount(0);
+	};
+	const framed = async (shot: string) => {
+		await expect(tree).toHaveAttribute("data-zoom", "1.000");
+		await page.screenshot({ path: testInfo.outputPath(`${shot}.png`) });
+		await expect(first).toBeFocused();
+		await expect(first).toBeInViewport({ ratio: 1 });
+	};
+	await expect(root).toBeVisible();
+
+	await choose(/^Statuses/, /^Needs you/);
+	await framed("filter-down-narrow");
+
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await choose(/^Statuses/, /^All/);
+	await choose(/^Layout/, "Left to right");
+	await choose(/^Statuses/, /^Needs you/);
+	await framed("filter-right");
+
+	// Search narrows the map, and closing it draws the whole list again.
+	await root.focus();
+	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("Enter");
+	const search = page.getByRole("searchbox", { name: "Search fleet" });
+	await search.fill("Asking worker 120");
+	await expect(tree.getByRole("treeitem", { name: /^Asking worker \d+,/ })).toHaveCount(1);
+	await page.keyboard.press("Escape");
+	await expect(search).toHaveCount(0);
+	await framed("search-closed");
+});
+
+test("an open five-worker tray stands to the right of its stack, left to right @T0", async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
+	await installFakeAgent(page, {
+		workers: Array.from({ length: 5 }, (_, index) => ({ id: `turned-${index}`, title: `Turned worker ${index + 1}`, parentSessionId: "fake-proj-orchestrator" })),
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const stack = tree.getByRole("treeitem", { name: /^\d+ Working$/ });
+	const member = tree.getByRole("treeitem", { name: /^Turned worker 1,/ });
+	const openAndWalk = async () => {
+		await expect(stack).toHaveAttribute("aria-expanded", "false");
+		await stack.focus();
+		await page.keyboard.press("ArrowDown");
+		await expect(stack).toHaveAttribute("aria-expanded", "true");
+		await page.keyboard.press("ArrowDown");
+		await expect(member).toBeFocused();
+		await page.keyboard.press("ArrowRight");
+		await expect(tree.getByRole("treeitem", { name: /^Turned worker 2,/ })).toBeFocused();
+		await page.keyboard.press("ArrowLeft");
+		await expect(member).toBeFocused();
+		await page.keyboard.press("ArrowUp");
+		await expect(stack).toBeFocused();
+	};
+	await openAndWalk();
+	await page.keyboard.press("Space");
+	await tree.click({ button: "right", position: { x: 4, y: 4 } });
+	await page.getByRole("menuitem", { name: /^Layout/ }).click();
+	await page.getByRole("menuitemradio", { name: "Left to right" }).click();
+	await expect(page.getByRole("menu", { name: "Fleet options" })).toHaveCount(0);
+	await openAndWalk();
+	const tray = tree.locator(".fleet-canvas-tray");
+	const [stackBox, trayBox, memberBox] = [(await stack.boundingBox())!, (await tray.boundingBox())!, (await member.boundingBox())!];
+	expect(trayBox.x).toBeGreaterThanOrEqual(stackBox.x + stackBox.width);
+	expect(memberBox.x).toBeGreaterThan(trayBox.x);
+	await page.getByRole("button", { name: "Fit to view" }).click();
+	for (let number = 1; number <= 5; number += 1) {
+		// A scaled card can measure a rounding error under 1.
+		await expect(tree.getByRole("treeitem", { name: new RegExp(`^Turned worker ${number},`) })).toBeInViewport({ ratio: 0.999 });
+	}
+	await page.screenshot({ path: testInfo.outputPath("fleet-tray-right.png") });
+});
+
+test("a placed card keeps its spot through arrival, layouts, filters and reload @T0", async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	const under = { parentSessionId: "fake-proj-orchestrator" };
+	const asking = { ...under, status: "needs_input", activity: "waiting_input" as const };
+	await installFakeAgent(page, {
+		workers: [
+			{ id: "store-214", title: "Confirm tax rounding", ...asking },
+			{ id: "store-216", title: "Fix checkout timeout", ...asking },
+			{ id: "store-218", title: "Check payment retries", ...under },
+		],
+	});
+	const openFleet = async () => {
+		await page.goto("/#/projects/fake-proj");
+		await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	};
+	await openFleet();
+	const url = page.url();
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	const panel = page.getByRole("complementary", { name: "Session details" });
+	const notice = page.getByRole("region", { name: "Session fleet" }).getByRole("status");
+	const card = (title: string) => tree.getByRole("treeitem", { name: new RegExp(`^${title},`) });
+	const tax = card("Confirm tax rounding");
+	const at = (locator: Locator) => locator.evaluate((element: HTMLElement) => ({ x: parseFloat(element.style.left), y: parseFloat(element.style.top) }));
+	const everywhere = () => tree.getByRole("treeitem").evaluateAll((items) =>
+		Object.fromEntries(items.map((item) => [item.getAttribute("title"), `${(item as HTMLElement).style.left} ${(item as HTMLElement).style.top}`])));
+	const stored = () => page.evaluate(() => Object.fromEntries(Object.entries(localStorage).filter(([key]) => key.startsWith("ao.fleet.positions"))));
+	const drag = async (locator: Locator, x: number, y: number) => {
+		const box = (await locator.boundingBox())!;
+		const [fromX, fromY] = [box.x + box.width / 2, box.y + box.height / 2];
+		await page.mouse.move(fromX, fromY);
+		await page.mouse.down();
+		await page.mouse.move(fromX + x, fromY + y, { steps: 5 });
+		return () => page.mouse.up();
+	};
+	const choose = async (submenu: RegExp, name: RegExp | string) => {
+		await tree.click({ button: "right", position: { x: 4, y: 4 } });
+		await menu.getByRole("menuitem", { name: submenu }).click();
+		await page.getByRole("menuitemradio", { name }).click();
+		await expect(menu).toHaveCount(0);
+	};
+	const undo = async () => {
+		await tree.click({ button: "right", position: { x: 4, y: 4 } });
+		await menu.getByRole("menuitem", { name: "Undo" }).click();
+		await expect(menu).toHaveCount(0);
+	};
+	await expect(tax).toBeVisible();
+	const automatic = await everywhere();
+	const start = await at(tax);
+
+	for (let step = 0; step < 3; step += 1) await page.getByRole("button", { name: "Zoom in" }).click();
+	await expect(tree).toHaveAttribute("data-zoom", "1.500");
+	await tax.focus();
+	const view = await panOf(tree);
+	const drop = await drag(tax, 18, 0);
+	expect(await at(tax)).toEqual({ x: start.x + 12, y: start.y });
+	await drop();
+	await expect(notice).toHaveText("Moved in My layout. Right-click to undo.");
+	expect(await everywhere()).toEqual({ ...automatic, "Confirm tax rounding": `${start.x + 12}px ${start.y}px` });
+	expect(await panOf(tree)).toEqual(view);
+	await expect(panel).toHaveCount(0);
+	expect(page.url()).toBe(url);
+	await expect(tax).toBeFocused();
+	await tax.click();
+	await expect(panel).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(panel).toHaveCount(0);
+
+	await page.getByRole("button", { name: "Fit to view" }).click();
+	const moved = await everywhere();
+	await page.evaluate((worker) => window.__aoFakeAgent!.createWorker(worker), { id: "store-400", title: "Validate order totals", ...under });
+	await expect(card("Validate order totals")).toBeVisible();
+	expect(await everywhere()).toMatchObject(moved);
+	await undo();
+	await expect(notice).toHaveText("Previous position restored.");
+	expect(await at(tax)).toEqual(start);
+
+	await (await drag(tax, 230, 6))();
+	await expect(notice).toHaveText("Space occupied. Card returned to its previous position.");
+	await expect(notice).toBeVisible();
+	expect(await at(tax)).toEqual(start);
+	await page.screenshot({ path: testInfo.outputPath("fleet-occupied.png") });
+
+	const carried = await drag(tax, -40, 150);
+	await page.screenshot({ path: testInfo.outputPath("fleet-carrying.png") });
+	await carried();
+	await page.keyboard.press("Shift+ArrowDown");
+	await page.keyboard.press("Shift+ArrowLeft");
+	await expect(tax).toBeFocused();
+	const mine = await everywhere();
+	expect(await at(tax)).toEqual({ x: start.x - 52, y: start.y + 162 });
+	await page.screenshot({ path: testInfo.outputPath("fleet-my-layout.png") });
+	const saved = await stored();
+
+	const beforePan = await panOf(tree);
+	const room = (await tree.boundingBox())!;
+	await page.mouse.move(room.x + 40, room.y + room.height - 120);
+	await page.mouse.down();
+	await page.mouse.move(room.x + 90, room.y + room.height - 90, { steps: 4 });
+	await page.mouse.up();
+	expect(await panOf(tree)).not.toEqual(beforePan);
+	expect(await everywhere()).toEqual(mine);
+
+	await choose(/^Statuses/, /^Needs you/);
+	const narrowed = await everywhere();
+	await (await drag(tax, -60, 120))();
+	await expect(notice).toHaveText("Moved in this view only. Right-click to undo.");
+	expect(await everywhere()).not.toEqual(narrowed);
+	await tree.click({ button: "right", position: { x: 4, y: 4 } });
+	await expect(menu.getByText("Drag to rearrange this view only")).toBeVisible();
+	await page.screenshot({ path: testInfo.outputPath("fleet-temporary-menu.png") });
+	await page.keyboard.press("Escape");
+	await page.getByRole("button", { name: "Clear Needs you filter" }).click();
+	expect(await everywhere()).toEqual(mine);
+	expect(await stored()).toEqual(saved);
+
+	await choose(/^Layout/, "Left to right");
+	expect(await everywhere()).not.toEqual(mine);
+	await choose(/^Layout/, "My layout");
+	expect(await everywhere()).toEqual(mine);
+
+	await page.reload();
+	await openFleet();
+	await page.evaluate((worker) => window.__aoFakeAgent!.createWorker(worker), { id: "store-400", title: "Validate order totals", ...under });
+	await expect(card("Validate order totals")).toBeVisible();
+	await page.emulateMedia({ colorScheme: "light" });
+	await page.setViewportSize({ width: 640, height: 900 });
+	await choose(/^Layout/, "My layout");
+	expect(await everywhere()).toEqual(mine);
+	await tax.focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	await expect(notice).toBeVisible();
+	await expect(tax).toBeInViewport({ ratio: 1 });
+	await page.screenshot({ path: testInfo.outputPath("fleet-my-layout-narrow.png") });
+
+	await page.goto("/#/fleet");
+	await expect(tax).toBeVisible();
+	await tree.click({ button: "right", position: { x: 4, y: 4 } });
+	await menu.getByRole("menuitem", { name: /^Layout/ }).click();
+	await expect(page.getByRole("menuitemradio", { name: "Left to right" })).toBeVisible();
+	await expect(page.getByRole("menuitemradio", { name: "My layout" })).toHaveCount(0);
+});
+
+test("a card dragged right after a click moves without opening, and a double-click still opens it @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	const under = { parentSessionId: "fake-proj-orchestrator" };
+	await installFakeAgent(page, { workers: [{ id: "store-214", title: "Confirm tax rounding", ...under }, { id: "store-216", title: "Fix checkout timeout", ...under }] });
+	await page.goto("/#/projects/fake-proj");
+	await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	const url = page.url();
+	const card = page.getByRole("tree", { name: "Session hierarchy" }).getByRole("treeitem", { name: /^Confirm tax rounding,/ });
+	const top = () => card.evaluate((element: HTMLElement) => parseFloat(element.style.top));
+	await expect(card).toBeVisible();
+	await page.evaluate(() => {
+		const fired: string[] = [];
+		Object.assign(window, { firedClicks: fired });
+		for (const type of ["click", "dblclick"]) window.addEventListener(type, (event) => fired.push(`${type} ${(event as MouseEvent).detail}`), true);
+	});
+	const fired = () => page.evaluate(() => (window as unknown as { firedClicks: string[] }).firedClicks);
+
+	// The map draws once at its origin before it frames the cards; a click sent to that first place misses.
+	await expect.poll(() => panOf(page.getByRole("tree", { name: "Session hierarchy" }))).not.toEqual({ x: "0px", y: "0px" });
+	const start = await top();
+	const box = (await card.boundingBox())!;
+	const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+	await page.mouse.click(x, y);
+	await expect(card).toHaveAttribute("aria-selected", "true");
+	await page.mouse.down({ clickCount: 2 });
+	await page.mouse.move(x, y + 90, { steps: 5 });
+	await page.mouse.up({ clickCount: 2 });
+	expect(await fired()).toEqual(["click 1", "click 2", "dblclick 2"]);
+	await expect(page).toHaveURL(url);
+	expect(await top()).toBe(start + 90);
+	await expect(card).toHaveAttribute("aria-selected", "true");
+
+	await card.click();
+	await expect(card).toHaveAttribute("aria-selected", "false");
+	await card.dblclick();
+	await expect(page).toHaveURL(/store-214/);
+});
+
+test("Show in Fleet returns to the remote card with local duplicate present @T0", async ({ page }, testInfo) => {
+	// Four full page loads and four trips through a chat.
+	test.slow();
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	const worker = { id: "store-214", mode: "chat" as const, parentSessionId: "store-orchestrator" };
+	await installFakeAgent(page, { projectId: "store", projectName: "store", orchestrator: { mode: "chat" }, workers: [{ ...worker, title: "Local tax rounding", status: "needs_input", activity: "waiting_input" }] });
+	await page.addInitScript(() => {
+		localStorage.setItem("ao.remoteHosts", "true");
+		const base = `${location.origin}/box`;
+		const machine = { hostId: "build-box", label: "Build Mac", url: base, base };
+		const { ao } = window as unknown as { ao: { remotes: Record<string, unknown> } };
+		Object.assign(ao.remotes, { list: async () => [machine], connect: async () => machine });
+	});
+	const now = new Date().toISOString();
+	const remoteWorker = { ...worker, projectId: "store", displayName: "Confirm tax rounding", kind: "worker", harness: "codex", status: "needs_input", activity: { state: "waiting_input", lastActivityAt: now }, parentHostId: "h_local", isTerminated: false, createdAt: now, updatedAt: now, prs: [] };
+	const sent: string[] = [];
+	await page.route("http://127.0.0.1:8080/api/v1/identity", (route) => route.fulfill({ json: { hostId: "h_local" } }));
+	await page.route("**/box/api/v1/**", (route) => {
+		const { pathname } = new URL(route.request().url());
+		if (pathname.endsWith("/projects")) return route.fulfill({ json: { projects: [{ id: "store", name: "store", path: "/repos/store", kind: "single_repo" }] } });
+		if (pathname.endsWith("/sessions")) return route.fulfill({ json: { sessions: [remoteWorker] } });
+		if (pathname.endsWith("/sessions/store-214")) return route.fulfill({ json: { session: remoteWorker } });
+		return route.fulfill({ status: 404, json: {} });
+	});
+	await page.route("**/api/v1/sessions/*/conversation{,?*}", (route) => route.fulfill({ json: { conversationId: "tax", sessionId: "store-214", harness: "codex", mode: "chat", controller: "ready", latestSequence: 0, oldestSequence: 0, hasMoreBefore: false, turns: [], messages: [], activities: [], settings: {} } }));
+	await page.route("**/api/v1/sessions/*/conversation/models", (route) => route.fulfill({ json: { models: [], selected: {} } }));
+	await page.route("**/api/v1/sessions/*/conversation/skills", (route) => route.fulfill({ json: { skills: [] } }));
+	page.on("request", (request) => { if (request.method() === "POST" && /\/conversation\/(turns|messages)/.test(request.url())) sent.push(request.url()); });
+
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const remote = tree.getByRole("treeitem", { name: /^Confirm tax rounding,/ });
+	const local = tree.getByRole("treeitem", { name: /^Local tax rounding,/ });
+	const needsYou = page.getByRole("button", { name: "Clear Needs you filter" });
+	const chooseFromMap = async (submenu: RegExp, name: RegExp | string) => {
+		await tree.click({ button: "right", position: { x: 4, y: 4 } });
+		await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: submenu }).click();
+		await page.getByRole("menuitemradio", { name }).click();
+		await expect(page.getByRole("menu")).toHaveCount(0);
+	};
+	const showInFleet = async (hint: string, screenshot?: string) => {
+		await expect(page).toHaveURL(/#\/host\/build-box\/project\/store\/session\/store-214$/);
+		await page.getByRole("button", { name: "Add", exact: true }).click();
+		const row = page.getByRole("menuitem", { name: new RegExp(`^Show in Fleet\\s*${hint}$`) });
+		await expect(row).toBeVisible();
+		if (screenshot) await page.screenshot({ path: testInfo.outputPath(screenshot) });
+		await row.click();
+	};
+	const expectReturned = async () => {
+		await expect(remote).toBeFocused();
+		await expect(remote).toBeInViewport({ ratio: 1 });
+		await expect(remote).toHaveAttribute("aria-selected", "true");
+		await expect(local).toHaveAttribute("aria-selected", "false");
+	};
+
+	await page.goto("/#/projects/store");
+	await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	await remote.focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	const placed = await remote.evaluate((element: HTMLElement) => element.style.cssText);
+	await chooseFromMap(/^Statuses/, /^Needs you/);
+	await remote.dblclick();
+	await expect(page).toHaveURL(/store-214$/);
+	Object.assign(remoteWorker, { status: "working", activity: { state: "active", lastActivityAt: now } });
+	await page.evaluate(() => window.__aoFakeAgent!.setStatus("store-214", "needs_input", "waiting_input"));
+	await showInFleet("Clear Needs you to show this session", "show-in-fleet-menu.png");
+	await expect(page).toHaveURL(/#\/projects\/store$/);
+	await expectReturned();
+	await expect(needsYou).toHaveCount(0);
+	expect(await remote.evaluate((element: HTMLElement) => element.style.cssText)).toBe(placed);
+	await page.screenshot({ path: testInfo.outputPath("show-in-fleet-returned.png") });
+
+	Object.assign(remoteWorker, { status: "needs_input", activity: { state: "waiting_input", lastActivityAt: now } });
+	await page.goto("/#/fleet");
+	await page.reload();
+	await expect(remote).toBeVisible();
+	await chooseFromMap(/^Statuses/, /^Needs you/);
+	await remote.dblclick();
+	await showInFleet("Find this session on the map");
+	await expect(page).toHaveURL(/#\/fleet$/);
+	await expectReturned();
+	await expect(needsYou).toBeVisible();
+
+	await page.goto("/#/host/build-box/project/store/session/store-214");
+	await page.reload();
+	await showInFleet("Find this session on the map");
+	await expect(page).toHaveURL(/#\/fleet$/);
+	await expectReturned();
+	await expect(needsYou).toHaveCount(0);
+
+	Object.assign(remoteWorker, { status: "terminated", isTerminated: true });
+	await page.goto("/#/host/build-box/project/store/session/store-214");
+	await page.reload();
+	await showInFleet("Find this session on the map", "show-in-fleet-ended-menu.png");
+	await expect(page).toHaveURL(/#\/fleet$/);
+	await expectReturned();
+	expect(sent).toEqual([]);
 });

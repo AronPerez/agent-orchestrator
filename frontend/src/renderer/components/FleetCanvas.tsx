@@ -1,9 +1,10 @@
-import { select } from "d3-selection";
+import { pointer, select } from "d3-selection";
 import { zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3-zoom";
-import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Maximize2, Minus, Plus } from "@/components/app-icons";
-import { layoutFleetCanvas, type FleetCanvasBox, type FleetCanvasConnector } from "../lib/fleet-canvas-layout";
+import { fleetCanvasFootprints, layoutFleetCanvas, moveFleetCanvasBox, type FleetCanvasBox, type FleetCanvasConnector, type FleetCanvasDirection, type FleetCanvasHeading } from "../lib/fleet-canvas-layout";
+import { moveCard, type Point, type Positions } from "../lib/fleet-positions";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Pressable } from "./ui/pressable";
@@ -14,6 +15,8 @@ export type FleetCanvasCard = {
 	label: string;
 	title: string;
 	caption: readonly string[];
+	/** Why the card's own machine may be out of date. */
+	warning?: string;
 	alert?: string;
 	icon: ReactNode;
 	iconClassName?: string;
@@ -26,20 +29,49 @@ export type FleetCanvasCard = {
 	pileState?: string;
 };
 
-export type FleetCanvasHandle = { focusCard: (key: string) => void };
+export type FleetCanvasHandle = {
+	revealCard: (key: string) => void;
+	focusCard: (key: string) => void;
+	/**
+	 * Hands focus back to the view without moving it, after a menu or field closes.
+	 * A view redrawn meanwhile goes to the first of `kept` it draws: a worker, then what it is under.
+	 */
+	focusTabStop: (kept?: readonly string[]) => void;
+};
+
+export type FleetMapHandle = FleetCanvasHandle & {
+	/** After the map chose a new view, moves the keyboard to the framed card if the returning card is out of view. */
+	focusFramedIfHidden: (returnTo?: HTMLElement) => boolean;
+	footprints: () => readonly FleetCanvasBox[];
+};
 
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 1.5;
 const ZOOM_STEP = 1.2;
 const TILE_ZOOM = 0.5;
+// Captions, the smallest text on a card, are 12px, and DESIGN.md lets nothing a person reads go below 11px.
+const READABLE_ZOOM = 11 / 12;
 const MARGIN = 24;
 const CONTROLS_CLEARANCE = 56;
 const COUNT_LINE_HEIGHT = 18;
 const COUNTS_GAP = 8;
 const GROUND_DOT_SPACING = 20;
-const CAPTION_SEPARATOR = " · ";
+// No-break spaces: a plain one would collapse at the start of a fact's own box.
+const CAPTION_SEPARATOR = "\u00a0·\u00a0";
+const DRAG_FROM = 5;
+const NUDGES: Record<string, Point | undefined> = {
+	ArrowUp: { x: 0, y: -12 },
+	ArrowDown: { x: 0, y: 12 },
+	ArrowLeft: { x: -12, y: 0 },
+	ArrowRight: { x: 12, y: 0 },
+};
 
-const arrowhead = ({ x, y }: FleetCanvasConnector["tip"]) => `M ${x - 4} ${y - 5} L ${x} ${y} L ${x + 4} ${y - 5}`;
+const ARROW_BACK: Record<FleetCanvasHeading, Point> = { down: { x: 0, y: -5 }, up: { x: 0, y: 5 }, right: { x: -5, y: 0 }, left: { x: 5, y: 0 } };
+const arrowhead = ({ x, y }: FleetCanvasConnector["tip"], heading: FleetCanvasHeading) => {
+	const back = ARROW_BACK[heading];
+	const [side, rise] = back.x ? [0, 4] : [4, 0];
+	return `M ${x + back.x - side} ${y + back.y - rise} L ${x} ${y} L ${x + back.x + side} ${y + back.y + rise}`;
+};
 const shiftIntoView = (start: number, end: number, limit: number) => {
 	if (start < MARGIN) return MARGIN - start;
 	return end > limit ? limit - end : 0;
@@ -51,8 +83,16 @@ export function FleetCanvas({
 	selectedKey,
 	pile,
 	viewKey,
+	direction,
+	positions,
+	movable,
+	firstResultKey,
 	stackView,
+	onMove,
+	onMoveBlocked,
 	onPick,
+	onReach,
+	onDetach,
 	onOpen,
 	onToggle,
 	onEscape,
@@ -63,12 +103,21 @@ export function FleetCanvas({
 	selectedKey?: string;
 	pile: boolean;
 	viewKey: string;
+	direction?: FleetCanvasDirection;
+	positions?: Positions;
+	movable: boolean;
+	firstResultKey?: string;
 	stackView: (state: string, count: number) => { label: string; dotClassName: string };
+	onMove: (key: string, to: Point) => void;
+	onMoveBlocked: () => void;
 	onPick: (key: string) => void;
+	/** The keyboard is on this session's card. */
+	onReach: (key: string) => void;
+	onDetach: (key: string, element: HTMLElement) => void;
 	onOpen: (key: string) => void;
 	onToggle: (key: string) => void;
 	onEscape: () => boolean;
-	ref?: Ref<FleetCanvasHandle>;
+	ref?: Ref<FleetMapHandle>;
 }) {
 	const { t } = useTranslation();
 	const [openStacks, setOpenStacks] = useState<ReadonlySet<string>>(new Set());
@@ -83,8 +132,20 @@ export function FleetCanvas({
 	const behaviorRef = useRef<ZoomBehavior<HTMLDivElement, unknown>>(undefined);
 	const cardRefs = useRef(new Map<string, HTMLElement>());
 	const fittedView = useRef<string>(undefined);
-	const staysFitted = useRef(false);
+	// "whole" and "part" are automatic views (all of it, or full size on one card), "fit" was asked for, "free" is the person's.
+	const view = useRef<"whole" | "part" | "fit" | "free">("free");
+	const drawnDirection = useRef(direction);
+	const drawnStacks = useRef(true);
+	// The card of a view the map chose by itself, until a card has had focus or the person moved the view since.
+	const framedKey = useRef<string>(undefined);
 	const held = useRef<{ key: string; x: number; y: number }>(undefined);
+	const [pendingCard, setPendingCard] = useState<{ key: string; focus: boolean; still?: boolean }>();
+	const drag = useRef<{ key: string; pointerId: number; press: Point; grabbed: Point; from: Point; carrying: boolean }>(undefined);
+	const [carried, setCarried] = useState<{ key: string; to: Point }>();
+	const clickEndsDrag = useRef(false);
+	const keepsView = useRef(false);
+	const closedOverKey = useRef<string>(undefined);
+	const selectedPath = useRef<{ key: string; above: string[] }>(undefined);
 
 	const piles = pile && stacksOn;
 	const shown = `${viewKey}\n${stacksOn}`;
@@ -97,11 +158,13 @@ export function FleetCanvas({
 				pileState: card.pileState,
 				below: card.counts ? COUNTS_GAP + (card.countLines ?? 1) * COUNT_LINE_HEIGHT : 0,
 			})),
-			{ pile: piles, openStacks },
+			{ pile: piles, openStacks, direction, positions },
 		),
-		[cards, piles, openStacks],
+		[cards, piles, openStacks, direction, positions],
 	);
 	const boxesByKey = useMemo(() => new Map(layout.boxes.map((box) => [box.key, box])), [layout]);
+	if (carried && !boxesByKey.has(carried.key)) setCarried(undefined);
+	const drawn = useMemo(() => carried && boxesByKey.has(carried.key) ? moveFleetCanvasBox(layout, carried.key, carried.to) : layout, [boxesByKey, carried, layout]);
 	const childrenByKey = useMemo(() => {
 		const children = new Map<string | undefined, FleetCanvasBox[]>();
 		for (const box of layout.boxes) children.set(box.parentKey, [...(children.get(box.parentKey) ?? []), box]);
@@ -122,20 +185,29 @@ export function FleetCanvas({
 		const behavior = behaviorRef.current;
 		if (surface && behavior) select(surface).call(behavior.transform, zoomIdentity.translate(next.x, next.y).scale(next.k));
 	};
+	const drawnAtScale = (k: number) => {
+		const { x, y } = layout.origin ?? { x: 0, y: 0 };
+		return { k, x: Math.max(MARGIN, (size.width - layout.width * k) / 2) - (x + shift.x) * k, y: MARGIN - (y + shift.y) * k };
+	};
+	const fittedScale = () => {
+		const room = { width: size.width - 2 * MARGIN, height: size.height - MARGIN - CONTROLS_CLEARANCE };
+		return Math.min(1, Math.max(MIN_ZOOM, Math.min(room.width / layout.width, room.height / layout.height)));
+	};
 	const fit = () => {
 		if (!size.width || !size.height || !layout.width) return;
-		const room = { width: size.width - 2 * MARGIN, height: size.height - MARGIN - CONTROLS_CLEARANCE };
-		const k = Math.min(1, Math.max(MIN_ZOOM, Math.min(room.width / layout.width, room.height / layout.height)));
-		applyTransform({ k, x: Math.max(MARGIN, (size.width - layout.width * k) / 2) - shift.x * k, y: MARGIN - shift.y * k });
-		staysFitted.current = true;
+		applyTransform(drawnAtScale(fittedScale()));
+		view.current = "fit";
+		framedKey.current = undefined;
 	};
 	const zoomBy = (factor: number) => {
 		const surface = surfaceRef.current;
 		const behavior = behaviorRef.current;
 		if (surface && behavior) select(surface).call(behavior.scaleBy, factor);
-		staysFitted.current = false;
+		view.current = "free";
+		framedKey.current = undefined;
 	};
-	const reveal = (key: string) => {
+	/** How far the view would have to move to show a card. */
+	const offViewOf = (key: string) => {
 		const surface = surfaceRef.current;
 		const box = boxesByKey.get(key);
 		if (!surface || !box || !size.width || !size.height) return;
@@ -144,15 +216,72 @@ export function FleetCanvas({
 		const top = current.y + (box.y + shift.y) * current.k;
 		const dx = shiftIntoView(left, left + box.width * current.k, size.width - MARGIN);
 		const dy = shiftIntoView(top, top + box.height * current.k, size.height - CONTROLS_CLEARANCE);
-		if (dx || dy) applyTransform({ k: current.k, x: current.x + dx, y: current.y + dy });
+		return { current, dx, dy };
+	};
+	const reveal = (key: string) => {
+		const off = offViewOf(key);
+		if (!off || (!off.dx && !off.dy)) return false;
+		applyTransform({ k: off.current.k, x: off.current.x + off.dx, y: off.current.y + off.dy });
+		return true;
+	};
+	const follow = (key: string) => {
+		if (reveal(key) && view.current === "part") view.current = "free";
+	};
+	const closedStackOf = (key: string) =>
+		layout.boxes.find((box) => box.pile && !box.pile.open && box.pile.memberKeys.includes(key));
+	const drawnKey = (key?: string) => key === undefined ? undefined : boxesByKey.has(key) ? key : closedStackOf(key)?.key;
+	// An automatic view never shrinks the names away: a drawing too big for that opens at full size on one card.
+	const enter = (kept?: string) => {
+		if (!size.width || !size.height || !layout.width) return;
+		const k = fittedScale();
+		const whole = k >= READABLE_ZOOM;
+		applyTransform(drawnAtScale(whole ? k : 1));
+		view.current = whole ? "whole" : "part";
+		const target = drawnKey(kept) ?? drawnKey(firstResultKey) ?? layout.boxes[0]?.key;
+		// Moved onto a card the person was on, the view is theirs: a later resize must not go back to the first match.
+		if (!whole && target && reveal(target) && kept) view.current = "free";
+		return target;
+	};
+	const openStack = (key: string) => setOpenStacks((current) => current.has(key) ? current : new Set(current).add(key));
+	const focusBox = (key: string, still = false) => {
+		framedKey.current = undefined;
+		setFocusedKey(key);
+		cardRefs.current.get(key)?.focus({ preventScroll: true });
+		if (!still) follow(key);
 	};
 	const focusCard = (key?: string) => {
 		if (!key) return;
-		setFocusedKey(key);
-		cardRefs.current.get(key)?.focus({ preventScroll: true });
-		reveal(key);
+		if (boxesByKey.has(key)) return focusBox(key);
+		const stack = closedStackOf(key);
+		if (stack) return closedOverKey.current === key ? focusBox(stack.key) : setPendingCard({ key, focus: true });
+		const path = selectedPath.current;
+		const survivor = (path?.key === key ? path.above.find((above) => boxesByKey.has(above)) : undefined) ?? tabStopKey;
+		if (survivor) focusBox(survivor);
 	};
-	useImperativeHandle(ref, () => ({ focusCard }));
+	const revealCard = (key: string) => {
+		closedOverKey.current = undefined;
+		setPendingCard({ key, focus: false });
+	};
+	const focusFramedIfHidden = (returnTo?: HTMLElement) => {
+		const framed = framedKey.current;
+		// A canvas that By status hides or narrow details cover must not take the keyboard.
+		if (!framed || surfaceRef.current?.closest("[hidden], [inert]")) return false;
+		const key = returnTo ? [...cardRefs.current].find(([, card]) => card.contains(returnTo))?.[0] : tabStopKey;
+		const off = key === undefined ? undefined : offViewOf(key);
+		// A whole drawing sits exactly on the margins, so rounding alone is not out of view.
+		if (!off || (Math.abs(off.dx) < 1 && Math.abs(off.dy) < 1)) return false;
+		focusBox(framed);
+		return true;
+	};
+	const focusTabStop = (kept: readonly string[] = []) => {
+		// Only a view the map chose, or has yet to choose, may move; one the person panned stays.
+		const redrawn = framedKey.current !== undefined || fittedView.current !== shown;
+		const key = redrawn ? kept.map(drawnKey).find(Boolean) : undefined;
+		if (key) focusBox(key);
+		else if (!focusFramedIfHidden()) cardRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
+	};
+	const footprints = () => fleetCanvasFootprints(layout);
+	useImperativeHandle(ref, () => ({ revealCard, focusCard, focusTabStop, focusFramedIfHidden, footprints }));
 
 	useEffect(() => {
 		const surface = surfaceRef.current;
@@ -162,10 +291,14 @@ export function FleetCanvas({
 			.filter((event: Event) => {
 				if (event.type === "dblclick") return false;
 				if (event.type === "wheel") return (event as WheelEvent).ctrlKey || (event as WheelEvent).metaKey;
-				return !(event as MouseEvent).button && !(event.target as Element).closest('[role="treeitem"], button');
+				const mouse = event as MouseEvent;
+				return !mouse.button && !mouse.ctrlKey && !(event.target as Element).closest('[role="treeitem"], button');
 			})
 			.on("zoom", (event: { sourceEvent: Event | null; transform: { x: number; y: number; k: number } }) => {
-				if (event.sourceEvent) staysFitted.current = false;
+				if (event.sourceEvent) {
+					view.current = "free";
+					framedKey.current = undefined;
+				}
 				setTransform({ x: event.transform.x, y: event.transform.y, k: event.transform.k });
 			});
 		const selection = select(surface);
@@ -175,7 +308,8 @@ export function FleetCanvas({
 			event.preventDefault();
 			const { k } = zoomTransform(surface);
 			selection.call(behavior.translateBy, -event.deltaX / k, -event.deltaY / k);
-			staysFitted.current = false;
+			view.current = "free";
+			framedKey.current = undefined;
 		};
 		surface.addEventListener("wheel", pan, { passive: false });
 		const observer = new ResizeObserver(() => setSize({ width: surface.clientWidth, height: surface.clientHeight }));
@@ -189,13 +323,33 @@ export function FleetCanvas({
 		};
 	}, []);
 	useEffect(() => {
-		if (!size.width || !size.height || fittedView.current === shown) return;
+		// By status hides the canvas without unmounting it; what it shows next is settled on the way back.
+		if (!size.width || !size.height || fittedView.current === shown || surfaceRef.current?.closest("[hidden]")) return;
+		const turned = drawnDirection.current !== direction;
+		const stacksSwitched = drawnStacks.current !== stacksOn;
+		const firstView = fittedView.current === undefined;
 		fittedView.current = shown;
-		fit();
+		drawnDirection.current = direction;
+		drawnStacks.current = stacksOn;
+		if (keepsView.current) return;
+		// The Stacks button asks to see everything, so it fits as Fit does.
+		if (stacksSwitched) return fit();
+		// A turned drawing keeps the session the person was on, and a new one the session it was handed.
+		// A menu closing only parks focus on the root, which does not count.
+		const wasOn = (turned || firstView) && cardsByKey.get(focusedKey ?? "")?.session ? focusedKey : undefined;
+		framedKey.current = enter(selectedKey ?? wasOn);
 	}, [shown, size.width, size.height]);
 	useEffect(() => {
-		if (selectedKey) reveal(selectedKey);
-		else if (staysFitted.current) fit();
+		keepsView.current = false;
+	});
+	useEffect(() => {
+		if (selectedKey) follow(selectedKey);
+		else if (view.current === "fit") fit();
+		else if (view.current !== "free") {
+			enter();
+			// Kept readable, the drawing may no longer show the session the keyboard is on.
+			if (hasFocus && focusedKey && cardsByKey.get(focusedKey)?.session) reveal(focusedKey);
+		}
 	}, [selectedKey, size.width, size.height]);
 	useLayoutEffect(() => {
 		const anchor = held.current;
@@ -203,11 +357,38 @@ export function FleetCanvas({
 		if (box) setShift({ x: anchor.x - box.x, y: anchor.y - box.y });
 		held.current = undefined;
 	}, [layout]);
+	useLayoutEffect(() => {
+		if (closedOverKey.current !== selectedKey) closedOverKey.current = undefined;
+		if (!selectedKey) return;
+		let box = boxesByKey.get(selectedKey);
+		if (box) {
+			closedOverKey.current = undefined;
+			const above: string[] = [];
+			while (box?.parentKey) {
+				above.push(box.parentKey);
+				box = boxesByKey.get(box.parentKey);
+			}
+			selectedPath.current = { key: selectedKey, above };
+		} else if (closedOverKey.current !== selectedKey && closedStackOf(selectedKey)) {
+			setPendingCard((current) => current?.key === selectedKey ? current : { key: selectedKey, focus: false });
+		}
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only a new drawing or pick can cover the card
+	}, [layout, selectedKey]);
+	useLayoutEffect(() => {
+		if (!pendingCard) return;
+		const stack = boxesByKey.has(pendingCard.key) ? undefined : closedStackOf(pendingCard.key);
+		if (stack) return openStack(stack.key);
+		if (pendingCard.focus) focusBox(pendingCard.key, pendingCard.still);
+		else follow(pendingCard.key);
+		setPendingCard(undefined);
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only a new request or drawing can settle it
+	}, [pendingCard, layout]);
 
 	const toggle = (box: FleetCanvasBox) => {
 		held.current = { key: box.key, x: box.x + shift.x, y: box.y + shift.y };
-		staysFitted.current = false;
+		view.current = "free";
 		if (box.kind !== "stack") return onToggle(box.key);
+		if (selectedKey && box.pile!.open && box.pile!.memberKeys.includes(selectedKey)) closedOverKey.current = selectedKey;
 		setOpenStacks((current) => {
 			const next = new Set(current);
 			if (!next.delete(box.key)) next.add(box.key);
@@ -219,12 +400,72 @@ export function FleetCanvas({
 		if (card?.session) onPick(box.key);
 		else if (box.kind === "stack" || card?.expanded !== undefined) toggle(box);
 	};
+	const moveTo = (key: string, to: Point, still: boolean) => {
+		if (!moveCard(footprints(), key, to)) return onMoveBlocked();
+		keepsView.current = true;
+		view.current = "free";
+		framedKey.current = undefined;
+		onMove(key, to);
+		setPendingCard({ key, focus: true, still });
+	};
+	const pointOnMap = (event: PointerEvent<HTMLElement>): Point => {
+		const [x, y] = zoomTransform(surfaceRef.current!).invert(pointer(event.nativeEvent, surfaceRef.current!));
+		return { x, y };
+	};
+	const startDrag = (event: PointerEvent<HTMLElement>, box: FleetCanvasBox) => {
+		if (event.button !== 0 || event.ctrlKey || !event.isPrimary || (event.target as Element).closest("button")) return;
+		drag.current = {
+			key: box.key,
+			pointerId: event.pointerId,
+			press: { x: event.clientX, y: event.clientY },
+			grabbed: pointOnMap(event),
+			from: { x: box.x, y: box.y },
+			carrying: false,
+		};
+	};
+	const cancelDrag = () => {
+		if (drag.current?.carrying) clickEndsDrag.current = true;
+		drag.current = undefined;
+		setCarried(undefined);
+	};
+	const stopClickOfDrag = (event: ReactMouseEvent<HTMLElement>) => {
+		if (clickEndsDrag.current && event.detail) event.stopPropagation();
+	};
+	const placeUnder = (event: PointerEvent<HTMLElement>, { grabbed, from }: { grabbed: Point; from: Point }): Point => {
+		const now = pointOnMap(event);
+		return { x: from.x + Math.round(now.x - grabbed.x), y: from.y + Math.round(now.y - grabbed.y) };
+	};
+	const continueDrag = (event: PointerEvent<HTMLElement>) => {
+		const grip = drag.current;
+		if (!grip || grip.pointerId !== event.pointerId) return;
+		if (!(event.buttons & 1)) return cancelDrag();
+		if (!grip.carrying) {
+			if (Math.hypot(event.clientX - grip.press.x, event.clientY - grip.press.y) < DRAG_FROM) return;
+			grip.carrying = true;
+			cardRefs.current.get(grip.key)?.setPointerCapture(event.pointerId);
+		}
+		setCarried({ key: grip.key, to: placeUnder(event, grip) });
+	};
+	const endDrag = (event: PointerEvent<HTMLElement>) => {
+		const grip = drag.current;
+		if (!grip || grip.pointerId !== event.pointerId) return;
+		cancelDrag();
+		const to = placeUnder(event, grip);
+		if (grip.carrying && boxesByKey.has(grip.key) && (to.x !== grip.from.x || to.y !== grip.from.y)) moveTo(grip.key, to, true);
+	};
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>, box: FleetCanvasBox) => {
 		const onChevron = event.target !== event.currentTarget;
 		if (onChevron && (event.key === "Enter" || event.key === " ")) return;
-		const siblings = childrenByKey.get(box.parentKey) ?? [];
-		const position = siblings.indexOf(box);
 		const card = cardsByKey.get(box.key);
+		const nudge = event.shiftKey && !onChevron && movable && card?.session ? NUDGES[event.key] : undefined;
+		if (nudge || (carried && event.key === "Escape")) {
+			event.preventDefault();
+			if (!nudge) cancelDrag();
+			else if (!carried) moveTo(box.key, { x: box.x + nudge.x, y: box.y + nudge.y }, false);
+			return;
+		}
+		const siblings = childrenByKey.get(box.parentKey) ?? [];
+		const position = siblings.findIndex((sibling) => sibling.key === box.key);
 		let handled = true;
 		switch (event.key) {
 			case "ArrowDown": {
@@ -255,16 +496,29 @@ export function FleetCanvas({
 	};
 	const itemProps = (box: FleetCanvasBox) => ({
 		"aria-level": box.level,
-		onFocus: () => setFocusedKey(box.key),
+		onFocus: () => {
+			setFocusedKey(box.key);
+			if (cardsByKey.get(box.key)?.session) onReach(box.key);
+		},
 		onKeyDown: (event: KeyboardEvent<HTMLElement>) => handleKeyDown(event, box),
 		onPointerEnter: () => setHoveredKey(box.key),
 		onPointerLeave: () => setHoveredKey(undefined),
 		ref: (element: HTMLElement | null) => {
-			if (element) cardRefs.current.set(box.key, element);
-			else cardRefs.current.delete(box.key);
+			if (!element) return;
+			cardRefs.current.set(box.key, element);
+			return () => {
+				onDetach(box.key, element);
+				cardRefs.current.delete(box.key);
+			};
 		},
 		role: "treeitem" as const,
-		style: { left: box.x + shift.x, top: box.y + shift.y, width: box.width, height: box.height },
+		style: {
+			left: box.x + shift.x,
+			top: box.y + shift.y,
+			width: box.width,
+			height: box.height,
+			...(carried?.key === box.key ? { transition: "none", zIndex: 1 } : {}),
+		},
 		tabIndex: tabStopKey === box.key ? 0 : -1,
 	});
 	const cardClassName = "fleet-canvas-card absolute flex cursor-default items-center rounded-lg border border-border bg-surface text-control hover:bg-interactive-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
@@ -293,15 +547,16 @@ export function FleetCanvas({
 	};
 	const cardOf = (box: FleetCanvasBox, card: FleetCanvasCard) => {
 		const selected = card.session && box.key === selectedKey;
-		const facts = [...card.caption.map((text) => ({ text, alert: false })), ...(card.alert ? [{ text: card.alert, alert: true }] : [])];
+		const separator = <span aria-hidden="true">{CAPTION_SEPARATOR}</span>;
 		return (
 			<Pressable asChild key={box.key} onClick={() => activate(box)} onDoubleClick={card.session ? () => onOpen(box.key) : undefined}>
 				<div
 					{...itemProps(box)}
+					onPointerDown={movable && card.session ? (event) => startDrag(event, box) : undefined}
 					aria-expanded={card.expanded}
 					aria-label={card.label}
 					aria-selected={card.session ? selected : undefined}
-					className={cn(cardClassName, "gap-2.5 pl-2 pr-1.5", selected && "border-border-strong bg-interactive-hover", card.muted && "text-muted-foreground")}
+					className={cn(cardClassName, "gap-2.5 pl-2 pr-1.5", movable && card.session && "cursor-grab active:cursor-grabbing", carried?.key === box.key && "border-border-strong bg-interactive-hover", selected && "border-logo-accent-text bg-logo-accent-text/10 hover:bg-logo-accent-text/10", card.muted && "text-muted-foreground")}
 					title={card.title}
 				>
 					<span className={cn("fleet-canvas-mark flex size-8 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground", card.iconClassName)}>
@@ -309,14 +564,17 @@ export function FleetCanvas({
 					</span>
 					<span className="fleet-canvas-detail flex min-w-0 flex-1 flex-col">
 						<span className="truncate font-medium leading-5">{card.title}</span>
-						{facts.length ? (
-							<span className="truncate text-xs leading-4 text-muted-foreground">
-								{facts.map((fact, index) => (
-									<Fragment key={fact.text}>
-										{index ? <span aria-hidden="true">{CAPTION_SEPARATOR}</span> : null}
-										<span className={fact.alert ? "text-destructive" : undefined}>{fact.text}</span>
-									</Fragment>
-								))}
+						{card.caption.length ? (
+							<span className="flex text-xs leading-4 text-muted-foreground">
+								{/* What gives way when they do not all fit: the later facts, then the first, never the warning or the alert. */}
+								<span className="flex min-w-0">
+									<span className="max-w-full shrink-0 truncate">{card.caption[0]}</span>
+									<span className="truncate">
+										{card.caption.slice(1).map((fact) => <Fragment key={fact}>{separator}<span>{fact}</span></Fragment>)}
+									</span>
+								</span>
+								{card.warning ? <span className="max-w-2/5 shrink-0 truncate">{separator}<span>{card.warning}</span></span> : null}
+								{card.alert ? <span className="shrink-0">{separator}<span className="text-destructive">{card.alert}</span></span> : null}
 							</span>
 						) : null}
 					</span>
@@ -346,20 +604,20 @@ export function FleetCanvas({
 			</Pressable>
 		);
 	};
-	const lineOf = (key: string, path: string, tip: FleetCanvasConnector["tip"], strong: boolean) => (
+	const lineOf = (key: string, { path, tip, heading }: Pick<FleetCanvasConnector, "path" | "tip" | "heading">, strong: boolean) => (
 		<g className={strong ? "fleet-canvas-line-strong" : "fleet-canvas-line"} key={`${key}${strong ? ":strong" : ""}`}>
 			<path d={path} />
-			<path d={arrowhead(tip)} strokeLinecap="round" strokeLinejoin="round" />
+			<path d={arrowhead(tip, heading)} strokeLinecap="round" strokeLinejoin="round" />
 		</g>
 	);
 	const trayOnPath = (stackKey: string) => pathKeys.has(stackKey) && activeKey !== stackKey;
 	const lines = (strong: boolean) => [
-		...layout.connectors
+		...drawn.connectors
 			.filter((connector) => pathKeys.has(connector.toKey) === strong)
-			.map((connector) => lineOf(connector.toKey, connector.path, connector.tip, strong)),
-		...layout.trays
+			.map((connector) => lineOf(connector.toKey, connector, strong)),
+		...drawn.trays
 			.filter((tray) => trayOnPath(tray.stackKey) === strong)
-			.map((tray) => lineOf(`tray:${tray.stackKey}`, tray.connector.path, tray.connector.tip, strong)),
+			.map((tray) => lineOf(`tray:${tray.stackKey}`, tray.connector, strong)),
 	];
 
 	return (
@@ -369,7 +627,22 @@ export function FleetCanvas({
 			data-tiles={transform.k < TILE_ZOOM ? "" : undefined}
 			data-zoom={transform.k.toFixed(3)}
 			onBlur={() => setHasFocus(false)}
-			onFocus={() => setHasFocus(true)}
+			onClickCapture={stopClickOfDrag}
+			onDoubleClickCapture={stopClickOfDrag}
+			onFocus={({ target }) => {
+				setHasFocus(true);
+				if (!target.closest('[role="treeitem"]')) return;
+				focusFramedIfHidden(target);
+				framedKey.current = undefined;
+			}}
+			onLostPointerCapture={cancelDrag}
+			onPointerCancel={cancelDrag}
+			onPointerDownCapture={({ target }) => {
+				clickEndsDrag.current = false;
+				if ((target as Element).closest('[role="treeitem"]')) framedKey.current = undefined;
+			}}
+			onPointerMove={continueDrag}
+			onPointerUp={endDrag}
 			ref={surfaceRef}
 			role="tree"
 			style={{
@@ -381,13 +654,13 @@ export function FleetCanvas({
 		>
 			<div
 				className="fleet-canvas-tree absolute left-0 top-0 origin-top-left"
-				style={{ "--fleet-width": `${layout.width}px`, "--fleet-height": `${layout.height}px` } as CSSProperties}
+				style={{ "--fleet-width": `${drawn.width}px`, "--fleet-height": `${drawn.height}px` } as CSSProperties}
 			>
-				<svg aria-hidden="true" className="fleet-canvas-connectors pointer-events-none absolute overflow-visible" height={layout.height} style={{ "--fleet-left": `${shift.x}px`, "--fleet-top": `${shift.y}px` } as CSSProperties} width={layout.width}>
+				<svg aria-hidden="true" className="fleet-canvas-connectors pointer-events-none absolute overflow-visible" height={drawn.height} style={{ "--fleet-left": `${shift.x}px`, "--fleet-top": `${shift.y}px` } as CSSProperties} width={drawn.width}>
 					{lines(false)}
 					{lines(true)}
 				</svg>
-				{layout.trays.map((tray) => (
+				{drawn.trays.map((tray) => (
 					<div
 						aria-hidden="true"
 						className="fleet-canvas-tray absolute rounded-lg border border-border"
@@ -395,13 +668,17 @@ export function FleetCanvas({
 						style={{ "--fleet-left": `${tray.x + shift.x}px`, "--fleet-top": `${tray.y + shift.y}px`, "--fleet-width": `${tray.width}px`, "--fleet-height": `${tray.height}px` } as CSSProperties}
 					/>
 				))}
-				{layout.boxes.map((box) => {
+				{drawn.boxes.map((box) => {
 					if (box.kind === "stack") return stackOf(box);
 					const card = cardsByKey.get(box.key);
 					return card ? cardOf(box, card) : null;
 				})}
 			</div>
-			<div className="absolute bottom-3 left-3 flex cursor-default items-center gap-0.5 rounded-md border border-border bg-surface p-0.5">
+			<div
+				className="absolute bottom-3 left-3 flex cursor-default items-center gap-0.5 rounded-md border border-border bg-overlay p-0.5"
+				// The controls are not the map: a right-click here opens no map menu.
+				onContextMenu={(event) => event.stopPropagation()}
+			>
 				<Button aria-label={t("fleet.zoomOut")} onClick={() => zoomBy(1 / ZOOM_STEP)} size="icon-sm" variant="quiet"><Minus /></Button>
 				<span className="w-10 text-center text-xs tabular-nums text-muted-foreground">{Math.round(transform.k * 100)}%</span>
 				<Button aria-label={t("fleet.zoomIn")} onClick={() => zoomBy(ZOOM_STEP)} size="icon-sm" variant="quiet"><Plus /></Button>

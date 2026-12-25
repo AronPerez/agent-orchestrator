@@ -68,7 +68,7 @@ import {
 } from "react";
 import { registerChatSurface } from "../../lib/chat-context-bus";
 import { createPortal } from "react-dom";
-import { ArrowDown, Bug, Columns2, FlaskConical, ListTodo, Loader2, NotebookPen, Pause, Presentation, ShieldCheck, TriangleAlert, Undo2, Wrench } from "@/components/app-icons";
+import { ArrowDown, Bug, Columns2, FlaskConical, ListTodo, Loader2, Network, NotebookPen, Pause, Presentation, ShieldCheck, TriangleAlert, Undo2, Wrench } from "@/components/app-icons";
 import { AnimatePresence, motion, Reorder, usePresence, useReducedMotion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -287,7 +287,7 @@ import { isSubagentLaunch, isSubagentSpawn, isUnfinished, launchedSession, parti
 import { aoActionName, dropRepeatedTerminations, isFailedSpawn, isOrdinaryActivity, isStandaloneSessionRename, mergeFailedSpawns } from "./activity-action";
 import { isFailedCall } from "./activity-command";
 import { TurnPlan } from "./TurnPlan";
-import { ComposerModeItems, TurnSettingsBar, type ApprovalModeLimits } from "./TurnSettingsBar";
+import { ComposerMenuRow, ComposerModeItems, TurnSettingsBar, type ApprovalModeLimits } from "./TurnSettingsBar";
 import { SwarmBoxContext, SwarmRowsContext, type SwarmBox, type SwarmCardView } from "../swarm/SwarmBoxContext";
 import { SwarmCard } from "../swarm/SwarmCard";
 import { SwarmFiles, SwarmResult } from "../swarm/SwarmChatViews";
@@ -504,6 +504,8 @@ export type ChatFindRequest = { id: string; query: string; messageId?: string };
 
 export interface ChatWorkspaceProps {
 	onAddToSideChat?: (excerpt: ChatDraftExcerptReference) => void | Promise<void>;
+	onShowInFleet?: () => void;
+	showInFleetClears?: string;
 	/** The inspector tab that shows one subagent's conversation. Without it, a subagent opens inline. */
 	subagentPanel?: SubagentPanelHost;
 	checkingSideChatAvailability?: boolean;
@@ -1053,6 +1055,8 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
 
 function ChatWorkspaceContent({
 	onAddToSideChat,
+	onShowInFleet,
+	showInFleetClears,
 	subagentPanel,
 	checkingSideChatAvailability,
 	annotationNavigationRequest,
@@ -2645,18 +2649,28 @@ function ChatWorkspaceContent({
 		[draftSettings, agentSwitch, stableUsage, compactsAt, meterCompact, meterCompactBlocked, composerSettings, terminated, quotaSign, runningQuota, watchAgyQuota, activeRemoteHostId, agyModel, showSwitchCoachmark, snapshot.sessionId, switchCoachmarkBusy],
 	);
 	const composerAddMenuItems = useMemo(
-		() =>
-			agentSwitch && !terminated ? (
-				<ComposerModeItems
-					configOptions={configOptions ?? []}
-					settings={stableSettings}
-					nativePlan={canPlanMode}
-					onChange={newWorkDisabled ? undefined : onChooseSettings}
-					onChangeConfigOption={newWorkDisabled ? undefined : onChooseConfigOption}
-					disabled={configOptionPending || controllerTransitioning}
-				/>
-			) : undefined,
+		() => agentSwitch && !terminated ? (
+			<ComposerModeItems
+				configOptions={configOptions ?? []}
+				settings={stableSettings}
+				nativePlan={canPlanMode}
+				onChange={newWorkDisabled ? undefined : onChooseSettings}
+				onChangeConfigOption={newWorkDisabled ? undefined : onChooseConfigOption}
+				disabled={configOptionPending || controllerTransitioning}
+			/>
+		) : undefined,
 		[agentSwitch, terminated, configOptions, stableSettings, canPlanMode, newWorkDisabled, onChooseSettings, onChooseConfigOption, configOptionPending, controllerTransitioning],
+	);
+	const composerNavigationMenuItem = useMemo(
+		() => onShowInFleet ? (
+			<ComposerMenuRow
+				icon={Network}
+				title={t("fleet.showInFleet")}
+				description={showInFleetClears ? t("fleet.showInFleetClears", { filter: showInFleetClears }) : t("fleet.showInFleetHint")}
+				onSelect={onShowInFleet}
+			/>
+		) : undefined,
+		[onShowInFleet, showInFleetClears, t],
 	);
 	const composerContextChip = useMemo(
 		() => (artifactNotes.length > 0 ? <ArtifactNotesCards entries={artifactNotes} onOpen={openArtifactNote} /> : undefined),
@@ -3517,6 +3531,7 @@ function ChatWorkspaceContent({
 										commandErrorDetail={queueDraftError != null || (queueEdit && !queueEdit.clientMessageId && !queuedMessages.some((entry) => entry.turnId === queueEdit.turnId)) ? undefined : commandErrorDetail}
 										settings={composerSettingsSlot}
 										addMenuItems={composerAddMenuItems}
+										navigationMenuItem={composerNavigationMenuItem}
 										artifactPicker
 										artifactProjectId={session?.workspaceId && session.workspaceId !== STANDALONE_WORKSPACE_ID ? session.workspaceId : undefined}
 										busy={busy}

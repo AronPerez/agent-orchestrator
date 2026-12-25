@@ -2,10 +2,12 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from "rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DashboardSession } from "./api";
 import { hostedProjectKey, type HostedOrchestrator, type HostedProject } from "./hostedRows";
+import type { MobileFleetHost } from "./fleet-tree-model";
 import type { HostSnapshot } from "./otherHosts";
 
 const fixtures = vi.hoisted(() => {
 	const push = vi.fn(), navigate = vi.fn();
+	const tab = { setOptions: vi.fn() };
 	return {
 		scrollToOffset: vi.fn(),
 		platform: "ios",
@@ -13,7 +15,8 @@ const fixtures = vi.hoisted(() => {
 		focused: true,
 		keyboardUp: false,
 		headerHeight: 155,
-		navigation: { setOptions: vi.fn() },
+		navigation: { setOptions: vi.fn(), getParent: () => tab },
+		tab,
 		hostStates: [] as HostSnapshot[],
 		projects: [] as HostedProject[],
 		orchestrators: [] as HostedOrchestrator[],
@@ -29,12 +32,15 @@ const fixtures = vi.hoisted(() => {
 		configured: true,
 		connection: "open" as "open" | "closed",
 		cloudSessionsLoaded: false,
+		freshness: new Map<string, "live" | "lagging" | "unreachable">(),
+		phoneNetwork: { connected: true, internet: true },
 		cloudSessionsError: null as string | null,
 		error: null as string | null,
 		cloud: null as null | { hostId: string; name: string; appearance: { symbol: string }; connection: "open"; projects: []; sessions: []; orchestrators: [] },
 		notificationsUnread: 0,
 		stripOrderLoaded: true,
 		sharedEntries: [] as unknown[],
+		sharedRead: { loaded: true, error: null as string | null, stale: false },
 		theme: new Proxy({}, { get: (_, key) => `#${String(key)}` }),
 	};
 });
@@ -92,7 +98,7 @@ vi.mock("./cloud/CloudProvider", () => ({ useCloud: () => ({
 	sessionsLoaded: fixtures.cloudSessionsLoaded, sessionsError: fixtures.cloudSessionsError,
 	refreshSessions: async () => {}, watch: () => () => {},
 }) }));
-vi.mock("./cloud/useSharedProjects", () => ({ useSharedProjects: () => ({ entries: fixtures.sharedEntries, loaded: true, error: null }) }));
+vi.mock("./cloud/useSharedProjects", () => ({ useSharedProjects: () => ({ entries: fixtures.sharedEntries, ...fixtures.sharedRead }) }));
 vi.mock("./store", () => ({ useApp: () => ({
 	configured: fixtures.configured, configResolved: true, connection: fixtures.connection, loading: false, error: fixtures.error, cloud: fixtures.cloud,
 	config: { hostId: "mac" }, configForHost: (hostId: string) => ({ hostId }),
@@ -100,13 +106,13 @@ vi.mock("./store", () => ({ useApp: () => ({
 		allSessions: fixtures.hostStates.flatMap((host) => host.sessions.map((session) => ({ ...session, hostId: host.hostId, hostName: host.name }))), allProjects: fixtures.projects,
 		allOrchestrators: fixtures.orchestrators,
 	hostStates: fixtures.hostStates, notificationsUnread: fixtures.notificationsUnread,
-	phoneNetwork: { connected: true, internet: true },
+	phoneNetwork: fixtures.phoneNetwork,
 }) }));
 vi.mock("./FreshnessLine", () => ({ FreshnessLine: "FreshnessLine" }));
 vi.mock("./orchestrator-strip", () => ({ OrchestratorStrip: "OrchestratorStrip" }));
 vi.mock("./stripOrder", () => ({ useStripOrderLoaded: () => fixtures.stripOrderLoaded }));
 vi.mock("./useOrchestratorLauncher", () => ({ useOrchestratorLauncher: () => ({ busyProjects: new Set(), openOrchestrator: vi.fn(), openSession: vi.fn() }) }));
-vi.mock("./useMachineFreshness", () => ({ useMachineFreshness: () => new Map() }));
+vi.mock("./useMachineFreshness", () => ({ useMachineFreshness: () => fixtures.freshness }));
 vi.mock("./useBoardFailure", () => ({ useBoardFailure: () => ({ icon: "wifi-off", title: "Can't connect", hint: "Try again" }), useBoardFailureKind: () => "unreachable" }));
 vi.mock("./UnpairedState", () => ({ UnpairedState: "UnpairedState" }));
 vi.mock("./ThemeProvider", () => ({
@@ -157,6 +163,7 @@ vi.mock("./largeTitle", async () => {
 });
 vi.mock("./RouteErrorBoundary", () => ({ RouteErrorBoundary: () => null }));
 
+import { reselectBoardTab } from "./boardTabReselect";
 import { startNewTask } from "./newTaskAction";
 import FleetScreen from "../app/(tabs)/(workers)/index";
 import { WorkerBoardList } from "./worker-board-list";
@@ -255,13 +262,17 @@ beforeEach(() => {
 	fixtures.stripOrderLoaded = true;
 	fixtures.cloudSessionsLoaded = false;
 	fixtures.cloudSessionsError = null;
+	fixtures.freshness = new Map();
+	fixtures.phoneNetwork = { connected: true, internet: true };
 	fixtures.notificationsUnread = 0;
 	fixtures.projects = [];
 	fixtures.orchestrators = [];
 	fixtures.sharedEntries = [];
+	fixtures.sharedRead = { loaded: true, error: null, stale: false };
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	fixtures.refreshAll.mockClear();
 	fixtures.scrollToOffset.mockClear();
+	fixtures.tab.setOptions.mockClear();
 	fixtures.refreshHost.mockClear();
 	fixtures.getArchivedSessions.mockClear();
 	fixtures.select.mockClear();
@@ -393,7 +404,7 @@ describe("Workers filter menu", () => {
 		// results never takes it away; a spacer holds its place in the list.
 		const bar = renderer.root.findByProps({ testID: "worker-search" });
 		expect(Object.assign({}, ...[bar.props.style].flat(Infinity))).toMatchObject({ position: "absolute" });
-		expect(renderer.root.findByType(WorkerBoardList).findAllByProps({ testID: "worker-search" })).toHaveLength(0);
+		expect(renderer.root.findByType(FleetTreeList).findAllByProps({ testID: "worker-search" })).toHaveLength(0);
 		// Rows pass under the pinned field into a fade, not a hard edge.
 		expect(renderer.root.findAllByType("Frost" as never)).toHaveLength(1);
 		// The board scrolls to the field once it has its height, and only then.
@@ -407,7 +418,7 @@ describe("Workers filter menu", () => {
 		expect(fixtures.scrollToOffset).toHaveBeenCalledTimes(2);
 		if (platform === "ios") expect(focus).toHaveBeenCalledTimes(1);
 		act(() => searchField()!.props.onChangeText("fix"));
-		expect(renderer.root.findByType(WorkerBoardList).props.query).toBe("fix");
+		expect(renderer.root.findByType(FleetTreeList).props.query).toBe("fix");
 		act(() => renderer.root.findByProps({ testID: "worker-search-cancel" }).props.onPress());
 		expect(searchField()).toBeUndefined();
 		expect(renderer.root.findAllByType(WorkerBoardList)).toHaveLength(0);
@@ -480,7 +491,7 @@ describe("Workers filter menu", () => {
 		act(() => { renderer.update(<FleetScreen />); });
 		expect(fixtures.back.size).toBe(1);
 		expect(searchField()!.props.value).toBe("pitstop");
-		expect(renderer.root.findByType(WorkerBoardList).props.query).toBe("pitstop");
+		expect(renderer.root.findByType(FleetTreeList).props.query).toBe("pitstop");
 	});
 
 	it("ends the search when the board is unpaired", () => {
@@ -603,6 +614,101 @@ describe("Workers fleet hierarchy", () => {
 		act(() => { renderer = create(<FleetScreen />); });
 
 		expect(renderer.root.findByType(FleetTreeList).props.orchestrators).toHaveLength(1);
+	});
+
+	it("tells the hierarchy which machines, Cloud and network its rows can be trusted from", () => {
+		fixtures.projects = [project("project-1", "Project", "mac", "Mac")];
+		fixtures.freshness = new Map([["mac", "lagging"]]);
+		fixtures.cloud = { hostId: "orchestrator-cloud", name: "Cloud", appearance: { symbol: "cloud" }, connection: "open", projects: [], sessions: [], orchestrators: [] };
+		const fleet = () => renderer.root.findByType(FleetTreeList).props;
+		const cloudHost = () => fleet().hosts.find((host: MobileFleetHost) => host.hostId === "orchestrator-cloud");
+		act(() => { renderer = create(<FleetScreen />); });
+		expect(fleet().hosts.find((host: MobileFleetHost) => host.hostId === "mac")).toMatchObject({ connection: "open", freshness: "lagging" });
+		expect(cloudHost()).toMatchObject({ connection: "connecting" });
+		expect(fleet().phoneOffline).toBe(false);
+
+		fixtures.cloudSessionsError = "Cloud failed";
+		fixtures.phoneNetwork = { connected: false, internet: false };
+		act(() => renderer.update(<FleetScreen />));
+		expect(cloudHost()).toMatchObject({ connection: "open", freshness: "unreachable" });
+		expect(fleet().phoneOffline).toBe(true);
+
+		fixtures.cloudSessionsError = null;
+		fixtures.cloudSessionsLoaded = true;
+		act(() => renderer.update(<FleetScreen />));
+		expect(cloudHost()).toMatchObject({ connection: "open", freshness: undefined });
+
+		// Sessions others share with the person are a separate Cloud read.
+		fixtures.sharedRead = { loaded: false, error: null, stale: false };
+		act(() => renderer.update(<FleetScreen />));
+		expect(cloudHost()).toMatchObject({ connection: "connecting" });
+		for (const failed of [{ error: "Shared failed" }, { stale: true }]) {
+			fixtures.sharedRead = { loaded: true, error: null, stale: false, ...failed };
+			act(() => renderer.update(<FleetScreen />));
+			expect(cloudHost()).toMatchObject({ connection: "open", freshness: "unreachable" });
+		}
+	});
+
+	it("keeps the hierarchy while searching every machine and project, and the flat board for one machine", () => {
+		fixtures.projects = [project("project-1", "Project", "mac", "Mac")];
+		act(() => { renderer = create(<FleetScreen />); });
+		act(() => renderer.root.findByProps({ testID: "fleet-search" }).props.onPress());
+		expect(renderer.root.findAllByProps({ testID: "fleet-search" })).toHaveLength(0);
+		act(() => searchField()!.props.onChangeText("store-214"));
+
+		expect(renderer.root.findAllByType(FleetTreeList)).toHaveLength(1);
+		expect(renderer.root.findByType(FleetTreeList).props.query).toBe("store-214");
+		expect(renderer.root.findAllByType(WorkerBoardList)).toHaveLength(0);
+
+		chooseMachine("Mac");
+		expect(renderer.root.findAllByType(WorkerBoardList)).toHaveLength(1);
+		expect(renderer.root.findByType(WorkerBoardList).props.query).toBe("store-214");
+		expect(renderer.root.findAllByType(FleetTreeList)).toHaveLength(0);
+	});
+
+	it("puts the search controls away under a session's details without closing the search", () => {
+		fixtures.projects = [project("project-1", "Project", "mac", "Mac")];
+		act(() => { renderer = create(<FleetScreen />); });
+		act(() => searchAction().props.onPress());
+		act(() => searchField()!.props.onChangeText("store-214"));
+		const field = searchField();
+		const bar = () => Object.assign({}, ...[renderer.root.findByProps({ testID: "worker-search" }).props.style].flat(Infinity));
+
+		act(() => renderer.root.findByType(FleetTreeList).props.onInspectingChange!(true));
+		expect(bar().display).toBe("none");
+		expect(toolbar("left")).toBeUndefined();
+		act(() => renderer.root.findByType(FleetTreeList).props.onInspectingChange!(false));
+		expect(bar().display).toBeUndefined();
+		expect(searchField()).toBe(field);
+		expect(searchField()!.props.value).toBe("store-214");
+		expect(toolbar("left")).toBeDefined();
+	});
+
+	it.each(["ios", "android"])("keeps the list's place when the Workers tab is tapped under details on %s", (platform) => {
+		fixtures.platform = platform;
+		fixtures.projects = [project("project-1", "Project", "mac", "Mac")];
+		act(() => { renderer = create(<FleetScreen />); });
+		const list = renderer.root.findByType(FleetTreeList);
+		const nativeTap = () => fixtures.tab.setOptions.mock.lastCall?.[0].specialEffects.repeatedTabSelection;
+
+		reselectBoardTab("(workers)");
+		expect(fixtures.scrollToOffset).toHaveBeenCalledTimes(1);
+		expect(nativeTap()).toBeUndefined();
+
+		act(() => list.props.onInspectingChange!(true));
+		reselectBoardTab("(workers)");
+		expect(fixtures.scrollToOffset).toHaveBeenCalledTimes(1);
+		if (platform === "ios") expect(nativeTap()).toEqual({ popToRoot: true, scrollToTop: false });
+
+		act(() => list.props.onInspectingChange!(false));
+		expect(renderer.root.findByType(FleetTreeList)).toBe(list);
+		expect(fixtures.scrollToOffset).toHaveBeenCalledTimes(1);
+		if (platform === "ios") expect(nativeTap()).toEqual({ popToRoot: true, scrollToTop: true });
+		else expect(fixtures.tab.setOptions).not.toHaveBeenCalled();
+
+		reselectBoardTab("(workers)");
+		expect(fixtures.scrollToOffset).toHaveBeenCalledTimes(2);
+		expect(fixtures.scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: true });
 	});
 });
 
@@ -729,6 +835,10 @@ describe("Workers filtered to Cloud", () => {
 		expect(ids()).toEqual(["w-shared"]);
 		chooseMachine("Mac");
 		expect(ids()).toEqual(["worker-1"]);
+
+		fixtures.projects = [project("project-1", "Project", "mac", "Mac")];
+		chooseMachine("All machines");
+		expect(renderer.root.findByType(FleetTreeList).props.projects).toContainEqual({ id: "p2", hostId: "orchestrator-cloud", name: "billing-service", hostName: "Cloud" });
 	});
 
 	it("offers Retry when Cloud's first list failed", () => {

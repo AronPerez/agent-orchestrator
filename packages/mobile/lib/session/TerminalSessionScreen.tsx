@@ -43,7 +43,7 @@ import { TERMINAL_ENHANCE_JS } from "./terminalEnhance";
 import { ScrollTopButton } from "./ScrollTopButton";
 import { terminalMenuSections, type TerminalMenuAction } from "./terminalMenuModel";
 import { useSessionPreview } from "./useSessionPreview";
-import { isRuntimeGone, type RouteSession } from "./sessionRoute";
+import { isRuntimeGone, listedSession, type RouteSession } from "./sessionRoute";
 import { font, fontScaleCap, iconSize, radius, space, touchTarget, type } from "../tokens";
 import { toolbarIcon } from "../toolbarIcon";
 import { Spinner } from "../Spinner";
@@ -188,7 +188,7 @@ export default function TerminalScreen({ session: resolved }: { session?: RouteS
 		sameItem,
 	);
 	const boardKnown = useAppSelector(
-		(state) => state.sessions.find((s) => s.id === sessionId) ?? state.orchestrators.find((o) => o.id === sessionId),
+		(state) => listedSession(state, sessionId),
 		sameItem,
 	);
 	const namedSessionName = useAppSelector((state) => {

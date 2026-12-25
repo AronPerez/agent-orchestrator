@@ -112,6 +112,8 @@ describe("loadSharedProjects", () => {
 			listSessionParticipants: vi.fn(async () => { throw new CloudError("busy", { status: 503 }); }),
 		});
 		const read = await loadSharedProjects(failing, { activeOrgId: "org-a", userId: "me", previous });
+		expect(previous.stale).toBeUndefined();
+		expect(read.stale).toBe(true);
 		expect(read.projects.find((item) => item.project.id === "p1")?.sessions.map((item) => item.id)).toEqual(["s1", "s2"]);
 		expect(read.access.s1?.role).toBe("editor");
 	});

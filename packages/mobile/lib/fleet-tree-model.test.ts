@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { flattenFleetSessions } from "../../product-ui/src/fleet-tree";
+import { flattenFleetSessions, fleetState } from "../../product-ui/src/fleet-tree";
 import type { DashboardSession, OrchestratorLink } from "./api";
-import { buildMobileFleetTree } from "./fleet-tree-model";
+import { buildMobileFleetTree, mobileFleetSearchText } from "./fleet-tree-model";
 import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedRows";
 
 function worker(id: string, hostId: string, projectId: string, over: Partial<DashboardSession> = {}): HostedSession {
@@ -95,6 +95,94 @@ describe("buildMobileFleetTree", () => {
 		});
 
 		expect(tree[0]!.rollup).toMatchObject({ action: 2, working: 0 });
+	});
+
+	it("running fix, settled review and absent activity agree", () => {
+		const failing: Partial<DashboardSession> = { prs: [{ number: 1, url: "u", state: "open", ciStatus: "failing" }] };
+		const tree = buildMobileFleetTree({
+			projects: [project("mac")],
+			sessions: [
+				worker("activeFix", "mac", "same", { ...failing, activity: "active" }),
+				worker("missingActivityWithFailingCheck", "mac", "same", failing),
+				worker("waitingForInput", "mac", "same", { activity: "waiting_input" }),
+				worker("awaitingReview", "mac", "same", { status: "idle", activity: "idle", displayStatus: "Awaiting review" }),
+				// The phone tree draws an archived session only above a live one.
+				worker("archived", "mac", "same", { status: "terminated", isTerminated: true }),
+				worker("idleWithoutWork", "mac", "same", { status: "idle", activity: "idle", parentSessionId: "archived" }),
+			],
+			orchestrators: [],
+			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
+		});
+		const nodes = Object.fromEntries(flattenFleetSessions(tree[0]!.machines[0]!.sessions, new Set())
+			.map(({ node }) => [node.session.id, node]));
+
+		expect(Object.fromEntries(Object.entries(nodes).map(([id, node]) => [id, node.zone]))).toEqual({
+			activeFix: "working",
+			missingActivityWithFailingCheck: "action",
+			waitingForInput: "action",
+			awaitingReview: "pending",
+			idleWithoutWork: "working",
+			archived: "done",
+		});
+		expect(fleetState(nodes.idleWithoutWork!)).toBe("idle");
+	});
+
+	it("counts an orchestrator by the same waiting rules as a worker", () => {
+		const tree = buildMobileFleetTree({
+			projects: [project("mac")],
+			sessions: [],
+			orchestrators: [orchestrator("orch", "mac", "same", { activity: "waiting_input" })],
+			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
+		});
+
+		expect(tree[0]!.rollup).toMatchObject({ action: 1, working: 0 });
+	});
+
+	it("falls back to the single pull request and ignores closed ones", () => {
+		const failing = { number: 1, url: "u", state: "open", ciStatus: "failing" } as const;
+		const tree = buildMobileFleetTree({
+			projects: [project("mac")],
+			sessions: [
+				worker("single", "mac", "same", { pr: failing }),
+				worker("closed", "mac", "same", { prs: [{ ...failing, state: "closed" }] }),
+			],
+			orchestrators: [],
+			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
+		});
+
+		expect(tree[0]!.rollup).toMatchObject({ action: 1, working: 1 });
+	});
+
+	it("counts by the daemon's source-control status, and by the pull requests when it sends none", () => {
+		const stack: DashboardSession["prs"] = [
+			{ number: 1, url: "bottom", state: "open", mergeability: { state: "mergeable", mergeable: true } },
+			{ number: 2, url: "child", state: "open", reviewDecision: "pending" },
+		];
+		const settled: Partial<DashboardSession> = { status: "idle", activity: "idle", prs: stack };
+		const tree = buildMobileFleetTree({
+			projects: [project("mac")],
+			sessions: [
+				worker("explicit", "mac", "same", { ...settled, scmStatus: "mergeable" }),
+				worker("omitted", "mac", "same", settled),
+				worker("active", "mac", "same", { activity: "active", scmStatus: "ci_failed" }),
+				worker("waiting", "mac", "same", { activity: "waiting_input", scmStatus: "mergeable" }),
+			],
+			orchestrators: [
+				orchestrator("asking", "mac", "same", { displayStatus: "Needs input" }),
+				orchestrator("delivering", "mac", "same", { status: "idle", scmStatus: "review_pending" }),
+			],
+			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
+		});
+
+		expect(Object.fromEntries(flattenFleetSessions(tree[0]!.machines[0]!.sessions, new Set())
+			.map(({ node }) => [node.session.id, node.zone]))).toEqual({
+			explicit: "merge",
+			omitted: "pending",
+			active: "working",
+			waiting: "action",
+			asking: "action",
+			delivering: "pending",
+		});
 	});
 
 	it("does not join a cross-host parent to a colliding local session", () => {
@@ -198,5 +286,30 @@ describe("buildMobileFleetTree", () => {
 
 		expect(tree[0]!.machines[0]!.sessions[0]!.session).toMatchObject({ id: "orch", isTerminated: false });
 		expect(tree[0]!.rollup).toMatchObject({ working: 1, done: 0 });
+	});
+});
+
+describe("mobileFleetSearchText", () => {
+	it("reads a worker's title, ID, project, branch and pull requests, and an orchestrator without them", () => {
+		const [tree] = buildMobileFleetTree({
+			projects: [project("mac")],
+			sessions: [
+				worker("store-7", "mac", "same", {
+					displayName: "Checkout Fix",
+					branch: "Fix/Checkout",
+					prs: [{ number: 214, url: "u", state: "open" }, { number: 215, url: "v", state: "merged" }],
+				}),
+				worker("store-8", "mac", "same", { branch: "placeholder", branchNaming: true, pr: { number: 9, url: "w", state: "open" } }),
+			],
+			orchestrators: [orchestrator("store-1", "mac", "same")],
+			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
+		});
+		const text = Object.fromEntries(tree!.machines[0]!.sessions
+			.map((node) => [node.session.id, mobileFleetSearchText(node.session, "Web Store")]));
+
+		for (const word of ["checkout fix", "store-7", "web store", "fix/checkout", "#214", "#215"]) expect(text["store-7"]).toContain(word);
+		expect(text["store-8"]).toContain("#9");
+		expect(text["store-8"]).not.toContain("placeholder");
+		for (const word of ["orchestrator", "store-1", "web store"]) expect(text["store-1"]).toContain(word);
 	});
 });

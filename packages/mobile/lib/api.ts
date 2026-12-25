@@ -92,6 +92,8 @@ export type DashboardSession = {
 	 * wire so clients print it without a mapping table.
 	 */
 	displayStatus?: string | null;
+	/** Stack-aware pull-request status, apart from what the agent is doing. Absent without pull requests and from older daemons. */
+	scmStatus?: string | null;
 	attentionLevel?: AttentionLevel | string | null;
 	activity?: string | null;
 	// Which agent CLI drives this session (claude-code, codex, …). Parsed off the
@@ -153,6 +155,7 @@ export type DashboardSession = {
 	branchNaming?: boolean;
 	/** worker or orchestrator. Absent from rows built before the daemon named kinds. */
 	kind?: string;
+	goal?: string;
 	/** When the stored row last changed. The archive is ordered by it, as on desktop. */
 	updatedAt?: string;
 	isPinned?: boolean;
@@ -182,6 +185,8 @@ export type OrchestratorLink = {
 	terminalHandleId?: string;
 	projectName: string;
 	status?: string | null;
+	displayStatus?: string | null;
+	scmStatus?: string | null;
 	activity?: string | null;
 	/** Agent CLI driving this orchestrator — drives its brand mark. */
 	harness?: string | null;
@@ -200,6 +205,8 @@ export type OrchestratorLink = {
 	replyAt?: string | null;
 	/** When the chat last moved: its latest message either way, else its last event. */
 	activityAt?: string | null;
+	/** The project's other running orchestrators, left when a replacement did not stop the old one. */
+	otherLive?: OrchestratorLink[];
 };
 
 export type ProjectInfo = {
@@ -323,6 +330,7 @@ type WireSession = {
 	terminalHandleId?: string;
 	issueId?: string;
 	kind?: string; // worker | orchestrator
+	goal?: unknown;
 	harness?: string;
 	reviewerHarness?: string;
 	reviewerConfig?: ReviewerAgentConfig;
@@ -339,6 +347,7 @@ type WireSession = {
 	status?: string | null;
 	kanbanColumn?: string | null;
 	displayStatus?: string | null;
+	scmStatus?: string | null;
 	branch?: string;
 	createdAt?: string;
 	updatedAt?: string;
@@ -422,6 +431,7 @@ function activityLastAt(a: unknown): string | undefined {
 
 function mapSession(s: WireSession): DashboardSession {
 	const prs = (s.prs ?? []).map(mapPR);
+	const goal = s.kind !== "orchestrator" && typeof s.goal === "string" ? s.goal.trim() : "";
 	return {
 		id: s.id,
 		// "" rather than undefined: every consumer treats the id as a string, and
@@ -433,6 +443,7 @@ function mapSession(s: WireSession): DashboardSession {
 		status: s.status ?? null,
 		kanbanColumn: isKanbanColumn(s.kanbanColumn) ? s.kanbanColumn : null,
 		displayStatus: s.displayStatus?.trim() || null,
+		...(s.scmStatus ? { scmStatus: s.scmStatus } : {}),
 		activity: activityString(s.activity),
 		harness: s.harness ?? null,
 		reviewerHarness: s.reviewerHarness ?? null,
@@ -465,6 +476,7 @@ function mapSession(s: WireSession): DashboardSession {
 		isPinned: !!s.isPinned,
 		pinnedAt: s.pinnedAt ?? null,
 		kind: s.kind || undefined,
+		...(goal ? { goal } : {}),
 		updatedAt: s.updatedAt || undefined,
 		autoReviewEnabled: !!s.autoReviewEnabled,
 		autoInjectReview: s.autoInjectReview ?? true,
@@ -483,6 +495,8 @@ function mapOrchestrator(s: WireSession, projectName: string, identity?: Orchest
 		terminalHandleId: s.terminalHandleId,
 		projectName,
 		status: s.status ?? null,
+		displayStatus: s.displayStatus?.trim() || null,
+		...(s.scmStatus ? { scmStatus: s.scmStatus } : {}),
 		activity: activityString(s.activity),
 		harness: s.harness ?? null,
 		mode: s.mode === "chat" ? "chat" : "tui",
@@ -856,9 +870,12 @@ export async function getSessions(cfg: ServerConfig, _projectId?: string, init?:
 		// (the daemon lists them oldest to newest).
 		if (!cur || cur.isTerminated) bestByProject.set(s.projectId, s);
 	}
-	const orchestrators = [...bestByProject.values()].map((s) =>
-		mapOrchestrator(s, nameOf.get(s.projectId ?? "") ?? s.projectId ?? "", identityOf.get(s.projectId ?? "")),
-	);
+	const toLink = (s: WireSession) =>
+		mapOrchestrator(s, nameOf.get(s.projectId ?? "") ?? s.projectId ?? "", identityOf.get(s.projectId ?? ""));
+	const orchestrators = [...bestByProject.values()].map((best) => {
+		const otherLive = rawOrchestrators.filter((s) => s.projectId === best.projectId && s !== best && !s.isTerminated).map(toLink);
+		return { ...toLink(best), ...(otherLive.length ? { otherLive } : {}) };
+	});
 
 	return { sessions, orchestrators, orchestratorId: null, stats: {}, projects, archive };
 }

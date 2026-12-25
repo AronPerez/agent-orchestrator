@@ -1,4 +1,7 @@
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { useFocusEffect } from "expo-router";
+import { useCallback, type ComponentProps } from "react";
+import { BackHandler } from "react-native";
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type DashboardSession, type OrchestratorLink } from "./api";
 import type { ArchiveSource } from "./archive/useArchivedSessions";
@@ -6,7 +9,12 @@ import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedR
 
 const fixtures = vi.hoisted(() => ({
 	push: vi.fn(),
-	blur: () => {},
+	platform: "ios",
+	focusEffects: new Set<{ focus(): void; blur(): void }>(),
+	blur: () => { for (const effect of fixtures.focusEffects) effect.blur(); },
+	focus: () => { for (const effect of fixtures.focusEffects) effect.focus(); },
+	back: [] as (() => boolean)[],
+	dismissKeyboard: vi.fn(),
 	getItem: vi.fn(async (_key: string) => null as string | null),
 	setItem: vi.fn(async (_key: string, _value: string) => {}),
 	getSession: vi.fn(),
@@ -24,10 +32,24 @@ const fixtures = vi.hoisted(() => ({
 	theme: new Proxy({}, { get: (_, key) => `#${String(key)}` }),
 }));
 
-vi.mock("expo-router", () => ({
-	useRouter: () => ({ push: fixtures.push }),
-	useFocusEffect: (callback: () => void | (() => void)) => { fixtures.blur = callback() ?? (() => {}); },
-}));
+vi.mock("expo-router", async () => {
+	const React = await import("react");
+	return {
+		useRouter: () => ({ push: fixtures.push }),
+		useFocusEffect: (effect: () => void | (() => void)) => React.useEffect(() => {
+			let cleanup = effect();
+			const subscription = {
+				focus: () => { cleanup = effect(); },
+				blur: () => { cleanup?.(); cleanup = undefined; },
+			};
+			fixtures.focusEffects.add(subscription);
+			return () => {
+				subscription.blur();
+				fixtures.focusEffects.delete(subscription);
+			};
+		}, [effect]),
+	};
+});
 vi.mock("./api", () => ({
 	getSession: fixtures.getSession,
 	ApiError: class ApiError extends Error {
@@ -49,8 +71,16 @@ vi.mock("react-native", async () => {
 				ListHeaderComponent,
 				data.length ? data.map((item: unknown, index: number) => React.createElement(React.Fragment, { key: (item as { key: string }).key }, renderItem({ item, index }))) : ListEmptyComponent);
 		}),
-		Platform: { OS: "ios" },
+		BackHandler: {
+			addEventListener: (_event: string, handler: () => boolean) => {
+				fixtures.back.push(handler);
+				return { remove: () => { fixtures.back = fixtures.back.filter((entry) => entry !== handler); } };
+			},
+		},
+		Keyboard: { dismiss: fixtures.dismissKeyboard },
+		Platform: { get OS() { return fixtures.platform; } },
 		Pressable: host("Pressable"),
+		ScrollView: host("ScrollView"),
 		RefreshControl: host("RefreshControl"),
 		StyleSheet: { create: (styles: object) => styles },
 		Text: host("Text"),
@@ -67,13 +97,13 @@ vi.mock("./archive/useArchivedSessions", () => ({
 }));
 vi.mock("./worker-list-row", () => ({ WorkerListRow: "WorkerListRow" }));
 vi.mock("./archived-worker-row", () => ({ ArchivedWorkerRow: "ArchivedWorkerRow" }));
-vi.mock("./haptics", () => ({ haptics: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
+vi.mock("./haptics", () => ({ haptics: { select: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock("./ThemeProvider", () => ({
 	useTheme: () => fixtures.theme,
 	useThemedStyles: (factory: (theme: object) => object) => factory(fixtures.theme),
 }));
 vi.mock("./AppSymbol", () => ({ AppSymbol: "AppSymbol" }));
-vi.mock("./ui", () => ({ Dot: "Dot" }));
+vi.mock("./ui", () => ({ Button: "Button", Dot: "Dot", EmptyState: "EmptyState" }));
 vi.mock("./refreshControlColors", () => ({ refreshControlColors: () => ({}) }));
 
 import { FleetTreeList } from "./fleet-tree-list";
@@ -137,6 +167,7 @@ function fleetList(
 	connection: "closed" | "connecting" | "open" = "closed",
 	additionalHosts: readonly MobileFleetHost[] = [],
 	orchestrators: readonly HostedOrchestrator[] = [],
+	over: Partial<ComponentProps<typeof FleetTreeList>> = {},
 ) {
 	return (
 		<FleetTreeList
@@ -146,10 +177,30 @@ function fleetList(
 			onRefresh={() => {}}
 			orchestrators={orchestrators}
 			projects={[project]}
+			query=""
 			refreshing={false}
 			sessions={sessions}
+			{...over}
 		/>
 	);
+}
+
+function workerRow(view: ReactTestRenderer, id: string, hostId = "box"): ReactTestInstance | undefined {
+	return view.root.findAllByType("WorkerListRow" as never)
+		.find((row) => row.props.session.id === id && row.props.hostId === hostId);
+}
+function shownRows(view: ReactTestRenderer): string[] {
+	return view.root.findAllByType("WorkerListRow" as never).map((row) => `${row.props.hostId}/${row.props.session.id}`);
+}
+function toggleTeam(view: ReactTestRenderer, id: string, hostId?: string) {
+	act(() => workerRow(view, id, hostId)!.props.onTreeToggle());
+}
+function texts(view: ReactTestRenderer): string[] {
+	return view.root.findAllByType("Text" as never).map((node) => [node.props.children].flat().join(""));
+}
+function projectRows(view: ReactTestRenderer): string[] {
+	return view.root.findAllByType("Pressable" as never)
+		.map((row) => String(row.props.accessibilityLabel)).filter((label) => /^(project|other), /i.test(label));
 }
 
 afterEach(() => {
@@ -162,6 +213,8 @@ afterEach(() => {
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	fixtures.push.mockClear();
+	fixtures.platform = "ios";
+	fixtures.back = [];
 	fixtures.getItem.mockReset().mockResolvedValue(null);
 	fixtures.setItem.mockClear();
 	fixtures.getSession.mockReset().mockImplementation(() => new Promise(() => {}));
@@ -193,6 +246,8 @@ describe("FleetTreeList", () => {
 
 	it("routes a worker row through its owning machine", () => {
 		const view = render([worker("Manager"), worker("Child", { parentSessionId: "Manager", status: "needs_input" })]);
+		expect(workerRow(view, "Child")).toBeUndefined();
+		toggleTeam(view, "Manager");
 		const child = view.root.findAllByType("WorkerListRow" as never)
 			.find((row) => row.props.session.id === "Child")!;
 
@@ -234,10 +289,12 @@ describe("FleetTreeList", () => {
 		fixtures.archive.total = 3;
 		const sources: ArchiveSource[] = [{ hostId: "box", summary: { total: 3, byProject: { project: 3 } } }];
 		const view = render([worker("Child", { parentSessionId: "Parent" })], sources);
+		toggleTeam(view, "Grandparent");
+		toggleTeam(view, "Parent");
 
 		expect(view.root.findAllByType("WorkerListRow" as never).map((row) => row.props.session.id)).toEqual(["Grandparent", "Parent", "Child"]);
 		expect(view.root.findByProps({ accessibilityLabel: "Archive, 3 sessions" })).toBeTruthy();
-		expect(view.root.findAllByProps({ accessibilityLabel: "other, No sessions" })).toHaveLength(0);
+		expect(projectRows(view)).toEqual(["Project, 1 working"]);
 		expect(fixtures.archiveOptions).toMatchObject({ active: false, exhaustive: false });
 	});
 
@@ -277,6 +334,7 @@ describe("FleetTreeList", () => {
 			worker("Parent"),
 			worker("Child", { parentHostId: "mac", parentSessionId: "Parent", status: "needs_input" }),
 		], [], "open", [{ hostId: "mac", name: "Mac", connection: "open" }]);
+		toggleTeam(view, "Parent", "mac");
 
 		const rows = view.root.findAllByType("WorkerListRow" as never);
 		const child = rows.find((row) => row.props.session.id === "Child")!;
@@ -288,6 +346,30 @@ describe("FleetTreeList", () => {
 			["mac", "Manager · 1 needs you"],
 			["box", "Worker"],
 		]);
+	});
+
+	it("marks cached sessions under a lead on another machine while their own machine is unreachable", () => {
+		const list = (connection: MobileFleetHost["connection"]) => fleetList([
+			{ ...worker("Lead"), hostId: "mac", hostName: "Mac" },
+			worker("Task", { parentHostId: "mac", parentSessionId: "Lead" }),
+		], [], connection, [{ hostId: "mac", name: "Mac", connection: "open" }], [
+			orchestrator("orch", { parentHostId: "mac", parentSessionId: "Lead" }),
+		]);
+		let view!: ReactTestRenderer;
+		act(() => { view = create(list("closed")); });
+		mountedViews.push(view);
+		toggleTeam(view, "Lead", "mac");
+
+		for (const [connection, words] of [
+			["closed", ["On Build box", "Offline"]],
+			["connecting", ["On Build box", "Connecting…"]],
+			["open", ["On Build box"]],
+		] as const) {
+			act(() => view.update(list(connection)));
+			expect(workerRow(view, "Task")!.props.projectName).toBe(["Worker", ...words].join(" · "));
+			expect(texts(view)).toContain(["Orchestrator", "Working", ...words].join(" · "));
+			expect(view.root.findByProps({ accessibilityLabel: ["Orchestrator", "Orchestrator", "Working", ...words].join(", ") })).toBeTruthy();
+		}
 	});
 
 	it("keeps a cross-host child as a marked root when its parent machine is offline or unknown", () => {
@@ -327,7 +409,7 @@ describe("FleetTreeList", () => {
 			expect.objectContaining({ signal: expect.any(AbortSignal) }),
 		);
 		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-		expect(view.root.findAllByProps({ accessibilityLabel: "project, No sessions" })).toHaveLength(0);
+		expect(projectRows(view)).toEqual(["project, 1 working", "Project, 1 working"]);
 	});
 
 	it("looks up a cross-host parent for an orchestrator child", () => {
@@ -563,5 +645,358 @@ describe("FleetTreeList", () => {
 		fixtures.app.setWorkerRead.mockClear();
 		await act(async () => { await noReplyRow.props.onSetRead(true); });
 		expect(fixtures.app.setWorkerRead).not.toHaveBeenCalled();
+	});
+
+	const twinHosts: MobileFleetHost[] = [{ hostId: "mac", name: "Mac", connection: "open" }];
+	const twinProjects: HostedProject[] = [project, { ...project, hostId: "mac", hostName: "Mac" }];
+	const twins = [
+		worker("Lead"),
+		worker("Task", { parentSessionId: "Lead", displayName: "Fix login", status: "needs_input", displayStatus: "Checks failed", branch: "fix/login", prs: [{ number: 214, url: "u", state: "open", ciStatus: "failing" }] }),
+		{ ...worker("Lead"), hostId: "mac", hostName: "Mac" },
+		{ ...worker("Task", { parentSessionId: "Lead", displayName: "Write docs" }), hostId: "mac", hostName: "Mac" },
+	];
+	const twinList = (over: Partial<ComponentProps<typeof FleetTreeList>> = {}) =>
+		fleetList(twins, [], "open", twinHosts, [], { projects: twinProjects, ...over });
+	function renderTwins(over: Partial<ComponentProps<typeof FleetTreeList>> = {}) {
+		let view!: ReactTestRenderer;
+		act(() => { view = create(twinList(over)); });
+		mountedViews.push(view);
+		return view;
+	}
+
+	it("keeps one team open at a time, apart for the same ID on two machines", () => {
+		const view = renderTwins();
+		expect(shownRows(view)).toEqual(["box/Lead", "mac/Lead"]);
+		expect(workerRow(view, "Lead", "box")!.props.projectName).toBe("Manager · 1 needs you");
+
+		toggleTeam(view, "Lead", "box");
+		expect(shownRows(view)).toEqual(["box/Lead", "box/Task", "mac/Lead"]);
+		toggleTeam(view, "Lead", "mac");
+		expect(workerRow(view, "Lead", "box")!.props.treeExpanded).toBe(false);
+		expect(workerRow(view, "Lead", "mac")!.props.treeExpanded).toBe(true);
+		expect(shownRows(view)).toEqual(["box/Lead", "mac/Lead", "mac/Task"]);
+		expect(texts(view)).not.toContain("Back to results");
+		expect(fixtures.push).not.toHaveBeenCalled();
+	});
+
+	it("keeps the managers above an open nested team", () => {
+		const view = render([
+			worker("Top"),
+			worker("Middle", { parentSessionId: "Top" }),
+			worker("Leaf", { parentSessionId: "Middle" }),
+			worker("Other"),
+			worker("Other task", { parentSessionId: "Other" }),
+		]);
+		toggleTeam(view, "Top");
+		toggleTeam(view, "Middle");
+		expect(shownRows(view)).toEqual(["box/Top", "box/Middle", "box/Leaf", "box/Other"]);
+		toggleTeam(view, "Middle");
+		expect(shownRows(view)).toEqual(["box/Top", "box/Middle", "box/Other"]);
+		toggleTeam(view, "Other");
+		expect(shownRows(view)).toEqual(["box/Top", "box/Other", "box/Other task"]);
+	});
+
+	it("opens the paths to search matches, counts only them, and puts the open team back", () => {
+		const view = renderTwins();
+		toggleTeam(view, "Lead", "mac");
+		fixtures.setItem.mockClear();
+
+		act(() => view.update(twinList({ query: "LOGIN #214" })));
+		expect(shownRows(view)).toEqual(["box/Lead", "box/Task"]);
+		expect(texts(view)).toContain("1 of 4 sessions");
+		expect(workerRow(view, "Lead", "box")!.props.projectName).toBe("Manager · 1 needs you");
+		toggleTeam(view, "Lead", "box");
+		expect(shownRows(view)).toEqual(["box/Lead"]);
+
+		const list = view.root.findByType("FlatList" as never);
+		expect(list.props.keyboardDismissMode).toBe("interactive");
+		expect(list.props.keyboardShouldPersistTaps).toBe("handled");
+		fixtures.platform = "android";
+		act(() => view.update(twinList({ query: "LOGIN #214" })));
+		expect(list.props.keyboardDismissMode).toBe("on-drag");
+		expect(list.props.keyboardShouldPersistTaps).toBe("handled");
+
+		act(() => view.update(twinList({ query: "nothing like it" })));
+		expect(shownRows(view)).toEqual([]);
+		expect(view.root.findAllByType("EmptyState" as never)).toHaveLength(1);
+
+		act(() => view.update(twinList()));
+		expect(shownRows(view)).toEqual(["box/Lead", "mac/Lead", "mac/Task"]);
+		expect(fixtures.setItem).not.toHaveBeenCalled();
+	});
+
+	it("narrows by one state and counts idle sessions apart from working ones", () => {
+		const view = render([
+			worker("Lead"),
+			worker("Asks", { parentSessionId: "Lead", status: "needs_input" }),
+			worker("Rests", { parentSessionId: "Lead", status: "idle" }),
+		]);
+		expect(workerRow(view, "Lead")!.props.projectName).toBe("Manager · 1 needs you · 1 idle");
+		const chip = () => view.root.findByProps({ testID: "fleet-state-action" });
+		act(() => chip().props.onPress());
+		expect(chip().props.accessibilityState).toEqual({ selected: true });
+		expect(shownRows(view)).toEqual(["box/Lead", "box/Asks"]);
+		act(() => chip().props.onPress());
+		expect(shownRows(view)).toEqual(["box/Lead"]);
+	});
+
+	it("moves crowded counts under a name instead of squeezing or cutting either", () => {
+		const statuses = ["needs_input", "mergeable", "pr_open", "working", "idle"] as const;
+		const view = render(
+			statuses.map((status) => worker(status, { status, parentSessionId: "lead" })),
+			[], "open", [], [orchestrator("lead")],
+		);
+		const flat = (style: unknown): Record<string, unknown> => Object.assign({}, ...[style].flat(3).filter(Boolean));
+		const text = (value: string) => (node: ReactTestInstance) =>
+			(node.type as unknown) === "Text" && [node.props.children].flat().join("") === value;
+
+		for (const name of ["Project", "Build box", "Orchestrator"]) {
+			const row = view.root.findAll((node) => (node.type as unknown) === "Pressable"
+				&& String(node.props.accessibilityLabel).startsWith(`${name}, `))[0]!;
+			// The row's label ends with the same counts, so nothing the row says is reworded on screen.
+			const counts = row.find((node) => (node.type as unknown) === "Text"
+				&& String(node.props.children).split(" · ").length === statuses.length);
+			expect(String(row.props.accessibilityLabel).endsWith(counts.props.children)).toBe(true);
+			expect(counts.props.numberOfLines).toBeUndefined();
+
+			const line = counts.parent!.parent!;
+			expect(flat(line.props.style)).toMatchObject({ flexDirection: "row", flexWrap: "wrap", flex: 1 });
+			// A name that starts from zero width never wraps the line: the counts would take it all.
+			let block = line.find(text(name));
+			while (block.parent !== line && block.parent?.parent !== line) block = block.parent!;
+			expect(flat(block.props.style).flex).toBeUndefined();
+			expect(flat(block.props.style).flexBasis).toBeUndefined();
+		}
+	});
+
+	it("does not say nothing needs you while a machine cannot be read", () => {
+		const list = (status: DashboardSession["status"], mac: MobileFleetHost["connection"], studio: MobileFleetHost["connection"], query = "") =>
+			fleetList([worker("Asks", { status })], [], "open", [
+				{ hostId: "mac", name: "Mac", connection: mac },
+				{ hostId: "studio", name: "", connection: studio },
+			], [], { query });
+		let view!: ReactTestRenderer;
+		act(() => { view = create(list("needs_input", "closed", "connecting")); });
+		mountedViews.push(view);
+		const empty = () => view.root.findAllByType("EmptyState" as never).map(({ props }) => [props.title, props.message]);
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		expect(shownRows(view)).toEqual(["box/Asks"]);
+		expect(empty()).toEqual([]);
+
+		act(() => view.update(list("working", "closed", "connecting")));
+		expect(empty()).toEqual([["No sessions here", "Mac · Offline\nstudio · Connecting…"]]);
+		act(() => view.update(list("working", "closed", "connecting", "nothing like it")));
+		expect(empty()).toEqual([["No matches", "Try a different name, session ID, branch or pull request."]]);
+		act(() => view.update(list("working", "open", "connecting")));
+		expect(empty()).toEqual([["No sessions here", "studio · Connecting…"]]);
+		act(() => view.update(list("working", "open", "open")));
+		expect(empty()).toEqual([["Nothing needs you", "This filter has no current matches."]]);
+
+		act(() => view.update(list("working", "closed", "open")));
+		expect(empty()).toEqual([["No sessions here", "Mac · Offline"]]);
+		act(() => view.root.findByType("EmptyState" as never).props.action.props.onPress());
+		expect(empty()).toEqual([]);
+		expect(shownRows(view)).toEqual(["box/Asks"]);
+	});
+
+	it("does not say nothing needs you from rows that may be out of date", () => {
+		const list = (freshness: MobileFleetHost["freshness"], phoneOffline = false, status: DashboardSession["status"] = "working") =>
+			fleetList([worker("Asks", { status })], [], "open", [
+				{ hostId: "mac", name: "Mac", connection: "open", freshness },
+			], [], { phoneOffline });
+		let view!: ReactTestRenderer;
+		act(() => { view = create(list("lagging", false, "needs_input")); });
+		mountedViews.push(view);
+		const empty = () => view.root.findAllByType("EmptyState" as never).map(({ props }) => [props.title, props.message]);
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		act(() => view.update(list("lagging")));
+		expect(empty()).toEqual([["No sessions here", "Reconnecting to Mac…"]]);
+		act(() => view.update(list("unreachable")));
+		expect(empty()).toEqual([["No sessions here", "Can't reach Mac"]]);
+		act(() => view.update(list("live", true)));
+		expect(empty()).toEqual([["No sessions here", "You're offline"]]);
+		act(() => view.update(list("live")));
+		expect(empty()).toEqual([["Nothing needs you", "This filter has no current matches."]]);
+	});
+
+	it("shows a second live orchestrator of one project, and counts it when it needs you", () => {
+		const view = render([], [], "open", [], [
+			orchestrator("first", { otherLive: [orchestrator("second", { status: "needs_input" })] }),
+		]);
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		expect(view.root.findAllByType("EmptyState" as never)).toHaveLength(0);
+		expect(texts(view)).toContain("Orchestrator");
+	});
+
+	it("shows one session's details over the list and returns to the same row and search", () => {
+		const inspecting = vi.fn();
+		const view = renderTwins({ query: "task", onInspectingChange: inspecting });
+		const list = view.root.findByType("FlatList" as never);
+		const before = shownRows(view);
+
+		act(() => workerRow(view, "Task", "box")!.props.onInspect());
+		expect(fixtures.push).not.toHaveBeenCalled();
+		expect(fixtures.dismissKeyboard).toHaveBeenCalled();
+		expect(inspecting).toHaveBeenLastCalledWith(true);
+		const details = view.root.findByProps({ testID: "fleet-session-details" });
+		const said = details.findAllByType("Text" as never).map((node) => [node.props.children].flat().join("")).join("\n");
+		for (const fact of ["Fix login", "Task", "Checks failed", "Build box", "Lead", "fix/login", "#214"]) expect(said).toContain(fact);
+		expect(said).not.toContain("Write docs");
+		expect(details.props.accessibilityViewIsModal).toBe(true);
+		expect(list.props.accessibilityElementsHidden).toBe(true);
+		expect(list.props.importantForAccessibility).toBe("no-hide-descendants");
+		expect(list.props.scrollsToTop).toBe(false);
+
+		act(() => details.findByType("Button" as never).props.onPress());
+		expect(fixtures.push).toHaveBeenCalledTimes(1);
+		expect(fixtures.push).toHaveBeenCalledWith({
+			pathname: "/session/[id]",
+			params: { id: "Task", projectId: "project", hostId: "box" },
+		});
+
+		let handled = false;
+		act(() => { handled = fixtures.back.at(-1)!(); });
+		expect(handled).toBe(true);
+		expect(fixtures.back).toHaveLength(0);
+		expect(view.root.findAllByProps({ testID: "fleet-session-details" })).toHaveLength(0);
+		expect(view.root.findByType("FlatList" as never)).toBe(list);
+		expect(list.props.accessibilityElementsHidden).toBe(false);
+		expect(list.props.scrollsToTop).toBe(true);
+		expect(shownRows(view)).toEqual(before);
+		expect(inspecting).toHaveBeenLastCalledWith(false);
+
+		act(() => workerRow(view, "Task", "mac")!.props.onInspect());
+		expect(texts(view)).toContain("Write docs");
+		act(() => view.root.findByProps({ accessibilityLabel: "Back to results" }).props.onPress());
+		expect(shownRows(view)).toEqual(before);
+	});
+
+	it("finds and inspects sessions by the project heading shown on their machine", async () => {
+		const billing = (hostId: string, hostName: string, displayName: string): HostedSession =>
+			({ ...worker("ao-41", { projectId: "billing-service", displayName }), hostId, hostName });
+		const sessions = [
+			billing("box", "Build box", "Fix checkout"),
+			billing("mac", "Mac", "Write docs"),
+			worker("ao-42", { projectId: "", displayName: "Update notes" }),
+		];
+		const projects: HostedProject[] = [{ id: "billing-service", name: "Invoices", hostId: "mac", hostName: "Mac" }];
+		const list = (query: string) => fleetList(sessions, [], "open", twinHosts, [], { projects, query });
+		let view!: ReactTestRenderer;
+		await act(async () => { view = create(list("")); });
+		mountedViews.push(view);
+
+		for (const [heading, id, hostId, machine] of [
+			["billing-service", "ao-41", "box", "Build box"],
+			["Invoices", "ao-41", "mac", "Mac"],
+			["Standalone", "ao-42", "box", "Build box"],
+		] as const) {
+			act(() => view.update(list("")));
+			expect(texts(view)).toContain(heading);
+			act(() => view.update(list(heading)));
+			expect(shownRows(view), heading).toEqual([`${hostId}/${id}`]);
+
+			act(() => workerRow(view, id, hostId)!.props.onInspect());
+			expect(texts(view)).toContain(`${heading} · ${machine}`);
+			act(() => view.root.findByProps({ accessibilityLabel: "Back to results" }).props.onPress());
+			expect(shownRows(view)).toEqual([`${hostId}/${id}`]);
+		}
+	});
+
+	it("takes Back before an open search, also after returning from the chat", () => {
+		const endSearch = vi.fn(() => true);
+		function SearchedFleet() {
+			useFocusEffect(useCallback(() => {
+				const subscription = BackHandler.addEventListener("hardwareBackPress", endSearch);
+				return () => subscription.remove();
+			}, []));
+			return twinList({ query: "task" });
+		}
+		let view!: ReactTestRenderer;
+		act(() => { view = create(<SearchedFleet />); });
+		mountedViews.push(view);
+		act(() => workerRow(view, "Task", "mac")!.props.onInspect());
+		act(() => fixtures.blur());
+		expect(fixtures.back).toHaveLength(0);
+		act(() => fixtures.focus());
+		act(() => { fixtures.back.at(-1)!(); });
+		expect(endSearch).not.toHaveBeenCalled();
+		expect(view.root.findAllByProps({ testID: "fleet-session-details" })).toHaveLength(0);
+		expect(workerRow(view, "Task", "mac")).toBeDefined();
+		act(() => { fixtures.back.at(-1)!(); });
+		expect(endSearch).toHaveBeenCalledTimes(1);
+	});
+
+	it("inspects an orchestrator without opening it, and opens a shared session in its organization", () => {
+		const view = render([
+			worker("Shared", { cloudShare: { orgId: "org-2", role: "viewer" } }),
+		], [], "open", [], [orchestrator("orch")]);
+		const row = view.root.findAllByType("Pressable" as never)
+			.find((node) => String(node.props.accessibilityLabel).startsWith("Orchestrator, "))!;
+		act(() => row.props.onPress());
+		expect(fixtures.push).not.toHaveBeenCalled();
+		act(() => view.root.findByType("Button" as never).props.onPress());
+		expect(fixtures.push).toHaveBeenLastCalledWith({
+			pathname: "/session/[id]",
+			params: { id: "orch", projectId: "project", hostId: "box" },
+		});
+		act(() => view.root.findByProps({ accessibilityLabel: "Back to results" }).props.onPress());
+
+		act(() => workerRow(view, "Shared")!.props.onInspect());
+		act(() => view.root.findByType("Button" as never).props.onPress());
+		expect(fixtures.push).toHaveBeenLastCalledWith({
+			pathname: "/session/[id]",
+			params: { id: "Shared", projectId: "project", hostId: "box", orgId: "org-2" },
+		});
+	});
+
+	it("shows a worker's goal between its manager and its work, on its own machine's details only", () => {
+		const goal = "Ship the login fix before Friday";
+		const view = render([
+			worker("Lead"),
+			worker("Task", { parentSessionId: "Lead", branch: "fix/login", goal }),
+			{ ...worker("Lead"), hostId: "mac", hostName: "Mac" },
+			{ ...worker("Task", { parentSessionId: "Lead" }), hostId: "mac", hostName: "Mac" },
+		], [], "open", twinHosts, [orchestrator("orch")]);
+		const inspected = (open: () => void) => {
+			act(open);
+			const lines = view.root.findByProps({ testID: "fleet-session-details" })
+				.findAllByType("Text" as never).map((node) => [node.props.children].flat().join(""));
+			act(() => view.root.findByProps({ accessibilityLabel: "Back to results" }).props.onPress());
+			return lines;
+		};
+		toggleTeam(view, "Lead", "box");
+		const withGoal = inspected(() => workerRow(view, "Task", "box")!.props.onInspect());
+		const at = withGoal.findIndex((line) => line.includes(goal));
+		expect(at).toBeGreaterThan(withGoal.findIndex((line) => line.startsWith("Reports to")));
+		expect(at).toBeLessThan(withGoal.indexOf("fix/login"));
+
+		toggleTeam(view, "Lead", "mac");
+		expect(inspected(() => workerRow(view, "Task", "mac")!.props.onInspect()).join("\n")).not.toContain("Goal");
+		const lead = view.root.findAllByType("Pressable" as never)
+			.find((node) => String(node.props.accessibilityLabel).startsWith("Orchestrator, "))!;
+		expect(inspected(() => lead.props.onPress()).join("\n")).not.toContain("Goal");
+	});
+
+	it("searches the archive only once its own disclosure is opened", () => {
+		fixtures.archive.rows = [
+			worker("Old login", { status: "terminated", isTerminated: true }),
+			worker("Old docs", { status: "terminated", isTerminated: true }),
+		];
+		fixtures.archive.total = 2;
+		const live = [worker("Live")];
+		const view = render(live, [], "open");
+		act(() => view.root.findByProps({ accessibilityLabel: "Archive, 2 sessions" }).props.onPress());
+		expect(view.root.findAllByType("ArchivedWorkerRow" as never)).toHaveLength(2);
+
+		act(() => view.update(fleetList(live, [], "open", [], [], { query: "login" })));
+		expect(fixtures.archiveOptions).toMatchObject({ active: false, exhaustive: false });
+		expect(view.root.findAllByType("ArchivedWorkerRow" as never)).toHaveLength(0);
+		act(() => view.root.findByProps({ accessibilityLabel: "Archive" }).props.onPress());
+		expect(fixtures.archiveOptions).toMatchObject({ active: true, exhaustive: true });
+		expect(view.root.findAllByType("ArchivedWorkerRow" as never).map((row) => row.props.session.id)).toEqual(["Old login"]);
+
+		act(() => view.update(fleetList(live, [], "open")));
+		expect(fixtures.archiveOptions).toMatchObject({ active: true, exhaustive: false });
+		expect(view.root.findAllByType("ArchivedWorkerRow" as never)).toHaveLength(2);
 	});
 });

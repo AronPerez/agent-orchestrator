@@ -59,6 +59,8 @@ export type CloudState = {
 	sharedLoaded: boolean;
 	/** Why the last read of the shared list failed. */
 	sharedError: string | null;
+	/** The last read kept some project's earlier sessions (see SharedRead). */
+	sharedStale: boolean;
 	/** Each shared session's role (once read) and the team it came through, by session id. */
 	sharedAccess: Record<string, SharedSessionAccess>;
 	/** Harnesses that can start in Chat; the rest start in the terminal. */
@@ -632,7 +634,7 @@ export function CloudProvider({ children }: { children: ReactNode }) {
 	const value = useMemo<CloudState>(() => ({
 		status, account, me, org, error, client,
 		projects, projectsLoaded, projectsError, sessions, sessionsLoaded, sessionsError, connections, connectionsLoaded, notificationsUnread,
-		shared: shared?.projects ?? NO_SHARED_PROJECTS, sharedLoaded: shared !== null, sharedError, sharedAccess: shared?.access ?? NO_SHARED_ACCESS,
+		shared: shared?.projects ?? NO_SHARED_PROJECTS, sharedLoaded: shared !== null, sharedError, sharedStale: shared?.stale ?? false, sharedAccess: shared?.access ?? NO_SHARED_ACCESS,
 		chatHarnesses: me?.chatHarnesses ?? NO_CHAT_HARNESSES,
 		signIn, signOut, refresh, refreshProjects, refreshSessions, refreshConnections, refreshNotifications, refreshShared, upsertSession, upsertProject, scoped, watch,
 	}), [account, client, connections, connectionsLoaded, error, me, notificationsUnread, org, projects, projectsError, projectsLoaded, refresh, refreshConnections, refreshNotifications, refreshProjects, refreshSessions, refreshShared, scoped, sessions, sessionsError, sessionsLoaded, shared, sharedError, signIn, signOut, status, upsertProject, upsertSession, watch]);
