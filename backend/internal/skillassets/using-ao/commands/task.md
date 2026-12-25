@@ -328,6 +328,8 @@ ao task add --project agent-orchestrator \
 ao task ls [--project <project-id>] [--all] [--offset <n>] [--json]
 ```
 
+`--orchestrator <id>` is the same as `--project <id>`.
+
 By default, the list shows live queue work. `--all` also includes finished, failed, removed, and expired tasks. Capacity summaries are per project and per machine.
 
 A `starts held` line says why a project's next task is not starting: the machine is critically low on memory, or the account that task would run on (the agent's default account) has used its limit. The tasks behind it wait too. A hold is not a failed attempt, so do not remove and re-add the task; starts resume by themselves. For an account hold, the person can change the default account or wait for the reset.

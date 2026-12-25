@@ -1100,7 +1100,7 @@ export function TurnOutcome({
 } & TurnActionsProps) {
 	const { t } = useTranslation();
 	const bubble = useContext(BubbleReplies);
-	// No Stop in a bot's chat: an interrupted turn shows only when something else says why.
+	// A bot's chat draws no line for a stopped turn: it shows only when something else says why.
 	if (bubble && state === "interrupted" && !sessionEnded && !stoppedBy && !error) return null;
 	// A usage limit has its own notice, whose resume action stands in for Retry. The
 	// turn still closes on the shared row, so copy and undo stay where they always are.

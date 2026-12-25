@@ -88,6 +88,8 @@ func Build() ([]byte, error) {
 			"Durable dashboard notifications"),
 		*(&openapi31.Tag{Name: "reports"}).WithDescription(
 			"Durable worker reports"),
+		*(&openapi31.Tag{Name: "swarms"}).WithDescription(
+			"The record of each goal and the workers it started."),
 		*(&openapi31.Tag{Name: "decisions"}).WithDescription(
 			"Durable decision calls and their immutable history"),
 		*(&openapi31.Tag{Name: "usage"}).WithDescription(
@@ -197,6 +199,12 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersDictationRequest":                          "DictationRequest",
 	"ControllersBackgroundTaskResponse":                    "BackgroundTaskResponse",
 	"ControllersTaskStatusResponse":                        "TaskStatusResponse",
+	"ControllersSwarmListResponse":                         "SwarmListResponse",
+	"DomainSwarm":                                          "Swarm",
+	"DomainSwarmInexactReason":                             "SwarmInexactReason",
+	"DomainSwarmPullRequest":                               "SwarmPullRequest",
+	"DomainSwarmUsage":                                     "SwarmUsage",
+	"DomainSwarmWorker":                                    "SwarmWorker",
 	"ControllersBackgroundTasksResponse":                   "BackgroundTasksResponse",
 	"ControllersBackgroundTaskOutputResponse":              "BackgroundTaskOutputResponse",
 	"ControllersListBackgroundTasksResponse":               "ListBackgroundTasksResponse",
@@ -1269,6 +1277,7 @@ func operations() []operation {
 	ops = append(ops, reviewOperations()...)
 	ops = append(ops, notificationOperations()...)
 	ops = append(ops, reportOperations()...)
+	ops = append(ops, swarmOperations()...)
 	ops = append(ops, decisionOperations()...)
 	ops = append(ops, decisionSyncOperations()...)
 	ops = append(ops, followUpOperations()...)
@@ -1564,6 +1573,20 @@ func reportOperations() []operation {
 			{http.StatusCreated, controllers.CreateReportResponse{}},
 			{http.StatusBadRequest, envelope.APIError{}},
 			{http.StatusNotFound, envelope.APIError{}},
+			{http.StatusInternalServerError, envelope.APIError{}},
+			{http.StatusNotImplemented, envelope.APIError{}},
+		},
+	}}
+}
+
+func swarmOperations() []operation {
+	return []operation{{
+		method: http.MethodGet, path: "/api/v1/swarms", id: "listSwarms", tag: "swarms",
+		summary:    "List the goals sent to orchestrators and the workers each one started, newest first",
+		pathParams: []any{controllers.SwarmListQuery{}},
+		resps: []respUnit{
+			{http.StatusOK, controllers.SwarmListResponse{}},
+			{http.StatusBadRequest, envelope.APIError{}},
 			{http.StatusInternalServerError, envelope.APIError{}},
 			{http.StatusNotImplemented, envelope.APIError{}},
 		},

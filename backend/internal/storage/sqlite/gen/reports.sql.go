@@ -1656,9 +1656,15 @@ func (q *Queries) ListReportsBySession(ctx context.Context, sessionID string) ([
 }
 
 const listRetainableReportIDs = `-- name: ListRetainableReportIDs :many
-SELECT id FROM reports
-WHERE project_id = ?1 AND created_at < ?2 AND delivery_state = 'acknowledged'
-ORDER BY created_at, id
+SELECT r.id FROM reports r
+WHERE r.project_id = ?1 AND r.created_at < ?2 AND r.delivery_state = 'acknowledged'
+  AND NOT (r.state = 'done'
+    AND r.id = (SELECT d.id FROM reports d WHERE d.session_id = r.session_id AND d.state = 'done'
+      ORDER BY d.created_at DESC, d.id DESC LIMIT 1))
+  AND NOT (r.id = (SELECT l.id FROM reports l WHERE l.session_id = r.session_id
+      ORDER BY l.created_at DESC, l.id DESC LIMIT 1)
+    AND EXISTS (SELECT 1 FROM reports d WHERE d.session_id = r.session_id AND d.state = 'done'))
+ORDER BY r.created_at, r.id
 LIMIT ?3
 `
 
@@ -1668,6 +1674,10 @@ type ListRetainableReportIDsParams struct {
 	RowLimit  int64
 }
 
+// The last done report of a session is its result, so it is never listed: open
+// or ended, it stays, with its outputs, as long as the session row does. A later
+// report is what marks that result superseded, so the newest report of a session
+// with a done report is never listed either.
 func (q *Queries) ListRetainableReportIDs(ctx context.Context, arg ListRetainableReportIDsParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listRetainableReportIDs, arg.ProjectID, arg.Cutoff, arg.RowLimit)
 	if err != nil {

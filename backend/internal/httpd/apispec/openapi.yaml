@@ -26240,6 +26240,74 @@ paths:
       summary: ""
       tags:
       - conversations
+  /api/v1/swarms:
+    get:
+      operationId: listSwarms
+      parameters:
+      - description: Only this project's. A calling session always gets its own project.
+        in: query
+        name: projectId
+        schema:
+          description: Only this project's. A calling session always gets its own
+            project.
+          type: string
+      - description: Only those this session holds, asked for or was started from.
+        in: query
+        name: sessionId
+        schema:
+          description: Only those this session holds, asked for or was started from.
+          type: string
+      - description: Only the goal sent with this client message id.
+        in: query
+        name: clientMessageId
+        schema:
+          description: Only the goal sent with this client message id.
+          type: string
+      - in: query
+        name: state
+        schema:
+          enum:
+          - open
+          - done
+          - failed
+          - stopped
+          type: string
+      - description: At most this many, newest first. Default 50, at most 200.
+        in: query
+        name: limit
+        schema:
+          description: At most this many, newest first. Default 50, at most 200.
+          minimum: 1
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwarmListResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List the goals sent to orchestrators and the workers each one started,
+        newest first
+      tags:
+      - swarms
   /api/v1/system/github-auth:
     get:
       operationId: getGitHubAuthRequirement
@@ -42038,6 +42106,13 @@ components:
           items:
             $ref: '#/components/schemas/ConversationResourceContentRequest'
           type: array
+        startedFrom:
+          description: On a person's goal, new_task or command. Anything else is ignored.
+          type: string
+        startedInSessionId:
+          description: On a person's goal, the chat where they pressed Start swarm.
+            Ignored otherwise.
+          type: string
         text:
           type: string
       required:
@@ -45644,6 +45719,193 @@ components:
       - agent
       - task
       type: object
+    Swarm:
+      properties:
+        askedByName:
+          type: string
+        askedBySessionId:
+          description: The session that sent the goal; absent for a person.
+          type: string
+        clientMessageId:
+          type: string
+        endedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        goal:
+          type: string
+        id:
+          type: string
+        projectId:
+          type: string
+        reason:
+          description: Free text an agent reported.
+          type: string
+        reasonCode:
+          description: A reason the service gives itself. Allow for codes added later.
+          enum:
+          - goal_session_deleted
+          type: string
+        recipientSessionId:
+          description: The session that holds the goal now.
+          type: string
+        requestedAt:
+          format: date-time
+          type: string
+        result:
+          description: The last answer the goal's session gave.
+          type: string
+        sentToSessionId:
+          description: The session the goal was first sent to.
+          type: string
+        startedFrom:
+          description: Where a person asked; absent when unknown.
+          enum:
+          - new_task
+          - command
+          type: string
+        startedInName:
+          type: string
+        startedInSessionId:
+          description: The chat where a person pressed Start swarm.
+          type: string
+        state:
+          enum:
+          - open
+          - done
+          - failed
+          - stopped
+          type: string
+        stoppedBySessionId:
+          description: The session that stopped it; absent for a person.
+          type: string
+        turnId:
+          type: string
+        workers:
+          items:
+            $ref: '#/components/schemas/SwarmWorker'
+          type: array
+      required:
+      - id
+      - projectId
+      - clientMessageId
+      - recipientSessionId
+      - sentToSessionId
+      - goal
+      - turnId
+      - requestedAt
+      - state
+      - workers
+      type: object
+    SwarmInexactReason:
+      enum:
+      - missing_counts
+      - unrecorded_messages
+      - other_work
+      - subagents
+      type: string
+    SwarmListResponse:
+      properties:
+        swarms:
+          items:
+            $ref: '#/components/schemas/Swarm'
+          type: array
+      required:
+      - swarms
+      type: object
+    SwarmPullRequest:
+      properties:
+        number:
+          type: integer
+        title:
+          type: string
+        url:
+          type: string
+      required:
+      - url
+      type: object
+    SwarmUsage:
+      properties:
+        cachedInputTokens:
+          type:
+          - "null"
+          - integer
+        costUsd:
+          type:
+          - "null"
+          - number
+        exact:
+          description: False when the total may cover other work or misses some.
+          type: boolean
+        inexactReasons:
+          description: Why the total is not exact. Allow for codes added later.
+          items:
+            $ref: '#/components/schemas/SwarmInexactReason'
+          type: array
+        inputTokens:
+          type:
+          - "null"
+          - integer
+        model:
+          type: string
+        outputTokens:
+          type:
+          - "null"
+          - integer
+      required:
+      - exact
+      type: object
+    SwarmWorker:
+      properties:
+        agent:
+          type: string
+        backlogTaskId:
+          type: string
+        files:
+          description: Names of the files it registered.
+          items:
+            type: string
+          type: array
+        name:
+          type: string
+        pullRequests:
+          items:
+            $ref: '#/components/schemas/SwarmPullRequest'
+          type: array
+        reason:
+          description: Free text an agent or the start reported.
+          type: string
+        reasonCode:
+          description: A reason the service gives itself. Allow for codes added later.
+          enum:
+          - session_deleted
+          - never_started
+          type: string
+        reused:
+          description: It existed before the goal, so it has no state, files or token
+            totals.
+          type: boolean
+        sessionId:
+          description: Absent for a start that was refused.
+          type: string
+        startedBySessionId:
+          description: The worker that started it; absent when the goal's session
+            did.
+          type: string
+        state:
+          enum:
+          - working
+          - finished
+          - failed
+          - stopped
+          type: string
+        usage:
+          $ref: '#/components/schemas/SwarmUsage'
+          description: Absent when its agent reports no usage.
+      required:
+      - name
+      type: object
     SwitchAgentRequest:
       properties:
         idempotencyKey:
@@ -47814,6 +48076,8 @@ tags:
   name: notifications
 - description: Durable worker reports
   name: reports
+- description: The record of each goal and the workers it started.
+  name: swarms
 - description: Durable decision calls and their immutable history
   name: decisions
 - description: Token usage telemetry for AO sessions

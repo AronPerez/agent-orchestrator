@@ -938,6 +938,9 @@ type ConversationMessage struct {
 	// exposes it through the conversation message response.
 	AuthoredByUser     bool `json:"-"`
 	SpawnOpeningPrompt bool `json:"-"`
+	// StartedInSessionID and StartedFrom are read only when a goal is written, for its swarm record.
+	StartedInSessionID SessionID `json:"-"`
+	StartedFrom        string    `json:"-"`
 	// Streaming is true while more deltas are expected.
 	Streaming bool `json:"streaming"`
 	// ProviderItemID deduplicates provider observations of the same message.

@@ -38,3 +38,15 @@ An active orchestrator session exists for this project.
 
 `+"`ao send --session %s --message \"<your message>\"`", orchestratorID)
 }
+
+// BuilderCoordination is OrchestratorCoordination for a worker another worker, starterID, started:
+// its requests go to that worker, and to orchestratorID only once that worker has ended.
+func BuilderCoordination(starterID, orchestratorID string) string {
+	return fmt.Sprintf(`## Session Coordination
+
+Another session started you. Send your requests to that session, not to the project's orchestrator, and only for true blockers, cross-session coordination, or decisions you cannot resolve locally:
+
+`+"`ao send --session %s --message \"<your message>\"`"+`
+
+Only when that session has ended, send them to the project's orchestrator with `+"`ao send --session %s --message \"<your message>\"`"+`.`, starterID, orchestratorID)
+}

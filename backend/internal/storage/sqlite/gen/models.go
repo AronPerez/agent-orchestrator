@@ -534,6 +534,8 @@ type ConversationTurn struct {
 	ReleasedAfterSequence sql.NullInt64
 	ReleasedRank          sql.NullInt64
 	ProviderSwitchJson    string
+	StoppedAt             sql.NullTime
+	StoppedBySessionID    string
 }
 
 type DecisionCall struct {
@@ -1325,6 +1327,30 @@ type ShellTerminal struct {
 	EndedAt                   sql.NullTime
 	LastAgentHarness          string
 	AgentConversationID       string
+}
+
+type SwarmRequest struct {
+	ID                 string
+	ProjectID          string
+	ClientMessageID    string
+	RecipientSessionID string
+	SentToSessionID    string
+	AskedBySessionID   string
+	AskedByName        string
+	StartedInSessionID string
+	StartedInName      string
+	StartedFrom        string
+	Goal               string
+	TurnID             string
+	RequestedAt        time.Time
+	EndedAt            sql.NullTime
+	State              string
+	Reason             string
+	ReasonCode         string
+	StoppedBySessionID string
+	Result             string
+	WorkersJson        string
+	ResultSentAt       sql.NullTime
 }
 
 type TelemetryEvent struct {

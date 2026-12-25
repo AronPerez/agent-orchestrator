@@ -65,9 +65,10 @@ type systemPromptConfig struct {
 	V2                    bool
 	Identity              string
 	IdentityFile          string
-	// OrchestratorOverride, when set, replaces the built-in orchestrator role
-	// prompt (project.Config.OrchestratorPrompt). OrchestratorRules and the
-	// standing guards still apply on top of it.
+	// OrchestratorOverride is the user's own orchestrator prompt
+	// (project.Config.OrchestratorPrompt). In V1 it replaces the built-in role
+	// prompt; V2 keeps its own and adds it under a heading. OrchestratorRules
+	// and the standing guards still apply on top of it.
 	OrchestratorOverride string
 	// Objective is a V1 orchestrator's objective; ObjectiveFile is where its current text lives.
 	Objective     string
@@ -157,6 +158,8 @@ The issue context above is current. Fetch comments or linked issues only if you 
 func buildSystemPromptText(cfg systemPromptConfig) string {
 	sections := make([]string, 0, 6)
 	hasWorkerReports := false
+	// Set for a worker with V2 report states; resolvedCallTo is the orchestrator it messages about an answered call.
+	v2Reports, resolvedCallTo := false, ""
 	words := func(text string) string { return text }
 	if cfg.V2 {
 		keep := append([]string{cfg.Project.ID, cfg.Project.Name, cfg.Project.Repo, cfg.Project.DefaultBranch, cfg.Project.Path}, cfg.RepoNames...)
@@ -166,6 +169,9 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 	case sessionPromptRoleOrchestrator:
 		if cfg.V2 {
 			sections = append(sections, orchestratorV2SystemPrompt(cfg.Project), orchestratorv2.IdentitySection(cfg.Identity, cfg.IdentityFile))
+			if own := strings.TrimSpace(cfg.OrchestratorOverride); own != "" {
+				sections = append(sections, "## Your User's Orchestrator Prompt\n"+own)
+			}
 			if rules := orchestratorv2.RulesSection(cfg.OrchestratorRules); rules != "" {
 				sections = append(sections, rules)
 			}
@@ -198,16 +204,27 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		// one started later still gets its reports on its next turn.
 		usersOwn := cfg.V2 && cfg.StartedByUser && !hasParent
 		hasWorkerReports = orchestratorID != "" || hasParent || cfg.Automation || usersOwn
-		sections = append(sections, words(workerSystemPrompt(cfg.Project, orchestratorID != "", parentID, hasParent, cfg.Automation, cfg.V2, v2Worker || usersOwn, usersOwn)))
+		v2Reports = v2Worker || usersOwn
+		// A V2 worker another worker started brings its requests to that worker.
+		builder := cfg.V2 && parentID != "" && !v2Reports
+		// A task the user started never messages the orchestrator unasked.
+		if v2Worker && !usersOwn {
+			resolvedCallTo = orchestratorID
+		}
+		sections = append(sections, words(workerSystemPrompt(cfg.Project, orchestratorID != "", parentID, hasParent, cfg.Automation, cfg.V2, v2Reports, usersOwn)))
 		if orchestratorID != "" {
-			sections = append(sections, words(orchestratorv2.OrchestratorCoordination(orchestratorID, usersOwn)))
+			coordination := orchestratorv2.OrchestratorCoordination(orchestratorID, usersOwn)
+			if builder {
+				coordination = orchestratorv2.BuilderCoordination(parentID, orchestratorID)
+			}
+			sections = append(sections, words(coordination))
 			// The daemon refuses `ao task start` to a V2 worker under an orchestrator.
 			if !cfg.V2 {
 				sections = append(sections, trackedTaskPrompt)
 			}
 		}
 		if strings.TrimSpace(cfg.Project.Repo) != "" {
-			sections = append(sections, words(workerNativeReviewPrompt(cfg.Project, orchestratorID != "")))
+			sections = append(sections, words(workerNativeReviewPrompt(cfg.Project, orchestratorID != "", builder)))
 		}
 		subagents := subagentsPrompt(cfg.Chat)
 		// The daemon opens or refuses starts to every V2 worker under an orchestrator,
@@ -228,7 +245,7 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 	}
 	hasActiveOrchestrator := cfg.Role == sessionPromptRoleWorker && !cfg.Standalone && strings.TrimSpace(cfg.OrchestratorSessionID) != ""
 	omitResolvedReport := cfg.Role == sessionPromptRoleWorker && !hasWorkerReports
-	sections = append(sections, words(decisionCallsPrompt(hasActiveOrchestrator, cfg.Role == sessionPromptRoleWorker && cfg.V2, omitResolvedReport)))
+	sections = append(sections, words(decisionCallsPrompt(hasActiveOrchestrator, v2Reports, omitResolvedReport, resolvedCallTo)))
 	if autonomy := domain.AutonomyInstructions(cfg.Project.Autonomy); autonomy != "" {
 		sections = append(sections, autonomy)
 	}
@@ -259,14 +276,24 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 // task rather than a message.
 const trackedTaskPrompt = "When you hand the project's orchestrator a piece of work and need to know whether it was picked up and finished, use `ao task start \"<brief>\"` and follow it with `ao task status <task-id>`. Use `ao send` for notes, answers and reports."
 
-func decisionCallsPrompt(hasActiveOrchestrator, v2Worker, omitResolvedReport bool) string {
+// decisionCallsPrompt is the decision ledger section. v2Reports: the worker reports done, blocked or waiting only.
+// resolvedCallTo is the orchestrator such a worker messages about an answered call, as no report state would wake it.
+func decisionCallsPrompt(hasActiveOrchestrator, v2Reports, omitResolvedReport bool, resolvedCallTo string) string {
 	visibility := `- Before ending a turn blocked by a new or existing call, explicitly tell the human in the current response that a decision is waiting, include the call link and ` + "`ao decision show <call-link>`" + `. Do not end the turn silently.`
 	if hasActiveOrchestrator {
-		visibility = `- Before ending a turn blocked by a new or existing call, use the needs-input call-link handoff in Worker Reports; also explicitly tell the human in the current response that a decision is waiting, include the call link and ` + "`ao decision show <call-link>`" + `. Do not rely on the report alone because its recipient may no longer be active.`
+		handoff := "use the needs-input call-link handoff in Worker Reports"
+		if v2Reports {
+			handoff = "run `ao report --blocked --note \"Blocked by <call-link>; resume this session when it is answered\"`"
+		}
+		visibility = `- Before ending a turn blocked by a new or existing call, ` + handoff + `; also explicitly tell the human in the current response that a decision is waiting, include the call link and ` + "`ao decision show <call-link>`" + `. Do not rely on the report alone because its recipient may no longer be active.`
 	}
-	resolvedReport := "`ao report --checkpoint --note \"Decision call resolved: <call-link>; resume sessions blocked by it\"`"
-	if v2Worker {
-		resolvedReport = "`ao report --waiting --note \"Decision call resolved: <call-link>; resume sessions blocked by it\"`"
+	const resolved = `"Decision call resolved: <call-link>; resume sessions blocked by it"`
+	resolvedReport := "`ao report --checkpoint --note " + resolved + "`"
+	switch {
+	case resolvedCallTo != "":
+		resolvedReport = "`ao send --session " + resolvedCallTo + " --message " + resolved + "`"
+	case v2Reports:
+		resolvedReport = "`ao report --waiting --note " + resolved + "`"
 	}
 	resolvedHandoff := "When an answer or dismissal arrives and you have a project orchestrator, first run " + resolvedReport + " so it can resume any other session in your project that reused your call. "
 	if omitResolvedReport {
@@ -733,8 +760,11 @@ func workerSystemPrompt(project promptProject, hasOrchestrator bool, parentID st
 		finalReport, stopWhen = "send your final report (`ao report --done`)", "on your own after your final report" //nolint:gosec // Prompt text, not a credential.
 	}
 	parallelHelp := "If CI or review follow-up needs parallel help, ask the orchestrator to spawn additional worker sessions."
-	if v2 && hasOrchestrator && project.WorkersMayStartWorkers {
+	switch {
+	case v2 && hasOrchestrator && project.WorkersMayStartWorkers:
 		parallelHelp = "If CI or review follow-up needs parallel help, start another worker session where you work."
+	case v2 && parentID != "" && !v2Reports:
+		parallelHelp = "If CI or review follow-up needs parallel help, ask " + starterToAsk(hasOrchestrator) + "."
 	}
 	return workerPromptText(workerScope{
 		owner:        "project",
@@ -750,6 +780,15 @@ func workerSystemPrompt(project promptProject, hasOrchestrator bool, parentID st
 		projectID:    project.ID,
 		parallelHelp: parallelHelp,
 	})
+}
+
+// starterToAsk names who a worker another worker started asks. Its prompt is not rebuilt
+// when that session ends, so it says where to go then.
+func starterToAsk(hasOrchestrator bool) string {
+	if hasOrchestrator {
+		return "the session that started you (the orchestrator if that session has ended)"
+	}
+	return "the session that started you"
 }
 
 // workerPromptText is a worker's role, task source, lifecycle, PR/MR, CI and
@@ -843,9 +882,12 @@ When CI passes and your task is complete, always ` + finalReport + `. If CI fail
 // opt-in decides whether the worker requests it on its own when its PR is
 // ready, or checks first. This is for an AO worker's own implementation PR;
 // an AO approval is never presented as a GitHub approval.
-func workerNativeReviewPrompt(project promptProject, hasOrchestrator bool) string {
+func workerNativeReviewPrompt(project promptProject, hasOrchestrator, builder bool) string {
 	askWho := "the user"
-	if hasOrchestrator {
+	switch {
+	case builder:
+		askWho = "the user or " + starterToAsk(hasOrchestrator)
+	case hasOrchestrator:
 		askWho = "the user or the orchestrator"
 	}
 	policy := `This project leaves starting a review to people: before running ` + "`" + `ao review trigger` + "`" + `, ask ` + askWho + ` whether to start a built-in review of your PR, and run it once they agree or ask for one.`

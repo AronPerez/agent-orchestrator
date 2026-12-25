@@ -226,7 +226,8 @@ func newTaskListCommand(ctx *commandContext) *cobra.Command {
 		}
 		return nil
 	}}
-	cmd.Flags().StringVar(&project, "project", "", "Filter by project id")
+	cmd.Flags().StringVar(&project, "project", "", "Filter by project id; --orchestrator is an alias")
+	aliasOrchestratorFlag(cmd.Flags())
 	cmd.Flags().BoolVar(&all, "all", false, "Include finished, failed, removed and expired tasks")
 	cmd.Flags().Int64Var(&offset, "offset", 0, "Start at this offset in the current ordering (500 tasks per page)")
 	ctx.bindJSON(cmd, &jsonOutput)

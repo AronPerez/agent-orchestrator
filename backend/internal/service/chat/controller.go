@@ -2033,6 +2033,8 @@ func (c *Controller) sendLocked(
 		SenderDisplayName:   msg.SenderDisplayName,
 		AuthoredByUser:      msg.AuthoredByUser,
 		SpawnOpeningPrompt:  msg.SpawnOpeningPrompt,
+		StartedInSessionID:  msg.StartedInSessionID,
+		StartedFrom:         msg.StartedFrom,
 		Continuation:        msg.Continuation,
 		InteractionAt:       msg.InteractionAt,
 		ExpectedOwnerID:     msg.ExpectedOwnerID,

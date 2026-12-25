@@ -75,6 +75,8 @@ type DelivererDeps struct {
 	// WatchOrchestratorStart returns a check that reports whether a start or
 	// replacement of the project's orchestrator ran since the call. It must not block.
 	WatchOrchestratorStart func(domain.ProjectID) func() bool
+	// Arrived is told which session has the person's answer or dismissal, and since when. Optional.
+	Arrived func(context.Context, domain.SessionID, time.Time)
 }
 
 // Deliverer sends pending standing answers and records their delivery state.
@@ -91,6 +93,7 @@ type Deliverer struct {
 	log            *slog.Logger
 	fallback       FallbackOutcomeAuthorizer
 	watchStart     func(domain.ProjectID) func() bool
+	arrived        func(context.Context, domain.SessionID, time.Time)
 	mutationGate   *MutationGate
 	wake           chan struct{}
 	mu             sync.Mutex
@@ -135,8 +138,8 @@ func NewDeliverer(d DelivererDeps) *Deliverer {
 		store:             d.Store, messenger: d.Messenger, hostID: d.HostID,
 		now: d.Now, newID: d.NewID, retryDelay: d.RetryDelay, attemptTimeout: d.AttemptTimeout, log: d.Log,
 		fallback: d.FallbackAuthorizer, mutationGate: d.MutationGate, wake: make(chan struct{}, 1),
-		watchStart: d.WatchOrchestratorStart,
-		waits:      make(map[string]*answerWait),
+		watchStart: d.WatchOrchestratorStart, arrived: d.Arrived,
+		waits: make(map[string]*answerWait),
 	}
 }
 
@@ -656,6 +659,7 @@ func (d *Deliverer) record(ctx context.Context, call domain.DecisionCall, payloa
 		d.logFailure(call.ID, "record delivery", err)
 		return false
 	}
+	d.sayArrived(ctx, call, payload)
 	return true
 }
 
