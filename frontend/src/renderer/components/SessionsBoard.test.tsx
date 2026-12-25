@@ -2952,6 +2952,44 @@ describe("SessionsBoard search while Fleet is shown", () => {
 	});
 });
 
+describe("SessionsBoard Fleet after a failed refresh", () => {
+	it("names this computer instead of an all-clear, in both groupings, until a refresh succeeds", async () => {
+		window.localStorage.clear();
+		const read = (isError: boolean) => workspaceQueryMock.mockReturnValue({
+			data: [workspaceWithSessions([boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" })])],
+			isError,
+			isSuccess: !isError,
+		});
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const board = () => <QueryClientProvider client={client}><TooltipProvider><SessionsBoard projectId="p1" /></TooltipProvider></QueryClientProvider>;
+		read(false);
+		const { rerender } = render(board());
+		await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+		const fleet = within(screen.getByRole("region", { name: "Session fleet" }));
+		const choose = async (submenu: RegExp, item: RegExp) => {
+			fireEvent.contextMenu(screen.queryByRole("tree") ?? fleet.getByRole("heading").parentElement!);
+			await userEvent.click(await screen.findByRole("menuitem", { name: submenu }));
+			await userEvent.click(within(await screen.findByRole("menu", { name: submenu })).getByRole("menuitemradio", { name: item }));
+		};
+		await choose(/^Statuses/, /^Needs you/);
+		expect(fleet.getByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
+
+		read(true);
+		rerender(board());
+		for (const grouping of [/^By status/, /^By manager/]) {
+			await choose(/^Group sessions/, grouping);
+			expect(fleet.getByRole("heading", { name: "No sessions here" })).toBeInTheDocument();
+			expect(fleet.getByText("This computer · Could not refresh sessions. Showing the last snapshot.")).toBeInTheDocument();
+			expect(fleet.queryByText(/Nothing needs you|working/)).not.toBeInTheDocument();
+		}
+
+		read(false);
+		rerender(board());
+		expect(fleet.getByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
+		expect(fleet.getByText(/^1 session is working\./)).toBeInTheDocument();
+	});
+});
+
 describe("SessionsBoard returning from a chat to Fleet", () => {
 	const targetKey = fleetSessionKey("p1", LOCAL_HOST, "ao-12");
 	const showProject = (sessions: WorkspaceSession[]) =>

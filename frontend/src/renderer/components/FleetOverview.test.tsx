@@ -2541,6 +2541,35 @@ describe("Fleet map menu", () => {
 		});
 	});
 
+	it("names this computer's failed refresh only for a remote project or team that holds its work", async () => {
+		const onOldMac = (id: string, title: string, overrides: Partial<WorkspaceSession> = {}) => session(id, title, "working", { hostId: "old-mac", ...overrides });
+		const remote = workspace("docs", "Docs", [
+			onOldMac("lead", "Docs lead", { kind: "orchestrator" }),
+			onOldMac("guides", "Guides", { parentSessionId: "lead" }),
+			onOldMac("guides-worker", "Guides worker", { parentSessionId: "guides" }),
+		], { hostId: "old-mac" });
+		const view = (local: WorkspaceSession, scope?: { projectId: string; machineId: string }) =>
+			<FleetOverview localHostId="h_local" localWorkspaces={[workspace("store", "Store", [local])]} localWorkspacesFailed onOpen={vi.fn()} remoteHosts={[host("old-mac", "Old Mac", "connected")]} remoteWorkspaces={[remote]} scope={scope} />;
+		const unrelated = session("local-worker", "Local worker");
+		const inGuides = session("local-worker", "Local worker", "working", { parentHostId: "old-mac", parentSessionId: "guides" });
+		const warning = "This computer · Could not refresh sessions. Showing the last snapshot.";
+		const { rerender } = render(view(unrelated));
+		await chooseStatus("Needs you");
+		expect(screen.getByText(warning)).toBeInTheDocument();
+
+		await chooseTeam("Guides");
+		expect(screen.getByRole("heading", { name: "Nothing needs you in this team" })).toBeInTheDocument();
+		rerender(view(inGuides));
+		expect(screen.getByText(warning)).toBeInTheDocument();
+
+		await userEvent.click(screen.getByRole("button", { name: "All teams" }));
+		const docs = { projectId: "docs", machineId: "old-mac" };
+		rerender(view(inGuides, docs));
+		expect(screen.getByText(warning)).toBeInTheDocument();
+		rerender(view(unrelated, docs));
+		expect(screen.getByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
+	});
+
 	it("offers a way out of a team whose every session is archived and hidden", async () => {
 		const gone = { isTerminated: true };
 		render(

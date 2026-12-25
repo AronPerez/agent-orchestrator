@@ -312,7 +312,8 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	const showProjectEmpty = hostId
 		? connected && remoteProjectQuery.isSuccess && Boolean(workspace) && liveSessions.length === 0
 		: presentation.showProjectEmpty;
-	const boardLoadFailed = !hostId && (presentation.workspaceStartupState === "error" || localWorkspaceQuery.isError);
+	const localLoadFailed = presentation.workspaceStartupState === "error" || localWorkspaceQuery.isError;
+	const boardLoadFailed = !hostId && localLoadFailed;
 	// The queue lives on the project's own machine; Cloud and scratch projects have none.
 	const canQueue = Boolean(projectId && canQueueWorkspace(workspace) && !guest) && !(usesPreviewWorkspaceData && !hostId);
 	const backlog = useBacklog(projectId ?? "", { hostId, enabled: canQueue && (!hostId || connected) });
@@ -512,6 +513,7 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 					localHostId={localHostId}
 					localWorkspaces={localWorkspaceQuery.data ?? []}
 					localWorkspacesLoaded={localWorkspaceQuery.data !== undefined}
+					localWorkspacesFailed={localLoadFailed}
 					onOpen={openFleetSession}
 					returnTo={returnTo}
 					onReturnTaken={endReturn}
@@ -524,6 +526,7 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 					remoteFailedHostIds={shell?.remoteFailedHostIds}
 					remoteLoadedProjectHostIds={shell?.remoteLoadedProjectHostIds}
 					remoteLoadedSessionHostIds={shell?.remoteLoadedSessionHostIds}
+					remoteProjectFailed={remoteProjectQuery.isError}
 				/>
 			</> : <>
 			<div className={cn("relative min-h-0 flex-1 overflow-hidden", hostOffline && workspace && "opacity-75")} data-host-offline={hostOffline && workspace ? "" : undefined}>

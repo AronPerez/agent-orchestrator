@@ -1,7 +1,8 @@
 import { fleetSessionKey } from "@aoagents/product-ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
 import type { FleetReturn } from "../hooks/useOpenFleetSession";
@@ -215,6 +216,69 @@ describe("FleetPage", () => {
 			comeBack(client);
 			await waitFor(() => expect(worker()).toHaveFocus());
 			expect(screen.getByRole("alert")).toBeInTheDocument();
+		});
+
+		describe("with Needs you on and nobody waiting", () => {
+			const fleet = () => within(screen.getByRole("region", { name: "Session fleet" }));
+			const choose = async (submenu: RegExp, item: RegExp) => {
+				fireEvent.contextMenu(screen.queryByRole("tree") ?? fleet().getByRole("heading").parentElement!);
+				await userEvent.click(await screen.findByRole("menuitem", { name: submenu }));
+				await userEvent.click(within(await screen.findByRole("menu", { name: submenu })).getByRole("menuitemradio", { name: item }));
+			};
+			const open = (client: QueryClient) => {
+				realFleet.shown = true;
+				realQuery.used = true;
+				render(<QueryClientProvider client={client}><FleetPage /></QueryClientProvider>);
+			};
+			const expectAllClear = async () => {
+				expect(await fleet().findByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
+				expect(fleet().getByText(/^1 session is working\./)).toBeInTheDocument();
+				expect(fleet().queryByText(/This computer/)).not.toBeInTheDocument();
+			};
+			const expectNoAllClear = (warning: string) => {
+				expect(fleet().getByRole("heading", { name: "No sessions here" })).toBeInTheDocument();
+				expect(fleet().getByText(warning)).toBeInTheDocument();
+				expect(fleet().queryByText(/Nothing needs you|working/)).not.toBeInTheDocument();
+			};
+
+			it("names this computer after a failed refresh, in both groupings, until a refresh succeeds", async () => {
+				const client = newClient();
+				answer(lead());
+				open(client);
+				await screen.findByRole("treeitem", { name: /^Checkout release/ });
+				await choose(/^Statuses/, /^Needs you/);
+				await expectAllClear();
+
+				answer(undefined);
+				await readAgain(client);
+				expect(await screen.findByRole("alert")).toBeInTheDocument();
+				for (const grouping of [/^By status/, /^By manager/]) {
+					await choose(/^Group sessions/, grouping);
+					expectNoAllClear("This computer · Could not refresh sessions. Showing the last snapshot.");
+				}
+
+				answer(lead());
+				await readAgain(client);
+				await expectAllClear();
+
+				answer(undefined);
+				await readAgain(client);
+				await userEvent.click(screen.getByRole("button", { name: "View all sessions" }));
+				expect(screen.getByRole("treeitem", { name: /^Checkout release/ })).toBeInTheDocument();
+			});
+
+			it("does not speak of a snapshot when the first read failed", async () => {
+				const client = newClient();
+				answer(undefined);
+				open(client);
+				await screen.findByRole("alert");
+				await choose(/^Statuses/, /^Needs you/);
+				expectNoAllClear("This computer · Could not load sessions.");
+
+				answer(lead());
+				await readAgain(client);
+				await expectAllClear();
+			});
 		});
 	});
 });

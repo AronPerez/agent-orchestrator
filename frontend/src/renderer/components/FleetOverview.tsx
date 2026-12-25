@@ -565,11 +565,13 @@ export function FleetOverview({
 	localHostId,
 	localWorkspaces,
 	localWorkspacesLoaded = true,
+	localWorkspacesFailed = false,
 	remoteWorkspaces = [],
 	remoteHosts = [],
 	remoteFailedHostIds,
 	remoteLoadedProjectHostIds,
 	remoteLoadedSessionHostIds,
+	remoteProjectFailed = false,
 	onOpen,
 	returnTo,
 	onReturnTaken,
@@ -598,11 +600,13 @@ export function FleetOverview({
 	localHostId?: string;
 	localWorkspaces: readonly WorkspaceSummary[];
 	localWorkspacesLoaded?: boolean;
+	localWorkspacesFailed?: boolean;
 	remoteWorkspaces?: readonly WorkspaceSummary[];
 	remoteHosts?: readonly RemoteHost[];
 	remoteFailedHostIds?: readonly string[];
 	remoteLoadedProjectHostIds?: readonly string[];
 	remoteLoadedSessionHostIds?: readonly string[];
+	remoteProjectFailed?: boolean;
 	onOpen: (session: WorkspaceSession, hostId?: string, origin?: FleetReturn) => void;
 	returnTo?: FleetReturn;
 	onReturnTaken?: (place: "here" | "elsewhere") => void;
@@ -951,12 +955,15 @@ export function FleetOverview({
 		: getSessionStatusView(row.node.session.status, t).label;
 	/** Why what is shown from a machine may be out of date or missing. */
 	const machineWarning = (machineId: string) => {
-		if (machineId === LOCAL_HOST) return localWorkspacesLoaded ? undefined : t("session.statusChecking");
+		if (machineId === LOCAL_HOST) {
+			if (localWorkspacesFailed) return t(localWorkspacesLoaded ? "fleet.stale" : "shell.couldNotLoadSessions");
+			return localWorkspacesLoaded ? undefined : t("session.statusChecking");
+		}
 		const host = hostsById.get(machineId);
 		if (host?.failureReason === "unauthorized") return t("remote.passwordRejected");
 		if (host?.status === "connecting") return t("session.statusChecking");
 		if (host?.status === "offline") return t("remote.offline");
-		if (remoteReadState(machineId) === "failed") return t("fleet.stale");
+		if (remoteReadState(machineId) === "failed" || (remoteProjectFailed && machineId === scopeMachineId)) return t("fleet.stale");
 		if (remoteReadState(machineId) === "pending") return t("session.statusChecking");
 		return undefined;
 	};
@@ -1381,7 +1388,7 @@ export function FleetOverview({
 	/** Machines this view depends on that are not fully read, so finding nobody waiting proves nothing. */
 	const unreadMachines = () => {
 		const withWork = scoped || teamKey ? machinesWithWork({ localWorkspaces, remoteWorkspaces, localHostId, scope, teamKey }) : undefined;
-		const withSessions = new Set(visibleRemoteWorkspaces.flatMap(({ hostId, sessions }) => hostId && sessions.length ? [hostId] : []));
+		const withSessions = new Set(fleet.scopes.flatMap(({ machine, sessions }) => sessions.length ? [machine.id] : []));
 		// A machine with nothing saved could hold part of any team. A project's own tab does not take on such a machine.
 		const matters = (machineId: string) => !withWork || machineId === scopeMachineId || withWork.has(machineId)
 			|| (!scoped && !withSessions.has(machineId));
