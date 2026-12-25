@@ -1,9 +1,10 @@
 import { useFocusEffect, useNavigation, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Keyboard, Platform, StyleSheet, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ViewInstance } from "react-native";
+import { ActivityIndicator, FlatList, Keyboard, Platform, Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ViewInstance } from "react-native";
 import { useLargeTitle } from "../../../lib/largeTitle";
 import { useTabBarFrost } from "../../../lib/frost";
+import { AppSymbol } from "../../../lib/AppSymbol";
 import { boardTitle } from "../../../lib/board-tabs";
 import { isArchived } from "../../../lib/agentsView";
 import { FreshnessLine } from "../../../lib/FreshnessLine";
@@ -36,6 +37,7 @@ import { hostedProjectKey, type HostedProjectRow, type HostedSession } from "../
 import { sameJson } from "../../../lib/keepUnchanged";
 import { workerFilterMenu } from "../../../lib/worker-filter-menu";
 import { useWorkerSearch, WorkerSearchBackdrop, WorkerSearchField, WorkerSearchSpacer } from "../../../lib/worker-search-bar";
+import { WORKER_SEARCH_FIELD_HEIGHT } from "../../../lib/worker-search-field.types";
 import { classifyLink, EMPTY_LINK_TRACKER } from "../../../lib/linkHealth";
 import { WorkerMachineState } from "../../../lib/worker-machine-state";
 import { useRefreshActions } from "../../../lib/useRefreshActions";
@@ -51,7 +53,7 @@ import {
 	workerProjectLabel,
 	workerProjectOptions,
 } from "../../../lib/worker-controls";
-import { space } from "../../../lib/tokens";
+import { gutter, iconSize, press, radius, space, type } from "../../../lib/tokens";
 import { hostedProjectSections } from "../../../lib/hostedRows";
 import { OrchestratorStrip } from "../../../lib/orchestrator-strip";
 import { useStripOrderLoaded } from "../../../lib/stripOrder";
@@ -174,12 +176,17 @@ export default function FleetScreen() {
 		() => sharedSessions.map((session) => ({ ...session, hostId: CLOUD_HOST_ID, hostName: CLOUD_HOST_NAME })),
 		[sharedSessions],
 	);
+	const fleetProjects = useMemo(
+		() => sharedProjects.length ? [...allProjects, ...sharedProjects.map((project) => ({ ...project, hostName: CLOUD_HOST_NAME }))] : allProjects,
+		[allProjects, sharedProjects],
+	);
 	const boardSessions = useMemo(() => sharedHosted.length ? [...allSessions, ...sharedHosted] : allSessions, [allSessions, sharedHosted]);
 	const projectSessions = useMemo(
 		() => filterWorkersByEnvironmentAndProject(boardSessions, workerEnvironmentId, workerProjectId, allProjects),
 		[boardSessions, allProjects, workerEnvironmentId, workerProjectId],
 	);
-	const showFleetHierarchy = !search.open && workerEnvironmentId === ALL_WORKER_ENVIRONMENTS
+	const [inspecting, setInspecting] = useState(false);
+	const showFleetHierarchy = workerEnvironmentId === ALL_WORKER_ENVIRONMENTS
 		&& workerProjectId === ALL_WORKER_PROJECTS
 		&& allProjects.length > 0
 		&& (projectSessions.some((session) => !isArchived(session))
@@ -408,6 +415,18 @@ export default function FleetScreen() {
 		<>
 			{largeTitle.header}
 			<WorkerSearchSpacer search={search} onShown={revealSearch} />
+			{showFleetHierarchy && !searchOpen ? (
+				<Pressable
+					accessibilityLabel="Search workers"
+					accessibilityRole="button"
+					onPress={startSearch}
+					style={({ pressed }) => [styles.searchEntry, pressed && styles.searchEntryPressed]}
+					testID="fleet-search"
+				>
+					<AppSymbol name="search" size={iconSize.md} color={t.textTertiary} />
+					<Text style={styles.searchEntryLabel}>Search workers</Text>
+				</Pressable>
+			) : null}
 			{largeTitle.accessory}
 			<AccountExpiredBanner />
 			{showsEnvironmentFilter(environments) ? (
@@ -495,7 +514,9 @@ export default function FleetScreen() {
 				<FleetTreeList
 					onScroll={largeTitle.onScroll}
 					archiveSources={archiveSources}
-					projects={allProjects}
+					projects={fleetProjects}
+					query={search.query}
+					onInspectingChange={setInspecting}
 					sessions={projectSessions}
 					orchestrators={allOrchestrators}
 					hosts={[...hostStates, ...(cloud ? [cloud] : [])].map((host) => ({
@@ -546,10 +567,10 @@ export default function FleetScreen() {
 			{/* After the list, never before it (see the board's own note on the large
 			    title), pinned where its spacer rests at the top of the list. Under the
 			    bars' edge, which on Android holds the pinned freshness line and Retry. */}
-			<WorkerSearchBackdrop search={search} top={searchPinTop} />
+			{inspecting ? null : <WorkerSearchBackdrop search={search} top={searchPinTop} />}
 			{/* Over the rows and under what floats: the bars' frost. */}
 			{largeTitle.edge}
-			<WorkerSearchField search={search} style={[styles.pinnedSearch, { top: searchPinTop }]} />
+			<WorkerSearchField search={search} style={[styles.pinnedSearch, { top: searchPinTop }, inspecting && styles.covered]} />
 			{tabBar.frost}
 			{unpaired ? (
 				// Settings is where pairing starts; there is nothing yet to filter
@@ -559,7 +580,7 @@ export default function FleetScreen() {
 				// New task is the round button beside the tab bar (see
 				// app/(tabs)/_layout), which starts it on this page's filters through
 				// `setNewTaskHandler`; the header keeps settings and alerts.
-				<BoardHeaderItems unread={unreadCount} filter={filterMenu} />
+				<BoardHeaderItems unread={unreadCount} filter={inspecting ? null : filterMenu} />
 			)}
 		</View>
 	);
@@ -576,6 +597,21 @@ const makeStyles = (t: Theme) =>
 		// view to follow and stayed expanded over the rows.
 		screen: { flex: 1 },
 		pinnedSearch: { position: "absolute", left: 0, right: 0 },
+		covered: { display: "none" },
+		searchEntry: {
+			height: WORKER_SEARCH_FIELD_HEIGHT,
+			flexDirection: "row",
+			alignItems: "center",
+			gap: space.sm,
+			marginHorizontal: gutter,
+			marginVertical: space.sm,
+			paddingHorizontal: space.md,
+			borderRadius: radius.pill,
+			borderCurve: "continuous",
+			backgroundColor: t.bgElevated,
+		},
+		searchEntryPressed: { opacity: press.opacity },
+		searchEntryLabel: { ...type.body, color: t.textTertiary },
 		center: { flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 60 },
 		errorActions: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: space.sm, alignItems: "center" },
 	});

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { flattenFleetSessions, fleetState } from "../../product-ui/src/fleet-tree";
 import type { DashboardSession, OrchestratorLink } from "./api";
-import { buildMobileFleetTree } from "./fleet-tree-model";
+import { buildMobileFleetTree, mobileFleetSearchText } from "./fleet-tree-model";
 import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedRows";
 
 function worker(id: string, hostId: string, projectId: string, over: Partial<DashboardSession> = {}): HostedSession {
@@ -286,5 +286,30 @@ describe("buildMobileFleetTree", () => {
 
 		expect(tree[0]!.machines[0]!.sessions[0]!.session).toMatchObject({ id: "orch", isTerminated: false });
 		expect(tree[0]!.rollup).toMatchObject({ working: 1, done: 0 });
+	});
+});
+
+describe("mobileFleetSearchText", () => {
+	it("reads a worker's title, ID, project, branch and pull requests, and an orchestrator without them", () => {
+		const [tree] = buildMobileFleetTree({
+			projects: [project("mac")],
+			sessions: [
+				worker("store-7", "mac", "same", {
+					displayName: "Checkout Fix",
+					branch: "Fix/Checkout",
+					prs: [{ number: 214, url: "u", state: "open" }, { number: 215, url: "v", state: "merged" }],
+				}),
+				worker("store-8", "mac", "same", { branch: "placeholder", branchNaming: true, pr: { number: 9, url: "w", state: "open" } }),
+			],
+			orchestrators: [orchestrator("store-1", "mac", "same")],
+			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
+		});
+		const text = Object.fromEntries(tree!.machines[0]!.sessions
+			.map((node) => [node.session.id, mobileFleetSearchText(node.session, "Web Store")]));
+
+		for (const word of ["checkout fix", "store-7", "web store", "fix/checkout", "#214", "#215"]) expect(text["store-7"]).toContain(word);
+		expect(text["store-8"]).toContain("#9");
+		expect(text["store-8"]).not.toContain("placeholder");
+		for (const word of ["orchestrator", "store-1", "web store"]) expect(text["store-1"]).toContain(word);
 	});
 });

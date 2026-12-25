@@ -2,24 +2,30 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from "react";
 import {
 	Alert,
+	BackHandler,
 	FlatList,
+	Keyboard,
 	Platform,
 	Pressable,
 	RefreshControl,
+	ScrollView,
 	StyleSheet,
 	Text,
 	View,
 	type ScrollViewProps,
 } from "react-native";
 import {
+	fleetState,
+	fleetStateOrder,
+	isFleetSessionArchived,
 	limitFleetCollapsePreferences,
+	narrowFleet,
 	rememberFleetCollapsePreference,
-	resolveFleetCollapsedKeys,
 	type FleetMachineNode,
 	type FleetParentUnavailableReason,
 	type FleetProjectNode,
-	type FleetRollup,
 	type FleetSessionNode,
+	type FleetState,
 } from "../../product-ui/src/fleet-tree";
 import { AppSymbol } from "./AppSymbol";
 import { ApiError, getSession, type DashboardSession } from "./api";
@@ -36,6 +42,13 @@ import {
 } from "./fleet-collapse-store";
 import {
 	buildMobileFleetTree,
+	countMobileFleetStates,
+	indexMobileFleet,
+	isMobileFleetTeam,
+	mobileFleetCollapsedKeys,
+	mobileFleetSearchText,
+	sessionPullRequests,
+	type MobileFleetEntry,
 	type MobileFleetHost,
 	type MobileFleetSession,
 } from "./fleet-tree-model";
@@ -48,11 +61,13 @@ import {
 	type HostedProject,
 	type HostedSession,
 } from "./hostedRows";
+import { prLifecycle, prRowStatus } from "./prView";
 import { refreshControlColors } from "./refreshControlColors";
+import { sessionTitle } from "./sessionStatus";
 import { statusVisual, type Theme } from "./theme";
 import { useTheme, useThemedStyles } from "./ThemeProvider";
-import { Dot } from "./ui";
-import { gutter, iconSize, space, touchTarget, type } from "./tokens";
+import { Button, Dot, EmptyState } from "./ui";
+import { gutter, iconSize, press, radius, space, touchTarget, type } from "./tokens";
 import { rowDividerWidth } from "./divider";
 import { useApp } from "./store";
 import { ARCHIVE_SESSION_CONFIRM } from "./worker-action-model";
@@ -121,21 +136,30 @@ function resolveFleetLineage(
 	return { ancestors: [...ancestors.values()], missing: [...missing.values()] };
 }
 
-const rollupOrder = ["action", "merge", "pending", "working", "done"] as const;
-const rollupLabels = {
+const NO_KEYS: ReadonlySet<string> = new Set();
+const CHIP_HEIGHT = 32;
+
+const stateLabels: Record<FleetState, string> = {
 	action: "needs you",
 	merge: "ready",
 	pending: "in review",
 	working: "working",
+	idle: "idle",
 	done: "done",
-} as const;
+};
+const chipLabel = (state: FleetState) => stateLabels[state].charAt(0).toUpperCase() + stateLabels[state].slice(1);
+const countAll = (counts: Record<FleetState, number>) => fleetStateOrder.reduce((sum, state) => sum + counts[state], 0);
 
-function rollupText(rollup: FleetRollup): string {
-	return rollupOrder
-		.filter((zone) => rollup[zone] > 0)
-		.map((zone) => `${rollup[zone]} ${rollupLabels[zone]}`)
-		.join(" · ") || "No sessions";
+function rollupText(nodes: readonly FleetSessionNode<MobileFleetSession>[], leadIns: ReadonlySet<string>): string {
+	const counts = countMobileFleetStates(nodes, leadIns);
+	return fleetStateOrder
+		.filter((state) => counts[state] > 0)
+		.map((state) => `${counts[state]} ${stateLabels[state]}`)
+		.join(" · ");
 }
+
+const fleetSessions = (projects: readonly FleetProjectNode<MobileFleetSession>[]) =>
+	projects.flatMap((project) => project.machines.flatMap((machine) => machine.sessions));
 
 function flattenRows(
 	projects: readonly FleetProjectNode<MobileFleetSession>[],
@@ -185,12 +209,106 @@ function sessionRole(node: FleetSessionNode<MobileFleetSession>): "Orchestrator"
 	return "Worker";
 }
 
+function connectionLabel(host: MobileFleetHost | undefined): string | undefined {
+	if (host?.connection === "connecting") return "Connecting…";
+	return host?.connection === "closed" ? "Offline" : undefined;
+}
+
+function FleetSessionDetails({
+	entry: { node, parent },
+	host,
+	projectName,
+	contentBottomInset,
+	contentInsetAdjustmentBehavior,
+	overlayTopInset,
+	onBack,
+	onOpen,
+}: {
+	entry: MobileFleetEntry;
+	host: MobileFleetHost | undefined;
+	projectName: string | undefined;
+	contentBottomInset: number;
+	contentInsetAdjustmentBehavior?: ScrollViewProps["contentInsetAdjustmentBehavior"];
+	overlayTopInset: number;
+	onBack(): void;
+	onOpen(): void;
+}) {
+	const theme = useTheme();
+	const styles = useThemedStyles(makeStyles);
+	useFocusEffect(useCallback(() => {
+		const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+			onBack();
+			return true;
+		});
+		return () => subscription.remove();
+	}, [onBack]));
+
+	const { session } = node;
+	const reason = session.source.displayStatus?.trim() || statusVisual(theme, session.source.status).label;
+	const worker = isWorkerSession(session.source) ? session.source : undefined;
+	const pullRequests = worker ? sessionPullRequests(worker) : [];
+	const waiting = !isFleetSessionArchived(session) && session.rollupStatus === "needs_input";
+	const parentUnavailable = parentUnavailableText(node);
+	const manager = parent ? `Reports to ${parent.session.title}`
+		: parentUnavailable ? [parentUnavailable, node.parentAddress?.sessionId].filter(Boolean).join(" · ")
+			: "No recorded parent";
+	const work = [
+		worker?.issueId,
+		worker?.branchNaming ? undefined : worker?.branch,
+		...pullRequests.map((pr) => [`PR #${pr.number}`, prLifecycle(pr), prRowStatus(pr)?.text].filter(Boolean).join(" · ")),
+		worker?.artifacts?.length ? `Artifacts: ${worker.artifacts.length} · Open session to inspect` : undefined,
+	].filter(Boolean);
+
+	return (
+		<View
+			accessibilityViewIsModal
+			onAccessibilityEscape={onBack}
+			style={[StyleSheet.absoluteFill, styles.details]}
+			testID="fleet-session-details"
+		>
+			<ScrollView
+				contentContainerStyle={{ paddingTop: Platform.OS === "android" ? overlayTopInset : 0, paddingBottom: contentBottomInset }}
+				contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
+			>
+				<Pressable
+					accessibilityLabel="Back to results"
+					accessibilityRole="button"
+					onPress={onBack}
+					style={({ pressed }) => [styles.back, pressed && styles.pressed]}
+				>
+					<AppSymbol name="back" size={iconSize.sm} color={theme.accent} />
+					<Text style={styles.backLabel}>Back to results</Text>
+				</Pressable>
+				<View style={styles.detailsBody}>
+					<Text accessibilityRole="header" style={styles.detailsTitle}>{session.title}</Text>
+					{session.title === session.id ? null : <Text style={styles.detail}>{session.id}</Text>}
+					<Text style={styles.fact}>{`${sessionRole(node)} · ${reason}`}</Text>
+					<Text style={styles.detail}>{[projectName, host?.name ?? node.machineId, connectionLabel(host)].filter(Boolean).join(" · ")}</Text>
+					<Text style={styles.detail}>{manager}</Text>
+				</View>
+				<View style={styles.detailsBody}>
+					<Button title={waiting ? "Reply" : "Open session"} icon="openExternal" onPress={onOpen} />
+				</View>
+				{worker ? (
+					<View style={styles.detailsBody}>
+						<Text accessibilityRole="header" style={styles.title}>Work</Text>
+						{work.map((line) => <Text key={line} style={styles.detail}>{line}</Text>)}
+						{pullRequests.length ? null : <Text style={styles.detail}>No linked pull requests.</Text>}
+					</View>
+				) : null}
+			</ScrollView>
+		</View>
+	);
+}
+
 export function FleetTreeList({
 	projects,
 	sessions,
 	orchestrators,
 	hosts,
 	archiveSources = [],
+	query,
+	onInspectingChange,
 	listRef,
 	contentBottomInset,
 	contentInsetAdjustmentBehavior,
@@ -206,6 +324,8 @@ export function FleetTreeList({
 	orchestrators: readonly HostedOrchestrator[];
 	hosts: readonly MobileFleetHost[];
 	archiveSources?: readonly ArchiveSource[];
+	query: string;
+	onInspectingChange?(inspecting: boolean): void;
 	listRef?: RefObject<FlatList<MobileFleetRow> | null>;
 	contentBottomInset: number;
 	contentInsetAdjustmentBehavior?: ScrollViewProps["contentInsetAdjustmentBehavior"];
@@ -255,11 +375,22 @@ export function FleetTreeList({
 	const liveSessions = useMemo(() => sessions.filter((session) => !isArchived(session)), [sessions]);
 	const inlineArchive = useMemo(() => sessions.filter(isArchived), [sessions]);
 	const hostsById = useMemo(() => new Map(hosts.map((host) => [host.hostId, host])), [hosts]);
+	const [filter, setFilter] = useState<FleetState>();
+	const [expandedTeamKey, setExpandedTeamKey] = useState<string>();
+	const [selectedKey, setSelectedKey] = useState<string>();
+	const searchWords = useMemo(() => query.toLowerCase().split(/\s+/).filter(Boolean), [query]);
+	const searching = searchWords.length > 0;
+	const narrowedBy = searching || filter ? JSON.stringify([filter ?? "", searchWords]) : "";
+	const [narrowedFolds, setNarrowedFolds] = useState({ narrowedBy, keys: NO_KEYS });
+	if (narrowedFolds.narrowedBy !== narrowedBy) setNarrowedFolds({ narrowedBy, keys: NO_KEYS });
 	const [archiveOpen, setArchiveOpen] = useState(false);
+	const [searchArchiveOpen, setSearchArchiveOpen] = useState(false);
+	if (!searching && searchArchiveOpen) setSearchArchiveOpen(false);
+	const archiveShown = !filter && (searching ? searchArchiveOpen : archiveOpen);
 	const [archiveRefresh, setArchiveRefresh] = useState(0);
 	const archive = useArchivedSessions(archiveSources, {
-		active: archiveOpen,
-		exhaustive: false,
+		active: archiveShown,
+		exhaustive: archiveShown && searching,
 		inline: inlineArchive,
 		refreshToken: archiveRefresh,
 	});
@@ -457,16 +588,46 @@ export function FleetTreeList({
 		() => buildMobileFleetTree({ projects, sessions: treeSessions, orchestrators, hosts }),
 		[hosts, orchestrators, projects, treeSessions],
 	);
-	const collapsed = useMemo(
-		() => resolveFleetCollapsedKeys(tree, preferences),
-		[preferences, tree],
+	const projectNames = useMemo(
+		() => new Map(projects.map((project) => [hostedRowKey(project.hostId, project.id), project.name])),
+		[projects],
 	);
-	const treeRows = useMemo(() => flattenRows(tree, collapsed), [collapsed, tree]);
+	const entries = useMemo(() => indexMobileFleet(tree), [tree]);
+	const live = useMemo(() => narrowFleet(tree, (node) => !isFleetSessionArchived(node.session)), [tree]);
+	const stateCounts = useMemo(() => countMobileFleetStates(fleetSessions(live.projects), live.leadIns), [live]);
+	const matchesSearch = useCallback(
+		(session: Pick<MobileFleetSession, "id" | "title" | "source">, hostId: string, projectId: string) => {
+			const text = mobileFleetSearchText(session, projectNames.get(hostedRowKey(hostId, projectId)) ?? "");
+			return searchWords.every((word) => text.includes(word));
+		},
+		[projectNames, searchWords],
+	);
+	const visible = useMemo(() => narrowedBy
+		? narrowFleet(tree, (node) => !isFleetSessionArchived(node.session)
+			&& (!filter || fleetState(node) === filter)
+			&& matchesSearch(node.session, node.machineId, node.projectId))
+		: live, [filter, live, matchesSearch, narrowedBy, tree]);
+	const collapsed = useMemo(
+		() => narrowedBy
+			? narrowedFolds.keys
+			: mobileFleetCollapsedKeys(visible.projects, preferences, entries, expandedTeamKey),
+		[entries, expandedTeamKey, narrowedBy, narrowedFolds.keys, preferences, visible.projects],
+	);
+	const treeRows = useMemo(() => flattenRows(visible.projects, collapsed), [collapsed, visible.projects]);
+	const shownArchive = useMemo(
+		() => searching ? archivedRows.filter((session) => matchesSearch(
+			{ id: session.id, title: sessionTitle(session), source: session },
+			sessionHostId(session) ?? currentHostId ?? "",
+			session.projectId,
+		)) : archivedRows,
+		[archivedRows, currentHostId, matchesSearch, searching],
+	);
+	const archiveCount = !searching ? archive.total : searchArchiveOpen ? shownArchive.length : undefined;
 	const rows = useMemo<MobileFleetRow[]>(() => {
-		if (archive.total === 0) return treeRows;
+		if (archive.total === 0 || filter) return treeRows;
 		const archiveRows: MobileFleetRow[] = [{ kind: "archive", key: "archive:header" }];
-		if (archiveOpen) {
-			archiveRows.push(...archivedRows.map((session) => ({
+		if (archiveShown) {
+			archiveRows.push(...shownArchive.map((session) => ({
 				kind: "archived" as const,
 				key: `archive:${hostedSessionKey(session)}`,
 				session,
@@ -476,11 +637,7 @@ export function FleetTreeList({
 			}
 		}
 		return [...treeRows, ...archiveRows];
-	}, [archive.error, archive.hasMore, archive.loading, archive.total, archiveOpen, archivedRows, treeRows]);
-	const projectNames = useMemo(
-		() => new Map(projects.map((project) => [hostedRowKey(project.hostId, project.id), project.name])),
-		[projects],
-	);
+	}, [archive.error, archive.hasMore, archive.loading, archive.total, archiveShown, filter, shownArchive, treeRows]);
 
 	const setCollapsed = useCallback((key: string, nextCollapsed: boolean) => {
 		const next = rememberFleetCollapsePreference(preferencesRef.current, key, nextCollapsed);
@@ -489,7 +646,42 @@ export function FleetTreeList({
 		if (preferencesLoaded.current) void writeFleetCollapsePreferences(next);
 		else pendingPreferenceWrite.current = true;
 	}, []);
-	const toggle = useCallback((key: string) => setCollapsed(key, !collapsed.has(key)), [collapsed, setCollapsed]);
+	const toggle = useCallback((key: string) => {
+		const folded = collapsed.has(key);
+		if (narrowedBy) {
+			const keys = new Set(collapsed);
+			if (folded) keys.delete(key);
+			else keys.add(key);
+			setNarrowedFolds({ narrowedBy, keys });
+			return;
+		}
+		const entry = entries.get(key);
+		if (entry && isMobileFleetTeam(entry)) setExpandedTeamKey(folded ? key : entry.parent?.key);
+		else setCollapsed(key, !folded);
+	}, [collapsed, entries, narrowedBy, setCollapsed]);
+	const selected = selectedKey ? entries.get(selectedKey) : undefined;
+	if (selectedKey && !selected) setSelectedKey(undefined);
+	const inspecting = selected !== undefined;
+	useEffect(() => {
+		if (!inspecting) return;
+		onInspectingChange?.(true);
+		return () => onInspectingChange?.(false);
+	}, [inspecting, onInspectingChange]);
+	const inspect = useCallback((key: string) => {
+		Keyboard.dismiss();
+		setSelectedKey(key);
+	}, []);
+	const closeDetails = useCallback(() => setSelectedKey(undefined), []);
+	const openSelected = () => {
+		if (!selected) return;
+		const { node } = selected;
+		const { source } = node.session;
+		const orgId = isWorkerSession(source) ? source.cloudShare?.orgId : undefined;
+		router.push({
+			pathname: "/session/[id]",
+			params: { id: node.session.id, projectId: node.projectId, hostId: node.machineId, ...(orgId ? { orgId } : {}) },
+		});
+	};
 	const nowBucket = Math.floor(Date.now() / 60_000);
 	const [renamingWorkerId, setRenamingWorkerId] = useState<string>();
 	const [activeSwipeId, setActiveSwipeId] = useState<string>();
@@ -615,16 +807,16 @@ export function FleetTreeList({
 		if (item.kind === "archive") {
 			return (
 				<Pressable
-					accessibilityLabel={`Archive, ${archive.total} session${archive.total === 1 ? "" : "s"}`}
+					accessibilityLabel={archiveCount === undefined ? "Archive" : `Archive, ${archiveCount} session${archiveCount === 1 ? "" : "s"}`}
 					accessibilityRole="button"
-					accessibilityState={{ expanded: archiveOpen }}
-					onPress={() => setArchiveOpen((open) => !open)}
+					accessibilityState={{ expanded: archiveShown }}
+					onPress={() => (searching ? setSearchArchiveOpen : setArchiveOpen)((open) => !open)}
 					style={({ pressed }) => [styles.row, styles.archiveRow, pressed && styles.pressed]}
 				>
-					<AppSymbol name={archiveOpen ? "chevronDown" : "chevronForward"} size={iconSize.xs} />
+					<AppSymbol name={archiveShown ? "chevronDown" : "chevronForward"} size={iconSize.xs} />
 					<AppSymbol name="archive" size={iconSize.md} />
 					<Text style={styles.title}>Archive</Text>
-					<Text style={styles.rollup}>{archive.total}</Text>
+					<Text style={styles.rollup}>{archiveCount}</Text>
 				</Pressable>
 			);
 		}
@@ -675,7 +867,7 @@ export function FleetTreeList({
 		const expandable = rowHasChildren(item);
 		const expanded = expandable ? !collapsed.has(item.key) : undefined;
 		if (item.kind === "project") {
-			const summary = rollupText(item.node.rollup);
+			const summary = rollupText(fleetSessions([item.node]), visible.leadIns);
 			return (
 				<Pressable
 					accessibilityLabel={`${item.node.project.name}, ${summary}`}
@@ -695,7 +887,7 @@ export function FleetTreeList({
 			const host = hostsById.get(item.node.machine.id);
 			const connection = host?.connection === "connecting" ? "connecting"
 				: host?.connection === "closed" || !item.node.machine.reachable ? "offline" : undefined;
-			const summary = rollupText(item.node.rollup);
+			const summary = rollupText(item.node.sessions, visible.leadIns);
 			return (
 				<Pressable
 					accessibilityLabel={[item.node.machine.name, connection, summary].filter(Boolean).join(", ")}
@@ -722,8 +914,7 @@ export function FleetTreeList({
 			: undefined;
 		const parentUnavailable = parentUnavailableText(item.node);
 		const detail = [role, visual.label, onMachine, parentUnavailable].filter(Boolean).join(" · ");
-		const descendants = rollupText(item.node.rollup);
-		const hasDescendantRollup = rollupOrder.some((zone) => item.node.rollup[zone] > 0);
+		const descendants = rollupText(item.node.children, visible.leadIns);
 		const source = item.node.session.source;
 		if (isWorkerSession(source)) {
 			const rowKey = hostedSessionKey(source);
@@ -731,7 +922,7 @@ export function FleetTreeList({
 				role,
 				onMachine,
 				parentUnavailable,
-				hasDescendantRollup ? descendants : undefined,
+				descendants,
 			].filter(Boolean).join(" · ");
 			return (
 				<WorkerListRow
@@ -750,6 +941,7 @@ export function FleetTreeList({
 					onSwipeClose={closeExclusiveSwipe}
 					onSwipeOpen={openExclusiveSwipe}
 					onTreeToggle={expandable ? () => toggle(item.key) : undefined}
+					onInspect={() => inspect(item.key)}
 					projectName={projectName}
 					rowKey={rowKey}
 					session={source}
@@ -765,21 +957,18 @@ export function FleetTreeList({
 					label: `${expanded ? "Collapse" : "Expand"} branch`,
 				}] : undefined}
 				accessibilityLabel={[
-					`Open ${item.node.session.title}`,
+					item.node.session.title,
 					role,
 					visual.label,
 					onMachine,
 					parentUnavailable,
-					hasDescendantRollup ? descendants : undefined,
+					descendants,
 				].filter(Boolean).join(", ")}
 				accessibilityRole="button"
 				onAccessibilityAction={expandable ? (event) => {
 					if (event.nativeEvent.actionName === "toggleBranch") toggle(item.key);
 				} : undefined}
-				onPress={() => router.push({
-					pathname: "/session/[id]",
-					params: { id: item.node.session.id, projectId: item.node.projectId, hostId: item.node.machineId },
-				})}
+				onPress={() => inspect(item.key)}
 				style={({ pressed }) => [
 					styles.row,
 					{ paddingLeft: gutter + item.depth * space.lg },
@@ -806,37 +995,99 @@ export function FleetTreeList({
 					<Text numberOfLines={1} style={styles.title}>{item.node.session.title}</Text>
 					<Text numberOfLines={1} style={styles.detail}>{detail}</Text>
 				</View>
-				{hasDescendantRollup ? <Text numberOfLines={1} style={styles.rollup}>{descendants}</Text> : null}
+				{descendants ? <Text numberOfLines={1} style={styles.rollup}>{descendants}</Text> : null}
 			</Pressable>
 		);
-	}, [activeSwipeId, archive.error, archive.loadMore, archive.loading, archive.retry, archive.total, archiveOpen,
-		closeExclusiveSwipe, collapsed, confirmDeleteSession, currentHostId, hostsById, machineOffline, nowBucket,
+	}, [activeSwipeId, archive.error, archive.loadMore, archive.loading, archive.retry, archiveCount, archiveShown,
+		closeExclusiveSwipe, collapsed, confirmDeleteSession, currentHostId, hostsById, inspect, machineOffline, nowBucket,
 		openExclusiveSwipe, projectNames, renameTreeWorker, renamingWorkerId, restoreArchived, restoreErrors, restoringKey, router,
-		runWorkerRecovery, styles, theme, toggle, updateWorkerPin]);
+		runWorkerRecovery, searching, styles, theme, toggle, updateWorkerPin, visible.leadIns]);
+
+	const total = countAll(stateCounts);
+	const matched = countAll(countMobileFleetStates(fleetSessions(visible.projects), visible.leadIns));
+	const header = (
+		<>
+			{ListHeaderComponent}
+			<ScrollView
+				horizontal
+				contentContainerStyle={styles.chips}
+				keyboardShouldPersistTaps="handled"
+				showsHorizontalScrollIndicator={false}
+				style={styles.chipStrip}
+			>
+				{[undefined, ...fleetStateOrder.filter((state) => stateCounts[state] > 0 || state === filter)].map((state) => (
+					<Pressable
+						key={state ?? "all"}
+						accessibilityRole="button"
+						accessibilityState={{ selected: filter === state }}
+						hitSlop={{ top: (touchTarget - CHIP_HEIGHT) / 2, bottom: (touchTarget - CHIP_HEIGHT) / 2 }}
+						onPress={() => {
+							haptics.select();
+							setFilter(filter === state ? undefined : state);
+						}}
+						style={({ pressed }) => [styles.chip, filter === state ? styles.chipSelected : styles.chipIdle, pressed && styles.chipPressed]}
+						testID={`fleet-state-${state ?? "all"}`}
+					>
+						<Text style={[styles.chipLabel, filter === state && styles.chipLabelSelected]}>
+							{state ? `${chipLabel(state)} ${stateCounts[state]}` : `All ${total}`}
+						</Text>
+					</Pressable>
+				))}
+			</ScrollView>
+			{narrowedBy ? (
+				<Text accessibilityLiveRegion="polite" style={[styles.detail, styles.matches]}>{`${matched} of ${total} sessions`}</Text>
+			) : null}
+			{narrowedBy && matched === 0 && !(searching && archiveShown) ? (
+				<EmptyState
+					icon="search"
+					title={searching ? "No matches" : filter === "action" ? "Nothing needs you" : "No sessions here"}
+					message={searching ? "Try a different name, session ID, branch or pull request." : "This filter has no current matches."}
+					action={filter ? <Button title="View all sessions" variant="secondary" onPress={() => setFilter(undefined)} /> : undefined}
+				/>
+			) : null}
+		</>
+	);
 
 	return (
-		<FlatList
-			ref={listRef}
-			data={rows}
-			keyExtractor={(item) => item.key}
-			contentContainerStyle={{ flexGrow: 1, paddingBottom: contentBottomInset }}
-			contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
-			keyboardShouldPersistTaps="handled"
-			ListEmptyComponent={ListEmptyComponent ?? undefined}
-			ListHeaderComponent={ListHeaderComponent ?? undefined}
-			onEndReached={archiveOpen ? archive.loadMore : undefined}
-			onEndReachedThreshold={1.5}
-			onScroll={onScroll}
-			refreshControl={(
-				<RefreshControl
-					refreshing={refreshing}
-					onRefresh={refreshTree}
-					progressViewOffset={Platform.OS === "android" ? overlayTopInset : undefined}
-					{...refreshControlColors(theme)}
+		<>
+			<FlatList
+				ref={listRef}
+				accessibilityElementsHidden={inspecting}
+				importantForAccessibility={inspecting ? "no-hide-descendants" : "auto"}
+				data={rows}
+				keyExtractor={(item) => item.key}
+				contentContainerStyle={{ flexGrow: 1, paddingBottom: contentBottomInset }}
+				contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
+				keyboardShouldPersistTaps="handled"
+				ListEmptyComponent={narrowedBy ? undefined : ListEmptyComponent ?? undefined}
+				ListHeaderComponent={header}
+				onEndReached={archiveShown ? archive.loadMore : undefined}
+				onEndReachedThreshold={1.5}
+				onScroll={onScroll}
+				refreshControl={(
+					<RefreshControl
+						refreshing={refreshing}
+						onRefresh={refreshTree}
+						progressViewOffset={Platform.OS === "android" ? overlayTopInset : undefined}
+						{...refreshControlColors(theme)}
+					/>
+				)}
+				renderItem={renderItem}
+			/>
+			{selected ? (
+				<FleetSessionDetails
+					key={selected.node.key}
+					entry={selected}
+					host={hostsById.get(selected.node.machineId)}
+					projectName={projectNames.get(hostedRowKey(selected.node.machineId, selected.node.projectId))}
+					contentBottomInset={contentBottomInset}
+					contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
+					overlayTopInset={overlayTopInset}
+					onBack={closeDetails}
+					onOpen={openSelected}
 				/>
-			)}
-			renderItem={renderItem}
-		/>
+			) : null}
+		</>
 	);
 }
 
@@ -863,4 +1114,19 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
 	title: { ...type.headline, color: theme.textPrimary, minWidth: 0, flexShrink: 1 },
 	detail: { ...type.footnote, color: theme.textTertiary },
 	rollup: { ...type.caption1, color: theme.textTertiary, flexShrink: 1, textAlign: "right" },
+	chipStrip: { flexGrow: 0 },
+	chips: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: gutter, paddingVertical: space.sm },
+	chip: { height: CHIP_HEIGHT, justifyContent: "center", paddingHorizontal: space.md, borderRadius: radius.pill, borderCurve: "continuous" },
+	chipIdle: { borderWidth: rowDividerWidth, borderColor: theme.borderDefault },
+	chipSelected: { backgroundColor: theme.accentTint },
+	chipPressed: { opacity: press.opacity },
+	chipLabel: { ...type.subheadline, color: theme.textSecondary },
+	chipLabelSelected: { color: theme.accent },
+	matches: { paddingHorizontal: gutter, paddingBottom: space.sm },
+	details: { backgroundColor: theme.bgBase },
+	back: { minHeight: touchTarget, flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: gutter },
+	backLabel: { ...type.body, color: theme.accent },
+	detailsBody: { gap: space.xxs, paddingHorizontal: gutter, paddingVertical: space.sm },
+	detailsTitle: { ...type.title2, color: theme.textPrimary },
+	fact: { ...type.body, color: theme.textPrimary },
 });

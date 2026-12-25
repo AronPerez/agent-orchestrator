@@ -298,6 +298,35 @@ describe("WorkerListRow", () => {
 		act(() => renderer.unmount());
 	});
 
+	it("inspects on a press only where the list asks for it, with the latest handler, and still opens from the menu", () => {
+		router.push.mockClear();
+		const handlers = {
+			onSwipeOpen: vi.fn(), onSwipeClose: vi.fn(), onRenameStart: vi.fn(), onRenameCancel: vi.fn(), onRename: vi.fn(async () => {}),
+			onSetPinned: vi.fn(async () => {}), onSetRead: vi.fn(async () => {}), onDelete: vi.fn(), onResume: vi.fn(), onRestore: vi.fn(),
+		};
+		const row = (onInspect?: () => void) => (
+			<WorkerListRow session={session} hostId="box" isRenaming={false} nowBucket={1} {...handlers} onInspect={onInspect} />
+		);
+		const [first, second] = [vi.fn(), vi.fn()];
+		let renderer!: ReactTestRenderer;
+		act(() => { renderer = create(row(first)); });
+		act(() => renderer.update(row(second)));
+		const interaction = () => renderer.root.findByType("RowInteraction" as never);
+		act(() => interaction().props.onPress());
+		expect(first).not.toHaveBeenCalled();
+		expect(second).toHaveBeenCalledTimes(1);
+		expect(router.push).not.toHaveBeenCalled();
+		const target = { pathname: "/session/[id]", params: { id: "worker-1", projectId: "project-1", hostId: "box" } };
+		act(() => interaction().props.onAction("open"));
+		expect(router.push).toHaveBeenLastCalledWith(target);
+
+		act(() => renderer.update(row()));
+		act(() => interaction().props.onPress());
+		expect(router.push).toHaveBeenCalledTimes(2);
+		expect(router.push).toHaveBeenLastCalledWith(target);
+		act(() => renderer.unmount());
+	});
+
 	// The row of a machine that can't be reached shows the last thing heard: it
 	// stays readable, at a lower voice, and says so to a screen reader.
 	it("dims a row whose machine can't be reached and says it is the last known state", () => {
