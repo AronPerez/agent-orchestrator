@@ -7,7 +7,7 @@ import { setApiBaseUrl } from "../../lib/api-client";
 import { chatFixtureEmpty } from "../../lib/chat-fixture";
 import { purgeFileAttachments } from "../../hooks/useFileAttachments";
 import { chatDraftScopeKey, readChatSessionDraft, writeChatAttachments, writeChatComposerText, writeChatExcerptReferences } from "../../lib/chat-drafts";
-import { typeInLexicalEditor } from "../../test/lexical";
+import { placeLexicalCaret, typeInLexicalEditor } from "../../test/lexical";
 import { resetSwarmDaemon, swarmSends, type SwarmDaemon } from "../../test/swarm-daemon";
 import type { ConversationSnapshot } from "../../types/conversation";
 import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
@@ -113,6 +113,18 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
 const press = (user: User, name: string | RegExp) => user.click(screen.getByRole("button", { name }));
 const swarmRow = (name: "Start" | "View") => screen.findByRole("menuitem", { name: new RegExp(`^${name} swarm`) });
 const anySwarmRow = () => screen.queryByRole("menuitem", { name: /swarm/i });
+/** The box, which an open dialog hides from the accessibility tree. */
+const messageBox = () => screen.getByRole("combobox", { name: "Message the agent", hidden: true });
+const PAST_MESSAGE = "Add page numbers.";
+const withPastMessage = { turns: [turn("done", "completed")], items: [userMessage("done", PAST_MESSAGE)] };
+
+/** Up in the box: an earlier message shows while the typed text is held aside. */
+async function recallMessage() {
+	const field = messageBox();
+	await placeLexicalCaret(field, 0);
+	fireEvent.keyDown(field, { key: "ArrowUp" });
+	await waitFor(() => expect(field).toHaveTextContent(PAST_MESSAGE));
+}
 const boxText = (of: WorkspaceSession = worker) => readChatSessionDraft(scope(of)).composer.text;
 
 async function openMenu(user: User) {
@@ -254,6 +266,17 @@ describe("starting from a chat", () => {
 		expect(screen.queryByRole("heading", { name: "Swarm request" })).not.toBeInTheDocument();
 	});
 
+	it("opens with the focus on the dialog itself, so no button looks pressed", async () => {
+		const { user } = renderChat();
+
+		expect(await openReview(user)).toHaveFocus();
+		await press(user, "Start swarm");
+		await screen.findByRole("dialog", { name: "Swarm in progress" });
+		await user.keyboard("{Escape}");
+
+		expect(await viewSwarm(user)).toHaveFocus();
+	});
+
 	it("sends the orchestrator's own chat its goal once", async () => {
 		const { user } = renderChat(orchestrator);
 
@@ -334,6 +357,46 @@ describe("starting from a chat", () => {
 
 		await screen.findByRole("dialog", { name: "Swarm in progress" });
 		expect(boxText()).toBe("Something else.");
+	});
+});
+
+describe("a box holding something else when the send is confirmed", () => {
+	it("loses the sent text once the recalled message is put away", async () => {
+		h.snapshot = withPastMessage;
+		h.daemon.send = "hold";
+		const { user } = renderChat();
+		await startSwarm(user, "Sending request...");
+		await user.keyboard("{Escape}");
+		await recallMessage();
+
+		await act(async () => h.daemon.answer!());
+		await settle();
+		expect(messageBox()).toHaveTextContent(PAST_MESSAGE);
+		fireEvent.keyDown(messageBox(), { key: "ArrowDown" });
+
+		await waitFor(() => expect(boxText()).toBe(""));
+		expect(messageBox()).not.toHaveTextContent(GOAL);
+	});
+
+	it("keeps a finished swarm until the sent text has left", async () => {
+		h.snapshot = withPastMessage;
+		h.daemon.send = "hold";
+		h.daemon.task = { status: "done", reason: "", sessionIds: ["orch-1"] };
+		const { user } = renderChat();
+		await startSwarm(user, "Sending request...");
+		await recallMessage();
+		await act(async () => h.daemon.answer!());
+		await screen.findByRole("dialog", { name: "Project orchestrator answered" });
+		await settle();
+
+		await user.keyboard("{Escape}");
+		fireEvent.keyDown(messageBox(), { key: "ArrowDown" });
+
+		await waitFor(() => expect(boxText()).toBe(""));
+		await viewSwarm(user);
+		await settle();
+		await press(user, "Close");
+		await expectStartAgain(user);
 	});
 });
 

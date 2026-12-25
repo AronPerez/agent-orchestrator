@@ -55,7 +55,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, offered, hostId, 
 	returnFocus?: RefObject<HTMLElement | null>;
 	/** Follow progress with the dialog shut, for a screen that shows it. */
 	followClosed?: boolean;
-	/** A swarm that is over is forgotten once its dialog is shut. */
+	/** A swarm that is over is forgotten once its dialog is shut and its text has left the box. */
 	forgetOnClose?: boolean;
 }) {
 	const { t } = useTranslation();
@@ -201,7 +201,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, offered, hostId, 
 	};
 
 	const close = () => {
-		if (forgetOnClose && view === "request" && over) forgetSwarmRequest(requestKey);
+		if (forgetOnClose && view === "request" && over && request?.boxCleared) forgetSwarmRequest(requestKey);
 		setView(undefined);
 	};
 	const openSession = (sessionId: string) => {
@@ -223,6 +223,11 @@ export function useSwarm({ requestKey, sourceSessionId, shown, offered, hostId, 
 				<DialogContent
 					showCloseButton={false}
 					className="max-h-full w-dialog-xl! max-w-none overflow-y-auto"
+					onOpenAutoFocus={(event) => {
+						// On the dialog itself: a first button would look pressed after a plain click.
+						event.preventDefault();
+						(event.currentTarget as HTMLElement).focus();
+					}}
 					onEscapeKeyDown={(event) => {
 						// Escape shuts an open field first; an empty goal has nothing to go back to.
 						if (dialogView !== "plan" || !editor || (editor.kind === "goal" && !goal.trim())) return;
