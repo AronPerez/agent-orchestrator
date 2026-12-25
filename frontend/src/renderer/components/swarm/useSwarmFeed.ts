@@ -20,9 +20,12 @@ const FEED_PAGE_SIZE = 200;
 const FEED_CATCH_UP_PAGES = 10;
 const NO_ENTRIES: SwarmFeedEntry[] = [];
 
+/** A time's digits below the millisecond, which `Date` drops and the service sorts by. */
+const finerThanMs = (at: string) => Number((/\.\d{3}(\d+)/.exec(at)?.[1] ?? "").padEnd(6, "0"));
+
 /** Whether `a` comes before `b`, in the order the service sorts by. */
 export function isOlderEntry(a: { at: string; id: string }, b: { at: string; id: string }) {
-	const difference = Date.parse(a.at) - Date.parse(b.at);
+	const difference = Date.parse(a.at) - Date.parse(b.at) || finerThanMs(a.at) - finerThanMs(b.at);
 	return difference < 0 || (difference === 0 && a.id < b.id);
 }
 

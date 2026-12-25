@@ -1638,7 +1638,7 @@ describe("a chat's recorded swarms", () => {
 		const question = (id: string, state: string) => line(id, { kind: "question", state, from: { sessionId: "worker-1", name: "worker-1" }, to: undefined });
 
 		/** Opens the entry from Updates. */
-		const jump = async (entry: ReturnType<typeof line>, items: Item[], older?: Item[]) => {
+		const jump = async (entry: ReturnType<typeof line>, items: Item[], older?: Item[], late: "running" | "completed" = "completed") => {
 			const swarm = record({ workers: [started("worker-1")] });
 			h.reveals = true;
 			h.panel = swarm;
@@ -1647,7 +1647,7 @@ describe("a chat's recorded swarms", () => {
 			h.daemon.feed = createFeedService();
 			h.daemon.feed.write(entry);
 			h.workspaces = project([worker, orchestrator]);
-			h.snapshot = { turns: [turn("near", "completed"), turn("late", "completed")], items, latestSequence: 41, oldestSequence: older ? 40 : 1 };
+			h.snapshot = { turns: [turn("near", "completed"), turn("late", late)], items, latestSequence: 41, oldestSequence: older ? 40 : 1 };
 			const { user } = renderChat(worker, { text: "" });
 			await settle();
 			await user.click(await screen.findByRole("tab", { name: "Updates" }));
@@ -1691,11 +1691,12 @@ describe("a chat's recorded swarms", () => {
 		});
 
 		it.each([["a permission", approval("pending")], ["a choice", choice("pending")]])("opens the chat without a failure for %s still waiting", async (_, item) => {
-			await jump(question(`question:${(item as { id: string }).id}`, "pending"), [later, item]);
+			// As it waits for real: in the turn still running.
+			await jump(question(`question:${(item as { id: string }).id}`, "pending"), [later, item], undefined, "running");
 			expect(h.navigate).toHaveBeenCalled();
-			// Past every retry the reveal makes for a row.
-			await act(() => new Promise((resolve) => setTimeout(resolve, 3_500)));
-			expect(screen.queryByText(/could not be brought into view|no longer available/)).not.toBeInTheDocument();
+			// Past every retry the reveal makes for a row. Not inside act(), which
+			// holds back the renders those retries run on.
+			await expect(screen.findByText(/could not be brought into view|no longer available/, undefined, { timeout: 3_500 })).rejects.toThrow();
 		});
 	});
 

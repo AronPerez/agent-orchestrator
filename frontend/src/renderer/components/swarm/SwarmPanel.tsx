@@ -192,13 +192,17 @@ function useSwarmSurface({ swarm, hostId, onViewResult }: SwarmSurfaceProps, fee
 	});
 	// What the record shows as deleted, and what only the feed knows was.
 	const gone = [...status.rows.filter((row) => row.state === "deleted").map((row) => row.sessionId!), ...(feed.deletedSessions ?? [])];
-	/** Opens an entry's chat at its message; a report has none, so its sender's. */
+	/**
+	 * Opens an entry's chat at its message; a report has none, so its sender's.
+	 * A question still waiting has no row to go to: its card is at the message box.
+	 */
 	const openEntry = (update: SwarmUpdate) => {
 		if (update.kind === "result") return viewResult;
 		const sessionId = update.chat?.sessionId ?? update.from.sessionId;
 		if (gone.includes(sessionId)) return undefined;
 		return () => {
-			if (update.chat) requestSessionSearchReveal(sessionUiKey(sessionId, hostId), { messageId: entryMessageId(update.id), text: "" });
+			const waiting = update.kind === "question" && update.state === "pending";
+			if (update.chat && !waiting) requestSessionSearchReveal(sessionUiKey(sessionId, hostId), { messageId: entryMessageId(update.id), text: "" });
 			open(sessionId);
 		};
 	};

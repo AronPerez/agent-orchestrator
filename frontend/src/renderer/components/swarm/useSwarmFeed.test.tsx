@@ -102,6 +102,27 @@ describe("useSwarmFeed", () => {
 		expect(view.result.current.hasEarlier).toBe(false);
 	});
 
+	it("orders times finer than a millisecond, so a later read drops nothing at a page's edge", async () => {
+		service.pageSize = 2;
+		const at = (fraction: string) => `2026-06-10T09:02:00.000${fraction}Z`;
+		// Newest first, as the service sorts them: the two differ only past the millisecond, against their ids.
+		service.write(
+			feedEntry(3),
+			feedEntry(2, { id: "message:a", at: at("9"), text: "Later" }),
+			feedEntry(2, { id: "message:z", at: at("1"), text: "Earlier" }),
+			feedEntry(1),
+			feedEntry(0),
+		);
+		const view = read();
+		await pass();
+		act(() => view.result.current.loadEarlier());
+		await pass();
+		expect(lines(view)).toEqual(["Line 3", "Later", "Earlier", "Line 1"]);
+
+		await pass(5_000);
+		expect(lines(view)).toEqual(["Line 3", "Later", "Earlier", "Line 1"]);
+	});
+
 	it("follows the pages back to what it holds when more than one page arrived", async () => {
 		service.pageSize = 2;
 		service.write(feedEntry(1), feedEntry(2));
