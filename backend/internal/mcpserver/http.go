@@ -230,11 +230,6 @@ func (s *HTTPService) ForSideWithComputerUse(hostID, computerUseTarget string) (
 	return s.endpointFor(httpSideMACDomain, "/mcp/side/", hostID, computerUseTarget, false)
 }
 
-// ForSideWithOptions returns the loopback HTTP MCP endpoint URL and auth headers for a side host and opts.
-func (s *HTTPService) ForSideWithOptions(hostID string, opts EndpointOptions) (endpointURL string, headers map[string]string, ok bool) {
-	return s.endpointFor(httpSideMACDomain, "/mcp/side/", hostID, opts.ComputerUseTarget, opts.A2UI)
-}
-
 func (s *HTTPService) endpointFor(macDomain, pathPrefix, id, computerUseTarget string, a2ui bool) (endpointURL string, headers map[string]string, ok bool) {
 	trimmed := strings.TrimSpace(id)
 	target := strings.TrimSpace(computerUseTarget)
