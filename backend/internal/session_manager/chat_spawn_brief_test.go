@@ -21,13 +21,15 @@ import (
 func TestWorkerBriefNamesTheSessionThatStartedIt(t *testing.T) {
 	const brief = "Add the export.\n\n- one\n- two"
 	for _, tc := range []struct {
-		name       string
-		async      bool
-		caller     string // "" is a person: the app, or a shell outside a session
-		attributed bool
+		name            string
+		async           bool
+		caller          string // "" is a person: the app, or a shell outside a session
+		attributed      bool
+		differentParent bool
 	}{
 		{name: "spawn from a session", caller: "spawner", attributed: true},
 		{name: "background start from a session", async: true, caller: "spawner", attributed: true},
+		{name: "explicit parent differs from author", caller: "spawner", attributed: true, differentParent: true},
 		{name: "person", caller: ""},
 		{name: "person, background start", async: true, caller: ""},
 		{name: "caller this daemon does not know", caller: "elsewhere-1"},
@@ -81,9 +83,22 @@ func TestWorkerBriefNamesTheSessionThatStartedIt(t *testing.T) {
 			}
 			cfg := asyncChatSpawnConfig(brief)
 			cfg.Async = tc.async
+			if tc.differentParent {
+				parent, err := st.CreateSession(ctx, domain.SessionRecord{
+					ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex,
+					DisplayName: "Lineage parent", CreatedAt: now, UpdatedAt: now,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.ParentSessionID = parent.ID
+			}
 			rec, _, _, err := m.Spawn(request, cfg)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.differentParent && rec.ParentSessionID != cfg.ParentSessionID {
+				t.Fatalf("parent = %q, want %q", rec.ParentSessionID, cfg.ParentSessionID)
 			}
 
 			conversation, err := st.ConversationForSession(ctx, rec.ID)

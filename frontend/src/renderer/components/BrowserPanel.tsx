@@ -488,6 +488,7 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 		agentBrowserActivity,
 		browserRuntimeConnected = null,
 		browserRuntimeError,
+		openRefused,
 		takeBrowserControl = async () => undefined,
 		reconnectBrowserRuntime = async () => undefined,
 		devtoolsState = { viewId: "", open: false, activeTabId: "" },
@@ -1133,6 +1134,7 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 	const currentURLIsWeb = isWebLink(navState.url);
 	const isLoading = navState.isLoading;
 	const isBlankTabLoading = isLoading && navState.url === "" && !navState.error;
+	const panelError = navState.error || (openRefused ? t("browser.openRefused") : "");
 	const loadingTarget = displayNavUrl ? getDisplayUrl(displayNavUrl) : "";
 	const copyURLLabel = t(urlCopied ? "browser.urlCopied" : "browser.copyUrl");
 	const browserAddressBar = (
@@ -2065,7 +2067,7 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 						blank={navState.url === "" && !isBlankTabLoading}
 						fallback={
 							<div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-5 text-center text-xs text-muted-foreground">
-								{navState.error ? null : <RutoIllustration className="mb-3" scene="browser" size="panel" />}
+								{panelError ? null : <RutoIllustration className="mb-3" scene="browser" size="panel" />}
 								<p>{t("browser.emptyUrl")}</p>
 							</div>
 						}
@@ -2089,7 +2091,7 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 							</div>
 						</div>
 					) : null}
-					{navState.error ? (
+					{panelError ? (
 						<p
 							className={cn(
 								"absolute inset-x-2.5 bottom-2.5 m-0 border border-error/35 bg-error/8 px-2.5 py-2",
@@ -2097,7 +2099,7 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 							)}
 							data-testid="browser-preview-error"
 						>
-							{navState.error}
+							{panelError}
 						</p>
 					) : null}
 				</div>

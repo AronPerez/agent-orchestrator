@@ -20,6 +20,7 @@ import type {
 import type { BrowserProfileViewState } from "../../shared/browser-profiles";
 import { aoBridge } from "../lib/bridge";
 import { appI18n } from "../i18n";
+import { BROWSER_POLICY_UNKNOWN_MESSAGE } from "../../shared/browser-policy";
 import { hostLoopbackUrl } from "../lib/loopback";
 import { isMacPlatform } from "../lib/platform";
 import { subscribeBrowserOverlaySync } from "../lib/browser-overlay-sync";
@@ -137,6 +138,8 @@ export type BrowserViewModel = {
 	agentBrowserActivity: ObservedBrowserAgentActivity | null;
 	browserRuntimeConnected: boolean | null;
 	browserRuntimeError: SessionBrowserRuntimeState["error"];
+	/** The desktop refused to open this browser; reload tries again. */
+	openRefused: boolean;
 	takeBrowserControl: () => Promise<void>;
 	reconnectBrowserRuntime: () => Promise<void>;
 	destroy: () => void;
@@ -409,6 +412,10 @@ export function useBrowserView({
 	const runtimeSessionRef = useRef(sessionId);
 	runtimeSessionRef.current = sessionId;
 	const [stateSessionId, setStateSessionId] = useState(sessionId);
+	const [openRefused, setOpenRefused] = useState(false);
+	const openRefusedRef = useRef(false);
+	// Bumped to run the open below again after a refusal.
+	const [openAttempt, setOpenAttempt] = useState(0);
 	const slotNodeRef = useRef<HTMLDivElement | null>(null);
 	const viewIdRef = useRef("");
 	const viewInstanceIdRef = useRef<number | undefined>(undefined);
@@ -589,9 +596,37 @@ export function useBrowserView({
 		});
 	}, []);
 
+	const ensureView = useCallback(async () => {
+		try {
+			const state = await window.ao?.browser.ensure(sessionId, false);
+			// The open below adopts a view first opened elsewhere (a new tab, a link).
+			if (openRefusedRef.current && runtimeSessionRef.current === sessionId) {
+				openRefusedRef.current = false;
+				setOpenRefused(false);
+				setOpenAttempt((attempt) => attempt + 1);
+			}
+			return state;
+		} catch (error) {
+			if (!(error instanceof Error) || !error.message.includes(BROWSER_POLICY_UNKNOWN_MESSAGE)) throw error;
+			if (runtimeSessionRef.current !== sessionId) return undefined;
+			// A view remembered from before is gone: it is being opened afresh.
+			nativeViewBySession.delete(sessionId);
+			viewIdRef.current = "";
+			viewInstanceIdRef.current = undefined;
+			setViewId("");
+			setViewInstanceId(undefined);
+			setNavState(EMPTY_NAV_STATE);
+			openRefusedRef.current = true;
+			setOpenRefused(true);
+			return undefined;
+		}
+	}, [sessionId]);
+
 	useEffect(() => {
 		let disposed = false;
 		transientClosedRef.current = false;
+		openRefusedRef.current = false;
+		setOpenRefused(false);
 		// Preview revisions are scoped to a session. A native view survives session
 		// switches, so seed from the per-session consumed trigger to avoid
 		// reasserting previewUrl over manual navigation on switch-back.
@@ -664,7 +699,8 @@ export function useBrowserView({
 				viewIdRef.current = "";
 			};
 		}
-		void window.ao?.browser.ensure(sessionId, false).then(async (state) => {
+		void ensureView().then(async (state) => {
+			if (!state) return;
 			if (disposed) {
 				if (transient) {
 					window.ao?.browser.destroy(state.viewId);
@@ -690,7 +726,7 @@ export function useBrowserView({
 					closedTabsBySession.delete(sessionId);
 					nativeViewBySession.delete(sessionId);
 					setClosedTabs([]);
-					const fresh = await window.ao?.browser.ensure(sessionId, false);
+					const fresh = await ensureView();
 					if (!fresh || disposed) return;
 					activeState = fresh;
 					initialProfile = undefined;
@@ -766,7 +802,9 @@ export function useBrowserView({
 			if (viewIdRef.current === id) viewIdRef.current = "";
 		};
 	}, [
+		ensureView,
 		hasNativeBrowser,
+		openAttempt,
 		scheduleSettleMeasure,
 		sendHiddenBounds,
 		sessionId,
@@ -806,8 +844,8 @@ export function useBrowserView({
 		if (isRemoteOrCloudRef.current) {
 			pendingTemporaryCleanupSessions.add(sessionId);
 		}
-		void window.ao?.browser.ensure(sessionId, false).then(async (state) => {
-			if (cancelled || lifecycleRef.current.sessionId !== sessionId) return;
+		void ensureView().then(async (state) => {
+			if (!state || cancelled || lifecycleRef.current.sessionId !== sessionId) return;
 			const initialProfile = await window.ao?.browser.getProfile(state.viewId).catch(() => undefined);
 			if (cancelled || lifecycleRef.current.sessionId !== sessionId) return;
 			if (isRemoteOrCloudRef.current && initialProfile?.temporary) {
@@ -819,7 +857,7 @@ export function useBrowserView({
 				closedTabsBySession.delete(sessionId);
 				nativeViewBySession.delete(sessionId);
 				setClosedTabs([]);
-				const fresh = await window.ao?.browser.ensure(sessionId, false);
+				const fresh = await ensureView();
 				if (!fresh || cancelled || lifecycleRef.current.sessionId !== sessionId) return;
 				viewIdRef.current = fresh.viewId;
 				viewInstanceIdRef.current = fresh.instanceId;
@@ -1329,7 +1367,8 @@ export function useBrowserView({
 			if (!hasNativeBrowser || transientClosedRef.current) return false;
 			let viewId = viewIdRef.current;
 			if (!viewId) {
-				const ensured = await window.ao!.browser.ensure(sessionId, false);
+				const ensured = await ensureView();
+				if (!ensured) return false;
 				if (transientClosedRef.current) {
 					window.ao?.browser.destroy(ensured.viewId);
 					return false;
@@ -1375,7 +1414,8 @@ export function useBrowserView({
 			if (!hasNativeBrowser || transientClosedRef.current) return;
 			let id = viewIdRef.current;
 			if (!id) {
-				const ensured = await window.ao!.browser.ensure(sessionId, false);
+				const ensured = await ensureView();
+				if (!ensured) return;
 				if (transientClosedRef.current) {
 					window.ao?.browser.destroy(ensured.viewId);
 					return;
@@ -1809,7 +1849,12 @@ export function useBrowserView({
 	const modelAgentBrowserActivity = stateBelongsToSession ? agentBrowserActivity : null;
 	const goBack = useCallback(() => (hasNativeBrowser ? withView((id) => window.ao!.browser.goBack(id)) : Promise.resolve()), [hasNativeBrowser, withView]);
 	const goForward = useCallback(() => (hasNativeBrowser ? withView((id) => window.ao!.browser.goForward(id)) : Promise.resolve()), [hasNativeBrowser, withView]);
-	const reload = useCallback(() => (hasNativeBrowser ? withView((id) => window.ao!.browser.reload(id)) : Promise.resolve()), [hasNativeBrowser, withView]);
+	const reload = useCallback(() => {
+		if (!hasNativeBrowser) return Promise.resolve();
+		if (!openRefusedRef.current) return withView((id) => window.ao!.browser.reload(id));
+		setOpenAttempt((attempt) => attempt + 1);
+		return Promise.resolve();
+	}, [hasNativeBrowser, withView]);
 	const stop = useCallback(() => (hasNativeBrowser ? withView((id) => window.ao!.browser.stop(id)) : Promise.resolve()), [hasNativeBrowser, withView]);
 	const openDevTools = useCallback(() => runDevtools("open"), [runDevtools]);
 	const closeDevTools = useCallback(() => runDevtools("close"), [runDevtools]);
@@ -1854,6 +1899,7 @@ export function useBrowserView({
 			agentBrowserActivity: modelAgentBrowserActivity,
 			browserRuntimeConnected,
 			browserRuntimeError,
+			openRefused: stateBelongsToSession && openRefused,
 			takeBrowserControl,
 			reconnectBrowserRuntime,
 			destroy,
@@ -1867,7 +1913,7 @@ export function useBrowserView({
 			modelFindOpenRequest, findInPage, stopFindInPage, modelTabs, modelActiveTabId, modelTabNotice, selectTab,
 			closeTab, muteTab, openTab, openLink, reorderTabs, modelClosedTabs, reopenClosedTab, modelDevtoolsState,
 			modelProfileState, openDevTools, closeDevTools, setDevToolsPlacement, modelAgentBrowserActive,
-			modelAgentBrowserActivity, browserRuntimeConnected, browserRuntimeError, takeBrowserControl, reconnectBrowserRuntime, destroy, annotationMode, annotationState, setAnnotationMode, annotationAction,
+			modelAgentBrowserActivity, browserRuntimeConnected, browserRuntimeError, stateBelongsToSession, openRefused, takeBrowserControl, reconnectBrowserRuntime, destroy, annotationMode, annotationState, setAnnotationMode, annotationAction,
 		],
 	);
 }

@@ -189,13 +189,6 @@ describe("native runtime resources", () => {
 		await expect(hook(config, { platform: "darwin", arch: "arm64", outputPaths: [fixtureDir] })).rejects.toThrow("packaged cloudflared missing");
 	});
 
-	it.each(["darwin", "linux"] as const)("bundles tmux on %s", (platform) => {
-		expect(extraResourcesForPlatform(platform)).toContain("tmux");
-	});
-
-	it("does not bundle tmux on Windows", () => {
-		expect(extraResourcesForPlatform("win32")).not.toContain("tmux");
-	});
 });
 
 type MacSignOptions = {

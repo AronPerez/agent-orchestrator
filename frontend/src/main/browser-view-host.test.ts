@@ -19,6 +19,7 @@ import {
 	shouldHandleAppShortcutInBrowserContext,
 } from "./browser-view-host";
 import { browserProfilePartition, type BrowserProfile } from "../shared/browser-profiles";
+import { createProjectBrowserTemporaryLookup } from "./browser-project-policy";
 import type { BrowserProfileStore } from "./browser-profile-store";
 import type { BrowserHistoryStore } from "./browser-history-store";
 import {
@@ -2911,6 +2912,76 @@ describe("browser profile partitions and replacement", () => {
 		expect(bindings["worker-1"]).toBeUndefined();
 	});
 
+	describe("while the session's browser policy is unknown", () => {
+		const local = "worker-1";
+		const remote = remoteBrowserSessionId("h_box", "worker-1");
+		// How each outage looks to the lookup until the daemon or host is back.
+		const outages = {
+			"a daemon still starting after the timeout": { sessionId: local, port: false, host: true, answer: true },
+			"two failed lookups": { sessionId: local, port: true, host: true, answer: false },
+			"a remote host that is not connected": { sessionId: remote, port: true, host: false, answer: true },
+			"a remote host that does not answer": { sessionId: remote, port: true, host: true, answer: false },
+		};
+		const cases = Object.keys(outages).flatMap((name) => [true, false].map((temporaryFlag) => ({ name: name as keyof typeof outages, temporaryFlag })));
+
+		it.each(cases)("opens no browser after $name (--temporary-browser: $temporaryFlag), then opens the right one", async ({ name, temporaryFlag }) => {
+			const outage = outages[name];
+			let down = true;
+			const lookup = createProjectBrowserTemporaryLookup({
+				daemonPort: () => (down && !outage.port ? undefined : 4321),
+				hostApi: () => (down && !outage.host ? undefined : { url: "http://127.0.0.1:5000/token" }),
+				readyTimeoutMs: 5,
+				readyPollMs: 1,
+				retryDelayMs: 1,
+				log: vi.fn(),
+				fetch: (async (url: string) => {
+					if (down && !outage.answer) return new Response("{}", { status: 502 });
+					return new Response(JSON.stringify(url.includes("/sessions/")
+						? { session: { projectId: "p", browserTemporary: temporaryFlag } }
+						: { status: "ok", project: { config: {} } }));
+				}) as unknown as typeof fetch,
+			});
+			const prepare = vi.fn();
+			const { host, invoke, constructorOptions } = setupTabHost(
+				fakeBrowserProfileStore(profile, {}, profile.id), false, undefined, undefined, undefined,
+				{ isProjectBrowserTemporary: lookup }, prepare,
+			);
+			const refused = {
+				code: "BROWSER_TARGET_UNAVAILABLE",
+				message: "Could not read this session's browser setting, so no browser was opened. Retry once Orchestrator or the remote host is connected.",
+			};
+
+			await expect(invoke("browser:ensure", outage.sessionId)).rejects.toMatchObject(refused);
+			await expect(host.execute(outage.sessionId, "tab-new")).rejects.toMatchObject(refused);
+			await expect(host.execute(outage.sessionId, "profile")).rejects.toMatchObject(refused);
+			expect(constructorOptions).toHaveLength(0);
+			expect(prepare).not.toHaveBeenCalled();
+
+			down = false;
+			await invoke("browser:ensure", outage.sessionId);
+			const partition = constructorOptions[0]!.webPreferences.partition;
+			if (temporaryFlag) expect(partition).toMatch(/^persist:ao-browser-temporary-/);
+			else expect(partition?.startsWith(browserProfilePartition(profile.id))).toBe(true);
+
+			// An earlier answer does not stand in for one that cannot be read now.
+			await host.execute(outage.sessionId, "__destroy-session", { force: true });
+			down = true;
+			const opened = constructorOptions.length;
+			await expect(invoke("browser:ensure", outage.sessionId)).rejects.toMatchObject(refused);
+			expect(constructorOptions).toHaveLength(opened);
+		});
+
+		it("still opens the profile the person picked for the session", async () => {
+			const lookup = vi.fn(async (): Promise<boolean> => { throw new Error("unreachable"); });
+			const { invoke, constructorOptions } = setupTabHost(
+				fakeBrowserProfileStore(profile, { "worker-1": profile.id }), false, undefined, undefined, undefined,
+				{ isProjectBrowserTemporary: lookup },
+			);
+			await invoke("browser:ensure", "worker-1");
+			expect(constructorOptions[0]!.webPreferences.partition).toBe(browserProfilePartition(profile.id));
+		});
+	});
+
 	describe("while the project lookup is pending", () => {
 		const heldLookup = () => {
 			let release!: (temporary: boolean) => void;
@@ -2964,14 +3035,14 @@ describe("browser profile partitions and replacement", () => {
 		});
 	});
 
-	it("falls back to the default profile when the project lookup fails", async () => {
-		const { host, invoke } = setupTabHost(
+	it("opens no browser when the project lookup itself throws", async () => {
+		const { invoke, constructorOptions } = setupTabHost(
 			fakeBrowserProfileStore(profile, {}, profile.id),
 			false, undefined, undefined, undefined,
 			{ isProjectBrowserTemporary: async () => { throw new Error("daemon down"); } },
 		);
-		const ensured = (await invoke("browser:ensure", "worker-1")) as BrowserNavState;
-		expect(host.getProfileState(ensured.viewId)).toMatchObject({ profileId: profile.id, temporary: false });
+		await expect(invoke("browser:ensure", "worker-1")).rejects.toMatchObject({ code: "BROWSER_TARGET_UNAVAILABLE" });
+		expect(constructorOptions).toHaveLength(0);
 	});
 
 	it("keeps a session explicitly switched to Temporary out of the default profile, even across reconstruction", async () => {
@@ -5147,6 +5218,178 @@ describe("agent browser runtime", () => {
 
 		expect(preventDefault).toHaveBeenCalledOnce();
 		expect(openSessionLink).not.toHaveBeenCalled();
+	});
+
+	it("routes ao:// session links from anchor clicks, redirects, and window.open buttons while keeping HTTP(S) and rejecting invalid custom URLs", async () => {
+		const openSessionLink = vi.fn();
+		const { emit, invoke, sent, views } = setupTabHost(undefined, false, undefined, undefined, undefined, { openSessionLink });
+		const { viewId } = (await invoke("browser:ensure", "sess-1")) as { viewId: string };
+		await invoke("browser:navigate", { viewId, url: "http://127.0.0.1:4321/" });
+		emit("browser:setBounds", { viewId, revision: 1, rect: { x: 0, y: 0, width: 400, height: 300 }, visible: true });
+
+		const view = views.find((candidate) => candidate.listeners.has("will-navigate"))!;
+		const willNavigate = view.listeners.get("will-navigate") as (event: { preventDefault(): void }, url: string) => void;
+		const willRedirect = view.listeners.get("will-redirect") as (event: { preventDefault(): void }, url: string) => void;
+		const navErrors = () => sent.filter(({ channel, payload }) => channel === "browser:navState" && (payload as BrowserNavState).error);
+
+		const anchorPrevent = vi.fn();
+		willNavigate({ preventDefault: anchorPrevent }, "ao://sessions/proj-1/sess-2");
+		expect(anchorPrevent).toHaveBeenCalledOnce();
+		expect(openSessionLink.mock.calls).toEqual([["ao-app://sessions/proj-1/sess-2"]]);
+
+		const redirectPrevent = vi.fn();
+		willRedirect({ preventDefault: redirectPrevent }, "AO://Sessions/proj-1/sess-3/");
+		expect(redirectPrevent).toHaveBeenCalledOnce();
+		expect(openSessionLink.mock.calls).toEqual([
+			["ao-app://sessions/proj-1/sess-2"],
+			["ao-app://sessions/proj-1/sess-3"],
+		]);
+
+		expect(view.webContents.openWindow("ao://sessions/proj-1/sess-4")).toBeNull();
+		expect(openSessionLink.mock.calls).toEqual([
+			["ao-app://sessions/proj-1/sess-2"],
+			["ao-app://sessions/proj-1/sess-3"],
+			["ao-app://sessions/proj-1/sess-4"],
+		]);
+		expect(navErrors()).toEqual([]);
+
+		for (const badURL of [
+			"ao://sessions",
+			"ao://sessions/proj-1",
+			"ao://settings/general",
+			"ao://sessions/proj-1/sess-2?extra=1",
+			"javascript:void(0)",
+		]) {
+			const prevent = vi.fn();
+			willNavigate({ preventDefault: prevent }, badURL);
+			expect(prevent).toHaveBeenCalledOnce();
+			expect(view.webContents.openWindow(badURL)).toBeNull();
+		}
+		expect(openSessionLink).toHaveBeenCalledTimes(3);
+		expect(navErrors().length).toBeGreaterThan(0);
+
+		const httpPrevent = vi.fn();
+		willNavigate({ preventDefault: httpPrevent }, "http://127.0.0.1:4321/next");
+		expect(httpPrevent).not.toHaveBeenCalled();
+		expect(view.webContents.openWindow("https://example.com/docs")).not.toBeNull();
+	});
+
+	it.each(["hide", "switch-tab", "navigate"] as const)("drops a popup ao:// session link when the page %s while activation is pending", async (change) => {
+		const openSessionLink = vi.fn();
+		const url = "https://orchestrator.inc/open/session/proj-1/sess-2";
+		const fire = (event: string, ...args: unknown[]) =>
+			(views[0]!.listeners.get(event) as unknown as (...args: unknown[]) => void)(...args);
+		const load = () => {
+			fire("did-start-navigation", { isMainFrame: true, initiator: null }, url);
+			fire("did-navigate", {}, url);
+		};
+		const { emit, host, invoke, runtime, views } = setupTabHost(undefined, false, async (_view, loaded) => {
+			if (loaded === url) load();
+		}, undefined, undefined, { openSessionLink });
+		const { viewId } = (await invoke("browser:ensure", "sess-1")) as { viewId: string };
+		emit("browser:setBounds", { viewId, revision: 1, rect: { x: 0, y: 0, width: 400, height: 300 }, visible: true });
+
+		const runAction = runtime.runAction as unknown as ReturnType<typeof vi.fn>;
+		const original = runAction.getMockImplementation()! as (...args: unknown[]) => Promise<unknown>;
+		runAction.mockImplementation(async (...call: unknown[]) => {
+			if (call[1] === "snapshot") load();
+			return original(...call);
+		});
+		await host.execute("sess-1", "snapshot");
+
+		let resolveActivation!: (value: boolean) => void;
+		views[0]!.webContents.executeJavaScript.mockImplementationOnce(
+			() => new Promise<boolean>((resolve) => { resolveActivation = resolve; }),
+		);
+		expect(views[0]!.webContents.openWindow("ao://sessions/proj-1/sess-2")).toBeNull();
+
+		if (change === "hide") {
+			emit("browser:setBounds", { viewId, revision: 2, rect: { x: 0, y: 0, width: 400, height: 300 }, visible: false });
+		} else if (change === "switch-tab") {
+			await invoke("browser:openTab", { viewId });
+		} else {
+			load();
+		}
+
+		resolveActivation(true);
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(openSessionLink).not.toHaveBeenCalled();
+	});
+
+	it("hands a shared artifact's link to the app only after a person's click in the tab on screen", async () => {
+		const openSessionLink = vi.fn();
+		const { emit, host, invoke, runtime, shellFocus, views } = setupTabHost(undefined, false, undefined, undefined, undefined, { openSessionLink });
+		const { viewId } = (await invoke("browser:ensure", "sess-1")) as { viewId: string };
+		await invoke("browser:navigate", { viewId, url: "https://orchestrator.inc/artifact/abc123" });
+		const { listeners } = views.find((view) => view.listeners.has("will-navigate"))!;
+		const fire = (event: string, ...args: unknown[]) => (listeners.get(event) as unknown as (...args: unknown[]) => void)(...args);
+		const input = (type: string, key?: string) => fire("input-event", {}, { type, key });
+		const appLink = (page: string) => `ao-app://shared-artifact?${new URLSearchParams({ url: page })}`;
+		const artifact = appLink("https://orchestrator.inc/artifact/abc123");
+		const follow = (url: string, event = "will-navigate") => {
+			const preventDefault = vi.fn();
+			fire(event, { preventDefault }, url);
+			expect(preventDefault).toHaveBeenCalled();
+		};
+		const now = vi.spyOn(performance, "now").mockReturnValue(10_000);
+		try {
+			input("mouseUp");
+			follow(artifact);
+			expect(openSessionLink).not.toHaveBeenCalled();
+			emit("browser:setBounds", { viewId, revision: 1, rect: { x: 0, y: 0, width: 400, height: 300 }, visible: true });
+
+			now.mockReturnValue(20_000);
+			input("mouseMove");
+			follow(artifact);
+			expect(openSessionLink).not.toHaveBeenCalled();
+
+			input("mouseUp");
+			for (const refused of [
+				appLink("https://example.com/artifact/abc123"),
+				appLink("https://orchestrator.inc/download"),
+				`${artifact}&next=1`,
+				"ao-app://callback?code=1",
+			]) follow(refused);
+			expect(openSessionLink).not.toHaveBeenCalled();
+
+			shellFocus.mockClear();
+			follow(artifact);
+			expect(openSessionLink.mock.calls).toEqual([[artifact]]);
+			expect(shellFocus).toHaveBeenCalledOnce();
+			follow(artifact);
+			expect(openSessionLink).toHaveBeenCalledOnce();
+
+			input("mouseUp");
+			fire("did-navigate");
+			follow(artifact);
+			input("rawKeyDown", "a");
+			follow(artifact);
+			input("keyUp", "Enter");
+			follow(artifact);
+			expect(openSessionLink).toHaveBeenCalledOnce();
+
+			input("rawKeyDown", "Enter");
+			follow(artifact, "will-redirect");
+			expect(openSessionLink).toHaveBeenCalledOnce();
+			follow(artifact);
+			expect(openSessionLink).toHaveBeenCalledTimes(2);
+
+			now.mockReturnValue(30_000);
+			const runAction = runtime.runAction as unknown as ReturnType<typeof vi.fn>;
+			const original = runAction.getMockImplementation()! as (...args: unknown[]) => Promise<unknown>;
+			runAction.mockImplementation(async (...call: unknown[]) => {
+				if (call[1] === "snapshot") {
+					input("mouseUp");
+					follow(artifact);
+				}
+				return original(...call);
+			});
+			await host.execute("sess-1", "snapshot");
+			follow(artifact);
+			expect(openSessionLink).toHaveBeenCalledTimes(2);
+		} finally {
+			now.mockRestore();
+		}
 	});
 
 	it("keeps the panel's address bar on the person's tab while the agent's new tab loads behind it", async () => {

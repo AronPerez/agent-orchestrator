@@ -464,7 +464,7 @@ jobs:
       - name: Build headless host package
         run: |
           npm run build:daemon
-          npm run build:tmux
+          npm run build:tmux --if-present
           npm run build:acp-runtime
           npm run build:host
       - name: Smoke-test headless host package

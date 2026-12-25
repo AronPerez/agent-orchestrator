@@ -115,21 +115,14 @@ func (styledOutputOnly) GetStyledOutput(context.Context, ports.RuntimeHandle, in
 	return "history and screen", nil
 }
 
-type styledOutputAndViewport struct{ styledOutputOnly }
-
-func (styledOutputAndViewport) GetStyledViewport(context.Context, ports.RuntimeHandle, int) (string, error) {
-	return "screen only", nil
-}
-
-func TestCurrentStyledScreenPrefersViewport(t *testing.T) {
+func TestCurrentStyledScreen(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		runtime any
 		want    string
 		ok      bool
 	}{
-		{name: "viewport", runtime: styledOutputAndViewport{}, want: "screen only", ok: true},
-		{name: "styled output fallback", runtime: styledOutputOnly{}, want: "history and screen", ok: true},
+		{name: "styled output", runtime: styledOutputOnly{}, want: "history and screen", ok: true},
 		{name: "neither", runtime: struct{}{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

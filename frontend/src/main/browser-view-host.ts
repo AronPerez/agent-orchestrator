@@ -30,6 +30,7 @@ import {
   type BrowserProfileUsage,
   type BrowserProfileViewState,
 } from "../shared/browser-profiles";
+import { BROWSER_POLICY_UNKNOWN_MESSAGE } from "../shared/browser-policy";
 import { attachAppShortcuts } from "./app-shortcuts";
 import {
   agentCommandStarted,
@@ -68,6 +69,8 @@ import {
   DEFAULT_AGENT_IDLE_RELEASE_MS,
   DEFAULT_AGENT_TAB_PRIME_MS,
   DEFAULT_ENTRY_READY_TIMEOUT_MS,
+  isLinkInput,
+  LINK_INPUT_WINDOW_MS,
   DEFAULT_NATIVE_DEVTOOLS_PLACEMENT,
   MAX_BROWSER_SIGNAL_BYTES,
   MAX_BROWSER_SIGNALS,
@@ -746,12 +749,34 @@ export function createBrowserViewHost(
       });
     });
     let loadedByAgent = false;
+    const canOpenSessionLink = () =>
+      isCurrentEntry() &&
+      !session.profileReplacing &&
+      session.visible &&
+      session.activeTabId === entry.tabId &&
+      !agentActiveHere();
     const openSessionLink = async (url: string): Promise<void> => {
+      if (!canOpenSessionLink()) return;
+      if (loadedByAgent) {
+        const documentGeneration = entry.documentGeneration;
+        const activated = await view.webContents
+          .executeJavaScript("navigator.userActivation.hasBeenActive")
+          .catch(() => false);
+        if (!activated || !canOpenSessionLink() || entry.documentGeneration !== documentGeneration) return;
+      }
+      options.openSessionLink?.(url);
+    };
+    let lastUserInputAt = -Infinity;
+    const openArtifactLink = (url: string): void => {
       if (!session.visible || session.activeTabId !== entry.tabId || agentActiveHere()) return;
-      if (loadedByAgent && !(await view.webContents.executeJavaScript("navigator.userActivation.hasBeenActive").catch(() => false))) return;
+      if (performance.now() - lastUserInputAt > LINK_INPUT_WINDOW_MS) return;
+      lastUserInputAt = -Infinity;
+      // The page offers a download unless it loses focus soon after the click.
+      shellWebContents.focus();
       options.openSessionLink?.(url);
     };
     view.webContents.on("did-navigate", () => {
+      lastUserInputAt = -Infinity;
       if (entry.agentTab !== undefined) return;
       const { inFlight } = navigationUsage;
       loadedByAgent = inFlight === "agent" || (inFlight === "none" && session.previewTabId === entry.tabId);
@@ -806,6 +831,7 @@ export function createBrowserViewHost(
       entry,
       () => isCurrentEntry() && !session.profileReplacing,
       (url) => void openSessionLink(url),
+      openArtifactLink,
       webPreferences,
       (windowOptions, details) => {
         const popupPendingUrl =
@@ -977,6 +1003,7 @@ export function createBrowserViewHost(
       (id) => shellWebContents.send(APP_SHORTCUT_PRESSED_CHANNEL, id),
     );
     view.webContents.on("input-event", (_event, input) => {
+      if (isLinkInput(input) && !agentActiveHere()) lastUserInputAt = performance.now();
       if (
         !isCurrentEntry() ||
         !session.agentPreserveShellFocus ||
@@ -1115,12 +1142,15 @@ export function createBrowserViewHost(
 
   // Refreshes the project's Temporary policy for a session with no live browser
   // and no choice of its own; a live browser keeps the profile it opened with.
+  // While the policy cannot be read, no browser is opened for the session.
   const resolveProjectTemporary = async (sessionId: string): Promise<void> => {
     const lookup = options.isProjectBrowserTemporary;
     if (!lookup || viewIdsBySessionId.has(sessionId)) return;
     if (options.browserProfileStore?.getSessionProfileId(sessionId) !== undefined) return;
-    const temporary = await lookup(sessionId).catch(() => false);
+    const temporary = await lookup(sessionId).catch(() => undefined);
     if (viewIdsBySessionId.has(sessionId)) return;
+    if (temporary === undefined)
+      throw browserError("BROWSER_TARGET_UNAVAILABLE", BROWSER_POLICY_UNKNOWN_MESSAGE);
     if (temporary) projectTemporarySessionIds.add(sessionId);
     else projectTemporarySessionIds.delete(sessionId);
   };

@@ -10,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/runtime/runtimeselect"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe/trackerintake"
@@ -153,7 +155,7 @@ func TestTicketHandledChatStopGuardsTeardown(t *testing.T) {
 			case "CommitTransfer":
 				_, err = m.CommitTransfer(ctx, rec.ID, transferID, dest)
 			case "keepWorkspace":
-				_, err = m.kill(ctx, rec.ID, keepWorkspace)
+				_, err = m.kill(ctx, rec.ID, keepWorkspace, nil)
 			}
 			if !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
 				t.Errorf("unconfirmed Chat stop did not refuse teardown: %v", err)
@@ -1483,7 +1485,7 @@ func TestTicketReleaseOrderingMissingChatAdapterIsNotStopped(t *testing.T) {
 }
 
 func TestTicketReleaseOrderingExplicitResumeBoundary(t *testing.T) {
-	for _, variant := range []string{"in place", "implicit restore", "no restarter", "unsafe restarter", "unknown", "replacement", "intent", "extra handle", "failed", "occupancy changed"} {
+	for _, variant := range []string{"in place", "implicit restore", "no restarter", "selected terminal host", "unsafe restarter", "unknown", "replacement", "intent", "extra handle", "failed", "occupancy changed"} {
 		t.Run(variant, func(t *testing.T) {
 			ctx := context.Background()
 			st := newFakeStore()
@@ -1519,6 +1521,9 @@ func TestTicketReleaseOrderingExplicitResumeBoundary(t *testing.T) {
 			if variant == "no restarter" {
 				rt = base
 			}
+			if variant == "selected terminal host" {
+				rt = runtimeselect.New(filepath.Join(t.TempDir(), "running.json"))
+			}
 			if variant == "unsafe restarter" {
 				rt = &unsafeTicketRestart{fakeRestartRuntime: restart}
 			}
@@ -1527,17 +1532,26 @@ func TestTicketReleaseOrderingExplicitResumeBoundary(t *testing.T) {
 			}
 			ws := &fakeWorkspace{}
 			m := New(Deps{Runtime: rt, Store: st, Workspace: ws, Agents: singleAgent{agent: &recordingAgent{}}, Messenger: &fakeMessenger{}, Lifecycle: &fakeLCM{store: st}, LookPath: func(string) (string, error) { return "/bin/true", nil }})
+			var resumeErr error
 			if variant == "implicit restore" {
-				_, _ = m.RestoreWithMode(ctx, id)
+				_, resumeErr = m.RestoreWithMode(ctx, id)
 			} else {
-				_, _ = m.ResumeAgentWithMode(ctx, id)
+				_, resumeErr = m.ResumeAgentWithMode(ctx, id)
+				if variant == "selected terminal host" {
+					if resumeErr == nil || !strings.Contains(resumeErr.Error(), "requires an in-place runtime restarter") {
+						t.Fatalf("ResumeAgentWithMode error = %v", resumeErr)
+					}
+					if !reflect.DeepEqual(st.sessions[id], rec) || !reflect.DeepEqual(st.trackerIntakeRecovery[id], r) {
+						t.Fatal("unsupported Resume changed the session or pending claim")
+					}
+				}
 			}
 			want := 0
 			if variant == "in place" {
 				want = 1
 			}
 			if restart.restarted != want || base.destroyed != 0 || base.created != 0 {
-				t.Errorf("restart=%d want=%d destroy/create=%d/%d", restart.restarted, want, base.destroyed, base.created)
+				t.Errorf("restart=%d want=%d destroy/create=%d/%d error=%v", restart.restarted, want, base.destroyed, base.created, resumeErr)
 			}
 			if variant != "in place" && ws.destroyed != 0 {
 				t.Error("refused operation destroyed workspace")
@@ -1547,6 +1561,22 @@ func TestTicketReleaseOrderingExplicitResumeBoundary(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (r *fakeRestartRuntime) Restart(_ context.Context, handle ports.RuntimeHandle, cfg ports.RuntimeConfig) (ports.RuntimeHandle, error) {
+	if r.onRestart != nil {
+		r.onRestart()
+	}
+	r.restarted++
+	r.lastCfg = cfg
+	if r.restartErr != nil {
+		return ports.RuntimeHandle{}, r.restartErr
+	}
+	if r.aliveByHandle == nil {
+		r.aliveByHandle = map[string]bool{}
+	}
+	r.aliveByHandle[handle.ID] = true
+	return handle, nil
 }
 
 type unsafeTicketRestart struct{ *fakeRestartRuntime }
