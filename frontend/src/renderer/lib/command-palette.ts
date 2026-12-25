@@ -49,7 +49,9 @@ export type CommandGroupId =
 	/** The person's artifacts, by name; listed only while searching. */
 	| "artifacts"
 	/** Session-text matches from the local search index. */
-	| "search";
+	| "search"
+	/** Recorded swarms, as the service finds them. */
+	| "swarms";
 
 export type NavigateTarget =
 	| { to: "/" }
@@ -177,6 +179,8 @@ export type CommandItem = {
 	shortcut?: AppShortcutId;
 	/** A menu entry's own icon, drawn in place of the group's. */
 	icon?: ReactNode;
+	/** A state drawn at the end of the row, with its own icon and colour. */
+	trailing?: ReactNode;
 	/** A choice's current state: a check, or its value at the end of the row. */
 	checked?: boolean;
 	state?: string;
@@ -214,6 +218,7 @@ const commandGroupLabelKeys: Record<CommandGroupId, MessageKey> = {
 	// The palette draws this heading as the session itself.
 	session: "command.sessionFallback",
 	search: "command.sessionText",
+	swarms: "swarms.title",
 	current: "command.group.current",
 	attention: "command.group.attention",
 	files: "command.group.files",

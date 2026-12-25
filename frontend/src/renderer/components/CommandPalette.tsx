@@ -52,6 +52,8 @@ import { iconForCommand } from "../lib/command-palette-icons";
 import { pickerArtifacts, rankArtifacts, searchArtifacts, type PickerArtifact } from "../lib/artifact-picker";
 import { readOpenedArtifacts } from "../lib/opened-artifacts";
 import { useAllArtifacts } from "../hooks/useAllArtifacts";
+import { useSwarmListStore } from "./swarms/swarm-list-store";
+import { useSwarmPaletteItems } from "./swarms/useSwarmPaletteItems";
 import { useArtifactsViewStore } from "../stores/artifacts-view-store";
 import { artifactFileIcon } from "./artifact-file-icon";
 import { startProblemReport } from "../lib/report-problem";
@@ -832,6 +834,15 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		return sessionRowsStale ? items.map((item) => ({ ...item, disabled: true })) : items;
 	}, [sessionSearchHits, query, sessionSearchSettled, sessionRowsStale, t, workspaces, remoteWorkspaceQuery.data]);
 
+	const swarmItems = useSwarmPaletteItems({ enabled: isOpen && view.mode === "root", query });
+	// Back from a swarm's page, the search opens with the words that found it.
+	const seededQuery = useSwarmListStore((state) => state.paletteQuery);
+	useEffect(() => {
+		if (!isOpen || seededQuery === undefined) return;
+		setQuery(seededQuery);
+		useSwarmListStore.setState({ paletteQuery: undefined });
+	}, [isOpen, seededQuery]);
+
 	const groups = useMemo(() => {
 		if (view.mode === "session-actions") {
 			return [{ id: "actions", label: "", items: filterCommands(sessionActionItems, query) }];
@@ -870,12 +881,15 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		const searchRows = recents
 			? sessionSearchItems.filter((item) => item.action?.kind !== "open-search-result" || !listed.has(item.action.sessionId)).slice(0, PALETTE_RECENTS_LIMIT)
 			: sessionSearchItems;
-		if (searchRows.length === 0) return commandGroups;
-		const searchGroup = { id: "search" as const, label: recents ? t("command.recentSessions") : t("command.sessionText"), items: searchRows };
-		if (recents) return [...commandGroups, searchGroup];
+		// Swarms follow the commands and lead the past sessions; recents of both sit last.
+		const found = [
+			...(swarmItems.length > 0 ? [{ id: "swarms" as const, label: t(query.trim() === "" ? "swarms.recent" : "swarms.title"), items: swarmItems }] : []),
+			...(searchRows.length > 0 ? [{ id: "search" as const, label: recents ? t("command.recentSessions") : t("command.sessionText"), items: searchRows }] : []),
+		];
+		if (recents) return [...commandGroups, ...found];
 		const at = commandGroups.findIndex((group) => isSearchGroup(group.id as CommandItemModel["group"]));
-		return at === -1 ? [...commandGroups, searchGroup] : [...commandGroups.slice(0, at), searchGroup, ...commandGroups.slice(at)];
-	}, [view.mode, rootItems, rootContextItems, artifactItems, currentSession, sessionActionItems, fileSessionItems, menuViewItems, fileItems, contentItems, chatItems, sessionSearchItems, normalizedSessionQuery, query, normalizedFileQuery, orchestrators, t, i18n.resolvedLanguage]);
+		return at === -1 ? [...commandGroups, ...found] : [...commandGroups.slice(0, at), ...found, ...commandGroups.slice(at)];
+	}, [view.mode, rootItems, rootContextItems, artifactItems, currentSession, sessionActionItems, fileSessionItems, menuViewItems, fileItems, contentItems, chatItems, sessionSearchItems, swarmItems, normalizedSessionQuery, query, normalizedFileQuery, orchestrators, t, i18n.resolvedLanguage]);
 
 	const visibleItems = useMemo(() => groups.flatMap((group) => group.items), [groups]);
 	// Rows a search found for an earlier query stay visible while the next one
@@ -1844,6 +1858,7 @@ function PaletteRow({
 					{formatTimeTerse(item.lastInteractionAt)}
 				</time>
 			) : null}
+			{item.trailing}
 			{pending ? (
 				<Loader2 className="size-icon-sm animate-spin" aria-hidden="true" />
 			) : item.disabled && item.disabledReason ? (

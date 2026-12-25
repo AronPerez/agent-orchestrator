@@ -49,7 +49,7 @@ import { goalNeedsTimeLimit, useNewTaskGoalStore, workerGoal, type NewTaskGoalDr
 import { useUiStore } from "../stores/ui-store";
 import { BareTopbarDragStrip } from "./BareTopbarDragStrip";
 import { CloudMark } from "./CloudMark";
-import { HomeRecents, useOpenOrchestratorShortcut } from "./HomeRecents";
+import { HomeLists, useOpenOrchestratorShortcut } from "./HomeRecents";
 import { ProjectIcon } from "./ProjectIcon";
 import { NewTaskGoalFields } from "./NewTaskGoalFields";
 import { useNewTaskSwarm } from "./swarm/NewTaskSwarm";
@@ -997,7 +997,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 						/>
 					</>
 				)}
-				draftNotice={home ? <>{notice}{frozen || report ? null : <HomeRecents />}</> : notice}
+				draftNotice={home ? <>{notice}{frozen || report ? null : <HomeLists />}</> : notice}
 			/>
 			</SwarmBoxContext.Provider>
 			{/* Try Cloud for someone who only works locally: one quiet line at the bottom

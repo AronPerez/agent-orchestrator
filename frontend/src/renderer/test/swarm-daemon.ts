@@ -64,10 +64,17 @@ export const swarmSends = (daemon: SwarmDaemon) => daemon.calls.filter((call) =>
 
 type Options = { params?: { path?: { sessionId?: string; swarmId?: string; prNumber?: number }; query?: { clientMessageId?: string; sessionId?: string; state?: string; cursor?: string; q?: string; limit?: number } }; body?: Record<string, unknown>; signal?: AbortSignal };
 
+/** Where the service looks for a search's words. */
+const searched = (swarm: Swarm) => [
+	swarm.goal,
+	swarm.result,
+	...(swarm.workers ?? []).flatMap((worker) => [worker.name, ...(worker.files ?? []), ...(worker.pullRequests ?? []).map((pull) => pull.title)]),
+];
+
 /** The recorded list, newest first, filtered and paged as the service does it. */
 function swarmList(daemon: SwarmDaemon, { state, q = "", limit = 50, cursor = "" }: NonNullable<NonNullable<Options["params"]>["query"]>) {
 	const found = daemon.swarms
-		.filter((swarm) => (!state || swarm.state === state) && (!q || swarm.goal.toLowerCase().includes(q.toLowerCase())))
+		.filter((swarm) => (!state || swarm.state === state) && (!q || searched(swarm).some((text) => text?.toLowerCase().includes(q.toLowerCase()))))
 		.sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
 	if (daemon.recordRoute === "no-count") return { data: { swarms: daemon.swarms }, response: { status: 200 } };
 	const from = Number(cursor || 0);

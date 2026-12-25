@@ -103,6 +103,8 @@ export type SwarmList = {
 	/** How many ended ones match, read or not. */
 	endedTotal: number;
 	isPending: boolean;
+	/** These rows answer an earlier filter or search; the new ones are on their way. */
+	stale: boolean;
 	/** Nothing could be read at all. */
 	failed: boolean;
 	retry: () => void;
@@ -113,11 +115,14 @@ export function useSwarmList({
 	search,
 	everything,
 	projectName,
+	enabled = true,
 }: {
 	filter: SwarmFilter;
 	search: string;
 	everything: boolean;
 	projectName: (swarm: Swarm, hostId: HostId | undefined) => string;
+	/** False reads nothing, for a surface that is not showing. */
+	enabled?: boolean;
 }): SwarmList {
 	const queryClient = useQueryClient();
 	const q = useSettled(search.trim());
@@ -128,7 +133,7 @@ export function useSwarmList({
 	const options = (state: "all" | ReadState, all: boolean, host: { hostId?: HostId; connected: boolean }, wanted: boolean) => ({
 		queryKey: listKey(host.hostId, state, q, all),
 		queryFn: () => readHostSwarms(host.hostId, { state: state === "all" ? undefined : state, q: q || undefined }, all),
-		enabled: wanted && host.connected,
+		enabled: enabled && wanted && host.connected,
 		retry: false,
 		gcTime: KEEP_MS,
 		refetchInterval: ({ state: { data } }: { state: { data?: HostSwarms } }) =>
@@ -182,8 +187,10 @@ export function useSwarmList({
 	const [shown, setShown] = useState(next);
 	if (!isPending && shown !== next) setShown(next);
 
+	const stale = isPending && shown.open.length + shown.ended.length > 0;
 	return {
-		...(isPending && shown.open.length + shown.ended.length > 0 ? shown : next),
+		...(stale ? shown : next),
+		stale,
 		isPending,
 		failed,
 		retry: () => queries.forEach((query) => void query.refetch()),

@@ -5,6 +5,7 @@ import { swarmEntryKey, useActiveRepeat, useSwarmRecord, useSwarmSessions, type 
 import { LOCAL_HOST, sessionUiKey, type HostId } from "../../lib/hosts";
 import { sessionNavigateTarget } from "../../lib/navigate-to-session";
 import { requestSessionChat } from "../../lib/session-search-reveal";
+import { useUiStore } from "../../stores/ui-store";
 import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
 import { ArrowRight, Bot, ChevronLeft, MessagesSquare } from "../app-icons";
 import { ChatMarkdown } from "../chat/ChatMarkdown";
@@ -27,16 +28,22 @@ export function SwarmRecordView({ swarmId, hostId }: { swarmId: string; hostId?:
 	const navigate = useNavigate();
 	const record = useSwarmRecord(swarmId, hostId);
 
-	// Opened from the list, Back returns to it as it was left.
+	// Opened from a row, Back returns to where that row is, as it was left.
+	const { openedKey, openedFrom, openedSearch } = useSwarmListStore.getState();
+	const opened = openedKey === swarmEntryKey(swarmId, hostId);
+	const from = opened ? openedFrom : "list";
+	const origin = t(from === "home" ? "swarms.home" : from === "search" ? "shell.search" : "swarms.title");
 	const back = () => {
-		const fromList = useSwarmListStore.getState().openedKey === swarmEntryKey(swarmId, hostId);
-		if (fromList && router.history.canGoBack()) router.history.back();
-		else void navigate({ to: "/swarms" });
+		if (!opened || !router.history.canGoBack()) return void navigate({ to: "/swarms" });
+		useSwarmListStore.setState({ returning: true, paletteQuery: from === "search" ? openedSearch : undefined });
+		router.history.back();
+		// Search is not a page: it opens again over the one it was used on.
+		if (from === "search") useUiStore.getState().setCommandPaletteOpen(true);
 	};
 
-	if (record.entry) return <SwarmRecord back={back} entry={record.entry} key={swarmEntryKey(swarmId, hostId)} />;
+	if (record.entry) return <SwarmRecord back={back} entry={record.entry} key={swarmEntryKey(swarmId, hostId)} origin={origin} />;
 	return (
-		<SwarmFrame back={back}>
+		<SwarmFrame back={back} origin={origin}>
 			<EscapeGoesBack back={back} />
 			{record.isPending ? (
 				<div aria-label={t("common.loading")} className="flex flex-col gap-3" role="status">
@@ -65,8 +72,7 @@ function EscapeGoesBack({ back }: { back: () => void }) {
 	return null;
 }
 
-function SwarmFrame({ back, state, children }: { back: () => void; state?: ReactNode; children: ReactNode }) {
-	const { t } = useTranslation();
+function SwarmFrame({ back, origin, state, children }: { back: () => void; origin: string; state?: ReactNode; children: ReactNode }) {
 	const button = useRef<HTMLButtonElement>(null);
 	// The keyboard starts on the way back, unless something already has it.
 	useEffect(() => {
@@ -80,7 +86,7 @@ function SwarmFrame({ back, state, children }: { back: () => void; state?: React
 					<div className="sticky top-0 z-10 flex items-center justify-between gap-3 bg-background py-3 text-xs">
 						<Button className="-ms-2" onClick={back} ref={button} size="sm" variant="quiet">
 							<ChevronLeft aria-hidden="true" className="size-icon-sm" />
-							{t("swarms.title")}
+							{origin}
 						</Button>
 						{state}
 					</div>
@@ -100,7 +106,7 @@ function Asker({ children }: { children?: ReactNode }) {
 	);
 }
 
-function SwarmRecord({ entry, back }: { entry: SwarmEntry; back: () => void }) {
+function SwarmRecord({ entry, back, origin }: { entry: SwarmEntry; back: () => void; origin: string }) {
 	const { swarm, hostId, offline } = entry;
 	const { t, i18n } = useTranslation();
 	const navigate = useNavigate();
@@ -162,7 +168,7 @@ function SwarmRecord({ entry, back }: { entry: SwarmEntry; back: () => void }) {
 	};
 
 	return (
-		<SwarmFrame back={back} state={<SwarmStandingLabel byYou={stoppedByPerson(swarm)} standing={standing} />}>
+		<SwarmFrame back={back} origin={origin} state={<SwarmStandingLabel byYou={stoppedByPerson(swarm)} standing={standing} />}>
 			<div ref={page}>
 				<p className="mt-3 mb-1.5 flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
 					<span>{project}</span>

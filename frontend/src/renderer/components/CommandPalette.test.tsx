@@ -9,6 +9,9 @@ import { useSessionImportStore } from "../stores/session-import-store";
 import { peekSessionSearchReveal, resetSessionSearchReveals } from "../lib/session-search-reveal";
 import { sessionUiKey } from "../lib/hosts";
 import { useSidebarOrderStore } from "../stores/sidebar-order-store";
+import { resetSwarmDaemon, swarmClient, type SwarmDaemon } from "../test/swarm-daemon";
+import type { Swarm } from "./swarm/swarm-record";
+import { resetSwarmList, useSwarmListStore } from "./swarms/swarm-list-store";
 
 const navigateMock = vi.hoisted(() => vi.fn());
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -169,6 +172,7 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 
 vi.mock("../lib/shell-context", () => ({
 	useShell: () => ({ cloneProject: vi.fn(), createProject: vi.fn(), initializeProjectRepository: vi.fn(), daemonStatus: { state: "ready" } }),
+	useShellMaybe: () => undefined,
 }));
 
 vi.mock("../lib/spawn-orchestrator", () => ({ spawnOrchestrator: spawnMock }));
@@ -2301,5 +2305,71 @@ describe("CommandPalette session-text search", () => {
 		act(() => useUiStore.getState().setCommandPaletteOpen(true));
 		fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: "flaky" } });
 		expect(await screen.findByText(/could not finish building/, {}, { timeout: 2_000 })).toBeInTheDocument();
+	});
+});
+
+describe("CommandPalette swarms", () => {
+	const daemon = {} as SwarmDaemon;
+	const swarm = (id: string, goal: string, minutesAgo: number, overrides: Partial<Swarm> = {}): Swarm => {
+		const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+		return { id, projectId: "proj-1", clientMessageId: id, recipientSessionId: "orch", sentToSessionId: "orch", goal, turnId: "t", requestedAt: at, endedAt: at, state: "done", workers: [], ...overrides };
+	};
+	const open = async () => {
+		const palette = renderPalette();
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		return palette;
+	};
+	const titles = () => [...document.querySelectorAll('[data-value^="swarm:"] [data-slot="command-item-title"]')].map((node) => node.textContent);
+
+	beforeEach(() => {
+		resetSwarmDaemon(daemon);
+		resetSwarmList();
+		const others = getMock.getMockImplementation()!;
+		getMock.mockImplementation(async (path: string, options: never) => (path === "/api/v1/swarms" ? swarmClient(daemon).GET(path, options) : others(path, options)));
+	});
+
+	it("offers the five latest swarms before a query", async () => {
+		daemon.swarms = Array.from({ length: 7 }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
+		await open();
+		expect(await screen.findByText("Recent swarms")).toBeInTheDocument();
+		expect(titles()).toEqual(["Goal 0", "Goal 1", "Goal 2", "Goal 3", "Goal 4"]);
+	});
+
+	it("finds a swarm by a file's name and opens its page", async () => {
+		daemon.swarms = [
+			swarm("a", "Check the holiday pages.", 5),
+			swarm("b", "Audit the sizes.", 50, { workers: [{ sessionId: "w1", name: "Audit", agent: "codex", state: "finished", files: [".ao/artifacts/holiday-audit.csv"] }] }),
+		];
+		await open();
+		fireEvent.change(paletteInput()!, { target: { value: "holiday" } });
+
+		await waitFor(() => expect(titles()).toEqual(["holiday-audit.csv", "Check the holiday pages."]));
+		expect(screen.getByText("Swarms")).toBeInTheDocument();
+		const row = document.querySelector<HTMLElement>('[data-value="swarm:b"]')!;
+		expect(row).toHaveTextContent("app · ");
+		expect(row).toHaveTextContent("Audit the sizes.");
+		expect(row).toHaveTextContent("Finished");
+		fireEvent.click(row);
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: {} }));
+		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
+		expect(useSwarmListStore.getState()).toMatchObject({ openedFrom: "search", openedSearch: "holiday" });
+	});
+
+	it("comes back with the words that found the swarm", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		useSwarmListStore.setState({ paletteQuery: "holiday" });
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveValue("holiday"));
+		await waitFor(() => expect(titles()).toEqual(["Check the holiday pages."]));
+		expect(useSwarmListStore.getState().paletteQuery).toBeUndefined();
+	});
+
+	it.each(["gone", "no-count"] as const)("stays as before where the service is older (%s)", async (recordRoute) => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		daemon.recordRoute = recordRoute;
+		await open();
+		await waitFor(() => expect(daemon.calls.length).toBeGreaterThan(0));
+		await screen.findByText(/Notifications/);
+		expect(screen.queryByText("Recent swarms")).not.toBeInTheDocument();
 	});
 });
