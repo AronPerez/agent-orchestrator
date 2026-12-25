@@ -15,6 +15,8 @@ export type FleetCanvasCard = {
 	label: string;
 	title: string;
 	caption: readonly string[];
+	/** Why the card's own machine may be out of date. */
+	warning?: string;
 	alert?: string;
 	icon: ReactNode;
 	iconClassName?: string;
@@ -561,13 +563,14 @@ export function FleetCanvas({
 						<span className="truncate font-medium leading-5">{card.title}</span>
 						{card.caption.length ? (
 							<span className="flex text-xs leading-4 text-muted-foreground">
-								{/* What gives way when they do not all fit: the later facts, then the first, never the alert. */}
+								{/* What gives way when they do not all fit: the later facts, then the first, never the warning or the alert. */}
 								<span className="flex min-w-0">
 									<span className="max-w-full shrink-0 truncate">{card.caption[0]}</span>
 									<span className="truncate">
 										{card.caption.slice(1).map((fact) => <Fragment key={fact}>{separator}<span>{fact}</span></Fragment>)}
 									</span>
 								</span>
+								{card.warning ? <span className="max-w-2/5 shrink-0 truncate">{separator}<span>{card.warning}</span></span> : null}
 								{card.alert ? <span className="shrink-0">{separator}<span className="text-destructive">{card.alert}</span></span> : null}
 							</span>
 						) : null}

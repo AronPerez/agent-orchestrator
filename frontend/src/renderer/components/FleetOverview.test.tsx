@@ -589,6 +589,37 @@ describe("FleetOverview", () => {
 		expect(onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "worker" }), "build-box", wholeFleetOrigin(fleetSessionKey("remote-project", "build-box", "worker")));
 	});
 
+	it.each([
+		["offline", "Offline", { remoteHosts: [host("old-mac", "Old Mac", "offline")] }],
+		["still connecting", "Checking…", { remoteHosts: [host("old-mac", "Old Mac", "connecting")] }],
+		["not refreshed", "Could not refresh sessions. Showing the last snapshot.", { remoteFailedHostIds: ["old-mac"] }],
+	])("marks a cached worker under a lead on another machine while its own machine is %s", async (_, warning, unread) => {
+		const sameId = session("index", "Local namesake", "needs_input", { parentSessionId: "lead" });
+		const cached = session("index", "Rebuild search index", "needs_input", { hostId: "old-mac", parentHostId: "h_local", parentSessionId: "lead", prs: [pr(1, { ci: "failing" })] });
+		const read = {
+			localHostId: "h_local",
+			localWorkspaces: [workspace("store", "Store", [session("lead", "Storefront lead", "working", { kind: "orchestrator" }), sameId])],
+			onOpen: vi.fn(),
+			remoteHosts: [host("old-mac", "Old Mac", "connected")],
+			remoteWorkspaces: [workspace("store", "Store", [cached], { hostId: "old-mac" })],
+		};
+		const worker = () => screen.getByRole("treeitem", { name: /^Rebuild search index,/ });
+		const { rerender } = render(<FleetOverview {...read} />);
+		expect(worker()).toHaveAccessibleName("Rebuild search index, Worker, Input needed, On Old Mac, PRs: 1, Checks failing");
+
+		rerender(<FleetOverview {...read} {...unread} />);
+		for (const status of ["All", "Needs you"]) {
+			await chooseStatus(status);
+			expect(within(worker()).getByText(warning)).toBeInTheDocument();
+			expect(within(worker()).getByText("Checks failing")).toBeInTheDocument();
+			expect(worker()).toHaveAccessibleName(`Rebuild search index, Worker, Input needed, On Old Mac, ${warning}, PRs: 1, Checks failing`);
+			expect(screen.getAllByText(warning)).toHaveLength(1);
+		}
+
+		rerender(<FleetOverview {...read} />);
+		expect(worker()).not.toHaveTextContent(warning);
+	});
+
 	it("keeps a remote child as a marked root when its parent machine is offline or unknown", () => {
 		const parent = session("orch", "Cached coordinator", "working", { kind: "orchestrator", hostId: "parent-box" });
 		const offlineChild = session("offline-child", "Waiting worker", "working", {
@@ -2368,6 +2399,123 @@ describe("Fleet map menu", () => {
 		await chooseStatus("Needs you");
 		expect(screen.getByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
 		expect(screen.getByText("1 session is working. You can leave Fleet open or check progress.")).toBeInTheDocument();
+	});
+
+	describe("Needs you while a machine is not fully read", () => {
+		const busy = workspace("store", "Store", [
+			session("lead", "Storefront lead", "working", { kind: "orchestrator" }),
+			session("release", "Checkout release", "working", { parentSessionId: "lead" }),
+			session("local-worker", "Local worker", "working", { parentSessionId: "release" }),
+			session("reporting", "Receipts", "working", { parentSessionId: "lead" }),
+			session("receipts-worker", "Receipts worker", "working", { parentSessionId: "reporting" }),
+		]);
+		const other = workspace("docs", "Docs", [session("docs-worker", "Docs worker")]);
+		const saved = (overrides: Partial<WorkspaceSession> = {}) =>
+			workspace("store", "Store", [session("cached", "Private cached worker", "working", { hostId: "old-mac", ...overrides })], { hostId: "old-mac" });
+		const inRelease = saved({ parentHostId: "h_local", parentSessionId: "release" });
+		const connected = [host("old-mac", "Old Mac", "connected")];
+		const offline = [host("old-mac", "Old Mac", "offline")];
+		const refused = [{ ...host("old-mac", "Old Mac", "offline"), failureReason: "unauthorized" as const }];
+		const read = { remoteFailedHostIds: [], remoteLoadedProjectHostIds: ["old-mac"], remoteLoadedSessionHostIds: ["old-mac"] };
+		const view = (props: Partial<Parameters<typeof FleetOverview>[0]>) =>
+			<FleetOverview localHostId="h_local" localWorkspaces={[busy, other]} onOpen={vi.fn()} remoteHosts={connected} {...read} {...props} />;
+		const store = { projectId: "store", machineId: LOCAL_HOST };
+		const clear = () => screen.queryByRole("heading", { name: /^Nothing needs you/ });
+		const expectWarning = (warning: string) => {
+			expect(screen.getByRole("heading", { name: "No sessions here" })).toBeInTheDocument();
+			expect(screen.getByText(warning)).toBeInTheDocument();
+			expect(clear()).not.toBeInTheDocument();
+			expect(screen.queryByText(/working|Private cached worker/)).not.toBeInTheDocument();
+		};
+		const stale = "Old Mac · Could not refresh sessions. Showing the last snapshot.";
+
+		it.each<[string, string, Partial<Parameters<typeof FleetOverview>[0]>]>([
+			["offline and never read", "Old Mac · Offline", { remoteHosts: offline }],
+			["offline with cached work", "Old Mac · Offline", { remoteHosts: offline, remoteWorkspaces: [saved()] }],
+			["connecting", "Old Mac · Checking…", { remoteHosts: [host("old-mac", "Old Mac", "connecting")] }],
+			["waiting for its first projects", "Old Mac · Checking…", { remoteLoadedProjectHostIds: [], remoteLoadedSessionHostIds: [] }],
+			["waiting for its first sessions", "Old Mac · Checking…", { remoteLoadedSessionHostIds: [], remoteWorkspaces: [workspace("store", "Store", [], { hostId: "old-mac" })] }],
+			["failing and never read", stale, { remoteFailedHostIds: ["old-mac"] }],
+			["failing with cached work", stale, { remoteFailedHostIds: ["old-mac"], remoteWorkspaces: [saved()] }],
+			["refusing access", "Old Mac · Access rejected", { remoteHosts: refused, remoteWorkspaces: [saved({ status: "needs_input" })] }],
+		])("names a machine that is %s, in both groupings, until it is read", async (_, warning, unread) => {
+			const { rerender } = render(view(unread));
+			await chooseStatus("Needs you");
+			expectWarning(warning);
+			await chooseGrouping("By status");
+			expectWarning(warning);
+
+			rerender(view({ remoteWorkspaces: [saved()] }));
+			expect(screen.getByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
+			expect(screen.getByText(/^7 sessions are working\./)).toBeInTheDocument();
+
+			rerender(view(unread));
+			await userEvent.click(screen.getByRole("button", { name: "View all sessions" }));
+			expect(screen.getByRole("button", { name: /^Local worker/ })).toBeInTheDocument();
+		});
+
+		it("names this computer until its own list has loaded", async () => {
+			const { rerender } = render(view({ localWorkspaces: [], localWorkspacesLoaded: false }));
+			await chooseStatus("Needs you");
+			expectWarning("This computer · Checking…");
+			rerender(view({}));
+			expect(clear()).toBeInTheDocument();
+		});
+
+		it("names every such machine in saved order, and lists a cached waiting worker instead once there is one", async () => {
+			const remoteHosts = [...offline, host("den", "Den Mac", "connecting"), host("build-box", "Build Mac", "connected")];
+			const ready = { remoteHosts, remoteLoadedProjectHostIds: ["build-box"], remoteLoadedSessionHostIds: ["build-box"] };
+			const { rerender } = render(view(ready));
+			await chooseStatus("Needs you");
+			expect(screen.getAllByText(/ · (Offline|Checking…)$/).map((line) => line.textContent)).toEqual(["Old Mac · Offline", "Den Mac · Checking…"]);
+			expect(screen.queryByText(/Build Mac/)).not.toBeInTheDocument();
+
+			rerender(view({ ...ready, remoteWorkspaces: [saved({ status: "needs_input" })] }));
+			expect(screen.getByRole("treeitem", { name: /^Old Mac, Offline/ })).toBeInTheDocument();
+			expect(screen.getByRole("treeitem", { name: /^Private cached worker/ })).toBeInTheDocument();
+		});
+
+		it("keeps an ordinary search and other statuses as they are", async () => {
+			render(view({ remoteHosts: offline }));
+			await chooseStatus("Ready to merge");
+			expect(screen.getByText("This filter has no current matches.")).toBeInTheDocument();
+			await chooseStatus("Needs you");
+			await userEvent.type(await openSearch(), "zzz");
+			expect(screen.getByRole("heading", { name: "No matches" })).toBeInTheDocument();
+			expect(screen.queryByText(/Old Mac/)).not.toBeInTheDocument();
+		});
+
+		it("on a project's own tab names only a machine that holds its work", async () => {
+			const { rerender } = render(view({ remoteHosts: offline, remoteWorkspaces: [saved()], scope: store }));
+			await chooseStatus("Needs you");
+			expect(clear()).toBeInTheDocument();
+			rerender(view({ remoteHosts: offline, scope: store }));
+			expect(clear()).toBeInTheDocument();
+			rerender(view({ remoteHosts: offline, remoteWorkspaces: [saved({ isTerminated: true, parentHostId: "h_local", parentSessionId: "release" })], scope: store }));
+			expect(clear()).toBeInTheDocument();
+
+			rerender(view({ remoteHosts: offline, remoteWorkspaces: [inRelease], scope: store }));
+			expectWarning("Old Mac · Offline");
+			rerender(view({ remoteHosts: refused, remoteWorkspaces: [inRelease], scope: store }));
+			expectWarning("Old Mac · Access rejected");
+			rerender(view({ remoteHosts: offline, remoteWorkspaces: [inRelease], scope: { ...store, projectId: "docs" } }));
+			expect(clear()).toBeInTheDocument();
+			rerender(view({ remoteHosts: offline, remoteWorkspaces: [saved()], scope: { projectId: "store", machineId: "old-mac" } }));
+			expectWarning("Old Mac · Offline");
+		});
+
+		it("in a focused team names a machine that holds its work or was never read", async () => {
+			const { rerender } = render(view({ remoteHosts: offline, remoteWorkspaces: [inRelease] }));
+			await chooseTeam("Checkout release");
+			await chooseStatus("Needs you");
+			expectWarning("Old Mac · Offline");
+			await chooseTeam("Receipts");
+			expect(screen.getByRole("heading", { name: "Nothing needs you in this team" })).toBeInTheDocument();
+			rerender(view({ remoteHosts: offline }));
+			expectWarning("Old Mac · Offline");
+			rerender(view({}));
+			expect(screen.getByRole("heading", { name: "Nothing needs you in this team" })).toBeInTheDocument();
+		});
 	});
 
 	it("offers a way out of a team whose every session is archived and hidden", async () => {

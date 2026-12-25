@@ -524,6 +524,43 @@ function fleetSessions(workspace: WorkspaceSummary, localHostId: string | undefi
 	}));
 }
 
+/**
+ * Machines with live work in this project or team, whatever machine each session runs on. Read from
+ * everything cached, so a machine whose own sessions are kept off the map is still found by its ID.
+ */
+function machinesWithWork(
+	{ localWorkspaces, remoteWorkspaces, localHostId, scope, teamKey }: {
+		localWorkspaces: readonly WorkspaceSummary[];
+		remoteWorkspaces: readonly WorkspaceSummary[];
+		localHostId?: string;
+		scope?: { projectId: string; machineId: string };
+		teamKey?: string;
+	},
+): ReadonlySet<string> {
+	const cached = [
+		...localWorkspaces.map((workspace) => ({ workspace, machineId: LOCAL_HOST })),
+		...remoteWorkspaces.flatMap((workspace) => workspace.hostId ? [{ workspace, machineId: workspace.hostId }] : []),
+	].filter(({ workspace }) => workspace.kind !== CLOUD_PROJECT_KIND);
+	// Every machine counts as reachable here, so lineage is followed through one that is not.
+	const machine = (id: string) => ({ id, name: id, reachable: true });
+	const tree = buildFleetTree(cached.map(({ workspace, machineId }) => ({
+		project: { id: workspace.id, name: workspace.name },
+		machine: machine(machineId),
+		sessions: fleetSessions(workspace, localHostId),
+	})));
+	const { projects } = scope
+		? scopeFleetTree(tree, { project: { id: scope.projectId, name: scope.projectId }, machine: machine(scope.machineId) })
+		: { projects: tree };
+	const team = teamKey ? fleetTeamKeys(projects, teamKey) : undefined;
+	const machines = new Set<string>();
+	const visit = (node: FleetSessionNode<WorkspaceSession>) => {
+		if ((!team || team.has(node.key)) && !isFleetSessionArchived(node.session)) machines.add(node.machineId);
+		node.children.forEach(visit);
+	};
+	for (const project of projects) for (const { sessions } of project.machines) sessions.forEach(visit);
+	return machines;
+}
+
 export function FleetOverview({
 	localHostId,
 	localWorkspaces,
@@ -912,38 +949,33 @@ export function FleetOverview({
 	const sessionStatus = (row: SessionRow) => row.node.session.displayStatus
 		? getDisplayStatusLabel(row.node.session.displayStatus, (key, values) => t(key as MessageKey, values))
 		: getSessionStatusView(row.node.session.status, t).label;
-	const machineConnectionLabel = (machine: FleetMachineNode<WorkspaceSession>["machine"]) => {
-		if (machine.id === LOCAL_HOST) return undefined;
-		const host = hostsById.get(machine.id);
-		const status = host?.status;
-		if (status === "connecting") return t("session.statusChecking");
-		if (status === "offline" || !machine.reachable) return t("remote.offline");
-		if (remoteReadState(machine.id) === "failed") return t("fleet.stale");
-		if (remoteReadState(machine.id) === "pending") return t("session.statusChecking");
+	/** Why what is shown from a machine may be out of date or missing. */
+	const machineWarning = (machineId: string) => {
+		if (machineId === LOCAL_HOST) return localWorkspacesLoaded ? undefined : t("session.statusChecking");
+		const host = hostsById.get(machineId);
+		if (host?.failureReason === "unauthorized") return t("remote.passwordRejected");
+		if (host?.status === "connecting") return t("session.statusChecking");
+		if (host?.status === "offline") return t("remote.offline");
+		if (remoteReadState(machineId) === "failed") return t("fleet.stale");
+		if (remoteReadState(machineId) === "pending") return t("session.statusChecking");
 		return undefined;
 	};
+	/** A session drawn under another machine has no row of its own machine above it to say this. */
+	const otherMachineWarning = (row: SessionRow) => row.otherMachine ? machineWarning(row.node.machineId) : undefined;
 	const detailsContext = (row: SessionRow): string[] => {
 		const { machineId } = row.node;
-		const machine = machinesById.get(machineId);
 		const remote = machineId === LOCAL_HOST ? undefined : [
 			t("fleet.onMachine", { machine: machineLabel(machineId) }),
-			machine && machineConnectionLabel(machine),
+			machineWarning(machineId),
 		].filter(Boolean).join(" · ");
 		return [remote, parentUnavailableText(row)].filter((line): line is string => Boolean(line));
 	};
 	/** Under its machine's row a branch is a project; the machine's state is said once, on that row. */
 	const connectionLabel = (row: HostRow | MachineRow) => {
-		if (row.kind === "host") return machineConnectionLabel(row.group.machine);
-		return row.project ? undefined : machineConnectionLabel(row.node.machine);
+		if (row.kind === "host") return machineWarning(row.group.machine.id);
+		return row.project ? undefined : machineWarning(row.node.machine.id);
 	};
-	const unscopedMachineLabel = (host: RemoteHost) => {
-		if (host.failureReason === "unauthorized") return t("remote.passwordRejected");
-		if (host.status === "connecting") return t("session.statusChecking");
-		if (host.status === "offline") return t("remote.offline");
-		if (remoteReadState(host.hostId) === "failed") return t("fleet.stale");
-		if (remoteReadState(host.hostId) === "pending") return t("session.statusChecking");
-		return t("fleet.empty");
-	};
+	const unscopedMachineLabel = (host: RemoteHost) => machineWarning(host.hostId) ?? t("fleet.empty");
 	/**
 	 * A row counts what is under it only while that is folded away: an open row
 	 * has its sessions right beneath it, and repeating their totals on every
@@ -982,6 +1014,7 @@ export function FleetOverview({
 				roleLabel(row),
 				sessionStatus(row),
 				otherMachineText(row),
+				otherMachineWarning(row),
 				adoptedParentText(row),
 				row.node.session.isTerminated ? t("fleet.archived") : undefined,
 				parentUnavailableText(row),
@@ -1060,6 +1093,7 @@ export function FleetOverview({
 			label: rowLabel(row),
 			title: titleOf(row),
 			caption: captionOf(row),
+			warning: row.kind === "session" ? otherMachineWarning(row) : undefined,
 			alert: row.kind === "session" && scmRollupFor(row).checksFailing ? t("pr.card.checksFailing") : undefined,
 			icon: iconOf(row),
 			iconClassName: row.kind === "session" ? getSessionStatusView(row.node.session.status, t).className : undefined,
@@ -1074,12 +1108,10 @@ export function FleetOverview({
 
 	const resultKeys: readonly string[] = fleetResultKeys(unfoldedRows.map((row) => row.node), leadIns, groupBy);
 	const resultIndex = selectedSession ? resultKeys.indexOf(selectedSession.key) : -1;
-	const machinesById = new Map(fleet.scopes.map(({ machine }) => [machine.id, machine]));
 	const results = groupBy === "status" ? resultKeys.map((key): FleetResult => {
 		const row = unfoldedByKey.get(key)!;
 		const { node } = row;
 		const parent = parentName(node);
-		const machine = machinesById.get(node.machineId);
 		return {
 			key,
 			state: fleetState(node),
@@ -1089,7 +1121,7 @@ export function FleetOverview({
 				sessionStatus(row),
 				scoped ? undefined : node.session.workspaceName,
 				node.machineId === LOCAL_HOST ? undefined : machineLabel(node.machineId),
-				machine ? machineConnectionLabel(machine) : undefined,
+				machineWarning(node.machineId),
 				node.session.isTerminated ? t("fleet.archived") : undefined,
 				parentUnavailableText(row),
 			].filter((part): part is string => Boolean(part)),
@@ -1346,15 +1378,30 @@ export function FleetOverview({
 		target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left, clientY: box.bottom }));
 	};
 
+	/** Machines this view depends on that are not fully read, so finding nobody waiting proves nothing. */
+	const unreadMachines = () => {
+		const withWork = scoped || teamKey ? machinesWithWork({ localWorkspaces, remoteWorkspaces, localHostId, scope, teamKey }) : undefined;
+		const withSessions = new Set(visibleRemoteWorkspaces.flatMap(({ hostId, sessions }) => hostId && sessions.length ? [hostId] : []));
+		// A machine with nothing saved could hold part of any team. A project's own tab does not take on such a machine.
+		const matters = (machineId: string) => !withWork || machineId === scopeMachineId || withWork.has(machineId)
+			|| (!scoped && !withSessions.has(machineId));
+		return [...new Set([LOCAL_HOST, ...hostOrder, ...withSessions])]
+			.filter((machineId) => matters(machineId) && machineWarning(machineId))
+			.map((machineId) => `${machineLabel(machineId)} · ${machineWarning(machineId)}`);
+	};
+	const unread = empty && !searchWords && stateFilter === "action" ? unreadMachines() : [];
+
 	// Typed words may be what hides everything, so their message comes before the filter's.
-	const [emptyTitle, emptyHint] = searchWords
+	const [emptyTitle, emptyHint]: [string, ReactNode] = searchWords
 		? [t("fleet.searchEmptyTitle"), t("fleet.searchEmptyHint")]
-		: stateFilter === "action"
-			? [
-				t(teamKey ? "fleet.nothingNeedsYouInTeam" : "fleet.nothingNeedsYou"),
-				t("fleet.stillWorking", { count: stateCounts.get("working") ?? 0 }),
-			]
-			: [t("fleet.noneHere"), t("fleet.noneHereHint")];
+		: unread.length
+			? [t("fleet.noneHere"), unread.map((machine) => <span className="block" key={machine}>{machine}</span>)]
+			: stateFilter === "action"
+				? [
+					t(teamKey ? "fleet.nothingNeedsYouInTeam" : "fleet.nothingNeedsYou"),
+					t("fleet.stillWorking", { count: stateCounts.get("working") ?? 0 }),
+				]
+				: [t("fleet.noneHere"), t("fleet.noneHereHint")];
 	const emptyAction = searchWords ? (
 		// The button leaves with the empty state, so the field it cleared takes focus.
 		<Button onClick={() => { setQuery(""); openSearch(); }} size="sm" variant="secondary">{t("board.searchClear")}</Button>
