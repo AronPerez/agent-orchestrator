@@ -260,6 +260,33 @@ describe("mobile Chat API boundaries", () => {
 		});
 	});
 
+	it("carries a worker's written goal, and none from an older daemon, a blank one or an orchestrator", async () => {
+		const row = { projectId: "p-1", mode: "chat" };
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(response({ archived: NO_ARCHIVE, sessions: [
+				{ ...row, id: "written", kind: "worker", goal: "  Ship the login fix\n" },
+				{ ...row, id: "older" },
+				{ ...row, id: "blank", goal: " \n" },
+				{ ...row, id: "number", goal: 7 },
+				{ ...row, id: "null", goal: null },
+				{ ...row, id: "object", goal: { text: "Ship" } },
+			] }))
+			.mockResolvedValueOnce(response({ sessions: [
+				{ ...row, id: "lead", kind: "orchestrator", goal: "Run the project" },
+			] }))
+			.mockResolvedValueOnce(response({ projects: [] }))
+			.mockResolvedValueOnce(response({ session: { ...row, id: "past-lead", kind: "orchestrator", goal: "Run the project" } }));
+
+		const result = await getSessions(cfg);
+
+		expect(result.sessions).toHaveLength(6);
+		expect(result.sessions.filter((session) => "goal" in session).map(({ id, goal }) => [id, goal]))
+			.toEqual([["written", "Ship the login fix"]]);
+		expect(result.orchestrators.map((orchestrator) => orchestrator.id)).toEqual(["lead"]);
+		expect(result.orchestrators[0]).not.toHaveProperty("goal");
+		expect(await getSession(cfg, "past-lead")).not.toHaveProperty("goal");
+	});
+
 	it("carries the daemon's source-control and display status through to the Fleet counts", async () => {
 		const prs = [
 			{ number: 1, url: "bottom", state: "open", ci: "passing", review: "approved", mergeability: "mergeable", reviewComments: false },

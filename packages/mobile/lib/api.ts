@@ -155,6 +155,7 @@ export type DashboardSession = {
 	branchNaming?: boolean;
 	/** worker or orchestrator. Absent from rows built before the daemon named kinds. */
 	kind?: string;
+	goal?: string;
 	/** When the stored row last changed. The archive is ordered by it, as on desktop. */
 	updatedAt?: string;
 	isPinned?: boolean;
@@ -327,6 +328,7 @@ type WireSession = {
 	terminalHandleId?: string;
 	issueId?: string;
 	kind?: string; // worker | orchestrator
+	goal?: unknown;
 	harness?: string;
 	reviewerHarness?: string;
 	reviewerConfig?: ReviewerAgentConfig;
@@ -427,6 +429,7 @@ function activityLastAt(a: unknown): string | undefined {
 
 function mapSession(s: WireSession): DashboardSession {
 	const prs = (s.prs ?? []).map(mapPR);
+	const goal = s.kind !== "orchestrator" && typeof s.goal === "string" ? s.goal.trim() : "";
 	return {
 		id: s.id,
 		// "" rather than undefined: every consumer treats the id as a string, and
@@ -471,6 +474,7 @@ function mapSession(s: WireSession): DashboardSession {
 		isPinned: !!s.isPinned,
 		pinnedAt: s.pinnedAt ?? null,
 		kind: s.kind || undefined,
+		...(goal ? { goal } : {}),
 		updatedAt: s.updatedAt || undefined,
 		autoReviewEnabled: !!s.autoReviewEnabled,
 		autoInjectReview: s.autoInjectReview ?? true,

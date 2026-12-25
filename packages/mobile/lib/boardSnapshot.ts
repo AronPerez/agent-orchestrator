@@ -54,7 +54,8 @@ export function utf8ByteLength(text: string): number {
 
 /** The serialized board, or null when it is too large to keep. */
 export function serializeBoard(board: Omit<SavedBoard, "v">): string | null {
-	const text = JSON.stringify({ v: 1, ...board });
+	const sessions = board.sessions.map(({ goal: _goal, ...session }) => session);
+	const text = JSON.stringify({ v: 1, ...board, sessions });
 	return utf8ByteLength(text) > BOARD_MAX_BYTES ? null : text;
 }
 

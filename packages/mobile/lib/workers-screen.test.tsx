@@ -6,6 +6,7 @@ import type { HostSnapshot } from "./otherHosts";
 
 const fixtures = vi.hoisted(() => {
 	const push = vi.fn(), navigate = vi.fn();
+	const tab = { setOptions: vi.fn() };
 	return {
 		scrollToOffset: vi.fn(),
 		platform: "ios",
@@ -13,7 +14,8 @@ const fixtures = vi.hoisted(() => {
 		focused: true,
 		keyboardUp: false,
 		headerHeight: 155,
-		navigation: { setOptions: vi.fn() },
+		navigation: { setOptions: vi.fn(), getParent: () => tab },
+		tab,
 		hostStates: [] as HostSnapshot[],
 		projects: [] as HostedProject[],
 		orchestrators: [] as HostedOrchestrator[],
@@ -157,6 +159,7 @@ vi.mock("./largeTitle", async () => {
 });
 vi.mock("./RouteErrorBoundary", () => ({ RouteErrorBoundary: () => null }));
 
+import { reselectBoardTab } from "./boardTabReselect";
 import { startNewTask } from "./newTaskAction";
 import FleetScreen from "../app/(tabs)/(workers)/index";
 import { WorkerBoardList } from "./worker-board-list";
@@ -262,6 +265,7 @@ beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	fixtures.refreshAll.mockClear();
 	fixtures.scrollToOffset.mockClear();
+	fixtures.tab.setOptions.mockClear();
 	fixtures.refreshHost.mockClear();
 	fixtures.getArchivedSessions.mockClear();
 	fixtures.select.mockClear();
@@ -638,6 +642,33 @@ describe("Workers fleet hierarchy", () => {
 		expect(searchField()).toBe(field);
 		expect(searchField()!.props.value).toBe("store-214");
 		expect(toolbar("left")).toBeDefined();
+	});
+
+	it.each(["ios", "android"])("keeps the list's place when the Workers tab is tapped under details on %s", (platform) => {
+		fixtures.platform = platform;
+		fixtures.projects = [project("project-1", "Project", "mac", "Mac")];
+		act(() => { renderer = create(<FleetScreen />); });
+		const list = renderer.root.findByType(FleetTreeList);
+		const nativeTap = () => fixtures.tab.setOptions.mock.lastCall?.[0].specialEffects.repeatedTabSelection;
+
+		reselectBoardTab("(workers)");
+		expect(fixtures.scrollToOffset).toHaveBeenCalledTimes(1);
+		expect(nativeTap()).toBeUndefined();
+
+		act(() => list.props.onInspectingChange!(true));
+		reselectBoardTab("(workers)");
+		expect(fixtures.scrollToOffset).toHaveBeenCalledTimes(1);
+		if (platform === "ios") expect(nativeTap()).toEqual({ popToRoot: true, scrollToTop: false });
+
+		act(() => list.props.onInspectingChange!(false));
+		expect(renderer.root.findByType(FleetTreeList)).toBe(list);
+		expect(fixtures.scrollToOffset).toHaveBeenCalledTimes(1);
+		if (platform === "ios") expect(nativeTap()).toEqual({ popToRoot: true, scrollToTop: true });
+		else expect(fixtures.tab.setOptions).not.toHaveBeenCalled();
+
+		reselectBoardTab("(workers)");
+		expect(fixtures.scrollToOffset).toHaveBeenCalledTimes(2);
+		expect(fixtures.scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: true });
 	});
 });
 

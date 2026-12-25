@@ -163,6 +163,7 @@ export default function FleetScreen() {
 	const search = useWorkerSearch();
 	const boardListRef = useRef<FlatList<BoardRow>>(null);
 	const fleetListRef = useRef<FlatList<MobileFleetRow>>(null);
+	const coveredListRef = useRef<null>(null);
 
 	// Sessions people shared with this person work here as their own Cloud
 	// workers do: under Cloud and All machines, in any project filter that
@@ -191,7 +192,7 @@ export default function FleetScreen() {
 		&& allProjects.length > 0
 		&& (projectSessions.some((session) => !isArchived(session))
 			|| allOrchestrators.some((orchestrator) => orchestrator.isTerminal !== true));
-	useScrollToTopOnReselect("(workers)", showFleetHierarchy ? fleetListRef : boardListRef);
+	useScrollToTopOnReselect("(workers)", inspecting ? coveredListRef : showFleetHierarchy ? fleetListRef : boardListRef);
 	// Each machine that pages its archive, narrowed by the same machine and
 	// project filters as the live list. Keyed on the facts it reads, because
 	// hostStates is a new array on every poll.
@@ -356,6 +357,13 @@ export default function FleetScreen() {
 	// title comes into the bar once the strip has scrolled under it, when only
 	// workers are on screen.
 	const navigation = useNavigation();
+	useEffect(() => {
+		if (Platform.OS !== "ios" || !inspecting) return;
+		const tab = navigation.getParent();
+		const setScrollToTop = (scrollToTop: boolean) => tab?.setOptions({ specialEffects: { repeatedTabSelection: { popToRoot: true, scrollToTop } } });
+		setScrollToTop(false);
+		return () => setScrollToTop(true);
+	}, [inspecting, navigation]);
 	const barHeight = useHeaderHeight();
 	const stripOrderLoaded = useStripOrderLoaded();
 	const stripShown = !unpaired && stripOrderLoaded && orchestratorRows.length > 0;

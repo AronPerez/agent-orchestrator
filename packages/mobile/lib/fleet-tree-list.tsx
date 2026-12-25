@@ -285,6 +285,7 @@ function FleetSessionDetails({
 					<Text style={styles.fact}>{`${sessionRole(node)} · ${reason}`}</Text>
 					<Text style={styles.detail}>{[projectName, host?.name ?? node.machineId, connectionLabel(host)].filter(Boolean).join(" · ")}</Text>
 					<Text style={styles.detail}>{manager}</Text>
+					{worker?.goal ? <Text style={styles.detail}>{`Goal: ${worker.goal}`}</Text> : null}
 				</View>
 				<View style={styles.detailsBody}>
 					<Button title={waiting ? "Reply" : "Open session"} icon="openExternal" onPress={onOpen} />
@@ -1012,6 +1013,7 @@ export function FleetTreeList({
 				horizontal
 				contentContainerStyle={styles.chips}
 				keyboardShouldPersistTaps="handled"
+				scrollsToTop={false}
 				showsHorizontalScrollIndicator={false}
 				style={styles.chipStrip}
 			>
@@ -1054,6 +1056,7 @@ export function FleetTreeList({
 				ref={listRef}
 				accessibilityElementsHidden={inspecting}
 				importantForAccessibility={inspecting ? "no-hide-descendants" : "auto"}
+				scrollsToTop={!inspecting}
 				data={rows}
 				keyExtractor={(item) => item.key}
 				contentContainerStyle={{ flexGrow: 1, paddingBottom: contentBottomInset }}

@@ -719,6 +719,7 @@ describe("FleetTreeList", () => {
 		expect(details.props.accessibilityViewIsModal).toBe(true);
 		expect(list.props.accessibilityElementsHidden).toBe(true);
 		expect(list.props.importantForAccessibility).toBe("no-hide-descendants");
+		expect(list.props.scrollsToTop).toBe(false);
 
 		act(() => details.findByType("Button" as never).props.onPress());
 		expect(fixtures.push).toHaveBeenCalledTimes(1);
@@ -734,6 +735,7 @@ describe("FleetTreeList", () => {
 		expect(view.root.findAllByProps({ testID: "fleet-session-details" })).toHaveLength(0);
 		expect(view.root.findByType("FlatList" as never)).toBe(list);
 		expect(list.props.accessibilityElementsHidden).toBe(false);
+		expect(list.props.scrollsToTop).toBe(true);
 		expect(shownRows(view)).toEqual(before);
 		expect(inspecting).toHaveBeenLastCalledWith(false);
 
@@ -788,6 +790,34 @@ describe("FleetTreeList", () => {
 			pathname: "/session/[id]",
 			params: { id: "Shared", projectId: "project", hostId: "box", orgId: "org-2" },
 		});
+	});
+
+	it("shows a worker's goal between its manager and its work, on its own machine's details only", () => {
+		const goal = "Ship the login fix before Friday";
+		const view = render([
+			worker("Lead"),
+			worker("Task", { parentSessionId: "Lead", branch: "fix/login", goal }),
+			{ ...worker("Lead"), hostId: "mac", hostName: "Mac" },
+			{ ...worker("Task", { parentSessionId: "Lead" }), hostId: "mac", hostName: "Mac" },
+		], [], "open", twinHosts, [orchestrator("orch")]);
+		const inspected = (open: () => void) => {
+			act(open);
+			const lines = view.root.findByProps({ testID: "fleet-session-details" })
+				.findAllByType("Text" as never).map((node) => [node.props.children].flat().join(""));
+			act(() => view.root.findByProps({ accessibilityLabel: "Back to results" }).props.onPress());
+			return lines;
+		};
+		toggleTeam(view, "Lead", "box");
+		const withGoal = inspected(() => workerRow(view, "Task", "box")!.props.onInspect());
+		const at = withGoal.findIndex((line) => line.includes(goal));
+		expect(at).toBeGreaterThan(withGoal.findIndex((line) => line.startsWith("Reports to")));
+		expect(at).toBeLessThan(withGoal.indexOf("fix/login"));
+
+		toggleTeam(view, "Lead", "mac");
+		expect(inspected(() => workerRow(view, "Task", "mac")!.props.onInspect()).join("\n")).not.toContain("Goal");
+		const lead = view.root.findAllByType("Pressable" as never)
+			.find((node) => String(node.props.accessibilityLabel).startsWith("Orchestrator, "))!;
+		expect(inspected(() => lead.props.onPress()).join("\n")).not.toContain("Goal");
 	});
 
 	it("searches the archive only once its own disclosure is opened", () => {
