@@ -9442,6 +9442,7 @@
 	"swarm.replay.next": "Actualité suivante",
 	"swarm.replay.connections": "Liens de l’essaim",
 	"swarm.replay.showWorker": "Afficher {{name}} dans les workers",
+	"swarm.replay.openChat": "Ouvrir le chat de {{name}}",
 	"swarm.askedBy": "Demandé par <session>{{name}}</session>",
 	"swarm.orchestrator": "Orchestrateur du projet",
 	"swarm.viewResult": "Voir le résultat dans le chat",

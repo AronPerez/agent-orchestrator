@@ -14,15 +14,16 @@ import type { SwarmFeedState } from "./useSwarmFeed";
 export const REPLAY_STEP_MS = 1_550;
 
 /** The swarm's lines one at a time, over who has talked to whom. */
-export function SwarmReplay({ swarm, feed, viewKey, wide, gone, onPick, onOpenOrchestrator }: {
+export function SwarmReplay({ swarm, feed, viewKey, wide, gone, orchestratorAgent, onPick, onOpen }: {
 	swarm: Swarm;
 	feed: SwarmFeedState;
 	viewKey: string;
 	wide: boolean;
 	/** Deleted sessions, which have no box. */
 	gone: readonly string[];
+	orchestratorAgent?: string;
 	onPick: (sessionId: string) => void;
-	onOpenOrchestrator: () => void;
+	onOpen: (sessionId: string) => void;
 }) {
 	const { t } = useTranslation();
 	const words = useSwarmEntryWords(swarm);
@@ -61,7 +62,7 @@ export function SwarmReplay({ swarm, feed, viewKey, wide, gone, onPick, onOpenOr
 			</div>
 		);
 	}
-	const gaps = feed.reportsMissing ? <p className="text-xs text-muted-foreground">{t("swarm.feed.gaps")}</p> : null;
+	const gaps = feed.reportsMissing ? <p className="border-t border-border pt-1.5 text-xs text-muted-foreground">{t("swarm.feed.gaps")}</p> : null;
 	if (!step) {
 		return (
 			<div className="flex flex-col gap-2">
@@ -103,7 +104,7 @@ export function SwarmReplay({ swarm, feed, viewKey, wide, gone, onPick, onOpenOr
 					{t(swarm.state === "open" ? "swarm.replay.live" : "swarm.replay.latest")}
 				</Button>
 			</div>
-			<SwarmGraph swarm={swarm} updates={updates} position={position} wide={wide} gone={gone} onPick={onPick} onOpenOrchestrator={onOpenOrchestrator} />
+			<SwarmGraph swarm={swarm} updates={updates} position={position} wide={wide} gone={gone} orchestratorAgent={orchestratorAgent} onPick={onPick} onOpen={onOpen} />
 			{gaps}
 			<div className="flex flex-col gap-1.5 border-t border-border pt-2" aria-live={playing ? "off" : "polite"}>
 				<div className="flex items-center justify-between gap-1">

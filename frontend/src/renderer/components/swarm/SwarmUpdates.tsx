@@ -121,7 +121,7 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, onOpenEntry }: {
 				</Button>
 			) : null}
 			<div ref={list} onScroll={measure} className="board-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain" data-testid="swarm-updates">
-				{feed.reportsMissing ? <p className="pb-2 text-xs text-muted-foreground">{t("swarm.feed.gaps")}</p> : null}
+				{feed.reportsMissing ? <p className="border-t border-border py-1.5 text-xs text-muted-foreground">{t("swarm.feed.gaps")}</p> : null}
 				<ul aria-label={t("swarm.feed.list")} className="flex flex-col">
 					{shown.map((update) => {
 						const open = onOpenEntry(update);

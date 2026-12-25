@@ -9115,6 +9115,7 @@
 	"swarm.replay.next": "Sonraki güncelleme",
 	"swarm.replay.connections": "Sürü bağlantıları",
 	"swarm.replay.showWorker": "{{name}} öğesini Worker'lar'da göster",
+	"swarm.replay.openChat": "{{name}} sohbetini aç",
 	"swarm.askedBy": "<session>{{name}}</session> soruyor",
 	"swarm.orchestrator": "Proje orkestratörü",
 	"swarm.viewResult": "Sonucu sohbette gör",

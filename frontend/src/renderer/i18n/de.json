@@ -9149,6 +9149,7 @@
 	"swarm.replay.next": "Nächste Meldung",
 	"swarm.replay.connections": "Verbindungen im Schwarm",
 	"swarm.replay.showWorker": "{{name}} in der Worker-Liste anzeigen",
+	"swarm.replay.openChat": "Chat von {{name}} öffnen",
 	"swarm.askedBy": "Gefragt von <session>{{name}}</session>",
 	"swarm.orchestrator": "Projekt-Orchestrator",
 	"swarm.viewResult": "Ergebnis im Chat ansehen",

@@ -342,8 +342,9 @@ export function SwarmPanel({ swarm, hostId, onViewResult, maximized = false, onT
 										viewKey={viewKey}
 										wide={false}
 										gone={surface.gone}
+										orchestratorAgent={surface.sessions.get(swarm.recipientSessionId)?.provider}
 										onPick={(picked) => patchSwarmView(viewKey, { tab: "workers", picked })}
-										onOpenOrchestrator={() => surface.open(swarm.recipientSessionId)}
+										onOpen={surface.open}
 									/>
 								</TabsContent>
 							</Tabs>
@@ -408,8 +409,9 @@ export function SwarmFullView({ swarm, hostId, onViewResult, onClose }: SwarmSur
 										viewKey={viewKey}
 										wide
 										gone={surface.gone}
+										orchestratorAgent={surface.sessions.get(swarm.recipientSessionId)?.provider}
 										onPick={(picked) => patchSwarmView(viewKey, { picked })}
-										onOpenOrchestrator={() => surface.open(swarm.recipientSessionId)}
+										onOpen={surface.open}
 									/>
 								</div>
 							</div>

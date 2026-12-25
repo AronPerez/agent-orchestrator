@@ -309,14 +309,14 @@ describe("Swarm replay", () => {
 		const box = (name: string) => within(graph).getByRole("button", { name });
 		expect(box("Show Keyboard review in Workers")).toHaveAttribute("data-lit", "true");
 		expect(box("Show Size filter in Workers")).toHaveAttribute("data-lit", "false");
-		expect(box("Orchestrator")).toHaveAttribute("data-lit", "false");
+		expect(box("Open Project orchestrator chat")).toHaveAttribute("data-lit", "false");
 		expect(graph.querySelectorAll('[data-active="true"]')).toHaveLength(0);
 		// Each direction between the same two boxes is its own line.
 		expect([...graph.querySelectorAll("path[data-pair]")].map((line) => line.getAttribute("data-pair")).sort()).toEqual(["hub>w1", "w1>hub"]);
 
 		await userEvent.click(screen.getByRole("button", { name: "Previous update" }));
 		expect(graph.querySelector('[data-active="true"]')).toHaveAttribute("data-pair", "w1>hub");
-		expect(box("Orchestrator")).toHaveAttribute("data-lit", "true");
+		expect(box("Open Project orchestrator chat")).toHaveAttribute("data-lit", "true");
 		// The second worker had not spoken yet.
 		expect(within(graph).queryByRole("button", { name: "Show Keyboard review in Workers" })).not.toBeInTheDocument();
 	});
@@ -334,15 +334,43 @@ describe("Swarm replay", () => {
 		expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "storefront", sessionId: "w1" } });
 	});
 
-	it("lists more than eight workers instead of boxing them", async () => {
+	it("lists more than eight workers instead of boxing them, lit and pointing the way the step went", async () => {
 		const workers = Array.from({ length: 9 }, (_, index) => ({ sessionId: `n${index}`, name: `Worker ${index}`, agent: "codex", state: "working" as const }));
 		load(...workers.map((worker) => worker.sessionId));
-		service.write(feedEntry(1, { to: { sessionId: "n0", name: "Worker 0" } }));
+		const orch = { sessionId: "orch", name: "Orchestrator" };
+		const first = { sessionId: "n0", name: "Worker 0" };
+		const second = { sessionId: "n1", name: "Worker 1" };
+		service.write(
+			feedEntry(1, { to: first }),
+			feedEntry(2, { from: first, to: second }),
+			feedEntry(3, { id: "report:r", kind: "report", from: first, to: orch }),
+		);
 		panel(feedSwarm({ workers }));
 		await openTab("Replay");
 		const graph = await screen.findByRole("group", { name: "Swarm connections" });
-		expect(within(graph).getAllByRole("button")).toHaveLength(10);
+		const row = (name: string) => within(graph).getByRole("button", { name: `Open ${name} chat` });
+		const arm = (name: string) => row(name).previousElementSibling!;
 		expect(graph.querySelector("path[data-pair]")).toBeNull();
+
+		// A report goes up: the arm turns back towards the orchestrator.
+		expect(within(graph).getAllByRole("button")).toHaveLength(10);
+		expect(row("Project orchestrator")).toHaveAttribute("data-lit", "false");
+		expect(row("Worker 0")).toHaveAttribute("data-lit", "true");
+		expect(arm("Worker 0")).toHaveAttribute("data-up", "true");
+		expect(arm("Worker 1")).toHaveAttribute("data-up", "false");
+
+		// Between two workers no arm points anywhere.
+		await userEvent.click(screen.getByRole("button", { name: "Previous update" }));
+		expect(row("Worker 0")).toHaveAttribute("data-lit", "true");
+		expect(row("Worker 1")).toHaveAttribute("data-lit", "true");
+		expect(arm("Worker 0").querySelector("svg")).toBeNull();
+
+		await userEvent.click(screen.getByRole("button", { name: "Previous update" }));
+		expect(arm("Worker 0")).toHaveAttribute("data-up", "false");
+		expect(arm("Worker 0").querySelector("svg")).not.toBeNull();
+
+		await userEvent.click(row("Worker 0"));
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "storefront", sessionId: "n0" } });
 	});
 });
 

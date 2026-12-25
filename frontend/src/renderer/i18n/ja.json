@@ -9149,6 +9149,7 @@
 	"swarm.replay.next": "次の更新",
 	"swarm.replay.connections": "スウォームのつながり",
 	"swarm.replay.showWorker": "ワーカー一覧で {{name}} を表示",
+	"swarm.replay.openChat": "{{name}} のチャットを開く",
 	"swarm.askedBy": "<session>{{name}}</session> からの質問",
 	"swarm.orchestrator": "プロジェクトのオーケストレーター",
 	"swarm.viewResult": "チャットで結果を表示",

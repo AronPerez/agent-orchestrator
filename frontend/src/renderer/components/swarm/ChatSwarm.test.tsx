@@ -21,6 +21,8 @@ import { ChatSwarm } from "./ChatSwarm";
 import { useOpenSwarmPanelOnFirstWorker, viewSwarmResult } from "./openSwarm";
 import { useChatSwarm } from "./useSwarmRecords";
 import { SwarmBoxContext, type SwarmBox } from "./SwarmBoxContext";
+import { resetSwarmViews } from "./swarm-feed";
+import { createFeedService, feedEntry } from "./swarm-feed-service.fixtures";
 import { SwarmPanel } from "./SwarmPanel";
 import type { Swarm, SwarmWorker } from "./swarm-record";
 import { setSwarmOn, setSwarmWorkers, useSwarmStore } from "./swarm-request";
@@ -1554,6 +1556,81 @@ describe("a chat's recorded swarms", () => {
 		await user.click(screen.getByRole("menuitem", { name: /View result\s*See the result in chat/ }));
 
 		expect(peekSessionSearchReveal(worker.id)).toMatchObject({ messageId: "swarm-result:sw1" });
+	});
+
+	describe("going from an update to its row", () => {
+		type Item = ConversationSnapshot["items"][number];
+		const later = { ...userMessage("late", "A later turn."), sequence: 40 } as Item;
+		const activity = (id: string, activityKind: string, status: string, over: Record<string, unknown> = {}) =>
+			({ kind: "activity", id, turnId: "late", activityKind, status, summary: `Ask ${id}`, requestId: `request-${id}`, sequence: 41, revision: 0, createdAt: "2026-01-01T00:00:00Z", ...over }) as unknown as Item;
+		const steer = activity("steer-1", "status", "completed", { summary: "Also wrap the subtitle.", detail: { event: "steer", text: "Also wrap the subtitle.", origin: "automation", senderSessionId: "orch-1" } });
+		const approval = (status: string) => activity("ask-1", "approval", status, { detail: { toolName: "Bash", input: { command: "npm test" } } });
+		const choice = (status: string) =>
+			activity("ask-2", "user_input", status, { detail: { message: "Which order?", requestedSchema: { type: "object", properties: { order: { type: "string", title: "Which order?", enum: ["Newest", "Oldest"] } } } } });
+		const line = (id: string, over: Parameters<typeof feedEntry>[1]) =>
+			feedEntry(1, { id, text: "Look at the titles.", from: { sessionId: "orch-1", name: "Orchestrator" }, to: { sessionId: "worker-1", name: "worker-1" }, chat: { sessionId: "worker-1", sequence: 1 }, ...over });
+		const question = (id: string, state: string) => line(id, { kind: "question", state, from: { sessionId: "worker-1", name: "worker-1" }, to: undefined });
+
+		/** Opens the entry from Updates. */
+		const jump = async (entry: ReturnType<typeof line>, items: Item[], older?: Item[]) => {
+			const swarm = record({ workers: [started("worker-1")] });
+			h.reveals = true;
+			h.panel = swarm;
+			h.older = older;
+			h.daemon.swarms = [swarm];
+			h.daemon.feed = createFeedService();
+			h.daemon.feed.write(entry);
+			h.workspaces = project([worker, orchestrator]);
+			h.snapshot = { turns: [turn("near", "completed"), turn("late", "completed")], items, latestSequence: 41, oldestSequence: older ? 40 : 1 };
+			const { user } = renderChat(worker, { text: "" });
+			await settle();
+			await user.click(await screen.findByRole("tab", { name: "Updates" }));
+			const updates = await screen.findByRole("list", { name: "Swarm updates" });
+			await user.click(await within(updates).findByRole("button", { name: /Look at the titles/ }));
+		};
+		/** The row the chat lit up, by the id the jump looked for. */
+		const reached = (id: string) =>
+			waitFor(() => {
+				const marked = Array.from(document.querySelectorAll(".chat-annotation-target"), (row) => row.closest<HTMLElement>("[data-chat-message-id], [data-chat-activity-id], [data-chat-focus-id]")?.dataset);
+				expect(marked.map((row) => row?.chatMessageId ?? row?.chatActivityId ?? row?.chatFocusId)).toEqual([id]);
+			}, { timeout: 3_000 });
+
+		beforeEach(() => resetSwarmViews());
+
+		it("reaches a message the chat holds", async () => {
+			await jump(line("message:near-message", {}), [userMessage("near", "The near one."), later]);
+			await reached("near-message");
+		});
+
+		it("reads further back for a message not loaded yet, and reaches it", async () => {
+			await jump(line("message:near-message", {}), [later], [userMessage("near", "The near one.")]);
+			await reached("near-message");
+		});
+
+		it("reaches a message another session sent", async () => {
+			const sent = { ...userMessage("near", "The near one."), origin: "automation", senderSessionId: "orch-1" } as Item;
+			await jump(line("message:near-message", {}), [sent, later]);
+			await reached("near-message");
+		});
+
+		it("reaches a message steered into a running turn", async () => {
+			await jump(line("steer:steer-1", {}), [later, steer]);
+			await reached("steer-1");
+		});
+
+		it.each([["a permission", approval("approved")], ["a choice", choice("completed")]])("reaches %s that was answered", async (_, item) => {
+			const { id } = item as { id: string };
+			await jump(question(`question:${id}`, "resolved"), [later, item]);
+			await reached(id);
+		});
+
+		it.each([["a permission", approval("pending")], ["a choice", choice("pending")]])("opens the chat without a failure for %s still waiting", async (_, item) => {
+			await jump(question(`question:${(item as { id: string }).id}`, "pending"), [later, item]);
+			expect(h.navigate).toHaveBeenCalled();
+			// Past every retry the reveal makes for a row.
+			await act(() => new Promise((resolve) => setTimeout(resolve, 3_500)));
+			expect(screen.queryByText(/could not be brought into view|no longer available/)).not.toBeInTheDocument();
+		});
 	});
 
 	describe("going to the answer", () => {

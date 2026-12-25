@@ -9131,6 +9131,7 @@
 	"swarm.replay.next": "下一条动态",
 	"swarm.replay.connections": "集群连接",
 	"swarm.replay.showWorker": "在工作代理列表中显示 {{name}}",
+	"swarm.replay.openChat": "打开 {{name}} 的聊天",
 	"swarm.askedBy": "来自 <session>{{name}}</session> 的提问",
 	"swarm.orchestrator": "项目编排器",
 	"swarm.viewResult": "在聊天中查看结果",

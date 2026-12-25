@@ -9122,6 +9122,7 @@
 	"swarm.replay.next": "Next update",
 	"swarm.replay.connections": "Swarm connections",
 	"swarm.replay.showWorker": "Show {{name}} in Workers",
+	"swarm.replay.openChat": "Open {{name}} chat",
 	"swarm.askedBy": "Asked by <session>{{name}}</session>",
 	"swarm.orchestrator": "Project orchestrator",
 	"swarm.viewResult": "View result in chat",

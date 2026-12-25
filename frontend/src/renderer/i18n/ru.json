@@ -9707,6 +9707,7 @@
 	"swarm.replay.next": "Следующее обновление",
 	"swarm.replay.connections": "Связи в рое",
 	"swarm.replay.showWorker": "Показать {{name}} в списке воркеров",
+	"swarm.replay.openChat": "Открыть чат {{name}}",
 	"swarm.askedBy": "Вопрос от <session>{{name}}</session>",
 	"swarm.orchestrator": "Оркестратор проекта",
 	"swarm.viewResult": "Открыть результат в чате",
