@@ -1,7 +1,9 @@
 package project
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 
@@ -19,8 +21,10 @@ func refuseWorkerStarts() error {
 
 // refuseAgentAccessChange keeps an Orchestrator V2 agent from widening its own
 // access through the config: permission modes, env and hook commands are the
-// user's. The rest of the config stays open to it. With either orchestrator mode,
-// workersMayStartWorkers is the user's to change. Callers hold addMu.
+// user's. What tells the orchestrator what to do is for the user and that
+// orchestrator (refuseOtherAgent). The rest of the config stays open to agents.
+// With either orchestrator mode, workersMayStartWorkers is the user's to change.
+// Callers hold addMu.
 func (m *Service) refuseAgentAccessChange(ctx context.Context, id string, next domain.ProjectConfig) error {
 	if caller.From(ctx) == "" {
 		return nil
@@ -51,10 +55,57 @@ func (m *Service) refuseAgentAccessChange(ctx context.Context, id string, next d
 			return apierr.Forbidden("ORCHESTRATOR_ACCESS_USER_ONLY",
 				"Unreal Agent runs with permissions bypassed, so an agent cannot make it the worker agent in Orchestrator V2. Ask the user to change it in the app.")
 		}
-		return nil
+		if sameOrchestratorSettings(row.Config, next) {
+			return nil
+		}
+		return m.refuseOtherAgent(ctx, id)
 	}
 	return apierr.Forbidden("ORCHESTRATOR_ACCESS_USER_ONLY",
 		"Permission modes, environment variables and hook commands are not available to agents in Orchestrator V2. Ask the user to change them in the app.")
+}
+
+// refuseOtherAgent refuses, in Orchestrator V2, a change of a project's
+// orchestrator settings by any agent but that project's own orchestrator. A
+// call with no session is the user's. Callers have found that the write changes
+// one of those settings, and hold addMu.
+func (m *Service) refuseOtherAgent(ctx context.Context, id string) error {
+	from := domain.SessionID(caller.From(ctx))
+	if from == "" || m.mode == nil {
+		return nil
+	}
+	mode, err := m.mode(ctx)
+	if err != nil {
+		return apierr.Internal("ORCHESTRATOR_MODE_UNREADABLE", "Failed to read the orchestrator mode")
+	}
+	if mode.WithDefault() != domain.OrchestratorModeV2 {
+		return nil
+	}
+	session, ok, err := m.store.GetSession(ctx, from)
+	if err != nil {
+		return apierr.Internal("SESSION_LOAD_FAILED", "Failed to load the calling session")
+	}
+	if ok && session.Kind == domain.KindOrchestrator && session.ProjectID == domain.ProjectID(id) && !session.IsTerminated {
+		return nil
+	}
+	return apierr.Forbidden("ORCHESTRATOR_SETTINGS_RESTRICTED",
+		"In Orchestrator V2, only the user and this project's orchestrator change its instructions, orchestrator prompt, identity and objective, reserved decisions, routines and pause. Ask the user, who can change them in Orchestrator settings or ask this project's orchestrator.")
+}
+
+// sameOrchestratorSettings reports whether a and b tell the orchestrator the
+// same things. Identity is left out: a config write keeps the stored one. An
+// empty list and no list are the same.
+func sameOrchestratorSettings(a, b domain.ProjectConfig) bool {
+	encode := func(c domain.ProjectConfig) ([]byte, error) {
+		return json.Marshal(domain.ProjectConfig{
+			AgentRules: c.AgentRules, AgentRulesFile: c.AgentRulesFile,
+			OrchestratorRules: c.OrchestratorRules, OrchestratorRulesFile: c.OrchestratorRulesFile,
+			OrchestratorPrompt: c.OrchestratorPrompt,
+			Autonomy:           c.Autonomy, Routines: c.Routines, Paused: c.Paused,
+		})
+	}
+	x, errA := encode(a)
+	y, errB := encode(b)
+	return errA == nil && errB == nil && bytes.Equal(x, y)
 }
 
 func sameAccess(a, b domain.ProjectConfig) bool {

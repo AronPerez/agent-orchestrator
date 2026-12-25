@@ -135,7 +135,7 @@ func TestActiveSwarmsAndTheSwarmOfAWorker(t *testing.T) {
 	w.settle("finished", domain.TurnStateCompleted)
 	w.reader.goals[other] = status("done", "finished", other, idle)
 	w.reader.workers[idle] = status("done", "finished", idle)
-	w.sweep()
+	w.sweepToEnd()
 	w.goal(boss, "open", domain.ConversationMessage{})
 
 	if got := w.turns(domain.SwarmFilter{State: domain.SwarmActive}); !slices.Equal(got, []string{"open", "ended"}) {

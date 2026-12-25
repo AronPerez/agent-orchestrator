@@ -28,6 +28,14 @@ export function UsageLimitMarker() {
 	);
 }
 
+/** A reset time still to come, with its day when that is not within one. */
+export function formatResetTime(resetsAt: string, language: string, now = Date.now()): string | undefined {
+	const at = Date.parse(resetsAt);
+	if (!(at > now)) return undefined;
+	return new Intl.DateTimeFormat(language,
+		at - now < 86_400_000 ? { hour: "numeric", minute: "2-digit" } : { weekday: "short", hour: "numeric", minute: "2-digit" }).format(at);
+}
+
 /** The timer updates presentation only; the daemon owns automatic resumption. */
 export function UsageLimitNotice({
 	usageLimit,
@@ -48,8 +56,7 @@ export function UsageLimitNotice({
 	const scheduled = usageLimit.autoResume;
 	const showResume = onResume && resetAt === undefined && !scheduled;
 	const showAutoResume = onAutoResumeChange && (scheduled || (resetAt !== undefined && !ready));
-	const resetTime = resetAt === undefined || ready ? null : new Intl.DateTimeFormat(i18n.language,
-		resetAt - now < 86_400_000 ? { hour: "numeric", minute: "2-digit" } : { weekday: "short", hour: "numeric", minute: "2-digit" }).format(resetAt);
+	const resetTime = usageLimit.resetsAt ? formatResetTime(usageLimit.resetsAt, i18n.language, now) : undefined;
 
 	useEffect(() => {
 		if (resetAt === undefined || ready) return;

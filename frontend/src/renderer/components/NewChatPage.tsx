@@ -52,6 +52,8 @@ import { CloudMark } from "./CloudMark";
 import { HomeRecents } from "./HomeRecents";
 import { ProjectIcon } from "./ProjectIcon";
 import { NewTaskGoalFields } from "./NewTaskGoalFields";
+import { useNewTaskSwarm } from "./swarm/NewTaskSwarm";
+import { SwarmBoxContext } from "./swarm/SwarmBoxContext";
 import { SessionTabsTopbar } from "./PageTopbar";
 import { useTaskLaunch, type DelegateTaskBody, type LaunchReplay } from "./TaskComposer";
 import { agentAccountChoiceOption, agentAccountUsable, oneRowPerLogin, useAgentAccounts } from "../hooks/useAgentAccounts";
@@ -115,6 +117,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	// One draft per host, so switching project keeps what was typed.
 	const hostKey = hostId ?? "local";
 	const { baseUrl: remoteBase } = useHostConnection(hostId);
+	const offline = Boolean(hostId) && !remoteBase;
 	const draftId = `new-chat:${hostKey}`;
 	const developerMode = useUiStore((state) => state.developerMode);
 	const draftRevision = useUiStore((state) => state.newChatDraftRevision);
@@ -802,6 +805,19 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		if (!report && !frozen) dropReportPrompt(draftScope);
 	}, [draftScope, frozen, report]);
 	pendingRef.current = pending;
+	// A swarm hands the goal to the project's orchestrator instead of starting one worker.
+	const { box: swarmBox } = useNewTaskSwarm({
+		enabled: takesGoal,
+		paused: frozen || offline,
+		hostId,
+		projectId,
+		preparing: attachmentsPreparing,
+		composerRef,
+		draftScope,
+		heldAttachments,
+		stagedFrom: { origin: remoteBase, sessionId: preparedId },
+		defaultAgent: task.agent.value,
+	});
 	const startingStandaloneTitle = echo && !hostId && projectId === STANDALONE_WORKSPACE_ID
 		? briefName(echo.text) || t("chat.startup.startingSession")
 		: undefined;
@@ -874,6 +890,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			</div>
 			{/* The placeholder bar above is its drag region; without it (bar-less panel) this keeps the top edge draggable. */}
 			<BareTopbarDragStrip />
+			<SwarmBoxContext.Provider value={swarmBox}>
 			<ChatWorkspace
 				// A different project is a different worktree: the composer reloads its
 				// draft (text kept, staged files dropped above). So does a draft written
@@ -920,7 +937,8 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 					</>
 				}
 				onSend={send}
-				composerFields={takesGoal && (!pending || awaitingLaunch) ? (
+				// A swarm takes no goal or time limit; what was typed waits for Swarm to go off.
+				composerFields={takesGoal && (!pending || awaitingLaunch) && (frozen || !swarmBox.on) ? (
 					<NewTaskGoalFields
 						open={frozen ? Boolean(savedGoal) : goalOpen}
 						onOpen={() => setGoalOpen(true)}
@@ -929,6 +947,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 						disabled={frozen}
 					/>
 				) : undefined}
+				offlineReason={offline ? t("remote.hostOffline") : undefined}
 				composerFieldsBlocked={!frozen && goalIncomplete ? t("newTask.goalNeedsTimeLimit") : !frozen && !task.canSubmit && !(task.projectLoading && task.readinessPending) ? task.remoteLoadError ?? (task.readinessPending ? t("common.loading") : typeof task.modelWarning === "string" ? task.modelWarning : t("newTask.unableToStart")) : undefined}
 				canSendDraft={() => mounted.current && (!liveSend.current || liveSend.current.inFlight) && (taskRef.current.canSubmit || taskRef.current.projectLoading && taskRef.current.readinessPending) && targetRef.current.projectId === projectId && targetRef.current.hostId === hostId && useUiStore.getState().newChatResetNonce === resetNonce && (!takesGoal || !goalNeedsTimeLimit(useNewTaskGoalStore.getState().drafts[hostKey]))}
 				busy={pending}
@@ -969,6 +988,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 				)}
 				draftNotice={home ? <>{notice}{frozen || report ? null : <HomeRecents />}</> : notice}
 			/>
+			</SwarmBoxContext.Provider>
 			{/* Try Cloud for someone who only works locally: one quiet line at the bottom
 			    that never moves the composer, gone once a task is on its way. */}
 			<div className="pointer-events-none absolute inset-x-0 bottom-8">

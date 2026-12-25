@@ -352,7 +352,7 @@ function AnnotationPager({ annotations, disabled, onClose, onNavigate, onRemove 
 }
 
 /** The card's first line: the start of what was selected, in quotes. */
-function annotationQuote(annotation: ChatAnnotationSummaryItem, t: TFunction): string {
+export function annotationQuote(annotation: ChatAnnotationSummaryItem, t: TFunction): string {
 	if (annotation.plain) return annotation.text.split("\n").map((part) => part.trim()).find(Boolean) ?? annotation.comment ?? "";
 	const text = annotation.fileReference
 		? annotation.fileReference.lines.map((row) => row.text.trim()).find(Boolean) ?? ""

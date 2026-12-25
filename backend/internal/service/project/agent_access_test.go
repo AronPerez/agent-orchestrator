@@ -34,7 +34,12 @@ func TestManager_V2AgentsCannotChangeTheirAccessThroughTheConfig(t *testing.T) {
 	mode, modeErr := domain.OrchestratorModeV2, error(nil)
 	m := project.NewWithDeps(project.Deps{Store: store, OrchestratorMode: func(context.Context) (domain.OrchestratorMode, error) { return mode, modeErr }})
 	user := context.Background()
-	agent := caller.With(user, "web-1")
+	// The project's own orchestrator, the agent that may change the most.
+	orchestrator, err := store.CreateSession(user, domain.SessionRecord{ProjectID: "web", Kind: domain.KindOrchestrator, Harness: domain.HarnessClaudeCode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := caller.With(user, string(orchestrator.ID))
 	save := map[string]func(context.Context, domain.ProjectConfig) error{
 		"SetConfig": func(ctx context.Context, cfg domain.ProjectConfig) error {
 			_, err := m.SetConfig(ctx, "web", project.SetConfigInput{Config: cfg})

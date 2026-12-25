@@ -26,10 +26,10 @@ func (s Shell) aoCommand(args []arg) (name string, rest []arg, reason string) {
 	if !args[0].literal {
 		return "", nil, "a computed command is not allowed"
 	}
-	group := args[0].text
-	if group == "--help" || group == "-h" || group == "--version" {
+	if asksOnly(args, "--help", "-h", "--version") {
 		return "", nil, ""
 	}
+	group := args[0].text
 	subs, ok := s.aoCommands[group]
 	if !ok {
 		return "", nil, group + " is not allowed for an orchestrator"
@@ -41,13 +41,18 @@ func (s Shell) aoCommand(args []arg) (name string, rest []arg, reason string) {
 	for len(args) > 0 && args[0].literal && args[0].text == "--json" {
 		args = args[1:]
 	}
-	if len(args) == 0 || (args[0].literal && (args[0].text == "--help" || args[0].text == "-h")) {
+	if len(args) == 0 || asksOnly(args, "--help", "-h") {
 		return group, nil, ""
 	}
 	if !args[0].literal || !slices.Contains(subs, args[0].text) {
 		return "", nil, "only " + group + " " + strings.Join(subs, "/") + " are allowed for an orchestrator"
 	}
 	return group + " " + args[0].text, args[1:], ""
+}
+
+// asksOnly reports whether args is one of words, written out and on its own.
+func asksOnly(args []arg, words ...string) bool {
+	return len(args) == 1 && args[0].literal && slices.Contains(words, args[0].text)
 }
 
 func checkAO(c *checker, args []arg) string {

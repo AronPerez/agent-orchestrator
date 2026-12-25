@@ -140,6 +140,41 @@ JOIN conversation_turns AS t ON t.id = m.turn_id
 WHERE m.role = 'user' AND t.handled_by_session_id = sqlc.arg(session_id)
 ORDER BY m.created_at, m.sequence;
 
+-- name: SelectSwarmSteersTo :many
+-- What another session put into one of this session's running turns. It has no
+-- message row; a queued message sent as a steer keeps its own, so it is left out.
+-- It starts from the chats the session can have run a turn in, its own or the
+-- project's, so that only their system entries are read, not every entry it made.
+SELECT CAST(json_extract(NULLIF(a.detail_json, ''), '$.senderSessionId') AS TEXT) AS sender_session_id, a.created_at
+FROM conversations AS c
+CROSS JOIN conversation_activities AS a ON a.conversation_id = c.id AND a.kind = 'system'
+CROSS JOIN conversation_turns AS t ON t.id = a.turn_id
+WHERE t.handled_by_session_id = sqlc.arg(session_id)
+  AND (c.session_id = sqlc.arg(session_id)
+       OR c.scope = 'project'
+          AND c.project_id = (SELECT s.project_id FROM sessions AS s WHERE s.id = sqlc.arg(session_id)))
+  AND json_extract(NULLIF(a.detail_json, ''), '$.event') = 'steer'
+  AND json_extract(NULLIF(a.detail_json, ''), '$.sourceTurnId') IS NULL
+  AND json_extract(NULLIF(a.detail_json, ''), '$.senderSessionId') <> ''
+ORDER BY a.created_at;
+
+-- name: SelectSwarmSteersFrom :many
+-- What sender put into a worker's running turn since then, on the session that ran
+-- the turn, as SelectSwarmSendsFrom does for messages. It walks the chat of every
+-- worker of the project, ended ones too, so it reads only the entries changed since
+-- then. The sender sits inside an entry's detail, which no index reaches.
+SELECT t.handled_by_session_id, a.created_at
+FROM sessions AS s
+CROSS JOIN conversations AS c ON c.session_id = s.id
+CROSS JOIN conversation_activities AS a ON a.conversation_id = c.id AND a.updated_at >= sqlc.arg(since)
+CROSS JOIN conversation_turns AS t ON t.id = a.turn_id AND t.handled_by_session_id = s.id
+WHERE s.project_id = sqlc.arg(project_id) AND s.kind = 'worker'
+  AND a.kind = 'system' AND a.created_at >= sqlc.arg(since)
+  AND json_extract(NULLIF(a.detail_json, ''), '$.event') = 'steer'
+  AND json_extract(NULLIF(a.detail_json, ''), '$.sourceTurnId') IS NULL
+  AND json_extract(NULLIF(a.detail_json, ''), '$.senderSessionId') = CAST(sqlc.arg(sender_session_id) AS TEXT)
+ORDER BY a.created_at;
+
 -- name: SelectSwarmChildren :many
 -- The literal term lets SQLite use the partial index on the parent.
 SELECT id FROM sessions

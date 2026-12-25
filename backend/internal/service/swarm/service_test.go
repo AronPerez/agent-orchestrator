@@ -92,11 +92,13 @@ type world struct {
 	svc    *swarm.Service
 	clock  time.Time
 	convs  map[domain.SessionID]string
+	// attaching are the chats a new daemon has not attached to again.
+	attaching map[domain.SessionID]bool
 }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{t: t, ctx: context.Background(), clock: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC), convs: map[domain.SessionID]string{}}
+	w := &world{t: t, ctx: context.Background(), clock: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC), convs: map[domain.SessionID]string{}, attaching: map[domain.SessionID]bool{}}
 	w.store = facts{Store: sqlitetest.MustOpen(t), prs: map[domain.SessionID][]domain.PullRequest{}, usage: map[domain.SessionID][]domain.UsageModelAggregate{},
 		tasks: map[string][]domain.BacklogTask{}, terminal: map[domain.SessionID]bool{}, subagents: map[domain.SessionID]int64{}}
 	w.reader = &reader{goals: map[domain.SessionID]domain.TaskStatus{}, workers: map[domain.SessionID]domain.TaskStatus{}, gone: map[domain.SessionID]bool{}, fail: map[domain.SessionID]error{}}
@@ -109,7 +111,8 @@ func newWorld(t *testing.T) *world {
 
 // restart replaces the service, as a new daemon on the same database would.
 func (w *world) restart() {
-	w.svc = swarm.New(swarm.Deps{Store: w.store, Reader: w.reader, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler)})
+	w.svc = swarm.New(swarm.Deps{Store: w.store, Reader: w.reader, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler),
+		Attaching: func(rec domain.SessionRecord) bool { return w.attaching[rec.ID] }})
 }
 
 func (w *world) must(err error) {
@@ -357,7 +360,7 @@ func TestASweepEndsASwarmAndCopiesItsWorkers(t *testing.T) {
 	w.restart()
 	w.reader.goals[boss] = status("done", "goal", boss, builder, broken)
 	w.reader.workers[builder] = status("done", "build", builder)
-	w.sweep()
+	w.sweepToEnd()
 
 	done := w.only()
 	if done.State != domain.SwarmDone || done.EndedAt == nil || !done.EndedAt.Equal(ended) || done.Result != "all shipped" || done.Reason != "" {
@@ -398,8 +401,8 @@ func TestOnlyChangedSwarmsAreReadAgain(t *testing.T) {
 	}
 	w.settle("goal", domain.TurnStateCompleted)
 	w.reader.goals[boss] = status("done", "goal", boss)
-	w.sweep()
-	if w.reader.reads != 3 || w.only().State != domain.SwarmDone {
+	w.sweepToEnd()
+	if w.reader.reads != 4 || w.only().State != domain.SwarmDone {
 		t.Fatalf("reads after the turn ended = %d, %+v", w.reader.reads, w.only())
 	}
 }
@@ -599,6 +602,7 @@ func TestAWorkerStillBusyAtTheEndIsFollowed(t *testing.T) {
 	w.store.usage[builder] = []domain.UsageModelAggregate{{ModelID: "model-a", Tokens: domain.UsageTokenMetrics{InputTokens: &n, OutputTokens: &n}}}
 	w.settle("brief", domain.TurnStateCompleted)
 	w.reader.workers[builder] = status("done", "brief", builder)
+	w.clock = w.clock.Add(time.Minute)
 	w.sweep()
 	got = w.only()
 	worker := got.Workers[0]
@@ -745,7 +749,7 @@ func TestAWorkersOwnWorkersAreFollowed(t *testing.T) {
 	w.reader.goals[boss] = status("done", "goal", boss, builder)
 	w.reader.workers[builder] = status("done", "build", builder)
 	w.clock = w.clock.Add(10 * time.Minute)
-	w.sweep()
+	w.sweepToEnd()
 	got = w.only()
 	if got.State != domain.SwarmDone || got.EndedAt == nil || !got.EndedAt.Equal(done) || !maps.Equal(listed(got), want) {
 		t.Fatalf("at the end = %+v", got)
@@ -763,6 +767,94 @@ func TestAWorkersOwnWorkersAreFollowed(t *testing.T) {
 		if worker.State != domain.SwarmWorkerFinished {
 			t.Errorf("%s = %q", worker.Name, worker.State)
 		}
+	}
+}
+
+func TestAWorkerThatWasOnlySteeredIsReused(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	outsider := w.session("shop", domain.KindOrchestrator, "outsider")
+	// Each is in the middle of work of its own when the goal is sent.
+	busy := w.session("shop", domain.KindWorker, "busy")
+	queued := w.session("shop", domain.KindWorker, "queued")
+	early := w.session("shop", domain.KindWorker, "early")
+	late := w.session("shop", domain.KindWorker, "late")
+	unasked := w.session("shop", domain.KindWorker, "unasked")
+	elsewhere := w.session("other", domain.KindWorker, "elsewhere")
+	for _, worker := range []domain.SessionID{busy, queued, early, late, unasked, elsewhere} {
+		_, err := w.message(worker, "own-"+string(worker), domain.ConversationMessage{})
+		w.must(err)
+		w.run("own-" + string(worker))
+	}
+
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.steer(early, boss, "own-"+string(early), "too-soon", "before the goal ran")
+	w.run("goal")
+	w.steer(busy, boss, "own-"+string(busy), "to-busy", "also this")
+	w.steer(unasked, outsider, "own-"+string(unasked), "from-outside", "not this goal")
+	w.steer(elsewhere, boss, "own-"+string(elsewhere), "abroad", "another project")
+	// A queued message that is then sent as a steer keeps its message row.
+	w.say(boss, queued, "waiting", "queued for later")
+	w.activity(queued, "own-"+string(queued), "promoted", domain.ActivityKindSystem, domain.ActivityStatusCompleted, "steer", "",
+		map[string]any{"event": "steer", "text": "queued for later", "senderSessionId": boss, "sourceTurnId": "waiting"})
+	w.settle("goal", domain.TurnStateCompleted)
+	w.steer(late, boss, "own-"+string(late), "too-late", "after the goal")
+
+	w.reader.goals[boss] = status("done", "goal", boss)
+	w.sweep()
+
+	var names []string
+	for _, worker := range w.only().Workers {
+		names = append(names, worker.Name)
+		// A steered worker reads exactly like one that was sent a message.
+		if !worker.Reused || worker.State != "" || worker.Usage != nil {
+			t.Errorf("%s = %+v, want a reused worker", worker.Name, worker)
+		}
+	}
+	if want := []string{"busy", "queued"}; !slices.Equal(names, want) {
+		t.Fatalf("workers = %q, want %q", names, want)
+	}
+}
+
+func TestASteerAloneReachesAnOpenSwarmAndItsFinalRecord(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	first := w.session("shop", domain.KindWorker, "first")
+	last := w.session("shop", domain.KindWorker, "last")
+	for _, worker := range []domain.SessionID{first, last} {
+		_, err := w.message(worker, "own-"+string(worker), domain.ConversationMessage{})
+		w.must(err)
+		w.run("own-" + string(worker))
+	}
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	w.reader.goals[boss] = status("running", "goal", boss)
+	w.sweep()
+	reused := func() []string {
+		var names []string
+		for _, worker := range w.only().Workers {
+			if worker.Reused {
+				names = append(names, worker.Name)
+			}
+		}
+		return names
+	}
+
+	w.steer(first, boss, "own-"+string(first), "one", "also this")
+	// A steer changes nothing the sweep watches, so the timed re-read finds it.
+	w.clock = w.clock.Add(5 * time.Minute)
+	w.sweep()
+	if got := w.only(); got.State != domain.SwarmOpen || !slices.Equal(reused(), []string{"first"}) {
+		t.Fatalf("open swarm = %s, workers %+v", got.State, got.Workers)
+	}
+
+	// Steered last thing: only the goal's turn ending brings the sweep back.
+	w.steer(last, boss, "own-"+string(last), "two", "and this")
+	w.settle("goal", domain.TurnStateCompleted)
+	w.reader.goals[boss] = status("done", "goal", boss)
+	w.sweepToEnd()
+	if got := w.only(); got.State != domain.SwarmDone || !slices.Equal(reused(), []string{"first", "last"}) {
+		t.Fatalf("final record = %s, workers %+v", got.State, got.Workers)
 	}
 }
 
@@ -790,7 +882,7 @@ func TestARetriedGoalIsFollowedAgain(t *testing.T) {
 	w.run("third")
 	done := w.settle("third", domain.TurnStateCompleted)
 	w.reader.goals[boss] = status("done", "third", boss)
-	w.sweep()
+	w.sweepToEnd()
 	if got := w.only(); got.State != domain.SwarmDone || got.EndedAt == nil || !got.EndedAt.Equal(done) {
 		t.Fatalf("after the retry finished = %+v", got)
 	}
@@ -830,7 +922,7 @@ func TestARetriedWorkerReopensItsFailedRecord(t *testing.T) {
 	w.reader.goals[boss] = status("done", "goal", boss, first, second)
 	w.reader.workers[first] = status("done", "a-again", first)
 	w.reader.workers[second] = status("done", "b", second)
-	w.sweep()
+	w.sweepToEnd()
 	got := w.only()
 	if got.State != domain.SwarmDone || got.EndedAt == nil || !got.EndedAt.Equal(done) || got.Workers[0].State != domain.SwarmWorkerFinished {
 		t.Fatalf("after the retry finished = %+v", got)

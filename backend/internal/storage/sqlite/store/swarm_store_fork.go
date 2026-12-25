@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -194,8 +195,10 @@ func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm, sessions []do
 	return nil
 }
 
+// jsonList encodes ids for json_each. No ids must read as no rows, and "null" is
+// one NULL row, which makes NOT IN match nothing.
 func jsonList[T ~string](values []T) (string, error) {
-	encoded, err := json.Marshal(values)
+	encoded, err := json.Marshal(append([]T{}, values...))
 	if err != nil {
 		return "", errors.Errorf("encode ids: %w", err)
 	}
@@ -287,28 +290,46 @@ func (s *Store) SwarmLastAnswer(ctx context.Context, turnIDs []string) (string, 
 	return text, nil
 }
 
-// SwarmSendsFrom returns what sender put into workers' chats since then.
-func (s *Store) SwarmSendsFrom(ctx context.Context, sender domain.SessionID, since time.Time) ([]domain.SwarmSend, error) {
+// SwarmSendsFrom returns what sender put into the project's workers' chats since
+// then, as a message or a steer, oldest first.
+func (s *Store) SwarmSendsFrom(ctx context.Context, project domain.ProjectID, sender domain.SessionID, since time.Time) ([]domain.SwarmSend, error) {
 	rows, err := s.qr.SelectSwarmSendsFrom(ctx, gen.SelectSwarmSendsFromParams{SenderSessionID: string(sender), Since: since})
 	if err != nil {
 		return nil, errors.Errorf("read messages from %s: %w", sender, err)
 	}
-	out := make([]domain.SwarmSend, len(rows))
-	for i, row := range rows {
-		out[i] = domain.SwarmSend{SessionID: row.HandledBySessionID, Sender: sender, At: row.CreatedAt}
+	steers, err := s.qr.SelectSwarmSteersFrom(ctx, gen.SelectSwarmSteersFromParams{ProjectID: &project, SenderSessionID: string(sender), Since: since})
+	if err != nil {
+		return nil, errors.Errorf("read steers from %s: %w", sender, err)
 	}
+	out := make([]domain.SwarmSend, 0, len(rows)+len(steers))
+	for _, row := range rows {
+		out = append(out, domain.SwarmSend{SessionID: row.HandledBySessionID, Sender: sender, At: row.CreatedAt})
+	}
+	for _, row := range steers {
+		out = append(out, domain.SwarmSend{SessionID: row.HandledBySessionID, Sender: sender, At: row.CreatedAt})
+	}
+	// Reused workers are listed in the order they were first sent work.
+	slices.SortStableFunc(out, func(a, b domain.SwarmSend) int { return a.At.Compare(b.At) })
 	return out, nil
 }
 
-// SwarmSendsTo returns every user message of a session's chat, the opening one marked.
+// SwarmSendsTo returns every user message of a session's chat, the opening one
+// marked, and every message another session steered into it.
 func (s *Store) SwarmSendsTo(ctx context.Context, session domain.SessionID) ([]domain.SwarmSend, error) {
 	rows, err := s.qr.SelectSwarmSendsTo(ctx, session)
 	if err != nil {
 		return nil, errors.Errorf("read messages to %s: %w", session, err)
 	}
-	out := make([]domain.SwarmSend, len(rows))
+	steers, err := s.qr.SelectSwarmSteersTo(ctx, session)
+	if err != nil {
+		return nil, errors.Errorf("read steers to %s: %w", session, err)
+	}
+	out := make([]domain.SwarmSend, 0, len(rows)+len(steers))
 	for i, row := range rows {
-		out[i] = domain.SwarmSend{SessionID: session, Sender: domain.SessionID(row.SenderSessionID), At: row.CreatedAt, Opening: i == 0}
+		out = append(out, domain.SwarmSend{SessionID: session, Sender: domain.SessionID(row.SenderSessionID), At: row.CreatedAt, Opening: i == 0})
+	}
+	for _, row := range steers {
+		out = append(out, domain.SwarmSend{SessionID: session, Sender: domain.SessionID(row.SenderSessionID), At: row.CreatedAt})
 	}
 	return out, nil
 }
