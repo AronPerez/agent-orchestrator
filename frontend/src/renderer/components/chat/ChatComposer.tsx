@@ -869,6 +869,8 @@ export const ChatComposer = memo(function ChatComposer({
 	const draftScopeKey = draftScope ? chatDraftScopeKey(draftScope) : undefined;
 	const swarmBox = useContext(SwarmBoxContext);
 	const swarm = swarmBox && swarmBox.draftSessionId === draftSessionId ? swarmBox : undefined;
+	const leavePlan = useRef<() => void>(undefined);
+	const swarmMode = useMemo(() => swarm && { on: swarm.on, turnOff: swarm.turnOff, leavePlan }, [swarm]);
 	// Comments pinned on the design canvas wait here as tiles until a message
 	// takes them to the agent. Only a local session's own composer offers them.
 	const canvasSessionId = assetSessionId ?? draftSessionId;
@@ -4748,7 +4750,7 @@ export const ChatComposer = memo(function ChatComposer({
 
 				{fields}
 				<div className="flex min-h-7 flex-wrap items-end gap-1" data-composer-footer="">
-					<SwarmModeContext.Provider value={swarm}>
+					<SwarmModeContext.Provider value={swarmMode}>
 					<div role="group" aria-label="Message tools" className="flex min-w-0 grow basis-20 items-end gap-1">
 						{canAttach ? (
 							<>

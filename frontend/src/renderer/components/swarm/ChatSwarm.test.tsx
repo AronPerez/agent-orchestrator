@@ -10,7 +10,7 @@ import { purgeFileAttachments } from "../../hooks/useFileAttachments";
 import { chatDraftScopeKey, readChatSessionDraft, writeChatAttachments, writeChatComposerText, writeChatExcerptReferences, writeChatFileReferences } from "../../lib/chat-drafts";
 import { placeLexicalCaret, typeInLexicalEditor } from "../../test/lexical";
 import { resetSwarmDaemon, swarmSends, type SwarmDaemon } from "../../test/swarm-daemon";
-import type { ConversationSnapshot } from "../../types/conversation";
+import type { ChatConfigOptionValue, ConversationSnapshot, TurnSettings } from "../../types/conversation";
 import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
 import { STANDALONE_WORKSPACE_ID } from "../../types/workspace";
 import type { ChatComposerHandle } from "../chat/ChatComposer";
@@ -43,6 +43,12 @@ const h = vi.hoisted(() => ({
 	boxHeld: false,
 	/** The chat offers its model and approval pickers. */
 	pickers: false,
+	/** The chat has a Plan mode, on to begin with: its own setting, or its provider's option. */
+	plan: undefined as "chat" | "provider" | undefined,
+	/** Whether that Plan mode is on now. */
+	planOn: false,
+	/** The agent enters Plan mode by itself. */
+	enterPlan: () => {},
 	send: vi.fn(async () => undefined),
 	stage: vi.fn(async () => [] as string[]),
 	steer: vi.fn(async () => undefined),
@@ -96,6 +102,22 @@ function Chat({ of, unavailable = false, swarmOf = of }: { of: WorkspaceSession;
 	h.composer = composerRef;
 	h.screenRenders++;
 	const [swarmBox, setSwarmBox] = useState<SwarmBox>();
+	const [planOn, setPlanOn] = useState(Boolean(h.plan));
+	h.planOn = planOn;
+	h.enterPlan = () => setPlanOn(true);
+	const planSettings = !h.plan ? undefined : {
+		agentSwitch: { projectId: "proj-1", onPendingChange: () => {} },
+		...(h.plan === "chat" ? {
+			onChooseSettings: (next: TurnSettings) => setPlanOn(Boolean(next.planMode)),
+		} : {
+			configOptions: [{
+				id: "mode", name: "Mode", category: "mode", type: "select" as const,
+				currentValue: planOn ? "plan" : "agent",
+				choices: [{ value: "agent", name: "Agent" }, { value: "plan", name: "Plan" }],
+			}],
+			onChooseConfigOption: async (_id: string, value: ChatConfigOptionValue) => setPlanOn("value" in value && value.value === "plan"),
+		}),
+	};
 	const swarmRef = useMemo(() => ({
 		get current() {
 			const box = composerRef.current;
@@ -106,11 +128,15 @@ function Chat({ of, unavailable = false, swarmOf = of }: { of: WorkspaceSession;
 		<>
 			<SwarmBoxContext.Provider value={swarmBox}>
 				<ChatWorkspace
-					snapshot={{ ...chatFixtureEmpty, sessionId: of.id, ...h.snapshot }}
+					snapshot={{
+						...chatFixtureEmpty, sessionId: of.id, ...h.snapshot,
+						...(h.plan === "chat" ? { capabilities: ["plan_mode" as const], settings: { planMode: planOn || undefined } } : {}),
+					}}
 					session={of}
 					composerRef={composerRef}
 					onSend={h.send}
 					onChooseSettings={h.pickers ? () => {} : undefined}
+					{...planSettings}
 					sendBlockedReason={h.blockedReason}
 					offlineReason={h.offlineReason}
 					onStageAttachments={h.stage}
@@ -222,6 +248,7 @@ beforeEach(() => {
 	h.snapshot = {};
 	h.boxHeld = false;
 	h.pickers = false;
+	h.plan = undefined;
 	h.workspaces = project([orchestrator, worker, session("worker-2")]);
 	h.config = {};
 	h.settingsFailed = false;
@@ -1234,5 +1261,47 @@ describe("a swarm the orchestrator has", () => {
 
 		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 		expect(h.daemon.calls.filter((call) => call.path.endsWith("/task") && call.sessionId === "orch-1")).toEqual([]);
+	});
+});
+
+describe("Plan mode and Swarm in the message box", () => {
+	const planRow = () => screen.getByRole("menuitem", { name: /^Plan mode/ });
+
+	it.each([
+		["the chat's own Plan setting", "chat"],
+		["a provider's Plan option", "provider"],
+	] as const)("switches %s off when Swarm is chosen", async (_name, kind) => {
+		h.plan = kind;
+		const { user } = renderChat();
+		await openMenu(user);
+		expect(planRow()).toHaveTextContent("Turn plan mode off");
+
+		await user.click(await swarmRow());
+
+		await waitFor(() => expect(marker()).toBeInTheDocument());
+		expect(h.planOn).toBe(false);
+		await openMenu(user);
+		expect(planRow()).toHaveTextContent("Turn plan mode on");
+		expect(await swarmRow()).toHaveTextContent("Turn swarm mode off");
+	});
+
+	it.each([
+		["the chat's own Plan setting", "chat"],
+		["a provider's Plan option", "provider"],
+	] as const)("leaves %s alone while a queued message is edited", async (_name, kind) => {
+		h.plan = kind;
+		h.snapshot = { turns: [turn("running", "running"), turn("queued", "queued")], items: [userMessage("queued", PAST_MESSAGE)] };
+		const { user } = renderChat();
+		await turnOn(user);
+		// The agent's own doing, which leaves Swarm on.
+		await act(async () => h.enterPlan());
+
+		await press(user, "Edit queued message");
+		await settle();
+
+		expect(h.planOn).toBe(true);
+		await press(user, "Cancel edit");
+		await waitFor(() => expect(marker()).toBeInTheDocument());
+		expect(h.planOn).toBe(true);
 	});
 });
