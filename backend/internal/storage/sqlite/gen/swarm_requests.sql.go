@@ -19,6 +19,7 @@ WHERE (?1 IS NULL OR r.id = ?1)
   AND (?2 IS NULL OR r.project_id = ?2)
   AND (?3 IS NULL
        OR r.recipient_session_id = ?3
+       OR r.sent_to_session_id = ?3
        OR r.started_in_session_id = ?3
        OR r.asked_by_session_id = ?3)
   AND (?4 IS NULL OR r.client_message_id = ?4)
@@ -146,6 +147,7 @@ WHERE (?1 IS NULL OR r.id = ?1)
   AND (?2 IS NULL OR r.project_id = ?2)
   AND (?3 IS NULL
        OR r.recipient_session_id = ?3
+       OR r.sent_to_session_id = ?3
        OR r.started_in_session_id = ?3
        OR r.asked_by_session_id = ?3)
   AND (?4 IS NULL OR r.client_message_id = ?4)

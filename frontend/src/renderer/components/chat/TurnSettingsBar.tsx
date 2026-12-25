@@ -690,8 +690,9 @@ export function TurnSettingsBar({
 					) : null}
 				</div>
 
-				{showRightDropdown || children || showPlanPill || showPendingPermissions ? (
+				{showRightDropdown || children || swarm?.entry || showPlanPill || showPendingPermissions ? (
 					<div className="composer-actions flex h-7 shrink-0 items-center gap-1">
+						{swarm?.entry}
 						{children}
 						{showPendingPermissions && pending && agentSwitch ? (
 							<Picker

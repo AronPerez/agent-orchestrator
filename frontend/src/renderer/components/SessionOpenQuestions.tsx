@@ -12,12 +12,16 @@ import { LOCAL_HOST, type HostId } from "../lib/hosts";
 import type { WorkspaceSession } from "../types/workspace";
 import { Button } from "./ui/button";
 
-function useSessionCalls(session: WorkspaceSession, host: HostId): DecisionCall[] {
-	const board = useDecisionBoard();
+/** The calls a session raised that still wait for the person. */
+export function sessionCalls(board: ReturnType<typeof useDecisionBoard>, session: WorkspaceSession, host: HostId): DecisionCall[] {
 	if (session.cloud || board.isError || !board.data) return [];
 	const { calls = [], servingHostId } = board.data;
 	const computerId = host === LOCAL_HOST ? servingHostId : host;
 	return waitingCalls(calls).filter((call) => call.hostId === computerId && call.ownerSessionId === session.id);
+}
+
+function useSessionCalls(session: WorkspaceSession, host: HostId): DecisionCall[] {
+	return sessionCalls(useDecisionBoard(), session, host);
 }
 
 function OpenQuestion({ call, only, affected }: { call: DecisionCall; only: boolean; affected: number }) {

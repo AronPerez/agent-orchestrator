@@ -4,6 +4,7 @@ import { CLOUD_STANDALONE_WORKSPACE_ID, sessionIsActive, STANDALONE_WORKSPACE_ID
 import type { ChatComposerHandle } from "../chat/ChatComposer";
 import type { SwarmBox } from "./SwarmBoxContext";
 import { swarmKey } from "./swarm-request";
+import { useRecordedSwarms } from "./useRecordedSwarms";
 import { useSwarm } from "./useSwarm";
 
 /**
@@ -44,7 +45,8 @@ export function ChatSwarm({ session, hostId, unavailable, composerRef, assetBase
 		defaultAgent: session.provider,
 	});
 
-	useEffect(() => onBox(box), [box, onBox]);
+	const withRecord = useRecordedSwarms(box, session, hostId);
+	useEffect(() => onBox(withRecord), [withRecord, onBox]);
 
 	return null;
 }

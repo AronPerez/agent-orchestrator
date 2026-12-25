@@ -1,3 +1,4 @@
+import { sessionNavigateTarget } from "../../lib/navigate-to-session";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -391,6 +392,26 @@ describe("Send on New task with Swarm on", () => {
 
 		expect(await screen.findByRole("alert")).toHaveTextContent("Sign in to the agent first");
 		expect(screen.getByRole("alert")).not.toHaveTextContent("Attach its files again.");
+	});
+
+	it("goes to the orchestrator's chat once the record has the goal, where the panel will open", async () => {
+		const { user } = renderPage();
+
+		await startSwarm(user);
+
+		await waitFor(() => expect(h.navigate).toHaveBeenCalledWith(sessionNavigateTarget("proj-1", "orch-1", "local")));
+		expect(Object.keys(useSwarmStore.getState().awaited)).toEqual(["orch-1"]);
+	});
+
+	it("stays on New task on a service that keeps no swarm record", async () => {
+		h.daemon.recordRoute = "gone";
+		const { user } = renderPage();
+
+		await startSwarm(user);
+		await waitFor(() => expect(h.daemon.calls.some((call) => call.path === "/api/v1/swarms")).toBe(true));
+		await settle();
+
+		expect(h.navigate).not.toHaveBeenCalled();
 	});
 
 	it("settles a lost reply from the record with no press, sending nothing more", async () => {

@@ -93,6 +93,10 @@ import { ReviewerChatSurface } from "./chat/ReviewerChatSurface";
 import { CloudReviewerChatSurface } from "./chat/CloudReviewerChatSurface";
 import { SessionInspectorRail, initialInspectorSize, inspectorSizing, sizingGeometryEqual, INSPECTOR_SPRING_MS, type InspectorSizing } from "./SessionInspectorRail";
 import { SessionFileExplorer } from "./SessionFileExplorer";
+import { SwarmPanel } from "./swarm/SwarmPanel";
+import { useChatSwarm } from "./swarm/useSwarmRecords";
+import { useOpenSwarmPanelOnFirstWorker, viewSwarmResult } from "./swarm/openSwarm";
+import { swarmAnswer } from "./swarm/swarm-record";
 import { CloudSuggestionSessionBanner } from "./cloud-suggestions/CloudSuggestionSessionBanner";
 import { FilesTopbarHostContext } from "./files-topbar-host";
 import { CloudFileContentPane, CloudWorkspaceDiff } from "./CloudWorkspaceDiff";
@@ -916,7 +920,15 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	const [subagentContainer, setSubagentContainer] = useState<HTMLDivElement | null>(null);
 	// The chat reports this while it lists any subagents; it clears it when it unmounts.
 	const subagentsAvailable = useUiStore((state) => Boolean(state.inspectorSessions[uiSessionId]?.subagentsAvailable));
+	const chatSwarm = useChatSwarm({
+		hostId,
+		projectId: session?.workspaceId ?? "",
+		sessionId,
+		enabled: Boolean(session && !session.cloud && session.mode === "chat"),
+	});
 	const inspectorView = useUiStore((state) => state.inspectorSessions[uiSessionId]?.view ?? "summary");
+	const swarmShown = useUiStore((state) => state.inspectorSessions[uiSessionId]?.view === "swarm" && inspectorIsOpen(state.inspectorSessions, uiSessionId));
+	useOpenSwarmPanelOnFirstWorker(chatSwarm.swarm, uiSessionId, swarmShown);
 	const browserUnseen = useUiStore((state) => Boolean(state.inspectorSessions[uiSessionId]?.browserUnseen));
 	const setInspectorOpenForSession = useUiStore((state) => state.setInspectorOpen);
 	const toggleInspector = useUiStore((state) => state.toggleInspector);
@@ -4367,6 +4379,15 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 							// last had, so each chat needs its own or its panel shows over the next chat's.
 							sideChatView={showSideChatTab ? <div key={uiSessionId} ref={setSideChatContainer} className="h-full min-h-0 flex-1" /> : undefined}
 							subagentsView={subagentsAvailable ? <div key={uiSessionId} ref={setSubagentContainer} className="h-full min-h-0 flex-1" /> : undefined}
+							swarmView={chatSwarm.shown ? (
+								<SwarmPanel
+									key={uiSessionId}
+									swarm={chatSwarm.shown}
+									hostId={hostId}
+									onViewResult={swarmAnswer(chatSwarm.shown) ? () => void viewSwarmResult(chatSwarm.shown!, sessionId, hostId) : undefined}
+								/>
+							) : undefined}
+							swarmPending={chatSwarm.isPending}
 							hostId={hostId}
 							orchestrator={browserOnly}
 							browserAnnotationQueue={isBrowserInspectorView(inspectorView) ? browserAnnotationQueue : undefined}

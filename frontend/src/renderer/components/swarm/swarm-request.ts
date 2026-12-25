@@ -5,7 +5,7 @@ import { apiErrorCode, apiErrorMessage } from "../../lib/api-client";
 import { toWireAttachments, type OutgoingAttachment } from "../../lib/attachment-uploads";
 import type { ChatDraftAttachment } from "../../lib/chat-drafts";
 import { clientForSessionHost } from "../../lib/host-clients";
-import { LOCAL_HOST } from "../../lib/hosts";
+import { LOCAL_HOST, sessionUiKey } from "../../lib/hosts";
 import { spawnOrchestrator } from "../../lib/spawn-orchestrator";
 import { proseBesideImages, withAttachmentReferences } from "../chat/messageAttachments";
 
@@ -101,6 +101,16 @@ type SwarmState = {
 	on: Record<string, true>;
 	/** Each box's requested workers, by its draft's id, kept the same way. */
 	workers: Record<string, SwarmWorker[]>;
+	/**
+	 * By a chat's UI key, the goal started there in this window whose first worker
+	 * is still to come, when the panel opens by itself. Never saved.
+	 */
+	awaited: Record<string, string>;
+	/**
+	 * By a chat's UI key, the swarm chosen under its goal, which the panel then
+	 * shows for as long as it is open. Never saved.
+	 */
+	chosen: Record<string, string>;
 };
 
 const STORAGE_KEY = "ao.newTask.swarm.v1";
@@ -176,6 +186,8 @@ export const useSwarmStore = create<SwarmState>(() => ({
 	discarded: {},
 	on: loadOn(),
 	workers: loadWorkers(),
+	awaited: {},
+	chosen: {},
 }));
 
 /** What a send took out of a box, by swarmKey: files not staged anywhere live only here. */
@@ -225,12 +237,15 @@ function release(hostId: string | undefined, sessionId: string | undefined, file
 		.catch(() => undefined);
 }
 
+/** Starts the part of a goal that lists the workers asked for. */
+export const REQUESTED_WORKERS_HEADING = "Requested workers (you may change them):";
+
 function requestedWorkers(workers: SwarmWorker[]): string {
 	if (workers.length === 0) return "";
 	// Read by the orchestrator's agent, not shown as interface text.
 	const lines = workers.map((worker, index) =>
 		`${index + 1}. ${agentLabel(worker.agent)}: ${worker.task.trim().replace(/\n/g, "\n   ")}`);
-	return ["Requested workers (you may change them):", ...lines].join("\n");
+	return [REQUESTED_WORKERS_HEADING, ...lines].join("\n");
 }
 
 /** The images the orchestrator's agent can also be handed directly, as the chat box does. */
@@ -275,10 +290,21 @@ const reason = (error: unknown) => (error instanceof Error ? error.message : und
 
 /** Nothing was sent: the box gets it all back, and the staged copies are given up. */
 function handBack(key: string, request: SwarmRequest, error?: string): SwarmStartResult {
+	if (request.sessionId) forgetAwaitedSwarm(awaitedAt(request, request.sessionId));
 	release(request.hostId, request.orchestratorId, request.files);
 	const { orchestratorId: _orchestratorId, text: _text, images: _images, ...rest } = request;
 	keep(key, { ...rest, files: [], back: error === undefined ? {} : { error } });
 	return { status: "refused", error };
+}
+
+const awaitedAt = (request: SwarmRequest, sessionId: string) => sessionUiKey(sessionId, request.hostId);
+
+export function chooseSwarm(sessionKey: string, swarmId: string | undefined) {
+	if (useSwarmStore.getState().chosen[sessionKey] !== swarmId) setEntry("chosen", sessionKey, swarmId);
+}
+
+export function forgetAwaitedSwarm(sessionKey: string) {
+	if (useSwarmStore.getState().awaited[sessionKey] !== undefined) setEntry("awaited", sessionKey, undefined);
 }
 
 /** The service has the goal: the chat keeps showing it, and the box's own copies are done with. */
@@ -287,6 +313,8 @@ function arrived(key: string, request: SwarmRequest): SwarmStartResult {
 	takenFiles.delete(key);
 	setEntry("looked", key, undefined);
 	setEntry("sent", key, [...(useSwarmStore.getState().sent[key] ?? []), request]);
+	// New task's goal has no chat of its own: the panel opens in the orchestrator's.
+	if (!request.sessionId && request.orchestratorId) setEntry("awaited", awaitedAt(request, request.orchestratorId), request.clientMessageId);
 	release(request.hostId, request.boxSessionId, request.boxFiles);
 	return { status: "sent" };
 }
@@ -385,6 +413,7 @@ export async function startSwarm(start: SwarmStart): Promise<SwarmStartResult> {
 			keep(key, undefined);
 			return { status: "ignored" };
 		}
+		if (request.sessionId) setEntry("awaited", awaitedAt(request, request.sessionId), request.clientMessageId);
 		return await deliver(key, request, start);
 	} finally {
 		setEntry("busy", key, undefined);
@@ -392,7 +421,7 @@ export async function startSwarm(start: SwarmStart): Promise<SwarmStartResult> {
 }
 
 /** The swarm record, written with the goal itself, queued goals too. */
-async function readRecord(request: SwarmRequest): Promise<"found" | "absent" | "unreadable" | "no-route"> {
+export async function readRecord(request: SwarmRequest): Promise<"found" | "absent" | "unreadable" | "no-route"> {
 	try {
 		const { data, error, response } = await clientForSessionHost(request.hostId).GET("/api/v1/swarms", {
 			params: { query: { projectId: request.projectId, clientMessageId: request.clientMessageId } },
@@ -564,6 +593,7 @@ export function dropSwarmRequest(key: string) {
 	const { requests, busy } = useSwarmStore.getState();
 	const request = requests[key];
 	if (!request || busy[key]) return;
+	if (request.sessionId) forgetAwaitedSwarm(awaitedAt(request, request.sessionId));
 	keep(key, undefined);
 	setEntry("looked", key, undefined);
 	setEntry("discarded", key, request);

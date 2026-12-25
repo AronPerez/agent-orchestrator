@@ -162,6 +162,9 @@ import { HighlightedCode } from "./HighlightedCode";
 import { ProviderMark } from "./ProviderMark";
 import { BotMessageAction, BotMessageActions, BotReactionMarker, BotReplyPreview, ChatBotIdentity, REPLY_PREFIX } from "./BotMessageActions";
 import { CopyButton } from "./CopyButton";
+import { recordedGoal } from "../swarm/swarm-record";
+import type { SwarmGoalView } from "../swarm/SwarmBoxContext";
+import { SwarmAskedWorkers, SwarmMark } from "../swarm/SwarmGoal";
 import { CHAT_BOX_CLASS, ChatBoxHeader } from "./ChatBox";
 import { FileDiffCard, FileReadCard, fileCardPath, readFileLines } from "./ChatFileCard";
 import { ChatFileIcon } from "./ChatFileIcon";
@@ -1889,8 +1892,11 @@ export function HumanMessage({
 	activateBranchError,
 	onSelectAnnotation,
 	status,
+	swarm,
 }: {
 	message: ConversationMessage;
+	/** Set where this message is a swarm's goal: its mark, the workers asked for and how it stands. */
+	swarm?: SwarmGoalView;
 	/** The staged paths are relative to this session's workspace. */
 	sessionId: string;
 	/** The live daemon origin; passed by the timeline so daemon restarts refresh images. */
@@ -2103,20 +2109,24 @@ export function HumanMessage({
 							className={cn(humanBubbleClass(queued), animateIn && "chat-human-message-enter")}
 							ref={besideBubble ? tightBubbleRef : undefined}
 						>
+							{swarm ? <div className="mb-1.25"><SwarmMark /></div> : null}
 							<CollapsibleHumanBody stateKey={visibleMessageText}>
 								{body ? (
 									<div data-chat-message-body="" className={USER_BODY_CLASS} onCopy={(event) => copyWholeMessageAsTyped(event, body)}>
 										<UserMarkdown
-											text={body}
+											// The list of workers is for the orchestrator: its rows stand under the goal.
+											text={swarm ? recordedGoal(body).text : body}
 											renderText={renderText}
 										/>
 									</div>
 								) : null}
 							</CollapsibleHumanBody>
+							{swarm ? <SwarmAskedWorkers workers={swarm.workers} /> : null}
 						</div>
 						</BubbleMenu>
 						</div>
 					) : null}
+					{swarm?.footer}
 				</>
 			)}
 			{editing || (besideBubble && !status && !(branchPoint && onActivateBranch)) ? null : (
@@ -5522,9 +5532,8 @@ export function ApprovalCard({
 }) {
 	const resolved = activity.status !== "pending";
 	const decisions = orderedApprovalDecisions(activity.decisions ?? []);
-	const detail = activity.detail;
-	const command = detail?.command ?? activity.summary;
 	const subjectKind = approvalSubjectKind(activity);
+	const { command, plan, subject, question } = approvalWording(activity);
 	const rejectOnceDecision = decisions.find(
 		(decision) => approvalDecisionKind(decision) === "reject_once",
 	);
@@ -5550,13 +5559,10 @@ export function ApprovalCard({
 	const repeatedKinds = repeatedDecisionKinds(decisions);
 	// A plan exit (ACP switch_mode carrying the plan) is not a command: its options are
 	// the agent's own ("No, keep planning"), so they keep the agent's wording.
-	const plan = approvalPlanText(activity);
 	const decisionLabel = (decision: DecisionOption) =>
 		(plan !== undefined || repeatedKinds.has(approvalDecisionKind(decision) ?? "")) && decision.label.trim()
 			? decision.label
 			: approvalDecisionLabel(decision, subjectKind);
-	const subject = detail?.rawCommand ?? command;
-	const question = detail?.reason ?? (plan !== undefined ? command : approvalPrompt(subjectKind));
 	const requestId = activity.requestId ?? "";
 	const cardRef = useRef<HTMLDivElement>(null);
 
@@ -5748,6 +5754,18 @@ export function ApprovalCard({
 			)}
 		</div>
 	);
+}
+
+/** What a permission request asks and what it is about, in the card's words. */
+export function approvalWording(activity: ConversationActivity) {
+	const command = activity.detail?.command ?? activity.summary;
+	const plan = approvalPlanText(activity);
+	return {
+		command,
+		plan,
+		subject: activity.detail?.rawCommand ?? command,
+		question: activity.detail?.reason ?? (plan !== undefined ? command : approvalPrompt(approvalSubjectKind(activity))),
+	};
 }
 
 /** The plan an agent asks to leave plan mode with: ACP switch_mode, the plan in its input. */

@@ -62,6 +62,7 @@ export const UI_CONTROLS = [
 	"inspector.tab_canvas",
 	"inspector.tab_side_chat",
 	"inspector.tab_subagents",
+	"inspector.tab_swarm",
 	"inspector.tab_background_tasks",
 	"inspector.tab_pr",
 	// Inspector contents

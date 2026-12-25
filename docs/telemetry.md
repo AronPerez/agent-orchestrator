@@ -1370,7 +1370,7 @@ above.
   (the transcript), `composer`, `new_chat`, `board`, `pr_tab`,
   `inspector_summary`, `inspector_reviews`, `inspector_browser`, `inspector_desktop`,
   `inspector_device`, `inspector_computer_use`, `inspector_files`, `inspector_artifacts`, `inspector_canvas`, `inspector_side_chat`,
-  `inspector_subagents`, `inspector_background_tasks`, `inspector_pull_requests`,
+  `inspector_subagents`, `inspector_swarm`, `inspector_background_tasks`, `inspector_pull_requests`,
   `inspector_session` (a worker's chat in its orchestrator's right sidebar), `cmdk`,
   `notifications_panel`, `archive_modal`,
   `model_picker`, `slash_menu`, `mention_menu`, `split_view`, `terminal`,
@@ -1541,7 +1541,7 @@ label:
 - Chat: `chat.retry`
 - Inspector tabs: `inspector.tab_summary`, `inspector.tab_reviews`,
   `inspector.tab_browser`, `inspector.tab_device`, `inspector.tab_computer_use`, `inspector.tab_files`, `inspector.tab_artifacts`, `inspector.tab_canvas`,
-  `inspector.tab_side_chat`, `inspector.tab_subagents`,
+  `inspector.tab_side_chat`, `inspector.tab_subagents`, `inspector.tab_swarm`,
   `inspector.tab_background_tasks`, `inspector.tab_pr`
 - Inspector contents: `inspector.pr_link`,
   `inspector.comment_send_to_agent`, `inspector.comment_resolve`,

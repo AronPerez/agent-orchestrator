@@ -280,8 +280,11 @@ import { aoActionName, dropRepeatedTerminations, isFailedSpawn, isOrdinaryActivi
 import { isFailedCall } from "./activity-command";
 import { TurnPlan } from "./TurnPlan";
 import { ComposerModeItems, TurnSettingsBar, type ApprovalModeLimits } from "./TurnSettingsBar";
-import { SwarmBoxContext, type SwarmCardView } from "../swarm/SwarmBoxContext";
+import { SwarmBoxContext, SwarmRowsContext, type SwarmBox, type SwarmCardView } from "../swarm/SwarmBoxContext";
 import { SwarmCard } from "../swarm/SwarmCard";
+import { SwarmFiles, SwarmResult } from "../swarm/SwarmChatViews";
+import { swarmResultId } from "../swarm/openSwarm";
+import { useSwarmRows } from "../swarm/useSwarmRows";
 import { ElicitationDock, ElicitationHistory } from "./ElicitationDock";
 import { BotQuestion, BotQuestionCard, cardQuestions } from "./BotQuestionCard";
 import { useBotCall } from "./BotWorkingBubble";
@@ -2795,7 +2798,10 @@ function ChatWorkspaceContent({
 	// say): the chat is not new, so it stays docked with its earlier messages to load.
 	const openedDocked = settledDocked !== false || Boolean(hasOlder);
 	const swarmBox = useContext(SwarmBoxContext);
-	const swarmCards = swarmBox?.draftSessionId === draftScope.sessionId ? swarmBox.cards : NO_SWARM_CARDS;
+	const ownSwarmBox = swarmBox?.draftSessionId === draftScope.sessionId ? swarmBox : undefined;
+	const swarmCards = ownSwarmBox?.cards ?? NO_SWARM_CARDS;
+	const swarmResults = ownSwarmBox?.results ?? NO_SWARM_RESULTS;
+	const swarmRows = useSwarmRows(ownSwarmBox, snapshot.items);
 	const conversationEmpty = !openedDocked && !arrivingWithHistory && !hasVisibleItems && !turn && !limitedTurn && (localEchos?.length ?? 0) === 0 && swarmCards.length === 0 && (!hasStartup || sessionRole === "orchestrator");
 	// With comments, the composer keeps the messages' column (the Timeline's), whose margin holds their icons.
 	const commentColumn = Boolean(useContext(CommentMarkersContext));
@@ -3082,6 +3088,7 @@ function ChatWorkspaceContent({
  <BotReactions.Provider value={visibleReactions}>
  <BotMessageAction.Provider value={botActionsEnabled ? actOnBotMessage : undefined}>
  <FileAnnotationContext.Provider value={fileAnnotationContext}>
+ <SwarmRowsContext.Provider value={swarmRows}>
 		<section
 			ref={surfaceRef}
 			data-chat-find-scope=""
@@ -3246,6 +3253,7 @@ function ChatWorkspaceContent({
 								<BotQuestion.Provider value={botQuestion}>
 								<Timeline
 									swarmCards={swarmCards}
+									swarmResults={swarmResults}
 									shownAt={panelShownAt}
 									timelineStart={timelineStart}
 									timelineStartWithOlder={timelineStartWithOlder}
@@ -3600,6 +3608,7 @@ function ChatWorkspaceContent({
 				onClose={() => setConfirming(undefined)}
 			/>
 		</section>
+ </SwarmRowsContext.Provider>
  </FileAnnotationContext.Provider>
  </BotMessageAction.Provider>
  </BotReactions.Provider>
@@ -4530,6 +4539,7 @@ function minimapCrowdsText(track: HTMLElement, content: HTMLElement): boolean {
 }
 
 const NO_SWARM_CARDS: SwarmCardView[] = [];
+const NO_SWARM_RESULTS: NonNullable<SwarmBox["results"]> = [];
 
 /**
  * The conversation transcript: turn grouping, live status, "Worked for", and
@@ -4550,6 +4560,7 @@ export function Timeline({
 	annotationNavigationRef,
 	composerReserveRef,
 	swarmCards = NO_SWARM_CARDS,
+	swarmResults = NO_SWARM_RESULTS,
 	snapshot: sourceSnapshot,
 	assetBaseUrl,
 	remoteHost,
@@ -4604,6 +4615,7 @@ export function Timeline({
 }: {
 	/** Goals this chat sent to a swarm. */
 	swarmCards?: SwarmCardView[];
+	swarmResults?: NonNullable<SwarmBox["results"]>;
 	/** Shown before the first message once the oldest messages are loaded, such as a bot's setup answers. */
 	timelineStart?: ReactNode;
 	/** Shows `timelineStart` before the oldest messages are loaded too, such as a bot's open setup question. */
@@ -5789,24 +5801,32 @@ export function Timeline({
 	);
 	// Goals sent to a swarm stand in the chat like messages, each after what was
 	// there at Send. The orchestrator's own chat shows the message itself instead.
-	const swarmItems = useMemo(
-		() => swarmCards
+	const swarmItems = useMemo(() => {
+		// After what was there at that time; nowhere while that is further back than what is loaded.
+		const after = (at: string) => {
+			const time = Date.parse(at);
+			return snapshot.items.findLast((item) => Date.parse(item.createdAt) <= time)?.sequence ?? (snapshot.hasMoreBefore ? undefined : 0);
+		};
+		// The counter at Send can be past the last row, where an answer's place is taken from a row.
+		const lastRowBy = (sent: number) => snapshot.items.findLast((item) => item.sequence <= sent)?.sequence ?? sent;
+		const row = (id: string, sequence: number, createdAt: string, role: ConversationMessage["role"], text: string, clientMessageId?: string): ConversationMessage =>
+			({ kind: "message", id, turnId: id, clientMessageId, sequence, revision: 0, role, origin: "human", text, streaming: false, createdAt });
+		const cards = swarmCards
 			.filter((card) => !snapshot.items.some((item) => item.kind === "message" && item.role === "user" && item.clientMessageId === card.id))
-			.map((card): ConversationMessage => ({
-				kind: "message",
-				id: `swarm:${card.id}`,
-				turnId: `swarm:${card.id}`,
-				clientMessageId: card.id,
-				sequence: (card.afterSequence ?? snapshot.latestSequence) + 0.02,
-				revision: 0,
-				role: "user",
-				origin: "human",
-				text: card.goal,
-				streaming: false,
-				createdAt: card.createdAt,
-			})),
-		[swarmCards, snapshot.items, snapshot.latestSequence],
-	);
+			.flatMap((card) => {
+				const at = card.afterSequence === undefined ? after(card.createdAt) : lastRowBy(card.afterSequence);
+				return at === undefined ? [] : [row(`swarm:${card.id}`, at, card.createdAt, "user", card.goal, card.id)];
+			});
+		const results = swarmResults.flatMap(({ swarm }) => {
+			const endedAt = swarm.endedAt ?? swarm.requestedAt;
+			const at = after(endedAt);
+			return at === undefined ? [] : [row(swarmResultId(swarm.id), at, endedAt, "assistant", "")];
+		});
+		// Rows after the same message stand in the order they happened.
+		return [...cards, ...results]
+			.sort((a, b) => a.sequence - b.sequence || Date.parse(a.createdAt) - Date.parse(b.createdAt))
+			.map((placed, index) => ({ ...placed, sequence: placed.sequence + 0.02 + index / 1e6 }));
+	}, [swarmCards, swarmResults, snapshot.items, snapshot.hasMoreBefore]);
 	const timelineItems = useStableList(
 		[
 			...withSwitchMarkerKeys(items.filter(
@@ -5876,7 +5896,7 @@ export function Timeline({
 		const ids = new Set(localEchos.map((echo) => echo.clientMessageId));
 		// A send shows as a new local echo or as a send the main transcript took.
 		const sent = [...ids].some((id) => !previousEchoIds.current.has(id)) || composerSends !== previousComposerSends.current ||
-			swarmCards.some((card) => !previousCardIds.current.has(card.id));
+			swarmCards.some((card) => card.status !== "sent" && !previousCardIds.current.has(card.id));
 		previousCardIds.current = new Set(swarmCards.map((card) => card.id));
 		previousEchoIds.current = ids;
 		previousComposerSends.current = composerSends;
@@ -6434,8 +6454,12 @@ export function Timeline({
 			setAnnotationTarget(undefined);
 			return;
 		}
-		const source = Array.from(scrollContent.current?.querySelectorAll<HTMLElement>("[data-chat-message-id], [data-chat-activity-id]") ?? [])
-			.find((element) => (element.dataset.chatMessageId ?? element.dataset.chatActivityId) === annotationTarget.messageId);
+		const rows = (selector: string) => Array.from(scrollContent.current?.querySelectorAll<HTMLElement>(selector) ?? []);
+		// A row that is no saved message, such as a swarm's answer, has only its
+		// focus id, so nothing offers to quote it or comment on it.
+		const source = rows("[data-chat-message-id], [data-chat-activity-id]")
+			.find((element) => (element.dataset.chatMessageId ?? element.dataset.chatActivityId) === annotationTarget.messageId)
+			?? rows("[data-chat-focus-id]").find((element) => element.dataset.chatFocusId === annotationTarget.messageId);
 		if (!source) {
 			const keys = revealKeys(groups[index], (item) => item.id === annotationTarget.messageId);
 			if (keys.some((key) => !activityDisclosureOverrides[key])) {
@@ -8887,9 +8911,13 @@ const TimelineItem = memo(function TimelineItem({
 }) {
 	// A bot's chat (drawn as bubbles) offers no Edit on the user's messages.
 	const bubbleChat = useContext(BubbleReplies);
+	const swarmRows = useContext(SwarmRowsContext);
 	if (item.kind === "message") {
 		if (item.id.startsWith("swarm:") && item.clientMessageId) return <SwarmCard id={item.clientMessageId} />;
+		if (item.id.startsWith(swarmResultId(""))) return <SwarmResult id={item.id.slice(swarmResultId("").length)} />;
 		if (item.role === "assistant") {
+			// A swarm's answer to a goal this chat got: its workers' files go under it.
+			const made = swarmRows?.files.get(item.id);
 			return (
 				<CommentTarget finished={!item.streaming && !live} kind="agent_message" sequence={item.sequence} text={item.text}>
 					<AssistantMessage
@@ -8898,7 +8926,7 @@ const TimelineItem = memo(function TimelineItem({
 						live={live}
 						onRollback={onRollback}
 						rollbackDisabled={rollbackDisabled}
-						beforeActions={beforeActions}
+						beforeActions={made ? <>{beforeActions}<SwarmFiles swarm={made.swarm} hostId={made.hostId} /></> : beforeActions}
 						retry={retry}
 					/>
 				</CommentTarget>
@@ -8952,6 +8980,7 @@ const TimelineItem = memo(function TimelineItem({
 					activateBranchError={activateBranchError}
 					onSelectAnnotation={onSelectAnnotation}
 					status={status}
+					swarm={item.clientMessageId ? swarmRows?.goals?.get(item.clientMessageId) : undefined}
 				/>
 				</CommentTarget>
 			);
