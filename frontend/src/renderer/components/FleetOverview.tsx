@@ -3,7 +3,6 @@ import {
 	emptyFleetRollup,
 	fleetProjectKey,
 	fleetResultKeys,
-	fleetRollupStatus,
 	fleetSessionKey,
 	fleetState,
 	fleetStateOrder,
@@ -23,13 +22,13 @@ import {
 	type FleetRollup,
 	type FleetSessionNode,
 	type FleetState,
-	type SessionStatus,
 } from "@aoagents/product-ui";
 import { useCallback, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, Bot, Check, ChevronLeft, ChevronRight, Folder, Monitor, Server, Users, Workflow } from "@/components/app-icons";
+import { fleetReturnConflicts, sessionRollupStatus, stateView, type FleetReturn } from "../hooks/useOpenFleetSession";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import type { MessageKey } from "../i18n";
 import { boardSearchText, boardSearchTokens } from "../lib/board-search";
@@ -37,7 +36,7 @@ import { isFleetStackKey, type FleetCanvasDirection } from "../lib/fleet-canvas-
 import { moveCard, readPositions, writePositions, type Point, type Positions } from "../lib/fleet-positions";
 import { scopeFleetTree } from "../lib/fleet-scope";
 import { LOCAL_HOST } from "../lib/hosts";
-import { getAttentionZoneViewForZone, getSessionStatusView } from "../lib/session-presentation";
+import { getSessionStatusView } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
 import { CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import { FleetCanvas, type FleetCanvasCard, type FleetCanvasHandle, type FleetMapHandle } from "./FleetCanvas";
@@ -278,12 +277,6 @@ function flattenRows(
 
 type RollupEntry = { key: FleetState; count: number; label: string; dotClassName: string };
 
-function stateView(state: FleetState, t: TFunction): { label: string; dotClassName: string } {
-	if (state === "idle") return { label: getSessionStatusView("idle", t).label, dotClassName: "bg-muted-foreground/60" };
-	const view = getAttentionZoneViewForZone(state, t);
-	return { label: view.label, dotClassName: view.dotClassName };
-}
-
 /** What a roll-up says, in order: idle sessions are taken out of Working and counted on their own. */
 function rollupEntries(rollup: FleetRollup, idle: number, t: TFunction): RollupEntry[] {
 	const count = (state: FleetState) => state === "idle" ? idle : state === "working" ? rollup.working - idle : rollup[state];
@@ -335,30 +328,6 @@ function ownScmRollup(session: WorkspaceSession): ScmRollup {
 		pullRequests: session.prs.length,
 		checksFailing: session.prs.some((pr) => pr.ci === "failing"),
 	};
-}
-
-function fleetPrStatus(pr: WorkspaceSession["prs"][number]): SessionStatus {
-	if (pr.ci === "failing") return "ci_failed";
-	if (pr.state === "draft") return "draft";
-	if (pr.review === "changes_requested") return "changes_requested";
-	if (pr.reviewComments) return "commented";
-	if (pr.mergeability === "mergeable") return "mergeable";
-	if (pr.review === "review_required") return "review_pending";
-	if (pr.mergeability === "blocked") return "pr_open";
-	if (pr.review === "approved") return "approved";
-	return "pr_open";
-}
-
-function sessionRollupStatus(session: WorkspaceSession): SessionStatus {
-	return fleetRollupStatus({
-		status: session.status,
-		isTerminated: session.isTerminated,
-		activity: session.activity?.state,
-		displayStatus: session.displayStatus,
-		scmStatus: session.scmStatus,
-		openPrStatuses: session.prs.filter((pr) => pr.state === "open" || pr.state === "draft").map(fleetPrStatus),
-		hasMergedPr: session.prs.some((pr) => pr.state === "merged"),
-	});
 }
 
 function archivedAsContext(projects: FleetProjectNode<WorkspaceSession>[]) {
@@ -548,6 +517,8 @@ export function FleetOverview({
 	remoteLoadedProjectHostIds,
 	remoteLoadedSessionHostIds,
 	onOpen,
+	returnTo,
+	onReturnTaken,
 	scope,
 	query: pageQuery,
 	onQueryChange,
@@ -577,12 +548,16 @@ export function FleetOverview({
 	remoteFailedHostIds?: readonly string[];
 	remoteLoadedProjectHostIds?: readonly string[];
 	remoteLoadedSessionHostIds?: readonly string[];
-	onOpen: (session: WorkspaceSession, hostId?: string) => void;
+	onOpen: (session: WorkspaceSession, hostId?: string, origin?: FleetReturn) => void;
+	returnTo?: FleetReturn;
+	onReturnTaken?: (place: "here" | "elsewhere") => void;
 }) {
 	const { t } = useTranslation();
 	const [collapsePreferences, setCollapsePreferences] = useState<FleetCollapsePreferences>(readCollapsePreferences);
-	const [showArchived, setShowArchived] = useState(false);
+	const [showArchived, setShowArchived] = useState(returnTo?.showArchived ?? false);
 	const [selectedKey, setSelectedKey] = useState<string>();
+	const [pendingReturn, setPendingReturn] = useState(returnTo);
+	const [revealKey, setRevealKey] = useState<string>();
 	const [ownQuery, setOwnQuery] = useState("");
 	const query = pageQuery ?? ownQuery;
 	const setQuery = onQueryChange ?? setOwnQuery;
@@ -592,9 +567,9 @@ export function FleetOverview({
 	if (query !== "" && !searchOpen) setSearchOpen(true);
 	const [stateFilter, setStateFilter] = useState<FleetState>();
 	const [teamKey, setTeamKey] = useState<string>();
-	const [groupBy, setGroupBy] = useState<FleetGroupBy>("manager");
-	const [direction, setDirection] = useState<FleetCanvasDirection>("down");
-	const [showsMine, setShowsMine] = useState(false);
+	const [groupBy, setGroupBy] = useState<FleetGroupBy>(returnTo?.groupBy ?? "manager");
+	const [direction, setDirection] = useState<FleetCanvasDirection>(returnTo?.layout === "right" ? "right" : "down");
+	const [showsMine, setShowsMine] = useState(returnTo?.layout === "mine");
 	// Folds made while the tree is narrowed last only as long as that search and state do.
 	const [foldsWhileNarrowed, setFoldsWhileNarrowed] = useState({ narrowedBy: "", keys: NO_KEYS });
 	const [temporaryOpenKeys, setTemporaryOpenKeys] = useState<ReadonlySet<string>>(NO_KEYS);
@@ -670,14 +645,14 @@ export function FleetOverview({
 		return { scopes, projects: orderProjects(buildFleetTree(scopes, { showArchived, knownMachines })) };
 	}, [hostsById, localHostId, localWorkspaces, showArchived, t, visibleRemoteWorkspaces]);
 	// A filter or fold only hides the picked session; it is unpicked once it has left the fleet.
-	const sessionKeys = useMemo(
-		() => new Set(fleet.scopes.flatMap(({ project, machine, sessions }) =>
-			sessions.map((session) => fleetSessionKey(project.id, machine.id, session.id)))),
+	const sessionsByKey = useMemo(
+		() => new Map(fleet.scopes.flatMap(({ project, machine, sessions }) =>
+			sessions.map((session) => [fleetSessionKey(project.id, machine.id, session.id), session] as const))),
 		[fleet],
 	);
-	if (selectedKey && !sessionKeys.has(selectedKey)) setSelectedKey(undefined);
+	if (selectedKey && !sessionsByKey.has(selectedKey)) setSelectedKey(undefined);
 	// A filter or fold keeps the focused team; a manager that left the fleet cannot.
-	if (teamKey && !sessionKeys.has(teamKey)) setTeamKey(undefined);
+	if (teamKey && !sessionsByKey.has(teamKey)) setTeamKey(undefined);
 	const scopeProjectId = scope?.projectId;
 	const scopeMachineId = scope?.machineId;
 	const scoped = scopeProjectId !== undefined && scopeMachineId !== undefined;
@@ -863,7 +838,16 @@ export function FleetOverview({
 		});
 	};
 	const openSession = (node: FleetSessionNode<WorkspaceSession>) =>
-		onOpen(node.session, node.machineId === LOCAL_HOST ? undefined : node.machineId);
+		onOpen(node.session, node.machineId === LOCAL_HOST ? undefined : node.machineId, {
+			targetKey: node.key,
+			scope,
+			query,
+			filter: stateFilter,
+			teamKey,
+			groupBy,
+			layout,
+			showArchived,
+		});
 	const roleLabel = (row: SessionRow) => {
 		switch (row.node.role) {
 			case "orchestrator": return t("shell.orchestrator");
@@ -1205,6 +1189,61 @@ export function FleetOverview({
 		canvasRef.current?.revealCard(key);
 		listRef.current?.revealCard(key);
 	};
+	const endReturn = (place: "here" | "elsewhere") => {
+		setPendingReturn(undefined);
+		onReturnTaken?.(place);
+	};
+	const returnSettled = localHostId !== undefined && remoteHosts.every((host) =>
+		host.status === "offline" || (host.status === "connected" && remoteReadState(host.hostId) !== "pending"));
+	useLayoutEffect(() => {
+		if (!pendingReturn) return;
+		const { targetKey } = pendingReturn;
+		const session = sessionsByKey.get(targetKey);
+		if (session && !showArchived && isFleetSessionArchived(session)) return setShowArchived(true);
+		if (!session || !fleetTeamKeys(allProjects, targetKey).size) {
+			if (scoped && returnSettled) endReturn("elsewhere");
+			return;
+		}
+		if (!localHostId && session.parentHostId && !hostsById.has(session.parentHostId)) return;
+		const conflicts = fleetReturnConflicts(session, pendingReturn);
+		setQuery(conflicts.query ? "" : pendingReturn.query);
+		setStateFilter(conflicts.filter ? undefined : pendingReturn.filter);
+		setTeamKey(pendingReturn.teamKey && fleetTeamKeys(allProjects, pendingReturn.teamKey).has(targetKey) ? pendingReturn.teamKey : undefined);
+		setRevealKey(targetKey);
+		endReturn("here");
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only the request or newly read sessions can settle it
+	}, [pendingReturn, sessionsByKey, allProjects, showArchived, returnSettled, localHostId, hostsById]);
+	useLayoutEffect(() => {
+		if (!revealKey) return;
+		if (selectedKey !== revealKey) {
+			setSelectedKey(revealKey);
+			setTemporaryOpenKeys(keysAbove(revealKey));
+			return;
+		}
+		setRevealKey(undefined);
+		drawnView()?.focusCard(revealKey);
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- one request selects, then focuses once the card is drawn
+	}, [revealKey, selectedKey]);
+	useEffect(() => {
+		if (!pendingReturn) return;
+		const leave = () => endReturn("here");
+		window.addEventListener("pointerdown", leave, true);
+		window.addEventListener("keydown", leave, true);
+		return () => {
+			window.removeEventListener("pointerdown", leave, true);
+			window.removeEventListener("keydown", leave, true);
+		};
+	});
+	const missingReturn = () => {
+		if (!pendingReturn || sessionsByKey.has(pendingReturn.targetKey)) return undefined;
+		const machineId = (JSON.parse(pendingReturn.targetKey) as string[])[2]!;
+		if (machineId === LOCAL_HOST) return localWorkspaces.length ? t("session.notFound") : undefined;
+		const host = hostsById.get(machineId);
+		return host && (host.status !== "connected" || host.failureReason === "unauthorized" || remoteReadState(machineId) !== "ready")
+			? `${host.label} · ${unscopedMachineLabel(host)}`
+			: t("session.notFound");
+	};
+	const missingReturnText = missingReturn();
 	const focusTeam = manager && manager.key !== teamKey ? () => {
 		titleTakesFocus.current = true;
 		setTeamKey(manager.key);
@@ -1282,6 +1321,7 @@ export function FleetOverview({
 
 	return (
 		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col">
+			{missingReturnText ? <p className="px-4 py-2 text-xs text-muted-foreground" role="status">{missingReturnText}</p> : null}
 			{searchOpen || stateFilter || teamKey ? (
 				<div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
 					{teamKey ? (

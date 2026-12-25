@@ -346,7 +346,7 @@ export function FleetCanvas({
 			}
 			selectedPath.current = { key: selectedKey, above };
 		} else if (closedOverKey.current !== selectedKey && closedStackOf(selectedKey)) {
-			setPendingCard({ key: selectedKey, focus: false });
+			setPendingCard((current) => current?.key === selectedKey ? current : { key: selectedKey, focus: false });
 		}
 	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only a new drawing or pick can cover the card
 	}, [layout, selectedKey]);

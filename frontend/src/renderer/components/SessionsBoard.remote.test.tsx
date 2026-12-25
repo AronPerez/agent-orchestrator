@@ -1,3 +1,4 @@
+import { fleetSessionKey } from "@aoagents/product-ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -191,14 +192,14 @@ it("opens Fleet on A and B with equal project/session IDs and keeps GET/Open on 
 	expect(screen.queryByText("Local worker")).toBeNull();
 	fireEvent.click(screen.getByRole("treeitem", { name: /^Fix login, Worker/ }));
 	fireEvent.click(screen.getByRole("button", { name: "Open session" }));
-	expect(mocks.navigate).toHaveBeenLastCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-a", projectId: "shared", sessionId: "worker-1" } });
+	expect(mocks.navigate).toHaveBeenLastCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-a", projectId: "shared", sessionId: "worker-1" }, state: { fleetReturn: expect.objectContaining({ targetKey: fleetSessionKey("shared", "box-a", "worker-1"), scope: { projectId: "shared", machineId: "box-a" } }) } });
 	showHost("box-b");
 	expect(screen.queryByRole("region", { name: "Session fleet" })).toBeNull();
 	fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
 	expect(screen.queryByText("Fix login")).toBeNull();
 	fireEvent.click(screen.getByRole("treeitem", { name: /^Fix billing, Worker/ }));
 	fireEvent.click(screen.getByRole("button", { name: "Open session" }));
-	expect(mocks.navigate).toHaveBeenLastCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-b", projectId: "shared", sessionId: "worker-1" } });
+	expect(mocks.navigate).toHaveBeenLastCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-b", projectId: "shared", sessionId: "worker-1" }, state: { fleetReturn: expect.objectContaining({ targetKey: fleetSessionKey("shared", "box-b", "worker-1"), scope: { projectId: "shared", machineId: "box-b" } }) } });
 	expect(localReadsOtherThanIdentity()).toHaveLength(0);
 });
 

@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useLocalHostId } from "../hooks/useLocalHostId";
-import { useOpenFleetSession } from "../hooks/useOpenFleetSession";
+import { useFleetReturn, useOpenFleetSession } from "../hooks/useOpenFleetSession";
 import { useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
 import { useShellMaybe } from "../lib/shell-context";
 import { FleetOverview } from "./FleetOverview";
@@ -13,6 +13,7 @@ export function FleetPage() {
 	const shell = useShellMaybe();
 	const localHostId = useLocalHostId();
 	const openSession = useOpenFleetSession();
+	const [returnTo, forgetReturn] = useFleetReturn();
 
 	return (
 		<div className="relative flex h-full min-h-0 flex-col bg-background text-foreground" data-testid="fleet-page">
@@ -22,6 +23,8 @@ export function FleetPage() {
 				localHostId={localHostId}
 				localWorkspaces={localWorkspaces.data ?? []}
 				onOpen={openSession}
+				returnTo={returnTo}
+				onReturnTaken={forgetReturn}
 				remoteHosts={shell?.remoteHosts}
 				remoteWorkspaces={shell?.remoteWorkspaces}
 				remoteFailedHostIds={shell?.remoteFailedHostIds}

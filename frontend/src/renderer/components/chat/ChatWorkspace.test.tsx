@@ -314,6 +314,43 @@ describe("ChatWorkspace saved effort the agent does not offer", () => {
 	});
 });
 
+describe("ChatWorkspace Show in Fleet", () => {
+	const planOption = [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default", choices: [{ value: "default", name: "Default" }, { value: "plan", name: "Plan" }] }] as const;
+	const agentSwitch = { projectId: "p", onPendingChange: vi.fn() };
+	const openAdd = async () => {
+		await userEvent.click(screen.getByRole("button", { name: "Add" }));
+		return screen.findByRole("menu");
+	};
+
+	it("runs once from the + menu, sends nothing and keeps the draft", async () => {
+		const onShowInFleet = vi.fn();
+		const onSend = vi.fn();
+		render(<ChatWorkspace snapshot={{ ...chatFixtureSettled, capabilities: [] }} agentSwitch={agentSwitch} onStageAttachments={vi.fn()} onSend={onSend} onShowInFleet={onShowInFleet} />);
+		const composer = screen.getByRole("combobox", { name: "Message the agent" });
+		await typeInLexicalEditor(composer, "Half a thought");
+		const menu = await openAdd();
+		expect(within(menu).queryByRole("menuitem", { name: /^Plan mode/ })).not.toBeInTheDocument();
+		await userEvent.click(within(menu).getByRole("menuitem", { name: /^Show in Fleet\s*Find this session on the map$/ }));
+		expect(onShowInFleet).toHaveBeenCalledTimes(1);
+		expect(onSend).not.toHaveBeenCalled();
+		expect(composer).toHaveTextContent("Half a thought");
+	});
+
+	it("stands beside Plan mode and says which filter it clears", async () => {
+		const onChooseConfigOption = vi.fn();
+		render(<ChatWorkspace snapshot={chatFixtureSettled} agentSwitch={agentSwitch} onStageAttachments={vi.fn()} onSend={vi.fn()} configOptions={[...planOption] as never} onChooseConfigOption={onChooseConfigOption} onShowInFleet={vi.fn()} showInFleetClears="Needs you" />);
+		const menu = await openAdd();
+		expect(within(menu).getByRole("menuitem", { name: /^Plan mode/ })).toBeInTheDocument();
+		await userEvent.click(within(menu).getByRole("menuitem", { name: /^Show in Fleet\s*Clear Needs you to show this session$/ }));
+		expect(onChooseConfigOption).not.toHaveBeenCalled();
+	});
+
+	it("is absent where the session has no place in Fleet", async () => {
+		render(<ChatWorkspace snapshot={chatFixtureSettled} agentSwitch={agentSwitch} onStageAttachments={vi.fn()} onSend={vi.fn()} />);
+		expect(within(await openAdd()).queryByRole("menuitem", { name: /^Show in Fleet/ })).not.toBeInTheDocument();
+	});
+});
+
 describe("ChatWorkspace quota fallback", () => {
 	it("retains quota and reset information without agent switching, including exhaustion", async () => {
 		const snapshot = { ...chatFixtureSettled, rateLimits: { primaryUsedPercent: 85, secondaryUsedPercent: -1, primaryResetsInSeconds: 8100 } };

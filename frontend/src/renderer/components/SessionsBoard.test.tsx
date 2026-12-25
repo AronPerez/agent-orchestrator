@@ -1,5 +1,5 @@
 import { getSessionStatusView } from "../lib/session-presentation";
-import { toKanbanColumn } from "@aoagents/product-ui";
+import { fleetSessionKey, toKanbanColumn } from "@aoagents/product-ui";
 import { appI18n } from "../i18n";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -42,6 +42,10 @@ const {
 	return {
 		routerListeners: listeners,
 		fakeRouter: {
+			history: {
+				location: { href: "/", state: {} as { fleetReturn?: object } },
+				replace: vi.fn(),
+			},
 			subscribe: (_type: string, listener: (event: { pathChanged: boolean }) => void) => {
 				listeners.add(listener);
 				return () => {
@@ -2945,6 +2949,62 @@ describe("SessionsBoard search while Fleet is shown", () => {
 		await userEvent.click(await screen.findByRole("menuitem", { name: "Search through board" }));
 		await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search fleet" })).toHaveFocus());
 		expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+	});
+});
+
+describe("SessionsBoard returning from a chat to Fleet", () => {
+	const targetKey = fleetSessionKey("p1", LOCAL_HOST, "ao-12");
+	const showProject = (sessions: WorkspaceSession[]) =>
+		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions(sessions), { ...workspaceWithSessions([]), id: "p2", name: "Elsewhere" }], isError: false, isSuccess: true });
+	const comeBack = (overrides: object = {}) => {
+		const fleetReturn = { targetKey, scope: { projectId: "p1", machineId: LOCAL_HOST }, query: "login", filter: "action", groupBy: "manager", layout: "down", showArchived: false, ...overrides };
+		fakeRouter.history.location = { href: "/projects/p1", state: { fleetReturn } };
+		return fleetReturn;
+	};
+	const card = (name: string) => screen.getByRole("treeitem", { name: new RegExp(`^${name}`) });
+
+	beforeEach(() => {
+		window.localStorage.clear();
+		fakeRouter.history.replace.mockReset();
+	});
+	afterEach(() => { fakeRouter.history.location = { href: "/", state: {} }; });
+
+	it("opens Fleet on the worker, once, and keeps the search it still matches", async () => {
+		comeBack();
+		showProject([boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" }), boardSession({ id: "ao-13", title: "Theme picker", status: "needs_input" })]);
+		renderBoard("p1");
+
+		expect(screen.getByRole("button", { name: "Fleet" })).toHaveAttribute("aria-pressed", "true");
+		await waitFor(() => expect(card("Fix login redirect")).toHaveFocus());
+		expect(card("Fix login redirect")).toHaveAttribute("aria-selected", "true");
+		expect(screen.getByRole("searchbox", { name: "Search fleet" })).toHaveValue("login");
+		expect(screen.queryByRole("button", { name: "Clear Needs you filter" })).not.toBeInTheDocument();
+		expect(fakeRouter.history.replace).toHaveBeenCalledExactlyOnceWith("/projects/p1", { fleetReturn: undefined });
+		expect(navigateMock).not.toHaveBeenCalled();
+
+		await userEvent.click(screen.getByRole("button", { name: "Board" }));
+		await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+		expect(card("Fix login redirect")).toHaveAttribute("aria-selected", "false");
+	});
+
+	it("starts on the board for another project's return", () => {
+		comeBack({ scope: { projectId: "p1", machineId: "build-box" } });
+		showProject([boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" })]);
+		renderBoard("p1");
+		expect(screen.getByRole("button", { name: "Board" })).toHaveAttribute("aria-pressed", "true");
+	});
+
+	it("looks in the whole fleet once this project is gone", async () => {
+		const { scope: _scope, ...view } = comeBack();
+		workspaceQueryMock.mockReturnValue({ data: undefined, isError: false, isSuccess: false });
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const page = renderBoardWithClient(client, "p1");
+		expect(navigateMock).not.toHaveBeenCalled();
+		page.unmount();
+
+		workspaceQueryMock.mockReturnValue({ data: [], isError: false, isSuccess: true });
+		renderBoard("p1");
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledExactlyOnceWith({ to: "/fleet", replace: true, state: { fleetReturn: view } }));
 	});
 });
 

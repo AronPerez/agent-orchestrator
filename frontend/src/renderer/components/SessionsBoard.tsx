@@ -71,7 +71,7 @@ import { offlineReason } from "../lib/remote-host-offline";
 import { cn } from "../lib/utils";
 import { useConnectedHosts } from "../hooks/useHostConnection";
 import { useLocalHostId } from "../hooks/useLocalHostId";
-import { useOpenFleetSession } from "../hooks/useOpenFleetSession";
+import { useFleetReturn, useOpenFleetSession } from "../hooks/useOpenFleetSession";
 import { LOCAL_HOST, refKey, sessionUiKey } from "../lib/hosts";
 import { useShellMaybe } from "../lib/shell-context";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
@@ -109,11 +109,10 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	const savedHost = hostId ? shell?.remoteHosts?.find((host) => host.hostId === hostId) : undefined;
 	const hostLabel = hostId ? labelForHost(hostId) ?? savedHost?.label ?? hostId : undefined;
 	const scopeKey = refKey({ host: hostId ?? LOCAL_HOST, id: projectId ?? "all" });
-	const [view, setView] = useState<"board" | "fleet">("board");
+	const [savedReturn, forgetReturn] = useFleetReturn();
+	const returnTo = savedReturn?.scope && refKey({ host: savedReturn.scope.machineId, id: savedReturn.scope.projectId }) === scopeKey ? savedReturn : undefined;
+	const [view, setView] = useState<"board" | "fleet">(returnTo ? "fleet" : "board");
 	const boardRef = useRef<HTMLDivElement>(null);
-	useEffect(() => {
-		setView("board");
-	}, [scopeKey]);
 	// Lanes follow the daemon's delivery order: building -> validating ->
 	// in review -> ready. The middle two are one review-feedback loop, split by
 	// whose turn it is.
@@ -259,6 +258,8 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	if (searchScope !== scopeKey) {
 		setSearchScope(scopeKey);
 		setSearchQuery("");
+		setView("board");
+		forgetReturn();
 	}
 	// Typing narrows on a deferred render; clearing (or a new scope) restores
 	// the whole board at once instead of one render with the old query.
@@ -375,6 +376,17 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	// A fleet row can be a session on another machine, drawn under its parent here.
 	const openFleetSession = useOpenFleetSession();
 	const showFleet = canShowFleet && view === "fleet";
+	const endReturn = (place: "here" | "elsewhere") => {
+		forgetReturn();
+		if (returnTo && place === "elsewhere") void navigate({ to: "/fleet", replace: true, state: { fleetReturn: { ...returnTo, scope: undefined } } });
+	};
+	const projectSettled = hostId
+		? remoteProjectQuery.isSuccess || (savedHost?.status !== "connecting" && (remoteProjectQuery.isError || !connected))
+		: localWorkspaceQuery.isSuccess;
+	const returnLeavesProject = Boolean(returnTo) && projectSettled && !canShowFleet;
+	useEffect(() => {
+		if (returnLeavesProject) endReturn("elsewhere");
+	});
 	const localHostId = useLocalHostId(showFleet);
 	// The board's own read of a remote project is the freshest copy of it; the
 	// rest of the fleet comes from the same cached lists as the Fleet page.
@@ -487,7 +499,7 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 
 			{canShowFleet ? (
 				<div className="flex gap-1 border-b border-border px-3 py-2" role="group" aria-label={t("fleet.view")}>
-					<Button variant={view === "board" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "board"} onClick={() => setView("board")}>{t("shell.board")}</Button>
+					<Button variant={view === "board" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "board"} onClick={() => { setView("board"); forgetReturn(); }}>{t("shell.board")}</Button>
 					<Button variant={view === "fleet" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "fleet"} onClick={() => setView("fleet")}>{t("fleet.tab")}</Button>
 				</div>
 			) : null}
@@ -500,6 +512,8 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 					localHostId={localHostId}
 					localWorkspaces={localWorkspaceQuery.data ?? []}
 					onOpen={openFleetSession}
+					returnTo={returnTo}
+					onReturnTaken={endReturn}
 					query={searchQuery}
 					onQueryChange={setSearchQuery}
 					searchInputRef={searchInputRef}

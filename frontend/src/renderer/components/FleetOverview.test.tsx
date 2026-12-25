@@ -8,6 +8,7 @@ import { toWorkspaceSession } from "../hooks/useWorkspaceQuery";
 import { readPositions, writePositions } from "../lib/fleet-positions";
 import { LOCAL_HOST } from "../lib/hosts";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
+import type { FleetReturn } from "../hooks/useOpenFleetSession";
 import { FleetOverview } from "./FleetOverview";
 
 const realDetails = vi.hoisted(() => ({ shown: false }));
@@ -128,6 +129,8 @@ function mappedSessionWithFailingPR(): WorkspaceSession {
 	return toWorkspaceSession(view, { id: "project", name: "Project" });
 }
 
+const wholeFleetOrigin = (targetKey: string): FleetReturn => ({ targetKey, query: "", groupBy: "manager", layout: "down", showArchived: false });
+
 async function openMapMenu(target?: HTMLElement) {
 	// The map, else the first state heading of the status list, else the empty state; never the details panel.
 	const region = () => screen.getByRole("region", { name: "Session fleet" });
@@ -227,7 +230,7 @@ describe("FleetOverview", () => {
 		expect(onOpen).not.toHaveBeenCalled();
 		expect(screen.getByRole("group", { name: "Details for Fix cache" })).toBeInTheDocument();
 		await userEvent.dblClick(sessions[1]!);
-		expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "same" }), "build-box");
+		expect(onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "same" }), "build-box", wholeFleetOrigin(fleetSessionKey("project", "build-box", "same")));
 	});
 
 	it("toggles a session row's children on a chevron double-click without opening the session", async () => {
@@ -582,7 +585,7 @@ describe("FleetOverview", () => {
 		expect(details).not.toHaveTextContent("Spawned by");
 		expect(details).toHaveTextContent("On Build box");
 		await userEvent.click(within(details).getByRole("button", { name: "Open session" }));
-		expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "worker" }), "build-box");
+		expect(onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "worker" }), "build-box", wholeFleetOrigin(fleetSessionKey("remote-project", "build-box", "worker")));
 	});
 
 	it("keeps a remote child as a marked root when its parent machine is offline or unknown", () => {
@@ -644,7 +647,7 @@ describe("FleetOverview", () => {
 		fireEvent.keyDown(secondCard, { key: "ArrowLeft" });
 		expect(firstCard).toHaveFocus();
 		fireEvent.keyDown(firstCard, { key: "Enter" });
-		expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "first" }), undefined);
+		expect(onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "first" }), undefined, wholeFleetOrigin(fleetSessionKey("project", LOCAL_HOST, "first")));
 		fireEvent.keyDown(firstCard, { key: "ArrowUp" });
 		expect(leadCard).toHaveFocus();
 		fireEvent.keyDown(leadCard, { key: "ArrowUp" });
@@ -2114,9 +2117,9 @@ describe("Fleet map menu", () => {
 		await userEvent.keyboard("{End}");
 		expect(result("Reconcile test orders")).toHaveFocus();
 		await userEvent.keyboard("{Home}{Enter}");
-		expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "store-214" }), undefined);
+		expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "store-214" }), undefined, expect.objectContaining({ targetKey: fleetSessionKey("storefront", LOCAL_HOST, "store-214"), groupBy: "status" }));
 		await userEvent.dblClick(result("Review refund policy"));
-		expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "store-215" }), undefined);
+		expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "store-215" }), undefined, expect.objectContaining({ targetKey: fleetSessionKey("storefront", LOCAL_HOST, "store-215"), groupBy: "status" }));
 		await userEvent.keyboard("{Escape}");
 		expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
 
@@ -2181,7 +2184,7 @@ describe("Fleet map menu", () => {
 		expect(remote).toHaveTextContent("Build box");
 		expect(remote).toHaveTextContent("Offline");
 		await userEvent.dblClick(remote!);
-		expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "same" }), "build-box");
+		expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "same" }), "build-box", expect.objectContaining({ targetKey: expect.stringMatching(/"build-box","same"\]$/) }));
 
 		const teams = await openSubmenu(/^Focus a team/);
 		expect(within(teams).getAllByRole("menuitemradio").map((row) => row.textContent)).toEqual([
@@ -2512,7 +2515,7 @@ describe("Fleet map menu", () => {
 			expect(within(panel()!).getByText("On Build box")).toBeInTheDocument();
 			await userEvent.click(screen.getByRole("button", { name: "Reply" }));
 
-			expect(onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "store-214" }), "build-box");
+			expect(onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "store-214" }), "build-box", wholeFleetOrigin(fleetSessionKey("storefront", "build-box", "store-214")));
 			expect(daemonRead).not.toHaveBeenCalled();
 			expect(screen.getByRole("button", { name: "Reply" })).toBeInTheDocument();
 		});
@@ -3032,5 +3035,165 @@ describe("placing cards by hand", () => {
 		expect([...readPositions(projectScope).keys()].some((key) => key.includes("stack"))).toBe(false);
 		await undo();
 		expect(everywhere()).toEqual(before);
+	});
+});
+
+describe("coming back from a chat", () => {
+	const lead = session("release", "Checkout release", "working", { kind: "orchestrator" });
+	const under = { parentHostId: "h_local", parentSessionId: lead.id };
+	const twin = (status: WorkspaceSession["status"], overrides: Partial<WorkspaceSession> = {}) => session("store-214", "Confirm tax rounding", status, { ...under, ...overrides });
+	const local = (...sessions: WorkspaceSession[]) => workspace("store", "Store", [lead, ...sessions]);
+	const onBuildMac = (...sessions: WorkspaceSession[]) => workspace("store", "Store", sessions.map((item) => ({ ...item, hostId: "build-box" })), { hostId: "build-box" });
+	const targetKey = fleetSessionKey("store", "build-box", "store-214");
+	const scope = { projectId: "store", machineId: LOCAL_HOST };
+	const origin = (overrides: Partial<FleetReturn> = {}): FleetReturn => ({ ...wholeFleetOrigin(targetKey), ...overrides });
+	const card = (name: RegExp) => screen.getByRole("treeitem", { name });
+	const remoteCard = () => card(/^Confirm tax rounding.*On Build Mac/);
+	const localTwin = () => card(/^Confirm tax rounding(?!.*On Build Mac)/);
+	const view = (props: Partial<Parameters<typeof FleetOverview>[0]> = {}) => (
+		<FleetOverview
+			localHostId="h_local"
+			localWorkspaces={[local(twin("needs_input"))]}
+			onOpen={vi.fn()}
+			remoteHosts={[host("build-box", "Build Mac", "connected")]}
+			remoteWorkspaces={[onBuildMac(twin("working"))]}
+			{...props}
+		/>
+	);
+	const statusNow = async () => {
+		const row = within(await openMapMenu()).getByRole("menuitem", { name: /^Statuses/ }).textContent;
+		await closeMenus();
+		return row;
+	};
+
+	beforeEach(() => {
+		window.localStorage.clear();
+		vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
+		vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
+	});
+	afterEach(() => vi.restoreAllMocks());
+
+	it("hands the whole view to the chat it opens, with the exact machine and project", async () => {
+		writePositions(fleetProjectKey("store", LOCAL_HOST), new Map([[targetKey, { x: 900, y: 40 }]]));
+		const onOpen = vi.fn();
+		render(view({ onOpen, scope, returnTo: origin({ scope, layout: "mine", filter: "action", query: "tax" }), remoteWorkspaces: [onBuildMac(twin("needs_input"))] }));
+		await userEvent.dblClick(remoteCard());
+		expect(onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "store-214" }), "build-box", { targetKey, scope, query: "tax", filter: "action", teamKey: undefined, groupBy: "manager", layout: "mine", showArchived: false });
+	});
+
+	it("selects the remote card beside a local duplicate, and clears only the filter it no longer matches", async () => {
+		writePositions(fleetProjectKey("store", LOCAL_HOST), new Map([[targetKey, { x: 900, y: 40 }]]));
+		render(view({ scope, returnTo: origin({ scope, layout: "mine", filter: "action", query: "tax" }) }));
+
+		await waitFor(() => expect(remoteCard()).toHaveFocus());
+		expect(remoteCard()).toHaveAttribute("aria-selected", "true");
+		expect(localTwin()).toHaveAttribute("aria-selected", "false");
+		expect(screen.queryByRole("button", { name: "Clear Needs you filter" })).not.toBeInTheDocument();
+		expect(screen.getByRole("searchbox", { name: "Search fleet" })).toHaveValue("tax");
+		expect(within(await openMapMenu()).getByRole("menuitem", { name: /^Layout/ })).toHaveTextContent("My layout");
+		await closeMenus();
+		expect(readPositions(fleetProjectKey("store", LOCAL_HOST))).toEqual(new Map([[targetKey, { x: 900, y: 40 }]]));
+	});
+
+	it("keeps the filter a waiting worker still matches, and clears only a search that hides it", async () => {
+		render(view({ returnTo: origin({ filter: "action", query: "refund", layout: "right" }), remoteWorkspaces: [onBuildMac(twin("needs_input"))] }));
+		await waitFor(() => expect(remoteCard()).toHaveFocus());
+		expect(await statusNow()).toContain("Needs you");
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		expect(within(await openMapMenu()).getByRole("menuitem", { name: /^Layout/ })).toHaveTextContent("Left to right");
+	});
+
+	it("keeps a team the worker is still in, and leaves one it has left", async () => {
+		const helpers = [session("tests", "Test manager"), session("unit", "Unit tests", "working", { parentSessionId: "tests" })];
+		const manager = session("crew", "Release crew", "working", { parentSessionId: lead.id });
+		const crewKey = fleetSessionKey("store", LOCAL_HOST, manager.id);
+		const inCrew = onBuildMac(twin("working", { parentSessionId: manager.id }));
+		const { unmount } = render(view({ localWorkspaces: [local(manager)], remoteWorkspaces: [inCrew], returnTo: origin({ teamKey: crewKey, filter: "working" }) }));
+		await waitFor(() => expect(remoteCard()).toHaveFocus());
+		expect(screen.getByRole("button", { name: "All teams" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Clear Working filter" })).toBeInTheDocument();
+		unmount();
+
+		render(view({ localWorkspaces: [local(...helpers)], returnTo: origin({ teamKey: fleetSessionKey("store", LOCAL_HOST, "tests"), filter: "working" }) }));
+		await waitFor(() => expect(remoteCard()).toHaveFocus());
+		expect(screen.queryByRole("button", { name: "All teams" })).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Clear Working filter" })).toBeInTheDocument();
+	});
+
+	it("opens only the fold and the stack over the worker, and saves neither", async () => {
+		const crowd = (count: number, prefix: string) => Array.from({ length: count }, (_, index) => session(`${prefix}-${index}`, `${prefix} ${index}`, "working", under));
+		render(view({ localWorkspaces: [local(...crowd(4, "Local"), twin("needs_input"))], remoteWorkspaces: [onBuildMac(...crowd(5, "Remote"), twin("working"))], returnTo: origin() }));
+		await waitFor(() => expect(remoteCard()).toHaveFocus());
+		expect(remoteCard()).toHaveAttribute("aria-selected", "true");
+		expect(window.localStorage.getItem("ao.fleet.branch-state.v1")).toBeNull();
+	});
+
+	it("finds the worker in the status list", async () => {
+		render(view({ returnTo: origin({ groupBy: "status" }) }));
+		const entry = await screen.findByRole("button", { name: /^Confirm tax rounding.*Build Mac/ });
+		await waitFor(() => expect(entry).toHaveFocus());
+		expect(entry).toHaveAttribute("aria-pressed", "true");
+	});
+
+	it("shows archived work for a worker that ended while its chat was open", async () => {
+		render(view({ returnTo: origin(), remoteWorkspaces: [onBuildMac(twin("terminated", { isTerminated: true }))] }));
+		await waitFor(() => expect(remoteCard()).toHaveFocus());
+		expect(within(await openMapMenu()).getByRole("menuitemcheckbox", { name: "Show archived" })).toBeChecked();
+	});
+
+	it("waits for this computer's identity, so a remote worker is opened under its local manager", async () => {
+		const screenView = render(view({ localHostId: undefined, returnTo: origin() }));
+		expect(screen.getByRole("treeitem", { name: /^Confirm tax rounding, Worker, Working/ })).toHaveAttribute("aria-selected", "false");
+		screenView.rerender(view({ returnTo: origin() }));
+		await waitFor(() => expect(remoteCard()).toHaveFocus());
+		expect(remoteCard()).toHaveAttribute("aria-selected", "true");
+	});
+
+	it("waits for the machine's first read, then goes there once and never again", async () => {
+		const loading = { remoteLoadedProjectHostIds: [], remoteLoadedSessionHostIds: [] };
+		const loaded = { remoteLoadedProjectHostIds: ["build-box"], remoteLoadedSessionHostIds: ["build-box"] };
+		const screenView = render(view({ returnTo: origin({ filter: "working" }), remoteWorkspaces: [], ...loading }));
+		expect(screen.getByText("Build Mac · Checking…")).toBeInTheDocument();
+		expect(localTwin()).toHaveAttribute("aria-selected", "false");
+
+		screenView.rerender(view({ returnTo: origin({ filter: "working" }), ...loaded }));
+		await waitFor(() => expect(remoteCard()).toHaveFocus());
+		expect(screen.queryByText("Build Mac · Checking…")).not.toBeInTheDocument();
+
+		act(() => card(/^Checkout release/).focus());
+		await userEvent.click(remoteCard());
+		act(() => card(/^Checkout release/).focus());
+		screenView.rerender(view({ returnTo: origin({ filter: "working" }), ...loaded, remoteWorkspaces: [onBuildMac(twin("working", { title: "Confirm tax rounding again" }))] }));
+		expect(card(/^Confirm tax rounding again/)).toHaveAttribute("aria-selected", "false");
+		expect(card(/^Checkout release/)).toHaveFocus();
+	});
+
+	it("leaves the person where they went when the machine answers after they moved on", async () => {
+		const screenView = render(view({ returnTo: origin(), remoteWorkspaces: [], remoteLoadedProjectHostIds: [], remoteLoadedSessionHostIds: [] }));
+		await userEvent.click(localTwin());
+		screenView.rerender(view({ returnTo: origin() }));
+		expect(localTwin()).toHaveAttribute("aria-selected", "true");
+		expect(remoteCard()).toHaveAttribute("aria-selected", "false");
+	});
+
+	it("says why a worker is missing, and never picks one with the same ID elsewhere", () => {
+		const empty = { remoteWorkspaces: [onBuildMac()], returnTo: origin({ filter: "action" }) };
+		const screenView = render(view({ ...empty, remoteWorkspaces: [], remoteHosts: [host("build-box", "Build Mac", "offline")] }));
+		expect(screen.getByText("Build Mac · Offline")).toBeInTheDocument();
+		expect(card(/^Build Mac, Offline/)).toBeInTheDocument();
+		screenView.rerender(view(empty));
+		expect(screen.getByText(/^Session not found/)).toBeInTheDocument();
+		expect(localTwin()).toHaveAttribute("aria-selected", "false");
+	});
+
+	it("asks for the whole fleet once the worker has left this project's own, after every machine has answered", () => {
+		const onReturnTaken = vi.fn();
+		const elsewhere = [onBuildMac(twin("working", { parentHostId: undefined, parentSessionId: undefined }))];
+		const props = { scope, onReturnTaken, returnTo: origin({ scope }), remoteWorkspaces: elsewhere };
+		const screenView = render(view({ ...props, localHostId: undefined }));
+		screenView.rerender(view({ ...props, remoteHosts: [host("build-box", "Build Mac", "connected"), host("den", "Den Mac", "connecting")] }));
+		expect(onReturnTaken).not.toHaveBeenCalled();
+		screenView.rerender(view(props));
+		expect(onReturnTaken).toHaveBeenCalledExactlyOnceWith("elsewhere");
 	});
 });

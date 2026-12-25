@@ -837,3 +837,93 @@ test("a card dragged right after a click moves without opening, and a double-cli
 	await card.dblclick();
 	await expect(page).toHaveURL(/store-214/);
 });
+
+test("Show in Fleet returns to the remote card with local duplicate present @T0", async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	const worker = { id: "store-214", mode: "chat" as const, parentSessionId: "store-orchestrator" };
+	await installFakeAgent(page, { projectId: "store", projectName: "store", orchestrator: { mode: "chat" }, workers: [{ ...worker, title: "Local tax rounding", status: "needs_input", activity: "waiting_input" }] });
+	await page.addInitScript(() => {
+		localStorage.setItem("ao.remoteHosts", "true");
+		const base = `${location.origin}/box`;
+		const machine = { hostId: "build-box", label: "Build Mac", url: base, base };
+		const { ao } = window as unknown as { ao: { remotes: Record<string, unknown> } };
+		Object.assign(ao.remotes, { list: async () => [machine], connect: async () => machine });
+	});
+	const now = new Date().toISOString();
+	const remoteWorker = { ...worker, projectId: "store", displayName: "Confirm tax rounding", kind: "worker", harness: "codex", status: "needs_input", activity: { state: "waiting_input", lastActivityAt: now }, parentHostId: "h_local", isTerminated: false, createdAt: now, updatedAt: now, prs: [] };
+	const sent: string[] = [];
+	await page.route("http://127.0.0.1:8080/api/v1/identity", (route) => route.fulfill({ json: { hostId: "h_local" } }));
+	await page.route("**/box/api/v1/**", (route) => {
+		const { pathname } = new URL(route.request().url());
+		if (pathname.endsWith("/projects")) return route.fulfill({ json: { projects: [{ id: "store", name: "store", path: "/repos/store", kind: "single_repo" }] } });
+		if (pathname.endsWith("/sessions")) return route.fulfill({ json: { sessions: [remoteWorker] } });
+		if (pathname.endsWith("/sessions/store-214")) return route.fulfill({ json: { session: remoteWorker } });
+		return route.fulfill({ status: 404, json: {} });
+	});
+	await page.route("**/api/v1/sessions/*/conversation{,?*}", (route) => route.fulfill({ json: { conversationId: "tax", sessionId: "store-214", harness: "codex", mode: "chat", controller: "ready", latestSequence: 0, oldestSequence: 0, hasMoreBefore: false, turns: [], messages: [], activities: [], settings: {} } }));
+	await page.route("**/api/v1/sessions/*/conversation/models", (route) => route.fulfill({ json: { models: [], selected: {} } }));
+	await page.route("**/api/v1/sessions/*/conversation/skills", (route) => route.fulfill({ json: { skills: [] } }));
+	page.on("request", (request) => { if (request.method() === "POST" && /\/conversation\/(turns|messages)/.test(request.url())) sent.push(request.url()); });
+
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const remote = tree.getByRole("treeitem", { name: /^Confirm tax rounding,/ });
+	const local = tree.getByRole("treeitem", { name: /^Local tax rounding,/ });
+	const needsYou = page.getByRole("button", { name: "Clear Needs you filter" });
+	const chooseFromMap = async (submenu: RegExp, name: RegExp | string) => {
+		await tree.click({ button: "right", position: { x: 4, y: 4 } });
+		await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: submenu }).click();
+		await page.getByRole("menuitemradio", { name }).click();
+		await expect(page.getByRole("menu")).toHaveCount(0);
+	};
+	const showInFleet = async (hint: string, screenshot?: string) => {
+		await expect(page).toHaveURL(/#\/host\/build-box\/project\/store\/session\/store-214$/);
+		await page.getByRole("button", { name: "Add", exact: true }).click();
+		const row = page.getByRole("menuitem", { name: new RegExp(`^Show in Fleet\\s*${hint}$`) });
+		await expect(row).toBeVisible();
+		if (screenshot) await page.screenshot({ path: testInfo.outputPath(screenshot) });
+		await row.click();
+	};
+	const expectReturned = async () => {
+		await expect(remote).toBeFocused();
+		await expect(remote).toBeInViewport({ ratio: 1 });
+		await expect(remote).toHaveAttribute("aria-selected", "true");
+		await expect(local).toHaveAttribute("aria-selected", "false");
+	};
+
+	await page.goto("/#/projects/store");
+	await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	await remote.focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	const placed = await remote.evaluate((element: HTMLElement) => element.style.cssText);
+	await chooseFromMap(/^Statuses/, /^Needs you/);
+	await remote.dblclick();
+	await expect(page).toHaveURL(/store-214$/);
+	Object.assign(remoteWorker, { status: "working", activity: { state: "active", lastActivityAt: now } });
+	await page.evaluate(() => window.__aoFakeAgent!.setStatus("store-214", "needs_input", "waiting_input"));
+	await showInFleet("Clear Needs you to show this session", "show-in-fleet-menu.png");
+	await expect(page).toHaveURL(/#\/projects\/store$/);
+	await expectReturned();
+	await expect(needsYou).toHaveCount(0);
+	expect(await remote.evaluate((element: HTMLElement) => element.style.cssText)).toBe(placed);
+	await page.screenshot({ path: testInfo.outputPath("show-in-fleet-returned.png") });
+
+	Object.assign(remoteWorker, { status: "needs_input", activity: { state: "waiting_input", lastActivityAt: now } });
+	await page.goto("/#/fleet");
+	await page.reload();
+	await expect(remote).toBeVisible();
+	await chooseFromMap(/^Statuses/, /^Needs you/);
+	await remote.dblclick();
+	await showInFleet("Find this session on the map");
+	await expect(page).toHaveURL(/#\/fleet$/);
+	await expectReturned();
+	await expect(needsYou).toBeVisible();
+
+	await page.goto("/#/host/build-box/project/store/session/store-214");
+	await page.reload();
+	await showInFleet("Find this session on the map");
+	await expect(page).toHaveURL(/#\/fleet$/);
+	await expectReturned();
+	await expect(needsYou).toHaveCount(0);
+	expect(sent).toEqual([]);
+});
