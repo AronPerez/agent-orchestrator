@@ -1,0 +1,275 @@
+package chat_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/askuser"
+)
+
+// chatWithALastingAgent is a chat whose agent keeps running when the daemon stops.
+func chatWithALastingAgent(t *testing.T) *harness {
+	t.Helper()
+	agent := newFakeConversation()
+	h := newHarnessWithConversationAndStoreForHarness(t, &terminatingConversation{fakeConversation: agent},
+		func(st *sqlite.Store) chatsvc.Store { return st }, domain.HarnessCodex)
+	h.conv = agent
+	return h
+}
+
+// leaveOpen asks questions no one answers and returns their request.
+func (h *harness) leaveOpen(t *testing.T, questions ...askuser.Question) string {
+	t.Helper()
+	asked, err := h.ctrl.AskQuestions(context.Background(), questions, 0)
+	if err != nil || asked.Status != askuser.StatusPending {
+		t.Fatalf("ask = %+v, %v, want it left open", asked, err)
+	}
+	return asked.RequestID
+}
+
+// restartKeepingAgent is a new daemon attached to the agent that kept running.
+func (h *harness) restartKeepingAgent(t *testing.T) (*harness, *fakeConversation) {
+	t.Helper()
+	h.svc.StopAll(context.Background())
+	agent := keptAgent()
+	return waitingChat{st: h.st}.reconnect(t, agent), agent.fakeConversation
+}
+
+func (h *harness) requestStatus(t *testing.T, requestID string) domain.ActivityStatus {
+	t.Helper()
+	shown, err := h.st.LoadConversationSnapshot(context.Background(), h.ctrl.ConversationID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, activity := range shown.Activities {
+		if activity.RequestID == requestID {
+			return activity.Status
+		}
+	}
+	t.Fatalf("no request %s in %+v", requestID, shown.Activities)
+	return ""
+}
+
+func TestAQuestionKeepsWorkingAfterARestart(t *testing.T) {
+	first := askuser.Question{Question: "Which first?", Header: "Order", Options: []askuser.Option{{Label: "Tests"}, {Label: "Docs"}}}
+	both := askuser.Question{Question: "Which systems?", MultiSelect: true, Options: []askuser.Option{{Label: "Mac"}, {Label: "Linux"}}}
+	accept := func(content map[string]any) ports.ChatInputResponse {
+		return ports.ChatInputResponse{Action: ports.ChatInputActionAccept, Content: content}
+	}
+	for name, tc := range map[string]struct {
+		questions []askuser.Question
+		response  ports.ChatInputResponse
+		own       string // a message sent instead of a response
+		sent      []string
+	}{
+		"a pick":         {questions: []askuser.Question{first}, response: accept(map[string]any{"question_0": "Docs"}), sent: []string{"Docs"}},
+		"a written one":  {questions: []askuser.Question{first}, response: accept(map[string]any{"question_0_custom": "Neither"}), sent: []string{"Neither"}},
+		"an open answer": {questions: []askuser.Question{{Question: "Why?"}}, response: accept(map[string]any{"question_0": "It is late"}), sent: []string{"It is late"}},
+		"several": {
+			questions: []askuser.Question{first, both, {Question: "Why?"}},
+			response:  accept(map[string]any{"question_0": "Docs", "question_1": []any{"Mac", "Linux"}, "question_2": "It is late"}),
+			sent:      []string{"Which first? Docs\nWhich systems? Mac; Linux\nWhy? It is late"},
+		},
+		"skipped":        {questions: []askuser.Question{first}, response: ports.ChatInputResponse{Action: ports.ChatInputActionDecline}},
+		"closed":         {questions: []askuser.Question{first}, response: ports.ChatInputResponse{Action: ports.ChatInputActionCancel}},
+		"an own message": {questions: []askuser.Question{first}, own: "never mind", sent: []string{"never mind"}},
+	} {
+		for restarts := 1; restarts <= 2; restarts++ {
+			t.Run(fmt.Sprintf("%s, restarts=%d", name, restarts), func(t *testing.T) {
+				ctx := context.Background()
+				h := chatWithALastingAgent(t)
+				request := h.leaveOpen(t, tc.questions...)
+				var agent *fakeConversation
+				for range restarts {
+					h, agent = h.restartKeepingAgent(t)
+				}
+				if got := h.requestStatus(t, request); got != domain.ActivityStatusPending || !h.svc.CanAnswer(testSession, request) {
+					t.Fatalf("after the restart the question is %s, answerable %v", got, h.svc.CanAnswer(testSession, request))
+				}
+
+				var err error
+				if tc.own != "" {
+					_, err = h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: tc.own, ClientMessageID: "own", Origin: domain.MessageOriginHuman})
+				} else {
+					err = h.svc.ResolveInput(ctx, testSession, request, tc.response)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := h.requestStatus(t, request); got != domain.ActivityStatusResolved || h.svc.CanAnswer(testSession, request) {
+					t.Errorf("once answered the question is %s, answerable %v", got, h.svc.CanAnswer(testSession, request))
+				}
+				if got := agent.sentTexts(); !slices.Equal(got, tc.sent) {
+					t.Errorf("sent to the agent = %q, want %q", got, tc.sent)
+				}
+			})
+		}
+	}
+}
+
+// The turn that asked can still run at the restart. Its end must read as waiting
+// for the user, and a later turn's end must not say so again.
+func TestAChatReadsWaitingWhenTheTurnThatAskedEndsAfterARestart(t *testing.T) {
+	ctx := context.Background()
+	h := chatWithALastingAgent(t)
+	sent, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "go", ClientMessageID: "go", Origin: domain.MessageOriginHuman})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: sent.ProviderTurnID})
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return len(s.Turns) == 1 && s.Turns[0].StartedAt != nil })
+	h.leaveOpen(t, askuser.Question{Question: "Which first?"})
+
+	h, agent := h.restartKeepingAgent(t)
+	waits := func() int {
+		return countActivitySignals(h.activity.snapshot(), domain.ActivityWaitingInput, "chat.input.requested")
+	}
+	agent.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: sent.ProviderTurnID, TurnState: domain.TurnStateCompleted})
+	h.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return waits() == 1 })
+
+	h, agent = h.restartKeepingAgent(t)
+	agent.emit(
+		ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "other"},
+		ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "other", TurnState: domain.TurnStateCompleted},
+	)
+	h.awaitSnapshot(t, func(store.ConversationSnapshot) bool {
+		return hasActivitySignal(h.activity.snapshot(), domain.ActivityIdle, "chat.turn.completed")
+	})
+	if got := waits(); got != 0 {
+		t.Errorf("a question the user was told of was announced again %d times", got)
+	}
+}
+
+// A daemon before this one could lose a question and leave it open though the
+// user wrote instead of answering. It must not come back to life.
+func TestAQuestionTheUserWrotePastStaysClosedAfterARestart(t *testing.T) {
+	ctx := context.Background()
+	question := askuser.Question{Question: "Which first?"}
+	for name, tc := range map[string]struct {
+		msg  ports.ChatUserMessage
+		want domain.ActivityStatus
+	}{
+		"the user wrote": {
+			msg:  ports.ChatUserMessage{Text: "docs", ClientMessageID: "own", Origin: domain.MessageOriginHuman},
+			want: domain.ActivityStatusResolved,
+		},
+		"another session wrote": {
+			msg:  ports.ChatUserMessage{Text: "news", ClientMessageID: "note", Origin: domain.MessageOriginAutomation},
+			want: domain.ActivityStatusPending,
+		},
+		"the user answered another question": {
+			msg:  ports.ChatUserMessage{Text: "docs", ClientMessageID: ports.ChatInputAnswerPrefix + "ao-ask-other", Origin: domain.MessageOriginHuman},
+			want: domain.ActivityStatusPending,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := chatWithALastingAgent(t)
+			// Written straight to the store, so this chat does not hold it either.
+			message, schema := askuser.Form([]askuser.Question{question})
+			detail, err := json.Marshal(map[string]any{"message": message, "schema": schema})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.st.UpsertActivity(ctx, h.ctrl.ConversationID(), "", domain.ConversationActivity{
+				ID: "lost", ProviderItemID: "ao-ask-lost", RequestID: "ao-ask-lost", Kind: domain.ActivityKindUserInput,
+				Status: domain.ActivityStatusPending, Summary: message, Detail: detail,
+			}, time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.svc.Send(ctx, testSession, tc.msg); err != nil {
+				t.Fatal(err)
+			}
+
+			h, _ = h.restartKeepingAgent(t)
+			if got := h.requestStatus(t, "ao-ask-lost"); got != tc.want {
+				t.Errorf("the question is %s, want %s", got, tc.want)
+			}
+			if got, want := h.svc.CanAnswer(testSession, "ao-ask-lost"), tc.want == domain.ActivityStatusPending; got != want {
+				t.Errorf("answerable = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A message still waiting in the queue closes the question when it is sent, as
+// it does without a restart.
+func TestAWaitingMessageDoesNotCloseAQuestionAtARestart(t *testing.T) {
+	ctx := context.Background()
+	h := chatWithALastingAgent(t)
+	running, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "go", ClientMessageID: "go", Origin: domain.MessageOriginHuman})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: running.ProviderTurnID})
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return len(s.Turns) == 1 && s.Turns[0].StartedAt != nil })
+	request := h.leaveOpen(t, askuser.Question{Question: "Which first?"})
+	if waiting, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "later", ClientMessageID: "later", Origin: domain.MessageOriginHuman}); err != nil || waiting.State != domain.TurnStateQueued {
+		t.Fatalf("second message = %+v, %v, want it queued", waiting, err)
+	}
+
+	h, agent := h.restartKeepingAgent(t)
+	if !h.svc.CanAnswer(testSession, request) {
+		t.Fatal("a message still waiting closed the question")
+	}
+	agent.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: running.ProviderTurnID, TurnState: domain.TurnStateCompleted})
+	if got := awaitSentTexts(agent, 1); !slices.Equal(got, []string{"later"}) {
+		t.Fatalf("sent to the agent = %q", got)
+	}
+	if got := h.requestStatus(t, request); got != domain.ActivityStatusResolved {
+		t.Errorf("once the message was sent the question is %s", got)
+	}
+}
+
+// Sending a failed turn again asks again, if it still has to.
+func TestAQuestionOfARetriedTurnStaysClosedAfterARestart(t *testing.T) {
+	ctx := context.Background()
+	for _, retried := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retried=%v", retried), func(t *testing.T) {
+			h := chatWithALastingAgent(t)
+			start := func(text string) domain.ConversationTurn {
+				turn, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: text, ClientMessageID: text, Origin: domain.MessageOriginAutomation})
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: turn.ProviderTurnID})
+				h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+					return slices.ContainsFunc(s.Turns, func(got domain.ConversationTurn) bool { return got.ID == turn.ID && got.StartedAt != nil })
+				})
+				return turn
+			}
+			end := func(turn domain.ConversationTurn, state domain.TurnState) {
+				h.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: turn.ProviderTurnID, TurnState: state})
+				h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+					return slices.ContainsFunc(s.Turns, func(got domain.ConversationTurn) bool { return got.ID == turn.ID && got.State == state })
+				})
+				h.advance(time.Second)
+			}
+			end(start("earlier"), domain.TurnStateCompleted)
+			turn := start("go")
+			request := h.leaveOpen(t, askuser.Question{Question: "Which first?"})
+			end(turn, domain.TurnStateFailed)
+			if retried {
+				if _, err := h.svc.RetryTurn(ctx, testSession, turn.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			h, _ = h.restartKeepingAgent(t)
+			if got := h.svc.CanAnswer(testSession, request); got == retried {
+				t.Errorf("answerable = %v", got)
+			}
+			if got := h.requestStatus(t, request); (got == domain.ActivityStatusResolved) != retried {
+				t.Errorf("the question is %s", got)
+			}
+		})
+	}
+}

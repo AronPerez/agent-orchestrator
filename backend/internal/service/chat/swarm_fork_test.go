@@ -60,8 +60,8 @@ func TestAQuestionAskedInATurnIsHeldByNoTurn(t *testing.T) {
 	}
 }
 
-// A task must not wait on a question nothing can answer: only the controller
-// that drew an ask_user question can take its answer.
+// A task waits on an open question for as long as a chat can take its answer,
+// and no longer.
 func TestTaskStatusCountsOnlyQuestionsThatCanBeAnswered(t *testing.T) {
 	h := newHarnessForHarness(t, domain.HarnessCodex)
 	ctx := context.Background()
@@ -91,15 +91,19 @@ func TestTaskStatusCountsOnlyQuestionsThatCanBeAnswered(t *testing.T) {
 
 	h.svc.StopAll(ctx)
 	after := waitingChat{st: h.st}.reconnect(t, keptAgent())
-	if got := counted(after.svc); got != 0 {
-		t.Errorf("counted after a restart that kept the agent = %d, want 0", got)
+	if got := counted(after.svc); got != 1 {
+		t.Errorf("counted after a restart that kept the agent = %d, want 1", got)
 	}
 	ask(after.ctrl)
-	if got := counted(after.svc); got != 1 {
-		t.Errorf("counted once asked again beside the lost one = %d, want 1", got)
+	if got := counted(after.svc); got != 2 {
+		t.Errorf("counted once asked again = %d, want 2", got)
 	}
 	// The chat host replays a provider's own request, so that stays answerable.
 	if !after.svc.CanAnswer(testSession, "provider-approval") {
 		t.Error("a provider's request reads as lost")
+	}
+	after.svc.StopAll(ctx)
+	if got := counted(after.svc); got != 0 {
+		t.Errorf("counted with no chat to answer in = %d, want 0", got)
 	}
 }
