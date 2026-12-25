@@ -1,0 +1,100 @@
+import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useTranslation } from "react-i18next";
+import { useAgentReadinessQuery } from "../../hooks/useAgentReadinessQuery";
+import { Plus, X } from "../app-icons";
+import { RequiredAgentField } from "../CreateProjectAgentSheet";
+import { Button } from "../ui/button";
+import { setSwarmWorkers, useSwarmStore, type SwarmWorker } from "./swarm-request";
+
+const NO_WORKERS: SwarmWorker[] = [];
+
+/** The requested workers, under the goal: an agent and its task on each row. */
+export function SwarmWorkerRows({ draftId, hostId, defaultAgent, onDone }: {
+	draftId: string;
+	hostId?: string;
+	/** The agent a new row starts with. */
+	defaultAgent: string;
+	/** Back to the goal, after a task is written. */
+	onDone: () => void;
+}) {
+	const { t } = useTranslation();
+	const workers = useSwarmStore((state) => state.workers[draftId]) ?? NO_WORKERS;
+	const agents = useAgentReadinessQuery(true, hostId).data?.agents;
+	const list = useRef<HTMLUListElement>(null);
+	const added = useRef(false);
+
+	useEffect(() => {
+		if (!added.current) return;
+		added.current = false;
+		list.current?.querySelector<HTMLTextAreaElement>("li:last-child textarea")?.focus();
+	}, [workers.length]);
+
+	const change = (index: number, next: Partial<SwarmWorker>) =>
+		setSwarmWorkers(draftId, workers.map((worker, at) => (at === index ? { ...worker, ...next } : worker)));
+	const onTaskKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (event.nativeEvent.isComposing || (event.key !== "Enter" && event.key !== "Escape") || event.shiftKey) return;
+		event.preventDefault();
+		event.stopPropagation();
+		onDone();
+	};
+
+	return (
+		<div className="flex cursor-default flex-col gap-1 border-t border-border px-1.75 pt-1" data-testid="swarm-worker-rows">
+			<ul ref={list} className="flex flex-col gap-1">
+				{workers.map((worker, index) => (
+					<li key={index} className="flex min-w-0 items-center gap-1">
+						{/* Pulled left so the agent's icon lines up with the goal text. */}
+						<div className="-ml-2 w-36 shrink-0">
+							<RequiredAgentField
+								variant="chip"
+								triggerVariant="ghost"
+								id={`swarm-worker-${index}`}
+								label={t("swarm.workerAgent", { number: index + 1 })}
+								placeholder={t("swarm.workerAgent", { number: index + 1 })}
+								value={worker.agent}
+								agents={agents}
+								hostId={hostId}
+								onChange={(agent) => change(index, { agent })}
+							/>
+						</div>
+						<textarea
+							rows={1}
+							value={worker.task}
+							aria-label={t("swarm.workerTask", { number: index + 1 })}
+							placeholder={t("swarm.taskPlaceholder")}
+							onChange={(event) => change(index, { task: event.target.value })}
+							onKeyDown={onTaskKeyDown}
+							// Important: the message box sizes every textarea in it for its own input.
+							className="field-sizing-content min-w-0 flex-1 cursor-text resize-none bg-transparent text-body! leading-6 text-foreground outline-none placeholder:text-passive"
+						/>
+						<Button
+							type="button"
+							variant="quiet"
+							size="icon-sm"
+							aria-label={t("swarm.removeWorker", { number: index + 1 })}
+							onClick={() => {
+								setSwarmWorkers(draftId, workers.filter((_, at) => at !== index));
+								onDone();
+							}}
+						>
+							<X aria-hidden="true" className="size-icon-sm" />
+						</Button>
+					</li>
+				))}
+			</ul>
+			<Button
+				type="button"
+				variant="quiet"
+				size="sm"
+				className="self-end"
+				onClick={() => {
+					added.current = true;
+					setSwarmWorkers(draftId, [...workers, { agent: defaultAgent, task: "" }]);
+				}}
+			>
+				<Plus aria-hidden="true" className="size-icon-sm" />
+				{t("swarm.addWorker")}
+			</Button>
+		</div>
+	);
+}

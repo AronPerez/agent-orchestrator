@@ -89,6 +89,9 @@ import { useUiStore } from "../../stores/ui-store";
 import { useTranscriptTiming } from "../../lib/performance-telemetry";
 import { ReportChatSetUp, STALLED_SETUP_MS } from "./ChatTimelineItems";
 import { CONTINUE_STOPPED_TURN_PROMPT, ChatWorkspace, SENT_OUTSIDE_TRANSCRIPT, continuableTurnId, type ChatFindRequest } from "./ChatWorkspace";
+import type { ChatComposerHandle } from "./ChatComposer";
+import { ChatSwarm } from "../swarm/ChatSwarm";
+import { SwarmBoxContext, type SwarmBox } from "../swarm/SwarmBoxContext";
 import { ChatGoalBar } from "./ChatGoalBar";
 import { stagedAttachmentParts } from "./messageAttachments";
 import { useConversationGoal } from "../../hooks/useConversationGoal";
@@ -983,6 +986,9 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	const conversationShown = Boolean(snapshot) && renderSnapshot === snapshot;
 	const showingSavedPage = Boolean(savedSnapshot) && renderSnapshot === savedSnapshot;
 	const savedCopy = hostUnreachable || showingSavedPage;
+	const offlineReason = hostUnreachable && !newWorkDisabled ? t("remote.sendWhenConnected") : undefined;
+	const composerRef = useRef<ChatComposerHandle | null>(null);
+	const [swarmBox, setSwarmBox] = useState<SwarmBox>();
 	const appliedReveal = useRef<SessionSearchReveal | undefined>(undefined);
 	useEffect(() => {
 		if (!heldReveal || !conversationShown) return;
@@ -1141,7 +1147,9 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 			{refreshError && !hostUnreachable ? <p role="alert" className="px-4 py-2 text-xs text-destructive">{refreshError}</p> : null}
 			{sideChatContainer ? createPortal(sideChats.panel, sideChatContainer) : null}
 			{accountSwitch.dialog}
+			<ChatSwarm session={session} hostId={hostId} unavailable={Boolean(newWorkDisabled) || savedCopy} composerRef={composerRef} assetBaseUrl={assetBaseUrl} latestSequence={renderSnapshot?.latestSequence} onBox={setSwarmBox} />
 			<ForkSessionContext.Provider value={session}>
+			<SwarmBoxContext.Provider value={swarmBox}>
 			<ChatWorkspace
 				showSetupStep={showSetupStep}
 				onAddToSideChat={sideEnabled && (sideChats.activeId || sideCreationEnabled) ? attachToSide : undefined}
@@ -1154,6 +1162,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				key={uiSessionId}
 				uiSessionId={uiSessionId}
 				assetBaseUrl={assetBaseUrl}
+				composerRef={composerRef}
 				remoteHostId={hostId}
 				snapshot={shownSnapshot ?? renderSnapshot}
 				wakeTurnIds={wakeTurnIds}
@@ -1161,7 +1170,8 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				timelineEnd={hostId ? null : <CloudSuggestionChatCard sessionId={session.id} />}
 				newWorkDisabled={newWorkDisabled || savedCopy}
 				composerLockedPlaceholder={hostUnreachable && newWorkDisabled ? t("remote.offlineCopy") : showingSavedPage ? "Loading conversation…" : restoreInFlight ? t("shell.restoringSession") : undefined}
-				sendBlockedReason={hostUnreachable && !newWorkDisabled ? t("remote.sendWhenConnected") : undefined}
+				sendBlockedReason={offlineReason}
+				offlineReason={offlineReason}
 				savedCopy={savedCopy}
 				importBlock={importBlock}
 				onLinkOpen={openLinkInBrowser}
@@ -1380,6 +1390,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				cancelQueuedTurnPendingTurnId={commands.cancelQueuedTurnPendingTurnId}
 				editQueuedTurnPendingTurnId={commands.editQueuedTurnPendingTurnId}
 			/>
+			</SwarmBoxContext.Provider>
 			</ForkSessionContext.Provider>
 		</div>
 		</A2uiChatContext.Provider>
