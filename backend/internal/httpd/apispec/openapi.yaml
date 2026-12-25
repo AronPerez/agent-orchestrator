@@ -26278,13 +26278,13 @@ paths:
           type: string
       - description: Only those whose goal, answer, project name, worker name, file
           name or pull request title contains this text. Letter case is ignored for
-          English letters only.
+          unaccented Latin letters only.
         in: query
         name: q
         schema:
           description: Only those whose goal, answer, project name, worker name, file
             name or pull request title contains this text. Letter case is ignored
-            for English letters only.
+            for unaccented Latin letters only.
           type: string
       - description: Only the one that started this worker. A reused worker does not
           count.

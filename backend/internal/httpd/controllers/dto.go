@@ -5024,7 +5024,7 @@ type SwarmListQuery struct {
 	SessionID       string `query:"sessionId,omitempty" description:"Only those this session holds, asked for or was started from."`
 	ClientMessageID string `query:"clientMessageId,omitempty" description:"Only the goal sent with this client message id."`
 	State           string `query:"state,omitempty" enum:"open,done,failed,stopped,active" description:"active selects the open ones and those with a worker still working."`
-	Q               string `query:"q,omitempty" description:"Only those whose goal, answer, project name, worker name, file name or pull request title contains this text. Letter case is ignored for English letters only."`
+	Q               string `query:"q,omitempty" description:"Only those whose goal, answer, project name, worker name, file name or pull request title contains this text. Letter case is ignored for unaccented Latin letters only."`
 	WorkerSessionID string `query:"workerSessionId,omitempty" description:"Only the one that started this worker. A reused worker does not count."`
 	Limit           int    `query:"limit,omitempty" minimum:"1" description:"At most this many, newest first. Default 50, at most 200."`
 	Cursor          string `query:"cursor,omitempty" description:"The nextCursor of the page before, with the same filters."`

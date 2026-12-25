@@ -49648,7 +49648,7 @@ export interface operations {
                 clientMessageId?: string;
                 /** @description active selects the open ones and those with a worker still working. */
                 state?: "open" | "done" | "failed" | "stopped" | "active";
-                /** @description Only those whose goal, answer, project name, worker name, file name or pull request title contains this text. Letter case is ignored for English letters only. */
+                /** @description Only those whose goal, answer, project name, worker name, file name or pull request title contains this text. Letter case is ignored for unaccented Latin letters only. */
                 q?: string;
                 /** @description Only the one that started this worker. A reused worker does not count. */
                 workerSessionId?: string;
