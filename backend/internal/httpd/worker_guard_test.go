@@ -20,23 +20,29 @@ import (
 // guardedRouter serves every orchestrator-only route behind the worker guard
 // and echoes the request body, so a test sees what reached the handler.
 func guardedRouter(mode domain.OrchestratorMode, worker bool) http.Handler {
+	return guardedRouterWith(&workerGuard{
+		mode: func(context.Context) domain.OrchestratorMode { return mode },
+		orchestratedWorker: func(_ context.Context, id domain.SessionID) domain.ProjectID {
+			if worker && id == "ao-2" {
+				return "p1"
+			}
+			return ""
+		},
+	})
+}
+
+func guardedRouterWith(guard *workerGuard) http.Handler {
 	r := chi.NewRouter()
 	r.Use(caller.Middleware)
-	guard := &workerGuard{
-		routes: r,
-		mode:   func(context.Context) domain.OrchestratorMode { return mode },
-		orchestratedWorker: func(_ context.Context, id domain.SessionID) bool {
-			return worker && id == "ao-2"
-		},
-	}
+	guard.routes = r
 	r.Use(guard.middleware)
 	echo := func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		_, _ = w.Write(body)
 	}
 	for key := range orchestratorOnlyRoutes {
-		_, pattern, _ := strings.Cut(key, " ")
-		r.Post(pattern, echo)
+		method, pattern, _ := strings.Cut(key, " ")
+		r.Method(method, pattern, http.HandlerFunc(echo))
 	}
 	for key := range projectAdminRoutes {
 		method, pattern, _ := strings.Cut(key, " ")
@@ -245,12 +251,12 @@ func TestOrchestratedWorkerCheckCoversAWorkersSubagents(t *testing.T) {
 		},
 		orchestrators: map[domain.ProjectID]bool{"p1": true},
 	})
-	for id, want := range map[domain.SessionID]bool{
-		"worker": true, "sub": true, "orch": false, "orchsub": false, "solo": false, "solo-sub": false, "missing": false,
-		"subsub": true, "orchsub2": false, "loop-a": false,
+	for id, want := range map[domain.SessionID]domain.ProjectID{
+		"worker": "p1", "sub": "p1", "orch": "", "orchsub": "", "solo": "", "solo-sub": "", "missing": "",
+		"subsub": "p1", "orchsub2": "", "loop-a": "",
 	} {
 		if got := check(context.Background(), id); got != want {
-			t.Errorf("%s: orchestrated worker = %v, want %v", id, got, want)
+			t.Errorf("%s: orchestrated worker of %q, want %q", id, got, want)
 		}
 	}
 }

@@ -2166,7 +2166,12 @@ func TestChatStartsPassTheAOToolServerWithOnlyDaemonCoordinates(t *testing.T) {
 
 	want := []ports.ChatMCPServerConfig{{
 		Name: "ao", Type: "stdio", Command: "/opt/ao/bin/ao", Args: []string{"mcp"},
-		Env: map[string]string{EnvSessionID: string(rec.ID), EnvRunFile: "/ao-test/running.json", EnvDataDir: mgr.dataDir},
+		Env: map[string]string{
+			EnvSessionID: string(rec.ID),
+			EnvRunFile:   "/ao-test/running.json",
+			EnvDataDir:   mgr.dataDir,
+			envA2UIChat:  a2uiGuide(mgr.dataDir),
+		},
 	}}
 	if mgr.dataDir == "" {
 		t.Fatal("test manager has no data dir")
@@ -2180,6 +2185,16 @@ func TestChatStartsPassTheAOToolServerWithOnlyDaemonCoordinates(t *testing.T) {
 			t.Fatalf("start %d: MCPServers = %+v, want %+v", i, start.MCPServers, want)
 		}
 	}
+	if got := mgr.aoMCPServers(context.Background(), domain.HarnessClaudeCode, launcher.started[0].Env); !reflect.DeepEqual(got, want) {
+		t.Fatalf("claude-code: MCPServers = %+v, want %+v", got, want)
+	}
+	wantWithoutA2UI := []ports.ChatMCPServerConfig{{
+		Name: "ao", Type: "stdio", Command: "/opt/ao/bin/ao", Args: []string{"mcp"},
+		Env: map[string]string{EnvSessionID: string(rec.ID), EnvRunFile: "/ao-test/running.json", EnvDataDir: mgr.dataDir},
+	}}
+	if got := mgr.aoMCPServers(context.Background(), domain.HarnessGemini, launcher.started[0].Env); !reflect.DeepEqual(got, wantWithoutA2UI) {
+		t.Fatalf("gemini: MCPServers = %+v, want %+v", got, wantWithoutA2UI)
+	}
 	if got := mgr.aoMCPServers(context.Background(), domain.HarnessUnreal, launcher.started[0].Env); got != nil {
 		t.Fatalf("unreal agent got tool servers %+v; its driver refuses them", got)
 	}
@@ -2192,7 +2207,10 @@ func TestChatSpawnHTTPMCPScopeAndRelayRequirement(t *testing.T) {
 	mgr.runFilePath = "/ao-test/running.json"
 	mgr.SetCanvasEnabled(func(context.Context) bool { return true })
 	var minted []string
-	mgr.SetAOMCP(func(sessionID, _ string) (ports.ChatMCPServerConfig, bool) {
+	mgr.SetAOMCP(func(sessionID, _ string, a2ui bool) (ports.ChatMCPServerConfig, bool) {
+		if !a2ui {
+			t.Errorf("session %s minted HTTP ao server with a2ui=false", sessionID)
+		}
 		minted = append(minted, sessionID)
 		return ports.ChatMCPServerConfig{
 			Name:    "ao",

@@ -1779,7 +1779,7 @@ func (c *commandContext) foldTaskWorkers(ctx context.Context, res taskResult, wo
 		pass.failReason = queue.failure
 	}
 	if queue.waiting > 0 {
-		pass.active = append(pass.active, fmt.Sprintf("%d queued worker(s)", queue.waiting))
+		pass.active = append(pass.active, queue.working())
 	}
 	switch {
 	case pass.refusal != nil:

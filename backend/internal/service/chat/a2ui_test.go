@@ -71,10 +71,6 @@ func TestPublishA2UIRefusals(t *testing.T) {
 	if _, err := h.svc.PublishA2UI(ctx, testSession, chatsvc.A2UIInput{Title: " ", Messages: json.RawMessage(a2uiSurface)}); !errors.Is(err, chatsvc.ErrA2UIInvalid) {
 		t.Fatalf("empty title err = %v", err)
 	}
-	h.a2uiOff.Store(true)
-	if _, err := h.svc.PublishA2UI(ctx, testSession, chatsvc.A2UIInput{Title: "PRs", Messages: json.RawMessage(a2uiSurface)}); !errors.Is(err, chatsvc.ErrA2UIDisabled) {
-		t.Fatalf("beta off err = %v", err)
-	}
 	snapshot := h.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return true })
 	if n := len(a2uiRows(snapshot)); n != 0 {
 		t.Fatalf("%d surfaces stored after refusals", n)

@@ -55,8 +55,6 @@ export interface Settings {
 	commitAttribution?: boolean;
 	/** Every agent gets the user's skills it does not load itself. */
 	skillSharing?: boolean;
-	/** A2UI chat surfaces beta: new Claude Code and Codex chats get a tool for read-only surfaces. */
-	a2uiChat?: boolean;
 	/** A worker session is archived once all its pull requests merge. */
 	archiveOnMerge?: boolean;
 	/** Developer mode: the design canvas. New chat sessions get its tools and the app shows the Canvas tab. */
@@ -122,8 +120,6 @@ export function settingsQueryOptions(hostId?: string) {
 				commitAttribution: data?.commitAttribution ?? false,
 				// Absent on a daemon that predates the setting, which hides the row.
 				skillSharing: data?.skillSharing,
-				// A daemon that predates the beta never offers the tool.
-				a2uiChat: data?.a2uiChat ?? false,
 				// Absent on a daemon that predates the setting, which hides the row.
 				archiveOnMerge: data?.archiveOnMerge,
 				// Absent on a daemon that predates the setting, which hides the row.
@@ -314,35 +310,6 @@ export function useUpdateCommitAttribution() {
 		},
 		// The daemon is the source of truth: refetch instead of assuming the write.
 		onSuccess: () => queryClient.invalidateQueries({ queryKey: settingsQueryKey }),
-	});
-
-	return {
-		update: (enabled: boolean) => mutation.mutate(enabled),
-		saving: mutation.isPending,
-		error: mutation.error ? apiErrorMessage(mutation.error) : undefined,
-	};
-}
-
-/** Switches the A2UI chat surfaces beta. New chats get the tool; publishing stops at once when off. */
-export function useUpdateA2UIChat() {
-	const queryClient = useQueryClient();
-	const mutation = useMutation({
-		mutationFn: async (enabled: boolean) => {
-			const { data, error } = await apiClient.PATCH("/api/v1/settings/a2ui-chat", {
-				body: { enabled },
-			});
-			if (error) throw error;
-			return data;
-		},
-		// Apply the switch the daemon confirmed before refetching: A2UI surfaces
-		// follow this flag, so a failed refetch must not leave them on screen.
-		onSuccess: (data) => {
-			if (typeof data?.a2uiChat === "boolean") {
-				const a2uiChat = data.a2uiChat;
-				queryClient.setQueryData<Settings>(settingsQueryKey, (old) => (old ? { ...old, a2uiChat } : old));
-			}
-			return queryClient.invalidateQueries({ queryKey: settingsQueryKey });
-		},
 	});
 
 	return {

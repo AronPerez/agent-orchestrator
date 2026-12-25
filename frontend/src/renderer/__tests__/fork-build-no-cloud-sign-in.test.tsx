@@ -38,7 +38,6 @@ vi.mock("../hooks/useSettings", () => ({
 	useUpdateArchiveOnMerge: () => idle,
 	useUpdateSkillSharing: () => idle,
 	useUpdateCommitAttribution: () => idle,
-	useUpdateA2UIChat: () => idle,
 	useUpdateCanvas: () => idle,
 }));
 vi.mock("../hooks/useEditorHandoff", () => ({

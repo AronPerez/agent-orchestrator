@@ -3,6 +3,7 @@ package httpd
 import (
 	"context"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -371,7 +372,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		shellTerms:    &controllers.ShellTerminalsController{Svc: deps.ShellTerminals},
 		repoSetup:     &controllers.RepoSetupController{Svc: deps.RepoSetup},
 		connectors:    &controllers.ConnectorsController{Svc: deps.Connectors, Log: loggerOrDefault(log)},
-		conversations: &controllers.ConversationsController{Svc: deps.Conversations, BotMentions: deps.BotMentions, Renders: attachmentstore.New(cfg.DataDir), Search: deps.ConversationSearch, UserMessages: userMessageRecorder(deps.Sessions), Models: deps.Agents, DecisionCards: deps.DecisionCards, Tasks: deps.TaskStatus, Staffing: staffingReader(deps.Decisions)},
+		conversations: &controllers.ConversationsController{Svc: deps.Conversations, BotMentions: deps.BotMentions, Renders: attachmentstore.New(cfg.DataDir), Search: deps.ConversationSearch, UserMessages: userMessageRecorder(deps.Sessions), Models: deps.Agents, DecisionCards: deps.DecisionCards, Tasks: deps.TaskStatus, Staffing: staffingReader(deps.Decisions), QueuedWork: queuedWorkReader(deps.Backlog)},
 		settings:      &controllers.SettingsController{Svc: deps.Settings, ClaudeInChrome: deps.ClaudeInChrome, DataDir: cfg.DataDir, Orchestrators: orchestratorModeMarker(deps.Sessions)},
 		access:        &controllers.AccessController{Registry: deps.Access},
 		dev:           &controllers.DevController{Import: deps.DevImport},
@@ -794,6 +795,16 @@ func staffingReader(decisions any) domain.StaffingReader {
 		return ledger.StaffingCalls
 	}
 	return nil
+}
+
+func queuedWorkReader(backlog controllers.BacklogService) domain.QueuedWorkReader {
+	if backlog == nil {
+		return nil
+	}
+	return func(ctx context.Context, turnIDs []string) ([]domain.BacklogTask, error) {
+		// Every one of them: a queued worker left off a page would read as none.
+		return backlog.List(ctx, domain.BacklogFilter{OriginTurnIDs: turnIDs, IncludeHistory: true, Limit: math.MaxInt32})
+	}
 }
 
 func userMessageRecorder(sessions any) controllers.UserMessageRecorder {

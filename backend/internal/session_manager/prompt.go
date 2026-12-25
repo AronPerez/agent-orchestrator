@@ -29,6 +29,9 @@ type promptProject struct {
 	// WorkersRequestReview is the project's opt-in for workers to request an
 	// AO review of their own PR when it is ready.
 	WorkersRequestReview bool
+	// WorkersMayStartWorkers is the project's opt-in for an orchestrator's
+	// workers to start workers.
+	WorkersMayStartWorkers bool
 	// Autonomy is the project's reserved-decisions policy. Mode off adds
 	// nothing to the standing instructions.
 	Autonomy domain.AutonomyConfig
@@ -218,7 +221,13 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 			sections = append(sections, words(workerNativeReviewPrompt(cfg.Project, orchestratorID != "")))
 		}
 		subagents := subagentsPrompt(cfg.Chat)
-		if v2Worker {
+		// The daemon opens or refuses starts to every V2 worker under an orchestrator,
+		// also one another worker started.
+		switch {
+		case !cfg.V2 || orchestratorID == "":
+		case cfg.Project.WorkersMayStartWorkers:
+			subagents += " The sessions you start belong where you work: starting one elsewhere is refused."
+		default:
 			subagents = v2WorkerSubagentsPrompt(cfg.Chat, usersOwn)
 		}
 		sections = append(sections, subagents, workerContainerLabelPrompt())
@@ -744,6 +753,10 @@ func workerSystemPrompt(project promptProject, hasOrchestrator bool, parentID st
 		reportsTo = "Orchestrator"
 		finalReport, stopWhen = "send your final report (`ao report --done`)", "on your own after your final report" //nolint:gosec // Prompt text, not a credential.
 	}
+	parallelHelp := "If CI or review follow-up needs parallel help, ask the orchestrator to spawn additional worker sessions."
+	if v2 && hasOrchestrator && project.WorkersMayStartWorkers {
+		parallelHelp = "If CI or review follow-up needs parallel help, start another worker session where you work."
+	}
 	return workerPromptText(workerScope{
 		owner:        "project",
 		reports:      hasOrchestrator || parentID != "" || hasParent || isAutomation || usersOwn,
@@ -756,7 +769,7 @@ func workerSystemPrompt(project promptProject, hasOrchestrator bool, parentID st
 		stopWhen:     stopWhen,
 		context:      projectContextSection(project),
 		projectID:    project.ID,
-		parallelHelp: "If CI or review follow-up needs parallel help, ask the orchestrator to spawn additional worker sessions.",
+		parallelHelp: parallelHelp,
 	})
 }
 
@@ -973,7 +986,8 @@ func subagentsPrompt(chat bool) string {
 		"For work that needs its own branch and pull request, start a session with " + session + "."
 }
 
-// v2WorkerSubagentsPrompt is subagentsPrompt for a V2 orchestrator's worker: only the orchestrator starts workers.
+// v2WorkerSubagentsPrompt is subagentsPrompt for a V2 orchestrator's worker whose project leaves
+// starting workers to the orchestrator.
 func v2WorkerSubagentsPrompt(chat, usersOwn bool) string {
 	text := subagentsPrompt(chat)
 	i := strings.LastIndex(text, "For work that needs its own branch and pull request")

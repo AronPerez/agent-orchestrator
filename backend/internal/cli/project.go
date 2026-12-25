@@ -185,6 +185,9 @@ type projectConfig struct {
 	// WorkersRequestReview must round-trip through set-config so a CLI edit
 	// of another field never silently turns it off.
 	WorkersRequestReview bool `json:"workersRequestReview,omitempty"`
+	// WorkersMayStartWorkers must round-trip through set-config too: the daemon
+	// refuses an agent's edit that would drop it.
+	WorkersMayStartWorkers bool `json:"workersMayStartWorkers,omitempty"`
 	// BrowserTemporary must round-trip through set-config like the other toggles.
 	BrowserTemporary bool                 `json:"browserTemporary,omitempty"`
 	Reviewers        []reviewerConfig     `json:"reviewers,omitempty"`

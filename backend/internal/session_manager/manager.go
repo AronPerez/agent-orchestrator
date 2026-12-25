@@ -742,7 +742,7 @@ type Manager struct {
 	connectorsMu      sync.Mutex
 	connectors        func(context.Context, SessionConnectorsInput) []ports.ChatMCPServerConfig
 	aoMCPMu           sync.Mutex
-	aoMCP             func(sessionID, computerUseTarget string) (ports.ChatMCPServerConfig, bool)
+	aoMCP             func(sessionID, computerUseTarget string, a2ui bool) (ports.ChatMCPServerConfig, bool)
 	// devicesOffered reports whether devices are on (Developer mode) and the
 	// user opted in; nil is off.
 	devicesMu      sync.Mutex
@@ -750,9 +750,6 @@ type Manager struct {
 	// commitAttribution reports the Orchestrator attribution beta; nil is off.
 	commitAttributionMu sync.Mutex
 	commitAttribution   func(context.Context) bool
-	// a2uiChat reports the A2UI chat surfaces beta; nil is off.
-	a2uiChatMu sync.Mutex
-	a2uiChat   func(context.Context) bool
 	// canvas reports the design canvas setting; nil is off.
 	canvasMu sync.Mutex
 	canvas   func(context.Context) bool
@@ -1595,6 +1592,9 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		if v2 {
 			cfg.ParentSessionID = from
 		}
+	}
+	if err := m.parentToStartingWorker(ctx, &cfg); err != nil {
+		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
 	}
 	if cfg.ClientRequestID != "" {
 		existing, found, err := m.store.GetSessionByClientRequestID(ctx, cfg.ClientRequestID)
@@ -9862,8 +9862,9 @@ func promptProjectContext(projectID domain.ProjectID, project domain.ProjectReco
 		DefaultBranch: cfg.DefaultBranch,
 		Path:          project.Path,
 
-		WorkersRequestReview: cfg.WorkersRequestReview,
-		Autonomy:             cfg.Autonomy,
+		WorkersRequestReview:   cfg.WorkersRequestReview,
+		WorkersMayStartWorkers: cfg.WorkersMayStartWorkers,
+		Autonomy:               cfg.Autonomy,
 	}
 }
 

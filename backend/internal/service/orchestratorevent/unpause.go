@@ -193,17 +193,21 @@ func summarizeHeld(held []domain.ReportRecord) []domain.HeldReportSummary {
 	var out []domain.HeldReportSummary
 	index := map[[2]string]int{}
 	for _, rec := range held {
-		if rec.State == domain.ReportCheckpoint || rec.State == "" {
+		state := rec.State
+		if rec.IsStallAlert() {
+			state = domain.ReportSilent
+		}
+		if state == domain.ReportCheckpoint || state == "" {
 			continue
 		}
 		count := max(int(rec.RepeatCount), 1)
-		key := [2]string{string(rec.SessionID), string(rec.State)}
+		key := [2]string{string(rec.SessionID), string(state)}
 		if i, ok := index[key]; ok {
 			out[i].Count += count
 			continue
 		}
 		index[key] = len(out)
-		out = append(out, domain.HeldReportSummary{SessionID: rec.SessionID, State: rec.State, Count: count})
+		out = append(out, domain.HeldReportSummary{SessionID: rec.SessionID, State: state, Count: count})
 	}
 	return out
 }
