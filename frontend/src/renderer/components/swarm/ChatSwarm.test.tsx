@@ -1487,6 +1487,21 @@ describe("a chat's recorded swarms", () => {
 		expect(cards()).toHaveLength(1);
 	});
 
+	it("keeps the workers asked for listed while the record has started none", async () => {
+		const { user, client } = renderChat();
+		act(() => setSwarmWorkers(worker.id, [{ agent: "codex", task: "Check narrow windows" }]));
+		await startedSwarm(user);
+
+		// The service keeps the message as it was sent.
+		const goal = swarmSends(h.daemon)[0]!.body!.text as string;
+		h.daemon.swarms = [record({ clientMessageId: sentIds()[0]!, goal, requestedAt: new Date().toISOString() })];
+		await client.invalidateQueries({ queryKey: ["swarms"] });
+
+		await cardSays("Waiting for workers…");
+		expect(card()).toHaveTextContent("Codex · Check narrow windows");
+		expect(card()).not.toHaveTextContent("Requested workers");
+	});
+
 	it("keeps the answer under a goal sent from here when the service's clock is behind", async () => {
 		const { user, client } = renderChat();
 		await startedSwarm(user);

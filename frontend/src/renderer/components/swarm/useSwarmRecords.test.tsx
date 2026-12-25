@@ -20,7 +20,10 @@ vi.mock("../../lib/host-clients", () => ({
 		GET: async (path: string, options: { params: { query: unknown } }) => {
 			reads.push({ path, query: options.params.query });
 			const query = options.params.query as Record<string, string | undefined>;
-			if (reply.serve) return { response: { status: 200 }, data: reply.serve(query) };
+			if (reply.serve) {
+				const data = reply.serve(query);
+				return data ? { response: { status: 200 }, data } : { response: { status: 500 }, error: { code: "INTERNAL" } };
+			}
 			const { cursor = "", state } = query;
 			if (state === "active" && reply.active) return { response: { status: 200 }, ...reply.active };
 			const answer = reply.byCursor[cursor] ?? reply.current;
@@ -105,7 +108,7 @@ describe("useChatSwarm", () => {
 	const serveList = (records: () => Swarm[]) => {
 		reply.serve = ({ state, clientMessageId, cursor }) => {
 			const found = records()
-				.filter((row) => state !== "active" || row.state === "open" || row.workers.some((worker) => worker.state === "working"))
+				.filter((row) => !state || (state === "active" ? row.state === "open" || row.workers.some((worker) => worker.state === "working") : row.state === state))
 				.filter((row) => !clientMessageId || row.clientMessageId === clientMessageId)
 				.sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
 			const from = Number(cursor ?? 0);
@@ -172,6 +175,80 @@ describe("useChatSwarm", () => {
 		reads.length = 0;
 		await wait(31_000);
 		expect(asked()).toEqual(["active", "page 0"]);
+	});
+
+	it("follows the whole list again after a first read that failed part way", async () => {
+		const all = [swarm({ state: "done" }), ...finished(5)];
+		serveList(() => all);
+		const list = reply.serve!;
+		reply.serve = (query) => (query.cursor === "2" ? undefined : list(query));
+		const { result } = read();
+		await waitFor(() => expect(result.current.isPending).toBe(false));
+		expect(result.current.swarms).toHaveLength(0);
+
+		reply.serve = list;
+		reads.length = 0;
+		await wait(31_000);
+		await waitFor(() => expect(result.current.swarms).toHaveLength(6));
+		expect(asked()).toEqual(["active", "page 0", "page 2", "page 4"]);
+	});
+
+	it("stops following a cursor that does not advance, and shows what it read", async () => {
+		// Ends by itself in the end, so a read that follows it cannot hang the test.
+		reply.serve = () => ({ swarms: [swarm()], nextCursor: reads.length < 20 ? "same" : undefined });
+		const { result } = read();
+
+		await waitFor(() => expect(result.current.swarm?.id).toBe("sw1"));
+		expect(asked()).toEqual(["active", "active", "page 0", "page same"]);
+	});
+
+	it("takes a failed goal behind the newest page as open again once a retry reopens it", async () => {
+		let old = swarm({ state: "failed" });
+		serveList(() => [old, ...finished(4)]);
+		const { result } = read();
+		await waitFor(() => expect(result.current.swarms).toHaveLength(5));
+
+		old = swarm();
+		await wait(31_000);
+		await waitFor(() => expect(result.current.swarm).toMatchObject({ id: "sw1", state: "open" }));
+		expect(result.current.swarms).toHaveLength(5);
+	});
+
+	it.each(["failed", "stopped"] as const)("takes a %s goal behind the newest page as a retry ended it between two reads", async (state) => {
+		let old = swarm({ state });
+		serveList(() => [old, ...finished(4)]);
+		const { result } = read();
+		await waitFor(() => expect(result.current.swarms).toHaveLength(5));
+
+		old = swarm({ state: "done", result: "Added on the second try." });
+		reads.length = 0;
+		await wait(31_000);
+		await waitFor(() => expect(result.current.swarm).toMatchObject({ state: "done", result: "Added on the second try." }));
+		expect(asked()).toEqual(["active", "page 0", "failed", "stopped", "ao-task-1"]);
+	});
+
+	it("asks for the old failed ones as a list, not one read each", async () => {
+		const failed = [0, 1, 2].map((index) => swarm({ id: `old${index}`, clientMessageId: `old-message${index}`, state: "failed" }));
+		serveList(() => [...failed, ...finished(4)]);
+		const { result } = read();
+		await waitFor(() => expect(result.current.swarms).toHaveLength(7));
+
+		reads.length = 0;
+		await wait(31_000);
+		// Two pages of the three failed ones, one of the stopped.
+		expect(asked()).toEqual(["active", "page 0", "failed", "failed", "stopped"]);
+		expect(result.current.swarms).toHaveLength(7);
+	});
+
+	it("lists a goal sent and ended between two reads", async () => {
+		let all: Swarm[] = finished(3);
+		serveList(() => all);
+		const { result } = read();
+		await waitFor(() => expect(result.current.swarms).toHaveLength(3));
+
+		all = [...all, swarm({ state: "done", requestedAt: "2026-12-24T23:00:00Z" })];
+		await wait(31_000);
+		await waitFor(() => expect(result.current.swarm).toMatchObject({ id: "sw1", state: "done" }));
 	});
 
 	it("finds an open swarm of the person's behind more newer goals than one page holds", async () => {

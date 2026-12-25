@@ -29,9 +29,13 @@ const NO_SWARMS: Swarm[] = [];
 
 export const swarmPageKey = (hostId: HostId | undefined, sessionId: string) => ["swarm-session", hostId ?? LOCAL_HOST, sessionId] as const;
 
-type SwarmFilter = { projectId: string; sessionId: string; state?: "active"; clientMessageId?: string };
+type SwarmFilter = { projectId: string; sessionId: string; state?: "active" | "failed" | "stopped"; clientMessageId?: string };
 
-/** Records newest first, to the list's end or the first page that is `enough`. Null without the route. */
+/**
+ * Records newest first, to the list's end or the first page that is `enough`.
+ * A page that fails throws, so a part read is never kept as the whole.
+ * Null without the route.
+ */
 async function readSwarmPages(hostId: HostId | undefined, filter: SwarmFilter, enough?: (page: Swarm[]) => boolean): Promise<Swarm[] | null> {
 	const swarms: Swarm[] = [];
 	let cursor: string | undefined;
@@ -44,16 +48,20 @@ async function readSwarmPages(hostId: HostId | undefined, filter: SwarmFilter, e
 			throw new AoError("SWARMS_UNREADABLE", "swarms unreadable");
 		}
 		swarms.push(...data.swarms);
-		cursor = enough?.(data.swarms) ? undefined : data.nextCursor;
+		// A cursor that does not advance would be asked for ever.
+		cursor = enough?.(data.swarms) || data.nextCursor === cursor ? undefined : data.nextCursor;
 	} while (cursor);
 	return swarms;
 }
 
+/** A done record stays done. Any other may change: a failed or stopped goal can be retried. */
+const canChange = (swarm: Swarm) => swarm.state !== "done" || isLiveSwarm(swarm);
+
 /**
  * All of a chat's records, newest first, since each goal is drawn in the chat.
  * The first read takes the whole list. A later one takes what can have changed:
- * the active ones, the newest pages back to a record already read, and once more
- * each one that has left the active ones. Null without the route.
+ * the active ones, the newest pages back to a record already read, and any other
+ * that can change and is in neither. Null without the route.
  */
 async function readChatSwarms(hostId: HostId | undefined, projectId: string, sessionId: string, known: Swarm[]): Promise<Swarm[] | null> {
 	const chat = { projectId, sessionId };
@@ -61,12 +69,20 @@ async function readChatSwarms(hostId: HostId | undefined, projectId: string, ses
 	const active = await readSwarmPages(hostId, { ...chat, state: "active" });
 	const recent = active && (await readSwarmPages(hostId, chat, (page) => page.some((swarm) => records.has(swarm.id))));
 	if (!active || !recent) return null;
-	const listed = new Set([...active, ...recent].map((swarm) => swarm.id));
-	const left = known.filter((swarm) => isLiveSwarm(swarm) && !listed.has(swarm.id));
-	// Settled or gone: only what the read says now is kept.
-	for (const swarm of left) records.delete(swarm.id);
-	const readAgain = await Promise.all(left.map((swarm) => readSwarmPages(hostId, { ...chat, clientMessageId: swarm.clientMessageId })));
-	for (const swarm of [...active, ...recent, ...readAgain.flatMap((found) => found ?? [])]) records.set(swarm.id, swarm);
+	const latest = new Map([...active, ...recent].map((swarm) => [swarm.id, swarm]));
+	const add = (found: Swarm[] | null) => found?.forEach((swarm) => latest.set(swarm.id, swarm));
+	const unseen = () => known.filter((swarm) => canChange(swarm) && !latest.has(swarm.id));
+	// A retry can reopen a failed or stopped one and end it again between two reads.
+	// Those still as they were come in two lists, however many they are.
+	if (unseen().some((swarm) => swarm.state === "failed" || swarm.state === "stopped")) {
+		for (const state of ["failed", "stopped"] as const) add(await readSwarmPages(hostId, { ...chat, state }));
+	}
+	// The ones in no list have changed or are gone: only what a read of each says now is kept.
+	const missing = unseen();
+	for (const swarm of missing) records.delete(swarm.id);
+	const single = await Promise.all(missing.map((swarm) => readSwarmPages(hostId, { ...chat, clientMessageId: swarm.clientMessageId })));
+	single.forEach(add);
+	for (const swarm of latest.values()) records.set(swarm.id, swarm);
 	return [...records.values()].sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
 }
 
