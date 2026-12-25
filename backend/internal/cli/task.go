@@ -1053,7 +1053,6 @@ type taskActivity struct {
 	ActivityKind string         `json:"activityKind"`
 	Status       string         `json:"status"`
 	Detail       map[string]any `json:"detail"`
-	RequestID    string         `json:"requestId"`
 	CreatedAt    time.Time      `json:"createdAt"`
 }
 
@@ -1520,9 +1519,9 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 		res.Status, res.Reason = taskStatusRunning, pending
 	}
 	if strict && res.Status == taskStatusDone {
-		asking, busy, err := c.busyAgent(ctx, append([]string{worker}, eval.spawned...), func(session string) bool {
+		asking, busy, err := c.busyAgent(ctx, append([]string{worker}, eval.spawned...), func(request domain.OpenRequest) bool {
 			// The task's own chat also takes other work, whose requests are not its.
-			return session != worker || conv.asksFor(eval.turns)
+			return request.Session != worker || slices.Contains(eval.turns, request.AskedIn)
 		})
 		if err != nil {
 			return taskObservation{result: failedTask(id.String(), sessions, err.Error(), "").withCause(err), harness: sess.Harness, readFailed: true, transient: isTransientReadErr(err)}
@@ -1666,7 +1665,7 @@ func (conv *taskConversation) finalReply(turnID string) string {
 // task. busy is why the task still runs: a background job, or, where the daemon
 // can tell, an agent that works with no turn or a job that ended too recently for
 // the agent it wakes to show.
-func (c *commandContext) busyAgent(ctx context.Context, sessions []string, counts func(string) bool) (asking, busy string, err error) {
+func (c *commandContext) busyAgent(ctx context.Context, sessions []string, counts func(domain.OpenRequest) bool) (asking, busy string, err error) {
 	var turnless domain.TurnlessWork
 	if c.turnless != nil {
 		turnless, err = c.turnless(ctx, sessions)
@@ -1674,7 +1673,7 @@ func (c *commandContext) busyAgent(ctx context.Context, sessions []string, count
 			return "", "", err
 		}
 		if i := slices.IndexFunc(turnless.Waiting, counts); i >= 0 {
-			return turnless.Waiting[i], "", nil
+			return turnless.Waiting[i].Session, "", nil
 		}
 	}
 	waking := false
@@ -1704,25 +1703,6 @@ func (c *commandContext) busyAgent(ctx context.Context, sessions []string, count
 		busy = "the agent is working on it"
 	}
 	return "", busy, nil
-}
-
-// asksFor reports a pending request that no turn holds and that is one of these
-// turns': the last turn to start before it was asked is among them. Asked after
-// a later turn of other work, it is that work's.
-func (conv *taskConversation) asksFor(turns []string) bool {
-	return slices.ContainsFunc(conv.Activities, func(act taskActivity) bool {
-		if act.TurnID != "" || act.Status != "pending" || act.ActivityKind != "approval" && act.ActivityKind != "user_input" ||
-			strings.HasPrefix(act.RequestID, domain.DecisionCardRequestPrefix) {
-			return false
-		}
-		last, started := "", time.Time{}
-		for _, turn := range conv.Turns {
-			if at := turn.StartedAt; at != nil && !at.After(act.CreatedAt) && !at.Before(started) {
-				last, started = turn.ID, *at
-			}
-		}
-		return slices.Contains(turns, last)
-	})
 }
 
 // waitingWorkersResult describes the workers that need a person: those with

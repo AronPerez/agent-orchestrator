@@ -207,6 +207,10 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	// The answer reaches the agent as its next message.
 	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-3")
 	wantAsk("the goal's turn left another question", boss)
+	// The times here are all within one second, and still say which came first.
+	turn(boss, bossConv, "soon")
+	completed("soon")
+	wantAsk("a later turn started in the same second", boss)
 	answer(bossConv, "ao-ask-3")
 	turn(boss, bossConv, "reply")
 	completed("reply")

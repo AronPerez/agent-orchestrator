@@ -283,13 +283,31 @@ func (s *Store) SwarmTurns(ctx context.Context, turnIDs []string) (map[string]do
 	return out, nil
 }
 
-// SwarmOpenRequest reports a pending approval or question that no turn holds.
-func (s *Store) SwarmOpenRequest(ctx context.Context, conversationID string) (bool, error) {
-	open, err := s.qr.SelectSwarmOpenRequest(ctx, conversationID)
+// SwarmOpenRequests returns, for each pending approval or question that no turn
+// holds, the turn that last started before it was asked, or "". The times are
+// compared here, as stored they are text.
+func (s *Store) SwarmOpenRequests(ctx context.Context, conversationID string) ([]string, error) {
+	asked, err := s.qr.SelectSwarmOpenRequests(ctx, conversationID)
 	if err != nil {
-		return false, errors.Errorf("read the open requests of %s: %w", conversationID, err)
+		return nil, errors.Errorf("read the open requests of %s: %w", conversationID, err)
 	}
-	return open, nil
+	if len(asked) == 0 {
+		return nil, nil
+	}
+	turns, err := s.qr.SelectSwarmTurnStarts(ctx, conversationID)
+	if err != nil {
+		return nil, errors.Errorf("read when the turns of %s started: %w", conversationID, err)
+	}
+	askedIn := make([]string, len(asked))
+	for i, at := range asked {
+		var last time.Time
+		for _, turn := range turns {
+			if started := turn.StartedAt.Time; !started.After(at) && !started.Before(last) {
+				askedIn[i], last = turn.ID, started
+			}
+		}
+	}
+	return askedIn, nil
 }
 
 // SwarmStopTargets returns the session's unfinished turns.

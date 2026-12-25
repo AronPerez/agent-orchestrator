@@ -78,7 +78,7 @@ type Store interface {
 	SwarmFingerprint(ctx context.Context, project domain.ProjectID, sessions []domain.SessionID, since time.Time) (string, error)
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
 	ConversationForSession(ctx context.Context, session domain.SessionID) (domain.ConversationRecord, error)
-	SwarmOpenRequest(ctx context.Context, conversationID string) (bool, error)
+	SwarmOpenRequests(ctx context.Context, conversationID string) ([]string, error)
 	ListSessionArtifacts(ctx context.Context, id domain.SessionID) ([]domain.SessionArtifactRecord, error)
 	ListPRsBySession(ctx context.Context, id domain.SessionID) ([]domain.PullRequest, error)
 	ListUsageModelAggregates(ctx context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error)
@@ -529,16 +529,16 @@ func (s *Service) holdDone(ctx context.Context, sessionIDs []string, held holdin
 }
 
 // TurnlessWork is what no turn shows of these sessions, read once for a command
-// that keeps no earlier readings: those that wait on an approval or a question,
+// that keeps no earlier readings: the approvals and questions they have open,
 // and whether one is still at work, which is a chat not attached to again yet or
 // one at work with no turn for less than endHoldLimit.
 func (s *Service) TurnlessWork(ctx context.Context, sessionIDs []string) (domain.TurnlessWork, error) {
 	ids := asSessionIDs(sessionIDs)
 	var work domain.TurnlessWork
 	_, err := s.anyChat(ctx, ids, func(rec domain.SessionRecord) (bool, error) {
-		asks, err := s.asksWithoutTurn(ctx, rec)
-		if asks {
-			work.Waiting = append(work.Waiting, string(rec.ID))
+		askedIn, err := s.openWithoutTurn(ctx, rec)
+		for _, turn := range askedIn {
+			work.Waiting = append(work.Waiting, domain.OpenRequest{Session: string(rec.ID), AskedIn: turn})
 		}
 		return false, err
 	})
@@ -580,26 +580,30 @@ func (s *Service) reattaching(rec domain.SessionRecord) bool {
 	return rec.HibernatedAt == nil && s.attaching(rec)
 }
 
-// asksWithoutTurn reports a chat with an approval or a question open and no turn
-// running that would show it. A decision card is not one.
-func (s *Service) asksWithoutTurn(ctx context.Context, rec domain.SessionRecord) (bool, error) {
+// openWithoutTurn lists the approvals and questions a chat has open with no turn
+// running that would show them, as the turn each was asked in. A decision card
+// is not one.
+func (s *Service) openWithoutTurn(ctx context.Context, rec domain.SessionRecord) ([]string, error) {
 	// What a dead agent asked, or a chat not attached to again, cannot be answered.
 	if rec.Activity.State == domain.ActivityExited || s.reattaching(rec) {
-		return false, nil
+		return nil, nil
 	}
 	conversation, err := s.store.ConversationForSession(ctx, rec.ID)
 	if errors.Is(err, domain.ErrNoConversation) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	open, err := s.store.SwarmOpenRequest(ctx, conversation.ID)
-	if err != nil || !open {
-		return false, err
+	askedIn, err := s.store.SwarmOpenRequests(ctx, conversation.ID)
+	if err != nil || len(askedIn) == 0 {
+		return nil, err
 	}
 	running, err := s.store.SwarmStopTargets(ctx, rec.ID, true)
-	return err == nil && len(running) == 0, err
+	if err != nil || len(running) > 0 {
+		return nil, err
+	}
+	return askedIn, nil
 }
 
 // worksWithoutTurn reports a chat at work with no turn queued or running, as an

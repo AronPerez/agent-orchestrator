@@ -5,11 +5,18 @@ import (
 	"time"
 )
 
+// OpenRequest is an approval or question a chat has open that no turn holds.
+type OpenRequest struct {
+	Session string
+	// AskedIn is the turn that last started before it was asked, or "".
+	AskedIn string
+}
+
 // TurnlessWork is what the chats of a task are at that no turn shows, as when
 // one is woken by its own background job.
 type TurnlessWork struct {
-	// Waiting is the sessions with an approval or a question open.
-	Waiting []string
+	// Waiting is the requests they have open.
+	Waiting []OpenRequest
 	// Working reports one still at work.
 	Working bool
 }

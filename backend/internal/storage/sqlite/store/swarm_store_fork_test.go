@@ -3,6 +3,8 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -87,5 +89,53 @@ func TestSavingASwarmStopsWaitingForTheWriterWithItsContext(t *testing.T) {
 				t.Fatal("the save waited for the writer past its deadline")
 			}
 		})
+	}
+}
+
+// Stored times are text with trailing zeros trimmed: a whole second and a
+// fraction of one must still be ordered by the clock.
+func TestSwarmOpenRequestsNameTheTurnThatStartedLast(t *testing.T) {
+	s, ctx, at := newTestStore(t), context.Background(), time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+	seedProject(t, s, "shop")
+	record := sampleRecord("shop")
+	record.Kind, record.Mode = domain.KindOrchestrator, domain.SessionModeChat
+	session, err := s.CreateSession(ctx, record)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	conversation, err := s.CreateConversation(ctx, "conv", domain.ConversationScopeSession, "shop", session.ID, at)
+	if err != nil {
+		t.Fatalf("create conversation: %v", err)
+	}
+	for _, turn := range []struct {
+		id      string
+		started time.Time
+	}{{"whole", at}, {"half", at.Add(500 * time.Millisecond)}} {
+		message := domain.ConversationMessage{ID: "message-" + turn.id, Role: domain.MessageRoleUser, Origin: domain.MessageOriginHuman, Text: turn.id}
+		if _, err := s.AppendUserMessage(ctx, conversation.ID, session.ID, "generation", message, turn.id, at); err != nil {
+			t.Fatalf("send %s: %v", turn.id, err)
+		}
+		if err := s.MarkTurnDispatching(ctx, turn.id); err != nil {
+			t.Fatalf("dispatch %s: %v", turn.id, err)
+		}
+		if err := s.BindTurnToProvider(ctx, turn.id, "provider-"+turn.id, turn.started); err != nil {
+			t.Fatalf("start %s: %v", turn.id, err)
+		}
+		if err := s.SettleTurnByID(ctx, turn.id, domain.TurnStateCompleted, "", at.Add(time.Minute)); err != nil {
+			t.Fatalf("end %s: %v", turn.id, err)
+		}
+	}
+	for i, after := range []time.Duration{-time.Second, 250 * time.Millisecond, 750 * time.Millisecond, time.Second} {
+		id := fmt.Sprintf("ask-%d", i)
+		if err := s.UpsertActivity(ctx, conversation.ID, "", domain.ConversationActivity{
+			ID: id, ProviderItemID: id, RequestID: id, Kind: domain.ActivityKindUserInput,
+			Status: domain.ActivityStatusPending, Summary: "which?", Detail: []byte(`{}`),
+		}, at.Add(after)); err != nil {
+			t.Fatalf("ask %s: %v", id, err)
+		}
+	}
+	got, err := s.SwarmOpenRequests(ctx, conversation.ID)
+	if want := []string{"", "whole", "half", "half"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("asked in %q, %v, want %q", got, err, want)
 	}
 }
