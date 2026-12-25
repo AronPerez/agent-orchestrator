@@ -211,7 +211,28 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	turn(boss, bossConv, "soon")
 	completed("soon")
 	wantAsk("a later turn started in the same second", boss)
+	// Other work running in the chat does not hide the question.
+	turn(boss, bossConv, "meanwhile")
+	act(boss, domain.ActivityActive, time.Second)
+	wantAsk("another turn runs with the goal's question open", boss)
+	waited, _, err := executeCLI(t, fakeClockDeps(), "task", "wait", string(boss.ID)+":goal", "--until", "done", "--json")
+	if got := taskJSON(t, waited); got.Status != taskStatusNeedsInput || ExitCode(err) != taskExitNeedsInput {
+		t.Errorf("waiting while another turn runs: %s (%s), %v; want needs_input", got.Status, got.Reason, err)
+	}
+	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-meanwhile")
 	answer(bossConv, "ao-ask-3")
+	want("only the running turn's question is open", taskStatusDone)
+	answer(bossConv, "ao-ask-meanwhile")
+	completed("meanwhile")
+	// A worker's own running turn is the task's, so it reads as at work.
+	turn(builder, builderConv, "aside")
+	ask(builderConv, "", domain.ActivityKindUserInput, "ao-ask-aside")
+	out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":goal", "--json")
+	if got := taskJSON(t, out); got.Status != taskStatusRunning {
+		t.Errorf("a worker asks while running other work: %s (%s), want running", got.Status, got.Reason)
+	}
+	answer(builderConv, "ao-ask-aside")
+	completed("aside")
 	turn(boss, bossConv, "reply")
 	completed("reply")
 	act(boss, domain.ActivityIdle, 0)
@@ -222,7 +243,7 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-b")
 	completed("b")
 	want("a later task left a question open", taskStatusDone)
-	out, _, err := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":b", "--json")
+	out, _, err = executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":b", "--json")
 	if got := taskJSON(t, out); got.Status != taskStatusNeedsInput || ExitCode(err) != taskExitNeedsInput {
 		t.Errorf("the task that asked: %s (%s), %v; want needs_input", got.Status, got.Reason, err)
 	}

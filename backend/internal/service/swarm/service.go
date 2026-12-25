@@ -536,7 +536,7 @@ func (s *Service) TurnlessWork(ctx context.Context, sessionIDs []string) (domain
 	ids := asSessionIDs(sessionIDs)
 	var work domain.TurnlessWork
 	_, err := s.anyChat(ctx, ids, func(rec domain.SessionRecord) (bool, error) {
-		askedIn, err := s.openWithoutTurn(ctx, rec)
+		askedIn, err := s.openRequests(ctx, rec)
 		for _, turn := range askedIn {
 			work.Waiting = append(work.Waiting, domain.OpenRequest{Session: string(rec.ID), AskedIn: turn})
 		}
@@ -580,10 +580,10 @@ func (s *Service) reattaching(rec domain.SessionRecord) bool {
 	return rec.HibernatedAt == nil && s.attaching(rec)
 }
 
-// openWithoutTurn lists the approvals and questions a chat has open with no turn
-// running that would show them, as the turn each was asked in. A decision card
-// is not one.
-func (s *Service) openWithoutTurn(ctx context.Context, rec domain.SessionRecord) ([]string, error) {
+// openRequests lists the approvals and questions a chat has open that no turn
+// holds, as the turn each was asked in. A turn running meanwhile does not hide
+// one: it may be other work. A decision card is not one.
+func (s *Service) openRequests(ctx context.Context, rec domain.SessionRecord) ([]string, error) {
 	// What a dead agent asked, or a chat not attached to again, cannot be answered.
 	if rec.Activity.State == domain.ActivityExited || s.reattaching(rec) {
 		return nil, nil
@@ -595,15 +595,7 @@ func (s *Service) openWithoutTurn(ctx context.Context, rec domain.SessionRecord)
 	if err != nil {
 		return nil, err
 	}
-	askedIn, err := s.store.SwarmOpenRequests(ctx, conversation.ID)
-	if err != nil || len(askedIn) == 0 {
-		return nil, err
-	}
-	running, err := s.store.SwarmStopTargets(ctx, rec.ID, true)
-	if err != nil || len(running) > 0 {
-		return nil, err
-	}
-	return askedIn, nil
+	return s.store.SwarmOpenRequests(ctx, conversation.ID)
 }
 
 // worksWithoutTurn reports a chat at work with no turn queued or running, as an
