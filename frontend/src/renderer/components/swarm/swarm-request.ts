@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { isSupportedImageAttachment } from "../../hooks/useFileAttachments";
+import { isSupportedImageAttachment, type FileAttachment } from "../../hooks/useFileAttachments";
 import { agentLabel } from "../../lib/agent-options";
 import { apiErrorCode, apiErrorMessage } from "../../lib/api-client";
 import { toWireAttachments, type OutgoingAttachment } from "../../lib/attachment-uploads";
@@ -60,6 +60,8 @@ export type SwarmRequest = {
 	files: SwarmStagedFile[];
 	/** Images went to the agent too. */
 	images?: boolean;
+	/** Some of the box's files were only in memory, so a restart loses them. */
+	unsavedFiles?: true;
 	/** Nothing is out: the text, rows and files go back into the box. */
 	back?: { error?: string };
 };
@@ -176,6 +178,9 @@ export const useSwarmStore = create<SwarmState>(() => ({
 	workers: loadWorkers(),
 }));
 
+/** What a send took out of a box, by swarmKey: files not staged anywhere live only here. */
+export const takenFiles = new Map<string, FileAttachment[]>();
+
 /** Whether a send of it may have left the app. */
 function isOut(request: SwarmRequest | undefined): request is SwarmRequest & { orchestratorId: string; text: string } {
 	return Boolean(request?.orchestratorId && request.text !== undefined && !request.back);
@@ -279,6 +284,7 @@ function handBack(key: string, request: SwarmRequest, error?: string): SwarmStar
 /** The service has the goal: the chat keeps showing it, and the box's own copies are done with. */
 function arrived(key: string, request: SwarmRequest): SwarmStartResult {
 	keep(key, undefined);
+	takenFiles.delete(key);
 	setEntry("looked", key, undefined);
 	setEntry("sent", key, [...(useSwarmStore.getState().sent[key] ?? []), request]);
 	release(request.hostId, request.boxSessionId, request.boxFiles);
@@ -362,6 +368,8 @@ export async function startSwarm(start: SwarmStart): Promise<SwarmStartResult> {
 		draftText: start.draftText,
 		workers: start.workers,
 		boxFiles: start.boxFiles ?? [],
+		// A file with no path has no saved copy.
+		...(start.files.some((file) => !file.path) ? { unsavedFiles: true as const } : {}),
 		...(start.boxSessionId ? { boxSessionId: start.boxSessionId } : {}),
 		...(start.afterSequence === undefined ? {} : { afterSequence: start.afterSequence }),
 		files: [],
@@ -561,6 +569,7 @@ export function dropSwarmRequest(key: string) {
 	setEntry("discarded", key, request);
 	discarding.set(key, window.setTimeout(() => {
 		setEntry("discarded", key, undefined);
+		takenFiles.delete(key);
 		release(request.hostId, request.orchestratorId, request.files);
 		release(request.hostId, request.boxSessionId, request.boxFiles);
 	}, SWARM_UNDO_MS));

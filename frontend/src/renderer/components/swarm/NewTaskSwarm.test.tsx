@@ -371,6 +371,28 @@ describe("Send on New task with Swarm on", () => {
 		noStrip();
 	});
 
+	it("asks for files a restart lost, with the goal and workers back and nothing sent", async () => {
+		// As a restart finds it: saved before the files were copied anywhere.
+		useSwarmStore.setState({ requests: { "local:proj-1": saved({ orchestratorId: undefined, text: undefined, back: {}, unsavedFiles: true, workers: [{ agent: "codex", task: "Filter saved items." }] }) } });
+		renderPage();
+
+		expect(await screen.findByRole("alert")).toHaveTextContent("Attach its files again.");
+		expect(boxText()).toBe(GOAL);
+		expect(screen.getByRole("textbox", { name: "Worker 1 task" })).toHaveValue("Filter saved items.");
+		expect(posts()).toEqual([]);
+	});
+
+	it("asks for no files while it still has them to put back", async () => {
+		h.daemon.spawnFails = true;
+		h.held = [{ mimeType: "text/markdown", data: "IyBOb3Rlcw==", name: "notes.md" }];
+		const { user } = renderPage();
+
+		await startSwarm(user);
+
+		expect(await screen.findByRole("alert")).toHaveTextContent("Sign in to the agent first");
+		expect(screen.getByRole("alert")).not.toHaveTextContent("Attach its files again.");
+	});
+
 	it("settles a lost reply from the record with no press, sending nothing more", async () => {
 		h.daemon.send = "lose-reply";
 		const { user } = renderPage();

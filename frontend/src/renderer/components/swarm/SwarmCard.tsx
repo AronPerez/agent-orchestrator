@@ -25,12 +25,12 @@ export function SwarmCard({ id }: { id: string }) {
 					<Users aria-hidden="true" className="size-icon-sm shrink-0" />
 					{t("swarm.marker")}
 				</p>
-				<p className="whitespace-pre-wrap wrap-anywhere">{card.goal}</p>
+				<p className="mt-1.25 whitespace-pre-wrap wrap-anywhere">{card.goal}</p>
 				{card.workers.length > 0 ? (
 					<ul className="mt-2 flex flex-col gap-0.5 border-t border-border pt-2">
 						{card.workers.map((worker, index) => (
 							<li key={index} className="flex min-w-0 items-start gap-1.5">
-								<AgentAvatar provider={worker.agent} className="mt-0.5 size-icon-sm shrink-0" decorative />
+								<AgentAvatar provider={worker.agent} className="mt-1 size-icon-sm shrink-0" decorative />
 								<span className="min-w-0 wrap-anywhere">{`${agentLabel(worker.agent)} · ${worker.task}`}</span>
 							</li>
 						))}
