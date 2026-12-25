@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -289,16 +290,26 @@ func (s *Store) SwarmLastAnswer(ctx context.Context, turnIDs []string) (string, 
 	return text, nil
 }
 
-// SwarmSendsFrom returns what sender put into workers' chats since then.
-func (s *Store) SwarmSendsFrom(ctx context.Context, sender domain.SessionID, since time.Time) ([]domain.SwarmSend, error) {
+// SwarmSendsFrom returns what sender put into the project's workers' chats since
+// then, as a message or a steer, oldest first.
+func (s *Store) SwarmSendsFrom(ctx context.Context, project domain.ProjectID, sender domain.SessionID, since time.Time) ([]domain.SwarmSend, error) {
 	rows, err := s.qr.SelectSwarmSendsFrom(ctx, gen.SelectSwarmSendsFromParams{SenderSessionID: string(sender), Since: since})
 	if err != nil {
 		return nil, errors.Errorf("read messages from %s: %w", sender, err)
 	}
-	out := make([]domain.SwarmSend, len(rows))
-	for i, row := range rows {
-		out[i] = domain.SwarmSend{SessionID: row.HandledBySessionID, Sender: sender, At: row.CreatedAt}
+	steers, err := s.qr.SelectSwarmSteersFrom(ctx, gen.SelectSwarmSteersFromParams{ProjectID: &project, SenderSessionID: string(sender), Since: since})
+	if err != nil {
+		return nil, errors.Errorf("read steers from %s: %w", sender, err)
 	}
+	out := make([]domain.SwarmSend, 0, len(rows)+len(steers))
+	for _, row := range rows {
+		out = append(out, domain.SwarmSend{SessionID: row.HandledBySessionID, Sender: sender, At: row.CreatedAt})
+	}
+	for _, row := range steers {
+		out = append(out, domain.SwarmSend{SessionID: row.HandledBySessionID, Sender: sender, At: row.CreatedAt})
+	}
+	// Reused workers are listed in the order they were first sent work.
+	slices.SortStableFunc(out, func(a, b domain.SwarmSend) int { return a.At.Compare(b.At) })
 	return out, nil
 }
 

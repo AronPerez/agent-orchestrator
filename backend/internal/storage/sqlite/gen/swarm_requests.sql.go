@@ -618,11 +618,67 @@ func (q *Queries) SelectSwarmSessionFacts(ctx context.Context, sessionIds string
 	return items, nil
 }
 
+const selectSwarmSteersFrom = `-- name: SelectSwarmSteersFrom :many
+SELECT t.handled_by_session_id, a.created_at
+FROM sessions AS s
+CROSS JOIN conversations AS c ON c.session_id = s.id
+CROSS JOIN conversation_activities AS a ON a.conversation_id = c.id AND a.updated_at >= ?1
+CROSS JOIN conversation_turns AS t ON t.id = a.turn_id AND t.handled_by_session_id = s.id
+WHERE s.project_id = ?2 AND s.kind = 'worker'
+  AND a.kind = 'system' AND a.created_at >= ?1
+  AND json_extract(NULLIF(a.detail_json, ''), '$.event') = 'steer'
+  AND json_extract(NULLIF(a.detail_json, ''), '$.sourceTurnId') IS NULL
+  AND json_extract(NULLIF(a.detail_json, ''), '$.senderSessionId') = CAST(?3 AS TEXT)
+ORDER BY a.created_at
+`
+
+type SelectSwarmSteersFromParams struct {
+	Since           time.Time
+	ProjectID       *domain.ProjectID
+	SenderSessionID string
+}
+
+type SelectSwarmSteersFromRow struct {
+	HandledBySessionID domain.SessionID
+	CreatedAt          time.Time
+}
+
+// What sender put into a worker's running turn since then, on the session that ran
+// the turn, as SelectSwarmSendsFrom does for messages. It walks the chat of every
+// worker of the project, ended ones too, so it reads only the entries changed since
+// then. The sender sits inside an entry's detail, which no index reaches.
+func (q *Queries) SelectSwarmSteersFrom(ctx context.Context, arg SelectSwarmSteersFromParams) ([]SelectSwarmSteersFromRow, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmSteersFrom, arg.Since, arg.ProjectID, arg.SenderSessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SelectSwarmSteersFromRow{}
+	for rows.Next() {
+		var i SelectSwarmSteersFromRow
+		if err := rows.Scan(&i.HandledBySessionID, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const selectSwarmSteersTo = `-- name: SelectSwarmSteersTo :many
 SELECT CAST(json_extract(NULLIF(a.detail_json, ''), '$.senderSessionId') AS TEXT) AS sender_session_id, a.created_at
-FROM conversation_turns AS t
-CROSS JOIN conversation_activities AS a ON a.turn_id = t.id
-WHERE t.handled_by_session_id = ?1 AND a.kind = 'system'
+FROM conversations AS c
+CROSS JOIN conversation_activities AS a ON a.conversation_id = c.id AND a.kind = 'system'
+CROSS JOIN conversation_turns AS t ON t.id = a.turn_id
+WHERE t.handled_by_session_id = ?1
+  AND (c.session_id = ?1
+       OR c.scope = 'project'
+          AND c.project_id = (SELECT s.project_id FROM sessions AS s WHERE s.id = ?1))
   AND json_extract(NULLIF(a.detail_json, ''), '$.event') = 'steer'
   AND json_extract(NULLIF(a.detail_json, ''), '$.sourceTurnId') IS NULL
   AND json_extract(NULLIF(a.detail_json, ''), '$.senderSessionId') <> ''
@@ -636,6 +692,8 @@ type SelectSwarmSteersToRow struct {
 
 // What another session put into one of this session's running turns. It has no
 // message row; a queued message sent as a steer keeps its own, so it is left out.
+// It starts from the chats the session can have run a turn in, its own or the
+// project's, so that only their system entries are read, not every entry it made.
 func (q *Queries) SelectSwarmSteersTo(ctx context.Context, sessionID domain.SessionID) ([]SelectSwarmSteersToRow, error) {
 	rows, err := q.db.QueryContext(ctx, selectSwarmSteersTo, sessionID)
 	if err != nil {

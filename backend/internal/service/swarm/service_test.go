@@ -766,6 +766,94 @@ func TestAWorkersOwnWorkersAreFollowed(t *testing.T) {
 	}
 }
 
+func TestAWorkerThatWasOnlySteeredIsReused(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	outsider := w.session("shop", domain.KindOrchestrator, "outsider")
+	// Each is in the middle of work of its own when the goal is sent.
+	busy := w.session("shop", domain.KindWorker, "busy")
+	queued := w.session("shop", domain.KindWorker, "queued")
+	early := w.session("shop", domain.KindWorker, "early")
+	late := w.session("shop", domain.KindWorker, "late")
+	unasked := w.session("shop", domain.KindWorker, "unasked")
+	elsewhere := w.session("other", domain.KindWorker, "elsewhere")
+	for _, worker := range []domain.SessionID{busy, queued, early, late, unasked, elsewhere} {
+		_, err := w.message(worker, "own-"+string(worker), domain.ConversationMessage{})
+		w.must(err)
+		w.run("own-" + string(worker))
+	}
+
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.steer(early, boss, "own-"+string(early), "too-soon", "before the goal ran")
+	w.run("goal")
+	w.steer(busy, boss, "own-"+string(busy), "to-busy", "also this")
+	w.steer(unasked, outsider, "own-"+string(unasked), "from-outside", "not this goal")
+	w.steer(elsewhere, boss, "own-"+string(elsewhere), "abroad", "another project")
+	// A queued message that is then sent as a steer keeps its message row.
+	w.say(boss, queued, "waiting", "queued for later")
+	w.activity(queued, "own-"+string(queued), "promoted", domain.ActivityKindSystem, domain.ActivityStatusCompleted, "steer", "",
+		map[string]any{"event": "steer", "text": "queued for later", "senderSessionId": boss, "sourceTurnId": "waiting"})
+	w.settle("goal", domain.TurnStateCompleted)
+	w.steer(late, boss, "own-"+string(late), "too-late", "after the goal")
+
+	w.reader.goals[boss] = status("done", "goal", boss)
+	w.sweep()
+
+	var names []string
+	for _, worker := range w.only().Workers {
+		names = append(names, worker.Name)
+		// A steered worker reads exactly like one that was sent a message.
+		if !worker.Reused || worker.State != "" || worker.Usage != nil {
+			t.Errorf("%s = %+v, want a reused worker", worker.Name, worker)
+		}
+	}
+	if want := []string{"busy", "queued"}; !slices.Equal(names, want) {
+		t.Fatalf("workers = %q, want %q", names, want)
+	}
+}
+
+func TestASteerAloneReachesAnOpenSwarmAndItsFinalRecord(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	first := w.session("shop", domain.KindWorker, "first")
+	last := w.session("shop", domain.KindWorker, "last")
+	for _, worker := range []domain.SessionID{first, last} {
+		_, err := w.message(worker, "own-"+string(worker), domain.ConversationMessage{})
+		w.must(err)
+		w.run("own-" + string(worker))
+	}
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	w.reader.goals[boss] = status("running", "goal", boss)
+	w.sweep()
+	reused := func() []string {
+		var names []string
+		for _, worker := range w.only().Workers {
+			if worker.Reused {
+				names = append(names, worker.Name)
+			}
+		}
+		return names
+	}
+
+	w.steer(first, boss, "own-"+string(first), "one", "also this")
+	// A steer changes nothing the sweep watches, so the timed re-read finds it.
+	w.clock = w.clock.Add(5 * time.Minute)
+	w.sweep()
+	if got := w.only(); got.State != domain.SwarmOpen || !slices.Equal(reused(), []string{"first"}) {
+		t.Fatalf("open swarm = %s, workers %+v", got.State, got.Workers)
+	}
+
+	// Steered last thing: only the goal's turn ending brings the sweep back.
+	w.steer(last, boss, "own-"+string(last), "two", "and this")
+	w.settle("goal", domain.TurnStateCompleted)
+	w.reader.goals[boss] = status("done", "goal", boss)
+	w.sweep()
+	if got := w.only(); got.State != domain.SwarmDone || !slices.Equal(reused(), []string{"first", "last"}) {
+		t.Fatalf("final record = %s, workers %+v", got.State, got.Workers)
+	}
+}
+
 func TestARetriedGoalIsFollowedAgain(t *testing.T) {
 	w := newWorld(t)
 	boss := w.session("shop", domain.KindOrchestrator, "boss")
