@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
@@ -106,6 +107,11 @@ func (m *Service) SetIdentity(ctx context.Context, id domain.ProjectID, in SetId
 	if err := identity.Validate(); err != nil {
 		return Project{}, apierr.Invalid("INVALID_ORCHESTRATOR_IDENTITY", err.Error(), nil)
 	}
+	if caller.From(ctx) != "" && m.changesIdentity(row.Config, identity, in.MorningBrief) {
+		if err := m.refuseOtherAgent(ctx, row.ID); err != nil {
+			return Project{}, err
+		}
+	}
 	if in.Name != nil && identity.Name != "" {
 		projects, err := m.store.ListProjects(ctx)
 		if err != nil {
@@ -125,6 +131,23 @@ func (m *Service) SetIdentity(ctx context.Context, id domain.ProjectID, in SetId
 		m.refreshProjectFiles(ctx, row)
 	}
 	return m.projectWithRepos(ctx, row)
+}
+
+// changesIdentity reports whether saving identity over cfg changes the stored
+// identity, or whether morningBrief adds or removes a routine.
+func (m *Service) changesIdentity(cfg domain.ProjectConfig, identity domain.OrchestratorIdentity, morningBrief *bool) bool {
+	stored := domain.OrchestratorIdentity{}
+	if cfg.Identity != nil {
+		stored = *cfg.Identity
+	}
+	if identity != stored {
+		return true
+	}
+	next := cfg
+	next.Identity = &identity
+	next.Routines = slices.Clone(cfg.Routines)
+	next.UpdateObjectiveRoutines(false, morningBrief, m.clock())
+	return !sameOrchestratorSettings(cfg, next)
 }
 
 // ensureOrchestratorID gives the project its permanent orchestrator id on its
@@ -265,6 +288,9 @@ func (m *Service) SetRoutinePaused(ctx context.Context, id domain.ProjectID, rou
 	}
 	if cfg.Routines[i].Paused == paused {
 		return m.projectFromRow(ctx, row), nil
+	}
+	if err := m.refuseOtherAgent(ctx, row.ID); err != nil {
+		return Project{}, err
 	}
 	cfg.Routines[i].SetPaused(paused, m.clock())
 	if _, err := m.store.ReplaceProjectConfigAt(ctx, row.ID, row.ConfigRevision, cfg); err != nil {
