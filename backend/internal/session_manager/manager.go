@@ -628,6 +628,9 @@ type Manager struct {
 	chatLeftovers func(dataDir, sessionID string) bool
 	// listChatStarted lists what a chat's agent started, while it can still be found.
 	listChatStarted func(context.Context, persistenthost.ArchivedChat) (func(context.Context) ([]persistenthost.Program, error), []persistenthost.Program, error)
+	// listTerminalStarted is listChatStarted for a terminal session, under its
+	// runtime's roots. Set on a Mac only: elsewhere the runtime ends them itself.
+	listTerminalStarted func(context.Context, persistenthost.ArchivedChat, func(context.Context) ([]ports.ProcessRoot, error)) (func(context.Context) ([]persistenthost.Program, error), []persistenthost.Program, error)
 	// killResumeWait bounds Kill's wait for an in-flight resume. Zero means
 	// killResumeWaitBudget; tests shrink it to prove Kill still gives up.
 	killResumeWait time.Duration
@@ -1504,6 +1507,9 @@ func New(d Deps) *Manager {
 		logger:                    d.Logger,
 		terminateOnPRMergeDefault: d.TerminateOnPRMerge,
 		workspaceGates:            make(map[domain.ProjectID]*sync.Mutex),
+	}
+	if runtime.GOOS == "darwin" {
+		m.listTerminalStarted = persistenthost.ListStartedBelow
 	}
 	if m.clock == nil {
 		// UTC so spawn-stamped CreatedAt/UpdatedAt match every other session
@@ -4802,13 +4808,16 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 			return KillResult{}, errors.Errorf("kill %s: %w: %w", id, ErrWorkerStopUnconfirmed, err)
 		}
 	}
-	// Listed before the first stop, while the agent still ties them to the chat.
+	// Listed before the first stop, while the agent still ties them to the session.
 	endStarted := m.listStartedPrograms(ctx, rec)
+	isChat := domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat
 	if stopsFirst {
 		if err := m.stopRetiredChat(ctx, rec); err != nil {
 			return KillResult{}, errors.Errorf("kill %s: %w", id, err)
 		}
-		endStarted()
+		if isChat {
+			endStarted()
+		}
 	}
 	if err := m.EndSubagents(ctx, id); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: end subagents: %w", id, err)
@@ -4910,6 +4919,10 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 		}
 	} else if err := m.stopSessionController(ctx, rec); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: runtime: %w", id, err)
+	}
+	// A terminal's runtime is stopped by now: a stop that failed returned above.
+	if !isChat {
+		endStarted()
 	}
 	if trackedIntake && !externalOwnerStopped {
 		return KillResult{}, errors.Errorf("kill %s: controller stop unconfirmed: %w", id, ports.ErrChatRecoveryInconclusive)
