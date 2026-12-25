@@ -43,17 +43,9 @@ func recordSwarm(ctx context.Context, q *gen.Queries, session domain.SessionID, 
 // reopenSwarms follows a failed swarm again when work of its own is sent again:
 // the goal's turn or a retry of it, or any turn of a worker it started.
 func reopenSwarms(ctx context.Context, q *gen.Queries, session domain.SessionID, retryOfTurnID string) error {
-	var lineage []string
-	for id := retryOfTurnID; id != "" && len(lineage) < maxRetryLineageHops; {
-		lineage = append(lineage, id)
-		turn, err := q.SelectConversationTurnByID(ctx, id)
-		if errors.Is(err, sql.ErrNoRows) {
-			break
-		}
-		if err != nil {
-			return errors.Errorf("read retried turn %s: %w", id, err)
-		}
-		id = turn.RetryOfTurnID.String
+	lineage, err := retryLineage(ctx, q, retryOfTurnID)
+	if err != nil {
+		return err
 	}
 	ids, err := jsonList(lineage)
 	if err != nil {
@@ -62,10 +54,46 @@ func reopenSwarms(ctx context.Context, q *gen.Queries, session domain.SessionID,
 	if err := q.ReopenSwarmsForGoalRetry(ctx, ids); err != nil {
 		return errors.Errorf("reopen the retried goal's swarm: %w", err)
 	}
-	if err := q.ReopenSwarmsForWorkerRetry(ctx, string(session)); err != nil {
+	// A record may not list the worker yet, so the turns that started it count.
+	turns, err := q.SelectSwarmStartingTurns(ctx, string(session))
+	if err != nil {
+		return errors.Errorf("read the turns that started %s: %w", session, err)
+	}
+	var starting []string
+	for _, turn := range turns {
+		lineage, err := retryLineage(ctx, q, turn)
+		if err != nil {
+			return err
+		}
+		starting = append(starting, lineage...)
+	}
+	ids, err = jsonList(starting)
+	if err != nil {
+		return err
+	}
+	if err := q.ReopenSwarmsForWorkerRetry(ctx, gen.ReopenSwarmsForWorkerRetryParams{
+		SessionID: string(session), StartingTurnIds: ids,
+	}); err != nil {
 		return errors.Errorf("reopen the swarms of retried worker %s: %w", session, err)
 	}
 	return nil
+}
+
+// retryLineage is turnID and the turns it is a retry of, newest first.
+func retryLineage(ctx context.Context, q *gen.Queries, turnID string) ([]string, error) {
+	var lineage []string
+	for id := turnID; id != "" && len(lineage) < maxRetryLineageHops; {
+		lineage = append(lineage, id)
+		turn, err := q.SelectConversationTurnByID(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return nil, errors.Errorf("read retried turn %s: %w", id, err)
+		}
+		id = turn.RetryOfTurnID.String
+	}
+	return lineage, nil
 }
 
 // ListSwarms returns the newest swarms that match filter, all of them when it
@@ -160,23 +188,51 @@ func (s *Store) SwarmRetryCount(ctx context.Context, sessions []domain.SessionID
 	return count, nil
 }
 
+// SaveSwarmWorkers stores what was copied of a swarm's workers, in whatever
+// state a retry has put the record since it was read. The copy has a deadline,
+// so the wait for the writer ends with ctx.
+func (s *Store) SaveSwarmWorkers(ctx context.Context, id string, workers []domain.SwarmWorker) error {
+	encoded, err := encodeWorkers(id, workers)
+	if err != nil {
+		return err
+	}
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return errors.Errorf("save the workers of swarm %s: %w", id, err)
+	}
+	defer s.writeMu.Unlock()
+	if err := s.qw.UpdateSwarmWorkers(ctx, gen.UpdateSwarmWorkersParams{ID: id, WorkersJson: encoded}); err != nil {
+		return errors.Errorf("save the workers of swarm %s: %w", id, err)
+	}
+	return nil
+}
+
+func encodeWorkers(id string, workers []domain.SwarmWorker) (string, error) {
+	encoded, err := json.Marshal(workers)
+	if err != nil {
+		return "", errors.Errorf("encode the workers of swarm %s: %w", id, err)
+	}
+	return string(encoded), nil
+}
+
 // SaveSwarm stores what the watcher learned about a swarm. It saves nothing when
-// one of sessions was sent a turn again since retries was counted: the reading
-// predates it.
-func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm, sessions []domain.SessionID, retries int64) error {
+// one of sessions was sent a turn again since retries was counted, or the record
+// is no longer in the state the reading began from: the reading predates that.
+func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm, was domain.SwarmState, sessions []domain.SessionID, retries int64) error {
 	ids, err := jsonList(sessions)
 	if err != nil {
 		return err
 	}
-	workers, err := json.Marshal(swarm.Workers)
+	workers, err := encodeWorkers(swarm.ID, swarm.Workers)
 	if err != nil {
-		return errors.Errorf("encode the workers of swarm %s: %w", swarm.ID, err)
+		return err
 	}
 	var ended sql.NullTime
 	if swarm.EndedAt != nil {
 		ended = timeToNullTime(*swarm.EndedAt)
 	}
-	s.writeMu.Lock()
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return errors.Errorf("save swarm %s: %w", swarm.ID, err)
+	}
 	defer s.writeMu.Unlock()
 	now, err := s.qw.CountSwarmRetries(ctx, ids)
 	if err != nil {
@@ -188,7 +244,8 @@ func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm, sessions []do
 	if err := s.qw.UpdateSwarmRequest(ctx, gen.UpdateSwarmRequestParams{
 		ID: swarm.ID, RecipientSessionID: string(swarm.RecipientSessionID), State: string(swarm.State), Reason: swarm.Reason,
 		ReasonCode:         string(swarm.ReasonCode),
-		StoppedBySessionID: string(swarm.StoppedBySessionID), Result: swarm.Result, WorkersJson: string(workers), EndedAt: ended,
+		StoppedBySessionID: string(swarm.StoppedBySessionID), Result: swarm.Result, WorkersJson: workers, EndedAt: ended,
+		Was: string(was),
 	}); err != nil {
 		return errors.Errorf("save swarm %s: %w", swarm.ID, err)
 	}
@@ -226,7 +283,7 @@ func (s *Store) SwarmTurns(ctx context.Context, turnIDs []string) (map[string]do
 	return out, nil
 }
 
-// SwarmStopTargets returns the session's unfinished turns that carry no stop mark.
+// SwarmStopTargets returns the session's unfinished turns.
 func (s *Store) SwarmStopTargets(ctx context.Context, session domain.SessionID, runningOnly bool) ([]string, error) {
 	rows, err := s.qr.SelectSwarmStopTargets(ctx, session)
 	if err != nil {

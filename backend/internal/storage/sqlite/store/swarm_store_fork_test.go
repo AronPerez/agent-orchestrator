@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ func TestSwarmsOfAChatIncludeAGoalThatMovedOn(t *testing.T) {
 	}
 	moved := swarms[0]
 	moved.RecipientSessionID = newer
-	if err := s.SaveSwarm(ctx, moved, nil, 0); err != nil {
+	if err := s.SaveSwarm(ctx, moved, moved.State, nil, 0); err != nil {
 		t.Fatalf("move the goal: %v", err)
 	}
 
@@ -56,5 +57,35 @@ func TestSwarmsOfAChatIncludeAGoalThatMovedOn(t *testing.T) {
 		if len(listed) != 1 || total != 1 {
 			t.Fatalf("swarms of %s = %d listed, %d counted, want the moved goal", chat, len(listed), total)
 		}
+	}
+}
+
+// A delete saves its copy on a deadline, which the wait for the writer obeys.
+func TestSavingASwarmStopsWaitingForTheWriterWithItsContext(t *testing.T) {
+	s := newTestStore(t)
+	for name, save := range map[string]func(context.Context) error{
+		"a reading": func(ctx context.Context) error {
+			return s.SaveSwarm(ctx, domain.Swarm{ID: "one"}, domain.SwarmOpen, nil, 0)
+		},
+		"a copy": func(ctx context.Context) error { return s.SaveSwarmWorkers(ctx, "one", nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			release := s.HoldWriterForTest()
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			saved := make(chan error, 1)
+			go func() { saved <- save(ctx) }()
+			select {
+			case err := <-saved:
+				release()
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("save while the writer is held = %v", err)
+				}
+			case <-time.After(3 * time.Second):
+				release()
+				<-saved
+				t.Fatal("the save waited for the writer past its deadline")
+			}
+		})
 	}
 }

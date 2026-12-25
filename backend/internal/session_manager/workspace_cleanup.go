@@ -594,6 +594,10 @@ func (m *Manager) DeleteSession(ctx context.Context, id domain.SessionID, cleanu
 			}
 		}
 	}
+	// Before the subagents go: what is copied of a session counts them.
+	if copyOut := m.beforeDelete.Load(); copyOut != nil {
+		(*copyOut)(ctx, id)
+	}
 	if err := m.deleteSubagents(ctx, rec, cleanup); err != nil {
 		return errors.Errorf("delete %s: %w", id, err)
 	}
