@@ -108,7 +108,7 @@ export function carriedTurns(snapshot: ConversationSnapshot): ReadonlyMap<string
 	if (!deliveries?.length) return NO_CARRIED;
 	const turns = new Set(snapshot.turns.map((turn) => turn.id));
 	const steers = new Map(deliveries.some((delivery) => delivery.steerActivityId)
-		? snapshot.items.flatMap((item) => item.kind === "activity" && isHumanSteer(item) ? [[item.id, item] as const] : [])
+		? snapshot.items.flatMap((item) => item.kind === "activity" && startsSteerPart(item) ? [[item.id, item] as const] : [])
 		: []);
 	const carried = new Map<string, Carrier>();
 	for (const { turnId, deliveredWithTurnId, steerActivityId } of deliveries) {
