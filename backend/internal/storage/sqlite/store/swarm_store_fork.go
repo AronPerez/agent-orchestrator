@@ -14,11 +14,6 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
-const (
-	swarmPageSize    = 50
-	swarmMaxPageSize = 200
-)
-
 // recordSwarm writes a goal's swarm record in the transaction that writes the goal.
 func recordSwarm(ctx context.Context, q *gen.Queries, session domain.SessionID, reviewID, retryOfTurnID string, msg domain.ConversationMessage, turnID string, now time.Time) error {
 	if reviewID == "" && retryOfTurnID != "" {
@@ -72,26 +67,49 @@ func reopenSwarms(ctx context.Context, q *gen.Queries, session domain.SessionID,
 	return nil
 }
 
-// ListSwarms returns the newest swarms that match filter.
+// ListSwarms returns the newest swarms that match filter, all of them when it
+// has no limit.
 func (s *Store) ListSwarms(ctx context.Context, filter domain.SwarmFilter) ([]domain.Swarm, error) {
+	match := swarmMatch(filter)
+	params := gen.ListSwarmRequestsParams{
+		ID: match.ID, ProjectID: match.ProjectID, SessionID: match.SessionID, ClientMessageID: match.ClientMessageID,
+		State: match.State, WorkerSessionID: match.WorkerSessionID, Query: match.Query, RowLimit: -1,
+	}
+	if filter.Limit > 0 {
+		params.RowLimit = filter.Limit
+	}
+	if filter.After != nil {
+		params.AfterAt, params.AfterID = filter.After.RequestedAt, nullString(filter.After.ID)
+	}
+	rows, err := s.qr.ListSwarmRequests(ctx, params)
+	if err != nil {
+		return nil, errors.Errorf("list swarms: %w", err)
+	}
+	return swarmsFromRows(rows)
+}
+
+// CountSwarms returns how many swarms match filter, whatever the page.
+func (s *Store) CountSwarms(ctx context.Context, filter domain.SwarmFilter) (int64, error) {
+	total, err := s.qr.CountSwarmRequests(ctx, swarmMatch(filter))
+	if err != nil {
+		return 0, errors.Errorf("count swarms: %w", err)
+	}
+	return total, nil
+}
+
+// swarmMatch is what a filter selects by; an empty field selects all.
+func swarmMatch(filter domain.SwarmFilter) gen.CountSwarmRequestsParams {
 	optional := func(value string) any {
 		if value == "" {
 			return nil
 		}
 		return value
 	}
-	limit := filter.Limit
-	if limit <= 0 {
-		limit = swarmPageSize
+	return gen.CountSwarmRequestsParams{
+		ID: optional(filter.ID), ProjectID: optional(string(filter.ProjectID)), SessionID: optional(string(filter.SessionID)),
+		ClientMessageID: optional(filter.ClientMessageID), State: optional(string(filter.State)),
+		WorkerSessionID: optional(string(filter.WorkerSessionID)), Query: optional(filter.Query),
 	}
-	rows, err := s.qr.ListSwarmRequests(ctx, gen.ListSwarmRequestsParams{
-		ProjectID: optional(string(filter.ProjectID)), SessionID: optional(string(filter.SessionID)),
-		ClientMessageID: optional(filter.ClientMessageID), State: optional(string(filter.State)), RowLimit: min(limit, swarmMaxPageSize),
-	})
-	if err != nil {
-		return nil, errors.Errorf("list swarms: %w", err)
-	}
-	return swarmsFromRows(rows)
 }
 
 // ListUnsettledSwarms returns the swarms that are open or have a working worker.

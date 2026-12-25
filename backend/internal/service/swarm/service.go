@@ -4,6 +4,7 @@ package swarm
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"log/slog"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 )
 
 const (
@@ -20,6 +22,9 @@ const (
 
 	taskDone   = "done"
 	taskFailed = "failed"
+
+	pageSize    = 50
+	maxPageSize = 200
 )
 
 // ErrSessionGone is what a Reader returns for a session that no longer exists.
@@ -36,6 +41,7 @@ type Reader interface {
 // Store is the storage the record is kept in and copied from.
 type Store interface {
 	ListSwarms(ctx context.Context, filter domain.SwarmFilter) ([]domain.Swarm, error)
+	CountSwarms(ctx context.Context, filter domain.SwarmFilter) (int64, error)
 	ListUnsettledSwarms(ctx context.Context) ([]domain.Swarm, error)
 	SaveSwarm(ctx context.Context, swarm domain.Swarm, sessions []domain.SessionID, retries int64) error
 	SwarmRetryCount(ctx context.Context, sessions []domain.SessionID) (int64, error)
@@ -92,20 +98,69 @@ func New(deps Deps) *Service {
 	return &Service{store: deps.Store, reader: deps.Reader, now: deps.Now, log: deps.Log, seen: map[string]readMark{}}
 }
 
-// List returns the recorded swarms, newest first. A calling session reads only
-// its own project's.
-func (s *Service) List(ctx context.Context, caller domain.SessionID, filter domain.SwarmFilter) ([]domain.Swarm, error) {
+// List returns a page of the recorded swarms, newest first. A calling session
+// reads only its own project's.
+func (s *Service) List(ctx context.Context, caller domain.SessionID, filter domain.SwarmFilter, cursor string) (domain.SwarmPage, error) {
+	page := domain.SwarmPage{Swarms: []domain.Swarm{}}
+	if cursor != "" {
+		after, err := decodeCursor(cursor)
+		if err != nil {
+			return page, err
+		}
+		filter.After = &after
+	}
 	if caller != "" {
 		rec, found, err := s.store.GetSession(ctx, caller)
-		if err != nil {
-			return nil, err
-		}
-		if !found {
-			return []domain.Swarm{}, nil
+		if err != nil || !found {
+			return page, err
 		}
 		filter.ProjectID = rec.ProjectID
 	}
-	return s.store.ListSwarms(ctx, filter)
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = pageSize
+	}
+	limit = min(limit, maxPageSize)
+	filter.Limit = limit + 1 // one more shows whether another page follows
+	swarms, err := s.store.ListSwarms(ctx, filter)
+	if err != nil {
+		return page, err
+	}
+	if page.Total, err = s.store.CountSwarms(ctx, filter); err != nil {
+		return page, err
+	}
+	if int64(len(swarms)) > limit {
+		swarms = swarms[:limit]
+		page.NextCursor = encodeCursor(swarms[limit-1])
+	}
+	page.Swarms = swarms
+	return page, nil
+}
+
+// Get returns one swarm the caller may read; any other is not found.
+func (s *Service) Get(ctx context.Context, caller domain.SessionID, project domain.ProjectID, id string) (domain.Swarm, error) {
+	page, err := s.List(ctx, caller, domain.SwarmFilter{ID: id, ProjectID: project}, "")
+	if err != nil {
+		return domain.Swarm{}, err
+	}
+	if len(page.Swarms) == 0 {
+		return domain.Swarm{}, apierr.NotFound("SWARM_NOT_FOUND", "Unknown swarm")
+	}
+	return page.Swarms[0], nil
+}
+
+func encodeCursor(last domain.Swarm) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(last.RequestedAt.UTC().Format(time.RFC3339Nano) + "\n" + last.ID))
+}
+
+func decodeCursor(raw string) (domain.SwarmPosition, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	at, id, _ := strings.Cut(string(decoded), "\n")
+	requested, timeErr := time.Parse(time.RFC3339Nano, at)
+	if err != nil || timeErr != nil || id == "" {
+		return domain.SwarmPosition{}, apierr.Invalid("INVALID_SWARM_CURSOR", "Swarm cursor is invalid", nil)
+	}
+	return domain.SwarmPosition{RequestedAt: requested.UTC(), ID: id}, nil
 }
 
 // Run sweeps at once and then every minute until ctx ends.
@@ -463,6 +518,10 @@ func (s *Service) readWorker(ctx context.Context, worker *domain.SwarmWorker) (d
 	default:
 		worker.State, worker.Reason = domain.SwarmWorkerWorking, ""
 	}
+	worker.EndedAt = nil
+	if worker.State != domain.SwarmWorkerWorking {
+		worker.EndedAt = turn.CompletedAt
+	}
 	return turn, nil
 }
 
@@ -474,6 +533,7 @@ func (s *Service) copyWorker(ctx context.Context, worker *domain.SwarmWorker, go
 	}
 	worker.Name = cmp.Or(rec.DisplayName, string(rec.ID))
 	worker.Agent = string(rec.Harness)
+	worker.StartedAt = &rec.CreatedAt
 	artifacts, err := s.store.ListSessionArtifacts(ctx, rec.ID)
 	if err != nil {
 		return err

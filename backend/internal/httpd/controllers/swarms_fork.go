@@ -17,7 +17,8 @@ import (
 
 // SwarmRecord lists the swarm records and notes the Stop presses that end them.
 type SwarmRecord interface {
-	List(ctx context.Context, caller domain.SessionID, filter domain.SwarmFilter) ([]domain.Swarm, error)
+	List(ctx context.Context, caller domain.SessionID, filter domain.SwarmFilter, cursor string) (domain.SwarmPage, error)
+	Get(ctx context.Context, caller domain.SessionID, project domain.ProjectID, id string) (domain.Swarm, error)
 	Press(ctx context.Context, by, session domain.SessionID, press swarmsvc.Press) (undo func())
 }
 
@@ -29,6 +30,21 @@ type SwarmsController struct {
 // Register mounts the swarm routes.
 func (c *SwarmsController) Register(r chi.Router) {
 	r.Get("/swarms", c.list)
+	r.Get("/swarms/{swarmId}", c.get)
+}
+
+func (c *SwarmsController) get(w http.ResponseWriter, r *http.Request) {
+	if c.Svc == nil {
+		apispec.NotImplemented(w, r, "GET", "/api/v1/swarms/{swarmId}")
+		return
+	}
+	swarm, err := c.Svc.Get(r.Context(), domain.SessionID(sessioncaller.From(r.Context())),
+		domain.ProjectID(r.URL.Query().Get("projectId")), chi.URLParam(r, "swarmId"))
+	if err != nil {
+		envelope.WriteError(w, r, err)
+		return
+	}
+	envelope.WriteJSON(w, http.StatusOK, SwarmResponse{Swarm: swarm})
 }
 
 func (c *SwarmsController) list(w http.ResponseWriter, r *http.Request) {
@@ -42,9 +58,11 @@ func (c *SwarmsController) list(w http.ResponseWriter, r *http.Request) {
 		SessionID:       domain.SessionID(query.Get("sessionId")),
 		ClientMessageID: query.Get("clientMessageId"),
 		State:           domain.SwarmState(query.Get("state")),
+		Query:           query.Get("q"),
+		WorkerSessionID: domain.SessionID(query.Get("workerSessionId")),
 	}
-	if filter.State != "" && !slices.Contains([]domain.SwarmState{domain.SwarmOpen, domain.SwarmDone, domain.SwarmFailed, domain.SwarmStopped}, filter.State) {
-		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_STATE", "state must be open, done, failed or stopped", nil)
+	if filter.State != "" && !slices.Contains([]domain.SwarmState{domain.SwarmOpen, domain.SwarmDone, domain.SwarmFailed, domain.SwarmStopped, domain.SwarmActive}, filter.State) {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_STATE", "state must be open, done, failed, stopped or active", nil)
 		return
 	}
 	if raw := query.Get("limit"); raw != "" {
@@ -55,12 +73,12 @@ func (c *SwarmsController) list(w http.ResponseWriter, r *http.Request) {
 		}
 		filter.Limit = limit
 	}
-	swarms, err := c.Svc.List(r.Context(), domain.SessionID(sessioncaller.From(r.Context())), filter)
+	page, err := c.Svc.List(r.Context(), domain.SessionID(sessioncaller.From(r.Context())), filter, query.Get("cursor"))
 	if err != nil {
 		envelope.WriteError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, SwarmListResponse{Swarms: swarms})
+	envelope.WriteJSON(w, http.StatusOK, SwarmListResponse{Swarms: page.Swarms, NextCursor: page.NextCursor, Total: page.Total})
 }
 
 // noteStop records a Stop press before it acts. The returned call takes that

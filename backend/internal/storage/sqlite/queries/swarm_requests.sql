@@ -17,16 +17,65 @@ LEFT JOIN sessions AS started
 WHERE recipient.id = sqlc.arg(recipient_session_id);
 
 -- name: ListSwarmRequests :many
-SELECT * FROM swarm_requests
-WHERE (sqlc.narg(project_id) IS NULL OR project_id = sqlc.narg(project_id))
+SELECT r.* FROM swarm_requests AS r
+WHERE (sqlc.narg(id) IS NULL OR r.id = sqlc.narg(id))
+  AND (sqlc.narg(project_id) IS NULL OR r.project_id = sqlc.narg(project_id))
   AND (sqlc.narg(session_id) IS NULL
-       OR recipient_session_id = sqlc.narg(session_id)
-       OR started_in_session_id = sqlc.narg(session_id)
-       OR asked_by_session_id = sqlc.narg(session_id))
-  AND (sqlc.narg(client_message_id) IS NULL OR client_message_id = sqlc.narg(client_message_id))
-  AND (sqlc.narg(state) IS NULL OR state = sqlc.narg(state))
-ORDER BY requested_at DESC, id
+       OR r.recipient_session_id = sqlc.narg(session_id)
+       OR r.started_in_session_id = sqlc.narg(session_id)
+       OR r.asked_by_session_id = sqlc.narg(session_id))
+  AND (sqlc.narg(client_message_id) IS NULL OR r.client_message_id = sqlc.narg(client_message_id))
+  AND (sqlc.narg(state) IS NULL OR r.state = sqlc.narg(state)
+       OR sqlc.narg(state) = 'active' AND (r.state = 'open' OR EXISTS (
+           SELECT 1 FROM json_each(r.workers_json) AS w WHERE json_extract(w.value, '$.state') = 'working')))
+  AND (sqlc.narg(worker_session_id) IS NULL OR EXISTS (
+       SELECT 1 FROM json_each(r.workers_json) AS w
+       WHERE json_extract(w.value, '$.sessionId') = sqlc.narg(worker_session_id)
+         AND json_extract(w.value, '$.reused') IS NULL))
+  -- instr, not LIKE: % and _ in the text are plain characters.
+  AND (sqlc.narg(query) IS NULL
+       OR instr(lower(r.goal), lower(sqlc.narg(query))) > 0
+       OR instr(lower(r.result), lower(sqlc.narg(query))) > 0
+       OR EXISTS (SELECT 1 FROM projects AS p WHERE p.id = r.project_id
+           AND instr(lower(COALESCE(NULLIF(p.display_name, ''), p.id)), lower(sqlc.narg(query))) > 0)
+       OR EXISTS (SELECT 1 FROM json_each(r.workers_json) AS w
+           WHERE instr(lower(json_extract(w.value, '$.name')), lower(sqlc.narg(query))) > 0
+              OR EXISTS (SELECT 1 FROM json_each(w.value, '$.files') AS f WHERE instr(lower(f.value), lower(sqlc.narg(query))) > 0)
+              OR EXISTS (SELECT 1 FROM json_each(w.value, '$.pullRequests') AS pr
+                  WHERE instr(lower(json_extract(pr.value, '$.title')), lower(sqlc.narg(query))) > 0)))
+  AND (sqlc.narg(after_at) IS NULL OR r.requested_at < sqlc.narg(after_at)
+       OR r.requested_at = sqlc.narg(after_at) AND r.id > sqlc.narg(after_id))
+ORDER BY r.requested_at DESC, r.id
 LIMIT sqlc.arg(row_limit);
+
+-- name: CountSwarmRequests :one
+-- The same filters as ListSwarmRequests, whatever the page.
+SELECT COUNT(*) FROM swarm_requests AS r
+WHERE (sqlc.narg(id) IS NULL OR r.id = sqlc.narg(id))
+  AND (sqlc.narg(project_id) IS NULL OR r.project_id = sqlc.narg(project_id))
+  AND (sqlc.narg(session_id) IS NULL
+       OR r.recipient_session_id = sqlc.narg(session_id)
+       OR r.started_in_session_id = sqlc.narg(session_id)
+       OR r.asked_by_session_id = sqlc.narg(session_id))
+  AND (sqlc.narg(client_message_id) IS NULL OR r.client_message_id = sqlc.narg(client_message_id))
+  AND (sqlc.narg(state) IS NULL OR r.state = sqlc.narg(state)
+       OR sqlc.narg(state) = 'active' AND (r.state = 'open' OR EXISTS (
+           SELECT 1 FROM json_each(r.workers_json) AS w WHERE json_extract(w.value, '$.state') = 'working')))
+  AND (sqlc.narg(worker_session_id) IS NULL OR EXISTS (
+       SELECT 1 FROM json_each(r.workers_json) AS w
+       WHERE json_extract(w.value, '$.sessionId') = sqlc.narg(worker_session_id)
+         AND json_extract(w.value, '$.reused') IS NULL))
+  -- instr, not LIKE: % and _ in the text are plain characters.
+  AND (sqlc.narg(query) IS NULL
+       OR instr(lower(r.goal), lower(sqlc.narg(query))) > 0
+       OR instr(lower(r.result), lower(sqlc.narg(query))) > 0
+       OR EXISTS (SELECT 1 FROM projects AS p WHERE p.id = r.project_id
+           AND instr(lower(COALESCE(NULLIF(p.display_name, ''), p.id)), lower(sqlc.narg(query))) > 0)
+       OR EXISTS (SELECT 1 FROM json_each(r.workers_json) AS w
+           WHERE instr(lower(json_extract(w.value, '$.name')), lower(sqlc.narg(query))) > 0
+              OR EXISTS (SELECT 1 FROM json_each(w.value, '$.files') AS f WHERE instr(lower(f.value), lower(sqlc.narg(query))) > 0)
+              OR EXISTS (SELECT 1 FROM json_each(w.value, '$.pullRequests') AS pr
+                  WHERE instr(lower(json_extract(pr.value, '$.title')), lower(sqlc.narg(query))) > 0)));
 
 -- name: ListUnsettledSwarmRequests :many
 -- A swarm that has ended is still followed while one of its workers works.

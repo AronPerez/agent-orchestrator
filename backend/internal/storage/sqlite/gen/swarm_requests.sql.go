@@ -13,6 +13,61 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
+const countSwarmRequests = `-- name: CountSwarmRequests :one
+SELECT COUNT(*) FROM swarm_requests AS r
+WHERE (?1 IS NULL OR r.id = ?1)
+  AND (?2 IS NULL OR r.project_id = ?2)
+  AND (?3 IS NULL
+       OR r.recipient_session_id = ?3
+       OR r.started_in_session_id = ?3
+       OR r.asked_by_session_id = ?3)
+  AND (?4 IS NULL OR r.client_message_id = ?4)
+  AND (?5 IS NULL OR r.state = ?5
+       OR ?5 = 'active' AND (r.state = 'open' OR EXISTS (
+           SELECT 1 FROM json_each(r.workers_json) AS w WHERE json_extract(w.value, '$.state') = 'working')))
+  AND (?6 IS NULL OR EXISTS (
+       SELECT 1 FROM json_each(r.workers_json) AS w
+       WHERE json_extract(w.value, '$.sessionId') = ?6
+         AND json_extract(w.value, '$.reused') IS NULL))
+  -- instr, not LIKE: % and _ in the text are plain characters.
+  AND (?7 IS NULL
+       OR instr(lower(r.goal), lower(?7)) > 0
+       OR instr(lower(r.result), lower(?7)) > 0
+       OR EXISTS (SELECT 1 FROM projects AS p WHERE p.id = r.project_id
+           AND instr(lower(COALESCE(NULLIF(p.display_name, ''), p.id)), lower(?7)) > 0)
+       OR EXISTS (SELECT 1 FROM json_each(r.workers_json) AS w
+           WHERE instr(lower(json_extract(w.value, '$.name')), lower(?7)) > 0
+              OR EXISTS (SELECT 1 FROM json_each(w.value, '$.files') AS f WHERE instr(lower(f.value), lower(?7)) > 0)
+              OR EXISTS (SELECT 1 FROM json_each(w.value, '$.pullRequests') AS pr
+                  WHERE instr(lower(json_extract(pr.value, '$.title')), lower(?7)) > 0)))
+`
+
+type CountSwarmRequestsParams struct {
+	ID              interface{}
+	ProjectID       interface{}
+	SessionID       interface{}
+	ClientMessageID interface{}
+	State           interface{}
+	WorkerSessionID interface{}
+	Query           interface{}
+}
+
+// The same filters as ListSwarmRequests, whatever the page.
+func (q *Queries) CountSwarmRequests(ctx context.Context, arg CountSwarmRequestsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSwarmRequests,
+		arg.ID,
+		arg.ProjectID,
+		arg.SessionID,
+		arg.ClientMessageID,
+		arg.State,
+		arg.WorkerSessionID,
+		arg.Query,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countSwarmRetries = `-- name: CountSwarmRetries :one
 SELECT COUNT(*) FROM conversation_turns
 WHERE retry_of_turn_id IS NOT NULL
@@ -86,32 +141,62 @@ func (q *Queries) InsertSwarmRequest(ctx context.Context, arg InsertSwarmRequest
 }
 
 const listSwarmRequests = `-- name: ListSwarmRequests :many
-SELECT id, project_id, client_message_id, recipient_session_id, sent_to_session_id, asked_by_session_id, asked_by_name, started_in_session_id, started_in_name, started_from, goal, turn_id, requested_at, ended_at, state, reason, reason_code, stopped_by_session_id, result, workers_json, result_sent_at FROM swarm_requests
-WHERE (?1 IS NULL OR project_id = ?1)
-  AND (?2 IS NULL
-       OR recipient_session_id = ?2
-       OR started_in_session_id = ?2
-       OR asked_by_session_id = ?2)
-  AND (?3 IS NULL OR client_message_id = ?3)
-  AND (?4 IS NULL OR state = ?4)
-ORDER BY requested_at DESC, id
-LIMIT ?5
+SELECT r.id, r.project_id, r.client_message_id, r.recipient_session_id, r.sent_to_session_id, r.asked_by_session_id, r.asked_by_name, r.started_in_session_id, r.started_in_name, r.started_from, r.goal, r.turn_id, r.requested_at, r.ended_at, r.state, r.reason, r.reason_code, r.stopped_by_session_id, r.result, r.workers_json, r.result_sent_at FROM swarm_requests AS r
+WHERE (?1 IS NULL OR r.id = ?1)
+  AND (?2 IS NULL OR r.project_id = ?2)
+  AND (?3 IS NULL
+       OR r.recipient_session_id = ?3
+       OR r.started_in_session_id = ?3
+       OR r.asked_by_session_id = ?3)
+  AND (?4 IS NULL OR r.client_message_id = ?4)
+  AND (?5 IS NULL OR r.state = ?5
+       OR ?5 = 'active' AND (r.state = 'open' OR EXISTS (
+           SELECT 1 FROM json_each(r.workers_json) AS w WHERE json_extract(w.value, '$.state') = 'working')))
+  AND (?6 IS NULL OR EXISTS (
+       SELECT 1 FROM json_each(r.workers_json) AS w
+       WHERE json_extract(w.value, '$.sessionId') = ?6
+         AND json_extract(w.value, '$.reused') IS NULL))
+  -- instr, not LIKE: % and _ in the text are plain characters.
+  AND (?7 IS NULL
+       OR instr(lower(r.goal), lower(?7)) > 0
+       OR instr(lower(r.result), lower(?7)) > 0
+       OR EXISTS (SELECT 1 FROM projects AS p WHERE p.id = r.project_id
+           AND instr(lower(COALESCE(NULLIF(p.display_name, ''), p.id)), lower(?7)) > 0)
+       OR EXISTS (SELECT 1 FROM json_each(r.workers_json) AS w
+           WHERE instr(lower(json_extract(w.value, '$.name')), lower(?7)) > 0
+              OR EXISTS (SELECT 1 FROM json_each(w.value, '$.files') AS f WHERE instr(lower(f.value), lower(?7)) > 0)
+              OR EXISTS (SELECT 1 FROM json_each(w.value, '$.pullRequests') AS pr
+                  WHERE instr(lower(json_extract(pr.value, '$.title')), lower(?7)) > 0)))
+  AND (?8 IS NULL OR r.requested_at < ?8
+       OR r.requested_at = ?8 AND r.id > ?9)
+ORDER BY r.requested_at DESC, r.id
+LIMIT ?10
 `
 
 type ListSwarmRequestsParams struct {
+	ID              interface{}
 	ProjectID       interface{}
 	SessionID       interface{}
 	ClientMessageID interface{}
 	State           interface{}
+	WorkerSessionID interface{}
+	Query           interface{}
+	AfterAt         interface{}
+	AfterID         sql.NullString
 	RowLimit        int64
 }
 
 func (q *Queries) ListSwarmRequests(ctx context.Context, arg ListSwarmRequestsParams) ([]SwarmRequest, error) {
 	rows, err := q.db.QueryContext(ctx, listSwarmRequests,
+		arg.ID,
 		arg.ProjectID,
 		arg.SessionID,
 		arg.ClientMessageID,
 		arg.State,
+		arg.WorkerSessionID,
+		arg.Query,
+		arg.AfterAt,
+		arg.AfterID,
 		arg.RowLimit,
 	)
 	if err != nil {

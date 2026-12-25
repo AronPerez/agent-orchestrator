@@ -28,7 +28,8 @@ func TestATokenReadsOnlyItsProjectsSwarms(t *testing.T) {
 	}
 	router := NewRouterWithControl(config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, APIDeps{Access: registry}, ControlDeps{})
 
-	for query, refused := range map[string]bool{"?projectId=api": false, "?projectId=web": true, "": true, "?sessionId=web-1": true} {
+	for query, refused := range map[string]bool{"?projectId=api": false, "?projectId=web": true, "": true, "?sessionId=web-1": true,
+		"/swarm-1?projectId=api": false, "/swarm-1?projectId=web": true, "/swarm-1": true} {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/swarms"+query, nil)
 		req.Header.Set("Authorization", "Bearer "+secret)
 		w := httptest.NewRecorder()

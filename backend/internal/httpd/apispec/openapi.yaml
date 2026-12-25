@@ -26263,14 +26263,34 @@ paths:
         schema:
           description: Only the goal sent with this client message id.
           type: string
-      - in: query
+      - description: active selects the open ones and those with a worker still working.
+        in: query
         name: state
         schema:
+          description: active selects the open ones and those with a worker still
+            working.
           enum:
           - open
           - done
           - failed
           - stopped
+          - active
+          type: string
+      - description: Only those whose goal, answer, project name, worker name, file
+          name or pull request title contains this text.
+        in: query
+        name: q
+        schema:
+          description: Only those whose goal, answer, project name, worker name, file
+            name or pull request title contains this text.
+          type: string
+      - description: Only the one that started this worker. A reused worker does not
+          count.
+        in: query
+        name: workerSessionId
+        schema:
+          description: Only the one that started this worker. A reused worker does
+            not count.
           type: string
       - description: At most this many, newest first. Default 50, at most 200.
         in: query
@@ -26279,6 +26299,12 @@ paths:
           description: At most this many, newest first. Default 50, at most 200.
           minimum: 1
           type: integer
+      - description: The nextCursor of the page before, with the same filters.
+        in: query
+        name: cursor
+        schema:
+          description: The nextCursor of the page before, with the same filters.
+          type: string
       responses:
         "200":
           content:
@@ -26306,6 +26332,51 @@ paths:
           description: Not Implemented
       summary: List the goals sent to orchestrators and the workers each one started,
         newest first
+      tags:
+      - swarms
+  /api/v1/swarms/{swarmId}:
+    get:
+      operationId: getSwarm
+      parameters:
+      - description: Read it only if it is this project's. A calling session always
+          gets its own project.
+        in: query
+        name: projectId
+        schema:
+          description: Read it only if it is this project's. A calling session always
+            gets its own project.
+          type: string
+      - in: path
+        name: swarmId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwarmResponse'
+          description: OK
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Read one goal sent to an orchestrator and the workers it started
       tags:
       - swarms
   /api/v1/system/github-auth:
@@ -45802,12 +45873,20 @@ components:
       type: string
     SwarmListResponse:
       properties:
+        nextCursor:
+          description: Resumes the list after this page; absent on the last one.
+          type: string
         swarms:
           items:
             $ref: '#/components/schemas/Swarm'
           type: array
+        total:
+          description: Every match, whatever the page.
+          format: int64
+          type: integer
       required:
       - swarms
+      - total
       type: object
     SwarmPullRequest:
       properties:
@@ -45819,6 +45898,13 @@ components:
           type: string
       required:
       - url
+      type: object
+    SwarmResponse:
+      properties:
+        swarm:
+          $ref: '#/components/schemas/Swarm'
+      required:
+      - swarm
       type: object
     SwarmUsage:
       properties:
@@ -45857,6 +45943,14 @@ components:
           type: string
         backlogTaskId:
           type: string
+        endedAt:
+          description: When its last turn ended. Absent while it works, for a reused
+            worker, when no turn end was recorded (as for a terminal session), and
+            on records that ended before this was recorded.
+          format: date-time
+          type:
+          - "null"
+          - string
         files:
           description: Names of the files it registered.
           items:
@@ -45884,6 +45978,14 @@ components:
         sessionId:
           description: Absent for a start that was refused.
           type: string
+        startedAt:
+          description: When its session was created. Absent for a reused worker, a
+            refused start, a session deleted before it was read, and records that
+            ended before this was recorded.
+          format: date-time
+          type:
+          - "null"
+          - string
         startedBySessionId:
           description: The worker that started it; absent when the goal's session
             did.
