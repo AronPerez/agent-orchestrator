@@ -10,7 +10,29 @@ import (
 	"database/sql"
 	"strings"
 	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
+
+const armOrchestratorFollowUp = `-- name: ArmOrchestratorFollowUp :execrows
+UPDATE orchestrator_follow_ups
+SET attempts = attempts + 1, due_at = ?1
+WHERE id = ?2 AND status = 'open' AND due_at IS NULL
+`
+
+type ArmOrchestratorFollowUpParams struct {
+	DueAt sql.NullTime
+	ID    string
+}
+
+// Fires a watch on the user once: a second try for the same reply finds it armed.
+func (q *Queries) ArmOrchestratorFollowUp(ctx context.Context, arg ArmOrchestratorFollowUpParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, armOrchestratorFollowUp, arg.DueAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
 
 const cancelOpenOrchestratorPRWatchesByProject = `-- name: CancelOpenOrchestratorPRWatchesByProject :execrows
 UPDATE orchestrator_follow_ups
@@ -140,6 +162,55 @@ func (q *Queries) CreateOrchestratorFollowUp(ctx context.Context, arg CreateOrch
 		&i.Outcome,
 	)
 	return i, err
+}
+
+const getLatestUserReplyMessage = `-- name: GetLatestUserReplyMessage :one
+SELECT m.created_at FROM conversations AS c
+JOIN conversation_messages AS m ON m.conversation_id = c.id
+JOIN conversation_turns AS t ON t.id = m.turn_id
+LEFT JOIN conversation_turns AS carrier ON carrier.id = t.promoted_to_turn_id
+WHERE c.scope = 'project' AND c.project_id = ?1 AND m.role = 'user'
+  AND COALESCE(carrier.provider_delivery_state, t.provider_delivery_state) = 'accepted'
+  AND ((m.origin = 'human' AND m.sender_session_id = '' AND m.provider_item_id = ''
+        AND m.client_message_id NOT LIKE 'session-brief:%' AND m.client_message_id NOT LIKE 'retry-attempt/%')
+    OR (m.client_message_id LIKE 'decision:%' AND NOT EXISTS (
+        SELECT 1 FROM decision_entries AS e
+        WHERE e.id = substr(m.client_message_id, length('decision:') + 1) AND e.kind = 'overruled')))
+ORDER BY m.sequence DESC
+LIMIT 1
+`
+
+// The newest message the person sent in the project's orchestrator chat that reached the agent, decision answers
+// and dismissals included.
+func (q *Queries) GetLatestUserReplyMessage(ctx context.Context, projectID *domain.ProjectID) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, getLatestUserReplyMessage, projectID)
+	var created_at time.Time
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
+const getLatestUserReplySteer = `-- name: GetLatestUserReplySteer :one
+SELECT a.created_at FROM conversations AS c
+JOIN conversation_activities AS a ON a.conversation_id = c.id
+WHERE c.scope = 'project' AND c.project_id = ?1
+  AND a.kind = 'system' AND a.status = 'completed'
+  AND CASE WHEN json_valid(a.detail_json) THEN
+    json_extract(a.detail_json, '$.event') = 'steer'
+    AND json_extract(a.detail_json, '$.origin') = 'human'
+    AND json_extract(a.detail_json, '$.senderSessionId') IS NULL
+    AND json_extract(a.detail_json, '$.sourceTurnId') IS NULL
+  END
+ORDER BY a.created_at DESC
+LIMIT 1
+`
+
+// The same for a reply added to a running turn, which makes no message row, only an activity. A queued message sent
+// along later records one too and is left out: it is a message above, at the time it was written.
+func (q *Queries) GetLatestUserReplySteer(ctx context.Context, projectID *domain.ProjectID) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, getLatestUserReplySteer, projectID)
+	var created_at time.Time
+	err := row.Scan(&created_at)
+	return created_at, err
 }
 
 const getNextOrchestratorFollowUpDue = `-- name: GetNextOrchestratorFollowUpDue :one

@@ -72,6 +72,8 @@ type ProjectSettingsFormProps = {
 	onSaveState?: (state: ProjectSettingsSaveState) => void;
 	/** Orchestrator V2 shows the project as its orchestrator, so the form names it so. */
 	asOrchestrator?: boolean;
+	/** The settings that say which Orchestrator mode to show are still loading, so no field is offered yet. */
+	modeLoading?: boolean;
 };
 
 export function ProjectSettingsForm(props: ProjectSettingsFormProps) {
@@ -86,6 +88,7 @@ function LocalProjectSettingsAdapter({
 	section = "general",
 	onSaveState,
 	asOrchestrator = false,
+	modeLoading = false,
 }: ProjectSettingsFormProps) {
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
@@ -99,18 +102,38 @@ function LocalProjectSettingsAdapter({
 	useEffect(() => {
 		if (!hostConnected) onSaveState?.({ phase: "idle" });
 	}, [hostConnected, onSaveState]);
+	// An open form keeps the mode it holds values for, since V1 and V2 call different things "Name".
+	const formRef = refKey({ host: hostId ?? LOCAL_HOST, id: projectId });
+	const [form, setForm] = useState<{ ref: string; asOrchestrator: boolean }>();
+	const open = form?.ref === formRef ? form : undefined;
+	if (!open && query.data && !modeLoading) setForm({ ref: formRef, asOrchestrator });
+	const formAsOrchestrator = open?.asOrchestrator ?? asOrchestrator;
+	const [unsaved, setUnsaved] = useState(false);
+	// The other mode's form starts afresh, so it waits for unsaved edits and reads what they saved.
+	const changeMode = open !== undefined && !modeLoading && open.asOrchestrator !== asOrchestrator && !unsaved;
+	useEffect(() => {
+		if (!changeMode) return;
+		let current = true;
+		void query.refetch().then((result) => {
+			if (current && !result.isError) setForm({ ref: formRef, asOrchestrator });
+		});
+		return () => {
+			current = false;
+		};
+	}, [asOrchestrator, changeMode, formRef, query.refetch]);
 
 	return (
 		<>
 			{!hostConnected ? <p role="alert" className="text-pretty text-sm text-error">{t("remote.hostOffline")}</p> : null}
-			{!query.data && hostConnected && query.isLoading ? (
+			{hostConnected && !open && (modeLoading || (!query.data && query.isLoading)) ? (
 				<p className="text-sm text-settings-muted">{t(asOrchestrator ? "settings.orchestrator.loading" : "settings.project.loading")}</p>
 			) : !query.data && hostConnected ? (
 				<p className="text-sm text-error">{query.error instanceof Error ? query.error.message : t(asOrchestrator ? "settings.orchestrator.loadFailed" : "settings.project.loadFailed")}</p>
 			) : query.data ? (
 				<div hidden={!hostConnected}>
 				<SettingsBody
-					key={`${refKey({ host: hostId ?? LOCAL_HOST, id: projectId })}:${reloadVersion}`}
+					// The form keeps its first values, so V1 and V2, which hold different ones, each start afresh.
+					key={`${formRef}:${reloadVersion}:${formAsOrchestrator}`}
 					project={queryClient.getQueryData<Project>(projectQueryKey(projectId, hostId)) ?? query.data}
 					onReload={reload}
 					onSaved={() =>
@@ -123,7 +146,8 @@ function LocalProjectSettingsAdapter({
 					hostConnected={hostConnected}
 					section={section}
 					onSaveState={onSaveState}
-					asOrchestrator={asOrchestrator}
+					onUnsavedChange={setUnsaved}
+					asOrchestrator={formAsOrchestrator}
 				/>
 				</div>
 			) : null}
@@ -131,7 +155,7 @@ function LocalProjectSettingsAdapter({
 	);
 }
 
-function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onReload, section = "general", onSaveState, asOrchestrator }: {
+function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onReload, section = "general", onSaveState, onUnsavedChange, asOrchestrator }: {
 	project: Project;
 	projectId: string;
 	hostId?: string;
@@ -140,6 +164,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 	onReload: () => void;
 	section?: ProjectSettingsSection;
 	onSaveState?: (state: ProjectSettingsSaveState) => void;
+	onUnsavedChange: (unsaved: boolean) => void;
 	asOrchestrator: boolean;
 }) {
 	const { t } = useTranslation();
@@ -199,7 +224,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		intakeRepo: intake.repo ?? "",
 		intakeAssignee: intake.assignee ?? "",
 		intakeLabel: intake.label ?? "",
-		...(asOrchestrator ? { digestEnabled: config.digest?.enabled ?? false } : {}),
+		...(asOrchestrator ? { projectName: project.name, digestEnabled: config.digest?.enabled ?? false, workersMayStartWorkers: config.workersMayStartWorkers ?? false } : {}),
 	};
 	const activeOrchestrator = newestActiveOrchestrator(workspace?.sessions ?? []);
 	const agentsQuery = useAgentReadinessQuery(true, hostId);
@@ -307,7 +332,10 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 					}),
 				};
 		next.browserTemporary = values.browserTemporary || undefined;
-		if (asOrchestrator) next.digest = blankToUndefined({ ...config.digest, enabled: values.digestEnabled || undefined });
+		if (asOrchestrator) {
+			next.digest = blankToUndefined({ ...config.digest, enabled: values.digestEnabled || undefined });
+			next.workersMayStartWorkers = values.workersMayStartWorkers || undefined;
+		}
 		const selectionChanged = values.orchestratorAgent !== baseline.orchestratorAgent || values.orchestratorModel !== baseline.orchestratorModel;
 		if (selectionChanged && (hostId ? remoteProjectQuery.isPending || remoteProjectQuery.error : workspaceQuery.isPending || workspaceQuery.error)) {
 			throw new Error(t(asOrchestrator ? "settings.orchestrator.stateUnavailable" : "settings.project.orchestratorStateUnavailable"));
@@ -367,7 +395,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		}
 		const { data, error } = await client.PUT("/api/v1/projects/{id}", {
 			params: { path: { id: projectId } },
-			body: { displayName: asOrchestrator ? snapshot.name : displayName, config: next, ...(savedProject.current.configRevision ? { baseRevision: savedProject.current.configRevision } : {}) },
+			body: { displayName: asOrchestrator ? values.projectName?.trim() ?? snapshot.name : displayName, config: next, ...(savedProject.current.configRevision ? { baseRevision: savedProject.current.configRevision } : {}) },
 		});
 		if (error) throw apiErrorException(error);
 		if (data?.project?.config) savedProject.current = data.project;
@@ -405,11 +433,11 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 			onOpenChange={(open) => { if (!open) stopPrompt?.answer(false); }}
 		/>
 		<ProjectSettingsEditor refreshOrchestratorDefaults defaultPermissions={(agent) => settings?.harnessDefaults?.[agent]?.permissions} initialValues={initialValues} section={section} disabled={!hostConnected}
-		capabilities={{ workflow: !isScratchProject, sessionPrefix: !isScratchProject, sessionPrefixPlaceholder: "orchestrator", intake: intakeVisible, reviewer: !isScratchProject, requiredAgents: true, workersRequestReview: !isScratchProject, workerContracts: !isScratchProject && workerContractsSupported, concurrency: !isScratchProject && concurrencySupported, browserTemporary: !hostId, orchestrator: asOrchestrator, attribution: !isScratchProject && !hostId && !!settings?.commitAttribution }}
+		capabilities={{ workflow: !isScratchProject, sessionPrefix: !isScratchProject, sessionPrefixPlaceholder: "orchestrator", intake: intakeVisible, reviewer: !isScratchProject, requiredAgents: true, workersRequestReview: !isScratchProject, workerContracts: !isScratchProject && workerContractsSupported, concurrency: !isScratchProject && concurrencySupported, browserTemporary: !hostId, orchestrator: asOrchestrator, workerStarts: asOrchestrator && !!settings?.workerStartsSetting, attribution: !isScratchProject && !hostId && !!settings?.commitAttribution }}
 		details={[{ label: t(asOrchestrator ? "settings.orchestrator.path" : "settings.project.path"), value: project.path, href: hostId ? undefined : `file://${encodeURI(project.path)}` }, { label: t("settings.project.repo"), value: project.repo || "—", href: project.repo ? repositoryHref(project.repo) : undefined }]}
 		workspaceRepos={project.kind === "workspace" ? project.workspaceRepos ?? [] : undefined} repository={project.repo}
 		modelScope={() => projectId} defaultReviewer={(draft) => WORKER_DEFAULT_REVIEWERS[draft.workerAgent] ?? "claude-code"}
-		reviewerWarning={reviewerTrustWarning} intakeWarning={otherIntake.length ? t("settings.project.intakeElsewhere", { computers: otherIntake.join(", ") }) : undefined} save={save} saveUnchanged onSaveState={onSaveState} onReload={onReload}
+		reviewerWarning={reviewerTrustWarning} intakeWarning={otherIntake.length ? t("settings.project.intakeElsewhere", { computers: otherIntake.join(", ") }) : undefined} save={save} saveUnchanged onSaveState={onSaveState} onUnsavedChange={onUnsavedChange} onReload={onReload}
 		modelHostId={hostId}
 		decisionKinds={decisionKinds}
 		supportsExplicitReserved={supportsExplicitReserved}

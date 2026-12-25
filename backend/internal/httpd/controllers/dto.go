@@ -6158,6 +6158,9 @@ type SettingsResponse struct {
 	// TrackerIntakeEnabled reports the AO_TRACKER_INTAKE gate, so a client can
 	// avoid offering a per-project intake control the daemon will ignore.
 	TrackerIntakeEnabled bool `json:"trackerIntakeEnabled"`
+	// WorkerStartsSetting says project config takes workersMayStartWorkers, so a
+	// client offers that switch.
+	WorkerStartsSetting bool `json:"workerStartsSetting" description:"The service accepts the project setting workersMayStartWorkers. A service without this field does not."`
 }
 
 // AgentInstallerCatalogResponse is the body of GET /api/v1/agents/installers.

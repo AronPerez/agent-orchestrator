@@ -43,7 +43,8 @@ type OutcomeStore interface {
 	ListOrchestratorFollowUps(ctx context.Context, projectID domain.ProjectID) ([]domain.OrchestratorFollowUp, error)
 	ListOpenUserFollowUps(ctx context.Context) ([]domain.OrchestratorFollowUp, error)
 	CloseOrchestratorFollowUp(ctx context.Context, id string, status domain.FollowUpStatus, at time.Time) (bool, error)
-	RearmOrchestratorFollowUp(ctx context.Context, id string, dueAt time.Time) (bool, error)
+	ArmOrchestratorFollowUp(ctx context.Context, id string, dueAt time.Time) (bool, error)
+	LatestUserReplyAt(ctx context.Context, projectID domain.ProjectID) (time.Time, bool, error)
 	SetReportsWakeKey(ctx context.Context, ids []string, wakeKey string) error
 	CreateOrchestratorDigestItem(ctx context.Context, item domain.OrchestratorDigestItem) (bool, error)
 	ListPendingOrchestratorDigestItems(ctx context.Context) ([]domain.OrchestratorDigestItem, error)
@@ -912,7 +913,7 @@ func (o *Outcomes) userEvent(ctx context.Context, projectID domain.ProjectID, at
 			errs = append(errs, err)
 		case domain.FollowUpOnEvent:
 			if f.DueAt.IsZero() {
-				_, err := o.d.Store.RearmOrchestratorFollowUp(ctx, f.ID, at)
+				_, err := o.d.Store.ArmOrchestratorFollowUp(ctx, f.ID, at)
 				errs = append(errs, err)
 				fired = true
 			}

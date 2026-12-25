@@ -60,6 +60,12 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 	r := &outcomeRig{flow: newFlow(t), replies: map[string]string{}, turnOver: new(bool), turnState: new(domain.TurnState), wants: domain.DefaultOrchestratorNotifications()}
 	// The digest tests run with the user's digest on; digest_off_test.go covers it off.
 	r.editConfig(func(c *domain.ProjectConfig) { c.Digest.Enabled = true })
+	r.wireOutcomes()
+	return r
+}
+
+// wireOutcomes builds what turns the orchestrator's events into notes and nudges.
+func (r *outcomeRig) wireOutcomes() {
 	r.o = NewOutcomes(OutcomeDeps{
 		ArtifactDir: func(id domain.SessionID) string { return filepath.Join(r.artifacts, string(id)) },
 		Store:       replyStore{OutcomeStore: r.store, replies: r.replies, turnOver: r.turnOver, turnState: r.turnState}, Mode: func(context.Context) domain.OrchestratorMode { return r.mode },
@@ -91,7 +97,8 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 	r.h.AddTickHook(r.o)
 	r.h.SetDigestDelivery(r.o.DeliverDigest)
 	r.o.d.Poke = r.h.Poke
-	return r
+	r.h.SetReplyCatchUp(r.o.CatchUpReplies)
+	r.filter.SetReplyCatchUp(r.o.CatchUpReplies)
 }
 
 func (r *outcomeRig) endWith(reply string) wakeResult {

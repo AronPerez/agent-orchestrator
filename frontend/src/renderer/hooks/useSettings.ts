@@ -63,6 +63,8 @@ export interface Settings {
 	notificationsRevamp?: boolean;
 	/** Which interface the app shows: V1 (projects) or V2 (bots). Absent on a daemon that predates V2. */
 	orchestratorMode?: "v1" | "v2";
+	/** The service takes the project setting workersMayStartWorkers. Absent on a daemon that predates it. */
+	workerStartsSetting?: boolean;
 	/** Which V2 orchestrator messages notify. Absent on a daemon that predates it. */
 	orchestratorNotifications?: { needsYou: boolean; routines: boolean };
 	/** Days an archived session with a released worktree is kept before the daemon deletes it; 0 keeps it. */
@@ -128,6 +130,8 @@ export function settingsQueryOptions(hostId?: string) {
 				notificationsRevamp: data?.notificationsRevamp,
 				// Absent on a daemon that predates V2, which keeps the switch hidden.
 				orchestratorMode: data?.orchestratorMode,
+				// Absent on a daemon that predates the setting, which hides the row.
+				workerStartsSetting: data?.workerStartsSetting,
 				orchestratorNotifications: data?.orchestratorNotifications,
 				// Absent on a daemon that predates retention, which keeps every session.
 				sessionRetentionDays: data?.sessionRetentionDays,

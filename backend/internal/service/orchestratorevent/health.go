@@ -74,7 +74,8 @@ type HealthLoop struct {
 	// anyModeHooks run on every pass in V1 and V2, after hooks.
 	anyModeHooks []TickHook
 	// digest delivers a project's waiting digest before a routine that is a brief runs.
-	digest func(ctx context.Context, projectID domain.ProjectID, why string) error
+	digest       func(ctx context.Context, projectID domain.ProjectID, why string) error
+	replyCatchUp ReplyCatchUp
 }
 
 // AddTickHook runs hook on every V2 pass. Set it before Start.
@@ -90,6 +91,12 @@ func (h *HealthLoop) AddAnyModeTickHook(hook TickHook) {
 // SetDigestDelivery lets a routine marked deliversDigest send the waiting digest. Set it before Start.
 func (h *HealthLoop) SetDigestDelivery(deliver func(ctx context.Context, projectID domain.ProjectID, why string) error) {
 	h.digest = deliver
+}
+
+// SetReplyCatchUp runs catchUp before a pass fires any follow-up, and holds those with the user while it fails.
+// Set it before Start.
+func (h *HealthLoop) SetReplyCatchUp(catchUp ReplyCatchUp) {
+	h.replyCatchUp = catchUp
 }
 
 // NewHealthLoop constructs a HealthLoop. now defaults to time.Now; logger to slog.Default.
@@ -167,6 +174,8 @@ type tickState struct {
 	// skip holds projects the regular checks leave alone this tick: paused, or given their unpause wake.
 	skip map[domain.ProjectID]bool
 	runs map[string]domain.OrchestratorRoutineRun
+	// holdUser leaves follow-ups with the user alone: whether they have replied could not be read.
+	holdUser bool
 }
 
 func (t *tickState) project(id domain.ProjectID) (domain.ProjectRecord, bool) {
@@ -218,13 +227,19 @@ func (h *HealthLoop) Tick(ctx context.Context) error {
 		h.wasPaused[id] = true
 		t.skip[id] = true
 	}
+	// A reply already in the chat counts before anything fires a follow-up waiting for it.
+	var catchUpErr error
+	if h.replyCatchUp != nil {
+		catchUpErr = h.replyCatchUp(ctx, "")
+		t.holdUser = catchUpErr != nil
+	}
 	silentErr := h.checkSilentStops(ctx, t)
 	unpauseErr := h.unpause(ctx, t)
 	keep := maps.Clone(t.skip)
 	for id := range h.wasPaused {
 		keep[id] = true
 	}
-	errs := []error{silentErr, unpauseErr, h.sweepRideAlong(ctx, keep, now), h.fireDeliveredPausedWatches(ctx, t), h.exhaustUserFollowUps(ctx, t), h.fireTimers(ctx, t), h.checkWorkersIdle(ctx, t), h.pushStaleDone(ctx, t), h.runRoutines(ctx, t), h.checkRoutineWorkers(ctx, t)}
+	errs := []error{catchUpErr, silentErr, unpauseErr, h.sweepRideAlong(ctx, keep, now), h.fireDeliveredPausedWatches(ctx, t), h.exhaustUserFollowUps(ctx, t), h.fireTimers(ctx, t), h.checkWorkersIdle(ctx, t), h.pushStaleDone(ctx, t), h.runRoutines(ctx, t), h.checkRoutineWorkers(ctx, t)}
 	for _, hook := range append(slices.Clip(h.hooks), h.anyModeHooks...) {
 		errs = append(errs, hook.HealthTick(ctx, projects, sessions, now))
 	}
@@ -268,6 +283,9 @@ func (h *HealthLoop) pushStaleDone(ctx context.Context, t *tickState) error {
 
 // exhaustUserFollowUps moves each nudge that has used its attempts to the digest instead of waking again.
 func (h *HealthLoop) exhaustUserFollowUps(ctx context.Context, t *tickState) error {
+	if t.holdUser {
+		return nil
+	}
 	open, err := h.store.ListOpenUserFollowUps(ctx)
 	if err != nil {
 		return err
@@ -507,7 +525,7 @@ func (h *HealthLoop) fireTimers(ctx context.Context, t *tickState) error {
 	fired := map[domain.ProjectID]bool{}
 	var errs []error
 	for _, f := range due {
-		if !t.orchestrated[f.ProjectID] || t.skip[f.ProjectID] || fired[f.ProjectID] ||
+		if !t.orchestrated[f.ProjectID] || t.skip[f.ProjectID] || fired[f.ProjectID] || (t.holdUser && f.ForUser()) ||
 			(!t.inTurn[f.ProjectID] && f.DueAt.Add(domain.WakeGatherWindow).After(t.now)) {
 			continue
 		}

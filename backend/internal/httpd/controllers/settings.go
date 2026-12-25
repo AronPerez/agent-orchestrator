@@ -561,6 +561,7 @@ func (c *SettingsController) response(snapshot settingssvc.Snapshot) SettingsRes
 		ArchiveOnMerge:       snapshot.ArchiveOnMerge,
 		CloudControlPlaneURL: offering.CloudControlPlaneURL,
 		TrackerIntakeEnabled: offering.TrackerIntakeEnabled,
+		WorkerStartsSetting:  true,
 	}
 }
 

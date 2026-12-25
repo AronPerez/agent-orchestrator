@@ -4875,6 +4875,8 @@
 	"settings.project.autoReviewToggle": "Auto review PRs",
 	"settings.project.workersRequestReviewDescription": "When enabled, new workers start an Orchestrator review of their own PR once it is ready, and again after each fix. When disabled, workers ask before starting one.",
 	"settings.project.workersRequestReviewToggle": "Workers request a built-in review",
+	"settings.project.workerStartsDescription": "キューとワーカーのスケジュール（あなたのものを含む）も変更できるようになります。",
+	"settings.project.workerStartsToggle": "ワーカーがワーカーを開始できる",
 	"settings.project.browser": "ブラウザー",
 	"settings.project.browserStartDefault": "既定のプロファイル",
 	"settings.project.browserStartDescription": "一時ブラウザーはサインアウトした状態で、保存済みの Cookie やサインインなしで開始し、セッション終了時に消去されます。新しいブラウザーに適用され、すでに開いているブラウザーはプロファイルを維持します。",

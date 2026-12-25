@@ -220,6 +220,36 @@ func (s *Store) RearmOrchestratorFollowUp(ctx context.Context, id string, dueAt 
 	return n > 0, nil
 }
 
+// ArmOrchestratorFollowUp fires a watch on the user that has not fired yet; false when it had, or is not open.
+func (s *Store) ArmOrchestratorFollowUp(ctx context.Context, id string, dueAt time.Time) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	n, err := s.qw.ArmOrchestratorFollowUp(ctx, gen.ArmOrchestratorFollowUpParams{DueAt: nullTime(dueAt.UTC()), ID: id})
+	if err != nil {
+		return false, errors.Errorf("arm follow-up %s: %w", id, err)
+	}
+	return n > 0, nil
+}
+
+// LatestUserReplyAt is when the person last sent the project's orchestrator something that reached it: a message,
+// or a decision answer or dismissal. False when they never have.
+func (s *Store) LatestUserReplyAt(ctx context.Context, projectID domain.ProjectID) (time.Time, bool, error) {
+	var latest time.Time
+	for _, read := range []func(context.Context, *domain.ProjectID) (time.Time, error){s.qr.GetLatestUserReplyMessage, s.qr.GetLatestUserReplySteer} {
+		at, err := read(ctx, optionalProjectID(projectID))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return time.Time{}, false, errors.Errorf("latest reply in %s: %w", projectID, err)
+		}
+		if at.After(latest) {
+			latest = at
+		}
+	}
+	return latest, !latest.IsZero(), nil
+}
+
 // CloseOrchestratorFollowUpAttempt counts a final nudge and closes the follow-up in one step.
 func (s *Store) CloseOrchestratorFollowUpAttempt(ctx context.Context, id string, status domain.FollowUpStatus, at time.Time) (bool, error) {
 	s.writeMu.Lock()
