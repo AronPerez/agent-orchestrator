@@ -639,7 +639,10 @@ describe("ProjectSettingsForm", () => {
 
 		await screen.findByRole("button", { name: "Edit Name" });
 		expect(await screen.findByRole("button", { name: "Add repo" })).toBeInTheDocument();
-		expect(sectionTitles()).toEqual(["Orchestrator", "Project details", "Repositories", "Repos", "Issues", "Chat", "Worktrees", "Browser"]);
+		expect(sectionTitles()).toEqual(["Orchestrator", "Project details", undefined, "Repositories", "Repos", "Issues", "Chat", "Worktrees", "Browser"]);
+		const objective = document.querySelectorAll("#project-settings-form section")[2]!;
+		expect(within(objective as HTMLElement).getByText("Objective", { exact: true })).toBeInTheDocument();
+		expect(within(objective as HTMLElement).getByRole("button", { name: "Set objective" })).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Edit Name" })).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Edit Project name" })).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Edit Default branch" })).toBeInTheDocument();

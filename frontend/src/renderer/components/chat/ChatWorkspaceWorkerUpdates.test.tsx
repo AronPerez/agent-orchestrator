@@ -1595,7 +1595,7 @@ describe("messages an outside tool relayed", () => {
 	it("draws one AO stored as the human's the same way, instead of as the user's bubble", () => {
 		renderOrchestrator([{ ...automation("t1", 1, `[via Grok Bot] ${ask}`), origin: "human" }, reply("t1", 2, "Two PRs merged.")]);
 
-		expect(screen.getByTestId("agent-message")).toHaveTextContent(new RegExp(`^Grok Bot.*${ask}`));
+		expect(screen.getByTestId("agent-message")).toHaveTextContent(`Grok Bot${ask}`);
 	});
 
 	it("draws a steer it sent into a running turn the same way", () => {
@@ -1609,7 +1609,7 @@ describe("messages an outside tool relayed", () => {
 			reply("t1", 2, "Stopped."),
 		]);
 
-		expect(screen.getByTestId("agent-message")).toHaveTextContent(/^Grok Bot.*Stop that\.$/);
+		expect(screen.getByTestId("agent-message")).toHaveTextContent("Grok BotStop that.");
 	});
 
 	it("keeps the image on a steer it sent", () => {
@@ -1622,7 +1622,7 @@ describe("messages an outside tool relayed", () => {
 			reply("t1", 2, "Looked."),
 		]);
 
-		expect(screen.getByTestId("agent-message")).toHaveTextContent(/^Grok Bot.*Look at this\.$/);
+		expect(screen.getByTestId("agent-message")).toHaveTextContent("Grok BotLook at this.");
 		expect(screen.getByAltText("Steered attachment 1")).toBeInTheDocument();
 	});
 
@@ -1636,14 +1636,14 @@ describe("messages an outside tool relayed", () => {
 			reply("t1", 2, "Compacted."),
 		]);
 
-		expect(screen.getByTestId("agent-message")).toHaveTextContent(/^Grok Bot.*\/compact$/);
+		expect(screen.getByTestId("agent-message")).toHaveTextContent("Grok Bot/compact");
 	});
 
 	it("names an agent ao send noted by its harness id, with that agent's logo", () => {
 		renderOrchestrator([automation("t1", 1, "[via codex on Air] Ship it."), reply("t1", 2, "Shipped.")]);
 
 		const message = screen.getByTestId("agent-message");
-		expect(message).toHaveTextContent(/^Codex on Air.*Ship it\.$/);
+		expect(message).toHaveTextContent("Codex on AirShip it.");
 		expect(message.querySelector("img")).not.toBeNull();
 	});
 
@@ -1656,8 +1656,8 @@ describe("messages an outside tool relayed", () => {
 		]);
 
 		const [named, slash] = screen.getAllByTestId("agent-message");
-		expect(named).toHaveTextContent(/^Claude Code on mac-pro.*Ship it\.$/);
-		expect(slash).toHaveTextContent(/^Terminal on mac-pro.*\/compact$/);
+		expect(named).toHaveTextContent("Claude Code on mac-proShip it.");
+		expect(slash).toHaveTextContent("Terminal on mac-pro/compact");
 		expect(slash!.querySelector("img")).toBeNull();
 	});
 

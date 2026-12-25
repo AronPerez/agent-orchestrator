@@ -60,7 +60,7 @@ function conversationBody(body: Record<string, unknown> = {}) {
 
 afterEach(async () => {
 	setChatDraftBoundary(sessionUiKey("session-1", "box-a"), "queued-edit", undefined);
-	useUiStore.setState({ inspectorSessions: {} });
+	useUiStore.setState({ developerMode: false, prView: false, inspectorSessions: {} });
 	await disconnectHost("box-a");
 	await disconnectHost("box-b");
 	vi.unstubAllGlobals();
@@ -781,6 +781,7 @@ it("resolves an approval and interrupts Box B despite equal IDs on Box A and loc
 });
 
 it("shows a normal inspector and reads its changed files from the remote host only", async () => {
+	useUiStore.setState({ developerMode: true, prView: true });
 	HTMLElement.prototype.scrollTo = vi.fn();
 	const requests: string[] = [];
 	localGet.mockReset();
@@ -1047,8 +1048,7 @@ it("opens a TUI host file in a shared center tab and renames on that host", asyn
 	await userEvent.click(screen.getByRole("button", { name: "Open inspector panel" }));
 	await userEvent.click(await screen.findByTestId("inspector-add-tab"));
 	await userEvent.click(await screen.findByTestId("inspector-launcher-item-files"));
-	await userEvent.click(await screen.findByRole("button", { name: "More actions" }));
-	await userEvent.click(await screen.findByRole("menuitem", { name: "Open full file" }));
+	await userEvent.click(await screen.findByRole("button", { name: "Open full file" }));
 	expect(screen.getByRole("tab", { name: "page.tsx" })).toHaveAttribute("aria-selected", "true");
 	expect(screen.getByTestId("session-file-workspace")).toBeInTheDocument();
 	await userEvent.click(screen.getByRole("tab", { name: /Worker · Codex/ }));

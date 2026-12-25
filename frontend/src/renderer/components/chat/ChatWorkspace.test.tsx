@@ -5268,7 +5268,7 @@ describe("ChatWorkspace timeline", () => {
 		render(<ChatWorkspace snapshot={chatFixture} />);
 
 		expect(screen.getByRole("log", { name: "Conversation" })).toHaveClass("select-text");
-		expect(screen.getByTestId("chat-timeline")).toHaveStyle({ contain: "layout paint" });
+		expect(screen.getByTestId("chat-timeline")).toHaveClass("contain-content");
 	});
 
 	it("routes rendered message links through the session link handler", async () => {

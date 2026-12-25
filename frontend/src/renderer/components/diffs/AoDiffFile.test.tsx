@@ -1,12 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as codeSelection from "./useCodeSelection";
 import { subscribeChatComposerReferences } from "../../lib/chat-context-bus";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileDetail } from "../../hooks/useSessionWorkspaceFiles";
 import type { FileAnnotationModel } from "../WorkspaceDiffView";
 import { AoDiffFile } from "./AoDiffFile";
+import { useUiStore } from "../../stores/ui-store";
+import { resetDiffViewOptionsForTests, setDiffViewOption } from "../../lib/diff-view-options";
 
 const { revisionMock, loader } = vi.hoisted(()=>({revisionMock:vi.fn(),loader:{current:undefined as undefined | ((metadata:never)=>Promise<unknown>)}}));
 vi.mock("../../hooks/useSessionWorkspaceFiles",async(importOriginal)=>({...await importOriginal<typeof import("../../hooks/useSessionWorkspaceFiles")>(),fetchWorkspaceFileRevision:revisionMock}));
@@ -17,9 +19,9 @@ vi.mock("@pierre/diffs", () => ({
 
 vi.mock("@pierre/diffs/react", () => ({
 	FileDiff: ({ options, renderGutterUtility }: {
-		options: { enableGutterUtility?: boolean; unsafeCSS?: string; loadDiffFiles?: (metadata:never)=>Promise<unknown> };
+		options: { enableGutterUtility?: boolean; unsafeCSS?: string; loadDiffFiles?: (metadata:never)=>Promise<unknown>; diffIndicators?: string; overflow?: string; lineDiffType?: string };
 		renderGutterUtility?: (getHoveredLine: () => { lineNumber: number; side: "additions" }) => ReactNode;
-	}) => {loader.current=options.loadDiffFiles;return <div data-gutter-enabled={String(Boolean(options.enableGutterUtility))} data-surface-css={options.unsafeCSS}>{renderGutterUtility?.(() => ({ lineNumber: 2, side: "additions" }))}</div>;},
+	}) => {loader.current=options.loadDiffFiles;return <div data-testid="file-diff" data-indicators={options.diffIndicators} data-overflow={options.overflow} data-words={options.lineDiffType} data-gutter-enabled={String(Boolean(options.enableGutterUtility))} data-surface-css={options.unsafeCSS}>{renderGutterUtility?.(() => ({ lineNumber: 2, side: "additions" }))}</div>;},
 }));
 
 function detail(): WorkspaceFileDetail {
@@ -55,6 +57,21 @@ function annotation(): FileAnnotationModel {
 }
 
 describe("AoDiffFile", () => {
+	it("keeps classic diff options until the PR view is enabled", () => {
+		resetDiffViewOptionsForTests();
+		useUiStore.setState({ developerMode: true, prView: false });
+		act(() => { setDiffViewOption("words", false); setDiffViewOption("wrap", false); });
+		try {
+			render(<QueryClientProvider client={new QueryClient()}><AoDiffFile annotation={annotation()} detail={detail()} fallback={null} onActiveSelectionChange={vi.fn()} sessionId="sess-1" split={false} /></QueryClientProvider>);
+			const diff = screen.getByTestId("file-diff");
+			expect([diff.dataset.indicators, diff.dataset.overflow, diff.dataset.words]).toEqual(["classic", "wrap", "word-alt"]);
+			act(() => useUiStore.setState({ prView: true }));
+			expect([diff.dataset.indicators, diff.dataset.overflow, diff.dataset.words]).toEqual(["bars", "scroll", "none"]);
+		} finally {
+			useUiStore.setState({ developerMode: false, prView: false });
+			resetDiffViewOptionsForTests();
+		}
+	});
 	it("captures a single PR commit with its original comparison identity", () => {
 		const accept=vi.fn(()=>true),remove=subscribeChatComposerReferences("sess-1",accept);
 		const hook=vi.spyOn(codeSelection,"useCodeSelection"),sha="a".repeat(40);
