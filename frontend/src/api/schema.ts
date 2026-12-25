@@ -49644,7 +49644,7 @@ export interface operations {
             query?: {
                 /** @description Only this project's. A calling session always gets its own project. */
                 projectId?: string;
-                /** @description Only those this session holds, asked for or was started from. */
+                /** @description Only those this session holds, was sent, asked for or was started from. */
                 sessionId?: string;
                 /** @description Only the goal sent with this client message id. */
                 clientMessageId?: string;
