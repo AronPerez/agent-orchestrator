@@ -744,7 +744,7 @@ describe("FleetTreeList", () => {
 		const statuses = ["needs_input", "mergeable", "pr_open", "working", "idle"] as const;
 		const view = render(
 			statuses.map((status) => worker(status, { status, parentSessionId: "lead" })),
-			[], "open", [], [orchestrator("lead", { displayName: "Orchestrator" })],
+			[], "open", [], [orchestrator("lead")],
 		);
 		const flat = (style: unknown): Record<string, unknown> => Object.assign({}, ...[style].flat(3).filter(Boolean));
 		const text = (value: string) => (node: ReactTestInstance) =>

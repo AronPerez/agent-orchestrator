@@ -439,15 +439,19 @@ test("closing the menu or search leaves the whole-fleet map where it was panned 
 
 	// A submenu, then out of it and out of the menu.
 	await page.keyboard.press("Shift+F10");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
 	await page.keyboard.press("ArrowDown");
+	await expect(menu.getByRole("menuitem", { name: /^Statuses/ })).toBeFocused();
 	await page.keyboard.press("ArrowRight");
 	await expect(page.getByRole("menuitemradio", { name: /^All/ })).toBeFocused();
 	await page.keyboard.press("Escape");
 	await expect(menu).toHaveCount(0);
+	await expect(first).toBeFocused();
 	expect(await panOf(tree)).toEqual(panned);
 
 	// Search opened and closed without typing.
 	await page.keyboard.press("Shift+F10");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
 	await page.keyboard.press("Enter");
 	const search = page.getByRole("searchbox", { name: "Search fleet" });
 	await expect(search).toBeFocused();
@@ -904,6 +908,8 @@ test("a card dragged right after a click moves without opening, and a double-cli
 	});
 	const fired = () => page.evaluate(() => (window as unknown as { firedClicks: string[] }).firedClicks);
 
+	// The map draws once at its origin before it frames the cards; a click sent to that first place misses.
+	await expect.poll(() => panOf(page.getByRole("tree", { name: "Session hierarchy" }))).not.toEqual({ x: "0px", y: "0px" });
 	const start = await top();
 	const box = (await card.boundingBox())!;
 	const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
