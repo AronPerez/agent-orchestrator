@@ -90,6 +90,7 @@ vi.mock("../lib/api-client", () => ({
 
 import { ProjectSettingsForm, projectSupportsWorkerContracts, type ProjectSettingsSaveState, type ProjectSettingsSection } from "./ProjectSettingsForm";
 import { workspaceQueryKey } from "../hooks/useWorkspaceQuery";
+import { projectQueryKey } from "../hooks/useProjectSettingsQuery";
 import type { WorkspaceSummary } from "../types/workspace";
 import { OrchestratorBusyError } from "../lib/apply-orchestrator-selection";
 
@@ -3393,6 +3394,119 @@ describe("ProjectSettingsForm in Orchestrator V2, the settings V1 has", () => {
 
 		expect(await beginEdit("Name")).toHaveValue("Nova");
 		expect(await beginEdit("Project name")).toHaveValue("recipes-app");
+	});
+
+	/** The form over one client and one stored project, so a test can change the mode under it. */
+	function openStoredForm(asOrchestrator: boolean, identity: Record<string, unknown> = {}) {
+		let stored = { ...savedProject(), identity: { ...savedProject().identity, ...identity } };
+		mockProject(stored);
+		patchMock.mockImplementation(async (_path: string, { body }: { body: { name: string } }) => {
+			stored = { ...stored, identity: { ...stored.identity, name: body.name, nameSet: true } };
+			mockProject(stored);
+			return { data: { project: {} }, error: undefined };
+		});
+		// A name the user did not choose follows the project's, and a save's reply carries no identity.
+		putMock.mockImplementation(async (_path: string, { body }: { body: { displayName: string; config: typeof stored.config } }) => {
+			const derived = stored.identity.nameSet ? stored.identity : { ...stored.identity, name: body.displayName };
+			stored = { ...stored, name: body.displayName, identity: derived, config: body.config };
+			mockProject(stored);
+			return { data: { project: { ...stored, identity: undefined } }, error: undefined };
+		});
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+		const page = (next: boolean, modeLoading: boolean) => (
+			<QueryClientProvider client={queryClient}>
+				<ProjectSettingsForm projectId="shop" section="general" asOrchestrator={next} modeLoading={modeLoading} />
+			</QueryClientProvider>
+		);
+		const view = render(page(asOrchestrator, false));
+		return {
+			setMode: (next: boolean, modeLoading = false) => view.rerender(<TooltipProvider>{page(next, modeLoading)}</TooltipProvider>),
+			/** The orchestrator's model changed somewhere else, such as in its chat. */
+			arriveModel: (model: string) => {
+				stored = { ...stored, config: { ...stored.config, orchestrator: { ...stored.config.orchestrator, agentConfig: { model } } } };
+				queryClient.setQueryData(projectQueryKey("shop"), stored);
+			},
+		};
+	}
+
+	/** Longer than the autosave delay, so a save that should not happen has had its chance. */
+	const autosaveWindow = () => act(() => new Promise((resolve) => setTimeout(resolve, 750)));
+
+	it("keeps an unsaved project name on the project when the mode becomes V2", async () => {
+		const { setMode } = openStoredForm(false);
+		await retype("Project name", "Recipes 2");
+
+		setMode(true);
+
+		expect(screen.getByLabelText("Project name")).toHaveValue("Recipes 2");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		expect(putMock.mock.calls[0][1].body.displayName).toBe("Recipes 2");
+		expect(await beginEdit("Name")).toHaveValue("Nova");
+		expect(await beginEdit("Project name")).toHaveValue("Recipes 2");
+		await autosaveWindow();
+		expect(patchMock).not.toHaveBeenCalled();
+		expect(putMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps an unsaved orchestrator name on the orchestrator when the mode becomes V1", async () => {
+		const { setMode } = openStoredForm(true);
+		await retype("Name", "Atlas");
+
+		setMode(false);
+
+		expect(screen.getByLabelText("Name")).toHaveValue("Atlas");
+		await waitFor(() => expect(screen.queryByLabelText("Name")).not.toBeInTheDocument(), { timeout: 3000 });
+		expect(patchMock).toHaveBeenCalledWith("/api/v1/projects/{id}/identity", { params: { path: { id: "shop" } }, body: { name: "Atlas" } });
+		expect(await beginEdit("Project name")).toHaveValue("recipes-app");
+		await autosaveWindow();
+		expect(putMock).toHaveBeenCalledTimes(1);
+		expect(putMock.mock.calls[0][1].body.displayName).toBe("recipes-app");
+	});
+
+	it("keeps an open form while the mode loads again", async () => {
+		const { setMode } = openStoredForm(false);
+		await retype("Project name", "Recipes 2");
+
+		setMode(false, true);
+
+		expect(screen.getByLabelText("Project name")).toHaveValue("Recipes 2");
+		expect(screen.queryByText("Loading project settings…")).not.toBeInTheDocument();
+	});
+
+	it("shows the orchestrator's derived name after a project rename, and chooses none", async () => {
+		openStoredForm(true, { name: "recipes-app", nameSet: false });
+		await retype("Project name", "storefront{Enter}");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+
+		const name = await beginEdit("Name");
+		await waitFor(() => expect(name).toHaveValue("storefront"));
+		await userEvent.click(screen.getByRole("switch", { name: "Show background updates" }));
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(2));
+		expect(putMock.mock.calls[1][1].body.displayName).toBe("storefront");
+		expect(patchMock).not.toHaveBeenCalled();
+	});
+
+	it("chooses no orchestrator name when the chat's model changes while a project rename saves", async () => {
+		const { arriveModel } = openStoredForm(true, { name: "recipes-app", nameSet: false });
+		const stored = putMock.getMockImplementation()!;
+		let finish = () => {};
+		const held = new Promise<void>((resolve) => { finish = resolve; });
+		putMock.mockImplementationOnce(async (...args) => {
+			await held;
+			return stored(...args);
+		});
+		await retype("Project name", "storefront{Enter}");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		act(() => arriveModel("newer-model"));
+		// The query tells the form on its next timer; the save must still be in flight then.
+		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+		finish();
+
+		const name = await beginEdit("Name");
+		await waitFor(() => expect(name).toHaveValue("storefront"));
+		await autosaveWindow();
+		expect(patchMock).not.toHaveBeenCalled();
 	});
 
 	it("switching Orchestrator V2 on and off saves no project setting", async () => {

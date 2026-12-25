@@ -492,6 +492,29 @@ describe("Cloud project settings", () => {
 		expect(screen.getByRole("button", { name: "Edit Worker prefix" })).toBeInTheDocument();
 	});
 
+	it("shows a V2 orchestrator's derived name after a project rename, and chooses none", async () => {
+		project.identity = { name: "Cloud project", color: "blue", objective: "" } as CloudCpProject["identity"];
+		mocks.workspaces = [{ id: "project", cloudOrgId: "org" }];
+		const patch = mocks.patch.getMockImplementation()!;
+		mocks.patch.mockImplementation(async (...args) => {
+			await patch(...args);
+			project = { ...project, identity: { ...project.identity!, name: project.displayName } };
+			return { project };
+		});
+		mount("general", vi.fn(), true);
+		await userEvent.click(await screen.findByRole("button", { name: "Edit Project name" }));
+		const projectName = screen.getByRole("textbox", { name: "Project name" });
+		await userEvent.clear(projectName);
+		await userEvent.type(projectName, "Recipes{Enter}");
+		await waitFor(() => expect(mocks.patch).toHaveBeenCalled());
+
+		await userEvent.click(screen.getByRole("switch", { name: "Show background updates" }));
+		await waitFor(() => expect(mocks.patch).toHaveBeenLastCalledWith("org", "project", { config: { digest: { enabled: true } } }));
+		expect(mocks.identity).not.toHaveBeenCalled();
+		await userEvent.click(screen.getByRole("button", { name: "Edit Name" }));
+		expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Recipes");
+	});
+
 	it("shows a V2 orchestrator's new name even when the rest of the save fails", async () => {
 		project.identity = { name: "Nova", color: "blue", objective: "" } as CloudCpProject["identity"];
 		mocks.identity.mockImplementation(async (_org: string, _id: string, { name }: { name: string }) => ({ project: { ...project, identity: { ...project.identity!, name } } }));

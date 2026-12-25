@@ -114,7 +114,7 @@ const roleFields: Record<ProjectSettingsRole, RoleFields> = {
 
 // Both persistence adapters render this page. Drafts, validation, autosave and
 // common controls live here so a UI change applies to local and Cloud projects.
-export function ProjectSettingsEditor({ onReload, initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, defaultPermissions, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, saveUnchanged = false, disabled = false, generalExtra, orchestratorExtra, repositories, intakeWarning, decisionKinds, supportsExplicitReserved, refreshOrchestratorDefaults = false }: {
+export function ProjectSettingsEditor({ onReload, initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, defaultPermissions, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, onUnsavedChange, saveUnchanged = false, disabled = false, generalExtra, orchestratorExtra, repositories, intakeWarning, decisionKinds, supportsExplicitReserved, refreshOrchestratorDefaults = false }: {
 	initialValues: ProjectSettingsDraft;
 	section: SettingsSection;
 	capabilities: Capabilities;
@@ -139,6 +139,8 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 	/** The saved baseline stays authoritative while project queries catch up. */
 	save: (values: ProjectSettingsDraft, baseline: ProjectSettingsDraft) => Promise<{ values?: ProjectSettingsDraft; replacementError?: string | null }>;
 	onSaveState?: (state: ProjectSettingsSaveState) => void;
+	/** Whether leaving this form would lose an edit: one not saved yet, or one being saved. */
+	onUnsavedChange?: (unsaved: boolean) => void;
 	onReload?: () => void;
 	saveUnchanged?: boolean;
 	/** Follow Chat choices without overwriting an edited orchestrator selection. */
@@ -194,8 +196,10 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 				: result.values ?? values;
 			saved.current = JSON.stringify(normalized);
 			failedKey.current = undefined;
-			setDraft((current) => {
-				if (JSON.stringify(current) === JSON.stringify(values)) return normalized;
+			setDraft((latestDraft) => {
+				if (JSON.stringify(latestDraft) === JSON.stringify(values)) return normalized;
+				// A name the save itself changed shows even when another field changed meanwhile.
+				const current = latestDraft.displayName === values.displayName ? { ...latestDraft, displayName: normalized.displayName } : latestDraft;
 				if (!newerRefresh && normalized.orchestratorAgent !== values.orchestratorAgent && current.orchestratorAgent === values.orchestratorAgent && current.orchestratorModel === values.orchestratorModel) {
 					return { ...current, orchestratorAgent: normalized.orchestratorAgent, orchestratorModel: normalized.orchestratorModel, orchestratorMode: normalized.orchestratorMode, orchestratorEffort: normalized.orchestratorEffort, orchestratorPermissions: normalized.orchestratorPermissions };
 				}
@@ -214,6 +218,10 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 		},
 	});
 	const dirty = JSON.stringify(draft) !== saved.current;
+	const unsaved = dirty || mutation.isPending;
+	useEffect(() => {
+		onUnsavedChange?.(unsaved);
+	}, [onUnsavedChange, unsaved]);
 	const savedValues = JSON.parse(saved.current) as ProjectSettingsDraft;
 	const failed = failedKey.current;
 	const failedDraft = failed !== undefined && failed.draft === JSON.stringify(draft) &&

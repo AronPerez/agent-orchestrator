@@ -118,6 +118,8 @@ function CloudSettingsAdapter({ project, section, onSaveState, asOrchestrator }:
 		}
 		if (updated) {
 			saved.current = cloudProjectSettingsDraft(updated);
+			// A name nobody chose follows the project's.
+			savedName.current = updated.identity?.name ?? savedName.current;
 			publish(updated);
 		}
 		return { values: editorDraft(saved.current) };
