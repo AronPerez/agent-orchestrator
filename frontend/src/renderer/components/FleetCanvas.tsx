@@ -343,6 +343,10 @@ export function FleetCanvas({
 		keepsView.current = false;
 	});
 	useEffect(() => {
+		// The details panel can step to another card while it holds the keyboard, which then returns to that card.
+		if (selectedKey) setFocusedKey(selectedKey);
+	}, [selectedKey]);
+	useEffect(() => {
 		if (selectedKey) follow(selectedKey);
 		else if (view.current === "fit") fit();
 		else if (view.current !== "free") {

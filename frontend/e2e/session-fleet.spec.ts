@@ -337,6 +337,50 @@ test("Fleet steps between results and returns the keyboard to a visible card, wi
 	await expect(worker(5)).toBeInViewport({ ratio: 1 });
 });
 
+for (const view of ["map", "status list"] as const) {
+	test(`Shift+Tab after Next result returns to the selected worker on the ${view} @T0`, async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+		await installFakeAgent(page, {
+			workers: [
+				{ id: "asking-lead", title: "Asking lead", parentSessionId: "fake-proj-orchestrator" },
+				...waitingWorkers.map((worker) => ({ ...worker, parentSessionId: "asking-lead" })),
+			],
+		});
+		await page.goto("/#/fleet");
+		const tree = page.getByRole("tree", { name: "Session hierarchy" });
+		const menu = page.getByRole("menu", { name: "Fleet options" });
+		const panel = page.getByRole("complementary", { name: "Session details" });
+		const next = panel.getByRole("button", { name: "Next result" });
+		const choose = async (submenu: RegExp, name: RegExp | string) => {
+			await tree.click({ button: "right", position: { x: 4, y: 4 } });
+			await menu.getByRole("menuitem", { name: submenu }).click();
+			await page.getByRole("menuitemradio", { name }).click();
+			await expect(menu).toHaveCount(0);
+		};
+		await choose(/^Statuses/, /^Needs you/);
+		await tree.getByRole("treeitem", { name: /^Asking worker 1,/ }).click();
+		await panel.getByRole("button", { name: "Focus team" }).click();
+		if (view === "status list") await choose(/^Group sessions/, "By status");
+		// Far enough that the first worker is out of view.
+		for (let step = 0; step < 50; step += 1) await next.click();
+
+		const title = (await panel.getByRole("heading", { level: 2 }).textContent())!;
+		expect(title).not.toBe("Asking worker 1");
+		const card = view === "map"
+			? tree.getByRole("treeitem", { name: new RegExp(`^${title},`) })
+			: page.getByRole("button", { name: new RegExp(`^${title}\\b`) });
+		await expect(card).toBeInViewport({ ratio: 0.999 });
+		const before = await card.boundingBox();
+		// Back past the panel's other buttons and the map's zoom controls.
+		const inView = () => page.evaluate(() => !document.activeElement?.closest("aside") && !document.activeElement?.matches(".fleet-canvas button"));
+		do await page.keyboard.press("Shift+Tab"); while (!(await inView()));
+		await expect(card).toBeFocused();
+		await expect(panel.getByRole("heading", { level: 2, name: title })).toBeVisible();
+		expect(await card.boundingBox()).toEqual(before);
+	});
+}
+
 test("details over a narrow map hold the keyboard until they close or the map is uncovered @T0", async ({ page }, testInfo) => {
 	await page.setViewportSize({ width: 960, height: 720 });
 	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
