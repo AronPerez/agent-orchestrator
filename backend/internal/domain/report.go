@@ -363,6 +363,12 @@ type ReportRecord struct {
 	WakeKey string
 }
 
+// StallReportIDPrefix starts the ID of the alert the worker contract files for a worker that stayed idle after its nudge.
+const StallReportIDPrefix = "rpt_contract_"
+
+// IsStallAlert reports such an alert, which carries a message and no state.
+func (r ReportRecord) IsStallAlert() bool { return strings.HasPrefix(r.ID, StallReportIDPrefix) }
+
 // WaitingUntil is when a waiting report expected its wait to end, or zero when it named no duration.
 func (r ReportRecord) WaitingUntil() time.Time {
 	if r.State != ReportWaiting {

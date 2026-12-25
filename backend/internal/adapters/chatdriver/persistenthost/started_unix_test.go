@@ -705,23 +705,31 @@ func TestArchiveTakesOnlyTheUsersOwnSystemdForALostParent(t *testing.T) {
 // One folder lookup that hangs leaves that program, not the others.
 func TestArchiveLeavesOnlyTheProgramWhoseFolderIsSlowToRead(t *testing.T) {
 	lab := newStartedLab(t, idleAgent(), false)
-	lab.detach(program("slow", thisChat))
 	lab.detach(program("server", thisChat))
-	slow, read := lab.pid("slow"), lab.ops.workingDir
+	lab.detach(program("watcher", thisChat))
+	// Whichever folder is read first hangs, so the other is always read after it.
+	// Both are answered here: a real read on a busy machine can take longer than
+	// the short budget below.
+	hung := 0
 	lab.ops.workingDir = func(ctx context.Context, pid int) (string, error) {
-		if pid == slow {
+		if hung == 0 {
+			hung = pid
 			<-ctx.Done()
 			return "", ctx.Err()
 		}
-		return read(ctx, pid)
+		return lab.chat.Folder, ctx.Err()
 	}
 	lab.ops.folderBudget = 100 * time.Millisecond
 
 	left := lab.archive()
 
-	lab.requireEnded("server")
-	lab.requireLeft("slow")
-	if !lab.named(left, "slow") {
+	slow, other := "server", "watcher"
+	if hung == lab.pid(other) {
+		slow, other = other, slow
+	}
+	lab.requireEnded(other)
+	lab.requireLeft(slow)
+	if !lab.named(left, slow) {
 		t.Errorf("left = %v, want the slow one named", left)
 	}
 }
