@@ -546,6 +546,8 @@ type commandContext struct {
 	ledger                domain.StaffingReader
 	queue                 domain.QueuedWorkReader
 	noTaskRoute           bool
+	// routeErr is why the last task route read failed, if the host has one.
+	routeErr error
 }
 
 func shouldEmitCLIInvocation(cmd *cobra.Command) bool {

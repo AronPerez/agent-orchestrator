@@ -40,7 +40,7 @@ func (c *commandContext) addQueuedWork(ctx context.Context, sess taskSession, ev
 	}
 	tasks, hidden, err := c.readQueuedTasks(ctx, eval.turns)
 	if err != nil {
-		return fmt.Errorf("read the backlog: %w", err)
+		return err
 	}
 	for _, task := range tasks {
 		current := slices.Contains(eval.current, task.OriginTurnID)
@@ -91,12 +91,18 @@ func (c *commandContext) readQueuedTasks(ctx context.Context, turns []string) (t
 		if err := c.getJSON(ctx, "backlog?"+query.Encode(), &page); err != nil {
 			switch {
 			case c.queue != nil && refusedByCatalog(err):
-				tasks, err = c.serviceQueuedTasks(ctx, turns)
+				if tasks, err = c.serviceQueuedTasks(ctx, turns); err != nil {
+					err = fmt.Errorf("read the backlog: %w", err)
+				}
 				return tasks, true, err
-			case hostLacksBacklog(err):
+			case c.routeErr != nil && refusedByCatalog(err):
+				// The service was asked first and failed, so this refusal
+				// says nothing about the queue.
+				return nil, false, c.routeErr
+			case hostLacksRoute(err):
 				return nil, false, nil
 			}
-			return nil, false, err
+			return nil, false, fmt.Errorf("read the backlog: %w", err)
 		}
 		// A host that ignores the filter returns other turns' tasks, so stop paging it.
 		unfiltered := false
@@ -144,7 +150,8 @@ func refusedByCatalog(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.ErrorBody.Code == "GRANT_REFUSED" && apiErr.ErrorBody.Details["reason"] == access.ReasonCatalog
 }
 
-func hostLacksBacklog(err error) bool {
+// hostLacksRoute reports a host that does not serve the read to this caller.
+func hostLacksRoute(err error) bool {
 	var apiErr apiResponseError
 	if !errors.As(err, &apiErr) {
 		return false

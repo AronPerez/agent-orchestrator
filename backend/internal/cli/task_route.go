@@ -160,7 +160,11 @@ func (c *commandContext) observeTaskRoute(ctx context.Context, id taskID) (taskO
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.ErrorBody.Code == "ROUTE_NOT_FOUND" {
 		c.noTaskRoute = true
 	}
+	c.routeErr = nil
 	if err != nil {
+		if !hostLacksRoute(err) {
+			c.routeErr = err
+		}
 		return taskObservation{}, false
 	}
 	res := taskResult{Status: got.Status, TaskID: got.TaskID, SessionIDs: got.SessionIDs, Reason: got.Reason, Fix: got.Fix,

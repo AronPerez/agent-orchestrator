@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -399,5 +400,35 @@ func TestTaskStatusForARealTokenCountsAQueuedWorker(t *testing.T) {
 			t.Fatalf("task %s = %+v, %v (%s), want running while a worker is queued", verb, got, err, errOut)
 		}
 		requireStatusOnly(t, out)
+	}
+}
+
+// When the service cannot read for a token caller, the command must not fall
+// back to its own refused read and call the queue empty.
+func TestTaskStatusForATokenCallerIsNotDoneWhenTheServiceReadFails(t *testing.T) {
+	for name, fail := range map[string]func(*taskDaemon){
+		"queue": func(d *taskDaemon) {
+			d.queue = func(context.Context, []string) ([]domain.BacklogTask, error) {
+				return nil, errors.New("disk I/O error")
+			}
+		},
+		"decisions": func(d *taskDaemon) {
+			d.ledger = func(context.Context, []string, []string) ([]domain.StaffingCall, error) {
+				return nil, errors.New("disk I/O error")
+			}
+		},
+	} {
+		for _, verb := range [][]string{{"status"}, {"wait"}, {"wait", "--until", "done"}} {
+			t.Run(name+" "+strings.Join(verb, " "), func(t *testing.T) {
+				d := tokenGoalDaemon(t, goalQueueTask(domain.BacklogQueued, "repo", ""))
+				fail(d)
+				out, errOut, err := executeCLI(t, fakeClockDeps(), append(append([]string{"task"}, verb...), "repo-orch:t1", "--json")...)
+				got := taskJSON(t, out)
+				if err == nil || got.Status == taskStatusDone || !strings.Contains(got.Reason, "disk I/O error") {
+					t.Fatalf("%v = %+v, %v (%s), want the failed read reported", verb, got, err, errOut)
+				}
+				requireStatusOnly(t, out)
+			})
+		}
 	}
 }
