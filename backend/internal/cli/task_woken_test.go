@@ -53,15 +53,18 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 		must(err)
 		return rec, conv
 	}
-	// turn is a message to a session whose turn has started.
-	turn := func(rec domain.SessionRecord, conv domain.ConversationRecord, id string) {
+	// turn is a message to a session whose turn has started, or its retry.
+	turn := func(rec domain.SessionRecord, conv domain.ConversationRecord, id string, retryOf ...string) {
 		t.Helper()
 		// The store takes a message with no controller only for a starting session.
 		_, err := store.SetSessionProvisionState(ctx, rec.ID, domain.SessionProvisionProvisioning, "", start)
 		must(err)
-		_, err = store.AppendUserMessage(ctx, conv.ID, rec.ID, "", domain.ConversationMessage{
-			ID: "message-" + id, Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: id,
-		}, id, start)
+		msg := domain.ConversationMessage{ID: "message-" + id, Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: id}
+		if len(retryOf) > 0 {
+			_, err = store.AppendRetryUserMessage(ctx, conv.ID, rec.ID, "", msg, id, retryOf[0], start)
+		} else {
+			_, err = store.AppendUserMessage(ctx, conv.ID, rec.ID, "", msg, id, start)
+		}
 		must(err)
 		_, err = store.SetSessionProvisionState(ctx, rec.ID, domain.SessionProvisionReady, "", start)
 		must(err)
@@ -202,13 +205,21 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	must(store.FailPendingInputs(ctx, bossConv.ID, start))
 	want("the question was withdrawn", taskStatusDone)
 
-	// A request a turn holds cannot outlive it, and nothing closes this one.
-	turn(boss, bossConv, "attempt")
-	ask(bossConv, "provider-attempt", domain.ActivityKindApproval, "approval-4")
-	must(store.SettleTurnByID(ctx, "attempt", domain.TurnStateFailed, "", start.Add(time.Minute)))
-	turn(boss, bossConv, "retry")
-	completed("retry")
-	want("a failed turn left an approval pending and its retry finished", taskStatusDone)
+	// A task's turn fails with an approval open, which nothing then closes, and
+	// its retry finishes the task.
+	turn(boss, bossConv, "second")
+	ask(bossConv, "provider-second", domain.ActivityKindApproval, "approval-4")
+	must(store.SettleTurnByID(ctx, "second", domain.TurnStateFailed, "", start.Add(time.Minute)))
+	turn(boss, bossConv, "second-again", "second")
+	completed("second-again")
+	out, _, err := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":second", "--json")
+	if got := taskJSON(t, out); got.Status != taskStatusDone || err != nil {
+		t.Errorf("a retried task with its failed attempt's approval pending: %s (%s), %v; want done", got.Status, got.Reason, err)
+	}
+	if pending, err := store.HasPendingConversationInteractions(ctx, bossConv.ID); err != nil || !pending {
+		t.Errorf("the failed attempt's approval is pending = %v, %v; want it still pending", pending, err)
+	}
+	want("an earlier task beside that stale approval", taskStatusDone)
 
 	act(boss, domain.ActivityActive, time.Second)
 	want("the orchestrator was woken", taskStatusRunning)
