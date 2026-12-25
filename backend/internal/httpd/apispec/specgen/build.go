@@ -200,6 +200,7 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersBackgroundTaskResponse":                    "BackgroundTaskResponse",
 	"ControllersTaskStatusResponse":                        "TaskStatusResponse",
 	"ControllersSwarmListResponse":                         "SwarmListResponse",
+	"ControllersSwarmResponse":                             "SwarmResponse",
 	"DomainSwarm":                                          "Swarm",
 	"DomainSwarmInexactReason":                             "SwarmInexactReason",
 	"DomainSwarmPullRequest":                               "SwarmPullRequest",
@@ -1587,6 +1588,16 @@ func swarmOperations() []operation {
 		resps: []respUnit{
 			{http.StatusOK, controllers.SwarmListResponse{}},
 			{http.StatusBadRequest, envelope.APIError{}},
+			{http.StatusInternalServerError, envelope.APIError{}},
+			{http.StatusNotImplemented, envelope.APIError{}},
+		},
+	}, {
+		method: http.MethodGet, path: "/api/v1/swarms/{swarmId}", id: "getSwarm", tag: "swarms",
+		summary:    "Read one goal sent to an orchestrator and the workers it started",
+		pathParams: []any{controllers.SwarmPathQuery{}},
+		resps: []respUnit{
+			{http.StatusOK, controllers.SwarmResponse{}},
+			{http.StatusNotFound, envelope.APIError{}},
 			{http.StatusInternalServerError, envelope.APIError{}},
 			{http.StatusNotImplemented, envelope.APIError{}},
 		},

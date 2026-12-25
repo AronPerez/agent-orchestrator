@@ -8380,6 +8380,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/swarms/{swarmId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one goal sent to an orchestrator and the workers it started */
+        get: operations["getSwarm"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/github-auth": {
         parameters: {
             query?: never;
@@ -16163,12 +16180,22 @@ export interface components {
         /** @enum {string} */
         SwarmInexactReason: "missing_counts" | "unrecorded_messages" | "other_work" | "subagents";
         SwarmListResponse: {
+            /** @description Resumes the list after this page; absent on the last one. */
+            nextCursor?: string;
             swarms: components["schemas"]["Swarm"][];
+            /**
+             * Format: int64
+             * @description Every match, whatever the page.
+             */
+            total: number;
         };
         SwarmPullRequest: {
             number?: number;
             title?: string;
             url: string;
+        };
+        SwarmResponse: {
+            swarm: components["schemas"]["Swarm"];
         };
         SwarmUsage: {
             cachedInputTokens?: null | number;
@@ -16184,6 +16211,11 @@ export interface components {
         SwarmWorker: {
             agent?: string;
             backlogTaskId?: string;
+            /**
+             * Format: date-time
+             * @description When its last turn ended. Absent for a worker still working, a reused worker and a terminal worker, whenever no turn end was recorded, and on records that ended before this was recorded.
+             */
+            endedAt?: null | string;
             /** @description Names of the files it registered. */
             files?: string[];
             name: string;
@@ -16199,6 +16231,11 @@ export interface components {
             reused?: boolean;
             /** @description Absent for a start that was refused. */
             sessionId?: string;
+            /**
+             * Format: date-time
+             * @description When its session was created. Absent for a reused worker, a refused start, a session deleted before it was read, and records that ended before this was recorded.
+             */
+            startedAt?: null | string;
             /** @description The worker that started it; absent when the goal's session did. */
             startedBySessionId?: string;
             /** @enum {string} */
@@ -49611,9 +49648,16 @@ export interface operations {
                 sessionId?: string;
                 /** @description Only the goal sent with this client message id. */
                 clientMessageId?: string;
-                state?: "open" | "done" | "failed" | "stopped";
+                /** @description active selects the open ones and those with a worker still working. */
+                state?: "open" | "done" | "failed" | "stopped" | "active";
+                /** @description Only those whose goal, answer, project name, worker name, file name or pull request title contains this text. Letter case is ignored for unaccented Latin letters only. */
+                q?: string;
+                /** @description Only the one that started this worker. A reused worker does not count. */
+                workerSessionId?: string;
                 /** @description At most this many, newest first. Default 50, at most 200. */
                 limit?: number;
+                /** @description The nextCursor of the page before, with the same filters. */
+                cursor?: string;
             };
             header?: never;
             path?: never;
@@ -49632,6 +49676,58 @@ export interface operations {
             };
             /** @description Bad Request */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getSwarm: {
+        parameters: {
+            query?: {
+                /** @description Read it only if it is this project's. A calling session always gets its own project. */
+                projectId?: string;
+            };
+            header?: never;
+            path: {
+                swarmId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SwarmResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

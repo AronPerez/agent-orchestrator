@@ -196,9 +196,9 @@ func (w *world) sweep() {
 
 func (w *world) swarms(filter domain.SwarmFilter) []domain.Swarm {
 	w.t.Helper()
-	got, err := w.svc.List(w.ctx, "", filter)
+	got, err := w.svc.List(w.ctx, "", filter, "")
 	w.must(err)
-	return got
+	return got.Swarms
 }
 
 func (w *world) only() domain.Swarm {
@@ -968,7 +968,8 @@ func TestASessionReadsOnlyItsOwnProject(t *testing.T) {
 
 	for caller, want := range map[domain.SessionID]int{boss: 1, outsider: 0, "no-such-session": 0} {
 		for _, project := range []domain.ProjectID{"", "shop"} {
-			got, err := w.svc.List(w.ctx, caller, domain.SwarmFilter{ProjectID: project})
+			page, err := w.svc.List(w.ctx, caller, domain.SwarmFilter{ProjectID: project}, "")
+			got := page.Swarms
 			w.must(err)
 			if len(got) != want || got == nil {
 				t.Fatalf("%s reading %q = %d swarms (%v), want %d", caller, project, len(got), got == nil, want)
