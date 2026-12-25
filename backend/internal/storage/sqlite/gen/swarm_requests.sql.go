@@ -212,7 +212,7 @@ func (q *Queries) ListUnsettledSwarmRequests(ctx context.Context) ([]SwarmReques
 const markSwarmTurnsStopped = `-- name: MarkSwarmTurnsStopped :many
 UPDATE conversation_turns
 SET stopped_at = ?1, stopped_by_session_id = ?2
-WHERE stopped_at IS NULL
+WHERE stopped_at IS NULL AND state IN ('queued', 'running')
   AND id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?3 AS TEXT)) AS j)
 RETURNING id
 `

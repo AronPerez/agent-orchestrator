@@ -506,6 +506,22 @@ func TestARefusedPressKeepsTheMarkOfAStopThatWorked(t *testing.T) {
 	}
 }
 
+// The refused removal of a goal that already ended must leave no mark behind.
+func TestCancellingAFailedQueuedGoalLeavesItFailed(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	w.settle("goal", domain.TurnStateFailed)
+	w.reader.goals[boss] = failed("goal", "boom", boss)
+
+	w.svc.Press(w.ctx, "", boss, swarm.Press{Turn: "goal"})()
+	w.sweep()
+	if got := w.only(); got.State != domain.SwarmFailed || got.StoppedBySessionID != "" || len(w.marked("goal")) != 0 {
+		t.Fatalf("record = %+v, marks = %v", got, w.marked("goal"))
+	}
+}
+
 // A chat Stop can keep queued work for the next agent, which then runs it.
 func TestAQueuedGoalThatStillRunsLosesTheStopMark(t *testing.T) {
 	w := newWorld(t)
@@ -875,6 +891,27 @@ func TestARetryDuringAReadIsNotOverwritten(t *testing.T) {
 	w.settle("goal", domain.TurnStateFailed)
 	w.reader.goals[boss] = failed("goal", "boom", boss)
 	w.reader.during = func() { w.retry(boss, "again", "goal") }
+	w.sweep()
+	w.reopened()
+}
+
+// The retried worker is one the same reading found, so nothing saved names it yet.
+func TestARetryOfANewlyFoundWorkerIsNotOverwritten(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	worker := w.session("shop", domain.KindWorker, "builder")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	w.work(worker, boss, "build")
+	w.settle("goal", domain.TurnStateCompleted)
+	w.settle("build", domain.TurnStateFailed)
+	w.reader.goals[boss] = failed("goal", "worker failed", boss, worker)
+	w.reader.workers[worker] = status("failed", "build", worker)
+	w.reader.during = func() {
+		w.retry(worker, "again", "build")
+		w.reader.goals[boss] = status("running", "goal", boss, worker)
+		w.reader.workers[worker] = status("running", "again", worker)
+	}
 	w.sweep()
 	w.reopened()
 }

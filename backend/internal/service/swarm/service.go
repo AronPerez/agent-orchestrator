@@ -25,6 +25,8 @@ const (
 // ErrSessionGone is what a Reader returns for a session that no longer exists.
 var ErrSessionGone = errors.New("the session no longer exists")
 
+var errNewWorkers = errors.New("workers kept appearing while the goal was read")
+
 // Reader reads a goal or one of its workers as `ao task status` does.
 type Reader interface {
 	Goal(ctx context.Context, session domain.SessionID, turn string) (domain.TaskStatus, error)
@@ -158,7 +160,11 @@ func (s *Service) update(ctx context.Context, swarm domain.Swarm) (readMark, err
 		return last, nil
 	}
 	mark := readMark{facts: facts, at: now}
-	if err = s.readAndSave(ctx, swarm, sessions); err != nil {
+	err = s.readAndSave(ctx, swarm, sessions)
+	if errors.Is(err, errNewWorkers) {
+		return readMark{}, nil // no mark, so the next sweep reads it again
+	}
+	if err != nil {
 		mark.failed = err.Error()
 		if mark.failed == last.failed {
 			err = nil
@@ -167,15 +173,30 @@ func (s *Service) update(ctx context.Context, swarm domain.Swarm) (readMark, err
 	return mark, err
 }
 
+// readAndSave saves a reading unless a retry may have overtaken it. A worker the
+// reading itself found has not had its retries counted, so it is read again.
 func (s *Service) readAndSave(ctx context.Context, swarm domain.Swarm, sessions []domain.SessionID) error {
-	retries, err := s.store.SwarmRetryCount(ctx, sessions)
-	if err != nil {
-		return err
+	for range 2 {
+		retries, err := s.store.SwarmRetryCount(ctx, sessions)
+		if err != nil {
+			return err
+		}
+		reading := swarm
+		reading.Workers = slices.Clone(swarm.Workers)
+		if err := s.read(ctx, &reading); err != nil {
+			return err
+		}
+		counted := len(sessions)
+		for _, worker := range reading.Workers {
+			if !worker.Reused && worker.SessionID != "" && !slices.Contains(sessions, worker.SessionID) {
+				sessions = append(sessions, worker.SessionID)
+			}
+		}
+		if len(sessions) == counted {
+			return s.store.SaveSwarm(ctx, reading, sessions, retries)
+		}
 	}
-	if err := s.read(ctx, &swarm); err != nil {
-		return err
-	}
-	return s.store.SaveSwarm(ctx, swarm, sessions, retries)
+	return errNewWorkers
 }
 
 // goalRead is one reading of a goal, shared by the steps that record it.

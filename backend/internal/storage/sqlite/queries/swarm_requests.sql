@@ -55,7 +55,7 @@ WHERE handled_by_session_id = sqlc.arg(session_id) AND handled_by_review_id IS N
 -- name: MarkSwarmTurnsStopped :many
 UPDATE conversation_turns
 SET stopped_at = sqlc.arg(stopped_at), stopped_by_session_id = sqlc.arg(stopped_by_session_id)
-WHERE stopped_at IS NULL
+WHERE stopped_at IS NULL AND state IN ('queued', 'running')
   AND id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j)
 RETURNING id;
 
