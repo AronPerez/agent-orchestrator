@@ -800,3 +800,40 @@ test("a placed card keeps its spot through arrival, layouts, filters and reload 
 	await expect(page.getByRole("menuitemradio", { name: "Left to right" })).toBeVisible();
 	await expect(page.getByRole("menuitemradio", { name: "My layout" })).toHaveCount(0);
 });
+
+test("a card dragged right after a click moves without opening, and a double-click still opens it @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	const under = { parentSessionId: "fake-proj-orchestrator" };
+	await installFakeAgent(page, { workers: [{ id: "store-214", title: "Confirm tax rounding", ...under }, { id: "store-216", title: "Fix checkout timeout", ...under }] });
+	await page.goto("/#/projects/fake-proj");
+	await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	const url = page.url();
+	const card = page.getByRole("tree", { name: "Session hierarchy" }).getByRole("treeitem", { name: /^Confirm tax rounding,/ });
+	const top = () => card.evaluate((element: HTMLElement) => parseFloat(element.style.top));
+	await expect(card).toBeVisible();
+	await page.evaluate(() => {
+		const fired: string[] = [];
+		Object.assign(window, { firedClicks: fired });
+		for (const type of ["click", "dblclick"]) window.addEventListener(type, (event) => fired.push(`${type} ${(event as MouseEvent).detail}`), true);
+	});
+	const fired = () => page.evaluate(() => (window as unknown as { firedClicks: string[] }).firedClicks);
+
+	const start = await top();
+	const box = (await card.boundingBox())!;
+	const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+	await page.mouse.click(x, y);
+	await expect(card).toHaveAttribute("aria-selected", "true");
+	await page.mouse.down({ clickCount: 2 });
+	await page.mouse.move(x, y + 90, { steps: 5 });
+	await page.mouse.up({ clickCount: 2 });
+	expect(await fired()).toEqual(["click 1", "click 2", "dblclick 2"]);
+	await expect(page).toHaveURL(url);
+	expect(await top()).toBe(start + 90);
+	await expect(card).toHaveAttribute("aria-selected", "true");
+
+	await card.click();
+	await expect(card).toHaveAttribute("aria-selected", "false");
+	await card.dblclick();
+	await expect(page).toHaveURL(/store-214/);
+});

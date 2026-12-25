@@ -1,6 +1,6 @@
 import { pointer, select } from "d3-selection";
 import { zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3-zoom";
-import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from "react";
+import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Maximize2, Minus, Plus } from "@/components/app-icons";
 import { fleetCanvasFootprints, layoutFleetCanvas, moveFleetCanvasBox, type FleetCanvasBox, type FleetCanvasConnector, type FleetCanvasDirection, type FleetCanvasHeading } from "../lib/fleet-canvas-layout";
@@ -404,6 +404,9 @@ export function FleetCanvas({
 		drag.current = undefined;
 		setCarried(undefined);
 	};
+	const stopClickOfDrag = (event: ReactMouseEvent<HTMLElement>) => {
+		if (clickEndsDrag.current && event.detail) event.stopPropagation();
+	};
 	const placeUnder = (event: PointerEvent<HTMLElement>, { grabbed, from }: { grabbed: Point; from: Point }): Point => {
 		const now = pointOnMap(event);
 		return { x: from.x + Math.round(now.x - grabbed.x), y: from.y + Math.round(now.y - grabbed.y) };
@@ -594,11 +597,8 @@ export function FleetCanvas({
 			data-tiles={transform.k < TILE_ZOOM ? "" : undefined}
 			data-zoom={transform.k.toFixed(3)}
 			onBlur={() => setHasFocus(false)}
-			onClickCapture={(event) => {
-				if (!clickEndsDrag.current || !event.detail) return;
-				clickEndsDrag.current = false;
-				event.stopPropagation();
-			}}
+			onClickCapture={stopClickOfDrag}
+			onDoubleClickCapture={stopClickOfDrag}
 			onFocus={() => {
 				framedKey.current = undefined;
 				setHasFocus(true);

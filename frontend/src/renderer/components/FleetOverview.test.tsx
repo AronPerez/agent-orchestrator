@@ -2840,6 +2840,98 @@ describe("placing cards by hand", () => {
 		expect(await offersUndo()).toBe(false);
 	});
 
+	it("gives a missing card its saved place back after a newcomer sat there through other moves and a reload", async () => {
+		const newcomer = worker("store-217", "Validate order totals", "needs_input");
+		const team = (...workers: WorkspaceSession[]) => <FleetOverview localWorkspaces={[workspace("storefront", "Storefront", [manager, ...workers])]} onOpen={vi.fn()} scope={scope} />;
+		const { rerender, unmount } = render(team(tax, timeout, retries));
+		drag("Check payment retries", 0, 60);
+		const place = at("Fix checkout timeout");
+
+		rerender(team(tax, newcomer, retries));
+		expect(at("Validate order totals")).toEqual(place);
+		nudge("Check payment retries", "ArrowDown");
+		nudge("Check payment retries", "ArrowDown");
+		expect(at("Validate order totals")).toEqual(place);
+
+		rerender(team(tax, timeout, newcomer, retries));
+		expect(at("Fix checkout timeout")).toEqual(place);
+		nudge("Check payment retries", "ArrowDown");
+		expect(at("Fix checkout timeout")).toEqual(place);
+		const mine = everywhere();
+		unmount();
+		render(team(tax, timeout, newcomer, retries));
+		await chooseLayout("My layout");
+		expect(everywhere()).toEqual(mine);
+	});
+
+	it("gives an undone newcomer no claim on a missing card's saved place", async () => {
+		const newcomer = worker("store-217", "Validate order totals", "needs_input");
+		const team = (...workers: WorkspaceSession[]) => <FleetOverview localWorkspaces={[workspace("storefront", "Storefront", [manager, ...workers])]} onOpen={vi.fn()} scope={scope} />;
+		const { rerender } = render(team(tax, timeout, retries));
+		drag("Check payment retries", 0, 60);
+		const place = at("Fix checkout timeout");
+		rerender(team(tax, newcomer, retries));
+		drag("Validate order totals", 0, 200);
+		await undo();
+		expect(at("Validate order totals")).toEqual(place);
+		rerender(team(tax, timeout, newcomer, retries));
+		expect(at("Fix checkout timeout")).toEqual(place);
+	});
+
+	it("keeps a folded team's saved places while a newcomer sits on one and other cards move", async () => {
+		const lead = (id: string, title: string) => worker(id, title);
+		const under = (parent: string, id: string, title: string) => session(id, title, "working", { parentSessionId: parent });
+		const teams = [manager, lead("tax-lead", "Tax lead"), under("tax-lead", "store-214", "Confirm tax rounding"), lead("retry-lead", "Retry lead"), under("retry-lead", "store-218", "Check payment retries")];
+		const newcomer = under("tax-lead", "store-400", "Validate order totals");
+		const fleet = (...extra: WorkspaceSession[]) => <FleetOverview localWorkspaces={[workspace("storefront", "Storefront", [...teams, ...extra])]} onOpen={vi.fn()} scope={scope} />;
+		const first = render(fleet());
+		drag("Confirm tax rounding", 0, 60);
+		await userEvent.click(within(card("Retry lead")).getByRole("button", { name: /^Collapse/ }));
+		first.rerender(fleet(newcomer));
+		const place = at("Validate order totals");
+		first.unmount();
+		writePositions(projectScope, new Map([...readPositions(projectScope), [keyOf("store-218"), place]]));
+
+		render(fleet(newcomer));
+		await chooseLayout("My layout");
+		expect(at("Validate order totals")).toEqual(place);
+		nudge("Confirm tax rounding", "ArrowDown");
+		nudge("Confirm tax rounding", "ArrowDown");
+		expect(at("Validate order totals")).toEqual(place);
+		await userEvent.click(within(card("Retry lead")).getByRole("button", { name: /^Expand/ }));
+		expect(at("Check payment retries")).toEqual(place);
+		nudge("Confirm tax rounding", "ArrowDown");
+		expect(readPositions(projectScope).get(keyOf("store-218"))).toEqual(place);
+	});
+
+	it("never opens a card dragged right after a click, and still opens it on a double-click", () => {
+		const onOpen = vi.fn();
+		render(<FleetOverview localWorkspaces={[storefront()]} onOpen={onOpen} scope={scope} />);
+		const start = at("Confirm tax rounding");
+		const tapped = card("Confirm tax rounding");
+		const tap = (detail: number) => {
+			press(tapped);
+			fireEvent.pointerUp(tapped, { pointerId: 1, ...pointer });
+			fireEvent.click(tapped, { detail });
+		};
+		tap(1);
+		expect(tapped).toHaveAttribute("aria-selected", "true");
+		press(tapped);
+		carry(tapped, 0, 60);
+		fireEvent.pointerUp(tapped, { pointerId: 1, ...pointer });
+		fireEvent.click(tapped, { detail: 2 });
+		fireEvent.doubleClick(tapped, { detail: 2 });
+		expect(at("Confirm tax rounding")).toEqual({ x: start.x, y: start.y + 60 });
+		expect(tapped).toHaveAttribute("aria-selected", "true");
+		expect(onOpen).not.toHaveBeenCalled();
+
+		tap(1);
+		expect(tapped).toHaveAttribute("aria-selected", "false");
+		tap(2);
+		fireEvent.doubleClick(tapped, { detail: 2 });
+		expect(onOpen).toHaveBeenCalledTimes(1);
+	});
+
 	it("keeps a move made while narrowed to that view, with its own undo", async () => {
 		render(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
 		drag("Check payment retries", 0, 60);

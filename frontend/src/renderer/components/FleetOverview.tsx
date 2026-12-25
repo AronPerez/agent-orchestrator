@@ -122,7 +122,7 @@ const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "
 const FLEET_COLLAPSE_STORAGE_KEY = "ao.fleet.branch-state.v1";
 const NO_KEYS: ReadonlySet<string> = new Set();
 
-type CardMove = { key: string; from?: Point };
+type CardMove = { key: string; from?: Point; outrankedBy: ReadonlySet<string> };
 type Arrangement = { positions: Positions; moves: readonly CardMove[] };
 type FleetLayout = FleetCanvasDirection | "mine";
 
@@ -1141,26 +1141,33 @@ export function FleetOverview({
 		say(saved ? message : t("fleet.moveNotSaved"), "mine");
 	};
 	const placedByHand = arrangement?.positions ?? new Map<string, Point>();
-	const withUndrawn = (drawn: Positions) => new Map([...[...placedByHand].filter(([key]) => !drawn.has(key)), ...drawn]);
+	const rankedPositions = (drawn: Positions, key: string, outrankedBy = NO_KEYS): Positions => {
+		const ranked = [...[...drawn.keys()].filter((placed) => !placedByHand.has(placed)), ...placedByHand.keys()].filter((placed) => placed !== key);
+		const above = ranked.findIndex((placed) => outrankedBy.has(placed));
+		ranked.splice(above < 0 ? ranked.length : above, 0, key);
+		return new Map(ranked.map((placed) => [placed, drawn.get(placed) ?? placedByHand.get(placed)!]));
+	};
 	const move = (key: string, to: Point) => {
 		const boxes = canvasRef.current?.footprints() ?? [];
 		const box = boxes.find((candidate) => candidate.key === key);
 		const moved = moveCard(boxes, key, to);
 		if (!box || !moved) return;
 		const from = box.parentKey && isFleetStackKey(box.parentKey) ? undefined : { x: box.x, y: box.y };
-		keepArrangement(withUndrawn(moved), [...(arrangement?.moves ?? []), { key, from }], t(isNarrowed ? "fleet.movedHere" : "fleet.moved"));
+		const saved = [...placedByHand.keys()];
+		const outrankedBy = new Set(saved.slice(saved.indexOf(key) + 1));
+		keepArrangement(rankedPositions(moved, key), [...(arrangement?.moves ?? []), { key, from, outrankedBy }], t(isNarrowed ? "fleet.movedHere" : "fleet.moved"));
 	};
 	const moves = arrangement?.moves ?? [];
 	const lastMove = moves.findLast((made) => unfoldedByKey.has(made.key));
-	const undoMove = ({ key, from }: CardMove) => {
+	const undoMove = ({ key, from, outrankedBy }: CardMove) => {
 		flushSync(() => setTemporaryOpenKeys(new Set([...temporaryOpenKeys, ...keysAbove(key)])));
 		canvasRef.current?.revealCard(key);
-		let positions = new Map(placedByHand);
+		let positions: Positions = new Map([...placedByHand].filter(([placed]) => placed !== key));
 		if (from) {
 			const restored = moveCard(canvasRef.current?.footprints() ?? [], key, from);
 			if (!restored) return say(t("fleet.undoBlocked"));
-			positions = withUndrawn(restored);
-		} else positions.delete(key);
+			positions = rankedPositions(restored, key, outrankedBy);
+		}
 		keepArrangement(positions, moves.filter((made) => made !== lastMove), t("fleet.undone"));
 	};
 	const noticeText = notice?.view === arrangementKey(layout) ? notice.text
