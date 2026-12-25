@@ -17,13 +17,14 @@ import { attachmentURL, labelInlineImages } from "../chat/messageAttachments";
 import { UnsentMessageStrip } from "../chat/UnsentMessageStrip";
 import { StartSwarmMenuItem } from "./StartSwarmMenuItem";
 import type { SwarmBox, SwarmCardView } from "./SwarmBoxContext";
-import { SwarmUsageLimit } from "./SwarmStrips";
+import { SwarmSuggestionNotice, SwarmUsageLimit } from "./SwarmStrips";
 import { SwarmWorkerRows } from "./SwarmWorkerRows";
 import {
-	checkSwarm, dropSwarmRequest, forgetSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, setSwarmOn, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
+	checkSwarm, dropSwarmRequest, forgetSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, setSwarmOn, setSwarmSuggestedFor, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
 	type ReadStagedFile, type SwarmFile, type SwarmRequest, type SwarmWorker,
 } from "./swarm-request";
 import { useSwarmAvailability } from "./useSwarmAvailability";
+import { armSuggestions, dismissSuggestionFailure, endSuggestions, useSuggestionStore } from "./worker-suggestions";
 
 const NO_WORKERS: SwarmWorker[] = [];
 const NO_SENT: SwarmRequest[] = [];
@@ -85,6 +86,9 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	});
 	/** Why the last send was refused; empty when no reason was given. */
 	const [error, setError] = useState<string>();
+	const suggestionFailure = useSuggestionStore((state) => state.failures[draftId]);
+	// A run belongs to the box and project that asked, and a turn-on to the box.
+	useEffect(() => () => endSuggestions(draftId), [draftId, hostId, projectId]);
 
 	/** A file read from the chat it is staged in. */
 	const readStaged: ReadStagedFile = async (sessionId, { path, name, mimeType }) => {
@@ -119,6 +123,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		}
 		const draft = readChatSessionDraft(draftScope).composer;
 		if (!draft.text.trim()) return;
+		endSuggestions(draftId);
 		setError(undefined);
 		const result = await startSwarm({
 			hostId,
@@ -127,6 +132,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 			confirm,
 			draftText: draft.text,
 			workers: useSwarmStore.getState().workers[draftId] ?? NO_WORKERS,
+			suggestedFor: useSwarmStore.getState().suggestedFor[draftId],
 			files: [
 				...draft.attachments.map(stagedFile),
 				...(heldAttachments ?? []).map((held): SwarmFile => ({ mimeType: held.mimeType, read: async () => held })),
@@ -141,6 +147,8 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 				// The box is an ordinary one again.
 				setSwarmOn(draftId, false);
 				setSwarmWorkers(draftId, []);
+				// The next swarm starts with no earlier suggestion.
+				setSwarmSuggestedFor(draftId, undefined);
 				return true;
 			},
 		});
@@ -158,6 +166,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 			if (!composerRef.current?.putBack?.(draftId, back.draftText, held ?? back.boxFiles.map(restoredFile))) return;
 			takenFiles.delete(requestKey);
 			setSwarmWorkers(draftId, [...back.workers, ...(useSwarmStore.getState().workers[draftId] ?? NO_WORKERS)]);
+			setSwarmSuggestedFor(draftId, back.suggestedFor);
 			setSwarmOn(draftId, true);
 			// A restart lost the files that had no saved copy.
 			const lost = back.unsavedFiles && !held;
@@ -196,10 +205,15 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 
 	const turnOff = useLatestCallback(() => {
 		setSwarmOn(draftId, false);
+		endSuggestions(draftId);
 		// A refusal belongs to the press that was turned down.
 		setError(undefined);
 	});
-	const toggle = useLatestCallback(() => (on ? turnOff() : setSwarmOn(draftId, true)));
+	const toggle = useLatestCallback(() => {
+		if (on) return turnOff();
+		setSwarmOn(draftId, true);
+		armSuggestions(draftId);
+	});
 	const dismissError = useLatestCallback(() => setError(undefined));
 	const retry = useLatestCallback(() => void retrySwarm(requestKey, orchestrator?.id, readStaged));
 	const discard = useLatestCallback(() => dropSwarmRequest(requestKey));
@@ -221,9 +235,10 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		() => (toggleRow ? <StartSwarmMenuItem on={on} disabled={waiting} reason={on ? undefined : terminalReason} onSelect={toggle} /> : undefined),
 		[toggleRow, on, waiting, terminalReason, toggle],
 	);
+	const limitedId = on && orchestrator?.lastTurnFailure?.usageLimited ? orchestrator.id : undefined;
 	const rows = useMemo(
-		() => <SwarmWorkerRows draftId={draftId} hostId={hostId} defaultAgent={defaultAgent || "codex"} onDone={focusGoal} />,
-		[draftId, hostId, defaultAgent, focusGoal],
+		() => <SwarmWorkerRows draftId={draftId} hostId={hostId} projectId={projectId} limited={Boolean(limitedId)} defaultAgent={defaultAgent || "codex"} onDone={focusGoal} />,
+		[draftId, hostId, projectId, limitedId, defaultAgent, focusGoal],
 	);
 
 	const unfinished = discarded ?? (request && !request.back ? request : undefined);
@@ -243,12 +258,17 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		return unfinished ? [...delivered, view(unfinished, status, droppable)] : delivered;
 	}, [sourceSessionId, sent, unfinished, status, droppable]);
 
-	const limitedId = on && orchestrator?.lastTurnFailure?.usageLimited ? orchestrator.id : undefined;
 	const limitedTurnId = orchestrator?.lastTurnFailure?.turnId;
 	const stripRequest = sourceSessionId ? undefined : unfinished;
 	const limit = useMemo(
 		() => (limitedId ? <SwarmUsageLimit orchestratorId={limitedId} turnId={limitedTurnId} hostId={hostId} /> : null),
 		[limitedId, limitedTurnId, hostId],
+	);
+	// The orchestrator's own limit says more, with its reset time.
+	const failureShown = on && !(limitedId && suggestionFailure?.code === "CHAT_USAGE_LIMITED") ? suggestionFailure : undefined;
+	const suggestionNotice = useMemo(
+		() => failureShown ? <SwarmSuggestionNotice failure={failureShown} hostId={hostId} onDismiss={() => dismissSuggestionFailure(draftId)} /> : null,
+		[failureShown, hostId, draftId],
 	);
 	const strip = useMemo(() => {
 		if (!stripRequest) return null;
@@ -275,10 +295,13 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	const refusal = on && error !== undefined ? error || t("chat.draft.prepareFailed") : undefined;
 	// A saved mode this box does not show, as in an ended chat. An ordinary send
 	// that takes the draft turns it off, or it would return over an empty box.
-	const dropUnshown = useMemo(() => (saved && !shown ? () => setSwarmOn(draftId, false) : undefined), [saved, shown, draftId]);
+	const dropUnshown = useMemo(() => (saved && !shown ? () => {
+		setSwarmOn(draftId, false);
+		endSuggestions(draftId);
+	} : undefined), [saved, shown, draftId]);
 	const box = useMemo<SwarmBox>(
-		() => ({ draftSessionId: draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, error: refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown }),
-		[draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown],
+		() => ({ draftSessionId: draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, error: refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown }),
+		[draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown],
 	);
 
 	return { box };

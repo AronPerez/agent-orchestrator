@@ -102,7 +102,7 @@ vi.mock("../../hooks/useAgentReadinessQuery", async (original) => ({
 	useAgentReadinessQuery: () => ({ data: undefined }),
 }));
 vi.mock("../../hooks/useProjectSettingsQuery", () => ({
-	useProjectSettingsQuery: () => ({ query: { data: h.config && { config: h.config }, isError: h.settingsFailed, refetch: h.readSettings }, hostConnected: true }),
+	useProjectSettingsQuery: () => ({ query: { data: h.config && { config: h.config, workerSuggestions: Boolean(h.daemon.suggestions) }, isError: h.settingsFailed, refetch: h.readSettings }, hostConnected: true }),
 }));
 
 const GOAL = "Fix long titles in the reading list.";
@@ -334,6 +334,16 @@ describe("Start swarm in a chat's + menu", () => {
 		expect(marker()).not.toBeInTheDocument();
 		expect(boxText()).toBe(GOAL);
 		expect(swarmSends(h.daemon)).toHaveLength(0);
+	});
+
+	it("fills the rows with suggested workers once the goal has stood for a moment", async () => {
+		h.daemon.suggestions = [{ agent: "claude-code", task: "Wrap long titles." }];
+		const { user } = renderChat();
+
+		await turnOn(user);
+
+		await waitFor(() => expect(taskBox(1)).toHaveValue("Wrap long titles."), { timeout: 3000 });
+		expect(posts()).toEqual([expect.objectContaining({ path: "/api/v1/projects/{id}/worker-suggestions", body: { goal: GOAL } })]);
 	});
 
 	it("turns Swarm off from the marker, keeping the text, and Send is a message again", async () => {

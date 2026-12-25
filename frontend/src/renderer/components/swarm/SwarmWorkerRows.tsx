@@ -5,13 +5,27 @@ import { Plus, X } from "../app-icons";
 import { RequiredAgentField } from "../CreateProjectAgentSheet";
 import { Button } from "../ui/button";
 import { setSwarmWorkers, useSwarmStore, type SwarmWorker } from "./swarm-request";
+import { SwarmSuggest } from "./SwarmSuggest";
 
 const NO_WORKERS: SwarmWorker[] = [];
 
+// A row keeps its key through its edits, so that rows a suggestion adds or takes
+// away never move the focus onto another one.
+const rowKeys = new WeakMap<SwarmWorker, number>();
+let rowCount = 0;
+function rowKey(worker: SwarmWorker) {
+	let key = rowKeys.get(worker);
+	if (key === undefined) rowKeys.set(worker, (key = ++rowCount));
+	return key;
+}
+
 /** The requested workers, under the goal: an agent and its task on each row. */
-export function SwarmWorkerRows({ draftId, hostId, defaultAgent, onDone }: {
+export function SwarmWorkerRows({ draftId, hostId, projectId, limited, defaultAgent, onDone }: {
 	draftId: string;
 	hostId?: string;
+	projectId: string;
+	/** The orchestrator is at its usage limit. */
+	limited: boolean;
 	/** The agent a new row starts with. */
 	defaultAgent: string;
 	/** Back to the goal, after a task is written. */
@@ -30,7 +44,15 @@ export function SwarmWorkerRows({ draftId, hostId, defaultAgent, onDone }: {
 	}, [workers.length]);
 
 	const change = (index: number, next: Partial<SwarmWorker>) =>
-		setSwarmWorkers(draftId, workers.map((worker, at) => (at === index ? { ...worker, ...next } : worker)));
+		setSwarmWorkers(draftId, workers.map((worker, at) => {
+			if (at !== index) return worker;
+			// Touched by hand, so no suggestion replaces it.
+			const { suggested: _suggested, ...own } = worker;
+			const changed = { ...own, ...next };
+			rowKeys.set(changed, rowKey(worker));
+			return changed;
+		}));
+	const editingRow = () => Array.from(list.current?.children ?? []).findIndex((row) => row.contains(document.activeElement));
 	const onTaskKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (event.nativeEvent.isComposing || (event.key !== "Enter" && event.key !== "Escape") || event.shiftKey) return;
 		event.preventDefault();
@@ -42,7 +64,7 @@ export function SwarmWorkerRows({ draftId, hostId, defaultAgent, onDone }: {
 		<div className="flex cursor-default flex-col gap-1 border-t border-border px-1.75 pt-1" data-testid="swarm-worker-rows">
 			<ul ref={list} className="flex flex-col gap-1">
 				{workers.map((worker, index) => (
-					<li key={index} className="flex min-w-0 items-center gap-1">
+					<li key={rowKey(worker)} className="flex min-w-0 items-center gap-1">
 						{/* Pulled left so the agent's icon lines up with the goal text. */}
 						<div className="-ml-2 w-36 shrink-0">
 							<RequiredAgentField
@@ -82,19 +104,21 @@ export function SwarmWorkerRows({ draftId, hostId, defaultAgent, onDone }: {
 					</li>
 				))}
 			</ul>
-			<Button
-				type="button"
-				variant="quiet"
-				size="sm"
-				className="self-end"
-				onClick={() => {
-					added.current = true;
-					setSwarmWorkers(draftId, [...workers, { agent: defaultAgent, task: "" }]);
-				}}
-			>
-				<Plus aria-hidden="true" className="size-icon-sm" />
-				{t("swarm.addWorker")}
-			</Button>
+			<div className="flex items-center justify-end gap-1">
+				<SwarmSuggest draftId={draftId} hostId={hostId} projectId={projectId} limited={limited} editingRow={editingRow} onDone={onDone} />
+				<Button
+					type="button"
+					variant="quiet"
+					size="sm"
+					onClick={() => {
+						added.current = true;
+						setSwarmWorkers(draftId, [...workers, { agent: defaultAgent, task: "" }]);
+					}}
+				>
+					<Plus aria-hidden="true" className="size-icon-sm" />
+					{t("swarm.addWorker")}
+				</Button>
+			</div>
 		</div>
 	);
 }
