@@ -24,7 +24,7 @@ export function useNewTaskSwarm({ enabled, hostId, projectId, preparing, paused,
 	/** The agent a new worker row starts with. */
 	defaultAgent?: string;
 	/** Given the goal about to be sent, true keeps it in the box and sends nothing. */
-	holds?: (goal: string) => boolean;
+	holds?: (goal: string) => boolean | Promise<boolean>;
 }): { box: SwarmBox } {
 	return useSwarm({
 		requestKey: swarmKey(hostId, projectId),

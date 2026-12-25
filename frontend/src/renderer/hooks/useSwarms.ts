@@ -234,8 +234,11 @@ export function useSwarmRecord(swarmId: string, hostId: HostId | undefined) {
 
 const goalKey = (goal: string) => recordedGoal(goal).text.trim().toLowerCase().replace(/\s+/g, " ");
 
-/** Finds a swarm still open in a project with the same goal. Reads nothing until it is wanted. */
-export function useOpenRepeats(hostId: HostId | undefined, wanted: boolean): (projectId: string, goal: string) => Swarm | undefined {
+/**
+ * Finds a swarm still open in a project with the same goal: `find` in the last
+ * read, `findNow` after reading again. Reads nothing until it is wanted.
+ */
+export function useOpenRepeats(hostId: HostId | undefined, wanted: boolean) {
 	// The same read as the list of open swarms, so the two share it.
 	const open = useQuery({
 		queryKey: listKey(hostId, "open", "", true),
@@ -245,16 +248,19 @@ export function useOpenRepeats(hostId: HostId | undefined, wanted: boolean): (pr
 		gcTime: KEEP_MS,
 		refetchInterval: IDLE_POLL_MS,
 	});
-	return (projectId, goal) => {
-		if (!wanted) return undefined;
+	const match = (read: HostSwarms | undefined, projectId: string, goal: string) => {
 		const key = goalKey(goal);
-		return open.data?.swarms.find((other) => other.state === "open" && other.projectId === projectId && goalKey(other.goal) === key);
+		return read?.swarms.find((other) => other.state === "open" && other.projectId === projectId && goalKey(other.goal) === key);
+	};
+	return {
+		find: (projectId: string, goal: string) => (wanted ? match(open.data, projectId, goal) : undefined),
+		findNow: async (projectId: string, goal: string) => match((await open.refetch()).data, projectId, goal),
 	};
 }
 
 /** For an ended swarm, one still open with the same goal in the same project. */
 export function useActiveRepeat({ swarm, hostId, offline }: SwarmEntry): Swarm | undefined {
-	return useOpenRepeats(hostId, !offline && swarm.state !== "open")(swarm.projectId, swarm.goal);
+	return useOpenRepeats(hostId, !offline && swarm.state !== "open").find(swarm.projectId, swarm.goal);
 }
 
 /** Each computer's sessions and project names, for what a record only names by id. */

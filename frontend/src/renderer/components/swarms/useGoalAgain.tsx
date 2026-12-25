@@ -114,10 +114,18 @@ export function useGoalAgain({ enabled, hostId, projectId, composerRef, draftSco
 
 	const repeats = useOpenRepeats(hostId, Boolean(current));
 	const [running, setRunning] = useState<Swarm>();
-	const holds = useLatestCallback((goal: string) => {
-		const found = current ? repeats(projectId, goal) : undefined;
-		setRunning(found);
-		return Boolean(found);
+	const checking = useRef(false);
+	/** False at once for a box that was not filled here, so an ordinary send does not wait. */
+	const holds = useLatestCallback((goal: string): boolean | Promise<boolean> => {
+		if (!current) return false;
+		// A second press while the list is read must not slip past it.
+		if (checking.current) return true;
+		checking.current = true;
+		return repeats.findNow(projectId, goal).then((found) => {
+			checking.current = false;
+			setRunning(found);
+			return Boolean(found);
+		});
 	});
 
 	return {

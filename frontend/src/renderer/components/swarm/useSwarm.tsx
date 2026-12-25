@@ -64,7 +64,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	/** The agent a new worker row starts with. */
 	defaultAgent?: string;
 	/** Given the goal about to be sent, true keeps it in the box and sends nothing. */
-	holds?: (goal: string) => boolean;
+	holds?: (goal: string) => boolean | Promise<boolean>;
 }) {
 	const { t } = useTranslation();
 	const navigate = useNavigate();
@@ -127,7 +127,9 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		}
 		const draft = readChatSessionDraft(draftScope).composer;
 		if (!draft.text.trim()) return;
-		if (holds?.(withAttachmentReferences(draft.text, draft.attachments.map((attachment) => attachment.path)))) return;
+		const held = holds?.(withAttachmentReferences(draft.text, draft.attachments.map((attachment) => attachment.path)));
+		// Only a check that has to read is waited for.
+		if (held === true || (held && (await held))) return;
 		endSuggestions(draftId);
 		setError(undefined);
 		const result = await startSwarm({

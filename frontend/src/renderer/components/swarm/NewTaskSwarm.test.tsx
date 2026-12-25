@@ -725,6 +725,19 @@ describe("a goal asked for again", () => {
 		expect(warning()).not.toBeInTheDocument();
 	});
 
+	it("reads again at Send, for a run that began after the box was filled", async () => {
+		askGoalAgain({ swarm: old(WORDS) });
+		const { user } = renderPage();
+		await filled();
+		await settle();
+		h.daemon.swarms = [running()];
+
+		await press(user, "Send");
+
+		expect(await screen.findByRole("dialog", { name: "Work is still running" })).toBeInTheDocument();
+		expect(posts()).toHaveLength(0);
+	});
+
 	it("sends a repeated goal that is not running", async () => {
 		h.daemon.swarms = [old(WORDS)];
 		askGoalAgain({ swarm: old(WORDS) });
