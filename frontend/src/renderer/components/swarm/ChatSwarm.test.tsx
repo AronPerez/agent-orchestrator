@@ -23,7 +23,7 @@ import { useChatSwarm } from "./useSwarmRecords";
 import { SwarmBoxContext, type SwarmBox } from "./SwarmBoxContext";
 import { SwarmPanel } from "./SwarmPanel";
 import type { Swarm, SwarmWorker } from "./swarm-record";
-import { setSwarmOn, setSwarmWorkers, useSwarmStore } from "./swarm-request";
+import { setSwarmOn, setSwarmWorkers, useSwarmStore, type SwarmWorker as SwarmDraftWorker } from "./swarm-request";
 import { inspectorIsOpen, useUiStore } from "../../stores/ui-store";
 import { peekSessionSearchReveal, requestSessionSearchReveal, resetSessionSearchReveals, subscribeSessionSearchReveal, takeSessionSearchReveal, type SessionSearchReveal } from "../../lib/session-search-reveal";
 
@@ -1485,6 +1485,42 @@ describe("a chat's recorded swarms", () => {
 		expect(card()).toHaveTextContent("Codex · Check narrow windows");
 		expect(card()).not.toHaveTextContent("Requested workers");
 		expect(cards()).toHaveLength(1);
+	});
+
+	describe("of a goal with an image", () => {
+		beforeEach(() => {
+			setApiBaseUrl("http://127.0.0.1:3001");
+			vi.stubGlobal("fetch", vi.fn(async () => new Response("hi")));
+		});
+		afterEach(() => vi.unstubAllGlobals());
+
+		const image = ".ao/attachments/attachment-a1.png";
+		const asked: SwarmDraftWorker[] = [{ agent: "codex", task: "Check narrow windows" }];
+
+		it.each([
+			["with words", `Match ${image} exactly.`, [], "Match [Image 1] exactly."],
+			["alone", image, [], "[Image 1]"],
+			["alone with workers asked for", image, asked, "[Image 1]"],
+		])("reads as it did at Send once the record is read, sent %s", async (_, text, workers, says) => {
+			// As the service names them, so the app reads them back as its own.
+			h.daemon.stagedName = "attachment";
+			writeChatAttachments(scope(worker), [{ id: "shot", path: image, name: "shot.png", mimeType: "image/png", bytes: 2 }]);
+			const { user, client } = renderChat(worker, { text });
+			act(() => setSwarmWorkers(worker.id, workers));
+			await startedSwarm(user);
+			await cardSays(says);
+
+			// The record keeps the message as sent.
+			const goal = swarmSends(h.daemon)[0]!.body!.text as string;
+			h.daemon.swarms = [record({ clientMessageId: sentIds()[0]!, goal, requestedAt: new Date().toISOString() })];
+			await client.invalidateQueries({ queryKey: ["swarms"] });
+
+			await cardSays("Waiting for workers…");
+			expect(card()).toHaveTextContent(says);
+			expect(card()).not.toHaveTextContent(".ao/attachments");
+			expect(card()).not.toHaveTextContent("Requested workers");
+			for (const each of workers) expect(card()).toHaveTextContent(each.task);
+		});
 	});
 
 	it("keeps the workers asked for listed while the record has started none", async () => {
