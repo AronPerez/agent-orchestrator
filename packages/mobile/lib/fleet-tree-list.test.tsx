@@ -9,6 +9,7 @@ import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedR
 
 const fixtures = vi.hoisted(() => ({
 	push: vi.fn(),
+	platform: "ios",
 	focusEffects: new Set<{ focus(): void; blur(): void }>(),
 	blur: () => { for (const effect of fixtures.focusEffects) effect.blur(); },
 	focus: () => { for (const effect of fixtures.focusEffects) effect.focus(); },
@@ -77,7 +78,7 @@ vi.mock("react-native", async () => {
 			},
 		},
 		Keyboard: { dismiss: fixtures.dismissKeyboard },
-		Platform: { OS: "ios" },
+		Platform: { get OS() { return fixtures.platform; } },
 		Pressable: host("Pressable"),
 		ScrollView: host("ScrollView"),
 		RefreshControl: host("RefreshControl"),
@@ -208,6 +209,7 @@ afterEach(() => {
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	fixtures.push.mockClear();
+	fixtures.platform = "ios";
 	fixtures.back = [];
 	fixtures.getItem.mockReset().mockResolvedValue(null);
 	fixtures.setItem.mockClear();
@@ -677,6 +679,14 @@ describe("FleetTreeList", () => {
 		expect(workerRow(view, "Lead", "box")!.props.projectName).toBe("Manager · 1 needs you");
 		toggleTeam(view, "Lead", "box");
 		expect(shownRows(view)).toEqual(["box/Lead"]);
+
+		const list = view.root.findByType("FlatList" as never);
+		expect(list.props.keyboardDismissMode).toBe("interactive");
+		expect(list.props.keyboardShouldPersistTaps).toBe("handled");
+		fixtures.platform = "android";
+		act(() => view.update(twinList({ query: "LOGIN #214" })));
+		expect(list.props.keyboardDismissMode).toBe("on-drag");
+		expect(list.props.keyboardShouldPersistTaps).toBe("handled");
 
 		act(() => view.update(twinList({ query: "nothing like it" })));
 		expect(shownRows(view)).toEqual([]);

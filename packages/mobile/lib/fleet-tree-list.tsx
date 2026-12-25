@@ -1061,6 +1061,7 @@ export function FleetTreeList({
 				keyExtractor={(item) => item.key}
 				contentContainerStyle={{ flexGrow: 1, paddingBottom: contentBottomInset }}
 				contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
+				keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
 				keyboardShouldPersistTaps="handled"
 				ListEmptyComponent={narrowedBy ? undefined : ListEmptyComponent ?? undefined}
 				ListHeaderComponent={header}
