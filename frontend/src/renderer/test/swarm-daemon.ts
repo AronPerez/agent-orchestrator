@@ -67,7 +67,9 @@ export function swarmClient(daemon: SwarmDaemon) {
 				const { clientMessageId = "", sessionId: chat, state } = options.params?.query ?? {};
 				if (chat) {
 					const own = daemon.swarms.filter((swarm) => [swarm.startedInSessionId, swarm.recipientSessionId, swarm.sentToSessionId].includes(chat));
-					return { data: { swarms: own.filter((swarm) => !state || swarm.state === state) }, response: { status: 200 } };
+					const live = (swarm: Swarm) => swarm.state === "open" || swarm.workers.some((worker) => worker.state === "working");
+					const asked = own.filter((swarm) => (!state || (state === "active" ? live(swarm) : swarm.state === state)) && (!clientMessageId || swarm.clientMessageId === clientMessageId));
+					return { data: { swarms: asked }, response: { status: 200 } };
 				}
 				const holder = daemon.records[clientMessageId];
 				return { data: { swarms: holder ? [{ clientMessageId, orchestratorSessionId: holder }] : [] }, response: { status: 200 } };

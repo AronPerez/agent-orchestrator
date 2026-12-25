@@ -1472,6 +1472,21 @@ describe("a chat's recorded swarms", () => {
 		expect(cards()).toHaveLength(1);
 	});
 
+	it("says what the record holds once it is read, as after the queued goal was edited", async () => {
+		const { user, client } = renderChat();
+		await startedSwarm(user);
+
+		const goal = "Shorten the shelf names.\n\nRequested workers (you may change them):\n1. Codex: Check narrow windows";
+		h.daemon.swarms = [record({ clientMessageId: sentIds()[0]!, goal, requestedAt: new Date().toISOString() })];
+		await client.invalidateQueries({ queryKey: ["swarms"] });
+
+		await cardSays("Shorten the shelf names.");
+		expect(card()).not.toHaveTextContent(GOAL);
+		expect(card()).toHaveTextContent("Codex · Check narrow windows");
+		expect(card()).not.toHaveTextContent("Requested workers");
+		expect(cards()).toHaveLength(1);
+	});
+
 	it("keeps the answer under a goal sent from here when the service's clock is behind", async () => {
 		const { user, client } = renderChat();
 		await startedSwarm(user);
