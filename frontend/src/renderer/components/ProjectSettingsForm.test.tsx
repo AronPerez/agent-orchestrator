@@ -1,6 +1,6 @@
 import { useState, type ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { agentReadiness } from "../test/agent-readiness-fixtures";
@@ -90,6 +90,7 @@ vi.mock("../lib/api-client", () => ({
 
 import { ProjectSettingsForm, projectSupportsWorkerContracts, type ProjectSettingsSaveState, type ProjectSettingsSection } from "./ProjectSettingsForm";
 import { workspaceQueryKey } from "../hooks/useWorkspaceQuery";
+import { projectQueryKey } from "../hooks/useProjectSettingsQuery";
 import type { WorkspaceSummary } from "../types/workspace";
 import { OrchestratorBusyError } from "../lib/apply-orchestrator-selection";
 
@@ -543,17 +544,20 @@ describe("ProjectSettingsForm", () => {
 		});
 	});
 
-	it("in Orchestrator V2 names the orchestrator and leaves project-only rows off General", async () => {
-		mockProject({
-			id: "shop", name: "shop-web", kind: "single_repo", path: "/repo/shop", repo: "git@github.com:acme/shop.git", defaultBranch: "main",
-			config: { worker: { agent: "codex" }, orchestrator: { agent: "claude-code" } },
-		} as unknown as Parameters<typeof mockProject>[0]);
+	it("in Orchestrator V2 puts the project rows on General, without the folder and repository lines or Import chats", async () => {
+		mockProject(savedProject());
 
-		renderSettings("shop", undefined, "general", true);
+		renderSettings("shop", savedWorkspace(), "general", true);
 
 		await screen.findByRole("button", { name: "Edit Name" });
-		expect(screen.getByRole("region", { name: "Orchestrator" })).toBeInTheDocument();
-		for (const gone of ["Project details", "Project name", "Folder", "Project folder", "Default branch", "Worker prefix", "Pull requests", "Workers start in"]) {
+		expect(await screen.findByRole("button", { name: "Add repo" })).toBeInTheDocument();
+		expect(sectionTitles()).toEqual(["Orchestrator", "Project details", "Repositories", "Repos", "Issues", "Chat", "Worktrees", "Browser"]);
+		expect(screen.getByRole("button", { name: "Edit Name" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Edit Project name" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Edit Default branch" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Edit Worker prefix" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Workers start in" })).toBeInTheDocument();
+		for (const gone of ["Project folder", "/repo/shop", "git@github.com:acme/recipes.git", "Import chats", "Stall threshold (minutes)", "Pull requests"]) {
 			expect(screen.queryByText(gone)).not.toBeInTheDocument();
 		}
 		expect(screen.queryByRole("switch", { name: "Auto review PRs" })).not.toBeInTheDocument();
@@ -3304,6 +3308,326 @@ describe("ProjectSettingsForm", () => {
 		expect(invalidate).toHaveBeenCalledWith({ queryKey: ["project", "proj-1"] });
 	});
 });
+
+describe("ProjectSettingsForm in Orchestrator V2, the settings V1 has", () => {
+	beforeEach(() => mockSavedProject());
+
+	it("puts the worker limits and decisions on Agents, after the roles", async () => {
+		renderSettings("shop", undefined, "agents", true);
+
+		await screen.findByRole("button", { name: "Autonomy" });
+		expect(sectionTitles()).toEqual(["Worker", "Orchestrator agent", "Reviewer", "Worker contracts", "Backlog scheduler", "Decisions", "Reserved for you"]);
+		expect(screen.getByRole("button", { name: "Edit Stall threshold (minutes)" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Edit Concurrent backlog sessions (0 = default 3)" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Edit Backlog starts per tick (0 = default 2)" })).toBeInTheDocument();
+	});
+
+	it("leaves the V1 Agents page as it was", async () => {
+		renderSettings("shop", undefined, "agents");
+
+		await screen.findByRole("button", { name: "Orchestrator agent" });
+		expect(sectionTitles()).toEqual(["Worker", "Orchestrator agent", "Reviewer"]);
+	});
+
+	it.each<[string, ProjectSettingsSection, () => Promise<void>, string, Record<string, unknown>]>([
+		["Project name", "general", () => retype("Project name", "recipes"), "recipes", {}],
+		["Default branch", "general", () => retype("Default branch", "develop"), "recipes-app", { defaultBranch: "develop" }],
+		["Worker prefix", "general", () => retype("Worker prefix", "cook"), "recipes-app", { sessionPrefix: "cook" }],
+		["Browser start", "general", () => pick("Workers start in", "Default profile"), "recipes-app", { browserTemporary: undefined }],
+		["the orchestrator's name", "general", () => retype("Name", "Vega"), "recipes-app", {}],
+		["Show background updates", "general", () => flip("Show background updates"), "recipes-app", { digest: undefined }],
+		["Stall threshold", "agents", () => retype("Stall threshold (minutes)", "30"), "recipes-app", { workerContracts: { stallMinutes: 30 } }],
+		["Concurrent backlog sessions", "agents", () => retype("Concurrent backlog sessions (0 = default 3)", "6"), "recipes-app", { concurrency: { maxConcurrent: 6, maxStartsPerPass: 1 } }],
+		["Backlog starts per tick", "agents", () => retype("Backlog starts per tick (0 = default 2)", "2"), "recipes-app", { concurrency: { maxConcurrent: 4, maxStartsPerPass: 2 } }],
+		["Decision autonomy", "agents", () => pick("Autonomy", "On"), "recipes-app", { autonomy: { mode: "on", reserved: ["production", "other"], reservedExplicit: true } }],
+		["Reserved kinds", "agents", () => flip("Pull request hygiene"), "recipes-app", { autonomy: { mode: "observe", reserved: ["production", "pr_hygiene", "other"], reservedExplicit: true } }],
+	])("saving %s keeps every other saved value", async (_name, section, change, displayName, changed) => {
+		patchMock.mockResolvedValue({ data: { project: {} }, error: undefined });
+		renderSettings("shop", undefined, section, true);
+		await screen.findByRole("button", { name: section === "general" ? "Edit Name" : "Autonomy" });
+
+		await change();
+		submitSettings();
+
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		expect(putMock.mock.calls[0]?.[1]?.body).toEqual({ displayName, config: { ...savedProject().config, ...changed } });
+	});
+
+	it("asks for a project name before saving", async () => {
+		renderSettings("shop", undefined, "general", true);
+
+		await userEvent.clear(await beginEdit("Project name"));
+		submitSettings();
+
+		expect((await screen.findAllByText(/project name is required/i)).length).toBeGreaterThan(0);
+		expect(putMock).not.toHaveBeenCalled();
+	});
+
+	it("offers no field until the Orchestrator mode is known", async () => {
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const page = (asOrchestrator: boolean, modeLoading: boolean) => (
+			<QueryClientProvider client={queryClient}>
+				<ProjectSettingsForm projectId="shop" asOrchestrator={asOrchestrator} modeLoading={modeLoading} />
+			</QueryClientProvider>
+		);
+		const view = render(page(false, true));
+		await waitFor(() => expect(queryClient.getQueryData(["project", "shop"])).toBeDefined());
+		expect(screen.getByText("Loading project settings…")).toBeInTheDocument();
+		expect(document.getElementById("project-settings-form")).toBeNull();
+
+		view.rerender(<TooltipProvider>{page(true, false)}</TooltipProvider>);
+
+		expect(await beginEdit("Name")).toHaveValue("Nova");
+	});
+
+	it("shows the orchestrator's name and the project's when the mode changes under an open form", async () => {
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const page = (asOrchestrator: boolean) => (
+			<QueryClientProvider client={queryClient}>
+				<ProjectSettingsForm projectId="shop" asOrchestrator={asOrchestrator} />
+			</QueryClientProvider>
+		);
+		const view = render(page(false));
+		await screen.findByRole("button", { name: "Edit Default branch" });
+
+		view.rerender(<TooltipProvider>{page(true)}</TooltipProvider>);
+
+		expect(await beginEdit("Name")).toHaveValue("Nova");
+		expect(await beginEdit("Project name")).toHaveValue("recipes-app");
+	});
+
+	/** The form over one client and one stored project, so a test can change the mode under it. */
+	function openStoredForm(asOrchestrator: boolean, identity: Record<string, unknown> = {}) {
+		let stored = { ...savedProject(), identity: { ...savedProject().identity, ...identity } };
+		mockProject(stored);
+		patchMock.mockImplementation(async (_path: string, { body }: { body: { name: string } }) => {
+			stored = { ...stored, identity: { ...stored.identity, name: body.name, nameSet: true } };
+			mockProject(stored);
+			return { data: { project: {} }, error: undefined };
+		});
+		// A name the user did not choose follows the project's, and a save's reply carries no identity.
+		putMock.mockImplementation(async (_path: string, { body }: { body: { displayName: string; config: typeof stored.config } }) => {
+			const derived = stored.identity.nameSet ? stored.identity : { ...stored.identity, name: body.displayName };
+			stored = { ...stored, name: body.displayName, identity: derived, config: body.config };
+			mockProject(stored);
+			return { data: { project: { ...stored, identity: undefined } }, error: undefined };
+		});
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+		const page = (next: boolean, modeLoading: boolean) => (
+			<QueryClientProvider client={queryClient}>
+				<ProjectSettingsForm projectId="shop" section="general" asOrchestrator={next} modeLoading={modeLoading} />
+			</QueryClientProvider>
+		);
+		const view = render(page(asOrchestrator, false));
+		return {
+			setMode: (next: boolean, modeLoading = false) => view.rerender(<TooltipProvider>{page(next, modeLoading)}</TooltipProvider>),
+			/** The orchestrator's model changed somewhere else, such as in its chat. */
+			arriveModel: (model: string) => {
+				stored = { ...stored, config: { ...stored.config, orchestrator: { ...stored.config.orchestrator, agentConfig: { model } } } };
+				queryClient.setQueryData(projectQueryKey("shop"), stored);
+			},
+			arriveName: (name: string) => {
+				stored = { ...stored, identity: { ...stored.identity, name } };
+				queryClient.setQueryData(projectQueryKey("shop"), stored);
+			},
+			/** Reads of the project fail until the next readAgain. */
+			failReads: (reply: object) => getMock.mockResolvedValue(reply),
+			readAgain: async () => {
+				mockProject(stored);
+				await queryClient.invalidateQueries({ queryKey: projectQueryKey("shop") });
+			},
+		};
+	}
+
+	/** Longer than the autosave delay, so a save that should not happen has had its chance. */
+	const autosaveWindow = () => act(() => new Promise((resolve) => setTimeout(resolve, 750)));
+
+	it("keeps an unsaved project name on the project when the mode becomes V2", async () => {
+		const { setMode } = openStoredForm(false);
+		await retype("Project name", "Recipes 2");
+
+		setMode(true);
+
+		expect(screen.getByLabelText("Project name")).toHaveValue("Recipes 2");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		expect(putMock.mock.calls[0][1].body.displayName).toBe("Recipes 2");
+		expect(await beginEdit("Name")).toHaveValue("Nova");
+		expect(await beginEdit("Project name")).toHaveValue("Recipes 2");
+		await autosaveWindow();
+		expect(patchMock).not.toHaveBeenCalled();
+		expect(putMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps an unsaved orchestrator name on the orchestrator when the mode becomes V1", async () => {
+		const { setMode } = openStoredForm(true);
+		await retype("Name", "Atlas");
+
+		setMode(false);
+
+		expect(screen.getByLabelText("Name")).toHaveValue("Atlas");
+		await waitFor(() => expect(screen.queryByLabelText("Name")).not.toBeInTheDocument(), { timeout: 3000 });
+		expect(patchMock).toHaveBeenCalledWith("/api/v1/projects/{id}/identity", { params: { path: { id: "shop" } }, body: { name: "Atlas" } });
+		expect(await beginEdit("Project name")).toHaveValue("recipes-app");
+		await autosaveWindow();
+		expect(putMock).toHaveBeenCalledTimes(1);
+		expect(putMock.mock.calls[0][1].body.displayName).toBe("recipes-app");
+	});
+
+	it("keeps an open form while the mode loads again", async () => {
+		const { setMode } = openStoredForm(false);
+		await retype("Project name", "Recipes 2");
+
+		setMode(false, true);
+
+		expect(screen.getByLabelText("Project name")).toHaveValue("Recipes 2");
+		expect(screen.queryByText("Loading project settings…")).not.toBeInTheDocument();
+	});
+
+	it("shows the orchestrator's derived name after a project rename, and chooses none", async () => {
+		openStoredForm(true, { name: "recipes-app", nameSet: false });
+		await retype("Project name", "storefront{Enter}");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+
+		const name = await beginEdit("Name");
+		await waitFor(() => expect(name).toHaveValue("storefront"));
+		await userEvent.click(screen.getByRole("switch", { name: "Show background updates" }));
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(2));
+		expect(putMock.mock.calls[1][1].body.displayName).toBe("storefront");
+		expect(patchMock).not.toHaveBeenCalled();
+	});
+
+	it("chooses no orchestrator name when the chat's model changes while a project rename saves", async () => {
+		const { arriveModel } = openStoredForm(true, { name: "recipes-app", nameSet: false });
+		const stored = putMock.getMockImplementation()!;
+		let finish = () => {};
+		const held = new Promise<void>((resolve) => { finish = resolve; });
+		putMock.mockImplementationOnce(async (...args) => {
+			await held;
+			return stored(...args);
+		});
+		await retype("Project name", "storefront{Enter}");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		act(() => arriveModel("newer-model"));
+		// The query tells the form on its next timer; the save must still be in flight then.
+		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+		finish();
+
+		const name = await beginEdit("Name");
+		await waitFor(() => expect(name).toHaveValue("storefront"));
+		await autosaveWindow();
+		expect(patchMock).not.toHaveBeenCalled();
+	});
+
+	it("keeps a name being edited when a read brings another", async () => {
+		const { arriveName } = openStoredForm(true);
+		await retype("Name", "Atlas");
+
+		act(() => arriveName("Vega"));
+		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+		expect(screen.getByLabelText("Name")).toHaveValue("Atlas");
+		await waitFor(() => expect(patchMock).toHaveBeenCalledWith("/api/v1/projects/{id}/identity", { params: { path: { id: "shop" } }, body: { name: "Atlas" } }));
+	});
+
+	it.each([
+		["an error", { data: undefined, error: { message: "Project read failed" } }],
+		["a degraded project", { data: { status: "degraded" }, error: undefined }],
+	])("shows the derived name from a later read when the one after a rename returns %s", async (_name, reply) => {
+		const { failReads, readAgain } = openStoredForm(true, { name: "recipes-app", nameSet: false });
+		const stored = putMock.getMockImplementation()!;
+		putMock.mockImplementationOnce(async (...args) => {
+			const saved = await stored(...args);
+			failReads(reply);
+			return saved;
+		});
+		await retype("Project name", "storefront{Enter}");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		await autosaveWindow();
+
+		await act(readAgain);
+
+		const name = await beginEdit("Name");
+		await waitFor(() => expect(name).toHaveValue("storefront"));
+		await userEvent.click(screen.getByRole("switch", { name: "Show background updates" }));
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(2));
+		expect(patchMock).not.toHaveBeenCalled();
+	});
+
+	it("switching Orchestrator V2 on and off saves no project setting", async () => {
+		for (const asOrchestrator of [false, true, false]) {
+			renderSettings("shop", undefined, "general", asOrchestrator);
+			expect(await screen.findByRole("button", { name: "Edit Default branch" })).toBeInTheDocument();
+			// Longer than the autosave delay.
+			await act(() => new Promise((resolve) => setTimeout(resolve, 750)));
+			cleanup();
+		}
+		expect(putMock).not.toHaveBeenCalled();
+		expect(patchMock).not.toHaveBeenCalled();
+	});
+});
+
+/** A project with every setting saved, so a save that drops one shows. */
+function savedProject() {
+	return {
+		id: "shop", name: "recipes-app", kind: "single_repo", path: "/repo/shop", repo: "git@github.com:acme/recipes.git", defaultBranch: "main",
+		identity: { name: "Nova", nameSet: true, color: "violet", setUp: true },
+		config: {
+			defaultBranch: "main",
+			sessionPrefix: "recipes",
+			worker: { agent: "codex", agentConfig: { model: "worker-model" } },
+			orchestrator: { agent: "claude-code", agentConfig: { model: "orchestrator-model" } },
+			reviewers: [{ harness: "codex", agentConfig: { model: "reviewer-model" } }],
+			autoReview: true,
+			workersRequestReview: true,
+			trackerIntake: { enabled: true, provider: "github", repo: "acme/recipes", assignee: "sam" },
+			workerContracts: { stallMinutes: 20 },
+			concurrency: { maxConcurrent: 4, maxStartsPerPass: 1 },
+			autonomy: { mode: "observe", reserved: ["production", "other"], reservedExplicit: true },
+			attribution: { disableCommitTrailer: true },
+			browserTemporary: true,
+			digest: { enabled: true },
+			env: { API_URL: "https://example.test" },
+			postCreate: ["npm install"],
+			symlinks: [".env"],
+		},
+	};
+}
+
+function savedWorkspace(): WorkspaceSummary[] {
+	return [{ id: "shop", name: "recipes-app", path: "/repo/shop", sessions: [] } as unknown as WorkspaceSummary];
+}
+
+function mockSavedProject() {
+	mockProject(savedProject());
+	const projectGet = getMock.getMockImplementation()!;
+	getMock.mockImplementation(async (path: string, init?: unknown) => path === "/api/v1/decisions/kinds"
+		? { data: { projectId: "shop", mode: "observe", supportsExplicitReserved: true, kinds: [
+			{ id: "production", label: "Production changes and deploys", reservedByDefault: true },
+			{ id: "pr_hygiene", label: "Pull request hygiene", reservedByDefault: false },
+			{ id: "other", label: "Anything else", reservedByDefault: true },
+		] }, error: undefined }
+		: projectGet(path, init));
+}
+
+/** The page's section titles, top to bottom; a hidden title is the section's accessible name. */
+function sectionTitles() {
+	return [...document.querySelectorAll("#project-settings-form section")].map((section) => section.getAttribute("aria-label") ?? section.querySelector("h2")?.textContent);
+}
+
+async function retype(label: string, value: string) {
+	const input = await beginEdit(label);
+	await userEvent.clear(input);
+	await userEvent.type(input, value);
+}
+
+async function pick(label: string, option: string) {
+	await chooseOption(await screen.findByRole("button", { name: label }), option);
+}
+
+async function flip(label: string) {
+	await userEvent.click(await screen.findByRole("switch", { name: label }));
+}
 
 function projectForSync() {
 	return { id: "proj-1", name: "Project One", kind: "single_repo", path: "/repo/project-one", repo: "", defaultBranch: "main",
