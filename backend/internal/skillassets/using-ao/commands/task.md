@@ -187,7 +187,9 @@ A woken agent's approval or question, or an `ask_user` question still open after
 its turn ended (the task's own turn too), reads `needs_input` (exit `3`), with
 the session to answer in named in `fix`. It lasts until the request is answered
 or withdrawn, or its agent is gone, whether or not another turn is running in
-that chat meanwhile. A decision call is not such a request. In the
+that chat meanwhile. An `ask_user` question the chat can no longer take an answer
+for, as after a restart that kept its agent running, is not counted. A decision
+call is not such a request. In the
 chat of the session the task was sent to, a request belongs to the turn that last
 started before it: asked after a later turn of other work, it counts for that
 work and not for this task.

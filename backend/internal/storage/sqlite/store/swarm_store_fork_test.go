@@ -134,7 +134,11 @@ func TestSwarmOpenRequestsNameTheTurnThatStartedLast(t *testing.T) {
 			t.Fatalf("ask %s: %v", id, err)
 		}
 	}
-	got, err := s.SwarmOpenRequests(ctx, conversation.ID)
+	open, err := s.SwarmOpenRequests(ctx, conversation.ID)
+	var got []string
+	for _, request := range open {
+		got = append(got, request.AskedIn)
+	}
 	if want := []string{"", "whole", "half", "half"}; err != nil || !slices.Equal(got, want) {
 		t.Fatalf("asked in %q, %v, want %q", got, err, want)
 	}
