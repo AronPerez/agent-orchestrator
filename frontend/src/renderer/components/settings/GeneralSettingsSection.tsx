@@ -618,7 +618,7 @@ export function GeneralSettingsSection({
 				{developerMode && <ProjectInstructionsRow />}
 				{developerMode && <ChromeAgentsRow />}
 				{developerMode && <CommitAttributionRow />}
-				{developerMode && <OrchestratorModeRow />}
+				<OrchestratorModeRow />
 				{/* Dev builds only: IS_DEV folds to false in production, stripping the row. */}
 				{IS_DEV && developerMode && <SimulateNewMachineRow />}
 				{IS_DEV && developerMode && <ReplayOnboardingRow />}

@@ -123,6 +123,29 @@ describe("Orchestrator attribution beta switch", () => {
 	});
 });
 
+describe("Orchestrator V2 switch", () => {
+	const name = "Orchestrator V2";
+
+	it.each([
+		["v1", false],
+		["v2", true],
+	] as const)("shows with Developer mode off while the mode is %s", (orchestratorMode, on) => {
+		settingsMock.mockReturnValue(settings({ orchestratorMode }));
+		useUiStore.setState({ developerMode: false });
+		renderSection();
+		expect(screen.getByRole("switch", { name })).toHaveAttribute("aria-checked", String(on));
+		// The other Developer mode rows stay hidden.
+		expect(screen.queryByRole("switch", { name: "Orchestrator attribution (beta)" })).not.toBeInTheDocument();
+	});
+
+	it("is hidden on a daemon that predates the setting", () => {
+		settingsMock.mockReturnValue(settings({}));
+		useUiStore.setState({ developerMode: false });
+		renderSection();
+		expect(screen.queryByRole("switch", { name })).not.toBeInTheDocument();
+	});
+});
+
 describe("Project instructions Developer Mode switch", () => {
 	it("only appears in Developer Mode", () => {
 		settingsMock.mockReturnValue(settings({}));
