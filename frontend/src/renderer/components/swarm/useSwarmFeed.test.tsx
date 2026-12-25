@@ -4,18 +4,22 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFeedService, feedEntry, feedSwarm, FEED_PATH } from "./swarm-feed-service.fixtures";
 
-const { fake } = vi.hoisted(() => ({ fake: {} as { get: (path: string, query: { cursor?: string }) => unknown } }));
+type FeedQuery = { cursor?: string; limit?: number };
+const { fake } = vi.hoisted(() => ({ fake: {} as { get: (path: string, query: FeedQuery) => unknown } }));
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
-		GET: async (path: string, options: { params: { query: { cursor?: string } } }) => fake.get(path, options.params.query),
+		GET: async (path: string, options: { params: { query: FeedQuery } }) => fake.get(path, options.params.query),
 	}),
 }));
 
 import { useSwarmFeed } from "./useSwarmFeed";
 
 const service = createFeedService();
-fake.get = (path, query) => {
+/** The page size each read asked for. */
+let limits: (number | undefined)[] = [];
+const serve = (path: string, query: FeedQuery) => {
 	expect(path).toBe(FEED_PATH);
+	limits.push(query.limit);
 	return service.get(query);
 };
 
@@ -38,6 +42,8 @@ const lines = (view: ReturnType<typeof read>) => view.result.current.entries.map
 
 beforeEach(() => {
 	service.reset();
+	fake.get = serve;
+	limits = [];
 	vi.useFakeTimers();
 });
 afterEach(() => vi.useRealTimers());
@@ -171,13 +177,40 @@ describe("useSwarmFeed", () => {
 		expect(stateOf(view)).toBe("resolved");
 	});
 
-	it("reads back no more than ten pages for a waiting question", async () => {
-		const view = await waitingBehind(6, 1);
-		service.write(question("resolved"), ...later(12));
+	it("reads back past ten pages to a waiting question, in full pages, and shows it answered", async () => {
+		const view = await waitingBehind(12, 1);
+		service.write(question("resolved"));
+		limits = [];
+		await pass(5_000);
+		expect(stateOf(view)).toBe("resolved");
+		expect(service.reads).toHaveLength(13);
+		// The newest page as always, then the largest pages the service gives.
+		expect(limits).toEqual([undefined, ...Array.from({ length: 12 }, () => 200)]);
+		expect(lines(view)).toHaveLength(13);
+	});
+
+	it("reads back no more than ten pages to catch up where nothing waits", async () => {
+		service.pageSize = 1;
+		service.write(feedEntry(1));
+		const view = read();
+		await pass();
+		service.write(...later(12));
+		service.reads = [];
 		await pass(5_000);
 		expect(service.reads).toHaveLength(10);
-		expect(stateOf(view)).toBe("pending");
-		expect(lines(view)).toHaveLength(13);
+		expect(lines(view)).toHaveLength(10);
+		expect(view.result.current.hasEarlier).toBe(true);
+	});
+
+	it("stops reading back at a page with no entries", async () => {
+		await waitingBehind(5, 2);
+		let reads = 0;
+		fake.get = (path, query) => {
+			reads++;
+			return query.cursor ? { data: { entries: [], nextCursor: query.cursor, gaps: service.gaps }, response: { status: 200 } } : serve(path, query);
+		};
+		await pass(5_000);
+		expect(reads).toBe(2);
 	});
 
 	it("reads every page when all of them are wanted", async () => {

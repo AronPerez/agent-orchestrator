@@ -16,7 +16,7 @@ type Feed = { entries: SwarmFeedEntry[]; gaps: SwarmFeedPage["gaps"]; olderCurso
 const FEED_POLL_MS = 5_000;
 /** The most the service gives in one page. */
 const FEED_PAGE_SIZE = 200;
-/** How many pages one read follows back to what is already held. */
+/** How many pages one read follows back to what is already held. A waiting question has no such limit. */
 const FEED_CATCH_UP_PAGES = 10;
 const NO_ENTRIES: SwarmFeedEntry[] = [];
 
@@ -67,12 +67,14 @@ export function useSwarmFeed(swarm: Swarm, { hostId, enabled, live, all }: { hos
 			const fresh = [...page.entries];
 			/** Whether the pages read so far stop short of `entry`. */
 			const shortOf = (entry?: SwarmFeedEntry) => Boolean(entry && page?.nextCursor && fresh.length && isOlderEntry(entry, fresh[fresh.length - 1]!));
-			// A waiting question is never newer than the newest held, so reaching it reaches both.
-			const readBackTo = before.findLast(isWaitingQuestion) ?? newestHeld;
-			for (let pages = 1; pages < FEED_CATCH_UP_PAGES && shortOf(readBackTo); pages++) {
-				const next: SwarmFeedPage | null = await readFeedPage(swarm, hostId, page.nextCursor, limit);
+			// The oldest of them, so reaching it reaches the rest.
+			const waiting = before.findLast(isWaitingQuestion);
+			for (let pages = 1; shortOf(waiting) || (pages < FEED_CATCH_UP_PAGES && shortOf(newestHeld)); pages++) {
+				const next: SwarmFeedPage | null = await readFeedPage(swarm, hostId, page.nextCursor, waiting ? FEED_PAGE_SIZE : limit);
 				if (!next) break;
 				page = next;
+				// A page with nothing in it brings the read no nearer.
+				if (!page.entries.length) break;
 				fresh.push(...page.entries);
 			}
 			// Read again: an older page may have arrived meanwhile.
