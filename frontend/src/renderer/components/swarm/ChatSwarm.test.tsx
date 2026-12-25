@@ -104,7 +104,7 @@ vi.mock("../../hooks/useAgentReadinessQuery", async (original) => ({
 	useAgentReadinessQuery: () => ({ data: undefined }),
 }));
 vi.mock("../../hooks/useProjectSettingsQuery", () => ({
-	useProjectSettingsQuery: () => ({ query: { data: h.config && { config: h.config }, isError: h.settingsFailed, refetch: h.readSettings }, hostConnected: true }),
+	useProjectSettingsQuery: () => ({ query: { data: h.config && { config: h.config, workerSuggestions: Boolean(h.daemon.suggestions) }, isError: h.settingsFailed, refetch: h.readSettings }, hostConnected: true }),
 }));
 
 const GOAL = "Fix long titles in the reading list.";
@@ -337,6 +337,43 @@ describe("Start swarm in a chat's + menu", () => {
 		expect(marker()).not.toBeInTheDocument();
 		expect(boxText()).toBe(GOAL);
 		expect(swarmSends(h.daemon)).toHaveLength(0);
+	});
+
+	it("fills the rows with suggested workers once the goal has stood for a moment", async () => {
+		h.daemon.suggestions = [{ agent: "claude-code", task: "Wrap long titles." }];
+		const { user } = renderChat();
+
+		await turnOn(user);
+
+		await waitFor(() => expect(taskBox(1)).toHaveValue("Wrap long titles."), { timeout: 3000 });
+		expect(posts()).toEqual([expect.objectContaining({ path: "/api/v1/projects/{id}/worker-suggestions", body: { goal: GOAL } })]);
+	});
+
+	// Editing a queued message takes the box away, with its rows and Stop.
+	it.each([
+		["ends a run that is going", true],
+		["keeps a run that had not started for the box's return", false],
+	])("%s when a queued message is edited", async (_name, started) => {
+		h.daemon.suggestions = [{ agent: "claude-code", task: "Wrap long titles." }];
+		h.daemon.holdSuggestions = true;
+		h.snapshot = { turns: [turn("running", "running"), turn("queued", "queued")], items: [userMessage("queued", "Add page numbers.")] };
+		const { user } = renderChat();
+		await turnOn(user);
+		if (started) await waitFor(() => expect(posts()).toHaveLength(1), { timeout: 3000 });
+		/** Longer than the pause a run by itself waits for. */
+		const pause = () => act(() => new Promise((resolve) => setTimeout(resolve, 1700)));
+
+		await press(user, "Edit queued message");
+		await act(async () => h.daemon.answer?.());
+		await pause();
+		expect(posts()).toHaveLength(started ? 1 : 0);
+		await press(user, "Cancel edit");
+		await waitFor(() => expect(marker()).toBeInTheDocument());
+		await pause();
+
+		expect(posts()).toHaveLength(1);
+		expect(screen.queryByDisplayValue("Wrap long titles.")).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: started ? "Suggest workers" : "Stop suggesting" })).toBeInTheDocument();
 	});
 
 	it("turns Swarm off from the marker, keeping the text, and Send is a message again", async () => {

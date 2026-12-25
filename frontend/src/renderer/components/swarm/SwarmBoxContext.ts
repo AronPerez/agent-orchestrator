@@ -51,6 +51,8 @@ export type SwarmBox = {
 	strip: ReactNode;
 	/** The orchestrator's usage limit, resting on the box as its other notices do. */
 	limit: ReactNode;
+	/** Why the last worker suggestion failed, in the same place. */
+	suggestionNotice?: ReactNode;
 	/** Why the last send was refused, said where the box's own refusals are. */
 	error?: string;
 	/** Puts that reason away; the box keeps what it holds. */

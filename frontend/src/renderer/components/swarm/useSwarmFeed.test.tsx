@@ -177,16 +177,94 @@ describe("useSwarmFeed", () => {
 		expect(stateOf(view)).toBe("resolved");
 	});
 
-	it("reads back past ten pages to a waiting question, in full pages, and shows it answered", async () => {
-		const view = await waitingBehind(12, 1);
-		service.write(question("resolved"));
+	it("reads three pages at most in one refresh behind a waiting question, and still shows its answer", async () => {
+		// The service's own page sizes: 100 for the newest, and what is asked for after it.
+		fake.get = (path, query) => {
+			service.pageSize = query.limit ?? 100;
+			return serve(path, query);
+		};
+		service.write(question("pending"));
+		const view = read();
+		await pass();
+		for (let batch = 0; batch < 5; batch++) {
+			service.write(...Array.from({ length: 1_000 }, (_, index) => feedEntry(batch * 1_000 + index + 2)));
+			await pass(5_000);
+		}
+		expect(lines(view)).toHaveLength(5_001);
+
+		service.reads = [];
 		limits = [];
 		await pass(5_000);
+		expect(limits).toEqual([undefined, 200, 200]);
+		service.write(question("resolved"));
+		// 4,901 entries behind the newest page, 400 of them a refresh.
+		for (let refresh = 0; refresh < 13 && stateOf(view) === "pending"; refresh++) {
+			service.reads = [];
+			await pass(5_000);
+			expect(service.reads.length).toBeLessThanOrEqual(3);
+		}
 		expect(stateOf(view)).toBe("resolved");
-		expect(service.reads).toHaveLength(13);
-		// The newest page as always, then the largest pages the service gives.
-		expect(limits).toEqual([undefined, ...Array.from({ length: 12 }, () => 200)]);
+		expect(lines(view)).toHaveLength(5_001);
+
+		service.reads = [];
+		await pass(5_000);
+		expect(service.reads).toEqual([undefined]);
+	});
+
+	it("carries on at the next refresh from where the last one stopped, and then starts over", async () => {
+		await waitingBehind(12, 1);
+		const readAt = async () => {
+			service.reads = [];
+			await pass(5_000);
+			return service.reads.slice(1);
+		};
+		const first = await readAt();
+		const places = [first];
+		for (let refresh = 1; refresh < 6; refresh++) places.push(await readAt());
+		expect(places.flat()).toEqual(Array.from({ length: 12 }, (_, index) => `message:m${13 - index}`));
+		expect(await readAt()).toEqual(first);
+	});
+
+	it("keeps its place behind a waiting question when an older page is asked for", async () => {
+		service.pageSize = 2;
+		service.write(feedEntry(1), feedEntry(2), feedEntry(3), feedEntry(4, { id: "question:q1", kind: "question", to: undefined, state: "pending" }));
+		const view = read();
+		await pass();
+		service.write(...[5, 6, 7, 8, 9, 10, 11, 12].map((minute) => feedEntry(minute)));
+		// One read to catch up, one that gets part of the way back.
+		await pass(5_000);
+		await pass(5_000);
+		await act(async () => view.result.current.loadEarlier());
+		await pass();
+		expect(lines(view)).toHaveLength(12);
+
+		service.reads = [];
+		await pass(5_000);
+		expect(service.reads).toEqual([undefined, "message:m7", "message:m5"]);
+		expect(lines(view)).toHaveLength(12);
+		expect(view.result.current.hasEarlier).toBe(false);
+	});
+
+	it("reads all the way to a waiting question when the swarm ends part of the way there", async () => {
+		const view = await waitingBehind(12, 1);
+		await pass(5_000);
+		service.write(question("resolved"), feedEntry(12, { text: "Changed" }));
+		view.rerender({ state: "done" });
+		await pass();
+		expect(stateOf(view)).toBe("resolved");
+		expect(lines(view)).toContain("Changed");
 		expect(lines(view)).toHaveLength(13);
+	});
+
+	it("drops a waiting question the service no longer has, and stops reading back", async () => {
+		const view = await waitingBehind(6, 1);
+		service.entries = service.entries.filter((entry) => entry.id !== "question:q1");
+		for (let refresh = 0; refresh < 3; refresh++) await pass(5_000);
+		expect(stateOf(view)).toBeUndefined();
+		expect(view.result.current.hasEarlier).toBe(false);
+		service.reads = [];
+		await pass(5_000);
+		expect(service.reads).toEqual([undefined]);
 	});
 
 	it("reads back no more than ten pages to catch up where nothing waits", async () => {
