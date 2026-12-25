@@ -889,8 +889,10 @@ export function FleetTreeList({
 				>
 					<AppSymbol name={expanded ? "chevronDown" : "chevronForward"} size={iconSize.xs} />
 					<AppSymbol name="folder" size={iconSize.md} />
-					<Text numberOfLines={1} style={styles.title}>{item.node.project.name}</Text>
-					<Text numberOfLines={1} style={styles.rollup}>{summary}</Text>
+					<View style={styles.nameAndCounts}>
+						<Text numberOfLines={1} style={styles.title}>{item.node.project.name}</Text>
+						<Text style={styles.rollup}>{summary}</Text>
+					</View>
 				</Pressable>
 			);
 		}
@@ -909,11 +911,13 @@ export function FleetTreeList({
 				>
 					<AppSymbol name={expanded ? "chevronDown" : "chevronForward"} size={iconSize.xs} />
 					<AppSymbol name="server" size={iconSize.md} />
-					<View style={styles.copy}>
-						<Text numberOfLines={1} style={styles.title}>{item.node.machine.name}</Text>
-						{connection ? <Text style={styles.detail}>{connection === "offline" ? "Offline" : "Connecting…"}</Text> : null}
+					<View style={styles.nameAndCounts}>
+						<View style={styles.copy}>
+							<Text numberOfLines={1} style={styles.title}>{item.node.machine.name}</Text>
+							{connection ? <Text style={styles.detail}>{connection === "offline" ? "Offline" : "Connecting…"}</Text> : null}
+						</View>
+						<Text style={styles.rollup}>{summary}</Text>
 					</View>
-					<Text numberOfLines={1} style={styles.rollup}>{summary}</Text>
 				</Pressable>
 			);
 		}
@@ -1005,11 +1009,13 @@ export function FleetTreeList({
 					</Pressable>
 				) : <View style={styles.disclosure} />}
 				<Dot color={visual.color} breathing={visual.breathing} size={8} />
-				<View style={styles.copy}>
-					<Text numberOfLines={1} style={styles.title}>{item.node.session.title}</Text>
-					<Text numberOfLines={1} style={styles.detail}>{detail}</Text>
+				<View style={styles.nameAndCounts}>
+					<View style={styles.copy}>
+						<Text numberOfLines={1} style={styles.title}>{item.node.session.title}</Text>
+						<Text numberOfLines={1} style={styles.detail}>{detail}</Text>
+					</View>
+					{descendants ? <Text style={styles.rollup}>{descendants}</Text> : null}
 				</View>
-				{descendants ? <Text numberOfLines={1} style={styles.rollup}>{descendants}</Text> : null}
 			</Pressable>
 		);
 	}, [activeSwipeId, archive.error, archive.loadMore, archive.loading, archive.retry, archiveCount, archiveShown,
@@ -1131,10 +1137,12 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
 	archiveError: { ...type.footnote, color: theme.red, flexShrink: 1 },
 	archiveAction: { ...type.footnote, color: theme.accent, fontWeight: "600" },
 	disclosure: { width: iconSize.md, minHeight: iconSize.md, alignItems: "center", justifyContent: "center" },
-	copy: { minWidth: 0, flex: 1 },
+	// Counts that do not fit beside the name move to the next line; `copy` keeps its text's width as its basis so they can.
+	nameAndCounts: { flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.sm },
+	copy: { minWidth: 0, flexGrow: 1, flexShrink: 1 },
 	title: { ...type.headline, color: theme.textPrimary, minWidth: 0, flexShrink: 1 },
 	detail: { ...type.footnote, color: theme.textTertiary },
-	rollup: { ...type.caption1, color: theme.textTertiary, flexShrink: 1, textAlign: "right" },
+	rollup: { ...type.caption1, color: theme.textTertiary, flexShrink: 1 },
 	chipStrip: { flexGrow: 0 },
 	chips: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: gutter, paddingVertical: space.sm },
 	chip: { height: CHIP_HEIGHT, justifyContent: "center", paddingHorizontal: space.md, borderRadius: radius.pill, borderCurve: "continuous" },

@@ -740,6 +740,35 @@ describe("FleetTreeList", () => {
 		expect(shownRows(view)).toEqual(["box/Lead"]);
 	});
 
+	it("moves crowded counts under a name instead of squeezing or cutting either", () => {
+		const statuses = ["needs_input", "mergeable", "pr_open", "working", "idle"] as const;
+		const view = render(
+			statuses.map((status) => worker(status, { status, parentSessionId: "lead" })),
+			[], "open", [], [orchestrator("lead", { displayName: "Orchestrator" })],
+		);
+		const flat = (style: unknown): Record<string, unknown> => Object.assign({}, ...[style].flat(3).filter(Boolean));
+		const text = (value: string) => (node: ReactTestInstance) =>
+			(node.type as unknown) === "Text" && [node.props.children].flat().join("") === value;
+
+		for (const name of ["Project", "Build box", "Orchestrator"]) {
+			const row = view.root.findAll((node) => (node.type as unknown) === "Pressable"
+				&& String(node.props.accessibilityLabel).startsWith(`${name}, `))[0]!;
+			// The row's label ends with the same counts, so nothing the row says is reworded on screen.
+			const counts = row.find((node) => (node.type as unknown) === "Text"
+				&& String(node.props.children).split(" · ").length === statuses.length);
+			expect(String(row.props.accessibilityLabel).endsWith(counts.props.children)).toBe(true);
+			expect(counts.props.numberOfLines).toBeUndefined();
+
+			const line = counts.parent!.parent!;
+			expect(flat(line.props.style)).toMatchObject({ flexDirection: "row", flexWrap: "wrap", flex: 1 });
+			// A name that starts from zero width never wraps the line: the counts would take it all.
+			let block = line.find(text(name));
+			while (block.parent !== line && block.parent?.parent !== line) block = block.parent!;
+			expect(flat(block.props.style).flex).toBeUndefined();
+			expect(flat(block.props.style).flexBasis).toBeUndefined();
+		}
+	});
+
 	it("does not say nothing needs you while a machine cannot be read", () => {
 		const list = (status: DashboardSession["status"], mac: MobileFleetHost["connection"], studio: MobileFleetHost["connection"], query = "") =>
 			fleetList([worker("Asks", { status })], [], "open", [
