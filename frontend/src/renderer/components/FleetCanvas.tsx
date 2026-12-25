@@ -49,8 +49,8 @@ const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 1.5;
 const ZOOM_STEP = 1.2;
 const TILE_ZOOM = 0.5;
-// Card titles are 13px, and DESIGN.md lets nothing a person reads go below 11px.
-const READABLE_ZOOM = 11 / 13;
+// Captions, the smallest text on a card, are 12px, and DESIGN.md lets nothing a person reads go below 11px.
+const READABLE_ZOOM = 11 / 12;
 const MARGIN = 24;
 const CONTROLS_CLEARANCE = 56;
 const COUNT_LINE_HEIGHT = 18;

@@ -1420,21 +1420,21 @@ describe("FleetOverview", () => {
 
 	it("keeps the fitted drawing, and a card brought into view, above the zoom controls", async () => {
 		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
-		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
-		// Machine, project and six sessions under each other are taller than the room.
+		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(760);
+		// Machine, project and six sessions under each other are a little taller than the room, so the captions stay readable.
 		const chain = Array.from({ length: 6 }, (_, index) =>
 			session(`link-${index}`, `Link ${index}`, "working", index ? { parentSessionId: `link-${index - 1}` } : {}));
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", chain)]} onOpen={vi.fn()} />);
 		const last = screen.getByRole("treeitem", { name: /^Link 5/ });
 		// The controls are 34px tall and sit 12px above the bottom edge.
-		const controlsTop = 700 - 46;
+		const controlsTop = 760 - 46;
 
 		expect(Number(screen.getByRole("tree").getAttribute("data-zoom"))).toBeLessThan(1);
 		expect(drawnAt(last).bottom).toBeLessThanOrEqual(controlsTop);
 
 		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
 		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-		expect(drawnAt(last).bottom).toBeGreaterThan(700);
+		expect(drawnAt(last).bottom).toBeGreaterThan(760);
 		fireEvent.keyDown(screen.getByRole("treeitem", { name: /^Link 0/ }), { key: "End" });
 		expect(last).toHaveFocus();
 		expect(drawnAt(last).bottom).toBeLessThanOrEqual(controlsTop);
@@ -1466,7 +1466,7 @@ describe("FleetOverview", () => {
 		const zoom = () => Number(screen.getByRole("tree").getAttribute("data-zoom"));
 
 		expect(zoom()).toBe(1);
-		resizeTo(1000);
+		resizeTo(1020);
 		expect(zoom()).toBeLessThan(1);
 		resizeTo(1200);
 		expect(zoom()).toBe(1);
@@ -1684,6 +1684,26 @@ describe("FleetOverview", () => {
 			expect(Number(zoom())).toBeLessThan(0.7);
 		});
 
+		it.each([
+			["Top down", 1000, 1020, 720, 720],
+			["Left to right", 1300, 1300, 321, 335],
+		] as const)("opens %s at full size when a fit would make captions too small, and fits once they stay readable", async (layout, tightWidth, roomyWidth, tightHeight, roomyHeight) => {
+			resizeTo(tightWidth, tightHeight);
+			render(<FleetOverview localWorkspaces={fleet("working", 4)} onOpen={vi.fn()} />);
+			await chooseLayout(layout);
+			expect(zoom()).toBe("1.000");
+			expectInRoom(card("Lead"));
+
+			await userEvent.click(screen.getByRole("button", { name: "Fit to view" }));
+			expect(Number(zoom()) * 13).toBeGreaterThan(11);
+			expect(Number(zoom()) * 12).toBeLessThan(11);
+			await chooseLayout(layout === "Top down" ? "Left to right" : "Top down");
+			resizeTo(roomyWidth, roomyHeight);
+			await chooseLayout(layout);
+			expect(Number(zoom())).toBeLessThan(1);
+			expect(Number(zoom()) * 12).toBeGreaterThanOrEqual(11);
+		});
+
 		it("keeps an automatic view readable, and on the keyboard's card, while its room shrinks", () => {
 			resizeTo(1200);
 			render(<FleetOverview localWorkspaces={fleet("working", 4)} onOpen={vi.fn()} />);
@@ -1698,8 +1718,11 @@ describe("FleetOverview", () => {
 			resizeTo(500);
 			expect(zoom()).toBe("1.000");
 			expectInRoom(card("Request 3"));
+			// Fitted, the 13px titles would still be readable here, but not the 12px captions.
 			resizeTo(1000);
-			expect(Number(zoom())).toBeCloseTo(952 / 1052, 2);
+			expect(zoom()).toBe("1.000");
+			resizeTo(1020);
+			expect(Number(zoom())).toBeCloseTo(972 / 1052, 2);
 		});
 
 		it("keeps the picked card in view and on the same parent when the layout changes", async () => {
