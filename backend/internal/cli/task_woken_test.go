@@ -131,7 +131,7 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	act(builder, domain.ActivityActive, time.Second)
 	want("a worker was woken", taskStatusRunning)
 	act(builder, domain.ActivityBlocked, time.Second)
-	want("the woken worker waits on permission", taskStatusRunning)
+	want("the woken worker is blocked", taskStatusRunning)
 	act(builder, domain.ActivityExited, 0)
 	want("its agent died, and the job with it", taskStatusDone)
 
