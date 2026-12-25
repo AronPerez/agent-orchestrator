@@ -105,10 +105,12 @@ type Service struct {
 	attaching func(domain.SessionRecord) bool
 	// seen is touched by Sweep alone.
 	seen map[string]readMark
-	// copyMu orders the two writers of a record. copies counts the workers
+	// writing holds one token: whoever writes a record holds it. It is a
+	// channel so that a delete can stop waiting. copies counts the workers
 	// copied before a delete: a reading listed before one is not saved.
-	copyMu sync.Mutex
-	copies atomic.Int64
+	writing   chan struct{}
+	copies    atomic.Int64
+	copyLimit time.Duration
 	// pressMu makes a press's marks and their count one step. pressed counts,
 	// by turn, the presses that rely on the mark a press made.
 	pressMu sync.Mutex
@@ -149,7 +151,7 @@ func New(deps Deps) *Service {
 	}
 	return &Service{
 		store: deps.Store, reader: deps.Reader, now: deps.Now, log: deps.Log, attaching: deps.Attaching,
-		seen: map[string]readMark{}, pressed: map[string]int{},
+		seen: map[string]readMark{}, pressed: map[string]int{}, writing: make(chan struct{}, 1), copyLimit: copyLimit,
 	}
 }
 
@@ -348,8 +350,8 @@ func (s *Service) readAndSave(ctx context.Context, swarm domain.Swarm, sessions 
 
 // save stores a reading unless a worker was copied since its records were listed.
 func (s *Service) save(ctx context.Context, reading domain.Swarm, was domain.SwarmState, sessions []domain.SessionID, retries, copies int64) error {
-	s.copyMu.Lock()
-	defer s.copyMu.Unlock()
+	s.writing <- struct{}{}
+	defer func() { <-s.writing }()
 	if s.copies.Load() != copies {
 		return errCopied
 	}
@@ -783,6 +785,13 @@ func (s *Service) copyWorker(ctx context.Context, worker *domain.SwarmWorker, go
 		return err
 	}
 	if usage != nil {
+		// Subagents deleted since an earlier reading still leave the total short.
+		subagents := func(u *domain.SwarmUsage) bool {
+			return u != nil && slices.Contains(u.InexactReasons, domain.SwarmInexactSubagents)
+		}
+		if subagents(worker.Usage) && !subagents(usage) {
+			usage.Exact, usage.InexactReasons = false, append(usage.InexactReasons, domain.SwarmInexactSubagents)
+		}
 		worker.Usage = usage
 	}
 	return nil
@@ -892,10 +901,15 @@ func (s *Service) settle(swarm *domain.Swarm, goal goalRead, workersFinished tim
 // caller may read must not limit it.
 func (s *Service) CopyBeforeDelete(_ context.Context, id domain.SessionID) {
 	defer sentryobs.RecoverBackground()
-	ctx, cancel := context.WithTimeout(context.Background(), copyLimit)
+	ctx, cancel := context.WithTimeout(context.Background(), s.copyLimit)
 	defer cancel()
-	s.copyMu.Lock()
-	defer s.copyMu.Unlock()
+	select {
+	case s.writing <- struct{}{}:
+		defer func() { <-s.writing }()
+	case <-ctx.Done():
+		s.log.Warn("worker not recorded before its delete", "session", id, "error", ctx.Err())
+		return
+	}
 	swarms, err := s.store.ListUnsettledSwarms(ctx)
 	if err != nil {
 		s.log.Warn("worker not recorded before its delete", "session", id, "error", err)

@@ -1146,8 +1146,8 @@ func (m *Manager) SetUsageFlusher(flusher UsageFlusher) {
 	m.usageFlusher = flusher
 }
 
-// SetBeforeDelete runs copyOut just before a permanent delete removes a
-// session's record. It may be set while deletes already run.
+// SetBeforeDelete runs copyOut before a permanent delete removes a session's
+// subagents and record. It may be set while deletes already run.
 func (m *Manager) SetBeforeDelete(copyOut func(context.Context, domain.SessionID)) {
 	m.beforeDelete.Store(&copyOut)
 }

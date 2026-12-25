@@ -28,6 +28,8 @@ type reader struct {
 	// it was asked for.
 	deadline time.Time
 	caller   any
+	// hold runs once, inside the next worker read.
+	hold func()
 }
 
 type callerKey struct{}
@@ -48,6 +50,10 @@ func (r *reader) Goal(_ context.Context, id domain.SessionID, _ string) (domain.
 func (r *reader) Worker(ctx context.Context, id domain.SessionID) (domain.TaskStatus, error) {
 	r.deadline, _ = ctx.Deadline()
 	r.caller = ctx.Value(callerKey{})
+	if hold := r.hold; hold != nil {
+		r.hold = nil
+		hold()
+	}
 	if r.gone[id] {
 		return domain.TaskStatus{}, swarm.ErrSessionGone
 	}
@@ -1435,4 +1441,65 @@ func TestTheCopyIsNotReadAsTheDeletesCaller(t *testing.T) {
 		t.Fatalf("the copy was read as %v", w.reader.caller)
 	}
 	wholeRecord(t, w.kept(builder))
+}
+
+// A copy behind another gives up with its limit, so its delete goes on.
+func TestACopyDoesNotWaitForAnotherPastItsLimit(t *testing.T) {
+	w, builder, peer := busyRecord(t)
+	w.done(builder, "build")
+	w.done(peer, "check")
+	held, release := make(chan struct{}), make(chan struct{})
+	w.reader.hold = func() {
+		close(held)
+		<-release
+	}
+	first, second := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(first)
+		w.svc.CopyBeforeDelete(w.ctx, builder)
+	}()
+	<-held
+	swarm.SetCopyLimit(w.svc, 50*time.Millisecond)
+	go func() {
+		defer close(second)
+		w.svc.CopyBeforeDelete(w.ctx, peer)
+	}()
+	select {
+	case <-second:
+	case <-time.After(3 * time.Second):
+		t.Error("the second copy waited for the first past its limit")
+	}
+	close(release)
+	<-first
+	<-second
+	wholeRecord(t, w.kept(builder))
+}
+
+// A delete removes a worker's subagents before the worker, and a sweep can read
+// in between.
+func TestAReadingAfterTheSubagentsAreDeletedKeepsTheTotalInexact(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	builder := w.session("shop", domain.KindWorker, "builder")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	_, err := w.message(builder, "build", domain.ConversationMessage{Origin: domain.MessageOriginAutomation, SenderSessionID: string(boss)})
+	w.must(err)
+	w.run("build")
+	w.reader.goals[boss] = status("running", "goal", boss, builder)
+	w.reader.workers[builder] = status("running", "build", builder)
+	w.sweep()
+	w.store.subagents[builder] = 1
+	w.done(builder, "build")
+	w.svc.CopyBeforeDelete(w.ctx, builder)
+
+	w.store.subagents[builder] = 0
+	n := int64(9)
+	w.store.usage[builder][0].Tokens.OutputTokens = &n
+	w.clock = w.clock.Add(time.Minute)
+	w.sweep()
+	u := w.kept(builder).Usage
+	if u == nil || *u.OutputTokens != 9 || u.Exact || !slices.Equal(u.InexactReasons, []domain.SwarmInexactReason{domain.SwarmInexactSubagents}) {
+		t.Fatalf("usage after the subagents went = %+v", u)
+	}
 }
