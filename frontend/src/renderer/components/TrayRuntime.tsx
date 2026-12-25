@@ -1,11 +1,11 @@
 import { useEffect, useRef } from "react";
 import { useWorkspaceTraySessions } from "../hooks/useWorkspaceQuery";
 import { aoBridge } from "../lib/bridge";
-import { useNavigateToSession } from "../lib/navigate-to-session";
+import { useNavigateToAlertedSession } from "../lib/uncover-session";
 
 export function TrayRuntime() {
 	const sessions = useWorkspaceTraySessions().data ?? [];
-	const navigateToSession = useNavigateToSession();
+	const navigateToSession = useNavigateToAlertedSession();
 
 	const lastPushed = useRef<string | null>(null);
 	const serialized = JSON.stringify(sessions);

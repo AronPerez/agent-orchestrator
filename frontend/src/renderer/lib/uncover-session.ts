@@ -10,8 +10,9 @@ export function uncoverSession(uiSessionId: string): void {
 }
 
 /**
- * useNavigateToSession for an alert or a mention: the session it names shows its
- * chat, also where it is the one on screen or its panel was left open over it.
+ * useNavigateToSession for an alert, a mention or the tray: the session it names
+ * shows its chat, also where it is the one on screen or its panel was left open
+ * over it.
  */
 export function useNavigateToAlertedSession() {
 	const navigateToSession = useNavigateToSession();
