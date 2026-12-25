@@ -92,6 +92,23 @@ func (c *Controller) AskQuestions(ctx context.Context, questions []askuser.Quest
 	return askuser.Response{Status: askuser.StatusPending, RequestID: requestID}, nil
 }
 
+// CanAnswer reports whether a session's chat can still take an answer to a
+// pending request. Only the controller that drew an ask_user question holds it,
+// so one an earlier controller drew is lost. A provider's own request is taken
+// as answerable: the chat host replays it after a reconnect.
+func (s *Service) CanAnswer(session domain.SessionID, requestID string) bool {
+	if !strings.HasPrefix(requestID, askRequestPrefix) {
+		return true
+	}
+	controller, err := s.Controller(session)
+	if err != nil {
+		return false
+	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	return controller.askQuestions[requestID] != nil
+}
+
 // resolveAskQuestion answers an ask_user question. A call still waiting gets
 // the answer as its result; otherwise an accepted answer is returned as a
 // ChatInputAnswerMessage for the caller to send as the user's next message.

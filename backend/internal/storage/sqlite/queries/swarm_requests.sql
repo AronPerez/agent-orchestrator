@@ -116,10 +116,10 @@ WHERE handled_by_session_id = sqlc.arg(session_id) AND handled_by_review_id IS N
   AND state IN ('running', 'queued');
 
 -- name: SelectSwarmOpenRequests :many
--- When each request no turn holds was asked, as a woken agent's and AO's own
+-- Each request no turn holds and when it was asked, as a woken agent's and AO's own
 -- questions are. One a turn holds cannot outlive it: still pending once that
 -- turn ends, it is stale.
-SELECT created_at FROM conversation_activities
+SELECT request_id, created_at FROM conversation_activities
 WHERE conversation_id = sqlc.arg(conversation_id) AND turn_id IS NULL
   AND kind IN ('approval', 'user_input') AND status = 'pending'
   AND NOT (kind = 'user_input' AND request_id GLOB 'ao-decision:*')
