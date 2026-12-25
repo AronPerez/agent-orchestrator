@@ -15,8 +15,8 @@ export type SwarmDaemon = {
 	records: Record<string, string>;
 	/** The records the service lists for a chat. */
 	swarms: Swarm[];
-	/** "gone" answers as a service too old to have the route. */
-	recordRoute: "ok" | "gone" | "unreadable";
+	/** "gone" answers as a service too old to have the route, "no-count" as one with the record but not the list options. */
+	recordRoute: "ok" | "gone" | "unreadable" | "no-count";
 	/** The feed route, for a test that reads updates. */
 	feed?: ReturnType<typeof createFeedService>;
 	onRecordRead?: () => void;
@@ -62,7 +62,18 @@ export function resetSwarmDaemon(daemon: SwarmDaemon) {
 
 export const swarmSends = (daemon: SwarmDaemon) => daemon.calls.filter((call) => call.path.endsWith("/conversation/messages"));
 
-type Options = { params?: { path?: { sessionId?: string }; query?: { clientMessageId?: string; sessionId?: string; state?: string; cursor?: string } }; body?: Record<string, unknown>; signal?: AbortSignal };
+type Options = { params?: { path?: { sessionId?: string; swarmId?: string; prNumber?: number }; query?: { clientMessageId?: string; sessionId?: string; state?: string; cursor?: string; q?: string; limit?: number } }; body?: Record<string, unknown>; signal?: AbortSignal };
+
+/** The recorded list, newest first, filtered and paged as the service does it. */
+function swarmList(daemon: SwarmDaemon, { state, q = "", limit = 50, cursor = "" }: NonNullable<NonNullable<Options["params"]>["query"]>) {
+	const found = daemon.swarms
+		.filter((swarm) => (!state || swarm.state === state) && (!q || swarm.goal.toLowerCase().includes(q.toLowerCase())))
+		.sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
+	if (daemon.recordRoute === "no-count") return { data: { swarms: daemon.swarms }, response: { status: 200 } };
+	const from = Number(cursor || 0);
+	const nextCursor = from + limit < found.length ? String(from + limit) : undefined;
+	return { data: { swarms: found.slice(from, from + limit), total: found.length, nextCursor }, response: { status: 200 } };
+}
 
 export function swarmClient(daemon: SwarmDaemon) {
 	return {
@@ -80,8 +91,15 @@ export function swarmClient(daemon: SwarmDaemon) {
 					const asked = own.filter((swarm) => (!state || (state === "active" ? live(swarm) : swarm.state === state)) && (!clientMessageId || swarm.clientMessageId === clientMessageId));
 					return { data: { swarms: asked }, response: { status: 200 } };
 				}
+				if (!clientMessageId) return swarmList(daemon, options.params?.query ?? {});
 				const holder = daemon.records[clientMessageId];
 				return { data: { swarms: holder ? [{ clientMessageId, orchestratorSessionId: holder }] : [] }, response: { status: 200 } };
+			}
+			if (path === "/api/v1/swarms/{swarmId}") {
+				if (daemon.recordRoute === "unreadable") throw new TypeError("Failed to fetch");
+				if (daemon.recordRoute === "gone") return { error: { code: "ROUTE_NOT_FOUND", message: "route not found" }, response: { status: 404 } };
+				const swarm = daemon.swarms.find((one) => one.id === options.params?.path?.swarmId);
+				return swarm ? { data: { swarm }, response: { status: 200 } } : { error: { code: "SWARM_NOT_FOUND", message: "swarm not found" }, response: { status: 404 } };
 			}
 			if (path === "/api/v1/swarms/{swarmId}/feed" && daemon.feed) return daemon.feed.get(options.params?.query ?? {});
 			if (path === "/api/v1/sessions/{sessionId}/task") {

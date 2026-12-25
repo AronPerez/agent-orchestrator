@@ -1540,9 +1540,10 @@ export const useUiStore = create<UiState>((set, get) => ({
 					[sessionId]: {
 						...current,
 						initialized: true,
-						// A PR asked for on the way in (a hover card or chat link that
-						// switches here) stays in front; anything else starts on Summary.
-						view: current.view?.startsWith("pr:") ? current.view : "summary",
+						// A PR or a swarm asked for on the way in (a hover card, a chat
+						// link or a swarm's page that switches here) stays in front;
+						// anything else starts on Summary.
+						view: current.view?.startsWith("pr:") || current.view === "swarm" ? current.view : "summary",
 						openTabs: normalizeInspectorOpenTabs(current.openTabs),
 						browserContentRevealed: current.browserContentRevealed ?? hasBrowserContent,
 					},
