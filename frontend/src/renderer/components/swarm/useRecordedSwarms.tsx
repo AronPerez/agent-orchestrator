@@ -38,21 +38,20 @@ export function useRecordedSwarms(box: SwarmBox, session: WorkspaceSession, host
 		const startedHere = [...recorded.values()].filter(
 			(of) => of.startedInSessionId === sessionId && of.sentToSessionId !== sessionId && of.recipientSessionId !== sessionId,
 		);
+		// What a card says once the record is read, ordered by the service's clock as its answer is.
+		const recordedCard = (of: Swarm) => {
+			const goal = recordedGoal(of.goal);
+			return { goal: goal.text, workers: awaitingWorkers(of) ? goal.workers : [], createdAt: of.requestedAt, footer: footer(of) };
+		};
 		// The card drawn at Send is taken over where it stands, never drawn twice.
 		const kept = box.cards.map((card): SwarmCardView => {
 			const of = recorded.get(card.id);
-			if (!of || card.status !== "sent") return card;
-			// Ordered by the service's clock, as its answer is.
-			return { ...card, createdAt: of.requestedAt, workers: awaitingWorkers(of) ? card.workers : [], footer: footer(of) };
+			return of && card.status === "sent" ? { ...card, ...recordedCard(of) } : card;
 		});
 		const drawn = new Set(box.cards.map((card) => card.id));
-		const restored = startedHere.filter((of) => !drawn.has(of.clientMessageId)).map((of): SwarmCardView => {
-			const goal = recordedGoal(of.goal);
-			return {
-				id: of.clientMessageId, status: "sent", droppable: false, goal: goal.text,
-				workers: awaitingWorkers(of) ? goal.workers : [], createdAt: of.requestedAt, footer: footer(of),
-			};
-		});
+		const restored = startedHere
+			.filter((of) => !drawn.has(of.clientMessageId))
+			.map((of): SwarmCardView => ({ id: of.clientMessageId, status: "sent", droppable: false, ...recordedCard(of) }));
 		return {
 			...shown,
 			cards: [...kept, ...restored],

@@ -46,7 +46,7 @@ func TestEditingAQueuedGoalChangesItsSwarm(t *testing.T) {
 	s, session, conversation := queuedGoal(t)
 	record := onlySwarm(t, s)
 	record.Workers = []domain.SwarmWorker{{SessionID: "hist-9", Name: "builder", State: domain.SwarmWorkerWorking}}
-	if err := s.SaveSwarm(context.Background(), record, []domain.SessionID{session}, 0); err != nil {
+	if err := s.SaveSwarm(context.Background(), record, record.State, []domain.SessionID{session}, 0); err != nil {
 		t.Fatalf("save the workers: %v", err)
 	}
 

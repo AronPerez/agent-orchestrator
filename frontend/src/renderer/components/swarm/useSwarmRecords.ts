@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { AoError } from "../../../../../packages/shared/telemetry/ao-error";
 import { useDecisionBoard } from "../../hooks/useDecisionInbox";
@@ -23,43 +23,67 @@ import { swarmKey, useSwarmStore } from "./swarm-request";
 const SWARM_POLL_MS = 5_000;
 /** And how often a chat with none, so a new goal or a retry shows. */
 const SWARM_IDLE_POLL_MS = 30_000;
-/** The most the service gives in one page, and how many are searched. */
+/** The most the service gives in one page. */
 const SWARM_PAGE_SIZE = 200;
-const SWARM_MAX_PAGES = 5;
 const NO_SWARMS: Swarm[] = [];
 
 export const swarmPageKey = (hostId: HostId | undefined, sessionId: string) => ["swarm-session", hostId ?? LOCAL_HOST, sessionId] as const;
 
+type SwarmFilter = { projectId: string; sessionId: string; state?: "active" | "failed" | "stopped"; clientMessageId?: string };
+
 /**
- * This chat's records, newest first, to the page cap, since each goal is drawn
- * in the chat. The open ones stop at a person's swarm. Null without the route.
+ * Records newest first, to the list's end or the first page that is `enough`.
+ * A page that fails throws, so a part read is never kept as the whole.
+ * Null without the route.
  */
-async function readSwarmPages(hostId: HostId | undefined, projectId: string, sessionId: string, state?: "open"): Promise<Swarm[] | null> {
+async function readSwarmPages(hostId: HostId | undefined, filter: SwarmFilter, enough?: (page: Swarm[]) => boolean): Promise<Swarm[] | null> {
 	const swarms: Swarm[] = [];
 	let cursor: string | undefined;
-	for (let page = 0; page < SWARM_MAX_PAGES; page++) {
+	do {
 		const { data, error, response } = await clientForSessionHost(hostId).GET("/api/v1/swarms", {
-			params: { query: { projectId, sessionId, limit: SWARM_PAGE_SIZE, cursor, state } },
+			params: { query: { ...filter, limit: SWARM_PAGE_SIZE, cursor } },
 		});
 		if (error || !data?.swarms) {
 			if (response.status === 501 || apiErrorCode(error) === "ROUTE_NOT_FOUND") return null;
 			throw new AoError("SWARMS_UNREADABLE", "swarms unreadable");
 		}
 		swarms.push(...data.swarms);
-		cursor = data.nextCursor;
-		// A chat can hold many goals no person sent.
-		if (!cursor || (state === "open" && chatSwarm(swarms, sessionId))) break;
-	}
+		// A cursor that does not advance would be asked for ever.
+		cursor = enough?.(data.swarms) || data.nextCursor === cursor ? undefined : data.nextCursor;
+	} while (cursor);
 	return swarms;
 }
 
-/** A person's open swarm, however many goals came after it, and the chat's newest page. */
-async function readChatSwarms(hostId: HostId | undefined, projectId: string, sessionId: string): Promise<Swarm[] | null> {
-	const open = await readSwarmPages(hostId, projectId, sessionId, "open");
-	const recent = open && (await readSwarmPages(hostId, projectId, sessionId));
-	if (!open || !recent) return null;
-	const listed = new Set(recent.map((swarm) => swarm.id));
-	return [...recent, ...open.filter((swarm) => !listed.has(swarm.id))];
+/** A done record stays done. Any other may change: a failed or stopped goal can be retried. */
+const canChange = (swarm: Swarm) => swarm.state !== "done" || isLiveSwarm(swarm);
+
+/**
+ * All of a chat's records, newest first, since each goal is drawn in the chat.
+ * The first read takes the whole list. A later one takes what can have changed:
+ * the active ones, the newest pages back to a record already read, and any other
+ * that can change and is in neither. Null without the route.
+ */
+async function readChatSwarms(hostId: HostId | undefined, projectId: string, sessionId: string, known: Swarm[]): Promise<Swarm[] | null> {
+	const chat = { projectId, sessionId };
+	const records = new Map(known.map((swarm) => [swarm.id, swarm]));
+	const active = await readSwarmPages(hostId, { ...chat, state: "active" });
+	const recent = active && (await readSwarmPages(hostId, chat, (page) => page.some((swarm) => records.has(swarm.id))));
+	if (!active || !recent) return null;
+	const latest = new Map([...active, ...recent].map((swarm) => [swarm.id, swarm]));
+	const add = (found: Swarm[] | null) => found?.forEach((swarm) => latest.set(swarm.id, swarm));
+	const unseen = () => known.filter((swarm) => canChange(swarm) && !latest.has(swarm.id));
+	// A retry can reopen a failed or stopped one and end it again between two reads.
+	// Those still as they were come in two lists, however many they are.
+	if (unseen().some((swarm) => swarm.state === "failed" || swarm.state === "stopped")) {
+		for (const state of ["failed", "stopped"] as const) add(await readSwarmPages(hostId, { ...chat, state }));
+	}
+	// The ones in no list have changed or are gone: only what a read of each says now is kept.
+	const missing = unseen();
+	for (const swarm of missing) records.delete(swarm.id);
+	const single = await Promise.all(missing.map((swarm) => readSwarmPages(hostId, { ...chat, clientMessageId: swarm.clientMessageId })));
+	single.forEach(add);
+	for (const swarm of latest.values()) records.set(swarm.id, swarm);
+	return [...records.values()].sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
 }
 
 /**
@@ -73,11 +97,13 @@ export function useChatSwarm({ hostId, projectId, sessionId, enabled }: { hostId
 	const awaited = useSwarmStore((state) => state.awaited[sessionKey]);
 	// How many goals this chat has sent that the service has.
 	const sent = useSwarmStore((state) => state.sent[swarmKey(hostId, projectId, sessionId)]?.length ?? 0);
+	const queryClient = useQueryClient();
+	const queryKey = ["swarms", hostId ?? LOCAL_HOST, projectId, sessionId];
 	const query = useQuery({
-		queryKey: ["swarms", hostId ?? LOCAL_HOST, projectId, sessionId],
+		queryKey,
 		enabled,
 		retry: false,
-		queryFn: () => readChatSwarms(hostId, projectId, sessionId),
+		queryFn: () => readChatSwarms(hostId, projectId, sessionId, queryClient.getQueryData<Swarm[] | null>(queryKey) ?? []),
 		refetchInterval: ({ state }) => {
 			// The service keeps no swarm record. A read that failed is asked again.
 			if (state.data === null) return false;

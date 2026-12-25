@@ -2,7 +2,7 @@ import type { components } from "../../../api/schema";
 import { AGENT_LABELS } from "../../lib/agent-options";
 import { isAgentActivityWorking, sessionNeedsInput } from "../../lib/session-presentation";
 import type { WorkspaceSession } from "../../types/workspace";
-import { stagedAttachmentParts } from "../chat/messageAttachments";
+import { IMAGE_ATTACHMENT_PATH, labelInlineImages, stagedAttachmentParts } from "../chat/messageAttachments";
 import { REQUESTED_WORKERS_HEADING } from "./swarm-request";
 
 // What the service's swarm record and the app's own session reads say about a
@@ -182,18 +182,23 @@ export function pendingSwarmQuestions(swarm: Swarm, pages: Map<string, Conversat
 
 const agentId = (label: string) => Object.entries(AGENT_LABELS).find(([, known]) => known === label)?.[0] ?? label;
 
-/** A recorded goal as the person wrote it, and the workers they asked for. */
+/** A recorded goal as the card showed it at Send, and the workers asked for. */
 export function recordedGoal(goal: string): { text: string; workers: { agent: string; task: string }[] } {
-	const body = stagedAttachmentParts(goal).body;
+	const parts = stagedAttachmentParts(goal);
+	// Images read by number; a goal that was only images has no words to hold them.
+	const images = parts.attachments.filter((path) => IMAGE_ATTACHMENT_PATH.test(path));
+	const named = (words: string) => labelInlineImages(words.trim() || images.join(" "), images);
+	// A goal that was only images keeps no words, so its list can start the message.
+	const body = `\n\n${parts.body}`;
 	const at = body.lastIndexOf(`\n\n${REQUESTED_WORKERS_HEADING}\n`);
-	if (at < 0) return { text: body.trim(), workers: [] };
+	if (at < 0) return { text: named(body), workers: [] };
 	// One numbered line a worker; a task's further lines are indented.
 	const list = body.slice(at).trim().slice(REQUESTED_WORKERS_HEADING.length + 1).split(/\n(?=\d+\. )/);
 	const workers = list.flatMap((line) => {
 		const found = /^\d+\. ([^:]+): ([\s\S]*)$/.exec(line);
 		return found ? [{ agent: agentId(found[1]!), task: found[2]!.replace(/\n {3}/g, "\n") }] : [];
 	});
-	return { text: body.slice(0, at).trim(), workers };
+	return { text: named(body.slice(0, at)), workers };
 }
 
 /** The files a swarm's own workers made. A reused worker's may be from other work. */

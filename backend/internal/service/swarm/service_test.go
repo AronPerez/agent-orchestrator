@@ -24,7 +24,15 @@ type reader struct {
 	// the next goal reading is taken and before it is returned.
 	fail   map[domain.SessionID]error
 	during func()
+	// deadline is when the last worker read had to be answered, and caller who
+	// it was asked for.
+	deadline time.Time
+	caller   any
+	// hold runs once, inside the next worker read.
+	hold func()
 }
+
+type callerKey struct{}
 
 func (r *reader) Goal(_ context.Context, id domain.SessionID, _ string) (domain.TaskStatus, error) {
 	r.reads++
@@ -39,11 +47,17 @@ func (r *reader) Goal(_ context.Context, id domain.SessionID, _ string) (domain.
 	return status, err
 }
 
-func (r *reader) Worker(_ context.Context, id domain.SessionID) (domain.TaskStatus, error) {
+func (r *reader) Worker(ctx context.Context, id domain.SessionID) (domain.TaskStatus, error) {
+	r.deadline, _ = ctx.Deadline()
+	r.caller = ctx.Value(callerKey{})
+	if hold := r.hold; hold != nil {
+		r.hold = nil
+		hold()
+	}
 	if r.gone[id] {
 		return domain.TaskStatus{}, swarm.ErrSessionGone
 	}
-	return r.workers[id], nil
+	return r.workers[id], r.fail[id]
 }
 
 type facts struct {
@@ -515,6 +529,39 @@ func TestARefusedPressKeepsTheMarkOfAStopThatWorked(t *testing.T) {
 	}
 }
 
+// The other order: the refusal can come back before the other press's stop has
+// ended anything.
+func TestARefusedPressKeepsTheMarkAnotherPressReliesOn(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second swarm.Press
+		refuseSecond  bool
+		want          []string
+	}{
+		{name: "the second press works", want: []string{"running", "queued"}},
+		{name: "both are refused", refuseSecond: true},
+		{name: "the second removes one queued goal", second: swarm.Press{Turn: "queued"}, want: []string{"queued"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			boss := w.session("shop", domain.KindOrchestrator, "boss")
+			w.goal(boss, "running", domain.ConversationMessage{})
+			w.run("running")
+			w.goal(boss, "queued", domain.ConversationMessage{})
+
+			refuseFirst := w.svc.Press(w.ctx, "", boss, tc.first)
+			second := w.svc.Press(w.ctx, "", boss, tc.second)
+			refuseFirst()
+			if tc.refuseSecond {
+				second()
+			}
+			if got := w.marked("running", "queued"); !slices.Equal(got, tc.want) {
+				t.Fatalf("marks = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // The refused removal of a goal that already ended must leave no mark behind.
 func TestCancellingAFailedQueuedGoalLeavesItFailed(t *testing.T) {
 	w := newWorld(t)
@@ -959,6 +1006,152 @@ func TestARetryReopensOnlyItsOwnRecord(t *testing.T) {
 	w.reopened()
 }
 
+// spawned records in by's turn that it started child, as a spawn does.
+func (w *world) spawned(by domain.SessionID, turn string, child domain.SessionID) {
+	w.t.Helper()
+	item := "ao-action:session.spawned:" + string(child)
+	w.must(w.store.UpsertActivity(w.ctx, w.convs[by], "provider-"+turn, domain.ConversationActivity{
+		ID: item, ProviderItemID: item, Kind: domain.ActivityKindAOAction, Status: domain.ActivityStatusCompleted,
+		Summary: "Spawned an agent", Detail: []byte(`{"action":"session.spawned","targetSessionId":"` + string(child) + `"}`),
+	}, w.tick()))
+}
+
+// delivered records that from's report reached the goal's session in turn.
+func (w *world) delivered(from domain.SessionID, turn string) {
+	w.t.Helper()
+	at := w.tick()
+	report, err := w.store.CreateReport(w.ctx, domain.ReportRecord{
+		ID: "report-" + turn, SessionID: from, ProjectID: "shop", Message: "look at this",
+		CreatedAt: at, DeliveryState: domain.ReportPending, AvailableAt: at, RepeatCount: 1,
+	})
+	w.must(err)
+	_, _, err = w.store.ClaimReport(w.ctx, report.ID, turn, at)
+	w.must(err)
+	n, err := w.store.AcknowledgeReportBatch(w.ctx, "shop", turn, at, turn)
+	w.must(err)
+	if n != 1 {
+		w.t.Fatalf("delivered %d reports, want 1", n)
+	}
+}
+
+// queued records that turn queued the start that became worker.
+func (w *world) queued(turn string, worker domain.SessionID) {
+	w.t.Helper()
+	at := w.tick()
+	task, err := w.store.EnqueueBacklogTask(w.ctx, domain.BacklogTask{
+		ID: "task-1", ProjectID: "shop", Name: "later", Prompt: "do it", OriginTurnID: turn, CreatedAt: at,
+	})
+	w.must(err)
+	_, claimed, err := w.store.ClaimBacklogQueueHead(w.ctx, "shop", at, at.Add(time.Minute), task.ID)
+	w.must(err)
+	running, err := w.store.MarkBacklogTaskRunning(w.ctx, task.ID, worker, at)
+	w.must(err)
+	if !claimed || !running {
+		w.t.Fatalf("queued start: claimed %v, running %v", claimed, running)
+	}
+}
+
+// failedRecord is a record that ended failed with one worker listed.
+func failedRecord(t *testing.T) (w *world, boss, builder domain.SessionID) {
+	w = newWorld(t)
+	boss = w.session("shop", domain.KindOrchestrator, "boss")
+	builder = w.session("shop", domain.KindWorker, "builder")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	w.work(builder, boss, "build")
+	w.settle("goal", domain.TurnStateCompleted)
+	w.settle("build", domain.TurnStateFailed)
+	w.reader.goals[boss] = failed("goal", "worker failed", boss, builder)
+	w.reader.workers[builder] = status("failed", "build", builder)
+	w.sweep()
+	return w, boss, builder
+}
+
+// The next reading would list these workers, so a retry before it must not be lost.
+func TestARetryOfAWorkerTheRecordDoesNotListYetReopensIt(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start func(w *world, boss, builder, late domain.SessionID)
+	}{
+		{name: "started in a report turn", start: func(w *world, boss, builder, late domain.SessionID) {
+			w.delivered(builder, "report")
+			w.work(boss, "", "report")
+			w.spawned(boss, "report", late)
+			w.settle("report", domain.TurnStateCompleted)
+		}},
+		{name: "started in a retried report turn", start: func(w *world, boss, builder, late domain.SessionID) {
+			w.delivered(builder, "report")
+			w.work(boss, "", "report")
+			w.settle("report", domain.TurnStateFailed)
+			w.retry(boss, "report-again", "report")
+			w.run("report-again")
+			w.spawned(boss, "report-again", late)
+			w.settle("report-again", domain.TurnStateCompleted)
+		}},
+		{name: "queued by the goal", start: func(w *world, _, _, late domain.SessionID) {
+			w.queued("goal", late)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, boss, builder := failedRecord(t)
+			late := w.session("shop", domain.KindWorker, "late")
+			tc.start(w, boss, builder, late)
+			w.work(late, boss, "more")
+			w.settle("more", domain.TurnStateFailed)
+			if got := w.only(); got.State != domain.SwarmFailed || len(got.Workers) != 1 {
+				t.Fatalf("before the retry = %+v", got)
+			}
+
+			w.retry(late, "more-again", "more")
+			w.reopened()
+		})
+	}
+}
+
+func TestARetryOfAWorkerStartedForOtherWorkReopensNothing(t *testing.T) {
+	w, boss, _ := failedRecord(t)
+	other := w.session("shop", domain.KindWorker, "other")
+	w.work(boss, "", "chat")
+	w.spawned(boss, "chat", other)
+	w.settle("chat", domain.TurnStateCompleted)
+	w.work(other, boss, "else")
+	w.settle("else", domain.TurnStateFailed)
+
+	w.retry(other, "else-again", "else")
+	if got := w.only(); got.State != domain.SwarmFailed || got.EndedAt == nil {
+		t.Fatalf("after unrelated work was retried = %+v", got)
+	}
+}
+
+// The reading that first finds the worker began before the retry, so it must
+// not save the record as ended again.
+func TestARetryWhileAnEndedRecordFindsTheWorkerIsNotOverwritten(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	builder := w.session("shop", domain.KindWorker, "builder")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	w.settle("goal", domain.TurnStateCompleted)
+	// A worker still working keeps the ended record followed.
+	w.reader.goals[boss] = failed("goal", "worker failed", boss, builder)
+	w.reader.workers[builder] = status("running", "build", builder)
+	w.sweep()
+	late := w.session("shop", domain.KindWorker, "late")
+	w.queued("goal", late)
+	w.work(late, boss, "more")
+	w.settle("more", domain.TurnStateFailed)
+	w.clock = w.clock.Add(10 * time.Minute)
+
+	w.reader.goals[boss] = failed("goal", "worker failed", boss, builder, late)
+	w.reader.workers[late] = status("failed", "more", late)
+	w.reader.during = func() {
+		w.retry(late, "more-again", "more")
+		w.reader.workers[late] = status("running", "more-again", late)
+	}
+	w.sweep()
+	w.reopened()
+}
+
 func TestOnlyTheGoalsRetryReopensAStoppedRecord(t *testing.T) {
 	w := newWorld(t)
 	boss := w.session("shop", domain.KindOrchestrator, "boss")
@@ -1107,5 +1300,267 @@ func TestAWorkerThatJoinsAfterTheEndIsRead(t *testing.T) {
 		if worker.SessionID == late && len(worker.PullRequests) != 1 {
 			t.Errorf("late worker's pull requests = %v", worker.PullRequests)
 		}
+	}
+}
+
+// remove deletes a session for good, as a permanent delete does: what the record
+// keeps of it is copied first.
+func (w *world) remove(id domain.SessionID) {
+	w.t.Helper()
+	w.svc.CopyBeforeDelete(w.ctx, id)
+	w.drop(id)
+}
+
+// drop takes a session's rows away, with nothing copied first.
+func (w *world) drop(id domain.SessionID) {
+	w.t.Helper()
+	rec, _, err := w.store.GetSession(w.ctx, id)
+	w.must(err)
+	rec.IsTerminated = true
+	w.must(w.store.UpdateSession(w.ctx, rec))
+	deleted, err := w.store.DeleteTerminatedSession(w.ctx, id)
+	w.must(err)
+	if !deleted {
+		w.t.Fatalf("session %s was not deleted", id)
+	}
+	w.reader.gone[id] = true
+	delete(w.store.prs, id)
+	delete(w.store.usage, id)
+}
+
+// done makes a worker finished, with something to copy.
+func (w *world) done(worker domain.SessionID, turn string) {
+	w.t.Helper()
+	_, _, err := w.store.AddSessionArtifacts(w.ctx, worker, []domain.SessionArtifactRegistration{{Path: "report.md"}}, w.tick())
+	w.must(err)
+	w.store.prs[worker] = []domain.PullRequest{{URL: "https://example.test/pr/1", Number: 1, Title: "Add the pay button"}}
+	n := int64(5)
+	w.store.usage[worker] = []domain.UsageModelAggregate{{ModelID: "model-a", Tokens: domain.UsageTokenMetrics{InputTokens: &n, CachedInputTokens: &n, OutputTokens: &n}}}
+	w.settle(turn, domain.TurnStateCompleted)
+	w.reader.workers[worker] = status("done", turn, worker)
+}
+
+func (w *world) kept(id domain.SessionID) domain.SwarmWorker {
+	w.t.Helper()
+	got := w.only()
+	at := slices.IndexFunc(got.Workers, func(worker domain.SwarmWorker) bool { return worker.SessionID == id })
+	if at < 0 {
+		w.t.Fatalf("%s is not listed: %+v", id, got.Workers)
+	}
+	return got.Workers[at]
+}
+
+func wholeRecord(t *testing.T, got domain.SwarmWorker) {
+	t.Helper()
+	if got.State != domain.SwarmWorkerFinished || got.ReasonCode != "" || !slices.Equal(got.Files, []string{"report.md"}) ||
+		len(got.PullRequests) != 1 || got.Usage == nil || *got.Usage.OutputTokens != 5 {
+		t.Fatalf("deleted worker = %+v", got)
+	}
+}
+
+// busyRecord is a swarm that failed while both its workers were still at work.
+func busyRecord(t *testing.T) (w *world, builder, peer domain.SessionID) {
+	t.Helper()
+	w = newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	builder = w.session("shop", domain.KindWorker, "builder")
+	peer = w.session("shop", domain.KindWorker, "peer")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	for worker, turn := range map[domain.SessionID]string{builder: "build", peer: "check"} {
+		_, err := w.message(worker, turn, domain.ConversationMessage{Origin: domain.MessageOriginAutomation, SenderSessionID: string(boss)})
+		w.must(err)
+		w.run(turn)
+		w.reader.workers[worker] = status("running", turn, worker)
+	}
+	w.settle("goal", domain.TurnStateFailed)
+	w.reader.goals[boss] = domain.TaskStatus{Status: "failed", TurnID: "goal", Turns: []string{"goal"}, Reason: "provider gave up",
+		SessionIDs: []string{string(boss), string(builder), string(peer)}}
+	w.sweep()
+	return w, builder, peer
+}
+
+func TestAWorkerDeletedBeforeTheNextReadKeepsItsRecord(t *testing.T) {
+	w, builder, _ := busyRecord(t)
+	w.done(builder, "build")
+	w.remove(builder)
+	wholeRecord(t, w.kept(builder))
+	w.clock = w.clock.Add(time.Minute)
+	w.sweep()
+	wholeRecord(t, w.kept(builder))
+}
+
+func TestAReadingTakenBeforeTheCopyDoesNotReplaceIt(t *testing.T) {
+	w, builder, peer := busyRecord(t)
+	w.clock = w.clock.Add(time.Minute)
+	w.done(peer, "check")
+	w.reader.during = func() {
+		w.done(builder, "build")
+		w.remove(builder)
+	}
+	w.sweep()
+	wholeRecord(t, w.kept(builder))
+	// The dropped reading is not remembered as made, so the next sweep reads again.
+	w.sweep()
+	wholeRecord(t, w.kept(builder))
+	if got := w.kept(peer); got.State != domain.SwarmWorkerFinished {
+		t.Fatalf("peer after the next sweep = %+v", got)
+	}
+}
+
+func TestADeleteDoesNotReadAgainAWorkerTheEndedRecordHasFinished(t *testing.T) {
+	w, builder, _ := busyRecord(t)
+	w.done(builder, "build")
+	w.clock = w.clock.Add(time.Minute)
+	w.sweep()
+	// Later work, which is not this goal's.
+	w.reader.workers[builder] = status("running", "later", builder)
+	n := int64(900)
+	w.store.usage[builder][0].Tokens.OutputTokens = &n
+	w.remove(builder)
+	wholeRecord(t, w.kept(builder))
+}
+
+func TestACopyThatCannotBeTakenLeavesTheRecordAndReturns(t *testing.T) {
+	w, builder, _ := busyRecord(t)
+	before := w.kept(builder)
+	w.done(builder, "build")
+	w.reader.fail[builder] = errors.New("the task status cannot be read")
+	started := time.Now()
+	w.svc.CopyBeforeDelete(w.ctx, builder)
+	if got := w.kept(builder); got.State != before.State || len(got.Files) != 0 {
+		t.Fatalf("a failed copy changed the record: %+v", got)
+	}
+	// The reader is told when to give up, so a read that hangs cannot hold the delete.
+	if w.reader.deadline.IsZero() || w.reader.deadline.Sub(started) > 6*time.Second {
+		t.Fatalf("the copy's read had until %s", w.reader.deadline)
+	}
+}
+
+// The delete's caller may be allowed to read less than the record keeps.
+func TestTheCopyIsNotReadAsTheDeletesCaller(t *testing.T) {
+	w, builder, _ := busyRecord(t)
+	w.done(builder, "build")
+	w.reader.caller = nil
+	w.svc.CopyBeforeDelete(context.WithValue(w.ctx, callerKey{}, "an agent token"), builder)
+	if w.reader.caller != nil {
+		t.Fatalf("the copy was read as %v", w.reader.caller)
+	}
+	wholeRecord(t, w.kept(builder))
+}
+
+// A copy behind another gives up with its limit, so its delete goes on.
+func TestACopyDoesNotWaitForAnotherPastItsLimit(t *testing.T) {
+	w, builder, peer := busyRecord(t)
+	w.done(builder, "build")
+	w.done(peer, "check")
+	held, release := make(chan struct{}), make(chan struct{})
+	w.reader.hold = func() {
+		close(held)
+		<-release
+	}
+	first, second := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(first)
+		w.svc.CopyBeforeDelete(w.ctx, builder)
+	}()
+	<-held
+	swarm.SetCopyLimit(w.svc, 50*time.Millisecond)
+	go func() {
+		defer close(second)
+		w.svc.CopyBeforeDelete(w.ctx, peer)
+	}()
+	select {
+	case <-second:
+	case <-time.After(3 * time.Second):
+		t.Error("the second copy waited for the first past its limit")
+	}
+	close(release)
+	<-first
+	<-second
+	wholeRecord(t, w.kept(builder))
+}
+
+// A delete removes a worker's subagents before the worker, and a sweep can read
+// in between.
+func TestAReadingAfterTheSubagentsAreDeletedKeepsTheTotalInexact(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	builder := w.session("shop", domain.KindWorker, "builder")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	_, err := w.message(builder, "build", domain.ConversationMessage{Origin: domain.MessageOriginAutomation, SenderSessionID: string(boss)})
+	w.must(err)
+	w.run("build")
+	w.reader.goals[boss] = status("running", "goal", boss, builder)
+	w.reader.workers[builder] = status("running", "build", builder)
+	w.sweep()
+	w.store.subagents[builder] = 1
+	w.done(builder, "build")
+	w.svc.CopyBeforeDelete(w.ctx, builder)
+
+	w.store.subagents[builder] = 0
+	n := int64(9)
+	w.store.usage[builder][0].Tokens.OutputTokens = &n
+	w.clock = w.clock.Add(time.Minute)
+	w.sweep()
+	u := w.kept(builder).Usage
+	if u == nil || *u.OutputTokens != 9 || u.Exact || !slices.Equal(u.InexactReasons, []domain.SwarmInexactReason{domain.SwarmInexactSubagents}) {
+		t.Fatalf("usage after the subagents went = %+v", u)
+	}
+}
+
+// A retry can reopen the record between the copy's reading and its save.
+func TestARetryDuringTheCopyDoesNotDropIt(t *testing.T) {
+	w, builder, peer := busyRecord(t)
+	w.settle("check", domain.TurnStateFailed)
+	w.done(builder, "build")
+	w.reader.hold = func() { w.retry(peer, "again", "check") }
+	w.remove(builder)
+	wholeRecord(t, w.kept(builder))
+	if got := w.only(); got.State != domain.SwarmOpen {
+		t.Fatalf("the retry was undone: %+v", got)
+	}
+}
+
+// A sweep can list the records while a copy is still being taken, and read the
+// worker after its delete.
+func TestASweepThatListsDuringACopyDoesNotReplaceIt(t *testing.T) {
+	w, builder, _ := busyRecord(t)
+	w.done(builder, "build")
+	w.clock = w.clock.Add(time.Minute)
+	held, release, copied := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	w.reader.hold = func() {
+		close(held)
+		<-release
+	}
+	go func() {
+		defer close(copied)
+		w.svc.CopyBeforeDelete(w.ctx, builder)
+	}()
+	<-held
+	w.reader.during = func() {
+		close(release)
+		<-copied
+		w.drop(builder)
+	}
+	w.sweep()
+	wholeRecord(t, w.kept(builder))
+}
+
+// A copy that failed wrote nothing, so a reading in flight is still the best
+// there is.
+func TestAFailedCopyDoesNotDropAReading(t *testing.T) {
+	w, builder, peer := busyRecord(t)
+	w.clock = w.clock.Add(time.Minute)
+	w.done(peer, "check")
+	w.reader.during = func() {
+		w.reader.fail[builder] = errors.New("the task status cannot be read")
+		w.svc.CopyBeforeDelete(w.ctx, builder)
+		delete(w.reader.fail, builder)
+	}
+	w.sweep()
+	if got := w.kept(peer); got.State != domain.SwarmWorkerFinished {
+		t.Fatalf("the reading in flight was dropped: %+v", got)
 	}
 }

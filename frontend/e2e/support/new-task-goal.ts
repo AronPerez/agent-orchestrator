@@ -6,7 +6,7 @@ const workerId = "goal-worker";
 const at = "2026-08-26T06:00:00Z";
 
 /** A New task page for one local project, with its chat session once a task starts. */
-export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, terminalRecovery, ordinaryReadiness }: {
+export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, terminalRecovery, ordinaryReadiness, holdProject }: {
 	projectId?: string;
 	/** The first start gets no answer at all, so nobody knows whether it went through. */
 	loseFirstAnswer?: boolean;
@@ -14,6 +14,8 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	refusal?: { code: string; message: string };
 	terminalRecovery?: { failure: "lost" | "server"; baseURL: string };
 	ordinaryReadiness?: { baseURL: string };
+	/** Keeps the project's read waiting until `releaseProject`, so a send has to wait for it. */
+	holdProject?: boolean;
 } = {}) {
 	const blocked: string[] = [];
 	const pageErrors: string[] = [];
@@ -42,6 +44,8 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	let permissionsReleased = false;
 	let permissionReads = 0;
 	let projectLoaded = false;
+	let releaseProject = () => {};
+	const projectRead = new Promise<void>((resolve) => { releaseProject = resolve; });
 	await page.route("http://127.0.0.1:8080/api/v1/**", async (route) => {
 		const pathname = new URL(route.request().url()).pathname;
 		if (terminalRecovery && pathname === `/api/v1/projects/${projectId}/tasks/prepare`) {
@@ -70,6 +74,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 		}
 		if (pathname === `/api/v1/projects/${projectId}`) {
 			projectLoaded = true;
+			if (holdProject) await projectRead;
 			return route.fulfill({ json: { status: "ok", project: { id: projectId, agent: "codex", config: { worker: { agent: "codex" } } } } });
 		}
 		if (pathname === "/api/v1/orchestrators/delegate") {
@@ -106,6 +111,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	return {
 		get permissionReads() { return permissionReads; },
 		get projectLoaded() { return projectLoaded; },
+		releaseProject: () => releaseProject(),
 		releasePermissions: () => { permissionsReleased = true; releasePermissions(); },
 		requests,
 		rawRequests,

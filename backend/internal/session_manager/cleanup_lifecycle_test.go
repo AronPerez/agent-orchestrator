@@ -581,6 +581,32 @@ func TestDeleteSession_FlushesUsageBeforeTheRecordGoes(t *testing.T) {
 	}
 }
 
+func TestDeleteSession_CopiesBeforeTheRecordGoes(t *testing.T) {
+	m, st, _, _ := newManager()
+	seedTerminal(st, "mer-1", domain.SessionMetadata{})
+	st.sessions["mer-sub"] = domain.SessionRecord{ID: "mer-sub", ProjectID: "mer", Kind: domain.KindSubagent, ParentSessionID: "mer-1", IsTerminated: true}
+	var copied []domain.SessionID
+	m.SetBeforeDelete(func(_ context.Context, id domain.SessionID) {
+		if _, ok := st.sessions[id]; ok {
+			copied = append(copied, id)
+		}
+		// Its totals are read knowing it has subagents.
+		if _, ok := st.sessions["mer-sub"]; id == "mer-1" && !ok {
+			t.Error("the subagents were gone before the copy")
+		}
+	})
+	st.sessions["mer-2"] = mkLive("mer-2")
+	if err := m.DeleteSession(ctx, "mer-2", false); !errors.Is(err, ErrSessionNotTerminated) {
+		t.Fatalf("DeleteSession of a live session = %v", err)
+	}
+	if err := m.DeleteSession(ctx, "mer-1", false); err != nil {
+		t.Fatalf("DeleteSession = %v", err)
+	}
+	if !slices.Equal(copied, []domain.SessionID{"mer-1", "mer-sub"}) {
+		t.Fatalf("copied before delete = %v, want the deleted session and then its subagent", copied)
+	}
+}
+
 type usageFlusherFunc func(context.Context)
 
 func (f usageFlusherFunc) Flush(ctx context.Context) { f(ctx) }

@@ -1293,6 +1293,32 @@ export function clearRejectedChatComposerDelivery(
 	return result.ok ? result : { ok: false, draft: loaded.draft };
 }
 
+/** A send that never left goes back to the box, unlocked, with anything typed since below it. */
+export function returnUnsentChatComposerDelivery(
+	scope: ChatDraftScopeInput,
+	clientMessageId: string,
+	storage: DraftStorage | undefined = rendererStorage(),
+): DraftWriteResult {
+	const loaded = loadChatSessionDraft(scope, storage);
+	const { delivery, ...composer } = loaded.draft.composer;
+	if (!loaded.ok || delivery?.state !== "dispatching" || delivery.clientMessageId !== clientMessageId) {
+		return { ok: false, draft: loaded.draft };
+	}
+	const sent = delivery.draft;
+	const result = persistDraftProven({
+		...loaded.draft,
+		composer: {
+			...composer,
+			revision: composer.revision + 1,
+			...(sent ? {
+				text: composer.text.trim() ? `${sent.text.replace(/\s+$/, "")}\n\n${composer.text}` : sent.text,
+				attachments: [...sent.attachments, ...composer.attachments],
+			} : {}),
+		},
+	}, storage);
+	return result.ok ? result : { ok: false, draft: loaded.draft };
+}
+
 /**
  * Explicitly abandon a steer whose acceptance is unknowable. This is deliberately
  * separate from definitive refusal: the provider may already have received it.

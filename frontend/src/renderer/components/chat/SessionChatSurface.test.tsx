@@ -329,7 +329,7 @@ vi.mock("./ChatWorkspace", async () => {
 					<div data-testid="conversation-id">{snapshot.conversationId}</div>
 					<div data-testid="find-request" data-request-id={findRequest?.id ?? ""}>{findRequest ? `${findRequest.query}@${findRequest.messageId ?? ""}` : ""}</div>
 					<button type="button" onClick={() => { if (findRequest) onFindRequestHandled?.(findRequest.id); }}>Apply find request</button>
-					<div data-testid="annotation-request">{annotationNavigationRequest?.messageId ?? ""}</div>
+					<div data-testid="annotation-request" data-asked={Boolean(annotationNavigationRequest)}>{annotationNavigationRequest?.messageId ?? ""}</div>
 					<div data-testid="annotation-text">{annotationNavigationRequest?.text ?? ""}</div>
 					<button type="button" onClick={() => { void Promise.resolve(onContinueTurn?.()).catch(() => {}); }}>Continue test turn</button>
 					{headerActions}
@@ -353,6 +353,7 @@ import { SessionChatSurface } from "./SessionChatSurface";
 import { rememberLaunchSettings } from "./LaunchSettingsBar";
 import {
 	peekSessionSearchReveal,
+	requestSessionChat,
 	requestSessionSearchReveal,
 	resetSessionSearchReveals,
 } from "../../lib/session-search-reveal";
@@ -1560,6 +1561,21 @@ describe("SessionChatSurface search reveal", () => {
 		await waitFor(() => expect(screen.getByTestId("annotation-request")).toHaveTextContent("msg-1"));
 		expect(screen.getByTestId("annotation-text")).toHaveTextContent("the flaky login test");
 		// Consumed once: remounting must not jump again.
+		expect(peekSessionSearchReveal("sess-1")).toBeUndefined();
+	});
+
+	it("brings the chat forward with no row to go to", async () => {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const onSelectChat = vi.fn();
+		requestSessionChat("sess-1");
+		render(
+			<Wrapper client={client}>
+				<SessionChatSurface session={session} onSelectChat={onSelectChat} />
+			</Wrapper>,
+		);
+		await waitFor(() => expect(onSelectChat).toHaveBeenCalled());
+		// Once the conversation shows, which is when a match with a row is handed on.
+		expect(await screen.findByTestId("annotation-request")).toHaveAttribute("data-asked", "false");
 		expect(peekSessionSearchReveal("sess-1")).toBeUndefined();
 	});
 

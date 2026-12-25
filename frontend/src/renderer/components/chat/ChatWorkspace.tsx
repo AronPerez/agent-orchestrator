@@ -9014,14 +9014,17 @@ const TimelineItem = memo(function TimelineItem({
 			</div>
 		);
 	}
+	// A row something outside the chat can jump to, as a swarm's updates do. A focus
+	// id only, so nothing offers to quote it or comment on it.
+	const landing = (row: ReactNode) => <div className="min-w-0" data-chat-focus-id={item.id}>{row}</div>;
 	if (item.activityKind === "approval") {
 		// Pending approval owns the composer. Keeping it in the grouping model still
 		// marks the live turn as blocked, while omitting the timeline card itself.
 		if (item.status === "pending") return null;
-		return <ApprovalCard activity={item} onDecide={onDecide} busy={busy} />;
+		return landing(<ApprovalCard activity={item} onDecide={onDecide} busy={busy} />);
 	}
 	if (item.activityKind === "user_input") {
-		return item.status === "pending" ? <PendingBotQuestion activity={item} /> : <ElicitationHistory activity={item} harness={harness} />;
+		return item.status === "pending" ? <PendingBotQuestion activity={item} /> : landing(<ElicitationHistory activity={item} harness={harness} />);
 	}
 	if (isCompaction(item)) {
 		return <CompactionMarker activity={item} />;
@@ -9040,7 +9043,7 @@ const TimelineItem = memo(function TimelineItem({
 	// but it is the user speaking and the timeline shows it that way.
 	if (isSteer(item)) {
 		const annotations = steeredBrowserFeedback(item);
-		return (
+		return landing(
 			<FromAgent item={item}>
 				{annotations ? (
 					<SteeredBrowserFeedback annotations={annotations} />
@@ -9051,7 +9054,7 @@ const TimelineItem = memo(function TimelineItem({
 						<SteerMessage activity={item} sessionId={sessionId} apiBaseUrl={apiBaseUrl} onSelectAnnotation={onSelectAnnotation} />
 					</CommentTarget>
 				)}
-			</FromAgent>
+			</FromAgent>,
 		);
 	}
 	// A plan no turn holds: work the agent did on its own after a turn ended, or a

@@ -1,3 +1,4 @@
+import type { createFeedService } from "../components/swarm/swarm-feed-service.fixtures";
 import type { Swarm } from "../components/swarm/swarm-record";
 
 // A stand-in for the daemon as a swarm uses it. It keeps the orchestrator chats
@@ -16,9 +17,13 @@ export type SwarmDaemon = {
 	swarms: Swarm[];
 	/** "gone" answers as a service too old to have the route. */
 	recordRoute: "ok" | "gone" | "unreadable";
+	/** The feed route, for a test that reads updates. */
+	feed?: ReturnType<typeof createFeedService>;
 	onRecordRead?: () => void;
 	/** Paths handed out so far, so a second staging gets new ones. */
 	staged: number;
+	/** What a staged file's name starts with; the service's own start with "attachment". */
+	stagedName: string;
 	activities: Record<string, Array<Record<string, unknown>>>;
 	turns: Record<string, Array<Record<string, unknown>>>;
 	/** Every chat page says there is more history before it, as a very busy chat does. */
@@ -45,7 +50,7 @@ export type SwarmDaemon = {
 
 export function resetSwarmDaemon(daemon: SwarmDaemon) {
 	Object.assign(daemon, {
-		calls: [], chats: {}, records: {}, swarms: [], recordRoute: "ok", onRecordRead: undefined, staged: 0, activities: {}, turns: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, holdSpawn: false, stageFails: false, holdTask: false, unreadable: [], terminated: [],
+		calls: [], chats: {}, records: {}, swarms: [], recordRoute: "ok", feed: undefined, onRecordRead: undefined, staged: 0, stagedName: "new", activities: {}, turns: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, holdSpawn: false, stageFails: false, holdTask: false, unreadable: [], terminated: [],
 		capabilities: [], send: "accept", onSend: undefined, answer: undefined,
 		task: { status: "running", reason: "", sessionIds: ["orch-1"] }, taskRefusal: undefined,
 	} satisfies { [K in keyof Required<SwarmDaemon>]: SwarmDaemon[K] });
@@ -53,7 +58,7 @@ export function resetSwarmDaemon(daemon: SwarmDaemon) {
 
 export const swarmSends = (daemon: SwarmDaemon) => daemon.calls.filter((call) => call.path.endsWith("/conversation/messages"));
 
-type Options = { params?: { path?: { sessionId?: string }; query?: { clientMessageId?: string; sessionId?: string; state?: string } }; body?: Record<string, unknown>; signal?: AbortSignal };
+type Options = { params?: { path?: { sessionId?: string }; query?: { clientMessageId?: string; sessionId?: string; state?: string; cursor?: string } }; body?: Record<string, unknown>; signal?: AbortSignal };
 
 export function swarmClient(daemon: SwarmDaemon) {
 	return {
@@ -67,11 +72,14 @@ export function swarmClient(daemon: SwarmDaemon) {
 				const { clientMessageId = "", sessionId: chat, state } = options.params?.query ?? {};
 				if (chat) {
 					const own = daemon.swarms.filter((swarm) => [swarm.startedInSessionId, swarm.recipientSessionId, swarm.sentToSessionId].includes(chat));
-					return { data: { swarms: own.filter((swarm) => !state || swarm.state === state) }, response: { status: 200 } };
+					const live = (swarm: Swarm) => swarm.state === "open" || swarm.workers.some((worker) => worker.state === "working");
+					const asked = own.filter((swarm) => (!state || (state === "active" ? live(swarm) : swarm.state === state)) && (!clientMessageId || swarm.clientMessageId === clientMessageId));
+					return { data: { swarms: asked }, response: { status: 200 } };
 				}
 				const holder = daemon.records[clientMessageId];
 				return { data: { swarms: holder ? [{ clientMessageId, orchestratorSessionId: holder }] : [] }, response: { status: 200 } };
 			}
+			if (path === "/api/v1/swarms/{swarmId}/feed" && daemon.feed) return daemon.feed.get(options.params?.query ?? {});
 			if (path === "/api/v1/sessions/{sessionId}/task") {
 				if (daemon.holdTask) await new Promise<never>(() => undefined);
 				if (daemon.unreadable.includes("task")) throw new TypeError("Failed to fetch");
@@ -98,7 +106,7 @@ export function swarmClient(daemon: SwarmDaemon) {
 			if (path === "/api/v1/sessions/{sessionId}/attachments") {
 				if (daemon.stageFails) return { error: { code: "ATTACHMENT_TOO_LARGE", message: "Too large" }, response: { status: 413 } };
 				const files = body.attachments as unknown[];
-				return { data: { paths: files.map(() => `.ao/attachments/new-${++daemon.staged}.png`) }, response: { status: 200 } };
+				return { data: { paths: files.map(() => `.ao/attachments/${daemon.stagedName}-${++daemon.staged}.png`) }, response: { status: 200 } };
 			}
 			if (path === "/api/v1/sessions/{sessionId}/attachments/leases") return { data: { missing: [] }, response: { status: 200 } };
 			daemon.onSend?.();
