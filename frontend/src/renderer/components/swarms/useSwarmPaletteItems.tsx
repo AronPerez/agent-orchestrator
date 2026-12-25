@@ -48,7 +48,12 @@ export function useSwarmPaletteItems({ enabled, query }: { enabled: boolean; que
 				title: file ?? swarmGoalText(swarm),
 				snippet: { text: meta.filter(Boolean).join(" · "), highlights: [] },
 				icon: <Icon aria-hidden="true" />,
-				trailing: <SwarmStandingLabel standing={standing} />,
+				// The row's other parts sit at the top; the state is centred on both lines.
+				trailing: (
+					<span className="flex shrink-0 self-center">
+						<SwarmStandingLabel standing={standing} />
+					</span>
+				),
 				// Rows kept from an earlier query may not match what is typed now.
 				disabled: list.stale,
 				contentMatch: true,
