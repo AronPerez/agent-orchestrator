@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -53,6 +54,8 @@ type Filter struct {
 	store FilterStore
 	waker Waker
 	now   func() time.Time
+	// replyCatchUp is set after the wakes that read this filter have started.
+	replyCatchUp atomic.Pointer[ReplyCatchUp]
 }
 
 // NewFilter constructs a Filter. now defaults to time.Now.
@@ -137,8 +140,18 @@ func (f *Filter) plainName(ctx context.Context, id domain.SessionID) string {
 	return string(id)
 }
 
+// SetReplyCatchUp runs catchUp before follow-ups are listed for a message, and leaves out those with the user while
+// it fails. The health loop reports the failure.
+func (f *Filter) SetReplyCatchUp(catchUp ReplyCatchUp) {
+	f.replyCatchUp.Store(&catchUp)
+}
+
 // DueEvents renders the project's follow-ups due by at; each closes once its message is sent.
 func (f *Filter) DueEvents(ctx context.Context, projectID domain.ProjectID, at time.Time) ([]reportsvc.DueEvent, error) {
+	holdUser := false
+	if catchUp := f.replyCatchUp.Load(); catchUp != nil {
+		holdUser = (*catchUp)(ctx, projectID) != nil
+	}
 	timers, err := f.store.ListDueOrchestratorTimers(ctx, at)
 	if err != nil {
 		return nil, err
@@ -153,7 +166,7 @@ func (f *Filter) DueEvents(ctx context.Context, projectID domain.ProjectID, at t
 			continue
 		}
 		if fu.ForUser() {
-			if UserFollowUpExhausted(fu) {
+			if holdUser || UserFollowUpExhausted(fu) {
 				continue
 			}
 			out = append(out, f.userDueEvent(fu, at))

@@ -86,11 +86,7 @@ func newFlow(t *testing.T) *flow {
 		t.Fatal(err)
 	}
 	f.session(domain.KindOrchestrator)
-	f.coordinator = reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: store, Delivery: f.delivery, Now: clock, Held: PausedCheck(store, mode), ArtifactDir: func(id domain.SessionID) string {
-		return filepath.Join(f.artifacts, string(id))
-	}})
-	f.filter = NewFilter(store, f.coordinator, clock)
-	f.coordinator.SetEventSource(f.filter)
+	f.wireDelivery()
 	router := New(Deps{
 		Mode:     mode,
 		Sink:     f.filter.Handle,
@@ -101,6 +97,17 @@ func newFlow(t *testing.T) *flow {
 	f.v2reports = reportsvc.New(reportsvc.Deps{Store: store, Now: clock, OnCreated: router.ReportCreated, Serialize: f.coordinator.Exclusive, Mode: mode, RoutineOutputs: sessions,
 		Orchestrated: func(context.Context, domain.ProjectID) bool { return !f.noOrchestrator }})
 	return f
+}
+
+// wireDelivery builds the parts that wake the orchestrator.
+func (f *flow) wireDelivery() {
+	clock := func() time.Time { return f.now }
+	mode := func(context.Context) domain.OrchestratorMode { return f.mode }
+	f.coordinator = reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: f.store, Delivery: f.delivery, Now: clock, Held: PausedCheck(f.store, mode), ArtifactDir: func(id domain.SessionID) string {
+		return filepath.Join(f.artifacts, string(id))
+	}})
+	f.filter = NewFilter(f.store, f.coordinator, clock)
+	f.coordinator.SetEventSource(f.filter)
 }
 
 func (f *flow) session(kind domain.SessionKind) domain.SessionID {

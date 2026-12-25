@@ -93,3 +93,36 @@ WHERE id = sqlc.arg(id) AND status = 'open';
 UPDATE orchestrator_follow_ups
 SET due_at = sqlc.arg(due_at), outcome = sqlc.arg(outcome), pr_seen = sqlc.arg(pr_seen)
 WHERE id = sqlc.arg(id) AND status = 'open' AND target_kind = 'pr' AND due_at IS NULL;
+
+-- name: ArmOrchestratorFollowUp :execrows
+-- Fires a watch on the user once: a second try for the same reply finds it armed.
+UPDATE orchestrator_follow_ups
+SET attempts = attempts + 1, due_at = sqlc.arg(due_at)
+WHERE id = sqlc.arg(id) AND status = 'open' AND due_at IS NULL;
+
+-- name: GetLatestUserReplyMessage :one
+-- The newest message the person sent in the project's orchestrator chat that reached the agent, decision answers
+-- and dismissals included.
+SELECT m.created_at FROM conversations AS c
+JOIN conversation_messages AS m ON m.conversation_id = c.id
+JOIN conversation_turns AS t ON t.id = m.turn_id
+LEFT JOIN conversation_turns AS carrier ON carrier.id = t.promoted_to_turn_id
+WHERE c.scope = 'project' AND c.project_id = sqlc.arg(project_id) AND m.role = 'user'
+  AND COALESCE(carrier.provider_delivery_state, t.provider_delivery_state) = 'accepted'
+  AND ((m.origin = 'human' AND m.sender_session_id = '' AND m.provider_item_id = ''
+        AND m.client_message_id NOT LIKE 'session-brief:%' AND m.client_message_id NOT LIKE 'retry-attempt/%')
+    OR (m.client_message_id LIKE 'decision:%' AND NOT EXISTS (
+        SELECT 1 FROM decision_entries AS e
+        WHERE e.id = substr(m.client_message_id, length('decision:') + 1) AND e.kind = 'overruled')))
+ORDER BY m.sequence DESC
+LIMIT 1;
+
+-- name: GetLatestUserReplySteer :one
+-- The same for a reply added to a running turn, which makes no message row.
+SELECT s.created_at FROM conversations AS c
+JOIN conversation_steer_deliveries AS s ON s.conversation_id = c.id
+WHERE c.scope = 'project' AND c.project_id = sqlc.arg(project_id) AND s.state = 'accepted'
+  AND json_extract(s.request_json, '$.origin') = 'human'
+  AND COALESCE(json_extract(s.request_json, '$.senderSessionId'), '') = ''
+ORDER BY s.created_at DESC
+LIMIT 1;
