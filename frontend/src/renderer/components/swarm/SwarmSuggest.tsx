@@ -33,14 +33,13 @@ export function SwarmSuggest({ draftId, hostId, projectId, limited, editingRow, 
 	const armed = useSuggestionStore((state) => Boolean(state.armed[draftId]));
 	const running = useSuggestionStore((state) => Boolean(state.running[draftId]));
 	const ended = useSuggestionStore((state) => Boolean(state.ended[draftId]));
-	const refused = useSuggestionStore((state) => state.failures[draftId]?.code === "CHAT_USAGE_LIMITED");
 	const landed = useSuggestionStore((state) => state.landed[draftId]);
 	const button = useRef<HTMLButtonElement>(null);
 
 	const goal = suggestionGoal(text);
 	// Rows added or edited by hand leave the next run to the button.
 	const own = workers.some((worker) => !worker.suggested);
-	const usable = offered && !limited && !refused;
+	const usable = offered && !limited;
 	const coming = usable && armed && !own && goal !== "";
 
 	const run = useLatestCallback(() => void suggestWorkers(draftId, {

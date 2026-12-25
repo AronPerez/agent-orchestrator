@@ -23,8 +23,9 @@ import {
 	checkSwarm, dropSwarmRequest, forgetSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, setSwarmOn, setSwarmSuggestedFor, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
 	type ReadStagedFile, type SwarmFile, type SwarmRequest, type SwarmWorker,
 } from "./swarm-request";
+import { useOrchestratorLimit } from "./useOrchestratorLimit";
 import { useSwarmAvailability } from "./useSwarmAvailability";
-import { armSuggestions, dismissSuggestionFailure, endSuggestions, useSuggestionStore } from "./worker-suggestions";
+import { armSuggestions, dismissSuggestionFailure, dropSuggestionRun, endSuggestions, useSuggestionStore } from "./worker-suggestions";
 
 const NO_WORKERS: SwarmWorker[] = [];
 const NO_SENT: SwarmRequest[] = [];
@@ -87,8 +88,9 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	/** Why the last send was refused; empty when no reason was given. */
 	const [error, setError] = useState<string>();
 	const suggestionFailure = useSuggestionStore((state) => state.failures[draftId]);
-	// A run belongs to the box and project that asked, and a turn-on to the box.
-	useEffect(() => () => endSuggestions(draftId), [draftId, hostId, projectId]);
+	// A turn-on belongs to the box; a run, and what it said, also to the project asked.
+	useEffect(() => () => endSuggestions(draftId), [draftId]);
+	useEffect(() => () => dropSuggestionRun(draftId), [draftId, hostId, projectId]);
 
 	/** A file read from the chat it is staged in. */
 	const readStaged: ReadStagedFile = async (sessionId, { path, name, mimeType }) => {
@@ -235,10 +237,14 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		() => (toggleRow ? <StartSwarmMenuItem on={on} disabled={waiting} reason={on ? undefined : terminalReason} onSelect={toggle} /> : undefined),
 		[toggleRow, on, waiting, terminalReason, toggle],
 	);
-	const limitedId = on && orchestrator?.lastTurnFailure?.usageLimited ? orchestrator.id : undefined;
+	const { limited, resetsAt } = useOrchestratorLimit(
+		on && orchestrator?.lastTurnFailure?.usageLimited ? orchestrator.id : undefined,
+		orchestrator?.lastTurnFailure?.turnId,
+		hostId,
+	);
 	const rows = useMemo(
-		() => <SwarmWorkerRows draftId={draftId} hostId={hostId} projectId={projectId} limited={Boolean(limitedId)} defaultAgent={defaultAgent || "codex"} onDone={focusGoal} />,
-		[draftId, hostId, projectId, limitedId, defaultAgent, focusGoal],
+		() => <SwarmWorkerRows draftId={draftId} hostId={hostId} projectId={projectId} limited={limited} defaultAgent={defaultAgent || "codex"} onDone={focusGoal} />,
+		[draftId, hostId, projectId, limited, defaultAgent, focusGoal],
 	);
 
 	const unfinished = discarded ?? (request && !request.back ? request : undefined);
@@ -258,14 +264,10 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		return unfinished ? [...delivered, view(unfinished, status, droppable)] : delivered;
 	}, [sourceSessionId, sent, unfinished, status, droppable]);
 
-	const limitedTurnId = orchestrator?.lastTurnFailure?.turnId;
 	const stripRequest = sourceSessionId ? undefined : unfinished;
-	const limit = useMemo(
-		() => (limitedId ? <SwarmUsageLimit orchestratorId={limitedId} turnId={limitedTurnId} hostId={hostId} /> : null),
-		[limitedId, limitedTurnId, hostId],
-	);
+	const limit = useMemo(() => (limited ? <SwarmUsageLimit resetsAt={resetsAt} /> : null), [limited, resetsAt]);
 	// The orchestrator's own limit says more, with its reset time.
-	const failureShown = on && !(limitedId && suggestionFailure?.code === "CHAT_USAGE_LIMITED") ? suggestionFailure : undefined;
+	const failureShown = on && !(limited && suggestionFailure?.code === "CHAT_USAGE_LIMITED") ? suggestionFailure : undefined;
 	const suggestionNotice = useMemo(
 		() => failureShown ? <SwarmSuggestionNotice failure={failureShown} hostId={hostId} onDismiss={() => dismissSuggestionFailure(draftId)} /> : null,
 		[failureShown, hostId, draftId],

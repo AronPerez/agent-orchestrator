@@ -80,7 +80,7 @@ import { ComposerMenuRow, ModePill } from "./TurnSettingsBar";
 import { ComposerErrorNotice } from "./AgentSwitchPicker";
 import { StaysInDraft, type DraftNote } from "../swarm/StaysInDraft";
 import { SwarmBoxContext, SwarmModeContext, type SwarmBox } from "../swarm/SwarmBoxContext";
-import { noteSwarmGoal } from "../swarm/worker-suggestions";
+import { noteSwarmGoal, stopSuggesting } from "../swarm/worker-suggestions";
 import { ArtifactMenuEntry, ArtifactMenuLoading, type ArtifactFileReader } from "./ComposerArtifactEntry";
 import { LazyChunkBoundary } from "../LazyChunkBoundary";
 import type { ArtifactRow } from "../../lib/artifacts";
@@ -965,6 +965,11 @@ export const ChatComposer = memo(function ChatComposer({
 	const swarmGoalBox = useRef<string | undefined>(undefined);
 	const noteGoal = useCallback(() => {
 		if (swarmGoalBox.current) noteSwarmGoal(swarmGoalBox.current, textRef.current);
+	}, []);
+	// A box taken away, as for a queued message's edit, has no Stop, so its run ends.
+	// Read as it leaves, so that it names the draft the box last showed.
+	useEffect(() => () => {
+		if (swarmGoalBox.current) stopSuggesting(swarmGoalBox.current);
 	}, []);
 	/**
 	 * What Enter does while the agent is working.

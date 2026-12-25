@@ -90,10 +90,10 @@ const orchestrator = (over: Partial<WorkspaceSession> = {}) =>
 	({ id: "orch-1", workspaceId: "proj-1", title: "orch-1", provider: "claude-code", kind: "orchestrator", mode: "chat", status: "idle", createdAt: "2026-01-01T00:00:00Z", ...over }) as WorkspaceSession;
 const project = (sessions: WorkspaceSession[]) => [{ id: "proj-1", name: "Reading list", path: "/reading-list", sessions }] as WorkspaceSummary[];
 
-function Box({ scope }: { scope: ChatDraftScope }) {
+function Box({ scope, projectId }: { scope: ChatDraftScope; projectId: string }) {
 	const composerRef = useRef<ChatComposerHandle | null>(null);
 	const { box } = useNewTaskSwarm({
-		enabled: true, hostId: undefined, projectId: "proj-1", preparing: false, paused: false,
+		enabled: true, hostId: undefined, projectId, preparing: false, paused: false,
 		composerRef, draftScope: scope, heldAttachments: [], stagedFrom: { origin: undefined, sessionId: undefined }, defaultAgent: "codex",
 	});
 	return (
@@ -105,10 +105,13 @@ function Box({ scope }: { scope: ChatDraftScope }) {
 
 function Page() {
 	const [chat, setChat] = useState(0);
+	const [at, setAt] = useState(0);
 	return (
 		<>
 			<button type="button" onClick={() => setChat((at) => 1 - at)}>Other chat</button>
-			<Box scope={scopes[chat]!} />
+			{/* As on New task: the page and its draft stay, only the project changes. */}
+			<button type="button" onClick={() => setAt((was) => 1 - was)}>Other project</button>
+			<Box scope={scopes[chat]!} projectId={at ? "proj-2" : "proj-1"} />
 		</>
 	);
 }
@@ -246,6 +249,23 @@ describe("a run by itself", () => {
 		expect(tasks()).toEqual([PRINT.task]);
 		// Kept with the rows, so that a restart offers nothing over an unchanged goal.
 		expect(window.localStorage.getItem("ao.swarm.goals.v1")).toContain(GOAL);
+	});
+
+	it("keeps the turn-on over a project change, which ends a run that is going", async () => {
+		const { user } = renderPage();
+		await turnOn(user);
+		await idle(500);
+
+		await press(user, "Other project");
+		await wait();
+		expect(asks()).toHaveLength(1);
+		expect(lastAsk()).toMatchObject({ projectId: "proj-2", goal: GOAL });
+
+		await press(user, "Other project");
+		expect(lastAsk().signal.aborted).toBe(true);
+		await wait();
+		expect(asks()).toHaveLength(1);
+		expect(button("Suggest workers")).toBeInTheDocument();
 	});
 
 	it("does not start after the chat was switched away and back", async () => {
@@ -437,6 +457,20 @@ describe("a run that ends without rows", () => {
 		expect(lastAsk().signal.aborted).toBe(true);
 	});
 
+	it("is a reply with no worker in it, which keeps the rows and says nothing", async () => {
+		const { user } = renderPage();
+		await suggested(user);
+		await turnOff(user);
+		await turnOn(user);
+		await wait();
+
+		await lastAsk().answer();
+
+		expect(tasks()).toEqual([PRINT.task, TESTS.task]);
+		expect(button("Suggest again")).toBeInTheDocument();
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
 	it("is ended by switching to another chat", async () => {
 		const { user } = renderPage();
 		await turnOn(user);
@@ -517,21 +551,38 @@ describe("a run that fails", () => {
 		expect(screen.queryByTestId("login-band")).not.toBeInTheDocument();
 	});
 
-	it("shows the usage-limit strip with no suggestion control, until the goal changes", async () => {
+	it("keeps the offer under the usage-limit strip, which the next run takes away", async () => {
 		const { user } = renderPage();
 
 		await failed(user, 409, "CHAT_USAGE_LIMITED", "The agent's account is at its usage limit");
 
 		expect(screen.getByTestId("usage-limit-marker")).toHaveTextContent("Usage limit reached");
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(suggestionButtons()).toEqual([]);
-		await type("!");
+		expect(suggestionButtons()).toEqual(["Suggest workers"]);
+		await press(user, "Suggest workers");
 		expect(screen.queryByTestId("usage-limit-marker")).not.toBeInTheDocument();
-		expect(button("Suggest workers")).toBeInTheDocument();
+		expect(asks()).toHaveLength(2);
 	});
 });
 
 describe("where there is no suggestion control", () => {
+	it("is an orchestrator at its limit only until the reset time it named", async () => {
+		h.workspaces = project([orchestrator({ lastTurnFailure: { turnId: "turn-1", usageLimited: true } } as Partial<WorkspaceSession>)]);
+		h.daemon.turns["orch-1"] = [{ id: "turn-1", state: "failed", usageLimit: { resetsAt: new Date(Date.now() + 60_000).toISOString(), autoResume: false } }];
+		const { user } = renderPage();
+		await turnOn(user);
+		await wait();
+		expect(screen.getByTestId("usage-limit-marker")).toBeInTheDocument();
+		expect(suggestionButtons()).toEqual([]);
+		expect(asks()).toHaveLength(0);
+
+		// Nothing else changes: the time alone lifts it.
+		await idle(60_000);
+		expect(screen.queryByTestId("usage-limit-marker")).not.toBeInTheDocument();
+		await wait();
+		expect(button("Stop suggesting")).toBeInTheDocument();
+	});
+
 	it("is a project that cannot be asked", async () => {
 		h.offered = false;
 		const { user } = renderPage();

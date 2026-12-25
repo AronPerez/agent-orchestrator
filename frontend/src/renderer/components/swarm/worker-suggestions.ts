@@ -51,15 +51,16 @@ function abort(draftId: string) {
 	return true;
 }
 
-/** Forgets a turn-on still to run and how the last run went. */
-function forget(draftId: string) {
-	for (const field of ["armed", "ended", "failures", "landed"] as const) set(field, draftId, undefined);
+/** Ends a run and forgets how the last one went. A turn-on still to run stays. */
+export function dropSuggestionRun(draftId: string) {
+	abort(draftId);
+	for (const field of ["ended", "failures", "landed"] as const) set(field, draftId, undefined);
 }
 
 /** Turning Swarm off, sending, or leaving the box. */
 export function endSuggestions(draftId: string) {
-	abort(draftId);
-	forget(draftId);
+	dropSuggestionRun(draftId);
+	disarmSuggestions(draftId);
 }
 
 /** A turn-on of Swarm, which may run once by itself. */
@@ -113,12 +114,12 @@ export async function suggestWorkers(draftId: string, { hostId, projectId, editi
 }) {
 	const goal = suggestionGoal(useSuggestionStore.getState().texts[draftId] ?? "");
 	if (!goal) return;
-	abort(draftId);
-	forget(draftId);
+	endSuggestions(draftId);
 	const run: Run = { goal, controller: new AbortController() };
 	set("running", draftId, run);
 	const current = () => useSuggestionStore.getState().running[draftId] === run;
-	let failure: SuggestionFailure;
+	// Unset for a reply that names no worker: there is nothing to say about it.
+	let failure: SuggestionFailure | undefined;
 	try {
 		const { data, error } = await clientForSessionHost(hostId).POST("/api/v1/projects/{id}/worker-suggestions", {
 			params: { path: { id: projectId } },
@@ -128,15 +129,18 @@ export async function suggestWorkers(draftId: string, { hostId, projectId, editi
 		if (!current()) return;
 		if (data) {
 			const suggestions = (data.workers ?? []).map(({ agent, task }): SwarmWorker => ({ agent, task, suggested: true }));
-			const rows = useSwarmStore.getState().workers[draftId] ?? [];
-			onLanding();
-			setSwarmWorkers(draftId, mergeSuggestions(rows, suggestions, editingRow()));
-			setSwarmSuggestedFor(draftId, goal);
-			set("running", draftId, undefined);
-			set("landed", draftId, suggestions.length);
-			return;
+			if (suggestions.length > 0) {
+				const rows = useSwarmStore.getState().workers[draftId] ?? [];
+				onLanding();
+				setSwarmWorkers(draftId, mergeSuggestions(rows, suggestions, editingRow()));
+				setSwarmSuggestedFor(draftId, goal);
+				set("running", draftId, undefined);
+				set("landed", draftId, suggestions.length);
+				return;
+			}
+		} else {
+			failure = { goal, code: apiErrorCode(error), message: apiErrorMessage(error) };
 		}
-		failure = { goal, code: apiErrorCode(error), message: apiErrorMessage(error) };
 	} catch (error) {
 		if (!current()) return;
 		failure = { goal, message: apiErrorMessage(error) };
@@ -144,5 +148,5 @@ export async function suggestWorkers(draftId: string, { hostId, projectId, editi
 	set("running", draftId, undefined);
 	set("ended", draftId, true);
 	// A newer request took this one's place: nothing to say.
-	if (failure.code !== "WORKER_SUGGESTIONS_SUPERSEDED") set("failures", draftId, failure);
+	if (failure && failure.code !== "WORKER_SUGGESTIONS_SUPERSEDED") set("failures", draftId, failure);
 }
