@@ -1,0 +1,103 @@
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useDecisionBoard } from "../../hooks/useDecisionInbox";
+import { useCachedRemoteWorkspaces, useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
+import { clientForSessionHost } from "../../lib/host-clients";
+import { LOCAL_HOST, type HostId } from "../../lib/hosts";
+import { sessionNeedsInput } from "../../lib/session-presentation";
+import type { WorkspaceSession } from "../../types/workspace";
+import { sessionCalls } from "../SessionOpenQuestions";
+import {
+	chatSwarm,
+	isLiveSwarm,
+	pendingSwarmQuestions,
+	swarmPanelState,
+	swarmWorkerRows,
+	type Swarm,
+} from "./swarm-record";
+
+/** How often a swarm that can still change is read again. */
+const SWARM_POLL_MS = 5_000;
+
+export const swarmPageKey = (hostId: HostId | undefined, sessionId: string) => ["swarm-session", hostId ?? LOCAL_HOST, sessionId] as const;
+
+/**
+ * The swarm a chat shows. `swarm` stays undefined while unread, and on a
+ * service that does not keep the record; `isPending` covers the first read.
+ */
+export function useChatSwarm({ hostId, projectId, sessionId, enabled }: { hostId?: HostId; projectId: string; sessionId: string; enabled: boolean }) {
+	const query = useQuery({
+		queryKey: ["swarms", hostId ?? LOCAL_HOST, projectId, sessionId],
+		enabled,
+		retry: false,
+		queryFn: async () => {
+			const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/swarms", {
+				params: { query: { projectId, sessionId } },
+			});
+			if (error || !data?.swarms) throw new Error("swarms unreadable");
+			return data.swarms;
+		},
+		refetchInterval: ({ state }) => {
+			const swarm = state.data && chatSwarm(state.data, sessionId);
+			return swarm && isLiveSwarm(swarm) ? SWARM_POLL_MS : false;
+		},
+	});
+	const swarm = useMemo(() => (query.data ? chatSwarm(query.data, sessionId) : undefined), [query.data, sessionId]);
+	return { swarm, isPending: enabled && query.isPending, refetch: query.refetch };
+}
+
+/** The sessions of one computer, by id. */
+function useHostSessions(hostId: HostId | undefined): Map<string, WorkspaceSession> {
+	const local = useWorkspaceQuery({ includeCloud: false, enabled: !hostId }).data;
+	const remote = useCachedRemoteWorkspaces(hostId);
+	const workspaces = hostId ? remote : local;
+	return useMemo(
+		() => new Map((workspaces ?? []).flatMap((workspace) => workspace.sessions.map((session) => [session.id, session] as const))),
+		[workspaces],
+	);
+}
+
+/** How a swarm stands, from its record and the sessions working on it. */
+export function useSwarmStatus(swarm: Swarm, hostId?: HostId) {
+	const sessions = useHostSessions(hostId);
+	const workerIds = swarm.workers.filter((worker) => !worker.reused && worker.sessionId).map((worker) => worker.sessionId!);
+	// A chat is read only while its session says something there waits, or its account ran out.
+	const read = [swarm.recipientSessionId, ...workerIds].filter((id) => {
+		const session = sessions.get(id);
+		return session && !session.isTerminated && (sessionNeedsInput(session) || session.lastTurnFailure?.usageLimited);
+	});
+	const results = useQueries({
+		queries: read.map((sessionId) => ({
+			queryKey: swarmPageKey(hostId, sessionId),
+			queryFn: async () => {
+				const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/conversation", {
+					params: { path: { sessionId }, query: { limit: 100 } },
+				});
+				if (error || !data) throw new Error("conversation unreadable");
+				return data;
+			},
+			refetchInterval: SWARM_POLL_MS,
+			retry: false,
+		})),
+	});
+	const pages = new Map(read.flatMap((id, index) => (results[index]?.data ? [[id, results[index]!.data!] as const] : [])));
+
+	const paused = new Map<string, string>();
+	for (const id of read) {
+		const failure = sessions.get(id)?.lastTurnFailure;
+		if (!failure?.usageLimited) continue;
+		const resetsAt = pages.get(id)?.turns.find((turn) => turn.id === failure.turnId)?.usageLimit?.resetsAt;
+		if (!resetsAt) paused.set(id, "");
+		else if (Date.parse(resetsAt) > Date.now()) paused.set(id, resetsAt);
+	}
+
+	const questions = pendingSwarmQuestions(swarm, pages);
+	const board = useDecisionBoard();
+	const callers = workerIds.flatMap((id) => {
+		const session = sessions.get(id);
+		return session && sessionCalls(board, session, hostId ?? LOCAL_HOST).length > 0 ? [session] : [];
+	});
+	const rows = swarmWorkerRows(swarm, sessions, paused);
+	const state = swarmPanelState(swarm, { needsYou: questions.length > 0 || callers.length > 0, paused, rows });
+	return { sessions, rows, state, questions, callers };
+}

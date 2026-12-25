@@ -271,9 +271,13 @@ vi.mock("../hooks/useSessionInterfaceTransition", async (importOriginal) => ({
 
 vi.mock("../lib/api-client", () => ({
 	apiClient: {
-		// The move banner reads the agent's ask to move; the queued answers are for the reviews.
-		GET: vi.fn((path: string, ...args: unknown[]) =>
-			path.endsWith("/move-request") ? Promise.resolve({ error: { code: "NO_MOVE_REQUEST" } }) : reviewGetMock(path, ...args)),
+		// The move banner reads the agent's ask to move, and a chat reads its swarm;
+		// the queued answers are for the reviews.
+		GET: vi.fn((path: string, ...args: unknown[]) => {
+			if (path.endsWith("/move-request")) return Promise.resolve({ error: { code: "NO_MOVE_REQUEST" } });
+			if (path === "/api/v1/swarms") return Promise.resolve({ data: { swarms: [] } });
+			return reviewGetMock(path, ...args);
+		}),
 		POST: vi.fn((path: string, ...args: unknown[]) =>
 			path.endsWith("/resume-agent")
 				? resumeAgentPostMock(path, ...args)

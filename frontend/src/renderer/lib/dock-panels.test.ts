@@ -33,5 +33,6 @@ describe("which panels dock", () => {
 		const { DOCKABLE_PANELS } = await import("./dock-panels");
 		expect(DOCKABLE_PANELS.has("summary")).toBe(false);
 		expect(DOCKABLE_PANELS.has("reviews")).toBe(true);
+		expect(DOCKABLE_PANELS.has("swarm")).toBe(true);
 	});
 });

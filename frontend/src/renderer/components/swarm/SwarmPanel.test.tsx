@@ -1,0 +1,241 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { DecisionCall } from "../../lib/decision-inbox";
+import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
+import type { Swarm, SwarmWorker } from "./swarm-record";
+
+const { board, local, navigateMock, pages, posts } = vi.hoisted(() => ({
+	board: { current: {} as { isError: boolean; data?: { calls: unknown[]; servingHostId: string } } },
+	local: { current: [] as unknown[] },
+	navigateMock: vi.fn(),
+	pages: { current: {} as Record<string, unknown> },
+	posts: [] as { path: string; params: unknown; body: unknown }[],
+}));
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock }));
+vi.mock("../../hooks/useDecisionInbox", () => ({ useDecisionBoard: () => board.current }));
+vi.mock("../../hooks/useHostConnection", () => ({ useConnectedHosts: () => [] }));
+vi.mock("../../hooks/useWorkspaceQuery", () => ({
+	useWorkspaceQuery: () => ({ isSuccess: true, isError: false, data: local.current }),
+	useRemoteHostWorkspacesQuery: () => ({ isSuccess: true, isError: false, data: [] }),
+	useCachedRemoteWorkspaces: () => [],
+}));
+vi.mock("../../lib/host-clients", () => ({
+	clientForSessionHost: () => ({
+		GET: async (_path: string, options: { params: { path: { sessionId: string } } }) => ({
+			data: pages.current[options.params.path.sessionId] ?? { activities: [], turns: [] },
+		}),
+		POST: async (path: string, options: { params: unknown; body: unknown }) => {
+			posts.push({ path, params: options.params, body: options.body });
+			return { data: {} };
+		},
+	}),
+}));
+
+import { SwarmPanel } from "./SwarmPanel";
+
+const worker = (overrides: Partial<SwarmWorker> = {}): SwarmWorker => ({ sessionId: "w1", name: "Keyboard review", agent: "claude-code", state: "working", ...overrides });
+
+const swarm = (overrides: Partial<Swarm> = {}): Swarm => ({
+	id: "sw1",
+	projectId: "storefront",
+	clientMessageId: "ao-task-1",
+	recipientSessionId: "orch",
+	sentToSessionId: "orch",
+	startedInSessionId: "chat",
+	goal: "Add a size filter to the wishlist.",
+	turnId: "turn-1",
+	requestedAt: "2026-12-24T20:00:00Z",
+	state: "open",
+	workers: [worker()],
+	...overrides,
+});
+
+const session = (id: string, overrides: Partial<WorkspaceSession> = {}) =>
+	({ id, workspaceId: "storefront", title: id, provider: "codex", status: "working", activity: { state: "active", lastActivityAt: "2026-12-24T20:00:00Z" }, ...overrides }) as WorkspaceSession;
+const load = (...sessions: WorkspaceSession[]) => {
+	local.current = [{ id: "storefront", name: "Storefront", path: "/s", sessions: [session("orch", { kind: "orchestrator" }), ...sessions] }] as WorkspaceSummary[];
+};
+const call = (id: string, ownerSessionId: string, title: string) =>
+	({ id, title, state: "needs_you", hostId: "h_here", ownerSessionId, raisedAt: "2026-12-24T16:00:00Z" }) as DecisionCall;
+const loadCalls = (...calls: DecisionCall[]) => {
+	board.current = { isError: false, data: { calls, servingHostId: "h_here" } };
+};
+const question = (turnId: string, options = ["No", "Yes, start it"]) => ({
+	turns: [{ id: turnId }],
+	activities: [
+		{
+			id: "a1",
+			requestId: "req-1",
+			turnId,
+			activityKind: "user_input",
+			status: "pending",
+			summary: "Question",
+			detail: {
+				message: "Filter tests didn't start. Start it again?",
+				schema: {
+					type: "object",
+					required: ["question_0"],
+					properties: { question_0: { type: "string", title: "Retry", oneOf: options.map((value) => ({ const: value, title: value })) } },
+				},
+			},
+		},
+	],
+});
+
+const draw = (value: Swarm, onViewResult = vi.fn()) => {
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	const view = render(
+		<QueryClientProvider client={client}>
+			<SwarmPanel swarm={value} onViewResult={onViewResult} />
+		</QueryClientProvider>,
+	);
+	return { ...view, onViewResult, client };
+};
+
+beforeEach(() => {
+	navigateMock.mockReset();
+	posts.length = 0;
+	pages.current = {};
+	load(session("w1", { latestMessage: "Tab reaches the picker. I’m checking Escape next." }));
+	loadCalls();
+});
+
+describe("SwarmPanel", () => {
+	it("shows the goal without what was appended for the agent, the state and each worker", () => {
+		draw(
+			swarm({
+				goal: "Add a size filter to the wishlist.\n\nRequested workers (you may change them):\n1. Codex: Filter\n\nAttached files:\n- .ao/attachments/spec.md",
+			}),
+		);
+		expect(screen.getByText("Add a size filter to the wishlist.")).toBeInTheDocument();
+		expect(screen.queryByText(/Requested workers/)).not.toBeInTheDocument();
+		// The state line stands above the goal.
+		const goal = screen.getByText("Add a size filter to the wishlist.");
+		expect(screen.getByRole("status")).toHaveTextContent("In progress");
+		expect(screen.getByRole("status").compareDocumentPosition(goal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		const row = screen.getByRole("button", { name: /Keyboard review/ });
+		expect(row).toHaveTextContent("Claude Code");
+		expect(row).toHaveTextContent("Working");
+		expect(row).toHaveTextContent("Tab reaches the picker.");
+	});
+
+	it("opens a worker's chat from its row, with the mouse or the keyboard", async () => {
+		draw(swarm());
+		await userEvent.tab();
+		expect(screen.getByRole("button", { name: /Keyboard review/ })).toHaveFocus();
+		await userEvent.keyboard("{Enter}");
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "storefront", sessionId: "w1" } });
+	});
+
+	it("waits for workers before the first one", () => {
+		draw(swarm({ workers: [] }));
+		expect(screen.getByText("Waiting for workers…")).toBeInTheDocument();
+	});
+
+	it("shows a partial start, a reused and a deleted worker", () => {
+		load(session("w1"), session("old"));
+		draw(
+			swarm({
+				workers: [
+					worker({ sessionId: undefined, name: "Filter tests", state: "failed", reasonCode: "never_started", reason: "Codex is not signed in." }),
+					worker({ sessionId: "old", name: "Size filter", reused: true, state: undefined }),
+					worker({ sessionId: "gone", name: "Copy check", reasonCode: "session_deleted", state: "stopped" }),
+				],
+			}),
+		);
+		expect(screen.getByText("Didn’t start")).toBeInTheDocument();
+		expect(screen.getByText("Codex is not signed in.")).toBeInTheDocument();
+		expect(screen.getByText("May include other work")).toBeInTheDocument();
+		expect(screen.getByText("Copy check · Session deleted")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: /Filter tests|Copy check/ })).not.toBeInTheDocument();
+	});
+
+	it("says until when the workers are paused", async () => {
+		const resetsAt = new Date(Date.now() + 3_600_000).toISOString();
+		load(session("w1", { status: "idle", activity: { state: "idle", lastActivityAt: "2026-12-24T20:00:00Z" }, lastTurnFailure: { usageLimited: true, turnId: "t9" } }));
+		pages.current = { w1: { activities: [], turns: [{ id: "t9", usageLimit: { autoResume: true, resetsAt } }] } };
+		draw(swarm());
+		const time = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" }).format(new Date(resetsAt));
+		expect(await screen.findByText(`Paused until ${time}.`)).toBeInTheDocument();
+		expect(screen.getByText("Paused")).toBeInTheDocument();
+	});
+
+	it("asks the person the goal session's question from this swarm's turn and sends the answer", async () => {
+		load(session("w1"), session("orch", { kind: "orchestrator", status: "needs_input", title: "Project orchestrator" }));
+		pages.current = { orch: question("turn-1") };
+		draw(swarm());
+		expect(await screen.findByText("Filter tests didn't start. Start it again?")).toBeInTheDocument();
+		expect(screen.getByText("Needs you")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Yes, start it" }));
+		await waitFor(() =>
+			expect(posts).toEqual([
+				{
+					path: "/api/v1/sessions/{sessionId}/conversation/inputs/{requestId}/resolve",
+					params: { path: { sessionId: "orch", requestId: "req-1" } },
+					body: { action: "accept", content: { question_0: "Yes, start it" } },
+				},
+			]),
+		);
+		await userEvent.click(screen.getByRole("button", { name: "Project orchestrator" }));
+		expect(navigateMock).toHaveBeenLastCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "storefront", sessionId: "orch" } });
+	});
+
+	it("leaves the goal session's question about something else alone", async () => {
+		load(session("w1"), session("orch", { kind: "orchestrator", status: "needs_input" }));
+		pages.current = { orch: question("turn-other") };
+		const { client } = draw(swarm());
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		expect(screen.queryByText("Filter tests didn't start. Start it again?")).not.toBeInTheDocument();
+		expect(screen.getByText("In progress")).toBeInTheDocument();
+	});
+
+	it("needs you for a started worker's decision call, not the orchestrator's or a reused worker's", () => {
+		load(session("w1"), session("old"));
+		loadCalls(call("d1", "orch", "Orchestrator's own call?"), call("d2", "old", "Reused worker's call?"));
+		const value = swarm({ workers: [worker(), worker({ sessionId: "old", name: "Old", reused: true, state: undefined })] });
+		const { rerender, client } = draw(value);
+		expect(screen.getByText("In progress")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Open decision" })).not.toBeInTheDocument();
+
+		loadCalls(call("d3", "w1", "Which order for the sizes?"));
+		const redraw = () =>
+			rerender(
+				<QueryClientProvider client={client}>
+					<SwarmPanel swarm={value} />
+				</QueryClientProvider>,
+			);
+		redraw();
+		// The status line carries the sidebar's mark for it.
+		expect(screen.getByRole("status")).toHaveTextContent("Needs you");
+		expect(screen.getByRole("status").querySelector('[data-session-marker="input"]')).not.toBeNull();
+		expect(screen.getByRole("button", { name: "Open decision" })).toHaveAccessibleDescription("Which order for the sizes?");
+
+		loadCalls();
+		redraw();
+		expect(screen.queryByRole("button", { name: "Open decision" })).not.toBeInTheDocument();
+		expect(screen.getByText("In progress")).toBeInTheDocument();
+	});
+
+	it("offers the result once finished", async () => {
+		const { onViewResult } = draw(swarm({ state: "done", workers: [worker({ state: "finished" })] }));
+		expect(screen.getByText("Finished")).toBeInTheDocument();
+		expect(within(screen.getByRole("button", { name: /Keyboard review/ })).getByText("Done")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "View result in chat" }));
+		expect(onViewResult).toHaveBeenCalled();
+	});
+
+	it("says why it failed", () => {
+		draw(swarm({ state: "failed", reasonCode: "goal_session_deleted", workers: [] }));
+		expect(screen.getByText("Failed")).toBeInTheDocument();
+		expect(screen.getByText("Session deleted")).toBeInTheDocument();
+		expect(screen.queryByText("Waiting for workers…")).not.toBeInTheDocument();
+	});
+
+	it("shows a stopped swarm's reported reason", () => {
+		draw(swarm({ state: "stopped", reason: "Stopped from the chat.", workers: [] }));
+		expect(screen.getByText("Stopped")).toBeInTheDocument();
+		expect(screen.getByText("Stopped from the chat.")).toBeInTheDocument();
+	});
+});

@@ -15,7 +15,7 @@ import { useCallback, useSyncExternalStore } from "react";
  * it is the session's overview, beside the chat. The rest hold on to the
  * sidebar's own toolbar or a native view.
  */
-export const DOCKABLE_PANELS: ReadonlySet<string> = new Set(["reviews", "artifacts", "canvas", "sideChat", "subagents", "computerUse"]);
+export const DOCKABLE_PANELS: ReadonlySet<string> = new Set(["reviews", "artifacts", "canvas", "sideChat", "subagents", "swarm", "computerUse"]);
 
 const PANEL_TAB_PREFIX = "panel:";
 

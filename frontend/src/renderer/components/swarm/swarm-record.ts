@@ -1,0 +1,155 @@
+import type { components } from "../../../api/schema";
+import { isAgentActivityWorking, sessionNeedsInput } from "../../lib/session-presentation";
+import type { WorkspaceSession } from "../../types/workspace";
+
+// What the service's swarm record and the app's own session reads say about a
+// swarm. The record supplies the goal, the workers and how they ended; whether
+// someone is waiting, paused or typing comes from the sessions.
+
+export type Swarm = components["schemas"]["Swarm"];
+export type SwarmWorker = components["schemas"]["SwarmWorker"];
+type ConversationPage = components["schemas"]["ConversationSnapshotResponse"];
+type ConversationActivityRow = components["schemas"]["ConversationActivityResponse"];
+
+export type SwarmPanelState = "inProgress" | "needsYou" | "paused" | "finished" | "failed" | "stopped";
+export type SwarmWorkerStateWord = "needsYou" | "working" | "waiting" | "done" | "failed" | "stopped" | "notStarted" | "deleted";
+export type SwarmCardState = "waiting" | "started" | "partly" | "paused" | "failed" | "stopped";
+
+export type SwarmWorkerRow = {
+	key: string;
+	sessionId?: string;
+	name: string;
+	agent?: string;
+	/** Absent when nothing says how a reused worker stands. */
+	state?: SwarmWorkerStateWord;
+	line?: string;
+	/** When a usage-limited worker's account resets. */
+	pausedUntil?: string;
+	reused: boolean;
+	canOpen: boolean;
+};
+
+export type SwarmQuestion = { sessionId: string; activity: ConversationActivityRow };
+
+/** Decision cards mirror ledger calls, which are counted on their own. */
+const DECISION_CARD_PREFIX = "ao-decision:";
+
+/** A goal a person sent from the app, not one a session or the command line sent. */
+export function isPersonsSwarm(swarm: Swarm): boolean {
+	return Boolean(swarm.startedInSessionId) || swarm.startedFrom === "new_task";
+}
+
+/** The swarm a chat shows: an open one, else its newest. */
+export function chatSwarm(swarms: Swarm[], sessionId: string): Swarm | undefined {
+	const own = swarms
+		.filter((swarm) => isPersonsSwarm(swarm) && [swarm.startedInSessionId, swarm.recipientSessionId, swarm.sentToSessionId].includes(sessionId))
+		.sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
+	return own.find((swarm) => swarm.state === "open") ?? own[0];
+}
+
+/** Whether the record can still change. */
+export function isLiveSwarm(swarm: Swarm): boolean {
+	return swarm.state === "open" || swarm.workers.some((worker) => worker.state === "working");
+}
+
+const neverStarted = (worker: SwarmWorker) => worker.reasonCode === "never_started";
+
+/** Needing the person is not the same as waiting for another session. */
+function liveState(session: WorkspaceSession | undefined): "needsYou" | "working" | "waiting" | undefined {
+	if (!session || session.isTerminated) return undefined;
+	if (sessionNeedsInput(session)) return "needsYou";
+	if (session.waitingOn) return "waiting";
+	return isAgentActivityWorking(session.activity) ? "working" : undefined;
+}
+
+function workerRow(worker: SwarmWorker, session: WorkspaceSession | undefined, pausedUntil: string | undefined): Omit<SwarmWorkerRow, "key"> {
+	const base = { sessionId: worker.sessionId, name: worker.name, agent: worker.agent, reused: Boolean(worker.reused) };
+	const canOpen = Boolean(worker.sessionId);
+	if (neverStarted(worker)) return { ...base, state: "notStarted", line: worker.reason, canOpen: false };
+	if (worker.reasonCode === "session_deleted") return { ...base, state: "deleted", canOpen: false };
+	// The record follows a minute behind, so a pause still ahead outranks its word.
+	if (pausedUntil && worker.state !== "finished" && worker.state !== "stopped") return { ...base, state: "waiting", pausedUntil, canOpen };
+	if (worker.state === "finished") return { ...base, state: "done", line: session?.latestMessage, canOpen };
+	if (worker.state === "failed") return { ...base, state: "failed", line: worker.reason, canOpen };
+	if (worker.state === "stopped") return { ...base, state: "stopped", line: session?.latestMessage, canOpen };
+	const live = liveState(session);
+	const state = worker.state === "working" ? (pausedUntil !== undefined ? "waiting" : (live ?? "working")) : live;
+	return { ...base, state, line: session?.latestMessage, canOpen };
+}
+
+const ORDER: Record<SwarmWorkerStateWord | "none", number> = {
+	needsYou: 0,
+	working: 1,
+	waiting: 2,
+	failed: 3,
+	stopped: 3,
+	notStarted: 3,
+	none: 4,
+	done: 5,
+	deleted: 6,
+};
+
+/** `paused` holds each usage-limited session and when its limit resets, "" when unknown. */
+export function swarmWorkerRows(swarm: Swarm, sessions: Map<string, WorkspaceSession>, paused: Map<string, string>): SwarmWorkerRow[] {
+	return swarm.workers
+		.map((worker, index) => ({
+			key: worker.sessionId || `${index}:${worker.name}`,
+			...workerRow(worker, worker.sessionId ? sessions.get(worker.sessionId) : undefined, worker.sessionId ? paused.get(worker.sessionId) : undefined),
+		}))
+		.sort((a, b) => ORDER[a.state ?? "none"] - ORDER[b.state ?? "none"]);
+}
+
+export function swarmPanelState(
+	swarm: Swarm,
+	{ needsYou, paused, rows }: { needsYou: boolean; paused: Map<string, string>; rows: SwarmWorkerRow[] },
+): SwarmPanelState {
+	if (swarm.state === "failed" || swarm.state === "stopped") return swarm.state;
+	// A reused worker may be asking about its other work.
+	if (needsYou || rows.some((row) => !row.reused && row.state === "needsYou")) return "needsYou";
+	if (swarm.state === "done") return "finished";
+	const moving = rows.filter((row) => !row.reused && row.sessionId && (row.state === "working" || row.state === "waiting"));
+	const stuck = moving.length > 0 ? moving.every((row) => paused.has(row.sessionId!)) : paused.has(swarm.recipientSessionId);
+	return stuck ? "paused" : "inProgress";
+}
+
+/** The line under the goal message's card. */
+export function swarmCardState(swarm: Swarm, state: SwarmPanelState): SwarmCardState {
+	const started = swarm.workers.filter((worker) => !neverStarted(worker));
+	if ((swarm.state === "failed" || swarm.state === "stopped") && started.length === 0) return swarm.state;
+	if (state === "paused") return "paused";
+	if (swarm.state === "open" && swarm.workers.length === 0) return "waiting";
+	return started.length < swarm.workers.length ? "partly" : "started";
+}
+
+/** Whether `turnId` is `goalTurnId` or a retry of it. */
+function fromTurn(page: ConversationPage, turnId: string | undefined, goalTurnId: string): boolean {
+	const seen = new Set<string>();
+	for (let id = turnId; id && !seen.has(id); id = page.turns.find((turn) => turn.id === id)?.retryOfTurnId) {
+		if (id === goalTurnId) return true;
+		seen.add(id);
+	}
+	return false;
+}
+
+/**
+ * The questions waiting in this swarm's chats: any of a worker it started, and
+ * the goal session's only when asked in the goal's own turn, since that session
+ * also holds other goals and ordinary chat.
+ */
+export function pendingSwarmQuestions(swarm: Swarm, pages: Map<string, ConversationPage>): SwarmQuestion[] {
+	const workers = swarm.workers.filter((worker) => !worker.reused && worker.sessionId).map((worker) => worker.sessionId!);
+	return [swarm.recipientSessionId, ...workers].flatMap((sessionId) => {
+		const page = pages.get(sessionId);
+		if (!page) return [];
+		return page.activities
+			.filter(
+				(activity) =>
+					activity.activityKind === "user_input" &&
+					activity.status === "pending" &&
+					Boolean(activity.requestId) &&
+					!activity.requestId!.startsWith(DECISION_CARD_PREFIX) &&
+					(sessionId !== swarm.recipientSessionId || fromTurn(page, activity.turnId, swarm.turnId)),
+			)
+			.map((activity) => ({ sessionId, activity }));
+	});
+}
