@@ -1725,6 +1725,40 @@ describe("FleetOverview", () => {
 			expect(Number(zoom())).toBeCloseTo(972 / 1052, 2);
 		});
 
+		const fullRow = [workspace("project", "Project", (["needs_input", "working", "idle", "review_pending", "mergeable"] as const)
+			.map((status, index) => session(`sibling-${index}`, `Sibling ${index}`, status)))];
+
+		it.each([
+			["cut off", 682, /^Sibling 0,/],
+			["out of view", 542, /^Sibling 0,/],
+			["in view", 1250, /^This computer$/],
+		])("Tab and Shift+Tab reach a card in view, without moving the map, when the first card is %s", async (_, width, reached) => {
+			resizeTo(width);
+			for (const shift of [false, true]) {
+				const { unmount } = render(<FleetOverview localWorkspaces={fullRow} onOpen={vi.fn()} />);
+				const card = screen.getByRole("treeitem", { name: reached });
+				const opened = drawnAt(card);
+				if (shift) act(() => screen.getByRole("button", { name: "Zoom out" }).focus());
+				await userEvent.tab({ shift });
+				expect(card).toContainElement(document.activeElement as HTMLElement);
+				expectInRoom(card);
+				expect(drawnAt(card)).toEqual(opened);
+				expect(document.querySelector('[aria-selected="true"]')).toBeNull();
+				unmount();
+			}
+		});
+
+		it("leaves a card cut off by the map's edge under the pointer that presses it", () => {
+			resizeTo(682);
+			render(<FleetOverview localWorkspaces={fullRow} onOpen={vi.fn()} />);
+			const machine = screen.getByRole("treeitem", { name: "This computer" });
+			const opened = drawnAt(machine);
+			fireEvent.pointerDown(machine);
+			act(() => machine.focus());
+			expect(machine).toHaveFocus();
+			expect(drawnAt(machine)).toEqual(opened);
+		});
+
 		it("keeps the picked card in view and on the same parent when the layout changes", async () => {
 			render(<FleetOverview localWorkspaces={fleet()} onOpen={vi.fn()} />);
 			await chooseStatus("Needs you");

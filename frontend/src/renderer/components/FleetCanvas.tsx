@@ -136,7 +136,7 @@ export function FleetCanvas({
 	const view = useRef<"whole" | "part" | "fit" | "free">("free");
 	const drawnDirection = useRef(direction);
 	const drawnStacks = useRef(true);
-	// The card of a view the map chose by itself, until the keyboard or a hand pan has been on the map since.
+	// The card of a view the map chose by itself, until a card has had focus or the person moved the view since.
 	const framedKey = useRef<string>(undefined);
 	const held = useRef<{ key: string; x: number; y: number }>(undefined);
 	const [pendingCard, setPendingCard] = useState<{ key: string; focus: boolean; still?: boolean }>();
@@ -197,12 +197,14 @@ export function FleetCanvas({
 		if (!size.width || !size.height || !layout.width) return;
 		applyTransform(drawnAtScale(fittedScale()));
 		view.current = "fit";
+		framedKey.current = undefined;
 	};
 	const zoomBy = (factor: number) => {
 		const surface = surfaceRef.current;
 		const behavior = behaviorRef.current;
 		if (surface && behavior) select(surface).call(behavior.scaleBy, factor);
 		view.current = "free";
+		framedKey.current = undefined;
 	};
 	/** How far the view would have to move to show a card. */
 	const offViewOf = (key: string) => {
@@ -242,6 +244,7 @@ export function FleetCanvas({
 	};
 	const openStack = (key: string) => setOpenStacks((current) => current.has(key) ? current : new Set(current).add(key));
 	const focusBox = (key: string, still = false) => {
+		framedKey.current = undefined;
 		setFocusedKey(key);
 		cardRefs.current.get(key)?.focus({ preventScroll: true });
 		if (!still) follow(key);
@@ -626,14 +629,17 @@ export function FleetCanvas({
 			onBlur={() => setHasFocus(false)}
 			onClickCapture={stopClickOfDrag}
 			onDoubleClickCapture={stopClickOfDrag}
-			onFocus={() => {
-				framedKey.current = undefined;
+			onFocus={({ target }) => {
 				setHasFocus(true);
+				if (!target.closest('[role="treeitem"]')) return;
+				focusFramedIfHidden(target);
+				framedKey.current = undefined;
 			}}
 			onLostPointerCapture={cancelDrag}
 			onPointerCancel={cancelDrag}
-			onPointerDownCapture={() => {
+			onPointerDownCapture={({ target }) => {
 				clickEndsDrag.current = false;
+				if ((target as Element).closest('[role="treeitem"]')) framedKey.current = undefined;
 			}}
 			onPointerMove={continueDrag}
 			onPointerUp={endDrag}

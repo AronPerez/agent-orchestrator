@@ -409,13 +409,15 @@ type FleetResult = {
 	alert?: string;
 };
 
+type MachineLine = { machineId: string; text: string };
+
 /** By status: the same matches as the map, listed under their state with who each reports to. */
 function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick, onReach, onOpen, onEscape, onDetach, ref }: {
 	results: readonly FleetResult[];
 	/** Changes when the person changes which sessions are listed. */
 	viewKey: string;
 	/** Saved machines with no sessions cached, said here as the map says them. */
-	otherMachines: readonly string[];
+	otherMachines: readonly MachineLine[];
 	selectedKey?: string;
 	onPick: (key: string) => void;
 	onReach: (key: string) => void;
@@ -508,7 +510,7 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 					</section>
 				);
 			})}
-			{otherMachines.map((machine) => <p className="px-2 py-1 text-xs text-muted-foreground" key={machine}>{machine}</p>)}
+			{otherMachines.map(({ machineId, text }) => <p className="px-2 py-1 text-xs text-muted-foreground" key={machineId}>{text}</p>)}
 		</div>
 	);
 }
@@ -1145,7 +1147,7 @@ export function FleetOverview({
 			alert: ownScmRollup(node.session).checksFailing ? t("pr.card.checksFailing") : undefined,
 		};
 	}) : [];
-	const otherMachines = isNarrowed ? [] : unscopedHosts.map((host) => `${host.label}, ${unscopedMachineLabel(host)}`);
+	const otherMachines = isNarrowed ? [] : unscopedHosts.map((host) => ({ machineId: host.hostId, text: `${host.label}, ${unscopedMachineLabel(host)}` }));
 	const empty = groupBy === "status" ? !results.length && !otherMachines.length : !rows.length;
 
 	const titleCounts = new Map<string, number>();
@@ -1396,14 +1398,14 @@ export function FleetOverview({
 	};
 
 	/** Machines this view depends on that are not fully read, so finding nobody waiting proves nothing. */
-	const unreadMachines = () => {
+	const unreadMachines = (): MachineLine[] => {
 		const withWork = scoped || teamKey ? machinesWithWork({ localWorkspaces, remoteWorkspaces, localHostId, scope, teamKey }) : undefined;
 		// A machine with nothing saved could hold part of any team. A project's own tab does not take on such a machine.
 		const matters = (machineId: string) => !withWork || machineId === scopeMachineId || withWork.has(machineId)
 			|| (!scoped && !machinesWithSessions.has(machineId));
 		return [...new Set([LOCAL_HOST, ...hostOrder, ...machinesWithSessions])]
 			.filter((machineId) => matters(machineId) && machineWarning(machineId))
-			.map((machineId) => `${machineLabel(machineId)} · ${machineWarning(machineId)}`);
+			.map((machineId) => ({ machineId, text: `${machineLabel(machineId)} · ${machineWarning(machineId)}` }));
 	};
 	const unread = empty && !searchWords && stateFilter === "action" ? unreadMachines() : [];
 
@@ -1411,7 +1413,7 @@ export function FleetOverview({
 	const [emptyTitle, emptyHint]: [string, ReactNode] = searchWords
 		? [t("fleet.searchEmptyTitle"), t("fleet.searchEmptyHint")]
 		: unread.length
-			? [t("fleet.noneHere"), unread.map((machine) => <span className="block" key={machine}>{machine}</span>)]
+			? [t("fleet.noneHere"), unread.map(({ machineId, text }) => <span className="block" key={machineId}>{text}</span>)]
 			: stateFilter === "action"
 				? [
 					t(teamKey ? "fleet.nothingNeedsYouInTeam" : "fleet.nothingNeedsYou"),
