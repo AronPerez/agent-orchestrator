@@ -5021,7 +5021,7 @@ type SendConversationMessageRequest struct {
 // SwarmListQuery filters the swarm records.
 type SwarmListQuery struct {
 	ProjectID       string `query:"projectId,omitempty" description:"Only this project's. A calling session always gets its own project."`
-	SessionID       string `query:"sessionId,omitempty" description:"Only those this session holds, asked for or was started from."`
+	SessionID       string `query:"sessionId,omitempty" description:"Only those this session holds, was sent, asked for or was started from."`
 	ClientMessageID string `query:"clientMessageId,omitempty" description:"Only the goal sent with this client message id."`
 	State           string `query:"state,omitempty" enum:"open,done,failed,stopped,active" description:"active selects the open ones and those with a worker still working."`
 	Q               string `query:"q,omitempty" description:"Only those whose goal, answer, project name, worker name, file name or pull request title contains this text. Letter case is ignored for unaccented Latin letters only."`

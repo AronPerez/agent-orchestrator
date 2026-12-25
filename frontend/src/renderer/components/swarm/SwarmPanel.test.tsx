@@ -259,7 +259,7 @@ describe("SwarmPanel", () => {
 
 	it("offers the result once finished", async () => {
 		const { onViewResult } = draw(swarm({ state: "done", workers: [worker({ state: "finished" })] }));
-		expect(screen.getByText("Finished")).toBeInTheDocument();
+		expect(screen.getByText("Finished")).toHaveClass("text-success");
 		expect(within(screen.getByRole("button", { name: /Keyboard review/ })).getByText("Done")).toBeInTheDocument();
 		await userEvent.click(screen.getByRole("button", { name: "View result in chat" }));
 		expect(onViewResult).toHaveBeenCalled();

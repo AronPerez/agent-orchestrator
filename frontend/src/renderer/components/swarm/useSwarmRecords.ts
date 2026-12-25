@@ -2,6 +2,7 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useDecisionBoard } from "../../hooks/useDecisionInbox";
 import { useCachedRemoteWorkspaces, useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
+import { apiErrorCode } from "../../lib/api-client";
 import { clientForSessionHost } from "../../lib/host-clients";
 import { LOCAL_HOST, type HostId } from "../../lib/hosts";
 import { sessionNeedsInput } from "../../lib/session-presentation";
@@ -26,21 +27,34 @@ const SWARM_MAX_PAGES = 5;
 
 export const swarmPageKey = (hostId: HostId | undefined, sessionId: string) => ["swarm-session", hostId ?? LOCAL_HOST, sessionId] as const;
 
-/** This chat's records, newest first: pages are followed until a person's swarm is among them. */
-async function readChatSwarms(hostId: HostId | undefined, projectId: string, sessionId: string): Promise<Swarm[]> {
+/**
+ * This chat's records, newest first: pages are followed until a person's swarm
+ * is among them. Null on a service without the route.
+ */
+async function readSwarmPages(hostId: HostId | undefined, projectId: string, sessionId: string, state?: "open"): Promise<Swarm[] | null> {
 	const swarms: Swarm[] = [];
 	let cursor: string | undefined;
 	for (let page = 0; page < SWARM_MAX_PAGES; page++) {
-		const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/swarms", {
-			params: { query: { projectId, sessionId, limit: SWARM_PAGE_SIZE, cursor } },
+		const { data, error, response } = await clientForSessionHost(hostId).GET("/api/v1/swarms", {
+			params: { query: { projectId, sessionId, limit: SWARM_PAGE_SIZE, cursor, state } },
 		});
-		if (error || !data?.swarms) throw new Error("swarms unreadable");
+		if (error || !data?.swarms) {
+			if (response.status === 501 || apiErrorCode(error) === "ROUTE_NOT_FOUND") return null;
+			throw new Error("swarms unreadable");
+		}
 		swarms.push(...data.swarms);
 		cursor = data.nextCursor;
 		// A chat can hold many goals no person sent.
 		if (!cursor || chatSwarm(swarms, sessionId)) break;
 	}
 	return swarms;
+}
+
+/** A person's open swarm, however many goals came after it; else their newest one. */
+async function readChatSwarms(hostId: HostId | undefined, projectId: string, sessionId: string): Promise<Swarm[] | null> {
+	const open = await readSwarmPages(hostId, projectId, sessionId, "open");
+	if (!open || chatSwarm(open, sessionId)) return open;
+	return readSwarmPages(hostId, projectId, sessionId);
 }
 
 /**
@@ -54,9 +68,9 @@ export function useChatSwarm({ hostId, projectId, sessionId, enabled }: { hostId
 		retry: false,
 		queryFn: () => readChatSwarms(hostId, projectId, sessionId),
 		refetchInterval: ({ state }) => {
-			// Never read: the service keeps no swarm record.
-			if (!state.data) return false;
-			const swarm = chatSwarm(state.data, sessionId);
+			// The service keeps no swarm record. A read that failed is asked again.
+			if (state.data === null) return false;
+			const swarm = state.data && chatSwarm(state.data, sessionId);
 			return swarm && isLiveSwarm(swarm) ? SWARM_POLL_MS : SWARM_IDLE_POLL_MS;
 		},
 	});

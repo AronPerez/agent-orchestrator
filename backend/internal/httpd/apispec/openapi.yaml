@@ -26251,11 +26251,13 @@ paths:
           description: Only this project's. A calling session always gets its own
             project.
           type: string
-      - description: Only those this session holds, asked for or was started from.
+      - description: Only those this session holds, was sent, asked for or was started
+          from.
         in: query
         name: sessionId
         schema:
-          description: Only those this session holds, asked for or was started from.
+          description: Only those this session holds, was sent, asked for or was started
+            from.
           type: string
       - description: Only the goal sent with this client message id.
         in: query

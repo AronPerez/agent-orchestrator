@@ -6,13 +6,23 @@ import type { Swarm } from "./swarm-record";
 
 const { reads, reply } = vi.hoisted(() => ({
 	reads: [] as { path: string; query: unknown }[],
-	reply: { current: {} as { data?: unknown; error?: unknown }, byCursor: {} as Record<string, { data?: unknown }> },
+	reply: {
+		current: {} as { data?: unknown; error?: unknown; response?: { status: number } },
+		byCursor: {} as Record<string, { data?: unknown }>,
+		// What the list asked for open swarms alone answers, where a test says.
+		open: undefined as { data?: unknown } | undefined,
+	},
 }));
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
 		GET: async (path: string, options: { params: { query: unknown } }) => {
 			reads.push({ path, query: options.params.query });
-			return reply.byCursor[(options.params.query as { cursor?: string }).cursor ?? ""] ?? reply.current;
+			const { cursor = "", state } = options.params.query as { cursor?: string; state?: string };
+			if (state === "open" && reply.open) return { response: { status: 200 }, ...reply.open };
+			const answer = reply.byCursor[cursor] ?? reply.current;
+			const data = answer.data as { swarms: { state: string }[] } | undefined;
+			const filtered = data && state === "open" ? { data: { ...data, swarms: data.swarms.filter((row) => row.state === state) } } : {};
+			return { response: { status: 200 }, ...answer, ...filtered };
 		},
 	}),
 }));
@@ -46,6 +56,7 @@ beforeEach(() => {
 	vi.useFakeTimers({ shouldAdvanceTime: true });
 	reads.length = 0;
 	reply.byCursor = {};
+	reply.open = undefined;
 });
 afterEach(() => vi.useRealTimers());
 
@@ -55,7 +66,7 @@ describe("useChatSwarm", () => {
 		const { result } = read();
 
 		await waitFor(() => expect(result.current.swarm?.id).toBe("sw1"));
-		expect(reads[0]).toEqual({ path: "/api/v1/swarms", query: { projectId: "storefront", sessionId: "chat", limit: 200 } });
+		expect(reads[0]).toEqual({ path: "/api/v1/swarms", query: { projectId: "storefront", sessionId: "chat", limit: 200, state: "open" } });
 		await wait(11_000);
 		expect(reads).toHaveLength(3);
 	});
@@ -66,7 +77,7 @@ describe("useChatSwarm", () => {
 
 		await waitFor(() => expect(result.current.swarm?.state).toBe("failed"));
 		await wait(20_000);
-		expect(reads).toHaveLength(1);
+		expect(reads).toHaveLength(2);
 		reply.current = { data: { swarms: [swarm()] } };
 		await wait(11_000);
 		await waitFor(() => expect(result.current.swarm?.state).toBe("open"));
@@ -75,7 +86,7 @@ describe("useChatSwarm", () => {
 	// Goals sent by a command or a session land in the orchestrator's chat too.
 	const commands = (id: string) => swarm({ id, startedInSessionId: undefined, startedFrom: "command", recipientSessionId: "chat" });
 
-	it("follows the next page only until it finds a swarm of the person's", async () => {
+	it("follows the next page only until it finds an open swarm of the person's", async () => {
 		reply.current = { data: { swarms: [commands("sw9")], nextCursor: "two" } };
 		reply.byCursor = { two: { data: { swarms: [swarm()], nextCursor: "three" } } };
 		const { result } = read();
@@ -84,22 +95,54 @@ describe("useChatSwarm", () => {
 		expect(reads.map((r) => (r.query as { cursor?: string }).cursor)).toEqual([undefined, "two"]);
 	});
 
-	it("stops after five pages", async () => {
+	it("stops after five pages of each read", async () => {
 		reply.current = { data: { swarms: [commands("sw9")], nextCursor: "more" } };
 		const { result } = read();
 
 		await waitFor(() => expect(result.current.isPending).toBe(false));
 		expect(result.current.swarm).toBeUndefined();
-		expect(reads).toHaveLength(5);
+		expect(reads).toHaveLength(10);
 	});
 
-	it("shows nothing on a service that keeps no swarm record", async () => {
-		reply.current = { error: { code: "NOT_FOUND" } };
+	it("finds an open swarm of the person's behind more newer goals than it pages through", async () => {
+		const newer = swarm({ id: "sw2", state: "done", requestedAt: "2026-12-24T21:00:00Z" });
+		reply.current = { data: { swarms: [newer, commands("sw9")], nextCursor: "more" } };
+		reply.open = { data: { swarms: [swarm()] } };
+		const { result } = read();
+
+		await waitFor(() => expect(result.current.swarm?.id).toBe("sw1"));
+		expect(reads).toHaveLength(1);
+	});
+
+	it("shows the newest settled swarm of a chat with none open", async () => {
+		const older = swarm({ state: "failed" });
+		reply.current = { data: { swarms: [swarm({ id: "sw2", state: "done", requestedAt: "2026-12-24T21:00:00Z" }), older] } };
+		const { result } = read();
+
+		await waitFor(() => expect(result.current.swarm?.id).toBe("sw2"));
+		expect(reads.map((r) => (r.query as { state?: string }).state)).toEqual(["open", undefined]);
+	});
+
+	it.each([
+		["answers that it has no such route", { error: { code: "ROUTE_NOT_FOUND" }, response: { status: 404 } }],
+		["does not implement it", { error: { code: "NOT_IMPLEMENTED" }, response: { status: 501 } }],
+	])("asks once of a service that %s", async (_name, answer) => {
+		reply.current = answer;
 		const { result } = read();
 
 		await waitFor(() => expect(result.current.isPending).toBe(false));
 		expect(result.current.swarm).toBeUndefined();
 		await wait(61_000);
 		expect(reads).toHaveLength(1);
+	});
+
+	it("reads again after a first read that failed for a moment", async () => {
+		reply.current = { error: { code: "INTERNAL" }, response: { status: 500 } };
+		const { result } = read();
+
+		await waitFor(() => expect(result.current.isPending).toBe(false));
+		reply.current = { data: { swarms: [swarm()] } };
+		await wait(31_000);
+		await waitFor(() => expect(result.current.swarm?.id).toBe("sw1"));
 	});
 });

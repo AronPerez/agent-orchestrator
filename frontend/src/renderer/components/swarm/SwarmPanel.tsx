@@ -43,6 +43,8 @@ const STATE_KEYS = {
 	stopped: "chat.subagent.state.stopped",
 } as const satisfies Record<SwarmPanelState, string>;
 
+const STATE_TONES: Partial<Record<SwarmPanelState, string>> = { needsYou: "text-status-in-review", finished: "text-success" };
+
 const WORKER_STATES = {
 	needsYou: { label: "decisions.state.needsYou", icon: <SessionMarkerIcon aria-hidden="true" marker="input" />, tone: "text-status-in-review" },
 	working: { label: "chat.subagent.state.working", icon: <span aria-hidden="true" className="size-1.5 rounded-full bg-status-working" />, tone: "text-muted-foreground" },
@@ -183,7 +185,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: { swarm: Swarm; host
 					<div className="-mx-3 border-b border-border px-3">
 						{/* The line's right end is kept free for the panel's own actions. */}
 						<div className="flex min-h-control-form items-center justify-between gap-2">
-							<p role="status" className={cn("flex items-center gap-1.5 text-xs", state === "needsYou" ? "text-status-in-review" : "text-muted-foreground")}>
+							<p role="status" className={cn("flex items-center gap-1.5 text-xs", STATE_TONES[state] ?? "text-muted-foreground")}>
 								{state === "needsYou" ? <SessionMarkerIcon aria-hidden="true" marker="input" /> : null}
 								{t(STATE_KEYS[state])}
 							</p>
