@@ -2281,6 +2281,16 @@ export const ChatComposer = memo(function ChatComposer({
 
 	const [heldSteerChecks, setHeldSteerChecks] = useState(0);
 	const { hasPendingWork, restoreAttachments } = fileAttachments;
+	/**
+	 * A message that moves to the unsent strip takes its files out of the box; the draft's own stay.
+	 * The files in memory still hold both, so what the message took is named by its ids.
+	 */
+	const keepDraftFiles = useCallback((draft: ChatSessionDraft) => {
+		const taken = new Set(draft.unsent?.draft?.attachments.map(({ id }) => id));
+		const kept = fileAttachmentsRef.current.getAttachments().filter(({ id }) => !taken.has(id));
+		const missing = draft.composer.attachments.filter(({ id }) => !kept.some((file) => file.id === id));
+		restoreAttachments([...missing.map(({ path, ...attachment }) => ({ ...attachment, stagedPath: path })), ...kept]);
+	}, [restoreAttachments]);
 	const takeBackSteer = useCallback((clientMessageId: string, reason: string, unsentReserved = false) => {
 		if (!draftScope) return false;
 		flushPendingDraftPersist();
@@ -2303,6 +2313,7 @@ export const ChatComposer = memo(function ChatComposer({
 		composerRevision.current = result.draft.composer.revision;
 		if (result.to === "unsent") {
 			setUnsent(result.draft.unsent);
+			keepDraftFiles(result.draft);
 			return true;
 		}
 		textRef.current = result.draft.composer.text;
@@ -2313,7 +2324,7 @@ export const ChatComposer = memo(function ChatComposer({
 		if (draftScopeKey) writeDraftMentions(draftScopeKey, result.delivery.mentions ?? []);
 		restoreAttachments(result.draft.composer.attachments.map(({ path, ...attachment }) => ({ ...attachment, stagedPath: path })));
 		return true;
-	}, [draftScope, draftScopeKey, flushPendingDraftPersist, hasPendingWork, holdCanvasComments, restoreAttachments]);
+	}, [draftScope, draftScopeKey, flushPendingDraftPersist, hasPendingWork, holdCanvasComments, keepDraftFiles, restoreAttachments]);
 
 	const abandonUncertainSteer = useCallback(() => {
 		if (!draftScope || !durableDelivery || durableDelivery.kind !== "steer") return;
@@ -2542,6 +2553,7 @@ export const ChatComposer = memo(function ChatComposer({
 		if (!result.ok) return;
 		setDurableDelivery(undefined);
 		setUnsent(result.draft.unsent);
+		keepDraftFiles(result.draft);
 		setDeliveryUncertain(false);
 		setDeliveryRecoveryNotice(null);
 		if (unsavedText.current) return;
@@ -2553,13 +2565,6 @@ export const ChatComposer = memo(function ChatComposer({
 			setHasText(hasTextRef.current);
 			editor.current?.setText(textRef.current);
 		}
-		fileAttachments.reconcilePersistedAttachments(result.draft.composer.attachments.map((attachment) => ({
-			id: attachment.id,
-			name: attachment.name,
-			mimeType: attachment.mimeType,
-			bytes: attachment.bytes,
-			stagedPath: attachment.path,
-		})));
 	}, [
 		acceptedClientMessageIds,
 		composerMutation.accepted,
@@ -2568,8 +2573,8 @@ export const ChatComposer = memo(function ChatComposer({
 		draftScope,
 		draftScopeKey,
 		durableDelivery,
-		fileAttachments.reconcilePersistedAttachments,
 		flushPendingDraftPersist,
+		keepDraftFiles,
 		parkUnsentSends,
 		retryingUnsent,
 		submitting,

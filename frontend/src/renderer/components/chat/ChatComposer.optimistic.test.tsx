@@ -125,6 +125,34 @@ describe("steers AO Cloud records", () => {
 		expect(onSend.mock.calls[0]![0]).toContain(".ao/attachments/notes.txt");
 	});
 
+	it("moves a steer refused beside newer words to the strip with its file, and sends that file once", async () => {
+		const sessionId = "cloud-steer-file-newer";
+		let refuse!: (outcome: { status: "not-accepted"; reason: string }) => void;
+		const onSteer = vi.fn(() => new Promise<{ status: "not-accepted"; reason: string }>((resolve) => { refuse = resolve; }));
+		const onSend = vi.fn().mockResolvedValue(undefined);
+		const stage = vi.fn().mockResolvedValue([".ao/attachments/notes.txt"]);
+		render(<TooltipProvider><ChatComposer draftSessionId={sessionId} onSend={onSend} onSteer={onSteer} onStageAttachments={stage} canSteer showSteerButton steerOutcomes={new Map()} /></TooltipProvider>);
+		const field = screen.getByLabelText("Message the agent");
+		fireEvent.paste(field, { clipboardData: { files: [new File(["x"], "notes.txt", { type: "text/plain" })], items: [], getData: () => "", setData: () => undefined } });
+		await screen.findByLabelText("Remove notes.txt");
+		await typeInLexicalEditor(field, "look");
+		fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+		await waitFor(() => expect(onSteer).toHaveBeenCalledOnce());
+		await waitFor(() => expect(field).toHaveAttribute("contenteditable", "true"));
+		await typeInLexicalEditor(field, "newer words");
+		await waitFor(() => expect(readChatSessionDraft(sessionId).composer.text).toBe("newer words"));
+		await act(async () => refuse({ status: "not-accepted", reason: "The turn ended." }));
+		expect(await screen.findByTestId("unsent-message-strip")).toHaveTextContent("look");
+		expect(screen.queryByLabelText("Remove notes.txt")).not.toBeInTheDocument();
+		fireEvent.keyDown(field, { key: "Enter" });
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		expect(onSend.mock.calls[0]![0]).toBe("newer words");
+		await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
+		await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+		expect(onSend.mock.calls[1]![0]).toContain(".ao/attachments/notes.txt");
+	});
+
 	it("returns a saved steer with no known outcome only once the history is read, without calling it refused", async () => {
 		const sessionId = "cloud-steer-unknown";
 		const chat = setup(sessionId);
