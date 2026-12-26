@@ -8592,6 +8592,66 @@ Task: Address the feedback below according to its wording. Visual adjustments ar
 });
 
 describe("ChatWorkspace message actions", () => {
+	const reports = "\n\n<ao-worker-reports>\ndemo-worker: tests pass\n</ao-worker-reports>";
+
+	it("keeps the hidden worker reports out of a sent message's editor, and sends them back with the edit", async () => {
+		const user = userEvent.setup();
+		const idle = idleSnapshot();
+		const snapshot = {
+			...idle,
+			items: idle.items.map((item) =>
+				item.kind === "message" && item.role === "user" && item.turnId === "turn-1" ? { ...item, text: `fix it${reports}` } : item,
+			),
+		};
+		const onEditMessage = vi.fn().mockRejectedValue(new Error("outcome unknown"));
+		const first = render(<ChatWorkspace snapshot={snapshot} onEditMessage={onEditMessage} />);
+		await user.click(screen.getAllByRole("button", { name: "Edit user message" })[0]!);
+		const editor = screen.getByRole("textbox", { name: "Edit message" });
+		expect(editor).toHaveValue("fix it");
+		expect(screen.getByRole("button", { name: "Send edited message" })).toBeDisabled();
+		await user.clear(editor);
+		expect(screen.getByRole("button", { name: "Send edited message" })).toBeDisabled();
+		await user.type(editor, "fix the parser");
+		await user.click(screen.getByRole("button", { name: "Send edited message" }));
+
+		await waitFor(() => expect(onEditMessage).toHaveBeenCalledWith("turn-1", `fix the parser${reports}`, expect.any(String)));
+		await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("may already have been delivered"));
+		expect(editor).toHaveValue("fix the parser");
+		first.unmount();
+
+		// A reload keeps the box clean, and the retry is the same delivery.
+		const second = render(<ChatWorkspace snapshot={snapshot} onEditMessage={onEditMessage} />);
+		expect(await screen.findByRole("textbox", { name: "Edit message" })).toHaveValue("fix the parser");
+		await user.click(screen.getByRole("button", { name: "Retry edit safely" }));
+		await waitFor(() => expect(onEditMessage).toHaveBeenCalledTimes(2));
+		expect(onEditMessage.mock.calls[1]).toEqual(onEditMessage.mock.calls[0]);
+		second.unmount();
+
+		// With the message gone, the recovery editor holds the same delivery.
+		const gone = { ...snapshot, items: snapshot.items.filter((item) => !("turnId" in item && item.turnId === "turn-1")) };
+		render(<ChatWorkspace snapshot={gone} onEditMessage={onEditMessage} />);
+		expect(await screen.findByRole("textbox", { name: "Edit message" })).toHaveValue("fix the parser");
+		expect(screen.queryByText("fix it")).not.toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Retry edit safely" }));
+		await waitFor(() => expect(onEditMessage).toHaveBeenCalledTimes(3));
+		expect(onEditMessage.mock.calls[2]).toEqual(onEditMessage.mock.calls[0]);
+	});
+
+	it("keeps them out of a recovered draft that already holds them, with its message gone", async () => {
+		const user = userEvent.setup();
+		const snapshot = idleSnapshot();
+		// What an app from before this change saved.
+		writeChatInlineEdit(snapshot.sessionId, { turnId: "turn-not-in-timeline", text: `restored edit${reports}`, content: [] });
+		const onEditMessage = vi.fn(async () => undefined);
+		render(<ChatWorkspace snapshot={snapshot} onEditMessage={onEditMessage} />);
+
+		const restored = await screen.findByRole("textbox", { name: "Edit message" });
+		expect(restored).toHaveValue("restored edit");
+		await user.type(restored, ", again");
+		await user.click(screen.getByRole("button", { name: "Send edited message" }));
+		await waitFor(() => expect(onEditMessage).toHaveBeenCalledWith("turn-not-in-timeline", `restored edit, again${reports}`, expect.any(String)));
+	});
+
 	it("hides first-message editing until the conversation controller is ready", () => {
 		render(
 			<ChatWorkspace
