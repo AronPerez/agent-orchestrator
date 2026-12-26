@@ -8,7 +8,7 @@ import type {
 	ConversationTurn,
 } from "./types";
 import { samePullRequest, type PullRequestRef } from "../../../shared/chat/pull-request-automation";
-import { pullRequestFeedbackOf } from "./automationMessages";
+import { humanVisibleText, pullRequestFeedbackOf } from "./automationMessages";
 import { isOrchestratorPlumbing } from "../../../shared/chat/activity-step";
 import { summarizeRun } from "../../../shared/chat/activity-summary";
 import { summarizeAOActions } from "./aoActions";
@@ -69,7 +69,8 @@ export function queuedConversationMessages(snapshot: ConversationSnapshot, openi
 		item.origin === "human" &&
 		item.turnId &&
 		queued.has(item.turnId)
-			? [{ turnId: item.turnId, message: item }]
+			// The row and its buttons name what was typed, not the worker reports waiting with it.
+			? [{ turnId: item.turnId, message: { ...item, text: humanVisibleText(item.text) } }]
 			: [],
 	);
 }

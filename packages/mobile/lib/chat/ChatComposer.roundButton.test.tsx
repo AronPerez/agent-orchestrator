@@ -143,3 +143,24 @@ it("keeps Steer on the draft only where queued messages can't steer, even with o
 	expect(busy.onSteer).toHaveBeenCalledWith("Skip the docs");
 	expect(busy.onSend).not.toHaveBeenCalled();
 });
+
+// Worker reports ride on a message queued behind a busy turn. The row, and what
+// a screen reader says about its buttons, keep to what was typed.
+it.each([
+	["row", () => renderer.root.findAllByType("Text" as never).filter((node) => node.props.children === "Use staging")],
+	["Steer label", () => renderer.root.findAllByProps({ accessibilityLabel: "Steer queued message: Use staging" })],
+	["Delete label", () => renderer.root.findAllByProps({ accessibilityLabel: "Delete queued message: Use staging" })],
+])("keeps the hidden worker reports out of a queued message's %s", async (_place, drawn) => {
+	const running = props("running");
+	const queued = {
+		...running,
+		snapshot: {
+			...running.snapshot,
+			capabilities: ["steer"],
+			turns: [{ id: "turn-1", state: "running" }, { id: "turn-2", state: "queued" }],
+			items: [{ id: "m2", kind: "message", role: "user", origin: "human", turnId: "turn-2", text: "Use staging\n\n<ao-worker-reports>\nTests pass.\n</ao-worker-reports>" }],
+		},
+	} as unknown as ComponentProps<typeof ChatComposer>;
+	await act(async () => { renderer = create(<ChatComposer {...queued} onPromoteQueuedTurn={vi.fn(async () => {})} onCancelQueuedTurn={vi.fn(async () => {})} />); });
+	expect(drawn()).toHaveLength(1);
+});
