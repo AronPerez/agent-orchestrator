@@ -321,6 +321,8 @@ function scheduleAfterTwoFrames(callback: () => void): () => void {
 
 /** A held file the draft names whose copy has not been read back. */
 const lacksBytes = ({ data, file, stagedPath }: FileAttachment) => !data && !file && !stagedPath;
+// A file copied again may be gone from disk by now, so its bytes go when they are here.
+const fromMemory = (attachment: FileAttachment): FileAttachment => attachment.data ? { ...attachment, file: undefined } : attachment;
 
 function isEmptyStoredDraft(draft: ChatSessionDraft): boolean {
 	return (
@@ -3005,7 +3007,7 @@ export const ChatComposer = memo(function ChatComposer({
 			fileAttachments.restoreAttachments([...missing, ...held]);
 			persistAttachments([...missing, ...held]);
 			const unstaged = missing.filter((file) => !file.stagedPath);
-			if (heldScope && unstaged.length > 0) fileAttachments.prepareWhile(trackHeldWork(saveHeldFiles(heldScope, unstaged)));
+			if (heldScope && unstaged.length > 0) fileAttachments.prepareWhile(trackHeldWork(saveHeldFiles(heldScope, unstaged.map(fromMemory))));
 		}
 		return true;
 	});
@@ -3566,7 +3568,7 @@ export const ChatComposer = memo(function ChatComposer({
 			setTextDraftPersistenceError("chat.draft.prepareFailed");
 			// The draft has to name them, or their new copies are pruned again.
 			persistAttachments(settledAttachments);
-			fileAttachments.prepareWhile(trackHeldWork(saveHeldFiles(heldScope, uncopied).then(() => pruneHeldFiles(heldScope))));
+			fileAttachments.prepareWhile(trackHeldWork(saveHeldFiles(heldScope, uncopied.map(fromMemory)).then(() => pruneHeldFiles(heldScope))));
 			return;
 		}
 		const sendPayloads = (native: FileAttachmentPayload[]) => {

@@ -133,19 +133,21 @@ const copies = (page: Page) => page.evaluate(async () => {
 	return files.map(({ file }) => file.name).sort();
 });
 
-type Copying = "works" | "waits" | "fails";
+type Copying = "works" | "waits" | "fails" | "deleted";
 const setCopying = (page: Page, copying: Copying) => page.evaluate((next) => { (window as unknown as { __copying: Copying }).__copying = next; }, copying);
 
-/** Starts the page with copies that wait, or that fail as they do on a full disk, until `setCopying`. */
+/** Starts the page with copies that wait, or that fail as they do on a full disk, until `setCopying`. "deleted" fails only the picked file itself, as the app does once it is gone from disk; a private browser context would not. */
 const startCopying = (page: Page, copying: Copying) => page.addInitScript((initial) => {
 	const state = window as unknown as { __copying: Copying };
 	state.__copying = initial;
 	const put = IDBObjectStore.prototype.put;
+	let picked: File | undefined;
 	IDBObjectStore.prototype.put = function (...args) {
 		const request = put.apply(this, args);
 		if (this.transaction.db.name !== "ao-new-task-files") return request;
+		picked ??= args[0].file;
 		const hold = () => { if (state.__copying === "waits") this.count().onsuccess = hold; };
-		if (state.__copying === "fails") this.transaction.abort();
+		if (state.__copying === "fails" || (state.__copying === "deleted" && args[0].file === picked)) this.transaction.abort();
 		else hold();
 		return request;
 	};
@@ -286,6 +288,7 @@ for (const press of ["Send", "Enter"]) {
 			await expect(fixture.sendButton).toBeEnabled();
 			await expect(fixture.task).toContainText("Add a size filter");
 			await expect(removeButton(page, TEXT)).toBeVisible();
+			await expect(page.getByText(TEXT.buffer.toString())).toBeVisible();
 			expect(fixture.requests).toHaveLength(0);
 			expect(await copies(page)).toEqual(copying === "fails" ? [] : [TEXT.name]);
 		}
@@ -296,6 +299,24 @@ for (const press of ["Send", "Enter"]) {
 		expect(fixture.pageErrors).toEqual([]);
 	});
 }
+
+test("a file deleted from disk after its copy failed is copied from memory and sends @T0", async ({ page, baseURL }) => {
+	await startCopying(page, "fails");
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
+	fixture.releasePermissions();
+	await fixture.task.fill("Add a size filter");
+	await attach(page, TEXT);
+	await expect(fixture.sendButton).toBeEnabled();
+	await setCopying(page, "deleted");
+	await fixture.sendButton.click();
+	await expect(page.getByText(NOT_SAVED)).toBeVisible();
+	await expect(fixture.sendButton).toBeEnabled();
+	expect(await copies(page)).toEqual([TEXT.name]);
+	await fixture.sendButton.click();
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0].attachments).toEqual([inline(TEXT)]);
+	expect(fixture.pageErrors).toEqual([]);
+});
 
 test("a file attached while the draft could not be saved goes on the second press @T0", async ({ page, baseURL }) => {
 	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
