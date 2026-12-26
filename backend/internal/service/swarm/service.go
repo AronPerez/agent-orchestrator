@@ -16,6 +16,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe/sentryobs"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
 const (
@@ -64,7 +65,7 @@ type Store interface {
 	ListSwarms(ctx context.Context, filter domain.SwarmFilter) ([]domain.Swarm, error)
 	CountSwarms(ctx context.Context, filter domain.SwarmFilter) (int64, error)
 	ListUnsettledSwarms(ctx context.Context) ([]domain.Swarm, error)
-	SaveSwarm(ctx context.Context, swarm domain.Swarm, was domain.SwarmState, sessions []domain.SessionID, retries int64) error
+	SaveSwarm(ctx context.Context, swarm domain.Swarm, was domain.SwarmState, sessions []domain.SessionID, retries int64) (bool, error)
 	SaveSwarmWorkers(ctx context.Context, id string, workers []domain.SwarmWorker) error
 	SwarmRetryCount(ctx context.Context, sessions []domain.SessionID) (int64, error)
 	SwarmChildren(ctx context.Context, project domain.ProjectID, parent domain.SessionID) ([]domain.SessionID, error)
@@ -101,6 +102,9 @@ type Deps struct {
 	// CanAnswer reports whether a session's chat can still take an answer to a
 	// request it shows as pending. Nil takes every one as answerable.
 	CanAnswer func(domain.SessionID, string) bool
+	// Notify raises the bell's notice of a person's swarm that has ended. Nil
+	// raises none.
+	Notify func(context.Context, ports.NotificationIntent) error
 }
 
 // Service is the only writer of how a swarm ends.
@@ -111,6 +115,7 @@ type Service struct {
 	log       *slog.Logger
 	attaching func(domain.SessionRecord) bool
 	canAnswer func(domain.SessionID, string) bool
+	notify    func(context.Context, ports.NotificationIntent) error
 	// seen is touched by Sweep alone.
 	seen map[string]readMark
 	// writing holds one token: whoever writes a record holds it. It is a
@@ -162,7 +167,7 @@ func New(deps Deps) *Service {
 		deps.CanAnswer = func(domain.SessionID, string) bool { return true }
 	}
 	return &Service{
-		store: deps.Store, reader: deps.Reader, now: deps.Now, log: deps.Log, attaching: deps.Attaching, canAnswer: deps.CanAnswer,
+		store: deps.Store, reader: deps.Reader, now: deps.Now, log: deps.Log, attaching: deps.Attaching, canAnswer: deps.CanAnswer, notify: deps.Notify,
 		seen: map[string]readMark{}, pressed: map[string]int{}, writing: make(chan struct{}, 1), copyLimit: copyLimit,
 	}
 }
@@ -354,18 +359,25 @@ func (s *Service) readAndSave(ctx context.Context, swarm domain.Swarm, sessions 
 			}
 		}
 		if len(sessions) == counted {
-			return next, s.save(ctx, reading, swarm.State, sessions, retries, copies)
+			saved, err := s.save(ctx, reading, swarm.State, sessions, retries, copies)
+			// Only the write that takes a swarm out of open says it ended, so
+			// one that ended before, or a later read of it, says nothing.
+			if saved && swarm.State == domain.SwarmOpen && reading.State != domain.SwarmOpen {
+				s.announce(ctx, reading)
+			}
+			return next, err
 		}
 	}
 	return holding{}, errNewWorkers
 }
 
-// save stores a reading unless a worker was copied since its records were listed.
-func (s *Service) save(ctx context.Context, reading domain.Swarm, was domain.SwarmState, sessions []domain.SessionID, retries, copies int64) error {
+// save stores a reading unless a worker was copied since its records were
+// listed, and reports whether the record took it.
+func (s *Service) save(ctx context.Context, reading domain.Swarm, was domain.SwarmState, sessions []domain.SessionID, retries, copies int64) (bool, error) {
 	s.writing <- struct{}{}
 	defer func() { <-s.writing }()
 	if s.copies.Load() != copies {
-		return errCopied
+		return false, errCopied
 	}
 	return s.store.SaveSwarm(ctx, reading, was, sessions, retries)
 }

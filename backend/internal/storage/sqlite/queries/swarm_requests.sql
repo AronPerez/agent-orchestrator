@@ -94,7 +94,7 @@ SELECT * FROM swarm_requests
 WHERE state = 'open' OR workers_json LIKE '%"state":"working"%'
 ORDER BY requested_at;
 
--- name: UpdateSwarmRequest :exec
+-- name: UpdateSwarmRequest :execrows
 -- was is the state the reading began from. A record a retry has reopened since
 -- is left as it is, and read again.
 UPDATE swarm_requests

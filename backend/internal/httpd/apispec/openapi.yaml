@@ -40023,6 +40023,12 @@ components:
           - unread
           - read
           type: string
+        swarmState:
+          enum:
+          - done
+          - failed
+          - stopped
+          type: string
         target:
           $ref: '#/components/schemas/NotificationTarget'
         title:
@@ -40039,6 +40045,7 @@ components:
           - decision_needed
           - orchestrator_message
           - turn_finished
+          - swarm_ended
           type: string
       required:
       - id
@@ -40061,12 +40068,15 @@ components:
           - session
           - pr
           - decision
+          - swarm
           type: string
         originHostId:
           type: string
         prUrl:
           type: string
         sessionId:
+          type: string
+        swarmId:
           type: string
       required:
       - kind

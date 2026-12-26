@@ -217,39 +217,41 @@ func encodeWorkers(id string, workers []domain.SwarmWorker) (string, error) {
 // SaveSwarm stores what the watcher learned about a swarm. It saves nothing when
 // one of sessions was sent a turn again since retries was counted, or the record
 // is no longer in the state the reading began from: the reading predates that.
-func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm, was domain.SwarmState, sessions []domain.SessionID, retries int64) error {
+// It reports whether it saved.
+func (s *Store) SaveSwarm(ctx context.Context, swarm domain.Swarm, was domain.SwarmState, sessions []domain.SessionID, retries int64) (bool, error) {
 	ids, err := jsonList(sessions)
 	if err != nil {
-		return err
+		return false, err
 	}
 	workers, err := encodeWorkers(swarm.ID, swarm.Workers)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var ended sql.NullTime
 	if swarm.EndedAt != nil {
 		ended = timeToNullTime(*swarm.EndedAt)
 	}
 	if err := s.writeMu.LockContext(ctx); err != nil {
-		return errors.Errorf("save swarm %s: %w", swarm.ID, err)
+		return false, errors.Errorf("save swarm %s: %w", swarm.ID, err)
 	}
 	defer s.writeMu.Unlock()
 	now, err := s.qw.CountSwarmRetries(ctx, ids)
 	if err != nil {
-		return errors.Errorf("count swarm retries: %w", err)
+		return false, errors.Errorf("count swarm retries: %w", err)
 	}
 	if now != retries {
-		return nil
+		return false, nil
 	}
-	if err := s.qw.UpdateSwarmRequest(ctx, gen.UpdateSwarmRequestParams{
+	saved, err := s.qw.UpdateSwarmRequest(ctx, gen.UpdateSwarmRequestParams{
 		ID: swarm.ID, RecipientSessionID: string(swarm.RecipientSessionID), State: string(swarm.State), Reason: swarm.Reason,
 		ReasonCode:         string(swarm.ReasonCode),
 		StoppedBySessionID: string(swarm.StoppedBySessionID), Result: swarm.Result, WorkersJson: workers, EndedAt: ended,
 		Was: string(was),
-	}); err != nil {
-		return errors.Errorf("save swarm %s: %w", swarm.ID, err)
+	})
+	if err != nil {
+		return false, errors.Errorf("save swarm %s: %w", swarm.ID, err)
 	}
-	return nil
+	return saved > 0, nil
 }
 
 // jsonList encodes ids for json_each. No ids must read as no rows, and "null" is

@@ -13820,18 +13820,21 @@ export interface components {
              * @enum {string}
              */
             status: "unread" | "read";
+            /** @enum {string} */
+            swarmState?: "done" | "failed" | "stopped";
             target: components["schemas"]["NotificationTarget"];
             title: string;
             /** @enum {string} */
-            type: "needs_input" | "session_stalled" | "ready_to_merge" | "pr_merged" | "pr_closed_unmerged" | "review_completed" | "review_changes_requested" | "decision_needed" | "orchestrator_message" | "turn_finished";
+            type: "needs_input" | "session_stalled" | "ready_to_merge" | "pr_merged" | "pr_closed_unmerged" | "review_completed" | "review_changes_requested" | "decision_needed" | "orchestrator_message" | "turn_finished" | "swarm_ended";
         };
         NotificationTarget: {
             callId?: string;
             /** @enum {string} */
-            kind: "session" | "pr" | "decision";
+            kind: "session" | "pr" | "decision" | "swarm";
             originHostId?: string;
             prUrl?: string;
             sessionId: string;
+            swarmId?: string;
         };
         OpenCodexAccountLoginTerminalResponse: {
             operation: components["schemas"]["CodexAccountLoginResponse"];

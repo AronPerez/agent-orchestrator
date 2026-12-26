@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/notify"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
@@ -68,6 +69,7 @@ type facts struct {
 	tasks     map[string][]domain.BacklogTask
 	terminal  map[domain.SessionID]bool
 	subagents map[domain.SessionID]int64
+	deleted   map[domain.SessionID]bool
 }
 
 func (f facts) ListBacklogTasks(_ context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error) {
@@ -79,6 +81,9 @@ func (f facts) ListBacklogTasks(_ context.Context, filter domain.BacklogFilter) 
 }
 
 func (f facts) GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error) {
+	if f.deleted[id] {
+		return domain.SessionRecord{}, false, nil
+	}
 	rec, found, err := f.Store.GetSession(ctx, id)
 	if f.terminal[id] {
 		rec.Mode = domain.SessionModeTUI
@@ -108,6 +113,8 @@ type world struct {
 	convs  map[domain.SessionID]string
 	// attaching are the chats a new daemon has not attached to again.
 	attaching map[domain.SessionID]bool
+	// beforeNotices makes the service one from before an ending raised a notice.
+	beforeNotices bool
 	// lost are the requests no chat can take an answer to any more.
 	lost map[string]bool
 }
@@ -116,7 +123,7 @@ func newWorld(t *testing.T) *world {
 	t.Helper()
 	w := &world{t: t, ctx: context.Background(), clock: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC), convs: map[domain.SessionID]string{}, attaching: map[domain.SessionID]bool{}, lost: map[string]bool{}}
 	w.store = facts{Store: sqlitetest.MustOpen(t), prs: map[domain.SessionID][]domain.PullRequest{}, usage: map[domain.SessionID][]domain.UsageModelAggregate{},
-		tasks: map[string][]domain.BacklogTask{}, terminal: map[domain.SessionID]bool{}, subagents: map[domain.SessionID]int64{}}
+		tasks: map[string][]domain.BacklogTask{}, terminal: map[domain.SessionID]bool{}, subagents: map[domain.SessionID]int64{}, deleted: map[domain.SessionID]bool{}}
 	w.reader = &reader{goals: map[domain.SessionID]domain.TaskStatus{}, workers: map[domain.SessionID]domain.TaskStatus{}, gone: map[domain.SessionID]bool{}, fail: map[domain.SessionID]error{}}
 	w.restart()
 	for _, id := range []string{"shop", "other"} {
@@ -127,9 +134,13 @@ func newWorld(t *testing.T) *world {
 
 // restart replaces the service, as a new daemon on the same database would.
 func (w *world) restart() {
-	w.svc = swarm.New(swarm.Deps{Store: w.store, Reader: w.reader, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler),
+	deps := swarm.Deps{Store: w.store, Reader: w.reader, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler),
 		Attaching: func(rec domain.SessionRecord) bool { return w.attaching[rec.ID] },
-		CanAnswer: func(_ domain.SessionID, requestID string) bool { return !w.lost[requestID] }})
+		CanAnswer: func(_ domain.SessionID, requestID string) bool { return !w.lost[requestID] }}
+	if !w.beforeNotices {
+		deps.Notify = notify.New(notify.Deps{Store: w.store.Store}).Notify
+	}
+	w.svc = swarm.New(deps)
 }
 
 func (w *world) must(err error) {

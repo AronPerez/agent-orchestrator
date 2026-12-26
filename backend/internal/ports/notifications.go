@@ -41,6 +41,11 @@ type NotificationIntent struct {
 	DecisionStreamName   string
 	DecisionTitle        string
 
+	// SwarmID and SwarmState are a swarm_ended's swarm and how it ended. Title is
+	// then its goal and Body the one line that says most about the ending.
+	SwarmID    string
+	SwarmState domain.SwarmState
+
 	// InitiallyRead stores a new row as already read and announces nothing:
 	// no live "created" event, so no OS toast and no unread badge. It is for
 	// decisions this machine learns of by sync long after they were raised.

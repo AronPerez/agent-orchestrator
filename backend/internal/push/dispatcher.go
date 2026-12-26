@@ -419,6 +419,10 @@ const decisionPushMode = DecisionPushOriginOnly
 // is the one push-eligibility seam: a later, separately approved urgency policy
 // (blocking vs can-wait) belongs here, not in the ledger or the bell.
 func shouldPush(rec domain.NotificationRecord, dispatcherHostID string, mode DecisionPushMode) bool {
+	// The phone app has no swarms to open yet.
+	if rec.Type.TargetsSwarm() {
+		return false
+	}
 	if !rec.Type.TargetsDecision() {
 		return true
 	}

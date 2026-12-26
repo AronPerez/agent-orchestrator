@@ -697,6 +697,8 @@ type Notification struct {
 	SourceKey            string
 	DecisionCallID       string
 	DecisionOriginHostID string
+	SwarmID              string
+	SwarmState           domain.SwarmState
 }
 
 type OrchestratorDigestItem struct {

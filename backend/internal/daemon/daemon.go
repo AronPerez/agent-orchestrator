@@ -1828,7 +1828,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// A chat not attached again after a start cannot list its background tasks.
 	swarmSvc := swarmsvc.New(swarmsvc.Deps{Store: store, Reader: swarmReads, Log: log,
 		Attaching: func(rec domain.SessionRecord) bool { return sessMgr.SessionStatusReadiness(rec) == "checking" },
-		CanAnswer: chatSvc.CanAnswer})
+		CanAnswer: chatSvc.CanAnswer, Notify: notificationWriter.Notify})
 	srv, err := httpd.NewWithDeps(cfg, log, termMgr, httpd.APIDeps{
 		OrchestratorMode:     settingsSvc.OrchestratorMode,
 		LoadOrchestratorMode: settingsSvc.LoadOrchestratorMode,

@@ -990,7 +990,7 @@ func (q *Queries) UpdateSwarmGoal(ctx context.Context, arg UpdateSwarmGoalParams
 	return err
 }
 
-const updateSwarmRequest = `-- name: UpdateSwarmRequest :exec
+const updateSwarmRequest = `-- name: UpdateSwarmRequest :execrows
 UPDATE swarm_requests
 SET recipient_session_id = ?1, state = ?2, reason = ?3,
     reason_code = ?4,
@@ -1014,8 +1014,8 @@ type UpdateSwarmRequestParams struct {
 
 // was is the state the reading began from. A record a retry has reopened since
 // is left as it is, and read again.
-func (q *Queries) UpdateSwarmRequest(ctx context.Context, arg UpdateSwarmRequestParams) error {
-	_, err := q.db.ExecContext(ctx, updateSwarmRequest,
+func (q *Queries) UpdateSwarmRequest(ctx context.Context, arg UpdateSwarmRequestParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateSwarmRequest,
 		arg.RecipientSessionID,
 		arg.State,
 		arg.Reason,
@@ -1027,7 +1027,10 @@ func (q *Queries) UpdateSwarmRequest(ctx context.Context, arg UpdateSwarmRequest
 		arg.ID,
 		arg.Was,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateSwarmWorkers = `-- name: UpdateSwarmWorkers :exec

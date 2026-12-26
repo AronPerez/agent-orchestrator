@@ -47,6 +47,8 @@ func (s *Store) CreateNotification(ctx context.Context, rec domain.NotificationR
 		SourceKey:            rec.SourceKey,
 		DecisionCallID:       rec.DecisionCallID,
 		DecisionOriginHostID: rec.DecisionOriginHostID,
+		SwarmID:              rec.SwarmID,
+		SwarmState:           rec.SwarmState,
 	})
 	if err != nil {
 		if isSQLiteUnique(err) {
@@ -556,6 +558,8 @@ func notificationFromGen(row gen.Notification) domain.NotificationRecord {
 		SourceKey:            row.SourceKey,
 		DecisionCallID:       row.DecisionCallID,
 		DecisionOriginHostID: row.DecisionOriginHostID,
+		SwarmID:              row.SwarmID,
+		SwarmState:           row.SwarmState,
 	}
 }
 
