@@ -327,6 +327,30 @@ describe("WorkerListRow", () => {
 		act(() => renderer.unmount());
 	});
 
+	it("lets a manager's counts wrap in full, apart from its role, and still reads them out", () => {
+		const handlers = {
+			onSwipeOpen: vi.fn(), onSwipeClose: vi.fn(), onRenameStart: vi.fn(), onRenameCancel: vi.fn(), onRename: vi.fn(async () => {}),
+			onSetPinned: vi.fn(async () => {}), onSetRead: vi.fn(async () => {}), onDelete: vi.fn(), onResume: vi.fn(), onRestore: vi.fn(),
+		};
+		const counts = "2 needs you · 3 in review · 1 ready to merge · 4 working · 2 idle";
+		let renderer!: ReactTestRenderer;
+		act(() => {
+			renderer = create(<WorkerListRow session={session} projectName="Agent Orchestrator" counts={counts} isRenaming={false} nowBucket={1} {...handlers} />);
+		});
+		const text = (words: string) => renderer.root.findAllByType("Text" as never).find((node) => node.props.children === words)!;
+
+		expect(text("Agent Orchestrator").props.numberOfLines).toBe(1);
+		expect(text(counts).props.numberOfLines).toBeUndefined();
+		expect(renderer.root.findByType("RowInteraction" as never).props.accessibilityLabel).toContain(`Agent Orchestrator · ${counts}`);
+
+		const fewer = "1 idle";
+		act(() => {
+			renderer.update(<WorkerListRow session={session} projectName="Agent Orchestrator" counts={fewer} isRenaming={false} nowBucket={1} {...handlers} />);
+		});
+		expect(text(fewer)).toBeTruthy();
+		act(() => renderer.unmount());
+	});
+
 	// The row of a machine that can't be reached shows the last thing heard: it
 	// stays readable, at a lower voice, and says so to a screen reader.
 	it("dims a row whose machine can't be reached and says it is the last known state", () => {

@@ -265,7 +265,7 @@ describe("FleetTreeList", () => {
 		]);
 
 		const rows = view.root.findAllByType("WorkerListRow" as never);
-		expect(rows.find((row) => row.props.session.id === "Manager")?.props.projectName).toBe("Manager · 1 needs you");
+		expect(rows.find((row) => row.props.session.id === "Manager")?.props).toMatchObject({ projectName: "Manager", counts: "1 needs you" });
 		expect(rows.find((row) => row.props.session.id === "Orphan")?.props.projectName).toBe("Worker · Parent unavailable");
 	});
 
@@ -342,9 +342,9 @@ describe("FleetTreeList", () => {
 		expect(child.props.hostId).toBe("box");
 		expect(child.props.treeDepth).toBe(3);
 		expect(child.props.projectName).toBe("Worker · On Build box");
-		expect(parents.map((row) => [row.props.hostId, row.props.projectName])).toEqual([
-			["mac", "Manager · 1 needs you"],
-			["box", "Worker"],
+		expect(parents.map((row) => [row.props.hostId, row.props.projectName, row.props.counts])).toEqual([
+			["mac", "Manager", "1 needs you"],
+			["box", "Worker", ""],
 		]);
 	});
 
@@ -667,7 +667,7 @@ describe("FleetTreeList", () => {
 	it("keeps one team open at a time, apart for the same ID on two machines", () => {
 		const view = renderTwins();
 		expect(shownRows(view)).toEqual(["box/Lead", "mac/Lead"]);
-		expect(workerRow(view, "Lead", "box")!.props.projectName).toBe("Manager · 1 needs you");
+		expect(workerRow(view, "Lead", "box")!.props).toMatchObject({ projectName: "Manager", counts: "1 needs you" });
 
 		toggleTeam(view, "Lead", "box");
 		expect(shownRows(view)).toEqual(["box/Lead", "box/Task", "mac/Lead"]);
@@ -704,7 +704,7 @@ describe("FleetTreeList", () => {
 		act(() => view.update(twinList({ query: "LOGIN #214" })));
 		expect(shownRows(view)).toEqual(["box/Lead", "box/Task"]);
 		expect(texts(view)).toContain("1 of 4 sessions");
-		expect(workerRow(view, "Lead", "box")!.props.projectName).toBe("Manager · 1 needs you");
+		expect(workerRow(view, "Lead", "box")!.props).toMatchObject({ projectName: "Manager", counts: "1 needs you" });
 		toggleTeam(view, "Lead", "box");
 		expect(shownRows(view)).toEqual(["box/Lead"]);
 
@@ -731,7 +731,7 @@ describe("FleetTreeList", () => {
 			worker("Asks", { parentSessionId: "Lead", status: "needs_input" }),
 			worker("Rests", { parentSessionId: "Lead", status: "idle" }),
 		]);
-		expect(workerRow(view, "Lead")!.props.projectName).toBe("Manager · 1 needs you · 1 idle");
+		expect(workerRow(view, "Lead")!.props).toMatchObject({ projectName: "Manager", counts: "1 needs you · 1 idle" });
 		const chip = () => view.root.findByProps({ testID: "fleet-state-action" });
 		act(() => chip().props.onPress());
 		expect(chip().props.accessibilityState).toEqual({ selected: true });
