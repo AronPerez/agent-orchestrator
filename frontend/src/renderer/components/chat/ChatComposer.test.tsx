@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within }
 import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { Activity, Profiler, createRef } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { $getRoot, $isTextNode, CONTROLLED_TEXT_INSERTION_COMMAND, type LexicalEditor } from "lexical";
 import { useUiStore } from "../../stores/ui-store";
 import {
@@ -53,6 +53,7 @@ import {
 	placeLexicalCaretInLine,
 	selectFirstLineText,
 	typeAndPressInLexicalEditor,
+	typeBeforePaintInLexicalEditor,
 	typeInLexicalEditor,
 	clearLexicalEditor,
 	drawnComposerPlaceholder as drawnPlaceholder,
@@ -2122,6 +2123,60 @@ describe("sent message recall", () => {
 		expect(onSend.mock.calls[0]?.[1]).toBeUndefined();
 	});
 
+	it.each([
+		// The agent is not running: the service's 409.
+		["refused", { code: "CHAT_CONTROLLER_NOT_READY" }, {}, () => fireEvent.keyDown(screen.getByLabelText("Message the agent"), { key: "Enter" })],
+		// New task has no unsent strip, so an unanswered send goes back in the box.
+		["unanswered", new Error("no answer"), { parkUnsentSends: false }, () => fireEvent.click(screen.getByRole("button", { name: "Retry message safely" }))],
+	])("keeps a pasted picture a picture after a %s send, and sends it again", async (outcome, failure, screenProps, sendAgain) => {
+		const sessionId = `composer-picture-${outcome}`;
+		const path = ".ao/attachments/attachment-kept.png";
+		const onSend = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue(undefined);
+		const composer = <ChatComposer draftSessionId={sessionId} onSend={onSend} onStageAttachments={vi.fn().mockResolvedValue([path])} {...screenProps} />;
+		const { unmount } = render(composer);
+		const box = () => screen.getByLabelText("Message the agent") as HTMLElement;
+		const picture = () => box().querySelector('[data-composer-token="image"]');
+		await typeInComposer(box(), "compare");
+		fireEvent.paste(box(), { clipboardData: clipboardData([png("kept.png")]) });
+		await waitFor(() => expect(picture()).not.toBeNull());
+
+		fireEvent.keyDown(box(), { key: "Enter" });
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		await waitFor(() => expect(box()).toHaveTextContent("compare"));
+		await waitFor(() => expect(picture()).not.toBeNull());
+		expect(box()).not.toHaveTextContent(".ao/attachments");
+
+		// A reload reads the saved draft.
+		unmount();
+		render(composer);
+		await waitFor(() => expect(picture()).not.toBeNull());
+		expect(box()).not.toHaveTextContent(".ao/attachments");
+
+		sendAgain();
+		await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+		expect(onSend.mock.calls[1]?.[0]).toContain(path);
+	});
+
+	it.each([["local", {}], ["cloud", { steerOutcomes: new Map() }]])("keeps a pasted picture a picture after a refused steer in a %s chat", async (_, chatProps) => {
+		const onSteer = vi.fn().mockResolvedValue({ status: "not-accepted", reason: "The turn finished before this landed." });
+		const { field } = renderComposer({
+			...chatProps,
+			draftSessionId: "composer-picture-steer",
+			onSteer,
+			canSteer: true,
+			willQueue: true,
+			onStageAttachments: vi.fn().mockResolvedValue([".ao/attachments/attachment-steered.png"]),
+		});
+		await typeInComposer(field, "compare");
+		fireEvent.paste(field, { clipboardData: clipboardData([png("steered.png")]) });
+		await waitFor(() => expect(field.querySelector('[data-composer-token="image"]')).not.toBeNull());
+
+		fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+		await screen.findByText("The turn finished before this landed.");
+		await waitFor(() => expect(field.querySelector('[data-composer-token="image"]')).not.toBeNull());
+		expect(field).not.toHaveTextContent(".ao/attachments");
+	});
+
 	it("waits for a pasted image to finish staging before recalling, so its chip survives", async () => {
 		const path = ".ao/attachments/attachment-history-staging.png";
 		const staging = deferred<string[]>();
@@ -3328,6 +3383,27 @@ describe("attachments", () => {
 		await waitFor(() => expect(field.querySelector('[data-composer-token="image"]')).toBeNull());
 		expect(field.textContent?.trimEnd()).toBe("compare");
 		expect(onSend).not.toHaveBeenCalled();
+	});
+
+	it("places an image pasted before the typed words are painted beside them", async () => {
+		const stage = vi.fn().mockResolvedValue([".ao/attachments/attachment-fast.png"]);
+		const { field } = renderComposer({ onStageAttachments: stage });
+		typeBeforePaintInLexicalEditor(field, "compare");
+		fireEvent.paste(field, { clipboardData: clipboardData([png("fast.png")]) });
+
+		await screen.findByLabelText("Remove fast.png");
+		await waitFor(() => expect(composerWireText(field)).toBe("compare .ao/attachments/attachment-fast.png "));
+	});
+
+	it("keeps an image pasted right after the words were deleted in the strip only", async () => {
+		const stage = vi.fn().mockResolvedValue([".ao/attachments/attachment-alone.png"]);
+		const { field } = renderComposer({ onStageAttachments: stage });
+		await typeInComposer(field, "compare");
+		act(() => clearLexicalEditor(field));
+		fireEvent.paste(field, { clipboardData: clipboardData([png("alone.png")]) });
+
+		await screen.findByLabelText("Remove alone.png");
+		expect(composerWireText(field)).toBe("");
 	});
 
 	// Staging can be slow: the chip holds the paste position while the user types on,
@@ -4625,6 +4701,152 @@ describe("unsent message strip", () => {
 		await waitFor(() => expect(screen.queryByTestId("unsent-message-strip")).not.toBeInTheDocument());
 		expect(readChatSessionDraft("unsent-observed").unsent).toBeUndefined();
 		expect(onSend).not.toHaveBeenCalled();
+	});
+
+	describe("a message with files", () => {
+		const PICTURE = ".ao/attachments/attachment-chart.png";
+		const LATER = ".ao/attachments/attachment-later.png";
+		const NOTES = ".ao/attachments/attachment-notes.txt";
+		const BYTES = [{ mimeType: "image/png", data: "iVBORw==" }];
+		const paths: Record<string, string> = { "chart.png": PICTURE, "later.png": LATER, "notes.txt": NOTES };
+		const stage = vi.fn(async (files: { name?: string }[]) => files.map(({ name }) => paths[name!]!));
+		const box = () => screen.getByLabelText("Message the agent");
+		const tiles = () => screen.queryAllByRole("button", { name: /^Remove .*\.(png|txt)$/ });
+		const send = async (text: string) => {
+			await typeInComposer(box(), text);
+			fireEvent.keyDown(box(), { key: "Enter" });
+		};
+		const attach = async (file: File) => {
+			fireEvent.paste(box(), { clipboardData: clipboardData([file]) });
+			await screen.findByRole("button", { name: `Remove ${file.name}` });
+		};
+		/** A Retry reads the picture back from the service. */
+		let fetch: MockInstance<typeof globalThis.fetch>;
+		beforeEach(() => {
+			fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+				const response = new Response();
+				vi.spyOn(response, "blob").mockResolvedValue(new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }));
+				return response;
+			});
+			return () => fetch.mockRestore();
+		});
+		/** The messages in which the agent received this file. */
+		const received = (onSend: ReturnType<typeof vi.fn>, path: string) =>
+			onSend.mock.calls.filter(([text]) => String(text).includes(path));
+
+		/** Sends words with one file; the first send gets no answer. */
+		async function loseSend(sessionId: string, file = png("chart.png")) {
+			const onSend = vi.fn().mockRejectedValueOnce(new Error("no answer")).mockResolvedValue(undefined);
+			const composer = (props = {}) => <ChatComposer draftSessionId={sessionId} onSend={onSend} onStageAttachments={stage} nativeImages {...props} />;
+			const view = render(composer());
+			await attach(file);
+			await send("see this");
+			await screen.findByTestId("unsent-message-strip");
+			await waitFor(() => expect(box()).toHaveAttribute("contenteditable", "true"));
+			// What went out unanswered did not reach the agent.
+			const [lost] = onSend.mock.calls.splice(0);
+			return { onSend, view, composer, lost: lost! };
+		}
+		const retry = () => userEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+		it.each([
+			["picture", png("chart.png"), PICTURE, BYTES],
+			["text file", textFile("notes.txt"), NOTES, undefined],
+		])("sends a %s once when another message goes before Retry", async (_kind, file, path, bytes) => {
+			const { onSend, lost } = await loseSend(`unsent-files-next-${path}`, file);
+			expect(tiles()).toHaveLength(0);
+
+			await send("something else");
+			await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+			expect(onSend.mock.calls[0]?.slice(0, 2)).toEqual(["something else", undefined]);
+
+			await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
+			await retry();
+			await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+			expect(onSend.mock.calls[1]).toEqual(lost);
+			expect(onSend.mock.calls[1]?.[1]).toEqual(bytes);
+			expect(received(onSend, path)).toHaveLength(1);
+		});
+
+		it("never sends a discarded message's picture", async () => {
+			const { onSend } = await loseSend("unsent-files-discard");
+			await userEvent.click(screen.getByRole("button", { name: "Discard unsent message" }));
+			await screen.findByText("Unsent message discarded");
+			await send("something else");
+			await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+			expect(onSend.mock.calls[0]?.slice(0, 2)).toEqual(["something else", undefined]);
+			expect(received(onSend, PICTURE)).toHaveLength(0);
+		});
+
+		it("sends the picture once when the discard is undone and the message retried", async () => {
+			const { onSend, lost } = await loseSend("unsent-files-undo");
+			await userEvent.click(screen.getByRole("button", { name: "Discard unsent message" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
+			expect(tiles()).toHaveLength(0);
+			await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+			await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+			expect(onSend.mock.calls[0]).toEqual(lost);
+		});
+
+		it("does not send the picture again when only the answer was lost", async () => {
+			const { onSend, view, composer, lost } = await loseSend("unsent-files-arrived");
+			// The chat then shows the message: the agent has its picture.
+			view.rerender(composer({ acceptedClientMessageIds: new Set([lost[2]]) }));
+			await waitFor(() => expect(screen.queryByTestId("unsent-message-strip")).not.toBeInTheDocument());
+			expect(tiles()).toHaveLength(0);
+			await send("something else");
+			await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+			expect(onSend.mock.calls[0]?.slice(0, 2)).toEqual(["something else", undefined]);
+			expect(received(onSend, PICTURE)).toHaveLength(0);
+		});
+
+		it("keeps a picture added since in the box through a Retry", async () => {
+			const { onSend, lost } = await loseSend("unsent-files-later");
+			await attach(png("later.png"));
+			await retry();
+			await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+			expect(onSend.mock.calls[0]).toEqual(lost);
+			await waitFor(() => expect(screen.queryByTestId("unsent-message-strip")).not.toBeInTheDocument());
+			expect(tiles()).toHaveLength(1);
+			await send("and this");
+			await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+			expect(received(onSend, PICTURE)).toHaveLength(1);
+			expect(received(onSend, LATER)).toHaveLength(1);
+			expect(onSend.mock.calls[1]?.[1]).toEqual(BYTES);
+		});
+
+		it("retries with the picture once after a reload", async () => {
+			const sessionId = "unsent-files-reload";
+			const { onSend, view, composer, lost } = await loseSend(sessionId);
+			view.unmount();
+			purgeFileAttachmentsForSession(sessionId);
+			render(composer());
+			await screen.findByTestId("unsent-message-strip");
+			expect(tiles()).toHaveLength(0);
+			await send("something else");
+			await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+			await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
+			await retry();
+			await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+			expect(onSend.mock.calls[1]).toEqual(lost);
+			expect(received(onSend, PICTURE)).toHaveLength(1);
+		});
+
+		it("brings the draft's own file back when a second unsent message leaves the box after a reload", async () => {
+			const sessionId = "unsent-files-second";
+			const message = (id: string) => ({ kind: "send" as const, optimistic: true, composerText: id, attachments: [], requestText: id, clientMessageId: id });
+			expect(prepareChatComposerDelivery(sessionId, message("first")).ok).toBe(true);
+			expect(parkChatComposerDelivery(sessionId, "first").ok).toBe(true);
+			expect(prepareChatComposerDelivery(sessionId, message("second")).ok).toBe(true);
+			expect(writeChatAttachments(sessionId, [{ id: "later", path: LATER, name: "later.png", mimeType: "image/png", bytes: 4 }]).ok).toBe(true);
+			const composer = (ids: string[]) => <ChatComposer draftSessionId={sessionId} onSend={vi.fn()} onStageAttachments={stage} acceptedClientMessageIds={new Set(ids)} />;
+			const view = render(composer([]));
+			expect(await screen.findByTestId("unsent-message-strip")).toHaveTextContent("first");
+			view.rerender(composer(["first"]));
+			await waitFor(() => expect(screen.getByTestId("unsent-message-strip")).toHaveTextContent("second"));
+			await waitFor(() => expect(tiles()).toHaveLength(1));
+			expect(screen.getByRole("button", { name: "Remove later.png" })).toBeInTheDocument();
+		});
 	});
 });
 

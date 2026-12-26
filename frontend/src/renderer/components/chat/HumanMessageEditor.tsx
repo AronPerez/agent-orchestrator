@@ -8,6 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { CollapsibleHumanBody } from "./CollapsibleHumanBody";
 import { ConversationContentItems } from "./ConversationContentItems";
 import {
+	humanVisibleText,
 	IMAGE_ATTACHMENT_PATH,
 	stagedAttachmentParts,
 	withAttachmentReferences,
@@ -43,6 +44,12 @@ export interface HumanMessageEditorProps {
 	onSend: (text: string) => Promise<unknown> | void;
 }
 
+/** A stored message as the box holds it, and the block the chat hides at its end. */
+function editorParts(text: string) {
+	const typed = humanVisibleText(text);
+	return { ...stagedAttachmentParts(typed), hidden: text.slice(typed.length) };
+}
+
 export function HumanMessageEditor({
 	text,
 	originalText,
@@ -67,9 +74,12 @@ export function HumanMessageEditor({
 	const { t } = useTranslation();
 	// The textarea holds only what the person wrote. AO's attached-files block is
 	// shown as the bubble shows it and written back on every publish, so the agent
-	// still gets it.
-	const [draft, setDraft] = useState(() => stagedAttachmentParts(text).body);
-	const [attachments, setAttachments] = useState(() => stagedAttachmentParts(text).attachments);
+	// still gets it. The worker reports the chat hides are written back the same way
+	// and never shown.
+	const [seed] = useState(() => editorParts(text));
+	const [draft, setDraft] = useState(seed.body);
+	const [attachments, setAttachments] = useState(seed.attachments);
+	const [hidden, setHidden] = useState(seed.hidden);
 	const published = useRef<string | undefined>(undefined);
 	const box = useRef<HTMLDivElement>(null);
 	const textarea = useRef<HTMLTextAreaElement>(null);
@@ -109,9 +119,10 @@ export function HumanMessageEditor({
 		// stale local seed. Text this editor published itself is skipped, so splitting
 		// it again cannot drop whitespace the person is still typing.
 		if (text === published.current) return;
-		const parts = stagedAttachmentParts(text);
+		const parts = editorParts(text);
 		setDraft(parts.body);
 		setAttachments(parts.attachments);
+		setHidden(parts.hidden);
 	}, [text]);
 
 	useLayoutEffect(() => {
@@ -123,7 +134,7 @@ export function HumanMessageEditor({
 	}, []);
 
 	function publish(nextDraft: string, nextAttachments: string[]) {
-		const next = withAttachmentReferences(nextDraft, nextAttachments);
+		const next = withAttachmentReferences(nextDraft, nextAttachments) + hidden;
 		published.current = next;
 		onDraftChange?.(next);
 	}
@@ -137,7 +148,7 @@ export function HumanMessageEditor({
 
 	function submit() {
 		if (sendDisabled) return;
-		void Promise.resolve(onSend(composed)).catch(() => {});
+		void Promise.resolve(onSend(composed + hidden)).catch(() => {});
 	}
 
 	function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {

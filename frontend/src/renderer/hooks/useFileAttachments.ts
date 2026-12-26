@@ -162,10 +162,10 @@ function sharedAttachmentSnapshot(attachments: FileAttachment[]): FileAttachment
 		mimeType,
 		bytes,
 		name,
-		// Unstaged files have no durable copy. Keep their bytes, or the handle on
-		// disk of one too large to read, for retry. A cloud file's only local
-		// preview is its bytes, so it keeps its dataUrl.
-		...(stagedPath ? { stagedPath, ...(isCloudAttachmentReference(stagedPath) ? { dataUrl } : {}) } : { data, dataUrl, ...(data ? {} : { file }) }),
+		// Unstaged files have no durable copy. Keep their bytes for retry, and the
+		// handle on disk that text tiles and files too large to read need. A cloud
+		// file's only local preview is its bytes, so it keeps its dataUrl.
+		...(stagedPath ? { stagedPath, ...(isCloudAttachmentReference(stagedPath) ? { dataUrl } : {}) } : { data, dataUrl, file }),
 	}));
 }
 
@@ -347,7 +347,7 @@ export const isSupportedImageAttachment = (type: string) =>
  * rather than holding its bytes, so it is not revoked: it costs a handle, and
  * the attachment may be shown again after a remount.
  */
-const fileObjectUrl = (file: File): string | undefined =>
+export const fileObjectUrl = (file: File): string | undefined =>
 	typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : undefined;
 
 const readFileAsBase64 = (file: File): Promise<{ dataUrl: string; data: string }> =>
@@ -708,6 +708,17 @@ export function useFileAttachments(options: FileAttachmentOptions = {}) {
 		if (initialKey) notifySharedAttachmentEntry(initialKey, { attachments: restored, error: null }, listenerTokenRef.current);
 	}, [initialKey]);
 
+	/** Counts as preparing until this work on files already in the list is done. */
+	const prepareWhile = useCallback((work: Promise<unknown>): void => {
+		if (!initialKey) return;
+		const { token } = beginSharedAttachmentWork(initialKey, []);
+		pendingReadsRef.current.add(work);
+		void work.catch(() => undefined).finally(() => {
+			pendingReadsRef.current.delete(work);
+			endSharedAttachmentWork(initialKey, token);
+		});
+	}, [initialKey]);
+
 	const toPayload = useCallback(
 		(): FileAttachmentPayload[] =>
 			attachments.flatMap(({ mimeType, data, file }) => attachmentPayload({ mimeType, data, file })),
@@ -752,6 +763,7 @@ export function useFileAttachments(options: FileAttachmentOptions = {}) {
 		clear,
 		reconcilePersistedAttachments,
 		restoreAttachments,
+		prepareWhile,
 		getAttachments: () => attachmentsRef.current,
 		toPayload,
 		toSettledPayload,

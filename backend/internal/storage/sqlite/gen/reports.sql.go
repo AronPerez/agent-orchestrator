@@ -1863,6 +1863,42 @@ func (q *Queries) ListWaitsBySessions(ctx context.Context, jsonEach interface{})
 	return items, nil
 }
 
+const moveReportsToTurn = `-- name: MoveReportsToTurn :many
+UPDATE reports
+SET delivered_turn_id = ?1
+WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?2
+RETURNING id
+`
+
+type MoveReportsToTurnParams struct {
+	ToTurnID   string
+	FromTurnID string
+}
+
+// A queued message cancelled before it was sent handed its reports to another.
+func (q *Queries) MoveReportsToTurn(ctx context.Context, arg MoveReportsToTurnParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, moveReportsToTurn, arg.ToTurnID, arg.FromTurnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const putReportInterrupt = `-- name: PutReportInterrupt :exec
 INSERT INTO report_worker_interrupts (session_id, last_interrupted_at)
 VALUES (?, ?)

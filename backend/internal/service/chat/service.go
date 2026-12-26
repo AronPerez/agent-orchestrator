@@ -1599,6 +1599,9 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		}
 		providerTurnID := controller.restoreLiveTurnOwnership(liveRows.Turns)
 		controller.restoreAskQuestions(ctx, liveRows)
+		if providerTurnID == "" && owner.Kind == domain.ConversationOwnerSession {
+			s.adoptTurnlessWork(ctx, controller, liveRows)
+		}
 		if activator, ok := conv.(ports.ChatLiveReconnectActivator); ok {
 			if err := activator.ActivateLiveReconnect(ctx, providerTurnID); err != nil {
 				_ = cleanupUnpublishedConversation(conv, false)

@@ -117,12 +117,16 @@ export type ComposerPromptSuggestion = { id: string; text: string; onDismiss?: (
 export type ComposerEditorHandle = {
 	focus(): void;
 	clear(): void;
-	/** Replaces the text with the caret at its end (or start); `mentions` names its chips (else the draft's saved ones; [] for none). */
+	/**
+	 * Replaces the text with the caret at its end (or start); `mentions` names its chips (else the draft's saved ones; [] for none).
+	 * `attached` names the text's pictures when `images` does not hold them yet, as
+	 * when a sent draft comes back while the strip still hides its files.
+	 */
 	setText(
 		text: string,
 		caret?: "start" | "end",
 		mentions?: readonly ComposerMention[],
-		options?: { preserveFocus?: boolean },
+		options?: { preserveFocus?: boolean; attached?: string[] },
 	): void;
 	/** Where a collapsed caret sits relative to the whole text; undefined for a range. */
 	caretBoundary(): { atStart: boolean; atEnd: boolean } | undefined;
@@ -1539,7 +1543,7 @@ const EditorBridge = forwardRef<
 			setText: (text, caret, mentions, options) => {
 				editor.update(() => {
 					if (options?.preserveFocus) $addUpdateTag(SKIP_DOM_SELECTION_TAG);
-					$replaceEditorText(text, attachedImages(), caret, mentions ?? savedMentions());
+					$replaceEditorText(text, options?.attached ?? attachedImages(), caret, mentions ?? savedMentions());
 					editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
 				}, {
 					discrete: true,

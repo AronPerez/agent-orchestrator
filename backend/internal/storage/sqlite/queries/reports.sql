@@ -347,6 +347,13 @@ LIMIT sqlc.arg(row_limit);
 DELETE FROM reports
 WHERE delivery_state = 'acknowledged' AND id IN (sqlc.slice(ids));
 
+-- A queued message cancelled before it was sent handed its reports to another.
+-- name: MoveReportsToTurn :many
+UPDATE reports
+SET delivered_turn_id = sqlc.arg(to_turn_id)
+WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(from_turn_id)
+RETURNING id;
+
 -- A message that never reached its agent took these reports with it. The batch
 -- id keys the send, so a new one keeps the retry from matching that message.
 -- name: RequeueReportsOfUndeliveredTurn :exec

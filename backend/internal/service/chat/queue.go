@@ -51,7 +51,16 @@ func (s *Service) CancelQueuedTurn(
 	if err != nil {
 		return err
 	}
-	return controller.CancelQueuedTurn(ctx, turnID)
+	if err := controller.CancelQueuedTurn(ctx, turnID); err != nil {
+		return err
+	}
+	// With nothing left queued, its worker reports are pending again and nothing
+	// else would wake a quiet coordinator. With messages still queued, a wake
+	// would send them.
+	if _, err := s.store.NextQueuedTurn(ctx, controller.conversation.ID); errors.Is(err, domain.ErrNoQueuedTurn) {
+		s.reports.Wake()
+	}
+	return nil
 }
 
 // EditQueuedTurn rewrites the durable human prompt for a turn that has not yet
@@ -196,7 +205,11 @@ func (c *Controller) EditQueuedTurn(ctx context.Context, turnID string, edit Que
 	if images > 8 || imageBytes > 25*1024*1024 {
 		return ErrQueuedContentInvalid
 	}
-	if strings.TrimSpace(edit.Text) == "" && len(content) == 0 {
+	// The block the chat hides stays on the message, once, whether or not the
+	// editor sends it back.
+	hidden := message.Text[len(domain.TypedText(message.Text)):]
+	typed := strings.TrimSuffix(edit.Text, hidden)
+	if strings.TrimSpace(typed) == "" && len(content) == 0 {
 		return ErrQueuedTurnTextRequired
 	}
 	encoded := ""
@@ -208,7 +221,7 @@ func (c *Controller) EditQueuedTurn(ctx context.Context, turnID string, edit Que
 		encoded = string(data)
 	}
 	return c.store.UpdateQueuedTurnMessage(ctx, c.conversation.ID, turnID,
-		edit.Text, encoded, message.Revision, c.now(), delivery)
+		typed+hidden, encoded, message.Revision, c.now(), delivery)
 }
 
 func queuedEditDelivery(turnID string, edit QueuedMessageEdit) (domain.ConversationQueuedEditDelivery, error) {

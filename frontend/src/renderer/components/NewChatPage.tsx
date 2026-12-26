@@ -18,6 +18,7 @@ import { PLAN_REFUSAL_CODES } from "../lib/cloud-cp/client";
 import { dropReportPrompt, sessionNameFromBrief } from "../lib/report-problem";
 import { chatDraftScopeKey, getChatComposerMutation, loadChatSessionDraft, newChatDraftScope, readChatSessionDraft, returnUnsentChatComposerDelivery, subscribeChatDraftRuntime, writeChatAttachments, writeChatComposerText } from "../lib/chat-drafts";
 import { isTerminalLaunch, pruneTerminalLaunchRequests, readTerminalLaunchRequest, writeTerminalLaunchRequest, type PendingLaunch } from "../lib/new-task-launch-requests";
+import { pruneHeldFiles } from "../lib/held-files";
 import { labelForHost } from "../lib/host-clients";
 import { LOCAL_HOST } from "../lib/hosts";
 import { hostsWithRepo } from "../lib/repo-hosts";
@@ -155,7 +156,8 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		// The goal goes where its brief goes, and never over one already waiting there.
 		const nextHostKey = nextHost ?? "local";
 		if (text && goalDraft && !useNewTaskGoalStore.getState().drafts[nextHostKey]) setGoalDraft(nextHostKey, goalDraft);
-		if (attachments.length > 0) showGlobalToast(t("newTask.attachmentsStay", { count: attachments.length }));
+		const staged = attachments.filter(({ path }) => path).length;
+		if (staged > 0) showGlobalToast(t("newTask.attachmentsStay", { count: staged }));
 		void navigate({ to: pagePath, search: { project: nextProject, host: nextHost }, replace: true });
 	};
 	const [echo, setEcho] = useState<ConversationLocalEcho>();
@@ -754,6 +756,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			writeChatComposerText(draftScope, "");
 			writeChatAttachments(draftScope, []);
 			purgeFileAttachments(chatDraftScopeKey(draftScope));
+			void pruneHeldFiles(draftScope);
 			if (goal) clearGoal();
 			await openSession(sessionId, brief, settings, fallback === "tui" ? "tui" : task.effectiveInterface, target);
 		} catch (error) {
