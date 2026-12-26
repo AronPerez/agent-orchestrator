@@ -51,6 +51,7 @@ type providerCycle struct {
 	items              map[string]bool // message, reasoning and subagent-message ids
 	tools              map[string]bool // tool calls started in this cycle
 	adopted            map[string]bool // item ids of tools still running at a live reconnect
+	handedBack         bool            // no output since a live reconnect
 	messageSegment     int
 	thoughtSegment     int
 	openUnnamedMessage string
@@ -101,11 +102,15 @@ func (c *conversation) enterProviderCycleLocked(update acpsdk.SessionUpdate) (*p
 	cycle := c.cycle
 	opened := false
 	if cycle == nil {
-		if !output || c.closed {
+		// A detaching conversation still saves what it reads until its host lets go.
+		if !output || (c.closed && !c.detaching) {
 			return nil, false
 		}
 		cycle = newProviderCycle()
 		c.cycle = cycle
+		opened = !c.providerReportsState
+	} else if cycle.handedBack && output {
+		cycle.handedBack = false
 		opened = !c.providerReportsState
 	}
 	cycle.timerGen++
@@ -132,23 +137,31 @@ func (c *conversation) trackCycleToolLocked(cycle *providerCycle, id string) {
 	delete(cycle.adopted, c.providerItemID(id))
 }
 
-// AdoptTurnlessWork reopens the cycle a previous daemon was watching, so quiet
-// ends it as it would have there. The daemon's timer and its record of the
-// cycle's tools ended with it, and an agent that marks neither end of a cycle
-// sends nothing more about one that is over. An agent that reports its own state
-// is left to: the host replays an idle it sent while no daemon was attached. An
-// item from before this agent process has no end to wait for.
-func (c *conversation) AdoptTurnlessWork(running []ports.ChatRunningItem) {
+// AdoptTurnlessWork reopens the cycle a previous daemon was watching, so it ends
+// as it would have there, and its messages with it. The daemon's timer and its
+// record of the cycle ended with it, and an agent that marks neither end of a
+// cycle sends nothing more about one that is over. An agent that reports its own
+// state ends it with its idle, which the host replays if no daemon was attached,
+// so its cycle holds only the messages. An item from before this agent process
+// has no end to wait for.
+func (c *conversation) AdoptTurnlessWork(work ports.ChatTurnlessWork) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.reportsWorkState || c.closed || c.activeTurn != "" || c.cycle != nil {
+	if c.closed || c.activeTurn != "" || c.cycle != nil || (c.reportsWorkState && len(work.Messages) == 0) {
 		return
 	}
 	cycle := newProviderCycle()
 	cycle.lastSeen = time.Now()
-	cycle.adopted = make(map[string]bool, len(running))
-	for _, item := range running {
-		if !item.StartedAt.Before(c.proc.startedAt) {
+	cycle.handedBack = true
+	for _, message := range work.Messages {
+		// With its text so far: the agent may go on with it, and its completion
+		// replaces the stored text.
+		cycle.items[message.ProviderItemID] = true
+		c.messages[message.ProviderItemID] = message.Text
+	}
+	cycle.adopted = make(map[string]bool, len(work.Running))
+	for _, item := range work.Running {
+		if !c.reportsWorkState && !item.StartedAt.Before(c.proc.startedAt) {
 			cycle.adopted[item.ProviderItemID] = true
 		}
 	}
@@ -252,6 +265,9 @@ func (c *conversation) armProviderCycle(cycle *providerCycle, update acpsdk.Sess
 
 func (c *conversation) armProviderCycleLocked(cycle *providerCycle, afterUsage bool) {
 	if c.cycle != cycle || c.providerReportsState || c.closed || len(cycle.adopted) > 0 {
+		return
+	}
+	if c.reportsWorkState && cycle.handedBack {
 		return
 	}
 	for id := range cycle.tools {

@@ -6,7 +6,7 @@ import { useHostUpdateStore } from "../../hooks/useHostUpdates";
 import type { RemoteHost } from "../../hooks/useRemoteHosts";
 
 const saved = vi.hoisted(() => ({ entries: [] as Array<{ hostId: string; label: string; url: string }> }));
-const account = vi.hoisted(() => ({ status: "unauthenticated" as "authenticated" | "unauthenticated" | "loading" }));
+const account = vi.hoisted(() => ({ status: "unauthenticated" as "authenticated" | "unauthenticated" | "loading", cloud: "https://cloud.example" }));
 const cloud = vi.hoisted(() => ({ saveAccountRemoteHost: vi.fn(), deleteAccountRemoteHost: vi.fn() }));
 const remotes = vi.hoisted(() => ({
 	list: vi.fn(async () => saved.entries),
@@ -20,6 +20,11 @@ const remotes = vi.hoisted(() => ({
 	issueAccountToken: vi.fn(async () => "account-token"),
 	checkHostUpdate: vi.fn(async (_url: string) => "0.15.3"),
 	startHostUpdate: vi.fn(async (_url: string, _version?: string) => ({ version: "0.14.10", supported: true, method: "app" as const, state: "updating" as const })),
+	rename: vi.fn(async (url: string, label: string) => {
+		saved.entries = saved.entries.map((host) => host.url === url ? { ...host, label } : host);
+		return true;
+	}),
+	linkAccountHost: vi.fn(async () => undefined),
 	update: vi.fn(async (_oldUrl: string, changes: { label?: string; url?: string }) => {
 		saved.entries = saved.entries.map((host) => ({ ...host, label: changes.label ?? host.label, url: changes.url ?? host.url }));
 		return "online" as const;
@@ -28,7 +33,8 @@ const remotes = vi.hoisted(() => ({
 vi.mock("../../lib/bridge", () => ({ aoBridge: { remotes } }));
 vi.mock("../../lib/cloud-session", () => ({ useCloudSession: () => ({ status: account.status, signIn: vi.fn() }) }));
 vi.mock("../../lib/account-remote-hosts", () => cloud);
-vi.mock("../../hooks/useSettings", () => ({ useSettings: () => ({ settings: { cloudControlPlaneUrl: "https://cloud.example" } }) }));
+vi.mock("../../hooks/useSettings", () => ({ useSettings: () => ({ settings: { cloudControlPlaneUrl: account.cloud } }) }));
+vi.mock("../../hooks/useCloudLocalAuth", () => ({ useCloudLocalAuth: () => ({ available: false }) }));
 const localUpdate = vi.hoisted(() => ({ status: { state: "idle" } as { state: string; version?: string } }));
 vi.mock("../../hooks/useUpdateStatus", () => ({ useUpdateStatus: () => localUpdate.status }));
 // What the app shell knows about each saved host right now; absent outside the shell.
@@ -45,6 +51,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	account.status = "unauthenticated";
+	account.cloud = "https://cloud.example";
 	saved.entries = [];
 	shell.value = undefined;
 	useUiStore.setState({ remoteHosts: false });
@@ -160,6 +168,24 @@ it("edits a saved host without reading or replacing its password", async () => {
 	}));
 	expect(await screen.findByText("Office")).toBeVisible();
 	expect(cloud.saveAccountRemoteHost).not.toHaveBeenCalled();
+});
+
+it("renames an offline host through the account, and checks a host the account does not list", async () => {
+	account.status = "authenticated";
+	account.cloud = "https://cp.example.test";
+	saved.entries = [{ hostId: "box-a", label: "Box A", url: "http://box-a:3001" }];
+	renderSettings();
+	const renameTo = async (from: string, to: string) => {
+		fireEvent.click(await screen.findByRole("button", { name: `Edit ${from}` }));
+		fireEvent.change(screen.getByLabelText("Pairing code or password").closest("form")!.querySelector("input[aria-label=Name]")!, { target: { value: to } });
+		fireEvent.click(screen.getByRole("button", { name: "Save host" }));
+	};
+	await renameTo("Box A", "Office");
+	expect(await screen.findByRole("button", { name: "Edit Office" })).toBeVisible();
+	expect(remotes.update).not.toHaveBeenCalled();
+	remotes.rename.mockResolvedValueOnce(false);
+	await renameTo("Office", "Lab");
+	await waitFor(() => expect(remotes.update).toHaveBeenCalledWith("http://box-a:3001", { label: "Lab", url: "http://box-a:3001" }));
 });
 
 it("requires confirmation before forgetting a host", async () => {

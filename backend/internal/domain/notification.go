@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"slices"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
@@ -41,19 +42,20 @@ const (
 	NotificationSwarmEnded NotificationType = "swarm_ended"
 )
 
+// notificationTypes is every type the daemon stores and sends. A type added
+// here also needs a kind the apps agree on; the kind test checks each one.
+var notificationTypes = []NotificationType{
+	NotificationNeedsInput, NotificationSessionStalled, NotificationDecisionNeeded, NotificationReadyToMerge, NotificationPRMerged, NotificationPRClosedUnmerged,
+	NotificationReviewCompleted, NotificationReviewChangesRequested, NotificationOrchestratorMessage,
+	NotificationTurnFinished, NotificationSwarmEnded,
+}
+
 // NeedsInputBody is a needs_input notification's body when the question is not known.
 const NeedsInputBody = "Your agent is waiting on you to continue."
 
 // Valid reports whether t is one of the v1 notification kinds.
 func (t NotificationType) Valid() bool {
-	switch t {
-	case NotificationNeedsInput, NotificationSessionStalled, NotificationReadyToMerge, NotificationPRMerged, NotificationPRClosedUnmerged,
-		NotificationReviewCompleted, NotificationReviewChangesRequested, NotificationDecisionNeeded, NotificationOrchestratorMessage,
-		NotificationTurnFinished, NotificationSwarmEnded:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(notificationTypes, t)
 }
 
 // NeedsResolution reports whether t describes an issue that stays open until

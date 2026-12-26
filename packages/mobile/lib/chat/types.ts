@@ -1,3 +1,4 @@
+import type { BotReply } from "./botMentions";
 import type { TurnArtifactChange } from "../../../shared/artifacts/turn-artifacts";
 import type { PullRequestAutomation } from "../../../shared/chat/pull-request-automation";
 import type { SessionMode } from "../api";
@@ -107,8 +108,11 @@ export type ConversationUsageLimit = {
 };
 
 export type DeliveryState ="queued" | "sending" | "accepted" | "uncertain" | "failed";
-export type ChatExcerpt = { conversationId: string; messageId: string; revision: number; text: string };
-export type ConversationContentSummary = { type: string; text?: string; sourceMessageId?: string; sourceRevision?: number };
+/** The quoted text as it was when quoted, and where in its message it sits. */
+export type ExcerptSnapshot = { version: 1; referenceFormat?: "numbered-v1"; captureMode: "exact" | "block" | "legacy"; rawText: string; sourceTurnId?: string; sourceRange?: { start: number; end: number; offsetUnit: "utf-16" } };
+/** `id` and `order` are set on a reaction or a reply (messageReactions.ts). */
+export type ChatExcerpt = { id?: string; order?: number; conversationId: string; messageId: string; revision: number; text: string; snapshot?: ExcerptSnapshot };
+export type ConversationContentSummary = { type: string; text?: string; comment?: string; annotationId?: string; annotationOrder?: number; sourceConversationId?: string; sourceMessageId?: string; sourceRevision?: number; snapshot?: ExcerptSnapshot };
 /** A file a message carries as an upload (a cloud session's attachment), not as a worktree path in its text. */
 export type MessageFile = { id: string; name: string; mimeType: string; size: number };
 export type ConversationMessage = {
@@ -163,7 +167,11 @@ export type InputProperty = {
 	maximum?: number;
 	minLength?: number;
 	maxLength?: number;
+	_meta?: Record<string, unknown>;
 };
+
+/** How a request for input was answered. */
+export type InputResponse = { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> };
 
 /**
  * Provider-neutral activity payload. Every field is optional because providers
@@ -223,6 +231,8 @@ export type ActivityDetail = {
 	userAuthorization?: string;
 	host?: string;
 	commandSource?: string;
+	/** bot_reply: how an orchestrator mentioned in this chat answered. */
+	botReply?: BotReply;
 	event?: "compaction" | "model.rerouted" | "auth.reauth_required" | "steer" | "plan" | string;
 	/** provider.failure: the kind of failure ("limit", "connection") and how serious. */
 	category?: string;
@@ -292,6 +302,7 @@ export type ConversationActivity = {
 	requestId?: string;
 	providerItemId?: string;
 	decisions?: DecisionOption[];
+	inputResponse?: InputResponse;
 	createdAt: string;
 };
 

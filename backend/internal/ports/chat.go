@@ -657,6 +657,8 @@ type PromptSender struct {
 	SessionID       domain.SessionID
 	AutomationRunID domain.AutomationRunID
 	AutomationName  string
+	// UserTask keeps a brief SessionID wrote delivered and queued as the user's task.
+	UserTask bool
 }
 
 // MessageDeliveryOptions describes facts about the message independent of the
@@ -1148,6 +1150,8 @@ type (
 // ChatTurnRef identifies a turn the provider accepted.
 type ChatTurnRef struct {
 	ProviderTurnID string
+	// Taken reports a steer the agent had already read when the call returned, not only queued.
+	Taken bool
 }
 
 // ChatDeferredTurnStarter is implemented by protocols whose prompt call is the
@@ -1639,6 +1643,13 @@ type ChatConversation interface {
 // daemon-side controller and deliberately leaves provider work alive.
 type ChatProviderPreserver interface {
 	PreservesProviderOnClose() bool
+}
+
+// ChatProviderDrainer is optionally implemented when a detaching Close can first
+// read what the provider already sent. CloseDrained is that Close; it reads
+// until ctx ends at the latest.
+type ChatProviderDrainer interface {
+	CloseDrained(ctx context.Context) error
 }
 
 // ChatTurnSettingsValidator is optionally implemented by a live conversation

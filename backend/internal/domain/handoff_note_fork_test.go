@@ -102,3 +102,40 @@ func TestForkNoteKeepsTheLatestTurnOverInheritedText(t *testing.T) {
 		}
 	}
 }
+
+func TestMentionNoteKeepsReplyDeliveryAndMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		names   []string
+		local   []string
+		remote  []string
+		replies string
+	}{
+		{
+			name: "local only", names: []string{"Ada", "Bo"}, local: []string{"Ada", "Bo"},
+			replies: "Their replies, or a notice that it did not reach them, will appear in this chat and be given to you with the user's next message. ",
+		},
+		{
+			name: "remote only", names: []string{"Bo on desktop", "Ada on laptop"}, remote: []string{"Bo on desktop", "Ada on laptop"},
+			replies: "An answer from Bo on desktop, Ada on laptop arrives in this chat as a message sent from that machine. ",
+		},
+		{
+			name: "mixed in mention order", names: []string{"Bo on desktop", "Ada", "Cy on laptop", "Di"},
+			local: []string{"Ada", "Di"}, remote: []string{"Bo on desktop", "Cy on laptop"},
+			replies: "Replies from Ada, Di, or a notice that it did not reach them, will appear in this chat and be given to you with the user's next message. " +
+				"An answer from Bo on desktop, Cy on laptop arrives in this chat as a message sent from that machine. ",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := "The user mentioned " + strings.Join(tc.names, ", ") + " (their other orchestrators), so AO is also sending this message there. " +
+				tc.replies + "Do not do the same work unless the user also asked you to; if the message was only for them, just say you are passing it on."
+			got := MentionNote(tc.names, tc.local, tc.remote)
+			if got != want {
+				t.Errorf("mention note = %q, want %q", got, want)
+			}
+			if !IsMentionNote(got) {
+				t.Error("reply-delivery wording must preserve mention-note recognition")
+			}
+		})
+	}
+}

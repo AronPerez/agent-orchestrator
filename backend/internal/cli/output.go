@@ -33,6 +33,7 @@ var jsonRefused = map[string]string{
 	"ao triage":                   "it is interactive",
 	"ao artifact":                 jsonRefusedGroup,
 	"ao service":                  jsonRefusedGroup,
+	"ao worker":                   jsonRefusedGroup,
 	"ao task":                     jsonRefusedGroup,
 	"ao daemon":                   jsonRefusedInternal,
 	"ao pty-host":                 jsonRefusedInternal,

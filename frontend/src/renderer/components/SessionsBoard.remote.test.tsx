@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useUiStore } from "../stores/ui-store";
+import { noteRemoteHostAnswered } from "../lib/remote-chat-cache";
 import { ArchiveModalHost } from "./ArchiveModalHost";
 import { SessionsBoard } from "./SessionsBoard";
 import { TooltipProvider } from "./ui/tooltip";
@@ -328,6 +329,7 @@ it("keeps actions unavailable while the host is offline", () => {
 it("names the offline host and retries it from the board", () => {
 	mocks.connected = [];
 	mocks.remoteHosts = [{ hostId: "box-a", label: "Azure box", url: "http://box-a", status: "offline" }];
+	noteRemoteHostAnswered("box-a", Date.now() - 12 * 60_000);
 	renderBoard("box-a");
 	expect(screen.getByTestId("board-topbar-label")).toHaveTextContent("Azure box");
 	expect(screen.getByTestId("host-offline")).toHaveTextContent("Updated 12m ago");

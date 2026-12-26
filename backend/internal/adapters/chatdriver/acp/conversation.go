@@ -2641,6 +2641,38 @@ func (c *conversation) stopLostProvider() error {
 	return nil
 }
 
+// CloseDrained is Close for a persistent provider, reading first what its host
+// already sent: the host does not send that again. The host ends the connection
+// once it sees that this side sends no more.
+func (c *conversation) CloseDrained(ctx context.Context) error {
+	if ctx.Err() == nil && c.finishSending() {
+		select {
+		case <-c.conn.Done():
+		case <-ctx.Done():
+		}
+	}
+	return c.Close()
+}
+
+// finishSending closes only the sending side of the host connection. It reports
+// false, with nothing changed, when the connection cannot do that.
+func (c *conversation) finishSending() bool {
+	sender, ok := c.proc.stdin.(interface{ CloseWrite() error })
+	if !ok || c.proc.terminate == nil || !c.proc.gate.isOpen() {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Under mu, so that a request which finds the conversation closed can no
+	// longer send the agent the refusal it answers with: the host keeps the
+	// request for the next controller.
+	if c.closed || sender.CloseWrite() != nil {
+		return false
+	}
+	c.closed, c.detaching = true, true
+	return true
+}
+
 func (c *conversation) closeProvider(terminate, closeSession bool) error {
 	var closeErr error
 	c.closeOnce.Do(func() {
