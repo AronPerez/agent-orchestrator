@@ -194,6 +194,15 @@ chat of the session the task was sent to, a request belongs to the turn that las
 started before it: asked after a later turn of other work, it counts for that
 work and not for this task.
 
+A question answered after its turn ended reaches the agent as a new message. The
+turn that takes it counts for the task that asked, with the workers it starts:
+the task reads `queued` while that answer waits for its turn, then `running`. A
+session read by its id alone gives that task until the answer has been acted on,
+though later turns ended first. A newer task that is running or waiting its turn
+is read instead, unless the answer's turn waits for the user. If the answer's
+turn failed or was stopped, that task reads `failed` until a newer task or answer
+follows. A question skipped or withdrawn starts nothing.
+
 Each worker is read at the turn it is running now (otherwise its latest), so
 follow-up work the orchestrator sends it (such as review findings) keeps the
 task `running`, and an approval pending on the running turn reads

@@ -18,8 +18,76 @@ import (
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
 	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
+
+// serveTaskChats runs the real routes a task status reads, over store, for the CLI.
+func serveTaskChats(t *testing.T, cfg testConfig, store *sqlite.Store, attaching func(domain.SessionRecord) bool) http.Handler {
+	t.Helper()
+	router := httpd.NewRouterWithControl(config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, httpd.APIDeps{
+		Conversations: chatsvc.New(chatsvc.Options{Store: store, Sessions: store, PageReader: chatsvc.SnapshotPageReaderFunc(
+			func(ctx context.Context, conversationID string, before, after, limit int64) (chatsvc.ConversationRows, error) {
+				rows, err := store.LoadConversationSnapshotRange(ctx, conversationID, before, after, limit)
+				return chatsvc.ConversationRows{
+					Conversation: rows.Conversation, ActiveBranch: rows.ActiveBranch, Turns: rows.Turns, Messages: rows.Messages,
+					Activities: rows.Activities, BatchedDeliveries: rows.BatchedDeliveries,
+					OldestSequence: rows.OldestSequence, HasMoreBefore: rows.HasMoreBefore,
+				}, err
+			})}),
+		Sessions:   sessionsvc.NewWithDeps(sessionsvc.Deps{Store: store}),
+		Reports:    reportsvc.New(reportsvc.Deps{Store: store}),
+		Swarms:     swarmsvc.New(swarmsvc.Deps{Store: store, Attaching: attaching}),
+		TaskStatus: daemonTaskStatus,
+	}, httpd.ControlDeps{})
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+	writeRunFileFor(t, cfg, server)
+	clearCallerEnv(t)
+	return router
+}
+
+// newTaskChat is a chat session, still starting, with its own conversation.
+func newTaskChat(t *testing.T, store *sqlite.Store, kind domain.SessionKind, at time.Time) (domain.SessionRecord, domain.ConversationRecord) {
+	t.Helper()
+	rec, err := store.CreateSession(context.Background(), domain.SessionRecord{
+		ProjectID: "repo", Kind: kind, Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeChat,
+		ProvisionState: domain.SessionProvisionProvisioning, CreatedAt: at, UpdatedAt: at,
+		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: at},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := domain.ConversationScopeSession
+	if kind == domain.KindOrchestrator {
+		scope = domain.ConversationScopeProject
+	}
+	conv, err := store.CreateConversation(context.Background(), "conv-"+string(rec.ID), scope, "repo", rec.ID, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec, conv
+}
+
+// queueTaskMessage leaves msg waiting for its turn, turnID, sent as a retry when
+// retryOf is set, and the session ready.
+func queueTaskMessage(t *testing.T, store *sqlite.Store, rec domain.SessionRecord, conv domain.ConversationRecord, msg domain.ConversationMessage, turnID, retryOf string, at time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	// The store takes a message with no controller only for a starting session.
+	_, err := store.SetSessionProvisionState(ctx, rec.ID, domain.SessionProvisionProvisioning, "", at)
+	if err == nil && retryOf != "" {
+		_, err = store.AppendRetryUserMessage(ctx, conv.ID, rec.ID, "", msg, turnID, retryOf, at)
+	} else if err == nil {
+		_, err = store.AppendUserMessage(ctx, conv.ID, rec.ID, "", msg, turnID, at)
+	}
+	if err == nil {
+		_, err = store.SetSessionProvisionState(ctx, rec.ID, domain.SessionProvisionReady, "", at)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 // A chat agent woken by its own background job works with no turn, so the turns
 // alone read a goal done while the agent is at work again.
@@ -43,38 +111,15 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 		return clock
 	}
 
-	// chat is a ready chat session with its own conversation.
 	chat := func(kind domain.SessionKind) (domain.SessionRecord, domain.ConversationRecord) {
 		t.Helper()
-		rec, err := store.CreateSession(ctx, domain.SessionRecord{
-			ProjectID: "repo", Kind: kind, Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeChat,
-			ProvisionState: domain.SessionProvisionProvisioning, CreatedAt: start, UpdatedAt: start,
-			Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: start},
-		})
-		must(err)
-		scope := domain.ConversationScopeSession
-		if kind == domain.KindOrchestrator {
-			scope = domain.ConversationScopeProject
-		}
-		conv, err := store.CreateConversation(ctx, "conv-"+string(rec.ID), scope, "repo", rec.ID, start)
-		must(err)
-		return rec, conv
+		return newTaskChat(t, store, kind, start)
 	}
 	// turn is a message to a session whose turn has started, or its retry.
 	turn := func(rec domain.SessionRecord, conv domain.ConversationRecord, id string, retryOf ...string) {
 		t.Helper()
-		// The store takes a message with no controller only for a starting session.
-		_, err := store.SetSessionProvisionState(ctx, rec.ID, domain.SessionProvisionProvisioning, "", start)
-		must(err)
 		msg := domain.ConversationMessage{ID: "message-" + id, Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: id}
-		if len(retryOf) > 0 {
-			_, err = store.AppendRetryUserMessage(ctx, conv.ID, rec.ID, "", msg, id, retryOf[0], start)
-		} else {
-			_, err = store.AppendUserMessage(ctx, conv.ID, rec.ID, "", msg, id, start)
-		}
-		must(err)
-		_, err = store.SetSessionProvisionState(ctx, rec.ID, domain.SessionProvisionReady, "", start)
-		must(err)
+		queueTaskMessage(t, store, rec, conv, msg, id, strings.Join(retryOf, ""), start)
 		must(store.MarkTurnDispatching(ctx, id))
 		must(store.BindTurnToProvider(ctx, id, "provider-"+id, tick()))
 	}
@@ -95,25 +140,7 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	completed("work")
 
 	attaching := map[domain.SessionID]bool{}
-	router := httpd.NewRouterWithControl(config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, httpd.APIDeps{
-		Conversations: chatsvc.New(chatsvc.Options{Store: store, Sessions: store, PageReader: chatsvc.SnapshotPageReaderFunc(
-			func(ctx context.Context, conversationID string, before, after, limit int64) (chatsvc.ConversationRows, error) {
-				rows, err := store.LoadConversationSnapshotRange(ctx, conversationID, before, after, limit)
-				return chatsvc.ConversationRows{
-					Conversation: rows.Conversation, ActiveBranch: rows.ActiveBranch, Turns: rows.Turns, Messages: rows.Messages,
-					Activities: rows.Activities, BatchedDeliveries: rows.BatchedDeliveries,
-					OldestSequence: rows.OldestSequence, HasMoreBefore: rows.HasMoreBefore,
-				}, err
-			})}),
-		Sessions:   sessionsvc.NewWithDeps(sessionsvc.Deps{Store: store}),
-		Reports:    reportsvc.New(reportsvc.Deps{Store: store}),
-		Swarms:     swarmsvc.New(swarmsvc.Deps{Store: store, Attaching: func(rec domain.SessionRecord) bool { return attaching[rec.ID] }}),
-		TaskStatus: daemonTaskStatus,
-	}, httpd.ControlDeps{})
-	server := httptest.NewServer(router)
-	t.Cleanup(server.Close)
-	writeRunFileFor(t, cfg, server)
-	clearCallerEnv(t)
+	router := serveTaskChats(t, cfg, store, func(rec domain.SessionRecord) bool { return attaching[rec.ID] })
 
 	// act puts a session in an activity it has been in for since.
 	act := func(rec domain.SessionRecord, state domain.ActivityState, since time.Duration) {

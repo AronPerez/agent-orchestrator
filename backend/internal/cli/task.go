@@ -1053,6 +1053,7 @@ type taskActivity struct {
 	ActivityKind string         `json:"activityKind"`
 	Status       string         `json:"status"`
 	Detail       map[string]any `json:"detail"`
+	RequestID    string         `json:"requestId"`
 	CreatedAt    time.Time      `json:"createdAt"`
 }
 
@@ -1959,8 +1960,8 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 		// follow-up waits behind it. Preferring it keeps a pending approval on
 		// it visible as needs_input instead of hiding it behind "queued".
 		var goals []int
-		for i, turn := range conv.Turns {
-			if !conv.onlyTeamAnswers(turn.ID) {
+		for i := range conv.Turns {
+			if !conv.onlyAnswers(i) {
 				goals = append(goals, i)
 			}
 		}
@@ -1968,6 +1969,9 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 			goals = []int{len(conv.Turns) - 1}
 		}
 		idx = conv.currentTurn(goals)
+		if goal, ok := conv.standIn(idx); ok {
+			idx = goal
+		}
 	case len(conv.Turns) > 0 && !conv.HasMoreBefore:
 		idx = 0
 	}
@@ -1991,7 +1995,7 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 
 	// A failed turn the user retried continues as its retry. The whole chain
 	// is the task: its approvals and the workers it started all count. So do
-	// the turns that answered its team requests.
+	// the turns that answered its team requests and its late questions.
 	chain := map[string]bool{}
 	follow := func(idx int) int {
 		chain[conv.Turns[idx].ID] = true
@@ -2011,8 +2015,19 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 	}
 	ends := []int{follow(idx)}
 	var teamCalls []taskTeamCall
+	_, sentNow := conv.takenBy(turnID)
 	for grew := true; grew; {
 		grew = false
+		for _, msg := range conv.Messages {
+			asked, question := conv.askedIn(msg)
+			// What a turn asked before a goal was sent into it is an earlier goal's.
+			if !chain[asked] || asked == sentNow.TurnID && question.Sequence < sentNow.Sequence {
+				continue
+			}
+			if i := conv.findTurn(msg.TurnID); i >= 0 && !chain[conv.Turns[i].ID] {
+				ends, grew = append(ends, follow(i)), true
+			}
+		}
 		for _, call := range conv.Staffing {
 			origin := conv.findTurn(call.OriginTurnID)
 			if origin < 0 || !chain[conv.Turns[origin].ID] || slices.ContainsFunc(teamCalls, func(seen taskTeamCall) bool { return seen.ID == call.ID }) {
@@ -2035,7 +2050,6 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 
 	var spawned, spawnedNow []string
 	// What a turn started before a goal was sent into it is an earlier goal's.
-	_, sentNow := conv.takenBy(turnID)
 	for _, act := range conv.Activities {
 		if act.TurnID == sentNow.TurnID && act.Sequence < sentNow.Sequence {
 			continue
@@ -2059,12 +2073,8 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 	// an earlier, failed attempt is stale. The session-wide activity state is
 	// not used here, since it is read before the conversation and can describe
 	// another turn.
-	if turn.State == "running" {
-		for _, act := range conv.Activities {
-			if (act.ActivityKind == "approval" || act.ActivityKind == "user_input") && act.Status == "pending" && act.TurnID == turn.ID {
-				return eval(taskStatusNeedsInput, taskReasonAsking)
-			}
-		}
+	if turn.State == "running" && conv.waitsForUser(turn.ID) {
+		return eval(taskStatusNeedsInput, taskReasonAsking)
 	}
 
 	switch turn.State {
