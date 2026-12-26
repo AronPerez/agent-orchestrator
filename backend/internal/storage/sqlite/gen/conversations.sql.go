@@ -2507,8 +2507,10 @@ JOIN conversation_activities AS steer ON steer.turn_id = turn.id
 WHERE turn.handled_by_session_id = ?1
   AND turn.state <> 'completed'
   AND steer.kind = 'system'
-  AND json_extract(steer.detail_json, '$.event') = 'steer'
-  AND json_extract(steer.detail_json, '$.held') = 1
+  AND CASE WHEN json_valid(steer.detail_json) THEN
+      json_extract(steer.detail_json, '$.event') = 'steer'
+      AND json_extract(steer.detail_json, '$.held') = 1
+      ELSE 0 END
 `
 
 type ListTurnsWithHeldSteersRow struct {
@@ -3427,8 +3429,10 @@ SET detail_json = json_remove(detail_json, '$.held'),
 WHERE conversation_id = ?2
   AND turn_id = ?3
   AND kind = 'system'
-  AND json_extract(detail_json, '$.event') = 'steer'
-  AND json_extract(detail_json, '$.held') = 1
+  AND CASE WHEN json_valid(detail_json) THEN
+      json_extract(detail_json, '$.event') = 'steer'
+      AND json_extract(detail_json, '$.held') = 1
+      ELSE 0 END
 `
 
 type ReleaseHeldConversationSteersParams struct {
@@ -6499,8 +6503,10 @@ FROM conversation_activities AS steer
 JOIN conversation_turns AS turn ON turn.id = steer.turn_id
 WHERE steer.conversation_id = ?1
   AND steer.kind = 'system'
-  AND json_extract(steer.detail_json, '$.event') = 'steer'
-  AND json_extract(steer.detail_json, '$.sourceTurnId') = CAST(?2 AS TEXT)
+  AND CASE WHEN json_valid(steer.detail_json) THEN
+      json_extract(steer.detail_json, '$.event') = 'steer'
+      AND json_extract(steer.detail_json, '$.sourceTurnId') = CAST(?2 AS TEXT)
+      ELSE 0 END
 ORDER BY steer.sequence DESC
 LIMIT 1
 `
@@ -7025,10 +7031,12 @@ const selectTurnFirstUserSteerSequence = `-- name: SelectTurnFirstUserSteerSeque
 SELECT CAST(COALESCE(MIN(sequence), 0) AS INTEGER) FROM conversation_activities
 WHERE turn_id = ?1
   AND kind = 'system'
-  AND json_extract(detail_json, '$.event') = 'steer'
-  AND (json_extract(detail_json, '$.authoredByUser') = 1
-       OR (json_extract(detail_json, '$.origin') = 'human'
-           AND COALESCE(json_extract(detail_json, '$.senderSessionId'), '') = ''))
+  AND CASE WHEN json_valid(detail_json) THEN
+      json_extract(detail_json, '$.event') = 'steer'
+      AND (json_extract(detail_json, '$.authoredByUser') = 1
+           OR (json_extract(detail_json, '$.origin') = 'human'
+               AND COALESCE(json_extract(detail_json, '$.senderSessionId'), '') = ''))
+      ELSE 0 END
 `
 
 // Where the user's own message first joined a turn while it ran; 0 when none did.
@@ -7063,10 +7071,12 @@ const selectTurnLastUserSteerSequence = `-- name: SelectTurnLastUserSteerSequenc
 SELECT CAST(COALESCE(MAX(sequence), 0) AS INTEGER) FROM conversation_activities
 WHERE turn_id = ?1
   AND kind = 'system'
-  AND json_extract(detail_json, '$.event') = 'steer'
-  AND (json_extract(detail_json, '$.authoredByUser') = 1
-       OR (json_extract(detail_json, '$.origin') = 'human'
-           AND COALESCE(json_extract(detail_json, '$.senderSessionId'), '') = ''))
+  AND CASE WHEN json_valid(detail_json) THEN
+      json_extract(detail_json, '$.event') = 'steer'
+      AND (json_extract(detail_json, '$.authoredByUser') = 1
+           OR (json_extract(detail_json, '$.origin') = 'human'
+               AND COALESCE(json_extract(detail_json, '$.senderSessionId'), '') = ''))
+      ELSE 0 END
 `
 
 // Where the user's own latest message joined a turn while it ran; 0 when none did.
@@ -7208,10 +7218,12 @@ FROM conversation_activities
 WHERE conversation_id = ?1
   AND turn_id = ?2
   AND kind = 'system'
-  AND json_extract(detail_json, '$.event') = 'steer'
-  AND (json_extract(detail_json, '$.authoredByUser') = 1
-       OR (json_extract(detail_json, '$.origin') = 'human'
-           AND COALESCE(json_extract(detail_json, '$.senderSessionId'), '') = ''))
+  AND CASE WHEN json_valid(detail_json) THEN
+      json_extract(detail_json, '$.event') = 'steer'
+      AND (json_extract(detail_json, '$.authoredByUser') = 1
+           OR (json_extract(detail_json, '$.origin') = 'human'
+               AND COALESCE(json_extract(detail_json, '$.senderSessionId'), '') = ''))
+      ELSE 0 END
 ORDER BY sequence
 `
 

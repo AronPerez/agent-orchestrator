@@ -3123,20 +3123,24 @@ ORDER BY message.sequence ASC;
 SELECT CAST(COALESCE(MIN(sequence), 0) AS INTEGER) FROM conversation_activities
 WHERE turn_id = sqlc.arg(turn_id)
   AND kind = 'system'
-  AND json_extract(detail_json, '$.event') = 'steer'
-  AND (json_extract(detail_json, '$.authoredByUser') = 1
-       OR (json_extract(detail_json, '$.origin') = 'human'
-           AND COALESCE(json_extract(detail_json, '$.senderSessionId'), '') = ''));
+  AND CASE WHEN json_valid(detail_json) THEN
+      json_extract(detail_json, '$.event') = 'steer'
+      AND (json_extract(detail_json, '$.authoredByUser') = 1
+           OR (json_extract(detail_json, '$.origin') = 'human'
+               AND COALESCE(json_extract(detail_json, '$.senderSessionId'), '') = ''))
+      ELSE 0 END;
 
 -- Where the user's own latest message joined a turn while it ran; 0 when none did.
 -- name: SelectTurnLastUserSteerSequence :one
 SELECT CAST(COALESCE(MAX(sequence), 0) AS INTEGER) FROM conversation_activities
 WHERE turn_id = sqlc.arg(turn_id)
   AND kind = 'system'
-  AND json_extract(detail_json, '$.event') = 'steer'
-  AND (json_extract(detail_json, '$.authoredByUser') = 1
-       OR (json_extract(detail_json, '$.origin') = 'human'
-           AND COALESCE(json_extract(detail_json, '$.senderSessionId'), '') = ''));
+  AND CASE WHEN json_valid(detail_json) THEN
+      json_extract(detail_json, '$.event') = 'steer'
+      AND (json_extract(detail_json, '$.authoredByUser') = 1
+           OR (json_extract(detail_json, '$.origin') = 'human'
+               AND COALESCE(json_extract(detail_json, '$.senderSessionId'), '') = ''))
+      ELSE 0 END;
 
 -- A turn's tool calls, leaving out work it put in the background.
 -- name: SelectTurnToolTimes :many
@@ -3168,10 +3172,12 @@ FROM conversation_activities
 WHERE conversation_id = sqlc.arg(conversation_id)
   AND turn_id = sqlc.arg(turn_id)
   AND kind = 'system'
-  AND json_extract(detail_json, '$.event') = 'steer'
-  AND (json_extract(detail_json, '$.authoredByUser') = 1
-       OR (json_extract(detail_json, '$.origin') = 'human'
-           AND COALESCE(json_extract(detail_json, '$.senderSessionId'), '') = ''))
+  AND CASE WHEN json_valid(detail_json) THEN
+      json_extract(detail_json, '$.event') = 'steer'
+      AND (json_extract(detail_json, '$.authoredByUser') = 1
+           OR (json_extract(detail_json, '$.origin') = 'human'
+               AND COALESCE(json_extract(detail_json, '$.senderSessionId'), '') = ''))
+      ELSE 0 END
 ORDER BY sequence;
 
 -- name: MarkConversationSteerHeld :exec
@@ -3189,8 +3195,10 @@ SET detail_json = json_remove(detail_json, '$.held'),
 WHERE conversation_id = sqlc.arg(conversation_id)
   AND turn_id = sqlc.arg(turn_id)
   AND kind = 'system'
-  AND json_extract(detail_json, '$.event') = 'steer'
-  AND json_extract(detail_json, '$.held') = 1;
+  AND CASE WHEN json_valid(detail_json) THEN
+      json_extract(detail_json, '$.event') = 'steer'
+      AND json_extract(detail_json, '$.held') = 1
+      ELSE 0 END;
 
 -- Unlinked as well as cancelled, so its source can be sent again later.
 -- name: DropQueuedConversationRetry :exec
@@ -3208,8 +3216,10 @@ FROM conversation_activities AS steer
 JOIN conversation_turns AS turn ON turn.id = steer.turn_id
 WHERE steer.conversation_id = sqlc.arg(conversation_id)
   AND steer.kind = 'system'
-  AND json_extract(steer.detail_json, '$.event') = 'steer'
-  AND json_extract(steer.detail_json, '$.sourceTurnId') = CAST(sqlc.arg(source_turn_id) AS TEXT)
+  AND CASE WHEN json_valid(steer.detail_json) THEN
+      json_extract(steer.detail_json, '$.event') = 'steer'
+      AND json_extract(steer.detail_json, '$.sourceTurnId') = CAST(sqlc.arg(source_turn_id) AS TEXT)
+      ELSE 0 END
 ORDER BY steer.sequence DESC
 LIMIT 1;
 
@@ -3230,8 +3240,10 @@ JOIN conversation_activities AS steer ON steer.turn_id = turn.id
 WHERE turn.handled_by_session_id = sqlc.arg(handled_by_session_id)
   AND turn.state <> 'completed'
   AND steer.kind = 'system'
-  AND json_extract(steer.detail_json, '$.event') = 'steer'
-  AND json_extract(steer.detail_json, '$.held') = 1;
+  AND CASE WHEN json_valid(steer.detail_json) THEN
+      json_extract(steer.detail_json, '$.event') = 'steer'
+      AND json_extract(steer.detail_json, '$.held') = 1
+      ELSE 0 END;
 
 -- name: MarkConversationSteerReturned :exec
 UPDATE conversation_activities
