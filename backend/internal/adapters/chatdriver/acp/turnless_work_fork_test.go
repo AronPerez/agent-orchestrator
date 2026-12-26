@@ -942,20 +942,39 @@ func (c *turnlessChat) startNewAgent(saved ...acpsdk.SessionUpdate) {
 }
 
 // A new agent process sends its saved text again in pieces, under the ids it had.
-// They must not be added to the text that is already stored.
+// What it sent is then the stored text, never an addition to it.
 func TestNewAgentSendingItsTextAgainDoesNotRepeatIt(t *testing.T) {
-	eachAgent(t, func(_ *testing.T, chat *turnlessChat) {
-		chat.update(namedText("message-1", "The build passed."))
-		chat.update(namedThought("thought-1", "Tests are next."))
-		for _, when := range []string{"after the first new agent", "after a later one"} {
-			chat.stop()
-			chat.startNewAgent(
+	for name, tc := range map[string]struct {
+		saved         []acpsdk.SessionUpdate
+		message, idea string
+	}{
+		"whole": {
+			saved: []acpsdk.SessionUpdate{
 				namedText("message-1", "The build"), namedText("message-1", " passed."),
 				namedThought("thought-1", "Tests are"), namedThought("thought-1", " next."),
-			)
-			chat.expectText(when, "The build passed.", "Tests are next. (recovered)")
-		}
-	})
+			},
+			message: "The build passed.", idea: "Tests are next.",
+		},
+		"a part": {
+			saved: []acpsdk.SessionUpdate{
+				namedText("message-1", "The"), namedText("message-1", " build"),
+				namedThought("thought-1", "Tests"), namedThought("thought-1", " are"),
+			},
+			message: "The build", idea: "Tests are",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachAgent(t, func(_ *testing.T, chat *turnlessChat) {
+				chat.update(namedText("message-1", "The build passed."))
+				chat.update(namedThought("thought-1", "Tests are next."))
+				for _, when := range []string{"after the first new agent", "after a later one"} {
+					chat.stop()
+					chat.startNewAgent(tc.saved...)
+					chat.expectText(when, tc.message, tc.idea+" (recovered)")
+				}
+			})
+		})
+	}
 }
 
 func TestNewAgentWithoutTheOldTextFinishesIt(t *testing.T) {
