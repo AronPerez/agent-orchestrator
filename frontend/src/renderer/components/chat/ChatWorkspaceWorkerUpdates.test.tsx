@@ -470,6 +470,32 @@ describe("orchestrator worker updates", () => {
 		expect(line?.querySelector('[data-testid="lattice-loader"]') !== null).toBe(spinning);
 	});
 
+	it.each([
+		["a status that needs input", { status: "needs_input" }],
+		["an agent waiting for input", { activity: { state: "waiting_input" } }],
+		["a blocked agent", { activity: { state: "blocked" } }],
+		["an idle agent whose stage needs input", { activity: { state: "idle" }, displayStatus: "Needs input" }],
+	] as const)("marks %s with the sidebar's question mark, not the alert", (_case, child) => {
+		renderOrchestrator([automation("t1", 1, "Check usage."), spawnRecord(), startedReply], vi.fn(), worker(child));
+		const state = within(screen.getByTestId("spawned-agent")).getByText("Needs input").parentElement!;
+		expect(state.querySelector('[data-session-marker="input"]')).toHaveClass("icon-question-mark", "text-status-in-review");
+		expect(state.querySelector(".icon-circle-alert")).toBeNull();
+		expect(state).not.toHaveClass("text-status-needs-you");
+	});
+
+	it.each([
+		["a failed start", { provisionState: "failed" }, "Start failed"],
+		["failing CI", { activity: { state: "idle" }, displayStatus: "CI failing" }, "CI failing"],
+		["merge conflicts", { activity: { state: "idle" }, displayStatus: "Merge conflicts" }, "Merge conflicts"],
+		["requested changes", { activity: { state: "idle" }, displayStatus: "Changes requested" }, "Changes requested"],
+	] as const)("keeps the red alert for %s", (_case, child, label) => {
+		renderOrchestrator([automation("t1", 1, "Check usage."), spawnRecord(), startedReply], vi.fn(), worker(child));
+		const state = within(screen.getByTestId("spawned-agent")).getByText(label).parentElement!;
+		expect(state.querySelector(".icon-circle-alert")).toHaveClass("size-icon-sm");
+		expect(state).toHaveClass("text-status-needs-you");
+		expect(state.querySelector("[data-session-marker]")).toBeNull();
+	});
+
 	it("draws a report batch as one line that opens to its rows, and the orchestrator's answer as a normal reply", async () => {
 		renderOrchestrator([
 			report("t1", 1, "[done] [Check regressions](ao://sessions/proj/proj-288)\nOne strong candidate: #7043\nScreened 58 PRs."),
