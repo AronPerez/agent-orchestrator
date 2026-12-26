@@ -162,10 +162,10 @@ function sharedAttachmentSnapshot(attachments: FileAttachment[]): FileAttachment
 		mimeType,
 		bytes,
 		name,
-		// Unstaged files have no durable copy. Keep their bytes, or the handle on
-		// disk of one too large to read, for retry. A cloud file's only local
-		// preview is its bytes, so it keeps its dataUrl.
-		...(stagedPath ? { stagedPath, ...(isCloudAttachmentReference(stagedPath) ? { dataUrl } : {}) } : { data, dataUrl, ...(data ? {} : { file }) }),
+		// Unstaged files have no durable copy. Keep their bytes for retry, and the
+		// handle on disk that text tiles and files too large to read need. A cloud
+		// file's only local preview is its bytes, so it keeps its dataUrl.
+		...(stagedPath ? { stagedPath, ...(isCloudAttachmentReference(stagedPath) ? { dataUrl } : {}) } : { data, dataUrl, file }),
 	}));
 }
 
