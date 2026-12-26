@@ -861,6 +861,28 @@ func TestAnswerAfterARestartWithOpenTextEndsAgain(t *testing.T) {
 	}
 }
 
+// An agent that reports its own state may work on quietly after the answer, so
+// finishing the old text must not make the chat read as idle.
+func TestAnswerWithOldOpenTextLeavesTheEndToAnAgentThatReportsIt(t *testing.T) {
+	testTurnlessChat(t, func(t *testing.T) {
+		chat := newTurnlessChat(t, Config{ReportsWorkState: true})
+		chat.update(acpsdk.UpdateAgentThoughtText("Which branch is it?"))
+		chat.stop()
+		chat.setState(domain.ActivityIdle)
+		chat.start()
+		time.Sleep(10 * time.Second)
+		chat.askQuestion("request-1")
+		time.Sleep(10 * time.Second)
+		chat.answerQuestion("request-1")
+		for range 300 {
+			chat.expect(time.Second, domain.ActivityActive, "while the agent has not said it is idle")
+		}
+		chat.expectText("while the agent has not said it is idle", "Which branch is it?")
+		chat.report("idle")
+		chat.expect(time.Second, domain.ActivityIdle, "once the agent said so")
+	})
+}
+
 // A turn can end the work between the moment its last reasoning arrives and the
 // moment that is added. Only the store has the text from before the restart, so
 // completing the reasoning must leave the text to the store.

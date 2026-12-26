@@ -379,6 +379,24 @@ func TestNewAgentProcessGoesOnWithFinishedText(t *testing.T) {
 	expectStoredText(t, waiting.turnlessText(t), want)
 }
 
+func TestAnotherAgentFinishesTheTextOfTheLastOne(t *testing.T) {
+	h, _, _ := newEditHarness(t, false)
+	completeTurn(t, h, "start", "provider-turn-1")
+	awaitIdleWithMessages(t, h, 2)
+	conversation, err := h.st.ConversationForSession(context.Background(), testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat := waitingChat{st: h.st, running: domain.ConversationTurn{ConversationID: conversation.ID}}
+	chat.leaveTextOpen(t)
+	if err := h.svc.SwitchProvider(context.Background(), testSession, domain.ProviderSwitchRequest{
+		TargetHarness: domain.HarnessClaudeCode, IdempotencyKey: "switch",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expectStoredText(t, chat.turnlessText(t), finishedText())
+}
+
 func TestLiveReconnectLeavesOpenTextToItsAgent(t *testing.T) {
 	waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateFailed})
 	waiting.leaveTextOpen(t)
