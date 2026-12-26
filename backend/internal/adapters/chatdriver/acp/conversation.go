@@ -387,6 +387,8 @@ type conversation struct {
 	// own running and idle states, so its idle, not quiet, ends a cycle.
 	cycle                *providerCycle
 	providerReportsState bool
+	// reportsWorkState: see Config.ReportsWorkState.
+	reportsWorkState bool
 	// cycleStateMu orders a cycle's active and idle reports: it is held, before
 	// mu, from opening a cycle through reporting it active, and from ending one
 	// through reporting it idle, so a cycle that opens as another ends cannot
@@ -489,6 +491,7 @@ var _ ports.ChatProviderTerminator = (*conversation)(nil)
 var _ ports.ChatProviderHibernator = (*conversation)(nil)
 var _ ports.ChatLiveReconnector = (*conversation)(nil)
 var _ ports.ChatLiveReconnectActivator = (*conversation)(nil)
+var _ ports.ChatTurnlessWorkAdopter = (*conversation)(nil)
 var _ ports.ChatProviderEventAcknowledger = (*conversation)(nil)
 var _ ports.ChatEndpointRefresher = (*conversation)(nil)
 var _ ports.ChatCompactor = (*conversation)(nil)

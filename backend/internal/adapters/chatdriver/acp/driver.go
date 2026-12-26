@@ -334,6 +334,9 @@ type Config struct {
 	// AnnouncedSubagents files the subagents the agent announces over ACP.
 	// Nil for agents without them. See announced_subagents.go.
 	AnnouncedSubagents *AnnouncedSubagents
+	// ReportsWorkState marks an agent that says itself when it starts and stops
+	// working outside a turn, so quiet alone never means it stopped.
+	ReportsWorkState bool
 	// BackgroundTasks reads native background work without issuing a prompt.
 	// ErrBackgroundTasksUnsupported is final; ErrBackgroundTasksPartial means not ready yet.
 	BackgroundTasks      func(context.Context, *acpsdk.ClientSideConnection, acpsdk.SessionId) ([]ports.ChatBackgroundTask, error)
@@ -1559,6 +1562,7 @@ func (d *Driver) initialize(
 	}
 	conv.spawnedSubagents = d.cfg.SpawnedSubagents
 	conv.announcedSubagents = d.cfg.AnnouncedSubagents
+	conv.reportsWorkState = d.cfg.ReportsWorkState
 	if conv.announcedSubagents != nil && proc.acpState != nil && proc.acpState.KeepsClientState {
 		conv.rememberAnnouncedSubagents(func(ctx context.Context, params any) error {
 			return conv.conn.NotifyExtension(ctx, persistenthost.ACPClientStateMethod, params)
