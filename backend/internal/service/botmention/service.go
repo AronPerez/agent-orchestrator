@@ -149,10 +149,12 @@ func (s *Service) Prepare(ctx context.Context, origin domain.SessionID, clientMe
 	}
 	plan := Plan{}
 	names := make([]string, 0, len(mentions))
+	var local, remote []string
 	for _, mention := range mentions {
 		if mention.Host != "" {
 			name := senderName(orElse(mention.Name, string(mention.ProjectID))) + " on " + senderName(mention.Host)
 			names = append(names, name)
+			remote = append(remote, name)
 			continue
 		}
 		if mention.ProjectID == session.ProjectID {
@@ -164,13 +166,14 @@ func (s *Service) Prepare(ctx context.Context, origin domain.SessionID, clientMe
 			return Plan{}, err
 		}
 		names = append(names, name)
+		local = append(local, name)
 		plan.mentions = append(plan.mentions, domain.BotMention{
 			OriginSessionID: origin, OriginProjectID: session.ProjectID, ClientMessageID: clientMessageID,
 			OriginName: senderName(shown[string(session.ProjectID)]), TargetProjectID: mention.ProjectID,
 			TargetSessionID: target.ID, TargetName: name,
 		})
 	}
-	plan.OriginNote = domain.MentionNote(names)
+	plan.OriginNote = domain.MentionNote(names, local, remote)
 	return plan, nil
 }
 
