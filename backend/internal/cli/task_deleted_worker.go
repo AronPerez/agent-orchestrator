@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -86,5 +87,21 @@ func (msg taskMessage) carriesReportOf(worker string) bool {
 	if !strings.HasPrefix(msg.ClientMessageID, reportDeliveryPrefix) && !strings.HasPrefix(msg.ClientMessageID, combinedDeliveryPrefix) {
 		_, text, _ = strings.Cut(text, workerReportOpen)
 	}
-	return msg.Role == "user" && (strings.Contains(text, "/"+url.PathEscape(worker)+")") || strings.Contains(text, "(hidden routine worker "+worker+")"))
+	return msg.Role == "user" && slices.ContainsFunc(strings.Split(text, "\n"), func(line string) bool {
+		return reportHeadingOf(line, worker)
+	})
+}
+
+// reportHeading is the line that names a report's sender, as the report service
+// writes it: "[done] sender", or "sender:" over the reports of one worker.
+var reportHeading = regexp.MustCompile(`^(?:\[[a-z_]+\] (.+?)(?: \(repeated \d+ times\))?|(.+):)$`)
+
+func reportHeadingOf(line, worker string) bool {
+	heading := reportHeading.FindStringSubmatch(line)
+	if heading == nil {
+		return false
+	}
+	sender := heading[1] + heading[2]
+	return strings.HasSuffix(sender, " (hidden routine worker "+worker+")") ||
+		strings.HasPrefix(sender, "[") && strings.Contains(sender, "](ao://sessions/") && strings.HasSuffix(sender, "/"+url.PathEscape(worker)+")")
 }

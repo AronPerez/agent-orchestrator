@@ -85,7 +85,7 @@ func newDeletedWorkers(t *testing.T) *deletedWorkers {
 		routes.ServeHTTP(rw, r)
 	})
 	w.boss, w.goalIn = newTaskChat(t, w.store, domain.KindOrchestrator, w.now)
-	w.turn(w.boss, w.goalIn, "goal", domain.GoalMessageIDPrefix+"goal")
+	w.turn(w.boss, w.goalIn, "goal", domain.GoalMessageIDPrefix+"goal", "build it")
 	return w
 }
 
@@ -107,10 +107,10 @@ func (w *deletedWorkers) tick() time.Time {
 	return w.now
 }
 
-func (w *deletedWorkers) turn(rec domain.SessionRecord, conv domain.ConversationRecord, id, clientID string) {
+func (w *deletedWorkers) turn(rec domain.SessionRecord, conv domain.ConversationRecord, id, clientID, text string) {
 	w.t.Helper()
 	queueTaskMessage(w.t, w.store, rec, conv, domain.ConversationMessage{
-		ID: "message-" + id, ClientMessageID: clientID, Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: id,
+		ID: "message-" + id, ClientMessageID: clientID, Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: text,
 	}, id, "", w.tick())
 	w.must(w.store.MarkTurnDispatching(context.Background(), id))
 	w.must(w.store.BindTurnToProvider(context.Background(), id, "provider-"+id, w.tick()))
@@ -129,7 +129,7 @@ func (w *deletedWorkers) worker(turn string) domain.SessionID {
 		ID: "spawn-" + turn, ProviderItemID: "spawn-" + turn, Kind: domain.ActivityKindAOAction, Status: domain.ActivityStatusCompleted,
 		Summary: "spawn", Detail: []byte(`{"action":"session.spawned","targetSessionId":"` + string(rec.ID) + `"}`),
 	}, w.tick()))
-	w.turn(rec, conv, turn, "")
+	w.turn(rec, conv, turn, "", "do it")
 	return rec.ID
 }
 
@@ -285,6 +285,9 @@ func TestADeletedWorkersReportIsStillFollowed(t *testing.T) {
 	}{
 		{"on its own", reportsvc.PreparedBatch.IdempotencyKey, reportsvc.PreparedBatch.Render},
 		{"with other events", func(reportsvc.PreparedBatch) string { return "delivery:both" }, reportsvc.PreparedBatch.Render},
+		{"in a wake", reportsvc.PreparedBatch.IdempotencyKey, func(b reportsvc.PreparedBatch) string {
+			return "What's new:\n\n" + b.RenderByWorker() + "\n\nStatus:\n- none"
+		}},
 		{"with a user's message", func(reportsvc.PreparedBatch) string { return "typed" }, func(b reportsvc.PreparedBatch) string { return b.AppendToUserMessage("and this") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -302,11 +305,7 @@ func TestADeletedWorkersReportIsStillFollowed(t *testing.T) {
 			claimed, err := w.store.ClaimPendingReportBatch(ctx, rec.Lane(), "token", w.tick())
 			w.must(err)
 			batch := reportsvc.PreparedBatch{ProjectID: "repo", Token: "token", Reports: claimed}
-			queueTaskMessage(t, w.store, w.boss, w.goalIn, domain.ConversationMessage{
-				ID: "message-answer", ClientMessageID: tc.clientID(batch), Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: tc.text(batch),
-			}, "answer", "", w.tick())
-			w.must(w.store.MarkTurnDispatching(ctx, "answer"))
-			w.must(w.store.BindTurnToProvider(ctx, "answer", "provider-answer", w.tick()))
+			w.turn(w.boss, w.goalIn, "answer", tc.clientID(batch), tc.text(batch))
 			_, err = w.store.AcknowledgeReportBatch(ctx, "repo", "token", w.tick(), "answer")
 			w.must(err)
 
@@ -333,6 +332,49 @@ func TestADeletedWorkersReportIsStillFollowed(t *testing.T) {
 				t.Errorf("once answered: record = %s with result %q", got.State, got.Result)
 			}
 		})
+	}
+}
+
+// A wake lists every live worker with its link, whoever reported: a turn that
+// only names a worker is not one that took its report.
+func TestAWakeThatOnlyNamesADeletedWorkerIsNotItsGoals(t *testing.T) {
+	w := newDeletedWorkers(t)
+	id := w.worker("work")
+	w.settle("work", domain.TurnStateCompleted, "")
+	w.settle("goal", domain.TurnStateCompleted, "")
+	w.sweep()
+	link := "[builder](ao://sessions/repo/" + string(id) + ")"
+	other := reportsvc.PreparedBatch{ID: "report-batch:other", Reports: []domain.ReportRecord{{
+		ID: "rpt", SessionID: "repo-99", ProjectID: "repo", State: domain.ReportDone, Note: "took over from " + link + ":\n" + link,
+	}}}
+	w.turn(w.boss, w.goalIn, "wake", other.ID, "What's new:\n\n"+other.RenderByWorker()+"\n\nStatus:\n- "+link+": working")
+	w.settle("wake", domain.TurnStateFailed, "unrelated")
+	w.archive(id)
+	w.remove(id)
+	if got := w.status(); got.Status != taskStatusDone {
+		t.Errorf("status = %s (%s), want done", got.Status, got.Reason)
+	}
+}
+
+func TestAReportIsKnownByItsHeading(t *testing.T) {
+	report := func(id string, change func(*domain.ReportRecord)) reportsvc.PreparedBatch {
+		rec := domain.ReportRecord{ID: "rpt", SessionID: domain.SessionID(id), ProjectID: "repo", State: domain.ReportNeedsInput, Note: "which color?"}
+		change(&rec)
+		return reportsvc.PreparedBatch{Reports: []domain.ReportRecord{rec}}
+	}
+	for name, change := range map[string]func(*domain.ReportRecord){
+		"plain":     func(*domain.ReportRecord) {},
+		"named":     func(r *domain.ReportRecord) { r.SessionDisplayName = "[odd] name" },
+		"repeated":  func(r *domain.ReportRecord) { r.RepeatCount = 3 },
+		"routine":   func(r *domain.ReportRecord) { r.SessionHidden, r.SessionDisplayName = true, "nightly" },
+		"stateless": func(r *domain.ReportRecord) { r.State, r.Note, r.Message = "", "", "hello" },
+	} {
+		for form, render := range map[string]func(reportsvc.PreparedBatch) string{"alone": reportsvc.PreparedBatch.Render, "by worker": reportsvc.PreparedBatch.RenderByWorker} {
+			msg := taskMessage{Role: "user", ClientMessageID: "report-batch:x", Text: render(report("repo-2", change))}
+			if !msg.carriesReportOf("repo-2") || msg.carriesReportOf("2") || msg.carriesReportOf("repo-22") {
+				t.Errorf("%s report, %s: not known as repo-2's:\n%s", name, form, msg.Text)
+			}
+		}
 	}
 }
 
