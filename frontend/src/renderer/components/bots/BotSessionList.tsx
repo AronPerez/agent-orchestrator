@@ -12,9 +12,10 @@ import { cloudSessionsQueryKey } from "../../hooks/useWorkspaceQuery";
 import { apiErrorException } from "../../lib/api-error-exception";
 import { formatTimeTerse } from "../../lib/format-time";
 import { clientForSessionHost } from "../../lib/host-clients";
-import { LOCAL_HOST } from "../../lib/hosts";
+import { LOCAL_HOST, sessionUiKey } from "../../lib/hosts";
 import { sessionNavigateTarget } from "../../lib/navigate-to-session";
 import { getSessionRowIndicator, isSessionRowWorkingIndicator } from "../../lib/session-presentation";
+import { uncoverSession } from "../../lib/uncover-session";
 import { cn } from "../../lib/utils";
 import { classifyWorker, NO_WORKER_FILTERS, sortWorkers, workerMatches, type ClassifiedWorker, type WorkerFilters } from "../../lib/worker-groups";
 import { useSessionListOptions } from "../../lib/worker-list-options";
@@ -90,13 +91,17 @@ export function BotSessionList({ framed = true, filters = NO_WORKER_FILTERS, onF
 		const click = ++latestClick.current;
 		if (!opensInMainView(event) && openInPanel?.(session.id)) return;
 		const target = sessionNavigateTarget(session.cloud ? session.workspaceId : undefined, session.id, session.hostId ?? LOCAL_HOST);
-		if (session.hostId || session.cloud) {
+		const show = () => {
+			uncoverSession(sessionUiKey(session.id, session.hostId));
 			void navigate(target);
+		};
+		if (session.hostId || session.cloud) {
+			show();
 			return;
 		}
 		const from = router.state.location.pathname;
 		void readBotSessionAhead(queryClient, session.id, session).then(() => {
-			if (click === latestClick.current && router.state.location.pathname === from) void navigate(target);
+			if (click === latestClick.current && router.state.location.pathname === from) show();
 		});
 	};
 	const { data: sessions, isLoading, failed } = useBotOps().sessions;

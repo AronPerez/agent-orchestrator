@@ -39,6 +39,28 @@ describe("the panel opening by itself", () => {
 		expect(view()?.isOpen).toBe(false);
 	});
 
+	it("stays closed on a narrow window, also once it is widened, until it is asked for", () => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		try {
+			const { rerender } = chat();
+			rerender({ record: swarm([worker]), showing: false });
+			expect(view()).toBeUndefined();
+			expect(awaited()).toBeUndefined();
+
+			window.innerWidth = width;
+			rerender({ record: swarm([worker, { ...worker, sessionId: "w2" }]), showing: false });
+			expect(view()).toBeUndefined();
+
+			// "View swarm" still opens it.
+			window.innerWidth = 390;
+			act(() => openSwarmPanel("chat"));
+			expect(view()).toMatchObject({ view: "swarm", isOpen: true });
+		} finally {
+			window.innerWidth = width;
+		}
+	});
+
 	it("never opens a swarm this window did not start, as after a restart", () => {
 		useSwarmStore.setState({ awaited: {} });
 		chat(swarm([worker]));

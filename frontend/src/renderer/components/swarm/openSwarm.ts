@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { isMobileWidth } from "../../hooks/use-mobile";
 import { clientForSessionHost } from "../../lib/host-clients";
 import { sessionUiKey, type HostId } from "../../lib/hosts";
 import { panelTabId } from "../../lib/dock-panels";
@@ -55,7 +56,8 @@ export async function viewSwarmResult(swarm: Swarm, sessionId: string, hostId?: 
 
 /**
  * Opens the panel once for a swarm started in this window, when its first worker
- * shows. Leaving the chat first, or opening the panel first, gives that up. A
+ * shows. Leaving the chat first, or opening the panel first, gives that up, and a
+ * narrow window never opens it: the panel would cover the chat there. A
  * swarm chosen under a goal stays chosen only while the panel is open.
  */
 export function useOpenSwarmPanelOnFirstWorker(swarm: Swarm | undefined, sessionKey: string, showingSwarm: boolean) {
@@ -70,7 +72,7 @@ export function useOpenSwarmPanelOnFirstWorker(swarm: Swarm | undefined, session
 	}, [open, sessionKey]);
 	useEffect(() => {
 		// A panel the person opened on a goal is not moved off it.
-		if (arrived && !useSwarmStore.getState().chosen[sessionKey]) openSwarmPanel(sessionKey);
+		if (arrived && !isMobileWidth() && !useSwarmStore.getState().chosen[sessionKey]) openSwarmPanel(sessionKey);
 		else if (arrived || showingSwarm) forgetAwaitedSwarm(sessionKey);
 	}, [arrived, showingSwarm, sessionKey]);
 	useEffect(() => () => forgetAwaitedSwarm(sessionKey), [sessionKey]);

@@ -57,6 +57,7 @@ import { BrowserIcon } from "./icons";
 import { PanelMessage, RetryButton } from "./WorkspaceDiffView";
 import { GridSpacer, useVirtualGridRows } from "../hooks/useVirtualGridRows";
 import { artifactRenameContext, listArtifactPaths, type ListedArtifactPaths } from "../lib/artifact-note-paths";
+import { uncoverSession } from "../lib/uncover-session";
 
 export type ArtifactOpenRequest = { feedback?: boolean; key: number; path: string };
 
@@ -1262,7 +1263,7 @@ export function SessionArtifactsView({
 				{/* Full screen hides the session's chat, and a session in a terminal has none: its notes
 				    and a line to the agent come along. */}
 				{(fullscreen || !hasChatSurface) && owner && !archived ? (
-					<ArtifactChatDock hostId={hostId} maxBytes={cloud ? undefined : DAEMON_SEND_MAX_BYTES} onOpenSession={fullscreen ? exitFullscreen : undefined} send={dockSend} sessionId={session.id} />
+					<ArtifactChatDock hostId={hostId} maxBytes={cloud ? undefined : DAEMON_SEND_MAX_BYTES} onOpenSession={fullscreen ? () => { exitFullscreen(); uncoverSession(uiKey); } : undefined} send={dockSend} sessionId={session.id} />
 				) : null}
 			</ArtifactViewerFrame>
 			</ArtifactBarContext.Provider>

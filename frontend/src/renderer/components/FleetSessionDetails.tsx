@@ -4,9 +4,11 @@ import { useTranslation } from "react-i18next";
 import { ExternalLink, GitBranch } from "@/components/app-icons";
 import type { WorkspaceSession } from "../types/workspace";
 import { formatContractTimeLeft } from "../lib/format-time";
+import { sessionUiKey } from "../lib/hosts";
 import { sessionBranchPresentation } from "../lib/session-branch";
 import { sessionNeedsInput } from "../lib/session-presentation";
 import { sessionVerificationDisplay, sessionVerificationPresentation } from "../lib/session-verification";
+import { uncoverSession } from "../lib/uncover-session";
 import { cn } from "../lib/utils";
 import { AppLink } from "./AppLink";
 import { SessionGoal } from "./SessionGoal";
@@ -72,6 +74,11 @@ export function FleetSessionDetails({
 	const goal = session.goal?.trim();
 	const branch = sessionBranchPresentation(session).branch;
 	const awaitsReply = !isFleetSessionArchived(session) && sessionNeedsInput(session);
+	const open = () => {
+		// Reply asks for the chat, which a narrow window's side panel would lie over.
+		if (awaitsReply) uncoverSession(sessionUiKey(session.id, session.hostId));
+		onOpen();
+	};
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
 		if (event.key !== "Escape") return;
 		event.preventDefault();
@@ -106,7 +113,7 @@ export function FleetSessionDetails({
 				)}
 				{context?.map((line) => <p className="text-xs text-muted-foreground" key={line}>{line}</p>)}
 				<div className="flex flex-wrap gap-2 pt-1">
-					<Button variant="primary" size="sm" onClick={onOpen}>
+					<Button variant="primary" size="sm" onClick={open}>
 						{awaitsReply ? t("fleet.reply") : t("notify.openSessionTitle")}
 						<ExternalLink className="size-icon-xs" />
 					</Button>

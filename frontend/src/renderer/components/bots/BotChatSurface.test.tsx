@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readBotSetup, resetBotSetupCache } from "../../lib/bot-setup";
+import { sendTextToChat, subscribeChatComposerText } from "../../lib/chat-context-bus";
 import type { BotView } from "./bot-ops";
 
 const state = vi.hoisted(() => ({ cloud: undefined as object | undefined, presence: vi.fn(), hold: "none" as "none" | "blank" | "loading", held: [] as (string | undefined)[], last: null as { fromUser: boolean } | null }));
@@ -93,6 +94,23 @@ describe("BotChatSurface", () => {
 		expect(screen.getByTestId("greeting")).toHaveAttribute("data-plain");
 		expect(chat).toContainElement(screen.getByTestId("ready"));
 		expect(screen.queryByTestId("records")).not.toBeInTheDocument();
+	});
+
+	it("closes a panel that fills a narrow window when something is added to the chat behind it", () => {
+		const width = window.innerWidth;
+		const onPanelOpenChange = vi.fn();
+		const stop = subscribeChatComposerText("home-1", () => true);
+		try {
+			render(<BotChatSurface bot={orchestrator} panelOpen onPanelOpenChange={onPanelOpenChange} />);
+			act(() => void sendTextToChat("home-1", "a note"));
+			expect(onPanelOpenChange).not.toHaveBeenCalled();
+			window.innerWidth = 390;
+			act(() => void sendTextToChat("home-1", "a note"));
+			expect(onPanelOpenChange).toHaveBeenCalledWith(false);
+		} finally {
+			window.innerWidth = width;
+			stop();
+		}
 	});
 
 	it("waits for the chat's history before drawing it, so it opens on its final transcript", () => {

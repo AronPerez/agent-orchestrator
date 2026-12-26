@@ -87,7 +87,7 @@ import {
 	type NotificationSource,
 	withRevampKinds,
 } from "../lib/notification-preferences";
-import { useNavigateToSession } from "../lib/navigate-to-session";
+import { useNavigateToAlertedSession } from "../lib/uncover-session";
 import { captureRendererEvent } from "../lib/telemetry";
 import { captureTopbarAction } from "../lib/topbar-telemetry";
 import { recordManualWorkerOpen } from "../lib/session-management-telemetry";
@@ -253,7 +253,7 @@ function notificationOpenedProperties(notification: NotificationDTO, target: "se
 }
 
 function useNotificationTargetNavigation() {
-	const navigateToSession = useNavigateToSession();
+	const navigateToSession = useNavigateToAlertedSession();
 	const openSession = useCallback(
 		(notification: NotificationDTO, hostId: HostId = LOCAL_HOST, channel: NotificationOpenChannel = "in_app") => {
 			const sessionId = notification.target.sessionId || notification.sessionId;
@@ -381,7 +381,7 @@ export function NotificationRuntime() {
 	// While the person is using this desktop, its daemons hold back phone pushes.
 	useDesktopAttentionReporter();
 	const { openPrimary, openSession } = useNotificationTargetNavigation();
-	const navigateToSession = useNavigateToSession();
+	const navigateToSession = useNavigateToAlertedSession();
 	const navigateToSessionRef = useRef(navigateToSession);
 	navigateToSessionRef.current = navigateToSession;
 	const unreadQuery = useNotificationsQuery("unread");
@@ -777,7 +777,7 @@ export function NotificationCenter({ className, placement = "topbar", size = "ic
 	) : 0;
 	const confirmedClearSnapshot = isNotificationsCacheFromClear(queryClient);
 	const { openSession } = useNotificationTargetNavigation();
-	const navigateToSession = useNavigateToSession();
+	const navigateToSession = useNavigateToAlertedSession();
 	const markAllMutate = markAllRead.mutateAsync;
 
 	// Concrete ids only — never `[]` — so unread pages past the first stay

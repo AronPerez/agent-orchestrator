@@ -36,7 +36,7 @@ import { sessionWorkspaceFilesQueryKey } from "../hooks/useSessionWorkspaceFiles
 import { sessionInterfaceTransitionQueryKey } from "../hooks/useSessionInterfaceTransition";
 import { workspaceQueryKey } from "../hooks/useWorkspaceQuery";
 import { agentReadiness } from "../test/agent-readiness-fixtures";
-import { useUiStore } from "../stores/ui-store";
+import { inspectorIsOpen, useUiStore } from "../stores/ui-store";
 import { runAppShortcut } from "../hooks/useAppShortcut";
 import { leaveInspectorShortcutScope } from "../lib/inspector-shortcut-scope";
 import { useSessionGitActionStore } from "../stores/session-git-action-store";
@@ -3157,6 +3157,23 @@ describe("SessionInspector PR section", () => {
     expect(onOpenPage).not.toHaveBeenCalled();
   });
 
+  it("closes a panel left open where it would hide a session tab's page in a narrow window", async () => {
+    const width = window.innerWidth;
+    const local = session([], { id: "worker-a", title: "Local chat", mode: "chat" });
+    useUiStore.getState().setInspectorOpen("worker-a", true);
+    renderWithQuery(
+      <SessionInspector orchestrator session={session([])} view="session:worker-a" />,
+      [{ id: "ws-1", name: "my-app", path: "/repo", sessions: [local] }],
+    );
+    try {
+      window.innerWidth = 390;
+      await userEvent.click(await screen.findByRole("button", { name: "Open worker" }));
+      expect(inspectorIsOpen(useUiStore.getState().inspectorSessions, "worker-a")).toBe(false);
+    } finally {
+      window.innerWidth = width;
+    }
+  });
+
   it("adds a comment to the session's chat as a quote to build on", async () => {
     const received: string[] = [];
     const stop = subscribeChatComposerText(sessionUiKey("sess-1"), (text) => { received.push(text); return true; });
@@ -5150,6 +5167,35 @@ describe("SessionInspector tabs", () => {
       </QueryClientProvider>,
     );
     await waitFor(() => expect(screen.getByTestId("front-tab")).toBeEmptyDOMElement());
+  });
+
+  it("closes a panel filling a narrow window when a view docked beside the chat is newly asked for", () => {
+    mockCommonGets([], "", []);
+    const width = window.innerWidth;
+    const key = sessionUiKey("sess-1");
+    const panelOpen = () => inspectorIsOpen(useUiStore.getState().inspectorSessions, key);
+    const inspector = (view: "summary" | "reviews") => <SessionInspector session={session([])} view={view} />;
+    openPRTab(key, panelTabId("reviews"));
+    useUiStore.getState().setInspectorOpen(key, true);
+    try {
+      window.innerWidth = 390;
+      // Opening the panel on a choice made earlier leaves it open.
+      const { rerender, queryClient, unmount } = renderWithQuery(inspector("reviews"));
+      expect(panelOpen()).toBe(true);
+      const show = (view: "summary" | "reviews") => rerender(
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>{inspector(view)}</TooltipProvider>
+        </QueryClientProvider>,
+      );
+      show("summary");
+      expect(panelOpen()).toBe(true);
+      show("reviews");
+      expect(panelOpen()).toBe(false);
+      unmount();
+    } finally {
+      window.innerWidth = width;
+      resetPRTabs();
+    }
   });
 
   it("keeps the Reviews tab available for draft PRs", async () => {

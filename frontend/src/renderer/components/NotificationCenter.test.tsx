@@ -921,6 +921,22 @@ describe("NotificationCenter", () => {
 		});
 	});
 
+	// The session an alert names may be on screen already, under a narrow window's side panel.
+	it("closes a side panel left over the chat of the session a row opens, on a narrow window", async () => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		useUiStore.setState({ inspectorSessions: { "sess-1": { isOpen: true, view: "summary" } } });
+		try {
+			renderNotificationCenter();
+			await clickOpen();
+
+			await userEvent.click(screen.getByText("The agent is waiting for your response."));
+			expect(useUiStore.getState().inspectorSessions["sess-1"]?.isOpen).toBe(false);
+		} finally {
+			window.innerWidth = width;
+		}
+	});
+
 	it("opens the session from the non-link portion of a PR row title", async () => {
 		renderNotificationCenter();
 		await clickOpen();
@@ -1221,6 +1237,21 @@ describe("NotificationCenter cloud rows", () => {
 			to: "/projects/$projectId/sessions/$sessionId",
 			params: { projectId: "cproj-1", sessionId: "csess-1" },
 		});
+	});
+
+	it("closes a side panel left over a cloud session's chat, on a narrow window", async () => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		useUiStore.setState({ inspectorSessions: { "csess-1": { isOpen: true, view: "summary" } } });
+		try {
+			renderNotificationCenter();
+			await clickOpen();
+
+			await userEvent.click(screen.getByText("acme/cloud#8 is ready to merge."));
+			expect(useUiStore.getState().inspectorSessions["csess-1"]?.isOpen).toBe(false);
+		} finally {
+			window.innerWidth = width;
+		}
 	});
 
 	it("does not open a cloud row whose session is not in the workspace", async () => {

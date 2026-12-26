@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { artifactCommentsKey, useArtifactCommentsStore } from "../stores/artifact-comments-store";
 import { useArtifactsViewStore } from "../stores/artifacts-view-store";
-import { useUiStore } from "../stores/ui-store";
+import { inspectorIsOpen, useUiStore } from "../stores/ui-store";
 import { aoBridge } from "../lib/bridge";
 import { apiClient } from "../lib/api-client";
 import { isMacPlatform } from "../lib/platform";
@@ -1221,6 +1221,26 @@ describe("SessionArtifactsView", () => {
 		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 		expect(screen.getByTestId("artifact-view")).toHaveAttribute("data-overlay", "window");
 		expect(screen.queryByTestId("artifact-chat-dock")).not.toBeInTheDocument();
+	});
+
+	it("keeps full screen in a narrow window, where Open in session closes the panel over the chat", async () => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		const send = vi.fn(async () => ({ data: {}, error: undefined }));
+		vi.spyOn(apiClient, "POST").mockImplementation(send as never);
+		useUiStore.getState().setInspectorOpen(session().id, true);
+		try {
+			renderView(<SessionArtifactsView session={session()} />);
+			await userEvent.click(screen.getByRole("button", { name: /^notes\.md/ }));
+			await userEvent.click(screen.getByRole("button", { name: "Maximize" }));
+			const dock = within(within(screen.getByRole("dialog", { name: "notes.md" })).getByTestId("artifact-chat-dock"));
+			await userEvent.type(dock.getByRole("textbox", { name: "Message the agent…" }), "Looks good{Enter}");
+			await userEvent.click(await dock.findByRole("button", { name: "Open in session" }));
+			expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+			expect(inspectorIsOpen(useUiStore.getState().inspectorSessions, session().id)).toBe(false);
+		} finally {
+			window.innerWidth = width;
+		}
 	});
 
 	it("leaves comment mode before full screen on Escape from full screen's toolbar", async () => {
