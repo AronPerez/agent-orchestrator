@@ -389,7 +389,7 @@ type conversation struct {
 	cycle                *providerCycle
 	providerReportsState bool
 	// allowedTools is the item ids of tools the user allowed outside a turn that
-	// the agent has not reported yet. Such a tool can be running.
+	// the agent has not reported since. Such a tool can be running.
 	allowedTools map[string]bool
 	// reportsWorkState: see Config.ReportsWorkState.
 	reportsWorkState bool

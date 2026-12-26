@@ -47,6 +47,8 @@ type turnlessChat struct {
 	// asked and answered are what the host sends again to a service that connects.
 	asked    []map[string]any
 	answered []map[string]any
+	// prompt is the request id of the running turn.
+	prompt json.RawMessage
 }
 
 // testTurnlessChat runs a test on a fake clock.
@@ -144,7 +146,13 @@ func (c *turnlessChat) acceptAnswers(host net.Conn) {
 			Method string          `json:"method"`
 			Params map[string]any  `json:"params"`
 		}
-		if json.Unmarshal(lines.Bytes(), &call) != nil || call.Method != persistenthost.ACPInteractionCommandMethod {
+		if json.Unmarshal(lines.Bytes(), &call) != nil {
+			continue
+		}
+		if call.Method == acpsdk.AgentMethodSessionPrompt {
+			c.prompt = call.ID
+		}
+		if call.Method != persistenthost.ACPInteractionCommandMethod {
 			continue
 		}
 		eventID := fmt.Sprint("answer-to-", call.Params["requestId"])
@@ -200,6 +208,20 @@ func (c *turnlessChat) answerQuestion(id string) {
 		c.t.Fatal(err)
 	}
 	synctest.Wait()
+}
+
+// turn runs a whole turn of the user's in which the agent sends update.
+func (c *turnlessChat) turn(update acpsdk.SessionUpdate) {
+	c.t.Helper()
+	if _, err := c.svc.Send(c.t.Context(), c.session, ports.ChatUserMessage{
+		Text: "Run the checks.", ClientMessageID: "message-1", Origin: domain.MessageOriginHuman,
+	}); err != nil {
+		c.t.Fatal(err)
+	}
+	synctest.Wait()
+	c.update(update)
+	c.send(map[string]any{"id": c.prompt, "result": map[string]any{"stopReason": "end_turn"}})
+	c.expect(time.Second, domain.ActivityIdle, "after the turn")
 }
 
 func (c *turnlessChat) stop() {
@@ -635,6 +657,18 @@ func TestAnsweredRequestEndsOnceTheAgentStaysQuiet(t *testing.T) {
 			chat.decide("request-1", "yes")
 			chat.update(finishedCommand("call-1"))
 		},
+		"allowed command announced in an earlier turn that already ended": func(chat *turnlessChat) {
+			chat.turn(announcedCommand("call-1"))
+			chat.askToRun("request-1", "call-1")
+			chat.decide("request-1", "yes")
+			time.Sleep(time.Second)
+			chat.update(finishedCommand("call-1"))
+		},
+		"refused command announced in an earlier turn": func(chat *turnlessChat) {
+			chat.turn(announcedCommand("call-1"))
+			chat.askToRun("request-1", "call-1")
+			chat.decide("request-1", "no")
+		},
 		"allowed command the agent never reports before it goes on": func(chat *turnlessChat) {
 			chat.askToRun("request-1", "call-1")
 			chat.decide("request-1", "yes")
@@ -671,6 +705,10 @@ func TestAllowedCommandKeepsTheChatWorking(t *testing.T) {
 			chat.askToRun("request-1", "call-1")
 			time.Sleep(providerCycleQuietWait - time.Second)
 		},
+		"announced in a turn that ended": func(chat *turnlessChat) {
+			chat.turn(announcedCommand("call-1"))
+			chat.askToRun("request-1", "call-1")
+		},
 	} {
 		for _, when := range []string{"never", "before the answer", "after the answer"} {
 			t.Run(name+", restart "+when, func(t *testing.T) {
@@ -693,6 +731,19 @@ func TestAllowedCommandKeepsTheChatWorking(t *testing.T) {
 			})
 		}
 	}
+	t.Run("announced in a turn that ended, then started", func(t *testing.T) {
+		eachRestart(t, func(_ *testing.T, chat *turnlessChat, maybeRestart func()) {
+			chat.turn(announcedCommand("call-1"))
+			chat.askToRun("request-1", "call-1")
+			chat.decide("request-1", "yes")
+			time.Sleep(time.Second)
+			chat.update(acpsdk.UpdateToolCall("call-1", acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusInProgress)))
+			maybeRestart()
+			chat.expect(5*time.Minute, domain.ActivityActive, "with the command running")
+			chat.update(finishedCommand("call-1"))
+			chat.expect(providerCycleQuietWait+time.Second, domain.ActivityIdle, "once the agent stayed quiet")
+		})
+	})
 	t.Run("another command than the one refused", func(t *testing.T) {
 		eachRestart(t, func(_ *testing.T, chat *turnlessChat, maybeRestart func()) {
 			chat.update(runningCommand("call-1"))

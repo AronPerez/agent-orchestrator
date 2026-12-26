@@ -91,11 +91,12 @@ func runningTurnlessTools(rows ConversationRows) []ports.ChatRunningItem {
 }
 
 // allowedTurnlessTools lists the tools the user allowed outside any turn whose
-// end the agent has not reported. One it has not mentioned at all counts only
-// until the agent writes something, as in the driver.
+// end the agent has not reported. One it has not mentioned since the request counts
+// only until the agent writes something, as in the driver. An end from before the
+// request is not this run's: a turn that ends settles what it left open.
 func allowedTurnlessTools(rows ConversationRows) []ports.ChatRunningItem {
 	lastTurn := lastTurnStart(rows)
-	tools := make(map[string]domain.ActivityStatus)
+	tools := make(map[string]domain.ConversationActivity)
 	var lastText time.Time
 	for _, message := range rows.Messages {
 		if message.TurnID == "" && message.Role == domain.MessageRoleAssistant && message.UpdatedAt.After(lastText) {
@@ -107,7 +108,7 @@ func allowedTurnlessTools(rows ConversationRows) []ports.ChatRunningItem {
 			lastText = activity.UpdatedAt
 		}
 		if activity.Kind != domain.ActivityKindApproval && activity.ProviderItemID != "" {
-			tools[activity.ProviderItemID] = activity.Status
+			tools[activity.ProviderItemID] = activity
 		}
 	}
 	var allowed []ports.ChatRunningItem
@@ -120,11 +121,14 @@ func allowedTurnlessTools(rows ConversationRows) []ports.ChatRunningItem {
 		if item == "" {
 			continue
 		}
-		status, reported := tools[item]
-		// A running one is already listed by runningTurnlessTools.
-		startedOrEnded := reported && status != domain.ActivityStatusPending
+		tool, reported := tools[item]
+		open := tool.Status == domain.ActivityStatusPending || tool.Status == domain.ActivityStatusRunning
+		if !open && tool.UpdatedAt.Before(activity.CreatedAt) {
+			reported = false
+		}
+		ended := reported && !open
 		wentOnWithoutIt := !reported && lastText.After(activity.UpdatedAt)
-		if startedOrEnded || wentOnWithoutIt {
+		if ended || wentOnWithoutIt {
 			continue
 		}
 		allowed = append(allowed, ports.ChatRunningItem{ProviderItemID: item, StartedAt: activity.UpdatedAt, Unreported: !reported})

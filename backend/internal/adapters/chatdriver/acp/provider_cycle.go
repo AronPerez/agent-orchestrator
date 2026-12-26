@@ -82,9 +82,11 @@ type settledCycle struct {
 func (c *conversation) enterProviderCycleLocked(update acpsdk.SessionUpdate) (*providerCycle, bool) {
 	output := update.AgentMessageChunk != nil || update.AgentThoughtChunk != nil ||
 		update.ToolCall != nil || update.Plan != nil
-	if update.ToolCallUpdate != nil && c.tools[string(update.ToolCallUpdate.ToolCallId)] == nil {
-		// A tool AO never saw start is output of the cycle it belongs to.
-		output = true
+	if update.ToolCallUpdate != nil {
+		// A tool AO never saw start is output of the cycle it belongs to, and so is
+		// one the user allowed after the turn that announced it.
+		id := string(update.ToolCallUpdate.ToolCallId)
+		output = c.tools[id] == nil || c.allowedTools[c.providerItemID(id)]
 	}
 	if update.SessionInfoUpdate != nil {
 		if compaction := compactionStatusMeta(update.SessionInfoUpdate.Meta); compaction != nil {
@@ -169,12 +171,22 @@ func (c *conversation) noteToolDecision(request *parkedPermission, optionID stri
 			delete(c.cycle.tools, request.toolID)
 			delete(c.cycle.adopted, itemID)
 		}
-	case c.tools[request.toolID] == nil:
+	case !c.cycleTracksToolLocked(request.toolID):
 		if c.allowedTools == nil {
 			c.allowedTools = map[string]bool{}
 		}
 		c.allowedTools[itemID] = true
 	}
+}
+
+// cycleTracksToolLocked reports a tool whose own status holds the open cycle. One
+// announced in an earlier turn does not: that turn settled it.
+func (c *conversation) cycleTracksToolLocked(id string) bool {
+	if c.cycle == nil {
+		return false
+	}
+	tool := c.tools[id]
+	return c.cycle.adopted[c.providerItemID(id)] || (c.cycle.tools[id] && (tool == nil || toolStatusOpen(tool.status)))
 }
 
 // AdoptTurnlessWork starts the quiet wait of work the chat reads as active when no
