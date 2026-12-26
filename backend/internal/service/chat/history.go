@@ -251,9 +251,9 @@ func (s *Service) EditMessage(
 		}
 	}
 	msg.Content = withoutInternalReplayContent(content)
-	// The block the chat hides goes with the replacement, once: the fork starts
-	// before the turn that delivered it. A request already ending in one is left
-	// alone; a turn can hold several messages, so it may not be this anchor's.
+	// The block the chat hides goes with the replacement, once, so an edit does
+	// not lose the worker reports the message carried. The desktop sends it back
+	// itself, so a request already ending in one is left alone.
 	if domain.TypedText(msg.Text) == msg.Text {
 		msg.Text += anchor.OriginalText[len(domain.TypedText(anchor.OriginalText)):]
 	}

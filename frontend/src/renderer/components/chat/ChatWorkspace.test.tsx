@@ -8620,11 +8620,21 @@ describe("ChatWorkspace message actions", () => {
 		first.unmount();
 
 		// A reload keeps the box clean, and the retry is the same delivery.
-		render(<ChatWorkspace snapshot={snapshot} onEditMessage={onEditMessage} />);
+		const second = render(<ChatWorkspace snapshot={snapshot} onEditMessage={onEditMessage} />);
 		expect(await screen.findByRole("textbox", { name: "Edit message" })).toHaveValue("fix the parser");
 		await user.click(screen.getByRole("button", { name: "Retry edit safely" }));
 		await waitFor(() => expect(onEditMessage).toHaveBeenCalledTimes(2));
 		expect(onEditMessage.mock.calls[1]).toEqual(onEditMessage.mock.calls[0]);
+		second.unmount();
+
+		// With the message gone, the recovery editor holds the same delivery.
+		const gone = { ...snapshot, items: snapshot.items.filter((item) => !("turnId" in item && item.turnId === "turn-1")) };
+		render(<ChatWorkspace snapshot={gone} onEditMessage={onEditMessage} />);
+		expect(await screen.findByRole("textbox", { name: "Edit message" })).toHaveValue("fix the parser");
+		expect(screen.queryByText("fix it")).not.toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Retry edit safely" }));
+		await waitFor(() => expect(onEditMessage).toHaveBeenCalledTimes(3));
+		expect(onEditMessage.mock.calls[2]).toEqual(onEditMessage.mock.calls[0]);
 	});
 
 	it("keeps them out of a recovered draft that already holds them, with its message gone", async () => {
