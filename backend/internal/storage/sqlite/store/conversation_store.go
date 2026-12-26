@@ -3754,7 +3754,8 @@ func (s *Store) CancelAllQueuedTurns(
 }
 
 // CancelQueuedTurnByID removes one undispatched queue item without disturbing
-// later queue items or the running turn.
+// later queue items or the running turn. The agent never gets it, so the worker
+// reports it carried go back to pending in the same write.
 func (s *Store) CancelQueuedTurnByID(
 	ctx context.Context,
 	conversationID, turnID string,
@@ -3762,19 +3763,24 @@ func (s *Store) CancelQueuedTurnByID(
 ) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	rows, err := s.qw.CancelQueuedConversationTurnByID(ctx,
-		gen.CancelQueuedConversationTurnByIDParams{
-			CompletedAt:    sql.NullTime{Time: now, Valid: true},
-			ID:             turnID,
-			ConversationID: conversationID,
-		})
-	if err != nil {
-		return errors.Errorf("cancel queued turn %s: %w", turnID, err)
-	}
-	if rows == 0 {
-		return errors.Errorf("%w: %s", ErrQueuedTurnNotAvailable, turnID)
-	}
-	return nil
+	return s.inTx(ctx, "cancel queued turn", func(q *gen.Queries) error {
+		rows, err := q.CancelQueuedConversationTurnByID(ctx,
+			gen.CancelQueuedConversationTurnByIDParams{
+				CompletedAt:    sql.NullTime{Time: now, Valid: true},
+				ID:             turnID,
+				ConversationID: conversationID,
+			})
+		if err != nil {
+			return errors.Errorf("cancel queued turn %s: %w", turnID, err)
+		}
+		if rows == 0 {
+			return errors.Errorf("%w: %s", ErrQueuedTurnNotAvailable, turnID)
+		}
+		if err := q.RequeueReportsOfUndeliveredTurn(ctx, turnID); err != nil {
+			return errors.Errorf("requeue reports of turn %s: %w", turnID, err)
+		}
+		return nil
+	})
 }
 
 // ErrInvalidQueuedTurnOrder is domain.ErrInvalidQueuedTurnOrder.
