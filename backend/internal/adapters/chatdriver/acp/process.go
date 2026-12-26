@@ -30,6 +30,7 @@ type process struct {
 	browserCapability string
 	gate              *gatedReader
 	acpState          *persistenthost.ACPState
+	startedAt         time.Time // of the host's provider process; zero without a host
 }
 
 type gatedReader struct {

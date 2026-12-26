@@ -210,7 +210,10 @@ type Transport struct {
 	ActiveTurn        bool
 	ActiveTurnThreads []string
 	HasDetachedReplay bool
-	ACPState          *ACPState
+	// StartedAt is when the host started its provider process, or took on this
+	// session if it serves several.
+	StartedAt time.Time
+	ACPState  *ACPState
 }
 
 type hello struct {
@@ -645,6 +648,7 @@ func attachSession(ctx context.Context, d Descriptor, reconnected bool, newSessi
 		NextRequestID: response.NextRequestID, AOMCPURL: response.AOMCPURL,
 		ActiveTurn: response.ActiveTurn, ActiveTurnThreads: response.ActiveTurnThreads,
 		HasDetachedReplay: response.HasDetachedReplay,
+		StartedAt:         d.StartedAt,
 		ACPState:          response.ACPState,
 	}, nil
 }

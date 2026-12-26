@@ -15,8 +15,12 @@ type turnlessWorkAgent struct {
 	adopted [][]string
 }
 
-func (a *turnlessWorkAgent) AdoptTurnlessWork(running []string) {
-	a.adopted = append(a.adopted, running)
+func (a *turnlessWorkAgent) AdoptTurnlessWork(running []ports.ChatRunningItem) {
+	ids := []string{}
+	for _, item := range running {
+		ids = append(ids, item.ProviderItemID)
+	}
+	a.adopted = append(a.adopted, ids)
 }
 
 // readActive leaves the session as a daemon that stopped during work does.
@@ -44,9 +48,18 @@ func TestLiveReconnectHandsBackTurnlessWorkWithItsRunningTools(t *testing.T) {
 			Kind: domain.ActivityKindCommand, Status: domain.ActivityStatusRunning,
 			Detail: []byte(`{"parentProviderItemId":"launch"}`),
 		},
+		// The turn ended the work it belonged to.
+		"before the last turn": {
+			Kind: domain.ActivityKindCommand, Status: domain.ActivityStatusRunning,
+			CreatedAt: waiting.running.RequestedAt.Add(-time.Hour),
+		},
 	} {
 		row.ID, row.ProviderItemID, row.Summary = id, id, id
-		if err := waiting.st.UpsertActivity(context.Background(), waiting.running.ConversationID, "", row, time.Now()); err != nil {
+		at := row.CreatedAt
+		if at.IsZero() {
+			at = time.Now()
+		}
+		if err := waiting.st.UpsertActivity(context.Background(), waiting.running.ConversationID, "", row, at); err != nil {
 			t.Fatal(err)
 		}
 	}

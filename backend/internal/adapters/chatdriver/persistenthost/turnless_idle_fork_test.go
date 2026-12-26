@@ -32,6 +32,9 @@ func TestACPHostReplaysAnIdleReportedWhileDetached(t *testing.T) {
 	_ = first.Stdin.Close()
 
 	second := awaitAttach(t, d)
+	if first.StartedAt.IsZero() || !second.StartedAt.Equal(first.StartedAt) {
+		t.Fatalf("agent start = %v, then %v after reconnect, want one start time", first.StartedAt, second.StartedAt)
+	}
 	_ = second.Stdin.(net.Conn).SetReadDeadline(time.Now().Add(5 * time.Second))
 	if replayed := readFrame(t, bufio.NewReader(second.Stdout)); !bytes.Equal(bytes.TrimSpace(replayed), []byte(turnlessIdleFrame)) {
 		t.Fatalf("frame after reconnect = %s, want the idle", replayed)

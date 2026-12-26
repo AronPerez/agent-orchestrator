@@ -1786,6 +1786,7 @@ func (d *Driver) connectProcess(
 		browserCapability: browserCapability,
 		initialLaunch:     initialLaunch,
 		acpState:          transport.ACPState,
+		startedAt:         transport.StartedAt,
 	}
 	proc.stop = persistentStop(gate, transport.Stdin)
 	if d.cfg.QuickStop {

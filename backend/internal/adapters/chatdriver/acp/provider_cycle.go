@@ -136,8 +136,9 @@ func (c *conversation) trackCycleToolLocked(cycle *providerCycle, id string) {
 // ends it as it would have there. The daemon's timer and its record of the
 // cycle's tools ended with it, and an agent that marks neither end of a cycle
 // sends nothing more about one that is over. An agent that reports its own state
-// is left to: the host replays an idle it sent while no daemon was attached.
-func (c *conversation) AdoptTurnlessWork(runningItems []string) {
+// is left to: the host replays an idle it sent while no daemon was attached. An
+// item from before this agent process has no end to wait for.
+func (c *conversation) AdoptTurnlessWork(running []ports.ChatRunningItem) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.reportsWorkState || c.closed || c.activeTurn != "" || c.cycle != nil {
@@ -145,9 +146,11 @@ func (c *conversation) AdoptTurnlessWork(runningItems []string) {
 	}
 	cycle := newProviderCycle()
 	cycle.lastSeen = time.Now()
-	cycle.adopted = make(map[string]bool, len(runningItems))
-	for _, id := range runningItems {
-		cycle.adopted[id] = true
+	cycle.adopted = make(map[string]bool, len(running))
+	for _, item := range running {
+		if !item.StartedAt.Before(c.proc.startedAt) {
+			cycle.adopted[item.ProviderItemID] = true
+		}
 	}
 	c.cycle = cycle
 	c.armProviderCycleLocked(cycle, providerCycleQuietWait)

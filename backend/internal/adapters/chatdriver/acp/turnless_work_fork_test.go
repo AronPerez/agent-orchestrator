@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -33,6 +34,8 @@ type turnlessChat struct {
 	config  Config
 	svc     *chatsvc.Service
 	host    net.Conn
+	// agentStarted is when the agent process started.
+	agentStarted time.Time
 }
 
 // testTurnlessChat runs a test on a fake clock.
@@ -59,7 +62,7 @@ func newTurnlessChat(t *testing.T, config Config) *turnlessChat {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &turnlessChat{t: t, st: st, session: session.ID, folder: t.TempDir(), config: config}
+	c := &turnlessChat{t: t, st: st, session: session.ID, folder: t.TempDir(), config: config, agentStarted: time.Now()}
 	c.start()
 	t.Cleanup(func() { c.stop() })
 	return c
@@ -82,7 +85,7 @@ func (c *turnlessChat) start() {
 	driver := New(c.config, slog.New(slog.DiscardHandler))
 	driver.connectHost = func(context.Context, persistenthost.Config) (*persistenthost.Transport, error) {
 		return &persistenthost.Transport{
-			Stdin: daemon, Stdout: daemon, Reconnected: true,
+			Stdin: daemon, Stdout: daemon, Reconnected: true, StartedAt: c.agentStarted,
 			ACPState: &persistenthost.ACPState{InitializeResult: initialize, SessionResult: setup, SessionID: "provider-session"},
 		}, nil
 	}
@@ -148,6 +151,28 @@ func (c *turnlessChat) expect(after time.Duration, want domain.ActivityState, wh
 	}
 }
 
+// expectScopedItems checks that the stored items carry the branch's scope and
+// not the agent's own ids, as in a real chat.
+func (c *turnlessChat) expectScopedItems(want int) {
+	c.t.Helper()
+	conversation, err := c.st.ConversationForSession(context.Background(), c.session)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	snapshot, err := c.st.LoadConversationSnapshot(context.Background(), conversation.ID)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if len(snapshot.Activities) != want {
+		c.t.Fatalf("stored items = %d, want %d", len(snapshot.Activities), want)
+	}
+	for _, item := range snapshot.Activities {
+		if !strings.HasPrefix(item.ProviderItemID, "acp:") {
+			c.t.Fatalf("stored item id = %q, want a scoped id", item.ProviderItemID)
+		}
+	}
+}
+
 type turnlessDrivers struct{ ports.ChatDriver }
 
 func (d turnlessDrivers) Driver(domain.AgentHarness) (ports.ChatDriver, error) {
@@ -181,6 +206,21 @@ func TestTurnlessWorkEndsAfterARestart(t *testing.T) {
 	}
 }
 
+// A command its agent process never finished reads running for good. It is not
+// work of the process that took over.
+func TestTurnlessWorkEndsWithACommandAnEarlierAgentLeft(t *testing.T) {
+	testTurnlessChat(t, func(t *testing.T) {
+		chat := newTurnlessChat(t, Config{})
+		chat.update(runningCommand("call-1"))
+		time.Sleep(time.Second)
+		chat.agentStarted = time.Now()
+		chat.restart()
+		chat.update(acpsdk.UpdateAgentMessageText("Looking at the results."))
+		chat.expect(20*time.Second, domain.ActivityActive, "20 s after new output")
+		chat.expect(15*time.Second, domain.ActivityIdle, "once the agent stayed quiet")
+	})
+}
+
 func TestTurnlessWorkGoesOnAfterARestart(t *testing.T) {
 	t.Run("more output", func(t *testing.T) {
 		testTurnlessChat(t, func(t *testing.T) {
@@ -198,6 +238,7 @@ func TestTurnlessWorkGoesOnAfterARestart(t *testing.T) {
 			chat := newTurnlessChat(t, Config{})
 			chat.update(runningCommand("call-1"))
 			chat.update(runningCommand("call-2"))
+			chat.expectScopedItems(2)
 			chat.restart()
 			chat.expect(5*time.Minute, domain.ActivityActive, "with both commands running")
 			chat.update(finishedCommand("call-1"))
