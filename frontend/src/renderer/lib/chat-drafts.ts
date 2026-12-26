@@ -77,6 +77,8 @@ export interface ChatDraftQueuedEdit {
 	revision: string;
 	turnId: string;
 	text: string;
+	/** What the chat hides at the end of the message, saved with the edit but never shown. */
+	hidden?: string;
 	/** Daemon message revision, held fixed across retries of this edit. */
 	expectedRevision?: number;
 	attachments?: ChatDraftRetainedAttachment[];
@@ -933,6 +935,7 @@ function isChatSessionDraft(value: unknown, scope: ChatDraftScope): value is Cha
 			typeof draft.queuedEdit.revision === "string" && draft.queuedEdit.revision.length > 0 &&
 			typeof draft.queuedEdit.turnId === "string" && draft.queuedEdit.turnId.length > 0 &&
 			typeof draft.queuedEdit.text === "string" &&
+			(draft.queuedEdit.hidden === undefined || typeof draft.queuedEdit.hidden === "string") &&
 			(draft.queuedEdit.nativeImages === undefined || typeof draft.queuedEdit.nativeImages === "boolean") &&
 			(draft.queuedEdit.clientMessageId === undefined || typeof draft.queuedEdit.clientMessageId === "string") &&
 			(draft.queuedEdit.ownerId === undefined || typeof draft.queuedEdit.ownerId === "string") &&

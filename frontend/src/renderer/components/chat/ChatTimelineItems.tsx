@@ -12,7 +12,7 @@ import { useAgentAccountLabel } from "../../hooks/useAgentAccounts";
  * re-sorting. Those belong to the daemon.
  */
 
-import { stagedAttachmentParts, attachmentURL, IMAGE_ATTACHMENT_PATH, splitInlineImagePaths } from "./messageAttachments";
+import { stagedAttachmentParts, attachmentURL, IMAGE_ATTACHMENT_PATH, splitInlineImagePaths, humanVisibleText, withoutBotContext } from "./messageAttachments";
 import { ChatImage } from "./ChatImage";
 import { ToolImageThumbsRow } from "./ToolImageThumbs";
 import { useSentAttachmentPreview } from "../../lib/sent-attachment-previews";
@@ -237,6 +237,8 @@ import { artifactDragProps } from "../../lib/reference-drag";
 import { parseArtifactCommentMessage } from "../../../shared/artifact-comment-batch";
 import { ArtifactCommentsLine } from "./AutomationMessage";
 import { EASE_OUT, MOTION_S } from "@/lib/motion";
+
+export { humanVisibleText, withoutBotContext };
 
 const timeFormatter = new Intl.DateTimeFormat(undefined, {
 	hour: "2-digit",
@@ -1825,9 +1827,6 @@ export function QueuedNote() {
 }
 
 /** What the user typed. Right-aligned and enclosed so it reads as theirs. */
-const WORKER_REPORT_OPEN = "<ao-worker-reports>";
-const WORKER_REPORT_CLOSE = "</ao-worker-reports>";
-
 const ANNOTATION_PLACEHOLDER = /^Use the attached \d+ (?:chat excerpt|annotation)\(s\) as context$/;
 
 export function withoutAnnotationPlaceholder(text: string, annotationCount: number): string {
@@ -1850,28 +1849,6 @@ export function steerAnnotations(content: SteerContent = []): ChatAnnotationSumm
 			conversationId: ref?.conversationId, messageId: ref?.messageId, revision: ref?.revision,
 		}];
 	});
-}
-
-const BOT_CONTEXT_OPEN = "<ao-bot-context>";
-const BOT_CONTEXT_CLOSE = "</ao-bot-context>";
-
-/**
- * Drops the bot-settings envelope an earlier build (the 2026-12-04 nightly) added to the end of a user's message.
- * Nothing writes it any more; this only hides it in messages stored then. Remove once no supported build can have stored one.
- */
-export function withoutBotContext(text: string): string {
-	if (!text.trimEnd().endsWith(BOT_CONTEXT_CLOSE)) return text;
-	const start = text.lastIndexOf(`\n\n${BOT_CONTEXT_OPEN}\n`);
-	if (start < 0) return text;
-	return text.slice(0, start);
-}
-
-export function humanVisibleText(fullText: string): string {
-	const text = withoutBotContext(fullText);
-	if (!text.trimEnd().endsWith(WORKER_REPORT_CLOSE)) return text;
-	const reportStart = text.lastIndexOf(`\n\n${WORKER_REPORT_OPEN}\n`);
-	if (reportStart < 0) return text;
-	return text.slice(0, reportStart);
 }
 
 export function HumanMessage({

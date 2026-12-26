@@ -205,7 +205,11 @@ func (c *Controller) EditQueuedTurn(ctx context.Context, turnID string, edit Que
 	if images > 8 || imageBytes > 25*1024*1024 {
 		return ErrQueuedContentInvalid
 	}
-	if strings.TrimSpace(edit.Text) == "" && len(content) == 0 {
+	// The block the chat hides stays on the message, once, whether or not the
+	// editor sends it back.
+	hidden := message.Text[len(domain.TypedText(message.Text)):]
+	typed := strings.TrimSuffix(edit.Text, hidden)
+	if strings.TrimSpace(typed) == "" && len(content) == 0 {
 		return ErrQueuedTurnTextRequired
 	}
 	encoded := ""
@@ -217,7 +221,7 @@ func (c *Controller) EditQueuedTurn(ctx context.Context, turnID string, edit Que
 		encoded = string(data)
 	}
 	return c.store.UpdateQueuedTurnMessage(ctx, c.conversation.ID, turnID,
-		edit.Text, encoded, message.Revision, c.now(), delivery)
+		typed+hidden, encoded, message.Revision, c.now(), delivery)
 }
 
 func queuedEditDelivery(turnID string, edit QueuedMessageEdit) (domain.ConversationQueuedEditDelivery, error) {
