@@ -12,25 +12,32 @@ import (
 
 type turnlessWorkAgent struct {
 	*liveReconnectedConversation
-	adopted [][]string
+	adopted  [][]string
+	messages []ports.ChatOpenMessage
 }
 
-func (a *turnlessWorkAgent) AdoptTurnlessWork(running []ports.ChatRunningItem) {
+func (a *turnlessWorkAgent) AdoptTurnlessWork(work ports.ChatTurnlessWork) {
 	ids := []string{}
-	for _, item := range running {
+	for _, item := range work.Running {
 		ids = append(ids, item.ProviderItemID)
 	}
 	a.adopted = append(a.adopted, ids)
+	a.messages = append(a.messages, work.Messages...)
 }
 
 // readActive leaves the session as a daemon that stopped during work does.
 func (w waitingChat) readActive(t *testing.T) {
 	t.Helper()
+	w.setActivity(t, domain.ActivityActive)
+}
+
+func (w waitingChat) setActivity(t *testing.T, state domain.ActivityState) {
+	t.Helper()
 	rec, _, err := w.st.GetSession(context.Background(), testSession)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec.Activity = domain.Activity{State: domain.ActivityActive, LastActivityAt: time.Now().UTC()}
+	rec.Activity = domain.Activity{State: state, LastActivityAt: time.Now().UTC()}
 	if err := w.st.UpdateSession(context.Background(), rec); err != nil {
 		t.Fatal(err)
 	}
@@ -81,5 +88,34 @@ func TestLiveReconnectDoesNotTakeARunningTurnForTurnlessWork(t *testing.T) {
 	waiting.reconnect(t, agent)
 	if len(agent.adopted) != 0 {
 		t.Fatalf("work handed back = %q during a running turn, want none", agent.adopted)
+	}
+}
+
+func TestLiveReconnectHandsBackOpenTurnlessMessages(t *testing.T) {
+	for state, handedBack := range map[domain.ActivityState]bool{
+		domain.ActivityActive: true, domain.ActivityWaitingInput: true, domain.ActivityIdle: false,
+	} {
+		t.Run(string(state), func(t *testing.T) {
+			waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateInterrupted})
+			waiting.setActivity(t, state)
+			ctx, conversation := context.Background(), waiting.running.ConversationID
+			for _, id := range []string{"finished", "open"} {
+				if err := waiting.st.AppendAssistantDelta(ctx, conversation, id, "", "Text of "+id, id, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := waiting.st.SettleAssistantMessage(ctx, conversation, "finished", "", "", "", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			agent := &turnlessWorkAgent{liveReconnectedConversation: keptAgent()}
+			waiting.reconnect(t, agent)
+			var want []ports.ChatOpenMessage
+			if handedBack {
+				want = []ports.ChatOpenMessage{{ProviderItemID: "open", Text: "Text of open"}}
+			}
+			if !slices.Equal(agent.messages, want) {
+				t.Fatalf("messages handed back = %v, want %v", agent.messages, want)
+			}
+		})
 	}
 }

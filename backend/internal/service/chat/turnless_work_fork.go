@@ -11,8 +11,8 @@ import (
 
 // adoptTurnlessWork covers a daemon that stopped while an agent worked with no
 // turn, or before it had recorded that such work ended. The session still reads
-// active, and no turn is left whose end would change that, so the conversation
-// watches for the end again.
+// active, or waits for an answer, and no turn is left whose end would change that
+// or finish the work's messages, so the conversation watches for the end again.
 func (s *Service) adoptTurnlessWork(ctx context.Context, c *Controller, rows ConversationRows) {
 	adopter, ok := c.conv.(ports.ChatTurnlessWorkAdopter)
 	if !ok || s.sessions == nil {
@@ -23,10 +23,32 @@ func (s *Service) adoptTurnlessWork(ctx context.Context, c *Controller, rows Con
 		s.log.Error("chat start: read the session's activity after reconnect", "session", c.sessionID, "error", err)
 		return
 	}
-	if !found || rec.Activity.State != domain.ActivityActive {
+	if !found {
 		return
 	}
-	adopter.AdoptTurnlessWork(runningTurnlessTools(rows))
+	work := ports.ChatTurnlessWork{Running: runningTurnlessTools(rows), Messages: openTurnlessMessages(rows)}
+	switch rec.Activity.State {
+	case domain.ActivityActive:
+	case domain.ActivityWaitingInput:
+		if len(work.Messages) == 0 {
+			return
+		}
+	default:
+		return
+	}
+	adopter.AdoptTurnlessWork(work)
+}
+
+// openTurnlessMessages lists the messages an agent wrote outside any turn that
+// have no recorded end.
+func openTurnlessMessages(rows ConversationRows) []ports.ChatOpenMessage {
+	var open []ports.ChatOpenMessage
+	for _, message := range rows.Messages {
+		if message.TurnID == "" && message.Role == domain.MessageRoleAssistant && message.Streaming && message.ProviderItemID != "" {
+			open = append(open, ports.ChatOpenMessage{ProviderItemID: message.ProviderItemID, Text: message.Text})
+		}
+	}
+	return open
 }
 
 // runningTurnlessTools lists the commands and tools an agent has running outside
