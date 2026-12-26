@@ -133,6 +133,20 @@ func (w *deletedWorkers) worker(turn string) domain.SessionID {
 	return rec.ID
 }
 
+// report is a report of the worker, claimed for delivery.
+func (w *deletedWorkers) report(id domain.SessionID) reportsvc.PreparedBatch {
+	w.t.Helper()
+	rec := domain.ReportRecord{
+		ID: "rpt", SessionID: id, ProjectID: "repo", State: domain.ReportCheckpoint, Note: "built it",
+		CreatedAt: w.tick(), DeliveryState: domain.ReportPending, AvailableAt: w.now, RepeatCount: 1,
+	}
+	_, err := w.store.CreateReport(context.Background(), rec)
+	w.must(err)
+	claimed, err := w.store.ClaimPendingReportBatch(context.Background(), rec.Lane(), "token", w.tick())
+	w.must(err)
+	return reportsvc.PreparedBatch{ProjectID: "repo", Token: "token", Reports: claimed}
+}
+
 // sweep reads every record twice, far enough apart for a finished goal to end.
 func (w *deletedWorkers) sweep() domain.Swarm {
 	w.t.Helper()
@@ -324,17 +338,9 @@ func TestADeletedWorkersReportIsStillFollowed(t *testing.T) {
 			id := w.worker("work")
 			w.settle("work", domain.TurnStateCompleted, "")
 			w.settle("goal", domain.TurnStateCompleted, "")
-			rec := domain.ReportRecord{
-				ID: "rpt", SessionID: id, ProjectID: "repo", State: domain.ReportCheckpoint, Note: "built it",
-				CreatedAt: w.tick(), DeliveryState: domain.ReportPending, AvailableAt: w.now, RepeatCount: 1,
-			}
-			_, err := w.store.CreateReport(ctx, rec)
-			w.must(err)
-			claimed, err := w.store.ClaimPendingReportBatch(ctx, rec.Lane(), "token", w.tick())
-			w.must(err)
-			batch := reportsvc.PreparedBatch{ProjectID: "repo", Token: "token", Reports: claimed}
+			batch := w.report(id)
 			w.turn(w.boss, w.goalIn, "answer", tc.clientID(batch), tc.text(batch))
-			_, err = w.store.AcknowledgeReportBatch(ctx, "repo", "token", w.tick(), "answer")
+			_, err := w.store.AcknowledgeReportBatch(ctx, "repo", "token", w.tick(), "answer")
 			w.must(err)
 
 			answering := func(step string) {
@@ -360,6 +366,42 @@ func TestADeletedWorkersReportIsStillFollowed(t *testing.T) {
 				t.Errorf("once answered: record = %s with result %q", got.State, got.Result)
 			}
 		})
+	}
+}
+
+// A restart closes a report still waiting in the orchestrator's queue as never
+// delivered. Once its worker is deleted it cannot come again, so its closed turn
+// must not fail the goal.
+func TestADeletedWorkersUndeliveredReportDoesNotFailItsGoal(t *testing.T) {
+	ctx := context.Background()
+	w := newDeletedWorkers(t)
+	id := w.worker("work")
+	w.sweep()
+	w.settle("work", domain.TurnStateCompleted, "")
+	w.settle("goal", domain.TurnStateCompleted, "")
+	batch := w.report(id)
+	queueTaskMessage(t, w.store, w.boss, w.goalIn, domain.ConversationMessage{
+		ID: "message-answer", ClientMessageID: batch.IdempotencyKey(), Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: batch.Render(),
+	}, "answer", "", w.tick())
+	_, err := w.store.AcknowledgeReportBatch(ctx, "repo", "token", w.tick(), "answer")
+	w.must(err)
+	w.must(w.store.SettleOrphanedTurns(ctx, w.boss.ID, "", w.tick()))
+	turn, err := w.store.TurnByID(ctx, "answer")
+	w.must(err)
+	if turn.State != domain.TurnStateFailed || turn.ErrorMessage != domain.TurnErrorNeverDelivered {
+		t.Fatalf("waiting turn = %s %q", turn.State, turn.ErrorMessage)
+	}
+	if got := w.status(); got.Status != taskStatusRunning || !strings.HasSuffix(got.Reason, "has not reached the orchestrator yet") {
+		t.Errorf("before the delete: status = %s (%s)", got.Status, got.Reason)
+	}
+	w.archive(id)
+	w.remove(id)
+
+	if got := w.status(); got.Status != taskStatusDone {
+		t.Errorf("after the delete: status = %s (%s), want done", got.Status, got.Reason)
+	}
+	if got := w.sweep(); got.State != domain.SwarmDone {
+		t.Errorf("after the delete: record = %s (%s), want done", got.State, got.Reason)
 	}
 }
 

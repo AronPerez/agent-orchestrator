@@ -67,7 +67,8 @@ func (c *commandContext) deletedReports(ctx context.Context, conv *taskConversat
 		}
 		var taken []taskReport
 		for _, msg := range conv.Messages {
-			if msg.carriesReportOf(worker) && conv.findTurn(msg.TurnID) >= 0 {
+			i := conv.findTurn(msg.TurnID)
+			if i >= 0 && conv.Turns[i].ErrorMessage != domain.TurnErrorNeverDelivered && msg.carriesReportOf(worker) {
 				taken = append(taken, taskReport{SessionID: worker, DeliveryState: "acknowledged", DeliveredTurnID: msg.TurnID})
 			}
 		}
