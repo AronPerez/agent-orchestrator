@@ -50,6 +50,7 @@ type providerCycle struct {
 	id                 string
 	items              map[string]bool // message, reasoning and subagent-message ids
 	tools              map[string]bool // tool calls started in this cycle
+	adopted            map[string]bool // item ids of tools still running at a live reconnect
 	messageSegment     int
 	thoughtSegment     int
 	openUnnamedMessage string
@@ -103,7 +104,7 @@ func (c *conversation) enterProviderCycleLocked(update acpsdk.SessionUpdate) (*p
 		if !output || c.closed {
 			return nil, false
 		}
-		cycle = &providerCycle{id: providerCyclePrefix + uuid.NewString(), items: map[string]bool{}, tools: map[string]bool{}}
+		cycle = newProviderCycle()
 		c.cycle = cycle
 		opened = !c.providerReportsState
 	}
@@ -114,11 +115,45 @@ func (c *conversation) enterProviderCycleLocked(update acpsdk.SessionUpdate) (*p
 	}
 	cycle.lastSeen = time.Now()
 	if update.ToolCall != nil {
-		cycle.tools[string(update.ToolCall.ToolCallId)] = true
+		c.trackCycleToolLocked(cycle, string(update.ToolCall.ToolCallId))
 	} else if update.ToolCallUpdate != nil && output {
-		cycle.tools[string(update.ToolCallUpdate.ToolCallId)] = true
+		c.trackCycleToolLocked(cycle, string(update.ToolCallUpdate.ToolCallId))
 	}
 	return cycle, opened
+}
+
+func newProviderCycle() *providerCycle {
+	return &providerCycle{id: providerCyclePrefix + uuid.NewString(), items: map[string]bool{}, tools: map[string]bool{}}
+}
+
+// trackCycleToolLocked has the tool's own status hold the cycle from here on.
+func (c *conversation) trackCycleToolLocked(cycle *providerCycle, id string) {
+	cycle.tools[id] = true
+	delete(cycle.adopted, c.providerItemID(id))
+}
+
+// AdoptTurnlessWork reopens the cycle a previous daemon was watching, so quiet
+// ends it as it would have there. The daemon's timer and its record of the
+// cycle's tools ended with it, and an agent that marks neither end of a cycle
+// sends nothing more about one that is over. An agent that reports its own state
+// is left to: the host replays an idle it sent while no daemon was attached. An
+// item from before this agent process has no end to wait for.
+func (c *conversation) AdoptTurnlessWork(running []ports.ChatRunningItem) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reportsWorkState || c.closed || c.activeTurn != "" || c.cycle != nil {
+		return
+	}
+	cycle := newProviderCycle()
+	cycle.lastSeen = time.Now()
+	cycle.adopted = make(map[string]bool, len(running))
+	for _, item := range running {
+		if !item.StartedAt.Before(c.proc.startedAt) {
+			cycle.adopted[item.ProviderItemID] = true
+		}
+	}
+	c.cycle = cycle
+	c.armProviderCycleLocked(cycle, providerCycleQuietWait)
 }
 
 type itemKind int
@@ -212,7 +247,19 @@ func (c *conversation) armProviderCycle(cycle *providerCycle, update acpsdk.Sess
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.cycle != cycle || c.providerReportsState || c.closed {
+	// Only a usage_update that is the latest update ends the cycle early. One
+	// before a tool call closed the response that asked for the tool; once the
+	// tool completes the agent answers its result in a new response, which
+	// ends with its own usage_update, so a tool completion waits the fallback.
+	wait := providerCycleQuietWait
+	if update.UsageUpdate != nil {
+		wait = providerCycleSettleGrace
+	}
+	c.armProviderCycleLocked(cycle, wait)
+}
+
+func (c *conversation) armProviderCycleLocked(cycle *providerCycle, wait time.Duration) {
+	if c.cycle != cycle || c.providerReportsState || c.closed || len(cycle.adopted) > 0 {
 		return
 	}
 	for id := range cycle.tools {
@@ -223,14 +270,6 @@ func (c *conversation) armProviderCycle(cycle *providerCycle, update acpsdk.Sess
 	if compaction := c.providerCompaction; compaction != nil && compaction.turnID == cycle.id && !compaction.finished {
 		// A compaction under way holds the cycle too; its outcome re-arms it.
 		return
-	}
-	// Only a usage_update that is the latest update ends the cycle early. One
-	// before a tool call closed the response that asked for the tool; once the
-	// tool completes the agent answers its result in a new response, which
-	// ends with its own usage_update, so a tool completion waits the fallback.
-	wait := providerCycleQuietWait
-	if update.UsageUpdate != nil {
-		wait = providerCycleSettleGrace
 	}
 	gen := cycle.timerGen
 	cycle.timer = time.AfterFunc(wait, func() { c.endQuietProviderCycle(cycle, gen) })

@@ -146,6 +146,9 @@ func runACPProviderHelper() {
 			}
 			time.Sleep(100 * time.Millisecond)
 			_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","providerPid":%d}}`+"\n", frame.ID, os.Getpid())
+		case "stop-turnless-work-later":
+			time.Sleep(100 * time.Millisecond)
+			_, _ = fmt.Fprintln(os.Stdout, turnlessIdleFrame)
 		case "pid":
 			_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":{"pid":%d}}`+"\n", frame.ID, os.Getpid())
 		}
