@@ -251,6 +251,12 @@ func (s *Service) EditMessage(
 		}
 	}
 	msg.Content = withoutInternalReplayContent(content)
+	// The block the chat hides goes with the replacement, once: the fork starts
+	// before the turn that delivered it. A request already ending in one is left
+	// alone; a turn can hold several messages, so it may not be this anchor's.
+	if domain.TypedText(msg.Text) == msg.Text {
+		msg.Text += anchor.OriginalText[len(domain.TypedText(anchor.OriginalText)):]
+	}
 	if anchor.RetryActiveBranch {
 		if msg.ClientMessageID != "" {
 			if err := s.store.BeginEditProviderWork(ctx, source.conversation.ID, msg.ClientMessageID, source.generation); err != nil {

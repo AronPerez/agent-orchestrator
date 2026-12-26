@@ -960,6 +960,7 @@ func (s *Store) ConversationEditAnchor(
 		ReplayFloorSequence:         row.ReplayFloorSequence,
 		HasPriorContext:             row.HasPriorContext,
 		OriginalDeliveryContentJSON: row.OriginalDeliveryContentJson,
+		OriginalText:                row.OriginalText,
 		RetryActiveBranch:           row.RetryActiveBranch.Valid && row.RetryActiveBranch.Bool,
 	}, nil
 }

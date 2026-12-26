@@ -339,6 +339,7 @@ type ConversationEditAnchor struct {
 	ReplayFloorSequence         int64
 	HasPriorContext             bool
 	OriginalDeliveryContentJSON string
+	OriginalText                string
 	RetryActiveBranch           bool
 }
 

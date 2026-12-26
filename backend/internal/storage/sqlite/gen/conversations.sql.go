@@ -4584,6 +4584,7 @@ WITH RECURSIVE active_path(branch_id, max_sequence, depth) AS (
            message.turn_id,
            message.sequence,
            message.delivery_content_json,
+           message.text,
            active_binding_floor.fork_after_sequence AS replay_floor_sequence,
            active_opaque_scope_floor.fork_after_sequence AS opaque_scope_floor_sequence,
            active_branch.parent_branch_id IS NOT NULL
@@ -4660,6 +4661,7 @@ SELECT selected_message.conversation_id,
            LIMIT 1
        ) AS has_prior_context,
        selected_message.delivery_content_json AS original_delivery_content_json,
+       selected_message.text AS original_text,
        selected_message.retry_active_branch
 FROM selected_message
 JOIN conversations AS conversation ON conversation.id = selected_message.conversation_id
@@ -4679,6 +4681,7 @@ type SelectConversationEditAnchorRow struct {
 	ReplayFloorSequence         int64
 	HasPriorContext             bool
 	OriginalDeliveryContentJson string
+	OriginalText                string
 	RetryActiveBranch           sql.NullBool
 }
 
@@ -4701,6 +4704,7 @@ func (q *Queries) SelectConversationEditAnchor(ctx context.Context, arg SelectCo
 		&i.ReplayFloorSequence,
 		&i.HasPriorContext,
 		&i.OriginalDeliveryContentJson,
+		&i.OriginalText,
 		&i.RetryActiveBranch,
 	)
 	return i, err
