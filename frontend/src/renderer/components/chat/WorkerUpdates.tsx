@@ -1393,7 +1393,7 @@ function SpawnedAgentCard({ spawn }: { spawn: SpawnedWorker }) {
 	);
 }
 
-type SpawnGlyph = "loader" | "alert" | "review" | "ready" | "merged" | "exited" | "terminated" | "quiet";
+type SpawnGlyph = "loader" | "input" | "alert" | "review" | "ready" | "merged" | "exited" | "terminated" | "quiet";
 type WaitingState = { label: string; glyph: SpawnGlyph };
 
 const PR_STATES = {
@@ -1408,7 +1408,7 @@ function prState(session: WorkspaceSession): WaitingState | undefined {
 	// Failing CI, conflicts or requested changes: the sidebar's red alert.
 	if (marker === "attention") return { label: session.displayStatus ?? "Needs attention", glyph: "alert" };
 	// A session waiting on its person outranks its PR, as it does in the sidebar.
-	if (marker === "input") return { label: "Needs input", glyph: "alert" };
+	if (marker === "input") return { label: "Needs input", glyph: "input" };
 	return marker ? PR_STATES[marker] : undefined;
 }
 
@@ -1417,7 +1417,7 @@ function waitingState(session: WorkspaceSession | undefined): WaitingState {
 	// A terminated session can't answer, whatever activity it last reported.
 	if (session?.isTerminated || session?.status === "terminated") return { label: "Terminated", glyph: "terminated" };
 	if (session?.status === "needs_input" || session?.activity?.state === "waiting_input" || session?.activity?.state === "blocked") {
-		return { label: "Needs input", glyph: "alert" };
+		return { label: "Needs input", glyph: "input" };
 	}
 	if (session?.provisionState === "provisioning") return { label: "Starting", glyph: "loader" };
 	if (session?.provisionState === "failed") return { label: "Start failed", glyph: "alert" };
@@ -1440,6 +1440,8 @@ const PR_GLYPH_TONE: Partial<Record<SpawnGlyph, string>> = {
 
 function SpawnStateGlyph({ glyph }: { glyph: SpawnGlyph }) {
 	if (glyph === "loader") return <ResponseSpinner />;
+	// The sidebar's mark is smaller than this row's others, so it sits in a slot of their width.
+	if (glyph === "input") return <span className="flex size-icon-sm shrink-0 items-center justify-center"><SessionMarkerIcon marker="input" /></span>;
 	if (glyph === "alert") return <CircleAlert aria-hidden="true" className="size-icon-sm shrink-0" />;
 	const prTone = PR_GLYPH_TONE[glyph];
 	if (prTone) return <GitPullRequest aria-hidden="true" className={cn("size-icon-sm shrink-0", prTone)} />;
