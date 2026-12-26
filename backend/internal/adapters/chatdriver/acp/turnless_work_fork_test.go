@@ -176,6 +176,20 @@ func (c *turnlessChat) update(update acpsdk.SessionUpdate) {
 	c.send(map[string]any{"method": "session/update", "params": acpsdk.SessionNotification{SessionId: "provider-session", Update: update}})
 }
 
+// setWaiting stores the state a failed turn or a needed sign-in leaves: the chat
+// waits for the user, with no request to answer.
+func (c *turnlessChat) setWaiting() {
+	c.t.Helper()
+	rec, _, err := c.st.GetSession(c.t.Context(), c.session)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	rec.Activity = domain.Activity{State: domain.ActivityWaitingInput, LastActivityAt: time.Now().UTC()}
+	if err := c.st.UpdateSession(c.t.Context(), rec); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
 // report has the agent say that it is running or idle.
 func (c *turnlessChat) report(state string) {
 	c.t.Helper()
@@ -321,14 +335,7 @@ func TestTurnlessWorkGoesOnAfterARestart(t *testing.T) {
 		testTurnlessChat(t, func(t *testing.T) {
 			chat := newTurnlessChat(t, Config{})
 			chat.stop()
-			rec, _, err := chat.st.GetSession(t.Context(), chat.session)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rec.Activity = domain.Activity{State: domain.ActivityWaitingInput, LastActivityAt: time.Now().UTC()}
-			if err := chat.st.UpdateSession(t.Context(), rec); err != nil {
-				t.Fatal(err)
-			}
+			chat.setWaiting()
 			chat.start()
 			chat.expect(5*time.Minute, domain.ActivityWaitingInput, "while the user has not answered")
 		})
@@ -470,5 +477,18 @@ func TestTurnlessWorkThatEndedStaysEndedAfterARestart(t *testing.T) {
 		chat.expect(0, domain.ActivityIdle, "after the restart")
 		chat.expect(5*time.Minute, domain.ActivityIdle, "long after the restart")
 		chat.expectMessages("long after the restart", "The build passed.")
+	})
+}
+
+// A chat can wait for the user with no request, after a failed turn or for a
+// sign-in. A message an earlier restart left open must not end that wait.
+func TestOldOpenMessageDoesNotEndAWaitForTheUser(t *testing.T) {
+	testTurnlessChat(t, func(t *testing.T) {
+		chat := newTurnlessChat(t, Config{})
+		chat.update(acpsdk.UpdateAgentMessageText("The build passed."))
+		chat.stop()
+		chat.setWaiting()
+		chat.start()
+		chat.expect(5*time.Minute, domain.ActivityWaitingInput, "while the user has not answered")
 	})
 }

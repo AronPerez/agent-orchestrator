@@ -11,8 +11,9 @@ import (
 
 // adoptTurnlessWork covers a daemon that stopped while an agent worked with no
 // turn, or before it had recorded that such work ended. The session still reads
-// active, or waits for an answer, and no turn is left whose end would change that
-// or finish the work's messages, so the conversation watches for the end again.
+// active, or a request waits for an answer, and no turn is left whose end would
+// change that or finish the work's messages, so the conversation watches for the
+// end again.
 func (s *Service) adoptTurnlessWork(ctx context.Context, c *Controller, rows ConversationRows) {
 	adopter, ok := c.conv.(ports.ChatTurnlessWorkAdopter)
 	if !ok || s.sessions == nil {
@@ -31,6 +32,14 @@ func (s *Service) adoptTurnlessWork(ctx context.Context, c *Controller, rows Con
 	case domain.ActivityActive:
 	case domain.ActivityWaitingInput:
 		if len(work.Messages) == 0 {
+			return
+		}
+		// A failed turn or a needed sign-in waits too, and has no request to keep
+		// the end of this work from ending that wait.
+		if pending, err := s.store.HasPendingConversationInteractions(ctx, c.conversation.ID); err != nil || !pending {
+			if err != nil {
+				s.log.Error("chat start: read pending requests after reconnect", "session", c.sessionID, "error", err)
+			}
 			return
 		}
 	default:

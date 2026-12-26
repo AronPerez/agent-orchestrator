@@ -92,13 +92,28 @@ func TestLiveReconnectDoesNotTakeARunningTurnForTurnlessWork(t *testing.T) {
 }
 
 func TestLiveReconnectHandsBackOpenTurnlessMessages(t *testing.T) {
-	for state, handedBack := range map[domain.ActivityState]bool{
-		domain.ActivityActive: true, domain.ActivityWaitingInput: true, domain.ActivityIdle: false,
+	for name, tc := range map[string]struct {
+		state      domain.ActivityState
+		request    bool
+		handedBack bool
+	}{
+		"working":                  {state: domain.ActivityActive, handedBack: true},
+		"waiting with a request":   {state: domain.ActivityWaitingInput, request: true, handedBack: true},
+		"waiting on a failed turn": {state: domain.ActivityWaitingInput},
+		"idle":                     {state: domain.ActivityIdle},
 	} {
-		t.Run(string(state), func(t *testing.T) {
-			waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateInterrupted})
-			waiting.setActivity(t, state)
+		t.Run(name, func(t *testing.T) {
+			waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateFailed})
+			waiting.setActivity(t, tc.state)
 			ctx, conversation := context.Background(), waiting.running.ConversationID
+			if tc.request {
+				if err := waiting.st.UpsertActivity(ctx, conversation, "", domain.ConversationActivity{
+					ID: "approval", RequestID: "approval", ProviderItemID: "approval", Summary: "Run checks",
+					Kind: domain.ActivityKindApproval, Status: domain.ActivityStatusPending,
+				}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, id := range []string{"finished", "open"} {
 				if err := waiting.st.AppendAssistantDelta(ctx, conversation, id, "", "Text of "+id, id, time.Now()); err != nil {
 					t.Fatal(err)
@@ -110,7 +125,7 @@ func TestLiveReconnectHandsBackOpenTurnlessMessages(t *testing.T) {
 			agent := &turnlessWorkAgent{liveReconnectedConversation: keptAgent()}
 			waiting.reconnect(t, agent)
 			var want []ports.ChatOpenMessage
-			if handedBack {
+			if tc.handedBack {
 				want = []ports.ChatOpenMessage{{ProviderItemID: "open", Text: "Text of open"}}
 			}
 			if !slices.Equal(agent.messages, want) {
