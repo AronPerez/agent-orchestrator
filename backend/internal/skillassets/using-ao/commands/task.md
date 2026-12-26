@@ -203,6 +203,11 @@ is read instead, unless the answer's turn waits for the user. If the answer's
 turn failed or was stopped, that task reads `failed` until a newer task or answer
 follows. A question skipped or withdrawn starts nothing.
 
+A worker the agent starts while it works with no turn also counts for the turn
+that last started before it, with that worker's reports. So if a newer task was
+sent before a background task of this one woke the agent, the worker counts for
+the newer task. One started before any turn counts for none.
+
 Each worker is read at the turn it is running now (otherwise its latest), so
 follow-up work the orchestrator sends it (such as review findings) keeps the
 task `running`, and an approval pending on the running turn reads

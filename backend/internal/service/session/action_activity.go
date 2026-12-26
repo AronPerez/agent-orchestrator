@@ -59,6 +59,10 @@ type actionDetail struct {
 	PRNumber        int    `json:"prNumber,omitempty"`
 	PRTitle         string `json:"prTitle,omitempty"`
 	Error           string `json:"error,omitempty"`
+	// OriginTurnID is the turn a spawn made with no turn running counts for.
+	OriginTurnID string `json:"originTurnId,omitempty"`
+	// startedAt is when the session a spawn made was created.
+	startedAt time.Time
 }
 
 func (s *Service) recordAction(ctx context.Context, audience domain.SessionID, detail actionDetail, status domain.ActivityStatus) {
@@ -76,6 +80,9 @@ func (s *Service) recordAction(ctx context.Context, audience domain.SessionID, d
 			s.logger.Warn("action activity: conversation lookup failed", "session", audience, "action", detail.Action, "err", err)
 		}
 		return
+	}
+	if !detail.startedAt.IsZero() {
+		detail.OriginTurnID = s.wokenOrigin(ctx, audience, conversation.ID, detail.startedAt)
 	}
 	detail.SourceSessionID = string(audience)
 	detail.DisplayName = capActionText(detail.DisplayName)
@@ -124,6 +131,30 @@ func (s *Service) callerTurn(ctx context.Context, audience domain.SessionID, con
 		return ""
 	}
 	return turns[0]
+}
+
+type startedTurnReader interface {
+	runningTurnLister
+	LastTurnStartedBy(ctx context.Context, conversationID string, at time.Time) (string, error)
+}
+
+// wokenOrigin names the turn that a session audience started itself with no turn
+// running counts for: the last one started by then. The action stays turn-less,
+// so the chat shows it where it happened.
+func (s *Service) wokenOrigin(ctx context.Context, audience domain.SessionID, conversationID string, at time.Time) string {
+	reader, ok := s.store.(startedTurnReader)
+	if !ok || caller.From(ctx) != string(audience) {
+		return ""
+	}
+	running, err := reader.ListVisibleRunningTurnProviderIDs(ctx, conversationID)
+	if err != nil || len(running) > 0 {
+		return ""
+	}
+	turn, err := reader.LastTurnStartedBy(ctx, conversationID, at)
+	if err != nil && s.logger != nil {
+		s.logger.Warn("action activity: origin turn lookup failed", "session", audience, "err", err)
+	}
+	return turn
 }
 
 type turnByProviderReader interface {
@@ -226,6 +257,7 @@ func (s *Service) recordSpawnOutcome(ctx context.Context, cfg ports.SpawnConfig,
 		Routine:         cfg.RequestedOutput == domain.RequestedOutputRoutine,
 		Href:            sessionActionHref(child.ProjectID, child.ID),
 		Error:           actionErrorText(err),
+		startedAt:       child.CreatedAt,
 	}
 	s.recordAction(ctx, audience, detail, status)
 }

@@ -3932,8 +3932,8 @@ func (s *Store) UpdateQueuedTurnMessage(
 		if rows == 0 {
 			return errors.Errorf("%w: %s", ErrQueuedTurnNotAvailable, turnID)
 		}
-		// A goal's swarm record says what the agent will be sent.
-		if err := q.UpdateSwarmGoal(ctx, gen.UpdateSwarmGoalParams{Goal: text, TurnID: turnID}); err != nil {
+		// A goal's swarm record follows the edit, keeping what was typed.
+		if err := q.UpdateSwarmGoal(ctx, gen.UpdateSwarmGoalParams{Goal: domain.TypedText(text), TurnID: turnID}); err != nil {
 			return errors.Errorf("update the swarm goal of turn %s: %w", turnID, err)
 		}
 		if delivery.ClientMessageID != "" {
