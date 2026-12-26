@@ -41,6 +41,7 @@ var forkOnlyUpgradeMigrations = map[string]bool{
 	"20261216080113093_pr_watches.sql":                                true,
 	"20261223093558556_backlog_origin_turn.sql":                       true,
 	"20261224224125409_drop_a2ui_chat.sql":                            true,
+	"20261226003857048_swarm_ended_notifications.sql":                 true,
 }
 
 func upstreamFirstFixture(t *testing.T, forkLineage, stalled bool) (string, *sql.DB) {
