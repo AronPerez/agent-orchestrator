@@ -3273,12 +3273,6 @@ func (s *Store) SettleActivityStreamedText(
 	q, unlock := s.conversationWriter(ctx)
 	defer unlock()
 
-	row, err := q.SelectConversationActivityByProviderItem(ctx, gen.SelectConversationActivityByProviderItemParams{
-		ConversationID: conversationID, ProviderItemID: providerItemID,
-	})
-	if err == nil && keepsTurnlessText(row, text) {
-		return true, nil
-	}
 	rows, err := q.SettleConversationActivityStreamedText(ctx,
 		gen.SettleConversationActivityStreamedTextParams{
 			StreamedText:   text,
@@ -4374,9 +4368,7 @@ func (s *Store) SettleAssistantMessage(
 	if err != nil {
 		return errors.Errorf("lookup message %s: %w", providerItemID, err)
 	}
-	// Outside any turn a shorter one is a part: an agent started since then may
-	// know only what it wrote itself, or saved.
-	if text == "" || (!existing.TurnID.Valid && len(text) < len(existing.Text)) {
+	if text == "" {
 		text = existing.Text
 	}
 

@@ -332,7 +332,6 @@ func TestNewAgentProcessFinishesTheTextOfTheLastOne(t *testing.T) {
 	}{
 		"no history":               {end: domain.ActivityStatusFailed},
 		"history with the text":    {history: replayed("Text of open", "Text of thought"), end: domain.ActivityStatusRecovered},
-		"history with less of it":  {history: replayed("Text", "Text"), end: domain.ActivityStatusRecovered},
 		"history without its text": {history: replayed("", ""), end: domain.ActivityStatusRecovered},
 	} {
 		for _, state := range []domain.ActivityState{domain.ActivityActive, domain.ActivityIdle, domain.ActivityWaitingInput} {
@@ -350,33 +349,6 @@ func TestNewAgentProcessFinishesTheTextOfTheLastOne(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestNewAgentProcessGoesOnWithFinishedText(t *testing.T) {
-	waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateFailed})
-	waiting.leaveTextOpen(t)
-	conv := newFakeConversation()
-	waiting.reconnect(t, conv)
-	for _, event := range []ports.ChatEvent{
-		{Kind: ports.ChatEventMessageDelta, ProviderItemID: "open", Delta: " and more"},
-		{Kind: ports.ChatEventReasoningDelta, ProviderItemID: "thought", Delta: " and more"},
-		// The new process knows only what it wrote itself.
-		{Kind: ports.ChatEventMessageCompleted, ProviderItemID: "open", Text: " and more"},
-		{
-			Kind: ports.ChatEventActivityCompleted, ProviderItemID: "thought", Text: " and more", Summary: "Reasoning",
-			ActivityKind: domain.ActivityKindReasoning, ActivityStatus: domain.ActivityStatusCompleted,
-		},
-	} {
-		conv.emit(event)
-	}
-	want := finishedText()
-	want["open"] = storedText{text: "Text of open and more"}
-	want["thought"] = storedText{text: "Text of thought and more", end: domain.ActivityStatusCompleted}
-	deadline := time.Now().Add(5 * time.Second)
-	for !maps.Equal(waiting.turnlessText(t), want) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	expectStoredText(t, waiting.turnlessText(t), want)
 }
 
 func TestAnotherAgentFinishesTheTextOfTheLastOne(t *testing.T) {

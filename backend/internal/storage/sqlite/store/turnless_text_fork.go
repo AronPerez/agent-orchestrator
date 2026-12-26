@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
@@ -25,10 +24,4 @@ func (s *Store) FinishLostTurnlessText(ctx context.Context, conversationID strin
 		return errors.Errorf("finish lost reasoning in %s: %w", conversationID, err)
 	}
 	return nil
-}
-
-// keepsTurnlessText reports reasoning outside any turn that has more stored than its
-// end carries: an agent started since then knows only a part of it.
-func keepsTurnlessText(row gen.ConversationActivity, text string) bool {
-	return !row.TurnID.Valid && row.Kind == domain.ActivityKindReasoning && len(text) < len(row.StreamedText)
 }

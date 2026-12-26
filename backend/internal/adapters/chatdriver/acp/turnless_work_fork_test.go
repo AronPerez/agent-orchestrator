@@ -905,6 +905,69 @@ func TestLastReasoningAsATurnStartsKeepsTheStoredText(t *testing.T) {
 	}
 }
 
+// startNewAgent starts the service with a new agent process, which sends what it
+// saved of the chat again as the service loads the session.
+func (c *turnlessChat) startNewAgent(saved ...acpsdk.SessionUpdate) {
+	c.t.Helper()
+	c.connect = func(context.Context, persistenthost.Config) (*persistenthost.Transport, error) {
+		daemon, agent := net.Pipe()
+		go func() {
+			for lines := bufio.NewScanner(agent); lines.Scan(); {
+				var call struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+				}
+				if json.Unmarshal(lines.Bytes(), &call) != nil || call.ID == nil {
+					continue
+				}
+				result := []byte("{}")
+				switch call.Method {
+				case acpsdk.AgentMethodInitialize:
+					result, _ = json.Marshal(acpsdk.InitializeResponse{
+						ProtocolVersion: acpsdk.ProtocolVersionNumber, AgentCapabilities: acpsdk.AgentCapabilities{LoadSession: true},
+					})
+				case acpsdk.AgentMethodSessionLoad:
+					for _, update := range saved {
+						params, _ := json.Marshal(acpsdk.SessionNotification{SessionId: "provider-session", Update: update})
+						_, _ = fmt.Fprintf(agent, `{"jsonrpc":"2.0","method":"session/update","params":%s}`+"\n", params)
+					}
+				}
+				_, _ = fmt.Fprintf(agent, `{"jsonrpc":"2.0","id":%s,"result":%s}`+"\n", call.ID, result)
+			}
+		}()
+		return &persistenthost.Transport{Stdin: daemon, Stdout: daemon, StartedAt: time.Now()}, nil
+	}
+	c.start()
+	synctest.Wait()
+}
+
+// A new agent process sends its saved text again in pieces, under the ids it had.
+// They must not be added to the text that is already stored.
+func TestNewAgentSendingItsTextAgainDoesNotRepeatIt(t *testing.T) {
+	eachAgent(t, func(_ *testing.T, chat *turnlessChat) {
+		chat.update(namedText("message-1", "The build passed."))
+		chat.update(namedThought("thought-1", "Tests are next."))
+		for _, when := range []string{"after the first new agent", "after a later one"} {
+			chat.stop()
+			chat.startNewAgent(
+				namedText("message-1", "The build"), namedText("message-1", " passed."),
+				namedThought("thought-1", "Tests are"), namedThought("thought-1", " next."),
+			)
+			chat.expectText(when, "The build passed.", "Tests are next. (recovered)")
+		}
+	})
+}
+
+func TestNewAgentWithoutTheOldTextFinishesIt(t *testing.T) {
+	eachAgent(t, func(_ *testing.T, chat *turnlessChat) {
+		chat.update(namedText("message-1", "The build passed."))
+		chat.update(namedThought("thought-1", "Tests are next."))
+		chat.stop()
+		chat.startNewAgent(namedText("message-0", "Hello."))
+		chat.expectText("after the new agent started", "The build passed.", "Tests are next. (failed)")
+	})
+}
+
 // eachRestart runs a test without a service restart and with one.
 func eachRestart(t *testing.T, test func(t *testing.T, chat *turnlessChat, maybeRestart func())) {
 	t.Helper()
