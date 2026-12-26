@@ -135,7 +135,7 @@ func (h *hostedChat) restartWithUnread(unread func()) {
 		defer close(stopped)
 		h.svc.StopAll(context.Background())
 	}()
-	time.Sleep(100 * time.Millisecond) // the stop is under way
+	time.Sleep(20 * time.Millisecond) // the stop is under way
 	close(h.release)
 	<-stopped
 	h.start()
@@ -337,4 +337,42 @@ func TestStopOfAConnectionTheHostEndedIsNoError(t *testing.T) {
 			t.Fatalf("stop: %v", err)
 		}
 	}
+}
+
+// A busy agent can leave far more than one update unread. Text is saved in
+// batches, so its backlog can pass the driver's buffer within the stop's limit;
+// each command is a save of its own, so its backlog stays below that buffer.
+func TestStopKeepsABacklogTheHostAlreadySent(t *testing.T) {
+	t.Run("text", func(t *testing.T) {
+		chat := newHostedChat(t)
+		want := holdReader
+		chat.restartWithUnread(func() {
+			for i := range 2 * eventBuffer {
+				text := fmt.Sprintf(" %d", i)
+				want += text
+				chat.writeUpdate(acpsdk.UpdateAgentMessageText(text))
+			}
+		})
+		eventually(t, "text was lost in the restart", func() bool {
+			got := ""
+			messages, _ := chat.snapshot()
+			for _, message := range messages {
+				got += message.Text
+			}
+			return got == want
+		})
+	})
+	t.Run("commands", func(t *testing.T) {
+		const commands = 300
+		chat := newHostedChat(t)
+		chat.restartWithUnread(func() {
+			for i := range commands {
+				chat.writeUpdate(runningCommand(fmt.Sprintf("call-%d", i)))
+			}
+		})
+		eventually(t, "commands were lost in the restart", func() bool {
+			_, items := chat.snapshot()
+			return len(items) == commands
+		})
+	})
 }
