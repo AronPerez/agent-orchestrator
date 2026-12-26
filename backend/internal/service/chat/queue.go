@@ -51,7 +51,16 @@ func (s *Service) CancelQueuedTurn(
 	if err != nil {
 		return err
 	}
-	return controller.CancelQueuedTurn(ctx, turnID)
+	if err := controller.CancelQueuedTurn(ctx, turnID); err != nil {
+		return err
+	}
+	// With nothing left queued, its worker reports are pending again and nothing
+	// else would wake a quiet coordinator. With messages still queued, a wake
+	// would send them.
+	if _, err := s.store.NextQueuedTurn(ctx, controller.conversation.ID); errors.Is(err, domain.ErrNoQueuedTurn) {
+		s.reports.Wake()
+	}
+	return nil
 }
 
 // EditQueuedTurn rewrites the durable human prompt for a turn that has not yet

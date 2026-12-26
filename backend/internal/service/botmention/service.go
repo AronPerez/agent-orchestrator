@@ -158,9 +158,7 @@ func (s *Service) Prepare(ctx context.Context, origin domain.SessionID, clientMe
 			TargetSessionID: target.ID, TargetName: name,
 		})
 	}
-	plan.OriginNote = "The user mentioned " + strings.Join(names, ", ") + " (their other orchestrators), so AO is also sending this message there. " +
-		"Their replies, or a notice that it did not reach them, will appear in this chat and be given to you with the user's next message. " +
-		"Do not do the same work unless the user also asked you to; if the message was only for them, just say you are passing it on."
+	plan.OriginNote = domain.MentionNote(names)
 	return plan, nil
 }
 
