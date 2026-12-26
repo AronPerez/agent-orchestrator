@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"os/exec"
 	"strings"
 	"sync"
@@ -53,6 +54,15 @@ func (r *gatedReader) Read(dst []byte) (int, error) {
 }
 
 func (r *gatedReader) Open() { r.once.Do(func() { close(r.ready) }) }
+
+func (r *gatedReader) isOpen() bool {
+	select {
+	case <-r.ready:
+		return true
+	default:
+		return false
+	}
+}
 
 type spawnFunc func(Launch, string) (*process, error)
 
@@ -142,7 +152,11 @@ func spawnAgent(launch Launch, workdir string) (*process, error) {
 func persistentStop(gate *gatedReader, stdin io.WriteCloser) func() error {
 	return func() error {
 		gate.Open()
-		return stdin.Close()
+		// The connection may have ended first, and been closed with it.
+		if err := stdin.Close(); !errors.Is(err, net.ErrClosed) {
+			return err
+		}
+		return nil
 	}
 }
 

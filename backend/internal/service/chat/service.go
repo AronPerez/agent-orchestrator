@@ -2721,6 +2721,13 @@ func (s *Service) TerminateAll(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
+// How long StopAll may read what providers already sent: for one chat, and for
+// all of them together. Chats after that close at once.
+const (
+	stopDrainPerChat = 500 * time.Millisecond
+	stopDrainTotal   = 2 * time.Second
+)
+
 // StopAll detaches every controller for daemon replacement.
 func (s *Service) StopAll(ctx context.Context) {
 	// A note sent now would be closed with the rest; it waits for the next start.
@@ -2743,6 +2750,8 @@ func (s *Service) StopAll(ctx context.Context) {
 		return strings.Compare(string(a.owner.Kind)+":"+a.owner.ID, string(b.owner.Kind)+":"+b.owner.ID)
 	})
 
+	drainCtx, stopDraining := context.WithTimeout(ctx, stopDrainTotal)
+	defer stopDraining()
 	for _, target := range targets {
 		gate := s.controllerGate(target.owner)
 		// Take an uncontended gate immediately so an expired shared shutdown
@@ -2761,9 +2770,11 @@ func (s *Service) StopAll(ctx context.Context) {
 			gate.unlock()
 			continue
 		}
-		if err := target.controller.Close(ctx); err != nil {
+		chatDrainCtx, stopChatDraining := context.WithTimeout(drainCtx, stopDrainPerChat)
+		if err := target.controller.closeDrained(ctx, chatDrainCtx); err != nil {
 			s.log.Error("failed to close chat controller", "session", target.id, "error", err)
 		}
+		stopChatDraining()
 		select {
 		case <-target.controller.stopped:
 			s.mu.Lock()
