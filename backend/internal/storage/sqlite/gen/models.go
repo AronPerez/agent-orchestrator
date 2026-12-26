@@ -915,6 +915,7 @@ type Project struct {
 	RootManaged      int64
 	OrchestratorID   string
 	IdentityRevision int64
+	DefaultColor     string
 }
 
 type Report struct {

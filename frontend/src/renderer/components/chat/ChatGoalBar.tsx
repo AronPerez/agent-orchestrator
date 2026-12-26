@@ -1,5 +1,5 @@
-import { Target } from "@/components/app-icons";
 import { useTranslation } from "react-i18next";
+import { Target } from "@/components/app-icons";
 import { apiErrorMessage } from "../../lib/api-client";
 import type { useConversationGoal } from "../../hooks/useConversationGoal";
 import { Button } from "../ui/button";

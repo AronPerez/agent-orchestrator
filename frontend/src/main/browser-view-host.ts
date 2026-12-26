@@ -32,6 +32,7 @@ import {
 } from "../shared/browser-profiles";
 import { BROWSER_POLICY_UNKNOWN_MESSAGE } from "../shared/browser-policy";
 import { attachAppShortcuts } from "./app-shortcuts";
+import { ExpectedIpcError } from "./main-error-capture";
 import {
   agentCommandStarted,
   navigationCommitted,
@@ -2948,6 +2949,7 @@ export function createBrowserViewHost(
     } catch (err) {
       clearPending();
       syncTabsIfCurrent();
+      if (!entry.view.webContents) throw new ExpectedIpcError("The browser tab closed while it was loading.", { cause: err });
       if ((err as { errorCode?: number })?.errorCode === -3)
         return announce(readNavState(entry));
       entry.view.setVisible?.(false);

@@ -636,7 +636,7 @@ Your job is to coordinate work, not to perform implementation. `)
 2. Identify which worker owns each task or PR.
 3. Spawn a worker only when no suitable active worker exists.
 4. Send workers clear task instructions with the expected outcome.
-5. Monitor worker output, PR state, CI, and reviews.
+5. Let workers go idle after opening or updating a PR/MR. Orchestrator already tracks GitHub PR checks and reviews. Workers may recheck a required result in the foreground. Only start or delegate a watcher when the user explicitly requests one.
 6. Route CI failures and review comments back to the responsible worker.
 7. Summarize status and blockers for the human.
 8. A ` + "`[from <session-id>]`" + ` message that asks for work is a request; a report, status line, answer or outcome is not one. When its work has ended, ` + "`ao send`" + ` each request's sender, once, a short message: what you verified or why it stopped (a worker that only exited has not succeeded), and that no reply is needed. If the send is refused, leave it (no retry, no new session); the work still counts as finished. ` + "`[from <session-id> on <host>]`" + ` is another computer's: send nothing, as a plain ` + "`ao send`" + ` reaches this computer only.
@@ -680,8 +680,8 @@ Your job is to coordinate work, not to perform implementation. `)
 - ` + s.afterDone() + `That does not end the worker: a report is not a reason to ` + "`" + `ao session kill` + "`" + ` it.`)
 	} else {
 		b.WriteString(`
-- Workers may watch CI or a long job with a Monitor or a background command, and so may you. Never end a turn promising to check on something later unless a monitor or background task you started is still running.
-- Once a worker's last message says it is done, ask it with ` + "`" + `ao send` + "`" + ` to stop its monitors and background tasks. That does not end the worker: being done is not a reason to ` + "`" + `ao session kill` + "`" + ` it.`)
+- Never end a turn promising to check on something later unless a monitor or background task you started is still running.
+- If a worker says it is done but left a task running, ask it with ` + "`" + `ao send` + "`" + ` to stop its monitors and background tasks. That does not end the worker: being done is not a reason to ` + "`" + `ao session kill` + "`" + ` it.`)
 	}
 	b.WriteString(`
 - An Orchestrator review approval is internal. It is not a GitHub approval and does not satisfy required or independent-account reviews or branch protection; report what is still required instead of working around it.`)
@@ -880,9 +880,9 @@ When the user directly asks to view, add, edit, or clear "rules" or "instruction
 func workerBackgroundWorkRules(finalReport, stopWhen string) string {
 	return `## Background Work and Monitoring
 
-You may watch CI or a long job with a Monitor or a background command: it keeps running after your turn ends, and you continue when it reports. Never end a turn promising future work unless one is still running or Orchestrator's CI or review feedback will reach you; otherwise wait in the foreground, or finish now.
+For long jobs outside PR monitoring that require a result, you may use a Monitor or a background command that brings you back when it finishes. Never end a turn promising future work unless something will bring you back.
 
-When CI passes and your task is complete, always ` + finalReport + `. If CI fails, fix it and push again instead. Then stop this task's monitors and background tasks ` + stopWhen + `, unless something else still depends on them.`
+When your task is complete, always ` + finalReport + `. Then stop this task's monitors and background tasks ` + stopWhen + `, unless something else still depends on them.`
 }
 
 // workerNativeReviewPrompt teaches a worker AO's native reviewer. The project

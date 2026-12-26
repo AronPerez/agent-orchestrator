@@ -549,6 +549,7 @@ export async function installFakeBridge(page: Page, opts: FakeBridgeOptions = {}
 				remotes: {
 					list: async () => [],
 					syncAccountHosts: async () => undefined,
+					rename: async () => false,
 					linkAccountHost: async () => undefined,
 					add: async () => "offline" as const,
 					update: async () => "offline" as const,
@@ -1694,6 +1695,7 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 				remotes: {
 					list: async () => [],
 					syncAccountHosts: async () => undefined,
+					rename: async () => false,
 					linkAccountHost: async () => undefined,
 					add: async () => "offline" as const,
 					update: async () => "offline" as const,
