@@ -237,7 +237,8 @@ for (const system of systems) {
 			await page.setViewportSize({ width: 767, height: 900 });
 			await expect.poll(() => isCut(machine)).toBe(false);
 			await expect(tooltip).toHaveCount(0);
-			await expect(title).not.toHaveAttribute("tabindex");
+			// Not a Tab stop; -1 lets focus return to the page (upstream focus fix).
+			await expect(title).toHaveAttribute("tabindex", "-1");
 		});
 
 		test("another page's title is clear of the window buttons in a narrow window @P0", async ({ page }) => {

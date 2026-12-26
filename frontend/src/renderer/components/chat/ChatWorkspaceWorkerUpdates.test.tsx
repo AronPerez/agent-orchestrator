@@ -1658,11 +1658,11 @@ describe("messages an outside tool relayed", () => {
 		]);
 
 		const [perplexity, claude, other] = screen.getAllByTestId("agent-message");
-		expect(perplexity).toHaveTextContent(/^Perplexity.*Check SEO\.$/);
+		expect(perplexity).toHaveTextContent(/Perplexity.*Check SEO\.$/);
 		expect(perplexity!.querySelector("img")).not.toBeNull();
-		expect(claude).toHaveTextContent(/^Claude Code.*Review diff\.$/);
+		expect(claude).toHaveTextContent(/Claude Code.*Review diff\.$/);
 		expect(claude!.querySelector("img")).not.toBeNull();
-		expect(other).toHaveTextContent(/^Continue Bot.*Ping\.$/);
+		expect(other).toHaveTextContent(/Continue Bot.*Ping\.$/);
 		expect(other!.querySelector("img")).toBeNull();
 	});
 

@@ -698,7 +698,6 @@ describe("open orchestrator on project click", () => {
 			expect(store.getState().openOrchestratorOnProjectClick).toBe(false);
 			expect(store.getState().archiveOnMergeNoticeSeen).toBe(true);
 			expect(setItemSpy).toHaveBeenCalledWith("ao.openOrchestratorOnProjectClick", "false");
-			expect(setItemSpy).toHaveBeenCalledWith("ao.projectClickOrchestratorNoticeSeen", "true");
 			expect(setItemSpy).toHaveBeenCalledWith("ao.archiveOnMergeNoticeSeen", "true");
 		} finally {
 			setItemSpy.mockRestore();

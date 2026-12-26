@@ -41,7 +41,7 @@ it("blocks an older daemon before reading or saving its project environment", as
 		: { data: { status: "ok", project: { id: "p", name: "Example", config: { env: { SYNTHETIC: "violet-orchard-7341" } } } } });
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 	client.setQueryData(["project", "p"], { id: "p", name: "Example", config: { env: { SYNTHETIC: "violet-orchard-7341" } } });
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	expect(await screen.findByRole("alert")).toHaveTextContent("Update Orchestrator on this computer before editing its environment variables.");
 	expect(screen.queryByLabelText("Value 1")).not.toBeInTheDocument();
 	expect(screen.queryByText(/violet|orchard|7341/)).not.toBeInTheDocument();
@@ -53,7 +53,7 @@ it("does not save or retain a cached pre-update value when support becomes avail
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 	client.setQueryData(["project", "p"], { id: "p", name: "Example", config: { env: { EXISTING: "violet-orchard-7341" } } });
 	const onSaveState = vi.fn();
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" onSaveState={onSaveState} /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" onSaveState={onSaveState} /></QueryClientProvider>, { wrapper: TooltipProvider });
 	expect(await screen.findByLabelText("Value 1")).toHaveValue("");
 	expect(screen.queryByText(/violet|orchard|7341/)).not.toBeInTheDocument();
 	await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -67,7 +67,7 @@ it("refuses to save if the host no longer reports support", async () => {
 		? { data: { projects: [], environmentValuesWriteOnly: supported } }
 		: { data: { status: "ok", project: { id: "p", name: "Example", config: { env: { EXISTING: "[REDACTED]" } } } } });
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	const value = await screen.findByLabelText("Value 1");
 	supported = false;
 	fireEvent.change(value, { target: { value: "replacement" } });
@@ -79,7 +79,7 @@ it("refuses to save if the host no longer reports support", async () => {
 it("keeps the draft and reports a conflicting settings write", async () => {
 	putMock.mockResolvedValue({ error: { code: "PROJECT_CONFIG_CHANGED", message: "conflict" } });
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	const value = await screen.findByLabelText("Value 1");
 	await userEvent.clear(value);
 	await userEvent.type(value, "draft");
@@ -160,7 +160,7 @@ it("rejects a pasted reserved name without partially changing the draft", async 
 it("keeps a saved value on rename and only reveals newly typed replacements", async () => {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 	const onSaveState = vi.fn();
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" onSaveState={onSaveState} /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" onSaveState={onSaveState} /></QueryClientProvider>, { wrapper: TooltipProvider });
 	const value = await screen.findByLabelText("Value 1");
 	expect(value).toHaveValue("");
 	expect(screen.getByRole("button", { name: "Show value" })).toBeDisabled();
@@ -181,7 +181,7 @@ it("keeps a newer replacement typed while the previous save is pending", async (
 	let finish: (result: { data: object }) => void = () => undefined;
 	putMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	const value = await screen.findByLabelText("Value 1");
 	fireEvent.change(value, { target: { value: "first draft" } });
 	fireEvent.submit(document.getElementById("project-settings-form")!);

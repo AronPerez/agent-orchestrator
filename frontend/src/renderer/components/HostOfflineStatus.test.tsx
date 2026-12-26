@@ -95,7 +95,7 @@ it("gives the same reason the sidebar does, for every failure", async () => {
 
 it("reads as reconnecting, not offline, while a connected host misses its checks", () => {
 	renderStatus({ ...dead, status: "connected", unreachable: undefined, missedCheck: true }, vi.fn());
-	expect(screen.getByTestId("host-offline")).toHaveTextContent("Reconnecting to Old Mac…");
+	expect(screen.getByTestId("host-offline")).toHaveTextContent("Reconnecting to Spare workstation…");
 	expect(screen.getByTestId("host-offline")).not.toHaveTextContent("Offline");
 });
 
