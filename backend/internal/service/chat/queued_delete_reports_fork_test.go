@@ -26,7 +26,11 @@ type queuedReports struct {
 
 func newQueuedReports(t *testing.T) *queuedReports {
 	t.Helper()
-	h := newHarness(t)
+	return queueReportsOn(t, newHarness(t))
+}
+
+func queueReportsOn(t *testing.T, h *harness) *queuedReports {
+	t.Helper()
 	q := &queuedReports{
 		harness: h, t: t,
 		worker: otherSession(t, h.st, "Reporter", domain.SessionModeChat),
@@ -163,4 +167,59 @@ func TestDeletingAMessageThatAlreadyStartedKeepsItsReportDelivered(t *testing.T)
 		t.Fatalf("delete = %v, want the message gone from the queue", err)
 	}
 	q.owes("tests pass", first)
+}
+
+// sentTo counts how often note reached an agent.
+func sentTo(note string, conversations ...*fakeConversation) int {
+	n := 0
+	for _, conv := range conversations {
+		for _, message := range conv.sentMessages() {
+			n += strings.Count(message.Text, note)
+		}
+	}
+	return n
+}
+
+// Switching between chat and terminal drops the queue without sending it.
+func TestAnInterfaceHandoffReturnsAQueuedMessagesReport(t *testing.T) {
+	q := newQueuedReports(t)
+	q.report("tests pass")
+	q.send("queued")
+
+	if err := q.svc.PrepareChatHandoff(context.Background(), testSession, domain.SessionInterfaceTransitionInterrupt); err != nil {
+		t.Fatalf("handoff: %v", err)
+	}
+	q.owes("tests pass", "")
+
+	q.svc.AbortChatHandoff(testSession)
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted,
+		ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateInterrupted})
+	q.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return s.Turns[0].State.Terminal() })
+	next := q.send("next")
+	q.owes("tests pass", next)
+	if got := sentTo("tests pass", q.conv); got != 1 {
+		t.Fatalf("the agent got the report %d times", got)
+	}
+}
+
+// So does switching agents now, while one is working.
+func TestAForcedAgentSwitchReturnsAQueuedMessagesReport(t *testing.T) {
+	h, _, driver := newEditHarness(t, false)
+	q := queueReportsOn(t, h)
+	q.report("tests pass")
+	q.send("queued")
+
+	result, err := q.svc.SwitchProviderReport(context.Background(), testSession, domain.ProviderSwitchRequest{
+		TargetHarness: domain.HarnessClaudeCode, IdempotencyKey: "forced", Force: true,
+	})
+	if err != nil || result.CancelledQueued != 1 {
+		t.Fatalf("switch = %+v, %v", result, err)
+	}
+	q.owes("tests pass", "")
+
+	next := q.send("next")
+	q.owes("tests pass", next)
+	if got := sentTo("tests pass", q.conv, driver.fresh); got != 1 {
+		t.Fatalf("the agents got the report %d times", got)
+	}
 }
