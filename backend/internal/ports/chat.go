@@ -1641,6 +1641,13 @@ type ChatProviderPreserver interface {
 	PreservesProviderOnClose() bool
 }
 
+// ChatProviderDrainer is optionally implemented when a detaching Close can first
+// read what the provider already sent. CloseDrained is that Close; it reads
+// until ctx ends at the latest.
+type ChatProviderDrainer interface {
+	CloseDrained(ctx context.Context) error
+}
+
 // ChatTurnSettingsValidator is optionally implemented by a live conversation
 // that checks per-turn setting changes against the running provider process
 // before AO persists them.

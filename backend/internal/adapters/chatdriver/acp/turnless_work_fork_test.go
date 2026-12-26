@@ -36,6 +36,11 @@ type turnlessChat struct {
 	host    net.Conn
 	// agentStarted is when the agent process started.
 	agentStarted time.Time
+	// halfClosed is what the stand-in host does once the service has closed only
+	// its sending side; nil is a connection that cannot do that.
+	halfClosed func(host net.Conn)
+	// connect replaces the stand-in host, which start sets up otherwise.
+	connect func(context.Context, persistenthost.Config) (*persistenthost.Transport, error)
 }
 
 // testTurnlessChat runs a test on a fake clock.
@@ -49,10 +54,17 @@ func testTurnlessChat(t *testing.T, test func(t *testing.T)) {
 
 func newTurnlessChat(t *testing.T, config Config) *turnlessChat {
 	t.Helper()
+	return newTurnlessChatOn(t, config, nil)
+}
+
+func newTurnlessChatOn(t *testing.T, config Config, connect func(context.Context, persistenthost.Config) (*persistenthost.Transport, error)) *turnlessChat {
+	t.Helper()
 	st := sqlitetest.MustOpen(t)
 	config.Harness = domain.HarnessQwen
 	config.Capabilities = turnlessCaps()
-	config.Launch = func(context.Context, LaunchConfig) (Launch, error) { return Launch{Command: "fake"}, nil }
+	if config.Launch == nil {
+		config.Launch = func(context.Context, LaunchConfig) (Launch, error) { return Launch{Command: "fake"}, nil }
+	}
 	session, err := st.CreateSession(t.Context(), domain.SessionRecord{
 		Kind: domain.KindWorker, Harness: config.Harness, Mode: domain.SessionModeChat,
 		Metadata:  domain.SessionMetadata{ProviderConversationID: "provider-session"},
@@ -62,7 +74,7 @@ func newTurnlessChat(t *testing.T, config Config) *turnlessChat {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &turnlessChat{t: t, st: st, session: session.ID, folder: t.TempDir(), config: config, agentStarted: time.Now()}
+	c := &turnlessChat{t: t, st: st, session: session.ID, folder: t.TempDir(), config: config, agentStarted: time.Now(), connect: connect}
 	c.start()
 	t.Cleanup(func() { c.stop() })
 	return c
@@ -84,10 +96,17 @@ func (c *turnlessChat) start() {
 	go func() { _, _ = io.Copy(io.Discard, host) }()
 	driver := New(c.config, slog.New(slog.DiscardHandler))
 	driver.connectHost = func(context.Context, persistenthost.Config) (*persistenthost.Transport, error) {
+		var stdin io.WriteCloser = daemon
+		if c.halfClosed != nil {
+			stdin = &halfClosingConn{Conn: daemon, halfClosed: func() { c.halfClosed(host) }}
+		}
 		return &persistenthost.Transport{
-			Stdin: daemon, Stdout: daemon, Reconnected: true, StartedAt: c.agentStarted,
+			Stdin: stdin, Stdout: daemon, Reconnected: true, StartedAt: c.agentStarted,
 			ACPState: &persistenthost.ACPState{InitializeResult: initialize, SessionResult: setup, SessionID: "provider-session"},
 		}, nil
+	}
+	if c.connect != nil {
+		driver.connectHost = c.connect
 	}
 	c.svc = chatsvc.New(chatsvc.Options{
 		Store: c.st, Sessions: c.st, Drivers: turnlessDrivers{driver}, Log: slog.New(slog.DiscardHandler),

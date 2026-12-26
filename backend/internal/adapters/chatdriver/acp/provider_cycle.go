@@ -101,7 +101,8 @@ func (c *conversation) enterProviderCycleLocked(update acpsdk.SessionUpdate) (*p
 	cycle := c.cycle
 	opened := false
 	if cycle == nil {
-		if !output || c.closed {
+		// A detaching conversation still saves what it reads until its host lets go.
+		if !output || (c.closed && !c.detaching) {
 			return nil, false
 		}
 		cycle = newProviderCycle()

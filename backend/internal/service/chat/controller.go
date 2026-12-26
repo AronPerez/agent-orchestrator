@@ -4379,6 +4379,20 @@ const rollbackRecordTimeout = 30 * time.Second
 // their historical process-close behavior. The persistent host replays detached
 // output and unresolved provider requests to the replacement controller.
 func (c *Controller) Close(ctx context.Context) error {
+	return c.closeWith(ctx, c.conv.Close)
+}
+
+// closeDrained is Close, saving first what the provider already sent. drain
+// limits how long that may take.
+func (c *Controller) closeDrained(ctx, drain context.Context) error {
+	drainer, ok := c.conv.(ports.ChatProviderDrainer)
+	if !ok {
+		return c.Close(ctx)
+	}
+	return c.closeWith(ctx, func() error { return drainer.CloseDrained(drain) })
+}
+
+func (c *Controller) closeWith(ctx context.Context, closeConversation func() error) error {
 	c.mu.Lock()
 	c.explicitClose = true
 	c.mu.Unlock()
@@ -4391,7 +4405,7 @@ func (c *Controller) Close(ctx context.Context) error {
 			c.preserveProviderOnStop = true
 			c.mu.Unlock()
 		}
-		c.closeErr = c.conv.Close()
+		c.closeErr = closeConversation()
 	})
 	select {
 	case <-c.stopped:
