@@ -1,0 +1,369 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/config"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
+	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
+	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
+)
+
+// recordReads reads for a record as the daemon does, and fails a goal reading
+// started inside another one.
+type recordReads struct {
+	t       *testing.T
+	root    http.Handler
+	goals   int
+	reading bool
+}
+
+func (r *recordReads) read(ctx context.Context, session domain.SessionID, turn string) (domain.TaskStatus, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1", http.NoBody)
+	if err != nil {
+		return domain.TaskStatus{}, err
+	}
+	status, err := daemonTaskStatus(req, r.root, string(session), turn, nil, nil, nil)
+	var api apiResponseError
+	if errors.As(err, &api) && api.ErrorBody.Code == "SESSION_NOT_FOUND" {
+		return status, swarmsvc.ErrSessionGone
+	}
+	return status, err
+}
+
+func (r *recordReads) Goal(ctx context.Context, session domain.SessionID, turn string) (domain.TaskStatus, error) {
+	if r.reading {
+		r.t.Error("a goal reading started another one")
+	}
+	r.goals++
+	r.reading = true
+	defer func() { r.reading = false }()
+	return r.read(ctx, session, turn)
+}
+
+func (r *recordReads) Worker(ctx context.Context, session domain.SessionID) (domain.TaskStatus, error) {
+	return r.read(domain.WithWorkerRead(ctx), session, "")
+}
+
+// deletedWorkers is one goal over the real routes and the record behind them.
+type deletedWorkers struct {
+	t       *testing.T
+	store   *sqlite.Store
+	record  *swarmsvc.Service
+	records http.Handler
+	reads   *recordReads
+	lookups int
+	now     time.Time
+	boss    domain.SessionRecord
+	goalIn  domain.ConversationRecord
+}
+
+func newDeletedWorkers(t *testing.T) *deletedWorkers {
+	t.Helper()
+	cfg := setConfigEnv(t)
+	w := &deletedWorkers{t: t, store: sqlitetest.MustOpen(t), now: time.Now().UTC().Add(-time.Hour).Truncate(time.Second)}
+	w.must(w.store.UpsertProject(context.Background(), domain.ProjectRecord{ID: "repo", Path: t.TempDir(), RegisteredAt: w.now}))
+	w.reads = &recordReads{t: t}
+	w.restart()
+	routes := serveTaskChats(t, cfg, w.store, nil)
+	w.reads.root = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/swarms" {
+			w.lookups++
+			w.records.ServeHTTP(rw, r)
+			return
+		}
+		routes.ServeHTTP(rw, r)
+	})
+	w.boss, w.goalIn = newTaskChat(t, w.store, domain.KindOrchestrator, w.now)
+	w.turn(w.boss, w.goalIn, "goal", domain.GoalMessageIDPrefix+"goal")
+	return w
+}
+
+// restart replaces the record service, as a new daemon on the same database would.
+func (w *deletedWorkers) restart() {
+	w.record = swarmsvc.New(swarmsvc.Deps{Store: w.store, Reader: w.reads, Now: func() time.Time { return w.now }})
+	w.records = httpd.NewRouterWithControl(config.Config{}, slog.New(slog.DiscardHandler), nil, httpd.APIDeps{Swarms: w.record}, httpd.ControlDeps{})
+}
+
+func (w *deletedWorkers) must(err error) {
+	w.t.Helper()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *deletedWorkers) tick() time.Time {
+	w.now = w.now.Add(time.Second)
+	return w.now
+}
+
+func (w *deletedWorkers) turn(rec domain.SessionRecord, conv domain.ConversationRecord, id, clientID string) {
+	w.t.Helper()
+	queueTaskMessage(w.t, w.store, rec, conv, domain.ConversationMessage{
+		ID: "message-" + id, ClientMessageID: clientID, Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: id,
+	}, id, "", w.tick())
+	w.must(w.store.MarkTurnDispatching(context.Background(), id))
+	w.must(w.store.BindTurnToProvider(context.Background(), id, "provider-"+id, w.tick()))
+}
+
+func (w *deletedWorkers) settle(turn string, state domain.TurnState, message string) {
+	w.t.Helper()
+	w.must(w.store.SettleTurnByID(context.Background(), turn, state, message, w.tick()))
+}
+
+// worker is one the goal started, at work on its turn.
+func (w *deletedWorkers) worker(turn string) domain.SessionID {
+	w.t.Helper()
+	rec, conv := newTaskChat(w.t, w.store, domain.KindWorker, w.tick())
+	w.must(w.store.UpsertActivity(context.Background(), w.goalIn.ID, "provider-goal", domain.ConversationActivity{
+		ID: "spawn-" + turn, ProviderItemID: "spawn-" + turn, Kind: domain.ActivityKindAOAction, Status: domain.ActivityStatusCompleted,
+		Summary: "spawn", Detail: []byte(`{"action":"session.spawned","targetSessionId":"` + string(rec.ID) + `"}`),
+	}, w.tick()))
+	w.turn(rec, conv, turn, "")
+	return rec.ID
+}
+
+// sweep reads every record twice, far enough apart for a finished goal to end.
+func (w *deletedWorkers) sweep() domain.Swarm {
+	w.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for range 2 {
+		w.now = w.now.Add(2 * time.Minute)
+		w.must(w.record.Sweep(ctx))
+	}
+	swarms, err := w.store.ListSwarms(ctx, domain.SwarmFilter{})
+	w.must(err)
+	if len(swarms) != 1 {
+		w.t.Fatalf("records = %+v", swarms)
+	}
+	return swarms[0]
+}
+
+func (w *deletedWorkers) archive(id domain.SessionID) {
+	w.t.Helper()
+	rec, _, err := w.store.GetSession(context.Background(), id)
+	w.must(err)
+	rec.IsTerminated = true
+	w.must(w.store.UpdateSession(context.Background(), rec))
+}
+
+func (w *deletedWorkers) remove(id domain.SessionID) {
+	w.t.Helper()
+	w.record.CopyBeforeDelete(context.Background(), id)
+	deleted, err := w.store.DeleteTerminatedSession(context.Background(), id)
+	w.must(err)
+	if !deleted {
+		w.t.Fatalf("%s was not deleted", id)
+	}
+}
+
+func (w *deletedWorkers) status() taskResult {
+	w.t.Helper()
+	out, _, _ := executeCLI(w.t, fakeClockDeps(), "task", "status", string(w.boss.ID)+":goal", "--json")
+	return taskJSON(w.t, out)
+}
+
+// A deleted worker counts as the record last read it, so deleting one never
+// changes how its goal reads.
+func TestADeletedWorkerCountsAsItsRecordKeptIt(t *testing.T) {
+	archived := "session SESSION was archived before the task finished"
+	for _, tc := range []struct {
+		name       string
+		end        func(w *deletedWorkers, id domain.SessionID)
+		status     string
+		reason     string
+		state      domain.SwarmState
+		savedState domain.SwarmWorkerState
+		restart    bool
+	}{
+		{
+			name: "finished, then a restart", restart: true,
+			end:    func(w *deletedWorkers, _ domain.SessionID) { w.settle("work", domain.TurnStateCompleted, "") },
+			status: taskStatusDone, reason: "the orchestrator and its 1 worker(s) finished",
+			state: domain.SwarmDone, savedState: domain.SwarmWorkerFinished,
+		},
+		{
+			name:   "failed",
+			end:    func(w *deletedWorkers, _ domain.SessionID) { w.settle("work", domain.TurnStateFailed, "tests failed") },
+			status: taskStatusFailed, reason: "worker SESSION failed: tests failed",
+			state: domain.SwarmFailed, savedState: domain.SwarmWorkerFailed,
+		},
+		{
+			name:   "archived at work",
+			end:    func(*deletedWorkers, domain.SessionID) {},
+			status: taskStatusFailed, reason: "worker SESSION failed: " + archived,
+			state: domain.SwarmFailed, savedState: domain.SwarmWorkerFailed,
+		},
+		{
+			name: "stopped at work by the archive, then a restart", restart: true,
+			end: func(w *deletedWorkers, id domain.SessionID) {
+				w.record.Press(context.Background(), "", id, swarmsvc.Press{RunningOnly: true})
+				w.settle("work", domain.TurnStateInterrupted, "")
+			},
+			status: taskStatusFailed, reason: "worker SESSION failed: " + archived,
+			state: domain.SwarmFailed, savedState: domain.SwarmWorkerStopped,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newDeletedWorkers(t)
+			id := w.worker("work")
+			w.sweep()
+			tc.end(w, id)
+			w.archive(id)
+			w.remove(id)
+			w.settle("goal", domain.TurnStateCompleted, "")
+			if tc.restart {
+				w.restart()
+			}
+
+			reason := strings.ReplaceAll(tc.reason, "SESSION", string(id))
+			if got := w.status(); got.Status != tc.status || got.Reason != reason {
+				t.Errorf("status = %s (%s), want %s (%s)", got.Status, got.Reason, tc.status, reason)
+			}
+			got := w.sweep()
+			if got.State != tc.state || got.EndedAt == nil {
+				t.Errorf("record = %s, ended %v, want %s", got.State, got.EndedAt, tc.state)
+			}
+			if len(got.Workers) != 1 || got.Workers[0].SessionID != id || got.Workers[0].State != tc.savedState {
+				t.Errorf("recorded workers = %+v", got.Workers)
+			}
+		})
+	}
+}
+
+func TestADeletedWorkerNothingWasSavedForNeverReadsDone(t *testing.T) {
+	w := newDeletedWorkers(t)
+	id := w.worker("work")
+	w.settle("work", domain.TurnStateCompleted, "")
+	w.archive(id)
+	w.remove(id)
+	w.settle("goal", domain.TurnStateCompleted, "")
+	for _, step := range []string{"not listed", "listed after the delete"} {
+		if got := w.status(); got.Status != taskStatusRunning || !strings.Contains(got.Reason, string(id)+" (could not be read: ") {
+			t.Errorf("%s: status = %s (%s)", step, got.Status, got.Reason)
+		}
+		if got := w.sweep(); got.State != domain.SwarmOpen {
+			t.Errorf("%s: record = %s", step, got.State)
+		}
+	}
+}
+
+func TestADeletedWorkerLeavesTheOthersHoldingTheGoal(t *testing.T) {
+	w := newDeletedWorkers(t)
+	gone, busy := w.worker("work"), w.worker("more")
+	w.sweep()
+	w.settle("work", domain.TurnStateCompleted, "")
+	w.archive(gone)
+	w.remove(gone)
+	w.settle("goal", domain.TurnStateCompleted, "")
+	if got := w.status(); got.Status != taskStatusRunning || !strings.HasSuffix(got.Reason, "still working: "+string(busy)+" (running)") {
+		t.Errorf("status beside a busy worker = %s (%s)", got.Status, got.Reason)
+	}
+	if got := w.sweep(); got.State != domain.SwarmOpen {
+		t.Errorf("record beside a busy worker = %s", got.State)
+	}
+}
+
+// Deleting a worker deletes its reports, and the orchestrator may do that in the
+// very turn that takes the last one: that turn is still the goal's.
+func TestADeletedWorkersReportIsStillFollowed(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		clientID func(reportsvc.PreparedBatch) string
+		text     func(reportsvc.PreparedBatch) string
+	}{
+		{"on its own", reportsvc.PreparedBatch.IdempotencyKey, reportsvc.PreparedBatch.Render},
+		{"with other events", func(reportsvc.PreparedBatch) string { return "delivery:both" }, reportsvc.PreparedBatch.Render},
+		{"with a user's message", func(reportsvc.PreparedBatch) string { return "typed" }, func(b reportsvc.PreparedBatch) string { return b.AppendToUserMessage("and this") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			w := newDeletedWorkers(t)
+			id := w.worker("work")
+			w.settle("work", domain.TurnStateCompleted, "")
+			w.settle("goal", domain.TurnStateCompleted, "")
+			rec := domain.ReportRecord{
+				ID: "rpt", SessionID: id, ProjectID: "repo", State: domain.ReportCheckpoint, Note: "built it",
+				CreatedAt: w.tick(), DeliveryState: domain.ReportPending, AvailableAt: w.now, RepeatCount: 1,
+			}
+			_, err := w.store.CreateReport(ctx, rec)
+			w.must(err)
+			claimed, err := w.store.ClaimPendingReportBatch(ctx, rec.Lane(), "token", w.tick())
+			w.must(err)
+			batch := reportsvc.PreparedBatch{ProjectID: "repo", Token: "token", Reports: claimed}
+			queueTaskMessage(t, w.store, w.boss, w.goalIn, domain.ConversationMessage{
+				ID: "message-answer", ClientMessageID: tc.clientID(batch), Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: tc.text(batch),
+			}, "answer", "", w.tick())
+			w.must(w.store.MarkTurnDispatching(ctx, "answer"))
+			w.must(w.store.BindTurnToProvider(ctx, "answer", "provider-answer", w.tick()))
+			_, err = w.store.AcknowledgeReportBatch(ctx, "repo", "token", w.tick(), "answer")
+			w.must(err)
+
+			answering := func(step string) {
+				t.Helper()
+				if got := w.status(); got.Status != taskStatusRunning || got.Reason != "the orchestrator is answering its workers' reports" {
+					t.Errorf("%s: status = %s (%s)", step, got.Status, got.Reason)
+				}
+				if got := w.sweep(); got.State != domain.SwarmOpen {
+					t.Errorf("%s: record = %s", step, got.State)
+				}
+			}
+			answering("before the delete")
+			w.archive(id)
+			w.remove(id)
+			answering("after the delete")
+
+			w.must(w.store.SettleAssistantMessage(ctx, w.goalIn.ID, "reply", "provider-answer", "all merged", "reply", w.tick()))
+			w.settle("answer", domain.TurnStateCompleted, "")
+			if got := w.status(); got.Status != taskStatusDone {
+				t.Errorf("once answered: status = %s (%s)", got.Status, got.Reason)
+			}
+			if got := w.sweep(); got.State != domain.SwarmDone || got.Result != "all merged" {
+				t.Errorf("once answered: record = %s with result %q", got.State, got.Result)
+			}
+		})
+	}
+}
+
+// The record reads its goal through the routes, and a goal with a deleted worker
+// reads the record back: neither the sweep nor the copy taken before a delete may
+// wait for itself or start another reading.
+func TestARecordReadInsideItsOwnReadingReturns(t *testing.T) {
+	w := newDeletedWorkers(t)
+	first, second := w.worker("work"), w.worker("more")
+	w.sweep()
+	for _, id := range []domain.SessionID{first, second} {
+		w.settle(map[domain.SessionID]string{first: "work", second: "more"}[id], domain.TurnStateCompleted, "")
+		w.archive(id)
+	}
+	w.remove(first)
+	w.settle("goal", domain.TurnStateCompleted, "")
+
+	inside := func(step string, act func()) {
+		t.Helper()
+		w.lookups, w.reads.goals = 0, 0
+		act()
+		if w.lookups == 0 || w.reads.goals == 0 || w.reads.goals > 2 {
+			t.Errorf("%s: %d goal readings, %d lookups", step, w.reads.goals, w.lookups)
+		}
+	}
+	// The copy holds the record's write turn while it reads the goal, and saves
+	// nothing if that takes longer than its limit.
+	inside("the copy before a delete", func() { w.remove(second) })
+	var got domain.Swarm
+	inside("two sweeps", func() { got = w.sweep() })
+	if got.State != domain.SwarmDone || slices.ContainsFunc(got.Workers, func(worker domain.SwarmWorker) bool { return worker.State != domain.SwarmWorkerFinished }) {
+		t.Errorf("record = %s %+v", got.State, got.Workers)
+	}
+}

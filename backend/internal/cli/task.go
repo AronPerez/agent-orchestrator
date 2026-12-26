@@ -1514,7 +1514,7 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	}
 	// An orchestrator task is only as finished as the workers its turn started.
 	if id.turn != "" && (len(eval.spawned) > 0 || eval.queue != taskQueue{}) && (res.Status == taskStatusRunning || res.Status == taskStatusDone) {
-		res = c.foldTaskWorkers(ctx, res, eval.spawned, eval.spawnedNow, eval.queue)
+		res = c.foldTaskWorkers(ctx, sess.ProjectID, res, eval.spawned, eval.spawnedNow, eval.queue)
 	}
 	if res.Status == taskStatusDone && pending != "" {
 		res.Status, res.Reason = taskStatusRunning, pending
@@ -1587,7 +1587,7 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 		if !got.RecordsDeliveredTurn {
 			return eval, "", "", false, nil
 		}
-		reports = got.Reports
+		reports = slices.Concat(got.Reports, c.deletedReports(ctx, conv, eval.spawned, got.Reports))
 		for _, r := range reports {
 			if r.DeliveryState != "acknowledged" || r.DeliveredTurnID == "" {
 				continue
@@ -1764,8 +1764,9 @@ type taskStoppedWorker struct {
 }
 
 // readTaskWorkers reads each worker at its latest turn. Failures of workers
-// from superseded attempts are left out.
-func (c *commandContext) readTaskWorkers(ctx context.Context, workers, current []string) taskWorkerPass {
+// from superseded attempts are left out. A deleted worker counts as the goal's
+// record last read it.
+func (c *commandContext) readTaskWorkers(ctx context.Context, project string, workers, current []string) taskWorkerPass {
 	var pass taskWorkerPass
 	for _, worker := range workers {
 		obs := c.observeTask(ctx, taskID{session: worker, latest: true})
@@ -1773,6 +1774,11 @@ func (c *commandContext) readTaskWorkers(ctx context.Context, workers, current [
 		if obs.readFailed && refusedByGrant(w.cause) {
 			pass.refusal = fmt.Errorf("read worker %s: %w", worker, w.cause)
 			return pass
+		}
+		if obs.readFailed {
+			if kept, ok := c.deletedWorker(ctx, project, worker, w.cause); ok {
+				obs, w = taskObservation{}, kept
+			}
 		}
 		if obs.readFailed {
 			// An unread worker may still be working, whichever attempt started
@@ -1816,13 +1822,13 @@ func (c *commandContext) readTaskWorkers(ctx context.Context, workers, current [
 // Workers that existed before the task started are not tracked, since nothing
 // records which of them the orchestrator messaged for it. A queued task with no
 // worker yet counts as one still working.
-func (c *commandContext) foldTaskWorkers(ctx context.Context, res taskResult, workers, current []string, queue taskQueue) taskResult {
-	pass := c.readTaskWorkers(ctx, workers, current)
+func (c *commandContext) foldTaskWorkers(ctx context.Context, project string, res taskResult, workers, current []string, queue taskQueue) taskResult {
+	pass := c.readTaskWorkers(ctx, project, workers, current)
 	turnDone := res.Status == taskStatusDone
 	if turnDone && queue == (taskQueue{}) && pass.refusal == nil && len(pass.needs) == 0 && len(pass.failed) == 0 && len(pass.active) == 0 {
 		// Everything looked finished: confirm with a second pass, judged by
 		// the same rules (needs input, current-attempt failure, still working).
-		pass = c.readTaskWorkers(ctx, workers, current)
+		pass = c.readTaskWorkers(ctx, project, workers, current)
 	}
 	if pass.failReason == "" {
 		pass.failReason = queue.failure
