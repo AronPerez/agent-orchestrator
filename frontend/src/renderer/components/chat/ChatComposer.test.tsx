@@ -3241,6 +3241,35 @@ describe("file mentions", () => {
 /* ---- attachments --------------------------------------------------------- */
 
 describe("attachments", () => {
+	it("attaches files handed to it and answers where each was staged", async () => {
+		const stage = vi.fn(async (files: unknown[]) => files.map((_file, index) => `.ao/attachments/attachment-s${index}.png`));
+		const composerRef = createRef<ChatComposerHandle>();
+		render(<ChatComposer focusRef={composerRef} onSend={vi.fn()} draftSessionId="handed-files" onStageAttachments={stage} />);
+		let staged: (string | undefined)[] | undefined;
+
+		await act(async () => {
+			staged = await composerRef.current?.attach?.([png(), textFile()]);
+		});
+
+		expect(staged).toEqual([".ao/attachments/attachment-s0.png", ".ao/attachments/attachment-s1.png"]);
+		expect(composerRef.current?.isEmpty()).toBe(false);
+	});
+
+	it("takes a handed file too large to inline as a handle to stream", async () => {
+		const stage = vi.fn(async (files: unknown[]) => files.map(() => ".ao/attachments/attachment-big.log"));
+		const composerRef = createRef<ChatComposerHandle>();
+		render(<ChatComposer focusRef={composerRef} onSend={vi.fn()} draftSessionId="handed-large" onStageAttachments={stage} />);
+		const large = new File([new Uint8Array(10 * 1024 * 1024 + 1)], "large.log", { type: "text/plain" });
+		let staged: (string | undefined)[] | undefined;
+
+		await act(async () => {
+			staged = await composerRef.current?.attach?.([large]);
+		});
+
+		expect(staged).toEqual([".ao/attachments/attachment-big.log"]);
+		expect(stage.mock.calls[0]?.[0]).toEqual([expect.objectContaining({ file: large })]);
+	});
+
 	// A control that cannot deliver must not be drawn: the fixture preview has no
 	// worktree to write into.
 	it("offers no attach control when there is nowhere to put the bytes", () => {

@@ -5,8 +5,9 @@ import { swarmEntryKey, useActiveRepeat, useSwarmRecord, useSwarmSessions, type 
 import { LOCAL_HOST, sessionUiKey, type HostId } from "../../lib/hosts";
 import { sessionNavigateTarget } from "../../lib/navigate-to-session";
 import { requestSessionChat } from "../../lib/session-search-reveal";
+import { useUiStore } from "../../stores/ui-store";
 import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
-import { ArrowRight, Bot, ChevronLeft, MessagesSquare } from "../app-icons";
+import { ArrowRight, Bot, ChevronLeft, MessagesSquare, RotateCw } from "../app-icons";
 import { ChatMarkdown } from "../chat/ChatMarkdown";
 import { PageTopbar } from "../PageTopbar";
 import { openSwarmPanel } from "../swarm/openSwarm";
@@ -20,6 +21,7 @@ import { SwarmRecordFiles, SwarmRecordPulls, SwarmSection } from "./SwarmRecordM
 import { SwarmRecordWorkers } from "./SwarmRecordWorkers";
 import { SwarmStandingLabel } from "./SwarmStandingLabel";
 import { useSwarmEscape } from "./useSwarmEscape";
+import { askGoalAgain } from "./useGoalAgain";
 
 export function SwarmRecordView({ swarmId, hostId }: { swarmId: string; hostId?: HostId }) {
 	const { t } = useTranslation();
@@ -27,16 +29,22 @@ export function SwarmRecordView({ swarmId, hostId }: { swarmId: string; hostId?:
 	const navigate = useNavigate();
 	const record = useSwarmRecord(swarmId, hostId);
 
-	// Opened from the list, Back returns to it as it was left.
+	// Opened from a row, Back returns to where that row is, as it was left.
+	const { openedKey, openedFrom, openedSearch } = useSwarmListStore.getState();
+	const opened = openedKey === swarmEntryKey(swarmId, hostId);
+	const from = opened ? openedFrom : "list";
+	const origin = t(from === "home" ? "swarms.home" : from === "search" ? "shell.search" : "swarms.title");
 	const back = () => {
-		const fromList = useSwarmListStore.getState().openedKey === swarmEntryKey(swarmId, hostId);
-		if (fromList && router.history.canGoBack()) router.history.back();
-		else void navigate({ to: "/swarms" });
+		if (!opened || !router.history.canGoBack()) return void navigate({ to: "/swarms" });
+		useSwarmListStore.setState({ returning: true, paletteQuery: from === "search" ? openedSearch : undefined });
+		router.history.back();
+		// Search is not a page: it opens again over the one it was used on.
+		if (from === "search") useUiStore.getState().setCommandPaletteOpen(true);
 	};
 
-	if (record.entry) return <SwarmRecord back={back} entry={record.entry} key={swarmEntryKey(swarmId, hostId)} />;
+	if (record.entry) return <SwarmRecord back={back} entry={record.entry} key={swarmEntryKey(swarmId, hostId)} origin={origin} />;
 	return (
-		<SwarmFrame back={back}>
+		<SwarmFrame back={back} origin={origin}>
 			<EscapeGoesBack back={back} />
 			{record.isPending ? (
 				<div aria-label={t("common.loading")} className="flex flex-col gap-3" role="status">
@@ -65,8 +73,7 @@ function EscapeGoesBack({ back }: { back: () => void }) {
 	return null;
 }
 
-function SwarmFrame({ back, state, children }: { back: () => void; state?: ReactNode; children: ReactNode }) {
-	const { t } = useTranslation();
+function SwarmFrame({ back, origin, state, children }: { back: () => void; origin: string; state?: ReactNode; children: ReactNode }) {
 	const button = useRef<HTMLButtonElement>(null);
 	// The keyboard starts on the way back, unless something already has it.
 	useEffect(() => {
@@ -80,7 +87,7 @@ function SwarmFrame({ back, state, children }: { back: () => void; state?: React
 					<div className="sticky top-0 z-10 flex items-center justify-between gap-3 bg-background py-3 text-xs">
 						<Button className="-ms-2" onClick={back} ref={button} size="sm" variant="quiet">
 							<ChevronLeft aria-hidden="true" className="size-icon-sm" />
-							{t("swarms.title")}
+							{origin}
 						</Button>
 						{state}
 					</div>
@@ -100,11 +107,11 @@ function Asker({ children }: { children?: ReactNode }) {
 	);
 }
 
-function SwarmRecord({ entry, back }: { entry: SwarmEntry; back: () => void }) {
+function SwarmRecord({ entry, back, origin }: { entry: SwarmEntry; back: () => void; origin: string }) {
 	const { swarm, hostId, offline } = entry;
 	const { t, i18n } = useTranslation();
 	const navigate = useNavigate();
-	const { sessionsOf, projectName } = useSwarmSessions();
+	const { sessionsOf, projectName, hasProject } = useSwarmSessions();
 	const sessions = sessionsOf(hostId);
 	const status = useSwarmStatus(swarm, hostId);
 	const [openKey, setOpenKey] = useState<string>();
@@ -161,8 +168,12 @@ function SwarmRecord({ entry, back }: { entry: SwarmEntry; back: () => void }) {
 		openChat(recipientSessionId);
 	};
 
+	// This page's own workers can only be followed in its chat: without one there
+	// is nothing else to open.
+	const viewable = active && (active.id !== swarm.id || sessions.get(active.recipientSessionId)?.mode === "chat") ? active : undefined;
+
 	return (
-		<SwarmFrame back={back} state={<SwarmStandingLabel byYou={stoppedByPerson(swarm)} standing={standing} />}>
+		<SwarmFrame back={back} origin={origin} state={<SwarmStandingLabel byYou={stoppedByPerson(swarm)} standing={standing} />}>
 			<div ref={page}>
 				<p className="mt-3 mb-1.5 flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
 					<span>{project}</span>
@@ -219,10 +230,15 @@ function SwarmRecord({ entry, back }: { entry: SwarmEntry; back: () => void }) {
 						<MessagesSquare aria-hidden="true" className="size-icon-sm" />
 						{t("sessionImport.openChat")}
 					</Button>
-					{active ? (
-						<Button onClick={() => viewActive(active)} size="sm" variant="quiet">
+					{viewable ? (
+						<Button onClick={() => viewActive(viewable)} size="sm" variant="quiet">
 							{t("swarms.viewActive")}
 							<ArrowRight aria-hidden="true" className="size-icon-sm" />
+						</Button>
+					) : !active && swarm.state !== "open" && !offline && hasProject(swarm, hostId) ? (
+						<Button onClick={() => askGoalAgain(entry)} size="sm" variant="quiet">
+							<RotateCw aria-hidden="true" className="size-icon-sm" />
+							{t("swarms.useAgain")}
 						</Button>
 					) : null}
 				</div>

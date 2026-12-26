@@ -52,6 +52,8 @@ import { iconForCommand } from "../lib/command-palette-icons";
 import { pickerArtifacts, rankArtifacts, searchArtifacts, type PickerArtifact } from "../lib/artifact-picker";
 import { readOpenedArtifacts } from "../lib/opened-artifacts";
 import { useAllArtifacts } from "../hooks/useAllArtifacts";
+import { useSwarmListStore } from "./swarms/swarm-list-store";
+import { useSwarmPaletteItems } from "./swarms/useSwarmPaletteItems";
 import { useArtifactsViewStore } from "../stores/artifacts-view-store";
 import { artifactFileIcon } from "./artifact-file-icon";
 import { startProblemReport } from "../lib/report-problem";
@@ -312,6 +314,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 	const viewRef = useRef(view);
 	viewRef.current = view;
 	const closeResetTimerRef = useRef<number | null>(null);
+	const focusReturnTimerRef = useRef<number | null>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
 	useEffect(() => useUiStore.subscribe((state, previous) => {
 		if (state.isCommandPaletteOpen && !previous.isCommandPaletteOpen) returnFocusRef.current = document.activeElement;
@@ -833,6 +836,15 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		return sessionRowsStale ? items.map((item) => ({ ...item, disabled: true })) : items;
 	}, [sessionSearchHits, query, sessionSearchSettled, sessionRowsStale, t, workspaces, remoteWorkspaceQuery.data]);
 
+	const { rows: swarmItems, searchAll: searchAllSwarms } = useSwarmPaletteItems({ enabled: isOpen && view.mode === "root", query });
+	// Back from a swarm's page, the search opens with the words that found it.
+	const seededQuery = useSwarmListStore((state) => state.paletteQuery);
+	useEffect(() => {
+		if (!isOpen || seededQuery === undefined) return;
+		setQuery(seededQuery);
+		useSwarmListStore.setState({ paletteQuery: undefined });
+	}, [isOpen, seededQuery]);
+
 	const groups = useMemo(() => {
 		if (view.mode === "session-actions") {
 			return [{ id: "actions", label: "", items: filterCommands(sessionActionItems, query) }];
@@ -853,7 +865,10 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 			: rootItems;
 		// A message the session-text group already lists is not repeated as a chat row.
 		const settledChatItems = withoutChatHitsCoveredBySessionSearch(chatItems, sessionSearchItems);
-		const commandGroups = displayGroups([...shownRootItems, ...rootContextItems, ...artifactItems, ...settledChatItems], query, t)
+		const listedRootItems = searchAllSwarms
+			? shownRootItems.flatMap((item) => (item.id === "global-artifacts" ? [searchAllSwarms, item] : [item]))
+			: shownRootItems;
+		const commandGroups = displayGroups([...listedRootItems, ...rootContextItems, ...artifactItems, ...settledChatItems], query, t)
 			// Orchestrator V2 shows projects as orchestrators.
 			.map((group) => (orchestrators && group.id === "projects" ? { ...group, label: t("shell.orchestrators") } : group));
 		// Recents are a jumping-off point, so they sit last, capped, and skip
@@ -871,12 +886,15 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		const searchRows = recents
 			? sessionSearchItems.filter((item) => item.action?.kind !== "open-search-result" || !listed.has(item.action.sessionId)).slice(0, PALETTE_RECENTS_LIMIT)
 			: sessionSearchItems;
-		if (searchRows.length === 0) return commandGroups;
-		const searchGroup = { id: "search" as const, label: recents ? t("command.recentSessions") : t("command.sessionText"), items: searchRows };
-		if (recents) return [...commandGroups, searchGroup];
+		// Swarms follow the commands and lead the past sessions; recents of both sit last.
+		const found = [
+			...(swarmItems.length > 0 ? [{ id: "swarms" as const, label: t(query.trim() === "" ? "swarms.recent" : "swarms.title"), items: swarmItems }] : []),
+			...(searchRows.length > 0 ? [{ id: "search" as const, label: recents ? t("command.recentSessions") : t("command.sessionText"), items: searchRows }] : []),
+		];
+		if (recents) return [...commandGroups, ...found];
 		const at = commandGroups.findIndex((group) => isSearchGroup(group.id as CommandItemModel["group"]));
-		return at === -1 ? [...commandGroups, searchGroup] : [...commandGroups.slice(0, at), searchGroup, ...commandGroups.slice(at)];
-	}, [view.mode, rootItems, rootContextItems, artifactItems, currentSession, sessionActionItems, fileSessionItems, menuViewItems, fileItems, contentItems, chatItems, sessionSearchItems, normalizedSessionQuery, query, normalizedFileQuery, orchestrators, t, i18n.resolvedLanguage]);
+		return at === -1 ? [...commandGroups, ...found] : [...commandGroups.slice(0, at), ...found, ...commandGroups.slice(at)];
+	}, [view.mode, rootItems, rootContextItems, artifactItems, currentSession, sessionActionItems, fileSessionItems, menuViewItems, fileItems, contentItems, chatItems, sessionSearchItems, swarmItems, searchAllSwarms, normalizedSessionQuery, query, normalizedFileQuery, orchestrators, t, i18n.resolvedLanguage]);
 
 	const visibleItems = useMemo(() => groups.flatMap((group) => group.items), [groups]);
 	// Rows a search found for an earlier query stay visible while the next one
@@ -931,7 +949,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		// command already moved it somewhere on purpose.
 		const returnTo = returnFocusRef.current;
 		returnFocusRef.current = null;
-		window.setTimeout(() => {
+		focusReturnTimerRef.current = window.setTimeout(() => {
 			const active = document.activeElement;
 			if (returnTo instanceof HTMLElement && returnTo.isConnected && (!active || active === document.body)) returnTo.focus();
 		}, 160);
@@ -983,6 +1001,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 	useEffect(
 		() => () => {
 			if (closeResetTimerRef.current !== null) window.clearTimeout(closeResetTimerRef.current);
+			if (focusReturnTimerRef.current !== null) window.clearTimeout(focusReturnTimerRef.current);
 		},
 		[],
 	);
@@ -1045,6 +1064,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 				case "/artifacts":
 				case "/fleet":
 				case "/backlog":
+				case "/swarms":
 					void navigate({ to: target.to });
 					break;
 				case "/decisions":
@@ -1845,6 +1865,7 @@ function PaletteRow({
 					{formatTimeTerse(item.lastInteractionAt)}
 				</time>
 			) : null}
+			{item.trailing}
 			{pending ? (
 				<Loader2 className="size-icon-sm animate-spin" aria-hidden="true" />
 			) : item.disabled && item.disabledReason ? (

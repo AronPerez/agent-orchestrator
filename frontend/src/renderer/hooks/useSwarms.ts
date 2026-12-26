@@ -30,7 +30,7 @@ const IDLE_POLL_MS = 30_000;
 
 /** Null where the service keeps no swarm list. */
 type HostSwarms = { swarms: Swarm[]; total: number } | null;
-type ReadState = "open" | "done" | "stopped" | "failed";
+type ReadState = "open" | "active" | "done" | "stopped" | "failed";
 
 const listKey = (hostId: HostId | undefined, state: "all" | ReadState, q: string, everything: boolean) =>
 	["swarm-list", hostId ?? LOCAL_HOST, state, q, everything] as const;
@@ -103,6 +103,8 @@ export type SwarmList = {
 	/** How many ended ones match, read or not. */
 	endedTotal: number;
 	isPending: boolean;
+	/** These rows answer an earlier filter or search; the new ones are on their way. */
+	stale: boolean;
 	/** Nothing could be read at all. */
 	failed: boolean;
 	retry: () => void;
@@ -113,11 +115,14 @@ export function useSwarmList({
 	search,
 	everything,
 	projectName,
+	enabled = true,
 }: {
 	filter: SwarmFilter;
 	search: string;
 	everything: boolean;
 	projectName: (swarm: Swarm, hostId: HostId | undefined) => string;
+	/** False reads nothing, for a surface that is not showing. */
+	enabled?: boolean;
 }): SwarmList {
 	const queryClient = useQueryClient();
 	const q = useSettled(search.trim());
@@ -128,7 +133,7 @@ export function useSwarmList({
 	const options = (state: "all" | ReadState, all: boolean, host: { hostId?: HostId; connected: boolean }, wanted: boolean) => ({
 		queryKey: listKey(host.hostId, state, q, all),
 		queryFn: () => readHostSwarms(host.hostId, { state: state === "all" ? undefined : state, q: q || undefined }, all),
-		enabled: wanted && host.connected,
+		enabled: enabled && wanted && host.connected,
 		retry: false,
 		gcTime: KEEP_MS,
 		refetchInterval: ({ state: { data } }: { state: { data?: HostSwarms } }) =>
@@ -182,8 +187,10 @@ export function useSwarmList({
 	const [shown, setShown] = useState(next);
 	if (!isPending && shown !== next) setShown(next);
 
+	const stale = isPending && shown.open.length + shown.ended.length > 0;
 	return {
-		...(isPending && shown.open.length + shown.ended.length > 0 ? shown : next),
+		...(stale ? shown : next),
+		stale,
 		isPending,
 		failed,
 		retry: () => queries.forEach((query) => void query.refetch()),
@@ -227,20 +234,37 @@ export function useSwarmRecord(swarmId: string, hostId: HostId | undefined) {
 
 const goalKey = (goal: string) => recordedGoal(goal).text.trim().toLowerCase().replace(/\s+/g, " ");
 
-/** For an ended swarm, one still open with the same goal in the same project. */
-export function useActiveRepeat({ swarm, hostId, offline }: SwarmEntry): Swarm | undefined {
-	const wanted = !offline && swarm.state !== "open";
-	// The same read as the list of open swarms, so the two share it.
-	const open = useQuery({
-		queryKey: listKey(hostId, "open", "", true),
-		queryFn: () => readHostSwarms(hostId, { state: "open" }, true),
+/**
+ * Finds the swarms still running in a project with the same goal: not ended, or
+ * with a worker still working. `find` looks in the last read, `findNow` reads
+ * again and gives the newest. Reads nothing until it is wanted.
+ */
+export function useRunningRepeats(hostId: HostId | undefined, wanted: boolean) {
+	const running = useQuery({
+		queryKey: listKey(hostId, "active", "", true),
+		queryFn: () => readHostSwarms(hostId, { state: "active" }, true),
 		enabled: wanted,
 		retry: false,
 		gcTime: KEEP_MS,
 		refetchInterval: IDLE_POLL_MS,
 	});
-	const goal = goalKey(swarm.goal);
-	return wanted ? open.data?.swarms.find((other) => other.state === "open" && other.projectId === swarm.projectId && goalKey(other.goal) === goal) : undefined;
+	const matches = (read: HostSwarms | undefined, projectId: string, goal: string) => {
+		const key = goalKey(goal);
+		return read?.swarms.filter((other) => isLiveSwarm(other) && other.projectId === projectId && goalKey(other.goal) === key) ?? [];
+	};
+	return {
+		find: (projectId: string, goal: string) => (wanted ? matches(running.data, projectId, goal) : []),
+		findNow: async (projectId: string, goal: string): Promise<Swarm | undefined> => matches((await running.refetch()).data, projectId, goal)[0],
+	};
+}
+
+/**
+ * For an ended swarm, one still running with the same goal in the same project:
+ * another one first, else itself while a worker of its own still works.
+ */
+export function useActiveRepeat({ swarm, hostId, offline }: SwarmEntry): Swarm | undefined {
+	const running = useRunningRepeats(hostId, !offline && swarm.state !== "open").find(swarm.projectId, swarm.goal);
+	return running.find((other) => other.id !== swarm.id) ?? running[0];
 }
 
 /** Each computer's sessions and project names, for what a record only names by id. */
@@ -268,6 +292,7 @@ export function useSwarmSessions() {
 			sessionsOf: (hostId: HostId | undefined) => sessions.get(hostId ?? LOCAL_HOST) ?? none,
 			/** A removed project has only its id left. */
 			projectName: (swarm: Swarm, hostId: HostId | undefined) => projects.get(sessionUiKey(swarm.projectId, hostId)) ?? swarm.projectId,
+			hasProject: (swarm: Swarm, hostId: HostId | undefined) => projects.has(sessionUiKey(swarm.projectId, hostId)),
 		};
 	}, [local, remote]);
 }

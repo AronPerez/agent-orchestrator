@@ -1,18 +1,14 @@
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { useLayoutEffect, useRef, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { swarmEntryKey, useSwarmList, useSwarmSessions, type SwarmEntry, type SwarmFilter } from "../../hooks/useSwarms";
-import { ChevronRight, Users } from "../app-icons";
+import { Users } from "../app-icons";
 import { PageTopbar } from "../PageTopbar";
 import { ToolbarSearch } from "../PageToolbar";
-import { useSwarmStatuses } from "../swarm/useSwarmRecords";
 import { Button } from "../ui/button";
-import { Pressable } from "../ui/pressable";
 import { Skeleton } from "../ui/skeleton";
-import { swarmGoalText, swarmLead, swarmRowTime, swarmStanding, type SwarmStanding } from "./swarm-history";
 import { useSwarmListStore } from "./swarm-list-store";
-import { swarmQuestionText } from "./swarm-question";
-import { SwarmStandingLabel } from "./SwarmStandingLabel";
+import { focusSwarmRow, moveBetweenSwarmRows, openSwarmRecord, SwarmRow, useSwarmRows, type SwarmRowData } from "./SwarmRows";
 import { useSwarmEscape } from "./useSwarmEscape";
 
 const FILTERS = [
@@ -27,49 +23,29 @@ const FILTERS = [
 const WAITING_SHOWN = 6;
 const PAST_SHOWN = 12;
 
-type Row = { entry: SwarmEntry; standing: SwarmStanding; question?: string };
-
 export function SwarmsView() {
 	const { t } = useTranslation();
 	const router = useRouter();
 	const navigate = useNavigate();
 	const { filter, search, allPast, allWaiting } = useSwarmListStore();
-	const { sessionsOf, projectName } = useSwarmSessions();
+	const { projectName } = useSwarmSessions();
 	const list = useSwarmList({ filter, search, everything: allPast, projectName });
-	const answering = list.open.filter((entry) => !entry.offline);
-	const statuses = useSwarmStatuses(answering, sessionsOf);
+	const { waiting, running, past } = useSwarmRows(list);
 	const scroller = useRef<HTMLDivElement>(null);
 	const restored = useRef(false);
 
-	const openRows: Row[] = list.open.map((entry) => {
-		const status = statuses[answering.indexOf(entry)];
-		const standing = swarmStanding(entry.swarm, status?.state, entry.offline);
-		const asked = status?.questions[0];
-		const question =
-			standing !== "needsYou"
-				? undefined
-				: asked
-					? swarmQuestionText(asked, sessionsOf(entry.hostId).get(asked.sessionId)?.provider)
-					: status?.calls[0]?.title;
-		return { entry, standing, question };
-	});
-	const waiting = openRows.filter((row) => row.standing === "needsYou");
-	const running = openRows.filter((row) => row.standing !== "needsYou");
-	const past: Row[] = list.ended.map((entry) => ({ entry, standing: swarmStanding(entry.swarm, undefined, entry.offline) }));
-
 	const shownWaiting = allWaiting ? waiting : waiting.slice(0, WAITING_SHOWN);
 	const shownPast = allPast ? past : past.slice(0, PAST_SHOWN);
-	const empty = openRows.length === 0 && past.length === 0;
+	const empty = waiting.length + running.length + past.length === 0;
 
 	// Coming back from a swarm's page returns to the same place and row.
 	useLayoutEffect(() => {
 		if (restored.current || empty) return;
 		restored.current = true;
-		const { scrollTop, openedKey } = useSwarmListStore.getState();
-		if (!openedKey || !scroller.current) return;
+		const { scrollTop, openedKey, openedFrom } = useSwarmListStore.getState();
+		if (openedFrom !== "list" || !openedKey || !scroller.current) return;
 		scroller.current.scrollTop = scrollTop;
-		const row = [...scroller.current.querySelectorAll<HTMLElement>("[data-swarm]")].find((node) => node.dataset.swarm === openedKey);
-		row?.focus({ preventScroll: true });
+		focusSwarmRow(scroller.current, openedKey);
 		useSwarmListStore.setState({ openedKey: undefined });
 	}, [empty]);
 
@@ -77,28 +53,14 @@ export function SwarmsView() {
 		if (router.history.canGoBack()) router.history.back();
 	});
 
-	const openSwarm = ({ swarm, hostId }: SwarmEntry) => {
-		useSwarmListStore.setState({ openedKey: swarmEntryKey(swarm.id, hostId), scrollTop: scroller.current?.scrollTop ?? 0 });
-		void navigate({ to: "/swarms/$swarmId", params: { swarmId: swarm.id }, search: hostId ? { host: hostId } : {} });
-	};
+	const openSwarm = (entry: SwarmEntry) => openSwarmRecord(navigate, entry, "list", scroller.current?.scrollTop);
 
-	const moveBetweenRows = (event: KeyboardEvent<HTMLDivElement>) => {
-		const rows = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-swarm]")];
-		const at = rows.indexOf(event.target as HTMLElement);
-		if (at < 0) return;
-		const to =
-			event.key === "ArrowDown" ? at + 1 : event.key === "ArrowUp" ? at - 1 : event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : undefined;
-		if (to === undefined) return;
-		event.preventDefault();
-		rows[Math.max(0, Math.min(rows.length - 1, to))]?.focus();
-	};
-
-	const group = (title: string, rows: Row[], more?: { label: string; show: () => void }) =>
+	const group = (title: string, rows: SwarmRowData[], more?: { label: string; show: () => void }) =>
 		rows.length > 0 ? (
 			<section aria-label={title} className="my-4.5">
 				<h3 className="px-2 pb-1.5 text-xs font-medium text-muted-foreground @max-[40rem]:px-1.5">{title}</h3>
 				{rows.map((row) => (
-					<SwarmRow key={swarmEntryKey(row.entry.swarm.id, row.entry.hostId)} project={projectName(row.entry.swarm, row.entry.hostId)} row={row} onOpen={openSwarm} />
+					<SwarmRow key={swarmEntryKey(row.entry.swarm.id, row.entry.hostId)} onOpen={openSwarm} row={row} />
 				))}
 				{more ? (
 					<Button className="mt-1" onClick={more.show} size="sm" variant="secondary">
@@ -111,7 +73,7 @@ export function SwarmsView() {
 	return (
 		<div className="flex min-h-0 flex-1 flex-col bg-background">
 			<PageTopbar />
-			<div className="@container min-h-0 flex-1 overflow-y-auto" onKeyDown={moveBetweenRows} ref={scroller}>
+			<div className="@container min-h-0 flex-1 overflow-y-auto" onKeyDown={moveBetweenSwarmRows} ref={scroller}>
 				<div className="mx-auto w-full max-w-191 px-6 py-7.5 @max-[40rem]:px-3 @max-[40rem]:py-4">
 					<div className="flex flex-wrap items-center justify-between gap-3">
 						<h1 className="text-subtitle font-medium text-foreground">{t("swarms.title")}</h1>
@@ -197,28 +159,5 @@ export function SwarmsView() {
 				</div>
 			</div>
 		</div>
-	);
-}
-
-function SwarmRow({ row, project, onOpen }: { row: Row; project: string; onOpen: (entry: SwarmEntry) => void }) {
-	const { t, i18n } = useTranslation();
-	const { swarm, hostId } = row.entry;
-	const meta = [project, swarmRowTime(swarm.requestedAt, new Date(), i18n.language, t), swarmLead(swarm, row.question, t)].filter(Boolean).join(" · ");
-	return (
-		<Pressable
-			className="flex w-full items-center gap-x-3 rounded-(--radius-control) px-2 py-2.5 text-start hover:bg-interactive-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @max-[40rem]:flex-wrap @max-[40rem]:px-1.5 @max-[40rem]:py-3"
-			data-swarm={swarmEntryKey(swarm.id, hostId)}
-			onClick={() => onOpen(row.entry)}
-		>
-			{/* Narrow, the goal takes the first line, and what follows it shares the second with the state. */}
-			<span className="min-w-0 flex-1 @max-[40rem]:contents">
-				<span className="line-clamp-2 text-sm font-medium break-words text-foreground @max-[40rem]:basis-full">{swarmGoalText(swarm)}</span>
-				<span className="mt-0.75 block min-w-0 truncate text-xs text-muted-foreground @max-[40rem]:flex-1">{meta}</span>
-			</span>
-			<span className="shrink-0">
-				<SwarmStandingLabel standing={row.standing} />
-			</span>
-			<ChevronRight aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground @max-[40rem]:hidden" />
-		</Pressable>
 	);
 }

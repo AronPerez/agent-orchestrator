@@ -13,7 +13,7 @@ import { sessionNavigateTarget } from "../../lib/navigate-to-session";
 import { useUiStore } from "../../stores/ui-store";
 import { findProjectOrchestrator } from "../../types/workspace";
 import type { ChatComposerHandle } from "../chat/ChatComposer";
-import { attachmentURL, labelInlineImages } from "../chat/messageAttachments";
+import { attachmentURL, labelInlineImages, withAttachmentReferences } from "../chat/messageAttachments";
 import { UnsentMessageStrip } from "../chat/UnsentMessageStrip";
 import { StartSwarmMenuItem } from "./StartSwarmMenuItem";
 import type { SwarmBox, SwarmCardView } from "./SwarmBoxContext";
@@ -40,7 +40,7 @@ function shownGoal(request: SwarmRequest): string {
 }
 
 /** One message box's swarm: its Swarm mode, the send, and what is known of it. */
-export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId, composerRef, draftScope, heldAttachments, stagedFrom, preparing, paused, latestSequence, defaultAgent }: {
+export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId, composerRef, draftScope, heldAttachments, stagedFrom, preparing, paused, latestSequence, defaultAgent, holds }: {
 	/** By swarmKey. */
 	requestKey: string;
 	/** The chat asking; absent on New task. */
@@ -63,6 +63,8 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	latestSequence?: number;
 	/** The agent a new worker row starts with. */
 	defaultAgent?: string;
+	/** Given the goal about to be sent, true keeps it in the box and sends nothing. */
+	holds?: (goal: string) => boolean | Promise<boolean>;
 }) {
 	const { t } = useTranslation();
 	const navigate = useNavigate();
@@ -125,6 +127,9 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		}
 		const draft = readChatSessionDraft(draftScope).composer;
 		if (!draft.text.trim()) return;
+		const held = holds?.(withAttachmentReferences(draft.text, draft.attachments.map((attachment) => attachment.path)));
+		// Only a check that has to read is waited for.
+		if (held === true || (held && (await held))) return;
 		endSuggestions(draftId);
 		setError(undefined);
 		const staged = draft.attachments.filter(({ path }) => path);
