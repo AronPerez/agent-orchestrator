@@ -23,6 +23,20 @@ async function flushPostPaint(): Promise<void> {
 	});
 }
 
+/** Types and returns before the next frame, so the editor has not reported the text to its owner yet. */
+export function typeBeforePaintInLexicalEditor(field: HTMLElement, text: string): void {
+	const editor = lexicalEditor(field);
+	act(() => {
+		field.focus();
+		editor.update(() => $getRoot().selectEnd(), { discrete: true });
+		for (const character of text) {
+			editor.dispatchCommand(CONTROLLED_TEXT_INSERTION_COMMAND, character);
+		}
+		// Applies the text now, as the browser has by the time of the next event.
+		editor.update(() => {}, { discrete: true });
+	});
+}
+
 /** JSDOM does not perform native contenteditable insertion, so drive Lexical directly. */
 export async function typeInLexicalEditor(field: HTMLElement, text: string): Promise<void> {
 	const editor = lexicalEditor(field);
