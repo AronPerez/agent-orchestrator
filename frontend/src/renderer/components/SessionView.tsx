@@ -2,9 +2,9 @@ import { WorkerLabelContext } from "./WorkerLabelContext";
 import type { CloudErrorCopy } from "../lib/cloud-error-copy";
 import { apiErrorException } from "../lib/api-error-exception";
 import { clearQuickDetailsEntry, quickDetailsEntryPending } from "../lib/quick-details-entry";
+import { beginTerminalTypeAhead, cancelUnboundTerminalTypeAhead } from "../lib/terminal-type-ahead";
 import { DeviceRevealWatcher } from "./DeviceRevealWatcher";
 import { CloudDesktopRevealWatcher } from "./CloudDesktopRevealWatcher";
-import { useDevicesEnabled } from "../lib/devices-enabled";
 import { getApiBaseUrl } from "../lib/api-client";
 import { baseUrlForHost } from "../lib/host-clients";
 import { artifactAtPath } from "../../../../packages/shared/artifacts/deliverables";
@@ -92,14 +92,14 @@ import { useCloudOpening } from "../lib/cloud-opening";
 import { ReviewerChatSurface } from "./chat/ReviewerChatSurface";
 import { CloudReviewerChatSurface } from "./chat/CloudReviewerChatSurface";
 import { SessionInspectorRail, initialInspectorSize, inspectorSizing, sizingGeometryEqual, INSPECTOR_SPRING_MS, type InspectorSizing } from "./SessionInspectorRail";
-import { SessionFileExplorer } from "./SessionFileExplorer";
+import { SessionFiles } from "./SessionFiles";
 import { SwarmFullView, SwarmPanel } from "./swarm/SwarmPanel";
 import { useChatSwarm } from "./swarm/useSwarmRecords";
 import { useOpenSwarmPanelOnFirstWorker, viewSwarmResult } from "./swarm/openSwarm";
 import { swarmAnswer } from "./swarm/swarm-record";
 import { CloudSuggestionSessionBanner } from "./cloud-suggestions/CloudSuggestionSessionBanner";
 import { FilesTopbarHostContext } from "./files-topbar-host";
-import { CloudFileContentPane, CloudWorkspaceDiff } from "./CloudWorkspaceDiff";
+import { CloudFileContentPane } from "./CloudWorkspaceDiff";
 import { CloudSessionStartupError } from "./CloudSessionStartupError";
 import { FreeCloudUsedDock, useFreeCloudUsedSession } from "./FreeCloud";
 import { planHoldsOpenWake } from "../lib/cloud-plan-pause";
@@ -229,7 +229,7 @@ import { isMacPlatform } from "../lib/platform";
 import { useShell } from "../lib/shell-context";
 import { cn } from "../lib/utils";
 import { usesPreviewWorkspaceData } from "../lib/preview-mode";
-import { canArchiveWorkerSession, isOrchestratorSession, isWorkerTarget, isScratchpadWorkspace, resolveNextNavigationAfterSessionKill, sessionAgentExited, sessionIsActive, sessionWorkspaceReady, STANDALONE_WORKSPACE_ID, type SessionArtifact, type WorkspaceSummary } from "../types/workspace";
+import { canArchiveWorkerSession, isOrchestratorSession, isWorkerTarget, isScratchpadWorkspace, resolveNextNavigationAfterSessionKill, sessionAgentExited, sessionIsActive, STANDALONE_WORKSPACE_ID, type SessionArtifact, type WorkspaceSummary } from "../types/workspace";
 import { terminalTargetBelongsToSession, type TerminalTarget } from "../types/terminal";
 import { useCloudSessionPresence } from "../hooks/useCloudSessionPresence";
 import { CloudSessionNotificationReader } from "./CloudSessionNotificationReader";
@@ -972,6 +972,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			try {
 				await resumeAgentOnOpen(id, hostId);
 			} catch (error) {
+				if (apiErrorCode(error) === "AGENT_NOT_EXITED") return;
 				if (!resumeMayRecover(error)) throw error;
 				await new Promise((resolve) => setTimeout(resolve, 3_000));
 				if (openedSession.current !== opening) throw error;
@@ -1449,8 +1450,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	// Split panes are a Developer mode preview; off, no split is shown and
 	// turning it off mid-split puts every tab back in the strip.
 	const splitPanes = useSplitPanesEnabled();
-	// Devices are a Developer mode preview: off, no Device tab opens on its own.
-	const devicesEnabled = useDevicesEnabled();
 	// Tabs can be shown together: they merge into one group tab in the strip and
 	// the screen splits into one pane per member, where any pane can split
 	// again. Every view stays mounted where it is and is only placed into its
@@ -1560,7 +1559,9 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	// session's worktree (the project id is only the fallback when the session's
 	// workspace can no longer be resolved).
 	const openShellTab = useCallback((agent?: string) => {
+		beginTerminalTypeAhead();
 		const shell = openShellTerminal.open({ projectId: session?.workspaceId, sessionId, cloud: session?.cloud, agent });
+		cancelUnboundTerminalTypeAhead();
 		if (!shell) return;
 		deactivatePRTab(uiSessionId);
 		setFileTabsBySession((current) => ({
@@ -2268,7 +2269,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	// An agent's `ao device open` reveals the Device tab, as `ao preview` reveals
 	// Browser: a lease opened while this session is on screen opens the tab once;
 	// entering a session that already holds one does not.
-	const deviceAvailable = devicesEnabled && Boolean(session) && !session?.cloud && !hostId && !isOrchestrator;
+	const deviceAvailable = Boolean(session) && !session?.cloud && !hostId && !isOrchestrator;
 	// A maximized Files or Browser would cover the revealed tab, so both go back
 	// to the inspector first, as opening an artifact does.
 	const revealDevice = useCallback(() => {
@@ -2730,8 +2731,13 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		setTerminalTarget({ generation: shell.createdAt, kind: "shell", handleId: key, sessionId, title: shell.title });
 		return key;
 	};
-	useSessionShortcut("split-shell-terminal", () => splitNewTerminalRef.current("right"), splitPanes && Boolean(session) && !isOrchestrator);
-	useSessionShortcut("split-shell-terminal-down", () => splitNewTerminalRef.current("bottom"), splitPanes && Boolean(session) && !isOrchestrator);
+	const splitNewTerminalFromShortcut = (side: SplitSide) => {
+		beginTerminalTypeAhead();
+		splitNewTerminalRef.current(side);
+		cancelUnboundTerminalTypeAhead();
+	};
+	useSessionShortcut("split-shell-terminal", () => splitNewTerminalFromShortcut("right"), splitPanes && Boolean(session) && !isOrchestrator);
+	useSessionShortcut("split-shell-terminal-down", () => splitNewTerminalFromShortcut("bottom"), splitPanes && Boolean(session) && !isOrchestrator);
 
 	const cloudSplitEnabled = Boolean(session?.cloud && cloudCreator && splitPanes && !isOrchestrator && !hostId);
 	const cloudSplitVisible = mainViewVisible && !browserPopOutMounted && !workspaceCovered;
@@ -3508,10 +3514,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		transitionInspectorView("subagents");
 		setInspectorOpenForSession(uiSessionId, true);
 	}, [setInspectorOpenForSession, transitionInspectorView, uiSessionId]);
-	const reportSubagentsAvailable = useCallback(
-		(available: boolean) => useUiStore.getState().setSubagentsAvailable(uiSessionId, available),
-		[uiSessionId],
-	);
 
 	const revealBrowserPanel = useCallback(() => {
 		setBrowserContentRevealed(uiSessionId, true);
@@ -3680,7 +3682,8 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	useEffect(() => {
 		if (floatingDetailsSession && (canDockQuickDetails || !quickDetailsShown || !floatingDetailsOpen)) setFloatingDetailsSession(undefined);
 	}, [canDockQuickDetails, floatingDetailsOpen, floatingDetailsSession, quickDetailsShown]);
-	const isQuickDetailsVisible = quickDetailsShown && (canDockQuickDetails || floatingDetailsOpen) && Boolean(session) && !quickDetailsEntering;
+	const quickDetailsOffered = Boolean(session) && !session?.cloudOrigin;
+	const isQuickDetailsVisible = quickDetailsOffered && quickDetailsShown && (canDockQuickDetails || floatingDetailsOpen) && !quickDetailsEntering;
 
 	const handleToggleQuickDetails = useCallback(() => {
 		if (canDockQuickDetails) toggleQuickDetails(uiSessionId, { closeInspector: true });
@@ -3853,8 +3856,11 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 				return;
 			}
 			const shell = shellTerminals[shellTerminals.length - 1];
+			if (!shell && !isOrchestrator) {
+				addShellTerminal();
+				return;
+			}
 			if (shell) selectShellTerminal(shell.handleId);
-			else if (!isOrchestrator) addShellTerminal();
 			focusAfterPaint(".xterm-helper-textarea");
 		},
 		hasInspector,
@@ -4021,7 +4027,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 						<div className="relative flex min-h-0 flex-1 flex-col overflow-hidden" data-slot="session-panel-body">
 						{session ? <MoveBanner session={session} /> : null}
 						{session?.cloudOrigin && sessionIsActive(session) ? (
-							<BannerRow icon={<CloudMark />} title={t(session.cloudOrigin.walled ? "session.cloudOrigin.walled" : "session.cloudOrigin.full", { project: session.cloudOrigin.projectName })}>
+							<BannerRow icon={<CloudMark />} title={t(session.cloudOrigin.walled ? "session.cloudOrigin.walled" : "remote.cloudAgents.full")} detail={t("session.cloudOrigin.startedBy", { name: session.cloudOrigin.name, project: session.cloudOrigin.projectName })}>
 								<Button size="sm" variant="secondary" onClick={() => terminateSession.mutate(session)}>{t("remote.stopSession")}</Button>
 							</BannerRow>
 						) : null}
@@ -4115,7 +4121,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 									onOpenLinkInBrowser={browserView.openLink}
 									subagentContainer={subagentContainer}
 									onRevealSubagents={revealSubagentsPanel}
-									onSubagentsAvailableChange={reportSubagentsAvailable}
 								/>
 								</>
 							) : null}
@@ -4418,7 +4423,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 						onPanelVisibleChange={handleInspectorPanelVisibleChange}
 						onRestoreSessionLayout={resetInspectorWorkspaceResize}
 						renderQuickDetails={
-							session ? (inspectorOpen: boolean) => (
+							session && quickDetailsOffered ? (inspectorOpen: boolean) => (
 								<SessionQuickDetailsFloatingPanel
 									embedded
 									inspectorOpen={inspectorOpen}
@@ -4476,25 +4481,19 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 							browserPoppedOut={browserPoppedOut}
 							filesView={
 								inspectorView === "files" && session ? (
-									session.cloud ? (
-										<CloudWorkspaceDiff annotation={fileAnnotation} onOpenFile={openCenterFile} onSplitChange={setFilesSplit} onToggleMaximized={handleToggleFilesPopOut} session={session} split={filesSplit} />
-									) : (
-										<SessionFileExplorer
-											hostId={hostId}
-											onOpenFile={openCenterFile}
-											onSplitChange={setFilesSplit}
-											onToggleMaximized={handleToggleFilesPopOut}
-											checkedOutBranch={session.branch}
-											projectKind={filesKind}
-											session={session}
-											sessionId={session.id}
-											split={filesSplit}
-											workspacePending={!sessionWorkspaceReady(session)}
-											threadRequest={shownThreadRequest}
-											onThreadRequestHandled={handleThreadRequestHandled}
-											onThreadRequestMissed={handleThreadRequestMissed}
-										/>
-									)
+									<SessionFiles
+										annotation={fileAnnotation}
+										hostId={hostId}
+										onOpenFile={openCenterFile}
+										onSplitChange={setFilesSplit}
+										onToggleMaximized={handleToggleFilesPopOut}
+										projectKind={filesKind}
+										session={session}
+										split={filesSplit}
+										threadRequest={shownThreadRequest}
+										onThreadRequestHandled={handleThreadRequestHandled}
+										onThreadRequestMissed={handleThreadRequestMissed}
+									/>
 								) : null
 							}
 							artifactRequest={artifactRequestsBySession[uiSessionId] ?? null}
@@ -4517,7 +4516,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 				) : null}
 			</div>
 			<PageTopbarTrailingAction>
-				{hasInspector && session ? (
+				{quickDetailsOffered ? (
 					<QuickDetailsTriggerSlot
 						uiSessionId={uiSessionId}
 						isOpen={isQuickDetailsVisible}
@@ -4630,26 +4629,20 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 				? createPortal(
 						<SessionFilesPopOut onClose={() => handleToggleFilesPopOut(false)}>{(topbarHost) =>
 							<FilesTopbarHostContext.Provider value={topbarHost}>
-								{session.cloud ? (
-									<CloudWorkspaceDiff annotation={fileAnnotation} isMaximized onOpenFile={openCenterFile} onSplitChange={setFilesSplit} onToggleMaximized={handleToggleFilesPopOut} session={session} split={filesSplit} />
-								) : (
-									<SessionFileExplorer
- onOpenFile={openCenterFile}
-										hostId={hostId}
-										isMaximized
-										onSplitChange={setFilesSplit}
-										onToggleMaximized={handleToggleFilesPopOut}
-										checkedOutBranch={session.branch}
-										projectKind={filesKind}
-										session={session}
-										sessionId={session.id}
-										split={filesSplit}
-										workspacePending={!sessionWorkspaceReady(session)}
-										threadRequest={shownThreadRequest}
-										onThreadRequestHandled={handleThreadRequestHandled}
-										onThreadRequestMissed={handleThreadRequestMissed}
-									/>
-								)}
+								<SessionFiles
+									annotation={fileAnnotation}
+									hostId={hostId}
+									isMaximized
+									onOpenFile={openCenterFile}
+									onSplitChange={setFilesSplit}
+									onToggleMaximized={handleToggleFilesPopOut}
+									projectKind={filesKind}
+									session={session}
+									split={filesSplit}
+									threadRequest={shownThreadRequest}
+									onThreadRequestHandled={handleThreadRequestHandled}
+									onThreadRequestMissed={handleThreadRequestMissed}
+								/>
 							</FilesTopbarHostContext.Provider>
 						}</SessionFilesPopOut>,
 						document.body,

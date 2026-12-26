@@ -283,7 +283,7 @@ func TestDeletingHeldMessagesInTurnKeepsOneBlockUntilNoneIsQueued(t *testing.T) 
 // with the reports.
 func TestDeletingAQueuedMentionLeavesItsNoteBehind(t *testing.T) {
 	q := newQueuedReports(t)
-	alpha, beta := domain.MentionNote([]string{"Alpha"}), domain.MentionNote([]string{"Beta"})
+	alpha, beta := domain.MentionNote([]string{"Alpha"}, nil, nil), domain.MentionNote([]string{"Beta"}, nil, nil)
 	mention := func(text, note string) string {
 		turn, err := q.svc.Send(context.Background(), testSession,
 			ports.ChatUserMessage{Text: text, Origin: domain.MessageOriginHuman, AgentNote: note})

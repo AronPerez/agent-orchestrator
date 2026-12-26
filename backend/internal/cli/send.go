@@ -149,6 +149,9 @@ func (c *commandContext) sendAndWait(cmd *cobra.Command, opts sendOptions) error
 	if opts.recoverOnly {
 		return usageError{errors.New("usage: --wait cannot be combined with --recover-only")}
 	}
+	if c.host != "" && c.daemonHosted() {
+		return usageError{errors.New("--host doesn't take --wait")}
+	}
 	if err := opts.usage(); err != nil {
 		return err
 	}
@@ -508,6 +511,10 @@ func (c *commandContext) steerMessage(
 		_, _ = fmt.Fprintf(c.deps.Out,
 			"Steering accepted%s by provider for active turn %s with delivery handle %s; agent action is not confirmed.\n",
 			c.resolvedBySuffix(), result.ProviderTurnID, clientMessageID)
+		return nil
+	}
+	if result.Outcome == "accepted" {
+		_, _ = fmt.Fprintf(c.deps.Out, "Orchestrator accepted the message for %s; delivery to the agent is not confirmed.\n", strings.TrimPrefix(sessionPath, "sessions/"))
 		return nil
 	}
 	if result.Duplicate {

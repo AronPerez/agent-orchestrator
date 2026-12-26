@@ -800,6 +800,10 @@ retryProjection:
 	if m.dropOutsideWorkspaceSignalLocked(id, rec, s) {
 		return nil
 	}
+	if s.UnlessExited && rec.Activity.State == domain.ActivityExited {
+		m.mu.Unlock()
+		return nil
+	}
 	mode := domain.NormalizeSessionMode(rec.Mode)
 	// Rollback restores the TUI mode before its replacement runtime has a launch
 	// generation. While the durable transition remains active, an untagged hook
