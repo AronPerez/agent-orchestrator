@@ -12,6 +12,8 @@ import userEvent from "@testing-library/user-event";
 import { activatePRTab, deactivatePRTab, openPRTab, resetPRTabs } from "../lib/pr-tabs";
 import { panelTabId } from "../lib/dock-panels";
 import { dockMoverFor } from "../lib/tab-dock";
+import { requestSessionSearchReveal, resetSessionSearchReveals } from "../lib/session-search-reveal";
+import { sendReferenceToChat, subscribeChatComposerReferences } from "../lib/chat-context-bus";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionView } from "./SessionView";
 import { aoBridge } from "../lib/bridge";
@@ -919,6 +921,7 @@ vi.mock("./SessionInspector", async () => {
 		onOpenFiles,
 		onOpenReviewFile,
 		onOpenReviewerChat,
+		onOpenReviewerTerminal,
 		onToggleBrowserPopOut,
 		onViewChange,
 		onViewPRThreadInDiff,
@@ -935,6 +938,7 @@ vi.mock("./SessionInspector", async () => {
 		onOpenFiles?: () => void;
 		onOpenReviewFile?: (target: { line?: number; path: string }) => void;
 		onOpenReviewerChat?: (reviewId: string) => void;
+		onOpenReviewerTerminal?: (target: { handleId: string; harness: string }) => void;
 		onToggleBrowserPopOut?: (next: boolean) => void;
 		onViewChange?: (view: InspectorView) => void;
 		onViewPRThreadInDiff?: (target: { line?: number; path: string; threadId?: string; source?: import("../hooks/useSessionWorkspaceFiles").FilesSource }) => void;
@@ -982,6 +986,9 @@ vi.mock("./SessionInspector", async () => {
 				</button>
 				<button type="button" onClick={() => onOpenReviewerChat?.("review-1")}>
 					open reviewer chat
+				</button>
+				<button type="button" onClick={() => onOpenReviewerTerminal?.({ handleId: "review-handle", harness: "codex" })}>
+					open reviewer terminal
 				</button>
 				<button type="button" onClick={onWorkerMessageSent}>
 					send review feedback
@@ -1695,6 +1702,73 @@ describe("SessionView", () => {
 			expect(shown()).toBe("true");
 		} finally {
 			window.innerWidth = width;
+		}
+	});
+
+	// Each of these puts something where the chat is, which a narrow window's open side panel lies over.
+	const shownInTheChatsPlace: [string, () => unknown][] = [
+		["a reviewer terminal opened from the panel", () => fireEvent.click(screen.getByRole("button", { name: "open reviewer terminal" }))],
+		["a reviewer chat opened from the panel", () => fireEvent.click(screen.getByRole("button", { name: "open reviewer chat" }))],
+		["a message sent to a worker", () => fireEvent.click(screen.getByRole("button", { name: "send review feedback" }))],
+		["a jump to a message from search", () => act(() => useUiStore.getState().requestChatMessageFocus("sess-1", "m1", "flaky login"))],
+		["Ask in chat from a file tab", () => act(() => {
+			const detach = subscribeChatComposerReferences("sess-1", () => true);
+			sendReferenceToChat("sess-1", {} as ChatFileReference);
+			detach();
+		})],
+		["a jump to a chat row", () => act(() => requestSessionSearchReveal("sess-1", { messageId: "m1", text: "flaky login" }))],
+		["a file opened in full", () => {
+			fireEvent.click(screen.getByRole("button", { name: "view review file" }));
+			// The panel's file is looked up in the workspace before it opens.
+			return screen.findByTestId("session-file-workspace");
+		}],
+	];
+	const forgetJumps = () => {
+		act(() => useUiStore.setState({ chatMessageFocusRequest: null }));
+		resetSessionSearchReveals();
+	};
+
+	it.each(shownInTheChatsPlace)("closes the panel filling a narrow window for %s", async (_, show) => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		workerSession("sess-1").mode = "chat";
+		try {
+			render(<SessionView sessionId="sess-1" />);
+			await act(async () => {});
+			expect(inspectorOpen("sess-1")).toBe(true);
+			await show();
+			expect(inspectorOpen("sess-1")).toBe(false);
+		} finally {
+			window.innerWidth = width;
+			forgetJumps();
+		}
+	});
+
+	it("closes the panel filling a narrow window for a jump to a chat row made before the session opened", async () => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		requestSessionSearchReveal("sess-1", { messageId: "m1", text: "flaky login" });
+		try {
+			render(<SessionView sessionId="sess-1" />);
+			await act(async () => {});
+			expect(inspectorOpen("sess-1")).toBe(false);
+		} finally {
+			window.innerWidth = width;
+			forgetJumps();
+		}
+	});
+
+	it("leaves the panel open beside the chat on a wide window", async () => {
+		workerSession("sess-1").mode = "chat";
+		try {
+			render(<SessionView sessionId="sess-1" />);
+			await act(async () => {});
+			for (const [name, show] of shownInTheChatsPlace) {
+				await show();
+				expect(inspectorOpen("sess-1"), name).toBe(true);
+			}
+		} finally {
+			forgetJumps();
 		}
 	});
 
