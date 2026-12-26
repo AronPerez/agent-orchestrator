@@ -1,8 +1,8 @@
 -- name: CreateNotification :one
 INSERT INTO notifications (
     id, session_id, project_id, pr_url, type, title, body, status, created_at, source_key,
-    decision_call_id, decision_origin_host_id
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    decision_call_id, decision_origin_host_id, swarm_id, swarm_state
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- A decision alert is written only while its call has not been seen to leave

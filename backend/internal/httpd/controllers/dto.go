@@ -3802,13 +3802,16 @@ type NotificationIDParam struct {
 
 // NotificationTarget is the dashboard navigation target for a notification.
 type NotificationTarget struct {
-	Kind      string `json:"kind" enum:"session,pr,decision"`
+	Kind      string `json:"kind" enum:"session,pr,decision,swarm"`
 	SessionID string `json:"sessionId"`
 	PRURL     string `json:"prUrl,omitempty"`
 	// CallID and OriginHostID identify a decision-ledger call. Set only when
 	// kind is decision; a decision target has no session.
 	CallID       string `json:"callId,omitempty"`
 	OriginHostID string `json:"originHostId,omitempty"`
+	// SwarmID names the swarm's record. Set only when kind is swarm, whose
+	// session is empty once the goal's session is deleted.
+	SwarmID string `json:"swarmId,omitempty"`
 }
 
 // NotificationResponse is one stored notification returned by the API.
@@ -3817,7 +3820,7 @@ type NotificationResponse struct {
 	SessionID string    `json:"sessionId"`
 	ProjectID string    `json:"projectId"`
 	PRURL     string    `json:"prUrl"`
-	Type      string    `json:"type" enum:"needs_input,session_stalled,ready_to_merge,pr_merged,pr_closed_unmerged,review_completed,review_changes_requested,decision_needed,orchestrator_message,turn_finished"`
+	Type      string    `json:"type" enum:"needs_input,session_stalled,ready_to_merge,pr_merged,pr_closed_unmerged,review_completed,review_changes_requested,decision_needed,orchestrator_message,turn_finished,swarm_ended"`
 	Title     string    `json:"title"`
 	Body      string    `json:"body"`
 	Status    string    `json:"status" enum:"unread,read" description:"Seen state. unread means the user has not seen it yet: opening the notification panel, viewing its session, or AO resolving it reads it."`
@@ -3827,6 +3830,8 @@ type NotificationResponse struct {
 	// issue is still open. There is no user-facing action that sets it.
 	ResolvedAt *time.Time         `json:"resolvedAt,omitempty"`
 	Target     NotificationTarget `json:"target"`
+	// SwarmState is how the swarm of a swarm_ended notification ended.
+	SwarmState string `json:"swarmState,omitempty" enum:"done,failed,stopped"`
 }
 
 // ListNotificationsResponse is one history page from GET /api/v1/notifications.

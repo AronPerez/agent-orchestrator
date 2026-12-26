@@ -96,7 +96,7 @@ func (q *Queries) CountSwarmSubagents(ctx context.Context, sessionID string) (in
 const insertSwarmRequest = `-- name: InsertSwarmRequest :exec
 INSERT OR IGNORE INTO swarm_requests (
     id, project_id, client_message_id, recipient_session_id, sent_to_session_id, asked_by_session_id, asked_by_name,
-    started_in_session_id, started_in_name, started_from, goal, turn_id, requested_at
+    started_in_session_id, started_in_name, started_from, goal, turn_id, requested_at, asked_by_agent
 )
 SELECT
     CAST(?1 AS TEXT), recipient.project_id, CAST(?2 AS TEXT), recipient.id, recipient.id,
@@ -104,12 +104,12 @@ SELECT
     CAST(COALESCE(NULLIF(CAST(?4 AS TEXT), ''), asker.display_name, '') AS TEXT),
     CAST(COALESCE(started.id, '') AS TEXT), CAST(COALESCE(started.display_name, '') AS TEXT),
     CAST(?5 AS TEXT),
-    CAST(?6 AS TEXT), CAST(?7 AS TEXT), ?8
+    CAST(?6 AS TEXT), CAST(?7 AS TEXT), ?8, ?9
 FROM sessions AS recipient
 LEFT JOIN sessions AS asker ON asker.id = CAST(?3 AS TEXT)
 LEFT JOIN sessions AS started
-    ON started.id = CAST(?9 AS TEXT) AND started.project_id = recipient.project_id
-WHERE recipient.id = ?10
+    ON started.id = CAST(?10 AS TEXT) AND started.project_id = recipient.project_id
+WHERE recipient.id = ?11
 `
 
 type InsertSwarmRequestParams struct {
@@ -121,6 +121,7 @@ type InsertSwarmRequestParams struct {
 	Goal               string
 	TurnID             string
 	RequestedAt        time.Time
+	AskedByAgent       bool
 	StartedInSessionID string
 	RecipientSessionID domain.SessionID
 }
@@ -135,6 +136,7 @@ func (q *Queries) InsertSwarmRequest(ctx context.Context, arg InsertSwarmRequest
 		arg.Goal,
 		arg.TurnID,
 		arg.RequestedAt,
+		arg.AskedByAgent,
 		arg.StartedInSessionID,
 		arg.RecipientSessionID,
 	)
@@ -142,7 +144,7 @@ func (q *Queries) InsertSwarmRequest(ctx context.Context, arg InsertSwarmRequest
 }
 
 const listSwarmRequests = `-- name: ListSwarmRequests :many
-SELECT r.id, r.project_id, r.client_message_id, r.recipient_session_id, r.sent_to_session_id, r.asked_by_session_id, r.asked_by_name, r.started_in_session_id, r.started_in_name, r.started_from, r.goal, r.turn_id, r.requested_at, r.ended_at, r.state, r.reason, r.reason_code, r.stopped_by_session_id, r.result, r.workers_json, r.result_sent_at FROM swarm_requests AS r
+SELECT r.id, r.project_id, r.client_message_id, r.recipient_session_id, r.sent_to_session_id, r.asked_by_session_id, r.asked_by_name, r.started_in_session_id, r.started_in_name, r.started_from, r.goal, r.turn_id, r.requested_at, r.ended_at, r.state, r.reason, r.reason_code, r.stopped_by_session_id, r.result, r.workers_json, r.result_sent_at, r.asked_by_agent FROM swarm_requests AS r
 WHERE (?1 IS NULL OR r.id = ?1)
   AND (?2 IS NULL OR r.project_id = ?2)
   AND (?3 IS NULL
@@ -230,6 +232,7 @@ func (q *Queries) ListSwarmRequests(ctx context.Context, arg ListSwarmRequestsPa
 			&i.Result,
 			&i.WorkersJson,
 			&i.ResultSentAt,
+			&i.AskedByAgent,
 		); err != nil {
 			return nil, err
 		}
@@ -245,7 +248,7 @@ func (q *Queries) ListSwarmRequests(ctx context.Context, arg ListSwarmRequestsPa
 }
 
 const listUnsettledSwarmRequests = `-- name: ListUnsettledSwarmRequests :many
-SELECT id, project_id, client_message_id, recipient_session_id, sent_to_session_id, asked_by_session_id, asked_by_name, started_in_session_id, started_in_name, started_from, goal, turn_id, requested_at, ended_at, state, reason, reason_code, stopped_by_session_id, result, workers_json, result_sent_at FROM swarm_requests
+SELECT id, project_id, client_message_id, recipient_session_id, sent_to_session_id, asked_by_session_id, asked_by_name, started_in_session_id, started_in_name, started_from, goal, turn_id, requested_at, ended_at, state, reason, reason_code, stopped_by_session_id, result, workers_json, result_sent_at, asked_by_agent FROM swarm_requests
 WHERE state = 'open' OR workers_json LIKE '%"state":"working"%'
 ORDER BY requested_at
 `
@@ -282,6 +285,7 @@ func (q *Queries) ListUnsettledSwarmRequests(ctx context.Context) ([]SwarmReques
 			&i.Result,
 			&i.WorkersJson,
 			&i.ResultSentAt,
+			&i.AskedByAgent,
 		); err != nil {
 			return nil, err
 		}
@@ -990,7 +994,7 @@ func (q *Queries) UpdateSwarmGoal(ctx context.Context, arg UpdateSwarmGoalParams
 	return err
 }
 
-const updateSwarmRequest = `-- name: UpdateSwarmRequest :exec
+const updateSwarmRequest = `-- name: UpdateSwarmRequest :execrows
 UPDATE swarm_requests
 SET recipient_session_id = ?1, state = ?2, reason = ?3,
     reason_code = ?4,
@@ -1014,8 +1018,8 @@ type UpdateSwarmRequestParams struct {
 
 // was is the state the reading began from. A record a retry has reopened since
 // is left as it is, and read again.
-func (q *Queries) UpdateSwarmRequest(ctx context.Context, arg UpdateSwarmRequestParams) error {
-	_, err := q.db.ExecContext(ctx, updateSwarmRequest,
+func (q *Queries) UpdateSwarmRequest(ctx context.Context, arg UpdateSwarmRequestParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateSwarmRequest,
 		arg.RecipientSessionID,
 		arg.State,
 		arg.Reason,
@@ -1027,7 +1031,10 @@ func (q *Queries) UpdateSwarmRequest(ctx context.Context, arg UpdateSwarmRequest
 		arg.ID,
 		arg.Was,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateSwarmWorkers = `-- name: UpdateSwarmWorkers :exec

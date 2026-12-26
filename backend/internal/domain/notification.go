@@ -36,6 +36,10 @@ const (
 	// user sent it. Turns started by AO (PR or review feedback), by another
 	// session, or by an automation do not raise it.
 	NotificationTurnFinished NotificationType = "turn_finished"
+	// NotificationSwarmEnded means a swarm a person asked for finished, failed
+	// or was stopped. It targets the swarm's record, which outlives its
+	// sessions, so its session may be empty.
+	NotificationSwarmEnded NotificationType = "swarm_ended"
 )
 
 // notificationTypes is every type the daemon stores and sends. A type added
@@ -43,7 +47,7 @@ const (
 var notificationTypes = []NotificationType{
 	NotificationNeedsInput, NotificationSessionStalled, NotificationDecisionNeeded, NotificationReadyToMerge, NotificationPRMerged, NotificationPRClosedUnmerged,
 	NotificationReviewCompleted, NotificationReviewChangesRequested, NotificationOrchestratorMessage,
-	NotificationTurnFinished,
+	NotificationTurnFinished, NotificationSwarmEnded,
 }
 
 // NeedsInputBody is a needs_input notification's body when the question is not known.
@@ -66,6 +70,11 @@ func (t NotificationType) NeedsResolution() bool {
 // session or pull request.
 func (t NotificationType) TargetsDecision() bool {
 	return t == NotificationDecisionNeeded
+}
+
+// TargetsSwarm reports whether t is about a swarm's record.
+func (t NotificationType) TargetsSwarm() bool {
+	return t == NotificationSwarmEnded
 }
 
 // NotificationStatus is the seen state for a stored notification. The stored
@@ -138,6 +147,10 @@ type NotificationRecord struct {
 	// DecisionOriginHostID is the host that raised the call. Empty for every
 	// other type.
 	DecisionOriginHostID string
+	// SwarmID and SwarmState name the swarm a swarm_ended notification is about
+	// and how it ended. Empty for every other type.
+	SwarmID    string
+	SwarmState SwarmState
 
 	ChatRequestID        string    `json:"-"`
 	ChatRequestSessionID SessionID `json:"-"`
@@ -183,19 +196,29 @@ var (
 )
 
 // Validate checks the required fields and enum values for a stored notification.
-// Decision notifications target exactly one call and carry no session or PR;
-// every other type targets a session and carries no decision identity, so a
-// record never has ambiguous navigation.
+// Decision notifications target exactly one call and carry no session or PR, and
+// swarm notifications one swarm and no PR; every other type targets a session
+// and carries neither identity, so a record never has ambiguous navigation.
 func (r NotificationRecord) Validate() error {
 	if r.Title == "" || r.CreatedAt.IsZero() {
 		return ErrInvalidNotificationRecord
 	}
-	if r.Type.TargetsDecision() {
-		if r.DecisionCallID == "" || r.DecisionOriginHostID == "" || r.SessionID != "" || r.PRURL != "" {
+	decision := r.DecisionCallID != "" || r.DecisionOriginHostID != ""
+	swarm := r.SwarmID != "" || r.SwarmState != ""
+	switch {
+	case r.Type.TargetsDecision():
+		if r.DecisionCallID == "" || r.DecisionOriginHostID == "" || r.SessionID != "" || r.PRURL != "" || swarm {
 			return ErrInvalidNotificationRecord
 		}
-	} else if r.SessionID == "" || r.DecisionCallID != "" || r.DecisionOriginHostID != "" {
-		return ErrInvalidNotificationRecord
+	case r.Type.TargetsSwarm():
+		ended := r.SwarmState == SwarmDone || r.SwarmState == SwarmFailed || r.SwarmState == SwarmStopped
+		if r.SwarmID == "" || !ended || r.PRURL != "" || decision {
+			return ErrInvalidNotificationRecord
+		}
+	default:
+		if r.SessionID == "" || decision || swarm {
+			return ErrInvalidNotificationRecord
+		}
 	}
 	if !r.Type.Valid() {
 		return ErrInvalidNotificationType

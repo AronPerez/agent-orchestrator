@@ -958,6 +958,7 @@ describe("telemetry sanitizers", () => {
 		})).toEqual({ type: "pr_merged", channel: "desktop_os", notification_id_hash: hash, held_out: false });
 		// The daemon owns in_app and mobile_push; unknown types are dropped.
 		expect(await sanitizeRendererProperties("ao.notifications.sent", { type: "bogus", channel: "in_app" })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.notifications.opened", { target: "swarm", type: "swarm_ended" })).toEqual({ target: "swarm", type: "swarm_ended" });
 	});
 
 	it("keeps only live-session counts on the desktop heartbeat", async () => {

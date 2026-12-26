@@ -872,6 +872,7 @@ func TestShouldPushDecisionPolicy(t *testing.T) {
 		{"other host, origin-only", decisionRecord("h_origin"), "h_other", DecisionPushOriginOnly, false},
 		{"other host, all hosts", decisionRecord("h_origin"), "h_other", DecisionPushAllHostsCollapse, true},
 		{"no call identity", malformed, "h_origin", DecisionPushAllHostsCollapse, false},
+		{"a swarm's ending stays on the desktop", domain.NotificationRecord{Type: domain.NotificationSwarmEnded, SwarmID: "swarm-1"}, "h_any", DecisionPushAllHostsCollapse, false},
 	} {
 		if got := shouldPush(tc.rec, tc.host, tc.mode); got != tc.want {
 			t.Errorf("%s: shouldPush = %v, want %v", tc.name, got, tc.want)

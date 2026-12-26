@@ -50,6 +50,15 @@ describe("notification toasts", () => {
 		expect(open).toHaveBeenCalledOnce();
 	});
 
+	it.each([
+		["done", "success", "success"],
+		["failed", "error", "error"],
+		["stopped", "info", "info"],
+	] as const)("marks a swarm that ended %s as such", (swarmState, tone, marker) => {
+		showNotificationToast({ id: "s1", type: "swarm_ended", swarmState, title: "Goal" }, undefined);
+		expect(useUiStore.getState().globalToasts[0]).toMatchObject({ tone, art: { marker } });
+	});
+
 	it("stays up until the person removes it: no timer", () => {
 		showNotificationToast({ id: "n5", type: "pr_merged", title: "PR merged" }, undefined);
 		expect(useUiStore.getState().globalToasts[0]?.durationMs).toBe(0);

@@ -499,3 +499,20 @@ it("still alerts remote decision_needed and session_stalled while preferences lo
 	expect(shown).toHaveBeenCalledWith(expect.objectContaining({ id: "remote-notification:host-a:rem-stalled", type: "session_stalled" }));
 	expect(shown).not.toHaveBeenCalledWith(expect.objectContaining({ id: "remote-notification:host-a:rem-input" }));
 });
+
+it("opens a saved computer's swarm on that computer", async () => {
+	remoteA = [{ ...hostA, sessionId: "", type: "swarm_ended", swarmState: "done", title: "A swarm goal", body: "Finished", target: { kind: "swarm", sessionId: "", swarmId: "swm_a" } }];
+	render(
+		<QueryClientProvider client={new QueryClient()}>
+			<TooltipProvider>
+				<NotificationCenter />
+			</TooltipProvider>
+		</QueryClientProvider>,
+	);
+	await userEvent.click(screen.getByRole("button", { name: /unread notifications/ }));
+
+	const row = (await screen.findByText("A swarm goal")).closest<HTMLElement>("[role=listitem]")!;
+	expect(row).toHaveTextContent("Host A · Project A");
+	await userEvent.click(within(row).getByText("A swarm goal"));
+	expect(mocks.navigate.mock.calls).toEqual([[{ to: "/swarms/$swarmId", params: { swarmId: "swm_a" }, search: { host: "host-a" } }]]);
+});

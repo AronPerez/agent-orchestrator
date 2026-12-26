@@ -1293,7 +1293,7 @@ const SESSION_STATE_COUNT_KEYS = [
 	"oldest_needs_input_age_ms",
 ] as const;
 // backend/internal/domain/notification.go.
-const NOTIFICATION_TYPE_SET = new Set<string>(["needs_input", "ready_to_merge", "pr_merged", "pr_closed_unmerged", "review_completed", "review_changes_requested", "orchestrator_message", "turn_finished"]);
+const NOTIFICATION_TYPE_SET = new Set<string>(["needs_input", "ready_to_merge", "pr_merged", "pr_closed_unmerged", "review_completed", "review_changes_requested", "orchestrator_message", "turn_finished", "swarm_ended"]);
 const TOPBAR_VIEW_SET = new Set<string>(TOPBAR_VIEWS);
 const SESSION_IMPORT_SURFACE_SET = new Set(["onboarding", "project_board"]);
 const SESSION_IMPORT_SOURCE_SET = new Set(["home_folders", "onboarding", "project_offer", "project_dialog", "settings"]);
@@ -1569,7 +1569,7 @@ export async function sanitizeRendererProperties(
 			break;
 		}
 		case "ao.notifications.opened": {
-			if (properties?.target === "pr" || properties?.target === "session" || properties?.target === "threads") safe.target = properties.target;
+			if (properties?.target === "pr" || properties?.target === "session" || properties?.target === "threads" || properties?.target === "swarm") safe.target = properties.target;
 			// Joins ao.notifications.sent: same type vocabulary and the same
 			// SHA-256 of the notification ID, never the ID itself.
 			if (typeof properties?.type === "string" && NOTIFICATION_TYPE_SET.has(properties.type)) safe.type = properties.type;

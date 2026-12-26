@@ -293,6 +293,10 @@ func TargetForRecord(rec domain.NotificationRecord) Target {
 	if rec.Type.TargetsDecision() {
 		return Target{Kind: TargetDecision, CallID: rec.DecisionCallID, OriginHostID: rec.DecisionOriginHostID}
 	}
+	if rec.Type.TargetsSwarm() {
+		// The session, when there is one, is what an older app opens.
+		return Target{Kind: TargetSwarm, SessionID: rec.SessionID, SwarmID: rec.SwarmID}
+	}
 	if rec.PRURL != "" {
 		return Target{Kind: TargetPR, SessionID: rec.SessionID, PRURL: rec.PRURL}
 	}

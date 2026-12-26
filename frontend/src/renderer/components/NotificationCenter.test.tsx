@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { appI18n } from "../i18n";
 import { aoBridge } from "../lib/bridge";
 import type { CloudCpNotification } from "../lib/cloud-cp/types";
 import type { DecisionInboxEntry } from "../lib/decision-inbox";
@@ -2002,5 +2003,125 @@ describe("NotificationCenter with the Notifications revamp", () => {
 
 		expect(screen.getByRole("dialog", { name: "Notifications" })).not.toHaveAttribute("data-notifications-panel");
 		expect(rowOf("Checkout flow needs input").querySelector("[data-unread-dot]")).toBeNull();
+	});
+});
+
+describe("NotificationCenter swarm notices", () => {
+	const swarmNotice = (over: Partial<NotificationDTO> = {}): NotificationDTO => ({
+		id: "ntf_swarm",
+		sessionId: "",
+		projectId: "proj-1",
+		prUrl: "",
+		type: "swarm_ended",
+		swarmState: "done",
+		title: "Ship the checkout report",
+		body: "Finished\nreports/checkout.md",
+		status: "unread",
+		createdAt: new Date().toISOString(),
+		target: { kind: "swarm", sessionId: "", swarmId: "swm_1" },
+		...over,
+	});
+
+	function showNotice(notice: NotificationDTO) {
+		notificationQueryMock.mockImplementation((status: NotificationListStatus) => ({
+			...notificationQueryResult(status),
+			data: { pageParams: [""], pages: [{ notifications: [notice], unreadCount: 1, unresolvedCount: 1 }] },
+		}));
+	}
+
+	const onlyRow = () => screen.getByRole("listitem");
+
+	afterEach(() => act(() => appI18n.changeLanguage("en")));
+
+	describe.each([["earlier", false], ["preview", true]] as const)("in the %s bell", (_, revamp) => {
+		beforeEach(() => useUiStore.setState({ developerMode: revamp, notificationsRevamp: revamp }));
+
+		it("says how it ended, where and when, the goal and one line", async () => {
+			showNotice(swarmNotice());
+			renderNotificationCenter();
+			await clickOpen();
+
+			const row = within(onlyRow());
+			expect(row.getByText("Finished")).toBeInTheDocument();
+			expect(row.getByText(/^acme\/app · Today · \d{1,2}:\d{2}\s(AM|PM)$/)).toBeInTheDocument();
+			expect(row.getByText("Ship the checkout report")).toBeInTheDocument();
+			expect(row.getByText("reports/checkout.md")).toBeInTheDocument();
+		});
+
+		it("opens the swarm's page when pressed, even when a session was to be told", async () => {
+			showNotice(swarmNotice({ sessionId: "sess-1", target: { kind: "swarm", sessionId: "sess-1", swarmId: "swm_1" } }));
+			renderNotificationCenter();
+			await clickOpen();
+			await userEvent.click(screen.getByText("Ship the checkout report"));
+
+			expect(navigateMock.mock.calls).toEqual([[{ to: "/swarms/$swarmId", params: { swarmId: "swm_1" }, search: {} }]]);
+		});
+
+		it("opens from the keyboard", async () => {
+			showNotice(swarmNotice());
+			renderNotificationCenter();
+			await clickOpen();
+			screen.getByText("Ship the checkout report").closest<HTMLElement>("[role=button]")!.focus();
+			await userEvent.keyboard("{Enter}");
+
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "swm_1" }, search: {} });
+		});
+
+		it("clears without opening", async () => {
+			showNotice(swarmNotice());
+			renderNotificationCenter();
+			await clickOpen();
+			await userEvent.click(screen.getByRole("button", { name: "Clear notification: Ship the checkout report" }));
+
+			expect(clearOneMock).toHaveBeenCalledWith(expect.objectContaining({ id: "ntf_swarm" }));
+			expect(navigateMock).not.toHaveBeenCalled();
+		});
+	});
+
+	it.each([
+		["failed", "Failed\nThe build never passed.", "Failed", "The build never passed."],
+		["stopped", "Stopped", "Stopped", undefined],
+	] as const)("says a %s swarm ended that way", async (swarmState, body, label, line) => {
+		showNotice(swarmNotice({ swarmState, body }));
+		renderNotificationCenter();
+		await clickOpen();
+
+		const row = within(onlyRow());
+		expect(row.getAllByText(label)).toHaveLength(1);
+		if (line) expect(row.getByText(line)).toBeInTheDocument();
+	});
+
+	it("says it in the person's language", async () => {
+		await appI18n.changeLanguage("es");
+		showNotice(swarmNotice({ swarmState: "stopped", body: "Stopped\nSession deleted" }));
+		renderNotificationCenter();
+		await userEvent.click(screen.getByRole("button", { name: /1/ }));
+
+		const row = await screen.findByRole("listitem");
+		expect(within(row).getByText(appI18n.t("chat.subagent.state.stopped"))).toBeInTheDocument();
+		expect(within(row).getByText(appI18n.t("swarm.worker.sessionDeleted"))).toBeInTheDocument();
+		expect(row).not.toHaveTextContent("Session deleted");
+	});
+
+	it("does not repeat the state for a goal with no words", async () => {
+		showNotice(swarmNotice({ title: "Finished" }));
+		renderNotificationCenter();
+		await clickOpen();
+
+		expect(within(onlyRow()).getAllByText("Finished")).toHaveLength(1);
+	});
+
+	it("opens the swarm's page from its popup", () => {
+		useUiStore.setState({ developerMode: true, notificationsRevamp: true });
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<NotificationRuntime />
+			</QueryClientProvider>,
+		);
+		const onArrived = connectMock.mock.calls[0][3] as (notification: NotificationDTO, watched: boolean) => void;
+		act(() => onArrived(swarmNotice({ sessionId: "sess-1", target: { kind: "swarm", sessionId: "sess-1", swarmId: "swm_1" } }), false));
+		act(() => useUiStore.getState().globalToasts.at(-1)!.onOpen!());
+
+		expect(navigateMock.mock.calls).toEqual([[{ to: "/swarms/$swarmId", params: { swarmId: "swm_1" }, search: {} }]]);
 	});
 });

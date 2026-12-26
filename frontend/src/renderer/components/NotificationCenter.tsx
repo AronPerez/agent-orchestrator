@@ -5,7 +5,7 @@ import { CloudMark } from "./CloudMark";
 import { useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { useParams } from "@tanstack/react-router";
+import { useNavigate, useParams } from "@tanstack/react-router";
 import {
 	ArrowUpRight,
 	AtSign,
@@ -88,6 +88,7 @@ import {
 	withRevampKinds,
 } from "../lib/notification-preferences";
 import { useNavigateToAlertedSession } from "../lib/uncover-session";
+import { SwarmNotificationRow } from "./swarms/SwarmNotificationRow";
 import { captureRendererEvent } from "../lib/telemetry";
 import { captureTopbarAction } from "../lib/topbar-telemetry";
 import { recordManualWorkerOpen } from "../lib/session-management-telemetry";
@@ -240,7 +241,7 @@ type NotificationOpenChannel = "in_app" | "desktop_os";
  * machine's notifications carry the join keys; a remote host's ID can never
  * match a sent event from this install, so it keeps the target alone.
  */
-function notificationOpenedProperties(notification: NotificationDTO, target: "session" | "pr", channel: NotificationOpenChannel, local = true) {
+function notificationOpenedProperties(notification: NotificationDTO, target: "session" | "pr" | "swarm", channel: NotificationOpenChannel, local = true) {
 	if (!local) return { target };
 	const sentAt = Date.parse(notification.createdAt);
 	return {
@@ -253,6 +254,7 @@ function notificationOpenedProperties(notification: NotificationDTO, target: "se
 }
 
 function useNotificationTargetNavigation() {
+	const navigate = useNavigate();
 	const navigateToSession = useNavigateToAlertedSession();
 	const openSession = useCallback(
 		(notification: NotificationDTO, hostId: HostId = LOCAL_HOST, channel: NotificationOpenChannel = "in_app") => {
@@ -267,6 +269,12 @@ function useNotificationTargetNavigation() {
 
 	const openPrimary = useCallback(
 		(notification: NotificationDTO, hostId: HostId = LOCAL_HOST, channel: NotificationOpenChannel = "in_app") => {
+			const { swarmId } = notification.target;
+			if (notification.target.kind === "swarm" && swarmId) {
+				void captureRendererEvent("ao.notifications.opened", notificationOpenedProperties(notification, "swarm", channel, hostId === LOCAL_HOST));
+				void navigate({ to: "/swarms/$swarmId", params: { swarmId }, search: hostId === LOCAL_HOST ? {} : { host: hostId } });
+				return;
+			}
 			if (notification.target.kind === "pr" && notification.target.prUrl) {
 				void captureRendererEvent("ao.notifications.opened", notificationOpenedProperties(notification, "pr", channel, hostId === LOCAL_HOST));
 				window.open(notification.target.prUrl, "_blank", "noopener,noreferrer");
@@ -274,7 +282,7 @@ function useNotificationTargetNavigation() {
 			}
 			openSession(notification, hostId, channel);
 		},
-		[openSession],
+		[navigate, openSession],
 	);
 
 	return { openPrimary, openSession };
@@ -324,6 +332,8 @@ function NotificationWorkspaceState({
 		retryWorkspace: () => void;
 		loadedRemoteSessionIds: Set<string>;
 		sessionMeta: Map<string, SessionMeta>;
+		/** By computer and project id, for a notice that names no session. */
+		projectNames: Map<string, string>;
 		sessionsReady: boolean;
 		terminatedIds: Set<string>;
 		workspaceError: boolean;
@@ -355,6 +365,10 @@ function NotificationWorkspaceState({
 		}
 		return map;
 	}, [remoteWorkspaces.data, workspaceQuery.data]);
+	const projectNames = useMemo(
+		() => new Map([...(workspaceQuery.data ?? []), ...remoteWorkspaces.data].map((workspace) => [refKey({ host: workspace.hostId ?? LOCAL_HOST, id: workspace.id }), workspace.name])),
+		[remoteWorkspaces.data, workspaceQuery.data],
+	);
 	const loadedRemoteSessionIds = useMemo(() => {
 		const ids = new Set<string>();
 		for (const workspace of remoteWorkspaces.data) {
@@ -365,7 +379,7 @@ function NotificationWorkspaceState({
 		}
 		return ids;
 	}, [remoteWorkspaces.data, remoteWorkspaces.failedHostIds, remoteWorkspaces.loadedSessionHostIds]);
-	return <>{children({ retryWorkspace, loadedRemoteSessionIds, sessionMeta, sessionsReady, terminatedIds, workspaceError: workspaceError || remoteWorkspaces.failedHostIds.length > 0 })}</>;
+	return <>{children({ retryWorkspace, loadedRemoteSessionIds, sessionMeta, projectNames, sessionsReady, terminatedIds, workspaceError: workspaceError || remoteWorkspaces.failedHostIds.length > 0 })}</>;
 }
 
 /** Whether a session's agent is in front of the person: its own surface shows and Settings does not cover it. */
@@ -447,7 +461,8 @@ export function NotificationRuntime() {
 			useDecisionOverlayStore.getState().open(callId, null);
 			return;
 		}
-		if (notification.target.sessionId || notification.sessionId) openSession(notification, hostId);
+		const sessionId = notification.target.sessionId || notification.sessionId;
+		if (notification.target.kind !== "swarm" && sessionId) openSession(notification, hostId);
 		else openPrimary(notification, hostId);
 	};
 	const openFromToastRef = useRef(openFromToast);
@@ -776,7 +791,7 @@ export function NotificationCenter({ className, placement = "topbar", size = "ic
 		{ unreadCount: cloudAll.unreadCount, items: allCloudItems },
 	) : 0;
 	const confirmedClearSnapshot = isNotificationsCacheFromClear(queryClient);
-	const { openSession } = useNotificationTargetNavigation();
+	const { openPrimary, openSession } = useNotificationTargetNavigation();
 	const navigateToSession = useNavigateToAlertedSession();
 	const markAllMutate = markAllRead.mutateAsync;
 
@@ -940,6 +955,12 @@ export function NotificationCenter({ className, placement = "topbar", size = "ic
 		openSession(notification, hostId);
 		setPanelOpen(false);
 	}, [markNotificationPick, openSession, setPanelOpen]);
+
+	const openSwarmAndDismiss = useCallback((notification: NotificationDTO, hostId: HostId) => {
+		markNotificationPick();
+		openPrimary(notification, hostId);
+		setPanelOpen(false);
+	}, [markNotificationPick, openPrimary, setPanelOpen]);
 
 	const restoreThenOpen = useCallback(async (
 		sessionId: string,
@@ -1265,7 +1286,7 @@ export function NotificationCenter({ className, placement = "topbar", size = "ic
 				</div>
 				<TooltipProvider skipDelayDuration={0}>
 				<NotificationWorkspaceState>
-					{({ retryWorkspace, loadedRemoteSessionIds, sessionMeta, sessionsReady, terminatedIds, workspaceError }) => (
+					{({ retryWorkspace, loadedRemoteSessionIds, sessionMeta, projectNames, sessionsReady, terminatedIds, workspaceError }) => (
 						<>
 							{markReadError ? (
 					<div
@@ -1392,6 +1413,23 @@ export function NotificationCenter({ className, placement = "topbar", size = "ic
 								);
 							}
 							const { hostId, label, notification } = row;
+							if (notification.swarmState) {
+								const key = notificationKey(hostId, notification.id);
+								return (
+									<SwarmNotificationRow
+										highlighted={highlightedIds.has(key) || notification.status === "unread"}
+										key={key}
+										notification={notification}
+										onOpen={() => openSwarmAndDismiss(notification, hostId)}
+										onClear={() => handleClear(notification, hostId)}
+										clearing={clearingNotificationIds.has(key)}
+										clearDisabled={clearingNotificationIds.has(key) || clearingAll}
+										hostLabel={label}
+										projectName={projectNames.get(refKey({ host: hostId, id: notification.projectId }))}
+										revamp={revamp}
+									/>
+								);
+							}
 							const sessionId = notification.target.sessionId || notification.sessionId;
 							const sessionKey = sessionId ? sessionUiKey(sessionId, hostId) : undefined;
 							const sessionReady = hostId === LOCAL_HOST ? sessionsReady : Boolean(sessionKey && loadedRemoteSessionIds.has(sessionKey));
