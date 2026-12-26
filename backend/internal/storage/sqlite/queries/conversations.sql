@@ -928,6 +928,25 @@ WHERE conversation_activities.conversation_id = sqlc.arg(conversation_id)
       AND json_extract(detail_json, '$.event') = 'compaction'
   ));
 
+-- Text an agent process that is gone wrote outside any turn: nothing else ends it.
+-- name: FinishLostTurnlessMessages :exec
+UPDATE conversation_messages
+SET streaming = 0, revision = revision + 1, updated_at = sqlc.arg(updated_at)
+WHERE conversation_id = sqlc.arg(conversation_id)
+  AND turn_id IS NULL
+  AND role = 'assistant'
+  AND streaming = 1;
+
+-- A tool can be stored as reasoning too, a subagent's launch for one, but has detail.
+-- name: FailLostTurnlessReasoning :exec
+UPDATE conversation_activities
+SET status = 'failed', revision = revision + 1, updated_at = sqlc.arg(updated_at)
+WHERE conversation_id = sqlc.arg(conversation_id)
+  AND turn_id IS NULL
+  AND kind = 'reasoning'
+  AND status = 'running'
+  AND detail_json = '';
+
 -- A background child's run (a SubagentRun row under its launch) carries no
 -- turn, and so can its steps, since the child runs on its own clock: none of
 -- the turn-based settles above reach them. Only the controller that saw the
