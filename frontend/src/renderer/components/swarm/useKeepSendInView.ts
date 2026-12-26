@@ -25,9 +25,10 @@ function fit(list: HTMLElement) {
 	list.style.maxHeight = "";
 	list.style.overflowY = "";
 	const { top, bottom } = seen(box);
-	// The first notice over the box, which a long list in a chat pushes off the top.
-	const notice = box.parentElement?.querySelector("[data-composer-notice]");
-	const cutOff = () => box.getBoundingClientRect().bottom > bottom || (!!notice && notice.getBoundingClientRect().top < top);
+	// Everything over the box, which a long list in a chat pushes off the top:
+	// queued messages, an unsent one, the agent's bands and the notices.
+	const over = box.previousElementSibling;
+	const cutOff = () => box.getBoundingClientRect().bottom > bottom || (!!over && over.getBoundingClientRect().top < top);
 	if (!cutOff()) return;
 	list.style.overflowY = "auto";
 	let fits = LEAST_HEIGHT;
@@ -44,14 +45,14 @@ function fit(list: HTMLElement) {
 
 /**
  * The buttons under a list in the message box, Send among them, stay in view,
- * and so do the notices over it: a list too long for the room left scrolls on its own.
+ * and so does what is drawn over it: a list too long for the room left scrolls on its own.
  */
 export function useKeepSendInView(list: RefObject<HTMLElement | null>) {
 	// Before paint, after every change to the rows.
 	useLayoutEffect(() => {
 		if (list.current) fit(list.current);
 	});
-	// The window, the goal and the notices over the box move it with no change to the rows.
+	// The window, the goal and what is over the box move it with no change to the rows.
 	useLayoutEffect(() => {
 		const node = list.current;
 		if (!node) return;
@@ -62,7 +63,7 @@ export function useKeepSendInView(list: RefObject<HTMLElement | null>) {
 			frame = requestAnimationFrame(() => fit(node));
 		});
 		const box = node.closest("form");
-		// What holds the notices: a new one can leave every box around the form the same size.
+		// What holds them: a new one can leave every box around the form the same size.
 		if (box?.previousElementSibling) watch.observe(box.previousElementSibling);
 		for (let up: Element | null = box; up; up = up.parentElement) watch.observe(up);
 		return () => {
