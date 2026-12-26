@@ -53,6 +53,7 @@ import {
 	placeLexicalCaretInLine,
 	selectFirstLineText,
 	typeAndPressInLexicalEditor,
+	typeBeforePaintInLexicalEditor,
 	typeInLexicalEditor,
 	clearLexicalEditor,
 	drawnComposerPlaceholder as drawnPlaceholder,
@@ -3382,6 +3383,27 @@ describe("attachments", () => {
 		await waitFor(() => expect(field.querySelector('[data-composer-token="image"]')).toBeNull());
 		expect(field.textContent?.trimEnd()).toBe("compare");
 		expect(onSend).not.toHaveBeenCalled();
+	});
+
+	it("places an image pasted before the typed words are painted beside them", async () => {
+		const stage = vi.fn().mockResolvedValue([".ao/attachments/attachment-fast.png"]);
+		const { field } = renderComposer({ onStageAttachments: stage });
+		typeBeforePaintInLexicalEditor(field, "compare");
+		fireEvent.paste(field, { clipboardData: clipboardData([png("fast.png")]) });
+
+		await screen.findByLabelText("Remove fast.png");
+		await waitFor(() => expect(composerWireText(field)).toBe("compare .ao/attachments/attachment-fast.png "));
+	});
+
+	it("keeps an image pasted right after the words were deleted in the strip only", async () => {
+		const stage = vi.fn().mockResolvedValue([".ao/attachments/attachment-alone.png"]);
+		const { field } = renderComposer({ onStageAttachments: stage });
+		await typeInComposer(field, "compare");
+		act(() => clearLexicalEditor(field));
+		fireEvent.paste(field, { clipboardData: clipboardData([png("alone.png")]) });
+
+		await screen.findByLabelText("Remove alone.png");
+		expect(composerWireText(field)).toBe("");
 	});
 
 	// Staging can be slow: the chip holds the paste position while the user types on,

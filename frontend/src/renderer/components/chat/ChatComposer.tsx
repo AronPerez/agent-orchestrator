@@ -4161,8 +4161,10 @@ export const ChatComposer = memo(function ChatComposer({
 	// Image-only drafts already show every image in the attachment strip.
 	function attachFiles(files: File[], ids?: ReadonlyMap<File, string>) {
 		setArtifactReadError(null);
+		// The editor's own text: textRef hears of typing a frame late, and a paste can come sooner.
+		const text = editor.current?.getSnapshot().text ?? textRef.current;
 		// Reserve the spot now: staging can take a while, and the user keeps typing.
-		const reservation = proseBesideImages(textRef.current.trim(), composerImages.map((image) => image.path)) &&
+		const reservation = proseBesideImages(text.trim(), composerImages.map((image) => image.path)) &&
 			files.some((file) => file.type.startsWith("image/"))
 			? editor.current?.reserveImages()
 			: undefined;
