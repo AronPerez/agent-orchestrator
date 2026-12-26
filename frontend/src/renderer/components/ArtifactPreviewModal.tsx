@@ -21,6 +21,7 @@ import { ArtifactOverlayContext, overlayInside } from "./artifact-comments/artif
 import { escapeHeldByThreadDraft, LocalArtifactCommentsButton } from "./artifact-comments/LocalArtifactComments";
 import { artifactCommentsKind, localCommentsPickable } from "./artifact-comments/ArtifactComments";
 import { ArtifactPageFeedback } from "./ArtifactPageFeedback";
+import { FromSwarmRow } from "./swarms/FromSwarmRow";
 import { LOCAL_HOST } from "../lib/hosts";
 import { useNavigateToSession } from "../lib/navigate-to-session";
 import { useStartSessionFromArtifact } from "../hooks/useStartSessionFromArtifact";
@@ -44,7 +45,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 import { ArtifactFindScope } from "./ArtifactFindScope";
 
-export function ArtifactPreviewModal({ artifact, projectName, onClose, onSharedFailed, onSharedViewed, sessionArtifacts, sharedUnavailableAction }: {
+export function ArtifactPreviewModal({ artifact, projectName, onClose, onSharedFailed, onSharedViewed, sessionArtifacts, sharedUnavailableAction, fromSwarm }: {
 	artifact: ArtifactRow | null;
 	/** The files its session lists, the previewed one among them: which notes kept by path are its own. */
 	sessionArtifacts?: readonly SessionFile[];
@@ -56,6 +57,8 @@ export function ArtifactPreviewModal({ artifact, projectName, onClose, onSharedF
 	onSharedFailed?: (reason: "not_found" | "error") => void;
 	/** Shown when someone else's link is no longer shared. */
 	sharedUnavailableAction?: ReactNode;
+	/** Names the swarm that made the file, with a way to it. */
+	fromSwarm?: boolean;
 }) {
 	const { t } = useTranslation();
 	const navigateToSession = useNavigateToSession();
@@ -167,6 +170,7 @@ export function ArtifactPreviewModal({ artifact, projectName, onClose, onSharedF
 							</DialogClose>
 						</div>}
 					</header>
+					{fromSwarm ? <FromSwarmRow artifact={artifact} onLeave={onClose} /> : null}
 					<div className="relative min-h-0 flex-1 overflow-hidden">
 						<ArtifactOverlayContext.Provider value={overlay}>
 						<ArtifactFindScope identity={artifactKey(artifact)} enabled={!artifact.cloud && !artifact.hostId && !artifact.shared}>

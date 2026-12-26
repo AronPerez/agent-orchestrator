@@ -9548,6 +9548,7 @@
 	"swarms.includesOtherWork": "Inclui outro trabalho",
 	"swarms.missingUsage": "Falta o uso de alguns turnos.",
 	"swarms.viewActive": "Ver enxame ativo",
+	"swarms.fromSwarm": "Do enxame · {{goal}}",
 	"bots.sessions.noPullRequest_one": "Este worker não tem pull request.",
 	"bots.sessions.noPullRequest_many": "Nenhum destes {{count}} workers tem pull request.",
 	"bots.sessions.noPullRequest_other": "Nenhum destes {{count}} workers tem pull request.",

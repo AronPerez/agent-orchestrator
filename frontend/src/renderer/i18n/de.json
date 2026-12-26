@@ -9254,6 +9254,7 @@
 	"swarms.includesOtherWork": "Enthält andere Arbeit",
 	"swarms.missingUsage": "Bei einigen Durchläufen fehlen die Verbrauchsdaten.",
 	"swarms.viewActive": "Aktiven Schwarm ansehen",
+	"swarms.fromSwarm": "Aus dem Schwarm · {{goal}}",
 	"bots.sessions.noPullRequest_one": "Dieser Worker hat keinen Pull Request.",
 	"bots.sessions.noPullRequest_other": "Keiner dieser {{count}} Worker hat einen Pull Request.",
 	"bots.sessions.showAll_one": "Worker anzeigen",
