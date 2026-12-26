@@ -2,12 +2,19 @@ package chat_test
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"maps"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
 type turnlessWorkAgent struct {
@@ -183,6 +190,11 @@ func TestLiveReconnectHandsBackOpenTurnlessText(t *testing.T) {
 				ProviderItemID: "child's thought", Kind: domain.ActivityKindReasoning, Status: domain.ActivityStatusRunning,
 				Detail: []byte(`{"parentProviderItemId":"launch"}`),
 			}, at)
+			// A subagent's launch is stored as reasoning too.
+			add(domain.ConversationActivity{
+				ProviderItemID: "launch", Kind: domain.ActivityKindReasoning, Status: domain.ActivityStatusRunning,
+				Detail: []byte(`{"toolKind":"think"}`),
+			}, at)
 			add(domain.ConversationActivity{ProviderItemID: "command", Kind: domain.ActivityKindCommand, Status: domain.ActivityStatusRunning}, time.Now())
 			agent := &turnlessWorkAgent{liveReconnectedConversation: keptAgent()}
 			waiting.reconnect(t, agent)
@@ -223,5 +235,186 @@ func TestLiveReconnectLeavesAQuietChatWithoutOpenTextAlone(t *testing.T) {
 				t.Fatalf("work handed back = %+v, want none", agent.work)
 			}
 		})
+	}
+}
+
+// leaveTextOpen stores text whose end the agent never reported, beside finished text
+// and work that is not text.
+func (w waitingChat) leaveTextOpen(t *testing.T) {
+	t.Helper()
+	ctx, conversation, at := context.Background(), w.running.ConversationID, time.Now()
+	for _, id := range []string{"finished", "open"} {
+		if err := w.st.AppendAssistantDelta(ctx, conversation, id, "", "Text of "+id, id, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.st.SettleAssistantMessage(ctx, conversation, "finished", "", "", "", at); err != nil {
+		t.Fatal(err)
+	}
+	for id, row := range map[string]domain.ConversationActivity{
+		"thought":          {Kind: domain.ActivityKindReasoning, Status: domain.ActivityStatusRunning},
+		"finished thought": {Kind: domain.ActivityKindReasoning, Status: domain.ActivityStatusCompleted},
+		"launch":           {Kind: domain.ActivityKindReasoning, Status: domain.ActivityStatusRunning, Detail: []byte(`{"toolKind":"think"}`)},
+		"command":          {Kind: domain.ActivityKindCommand, Status: domain.ActivityStatusRunning},
+	} {
+		row.ID, row.ProviderItemID, row.Summary = id, id, "Summary of "+id
+		if err := w.st.UpsertActivity(ctx, conversation, "", row, at); err != nil {
+			t.Fatal(err)
+		}
+		if row.Kind == domain.ActivityKindReasoning {
+			if _, err := w.st.AppendActivityStreamedText(ctx, conversation, id, "Text of "+id, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+type storedText struct {
+	text string
+	open bool
+	end  domain.ActivityStatus
+}
+
+// turnlessText reads the messages and the reasoning of the chat that have no turn.
+func (w waitingChat) turnlessText(t *testing.T) map[string]storedText {
+	t.Helper()
+	rows, err := w.st.LoadConversationSnapshot(context.Background(), w.running.ConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]storedText{}
+	for _, message := range rows.Messages {
+		if message.TurnID == "" {
+			got[message.ProviderItemID] = storedText{text: message.Text, open: message.Streaming}
+		}
+	}
+	for _, activity := range rows.Activities {
+		if activity.TurnID == "" && activity.Kind == domain.ActivityKindReasoning {
+			got[activity.ProviderItemID] = storedText{
+				text: activity.StreamedText, open: activity.Status == domain.ActivityStatusRunning, end: activity.Status,
+			}
+		}
+	}
+	return got
+}
+
+func expectStoredText(t *testing.T, got, want map[string]storedText) {
+	t.Helper()
+	if !maps.Equal(got, want) {
+		t.Fatalf("stored text = %+v\nwant %+v", got, want)
+	}
+}
+
+func finishedText() map[string]storedText {
+	return map[string]storedText{
+		"finished":         {text: "Text of finished"},
+		"open":             {text: "Text of open"},
+		"thought":          {text: "Text of thought", end: domain.ActivityStatusFailed},
+		"finished thought": {text: "Text of finished thought", end: domain.ActivityStatusCompleted},
+		"launch":           {text: "Text of launch", open: true, end: domain.ActivityStatusRunning},
+	}
+}
+
+func replayed(message, thought string) []ports.ChatEvent {
+	return []ports.ChatEvent{{
+		Kind: ports.ChatEventMessageCompleted, ProviderEventID: "replayed message", ProviderItemID: "open", Text: message,
+	}, {
+		Kind: ports.ChatEventActivityCompleted, ProviderEventID: "replayed thought", ProviderItemID: "thought", Text: thought,
+		ActivityKind: domain.ActivityKindReasoning, ActivityStatus: domain.ActivityStatusRecovered, Summary: "Reasoning",
+	}}
+}
+
+// The process that wrote the text is gone, so nothing will report its end.
+func TestNewAgentProcessFinishesTheTextOfTheLastOne(t *testing.T) {
+	for name, tc := range map[string]struct {
+		history []ports.ChatEvent
+		end     domain.ActivityStatus
+	}{
+		"no history":               {end: domain.ActivityStatusFailed},
+		"history with the text":    {history: replayed("Text of open", "Text of thought"), end: domain.ActivityStatusRecovered},
+		"history with less of it":  {history: replayed("Text", "Text"), end: domain.ActivityStatusRecovered},
+		"history without its text": {history: replayed("", ""), end: domain.ActivityStatusRecovered},
+	} {
+		for _, state := range []domain.ActivityState{domain.ActivityActive, domain.ActivityIdle, domain.ActivityWaitingInput} {
+			t.Run(name+"/"+string(state), func(t *testing.T) {
+				waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateFailed})
+				waiting.leaveTextOpen(t)
+				waiting.setActivity(t, state)
+				want := finishedText()
+				want["thought"] = storedText{text: "Text of thought", end: tc.end}
+				for range 2 { // a second restart changes nothing
+					h := waiting.reconnect(t, &nativeHistoryConversation{fakeConversation: newFakeConversation(), events: tc.history})
+					expectStoredText(t, waiting.turnlessText(t), want)
+					h.svc.StopAll(context.Background())
+				}
+			})
+		}
+	}
+}
+
+func TestNewAgentProcessGoesOnWithFinishedText(t *testing.T) {
+	waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateFailed})
+	waiting.leaveTextOpen(t)
+	conv := newFakeConversation()
+	waiting.reconnect(t, conv)
+	for _, event := range []ports.ChatEvent{
+		{Kind: ports.ChatEventMessageDelta, ProviderItemID: "open", Delta: " and more"},
+		{Kind: ports.ChatEventReasoningDelta, ProviderItemID: "thought", Delta: " and more"},
+		// The new process knows only what it wrote itself.
+		{Kind: ports.ChatEventMessageCompleted, ProviderItemID: "open", Text: " and more"},
+		{
+			Kind: ports.ChatEventActivityCompleted, ProviderItemID: "thought", Text: " and more", Summary: "Reasoning",
+			ActivityKind: domain.ActivityKindReasoning, ActivityStatus: domain.ActivityStatusCompleted,
+		},
+	} {
+		conv.emit(event)
+	}
+	want := finishedText()
+	want["open"] = storedText{text: "Text of open and more"}
+	want["thought"] = storedText{text: "Text of thought and more", end: domain.ActivityStatusCompleted}
+	deadline := time.Now().Add(5 * time.Second)
+	for !maps.Equal(waiting.turnlessText(t), want) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	expectStoredText(t, waiting.turnlessText(t), want)
+}
+
+func TestLiveReconnectLeavesOpenTextToItsAgent(t *testing.T) {
+	waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateFailed})
+	waiting.leaveTextOpen(t)
+	waiting.setActivity(t, domain.ActivityIdle)
+	waiting.reconnect(t, &turnlessWorkAgent{liveReconnectedConversation: keptAgent()})
+	want := finishedText()
+	want["open"] = storedText{text: "Text of open", open: true}
+	want["thought"] = storedText{text: "Text of thought", open: true, end: domain.ActivityStatusRunning}
+	expectStoredText(t, waiting.turnlessText(t), want)
+}
+
+// storeThatCannotFinishText fails the one write that finishes a lost agent's text.
+type storeThatCannotFinishText struct {
+	*store.Store
+	calls int
+}
+
+func (s *storeThatCannotFinishText) FinishLostTurnlessText(context.Context, string, time.Time) error {
+	s.calls++
+	return errors.New("no")
+}
+
+func TestChatStartsWhenItsOpenTextCannotBeFinished(t *testing.T) {
+	waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateFailed})
+	waiting.leaveTextOpen(t)
+	st := &storeThatCannotFinishText{Store: waiting.st}
+	svc := chatsvc.New(chatsvc.Options{
+		Store: st, Reader: fullSnapshotReader(waiting.st), Sessions: waiting.st,
+		Drivers: fakeRegistry{driver: fakeDriver{conv: newFakeConversation()}},
+		Log:     slog.New(slog.DiscardHandler), NewID: uuid.NewString,
+	})
+	t.Cleanup(func() { svc.StopAll(context.Background()) })
+	if _, err := svc.Start(context.Background(), chatsvc.StartConfig{
+		SessionID: testSession, ProjectID: testProject, Harness: domain.HarnessCodex,
+		WorkspacePath: t.TempDir(), ProviderConversationID: "thread-1",
+	}); err != nil || st.calls != 1 {
+		t.Fatalf("Start = %v after %d failed writes, want it to start after one", err, st.calls)
 	}
 }

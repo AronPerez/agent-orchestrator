@@ -68,9 +68,28 @@ func (s *Service) adoptTurnlessWork(ctx context.Context, c *Controller, rows Con
 	adopter.AdoptTurnlessWork(work)
 }
 
+// lostTextFinisher is implemented by stores that can end the text a lost agent
+// process wrote outside any turn.
+type lostTextFinisher interface {
+	FinishLostTurnlessText(ctx context.Context, conversationID string, now time.Time) error
+}
+
+// finishLostTurnlessText ends that text once a new process has taken over. Only a
+// process that is gone, or that the chat can no longer hear, is ever replaced.
+// Best-effort, like settleOrphanedWork.
+func (s *Service) finishLostTurnlessText(ctx context.Context, session domain.SessionID, conversationID string) {
+	finisher, ok := s.store.(lostTextFinisher)
+	if !ok {
+		return
+	}
+	if err := finisher.FinishLostTurnlessText(ctx, conversationID, s.now()); err != nil {
+		s.log.Error("chat start: finish text of the last agent process", "session", session, "conversation", conversationID, "error", err)
+	}
+}
+
 // openTurnlessText lists the messages and the reasoning an agent wrote outside any
-// turn that have no recorded end, and when the newest of them began. A subagent's
-// reasoning is left out, as its tools are.
+// turn that have no recorded end, and when the newest of them began. Reasoning with
+// detail is left out: it is a subagent's, or a tool such as a subagent's launch.
 func openTurnlessText(rows ConversationRows) (messages []ports.ChatOpenMessage, reasoning []string, newest time.Time) {
 	for _, message := range rows.Messages {
 		if message.TurnID == "" && message.Role == domain.MessageRoleAssistant && message.Streaming && message.ProviderItemID != "" {
@@ -82,7 +101,7 @@ func openTurnlessText(rows ConversationRows) (messages []ports.ChatOpenMessage, 
 	}
 	for _, activity := range rows.Activities {
 		if activity.TurnID == "" && activity.Kind == domain.ActivityKindReasoning &&
-			activity.Status == domain.ActivityStatusRunning && activity.ProviderItemID != "" && !ofSubagent(activity) {
+			activity.Status == domain.ActivityStatusRunning && activity.ProviderItemID != "" && len(activity.Detail) == 0 {
 			reasoning = append(reasoning, activity.ProviderItemID)
 			if activity.CreatedAt.After(newest) {
 				newest = activity.CreatedAt
@@ -90,14 +109,6 @@ func openTurnlessText(rows ConversationRows) (messages []ports.ChatOpenMessage, 
 		}
 	}
 	return messages, reasoning, newest
-}
-
-// ofSubagent reports an item that files under the launch of a subagent.
-func ofSubagent(activity domain.ConversationActivity) bool {
-	var detail struct {
-		Parent string `json:"parentProviderItemId"`
-	}
-	return json.Unmarshal(activity.Detail, &detail) == nil && detail.Parent != ""
 }
 
 // runningTurnlessTools lists the commands and tools an agent has running outside
@@ -118,7 +129,10 @@ func runningTurnlessTools(rows ConversationRows) []ports.ChatRunningItem {
 		default:
 			continue
 		}
-		if ofSubagent(activity) {
+		var detail struct {
+			Parent string `json:"parentProviderItemId"`
+		}
+		if json.Unmarshal(activity.Detail, &detail) == nil && detail.Parent != "" {
 			continue
 		}
 		running = append(running, ports.ChatRunningItem{ProviderItemID: activity.ProviderItemID, StartedAt: activity.CreatedAt})
