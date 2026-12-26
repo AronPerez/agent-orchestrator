@@ -6,7 +6,8 @@ import "time"
 // work outside any turn by itself: once the agent stays quiet, or once it says
 // that it stopped. What that end completes does not outlive a daemon, so after a
 // live reconnect the chat service hands the work back. Call it before
-// ActivateLiveReconnect, which may replay how the work went on.
+// ActivateLiveReconnect, which may replay how the work went on. The service also
+// calls it, with no work, when an answered request lets the agent go on.
 type ChatTurnlessWorkAdopter interface {
 	AdoptTurnlessWork(work ChatTurnlessWork)
 }
@@ -26,6 +27,13 @@ type ChatTurnlessWork struct {
 type ChatRunningItem struct {
 	ProviderItemID string
 	StartedAt      time.Time
+	// Unreported is a tool the user allowed and the agent has not mentioned since.
+	Unreported bool
+}
+
+// Rejects reports a decision that keeps the tool from running.
+func (k ChatDecisionKind) Rejects() bool {
+	return k == ChatDecisionRejectOnce || k == ChatDecisionRejectAlways
 }
 
 // ChatOpenMessage is a message with no recorded end, and its text so far.

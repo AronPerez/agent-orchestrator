@@ -67,6 +67,7 @@ type interruptAttempt struct {
 }
 
 type parkedPermission struct {
+	toolID  string // the tool call it asks to run, if it names one
 	options map[string]json.RawMessage
 	result  chan string
 	ready   chan struct{}
@@ -387,6 +388,9 @@ type conversation struct {
 	// own running and idle states, so its idle, not quiet, ends a cycle.
 	cycle                *providerCycle
 	providerReportsState bool
+	// allowedTools is the item ids of tools the user allowed outside a turn that
+	// the agent has not reported yet. Such a tool can be running.
+	allowedTools map[string]bool
 	// reportsWorkState: see Config.ReportsWorkState.
 	reportsWorkState bool
 	// cycleStateMu orders a cycle's active and idle reports: it is held, before
@@ -2517,6 +2521,7 @@ func (c *conversation) ResolveRequest(
 	}
 	command.EventID = eventID
 
+	c.noteToolDecision(request, decision.ID)
 	c.emit(persistentInteractionEvent(command))
 	request.result <- decision.ID
 	return nil

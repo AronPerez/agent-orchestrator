@@ -37,6 +37,7 @@ type ClientApprovalRequest struct {
 	ActivityKind domain.ActivityKind
 	Detail       []byte
 	Decisions    []ports.ChatDecisionOption
+	toolID       string
 }
 
 // ClientExtensionBridge exposes only the durable user-interaction operations a
@@ -199,6 +200,7 @@ func (c *conversation) applyPersistentInteraction(command persistentInteractionC
 			delete(c.pending, command.RequestID)
 			c.mu.Unlock()
 			<-request.ready
+			c.noteToolDecision(request, command.Decision.ID)
 			c.emit(persistentInteractionEvent(command))
 			request.result <- command.Decision.ID
 			return

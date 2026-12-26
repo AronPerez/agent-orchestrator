@@ -27,11 +27,12 @@ func (s *Service) adoptTurnlessWork(ctx context.Context, c *Controller, rows Con
 	if !found {
 		return
 	}
-	work := ports.ChatTurnlessWork{Running: runningTurnlessTools(rows), Messages: openTurnlessMessages(rows)}
+	running := append(runningTurnlessTools(rows), allowedTurnlessTools(rows)...)
+	work := ports.ChatTurnlessWork{Running: running, Messages: openTurnlessMessages(rows)}
 	switch rec.Activity.State {
 	case domain.ActivityActive:
 	case domain.ActivityWaitingInput:
-		if len(work.Messages) == 0 {
+		if len(work.Messages) == 0 && len(work.Running) == 0 {
 			return
 		}
 		// A failed turn or a needed sign-in waits too, and has no request to keep
@@ -64,12 +65,7 @@ func openTurnlessMessages(rows ConversationRows) []ports.ChatOpenMessage {
 // any turn. A subagent's are left out: they end on the subagent's own clock. So
 // is one from before the last turn, which ended the work it belonged to.
 func runningTurnlessTools(rows ConversationRows) []ports.ChatRunningItem {
-	var lastTurn time.Time
-	for _, turn := range rows.Turns {
-		if turn.StartedAt != nil && turn.StartedAt.After(lastTurn) {
-			lastTurn = *turn.StartedAt
-		}
-	}
+	lastTurn := lastTurnStart(rows)
 	var running []ports.ChatRunningItem
 	for _, activity := range rows.Activities {
 		if activity.CreatedAt.Before(lastTurn) {
@@ -92,4 +88,77 @@ func runningTurnlessTools(rows ConversationRows) []ports.ChatRunningItem {
 		running = append(running, ports.ChatRunningItem{ProviderItemID: activity.ProviderItemID, StartedAt: activity.CreatedAt})
 	}
 	return running
+}
+
+// allowedTurnlessTools lists the tools the user allowed outside any turn whose
+// end the agent has not reported. One it has not mentioned at all counts only
+// until the agent writes something, as in the driver.
+func allowedTurnlessTools(rows ConversationRows) []ports.ChatRunningItem {
+	lastTurn := lastTurnStart(rows)
+	tools := make(map[string]domain.ActivityStatus)
+	var lastText time.Time
+	for _, message := range rows.Messages {
+		if message.TurnID == "" && message.Role == domain.MessageRoleAssistant && message.UpdatedAt.After(lastText) {
+			lastText = message.UpdatedAt
+		}
+	}
+	for _, activity := range rows.Activities {
+		if activity.Kind == domain.ActivityKindReasoning && activity.TurnID == "" && activity.UpdatedAt.After(lastText) {
+			lastText = activity.UpdatedAt
+		}
+		if activity.Kind != domain.ActivityKindApproval && activity.ProviderItemID != "" {
+			tools[activity.ProviderItemID] = activity.Status
+		}
+	}
+	var allowed []ports.ChatRunningItem
+	for _, activity := range rows.Activities {
+		if activity.Kind != domain.ActivityKindApproval || activity.Status != domain.ActivityStatusResolved ||
+			activity.TurnID != "" || activity.CreatedAt.Before(lastTurn) {
+			continue
+		}
+		item := allowedToolItem(activity.Detail)
+		if item == "" {
+			continue
+		}
+		status, reported := tools[item]
+		// A running one is already listed by runningTurnlessTools.
+		startedOrEnded := reported && status != domain.ActivityStatusPending
+		wentOnWithoutIt := !reported && lastText.After(activity.UpdatedAt)
+		if startedOrEnded || wentOnWithoutIt {
+			continue
+		}
+		allowed = append(allowed, ports.ChatRunningItem{ProviderItemID: item, StartedAt: activity.UpdatedAt, Unreported: !reported})
+	}
+	return allowed
+}
+
+// allowedToolItem reads the tool an approval let run; empty for one it did not.
+func allowedToolItem(raw []byte) string {
+	var detail struct {
+		ToolItemID string `json:"toolItemId"`
+		Decision   string `json:"decision"`
+		Decisions  []struct {
+			ID   string                 `json:"id"`
+			Kind ports.ChatDecisionKind `json:"kind"`
+		} `json:"decisions"`
+	}
+	if json.Unmarshal(raw, &detail) != nil || detail.Decision == "" {
+		return ""
+	}
+	for _, decision := range detail.Decisions {
+		if decision.ID == detail.Decision && decision.Kind.Rejects() {
+			return ""
+		}
+	}
+	return detail.ToolItemID
+}
+
+func lastTurnStart(rows ConversationRows) time.Time {
+	var last time.Time
+	for _, turn := range rows.Turns {
+		if turn.StartedAt != nil && turn.StartedAt.After(last) {
+			last = *turn.StartedAt
+		}
+	}
+	return last
 }
