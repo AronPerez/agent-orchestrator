@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { SessionInspectorRail, inspectorSizing } from "./SessionInspectorRail";
@@ -81,6 +81,78 @@ describe("SessionInspectorRail", () => {
 		rerender(rail("first", false));
 		expect(gap).not.toHaveClass(cap);
 		expect(panel).not.toHaveClass(cap);
+	});
+
+	it("fills a narrow window while open, and goes back beside the session when it widens", () => {
+		let onChange = () => {};
+		const matchMedia = window.matchMedia;
+		const width = window.innerWidth;
+		window.matchMedia = (query: string) => ({ ...matchMedia(query), addEventListener: (_: string, listener: unknown) => { onChange = listener as () => void; } });
+		window.innerWidth = 390;
+		try {
+			const split = document.createElement("div");
+			const ref = { current: split };
+			const narrowRail = (isOpen: boolean) => <SessionInspectorRail
+				sessionKey="first"
+				isOpen={isOpen}
+				settledClosed={!isOpen}
+				sizing={inspectorSizing("summary")}
+				splitRef={ref}
+			>content</SessionInspectorRail>;
+			const cap = "max-w-(--session-inspector-max-width)";
+			const { rerender, container, unmount } = render(narrowRail(true));
+			// The window's own navigation reads this from outside the session.
+			expect(document.documentElement).toHaveAttribute("data-inspector-fills");
+			const gap = container.querySelector<HTMLElement>('[data-slot="inspector-gap"]')!;
+			const panel = screen.getByTestId("panel-inspector");
+			expect(panel.style.width).toBe("100%");
+			expect(gap.style.width).toBe("0px");
+			expect(panel).not.toHaveClass(cap);
+			expect(panel).toHaveAttribute("data-fills");
+			expect(split).toHaveAttribute("data-inspector-fills");
+			expect(screen.getByTestId("inspector-resize-handle")).toHaveClass("hidden");
+
+			rerender(narrowRail(false));
+			expect(split).not.toHaveAttribute("data-inspector-fills");
+
+			rerender(narrowRail(true));
+			window.innerWidth = 1024;
+			act(() => onChange());
+			expect(panel.style.width).toBe("var(--ao-inspector-w, 500px)");
+			expect(gap.style.width).toBe("var(--ao-inspector-w, 500px)");
+			expect(panel).toHaveClass(cap);
+			expect(panel).not.toHaveAttribute("data-fills");
+			expect(split).not.toHaveAttribute("data-inspector-fills");
+			expect(document.documentElement).not.toHaveAttribute("data-inspector-fills");
+			expect(screen.getByTestId("inspector-resize-handle")).not.toHaveClass("hidden");
+
+			// Leaving the session gives the navigation back.
+			window.innerWidth = 390;
+			act(() => onChange());
+			expect(document.documentElement).toHaveAttribute("data-inspector-fills");
+			unmount();
+			expect(document.documentElement).not.toHaveAttribute("data-inspector-fills");
+		} finally {
+			window.matchMedia = matchMedia;
+			window.innerWidth = width;
+		}
+	});
+
+	it.each([
+		["a browser on a phone", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148", ""],
+		["the Mac app's window", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140.0 Electron/41.0.0 Safari/537.36", "window-buttons"],
+	])("leaves room for window buttons only in the app: %s", (_, userAgent, marked) => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+		try {
+			const { unmount } = render(rail("first", true));
+			expect(document.documentElement.getAttribute("data-inspector-fills")).toBe(marked);
+			unmount();
+		} finally {
+			agent.mockRestore();
+			window.innerWidth = width;
+		}
 	});
 
 	it("renders Quick Details under the rail and switches open/closed immediately", () => {

@@ -98,11 +98,12 @@ func leaveMessagesWaiting(t *testing.T, end *ports.ChatEvent) waitingChat {
 func (w waitingChat) reconnect(t *testing.T, conv ports.ChatConversation) *harness {
 	t.Helper()
 	var ids atomic.Int32
+	activity := &recordingActivity{}
 	svc := chatsvc.New(chatsvc.Options{
 		Store: w.st, Reader: fullSnapshotReader(w.st), Sessions: w.st,
 		Drivers: fakeRegistry{driver: fakeDriver{conv: conv}},
-		Log:     slog.New(slog.DiscardHandler),
-		NewID:   func() string { return fmt.Sprintf("after-restart-%d", ids.Add(1)) },
+		Log:     slog.New(slog.DiscardHandler), Activity: activity,
+		NewID: func() string { return fmt.Sprintf("after-restart-%d", ids.Add(1)) },
 	})
 	t.Cleanup(func() { svc.StopAll(context.Background()) })
 	ctrl, err := svc.Start(context.Background(), chatsvc.StartConfig{
@@ -112,7 +113,7 @@ func (w waitingChat) reconnect(t *testing.T, conv ports.ChatConversation) *harne
 	if err != nil {
 		t.Fatalf("reconnect Start: %v", err)
 	}
-	return &harness{st: w.st, ctrl: ctrl, svc: svc}
+	return &harness{st: w.st, ctrl: ctrl, svc: svc, activity: activity}
 }
 
 // replaceableDaemon is a new daemon that attaches to kept and can put a fresh

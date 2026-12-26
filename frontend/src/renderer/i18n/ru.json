@@ -9821,6 +9821,7 @@
 	"swarms.home": "Главная",
 	"swarms.recent": "Недавние рои",
 	"swarms.searchAll": "Искать по всем роям",
+	"swarms.fromSwarm": "Из роя · {{goal}}",
 	"bots.sessions.noPullRequest_one": "Ни у одного из {{count}} воркера нет пул-реквеста.",
 	"bots.sessions.noPullRequest_few": "Ни у одного из {{count}} воркеров нет пул-реквеста.",
 	"bots.sessions.noPullRequest_many": "Ни у одного из {{count}} воркеров нет пул-реквеста.",

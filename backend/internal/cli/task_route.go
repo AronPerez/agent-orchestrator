@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -116,26 +115,25 @@ func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string
 }
 
 func (conv *taskConversation) latestTaskTurn() string {
-	latest := ""
+	latest := -1
 	for i := len(conv.Turns) - 1; i >= 0; i-- {
-		notAGoal, asked := true, false
-		for _, msg := range conv.Messages {
-			if msg.TurnID == conv.Turns[i].ID && msg.Role == "user" {
-				asked = true
-				notAGoal = notAGoal && (strings.HasPrefix(msg.ClientMessageID, reportDeliveryPrefix) || conv.isTeamAnswer(msg))
-			}
-		}
-		if asked && notAGoal {
+		if !conv.isGoalTurn(i) {
 			continue
 		}
 		if conv.Turns[i].State == "running" {
 			return conv.Turns[i].ID
 		}
-		if latest == "" {
-			latest = conv.Turns[i].ID
+		if latest < 0 {
+			latest = i
 		}
 	}
-	return latest
+	if latest < 0 {
+		return ""
+	}
+	if goal, ok := conv.standIn(latest); ok {
+		latest = goal
+	}
+	return conv.Turns[latest].ID
 }
 
 func (c *commandContext) observeTaskRoute(ctx context.Context, id taskID) (taskObservation, bool) {

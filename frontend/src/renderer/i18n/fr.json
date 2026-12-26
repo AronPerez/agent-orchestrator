@@ -9555,6 +9555,7 @@
 	"swarms.home": "Accueil",
 	"swarms.recent": "Essaims récents",
 	"swarms.searchAll": "Rechercher dans tous les essaims",
+	"swarms.fromSwarm": "Issu de l’essaim · {{goal}}",
 	"bots.sessions.noPullRequest_one": "Ce worker n’a pas de pull request.",
 	"bots.sessions.noPullRequest_many": "Aucun de ces {{count}} workers n’a de pull request.",
 	"bots.sessions.noPullRequest_other": "Aucun de ces {{count}} workers n’a de pull request.",

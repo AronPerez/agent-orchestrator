@@ -1479,6 +1479,21 @@ describe("ArtifactsView", () => {
 		expect(mocks.navigate).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "ao", sessionId: "ao-48" } });
 	});
 
+	it("names the swarm that made an opened file, and closes the file to open that swarm", async () => {
+		mocks.get.mockImplementation(async (route: string) => route === "/api/v1/swarms"
+			? { data: { total: 1, swarms: [{ id: "sw1", goal: "Add a size filter.", workers: [{ sessionId: "ao-1", files: ["artifacts-user-flow.html"] }] }] } }
+			: { data: undefined });
+		const user = userEvent.setup();
+		renderView();
+
+		await user.click(within(artifactList()).getByRole("button", { name: /^artifacts-user-flow\.html/ }));
+		const preview = within(screen.getByRole("dialog", { name: "artifacts-user-flow.html" }));
+		await user.click(await preview.findByRole("button", { name: "From swarm · Add a size filter." }));
+
+		await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+		expect(mocks.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "sw1" }, search: {} });
+	});
+
 	it("previews the artifact on this page before opening its source session", async () => {
 		const user = userEvent.setup();
 		renderView();

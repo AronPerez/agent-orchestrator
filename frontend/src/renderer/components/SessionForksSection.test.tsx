@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useUiStore } from "../stores/ui-store";
+import { inspectorIsOpen, useUiStore } from "../stores/ui-store";
 import { TYPED_NAMES } from "../test/typed-names";
 import type { WorkspaceSession } from "../types/workspace";
 import { SessionForksSection } from "./SessionForksSection";
@@ -73,6 +73,24 @@ describe("SessionForksSection", () => {
 		expect(JSON.stringify(navigateMock.mock.calls[0][0])).toContain("p-10");
 		expect(screen.getByText("Fork 2 of Fix login (deleted)")).toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: /Fork 2 of Fix login/ })).toBeNull();
+	});
+
+	it("closes a panel left open where it would hide the fork in a narrow window", async () => {
+		const width = window.innerWidth;
+		const panelOpen = () => inspectorIsOpen(useUiStore.getState().inspectorSessions, "p-10");
+		getMock.mockResolvedValue({ data: { allowed: true, forks: [{ sessionId: "p-10", title: "Fork of Fix login", exists: true }] } });
+		useUiStore.getState().setInspectorOpen("p-10", true);
+		renderSection();
+		try {
+			const link = await screen.findByRole("button", { name: "Fork of Fix login" });
+			fireEvent.click(link);
+			expect(panelOpen()).toBe(true);
+			window.innerWidth = 390;
+			fireEvent.click(link);
+			expect(panelOpen()).toBe(false);
+		} finally {
+			window.innerWidth = width;
+		}
 	});
 
 	it("names a single fork in the singular", async () => {

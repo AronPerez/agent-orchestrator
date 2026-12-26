@@ -9261,6 +9261,7 @@
 	"swarms.home": "ホーム",
 	"swarms.recent": "最近のスウォーム",
 	"swarms.searchAll": "すべてのスウォームを検索",
+	"swarms.fromSwarm": "スウォームから · {{goal}}",
 	"bots.sessions.noPullRequest_one": "このワーカーにはプルリクエストがありません。",
 	"bots.sessions.noPullRequest_other": "{{count}} 件のワーカーのいずれにもプルリクエストがありません。",
 	"bots.sessions.showAll_one": "ワーカーを表示",

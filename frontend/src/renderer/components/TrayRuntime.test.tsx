@@ -40,6 +40,7 @@ vi.mock("../lib/bridge", () => ({
 	},
 }));
 
+import { useUiStore } from "../stores/ui-store";
 import { TrayRuntime } from "./TrayRuntime";
 
 function worker(overrides: Partial<WorkspaceSession> & { id: string }): WorkspaceSession {
@@ -98,6 +99,20 @@ describe("TrayRuntime", () => {
 		render(<TrayRuntime />);
 		act(() => h.listener?.({ projectId: "proj-1", sessionId: "s-need" }));
 		expect(h.navigateToSession).toHaveBeenCalledWith("proj-1", "s-need");
+	});
+
+	it("closes a side panel left open over that chat first, on a narrow window", () => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		useUiStore.setState({ inspectorSessions: { "s-need": { isOpen: true, view: "summary" } } });
+		try {
+			h.workspaces = workspaces();
+			render(<TrayRuntime />);
+			act(() => h.listener?.({ projectId: "proj-1", sessionId: "s-need" }));
+			expect(useUiStore.getState().inspectorSessions["s-need"]?.isOpen).toBe(false);
+		} finally {
+			window.innerWidth = width;
+		}
 	});
 
 	it("excludes an already-merged session even though it shares the merge zone", () => {

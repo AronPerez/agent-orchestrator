@@ -3654,6 +3654,35 @@ body.is-resizing-x [data-slot="inspector-container"] {
 	clip-path: inset(0 0 0 100%);
 }
 
+/* A rail that fills a narrow window (SessionInspectorRail): the session under it
+ * neither shows through its top band nor takes focus, and there is no second
+ * panel to leave a gap for. */
+.session-split[data-inspector-fills] > [data-panel]:first-child {
+	visibility: hidden;
+}
+
+.session-split [data-slot="inspector-container"][data-fills] {
+	--split-panel-gap: 0px;
+}
+
+/* The filled panel's tab row is the window's top row, so the navigation and the
+ * bell step aside; the panel's own toggle (the slot kept here) brings the
+ * session and them back. */
+html[data-inspector-fills] [data-slot="titlebar-nav"],
+html[data-inspector-fills] .panel-topbar-controls > :not(.contents) {
+	display: none;
+}
+
+/* The Mac drag strip would take the clicks of the tabs under it. */
+html[data-inspector-fills] [data-slot="titlebar-drag-region"] {
+	pointer-events: none;
+}
+
+/* A windowed Mac still draws its window buttons over that row's start. */
+html[data-inspector-fills="window-buttons"] .app-shell-root:not(.native-fullscreen) [data-slot="inspector-container"] .session-inspector__topbar--modular {
+	padding-left: var(--size-titlebar-cluster-left);
+}
+
 /* Width and reveal ride the spring; only the chrome cross-fades in CSS. */
 [data-slot="inspector-container"][data-motion="animated"] {
 	transition:
