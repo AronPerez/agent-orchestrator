@@ -63,12 +63,18 @@ export function SwarmWorkerRows({ draftId, hostId, projectId, limited, defaultAg
 		event.stopPropagation();
 		onDone();
 	};
+	// Tab scrolls a list only as far as the control it lands on, which can leave the rest of its row cut off.
+	// On the key's release, so that a click never moves a button from under the pointer.
+	const showTabbedRow = (event: KeyboardEvent<HTMLUListElement>) => {
+		if (event.key === "Tab") (event.target as HTMLElement).closest("li")?.scrollIntoView({ block: "nearest" });
+	};
 
 	return (
 		<div className="flex cursor-default flex-col gap-1 border-t border-border px-1.75 pt-1" data-testid="swarm-worker-rows">
 			{/* Pulled left so the agent's icon lines up with the goal text. The list is pulled, not the row:
-			    a list that scrolls would cut off what reaches past it. */}
-			<ul ref={list} className="-ml-2 flex flex-col gap-1">
+			    a list that scrolls would cut off what reaches past it. The same on the right, where the
+			    padding keeps room for the focus ring of the remove button. */}
+			<ul ref={list} className="-ml-2 -mr-1 flex flex-col gap-1 pr-1" onKeyUp={showTabbedRow}>
 				{workers.map((worker, index) => (
 					<li key={rowKey(worker)} className="flex min-w-0 shrink-0 items-center gap-1">
 						<div className="w-36 shrink-0">

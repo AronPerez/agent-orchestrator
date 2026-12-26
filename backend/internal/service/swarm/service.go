@@ -33,7 +33,8 @@ const (
 	// between a background task's end and the turn it starts, nothing shows.
 	endConfirm = domain.WakeGrace
 	// endHoldLimit is the longest a session working without a turn keeps a done
-	// goal open: nothing ages a chat session's "active".
+	// goal open: nothing ages a chat session's "active". An open request has no
+	// limit: a person may take hours to answer it.
 	endHoldLimit = 30 * time.Minute
 	// copyLimit is the longest a delete waits for the copy taken before it.
 	copyLimit = 5 * time.Second
@@ -141,7 +142,8 @@ type holding struct {
 	// doneSince is when they began to find it done, and limits how long it is
 	// held. quietSince is when they began to find no chat at work either.
 	doneSince, quietSince time.Time
-	// workedAt is the last reading that found a chat at work with no turn.
+	// workedAt is the last reading that found a chat at work with no turn, or
+	// waiting for an answer.
 	workedAt time.Time
 }
 
@@ -475,7 +477,7 @@ func (s *Service) endOpen(ctx context.Context, swarm *domain.Swarm, goal goalRea
 	}
 	ended := swarm.EndedAt
 	if swarm.State == domain.SwarmDone {
-		seen, hold, goesOn, err := s.holdDone(ctx, goal.status.SessionIDs, held, attaching)
+		seen, hold, goesOn, err := s.holdDone(ctx, goal, held, attaching)
 		if err != nil {
 			return held, err
 		}
@@ -499,10 +501,9 @@ func (s *Service) endOpen(ctx context.Context, swarm *domain.Swarm, goal goalRea
 
 // holdDone says whether a goal read done stays open for now, and whether its
 // work may still go on. It returns what to carry to the next reading, with no
-// times for a reading that does not count. sessionIDs are those the reading
-// waited for.
-func (s *Service) holdDone(ctx context.Context, sessionIDs []string, held holding, attaching bool) (next holding, hold, goesOn bool, err error) {
-	waitedFor := asSessionIDs(sessionIDs)
+// times for a reading that does not count.
+func (s *Service) holdDone(ctx context.Context, goal goalRead, held holding, attaching bool) (next holding, hold, goesOn bool, err error) {
+	waitedFor := asSessionIDs(goal.status.SessionIDs)
 	if !attaching {
 		// The reading may have found a worker that was not watched yet.
 		if attaching, err = s.anyAttaching(ctx, waitedFor); err != nil {
@@ -514,6 +515,17 @@ func (s *Service) holdDone(ctx context.Context, sessionIDs []string, held holdin
 		return next, true, true, nil
 	}
 	now := s.now()
+	asking, err := s.anyChat(ctx, waitedFor, func(rec domain.SessionRecord) (bool, error) {
+		return s.asksForGoal(ctx, rec, goal)
+	})
+	if err != nil {
+		return next, false, false, err
+	}
+	if asking {
+		// No doneSince: what the answer leads to gets the whole endHoldLimit.
+		next.workedAt = now
+		return next, true, true, nil
+	}
 	if next.doneSince = held.doneSince; next.doneSince.IsZero() {
 		next.doneSince = now
 	}
@@ -608,6 +620,15 @@ func (s *Service) openRequests(ctx context.Context, rec domain.SessionRecord) ([
 		open[i].Session = string(rec.ID)
 	}
 	return open, err
+}
+
+// asksForGoal reports a chat with a request open that the goal waits for. The
+// goal's own chat also takes other work, whose requests are not the goal's.
+func (s *Service) asksForGoal(ctx context.Context, rec domain.SessionRecord, goal goalRead) (bool, error) {
+	open, err := s.openRequests(ctx, rec)
+	return slices.ContainsFunc(open, func(request domain.OpenRequest) bool {
+		return rec.ID != goal.holder || slices.Contains(goal.turnIDs, request.AskedIn)
+	}), err
 }
 
 // worksWithoutTurn reports a chat at work with no turn queued or running, as an
