@@ -11031,6 +11031,35 @@ describe("durable queued edits", () => {
 		expect(readChatSessionDraft(snapshot.sessionId).queuedEdit?.clientMessageId).toBeUndefined();
 	});
 
+	// Worker reports ride on a message queued behind a busy turn. Its row and Edit
+	// keep to what was typed, and a save sends the block back with it.
+	it("keeps the hidden worker reports out of a queued message's row and editor, and saves them with it", async () => {
+		const block = "\n\n<ao-worker-reports>\nTests pass.\n</ao-worker-reports>";
+		const waiting = (typed: string, revision: number) => {
+			const snapshot = queuedSnapshot();
+			return { ...snapshot, items: snapshot.items.map((item) => ({ ...item, text: typed + block, revision })) };
+		};
+		const save = vi.fn().mockResolvedValue(undefined);
+		const props = { onSend: vi.fn(), onEditQueuedTurn: save };
+		const first = render(<ChatWorkspace snapshot={waiting("queued text", 0)} {...props} />);
+		expect(screen.getByTestId("queued-message-dock")).toHaveTextContent("queued text");
+		expect(screen.getByTestId("queued-message-dock")).not.toHaveTextContent("Tests pass");
+		await userEvent.click(screen.getByRole("button", { name: "Edit queued message" }));
+		expect(screen.getByLabelText("Message the agent")).not.toHaveTextContent("Tests pass");
+		await typeInLexicalEditor(screen.getByLabelText("Message the agent"), " updated");
+		// A reload keeps the block with the unfinished edit.
+		first.unmount();
+		const second = render(<ChatWorkspace snapshot={waiting("queued text", 0)} {...props} />);
+		await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+		await waitFor(() => expect(save).toHaveBeenLastCalledWith("queued", "queued text updated" + block, expect.anything()));
+		// Edited again, as the service now holds it: one block, not two.
+		second.rerender(<ChatWorkspace snapshot={waiting("queued text updated", 1)} {...props} />);
+		await userEvent.click(screen.getByRole("button", { name: "Edit queued message" }));
+		await typeInLexicalEditor(screen.getByLabelText("Message the agent"), " twice");
+		await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+		await waitFor(() => expect(save).toHaveBeenLastCalledWith("queued", "queued text updated twice" + block, expect.anything()));
+	});
+
 	// Delete stops the message's turn through the chat; a chat that cannot do
 	// that, or not for this message, offers no Delete that would do nothing.
 	it("offers Delete only where the chat can delete the queued message", async () => {

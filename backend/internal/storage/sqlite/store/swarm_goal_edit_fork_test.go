@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -120,5 +121,38 @@ func TestAGoalThatIsNoLongerQueuedKeepsItsText(t *testing.T) {
 				t.Fatalf("goal = %q", got)
 			}
 		})
+	}
+}
+
+const hiddenBlock = "\n\n<ao-worker-reports>\nReports since your previous turn: tests pass\n</ao-worker-reports>"
+
+// A client may send back the stored text, with the block the chat hides.
+func TestEditingAQueuedGoalKeepsTheHiddenBlockOffItsSwarm(t *testing.T) {
+	s, _, conversation := queuedGoal(t)
+
+	if err := editQueued(s, conversation, "goal-1", "ship the second draft"+hiddenBlock, 0, domain.ConversationQueuedEditDelivery{}); err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+
+	if got := onlySwarm(t, s).Goal; got != "ship the second draft" {
+		t.Fatalf("goal = %q", got)
+	}
+}
+
+// Records written before goals were saved as typed still hold the block.
+func TestASwarmSavedWithTheHiddenBlockReadsAsTyped(t *testing.T) {
+	s, session, conversation, dbPath := guardedConversationFixture(t)
+	queueMessage(t, s, session, conversation, "goal-1", domain.GoalMessageIDPrefix+"one", "ship the first draft")
+	raw, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	if _, err := raw.Exec("UPDATE swarm_requests SET goal = ?", "ship the first draft"+hiddenBlock); err != nil {
+		t.Fatalf("write an old record: %v", err)
+	}
+
+	if got := onlySwarm(t, s).Goal; got != "ship the first draft" {
+		t.Fatalf("goal = %q", got)
 	}
 }

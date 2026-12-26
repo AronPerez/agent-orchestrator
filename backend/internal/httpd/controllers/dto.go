@@ -5736,7 +5736,8 @@ type ConversationActivityResponse struct {
 	//                "auth.reauth_required" -- plus that event's own fields
 	//   ao_action    action, operationId, sourceSessionId, targetSessionId,
 	//                displayName, previousDisplayName, harness, previousHarness,
-	//                href, prNumber, prTitle, error. action is the neutral
+	//                href, prNumber, prTitle, error, originTurnId (the turn a
+	//                start made with no turn running counts for). action is the neutral
 	//                outcome (session.spawned, session.terminated,
 	//                session.renamed, session.restored, session.agent_switched,
 	//                pull_request.claimed, pull_request.created). There is no

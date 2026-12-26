@@ -142,4 +142,18 @@ func TestSwarmOpenRequestsNameTheTurnThatStartedLast(t *testing.T) {
 	if want := []string{"", "whole", "half", "half"}; err != nil || !slices.Equal(got, want) {
 		t.Fatalf("asked in %q, %v, want %q", got, err, want)
 	}
+
+	last := func(after time.Duration, want string) {
+		t.Helper()
+		if got, err := s.LastTurnStartedBy(ctx, conversation.ID, at.Add(after)); err != nil || got != want {
+			t.Errorf("last turn started by %s = %q, %v, want %q", after, got, err, want)
+		}
+	}
+	last(-time.Second, "")
+	last(250*time.Millisecond, "whole")
+	last(time.Second, "half")
+	if _, err := s.RollbackTurns(ctx, conversation.ID, "half", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	last(time.Second, "whole")
 }
