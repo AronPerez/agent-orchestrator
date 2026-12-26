@@ -9,6 +9,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
@@ -84,6 +85,67 @@ func (q *queuedReports) owes(note, turnID string) {
 	}
 }
 
+// startCoordinator runs the wakes and returns once there is nothing left to do.
+func (q *queuedReports) startCoordinator() {
+	q.t.Helper()
+	running, cancel := context.WithCancel(context.Background())
+	done := q.reports.Start(running)
+	q.t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	select {
+	case <-q.quiet.idle:
+	case <-time.After(5 * time.Second):
+		q.t.Fatal("the coordinator never went idle")
+	}
+}
+
+// noWake checks that nothing is sent: a wake would release a held queue.
+func (q *queuedReports) noWake() {
+	q.t.Helper()
+	select {
+	case message := <-q.wakes:
+		q.t.Fatalf("woke with %q", message)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// failRunningTurn leaves whatever is queued held for the person.
+func (q *queuedReports) failRunningTurn() {
+	q.t.Helper()
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted,
+		ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateFailed})
+	q.awaitSnapshot(q.t, func(s store.ConversationSnapshot) bool { return s.Turns[0].State == domain.TurnStateFailed })
+}
+
+func (q *queuedReports) queued(turnID string) domain.ConversationMessage {
+	q.t.Helper()
+	conversation, err := q.st.ConversationForSession(context.Background(), testSession)
+	if err != nil {
+		q.t.Fatal(err)
+	}
+	message, err := q.st.QueuedTurnMessage(context.Background(), conversation.ID, turnID)
+	if err != nil {
+		q.t.Fatalf("read queued message %s: %v", turnID, err)
+	}
+	return message
+}
+
+// carries checks a queued message: what was typed, and each note once in one hidden block.
+func (q *queuedReports) carries(turnID, typed string, notes ...string) {
+	q.t.Helper()
+	text := q.queued(turnID).Text
+	ok := domain.TypedText(text) == typed && strings.Count(text, "<ao-worker-reports>") == 1
+	for _, note := range notes {
+		q.owes(note, turnID)
+		ok = ok && strings.Count(text, note) == 1
+	}
+	if !ok {
+		q.t.Fatalf("queued message = %q", text)
+	}
+}
+
 func (q *queuedReports) finishRunningTurn() string {
 	q.t.Helper()
 	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted,
@@ -115,17 +177,7 @@ func TestDeletingTheOnlyQueuedMessageWakesForItsReport(t *testing.T) {
 	q.report("tests pass")
 	only := q.send("only one")
 
-	running, cancel := context.WithCancel(context.Background())
-	done := q.reports.Start(running)
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-	select {
-	case <-q.quiet.idle:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the coordinator never went idle")
-	}
+	q.startCoordinator()
 
 	q.delete(only)
 	select {
@@ -138,21 +190,117 @@ func TestDeletingTheOnlyQueuedMessageWakesForItsReport(t *testing.T) {
 	}
 }
 
-func TestDeletingTheLastQueuedMessageLeavesTheEarlierOnesReport(t *testing.T) {
+// Another message is waiting, so it takes the report: nothing is sent that would
+// not have been, and a queue held after a failed turn stays held.
+func TestDeletingAHeldMessageMovesItsReportToTheNextOne(t *testing.T) {
+	q := newQueuedReports(t)
+	q.report("tests pass")
+	first := q.send("first")
+	second := q.send("second")
+	q.failRunningTurn()
+	q.startCoordinator()
+	before := q.queued(second)
+
+	q.delete(first)
+	q.carries(second, "second", "tests pass")
+	// An editor opened before the move must not save over it.
+	if got := q.queued(second).Revision; got == before.Revision {
+		t.Fatalf("revision stayed %d", got)
+	}
+	q.noWake()
+	if got := len(q.conv.sentMessages()); got != 1 {
+		t.Fatalf("the agent got %d messages, want the held one kept back", got)
+	}
+
+	// The person carries on.
+	q.send("third")
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+	if got := sentTo("tests pass", q.conv); got != 1 {
+		t.Fatalf("the agent got the report %d times", got)
+	}
+}
+
+// chatDelivery sends a report wake into the chat, as the daemon does.
+type chatDelivery struct {
+	submitted // for Interrupt
+	svc       *chatsvc.Service
+}
+
+func (d chatDelivery) Submit(ctx context.Context, id domain.SessionID, message, key string) (string, error) {
+	return d.svc.RelayChatTurnWithID(ctx, id, message, key)
+}
+
+// A wake is all report, so deleting a queued one hands on its whole text.
+func TestDeletingAQueuedWakeMovesItsReportToTheNextMessage(t *testing.T) {
+	q := newQueuedReports(t)
+	q.report("tests pass")
+	wake := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: q.st, Delivery: chatDelivery{svc: q.svc}})
+	if _, err := wake.RunDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	conversation, err := q.st.ConversationForSession(context.Background(), testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := q.st.NextQueuedTurn(context.Background(), conversation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.owes("tests pass", queued.TurnID)
+	second := q.send("second")
+	q.failRunningTurn()
+	q.startCoordinator()
+
+	q.delete(queued.TurnID)
+	q.carries(second, "second", "tests pass")
+	if got := len(q.conv.sentMessages()); got != 1 {
+		t.Fatalf("the agent got %d messages, want the held one kept back", got)
+	}
+}
+
+func TestDeletingHeldMessagesInTurnKeepsOneBlockUntilNoneIsQueued(t *testing.T) {
 	q := newQueuedReports(t)
 	q.report("tests pass")
 	first := q.send("first")
 	q.report("ready to merge")
-	last := q.send("last")
-	q.owes("ready to merge", last)
-
-	q.delete(last)
-	q.owes("tests pass", first)
-	q.owes("ready to merge", "")
-
+	second := q.send("second")
 	third := q.send("third")
-	q.owes("ready to merge", third)
-	q.owes("tests pass", first)
+	q.failRunningTurn()
+
+	// The one that goes next already carries its own.
+	q.delete(second)
+	q.carries(first, "first", "tests pass", "ready to merge")
+
+	q.delete(first)
+	q.carries(third, "third", "tests pass", "ready to merge")
+
+	q.delete(third)
+	q.owes("tests pass", "")
+	q.owes("ready to merge", "")
+}
+
+// Only a message the person wrote hides the block, so an automated one never takes it.
+func TestDeletingWithOnlyAnAutomatedMessageLeftReturnsTheReport(t *testing.T) {
+	q := newQueuedReports(t)
+	q.report("tests pass")
+	first := q.send("first")
+	relayed, err := q.svc.RelayChatTurn(context.Background(), testSession, "CI failed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.startCoordinator()
+
+	q.delete(first)
+	q.owes("tests pass", "")
+	q.noWake()
+	q.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		for _, message := range s.Messages {
+			if message.TurnID == relayed && message.Text != "CI failed" {
+				t.Fatalf("automated message = %q", message.Text)
+			}
+		}
+		return true
+	})
 }
 
 // A delete that loses to dispatch is refused: the agent has the report.
