@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -467,6 +468,8 @@ func assertForkDropBotsKeepsForkData(t *testing.T, db *sql.DB) {
 	// The daemon's stale-notification pass after the drop: both waiting calls
 	// keep their unread, open notification, the session-linked one of the
 	// archived bot worker included. It resolves only the one whose call is gone.
+	// The daemon runs it once every migration is in, as the queries expect.
+	upTo(t, db, math.MaxInt64)
 	queries := gen.New(db)
 	resolved, err := queries.ResolveStaleDecisionNotifications(context.Background(), sql.NullTime{Time: time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), Valid: true})
 	if err != nil {
