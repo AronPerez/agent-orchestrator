@@ -1365,6 +1365,7 @@ type SwarmRequest struct {
 	Result             string
 	WorkersJson        string
 	ResultSentAt       sql.NullTime
+	AskedByAgent       bool
 }
 
 type SwitchContinueOutcome struct {

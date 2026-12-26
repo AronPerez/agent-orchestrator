@@ -71,18 +71,30 @@ func TestAnEndedSwarmRaisesOneNotice(t *testing.T) {
 }
 
 func TestASwarmAnAgentAskedForRaisesNoNotice(t *testing.T) {
-	w := newWorld(t)
-	boss := w.session("shop", domain.KindOrchestrator, "boss")
-	manager := w.session("shop", domain.KindWorker, "release manager")
-	w.goal(boss, "goal", domain.ConversationMessage{Origin: domain.MessageOriginAutomation, SenderSessionID: string(manager), SenderDisplayName: "release manager"})
-	w.run("goal")
-	w.endGoal(boss, "goal")
+	for name, asked := range map[string]func(manager domain.SessionID) domain.ConversationMessage{
+		"a session here": func(manager domain.SessionID) domain.ConversationMessage {
+			return domain.ConversationMessage{Origin: domain.MessageOriginAutomation, SenderSessionID: string(manager), SenderDisplayName: "release manager"}
+		},
+		// Its session id means nothing here, so only the origin tells.
+		"a session elsewhere, or an access token": func(domain.SessionID) domain.ConversationMessage {
+			return domain.ConversationMessage{Origin: domain.MessageOriginAutomation}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			boss := w.session("shop", domain.KindOrchestrator, "boss")
+			manager := w.session("shop", domain.KindWorker, "release manager")
+			w.goal(boss, "goal", asked(manager))
+			w.run("goal")
+			w.endGoal(boss, "goal")
 
-	if got := w.only(); got.State != domain.SwarmDone {
-		t.Fatalf("swarm = %+v", got)
-	}
-	if got := w.notices(); len(got) != 0 {
-		t.Fatalf("notices = %+v", got)
+			if got := w.only(); got.State != domain.SwarmDone {
+				t.Fatalf("swarm = %+v", got)
+			}
+			if got := w.notices(); len(got) != 0 {
+				t.Fatalf("notices = %+v", got)
+			}
+		})
 	}
 }
 

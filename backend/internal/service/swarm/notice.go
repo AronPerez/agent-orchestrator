@@ -12,8 +12,9 @@ import (
 // announce raises the bell's notice for a person's swarm that has just ended.
 // The record is saved already, so a failure is only logged.
 func (s *Service) announce(ctx context.Context, ended domain.Swarm) {
-	// One a session asked for is that session's business.
-	if s.notify == nil || ended.AskedBySessionID != "" || ended.EndedAt == nil {
+	// One an agent asked for is that agent's business. A record from before
+	// AskedByAgent says so only by its sender.
+	if s.notify == nil || ended.AskedByAgent || ended.AskedBySessionID != "" || ended.EndedAt == nil {
 		return
 	}
 	intent := ports.NotificationIntent{

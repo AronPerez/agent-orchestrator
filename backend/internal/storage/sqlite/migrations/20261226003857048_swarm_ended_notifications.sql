@@ -1,5 +1,9 @@
 -- +goose Up
 -- +goose StatementBegin
+-- A swarm an agent asked for raises no notice. One on another computer has no
+-- session id here, so who asked is recorded when the goal is written.
+ALTER TABLE swarm_requests ADD COLUMN asked_by_agent BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- A swarm's ending is a notification about its record, which outlives its
 -- sessions. SQLite changes a CHECK only by rebuilding the table.
 CREATE TABLE notifications_next (
@@ -61,6 +65,8 @@ CREATE INDEX idx_notifications_pr_url ON notifications (pr_url);
 
 -- +goose Down
 -- +goose StatementBegin
+ALTER TABLE swarm_requests DROP COLUMN asked_by_agent;
+
 DELETE FROM notifications WHERE type = 'swarm_ended';
 
 CREATE TABLE notifications_previous (

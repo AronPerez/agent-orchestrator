@@ -1,7 +1,7 @@
 -- name: InsertSwarmRequest :exec
 INSERT OR IGNORE INTO swarm_requests (
     id, project_id, client_message_id, recipient_session_id, sent_to_session_id, asked_by_session_id, asked_by_name,
-    started_in_session_id, started_in_name, started_from, goal, turn_id, requested_at
+    started_in_session_id, started_in_name, started_from, goal, turn_id, requested_at, asked_by_agent
 )
 SELECT
     CAST(sqlc.arg(id) AS TEXT), recipient.project_id, CAST(sqlc.arg(client_message_id) AS TEXT), recipient.id, recipient.id,
@@ -9,7 +9,7 @@ SELECT
     CAST(COALESCE(NULLIF(CAST(sqlc.arg(asked_by_name) AS TEXT), ''), asker.display_name, '') AS TEXT),
     CAST(COALESCE(started.id, '') AS TEXT), CAST(COALESCE(started.display_name, '') AS TEXT),
     CAST(sqlc.arg(started_from) AS TEXT),
-    CAST(sqlc.arg(goal) AS TEXT), CAST(sqlc.arg(turn_id) AS TEXT), sqlc.arg(requested_at)
+    CAST(sqlc.arg(goal) AS TEXT), CAST(sqlc.arg(turn_id) AS TEXT), sqlc.arg(requested_at), sqlc.arg(asked_by_agent)
 FROM sessions AS recipient
 LEFT JOIN sessions AS asker ON asker.id = CAST(sqlc.arg(asked_by_session_id) AS TEXT)
 LEFT JOIN sessions AS started

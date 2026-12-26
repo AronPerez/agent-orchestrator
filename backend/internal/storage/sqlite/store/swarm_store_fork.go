@@ -23,12 +23,14 @@ func recordSwarm(ctx context.Context, q *gen.Queries, session domain.SessionID, 
 	if reviewID != "" || msg.SpawnOpeningPrompt || !strings.HasPrefix(msg.ClientMessageID, domain.GoalMessageIDPrefix) {
 		return nil
 	}
+	person := domain.UserSentMessage(msg.Origin, msg.SenderSessionID, msg.AuthoredByUser)
 	params := gen.InsertSwarmRequestParams{
 		ID: "swarm-" + uuid.NewString(), ClientMessageID: msg.ClientMessageID, RecipientSessionID: session,
 		AskedBySessionID: msg.SenderSessionID, AskedByName: msg.SenderDisplayName, Goal: domain.TypedText(msg.Text), TurnID: turnID, RequestedAt: now,
+		AskedByAgent: !person,
 	}
 	// Where it was asked is a person's to say, never a session's or a token's.
-	if domain.UserSentMessage(msg.Origin, msg.SenderSessionID, msg.AuthoredByUser) {
+	if person {
 		params.StartedInSessionID = string(msg.StartedInSessionID)
 		if msg.StartedFrom == domain.SwarmFromNewTask || msg.StartedFrom == domain.SwarmFromCommand {
 			params.StartedFrom = msg.StartedFrom
@@ -158,6 +160,7 @@ func swarmsFromRows(rows []gen.SwarmRequest) ([]domain.Swarm, error) {
 			RecipientSessionID: domain.SessionID(row.RecipientSessionID),
 			SentToSessionID:    domain.SessionID(row.SentToSessionID),
 			AskedBySessionID:   domain.SessionID(row.AskedBySessionID), AskedByName: row.AskedByName,
+			AskedByAgent:       row.AskedByAgent,
 			StartedInSessionID: domain.SessionID(row.StartedInSessionID), StartedInName: row.StartedInName,
 			StartedFrom: row.StartedFrom,
 			Goal:        domain.TypedText(row.Goal), TurnID: row.TurnID, RequestedAt: row.RequestedAt, EndedAt: nullTimePtr(row.EndedAt),
