@@ -222,3 +222,28 @@ export function labelInlineImages(body: string, images: string[], label: (index:
 		.map((segment) => segment.path === undefined ? segment.text : `[${label(images.indexOf(segment.path) + 1)}]`)
 		.join("");
 }
+
+// What the chat hides at the end of a user's message.
+const WORKER_REPORT_OPEN = "<ao-worker-reports>";
+const WORKER_REPORT_CLOSE = "</ao-worker-reports>";
+const BOT_CONTEXT_OPEN = "<ao-bot-context>";
+const BOT_CONTEXT_CLOSE = "</ao-bot-context>";
+
+/**
+ * Drops the bot-settings envelope an earlier build (the 2026-12-04 nightly) added to the end of a user's message.
+ * Nothing writes it any more; this only hides it in messages stored then. Remove once no supported build can have stored one.
+ */
+export function withoutBotContext(text: string): string {
+	if (!text.trimEnd().endsWith(BOT_CONTEXT_CLOSE)) return text;
+	const start = text.lastIndexOf(`\n\n${BOT_CONTEXT_OPEN}\n`);
+	if (start < 0) return text;
+	return text.slice(0, start);
+}
+
+export function humanVisibleText(fullText: string): string {
+	const text = withoutBotContext(fullText);
+	if (!text.trimEnd().endsWith(WORKER_REPORT_CLOSE)) return text;
+	const reportStart = text.lastIndexOf(`\n\n${WORKER_REPORT_OPEN}\n`);
+	if (reportStart < 0) return text;
+	return text.slice(0, reportStart);
+}

@@ -1938,7 +1938,8 @@ function ChatWorkspaceContent({
 				}, currentEdit.revision);
 				if (!prepared.ok || !prepared.draft.queuedEdit) throw new Error("chat.draft.queuePrepareFailed");
 				try {
-					await onEditQueuedTurn(capturedQueueEdit.turnId, text, {
+					// Sent back so a service that stores the text as given keeps it too.
+					await onEditQueuedTurn(capturedQueueEdit.turnId, text + (prepared.draft.queuedEdit.hidden ?? ""), {
 						clientMessageId: prepared.draft.queuedEdit.clientMessageId,
 						...(attachments?.length ? { attachments } : {}),
 						...(mentions?.length ? { mentions } : {}),
@@ -2030,7 +2031,9 @@ function ChatWorkspaceContent({
 			if (newWorkDisabled || queueEditRef.current?.clientMessageId) return;
 			const message = queuedMessages.find((queued) => queued.turnId === turnId)?.message;
 			if (!message) return;
-			const parts = stagedAttachmentParts(text);
+			// The box holds what was typed; the block the chat hides waits beside it for the save.
+			const typed = humanVisibleText(text);
+			const parts = stagedAttachmentParts(typed);
 			// Paths and native blocks have no shared persisted identity.
 			const attachments: StoredComposerAttachment[] = parts.attachments.map((path) => ({
 				id: path, name: attachmentName(path), path,
@@ -2045,7 +2048,7 @@ function ChatWorkspaceContent({
 				const path = cloudAttachmentReference(attachment);
 				attachments.push({ id: path, name: attachment.fileName, path });
 			});
-			updateQueueDraft({ turnId, ownerId: crypto.randomUUID(), text: parts.body, expectedRevision: message.revision, attachments, stagedAttachments: [] });
+			updateQueueDraft({ turnId, ownerId: crypto.randomUUID(), text: parts.body, hidden: text.slice(typed.length) || undefined, expectedRevision: message.revision, attachments, stagedAttachments: [] });
 		},
 		[newWorkDisabled, queuedMessages, updateQueueDraft],
 	);

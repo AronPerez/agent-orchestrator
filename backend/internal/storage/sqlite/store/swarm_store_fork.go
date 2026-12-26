@@ -25,7 +25,7 @@ func recordSwarm(ctx context.Context, q *gen.Queries, session domain.SessionID, 
 	}
 	params := gen.InsertSwarmRequestParams{
 		ID: "swarm-" + uuid.NewString(), ClientMessageID: msg.ClientMessageID, RecipientSessionID: session,
-		AskedBySessionID: msg.SenderSessionID, AskedByName: msg.SenderDisplayName, Goal: msg.Text, TurnID: turnID, RequestedAt: now,
+		AskedBySessionID: msg.SenderSessionID, AskedByName: msg.SenderDisplayName, Goal: domain.TypedText(msg.Text), TurnID: turnID, RequestedAt: now,
 	}
 	// Where it was asked is a person's to say, never a session's or a token's.
 	if domain.UserSentMessage(msg.Origin, msg.SenderSessionID, msg.AuthoredByUser) {
@@ -160,7 +160,7 @@ func swarmsFromRows(rows []gen.SwarmRequest) ([]domain.Swarm, error) {
 			AskedBySessionID:   domain.SessionID(row.AskedBySessionID), AskedByName: row.AskedByName,
 			StartedInSessionID: domain.SessionID(row.StartedInSessionID), StartedInName: row.StartedInName,
 			StartedFrom: row.StartedFrom,
-			Goal:        row.Goal, TurnID: row.TurnID, RequestedAt: row.RequestedAt, EndedAt: nullTimePtr(row.EndedAt),
+			Goal:        domain.TypedText(row.Goal), TurnID: row.TurnID, RequestedAt: row.RequestedAt, EndedAt: nullTimePtr(row.EndedAt),
 			State: domain.SwarmState(row.State), Reason: row.Reason, ReasonCode: domain.SwarmReasonCode(row.ReasonCode),
 			StoppedBySessionID: domain.SessionID(row.StoppedBySessionID), Result: row.Result,
 		}

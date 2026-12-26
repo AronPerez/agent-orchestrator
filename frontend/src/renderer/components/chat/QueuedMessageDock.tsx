@@ -25,7 +25,7 @@ import { ChatImageDialog } from "./ChatImage";
 import { readAttachmentNames } from "../../lib/chat-attachment-names";
 import { mediaCrossOrigin } from "../../lib/file-media";
 import { useSentAttachmentPreview } from "../../lib/sent-attachment-previews";
-import { withoutAnnotationPlaceholder } from "./ChatTimelineItems";
+import { humanVisibleText, withoutAnnotationPlaceholder } from "./ChatTimelineItems";
 import { parseBrowserAnnotationMessage, type ParsedBrowserAnnotationItem } from "../../../shared/browser-annotations";
 import { formatFileChatReference } from "../../../shared/file-annotations";
 import { recordedGoal } from "../swarm/swarm-record";
@@ -193,7 +193,9 @@ function QueuedMessageRowContent({
 	dragHandleProps?: Record<string, unknown>;
 }) {
 	const { t } = useTranslation();
-	const annotations = message.origin === "human" ? null : parseBrowserAnnotationMessage(message.text);
+	// Worker reports waiting with the message are for the agent, as in the chat.
+	const shown = humanVisibleText(message.text);
+	const annotations = message.origin === "human" ? null : parseBrowserAnnotationMessage(shown);
 	// Lead with what the user wrote: page titles and counts alone leave two
 	// batches from the same page indistinguishable.
 	const annotationLabel = (item: ParsedBrowserAnnotationItem) =>
@@ -212,8 +214,8 @@ function QueuedMessageRowContent({
 	// The block naming the attached files is for the agent: the row shows the
 	// images themselves and the names of any other files instead.
 	const { body, attachments } = annotations
-		? { body: message.text, attachments: [] as string[] }
-		: stagedAttachmentParts(withoutAnnotationPlaceholder(message.text, references.length));
+		? { body: shown, attachments: [] as string[] }
+		: stagedAttachmentParts(withoutAnnotationPlaceholder(shown, references.length));
 	const swarmRows = useContext(SwarmRowsContext);
 	// A swarm's goal reads as one here too, without the list of workers sent with it.
 	const swarmGoal = Boolean(message.clientMessageId && swarmRows?.goals?.has(message.clientMessageId));

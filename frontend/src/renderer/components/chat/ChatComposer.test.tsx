@@ -2122,6 +2122,60 @@ describe("sent message recall", () => {
 		expect(onSend.mock.calls[0]?.[1]).toBeUndefined();
 	});
 
+	it.each([
+		// The agent is not running: the service's 409.
+		["refused", { code: "CHAT_CONTROLLER_NOT_READY" }, {}, () => fireEvent.keyDown(screen.getByLabelText("Message the agent"), { key: "Enter" })],
+		// New task has no unsent strip, so an unanswered send goes back in the box.
+		["unanswered", new Error("no answer"), { parkUnsentSends: false }, () => fireEvent.click(screen.getByRole("button", { name: "Retry message safely" }))],
+	])("keeps a pasted picture a picture after a %s send, and sends it again", async (outcome, failure, screenProps, sendAgain) => {
+		const sessionId = `composer-picture-${outcome}`;
+		const path = ".ao/attachments/attachment-kept.png";
+		const onSend = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue(undefined);
+		const composer = <ChatComposer draftSessionId={sessionId} onSend={onSend} onStageAttachments={vi.fn().mockResolvedValue([path])} {...screenProps} />;
+		const { unmount } = render(composer);
+		const box = () => screen.getByLabelText("Message the agent") as HTMLElement;
+		const picture = () => box().querySelector('[data-composer-token="image"]');
+		await typeInComposer(box(), "compare");
+		fireEvent.paste(box(), { clipboardData: clipboardData([png("kept.png")]) });
+		await waitFor(() => expect(picture()).not.toBeNull());
+
+		fireEvent.keyDown(box(), { key: "Enter" });
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		await waitFor(() => expect(box()).toHaveTextContent("compare"));
+		await waitFor(() => expect(picture()).not.toBeNull());
+		expect(box()).not.toHaveTextContent(".ao/attachments");
+
+		// A reload reads the saved draft.
+		unmount();
+		render(composer);
+		await waitFor(() => expect(picture()).not.toBeNull());
+		expect(box()).not.toHaveTextContent(".ao/attachments");
+
+		sendAgain();
+		await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+		expect(onSend.mock.calls[1]?.[0]).toContain(path);
+	});
+
+	it.each([["local", {}], ["cloud", { steerOutcomes: new Map() }]])("keeps a pasted picture a picture after a refused steer in a %s chat", async (_, chatProps) => {
+		const onSteer = vi.fn().mockResolvedValue({ status: "not-accepted", reason: "The turn finished before this landed." });
+		const { field } = renderComposer({
+			...chatProps,
+			draftSessionId: "composer-picture-steer",
+			onSteer,
+			canSteer: true,
+			willQueue: true,
+			onStageAttachments: vi.fn().mockResolvedValue([".ao/attachments/attachment-steered.png"]),
+		});
+		await typeInComposer(field, "compare");
+		fireEvent.paste(field, { clipboardData: clipboardData([png("steered.png")]) });
+		await waitFor(() => expect(field.querySelector('[data-composer-token="image"]')).not.toBeNull());
+
+		fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+		await screen.findByText("The turn finished before this landed.");
+		await waitFor(() => expect(field.querySelector('[data-composer-token="image"]')).not.toBeNull());
+		expect(field).not.toHaveTextContent(".ao/attachments");
+	});
+
 	it("waits for a pasted image to finish staging before recalling, so its chip survives", async () => {
 		const path = ".ao/attachments/attachment-history-staging.png";
 		const staging = deferred<string[]>();

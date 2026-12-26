@@ -960,6 +960,7 @@ func (s *Store) ConversationEditAnchor(
 		ReplayFloorSequence:         row.ReplayFloorSequence,
 		HasPriorContext:             row.HasPriorContext,
 		OriginalDeliveryContentJSON: row.OriginalDeliveryContentJson,
+		OriginalText:                row.OriginalText,
 		RetryActiveBranch:           row.RetryActiveBranch.Valid && row.RetryActiveBranch.Bool,
 	}, nil
 }
@@ -3736,6 +3737,7 @@ func failUndispatchedReviewPasses(ctx context.Context, q *gen.Queries, turnIDs [
 // CancelAllQueuedTurns closes the whole durable queue after an interface
 // handoff has synchronously fenced intake and promotion. Unlike an ordinary Stop
 // action, there is no post-request message to preserve with a timestamp cutoff.
+// The worker reports the queued messages carried go back to pending with it.
 func (s *Store) CancelAllQueuedTurns(
 	ctx context.Context,
 	conversationID string,
@@ -3743,18 +3745,36 @@ func (s *Store) CancelAllQueuedTurns(
 ) (int, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	rows, err := s.qw.CancelAllQueuedConversationTurns(ctx, gen.CancelAllQueuedConversationTurnsParams{
-		CompletedAt:    sql.NullTime{Time: now, Valid: true},
-		ConversationID: conversationID,
+	var cancelled int64
+	err := s.inTx(ctx, "cancel all queued turns", func(q *gen.Queries) error {
+		// Read first: once cancelled, nothing says which turns were still waiting.
+		waiting, err := q.SelectQueuedConversationBatch(ctx, conversationID)
+		if err != nil {
+			return errors.Errorf("list queued turns for %s: %w", conversationID, err)
+		}
+		cancelled, err = q.CancelAllQueuedConversationTurns(ctx, gen.CancelAllQueuedConversationTurnsParams{
+			CompletedAt:    sql.NullTime{Time: now, Valid: true},
+			ConversationID: conversationID,
+		})
+		if err != nil {
+			return errors.Errorf("cancel all queued turns for %s: %w", conversationID, err)
+		}
+		for _, turn := range waiting {
+			if err := q.RequeueReportsOfUndeliveredTurn(ctx, turn.ID); err != nil {
+				return errors.Errorf("requeue reports of turn %s: %w", turn.ID, err)
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		return 0, errors.Errorf("cancel all queued turns for %s: %w", conversationID, err)
+		return 0, err
 	}
-	return int(rows), nil
+	return int(cancelled), nil
 }
 
 // CancelQueuedTurnByID removes one undispatched queue item without disturbing
-// later queue items or the running turn.
+// later queue items or the running turn. The agent never gets it, so the worker
+// reports it carried are handed on in the same write.
 func (s *Store) CancelQueuedTurnByID(
 	ctx context.Context,
 	conversationID, turnID string,
@@ -3762,19 +3782,29 @@ func (s *Store) CancelQueuedTurnByID(
 ) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	rows, err := s.qw.CancelQueuedConversationTurnByID(ctx,
-		gen.CancelQueuedConversationTurnByIDParams{
-			CompletedAt:    sql.NullTime{Time: now, Valid: true},
-			ID:             turnID,
-			ConversationID: conversationID,
-		})
-	if err != nil {
-		return errors.Errorf("cancel queued turn %s: %w", turnID, err)
-	}
-	if rows == 0 {
-		return errors.Errorf("%w: %s", ErrQueuedTurnNotAvailable, turnID)
-	}
-	return nil
+	return s.inTx(ctx, "cancel queued turn", func(q *gen.Queries) error {
+		// Read first: the cancelled message is not in the queue after.
+		waiting, err := q.SelectQueuedConversationBatch(ctx, conversationID)
+		if err != nil {
+			return errors.Errorf("list queued turns for %s: %w", conversationID, err)
+		}
+		rows, err := q.CancelQueuedConversationTurnByID(ctx,
+			gen.CancelQueuedConversationTurnByIDParams{
+				CompletedAt:    sql.NullTime{Time: now, Valid: true},
+				ID:             turnID,
+				ConversationID: conversationID,
+			})
+		if err != nil {
+			return errors.Errorf("cancel queued turn %s: %w", turnID, err)
+		}
+		if rows == 0 {
+			return errors.Errorf("%w: %s", ErrQueuedTurnNotAvailable, turnID)
+		}
+		if err := handOnQueuedReports(ctx, q, conversationID, turnID, waiting, now); err != nil {
+			return errors.Errorf("keep the reports of turn %s: %w", turnID, err)
+		}
+		return nil
+	})
 }
 
 // ErrInvalidQueuedTurnOrder is domain.ErrInvalidQueuedTurnOrder.
@@ -3908,8 +3938,8 @@ func (s *Store) UpdateQueuedTurnMessage(
 		if rows == 0 {
 			return errors.Errorf("%w: %s", ErrQueuedTurnNotAvailable, turnID)
 		}
-		// A goal's swarm record says what the agent will be sent.
-		if err := q.UpdateSwarmGoal(ctx, gen.UpdateSwarmGoalParams{Goal: text, TurnID: turnID}); err != nil {
+		// A goal's swarm record follows the edit, keeping what was typed.
+		if err := q.UpdateSwarmGoal(ctx, gen.UpdateSwarmGoalParams{Goal: domain.TypedText(text), TurnID: turnID}); err != nil {
 			return errors.Errorf("update the swarm goal of turn %s: %w", turnID, err)
 		}
 		if delivery.ClientMessageID != "" {
