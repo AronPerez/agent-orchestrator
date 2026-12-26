@@ -617,6 +617,18 @@ func TestAnsweredRequestEndsOnceTheAgentStaysQuiet(t *testing.T) {
 			chat.asked = nil
 			chat.send(map[string]any{"method": "$/cancel_request", "params": map[string]any{"requestId": "request-1"}})
 		},
+		"request that timed out": func(chat *turnlessChat) {
+			chat.askToRun("request-1", "call-1")
+			time.Sleep(approvalWait)
+			synctest.Wait()
+			chat.asked = nil
+		},
+		"allowed command named only in the request that already ended": func(chat *turnlessChat) {
+			chat.askToRun("request-1", "call-1")
+			chat.decide("request-1", "yes")
+			chat.expect(5*time.Minute, domain.ActivityActive, "with the command running")
+			chat.update(finishedCommand("call-1"))
+		},
 		"allowed command that already ended": func(chat *turnlessChat) {
 			chat.update(announcedCommand("call-1"))
 			chat.askToRun("request-1", "call-1")
