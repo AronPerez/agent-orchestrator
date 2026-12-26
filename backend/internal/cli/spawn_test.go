@@ -695,7 +695,8 @@ func TestSpawnResolvesProjectFromAOSessionID(t *testing.T) {
 	if _, errOut, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, "spawn", "--prompt", "Fix tests", "--name", "worker"); err != nil {
 		t.Fatalf("spawn from the user's terminal failed: %v stderr=%s", err, errOut)
 	}
-	if req.ParentSessionID != "demo-1" || req.SenderSessionID != "" {
+	// A shell the user opened has no calling session (fork rule).
+	if req.ParentSessionID != "" || req.SenderSessionID != "" {
 		t.Fatalf("a spawn the user typed must stay theirs: %#v", req)
 	}
 }
