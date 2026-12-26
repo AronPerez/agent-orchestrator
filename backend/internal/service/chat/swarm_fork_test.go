@@ -3,12 +3,14 @@ package chat_test
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
@@ -40,6 +42,71 @@ func TestAGoalSentThroughChatKeepsWhereItWasAsked(t *testing.T) {
 	t.Run("chat still starting", func(t *testing.T) {
 		st, session := openProvisioningStore(t, domain.SessionProvisionProvisioning)
 		check(t, provisioningService(t, st), st, session)
+	})
+}
+
+// Worker reports and notes waiting for the orchestrator ride on the next goal.
+// The agent gets them; the swarm keeps only what was typed.
+func TestAGoalSentWhileReportsWaitIsSavedAsTyped(t *testing.T) {
+	// The person's own block in the middle of the goal stays as typed.
+	const typed = "Explain this:\n\n<ao-worker-reports>\nsample\n</ao-worker-reports>\n\nthen fix the parser\n\n" +
+		"Requested workers (you may change them):\n1. builder: write the code\n2. reviewer: read it"
+	check := func(t *testing.T, svc *chatsvc.Service, st *sqlite.Store, orchestrator, worker domain.SessionID, from string) {
+		t.Helper()
+		ctx := context.Background()
+		now := time.Now().UTC()
+		if _, err := st.CreateReport(ctx, domain.ReportRecord{
+			ID: "report-1", SessionID: worker, ProjectID: testProject, State: domain.ReportCheckpoint, Note: "tests pass",
+			CreatedAt: now, AvailableAt: now, DeliveryState: domain.ReportPending, RepeatCount: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		svc.SetReportCoordinator(reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: st}))
+		if _, err := svc.Send(ctx, orchestrator, ports.ChatUserMessage{
+			Text: typed, ClientMessageID: domain.GoalMessageIDPrefix + "1", Origin: domain.MessageOriginHuman,
+			StartedFrom: from, AgentNote: "a note for the agent",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := svc.Snapshot(ctx, orchestrator)
+		if err != nil || len(snapshot.Messages) != 1 {
+			t.Fatalf("messages = %+v, %v", snapshot.Messages, err)
+		}
+		sent := snapshot.Messages[0].Text
+		if !strings.HasPrefix(sent, typed+"\n\n<ao-worker-reports>\n") ||
+			!strings.Contains(sent, "tests pass") || !strings.Contains(sent, "a note for the agent") {
+			t.Fatalf("the agent is sent %q", sent)
+		}
+		got, err := st.ListSwarms(ctx, domain.SwarmFilter{})
+		if err != nil || len(got) != 1 || got[0].Goal != typed {
+			t.Fatalf("swarms = %+v, %v", got, err)
+		}
+	}
+	t.Run("running chat", func(t *testing.T) {
+		h := newHarness(t)
+		record, _, err := h.st.GetSession(context.Background(), testSession)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.Kind = domain.KindOrchestrator
+		if err := h.st.UpdateSession(context.Background(), record); err != nil {
+			t.Fatal(err)
+		}
+		check(t, h.svc, h.st, testSession, otherSession(t, h.st, "Builder", domain.SessionModeChat), domain.SwarmFromCommand)
+		if sent := h.conv.sentTexts(); len(sent) != 1 || !strings.Contains(sent[0], "tests pass") {
+			t.Errorf("the provider got %q", sent)
+		}
+	})
+	t.Run("chat still starting", func(t *testing.T) {
+		st, worker := openProvisioningStore(t, domain.SessionProvisionReady)
+		orchestrator, err := st.CreateSession(context.Background(), domain.SessionRecord{
+			ProjectID: testProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex, Mode: domain.SessionModeChat,
+			ProvisionState: domain.SessionProvisionProvisioning, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, provisioningService(t, st), st, orchestrator.ID, worker, domain.SwarmFromNewTask)
 	})
 }
 
