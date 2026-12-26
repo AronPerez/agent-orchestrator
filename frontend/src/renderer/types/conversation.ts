@@ -793,6 +793,8 @@ export interface SystemEventDetail {
 	clientMessageId?: string;
 	/** steer: the person deleted the queued message while the agent was taking it; it was delivered. */
 	deliveredBeforeDelete?: boolean;
+	/** steer: an answer to a question, edited in the queue before it went in. */
+	answerEdited?: boolean;
 	/** steer: asked of an AO Cloud agent, which has not taken it yet. */
 	pending?: boolean;
 	/** steer: the queued Cloud message a pending steer carries, which can still be deleted. */
@@ -882,6 +884,17 @@ export function isCompaction(item: ConversationItem): boolean {
  */
 export function isSteer(item: ConversationItem): boolean {
 	return item.kind === "activity" && item.detail?.event === "steer";
+}
+
+const INPUT_ANSWER_PREFIX = "input-answer:";
+
+/** The request id of the question a message or steer answers, when AO sent it as that answer. */
+export function answeredQuestionRequestId(item: ConversationItem): string | undefined {
+	const clientMessageId = item.kind === "message"
+		? item.role === "user" ? item.clientMessageId : undefined
+		: isSteer(item) ? item.detail?.clientMessageId : undefined;
+	if (!clientMessageId?.startsWith(INPUT_ANSWER_PREFIX)) return undefined;
+	return clientMessageId.slice(INPUT_ANSWER_PREFIX.length).replace(/^retry:\d+:/, "");
 }
 
 /** Whether a timeline item is the line where a project's orchestrator became a bot (Orchestrator V2). */
