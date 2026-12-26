@@ -31,11 +31,13 @@ import (
 func serveTaskChats(t *testing.T, cfg testConfig, store *sqlite.Store, attaching func(domain.SessionRecord) bool, manager ...*startsWorkers) http.Handler {
 	t.Helper()
 	sessions := sessionsvc.Deps{Store: store}
+	jobs := map[domain.SessionID][]ports.ChatBackgroundTask{}
 	if len(manager) > 0 {
 		sessions.Manager = manager[0]
+		jobs = manager[0].jobs
 	}
 	router := httpd.NewRouterWithControl(config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, httpd.APIDeps{
-		Conversations: chatsvc.New(chatsvc.Options{Store: store, Sessions: store, PageReader: chatsvc.SnapshotPageReaderFunc(
+		Conversations: reportsJobs{jobs: jobs, Service: chatsvc.New(chatsvc.Options{Store: store, Sessions: store, PageReader: chatsvc.SnapshotPageReaderFunc(
 			func(ctx context.Context, conversationID string, before, after, limit int64) (chatsvc.ConversationRows, error) {
 				rows, err := store.LoadConversationSnapshotRange(ctx, conversationID, before, after, limit)
 				return chatsvc.ConversationRows{
@@ -43,7 +45,7 @@ func serveTaskChats(t *testing.T, cfg testConfig, store *sqlite.Store, attaching
 					Activities: rows.Activities, BatchedDeliveries: rows.BatchedDeliveries,
 					OldestSequence: rows.OldestSequence, HasMoreBefore: rows.HasMoreBefore,
 				}, err
-			})}),
+			})})},
 		Projects:   projectsvc.New(store),
 		Sessions:   sessionsvc.NewWithDeps(sessions),
 		Reports:    reportsvc.New(reportsvc.Deps{Store: store}),
@@ -354,10 +356,21 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 type startsWorkers struct {
 	*sessionmanager.Manager
 	worker domain.SessionRecord
+	jobs   map[domain.SessionID][]ports.ChatBackgroundTask
 }
 
 func (m *startsWorkers) Spawn(context.Context, ports.SpawnConfig) (domain.SessionRecord, int, int, error) {
 	return m.worker, 0, 0, nil
+}
+
+// reportsJobs is the chat service of agents that report these background jobs.
+type reportsJobs struct {
+	*chatsvc.Service
+	jobs map[domain.SessionID][]ports.ChatBackgroundTask
+}
+
+func (s reportsJobs) BackgroundTasks(_ context.Context, id domain.SessionID) (chatsvc.BackgroundTaskSnapshot, error) {
+	return chatsvc.BackgroundTaskSnapshot{SessionID: id, Availability: "ready", Tasks: s.jobs[id]}, nil
 }
 
 // goalReads reads goals and workers as the daemon's swarm record does.
@@ -393,7 +406,7 @@ func TestAWorkerStartedWithNoTurnCountsForTheTurnBeforeIt(t *testing.T) {
 		}
 	}
 	must(store.UpsertProject(ctx, domain.ProjectRecord{ID: "repo", Path: t.TempDir(), RegisteredAt: clock}))
-	manager := &startsWorkers{Manager: &sessionmanager.Manager{}}
+	manager := &startsWorkers{Manager: &sessionmanager.Manager{}, jobs: map[domain.SessionID][]ports.ChatBackgroundTask{}}
 	boss, bossConv := newTaskChat(t, store, domain.KindOrchestrator, clock)
 
 	run := func(rec domain.SessionRecord, conv domain.ConversationRecord, id, clientMessageID string) {
@@ -489,6 +502,40 @@ func TestAWorkerStartedWithNoTurnCountsForTheTurnBeforeIt(t *testing.T) {
 	want("the earlier goal", "goal", taskStatusRunning, woken)
 	completed("woken-work")
 	want("its worker finished", "goal", taskStatusDone, woken)
+
+	// passes sweeps as often as the daemon does, and reads the record's state at the end.
+	passes := func(step string, d time.Duration, state domain.SwarmState) {
+		t.Helper()
+		for end := clock.Add(d); clock.Before(end); {
+			clock = clock.Add(2 * time.Second)
+			must(record.Sweep(ctx))
+		}
+		page, err := record.List(ctx, "", domain.SwarmFilter{}, "")
+		must(err)
+		i := slices.IndexFunc(page.Swarms, func(swarm domain.Swarm) bool { return swarm.TurnID == "last" })
+		if i < 0 || page.Swarms[i].State != state {
+			t.Errorf("%s: the swarm records are %+v, want the last goal's %s", step, page.Swarms, state)
+		}
+	}
+	// A job the agent reports holds the task and its record open until it wakes the agent.
+	goal("last")
+	manager.jobs[boss.ID] = []ports.ChatBackgroundTask{{ID: "tests", Kind: "shell", Description: "npm test", State: "running"}}
+	completed("last")
+	passes("the job runs on", time.Minute, domain.SwarmOpen)
+	want("the job runs on", "last", taskStatusRunning)
+	endedAt := time.Now().UTC()
+	manager.jobs[boss.ID] = []ports.ChatBackgroundTask{{ID: "tests", Kind: "shell", Description: "npm test", State: "completed", EndedAt: &endedAt}}
+	passes("the job ended", 2*time.Second, domain.SwarmOpen)
+	act(domain.ActivityActive)
+	passes("it woke the agent", time.Minute, domain.SwarmOpen)
+	delete(manager.jobs, boss.ID)
+	late := start("late-work", string(boss.ID))
+	act(domain.ActivityIdle)
+	want("the agent started a worker", "last", taskStatusRunning, late)
+	passes("the worker is at work", time.Minute, domain.SwarmOpen)
+	completed("late-work")
+	want("the late worker finished", "last", taskStatusDone, late)
+	passes("the late worker finished", 10*time.Second, domain.SwarmDone)
 }
 
 // Between a background job's end and the work it wakes nothing shows, so a job
