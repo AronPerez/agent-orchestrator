@@ -2309,7 +2309,9 @@ export const ChatComposer = memo(function ChatComposer({
 		hasTextRef.current = textRef.current.trim().length > 0;
 		setHasText(hasTextRef.current);
 		historyBrowse.current = null;
-		editor.current?.setText(textRef.current, undefined, result.delivery.mentions ?? []);
+		editor.current?.setText(textRef.current, undefined, result.delivery.mentions ?? [], {
+			attached: result.draft.composer.attachments.map(({ path }) => path),
+		});
 		if (draftScopeKey) writeDraftMentions(draftScopeKey, result.delivery.mentions ?? []);
 		restoreAttachments(result.draft.composer.attachments.map(({ path, ...attachment }) => ({ ...attachment, stagedPath: path })));
 		return true;
@@ -2922,8 +2924,8 @@ export const ChatComposer = memo(function ChatComposer({
 	/** Whether this draft's own box can be rewritten from outside: not with a queued or recalled message in it. */
 	const holdsDraft = (ownerId: string) =>
 		draftScope?.sessionId === ownerId && !editingQueuedTurnId && !historyBrowse.current && !composerMutation.pending && !durableDelivery;
-	const rewriteDraft = (text: string) => {
-		editor.current?.setText(text, "end", [], { preserveFocus: true });
+	const rewriteDraft = (text: string, attached?: string[]) => {
+		editor.current?.setText(text, "end", [], { preserveFocus: true, attached });
 		const snapshot = editor.current?.getSnapshot();
 		if (snapshot) onEditorChange(snapshot);
 		flushPendingDraftPersist();
@@ -2944,7 +2946,9 @@ export const ChatComposer = memo(function ChatComposer({
 		if (!draftScope || !holdsDraft(ownerId)) return false;
 		flushPendingDraftPersist();
 		const typed = readChatSessionDraft(draftScope).composer.text;
-		rewriteDraft(!typed.trim() ? text : typed.includes(text) ? typed : `${text}\n\n${typed}`);
+		// The files come back after the text, so name their pictures for the box now.
+		const pictures = [...fileAttachments.getAttachments(), ...files].flatMap(({ stagedPath }) => stagedPath ? [stagedPath] : []);
+		rewriteDraft(!typed.trim() ? text : typed.includes(text) ? typed : `${text}\n\n${typed}`, pictures);
 		const held = fileAttachments.getAttachments();
 		const missing = files.filter((file) => !held.some(({ id }) => id === file.id));
 		if (missing.length > 0) {
@@ -3822,11 +3826,13 @@ export const ChatComposer = memo(function ChatComposer({
 			// references, a taken slot) keeps the restore and notice below.
 			// An open undo window still holds the slot for the discarded message.
 			const parks = parkUnsentSends && !refused && !discardedUnsentRef.current && fitsUnsentSlot(delivery, draftScope);
+			// The strip still hides what was sent, so name the draft's pictures for the box.
+			const sentPictures = { attached: delivery.draft?.attachments.map(({ path }) => path) ?? attachedPaths };
 			if ((delivery.kind === "send" || delivery.draft) && !parks && !textRef.current) {
 				textRef.current = delivery.draft?.text ?? currentText;
 				hasTextRef.current = textRef.current.trim().length > 0;
 				setHasText(hasTextRef.current);
-				editor.current?.setText(textRef.current, undefined, delivery.mentions ?? []);
+				editor.current?.setText(textRef.current, undefined, delivery.mentions ?? [], sentPictures);
 				// The chips go back beside the text too, so a remount still draws them.
 				if (draftScopeKey) writeDraftMentions(draftScopeKey, delivery.mentions ?? []);
 			}
@@ -3842,7 +3848,7 @@ export const ChatComposer = memo(function ChatComposer({
 					textRef.current = cleared.draft.composer.text;
 					hasTextRef.current = textRef.current.trim().length > 0;
 					setHasText(hasTextRef.current);
-					editor.current?.setText(textRef.current, undefined, delivery.mentions ?? []);
+					editor.current?.setText(textRef.current, undefined, delivery.mentions ?? [], sentPictures);
 					if (draftScopeKey) writeDraftMentions(draftScopeKey, delivery.mentions ?? []);
 				}
 				setDeliveryUncertain(false);
