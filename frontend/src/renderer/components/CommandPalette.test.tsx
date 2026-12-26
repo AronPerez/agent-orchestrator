@@ -2399,6 +2399,21 @@ describe("CommandPalette swarms", () => {
 		expect(useSwarmListStore.getState().paletteQuery).toBeUndefined();
 	});
 
+	it("does not give focus back once it is gone", async () => {
+		const outside = document.body.appendChild(document.createElement("button"));
+		outside.focus();
+		const palette = await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		pressEscape();
+		palette.unmount();
+		// Past the dialog's own hand-back, which is at once, so only the palette's later one is watched.
+		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+		outside.blur();
+		await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+		expect(outside).not.toHaveFocus();
+		outside.remove();
+	});
+
 	it.each(["gone", "no-count"] as const)("stays as before where the service is older (%s)", async (recordRoute) => {
 		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
 		daemon.recordRoute = recordRoute;

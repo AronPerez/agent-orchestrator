@@ -313,6 +313,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 	const viewRef = useRef(view);
 	viewRef.current = view;
 	const closeResetTimerRef = useRef<number | null>(null);
+	const focusReturnTimerRef = useRef<number | null>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
 	useEffect(() => useUiStore.subscribe((state, previous) => {
 		if (state.isCommandPaletteOpen && !previous.isCommandPaletteOpen) returnFocusRef.current = document.activeElement;
@@ -947,7 +948,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		// command already moved it somewhere on purpose.
 		const returnTo = returnFocusRef.current;
 		returnFocusRef.current = null;
-		window.setTimeout(() => {
+		focusReturnTimerRef.current = window.setTimeout(() => {
 			const active = document.activeElement;
 			if (returnTo instanceof HTMLElement && returnTo.isConnected && (!active || active === document.body)) returnTo.focus();
 		}, 160);
@@ -999,6 +1000,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 	useEffect(
 		() => () => {
 			if (closeResetTimerRef.current !== null) window.clearTimeout(closeResetTimerRef.current);
+			if (focusReturnTimerRef.current !== null) window.clearTimeout(focusReturnTimerRef.current);
 		},
 		[],
 	);
