@@ -275,14 +275,25 @@ func (c *turnlessChat) update(update acpsdk.SessionUpdate) {
 // waits for the user, with no request to answer.
 func (c *turnlessChat) setWaiting() {
 	c.t.Helper()
-	rec, _, err := c.st.GetSession(c.t.Context(), c.session)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	rec.Activity = domain.Activity{State: domain.ActivityWaitingInput, LastActivityAt: time.Now().UTC()}
+	c.setState(domain.ActivityWaitingInput)
+}
+
+func (c *turnlessChat) setState(state domain.ActivityState) {
+	c.t.Helper()
+	rec := c.record()
+	rec.Activity = domain.Activity{State: state, LastActivityAt: time.Now().UTC()}
 	if err := c.st.UpdateSession(c.t.Context(), rec); err != nil {
 		c.t.Fatal(err)
 	}
+}
+
+func (c *turnlessChat) record() domain.SessionRecord {
+	c.t.Helper()
+	rec, found, err := c.st.GetSession(context.Background(), c.session)
+	if err != nil || !found {
+		c.t.Fatalf("read session: found=%v err=%v", found, err)
+	}
+	return rec
 }
 
 // report has the agent say that it is running or idle.
@@ -320,10 +331,7 @@ func (c *turnlessChat) expect(after time.Duration, want domain.ActivityState, wh
 	c.t.Helper()
 	time.Sleep(after)
 	synctest.Wait()
-	rec, found, err := c.st.GetSession(context.Background(), c.session)
-	if err != nil || !found {
-		c.t.Fatalf("read session: found=%v err=%v", found, err)
-	}
+	rec := c.record()
 	if rec.Activity.State != want {
 		c.t.Fatalf("%s the chat is %s, want %s", when, rec.Activity.State, want)
 	}
@@ -595,6 +603,284 @@ func TestOldOpenMessageDoesNotEndAWaitForTheUser(t *testing.T) {
 		chat.start()
 		chat.expect(5*time.Minute, domain.ActivityWaitingInput, "while the user has not answered")
 	})
+}
+
+func namedThought(id, text string) acpsdk.SessionUpdate {
+	update := acpsdk.UpdateAgentThoughtText(text)
+	update.AgentThoughtChunk.MessageId = &id
+	return update
+}
+
+// expectText compares the stored messages and reasoning outside any turn, in
+// order. Text that can still grow ends in "...", and other text of an item that
+// did not complete in its status.
+func (c *turnlessChat) expectText(when string, want ...string) {
+	c.t.Helper()
+	messages, activities := (&hostedChat{turnlessChat: c}).snapshot()
+	var got []string
+	for _, message := range messages {
+		if message.TurnID != "" {
+			continue
+		}
+		text := message.Text
+		if message.Streaming {
+			text += "..."
+		}
+		got = append(got, text)
+	}
+	for _, activity := range activities {
+		if activity.TurnID != "" || activity.Kind != domain.ActivityKindReasoning {
+			continue
+		}
+		text := activity.StreamedText
+		switch activity.Status {
+		case domain.ActivityStatusRunning:
+			text += "..."
+		case domain.ActivityStatusCompleted:
+		default:
+			text += " (" + string(activity.Status) + ")"
+		}
+		got = append(got, text)
+	}
+	if !slices.Equal(got, want) {
+		c.t.Fatalf("%s the text is %q, want %q", when, got, want)
+	}
+}
+
+func eachAgent(t *testing.T, test func(t *testing.T, chat *turnlessChat)) {
+	t.Helper()
+	for _, reports := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reports its state %v", reports), func(t *testing.T) {
+			testTurnlessChat(t, func(t *testing.T) {
+				test(t, newTurnlessChat(t, Config{ReportsWorkState: reports}))
+			})
+		})
+	}
+}
+
+// Reasoning written outside any turn ends with that work, as a message does.
+func TestTurnlessReasoningIsFinishedAfterARestart(t *testing.T) {
+	eachAgent(t, func(_ *testing.T, chat *turnlessChat) {
+		if chat.config.ReportsWorkState {
+			chat.report("running")
+		}
+		chat.update(acpsdk.UpdateAgentThoughtText("The build is next."))
+		chat.restart()
+		chat.expect(20*time.Second, domain.ActivityActive, "20 s after the restart")
+		chat.expectText("20 s after the restart", "The build is next....")
+		if chat.config.ReportsWorkState {
+			chat.expect(5*time.Minute, domain.ActivityActive, "while the agent has not stopped")
+			chat.expectText("while the agent has not stopped", "The build is next....")
+			chat.report("idle")
+		}
+		chat.expect(15*time.Second, domain.ActivityIdle, "once the agent was done")
+		chat.expectText("once the agent was done", "The build is next.")
+	})
+}
+
+// The agent can go on with the reasoning it was at. Nothing of it may be lost,
+// and it stays open until the agent is done.
+func TestTurnlessReasoningGoesOnAfterARestart(t *testing.T) {
+	eachRestart(t, func(_ *testing.T, chat *turnlessChat, maybeRestart func()) {
+		chat.update(namedThought("thought-1", "One"))
+		maybeRestart()
+		for _, more := range []string{" two", " three"} {
+			time.Sleep(20 * time.Second)
+			chat.update(namedThought("thought-1", more))
+		}
+		chat.expect(20*time.Second, domain.ActivityActive, "20 s after the last text")
+		chat.expectText("20 s after the last text", "One two three...")
+		chat.expect(15*time.Second, domain.ActivityIdle, "once the agent stayed quiet")
+		chat.expectText("once the agent stayed quiet", "One two three")
+		maybeRestart()
+		chat.expect(5*time.Minute, domain.ActivityIdle, "after a later restart")
+		chat.expectText("after a later restart", "One two three")
+	})
+}
+
+// The service keeps only the start of very long reasoning and marks it as cut.
+// Finishing it must not make that start look like all of it.
+func TestLongTurnlessReasoningStaysMarkedAsCut(t *testing.T) {
+	testTurnlessChat(t, func(t *testing.T) {
+		chat := newTurnlessChat(t, Config{})
+		chat.update(namedThought("thought-1", strings.Repeat("a", 40*1024)))
+		chat.restart()
+		stored := func() domain.ConversationActivity {
+			_, activities := (&hostedChat{turnlessChat: chat}).snapshot()
+			return activities[0]
+		}
+		before := stored()
+		if !before.StreamedTextTruncated {
+			t.Fatal("the reasoning is not cut, so this proves nothing")
+		}
+		chat.update(namedThought("thought-1", "the end"))
+		chat.expect(35*time.Second, domain.ActivityIdle, "once the agent stayed quiet")
+		after := stored()
+		if after.Status != domain.ActivityStatusCompleted || after.StreamedText != before.StreamedText || !after.StreamedTextTruncated {
+			t.Fatalf("after the end: status %s, %d characters (before %d), marked as cut %v",
+				after.Status, len(after.StreamedText), len(before.StreamedText), after.StreamedTextTruncated)
+		}
+	})
+}
+
+// An earlier restart left text open for good. A chat that is idle, or waits for
+// the user with no request to answer, finishes it and reads the same throughout.
+func TestOldOpenTextIsFinishedInAChatThatDoesNotWork(t *testing.T) {
+	for _, state := range []domain.ActivityState{domain.ActivityIdle, domain.ActivityWaitingInput} {
+		t.Run(string(state), func(t *testing.T) {
+			eachAgent(t, func(t *testing.T, chat *turnlessChat) {
+				chat.update(namedText("message-1", "The build passed."))
+				chat.update(namedThought("thought-1", "Tests are next."))
+				chat.stop()
+				time.Sleep(time.Second)
+				if state == domain.ActivityWaitingInput {
+					// The turn that failed, or could not sign in, came after that text.
+					chat.failedTurn()
+				}
+				chat.setState(state)
+				before := chat.record().Activity
+				for _, when := range []string{"after the first restart", "after a later restart"} {
+					chat.start()
+					for range 40 {
+						chat.expect(time.Second, state, when)
+					}
+					chat.expectText(when, "The build passed.", "Tests are next.")
+					if after := chat.record().Activity; after != before {
+						t.Fatalf("%s the chat's activity is %+v, want it untouched: %+v", when, after, before)
+					}
+					chat.stop()
+				}
+			})
+		})
+	}
+}
+
+// failedTurn stores a turn of the user's that started and failed just now.
+func (c *turnlessChat) failedTurn() {
+	c.t.Helper()
+	ctx, now := c.t.Context(), time.Now()
+	conversation, err := c.st.ConversationForSession(ctx, c.session)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if _, err := c.st.AppendUserMessage(ctx, conversation.ID, c.session, "earlier-service", domain.ConversationMessage{
+		ID: "asked", Role: domain.MessageRoleUser, Origin: domain.MessageOriginHuman, Text: "Go on.", ClientMessageID: "asked",
+	}, "failed-turn", now); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := c.st.BindTurnToProvider(ctx, "failed-turn", "failed-turn", now); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := c.st.SettleTurnByID(ctx, "failed-turn", domain.TurnStateFailed, "sign in again", now); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// Text written after the last turn is over once an agent that goes quiet has.
+// One that reports its own state has not said so yet, and the next turn ends it.
+func TestOpenTextOfAWaitingChatEndsWithTheAgentsWork(t *testing.T) {
+	eachAgent(t, func(t *testing.T, chat *turnlessChat) {
+		chat.update(acpsdk.UpdateAgentMessageText("The build passed."))
+		chat.stop()
+		chat.setWaiting()
+		chat.start()
+		chat.expect(5*time.Minute, domain.ActivityWaitingInput, "while the user has not answered")
+		if !chat.config.ReportsWorkState {
+			chat.expectText("while the user has not answered", "The build passed.")
+			return
+		}
+		chat.expectText("while the user has not answered", "The build passed....")
+		if _, err := chat.svc.Send(t.Context(), chat.session, ports.ChatUserMessage{
+			Text: "Thanks.", ClientMessageID: "message-1", Origin: domain.MessageOriginHuman,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		chat.expectText("once the next turn started", "The build passed.")
+	})
+}
+
+// The agent outlives the service, so it can also start to work again in a chat
+// that did not read as working. Its text is kept and the chat follows it.
+func TestAgentGoesOnInAChatWithOldOpenText(t *testing.T) {
+	for _, state := range []domain.ActivityState{domain.ActivityIdle, domain.ActivityWaitingInput} {
+		t.Run(string(state), func(t *testing.T) {
+			eachAgent(t, func(_ *testing.T, chat *turnlessChat) {
+				chat.update(namedText("message-1", "One"))
+				chat.update(namedThought("thought-1", "Red"))
+				chat.stop()
+				chat.setState(state)
+				chat.start()
+				chat.expect(20*time.Second, state, "before the agent went on")
+				if chat.config.ReportsWorkState {
+					chat.report("running")
+				}
+				chat.update(namedText("message-1", " two"))
+				chat.update(namedThought("thought-1", " green"))
+				chat.expect(20*time.Second, domain.ActivityActive, "20 s after new text")
+				chat.expectText("20 s after new text", "One two...", "Red green...")
+				if chat.config.ReportsWorkState {
+					chat.expect(5*time.Minute, domain.ActivityActive, "while the agent has not stopped")
+					chat.report("idle")
+				}
+				chat.expect(15*time.Second, domain.ActivityIdle, "once the agent was done")
+				chat.expectText("once the agent was done", "One two", "Red green")
+			})
+		})
+	}
+}
+
+// Answering a request lets the agent go on, so the end of its work has to end
+// that again, also when the service took over while the request was open.
+func TestAnswerAfterARestartWithOpenTextEndsAgain(t *testing.T) {
+	for name, restart := range map[string]func(chat *turnlessChat){
+		"asked before the restart": func(chat *turnlessChat) {
+			chat.askQuestion("request-1")
+			chat.restart()
+			time.Sleep(20 * time.Second)
+		},
+		"asked in a chat that was idle": func(chat *turnlessChat) {
+			chat.stop()
+			chat.setState(domain.ActivityIdle)
+			chat.start()
+			time.Sleep(20 * time.Second)
+			chat.askQuestion("request-1")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testTurnlessChat(t, func(t *testing.T) {
+				chat := newTurnlessChat(t, Config{})
+				chat.update(acpsdk.UpdateAgentThoughtText("Which branch is it?"))
+				restart(chat)
+				chat.answerQuestion("request-1")
+				chat.expect(20*time.Second, domain.ActivityActive, "20 s after the answer")
+				chat.expect(15*time.Second, domain.ActivityIdle, "once the agent stayed quiet")
+				chat.expectText("once the agent stayed quiet", "Which branch is it?")
+			})
+		})
+	}
+}
+
+// A turn can end the work between the moment its last reasoning arrives and the
+// moment that is added. Only the store has the text from before the restart, so
+// completing the reasoning must leave the text to the store.
+func TestLastReasoningAsATurnStartsKeepsTheStoredText(t *testing.T) {
+	c := &conversation{
+		messages: map[string]string{}, thoughts: map[string]string{}, proc: &process{},
+		events: make(chan ports.ChatEvent, 4),
+	}
+	c.AdoptTurnlessWork(ports.ChatTurnlessWork{Reasoning: []string{"thought-1"}})
+	c.mu.Lock()
+	cycle := c.detachProviderCycleLocked()
+	c.mu.Unlock()
+	c.settleEndedCycle(cycle)
+	_, late := c.appendItemText(cycle, itemThought, "thought-1", "", " two")
+	c.emitSettledCycle(late)
+	for range 2 {
+		if event := <-c.events; event.ProviderItemID != "thought-1" || event.ActivityStatus != domain.ActivityStatusCompleted || event.Text != "" {
+			t.Fatalf("event = %+v, want the reasoning completed without a text of its own", event)
+		}
+	}
 }
 
 // eachRestart runs a test without a service restart and with one.

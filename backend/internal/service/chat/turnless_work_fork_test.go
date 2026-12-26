@@ -14,6 +14,7 @@ type turnlessWorkAgent struct {
 	*liveReconnectedConversation
 	adopted  [][]string
 	messages []ports.ChatOpenMessage
+	work     ports.ChatTurnlessWork
 }
 
 func (a *turnlessWorkAgent) AdoptTurnlessWork(work ports.ChatTurnlessWork) {
@@ -23,6 +24,7 @@ func (a *turnlessWorkAgent) AdoptTurnlessWork(work ports.ChatTurnlessWork) {
 	}
 	a.adopted = append(a.adopted, ids)
 	a.messages = append(a.messages, work.Messages...)
+	a.work = work
 }
 
 // readActive leaves the session as a daemon that stopped during work does.
@@ -131,45 +133,94 @@ func TestLiveReconnectDoesNotTakeARunningTurnForTurnlessWork(t *testing.T) {
 	}
 }
 
-func TestLiveReconnectHandsBackOpenTurnlessMessages(t *testing.T) {
+func TestLiveReconnectHandsBackOpenTurnlessText(t *testing.T) {
 	for name, tc := range map[string]struct {
-		state      domain.ActivityState
-		request    bool
-		handedBack bool
+		state     domain.ActivityState
+		request   bool
+		age       time.Duration
+		nothing   bool
+		keepState bool
+		over      bool
+		running   bool
 	}{
-		"working":                  {state: domain.ActivityActive, handedBack: true},
-		"waiting with a request":   {state: domain.ActivityWaitingInput, request: true, handedBack: true},
-		"waiting on a failed turn": {state: domain.ActivityWaitingInput},
-		"idle":                     {state: domain.ActivityIdle},
+		"working": {state: domain.ActivityActive, running: true},
+		"working, text from before the last turn":    {state: domain.ActivityActive, age: time.Hour, running: true},
+		"waiting with a request":                     {state: domain.ActivityWaitingInput, request: true, running: true},
+		"waiting on a failed turn, text from after":  {state: domain.ActivityWaitingInput, keepState: true, running: true},
+		"waiting on a failed turn, text from before": {state: domain.ActivityWaitingInput, age: time.Hour, keepState: true, over: true},
+		"idle":    {state: domain.ActivityIdle, keepState: true, over: true},
+		"stopped": {state: domain.ActivityExited, nothing: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateFailed})
 			waiting.setActivity(t, tc.state)
 			ctx, conversation := context.Background(), waiting.running.ConversationID
+			add := func(row domain.ConversationActivity, at time.Time) {
+				t.Helper()
+				row.ID, row.Summary = row.ProviderItemID, row.ProviderItemID
+				if err := waiting.st.UpsertActivity(ctx, conversation, "", row, at); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.request {
-				if err := waiting.st.UpsertActivity(ctx, conversation, "", domain.ConversationActivity{
-					ID: "approval", RequestID: "approval", ProviderItemID: "approval", Summary: "Run checks",
+				add(domain.ConversationActivity{
+					RequestID: "approval", ProviderItemID: "approval",
 					Kind: domain.ActivityKindApproval, Status: domain.ActivityStatusPending,
-				}, time.Now()); err != nil {
-					t.Fatal(err)
-				}
+				}, time.Now())
 			}
+			at := time.Now().Add(-tc.age)
 			for _, id := range []string{"finished", "open"} {
-				if err := waiting.st.AppendAssistantDelta(ctx, conversation, id, "", "Text of "+id, id, time.Now()); err != nil {
+				if err := waiting.st.AppendAssistantDelta(ctx, conversation, id, "", "Text of "+id, id, at); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := waiting.st.SettleAssistantMessage(ctx, conversation, "finished", "", "", "", time.Now()); err != nil {
+			if err := waiting.st.SettleAssistantMessage(ctx, conversation, "finished", "", "", "", at); err != nil {
+				t.Fatal(err)
+			}
+			add(domain.ConversationActivity{ProviderItemID: "thought", Kind: domain.ActivityKindReasoning, Status: domain.ActivityStatusRunning}, at)
+			add(domain.ConversationActivity{ProviderItemID: "finished thought", Kind: domain.ActivityKindReasoning, Status: domain.ActivityStatusCompleted}, at)
+			add(domain.ConversationActivity{
+				ProviderItemID: "child's thought", Kind: domain.ActivityKindReasoning, Status: domain.ActivityStatusRunning,
+				Detail: []byte(`{"parentProviderItemId":"launch"}`),
+			}, at)
+			add(domain.ConversationActivity{ProviderItemID: "command", Kind: domain.ActivityKindCommand, Status: domain.ActivityStatusRunning}, time.Now())
+			agent := &turnlessWorkAgent{liveReconnectedConversation: keptAgent()}
+			waiting.reconnect(t, agent)
+			if tc.nothing {
+				if len(agent.adopted) != 0 {
+					t.Fatalf("work handed back = %+v, want none", agent.work)
+				}
+				return
+			}
+			if want := []ports.ChatOpenMessage{{ProviderItemID: "open", Text: "Text of open"}}; !slices.Equal(agent.messages, want) {
+				t.Fatalf("messages handed back = %v, want %v", agent.messages, want)
+			}
+			if want := []string{"thought"}; !slices.Equal(agent.work.Reasoning, want) {
+				t.Fatalf("reasoning handed back = %q, want %q", agent.work.Reasoning, want)
+			}
+			if agent.work.KeepState != tc.keepState || agent.work.Over != tc.over || (len(agent.work.Running) > 0) != tc.running {
+				t.Fatalf("work handed back = %+v, want keep state %v, over %v, running tools %v", agent.work, tc.keepState, tc.over, tc.running)
+			}
+		})
+	}
+}
+
+// Without open text there is nothing to finish in a chat that does not work.
+func TestLiveReconnectLeavesAQuietChatWithoutOpenTextAlone(t *testing.T) {
+	for _, state := range []domain.ActivityState{domain.ActivityIdle, domain.ActivityWaitingInput} {
+		t.Run(string(state), func(t *testing.T) {
+			waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateFailed})
+			waiting.setActivity(t, state)
+			if err := waiting.st.UpsertActivity(context.Background(), waiting.running.ConversationID, "", domain.ConversationActivity{
+				ID: "command", ProviderItemID: "command", Summary: "command",
+				Kind: domain.ActivityKindCommand, Status: domain.ActivityStatusRunning,
+			}, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			agent := &turnlessWorkAgent{liveReconnectedConversation: keptAgent()}
 			waiting.reconnect(t, agent)
-			var want []ports.ChatOpenMessage
-			if tc.handedBack {
-				want = []ports.ChatOpenMessage{{ProviderItemID: "open", Text: "Text of open"}}
-			}
-			if !slices.Equal(agent.messages, want) {
-				t.Fatalf("messages handed back = %v, want %v", agent.messages, want)
+			if len(agent.adopted) != 0 {
+				t.Fatalf("work handed back = %+v, want none", agent.work)
 			}
 		})
 	}

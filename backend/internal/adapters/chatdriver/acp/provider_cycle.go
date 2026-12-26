@@ -52,6 +52,8 @@ type providerCycle struct {
 	tools              map[string]bool // tool calls started in this cycle
 	adopted            map[string]bool // item ids of tools still running at a live reconnect
 	handedBack         bool            // no output since AdoptTurnlessWork opened it
+	keepState, over    bool            // see ports.ChatTurnlessWork; only while handedBack
+	storedThoughts     map[string]bool // reasoning handed back, whose text only the store has whole
 	messageSegment     int
 	thoughtSegment     int
 	openUnnamedMessage string
@@ -68,6 +70,8 @@ type providerCycle struct {
 type settledCycle struct {
 	messages map[string]string
 	thoughts map[string]string
+	// storedThoughts is the reasoning to complete with the text the store has.
+	storedThoughts map[string]bool
 	// thoughtParents is the launch a child's reasoning files under, by item id.
 	thoughtParents map[string]string
 	nested         map[string]nestedMessageState
@@ -197,15 +201,16 @@ func (c *conversation) cycleTracksToolLocked(id string) bool {
 // record of the cycle ended with it, and an agent that marks neither end of a
 // cycle sends nothing more about one that is over. An agent that reports its own
 // state ends it with its idle, which the host replays if no daemon was attached,
-// so its cycle holds only the messages. An item from before this agent process
-// has no end to wait for.
+// so its cycle holds only the text. An item from before this agent process has no
+// end to wait for.
 func (c *conversation) AdoptTurnlessWork(work ports.ChatTurnlessWork) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.activeTurn != "" || (c.reportsWorkState && len(work.Messages) == 0) {
+	if c.closed || c.activeTurn != "" || (c.reportsWorkState && len(work.Messages) == 0 && len(work.Reasoning) == 0) {
 		return
 	}
 	if cycle := c.cycle; cycle != nil {
+		cycle.keepState = work.KeepState
 		cycle.timerGen++
 		if cycle.timer != nil {
 			cycle.timer.Stop()
@@ -216,12 +221,17 @@ func (c *conversation) AdoptTurnlessWork(work ports.ChatTurnlessWork) {
 	}
 	cycle := newProviderCycle()
 	cycle.lastSeen = time.Now()
-	cycle.handedBack = true
+	cycle.handedBack, cycle.keepState, cycle.over = true, work.KeepState, work.Over
 	for _, message := range work.Messages {
 		// With its text so far: the agent may go on with it, and its completion
 		// replaces the stored text.
 		cycle.items[message.ProviderItemID] = true
 		c.messages[message.ProviderItemID] = message.Text
+	}
+	cycle.storedThoughts = make(map[string]bool, len(work.Reasoning))
+	for _, id := range work.Reasoning {
+		cycle.items[id], cycle.storedThoughts[id] = true, true
+		c.thoughts[id] = ""
 	}
 	cycle.adopted = make(map[string]bool, len(work.Running))
 	for _, item := range work.Running {
@@ -301,6 +311,7 @@ func (s *settledCycle) append(kind itemKind, id, parentID, delta string) (bool, 
 		_, existed = s.thoughts[id]
 		s.thoughts[id] += delta
 		late.thoughts[id] = s.thoughts[id]
+		late.storedThoughts = s.storedThoughts
 		if parentID != "" {
 			s.thoughtParents[id] = parentID
 		}
@@ -338,7 +349,7 @@ func (c *conversation) armProviderCycleLocked(cycle *providerCycle, afterUsage b
 	if c.cycle != cycle || c.providerReportsState || c.closed || c.providerCycleHeldLocked(cycle) {
 		return
 	}
-	if c.reportsWorkState && cycle.handedBack {
+	if c.reportsWorkState && cycle.handedBack && !cycle.over {
 		return
 	}
 	// Only a usage_update that is the latest update ends the cycle early. One
@@ -381,8 +392,12 @@ func (c *conversation) endQuietProviderCycle(cycle *providerCycle, gen int) {
 		return
 	}
 	c.detachProviderCycleLocked()
+	keepState := cycle.handedBack && cycle.keepState
 	c.mu.Unlock()
 	c.emitEndedCycle(cycle)
+	if keepState {
+		return
+	}
 	c.emit(ports.ChatEvent{Kind: ports.ChatEventProviderState, ThreadState: &ports.ChatThreadState{Status: domain.ThreadStatusIdle}})
 }
 
@@ -418,7 +433,7 @@ func (c *conversation) emitEndedCycle(cycle *providerCycle) {
 	c.mu.Lock()
 	settled := &settledCycle{messages: maps.Clone(cycle.settled.messages),
 		thoughts: maps.Clone(cycle.settled.thoughts), thoughtParents: maps.Clone(cycle.settled.thoughtParents),
-		nested: maps.Clone(cycle.settled.nested)}
+		nested: maps.Clone(cycle.settled.nested), storedThoughts: cycle.settled.storedThoughts}
 	compaction := c.providerCompaction
 	if compaction != nil && (compaction.turnID != cycle.id || (!c.closed && compaction.providerID != "" && !compaction.finished)) {
 		compaction = nil
@@ -454,6 +469,7 @@ func (c *conversation) detachProviderCycleLocked() *providerCycle {
 		cycle.timer = nil
 	}
 	settled := newSettledCycle()
+	settled.storedThoughts = cycle.storedThoughts
 	for id := range cycle.items {
 		if text, ok := c.messages[id]; ok {
 			settled.messages[id] = text
@@ -490,6 +506,9 @@ func (c *conversation) emitSettledCycle(settled *settledCycle) {
 		event := ports.ChatEvent{Kind: ports.ChatEventActivityCompleted, ProviderItemID: id,
 			ActivityKind: domain.ActivityKindReasoning, ActivityStatus: domain.ActivityStatusCompleted,
 			Summary: "Reasoning", Text: settled.thoughts[id]}
+		if settled.storedThoughts[id] {
+			event.Text = "" // keeps the stored text, which has the part from before the restart
+		}
 		if parent := settled.thoughtParents[id]; parent != "" {
 			// The completion's detail replaces the start's, so it keeps the link.
 			event.Detail = reasoningDetail(parent)

@@ -28,37 +28,76 @@ func (s *Service) adoptTurnlessWork(ctx context.Context, c *Controller, rows Con
 		return
 	}
 	running := append(runningTurnlessTools(rows), allowedTurnlessTools(rows)...)
-	work := ports.ChatTurnlessWork{Running: running, Messages: openTurnlessMessages(rows)}
+	messages, reasoning, newest := openTurnlessText(rows)
+	work := ports.ChatTurnlessWork{Running: running, Messages: messages, Reasoning: reasoning}
+	openText := !newest.IsZero()
 	switch rec.Activity.State {
 	case domain.ActivityActive:
 	case domain.ActivityWaitingInput:
-		if len(work.Messages) == 0 && len(work.Running) == 0 {
+		if !openText && len(work.Running) == 0 {
 			return
 		}
-		// A failed turn or a needed sign-in waits too, and has no request to keep
-		// the end of this work from ending that wait.
-		if pending, err := s.store.HasPendingConversationInteractions(ctx, c.conversation.ID); err != nil || !pending {
-			if err != nil {
-				s.log.Error("chat start: read pending requests after reconnect", "session", c.sessionID, "error", err)
+		pending, err := s.store.HasPendingConversationInteractions(ctx, c.conversation.ID)
+		if err != nil {
+			s.log.Error("chat start: read pending requests after reconnect", "session", c.sessionID, "error", err)
+			return
+		}
+		if !pending {
+			// A failed turn or a needed sign-in waits too, and has no request to
+			// keep the end of this work from ending that wait.
+			if !openText {
+				return
 			}
+			work.KeepState = true
+			// A turn ends all work from before it.
+			work.Over = newest.Before(lastTurnStart(rows))
+		}
+	case domain.ActivityIdle:
+		if !openText {
 			return
 		}
+		// The chat reads as working before such text is stored, and as idle only
+		// once that work or a turn has ended, so just its text is left to finish.
+		work.KeepState, work.Over = true, true
 	default:
 		return
+	}
+	if work.Over {
+		work.Running = nil
 	}
 	adopter.AdoptTurnlessWork(work)
 }
 
-// openTurnlessMessages lists the messages an agent wrote outside any turn that
-// have no recorded end.
-func openTurnlessMessages(rows ConversationRows) []ports.ChatOpenMessage {
-	var open []ports.ChatOpenMessage
+// openTurnlessText lists the messages and the reasoning an agent wrote outside any
+// turn that have no recorded end, and when the newest of them began. A subagent's
+// reasoning is left out, as its tools are.
+func openTurnlessText(rows ConversationRows) (messages []ports.ChatOpenMessage, reasoning []string, newest time.Time) {
 	for _, message := range rows.Messages {
 		if message.TurnID == "" && message.Role == domain.MessageRoleAssistant && message.Streaming && message.ProviderItemID != "" {
-			open = append(open, ports.ChatOpenMessage{ProviderItemID: message.ProviderItemID, Text: message.Text})
+			messages = append(messages, ports.ChatOpenMessage{ProviderItemID: message.ProviderItemID, Text: message.Text})
+			if message.CreatedAt.After(newest) {
+				newest = message.CreatedAt
+			}
 		}
 	}
-	return open
+	for _, activity := range rows.Activities {
+		if activity.TurnID == "" && activity.Kind == domain.ActivityKindReasoning &&
+			activity.Status == domain.ActivityStatusRunning && activity.ProviderItemID != "" && !ofSubagent(activity) {
+			reasoning = append(reasoning, activity.ProviderItemID)
+			if activity.CreatedAt.After(newest) {
+				newest = activity.CreatedAt
+			}
+		}
+	}
+	return messages, reasoning, newest
+}
+
+// ofSubagent reports an item that files under the launch of a subagent.
+func ofSubagent(activity domain.ConversationActivity) bool {
+	var detail struct {
+		Parent string `json:"parentProviderItemId"`
+	}
+	return json.Unmarshal(activity.Detail, &detail) == nil && detail.Parent != ""
 }
 
 // runningTurnlessTools lists the commands and tools an agent has running outside
@@ -79,10 +118,7 @@ func runningTurnlessTools(rows ConversationRows) []ports.ChatRunningItem {
 		default:
 			continue
 		}
-		var detail struct {
-			Parent string `json:"parentProviderItemId"`
-		}
-		if json.Unmarshal(activity.Detail, &detail) == nil && detail.Parent != "" {
+		if ofSubagent(activity) {
 			continue
 		}
 		running = append(running, ports.ChatRunningItem{ProviderItemID: activity.ProviderItemID, StartedAt: activity.CreatedAt})
