@@ -81,6 +81,46 @@ func TestLiveReconnectHandsBackTurnlessWorkWithItsRunningTools(t *testing.T) {
 	}
 }
 
+func TestLiveReconnectHandsBackOnlyAnAllowedToolThatCanStillRun(t *testing.T) {
+	decisions := `"decisions":[{"id":"yes","kind":"allow_once"},{"id":"no","kind":"reject_once"}]`
+	for name, tc := range map[string]struct {
+		detail string
+		tool   domain.ActivityStatus
+		want   []string
+	}{
+		"allowed, not reported":          {detail: `{"toolItemId":"tool","decision":"yes",` + decisions + `}`, want: []string{"tool"}},
+		"allowed, announced":             {detail: `{"toolItemId":"tool","decision":"yes",` + decisions + `}`, tool: domain.ActivityStatusPending, want: []string{"tool"}},
+		"allowed, ended":                 {detail: `{"toolItemId":"tool","decision":"yes",` + decisions + `}`, tool: domain.ActivityStatusCompleted},
+		"refused":                        {detail: `{"toolItemId":"tool","decision":"no",` + decisions + `}`, tool: domain.ActivityStatusPending},
+		"withdrawn":                      {detail: `{"toolItemId":"tool","resolvedBy":"provider",` + decisions + `}`},
+		"allowed before the id was kept": {detail: `{"decision":"yes",` + decisions + `}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateInterrupted})
+			waiting.readActive(t)
+			rows := []domain.ConversationActivity{{
+				ID: "approval", RequestID: "approval", ProviderItemID: "approval", Summary: "Run checks",
+				Kind: domain.ActivityKindApproval, Status: domain.ActivityStatusResolved, Detail: []byte(tc.detail),
+			}}
+			if tc.tool != "" {
+				rows = append(rows, domain.ConversationActivity{
+					ID: "tool", ProviderItemID: "tool", Summary: "Run checks", Kind: domain.ActivityKindCommand, Status: tc.tool,
+				})
+			}
+			for _, row := range rows {
+				if err := waiting.st.UpsertActivity(context.Background(), waiting.running.ConversationID, "", row, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			agent := &turnlessWorkAgent{liveReconnectedConversation: keptAgent()}
+			waiting.reconnect(t, agent)
+			if len(agent.adopted) != 1 || !slices.Equal(agent.adopted[0], append([]string{}, tc.want...)) {
+				t.Fatalf("tools handed back = %q, want once %q", agent.adopted, tc.want)
+			}
+		})
+	}
+}
+
 func TestLiveReconnectDoesNotTakeARunningTurnForTurnlessWork(t *testing.T) {
 	waiting := leaveMessagesWaiting(t, nil)
 	waiting.readActive(t)

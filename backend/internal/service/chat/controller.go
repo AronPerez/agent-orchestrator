@@ -5666,13 +5666,7 @@ func providerDeliveryEvidence(event ports.ChatEvent) bool {
 // the turn events own the activity: a provider idle can lag behind the next
 // turn's start, so it must not end that turn early.
 func (c *Controller) reportProviderState(ctx context.Context, state *ports.ChatThreadState, now time.Time) {
-	if state == nil {
-		return
-	}
-	c.mu.Lock()
-	turnInFlight := c.pendingTurnID != "" || c.dispatchingTurnID != "" || c.compactionPending
-	c.mu.Unlock()
-	if turnInFlight {
+	if state == nil || c.turnInFlight() {
 		return
 	}
 	switch state.Status {
@@ -5688,6 +5682,12 @@ func (c *Controller) reportProviderState(ctx context.Context, state *ports.ChatT
 			c.tryTriggerEndpointRefresh()
 		}
 	}
+}
+
+func (c *Controller) turnInFlight() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pendingTurnID != "" || c.dispatchingTurnID != "" || c.compactionPending
 }
 
 func (c *Controller) reportInteractionResolved(ctx context.Context, event string, now time.Time) {
@@ -5707,6 +5707,10 @@ func (c *Controller) reportInteractionResolved(ctx context.Context, event string
 		return
 	}
 	c.reportActivity(ctx, domain.ActivityActive, event, now)
+	if adopter, ok := c.conv.(ports.ChatTurnlessWorkAdopter); ok && !c.turnInFlight() {
+		// With no turn, only the end of the agent's own work ends this.
+		adopter.AdoptTurnlessWork(ports.ChatTurnlessWork{})
+	}
 }
 
 // applyThreadTitle records a title the provider reports for the thread and, when
