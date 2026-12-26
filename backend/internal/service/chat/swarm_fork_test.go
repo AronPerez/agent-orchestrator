@@ -2,7 +2,9 @@ package chat_test
 
 import (
 	"context"
+	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -60,8 +62,8 @@ func TestAQuestionAskedInATurnIsHeldByNoTurn(t *testing.T) {
 	}
 }
 
-// A task must not wait on a question nothing can answer: only the controller
-// that drew an ask_user question can take its answer.
+// A task waits on an open question for as long as a chat can take its answer,
+// and no longer.
 func TestTaskStatusCountsOnlyQuestionsThatCanBeAnswered(t *testing.T) {
 	h := newHarnessForHarness(t, domain.HarnessCodex)
 	ctx := context.Background()
@@ -91,15 +93,88 @@ func TestTaskStatusCountsOnlyQuestionsThatCanBeAnswered(t *testing.T) {
 
 	h.svc.StopAll(ctx)
 	after := waitingChat{st: h.st}.reconnect(t, keptAgent())
-	if got := counted(after.svc); got != 0 {
-		t.Errorf("counted after a restart that kept the agent = %d, want 0", got)
+	if got := counted(after.svc); got != 1 {
+		t.Errorf("counted after a restart that kept the agent = %d, want 1", got)
 	}
 	ask(after.ctrl)
-	if got := counted(after.svc); got != 1 {
-		t.Errorf("counted once asked again beside the lost one = %d, want 1", got)
+	if got := counted(after.svc); got != 2 {
+		t.Errorf("counted once asked again = %d, want 2", got)
 	}
 	// The chat host replays a provider's own request, so that stays answerable.
 	if !after.svc.CanAnswer(testSession, "provider-approval") {
 		t.Error("a provider's request reads as lost")
+	}
+	after.svc.StopAll(ctx)
+	if got := counted(after.svc); got != 0 {
+		t.Errorf("counted with no chat to answer in = %d, want 0", got)
+	}
+}
+
+// doneReader reads every goal and worker as done.
+type doneReader struct{}
+
+func (doneReader) Goal(_ context.Context, id domain.SessionID, turn string) (domain.TaskStatus, error) {
+	return domain.TaskStatus{Status: "done", TurnID: turn, SessionIDs: []string{string(id)}, Turns: []string{turn}}, nil
+}
+
+func (r doneReader) Worker(ctx context.Context, id domain.SessionID) (domain.TaskStatus, error) {
+	return r.Goal(ctx, id, "")
+}
+
+// A swarm whose agent asked something stays open over a restart, and ends once
+// the question is answered, skipped or closed on its card.
+func TestAQuestionOpenOverARestartHoldsASwarmUntilItIsAnswered(t *testing.T) {
+	for name, response := range map[string]ports.ChatInputResponse{
+		"answered": {Action: ports.ChatInputActionAccept, Content: map[string]any{"question_0": "Docs"}},
+		"skipped":  {Action: ports.ChatInputActionDecline},
+		"closed":   {Action: ports.ChatInputActionCancel},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			h := chatWithALastingAgent(t)
+			now := time.Now().UTC()
+			sweepTwice := func(chat *chatsvc.Service) domain.SwarmState {
+				t.Helper()
+				swarms := swarmsvc.New(swarmsvc.Deps{Store: h.st, Reader: doneReader{}, Now: func() time.Time { return now },
+					Log: slog.New(slog.DiscardHandler), CanAnswer: chat.CanAnswer})
+				for range 2 {
+					if err := swarms.Sweep(ctx); err != nil {
+						t.Fatal(err)
+					}
+					// Past what holds the end of a swarm that waits for no answer.
+					now = now.Add(time.Hour)
+				}
+				got, err := h.st.ListSwarms(ctx, domain.SwarmFilter{})
+				if err != nil || len(got) != 1 {
+					t.Fatalf("swarms = %+v, %v", got, err)
+				}
+				return got[0].State
+			}
+
+			goal, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "ship it", ClientMessageID: domain.GoalMessageIDPrefix + "1", Origin: domain.MessageOriginHuman})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.conv.emit(
+				ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: goal.ProviderTurnID},
+				ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: goal.ProviderTurnID, TurnState: domain.TurnStateCompleted},
+			)
+			h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return s.Turns[0].State == domain.TurnStateCompleted })
+			request := h.leaveOpen(t, askuser.Question{Question: "Which first?", Options: []askuser.Option{{Label: "Tests"}, {Label: "Docs"}}})
+			if got := sweepTwice(h.svc); got != domain.SwarmOpen {
+				t.Fatalf("before the restart the swarm is %s", got)
+			}
+
+			h, _ = h.restartKeepingAgent(t)
+			if got := sweepTwice(h.svc); got != domain.SwarmOpen {
+				t.Fatalf("after the restart the swarm is %s", got)
+			}
+			if err := h.svc.ResolveInput(ctx, testSession, request, response); err != nil {
+				t.Fatal(err)
+			}
+			if got := sweepTwice(h.svc); got != domain.SwarmDone {
+				t.Errorf("once %s the swarm is %s", name, got)
+			}
+		})
 	}
 }

@@ -5,6 +5,7 @@
 package askuser
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -192,6 +193,27 @@ func Form(questions []Question) (string, map[string]any) {
 	}
 	schema := map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
 	return questions[0].Question, schema
+}
+
+// FormQuestions reads the questions back from a schema Form made, with their
+// text alone: all that Answers and MessageText use.
+func FormQuestions(schema []byte) []Question {
+	var form struct {
+		Properties map[string]struct {
+			Description string `json:"description"`
+		} `json:"properties"`
+	}
+	if json.Unmarshal(schema, &form) != nil {
+		return nil
+	}
+	var questions []Question
+	for {
+		property, ok := form.Properties[fieldID(len(questions))]
+		if !ok {
+			return questions
+		}
+		questions = append(questions, Question{Question: property.Description})
+	}
 }
 
 // Answers reads each question's picks and written answer from the form's content.

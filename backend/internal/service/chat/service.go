@@ -1553,14 +1553,14 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	// First-start intake and queues owned by a wake or switch survive by design.
 	// On the same provider branch, intake still waiting behind a usage limit also
 	// survives so the replacement can use the normal queue release path.
-	if !liveReconnect && cfg.ProviderHandoff == nil &&
-		owner.Kind != domain.ConversationOwnerReview &&
-		!queuedBeforeFirstController && !preserveUndispatchedQueue {
+	settlesOrphans := !liveReconnect && cfg.ProviderHandoff == nil && owner.Kind != domain.ConversationOwnerReview
+	if settlesOrphans && !queuedBeforeFirstController && !preserveUndispatchedQueue {
 		s.settleOrphanedWork(ctx, cfg.SessionID, conversation.ID, resumingActiveBranch && !freshReplacement)
-	} else if switchKeepsQueue {
+	} else if switchKeepsQueue || (settlesOrphans && waking) {
 		// The queued messages go on to the new agent, but the approvals and
 		// questions the old one left cannot be answered there. A forced switch
-		// reports them as failed, so they must not stay open.
+		// reports them as failed, so they must not stay open. An account move
+		// starts its agent as a wake does, and can leave some open too.
 		s.failOrphanedRequests(ctx, cfg.SessionID, conversation.ID, s.now())
 	}
 	// A live reconnect restores neither settled-turn notices nor open compactions.
@@ -1598,6 +1598,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 			return nil, errors.Errorf("settle uncertain queued batch: %w", err)
 		}
 		providerTurnID := controller.restoreLiveTurnOwnership(liveRows.Turns)
+		controller.restoreAskQuestions(ctx, liveRows)
 		if activator, ok := conv.(ports.ChatLiveReconnectActivator); ok {
 			if err := activator.ActivateLiveReconnect(ctx, providerTurnID); err != nil {
 				_ = cleanupUnpublishedConversation(conv, false)
