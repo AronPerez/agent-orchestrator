@@ -2057,13 +2057,18 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 	var spawned, spawnedNow []string
 	// What a turn started before a goal was sent into it is an earlier goal's.
 	for _, act := range conv.Activities {
-		if act.TurnID == sentNow.TurnID && act.Sequence < sentNow.Sequence {
+		if act.ActivityKind != "ao_action" || detailString(act.Detail, "action") != "session.spawned" {
 			continue
 		}
-		if chain[act.TurnID] && act.ActivityKind == "ao_action" && detailString(act.Detail, "action") == "session.spawned" {
+		// A start made with no turn running names the turn it counts for.
+		startedIn := cmp.Or(act.TurnID, detailString(act.Detail, "originTurnId"))
+		if startedIn == sentNow.TurnID && act.Sequence < sentNow.Sequence {
+			continue
+		}
+		if chain[startedIn] {
 			if target := detailString(act.Detail, "targetSessionId"); target != "" && target != sess.ID && !slices.Contains(spawned, target) {
 				spawned = append(spawned, target)
-				if slices.Contains(current, act.TurnID) {
+				if slices.Contains(current, startedIn) {
 					spawnedNow = append(spawnedNow, target)
 				}
 			}
