@@ -259,6 +259,34 @@ func TestADeletedWorkerNothingWasSavedForNeverReadsDone(t *testing.T) {
 	}
 }
 
+// What a worker does after its goal's record ended is not the goal's, so after a
+// delete the goal reads as that record.
+func TestADeletedWorkersLaterWorkIsNotItsEndedGoals(t *testing.T) {
+	w := newDeletedWorkers(t)
+	id := w.worker("work")
+	w.settle("work", domain.TurnStateCompleted, "")
+	w.settle("goal", domain.TurnStateCompleted, "")
+	ended := w.sweep()
+	if ended.State != domain.SwarmDone {
+		t.Fatalf("record before the later work = %s", ended.State)
+	}
+	rec, _, err := w.store.GetSession(context.Background(), id)
+	w.must(err)
+	conv, err := w.store.ConversationForSession(context.Background(), id)
+	w.must(err)
+	w.turn(rec, conv, "later", "", "and this")
+	w.settle("later", domain.TurnStateFailed, "unrelated")
+	w.archive(id)
+	w.remove(id)
+
+	if got := w.status(); got.Status != taskStatusDone {
+		t.Errorf("status = %s (%s), want done", got.Status, got.Reason)
+	}
+	if got := w.sweep(); got.State != domain.SwarmDone || !got.EndedAt.Equal(*ended.EndedAt) || got.Workers[0].State != domain.SwarmWorkerFinished {
+		t.Errorf("record = %s, ended %v, workers %+v", got.State, got.EndedAt, got.Workers)
+	}
+}
+
 func TestADeletedWorkerLeavesTheOthersHoldingTheGoal(t *testing.T) {
 	w := newDeletedWorkers(t)
 	gone, busy := w.worker("work"), w.worker("more")

@@ -208,8 +208,9 @@ follow-up work the orchestrator sends it (such as review findings) keeps the
 task `running`, and an approval pending on the running turn reads
 `needs_input` even when a follow-up is queued behind it. A worker that cannot
 be read keeps the task `running` rather than letting it read `done`. A worker
-deleted for good counts as it last read before the delete: finished, or failed.
-One deleted before that was recorded keeps the task `running`. If the
+deleted for good counts as the goal's swarm record last read it: finished, or
+failed. Work it did after that record ended does not count. One the record never
+read keeps the task `running`. If the
 orchestrator's turn was retried, only the current attempt's workers can fail
 the task. Workers that already existed before the task are not tracked: nothing
 records which of them the orchestrator messaged for it. A worker in another
