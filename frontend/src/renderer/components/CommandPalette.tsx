@@ -834,7 +834,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		return sessionRowsStale ? items.map((item) => ({ ...item, disabled: true })) : items;
 	}, [sessionSearchHits, query, sessionSearchSettled, sessionRowsStale, t, workspaces, remoteWorkspaceQuery.data]);
 
-	const swarmItems = useSwarmPaletteItems({ enabled: isOpen && view.mode === "root", query });
+	const { rows: swarmItems, searchAll: searchAllSwarms } = useSwarmPaletteItems({ enabled: isOpen && view.mode === "root", query });
 	// Back from a swarm's page, the search opens with the words that found it.
 	const seededQuery = useSwarmListStore((state) => state.paletteQuery);
 	useEffect(() => {
@@ -863,7 +863,10 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 			: rootItems;
 		// A message the session-text group already lists is not repeated as a chat row.
 		const settledChatItems = withoutChatHitsCoveredBySessionSearch(chatItems, sessionSearchItems);
-		const commandGroups = displayGroups([...shownRootItems, ...rootContextItems, ...artifactItems, ...settledChatItems], query, t)
+		const listedRootItems = searchAllSwarms
+			? shownRootItems.flatMap((item) => (item.id === "global-artifacts" ? [searchAllSwarms, item] : [item]))
+			: shownRootItems;
+		const commandGroups = displayGroups([...listedRootItems, ...rootContextItems, ...artifactItems, ...settledChatItems], query, t)
 			// Orchestrator V2 shows projects as orchestrators.
 			.map((group) => (orchestrators && group.id === "projects" ? { ...group, label: t("shell.orchestrators") } : group));
 		// Recents are a jumping-off point, so they sit last, capped, and skip
@@ -889,7 +892,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		if (recents) return [...commandGroups, ...found];
 		const at = commandGroups.findIndex((group) => isSearchGroup(group.id as CommandItemModel["group"]));
 		return at === -1 ? [...commandGroups, ...found] : [...commandGroups.slice(0, at), ...found, ...commandGroups.slice(at)];
-	}, [view.mode, rootItems, rootContextItems, artifactItems, currentSession, sessionActionItems, fileSessionItems, menuViewItems, fileItems, contentItems, chatItems, sessionSearchItems, swarmItems, normalizedSessionQuery, query, normalizedFileQuery, orchestrators, t, i18n.resolvedLanguage]);
+	}, [view.mode, rootItems, rootContextItems, artifactItems, currentSession, sessionActionItems, fileSessionItems, menuViewItems, fileItems, contentItems, chatItems, sessionSearchItems, swarmItems, searchAllSwarms, normalizedSessionQuery, query, normalizedFileQuery, orchestrators, t, i18n.resolvedLanguage]);
 
 	const visibleItems = useMemo(() => groups.flatMap((group) => group.items), [groups]);
 	// Rows a search found for an earlier query stay visible while the next one
@@ -1058,6 +1061,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 				case "/artifacts":
 				case "/fleet":
 				case "/backlog":
+				case "/swarms":
 					void navigate({ to: target.to });
 					break;
 				case "/decisions":

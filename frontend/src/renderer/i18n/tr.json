@@ -9226,6 +9226,7 @@
 	"swarms.allDecisions": "Tüm kararlar ({{total}})",
 	"swarms.home": "Ana ekran",
 	"swarms.recent": "Son sürüler",
+	"swarms.searchAll": "Tüm sürülerde ara",
 	"settings.cloudProject.repositoriesUnavailable": "Bu orkestratörün depoları yüklenemedi.",
 	"mention.section.orchestrators": "Orkestratörler",
 	"mention.bot.notHere": "Bunu bir orkestratörü @ ile anmadan gönderin veya normal bir mesajda anın.",

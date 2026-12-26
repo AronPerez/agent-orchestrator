@@ -9820,6 +9820,7 @@
 	"swarms.allDecisions": "Все решения ({{total}})",
 	"swarms.home": "Главная",
 	"swarms.recent": "Недавние рои",
+	"swarms.searchAll": "Искать по всем роям",
 	"bots.sessions.noPullRequest_one": "Ни у одного из {{count}} воркера нет пул-реквеста.",
 	"bots.sessions.noPullRequest_few": "Ни у одного из {{count}} воркеров нет пул-реквеста.",
 	"bots.sessions.noPullRequest_many": "Ни у одного из {{count}} воркеров нет пул-реквеста.",

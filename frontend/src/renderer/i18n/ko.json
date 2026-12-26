@@ -9260,6 +9260,7 @@
 	"swarms.allDecisions": "결정 {{total}}개 모두 보기",
 	"swarms.home": "홈",
 	"swarms.recent": "최근 스웜",
+	"swarms.searchAll": "모든 스웜 검색",
 	"bots.sessions.noPullRequest_one": "이 워커에는 풀 리퀘스트가 없습니다.",
 	"bots.sessions.noPullRequest_other": "워커 {{count}}개 중 풀 리퀘스트가 있는 워커이 없습니다.",
 	"bots.sessions.showAll_one": "워커 표시",

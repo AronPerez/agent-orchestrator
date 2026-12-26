@@ -9554,6 +9554,7 @@
 	"swarms.allDecisions": "Todas as {{total}} decisões",
 	"swarms.home": "Início",
 	"swarms.recent": "Enxames recentes",
+	"swarms.searchAll": "Pesquisar todos os enxames",
 	"bots.sessions.noPullRequest_one": "Este worker não tem pull request.",
 	"bots.sessions.noPullRequest_many": "Nenhum destes {{count}} workers tem pull request.",
 	"bots.sessions.noPullRequest_other": "Nenhum destes {{count}} workers tem pull request.",

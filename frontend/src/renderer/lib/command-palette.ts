@@ -62,6 +62,7 @@ export type NavigateTarget =
 	| { to: "/decisions" }
 	| { to: "/fleet" }
 	| { to: "/backlog" }
+	| { to: "/swarms" }
 	| { to: "/projects/$projectId"; params: { projectId: string } }
 	| { to: "/projects/$projectId/settings"; params: { projectId: string } }
 	| { to: "/projects/$projectId/sessions/$sessionId"; params: { projectId: string; sessionId: string } }

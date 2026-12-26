@@ -9242,6 +9242,7 @@
 	"swarms.allDecisions": "全部 {{total}} 项决定",
 	"swarms.home": "主页",
 	"swarms.recent": "最近的集群",
+	"swarms.searchAll": "搜索所有集群",
 	"bots.sessions.noPullRequest_one": "此工作代理没有拉取请求。",
 	"bots.sessions.noPullRequest_other": "这 {{count}} 个工作代理都没有拉取请求。",
 	"bots.sessions.showAll_one": "显示该工作代理",

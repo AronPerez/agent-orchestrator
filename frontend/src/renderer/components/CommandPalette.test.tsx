@@ -2335,6 +2335,41 @@ describe("CommandPalette swarms", () => {
 		expect(titles()).toEqual(["Goal 0", "Goal 1", "Goal 2", "Goal 3", "Goal 4"]);
 	});
 
+	it("keeps to a few rows while a query is on its way, and once it is answered", async () => {
+		daemon.swarms = Array.from({ length: 9 }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
+		await open();
+		await screen.findByText("Recent swarms");
+
+		fireEvent.change(paletteInput()!, { target: { value: "goal" } });
+
+		expect(titles()).toHaveLength(5);
+		await waitFor(() => expect(titles()).toHaveLength(6));
+	});
+
+	it.each([
+		[5, false],
+		[6, true],
+	])("offers the Swarms page above Artifacts past five swarms (%i recorded)", async (count, offered) => {
+		daemon.swarms = Array.from({ length: count }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
+		await open();
+		await screen.findByText("Recent swarms");
+		const row = () => screen.queryByText("Search all swarms");
+
+		expect(Boolean(row())).toBe(offered);
+		if (!offered) return;
+		expect(row()!.closest("[cmdk-item]")!.nextElementSibling).toHaveTextContent("Artifacts");
+		fireEvent.click(row()!);
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms" }));
+	});
+
+	it("keeps the Swarms page row for before a query", async () => {
+		daemon.swarms = Array.from({ length: 6 }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
+		await open();
+		await screen.findByText("Search all swarms");
+		fireEvent.change(paletteInput()!, { target: { value: "swarms" } });
+		await waitFor(() => expect(screen.queryByText("Search all swarms")).not.toBeInTheDocument());
+	});
+
 	it("finds a swarm by a file's name and opens its page", async () => {
 		daemon.swarms = [
 			swarm("a", "Check the holiday pages.", 5),

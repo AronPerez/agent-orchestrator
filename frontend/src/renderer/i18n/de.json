@@ -9260,6 +9260,7 @@
 	"swarms.allDecisions": "Alle {{total}} Entscheidungen",
 	"swarms.home": "Start",
 	"swarms.recent": "Letzte Schwärme",
+	"swarms.searchAll": "Alle Schwärme durchsuchen",
 	"bots.sessions.noPullRequest_one": "Dieser Worker hat keinen Pull Request.",
 	"bots.sessions.noPullRequest_other": "Keiner dieser {{count}} Worker hat einen Pull Request.",
 	"bots.sessions.showAll_one": "Worker anzeigen",
