@@ -153,7 +153,7 @@ func (c *conversation) AdoptTurnlessWork(running []ports.ChatRunningItem) {
 		}
 	}
 	c.cycle = cycle
-	c.armProviderCycleLocked(cycle, providerCycleQuietWait)
+	c.armProviderCycleLocked(cycle, false)
 }
 
 type itemKind int
@@ -247,18 +247,10 @@ func (c *conversation) armProviderCycle(cycle *providerCycle, update acpsdk.Sess
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Only a usage_update that is the latest update ends the cycle early. One
-	// before a tool call closed the response that asked for the tool; once the
-	// tool completes the agent answers its result in a new response, which
-	// ends with its own usage_update, so a tool completion waits the fallback.
-	wait := providerCycleQuietWait
-	if update.UsageUpdate != nil {
-		wait = providerCycleSettleGrace
-	}
-	c.armProviderCycleLocked(cycle, wait)
+	c.armProviderCycleLocked(cycle, update.UsageUpdate != nil)
 }
 
-func (c *conversation) armProviderCycleLocked(cycle *providerCycle, wait time.Duration) {
+func (c *conversation) armProviderCycleLocked(cycle *providerCycle, afterUsage bool) {
 	if c.cycle != cycle || c.providerReportsState || c.closed || len(cycle.adopted) > 0 {
 		return
 	}
@@ -270,6 +262,14 @@ func (c *conversation) armProviderCycleLocked(cycle *providerCycle, wait time.Du
 	if compaction := c.providerCompaction; compaction != nil && compaction.turnID == cycle.id && !compaction.finished {
 		// A compaction under way holds the cycle too; its outcome re-arms it.
 		return
+	}
+	// Only a usage_update that is the latest update ends the cycle early. One
+	// before a tool call closed the response that asked for the tool; once the
+	// tool completes the agent answers its result in a new response, which
+	// ends with its own usage_update, so a tool completion waits the fallback.
+	wait := providerCycleQuietWait
+	if afterUsage {
+		wait = providerCycleSettleGrace
 	}
 	gen := cycle.timerGen
 	cycle.timer = time.AfterFunc(wait, func() { c.endQuietProviderCycle(cycle, gen) })
