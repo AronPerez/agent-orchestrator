@@ -10042,6 +10042,5 @@
 	"projectBots.intro.demo.objectiveBefore": "Тестирует #240",
 	"projectBots.intro.demo.objectiveAfter": "Сбой сброса пароля",
 	"projectBots.intro.demo.objectiveTested": "Вы открыли <pr>#240</pr>, поэтому я протестировал его от начала до конца.",
-	"projectBots.intro.demo.objectiveAsk": "Вход работает, но сброс пароля не проходит. Начать исправление?",
-	"session.cloudOrigin.badge": "Из облака"
+	"projectBots.intro.demo.objectiveAsk": "Вход работает, но сброс пароля не проходит. Начать исправление?"
 }

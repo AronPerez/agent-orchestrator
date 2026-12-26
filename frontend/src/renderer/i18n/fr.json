@@ -9762,6 +9762,5 @@
 	"projectBots.intro.demo.objectiveBefore": "Teste #240",
 	"projectBots.intro.demo.objectiveAfter": "Mot de passe : échec",
 	"projectBots.intro.demo.objectiveTested": "Vous avez ouvert <pr>#240</pr>, je l'ai donc testée de bout en bout.",
-	"projectBots.intro.demo.objectiveAsk": "La connexion fonctionne, mais la réinitialisation du mot de passe échoue. Je lance une correction ?",
-	"session.cloudOrigin.badge": "Depuis le cloud"
+	"projectBots.intro.demo.objectiveAsk": "La connexion fonctionne, mais la réinitialisation du mot de passe échoue. Je lance une correction ?"
 }

@@ -676,7 +676,7 @@ Your job is to coordinate work, not to perform implementation. `)
 `)
 	if s.reports {
 		b.WriteString(`
-- Workers may watch CI or a long job with a Monitor or a background command, and so may you. Never end a turn promising to check on something later unless something will bring it back to you: ` + s.bringsBack + `.
+- Never end a turn promising to check on something later unless something will bring it back to you: ` + s.bringsBack + `.
 - ` + s.afterDone() + `That does not end the worker: a report is not a reason to ` + "`" + `ao session kill` + "`" + ` it.`)
 	} else {
 		b.WriteString(`

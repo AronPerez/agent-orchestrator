@@ -739,8 +739,7 @@ type Manager struct {
 	connectors        func(context.Context, SessionConnectorsInput) []ports.ChatMCPServerConfig
 	aoMCPMu           sync.Mutex
 	aoMCP             func(sessionID, computerUseTarget string, a2ui bool) (ports.ChatMCPServerConfig, bool)
-	// devicesOffered reports whether devices are on (Developer mode) and the
-	// user opted in; nil is off.
+	// devicesOffered reports whether the user opted in to devices; nil is off.
 	devicesMu      sync.Mutex
 	devicesOffered func() bool
 	// commitAttribution reports the Orchestrator attribution beta; nil is off.

@@ -9762,6 +9762,5 @@
 	"projectBots.intro.demo.objectiveBefore": "Testando #240",
 	"projectBots.intro.demo.objectiveAfter": "Redefinir senha falha",
 	"projectBots.intro.demo.objectiveTested": "Você abriu <pr>#240</pr>, então testei de ponta a ponta.",
-	"projectBots.intro.demo.objectiveAsk": "O login funciona, mas a redefinição de senha falha. Começo a corrigir?",
-	"session.cloudOrigin.badge": "Da nuvem"
+	"projectBots.intro.demo.objectiveAsk": "O login funciona, mas a redefinição de senha falha. Começo a corrigir?"
 }

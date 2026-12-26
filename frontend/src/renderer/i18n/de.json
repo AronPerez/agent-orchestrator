@@ -9454,6 +9454,5 @@
 	"projectBots.intro.demo.objectiveBefore": "Testet #240",
 	"projectBots.intro.demo.objectiveAfter": "Passwort-Reset scheitert",
 	"projectBots.intro.demo.objectiveTested": "Du hast <pr>#240</pr> geöffnet, also habe ich ihn durchgängig getestet.",
-	"projectBots.intro.demo.objectiveAsk": "Die Anmeldung klappt, aber das Zurücksetzen des Passworts nicht. Soll ich es beheben lassen?",
-	"session.cloudOrigin.badge": "Aus der Cloud"
+	"projectBots.intro.demo.objectiveAsk": "Die Anmeldung klappt, aber das Zurücksetzen des Passworts nicht. Soll ich es beheben lassen?"
 }

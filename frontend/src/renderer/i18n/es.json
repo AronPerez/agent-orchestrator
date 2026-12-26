@@ -9762,6 +9762,5 @@
 	"projectBots.intro.demo.objectiveBefore": "Probando #240",
 	"projectBots.intro.demo.objectiveAfter": "Falla la contraseña",
 	"projectBots.intro.demo.objectiveTested": "Abriste <pr>#240</pr>, así que lo probé de extremo a extremo.",
-	"projectBots.intro.demo.objectiveAsk": "El inicio de sesión funciona, pero falla el restablecimiento de contraseña. ¿Empiezo a arreglarlo?",
-	"session.cloudOrigin.badge": "Desde la nube"
+	"projectBots.intro.demo.objectiveAsk": "El inicio de sesión funciona, pero falla el restablecimiento de contraseña. ¿Empiezo a arreglarlo?"
 }

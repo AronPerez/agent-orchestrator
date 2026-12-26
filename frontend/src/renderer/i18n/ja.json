@@ -9454,6 +9454,5 @@
 	"projectBots.intro.demo.objectiveBefore": "#240 をテスト中",
 	"projectBots.intro.demo.objectiveAfter": "再設定に失敗",
 	"projectBots.intro.demo.objectiveTested": "<pr>#240</pr> が開かれたので、エンドツーエンドでテストしました。",
-	"projectBots.intro.demo.objectiveAsk": "サインインは動きますが、パスワードの再設定が失敗します。修正を始めますか？",
-	"session.cloudOrigin.badge": "クラウドから"
+	"projectBots.intro.demo.objectiveAsk": "サインインは動きますが、パスワードの再設定が失敗します。修正を始めますか？"
 }

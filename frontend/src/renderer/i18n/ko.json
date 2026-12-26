@@ -9454,6 +9454,5 @@
 	"projectBots.intro.demo.objectiveBefore": "#240 테스트 중",
 	"projectBots.intro.demo.objectiveAfter": "비밀번호 재설정 실패",
 	"projectBots.intro.demo.objectiveTested": "<pr>#240</pr>을 여셔서 처음부터 끝까지 테스트했어요.",
-	"projectBots.intro.demo.objectiveAsk": "로그인은 되지만 비밀번호 재설정이 실패해요. 수정을 시작할까요?",
-	"session.cloudOrigin.badge": "클라우드에서"
+	"projectBots.intro.demo.objectiveAsk": "로그인은 되지만 비밀번호 재설정이 실패해요. 수정을 시작할까요?"
 }

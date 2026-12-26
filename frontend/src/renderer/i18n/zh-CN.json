@@ -9436,6 +9436,5 @@
 	"projectBots.intro.demo.objectiveBefore": "正在测试 #240",
 	"projectBots.intro.demo.objectiveAfter": "重置密码失败",
 	"projectBots.intro.demo.objectiveTested": "你打开了 <pr>#240</pr>，所以我做了端到端测试。",
-	"projectBots.intro.demo.objectiveAsk": "登录正常，但重置密码失败。要我开始修复吗？",
-	"session.cloudOrigin.badge": "来自云端"
+	"projectBots.intro.demo.objectiveAsk": "登录正常，但重置密码失败。要我开始修复吗？"
 }

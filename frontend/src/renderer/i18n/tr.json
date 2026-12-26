@@ -9420,6 +9420,5 @@
 	"projectBots.intro.demo.objectiveBefore": "#240 test ediliyor",
 	"projectBots.intro.demo.objectiveAfter": "Parola sıfırlanamıyor",
 	"projectBots.intro.demo.objectiveTested": "<pr>#240</pr> açtınız, ben de uçtan uca test ettim.",
-	"projectBots.intro.demo.objectiveAsk": "Oturum açma çalışıyor ama parola sıfırlama başarısız. Düzeltmeye başlayayım mı?",
-	"session.cloudOrigin.badge": "Buluttan"
+	"projectBots.intro.demo.objectiveAsk": "Oturum açma çalışıyor ama parola sıfırlama başarısız. Düzeltmeye başlayayım mı?"
 }

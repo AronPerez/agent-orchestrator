@@ -9420,6 +9420,5 @@
 	"projectBots.intro.demo.objectiveBefore": "Testing #240",
 	"projectBots.intro.demo.objectiveAfter": "Password reset fails",
 	"projectBots.intro.demo.objectiveTested": "You opened <pr>#240</pr>, so I tested it end to end.",
-	"projectBots.intro.demo.objectiveAsk": "Sign-in works, but password reset fails. Should I start a fix?",
-	"session.cloudOrigin.badge": "From Cloud"
+	"projectBots.intro.demo.objectiveAsk": "Sign-in works, but password reset fails. Should I start a fix?"
 }

@@ -220,7 +220,7 @@ describe("ArchiveOnMergeNotice", () => {
 		document.body.appendChild(trigger);
 		trigger.focus();
 
-		const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+		const setItemSpy = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
 			throw new DOMException("QuotaExceededError");
 		});
 
@@ -231,6 +231,7 @@ describe("ArchiveOnMergeNotice", () => {
 
 			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 			expect(useUiStore.getState().archiveOnMergeNoticeSeen).toBe(true);
+			expect(setItemSpy).toHaveBeenCalledWith("ao.archiveOnMergeNoticeSeen", "true");
 			await waitFor(() => expect(document.activeElement).toBe(trigger));
 		} finally {
 			setItemSpy.mockRestore();
