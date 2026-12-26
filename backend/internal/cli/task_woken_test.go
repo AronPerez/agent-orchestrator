@@ -7,24 +7,33 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
 	swarmsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
+	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
 // serveTaskChats runs the real routes a task status reads, over store, for the CLI.
-func serveTaskChats(t *testing.T, cfg testConfig, store *sqlite.Store, attaching func(domain.SessionRecord) bool) http.Handler {
+func serveTaskChats(t *testing.T, cfg testConfig, store *sqlite.Store, attaching func(domain.SessionRecord) bool, manager ...*startsWorkers) http.Handler {
 	t.Helper()
+	sessions := sessionsvc.Deps{Store: store}
+	if len(manager) > 0 {
+		sessions.Manager = manager[0]
+	}
 	router := httpd.NewRouterWithControl(config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, httpd.APIDeps{
 		Conversations: chatsvc.New(chatsvc.Options{Store: store, Sessions: store, PageReader: chatsvc.SnapshotPageReaderFunc(
 			func(ctx context.Context, conversationID string, before, after, limit int64) (chatsvc.ConversationRows, error) {
@@ -35,7 +44,8 @@ func serveTaskChats(t *testing.T, cfg testConfig, store *sqlite.Store, attaching
 					OldestSequence: rows.OldestSequence, HasMoreBefore: rows.HasMoreBefore,
 				}, err
 			})}),
-		Sessions:   sessionsvc.NewWithDeps(sessionsvc.Deps{Store: store}),
+		Projects:   projectsvc.New(store),
+		Sessions:   sessionsvc.NewWithDeps(sessions),
 		Reports:    reportsvc.New(reportsvc.Deps{Store: store}),
 		Swarms:     swarmsvc.New(swarmsvc.Deps{Store: store, Attaching: attaching}),
 		TaskStatus: daemonTaskStatus,
@@ -338,6 +348,147 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	got.IsTerminated = true
 	must(store.UpdateSession(ctx, got))
 	want("the session ended", taskStatusDone)
+}
+
+// startsWorkers answers each start with the worker it is given.
+type startsWorkers struct {
+	*sessionmanager.Manager
+	worker domain.SessionRecord
+}
+
+func (m *startsWorkers) Spawn(context.Context, ports.SpawnConfig) (domain.SessionRecord, int, int, error) {
+	return m.worker, 0, 0, nil
+}
+
+// goalReads reads goals and workers as the daemon's swarm record does.
+type goalReads struct{ root http.Handler }
+
+func (r goalReads) read(ctx context.Context, session domain.SessionID, turn string) (domain.TaskStatus, error) {
+	return daemonTaskStatus(httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil), r.root, string(session), turn, nil, nil, nil)
+}
+
+func (r goalReads) Goal(ctx context.Context, session domain.SessionID, turn string) (domain.TaskStatus, error) {
+	return r.read(ctx, session, turn)
+}
+
+func (r goalReads) Worker(ctx context.Context, session domain.SessionID) (domain.TaskStatus, error) {
+	return r.read(domain.WithWorkerRead(ctx), session, "")
+}
+
+// An orchestrator woken by its own background job starts a worker with no turn
+// running. The worker is the task's whose turn started last.
+func TestAWorkerStartedWithNoTurnCountsForTheTurnBeforeIt(t *testing.T) {
+	ctx := context.Background()
+	cfg := setConfigEnv(t)
+	store := sqlitetest.MustOpen(t)
+	clock := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	tick := func() time.Time {
+		clock = clock.Add(time.Second)
+		return clock
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(store.UpsertProject(ctx, domain.ProjectRecord{ID: "repo", Path: t.TempDir(), RegisteredAt: clock}))
+	manager := &startsWorkers{Manager: &sessionmanager.Manager{}}
+	boss, bossConv := newTaskChat(t, store, domain.KindOrchestrator, clock)
+
+	run := func(rec domain.SessionRecord, conv domain.ConversationRecord, id, clientMessageID string) {
+		t.Helper()
+		msg := domain.ConversationMessage{ID: "message-" + id, Role: domain.MessageRoleUser, Origin: domain.MessageOriginHuman, Text: id, ClientMessageID: clientMessageID}
+		queueTaskMessage(t, store, rec, conv, msg, id, "", tick())
+		must(store.MarkTurnDispatching(ctx, id))
+		must(store.BindTurnToProvider(ctx, id, "provider-"+id, tick()))
+	}
+	goal := func(id string) {
+		t.Helper()
+		run(boss, bossConv, id, domain.GoalMessageIDPrefix+id)
+	}
+	completed := func(id string) {
+		t.Helper()
+		must(store.SettleTurnByID(ctx, id, domain.TurnStateCompleted, "", tick()))
+	}
+	// start runs `ao spawn` in the shell of from, whose new worker is at work on turn.
+	start := func(turn, from string, env ...string) string {
+		t.Helper()
+		worker, conv := newTaskChat(t, store, domain.KindWorker, tick())
+		manager.worker = worker
+		manager.worker.ProvisionState = domain.SessionProvisionReady
+		clearCallerEnv(t)
+		t.Setenv("AO_SESSION_ID", from)
+		for _, name := range env {
+			t.Setenv(name, "1")
+		}
+		_, stderr, err := executeCLI(t, fakeClockDeps(), "spawn", "--project", "repo", "--agent", "claude-code", "--name", turn, "--prompt", turn, "--skip-agent-check")
+		clearCallerEnv(t)
+		t.Setenv("AO_SESSION_ID", "")
+		if err != nil {
+			t.Fatalf("ao spawn: %v %s", err, stderr)
+		}
+		run(worker, conv, turn, "")
+		return string(worker.ID)
+	}
+
+	router := serveTaskChats(t, cfg, store, func(domain.SessionRecord) bool { return false }, manager)
+	record := swarmsvc.New(swarmsvc.Deps{Store: store, Reader: goalReads{router}, Now: func() time.Time { return clock }})
+	want := func(step, goal, status string, workers ...string) {
+		t.Helper()
+		out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":"+goal, "--json")
+		got := taskJSON(t, out)
+		if sessions := append([]string{string(boss.ID)}, workers...); got.Status != status || !slices.Equal(got.SessionIDs, sessions) {
+			t.Errorf("%s: goal %s = %s (%s) with %v, want %s with %v", step, goal, got.Status, got.Reason, got.SessionIDs, status, sessions)
+		}
+		tick()
+		must(record.Sweep(ctx))
+		page, err := record.List(ctx, "", domain.SwarmFilter{}, "")
+		must(err)
+		i := slices.IndexFunc(page.Swarms, func(swarm domain.Swarm) bool { return swarm.TurnID == goal })
+		if i < 0 {
+			t.Fatalf("%s: goal %s has no swarm record", step, goal)
+		}
+		var listed []string
+		for _, worker := range page.Swarms[i].Workers {
+			listed = append(listed, string(worker.SessionID))
+		}
+		if !slices.Equal(listed, workers) {
+			t.Errorf("%s: the swarm record of %s has %v, want %v", step, goal, listed, workers)
+		}
+	}
+
+	act := func(state domain.ActivityState) {
+		t.Helper()
+		got, _, err := store.GetSession(ctx, boss.ID)
+		must(err)
+		got.Activity = domain.Activity{State: state, LastActivityAt: time.Now().UTC()}
+		must(store.UpdateSession(ctx, got))
+	}
+
+	early := start("early-work", string(boss.ID))
+	goal("goal")
+	completed("goal")
+	act(domain.ActivityActive)
+	want("the orchestrator was woken", "goal", taskStatusRunning)
+
+	// The orchestrator's own shell tab is a person's, though it names the session.
+	start("person-work", string(boss.ID), caller.ShellTerminalEnv)
+	start("other-work", early)
+	want("starts it did not send itself", "goal", taskStatusRunning)
+
+	woken := start("woken-work", string(boss.ID))
+	act(domain.ActivityIdle)
+	want("the woken orchestrator's worker is at work", "goal", taskStatusRunning, woken)
+
+	goal("later")
+	inTurn := start("later-work", string(boss.ID))
+	completed("later")
+	after := start("after-work", string(boss.ID))
+	want("a worker started after a later goal", "later", taskStatusRunning, inTurn, after)
+	want("the earlier goal", "goal", taskStatusRunning, woken)
+	completed("woken-work")
+	want("its worker finished", "goal", taskStatusDone, woken)
 }
 
 // Between a background job's end and the work it wakes nothing shows, so a job

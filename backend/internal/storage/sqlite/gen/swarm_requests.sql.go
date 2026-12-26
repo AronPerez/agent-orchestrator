@@ -674,17 +674,18 @@ func (q *Queries) SelectSwarmSessionFacts(ctx context.Context, sessionIds string
 }
 
 const selectSwarmStartingTurns = `-- name: SelectSwarmStartingTurns :many
-SELECT CAST(a.turn_id AS TEXT) FROM conversation_activities AS a
+SELECT CAST(COALESCE(a.turn_id, json_extract(NULLIF(a.detail_json, ''), '$.originTurnId')) AS TEXT) FROM conversation_activities AS a
 WHERE a.provider_item_id = 'ao-action:session.spawned:' || CAST(?1 AS TEXT)
   -- The literal term lets SQLite use the partial index on the item.
-  AND a.provider_item_id <> '' AND a.turn_id IS NOT NULL
+  AND a.provider_item_id <> ''
+  AND COALESCE(a.turn_id, json_extract(NULLIF(a.detail_json, ''), '$.originTurnId')) IS NOT NULL
 UNION
 SELECT b.origin_turn_id FROM backlog_tasks AS b
 WHERE b.session_id = CAST(?1 AS TEXT) AND b.origin_turn_id <> ''
 `
 
-// The turns that started a session: the one whose entry records the spawn, and
-// the one that queued it.
+// The turns that started a session: the one whose entry records the spawn, or
+// that a spawn made with no turn running counts for, and the one that queued it.
 func (q *Queries) SelectSwarmStartingTurns(ctx context.Context, sessionID string) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, selectSwarmStartingTurns, sessionID)
 	if err != nil {
@@ -693,11 +694,11 @@ func (q *Queries) SelectSwarmStartingTurns(ctx context.Context, sessionID string
 	defer rows.Close()
 	items := []string{}
 	for rows.Next() {
-		var a_turn_id string
-		if err := rows.Scan(&a_turn_id); err != nil {
+		var column_1 string
+		if err := rows.Scan(&column_1); err != nil {
 			return nil, err
 		}
-		items = append(items, a_turn_id)
+		items = append(items, column_1)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -879,13 +880,14 @@ func (q *Queries) SelectSwarmTurnFacts(ctx context.Context, arg SelectSwarmTurnF
 }
 
 const selectSwarmTurnStarts = `-- name: SelectSwarmTurnStarts :many
-SELECT id, started_at FROM conversation_turns
+SELECT id, started_at, rolled_back_at FROM conversation_turns
 WHERE conversation_id = ?1 AND started_at IS NOT NULL
 `
 
 type SelectSwarmTurnStartsRow struct {
-	ID        string
-	StartedAt sql.NullTime
+	ID           string
+	StartedAt    sql.NullTime
+	RolledBackAt sql.NullTime
 }
 
 func (q *Queries) SelectSwarmTurnStarts(ctx context.Context, conversationID string) ([]SelectSwarmTurnStartsRow, error) {
@@ -897,7 +899,7 @@ func (q *Queries) SelectSwarmTurnStarts(ctx context.Context, conversationID stri
 	items := []SelectSwarmTurnStartsRow{}
 	for rows.Next() {
 		var i SelectSwarmTurnStartsRow
-		if err := rows.Scan(&i.ID, &i.StartedAt); err != nil {
+		if err := rows.Scan(&i.ID, &i.StartedAt, &i.RolledBackAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
