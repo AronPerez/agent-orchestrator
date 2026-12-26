@@ -28,6 +28,8 @@ export function FleetPage() {
 				returnTo={returnTo}
 				onReturnTaken={forgetReturn}
 				remoteHosts={shell?.remoteHosts}
+				remoteHostsLoaded={shell?.remoteHostsSettled}
+				remoteHostsFailed={shell?.remoteHostsFailed}
 				remoteWorkspaces={shell?.remoteWorkspaces}
 				remoteFailedHostIds={shell?.remoteFailedHostIds}
 				remoteLoadedProjectHostIds={shell?.remoteLoadedProjectHostIds}

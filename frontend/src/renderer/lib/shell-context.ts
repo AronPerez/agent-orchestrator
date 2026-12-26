@@ -39,6 +39,8 @@ export type ShellContextValue = {
 	remoteLoadedSessionHostIds?: string[];
 	/** The saved host list has been read, or remote hosts are off or signed out: a host missing from remoteHosts is not saved. */
 	remoteHostsSettled?: boolean;
+	/** The saved host list could not be read, so remoteHosts being empty does not mean none are saved. */
+	remoteHostsFailed?: boolean;
 	retryRemoteHosts?: () => Promise<void> | void;
 	/** Removes a project the way the sidebar's Remove project does, after its confirm. */
 	removeProject?: (projectId: string, cloud: boolean) => void;

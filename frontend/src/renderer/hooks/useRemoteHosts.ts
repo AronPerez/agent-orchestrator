@@ -105,13 +105,14 @@ type RefreshOptions = {
 
 /**
  * listed: hosts holds the saved list, not the empty one before the first read.
+ * listFailed: the saved list could not be read and none was read before, so hosts is empty without meaning there are none.
  * settled: the saved host list has loaded, or remote hosts are disabled.
  * Local pairings are listed even while signed out. Consumers that must wait
  * for remote workspace data (the session deep-link gate) settle on this
  * instead of restating the enable rule, so the
  * two can never drift apart.
  */
-export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settled: boolean; refresh: (options?: RefreshOptions) => Promise<void>; retryNow: () => Promise<void> } {
+export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; listFailed: boolean; settled: boolean; refresh: (options?: RefreshOptions) => Promise<void>; retryNow: () => Promise<void> } {
 	const remoteHostsEnabled = useUiStore((state) => state.remoteHosts);
 	const { status, session } = useCloudSession();
 	const accountId = status === "authenticated" ? session?.user.id ?? "" : "";
@@ -125,6 +126,7 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 	const previousAccount = useRef(accountId);
 	const [hosts, setHosts] = useState<RemoteHost[]>([]);
 	const [listed, setListed] = useState(false);
+	const [readFailed, setReadFailed] = useState(false);
 	const hostsRef = useRef(hosts);
 	hostsRef.current = hosts;
 	const retries = useRef<RetrySchedule>(new Map());
@@ -192,7 +194,10 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 		const generation = ++refreshGeneration.current;
 		const current = () => enabledRef.current && accountRef.current === accountId && refreshGeneration.current === generation;
 		let saved: Awaited<ReturnType<typeof listRemoteHosts>>;
-		try { saved = await listRemoteHosts(); } catch { return; }
+		try { saved = await listRemoteHosts(); } catch {
+			if (current()) setReadFailed(true);
+			return;
+		}
 		if (accountId && cloudBaseUrl) {
 			try {
 				await aoBridge.remotes.syncAccountHosts(accountId);
@@ -204,6 +209,7 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 		if (!current()) return;
 		savedHostUrls.current = new Map(saved.map((host) => [host.hostId, host.url]));
 		setListed(true);
+		setReadFailed(false);
 		setHosts((previous) => keepUnchangedHosts(previous, saved.map((host): RemoteHost => {
 			const before = previous.find((entry) => entry.hostId === host.hostId && entry.url === host.url);
 			if (before?.status === "connected") return { ...host, status: "connected" };
@@ -236,6 +242,7 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 			refreshGeneration.current++;
 			setHosts((previous) => previous.filter((host) => !host.accountUserId || host.accountUserId === accountId));
 			setListed(false);
+			setReadFailed(false);
 			for (const host of hostsRef.current) {
 				if (host.accountUserId && host.accountUserId !== accountId) void disconnectHost(host.hostId).catch(() => undefined);
 			}
@@ -247,6 +254,7 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 		refreshGeneration.current++;
 		setHosts([]);
 		setListed(false);
+		setReadFailed(false);
 		retries.current.clear();
 		missedChecks.current.clear();
 		savedHostUrls.current.clear();
@@ -301,6 +309,7 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 	return {
 		hosts: visible,
 		listed: enabled && listed,
+		listFailed: enabled && !listed && readFailed,
 		settled: !enabled || listed,
 		refresh,
 		retryNow,
