@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { create } from "zustand";
 import { useLatestCallback } from "../../hooks/useStable";
-import { useOpenRepeats } from "../../hooks/useSwarms";
+import { useRunningRepeats } from "../../hooks/useSwarms";
 import { readChatSessionDraft, type ChatDraftScope } from "../../lib/chat-drafts";
 import type { HostId } from "../../lib/hosts";
 import { useUiStore } from "../../stores/ui-store";
@@ -22,10 +22,43 @@ const FORGET_AFTER_MS = 60_000;
 /** How long a goal with a picture waits for somewhere to stage it before it is filled in anyway. */
 const STAGING_WAIT_MS = 15_000;
 
-type Asked = { swarm: Swarm; hostId?: HostId };
+const FILLED_STORAGE_KEY = "ao.swarm.goalAgain.v1";
 
-/** The goal asked for again, until New task has taken it. */
-export const useGoalAgainStore = create<{ asked?: Asked }>(() => ({}));
+type Asked = { swarm: Swarm; hostId?: HostId };
+type GoalAgainState = {
+	/** The goal asked for again, until New task has taken it. */
+	asked?: Asked;
+	/**
+	 * By draft id, the boxes filled from an old goal, each with the files it went
+	 * without. Kept across restarts, as the box and its Swarm on are.
+	 */
+	filled: Record<string, string[]>;
+};
+
+function readFilled(): Record<string, string[]> {
+	try {
+		const stored: unknown = JSON.parse(window.localStorage.getItem(FILLED_STORAGE_KEY) ?? "null");
+		if (!stored || typeof stored !== "object") return {};
+		return Object.fromEntries(Object.entries(stored).filter((entry): entry is [string, string[]] => Array.isArray(entry[1])));
+	} catch {
+		return {};
+	}
+}
+
+export const useGoalAgainStore = create<GoalAgainState>(() => ({ filled: readFilled() }));
+
+/** Keeps what a box was filled with, or forgets the box. */
+function setFilled(draftId: string, missing: string[] | undefined) {
+	const filled = { ...useGoalAgainStore.getState().filled };
+	if (missing) filled[draftId] = missing;
+	else delete filled[draftId];
+	useGoalAgainStore.setState({ filled });
+	try {
+		window.localStorage.setItem(FILLED_STORAGE_KEY, JSON.stringify(filled));
+	} catch {
+		// Only a restart would lose it.
+	}
+}
 
 /** Opens New task in the goal's project and has it take the goal into its box. */
 export function askGoalAgain({ swarm, hostId }: Asked) {
@@ -68,13 +101,13 @@ export function useGoalAgain({ enabled, hostId, projectId, composerRef, draftSco
 	}, [mine, hasPicture]);
 	const ready = mine && (!hasPicture || staging || waitedOut === mine) ? mine : undefined;
 
-	/** What the box was last filled with, for as long as Swarm stays on for it. */
-	const [filled, setFilled] = useState<{ draftId: string; projectId: string; missing: string[] }>();
+	/** Set for a box filled from an old goal, while its Swarm stays on: the files it went without. */
 	const on = useSwarmStore((state) => Boolean(state.on[draftId]));
-	const current = on && filled?.draftId === draftId && filled.projectId === projectId ? filled : undefined;
+	const kept = useGoalAgainStore((state) => state.filled[draftId]);
+	const filledWithout = on ? kept : undefined;
 	useEffect(() => {
-		if (!on) setFilled(undefined);
-	}, [on]);
+		if (!on && kept) setFilled(draftId, undefined);
+	}, [on, kept, draftId]);
 
 	// The page the files are being read for; a read that ends on another page is dropped.
 	const page = useRef<string | undefined>(undefined);
@@ -106,18 +139,18 @@ export function useGoalAgain({ enabled, hostId, projectId, composerRef, draftSco
 		setSwarmSuggestedFor(draftId, undefined);
 		setSwarmOn(draftId, true);
 		armSuggestions(draftId);
-		setFilled({ draftId, projectId, missing: goal.missing.map(goalFileName) });
+		setFilled(draftId, goal.missing.map(goalFileName));
 	});
 	useEffect(() => {
 		if (ready) void fill(ready);
 	}, [ready, fill]);
 
-	const repeats = useOpenRepeats(hostId, Boolean(current));
+	const repeats = useRunningRepeats(hostId, Boolean(filledWithout));
 	const [running, setRunning] = useState<Swarm>();
 	const checking = useRef(false);
 	/** False at once for a box that was not filled here, so an ordinary send does not wait. */
 	const holds = useLatestCallback((goal: string): boolean | Promise<boolean> => {
-		if (!current) return false;
+		if (!filledWithout) return false;
 		// A second press while the list is read must not slip past it.
 		if (checking.current) return true;
 		checking.current = true;
@@ -130,10 +163,10 @@ export function useGoalAgain({ enabled, hostId, projectId, composerRef, draftSco
 
 	return {
 		holds,
-		filesNotice: filled && current && current.missing.length > 0 ? (
+		filesNotice: filledWithout && filledWithout.length > 0 ? (
 			<ComposerErrorNotice
-				message={current.missing.join(", ")}
-				onDismiss={() => setFilled({ ...filled, missing: [] })}
+				message={filledWithout.join(", ")}
+				onDismiss={() => setFilled(draftId, [])}
 				title={t("swarms.fileUnavailable")}
 			/>
 		) : undefined,

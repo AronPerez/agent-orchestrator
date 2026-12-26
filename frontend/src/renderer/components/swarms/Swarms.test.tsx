@@ -374,6 +374,24 @@ describe("a swarm's page", () => {
 		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "again" }, search: {} });
 	});
 
+	it("offers the running swarm, not a new run, while its own worker still works", async () => {
+		load(session("orch", { kind: "orchestrator", mode: "chat" }), session("w1"));
+		await page(swarm({ state: "stopped", workers: [worker({ state: "working" })] }));
+
+		await userEvent.click(await screen.findByRole("button", { name: "View active swarm" }));
+
+		expect(useSwarmStore.getState().chosen.orch).toBe("sw1");
+		expect(screen.queryByRole("button", { name: "Use goal again" })).not.toBeInTheDocument();
+	});
+
+	it("offers neither where its own worker still works and it has no chat to show it", async () => {
+		load(session("orch", { kind: "orchestrator", mode: "tui" }), session("w1"));
+		await page(swarm({ state: "stopped", workers: [worker({ state: "working" })] }));
+		await waitFor(() => expect(screen.queryByRole("button", { name: "Use goal again" })).not.toBeInTheDocument());
+
+		expect(screen.queryByRole("button", { name: "View active swarm" })).not.toBeInTheDocument();
+	});
+
 	it("offers to use an ended goal again, in New task for its project", async () => {
 		await page(swarm({ state: "stopped" }));
 		await userEvent.click(await screen.findByRole("button", { name: "Use goal again" }));

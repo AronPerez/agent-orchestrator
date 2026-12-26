@@ -126,7 +126,7 @@ function renderPage() {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	const page = () => <QueryClientProvider client={client}><TooltipProvider><Harness /></TooltipProvider></QueryClientProvider>;
 	const view = render(page());
-	return { user: userEvent.setup(), redraw: () => view.rerender(page()) };
+	return { user: userEvent.setup(), redraw: () => view.rerender(page()), unmount: view.unmount };
 }
 
 type User = ReturnType<typeof userEvent.setup>;
@@ -178,7 +178,7 @@ beforeEach(() => {
 	h.boxHeld = false;
 	h.staging = true;
 	h.attached = [];
-	useGoalAgainStore.setState({ asked: undefined });
+	useGoalAgainStore.setState({ asked: undefined, filled: {} });
 	writeChatAttachments(draftScope, []);
 	writeChatComposerText(draftScope, GOAL);
 });
@@ -723,6 +723,46 @@ describe("a goal asked for again", () => {
 		await press(user, "View swarm");
 		expect(h.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "sw2" }, search: {} });
 		expect(warning()).not.toBeInTheDocument();
+	});
+
+	it("still warns after New task was left and opened again, as View swarm leaves it", async () => {
+		h.daemon.swarms = [running()];
+		askGoalAgain({ swarm: old(WORDS) });
+		const first = renderPage();
+		await filled();
+		first.unmount();
+		const { user } = renderPage();
+		await settle();
+
+		await press(user, "Send");
+
+		expect(await screen.findByRole("dialog", { name: "Work is still running" })).toBeInTheDocument();
+		expect(posts()).toHaveLength(0);
+	});
+
+	it("keeps that a box was filled again across a restart, as Swarm on is kept", async () => {
+		serve({});
+		askGoalAgain({ swarm: old() });
+		renderPage();
+		await filled();
+
+		vi.resetModules();
+		const restarted = await import("../swarms/useGoalAgain");
+
+		expect(restarted.useGoalAgainStore.getState().filled[draftScope.sessionId]).toEqual(["image-a1.png", "attachment-b2.log"]);
+	});
+
+	it("counts an ended swarm with a worker still working as running", async () => {
+		h.daemon.swarms = [old(WORDS, { id: "sw2", workers: [{ name: "Header", state: "working" }] })];
+		askGoalAgain({ swarm: old(WORDS) });
+		const { user } = renderPage();
+		await filled();
+		await settle();
+
+		await press(user, "Send");
+
+		expect(await screen.findByRole("dialog", { name: "Work is still running" })).toBeInTheDocument();
+		expect(posts()).toHaveLength(0);
 	});
 
 	it("reads again at Send, for a run that began after the box was filled", async () => {

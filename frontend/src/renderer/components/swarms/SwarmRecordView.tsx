@@ -168,6 +168,10 @@ function SwarmRecord({ entry, back, origin }: { entry: SwarmEntry; back: () => v
 		openChat(recipientSessionId);
 	};
 
+	// This page's own workers can only be followed in its chat: without one there
+	// is nothing else to open.
+	const viewable = active && (active.id !== swarm.id || sessions.get(active.recipientSessionId)?.mode === "chat") ? active : undefined;
+
 	return (
 		<SwarmFrame back={back} origin={origin} state={<SwarmStandingLabel byYou={stoppedByPerson(swarm)} standing={standing} />}>
 			<div ref={page}>
@@ -226,12 +230,12 @@ function SwarmRecord({ entry, back, origin }: { entry: SwarmEntry; back: () => v
 						<MessagesSquare aria-hidden="true" className="size-icon-sm" />
 						{t("sessionImport.openChat")}
 					</Button>
-					{active ? (
-						<Button onClick={() => viewActive(active)} size="sm" variant="quiet">
+					{viewable ? (
+						<Button onClick={() => viewActive(viewable)} size="sm" variant="quiet">
 							{t("swarms.viewActive")}
 							<ArrowRight aria-hidden="true" className="size-icon-sm" />
 						</Button>
-					) : swarm.state !== "open" && !offline && hasProject(swarm, hostId) ? (
+					) : !active && swarm.state !== "open" && !offline && hasProject(swarm, hostId) ? (
 						<Button onClick={() => askGoalAgain(entry)} size="sm" variant="quiet">
 							<RotateCw aria-hidden="true" className="size-icon-sm" />
 							{t("swarms.useAgain")}

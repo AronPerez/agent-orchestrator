@@ -71,10 +71,14 @@ const searched = (swarm: Swarm) => [
 	...(swarm.workers ?? []).flatMap((worker) => [worker.name, ...(worker.files ?? []), ...(worker.pullRequests ?? []).map((pull) => pull.title)]),
 ];
 
+/** Open, or with a worker still working: what the service calls active. */
+const live = (swarm: Swarm) => swarm.state === "open" || swarm.workers.some((worker) => worker.state === "working");
+const inState = (swarm: Swarm, state: string | undefined) => !state || (state === "active" ? live(swarm) : swarm.state === state);
+
 /** The recorded list, newest first, filtered and paged as the service does it. */
 function swarmList(daemon: SwarmDaemon, { state, q = "", limit = 50, cursor = "" }: NonNullable<NonNullable<Options["params"]>["query"]>) {
 	const found = daemon.swarms
-		.filter((swarm) => (!state || swarm.state === state) && (!q || searched(swarm).some((text) => text?.toLowerCase().includes(q.toLowerCase()))))
+		.filter((swarm) => inState(swarm, state) && (!q || searched(swarm).some((text) => text?.toLowerCase().includes(q.toLowerCase()))))
 		.sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
 	if (daemon.recordRoute === "no-count") return { data: { swarms: daemon.swarms }, response: { status: 200 } };
 	const from = Number(cursor || 0);
@@ -94,8 +98,7 @@ export function swarmClient(daemon: SwarmDaemon) {
 				const { clientMessageId = "", sessionId: chat, state } = options.params?.query ?? {};
 				if (chat) {
 					const own = daemon.swarms.filter((swarm) => [swarm.startedInSessionId, swarm.recipientSessionId, swarm.sentToSessionId].includes(chat));
-					const live = (swarm: Swarm) => swarm.state === "open" || swarm.workers.some((worker) => worker.state === "working");
-					const asked = own.filter((swarm) => (!state || (state === "active" ? live(swarm) : swarm.state === state)) && (!clientMessageId || swarm.clientMessageId === clientMessageId));
+					const asked = own.filter((swarm) => inState(swarm, state) && (!clientMessageId || swarm.clientMessageId === clientMessageId));
 					return { data: { swarms: asked }, response: { status: 200 } };
 				}
 				if (!clientMessageId) return swarmList(daemon, options.params?.query ?? {});
