@@ -603,7 +603,8 @@ func claudeSessionMeta(cfg acpdriver.LaunchConfig) map[string]any {
 	// Also per session, so a choice made after the adapter started still applies.
 	// Remote Control stays off in AO chats: the flag settings layer outranks the
 	// user's settings and /config, so claude-agent-acp never starts it on a wake.
-	options := map[string]any{"settings": map[string]any{"remoteControlAtStartup": false}}
+	settings := map[string]any{"remoteControlAtStartup": false}
+	options := map[string]any{"settings": settings}
 	if cfg.PromptSuggestions && !cfg.DisableTools {
 		// Claude Code writes the suggestion after each turn but the first, on the turn's prompt cache;
 		// the adapter drops it unless it is forwarded raw.
@@ -621,6 +622,7 @@ func claudeSessionMeta(cfg acpdriver.LaunchConfig) map[string]any {
 		env["DISABLE_PROMPT_CACHING"] = "1"
 		// With a title set, Claude Code skips its own model call to name the session.
 		options["title"] = "Background task"
+		settings["disableAllHooks"] = true
 		options["tools"] = []string{}
 		options["strictMcpConfig"] = true
 		options["disallowedTools"] = []string{"mcp__*"}

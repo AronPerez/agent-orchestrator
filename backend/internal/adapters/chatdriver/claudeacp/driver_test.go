@@ -502,6 +502,23 @@ func TestClaudeSessionMetaTurnsRemoteControlOff(t *testing.T) {
 	}
 }
 
+func TestClaudeSessionMetaTurnsHooksOffOnlyForBackgroundTasks(t *testing.T) {
+	for _, tc := range []struct {
+		cfg  acpdriver.LaunchConfig
+		want any
+	}{
+		{acpdriver.LaunchConfig{DisableTools: true}, true},
+		{acpdriver.LaunchConfig{DisableTools: true, ReadOnly: true}, true},
+		{acpdriver.LaunchConfig{}, nil},
+		{acpdriver.LaunchConfig{ReadOnly: true}, nil},
+	} {
+		options := claudeNestedMap(claudeNestedMap(claudeSessionMeta(tc.cfg), "claudeCode"), "options")
+		if got := claudeNestedMap(options, "settings")["disableAllHooks"]; got != tc.want {
+			t.Errorf("%+v disableAllHooks = %#v, want %#v", tc.cfg, got, tc.want)
+		}
+	}
+}
+
 func TestClaudeSessionMetaSendsReviewerToolListsWhenReadOnly(t *testing.T) {
 	meta := claudeSessionMeta(acpdriver.LaunchConfig{SystemPrompt: "Review the PR.", ReadOnly: true})
 	options := claudeNestedMap(claudeNestedMap(meta, "claudeCode"), "options")
