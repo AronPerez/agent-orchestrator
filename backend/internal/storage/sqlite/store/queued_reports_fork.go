@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,13 +61,14 @@ const (
 	hiddenClose = "\n</ao-worker-reports>"
 )
 
-// hiddenBlock is what a message carries for the agent alone. A report wake
-// carries nothing else, so all of it is.
+// hiddenBlock is what of a deleted message's hidden block moves on. A report
+// wake carries nothing else, so all of it is; a mention note stays behind.
 func hiddenBlock(text string) string {
-	if block := text[len(domain.TypedText(text)):]; block != "" {
-		return block
+	block := text[len(domain.TypedText(text)):]
+	if block == "" {
+		return hiddenOpen + "\n" + text + hiddenClose
 	}
-	return hiddenOpen + "\n" + text + hiddenClose
+	return strings.Join(slices.DeleteFunc(strings.Split(block, "\n"), domain.IsMentionNote), "\n")
 }
 
 // addHiddenBlock adds block to a message, which keeps one hidden block: the chat

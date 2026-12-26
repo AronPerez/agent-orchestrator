@@ -279,6 +279,38 @@ func TestDeletingHeldMessagesInTurnKeepsOneBlockUntilNoneIsQueued(t *testing.T) 
 	q.owes("ready to merge", "")
 }
 
+// A mention note is about the message it was written for, so it does not move
+// with the reports.
+func TestDeletingAQueuedMentionLeavesItsNoteBehind(t *testing.T) {
+	q := newQueuedReports(t)
+	alpha, beta := domain.MentionNote([]string{"Alpha"}), domain.MentionNote([]string{"Beta"})
+	mention := func(text, note string) string {
+		turn, err := q.svc.Send(context.Background(), testSession,
+			ports.ChatUserMessage{Text: text, Origin: domain.MessageOriginHuman, AgentNote: note})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return turn.ID
+	}
+	q.report("tests pass")
+	first := mention("ask Alpha", alpha)
+	second := mention("ask Beta", beta)
+	third := q.send("third")
+
+	q.delete(first)
+	q.carries(second, "ask Beta", "tests pass")
+	if text := q.queued(second).Text; strings.Contains(text, alpha) || !strings.Contains(text, beta) {
+		t.Fatalf("queued message = %q", text)
+	}
+
+	// Its own note now sits above the report in the block, and stays behind too.
+	q.delete(second)
+	q.carries(third, "third", "tests pass")
+	if text := q.queued(third).Text; strings.Contains(text, alpha) || strings.Contains(text, beta) {
+		t.Fatalf("queued message = %q", text)
+	}
+}
+
 // Only a message the person wrote hides the block, so an automated one never takes it.
 func TestDeletingWithOnlyAnAutomatedMessageLeftReturnsTheReport(t *testing.T) {
 	q := newQueuedReports(t)
