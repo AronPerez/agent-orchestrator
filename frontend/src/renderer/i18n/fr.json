@@ -9548,6 +9548,7 @@
 	"swarms.includesOtherWork": "Inclut d’autres travaux",
 	"swarms.missingUsage": "La consommation manque pour certains tours.",
 	"swarms.viewActive": "Voir l’essaim actif",
+	"swarms.fromSwarm": "Issu de l’essaim · {{goal}}",
 	"bots.sessions.noPullRequest_one": "Ce worker n’a pas de pull request.",
 	"bots.sessions.noPullRequest_many": "Aucun de ces {{count}} workers n’a de pull request.",
 	"bots.sessions.noPullRequest_other": "Aucun de ces {{count}} workers n’a de pull request.",

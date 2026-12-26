@@ -9254,6 +9254,7 @@
 	"swarms.includesOtherWork": "다른 작업 포함",
 	"swarms.missingUsage": "일부 턴의 사용량이 없습니다.",
 	"swarms.viewActive": "실행 중인 스웜 보기",
+	"swarms.fromSwarm": "스웜에서 · {{goal}}",
 	"bots.sessions.noPullRequest_one": "이 워커에는 풀 리퀘스트가 없습니다.",
 	"bots.sessions.noPullRequest_other": "워커 {{count}}개 중 풀 리퀘스트가 있는 워커이 없습니다.",
 	"bots.sessions.showAll_one": "워커 표시",
