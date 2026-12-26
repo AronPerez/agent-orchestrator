@@ -127,6 +127,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		if (!draft.text.trim()) return;
 		endSuggestions(draftId);
 		setError(undefined);
+		const staged = draft.attachments.filter(({ path }) => path);
 		const result = await startSwarm({
 			hostId,
 			projectId,
@@ -136,10 +137,10 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 			workers: useSwarmStore.getState().workers[draftId] ?? NO_WORKERS,
 			suggestedFor: useSwarmStore.getState().suggestedFor[draftId],
 			files: [
-				...draft.attachments.map(stagedFile),
+				...staged.map(stagedFile),
 				...(heldAttachments ?? []).map((held): SwarmFile => ({ mimeType: held.mimeType, read: async () => held })),
 			],
-			boxFiles: draft.attachments,
+			boxFiles: staged,
 			boxSessionId: stagedFrom.sessionId,
 			afterSequence: latestSequence,
 			take: () => {

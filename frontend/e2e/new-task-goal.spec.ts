@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { openNewTask } from "./support/new-task-goal";
 
 const NEEDS_LIMIT = "Add a time limit, or clear the goal.";
@@ -109,6 +109,238 @@ test("ordinary Chat retry details must be saved before the first launch @T0", as
 	expect(state.composer.delivery).toBeUndefined();
 	expect(state.composer.text).toBe("Add a size filter");
 	await info.attach("ordinary-save-failure-boundary.json", { body: Buffer.from(JSON.stringify({ state, requests: fixture.requests })), contentType: "application/json" });
+});
+
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const PICTURE = { name: "filter.png", mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") };
+const TEXT = { name: "sizes.txt", mimeType: "text/plain", buffer: Buffer.from("Small, medium, large") };
+const inline = (file: typeof TEXT) => ({ mimeType: file.mimeType, data: file.buffer.toString("base64") });
+const NOT_SAVED = "This exact draft and its recovery ID couldn’t be saved locally. Nothing was sent. Restore local storage and try again.";
+
+const attach = (page: Page, ...files: (typeof TEXT)[]) => page.locator('input[type="file"]').first().setInputFiles(files);
+const removeButton = (page: Page, file: typeof TEXT) => page.getByRole("button", { name: `Remove ${file.name}`, exact: true });
+
+/** The names of the files whose copies would survive a reload. */
+const copies = (page: Page) => page.evaluate(async () => {
+	if (!(await indexedDB.databases()).some(({ name }) => name === "ao-new-task-files")) return [];
+	const answer = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
+		request.onsuccess = () => resolve(request.result);
+		request.onerror = () => reject(request.error);
+	});
+	const database = await answer(indexedDB.open("ao-new-task-files"));
+	const files = await answer(database.transaction("files").objectStore("files").getAll()) as { file: File }[];
+	database.close();
+	return files.map(({ file }) => file.name).sort();
+});
+
+type Copying = "works" | "waits" | "fails";
+const setCopying = (page: Page, copying: Copying) => page.evaluate((next) => { (window as unknown as { __copying: Copying }).__copying = next; }, copying);
+
+/** Starts the page with copies that wait, or that fail as they do on a full disk, until `setCopying`. */
+const startCopying = (page: Page, copying: Copying) => page.addInitScript((initial) => {
+	const state = window as unknown as { __copying: Copying };
+	state.__copying = initial;
+	const put = IDBObjectStore.prototype.put;
+	IDBObjectStore.prototype.put = function (...args) {
+		const request = put.apply(this, args);
+		if (this.transaction.db.name !== "ao-new-task-files") return request;
+		const hold = () => { if (state.__copying === "waits") this.count().onsuccess = hold; };
+		if (state.__copying === "fails") this.transaction.abort();
+		else hold();
+		return request;
+	};
+}, copying);
+
+for (const file of [{ kind: "picture", ...PICTURE }, { kind: "text file", ...TEXT }]) {
+	const { kind, ...upload } = file;
+	test(`a ${kind} attached before the workspace is ready survives a reload and is retried once @T0`, async ({ page, baseURL }) => {
+		const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
+		fixture.releasePermissions();
+		await fixture.task.fill("Add a size filter");
+		await page.locator('input[type="file"]').first().setInputFiles(upload);
+		const tile = page.getByRole("button", { name: `Remove ${file.name}`, exact: true });
+		await expect(tile).toBeVisible();
+		await expect(fixture.sendButton).toBeEnabled();
+		await fixture.sendButton.click();
+		const retry = page.getByRole("button", { name: "Retry message safely", exact: true });
+		await expect(retry).toBeEnabled();
+		expect(fixture.requests).toHaveLength(1);
+		expect(fixture.requests[0].attachments).toEqual([{ mimeType: file.mimeType, data: file.buffer.toString("base64") }]);
+		await page.reload();
+		await expect(fixture.task).toContainText("Add a size filter");
+		await expect(retry).toBeEnabled();
+		await retry.click();
+		await expect.poll(() => fixture.requests.length).toBe(2);
+		expect(fixture.rawRequests[1]).toBe(fixture.rawRequests[0]);
+		expect(fixture.pageErrors).toEqual([]);
+	});
+}
+
+test("files are retried after a reload in their order, a large one as the upload already made @T0", async ({ page, baseURL }) => {
+	const large = { name: "catalog.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(10 * 1024 * 1024 + 1, 7) };
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
+	fixture.releasePermissions();
+	await fixture.task.fill("Add a size filter");
+	await attach(page, TEXT, large, PICTURE);
+	await expect(fixture.sendButton).toBeEnabled();
+	await fixture.sendButton.click();
+	const retry = page.getByRole("button", { name: "Retry message safely", exact: true });
+	await expect(retry).toBeEnabled();
+	expect(fixture.requests[0].attachments).toEqual([inline(TEXT), { mimeType: large.mimeType, uploadId: "goal-upload-1" }, inline(PICTURE)]);
+	await page.reload();
+	await retry.click();
+	await expect.poll(() => fixture.requests.length).toBe(2);
+	expect(fixture.rawRequests[1]).toBe(fixture.rawRequests[0]);
+	expect(fixture.uploads).toEqual([{ bytes: large.buffer.length, uploadId: "goal-upload-1" }]);
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+test("files on an unsent new task come back after a reload and go with it @T0", async ({ page, baseURL }) => {
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
+	fixture.releasePermissions();
+	await fixture.task.fill("Add a size filter");
+	await attach(page, PICTURE, TEXT);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await expect(fixture.sendButton).toBeEnabled();
+	await page.reload();
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await expect(page.locator(`img[src="data:image/png;base64,${PIXEL}"]`)).toBeVisible();
+	await fixture.sendButton.click();
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0].attachments).toEqual([inline(PICTURE), inline(TEXT)]);
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+test("a removed file's copy goes at once, and the rest once the retried task starts @T0", async ({ page }) => {
+	const fixture = await openNewTask(page, { loseFirstAnswer: true });
+	await fixture.task.fill("Add a size filter");
+	await attach(page, PICTURE, TEXT);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	expect(await copies(page)).toEqual([PICTURE.name, TEXT.name]);
+	await removeButton(page, PICTURE).click();
+	await expect.poll(() => copies(page)).toEqual([TEXT.name]);
+	await fixture.sendButton.click();
+	const retry = page.getByRole("button", { name: "Retry message safely", exact: true });
+	await expect(retry).toBeEnabled();
+	await page.reload();
+	await expect(retry).toBeEnabled();
+	expect(await copies(page)).toEqual([TEXT.name]);
+	await retry.click();
+	await expect(page).toHaveURL(new RegExp(`/sessions/${fixture.workerId}`));
+	expect(fixture.requests).toHaveLength(2);
+	await expect.poll(() => copies(page)).toEqual([]);
+});
+
+test("a file the box keeps through a change of project keeps its copy @T0", async ({ page, baseURL }) => {
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
+	fixture.releasePermissions();
+	await fixture.task.fill("Add a size filter");
+	await attach(page, TEXT);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+	await expect(page).toHaveURL(/project=warehouse/);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await page.reload();
+	await expect(fixture.task).toContainText("Add a size filter");
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	expect(await copies(page)).toEqual([TEXT.name]);
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+test("neither Send nor Enter sends a new task while its file is still being copied @T0", async ({ page, baseURL }) => {
+	await startCopying(page, "waits");
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
+	fixture.releasePermissions();
+	await fixture.task.fill("Add a size filter");
+	await expect(fixture.sendButton).toBeEnabled();
+	await attach(page, TEXT);
+	await expect(fixture.sendButton).toBeDisabled();
+	await fixture.task.press("Enter");
+	await fixture.task.pressSequentially(" for shoes");
+	await expect(fixture.task).toContainText("Add a size filter for shoes");
+	await page.waitForTimeout(300);
+	expect(fixture.requests).toHaveLength(0);
+	await setCopying(page, "works");
+	await expect(fixture.sendButton).toBeEnabled();
+	expect(fixture.requests).toHaveLength(0);
+	await fixture.task.press("Enter");
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0]).toMatchObject({ brief: "Add a size filter for shoes", attachments: [inline(TEXT)] });
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+for (const press of ["Send", "Enter"]) {
+	test(`${press} after a failed copy sends nothing and copies again, and the next one sends @T0`, async ({ page, baseURL }) => {
+		await startCopying(page, "fails");
+		const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
+		const send = () => press === "Send" ? fixture.sendButton.click() : fixture.task.press("Enter");
+		fixture.releasePermissions();
+		await fixture.task.fill("Add a size filter");
+		await attach(page, TEXT);
+		await expect(removeButton(page, TEXT)).toBeVisible();
+		await expect(fixture.sendButton).toBeEnabled();
+		for (const copying of ["fails", "works"] as const) {
+			await setCopying(page, copying);
+			await send();
+			await expect(page.getByText(NOT_SAVED)).toBeVisible();
+			await expect(fixture.sendButton).toBeEnabled();
+			await expect(fixture.task).toContainText("Add a size filter");
+			await expect(removeButton(page, TEXT)).toBeVisible();
+			expect(fixture.requests).toHaveLength(0);
+			expect(await copies(page)).toEqual(copying === "fails" ? [] : [TEXT.name]);
+		}
+		await send();
+		await expect.poll(() => fixture.requests.length).toBe(1);
+		await expect(page.getByText(NOT_SAVED)).toHaveCount(0);
+		expect(fixture.requests[0].attachments).toEqual([inline(TEXT)]);
+		expect(fixture.pageErrors).toEqual([]);
+	});
+}
+
+test("a file attached while the draft could not be saved goes on the second press @T0", async ({ page, baseURL }) => {
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
+	fixture.releasePermissions();
+	await fixture.task.fill("Add a size filter");
+	await expect(fixture.sendButton).toBeEnabled();
+	await page.evaluate(() => {
+		const save = Storage.prototype.setItem;
+		Storage.prototype.setItem = function (key, value) {
+			if (key.startsWith("ao.chat.draft:")) throw new DOMException("Full", "QuotaExceededError");
+			save.call(this, key, value);
+		};
+		(window as unknown as { __freeStorage: () => void }).__freeStorage = () => { Storage.prototype.setItem = save; };
+	});
+	await attach(page, TEXT);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await expect.poll(() => copies(page)).toEqual([]);
+	await page.evaluate(() => (window as unknown as { __freeStorage: () => void }).__freeStorage());
+	await fixture.sendButton.click();
+	await expect(page.getByText(NOT_SAVED)).toBeVisible();
+	await expect(fixture.sendButton).toBeEnabled();
+	expect(fixture.requests).toHaveLength(0);
+	await fixture.sendButton.click();
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0].attachments).toEqual([inline(TEXT)]);
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+test("a swarm goal's file comes back after a reload and goes to the orchestrator once @T0", async ({ page, baseURL }) => {
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, swarm: true });
+	fixture.releasePermissions();
+	await fixture.task.fill("Add a size filter");
+	await attach(page, TEXT);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await page.getByRole("button", { name: "Add", exact: true }).click();
+	await page.getByRole("menuitem", { name: /Start swarm/ }).click();
+	await page.reload();
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	const start = page.getByRole("button", { name: "Send and start swarm", exact: true });
+	await expect(start).toBeEnabled();
+	await start.click();
+	await expect.poll(() => fixture.staged).toEqual([expect.objectContaining(inline(TEXT))]);
+	await expect.poll(() => copies(page)).toEqual([]);
+	expect(fixture.requests).toHaveLength(0);
+	expect(fixture.pageErrors).toEqual([]);
 });
 
 test("a new task sends the goal and time limit picked under it @T0", async ({ page }) => {

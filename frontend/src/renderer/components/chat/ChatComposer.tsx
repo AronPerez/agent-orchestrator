@@ -156,6 +156,7 @@ import {
 	finishChatComposerMutation,
 	getChatComposerMutation,
 	isChatComposerMutationCurrent,
+	isNewChatDraftScope,
 	loadChatSessionDraft,
 	markChatComposerDeliveryAccepted,
 	isParkableChatComposerDelivery,
@@ -179,6 +180,7 @@ import {
 	type ChatSessionDraft,
 	type DraftClearResult,
 } from "../../lib/chat-drafts";
+import { heldFileSaved, pruneHeldFiles, readHeldFiles, saveHeldFiles } from "../../lib/held-files";
 import { attachmentPreviewKind, attachmentURL, IMAGE_ATTACHMENT_PATH, isInlineImagePath, proseBesideImages, removeInlineImagePath, withAttachmentReferences } from "./messageAttachments";
 import { CanvasCommentTile, ComposerArtifactTile, ComposerAttachmentTile, ComposerPendingTile, ComposerTileRemove } from "./ComposerAttachmentTile";
 import { MediaGalleryProvider } from "../MediaViewer";
@@ -316,6 +318,9 @@ function scheduleAfterTwoFrames(callback: () => void): () => void {
 		innerFrame = undefined;
 	};
 }
+
+/** A held file the draft names whose copy has not been read back. */
+const lacksBytes = ({ data, file, stagedPath }: FileAttachment) => !data && !file && !stagedPath;
 
 function isEmptyStoredDraft(draft: ChatSessionDraft): boolean {
 	return (
@@ -1371,15 +1376,24 @@ export const ChatComposer = memo(function ChatComposer({
 				name: attachment.name,
 				mimeType: attachment.mimeType,
 				bytes: attachment.bytes,
-				stagedPath: attachment.path,
+				stagedPath: attachment.path || undefined,
 			})) ?? [],
 		[persistedDraft, draftSeed?.stagedAttachments, draftScope, parkUnsentSends],
 	);
+	// New task's draft also names the files it holds unstaged; their bytes are copied beside it.
+	const heldScope = isNewChatDraftScope(draftScope) ? draftScope : undefined;
+	const heldWork = useRef(0);
+	const [heldReadFor, setHeldReadFor] = useState<string>();
+	const trackHeldWork = useCallback(<T,>(work: Promise<T>): Promise<T> => {
+		heldWork.current++;
+		return work.finally(() => { heldWork.current--; });
+	}, []);
+	const describeAttachments = useCallback((attachments: FileAttachment[]): ChatDraftAttachment[] =>
+		attachments.flatMap(({ id, stagedPath, name, mimeType, bytes }) => stagedPath || heldScope ? [{ id, path: stagedPath ?? "", name, mimeType, bytes }] : []),
+	[heldScope]);
 	const persistAttachments = useCallback(
 		(attachments: FileAttachment[]) => {
-			const descriptors = attachments.flatMap((attachment) => attachment.stagedPath
-				? [{ id: attachment.id, path: attachment.stagedPath, name: attachment.name, mimeType: attachment.mimeType, bytes: attachment.bytes }]
-				: []);
+			const descriptors = describeAttachments(attachments);
 			if (!draftScope) {
 				onQueuedAttachmentsChange?.(descriptors);
 				return;
@@ -1393,8 +1407,9 @@ export const ChatComposer = memo(function ChatComposer({
 					? null
 					: "chat.draft.saveFailed",
 			);
+			if (heldScope) void pruneHeldFiles(heldScope);
 		},
-		[draftScope, onQueuedAttachmentsChange],
+		[describeAttachments, draftScope, heldScope, onQueuedAttachmentsChange],
 	);
 	const prepareAttachments = useCallback(
 		async (attachments: FileAttachment[], signal: AbortSignal): Promise<FileAttachment[]> => {
@@ -1414,6 +1429,13 @@ export const ChatComposer = memo(function ChatComposer({
 		},
 		[onStageAttachments],
 	);
+	const copyHeldAttachments = useCallback(async (attachments: FileAttachment[], signal: AbortSignal): Promise<FileAttachment[]> => {
+		if (!heldScope) return attachments;
+		// A copy that fails is reported when the message is sent.
+		await trackHeldWork(saveHeldFiles(heldScope, attachments));
+		if (signal.aborted) void pruneHeldFiles(heldScope);
+		return attachments;
+	}, [heldScope, trackHeldWork]);
 	useEffect(() => {
 		if (restoredSessionId.current === draftScopeKey) return;
 		restoredSessionId.current = draftScopeKey;
@@ -1489,7 +1511,7 @@ export const ChatComposer = memo(function ChatComposer({
 	const fileAttachments = useFileAttachments({
 		initialAttachments: restoredAttachments,
 		initialKey: attachmentScopeKey,
-		prepareAttachments: onStageAttachments ? prepareAttachments : undefined,
+		prepareAttachments: onStageAttachments ? prepareAttachments : heldScope && holdAttachments ? copyHeldAttachments : undefined,
 		onAttachmentsChange: persistAttachments,
 		maxAttachmentBytes: cloudAttachments?.maxBytes,
 		prepareEach: Boolean(cloudAttachments),
@@ -1536,7 +1558,7 @@ export const ChatComposer = memo(function ChatComposer({
 	useEffect(() => {
 		if (!holdAttachments || !onHeldAttachmentsChange) return;
 		onHeldAttachmentsChange(fileAttachments.attachments.flatMap((attachment) =>
-			attachment.stagedPath ? [] : attachmentPayload(attachment)), fileAttachments.preparing);
+			attachment.stagedPath ? [] : attachmentPayload(attachment)), fileAttachments.preparing || fileAttachments.attachments.some(lacksBytes));
 	}, [fileAttachments.attachments, fileAttachments.preparing, holdAttachments, onHeldAttachmentsChange]);
 
 	// The model menu lives in the settings row, so /model is AO's where one is shown.
@@ -1909,6 +1931,7 @@ export const ChatComposer = memo(function ChatComposer({
 	const draftMutationPending =
 		submitting || composerMutation.pending || acceptedMutationWaiting || Boolean(durableDelivery);
 	const editorDisabled = Boolean(dictating || disabled || queuedEditRecovery || (!optimisticSend && (submitting || draftMutationPending)));
+	const heldPending = Boolean(heldScope) && (heldReadFor !== draftScopeKey || fileAttachments.preparing);
 	const attachBlocked = !takesNextFiles && (fileAttachments.preparing || draftMutationPending);
 	const canRecoverDelivery = Boolean(
 		durableDelivery &&
@@ -1919,6 +1942,7 @@ export const ChatComposer = memo(function ChatComposer({
 			!steerPending &&
 		!savingQueuedEditPending &&
 			!submitting &&
+			!heldPending &&
 			!composerMutation.pending,
 	);
 	const canAbandonUncertainSteer = Boolean(
@@ -1929,7 +1953,7 @@ export const ChatComposer = memo(function ChatComposer({
 			!submitting,
 	);
 	const canSend = swarmSends
-		? hasText && !swarm?.blocked && !swarm?.sendOff && !disabled && !typingLocked && !draftMutationPending && !fileAttachments.preparing
+		? hasText && !swarm?.blocked && !swarm?.sendOff && !disabled && !typingLocked && !draftMutationPending && !heldPending && !fileAttachments.preparing
 		: (hasText || staged || stripReferences.length > 0 || pendingCanvasComments.length > 0 || contextOnly) &&
 		(savingQueuedEdit || !busy) &&
 		!disabled &&
@@ -1940,6 +1964,7 @@ export const ChatComposer = memo(function ChatComposer({
 		!draftMutationPending &&
 			!acceptedClearFailed &&
 			!durableDelivery &&
+			!heldPending &&
 			!fileAttachments.preparing;
 	const sendActionEnabled = canSend || canRecoverDelivery;
 	const sendActionLoading = !sendActionEnabled && !starting && (submitting || steerPending || savingQueuedEditPending || sendPending);
@@ -2227,6 +2252,7 @@ export const ChatComposer = memo(function ChatComposer({
 			) {
 				clearFailedInactiveDraftWrite(draftScopeKey);
 			}
+			if (heldScope) void pruneHeldFiles(heldScope);
 			// A successful durable clear can synchronously trigger a replacement
 			// surface before React applies the acceptance receipt. Release the route
 			// boundary first so cleared UI never exposes stale unsafe-draft state.
@@ -2253,6 +2279,7 @@ export const ChatComposer = memo(function ChatComposer({
 			draftSessionId,
 			fileAttachments,
 			flushPendingDraftPersist,
+			heldScope,
 		],
 	);
 
@@ -2390,7 +2417,7 @@ export const ChatComposer = memo(function ChatComposer({
 					name: attachment.name,
 					mimeType: attachment.mimeType,
 					bytes: attachment.bytes,
-					stagedPath: attachment.path,
+					stagedPath: attachment.path || undefined,
 				})),
 			);
 		}
@@ -2451,6 +2478,24 @@ export const ChatComposer = memo(function ChatComposer({
 		parkUnsentSends,
 	]);
 
+	const { prepareWhile } = fileAttachments;
+	// After the restore above, which brings back only the held files' names.
+	useEffect(() => {
+		if (!heldScope) return;
+		setHeldReadFor(chatDraftScopeKey(heldScope));
+		const bare = fileAttachmentsRef.current.getAttachments().filter(lacksBytes);
+		if (bare.length === 0) {
+			void pruneHeldFiles(heldScope);
+			return;
+		}
+		let current = true;
+		prepareWhile(trackHeldWork(readHeldFiles(heldScope, bare).then((read) => {
+			if (!current) return;
+			restoreAttachments(fileAttachmentsRef.current.getAttachments().map((attachment) => read.find(({ id }) => id === attachment.id) ?? attachment));
+			void pruneHeldFiles(heldScope);
+		})));
+		return () => { current = false; };
+	}, [heldScope, prepareWhile, restoreAttachments, trackHeldWork]);
 	useEffect(() => {
 		if (!durableDelivery || !draftScope) return;
 		// The live send owns completion until its receipt has been applied.
@@ -2959,6 +3004,8 @@ export const ChatComposer = memo(function ChatComposer({
 		if (missing.length > 0) {
 			fileAttachments.restoreAttachments([...missing, ...held]);
 			persistAttachments([...missing, ...held]);
+			const unstaged = missing.filter((file) => !file.stagedPath);
+			if (heldScope && unstaged.length > 0) fileAttachments.prepareWhile(trackHeldWork(saveHeldFiles(heldScope, unstaged)));
 		}
 		return true;
 	});
@@ -3171,6 +3218,9 @@ export const ChatComposer = memo(function ChatComposer({
 				uiUsage.messageSent(input, forceSteer && canSteerDraft ? "steer" : queuesDraft ? "queue" : "send", fileAttachments.attachments.length > 0);
 			}
 		};
+		// A held file still being read, copied or read back is not ready to send.
+		if (heldScope && !submitInFlight.current && (heldReadFor !== draftScopeKey ||
+			fileAttachments.hasPendingWork() && (!onStageAttachments || heldWork.current > 0))) return Promise.resolve();
 		if (submitInFlight.current) {
 			// React cannot publish the next busy prop until after this event returns. A
 			// repeat Enter on the message being sent joins that submission instead of
@@ -3301,7 +3351,7 @@ export const ChatComposer = memo(function ChatComposer({
 	];
 
 	function sendToSwarm(box: SwarmBox) {
-		if (box.blocked || box.sendOff || !textRef.current.trim() || fileAttachments.preparing || fileAttachments.hasPendingReads()) return;
+		if (box.blocked || box.sendOff || !textRef.current.trim() || fileAttachments.preparing || fileAttachments.hasPendingReads() || fileAttachments.getAttachments().some(lacksBytes)) return;
 		// A recalled message being sent becomes the draft, as with any send.
 		persistComposerText(textRef.current);
 		// After the key press: the editor applies no change made while handling one.
@@ -3510,6 +3560,15 @@ export const ChatComposer = memo(function ChatComposer({
 			setSendError({ message: "chat.draft.filesUnavailable", code: "ATTACHMENTS_UNAVAILABLE" });
 			return;
 		}
+		const uncopied = heldScope && !recoveringDelivery
+			? settledAttachments.filter((attachment) => !attachment.stagedPath && !heldFileSaved(heldScope, attachment.id)) : [];
+		if (heldScope && uncopied.length > 0) {
+			setTextDraftPersistenceError("chat.draft.prepareFailed");
+			// The draft has to name them, or their new copies are pruned again.
+			persistAttachments(settledAttachments);
+			fileAttachments.prepareWhile(trackHeldWork(saveHeldFiles(heldScope, uncopied).then(() => pruneHeldFiles(heldScope))));
+			return;
+		}
 		const sendPayloads = (native: FileAttachmentPayload[]) => {
 			const all = [...native, ...heldPayloads];
 			return all.length > 0 ? all : undefined;
@@ -3529,7 +3588,7 @@ export const ChatComposer = memo(function ChatComposer({
 		let nativeImageBytes = 0;
 		const deliveryAttachments = recoveringDelivery?.draft?.attachments.map<FileAttachment>((attachment) =>
 			settledAttachments.find((staged) => staged.id === attachment.id) ?? {
-				...attachment, stagedPath: attachment.path,
+				...attachment, stagedPath: attachment.path || undefined,
 			});
 		const nativeImageAttachments = (deliveryAttachments ?? settledAttachments).filter((attachment) => {
 			// Retained image sizes are server-owned and unknown here. Keep new images
@@ -3682,17 +3741,7 @@ export const ChatComposer = memo(function ChatComposer({
 			optimistic: !shouldSteer || Boolean(steerOutcomes),
 			nativeImages: sendNativeImages,
 			composerText: currentText,
-			attachments: settledAttachments.flatMap((attachment) =>
-				attachment.stagedPath
-					? [{
-							id: attachment.id,
-							path: attachment.stagedPath,
-							name: attachment.name,
-							mimeType: attachment.mimeType,
-							bytes: attachment.bytes,
-						}]
-					: [],
-			),
+			attachments: describeAttachments(settledAttachments),
 			excerpts: capturedReferences,
 			fileReferences: capturedFiles,
 			mentions: sendMentions,
@@ -3832,7 +3881,7 @@ export const ChatComposer = memo(function ChatComposer({
 			// An open undo window still holds the slot for the discarded message.
 			const parks = parkUnsentSends && !refused && !discardedUnsentRef.current && fitsUnsentSlot(delivery, draftScope);
 			// The strip still hides what was sent, so name the draft's pictures for the box.
-			const sentPictures = { attached: delivery.draft?.attachments.map(({ path }) => path) ?? attachedPaths };
+			const sentPictures = { attached: delivery.draft?.attachments.flatMap(({ path }) => path || []) ?? attachedPaths };
 			if ((delivery.kind === "send" || delivery.draft) && !parks && !textRef.current) {
 				textRef.current = delivery.draft?.text ?? currentText;
 				hasTextRef.current = textRef.current.trim().length > 0;
@@ -4333,7 +4382,7 @@ export const ChatComposer = memo(function ChatComposer({
 		(optimisticSend ? null : deliveryRecoveryNotice) ??
 		(attachmentsRefusal && fileAttachments.attachments.length > 0 && !durableDelivery ? attachmentsRefusal : null) ??
 		sendError?.message ??
-		(fileAttachments.attachments.some((file) => !file.data && !file.stagedPath && !file.file)
+		(!heldPending && fileAttachments.attachments.some(lacksBytes)
 			? "chat.draft.filesUnavailable" : null) ??
 		commandError;
 	// The strip shows the unsent message, the same message while its retry runs, or a short undo after a discard.
