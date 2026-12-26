@@ -92,8 +92,8 @@ func runningTurnlessTools(rows ConversationRows) []ports.ChatRunningItem {
 
 // allowedTurnlessTools lists the tools the user allowed outside any turn whose
 // end the agent has not reported. One it has not mentioned since the request counts
-// only until the agent writes something, as in the driver. An end from before the
-// request is not this run's: a turn that ends settles what it left open.
+// only until the agent writes something, as in the driver. What an earlier turn left
+// of it, or an end from before the request, says nothing about this run.
 func allowedTurnlessTools(rows ConversationRows) []ports.ChatRunningItem {
 	lastTurn := lastTurnStart(rows)
 	tools := make(map[string]domain.ConversationActivity)
@@ -123,7 +123,8 @@ func allowedTurnlessTools(rows ConversationRows) []ports.ChatRunningItem {
 		}
 		tool, reported := tools[item]
 		open := tool.Status == domain.ActivityStatusPending || tool.Status == domain.ActivityStatusRunning
-		if !open && tool.UpdatedAt.Before(activity.CreatedAt) {
+		earlierTurn := tool.TurnID != "" || tool.CreatedAt.Before(lastTurn)
+		if (!open || earlierTurn) && tool.UpdatedAt.Before(activity.CreatedAt) {
 			reported = false
 		}
 		ended := reported && !open

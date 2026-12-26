@@ -368,6 +368,10 @@ func announcedCommand(id string) acpsdk.SessionUpdate {
 		acpsdk.WithStartKind(acpsdk.ToolKindExecute), acpsdk.WithStartStatus(acpsdk.ToolCallStatusPending))
 }
 
+func commandProgress(id string) acpsdk.SessionUpdate {
+	return acpsdk.UpdateToolCall(acpsdk.ToolCallId(id), acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusInProgress))
+}
+
 func finishedCommand(id string) acpsdk.SessionUpdate {
 	return acpsdk.UpdateToolCall(acpsdk.ToolCallId(id), acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusCompleted))
 }
@@ -664,6 +668,15 @@ func TestAnsweredRequestEndsOnceTheAgentStaysQuiet(t *testing.T) {
 			time.Sleep(time.Second)
 			chat.update(finishedCommand("call-1"))
 		},
+		"allowed command an earlier turn left running, never reported again": func(chat *turnlessChat) {
+			chat.turn(runningCommand("call-1"))
+			chat.update(commandProgress("call-1"))
+			time.Sleep(time.Second)
+			chat.askToRun("request-1", "call-1")
+			chat.decide("request-1", "yes")
+			time.Sleep(time.Second)
+			chat.update(acpsdk.UpdateAgentMessageText("All checks passed."))
+		},
 		"refused command announced in an earlier turn": func(chat *turnlessChat) {
 			chat.turn(announcedCommand("call-1"))
 			chat.askToRun("request-1", "call-1")
@@ -737,7 +750,7 @@ func TestAllowedCommandKeepsTheChatWorking(t *testing.T) {
 			chat.askToRun("request-1", "call-1")
 			chat.decide("request-1", "yes")
 			time.Sleep(time.Second)
-			chat.update(acpsdk.UpdateToolCall("call-1", acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusInProgress)))
+			chat.update(commandProgress("call-1"))
 			maybeRestart()
 			chat.expect(5*time.Minute, domain.ActivityActive, "with the command running")
 			chat.update(finishedCommand("call-1"))
