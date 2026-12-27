@@ -226,10 +226,20 @@ func TestEndingAWorkerStopsAReviewerThatWasNotRestored(t *testing.T) {
 				chat.signal(syscall.SIGCONT)
 				eventually(t, "the host never acted on the stop", func() bool { return chat.hostGone(chat.reviewer.session) })
 				chat.expectReview("once its host was gone", state, "The change", command)
+				// The scripted agent sends all of its folder's outbox when it starts. A
+				// resumed agent does not send its earlier work again.
+				chat.reviewer.agent = t.TempDir()
 				if err := chat.engine.RecoverChatReviewers(t.Context()); err != nil {
 					t.Fatalf("start the reviewer again: %v", err)
 				}
 				chat.expectReview("once the reviewer started again", domain.TurnStateFailed, "The change", domain.ActivityStatusFailed)
+				// All the new agent writes up to here is stored once this message is.
+				chat.reviewer.writeUpdate(namedText("next-message", " Reviewing again."))
+				eventually(t, "the new agent's message was never stored", func() bool {
+					_, text, _ := chat.review()
+					return strings.HasSuffix(text, " Reviewing again.")
+				})
+				chat.expectReview("once the new agent wrote", domain.TurnStateFailed, "The change Reviewing again.", domain.ActivityStatusFailed)
 			})
 		}
 	}
