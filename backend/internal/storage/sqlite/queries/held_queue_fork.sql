@@ -26,3 +26,14 @@ WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
   AND (path.max_sequence IS NULL OR prompt.sequence <= path.max_sequence)
 ORDER BY conversation_turns.completed_at DESC, conversation_turns.rowid DESC
 LIMIT 1;
+
+-- Defer a claimed batch that waits with the person's held messages, and mark it as
+-- such. The mark is part of the batch id, so reports filed later do not join it.
+-- name: HoldReportBatch :execrows
+UPDATE reports
+SET delivery_state = 'pending', available_at = max(available_at, sqlc.arg(available_at)),
+    claim_token = '', claimed_at = NULL, last_error = sqlc.arg(last_error),
+    delivery_batch_id = CASE WHEN instr(delivery_batch_id, CAST(sqlc.arg(mark) AS TEXT)) > 0
+        THEN delivery_batch_id ELSE delivery_batch_id || CAST(sqlc.arg(mark) AS TEXT) END
+WHERE project_id = sqlc.arg(project_id) AND delivery_state = 'claimed'
+  AND claim_token = sqlc.arg(claim_token);

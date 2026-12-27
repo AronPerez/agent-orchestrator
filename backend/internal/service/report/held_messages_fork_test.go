@@ -3,6 +3,8 @@ package report
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,30 +12,148 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
-// heldDelivery refuses marked submissions, as a chat holding the person's messages does.
-type heldDelivery struct {
-	held bool
-	sent []string
+// HoldReportBatch defers like the store does, and marks the batch once.
+func (s *coordinatorStore) HoldReportBatch(ctx context.Context, project domain.ProjectID, token string, at time.Time, reason string) (int, error) {
+	s.mu.Lock()
+	for i := range s.reports {
+		r := &s.reports[i]
+		if r.ProjectID == project && r.DeliveryState == domain.ReportClaimed && r.ClaimToken == token && !strings.Contains(r.DeliveryBatchID, domain.ReportBatchHeldMark) {
+			r.DeliveryBatchID += domain.ReportBatchHeldMark
+		}
+	}
+	s.mu.Unlock()
+	return s.DeferReportBatch(ctx, project, token, at, reason)
 }
 
-func (d *heldDelivery) Submit(ctx context.Context, _ domain.SessionID, message, _ string) (string, error) {
+// heldDelivery is a chat that can hold the person's messages. With late set, they
+// are held only once the coordinator has asked.
+type heldDelivery struct {
+	held, late  bool
+	sent, keys  []string
+	interrupted []domain.SessionID
+}
+
+func (d *heldDelivery) MessagesHeld(context.Context, domain.SessionID) (bool, error) {
+	return d.held && !d.late, nil
+}
+
+func (d *heldDelivery) Submit(ctx context.Context, _ domain.SessionID, message, key string) (string, error) {
 	if d.held && ports.HeldMessagesKeptFromContext(ctx) {
 		return "", fmt.Errorf("send orch: %w", ports.ErrMessagesHeld)
 	}
-	d.sent = append(d.sent, message)
+	d.sent, d.keys = append(d.sent, message), append(d.keys, key)
 	return "turn-1", nil
 }
 
-func (*heldDelivery) Interrupt(context.Context, domain.SessionID) error { return nil }
+func (d *heldDelivery) Interrupt(_ context.Context, id domain.SessionID) error {
+	d.interrupted = append(d.interrupted, id)
+	return nil
+}
+
+// countingComposer counts the wakes composed; composing one has side effects.
+type countingComposer struct {
+	WakeComposer
+	composed int
+}
+
+func (c *countingComposer) ComposeWake(context.Context, WakeInput) (Wake, bool) {
+	c.composed++
+	return Wake{}, false
+}
 
 func heldCoordinator(now *time.Time) (*Coordinator, *coordinatorStore, *heldDelivery) {
 	store := newCoordinatorStore(*now)
-	store.sessions = []domain.SessionRecord{{ID: "orch", ProjectID: "p", Kind: domain.KindOrchestrator, Mode: domain.SessionModeChat}}
+	store.sessions = []domain.SessionRecord{
+		{ID: "orch", ProjectID: "p", Kind: domain.KindOrchestrator, Mode: domain.SessionModeChat},
+		{ID: "lead", ProjectID: "p", Kind: domain.KindWorker, Mode: domain.SessionModeChat},
+	}
 	store.add(reportAt("rep-1", "worker", *now, *now, "tests pass"))
 	delivery := &heldDelivery{held: true}
 	return NewCoordinator(CoordinatorDeps{
 		Store: store, Delivery: delivery, Now: func() time.Time { return *now }, Expiry: time.Hour, MaxDeliveryAttempts: 2,
 	}), store, delivery
+}
+
+func TestAStuckReportHeldWithThePersonsMessagesNeverInterrupts(t *testing.T) {
+	for _, target := range []domain.SessionID{"", "lead"} {
+		t.Run("target "+string(target), func(t *testing.T) {
+			now := time.Date(2026, 9, 14, 13, 0, 0, 0, time.UTC)
+			c, store, delivery := heldCoordinator(&now)
+			composer := &countingComposer{}
+			c.SetWakeComposer(composer)
+			store.reports = []domain.ReportRecord{childReport("stuck-1", "worker", target, domain.ReportStuck, now, now, "no python3")}
+			run := func() {
+				t.Helper()
+				if _, err := c.RunDue(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 3 {
+				run()
+				now = now.Add(time.Hour)
+			}
+			if len(delivery.interrupted) != 0 || len(store.interrupts) != 0 || composer.composed != 0 || len(delivery.sent) != 0 {
+				t.Fatalf("while held: interrupted %v, windows %v, composed %d, sent %q", delivery.interrupted, store.interrupts, composer.composed, delivery.sent)
+			}
+
+			// The person acts and their turn runs. A new stuck report comes in before the
+			// waiting one is tried again: it is a batch of its own and interrupts.
+			run()
+			delivery.held = false
+			store.add(childReport("stuck-2", "worker-2", target, domain.ReportStuck, now, now, "no network"))
+			run()
+			want := domain.SessionID("orch")
+			if target != "" {
+				want = target
+			}
+			if !slices.Equal(delivery.interrupted, []domain.SessionID{want}) || len(delivery.sent) != 1 || strings.Contains(delivery.sent[0], "no python3") {
+				t.Fatalf("new stuck report: interrupted %v, sent %q", delivery.interrupted, delivery.sent)
+			}
+			if store.reports[0].DeliveryState != domain.ReportPending || store.reports[0].DeliveryBatchID == store.reports[1].DeliveryBatchID {
+				t.Fatalf("waiting report = %+v, want it pending in its own batch", store.reports[0])
+			}
+
+			now = now.Add(OrchestratorBusyRetry)
+			run()
+			run()
+			if len(delivery.interrupted) != 1 || len(store.interrupts) != 1 {
+				t.Fatalf("the report that waited interrupted: %v, windows %v", delivery.interrupted, store.interrupts)
+			}
+			if len(delivery.sent) != 2 || !strings.Contains(delivery.sent[1], "no python3") || store.acked != 2 || c.UndeliveredCount("p") != 0 {
+				t.Fatalf("sent %q, acknowledged %d, failed %d", delivery.sent, store.acked, c.UndeliveredCount("p"))
+			}
+		})
+	}
+}
+
+// The person's messages can come to be held between the check and the send.
+func TestReportsHeldWithMessagesOnlyAtTheSendWaitToo(t *testing.T) {
+	now := time.Date(2026, 9, 14, 13, 0, 0, 0, time.UTC)
+	c, store, delivery := heldCoordinator(&now)
+	delivery.late = true
+	if delay, err := c.RunDue(context.Background()); err != nil || delay != OrchestratorBusyRetry {
+		t.Fatalf("RunDue = %v, %v", delay, err)
+	}
+	if got := store.reports[0]; got.DeliveryState != domain.ReportPending || !strings.HasSuffix(got.DeliveryBatchID, domain.ReportBatchHeldMark) {
+		t.Fatalf("report = %+v", got)
+	}
+}
+
+// A report recorded before a crash is sent again under the same key, which the
+// chat recognizes, also when it had to wait in between.
+func TestReportsHeldWithMessagesKeepTheirDeliveryKey(t *testing.T) {
+	now := time.Date(2026, 9, 14, 13, 0, 0, 0, time.UTC)
+	c, _, delivery := heldCoordinator(&now)
+	for range 2 {
+		if _, err := c.RunDue(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(OrchestratorBusyRetry)
+	}
+	delivery.held = false
+	if _, err := c.RunDue(context.Background()); err != nil || !slices.Equal(delivery.keys, []string{"report-batch:rep-1"}) {
+		t.Fatalf("keys = %q, %v", delivery.keys, err)
+	}
 }
 
 func TestReportsHeldWithThePersonsMessagesNeverExpire(t *testing.T) {

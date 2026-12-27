@@ -66,6 +66,7 @@ type DeliveryStore interface {
 	AcknowledgeReportBatch(context.Context, domain.ProjectID, string, time.Time, string) (int, error)
 	ReleaseReportBatch(context.Context, domain.ProjectID, string, time.Time, string) (int, error)
 	DeferReportBatch(context.Context, domain.ProjectID, string, time.Time, string) (int, error)
+	HoldReportBatch(context.Context, domain.ProjectID, string, time.Time, string) (int, error)
 	FailReportBatch(context.Context, domain.ProjectID, string, time.Time, string) (int, error)
 	RetryUnacknowledgedReportBatch(context.Context, domain.ProjectID, string, time.Time, int, string) (int, error)
 	AcquireReportInterrupt(context.Context, domain.SessionID, time.Time, time.Duration) (bool, time.Time, error)
@@ -626,29 +627,21 @@ func (c *Coordinator) deliverLane(ctx context.Context, lane domain.ReportLane) e
 	return c.deliverTo(ctx, lane, batch, target)
 }
 
-// waitWithHeldMessages keeps reports pending while the person's messages wait
-// after a failed turn, however long that is: their next message takes the reports
-// along, and a later try delivers them once nothing waits. A stuck report waits
-// out its interrupt window, inside which a try would count it as repeated.
-func (c *Coordinator) waitWithHeldMessages(ctx context.Context, batch PreparedBatch, cause error) error {
-	wait := OrchestratorBusyRetry
-	if len(batch.stuckWorkers()) > 0 {
-		wait = ReportInterruptWindow
-	}
-	_, err := c.store.DeferReportBatch(ctx, batch.ProjectID, batch.Token, c.now().UTC().Add(wait), cause.Error())
-	return err
-}
-
 func (c *Coordinator) awaitRecipient(ctx context.Context, lane domain.ReportLane, batch PreparedBatch) error {
 	_, err := c.store.DeferReportBatch(ctx, batch.ProjectID, batch.Token, c.now().UTC().Add(c.backoffDelay(batch)), fmt.Sprintf("project %s has no active orchestrator", lane.ProjectID))
 	return err
 }
 
 func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, batch PreparedBatch, target domain.SessionRecord) error {
+	// First, so that nothing below runs for a batch that has to wait.
+	if waits, err := c.waitIfHeld(ctx, batch, target); waits {
+		return err
+	}
 	// Terminal orchestrators queue typed input during a turn, and a Ctrl-C
 	// there cancels the running turn or a prompt that was just submitted, so
 	// stuck reports are delivered to them like any other report.
-	if len(batch.stuckWorkers()) > 0 && domain.NormalizeSessionMode(target.Mode) == domain.SessionModeChat {
+	// A batch that waited for the person must not stop what they started since.
+	if !batch.waitedForPerson() && len(batch.stuckWorkers()) > 0 && domain.NormalizeSessionMode(target.Mode) == domain.SessionModeChat {
 		interrupted := false
 		var nextInterrupt time.Time
 		for _, worker := range batch.stuckWorkers() {
@@ -711,7 +704,7 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 	}
 	if err != nil {
 		if errors.Is(err, ports.ErrMessagesHeld) {
-			return c.waitWithHeldMessages(ctx, batch, err)
+			return c.waitWithHeldMessages(ctx, batch)
 		}
 		if errors.Is(err, ErrOrchestratorBusy) {
 			if c.isExpired(ctx, batch) {
@@ -886,8 +879,11 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	}
 	delivery := deliveryKey(keys...)
 	submitCtx := ctx
-	if message == "" && len(events) == 0 {
-		submitCtx = ports.WithHeldMessagesKept(ctx) // Only reports are left to deliver.
+	if message == "" && len(events) == 0 { // Only reports are left to deliver.
+		if waits, err := c.waitIfHeld(ctx, batch, target); waits {
+			return err
+		}
+		submitCtx = ports.WithHeldMessagesKept(ctx)
 	}
 	wake, composed := c.composeWake(ctx, WakeInput{ProjectID: projectID, Trigger: trigger, Batch: batch, Events: events, DeliveryID: delivery})
 	if composed {
@@ -895,7 +891,7 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	}
 	turnID, err := c.delivery.Submit(submitCtx, target.ID, text, delivery)
 	if errors.Is(err, ports.ErrMessagesHeld) {
-		return c.waitWithHeldMessages(ctx, batch, err)
+		return c.waitWithHeldMessages(ctx, batch)
 	}
 	if err != nil {
 		if len(batch.Reports) == 0 {
@@ -1124,10 +1120,11 @@ func AppendNoteToUserMessage(message, note string) string {
 	return message + "\n\n" + chatReportOpen + "\n" + note + "\n" + chatReportClose
 }
 
-// IdempotencyKey returns the stable durable delivery identity.
+// IdempotencyKey returns the stable durable delivery identity. Waiting with the
+// person's messages does not change it: a try before may have been recorded.
 func (b PreparedBatch) IdempotencyKey() string {
 	if b.ID != "" {
-		return b.ID
+		return strings.ReplaceAll(b.ID, domain.ReportBatchHeldMark, "")
 	}
 	ids := make([]string, len(b.Reports))
 	for i := range b.Reports {

@@ -2561,6 +2561,16 @@ func (d reportSemanticDelivery) Submit(ctx context.Context, id domain.SessionID,
 	return turnID, err
 }
 
+// MessagesHeld reports that the person's messages wait in id's chat after a failed turn.
+func (d reportSemanticDelivery) MessagesHeld(ctx context.Context, id domain.SessionID) (bool, error) {
+	if d.chat == nil {
+		return false, nil
+	}
+	return d.chat.MessagesHeld(ctx, id)
+}
+
+var _ reportsvc.HeldMessages = reportSemanticDelivery{}
+
 func (d reportSemanticDelivery) Interrupt(ctx context.Context, id domain.SessionID) error {
 	if d.store == nil {
 		return reportsvc.ErrReportDeliveryModeUnsupported

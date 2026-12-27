@@ -14,6 +14,21 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
+// liveChat is a chatDelivery that also stops the running turn, as the daemon does.
+type liveChat struct{ chatDelivery }
+
+func (d liveChat) Interrupt(ctx context.Context, id domain.SessionID) error {
+	err := d.svc.InterruptPreservingQueue(ctx, id)
+	if errors.Is(err, chatsvc.ErrNoActiveTurn) {
+		return nil
+	}
+	return err
+}
+
+func (d liveChat) MessagesHeld(ctx context.Context, id domain.SessionID) (bool, error) {
+	return d.svc.MessagesHeld(ctx, id)
+}
+
 // reportWakes delivers reports into a chat, on a clock the test moves.
 type reportWakes struct {
 	t       *testing.T
@@ -25,7 +40,7 @@ type reportWakes struct {
 func newReportWakes(t *testing.T, st *store.Store, svc *chatsvc.Service) *reportWakes {
 	w := &reportWakes{t: t, now: time.Now().UTC().Add(time.Second)}
 	w.reports = reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{
-		Store: st, Delivery: chatDelivery{svc: svc}, Now: func() time.Time { return w.now }, Expiry: time.Hour,
+		Store: st, Delivery: liveChat{chatDelivery{svc: svc}}, Now: func() time.Time { return w.now }, Expiry: time.Hour,
 		OnBatchFailed: func(context.Context, reportsvc.PreparedBatch, error) { w.failed++ },
 	})
 	return w
@@ -86,26 +101,92 @@ func TestAReportLeavesThePersonsHeldMessagesWaiting(t *testing.T) {
 	}
 }
 
-// A stuck report also asks to stop the running turn, once in a while.
-func TestAStuckReportWaitsWithHeldMessagesPastItsExpiry(t *testing.T) {
-	q := newQueuedReports(t)
-	q.send("first")
-	q.failRunningTurn()
+func (q *queuedReports) stuck(id string, target domain.SessionID) {
+	q.t.Helper()
 	now := time.Now().UTC()
 	if _, err := q.st.CreateReport(context.Background(), domain.ReportRecord{
-		ID: "stuck", SessionID: q.worker, ProjectID: testProject, State: domain.ReportStuck, Note: "stuck",
+		ID: id, SessionID: q.worker, ProjectID: testProject, TargetSessionID: target, State: domain.ReportStuck, Note: id,
 		CreatedAt: now, AvailableAt: now, DeliveryState: domain.ReportPending, RepeatCount: 1,
 	}); err != nil {
-		t.Fatal(err)
+		q.t.Fatal(err)
 	}
-	wakes := newReportWakes(t, q.st, q.svc)
-	for range 150 { // 75 minutes
-		wakes.retry()
+}
+
+// A stuck report stops the running turn, but not one the person starts after the
+// report had to wait for them. A later one stops a turn as usual.
+func TestAStuckReportThatWaitedDoesNotStopThePersonsNextTurn(t *testing.T) {
+	sendNow := func(q *queuedReports, held string) {
+		if _, err := q.svc.PromoteQueuedTurn(context.Background(), testSession, held); err != nil {
+			q.t.Fatal(err)
+		}
 	}
-	q.sentCount(1)
-	q.owes("stuck", "")
-	if wakes.failed != 0 {
-		t.Fatalf("%d batches counted as failed", wakes.failed)
+	for name, tc := range map[string]struct {
+		parentWorker bool // the report goes to the worker that started its author
+		act          func(q *queuedReports, held string)
+	}{
+		"orchestrator, send now":       {act: sendNow},
+		"orchestrator, a new message":  {act: func(q *queuedReports, _ string) { q.send("go on") }},
+		"parent worker, send now":      {parentWorker: true, act: sendNow},
+		"parent worker, a new message": {parentWorker: true, act: func(q *queuedReports, _ string) { q.send("go on") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := newQueuedReports(t)
+			var stops []string
+			q.conv.onInterrupt = func(turn string) { stops = append(stops, turn) }
+			var target domain.SessionID
+			if tc.parentWorker {
+				target = testSession
+				record, _, err := q.st.GetSession(context.Background(), testSession)
+				if err != nil {
+					t.Fatal(err)
+				}
+				record.Kind = domain.KindWorker
+				if err := q.st.UpdateSession(context.Background(), record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			held := q.send("fix the login")
+			q.failRunningTurn()
+			q.stuck("cannot build", target)
+			wakes := newReportWakes(t, q.st, q.svc)
+			q.svc.SetReportCoordinator(wakes.reports)
+			for range 150 { // 75 minutes, past the expiry
+				wakes.retry()
+			}
+			q.sentCount(1)
+			q.owes("cannot build", "")
+
+			tc.act(q, held)
+			q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+			q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-2"})
+			// A new service reads the same saved reports.
+			later := newReportWakes(t, q.st, q.svc)
+			later.now, wakes = wakes.now, later
+			for range 10 {
+				wakes.retry()
+			}
+			if len(stops) != 0 {
+				t.Fatalf("the report stopped %q", stops)
+			}
+			q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-2", TurnState: domain.TurnStateCompleted})
+			q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return sentTo("cannot build", q.conv) == 1 })
+			wakes.retry()
+			if n := sentTo("cannot build", q.conv); n != 1 || wakes.failed != 0 {
+				t.Fatalf("the agent got the report %d times, %d batches failed", n, wakes.failed)
+			}
+
+			// Whatever runs now is stopped by a stuck report nobody held up.
+			if len(q.conv.sentMessages()) == 2 {
+				q.send("one more thing")
+			}
+			q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-3"})
+			q.stuck("still cannot build", target)
+			wakes.now = time.Now().UTC().Add(time.Minute)
+			wakes.retry()
+			if len(stops) != 1 || stops[0] != "provider-turn-3" {
+				t.Fatalf("a later stuck report stopped %q, want the running turn", stops)
+			}
+		})
 	}
 }
 
@@ -242,6 +323,13 @@ func TestAReportWhileTheAgentIsReplacedLeavesHeldMessagesWaiting(t *testing.T) {
 	record, _, err := waiting.st.GetSession(context.Background(), testSession)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Until its agent runs again, the saved chat says that they are held.
+	if _, err := svc.Controller(testSession); !errors.Is(err, chatsvc.ErrNoController) {
+		t.Fatalf("controller = %v, want none yet", err)
+	}
+	if held, err := svc.MessagesHeld(context.Background(), testSession); err != nil || !held {
+		t.Fatalf("held with no agent = %v, %v", held, err)
 	}
 	asleep := time.Now().UTC()
 	if applied, err := waiting.st.SetSessionHibernated(context.Background(), testSession, record.Revision, &asleep); err != nil || !applied {

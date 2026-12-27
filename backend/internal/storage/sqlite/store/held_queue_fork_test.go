@@ -51,3 +51,46 @@ func TestLastPromptedTurnFailedReadsTheLastPromptToEndOnTheActiveBranch(t *testi
 	settle("turn-d", domain.TurnStateCompleted, 4*time.Minute)
 	want(false, "completed on the branch")
 }
+
+func TestHoldReportBatchKeepsLaterReportsOut(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	seedProject(t, s, "ao")
+	session, err := s.CreateSession(ctx, sampleRecord("ao"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	lane := domain.ReportLane{ProjectID: "ao"}
+	create := func(id string, at time.Time) {
+		t.Helper()
+		if _, err := s.CreateReport(ctx, domain.ReportRecord{
+			ID: id, Message: id, SessionID: session.ID, ProjectID: "ao", CreatedAt: at, AvailableAt: at,
+			DeliveryState: domain.ReportPending, RepeatCount: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(token, wantID, wantBatch string) {
+		t.Helper()
+		got, err := s.ClaimPendingReportBatch(ctx, lane, token, now)
+		if err != nil || len(got) != 1 || got[0].ID != wantID || got[0].DeliveryBatchID != wantBatch {
+			t.Fatalf("claim %s = %+v, %v, want %s in %s", token, got, err, wantID, wantBatch)
+		}
+	}
+	hold := func(token string, want int) {
+		t.Helper()
+		if n, err := s.HoldReportBatch(ctx, "ao", token, now.Add(time.Minute), "messages held"); err != nil || n != want {
+			t.Fatalf("hold %s = %d, %v, want %d", token, n, err, want)
+		}
+	}
+	create("waits", now)
+	claim("t1", "waits", "report-batch:waits")
+	hold("another", 0)
+	hold("t1", 1)
+	claim("t2", "waits", "report-batch:waits:held")
+	hold("t2", 1)
+	create("later", now)
+	claim("t3", "later", "report-batch:later")
+	claim("t4", "waits", "report-batch:waits:held")
+}

@@ -11,6 +11,40 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
+const holdReportBatch = `-- name: HoldReportBatch :execrows
+UPDATE reports
+SET delivery_state = 'pending', available_at = max(available_at, ?1),
+    claim_token = '', claimed_at = NULL, last_error = ?2,
+    delivery_batch_id = CASE WHEN instr(delivery_batch_id, CAST(?3 AS TEXT)) > 0
+        THEN delivery_batch_id ELSE delivery_batch_id || CAST(?3 AS TEXT) END
+WHERE project_id = ?4 AND delivery_state = 'claimed'
+  AND claim_token = ?5
+`
+
+type HoldReportBatchParams struct {
+	AvailableAt interface{}
+	LastError   string
+	Mark        string
+	ProjectID   string
+	ClaimToken  string
+}
+
+// Defer a claimed batch that waits with the person's held messages, and mark it as
+// such. The mark is part of the batch id, so reports filed later do not join it.
+func (q *Queries) HoldReportBatch(ctx context.Context, arg HoldReportBatchParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, holdReportBatch,
+		arg.AvailableAt,
+		arg.LastError,
+		arg.Mark,
+		arg.ProjectID,
+		arg.ClaimToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const selectLastEndedPromptedTurnState = `-- name: SelectLastEndedPromptedTurnState :one
 WITH RECURSIVE active_path(branch_id, max_sequence) AS (
     SELECT conversations.active_branch_id, CAST(NULL AS INTEGER)

@@ -58,6 +58,29 @@ func (c *Controller) refuseIfHeld(ctx context.Context, msg ports.ChatUserMessage
 	return heldRefusal(ctx, c.store, c.conversation.ID)
 }
 
+// MessagesHeld reports that a relay marked by ports.WithHeldMessagesKept would be
+// refused now.
+func (s *Service) MessagesHeld(ctx context.Context, id domain.SessionID) (bool, error) {
+	record, err := s.requireChatSession(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	msg := ports.ChatUserMessage{KeepsHeldMessages: true}
+	controller, controllerErr := s.Controller(id)
+	if record.HibernatedAt != nil || controllerErr != nil {
+		err = s.refuseIfHeldAsleep(ctx, id, msg)
+	} else if !controller.busy() {
+		// A turn's end is saved and acted on under this lock.
+		controller.sendMu.Lock()
+		err = controller.refuseIfHeld(ctx, msg)
+		controller.sendMu.Unlock()
+	}
+	if errors.Is(err, ports.ErrMessagesHeld) {
+		return true, nil
+	}
+	return false, err
+}
+
 // refuseIfHeldAsleep is refuseIfHeld for a session with no running agent, whose
 // wake would send everything that waits.
 func (s *Service) refuseIfHeldAsleep(ctx context.Context, id domain.SessionID, msg ports.ChatUserMessage) error {
@@ -71,7 +94,7 @@ func (s *Service) refuseIfHeldAsleep(ctx context.Context, id domain.SessionID, m
 	if err != nil {
 		return err
 	}
-	if messageAlreadyRecorded(ctx, s.store, conversation.ID, msg.ClientMessageID) {
+	if msg.ClientMessageID != "" && messageAlreadyRecorded(ctx, s.store, conversation.ID, msg.ClientMessageID) {
 		return nil
 	}
 	return heldRefusal(ctx, s.store, conversation.ID)
