@@ -1563,6 +1563,9 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		// starts its agent as a wake does, and can leave some open too.
 		s.failOrphanedRequests(ctx, cfg.SessionID, conversation.ID, s.now())
 	}
+	if settlesOrphans {
+		s.finishLostTurnlessText(ctx, cfg.SessionID, conversation.ID)
+	}
 	// A live reconnect restores neither settled-turn notices nor open compactions.
 	s.settleStrandedActivities(ctx, cfg.SessionID, conversation.ID)
 	// A fresh generation per launch, so events from the controller this one
@@ -2386,6 +2389,9 @@ func (s *Service) ResolveInput(
 		return err
 	}
 	turn, err := s.Send(ctx, id, asMessage.UserMessage(requestID))
+	if err == nil {
+		turn = controller.steerQueuedAnswer(ctx, turn)
+	}
 	return controller.finishInputSend(ctx, requestID, response, asMessage, turn, err)
 }
 
@@ -2401,6 +2407,9 @@ func (s *Service) ResolveInputForOwner(ctx context.Context, owner domain.Convers
 		return err
 	}
 	turn, err := s.SendForOwner(ctx, owner, asMessage.UserMessage(requestID))
+	if err == nil {
+		turn = controller.steerQueuedAnswer(ctx, turn)
+	}
 	return controller.finishInputSend(ctx, requestID, response, asMessage, turn, err)
 }
 
@@ -2671,6 +2680,9 @@ func (s *Service) StopForOwner(ctx context.Context, owner domain.ConversationOwn
 		s.mu.Lock()
 		delete(s.startConfigs, owner)
 		s.mu.Unlock()
+		if owner.Kind == domain.ConversationOwnerReview {
+			s.stopDetachedReviewer(ctx, owner)
+		}
 		return nil
 	}
 	if err != nil {
@@ -4265,9 +4277,16 @@ func (s *Service) relayChatTurn(
 		Text: text, ClientMessageID: clientMessageID, ExpectedOwnerID: options.ExpectedOwnerID,
 		SenderSessionID: options.SenderSessionID, InteractionAt: options.InteractionAt,
 		SenderDisplayName: options.SenderName,
+		SenderHost:        options.SenderHost,
 		Origin:            domain.MessageOriginAutomation, AuthoredByUser: options.AuthoredByUser,
-		Parked: ports.ParkedFromContext(ctx),
+		Parked: ports.ParkedFromContext(ctx), KeepsHeldMessages: ports.HeldMessagesKeptFromContext(ctx),
 	})
+	if options.SourceDeliveryContentJSON != "" {
+		if err := json.Unmarshal([]byte(options.SourceDeliveryContentJSON), &msg.Content); err != nil {
+			return domain.ConversationTurn{}, errors.Errorf("read moved message attachments: %w", err)
+		}
+	}
+
 	// A relay never wakes a sleeping session inline: it queues and wakes in the
 	// background, as a user's send does. Waking here would hold the caller
 	// through the provider start, and a caller holding the session's input
@@ -4299,6 +4318,9 @@ func (s *Service) relayChatTurn(
 			continue
 		}
 		if record.HibernatedAt != nil {
+			if err := s.refuseIfHeldAsleep(ctx, id, msg); err != nil {
+				return domain.ConversationTurn{}, err
+			}
 			turn, err := s.queueWithoutController(ctx, record, msg, false, false)
 			if err == nil {
 				if turn.ID == "" {

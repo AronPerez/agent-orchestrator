@@ -1655,6 +1655,9 @@ func (s *Store) appendUserMessage(
 			SenderSessionID:     msg.SenderSessionID,
 			SenderProjectID:     msg.SenderProjectID,
 			SenderDisplayName:   msg.SenderDisplayName,
+			SenderHostID:        msg.SenderHost.HostID,
+			SenderHostSessionID: msg.SenderHost.SessionID,
+			SenderHostProjectID: msg.SenderHost.ProjectID,
 			CreatedAt:           now,
 			UpdatedAt:           now,
 		}); err != nil {
@@ -2256,7 +2259,7 @@ func (s *Store) SettleOrphanedTurns(ctx context.Context, session domain.SessionI
 		if err := returnSessionHeldSteers(ctx, q, session, now); err != nil {
 			return err
 		}
-		return s.settleMarkingUndelivered(ctx, q, session, now, func() error {
+		if err := s.settleMarkingUndelivered(ctx, q, session, now, func() error {
 			if err := q.SettleOrphanedConversationTurns(ctx,
 				gen.SettleOrphanedConversationTurnsParams{
 					CompletedAt:        sql.NullTime{Time: now, Valid: true},
@@ -2266,7 +2269,10 @@ func (s *Store) SettleOrphanedTurns(ctx context.Context, session domain.SessionI
 				return errors.Errorf("settle orphaned turns for %s: %w", session, err)
 			}
 			return nil
-		})
+		}); err != nil {
+			return err
+		}
+		return finishEndedTurnText(ctx, q, session, now)
 	})
 }
 
@@ -2424,10 +2430,16 @@ func (s *Store) CloseRetiredController(ctx context.Context, session domain.Sessi
 		}); err != nil {
 			return errors.Errorf("fail pending requests for %s on %s: %w", session, conversation.ID, err)
 		}
-		if err := q.SettleRetiredControllerTurns(ctx, gen.SettleRetiredControllerTurnsParams{
+		ended, err := q.SettleRetiredControllerTurns(ctx, gen.SettleRetiredControllerTurnsParams{
 			CompletedAt: sql.NullTime{Time: now, Valid: true}, HandledBySessionID: session,
-		}); err != nil {
+		})
+		if err != nil {
 			return errors.Errorf("settle turns for %s: %w", session, err)
+		}
+		for _, turn := range ended {
+			if err := finishTurnText(ctx, q, conversation.ID, turn, now); err != nil {
+				return err
+			}
 		}
 		if err := q.ClearSessionControllerGeneration(ctx, session); err != nil {
 			return errors.Errorf("revoke controller of %s: %w", session, err)
@@ -2470,8 +2482,14 @@ func settleEndedOrchestratorTurns(ctx context.Context, q *gen.Queries, now time.
 	if err := q.FailEndedOrchestratorActivities(ctx, now); err != nil {
 		return errors.Errorf("settle ended orchestrator activities: %w", err)
 	}
-	if err := q.FailEndedOrchestratorTurns(ctx, sql.NullTime{Time: now, Valid: true}); err != nil {
+	ended, err := q.FailEndedOrchestratorTurns(ctx, sql.NullTime{Time: now, Valid: true})
+	if err != nil {
 		return errors.Errorf("settle ended orchestrator turns: %w", err)
+	}
+	for _, turn := range ended {
+		if err := finishTurnText(ctx, q, turn.ConversationID, turn.ID, now); err != nil {
+			return err
+		}
 	}
 	if err := q.CancelEndedOrchestratorNotice(ctx, gen.CancelEndedOrchestratorNoticeParams{
 		CompletedAt: sql.NullTime{Time: now, Valid: true}, Notice: olderReplacementNotice,
@@ -2553,6 +2571,9 @@ func (s *Store) cleanupOwnedControllerWork(
 			})
 	}); err != nil {
 		return false, errors.Errorf("settle orphaned turns for %s: %w", session, err)
+	}
+	if err := finishEndedTurnText(ctx, q, session, now); err != nil {
+		return false, err
 	}
 	if err := q.FailPendingConversationRequestsForSession(ctx,
 		gen.FailPendingConversationRequestsForSessionParams{
@@ -2637,6 +2658,9 @@ func cleanupOwnedReviewControllerWork(
 		CompletedAt: sql.NullTime{Time: now, Valid: true}, ConversationID: conversationID, ReviewID: review,
 	}); err != nil {
 		return false, errors.Errorf("settle reviewer turns for %s: %w", reviewID, err)
+	}
+	if err := finishEndedReviewTurnText(ctx, q, conversationID, review, now); err != nil {
+		return false, err
 	}
 	if err := q.FailPendingReviewRequests(ctx, gen.FailPendingReviewRequestsParams{
 		UpdatedAt: now, ConversationID: conversationID, ReviewID: review,
@@ -3309,6 +3333,7 @@ func (s *Store) NextQueuedTurn(ctx context.Context, conversationID string) (doma
 		SenderSessionID:     row.SenderSessionID,
 		SenderProjectID:     row.SenderProjectID,
 		SenderDisplayName:   row.SenderDisplayName,
+		SenderHost:          senderHostOf(row.SenderHostID, row.SenderHostSessionID, row.SenderHostProjectID),
 		AuthoredByUser:      row.AuthoredByUser != 0,
 		ProviderSwitchJSON:  row.ProviderSwitchJson,
 	}, nil
@@ -3412,6 +3437,7 @@ func (s *Store) ListQueuedBatch(ctx context.Context, conversationID string, limi
 			Origin: row.Origin, DeliveryContentJSON: row.DeliveryContentJson,
 			SenderSessionID: row.SenderSessionID, SenderProjectID: row.SenderProjectID,
 			SenderDisplayName: row.SenderDisplayName, ProviderSwitchJSON: row.ProviderSwitchJson,
+			SenderHost: senderHostOf(row.SenderHostID, row.SenderHostSessionID, row.SenderHostProjectID),
 			// The preview reports authorship so a queue check can leave
 			// user-written relays alone. Claiming keeps its own mapping.
 			AuthoredByUser: row.AuthoredByUser != 0,
@@ -3451,6 +3477,7 @@ func (s *Store) ClaimQueuedBatch(ctx context.Context, conversationID string, dis
 				Origin: row.Origin, DeliveryContentJSON: row.DeliveryContentJson,
 				SenderSessionID: row.SenderSessionID, SenderProjectID: row.SenderProjectID,
 				SenderDisplayName: row.SenderDisplayName, AuthoredByUser: row.AuthoredByUser != 0,
+				SenderHost: senderHostOf(row.SenderHostID, row.SenderHostSessionID, row.SenderHostProjectID),
 			})
 		}
 		domain.TypedFirst(batch)
@@ -3604,6 +3631,7 @@ func (s *Store) ReserveQueuedTurnForPromotion(
 		SenderSessionID:     row.SenderSessionID,
 		SenderProjectID:     row.SenderProjectID,
 		SenderDisplayName:   row.SenderDisplayName,
+		SenderHost:          senderHostOf(row.SenderHostID, row.SenderHostSessionID, row.SenderHostProjectID),
 	}, nil
 }
 
@@ -6150,6 +6178,10 @@ func turnToDomain(row gen.ConversationTurn) domain.ConversationTurn {
 	return turn
 }
 
+func senderHostOf(hostID, sessionID, projectID string) domain.SenderHost {
+	return domain.SenderHost{HostID: hostID, SessionID: sessionID, ProjectID: projectID}
+}
+
 func messageToDomain(row gen.ConversationMessage) domain.ConversationMessage {
 	msg := domain.ConversationMessage{
 		ID:                  row.ID,
@@ -6169,6 +6201,7 @@ func messageToDomain(row gen.ConversationMessage) domain.ConversationMessage {
 		SenderSessionID:     row.SenderSessionID,
 		SenderProjectID:     row.SenderProjectID,
 		SenderDisplayName:   row.SenderDisplayName,
+		SenderHost:          senderHostOf(row.SenderHostID, row.SenderHostSessionID, row.SenderHostProjectID),
 		CreatedAt:           row.CreatedAt,
 		UpdatedAt:           row.UpdatedAt,
 	}

@@ -19,6 +19,7 @@ import { agentLabel, otherOpenCode } from "../../lib/agent-options";
 import { unknownAgentReadiness, withOneOpenCode, type AgentInfo } from "../../lib/agent-select-options";
 import { chatSwitchTargets, TERMINAL_ONE_SHOT_TARGETS, TERMINAL_SWITCH_TARGETS } from "../../lib/agent-switch-targets";
 import { clientForSessionHost } from "../../lib/host-clients";
+import { normalizeModelSearch } from "../../lib/model-search";
 import { rememberLastEffort, rememberLastModel, useLastEfforts, useLastModels } from "../../lib/last-models";
 import {
 	collapseModelVariants,
@@ -560,7 +561,7 @@ export function AgentModelPicker({
 	// A query that is such an agent's name is after the agent, not the models other agents list under that name.
 	const namesSetupAgent = (row: PickerRow, query: string) => {
 		if (row.setup === undefined) return false;
-		const name = row.label.toLocaleLowerCase();
+		const name = normalizeModelSearch(row.label);
 		return name.startsWith(query) && query.length >= name.split(" ")[0].length;
 	};
 	// A match its agent cannot take now, or the agent cannot run, is listed dimmed and passed over by Enter.
@@ -802,16 +803,16 @@ export function AgentModelPicker({
 								{t("settings.models.loading")}
 							</span>
 						) : <>
-						<span className="composer-word min-w-0"><span className={cn("block max-w-[28ch] truncate", shownUltra && !terminal ? "ultra-text" : undefined)}>
+						<span data-composer-model="" className="composer-word min-w-0"><span className={cn("block max-w-[28ch] truncate", shownUltra && !terminal ? "ultra-text" : undefined)}>
 							{terminal ? agentLabel(currentHarness) : shownModel}
 						</span></span>
 						{terminal ? <ChevronRight aria-hidden="true" className="ml-auto size-icon-sm shrink-0 text-muted-foreground" /> : (
 							<>
 								{shownFast ? <Zap aria-label={t("agentSwitch.fastMode")} className="size-icon-xs shrink-0 fill-current" /> : null}
 								{shownThinking ? <Brain aria-label={t("agentSwitch.thinking")} className="size-icon-xs shrink-0" /> : null}
-								{shownEffort ? <span className={cn("composer-effort shrink-0", ultraEffort ? "ultra-text" : "text-muted-foreground")}>{shownEffort}</span> : null}
+								{shownEffort ? <span data-composer-label="" className={cn("composer-effort shrink-0", ultraEffort ? "ultra-text" : "text-muted-foreground")}>{shownEffort}</span> : null}
 								{/* Ultracode is named after the effort it runs at, in the ultra colours. */}
-								{shownUltracode ? <span className="composer-effort shrink-0 ultra-text">{t("agentSwitch.ultracode")}</span> : null}
+								{shownUltracode ? <span data-composer-label="" className="composer-effort shrink-0 ultra-text">{t("agentSwitch.ultracode")}</span> : null}
 								{mark}
 							</>
 						)}

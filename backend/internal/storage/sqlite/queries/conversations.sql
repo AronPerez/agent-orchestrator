@@ -928,6 +928,51 @@ WHERE conversation_activities.conversation_id = sqlc.arg(conversation_id)
       AND json_extract(detail_json, '$.event') = 'compaction'
   ));
 
+-- Text an agent process that is gone wrote outside any turn: nothing else ends it.
+-- name: FinishLostTurnlessMessages :exec
+UPDATE conversation_messages
+SET streaming = 0, revision = revision + 1, updated_at = sqlc.arg(updated_at)
+WHERE conversation_id = sqlc.arg(conversation_id)
+  AND turn_id IS NULL
+  AND role = 'assistant'
+  AND streaming = 1;
+
+-- Messages an agent was at when its work was ended in bulk. A reviewer's turn names
+-- its worker's session too, but its agent is another one and may still be writing.
+-- name: FinishMessagesOfEndedTurns :exec
+UPDATE conversation_messages
+SET streaming = 0, revision = revision + 1, updated_at = sqlc.arg(updated_at)
+WHERE role = 'assistant'
+  AND streaming = 1
+  AND turn_id IN (
+      SELECT ended.id FROM conversation_turns AS ended
+      WHERE ended.handled_by_session_id = sqlc.arg(handled_by_session_id)
+        AND ended.handled_by_review_id IS NULL
+        AND ended.state IN ('completed', 'recovered', 'interrupted', 'failed', 'cancelled')
+  );
+
+-- name: FinishMessagesOfEndedReviewTurns :exec
+UPDATE conversation_messages
+SET streaming = 0, revision = revision + 1, updated_at = sqlc.arg(updated_at)
+WHERE role = 'assistant'
+  AND streaming = 1
+  AND turn_id IN (
+      SELECT ended.id FROM conversation_turns AS ended
+      WHERE ended.conversation_id = sqlc.arg(conversation_id)
+        AND ended.handled_by_review_id = sqlc.arg(review_id)
+        AND ended.state IN ('completed', 'recovered', 'interrupted', 'failed', 'cancelled')
+  );
+
+-- A tool can be stored as reasoning too, a subagent's launch for one, but has detail.
+-- name: FailLostTurnlessReasoning :exec
+UPDATE conversation_activities
+SET status = 'failed', revision = revision + 1, updated_at = sqlc.arg(updated_at)
+WHERE conversation_id = sqlc.arg(conversation_id)
+  AND turn_id IS NULL
+  AND kind = 'reasoning'
+  AND status = 'running'
+  AND detail_json = '';
+
 -- A background child's run (a SubagentRun row under its launch) carries no
 -- turn, and so can its steps, since the child runs on its own clock: none of
 -- the turn-based settles above reach them. Only the controller that saw the
@@ -958,6 +1003,8 @@ WHERE conversation_activities.conversation_id = sqlc.arg(conversation_id)
 -- The same invariant applies when startup discovers work abandoned by a dead
 -- controller. This runs before SettleOrphanedConversationTurns while their turn
 -- states still identify the affected rows.
+-- A reviewer's turn also names its worker's session. The reviewer is an agent of
+-- its own, so no cleanup of a session's work includes the turns of a review.
 -- name: FailOrphanedConversationActivities :exec
 UPDATE conversation_activities
 SET status = 'failed', revision = revision + 1, updated_at = sqlc.arg(updated_at),
@@ -970,6 +1017,7 @@ WHERE status = 'running'
       turn_id IN (
           SELECT id FROM conversation_turns
           WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
+            AND handled_by_review_id IS NULL
             AND state IN ('queued', 'running')
       )
       -- A compaction the agent ran between prompts has no turn; only the dead
@@ -993,6 +1041,7 @@ SET state = 'failed',
     error_message = 'controller ended before the turn completed',
     completed_at = sqlc.arg(completed_at)
 WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
+  AND handled_by_review_id IS NULL
   AND state IN ('queued', 'running')
   AND NOT (state = 'queued' AND promotion_started_at IS NULL AND rolled_back_at IS NULL
            AND conversation_id = sqlc.arg(held_conversation_id)
@@ -1006,6 +1055,7 @@ SET state = 'failed',
     error_message = 'controller ended before the turn completed',
     completed_at = sqlc.arg(completed_at)
 WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
+  AND handled_by_review_id IS NULL
   AND NOT (state = 'queued' AND promotion_started_at IS NULL AND rolled_back_at IS NULL
            AND conversation_id = sqlc.arg(held_conversation_id))
   AND (state = 'running' OR (state = 'queued' AND NOT EXISTS (
@@ -1088,14 +1138,16 @@ ORDER BY t.rowid;
 
 -- A replaced Chat orchestrator's controller closes what was handed to it. What
 -- it never received stays queued for the next orchestrator.
--- name: SettleRetiredControllerTurns :exec
+-- name: SettleRetiredControllerTurns :many
 UPDATE conversation_turns
 SET state = 'failed',
     error_message = 'controller ended before the turn completed',
     completed_at = sqlc.arg(completed_at)
 WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
+  AND handled_by_review_id IS NULL
   AND state IN ('queued', 'running')
-  AND (state = 'running' OR promotion_started_at IS NOT NULL OR provider_delivery_state <> 'none');
+  AND (state = 'running' OR promotion_started_at IS NOT NULL OR provider_delivery_state <> 'none')
+RETURNING id;
 
 -- Older builds gave a waiting goal to the replacement orchestrator but left it
 -- recorded under the ended one. The archived start of its provider turn, under
@@ -1195,7 +1247,7 @@ WHERE status IN ('running', 'pending')
       AND sessions.is_terminated = 1
   );
 
--- name: FailEndedOrchestratorTurns :exec
+-- name: FailEndedOrchestratorTurns :many
 UPDATE conversation_turns
 SET state = 'failed',
     error_message = 'controller ended before the turn completed',
@@ -1209,7 +1261,8 @@ WHERE state IN ('queued', 'running')
       AND conversations.scope = 'project'
       AND conversations.current_session_id <> conversation_turns.handled_by_session_id
       AND sessions.is_terminated = 1
-  );
+  )
+RETURNING id, conversation_id;
 
 -- The doubled state condition lets SQLite use the open-turn index.
 -- name: HandOverEndedOrchestratorQueue :exec
@@ -1239,6 +1292,7 @@ SET state = 'interrupted',
     error_message = '',
     completed_at = sqlc.arg(completed_at)
 WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
+  AND handled_by_review_id IS NULL
   AND (state = 'running' OR (state = 'queued' AND promotion_started_at IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM conversations
       JOIN session_interface_transitions AS move
@@ -1730,6 +1784,9 @@ SELECT conversation_turns.id,
        conversation_messages.sender_session_id,
        conversation_messages.sender_project_id,
        conversation_messages.sender_display_name,
+       conversation_messages.sender_host_id,
+       conversation_messages.sender_host_session_id,
+       conversation_messages.sender_host_project_id,
        conversation_messages.authored_by_user,
        conversation_turns.provider_switch_json
 FROM conversation_turns
@@ -1835,6 +1892,9 @@ SELECT conversation_turns.id,
        conversation_messages.sender_session_id,
        conversation_messages.sender_project_id,
        conversation_messages.sender_display_name,
+       conversation_messages.sender_host_id,
+       conversation_messages.sender_host_session_id,
+       conversation_messages.sender_host_project_id,
        conversation_turns.provider_switch_json,
        conversation_messages.authored_by_user
 FROM conversation_turns
@@ -1904,7 +1964,10 @@ SELECT conversation_turns.id,
        conversation_messages.delivery_content_json,
        conversation_messages.sender_session_id,
        conversation_messages.sender_project_id,
-       conversation_messages.sender_display_name
+       conversation_messages.sender_display_name,
+       conversation_messages.sender_host_id,
+       conversation_messages.sender_host_session_id,
+       conversation_messages.sender_host_project_id
 FROM conversation_turns
 JOIN conversation_messages
     ON conversation_messages.turn_id = conversation_turns.id
@@ -2111,8 +2174,9 @@ INSERT INTO conversation_messages (
     id, conversation_id, turn_id, sequence, revision, role, origin,
     text, streaming, provider_item_id, client_message_id, client_payload_hash,
     delivery_content_json, continuation, authored_by_user, sender_session_id, sender_project_id, sender_display_name,
+    sender_host_id, sender_host_session_id, sender_host_project_id,
     created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: IncrementUsageMessageSummary :exec
 -- Adds one human message: a direct Chat message (pending_count), a steer, or

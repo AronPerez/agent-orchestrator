@@ -51,7 +51,9 @@ type providerCycle struct {
 	items              map[string]bool // message, reasoning and subagent-message ids
 	tools              map[string]bool // tool calls started in this cycle
 	adopted            map[string]bool // item ids of tools still running at a live reconnect
-	handedBack         bool            // no output since a live reconnect
+	handedBack         bool            // no output since AdoptTurnlessWork opened it
+	keepState, over    bool            // see ports.ChatTurnlessWork; only while handedBack
+	storedThoughts     map[string]bool // reasoning handed back, whose text only the store has whole
 	messageSegment     int
 	thoughtSegment     int
 	openUnnamedMessage string
@@ -68,6 +70,8 @@ type providerCycle struct {
 type settledCycle struct {
 	messages map[string]string
 	thoughts map[string]string
+	// storedThoughts is the reasoning to complete with the text the store has.
+	storedThoughts map[string]bool
 	// thoughtParents is the launch a child's reasoning files under, by item id.
 	thoughtParents map[string]string
 	nested         map[string]nestedMessageState
@@ -82,9 +86,11 @@ type settledCycle struct {
 func (c *conversation) enterProviderCycleLocked(update acpsdk.SessionUpdate) (*providerCycle, bool) {
 	output := update.AgentMessageChunk != nil || update.AgentThoughtChunk != nil ||
 		update.ToolCall != nil || update.Plan != nil
-	if update.ToolCallUpdate != nil && c.tools[string(update.ToolCallUpdate.ToolCallId)] == nil {
-		// A tool AO never saw start is output of the cycle it belongs to.
-		output = true
+	if update.ToolCallUpdate != nil {
+		// A tool AO never saw start is output of the cycle it belongs to, and so is
+		// one the user allowed after the turn that announced it.
+		id := string(update.ToolCallUpdate.ToolCallId)
+		output = c.tools[id] == nil || c.allowedTools[c.providerItemID(id)]
 	}
 	if update.SessionInfoUpdate != nil {
 		if compaction := compactionStatusMeta(update.SessionInfoUpdate.Meta); compaction != nil {
@@ -119,6 +125,11 @@ func (c *conversation) enterProviderCycleLocked(update acpsdk.SessionUpdate) (*p
 		cycle.timer = nil
 	}
 	cycle.lastSeen = time.Now()
+	if (update.AgentMessageChunk != nil && parentToolUseID(update.AgentMessageChunk.Meta) == "") ||
+		(update.AgentThoughtChunk != nil && parentToolUseID(update.AgentThoughtChunk.Meta) == "") {
+		// The agent went on without ever reporting the tools it was allowed.
+		c.allowedTools = nil
+	}
 	if update.ToolCall != nil {
 		c.trackCycleToolLocked(cycle, string(update.ToolCall.ToolCallId))
 	} else if update.ToolCallUpdate != nil && output {
@@ -135,33 +146,103 @@ func newProviderCycle() *providerCycle {
 func (c *conversation) trackCycleToolLocked(cycle *providerCycle, id string) {
 	cycle.tools[id] = true
 	delete(cycle.adopted, c.providerItemID(id))
+	delete(c.allowedTools, c.providerItemID(id))
 }
 
-// AdoptTurnlessWork reopens the cycle a previous daemon was watching, so it ends
-// as it would have there, and its messages with it. The daemon's timer and its
+// noteToolDecision keeps a cycle from ending while a tool the user allowed can
+// be running, and lets it end without one the user refused. It runs before the
+// answer reaches the chat or the agent. Taking cycleStateMu puts the idle of a
+// cycle that is ending right now before the answer.
+func (c *conversation) noteToolDecision(request *parkedPermission, optionID string) {
+	if request.toolID == "" {
+		return
+	}
+	var option struct {
+		Kind ports.ChatDecisionKind `json:"kind"`
+	}
+	_ = json.Unmarshal(request.options[optionID], &option)
+	c.cycleStateMu.Lock()
+	defer c.cycleStateMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.activeTurn != "" {
+		return
+	}
+	itemID := c.providerItemID(request.toolID)
+	switch {
+	case option.Kind.Rejects():
+		if c.cycle != nil {
+			delete(c.cycle.tools, request.toolID)
+			delete(c.cycle.adopted, itemID)
+		}
+	case !c.cycleTracksToolLocked(request.toolID):
+		if c.allowedTools == nil {
+			c.allowedTools = map[string]bool{}
+		}
+		c.allowedTools[itemID] = true
+	}
+}
+
+// cycleTracksToolLocked reports a tool whose own status holds the open cycle. One
+// announced in an earlier turn does not: that turn settled it.
+func (c *conversation) cycleTracksToolLocked(id string) bool {
+	if c.cycle == nil {
+		return false
+	}
+	tool := c.tools[id]
+	return c.cycle.adopted[c.providerItemID(id)] || (c.cycle.tools[id] && (tool == nil || toolStatusOpen(tool.status)))
+}
+
+// AdoptTurnlessWork starts the quiet wait of work the chat reads as active when no
+// output of the agent does. After an answered request that is all it does.
+//
+// After a restart it also reopens the cycle a previous daemon was watching, so it
+// ends as it would have there, and its messages with it. The daemon's timer and its
 // record of the cycle ended with it, and an agent that marks neither end of a
 // cycle sends nothing more about one that is over. An agent that reports its own
 // state ends it with its idle, which the host replays if no daemon was attached,
-// so its cycle holds only the messages. An item from before this agent process
-// has no end to wait for.
+// so its cycle holds only the text. An item from before this agent process has no
+// end to wait for.
 func (c *conversation) AdoptTurnlessWork(work ports.ChatTurnlessWork) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.activeTurn != "" || c.cycle != nil || (c.reportsWorkState && len(work.Messages) == 0) {
+	if c.closed || c.activeTurn != "" || (c.reportsWorkState && len(work.Messages) == 0 && len(work.Reasoning) == 0) {
+		return
+	}
+	if cycle := c.cycle; cycle != nil {
+		cycle.keepState = work.KeepState
+		cycle.timerGen++
+		if cycle.timer != nil {
+			cycle.timer.Stop()
+		}
+		cycle.lastSeen = time.Now()
+		c.armProviderCycleLocked(cycle, false)
 		return
 	}
 	cycle := newProviderCycle()
 	cycle.lastSeen = time.Now()
-	cycle.handedBack = true
+	cycle.handedBack, cycle.keepState, cycle.over = true, work.KeepState, work.Over
 	for _, message := range work.Messages {
 		// With its text so far: the agent may go on with it, and its completion
 		// replaces the stored text.
 		cycle.items[message.ProviderItemID] = true
 		c.messages[message.ProviderItemID] = message.Text
 	}
+	cycle.storedThoughts = make(map[string]bool, len(work.Reasoning))
+	for _, id := range work.Reasoning {
+		cycle.items[id], cycle.storedThoughts[id] = true, true
+		c.thoughts[id] = ""
+	}
 	cycle.adopted = make(map[string]bool, len(work.Running))
 	for _, item := range work.Running {
-		if !c.reportsWorkState && !item.StartedAt.Before(c.proc.startedAt) {
+		switch {
+		case c.reportsWorkState || item.StartedAt.Before(c.proc.startedAt):
+		case item.Unreported:
+			if c.allowedTools == nil {
+				c.allowedTools = map[string]bool{}
+			}
+			c.allowedTools[item.ProviderItemID] = true
+		default:
 			cycle.adopted[item.ProviderItemID] = true
 		}
 	}
@@ -230,6 +311,7 @@ func (s *settledCycle) append(kind itemKind, id, parentID, delta string) (bool, 
 		_, existed = s.thoughts[id]
 		s.thoughts[id] += delta
 		late.thoughts[id] = s.thoughts[id]
+		late.storedThoughts = s.storedThoughts
 		if parentID != "" {
 			s.thoughtParents[id] = parentID
 		}
@@ -264,19 +346,10 @@ func (c *conversation) armProviderCycle(cycle *providerCycle, update acpsdk.Sess
 }
 
 func (c *conversation) armProviderCycleLocked(cycle *providerCycle, afterUsage bool) {
-	if c.cycle != cycle || c.providerReportsState || c.closed || len(cycle.adopted) > 0 {
+	if c.cycle != cycle || c.providerReportsState || c.closed || c.providerCycleHeldLocked(cycle) {
 		return
 	}
-	if c.reportsWorkState && cycle.handedBack {
-		return
-	}
-	for id := range cycle.tools {
-		if tool := c.tools[id]; tool != nil && toolStatusOpen(tool.status) {
-			return
-		}
-	}
-	if compaction := c.providerCompaction; compaction != nil && compaction.turnID == cycle.id && !compaction.finished {
-		// A compaction under way holds the cycle too; its outcome re-arms it.
+	if c.reportsWorkState && cycle.handedBack && !cycle.over {
 		return
 	}
 	// Only a usage_update that is the latest update ends the cycle early. One
@@ -291,19 +364,40 @@ func (c *conversation) armProviderCycleLocked(cycle *providerCycle, afterUsage b
 	cycle.timer = time.AfterFunc(wait, func() { c.endQuietProviderCycle(cycle, gen) })
 }
 
+// providerCycleHeldLocked reports work of the cycle that is still running,
+// however quiet. Its end re-arms the cycle.
+func (c *conversation) providerCycleHeldLocked(cycle *providerCycle) bool {
+	if len(cycle.adopted) > 0 || len(c.allowedTools) > 0 {
+		return true
+	}
+	for id := range cycle.tools {
+		if tool := c.tools[id]; tool != nil && toolStatusOpen(tool.status) {
+			return true
+		}
+	}
+	compaction := c.providerCompaction
+	return compaction != nil && compaction.turnID == cycle.id && !compaction.finished
+}
+
 func (c *conversation) endQuietProviderCycle(cycle *providerCycle, gen int) {
 	// Held through the idle report: a cycle opening meanwhile waits to report
 	// active until this one has reported idle.
 	c.cycleStateMu.Lock()
 	defer c.cycleStateMu.Unlock()
 	c.mu.Lock()
-	if c.cycle != cycle || cycle.timerGen != gen || c.closed {
+	// AdoptTurnlessWork can arm the cycle before an update under way has stored
+	// the tool it starts, so what holds the cycle is checked again here.
+	if c.cycle != cycle || cycle.timerGen != gen || c.closed || c.providerCycleHeldLocked(cycle) {
 		c.mu.Unlock()
 		return
 	}
 	c.detachProviderCycleLocked()
+	keepState := cycle.handedBack && cycle.keepState
 	c.mu.Unlock()
 	c.emitEndedCycle(cycle)
+	if keepState {
+		return
+	}
 	c.emit(ports.ChatEvent{Kind: ports.ChatEventProviderState, ThreadState: &ports.ChatThreadState{Status: domain.ThreadStatusIdle}})
 }
 
@@ -339,7 +433,7 @@ func (c *conversation) emitEndedCycle(cycle *providerCycle) {
 	c.mu.Lock()
 	settled := &settledCycle{messages: maps.Clone(cycle.settled.messages),
 		thoughts: maps.Clone(cycle.settled.thoughts), thoughtParents: maps.Clone(cycle.settled.thoughtParents),
-		nested: maps.Clone(cycle.settled.nested)}
+		nested: maps.Clone(cycle.settled.nested), storedThoughts: cycle.settled.storedThoughts}
 	compaction := c.providerCompaction
 	if compaction != nil && (compaction.turnID != cycle.id || (!c.closed && compaction.providerID != "" && !compaction.finished)) {
 		compaction = nil
@@ -375,6 +469,7 @@ func (c *conversation) detachProviderCycleLocked() *providerCycle {
 		cycle.timer = nil
 	}
 	settled := newSettledCycle()
+	settled.storedThoughts = cycle.storedThoughts
 	for id := range cycle.items {
 		if text, ok := c.messages[id]; ok {
 			settled.messages[id] = text
@@ -411,6 +506,9 @@ func (c *conversation) emitSettledCycle(settled *settledCycle) {
 		event := ports.ChatEvent{Kind: ports.ChatEventActivityCompleted, ProviderItemID: id,
 			ActivityKind: domain.ActivityKindReasoning, ActivityStatus: domain.ActivityStatusCompleted,
 			Summary: "Reasoning", Text: settled.thoughts[id]}
+		if settled.storedThoughts[id] {
+			event.Text = "" // keeps the stored text, which has the part from before the restart
+		}
 		if parent := settled.thoughtParents[id]; parent != "" {
 			// The completion's detail replaces the start's, so it keeps the link.
 			event.Detail = reasoningDetail(parent)

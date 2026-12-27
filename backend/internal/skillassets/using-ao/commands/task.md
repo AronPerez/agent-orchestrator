@@ -187,9 +187,9 @@ A woken agent's approval or question, or an `ask_user` question still open after
 its turn ended (the task's own turn too), reads `needs_input` (exit `3`), with
 the session to answer in named in `fix`. It lasts until the request is answered
 or withdrawn, or its agent is gone, whether or not another turn is running in
-that chat meanwhile. An `ask_user` question the chat can no longer take an answer
-for, as after a restart that kept its agent running, is not counted. A decision
-call is not such a request. In the
+the task's own chat meanwhile. An `ask_user` question the chat can no longer take
+an answer for, as after a restart that kept its agent running, is not counted. A
+decision call is not such a request. In the
 chat of the session the task was sent to, a request belongs to the turn that last
 started before it: asked after a later turn of other work, it counts for that
 work and not for this task.
@@ -210,9 +210,11 @@ the newer task. One started before any turn counts for none.
 
 Each worker is read at the turn it is running now (otherwise its latest), so
 follow-up work the orchestrator sends it (such as review findings) keeps the
-task `running`, and an approval pending on the running turn reads
-`needs_input` even when a follow-up is queued behind it. A worker that cannot
-be read keeps the task `running` rather than letting it read `done`. A worker
+task `running`, and an approval pending on the running turn, or an `ask_user`
+question asked in it and still open, reads `needs_input` even when a follow-up is
+queued behind it. A question an earlier turn of that worker left open does not
+count while a later one runs. A worker that cannot be read keeps the
+task `running` rather than letting it read `done`. A worker
 deleted for good counts as the goal's swarm record last read it: finished, or
 failed. Work it did after that record ended does not count. One the record never
 read keeps the task `running`. If the

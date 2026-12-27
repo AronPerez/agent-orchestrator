@@ -26,6 +26,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/orchestratorpolicy"
 )
 
 // AO deliberately advertises neither client-side filesystem nor terminal
@@ -69,6 +70,7 @@ func (c *conversation) RequestPermission(
 	}
 	c.mu.Lock()
 	policy, mode, planning, noFileEdits, writableDir, workDir := c.permissionFor, c.permissionMode, c.planning, c.noFileEdits, c.writableDir, c.workDir
+	sessionID := c.sessionID
 	params.ToolCall = mergePermissionToolCall(c.tools[string(params.ToolCall.ToolCallId)], params.ToolCall)
 	c.mu.Unlock()
 	if isQwenUserQuestion(params.ToolCall) {
@@ -82,7 +84,7 @@ func (c *conversation) RequestPermission(
 	if noFileEdits {
 		// AO decides for a V2 orchestrator and does not ask the user: what it leaves
 		// to workers is refused with the reason, and the rest runs.
-		if reason := c.blockedForOrchestrator(params.ToolCall, localshell.Policy{WorkDir: workDir, Artifacts: writableDir}); reason != "" {
+		if reason := c.blockedForOrchestrator(params.ToolCall, localshell.Policy(workDir, writableDir)); reason != "" {
 			if c.log != nil {
 				// Only the call's shape is logged: its input and a free-text title can carry credentials.
 				title := pointerValue(params.ToolCall.Title)
@@ -144,10 +146,14 @@ func (c *conversation) RequestPermission(
 	if params.ToolCall.Title != nil && strings.TrimSpace(*params.ToolCall.Title) != "" {
 		summary = *params.ToolCall.Title
 	}
+	toolID := string(params.ToolCall.ToolCallId)
+	if params.SessionId != "" && string(params.SessionId) != sessionID {
+		toolID = "" // a subagent's tool ends on the subagent's own clock
+	}
 	selected, err := c.requestApproval(ctx, stableACPRequestID(params.Meta), ClientApprovalRequest{
 		Summary: summary, ActivityKind: activityKindFromTool(pointerValue(params.ToolCall.Kind)),
-		Detail:    approvalToolDetail(params.ToolCall, activityKindFromTool(pointerValue(params.ToolCall.Kind))),
-		Decisions: decisions,
+		Detail:    withToolItem(approvalToolDetail(params.ToolCall, activityKindFromTool(pointerValue(params.ToolCall.Kind))), c.providerItemID(toolID)),
+		Decisions: decisions, toolID: toolID,
 	})
 	if err != nil || selected == "" {
 		return acpsdk.RequestPermissionResponse{Outcome: acpsdk.NewRequestPermissionOutcomeCancelled()}, err
@@ -347,7 +353,7 @@ func editTargetPaths(call acpsdk.ToolCallUpdate) []string {
 
 // blockedForOrchestrator says why a V2 orchestrator may not make call, or "".
 // An edit or a command whose target cannot be read is blocked too.
-func (c *conversation) blockedForOrchestrator(call acpsdk.ToolCallUpdate, policy localshell.Policy) string {
+func (c *conversation) blockedForOrchestrator(call acpsdk.ToolCallUpdate, policy orchestratorpolicy.Policy) string {
 	edits, kind := changesFiles(call.Kind), pointerValue(call.Kind)
 	if edits || kind == "" {
 		paths := editTargetPaths(call)
@@ -405,7 +411,7 @@ func (c *conversation) requestApproval(
 		options[option.ID] = append(json.RawMessage(nil), option.Raw...)
 	}
 	request := &parkedPermission{
-		options: options, result: make(chan string, 1), ready: make(chan struct{}),
+		toolID: params.toolID, options: options, result: make(chan string, 1), ready: make(chan struct{}),
 	}
 
 	c.mu.Lock()
@@ -434,6 +440,7 @@ func (c *conversation) requestApproval(
 	})
 	close(request.ready)
 	if hasAccepted && accepted.Kind == persistentInteractionApproval {
+		c.noteToolDecision(request, accepted.Decision.ID)
 		c.emit(persistentInteractionEvent(accepted))
 		request.result <- accepted.Decision.ID
 	}
@@ -453,6 +460,18 @@ func (c *conversation) requestApproval(
 		c.emit(ports.ChatEvent{Kind: ports.ChatEventApprovalResolved, RequestID: requestID})
 		return "", nil
 	}
+}
+
+// withToolItem records which tool an approval is for, so a later daemon can tell
+// that an allowed one may still be running.
+func withToolItem(encoded []byte, itemID string) []byte {
+	var detail map[string]any
+	if itemID == "" || json.Unmarshal(encoded, &detail) != nil {
+		return encoded
+	}
+	detail["toolItemId"] = itemID
+	encoded, _ = json.Marshal(detail)
+	return encoded
 }
 
 func approvalToolDetail(tool acpsdk.ToolCallUpdate, activityKind domain.ActivityKind) []byte {
@@ -1659,6 +1678,7 @@ func (c *conversation) resetTurnItemsLocked() {
 	c.nestedMessages = make(map[string]nestedMessageState)
 	c.textStreams, c.settledText = nil, nil
 	c.tools = make(map[string]*toolState)
+	c.allowedTools = nil
 }
 
 // resolveStreamItemID returns the provider item ID for a top-level streamed

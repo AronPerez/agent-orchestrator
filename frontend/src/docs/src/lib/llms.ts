@@ -20,7 +20,7 @@ export const COMMANDS_SLUGS = ["cli", "commands"];
 /** The commands an agent needs before it reads anything else. */
 const AGENT_QUICKSTART = [
   "```bash",
-  "curl -fsSL https://orchestrator.inc/cli/install.sh | sh      # macOS/Linux: installs ao under ~/.ao/host, writes ~/.local/bin/ao",
+  "curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/install.sh | sh      # macOS/Linux: installs ao under ~/.ao/host, writes ~/.local/bin/ao",
   'export PATH="$HOME/.local/bin:$PATH"                         # when ~/.local/bin is not on PATH yet; the installer only prints this line',
   "ao setup --path /absolute/path/to/repo --json                # daemon, agent, GitHub, project; keep project.id; exit 10 = a person must run next_actions",
   'ao task start "<brief>" --project <project-id> --wait --json # hand the task to the project orchestrator; keep taskId',

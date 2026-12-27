@@ -864,6 +864,53 @@ func TestTriggerPersistsChatModeBeforeCreatingReviewerConversation(t *testing.T)
 	}
 }
 
+// Starting a reviewer clears what its last one left on the review. Only a Chat
+// that stays a Chat keeps its generation: it may still be live.
+func TestTriggerClearsWhatTheLastReviewerLeft(t *testing.T) {
+	const chat, tui = domain.ReviewerInterfaceChat, domain.ReviewerInterfaceTUI
+	for _, tc := range []struct {
+		from, to             domain.ReviewerInterfaceMode
+		handle, conversation string
+		generation           string
+	}{
+		{from: chat, to: chat, conversation: "thread", generation: "generation-1"},
+		{from: tui, to: chat, conversation: "thread"},
+		{from: chat, to: tui, handle: "old-reviewer", generation: "generation-1"},
+	} {
+		t.Run(string(tc.from)+" to "+string(tc.to), func(t *testing.T) {
+			ctx := context.Background()
+			store := newSQLiteReviewStore(t)
+			worker := liveWorker()
+			worker.ReviewerHarness = domain.ReviewerCodex
+			seedReviewWorker(t, store, worker)
+			now := time.Now().UTC()
+			if err := store.UpsertReview(ctx, domain.Review{
+				ID: "review", SessionID: worker.ID, ProjectID: worker.ProjectID, Harness: domain.ReviewerCodex, InterfaceMode: tc.from,
+				ReviewerHandleID: "old-reviewer", ProviderConversationID: "thread", ControllerGeneration: "generation-1", ControllerError: "old error",
+				CreatedAt: now, UpdatedAt: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			launcher := &fakeLauncher{interfaceMode: chat, handle: "new-reviewer"}
+			var atLaunch domain.Review
+			launcher.onSpawn = func(LaunchSpec) {
+				var err error
+				if atLaunch, _, err = store.GetReviewByID(ctx, "review"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			engine := newEngineForTest(store, fakeSessions{rec: worker, ok: true}, prAt("sha1"), fakeProjects{}, launcher)
+			if _, err := triggerWithSourceAndMode(ctx, engine, worker.ID, domain.ReviewerCodex, domain.AgentConfig{}, domain.ReviewTriggerManual, tc.to); err != nil {
+				t.Fatal(err)
+			}
+			if atLaunch.InterfaceMode != tc.to || atLaunch.ReviewerHandleID != tc.handle || atLaunch.ProviderConversationID != tc.conversation ||
+				atLaunch.ControllerGeneration != tc.generation || atLaunch.ControllerError != "" {
+				t.Fatalf("review at launch = %+v, want %+v and no error", atLaunch, tc)
+			}
+		})
+	}
+}
+
 func TestTriggerCanChooseTerminalForChatCapableReviewer(t *testing.T) {
 	store := &fakeStore{}
 	launcher := &fakeLauncher{interfaceMode: domain.ReviewerInterfaceChat, handle: "review-mer-1"}

@@ -30,7 +30,7 @@ func TestAnOrchestratorRaisesAndRecordsDecisionsAndLeavesAnsweringToThePerson(t 
 	refused := []string{"answer", "dismiss", "identity", "link", "observe", "overrule", "retire", "sync"}
 
 	// Policy is what a local orchestrator's commands are checked against.
-	policy := localshell.Policy{}
+	policy := localshell.Policy("", "")
 	commands := []string{
 		`ao decision raise --title "Which colour?" --context "A new label" --option "Blue :: calm" --option "Red :: loud" --recommend 1 --recommend-why "easier to read"`,
 		`ao --json decision ls --decided`,
@@ -102,7 +102,7 @@ var (
 )
 
 // orchestratorSafeFlags look like they carry a command, but the orchestrator cannot run one with them. A new match
-// belongs here only if that holds; otherwise block the flag in localshell's Policy.
+// belongs here only if that holds; otherwise block the flag in orchestratorpolicy's Policy.
 var orchestratorSafeFlags = []string{
 	// A project id; its help mentions the person's shell.
 	"decision kinds --project",
@@ -125,7 +125,7 @@ func TestEveryCommandFlagIsRefusedOrKnownSafeForAnOrchestrator(t *testing.T) {
 				return
 			}
 			name := strings.Join(path, " ") + " --" + flag.Name
-			if (localshell.Policy{}).Command("ao "+name+" x", "") == "" {
+			if localshell.Policy("", "").Command("ao "+name+" x", "") == "" {
 				allowed = append(allowed, name)
 			}
 		})

@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,7 +24,8 @@ import (
 )
 
 // TestScriptedAgent is an agent process that writes the lines a test appends to
-// its outbox, and records the lines it is sent in its inbox.
+// its outbox, and records the lines it is sent in its inbox. It leaves the end of
+// a turn to the test.
 func TestScriptedAgent(t *testing.T) {
 	folder := os.Getenv("AO_TEST_SCRIPTED_AGENT")
 	if folder == "" {
@@ -40,6 +42,9 @@ func TestScriptedAgent(t *testing.T) {
 			}
 		}
 	}()
+	if os.WriteFile(filepath.Join(folder, "pid"), []byte(strconv.Itoa(os.Getpid())), 0o600) != nil {
+		os.Exit(1)
+	}
 	inbox, err := os.OpenFile(filepath.Join(folder, "inbox"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		os.Exit(1)
@@ -51,12 +56,16 @@ func TestScriptedAgent(t *testing.T) {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 		}
-		if json.Unmarshal(lines.Bytes(), &request) != nil || request.Method == "" || len(request.ID) == 0 {
+		if json.Unmarshal(lines.Bytes(), &request) != nil || request.Method == "" || len(request.ID) == 0 ||
+			request.Method == acpsdk.AgentMethodSessionPrompt {
 			continue
 		}
 		result := `{}`
-		if request.Method == "initialize" {
+		switch request.Method {
+		case acpsdk.AgentMethodInitialize:
 			result = `{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}},"authMethods":[]}`
+		case acpsdk.AgentMethodSessionNew:
+			result = `{"sessionId":"provider-session"}`
 		}
 		_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":%s}`+"\n", request.ID, result)
 	}

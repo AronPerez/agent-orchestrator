@@ -257,6 +257,8 @@ func interfaceHandoff(policy domain.SessionInterfaceTransitionPolicy) controller
 type Controller struct {
 	// turnEndedSinceRequest is set when the primary turn ends and cleared by a newer request.
 	turnEndedSinceRequest bool
+	// disownedLogged is touched only by the projecting goroutine.
+	disownedLogged bool
 
 	sessionID    domain.SessionID
 	reviewID     string
@@ -2000,6 +2002,9 @@ func (c *Controller) sendLocked(
 		if err := c.sendBlocked(ctx); err != nil {
 			return domain.ConversationTurn{}, err
 		}
+		if err := c.refuseIfHeld(ctx, msg); err != nil {
+			return domain.ConversationTurn{}, err
+		}
 	}
 
 	// Bind retries to the client request before adding durable continuation context.
@@ -2062,6 +2067,7 @@ func (c *Controller) sendLocked(
 		SenderSessionID:     msg.SenderSessionID,
 		SenderProjectID:     msg.SenderProjectID,
 		SenderDisplayName:   msg.SenderDisplayName,
+		SenderHost:          msg.SenderHost,
 		AuthoredByUser:      msg.AuthoredByUser,
 		SpawnOpeningPrompt:  msg.SpawnOpeningPrompt,
 		StartedInSessionID:  msg.StartedInSessionID,
@@ -3829,11 +3835,50 @@ func (c *Controller) recordInputResponse(ctx context.Context, requestID string, 
 	return nil
 }
 
+// steerQueuedAnswer takes an answer that queued behind a running turn into that
+// turn: the agent asked without waiting and may still be working. One the turn
+// cannot take stays queued.
+func (c *Controller) steerQueuedAnswer(ctx context.Context, turn domain.ConversationTurn) domain.ConversationTurn {
+	if turn.ID == "" {
+		return turn
+	}
+	if turn.State == "" {
+		current, err := c.store.TurnByID(ctx, turn.ID)
+		if err != nil {
+			return turn
+		}
+		turn = current
+	}
+	if turn.State != domain.TurnStateQueued {
+		return turn
+	}
+	c.sendMu.Lock()
+	var err error
+	if c.busy() {
+		_, err = c.promoteQueuedTurnLocked(ctx, turn.ID, "")
+	} else {
+		err = ErrNoActiveTurn
+	}
+	c.sendMu.Unlock()
+	switch {
+	case err == nil:
+		turn.State = domain.TurnStateCompleted
+	case errors.Is(err, ErrPromotionUncertain):
+		turn.State, turn.ErrorMessage = domain.TurnStateFailed, undeliveredReason
+	default:
+		c.log.Debug("chat: the answer stays queued", "session", c.sessionID, "turn", turn.ID, "error", err)
+	}
+	return turn
+}
+
 func (c *Controller) finishInputSend(
 	ctx context.Context, requestID string, response ports.ChatInputResponse,
 	msg *ports.ChatInputAnswerMessage, turn domain.ConversationTurn, err error,
 ) error {
 	if msg.FinishSend == nil {
+		if err == nil && turn.State == domain.TurnStateFailed {
+			return ports.ErrChatReplyUnconfirmed
+		}
 		return err
 	}
 	if err == nil && turn.ID == "" {
@@ -4692,6 +4737,8 @@ func (c *Controller) projectUnit(
 		captureChatFault(ctx, err, c.harness, "chat_projection", "")
 	} else if projected {
 		c.afterProject(ctx, event, primaryTurn)
+	} else {
+		c.warnIfReviewDisowned(ctx)
 	}
 	if lifecycle {
 		c.sendMu.Unlock()
@@ -4763,6 +4810,22 @@ func (c *Controller) hasUnexpectedRunningWorkOnStop(ctx context.Context) bool {
 	}
 	running, err := c.store.ListVisibleRunningTurnProviderIDs(ctx, c.conversation.ID)
 	return err == nil && len(running) > 0
+}
+
+// warnIfReviewDisowned logs once that the store refuses this reviewer's events
+// because another generation owns the review: its turn can then never end.
+func (c *Controller) warnIfReviewDisowned(ctx context.Context) {
+	reviews, ok := c.store.(reviewerConversationStore)
+	if !ok || c.reviewID == "" || c.disownedLogged {
+		return
+	}
+	review, found, err := reviews.GetReviewByID(ctx, c.reviewID)
+	if err != nil || !found || review.ControllerGeneration == c.generation {
+		return
+	}
+	c.disownedLogged = true
+	c.log.Warn("reviewer chat events are refused: the review belongs to another controller",
+		"review", c.reviewID, "session", c.sessionID, "generation", c.generation, "owner", review.ControllerGeneration)
 }
 
 // projectEvent archives one normalized provider event and applies its durable
@@ -5666,13 +5729,7 @@ func providerDeliveryEvidence(event ports.ChatEvent) bool {
 // the turn events own the activity: a provider idle can lag behind the next
 // turn's start, so it must not end that turn early.
 func (c *Controller) reportProviderState(ctx context.Context, state *ports.ChatThreadState, now time.Time) {
-	if state == nil {
-		return
-	}
-	c.mu.Lock()
-	turnInFlight := c.pendingTurnID != "" || c.dispatchingTurnID != "" || c.compactionPending
-	c.mu.Unlock()
-	if turnInFlight {
+	if state == nil || c.turnInFlight() {
 		return
 	}
 	switch state.Status {
@@ -5688,6 +5745,12 @@ func (c *Controller) reportProviderState(ctx context.Context, state *ports.ChatT
 			c.tryTriggerEndpointRefresh()
 		}
 	}
+}
+
+func (c *Controller) turnInFlight() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pendingTurnID != "" || c.dispatchingTurnID != "" || c.compactionPending
 }
 
 func (c *Controller) reportInteractionResolved(ctx context.Context, event string, now time.Time) {
@@ -5707,6 +5770,10 @@ func (c *Controller) reportInteractionResolved(ctx context.Context, event string
 		return
 	}
 	c.reportActivity(ctx, domain.ActivityActive, event, now)
+	if adopter, ok := c.conv.(ports.ChatTurnlessWorkAdopter); ok && !c.turnInFlight() {
+		// With no turn, only the end of the agent's own work ends this.
+		adopter.AdoptTurnlessWork(ports.ChatTurnlessWork{})
+	}
 }
 
 // applyThreadTitle records a title the provider reports for the thread and, when

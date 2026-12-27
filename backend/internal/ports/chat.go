@@ -615,6 +615,7 @@ type ChatUserMessage struct {
 	// the renderer can show a stable label and safe AO session link.
 	SenderProjectID   string
 	SenderDisplayName string
+	SenderHost        domain.SenderHost
 	// Content carries native images and resources for providers that negotiated
 	// them. Drivers must reject an unsupported block rather than silently discard
 	// context the user believed they sent.
@@ -639,6 +640,9 @@ type ChatUserMessage struct {
 	// Parked queues the message without starting a turn: it waits for the user's
 	// next message or Service.ReleaseQueued (see ports.WithParked).
 	Parked bool
+	// KeepsHeldMessages refuses this message rather than send the person's
+	// messages a failed turn left waiting (see ports.WithHeldMessagesKept).
+	KeepsHeldMessages bool
 	// Continuation marks the user's one-click "continue" after stopping a turn,
 	// so the timeline can show a marker instead of a message bubble.
 	Continuation bool
@@ -664,11 +668,13 @@ type PromptSender struct {
 // MessageDeliveryOptions describes facts about the message independent of the
 // mechanism AO uses to deliver it.
 type MessageDeliveryOptions struct {
-	ExpectedOwnerID string `json:"-"`
-	InteractionAt   time.Time
+	SourceDeliveryContentJSON string
+	ExpectedOwnerID           string `json:"-"`
+	InteractionAt             time.Time
 	// SenderSessionID is cooperative local identity, resolved from stored metadata.
 	SenderSessionID string
 	SenderName      string
+	SenderHost      domain.SenderHost
 	AuthoredByUser  bool
 }
 
