@@ -22,6 +22,10 @@ async function setup(page: Page, { existingSession = false } = {}) {
 		if (pathname === "/api/v1/agents/chat/permission-modes") {
 			return route.fulfill({ json: { agents: [{ agent: "codex", modes: ["default", "accept-edits", "auto", "bypass-permissions"] }] } });
 		}
+		if (pathname === "/api/v1/agents/chat/unavailable") return route.fulfill({ json: { agents: [] } });
+		if (pathname === "/api/v1/agents/codex/models") {
+			return route.fulfill({ json: { agentId: "codex", selectionMode: "catalog", models: [], customModelEntry: "none", allowCustom: false, source: "test", fetchedAt: at, stale: false } });
+		}
 		if (pathname.startsWith("/api/v1/agents/readiness")) return route.fulfill({ json: { agents: [agentReadiness("codex", "Codex")] } });
 		if (pathname === `/api/v1/projects/${projectId}`) {
 			return route.fulfill({ json: { status: "ok", project: { id: projectId, agent: "codex", config: { worker: { agent: "codex" } } } } });
@@ -89,6 +93,8 @@ test("renderer: New task opens a fresh composer while the session page loads @T0
 		await expect(prompt).toBeVisible();
 		await prompt.click();
 		await page.keyboard.type("Hand this over");
+		// New task ignores Enter until its settings have loaded, so press it once Send is on.
+		await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
 		await page.keyboard.press("Enter");
 		await expect(page).toHaveURL(/sessions\/handoff-w1/);
 		await expect.poll(() => requested).toBe(true);

@@ -92,7 +92,7 @@ import { useShell } from "../lib/shell-context";
 import { sessionUiKey } from "../lib/hosts";
 import { beginModalHandoff } from "../lib/modal-handoff";
 import { cn } from "../lib/utils";
-import { getSessionRowIndicator } from "../lib/session-presentation";
+import { getSessionRowIndicator, getSessionRowMarker } from "../lib/session-presentation";
 import { SessionStatusDot } from "./Sidebar";
 import { useKeybindingsStore } from "../stores/keybindings-store";
 import {
@@ -104,6 +104,7 @@ import {
 	openPRs,
 	STANDALONE_WORKSPACE_ID,
 	workerSessions,
+	worksOutOfSight,
 	type WorkspaceSession,
 	type WorkspaceSummary,
 } from "../types/workspace";
@@ -365,7 +366,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 	const sessionHeading = currentSession ? (
 		<span className="inline-flex min-w-0 items-center gap-2.5">
 			<span className="flex size-icon-md shrink-0 items-center justify-center" aria-hidden="true">
-				<SessionStatusDot indicator={getSessionRowIndicator(currentSession)} session={currentSession} />
+				<SessionStatusDot indicator={worksOutOfSight(currentSession, orchestrators) && currentSession.provisionState !== "provisioning" ? getSessionRowMarker(currentSession) : getSessionRowIndicator(currentSession)} session={currentSession} />
 			</span>
 			<span className="truncate">{currentSession.title}</span>
 		</span>
@@ -496,7 +497,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 	const sessionsWithOpenPRs = useMemo(
 		() =>
 			(reviewActionsReady ? workspaces : []).flatMap((workspace) =>
-				workerSessions(workspace.sessions).filter((session) => openPRs(session).length > 0),
+				workerSessions(workspace.sessions).filter((session) => !session.cloud && openPRs(session).length > 0),
 			),
 		[reviewActionsReady, workspaces],
 	);
@@ -876,15 +877,20 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		const recents = normalizedSessionQuery === "";
 		// The open session heads the list with its own actions, so it is listed too.
 		const listed = new Set([
-			...(currentSession ? [currentSession.id] : []),
+			...(recents && currentSession ? [currentSession.id] : []),
 			// Needs attention and session rows are "attention:<id>" and "session:<id>".
 			...commandGroups.flatMap((group) => (group.id === "attention" || group.id === "sessions"
 				? group.items.map((item) => item.id.slice(item.id.indexOf(":") + 1))
 				: [])),
 		]);
-		const searchRows = recents
-			? sessionSearchItems.filter((item) => item.action?.kind !== "open-search-result" || !listed.has(item.action.sessionId)).slice(0, PALETTE_RECENTS_LIMIT)
-			: sessionSearchItems;
+		// A typed query keeps a listed session's text row when it opens at a message,
+		// or when the name lacks the words, so its session row may be far down.
+		const repeated = new Set(sessionSearchHits
+			.filter((hit) => !hit.hostId && listed.has(hit.sessionId) && (recents || (hit.namedForQuery && !hit.messageId)))
+			.map((hit) => hit.sessionId));
+		const searchRows = sessionSearchItems
+			.filter((item) => item.action?.kind !== "open-search-result" || item.action.hostId || !repeated.has(item.action.sessionId))
+			.slice(0, recents ? PALETTE_RECENTS_LIMIT : undefined);
 		// Swarms follow the commands and lead the past sessions; recents of both sit last.
 		const found = [
 			...(swarmItems.length > 0 ? [{ id: "swarms" as const, label: t(query.trim() === "" ? "swarms.recent" : "swarms.title"), items: swarmItems }] : []),
@@ -893,7 +899,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		if (recents) return [...commandGroups, ...found];
 		const at = commandGroups.findIndex((group) => isSearchGroup(group.id as CommandItemModel["group"]));
 		return at === -1 ? [...commandGroups, ...found] : [...commandGroups.slice(0, at), ...found, ...commandGroups.slice(at)];
-	}, [view.mode, rootItems, rootContextItems, artifactItems, currentSession, sessionActionItems, fileSessionItems, menuViewItems, fileItems, contentItems, chatItems, sessionSearchItems, swarmItems, searchAllSwarms, normalizedSessionQuery, query, normalizedFileQuery, orchestrators, t, i18n.resolvedLanguage]);
+	}, [view.mode, rootItems, rootContextItems, artifactItems, currentSession, sessionActionItems, fileSessionItems, menuViewItems, fileItems, contentItems, chatItems, sessionSearchItems, sessionSearchHits, swarmItems, searchAllSwarms, normalizedSessionQuery, query, normalizedFileQuery, orchestrators, t, i18n.resolvedLanguage]);
 
 	const visibleItems = useMemo(() => groups.flatMap((group) => group.items), [groups]);
 	// Rows a search found for an earlier query stay visible while the next one

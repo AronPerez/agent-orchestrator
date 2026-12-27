@@ -36,6 +36,10 @@ import (
 
 const minimumNodeMajor = 22
 
+// claude-agent-acp hands a session's MCP servers and settings to Claude Code
+// over stdin, which older Claude Code refuses at startup.
+const minimumClaudeChatVersion = "2.1.327"
+
 // claudeTodoToolsEnv switches on Claude Code's to-do tools in SDK sessions.
 const claudeTodoToolsEnv = "CLAUDE_CODE_ENABLE_TODO_TOOLS"
 
@@ -116,6 +120,9 @@ func New(plugin claudePlugin, log *slog.Logger, onAuthRejected func()) ports.Cha
 		// claude-agent-acp keeps one TaskCreate/TaskUpdate list for the session
 		// and re-sends it at the start of every prompt while a task is unfinished.
 		PlansSpanTurns: true,
+		// It sends session_state_changed for work outside a prompt too; see
+		// emitRawSDKMessages.
+		ReportsWorkState: true,
 		Capabilities: ports.ChatCapabilities{
 			ports.ChatCapabilityStreaming:    true,
 			ports.ChatCapabilityTools:        true,
@@ -141,7 +148,7 @@ func New(plugin claudePlugin, log *slog.Logger, onAuthRejected func()) ports.Cha
 			if err := validateClaudeACPExecutable(claudeBinary, runtime.GOOS); err != nil {
 				return errors.Errorf("%w: %w", ports.ErrChatDriverUnavailable, err)
 			}
-			return nil
+			return requireClaudeChatVersion(ctx, claudeBinary)
 		},
 		Launch: func(ctx context.Context, cfg acpdriver.LaunchConfig) (acpdriver.Launch, error) {
 			runtimeLaunch, err := resolveRuntime(ctx)
@@ -154,6 +161,9 @@ func New(plugin claudePlugin, log *slog.Logger, onAuthRejected func()) ports.Cha
 			}
 			if err := validateClaudeACPExecutable(claudeBinary, runtime.GOOS); err != nil {
 				return acpdriver.Launch{}, errors.Errorf("%w: %w", ports.ErrChatDriverUnavailable, err)
+			}
+			if err := requireClaudeChatVersion(ctx, claudeBinary); err != nil {
+				return acpdriver.Launch{}, err
 			}
 			walled := box.Root(cfg.WorkspacePath) != ""
 			probeDir := cfg.WorkspacePath
@@ -221,6 +231,18 @@ func New(plugin claudePlugin, log *slog.Logger, onAuthRejected func()) ports.Cha
 		},
 		ReadOnly: claudeReadOnlySession,
 	}, log)}
+}
+
+// requireClaudeChatVersion refuses a Claude Code too old for Chat with an
+// update request. A version AO cannot read leaves the start to decide.
+func requireClaudeChatVersion(ctx context.Context, binary string) error {
+	installed, ok := claudecode.InstalledVersion(ctx, binary)
+	if !ok || !claudecode.VersionOlderThan(installed, minimumClaudeChatVersion) {
+		return nil
+	}
+	return errors.WithStack(&ports.ChatAgentVersionError{
+		Harness: domain.HarnessClaudeCode, Product: "Claude Code", Installed: installed, Minimum: minimumClaudeChatVersion,
+	})
 }
 
 func sharesClaudeHost(cfg acpdriver.LaunchConfig, env map[string]string) bool {
@@ -603,7 +625,8 @@ func claudeSessionMeta(cfg acpdriver.LaunchConfig) map[string]any {
 	// Also per session, so a choice made after the adapter started still applies.
 	// Remote Control stays off in AO chats: the flag settings layer outranks the
 	// user's settings and /config, so claude-agent-acp never starts it on a wake.
-	options := map[string]any{"settings": map[string]any{"remoteControlAtStartup": false}}
+	settings := map[string]any{"remoteControlAtStartup": false}
+	options := map[string]any{"settings": settings}
 	if cfg.PromptSuggestions && !cfg.DisableTools {
 		// Claude Code writes the suggestion after each turn but the first, on the turn's prompt cache;
 		// the adapter drops it unless it is forwarded raw.
@@ -621,6 +644,7 @@ func claudeSessionMeta(cfg acpdriver.LaunchConfig) map[string]any {
 		env["DISABLE_PROMPT_CACHING"] = "1"
 		// With a title set, Claude Code skips its own model call to name the session.
 		options["title"] = "Background task"
+		settings["disableAllHooks"] = true
 		options["tools"] = []string{}
 		options["strictMcpConfig"] = true
 		options["disallowedTools"] = []string{"mcp__*"}

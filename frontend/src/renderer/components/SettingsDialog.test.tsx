@@ -6,6 +6,7 @@ import { useUiStore } from "../stores/ui-store";
 import { appShortcutBus } from "../test/app-shortcut-bus";
 import type { ProjectSettingsSaveState } from "./ProjectSettingsForm";
 import { SettingsDialog } from "./SettingsPageTestHarness";
+import { TooltipProvider } from "./ui/tooltip";
 import { globalSettingsItemsFor, teamsPageFor, type TeamsPage, visibleGlobalSettings } from "./settings/settingsCatalog";
 import { CloudCpError } from "../lib/cloud-cp";
 
@@ -208,7 +209,7 @@ describe("SettingsDialog", () => {
 	afterEach(() => vi.restoreAllMocks());
 
 	function settingsTree(props: { routedProjectIsCloud?: boolean } = {}, queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
-		return <QueryClientProvider client={queryClient}><SettingsDialog {...props} /></QueryClientProvider>;
+		return <QueryClientProvider client={queryClient}><TooltipProvider><SettingsDialog {...props} /></TooltipProvider></QueryClientProvider>;
 	}
 
 	function renderSettingsDialog(props: { routedProjectIsCloud?: boolean } = {}) {

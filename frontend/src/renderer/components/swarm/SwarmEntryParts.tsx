@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { ArrowRight } from "@/components/app-icons";
+import { stripSteerSenderPrefix } from "../chat/ChatTimelineItems";
 import { Button } from "../ui/button";
 import { isSwarmOrchestrator, type SwarmUpdate } from "./swarm-feed";
 import type { Swarm } from "./swarm-record";
@@ -24,7 +25,11 @@ export function useSwarmEntryWords(swarm: Swarm) {
 	};
 	const format = new Intl.DateTimeFormat(i18n.language, { hour: "numeric", minute: "2-digit" });
 	const time = (update: SwarmUpdate) => format.format(new Date(update.at));
-	const text = (update: SwarmUpdate) => (update.truncated ? `${update.text}…` : update.text);
+	// What `ao send` puts in front of a message names the sender, which the line already does.
+	const text = (update: SwarmUpdate) => {
+		const said = stripSteerSenderPrefix(update.text, update.from.sessionId);
+		return update.truncated ? `${said}…` : said;
+	};
 	return { name, kind, time, text };
 }
 

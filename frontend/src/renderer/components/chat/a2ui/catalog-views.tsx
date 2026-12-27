@@ -12,6 +12,7 @@
 import { useContext, type CSSProperties, type ReactNode } from "react";
 import { createComponentImplementation, type ReactCatalogComponent } from "@a2ui/react";
 import { Catalog, type ComponentApi, type FunctionApi, type FunctionImplementation } from "@a2ui/web_core/v1_0";
+import { AoError } from "../../../../../../packages/shared/telemetry/ao-error";
 import {
 	CircleAlert,
 	CircleCheck,
@@ -253,10 +254,10 @@ export function createChatCatalog(): Catalog<ReactCatalogComponent, FunctionImpl
 	const schemas = Catalog.fromJson(catalogDocument as never);
 	const components = [...schemas.components.entries()].map(([name, api]) => {
 		const view = views[name];
-		if (!view) throw new Error(`The A2UI chat catalog offers ${name} and nothing draws it`);
+		if (!view) throw new AoError("A2UI_CATALOG_VIEW_MISSING", `The A2UI chat catalog offers ${name} and nothing draws it`);
 		return createComponentImplementation(api, view as never);
 	});
-	if (schemas.functions.size > 0) throw new Error("The read-only A2UI chat catalog offers no functions");
+	if (schemas.functions.size > 0) throw new AoError("A2UI_CATALOG_FUNCTIONS_UNSUPPORTED", "The read-only A2UI chat catalog offers no functions");
 	return (schemas as unknown as Catalog<ComponentApi, FunctionApi>).withEntries(components as never, [] as never) as unknown as Catalog<
 		ReactCatalogComponent,
 		FunctionImplementation

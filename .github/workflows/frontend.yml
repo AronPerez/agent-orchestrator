@@ -236,7 +236,8 @@ jobs:
     # playwright.config starts `dev:web` itself (webServer); the pinned container
     # provides Chromium and its system dependencies without a live apt install.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Passing runs take 18 to 30 minutes; at a 30-minute limit, slow runners were cut off with no failed test.
+    timeout-minutes: 45
     container:
       # Keep this aligned with Playwright in frontend/package-lock.json.
       image: mcr.microsoft.com/playwright:v1.60.0-noble

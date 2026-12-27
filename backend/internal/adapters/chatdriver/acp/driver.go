@@ -54,6 +54,7 @@ type LaunchConfig struct {
 	Model          string
 	Permissions    ports.PermissionMode
 	SystemPrompt   string
+	Ephemeral      bool
 	DisableTools   bool
 	ReadOnly       bool // a review-owned session; see Config.ReadOnly
 	// NoFileEdits: see ports.ChatStartConfig.NoFileEdits.
@@ -334,6 +335,9 @@ type Config struct {
 	// AnnouncedSubagents files the subagents the agent announces over ACP.
 	// Nil for agents without them. See announced_subagents.go.
 	AnnouncedSubagents *AnnouncedSubagents
+	// ReportsWorkState marks an agent that says itself when it starts and stops
+	// working outside a turn, so quiet alone never means it stopped.
+	ReportsWorkState bool
 	// BackgroundTasks reads native background work without issuing a prompt.
 	// ErrBackgroundTasksUnsupported is final; ErrBackgroundTasksPartial means not ready yet.
 	BackgroundTasks      func(context.Context, *acpsdk.ClientSideConnection, acpsdk.SessionId) ([]ports.ChatBackgroundTask, error)
@@ -912,6 +916,7 @@ func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.Ch
 		SessionID: cfg.SessionID, DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath,
 		Env:   cfg.Env,
 		Model: cfg.Model, Permissions: cfg.Permissions, SystemPrompt: cfg.SystemPrompt,
+		Ephemeral:         cfg.Ephemeral,
 		DisableTools:      cfg.DisableTools,
 		ReadOnly:          cfg.ReadOnly,
 		NoFileEdits:       cfg.NoFileEdits,
@@ -1559,6 +1564,7 @@ func (d *Driver) initialize(
 	}
 	conv.spawnedSubagents = d.cfg.SpawnedSubagents
 	conv.announcedSubagents = d.cfg.AnnouncedSubagents
+	conv.reportsWorkState = d.cfg.ReportsWorkState
 	if conv.announcedSubagents != nil && proc.acpState != nil && proc.acpState.KeepsClientState {
 		conv.rememberAnnouncedSubagents(func(ctx context.Context, params any) error {
 			return conv.conn.NotifyExtension(ctx, persistenthost.ACPClientStateMethod, params)
@@ -1782,6 +1788,7 @@ func (d *Driver) connectProcess(
 		browserCapability: browserCapability,
 		initialLaunch:     initialLaunch,
 		acpState:          transport.ACPState,
+		startedAt:         transport.StartedAt,
 	}
 	proc.stop = persistentStop(gate, transport.Stdin)
 	if d.cfg.QuickStop {
@@ -2321,9 +2328,11 @@ func toleratedStartStageError(stage string, err error) bool {
 }
 
 // recordACPFailure counts an ACP failure for alerting. Signed-out agents,
-// usage limits and cancelled requests are expected and stay out.
+// usage limits, cancelled requests and a reconnect that finds no running host
+// are expected and stay out.
 func recordACPFailure(harness domain.AgentHarness, stage string, err error) {
 	if err == nil || isACPAuthRequired(err) || isACPRequestCancelled(err) ||
+		errors.Is(err, ports.ErrChatHostNotRunning) ||
 		errors.Is(err, ports.ErrChatAuthRequired) || errors.Is(err, ports.ErrAgentAuthRequired) ||
 		errors.Is(err, ports.ErrChatUsageLimited) || isACPUsageLimit(err) ||
 		domain.ParseConversationUsageLimit(err.Error(), nil) != nil {

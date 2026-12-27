@@ -1302,6 +1302,9 @@ type taskObservation struct {
 	// turnID is the turn the status describes (after retries), empty for a
 	// terminal session or before the turn exists.
 	turnID string
+	// runningTurn is the turn running in the session, or "". It is not turnID
+	// when that one is queued behind it.
+	runningTurn string
 	// turns are every turn the task owns, report deliveries included.
 	turns []string
 	// ownFix: the evaluation itself named the recovery (for example a
@@ -1514,7 +1517,7 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	}
 	// An orchestrator task is only as finished as the workers its turn started.
 	if id.turn != "" && (len(eval.spawned) > 0 || eval.queue != taskQueue{}) && (res.Status == taskStatusRunning || res.Status == taskStatusDone) {
-		res = c.foldTaskWorkers(ctx, res, eval.spawned, eval.spawnedNow, eval.queue)
+		res = c.foldTaskWorkers(ctx, sess.ProjectID, res, eval.spawned, eval.spawnedNow, eval.queue)
 	}
 	if res.Status == taskStatusDone && pending != "" {
 		res.Status, res.Reason = taskStatusRunning, pending
@@ -1548,7 +1551,7 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	}
 	res.phase = eval.phase
 	res.reply = reply
-	return taskObservation{result: res, harness: sess.Harness, turnID: eval.turnID, turns: eval.turns, phase: eval.phase, ownFix: eval.fix != "", unsupported: unsupported}
+	return taskObservation{result: res, harness: sess.Harness, turnID: eval.turnID, runningTurn: conv.runningTurn(), turns: eval.turns, phase: eval.phase, ownFix: eval.fix != "", unsupported: unsupported}
 }
 
 type taskReport struct {
@@ -1587,7 +1590,7 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 		if !got.RecordsDeliveredTurn {
 			return eval, "", "", false, nil
 		}
-		reports = got.Reports
+		reports = slices.Concat(got.Reports, c.deletedReports(ctx, conv, eval.spawned, got.Reports))
 		for _, r := range reports {
 			if r.DeliveryState != "acknowledged" || r.DeliveredTurnID == "" {
 				continue
@@ -1764,8 +1767,9 @@ type taskStoppedWorker struct {
 }
 
 // readTaskWorkers reads each worker at its latest turn. Failures of workers
-// from superseded attempts are left out.
-func (c *commandContext) readTaskWorkers(ctx context.Context, workers, current []string) taskWorkerPass {
+// from superseded attempts are left out. A deleted worker counts as the goal's
+// record last read it.
+func (c *commandContext) readTaskWorkers(ctx context.Context, project string, workers, current []string) taskWorkerPass {
 	var pass taskWorkerPass
 	for _, worker := range workers {
 		obs := c.observeTask(ctx, taskID{session: worker, latest: true})
@@ -1775,10 +1779,25 @@ func (c *commandContext) readTaskWorkers(ctx context.Context, workers, current [
 			return pass
 		}
 		if obs.readFailed {
+			if kept, ok := c.deletedWorker(ctx, project, worker, w.cause); ok {
+				obs, w = taskObservation{}, kept
+			}
+		}
+		if obs.readFailed {
 			// An unread worker may still be working, whichever attempt started
 			// it, so the task cannot be reported done or failed from it.
 			pass.active = append(pass.active, fmt.Sprintf("%s (could not be read: %s)", worker, w.Reason))
 			continue
+		}
+		if w.Status == taskStatusRunning || w.Status == taskStatusQueued {
+			asking, err := c.asksInTurn(ctx, worker, obs.runningTurn)
+			if err != nil {
+				pass.active = append(pass.active, fmt.Sprintf("%s (could not be read: %s)", worker, err))
+				continue
+			}
+			if asking {
+				w.Status = taskStatusNeedsInput
+			}
 		}
 		switch w.Status {
 		case taskStatusNeedsInput:
@@ -1804,25 +1823,36 @@ func (c *commandContext) readTaskWorkers(ctx context.Context, workers, current [
 	return pass
 }
 
+// asksInTurn reports a request that no turn holds, as an ask_user question is,
+// open in a session and asked while turn, now running there, was its latest. One
+// left open by an earlier turn is not what this turn waits for.
+func (c *commandContext) asksInTurn(ctx context.Context, session, turn string) (bool, error) {
+	if c.turnless == nil || turn == "" {
+		return false, nil
+	}
+	work, err := c.turnless(ctx, []string{session})
+	return slices.ContainsFunc(work.Waiting, func(request domain.OpenRequest) bool { return request.AskedIn == turn }), err
+}
+
 // foldTaskWorkers combines the orchestrator turn's status with the workers its
 // turn (and earlier attempts of it) started. Each worker is read at its
 // running (otherwise latest) turn, so follow-up work the orchestrator sends it,
-// and an approval pending on that work, count. The task needs input if any
-// worker does, and is done only once the turn and every worker have finished,
-// as seen by two consecutive passes: a worker read as done early in the first
-// pass may have been sent follow-up work since. A failed worker fails the task
+// and an approval or question pending on that work, count. The task needs input
+// if any worker does, and is done only once the turn and every worker have
+// finished, as seen by two consecutive passes: a worker read as done early in the
+// first pass may have been sent follow-up work since. A failed worker fails the task
 // once the orchestrator's turn is over, but only a worker of the current
 // attempt: a retry that succeeded supersedes an earlier attempt's failures.
 // Workers that existed before the task started are not tracked, since nothing
 // records which of them the orchestrator messaged for it. A queued task with no
 // worker yet counts as one still working.
-func (c *commandContext) foldTaskWorkers(ctx context.Context, res taskResult, workers, current []string, queue taskQueue) taskResult {
-	pass := c.readTaskWorkers(ctx, workers, current)
+func (c *commandContext) foldTaskWorkers(ctx context.Context, project string, res taskResult, workers, current []string, queue taskQueue) taskResult {
+	pass := c.readTaskWorkers(ctx, project, workers, current)
 	turnDone := res.Status == taskStatusDone
 	if turnDone && queue == (taskQueue{}) && pass.refusal == nil && len(pass.needs) == 0 && len(pass.failed) == 0 && len(pass.active) == 0 {
 		// Everything looked finished: confirm with a second pass, judged by
 		// the same rules (needs input, current-attempt failure, still working).
-		pass = c.readTaskWorkers(ctx, workers, current)
+		pass = c.readTaskWorkers(ctx, project, workers, current)
 	}
 	if pass.failReason == "" {
 		pass.failReason = queue.failure
@@ -2051,13 +2081,18 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 	var spawned, spawnedNow []string
 	// What a turn started before a goal was sent into it is an earlier goal's.
 	for _, act := range conv.Activities {
-		if act.TurnID == sentNow.TurnID && act.Sequence < sentNow.Sequence {
+		if act.ActivityKind != "ao_action" || detailString(act.Detail, "action") != "session.spawned" {
 			continue
 		}
-		if chain[act.TurnID] && act.ActivityKind == "ao_action" && detailString(act.Detail, "action") == "session.spawned" {
+		// A start made with no turn running names the turn it counts for.
+		startedIn := cmp.Or(act.TurnID, detailString(act.Detail, "originTurnId"))
+		if startedIn == sentNow.TurnID && act.Sequence < sentNow.Sequence {
+			continue
+		}
+		if chain[startedIn] {
 			if target := detailString(act.Detail, "targetSessionId"); target != "" && target != sess.ID && !slices.Contains(spawned, target) {
 				spawned = append(spawned, target)
-				if slices.Contains(current, act.TurnID) {
+				if slices.Contains(current, startedIn) {
 					spawnedNow = append(spawnedNow, target)
 				}
 			}
@@ -2115,6 +2150,19 @@ func (conv *taskConversation) currentTurn(turns []int) int {
 		}
 	}
 	return best
+}
+
+// runningTurn returns the turn running in the chat, or "".
+func (conv *taskConversation) runningTurn() string {
+	if conv == nil {
+		return ""
+	}
+	for i := len(conv.Turns) - 1; i >= 0; i-- {
+		if conv.Turns[i].State == "running" {
+			return conv.Turns[i].ID
+		}
+	}
+	return ""
 }
 
 // evaluateTerminalTask reads a terminal (TUI) session, which has no chat

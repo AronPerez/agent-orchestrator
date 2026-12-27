@@ -90,6 +90,20 @@ describe("Swarm updates", () => {
 		expect(unknown!.textContent).toBe(`OrchestratorSize filterA kind from a newer service.${clock(4)}`);
 	});
 
+	it("draws a sent message without its sender's tag, as the chat does, here and in Replay", async () => {
+		const between = { from: { sessionId: "w1", name: "Size filter" }, to: { sessionId: "w2", name: "Keyboard review" } };
+		service.write(feedEntry(1, { ...between, text: "[from w9] Not the sender's tag." }), feedEntry(2, { ...between, text: "[from w1] Please number the steps" }));
+		panel();
+		await openTab("Updates");
+		await waitFor(() => expect(lines()).toHaveLength(2));
+		expect(lines()[0]).toHaveTextContent("[from w9] Not the sender's tag.");
+		expect(lines()[1]).toHaveTextContent("Please number the steps");
+		expect(lines()[1]).not.toHaveTextContent("[from w1]");
+
+		await openTab("Replay");
+		expect(await screen.findByText("Please number the steps")).toBeInTheDocument();
+	});
+
 	it("ends a finished swarm with its result, which opens it", async () => {
 		const onViewResult = vi.fn();
 		service.write(feedEntry(1));

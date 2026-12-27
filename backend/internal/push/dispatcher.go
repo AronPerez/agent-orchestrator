@@ -219,6 +219,10 @@ func (d *Dispatcher) dispatch(ctx context.Context, rec domain.NotificationRecord
 		if dev.Token == "" {
 			continue
 		}
+		// The phone muted this machine or this kind in its own settings.
+		if !dev.Wants(rec.Type.Kind()) {
+			continue
+		}
 		msg := messageFor(rec, says, dev, d.hostID)
 		if rec.Type.TargetsDecision() {
 			msg = decisionMessageFor(rec, dev.Token, d.hostID, owner)

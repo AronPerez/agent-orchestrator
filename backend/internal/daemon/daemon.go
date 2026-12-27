@@ -115,6 +115,7 @@ import (
 	prwatchsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/prwatch"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/sessionfolder"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/sessionimport"
 	settingssvc "github.com/aoagents/agent-orchestrator/backend/internal/service/settings"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/shellagent"
@@ -340,6 +341,13 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	steps.done(stepLockWait)
 	openLogFile(cfg.DataDir)
 	defer func() { _ = dataDirLock.Release() }()
+
+	// Only the exclusive daemon can reclaim profiles left by an interrupted helper.
+	if dataDirLock != nil {
+		if err := os.RemoveAll(sessionmanager.BackgroundTaskRoot(cfg.DataDir)); err != nil {
+			log.Warn("remove abandoned background task workspaces", "err", err)
+		}
+	}
 
 	// Open the durable store and bring up the CDC substrate: DB triggers capture
 	// changes into change_log, the poller tails it, and the broadcaster fans
@@ -1263,6 +1271,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		Verifier:                  systeminstall.NewVerifier(agents, hostCommands),
 		Sessions:                  store,
 		Reviewers:                 store,
+		ReviewerRuntime:           runtimeAdapter,
 		DisableUpdateChecks:       !cfg.HarnessUpdateChecks,
 		DisableUpdateWhileRunning: !cfg.UpdateWhileRunning,
 		UpdateWhenIdle:            cfg.UpdateWhenIdle,
@@ -1820,9 +1829,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	if usageHookQueue != nil {
 		usageHooks = usageHookQueue
 	}
-	deviceSvc := newDeviceService(cfg.DataDir, sessionSvc, log)
-	// Devices are a Developer mode preview: the desktop turns them on through
-	// PUT /devices/availability, and only then do new sessions hear of them.
+	deviceSvc := newDeviceService(cfg.DataDir, sessionSvc, store, log)
 	sessMgr.SetDevicesOffered(deviceSvc.Offered)
 	swarmReads := &swarmReader{read: taskStatus, staffing: decisionSvc.StaffingCalls}
 	// A chat not attached again after a start cannot list its background tasks.
@@ -1860,6 +1867,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		Reports:            reportSvc,
 		FollowUps:          followUpSvc,
 		Routines:           orchestratorevent.NewRoutineStatuses(store, nil, nil),
+		SessionFolders:     sessionfolder.New(store),
 		NotificationStream: notificationHub,
 		Push:               pushRegistry,
 		Webhook:            webhooks,
@@ -2094,6 +2102,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	runErr := srv.RunWithReady(ctx, func() {
 		steps.done(stepListen)
 		emitStartupSteps(telemetrySink, daemonReadyEvent, steps, daemonReadyTotal)
+		deviceSvc.Start()
 		// Agent-readiness warming is advisory and idempotent, and request paths
 		// lazily Ensure on demand. Kick it here, after the listener is live, so its
 		// bounded subprocess probes no longer contend with the synchronous
@@ -2562,6 +2571,16 @@ func (d reportSemanticDelivery) Submit(ctx context.Context, id domain.SessionID,
 	return turnID, err
 }
 
+// MessagesHeld implements reportsvc.HeldMessages.
+func (d reportSemanticDelivery) MessagesHeld(ctx context.Context, id domain.SessionID, deliveryID string) (held, inChat bool, err error) {
+	if d.chat == nil {
+		return false, false, nil
+	}
+	return d.chat.MessagesHeld(ctx, id, deliveryID)
+}
+
+var _ reportsvc.HeldMessages = reportSemanticDelivery{}
+
 func (d reportSemanticDelivery) Interrupt(ctx context.Context, id domain.SessionID) error {
 	if d.store == nil {
 		return reportsvc.ErrReportDeliveryModeUnsupported
@@ -2864,6 +2883,9 @@ func newAgentAccounts(cfg config.Config, store *sqlite.Store, codexHome string, 
 		},
 		&agentaccount.Codex{Binary: codexagent.New().ResolveBinary, Accounts: codexAccounts, DeviceHome: codexHome},
 		&agentaccount.Agy{Binary: agyagent.New().ResolveBinary, DeviceHome: geminiHome},
+		&agentaccount.Opencode{Binary: func(ctx context.Context) (string, error) {
+			return opencode.ResolveBinaryForMajor(ctx, 2)
+		}},
 	}
 	accounts := agentaccounts.New(store, providers, filepath.Join(cfg.StateDir, "agent-accounts"), nil, log)
 	// A harness on a custom endpoint sends its key, not an account's sign-in.

@@ -11,7 +11,8 @@ import { isCloudAttachmentReference } from "./cloud-attachment-reference";
  * synchronous localStorage write survives Chat surface teardown, renderer
  * reload, and a supported app restart without putting daemon state in the UI.
  * Attachment bytes are deliberately absent: a descriptor is written only after
- * the daemon has durably staged those bytes in the session worktree.
+ * the daemon has durably staged those bytes in the session worktree, or, for a
+ * file New task holds, with their own copy in lib/held-files.
  */
 
 export const CHAT_DRAFT_SCHEMA_VERSION = 3 as const;
@@ -35,6 +36,10 @@ export function newChatDraftScope(hostId?: string): ChatDraftScope {
 	return { sessionId: id, incarnation: id };
 }
 
+export function isNewChatDraftScope(scope: ChatDraftScope | undefined): scope is ChatDraftScope {
+	return Boolean(scope?.sessionId.startsWith("new-chat:"));
+}
+
 type ChatDraftScopeLease = {
 	schemaVersion: typeof CHAT_DRAFT_SCOPE_SCHEMA_VERSION;
 	sessionId: string;
@@ -53,6 +58,7 @@ export type ChatDraftScopeInspection =
 
 export interface ChatDraftAttachment {
 	id: string;
+	/** Empty for a file New task holds until a workspace exists (lib/held-files). */
 	path: string;
 	name: string;
 	mimeType: string;
@@ -77,6 +83,8 @@ export interface ChatDraftQueuedEdit {
 	revision: string;
 	turnId: string;
 	text: string;
+	/** What the chat hides at the end of the message, saved with the edit but never shown. */
+	hidden?: string;
 	/** Daemon message revision, held fixed across retries of this edit. */
 	expectedRevision?: number;
 	attachments?: ChatDraftRetainedAttachment[];
@@ -933,6 +941,7 @@ function isChatSessionDraft(value: unknown, scope: ChatDraftScope): value is Cha
 			typeof draft.queuedEdit.revision === "string" && draft.queuedEdit.revision.length > 0 &&
 			typeof draft.queuedEdit.turnId === "string" && draft.queuedEdit.turnId.length > 0 &&
 			typeof draft.queuedEdit.text === "string" &&
+			(draft.queuedEdit.hidden === undefined || typeof draft.queuedEdit.hidden === "string") &&
 			(draft.queuedEdit.nativeImages === undefined || typeof draft.queuedEdit.nativeImages === "boolean") &&
 			(draft.queuedEdit.clientMessageId === undefined || typeof draft.queuedEdit.clientMessageId === "string") &&
 			(draft.queuedEdit.ownerId === undefined || typeof draft.queuedEdit.ownerId === "string") &&

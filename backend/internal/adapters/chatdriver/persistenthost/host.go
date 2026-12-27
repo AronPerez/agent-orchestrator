@@ -210,7 +210,10 @@ type Transport struct {
 	ActiveTurn        bool
 	ActiveTurnThreads []string
 	HasDetachedReplay bool
-	ACPState          *ACPState
+	// StartedAt is when the host started its provider process, or took on this
+	// session if it serves several.
+	StartedAt time.Time
+	ACPState  *ACPState
 }
 
 type hello struct {
@@ -645,6 +648,7 @@ func attachSession(ctx context.Context, d Descriptor, reconnected bool, newSessi
 		NextRequestID: response.NextRequestID, AOMCPURL: response.AOMCPURL,
 		ActiveTurn: response.ActiveTurn, ActiveTurnThreads: response.ActiveTurnThreads,
 		HasDetachedReplay: response.HasDetachedReplay,
+		StartedAt:         d.StartedAt,
 		ACPState:          response.ACPState,
 	}, nil
 }
@@ -661,12 +665,12 @@ func bindConnToContext(ctx context.Context, conn net.Conn) func(error) error {
 	}
 }
 
-// HostPID returns the live provider host pid recorded for sessionID, for
-// memory accounting of runtime-less Chat sessions. A missing descriptor or an
-// exited host reports false; nothing is ever started or stopped here.
+// HostPID returns the provider host pid recorded for sessionID, for memory
+// accounting of runtime-less Chat sessions. The host may have exited: the
+// caller looks the pid up in a process table, which leaves out dead ones.
 func HostPID(dataDir, sessionID string) (int, bool) {
 	d, err := readDescriptor(dataDir, sessionID)
-	if err != nil || d.PID <= 0 || !processalive.Alive(d.PID) {
+	if err != nil || d.PID <= 0 {
 		return 0, false
 	}
 	return d.PID, true

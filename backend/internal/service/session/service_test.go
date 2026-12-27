@@ -173,6 +173,10 @@ func (f *fakeStore) ListVisibleRunningTurnProviderIDs(_ context.Context, convers
 	return f.runningTurns[conversationID], nil
 }
 
+func (f *fakeStore) LastTurnStartedBy(context.Context, string, time.Time) (string, error) {
+	return "turn-before", nil
+}
+
 func (f *fakeStore) TurnByProviderID(_ context.Context, _ string, providerTurnID string) (domain.ConversationTurn, error) {
 	turn, ok := f.turnsByProviderID[providerTurnID]
 	if !ok {

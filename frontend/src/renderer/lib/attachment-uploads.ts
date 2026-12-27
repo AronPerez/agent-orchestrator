@@ -23,6 +23,20 @@ export type WireAttachment = { mimeType: string; data?: string; uploadId?: strin
 const UPLOAD_REUSE_MS = 12 * 60 * 60 * 1000;
 const uploads = new WeakMap<Blob, Map<string, { id: Promise<string>; at: number }>>();
 
+export type AttachmentUpload = { host: string; id: string; at: number };
+
+let keepUpload: ((file: Blob, upload: AttachmentUpload) => Promise<void>) | undefined;
+
+/** Called before an upload's id is used, so a saved copy of the file can keep it. */
+export function keepUploadsWith(keep: (file: Blob, upload: AttachmentUpload) => Promise<void>): void {
+	keepUpload = keep;
+}
+
+/** Lets a file read back after a reload reuse the upload made before it. */
+export function rememberUpload(file: Blob, { host, id, at }: AttachmentUpload): void {
+	uploads.set(file, new Map([[host, { id: Promise.resolve(id), at }]]));
+}
+
 function uploadBase(hostId?: HostId): string {
 	if (hostId && hostId !== LOCAL_HOST) {
 		const base = baseUrlForHost(hostId);
@@ -56,8 +70,13 @@ export function uploadAttachmentFile(file: Blob, hostId?: HostId, signal?: Abort
 		byHost = new Map();
 		uploads.set(file, byHost);
 	}
+	const kept = async ({ id, at }: { id: Promise<string>; at: number }) => {
+		const uploadId = await id;
+		await keepUpload?.(file, { host, id: uploadId, at });
+		return uploadId;
+	};
 	const cached = byHost.get(host);
-	if (cached && Date.now() - cached.at < UPLOAD_REUSE_MS) return cached.id;
+	if (cached && Date.now() - cached.at < UPLOAD_REUSE_MS) return kept(cached);
 	const id = postUpload(file, hostId, signal);
 	const entry = { id, at: Date.now() };
 	byHost.set(host, entry);
@@ -65,7 +84,7 @@ export function uploadAttachmentFile(file: Blob, hostId?: HostId, signal?: Abort
 	id.catch(() => {
 		if (byHost.get(host) === entry) byHost.delete(host);
 	});
-	return id;
+	return kept(entry);
 }
 
 /** Turn outgoing attachments into request entries, uploading the ones too large to inline. */

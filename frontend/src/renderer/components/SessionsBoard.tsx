@@ -67,6 +67,7 @@ import { useProjectOrchestratorAction } from "../hooks/useProjectOrchestratorAct
 import { openRemoteOrchestrator } from "../lib/remote-orchestrator";
 import { labelForHost } from "../lib/host-clients";
 import { HostOfflineStatus } from "./HostOfflineStatus";
+import { useRemoteHostAnsweredAt } from "../lib/remote-chat-cache";
 import { offlineReason } from "../lib/remote-host-offline";
 import { cn } from "../lib/utils";
 import { useConnectedHosts } from "../hooks/useHostConnection";
@@ -92,6 +93,10 @@ import { projectOverlapForSession, projectOverlapScanState, useProjectOverlaps }
 /** Focus here keeps Cmd/Ctrl+F for itself (its own find, or plain text editing). */
 const BOARD_FIND_YIELDS_TO = "[role='dialog'], input, textarea, [contenteditable='true'], [role='textbox'], .xterm, .terminal-surface, .monaco-editor, .cm-editor, iframe, webview, [data-chat-find-scope], [data-chat-find-surface]";
 
+/** The session opened from a board, per history entry; null when the mouse opened it, so no card lights up on return. */
+const openedSessions = new Map<string, string | null>();
+const historyEntryKey = (): string => window.history.state?.__TSR_key ?? "";
+
 type SessionsBoardProps = {
 	/** When set, the board shows only this project's sessions. */
 	projectId?: string;
@@ -112,13 +117,13 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	const [savedReturn, forgetReturn] = useFleetReturn();
 	const returnTo = savedReturn?.scope && refKey({ host: savedReturn.scope.machineId, id: savedReturn.scope.projectId }) === scopeKey ? savedReturn : undefined;
 	const [view, setView] = useState<"board" | "fleet">(returnTo ? "fleet" : "board");
-	const boardRef = useRef<HTMLDivElement>(null);
 	// Lanes follow the daemon's delivery order: building -> validating ->
 	// in review -> ready. The middle two are one review-feedback loop, split by
 	// whose turn it is.
 	const columns: KanbanColumnView[] = boardKanbanColumnOrder.map((column) => getKanbanColumnView(column, t));
 	const localWorkspaceQuery = useWorkspaceQuery();
 	const remoteProjectQuery = useRemoteProjectQuery(hostId ?? "", projectId ?? "");
+	const hostAnsweredAt = useRemoteHostAnsweredAt(hostId ?? "");
 	const all = localWorkspaceQuery.data ?? [];
 	const workspaces = hostId
 		? remoteProjectQuery.data ? [remoteProjectQuery.data] : []
@@ -265,6 +270,18 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	// the whole board at once instead of one render with the old query.
 	const deferredQuery = useDeferredValue(searchQuery);
 	const deferredSearchQuery = searchQuery === "" ? "" : deferredQuery;
+	const boardRef = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		const sessionId = openedSessions.get(historyEntryKey());
+		if (sessionId === undefined) return;
+		const frame = requestAnimationFrame(() => {
+			if (document.activeElement !== document.body) return;
+			const board = boardRef.current;
+			const card = sessionId === null ? null : board?.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(sessionId)}"] > button`);
+			(card ?? board?.querySelector("h1"))?.focus();
+		});
+		return () => cancelAnimationFrame(frame);
+	}, [scopeKey]);
 	const searchInputRef = useRef<HTMLInputElement>(null);
 	const { narrow, menuButtonRef, leavesFromMenu, searchShown, searchLayout, openSearch, searchEvents } = useNarrowBoardSearch(searchQuery, searchInputRef);
 	const searching = boardSearchTokens(deferredSearchQuery).length > 0;
@@ -371,6 +388,8 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	const activeScopeRef = useRef(scopeKey);
 	activeScopeRef.current = scopeKey;
 	const openSession = useCallback((session: WorkspaceSession) => {
+		const card = document.activeElement?.closest<HTMLElement>("[data-session-id]");
+		openedSessions.set(historyEntryKey(), card?.dataset.sessionId === session.id ? session.id : null);
 		if (session.kind === "worker") recordManualWorkerOpen(session.id, hostId);
 		void navigate(sessionNavigateTarget(session.workspaceId, session.id, hostId));
 	}, [navigate, hostId]);
@@ -453,7 +472,7 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	const menuActions = projectId && !guest && (!hostId || connected) ? projectActions : undefined;
 	const emptyProjectFeedback = showProjectEmpty && !queueNeedsLane;
 	const projectControls = <ProjectBoardActions actions={projectActions} placement="header" quiet={narrow ? emptyProjectFeedback : showProjectEmpty} cloud={workspace?.kind === CLOUD_PROJECT_KIND} feedbackOnly={narrow} />;
-	const offlineStatus = <HostOfflineStatus host={savedHost} hostId={hostId} label={hostLabel ?? ""} updatedAt={workspace ? remoteProjectQuery.dataUpdatedAt : undefined} wrap={narrow} />;
+	const offlineStatus = <HostOfflineStatus host={savedHost} hostId={hostId} label={hostLabel ?? ""} updatedAt={workspace ? hostAnsweredAt : undefined} wrap={narrow} />;
 	const showProjectControls = projectId && (!hostId || connected);
 	const message = narrow && (hostOffline ? offlineStatus : showProjectControls && !guest && !emptyProjectFeedback && projectActions.spawnError ? projectControls : null);
 	const actions = showProjectControls ? (

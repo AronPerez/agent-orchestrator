@@ -8,6 +8,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
@@ -131,6 +132,15 @@ func TestReportSemanticDeliveryMarksAComposerDraftAsBusy(t *testing.T) {
 	sessions.sendErr = sessionmanager.ErrTerminated
 	if _, err := delivery.Submit(context.Background(), "ao-1", "report context", "report-batch:abc123"); errors.Is(err, reportsvc.ErrOrchestratorBusy) {
 		t.Fatalf("Submit error = %v, want other failures left as they are", err)
+	}
+}
+
+// The coordinator keeps reports waiting on this refusal, without an expiry.
+func TestReportSemanticDeliveryPassesOnThatMessagesAreHeld(t *testing.T) {
+	sessions := &reportDeliverySession{sendErr: fmt.Errorf("send ao-1: %w", ports.ErrMessagesHeld)}
+	_, err := reportSemanticDelivery{sessions: sessions}.Submit(context.Background(), "ao-1", "report context", "report-batch:abc123")
+	if !errors.Is(err, ports.ErrMessagesHeld) || errors.Is(err, reportsvc.ErrOrchestratorBusy) {
+		t.Fatalf("Submit error = %v, want ErrMessagesHeld alone", err)
 	}
 }
 

@@ -1091,6 +1091,13 @@ func TestARetryOfAWorkerTheRecordDoesNotListYetReopensIt(t *testing.T) {
 			w.spawned(boss, "report-again", late)
 			w.settle("report-again", domain.TurnStateCompleted)
 		}},
+		{name: "started with no turn running after the goal's", start: func(w *world, boss, _, late domain.SessionID) {
+			item := "ao-action:session.spawned:" + string(late)
+			w.must(w.store.UpsertActivity(w.ctx, w.convs[boss], "", domain.ConversationActivity{
+				ID: item, ProviderItemID: item, Kind: domain.ActivityKindAOAction, Status: domain.ActivityStatusCompleted,
+				Summary: "Spawned an agent", Detail: []byte(`{"action":"session.spawned","originTurnId":"goal","targetSessionId":"` + string(late) + `"}`),
+			}, w.tick()))
+		}},
 		{name: "queued by the goal", start: func(w *world, _, _, late domain.SessionID) {
 			w.queued("goal", late)
 		}},

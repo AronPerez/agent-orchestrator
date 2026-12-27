@@ -67,6 +67,7 @@ type interruptAttempt struct {
 }
 
 type parkedPermission struct {
+	toolID  string // the tool call it asks to run, if it names one
 	options map[string]json.RawMessage
 	result  chan string
 	ready   chan struct{}
@@ -387,6 +388,11 @@ type conversation struct {
 	// own running and idle states, so its idle, not quiet, ends a cycle.
 	cycle                *providerCycle
 	providerReportsState bool
+	// allowedTools is the item ids of tools the user allowed outside a turn that
+	// the agent has not reported since. Such a tool can be running.
+	allowedTools map[string]bool
+	// reportsWorkState: see Config.ReportsWorkState.
+	reportsWorkState bool
 	// cycleStateMu orders a cycle's active and idle reports: it is held, before
 	// mu, from opening a cycle through reporting it active, and from ending one
 	// through reporting it idle, so a cycle that opens as another ends cannot
@@ -489,6 +495,7 @@ var _ ports.ChatProviderTerminator = (*conversation)(nil)
 var _ ports.ChatProviderHibernator = (*conversation)(nil)
 var _ ports.ChatLiveReconnector = (*conversation)(nil)
 var _ ports.ChatLiveReconnectActivator = (*conversation)(nil)
+var _ ports.ChatTurnlessWorkAdopter = (*conversation)(nil)
 var _ ports.ChatProviderEventAcknowledger = (*conversation)(nil)
 var _ ports.ChatEndpointRefresher = (*conversation)(nil)
 var _ ports.ChatCompactor = (*conversation)(nil)
@@ -2514,6 +2521,7 @@ func (c *conversation) ResolveRequest(
 	}
 	command.EventID = eventID
 
+	c.noteToolDecision(request, decision.ID)
 	c.emit(persistentInteractionEvent(command))
 	request.result <- decision.ID
 	return nil
@@ -2636,6 +2644,38 @@ func (c *conversation) stopLostProvider() error {
 		return c.proc.terminate()
 	}
 	return nil
+}
+
+// CloseDrained is Close for a persistent provider, reading first what its host
+// already sent: the host does not send that again. The host ends the connection
+// once it sees that this side sends no more.
+func (c *conversation) CloseDrained(ctx context.Context) error {
+	if ctx.Err() == nil && c.finishSending() {
+		select {
+		case <-c.conn.Done():
+		case <-ctx.Done():
+		}
+	}
+	return c.Close()
+}
+
+// finishSending closes only the sending side of the host connection. It reports
+// false, with nothing changed, when the connection cannot do that.
+func (c *conversation) finishSending() bool {
+	sender, ok := c.proc.stdin.(interface{ CloseWrite() error })
+	if !ok || c.proc.terminate == nil || !c.proc.gate.isOpen() {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Under mu, so that a request which finds the conversation closed can no
+	// longer send the agent the refusal it answers with: the host keeps the
+	// request for the next controller.
+	if c.closed || sender.CloseWrite() != nil {
+		return false
+	}
+	c.closed, c.detaching = true, true
+	return true
 }
 
 func (c *conversation) closeProvider(terminate, closeSession bool) error {

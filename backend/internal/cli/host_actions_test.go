@@ -990,13 +990,14 @@ func setAccountSenderEnv(t *testing.T, env map[string]string) {
 func TestSendToAnAccountMachineSaysWhoWrote(t *testing.T) {
 	session := map[string]string{"AO_SESSION_ID": "repo-2"}
 	terminalTab := map[string]string{"AO_SESSION_ID": "repo-2", "AO_SHELL_TERMINAL": "1"}
-	fromSession := map[string]any{"message": "[via repo-2 on laptop] continue", "senderName": "repo-2 on laptop", "automationAuthored": true}
+	senderHost := map[string]any{"hostId": testLocalHostID, "sessionId": "repo-2"}
+	fromSession := map[string]any{"message": "[via repo-2 on laptop] continue", "senderName": "repo-2 on laptop", "senderHost": senderHost, "automationAuthored": true}
 	fromPerson := map[string]any{"message": "[via ao send on laptop] continue", "senderName": "ao send on laptop", "userAuthored": true}
-	bareCommand := map[string]any{"message": "/compact", "senderName": "repo-2 on laptop", "userAuthored": true}
+	bareCommand := map[string]any{"message": "/compact", "senderName": "repo-2 on laptop", "senderHost": senderHost, "userAuthored": true}
 	steer := []string{"--steer", "--client-message-id", "fix-1"}
 	path := "/tmp/run.log has the failure"
 	labelled := func(message string) map[string]any {
-		return map[string]any{"message": "[via repo-2 on laptop] " + message, "senderName": "repo-2 on laptop", "automationAuthored": true}
+		return map[string]any{"message": "[via repo-2 on laptop] " + message, "senderName": "repo-2 on laptop", "senderHost": senderHost, "automationAuthored": true}
 	}
 	for _, tc := range []struct {
 		name           string
@@ -1008,24 +1009,24 @@ func TestSendToAnAccountMachineSaysWhoWrote(t *testing.T) {
 	}{
 		{name: "session", env: session, args: []string{"--message", "continue"}, want: fromSession},
 		{name: "session steering", env: session, args: append([]string{"--message", "continue"}, steer...), want: map[string]any{
-			"text": "[via repo-2 on laptop] continue", "senderName": "repo-2 on laptop", "clientMessageId": "fix-1", "automationAuthored": true,
+			"text": "[via repo-2 on laptop] continue", "senderName": "repo-2 on laptop", "senderHost": senderHost, "clientMessageId": "fix-1", "automationAuthored": true,
 		}},
 		{name: "person", args: []string{"--message", "continue"}, want: fromPerson},
 		{name: "person in a session's terminal tab", env: terminalTab, args: []string{"--message", "continue"}, want: fromPerson},
 		{name: "person, older machine", args: []string{"--message", "continue"}, older: true, want: fromPerson},
 		{name: "session command", env: session, args: []string{"--message", "/compact"}, want: bareCommand},
 		{name: "session command with a path argument", env: session, args: []string{"--message", "/review docs/a.md"}, want: map[string]any{
-			"message": "/review docs/a.md", "senderName": "repo-2 on laptop", "userAuthored": true,
+			"message": "/review docs/a.md", "senderName": "repo-2 on laptop", "senderHost": senderHost, "userAuthored": true,
 		}},
 		{name: "session file path", env: session, args: []string{"--message", path}, want: labelled(path)},
 		{name: "session file path steering", env: session, args: append([]string{"--message", path}, steer...), want: map[string]any{
-			"text": "[via repo-2 on laptop] " + path, "senderName": "repo-2 on laptop", "clientMessageId": "fix-1", "automationAuthored": true,
+			"text": "[via repo-2 on laptop] " + path, "senderName": "repo-2 on laptop", "senderHost": senderHost, "clientMessageId": "fix-1", "automationAuthored": true,
 		}},
 		{name: "session nested command", env: session, args: []string{"--message", "/git/commit"}, want: labelled("/git/commit")},
 		{name: "person file path", args: []string{"--message", path}, want: map[string]any{"message": path, "senderName": "ao send on laptop", "userAuthored": true}},
 		{name: "session command, older machine", env: session, args: []string{"--message", "/compact"}, older: true, want: bareCommand},
 		{name: "session recovery, older machine", env: session, args: append([]string{"--recover-only"}, steer...), older: true, want: map[string]any{
-			"text": "", "senderName": "repo-2 on laptop", "clientMessageId": "fix-1", "recoverOnly": true,
+			"text": "", "senderName": "repo-2 on laptop", "senderHost": senderHost, "clientMessageId": "fix-1", "recoverOnly": true,
 		}},
 		{name: "session, older machine", env: session, args: []string{"--message", "continue"}, older: true, refused: "automation-authored"},
 		{name: "session steering, older machine", env: session, args: append([]string{"--message", "continue"}, steer...), older: true, refused: "automation-authored"},

@@ -71,6 +71,7 @@ type spawnRequest struct {
 	IssueID             string `json:"issueId,omitempty"`
 	ParentHostID        string `json:"parentHostId,omitempty"`
 	ParentSessionID     string `json:"parentSessionId,omitempty"`
+	SenderSessionID     string `json:"senderSessionId,omitempty"`
 	TrackerProvider     string `json:"trackerProvider,omitempty"`
 	Kind                string `json:"kind,omitempty"`
 	Mode                string `json:"mode,omitempty"`
@@ -133,6 +134,9 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			}
 			if ctx.remote != nil && ctx.remote.hostID != "" && opts.claimPR != "" {
 				return usageError{fmt.Errorf("--claim-pr is not supported with --host")}
+			}
+			if opts.review && ctx.host != "" {
+				return usageError{fmt.Errorf("--host doesn't take --review")}
 			}
 			name := strings.TrimSpace(opts.name)
 			if name == "" {
@@ -263,7 +267,7 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				}
 			}
 
-			if !opts.skipAgentCheck && opts.harness != "" {
+			if !opts.skipAgentCheck && !ctx.dryRun && opts.harness != "" {
 				if err := ctx.preflightSpawnAgentAuth(cmd.Context(), cmd, opts.harness); err != nil {
 					return err
 				}
@@ -297,6 +301,7 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				IssueID:             opts.issue,
 				ParentHostID:        parentHostID,
 				ParentSessionID:     parentSessionID,
+				SenderSessionID:     ctx.fromSession,
 				TrackerProvider:     opts.trackerProvider,
 				Kind:                opts.kind,
 				Harness:             opts.harness,
@@ -319,6 +324,10 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			}
 			if opts.requestID != "" {
 				req.ClientRequestID = directRequestID(opts.project, opts.requestID)
+			}
+			// A session id names a session on this machine only.
+			if ctx.host != "" {
+				req.SenderSessionID = ""
 			}
 			var res spawnResult
 			if err := ctx.postSetupJSON(cmd.Context(), "sessions", req, &res); err != nil {
@@ -358,6 +367,14 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			var claim claimPRResponse
 			if opts.claimPR != "" {
 				if err := ctx.postJSON(cmd.Context(), "sessions/"+url.PathEscape(res.Session.ID)+"/pr/claim", claimPRRequest{PR: claimRef, AllowTakeover: !opts.noTakeover && !opts.review}, &claim); err != nil {
+					if ctx.host != "" && ctx.daemonHosted() {
+						noTakeover := ""
+						if opts.noTakeover {
+							noTakeover = " --no-takeover"
+						}
+						return fmt.Errorf("failed to claim PR %s: %w; worker %s keeps running on %s, maybe without it: claim it with `ao session claim-pr --host %s %s %s%s`, which is safe to repeat, since running this spawn again starts a second worker",
+							opts.claimPR, err, res.Session.ID, ctx.host, shellQuote(ctx.host), res.Session.ID, shellQuote(claimRef), noTakeover)
+					}
 					if killErr := ctx.rollbackSpawnedSession(cmd.Context(), res.Session.ID); killErr != nil {
 						return fmt.Errorf("failed to claim PR %s: %w; rollback of session %s failed: %w", opts.claimPR, err, res.Session.ID, killErr)
 					}
@@ -593,6 +610,9 @@ func (c *commandContext) resolveSpawnProject(ctx context.Context, explicit strin
 			return projectDetails{}, err
 		}
 		return project, nil
+	}
+	if c.host != "" {
+		return projectDetails{}, usageError{fmt.Errorf("--host needs --project: this folder names no project on that machine")}
 	}
 	project, ok, err := c.resolveProjectFromCWD(ctx)
 	if err != nil {

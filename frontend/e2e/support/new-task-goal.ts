@@ -6,7 +6,7 @@ const workerId = "goal-worker";
 const at = "2026-08-26T06:00:00Z";
 
 /** A New task page for one local project, with its chat session once a task starts. */
-export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, terminalRecovery, ordinaryReadiness, holdProject }: {
+export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, terminalRecovery, ordinaryReadiness, holdProject, swarm }: {
 	projectId?: string;
 	/** The first start gets no answer at all, so nobody knows whether it went through. */
 	loseFirstAnswer?: boolean;
@@ -16,6 +16,8 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	ordinaryReadiness?: { baseURL: string };
 	/** Keeps the project's read waiting until `releaseProject`, so a send has to wait for it. */
 	holdProject?: boolean;
+	/** The project takes a swarm; what its orchestrator is given is in `staged`. */
+	swarm?: boolean;
 } = {}) {
 	const blocked: string[] = [];
 	const pageErrors: string[] = [];
@@ -34,6 +36,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	await installFakeAgent(page, { projectId, projectName: projectId, workers: [] });
 	const requests: Record<string, unknown>[] = [];
 	const rawRequests: string[] = [];
+	const staged: unknown[] = [];
 	const uploads: { bytes: number; uploadId: string }[] = [];
 	let preparations = 0;
 	let preparationReads = 0;
@@ -57,10 +60,17 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 			preparationReads++;
 			return route.fulfill({ json: { paths: [], truncated: false } });
 		}
-		if (terminalRecovery && pathname === "/api/v1/attachment-uploads") {
+		if ((terminalRecovery || ordinaryReadiness) && pathname === "/api/v1/attachment-uploads") {
 			const uploadId = `goal-upload-${uploads.length + 1}`;
 			uploads.push({ bytes: route.request().postDataBuffer()?.length ?? 0, uploadId });
 			return route.fulfill({ json: { uploadId } });
+		}
+		if (swarm && pathname === "/api/v1/swarms") return route.fulfill({ json: { swarms: [] } });
+		if (swarm && pathname === "/api/v1/orchestrators") return route.fulfill({ json: { orchestrator: { id: `${projectId}-orchestrator` } } });
+		if (swarm && pathname === `/api/v1/sessions/${projectId}-orchestrator/attachments`) {
+			const { attachments } = route.request().postDataJSON() as { attachments: unknown[] };
+			staged.push(...attachments);
+			return route.fulfill({ json: { attachments: attachments.map((_, index) => ({ path: `.ao/attachments/goal-${index + 1}.txt` })) } });
 		}
 		if (pathname === "/api/v1/settings") return route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"] } });
 		if (pathname === "/api/v1/agents/chat/permission-modes") {
@@ -116,6 +126,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 		requests,
 		rawRequests,
 		uploads,
+		staged,
 		blocked,
 		pageErrors,
 		releasePreparation: async () => {

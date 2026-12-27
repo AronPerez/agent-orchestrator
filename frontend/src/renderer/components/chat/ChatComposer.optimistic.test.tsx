@@ -46,7 +46,7 @@ describe("steers AO Cloud records", () => {
 		const onSteer = vi.fn().mockResolvedValue({ status: "accepted", pending: true });
 		const ui = (outcomes: CloudSteerOutcomes, historyRead = false) => (
 			<TooltipProvider>
-				<ChatComposer draftSessionId={sessionId} onSend={vi.fn()} onSteer={onSteer} canSteer showSteerButton steerOutcomes={outcomes} steerHistoryRead={historyRead} {...more} />
+				<ChatComposer draftSessionId={sessionId} onSend={vi.fn()} onSteer={onSteer} canSteer steerOutcomes={outcomes} steerHistoryRead={historyRead} {...more} />
 			</TooltipProvider>
 		);
 		const view = render(ui(new Map()));
@@ -109,7 +109,7 @@ describe("steers AO Cloud records", () => {
 		const onSteer = vi.fn().mockResolvedValue({ status: "accepted", pending: true });
 		const onSend = vi.fn().mockResolvedValue(undefined);
 		const stage = vi.fn().mockResolvedValue([".ao/attachments/notes.txt"]);
-		const ui = (outcomes: CloudSteerOutcomes) => <TooltipProvider><ChatComposer draftSessionId={sessionId} onSend={onSend} onSteer={onSteer} onStageAttachments={stage} canSteer showSteerButton steerOutcomes={outcomes} /></TooltipProvider>;
+		const ui = (outcomes: CloudSteerOutcomes) => <TooltipProvider><ChatComposer draftSessionId={sessionId} onSend={onSend} onSteer={onSteer} onStageAttachments={stage} canSteer steerOutcomes={outcomes} /></TooltipProvider>;
 		const view = render(ui(new Map()));
 		const field = screen.getByLabelText("Message the agent");
 		fireEvent.paste(field, { clipboardData: { files: [new File(["x"], "notes.txt", { type: "text/plain" })], items: [], getData: () => "", setData: () => undefined } });
@@ -123,6 +123,34 @@ describe("steers AO Cloud records", () => {
 		fireEvent.keyDown(field, { key: "Enter" });
 		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
 		expect(onSend.mock.calls[0]![0]).toContain(".ao/attachments/notes.txt");
+	});
+
+	it("moves a steer refused beside newer words to the strip with its file, and sends that file once", async () => {
+		const sessionId = "cloud-steer-file-newer";
+		let refuse!: (outcome: { status: "not-accepted"; reason: string }) => void;
+		const onSteer = vi.fn(() => new Promise<{ status: "not-accepted"; reason: string }>((resolve) => { refuse = resolve; }));
+		const onSend = vi.fn().mockResolvedValue(undefined);
+		const stage = vi.fn().mockResolvedValue([".ao/attachments/notes.txt"]);
+		render(<TooltipProvider><ChatComposer draftSessionId={sessionId} onSend={onSend} onSteer={onSteer} onStageAttachments={stage} canSteer steerOutcomes={new Map()} /></TooltipProvider>);
+		const field = screen.getByLabelText("Message the agent");
+		fireEvent.paste(field, { clipboardData: { files: [new File(["x"], "notes.txt", { type: "text/plain" })], items: [], getData: () => "", setData: () => undefined } });
+		await screen.findByLabelText("Remove notes.txt");
+		await typeInLexicalEditor(field, "look");
+		fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+		await waitFor(() => expect(onSteer).toHaveBeenCalledOnce());
+		await waitFor(() => expect(field).toHaveAttribute("contenteditable", "true"));
+		await typeInLexicalEditor(field, "newer words");
+		await waitFor(() => expect(readChatSessionDraft(sessionId).composer.text).toBe("newer words"));
+		await act(async () => refuse({ status: "not-accepted", reason: "The turn ended." }));
+		expect(await screen.findByTestId("unsent-message-strip")).toHaveTextContent("look");
+		expect(screen.queryByLabelText("Remove notes.txt")).not.toBeInTheDocument();
+		fireEvent.keyDown(field, { key: "Enter" });
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		expect(onSend.mock.calls[0]![0]).toBe("newer words");
+		await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
+		await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+		expect(onSend.mock.calls[1]![0]).toContain(".ao/attachments/notes.txt");
 	});
 
 	it("returns a saved steer with no known outcome only once the history is read, without calling it refused", async () => {
@@ -544,6 +572,27 @@ describe("optimistic message delivery", () => {
 		await act(async () => pending.resolve());
 	});
 
+	it("hides held files during an in-memory send and keeps them for retry on failure", async () => {
+		const pending = pendingSend();
+		render(
+			<TooltipProvider>
+				<ChatComposer onSend={pending.onSend} holdAttachments />
+			</TooltipProvider>,
+		);
+		const field = screen.getByLabelText("Message the agent");
+		pasteImages(field, "held.png");
+		await screen.findByLabelText("Remove held.png");
+		await typeInLexicalEditor(field, "brief");
+		fireEvent.keyDown(field, { key: "Enter" });
+		await waitFor(() => expect(pending.onSend).toHaveBeenCalledOnce());
+		expect(field.textContent).toBe("");
+		expect(screen.queryByTestId("composer-attachments-and-annotations")).not.toBeInTheDocument();
+
+		await act(async () => pending.reject(new Error("Send failed")));
+		expect(await screen.findByLabelText("Remove held.png")).toBeInTheDocument();
+		expect(field).toHaveTextContent("brief");
+	});
+
 	it("sends nothing extra when Enter is pressed again on the cleared box during a send", async () => {
 		const sessionId = "optimistic-repeat-enter";
 		const pending = pendingSend();
@@ -751,6 +800,7 @@ describe("optimistic message delivery", () => {
 		});
 		await screen.findByLabelText("Remove original.png");
 		await startSend(pending.onSend, "inspect this image");
+		expect(screen.queryByTestId("composer-attachments-and-annotations")).not.toBeInTheDocument();
 		await typeInLexicalEditor(field, "write a README");
 
 		await act(async () => pending.reject(error));

@@ -25,7 +25,7 @@ func recordSwarm(ctx context.Context, q *gen.Queries, session domain.SessionID, 
 	}
 	params := gen.InsertSwarmRequestParams{
 		ID: "swarm-" + uuid.NewString(), ClientMessageID: msg.ClientMessageID, RecipientSessionID: session,
-		AskedBySessionID: msg.SenderSessionID, AskedByName: msg.SenderDisplayName, Goal: msg.Text, TurnID: turnID, RequestedAt: now,
+		AskedBySessionID: msg.SenderSessionID, AskedByName: msg.SenderDisplayName, Goal: domain.TypedText(msg.Text), TurnID: turnID, RequestedAt: now,
 	}
 	// Where it was asked is a person's to say, never a session's or a token's.
 	if domain.UserSentMessage(msg.Origin, msg.SenderSessionID, msg.AuthoredByUser) {
@@ -160,7 +160,7 @@ func swarmsFromRows(rows []gen.SwarmRequest) ([]domain.Swarm, error) {
 			AskedBySessionID:   domain.SessionID(row.AskedBySessionID), AskedByName: row.AskedByName,
 			StartedInSessionID: domain.SessionID(row.StartedInSessionID), StartedInName: row.StartedInName,
 			StartedFrom: row.StartedFrom,
-			Goal:        row.Goal, TurnID: row.TurnID, RequestedAt: row.RequestedAt, EndedAt: nullTimePtr(row.EndedAt),
+			Goal:        domain.TypedText(row.Goal), TurnID: row.TurnID, RequestedAt: row.RequestedAt, EndedAt: nullTimePtr(row.EndedAt),
 			State: domain.SwarmState(row.State), Reason: row.Reason, ReasonCode: domain.SwarmReasonCode(row.ReasonCode),
 			StoppedBySessionID: domain.SessionID(row.StoppedBySessionID), Result: row.Result,
 		}
@@ -301,14 +301,30 @@ func (s *Store) SwarmOpenRequests(ctx context.Context, conversationID string) ([
 	open := make([]domain.OpenRequest, len(asked))
 	for i, request := range asked {
 		open[i].RequestID = request.RequestID
-		var last time.Time
-		for _, turn := range turns {
-			if started := turn.StartedAt.Time; !started.After(request.CreatedAt) && !started.Before(last) {
-				open[i].AskedIn, last = turn.ID, started
-			}
-		}
+		open[i].AskedIn = lastStarted(turns, request.CreatedAt)
 	}
 	return open, nil
+}
+
+// LastTurnStartedBy returns the conversation's turn that last started by at, or
+// "". A turn rolled back since is not one.
+func (s *Store) LastTurnStartedBy(ctx context.Context, conversationID string, at time.Time) (string, error) {
+	turns, err := s.qr.SelectSwarmTurnStarts(ctx, conversationID)
+	if err != nil {
+		return "", errors.Errorf("read when the turns of %s started: %w", conversationID, err)
+	}
+	turns = slices.DeleteFunc(turns, func(turn gen.SelectSwarmTurnStartsRow) bool { return turn.RolledBackAt.Valid })
+	return lastStarted(turns, at), nil
+}
+
+func lastStarted(turns []gen.SelectSwarmTurnStartsRow, at time.Time) string {
+	id, last := "", time.Time{}
+	for _, turn := range turns {
+		if started := turn.StartedAt.Time; !started.After(at) && !started.Before(last) {
+			id, last = turn.ID, started
+		}
+	}
+	return id
 }
 
 // SwarmStopTargets returns the session's unfinished turns.

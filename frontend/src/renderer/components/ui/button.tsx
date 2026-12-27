@@ -136,7 +136,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 		const working = useDelayedLoading(loading === true, loadingLabel !== undefined || typeof children !== "string");
 		const resolvedSize = variant === "link" || variant === "link-reference" || variant === "link-quiet" ? "none" : size;
 		const classes = buttonVariants({ variant, size: resolvedSize, shape, className });
-		if (asChild) return <Slot className={cn(classes)} ref={ref} {...props}>{children}</Slot>;
+		if (asChild) return <Slot className={cn(classes)} data-variant={variant ?? undefined} ref={ref} {...props}>{children}</Slot>;
 		const standardLoading = working && (resolvedSize ?? "default") === "default";
 		const focusableDisabled = focusableWhenDisabled && (props.disabled || loading);
 		let content = loading === undefined ? children : <HeldContent hold={loading && !working}>{children}</HeldContent>;
@@ -152,6 +152,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 			<button
 				className={cn(classes, focusableDisabled && "pointer-events-none", focusableDisabled && !loading && "opacity-50", loading && "disabled:opacity-100", working && "button-loading", standardLoading && "gap-2")}
 				ref={loading === undefined ? ref : buttonRef}
+				data-variant={variant ?? undefined}
 				{...props}
 				onClickCapture={focusableDisabled ? (event) => { event.preventDefault(); event.stopPropagation(); } : props.onClickCapture}
 				disabled={(loading || props.disabled) && !focusableDisabled}

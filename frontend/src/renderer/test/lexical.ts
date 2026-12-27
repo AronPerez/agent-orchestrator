@@ -23,6 +23,20 @@ async function flushPostPaint(): Promise<void> {
 	});
 }
 
+/** Types and returns before the next frame, so the editor has not reported the text to its owner yet. */
+export function typeBeforePaintInLexicalEditor(field: HTMLElement, text: string): void {
+	const editor = lexicalEditor(field);
+	act(() => {
+		field.focus();
+		editor.update(() => $getRoot().selectEnd(), { discrete: true });
+		for (const character of text) {
+			editor.dispatchCommand(CONTROLLED_TEXT_INSERTION_COMMAND, character);
+		}
+		// Applies the text now, as the browser has by the time of the next event.
+		editor.update(() => {}, { discrete: true });
+	});
+}
+
 /** JSDOM does not perform native contenteditable insertion, so drive Lexical directly. */
 export async function typeInLexicalEditor(field: HTMLElement, text: string): Promise<void> {
 	const editor = lexicalEditor(field);
@@ -151,5 +165,7 @@ export function drawnComposerPlaceholder(field: HTMLElement): string | null {
 	if (suggestion) return `suggestion: ${suggestion.textContent}`;
 	const hint = box.querySelector<HTMLElement>('[data-slot="composer-placeholder"]');
 	if (!hint) return null;
-	return hint.style.opacity === "0" ? `fading: ${hint.textContent}` : hint.textContent;
+	// A hint with a narrow-field short form draws the full text at test widths.
+	const text = hint.querySelector("[data-placeholder-full]")?.textContent ?? hint.textContent;
+	return hint.style.opacity === "0" ? `fading: ${text}` : text;
 }
