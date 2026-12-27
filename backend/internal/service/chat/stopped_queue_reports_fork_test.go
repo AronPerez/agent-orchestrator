@@ -1,0 +1,464 @@
+package chat_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
+)
+
+// stopRunning presses Stop on the running turn; what then runs before the agent
+// has stopped is during.
+func (q *queuedReports) stopRunning(during func()) {
+	q.t.Helper()
+	q.stopTurn(domain.QueueStoppedByPerson, "provider-turn-1", during)
+}
+
+func (q *queuedReports) stopTurn(by domain.QueueStop, providerTurnID string, during func()) {
+	q.t.Helper()
+	if err := q.svc.Interrupt(ports.WithQueueStop(context.Background(), by), testSession); err != nil {
+		q.t.Fatal(err)
+	}
+	q.advance(time.Second)
+	during()
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: providerTurnID, TurnState: domain.TurnStateInterrupted})
+}
+
+// stopHeld stops a queue that waits behind a usage limit, with nothing running.
+func (q *queuedReports) stopHeld(by domain.QueueStop, turnID string) {
+	q.t.Helper()
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1",
+		TurnState: domain.TurnStateFailed, Err: errors.New(timedUsageLimit)})
+	q.awaitSnapshot(q.t, func(s store.ConversationSnapshot) bool { return s.Turns[0].State == domain.TurnStateFailed })
+	if err := q.svc.InterruptTurn(ports.WithQueueStop(context.Background(), by), testSession, turnID); err != nil {
+		q.t.Fatal(err)
+	}
+}
+
+func (q *queuedReports) awaitClosed(turnID string) {
+	q.t.Helper()
+	q.awaitSnapshot(q.t, func(store.ConversationSnapshot) bool {
+		turn, err := q.st.TurnByID(context.Background(), turnID)
+		return err == nil && turn.State != domain.TurnStateQueued
+	})
+}
+
+// reportTurn is the turn that carries the report note.
+func (q *queuedReports) reportTurn(note string) string {
+	q.t.Helper()
+	got, found, err := q.st.GetReport(context.Background(), note)
+	if err != nil || !found || got.DeliveredTurnID == "" {
+		q.t.Fatalf("report %q = %+v, %v, want it queued in the chat", note, got, err)
+	}
+	return got.DeliveredTurnID
+}
+
+// Stop cancels the queued message, and the worker report with it waits again. It
+// starts nothing, however long that is, and goes with the person's next message.
+func TestStopKeepsTheReportOfAQueuedMessageForTheNextOne(t *testing.T) {
+	for name, tc := range map[string]struct{ held, ownWake bool }{
+		"turn running, with a message":    {},
+		"turn running, as its own wake":   {ownWake: true},
+		"nothing running, with a message": {held: true},
+		"nothing running, own wake":       {held: true, ownWake: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := newQueuedReports(t)
+			q.report("tests pass")
+			wakes := newReportWakes(t, q.st, q.svc)
+			if tc.ownWake {
+				wakes.retry()
+			} else {
+				q.send("and then this")
+			}
+			q.svc.SetReportCoordinator(wakes.reports)
+			queued := q.reportTurn("tests pass")
+			if tc.held {
+				q.stopHeld(domain.QueueStoppedByPerson, queued)
+			} else {
+				q.stopRunning(func() {})
+			}
+			q.awaitClosed(queued)
+			q.owes("tests pass", "")
+
+			// A new service reads the same saved reports.
+			wakes = newReportWakes(t, q.st, q.svc)
+			q.svc.SetReportCoordinator(wakes.reports)
+			for range 5 {
+				wakes.retry()
+				wakes.now = wakes.now.Add(12 * time.Hour)
+			}
+			q.sentCount(1)
+			q.owes("tests pass", "")
+			if wakes.failed != 0 {
+				t.Fatalf("%d batches counted as failed", wakes.failed)
+			}
+
+			next := q.send("go on")
+			q.owes("tests pass", next)
+			q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+			if got := q.conv.sentTexts()[1]; strings.Count(got, "tests pass") != 1 {
+				t.Fatalf("the agent is sent %q", got)
+			}
+		})
+	}
+}
+
+// Stop spares what the person typed after it, which is then the next message.
+func TestStopHandsTheReportToAMessageTypedAfterIt(t *testing.T) {
+	q := newQueuedReports(t)
+	q.report("tests pass")
+	before := q.send("before the stop")
+	var after string
+	q.stopRunning(func() { after = q.send("after the stop") })
+	q.awaitClosed(before)
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+	q.owes("tests pass", after)
+	if got := q.conv.sentTexts()[1]; strings.Count(got, "tests pass") != 1 || domain.TypedText(got) != "after the stop" {
+		t.Fatalf("the agent is sent %q", got)
+	}
+}
+
+// A wake that happens anyway takes it along: one for another report, or an event.
+func TestTheNextWakeTakesTheReportOfAStoppedMessage(t *testing.T) {
+	for _, event := range []bool{false, true} {
+		q := newQueuedReports(t)
+		q.report("tests pass")
+		wakes := newReportWakes(t, q.st, q.svc)
+		wakes.retry()
+		q.svc.SetReportCoordinator(wakes.reports)
+		queued := q.reportTurn("tests pass")
+		q.stopRunning(func() {})
+		q.awaitClosed(queued)
+		wakes.retry()
+		q.sentCount(1)
+
+		if event {
+			if err := wakes.reports.DeliverEvent(context.Background(), testProject, "a routine is due", "event-1"); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			q.report("ready to merge")
+			wakes.now = time.Now().UTC().Add(time.Minute)
+			wakes.retry()
+		}
+		q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+		got := q.conv.sentTexts()[1]
+		if strings.Count(got, "tests pass") != 1 || strings.Contains(got, "ready to merge") == event {
+			t.Fatalf("event %v: the agent is sent %q", event, got)
+		}
+		if turnID := q.reportTurn("tests pass"); turnID == queued {
+			t.Fatal("the report is still with the stopped message")
+		}
+	}
+}
+
+// One Stop cancels every queued message, and the next one takes all their reports.
+func TestStopKeepsTheReportsOfEveryQueuedMessage(t *testing.T) {
+	q := newQueuedReports(t)
+	q.report("tests pass")
+	first := q.send("first")
+	q.report("ready to merge")
+	second := q.send("second")
+	q.stopRunning(func() {})
+	q.awaitClosed(first)
+	q.awaitClosed(second)
+
+	next := q.send("go on")
+	q.owes("tests pass", next)
+	q.owes("ready to merge", next)
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-2"})
+
+	// They wait again when that message is stopped too, with a newer one.
+	q.report("review done")
+	third := q.send("third")
+	q.stopTurn(domain.QueueStoppedByPerson, "provider-turn-2", func() {})
+	q.awaitClosed(third)
+	q.owes("review done", "")
+	q.owes("tests pass", next)
+}
+
+// Nobody may come after a stop that no person pressed, so the report is sent by itself.
+func TestAStopNobodyPressedSendsTheReportAgain(t *testing.T) {
+	for name, stop := range map[string]func(q *queuedReports, queued string){
+		"another session's, turn running": func(q *queuedReports, _ string) {
+			q.stopTurn(domain.QueueStoppedBySession, "provider-turn-1", func() {})
+		},
+		"another session's, nothing running": func(q *queuedReports, queued string) { q.stopHeld(domain.QueueStoppedBySession, queued) },
+		"a forced change of the running agent": func(q *queuedReports, _ string) {
+			record, _, err := q.st.GetSession(context.Background(), testSession)
+			if err != nil {
+				q.t.Fatal(err)
+			}
+			result, err := q.svc.SwitchProviderReport(context.Background(), testSession, domain.ProviderSwitchRequest{
+				TargetHarness: record.Harness, IdempotencyKey: "forced", PermissionMode: domain.PermissionModeAuto, Force: true,
+			})
+			if err != nil || !result.StoppedTurn {
+				q.t.Fatalf("switch = %+v, %v", result, err)
+			}
+			q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateInterrupted})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := newQueuedReports(t)
+			q.report("tests pass")
+			queued := q.send("and then this")
+			q.startCoordinator()
+			stop(q, queued)
+			select {
+			case message := <-q.wakes:
+				if strings.Count(message, "tests pass") != 1 || strings.Contains(message, "and then this") {
+					t.Fatalf("wake = %q", message)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no wake carried the stopped message's report")
+			}
+		})
+	}
+}
+
+// Whoever else stops the same turn, the person wants nothing started.
+func TestThePersonsStopCountsWithAnothersOfTheSameTurn(t *testing.T) {
+	q := newQueuedReports(t)
+	q.report("tests pass")
+	queued := q.send("and then this")
+	if err := q.svc.Interrupt(context.Background(), testSession); err != nil {
+		t.Fatal(err)
+	}
+	q.stopRunning(func() {})
+	q.awaitClosed(queued)
+	newReportWakes(t, q.st, q.svc).retry()
+	q.sentCount(1)
+	q.owes("tests pass", "")
+}
+
+// Stop ends a session's subagents and drops what they had, so their results do
+// not come back and wake it. An agent switch leaves them running.
+func TestAStopDropsTheResultsOfSubagentsButASwitchDoesNot(t *testing.T) {
+	for by, want := range map[domain.QueueStop]domain.ReportDeliveryState{
+		domain.QueueStoppedByPerson:  domain.ReportAcknowledged,
+		domain.QueueStoppedBySession: domain.ReportAcknowledged,
+		domain.QueueStoppedForSwitch: domain.ReportPending,
+	} {
+		q := newQueuedReports(t)
+		child, err := q.st.CreateSession(context.Background(), domain.SessionRecord{
+			ProjectID: testProject, Kind: domain.KindSubagent, ParentSessionID: testSession, Harness: domain.HarnessCodex, Mode: domain.SessionModeChat,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.worker = child.ID
+		q.stuck("subagent result", testSession)
+		wakes := newReportWakes(t, q.st, q.svc)
+		q.svc.SetReportCoordinator(wakes.reports)
+		q.send("before it")
+		wakes.now = wakes.now.Add(time.Minute)
+		wakes.retry()
+		queued := q.reportTurn("subagent result")
+		q.stopTurn(by, "provider-turn-1", func() {})
+		q.awaitClosed(queued)
+		if got, _, err := q.st.GetReport(context.Background(), "subagent result"); err != nil || got.DeliveryState != want {
+			t.Fatalf("stopped by %v: result = %s, %v, want %s", by, got.DeliveryState, err, want)
+		}
+	}
+}
+
+func (q *queuedReports) asWorker() {
+	q.t.Helper()
+	record, _, err := q.st.GetSession(context.Background(), testSession)
+	if err != nil {
+		q.t.Fatal(err)
+	}
+	record.Kind = domain.KindWorker
+	if err := q.st.UpdateSession(context.Background(), record); err != nil {
+		q.t.Fatal(err)
+	}
+}
+
+// A worker's messages take no reports along. After Stop, those of the workers it
+// started follow the person's next message, and wait again at the next Stop.
+func TestInAParentWorkersChatAStoppedReportFollowsTheNextMessage(t *testing.T) {
+	q := newQueuedReports(t)
+	q.asWorker()
+	q.stuck("cannot build", testSession)
+	wakes := newReportWakes(t, q.st, q.svc)
+	q.svc.SetReportCoordinator(wakes.reports)
+	wakes.retry() // It stops the running turn and is queued behind it.
+	queued := q.reportTurn("cannot build")
+	q.stopRunning(func() {})
+	q.awaitClosed(queued)
+	quiet := func() {
+		t.Helper()
+		sent := len(q.conv.sentMessages())
+		for range 5 {
+			wakes.retry()
+			wakes.now = wakes.now.Add(12 * time.Hour)
+		}
+		q.sentCount(sent)
+		q.owes("cannot build", "")
+	}
+	quiet()
+
+	// Queued behind the message, never ahead of it, and stopping nothing.
+	stops := 0
+	q.conv.onInterrupt = func(string) { stops++ }
+	q.send("go on")
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-2"})
+	wakes.retry()
+	queued = q.reportTurn("cannot build")
+	if sent := q.conv.sentTexts(); len(sent) != 2 || !strings.HasPrefix(sent[1], "go on") || strings.Contains(sent[1], "cannot build") || stops != 0 {
+		t.Fatalf("the agent is sent %q, %d turns stopped", sent, stops)
+	}
+
+	q.stopTurn(domain.QueueStoppedByPerson, "provider-turn-2", func() {})
+	q.awaitClosed(queued)
+	quiet()
+
+	// If the message's turn fails with another of the person's waiting, it waits with that one.
+	q.send("try again")
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 3 })
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-3"})
+	held := q.send("and the docs")
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-3", TurnState: domain.TurnStateFailed})
+	q.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		for _, turn := range s.Turns {
+			if turn.ProviderTurnID == "provider-turn-3" {
+				return turn.State == domain.TurnStateFailed
+			}
+		}
+		return false
+	})
+	quiet()
+
+	if _, err := q.svc.PromoteQueuedTurn(context.Background(), testSession, held); err != nil {
+		t.Fatal(err)
+	}
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 4 })
+	wakes.retry()
+	q.conv.emit(
+		ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-4"},
+		ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-4", TurnState: domain.TurnStateCompleted})
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 5 })
+	wakes.retry()
+	if n := sentTo("cannot build", q.conv); n != 1 || wakes.failed != 0 {
+		t.Fatalf("the agent got the report %d times, %d batches failed", n, wakes.failed)
+	}
+}
+
+// The orchestrator gets the report of a worker whose own parent has ended, and
+// keeps it after a Stop.
+func TestStopKeepsAReportThatFirstWentToAnEndedParent(t *testing.T) {
+	q := newQueuedReports(t)
+	parent := otherSession(t, q.st, "Parent", domain.SessionModeChat)
+	record, _, err := q.st.GetSession(context.Background(), parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.IsTerminated = true
+	if err := q.st.UpdateSession(context.Background(), record); err != nil {
+		t.Fatal(err)
+	}
+	q.stuck("cannot build", parent)
+	wakes := newReportWakes(t, q.st, q.svc)
+	q.svc.SetReportCoordinator(wakes.reports)
+	wakes.retry()
+	queued := q.reportTurn("cannot build")
+	q.stopRunning(func() {})
+	q.awaitClosed(queued)
+	wakes.retry()
+	q.owes("cannot build", "")
+
+	next := q.send("go on")
+	q.owes("cannot build", next)
+}
+
+// Stop again before the report has followed the message: it waits again too.
+func TestASecondStopAlsoHoldsAReportThatWasAboutToFollow(t *testing.T) {
+	q := newQueuedReports(t)
+	q.asWorker()
+	q.stuck("cannot build", testSession)
+	wakes := newReportWakes(t, q.st, q.svc)
+	q.svc.SetReportCoordinator(wakes.reports)
+	wakes.retry()
+	queued := q.reportTurn("cannot build")
+	q.stopRunning(func() {})
+	q.awaitClosed(queued)
+
+	q.send("go on")
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-2"})
+	last := q.send("one more thing")
+	q.stopTurn(domain.QueueStoppedByPerson, "provider-turn-2", func() {})
+	q.awaitClosed(last)
+	wakes.now = wakes.now.Add(12 * time.Hour)
+	wakes.retry()
+	q.sentCount(2)
+	q.owes("cannot build", "")
+}
+
+// A report that waited after a Stop is on its way again with the next message.
+// If that one is lost too, and not to a person's Stop, the report is due.
+func TestAReportThatWaitedAfterAStopIsDueWhenItsNextMessageIsLost(t *testing.T) {
+	for name, lose := range map[string]func(q *queuedReports, queued string){
+		"another session's stop": func(q *queuedReports, _ string) {
+			q.stopTurn(domain.QueueStoppedBySession, "provider-turn-2", func() {})
+		},
+		"deleted": func(q *queuedReports, queued string) { q.delete(queued) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := newQueuedReports(t)
+			q.report("tests pass")
+			queued := q.send("and then this")
+			q.stopRunning(func() {})
+			q.awaitClosed(queued)
+			if _, err := q.svc.RelayChatTurn(context.Background(), testSession, "CI failed"); err != nil {
+				t.Fatal(err)
+			}
+			q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+			q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-2"})
+			q.owes("tests pass", "")
+			next := q.send("go on")
+			q.owes("tests pass", next)
+			q.startCoordinator()
+
+			lose(q, next)
+			select {
+			case message := <-q.wakes:
+				if strings.Count(message, "tests pass") != 1 {
+					t.Fatalf("wake = %q", message)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no wake carried the report")
+			}
+		})
+	}
+}
+
+// A message typed after the second Stop is one the report may follow.
+func TestAMessageTypedAfterTheSecondStopStillBringsTheReport(t *testing.T) {
+	q := newQueuedReports(t)
+	q.asWorker()
+	q.stuck("cannot build", testSession)
+	wakes := newReportWakes(t, q.st, q.svc)
+	q.svc.SetReportCoordinator(wakes.reports)
+	wakes.retry()
+	queued := q.reportTurn("cannot build")
+	q.stopRunning(func() {})
+	q.awaitClosed(queued)
+	if _, err := q.svc.RelayChatTurn(context.Background(), testSession, "CI failed"); err != nil {
+		t.Fatal(err)
+	}
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-2"})
+	q.stopTurn(domain.QueueStoppedByPerson, "provider-turn-2", func() { q.send("go on") })
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 3 })
+	wakes.retry()
+	q.reportTurn("cannot build")
+}

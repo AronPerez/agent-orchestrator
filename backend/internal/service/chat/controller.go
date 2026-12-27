@@ -146,8 +146,8 @@ type Store interface {
 	RecoverCompletedEditDelivery(ctx context.Context, conversationID, clientMessageID string, now time.Time) error
 	CompleteEditDelivery(ctx context.Context, conversationID, clientMessageID, sourceBranchID, activeBranchID string, turn domain.ConversationTurn, now time.Time) error
 	RejectEditDelivery(ctx context.Context, conversationID, clientMessageID string, kind domain.ConversationEditRejectionKind, message string, now time.Time) error
-	CancelQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, harness domain.AgentHarness) error
-	DropQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time) (int64, error)
+	CancelQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, harness domain.AgentHarness, by domain.QueueStop) error
+	DropQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, by domain.QueueStop) (int64, error)
 	CancelAllQueuedTurns(ctx context.Context, conversationID string, now time.Time) (int, error)
 	CancelQueuedTurnByID(ctx context.Context, conversationID, turnID string, now time.Time) error
 	QueuedTurnMessage(ctx context.Context, conversationID, turnID string) (domain.ConversationMessage, error)
@@ -3100,7 +3100,7 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 	}
 
 	for _, stop := range stops {
-		if err := c.store.CancelQueuedTurns(ctx, c.conversation.ID, stop.cutoff, c.now(), stop.harness); err != nil {
+		if err := c.store.CancelQueuedTurns(ctx, c.conversation.ID, stop.cutoff, c.now(), stop.harness, stoppedBy(stops)); err != nil {
 			c.log.Error("failed to cancel queued turns", "session", c.sessionID, "error", err)
 			return err
 		}
@@ -3961,6 +3961,7 @@ func (c *Controller) HandoffInterruptedTurn() string {
 type queueStop struct {
 	cutoff  time.Time
 	harness domain.AgentHarness
+	by      domain.QueueStop
 }
 
 func (c *Controller) removeQueueStop(stop *queueStop) {
@@ -4062,7 +4063,7 @@ func (c *Controller) interruptTurn(ctx context.Context, expectedTurnID string, p
 			return err
 		}
 	}
-	stop := &queueStop{cutoff: c.now()}
+	stop := &queueStop{cutoff: c.now(), by: ports.QueueStopFromContext(ctx)}
 	if expectedTurnID != "" {
 		stop.harness = c.harness
 	}
@@ -4108,7 +4109,7 @@ func (c *Controller) interruptTurn(ctx context.Context, expectedTurnID string, p
 					if err == nil && !slices.ContainsFunc(queued, func(q domain.QueuedTurn) bool {
 						return q.ProviderSwitchJSON != ""
 					}) {
-						dropped, err = c.store.DropQueuedTurns(ctx, c.conversation.ID, stop.cutoff, c.now())
+						dropped, err = c.store.DropQueuedTurns(ctx, c.conversation.ID, stop.cutoff, c.now(), stop.by)
 					}
 				}
 			}

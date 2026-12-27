@@ -3885,15 +3885,22 @@ func returnSessionHeldSteers(ctx context.Context, q *gen.Queries, session domain
 // They settle as interrupted rather than failed: nothing went wrong, the user
 // stopped the agent, and a message that was never dispatched did not fail. The
 // cutoff keeps a message typed after the stop out of a cancellation it predates.
+// The worker reports they carried go back in the same write, as by says.
 func (s *Store) CancelQueuedTurns(
 	ctx context.Context,
 	conversationID string,
 	cutoff, now time.Time,
 	harness domain.AgentHarness,
+	by domain.QueueStop,
 ) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.inTx(ctx, "cancel queued turns", func(q *gen.Queries) error {
+		// Read first: the cancelled messages are not in the queue after.
+		waiting, err := q.SelectQueuedConversationBatch(ctx, conversationID)
+		if err != nil {
+			return errors.Errorf("list queued turns for %s: %w", conversationID, err)
+		}
 		turnIDs, err := q.CancelQueuedConversationTurns(ctx, gen.CancelQueuedConversationTurnsParams{
 			CompletedAt:    sql.NullTime{Time: now, Valid: true},
 			ConversationID: conversationID,
@@ -3903,16 +3910,24 @@ func (s *Store) CancelQueuedTurns(
 		if err != nil {
 			return errors.Errorf("cancel queued turns for %s: %w", conversationID, err)
 		}
+		if err := s.returnStoppedReports(ctx, q, conversationID, by, turnIDs, waiting, now); err != nil {
+			return err
+		}
 		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureTurnEndedWithoutSubmit, "", now)
 	})
 }
 
-// DropQueuedTurns cancels the queue a Stop finds with nothing running.
-func (s *Store) DropQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time) (int64, error) {
+// DropQueuedTurns cancels the queue a Stop finds with nothing running. The worker
+// reports it carried go back in the same write, as by says.
+func (s *Store) DropQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, by domain.QueueStop) (int64, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	var dropped int64
 	err := s.inTx(ctx, "drop queued turns", func(q *gen.Queries) error {
+		waiting, err := q.SelectQueuedConversationBatch(ctx, conversationID)
+		if err != nil {
+			return errors.Errorf("list queued turns for %s: %w", conversationID, err)
+		}
 		turnIDs, err := q.DropQueuedConversationTurns(ctx, gen.DropQueuedConversationTurnsParams{
 			CompletedAt:    sql.NullTime{Time: now, Valid: true},
 			ConversationID: conversationID,
@@ -3920,6 +3935,9 @@ func (s *Store) DropQueuedTurns(ctx context.Context, conversationID string, cuto
 		})
 		if err != nil {
 			return errors.Errorf("drop queued turns for %s: %w", conversationID, err)
+		}
+		if err := s.returnStoppedReports(ctx, q, conversationID, by, turnIDs, waiting, now); err != nil {
+			return err
 		}
 		dropped = int64(len(turnIDs))
 		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureTurnEndedWithoutSubmit, "", now)

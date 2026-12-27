@@ -822,7 +822,7 @@ func (c *Coordinator) firedFollowUps(ctx context.Context, reports []domain.Repor
 	}
 	var ids []string
 	for _, report := range reports {
-		if report.FilterDecision == domain.ReportFilterWake {
+		if report.FilterDecision == domain.ReportFilterWake || report.FilterReason == domain.ReportHeldStopped {
 			ids = append(ids, report.ID)
 		}
 	}

@@ -2099,6 +2099,9 @@ func (s *Service) Send(
 		if err := s.reports.AcceptPiggyback(ctx, reports, turn.ID); err != nil {
 			return domain.ConversationTurn{}, errors.Errorf("acknowledge worker reports: %w", err)
 		}
+		if msg.Origin != domain.MessageOriginAutomation {
+			s.sendStoppedReports(ctx, id)
+		}
 	}
 	return turn, nil
 }

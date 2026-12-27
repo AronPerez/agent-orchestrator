@@ -341,7 +341,8 @@ Request a stop of an active turn without terminating the session or workspace.
 Terminal UI supports Claude Code, Codex, and Gemini through their declared
 Ctrl+C binding, which the agent can ignore. Other harnesses are refused. A
 terminal draft, a session with no turn in flight, or a turn already sent a stop
-is refused. Chat sessions use their existing turn cancellation.
+is refused. Chat sessions use their existing turn cancellation, which also drops
+the messages queued behind the turn; worker reports they carried are sent again.
 
 **Syntax:**
 ```
