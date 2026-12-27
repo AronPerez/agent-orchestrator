@@ -1,16 +1,28 @@
 package chat_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
+	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
+	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -648,28 +660,111 @@ func TestAStopRightAfterAMessageKeepsItsReportsWaiting(t *testing.T) {
 	}
 }
 
-// The next message is the next one of anybody's, another agent's too.
-func TestAnotherAgentsMessageBringsTheStoppedReportToo(t *testing.T) {
-	q := newQueuedReports(t)
-	q.asWorker()
-	q.stuck("cannot build", testSession)
-	wakes := newReportWakes(t, q.st, q.svc)
-	q.svc.SetReportCoordinator(wakes.reports)
-	wakes.retry()
-	queued := q.reportTurn("cannot build")
-	q.stopRunning(func() {})
-	q.awaitClosed(queued)
-	wakes.retry()
-	q.owes("cannot build", "")
+// sendRoute and relayedChat are the parts of the session service and of its chat
+// that a message sent from a session needs.
+type sendRoute struct {
+	controllers.SessionService
+	manager *sessionmanager.Manager
+	st      *store.Store
+}
 
-	if _, err := q.svc.Send(context.Background(), testSession, ports.ChatUserMessage{
-		Text: "go on", Origin: domain.MessageOriginHuman, SenderSessionID: string(q.worker),
-	}); err != nil {
-		t.Fatal(err)
+func (s sendRoute) GetRecord(ctx context.Context, id domain.SessionID) (domain.SessionRecord, error) {
+	record, _, err := s.st.GetSession(ctx, id)
+	return record, err
+}
+
+func (s sendRoute) SendWithDeliveryState(ctx context.Context, id domain.SessionID, message string, attachment *ports.SpawnAttachment, options ports.MessageDeliveryOptions) (ports.MessageDeliveryState, error) {
+	return s.manager.SendWithDeliveryState(ctx, id, message, attachment, options)
+}
+
+type relayedChat struct {
+	sessionmanager.ChatLauncher
+	svc *chatsvc.Service
+}
+
+func (c relayedChat) RelaySessionChatTurn(ctx context.Context, id domain.SessionID, text, clientMessageID string, options ports.MessageDeliveryOptions) (string, error) {
+	return c.svc.RelaySessionChatTurn(ctx, id, text, clientMessageID, options)
+}
+
+// post sends body to a route of the chat, from session if that is not empty.
+func (q *queuedReports) post(route string, session domain.SessionID, body map[string]any) {
+	q.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		q.t.Fatal(err)
 	}
-	wakes.retry()
-	if follows := q.reportTurn("cannot build"); follows == queued {
-		t.Fatal("the report is still with the stopped message")
+	manager := sessionmanager.New(sessionmanager.Deps{Store: q.st, Chat: relayedChat{svc: q.svc}})
+	router := httpd.NewRouterWithControl(config.Config{}, slog.New(slog.DiscardHandler), nil,
+		httpd.APIDeps{Conversations: q.svc, Sessions: sendRoute{manager: manager, st: q.st}}, httpd.ControlDeps{})
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/"+string(testSession)+"/"+route, bytes.NewReader(raw))
+	request.Header.Set("Content-Type", "application/json")
+	if session != "" {
+		request.Header.Set(caller.Header, string(session))
+	}
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code/100 != 2 {
+		q.t.Fatalf("%s = %d %s", route, response.Code, response.Body)
+	}
+}
+
+// A message from another agent leaves a stopped report waiting, by whichever
+// route it is sent. The person's next message brings the report, or the next report does.
+func TestAnotherAgentsMessageLeavesTheStoppedReportWaiting(t *testing.T) {
+	routes := map[string]func(q *queuedReports){
+		"ao send": func(q *queuedReports) {
+			q.post("send", q.worker, map[string]any{"message": "main is green", "senderSessionId": q.worker})
+		},
+		"ao send --steer": func(q *queuedReports) {
+			q.post("conversation/steer-or-send", q.worker, map[string]any{"text": "main is green", "clientMessageId": "steer-1", "senderSessionId": q.worker})
+		},
+		"the app's send route": func(q *queuedReports) {
+			q.post("conversation/messages", q.worker, map[string]any{"text": "main is green"})
+		},
+	}
+	for route, sendAsAgent := range routes {
+		for _, parentWorker := range []bool{true, false} {
+			for _, byPerson := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, worker's chat %v, then the person %v", route, parentWorker, byPerson), func(t *testing.T) {
+					q := newQueuedReports(t)
+					var target domain.SessionID
+					if parentWorker {
+						q.asWorker()
+						target = testSession
+					}
+					q.reportTo("cannot build", target)
+					wakes := newReportWakes(t, q.st, q.svc)
+					q.svc.SetReportCoordinator(wakes.reports)
+					wakes.retry()
+					queued := q.reportTurn("cannot build")
+					q.stopRunning(func() {})
+					q.awaitClosed(queued)
+
+					sendAsAgent(q)
+					q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+					q.finishTurn("provider-turn-2", 2)
+					for range 5 {
+						wakes.retry()
+						wakes.now = wakes.now.Add(12 * time.Hour)
+					}
+					q.sentCount(2)
+					q.owes("cannot build", "")
+					if got := q.conv.sentTexts()[1]; !strings.Contains(got, "main is green") || strings.Contains(got, "cannot build") {
+						t.Fatalf("the agent is sent %q", got)
+					}
+
+					if byPerson {
+						q.post("conversation/messages", "", map[string]any{"text": "go on"})
+					} else {
+						q.reportTo("ready to merge", target)
+					}
+					wakes.retry()
+					if q.reportTurn("cannot build") == queued {
+						t.Fatal("the report is still with the stopped message")
+					}
+				})
+			}
+		}
 	}
 }
 
