@@ -26,3 +26,8 @@ const ReportHeldStopped = "held: stopped"
 // cancelled turn's id follows, so their next delivery is not taken for the
 // cancelled message.
 const ReportBatchStoppedPrefix = "report-batch:stopped:"
+
+// ReportBatchSentMark in the id of such a batch says that a wake was submitted
+// with it. The chat may have that wake, so the batch keeps its key: it takes in
+// no other reports and joins no other batch. The mark is not part of the key.
+const ReportBatchSentMark = ":sent"

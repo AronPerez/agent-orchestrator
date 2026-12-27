@@ -15,13 +15,18 @@ func TestAClaimTakesStoppedReportsAlong(t *testing.T) {
 	for name, tc := range map[string]struct {
 		other domain.ReportFilterDecision // of a report that waits too; "" for none
 		pause bool
+		sent  bool // a wake was submitted with the stopped one, and then the service quit
+		again bool // then another Stop put a second report back
 		want  []string
 	}{
-		"alone":                  {want: []string{"stopped"}},
-		"with a due report":      {other: domain.ReportFilterWake, want: []string{"other", "stopped"}},
-		"with a waiting report":  {other: domain.ReportFilterRideAlong, want: []string{"other", "stopped"}},
-		"with one held by pause": {other: domain.ReportFilterWake, pause: true, want: []string{"other", "stopped"}},
-		"alone, after a pause":   {pause: true, want: []string{"stopped"}},
+		"alone":                                   {want: []string{"stopped"}},
+		"with a due report":                       {other: domain.ReportFilterWake, want: []string{"other", "stopped"}},
+		"with a waiting report":                   {other: domain.ReportFilterRideAlong, want: []string{"other", "stopped"}},
+		"with one held by pause":                  {other: domain.ReportFilterWake, pause: true, want: []string{"other", "stopped"}},
+		"alone, after a pause":                    {pause: true, want: []string{"stopped"}},
+		"sent, with a due one":                    {sent: true, other: domain.ReportFilterWake, want: []string{"stopped"}},
+		"sent, with a waiting one, after a pause": {sent: true, other: domain.ReportFilterRideAlong, pause: true, want: []string{"stopped"}},
+		"sent, with a second Stop's":              {sent: true, again: true, want: []string{"stopped"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -51,6 +56,38 @@ func TestAClaimTakesStoppedReportsAlong(t *testing.T) {
 			if due, err := s.ListPendingReports(ctx, testNow.AddDate(10, 0, 0), 10); err != nil || len(due) != 0 {
 				t.Fatalf("due = %+v, %v", due, err)
 			}
+			sentBatch := ""
+			if tc.sent {
+				wake, err := s.ClaimPendingReportBatch(ctx, lane, "wake", testNow)
+				if err != nil || len(wake) != 1 {
+					t.Fatalf("claim = %+v, %v", wake, err)
+				}
+				for range 2 { // A retry is marked once.
+					if err := s.MarkStoppedReportBatchSent(ctx, "branches", "wake"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := s.RequeueClaimedReports(ctx); err != nil {
+					t.Fatal(err)
+				}
+				sentBatch = wake[0].DeliveryBatchID + domain.ReportBatchSentMark
+			}
+			if tc.again {
+				create("later", testNow)
+				if _, ok, err := s.ClaimReport(ctx, "later", "later", testNow); err != nil || !ok {
+					t.Fatalf("claim = %v, %v", ok, err)
+				}
+				appendBranchPrompt(t, s, session, conversation, "generation-root", "b", "a later report")
+				if _, err := s.AcknowledgeReportBatch(ctx, "branches", "later", testNow, "turn-b"); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.CancelQueuedTurns(ctx, conversation.ID, testNow.Add(time.Hour), testNow, "", domain.QueueStoppedByPerson); err != nil {
+					t.Fatal(err)
+				}
+				if later, _, err := s.GetReport(ctx, "later"); err != nil || later.FilterReason != domain.ReportHeldStopped {
+					t.Fatalf("later = %+v, %v", later, err)
+				}
+			}
 			if tc.other != "" {
 				create("other", testNow.Add(time.Minute))
 				at := testNow.Add(time.Minute)
@@ -76,6 +113,9 @@ func TestAClaimTakesStoppedReportsAlong(t *testing.T) {
 				ids[i] = report.ID
 				if report.DeliveryBatchID == sent[0].DeliveryBatchID {
 					t.Fatalf("%s has the batch id of the cancelled message", report.ID)
+				}
+				if tc.sent && report.DeliveryBatchID != sentBatch {
+					t.Fatalf("batch = %q, want %q of the wake that was sent", report.DeliveryBatchID, sentBatch)
 				}
 			}
 			slices.Sort(ids)

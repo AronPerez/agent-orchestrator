@@ -19,6 +19,7 @@ UPDATE reports
 SET delivery_batch_id = ?1
 WHERE project_id = ?2 AND target_session_id = ?3
   AND delivery_state = 'pending' AND instr(delivery_batch_id, CAST(?4 AS TEXT)) = 1
+  AND instr(delivery_batch_id, CAST(?5 AS TEXT)) = 0
 `
 
 type AssignStoppedReportsToBatchParams struct {
@@ -26,16 +27,47 @@ type AssignStoppedReportsToBatchParams struct {
 	ProjectID       string
 	TargetSessionID string
 	StoppedPrefix   string
+	SentMark        string
 }
 
+// One whose wake was submitted keeps its batch (domain.ReportBatchSentMark).
 func (q *Queries) AssignStoppedReportsToBatch(ctx context.Context, arg AssignStoppedReportsToBatchParams) error {
 	_, err := q.db.ExecContext(ctx, assignStoppedReportsToBatch,
 		arg.DeliveryBatchID,
 		arg.ProjectID,
 		arg.TargetSessionID,
 		arg.StoppedPrefix,
+		arg.SentMark,
 	)
 	return err
+}
+
+const firstSentStoppedBatch = `-- name: FirstSentStoppedBatch :one
+SELECT delivery_batch_id FROM reports
+WHERE project_id = ?1 AND target_session_id = ?2
+  AND delivery_state = 'pending' AND instr(delivery_batch_id, CAST(?3 AS TEXT)) = 1
+  AND instr(delivery_batch_id, CAST(?4 AS TEXT)) > 0
+ORDER BY available_at, created_at, id
+LIMIT 1
+`
+
+type FirstSentStoppedBatchParams struct {
+	ProjectID       string
+	TargetSessionID string
+	StoppedPrefix   string
+	SentMark        string
+}
+
+func (q *Queries) FirstSentStoppedBatch(ctx context.Context, arg FirstSentStoppedBatchParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, firstSentStoppedBatch,
+		arg.ProjectID,
+		arg.TargetSessionID,
+		arg.StoppedPrefix,
+		arg.SentMark,
+	)
+	var delivery_batch_id string
+	err := row.Scan(&delivery_batch_id)
+	return delivery_batch_id, err
 }
 
 const firstUnbatchedPendingReport = `-- name: FirstUnbatchedPendingReport :one
@@ -130,6 +162,31 @@ func (q *Queries) HoldStoppedReports(ctx context.Context, arg HoldStoppedReports
 		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
 	}
 	_, err := q.db.ExecContext(ctx, query, queryParams...)
+	return err
+}
+
+const markStoppedReportBatchSent = `-- name: MarkStoppedReportBatchSent :exec
+UPDATE reports
+SET delivery_batch_id = delivery_batch_id || CAST(?1 AS TEXT)
+WHERE project_id = ?2 AND delivery_state = 'claimed' AND claim_token = ?3
+  AND instr(delivery_batch_id, CAST(?4 AS TEXT)) = 1
+  AND instr(delivery_batch_id, CAST(?1 AS TEXT)) = 0
+`
+
+type MarkStoppedReportBatchSentParams struct {
+	SentMark      string
+	ProjectID     string
+	ClaimToken    string
+	StoppedPrefix string
+}
+
+func (q *Queries) MarkStoppedReportBatchSent(ctx context.Context, arg MarkStoppedReportBatchSentParams) error {
+	_, err := q.db.ExecContext(ctx, markStoppedReportBatchSent,
+		arg.SentMark,
+		arg.ProjectID,
+		arg.ClaimToken,
+		arg.StoppedPrefix,
+	)
 	return err
 }
 
@@ -265,4 +322,19 @@ func (q *Queries) SelectLastEndedPromptedTurnState(ctx context.Context, conversa
 	var state domain.TurnState
 	err := row.Scan(&state)
 	return state, err
+}
+
+const turnCarriesSubagentReports = `-- name: TurnCarriesSubagentReports :one
+SELECT EXISTS (
+    SELECT 1 FROM reports
+    WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?1
+      AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')
+)
+`
+
+func (q *Queries) TurnCarriesSubagentReports(ctx context.Context, turnID string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, turnCarriesSubagentReports, turnID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

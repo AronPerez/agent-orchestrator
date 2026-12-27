@@ -2100,7 +2100,7 @@ func (s *Service) Send(
 			return domain.ConversationTurn{}, errors.Errorf("acknowledge worker reports: %w", err)
 		}
 		if msg.Origin != domain.MessageOriginAutomation {
-			s.sendStoppedReports(ctx, id)
+			s.sendStoppedReports(ctx, id, turn)
 		}
 	}
 	return turn, nil

@@ -70,11 +70,35 @@ SET available_at = sqlc.arg(available_at)
 WHERE delivery_state = 'pending' AND target_session_id = sqlc.arg(target_session_id)
   AND filter_reason = sqlc.arg(stopped_reason);
 
+-- One whose wake was submitted keeps its batch (domain.ReportBatchSentMark).
 -- name: AssignStoppedReportsToBatch :exec
 UPDATE reports
 SET delivery_batch_id = sqlc.arg(delivery_batch_id)
 WHERE project_id = sqlc.arg(project_id) AND target_session_id = sqlc.arg(target_session_id)
-  AND delivery_state = 'pending' AND instr(delivery_batch_id, CAST(sqlc.arg(stopped_prefix) AS TEXT)) = 1;
+  AND delivery_state = 'pending' AND instr(delivery_batch_id, CAST(sqlc.arg(stopped_prefix) AS TEXT)) = 1
+  AND instr(delivery_batch_id, CAST(sqlc.arg(sent_mark) AS TEXT)) = 0;
+
+-- name: MarkStoppedReportBatchSent :exec
+UPDATE reports
+SET delivery_batch_id = delivery_batch_id || CAST(sqlc.arg(sent_mark) AS TEXT)
+WHERE project_id = sqlc.arg(project_id) AND delivery_state = 'claimed' AND claim_token = sqlc.arg(claim_token)
+  AND instr(delivery_batch_id, CAST(sqlc.arg(stopped_prefix) AS TEXT)) = 1
+  AND instr(delivery_batch_id, CAST(sqlc.arg(sent_mark) AS TEXT)) = 0;
+
+-- name: FirstSentStoppedBatch :one
+SELECT delivery_batch_id FROM reports
+WHERE project_id = sqlc.arg(project_id) AND target_session_id = sqlc.arg(target_session_id)
+  AND delivery_state = 'pending' AND instr(delivery_batch_id, CAST(sqlc.arg(stopped_prefix) AS TEXT)) = 1
+  AND instr(delivery_batch_id, CAST(sqlc.arg(sent_mark) AS TEXT)) > 0
+ORDER BY available_at, created_at, id
+LIMIT 1;
+
+-- name: TurnCarriesSubagentReports :one
+SELECT EXISTS (
+    SELECT 1 FROM reports
+    WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(turn_id)
+      AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')
+);
 
 -- name: FirstUnbatchedPendingReport :one
 SELECT id FROM reports

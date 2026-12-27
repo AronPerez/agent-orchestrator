@@ -405,6 +405,8 @@ type Controller struct {
 	// the row so the two cannot drift.
 	settings   domain.ConversationSettings
 	queueStops []*queueStop
+	// personStopped is the cutoff of the last Stop a person pressed that took effect.
+	personStopped time.Time
 	// handoff closes source-controller intake while ownership is being changed.
 	// Interface drain keeps dispatching accepted rows, except a held queue during
 	// an account move; interface interrupt and an idle branch mutation stop
@@ -3104,6 +3106,7 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 			c.log.Error("failed to cancel queued turns", "session", c.sessionID, "error", err)
 			return err
 		}
+		c.notePersonStop(stoppedBy(stops), stop.cutoff)
 		c.removeQueueStop(stop)
 		allowDispatch = true
 	}
@@ -4110,6 +4113,9 @@ func (c *Controller) interruptTurn(ctx context.Context, expectedTurnID string, p
 						return q.ProviderSwitchJSON != ""
 					}) {
 						dropped, err = c.store.DropQueuedTurns(ctx, c.conversation.ID, stop.cutoff, c.now(), stop.by)
+						if err == nil {
+							c.notePersonStop(stop.by, stop.cutoff)
+						}
 					}
 				}
 			}

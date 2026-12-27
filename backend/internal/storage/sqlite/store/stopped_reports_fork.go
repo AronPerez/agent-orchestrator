@@ -14,7 +14,8 @@ import (
 
 // returnStoppedReports gives back the worker reports of the queued messages a
 // stop cancelled. The first message the person still has queued takes them.
-// With none they go back to pending, and by decides whether they are due.
+// With none they go back to pending, and by decides whether they are due. The
+// results of subagents that the stop ends go nowhere.
 // waiting is the queue as it was before the stop. q must be a transaction.
 func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, conversationID string, by domain.QueueStop, cancelled []string, waiting []gen.SelectQueuedConversationBatchRow, now time.Time) error {
 	conversation, err := q.SelectConversationByID(ctx, conversationID)
@@ -25,7 +26,9 @@ func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, conver
 		return nil // Only a session is sent reports.
 	}
 	session := *conversation.CurrentSessionID
-	if by == domain.QueueStoppedByPerson && personsNextQueued(waiting, cancelled) == "" {
+	withSubagents := by == domain.QueueStoppedForSwitch
+	followed := personsNextQueued(waiting, cancelled) != ""
+	if by == domain.QueueStoppedByPerson && !followed {
 		// What an earlier Stop put back may be due since, with no message left to follow.
 		if _, err := q.RescheduleStoppedReports(ctx, gen.RescheduleStoppedReportsParams{
 			AvailableAt: domain.ReportHeldUntil, TargetSessionID: string(session), StoppedReason: nullString(domain.ReportHeldStopped),
@@ -35,15 +38,26 @@ func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, conver
 	}
 	var returned []gen.Report
 	for _, turnID := range cancelled {
-		moved, err := moveQueuedReports(ctx, q, conversationID, turnID, cancelled, waiting, now)
-		if err != nil {
-			return errors.Errorf("hand on the reports of turn %s: %w", turnID, err)
+		stay := false
+		if !withSubagents {
+			// A message is handed on with its text, so one that has such results is
+			// not: its other reports are due again and follow by themselves.
+			var err error
+			if stay, err = q.TurnCarriesSubagentReports(ctx, turnID); err != nil {
+				return errors.Errorf("find subagent results of turn %s: %w", turnID, err)
+			}
 		}
-		if moved {
-			continue
+		if !stay {
+			moved, err := moveQueuedReports(ctx, q, conversationID, turnID, cancelled, waiting, now)
+			if err != nil {
+				return errors.Errorf("hand on the reports of turn %s: %w", turnID, err)
+			}
+			if moved {
+				continue
+			}
 		}
 		reports, err := q.RequeueReportsOfStoppedTurn(ctx, gen.RequeueReportsOfStoppedTurnParams{
-			TurnID: turnID, WithSubagents: by == domain.QueueStoppedForSwitch,
+			TurnID: turnID, WithSubagents: withSubagents,
 		})
 		if err != nil {
 			return errors.Errorf("requeue reports of turn %s: %w", turnID, err)
@@ -54,7 +68,13 @@ func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, conver
 		return nil
 	}
 	if by == domain.QueueStoppedByPerson {
-		return holdStoppedReports(ctx, q, session, cancelled[0], returned)
+		at := domain.ReportHeldUntil
+		if followed {
+			at = now
+		}
+		if err := holdStoppedReports(ctx, q, session, cancelled[0], returned, at); err != nil || !followed {
+			return err
+		}
 	}
 	if s.onUndelivered != nil {
 		s.onUndelivered(session, now)
@@ -62,9 +82,10 @@ func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, conver
 	return nil
 }
 
-// holdStoppedReports keeps reports from being due, in one batch with those an
-// earlier Stop left, so that the next message takes all of them.
-func holdStoppedReports(ctx context.Context, q *gen.Queries, session domain.SessionID, turnID string, reports []gen.Report) error {
+// holdStoppedReports keeps reports from being due before at, in one batch with
+// those an earlier Stop left, so that the next message takes all of them. They
+// interrupt nothing when they are sent.
+func holdStoppedReports(ctx context.Context, q *gen.Queries, session domain.SessionID, turnID string, reports []gen.Report, at time.Time) error {
 	ids := make([]string, len(reports))
 	lane := domain.ReportLane{ProjectID: domain.ProjectID(reports[0].ProjectID)}
 	for i, report := range reports {
@@ -76,7 +97,7 @@ func holdStoppedReports(ctx context.Context, q *gen.Queries, session domain.Sess
 	batchID := domain.ReportBatchStoppedPrefix + turnID
 	if err := q.HoldStoppedReports(ctx, gen.HoldStoppedReportsParams{
 		UserStartedReason: nullString(domain.ReportReasonUserStarted), StoppedReason: nullString(domain.ReportHeldStopped),
-		AvailableAt: domain.ReportHeldUntil, SessionID: string(session), DeliveryBatchID: batchID, Ids: ids,
+		AvailableAt: at, SessionID: string(session), DeliveryBatchID: batchID, Ids: ids,
 	}); err != nil {
 		return errors.Errorf("hold reports of stopped turn %s: %w", turnID, err)
 	}
@@ -86,7 +107,7 @@ func holdStoppedReports(ctx context.Context, q *gen.Queries, session domain.Sess
 func assignStoppedReports(ctx context.Context, q *gen.Queries, lane domain.ReportLane, batchID string) error {
 	err := q.AssignStoppedReportsToBatch(ctx, gen.AssignStoppedReportsToBatchParams{
 		DeliveryBatchID: batchID, ProjectID: string(lane.ProjectID), TargetSessionID: string(lane.Target),
-		StoppedPrefix: domain.ReportBatchStoppedPrefix,
+		StoppedPrefix: domain.ReportBatchStoppedPrefix, SentMark: domain.ReportBatchSentMark,
 	})
 	if err != nil {
 		return errors.Errorf("add stopped reports to batch %s: %w", batchID, err)
@@ -96,8 +117,19 @@ func assignStoppedReports(ctx context.Context, q *gen.Queries, lane domain.Repor
 
 // reportBatchToClaim picks the batch a claim takes: that of the earliest report,
 // or "" for a new one named after firstID. Stopped reports join a new batch
-// rather than go out alone while others wait.
+// rather than go out alone while others wait. A batch whose wake may be in the
+// chat already goes first, as it is.
 func reportBatchToClaim(ctx context.Context, q *gen.Queries, lane domain.ReportLane, earliest gen.Report) (firstID, batchID string, err error) {
+	sent, err := q.FirstSentStoppedBatch(ctx, gen.FirstSentStoppedBatchParams{
+		ProjectID: string(lane.ProjectID), TargetSessionID: string(lane.Target),
+		StoppedPrefix: domain.ReportBatchStoppedPrefix, SentMark: domain.ReportBatchSentMark,
+	})
+	if err == nil {
+		return "", sent, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", "", err
+	}
 	if !strings.HasPrefix(earliest.DeliveryBatchID, domain.ReportBatchStoppedPrefix) {
 		return earliest.ID, earliest.DeliveryBatchID, nil
 	}
@@ -108,6 +140,23 @@ func reportBatchToClaim(ctx context.Context, q *gen.Queries, lane domain.ReportL
 		return earliest.ID, earliest.DeliveryBatchID, nil
 	}
 	return firstID, "", err
+}
+
+// MarkStoppedReportBatchSent records that a wake is about to be submitted with
+// the claimed batch, if it is one that a Stop put back.
+func (s *Store) MarkStoppedReportBatchSent(ctx context.Context, projectID domain.ProjectID, token string) error {
+	if token == "" {
+		return domain.ErrInvalidReport
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := s.qw.MarkStoppedReportBatchSent(ctx, gen.MarkStoppedReportBatchSentParams{
+		ProjectID: string(projectID), ClaimToken: token,
+		StoppedPrefix: domain.ReportBatchStoppedPrefix, SentMark: domain.ReportBatchSentMark,
+	}); err != nil {
+		return errors.Errorf("mark report batch sent: %w", err)
+	}
+	return nil
 }
 
 // MakeStoppedReportsDue lets the reports for target that a person's Stop put

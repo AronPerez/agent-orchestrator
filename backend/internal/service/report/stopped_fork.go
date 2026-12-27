@@ -2,6 +2,7 @@ package report
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -9,6 +10,20 @@ import (
 
 type stoppedReportStore interface {
 	MakeStoppedReportsDue(ctx context.Context, target domain.SessionID, at time.Time) (int, error)
+	MarkStoppedReportBatchSent(ctx context.Context, projectID domain.ProjectID, token string) error
+}
+
+// markSent records, before a wake is submitted with batch, that the chat may
+// have it from then on, so that a retry uses the same key.
+func (c *Coordinator) markSent(ctx context.Context, batch PreparedBatch) error {
+	if !strings.HasPrefix(batch.ID, domain.ReportBatchStoppedPrefix) {
+		return nil
+	}
+	store, ok := c.store.(stoppedReportStore)
+	if !ok {
+		return nil
+	}
+	return store.MarkStoppedReportBatchSent(ctx, batch.ProjectID, batch.Token)
 }
 
 // SendStopped delivers the reports for target that a person's Stop put back, as
