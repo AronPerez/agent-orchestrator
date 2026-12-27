@@ -190,6 +190,12 @@ func TestAStopNobodyPressedSendsTheReportAgain(t *testing.T) {
 		"another session's, turn running": func(q *queuedReports, _ string) {
 			q.stopTurn(domain.QueueStoppedBySession, "provider-turn-1", func() {})
 		},
+		"a caller that does not say who stops it": func(q *queuedReports, _ string) {
+			if err := q.svc.Interrupt(context.Background(), testSession); err != nil {
+				q.t.Fatal(err)
+			}
+			q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateInterrupted})
+		},
 		"another session's, nothing running": func(q *queuedReports, queued string) { q.stopHeld(domain.QueueStoppedBySession, queued) },
 		"a forced change of the running agent": func(q *queuedReports, _ string) {
 			record, _, err := q.st.GetSession(context.Background(), testSession)
