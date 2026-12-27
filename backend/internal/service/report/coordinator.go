@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/pkg/orchestratorv2"
 )
 
@@ -625,6 +626,19 @@ func (c *Coordinator) deliverLane(ctx context.Context, lane domain.ReportLane) e
 	return c.deliverTo(ctx, lane, batch, target)
 }
 
+// waitWithHeldMessages keeps reports pending while the person's messages wait
+// after a failed turn, however long that is: their next message takes the reports
+// along, and a later try delivers them once nothing waits. A stuck report waits
+// out its interrupt window, inside which a try would count it as repeated.
+func (c *Coordinator) waitWithHeldMessages(ctx context.Context, batch PreparedBatch, cause error) error {
+	wait := OrchestratorBusyRetry
+	if len(batch.stuckWorkers()) > 0 {
+		wait = ReportInterruptWindow
+	}
+	_, err := c.store.DeferReportBatch(ctx, batch.ProjectID, batch.Token, c.now().UTC().Add(wait), cause.Error())
+	return err
+}
+
 func (c *Coordinator) awaitRecipient(ctx context.Context, lane domain.ReportLane, batch PreparedBatch) error {
 	_, err := c.store.DeferReportBatch(ctx, batch.ProjectID, batch.Token, c.now().UTC().Add(c.backoffDelay(batch)), fmt.Sprintf("project %s has no active orchestrator", lane.ProjectID))
 	return err
@@ -676,9 +690,10 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 			message += "\n\n" + note
 		}
 	}
-	turnID, err := c.delivery.Submit(ctx, target.ID, message, delivery)
+	submitCtx := ports.WithHeldMessagesKept(ctx)
+	turnID, err := c.delivery.Submit(submitCtx, target.ID, message, delivery)
 	if errors.Is(err, domain.ErrReportDeliveryTruncated) {
-		turnID, err = c.delivery.Submit(ctx, target.ID, batch.RecoveryNotice(), delivery+":recovery")
+		turnID, err = c.delivery.Submit(submitCtx, target.ID, batch.RecoveryNotice(), delivery+":recovery")
 	}
 	if errors.Is(err, ErrReportDeliveryModeUnsupported) && target.ID == lane.Target {
 		if batch.fromSubagent() {
@@ -695,6 +710,9 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 		}
 	}
 	if err != nil {
+		if errors.Is(err, ports.ErrMessagesHeld) {
+			return c.waitWithHeldMessages(ctx, batch, err)
+		}
 		if errors.Is(err, ErrOrchestratorBusy) {
 			if c.isExpired(ctx, batch) {
 				return c.fail(ctx, batch, err)
@@ -867,11 +885,18 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 		return nil
 	}
 	delivery := deliveryKey(keys...)
+	submitCtx := ctx
+	if message == "" && len(events) == 0 {
+		submitCtx = ports.WithHeldMessagesKept(ctx) // Only reports are left to deliver.
+	}
 	wake, composed := c.composeWake(ctx, WakeInput{ProjectID: projectID, Trigger: trigger, Batch: batch, Events: events, DeliveryID: delivery})
 	if composed {
 		text = wake.Text
 	}
-	turnID, err := c.delivery.Submit(ctx, target.ID, text, delivery)
+	turnID, err := c.delivery.Submit(submitCtx, target.ID, text, delivery)
+	if errors.Is(err, ports.ErrMessagesHeld) {
+		return c.waitWithHeldMessages(ctx, batch, err)
+	}
 	if err != nil {
 		if len(batch.Reports) == 0 {
 			return err
