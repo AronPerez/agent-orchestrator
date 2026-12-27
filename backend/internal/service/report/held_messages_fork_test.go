@@ -55,15 +55,21 @@ func (d *heldDelivery) Interrupt(_ context.Context, id domain.SessionID) error {
 	return nil
 }
 
-// countingComposer counts the wakes composed; composing one has side effects.
+// countingComposer counts the wakes composed, which has side effects, and keeps
+// the turns it recorded one for.
 type countingComposer struct {
 	WakeComposer
 	composed int
+	recorded []string
 }
 
-func (c *countingComposer) ComposeWake(context.Context, WakeInput) (Wake, bool) {
+func (c *countingComposer) ComposeWake(_ context.Context, in WakeInput) (Wake, bool) {
 	c.composed++
-	return Wake{}, false
+	return Wake{Key: in.DeliveryID, Text: in.Batch.Render(), Input: in}, true
+}
+
+func (c *countingComposer) WakeDelivered(_ context.Context, wake Wake, _ domain.SessionID, turnID string) {
+	c.recorded = append(c.recorded, wake.Key+" in "+turnID)
 }
 
 func heldCoordinator(now *time.Time) (*Coordinator, *coordinatorStore, *heldDelivery) {
@@ -203,7 +209,8 @@ func TestAnEventWakeWithOnlyReportsLeftIsHeld(t *testing.T) {
 	}
 }
 
-// A stuck report the chat got before a crash is only acknowledged, on either path.
+// A stuck report the chat got before a crash is acknowledged, on either path, and
+// its wake is recorded, as when any delivery is tried again.
 func TestAReportInTheChatIsAcknowledgedWhileMessagesAreHeldWithNoInterrupt(t *testing.T) {
 	for name, deliver := range map[string]func(*Coordinator) error{
 		"run due": func(c *Coordinator) error { _, err := c.RunDue(context.Background()); return err },
@@ -216,6 +223,8 @@ func TestAReportInTheChatIsAcknowledgedWhileMessagesAreHeldWithNoInterrupt(t *te
 			c, store, delivery := heldCoordinator(&now)
 			store.reports[0].State = domain.ReportStuck
 			delivery.inChat = "report-batch:rep-1"
+			composer := &countingComposer{}
+			c.SetWakeComposer(composer)
 			if err := deliver(c); err != nil {
 				t.Fatal(err)
 			}
@@ -224,6 +233,9 @@ func TestAReportInTheChatIsAcknowledgedWhileMessagesAreHeldWithNoInterrupt(t *te
 			}
 			if len(delivery.sent) != 0 || len(delivery.interrupted) != 0 || len(store.interrupts) != 0 {
 				t.Fatalf("sent %q, interrupted %v, windows %v", delivery.sent, delivery.interrupted, store.interrupts)
+			}
+			if !slices.Equal(composer.recorded, []string{"report-batch:rep-1 in turn-0"}) {
+				t.Fatalf("recorded wakes = %q", composer.recorded)
 			}
 		})
 	}

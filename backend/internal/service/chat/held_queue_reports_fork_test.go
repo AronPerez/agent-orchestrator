@@ -200,37 +200,70 @@ func (crashingStore) AcknowledgeReportBatch(context.Context, domain.ProjectID, s
 // A report that reached the chat before the service stopped is not one that waits:
 // it is acknowledged, or the person's next message would bring it a second time.
 func TestAReportRecordedBeforeACrashIsNotHeldAndSentAgain(t *testing.T) {
-	q := newQueuedReports(t)
-	q.send("fix the login")
-	q.send("update the docs")
-	q.report("tests pass")
-	crashed := newReportWakes(t, crashingStore{q.st}, q.svc)
-	if _, err := crashed.reports.RunDue(context.Background()); err == nil {
-		t.Fatal("the report was acknowledged")
-	}
-	if n, err := q.st.RequeueClaimedReports(context.Background()); err != nil || n != 1 {
-		t.Fatalf("requeued %d reports, %v", n, err)
-	}
-	q.failRunningTurn()
+	for name, asleep := range map[string]bool{"live": false, "asleep": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			q := newQueuedReports(t)
+			q.send("fix the login")
+			q.send("update the docs")
+			q.report("tests pass")
+			crashed := newReportWakes(t, crashingStore{q.st}, q.svc)
+			if _, err := crashed.reports.RunDue(ctx); err == nil {
+				t.Fatal("the report was acknowledged")
+			}
+			if n, err := q.st.RequeueClaimedReports(ctx); err != nil || n != 1 {
+				t.Fatalf("requeued %d reports, %v", n, err)
+			}
+			q.failRunningTurn()
+			sleep := func(at *time.Time) {
+				t.Helper()
+				record, _, err := q.st.GetSession(ctx, testSession)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if applied, err := q.st.SetSessionHibernated(ctx, testSession, record.Revision, at); err != nil || !applied {
+					t.Fatalf("hibernate = %v, %v", applied, err)
+				}
+			}
+			if asleep {
+				now := time.Now().UTC()
+				sleep(&now)
+			}
 
-	wakes := newReportWakes(t, q.st, q.svc)
-	q.svc.SetReportCoordinator(wakes.reports)
-	for range 3 {
-		wakes.retry()
-	}
-	q.sentCount(1)
-	if got, _, err := q.st.GetReport(context.Background(), "tests pass"); err != nil || got.DeliveryState != domain.ReportAcknowledged || got.DeliveredTurnID == "" {
-		t.Fatalf("report = %s in turn %q, %v, want it acknowledged", got.DeliveryState, got.DeliveredTurnID, err)
-	}
+			wakes := newReportWakes(t, q.st, q.svc)
+			q.svc.SetReportCoordinator(wakes.reports)
+			for range 3 {
+				wakes.retry()
+			}
+			if err := q.svc.WaitForWake(ctx, testSession); err != nil {
+				t.Fatal(err)
+			}
+			q.sentCount(1)
+			snapshot := q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return true })
+			recorded := ""
+			for _, message := range snapshot.Messages {
+				if strings.Contains(message.Text, "tests pass") {
+					recorded += message.TurnID
+				}
+			}
+			q.owes("tests pass", recorded)
+			if asleep {
+				if record, _, err := q.st.GetSession(ctx, testSession); err != nil || record.HibernatedAt == nil {
+					t.Fatalf("the report woke the session, %v", err)
+				}
+				sleep(nil)
+			}
 
-	q.send("go on")
-	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) >= 2 })
-	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-2"})
-	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-2", TurnState: domain.TurnStateCompleted})
-	wakes.retry()
-	time.Sleep(50 * time.Millisecond)
-	if n := strings.Count(strings.Join(q.conv.sentTexts(), "\n"), "tests pass"); n != 1 {
-		t.Fatalf("the agent got the report %d times: %q", n, q.conv.sentTexts())
+			q.send("go on")
+			q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) >= 2 })
+			q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-2"})
+			q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-2", TurnState: domain.TurnStateCompleted})
+			wakes.retry()
+			time.Sleep(50 * time.Millisecond)
+			if n := strings.Count(strings.Join(q.conv.sentTexts(), "\n"), "tests pass"); n != 1 {
+				t.Fatalf("the agent got the report %d times: %q", n, q.conv.sentTexts())
+			}
+		})
 	}
 }
 
