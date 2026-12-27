@@ -396,7 +396,7 @@ export function PRComments({ detailsFailed, detailsUnsupported, hostId, onViewIn
 	// A Cloud session posts as the person's linked GitHub account; a remote one as its host's.
 	const { client: cloudClient, baseUrl: cloudBaseUrl, ready: cloudReady } = useCloudCp(Boolean(session.cloud));
 	const daemonLogin = useQuery({
-		queryKey: hostId ? ["github-status", hostId] : ["github-status"],
+		queryKey: ["github-status", hostId ?? ""],
 		queryFn: hostId
 			? async () => {
 				const { data, error, response } = await clientForSessionHost(hostId).GET("/api/v1/github/status");

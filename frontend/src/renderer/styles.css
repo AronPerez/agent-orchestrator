@@ -1772,7 +1772,7 @@ button.settings-row-bar {
 	grid-template-columns: minmax(0, auto);
 }
 
-[data-composer-footer] :has(> .composer-word) {
+[data-composer-footer] :where(.group\/option-menu-trigger):has(> .composer-word) {
 	min-width: min-content;
 	flex-shrink: 1;
 }
@@ -1796,7 +1796,7 @@ button.settings-row-bar {
 	--composer-pad: --spacing(2);
 }
 
-[data-composer-footer] .composer-pickers > button:has(> .composer-word) {
+[data-composer-footer] .composer-pickers > button:where(.group\/option-menu-trigger):has(> .composer-word) {
 	min-width: 0;
 }
 
@@ -1821,7 +1821,7 @@ button.settings-row-bar {
 		min-width: calc-size(min-content, size - var(--composer-pad) - --spacing(2));
 	}
 
-	[data-composer-footer] .composer-pickers > button:has(> .composer-word) {
+	[data-composer-footer] .composer-pickers > button:where(.group\/option-menu-trigger):has(> .composer-word) {
 		min-width: calc-size(min-content, size - var(--composer-pad));
 	}
 }

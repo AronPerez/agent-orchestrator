@@ -10744,7 +10744,7 @@ function isClubbableHumanSteer(item: ConversationItem | undefined): item is Conv
 }
 
 function isEmptyAssistantPlaceholder(item: ConversationItem | undefined): boolean {
-	return item?.kind === "message" && item.role === "assistant" && item.text.trim() === "";
+	return item?.kind === "message" && item.role === "assistant" && item.text.trim() === "" && !item.id.startsWith(swarmResultId(""));
 }
 
 function hasVisibleWorkItem(item: ConversationItem, hiddenStepIds?: ReadonlySet<string>): boolean {
@@ -10979,7 +10979,7 @@ function isPendingQuestionRun(run: TimelineRun): boolean {
 function rendersNothing(run: TimelineRun): boolean {
 	const item = run.items[0];
 	if (run.kind !== "single" || !item) return false;
-	if (item.kind === "message") return item.role === "assistant" && item.text.trim() === "";
+	if (item.kind === "message") return isEmptyAssistantPlaceholder(item);
 	return (item.activityKind === "user_input" || item.activityKind === "approval") && item.status === "pending";
 }
 
