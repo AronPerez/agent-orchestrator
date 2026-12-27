@@ -2121,7 +2121,7 @@ export const ComposerEditor = memo(forwardRef<
 		<LexicalComposer initialConfig={initialConfig}>
 			<ComposerImages.Provider value={images}>
 			<div className="composer-field-frame">
-			<div className={cn("composer-field relative", suggestion && cn("max-h-40 overflow-y-auto overscroll-contain", COMPOSER_SCROLL_GUTTER))}>
+			<div className={cn("relative", suggestion && cn("max-h-40 overflow-y-auto overscroll-contain", COMPOSER_SCROLL_GUTTER))}>
 				<PlainTextPlugin
 					placeholder={placeholderNode}
 					contentEditable={
