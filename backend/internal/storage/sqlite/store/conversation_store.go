@@ -2427,10 +2427,17 @@ func (s *Store) CloseRetiredController(ctx context.Context, session domain.Sessi
 		}); err != nil {
 			return errors.Errorf("fail pending requests for %s on %s: %w", session, conversation.ID, err)
 		}
-		if err := q.SettleRetiredControllerTurns(ctx, gen.SettleRetiredControllerTurnsParams{
+		ended, err := q.SettleRetiredControllerTurns(ctx, gen.SettleRetiredControllerTurnsParams{
 			CompletedAt: sql.NullTime{Time: now, Valid: true}, HandledBySessionID: session,
-		}); err != nil {
+		})
+		if err != nil {
 			return errors.Errorf("settle turns for %s: %w", session, err)
+		}
+		for _, turn := range ended {
+			// Only this chat's: a reviewer's turn names this session too.
+			if err := finishTurnText(ctx, q, conversation.ID, turn, now); err != nil {
+				return err
+			}
 		}
 		if err := q.ClearSessionControllerGeneration(ctx, session); err != nil {
 			return errors.Errorf("revoke controller of %s: %w", session, err)
@@ -2473,8 +2480,14 @@ func settleEndedOrchestratorTurns(ctx context.Context, q *gen.Queries, now time.
 	if err := q.FailEndedOrchestratorActivities(ctx, now); err != nil {
 		return errors.Errorf("settle ended orchestrator activities: %w", err)
 	}
-	if err := q.FailEndedOrchestratorTurns(ctx, sql.NullTime{Time: now, Valid: true}); err != nil {
+	ended, err := q.FailEndedOrchestratorTurns(ctx, sql.NullTime{Time: now, Valid: true})
+	if err != nil {
 		return errors.Errorf("settle ended orchestrator turns: %w", err)
+	}
+	for _, turn := range ended {
+		if err := finishTurnText(ctx, q, turn.ConversationID, turn.ID, now); err != nil {
+			return err
+		}
 	}
 	if err := q.CancelEndedOrchestratorNotice(ctx, gen.CancelEndedOrchestratorNoticeParams{
 		CompletedAt: sql.NullTime{Time: now, Valid: true}, Notice: olderReplacementNotice,

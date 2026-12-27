@@ -31,3 +31,13 @@ func finishEndedReviewTurnText(ctx context.Context, q *gen.Queries, conversation
 	}
 	return nil
 }
+
+// finishTurnText ends the messages left open in one turn of a conversation.
+func finishTurnText(ctx context.Context, q *gen.Queries, conversationID, turnID string, now time.Time) error {
+	if err := q.SettleStreamingConversationMessagesForTurn(ctx, gen.SettleStreamingConversationMessagesForTurnParams{
+		UpdatedAt: now, ConversationID: conversationID, TurnID: sql.NullString{String: turnID, Valid: true},
+	}); err != nil {
+		return errors.Errorf("finish messages of turn %s: %w", turnID, err)
+	}
+	return nil
+}

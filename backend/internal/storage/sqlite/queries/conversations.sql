@@ -1133,14 +1133,15 @@ ORDER BY t.rowid;
 
 -- A replaced Chat orchestrator's controller closes what was handed to it. What
 -- it never received stays queued for the next orchestrator.
--- name: SettleRetiredControllerTurns :exec
+-- name: SettleRetiredControllerTurns :many
 UPDATE conversation_turns
 SET state = 'failed',
     error_message = 'controller ended before the turn completed',
     completed_at = sqlc.arg(completed_at)
 WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
   AND state IN ('queued', 'running')
-  AND (state = 'running' OR promotion_started_at IS NOT NULL OR provider_delivery_state <> 'none');
+  AND (state = 'running' OR promotion_started_at IS NOT NULL OR provider_delivery_state <> 'none')
+RETURNING id;
 
 -- Older builds gave a waiting goal to the replacement orchestrator but left it
 -- recorded under the ended one. The archived start of its provider turn, under
@@ -1240,7 +1241,7 @@ WHERE status IN ('running', 'pending')
       AND sessions.is_terminated = 1
   );
 
--- name: FailEndedOrchestratorTurns :exec
+-- name: FailEndedOrchestratorTurns :many
 UPDATE conversation_turns
 SET state = 'failed',
     error_message = 'controller ended before the turn completed',
@@ -1254,7 +1255,8 @@ WHERE state IN ('queued', 'running')
       AND conversations.scope = 'project'
       AND conversations.current_session_id <> conversation_turns.handled_by_session_id
       AND sessions.is_terminated = 1
-  );
+  )
+RETURNING id, conversation_id;
 
 -- The doubled state condition lets SQLite use the open-turn index.
 -- name: HandOverEndedOrchestratorQueue :exec
