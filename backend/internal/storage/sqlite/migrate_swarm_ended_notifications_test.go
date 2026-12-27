@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	beforeSwarmEndedNotifications = 20261225053208824
-	swarmEndedNotifications       = 20261226003857048
+	beforeSwarmEndedNotifications = 20261227180538567
+	swarmEndedNotifications       = 20261227200209947
 )
 
 // notificationRows is every column a notification had before the swarm ones, so
