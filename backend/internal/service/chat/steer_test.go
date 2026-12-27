@@ -1504,15 +1504,15 @@ func TestASteerTheUserWritesCountsAsTheirReply(t *testing.T) {
 	if err := h.st.UpdateSession(ctx, rec); err != nil {
 		t.Fatal(err)
 	}
-	var heard []bool
-	h.svc.SetOrchestratorUserMessage(func(context.Context, domain.SessionRecord) (string, func(bool)) {
-		return "repo note", func(noteSent bool) { heard = append(heard, noteSent) }
+	var heard []string
+	h.svc.SetOrchestratorUserMessage(func(context.Context, domain.SessionRecord) (string, func(string)) {
+		return "repo note", func(turnID string) { heard = append(heard, turnID) }
 	})
 
 	if _, err := h.svc.Steer(ctx, testSession, ports.ChatUserMessage{Text: "use region B", ClientMessageID: "steer-user", Origin: domain.MessageOriginHuman}); err != nil {
 		t.Fatalf("Steer: %v", err)
 	}
-	if len(heard) != 1 || heard[0] {
+	if len(heard) != 1 || heard[0] != "" {
 		t.Fatalf("heard = %v, want one accepted steer without the note", heard)
 	}
 	if _, err := h.svc.Steer(ctx, testSession, ports.ChatUserMessage{Text: "worker update", ClientMessageID: "steer-worker", Origin: domain.MessageOriginAutomation}); err != nil {
@@ -1543,8 +1543,8 @@ func TestAMessageASessionSendsIsNamedAndIsNotTheUsersReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	heard := 0
-	h.svc.SetOrchestratorUserMessage(func(context.Context, domain.SessionRecord) (string, func(bool)) {
-		return "", func(bool) { heard++ }
+	h.svc.SetOrchestratorUserMessage(func(context.Context, domain.SessionRecord) (string, func(string)) {
+		return "", func(string) { heard++ }
 	})
 
 	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{

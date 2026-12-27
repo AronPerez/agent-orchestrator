@@ -15,7 +15,8 @@ import (
 // returnStoppedReports gives back the worker reports of the queued messages a
 // stop cancelled. The first message the person still has queued takes them.
 // With none they go back to pending, and by decides whether they are due. The
-// results of subagents that the stop ends go nowhere.
+// results of subagents that the stop ends go nowhere. The notes a message carried
+// move with its reports or are owed again.
 // waiting is the queue as it was before the stop. q must be a transaction.
 func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, conversationID string, by domain.QueueStop, cancelled []string, waiting []gen.SelectQueuedConversationBatchRow, now time.Time) error {
 	conversation, err := q.SelectConversationByID(ctx, conversationID)
@@ -47,14 +48,18 @@ func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, conver
 				return errors.Errorf("find subagent results of turn %s: %w", turnID, err)
 			}
 		}
+		movedTo := ""
 		if !stay {
-			moved, err := moveQueuedReports(ctx, q, conversationID, turnID, cancelled, waiting, now)
-			if err != nil {
+			var err error
+			if movedTo, err = moveQueuedReports(ctx, q, conversationID, turnID, cancelled, waiting, now); err != nil {
 				return errors.Errorf("hand on the reports of turn %s: %w", turnID, err)
 			}
-			if moved {
-				continue
-			}
+		}
+		if err := s.followQueuedNotes(ctx, q, turnID, movedTo); err != nil {
+			return err
+		}
+		if movedTo != "" {
+			continue
 		}
 		reports, err := q.RequeueReportsOfStoppedTurn(ctx, gen.RequeueReportsOfStoppedTurnParams{
 			TurnID: turnID, WithSubagents: withSubagents,

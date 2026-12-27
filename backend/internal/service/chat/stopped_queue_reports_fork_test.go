@@ -635,8 +635,8 @@ func TestAStopRightAfterAMessageKeepsItsReportsWaiting(t *testing.T) {
 			}
 
 			first := true
-			q.svc.SetOrchestratorUserMessage(func(context.Context, domain.SessionRecord) (string, func(bool)) {
-				return "", func(bool) {
+			q.svc.SetOrchestratorUserMessage(func(context.Context, domain.SessionRecord) (string, func(string)) {
+				return "", func(string) {
 					if first {
 						first = false
 						tc.during(q)

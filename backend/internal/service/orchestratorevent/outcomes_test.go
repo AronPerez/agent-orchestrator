@@ -199,7 +199,7 @@ func (r *outcomeRig) digests() []domain.OrchestratorMessage {
 // userSends is a message the user sent and the chat accepted, with the note going along.
 func (r *outcomeRig) userSends(orchestrator domain.SessionRecord) string {
 	note, accepted := r.o.UserMessage(r.ctx, orchestrator)
-	accepted(true)
+	accepted("turn-1")
 	return note
 }
 
@@ -912,7 +912,7 @@ func TestUserMessageCountsOnlyOnceAccepted(t *testing.T) {
 	if first == "" || again != first {
 		t.Fatalf("repo note = %q then %q, want it offered again until sent", first, again)
 	}
-	accepted(false)
+	accepted("")
 	if got := r.followUp(f.ID); got.Status != domain.FollowUpSatisfied {
 		t.Fatalf("after an accepted steer = %+v, want satisfied", got)
 	}

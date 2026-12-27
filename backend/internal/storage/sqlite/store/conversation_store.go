@@ -4046,7 +4046,7 @@ func (s *Store) CancelQueuedTurnByID(
 		if rows == 0 {
 			return errors.Errorf("%w: %s", ErrQueuedTurnNotAvailable, turnID)
 		}
-		if err := handOnQueuedReports(ctx, q, conversationID, turnID, waiting, now); err != nil {
+		if err := s.handOnQueuedReports(ctx, q, conversationID, turnID, waiting, now); err != nil {
 			return errors.Errorf("keep the reports of turn %s: %w", turnID, err)
 		}
 		return nil

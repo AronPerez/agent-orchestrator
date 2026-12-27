@@ -43,7 +43,7 @@ type Store interface {
 	UnsharedBotReplies(context.Context, domain.ProjectID) ([]domain.BotMention, error)
 	SettleBotMention(context.Context, domain.BotMention, domain.BotMentionState, string) error
 	SetBotMentionNeedsInputTold(context.Context, domain.BotMention, bool) error
-	MarkBotReplyShared(context.Context, domain.BotMention) error
+	MarkBotReplyShared(ctx context.Context, m domain.BotMention, turnID string) error
 	BotMentionTurn(context.Context, domain.SessionID, string) (string, bool, error)
 	TurnByID(context.Context, string) (domain.ConversationTurn, error)
 	WakeTurnReply(context.Context, string) (domain.TurnState, string, error)
@@ -484,14 +484,14 @@ func (s *Service) tell(ctx context.Context, m domain.BotMention, reply domain.Bo
 }
 
 // UserMessage gives an orchestrator, with the user's next message, the replies
-// its chat has shown since. accepted marks them given.
-func (s *Service) UserMessage(ctx context.Context, orchestrator domain.SessionRecord) (string, func(noteSent bool)) {
+// its chat has shown since. accepted marks them given with the turn turnID.
+func (s *Service) UserMessage(ctx context.Context, orchestrator domain.SessionRecord) (string, func(turnID string)) {
 	replies, err := s.store.UnsharedBotReplies(ctx, orchestrator.ProjectID)
 	if err != nil {
 		s.log.Warn("bot mentions: list replies", "projectID", orchestrator.ProjectID, "error", err)
 	}
 	if len(replies) == 0 {
-		return "", func(bool) {}
+		return "", func(string) {}
 	}
 	note := "Replies from orchestrators the user mentioned, which this chat has shown since your last message:"
 	for _, reply := range replies {
@@ -501,12 +501,12 @@ func (s *Service) UserMessage(ctx context.Context, orchestrator domain.SessionRe
 		}
 		note += "\n\n" + name + ": " + clip(reply.Reply, maxReplyInPrompt)
 	}
-	return note, func(noteSent bool) {
-		if !noteSent {
+	return note, func(turnID string) {
+		if turnID == "" {
 			return
 		}
 		for _, reply := range replies {
-			if err := s.store.MarkBotReplyShared(context.WithoutCancel(ctx), reply); err != nil {
+			if err := s.store.MarkBotReplyShared(context.WithoutCancel(ctx), reply, turnID); err != nil {
 				s.log.Warn("bot mentions: mark reply shared", "projectID", orchestrator.ProjectID, "error", err)
 			}
 		}
