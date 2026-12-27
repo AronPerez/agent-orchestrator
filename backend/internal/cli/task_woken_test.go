@@ -263,12 +263,13 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	want("only the running turn's question is open", taskStatusDone)
 	answer(bossConv, "ao-ask-meanwhile")
 	completed("meanwhile")
-	// A worker's own running turn is the task's, so it reads as at work.
+	// A worker's own running turn is the task's, and so is what it asks in it.
 	turn(builder, builderConv, "aside")
 	ask(builderConv, "", domain.ActivityKindUserInput, "ao-ask-aside")
-	out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":goal", "--json")
-	if got := taskJSON(t, out); got.Status != taskStatusRunning {
-		t.Errorf("a worker asks while running other work: %s (%s), want running", got.Status, got.Reason)
+	out, _, err := executeCLI(t, fakeClockDeps(), "task", "status", string(boss.ID)+":goal", "--json")
+	if got := taskJSON(t, out); got.Status != taskStatusNeedsInput || ExitCode(err) != taskExitNeedsInput ||
+		got.Fix != answerInSessionFix(string(builder.ID), string(boss.ID)+":goal") {
+		t.Errorf("a worker asks while running other work: %s (%s; %s), %v; want needs_input naming %s", got.Status, got.Reason, got.Fix, err, builder.ID)
 	}
 	answer(builderConv, "ao-ask-aside")
 	completed("aside")
@@ -350,6 +351,165 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	got.IsTerminated = true
 	must(store.UpdateSession(ctx, got))
 	want("the session ended", taskStatusDone)
+}
+
+// An ask_user question is filed under no turn, also while one runs, so a worker's
+// running turn does not show that it waits for the user.
+func TestTaskNeedsInputWhileAWorkerAsksInItsRunningTurn(t *testing.T) {
+	ctx := context.Background()
+	cfg := setConfigEnv(t)
+	store := sqlitetest.MustOpen(t)
+	clock := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	tick := func() time.Time {
+		clock = clock.Add(time.Second)
+		return clock
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(store.UpsertProject(ctx, domain.ProjectRecord{ID: "repo", Path: t.TempDir(), RegisteredAt: clock}))
+	turn := func(rec domain.SessionRecord, conv domain.ConversationRecord, id string) {
+		t.Helper()
+		msg := domain.ConversationMessage{ID: "message-" + id, Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: id}
+		queueTaskMessage(t, store, rec, conv, msg, id, "", tick())
+		must(store.MarkTurnDispatching(ctx, id))
+		must(store.BindTurnToProvider(ctx, id, "provider-"+id, tick()))
+	}
+	completed := func(id string) {
+		t.Helper()
+		must(store.SettleTurnByID(ctx, id, domain.TurnStateCompleted, "", tick()))
+	}
+	ask := func(conv domain.ConversationRecord, providerTurn string, kind domain.ActivityKind, request string) {
+		t.Helper()
+		must(store.UpsertActivity(ctx, conv.ID, providerTurn, domain.ConversationActivity{
+			ID: request, ProviderItemID: request, RequestID: request, Kind: kind,
+			Status: domain.ActivityStatusPending, Summary: "Which first?", Detail: []byte(`{}`),
+		}, tick()))
+	}
+	answer := func(conv domain.ConversationRecord, request, detail string) {
+		t.Helper()
+		must(store.ResolveApproval(ctx, conv.ID, request, detail, tick()))
+	}
+
+	boss, bossConv := newTaskChat(t, store, domain.KindOrchestrator, clock)
+	worker, workerConv := newTaskChat(t, store, domain.KindWorker, clock)
+	turn(boss, bossConv, "goal")
+	must(store.UpsertActivity(ctx, bossConv.ID, "provider-goal", domain.ConversationActivity{
+		ID: "spawn", ProviderItemID: "spawn", Kind: domain.ActivityKindAOAction, Status: domain.ActivityStatusCompleted,
+		Summary: "spawn", Detail: []byte(`{"action":"session.spawned","targetSessionId":"` + string(worker.ID) + `"}`),
+	}, tick()))
+	turn(worker, workerConv, "work")
+	serveTaskChats(t, cfg, store, func(domain.SessionRecord) bool { return false })
+
+	task := string(boss.ID) + ":goal"
+	want := func(step, status string) {
+		t.Helper()
+		out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", task, "--json")
+		if got := taskJSON(t, out); got.Status != status {
+			t.Errorf("%s: status = %s (%s), want %s", step, got.Status, got.Reason, status)
+		}
+	}
+	// wantAsk holds for a single reading and for a caller that waits for the end.
+	wantAsk := func(step string) {
+		t.Helper()
+		for _, args := range [][]string{{"status", task}, {"wait", task, "--until", "done", "--timeout", "10s"}} {
+			out, _, err := executeCLI(t, fakeClockDeps(), append([]string{"task"}, append(args, "--json")...)...)
+			got := taskJSON(t, out)
+			if got.Status != taskStatusNeedsInput || ExitCode(err) != taskExitNeedsInput ||
+				got.Reason != "worker "+string(worker.ID)+" is waiting for your answer or approval" ||
+				got.Fix != answerInSessionFix(string(worker.ID), task) {
+				t.Errorf("%s: task %s = %s (%s; %s), %v; want needs_input naming %s", step, args[0], got.Status, got.Reason, got.Fix, err, worker.ID)
+			}
+		}
+	}
+
+	want("the worker is at work", taskStatusRunning)
+	ask(workerConv, "", domain.ActivityKindUserInput, "ao-ask-1")
+	wantAsk("the worker asks while the orchestrator's turn runs")
+	// Its call gives up after a while and the agent goes on, but the card stays open.
+	must(store.UpsertActivity(ctx, workerConv.ID, "provider-work", domain.ConversationActivity{
+		ID: "command", ProviderItemID: "command", Kind: domain.ActivityKindCommand, Status: domain.ActivityStatusCompleted, Summary: "ls", Detail: []byte(`{}`),
+	}, tick()))
+	wantAsk("the worker went on with the question open")
+	completed("goal")
+	wantAsk("the orchestrator's turn ended")
+
+	answer(workerConv, "ao-ask-1", `{"action":"accept"}`)
+	want("the question was answered", taskStatusRunning)
+	ask(workerConv, "", domain.ActivityKindUserInput, "ao-ask-2")
+	wantAsk("the worker asks again")
+	answer(workerConv, "ao-ask-2", `{"action":"cancel"}`)
+	want("the question was dismissed", taskStatusRunning)
+	ask(workerConv, "", domain.ActivityKindUserInput, "ao-ask-3")
+	must(store.FailPendingInputs(ctx, workerConv.ID, tick()))
+	want("the question expired", taskStatusRunning)
+	ask(workerConv, "", domain.ActivityKindUserInput, domain.DecisionCardRequestPrefix+"call")
+	want("the worker raised a decision call", taskStatusRunning)
+	answer(workerConv, domain.DecisionCardRequestPrefix+"call", `{}`)
+
+	// Left open by an earlier turn, it is not what the running one waits for.
+	ask(workerConv, "", domain.ActivityKindUserInput, "ao-ask-4")
+	completed("work")
+	turn(worker, workerConv, "follow-up")
+	want("an earlier turn's question is still open", taskStatusRunning)
+	ask(workerConv, "", domain.ActivityKindUserInput, "ao-ask-5")
+	wantAsk("the running turn asks beside it")
+	answer(workerConv, "ao-ask-5", `{"action":"accept"}`)
+	want("only the earlier turn's question is open", taskStatusRunning)
+	completed("follow-up")
+	want("no turn runs, so the earlier question is what is left", taskStatusNeedsInput)
+	answer(workerConv, "ao-ask-4", `{"action":"accept"}`)
+
+	turn(worker, workerConv, "last")
+	ask(workerConv, "provider-last", domain.ActivityKindApproval, "approval-1")
+	wantAsk("the running turn holds an approval")
+	answer(workerConv, "approval-1", `{}`)
+
+	// The turn that takes a late answer asks again, with a follow-up queued behind it.
+	ask(workerConv, "", domain.ActivityKindUserInput, "ao-ask-6")
+	completed("last")
+	answer(workerConv, "ao-ask-6", `{"action":"accept"}`)
+	queueTaskMessage(t, store, worker, workerConv, domain.ConversationMessage{
+		ID: "message-reply", Role: domain.MessageRoleUser, Origin: domain.MessageOriginHuman, Text: "reply", ClientMessageID: ports.ChatInputAnswerPrefix + "ao-ask-6",
+	}, "reply", "", tick())
+	must(store.MarkTurnDispatching(ctx, "reply"))
+	must(store.BindTurnToProvider(ctx, "reply", "provider-reply", tick()))
+	queueTaskMessage(t, store, worker, workerConv, domain.ConversationMessage{
+		ID: "message-queued", Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: "queued",
+	}, "queued", "", tick())
+	want("a follow-up waits behind the answer's turn", taskStatusRunning)
+	ask(workerConv, "", domain.ActivityKindUserInput, "ao-ask-7")
+	wantAsk("the answer's turn asks with a follow-up queued")
+	completed("reply")
+	want("that turn ended and the follow-up is next", taskStatusRunning)
+	answer(workerConv, "ao-ask-7", `{"action":"accept"}`)
+	must(store.MarkTurnDispatching(ctx, "queued"))
+	must(store.BindTurnToProvider(ctx, "queued", "provider-queued", tick()))
+
+	// The orchestrator's chat takes another task, which asks something itself.
+	turn(boss, bossConv, "other")
+	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-other")
+	want("another task asks while the worker is at work", taskStatusRunning)
+	answer(bossConv, "ao-ask-other", `{"action":"accept"}`)
+	completed("other")
+	completed("queued")
+	want("everyone finished", taskStatusDone)
+}
+
+// A worker whose open questions cannot be read may be waiting for the user.
+func TestTaskNamesAWorkerWhoseQuestionsCannotBeRead(t *testing.T) {
+	d := doneTaskDaemon(t, `{"id":"t1","state":"completed"}`, spawnedW1, "", "")
+	d.set("GET /api/v1/sessions/repo-w1/conversation", 200, `{"turns":[{"id":"w1","state":"running"}]}`)
+	broken := func(context.Context, []string) (domain.TurnlessWork, error) {
+		return domain.TurnlessWork{}, errors.New("database is locked")
+	}
+	got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", "t1", nil, nil, broken)
+	if err != nil || got.Status != taskStatusRunning || !strings.Contains(got.Reason, "repo-w1 (could not be read: database is locked)") {
+		t.Fatalf("status = %s (%s), %v; want running with the failed read named", got.Status, got.Reason, err)
+	}
 }
 
 // startsWorkers answers each start with the worker it is given.
