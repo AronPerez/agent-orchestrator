@@ -46,9 +46,9 @@ type assignSessionFolderRequest struct {
 func newFolderCommand(ctx *commandContext) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "folder",
-		Short: "Group a project's sessions into folders in the sidebar",
-		Long: "A folder groups worker sessions in their project's list. It changes only the list: branches, worktrees and the\n" +
-			"sessions stay as they are. A session is in at most one folder, and folders do not nest.\n\n" +
+		Short: "Manage a project's stored session folders",
+		Long: "A folder stores a project's worker-session groups. This fork does not show folders in the desktop sidebar yet.\n" +
+			"Branches, worktrees and sessions stay as they are. A session is in at most one folder, and folders do not nest.\n\n" +
 			"Standalone sessions have their own folders: pass --project __standalone__, the default in a standalone session.\n" +
 			"Name a folder by its name or id. An agent can change only the folders of its own project.",
 	}
