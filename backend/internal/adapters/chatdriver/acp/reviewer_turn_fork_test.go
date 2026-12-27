@@ -170,16 +170,15 @@ func TestStoppingAReviewerEndsItsTurn(t *testing.T) {
 	chat.expectAnswer("once its reviewer was stopped", domain.TurnStateRunning, "The build", true)
 }
 
-// Nobody else ends the turn of a reviewer whose own agent died: its worker's end does.
+// A reviewer's agent died while the service was not connected to it, so nothing
+// told the service. Its worker's end ends its turn.
 func TestEndingAWorkerEndsTheTurnOfItsGoneReviewer(t *testing.T) {
 	for name, retire := range map[string]bool{"kill": false, "archive": true} {
 		t.Run(name, func(t *testing.T) {
 			chat := newReviewedChat(t)
+			chat.stop()
+			chat.start()
 			chat.reviewer.killAgent()
-			eventually(t, "the service kept the gone reviewer", func() bool {
-				_, err := chat.svc.ControllerForOwner(chat.owner())
-				return err != nil
-			})
 			chat.expectReview("before its worker ended", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
 			if retire {
 				if err := chat.st.CloseRetiredController(t.Context(), chat.session, time.Now().UTC()); err != nil {

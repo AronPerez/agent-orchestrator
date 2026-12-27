@@ -17,6 +17,35 @@ func (s *Service) stopDetachedReviewer(ctx context.Context, owner domain.Convers
 	if s.stopProviderHost != nil {
 		stopErr = s.stopProviderHost(ctx, host)
 	}
+	s.settleReviewerIfGone(ctx, owner, host, stopErr)
+}
+
+// awaitLostReviewer looks for proof that the reviewer behind c's dropped
+// connection is gone, and then closes what it left open. A reviewer that started
+// or reconnected in the meantime is left alone.
+func (s *Service) awaitLostReviewer(c *Controller) {
+	owner := c.owner()
+	host := providerHostID(StartConfig{Owner: owner})
+	if !s.awaitProviderHostGone(host) && s.undelivered.closing.Load() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lostAgentSettleLimit)
+	defer cancel()
+	gate := s.controllerGate(owner)
+	if err := gate.lock(ctx); err != nil {
+		s.log.Error("close the work of a lost reviewer", "review", owner.ID, "error", err)
+		return
+	}
+	defer gate.unlock()
+	if current, err := s.ControllerForOwner(owner); err == nil && current != c {
+		return
+	}
+	s.settleReviewerIfGone(ctx, owner, host, nil)
+}
+
+// settleReviewerIfGone closes a reviewer's open work once its agent and host are
+// proven gone. The caller holds the reviewer's gate, so no other can start.
+func (s *Service) settleReviewerIfGone(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID, stopErr error) {
 	if s.providerHostGone == nil || !s.providerHostGone(host) {
 		s.log.Warn("reviewer not proven gone; its open work stays", "review", owner.ID, "error", stopErr)
 		return
