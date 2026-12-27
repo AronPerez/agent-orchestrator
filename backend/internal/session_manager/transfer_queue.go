@@ -273,6 +273,7 @@ func (q movedQueue) splitSendable() (own, other []domain.SessionTransferMessage)
 	for _, message := range q.Messages {
 		if message.SourceDeliveryContentJSON != "" {
 			message.Text += "\n\n(The files attached to this message stayed on the computer it was sent from.)"
+			message.SourceDeliveryContentJSON = ""
 		}
 		if message.Sendable() {
 			own = append(own, message)
