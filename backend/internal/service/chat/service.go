@@ -4279,7 +4279,7 @@ func (s *Service) relayChatTurn(
 		SenderDisplayName: options.SenderName,
 		SenderHost:        options.SenderHost,
 		Origin:            domain.MessageOriginAutomation, AuthoredByUser: options.AuthoredByUser,
-		Parked: ports.ParkedFromContext(ctx),
+		Parked: ports.ParkedFromContext(ctx), KeepsHeldMessages: ports.HeldMessagesKeptFromContext(ctx),
 	})
 	if options.SourceDeliveryContentJSON != "" {
 		if err := json.Unmarshal([]byte(options.SourceDeliveryContentJSON), &msg.Content); err != nil {
@@ -4318,6 +4318,9 @@ func (s *Service) relayChatTurn(
 			continue
 		}
 		if record.HibernatedAt != nil {
+			if err := s.refuseIfHeldAsleep(ctx, id, msg); err != nil {
+				return domain.ConversationTurn{}, err
+			}
 			turn, err := s.queueWithoutController(ctx, record, msg, false, false)
 			if err == nil {
 				if turn.ID == "" {

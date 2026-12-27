@@ -2002,6 +2002,9 @@ func (c *Controller) sendLocked(
 		if err := c.sendBlocked(ctx); err != nil {
 			return domain.ConversationTurn{}, err
 		}
+		if err := c.refuseIfHeld(ctx, msg); err != nil {
+			return domain.ConversationTurn{}, err
+		}
 	}
 
 	// Bind retries to the client request before adding durable continuation context.

@@ -102,6 +102,24 @@ func ParkedFromContext(ctx context.Context) bool {
 	return parked
 }
 
+type heldMessagesKeptKey struct{}
+
+// WithHeldMessagesKept marks a Chat relay that must not send the person's
+// messages a failed turn left waiting: it is refused with ErrMessagesHeld, before
+// it is recorded, and the caller tries again later.
+func WithHeldMessagesKept(ctx context.Context) context.Context {
+	return context.WithValue(ctx, heldMessagesKeptKey{}, true)
+}
+
+// HeldMessagesKeptFromContext reports whether WithHeldMessagesKept marked ctx.
+func HeldMessagesKeptFromContext(ctx context.Context) bool {
+	kept, _ := ctx.Value(heldMessagesKeptKey{}).(bool)
+	return kept
+}
+
+// ErrMessagesHeld refuses a relay marked by WithHeldMessagesKept.
+var ErrMessagesHeld = errors.New("chat: the person's messages are held after a failed turn")
+
 type briefSenderKey struct{}
 
 // WithBriefSender names the session that started the worker whose opening

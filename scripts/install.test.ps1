@@ -82,22 +82,22 @@ try {
 
 	$downloadFixture = Join-Path $root "binary-download.ps1"
 	@'
-param([string]$Installer, [string]$Archive, [string]$Checksum)
+param([string]$FixtureInstaller, [string]$FixtureArchive, [string]$FixtureChecksum)
 $ErrorActionPreference = "Stop"
 function Invoke-WebRequest {
 	param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing, [int]$MaximumRedirection)
 	if ($Uri.EndsWith(".zip.sha256")) {
-		$text = "$Checksum  package.zip`n"
+		$text = "$FixtureChecksum  package.zip`n"
 		if ($OutFile) { Set-Content -LiteralPath $OutFile -Value $text -Encoding ASCII }
 		else { [pscustomobject]@{ Content = [Text.Encoding]::ASCII.GetBytes($text) } }
 	}
-	elseif ($Uri.EndsWith(".zip") -and $OutFile) { Copy-Item -LiteralPath $Archive -Destination $OutFile }
+	elseif ($Uri.EndsWith(".zip") -and $OutFile) { Copy-Item -LiteralPath $FixtureArchive -Destination $OutFile }
 	else { throw "Release API unavailable: $Uri" }
 }
-& $Installer -NoPath
+& $FixtureInstaller -NoPath
 exit $LASTEXITCODE
 '@ | Set-Content -LiteralPath $downloadFixture -Encoding UTF8
-	& pwsh -NoProfile -File $downloadFixture -Installer $installer -Archive $bundlePath -Checksum $digest | Out-Host
+	& pwsh -NoProfile -File $downloadFixture -FixtureInstaller $installer -FixtureArchive $bundlePath -FixtureChecksum $digest | Out-Host
 	if ($LASTEXITCODE -ne 0) { Fail "binary checksum download needed the unavailable release API" }
 	$second = LinkTargetOf $current
 	Pass "binary checksum download works without the release API"
