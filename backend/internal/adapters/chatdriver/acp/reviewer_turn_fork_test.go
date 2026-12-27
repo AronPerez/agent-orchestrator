@@ -3,12 +3,14 @@ package acp
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 )
@@ -166,4 +168,98 @@ func TestStoppingAReviewerEndsItsTurn(t *testing.T) {
 		t.Fatalf("once the reviewer was stopped its turn is %s and its command %s, want both ended", state, command)
 	}
 	chat.expectAnswer("once its reviewer was stopped", domain.TurnStateRunning, "The build", true)
+}
+
+// Nobody else ends the turn of a reviewer whose own agent died: its worker's end does.
+func TestEndingAWorkerEndsTheTurnOfItsGoneReviewer(t *testing.T) {
+	for name, retire := range map[string]bool{"kill": false, "archive": true} {
+		t.Run(name, func(t *testing.T) {
+			chat := newReviewedChat(t)
+			chat.reviewer.killAgent()
+			eventually(t, "the service kept the gone reviewer", func() bool {
+				_, err := chat.svc.ControllerForOwner(chat.owner())
+				return err != nil
+			})
+			chat.expectReview("before its worker ended", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
+			if retire {
+				if err := chat.st.CloseRetiredController(t.Context(), chat.session, time.Now().UTC()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := chat.svc.Stop(t.Context(), chat.session); err != nil {
+				t.Fatal(err)
+			}
+			if err := chat.svc.StopForOwner(t.Context(), chat.owner()); err != nil {
+				t.Fatal(err)
+			}
+			chat.expectReview("once its worker ended", domain.TurnStateFailed, "The change", domain.ActivityStatusFailed)
+		})
+	}
+}
+
+// detachReviewer restarts the service without reconnecting the reviewer, whose
+// agent goes on. It returns the hosts the service then asks to stop.
+func (c *reviewedChat) detachReviewer() *[]domain.SessionID {
+	c.t.Helper()
+	stopped := &[]domain.SessionID{}
+	c.stopHost = func(ctx context.Context, id domain.SessionID) error {
+		*stopped = append(*stopped, id)
+		return persistenthost.Shutdown(ctx, c.folder, string(id))
+	}
+	c.stop()
+	c.start()
+	return stopped
+}
+
+// A stop reaches the host of a reviewer the service is not connected to, and no other.
+func TestStoppingADetachedReviewerStopsOnlyItsHost(t *testing.T) {
+	chat := newReviewedChat(t)
+	stopped := chat.detachReviewer()
+	if err := chat.svc.StopForOwner(t.Context(), chat.owner()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []domain.SessionID{"review-" + testReview}; !slices.Equal(*stopped, want) {
+		t.Fatalf("hosts told to stop = %q, want %q", *stopped, want)
+	}
+	if !chat.hostGone(chat.reviewer.session) {
+		t.Fatal("the reviewer's host still runs")
+	}
+	chat.expectReview("once the reviewer was stopped", domain.TurnStateFailed, "The change", domain.ActivityStatusFailed)
+	chat.writeUpdate(namedText("message-1", " passed"))
+	chat.waitForAnswer("The build passed", true)
+	chat.expectAnswer("once its reviewer was stopped", domain.TurnStateRunning, "The build passed", true)
+}
+
+// Without proof that its agent is gone, a reviewer may still be working.
+func TestAReviewerNotProvenGoneKeepsItsTurn(t *testing.T) {
+	for name, stopErr := range map[string]error{"the stop failed": errors.New("no answer"), "the stop was not confirmed": nil} {
+		t.Run(name, func(t *testing.T) {
+			chat := newReviewedChat(t)
+			chat.detachReviewer()
+			chat.stopHost = func(context.Context, domain.SessionID) error { return stopErr }
+			chat.stop()
+			chat.start()
+			if err := chat.svc.StopForOwner(t.Context(), chat.owner()); err != nil {
+				t.Fatal(err)
+			}
+			chat.expectReview("without proof", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
+			chat.startReviewer()
+			chat.reviewer.writeUpdate(namedText("review-message", " is fine."))
+			chat.waitForReview("the reviewer's work was lost", domain.TurnStateRunning, "The change is fine.", domain.ActivityStatusRunning)
+		})
+	}
+}
+
+// A service that stops for a restart leaves every agent running, connected or not.
+func TestAServiceRestartStopsNoReviewer(t *testing.T) {
+	chat := newReviewedChat(t)
+	stopped := chat.detachReviewer()
+	chat.svc.StopAll(t.Context())
+	chat.start()
+	chat.startReviewer()
+	chat.svc.StopAll(t.Context())
+	if len(*stopped) != 0 || chat.hostGone(chat.reviewer.session) || chat.hostGone(chat.session) {
+		t.Fatalf("hosts told to stop = %q, want both agents left running", *stopped)
+	}
+	chat.expectReview("after the restarts", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
 }
