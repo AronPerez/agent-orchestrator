@@ -1,0 +1,169 @@
+package acp
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+)
+
+const (
+	testReview        = "review-1"
+	testReviewProject = "reviewed"
+)
+
+// reviewedChat is a worker and its reviewer, each an agent on a host process of
+// its own, in the middle of a turn. The reviewer is also running a command.
+type reviewedChat struct {
+	*hostedChat
+	reviewer *hostedChat
+}
+
+func newReviewedChat(t *testing.T) *reviewedChat {
+	t.Helper()
+	worker := newHostedTurn(t)
+	hostID := domain.SessionID("review-" + testReview)
+	c := &reviewedChat{hostedChat: worker, reviewer: &hostedChat{
+		turnlessChat: &turnlessChat{t: t, st: worker.st, session: hostID, folder: worker.folder, hostGone: worker.hostGone},
+		agent:        t.TempDir(),
+	}}
+	c.config.ReadOnly = func(LaunchConfig) ReadOnlySession { return ReadOnlySession{} }
+	launchWorker := c.config.Launch
+	c.config.Launch = func(ctx context.Context, cfg LaunchConfig) (Launch, error) {
+		if !cfg.ReadOnly {
+			return launchWorker(ctx, cfg)
+		}
+		return Launch{
+			Command: os.Args[0], Args: []string{"-test.run=^TestScriptedAgent$"},
+			Env: map[string]string{"AO_TEST_SCRIPTED_AGENT": c.reviewer.agent},
+		}, nil
+	}
+	t.Cleanup(func() { _ = persistenthost.Shutdown(context.Background(), c.folder, string(hostID)) })
+	now := time.Now().UTC()
+	if err := c.st.UpsertProject(t.Context(), domain.ProjectRecord{ID: testReviewProject, Path: c.folder, RegisteredAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.UpsertReview(t.Context(), domain.Review{
+		ID: testReview, SessionID: c.session, ProjectID: testReviewProject, Harness: domain.ReviewerHarness(c.config.Harness),
+		InterfaceMode: domain.ReviewerInterfaceChat, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.stop()
+	c.start()
+	c.startReviewer()
+	if _, err := c.svc.SendForOwner(t.Context(), c.owner(), ports.ChatUserMessage{
+		Text: "Review the change.", ClientMessageID: "review-asked", Origin: domain.MessageOriginDaemon,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.reviewer.writeUpdate(runningCommand("review-call"))
+	c.reviewer.writeUpdate(namedText("review-message", "The change"))
+	c.waitForReview("the review never began", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
+	return c
+}
+
+func (c *reviewedChat) owner() domain.ConversationOwner {
+	return domain.ReviewConversationOwner(testReview)
+}
+
+func (c *reviewedChat) startReviewer() {
+	c.t.Helper()
+	if _, err := c.svc.Start(c.t.Context(), chatsvc.StartConfig{
+		Owner: c.owner(), SessionID: c.session, ProjectID: testReviewProject, Harness: c.config.Harness, WorkspacePath: c.folder, DataDir: c.folder,
+		ProviderConversationID: "provider-session",
+	}); err != nil {
+		c.t.Fatalf("start the reviewer: %v", err)
+	}
+}
+
+// review reads the reviewer's one turn, its text and the state of its command.
+func (c *reviewedChat) review() (state domain.TurnState, text string, command domain.ActivityStatus) {
+	c.t.Helper()
+	conversation, err := c.st.ConversationForReview(context.Background(), testReview)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	snapshot, err := c.st.LoadConversationSnapshot(context.Background(), conversation.ID)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if len(snapshot.Turns) != 1 {
+		c.t.Fatalf("turns of the reviewer = %+v, want one", snapshot.Turns)
+	}
+	for _, message := range snapshot.Messages {
+		if message.Role == domain.MessageRoleAssistant {
+			text += message.Text
+		}
+	}
+	for _, item := range snapshot.Activities {
+		if strings.HasSuffix(item.ProviderItemID, "review-call") {
+			command = item.Status
+		}
+	}
+	return snapshot.Turns[0].State, text, command
+}
+
+func (c *reviewedChat) expectReview(when string, state domain.TurnState, text string, command domain.ActivityStatus) {
+	c.t.Helper()
+	if gotState, gotText, gotCommand := c.review(); gotState != state || gotText != text || gotCommand != command {
+		c.t.Fatalf("%s the reviewer's turn is %s with %q and its command %s; want %s with %q and %s",
+			when, gotState, gotText, gotCommand, state, text, command)
+	}
+}
+
+func (c *reviewedChat) waitForReview(failure string, state domain.TurnState, text string, command domain.ActivityStatus) {
+	c.t.Helper()
+	eventually(c.t, failure, func() bool {
+		gotState, gotText, gotCommand := c.review()
+		return gotState == state && gotText == text && gotCommand == command
+	})
+}
+
+// A reviewer is an agent of its own: it goes on when its worker's agent is gone.
+func TestReviewGoesOnWhenItsWorkersAgentIsGone(t *testing.T) {
+	for name, lose := range map[string]func(c *reviewedChat){
+		"while the service runs": func(c *reviewedChat) {
+			c.killAgent()
+			c.waitForAnswer("The build", false)
+		},
+		"while the service is stopped": func(c *reviewedChat) {
+			c.stop()
+			c.killAgent()
+			c.start()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			chat := newReviewedChat(t)
+			lose(chat)
+			chat.expectAnswer("once its agent was gone", domain.TurnStateFailed, "The build", false)
+			chat.expectReview("once the worker's agent was gone", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
+			if !chat.svc.HasLiveControllerForOwner(chat.owner()) {
+				chat.startReviewer()
+			}
+			chat.reviewer.writeUpdate(finishedCommand("review-call"))
+			chat.reviewer.writeUpdate(namedText("review-message", " is fine."))
+			chat.waitForReview("the reviewer's work was lost", domain.TurnStateRunning, "The change is fine.", domain.ActivityStatusCompleted)
+			chat.reviewer.endTurn()
+			chat.waitForReview("the reviewer's turn never ended", domain.TurnStateCompleted, "The change is fine.", domain.ActivityStatusCompleted)
+		})
+	}
+}
+
+// Its own stop still ends a reviewer's turn.
+func TestStoppingAReviewerEndsItsTurn(t *testing.T) {
+	chat := newReviewedChat(t)
+	if err := chat.svc.StopForOwner(t.Context(), chat.owner()); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, command := chat.review(); !state.Terminal() || command == domain.ActivityStatusRunning {
+		t.Fatalf("once the reviewer was stopped its turn is %s and its command %s, want both ended", state, command)
+	}
+	chat.expectAnswer("once its reviewer was stopped", domain.TurnStateRunning, "The build", true)
+}
