@@ -1302,6 +1302,9 @@ type taskObservation struct {
 	// turnID is the turn the status describes (after retries), empty for a
 	// terminal session or before the turn exists.
 	turnID string
+	// runningTurn is the turn running in the session, or "". It is not turnID
+	// when that one is queued behind it.
+	runningTurn string
 	// turns are every turn the task owns, report deliveries included.
 	turns []string
 	// ownFix: the evaluation itself named the recovery (for example a
@@ -1548,7 +1551,7 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	}
 	res.phase = eval.phase
 	res.reply = reply
-	return taskObservation{result: res, harness: sess.Harness, turnID: eval.turnID, turns: eval.turns, phase: eval.phase, ownFix: eval.fix != "", unsupported: unsupported}
+	return taskObservation{result: res, harness: sess.Harness, turnID: eval.turnID, runningTurn: conv.runningTurn(), turns: eval.turns, phase: eval.phase, ownFix: eval.fix != "", unsupported: unsupported}
 }
 
 type taskReport struct {
@@ -1786,8 +1789,8 @@ func (c *commandContext) readTaskWorkers(ctx context.Context, project string, wo
 			pass.active = append(pass.active, fmt.Sprintf("%s (could not be read: %s)", worker, w.Reason))
 			continue
 		}
-		if w.Status == taskStatusRunning {
-			asking, err := c.asksInTurn(ctx, worker, obs.turnID)
+		if w.Status == taskStatusRunning || w.Status == taskStatusQueued {
+			asking, err := c.asksInTurn(ctx, worker, obs.runningTurn)
 			if err != nil {
 				pass.active = append(pass.active, fmt.Sprintf("%s (could not be read: %s)", worker, err))
 				continue
@@ -1821,10 +1824,10 @@ func (c *commandContext) readTaskWorkers(ctx context.Context, project string, wo
 }
 
 // asksInTurn reports a request that no turn holds, as an ask_user question is,
-// open in a session and asked while turn, now running, was its latest. One left
-// open by an earlier turn is not what this turn waits for.
+// open in a session and asked while turn, now running there, was its latest. One
+// left open by an earlier turn is not what this turn waits for.
 func (c *commandContext) asksInTurn(ctx context.Context, session, turn string) (bool, error) {
-	if c.turnless == nil {
+	if c.turnless == nil || turn == "" {
 		return false, nil
 	}
 	work, err := c.turnless(ctx, []string{session})
@@ -2147,6 +2150,19 @@ func (conv *taskConversation) currentTurn(turns []int) int {
 		}
 	}
 	return best
+}
+
+// runningTurn returns the turn running in the chat, or "".
+func (conv *taskConversation) runningTurn() string {
+	if conv == nil {
+		return ""
+	}
+	for i := len(conv.Turns) - 1; i >= 0; i-- {
+		if conv.Turns[i].State == "running" {
+			return conv.Turns[i].ID
+		}
+	}
+	return ""
 }
 
 // evaluateTerminalTask reads a terminal (TUI) session, which has no chat

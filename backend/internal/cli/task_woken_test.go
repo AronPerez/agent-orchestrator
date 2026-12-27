@@ -468,13 +468,34 @@ func TestTaskNeedsInputWhileAWorkerAsksInItsRunningTurn(t *testing.T) {
 	wantAsk("the running turn holds an approval")
 	answer(workerConv, "approval-1", `{}`)
 
+	// The turn that takes a late answer asks again, with a follow-up queued behind it.
+	ask(workerConv, "", domain.ActivityKindUserInput, "ao-ask-6")
+	completed("last")
+	answer(workerConv, "ao-ask-6", `{"action":"accept"}`)
+	queueTaskMessage(t, store, worker, workerConv, domain.ConversationMessage{
+		ID: "message-reply", Role: domain.MessageRoleUser, Origin: domain.MessageOriginHuman, Text: "reply", ClientMessageID: ports.ChatInputAnswerPrefix + "ao-ask-6",
+	}, "reply", "", tick())
+	must(store.MarkTurnDispatching(ctx, "reply"))
+	must(store.BindTurnToProvider(ctx, "reply", "provider-reply", tick()))
+	queueTaskMessage(t, store, worker, workerConv, domain.ConversationMessage{
+		ID: "message-queued", Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: "queued",
+	}, "queued", "", tick())
+	want("a follow-up waits behind the answer's turn", taskStatusRunning)
+	ask(workerConv, "", domain.ActivityKindUserInput, "ao-ask-7")
+	wantAsk("the answer's turn asks with a follow-up queued")
+	completed("reply")
+	want("that turn ended and the follow-up is next", taskStatusRunning)
+	answer(workerConv, "ao-ask-7", `{"action":"accept"}`)
+	must(store.MarkTurnDispatching(ctx, "queued"))
+	must(store.BindTurnToProvider(ctx, "queued", "provider-queued", tick()))
+
 	// The orchestrator's chat takes another task, which asks something itself.
 	turn(boss, bossConv, "other")
 	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-other")
 	want("another task asks while the worker is at work", taskStatusRunning)
 	answer(bossConv, "ao-ask-other", `{"action":"accept"}`)
 	completed("other")
-	completed("last")
+	completed("queued")
 	want("everyone finished", taskStatusDone)
 }
 
