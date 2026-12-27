@@ -1,9 +1,9 @@
 # ao folder
 
-Manage a project's stored worker-session groups. This fork supports folders in
-storage and the CLI, but does not show them in the desktop sidebar yet. Branches,
-worktrees and sessions stay as they are. A session is in at most one folder, and
-folders do not nest.
+Group a project's worker sessions into folders in the sidebar. A folder changes
+only the list: branches, worktrees and the sessions stay as they are. A session
+is in at most one folder, and folders do not nest. The user sees every change
+at once, and can make the same changes in the sidebar.
 
 ## Syntax
 
@@ -26,7 +26,8 @@ ao folder delete <folder>
   archived session keeps its place and is back in it when restored.
 - `list` shows who made each folder: `user`, or the session that did.
 - Standalone sessions have folders of their own: `--project __standalone__`, the default in a
-  standalone session. Only standalone sessions go in them.
+  standalone session. Only standalone sessions go in them. The sidebar shows
+  them for its own computer, not for another computer's standalone sessions.
 - Folders are not available for Orchestrator Cloud projects.
 
 ## When to use it

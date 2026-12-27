@@ -14,6 +14,7 @@ import {
 	MeasuringStrategy,
 	PointerSensor,
 	closestCenter,
+	useDraggable,
 	useSensor,
 	useSensors,
 	type Modifier,
@@ -31,6 +32,7 @@ import {
 	LogOut,
 	Eye,
 	EyeOff,
+	FolderPlus,
 	LayoutGrid,
 	Layers,
 	Package,
@@ -92,7 +94,11 @@ import {
 	sessionNeedsInput,
 } from "../lib/session-presentation";
 import { isSessionTitleNaming } from "../lib/session-branch";
-import { SessionContextMenuItems, useCopyToClipboard } from "./SessionContextMenuItems";
+import { useCopyToClipboard } from "./SessionContextMenuItems";
+import { DropOutline, FolderHomeContext, FolderScopeContext, keepFocusWhileNamingFolder, SessionRowMenuItems } from "./SidebarProjectFolders";
+import { FolderedSessionList, STANDALONE_FOLDER_SCOPE, unfiledLimit, useFolderedSessions } from "./SidebarFolderList.fork";
+import { folderScope as folderScopeOf } from "../hooks/useSessionFolders";
+import { useSidebarViewStore } from "../stores/sidebar-view-store";
 import { warmSessionArtifactPreviews } from "../lib/artifact-preview";
 import { prefetchEditorHandoffState } from "../hooks/useEditorHandoff";
 import { dropdownMenuKit, MenuKitContext, useMenuKit, type MenuEntry } from "./menu-model";
@@ -1948,6 +1954,12 @@ const ProjectItem = memo(function ProjectItem({
 				: null;
 	const { sessions: orderedSessions, setSessionOrder, sessionLimit } = useSidebarGroup(visibleSessions, SIDEBAR_PROJECT_SESSION_LIMIT, "project", useGroupOrder(hiddenProjectKey(workspace), visibleSessions, workspace));
 	const { ordered: sessions, placement: stackPlacement } = useMemo(() => nestStackedSessions(orderedSessions), [orderedSessions]);
+	const { hostId, id: projectId, kind } = workspace;
+	// Another computer's standalone sessions have no folders.
+	const folderScope = useMemo(() => (isStandalone ? null : folderScopeOf({ hostId, id: projectId, kind })), [hostId, isStandalone, kind, projectId]);
+	const { foldered, takesFolders } = useFolderedSessions(folderScope, projectKey, orderedSessions, selection.activeSessionId);
+	const projectItemRef = useRef<HTMLLIElement>(null);
+	const [rootDropOver, setRootDropOver] = useState(false);
 	// Publish the order shown here so keyboard navigation follows it.
 	useEffect(() => {
 		const sessionIds = sessions.map((session) => session.id);
@@ -1960,8 +1972,9 @@ const ProjectItem = memo(function ProjectItem({
 		hiddenCount: hiddenSessionCount,
 		showAll: showAllSessions,
 		toggleShowAll: toggleShowAllSessions,
-	} = useShowMoreCap(sessions, sessionLimit, selection.activeSessionId);
-	const hasSessions = sessions.length > 0;
+	} = useShowMoreCap(foldered?.unfiled ?? sessions, unfiledLimit(foldered, SIDEBAR_PROJECT_SESSION_LIMIT, sessionLimit), selection.activeSessionId);
+	const hasFolderRows = foldered !== null;
+	const hasSessions = sessions.length > 0 || hasFolderRows;
 	useLayoutEffect(() => {
 		const header = projectHeaderRef.current;
 		const content = projectSessionsRef.current;
@@ -2001,7 +2014,7 @@ const ProjectItem = memo(function ProjectItem({
 			content.style.removeProperty("clip-path");
 			setFadeOffset(null);
 		};
-	}, [activeProjectMatches, expanded, hasSessions, showAllSessions]);
+	}, [activeProjectMatches, expanded, hasFolderRows, hasSessions, showAllSessions]);
 	// Stable while the ids are: a rebuilt array would invalidate every sortable row.
 	const listedSessionIds = useStableArray(useMemo(() => listedSessions.map((session) => session.id), [listedSessions]));
 	const commitSessionOrder = useCallback(
@@ -2022,7 +2035,7 @@ const ProjectItem = memo(function ProjectItem({
 	});
 	const handleSessionKilled = useLatestCallback((killedSession: WorkspaceSession) => {
 		if (selection.activeSessionId !== killedSession.id) return;
-		const nextRoute = resolveNextNavigationAfterSessionKill(workspace, killedSession.id, sessions);
+		const nextRoute = resolveNextNavigationAfterSessionKill(workspace, killedSession.id, foldered?.shown ?? sessions);
 		if (nextRoute.target === "session") {
 			selection.goSession(workspace.id, nextRoute.sessionId);
 		} else if (workspace.id === STANDALONE_WORKSPACE_ID || isAgent) {
@@ -2256,6 +2269,18 @@ const ProjectItem = memo(function ProjectItem({
 					accelerator: "d",
 				}]
 				: []),
+			...(folderScope && takesFolders
+				? [{
+					kind: "item" as const,
+					id: "new-folder",
+					icon: <FolderPlus aria-hidden="true" />,
+					label: t("shell.newFolder"),
+					onSelect: () => {
+						if (!expanded) toggleDisclosure();
+						useSidebarViewStore.getState().setFolderDraft({ scopeKey: folderScope.key, sessionKeys: [] });
+					},
+				}]
+				: []),
 			...(archivedCount > 0
 				? [{
 					kind: "item" as const,
@@ -2372,11 +2397,21 @@ const ProjectItem = memo(function ProjectItem({
 		Number(showMenuAction);
 	// At rest only a pinned row's pin (its pinned mark) holds room.
 	const projectActionsPaddingClass = actionCount >= 3 ? "pr-sidebar-project-actions-pinned" : "pr-sidebar-project-actions";
+	const showMoreSessions = (
+		<ShowMoreRow
+			// oxlint-disable-next-line shadcn/no-restyle -- Pressable is unstyled (ui/pressable is in ignoreImports), but @shadcn/lint's className forwarding still treats it as a styled primitive
+			className={cn("px-2", TREE_ROW_HIT_CLASS)}
+			expanded={showAllSessions}
+			label={showAllSessions ? t("shell.showLessAgents") : t("shell.showMoreAgents", { count: hiddenSessionCount })}
+			onClick={toggleShowAllSessions}
+		/>
+	);
 
 	return (
 		<ContextMenu>
 			<ContextMenuTrigger asChild>
 				<li
+					ref={projectItemRef}
 					role="presentation"
 					className="group/menu-item relative group-data-[collapsible=icon]:mb-0"
 					data-project-drop-target=""
@@ -2406,6 +2441,7 @@ const ProjectItem = memo(function ProjectItem({
 						onDragEnd={onProjectDragEnd}
 					>
 						<div className="relative">
+							{rootDropOver ? <DropOutline /> : null}
 							<div>
 								{/* project-sidebar__proj-row */}
 								<SidebarMenuButton
@@ -2426,7 +2462,7 @@ const ProjectItem = memo(function ProjectItem({
 											)
 											: hostLabel ? t("shell.openProjectDashboard", { name: nameWithHost }) : undefined}
 									aria-current={(clickOpensOrchestrator ? orchestratorActive : dashboardActive) ? "page" : undefined}
-									aria-expanded={sessions.length > 0 ? expanded : undefined}
+									aria-expanded={hasSessions ? expanded : undefined}
 									isActive={projectActive}
 									tooltip={nameWithHost}
 									onClick={onProjectClick}
@@ -2441,7 +2477,7 @@ const ProjectItem = memo(function ProjectItem({
 										"group-data-[collapsible=icon]:size-control-board! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:rounded-lg group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:font-semibold",
 									)}
 								>
-									<NavRowHighlight active={projectActive} />
+									<NavRowHighlight active={projectActive || rootDropOver} />
 									{/* Expanded sidebar: visual folder/chevron icon (decorative — toggle button is a sibling).
 		    size-icon-sm matches the Projects section row; an 18px centered box was
 		    optically indenting these icons relative to the header. */}
@@ -2518,7 +2554,7 @@ const ProjectItem = memo(function ProjectItem({
 									aria-label={t("shell.toggleProject", {
 										name: nameWithHost,
 									})}
-									aria-expanded={sessions.length > 0 ? expanded : undefined}
+									aria-expanded={hasSessions ? expanded : undefined}
 									data-disclosure-expanded={expanded}
 									className="absolute inset-y-0 left-0 z-10 w-9 bg-transparent group-data-[collapsible=icon]:hidden"
 									data-project-folder=""
@@ -2653,7 +2689,7 @@ const ProjectItem = memo(function ProjectItem({
 														<MoreVertical aria-hidden="true" />
 													</Button>
 												</DropdownMenuTrigger>
-												<DropdownMenuContent side="right" align="start" className="min-w-44">
+												<DropdownMenuContent side="right" align="start" className="min-w-44" onCloseAutoFocus={keepFocusWhileNamingFolder}>
 													<MenuKitContext.Provider value={dropdownMenuKit}>
 														<QuietProjectMenu build={buildMenuEntries} />
 													</MenuKitContext.Provider>
@@ -2691,47 +2727,69 @@ const ProjectItem = memo(function ProjectItem({
 					    and branches into each row (see .sidebar-tree in styles.css). The
 					    list opens, closes and gains its first session at full height in one
 					    frame, so the projects below never slide. */}
-					{expanded && sessions.length > 0 && (
-						<div
-							ref={projectSessionsRef}
-							className="sidebar-tree sidebar-expanded-chrome overflow-hidden"
-							data-tree-more={hiddenSessionCount > 0 ? "" : undefined}
-						>
-							<SessionReorderList
-								dndId={sessionDndId(projectKey)}
-								testId={`session-list-${projectKey}`}
-								className={cn(
-									"mx-0 translate-x-0 gap-px border-l-0 px-0 pt-1",
-									"ml-0",
-									hiddenSessionCount > 0 ? "pb-px" : "pb-1",
-								)}
-								sessions={listedSessions}
-								stackPlacement={stackPlacement}
-								sessionIds={listedSessionIds}
-								activeSessionId={selection.activeSessionId}
-								tree
-								onReorder={commitSessionOrder}
-								onKilled={handleSessionKilled}
-								onOpen={openSession}
-							/>
-							{hiddenSessionCount > 0 ? (
-								// Its label starts on the status-dot column; in the tree it is the
-								// last leaf, so the rail's elbow ends on it.
-								<div className="sidebar-tree-item" data-tree-more="">
-									<ShowMoreRow
-										// oxlint-disable-next-line shadcn/no-restyle -- Pressable is unstyled (ui/pressable is in ignoreImports), but @shadcn/lint's className forwarding still treats it as a styled primitive
-										className={cn("px-2", TREE_ROW_HIT_CLASS)}
-										expanded={showAllSessions}
-										label={
-											showAllSessions
-												? t("shell.showLessAgents")
-												: t("shell.showMoreAgents", { count: hiddenSessionCount })
-										}
-										onClick={toggleShowAllSessions}
-									/>
-								</div>
-							) : null}
-						</div>
+					{expanded && hasSessions && (
+						<FolderScopeContext.Provider value={folderScope}>
+						<FolderHomeContext.Provider value={projectHeaderRef}>
+						{foldered && folderScope ? (
+							<div ref={projectSessionsRef} className="sidebar-expanded-chrome overflow-hidden">
+								<FolderedSessionList
+									activeSessionId={selection.activeSessionId}
+									foldered={foldered}
+									level={3}
+									onRootOver={setRootDropOver}
+									projectRef={projectItemRef}
+									renderRow={(session, { level, tree, draggingRef }) => (
+										<FiledSessionRow
+											active={selection.activeSessionId === session.id}
+											isListDraggingRef={draggingRef}
+											key={session.id}
+											level={level}
+											onKilled={handleSessionKilled}
+											onOpen={openSession}
+											session={session}
+											stack={foldered.placement.get(session.id)}
+											tree={tree}
+										/>
+									)}
+									scope={folderScope}
+									testId={`session-list-${projectKey}`}
+									unfiled={listedSessions}
+								>
+									{hiddenSessionCount > 0 ? <li className="sidebar-tree-item pt-px" role="presentation">{showMoreSessions}</li> : null}
+								</FolderedSessionList>
+							</div>
+						) : (
+							<div
+								ref={projectSessionsRef}
+								className="sidebar-tree sidebar-expanded-chrome overflow-hidden"
+								data-tree-more={hiddenSessionCount > 0 ? "" : undefined}
+							>
+								<SessionReorderList
+									dndId={sessionDndId(projectKey)}
+									testId={`session-list-${projectKey}`}
+									className={cn(
+										"mx-0 translate-x-0 gap-px border-l-0 px-0 pt-1",
+										"ml-0",
+										hiddenSessionCount > 0 ? "pb-px" : "pb-1",
+									)}
+									sessions={listedSessions}
+									stackPlacement={stackPlacement}
+									sessionIds={listedSessionIds}
+									activeSessionId={selection.activeSessionId}
+									tree
+									onReorder={commitSessionOrder}
+									onKilled={handleSessionKilled}
+									onOpen={openSession}
+								/>
+								{hiddenSessionCount > 0 ? (
+									// Its label starts on the status-dot column; in the tree it is the
+									// last leaf, so the rail's elbow ends on it.
+									<div className="sidebar-tree-item" data-tree-more="">{showMoreSessions}</div>
+								) : null}
+							</div>
+						)}
+						</FolderHomeContext.Provider>
+						</FolderScopeContext.Provider>
 					)}
 					<ConfirmDialog
 						open={confirmOpen}
@@ -2772,7 +2830,7 @@ const ProjectItem = memo(function ProjectItem({
 					) : null}
 				</li>
 			</ContextMenuTrigger>
-			<ContextMenuContent className="w-48">
+			<ContextMenuContent className="w-48" onCloseAutoFocus={keepFocusWhileNamingFolder}>
 				<QuietProjectMenu build={buildMenuEntries} />
 			</ContextMenuContent>
 		</ContextMenu>
@@ -2935,19 +2993,28 @@ function ScratchpadSection({
 		useSidebarOrderStore.getState().setSessionOrder(scratchpadKey, sessionIds);
 		return () => useSidebarOrderStore.getState().clearSessionOrder(scratchpadKey);
 	}, [scratchpadKey, sessions]);
+	const { foldered, takesFolders } = useFolderedSessions(STANDALONE_FOLDER_SCOPE, scratchpadKey, sessions, selection.activeSessionId);
+	const headerRef = useRef<HTMLDivElement>(null);
+	const listRef = useRef<HTMLDivElement>(null);
+	const [rootDropOver, setRootDropOver] = useState(false);
+	const newFolder = () => {
+		if (!open) onToggle();
+		// The menu keeps focus to itself until it closes, so the name field comes after.
+		setTimeout(() => useSidebarViewStore.getState().setFolderDraft({ scopeKey: STANDALONE_FOLDER_SCOPE.key, sessionKeys: [] }));
+	};
 	// Pins are never behind Show more: the cap lists at least all of them.
 	const {
 		listed: listedSessions,
 		hiddenCount: hiddenSessionCount,
 		showAll,
 		toggleShowAll,
-	} = useShowMoreCap(sessions, sessionLimit, selection.activeSessionId, isCollapsed);
+	} = useShowMoreCap(foldered?.unfiled ?? sessions, unfiledLimit(foldered, SIDEBAR_SESSIONS_LIMIT, sessionLimit), selection.activeSessionId, isCollapsed);
 	// Stable while the ids are: a rebuilt array would invalidate every sortable row.
 	const listedSessionIds = useStableArray(useMemo(() => listedSessions.map((session) => session.id), [listedSessions]));
 	// With every session archived, the section keeps one row: the way to them,
 	// rather than a header with nothing under it.
 	const archivedCount = useMemo(() => workspace.sessions.filter(scratchpadArchivesSession).length, [workspace.sessions]);
-	const showArchivedRow = listedSessions.length === 0 && archivedCount > 0;
+	const showArchivedRow = sessions.length === 0 && archivedCount > 0;
 	const commitSessionOrder = useCallback(
 		(next: string[] | null) => {
 			if (!next) return;
@@ -2970,7 +3037,7 @@ function ScratchpadSection({
 	});
 	const handleSessionKilled = useLatestCallback((killedSession: WorkspaceSession) => {
 		if (selection.activeSessionId !== killedSession.id) return;
-		const nextRoute = resolveNextNavigationAfterSessionKill(workspace, killedSession.id, sessions);
+		const nextRoute = resolveNextNavigationAfterSessionKill(workspace, killedSession.id, foldered?.shown ?? sessions);
 		// An ad hoc agent has no project board to fall back to.
 		if (nextRoute.target === "session") {
 			selection.goSession(scratchpadRouteOf(nextRoute.sessionId), nextRoute.sessionId);
@@ -2979,7 +3046,8 @@ function ScratchpadSection({
 		}
 	});
 
-	if (hideWhenEmpty && sessions.length === 0 && !showArchivedRow) return null;
+	const hasRows = sessions.length > 0 || foldered !== null || showArchivedRow;
+	if (hideWhenEmpty && !hasRows) return null;
 	return (
 		<div
 			className="sidebar-expanded-chrome mb-2 flex min-h-0 flex-col overflow-hidden group-data-[collapsible=icon]:hidden"
@@ -2987,51 +3055,93 @@ function ScratchpadSection({
 		>
 			<ContextMenu onOpenChange={setMenuOpen}>
 				<ContextMenuTrigger asChild>
-					<div className="shrink-0">
+					<div className="relative shrink-0" ref={headerRef}>
+						{rootDropOver ? <DropOutline /> : null}
 						<SectionDisclosure
 							label={workspace.name}
 							level={level}
-							hasChildren={sessions.length > 0 || showArchivedRow}
+							hasChildren={hasRows}
+							highlighted={rootDropOver}
 							open={open}
 							onToggle={onToggle}
 							className="group/scratchpad"
 							quietCaption={<QuietMachineCaption />}
 							quietMenuOpen={menuOpen}
-							trailing={<QuietStandaloneActions name={workspace.name} onBoard={selection.goStandaloneBoard} onNew={openStandaloneNewTask} onOpenChange={setMenuOpen} />}
+							trailing={<QuietStandaloneActions name={workspace.name} onBoard={selection.goStandaloneBoard} onNew={openStandaloneNewTask} onNewFolder={takesFolders ? newFolder : undefined} onOpenChange={setMenuOpen} />}
 						/>
 					</div>
 				</ContextMenuTrigger>
-				<ContextMenuContent className="min-w-44">
+				<ContextMenuContent className="min-w-44" onCloseAutoFocus={keepFocusWhileNamingFolder}>
 					<ContextMenuItem onSelect={openStandaloneNewTask}>
 						<Plus aria-hidden="true" />
 						{t("shell.openNewAgent")}
 					</ContextMenuItem>
+					{takesFolders ? (
+						<ContextMenuItem onSelect={newFolder}>
+							<FolderPlus aria-hidden="true" />
+							{t("shell.newFolder")}
+						</ContextMenuItem>
+					) : null}
 					<ContextMenuItem onSelect={selection.goStandaloneBoard}>
 						<Archive aria-hidden="true" />
 						{t("shell.archivedSessions")}
 					</ContextMenuItem>
 				</ContextMenuContent>
 			</ContextMenu>
-			<SectionBody open={open && (listedSessions.length > 0 || showArchivedRow)} className="min-h-0 flex-1">
+			<SectionBody open={open && hasRows} className="min-h-0 flex-1">
 				<SidebarSectionScroller
 					className={`${SECTION_SCROLLER_CLASS} min-h-0 flex-1`}
 					testId="sidebar-scratchpad-scroller"
 					wrapperClassName="flex flex-col flex-1"
 				>
-					<SessionReorderList
-						level={level + 1}
-						dndId={sessionDndId(STANDALONE_WORKSPACE_ID)}
-						testId={`session-list-${STANDALONE_WORKSPACE_ID}`}
-						className="mx-0 ml-0 translate-x-0 gap-0.5 border-l-0 px-0 py-0.5"
-						sessions={listedSessions}
-						sessionIds={listedSessionIds}
-						activeSessionId={selection.activeSessionId}
-						indented={false}
-						cloudBadge
-						onReorder={commitSessionOrder}
-						onKilled={handleSessionKilled}
-						onOpen={openSession}
-					/>
+					<FolderScopeContext.Provider value={STANDALONE_FOLDER_SCOPE}>
+					<FolderHomeContext.Provider value={headerRef}>
+						{foldered ? (
+							<div ref={listRef}>
+								<FolderedSessionList
+									activeSessionId={selection.activeSessionId}
+									flat
+									foldered={foldered}
+									level={level + 1}
+									onRootOver={setRootDropOver}
+									projectRef={listRef}
+									renderRow={(session, { level: rowLevel, tree, draggingRef }) => (
+										<FiledSessionRow
+											active={selection.activeSessionId === session.id}
+											cloud={Boolean(session.cloud)}
+											indented={false}
+											isListDraggingRef={draggingRef}
+											key={session.id}
+											level={rowLevel}
+											onKilled={handleSessionKilled}
+											onOpen={openSession}
+											session={session}
+											tree={tree}
+										/>
+									)}
+									scope={STANDALONE_FOLDER_SCOPE}
+									testId={`session-list-${STANDALONE_WORKSPACE_ID}`}
+									unfiled={listedSessions}
+								/>
+							</div>
+						) : (
+							<SessionReorderList
+								level={level + 1}
+								dndId={sessionDndId(STANDALONE_WORKSPACE_ID)}
+								testId={`session-list-${STANDALONE_WORKSPACE_ID}`}
+								className="mx-0 ml-0 translate-x-0 gap-0.5 border-l-0 px-0 py-0.5"
+								sessions={listedSessions}
+								sessionIds={listedSessionIds}
+								activeSessionId={selection.activeSessionId}
+								indented={false}
+								cloudBadge
+								onReorder={commitSessionOrder}
+								onKilled={handleSessionKilled}
+								onOpen={openSession}
+							/>
+						)}
+					</FolderHomeContext.Provider>
+					</FolderScopeContext.Provider>
 				</SidebarSectionScroller>
 				{!isCollapsed && hiddenSessionCount > 0 ? (
 					<ShowMoreRow
@@ -3066,7 +3176,22 @@ function ScratchpadSection({
 // per-pixel sortable transform so moving the pointer updates only the wrapper's
 // transform style without re-rendering the memoized `SessionRow` (Radix
 // ContextMenu / HoverCard / hooks).
-const SortableSessionRow = memo(function SortableSessionRow({
+type DragSessionRowProps = {
+	level: number;
+	session: WorkspaceSession;
+	active: boolean;
+	consumeDragClick?: (id: string) => boolean;
+	cloud?: boolean;
+	indented?: boolean;
+	tree?: boolean;
+	stack?: SidebarStackPlacement;
+	isListDraggingRef: React.RefObject<boolean>;
+	onKilled?: (session: WorkspaceSession) => void;
+	onOpen: (sessionId: string) => void;
+};
+
+function DragSessionRow({
+	drag: { isDragging, listeners, setActivatorNodeRef, setNodeRef },
 	level,
 	session,
 	active,
@@ -3078,22 +3203,7 @@ const SortableSessionRow = memo(function SortableSessionRow({
 	cloud,
 	onKilled,
 	onOpen,
-}: {
-	level: number;
-	session: WorkspaceSession;
-	active: boolean;
-	consumeDragClick: (id: string) => boolean;
-	cloud?: boolean;
-	indented?: boolean;
-	tree?: boolean;
-	stack?: SidebarStackPlacement;
-	isListDraggingRef: React.RefObject<boolean>;
-	onKilled?: (session: WorkspaceSession) => void;
-	onOpen: (sessionId: string) => void;
-}) {
-	const { isDragging, listeners, setActivatorNodeRef, setNodeRef } = useSortable({
-		id: session.id,
-	});
+}: DragSessionRowProps & { drag: Pick<SortableRow, "isDragging" | "listeners" | "setActivatorNodeRef" | "setNodeRef"> }) {
 	// Keep sensor listeners behind a ref so the dragHandle object passed to the
 	// memoized SessionRow stays referentially stable across pointermove frames.
 	const listenersRef = useRef(listeners);
@@ -3105,7 +3215,7 @@ const SortableSessionRow = memo(function SortableSessionRow({
 		listenersRef.current?.onKeyDown?.(event);
 	}, []);
 	const open = useCallback(() => {
-		if (!consumeDragClick(session.id)) onOpen(session.id);
+		if (!consumeDragClick?.(session.id)) onOpen(session.id);
 	}, [consumeDragClick, onOpen, session.id]);
 	const dragHandle = useMemo<SessionDragHandle>(
 		() => ({
@@ -3139,7 +3249,9 @@ const SortableSessionRow = memo(function SortableSessionRow({
 			/>
 		</SidebarMenuSubItem>
 	);
-}, (previous, next) => {
+}
+
+function sameDragSessionRow(previous: DragSessionRowProps, next: DragSessionRowProps): boolean {
 	for (const key of Object.keys(next) as (keyof typeof next)[]) {
 		if (key === "session") continue;
 		if (!Object.is(previous[key], next[key])) return false;
@@ -3170,7 +3282,17 @@ const SortableSessionRow = memo(function SortableSessionRow({
 		if (!Object.is(a[key], b[key])) return false;
 	}
 	return true;
-});
+}
+
+const SortableSessionRow = memo(function SortableSessionRow(props: DragSessionRowProps) {
+	return <DragSessionRow {...props} drag={useSortable({ id: props.session.id })} />;
+}, sameDragSessionRow);
+
+/** A row of a list with folders: a drag files the session. A Cloud agent goes in no folder. */
+const FiledSessionRow = memo(function FiledSessionRow(props: DragSessionRowProps) {
+	const { cloud, hostId, id } = props.session;
+	return <DragSessionRow {...props} drag={useDraggable({ id: sessionUiKey(id, hostId), disabled: Boolean(cloud) })} />;
+}, sameDragSessionRow);
 
 /** The reorderable session list shared by a project's tree and the Scratchpad
  *  section. It owns the drag context; the committed order stays with the caller
@@ -3706,9 +3828,9 @@ const SessionRow = memo(function SessionRow({
 			) : null}
 			</HoverCard>
 			{contextMenuOpen ? (
-				<ContextMenuContent className="w-48">
+				<ContextMenuContent className="w-48" onCloseAutoFocus={keepFocusWhileNamingFolder}>
 					{/* Archiving is the owner workspace's; a guest's archive would always be refused. */}
-					<SessionContextMenuItems onArchive={session.cloud?.shared ? undefined : () => setArchiveOpen(true)} onRename={beginRename} session={session} />
+					<SessionRowMenuItems onArchive={session.cloud?.shared ? undefined : () => setArchiveOpen(true)} onRename={beginRename} session={session} />
 				</ContextMenuContent>
 			) : null}
 		</ContextMenu>
@@ -4376,6 +4498,7 @@ function ShowMoreRow({
 
 function SectionDisclosure({
 	hasChildren = true,
+	highlighted = false,
 	level = 1,
 	quietMenuOpen,
 	quietCaption,
@@ -4389,6 +4512,7 @@ function SectionDisclosure({
 	navKind = "section",
 }: {
 	hasChildren?: boolean;
+	highlighted?: boolean;
 	level?: number;
 	quietCaption?: ReactNode;
 	quietMenuOpen?: boolean;
@@ -4449,10 +4573,12 @@ function SectionDisclosure({
 				// trailing wrappers' padding) toggle too; the toggle and trailing
 				// buttons handle their own clicks. Keyboard users have the button.
 				onClick={(event) => {
+					// React also bubbles clicks up from the row's menus, which are drawn elsewhere.
+					if (!event.currentTarget.contains(event.target as Node)) return;
 					if (!(event.target as Element).closest("button, a, input, [role='button']")) onToggle?.();
 				}}
 			>
-				<NavRowHighlight />
+				<NavRowHighlight active={highlighted} />
 				<Pressable
 					aria-expanded={hasChildren ? open : undefined}
 					data-disclosure-expanded={open}
