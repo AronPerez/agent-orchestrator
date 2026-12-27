@@ -155,28 +155,46 @@ function attentionPriority(rollup: FleetRollup, zone?: AttentionZone): number {
 	return rollupOrder.length;
 }
 
-function stableAttentionSort<Item>(items: readonly Item[], priority: (item: Item) => number): Item[] {
+function stableSort<Item>(items: readonly Item[], priority: (item: Item) => number): Item[] {
 	return items
 		.map((item, index) => ({ item, index }))
 		.sort((left, right) => priority(left.item) - priority(right.item) || left.index - right.index)
 		.map(({ item }) => item);
 }
 
-function orderSessions(nodes: readonly FleetSessionNode<WorkspaceSession>[]): FleetSessionNode<WorkspaceSession>[] {
-	return stableAttentionSort(nodes, (node) => attentionPriority(node.rollup, node.zone)).map((node) => ({
-		...node,
-		children: orderSessions(node.children),
-	}));
-}
+/** Sibling keys in the order Fleet first drew them, by the key of what they sit under. */
+type HeldOrder = ReadonlyMap<string, readonly string[]>;
+const NOTHING_HELD: HeldOrder = new Map();
 
-function orderProjects(nodes: readonly FleetProjectNode<WorkspaceSession>[]): FleetProjectNode<WorkspaceSession>[] {
-	return stableAttentionSort(nodes, (node) => attentionPriority(node.rollup)).map((project) => ({
+/** Siblings Fleet has not drawn yet join the end of their group, the most urgent first; the rest keep their place. */
+function orderFleet(
+	projects: readonly FleetProjectNode<WorkspaceSession>[],
+	held: HeldOrder,
+	isRead: (machineId: string) => boolean,
+): { projects: FleetProjectNode<WorkspaceSession>[]; held: HeldOrder } {
+	let drawn = held;
+	const order = <Node extends { key: string; rollup: FleetRollup; zone?: AttentionZone }>(
+		groupKey: string,
+		nodes: readonly Node[],
+		isNodeRead: (node: Node) => boolean,
+	): Node[] => {
+		const known = held.get(groupKey) ?? [];
+		const places = new Map(known.map((key, index) => [key, index]));
+		const byUrgency = stableSort(nodes, (node) => attentionPriority(node.rollup, node.zone));
+		const joining = byUrgency.filter((node) => !places.has(node.key) && isNodeRead(node));
+		if (joining.length) drawn = new Map(drawn).set(groupKey, [...known, ...joining.map((node) => node.key)]);
+		return stableSort(byUrgency, (node) => places.get(node.key) ?? known.length);
+	};
+	const orderSessions = (groupKey: string, nodes: readonly FleetSessionNode<WorkspaceSession>[]): FleetSessionNode<WorkspaceSession>[] =>
+		order(groupKey, nodes, (node) => isRead(node.machineId)).map((node) => ({ ...node, children: orderSessions(node.key, node.children) }));
+	const ordered = order(WHOLE_FLEET, projects, (project) => project.machines.every(({ machine }) => isRead(machine.id))).map((project) => ({
 		...project,
-		machines: stableAttentionSort(project.machines, (machine) => attentionPriority(machine.rollup)).map((machine) => ({
+		machines: order(project.key, project.machines, ({ machine }) => isRead(machine.id)).map((machine) => ({
 			...machine,
-			sessions: orderSessions(machine.sessions),
+			sessions: orderSessions(machine.key, machine.sessions),
 		})),
 	}));
+	return { projects: ordered, held: drawn };
 }
 
 const fleetHostKey = (machineId: string): string => JSON.stringify(["host", machineId]);
@@ -694,6 +712,12 @@ export function FleetOverview({
 		if (remoteLoadedProjectHostIds === undefined && remoteLoadedSessionHostIds === undefined) return "ready";
 		return remoteLoadedProjectHostIds?.includes(hostId) && remoteLoadedSessionHostIds?.includes(hostId) ? "ready" : "pending";
 	};
+	const machinePending = (machineId: string) => {
+		if (machineId === LOCAL_HOST) return !localWorkspacesLoaded;
+		const host = hostsById.get(machineId);
+		if (!host) return !localHostId;
+		return host.status === "connecting" || (host.status === "connected" && remoteReadState(machineId) === "pending");
+	};
 	const fleet = useMemo(() => {
 		const scopes = [
 			...localWorkspaces
@@ -726,7 +750,7 @@ export function FleetOverview({
 				reachable: host.status === "connected" && host.failureReason !== "unauthorized",
 			})),
 		];
-		return { scopes, projects: orderProjects(buildFleetTree(scopes, { showArchived, knownMachines })) };
+		return { scopes, projects: buildFleetTree(scopes, { showArchived, knownMachines }) };
 	}, [hostsById, localHostId, localWorkspaces, showArchived, t, visibleRemoteWorkspaces]);
 	// A filter or fold only hides the picked session; it is unpicked once it has left the fleet.
 	const sessionsByKey = useMemo(
@@ -744,7 +768,7 @@ export function FleetOverview({
 	const scopeProjectId = scope?.projectId;
 	const scopeMachineId = scope?.machineId;
 	const scoped = scopeProjectId !== undefined && scopeMachineId !== undefined;
-	const { projects: allProjects, adoptedParents } = useMemo(() => {
+	const { projects: unorderedProjects, adoptedParents } = useMemo(() => {
 		if (!scoped) return { projects: fleet.projects, adoptedParents: new Map<string, FleetSessionNode<WorkspaceSession>>() };
 		const target = fleet.scopes.find((candidate) => candidate.project.id === scopeProjectId && candidate.machine.id === scopeMachineId) ?? {
 			project: { id: scopeProjectId, name: scopeProjectId },
@@ -754,9 +778,16 @@ export function FleetOverview({
 				reachable: scopeMachineId === LOCAL_HOST || hostsById.get(scopeMachineId)?.status !== "offline",
 			},
 		};
-		const narrowed = scopeFleetTree(fleet.projects, target);
-		return { projects: orderProjects(narrowed.projects), adoptedParents: narrowed.adoptedParents };
+		return scopeFleetTree(fleet.projects, target);
 	}, [fleet, hostsById, scoped, scopeMachineId, scopeProjectId, t]);
+	const [heldOrder, setHeldOrder] = useState(NOTHING_HELD);
+	// What was saved from a machine may be old, so its cards are held only once it has answered.
+	const unreadMachineIds = JSON.stringify([LOCAL_HOST, ...hostsById.keys()].filter(machinePending));
+	const { projects: allProjects, held: nextHeldOrder } = useMemo(() => {
+		const unreadIds = new Set(JSON.parse(unreadMachineIds) as string[]);
+		return orderFleet(unorderedProjects, heldOrder, (machineId) => !unreadIds.has(machineId));
+	}, [heldOrder, unorderedProjects, unreadMachineIds]);
+	if (nextHeldOrder !== heldOrder) setHeldOrder(nextHeldOrder);
 	// Searched as the board searches: every word, in a session's title, ID, branch, PR numbers or project.
 	const searchWords = boardSearchTokens(query ? deferredQuery : "").join(" ");
 	const teamKeys = useMemo(() => teamKey ? fleetTeamKeys(allProjects, teamKey) : undefined, [allProjects, teamKey]);
@@ -1163,7 +1194,7 @@ export function FleetOverview({
 	for (const manager of managers) titleCounts.set(manager.session.title, (titleCounts.get(manager.session.title) ?? 0) + 1);
 	const teamChoices: MenuChoice[] = [
 		{ value: "", label: t("fleet.allTeams") },
-		...stableAttentionSort(managers, (manager) => hostRank(manager.machineId, hostOrder)).map((manager) => ({
+		...stableSort(managers, (manager) => hostRank(manager.machineId, hostOrder)).map((manager) => ({
 			value: manager.key,
 			label: manager.session.title,
 			detail: titleCounts.get(manager.session.title)! > 1
@@ -1292,12 +1323,6 @@ export function FleetOverview({
 		onReturnTaken?.(place);
 	};
 	const returnMachineId = pendingReturn && (JSON.parse(pendingReturn.targetKey) as string[])[2]!;
-	const machinePending = (machineId: string) => {
-		if (machineId === LOCAL_HOST) return !localWorkspacesLoaded;
-		const host = hostsById.get(machineId);
-		if (!host) return !localHostId;
-		return host.status === "connecting" || (host.status === "connected" && remoteReadState(machineId) === "pending");
-	};
 	useLayoutEffect(() => {
 		if (!pendingReturn) return;
 		const { targetKey } = pendingReturn;
