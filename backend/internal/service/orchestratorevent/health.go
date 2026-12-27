@@ -544,8 +544,8 @@ func (h *HealthLoop) checkWorkersIdle(ctx context.Context, t *tickState) error {
 	}
 	byProject := map[domain.ProjectID][]domain.ReportRecord{}
 	for _, rec := range waiting {
-		// A task the user started rides along on the next turn; it never wakes the orchestrator by itself.
-		if rec.FilterReason == domain.ReportReasonUserStarted {
+		// A task the user started rides along on the next turn; it never wakes the orchestrator by itself. Nor does a stopped one.
+		if rec.FilterReason == domain.ReportReasonUserStarted || rec.FilterReason == domain.ReportHeldStopped {
 			continue
 		}
 		byProject[rec.ProjectID] = append(byProject[rec.ProjectID], rec)

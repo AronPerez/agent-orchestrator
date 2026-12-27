@@ -287,8 +287,8 @@ func (s *Service) fillMCPServerOrigins(ctx context.Context, sessionID domain.Ses
 
 // OrchestratorUserMessage hears a message the user is sending an orchestrator. The note it returns travels
 // with the message, hidden from the chat like piggybacked reports; accepted runs once the message is accepted,
-// with noteSent false when the note did not go with it (a steer).
-type OrchestratorUserMessage func(ctx context.Context, orchestrator domain.SessionRecord) (note string, accepted func(noteSent bool))
+// with the turn the note went with, or "" when it did not go with the message (a steer).
+type OrchestratorUserMessage func(ctx context.Context, orchestrator domain.SessionRecord) (note string, accepted func(turnID string))
 
 // SetOrchestratorUserMessage installs the hook for messages the user sends an orchestrator.
 func (s *Service) SetOrchestratorUserMessage(hear OrchestratorUserMessage) {
@@ -304,9 +304,9 @@ func (s *Service) SetOrchestratorReply(hear OrchestratorReply) {
 }
 
 // heardUser runs the user-message hook for a message the user wrote to an orchestrator; accepted is a no-op otherwise.
-func (s *Service) heardUser(ctx context.Context, record domain.SessionRecord, msg ports.ChatUserMessage) (string, func(bool)) {
+func (s *Service) heardUser(ctx context.Context, record domain.SessionRecord, msg ports.ChatUserMessage) (string, func(string)) {
 	if s.userMessage == nil || record.Kind != domain.KindOrchestrator || msg.Origin == domain.MessageOriginAutomation || msg.SenderSessionID != "" {
-		return "", func(bool) {}
+		return "", func(string) {}
 	}
 	return s.userMessage(ctx, record)
 }
@@ -2089,7 +2089,7 @@ func (s *Service) Send(
 		}
 		return turn, err
 	}
-	heard(turn.ID != "")
+	heard(turn.ID)
 	if s.reports != nil {
 		if turn.ID == "" {
 			// A retried client message did not record the newly claimed reports.
@@ -2098,6 +2098,9 @@ func (s *Service) Send(
 		}
 		if err := s.reports.AcceptPiggyback(ctx, reports, turn.ID); err != nil {
 			return domain.ConversationTurn{}, errors.Errorf("acknowledge worker reports: %w", err)
+		}
+		if msg.Origin != domain.MessageOriginAutomation {
+			s.sendStoppedReports(ctx, id, turn)
 		}
 	}
 	return turn, nil

@@ -288,7 +288,7 @@ WHERE id = sqlc.arg(id) AND delivery_state = 'pending';
 -- name: ListRideAlongReportsCreatedBefore :many
 SELECT id, project_id FROM reports
 WHERE delivery_state = 'pending' AND filter_decision = 'ride_along' AND state IN ('checkpoint', 'waiting', 'silent') AND created_at <= sqlc.arg(cutoff)
-  AND filter_reason IS NOT sqlc.arg(held_reason)
+  AND filter_reason IS NOT sqlc.arg(held_reason) AND filter_reason IS NOT sqlc.arg(stopped_reason)
 ORDER BY created_at, id;
 
 -- name: ListWaitingDoneReports :many
@@ -308,7 +308,7 @@ UPDATE reports
 SET filter_decision = 'ride_along',
     filter_reason = CASE WHEN filter_decision = 'ride_along' AND filter_reason NOT LIKE sqlc.arg(cooldown_pattern) THEN filter_reason ELSE sqlc.arg(filter_reason) END,
     available_at = sqlc.arg(available_at),
-    delivery_batch_id = ''
+    delivery_batch_id = CASE WHEN instr(delivery_batch_id, CAST(sqlc.arg(stopped_prefix) AS TEXT)) = 1 THEN delivery_batch_id ELSE '' END
 WHERE project_id = sqlc.arg(project_id) AND target_session_id = '' AND delivery_state = 'pending';
 
 -- name: ListHeldReports :many
@@ -356,9 +356,12 @@ RETURNING id;
 
 -- A message that never reached its agent took these reports with it. The batch
 -- id keys the send, so a new one keeps the retry from matching that message.
+-- One that waited after a person's Stop (domain.ReportHeldStopped) got its next
+-- message, so it is due like the rest.
 -- name: RequeueReportsOfUndeliveredTurn :exec
 UPDATE reports
 SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledged_at = NULL,
     delivered_turn_id = '',
+    available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
     delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
 WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(turn_id);

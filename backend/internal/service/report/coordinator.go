@@ -682,6 +682,9 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 			message = wake.Text
 		}
 	}
+	if err := c.markSent(ctx, &batch); err != nil {
+		return c.release(ctx, batch, err)
+	}
 	submitCtx := ports.WithHeldMessagesKept(ctx)
 	turnID, err := c.delivery.Submit(submitCtx, target.ID, message, delivery)
 	if errors.Is(err, domain.ErrReportDeliveryTruncated) {
@@ -820,7 +823,7 @@ func (c *Coordinator) firedFollowUps(ctx context.Context, reports []domain.Repor
 	}
 	var ids []string
 	for _, report := range reports {
-		if report.FilterDecision == domain.ReportFilterWake {
+		if report.FilterDecision == domain.ReportFilterWake || report.FilterReason == domain.ReportHeldStopped {
 			ids = append(ids, report.ID)
 		}
 	}
@@ -887,6 +890,9 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	wake, composed := c.composeWake(ctx, WakeInput{ProjectID: projectID, Trigger: trigger, Batch: batch, Events: events, DeliveryID: delivery})
 	if composed {
 		text = wake.Text
+	}
+	if err := c.markSent(ctx, &batch); err != nil {
+		return c.release(ctx, batch, err)
 	}
 	turnID, err := c.delivery.Submit(submitCtx, target.ID, text, delivery)
 	if errors.Is(err, ports.ErrMessagesHeld) {
@@ -1123,7 +1129,7 @@ func AppendNoteToUserMessage(message, note string) string {
 // person's messages does not change it: a try before may have been recorded.
 func (b PreparedBatch) IdempotencyKey() string {
 	if b.ID != "" {
-		return strings.ReplaceAll(b.ID, domain.ReportBatchHeldMark, "")
+		return strings.NewReplacer(domain.ReportBatchHeldMark, "", domain.ReportBatchSentMark, "").Replace(b.ID)
 	}
 	ids := make([]string, len(b.Reports))
 	for i := range b.Reports {

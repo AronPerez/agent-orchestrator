@@ -358,6 +358,9 @@ func (f *Filter) saveUserStarted(ctx context.Context, self domain.ReportRecord, 
 // absorbRepeat counts an exact repeat of an undelivered report on that report instead of keeping it.
 func (f *Filter) absorbRepeat(ctx context.Context, event domain.OrchestratorEvent, self domain.ReportRecord, earlier []domain.ReportRecord, now time.Time) (domain.ReportRecord, bool, error) {
 	for _, other := range earlier {
+		if other.FilterReason == domain.ReportHeldStopped {
+			continue // It wakes nobody, and the repeat may have to.
+		}
 		key, err := domain.EventFromReport(other)
 		// A held stuck may be disarmed; holdStuckRepeat merges same-note repeats and re-arms the cooldown. One held for a pause merges here.
 		if err != nil || key.DedupeKey != event.DedupeKey ||
@@ -408,7 +411,7 @@ func sameReportText(a, b domain.ReportRecord) bool {
 // disarmHeldStuck stops a worker's held stuck repeat from waking at the cooldown's end once the worker reports again.
 func (f *Filter) disarmHeldStuck(ctx context.Context, self domain.ReportRecord, earlier []domain.ReportRecord) error {
 	for _, older := range earlier {
-		if !cooledState(older.State) || older.FilterDecision != domain.ReportFilterRideAlong || older.FilterReason == domain.ReportHeldPaused || sameReportText(older, self) {
+		if !cooledState(older.State) || older.FilterDecision != domain.ReportFilterRideAlong || older.FilterReason == domain.ReportHeldPaused || older.FilterReason == domain.ReportHeldStopped || sameReportText(older, self) {
 			continue
 		}
 		if _, err := f.store.SetReportFilterDecision(ctx, older.ID, domain.ReportFilterRideAlong, "rides along; a newer report replaced its cooldown wake", older.CreatedAt.Add(RideAlongLimit+time.Hour)); err != nil {
