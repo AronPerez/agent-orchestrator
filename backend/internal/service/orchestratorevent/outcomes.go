@@ -930,7 +930,7 @@ func (o *Outcomes) reposToldByWake(ctx context.Context, orchestrator domain.Sess
 }
 
 // QueuedNotesDropped hears that a queued message was deleted or stopped. A repo note it carried counts as told only if
-// the message movedTo took it over. It must not use the store, which calls it inside a write.
+// the message movedTo took it over. The store calls it while it holds back writes, so it must not write.
 func (o *Outcomes) QueuedNotesDropped(turnID, movedTo string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()

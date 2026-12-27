@@ -16,12 +16,12 @@ import (
 // reach the agent with it and nothing else has to be sent. With none they go back
 // to pending. The notes the message carried go the same way. waiting is the queue
 // as it was before the delete. q must be a transaction.
-func (s *Store) handOnQueuedReports(ctx context.Context, q *gen.Queries, conversationID, turnID string, waiting []gen.SelectQueuedConversationBatchRow, now time.Time) error {
+func handOnQueuedReports(ctx context.Context, q *gen.Queries, dropped *droppedNotes, conversationID, turnID string, waiting []gen.SelectQueuedConversationBatchRow, now time.Time) error {
 	movedTo, err := moveQueuedReports(ctx, q, conversationID, turnID, []string{turnID}, waiting, now)
 	if err != nil {
 		return err
 	}
-	if err := s.followQueuedNotes(ctx, q, turnID, movedTo); err != nil || movedTo != "" {
+	if err := followQueuedNotes(ctx, q, dropped, turnID, movedTo); err != nil || movedTo != "" {
 		return err
 	}
 	return q.RequeueReportsOfUndeliveredTurn(ctx, turnID)

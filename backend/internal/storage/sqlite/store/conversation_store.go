@@ -3902,7 +3902,7 @@ func (s *Store) CancelQueuedTurns(
 ) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.inTx(ctx, "cancel queued turns", func(q *gen.Queries) error {
+	return s.inQueueDropTx(ctx, "cancel queued turns", func(q *gen.Queries, notes *droppedNotes) error {
 		// Read first: the cancelled messages are not in the queue after.
 		waiting, err := q.SelectQueuedConversationBatch(ctx, conversationID)
 		if err != nil {
@@ -3917,7 +3917,7 @@ func (s *Store) CancelQueuedTurns(
 		if err != nil {
 			return errors.Errorf("cancel queued turns for %s: %w", conversationID, err)
 		}
-		if err := s.returnStoppedReports(ctx, q, conversationID, by, turnIDs, waiting, now); err != nil {
+		if err := s.returnStoppedReports(ctx, q, notes, conversationID, by, turnIDs, waiting, now); err != nil {
 			return err
 		}
 		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureTurnEndedWithoutSubmit, "", now)
@@ -3930,7 +3930,7 @@ func (s *Store) DropQueuedTurns(ctx context.Context, conversationID string, cuto
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	var dropped int64
-	err := s.inTx(ctx, "drop queued turns", func(q *gen.Queries) error {
+	err := s.inQueueDropTx(ctx, "drop queued turns", func(q *gen.Queries, notes *droppedNotes) error {
 		waiting, err := q.SelectQueuedConversationBatch(ctx, conversationID)
 		if err != nil {
 			return errors.Errorf("list queued turns for %s: %w", conversationID, err)
@@ -3943,7 +3943,7 @@ func (s *Store) DropQueuedTurns(ctx context.Context, conversationID string, cuto
 		if err != nil {
 			return errors.Errorf("drop queued turns for %s: %w", conversationID, err)
 		}
-		if err := s.returnStoppedReports(ctx, q, conversationID, by, turnIDs, waiting, now); err != nil {
+		if err := s.returnStoppedReports(ctx, q, notes, conversationID, by, turnIDs, waiting, now); err != nil {
 			return err
 		}
 		dropped = int64(len(turnIDs))
@@ -4028,7 +4028,7 @@ func (s *Store) CancelQueuedTurnByID(
 ) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.inTx(ctx, "cancel queued turn", func(q *gen.Queries) error {
+	return s.inQueueDropTx(ctx, "cancel queued turn", func(q *gen.Queries, notes *droppedNotes) error {
 		// Read first: the cancelled message is not in the queue after.
 		waiting, err := q.SelectQueuedConversationBatch(ctx, conversationID)
 		if err != nil {
@@ -4046,7 +4046,7 @@ func (s *Store) CancelQueuedTurnByID(
 		if rows == 0 {
 			return errors.Errorf("%w: %s", ErrQueuedTurnNotAvailable, turnID)
 		}
-		if err := s.handOnQueuedReports(ctx, q, conversationID, turnID, waiting, now); err != nil {
+		if err := handOnQueuedReports(ctx, q, notes, conversationID, turnID, waiting, now); err != nil {
 			return errors.Errorf("keep the reports of turn %s: %w", turnID, err)
 		}
 		return nil

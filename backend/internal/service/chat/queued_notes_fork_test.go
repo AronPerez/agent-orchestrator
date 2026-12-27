@@ -57,7 +57,13 @@ func newQueuedNotes(t *testing.T) *queuedNotes {
 func (n *queuedNotes) hearUser() {
 	v2 := func(context.Context) domain.OrchestratorMode { return domain.OrchestratorModeV2 }
 	n.outcomes = orchestratorevent.NewOutcomes(orchestratorevent.OutcomeDeps{Store: n.st, Mode: v2})
-	n.st.OnQueuedNotesDropped(n.outcomes.QueuedNotesDropped)
+	n.st.OnQueuedNotesDropped(func(turnID, movedTo string) {
+		n.outcomes.QueuedNotesDropped(turnID, movedTo)
+		// One told before it is saved could be undone, or miss a message that is just being accepted.
+		if dropped, err := n.st.QueuedTurnDropped(context.Background(), turnID); err != nil || !dropped {
+			n.t.Errorf("told of dropped message %s before that was saved (err %v)", turnID, err)
+		}
+	})
 	bots := botmention.New(botmention.Deps{Store: n.st, Chat: n.svc, Mode: v2})
 	n.svc.SetOrchestratorUserMessage(func(ctx context.Context, orchestrator domain.SessionRecord) (string, func(string)) {
 		repos, reposTold := n.outcomes.UserMessage(ctx, orchestrator)
