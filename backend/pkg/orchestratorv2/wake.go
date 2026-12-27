@@ -15,11 +15,12 @@ const askInCard = "ask with your ask-the-user question tool (the ao tool server'
 // WakeEnding closes a wake on a host that reads only DigestMarker, as Cloud does.
 const WakeEnding = "Your final reply, after your last command, decides what the user hears of this wake. Plain text: they read it in their chat now. " + DigestMarker + " and then text: it can wait, so it goes to their digest, and is dropped while the digest is off. Only " + DigestMarker + ": nothing here needs them, and they see nothing. If the user asked for this, reply with only " + DigestMarker + " just while other parts of it are still running, or when they asked to hear only about something that did not happen. For text: " + ReplyRule + " If work is stuck until they answer, " + askInCard + "reply with only " + DigestMarker + "."
 
-// TaggedWakeEnding closes a wake on a host that reads every tag.
 const taggedWakeLead = "Your final reply, after your last command, decides what the user hears of this wake. Start it with one tag, which they never see: " + NowTag + " for what they should read now, " + AskTag + " for a question that needs their answer, " + DigestMarker + " for something that can wait, or " + SilentTag + " and a short reason, which is only logged, if nothing here needs them. If the user asked for this, use " + SilentTag + " only while other parts of it are still running, or when they asked to hear only about something that did not happen. For text: " + ReplyRule
 
+// TaggedWakeEnding closes a wake on a host that reads every tag.
 const TaggedWakeEnding = taggedWakeLead + " If work is stuck until they pick between options, " + askInCard + "use " + SilentTag + "."
 
+// LocalWakeEnding keeps choice blockers in the local decision ledger.
 const LocalWakeEnding = taggedWakeLead + " A choice they have to make is a decision call: raise it with `ao decision raise` and say in your reply that it is waiting, with its link. For any other blocker, " + askInCard + "use " + SilentTag + "."
 
 // PRWatchNote follows a fired PR watch in a wake: whether the user hears about it.

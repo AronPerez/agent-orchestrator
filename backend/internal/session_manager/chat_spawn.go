@@ -137,6 +137,7 @@ func (m *Manager) runBackgroundTask(ctx context.Context, id domain.SessionID, sy
 	return m.runRecordBackgroundTask(ctx, rec, systemPrompt, prompt, content, run)
 }
 
+// BackgroundTaskRoot returns the temporary background-task directory.
 func BackgroundTaskRoot(dataDir string) string {
 	return filepath.Join(dataDir, "background-tasks")
 }
