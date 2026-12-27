@@ -365,7 +365,7 @@ function splitAtSteers(group: ConversationGroup, cutAt?: string): ConversationGr
 	let segmentHasWork = false;
 	for (let index = 0; index < group.items.length; index += 1) {
 		const item = group.items[index];
-		if (isHumanSteer(item)) {
+		if (startsSteerPart(item)) {
 			if (index === 0 || segmentHasWork) {
 				starts.push(index);
 				segmentHasWork = false;

@@ -160,6 +160,8 @@ func (m *Manager) holdChatForMove(ctx context.Context, rec domain.SessionRecord,
 // movedQueueRetries are the waits between attempts to return a moved queue; the last one repeats.
 var movedQueueRetries = []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute}
 
+const movedAttachmentNote = "\n\n(The files attached to this message stayed on the computer it was sent from.)"
+
 // returnMovedQueue gives a session that stays here the messages a move took,
 // in the background until each one is back in the chat.
 func (m *Manager) returnMovedQueue(id domain.SessionID) {
@@ -252,7 +254,9 @@ func (m *Manager) typeMovedMessage(ctx context.Context, id domain.SessionID, que
 	if err := m.writeMovedQueue(id, queue); err != nil {
 		return err
 	}
-	err := m.send(ctx, id, message.Text, queue.returnKey(), movedMessageOptions(*message))
+	options := movedMessageOptions(*message)
+	options.SourceDeliveryContentJSON = message.SourceDeliveryContentJSON
+	err := m.send(ctx, id, message.Text, queue.returnKey(), options)
 	if err == nil || errors.Is(err, ErrDeliveryUnconfirmed) || ctx.Err() != nil {
 		return err
 	}
@@ -272,7 +276,7 @@ func (m *Manager) noteUnsent(ctx context.Context, id domain.SessionID, key strin
 func (q movedQueue) splitSendable() (own, other []domain.SessionTransferMessage) {
 	for _, message := range q.Messages {
 		if message.SourceDeliveryContentJSON != "" {
-			message.Text += "\n\n(The files attached to this message stayed on the computer it was sent from.)"
+			message.Text += movedAttachmentNote
 			message.SourceDeliveryContentJSON = ""
 		}
 		if message.Sendable() {

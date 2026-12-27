@@ -8760,6 +8760,9 @@ func (m *Manager) sendWithConfirmationStop(
 	if _, handled, state, err := m.sendChatState(ctx, id, message, clientMessageID, options); handled {
 		return state, err
 	}
+	if options.SourceDeliveryContentJSON != "" {
+		message += movedAttachmentNote
+	}
 	// Contract supervision retries carry one stable session-delivery envelope.
 	// If the current runtime generation already accepted that exact key, a
 	// daemon restart must not type it into the pane again.

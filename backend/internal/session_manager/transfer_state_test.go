@@ -928,7 +928,7 @@ func TestReturnedMessageIsTypedIntoATerminalOnce(t *testing.T) {
 	chat := &movedChat{recordingLauncher: &recordingLauncher{}}
 	m.chat = chat
 	queued := func() movedQueue {
-		return movedQueue{Key: "back", Messages: []domain.SessionTransferMessage{{Text: "carry on", AuthoredByUser: true}}}
+		return movedQueue{Key: "back", Messages: []domain.SessionTransferMessage{{Text: "carry on", AuthoredByUser: true, SourceDeliveryContentJSON: `[{"type":"image","mimeType":"image/png","data":"aW1hZ2U="}]`}}}
 	}
 	saved := func() []domain.SessionTransferMessage {
 		t.Helper()
@@ -959,6 +959,9 @@ func TestReturnedMessageIsTypedIntoATerminalOnce(t *testing.T) {
 	}
 	if len(messenger.msgs) != 1 || !slices.Equal(chat.noted, []string{"carry on"}) || len(saved()) != 0 {
 		t.Fatalf("typed %q, noted %q, saved %+v; want it typed once, then reported", messenger.msgs, chat.noted, saved())
+	}
+	if !strings.Contains(messenger.msgs[0], "files attached to this message stayed") {
+		t.Fatalf("terminal return omitted the attachment note: %q", messenger.msgs)
 	}
 
 	store.moves["mer-1"] = domain.SessionMovedTo{TransferID: "trdone0000", HostID: toB.HostID, SessionID: "web-9"}
