@@ -846,7 +846,7 @@ func TestPrepareTransferKeepsAChatsQuestionAndQueue(t *testing.T) {
 	rec.Activity.State = domain.ActivityWaitingInput
 	rec.Metadata.ProviderConversationID = "provider-1"
 	store.sessions[rec.ID] = rec
-	chat := &movedChat{recordingLauncher: &recordingLauncher{}, midTurn: true, queue: []domain.SessionTransferMessage{{Text: "first", AuthoredByUser: true, SourceDeliveryContentJSON: `[{"type":"image","mimeType":"image/png","data":"aW1hZ2U="}]`}, {Text: "elsewhere", ForAgent: "other-agent"}, {Text: "second", ForAgent: rec.Harness}}}
+	chat := &movedChat{recordingLauncher: &recordingLauncher{}, midTurn: true, queue: []domain.SessionTransferMessage{{Text: "first", AuthoredByUser: true, SourceDeliveryContentJSON: `[{"type":"image","mimeType":"image/png","data":"aW1hZ2U="}]`}, {Text: "elsewhere", ForAgent: "other-agent", SourceDeliveryContentJSON: `[{"type":"image","mimeType":"image/png","data":"aW1hZ2U="}]`}, {Text: "second", ForAgent: rec.Harness}}}
 	m.chat = chat
 
 	if _, err := m.PrepareTransfer(ctx, rec.ID, "trquestion", toB, false); !errors.Is(err, ErrTransferAgentBusy) || len(chat.stopped) != 0 || len(store.moves) != 0 {
@@ -868,14 +868,14 @@ func TestPrepareTransferKeepsAChatsQuestionAndQueue(t *testing.T) {
 	}
 	ws.bundle = writeBundle
 	transfer, err := m.PrepareTransfer(ctx, rec.ID, "trcarried0", toB, true)
-	if err != nil || len(transfer.QueuedMessages) != 2 || !strings.Contains(transfer.QueuedMessages[0].Text, "stayed on the computer") || !transfer.QueuedMessages[0].AuthoredByUser {
+	if err != nil || len(transfer.QueuedMessages) != 2 || transfer.QueuedMessages[0].Text != "first"+movedAttachmentNote || !transfer.QueuedMessages[0].AuthoredByUser {
 		t.Fatalf("carried %+v, %v", transfer.QueuedMessages, err)
 	}
 	wire, err := json.Marshal(transfer)
 	if err != nil || strings.Contains(string(wire), "aW1hZ2U=") {
 		t.Fatalf("source attachments escaped in transfer: %s, %v", wire, err)
 	}
-	if len(transfer.OtherAgentMessages) != 1 || transfer.OtherAgentMessages[0].Text != "elsewhere" {
+	if len(transfer.OtherAgentMessages) != 1 || transfer.OtherAgentMessages[0].Text != "elsewhere"+movedAttachmentNote {
 		t.Fatalf("for another agent %+v; want it reported, not queued", transfer.OtherAgentMessages)
 	}
 	if err := m.CancelTransfer(ctx, rec.ID, transfer.TransferID); err != nil {
@@ -903,7 +903,7 @@ func TestPrepareTransferKeepsAChatsQuestionAndQueue(t *testing.T) {
 	if !strings.Contains(chat.relayOptions[0].SourceDeliveryContentJSON, "aW1hZ2U=") {
 		t.Fatal("the returned message lost its image")
 	}
-	if !slices.Equal(chat.noted, []string{"elsewhere"}) {
+	if !slices.Equal(chat.noted, []string{"elsewhere" + movedAttachmentNote}) {
 		t.Fatalf("noted %q; want the other agent's message reported once", chat.noted)
 	}
 
@@ -957,7 +957,7 @@ func TestReturnedMessageIsTypedIntoATerminalOnce(t *testing.T) {
 	if err := m.returnMovedQueueOnce(ctx, "mer-1"); err != nil {
 		t.Fatal(err)
 	}
-	if len(messenger.msgs) != 1 || !slices.Equal(chat.noted, []string{"carry on"}) || len(saved()) != 0 {
+	if len(messenger.msgs) != 1 || !slices.Equal(chat.noted, []string{"carry on" + movedAttachmentNote}) || len(saved()) != 0 {
 		t.Fatalf("typed %q, noted %q, saved %+v; want it typed once, then reported", messenger.msgs, chat.noted, saved())
 	}
 	if !strings.Contains(messenger.msgs[0], "files attached to this message stayed") {
@@ -973,7 +973,7 @@ func TestReturnedMessageIsTypedIntoATerminalOnce(t *testing.T) {
 	if err := m.returnMovedQueueOnce(ctx, "mer-1"); err != nil {
 		t.Fatal(err)
 	}
-	if len(messenger.msgs) != 1 || !slices.Equal(chat.noted, []string{"carry on", "elsewhere"}) || len(saved()) != 0 {
+	if len(messenger.msgs) != 1 || !slices.Equal(chat.noted, []string{"carry on" + movedAttachmentNote, "elsewhere"}) || len(saved()) != 0 {
 		t.Fatalf("after the move typed %q, noted %q, saved %+v", messenger.msgs, chat.noted, saved())
 	}
 }

@@ -906,7 +906,7 @@ func (s *scan) ao(args []value) {
 				s.block("name the ao command directly")
 				return
 			}
-			if !a.known && len(path) == 1 && !strings.HasPrefix(path[0], "-") && !s.policy.AO.AOCommandAllowed(path[0], "") {
+			if !a.known && len(path) == 1 && !strings.HasPrefix(path[0], "-") && s.policy.AO.AOCommandAllowed(path[0]) && !s.policy.AO.AOCommandAllowed(path[0], "") {
 				s.block("name the ao " + path[0] + " subcommand directly")
 				return
 			}

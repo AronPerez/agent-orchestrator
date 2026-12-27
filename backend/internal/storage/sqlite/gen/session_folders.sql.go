@@ -78,7 +78,7 @@ func (q *Queries) InsertSessionFolder(ctx context.Context, arg InsertSessionFold
 const isListedInProject = `-- name: IsListedInProject :one
 SELECT EXISTS (
     SELECT 1 FROM sessions AS s
-    LEFT JOIN sessions AS o ON o.id = s.parent_session_id AND o.kind = 'orchestrator'
+    LEFT JOIN sessions AS o ON o.id = s.parent_session_id AND s.parent_host_id = '' AND o.kind = 'orchestrator'
     WHERE s.id = ?1 AND s.kind = 'worker'
       AND COALESCE(o.project_id, s.project_id, '') = CAST(?2 AS TEXT)
 )

@@ -572,7 +572,6 @@ export const ChatComposer = memo(function ChatComposer({
 	nativeImages,
 	onSteer,
 	steerTakesExcerpts = false,
-	showSteerButton,
 	onInterrupt,
 	stopping,
 	quietWork = false,
@@ -778,7 +777,6 @@ export const ChatComposer = memo(function ChatComposer({
 	onSteer?: (text: string, attachments?: FileAttachmentPayload[], clientMessageId?: string, recoverOnly?: boolean, mentions?: ComposerMention[], excerpts?: ChatDraftExcerptReference[]) => Promise<ChatSteerOutcome | void>;
 	/** onSteer delivers chat excerpts (a reply or quote), so a draft holding them steers instead of queueing. */
 	steerTakesExcerpts?: boolean;
-	showSteerButton?: boolean;
 	/** Stop the turn already running when there is no draft to send. */
 	onInterrupt?: () => void;
 	/** Stop already landed; the turn is winding down, so Stop shows progress instead of firing again. */
@@ -4883,7 +4881,7 @@ export const ChatComposer = memo(function ChatComposer({
 				) : null}
 
 				{fields}
-				<div className="chat-composer-footer flex min-h-7 flex-wrap items-end gap-1" data-composer-footer="">
+				<div className="flex min-h-7 flex-wrap items-end gap-1" data-composer-footer="">
 					<SwarmModeContext.Provider value={swarmMode}>
 					<div role="group" aria-label="Message tools" className="flex min-w-0 grow basis-20 items-end gap-1">
 						{canAttach ? (
@@ -5041,18 +5039,6 @@ export const ChatComposer = memo(function ChatComposer({
 								disabled={disabled}
 								onClick={() => swarm?.turnOff()}
 							/>
-						) : null}
-						{showSteerButton && !swarmSends && !sendsDirectly && canSteerDraft && (hasText || staged) && !durableDelivery && !queuedEditRecovery ? (
-							<Button
-								type="button"
-								variant="ghost"
-								size="sm"
-								disabled={!sendActionEnabled}
-								onClick={() => void submit(undefined, !defaultSteers, "button")}
-								aria-label={defaultSteers ? "Queue for next turn" : "Steer into running turn"}
-							>
-								{defaultSteers ? "Queue" : "Steer"}
-							</Button>
 						) : null}
 						{canDictate ? (
 							<Tooltip>

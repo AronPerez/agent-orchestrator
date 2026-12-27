@@ -221,14 +221,6 @@ func (o *Outcomes) ComposeWake(ctx context.Context, in reportsvc.WakeInput) (rep
 	return reportsvc.Wake{Key: key, Text: b.String(), Input: in}, true
 }
 
-// SubagentNote returns subagent wake guidance when V2 is enabled.
-func (o *Outcomes) SubagentNote(ctx context.Context) string {
-	if !o.v2(ctx) {
-		return ""
-	}
-	return orchestratorv2.SubagentNote
-}
-
 func (o *Outcomes) why(in reportsvc.WakeInput) string {
 	var parts []string
 	add := func(text string) {

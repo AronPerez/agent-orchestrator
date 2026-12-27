@@ -104,6 +104,7 @@ func TestOrchestratorCommandsThatRun(t *testing.T) {
 func TestOrchestratorCommandsThatAreBlocked(t *testing.T) {
 	policy, expand := blockFixture(t)
 	for command, want := range map[string]string{
+		`ao service "$X"`: "not available to an orchestrator",
 		// Files in a repo, or in the workspace (relative paths).
 		"echo x > /REPO/main.go": "files in a repo", "echo x >> main.go": "files in a repo", "rm -rf /REPO": "files in a repo",
 		"sed -i '' s/a/b/ /REPO/main.go": "files in a repo", "sed -i s/a/b/ /REPO/main.go": "files in a repo", "perl -pi -e s/a/b/ /REPO/a": "files in a repo",

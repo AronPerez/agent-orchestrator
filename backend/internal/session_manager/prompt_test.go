@@ -973,6 +973,7 @@ func TestEverythingTheUserReadsQuotesTheReplyRule(t *testing.T) {
 		"local prompt":   orchestratorV2SystemPrompt(promptProject{ID: "mer", Name: "Mercury"}),
 		"cloud prompt":   orchestratorv2.SystemPrompt(orchestratorv2.PromptInput{Host: orchestratorv2.Cloud}),
 		"wake":           orchestratorv2.TaggedWakeEnding,
+		"local wake":     orchestratorv2.LocalWakeEnding,
 		"cloud wake":     orchestratorv2.WakeEnding,
 		"routine worker": routineWorkerPrompt,
 	} {

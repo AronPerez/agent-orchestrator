@@ -269,6 +269,9 @@ func (m *Manager) noteUnsent(ctx context.Context, id domain.SessionID, key strin
 	if !ok {
 		return errors.New("chat is not available")
 	}
+	if message.SourceDeliveryContentJSON != "" {
+		message.Text += movedAttachmentNote
+	}
 	return chat.NoteUnsentForMove(ctx, id, key, message)
 }
 

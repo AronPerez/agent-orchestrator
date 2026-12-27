@@ -131,7 +131,7 @@ describe("steers AO Cloud records", () => {
 		const onSteer = vi.fn(() => new Promise<{ status: "not-accepted"; reason: string }>((resolve) => { refuse = resolve; }));
 		const onSend = vi.fn().mockResolvedValue(undefined);
 		const stage = vi.fn().mockResolvedValue([".ao/attachments/notes.txt"]);
-		render(<TooltipProvider><ChatComposer draftSessionId={sessionId} onSend={onSend} onSteer={onSteer} onStageAttachments={stage} canSteer showSteerButton steerOutcomes={new Map()} /></TooltipProvider>);
+		render(<TooltipProvider><ChatComposer draftSessionId={sessionId} onSend={onSend} onSteer={onSteer} onStageAttachments={stage} canSteer steerOutcomes={new Map()} /></TooltipProvider>);
 		const field = screen.getByLabelText("Message the agent");
 		fireEvent.paste(field, { clipboardData: { files: [new File(["x"], "notes.txt", { type: "text/plain" })], items: [], getData: () => "", setData: () => undefined } });
 		await screen.findByLabelText("Remove notes.txt");

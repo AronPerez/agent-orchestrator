@@ -124,6 +124,10 @@ for (const narrow of cases) {
 	test(`chat box controls stay apart ${narrow.name} @T0`, async ({ page }) => {
 		await openNarrowChat(page, narrow);
 		await expect.poll(async () => (await footer(page, "sideChat" in narrow && narrow.sideChat)).width).toBeLessThanOrEqual(narrow.maxWidth);
+		if (narrow.maxWidth === 380) {
+			await expect(page.getByRole("button", { name: "Mode", exact: true }).locator(".composer-word")).toBeVisible();
+			await expect(page.locator("[data-composer-footer] .composer-effort")).toBeVisible();
+		}
 		await expect.poll(() => footer(page, "sideChat" in narrow && narrow.sideChat)).toEqual({
 			width: expect.any(Number),
 			collisions: [],

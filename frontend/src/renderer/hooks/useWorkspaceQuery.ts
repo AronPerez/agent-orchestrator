@@ -1592,7 +1592,7 @@ export function useRemoteHostSession(hostId: string, sessionId: string, { fetch 
 	const selectSession = useCallback((sessions: RemoteSessions) => {
 		const session = sessions.find((entry) => entry.id === sessionId);
 		if (!session) return undefined;
-		const parent = session.parentSessionId ? sessions.find((entry) => entry.id === session.parentSessionId && entry.kind === "orchestrator") : undefined;
+		const parent = session.parentSessionId && !session.parentHostId ? sessions.find((entry) => entry.id === session.parentSessionId && entry.kind === "orchestrator") : undefined;
 		return { session, ownerProjectId: parent?.projectId };
 	}, [sessionId]);
 	const sessions = useQuery({ queryKey: remoteSessionsQueryKey(hostId), queryFn: () => fetchRemoteSessions(hostId), retry: 1, enabled: fetch, staleTime: Number.POSITIVE_INFINITY, select: selectSession });
@@ -1632,7 +1632,7 @@ export function useLocalSession(sessionId: string): SenderSource | undefined {
 		for (const workspace of workspaces) {
 			const session = workspace.sessions.find((entry) => entry.id === sessionId);
 			if (!session) continue;
-			const owner = session.parentSessionId
+			const owner = session.parentSessionId && !session.parentHostId
 				? workspaces.find((candidate) => candidate.sessions.some((parent) => parent.id === session.parentSessionId && parent.kind === "orchestrator"))
 				: undefined;
 			return { workspace, session, ...(owner && owner !== workspace ? { owner } : {}) };

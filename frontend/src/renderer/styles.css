@@ -4613,29 +4613,6 @@ html[data-new-desktop-ui] .chat-tree.subagent-thread > li:last-child > div > [da
 	--composer-bg-solid: var(--color-bg-elevated);
 }
 
-/* Narrow composers, like a chat in a split pane, keep one row of controls:
-   labels fold to their icons, and every control stays. Each keeps its title
-   and accessible name, and the menus still show the values. */
-.chat-composer-footer {
-	container: composer-footer / inline-size;
-}
-
-@container composer-footer (max-width: 400px) {
-	.chat-composer-footer [data-composer-label] {
-		display: none;
-	}
-}
-
-/* The permission picker never drops: its icon shows the mode, and a risky
-   one keeps its warning tint. The model and mode stay one click away. */
-@container composer-footer (max-width: 280px) {
-	.chat-composer-footer [data-composer-model],
-	.chat-composer-footer [data-composer-mic],
-	.chat-composer-footer [data-option-caret] {
-		display: none;
-	}
-}
-
 /* A narrow field keeps its placeholder on one line instead of wrapping into
    the space the draft will use. */
 .composer-field-frame {

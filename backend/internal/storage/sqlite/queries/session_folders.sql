@@ -45,7 +45,7 @@ DELETE FROM session_folder_members WHERE session_id = sqlc.arg(session_id);
 -- orchestrator started are listed under the empty project_id.
 SELECT EXISTS (
     SELECT 1 FROM sessions AS s
-    LEFT JOIN sessions AS o ON o.id = s.parent_session_id AND o.kind = 'orchestrator'
+    LEFT JOIN sessions AS o ON o.id = s.parent_session_id AND s.parent_host_id = '' AND o.kind = 'orchestrator'
     WHERE s.id = sqlc.arg(session_id) AND s.kind = 'worker'
       AND COALESCE(o.project_id, s.project_id, '') = CAST(sqlc.arg(project_id) AS TEXT)
 );
