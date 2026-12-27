@@ -127,12 +127,13 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		}
 		const draft = readChatSessionDraft(draftScope).composer;
 		if (!draft.text.trim()) return;
-		const held = holds?.(withAttachmentReferences(draft.text, draft.attachments.map((attachment) => attachment.path)));
+		// A file held before there is a workspace has no path to name yet.
+		const staged = draft.attachments.filter(({ path }) => path);
+		const held = holds?.(withAttachmentReferences(draft.text, staged.map(({ path }) => path)));
 		// Only a check that has to read is waited for.
 		if (held === true || (held && (await held))) return;
 		endSuggestions(draftId);
 		setError(undefined);
-		const staged = draft.attachments.filter(({ path }) => path);
 		const result = await startSwarm({
 			hostId,
 			projectId,

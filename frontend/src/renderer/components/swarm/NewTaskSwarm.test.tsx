@@ -759,6 +759,21 @@ describe("a goal asked for again", () => {
 		expect(warning()).not.toBeInTheDocument();
 	});
 
+	it("warns the same while a file is held with no path yet", async () => {
+		h.daemon.swarms = [running()];
+		askGoalAgain({ swarm: old(WORDS) });
+		const { user } = renderPage();
+		await filled();
+		// New task saves a file it holds before a workspace exists with no path.
+		act(() => void writeChatAttachments(draftScope, [{ id: "held-1", path: "", name: "build.log", mimeType: "text/plain", bytes: 6 }]));
+		await settle();
+
+		await press(user, "Send");
+
+		expect(await screen.findByRole("dialog", { name: "Work is still running" })).toBeInTheDocument();
+		expect(posts()).toHaveLength(0);
+	});
+
 	it("still warns after New task was left and opened again, as View swarm leaves it", async () => {
 		h.daemon.swarms = [running()];
 		askGoalAgain({ swarm: old(WORDS) });
