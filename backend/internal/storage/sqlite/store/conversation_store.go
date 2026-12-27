@@ -2434,7 +2434,6 @@ func (s *Store) CloseRetiredController(ctx context.Context, session domain.Sessi
 			return errors.Errorf("settle turns for %s: %w", session, err)
 		}
 		for _, turn := range ended {
-			// Only this chat's: a reviewer's turn names this session too.
 			if err := finishTurnText(ctx, q, conversation.ID, turn, now); err != nil {
 				return err
 			}

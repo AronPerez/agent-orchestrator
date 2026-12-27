@@ -2674,6 +2674,9 @@ func (s *Service) StopForOwner(ctx context.Context, owner domain.ConversationOwn
 		s.mu.Lock()
 		delete(s.startConfigs, owner)
 		s.mu.Unlock()
+		if owner.Kind == domain.ConversationOwnerReview {
+			s.stopDetachedReviewer(ctx, owner)
+		}
 		return nil
 	}
 	if err != nil {

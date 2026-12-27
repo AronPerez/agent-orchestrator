@@ -1008,6 +1008,7 @@ WHERE status = 'running'
       turn_id IN (
           SELECT id FROM conversation_turns
           WHERE handled_by_session_id = ?2
+            AND handled_by_review_id IS NULL
             AND state IN ('queued', 'running')
       )
       -- A compaction the agent ran between prompts has no turn; only the dead
@@ -1032,6 +1033,8 @@ type FailOrphanedConversationActivitiesParams struct {
 // The same invariant applies when startup discovers work abandoned by a dead
 // controller. This runs before SettleOrphanedConversationTurns while their turn
 // states still identify the affected rows.
+// A reviewer's turn also names its worker's session. The reviewer is an agent of
+// its own, so no cleanup of a session's work includes the turns of a review.
 func (q *Queries) FailOrphanedConversationActivities(ctx context.Context, arg FailOrphanedConversationActivitiesParams) error {
 	_, err := q.db.ExecContext(ctx, failOrphanedConversationActivities, arg.UpdatedAt, arg.HandledBySessionID)
 	return err
@@ -2005,6 +2008,7 @@ SET state = 'interrupted',
     error_message = '',
     completed_at = ?1
 WHERE handled_by_session_id = ?2
+  AND handled_by_review_id IS NULL
   AND (state = 'running' OR (state = 'queued' AND promotion_started_at IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM conversations
       JOIN session_interface_transitions AS move
@@ -7820,6 +7824,7 @@ SET state = 'failed',
     error_message = 'controller ended before the turn completed',
     completed_at = ?1
 WHERE handled_by_session_id = ?2
+  AND handled_by_review_id IS NULL
   AND state IN ('queued', 'running')
   AND NOT (state = 'queued' AND promotion_started_at IS NULL AND rolled_back_at IS NULL
            AND conversation_id = ?3
@@ -7868,6 +7873,7 @@ SET state = 'failed',
     error_message = 'controller ended before the turn completed',
     completed_at = ?1
 WHERE handled_by_session_id = ?2
+  AND handled_by_review_id IS NULL
   AND state IN ('queued', 'running')
   AND (state = 'running' OR promotion_started_at IS NOT NULL OR provider_delivery_state <> 'none')
 RETURNING id
@@ -7937,6 +7943,7 @@ SET state = 'failed',
     error_message = 'controller ended before the turn completed',
     completed_at = ?1
 WHERE handled_by_session_id = ?2
+  AND handled_by_review_id IS NULL
   AND NOT (state = 'queued' AND promotion_started_at IS NULL AND rolled_back_at IS NULL
            AND conversation_id = ?3)
   AND (state = 'running' OR (state = 'queued' AND NOT EXISTS (

@@ -1695,10 +1695,12 @@ func (e *Engine) TeardownReviewerTerminal(ctx stdctx.Context, workerID domain.Se
 		return err
 	}
 	for _, review := range reviews {
-		if review.ReviewerHandleID == "" {
+		// A Chat reviewer that could not be restored has no stored handle.
+		handle := reviewerProbeHandle(review)
+		if handle == "" {
 			continue
 		}
-		if err := e.launcher.Destroy(ctx, review.ReviewerHandleID); err != nil {
+		if err := e.launcher.Destroy(ctx, handle); err != nil {
 			return err
 		}
 	}
@@ -2288,8 +2290,8 @@ func (e *Engine) terminateReviewer(ctx stdctx.Context, workerID domain.SessionID
 			if err := e.stopReviewChatWork(ctx, review); err != nil {
 				return TerminateResult{}, err
 			}
-		} else if review.ReviewerHandleID != "" {
-			if err := e.launcher.Destroy(ctx, review.ReviewerHandleID); err != nil {
+		} else if handle := reviewerProbeHandle(review); handle != "" {
+			if err := e.launcher.Destroy(ctx, handle); err != nil {
 				return TerminateResult{}, err
 			}
 		}

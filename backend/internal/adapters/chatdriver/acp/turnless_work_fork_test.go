@@ -51,6 +51,10 @@ type turnlessChat struct {
 	prompt json.RawMessage
 	// hostGone is the service's proof that the agent process and its host are gone.
 	hostGone func(domain.SessionID) bool
+	// stopHost is how the service stops a host it is not connected to.
+	stopHost func(context.Context, domain.SessionID) error
+	// log takes the service's log, when a test reads it.
+	log io.Writer
 }
 
 // testTurnlessChat runs a test on a fake clock.
@@ -118,9 +122,13 @@ func (c *turnlessChat) start() {
 	if c.connect != nil {
 		driver.connectHost = c.connect
 	}
+	log := slog.New(slog.DiscardHandler)
+	if c.log != nil {
+		log = slog.New(slog.NewTextHandler(c.log, nil))
+	}
 	c.svc = chatsvc.New(chatsvc.Options{
-		Store: c.st, Sessions: c.st, Drivers: turnlessDrivers{driver}, Log: slog.New(slog.DiscardHandler),
-		NewID: uuid.NewString, Activity: lifecycle.New(c.st, nil), ProviderHostGone: c.hostGone,
+		Store: c.st, Sessions: c.st, Drivers: turnlessDrivers{driver}, Log: log,
+		NewID: uuid.NewString, Activity: lifecycle.New(c.st, nil), ProviderHostGone: c.hostGone, StopProviderHost: c.stopHost,
 		Reader: chatsvc.SnapshotReaderFunc(func(ctx context.Context, id string) (chatsvc.ConversationRows, error) {
 			snapshot, err := c.st.LoadConversationSnapshot(ctx, id)
 			return chatsvc.ConversationRows{
