@@ -607,10 +607,11 @@ describe("steers split a turn", () => {
 		expect(groups[1].turn?.startedAt).toBe(at(10));
 	});
 
-	// Folded into "Worked for", the time limit's message could not be seen.
-	it("keeps a steer from an automation that names nobody out of the fold", () => {
+	it("keeps an anonymous automation inside the work and the person's relayed words outside it", () => {
 		const groups = groupConversationByTurn(chat("completed", [user("u", 1, "go"), command("ls", 2), steer("s1", 10, { origin: "automation" }), reply("r", 11, "ok")]));
-		expect(groups.map(ids)).toEqual([["u", "ls"], ["s1", "r"]]);
+		expect(groups.map(ids)).toEqual([["u", "ls", "s1", "r"]]);
+		const relayed = groupConversationByTurn(chat("completed", [user("u", 1, "go"), command("ls", 2), steer("s1", 10, { origin: "automation", authoredByUser: true }), reply("r", 11, "ok")]));
+		expect(relayed.map(ids)).toEqual([["u", "ls"], ["s1", "r"]]);
 	});
 
 	it("keeps a steer another session sent inside the work", () => {

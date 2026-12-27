@@ -256,8 +256,6 @@ export type ActivityDetail = {
 	senderSessionId?: string;
 	senderProjectId?: string;
 	senderDisplayName?: string;
-	/** steer: the user's own words AO delivered as automation: still the user's steer. */
-	authoredByUser?: boolean;
 	senderHost?: SenderHost;
 	/** steer: the pull request event an AO Cloud feedback message it carried reports. */
 	pullRequestEvent?: PullRequestAutomation;
