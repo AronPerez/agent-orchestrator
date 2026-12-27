@@ -43,6 +43,7 @@ export const WorkerListRow = memo(
 	hostId,
 	rowKey,
 	projectName,
+	counts,
 	ownerLook,
 	machine,
 	unreachable = false,
@@ -69,6 +70,8 @@ export const WorkerListRow = memo(
 	hostId?: string;
 	rowKey?: string;
 	projectName?: string;
+	/** Fleet's status counts for the team under this row. Shown in full, on more lines when needed. */
+	counts?: string;
 	/** The look of the V2 orchestrator that started it; `projectName` then reads "by {name}". */
 	ownerLook?: string;
 	machine?: { name: string; appearance: MachineAppearance };
@@ -267,7 +270,7 @@ export const WorkerListRow = memo(
 			// the row's actions, and announces that it has them.
 			accessibilityLabel={workerRowAccessibilityLabel({
 				title: row.title,
-				project: row.project,
+				project: counts ? `${row.project} · ${counts}` : row.project,
 				indicator,
 				displayStatus: session.displayStatus,
 				statusLabel: visual.label,
@@ -292,6 +295,7 @@ export const WorkerListRow = memo(
 			{isRenaming ? (
 				<WorkerRowContents
 					row={row}
+					counts={counts}
 					indicator={indicator}
 					readState={session.unread}
 					pr={pr}
@@ -315,6 +319,7 @@ export const WorkerListRow = memo(
 			) : (
 				<WorkerRowContents
 					row={row}
+					counts={counts}
 					indicator={indicator}
 					readState={session.unread}
 					pr={pr}
@@ -341,6 +346,7 @@ export const WorkerListRow = memo(
 		prev.nowBucket === next.nowBucket &&
 		prev.rowKey === next.rowKey &&
 		prev.projectName === next.projectName &&
+		prev.counts === next.counts &&
 		prev.ownerLook === next.ownerLook &&
 		prev.hostId === next.hostId &&
 		prev.machine?.name === next.machine?.name &&
@@ -410,6 +416,7 @@ export function WorkerRowBody({ session, projectName, machine, unreachable, trai
 
 function WorkerRowContents({
 	row,
+	counts,
 	indicator,
 	readState,
 	pr,
@@ -434,6 +441,7 @@ function WorkerRowContents({
 	onTreeToggle,
 }: {
 	row: ReturnType<typeof workerRowPresentation>;
+	counts?: string;
 	indicator: WorkerRowIndicator;
 	/** The machine's read state: true while a reply waits, false once read, absent where none is kept (Cloud, older machines). */
 	readState?: boolean;
@@ -468,6 +476,27 @@ function WorkerRowContents({
 	// ones stand out. A spinner, an alert or a pull request ready to merge keeps
 	// its row at full strength.
 	const quiet = readState === false && (indicator === null || indicator === "merged");
+	const subtitle = (
+		<View style={[styles.subtitle, counts ? styles.shrink : undefined]}>
+			<AgentLogo harness={harness} size={12} />
+			{ownerLook ? <OrchestratorFace look={ownerLook} size={14} /> : null}
+			{/* Shrinks after the machine, before the pill. */}
+			<Text style={[styles.meta, styles.project]} numberOfLines={1}>{row.project}</Text>
+			{/* The pull request right after its project: number, glyph and colour. */}
+			{pr ? <PullRequestPill pr={pr} t={t} styles={styles} /> : null}
+			{access ? <SharedAccessTag access={access} t={t} styles={styles} /> : null}
+			{peopleSessionId ? <RowPeople sessionId={peopleSessionId} styles={styles} /> : null}
+			{/* The machine, its glyph leading, at the line's far end, as the age
+			    ends the title's line. */}
+			{machine ? (
+				// On a shared row it is always Cloud, a word: the access tag gives way instead.
+				<View testID="worker-machine-identity" accessibilityLabel={`Machine ${machine.name}`} style={[styles.machineChip, access && styles.machineChipWhole]}>
+					<MachineAvatar testID="machine-identity-symbol" appearance={machine.appearance} size={14} color={t.textTertiary} />
+					<Text testID="machine-identity-name" style={[styles.meta, styles.shrink]} numberOfLines={1}>{machine.name}</Text>
+				</View>
+			) : null}
+		</View>
+	);
 	return (
 		// The mark leads the title's line; the subtitle runs out to the row's edge
 		// under it rather than indented under the title, so the line has room.
@@ -546,25 +575,12 @@ function WorkerRowContents({
 					)}
 				</View>
 			</View>
-			<View style={styles.subtitle}>
-				<AgentLogo harness={harness} size={12} />
-				{ownerLook ? <OrchestratorFace look={ownerLook} size={14} /> : null}
-				{/* Shrinks after the machine, before the pill. */}
-				<Text style={[styles.meta, styles.project]} numberOfLines={1}>{row.project}</Text>
-				{/* The pull request right after its project: number, glyph and colour. */}
-				{pr ? <PullRequestPill pr={pr} t={t} styles={styles} /> : null}
-				{access ? <SharedAccessTag access={access} t={t} styles={styles} /> : null}
-				{peopleSessionId ? <RowPeople sessionId={peopleSessionId} styles={styles} /> : null}
-				{/* The machine, its glyph leading, at the line's far end, as the age
-				    ends the title's line. */}
-				{machine ? (
-					// On a shared row it is always Cloud, a word: the access tag gives way instead.
-					<View testID="worker-machine-identity" accessibilityLabel={`Machine ${machine.name}`} style={[styles.machineChip, access && styles.machineChipWhole]}>
-						<MachineAvatar testID="machine-identity-symbol" appearance={machine.appearance} size={14} color={t.textTertiary} />
-						<Text testID="machine-identity-name" style={[styles.meta, styles.shrink]} numberOfLines={1}>{machine.name}</Text>
-					</View>
-				) : null}
-			</View>
+			{counts ? (
+				<View style={styles.subtitleAndCounts}>
+					{subtitle}
+					<Text style={styles.counts}>{counts}</Text>
+				</View>
+			) : subtitle}
 		</View>
 	);
 }
@@ -702,6 +718,10 @@ const makeStyles = (t: Theme) =>
 		titleUnread: { fontFamily: "DMSans_600SemiBold", fontWeight: "600" },
 		titleQuiet: { fontFamily: "DMSans_400Regular", fontWeight: "400", color: t.textSecondary },
 		updatedUnread: { fontFamily: "DMSans_600SemiBold", fontWeight: "600", color: t.textPrimary },
+		// Counts that do not fit beside the subtitle move to the next line.
+		subtitleAndCounts: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.sm },
+		// As Fleet's other rows show theirs.
+		counts: { ...type.caption1, color: t.textTertiary, flexShrink: 1 },
 		subtitle: { flexDirection: "row", alignItems: "center", gap: space.xs, minWidth: 0, overflow: "hidden" },
 		meta: { fontFamily: "DMSans_400Regular", flexShrink: 0, color: t.textTertiary, fontSize: type.subheadline.fontSize, lineHeight: type.subheadline.lineHeight, fontVariant: ["tabular-nums"] },
 		// Pushed to the line's end. Gives way first when the line runs short: Yoga
