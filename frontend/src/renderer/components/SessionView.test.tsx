@@ -14,7 +14,7 @@ import { panelTabId } from "../lib/dock-panels";
 import { dockMoverFor } from "../lib/tab-dock";
 import { requestSessionSearchReveal, resetSessionSearchReveals } from "../lib/session-search-reveal";
 import { sendReferenceToChat, subscribeChatComposerReferences } from "../lib/chat-context-bus";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionView } from "./SessionView";
 import { aoBridge } from "../lib/bridge";
 import { appShortcutBus } from "../test/app-shortcut-bus";
@@ -905,6 +905,13 @@ const deviceRevealWatcherProps = vi.hoisted(() => ({
 vi.mock("./DeviceRevealWatcher", () => ({
 	DeviceRevealWatcher: (props: { enabled: boolean; onReveal: () => void; sessionId: string; terminated: boolean }) => {
 		deviceRevealWatcherProps.current = props;
+		return null;
+	},
+}));
+const cloudDesktopRevealWatcherProps = vi.hoisted(() => ({ current: undefined as undefined | { onReveal: () => void } }));
+vi.mock("./CloudDesktopRevealWatcher", () => ({
+	CloudDesktopRevealWatcher: (props: { onReveal: () => void }) => {
+		cloudDesktopRevealWatcherProps.current = props;
 		return null;
 	},
 }));
@@ -6125,6 +6132,169 @@ describe("SessionView", () => {
 		expect(useUiStore.getState().inspectorSessions["sess-1"]?.view).toBe("device");
 	});
 
+	describe("what an agent opens beside the chat", () => {
+		type View = ReturnType<typeof render>;
+		const panelDot = () => screen.queryByTestId("inspector-unseen-indicator");
+		const shownView = (id = "sess-1") => useUiStore.getState().inspectorSessions[id]?.view;
+		const openPanel = () => fireEvent.click(screen.getByRole("button", { name: "Open inspector panel" }));
+		const closePanel = () => fireEvent.click(screen.getByRole("button", { name: "Close inspector panel" }));
+		let revision = 0;
+		const openPreview = (view: View, id = "sess-1") => {
+			Object.assign(workerSession(id), { previewUrl: "http://localhost:5173/", previewRevision: (revision += 1) });
+			view.rerender(<SessionView sessionId={id} />);
+		};
+		const openBrowserCommand = (view: View) => {
+			browserViewState.agentBrowserActive = true;
+			browserViewState.agentBrowserActivity = { viewId: "browser:sess-1", active: true, action: "open", phase: "started", commandId: "open-1", startObserved: true };
+			view.rerender(<SessionView sessionId="sess-1" />);
+		};
+		const addFile = (view: View) => {
+			const worker = workerSession("sess-1");
+			worker.artifactFiles = [...(worker.artifactFiles ?? []), { id: "a2", kind: "markdown", name: "report.md", path: "report.md", size: 10, updatedAt: "2026-06-11T00:00:00Z", registered: true }];
+			view.rerender(<SessionView sessionId="sess-1" />);
+		};
+		const openDevice = () => act(() => deviceRevealWatcherProps.current!.onReveal());
+		const openDesktop = () => act(() => cloudDesktopRevealWatcherProps.current!.onReveal());
+		const kinds: [string, InspectorView, (view: View) => void][] = [
+			["a web preview", "browser", openPreview],
+			["a page in Browser", "browser", openBrowserCommand],
+			["a new file", "artifacts", addFile],
+			["a device", "device", openDevice],
+			["a desktop", "desktop", openDesktop],
+		];
+		const originalWidth = window.innerWidth;
+
+		function openChat(name: string, width: number, panel = false) {
+			window.innerWidth = width;
+			// The overview card shows while the panel is closed, and has pictures of its own.
+			useUiStore.setState({ isQuickDetailsOpen: false });
+			if (name === "a desktop") {
+				workerSession("sess-1").cloud = { orgId: "cloud-org" } as WorkspaceSession["cloud"];
+				sessionOfferingFeatures.current = ["cloud-desktop"];
+			}
+			act(() => useUiStore.getState().setInspectorOpen("sess-1", panel));
+			return render(<SessionView sessionId="sess-1" />);
+		}
+
+		afterEach(() => {
+			window.innerWidth = originalWidth;
+			delete workerSession("sess-1").artifactFiles;
+			sessionOfferingFeatures.current = undefined;
+		});
+
+		it.each(kinds)("keeps the panel closed on a phone-width screen for %s, and marks its button until opened", (name, tab, agentOpens) => {
+			const view = openChat(name, 390);
+			expect(panelDot()).toBeNull();
+
+			agentOpens(view);
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(panelDot()).toBeInTheDocument();
+
+			openPanel();
+			expect(inspectorOpen("sess-1")).toBe(true);
+			expect(shownView()).toBe(tab);
+			if (tab === "artifacts") expect(screen.getByText("selected report.md")).toBeInTheDocument();
+			expect(panelDot()).toBeNull();
+			closePanel();
+			expect(panelDot()).toBeNull();
+			expect(useUiStore.getState().inspectorSessions["sess-1"]).not.toMatchObject({ browserUnseen: true });
+			expect(useUiStore.getState().inspectorSessions["sess-1"]).not.toMatchObject({ artifactsUnseen: true });
+		});
+
+		it.each(kinds)("opens the panel beside the chat on a wide screen for %s", (name, tab, agentOpens) => {
+			const view = openChat(name, 1280);
+			agentOpens(view);
+			expect(inspectorOpen("sess-1")).toBe(true);
+			expect(shownView()).toBe(tab);
+			closePanel();
+			expect(panelDot()).toBeNull();
+		});
+
+		it.each(kinds)("switches a panel already open on a phone-width screen to %s", (name, tab, agentOpens) => {
+			const view = openChat(name, 390, true);
+			agentOpens(view);
+			expect(inspectorOpen("sess-1")).toBe(true);
+			expect(shownView()).toBe(tab);
+		});
+
+		it.each([390, 1280])("opens what the person asks for at %i px", (width) => {
+			openChat("a new file", width);
+			act(() => useUiStore.getState().requestWorkspaceFileOpen("sess-1", "notes.md", undefined, "artifact"));
+			expect(inspectorOpen("sess-1")).toBe(true);
+			expect(shownView()).toBe("artifacts");
+			expect(panelDot()).toBeNull();
+		});
+
+		it("shows the newest of several things and keeps the older one marked on its tab", () => {
+			const view = openChat("a new file", 390);
+			addFile(view);
+			openDevice();
+			openPanel();
+			expect(shownView()).toBe("device");
+			expect(panelDot()).toBeNull();
+			expect(useUiStore.getState().inspectorSessions["sess-1"]).toMatchObject({ artifactsUnseen: true, openTabs: ["summary", "artifacts", "device"] });
+		});
+
+		it("keeps the dot, and the panel closed, when the window widens before it is opened", () => {
+			const view = openChat("a device", 390);
+			openDevice();
+			window.innerWidth = 1280;
+			act(() => void window.dispatchEvent(new Event("resize")));
+			view.rerender(<SessionView sessionId="sess-1" />);
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe("device");
+		});
+
+		it("clears the dot when the panel is opened on something else", () => {
+			openChat("a device", 390);
+			openDevice();
+			act(() => {
+				useUiStore.getState().openInspectorTab("sess-1", "summary");
+				useUiStore.getState().setInspectorOpen("sess-1", true);
+			});
+			closePanel();
+			expect(panelDot()).toBeNull();
+		});
+
+		it("keeps the dot when the chat is brought forward without opening the panel", () => {
+			openChat("a device", 390);
+			openDevice();
+			act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
+			expect(panelDot()).toBeInTheDocument();
+		});
+
+		it("drops the dot when the agent clears its preview", () => {
+			const view = openChat("a web preview", 390);
+			openPreview(view);
+			expect(panelDot()).toBeInTheDocument();
+			delete workerSession("sess-1").previewUrl;
+			view.rerender(<SessionView sessionId="sess-1" />);
+			expect(panelDot()).toBeNull();
+		});
+
+		it("draws no dot in a worker for an agent that only uses Browser", () => {
+			const view = openChat("a web preview", 390);
+			browserViewState.agentBrowserActive = true;
+			view.rerender(<SessionView sessionId="sess-1" />);
+			expect(browserUnseen("sess-1")).toBe(true);
+			expect(panelDot()).toBeNull();
+		});
+
+		it("keeps an orchestrator's panel closed on a phone-width screen too", () => {
+			window.innerWidth = 390;
+			const view = render(<SessionView sessionId="sess-orch" />);
+			openPreview(view, "sess-orch");
+			expect(inspectorOpen("sess-orch")).toBe(false);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView("sess-orch")).toBe("browser");
+			closePanel();
+			expect(panelDot()).toBeNull();
+		});
+	});
+
 	it("dismisses maximized Files when an agent's device reveals the Device tab", () => {
 		render(<SessionView sessionId="sess-1" />);
 		fireEvent.click(screen.getByRole("button", { name: "open files" }));
@@ -7209,17 +7379,17 @@ describe("SessionView", () => {
 		browserViewState.agentBrowserActive = true;
 		rerender(<SessionView sessionId="sess-orch" />);
 		expect(inspectorOpen("sess-orch")).toBe(false);
-		const indicator = screen.getByTestId("orchestrator-browser-unseen-indicator");
+		const indicator = screen.getByTestId("inspector-unseen-indicator");
 		expect(indicator).not.toHaveClass("animate-ping");
 		browserViewState.agentBrowserActive = false;
 		rerender(<SessionView sessionId="sess-orch" />);
-		expect(screen.getByTestId("orchestrator-browser-unseen-indicator")).toBe(indicator);
+		expect(screen.getByTestId("inspector-unseen-indicator")).toBe(indicator);
 		rerender(<SessionView sessionId="sess-1" />);
 		rerender(<SessionView sessionId="sess-orch" />);
 		expect(inspectorOpen("sess-orch")).toBe(false);
-		expect(screen.getByTestId("orchestrator-browser-unseen-indicator")).toBeInTheDocument();
+		expect(screen.getByTestId("inspector-unseen-indicator")).toBeInTheDocument();
 		fireEvent.click(screen.getByRole("button", { name: "Open inspector panel" }));
-		expect(screen.queryByTestId("orchestrator-browser-unseen-indicator")).not.toBeInTheDocument();
+		expect(screen.queryByTestId("inspector-unseen-indicator")).not.toBeInTheDocument();
 		expect(browserUnseen("sess-orch")).toBe(false);
 	});
 

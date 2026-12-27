@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FINISHED_TASK_TABS_KEPT, failedTaskKey, normalizeInspectorOpenTabs, rememberedFileDisplayMode, sidebarIsVisible, sidebarOccupiesLayout, useUiStore } from "./ui-store";
+import type { BackgroundTask } from "../hooks/useBackgroundTasks";
 import { sessionUiKey } from "../lib/hosts";
 import { previewDocumentThemeStyle } from "../lib/theme";
 import { aoBridge } from "../lib/bridge";
@@ -427,6 +428,26 @@ describe("cloud review cleanup", () => {
 		useUiStore.getState().resetFilesSelection("sess-1");
 		useUiStore.getState().resetFilesSelection("absent");
 		expect(useUiStore.getState()).toBe(state);
+	});
+
+	it.each([
+		["the toggle", (id: string) => useUiStore.getState().toggleInspector(id)],
+		["an open", (id: string) => useUiStore.getState().setInspectorOpen(id, true)],
+	])("holds what an agent opened in the closed panel until %s shows it", (_, open) => {
+		useUiStore.setState({ inspectorSessions: {} });
+		const held = () => useUiStore.getState().inspectorSessions["sess-held"];
+		useUiStore.getState().holdAgentView("sess-held", "artifacts");
+		expect(held()).toMatchObject({ isOpen: false, view: "artifacts", agentViewWaiting: true, artifactsUnseen: true, openTabs: ["summary", "artifacts"] });
+
+		open("sess-held");
+		expect(held()).toMatchObject({ isOpen: true, view: "artifacts", agentViewWaiting: false, artifactsUnseen: false });
+	});
+
+	it("counts a background task opened first as opening the panel", () => {
+		useUiStore.setState({ inspectorSessions: {} });
+		useUiStore.getState().holdAgentView("sess-held", "browser");
+		useUiStore.getState().openTaskTab("sess-held", { id: "task-1", kind: "shell", state: "running", title: "Build" } as unknown as BackgroundTask);
+		expect(useUiStore.getState().inspectorSessions["sess-held"]).toMatchObject({ isOpen: true, view: "task", agentViewWaiting: false, browserUnseen: true });
 	});
 
 	it("clears Computer use's new-step dot when its tab opens, either way", () => {

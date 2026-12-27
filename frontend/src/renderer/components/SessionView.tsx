@@ -314,6 +314,17 @@ function previewRevealKey(previewUrl?: string, previewRevision?: number): string
 
 const BROWSER_REVEAL_ACTIONS = new Set(["open", "tab-new"]);
 
+/**
+ * In a narrow window an open panel covers the chat, so what an agent opens waits
+ * in the closed panel instead. False when the panel should open or switch as usual.
+ */
+function heldForNarrowChat(uiSessionId: string, view: InspectorView): boolean {
+	const { holdAgentView, inspectorSessions } = useUiStore.getState();
+	if (!isMobileWidth() || inspectorIsOpen(inspectorSessions, uiSessionId)) return false;
+	holdAgentView(uiSessionId, view);
+	return true;
+}
+
 function browserIsVisible(sessionId: string, browserPoppedOut: boolean): boolean {
 	if (browserPoppedOut) return true;
 	const { inspectorSessions } = useUiStore.getState();
@@ -512,10 +523,14 @@ function QuickDetailsTriggerSlot({ uiSessionId, isOpen, onToggle }: { uiSessionI
 	return inspectorOpen ? null : <SessionQuickDetailsTrigger isOpen={isOpen} onToggle={onToggle} />;
 }
 
-/** The top bar's inspector toggle, subscribed on its own so its label follows the rail without re-rendering SessionView. */
+/**
+ * The top bar's inspector toggle, subscribed on its own so its label follows the rail without re-rendering SessionView.
+ * Its dot says something new waits in the closed panel: what an agent opened in a narrow window, or an orchestrator's Browser activity.
+ */
 function InspectorToggleButton({ uiSessionId, showBrowserUnseen, onToggle }: { uiSessionId: string; showBrowserUnseen: boolean; onToggle: () => void }) {
 	const { t } = useTranslation();
 	const isOpen = useUiStore((state) => inspectorIsOpen(state.inspectorSessions, uiSessionId));
+	const agentViewWaiting = useUiStore((state) => Boolean(state.inspectorSessions[uiSessionId]?.agentViewWaiting));
 	const label = isOpen ? t("shell.closeInspector") : t("shell.openInspector");
 	return (
 		<Tooltip>
@@ -530,11 +545,11 @@ function InspectorToggleButton({ uiSessionId, showBrowserUnseen, onToggle }: { u
 				>
 					<span className="relative inline-flex">
 						<PanelRight className="size-icon-sm" aria-hidden="true" />
-						{showBrowserUnseen && !isOpen ? (
+						{(showBrowserUnseen || agentViewWaiting) && !isOpen ? (
 							<span
 								aria-hidden="true"
 								className="pointer-events-none absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-primary ring-2 ring-background"
-								data-testid="orchestrator-browser-unseen-indicator"
+								data-testid="inspector-unseen-indicator"
 							/>
 						) : null}
 					</span>
@@ -2474,6 +2489,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	// A maximized Files or Browser would cover the revealed tab, so both go back
 	// to the inspector first, as opening an artifact does.
 	const revealDevice = useCallback(() => {
+		if (heldForNarrowChat(uiSessionId, "device")) return;
 		setBrowserPopOutState({ sessionId, phase: "docked" });
 		closeMaximized();
 		transitionInspectorView("device");
@@ -2486,6 +2502,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	const cloudDesktopAvailable = Boolean(session?.cloud && cloudCpReady && cloudCpBaseUrl)
 		&& sessionOffering.features.includes(CLOUD_DESKTOP_FEATURE);
 	const revealCloudDesktop = useCallback(() => {
+		if (heldForNarrowChat(uiSessionId, "desktop")) return;
 		setBrowserPopOutState({ sessionId, phase: "docked" });
 		closeMaximized();
 		transitionInspectorView("desktop");
@@ -3509,6 +3526,13 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 
 	const { fullscreenArtifact, openFullscreenArtifact } = useFullscreenArtifact(session, hostId);
 	const fullscreenArtifactOpen = fullscreenArtifact !== null;
+	const selectArtifact = useCallback(
+		(target: { feedback?: boolean; path: string }) => setArtifactRequestsBySession((current) => ({
+			...current,
+			[uiSessionId]: { feedback: target.feedback, path: target.path, key: nextArtifactRequestKey() },
+		})),
+		[uiSessionId],
+	);
 	const handleOpenArtifact = useCallback(
 		(target: { feedback?: boolean; fullscreen?: boolean; path: string }) => {
 			if (target.fullscreen) {
@@ -3519,12 +3543,9 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			closeMaximized();
 			transitionInspectorView("artifacts");
 			setInspectorOpenForSession(uiSessionId, true);
-			setArtifactRequestsBySession((current) => ({
-				...current,
-				[uiSessionId]: { feedback: target.feedback, path: target.path, key: nextArtifactRequestKey() },
-			}));
+			selectArtifact(target);
 		},
-		[closeMaximized, openFullscreenArtifact, sessionId, setInspectorOpenForSession, transitionInspectorView, uiSessionId],
+		[closeMaximized, openFullscreenArtifact, selectArtifact, sessionId, setInspectorOpenForSession, transitionInspectorView, uiSessionId],
 	);
 
 	// A deliverable the agent registers with `ao artifact add` while the user
@@ -3582,8 +3603,9 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			});
 			return;
 		}
-		handleOpenArtifact({ path: newest.path });
-	}, [artifactFiles, browserPoppedOut, fullscreenArtifactOpen, workspaceCovered, handleOpenArtifact, hasBrowserContent, artifactListUnsettled, hasInspector, setArtifactsUnseen, showGlobalToast, t, terminated, uiSessionId]);
+		if (heldForNarrowChat(uiSessionId, "artifacts")) selectArtifact({ path: newest.path });
+		else handleOpenArtifact({ path: newest.path });
+	}, [artifactFiles, browserPoppedOut, fullscreenArtifactOpen, workspaceCovered, handleOpenArtifact, hasBrowserContent, artifactListUnsettled, hasInspector, selectArtifact, setArtifactsUnseen, showGlobalToast, t, terminated, uiSessionId]);
 
 	// The toast's Open writes this session's inspector state through its own
 	// closure, so it must not outlive the session it was raised for.
@@ -3922,7 +3944,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	const revealBrowserPanel = useCallback(() => {
 		setBrowserContentRevealed(uiSessionId, true);
 		setBrowserUnseen(uiSessionId, false);
-		if (browserIsVisible(uiSessionId, browserPoppedOut)) return;
+		if (browserIsVisible(uiSessionId, browserPoppedOut) || heldForNarrowChat(uiSessionId, "browser")) return;
 		closeMaximized();
 		transitionInspectorView("browser");
 		setInspectorOpenForSession(uiSessionId, true);
