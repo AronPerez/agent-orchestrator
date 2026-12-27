@@ -124,7 +124,7 @@ export function useGoalAgain({ enabled, hostId, projectId, composerRef, draftSco
 		if (!composer?.attach || origin === undefined || useGoalAgainStore.getState().asked !== request) return;
 		useGoalAgainStore.setState({ asked: undefined });
 		if (!composer.isEmpty()) {
-			useUiStore.getState().showGlobalToast(t("newTask.restoreNeedsEmptyBox"), undefined, "error");
+			useUiStore.getState().showGlobalToast(t("swarms.useAgainNeedsEmptyBox"), undefined, "error");
 			return;
 		}
 		const startedOn = page.current;

@@ -2355,6 +2355,18 @@ describe("CommandPalette swarms", () => {
 		expect(titles()).toEqual(["Goal 0", "Goal 1", "Goal 2", "Goal 3", "Goal 4"]);
 	});
 
+	it("lists the recent swarms first and still opens New task on Enter", async () => {
+		ctx.params = { projectId: "proj-1" };
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		await open();
+		await screen.findByText("Recent swarms");
+
+		expect(document.querySelector("[cmdk-item]")).toHaveAttribute("data-value", "swarm:a");
+		fireEvent.keyDown(paletteInput()!, { key: "Enter" });
+
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ to: "/new" })));
+	});
+
 	it("keeps to a few rows while a query is on its way, and once it is answered", async () => {
 		daemon.swarms = Array.from({ length: 9 }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
 		await open();
@@ -2417,6 +2429,10 @@ describe("CommandPalette swarms", () => {
 		await waitFor(() => expect(paletteInput()).toHaveValue("holiday"));
 		await waitFor(() => expect(titles()).toEqual(["Check the holiday pages."]));
 		expect(useSwarmListStore.getState().paletteQuery).toBeUndefined();
+
+		// With words typed, the swarm they found is the one Enter opens.
+		fireEvent.keyDown(paletteInput()!, { key: "Enter" });
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "a" }, search: {} }));
 	});
 
 	it("does not give focus back once it is gone", async () => {

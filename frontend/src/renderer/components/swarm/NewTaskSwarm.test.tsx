@@ -713,7 +713,7 @@ describe("a goal asked for again", () => {
 		askGoalAgain({ swarm: old() });
 		renderPage();
 
-		await waitFor(() => expect(useUiStore.getState().globalToast?.title).toBe("Send or clear the message box, then restore this one."));
+		await waitFor(() => expect(useUiStore.getState().globalToast?.title).toBe("Send or clear the message box, then use the goal again."));
 		expect(boxText()).toBe(GOAL);
 		expect(marker()).not.toBeInTheDocument();
 		expect(useGoalAgainStore.getState().asked).toBeUndefined();

@@ -491,15 +491,18 @@ describe("swarms on Home", () => {
 		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms" });
 	});
 
-	it("offers every decision where more than three wait", async () => {
+	it("offers to show all that wait where more than three do", async () => {
 		computer("local", ["a", "b", "c", "d"].map((id, index) => running({ id, goal: `Waiting ${id}`, requestedAt: at(10 + index), workers: [worker({ sessionId: id, state: "working" })] })));
 		app.calls = ["a", "b", "c", "d"].map((id) => ({ id: `call-${id}`, title: `Question ${id}`, state: "needs_you", hostId: "h_here", ownerSessionId: id, raisedAt: at(5) }));
 		load(session("orch", { kind: "orchestrator" }), ...["a", "b", "c", "d"].map((id) => session(id)));
+		// The list was last left narrowed, which would hide some of them.
+		useSwarmListStore.setState({ filter: "failed", search: "words" });
 		draw(<HomeSwarms />);
 
-		await userEvent.click(await screen.findByRole("button", { name: "All 4 decisions" }));
+		await userEvent.click(await screen.findByRole("button", { name: "Show all 4 waiting" }));
 		expect(homeRows()).toHaveLength(3);
-		expect(app.navigate).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs" } });
+		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms" });
+		expect(useSwarmListStore.getState()).toMatchObject({ filter: "all", search: "", allWaiting: true });
 	});
 
 	it.each(["ok", "gone", "no-count"] as const)("shows nothing where nothing is recorded or the service is older (%s)", async (recordRoute) => {

@@ -34,6 +34,11 @@ export function HomeSwarms() {
 
 	if (!shown) return null;
 	const open = (entry: SwarmEntry) => openSwarmRecord(navigate, entry, "home");
+	const showAllWaiting = () => {
+		// A filter or search left on the list would hide some of them.
+		useSwarmListStore.setState({ filter: "all", search: "", allWaiting: true });
+		void navigate({ to: "/swarms" });
+	};
 	return (
 		<section aria-label={t("swarms.title")} className="@container mt-6.5 max-sm:mt-3" onKeyDown={moveBetweenSwarmRows} ref={section}>
 			<div className="mb-1.5 flex items-center justify-between gap-3 ps-2">
@@ -47,8 +52,8 @@ export function HomeSwarms() {
 				<SwarmRow key={swarmEntryKey(row.entry.swarm.id, row.entry.hostId)} onOpen={open} row={row} />
 			))}
 			{waiting.length > HOME_SWARMS ? (
-				<Button onClick={() => void navigate({ to: "/decisions", search: { view: "needs" } })} size="sm" variant="quiet">
-					{t("swarms.allDecisions", { total: waiting.length })}
+				<Button onClick={showAllWaiting} size="sm" variant="quiet">
+					{t("swarms.showAllWaiting", { total: waiting.length })}
 				</Button>
 			) : null}
 		</section>

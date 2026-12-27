@@ -891,11 +891,13 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		const searchRows = sessionSearchItems
 			.filter((item) => item.action?.kind !== "open-search-result" || item.action.hostId || !repeated.has(item.action.sessionId))
 			.slice(0, recents ? PALETTE_RECENTS_LIMIT : undefined);
-		// Swarms follow the commands and lead the past sessions; recents of both sit last.
-		const found = [
-			...(swarmItems.length > 0 ? [{ id: "swarms" as const, label: t(query.trim() === "" ? "swarms.recent" : "swarms.title"), items: swarmItems }] : []),
-			...(searchRows.length > 0 ? [{ id: "search" as const, label: recents ? t("command.recentSessions") : t("command.sessionText"), items: searchRows }] : []),
-		];
+		const untyped = query.trim() === "";
+		const swarmGroups = swarmItems.length > 0 ? [{ id: "swarms" as const, label: t(untyped ? "swarms.recent" : "swarms.title"), items: swarmItems }] : [];
+		const searchGroups = searchRows.length > 0 ? [{ id: "search" as const, label: recents ? t("command.recentSessions") : t("command.sessionText"), items: searchRows }] : [];
+		// Before a query the recent swarms head the list and the recent sessions end
+		// it. With one, swarms follow the commands and lead the past sessions.
+		if (untyped) return [...swarmGroups, ...commandGroups, ...searchGroups];
+		const found = [...swarmGroups, ...searchGroups];
 		if (recents) return [...commandGroups, ...found];
 		const at = commandGroups.findIndex((group) => isSearchGroup(group.id as CommandItemModel["group"]));
 		return at === -1 ? [...commandGroups, ...found] : [...commandGroups.slice(0, at), ...found, ...commandGroups.slice(at)];
@@ -910,10 +912,13 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		|| chatSearchQuery.isPlaceholderData
 		|| cloudChatSearchQuery.isPlaceholderData;
 	const autoSelectable = (item: CommandItemModel) => !item.disabled && !(searchStale && isSearchGroup(item.group));
+	// Before a query the highlight starts below the recent swarms, so Enter keeps
+	// its usual row.
+	const skipped = query.trim() === "" && groups[0]?.id === "swarms" ? groups[0].items.length : 0;
 	const value =
 		(visibleItems.some((item) => item.id === selectedValue && !item.disabled)
 			? selectedValue
-			: (visibleItems.find(autoSelectable) ?? (searchStale ? undefined : visibleItems[0]))?.id) ?? "";
+			: (visibleItems.slice(skipped).find(autoSelectable) ?? (searchStale ? undefined : visibleItems[0]))?.id) ?? "";
 
 	// Arrowing through Color theme previews each theme; leaving the list without
 	// picking one puts the saved theme back.
