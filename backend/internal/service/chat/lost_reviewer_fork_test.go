@@ -208,6 +208,9 @@ func TestALostReviewersTurn(t *testing.T) {
 			if warned := strings.Contains(r.log.String(), "level=WARN msg=\"reviewer not proven gone"); warned != tc.warned {
 				t.Fatalf("warned = %v, want %v; log:\n%s", warned, tc.warned, r.log)
 			}
+			if strings.Contains(r.log.String(), "error=<nil>") {
+				t.Fatalf("the warning names an error that did not happen; log:\n%s", r.log)
+			}
 			if stops := r.stops.Load(); stops != 0 {
 				t.Fatalf("hosts told to stop = %d, want none", stops)
 			}

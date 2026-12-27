@@ -47,7 +47,11 @@ func (s *Service) awaitLostReviewer(c *Controller) {
 // proven gone. The caller holds the reviewer's gate, so no other can start.
 func (s *Service) settleReviewerIfGone(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID, stopErr error) {
 	if s.providerHostGone == nil || !s.providerHostGone(host) {
-		s.log.Warn("reviewer not proven gone; its open work stays", "review", owner.ID, "error", stopErr)
+		log := s.log.With("review", owner.ID)
+		if stopErr != nil {
+			log = log.With("error", stopErr)
+		}
+		log.Warn("reviewer not proven gone; its open work stays")
 		return
 	}
 	if err := s.settleGoneReviewer(ctx, owner.ID); err != nil {

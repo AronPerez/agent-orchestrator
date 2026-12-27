@@ -61,8 +61,11 @@ func TestScriptedAgent(t *testing.T) {
 			continue
 		}
 		result := `{}`
-		if request.Method == "initialize" {
+		switch request.Method {
+		case acpsdk.AgentMethodInitialize:
 			result = `{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}},"authMethods":[]}`
+		case acpsdk.AgentMethodSessionNew:
+			result = `{"sessionId":"provider-session"}`
 		}
 		_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":%s}`+"\n", request.ID, result)
 	}
