@@ -305,6 +305,13 @@ type BotMention struct {
 	CreatedAt       time.Time
 }
 
+type BotReplyTurn struct {
+	OriginSessionID string
+	ClientMessageID string
+	TargetProjectID string
+	TurnID          string
+}
+
 type ChangeLog struct {
 	Seq       int64
 	ProjectID *domain.ProjectID

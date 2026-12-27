@@ -180,7 +180,7 @@ func TestMentionIsDeliveredOnceAndAnsweredOnce(t *testing.T) {
 	if !strings.Contains(note, "Bo: The migration.") {
 		t.Fatalf("note = %q", note)
 	}
-	accepted(true)
+	accepted("turn-1")
 	if note, _ := f.service.UserMessage(ctx, origin); note != "" {
 		t.Fatalf("reply shared twice: %q", note)
 	}

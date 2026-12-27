@@ -14,34 +14,38 @@ import (
 // handOnQueuedReports gives the worker reports a deleted queued message carried
 // to the first message the person still has queued, in its hidden block, so they
 // reach the agent with it and nothing else has to be sent. With none they go back
-// to pending. waiting is the queue as it was before the delete. q must be a
-// transaction.
-func handOnQueuedReports(ctx context.Context, q *gen.Queries, conversationID, turnID string, waiting []gen.SelectQueuedConversationBatchRow, now time.Time) error {
-	moved, err := moveQueuedReports(ctx, q, conversationID, turnID, []string{turnID}, waiting, now)
-	if err != nil || moved {
+// to pending. The notes the message carried go the same way. waiting is the queue
+// as it was before the delete. q must be a transaction.
+func handOnQueuedReports(ctx context.Context, q *gen.Queries, dropped *droppedNotes, conversationID, turnID string, waiting []gen.SelectQueuedConversationBatchRow, now time.Time) error {
+	movedTo, err := moveQueuedReports(ctx, q, conversationID, turnID, []string{turnID}, waiting, now)
+	if err != nil {
+		return err
+	}
+	if err := followQueuedNotes(ctx, q, dropped, turnID, movedTo); err != nil || movedTo != "" {
 		return err
 	}
 	return q.RequeueReportsOfUndeliveredTurn(ctx, turnID)
 }
 
 // moveQueuedReports is handOnQueuedReports for one of several cancelled messages.
-// It reports false when no message is left to take the reports, or when turnID was
-// being sent already and so is not in waiting.
-func moveQueuedReports(ctx context.Context, q *gen.Queries, conversationID, turnID string, cancelled []string, waiting []gen.SelectQueuedConversationBatchRow, now time.Time) (bool, error) {
+// It returns the message that took them with the rest of the hidden block, or ""
+// when turnID carried none, when no message is left to take them, or when turnID
+// was being sent already and so is not in waiting.
+func moveQueuedReports(ctx context.Context, q *gen.Queries, conversationID, turnID string, cancelled []string, waiting []gen.SelectQueuedConversationBatchRow, now time.Time) (string, error) {
 	next := personsNextQueued(waiting, cancelled)
 	from := slices.IndexFunc(waiting, func(row gen.SelectQueuedConversationBatchRow) bool { return row.ID == turnID })
 	if next == "" || from < 0 {
-		return false, nil
+		return "", nil
 	}
 	reports, err := q.MoveReportsToTurn(ctx, gen.MoveReportsToTurnParams{ToTurnID: next, FromTurnID: turnID})
 	if err != nil || len(reports) == 0 {
-		return true, err
+		return "", err
 	}
 	message, err := q.SelectQueuedConversationMessage(ctx, gen.SelectQueuedConversationMessageParams{
 		ConversationID: conversationID, TurnID: nullableString(next),
 	})
 	if err != nil {
-		return false, errors.Errorf("read queued message %s: %w", next, err)
+		return "", errors.Errorf("read queued message %s: %w", next, err)
 	}
 	// The new revision keeps an editor opened before this from saving over it.
 	rows, err := q.UpdateQueuedConversationMessageText(ctx, gen.UpdateQueuedConversationMessageTextParams{
@@ -50,12 +54,12 @@ func moveQueuedReports(ctx context.Context, q *gen.Queries, conversationID, turn
 		ConversationID: conversationID, TurnID: nullableString(next),
 	})
 	if err != nil {
-		return false, errors.Errorf("add reports to queued message %s: %w", next, err)
+		return "", errors.Errorf("add reports to queued message %s: %w", next, err)
 	}
 	if rows == 0 {
-		return false, errors.Errorf("%w: %s", ErrQueuedTurnNotAvailable, next)
+		return "", errors.Errorf("%w: %s", ErrQueuedTurnNotAvailable, next)
 	}
-	return true, q.SetReportWatchesFiredTurn(ctx, gen.SetReportWatchesFiredTurnParams{FiredTurnID: next, ReportIds: reports})
+	return next, q.SetReportWatchesFiredTurn(ctx, gen.SetReportWatchesFiredTurnParams{FiredTurnID: next, ReportIds: reports})
 }
 
 // The ends of the hidden block a message carries after what was typed.

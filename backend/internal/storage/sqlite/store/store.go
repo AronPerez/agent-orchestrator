@@ -37,6 +37,8 @@ type Store struct {
 	usageTelemetryAllowed func() bool
 	// onUndelivered is told of closes that left messages undelivered; guarded by writeMu.
 	onUndelivered func(domain.SessionID, time.Time)
+	// onNotesDropped is told of deleted and stopped queued messages; guarded by writeMu.
+	onNotesDropped func(turnID, movedTo string)
 	// The session search index lives in its own file, search.db
 	// (storage/sqlite/search_db.go), and is optional: nothing outside search
 	// touches it. searchDB is its single writer; searchReadDB is a separate
