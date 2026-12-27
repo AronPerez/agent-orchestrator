@@ -9,9 +9,9 @@ import (
 )
 
 func joinUserMessageNotes(hooks ...chatsvc.OrchestratorUserMessage) chatsvc.OrchestratorUserMessage {
-	return func(ctx context.Context, orchestrator domain.SessionRecord) (string, func(bool)) {
+	return func(ctx context.Context, orchestrator domain.SessionRecord) (string, func(string)) {
 		var notes []string
-		accepted := make([]func(bool), 0, len(hooks))
+		accepted := make([]func(string), 0, len(hooks))
 		for _, hook := range hooks {
 			note, done := hook(ctx, orchestrator)
 			if note != "" {
@@ -19,9 +19,9 @@ func joinUserMessageNotes(hooks ...chatsvc.OrchestratorUserMessage) chatsvc.Orch
 			}
 			accepted = append(accepted, done)
 		}
-		return strings.Join(notes, "\n\n"), func(noteSent bool) {
+		return strings.Join(notes, "\n\n"), func(turnID string) {
 			for _, done := range accepted {
-				done(noteSent)
+				done(turnID)
 			}
 		}
 	}

@@ -154,7 +154,7 @@ func (s *Service) Steer(
 	_, heard := s.heardUser(ctx, record, msg)
 	result, err := controller.Steer(ctx, msg)
 	if err == nil {
-		heard(false)
+		heard("")
 	}
 	return result, err
 }
@@ -227,7 +227,7 @@ func (s *Service) SteerOrSend(
 	if msg.SenderSessionID != "" {
 		msg.Origin = domain.MessageOriginAutomation
 	}
-	heard := func(bool) {}
+	heard := func(string) {}
 	if !recoverOnly {
 		record, err := s.requireChatSession(ctx, id)
 		if err != nil {
@@ -252,7 +252,7 @@ func (s *Service) SteerOrSend(
 	defer release()
 	result, err := controller.SteerOrSend(ctx, msg, recoverOnly)
 	if err == nil {
-		heard(false)
+		heard("")
 	}
 	return result, err
 }

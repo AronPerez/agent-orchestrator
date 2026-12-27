@@ -53,6 +53,7 @@ type OutcomeStore interface {
 	MarkOrchestratorDigestItemsDelivered(ctx context.Context, ids []string, deliveredIn string, at time.Time) (int, error)
 	ListWorkspaceRepos(ctx context.Context, projectID string) ([]domain.WorkspaceRepoRecord, error)
 	WakeTurnReply(ctx context.Context, turnID string) (domain.TurnState, string, error)
+	QueuedTurnDropped(ctx context.Context, turnID string) (bool, error)
 	WakeTurnUser(ctx context.Context, turnID string) (endedIn string, joined bool, said []string, err error)
 	TurnFromSubagent(ctx context.Context, turnID string) (bool, error)
 	OpenQuestionText(ctx context.Context, turnID string) (string, error)
@@ -90,8 +91,9 @@ type Outcomes struct {
 	held     []heldTell
 	lastUser map[domain.ProjectID]time.Time
 	away     bool
-	// repos holds, per orchestrator, the repo names it was last told; absent means not told since the daemon started.
-	repos map[domain.SessionID][]string
+	// repos holds, per orchestrator, the repo names it was last told; absent means not told since the daemon started,
+	// or that the message which told it was dropped from the queue.
+	repos map[domain.SessionID]toldRepos
 	// wakeTurns holds when each wake's turn was registered, so TurnReplied leaves that turn's reply to its wake.
 	wakeTurns map[string]time.Time
 	// repliedTurns holds when TurnReplied ended each turn's digest-marked reply, so a wake registering late for that
@@ -103,6 +105,12 @@ type Outcomes struct {
 	unclaimed map[string]unclaimedReply
 	// restored is set once the open wakes recorded before a restart are back in open.
 	restored bool
+}
+
+// toldRepos are the repo names a message told an orchestrator: the turn turnID, or the wake wakeKey until that is sent.
+type toldRepos struct {
+	names           []string
+	wakeKey, turnID string
 }
 
 // unclaimedReply is a digest-marked reply of a turn no wake owned when it ended; byUser marks one the user's message led,
@@ -161,7 +169,7 @@ func NewOutcomes(d OutcomeDeps) *Outcomes {
 		d.NewKey = func() string { return "wk_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16] }
 	}
 	return &Outcomes{
-		d: d, open: map[domain.SessionID][]*openWake{}, lastUser: map[domain.ProjectID]time.Time{}, repos: map[domain.SessionID][]string{},
+		d: d, open: map[domain.SessionID][]*openWake{}, lastUser: map[domain.ProjectID]time.Time{}, repos: map[domain.SessionID]toldRepos{},
 		wakeTurns: map[string]time.Time{}, repliedTurns: map[string]time.Time{}, wakeSkipped: map[string]time.Time{}, unclaimed: map[string]unclaimedReply{},
 	}
 }
@@ -188,7 +196,7 @@ func (o *Outcomes) ComposeWake(ctx context.Context, in reportsvc.WakeInput) (rep
 	news := 0
 	if !in.UserTurn {
 		if orchestrator, ok := o.liveOrchestrator(ctx, in.ProjectID); ok {
-			if note := o.RepoNote(ctx, orchestrator); note != "" {
+			if note := o.RepoNote(ctx, orchestrator, key); note != "" {
 				b.WriteString("\n\n" + note)
 				news++
 			}
@@ -386,6 +394,7 @@ func followUpSummary(f domain.OrchestratorFollowUp) string {
 
 // WakeDelivered records a wake the orchestrator accepted; a user's turn is logged at once, any other waits for its outcome.
 func (o *Outcomes) WakeDelivered(ctx context.Context, w reportsvc.Wake, target domain.SessionID, turnID string) {
+	o.reposToldByWake(ctx, target, w.Key, turnID)
 	in := w.Input
 	wake := &openWake{
 		Key: w.Key, ProjectID: in.ProjectID, SessionID: target, TriggerKind: cmp.Or(in.Trigger.Kind, domain.WakeTriggerWorkerReport),
@@ -873,20 +882,21 @@ func newestLiveOrchestrator(sessions []domain.SessionRecord) (domain.SessionReco
 
 // UserMessage hears a message the user is sending an orchestrator. It returns the note to send with it and
 // accepted, to call once the message is accepted: only then does it count as the user's reply, and the repo
-// note as told when noteSent.
-func (o *Outcomes) UserMessage(ctx context.Context, orchestrator domain.SessionRecord) (string, func(noteSent bool)) {
+// note as told when it went with the turn turnID.
+func (o *Outcomes) UserMessage(ctx context.Context, orchestrator domain.SessionRecord) (string, func(turnID string)) {
 	if !o.v2(ctx) || orchestrator.ProjectID == "" {
-		return "", func(bool) {}
+		return "", func(string) {}
 	}
 	note, names := o.repoNote(ctx, orchestrator)
-	return note, func(noteSent bool) {
+	return note, func(turnID string) {
 		now := o.d.Now().UTC()
 		o.mu.Lock()
 		o.lastUser[orchestrator.ProjectID] = now
-		if noteSent && names != nil {
-			o.repos[orchestrator.ID] = names
+		if turnID != "" && note != "" {
+			o.repos[orchestrator.ID] = toldRepos{names: names, turnID: turnID}
 		}
 		o.mu.Unlock()
+		o.forgetDroppedRepoNote(ctx, turnID)
 		if err := o.DeliverDigest(ctx, orchestrator.ProjectID, "user message"); err != nil {
 			o.d.Logger.Warn("orchestrator digest on user message", "projectID", orchestrator.ProjectID, "error", err)
 		}
@@ -898,15 +908,56 @@ func (o *Outcomes) UserMessage(ctx context.Context, orchestrator domain.SessionR
 
 // RepoNote says what changed in an orchestrator's repos since it was last told, or lists them when it has not
 // been told since the daemon started; "" when nothing changed. Repos can change while it works, and its prompt
-// only catches up on a restart, so its next message carries the change. The note counts as told.
-func (o *Outcomes) RepoNote(ctx context.Context, orchestrator domain.SessionRecord) string {
+// only catches up on a restart, so its next message carries the change. The note counts as told by the wake wakeKey.
+func (o *Outcomes) RepoNote(ctx context.Context, orchestrator domain.SessionRecord, wakeKey string) string {
 	note, names := o.repoNote(ctx, orchestrator)
-	if names != nil {
+	if note != "" {
 		o.mu.Lock()
-		o.repos[orchestrator.ID] = names
+		o.repos[orchestrator.ID] = toldRepos{names: names, wakeKey: wakeKey}
 		o.mu.Unlock()
 	}
 	return note
+}
+
+// reposToldByWake records the turn a wake that carried the repo note was sent as.
+func (o *Outcomes) reposToldByWake(ctx context.Context, orchestrator domain.SessionID, wakeKey, turnID string) {
+	o.mu.Lock()
+	if told, ok := o.repos[orchestrator]; ok && told.wakeKey == wakeKey {
+		o.repos[orchestrator] = toldRepos{names: told.names, turnID: turnID}
+	}
+	o.mu.Unlock()
+	o.forgetDroppedRepoNote(ctx, turnID)
+}
+
+// QueuedNotesDropped hears that a queued message was deleted or stopped. A repo note it carried counts as told only if
+// the message movedTo took it over. The store calls it while it holds back writes, so it must not write.
+func (o *Outcomes) QueuedNotesDropped(turnID, movedTo string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for id, told := range o.repos {
+		if told.turnID != turnID {
+			continue
+		}
+		if movedTo == "" {
+			delete(o.repos, id)
+			continue
+		}
+		told.turnID = movedTo
+		o.repos[id] = told
+	}
+}
+
+// forgetDroppedRepoNote catches a message that was dropped before its repo note was recorded as told.
+func (o *Outcomes) forgetDroppedRepoNote(ctx context.Context, turnID string) {
+	if turnID == "" {
+		return
+	}
+	dropped, err := o.d.Store.QueuedTurnDropped(context.WithoutCancel(ctx), turnID)
+	if err != nil {
+		o.d.Logger.Warn("orchestrator repo note: read turn", "turnID", turnID, "error", err)
+	} else if dropped {
+		o.QueuedNotesDropped(turnID, "")
+	}
 }
 
 // repoNote is RepoNote without marking it told; names is nil when the repos could not be read.
@@ -923,7 +974,7 @@ func (o *Outcomes) repoNote(ctx context.Context, orchestrator domain.SessionReco
 	o.mu.Lock()
 	told, known := o.repos[orchestrator.ID]
 	o.mu.Unlock()
-	if known && slices.Equal(told, names) {
+	if known && slices.Equal(told.names, names) {
 		return "", names
 	}
 	current := "Your repos now: " + repoList(names) + ". REPOS.md lists them, and workers you start get a checkout of each."
@@ -931,10 +982,10 @@ func (o *Outcomes) repoNote(ctx context.Context, orchestrator domain.SessionReco
 		return current, names
 	}
 	var changes []string
-	if added := missingFrom(told, names); len(added) > 0 {
+	if added := missingFrom(told.names, names); len(added) > 0 {
 		changes = append(changes, "added "+strings.Join(added, ", "))
 	}
-	if removed := missingFrom(names, told); len(removed) > 0 {
+	if removed := missingFrom(names, told.names); len(removed) > 0 {
 		changes = append(changes, "removed "+strings.Join(removed, ", "))
 	}
 	return "The user changed your repos: " + strings.Join(changes, "; ") + ". " + current, names
