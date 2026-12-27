@@ -3,13 +3,16 @@
 package acp
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	acpsdk "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
@@ -21,9 +24,9 @@ import (
 
 // newRequestedReview is a review that was requested from the engine, with the
 // reviewer in the middle of its turn.
-func newRequestedReview(t *testing.T) *reviewedChat {
+func newRequestedReview(t *testing.T, options ...func(*hostedChat)) *reviewedChat {
 	t.Helper()
-	c := newWorkerToReview(t)
+	c := newWorkerToReview(t, options...)
 	now := time.Now().UTC()
 	if err := c.st.WriteSCMObservation(t.Context(), domain.PullRequest{
 		URL: "https://example.com/pull/1", SessionID: c.session, Number: 1, HeadSHA: "abc123", UpdatedAt: now, ObservedAt: now,
@@ -46,6 +49,71 @@ func newRequestedReview(t *testing.T) *reviewedChat {
 	}
 	c.reviewerWorks()
 	return c
+}
+
+// latePrompts has every prompt reach the agent's host well after the service
+// said the message was sent, as on a busy machine.
+func latePrompts(h *hostedChat) {
+	connect := h.connect
+	h.connect = func(ctx context.Context, cfg persistenthost.Config) (*persistenthost.Transport, error) {
+		transport, err := connect(ctx, cfg)
+		if err == nil {
+			transport.Stdin = latePromptWriter{transport.Stdin}
+		}
+		return transport, err
+	}
+}
+
+type latePromptWriter struct{ io.WriteCloser }
+
+func (w latePromptWriter) Write(frame []byte) (int, error) {
+	if bytes.Contains(frame, []byte(`"`+acpsdk.AgentMethodSessionPrompt+`"`)) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	return w.WriteCloser.Write(frame)
+}
+
+func (w latePromptWriter) CloseWrite() error {
+	return w.WriteCloser.(interface{ CloseWrite() error }).CloseWrite()
+}
+
+// The host keeps an agent's output for the next service only once it has the
+// prompt. An agent that answers a prompt cannot write before that, so neither
+// may the scripted one: a restart would lose the start of its message.
+func TestScriptedTurnsKeepTheirStartWhenThePromptIsLate(t *testing.T) {
+	t.Run("a worker", func(t *testing.T) {
+		chat := newHostedTurn(t, latePrompts)
+		chat.waitForPrompt(1)
+		chat.stop()
+		chat.start()
+		chat.writeUpdate(namedText("message-1", " passed"))
+		chat.endTurn()
+		eventually(t, "the turn never ended", func() bool {
+			state, _ := chat.answer()
+			return state != domain.TurnStateRunning
+		})
+		chat.expectAnswer("once the turn ended", domain.TurnStateCompleted, "The build passed", false)
+	})
+	for name, begin := range map[string]func(*testing.T, ...func(*hostedChat)) *reviewedChat{
+		"a reviewer":           newReviewedChat,
+		"a requested reviewer": newRequestedReview,
+	} {
+		t.Run(name, func(t *testing.T) {
+			chat := begin(t, latePrompts)
+			chat.reviewer.waitForPrompt(1)
+			chat.stop()
+			chat.start()
+			chat.startReviewer()
+			chat.reviewer.writeUpdate(finishedCommand("review-call"))
+			chat.reviewer.writeUpdate(namedText("review-message", " is fine."))
+			chat.reviewer.endTurn()
+			eventually(t, "the reviewer's turn never ended", func() bool {
+				state, _, _ := chat.review()
+				return state != domain.TurnStateRunning
+			})
+			chat.expectReview("once the turn ended", domain.TurnStateCompleted, "The change is fine.", domain.ActivityStatusCompleted)
+		})
+	}
 }
 
 func (c *reviewedChat) expectRun(when string, want domain.ReviewRunStatus) {
