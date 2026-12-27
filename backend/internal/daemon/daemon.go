@@ -2561,6 +2561,16 @@ func (d reportSemanticDelivery) Submit(ctx context.Context, id domain.SessionID,
 	return turnID, err
 }
 
+// MessagesHeld implements reportsvc.HeldMessages.
+func (d reportSemanticDelivery) MessagesHeld(ctx context.Context, id domain.SessionID, deliveryID string) (held, inChat bool, err error) {
+	if d.chat == nil {
+		return false, false, nil
+	}
+	return d.chat.MessagesHeld(ctx, id, deliveryID)
+}
+
+var _ reportsvc.HeldMessages = reportSemanticDelivery{}
+
 func (d reportSemanticDelivery) Interrupt(ctx context.Context, id domain.SessionID) error {
 	if d.store == nil {
 		return reportsvc.ErrReportDeliveryModeUnsupported

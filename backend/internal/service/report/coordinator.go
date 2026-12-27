@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/pkg/orchestratorv2"
 )
 
@@ -65,6 +66,7 @@ type DeliveryStore interface {
 	AcknowledgeReportBatch(context.Context, domain.ProjectID, string, time.Time, string) (int, error)
 	ReleaseReportBatch(context.Context, domain.ProjectID, string, time.Time, string) (int, error)
 	DeferReportBatch(context.Context, domain.ProjectID, string, time.Time, string) (int, error)
+	HoldReportBatch(context.Context, domain.ProjectID, string, time.Time, string) (int, error)
 	FailReportBatch(context.Context, domain.ProjectID, string, time.Time, string) (int, error)
 	RetryUnacknowledgedReportBatch(context.Context, domain.ProjectID, string, time.Time, int, string) (int, error)
 	AcquireReportInterrupt(context.Context, domain.SessionID, time.Time, time.Duration) (bool, time.Time, error)
@@ -631,10 +633,19 @@ func (c *Coordinator) awaitRecipient(ctx context.Context, lane domain.ReportLane
 }
 
 func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, batch PreparedBatch, target domain.SessionRecord) error {
+	events := c.dueEvents(ctx, lane)
+	message, keys := withDueEvents(events, batch.Render())
+	delivery := deliveryKey(append(keys, batch.IdempotencyKey())...)
+	// Before anything with an effect, which a batch that has to wait must not have.
+	waits, inChat, err := c.waitIfHeld(ctx, batch, target, delivery)
+	if waits {
+		return err
+	}
 	// Terminal orchestrators queue typed input during a turn, and a Ctrl-C
 	// there cancels the running turn or a prompt that was just submitted, so
 	// stuck reports are delivered to them like any other report.
-	if len(batch.stuckWorkers()) > 0 && domain.NormalizeSessionMode(target.Mode) == domain.SessionModeChat {
+	// A batch that waited for the person must not stop what they started since.
+	if !inChat && !batch.waitedForPerson() && len(batch.stuckWorkers()) > 0 && domain.NormalizeSessionMode(target.Mode) == domain.SessionModeChat {
 		interrupted := false
 		var nextInterrupt time.Time
 		for _, worker := range batch.stuckWorkers() {
@@ -661,11 +672,8 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 			return deferErr
 		}
 	}
-	events := c.dueEvents(ctx, lane)
-	message, keys := withDueEvents(events, batch.Render())
 	var wake Wake
 	composed := false
-	delivery := deliveryKey(append(keys, batch.IdempotencyKey())...)
 	rerouted := lane.Target != "" && target.ID != lane.Target && target.Kind == domain.KindOrchestrator && !batch.fromSubagent()
 	if lane.Target == "" || rerouted {
 		if wake, composed = c.composeWake(ctx, WakeInput{ProjectID: lane.ProjectID, Trigger: WakeTrigger{Kind: domain.WakeTriggerWorkerReport}, Batch: batch, Events: events, DeliveryID: delivery}); composed {
@@ -676,9 +684,10 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 			message += "\n\n" + note
 		}
 	}
-	turnID, err := c.delivery.Submit(ctx, target.ID, message, delivery)
+	submitCtx := ports.WithHeldMessagesKept(ctx)
+	turnID, err := c.delivery.Submit(submitCtx, target.ID, message, delivery)
 	if errors.Is(err, domain.ErrReportDeliveryTruncated) {
-		turnID, err = c.delivery.Submit(ctx, target.ID, batch.RecoveryNotice(), delivery+":recovery")
+		turnID, err = c.delivery.Submit(submitCtx, target.ID, batch.RecoveryNotice(), delivery+":recovery")
 	}
 	if errors.Is(err, ErrReportDeliveryModeUnsupported) && target.ID == lane.Target {
 		if batch.fromSubagent() {
@@ -695,6 +704,9 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 		}
 	}
 	if err != nil {
+		if errors.Is(err, ports.ErrMessagesHeld) {
+			return c.waitWithHeldMessages(ctx, batch)
+		}
 		if errors.Is(err, ErrOrchestratorBusy) {
 			if c.isExpired(ctx, batch) {
 				return c.fail(ctx, batch, err)
@@ -867,11 +879,21 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 		return nil
 	}
 	delivery := deliveryKey(keys...)
+	submitCtx := ctx
+	if message == "" && len(events) == 0 { // Only reports are left to deliver.
+		if waits, _, err := c.waitIfHeld(ctx, batch, target, delivery); waits {
+			return err
+		}
+		submitCtx = ports.WithHeldMessagesKept(ctx)
+	}
 	wake, composed := c.composeWake(ctx, WakeInput{ProjectID: projectID, Trigger: trigger, Batch: batch, Events: events, DeliveryID: delivery})
 	if composed {
 		text = wake.Text
 	}
-	turnID, err := c.delivery.Submit(ctx, target.ID, text, delivery)
+	turnID, err := c.delivery.Submit(submitCtx, target.ID, text, delivery)
+	if errors.Is(err, ports.ErrMessagesHeld) {
+		return c.waitWithHeldMessages(ctx, batch)
+	}
 	if err != nil {
 		if len(batch.Reports) == 0 {
 			return err
@@ -1099,10 +1121,11 @@ func AppendNoteToUserMessage(message, note string) string {
 	return message + "\n\n" + chatReportOpen + "\n" + note + "\n" + chatReportClose
 }
 
-// IdempotencyKey returns the stable durable delivery identity.
+// IdempotencyKey returns the stable durable delivery identity. Waiting with the
+// person's messages does not change it: a try before may have been recorded.
 func (b PreparedBatch) IdempotencyKey() string {
 	if b.ID != "" {
-		return b.ID
+		return strings.ReplaceAll(b.ID, domain.ReportBatchHeldMark, "")
 	}
 	ids := make([]string, len(b.Reports))
 	for i := range b.Reports {
@@ -1189,7 +1212,10 @@ func (b PreparedBatch) renderReports(out *strings.Builder, reports []domain.Repo
 // RecoveryNotice tells an orchestrator that received a head-truncated batch
 // where to read it in full.
 func (b PreparedBatch) RecoveryNotice() string {
-	key := b.IdempotencyKey()
+	key := b.ID // as saved, which "ao report show" looks up
+	if key == "" {
+		key = b.IdempotencyKey()
+	}
 	return fmt.Sprintf("Report batch %s (%d reports) reached you cut off, so part of it is missing. Read it in full: ao report show %s", key, len(b.Reports), key)
 }
 
