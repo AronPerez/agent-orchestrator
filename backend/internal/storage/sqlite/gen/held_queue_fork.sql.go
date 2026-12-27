@@ -7,9 +7,60 @@ package gen
 
 import (
 	"context"
+	"database/sql"
+	"strings"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
+
+const assignStoppedReportsToBatch = `-- name: AssignStoppedReportsToBatch :exec
+UPDATE reports
+SET delivery_batch_id = ?1
+WHERE project_id = ?2 AND target_session_id = ?3
+  AND delivery_state = 'pending' AND instr(delivery_batch_id, CAST(?4 AS TEXT)) = 1
+  AND instr(delivery_batch_id, CAST(?5 AS TEXT)) = 0
+`
+
+type AssignStoppedReportsToBatchParams struct {
+	DeliveryBatchID string
+	ProjectID       string
+	TargetSessionID string
+	StoppedPrefix   string
+	SentMark        string
+}
+
+// One whose wake was submitted keeps its batch (domain.ReportBatchSentMark).
+func (q *Queries) AssignStoppedReportsToBatch(ctx context.Context, arg AssignStoppedReportsToBatchParams) error {
+	_, err := q.db.ExecContext(ctx, assignStoppedReportsToBatch,
+		arg.DeliveryBatchID,
+		arg.ProjectID,
+		arg.TargetSessionID,
+		arg.StoppedPrefix,
+		arg.SentMark,
+	)
+	return err
+}
+
+const firstUnbatchedPendingReport = `-- name: FirstUnbatchedPendingReport :one
+SELECT id FROM reports
+WHERE project_id = ?1 AND target_session_id = ?2
+  AND delivery_state = 'pending' AND delivery_batch_id = ''
+ORDER BY available_at, created_at, id
+LIMIT 1
+`
+
+type FirstUnbatchedPendingReportParams struct {
+	ProjectID       string
+	TargetSessionID string
+}
+
+func (q *Queries) FirstUnbatchedPendingReport(ctx context.Context, arg FirstUnbatchedPendingReportParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, firstUnbatchedPendingReport, arg.ProjectID, arg.TargetSessionID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
 
 const holdReportBatch = `-- name: HoldReportBatch :execrows
 UPDATE reports
@@ -39,6 +90,169 @@ func (q *Queries) HoldReportBatch(ctx context.Context, arg HoldReportBatchParams
 		arg.ProjectID,
 		arg.ClaimToken,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const holdStoppedReports = `-- name: HoldStoppedReports :exec
+UPDATE reports
+SET filter_decision = 'ride_along',
+    filter_reason = CASE WHEN filter_reason = ?1 THEN filter_reason ELSE ?2 END,
+    available_at = ?3,
+    target_session_id = CASE WHEN target_session_id = ?4 THEN target_session_id ELSE '' END,
+    delivery_batch_id = ?5
+WHERE delivery_state = 'pending' AND id IN (/*SLICE:ids*/?)
+`
+
+type HoldStoppedReportsParams struct {
+	UserStartedReason sql.NullString
+	StoppedReason     sql.NullString
+	AvailableAt       time.Time
+	SessionID         string
+	DeliveryBatchID   string
+	Ids               []string
+}
+
+// Keep put-back reports from being due after a person's Stop. One that reached
+// this chat because its own target had ended now belongs to this chat's lane.
+func (q *Queries) HoldStoppedReports(ctx context.Context, arg HoldStoppedReportsParams) error {
+	query := holdStoppedReports
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.UserStartedReason)
+	queryParams = append(queryParams, arg.StoppedReason)
+	queryParams = append(queryParams, arg.AvailableAt)
+	queryParams = append(queryParams, arg.SessionID)
+	queryParams = append(queryParams, arg.DeliveryBatchID)
+	if len(arg.Ids) > 0 {
+		for _, v := range arg.Ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(arg.Ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	_, err := q.db.ExecContext(ctx, query, queryParams...)
+	return err
+}
+
+const markStoppedReportBatchSent = `-- name: MarkStoppedReportBatchSent :exec
+UPDATE reports
+SET delivery_batch_id = delivery_batch_id || CAST(?1 AS TEXT)
+WHERE project_id = ?2 AND delivery_state = 'claimed' AND claim_token = ?3
+  AND instr(delivery_batch_id, CAST(?4 AS TEXT)) = 1
+  AND instr(delivery_batch_id, CAST(?1 AS TEXT)) = 0
+`
+
+type MarkStoppedReportBatchSentParams struct {
+	SentMark      string
+	ProjectID     string
+	ClaimToken    string
+	StoppedPrefix string
+}
+
+func (q *Queries) MarkStoppedReportBatchSent(ctx context.Context, arg MarkStoppedReportBatchSentParams) error {
+	_, err := q.db.ExecContext(ctx, markStoppedReportBatchSent,
+		arg.SentMark,
+		arg.ProjectID,
+		arg.ClaimToken,
+		arg.StoppedPrefix,
+	)
+	return err
+}
+
+const requeueReportsOfStoppedTurn = `-- name: RequeueReportsOfStoppedTurn :many
+UPDATE reports
+SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledged_at = NULL,
+    delivered_turn_id = '',
+    available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
+    delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
+WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?1
+  AND (CAST(?2 AS BOOLEAN)
+       OR session_id NOT IN (SELECT id FROM sessions WHERE kind = 'subagent'))
+RETURNING id, session_id, project_id, state, note, message, created_at, delivery_state, available_at, settlement_deadline, repeat_count, claim_token, claimed_at, delivery_attempts, acknowledged_at, last_error, delivery_batch_id, verification_state, verification_evidence, verification_started_at, verification_completed_at, verification_workspace_revision, verification_interaction_at, unacknowledged_attempts, target_session_id, delivered_turn_id, filter_decision, filter_reason, follow_up_id, wake_key, waiting_on_session_id
+`
+
+type RequeueReportsOfStoppedTurnParams struct {
+	TurnID        string
+	WithSubagents bool
+}
+
+// Put back the reports of a queued message that a stop cancelled, as
+// RequeueReportsOfUndeliveredTurn does. A stop ends the session's subagents too,
+// so their results stay behind unless with_subagents.
+func (q *Queries) RequeueReportsOfStoppedTurn(ctx context.Context, arg RequeueReportsOfStoppedTurnParams) ([]Report, error) {
+	rows, err := q.db.QueryContext(ctx, requeueReportsOfStoppedTurn, arg.TurnID, arg.WithSubagents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Report{}
+	for rows.Next() {
+		var i Report
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.ProjectID,
+			&i.State,
+			&i.Note,
+			&i.Message,
+			&i.CreatedAt,
+			&i.DeliveryState,
+			&i.AvailableAt,
+			&i.SettlementDeadline,
+			&i.RepeatCount,
+			&i.ClaimToken,
+			&i.ClaimedAt,
+			&i.DeliveryAttempts,
+			&i.AcknowledgedAt,
+			&i.LastError,
+			&i.DeliveryBatchID,
+			&i.VerificationState,
+			&i.VerificationEvidence,
+			&i.VerificationStartedAt,
+			&i.VerificationCompletedAt,
+			&i.VerificationWorkspaceRevision,
+			&i.VerificationInteractionAt,
+			&i.UnacknowledgedAttempts,
+			&i.TargetSessionID,
+			&i.DeliveredTurnID,
+			&i.FilterDecision,
+			&i.FilterReason,
+			&i.FollowUpID,
+			&i.WakeKey,
+			&i.WaitingOnSessionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const rescheduleStoppedReports = `-- name: RescheduleStoppedReports :execrows
+UPDATE reports
+SET available_at = ?1
+WHERE delivery_state = 'pending' AND target_session_id = ?2
+  AND filter_reason = ?3
+`
+
+type RescheduleStoppedReportsParams struct {
+	AvailableAt     time.Time
+	TargetSessionID string
+	StoppedReason   sql.NullString
+}
+
+// Let the stopped reports for a session be due, or keep them from it again.
+func (q *Queries) RescheduleStoppedReports(ctx context.Context, arg RescheduleStoppedReportsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, rescheduleStoppedReports, arg.AvailableAt, arg.TargetSessionID, arg.StoppedReason)
 	if err != nil {
 		return 0, err
 	}
@@ -80,4 +294,19 @@ func (q *Queries) SelectLastEndedPromptedTurnState(ctx context.Context, conversa
 	var state domain.TurnState
 	err := row.Scan(&state)
 	return state, err
+}
+
+const turnCarriesSubagentReports = `-- name: TurnCarriesSubagentReports :one
+SELECT EXISTS (
+    SELECT 1 FROM reports
+    WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?1
+      AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')
+)
+`
+
+func (q *Queries) TurnCarriesSubagentReports(ctx context.Context, turnID string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, turnCarriesSubagentReports, turnID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

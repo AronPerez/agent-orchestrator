@@ -909,14 +909,15 @@ UPDATE reports
 SET filter_decision = 'ride_along',
     filter_reason = CASE WHEN filter_decision = 'ride_along' AND filter_reason NOT LIKE ?1 THEN filter_reason ELSE ?2 END,
     available_at = ?3,
-    delivery_batch_id = ''
-WHERE project_id = ?4 AND target_session_id = '' AND delivery_state = 'pending'
+    delivery_batch_id = CASE WHEN instr(delivery_batch_id, CAST(?4 AS TEXT)) = 1 THEN delivery_batch_id ELSE '' END
+WHERE project_id = ?5 AND target_session_id = '' AND delivery_state = 'pending'
 `
 
 type HoldPendingProjectReportsParams struct {
 	CooldownPattern sql.NullString
 	FilterReason    sql.NullString
 	AvailableAt     time.Time
+	StoppedPrefix   string
 	ProjectID       string
 }
 
@@ -925,6 +926,7 @@ func (q *Queries) HoldPendingProjectReports(ctx context.Context, arg HoldPending
 		arg.CooldownPattern,
 		arg.FilterReason,
 		arg.AvailableAt,
+		arg.StoppedPrefix,
 		arg.ProjectID,
 	)
 	if err != nil {
@@ -1704,13 +1706,14 @@ func (q *Queries) ListRetainableReportIDs(ctx context.Context, arg ListRetainabl
 const listRideAlongReportsCreatedBefore = `-- name: ListRideAlongReportsCreatedBefore :many
 SELECT id, project_id FROM reports
 WHERE delivery_state = 'pending' AND filter_decision = 'ride_along' AND state IN ('checkpoint', 'waiting', 'silent') AND created_at <= ?1
-  AND filter_reason IS NOT ?2
+  AND filter_reason IS NOT ?2 AND filter_reason IS NOT ?3
 ORDER BY created_at, id
 `
 
 type ListRideAlongReportsCreatedBeforeParams struct {
-	Cutoff     time.Time
-	HeldReason sql.NullString
+	Cutoff        time.Time
+	HeldReason    sql.NullString
+	StoppedReason sql.NullString
 }
 
 type ListRideAlongReportsCreatedBeforeRow struct {
@@ -1719,7 +1722,7 @@ type ListRideAlongReportsCreatedBeforeRow struct {
 }
 
 func (q *Queries) ListRideAlongReportsCreatedBefore(ctx context.Context, arg ListRideAlongReportsCreatedBeforeParams) ([]ListRideAlongReportsCreatedBeforeRow, error) {
-	rows, err := q.db.QueryContext(ctx, listRideAlongReportsCreatedBefore, arg.Cutoff, arg.HeldReason)
+	rows, err := q.db.QueryContext(ctx, listRideAlongReportsCreatedBefore, arg.Cutoff, arg.HeldReason, arg.StoppedReason)
 	if err != nil {
 		return nil, err
 	}
@@ -2070,12 +2073,15 @@ const requeueReportsOfUndeliveredTurn = `-- name: RequeueReportsOfUndeliveredTur
 UPDATE reports
 SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledged_at = NULL,
     delivered_turn_id = '',
+    available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
     delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
 WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?1
 `
 
 // A message that never reached its agent took these reports with it. The batch
 // id keys the send, so a new one keeps the retry from matching that message.
+// One that waited after a person's Stop (domain.ReportHeldStopped) got its next
+// message, so it is due like the rest.
 func (q *Queries) RequeueReportsOfUndeliveredTurn(ctx context.Context, turnID string) error {
 	_, err := q.db.ExecContext(ctx, requeueReportsOfUndeliveredTurn, turnID)
 	return err

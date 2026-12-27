@@ -216,9 +216,15 @@ func (s *Store) ClaimPendingReportBatch(ctx context.Context, lane domain.ReportL
 		if err != nil || len(scheduled) == 0 {
 			return err
 		}
-		batchID := scheduled[0].DeliveryBatchID
+		firstID, batchID, err := reportBatchToClaim(ctx, q, lane, scheduled[0])
+		if err != nil {
+			return err
+		}
 		if batchID == "" {
-			batchID = "report-batch:" + scheduled[0].ID
+			batchID = "report-batch:" + firstID
+			if err := assignStoppedReports(ctx, q, lane, batchID); err != nil {
+				return err
+			}
 			if err := q.AssignPendingReportsToBatch(ctx, gen.AssignPendingReportsToBatchParams{
 				DeliveryBatchID: batchID, ProjectID: string(lane.ProjectID), TargetSessionID: string(lane.Target),
 			}); err != nil {
@@ -675,10 +681,10 @@ func (s *Store) FireReportWatches(ctx context.Context, reportID string, followUp
 	return fired, nil
 }
 
-// ListRideAlongReportsCreatedBefore returns pending ride-along reports created at or before cutoff that are not held for a pause, with only ID and ProjectID set.
+// ListRideAlongReportsCreatedBefore returns pending ride-along reports created at or before cutoff that are not held for a pause or after a Stop, with only ID and ProjectID set.
 func (s *Store) ListRideAlongReportsCreatedBefore(ctx context.Context, cutoff time.Time) ([]domain.ReportRecord, error) {
 	rows, err := s.qr.ListRideAlongReportsCreatedBefore(ctx, gen.ListRideAlongReportsCreatedBeforeParams{
-		Cutoff: cutoff.UTC(), HeldReason: nullString(domain.ReportHeldPaused),
+		Cutoff: cutoff.UTC(), HeldReason: nullString(domain.ReportHeldPaused), StoppedReason: nullString(domain.ReportHeldStopped),
 	})
 	if err != nil {
 		return nil, errors.Errorf("list ride-along reports: %w", err)
@@ -696,7 +702,7 @@ func (s *Store) HoldPendingProjectReports(ctx context.Context, projectID domain.
 	defer s.writeMu.Unlock()
 	n, err := s.qw.HoldPendingProjectReports(ctx, gen.HoldPendingProjectReportsParams{
 		FilterReason: nullString(domain.ReportHeldPaused), CooldownPattern: nullString(domain.ReportStuckCooldownPrefix + "%"),
-		AvailableAt: domain.ReportHeldUntil, ProjectID: string(projectID),
+		AvailableAt: domain.ReportHeldUntil, StoppedPrefix: domain.ReportBatchStoppedPrefix, ProjectID: string(projectID),
 	})
 	if err != nil {
 		return 0, errors.Errorf("hold reports of project %s: %w", projectID, err)

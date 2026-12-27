@@ -561,7 +561,7 @@ func (s *Service) applyPicksToActiveTarget(ctx context.Context, id domain.Sessio
 	switch {
 	case request.Force && running:
 		queued, _ := controller.store.ListQueuedBatch(ctx, controller.conversation.ID, 0)
-		switch err := controller.Interrupt(ctx); {
+		switch err := controller.Interrupt(ports.WithQueueStop(ctx, domain.QueueStoppedForSwitch)); {
 		case err == nil:
 			result.StoppedTurn, result.CancelledQueued = true, len(queued)
 		case !errors.Is(err, ErrNoActiveTurn):
