@@ -49,6 +49,7 @@ func TestSpawn_V2AutoCapFollowsSubagentsAndProjects(t *testing.T) {
 		{"other project, bypass requested", domain.OrchestratorModeV2, "mer-0", "other", "", "", bypass, ""},
 		{"other project, nothing requested", domain.OrchestratorModeV2, "mer-0", "other", "", "", "", auto},
 		{"other project allows bypass", domain.OrchestratorModeV2, "mer-0", "other", bypass, "", bypass, bypass},
+		{"V1 other project keeps app default", domain.OrchestratorModeV1, "mer-0", "other", "", "", "", auto},
 		{"subagent, bypass requested", domain.OrchestratorModeV2, "mer-1", "mer", "", "", bypass, ""},
 		{"subagent, nothing requested", domain.OrchestratorModeV2, "mer-1", "mer", "", "", "", auto},
 		{"subagent, stricter requested", domain.OrchestratorModeV2, "mer-1", "mer", "", "", edits, edits},
@@ -62,7 +63,7 @@ func TestSpawn_V2AutoCapFollowsSubagentsAndProjects(t *testing.T) {
 			project := st.projects[string(tc.project)]
 			project.Config.Worker.AgentConfig.Permissions = tc.setting
 			st.projects[string(tc.project)] = project
-			_, _, _, err := m.Spawn(ctx, ports.SpawnConfig{
+			rec, _, _, err := m.Spawn(ctx, ports.SpawnConfig{
 				ProjectID: tc.project, Kind: domain.KindWorker, ParentSessionID: tc.parent, Harness: tc.harness,
 				AgentConfig: ports.AgentConfig{Permissions: tc.requested},
 			})
@@ -74,6 +75,9 @@ func TestSpawn_V2AutoCapFollowsSubagentsAndProjects(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.parent == "mer-0" && tc.project == "other" && rec.ParentSessionID != tc.parent {
+				t.Fatalf("parent=%q want=%q", rec.ParentSessionID, tc.parent)
 			}
 			if got := rt.lastCfg.Env[EnvPermissionMode]; got != string(tc.want) {
 				t.Fatalf("worker permission = %q, want %q", got, tc.want)

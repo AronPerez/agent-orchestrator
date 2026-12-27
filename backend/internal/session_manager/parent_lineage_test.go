@@ -15,6 +15,7 @@ func TestSpawnParentLineageWithExplicitPermissions(t *testing.T) {
 	}{
 		{"worker manager", domain.SessionRecord{ID: "parent", ProjectID: "mer", Kind: domain.KindWorker}, "parent"},
 		{"orchestrator", domain.SessionRecord{ID: "parent", ProjectID: "mer", Kind: domain.KindOrchestrator}, "parent"},
+		{"cross project orchestrator", domain.SessionRecord{ID: "parent", ProjectID: "other", Kind: domain.KindOrchestrator}, "parent"},
 		{"cross project", domain.SessionRecord{ID: "parent", ProjectID: "other", Kind: domain.KindWorker}, ""},
 		{"missing", domain.SessionRecord{}, ""},
 	} {

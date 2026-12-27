@@ -890,8 +890,8 @@ func TestSupervisedProcessExitKeepsHostAlive(t *testing.T) {
 	if alive, probeErr := rt.IsAlive(ctx, handle); probeErr != nil || !alive {
 		t.Fatalf("runtime host after child exit = (%v, %v), want (true, nil)", alive, probeErr)
 	}
-	if got := rt.ProbeFencedRuntime(ctx, reviewerRef); got.Liveness != ports.FencedDead || got.Reason != ports.FencedReasonExactAbsent {
-		t.Fatalf("prefixed reviewer after exit = %+v, want dead/exact_absent", got)
+	if got := rt.ProbeFencedRuntime(ctx, reviewerRef); got.Liveness != ports.FencedDead || got.Reason != ports.FencedReasonExactExited {
+		t.Fatalf("prefixed reviewer after exit = %+v, want dead/exact_exited", got)
 	}
 }
 

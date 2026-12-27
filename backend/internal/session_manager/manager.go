@@ -1674,8 +1674,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 				return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
 			}
 		}
-		// Preserve stale/cross-project caller behavior without recording false lineage.
-		if !found || parent.ProjectID != cfg.ProjectID {
+		if !found || (parent.ProjectID != cfg.ProjectID && parent.Kind != domain.KindOrchestrator) {
 			cfg.ParentSessionID = ""
 		}
 	}
@@ -1706,7 +1705,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	}
 	appPermissions := m.defaultPermissions(ctx, resolvedHarness, cfg.Kind, project.Config)
 	inheritsOrchestrator := false
-	if cfg.ParentSessionID != "" && cfg.ParentHostID == "" {
+	if cfg.ParentSessionID != "" && cfg.ParentHostID == "" && parent.ProjectID == cfg.ProjectID {
 		parentPermission, err := m.inheritedSpawnPermission(ctx, parent, cfg.RequireParentSession)
 		parentHarness, isOrchestrator, sameProject := parent.Harness, parent.Kind == domain.KindOrchestrator, parent.ProjectID == cfg.ProjectID
 		if err != nil {
