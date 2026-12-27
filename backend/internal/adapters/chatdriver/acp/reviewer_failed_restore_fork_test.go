@@ -5,6 +5,7 @@ package acp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -43,7 +44,11 @@ func (r reviewerChats) StartReviewChat(ctx context.Context, start review.Reviewe
 }
 
 func (r reviewerChats) InterruptReviewChat(ctx context.Context, id string) error {
-	return r.chat.svc.InterruptForOwner(ctx, domain.ReviewConversationOwner(id))
+	err := r.chat.svc.InterruptForOwner(ctx, domain.ReviewConversationOwner(id))
+	if errors.Is(err, chatsvc.ErrNoActiveTurn) || errors.Is(err, ports.ErrChatNoActiveTurn) {
+		return nil
+	}
+	return err
 }
 
 func (r reviewerChats) RestoreReviewChat(ctx context.Context, start review.ReviewerChatStart) (string, error) {

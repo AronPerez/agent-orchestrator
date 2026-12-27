@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -121,4 +122,16 @@ func TestCancelLeavesAReviewerThatStartedMeanwhile(t *testing.T) {
 	if launcher.destroyCalls != 0 {
 		t.Fatalf("stopped %d times, want never", launcher.destroyCalls)
 	}
+}
+
+// While the service starts, a cancel that a terminal reviewer does not take
+// still leaves its pass running, so the person can cancel again.
+func TestCancelDuringTheStartLeavesATerminalPassToItsReviewer(t *testing.T) {
+	s := newLifecycleEngine(t, &fakeLauncher{handle: "review-mer-1", alive: true})
+	run := s.trigger(t)
+	s.restartBeforeBoot(t, &fakeLauncher{handle: "review-mer-1", alive: true, cancelErr: errors.New("no answer")}, RunLifecycleConfig{})
+	if _, err := s.Cancel(t.Context(), s.worker.ID); err == nil {
+		t.Fatal("the cancel hides that the reviewer did not take it")
+	}
+	wantRun(t, s.run(t, run.ID), domain.ReviewRunRunning, "")
 }
