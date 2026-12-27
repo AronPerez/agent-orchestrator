@@ -23,7 +23,6 @@ ao folder delete <folder>
   keeps the folder. Either all the sessions you name move, or none do.
 - `delete` keeps the folder's sessions; they go back to the project's list.
 - Only worker sessions go in folders, not orchestrators or subagents. An
-  orchestrator can also file workers it started in another project. An
   archived session keeps its place and is back in it when restored.
 - `list` shows who made each folder: `user`, or the session that did.
 - Standalone sessions have folders of their own: `--project __standalone__`, the default in a
