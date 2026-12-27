@@ -21,6 +21,16 @@ type ChatTurnlessWork struct {
 	// Messages is the messages the agent may still be writing. They end with the
 	// work.
 	Messages []ChatOpenMessage
+	// Reasoning is the reasoning the agent may still be writing, by provider item
+	// id. It ends like the messages, with its text as stored.
+	Reasoning []string
+	// KeepState is set for a chat that does not read as working. Unless the agent
+	// goes on, the end of this work must not change what the chat reads as.
+	KeepState bool
+	// Over is set when the record shows that the agent ended this work, so that
+	// quiet is enough to end it also for an agent that reports its own state.
+	// Running is empty then.
+	Over bool
 }
 
 // ChatRunningItem is a command or tool with no recorded end.

@@ -951,6 +951,27 @@ func (q *Queries) FailEndedOrchestratorTurns(ctx context.Context, completedAt sq
 	return err
 }
 
+const failLostTurnlessReasoning = `-- name: FailLostTurnlessReasoning :exec
+UPDATE conversation_activities
+SET status = 'failed', revision = revision + 1, updated_at = ?1
+WHERE conversation_id = ?2
+  AND turn_id IS NULL
+  AND kind = 'reasoning'
+  AND status = 'running'
+  AND detail_json = ''
+`
+
+type FailLostTurnlessReasoningParams struct {
+	UpdatedAt      time.Time
+	ConversationID string
+}
+
+// A tool can be stored as reasoning too, a subagent's launch for one, but has detail.
+func (q *Queries) FailLostTurnlessReasoning(ctx context.Context, arg FailLostTurnlessReasoningParams) error {
+	_, err := q.db.ExecContext(ctx, failLostTurnlessReasoning, arg.UpdatedAt, arg.ConversationID)
+	return err
+}
+
 const failOrphanedConversationActivities = `-- name: FailOrphanedConversationActivities :exec
 UPDATE conversation_activities
 SET status = 'failed', revision = revision + 1, updated_at = ?1,
@@ -1192,6 +1213,26 @@ func (q *Queries) FinalizeConversationPlanActivity(ctx context.Context, arg Fina
 		arg.ConversationID,
 		arg.TurnID,
 	)
+	return err
+}
+
+const finishLostTurnlessMessages = `-- name: FinishLostTurnlessMessages :exec
+UPDATE conversation_messages
+SET streaming = 0, revision = revision + 1, updated_at = ?1
+WHERE conversation_id = ?2
+  AND turn_id IS NULL
+  AND role = 'assistant'
+  AND streaming = 1
+`
+
+type FinishLostTurnlessMessagesParams struct {
+	UpdatedAt      time.Time
+	ConversationID string
+}
+
+// Text an agent process that is gone wrote outside any turn: nothing else ends it.
+func (q *Queries) FinishLostTurnlessMessages(ctx context.Context, arg FinishLostTurnlessMessagesParams) error {
+	_, err := q.db.ExecContext(ctx, finishLostTurnlessMessages, arg.UpdatedAt, arg.ConversationID)
 	return err
 }
 

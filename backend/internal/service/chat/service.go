@@ -1563,6 +1563,9 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		// starts its agent as a wake does, and can leave some open too.
 		s.failOrphanedRequests(ctx, cfg.SessionID, conversation.ID, s.now())
 	}
+	if settlesOrphans {
+		s.finishLostTurnlessText(ctx, cfg.SessionID, conversation.ID)
+	}
 	// A live reconnect restores neither settled-turn notices nor open compactions.
 	s.settleStrandedActivities(ctx, cfg.SessionID, conversation.ID)
 	// A fresh generation per launch, so events from the controller this one
