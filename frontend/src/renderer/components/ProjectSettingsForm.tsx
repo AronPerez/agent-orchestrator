@@ -1,3 +1,4 @@
+import { AoError } from "../../../../packages/shared/telemetry/ao-error";
 import { apiErrorException } from "../lib/api-error-exception";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -155,6 +156,15 @@ function LocalProjectSettingsAdapter({
 			) : null}
 		</>
 	);
+}
+
+function saveFailureCode(error: unknown): string | undefined {
+	for (let depth = 0; depth < 4 && error != null; depth++) {
+		const code = apiErrorCode(error);
+		if (code) return code;
+		error = error instanceof Error ? error.cause : undefined;
+	}
+	return undefined;
 }
 
 function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onReload, section = "general", onSaveState, onUnsavedChange, asOrchestrator }: {
@@ -340,7 +350,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		}
 		const selectionChanged = values.orchestratorAgent !== baseline.orchestratorAgent || values.orchestratorModel !== baseline.orchestratorModel;
 		if (selectionChanged && (hostId ? remoteProjectQuery.isPending || remoteProjectQuery.error : workspaceQuery.isPending || workspaceQuery.error)) {
-			throw new Error(t(asOrchestrator ? "settings.orchestrator.stateUnavailable" : "settings.project.orchestratorStateUnavailable"));
+			throw new AoError("ORCHESTRATOR_STATE_UNAVAILABLE", t(asOrchestrator ? "settings.orchestrator.stateUnavailable" : "settings.project.orchestratorStateUnavailable"));
 		}
 		// Terminal sessions keep running; their new defaults apply on a future start.
 		if (activeOrchestrator?.mode === "chat" && selectionChanged) {
@@ -410,7 +420,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 			void captureRendererEvent("ao.renderer.settings_save_succeeded", { project_id: projectId });
 			return result;
 		} catch (error) {
-			void captureRendererEvent("ao.renderer.settings_save_failed", { project_id: projectId });
+			void captureRendererEvent("ao.renderer.settings_save_failed", { project_id: projectId, error_code: saveFailureCode(error) });
 			if (error instanceof Error && apiErrorCode(error.cause) === "PROJECT_CONFIG_CHANGED") error.message = t("settings.project.configChanged");
 			throw error;
 		} finally {

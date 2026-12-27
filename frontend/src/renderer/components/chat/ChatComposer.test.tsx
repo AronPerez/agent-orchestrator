@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within }
 import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { Activity, Profiler, createRef } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { $getRoot, $isTextNode, CONTROLLED_TEXT_INSERTION_COMMAND, type LexicalEditor } from "lexical";
 import { useUiStore } from "../../stores/ui-store";
 import {
@@ -53,6 +53,7 @@ import {
 	placeLexicalCaretInLine,
 	selectFirstLineText,
 	typeAndPressInLexicalEditor,
+	typeBeforePaintInLexicalEditor,
 	typeInLexicalEditor,
 	clearLexicalEditor,
 	drawnComposerPlaceholder as drawnPlaceholder,
@@ -1210,7 +1211,7 @@ describe("send keys", () => {
 		expect(screen.queryByRole("button", { name: "Retry message safely" })).not.toBeInTheDocument();
 	});
 
-	it("queues instead of steering when excerpts are attached", async () => {
+	it("queues instead of steering when excerpts are attached and the steer cannot carry them", async () => {
 		const sessionId = "composer-excerpt-no-steer";
 		const excerpts = [{ id: "keep", conversationId: "conversation-1", messageId: "source-1", revision: 1, text: "keep me", role: "assistant" as const }];
 		writeChatExcerptReferences(sessionId, excerpts);
@@ -1223,6 +1224,39 @@ describe("send keys", () => {
 		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
 		expect(onSteer).not.toHaveBeenCalled();
 		expect(onSend.mock.calls[0]?.[4]).toEqual(excerpts.map(upgradeExcerpt));
+	});
+
+	it("steers a reply with its excerpt where the steer carries excerpts", async () => {
+		const sessionId = "composer-reply-steers";
+		const excerpts = [{ id: "bot-reply:assistant:1", conversationId: "conversation-1", messageId: "source-1", revision: 1, text: "use the cache", role: "assistant" as const }];
+		writeChatExcerptReferences(sessionId, excerpts);
+		const onSend = vi.fn();
+		const onSteer = vi.fn().mockResolvedValue({ status: "accepted" });
+		render(<ChatComposer onSend={onSend} onSteer={onSteer} steerTakesExcerpts canSteer willQueue draftSessionId={sessionId} />);
+		const field = screen.getByLabelText("Message the agent");
+		await typeInComposer(field, "not that one");
+		fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+		await waitFor(() => expect(onSteer).toHaveBeenCalledOnce());
+		expect(onSend).not.toHaveBeenCalled();
+		expect(onSteer.mock.calls[0]?.[0]).toBe("not that one");
+		expect(onSteer.mock.calls[0]?.[5]).toEqual(excerpts.map(upgradeExcerpt));
+		await waitFor(() => expect(readChatSessionDraft(sessionId).composer.excerpts ?? []).toEqual([]));
+	});
+
+	it("keeps a reply's excerpt in the draft when its steer is refused", async () => {
+		const sessionId = "composer-reply-steer-refused";
+		const excerpts = [{ id: "bot-reply:assistant:1", conversationId: "conversation-1", messageId: "source-1", revision: 1, text: "use the cache", role: "assistant" as const }];
+		writeChatExcerptReferences(sessionId, excerpts);
+		const onSteer = vi.fn().mockResolvedValue({ status: "not-accepted", reason: "source message changed; reselect it", code: "CHAT_EXCERPT_STALE" });
+		render(<ChatComposer onSend={vi.fn()} onSteer={onSteer} steerTakesExcerpts canSteer willQueue draftSessionId={sessionId} />);
+		const field = screen.getByLabelText("Message the agent");
+		await typeInComposer(field, "not that one");
+		fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+		await waitFor(() => expect(screen.getByText("source message changed; reselect it")).toBeInTheDocument());
+		const draft = readChatSessionDraft(sessionId).composer;
+		expect(draft.delivery).toBeUndefined();
+		expect(draft.excerpts).toEqual(excerpts.map(upgradeExcerpt));
+		expect(field.textContent).toBe("not that one");
 	});
 
 	it.each(["/goal pause", "/GOAL pause"])("sends the Orchestrator command %s instead of steering it into the running turn", async (command) => {
@@ -2122,6 +2156,60 @@ describe("sent message recall", () => {
 		expect(onSend.mock.calls[0]?.[1]).toBeUndefined();
 	});
 
+	it.each([
+		// The agent is not running: the service's 409.
+		["refused", { code: "CHAT_CONTROLLER_NOT_READY" }, {}, () => fireEvent.keyDown(screen.getByLabelText("Message the agent"), { key: "Enter" })],
+		// New task has no unsent strip, so an unanswered send goes back in the box.
+		["unanswered", new Error("no answer"), { parkUnsentSends: false }, () => fireEvent.click(screen.getByRole("button", { name: "Retry message safely" }))],
+	])("keeps a pasted picture a picture after a %s send, and sends it again", async (outcome, failure, screenProps, sendAgain) => {
+		const sessionId = `composer-picture-${outcome}`;
+		const path = ".ao/attachments/attachment-kept.png";
+		const onSend = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue(undefined);
+		const composer = <ChatComposer draftSessionId={sessionId} onSend={onSend} onStageAttachments={vi.fn().mockResolvedValue([path])} {...screenProps} />;
+		const { unmount } = render(composer);
+		const box = () => screen.getByLabelText("Message the agent") as HTMLElement;
+		const picture = () => box().querySelector('[data-composer-token="image"]');
+		await typeInComposer(box(), "compare");
+		fireEvent.paste(box(), { clipboardData: clipboardData([png("kept.png")]) });
+		await waitFor(() => expect(picture()).not.toBeNull());
+
+		fireEvent.keyDown(box(), { key: "Enter" });
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		await waitFor(() => expect(box()).toHaveTextContent("compare"));
+		await waitFor(() => expect(picture()).not.toBeNull());
+		expect(box()).not.toHaveTextContent(".ao/attachments");
+
+		// A reload reads the saved draft.
+		unmount();
+		render(composer);
+		await waitFor(() => expect(picture()).not.toBeNull());
+		expect(box()).not.toHaveTextContent(".ao/attachments");
+
+		sendAgain();
+		await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+		expect(onSend.mock.calls[1]?.[0]).toContain(path);
+	});
+
+	it.each([["local", {}], ["cloud", { steerOutcomes: new Map() }]])("keeps a pasted picture a picture after a refused steer in a %s chat", async (_, chatProps) => {
+		const onSteer = vi.fn().mockResolvedValue({ status: "not-accepted", reason: "The turn finished before this landed." });
+		const { field } = renderComposer({
+			...chatProps,
+			draftSessionId: "composer-picture-steer",
+			onSteer,
+			canSteer: true,
+			willQueue: true,
+			onStageAttachments: vi.fn().mockResolvedValue([".ao/attachments/attachment-steered.png"]),
+		});
+		await typeInComposer(field, "compare");
+		fireEvent.paste(field, { clipboardData: clipboardData([png("steered.png")]) });
+		await waitFor(() => expect(field.querySelector('[data-composer-token="image"]')).not.toBeNull());
+
+		fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+		await screen.findByText("The turn finished before this landed.");
+		await waitFor(() => expect(field.querySelector('[data-composer-token="image"]')).not.toBeNull());
+		expect(field).not.toHaveTextContent(".ao/attachments");
+	});
+
 	it("waits for a pasted image to finish staging before recalling, so its chip survives", async () => {
 		const path = ".ao/attachments/attachment-history-staging.png";
 		const staging = deferred<string[]>();
@@ -2201,14 +2289,6 @@ describe("steering", () => {
 		expect(onSend).not.toHaveBeenCalled();
 	});
 
-	it("offers an explicit steer action for a running Cloud turn", async () => {
-		const { onSend, onSteer, field } = renderSteerable({ showSteerButton: true });
-		await typeInComposer(field, "change course");
-		await userEvent.click(screen.getByRole("button", { name: "Steer into running turn" }));
-		await waitFor(() => expect(onSteer).toHaveBeenCalledWith("change course"));
-		expect(onSend).not.toHaveBeenCalled();
-	});
-
 	it("steers on Ctrl+Enter, so the chord exists off macOS too", async () => {
 		const { onSend, onSteer, field } = renderSteerable();
 
@@ -2232,7 +2312,7 @@ describe("steering", () => {
 	it("sends straight to the agent in a chat that sends directly, with no queue on offer", async () => {
 		const onSend = vi.fn();
 		const onSteer = vi.fn().mockResolvedValue(undefined);
-		render(<SendsDirectly.Provider value><ChatComposer onSend={onSend} onSteer={onSteer} canSteer willQueue showSteerButton /></SendsDirectly.Provider>);
+		render(<SendsDirectly.Provider value><ChatComposer onSend={onSend} onSteer={onSteer} canSteer willQueue /></SendsDirectly.Provider>);
 		const field = screen.getByLabelText("Message the agent") as HTMLElement;
 		expect(document.body.textContent).not.toMatch(/queue/i);
 
@@ -2276,15 +2356,6 @@ describe("steering", () => {
 
 		await waitFor(() => expect(onSteer).toHaveBeenCalledWith("redirect now"));
 		expect(onSend).not.toHaveBeenCalled();
-	});
-
-	it("flips the explicit Cloud action to Queue when steer is the default", async () => {
-		useUiStore.getState().setChatFollowUpMode("steer");
-		const { onSend, onSteer, field } = renderSteerable({ showSteerButton: true });
-		await typeInComposer(field, "run afterwards");
-		await userEvent.click(screen.getByRole("button", { name: "Queue for next turn" }));
-		await waitFor(() => expect(onSend).toHaveBeenCalledWith("run afterwards"));
-		expect(onSteer).not.toHaveBeenCalled();
 	});
 
 	// The modifier is a request, not a guarantee: a harness that cannot steer must
@@ -3330,6 +3401,27 @@ describe("attachments", () => {
 		expect(onSend).not.toHaveBeenCalled();
 	});
 
+	it("places an image pasted before the typed words are painted beside them", async () => {
+		const stage = vi.fn().mockResolvedValue([".ao/attachments/attachment-fast.png"]);
+		const { field } = renderComposer({ onStageAttachments: stage });
+		typeBeforePaintInLexicalEditor(field, "compare");
+		fireEvent.paste(field, { clipboardData: clipboardData([png("fast.png")]) });
+
+		await screen.findByLabelText("Remove fast.png");
+		await waitFor(() => expect(composerWireText(field)).toBe("compare .ao/attachments/attachment-fast.png "));
+	});
+
+	it("keeps an image pasted right after the words were deleted in the strip only", async () => {
+		const stage = vi.fn().mockResolvedValue([".ao/attachments/attachment-alone.png"]);
+		const { field } = renderComposer({ onStageAttachments: stage });
+		await typeInComposer(field, "compare");
+		act(() => clearLexicalEditor(field));
+		fireEvent.paste(field, { clipboardData: clipboardData([png("alone.png")]) });
+
+		await screen.findByLabelText("Remove alone.png");
+		expect(composerWireText(field)).toBe("");
+	});
+
 	// Staging can be slow: the chip holds the paste position while the user types on,
 	// and Enter during staging still sends the chip the user saw.
 	it("keeps a slow image where it was pasted and sends it when Enter beats staging", async () => {
@@ -3573,6 +3665,121 @@ describe("attachments", () => {
 		fireEvent.paste(field, { clipboardData: clipboardData([textFile()]) });
 		expect(await screen.findByText("TXT · 5 B")).toBeInTheDocument();
 		expect(screen.getByText("notes.txt")).toBeInTheDocument();
+	});
+
+	describe("reading an attached file", () => {
+		const createObjectURL = URL.createObjectURL;
+		const revokeObjectURL = URL.revokeObjectURL;
+		const blobs = new Map<string, Blob>();
+		const revoked: string[] = [];
+		const staged = ".ao/attachments/attachment-notes.txt";
+		const stagedUrl = attachmentURL("http://127.0.0.1:4000", "reader", staged);
+
+		beforeEach(() => {
+			blobs.clear();
+			revoked.length = 0;
+			URL.createObjectURL = (blob) => {
+				const url = `blob:app/${blobs.size + 1}`;
+				blobs.set(url, blob as Blob);
+				return url;
+			};
+			URL.revokeObjectURL = (url) => void revoked.push(url);
+			vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.startsWith("blob:")) return revoked.includes(url) ? new Response("", { status: 404 }) : new Response(await blobs.get(url)!.text());
+				return url === `${stagedUrl}?raw=true` ? new Response("staged copy") : new Response("", { status: 404 });
+			}));
+		});
+		afterEach(() => {
+			URL.createObjectURL = createObjectURL;
+			URL.revokeObjectURL = revokeObjectURL;
+			vi.unstubAllGlobals();
+		});
+
+		it("opens an in-memory file by click, and closing keeps the draft, the file and the caret's focus", async () => {
+			const { field, onSend } = renderComposer({ draftSessionId: "reader-memory", holdAttachments: true });
+			await typeInComposer(field, "read this");
+			fireEvent.paste(field, { clipboardData: clipboardData([textFile()]) });
+			await screen.findByRole("button", { name: "Remove notes.txt" });
+			field.focus();
+			await userEvent.click(screen.getByRole("button", { name: "Open notes.txt" }));
+			const reader = await screen.findByRole("dialog", { name: "notes.txt" });
+			expect(await within(reader).findByText("hello")).toBeInTheDocument();
+			await userEvent.keyboard("{Escape}");
+			await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+			await waitFor(() => expect(field).toHaveFocus());
+			expect(composerWireText(field)).toBe("read this");
+			expect(screen.getByRole("button", { name: "Remove notes.txt" })).toBeInTheDocument();
+			expect(onSend).not.toHaveBeenCalled();
+		});
+
+		it("shows nothing of an .env file until it is opened", async () => {
+			const { field } = renderComposer({ draftSessionId: "reader-secret", holdAttachments: true });
+			const file = new File(["KEY=made-up"], ".env");
+			const slice = vi.spyOn(file, "slice");
+			fireEvent.paste(field, { clipboardData: clipboardData([file]) });
+			await screen.findByRole("button", { name: "Remove .env" });
+			expect(slice).not.toHaveBeenCalled();
+			expect(screen.queryByText("KEY=made-up")).not.toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Open .env" }));
+			expect(await within(await screen.findByRole("dialog", { name: ".env" })).findByText("KEY=made-up")).toBeInTheDocument();
+		});
+
+		it.each(["{Enter}", " "])("opens the staged copy of a restored draft with the %j key", async (key) => {
+			writeChatAttachments("reader", [{ id: "a", name: "notes.txt", mimeType: "text/plain", bytes: 11, path: staged }]);
+			const { onSend } = renderComposer({ draftSessionId: "reader", onStageAttachments: vi.fn(), assetBaseUrl: "http://127.0.0.1:4000" });
+			const open = await screen.findByRole("button", { name: "Open notes.txt" });
+			open.focus();
+			await userEvent.keyboard(key);
+			const reader = await screen.findByRole("dialog", { name: "notes.txt" });
+			expect(await within(reader).findByText("staged copy")).toBeInTheDocument();
+			await userEvent.click(within(reader).getByRole("button", { name: "Close" }));
+			await waitFor(() => expect(open).toHaveFocus());
+			expect(onSend).not.toHaveBeenCalled();
+		});
+
+		it("opens a file still uploading, stays open when it lands, and frees its URL on close", async () => {
+			const staging = deferred<string[]>();
+			const { field } = renderComposer({ draftSessionId: "reader-uploading", onStageAttachments: vi.fn(() => staging.promise), assetBaseUrl: "http://127.0.0.1:4000" });
+			fireEvent.paste(field, { clipboardData: clipboardData([textFile()]) });
+			await userEvent.click(await screen.findByRole("button", { name: "Open notes.txt" }));
+			const reader = await screen.findByRole("dialog", { name: "notes.txt" });
+			expect(await within(reader).findByText("hello")).toBeInTheDocument();
+			await act(async () => staging.resolve([staged]));
+			await waitFor(() => expect(screen.getByLabelText("Remove notes.txt")).toBeInTheDocument());
+			expect(screen.getByRole("dialog")).toBe(reader);
+			expect(within(reader).getByText("hello")).toBeInTheDocument();
+			expect(revoked).toEqual([]);
+			await userEvent.keyboard("{Escape}");
+			await waitFor(() => expect(revoked).toEqual([...blobs.keys()]));
+			expect(blobs.size).toBe(1);
+			await waitFor(() => expect(field).toHaveFocus());
+		});
+
+		it("opens audio in a player, and says when a Word file can't be read", async () => {
+			const { field } = renderComposer({ draftSessionId: "reader-kinds", holdAttachments: true });
+			fireEvent.paste(field, { clipboardData: clipboardData([
+				new File(["audio"], "memo.mp3", { type: "audio/mpeg" }),
+				new File(["not a zip"], "report.docx", { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }),
+			]) });
+			await screen.findByRole("button", { name: "Remove report.docx" });
+			await userEvent.click(screen.getByRole("button", { name: "Open memo.mp3" }));
+			expect(within(await screen.findByRole("dialog", { name: "memo.mp3" })).getByLabelText("memo.mp3")).toHaveAttribute("src", expect.stringMatching(/^blob:/));
+			await userEvent.keyboard("{Escape}");
+			await userEvent.click(await screen.findByRole("button", { name: "Open report.docx" }));
+			const reader = await screen.findByRole("dialog", { name: "report.docx" });
+			expect(await within(reader).findByRole("alert", {}, { timeout: 10_000 })).toHaveTextContent("damaged or password protected");
+		}, 20_000);
+
+		it("removes a file without opening it, and offers no reader for a type the app can't show", async () => {
+			const { field } = renderComposer({ draftSessionId: "reader-remove", onStageAttachments: vi.fn(async (files: unknown[]) => files.map((_, index) => `.ao/attachments/attachment-${index}`)) });
+			fireEvent.paste(field, { clipboardData: clipboardData([textFile(), new File(["zip"], "code.zip", { type: "application/zip" })]) });
+			await userEvent.click(await screen.findByRole("button", { name: "Remove notes.txt" }));
+			await waitFor(() => expect(screen.queryByText("notes.txt")).not.toBeInTheDocument());
+			expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Remove code.zip" })).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: "Open code.zip" })).not.toBeInTheDocument();
+		});
 	});
 
 	it("retains retry attachments while the next draft is typed and removes them after acceptance", async () => {
@@ -4626,6 +4833,152 @@ describe("unsent message strip", () => {
 		expect(readChatSessionDraft("unsent-observed").unsent).toBeUndefined();
 		expect(onSend).not.toHaveBeenCalled();
 	});
+
+	describe("a message with files", () => {
+		const PICTURE = ".ao/attachments/attachment-chart.png";
+		const LATER = ".ao/attachments/attachment-later.png";
+		const NOTES = ".ao/attachments/attachment-notes.txt";
+		const BYTES = [{ mimeType: "image/png", data: "iVBORw==" }];
+		const paths: Record<string, string> = { "chart.png": PICTURE, "later.png": LATER, "notes.txt": NOTES };
+		const stage = vi.fn(async (files: { name?: string }[]) => files.map(({ name }) => paths[name!]!));
+		const box = () => screen.getByLabelText("Message the agent");
+		const tiles = () => screen.queryAllByRole("button", { name: /^Remove .*\.(png|txt)$/ });
+		const send = async (text: string) => {
+			await typeInComposer(box(), text);
+			fireEvent.keyDown(box(), { key: "Enter" });
+		};
+		const attach = async (file: File) => {
+			fireEvent.paste(box(), { clipboardData: clipboardData([file]) });
+			await screen.findByRole("button", { name: `Remove ${file.name}` });
+		};
+		/** A Retry reads the picture back from the service. */
+		let fetch: MockInstance<typeof globalThis.fetch>;
+		beforeEach(() => {
+			fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+				const response = new Response();
+				vi.spyOn(response, "blob").mockResolvedValue(new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }));
+				return response;
+			});
+			return () => fetch.mockRestore();
+		});
+		/** The messages in which the agent received this file. */
+		const received = (onSend: ReturnType<typeof vi.fn>, path: string) =>
+			onSend.mock.calls.filter(([text]) => String(text).includes(path));
+
+		/** Sends words with one file; the first send gets no answer. */
+		async function loseSend(sessionId: string, file = png("chart.png")) {
+			const onSend = vi.fn().mockRejectedValueOnce(new Error("no answer")).mockResolvedValue(undefined);
+			const composer = (props = {}) => <ChatComposer draftSessionId={sessionId} onSend={onSend} onStageAttachments={stage} nativeImages {...props} />;
+			const view = render(composer());
+			await attach(file);
+			await send("see this");
+			await screen.findByTestId("unsent-message-strip");
+			await waitFor(() => expect(box()).toHaveAttribute("contenteditable", "true"));
+			// What went out unanswered did not reach the agent.
+			const [lost] = onSend.mock.calls.splice(0);
+			return { onSend, view, composer, lost: lost! };
+		}
+		const retry = () => userEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+		it.each([
+			["picture", png("chart.png"), PICTURE, BYTES],
+			["text file", textFile("notes.txt"), NOTES, undefined],
+		])("sends a %s once when another message goes before Retry", async (_kind, file, path, bytes) => {
+			const { onSend, lost } = await loseSend(`unsent-files-next-${path}`, file);
+			expect(tiles()).toHaveLength(0);
+
+			await send("something else");
+			await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+			expect(onSend.mock.calls[0]?.slice(0, 2)).toEqual(["something else", undefined]);
+
+			await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
+			await retry();
+			await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+			expect(onSend.mock.calls[1]).toEqual(lost);
+			expect(onSend.mock.calls[1]?.[1]).toEqual(bytes);
+			expect(received(onSend, path)).toHaveLength(1);
+		});
+
+		it("never sends a discarded message's picture", async () => {
+			const { onSend } = await loseSend("unsent-files-discard");
+			await userEvent.click(screen.getByRole("button", { name: "Discard unsent message" }));
+			await screen.findByText("Unsent message discarded");
+			await send("something else");
+			await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+			expect(onSend.mock.calls[0]?.slice(0, 2)).toEqual(["something else", undefined]);
+			expect(received(onSend, PICTURE)).toHaveLength(0);
+		});
+
+		it("sends the picture once when the discard is undone and the message retried", async () => {
+			const { onSend, lost } = await loseSend("unsent-files-undo");
+			await userEvent.click(screen.getByRole("button", { name: "Discard unsent message" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
+			expect(tiles()).toHaveLength(0);
+			await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+			await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+			expect(onSend.mock.calls[0]).toEqual(lost);
+		});
+
+		it("does not send the picture again when only the answer was lost", async () => {
+			const { onSend, view, composer, lost } = await loseSend("unsent-files-arrived");
+			// The chat then shows the message: the agent has its picture.
+			view.rerender(composer({ acceptedClientMessageIds: new Set([lost[2]]) }));
+			await waitFor(() => expect(screen.queryByTestId("unsent-message-strip")).not.toBeInTheDocument());
+			expect(tiles()).toHaveLength(0);
+			await send("something else");
+			await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+			expect(onSend.mock.calls[0]?.slice(0, 2)).toEqual(["something else", undefined]);
+			expect(received(onSend, PICTURE)).toHaveLength(0);
+		});
+
+		it("keeps a picture added since in the box through a Retry", async () => {
+			const { onSend, lost } = await loseSend("unsent-files-later");
+			await attach(png("later.png"));
+			await retry();
+			await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+			expect(onSend.mock.calls[0]).toEqual(lost);
+			await waitFor(() => expect(screen.queryByTestId("unsent-message-strip")).not.toBeInTheDocument());
+			expect(tiles()).toHaveLength(1);
+			await send("and this");
+			await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+			expect(received(onSend, PICTURE)).toHaveLength(1);
+			expect(received(onSend, LATER)).toHaveLength(1);
+			expect(onSend.mock.calls[1]?.[1]).toEqual(BYTES);
+		});
+
+		it("retries with the picture once after a reload", async () => {
+			const sessionId = "unsent-files-reload";
+			const { onSend, view, composer, lost } = await loseSend(sessionId);
+			view.unmount();
+			purgeFileAttachmentsForSession(sessionId);
+			render(composer());
+			await screen.findByTestId("unsent-message-strip");
+			expect(tiles()).toHaveLength(0);
+			await send("something else");
+			await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+			await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
+			await retry();
+			await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+			expect(onSend.mock.calls[1]).toEqual(lost);
+			expect(received(onSend, PICTURE)).toHaveLength(1);
+		});
+
+		it("brings the draft's own file back when a second unsent message leaves the box after a reload", async () => {
+			const sessionId = "unsent-files-second";
+			const message = (id: string) => ({ kind: "send" as const, optimistic: true, composerText: id, attachments: [], requestText: id, clientMessageId: id });
+			expect(prepareChatComposerDelivery(sessionId, message("first")).ok).toBe(true);
+			expect(parkChatComposerDelivery(sessionId, "first").ok).toBe(true);
+			expect(prepareChatComposerDelivery(sessionId, message("second")).ok).toBe(true);
+			expect(writeChatAttachments(sessionId, [{ id: "later", path: LATER, name: "later.png", mimeType: "image/png", bytes: 4 }]).ok).toBe(true);
+			const composer = (ids: string[]) => <ChatComposer draftSessionId={sessionId} onSend={vi.fn()} onStageAttachments={stage} acceptedClientMessageIds={new Set(ids)} />;
+			const view = render(composer([]));
+			expect(await screen.findByTestId("unsent-message-strip")).toHaveTextContent("first");
+			view.rerender(composer(["first"]));
+			await waitFor(() => expect(screen.getByTestId("unsent-message-strip")).toHaveTextContent("second"));
+			await waitFor(() => expect(tiles()).toHaveLength(1));
+			expect(screen.getByRole("button", { name: "Remove later.png" })).toBeInTheDocument();
+		});
+	});
 });
 
 
@@ -4677,7 +5030,7 @@ describe("sending a dictated message", () => {
 			view.unmount(); subscription.mockRestore(); start.mockRestore(); useUiStore.setState({ developerMode: previous, dictation: previousDictation });
 		}
 	});
-	it("takes back a finished dictation in one step", async () => {
+	it("keeps a finished dictation in the composer without an undo row", async () => {
 		const listeners = new Set<(event: DictationEvent) => void>();
 		const subscription = vi.spyOn(dictationClient, "onEvent").mockImplementation((listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; });
 		const start = vi.spyOn(dictationClient, "start").mockResolvedValue();
@@ -4693,8 +5046,7 @@ describe("sending a dictated message", () => {
 			emit({ type: "text", text: "Hello" });
 			emit({ type: "end", text: "Hello." });
 			expect(composerWireText(field)).toBe("Hello.");
-			await userEvent.click(screen.getByRole("button", { name: "Undo" }));
-			expect(composerWireText(field)).toBe("");
+			expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
 		} finally {
 			view.unmount(); subscription.mockRestore(); start.mockRestore(); useUiStore.setState({ developerMode: previous, dictation: previousDictation });
 		}

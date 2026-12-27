@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -92,6 +93,23 @@ func (c *Controller) AskQuestions(ctx context.Context, questions []askuser.Quest
 	return askuser.Response{Status: askuser.StatusPending, RequestID: requestID}, nil
 }
 
+// CanAnswer reports whether a session's chat can still take an answer to a
+// pending request. An ask_user question needs a controller that drew it or took
+// it back from an earlier one. A provider's own request is taken
+// as answerable: the chat host replays it after a reconnect.
+func (s *Service) CanAnswer(session domain.SessionID, requestID string) bool {
+	if !strings.HasPrefix(requestID, askRequestPrefix) {
+		return true
+	}
+	controller, err := s.Controller(session)
+	if err != nil {
+		return false
+	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	return controller.askQuestions[requestID] != nil
+}
+
 // resolveAskQuestion answers an ask_user question. A call still waiting gets
 // the answer as its result; otherwise an accepted answer is returned as a
 // ChatInputAnswerMessage for the caller to send as the user's next message.
@@ -163,12 +181,91 @@ func (c *Controller) closeAskQuestions(ctx context.Context, msg ports.ChatUserMe
 		}
 	}
 	c.mu.Unlock()
-	detail, _ := json.Marshal(map[string]any{"action": ports.ChatInputActionCancel})
 	for _, requestID := range closed {
-		if err := c.store.ResolveApproval(ctx, c.conversation.ID, requestID, string(detail), c.now()); err != nil {
-			c.log.Debug("close unanswered question failed", "session", c.sessionID, "request", requestID, "error", err)
+		c.recordQuestionClosed(ctx, requestID)
+	}
+}
+
+func (c *Controller) recordQuestionClosed(ctx context.Context, requestID string) {
+	detail, _ := json.Marshal(map[string]any{"action": ports.ChatInputActionCancel})
+	if err := c.store.ResolveApproval(ctx, c.conversation.ID, requestID, string(detail), c.now()); err != nil {
+		c.log.Debug("close unanswered question failed", "session", c.sessionID, "request", requestID, "error", err)
+	}
+}
+
+// restoreAskQuestions takes back the questions an earlier controller left open
+// with an agent that kept running. The call that asked is gone, so an answer
+// goes out as the user's next message. Call after restoreLiveTurnOwnership and
+// before c.start.
+func (c *Controller) restoreAskQuestions(ctx context.Context, rows ConversationRows) {
+	c.mu.Lock()
+	// With no turn running, the end of the one that asked told the user of it.
+	announced := c.state != ports.ChatControllerBusy
+	c.mu.Unlock()
+	// A project's chat goes on under a new orchestrator, which starts after this.
+	contextStart := int64(0)
+	for _, activity := range rows.Activities {
+		if strings.HasPrefix(activity.ProviderItemID, domain.ConversationContextResetProviderItemID("")) {
+			contextStart = max(contextStart, activity.Sequence)
 		}
 	}
+	for _, activity := range rows.Activities {
+		if activity.Status != domain.ActivityStatusPending || !strings.HasPrefix(activity.RequestID, askRequestPrefix) {
+			continue
+		}
+		if activity.Sequence < contextStart {
+			// The agent that asked is gone, so its question has expired.
+			activity.Status = domain.ActivityStatusFailed
+			if err := c.store.UpsertActivity(ctx, c.conversation.ID, "", activity, c.now()); err != nil {
+				c.log.Warn("expire a replaced agent's question failed", "session", c.sessionID, "request", activity.RequestID, "error", err)
+			}
+			continue
+		}
+		if questionOvertaken(activity, rows) {
+			c.recordQuestionClosed(ctx, activity.RequestID)
+			continue
+		}
+		var detail struct {
+			Schema json.RawMessage `json:"schema"`
+		}
+		_ = json.Unmarshal(activity.Detail, &detail)
+		questions := askuser.FormQuestions(detail.Schema)
+		if len(questions) == 0 {
+			c.log.Warn("open question cannot be read back", "session", c.sessionID, "request", activity.RequestID)
+			continue
+		}
+		c.mu.Lock()
+		if c.askQuestions == nil {
+			c.askQuestions = map[string]*askQuestion{}
+		}
+		c.askQuestions[activity.RequestID] = &askQuestion{questions: questions, announced: announced}
+		c.mu.Unlock()
+	}
+}
+
+// questionOvertaken reports a question left open though the user has since sent
+// a message of their own, which closes one, or the turn that asked was retried.
+func questionOvertaken(question domain.ConversationActivity, rows ConversationRows) bool {
+	// Without the turns still queued: their messages close the question when sent.
+	started := map[string]bool{}
+	var askedIn domain.ConversationTurn
+	for _, turn := range rows.Turns {
+		if turn.StartedAt == nil {
+			continue
+		}
+		started[turn.ID] = true
+		if !turn.StartedAt.After(question.CreatedAt) && (askedIn.StartedAt == nil || !turn.StartedAt.Before(*askedIn.StartedAt)) {
+			askedIn = turn
+		}
+	}
+	retried := askedIn.ID != "" && slices.ContainsFunc(rows.Turns, func(turn domain.ConversationTurn) bool {
+		return turn.RetryOfTurnID == askedIn.ID
+	})
+	return retried || slices.ContainsFunc(rows.Messages, func(msg domain.ConversationMessage) bool {
+		return msg.Role == domain.MessageRoleUser && msg.Sequence > question.Sequence && started[msg.TurnID] &&
+			domain.UserSentMessage(msg.Origin, msg.SenderSessionID, msg.AuthoredByUser) &&
+			!strings.HasPrefix(msg.ClientMessageID, ports.ChatInputAnswerPrefix)
+	})
 }
 
 // settleAskQuestionsAtTurnEnd stops routing answers to the ended turn's calls

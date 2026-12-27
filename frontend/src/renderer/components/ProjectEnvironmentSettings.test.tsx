@@ -3,8 +3,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { CloudCpError } from "../lib/cloud-cp/errors";
-import { ProjectEnvironmentSettings } from "./ProjectEnvironmentSettings";
-import { CloudProjectEnvironmentSettings } from "./ProjectEnvironmentSettings";
+import { CloudProjectEnvironmentSettings, ProjectEnvironmentSettings } from "./ProjectEnvironmentSettings";
+import { TooltipProvider } from "./ui/tooltip";
 
 const { getMock, putMock, cloudGet, cloudPut } = vi.hoisted(() => ({ getMock: vi.fn(), putMock: vi.fn(), cloudGet: vi.fn(), cloudPut: vi.fn() }));
 vi.mock("../lib/api-client", () => ({ apiClient: { GET: getMock, PUT: putMock }, apiErrorCode: (error: { code?: string }) => error?.code, apiErrorMessage: () => "request failed" }));
@@ -19,7 +19,7 @@ beforeEach(() => {
 
 it("saves validated variables without dropping other project settings", async () => {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	const value = await screen.findByLabelText("Value 1");
 	expect(value).toHaveAttribute("type", "password");
 	await userEvent.clear(value);
@@ -41,7 +41,7 @@ it("blocks an older daemon before reading or saving its project environment", as
 		: { data: { status: "ok", project: { id: "p", name: "Example", config: { env: { SYNTHETIC: "violet-orchard-7341" } } } } });
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 	client.setQueryData(["project", "p"], { id: "p", name: "Example", config: { env: { SYNTHETIC: "violet-orchard-7341" } } });
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	expect(await screen.findByRole("alert")).toHaveTextContent("Update Orchestrator on this computer before editing its environment variables.");
 	expect(screen.queryByLabelText("Value 1")).not.toBeInTheDocument();
 	expect(screen.queryByText(/violet|orchard|7341/)).not.toBeInTheDocument();
@@ -53,7 +53,7 @@ it("does not save or retain a cached pre-update value when support becomes avail
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 	client.setQueryData(["project", "p"], { id: "p", name: "Example", config: { env: { EXISTING: "violet-orchard-7341" } } });
 	const onSaveState = vi.fn();
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" onSaveState={onSaveState} /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" onSaveState={onSaveState} /></QueryClientProvider>, { wrapper: TooltipProvider });
 	expect(await screen.findByLabelText("Value 1")).toHaveValue("");
 	expect(screen.queryByText(/violet|orchard|7341/)).not.toBeInTheDocument();
 	await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -67,7 +67,7 @@ it("refuses to save if the host no longer reports support", async () => {
 		? { data: { projects: [], environmentValuesWriteOnly: supported } }
 		: { data: { status: "ok", project: { id: "p", name: "Example", config: { env: { EXISTING: "[REDACTED]" } } } } });
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	const value = await screen.findByLabelText("Value 1");
 	supported = false;
 	fireEvent.change(value, { target: { value: "replacement" } });
@@ -79,7 +79,7 @@ it("refuses to save if the host no longer reports support", async () => {
 it("keeps the draft and reports a conflicting settings write", async () => {
 	putMock.mockResolvedValue({ error: { code: "PROJECT_CONFIG_CHANGED", message: "conflict" } });
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	const value = await screen.findByLabelText("Value 1");
 	await userEvent.clear(value);
 	await userEvent.type(value, "draft");
@@ -92,7 +92,7 @@ it("keeps the draft and reports a conflicting settings write", async () => {
 
 it("imports pasted .env entries into the draft, replacing matching names without saving early", async () => {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	await screen.findByLabelText("Value 1");
 	await userEvent.click(screen.getByRole("button", { name: "Paste .env" }));
 	fireEvent.change(screen.getByRole("textbox", { name: "Paste .env" }), { target: { value: "# copied config\nexisting=replaced\nexport NEW_KEY=\"hello world\"\nURL=https://example.com/?a=b" } });
@@ -114,7 +114,7 @@ it.each(["local", "cloud"])("saves a pasted quoted value spanning lines and the 
 		editable: true, variables: Object.entries(variables).map(([name, value]) => ({ name, value })),
 	}));
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}>{boundary === "local" ? <ProjectEnvironmentSettings projectId="p" /> : <CloudProjectEnvironmentSettings projectId="p" cloudOrgId="org" />}</QueryClientProvider>);
+	render(<QueryClientProvider client={client}>{boundary === "local" ? <ProjectEnvironmentSettings projectId="p" /> : <CloudProjectEnvironmentSettings projectId="p" cloudOrgId="org" />}</QueryClientProvider>, { wrapper: TooltipProvider });
 	await userEvent.click(await screen.findByRole("button", { name: "Paste .env" }));
 	fireEvent.change(screen.getByRole("textbox", { name: "Paste .env" }), { target: { value: "LABEL=\"first \t\r\n  second\" # note \"quoted\"  \r\nQUOTE='a\n#kept\nb'\nNEXT=ok" } });
 	await userEvent.click(screen.getByRole("button", { name: "Add to draft" }));
@@ -131,7 +131,7 @@ it.each(["local", "cloud"])("saves a pasted quoted value spanning lines and the 
 
 it("rejects a pasted quoted value that never closes without partially changing the draft", async () => {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	await screen.findByLabelText("Value 1");
 	await userEvent.click(screen.getByRole("button", { name: "Paste .env" }));
 	fireEvent.change(screen.getByRole("textbox", { name: "Paste .env" }), { target: { value: "NEW=good\nLABEL=\"first\nsecond\nNEXT=ok" } });
@@ -144,7 +144,7 @@ it("rejects a pasted quoted value that never closes without partially changing t
 it("rejects a pasted reserved name without partially changing the draft", async () => {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 	const onSaveState = vi.fn();
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" onSaveState={onSaveState} /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" onSaveState={onSaveState} /></QueryClientProvider>, { wrapper: TooltipProvider });
 	await screen.findByLabelText("Value 1");
 	await userEvent.click(screen.getByRole("button", { name: "Paste .env" }));
 	fireEvent.change(screen.getByRole("textbox", { name: "Paste .env" }), { target: { value: "NEW=good\nAO_SESSION_ID=spoof" } });
@@ -160,7 +160,7 @@ it("rejects a pasted reserved name without partially changing the draft", async 
 it("keeps a saved value on rename and only reveals newly typed replacements", async () => {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 	const onSaveState = vi.fn();
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" onSaveState={onSaveState} /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" onSaveState={onSaveState} /></QueryClientProvider>, { wrapper: TooltipProvider });
 	const value = await screen.findByLabelText("Value 1");
 	expect(value).toHaveValue("");
 	expect(screen.getByRole("button", { name: "Show value" })).toBeDisabled();
@@ -181,7 +181,7 @@ it("keeps a newer replacement typed while the previous save is pending", async (
 	let finish: (result: { data: object }) => void = () => undefined;
 	putMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	const value = await screen.findByLabelText("Value 1");
 	fireEvent.change(value, { target: { value: "first draft" } });
 	fireEvent.submit(document.getElementById("project-settings-form")!);
@@ -193,7 +193,7 @@ it("keeps a newer replacement typed while the previous save is pending", async (
 
 it("autosaves a valid draft without a save button", async () => {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	const value = await screen.findByLabelText("Value 1");
 	expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
 	await userEvent.clear(value);
@@ -208,7 +208,7 @@ it("saves a Cloud project's variables to the control plane, never the local daem
 		editable: true, variables: Object.entries(variables).map(([name, value]) => ({ name, value })),
 	}));
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><CloudProjectEnvironmentSettings projectId="p" cloudOrgId="org" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><CloudProjectEnvironmentSettings projectId="p" cloudOrgId="org" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	const value = await screen.findByLabelText("Value 1");
 	expect(screen.getByText(/Stored encrypted/)).toBeInTheDocument();
 	await userEvent.clear(value);
@@ -223,7 +223,7 @@ it("shows a Cloud member who cannot change them only the variables' names", asyn
 	cloudGet.mockReset().mockResolvedValue({ editable: false, variables: [{ name: "API_KEY" }] });
 	cloudPut.mockReset();
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><CloudProjectEnvironmentSettings projectId="p" cloudOrgId="org" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><CloudProjectEnvironmentSettings projectId="p" cloudOrgId="org" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	expect(await screen.findByText("API_KEY")).toBeInTheDocument();
 	expect(screen.getByText(/Only organization owners and admins/)).toBeInTheDocument();
 	expect(screen.queryByRole("button", { name: "Add variable" })).not.toBeInTheDocument();
@@ -235,7 +235,7 @@ it("shows a Cloud member who cannot change them only the variables' names", asyn
 it("says every session in a Cloud project, and anyone using it, can read the values", async () => {
 	cloudGet.mockReset().mockResolvedValue({ editable: false, variables: [{ name: "API_KEY" }] });
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><CloudProjectEnvironmentSettings projectId="p" cloudOrgId="org" /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><CloudProjectEnvironmentSettings projectId="p" cloudOrgId="org" /></QueryClientProvider>, { wrapper: TooltipProvider });
 	expect(await screen.findByText(/The orchestrator and every worker in this project receive these values/)).toHaveTextContent("Anyone using them can read the values. Don't use them for coding-agent logins.");
 	// Members see names only here; that is not where the values are kept from them.
 	expect(screen.getByText(/can see or change their values here/)).toBeInTheDocument();
@@ -246,7 +246,7 @@ it("shows the control plane's message when it refuses a reserved name", async ()
 	cloudPut.mockReset().mockRejectedValue(new CloudCpError("ANTHROPIC_API_KEY is reserved: sign the agent in instead of setting its key.", { status: 422, code: "validation_error" }));
 	const onSaveState = vi.fn();
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-	render(<QueryClientProvider client={client}><CloudProjectEnvironmentSettings projectId="p" cloudOrgId="org" onSaveState={onSaveState} /></QueryClientProvider>);
+	render(<QueryClientProvider client={client}><CloudProjectEnvironmentSettings projectId="p" cloudOrgId="org" onSaveState={onSaveState} /></QueryClientProvider>, { wrapper: TooltipProvider });
 	await userEvent.click(await screen.findByRole("button", { name: "Paste .env" }));
 	fireEvent.change(screen.getByRole("textbox", { name: "Paste .env" }), { target: { value: "anthropic_api_key=sk-test" } });
 	await userEvent.click(screen.getByRole("button", { name: "Add to draft" }));

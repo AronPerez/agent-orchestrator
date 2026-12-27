@@ -77,3 +77,22 @@ it("drops the old reason once the host connects", async () => {
 	expect(result.current.hosts[0].unreachable).toBeUndefined();
 	expect(result.current.hosts[0].error).toBeUndefined();
 });
+
+it("says the saved list could not be read, until a read succeeds", async () => {
+	mocks.remotes.list.mockRejectedValue(new Error("Error invoking remote method 'remotes:list': SyntaxError: Unexpected end of JSON input"));
+	mocks.remotes.connect.mockResolvedValue({ ...mocks.host, base: "http://127.0.0.1:4999" });
+	const { result } = renderHook(() => useRemoteHosts());
+	expect(result.current).toMatchObject({ settled: false, listFailed: false });
+	await waitFor(() => expect(result.current.listFailed).toBe(true));
+	expect(result.current).toMatchObject({ hosts: [], listed: false, settled: false });
+
+	mocks.remotes.list.mockResolvedValue([mocks.host]);
+	await act(async () => { await result.current.retryNow(); });
+	expect(result.current).toMatchObject({ listed: true, settled: true, listFailed: false });
+
+	// The machines already listed stay known when a later read fails.
+	mocks.remotes.list.mockRejectedValue(new Error("later"));
+	await act(async () => { await result.current.retryNow(); });
+	expect(result.current).toMatchObject({ hosts: [{ hostId: "h_dead" }], listed: true, listFailed: false });
+	mocks.remotes.list.mockResolvedValue([mocks.host]);
+});

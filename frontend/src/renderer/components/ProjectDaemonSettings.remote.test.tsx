@@ -5,6 +5,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { ProjectScriptsSettings } from "./ProjectScriptsSettings";
 import { ProjectEnvironmentSettings } from "./ProjectEnvironmentSettings";
 import { terminateSessionMutationKey } from "../hooks/useTerminateSession";
+import { TooltipProvider } from "./ui/tooltip";
 
 const mocks = vi.hoisted(() => ({
 	connected: [] as string[], listeners: new Set<() => void>(),
@@ -44,7 +45,7 @@ function setup(section: Section, hostId = "box-a") {
 	const Component = sections[section];
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 	client.setQueryData(["project", "shared"], project("local"));
-	const view = (host: string) => <QueryClientProvider client={client}><Component projectId="shared" hostId={host} /></QueryClientProvider>;
+	const view = (host: string) => <QueryClientProvider client={client}><TooltipProvider><Component projectId="shared" hostId={host} /></TooltipProvider></QueryClientProvider>;
 	const result = render(view(hostId));
 	return { client, ...result, rerenderHost: (host: string) => result.rerender(view(host)) };
 }

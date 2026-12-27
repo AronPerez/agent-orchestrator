@@ -43,7 +43,7 @@ type Store interface {
 	UnsharedBotReplies(context.Context, domain.ProjectID) ([]domain.BotMention, error)
 	SettleBotMention(context.Context, domain.BotMention, domain.BotMentionState, string) error
 	SetBotMentionNeedsInputTold(context.Context, domain.BotMention, bool) error
-	MarkBotReplyShared(context.Context, domain.BotMention) error
+	MarkBotReplyShared(ctx context.Context, m domain.BotMention, turnID string) error
 	BotMentionTurn(context.Context, domain.SessionID, string) (string, bool, error)
 	TurnByID(context.Context, string) (domain.ConversationTurn, error)
 	WakeTurnReply(context.Context, string) (domain.TurnState, string, error)
@@ -102,6 +102,8 @@ func New(d Deps) *Service {
 type Mention struct {
 	ProjectID domain.ProjectID
 	Name      string
+	// Host names the user's other machine the orchestrator runs on; the desktop delivers to it.
+	Host string
 }
 
 // Plan is a checked set of mentions, ready to deliver once the message is accepted.
@@ -131,10 +133,15 @@ func (s *Service) Prepare(ctx context.Context, origin domain.SessionID, clientMe
 		return Plan{}, errors.Errorf("list projects: %w", err)
 	}
 	shown := domain.OrchestratorNames(projects)
-	seen := map[domain.ProjectID]bool{}
+	type mentionKey struct {
+		project domain.ProjectID
+		host    string
+	}
+	seen := map[mentionKey]bool{}
 	mentions = slices.DeleteFunc(slices.Clone(mentions), func(m Mention) bool {
-		again := seen[m.ProjectID]
-		seen[m.ProjectID] = true
+		key := mentionKey{m.ProjectID, m.Host}
+		again := seen[key]
+		seen[key] = true
 		return again
 	})
 	if len(mentions) > MaxMentions {
@@ -142,7 +149,14 @@ func (s *Service) Prepare(ctx context.Context, origin domain.SessionID, clientMe
 	}
 	plan := Plan{}
 	names := make([]string, 0, len(mentions))
+	var local, remote []string
 	for _, mention := range mentions {
+		if mention.Host != "" {
+			name := senderName(orElse(mention.Name, string(mention.ProjectID))) + " on " + senderName(mention.Host)
+			names = append(names, name)
+			remote = append(remote, name)
+			continue
+		}
 		if mention.ProjectID == session.ProjectID {
 			return Plan{}, apierr.Invalid("BOT_MENTION_SELF", "This chat already is the orchestrator you mentioned. Remove the mention and send again.", nil)
 		}
@@ -152,15 +166,14 @@ func (s *Service) Prepare(ctx context.Context, origin domain.SessionID, clientMe
 			return Plan{}, err
 		}
 		names = append(names, name)
+		local = append(local, name)
 		plan.mentions = append(plan.mentions, domain.BotMention{
 			OriginSessionID: origin, OriginProjectID: session.ProjectID, ClientMessageID: clientMessageID,
 			OriginName: senderName(shown[string(session.ProjectID)]), TargetProjectID: mention.ProjectID,
 			TargetSessionID: target.ID, TargetName: name,
 		})
 	}
-	plan.OriginNote = "The user mentioned " + strings.Join(names, ", ") + " (their other orchestrators), so AO is also sending this message there. " +
-		"Their replies, or a notice that it did not reach them, will appear in this chat and be given to you with the user's next message. " +
-		"Do not do the same work unless the user also asked you to; if the message was only for them, just say you are passing it on."
+	plan.OriginNote = domain.MentionNote(names, local, remote)
 	return plan, nil
 }
 
@@ -471,14 +484,14 @@ func (s *Service) tell(ctx context.Context, m domain.BotMention, reply domain.Bo
 }
 
 // UserMessage gives an orchestrator, with the user's next message, the replies
-// its chat has shown since. accepted marks them given.
-func (s *Service) UserMessage(ctx context.Context, orchestrator domain.SessionRecord) (string, func(noteSent bool)) {
+// its chat has shown since. accepted marks them given with the turn turnID.
+func (s *Service) UserMessage(ctx context.Context, orchestrator domain.SessionRecord) (string, func(turnID string)) {
 	replies, err := s.store.UnsharedBotReplies(ctx, orchestrator.ProjectID)
 	if err != nil {
 		s.log.Warn("bot mentions: list replies", "projectID", orchestrator.ProjectID, "error", err)
 	}
 	if len(replies) == 0 {
-		return "", func(bool) {}
+		return "", func(string) {}
 	}
 	note := "Replies from orchestrators the user mentioned, which this chat has shown since your last message:"
 	for _, reply := range replies {
@@ -488,12 +501,12 @@ func (s *Service) UserMessage(ctx context.Context, orchestrator domain.SessionRe
 		}
 		note += "\n\n" + name + ": " + clip(reply.Reply, maxReplyInPrompt)
 	}
-	return note, func(noteSent bool) {
-		if !noteSent {
+	return note, func(turnID string) {
+		if turnID == "" {
 			return
 		}
 		for _, reply := range replies {
-			if err := s.store.MarkBotReplyShared(context.WithoutCancel(ctx), reply); err != nil {
+			if err := s.store.MarkBotReplyShared(context.WithoutCancel(ctx), reply, turnID); err != nil {
 				s.log.Warn("bot mentions: mark reply shared", "projectID", orchestrator.ProjectID, "error", err)
 			}
 		}

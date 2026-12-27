@@ -8,6 +8,7 @@ import { moveKey, useMoveStore } from "../lib/move-runner";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
 import type { WorkspaceSession } from "../types/workspace";
 import { useLocalHostId } from "./useLocalHostId";
+import { hostMoveRunning, useHostMove } from "./useHostMove";
 import { useMoveSession, useMoveTargets } from "./useMoveSession";
 import { useRemoteWorkspaces, useWorkspaceQuery } from "./useWorkspaceQuery";
 
@@ -64,7 +65,9 @@ export function usePendingMove(session: WorkspaceSession | undefined) {
 	const cancelling = useRef(false);
 	// The banner already shows this session's move, with its own way to finish it.
 	const inBanner = useMoveStore((store) => Boolean(session && store.moves[moveKey(session.hostId, session.id)]));
-	if (!pending || !session || session.isTerminated || inBanner) return undefined;
+	// A move that is still running is not one that didn't finish.
+	const running = useHostMove(pending ? session : undefined);
+	if (!pending || !session || session.isTerminated || inBanner || running.isPending || hostMoveRunning(running.data)) return undefined;
 	const target = targets.find((each) => (each.hostId === LOCAL_HOST ? machineId : each.hostId) === pending.hostId && each.projectId === pending.projectId);
 	return {
 		label: pending.label,

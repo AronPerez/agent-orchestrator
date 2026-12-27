@@ -1,0 +1,100 @@
+-- The last turn on the active branch lineage to end that carried a prompt. A
+-- subagent's turn has none, and may end after the turn that started it failed.
+-- name: SelectLastEndedPromptedTurnState :one
+WITH RECURSIVE active_path(branch_id, max_sequence) AS (
+    SELECT conversations.active_branch_id, CAST(NULL AS INTEGER)
+    FROM conversations
+    WHERE conversations.id = sqlc.arg(conversation_id)
+    UNION ALL
+    SELECT branch.parent_branch_id,
+           CASE
+               WHEN path.max_sequence IS NULL THEN branch.fork_after_sequence
+               WHEN branch.fork_after_sequence < path.max_sequence THEN branch.fork_after_sequence
+               ELSE path.max_sequence
+           END
+    FROM active_path AS path
+    JOIN conversation_branches AS branch ON branch.id = path.branch_id
+    WHERE branch.parent_branch_id IS NOT NULL
+)
+SELECT conversation_turns.state FROM conversation_turns
+JOIN active_path AS path ON path.branch_id = conversation_turns.branch_id
+JOIN conversation_messages AS prompt ON prompt.turn_id = conversation_turns.id AND prompt.role = 'user'
+WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
+  AND conversation_turns.promoted_to_turn_id IS NULL
+  AND conversation_turns.rolled_back_at IS NULL
+  AND conversation_turns.state NOT IN ('queued', 'running', 'cancelled')
+  AND (path.max_sequence IS NULL OR prompt.sequence <= path.max_sequence)
+ORDER BY conversation_turns.completed_at DESC, conversation_turns.rowid DESC
+LIMIT 1;
+
+-- Defer a claimed batch that waits with the person's held messages, and mark it as
+-- such. The mark is part of the batch id, so reports filed later do not join it.
+-- name: HoldReportBatch :execrows
+UPDATE reports
+SET delivery_state = 'pending', available_at = max(available_at, sqlc.arg(available_at)),
+    claim_token = '', claimed_at = NULL, last_error = sqlc.arg(last_error),
+    delivery_batch_id = CASE WHEN instr(delivery_batch_id, CAST(sqlc.arg(mark) AS TEXT)) > 0
+        THEN delivery_batch_id ELSE delivery_batch_id || CAST(sqlc.arg(mark) AS TEXT) END
+WHERE project_id = sqlc.arg(project_id) AND delivery_state = 'claimed'
+  AND claim_token = sqlc.arg(claim_token);
+
+-- Put back the reports of a queued message that a stop cancelled, as
+-- RequeueReportsOfUndeliveredTurn does. A stop ends the session's subagents too,
+-- so their results stay behind unless with_subagents.
+-- name: RequeueReportsOfStoppedTurn :many
+UPDATE reports
+SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledged_at = NULL,
+    delivered_turn_id = '',
+    available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
+    delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
+WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(turn_id)
+  AND (CAST(sqlc.arg(with_subagents) AS BOOLEAN)
+       OR session_id NOT IN (SELECT id FROM sessions WHERE kind = 'subagent'))
+RETURNING *;
+
+-- Keep put-back reports from being due after a person's Stop. One that reached
+-- this chat because its own target had ended now belongs to this chat's lane.
+-- name: HoldStoppedReports :exec
+UPDATE reports
+SET filter_decision = 'ride_along',
+    filter_reason = CASE WHEN filter_reason = sqlc.arg(user_started_reason) THEN filter_reason ELSE sqlc.arg(stopped_reason) END,
+    available_at = sqlc.arg(available_at),
+    target_session_id = CASE WHEN target_session_id = sqlc.arg(session_id) THEN target_session_id ELSE '' END,
+    delivery_batch_id = sqlc.arg(delivery_batch_id)
+WHERE delivery_state = 'pending' AND id IN (sqlc.slice(ids));
+
+-- Let the stopped reports for a session be due, or keep them from it again.
+-- name: RescheduleStoppedReports :execrows
+UPDATE reports
+SET available_at = sqlc.arg(available_at)
+WHERE delivery_state = 'pending' AND target_session_id = sqlc.arg(target_session_id)
+  AND filter_reason = sqlc.arg(stopped_reason);
+
+-- One whose wake was submitted keeps its batch (domain.ReportBatchSentMark).
+-- name: AssignStoppedReportsToBatch :exec
+UPDATE reports
+SET delivery_batch_id = sqlc.arg(delivery_batch_id)
+WHERE project_id = sqlc.arg(project_id) AND target_session_id = sqlc.arg(target_session_id)
+  AND delivery_state = 'pending' AND instr(delivery_batch_id, CAST(sqlc.arg(stopped_prefix) AS TEXT)) = 1
+  AND instr(delivery_batch_id, CAST(sqlc.arg(sent_mark) AS TEXT)) = 0;
+
+-- name: MarkStoppedReportBatchSent :exec
+UPDATE reports
+SET delivery_batch_id = delivery_batch_id || CAST(sqlc.arg(sent_mark) AS TEXT)
+WHERE project_id = sqlc.arg(project_id) AND delivery_state = 'claimed' AND claim_token = sqlc.arg(claim_token)
+  AND instr(delivery_batch_id, CAST(sqlc.arg(stopped_prefix) AS TEXT)) = 1
+  AND instr(delivery_batch_id, CAST(sqlc.arg(sent_mark) AS TEXT)) = 0;
+
+-- name: TurnCarriesSubagentReports :one
+SELECT EXISTS (
+    SELECT 1 FROM reports
+    WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(turn_id)
+      AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')
+);
+
+-- name: FirstUnbatchedPendingReport :one
+SELECT id FROM reports
+WHERE project_id = sqlc.arg(project_id) AND target_session_id = sqlc.arg(target_session_id)
+  AND delivery_state = 'pending' AND delivery_batch_id = ''
+ORDER BY available_at, created_at, id
+LIMIT 1;

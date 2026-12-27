@@ -17,7 +17,7 @@ import { mentionOpenTarget, prefetchMentionedSession, requestMentionFocus, type 
 import { isNotificationAllowed } from "../lib/notification-preferences";
 import { useNotificationPreferencesStore } from "../stores/notification-preferences-store";
 import { invalidateCommentThreads, openAside, openThreadInView } from "../lib/cloud-asides";
-import { useNavigateToSession } from "../lib/navigate-to-session";
+import { useNavigateToAlertedSession } from "../lib/uncover-session";
 import { recordManualWorkerOpen } from "../lib/session-management-telemetry";
 import { captureRendererEvent } from "../lib/telemetry";
 
@@ -42,7 +42,7 @@ function watchedRoute(route: { hostId?: string; sessionId?: string; orchestrator
  * up and scrolls to the message (a message without an aside also glows).
  */
 export function useOpenMention(): (target: MentionOpenTarget, projectId?: string) => boolean {
-	const navigateToSession = useNavigateToSession();
+	const navigateToSession = useNavigateToAlertedSession();
 	const navigate = useNavigate();
 	// A control plane with the threads view opens a thread's notification there.
 	const threads = useUnreadCommentThreads().supported;
@@ -87,7 +87,7 @@ export interface ThreadSessionTarget {
  * focused: the person came to read).
  */
 export function useOpenThreadInSession(): (target: ThreadSessionTarget) => void {
-	const navigateToSession = useNavigateToSession();
+	const navigateToSession = useNavigateToAlertedSession();
 	return useCallback((target: ThreadSessionTarget) => {
 		openAside(target.sessionId, target.asideId, { focusReply: false });
 		requestMentionFocus({

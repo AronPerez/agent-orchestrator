@@ -1,7 +1,9 @@
 import { listRemoteHosts } from "../lib/remote-host-list";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { fitHostLabel } from "../../../../packages/shared/hosts/host-label";
+import { appI18n } from "../i18n";
 import { aoBridge } from "../lib/bridge";
-import { connectHost, connectedHosts, disconnectHost } from "../lib/host-clients";
+import { adoptHostLabel, connectHost, connectedHosts, disconnectHost, showHostLabel, shownHostLabels, subscribeConnectedHosts } from "../lib/host-clients";
 import { useCloudSession } from "../lib/cloud-session";
 import { publishSavedRemoteHosts } from "../lib/saved-remote-hosts";
 import { useSettings } from "./useSettings";
@@ -39,7 +41,7 @@ export function connectErrorMessage(error: unknown): string {
 
 function sameHost(a: RemoteHost, b: RemoteHost): boolean {
 	return a.hostId === b.hostId && a.label === b.label && a.url === b.url && a.status === b.status && a.failureReason === b.failureReason
-		&& a.unreachable === b.unreachable && a.error === b.error;
+		&& a.unreachable === b.unreachable && a.error === b.error && a.missedCheck === b.missedCheck;
 }
 
 /**
@@ -79,6 +81,68 @@ export function requestRemoteHostCheck(hostId: string): void {
 	window.dispatchEvent(new CustomEvent<string>(HOST_CHECK_EVENT, { detail: hostId }));
 }
 
+const HEALTH_ERRORS = {
+	offline: "remote.hostOffline",
+	unauthorized: "remote.hostUnauthorized",
+	"not-a-daemon": "remote.hostNotDaemon",
+	incompatible: "remote.hostIncompatible",
+} as const;
+
+let renames = 0;
+const latestRename = new Map<string, number>();
+const unsettledRenames = new Map<string, { id: number; label: string }[]>();
+const renamesSettledListeners = new Set<() => void>();
+const renameChains = new Map<string, Set<string>>();
+/** Saved renames by host id, with the names the machine had along the way: the next list showing none of them ends the shown one. */
+const savedRenames = new Map<string, ReadonlySet<string>>();
+
+/**
+ * Renames a machine as Settings does: on the account when it is listed there,
+ * so every device shows the name, else on this computer only. The new name
+ * shows everywhere at once; a failure puts the old one back and says so.
+ */
+export async function renameRemoteHost(host: Pick<RemoteHost, "hostId" | "label" | "url">, name: string): Promise<boolean> {
+	const label = fitHostLabel(name);
+	if (!label || label === host.label) return false;
+	const id = ++renames;
+	latestRename.set(host.hostId, id);
+	if (!unsettledRenames.has(host.hostId)) renameChains.set(host.hostId, new Set([host.label]));
+	const chain = renameChains.get(host.hostId) ?? new Set([host.label]);
+	chain.add(label);
+	unsettledRenames.set(host.hostId, [...unsettledRenames.get(host.hostId) ?? [], { id, label }]);
+	savedRenames.delete(host.hostId);
+	showHostLabel(host.hostId, label);
+	const settle = () => {
+		const rest = (unsettledRenames.get(host.hostId) ?? []).filter((entry) => entry.id !== id);
+		if (rest.length) unsettledRenames.set(host.hostId, rest);
+		else {
+			unsettledRenames.delete(host.hostId);
+			renameChains.delete(host.hostId);
+			for (const listener of renamesSettledListeners) listener();
+		}
+		return rest.at(-1);
+	};
+	try {
+		if (!await aoBridge.remotes.rename(host.url, label)) {
+			const health = await aoBridge.remotes.update(host.url, { label });
+			if (health !== "online") throw new Error(appI18n.t(HEALTH_ERRORS[health]));
+			await disconnectHost(host.hostId);
+		}
+		settle();
+		if (latestRename.get(host.hostId) === id) savedRenames.set(host.hostId, new Set([...chain].filter((name) => name !== label)));
+		requestRemoteHostsRefresh();
+		return true;
+	} catch (error) {
+		const pending = settle();
+		if (latestRename.get(host.hostId) === id) {
+			if (pending) latestRename.set(host.hostId, pending.id);
+			showHostLabel(host.hostId, pending?.label);
+			useUiStore.getState().showGlobalToast(appI18n.t("shell.renameFailed", { name: label }), connectErrorMessage(error) || undefined, "error");
+		}
+		return false;
+	}
+}
+
 export type RemoteHost = {
 	accountUserId?: string;
 	hostId: string;
@@ -90,6 +154,8 @@ export type RemoteHost = {
 	unreachable?: boolean;
 	/** Why the last connect failed, when it failed for another reason. */
 	error?: string;
+	/** Still connected, but its last check went unanswered: it is checked again during a short grace. */
+	missedCheck?: true;
 };
 
 type SavedHost = Pick<RemoteHost, "hostId" | "url">;
@@ -105,13 +171,14 @@ type RefreshOptions = {
 
 /**
  * listed: hosts holds the saved list, not the empty one before the first read.
+ * listFailed: the saved list could not be read and none was read before, so hosts is empty without meaning there are none.
  * settled: the saved host list has loaded, or remote hosts are disabled.
  * Local pairings are listed even while signed out. Consumers that must wait
  * for remote workspace data (the session deep-link gate) settle on this
  * instead of restating the enable rule, so the
  * two can never drift apart.
  */
-export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settled: boolean; refresh: (options?: RefreshOptions) => Promise<void>; retryNow: () => Promise<void> } {
+export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; listFailed: boolean; settled: boolean; refresh: (options?: RefreshOptions) => Promise<void>; retryNow: () => Promise<void> } {
 	const remoteHostsEnabled = useUiStore((state) => state.remoteHosts);
 	const { status, session } = useCloudSession();
 	const accountId = status === "authenticated" ? session?.user.id ?? "" : "";
@@ -125,6 +192,7 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 	const previousAccount = useRef(accountId);
 	const [hosts, setHosts] = useState<RemoteHost[]>([]);
 	const [listed, setListed] = useState(false);
+	const [readFailed, setReadFailed] = useState(false);
 	const hostsRef = useRef(hosts);
 	hostsRef.current = hosts;
 	const retries = useRef<RetrySchedule>(new Map());
@@ -143,7 +211,7 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 		const settle = (change: Partial<RemoteHost>) => setHosts((list) => keepUnchangedHosts(list, list.map((host) => {
 			if (host.hostId !== saved.hostId || host.url !== saved.url) return host;
 			// The last attempt's reasons go; only this attempt's stay.
-			const { failureReason: _reason, unreachable: _unreachable, error: _error, ...rest } = host;
+			const { failureReason: _reason, unreachable: _unreachable, error: _error, missedCheck: _missed, ...rest } = host;
 			return { ...rest, ...change };
 		})));
 		try {
@@ -165,6 +233,7 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 				const since = missedChecks.current.get(saved.hostId)?.since ?? now;
 				if (now - since < MISSED_CHECK_GRACE_MS) {
 					missedChecks.current.set(saved.hostId, { since, at: now + MISSED_CHECK_RETRY_MS });
+					settle({ status: "connected", missedCheck: true });
 					return;
 				}
 			}
@@ -192,7 +261,10 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 		const generation = ++refreshGeneration.current;
 		const current = () => enabledRef.current && accountRef.current === accountId && refreshGeneration.current === generation;
 		let saved: Awaited<ReturnType<typeof listRemoteHosts>>;
-		try { saved = await listRemoteHosts(); } catch { return; }
+		try { saved = await listRemoteHosts(); } catch {
+			if (current()) setReadFailed(true);
+			return;
+		}
 		if (accountId && cloudBaseUrl) {
 			try {
 				await aoBridge.remotes.syncAccountHosts(accountId);
@@ -204,9 +276,10 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 		if (!current()) return;
 		savedHostUrls.current = new Map(saved.map((host) => [host.hostId, host.url]));
 		setListed(true);
+		setReadFailed(false);
 		setHosts((previous) => keepUnchangedHosts(previous, saved.map((host): RemoteHost => {
 			const before = previous.find((entry) => entry.hostId === host.hostId && entry.url === host.url);
-			if (before?.status === "connected") return { ...host, status: "connected" };
+			if (before?.status === "connected") return { ...host, status: "connected", ...(before.missedCheck ? { missedCheck: true } : {}) };
 			if (quiet && before?.status === "offline") {
 				return {
 					...host, status: "offline",
@@ -236,6 +309,7 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 			refreshGeneration.current++;
 			setHosts((previous) => previous.filter((host) => !host.accountUserId || host.accountUserId === accountId));
 			setListed(false);
+			setReadFailed(false);
 			for (const host of hostsRef.current) {
 				if (host.accountUserId && host.accountUserId !== accountId) void disconnectHost(host.hostId).catch(() => undefined);
 			}
@@ -247,6 +321,7 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 		refreshGeneration.current++;
 		setHosts([]);
 		setListed(false);
+		setReadFailed(false);
 		retries.current.clear();
 		missedChecks.current.clear();
 		savedHostUrls.current.clear();
@@ -293,7 +368,32 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 		return () => clearInterval(timer);
 	}, [enabled, accountId, cloudBaseUrl, refresh]);
 
-	const visible = enabled ? hosts : NO_HOSTS;
+	const shownLabels = useSyncExternalStore(subscribeConnectedHosts, shownHostLabels);
+	const named = useMemo(() => {
+		if (shownLabels.size === 0) return hosts;
+		const next = hosts.map((host) => {
+			const label = shownLabels.get(host.hostId);
+			return label === undefined || label === host.label ? host : { ...host, label };
+		});
+		return next.some((host, index) => host !== hosts[index]) ? next : hosts;
+	}, [hosts, shownLabels]);
+	const [renamesSettled, setRenamesSettled] = useState(0);
+	useEffect(() => {
+		const bump = () => setRenamesSettled((count) => count + 1);
+		renamesSettledListeners.add(bump);
+		return () => { renamesSettledListeners.delete(bump); };
+	}, []);
+	// A rename's name stays shown until the saved list carries it, or a newer name once it is saved.
+	useEffect(() => {
+		for (const host of hosts) {
+			if (unsettledRenames.has(host.hostId)) continue;
+			const stale = savedRenames.get(host.hostId);
+			if (shownLabels.get(host.hostId) !== host.label && (stale === undefined || stale.has(host.label))) continue;
+			savedRenames.delete(host.hostId);
+			adoptHostLabel(host.hostId, host.label);
+		}
+	}, [hosts, renamesSettled, shownLabels]);
+	const visible = enabled ? named : NO_HOSTS;
 	// Searching across machines reads which saved machines exist and which are
 	// down from this snapshot, without starting connections of its own.
 	useEffect(() => publishSavedRemoteHosts(visible), [visible]);
@@ -301,6 +401,7 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 	return {
 		hosts: visible,
 		listed: enabled && listed,
+		listFailed: enabled && !listed && readFailed,
 		settled: !enabled || listed,
 		refresh,
 		retryNow,

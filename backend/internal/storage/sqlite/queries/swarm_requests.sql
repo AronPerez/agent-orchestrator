@@ -116,17 +116,17 @@ WHERE handled_by_session_id = sqlc.arg(session_id) AND handled_by_review_id IS N
   AND state IN ('running', 'queued');
 
 -- name: SelectSwarmOpenRequests :many
--- When each request no turn holds was asked, as a woken agent's and AO's own
+-- Each request no turn holds and when it was asked, as a woken agent's and AO's own
 -- questions are. One a turn holds cannot outlive it: still pending once that
 -- turn ends, it is stale.
-SELECT created_at FROM conversation_activities
+SELECT request_id, created_at FROM conversation_activities
 WHERE conversation_id = sqlc.arg(conversation_id) AND turn_id IS NULL
   AND kind IN ('approval', 'user_input') AND status = 'pending'
   AND NOT (kind = 'user_input' AND request_id GLOB 'ao-decision:*')
 ORDER BY sequence;
 
 -- name: SelectSwarmTurnStarts :many
-SELECT id, started_at FROM conversation_turns
+SELECT id, started_at, rolled_back_at FROM conversation_turns
 WHERE conversation_id = sqlc.arg(conversation_id) AND started_at IS NOT NULL;
 
 -- name: MarkSwarmTurnsStopped :many
@@ -229,12 +229,13 @@ WHERE state IN ('failed', 'stopped')
   AND turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j);
 
 -- name: SelectSwarmStartingTurns :many
--- The turns that started a session: the one whose entry records the spawn, and
--- the one that queued it.
-SELECT CAST(a.turn_id AS TEXT) FROM conversation_activities AS a
+-- The turns that started a session: the one whose entry records the spawn, or
+-- that a spawn made with no turn running counts for, and the one that queued it.
+SELECT CAST(COALESCE(a.turn_id, json_extract(NULLIF(a.detail_json, ''), '$.originTurnId')) AS TEXT) FROM conversation_activities AS a
 WHERE a.provider_item_id = 'ao-action:session.spawned:' || CAST(sqlc.arg(session_id) AS TEXT)
   -- The literal term lets SQLite use the partial index on the item.
-  AND a.provider_item_id <> '' AND a.turn_id IS NOT NULL
+  AND a.provider_item_id <> ''
+  AND COALESCE(a.turn_id, json_extract(NULLIF(a.detail_json, ''), '$.originTurnId')) IS NOT NULL
 UNION
 SELECT b.origin_turn_id FROM backlog_tasks AS b
 WHERE b.session_id = CAST(sqlc.arg(session_id) AS TEXT) AND b.origin_turn_id <> '';

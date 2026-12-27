@@ -117,12 +117,16 @@ export type ComposerPromptSuggestion = { id: string; text: string; onDismiss?: (
 export type ComposerEditorHandle = {
 	focus(): void;
 	clear(): void;
-	/** Replaces the text with the caret at its end (or start); `mentions` names its chips (else the draft's saved ones; [] for none). */
+	/**
+	 * Replaces the text with the caret at its end (or start); `mentions` names its chips (else the draft's saved ones; [] for none).
+	 * `attached` names the text's pictures when `images` does not hold them yet, as
+	 * when a sent draft comes back while the strip still hides its files.
+	 */
 	setText(
 		text: string,
 		caret?: "start" | "end",
 		mentions?: readonly ComposerMention[],
-		options?: { preserveFocus?: boolean },
+		options?: { preserveFocus?: boolean; attached?: string[] },
 	): void;
 	/** Where a collapsed caret sits relative to the whole text; undefined for a range. */
 	caretBoundary(): { atStart: boolean; atEnd: boolean } | undefined;
@@ -143,7 +147,7 @@ export type ComposerEditorHandle = {
 	/** Inserts a file reference chip at the caret (or the end) that sends `wire`. */
 	insertReference(path: string, display: string, wire: string): void;
 	/** Inserts a session or pull request chip at the caret (or the end), as the `@` menu would. */
-	insertChip(reference: ComposerReference): void;
+	insertChip(reference: ComposerReference | ComposerMention): void;
 	/** Types text at the caret (or the end), as if the person had: `@` opens the mention menu. */
 	insertText(text: string): void;
 	/**
@@ -230,7 +234,7 @@ function ComposerLinkChip({ href }: { href: string }) {
 				hoverPreview={() => <PullRequestHoverCard url={href} onBrowserOpen={chatBrowserOpen} />}
 				target="_blank"
 				rel="noreferrer noopener"
-				className={cn(PULL_REQUEST_CHIP_CLASS, "mx-0.5 select-none")}
+				className={cn(PULL_REQUEST_CHIP_CLASS, "select-none")}
 			>
 				<PullRequestChipContent href={href} number={pullRequest.number} />
 			</AppLink>
@@ -521,7 +525,7 @@ function $insertComposerReference(path: string, display: string, wire: string): 
 	selection.insertNodes([new ComposerTokenNode("file", path, display, wire), $createTextNode(" ")]);
 }
 
-function $insertComposerChip(reference: ComposerReference): void {
+function $insertComposerChip(reference: ComposerReference | ComposerMention): void {
 	let selection = $getSelection();
 	if (!$isRangeSelection(selection)) {
 		$getRoot().selectEnd();
@@ -1539,7 +1543,7 @@ const EditorBridge = forwardRef<
 			setText: (text, caret, mentions, options) => {
 				editor.update(() => {
 					if (options?.preserveFocus) $addUpdateTag(SKIP_DOM_SELECTION_TAG);
-					$replaceEditorText(text, attachedImages(), caret, mentions ?? savedMentions());
+					$replaceEditorText(text, options?.attached ?? attachedImages(), caret, mentions ?? savedMentions());
 					editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
 				}, {
 					discrete: true,
@@ -1968,13 +1972,20 @@ function FadingPlaceholder({ text }: { text: string }) {
 		const timer = setTimeout(() => setShown(text), PLACEHOLDER_FADE_MS);
 		return () => clearTimeout(timer);
 	}, [text, shown]);
+	const lead = shown.split(", ")[0];
+	const short = lead && lead !== shown ? lead : undefined;
 	return (
 		<span
 			data-slot="composer-placeholder"
 			className="transition-opacity ease-out motion-reduce:transition-none"
 			style={{ opacity: text === shown ? 1 : 0, transitionDuration: `${PLACEHOLDER_FADE_MS}ms` }}
 		>
-			{shown}
+			{short ? (
+				<>
+					<span data-placeholder-full="">{shown}</span>
+					<span data-placeholder-short="">{short}</span>
+				</>
+			) : shown}
 		</span>
 	);
 }
@@ -2086,7 +2097,7 @@ export const ComposerEditor = memo(forwardRef<
 	const composerText = cn("px-[7px] text-body! leading-6", compact ? "py-1" : "pb-1");
 	const placeholderNode = useCallback(
 		() => (
-			<div aria-hidden="true" className={cn(
+			<div aria-hidden="true" data-composer-placeholder="" className={cn(
 				composerText,
 				"text-muted-foreground",
 				suggestion
@@ -2109,6 +2120,7 @@ export const ComposerEditor = memo(forwardRef<
 	return (
 		<LexicalComposer initialConfig={initialConfig}>
 			<ComposerImages.Provider value={images}>
+			<div className="composer-field-frame">
 			<div className={cn("relative", suggestion && cn("max-h-40 overflow-y-auto overscroll-contain", COMPOSER_SCROLL_GUTTER))}>
 				<PlainTextPlugin
 					placeholder={placeholderNode}
@@ -2190,6 +2202,7 @@ export const ComposerEditor = memo(forwardRef<
 					onComplete={onComplete}
 					onEnter={onEnter}
 				/>
+			</div>
 			</div>
 			</ComposerImages.Provider>
 		</LexicalComposer>

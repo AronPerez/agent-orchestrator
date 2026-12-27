@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { OrchestratorChildView } from "../hooks/useOrchestratorChildren";
 import { resetWorkerListOptionsForTests } from "../lib/worker-list-options";
+import { inspectorIsOpen, useUiStore } from "../stores/ui-store";
 import type { PullRequestFacts, WorkspaceSession } from "../types/workspace";
 import { TooltipProvider } from "./ui/tooltip";
 
@@ -183,6 +184,23 @@ describe("OrchestratorChildrenSection", () => {
 			params: { projectId: "project-1", sessionId: "child-1" },
 		});
 		expect(captureRendererEvent).toHaveBeenCalledWith("ao.renderer.cloud_worker_opened", { has_pr: false });
+	});
+
+	test("row click closes a panel left open where it would hide the worker in a narrow window", async () => {
+		const width = window.innerWidth;
+		const panelOpen = () => inspectorIsOpen(useUiStore.getState().inspectorSessions, "child-1");
+		childrenQuery.data = [childView({})];
+		useUiStore.getState().setInspectorOpen("child-1", true);
+		renderSection();
+		try {
+			await userEvent.click(screen.getByText("Fix CI"));
+			expect(panelOpen()).toBe(true);
+			window.innerWidth = 390;
+			await userEvent.click(screen.getByText("Fix CI"));
+			expect(panelOpen()).toBe(false);
+		} finally {
+			window.innerWidth = width;
+		}
 	});
 
 	test("reports the workers-viewed event once with the count", () => {

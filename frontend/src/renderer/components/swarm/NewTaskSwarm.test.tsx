@@ -2,7 +2,7 @@ import { sessionNavigateTarget } from "../../lib/navigate-to-session";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef, useRef, useState } from "react";
+import { createRef, useRef, useState, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setApiBaseUrl } from "../../lib/api-client";
 import { chatDraftScopeKey, newChatDraftScope, readChatSessionDraft, writeChatAttachments, writeChatComposerText } from "../../lib/chat-drafts";
@@ -535,7 +535,7 @@ describe("files staged on the New task page", () => {
 });
 
 /** The real message box, as New task holds it before a session is prepared: a file added here stays in the box. */
-function Box() {
+function Box({ onStageAttachments }: { onStageAttachments?: ComponentProps<typeof ChatComposer>["onStageAttachments"] }) {
 	const composerRef = useRef<ChatComposerHandle | null>(null);
 	const [held, setHeld] = useState<FileAttachmentPayload[]>([]);
 	// As the page does: a draft written from outside the box redraws it.
@@ -546,7 +546,7 @@ function Box() {
 	});
 	return (
 		<SwarmBoxContext.Provider value={box}>
-			<ChatComposer key={revision} draftSessionId={draftScope.sessionId} draftSessionIncarnation={draftScope.incarnation} holdAttachments onHeldAttachmentsChange={setHeld} focusRef={composerRef} onSend={vi.fn()} />
+			<ChatComposer key={revision} draftSessionId={draftScope.sessionId} draftSessionIncarnation={draftScope.incarnation} holdAttachments onHeldAttachmentsChange={setHeld} onStageAttachments={onStageAttachments} focusRef={composerRef} onSend={vi.fn()} />
 		</SwarmBoxContext.Provider>
 	);
 }
@@ -561,10 +561,10 @@ describe("the files in New task's box after a swarm", () => {
 		vi.unstubAllGlobals();
 	});
 
-	function renderBox() {
+	function renderBox(props: ComponentProps<typeof Box> = {}) {
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-		render(<QueryClientProvider client={client}><TooltipProvider><Box /></TooltipProvider></QueryClientProvider>);
-		return { user: userEvent.setup() };
+		const page = render(<QueryClientProvider client={client}><TooltipProvider><Box {...props} /></TooltipProvider></QueryClientProvider>);
+		return { user: userEvent.setup(), unmount: page.unmount };
 	}
 	const attach = (name: string) =>
 		fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File([name], name, { type: "text/plain" })] } });
@@ -596,5 +596,39 @@ describe("the files in New task's box after a swarm", () => {
 		expect(tile("staged.txt")).not.toBeInTheDocument();
 		expect(tile("later.txt")).toBeInTheDocument();
 		expect(boxText()).toBe(rewritten ?? "");
+	});
+
+	it("keeps a pasted picture a picture after a refused swarm send, and sends it again", async () => {
+		const path = ".ao/attachments/attachment-kept.png";
+		const onStageAttachments = vi.fn().mockResolvedValue([path]);
+		h.stagedFrom = { origin: "http://127.0.0.1:3001", sessionId: "prep-1" };
+		vi.stubGlobal("fetch", vi.fn(async () => new Response("staged")));
+		h.daemon.send = { status: 409, code: "CHAT_CONTROLLER_NOT_READY", message: "The agent is not running" };
+		const first = renderBox({ onStageAttachments });
+		const box = () => screen.getByLabelText("Message the agent");
+		const picture = () => box().querySelector('[data-composer-token="image"]');
+		const sendButton = () => screen.getByRole("button", { name: "Send and start swarm" });
+		const png = new File([new Uint8Array([137, 80, 78, 71])], "kept.png", { type: "image/png" });
+		fireEvent.paste(box(), { clipboardData: { files: [png], items: [], getData: () => "", setData: () => undefined } });
+		await waitFor(() => expect(picture()).not.toBeNull());
+
+		await waitFor(() => expect(sendButton()).toBeEnabled());
+		await first.user.click(sendButton());
+		await screen.findByRole("alert");
+		await waitFor(() => expect(box()).toHaveTextContent(GOAL));
+		await waitFor(() => expect(picture()).not.toBeNull());
+		expect(box()).not.toHaveTextContent(".ao/attachments");
+
+		// A reload reads the saved draft.
+		first.unmount();
+		h.daemon.send = "accept";
+		const second = renderBox({ onStageAttachments });
+		await waitFor(() => expect(picture()).not.toBeNull());
+		expect(box()).not.toHaveTextContent(".ao/attachments");
+
+		await waitFor(() => expect(sendButton()).toBeEnabled());
+		await second.user.click(sendButton());
+		await waitFor(() => expect(swarmSends(h.daemon)).toHaveLength(2));
+		expect(swarmSends(h.daemon)[1].body!.text).toContain(".ao/attachments/");
 	});
 });

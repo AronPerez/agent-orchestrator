@@ -114,6 +114,7 @@ function footer(page: Page, sideChat = false) {
 // Maximums, not exact widths: the Linux shell starts the chat 8px further right than the macOS one.
 const cases = [
 	{ name: "at the smallest window", sidebar: 240, maxWidth: 380 },
+	{ name: "at a middle pane width", sidebar: 340, maxWidth: 280 },
 	{ name: "with the widest sidebar", sidebar: 420, maxWidth: 210 },
 	{ name: "with a running turn and a queued message", sidebar: 420, maxWidth: 210, running: true },
 	{ name: "in plan mode", sidebar: 420, maxWidth: 210, planMode: true },
@@ -124,6 +125,28 @@ for (const narrow of cases) {
 	test(`chat box controls stay apart ${narrow.name} @T0`, async ({ page }) => {
 		await openNarrowChat(page, narrow);
 		await expect.poll(async () => (await footer(page, "sideChat" in narrow && narrow.sideChat)).width).toBeLessThanOrEqual(narrow.maxWidth);
+		if (narrow.maxWidth === 380) {
+			await expect(page.getByRole("button", { name: "Mode", exact: true }).locator(".composer-word")).toBeVisible();
+			await expect(page.locator("[data-composer-footer] .composer-effort")).toBeVisible();
+		}
+		const sideChat = "sideChat" in narrow && narrow.sideChat;
+		if (!narrow.running && !narrow.planMode && !sideChat) {
+			await expect(page.locator("[data-placeholder-full]")).toBeVisible();
+			await expect(page.locator("[data-placeholder-full]")).toContainText("/ for skills");
+			await expect(page.locator("[data-placeholder-short]")).toBeHidden();
+			await expect(page.getByRole("combobox", { name: "Message the agent", exact: true })).toHaveCSS("min-height", "56px");
+		}
+		if (narrow.running) {
+			const hint = page.locator('[data-composer-placeholder] > [data-slot="composer-placeholder"]');
+			await expect(hint).toHaveText("Next message you send will be queued");
+			await expect(hint).not.toHaveCSS("white-space", "nowrap");
+			await expect(hint).not.toHaveCSS("text-overflow", "ellipsis");
+			expect(await hint.evaluate((node) => {
+				const range = document.createRange();
+				range.selectNodeContents(node);
+				return range.getClientRects().length;
+			})).toBeGreaterThan(1);
+		}
 		await expect.poll(() => footer(page, "sideChat" in narrow && narrow.sideChat)).toEqual({
 			width: expect.any(Number),
 			collisions: [],

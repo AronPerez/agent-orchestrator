@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useIsMobile } from "../hooks/use-mobile";
 import { useResizable } from "../hooks/useResizable";
 import { INSPECTOR_SEPARATOR_RESERVE_PX, inspectorMaxWidthPx } from "../lib/inspector-width";
 import { isMacPlatform } from "../lib/platform";
@@ -101,6 +102,9 @@ export function SessionInspectorRail({
 		return Number.isFinite(gap) && gap > 0 ? panel.getBoundingClientRect().left + gap / 2 : null;
 	}, []);
 	const railExpanded = isOpen;
+	// A narrow window has no room for two columns: the open rail fills the session.
+	const narrow = useIsMobile();
+	const fills = narrow && isOpen;
 	const minWidth = useCallback(() => {
 		const split = splitRef.current;
 		if (!split || split.clientWidth <= 0) return sizing.minWidth;
@@ -132,10 +136,10 @@ export function SessionInspectorRail({
 	const inspectorHidden = !isOpen && settledClosed;
 	const containerHidden = !railExpanded && settledClosed;
 	const inspectorWidth = `var(${inspectorWidthVar}, ${sizing.defaultWidth}px)`;
-	const gapWidth = isOpen ? inspectorWidth : "0px";
-	const panelWidth = inspectorWidth;
+	const gapWidth = isOpen && !fills ? inspectorWidth : "0px";
+	const panelWidth = fills ? "100%" : inspectorWidth;
 	const railMode = isOpen ? "inspector" : "closed";
-	const widthCapped = isOpen;
+	const widthCapped = isOpen && !fills;
 
 	// Settle a full-inspector close before paint.
 	useLayoutEffect(() => {
@@ -154,6 +158,17 @@ export function SessionInspectorRail({
 		const surface = split.closest(".center-panel-surface");
 		surface?.toggleAttribute("data-inspector-unsettled", inspectorUnsettled);
 	}, [inspectorUnsettled, isOpen, splitRef]);
+	// Marks the session, and the document for the window's navigation outside it.
+	useLayoutEffect(() => {
+		if (!fills) return;
+		// A browser on a Mac or an iPhone reads as Mac and draws no window buttons.
+		const buttons = isMacPlatform() && navigator.userAgent.includes("Electron/") ? "window-buttons" : "";
+		const marked = [document.documentElement, splitRef.current ?? gapRef.current?.closest(".session-split")];
+		for (const element of marked) element?.setAttribute("data-inspector-fills", buttons);
+		return () => {
+			for (const element of marked) element?.removeAttribute("data-inspector-fills");
+		};
+	}, [fills, splitRef]);
 	useLayoutEffect(() => {
 		const split = splitRef.current ?? gapRef.current?.closest(".session-split");
 		if (!split) return;
@@ -191,6 +206,7 @@ export function SessionInspectorRail({
 			data-rail-mode={railMode}
 			data-rail-state={railExpanded ? "expanded" : "collapsed"}
 			data-settled={settledClosed ? "true" : "false"}
+			data-fills={fills || undefined}
 			data-slot="inspector-container"
 			data-state={isOpen ? "expanded" : "collapsed"}
 			data-workspace-mode={sizing.mode}
@@ -214,7 +230,7 @@ export function SessionInspectorRail({
 			{/* After the content: the handle reaches into the inspector's header,
 			    which is a macOS window-drag region, and Electron applies drag and
 			    no-drag in document order, so only a later no-drag punches through. */}
-			<ResizeHandle className={!isOpen ? "hidden" : undefined} data-testid="inspector-resize-handle" edge={inspectorEdge} lineCenter={inspectorLineCenter} span={inspectorSpan} onDoubleClick={onDoubleClick} onPointerDown={onPointerDown} side="left" style={noDragStyle} />
+			<ResizeHandle className={!isOpen || fills ? "hidden" : undefined} data-testid="inspector-resize-handle" edge={inspectorEdge} lineCenter={inspectorLineCenter} span={inspectorSpan} onDoubleClick={onDoubleClick} onPointerDown={onPointerDown} side="left" style={noDragStyle} />
 		</div>
 	</>;
 }

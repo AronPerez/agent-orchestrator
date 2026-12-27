@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
 
@@ -452,6 +453,35 @@ func TestActionJoinsTheCallersRunningTurn(t *testing.T) {
 	}
 	if got := spawn(t, caller.With(context.Background(), "parent"), nil).TurnID; got != "" {
 		t.Fatalf("idle: turn = %q", got)
+	}
+}
+
+// Only a start the session sent itself, while no turn runs, counts for the turn before it.
+func TestAStartWithNoTurnNamesTheTurnItCountsFor(t *testing.T) {
+	for _, tc := range []struct {
+		name, from string
+		running    []string
+		want       string
+	}{
+		{name: "the woken agent", from: "parent", want: "turn-before"},
+		{name: "in its turn", from: "parent", running: []string{"turn-1"}},
+		{name: "two running turns", from: "parent", running: []string{"turn-1", "turn-2"}},
+		{name: "another session", from: "mer-1"},
+		{name: "the desktop, a routine or the queue"},
+	} {
+		svc, st, fc := actionFixture(t)
+		st.runningTurns = map[string][]string{"conv-parent": tc.running}
+		fc.spawnRecord = domain.SessionRecord{ID: "child", ProjectID: "mer", Harness: "codex", CreatedAt: time.Now()}
+		cfg := ports.SpawnConfig{ProjectID: "mer", Kind: domain.KindWorker, ParentSessionID: "parent"}
+		if _, _, _, err := svc.Spawn(caller.With(context.Background(), tc.from), cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := decodeAction(t, st.activities[0]).OriginTurnID; got != tc.want {
+			t.Errorf("%s: origin = %q, want %q", tc.name, got, tc.want)
+		}
+		if got := st.activities[0].TurnID; len(tc.running) == 0 && got != "" {
+			t.Errorf("%s: turn = %q, which would move the row", tc.name, got)
+		}
 	}
 }
 

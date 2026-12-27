@@ -25,7 +25,7 @@ import { resetPRMergeMethods } from "./PRActions";
 import { ADDED_TO_CHAT_MS, PRComments } from "./PRComments";
 import { PRTabPane } from "./PRTabPane";
 import { panelTabId } from "../lib/dock-panels";
-import { openPRTab, resetPRTabs, showPRInSidebar, usePRTabs } from "../lib/pr-tabs";
+import { openPR, openPRTab, resetPRTabs, showPRInSidebar, usePRTabs } from "../lib/pr-tabs";
 import { TooltipProvider } from "./ui/tooltip";
 import type { SessionPRSummary } from "../hooks/useSessionScmSummary";
 import { cloudPRSummaryToSessionPRSummary, sessionScmSummaryQueryKey, useSessionScmSummary } from "../hooks/useSessionScmSummary";
@@ -36,7 +36,7 @@ import { sessionWorkspaceFilesQueryKey } from "../hooks/useSessionWorkspaceFiles
 import { sessionInterfaceTransitionQueryKey } from "../hooks/useSessionInterfaceTransition";
 import { workspaceQueryKey } from "../hooks/useWorkspaceQuery";
 import { agentReadiness } from "../test/agent-readiness-fixtures";
-import { useUiStore } from "../stores/ui-store";
+import { inspectorIsOpen, useUiStore } from "../stores/ui-store";
 import { runAppShortcut } from "../hooks/useAppShortcut";
 import { leaveInspectorShortcutScope } from "../lib/inspector-shortcut-scope";
 import { useSessionGitActionStore } from "../stores/session-git-action-store";
@@ -245,6 +245,11 @@ const prSummary = (
     ...overrides,
   };
 };
+
+const listedCloudPR = <T extends { url: string }>(pr: T) => ({
+  ...pr,
+  mergeability: { state: "unknown", reasons: [], pullRequestUrl: pr.url, conflictFiles: [] },
+});
 
 function seedPRSummaries(client: QueryClient, prs: SessionPRSummary[]) {
   client.setQueryData(sessionScmSummaryQueryKey("sess-1"), { prs, linkedPrs: [] });
@@ -3157,6 +3162,47 @@ describe("SessionInspector PR section", () => {
     expect(onOpenPage).not.toHaveBeenCalled();
   });
 
+  it("closes a panel left open where it would hide a session tab's page in a narrow window", async () => {
+    const width = window.innerWidth;
+    const local = session([], { id: "worker-a", title: "Local chat", mode: "chat" });
+    useUiStore.getState().setInspectorOpen("worker-a", true);
+    renderWithQuery(
+      <SessionInspector orchestrator session={session([])} view="session:worker-a" />,
+      [{ id: "ws-1", name: "my-app", path: "/repo", sessions: [local] }],
+    );
+    try {
+      window.innerWidth = 390;
+      await userEvent.click(await screen.findByRole("button", { name: "Open worker" }));
+      expect(inspectorIsOpen(useUiStore.getState().inspectorSessions, "worker-a")).toBe(false);
+    } finally {
+      window.innerWidth = width;
+    }
+  });
+
+  it("opens a subagent as a tab with no page of its own, and keeps the choice while the chat loads", async () => {
+    getMock.mockImplementation(commonGetsResponder());
+    const onViewChange = vi.fn();
+    const item = { id: "scratch-2", title: "Count to ten", harness: "codex", state: "working" as const, startedAt: 0 };
+    const inspector = (items: (typeof item)[], pending: boolean) => (
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <TooltipProvider>
+          <SessionInspector orchestrator session={session([])} view="subagent:scratch-2" onViewChange={onViewChange} subagentTabs={{ items, pending, view: <p>its conversation</p> }} />
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(inspector([], true));
+    expect(screen.queryByRole("tab", { name: "Count to ten" })).not.toBeInTheDocument();
+    expect(onViewChange).not.toHaveBeenCalled();
+
+    rerender(inspector([item], false));
+    expect(await screen.findByRole("tab", { name: "Count to ten" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("its conversation")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open worker" })).not.toBeInTheDocument();
+
+    rerender(inspector([], false));
+    await waitFor(() => expect(onViewChange).toHaveBeenCalledWith("summary"));
+  });
+
   it("adds a comment to the session's chat as a quote to build on", async () => {
     const received: string[] = [];
     const stop = subscribeChatComposerText(sessionUiKey("sess-1"), (text) => { received.push(text); return true; });
@@ -4926,13 +4972,10 @@ describe("SessionInspector tabs", () => {
     expect(screen.queryByText("Pull request")).not.toBeInTheDocument();
   });
 
-  it("offers the Device tab to local worker sessions only with Developer mode on", async () => {
+  it("offers the Device tab to local worker sessions without Developer mode", async () => {
     mockCommonGets([], "", [reviewState(1, "needs_review")]);
     renderWithQuery(<SessionInspector session={session([pr(1, "open")])} />);
     await userEvent.click(screen.getByTestId("inspector-add-tab"));
-    expect(screen.queryByTestId("inspector-launcher-item-device")).not.toBeInTheDocument();
-
-    act(() => useUiStore.setState({ developerMode: true }));
     expect(screen.getByTestId("inspector-launcher-item-device")).toBeInTheDocument();
   });
 
@@ -4952,7 +4995,6 @@ describe("SessionInspector tabs", () => {
       if (path === "/api/v1/sessions/{sessionId}/device") return { data: { lease: held.at(-1) ?? null, leases: held } };
       return (common as (path: string, ...rest: unknown[]) => unknown)(path, ...rest);
     });
-    act(() => useUiStore.setState({ developerMode: true }));
     let client!: QueryClient;
     renderWithQuery(<SessionInspector session={session([pr(1, "open")])} />, undefined, (c) => {
       client = c;
@@ -5150,6 +5192,35 @@ describe("SessionInspector tabs", () => {
       </QueryClientProvider>,
     );
     await waitFor(() => expect(screen.getByTestId("front-tab")).toBeEmptyDOMElement());
+  });
+
+  it("closes a panel filling a narrow window when a view docked beside the chat is newly asked for", () => {
+    mockCommonGets([], "", []);
+    const width = window.innerWidth;
+    const key = sessionUiKey("sess-1");
+    const panelOpen = () => inspectorIsOpen(useUiStore.getState().inspectorSessions, key);
+    const inspector = (view: "summary" | "reviews") => <SessionInspector session={session([])} view={view} />;
+    openPRTab(key, panelTabId("reviews"));
+    useUiStore.getState().setInspectorOpen(key, true);
+    try {
+      window.innerWidth = 390;
+      // Opening the panel on a choice made earlier leaves it open.
+      const { rerender, queryClient, unmount } = renderWithQuery(inspector("reviews"));
+      expect(panelOpen()).toBe(true);
+      const show = (view: "summary" | "reviews") => rerender(
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>{inspector(view)}</TooltipProvider>
+        </QueryClientProvider>,
+      );
+      show("summary");
+      expect(panelOpen()).toBe(true);
+      show("reviews");
+      expect(panelOpen()).toBe(false);
+      unmount();
+    } finally {
+      window.innerWidth = width;
+      resetPRTabs();
+    }
   });
 
   it("keeps the Reviews tab available for draft PRs", async () => {
@@ -8518,7 +8589,7 @@ describe("SessionInspector Cloud reviews", () => {
     const readyPR = prSummary(7, "open", { headSha: "abc123" });
     cloudCpMock.listSessionPullRequests.mockResolvedValue({
       sessionId: "sess-1",
-      pullRequests: [{ url: readyPR.url, number: 7, state: "open", updatedAt: "2026-06-15T00:00:00Z" }],
+      pullRequests: [listedCloudPR({ url: readyPR.url, number: 7, state: "open", updatedAt: "2026-06-15T00:00:00Z" })],
     });
     cloudCpMock.getSessionReviewState.mockResolvedValue({
       sessionId: "sess-1",
@@ -8584,7 +8655,7 @@ describe("SessionInspector Cloud reviews", () => {
     // The board's facts now show the draft; the list has it too on its next read.
     cloudCpMock.listSessionPullRequests.mockResolvedValue({
       sessionId: "sess-1",
-      pullRequests: [{ url: "https://example.com/pr/2", number: 2, state: "draft", updatedAt: "2026-06-15T00:00:00Z" }],
+      pullRequests: [listedCloudPR({ url: "https://example.com/pr/2", number: 2, state: "draft", updatedAt: "2026-06-15T00:00:00Z" })],
     });
     rerender(
       <QueryClientProvider client={queryClient}>
@@ -8598,12 +8669,12 @@ describe("SessionInspector Cloud reviews", () => {
     cloudCpMock.listSessionPullRequests.mockResolvedValue({
       sessionId: "sess-1",
       pullRequests: [
-        {
+        listedCloudPR({
           url: "https://github.com/acme/repo/pull/7",
           number: 7,
           state: "open",
           updatedAt: "2026-06-15T00:00:00Z",
-        },
+        }),
       ],
     });
     cloudCpMock.getSessionReviewState.mockResolvedValue({
@@ -8665,7 +8736,7 @@ describe("SessionInspector Cloud reviews", () => {
   it("shows the worker's own cloud reviewer as ready when no credentials are listed", async () => {
     cloudCpMock.listSessionPullRequests.mockResolvedValue({
       sessionId: "sess-1",
-      pullRequests: [{ url: "https://github.com/acme/repo/pull/7", number: 7, state: "open", updatedAt: "2026-06-15T00:00:00Z" }],
+      pullRequests: [listedCloudPR({ url: "https://github.com/acme/repo/pull/7", number: 7, state: "open", updatedAt: "2026-06-15T00:00:00Z" })],
     });
     cloudCpMock.getSessionReviewState.mockResolvedValue({
       sessionId: "sess-1",
@@ -8740,12 +8811,12 @@ describe("SessionInspector Cloud reviews", () => {
     cloudCpMock.listSessionPullRequests.mockResolvedValue({
       sessionId: "sess-1",
       pullRequests: [
-        {
+        listedCloudPR({
           url: "https://github.com/acme/repo/pull/7",
           number: 7,
           state: "open",
           updatedAt: "2026-06-15T00:00:00Z",
-        },
+        }),
       ],
     });
     cloudCpMock.getSessionReviewState.mockResolvedValue({
@@ -8814,7 +8885,7 @@ describe("SessionInspector Cloud reviews", () => {
   it("picks a cloud reviewer's model and effort, as a local reviewer's", async () => {
     cloudCpMock.listSessionPullRequests.mockResolvedValue({
       sessionId: "sess-1",
-      pullRequests: [{ url: "https://github.com/acme/repo/pull/7", number: 7, state: "open", updatedAt: "2026-06-15T00:00:00Z" }],
+      pullRequests: [listedCloudPR({ url: "https://github.com/acme/repo/pull/7", number: 7, state: "open", updatedAt: "2026-06-15T00:00:00Z" })],
     });
     cloudCpMock.getSessionReviewState.mockResolvedValue({
       sessionId: "sess-1",
@@ -8972,12 +9043,12 @@ describe("SessionInspector Cloud reviews", () => {
     cloudCpMock.listSessionPullRequests.mockResolvedValue({
       sessionId: "sess-1",
       pullRequests: [
-        {
+        listedCloudPR({
           url: "https://github.com/acme/repo/pull/7",
           number: 7,
           state: "open",
           updatedAt: "2026-06-15T00:00:00Z",
-        },
+        }),
       ],
     });
     cloudCpMock.getSessionReviewState.mockResolvedValue({
@@ -9061,12 +9132,12 @@ describe("SessionInspector Cloud reviews", () => {
     cloudCpMock.listSessionPullRequests.mockResolvedValue({
       sessionId: "sess-1",
       pullRequests: [
-        {
+        listedCloudPR({
           url: "https://github.com/acme/repo/pull/7",
           number: 7,
           state: "open",
           updatedAt: "2026-06-15T00:00:00Z",
-        },
+        }),
       ],
     });
     let rejectSave: (error: Error) => void = () => {};
@@ -9107,12 +9178,12 @@ describe("SessionInspector Cloud reviews", () => {
     cloudCpMock.listSessionPullRequests.mockResolvedValue({
       sessionId: "sess-1",
       pullRequests: [
-        {
+        listedCloudPR({
           url: "https://github.com/acme/repo/pull/7",
           number: 7,
           state: "open",
           updatedAt: "2026-06-15T00:00:00Z",
-        },
+        }),
       ],
     });
     cloudCpMock.getSessionReviewState.mockResolvedValue({
@@ -9482,6 +9553,27 @@ describe("SessionInspector branch summary", () => {
 
     expect(await screen.findByText("pushed")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create PR" })).not.toBeInTheDocument();
+  });
+
+  it("does not offer to push a local tip merged under another branch name, but still offers to ship new edits", async () => {
+    const merged = prSummary(7, "merged", { sourceBranch: "feature/search" });
+    const branchState = { branch: "ao/search", head: merged.headSha, base: "main", behind: 1, commits: 3, unpushed: 3 };
+    const worker = session([pr(7, "merged", { url: merged.url })], { branch: branchState.branch, branchState });
+    mockGitState({ prs: [merged], uncommitted: [changedFile("followup.ts", 1, 0)] });
+    renderWithQuery(<SessionInspector session={worker} />, undefined, (client) => {
+      seedPRSummaries(client, [merged]);
+      client.setQueryData(sessionWorkspaceFilesQueryKey(worker.id), {
+        sections: { committed: [changedFile("search.ts", 4, 1)], staged: [], unstaged: [], untracked: [] },
+      });
+    });
+
+    expect(screen.getByTestId("pr-card")).toHaveTextContent("PR #7");
+    expect(screen.queryByTestId("inspector-working-tree")).not.toBeInTheDocument();
+
+    const tree = within(await screen.findByTestId("inspector-working-tree"));
+    expect(tree.getByText("1 uncommitted file")).toBeInTheDocument();
+    expect(tree.getByRole("button", { name: /Commit & push/ })).toBeInTheDocument();
+    expect(tree.queryByText("not pushed")).not.toBeInTheDocument();
   });
 
   it("brings Create PR back once new commits move the tip past the merged PR", async () => {
@@ -10492,6 +10584,34 @@ describe("SessionInspector modular sidebar", () => {
     await userEvent.click(screen.getByRole("button", { name: "Close Reviews" }));
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent?.trim())).toEqual(["Summary"]);
     expect(screen.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("opens a PR from a closed V2 sidebar without a Files tab, and still opens on Files by itself", () => {
+    const key = sessionUiKey("sess-1");
+    const row = pr(7, "open");
+    function Host() {
+      const state = useUiStore((ui) => ui.inspectorSessions[key]);
+      return (
+        <SessionInspector
+          isInspectorVisible={state?.isOpen ?? false}
+          onViewChange={(view) => useUiStore.getState().setInspectorView(key, view)}
+          session={session([row], { outputType: "pr" })}
+          view={state?.view ?? "summary"}
+        />
+      );
+    }
+    const show = () => renderWithQuery(<Host />, undefined, (client) => client.setQueryData(settingsQueryKey, { orchestratorMode: "v2" }));
+    const openTabs = () => useUiStore.getState().inspectorSessions[key]?.openTabs ?? [];
+
+    const first = show();
+    act(() => openPR(key, row.url));
+    expect(openTabs()).toEqual([`pr:${row.url}`]);
+    first.unmount();
+
+    useUiStore.setState({ inspectorSessions: {} });
+    show();
+    act(() => useUiStore.getState().setInspectorOpen(key, true));
+    expect(useUiStore.getState().inspectorSessions[key]?.view).toBe("files");
   });
 
   it("names an orchestrator's Summary after its bot, in the tab and the + menu, with the bot's details on top", async () => {

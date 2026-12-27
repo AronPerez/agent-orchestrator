@@ -15,12 +15,10 @@ var lostAgentWaits = []time.Duration{250 * time.Millisecond, 750 * time.Millisec
 // lostAgentSettleLimit bounds closing what a lost agent left open.
 const lostAgentSettleLimit = time.Minute
 
-// watchForLostAgent has a session's controller report a dropped connection. It
-// is set before the controller starts reading events.
+// watchForLostAgent has a controller report a dropped connection. It is set
+// before the controller starts reading events.
 func (s *Service) watchForLostAgent(c *Controller) {
-	if c.reviewID == "" {
-		c.onConnectionLost = func() { s.lookForLostAgent(c) }
-	}
+	c.onConnectionLost = func() { s.lookForLostAgent(c) }
 }
 
 // lookForLostAgent looks, for a short time, for proof that the agent behind c's
@@ -33,6 +31,10 @@ func (s *Service) lookForLostAgent(c *Controller) {
 	s.lostAgents.Add(1)
 	go func() {
 		defer s.lostAgents.Done()
+		if c.reviewID != "" {
+			s.awaitLostReviewer(c)
+			return
+		}
 		if !s.awaitProviderHostGone(c.sessionID) {
 			return
 		}

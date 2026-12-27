@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -174,5 +176,21 @@ func TestStartForwardsTheReleaseRepoOverride(t *testing.T) {
 	}
 	if run := f.calls[len(f.calls)-1]; slices.ContainsFunc(run, func(arg string) bool { return strings.HasPrefix(arg, "--setenv=AO_RELEASE_REPO=") }) {
 		t.Errorf("unset AO_RELEASE_REPO passed anyway: %v", run)
+	}
+}
+
+func TestInstallerRunFailsWhenCurlDownloadsNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-hosted services run on macOS and Linux")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { //nolint:gosec // A test stub has to be executable.
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", installerRun, "ao-host-update", installerURL)
+	_ = cmd.Run()
+	if got := cmd.ProcessState.ExitCode(); got != 1 {
+		t.Fatalf("exit code = %d, want 1", got)
 	}
 }

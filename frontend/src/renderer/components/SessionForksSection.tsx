@@ -2,7 +2,9 @@ import { InspectorSection } from "@aoagents/product-ui";
 import { useNavigate } from "@tanstack/react-router";
 import { GitFork } from "@/components/app-icons";
 import { Trans, useTranslation } from "react-i18next";
+import { sessionUiKey } from "../lib/hosts";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
+import { uncoverSession } from "../lib/uncover-session";
 import type { WorkspaceSession } from "../types/workspace";
 import { ProductExternalLink } from "./ProductExternalLink";
 import { useSessionForkOptions } from "./SessionForkControls";
@@ -23,7 +25,10 @@ export function SessionForksSection({ session }: { session: WorkspaceSession }) 
 	const forks = options.data?.forks ?? [];
 	const sourcePRs = options.data?.sourcePRs ?? [];
 	if (!origin && forks.length === 0) return null;
-	const open = (sessionId: string) => void navigate(sessionNavigateTarget(session.workspaceId, sessionId, session.hostId));
+	const open = (sessionId: string) => {
+		uncoverSession(sessionUiKey(sessionId, session.hostId));
+		void navigate(sessionNavigateTarget(session.workspaceId, sessionId, session.hostId));
+	};
 	// Inside a sentence, a long name wraps with it rather than spilling out.
 	const sessionLink = (sessionId: string) => (
 		<Button type="button" variant="link" className="inline whitespace-normal text-left font-medium text-foreground" onClick={() => open(sessionId)} />

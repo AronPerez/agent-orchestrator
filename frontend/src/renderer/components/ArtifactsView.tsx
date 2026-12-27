@@ -817,6 +817,7 @@ export function ArtifactsView() {
 				onSharedViewed={recordSharedView}
 				onSharedFailed={sharedOpenFailed}
 				sharedUnavailableAction={unavailableAction}
+				fromSwarm
 			/>
 			<ConfirmDialog
 				confirmLabel={t("artifacts.recentlyOpened.clear")}

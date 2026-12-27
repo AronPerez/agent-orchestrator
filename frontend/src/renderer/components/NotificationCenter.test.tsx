@@ -191,6 +191,9 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: () => workspaceQueryMock(),
 	useRemoteWorkspaces: () => ({ data: [], failedHostIds: [], loadedProjectHostIds: [], loadedSessionHostIds: [], refetch: vi.fn() }),
 	workspaceQueryKey: ["workspaces"],
+	workspaceQueryKeyForHost: (hostId?: string) => (hostId ? ["remote-workspaces", hostId] : ["workspaces"]),
+	cloudSessionsQueryKey: ["cloud-sessions"],
+	cachedRemoteWorkspaces: () => undefined,
 }));
 
 vi.mock("../lib/notifications", async (importOriginal) => ({
@@ -918,7 +921,24 @@ describe("NotificationCenter", () => {
 		expect(navigateMock).toHaveBeenCalledWith({
 			to: "/projects/$projectId/sessions/$sessionId",
 			params: { projectId: "proj-1", sessionId: "sess-1" },
+			state: { inputNotification: { sessionId: "sess-1", nonce: expect.any(String) } },
 		});
+	});
+
+	// The session an alert names may be on screen already, under a narrow window's side panel.
+	it("closes a side panel left over the chat of the session a row opens, on a narrow window", async () => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		useUiStore.setState({ inspectorSessions: { "sess-1": { isOpen: true, view: "summary" } } });
+		try {
+			renderNotificationCenter();
+			await clickOpen();
+
+			await userEvent.click(screen.getByText("The agent is waiting for your response."));
+			expect(useUiStore.getState().inspectorSessions["sess-1"]?.isOpen).toBe(false);
+		} finally {
+			window.innerWidth = width;
+		}
 	});
 
 	it("opens the session from the non-link portion of a PR row title", async () => {
@@ -1013,6 +1033,7 @@ describe("NotificationCenter", () => {
 		expect(navigateMock).toHaveBeenCalledWith({
 			to: "/projects/$projectId/sessions/$sessionId",
 			params: { projectId: "proj-1", sessionId: "sess-1" },
+			state: { inputNotification: { sessionId: "sess-1", nonce: expect.any(String) } },
 		});
 	});
 
@@ -1221,6 +1242,21 @@ describe("NotificationCenter cloud rows", () => {
 			to: "/projects/$projectId/sessions/$sessionId",
 			params: { projectId: "cproj-1", sessionId: "csess-1" },
 		});
+	});
+
+	it("closes a side panel left over a cloud session's chat, on a narrow window", async () => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		useUiStore.setState({ inspectorSessions: { "csess-1": { isOpen: true, view: "summary" } } });
+		try {
+			renderNotificationCenter();
+			await clickOpen();
+
+			await userEvent.click(screen.getByText("acme/cloud#8 is ready to merge."));
+			expect(useUiStore.getState().inspectorSessions["csess-1"]?.isOpen).toBe(false);
+		} finally {
+			window.innerWidth = width;
+		}
 	});
 
 	it("does not open a cloud row whose session is not in the workspace", async () => {
@@ -1820,7 +1856,7 @@ it.each([false, true])("shows a cloud on the row of a Cloud-started session only
 	useUiStore.setState({ developerMode: revamp, notificationsRevamp: revamp });
 	const message = (id: string, sessionId: string, title: string) => ({ ...allNotifications[0], id, sessionId, target: { kind: "session", sessionId }, title, type: "orchestrator_message" }) as NotificationDTO;
 	const page = notificationQueryResult("all");
-	page.data.pages[0]!.notifications = [message("cloud", "sess-1", "A Cloud agent started Checkout"), message("told", "sess-2", "Acme needs your input")];
+	page.data.pages[0]!.notifications = [message("cloud", "sess-1", "Nightly triage started Checkout from Cloud"), message("told", "sess-2", "Acme needs your input")];
 	notificationQueryMock.mockReturnValue(page);
 	workspaceQueryMock.mockReturnValue({ ...workspaceQueryMock(), data: [{ id: "proj-1", name: "acme/app", sessions: [
 		{ id: "sess-1", isTerminated: true, status: "terminated", title: "Checkout", cloudOrigin: { sessionId: "c1", name: "n", projectName: "acme", walled: true } },
@@ -1829,7 +1865,7 @@ it.each([false, true])("shows a cloud on the row of a Cloud-started session only
 	renderNotificationCenter();
 	await clickOpen();
 
-	const cloud = rowOf("A Cloud agent started Checkout").querySelector(".icon-cloud-filled");
+	const cloud = rowOf("Nightly triage started Checkout from Cloud").querySelector(".icon-cloud-filled");
 	expect(cloud).toHaveAttribute("aria-hidden", "true");
 	expect(cloud?.parentElement).toHaveClass("text-muted-foreground");
 	expect(rowOf("Acme needs your input").querySelector(".icon-cloud-filled")).toBeNull();

@@ -32,6 +32,7 @@ import {
 } from "../shared/browser-profiles";
 import { BROWSER_POLICY_UNKNOWN_MESSAGE } from "../shared/browser-policy";
 import { attachAppShortcuts } from "./app-shortcuts";
+import { ExpectedIpcError } from "./main-error-capture";
 import {
   agentCommandStarted,
   navigationCommitted,
@@ -93,7 +94,6 @@ import {
   type BrowserFindStopInput,
   type BrowserNavState,
   type BrowserNavigateInput,
-  type BrowserPopupOptions,
   type BrowserRect,
   type BrowserRuntimeState,
   type SessionBrowserRuntimeState,
@@ -589,7 +589,7 @@ export function createBrowserViewHost(
     activate: boolean,
     syncNativeOnActivate = false,
     preferredTabId?: string,
-    popupOptions?: BrowserPopupOptions,
+    nativePopup?: { webContents: WebContents; openerTabId: string },
     initialPendingNavigation?: BrowserEntry["pendingNavigation"],
   ): BrowserEntry => {
     if (session.tabs.size > 0) session.livePreviewPending = false;
@@ -614,7 +614,7 @@ export function createBrowserViewHost(
     options.prepareBrowserPartition?.(session.profilePartition);
     const view = new options.WebContentsView({
       webPreferences,
-      ...(popupOptions?.webContents ? { webContents: popupOptions.webContents } : {}),
+      ...(nativePopup ? { webContents: nativePopup.webContents } : {}),
     });
     applyBrowserViewBounds(view, OFFSCREEN_BOUNDS, false);
     options.mainWindow.contentView.addChildView(view);
@@ -711,7 +711,7 @@ export function createBrowserViewHost(
         tabsByWebContentsId.delete(closedContents.id);
         return;
       }
-      closeTab(session, tabId, undefined, true, closedContents);
+      closeTab(session, tabId, nativePopup?.openerTabId, true, closedContents);
     });
     view.webContents.on("found-in-page", (_event, result) => {
       if (
@@ -845,7 +845,9 @@ export function createBrowserViewHost(
         // WebContents. Chromium then preserves the WindowProxy and opener.
         const popup = createTab(
           session, false, false, undefined,
-          windowOptions.webContents ? windowOptions : undefined,
+          windowOptions.webContents
+            ? { webContents: windowOptions.webContents, openerTabId: entry.tabId }
+            : undefined,
           popupPending,
         );
         // OpenURLFromTab (e.g. a target=_blank link) may have no native guest.
@@ -1042,7 +1044,7 @@ export function createBrowserViewHost(
     // A newly-created WebContentsView reports about:blank before its renderer
     // has actually been initialized. CDP commands can hang until that initial
     // document has completed, so make readiness explicit for every tab.
-    entry.ready = popupOptions
+    entry.ready = nativePopup
       ? new Promise<void>((resolve) => {
           const done = () => resolve();
           view.webContents.on("dom-ready", done);
@@ -2948,6 +2950,7 @@ export function createBrowserViewHost(
     } catch (err) {
       clearPending();
       syncTabsIfCurrent();
+      if (!entry.view.webContents) throw new ExpectedIpcError("The browser tab closed while it was loading.", { cause: err });
       if ((err as { errorCode?: number })?.errorCode === -3)
         return announce(readNavState(entry));
       entry.view.setVisible?.(false);

@@ -287,8 +287,8 @@ func (s *Service) fillMCPServerOrigins(ctx context.Context, sessionID domain.Ses
 
 // OrchestratorUserMessage hears a message the user is sending an orchestrator. The note it returns travels
 // with the message, hidden from the chat like piggybacked reports; accepted runs once the message is accepted,
-// with noteSent false when the note did not go with it (a steer).
-type OrchestratorUserMessage func(ctx context.Context, orchestrator domain.SessionRecord) (note string, accepted func(noteSent bool))
+// with the turn the note went with, or "" when it did not go with the message (a steer).
+type OrchestratorUserMessage func(ctx context.Context, orchestrator domain.SessionRecord) (note string, accepted func(turnID string))
 
 // SetOrchestratorUserMessage installs the hook for messages the user sends an orchestrator.
 func (s *Service) SetOrchestratorUserMessage(hear OrchestratorUserMessage) {
@@ -304,9 +304,9 @@ func (s *Service) SetOrchestratorReply(hear OrchestratorReply) {
 }
 
 // heardUser runs the user-message hook for a message the user wrote to an orchestrator; accepted is a no-op otherwise.
-func (s *Service) heardUser(ctx context.Context, record domain.SessionRecord, msg ports.ChatUserMessage) (string, func(bool)) {
+func (s *Service) heardUser(ctx context.Context, record domain.SessionRecord, msg ports.ChatUserMessage) (string, func(string)) {
 	if s.userMessage == nil || record.Kind != domain.KindOrchestrator || msg.Origin == domain.MessageOriginAutomation || msg.SenderSessionID != "" {
-		return "", func(bool) {}
+		return "", func(string) {}
 	}
 	return s.userMessage(ctx, record)
 }
@@ -1553,15 +1553,18 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	// First-start intake and queues owned by a wake or switch survive by design.
 	// On the same provider branch, intake still waiting behind a usage limit also
 	// survives so the replacement can use the normal queue release path.
-	if !liveReconnect && cfg.ProviderHandoff == nil &&
-		owner.Kind != domain.ConversationOwnerReview &&
-		!queuedBeforeFirstController && !preserveUndispatchedQueue {
+	settlesOrphans := !liveReconnect && cfg.ProviderHandoff == nil && owner.Kind != domain.ConversationOwnerReview
+	if settlesOrphans && !queuedBeforeFirstController && !preserveUndispatchedQueue {
 		s.settleOrphanedWork(ctx, cfg.SessionID, conversation.ID, resumingActiveBranch && !freshReplacement)
-	} else if switchKeepsQueue {
+	} else if switchKeepsQueue || (settlesOrphans && waking) {
 		// The queued messages go on to the new agent, but the approvals and
 		// questions the old one left cannot be answered there. A forced switch
-		// reports them as failed, so they must not stay open.
+		// reports them as failed, so they must not stay open. An account move
+		// starts its agent as a wake does, and can leave some open too.
 		s.failOrphanedRequests(ctx, cfg.SessionID, conversation.ID, s.now())
+	}
+	if settlesOrphans {
+		s.finishLostTurnlessText(ctx, cfg.SessionID, conversation.ID)
 	}
 	// A live reconnect restores neither settled-turn notices nor open compactions.
 	s.settleStrandedActivities(ctx, cfg.SessionID, conversation.ID)
@@ -1576,6 +1579,10 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	controller.telemetry = &s.telemetry
 	controller.onUsageLimitResetMissing = s.backfillUsageLimitReset
 	controller.onTurnFinished = s.notifyTurnFinished
+	if owner.Kind != domain.ConversationOwnerReview {
+		controller.userFirst = s.userFirstCheck(ctx, cfg)
+		controller.userHold = userHoldLimit
+	}
 	// A live host kept the options it was launched with.
 	controller.nativeSuggestions = nativeSuggestions && !liveReconnect
 	if owner.Kind != domain.ConversationOwnerReview {
@@ -1598,6 +1605,10 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 			return nil, errors.Errorf("settle uncertain queued batch: %w", err)
 		}
 		providerTurnID := controller.restoreLiveTurnOwnership(liveRows.Turns)
+		controller.restoreAskQuestions(ctx, liveRows)
+		if providerTurnID == "" && owner.Kind == domain.ConversationOwnerSession {
+			s.adoptTurnlessWork(ctx, controller, liveRows)
+		}
 		if activator, ok := conv.(ports.ChatLiveReconnectActivator); ok {
 			if err := activator.ActivateLiveReconnect(ctx, providerTurnID); err != nil {
 				_ = cleanupUnpublishedConversation(conv, false)
@@ -2023,7 +2034,7 @@ func (s *Service) Send(
 	}
 	orchestratorNote, heard := s.heardUser(ctx, record, msg)
 	var reports reportsvc.PreparedBatch
-	if s.reports != nil && msg.Origin != domain.MessageOriginAutomation {
+	if s.reports != nil && msg.Origin != domain.MessageOriginAutomation && !s.steersIntoRunningTurn(ctx, id) {
 		var err error
 		reports, err = s.reports.PreparePiggyback(ctx, id)
 		if err != nil {
@@ -2078,7 +2089,7 @@ func (s *Service) Send(
 		}
 		return turn, err
 	}
-	heard(turn.ID != "")
+	heard(turn.ID)
 	if s.reports != nil {
 		if turn.ID == "" {
 			// A retried client message did not record the newly claimed reports.
@@ -2087,6 +2098,9 @@ func (s *Service) Send(
 		}
 		if err := s.reports.AcceptPiggyback(ctx, reports, turn.ID); err != nil {
 			return domain.ConversationTurn{}, errors.Errorf("acknowledge worker reports: %w", err)
+		}
+		if msg.Origin != domain.MessageOriginAutomation {
+			s.sendStoppedReports(ctx, id, turn)
 		}
 	}
 	return turn, nil
@@ -2378,6 +2392,9 @@ func (s *Service) ResolveInput(
 		return err
 	}
 	turn, err := s.Send(ctx, id, asMessage.UserMessage(requestID))
+	if err == nil {
+		turn = controller.steerQueuedAnswer(ctx, turn)
+	}
 	return controller.finishInputSend(ctx, requestID, response, asMessage, turn, err)
 }
 
@@ -2393,6 +2410,9 @@ func (s *Service) ResolveInputForOwner(ctx context.Context, owner domain.Convers
 		return err
 	}
 	turn, err := s.SendForOwner(ctx, owner, asMessage.UserMessage(requestID))
+	if err == nil {
+		turn = controller.steerQueuedAnswer(ctx, turn)
+	}
 	return controller.finishInputSend(ctx, requestID, response, asMessage, turn, err)
 }
 
@@ -2663,6 +2683,9 @@ func (s *Service) StopForOwner(ctx context.Context, owner domain.ConversationOwn
 		s.mu.Lock()
 		delete(s.startConfigs, owner)
 		s.mu.Unlock()
+		if owner.Kind == domain.ConversationOwnerReview {
+			s.stopDetachedReviewer(ctx, owner)
+		}
 		return nil
 	}
 	if err != nil {
@@ -2717,6 +2740,13 @@ func (s *Service) TerminateAll(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
+// How long StopAll may read what providers already sent: for one chat, and for
+// all of them together. Chats after that close at once.
+const (
+	stopDrainPerChat = 500 * time.Millisecond
+	stopDrainTotal   = 2 * time.Second
+)
+
 // StopAll detaches every controller for daemon replacement.
 func (s *Service) StopAll(ctx context.Context) {
 	// A note sent now would be closed with the rest; it waits for the next start.
@@ -2739,6 +2769,8 @@ func (s *Service) StopAll(ctx context.Context) {
 		return strings.Compare(string(a.owner.Kind)+":"+a.owner.ID, string(b.owner.Kind)+":"+b.owner.ID)
 	})
 
+	drainCtx, stopDraining := context.WithTimeout(ctx, stopDrainTotal)
+	defer stopDraining()
 	for _, target := range targets {
 		gate := s.controllerGate(target.owner)
 		// Take an uncontended gate immediately so an expired shared shutdown
@@ -2757,9 +2789,11 @@ func (s *Service) StopAll(ctx context.Context) {
 			gate.unlock()
 			continue
 		}
-		if err := target.controller.Close(ctx); err != nil {
+		chatDrainCtx, stopChatDraining := context.WithTimeout(drainCtx, stopDrainPerChat)
+		if err := target.controller.closeDrained(ctx, chatDrainCtx); err != nil {
 			s.log.Error("failed to close chat controller", "session", target.id, "error", err)
 		}
+		stopChatDraining()
 		select {
 		case <-target.controller.stopped:
 			s.mu.Lock()
@@ -4246,9 +4280,16 @@ func (s *Service) relayChatTurn(
 		Text: text, ClientMessageID: clientMessageID, ExpectedOwnerID: options.ExpectedOwnerID,
 		SenderSessionID: options.SenderSessionID, InteractionAt: options.InteractionAt,
 		SenderDisplayName: options.SenderName,
+		SenderHost:        options.SenderHost,
 		Origin:            domain.MessageOriginAutomation, AuthoredByUser: options.AuthoredByUser,
-		Parked: ports.ParkedFromContext(ctx),
+		Parked: ports.ParkedFromContext(ctx), KeepsHeldMessages: ports.HeldMessagesKeptFromContext(ctx),
 	})
+	if options.SourceDeliveryContentJSON != "" {
+		if err := json.Unmarshal([]byte(options.SourceDeliveryContentJSON), &msg.Content); err != nil {
+			return domain.ConversationTurn{}, errors.Errorf("read moved message attachments: %w", err)
+		}
+	}
+
 	// A relay never wakes a sleeping session inline: it queues and wakes in the
 	// background, as a user's send does. Waking here would hold the caller
 	// through the provider start, and a caller holding the session's input
@@ -4280,6 +4321,9 @@ func (s *Service) relayChatTurn(
 			continue
 		}
 		if record.HibernatedAt != nil {
+			if err := s.refuseIfHeldAsleep(ctx, id, msg); err != nil {
+				return domain.ConversationTurn{}, err
+			}
 			turn, err := s.queueWithoutController(ctx, record, msg, false, false)
 			if err == nil {
 				if turn.ID == "" {

@@ -260,6 +260,8 @@ export function FleetCanvas({
 	};
 	const revealCard = (key: string) => {
 		closedOverKey.current = undefined;
+		// The keyboard, held elsewhere for now, returns to the card just shown.
+		setFocusedKey(key);
 		setPendingCard({ key, focus: false });
 	};
 	const focusFramedIfHidden = (returnTo?: HTMLElement) => {

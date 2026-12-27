@@ -11,6 +11,9 @@ import { act, fireEvent, render as rtlRender, renderHook, screen, waitFor, withi
 import userEvent from "@testing-library/user-event";
 import { activatePRTab, deactivatePRTab, openPRTab, resetPRTabs } from "../lib/pr-tabs";
 import { panelTabId } from "../lib/dock-panels";
+import { dockMoverFor } from "../lib/tab-dock";
+import { requestSessionSearchReveal, resetSessionSearchReveals } from "../lib/session-search-reveal";
+import { sendReferenceToChat, subscribeChatComposerReferences } from "../lib/chat-context-bus";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionView } from "./SessionView";
 import { aoBridge } from "../lib/bridge";
@@ -145,6 +148,8 @@ vi.mock("@tanstack/react-router", () => ({
 		if (typeof options.enableBeforeUnload === "function") routeBlockerState.files = options as NonNullable<typeof routeBlockerState.files>;
 		else routeBlockerState.options = options as NonNullable<typeof routeBlockerState.options>;
 	},
+	// No router here: the view reads as not routed, so it takes no session panes.
+	useRouterState: ({ select }: { select: (state: { matches: { params: object }[] }) => unknown }) => select({ matches: [] }),
 }));
 
 vi.mock("../lib/platform", () => ({
@@ -299,6 +304,7 @@ vi.mock("../lib/api-client", () => ({
 		// The move banner reads the agent's ask to move, and a chat reads its swarm;
 		// the queued answers are for the reviews.
 		GET: vi.fn((path: string, ...args: unknown[]) => {
+			if (path.endsWith("/move")) return Promise.resolve({ error: { code: "NO_MOVE" } });
 			if (path.endsWith("/move-request")) return Promise.resolve({ error: { code: "NO_MOVE_REQUEST" } });
 			if (path === "/api/v1/terminal-shells") return Promise.resolve({ data: { shells: [] }, error: undefined });
 			if (path === "/api/v1/agents/readiness") return Promise.resolve({ data: { agents: [] }, error: undefined });
@@ -828,6 +834,14 @@ vi.mock("./CloudSessionNotificationReader", () => ({
 		<span data-conversation-shown={conversationShown ? "true" : "false"} data-testid="cloud-notification-reader" />
 	),
 }));
+// What the session view tells the local notification reader, on every render its effect sees.
+const readerShown = vi.hoisted(() => [] as boolean[]);
+vi.mock("./SessionNotificationReader", () => ({
+	SessionNotificationReader: ({ conversationShown = true }: { conversationShown?: boolean }) => {
+		useEffect(() => void readerShown.push(conversationShown), [conversationShown]);
+		return null;
+	},
+}));
 const { browserDestroy, browserOpenLink, browserViewOptions, browserViewState } = vi.hoisted(() => ({
 	browserDestroy: vi.fn(),
 	browserOpenLink: vi.fn(async (_url: string) => undefined),
@@ -894,6 +908,8 @@ vi.mock("./DeviceRevealWatcher", () => ({
 		return null;
 	},
 }));
+vi.mock("./ArtifactFileView", () => ({ ArtifactFileView: () => null }));
+vi.mock("../hooks/useArtifactFileChanges", () => ({ useArtifactFileChanges: () => undefined }));
 vi.mock("./SessionInspector", async () => {
 	const { createContext, useContext } = await import("react");
 	const { AppLink } = await import("./AppLink");
@@ -910,6 +926,7 @@ vi.mock("./SessionInspector", async () => {
 		onOpenFiles,
 		onOpenReviewFile,
 		onOpenReviewerChat,
+		onOpenReviewerTerminal,
 		onToggleBrowserPopOut,
 		onViewChange,
 		onViewPRThreadInDiff,
@@ -922,10 +939,11 @@ vi.mock("./SessionInspector", async () => {
 		filesView?: ReactNode;
 		isInspectorVisible?: boolean;
 		onArtifactRequestConsumed?: (key: number) => void;
-		onOpenArtifact?: (target: { feedback?: boolean; path: string }) => void;
+		onOpenArtifact?: (target: { feedback?: boolean; fullscreen?: boolean; path: string }) => void;
 		onOpenFiles?: () => void;
 		onOpenReviewFile?: (target: { line?: number; path: string }) => void;
 		onOpenReviewerChat?: (reviewId: string) => void;
+		onOpenReviewerTerminal?: (target: { handleId: string; harness: string }) => void;
 		onToggleBrowserPopOut?: (next: boolean) => void;
 		onViewChange?: (view: InspectorView) => void;
 		onViewPRThreadInDiff?: (target: { line?: number; path: string; threadId?: string; source?: import("../hooks/useSessionWorkspaceFiles").FilesSource }) => void;
@@ -962,6 +980,9 @@ vi.mock("./SessionInspector", async () => {
 				<button type="button" onClick={() => onOpenArtifact?.({ feedback: true, path: "report.html" })}>
 					open artifact feedback
 				</button>
+				<button type="button" onClick={() => onOpenArtifact?.({ fullscreen: true, path: "report.md" })}>
+					open artifact full screen
+				</button>
 				<button type="button" onClick={() => onViewPRThreadInDiff?.({ path: "src/menu.tsx", line: 12, threadId: "t-1", source: { kind: "snapshot", view: { prNumber: 7, sourceUrl: "https://github.com/acme/app/pull/7" }, label: "PR #7" } })}>
 					view pr thread in diff
 				</button>
@@ -973,6 +994,9 @@ vi.mock("./SessionInspector", async () => {
 				</button>
 				<button type="button" onClick={() => onOpenReviewerChat?.("review-1")}>
 					open reviewer chat
+				</button>
+				<button type="button" onClick={() => onOpenReviewerTerminal?.({ handleId: "review-handle", harness: "codex" })}>
+					open reviewer terminal
 				</button>
 				<button type="button" onClick={onWorkerMessageSent}>
 					send review feedback
@@ -1004,7 +1028,7 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 	cloudSessionsQueryKey: ["cloud-sessions"],
 	useRemoteSessionProject: () => undefined,
 	useRemoteHostWorkspacesQuery: () => ({ data: undefined }),
-	useRemoteWorkspaces: () => ({ data: [] }),
+	useRemoteWorkspaces: () => ({ data: [], failedHostIds: [] }),
 	workspaceQueryKey: ["workspaces"],
 	workspaceQueryOptions: { queryKey: ["workspaces"], queryFn: async () => workspaceQueryState.data ?? [] },
 	useWorkspaceQuery: () => ({
@@ -1340,6 +1364,19 @@ describe("SessionView", () => {
 		}
 	});
 
+	it("docks no sidebar tab beside the chat while the panel fills a narrow window", () => {
+		const width = window.innerWidth;
+		render(<SessionView sessionId="sess-1" />);
+		try {
+			expect(dockMoverFor("reviews", "sidebar")).toBeDefined();
+			window.innerWidth = 390;
+			expect(dockMoverFor("reviews", "sidebar")).toBeUndefined();
+			expect(dockMoverFor("pr:https://github.com/acme/app/pull/7", "sidebar")).toBeUndefined();
+		} finally {
+			window.innerWidth = width;
+		}
+	});
+
 	it("keeps the tab of a PR the summary found before the session's facts did", async () => {
 		const url = "https://github.com/acme/app/pull/9";
 		const defaultGet = reviewGetMock.getMockImplementation()!;
@@ -1623,6 +1660,124 @@ describe("SessionView", () => {
 		fireEvent.click(screen.getByRole("button", { name: "open reviewer chat" }));
 		expect(screen.getByTestId("reviewer-chat-surface")).toBeInTheDocument();
 		expect(shown()).toBe("false");
+	});
+
+	// Under 768 px the open side panel lies over the whole chat (SessionInspectorRail).
+	it("counts the chat under a filled side panel as neither read nor watched", async () => {
+		const width = window.innerWidth;
+		const attended = vi.spyOn(aoBridge.attention, "get").mockResolvedValue(true);
+		const session = workspaces[0].sessions.find((candidate) => candidate.id === "sess-1")!;
+		Object.assign(session, { unread: true, replyAt: "2026-06-10T00:00:00Z" });
+		useUiStore.setState({ developerMode: true, notificationsRevamp: true });
+		chatViewPostMock.mockReset().mockResolvedValue({ error: undefined });
+		const markedRead = () => chatViewPostMock.mock.calls.filter(([path]) => path === "/api/v1/sessions/{sessionId}/read").length;
+		const watched = () => useUiStore.getState().visibleTerminalKindBySession["sess-1"];
+		readerShown.length = 0;
+		window.innerWidth = 390;
+		try {
+			render(<SessionView sessionId="sess-1" />);
+			await act(async () => {});
+			expect(readerShown).toEqual([false]);
+			expect(watched()).toBeUndefined();
+			expect(markedRead()).toBe(0);
+
+			act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
+			expect(readerShown.at(-1)).toBe(true);
+			expect(watched()).toBe("worker");
+			await waitFor(() => expect(markedRead()).toBe(1));
+		} finally {
+			window.innerWidth = width;
+			attended.mockRestore();
+			delete session.unread;
+			delete session.replyAt;
+		}
+	});
+
+	it("tells the cloud notification reader the chat is covered under a filled side panel", async () => {
+		const width = window.innerWidth;
+		const cloudSession: WorkspaceSession = { ...workerSession("sess-1"), workspaceId: "cloud-project", mode: "chat", cloud: { orgId: "cloud-org" } };
+		workspaceQueryState.data = [
+			...workspaces,
+			{ id: "cloud-project", name: "Cloud project", kind: "cloud", path: "", sessions: [cloudSession] },
+		];
+		window.innerWidth = 390;
+		try {
+			render(<SessionView cloudOrgId="cloud-org" projectId="cloud-project" sessionId="sess-1" />);
+			await act(async () => {});
+			const shown = () => screen.getByTestId("cloud-notification-reader").getAttribute("data-conversation-shown");
+			expect(shown()).toBe("false");
+			act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
+			expect(shown()).toBe("true");
+		} finally {
+			window.innerWidth = width;
+		}
+	});
+
+	// Each of these puts something where the chat is, which a narrow window's open side panel lies over.
+	const shownInTheChatsPlace: [string, () => unknown][] = [
+		["a reviewer terminal opened from the panel", () => fireEvent.click(screen.getByRole("button", { name: "open reviewer terminal" }))],
+		["a reviewer chat opened from the panel", () => fireEvent.click(screen.getByRole("button", { name: "open reviewer chat" }))],
+		["a message sent to a worker", () => fireEvent.click(screen.getByRole("button", { name: "send review feedback" }))],
+		["a jump to a message from search", () => act(() => useUiStore.getState().requestChatMessageFocus("sess-1", "m1", "flaky login"))],
+		["Ask in chat from a file tab", () => act(() => {
+			const detach = subscribeChatComposerReferences("sess-1", () => true);
+			sendReferenceToChat("sess-1", {} as ChatFileReference);
+			detach();
+		})],
+		["a jump to a chat row", () => act(() => requestSessionSearchReveal("sess-1", { messageId: "m1", text: "flaky login" }))],
+		["a file opened in full", () => {
+			fireEvent.click(screen.getByRole("button", { name: "view review file" }));
+			// The panel's file is looked up in the workspace before it opens.
+			return screen.findByTestId("session-file-workspace");
+		}],
+	];
+	const forgetJumps = () => {
+		act(() => useUiStore.setState({ chatMessageFocusRequest: null }));
+		resetSessionSearchReveals();
+	};
+
+	it.each(shownInTheChatsPlace)("closes the panel filling a narrow window for %s", async (_, show) => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		workerSession("sess-1").mode = "chat";
+		try {
+			render(<SessionView sessionId="sess-1" />);
+			await act(async () => {});
+			expect(inspectorOpen("sess-1")).toBe(true);
+			await show();
+			expect(inspectorOpen("sess-1")).toBe(false);
+		} finally {
+			window.innerWidth = width;
+			forgetJumps();
+		}
+	});
+
+	it("closes the panel filling a narrow window for a jump to a chat row made before the session opened", async () => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		requestSessionSearchReveal("sess-1", { messageId: "m1", text: "flaky login" });
+		try {
+			render(<SessionView sessionId="sess-1" />);
+			await act(async () => {});
+			expect(inspectorOpen("sess-1")).toBe(false);
+		} finally {
+			window.innerWidth = width;
+			forgetJumps();
+		}
+	});
+
+	it("leaves the panel open beside the chat on a wide window", async () => {
+		workerSession("sess-1").mode = "chat";
+		try {
+			render(<SessionView sessionId="sess-1" />);
+			await act(async () => {});
+			for (const [name, show] of shownInTheChatsPlace) {
+				await show();
+				expect(inspectorOpen("sess-1"), name).toBe(true);
+			}
+		} finally {
+			forgetJumps();
+		}
 	});
 
 	// A Cloud thread opens on the PR's diff in the centre: Cloud's Files view takes no thread request.
@@ -5958,14 +6113,7 @@ describe("SessionView", () => {
 		expect(chatSurfaceRenders).toHaveLength(rendersBeforeToggle);
 	});
 
-	it("keeps the device watcher off without Developer mode", () => {
-		useUiStore.setState({ developerMode: false });
-		render(<SessionView sessionId="sess-1" />);
-		expect(deviceRevealWatcherProps.current).toMatchObject({ enabled: false });
-	});
-
 	it("opens the Device tab when the device watcher reveals a device", () => {
-		useUiStore.setState({ developerMode: true });
 		act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
 		render(<SessionView sessionId="sess-1" />);
 		expect(deviceRevealWatcherProps.current).toMatchObject({ enabled: true, sessionId: "sess-1", terminated: false });
@@ -5978,7 +6126,6 @@ describe("SessionView", () => {
 	});
 
 	it("dismisses maximized Files when an agent's device reveals the Device tab", () => {
-		useUiStore.setState({ developerMode: true });
 		render(<SessionView sessionId="sess-1" />);
 		fireEvent.click(screen.getByRole("button", { name: "open files" }));
 		fireEvent.click(within(screen.getByTestId("panel-inspector")).getByRole("button", { name: "files rail" }));
@@ -5993,7 +6140,6 @@ describe("SessionView", () => {
 	it("keeps the device watcher off for cloud sessions", () => {
 		const worker = workspaces.flatMap((workspace) => workspace.sessions).find((candidate) => candidate.id === "sess-1")!;
 		(worker as { cloud?: unknown }).cloud = { orgId: "cloud-org" };
-		useUiStore.setState({ developerMode: true });
 		render(<SessionView sessionId="sess-1" />);
 		expect(deviceRevealWatcherProps.current).toMatchObject({ enabled: false });
 	});
@@ -6959,6 +7105,30 @@ describe("SessionView", () => {
 			act(() => useUiStore.getState().setInspectorView("sess-1", "files"));
 			act(() => useUiStore.getState().setInspectorView("sess-1", "artifacts"));
 			expect(useUiStore.getState().inspectorSessions["sess-1"]?.artifactsUnseen).toBe(false);
+		} finally {
+			delete worker.artifactFiles;
+		}
+	});
+
+	it("leaves the panel as it was when an artifact is registered behind a full screen one", () => {
+		const worker = workerSession("sess-1");
+		worker.artifactFiles = [{ id: "a1", kind: "markdown", name: "report.md", path: "report.md", size: 10, updatedAt: "2026-06-10T00:00:00Z", registered: true }];
+		try {
+			const view = render(<SessionView sessionId="sess-1" />);
+			act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
+			const before = useUiStore.getState().inspectorSessions["sess-1"]?.view;
+			fireEvent.click(screen.getByRole("button", { name: "open artifact full screen", hidden: true }));
+			expect(screen.getByRole("dialog", { name: "report.md" })).toBeInTheDocument();
+			worker.artifactFiles = [
+				...worker.artifactFiles,
+				{ id: "a2", kind: "file", name: "new.csv", path: "new.csv", size: 10, updatedAt: "2026-06-11T00:00:00Z", registered: true },
+			];
+			view.rerender(<SessionView sessionId="sess-1" />);
+			expect(useUiStore.getState().inspectorSessions["sess-1"]?.artifactsUnseen).toBe(true);
+			fireEvent.click(screen.getByRole("button", { name: "Close" }));
+			expect(screen.queryByRole("dialog", { name: "report.md" })).not.toBeInTheDocument();
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(useUiStore.getState().inspectorSessions["sess-1"]?.view).toBe(before);
 		} finally {
 			delete worker.artifactFiles;
 		}

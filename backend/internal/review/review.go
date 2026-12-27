@@ -901,7 +901,15 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 				return TriggerResult{}, rollbackReplacement(err)
 			}
 		}
-		if err := e.setReviewerInterfaceMode(ctx, reviewRow.ID, selectedMode, now); err != nil {
+		if selectedMode == domain.ReviewerInterfaceChat && reviewRow.InterfaceMode == selectedMode {
+			// The Chat may still be live, and the store refuses what it reports once its generation
+			// is blanked. An upsert without one keeps the stored generation.
+			relaunched := reviewRow
+			relaunched.ReviewerHandleID, relaunched.ControllerError, relaunched.ControllerGeneration = "", "", ""
+			if err := e.store.UpsertReview(ctx, relaunched); err != nil {
+				return TriggerResult{}, rollbackReplacement(err)
+			}
+		} else if err := e.setReviewerInterfaceMode(ctx, reviewRow.ID, selectedMode, now); err != nil {
 			return TriggerResult{}, rollbackReplacement(err)
 		}
 		projectEnv, err := e.projectEnv(ctx, worker.ProjectID)
@@ -1315,10 +1323,12 @@ func HasRunningRun(runs []domain.ReviewRun, harness domain.ReviewerHarness) bool
 
 func (e *Engine) destroyOtherReviewerHandles(ctx stdctx.Context, workerID domain.SessionID, selected domain.ReviewerHarness, reviews []domain.Review) error {
 	for _, review := range reviews {
-		if review.Harness == selected || review.ReviewerHandleID == "" {
+		// A Chat reviewer that could not be restored has no stored handle.
+		handle := reviewerProbeHandle(review)
+		if review.Harness == selected || handle == "" || (review.IsArchived && review.ReviewerHandleID == "") {
 			continue
 		}
-		if err := e.launcher.Destroy(ctx, review.ReviewerHandleID); err != nil {
+		if err := e.launcher.Destroy(ctx, handle); err != nil {
 			return err
 		}
 		if err := e.store.ClearReviewerHandleByHarness(ctx, workerID, review.Harness); err != nil {
@@ -1338,7 +1348,7 @@ func (e *Engine) destroyOtherReviewerHandles(ctx stdctx.Context, workerID domain
 func (e *Engine) destroyIdleOtherReviewerHandles(ctx stdctx.Context, workerID domain.SessionID, selected domain.ReviewerHarness, reviews []domain.Review, runs []domain.ReviewRun) error {
 	idle := make([]domain.Review, 0, len(reviews))
 	for _, review := range reviews {
-		if review.Harness != selected && !reviewRunsContainRunningForReview(runs, review) {
+		if review.Harness != selected && review.ReviewerHandleID != "" && !reviewRunsContainRunningForReview(runs, review) {
 			idle = append(idle, review)
 		}
 	}
@@ -1359,8 +1369,8 @@ func (e *Engine) resetReviewerRuntimeLocked(ctx stdctx.Context, workerID domain.
 	if err != nil || !ok {
 		return err
 	}
-	if review.ReviewerHandleID != "" {
-		if err := e.launcher.Destroy(ctx, review.ReviewerHandleID); err != nil {
+	if handle := reviewerProbeHandle(review); handle != "" {
+		if err := e.launcher.Destroy(ctx, handle); err != nil {
 			return err
 		}
 		if err := e.store.ClearReviewerHandleByHarness(ctx, workerID, harness); err != nil {
@@ -1695,10 +1705,12 @@ func (e *Engine) TeardownReviewerTerminal(ctx stdctx.Context, workerID domain.Se
 		return err
 	}
 	for _, review := range reviews {
-		if review.ReviewerHandleID == "" {
+		// A Chat reviewer that could not be restored has no stored handle.
+		handle := reviewerProbeHandle(review)
+		if handle == "" {
 			continue
 		}
-		if err := e.launcher.Destroy(ctx, review.ReviewerHandleID); err != nil {
+		if err := e.launcher.Destroy(ctx, handle); err != nil {
 			return err
 		}
 	}
@@ -2058,6 +2070,12 @@ func (e *Engine) Cancel(ctx stdctx.Context, workerID domain.SessionID) (CancelRe
 	if workerID == "" {
 		return CancelResult{}, errors.Errorf("%w: worker session id is required", ErrInvalid)
 	}
+	// While the daemon starts, both this wait and the one for a reviewer's stop
+	// leave time to end the pass as failed. Say first that it is cancelled.
+	running, err := e.markCancellingBeforeBoot(ctx, workerID)
+	if err != nil {
+		return CancelResult{}, err
+	}
 	if err := e.waitForChatRecovery(ctx); err != nil {
 		return CancelResult{}, err
 	}
@@ -2076,7 +2094,6 @@ func (e *Engine) Cancel(ctx stdctx.Context, workerID domain.SessionID) (CancelRe
 	if err != nil {
 		return CancelResult{}, err
 	}
-	running := make([]domain.ReviewRun, 0, len(active))
 	for _, run := range active {
 		if reviewRunInFlight(run.Status) {
 			running = append(running, run)
@@ -2123,6 +2140,15 @@ func (e *Engine) Cancel(ctx stdctx.Context, workerID domain.SessionID) (CancelRe
 	if len(reviewers) > 0 {
 		primaryHandle = reviewers[0].ReviewerHandleID
 	}
+	asked := make(map[string]bool, len(running))
+	for _, run := range running {
+		if (run.Status == domain.ReviewRunRunning || run.Status == domain.ReviewRunCancelling) && e.fromPreviousDaemon(run) && !asked[run.ReviewID] {
+			asked[run.ReviewID] = true
+			if err := e.stopUnrestoredReviewer(ctx, workerID, run.ReviewID); err != nil {
+				return CancelResult{}, err
+			}
+		}
+	}
 	for _, run := range running {
 		review, hasReviewer := interrupted[run.Harness]
 		if run.Harness == "" && len(reviewers) > 0 {
@@ -2140,7 +2166,7 @@ func (e *Engine) Cancel(ctx stdctx.Context, workerID domain.SessionID) (CancelRe
 		if err != nil {
 			return CancelResult{}, err
 		}
-		if moved && e.cancelConfirmed(ctx, review) {
+		if (moved || run.Status == domain.ReviewRunCancelling) && e.cancelConfirmed(ctx, review) {
 			if _, err := e.transitionRun(ctx, run, []domain.ReviewRunStatus{domain.ReviewRunCancelling}, domain.ReviewRunCancelled, domain.ReviewRunPatch{EndedAt: &now}); err != nil {
 				return CancelResult{}, err
 			}
@@ -2165,6 +2191,77 @@ func (e *Engine) Cancel(ctx stdctx.Context, workerID domain.SessionID) (CancelRe
 		return CancelResult{}, err
 	}
 	return CancelResult{ReviewerHandleID: primaryHandle, Reviews: Plan(prs, runs), CancelledRuns: cancelled}, nil
+}
+
+// markCancellingBeforeBoot moves the Chat passes a previous daemon left to
+// cancelling and returns them. Until the boot pass has settled them, it and the
+// recovery of their reviewers may fail a pass that still counts as running; one
+// that is cancelling can only end cancelled.
+func (e *Engine) markCancellingBeforeBoot(ctx stdctx.Context, workerID domain.SessionID) ([]domain.ReviewRun, error) {
+	if !e.bootReserved(workerID) {
+		return nil, nil
+	}
+	active, err := e.store.ListActiveReviewRunsBySession(ctx, workerID)
+	if err != nil || len(active) == 0 {
+		return nil, err
+	}
+	reviews, err := e.store.ListReviewsBySession(ctx, workerID)
+	if err != nil {
+		return nil, err
+	}
+	lookup := newReviewLookup(reviews)
+	now := e.clock()
+	var marked []domain.ReviewRun
+	for _, run := range active {
+		review, ok := lookup.find(run)
+		if !ok || review.InterfaceMode != domain.ReviewerInterfaceChat || !e.fromPreviousDaemon(run) || !reviewRunInFlight(run.Status) {
+			continue
+		}
+		moved, err := e.transitionRun(ctx, run, inFlightRunStatuses, domain.ReviewRunCancelling, domain.ReviewRunPatch{CancelledBy: domain.ReviewCancelledByUser, CancelRequestedAt: &now})
+		if err != nil {
+			return nil, err
+		}
+		if moved {
+			run.Status = domain.ReviewRunCancelling
+			marked = append(marked, run)
+		}
+	}
+	return marked, nil
+}
+
+// stopUnrestoredReviewer stops a Chat reviewer that a restart could not
+// reconnect. It has no stored handle, and no connection that could interrupt its
+// turn. A reviewer that is connected, or being started, is left alone. Only the
+// stop waits for the worker's lock: any other cancel must not.
+func (e *Engine) stopUnrestoredReviewer(ctx stdctx.Context, workerID domain.SessionID, reviewID string) error {
+	if _, ok, err := e.unrestoredReviewer(ctx, workerID, reviewID); err != nil || !ok {
+		return err
+	}
+	unlock := e.lockWorker(workerID)
+	defer unlock()
+	review, ok, err := e.unrestoredReviewer(ctx, workerID, reviewID)
+	if err != nil || !ok {
+		return err
+	}
+	handle := reviewerProbeHandle(review)
+	if alive, err := e.launcher.Alive(ctx, handle, review.ReviewerLaunchID); err != nil || alive {
+		return err
+	}
+	return e.launcher.Destroy(ctx, handle)
+}
+
+// unrestoredReviewer finds the review if its reviewer is a Chat without a stored handle.
+func (e *Engine) unrestoredReviewer(ctx stdctx.Context, workerID domain.SessionID, reviewID string) (domain.Review, bool, error) {
+	reviews, err := e.store.ListReviewsBySession(ctx, workerID)
+	if err != nil {
+		return domain.Review{}, false, err
+	}
+	for _, review := range reviews {
+		if review.ID == reviewID {
+			return review, review.InterfaceMode == domain.ReviewerInterfaceChat && review.ReviewerHandleID == "", nil
+		}
+	}
+	return domain.Review{}, false, nil
 }
 
 // cancelConfirmed reports whether an interrupted reviewer has already
@@ -2288,8 +2385,8 @@ func (e *Engine) terminateReviewer(ctx stdctx.Context, workerID domain.SessionID
 			if err := e.stopReviewChatWork(ctx, review); err != nil {
 				return TerminateResult{}, err
 			}
-		} else if review.ReviewerHandleID != "" {
-			if err := e.launcher.Destroy(ctx, review.ReviewerHandleID); err != nil {
+		} else if handle := reviewerProbeHandle(review); handle != "" {
+			if err := e.launcher.Destroy(ctx, handle); err != nil {
 				return TerminateResult{}, err
 			}
 		}

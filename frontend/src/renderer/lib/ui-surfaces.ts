@@ -51,6 +51,7 @@ export const UI_SURFACES = [
 	"settings_mobile",
 	"settings_shortcuts",
 	"settings_diagnostics",
+	"settings_storage",
 	"settings_updates",
 	"settings_help",
 	"settings_project",
@@ -106,6 +107,8 @@ export function settingsSurface(section: string): UiSurface {
 			return "settings_shortcuts";
 		case "diagnostics":
 			return "settings_diagnostics";
+		case "storage":
+			return "settings_storage";
 		case "updates":
 			return "settings_updates";
 		case "help":

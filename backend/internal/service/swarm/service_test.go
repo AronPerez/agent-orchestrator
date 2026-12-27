@@ -108,11 +108,13 @@ type world struct {
 	convs  map[domain.SessionID]string
 	// attaching are the chats a new daemon has not attached to again.
 	attaching map[domain.SessionID]bool
+	// lost are the requests no chat can take an answer to any more.
+	lost map[string]bool
 }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{t: t, ctx: context.Background(), clock: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC), convs: map[domain.SessionID]string{}, attaching: map[domain.SessionID]bool{}}
+	w := &world{t: t, ctx: context.Background(), clock: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC), convs: map[domain.SessionID]string{}, attaching: map[domain.SessionID]bool{}, lost: map[string]bool{}}
 	w.store = facts{Store: sqlitetest.MustOpen(t), prs: map[domain.SessionID][]domain.PullRequest{}, usage: map[domain.SessionID][]domain.UsageModelAggregate{},
 		tasks: map[string][]domain.BacklogTask{}, terminal: map[domain.SessionID]bool{}, subagents: map[domain.SessionID]int64{}}
 	w.reader = &reader{goals: map[domain.SessionID]domain.TaskStatus{}, workers: map[domain.SessionID]domain.TaskStatus{}, gone: map[domain.SessionID]bool{}, fail: map[domain.SessionID]error{}}
@@ -126,7 +128,8 @@ func newWorld(t *testing.T) *world {
 // restart replaces the service, as a new daemon on the same database would.
 func (w *world) restart() {
 	w.svc = swarm.New(swarm.Deps{Store: w.store, Reader: w.reader, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler),
-		Attaching: func(rec domain.SessionRecord) bool { return w.attaching[rec.ID] }})
+		Attaching: func(rec domain.SessionRecord) bool { return w.attaching[rec.ID] },
+		CanAnswer: func(_ domain.SessionID, requestID string) bool { return !w.lost[requestID] }})
 }
 
 func (w *world) must(err error) {
@@ -1087,6 +1090,13 @@ func TestARetryOfAWorkerTheRecordDoesNotListYetReopensIt(t *testing.T) {
 			w.run("report-again")
 			w.spawned(boss, "report-again", late)
 			w.settle("report-again", domain.TurnStateCompleted)
+		}},
+		{name: "started with no turn running after the goal's", start: func(w *world, boss, _, late domain.SessionID) {
+			item := "ao-action:session.spawned:" + string(late)
+			w.must(w.store.UpsertActivity(w.ctx, w.convs[boss], "", domain.ConversationActivity{
+				ID: item, ProviderItemID: item, Kind: domain.ActivityKindAOAction, Status: domain.ActivityStatusCompleted,
+				Summary: "Spawned an agent", Detail: []byte(`{"action":"session.spawned","originTurnId":"goal","targetSessionId":"` + string(late) + `"}`),
+			}, w.tick()))
 		}},
 		{name: "queued by the goal", start: func(w *world, _, _, late domain.SessionID) {
 			w.queued("goal", late)

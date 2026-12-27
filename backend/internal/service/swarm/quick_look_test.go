@@ -3,6 +3,8 @@ package swarm_test
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +49,24 @@ func (w *world) doing(id domain.SessionID, state domain.ActivityState) {
 	rec.Activity = domain.Activity{State: state, LastActivityAt: w.tick()}
 	rec.UpdatedAt = rec.Activity.LastActivityAt
 	w.must(w.store.UpdateSession(w.ctx, rec))
+}
+
+// ask leaves an approval or a question open, as a woken agent does when turn is "".
+func (w *world) ask(id domain.SessionID, turn, request string, kind domain.ActivityKind) {
+	w.t.Helper()
+	if turn != "" {
+		turn = "provider-" + turn
+	}
+	w.must(w.store.UpsertActivity(w.ctx, w.convs[id], turn, domain.ConversationActivity{
+		ID: request, Kind: kind, Status: domain.ActivityStatusPending, Summary: "which?", RequestID: request, Detail: []byte(`{}`),
+	}, w.tick()))
+	w.doing(id, domain.ActivityWaitingInput)
+}
+
+// resolve closes a request as an answer or a skip does.
+func (w *world) resolve(id domain.SessionID, request string) {
+	w.t.Helper()
+	w.must(w.store.ResolveApproval(w.ctx, w.convs[id], request, `{}`, w.tick()))
 }
 
 // sweepToEnd takes both looks a done reading needs to end a swarm.
@@ -222,6 +242,128 @@ func TestAnAgentWorkingWithoutATurnHoldsTheEnd(t *testing.T) {
 	}
 }
 
+// A woken agent can stop at an approval or a question, and a person may take
+// hours to answer it.
+func TestAnOpenRequestHoldsTheEndUntilItIsClosed(t *testing.T) {
+	approval, question := domain.ActivityKindApproval, domain.ActivityKindUserInput
+	for name, tc := range map[string]struct {
+		kind       domain.ActivityKind
+		ofGoalChat bool
+		closed     func(w *world, asker domain.SessionID)
+	}{
+		"a worker's approval, answered": {kind: approval, closed: func(w *world, asker domain.SessionID) {
+			w.resolve(asker, "ask")
+			w.doing(asker, domain.ActivityActive)
+			w.sweepFor(time.Minute, nil)
+			w.stillOpen("at work again after the answer")
+			w.doing(asker, domain.ActivityIdle)
+		}},
+		"a worker's question, skipped": {kind: question, closed: func(w *world, asker domain.SessionID) {
+			w.resolve(asker, "ask")
+			w.doing(asker, domain.ActivityIdle)
+		}},
+		"the orchestrator's question, expired": {kind: question, ofGoalChat: true, closed: func(w *world, asker domain.SessionID) {
+			w.must(w.store.FailPendingInputs(w.ctx, w.convs[asker], w.tick()))
+			w.doing(asker, domain.ActivityIdle)
+		}},
+		"the agent exits": {kind: approval, closed: func(w *world, asker domain.SessionID) { w.doing(asker, domain.ActivityExited) }},
+		"a restart loses the question": {kind: question, closed: func(w *world, _ domain.SessionID) {
+			w.restart()
+			w.lost["ask"] = true
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, boss, builder := openGoal(t)
+			asker := builder
+			if tc.ofGoalChat {
+				asker = boss
+			}
+			w.finish(boss, builder)
+			w.ask(asker, "", "ask", tc.kind)
+			w.sweepFor(10*time.Second, nil)
+			w.stillOpen("waiting for an answer")
+			w.clock = w.clock.Add(3 * time.Hour)
+			w.sweepFor(10*time.Second, nil)
+			w.stillOpen("still waiting hours later")
+
+			tc.closed(w, asker)
+			w.within(6*time.Second, isDone)
+		})
+	}
+}
+
+// An answer that leads to nothing more ends the record when that is noticed, not
+// at the earlier turn's end: the record's feed shows what was asked meanwhile.
+func TestARequestAnsweredWithNoMoreWorkEndsTheSwarmThen(t *testing.T) {
+	w, boss, builder := openGoal(t)
+	w.finish(boss, builder)
+	w.ask(builder, "", "ask", domain.ActivityKindApproval)
+	w.sweepFor(10*time.Second, nil)
+	w.clock = w.clock.Add(time.Hour)
+	w.sweep()
+	w.resolve(builder, "ask")
+	answered := w.clock
+	w.doing(builder, domain.ActivityIdle)
+	w.within(6*time.Second, isDone)
+	if got := w.only(); got.EndedAt.Before(answered) || got.EndedAt.After(w.clock) {
+		t.Fatalf("ended at %s, want between the answer %s and now %s", got.EndedAt, answered, w.clock)
+	}
+}
+
+// What a worker does with the answer is the goal's, with a turn or without one.
+func TestWorkAfterAnAnswerStaysInTheRecord(t *testing.T) {
+	for _, inTurn := range []bool{false, true} {
+		t.Run(fmt.Sprintf("in a turn=%v", inTurn), func(t *testing.T) {
+			w, boss, builder := openGoal(t)
+			w.finish(boss, builder)
+			w.ask(builder, "", "ask", domain.ActivityKindUserInput)
+			w.sweepFor(10*time.Second, nil)
+			w.clock = w.clock.Add(time.Hour)
+			w.sweep()
+
+			w.resolve(builder, "ask")
+			if inTurn {
+				_, err := w.message(builder, "answer", domain.ConversationMessage{})
+				w.must(err)
+				w.run("answer")
+				w.reader.goals[boss] = status("running", "goal", boss, builder)
+				w.reader.workers[builder] = status("running", "answer", builder)
+			}
+			w.doing(builder, domain.ActivityActive)
+			w.sweepFor(10*time.Second, nil)
+			w.stillOpen("at work on the answer")
+			tester := w.spawn("shop", domain.KindWorker, "tester", builder)
+			w.reader.workers[tester] = status("done", "test", tester)
+			w.report(builder, boss, "late", domain.ReportDone, "built it the way you chose")
+
+			if inTurn {
+				w.settle("answer", domain.TurnStateCompleted)
+				w.reader.goals[boss] = status("done", "goal", boss, builder)
+				w.reader.workers[builder] = status("done", "answer", builder)
+			}
+			w.doing(builder, domain.ActivityIdle)
+			w.within(6*time.Second, isDone)
+			if got := w.only(); len(got.Workers) != 2 || got.Workers[1].SessionID != tester {
+				t.Fatalf("workers = %+v, want the one started after the answer too", got.Workers)
+			}
+			if got := lines(w.feed("", 0).Entries); !slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, "the way you chose") }) {
+				t.Fatalf("feed = %q, want what was said after the answer", got)
+			}
+		})
+	}
+}
+
+// A request can close without any watched fact moving.
+func TestARequestThatClosesUnseenHoldsTheEndAMinuteAtMost(t *testing.T) {
+	w, boss, builder := openGoal(t)
+	w.finish(boss, builder)
+	w.ask(builder, "", "ask", domain.ActivityKindUserInput)
+	w.sweepFor(10*time.Second, nil)
+	w.stillOpen("waiting for an answer")
+	w.lost["ask"] = true
+	w.within(time.Minute+6*time.Second, isDone)
+}
+
 // The open swarm's feed shows what is said while its end is held, so the end it
 // then gets must not leave that out. A restart during the hold changes nothing.
 func TestWhatWasSaidWhileTheEndWasHeldStaysInTheFeed(t *testing.T) {
@@ -312,8 +454,26 @@ func TestOneQuietLookAfterAHoldDoesNotEndASwarm(t *testing.T) {
 
 func TestWhatDoesNotHoldTheEnd(t *testing.T) {
 	for name, arrange := range map[string]func(w *world, boss, builder domain.SessionID){
-		"a worker waits for input": func(w *world, _, builder domain.SessionID) { w.doing(builder, domain.ActivityWaitingInput) },
-		"a worker's agent exited":  func(w *world, _, builder domain.SessionID) { w.doing(builder, domain.ActivityExited) },
+		"a worker waits for input with no request open": func(w *world, _, builder domain.SessionID) { w.doing(builder, domain.ActivityWaitingInput) },
+		"a failed turn that was retried left a request": func(w *world, _, builder domain.SessionID) {
+			w.work(builder, "", "build")
+			w.ask(builder, "build", "ask", domain.ActivityKindApproval)
+			w.settle("build", domain.TurnStateFailed)
+			w.retry(builder, "again", "build")
+			w.run("again")
+			w.settle("again", domain.TurnStateCompleted)
+		},
+		"nothing can answer a worker's question any more": func(w *world, _, builder domain.SessionID) {
+			w.ask(builder, "", "ask", domain.ActivityKindUserInput)
+			w.lost["ask"] = true
+		},
+		"other work in the orchestrator's chat asks": func(w *world, boss, _ domain.SessionID) {
+			_, err := w.message(boss, "other", domain.ConversationMessage{})
+			w.must(err)
+			w.run("other")
+			w.ask(boss, "", "ask", domain.ActivityKindUserInput)
+		},
+		"a worker's agent exited": func(w *world, _, builder domain.SessionID) { w.doing(builder, domain.ActivityExited) },
 		"a worker was archived": func(w *world, _, builder domain.SessionID) {
 			rec, _, err := w.store.Store.GetSession(w.ctx, builder)
 			w.must(err)

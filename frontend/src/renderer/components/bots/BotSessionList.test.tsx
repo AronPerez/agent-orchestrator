@@ -22,6 +22,7 @@ vi.mock("../../hooks/useTerminateSession", () => ({ useTerminateSession: () => (
 import { OpenSessionInPanel } from "../../lib/bot-navigation";
 import { NO_WORKER_FILTERS, type WorkerFilters } from "../../lib/worker-groups";
 import { resetWorkerListOptionsForTests, setSessionListSort } from "../../lib/worker-list-options";
+import { inspectorIsOpen, useUiStore } from "../../stores/ui-store";
 import type { WorkspaceSession } from "../../types/workspace";
 import { TooltipProvider } from "../ui/tooltip";
 import { BotSessionList } from "./BotSessionList";
@@ -90,6 +91,24 @@ describe("BotSessionList", () => {
 		fireEvent.click(screen.getByRole("button", { name: /^Fix login/ }), { metaKey: true, ctrlKey: true });
 		expect(openInPanel).not.toHaveBeenCalled();
 		await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: "/sessions/$sessionId", params: { sessionId: "w1" } }));
+	});
+
+	it("closes a panel left open where it would hide the session's page in a narrow window", async () => {
+		const width = window.innerWidth;
+		const panelOpen = () => inspectorIsOpen(useUiStore.getState().inspectorSessions, "w2");
+		useUiStore.getState().setInspectorOpen("w2", true);
+		show([session({ id: "w2", title: "Bump deps" })]);
+		try {
+			await userEvent.click(screen.getByRole("button", { name: /^Bump deps/ }));
+			await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+			expect(panelOpen()).toBe(true);
+			window.innerWidth = 390;
+			await userEvent.click(screen.getByRole("button", { name: /^Bump deps/ }));
+			await waitFor(() => expect(navigate).toHaveBeenCalledTimes(2));
+			expect(panelOpen()).toBe(false);
+		} finally {
+			window.innerWidth = width;
+		}
 	});
 
 	it("lists five sessions, then Show more for the rest and Show less to hide them", async () => {

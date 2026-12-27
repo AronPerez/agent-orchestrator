@@ -20,6 +20,7 @@ import { useWorkerActions } from "../hooks/useWorkerActions";
 import { prRepositoryFromUrl } from "../lib/pr-display";
 import { recordManualWorkerOpen } from "../lib/session-management-telemetry";
 import { captureRendererEvent } from "../lib/telemetry";
+import { uncoverSession } from "../lib/uncover-session";
 import { cn } from "../lib/utils";
 import {
 	classifyWorker,
@@ -129,6 +130,7 @@ export function OrchestratorChildrenSection({ session }: { session: WorkspaceSes
 	const openWorker = (child: OrchestratorChildView) => {
 		recordManualWorkerOpen(child.id);
 		void captureRendererEvent("ao.renderer.cloud_worker_opened", { has_pr: child.prs.length > 0 });
+		uncoverSession(child.id);
 		void navigate({
 			to: "/projects/$projectId/sessions/$sessionId",
 			params: { projectId: session.workspaceId, sessionId: child.id },

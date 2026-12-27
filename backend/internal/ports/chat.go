@@ -615,6 +615,7 @@ type ChatUserMessage struct {
 	// the renderer can show a stable label and safe AO session link.
 	SenderProjectID   string
 	SenderDisplayName string
+	SenderHost        domain.SenderHost
 	// Content carries native images and resources for providers that negotiated
 	// them. Drivers must reject an unsupported block rather than silently discard
 	// context the user believed they sent.
@@ -639,6 +640,9 @@ type ChatUserMessage struct {
 	// Parked queues the message without starting a turn: it waits for the user's
 	// next message or Service.ReleaseQueued (see ports.WithParked).
 	Parked bool
+	// KeepsHeldMessages refuses this message rather than send the person's
+	// messages a failed turn left waiting (see ports.WithHeldMessagesKept).
+	KeepsHeldMessages bool
 	// Continuation marks the user's one-click "continue" after stopping a turn,
 	// so the timeline can show a marker instead of a message bubble.
 	Continuation bool
@@ -657,16 +661,20 @@ type PromptSender struct {
 	SessionID       domain.SessionID
 	AutomationRunID domain.AutomationRunID
 	AutomationName  string
+	// UserTask keeps a brief SessionID wrote delivered and queued as the user's task.
+	UserTask bool
 }
 
 // MessageDeliveryOptions describes facts about the message independent of the
 // mechanism AO uses to deliver it.
 type MessageDeliveryOptions struct {
-	ExpectedOwnerID string `json:"-"`
-	InteractionAt   time.Time
+	SourceDeliveryContentJSON string
+	ExpectedOwnerID           string `json:"-"`
+	InteractionAt             time.Time
 	// SenderSessionID is cooperative local identity, resolved from stored metadata.
 	SenderSessionID string
 	SenderName      string
+	SenderHost      domain.SenderHost
 	AuthoredByUser  bool
 }
 
@@ -1148,6 +1156,8 @@ type (
 // ChatTurnRef identifies a turn the provider accepted.
 type ChatTurnRef struct {
 	ProviderTurnID string
+	// Taken reports a steer the agent had already read when the call returned, not only queued.
+	Taken bool
 }
 
 // ChatDeferredTurnStarter is implemented by protocols whose prompt call is the
@@ -1283,6 +1293,16 @@ func (m *ChatInputAnswerMessage) UserMessage(requestID string) ChatUserMessage {
 		id = fmt.Sprintf("%sretry:%d:%s", ChatInputAnswerPrefix, m.Attempt, requestID)
 	}
 	return ChatUserMessage{Text: m.Text, Origin: domain.MessageOriginHuman, ClientMessageID: id}
+}
+
+// ChatInputAnswerRequestID returns the request that the answer sent under this
+// client message ID answers.
+func ChatInputAnswerRequestID(clientMessageID string) (string, bool) {
+	id, ok := strings.CutPrefix(clientMessageID, ChatInputAnswerPrefix)
+	if retry, again := strings.CutPrefix(id, "retry:"); again {
+		_, id, _ = strings.Cut(retry, ":")
+	}
+	return id, ok && id != ""
 }
 
 // ErrChatReplyUndelivered means the answer was committed locally but the
@@ -1629,6 +1649,13 @@ type ChatConversation interface {
 // daemon-side controller and deliberately leaves provider work alive.
 type ChatProviderPreserver interface {
 	PreservesProviderOnClose() bool
+}
+
+// ChatProviderDrainer is optionally implemented when a detaching Close can first
+// read what the provider already sent. CloseDrained is that Close; it reads
+// until ctx ends at the latest.
+type ChatProviderDrainer interface {
+	CloseDrained(ctx context.Context) error
 }
 
 // ChatTurnSettingsValidator is optionally implemented by a live conversation

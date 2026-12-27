@@ -21,7 +21,7 @@ var orchestratorRefusedCommands = []string{
 	"connector remove", "connector test", "daemon", "decision answer", "decision dismiss", "decision identity",
 	"decision link", "decision observe", "decision overrule", "decision retire", "decision sync", "dev", "device setup",
 	"hooks", "import", "launch", "login", "logout", "mcp", "opencode-v2-auth", "pane run", "pane send", "pty-host",
-	"remote", "remote-host", "review post-github", "serve", "service", "setup", "skills", "start", "stop", "token create",
+	"remote", "remote-host", "repo-request", "secrets", "worker", "review post-github", "serve", "service", "setup", "skills", "start", "stop", "token create",
 	"token revoke", "triage", "unreal-provider", "update",
 }
 
@@ -30,7 +30,7 @@ func TestAnOrchestratorRaisesAndRecordsDecisionsAndLeavesAnsweringToThePerson(t 
 	refused := []string{"answer", "dismiss", "identity", "link", "observe", "overrule", "retire", "sync"}
 
 	// Policy is what a local orchestrator's commands are checked against.
-	policy := localshell.Policy{}
+	policy := localshell.Policy("", "")
 	commands := []string{
 		`ao decision raise --title "Which colour?" --context "A new label" --option "Blue :: calm" --option "Red :: loud" --recommend 1 --recommend-why "easier to read"`,
 		`ao --json decision ls --decided`,
@@ -102,7 +102,7 @@ var (
 )
 
 // orchestratorSafeFlags look like they carry a command, but the orchestrator cannot run one with them. A new match
-// belongs here only if that holds; otherwise block the flag in localshell's Policy.
+// belongs here only if that holds; otherwise block the flag in orchestratorpolicy's Policy.
 var orchestratorSafeFlags = []string{
 	// A project id; its help mentions the person's shell.
 	"decision kinds --project",
@@ -125,7 +125,7 @@ func TestEveryCommandFlagIsRefusedOrKnownSafeForAnOrchestrator(t *testing.T) {
 				return
 			}
 			name := strings.Join(path, " ") + " --" + flag.Name
-			if (localshell.Policy{}).Command("ao "+name+" x", "") == "" {
+			if localshell.Policy("", "").Command("ao "+name+" x", "") == "" {
 				allowed = append(allowed, name)
 			}
 		})

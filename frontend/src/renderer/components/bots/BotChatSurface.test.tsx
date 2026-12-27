@@ -2,9 +2,10 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readBotSetup, resetBotSetupCache } from "../../lib/bot-setup";
+import { sendTextToChat, subscribeChatComposerText } from "../../lib/chat-context-bus";
 import type { BotView } from "./bot-ops";
 
-const state = vi.hoisted(() => ({ cloud: undefined as object | undefined, presence: vi.fn(), hold: "none" as "none" | "blank" | "loading", held: [] as (string | undefined)[], last: null as { fromUser: boolean } | null }));
+const state = vi.hoisted(() => ({ cloud: undefined as object | undefined, presence: vi.fn(), hold: "none" as "none" | "blank" | "loading", held: [] as (string | undefined)[], last: null as { fromUser: boolean } | null, dictate: vi.fn(), pickModel: vi.fn() }));
 
 vi.mock("../../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceSession: (id: string) => ({ data: { id, cloud: state.cloud }, isLoading: false }),
@@ -34,6 +35,10 @@ vi.mock("./BotChatReader", () => ({
 		<>
 			<div data-testid="chat" data-hide-startup={String(Boolean(hideStartup))}>{timelineStart}</div>
 			{onSetUp ? <button type="button" onClick={onSetUp}>chat has something to read</button> : null}
+			<form>
+				<button type="button" data-shortcut-target="model-picker" onKeyDown={state.pickModel}>model</button>
+				<button type="button" data-shortcut-target="dictate" onClick={state.dictate}>dictate</button>
+			</form>
 		</>
 	),
 }));
@@ -45,6 +50,7 @@ vi.mock("./BotSetup", () => ({
 	BotSetupStack: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 
+import { runAppShortcut } from "../../hooks/useAppShortcut";
 import { STALLED_SETUP_MS } from "../chat/ChatTimelineItems";
 import { BotChatSurface } from "./BotChatSurface";
 
@@ -62,6 +68,8 @@ describe("BotChatSurface", () => {
 		state.hold = "none";
 		state.held = [];
 		state.last = null;
+		state.dictate.mockClear();
+		state.pickModel.mockClear();
 		window.localStorage.clear();
 		resetBotSetupCache();
 	});
@@ -93,6 +101,23 @@ describe("BotChatSurface", () => {
 		expect(screen.getByTestId("greeting")).toHaveAttribute("data-plain");
 		expect(chat).toContainElement(screen.getByTestId("ready"));
 		expect(screen.queryByTestId("records")).not.toBeInTheDocument();
+	});
+
+	it("closes a panel that fills a narrow window when something is added to the chat behind it", () => {
+		const width = window.innerWidth;
+		const onPanelOpenChange = vi.fn();
+		const stop = subscribeChatComposerText("home-1", () => true);
+		try {
+			render(<BotChatSurface bot={orchestrator} panelOpen onPanelOpenChange={onPanelOpenChange} />);
+			act(() => void sendTextToChat("home-1", "a note"));
+			expect(onPanelOpenChange).not.toHaveBeenCalled();
+			window.innerWidth = 390;
+			act(() => void sendTextToChat("home-1", "a note"));
+			expect(onPanelOpenChange).toHaveBeenCalledWith(false);
+		} finally {
+			window.innerWidth = width;
+			stop();
+		}
 	});
 
 	it("waits for the chat's history before drawing it, so it opens on its final transcript", () => {
@@ -167,6 +192,18 @@ describe("BotChatSurface", () => {
 		rerender(page("home-3"));
 		expect(screen.getByText("Setting up Web")).toBeInTheDocument();
 		vi.useRealTimers();
+	});
+
+	it("runs the chat shortcuts a session's page has: Dictate, Choose model and Toggle inspector", () => {
+		window.localStorage.setItem("ao.bots.setup.p1", JSON.stringify({ repos: { names: ["web"] }, done: true }));
+		const onPanelOpenChange = vi.fn();
+		render(<BotChatSurface bot={orchestrator} panelOpen={false} onPanelOpenChange={onPanelOpenChange} />);
+		act(() => runAppShortcut({ id: "dictate" }));
+		expect(state.dictate).toHaveBeenCalledTimes(1);
+		act(() => runAppShortcut({ id: "model-picker" }));
+		expect(state.pickModel).toHaveBeenCalledWith(expect.objectContaining({ key: "Enter" }));
+		act(() => runAppShortcut({ id: "toggle-inspector" }));
+		expect(onPanelOpenChange).toHaveBeenCalledWith(true);
 	});
 
 	it("does not cover a start that failed", () => {

@@ -1234,6 +1234,7 @@ func (c *ConversationsController) snapshot(w http.ResponseWriter, r *http.Reques
 	// Older daemons ignore this request field, so clients must negotiate support.
 	response.SupportsExcerpts = true
 	response.SupportsFileReferences = true
+	response.SupportsSteerExcerpts = true
 	envelope.WriteJSON(w, http.StatusOK, response)
 }
 
@@ -1391,24 +1392,27 @@ func chatUserMessage(req SendConversationMessageRequest, sessionID string) (port
 			text = fmt.Sprintf("Attached %d item(s) for context", len(content))
 		}
 	}
-	excerpts := make([]ports.ChatExcerptReference, 0, len(req.Excerpts))
-	for _, excerpt := range req.Excerpts {
+	return ports.ChatUserMessage{
+		Text:               text,
+		Content:            content,
+		Excerpts:           chatExcerptReferences(req.Excerpts),
+		ClientMessageID:    req.ClientMessageID,
+		Origin:             domain.MessageOriginHuman,
+		Continuation:       req.Continuation,
+		StartedInSessionID: req.StartedInSessionID,
+		StartedFrom:        req.StartedFrom,
+	}, nil
+}
+
+func chatExcerptReferences(requests []ConversationExcerptReferenceRequest) []ports.ChatExcerptReference {
+	excerpts := make([]ports.ChatExcerptReference, 0, len(requests))
+	for _, excerpt := range requests {
 		excerpts = append(excerpts, ports.ChatExcerptReference{
 			ConversationID: excerpt.ConversationID, MessageID: excerpt.MessageID,
 			Revision: excerpt.Revision, Text: excerpt.Text, ID: excerpt.ID, Order: excerpt.Order, Snapshot: excerpt.Snapshot, Comment: excerpt.Comment,
 		})
 	}
-	return ports.ChatUserMessage{
-		Text:            text,
-		Content:         content,
-		Excerpts:        excerpts,
-		ClientMessageID: req.ClientMessageID,
-		Origin:          domain.MessageOriginHuman,
-		Continuation:    req.Continuation,
-
-		StartedInSessionID: req.StartedInSessionID,
-		StartedFrom:        req.StartedFrom,
-	}, nil
+	return excerpts
 }
 
 // sendConversationMessageResponse reports an accepted send. An empty turn means
@@ -1621,7 +1625,7 @@ func (c *ConversationsController) stopTurn(w http.ResponseWriter, r *http.Reques
 	}
 	sessionID := domain.SessionID(chi.URLParam(r, "sessionId"))
 	undoStop := noteStop(r, c.Swarms, sessionID, swarmsvc.Press{})
-	if err := svc.StopTurn(r.Context(), sessionID, strings.TrimSpace(req.TurnID)); err != nil {
+	if err := svc.StopTurn(stopContext(r), sessionID, strings.TrimSpace(req.TurnID)); err != nil {
 		undoStop()
 		writeConversationError(w, r, err)
 		return
@@ -1667,9 +1671,9 @@ func (c *ConversationsController) interrupt(w http.ResponseWriter, r *http.Reque
 	if targeted, ok := c.Svc.(interface {
 		InterruptTurn(context.Context, domain.SessionID, string) error
 	}); ok && strings.TrimSpace(req.TurnID) != "" {
-		err = targeted.InterruptTurn(r.Context(), sessionID, strings.TrimSpace(req.TurnID))
+		err = targeted.InterruptTurn(stopContext(r), sessionID, strings.TrimSpace(req.TurnID))
 	} else {
-		err = c.Svc.Interrupt(r.Context(), sessionID)
+		err = c.Svc.Interrupt(stopContext(r), sessionID)
 	}
 	if err != nil {
 		undoStop()
@@ -2114,6 +2118,7 @@ func conversationTailResponse(s chatsvc.Snapshot, through int64, digest string) 
 			SenderSessionID:   msg.SenderSessionID,
 			SenderProjectID:   msg.SenderProjectID,
 			SenderDisplayName: msg.SenderDisplayName,
+			SenderHost:        messageSenderHost(msg.SenderHost),
 			ClientMessageID:   msg.ClientMessageID,
 			Streaming:         msg.Streaming,
 			CreatedAt:         msg.CreatedAt.UTC().Format(time.RFC3339),
@@ -2576,4 +2581,11 @@ func orEarlier(turn, fallback string) string {
 		return fallback
 	}
 	return turn + " or an earlier one"
+}
+
+func messageSenderHost(host domain.SenderHost) *MessageSenderHost {
+	if host.HostID == "" {
+		return nil
+	}
+	return &MessageSenderHost{HostID: host.HostID, SessionID: host.SessionID, ProjectID: host.ProjectID}
 }

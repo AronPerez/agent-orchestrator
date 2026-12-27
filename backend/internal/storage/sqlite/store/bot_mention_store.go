@@ -66,12 +66,24 @@ func (s *Store) SetBotMentionNeedsInputTold(ctx context.Context, m domain.BotMen
 	})
 }
 
-// MarkBotReplyShared records that the origin orchestrator was given the reply.
-func (s *Store) MarkBotReplyShared(ctx context.Context, m domain.BotMention) error {
+// MarkBotReplyShared records that the origin orchestrator was given the reply with
+// the message turnID. A message dropped from the queue before this gave it nothing.
+func (s *Store) MarkBotReplyShared(ctx context.Context, m domain.BotMention, turnID string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.qw.MarkBotReplyShared(ctx, gen.MarkBotReplySharedParams{
-		OriginSessionID: m.OriginSessionID, ClientMessageID: m.ClientMessageID, TargetProjectID: m.TargetProjectID,
+	return s.inTx(ctx, "mark bot reply shared", func(q *gen.Queries) error {
+		if dropped, err := q.QueuedTurnDropped(ctx, turnID); err != nil || dropped {
+			return err
+		}
+		if err := q.MarkBotReplyShared(ctx, gen.MarkBotReplySharedParams{
+			OriginSessionID: m.OriginSessionID, ClientMessageID: m.ClientMessageID, TargetProjectID: m.TargetProjectID,
+		}); err != nil {
+			return err
+		}
+		return q.LinkBotReplyToTurn(ctx, gen.LinkBotReplyToTurnParams{
+			OriginSessionID: string(m.OriginSessionID), ClientMessageID: m.ClientMessageID,
+			TargetProjectID: string(m.TargetProjectID), TurnID: turnID,
+		})
 	})
 }
 

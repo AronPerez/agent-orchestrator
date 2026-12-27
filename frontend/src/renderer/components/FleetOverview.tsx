@@ -443,7 +443,11 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 		if (key) focusCard(key);
 		else entryRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
 	};
-	const revealCard = (key: string) => entryRefs.current.get(key)?.scrollIntoView?.({ block: "nearest" });
+	const revealCard = (key: string) => {
+		// As on the map, the keyboard returns to the session the details panel stepped to.
+		setFocusedKey(key);
+		entryRefs.current.get(key)?.scrollIntoView?.({ block: "nearest" });
+	};
 	useImperativeHandle(ref, () => ({ revealCard, focusCard, focusTabStop }));
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>, key: string) => {
 		const position = results.findIndex((result) => result.key === key);
@@ -570,6 +574,8 @@ export function FleetOverview({
 	localWorkspacesFailed = false,
 	remoteWorkspaces = [],
 	remoteHosts = [],
+	remoteHostsLoaded = true,
+	remoteHostsFailed = false,
 	remoteFailedHostIds,
 	remoteLoadedProjectHostIds,
 	remoteLoadedSessionHostIds,
@@ -605,6 +611,9 @@ export function FleetOverview({
 	localWorkspacesFailed?: boolean;
 	remoteWorkspaces?: readonly WorkspaceSummary[];
 	remoteHosts?: readonly RemoteHost[];
+	/** The list of saved machines has been read; until then remoteHosts may be missing some. */
+	remoteHostsLoaded?: boolean;
+	remoteHostsFailed?: boolean;
 	remoteFailedHostIds?: readonly string[];
 	remoteLoadedProjectHostIds?: readonly string[];
 	remoteLoadedSessionHostIds?: readonly string[];
@@ -1400,12 +1409,18 @@ export function FleetOverview({
 	/** Machines this view depends on that are not fully read, so finding nobody waiting proves nothing. */
 	const unreadMachines = (): MachineLine[] => {
 		const withWork = scoped || teamKey ? machinesWithWork({ localWorkspaces, remoteWorkspaces, localHostId, scope, teamKey }) : undefined;
-		// A machine with nothing saved could hold part of any team. A project's own tab does not take on such a machine.
+		// A machine with nothing saved could hold part of any team. A project's own tab does not take on such a machine,
+		// unless it refused access: what was saved from it is erased then, its work for this project included.
 		const matters = (machineId: string) => !withWork || machineId === scopeMachineId || withWork.has(machineId)
-			|| (!scoped && !machinesWithSessions.has(machineId));
-		return [...new Set([LOCAL_HOST, ...hostOrder, ...machinesWithSessions])]
+			|| refusedHostIds.has(machineId) || (!scoped && !machinesWithSessions.has(machineId));
+		const machines = [...new Set([LOCAL_HOST, ...hostOrder, ...machinesWithSessions])]
 			.filter((machineId) => matters(machineId) && machineWarning(machineId))
 			.map((machineId) => ({ machineId, text: `${machineLabel(machineId)} · ${machineWarning(machineId)}` }));
+		// Without the list of saved machines, nothing says which others there are to wait for.
+		return remoteHostsLoaded ? machines : [
+			...machines,
+			{ machineId: "saved-machines", text: t(remoteHostsFailed ? "remote.loadHostsFailed" : "session.statusChecking") },
+		];
 	};
 	const unread = empty && !searchWords && stateFilter === "action" ? unreadMachines() : [];
 

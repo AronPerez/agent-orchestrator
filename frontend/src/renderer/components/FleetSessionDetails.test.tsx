@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appI18n } from "../i18n";
 import { FleetSessionDetails } from "./FleetSessionDetails";
 import type { WorkspaceSession } from "../types/workspace";
+import { sessionUiKey } from "../lib/hosts";
+import { useUiStore } from "../stores/ui-store";
 
 const { get, resolveHost } = vi.hoisted(() => ({ get: vi.fn(), resolveHost: vi.fn() }));
 // The block must not read anything: both ways to reach a daemon are watched.
@@ -119,6 +121,22 @@ describe("FleetSessionDetails", () => {
 		expect(close).not.toHaveBeenCalled();
 		expect(screen.queryByText("Waiting for your answer in the session.")).not.toBeInTheDocument();
 		expect(get).not.toHaveBeenCalled();
+	});
+
+	// Reply asks for the chat, which a narrow window's side panel would lie over.
+	it.each([["here", undefined], ["on another machine", "build-box"]])("closes a side panel left open for a session %s before Reply opens it, on a narrow window", (_, hostId) => {
+		const width = window.innerWidth;
+		window.innerWidth = 390;
+		const key = sessionUiKey(worker.id, hostId);
+		useUiStore.setState({ inspectorSessions: { [key]: { isOpen: true, view: "summary" } } });
+		try {
+			const { open } = renderDetails({ ...worker, hostId, status: "needs_input" });
+			fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+			expect(useUiStore.getState().inspectorSessions[key]?.isOpen).toBe(false);
+			expect(open).toHaveBeenCalledTimes(1);
+		} finally {
+			window.innerWidth = width;
+		}
 	});
 
 	it.each([
