@@ -17,16 +17,18 @@ translatedFrom: 282b3a04bf68
 
 macOS、Linux、Windows（arm64 / x64）では、デスクトップアプリなしで `ao` とそのデーモンだけをインストールできます。インストーラーは最新リリースのホストパッケージをダウンロードし、SHA-256 を確認して `~/.ao/host` に置き、`ao` のランチャー（macOS と Linux は `~/.local/bin/ao`、Windows は `%USERPROFILE%\.local\bin\ao.cmd`）を書き込みます。`sudo` も管理者権限も不要です。
 
+このスクリプトはフォークのリリースを使います。対象プラットフォームのパッケージが未公開の場合は、ローカルでビルドしたホストバンドルを `--bundle`（Windows は `-Bundle`）で指定してください。
+
 macOS と Linux では:
 
 ```bash
-curl -fsSL https://orchestrator.inc/cli/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/install.sh | sh
 ```
 
 Windows では、PowerShell で:
 
 ```powershell
-irm https://raw.githubusercontent.com/OrchestratorInc/agent-orchestrator/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/install.ps1 | iex
 ```
 
 Windows のインストーラーは `ao.cmd` を置いたフォルダーをユーザーの `PATH` に追加し、新しいターミナルを開くよう案内します。追加しない場合は `-NoPath` を指定します。

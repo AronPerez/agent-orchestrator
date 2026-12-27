@@ -14,11 +14,11 @@ There are two ways to get `ao`:
 - **CLI only.** The one-line installer downloads the headless host package for macOS, Linux or Windows (arm64 or x64) from the latest GitHub release, checks its SHA-256, installs it under `~/.ao/host` and writes the `ao` launcher (`~/.local/bin/ao`, or `ao.cmd` in `%USERPROFILE%\.local\bin` on Windows). It needs no `sudo` or administrator rights and installs no desktop app. Run it again to update; add `--nightly` for the newest nightly or `--version X.Y.Z` for one release.
 
   ```bash
-  curl -fsSL https://orchestrator.inc/cli/install.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/install.sh | sh
   ```
 
   ```powershell
-  irm https://raw.githubusercontent.com/OrchestratorInc/agent-orchestrator/main/scripts/install.ps1 | iex
+  irm https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/install.ps1 | iex
   ```
 
   Put `~/.local/bin` on your `PATH` if it isn't already (the installer prints the line to add), or set `AO_INSTALL_BIN_DIR` to write `ao` somewhere else. On Windows the installer adds its folder to your user `PATH` itself, and `-NoPath` leaves `PATH` alone. `ao update` updates this install later.

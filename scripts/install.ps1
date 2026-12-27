@@ -141,7 +141,7 @@ try {
 			Get-RemoteFile "$base/$asset" $archive
 		}
 		catch {
-			Die "could not download $asset from $base. If this release predates the Windows CLI install, use the desktop app (https://orchestrator.inc/download) or try -Nightly."
+			Die "could not download $asset from $base. Check this fork's packages at https://github.com/AronPerez/agent-orchestrator/releases, or install a local Windows host package with -Bundle."
 		}
 		try {
 			$checksum = Join-Path $stage "$asset.sha256"
