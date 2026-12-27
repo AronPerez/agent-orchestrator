@@ -143,15 +143,16 @@ func TestSessionFolders(t *testing.T) {
 
 	lead := spawn(t, d, map[string]any{"projectId": shop, "kind": "orchestrator", "harness": "opencode", "mode": "chat"}).Session.ID
 	abroad := spawn(t, d, map[string]any{"projectId": docs, "kind": "worker", "harness": "opencode", "mode": "chat", "prompt": "Wait.", "parentSessionId": lead}).Session.ID
-	if out, err := d.ao(other, docs, "folder", "create", "Loose ends", abroad); err == nil {
-		t.Fatalf("a project filed a worker that another project's orchestrator lists: %s", out)
-	}
+	// Fork workers stay in their target project; cross-project parent lineage is cleared.
+	d.mustAO(other, docs, "folder", "create", "Loose ends", abroad)
 	if out, err := d.ao(lead, shop, "folder", "create", "Loose ends", lead); err == nil {
 		t.Fatalf("filed an orchestrator: %s", out)
 	}
-	d.mustAO(lead, shop, "folder", "create", "Other repositories", abroad)
-	expect("an orchestrator files its worker in another project", shop, map[string][]string{"Checkout redesign": {a, b}, "Bug fixes": {c}, "Other repositories": {abroad}})
-	d.mustAO(lead, shop, "folder", "delete", "Other repositories")
+	if out, err := d.ao(lead, shop, "folder", "create", "Other repositories", abroad); err == nil {
+		t.Fatalf("an orchestrator filed a worker from another project: %s", out)
+	}
+	expect("a cross-project worker stays in its target project", docs, map[string][]string{"Loose ends": {abroad}})
+	d.mustAO(other, docs, "folder", "delete", "Loose ends")
 
 	d.mustAO(a, shop, "folder", "add", "Bug fixes", a, b)
 	d.mustAO(a, shop, "folder", "remove", a)
