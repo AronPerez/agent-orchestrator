@@ -59,11 +59,11 @@ func (c *Controller) refuseIfHeld(ctx context.Context, msg ports.ChatUserMessage
 }
 
 // MessagesHeld reports that a relay marked by ports.WithHeldMessagesKept would be
-// refused now.
-func (s *Service) MessagesHeld(ctx context.Context, id domain.SessionID) (bool, error) {
+// refused now, unless inChat: the chat has the message with clientMessageID already.
+func (s *Service) MessagesHeld(ctx context.Context, id domain.SessionID, clientMessageID string) (held, inChat bool, err error) {
 	record, err := s.requireChatSession(ctx, id)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	msg := ports.ChatUserMessage{KeepsHeldMessages: true}
 	controller, controllerErr := s.Controller(id)
@@ -75,10 +75,14 @@ func (s *Service) MessagesHeld(ctx context.Context, id domain.SessionID) (bool, 
 		err = controller.refuseIfHeld(ctx, msg)
 		controller.sendMu.Unlock()
 	}
-	if errors.Is(err, ports.ErrMessagesHeld) {
-		return true, nil
+	if !errors.Is(err, ports.ErrMessagesHeld) {
+		return false, false, err
 	}
-	return false, err
+	conversation, err := s.store.ConversationForSession(ctx, id)
+	if err != nil {
+		return false, false, err
+	}
+	return true, messageAlreadyRecorded(ctx, s.store, conversation.ID, clientMessageID), nil
 }
 
 // refuseIfHeldAsleep is refuseIfHeld for a session with no running agent, whose

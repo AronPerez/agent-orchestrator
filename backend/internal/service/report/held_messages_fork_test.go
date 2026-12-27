@@ -30,14 +30,19 @@ func (s *coordinatorStore) HoldReportBatch(ctx context.Context, project domain.P
 type heldDelivery struct {
 	held, late  bool
 	sent, keys  []string
+	inChat      string // the key of a message the chat has already
 	interrupted []domain.SessionID
 }
 
-func (d *heldDelivery) MessagesHeld(context.Context, domain.SessionID) (bool, error) {
-	return d.held && !d.late, nil
+func (d *heldDelivery) MessagesHeld(_ context.Context, _ domain.SessionID, key string) (held, inChat bool, err error) {
+	held = d.held && !d.late
+	return held, held && key == d.inChat, nil
 }
 
 func (d *heldDelivery) Submit(ctx context.Context, _ domain.SessionID, message, key string) (string, error) {
+	if key == d.inChat {
+		return "turn-0", nil
+	}
 	if d.held && ports.HeldMessagesKeptFromContext(ctx) {
 		return "", fmt.Errorf("send orch: %w", ports.ErrMessagesHeld)
 	}
@@ -195,5 +200,39 @@ func TestAnEventWakeWithOnlyReportsLeftIsHeld(t *testing.T) {
 	}
 	if len(delivery.sent) != 0 || store.reports[0].DeliveryState != domain.ReportPending {
 		t.Fatalf("sent %q, report %s", delivery.sent, store.reports[0].DeliveryState)
+	}
+}
+
+// A stuck report the chat got before a crash is only acknowledged, on either path.
+func TestAReportInTheChatIsAcknowledgedWhileMessagesAreHeldWithNoInterrupt(t *testing.T) {
+	for name, deliver := range map[string]func(*Coordinator) error{
+		"run due": func(c *Coordinator) error { _, err := c.RunDue(context.Background()); return err },
+		"wake": func(c *Coordinator) error {
+			return c.DeliverWake(context.Background(), "p", WakeTrigger{Kind: domain.WakeTriggerFollowUp}, "event-1")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 9, 14, 13, 0, 0, 0, time.UTC)
+			c, store, delivery := heldCoordinator(&now)
+			store.reports[0].State = domain.ReportStuck
+			delivery.inChat = "report-batch:rep-1"
+			if err := deliver(c); err != nil {
+				t.Fatal(err)
+			}
+			if got := store.reports[0]; got.DeliveryState != domain.ReportAcknowledged || got.DeliveredTurnID != "turn-0" {
+				t.Fatalf("report = %s in turn %q", got.DeliveryState, got.DeliveredTurnID)
+			}
+			if len(delivery.sent) != 0 || len(delivery.interrupted) != 0 || len(store.interrupts) != 0 {
+				t.Fatalf("sent %q, interrupted %v, windows %v", delivery.sent, delivery.interrupted, store.interrupts)
+			}
+		})
+	}
+}
+
+// The notice names the saved batch, which "ao report show" looks up.
+func TestRecoveryNoticeOfAReportThatWaitedNamesItsSavedBatch(t *testing.T) {
+	batch := PreparedBatch{ID: "report-batch:rep-1" + domain.ReportBatchHeldMark, Reports: []domain.ReportRecord{{ID: "rep-1"}}}
+	if notice := batch.RecoveryNotice(); !strings.HasSuffix(notice, "ao report show "+batch.ID) {
+		t.Fatalf("notice = %q", notice)
 	}
 }

@@ -25,8 +25,8 @@ func (d liveChat) Interrupt(ctx context.Context, id domain.SessionID) error {
 	return err
 }
 
-func (d liveChat) MessagesHeld(ctx context.Context, id domain.SessionID) (bool, error) {
-	return d.svc.MessagesHeld(ctx, id)
+func (d liveChat) MessagesHeld(ctx context.Context, id domain.SessionID, deliveryID string) (held, inChat bool, err error) {
+	return d.svc.MessagesHeld(ctx, id, deliveryID)
 }
 
 // reportWakes delivers reports into a chat, on a clock the test moves.
@@ -37,7 +37,7 @@ type reportWakes struct {
 	reports *reportsvc.Coordinator
 }
 
-func newReportWakes(t *testing.T, st *store.Store, svc *chatsvc.Service) *reportWakes {
+func newReportWakes(t *testing.T, st reportsvc.DeliveryStore, svc *chatsvc.Service) *reportWakes {
 	w := &reportWakes{t: t, now: time.Now().UTC().Add(time.Second)}
 	w.reports = reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{
 		Store: st, Delivery: liveChat{chatDelivery{svc: svc}}, Now: func() time.Time { return w.now }, Expiry: time.Hour,
@@ -190,6 +190,50 @@ func TestAStuckReportThatWaitedDoesNotStopThePersonsNextTurn(t *testing.T) {
 	}
 }
 
+// crashingStore stops before it saves that a report was delivered.
+type crashingStore struct{ *store.Store }
+
+func (crashingStore) AcknowledgeReportBatch(context.Context, domain.ProjectID, string, time.Time, string) (int, error) {
+	return 0, errors.New("the service stopped")
+}
+
+// A report that reached the chat before the service stopped is not one that waits:
+// it is acknowledged, or the person's next message would bring it a second time.
+func TestAReportRecordedBeforeACrashIsNotHeldAndSentAgain(t *testing.T) {
+	q := newQueuedReports(t)
+	q.send("fix the login")
+	q.send("update the docs")
+	q.report("tests pass")
+	crashed := newReportWakes(t, crashingStore{q.st}, q.svc)
+	if _, err := crashed.reports.RunDue(context.Background()); err == nil {
+		t.Fatal("the report was acknowledged")
+	}
+	if n, err := q.st.RequeueClaimedReports(context.Background()); err != nil || n != 1 {
+		t.Fatalf("requeued %d reports, %v", n, err)
+	}
+	q.failRunningTurn()
+
+	wakes := newReportWakes(t, q.st, q.svc)
+	q.svc.SetReportCoordinator(wakes.reports)
+	for range 3 {
+		wakes.retry()
+	}
+	q.sentCount(1)
+	if got, _, err := q.st.GetReport(context.Background(), "tests pass"); err != nil || got.DeliveryState != domain.ReportAcknowledged || got.DeliveredTurnID == "" {
+		t.Fatalf("report = %s in turn %q, %v, want it acknowledged", got.DeliveryState, got.DeliveredTurnID, err)
+	}
+
+	q.send("go on")
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) >= 2 })
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-2"})
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-2", TurnState: domain.TurnStateCompleted})
+	wakes.retry()
+	time.Sleep(50 * time.Millisecond)
+	if n := strings.Count(strings.Join(q.conv.sentTexts(), "\n"), "tests pass"); n != 1 {
+		t.Fatalf("the agent got the report %d times: %q", n, q.conv.sentTexts())
+	}
+}
+
 // "Send now" sends the held messages, and the report follows.
 func TestAReportFollowsHeldMessagesThePersonSendsNow(t *testing.T) {
 	q := newQueuedReports(t)
@@ -328,7 +372,7 @@ func TestAReportWhileTheAgentIsReplacedLeavesHeldMessagesWaiting(t *testing.T) {
 	if _, err := svc.Controller(testSession); !errors.Is(err, chatsvc.ErrNoController) {
 		t.Fatalf("controller = %v, want none yet", err)
 	}
-	if held, err := svc.MessagesHeld(context.Background(), testSession); err != nil || !held {
+	if held, _, err := svc.MessagesHeld(context.Background(), testSession, "report-1"); err != nil || !held {
 		t.Fatalf("held with no agent = %v, %v", held, err)
 	}
 	asleep := time.Now().UTC()

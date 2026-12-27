@@ -633,15 +633,19 @@ func (c *Coordinator) awaitRecipient(ctx context.Context, lane domain.ReportLane
 }
 
 func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, batch PreparedBatch, target domain.SessionRecord) error {
-	// First, so that nothing below runs for a batch that has to wait.
-	if waits, err := c.waitIfHeld(ctx, batch, target); waits {
+	events := c.dueEvents(ctx, lane)
+	message, keys := withDueEvents(events, batch.Render())
+	delivery := deliveryKey(append(keys, batch.IdempotencyKey())...)
+	// Before anything with an effect, which a batch that has to wait must not have.
+	waits, inChat, err := c.waitIfHeld(ctx, batch, target, delivery)
+	if waits {
 		return err
 	}
 	// Terminal orchestrators queue typed input during a turn, and a Ctrl-C
 	// there cancels the running turn or a prompt that was just submitted, so
 	// stuck reports are delivered to them like any other report.
 	// A batch that waited for the person must not stop what they started since.
-	if !batch.waitedForPerson() && len(batch.stuckWorkers()) > 0 && domain.NormalizeSessionMode(target.Mode) == domain.SessionModeChat {
+	if !inChat && !batch.waitedForPerson() && len(batch.stuckWorkers()) > 0 && domain.NormalizeSessionMode(target.Mode) == domain.SessionModeChat {
 		interrupted := false
 		var nextInterrupt time.Time
 		for _, worker := range batch.stuckWorkers() {
@@ -668,11 +672,8 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 			return deferErr
 		}
 	}
-	events := c.dueEvents(ctx, lane)
-	message, keys := withDueEvents(events, batch.Render())
 	var wake Wake
 	composed := false
-	delivery := deliveryKey(append(keys, batch.IdempotencyKey())...)
 	rerouted := lane.Target != "" && target.ID != lane.Target && target.Kind == domain.KindOrchestrator && !batch.fromSubagent()
 	if lane.Target == "" || rerouted {
 		if wake, composed = c.composeWake(ctx, WakeInput{ProjectID: lane.ProjectID, Trigger: WakeTrigger{Kind: domain.WakeTriggerWorkerReport}, Batch: batch, Events: events, DeliveryID: delivery}); composed {
@@ -880,7 +881,7 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	delivery := deliveryKey(keys...)
 	submitCtx := ctx
 	if message == "" && len(events) == 0 { // Only reports are left to deliver.
-		if waits, err := c.waitIfHeld(ctx, batch, target); waits {
+		if waits, _, err := c.waitIfHeld(ctx, batch, target, delivery); waits {
 			return err
 		}
 		submitCtx = ports.WithHeldMessagesKept(ctx)
@@ -1211,7 +1212,10 @@ func (b PreparedBatch) renderReports(out *strings.Builder, reports []domain.Repo
 // RecoveryNotice tells an orchestrator that received a head-truncated batch
 // where to read it in full.
 func (b PreparedBatch) RecoveryNotice() string {
-	key := b.IdempotencyKey()
+	key := b.ID // as saved, which "ao report show" looks up
+	if key == "" {
+		key = b.IdempotencyKey()
+	}
 	return fmt.Sprintf("Report batch %s (%d reports) reached you cut off, so part of it is missing. Read it in full: ao report show %s", key, len(b.Reports), key)
 }
 
