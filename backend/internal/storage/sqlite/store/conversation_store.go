@@ -2256,7 +2256,7 @@ func (s *Store) SettleOrphanedTurns(ctx context.Context, session domain.SessionI
 		if err := returnSessionHeldSteers(ctx, q, session, now); err != nil {
 			return err
 		}
-		return s.settleMarkingUndelivered(ctx, q, session, now, func() error {
+		if err := s.settleMarkingUndelivered(ctx, q, session, now, func() error {
 			if err := q.SettleOrphanedConversationTurns(ctx,
 				gen.SettleOrphanedConversationTurnsParams{
 					CompletedAt:        sql.NullTime{Time: now, Valid: true},
@@ -2266,7 +2266,10 @@ func (s *Store) SettleOrphanedTurns(ctx context.Context, session domain.SessionI
 				return errors.Errorf("settle orphaned turns for %s: %w", session, err)
 			}
 			return nil
-		})
+		}); err != nil {
+			return err
+		}
+		return finishEndedTurnText(ctx, q, session, now)
 	})
 }
 
@@ -2554,6 +2557,9 @@ func (s *Store) cleanupOwnedControllerWork(
 	}); err != nil {
 		return false, errors.Errorf("settle orphaned turns for %s: %w", session, err)
 	}
+	if err := finishEndedTurnText(ctx, q, session, now); err != nil {
+		return false, err
+	}
 	if err := q.FailPendingConversationRequestsForSession(ctx,
 		gen.FailPendingConversationRequestsForSessionParams{
 			UpdatedAt:            now,
@@ -2637,6 +2643,9 @@ func cleanupOwnedReviewControllerWork(
 		CompletedAt: sql.NullTime{Time: now, Valid: true}, ConversationID: conversationID, ReviewID: review,
 	}); err != nil {
 		return false, errors.Errorf("settle reviewer turns for %s: %w", reviewID, err)
+	}
+	if err := finishEndedReviewTurnText(ctx, q, conversationID, review, now); err != nil {
+		return false, err
 	}
 	if err := q.FailPendingReviewRequests(ctx, gen.FailPendingReviewRequestsParams{
 		UpdatedAt: now, ConversationID: conversationID, ReviewID: review,

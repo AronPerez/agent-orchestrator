@@ -1236,6 +1236,55 @@ func (q *Queries) FinishLostTurnlessMessages(ctx context.Context, arg FinishLost
 	return err
 }
 
+const finishMessagesOfEndedReviewTurns = `-- name: FinishMessagesOfEndedReviewTurns :exec
+UPDATE conversation_messages
+SET streaming = 0, revision = revision + 1, updated_at = ?1
+WHERE role = 'assistant'
+  AND streaming = 1
+  AND turn_id IN (
+      SELECT ended.id FROM conversation_turns AS ended
+      WHERE ended.conversation_id = ?2
+        AND ended.handled_by_review_id = ?3
+        AND ended.state IN ('completed', 'recovered', 'interrupted', 'failed', 'cancelled')
+  )
+`
+
+type FinishMessagesOfEndedReviewTurnsParams struct {
+	UpdatedAt      time.Time
+	ConversationID string
+	ReviewID       sql.NullString
+}
+
+func (q *Queries) FinishMessagesOfEndedReviewTurns(ctx context.Context, arg FinishMessagesOfEndedReviewTurnsParams) error {
+	_, err := q.db.ExecContext(ctx, finishMessagesOfEndedReviewTurns, arg.UpdatedAt, arg.ConversationID, arg.ReviewID)
+	return err
+}
+
+const finishMessagesOfEndedTurns = `-- name: FinishMessagesOfEndedTurns :exec
+UPDATE conversation_messages
+SET streaming = 0, revision = revision + 1, updated_at = ?1
+WHERE role = 'assistant'
+  AND streaming = 1
+  AND turn_id IN (
+      SELECT ended.id FROM conversation_turns AS ended
+      WHERE ended.handled_by_session_id = ?2
+        AND ended.handled_by_review_id IS NULL
+        AND ended.state IN ('completed', 'recovered', 'interrupted', 'failed', 'cancelled')
+  )
+`
+
+type FinishMessagesOfEndedTurnsParams struct {
+	UpdatedAt          time.Time
+	HandledBySessionID domain.SessionID
+}
+
+// Messages an agent was at when its work was ended in bulk. A reviewer's turn names
+// its worker's session too, but its agent is another one and may still be writing.
+func (q *Queries) FinishMessagesOfEndedTurns(ctx context.Context, arg FinishMessagesOfEndedTurnsParams) error {
+	_, err := q.db.ExecContext(ctx, finishMessagesOfEndedTurns, arg.UpdatedAt, arg.HandledBySessionID)
+	return err
+}
+
 const fixConversationApprovalMode = `-- name: FixConversationApprovalMode :exec
 UPDATE conversations
 SET replaced_approval_mode = COALESCE(approval_mode, ''),

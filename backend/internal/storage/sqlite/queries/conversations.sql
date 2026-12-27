@@ -937,6 +937,32 @@ WHERE conversation_id = sqlc.arg(conversation_id)
   AND role = 'assistant'
   AND streaming = 1;
 
+-- Messages an agent was at when its work was ended in bulk. A reviewer's turn names
+-- its worker's session too, but its agent is another one and may still be writing.
+-- name: FinishMessagesOfEndedTurns :exec
+UPDATE conversation_messages
+SET streaming = 0, revision = revision + 1, updated_at = sqlc.arg(updated_at)
+WHERE role = 'assistant'
+  AND streaming = 1
+  AND turn_id IN (
+      SELECT ended.id FROM conversation_turns AS ended
+      WHERE ended.handled_by_session_id = sqlc.arg(handled_by_session_id)
+        AND ended.handled_by_review_id IS NULL
+        AND ended.state IN ('completed', 'recovered', 'interrupted', 'failed', 'cancelled')
+  );
+
+-- name: FinishMessagesOfEndedReviewTurns :exec
+UPDATE conversation_messages
+SET streaming = 0, revision = revision + 1, updated_at = sqlc.arg(updated_at)
+WHERE role = 'assistant'
+  AND streaming = 1
+  AND turn_id IN (
+      SELECT ended.id FROM conversation_turns AS ended
+      WHERE ended.conversation_id = sqlc.arg(conversation_id)
+        AND ended.handled_by_review_id = sqlc.arg(review_id)
+        AND ended.state IN ('completed', 'recovered', 'interrupted', 'failed', 'cancelled')
+  );
+
 -- A tool can be stored as reasoning too, a subagent's launch for one, but has detail.
 -- name: FailLostTurnlessReasoning :exec
 UPDATE conversation_activities
