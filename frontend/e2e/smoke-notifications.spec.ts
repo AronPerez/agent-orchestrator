@@ -114,7 +114,7 @@ test("opening a needs-input notification reveals the approval behind a shell tab
 	await page.locator("#terminal").getByRole("button", { name: "New tab" }).click();
 	await page.getByRole("menuitem", { name: "New terminal" }).click();
 	await expect(page.getByTestId("chat-shell-terminal")).toBeVisible();
-	await page.getByRole("button", { name: "Open Update the docs" }).click();
+	await page.getByRole("treeitem", { name: "Open Update the docs" }).click();
 	await expect(page).toHaveURL(/sessions\/docs$/);
 	await expect(page.getByRole("combobox", { name: "Message the agent" })).toBeFocused();
 
@@ -132,7 +132,7 @@ test("opening a needs-input notification reveals the approval behind a shell tab
 	await page.getByRole("tab", { name: "Terminal 1" }).click();
 	await expect(page.getByTestId("chat-shell-terminal")).toBeVisible();
 
-	await page.getByRole("button", { name: "Open Update the docs" }).click();
+	await page.getByRole("treeitem", { name: "Open Update the docs" }).click();
 	await expect(page.getByRole("combobox", { name: "Message the agent" })).toBeFocused();
 	await page.goBack();
 	await expect(page).toHaveURL(/sessions\/release$/);

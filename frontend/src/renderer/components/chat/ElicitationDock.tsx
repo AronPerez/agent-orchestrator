@@ -909,17 +909,19 @@ function FormField({
 					)}
 				>
 					{otherOf === "independent" ? <span aria-hidden="true" className="size-4 shrink-0" /> : <ChoiceMark kind={otherOf} checked={picked} />}
-					<label htmlFor={id} className={headingNamesIt ? "sr-only" : "min-w-0 break-words text-xs font-medium leading-5 text-foreground"}>
-						{label}
-						{required ? " *" : ""}
-					</label>
-					<span className="min-w-0 flex-1">
-						<input
-							{...answer}
-							{...bounds}
-							placeholder={headingNamesIt ? t("bots.question.ownAnswer") : undefined}
-							className="h-7 w-full min-w-0 bg-transparent text-sm text-foreground outline-none placeholder:text-passive"
-						/>
+					<span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
+						<label htmlFor={id} className={headingNamesIt ? "sr-only" : "min-w-0 break-words text-xs font-medium leading-5 text-foreground"}>
+							{label}
+							{required ? " *" : ""}
+						</label>
+						<span className="min-w-20 flex-1">
+							<Input
+								{...answer}
+								{...bounds}
+								data-field="compact"
+								placeholder={headingNamesIt ? t("bots.question.ownAnswer") : undefined}
+							/>
+						</span>
 					</span>
 					<ShortcutCaps keys={["0"]} />
 				</div>
