@@ -66,14 +66,18 @@ func (c *turnlessChat) expectAnswer(when string, state domain.TurnState, text st
 }
 
 // newHostedTurn is a turn on a real host process whose agent is in the middle of
-// a message.
-func newHostedTurn(t *testing.T) *hostedChat {
+// a message. options change the chat before its turn starts.
+func newHostedTurn(t *testing.T, options ...func(*hostedChat)) *hostedChat {
 	t.Helper()
 	chat := newHostedChat(t)
+	for _, option := range options {
+		option(chat)
+	}
 	chat.hostGone = func(id domain.SessionID) bool { return persistenthost.Gone(chat.folder, string(id)) }
 	chat.stop()
 	chat.start()
 	chat.ask()
+	chat.waitForPrompt(1)
 	chat.writeUpdate(namedText("message-1", "The build"))
 	chat.waitForAnswer("The build", true)
 	return chat
@@ -110,7 +114,8 @@ func (h *hostedChat) killAgent() {
 	eventually(h.t, "the host outlived its agent", func() bool { return h.hostGone(h.session) })
 }
 
-func (h *hostedChat) endTurn() {
+// prompts returns the requests of the prompts the agent was sent.
+func (h *hostedChat) prompts() (ids []json.RawMessage) {
 	h.t.Helper()
 	inbox, err := os.ReadFile(filepath.Join(h.agent, "inbox"))
 	if err != nil {
@@ -122,11 +127,27 @@ func (h *hostedChat) endTurn() {
 			Method string          `json:"method"`
 		}
 		if json.Unmarshal(line, &call) == nil && call.Method == acpsdk.AgentMethodSessionPrompt {
-			h.write(map[string]any{"id": call.ID, "result": map[string]any{"stopReason": "end_turn"}})
-			return
+			ids = append(ids, call.ID)
 		}
 	}
-	h.t.Fatal("the agent got no prompt")
+	return ids
+}
+
+// waitForPrompt waits until the agent has its nth prompt. The service sends a
+// prompt in the background, and the host keeps what the agent writes for the
+// next service only from the prompt on: an answer may not start before it.
+func (h *hostedChat) waitForPrompt(nth int) {
+	h.t.Helper()
+	eventually(h.t, "the agent never got prompt "+strconv.Itoa(nth), func() bool { return len(h.prompts()) == nth })
+}
+
+func (h *hostedChat) endTurn() {
+	h.t.Helper()
+	prompts := h.prompts()
+	if len(prompts) == 0 {
+		h.t.Fatal("the agent got no prompt")
+	}
+	h.write(map[string]any{"id": prompts[0], "result": map[string]any{"stopReason": "end_turn"}})
 }
 
 // Nobody will finish the message an agent was at when its process ended.

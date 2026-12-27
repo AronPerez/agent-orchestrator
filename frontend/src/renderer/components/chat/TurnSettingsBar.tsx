@@ -1682,8 +1682,7 @@ function Picker({
 	/** Which trigger edge the panel pins to: the one that stays put while the label changes width. */
 	align?: "start" | "end";
 }) {
-	// A narrow composer folds an iconed label away; the tooltip and the
-	// description still name the current choice.
+	// The tooltip and description keep the full choice as words shorten and permission controls wrap.
 	const folds = Boolean(alert || LeadIcon);
 	return (
 		<OptionMenu>

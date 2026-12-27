@@ -3,18 +3,13 @@
 package acp
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	acpsdk "github.com/coder/acp-go-sdk"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -129,28 +124,9 @@ func (p *reviewPasses) post(run domain.ReviewRun) {
 	}
 }
 
-// prompts returns the requests of the prompts the reviewer's agent was sent.
-func (p *reviewPasses) prompts() (ids []json.RawMessage) {
-	p.t.Helper()
-	inbox, err := os.ReadFile(filepath.Join(p.reviewer.agent, "inbox"))
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	for line := range bytes.Lines(inbox) {
-		var call struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-		}
-		if json.Unmarshal(line, &call) == nil && call.Method == acpsdk.AgentMethodSessionPrompt {
-			ids = append(ids, call.ID)
-		}
-	}
-	return ids
-}
-
 func (p *reviewPasses) waitForPrompt(nth int) {
 	p.t.Helper()
-	eventually(p.t, "the agent never got prompt "+strconv.Itoa(nth), func() bool { return len(p.prompts()) == nth })
+	p.reviewer.waitForPrompt(nth)
 }
 
 // write adds text to the message with which the agent answers its nth prompt.
@@ -161,7 +137,7 @@ func (p *reviewPasses) write(nth int, text string) {
 
 func (p *reviewPasses) end(nth int) {
 	p.t.Helper()
-	p.reviewer.write(map[string]any{"id": p.prompts()[nth-1], "result": map[string]any{"stopReason": "end_turn"}})
+	p.reviewer.write(map[string]any{"id": p.reviewer.prompts()[nth-1], "result": map[string]any{"stopReason": "end_turn"}})
 }
 
 // turns returns the state of each of the reviewer's turns and its texts.

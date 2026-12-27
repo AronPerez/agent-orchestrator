@@ -27,9 +27,9 @@ type reviewedChat struct {
 	reviewer *hostedChat
 }
 
-func newReviewedChat(t *testing.T) *reviewedChat {
+func newReviewedChat(t *testing.T, options ...func(*hostedChat)) *reviewedChat {
 	t.Helper()
-	c := newWorkerToReview(t)
+	c := newWorkerToReview(t, options...)
 	now := time.Now().UTC()
 	if err := c.st.UpsertReview(t.Context(), domain.Review{
 		ID: testReview, SessionID: c.session, ProjectID: testReviewProject, Harness: domain.ReviewerHarness(c.config.Harness),
@@ -48,9 +48,9 @@ func newReviewedChat(t *testing.T) *reviewedChat {
 }
 
 // newWorkerToReview is the worker alone; its reviewer has an agent but no review yet.
-func newWorkerToReview(t *testing.T) *reviewedChat {
+func newWorkerToReview(t *testing.T, options ...func(*hostedChat)) *reviewedChat {
 	t.Helper()
-	worker := newHostedTurn(t)
+	worker := newHostedTurn(t, options...)
 	hostID := domain.SessionID("review-" + testReview)
 	c := &reviewedChat{hostedChat: worker, reviewer: &hostedChat{
 		turnlessChat: &turnlessChat{t: t, st: worker.st, session: hostID, folder: worker.folder, hostGone: worker.hostGone},
@@ -80,6 +80,7 @@ func newWorkerToReview(t *testing.T) *reviewedChat {
 // reviewerWorks brings the asked reviewer to the middle of a message and a command.
 func (c *reviewedChat) reviewerWorks() {
 	c.t.Helper()
+	c.reviewer.waitForPrompt(1)
 	c.reviewer.writeUpdate(runningCommand("review-call"))
 	c.reviewer.writeUpdate(namedText("review-message", "The change"))
 	c.waitForReview("the review never began", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)

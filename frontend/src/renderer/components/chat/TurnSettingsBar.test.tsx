@@ -928,7 +928,7 @@ describe("ACP session config options", () => {
 			/>,
 		);
 
-		// A narrow composer hides the label; the tooltip and description keep the mode.
+		// The tooltip and description keep the full choice as words shorten and permission controls wrap.
 		const trigger = screen.getByRole("button", { name: "Approval policy for the next turn" });
 		const mode = trigger.getAttribute("aria-description");
 		expect(mode).toBeTruthy();
