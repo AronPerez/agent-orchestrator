@@ -684,7 +684,7 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 			message += "\n\n" + note
 		}
 	}
-	if err := c.markSent(ctx, batch); err != nil {
+	if err := c.markSent(ctx, &batch); err != nil {
 		return c.release(ctx, batch, err)
 	}
 	submitCtx := ports.WithHeldMessagesKept(ctx)
@@ -893,7 +893,7 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	if composed {
 		text = wake.Text
 	}
-	if err := c.markSent(ctx, batch); err != nil {
+	if err := c.markSent(ctx, &batch); err != nil {
 		return c.release(ctx, batch, err)
 	}
 	turnID, err := c.delivery.Submit(submitCtx, target.ID, text, delivery)

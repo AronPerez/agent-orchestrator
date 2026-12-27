@@ -117,20 +117,11 @@ func assignStoppedReports(ctx context.Context, q *gen.Queries, lane domain.Repor
 
 // reportBatchToClaim picks the batch a claim takes: that of the earliest report,
 // or "" for a new one named after firstID. Stopped reports join a new batch
-// rather than go out alone while others wait. A batch whose wake may be in the
-// chat already goes first, as it is.
+// rather than go out alone while others wait, except a batch whose wake may be in
+// the chat already. Whatever it is, the batch holds the earliest report: the
+// coordinator picks a due one and goes on until none is left.
 func reportBatchToClaim(ctx context.Context, q *gen.Queries, lane domain.ReportLane, earliest gen.Report) (firstID, batchID string, err error) {
-	sent, err := q.FirstSentStoppedBatch(ctx, gen.FirstSentStoppedBatchParams{
-		ProjectID: string(lane.ProjectID), TargetSessionID: string(lane.Target),
-		StoppedPrefix: domain.ReportBatchStoppedPrefix, SentMark: domain.ReportBatchSentMark,
-	})
-	if err == nil {
-		return "", sent, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", "", err
-	}
-	if !strings.HasPrefix(earliest.DeliveryBatchID, domain.ReportBatchStoppedPrefix) {
+	if !strings.HasPrefix(earliest.DeliveryBatchID, domain.ReportBatchStoppedPrefix) || strings.Contains(earliest.DeliveryBatchID, domain.ReportBatchSentMark) {
 		return earliest.ID, earliest.DeliveryBatchID, nil
 	}
 	firstID, err = q.FirstUnbatchedPendingReport(ctx, gen.FirstUnbatchedPendingReportParams{

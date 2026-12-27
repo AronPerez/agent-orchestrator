@@ -24,9 +24,9 @@ func TestAClaimTakesStoppedReportsAlong(t *testing.T) {
 		"with a waiting report":                   {other: domain.ReportFilterRideAlong, want: []string{"other", "stopped"}},
 		"with one held by pause":                  {other: domain.ReportFilterWake, pause: true, want: []string{"other", "stopped"}},
 		"alone, after a pause":                    {pause: true, want: []string{"stopped"}},
-		"sent, with a due one":                    {sent: true, other: domain.ReportFilterWake, want: []string{"stopped"}},
+		"sent, with a due one":                    {sent: true, other: domain.ReportFilterWake, want: []string{"other"}},
 		"sent, with a waiting one, after a pause": {sent: true, other: domain.ReportFilterRideAlong, pause: true, want: []string{"stopped"}},
-		"sent, with a second Stop's":              {sent: true, again: true, want: []string{"stopped"}},
+		"sent, with a second Stop's":              {sent: true, again: true, want: []string{"later"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -114,13 +114,14 @@ func TestAClaimTakesStoppedReportsAlong(t *testing.T) {
 				if report.DeliveryBatchID == sent[0].DeliveryBatchID {
 					t.Fatalf("%s has the batch id of the cancelled message", report.ID)
 				}
-				if tc.sent && report.DeliveryBatchID != sentBatch {
-					t.Fatalf("batch = %q, want %q of the wake that was sent", report.DeliveryBatchID, sentBatch)
-				}
 			}
 			slices.Sort(ids)
 			if !slices.Equal(ids, tc.want) {
 				t.Fatalf("claimed %v, want %v", ids, tc.want)
+			}
+			// Claimed now or later, it goes out under the key of the wake that was sent.
+			if stopped, _, err := s.GetReport(ctx, "stopped"); err != nil || tc.sent && stopped.DeliveryBatchID != sentBatch {
+				t.Fatalf("batch = %q, %v, want %q", stopped.DeliveryBatchID, err, sentBatch)
 			}
 		})
 	}

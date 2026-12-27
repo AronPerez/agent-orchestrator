@@ -380,6 +380,166 @@ func TestAStoppedReportIsSentOnceWhenTheServiceQuitsAfterItsWake(t *testing.T) {
 	}
 }
 
+// countedClaims ends a coordinator that claims without end.
+type countedClaims struct {
+	*store.Store
+	n int
+}
+
+func (c *countedClaims) ClaimPendingReportBatch(ctx context.Context, lane domain.ReportLane, token string, at time.Time) ([]domain.ReportRecord, error) {
+	if c.n++; c.n > 10 {
+		return nil, errors.New("claims without end")
+	}
+	return c.Store.ClaimPendingReportBatch(ctx, lane, token, at)
+}
+
+// A put-back report whose wake was submitted once must not keep the coordinator
+// busy, nor a new report from its turn, while nothing can be delivered.
+func TestAStoppedReportWhoseWakeWasSentLeavesOthersTheirTurn(t *testing.T) {
+	for name, held := range map[string]bool{"the person's messages wait": true, "no orchestrator": false} {
+		t.Run(name, func(t *testing.T) {
+			q := newQueuedReports(t)
+			q.report("tests pass")
+			wakes := newReportWakes(t, q.st, q.svc)
+			q.svc.SetReportCoordinator(wakes.reports)
+			wakes.retry()
+			queued := q.reportTurn("tests pass")
+			q.stopRunning(func() {})
+			q.awaitClosed(queued)
+			if err := newReportWakes(t, noAcknowledge{q.st}, q.svc).reports.DeliverEvent(context.Background(), testProject, "a routine is due", "event-1"); err == nil {
+				t.Fatal("the wake was acknowledged")
+			}
+			q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+			q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-2"})
+			var waiting string
+			if held {
+				waiting = q.send("update the docs")
+			}
+			q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-2", TurnState: domain.TurnStateFailed})
+			q.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+				for _, turn := range s.Turns {
+					if turn.ProviderTurnID == "provider-turn-2" {
+						return turn.State == domain.TurnStateFailed
+					}
+				}
+				return false
+			})
+			if n, err := q.st.RequeueClaimedReports(context.Background()); err != nil || n != 1 {
+				t.Fatalf("recovered %d reports, %v", n, err)
+			}
+			record, _, err := q.st.GetSession(context.Background(), testSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record.IsTerminated = !held
+			if err := q.st.UpdateSession(context.Background(), record); err != nil {
+				t.Fatal(err)
+			}
+
+			q.report("ready to merge")
+			claims := &countedClaims{Store: q.st}
+			later := newReportWakes(t, claims, q.svc)
+			if _, err := later.reports.RunDue(context.Background()); err != nil {
+				t.Fatalf("%v after %d claims", err, claims.n)
+			}
+			q.sentCount(2)
+			q.owes("ready to merge", "")
+
+			// Once it can be delivered, it is.
+			record.IsTerminated = false
+			if err := q.st.UpdateSession(context.Background(), record); err != nil {
+				t.Fatal(err)
+			}
+			if held {
+				if _, err := q.svc.PromoteQueuedTurn(context.Background(), testSession, waiting); err != nil {
+					t.Fatal(err)
+				}
+				q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 3 })
+			}
+			claims.n = 0
+			later.now = later.now.Add(time.Hour)
+			later.retry()
+			q.reportTurn("ready to merge")
+			// The put-back one still starts nothing, and goes with the next message.
+			q.owes("tests pass", "")
+			q.owes("tests pass", q.send("go on"))
+		})
+	}
+}
+
+// refusing is a chat that takes no wake, or takes only the notice of one.
+type refusing struct {
+	liveChat
+	err    error
+	notice string
+}
+
+func (r *refusing) Submit(_ context.Context, _ domain.SessionID, message, key string) (string, error) {
+	if errors.Is(r.err, domain.ErrReportDeliveryTruncated) && strings.HasSuffix(key, ":recovery") {
+		r.notice = message
+		return "notice", nil
+	}
+	return "", r.err
+}
+
+func (r *refusing) runDue(q *queuedReports, now time.Time) {
+	q.t.Helper()
+	r.liveChat = liveChat{chatDelivery{svc: q.svc}}
+	_, err := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: q.st, Delivery: r, Now: func() time.Time { return now }}).RunDue(context.Background())
+	if (err == nil) != (r.notice != "") {
+		q.t.Fatalf("run = %v with notice %q", err, r.notice)
+	}
+}
+
+// followingReport is a put-back report in a worker's chat that is due with "go on".
+func followingReport(t *testing.T) (*queuedReports, *reportWakes) {
+	t.Helper()
+	q := newQueuedReports(t)
+	q.asWorker()
+	q.reportTo("cannot build", testSession)
+	wakes := newReportWakes(t, q.st, q.svc)
+	q.svc.SetReportCoordinator(wakes.reports)
+	wakes.retry()
+	queued := q.reportTurn("cannot build")
+	q.stopRunning(func() {})
+	q.awaitClosed(queued)
+	q.send("go on")
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-2"})
+	return q, wakes
+}
+
+// Stop also holds a report whose wake was tried and refused. It still goes out.
+func TestAStoppedReportWhoseWakeWasRefusedWaitsAgainAtTheNextStop(t *testing.T) {
+	q, wakes := followingReport(t)
+	(&refusing{err: errors.New("the agent is starting")}).runDue(q, wakes.now)
+	last := q.send("one more thing")
+	q.stopTurn(domain.QueueStoppedByPerson, "provider-turn-2", func() {})
+	q.awaitClosed(last)
+	wakes.now = wakes.now.Add(12 * time.Hour)
+	wakes.retry()
+	q.sentCount(2)
+	q.owes("cannot build", "")
+
+	q.send("now really go on")
+	wakes.retry()
+	q.reportTurn("cannot build")
+}
+
+// The notice of a cut-off wake names the batch as "ao report show" finds it.
+func TestTheNoticeOfACutOffStoppedReportNamesItsSavedBatch(t *testing.T) {
+	q, wakes := followingReport(t)
+	chat := &refusing{err: domain.ErrReportDeliveryTruncated}
+	chat.runDue(q, wakes.now)
+	got, _, err := q.st.GetReport(context.Background(), "cannot build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(chat.notice, "ao report show "+got.DeliveryBatchID) {
+		t.Fatalf("notice = %q, saved batch %q", chat.notice, got.DeliveryBatchID)
+	}
+}
+
 // finishTurn completes a turn and waits until sent messages reached the agent.
 func (q *queuedReports) finishTurn(providerTurnID string, sent int) {
 	q.t.Helper()

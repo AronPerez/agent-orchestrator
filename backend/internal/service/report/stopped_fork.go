@@ -14,16 +14,21 @@ type stoppedReportStore interface {
 }
 
 // markSent records, before a wake is submitted with batch, that the chat may
-// have it from then on, so that a retry uses the same key.
-func (c *Coordinator) markSent(ctx context.Context, batch PreparedBatch) error {
-	if !strings.HasPrefix(batch.ID, domain.ReportBatchStoppedPrefix) {
+// have it from then on, so that a retry uses the same key. batch.ID stays the
+// saved one, which a notice of a cut-off wake names.
+func (c *Coordinator) markSent(ctx context.Context, batch *PreparedBatch) error {
+	if !strings.HasPrefix(batch.ID, domain.ReportBatchStoppedPrefix) || strings.Contains(batch.ID, domain.ReportBatchSentMark) {
 		return nil
 	}
 	store, ok := c.store.(stoppedReportStore)
 	if !ok {
 		return nil
 	}
-	return store.MarkStoppedReportBatchSent(ctx, batch.ProjectID, batch.Token)
+	if err := store.MarkStoppedReportBatchSent(ctx, batch.ProjectID, batch.Token); err != nil {
+		return err
+	}
+	batch.ID += domain.ReportBatchSentMark
+	return nil
 }
 
 // SendStopped delivers the reports for target that a person's Stop put back, as

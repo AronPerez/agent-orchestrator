@@ -85,14 +85,6 @@ WHERE project_id = sqlc.arg(project_id) AND delivery_state = 'claimed' AND claim
   AND instr(delivery_batch_id, CAST(sqlc.arg(stopped_prefix) AS TEXT)) = 1
   AND instr(delivery_batch_id, CAST(sqlc.arg(sent_mark) AS TEXT)) = 0;
 
--- name: FirstSentStoppedBatch :one
-SELECT delivery_batch_id FROM reports
-WHERE project_id = sqlc.arg(project_id) AND target_session_id = sqlc.arg(target_session_id)
-  AND delivery_state = 'pending' AND instr(delivery_batch_id, CAST(sqlc.arg(stopped_prefix) AS TEXT)) = 1
-  AND instr(delivery_batch_id, CAST(sqlc.arg(sent_mark) AS TEXT)) > 0
-ORDER BY available_at, created_at, id
-LIMIT 1;
-
 -- name: TurnCarriesSubagentReports :one
 SELECT EXISTS (
     SELECT 1 FROM reports

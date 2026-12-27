@@ -42,34 +42,6 @@ func (q *Queries) AssignStoppedReportsToBatch(ctx context.Context, arg AssignSto
 	return err
 }
 
-const firstSentStoppedBatch = `-- name: FirstSentStoppedBatch :one
-SELECT delivery_batch_id FROM reports
-WHERE project_id = ?1 AND target_session_id = ?2
-  AND delivery_state = 'pending' AND instr(delivery_batch_id, CAST(?3 AS TEXT)) = 1
-  AND instr(delivery_batch_id, CAST(?4 AS TEXT)) > 0
-ORDER BY available_at, created_at, id
-LIMIT 1
-`
-
-type FirstSentStoppedBatchParams struct {
-	ProjectID       string
-	TargetSessionID string
-	StoppedPrefix   string
-	SentMark        string
-}
-
-func (q *Queries) FirstSentStoppedBatch(ctx context.Context, arg FirstSentStoppedBatchParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, firstSentStoppedBatch,
-		arg.ProjectID,
-		arg.TargetSessionID,
-		arg.StoppedPrefix,
-		arg.SentMark,
-	)
-	var delivery_batch_id string
-	err := row.Scan(&delivery_batch_id)
-	return delivery_batch_id, err
-}
-
 const firstUnbatchedPendingReport = `-- name: FirstUnbatchedPendingReport :one
 SELECT id FROM reports
 WHERE project_id = ?1 AND target_session_id = ?2
