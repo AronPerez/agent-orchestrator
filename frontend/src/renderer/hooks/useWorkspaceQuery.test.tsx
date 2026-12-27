@@ -69,6 +69,31 @@ it("preserves the existing local and remote workspace cache keys", () => {
 	expect(workspaceQueryKeyForHost("box-a")).toEqual(["remote-workspaces", "box-a"]);
 });
 
+it.each(["", "box-b"])("keeps parent ownership host-qualified in local and remote lists (%s)", async (parentHostId) => {
+	const { remoteProjectsQueryKey, remoteSessionsQueryKey, useLocalSession, useRemoteHostSession } = await import("./useWorkspaceQuery");
+	const projects = [{ id: "workers", name: "Workers", path: "/workers" }, { id: "parents", name: "Parents", path: "/parents" }];
+	const sessions = [
+		{ id: "worker", projectId: "workers", kind: "worker", parentSessionId: "parent", parentHostId, harness: "codex", status: "working", prs: [] },
+		{ id: "parent", projectId: "parents", kind: "orchestrator", harness: "codex", status: "working", prs: [] },
+	];
+	const client = new QueryClient();
+	client.setQueryData(workspaceQueryKey, projects.map((project) => ({ ...project, sessions: sessions.filter((session) => session.projectId === project.id) })));
+	client.setQueryData(remoteProjectsQueryKey("box-a"), projects);
+	client.setQueryData(remoteSessionsQueryKey("box-a"), sessions);
+	const view = renderHook(() => [useLocalSession("worker"), useRemoteHostSession("box-a", "worker")], {
+		wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+	});
+	for (const source of view.result.current) {
+		expect(source?.session.id).toBe("worker");
+		expect(source?.workspace.id).toBe("workers");
+		expect(source?.owner?.id).toBe(parentHostId ? undefined : "parents");
+	}
+	expect(getMock).not.toHaveBeenCalled();
+	expect(remoteGetMock).not.toHaveBeenCalled();
+	view.unmount();
+	client.clear();
+});
+
 function wrapper({ children }: { children: ReactNode }) {
 	// The hook pins its own retry policy; retryDelay 0 keeps the error tests fast.
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });

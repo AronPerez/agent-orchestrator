@@ -191,7 +191,7 @@ func TestTheCommandPolicyAllowsEveryCommandTheV2TextNames(t *testing.T) {
 		}
 		for _, command := range spelledOut(span[1]) {
 			named[command] = true
-			if reason := (localshell.Policy{}).Command(command, ""); reason != "" {
+			if reason := (localshell.Policy("", "")).Command(command, ""); reason != "" {
 				t.Errorf("the text names %q, which is refused: %s", command, reason)
 			}
 		}

@@ -52,7 +52,7 @@ import { CloudSuggestionsHost } from "../components/cloud-suggestions/CloudSugge
 import { LeaveShareDialog } from "../components/LeaveShareDialog";
 import { useFinishUnfinishedMoves } from "../lib/move-finish";
 import { Sidebar } from "../components/Sidebar";
-import { orchestratorSidebarLayout, projectBotTarget, sidebarOrchestrators } from "../components/projectbots/ProjectBotsSidebar";
+import { orchestratorSidebarLayout, projectBotTarget, shownSidebarOrchestrators, sidebarOrchestrators } from "../components/projectbots/ProjectBotsSidebar";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
 import { useOrchestratorMode } from "../hooks/useOrchestratorMode";
 import type { CreateProjectInput } from "../components/CreateProjectFlow";
@@ -1484,8 +1484,9 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			const { projectOrder, pinnedProjectIds } = useSidebarOrderStore.getState();
 			const projects = orderedSidebarProjects(workspacesRef.current, projectOrder, pinnedProjectIds);
 			const view = useSidebarViewStore.getState();
-			const { pinned, places } = orchestratorSidebarLayout(sidebarOrchestrators(projects, remoteWorkspacesRef.current ?? [], { ...view, cloudUserId: cloudMeUserId }), view.pinnedOrchestratorIds, remoteHosts, view.placeOrder);
-			const bot = [...pinned, ...places.flatMap((place) => place.projects)][index];
+			const layout = orchestratorSidebarLayout(sidebarOrchestrators(projects, remoteWorkspacesRef.current ?? [], { ...view, cloudUserId: cloudMeUserId }), view.pinnedOrchestratorIds, remoteHosts, view.placeOrder);
+			const bots = useUiStore.getState().isSidebarOpen ? shownSidebarOrchestrators(layout, view) : [...layout.pinned, ...layout.places.flatMap((place) => place.projects)];
+			const bot = bots[index];
 			if (bot) void navigate(projectBotTarget(bot));
 			return;
 		}
@@ -1937,7 +1938,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 				{/* A decision call opened from the bell; drawn here so it outlives a page without a bell. */}
 				<DecisionCallOverlayHost />
 				{firstRunOnboardingOpen ? null : <HarnessUpdateNotice enabled={daemonIsReady && harnessUpdateChecksDue} />}
-				<TrayRuntime />
+				<TrayRuntime workspaces={workspaces} remoteWorkspaces={remoteWorkspaces} remoteHosts={remoteHosts} />
 				<SharedWithYouNotifier />
 				{/* Logged-in Cloud harnesses' model lists, ready before any picker or the Models tab asks. */}
 				<CloudModelCatalogWarmer />

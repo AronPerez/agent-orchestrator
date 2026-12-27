@@ -435,6 +435,7 @@ type CreateFollowUpRequest struct {
 	MaxAttempts    int    `json:"maxAttempts,omitempty" minimum:"1" maximum:"10" description:"With unless: how many nudges before the item moves to the digest. Default 1."`
 	RelatedRef     string `json:"relatedRef,omitempty" maxLength:"200" description:"The notification, question or digest item a user follow-up is about."`
 	PR             string `json:"pr,omitempty" maxLength:"300" description:"Watch this GitHub pull request, as owner/repo#12 or its link, instead of a worker."`
+	RequestedBy    string `json:"requestedBy,omitempty" enum:"user,orchestrator" description:"Whose idea it is: user when the user asked for this reminder or watch, orchestrator for the orchestrator's own check, which the user is not shown. Shown when omitted."`
 }
 
 // FollowUpResponse is one orchestrator follow-up.
@@ -458,6 +459,7 @@ type FollowUpResponse struct {
 	FiredReportID   string     `json:"firedReportId,omitempty"`
 	CreatedTurnID   string     `json:"createdTurnId,omitempty" description:"The orchestrator chat turn whose reply set it up. Empty when it was set outside a turn or before the daemon recorded it."`
 	FiredTurnID     string     `json:"firedTurnId,omitempty" description:"The orchestrator chat turn its last firing was delivered into, so that reply can say what woke it."`
+	RequestedBy     string     `json:"requestedBy,omitempty" enum:"user,orchestrator" description:"Whose idea it was. Empty when it was not recorded."`
 }
 
 // ListFollowUpsResponse is a project's follow-ups, oldest first.
@@ -2121,6 +2123,13 @@ type CleanupSessionsResponse struct {
 	Skipped     []CleanupSkippedSession `json:"skipped"`
 }
 
+// MessageSenderHost is a sender on another machine (ao send --host), as cooperative attribution like senderSessionId.
+type MessageSenderHost struct {
+	HostID    string `json:"hostId" minLength:"1" maxLength:"128"`
+	SessionID string `json:"sessionId" minLength:"1" maxLength:"128"`
+	ProjectID string `json:"projectId,omitempty" maxLength:"128"`
+}
+
 // SendSessionMessageRequest is the body of POST /api/v1/sessions/{sessionId}/send.
 type SendSessionMessageRequest struct {
 	// SenderSessionID is cooperative loopback attribution, not authentication.
@@ -2129,7 +2138,8 @@ type SendSessionMessageRequest struct {
 	Message         string `json:"message" minLength:"1" maxLength:"4096"`
 	// AutomationAuthored preserves automation provenance when a remote sender's
 	// host-local session ID cannot safely identify it on this machine.
-	AutomationAuthored bool `json:"automationAuthored,omitempty"`
+	AutomationAuthored bool               `json:"automationAuthored,omitempty"`
+	SenderHost         *MessageSenderHost `json:"senderHost,omitempty"`
 	// UserAuthored marks content written directly by the user but delivered via
 	// AO's automation relay, such as inline document feedback.
 	UserAuthored bool `json:"userAuthored,omitempty"`
@@ -5286,8 +5296,9 @@ type SteerConversationRequest struct {
 	SenderSessionID string `json:"senderSessionId,omitempty"`
 	// AutomationAuthored preserves automation provenance when SenderSessionID is
 	// intentionally omitted across a machine boundary.
-	AutomationAuthored bool   `json:"automationAuthored,omitempty"`
-	SenderName         string `json:"senderName,omitempty" maxLength:"60"`
+	AutomationAuthored bool               `json:"automationAuthored,omitempty"`
+	SenderName         string             `json:"senderName,omitempty" maxLength:"60"`
+	SenderHost         *MessageSenderHost `json:"senderHost,omitempty"`
 	// Attachments are native image prompt blocks delivered with the correction.
 	Attachments []ConversationImageContentRequest `json:"attachments,omitempty"`
 	// Excerpts are chat selections the correction replies to, verified as on a send.
@@ -5712,6 +5723,7 @@ type ConversationMessageResponse struct {
 	SenderSessionID   string                               `json:"senderSessionId,omitempty"`
 	SenderProjectID   string                               `json:"senderProjectId,omitempty"`
 	SenderDisplayName string                               `json:"senderDisplayName,omitempty"`
+	SenderHost        *MessageSenderHost                   `json:"senderHost,omitempty"`
 	// ClientMessageID echoes the sender's idempotency key so a client can match its
 	// local echo to this row without comparing text or clocks.
 	ClientMessageID string `json:"clientMessageId,omitempty"`

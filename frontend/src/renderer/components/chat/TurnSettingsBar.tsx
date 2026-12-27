@@ -1682,12 +1682,15 @@ function Picker({
 	/** Which trigger edge the panel pins to: the one that stays put while the label changes width. */
 	align?: "start" | "end";
 }) {
+	// The tooltip and description keep the full choice as words shorten and permission controls wrap.
+	const folds = Boolean(alert || LeadIcon);
 	return (
 		<OptionMenu>
 				<OptionMenuTrigger variant="ghost"
 					showCaret={showCaret}
 					aria-label={title}
-					title={title}
+					aria-description={folds ? label : undefined}
+					title={folds ? `${title}: ${label}` : title}
 					disabled={disabled}
 					className={cn(TRIGGER_CLASS, LeadIcon ? (showCaret ? "pl-2 pr-1" : "px-2") : undefined, alert ? "text-destructive" : undefined)}
 				>
@@ -1695,7 +1698,7 @@ function Picker({
 					    never reads as one more muted label, while the text stays neutral. */}
 					{alert ? <TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0 text-destructive" />
 						: LeadIcon ? <LeadIcon aria-hidden="true" className={cn("size-icon-sm shrink-0", LeadIcon === ShieldAlert && "text-status-needs-you")} /> : null}
-					<span className="composer-word min-w-0"><span className="block max-w-[16ch] truncate">{label}</span></span>
+					<span data-composer-label={folds ? "" : undefined} className="composer-word min-w-0"><span className="block max-w-[16ch] truncate">{label}</span></span>
 					{badge}
 				</OptionMenuTrigger>
 			<OptionMenuContent

@@ -232,6 +232,7 @@ if (typeof window !== "undefined") {
 	document.elementFromPoint = (() => null) as typeof document.elementFromPoint;
 
 	window.ao = {
+		wrapped: { stats: async () => null },
 		triage: { launch: async () => ({ ok: true }) },
 		awake: {
 			pushes: false,
@@ -614,7 +615,7 @@ if (typeof window !== "undefined") {
 		},
 		tray: {
 			setAttentionState: () => undefined,
-			onOpenSession: () => () => undefined,
+			onOpenOrchestrator: () => () => undefined,
 		},
 		appState: {
 			firstRunLaunch: () => false,

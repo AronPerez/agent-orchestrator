@@ -1,6 +1,7 @@
 import { QuietMachineCaption, QuietProjectMenu, QuietStandaloneActions, QuietProjectChooser, quietHiddenWorkspaces, useQuietMachineDescription } from "./QuietRows.fork";
 import { CloudSuggestionSidebarBanner } from "./cloud-suggestions/CloudSuggestionSidebarBanner";
 import { markNavRowPending, settleNavRowPending } from "../lib/optimistic-nav-row";
+import { IS_DEV } from "../lib/is-dev";
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
 import { noteAddProjectClosed } from "./onboarding/FirstTaskFunnel";
 import { useQueryClient } from "@tanstack/react-query";
@@ -19,11 +20,11 @@ import {
 	type DragEndEvent,
 } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
 import {
 	Archive,
 	ArrowRightLeft,
 	CalendarClock,
+	WandSparkles,
 	ChevronRight,
 	Copy,
 	LogIn,
@@ -208,6 +209,9 @@ import { stopOwnPointerDown } from "../lib/row-actions-events";
 import { liftSidebarSession } from "../lib/reference-drag";
 import { SidebarForkNav } from "./SidebarForkNav";
 import { SidebarMachineSections } from "./SidebarMachineSections";
+import { focusShownSessionPane } from "../lib/session-pane-target";
+import { SortableDropLine, type SortableDropOrder } from "./SortableDropLine";
+import { hideDropLine, showDropLine } from "@aoagents/product-ui";
 
 // macOS paints framed chrome: the fixed TitlebarNav cluster carries the
 // sidebar toggle + history arrows above this surface. Windows hangs the sidebar
@@ -333,25 +337,9 @@ function usePostDragClickGuard() {
 
 type SortableRow = ReturnType<typeof useSortable>;
 
-const STATIC_SORTABLE_STYLE: CSSProperties = {
-	transition: "transform var(--duration-moderate) var(--ease-out)",
-};
 const SESSION_LIST_MEASURING = {
 	droppable: { strategy: MeasuringStrategy.BeforeDragging },
 };
-
-/** Session sorting stays vertical and never inherits dnd-kit's scale correction. */
-function sortableRowStyle({ transform, transition, isDragging, dropTransitionDisabled }: Pick<SortableRow, "transform" | "transition" | "isDragging"> & { dropTransitionDisabled?: boolean }): CSSProperties {
-	if (!transform && !isDragging && !dropTransitionDisabled && !transition) {
-		return STATIC_SORTABLE_STYLE;
-	}
-	return {
-		transform: transform ? CSS.Transform.toString({ ...transform, x: 0, scaleX: 1, scaleY: 1 }) : undefined,
-		// The active row must clear its drag transform immediately on drop; its
-		// siblings retain dnd-kit's smooth displacement while the pointer moves.
-		transition: isDragging || dropTransitionDisabled ? "none" : (transition ?? "transform var(--duration-moderate) var(--ease-out)"),
-	};
-}
 
 // Session drags use their owning list as the visual boundary.
 const restrictToListBounds: Modifier = ({ activeNodeRect, containerNodeRect, transform }) => {
@@ -559,6 +547,22 @@ function readExpandedProjectIds(): ReadonlySet<string> {
 	}
 }
 
+const collapsedRemoteProjectsStorageKey = "ao.sidebar.collapsed-remote-projects";
+
+function readCollapsedRemoteProjects(): ReadonlySet<string> {
+	if (typeof window === "undefined" || !window.localStorage) return new Set();
+	try {
+		const value: unknown = JSON.parse(window.localStorage.getItem(collapsedRemoteProjectsStorageKey) ?? "null");
+		return new Set(Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []);
+	} catch {
+		return new Set();
+	}
+}
+
+function writeCollapsedRemoteProjects(keys: ReadonlySet<string>) {
+	window.localStorage?.setItem(collapsedRemoteProjectsStorageKey, JSON.stringify([...keys]));
+}
+
 const sectionsStorageKey = "ao.sidebar.sections";
 type SidebarSection = "projects" | "scratchpad";
 
@@ -629,6 +633,7 @@ function useSelection() {
 	const goHome = useCallback(() => void navigate({ to: "/" }), [navigate]);
 	const goAutomations = useCallback(() => void navigate({ to: "/automations" }), [navigate]);
 	const goArtifacts = useCallback(() => void navigate({ to: "/artifacts" }), [navigate]);
+	const goWrapped = useCallback(() => void navigate({ to: "/wrapped" }), [navigate]);
 	const goThreads = useCallback(() => void navigate({ to: "/threads" }), [navigate]);
 	const goUsage = useCallback(() => void navigate({ to: "/usage" }), [navigate]);
 	const goStandaloneBoard = useCallback(() => void navigate({ to: "/sessions" }), [navigate]);
@@ -657,6 +662,7 @@ function useSelection() {
 		isHome: pathname === "/",
 		isAutomations: pathname === "/automations",
 		isArtifacts: pathname === "/artifacts",
+		isWrapped: pathname === "/wrapped",
 		isThreads: pathname === "/threads",
 		isUsage: pathname === "/usage",
 		activeRemoteHostId: params.hostId,
@@ -667,6 +673,7 @@ function useSelection() {
 		goHome,
 		goAutomations,
 		goArtifacts,
+		goWrapped,
 		goThreads,
 		goUsage,
 		goStandaloneBoard,
@@ -677,7 +684,7 @@ function useSelection() {
 		goSettings,
 		goProject,
 		goSession,
-	}), [goArtifacts, goAutomations, goThreads, goUsage, goConnectMobile, goGlobalSettings, goHome, goProject, goSession, goSettings, goStandaloneBoard, params.hostId, params.projectId, params.sessionId, pathname]);
+	}), [goArtifacts, goWrapped, goAutomations, goThreads, goUsage, goConnectMobile, goGlobalSettings, goHome, goProject, goSession, goSettings, goStandaloneBoard, params.hostId, params.projectId, params.sessionId, pathname]);
 }
 
 // The sidebar's resize line traces the center panel's left border, wherever its inset puts it.
@@ -749,7 +756,7 @@ type SessionRowMutations = {
 	pinSession: (session: WorkspaceSession) => void;
 	unpinSession: (session: WorkspaceSession) => void;
 	terminateSession: (session: WorkspaceSession & { deleteArtifacts?: boolean }, onKilled?: (session: WorkspaceSession) => void) => void;
-	killingSessionId: string | null;
+	killingSessionKey: string | null;
 };
 
 const SessionRowMutationsContext = createContext<SessionRowMutations | null>(null);
@@ -837,7 +844,7 @@ export const Sidebar = memo(function Sidebar({
 	// Disclosure state is persisted as the IDs of projects that were expanded.
 	// An empty/missing store intentionally means all projects start collapsed.
 	const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => readExpandedProjectIds());
-	const [collapsedRemoteProjects, setCollapsedRemoteProjects] = useState<ReadonlySet<string>>(() => new Set());
+	const [collapsedRemoteProjects, setCollapsedRemoteProjects] = useState<ReadonlySet<string>>(readCollapsedRemoteProjects);
 	// Remote rows get handlers with a permanent identity, so a row redraws only
 	// when its own project, host label or slice of the route changes. Built
 	// inline, they made every remote row and its sessions redraw on each sidebar
@@ -849,6 +856,7 @@ export const Sidebar = memo(function Sidebar({
 	const toggleRemoteProject = useCallback((projectKey: string) => setCollapsedRemoteProjects((previous) => {
 		const next = new Set(previous);
 		next.has(projectKey) ? next.delete(projectKey) : next.add(projectKey);
+		writeCollapsedRemoteProjects(next);
 		return next;
 	}), []);
 	const [dismissedInitialActiveProjectIds, setDismissedInitialActiveProjectIds] = useState<ReadonlySet<string>>(
@@ -1135,18 +1143,16 @@ export const Sidebar = memo(function Sidebar({
 		[projectWorkspaces],
 	);
 	const projectDragClickGuard = usePostDragClickGuard();
-	// Keep active drag state, dragged element, row geometry cache, and drop-line
-	// in refs so dragstart/dragover/dragend cause zero React re-renders of Sidebar.
+	// Keep active drag state, dragged element and row geometry cache in refs so
+	// dragstart/dragover/dragend cause zero React re-renders of Sidebar.
 	const draggingProjectIdRef = useRef<string | null>(null);
 	const draggingProjectRowRef = useRef<HTMLElement | null>(null);
 	const projectDropTargetRef = useRef<{ overId: string; placement: ProjectDropPlacement } | null>(null);
 	const projectMenuRef = useRef<HTMLUListElement | null>(null);
-	const dropLineRef = useRef<HTMLDivElement | null>(null);
-	const dropLineVisibleRef = useRef(false);
 	const projectDragGeometryRef = useRef<{
 		scroller: Element | null;
 		startScrollTop: number;
-		rows: Array<{ id: string; top: number; height: number; offsetTop: number; offsetHeight: number }>;
+		rows: Array<{ id: string; top: number; height: number }>;
 	} | null>(null);
 	const projectDragObserverRef = useRef<ResizeObserver | null>(null);
 
@@ -1162,8 +1168,6 @@ export const Sidebar = memo(function Sidebar({
 					id: el.dataset.projectId ?? "",
 					top: rect.top,
 					height: rect.height,
-					offsetTop: el.offsetTop,
-					offsetHeight: el.offsetHeight,
 				};
 			}),
 		};
@@ -1172,11 +1176,9 @@ export const Sidebar = memo(function Sidebar({
 	}, []);
 
 	const clearProjectDropIndicator = useCallback(() => {
+		if (!projectDropTargetRef.current) return;
 		projectDropTargetRef.current = null;
-		if (!dropLineVisibleRef.current) return;
-		dropLineVisibleRef.current = false;
-		const el = dropLineRef.current;
-		if (el) el.style.opacity = "0";
+		hideDropLine();
 	}, []);
 
 	const handleProjectDragStart = useCallback((event: ReactDragEvent<HTMLElement>, projectId: string) => {
@@ -1277,38 +1279,7 @@ export const Sidebar = memo(function Sidebar({
 		const target = projectDropTargetRef.current;
 		if (target?.overId === overId && target.placement === placement) return;
 		projectDropTargetRef.current = { overId, placement };
-		let top: number;
-		if (cache && cachedIdx >= 0 && cache.rows.length > 0) {
-			const rows = cache.rows;
-			const insertAt = placement === "before" ? cachedIdx : cachedIdx + 1;
-			const last = rows[rows.length - 1];
-			top =
-				insertAt <= 0
-					? rows[0].offsetTop
-					: insertAt >= rows.length
-						? last.offsetTop + last.offsetHeight
-						: (rows[insertAt - 1].offsetTop + rows[insertAt - 1].offsetHeight + rows[insertAt].offsetTop) / 2;
-		} else {
-			const row = event.currentTarget;
-			const rows = row.parentElement
-				? Array.from(row.parentElement.querySelectorAll<HTMLElement>(":scope > [data-project-drop-target]"))
-				: [row];
-			const index = rows.indexOf(row);
-			const insertAt = placement === "before" ? index : index + 1;
-			const last = rows[rows.length - 1];
-			top =
-				insertAt <= 0
-					? rows[0].offsetTop
-					: insertAt >= rows.length
-						? last.offsetTop + last.offsetHeight
-						: (rows[insertAt - 1].offsetTop + rows[insertAt - 1].offsetHeight + rows[insertAt].offsetTop) / 2;
-		}
-		dropLineVisibleRef.current = true;
-		const el = dropLineRef.current;
-		if (el) {
-			el.style.transform = `translate3d(0, ${top}px, 0)`;
-			el.style.opacity = "1";
-		}
+		showDropLine(event.currentTarget, placement);
 	}, [captureProjectDragGeometry, clearProjectDropIndicator, projectIds]);
 
 	const handleProjectDrop = useCallback((event: ReactDragEvent<HTMLElement>) => {
@@ -1348,7 +1319,7 @@ export const Sidebar = memo(function Sidebar({
 			pendingOnKilledRef.current?.(killed);
 		},
 	});
-	const killingSessionId = isTerminating ? (terminatingSession?.id ?? null) : null;
+	const killingSessionKey = isTerminating && terminatingSession ? sessionUiKey(terminatingSession.id, terminatingSession.hostId) : null;
 	const sessionRowMutations = useMemo<SessionRowMutations>(
 		() => ({
 			pinSession: pinSessionMutate,
@@ -1357,9 +1328,9 @@ export const Sidebar = memo(function Sidebar({
 				pendingOnKilledRef.current = onKilled;
 				terminateSessionMutate(target);
 			},
-			killingSessionId,
+			killingSessionKey,
 		}),
-		[killingSessionId, pinSessionMutate, terminateSessionMutate, unpinSessionMutate],
+		[killingSessionKey, pinSessionMutate, terminateSessionMutate, unpinSessionMutate],
 	);
 
 	return (
@@ -1457,6 +1428,18 @@ export const Sidebar = memo(function Sidebar({
 							trailing: artifactTotal > 0 ? String(artifactTotal) : undefined,
 						}}
 					/>
+					{IS_DEV ? (
+						<SidebarMenuItem>
+							<SidebarTopNavRow
+								active={selection.isWrapped}
+								icon={<WandSparkles aria-hidden="true" />}
+								label="Wrapped"
+								onClick={selection.goWrapped}
+								tooltip="Wrapped"
+								trailing="2026"
+							/>
+						</SidebarMenuItem>
+					) : null}
 					{/* The comment threads the person is in, once the control plane has the view. */}
 					{threads.supported ? (
 						<SidebarMenuItem>
@@ -1604,13 +1587,6 @@ export const Sidebar = memo(function Sidebar({
 											) : null}
 										</SidebarMachineSections>
 										{isIconRail && <CreateProjectListItem />}
-										<div
-											ref={dropLineRef}
-											aria-hidden="true"
-											data-project-drop-line=""
-											className="pointer-events-none absolute inset-x-0 top-0 z-[70] h-px rounded-full bg-foreground transition-opacity duration-fast will-change-transform"
-											style={{ opacity: 0 }}
-										/>
 									</SidebarMenu>
 								</SidebarSectionScroller>
 
@@ -3099,7 +3075,6 @@ const SortableSessionRow = memo(function SortableSessionRow({
 	tree = false,
 	stack,
 	isListDraggingRef,
-	dropTransitionDisabled,
 	cloud,
 	onKilled,
 	onOpen,
@@ -3113,11 +3088,10 @@ const SortableSessionRow = memo(function SortableSessionRow({
 	tree?: boolean;
 	stack?: SidebarStackPlacement;
 	isListDraggingRef: React.RefObject<boolean>;
-	dropTransitionDisabled: boolean;
 	onKilled?: (session: WorkspaceSession) => void;
 	onOpen: (sessionId: string) => void;
 }) {
-	const { isDragging, listeners, setActivatorNodeRef, setNodeRef, transform, transition } = useSortable({
+	const { isDragging, listeners, setActivatorNodeRef, setNodeRef } = useSortable({
 		id: session.id,
 	});
 	// Keep sensor listeners behind a ref so the dragHandle object passed to the
@@ -3145,10 +3119,9 @@ const SortableSessionRow = memo(function SortableSessionRow({
 	return (
 		<SidebarMenuSubItem
 			role="presentation"
-			className={cn(tree ? "sidebar-tree-item" : indented && "pl-0.5", isDragging && "z-chrome cursor-grabbing opacity-60")}
+			className={cn(tree ? "sidebar-tree-item" : indented && "pl-0.5", isDragging && "opacity-60")}
 			data-dragging={isDragging ? "true" : undefined}
 			ref={setNodeRef}
-			style={sortableRowStyle({ transform, transition, isDragging, dropTransitionDisabled })}
 		>
 			<SessionRow
 				level={level}
@@ -3239,7 +3212,6 @@ function SessionReorderList({
 	const dragClickGuard = usePostDragClickGuard();
 	const listRef = useRef<HTMLUListElement | null>(null);
 	const listDraggingRef = useRef(false);
-	const [dropTransitionDisabledId, setDropTransitionDisabledId] = useState<string | null>(null);
 
 	const endListDrag = useCallback(() => {
 		if (!listDraggingRef.current) return;
@@ -3256,37 +3228,22 @@ function SessionReorderList({
 		if (listRef.current) listRef.current.dataset.listDragging = "true";
 	}, []);
 
-	const onDragEnd = useCallback(({ active, over }: DragEndEvent) => {
-		const sessionId = String(active.id);
-		dragClickGuard.markDragEnded(sessionId);
-		endListDrag();
+	// No drop across the pin boundary; reorderById ignores ids from another list.
+	const dropOrder = useCallback<SortableDropOrder>((active, over) => {
 		const pinnedById = (id: string) => {
 			const session = sessions.find((candidate) => candidate.id === id);
 			return session ? isPinnedWorker(session) : false;
 		};
-		// Pins lead their group, so a drop across the pin boundary would land and
-		// then jump back. Treat it as a cancel and let the row glide home.
-		if (!over || pinnedById(sessionId) !== pinnedById(String(over.id))) {
-			setDropTransitionDisabledId(null);
-			return;
-		}
-		// reorderById rejects any id that is not in THIS list, so a stray
-		// cross-list drop leaves both lists' orders untouched.
-		const next = reorderById(sessionIds, sessionId, String(over.id), stackPlacement);
-		// Commit the destination DOM order before dnd-kit removes its live transform.
-		// Otherwise the row briefly snaps back to its derived (usually top) position
-		// for a frame before the persisted order moves it to the destination.
-		flushSync(() => {
-			onReorder(next);
-			setDropTransitionDisabledId(sessionId);
-		});
-		requestAnimationFrame(() => setDropTransitionDisabledId(null));
-	}, [dragClickGuard, endListDrag, onReorder, sessionIds, sessions, stackPlacement]);
+		if (pinnedById(String(active.id)) !== pinnedById(String(over.id))) return null;
+		return { ids: sessionIds, next: reorderById(sessionIds, String(active.id), String(over.id), stackPlacement) };
+	}, [sessionIds, sessions, stackPlacement]);
 
-	const onDragCancel = useCallback(() => {
+	const onDragEnd = useCallback(({ active, over }: DragEndEvent) => {
+		dragClickGuard.markDragEnded(String(active.id));
 		endListDrag();
-		setDropTransitionDisabledId(null);
-	}, [endListDrag]);
+		const plan = over ? dropOrder(active, over) : null;
+		if (plan) flushSync(() => onReorder(plan.next));
+	}, [dragClickGuard, dropOrder, endListDrag, onReorder]);
 
 	return (
 		<DndContext
@@ -3295,10 +3252,11 @@ function SessionReorderList({
 			modifiers={[restrictToListBounds]}
 			id={dndId}
 			onDragStart={onDragStart}
-			onDragCancel={onDragCancel}
+			onDragCancel={endListDrag}
 			onDragEnd={onDragEnd}
 			sensors={sensors}
 		>
+			<SortableDropLine order={dropOrder} />
 			<SortableContext items={sessionIds} strategy={verticalListSortingStrategy}>
 				<SidebarMenuSub role="presentation" ref={listRef} className={className} data-testid={testId}>
 					{sessions.map((session) => (
@@ -3313,7 +3271,6 @@ function SessionReorderList({
 							tree={tree}
 							stack={stackPlacement?.get(session.id)}
 							isListDraggingRef={listDraggingRef}
-							dropTransitionDisabled={dropTransitionDisabledId === session.id}
 							onKilled={onKilled}
 							onOpen={onOpen}
 						/>
@@ -3430,10 +3387,8 @@ const SessionRow = memo(function SessionRow({
 	}, [active]);
 	const hoverTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const marqueeTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-	// A remote chat prefetches its page too; only a local agent can be woken from here.
 	const canPreload = !session.cloud && !active && !isDragging;
-	const canPrefetchChat = session.mode === "chat" && canPreload;
-	const canPrefetch = canPrefetchChat && !session.hostId;
+	const canPrefetch = session.mode === "chat" && canPreload;
 	useEffect(() => () => clearTimeout(hoverTimerRef.current), [canPrefetch]);
 	const resumeTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 	useEffect(() => () => clearTimeout(resumeTimerRef.current), [canPrefetch]);
@@ -3453,7 +3408,7 @@ const SessionRow = memo(function SessionRow({
 	const prefetchConversation = () => {
 		if (!canPreload || isListDraggingRef?.current || (!session.hostId && !hasTrustedApiBaseUrl())) return;
 		prefetchSessionCard(queryClient, session);
-		if (!canPrefetchChat) return;
+		if (!canPrefetch) return;
 		const cached = queryClient.getQueryState(conversationQueryKey(session.id, session.hostId));
 		if (cached?.data !== undefined) {
 			if (session.hostId) refreshRemoteConversationOnce(queryClient, session.id, session.hostId);
@@ -3474,12 +3429,12 @@ const SessionRow = memo(function SessionRow({
 	const warmUpAgent = () => {
 		// An inconclusive probe requires explicit recovery, rather than a hover.
 		if (session.statusReadiness && session.statusReadiness !== "ready") return;
-		if (!canPrefetch || isListDraggingRef?.current || session.needsResume || !hasTrustedApiBaseUrl() || !canResumeAgent(session)) return;
-		void resumeAgentOnOpen(session.id)
+		if (!canPrefetch || isListDraggingRef?.current || session.needsResume || (!session.hostId && !hasTrustedApiBaseUrl()) || !canResumeAgent(session)) return;
+		void resumeAgentOnOpen(session.id, session.hostId)
 			.catch(() => {})
 			.finally(() => {
 				void refreshWorkspaces();
-				void queryClient.invalidateQueries({ queryKey: conversationQueryKey(session.id) });
+				void queryClient.invalidateQueries({ queryKey: conversationQueryKey(session.id, session.hostId) });
 			});
 	};
 	// A session shared from another organization is the sharer's to name.
@@ -3627,6 +3582,7 @@ const SessionRow = memo(function SessionRow({
 							suppressTouchOpenRef.current = false;
 							return;
 						}
+						if (focusShownSessionPane(session)) return;
 						if (!active) markNavRowPending((pendingRowRef.current = event.currentTarget.closest<HTMLElement>("[data-session-row]")));
 						onOpen();
 					}}
@@ -3794,7 +3750,7 @@ const SessionActions = memo(function SessionActions({
 }) {
 	const { t } = useTranslation();
 	const mutations = useContext(SessionRowMutationsContext);
-	const isKilling = mutations?.killingSessionId === session.id;
+	const isKilling = mutations?.killingSessionKey === sessionUiKey(session.id, session.hostId);
 
 	// The row used to archive on the bare click while the session page asked
 	// first; both surfaces now open the same confirm before anything moves.

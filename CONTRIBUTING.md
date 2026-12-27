@@ -66,7 +66,7 @@ Review the draft and attachments before submitting. A clear observation is usefu
 
 ### Pull requests
 
-New PRs are prefilled from [`.github/pull_request_template.md`](.github/pull_request_template.md).
+GitHub suggests a [template](.github/pull_request_template.md). Adapt it to the change. The [guide and examples](.agents/skills/pr-description/SKILL.md) show how to explain the benefit, strongest objection and proof in a few lines.
 Also follow **PR hygiene** in [AGENTS.md](AGENTS.md): branch from `main`, one issue per PR, conventional commits, explain intentional omissions, and keep CI green for the area you touched.
 
 ### Native CI coverage

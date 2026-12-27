@@ -18,11 +18,13 @@ import (
 	codexagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/codex"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/backgroundtasks"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/codexappserver/codexproto"
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/codexreader"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/commanddetail"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/localshell"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/orchestratorpolicy"
 )
 
 // eventBuffer bounds the normalized event stream. Deltas are dropped when a
@@ -259,19 +261,19 @@ func (c *conversation) pump() {
 	}()
 	retries := make(map[string]ports.ChatEvent)
 	citations := newCitationFormatter()
-	subagents := newSubagentRouter(c.scopedID)
+	subagents := codexreader.NewRouter(c.scopedID)
 	// After a live reattach, a thread no launch names may be a child whose launch
 	// went out before the detach. Its launch chain is read back off the pump, once
 	// per thread, while the router holds its events.
-	recoveries := make(chan subagentRecovery)
+	recoveries := make(chan codexreader.Recovery)
 	recoveryTried := map[string]bool{}
 	notifs := c.conn.notifs()
 	next := func() (notification, bool) {
 		for {
 			select {
 			case found := <-recoveries:
-				subagents.recovered(found)
-				c.emitRouted(subagents, subagents.release())
+				subagents.Recovered(found)
+				c.emitRouted(subagents, subagents.Release())
 			case n, ok := <-notifs:
 				return n, ok
 			}
@@ -323,12 +325,12 @@ func (c *conversation) pump() {
 			c.mu.Unlock()
 		}
 		citations.observeNotification(n, c.threadID)
-		subagents.observe(n, c.threadID)
-		if c.proc.reconnected && scope.ThreadID != "" && scope.ThreadID != c.threadID && !subagents.placed(scope.ThreadID) &&
+		subagents.Observe(n, c.threadID)
+		if c.proc.reconnected && scope.ThreadID != "" && scope.ThreadID != c.threadID && !subagents.Placed(scope.ThreadID) &&
 			!recoveryTried[scope.ThreadID] && len(recoveryTried) < maxSubagentRecoveries {
 			recoveryTried[scope.ThreadID] = true
-			subagents.recover(scope.ThreadID)
-			go c.recoverLaunchChain(scope.ThreadID, subagents.placedThreads(), recoveries)
+			subagents.Recover(scope.ThreadID)
+			go c.recoverLaunchChain(scope.ThreadID, subagents.PlacedThreads(), recoveries)
 		}
 
 		// The clock is passed in rather than read inside: a rate-limit reset arrives
@@ -387,7 +389,7 @@ func (c *conversation) pump() {
 					if !completed || (ev.TurnState != domain.TurnStateFailed && ev.Err == nil) {
 						// Routed like its start, which a child thread's router may
 						// still hold: the completion must follow it, under the launch.
-						c.emitRouted(subagents, subagents.route(c.threadID, threadID, retry))
+						c.emitRouted(subagents, subagents.Route(c.threadID, threadID, retry))
 					}
 					delete(retries, key)
 				}
@@ -455,14 +457,14 @@ func (c *conversation) pump() {
 				}
 				c.mu.Unlock()
 			}
-			c.emitRouted(subagents, subagents.route(c.threadID, threadID, ev))
+			c.emitRouted(subagents, subagents.Route(c.threadID, threadID, ev))
 			if threadStatus != nil {
 				c.emit(*threadStatus)
 			}
 		}
-		c.emitRouted(subagents, subagents.release())
+		c.emitRouted(subagents, subagents.Release())
 	}
-	c.emitRouted(subagents, subagents.flush())
+	c.emitRouted(subagents, subagents.Flush())
 	// The connection ended. Say so explicitly rather than letting the stream go
 	// quiet: a silent channel close is indistinguishable from an idle agent.
 	state := ports.ChatEvent{Kind: ports.ChatEventControllerState, ControllerState: ports.ChatControllerStopped}
@@ -475,9 +477,9 @@ func (c *conversation) pump() {
 
 // emitRouted delivers what the subagent router returned. A piece of a child's reply
 // is as droppable as an assistant delta: its completion restates the whole reply.
-func (c *conversation) emitRouted(subagents *subagentRouter, events []ports.ChatEvent) {
+func (c *conversation) emitRouted(subagents *codexreader.Router, events []ports.ChatEvent) {
 	for _, ev := range events {
-		c.deliver(ev, subagents.replyChunk(ev))
+		c.deliver(ev, subagents.ReplyChunk(ev))
 	}
 }
 
@@ -967,7 +969,7 @@ func (c *conversation) Compact(ctx context.Context) (ports.ChatCompactionResult,
 // trackContext folds a token-usage report into the conversation's known context
 // position.
 func (c *conversation) trackContext(n notification) {
-	used, window, ok := contextPositionFrom(n)
+	used, window, ok := codexreader.ContextPosition(n)
 	if !ok {
 		return
 	}
@@ -1231,7 +1233,7 @@ func (c *conversation) handleServerRequest(ctx context.Context, req serverReques
 		return nil, errors.New("background task does not permit approval or input requests")
 	}
 
-	requestID := rawID(req.ID)
+	requestID := codexreader.RawID(req.ID)
 	if requestID == "" {
 		return nil, errors.New("server request carried no id")
 	}
@@ -1338,7 +1340,7 @@ func (c *conversation) reportAuthRefreshRequest(params json.RawMessage) error {
 // orchestratorDecision answers a V2 orchestrator's command or patch, with the
 // reason for a decline. It is empty for a request the user answers.
 func (c *conversation) orchestratorDecision(method string, params json.RawMessage) (decision, reason string) {
-	policy := localshell.Policy{WorkDir: c.workspace, Artifacts: c.writableDir}
+	policy := localshell.Policy(c.workspace, c.writableDir)
 	switch method {
 	case codexproto.MethodItemCommandExecutionRequestApproval:
 		var p approvalPayload
@@ -1363,7 +1365,7 @@ func (c *conversation) orchestratorDecision(method string, params json.RawMessag
 
 // patchBlocked says why a V2 orchestrator may not apply a patch, or "". A
 // request to write under a whole root, or one whose files are unknown, is blocked.
-func (c *conversation) patchBlocked(params json.RawMessage, policy localshell.Policy) string {
+func (c *conversation) patchBlocked(params json.RawMessage, policy orchestratorpolicy.Policy) string {
 	const unknown = "the patch doesn't say which files it changes"
 	var p codexproto.FileChangeRequestApprovalParams
 	if json.Unmarshal(params, &p) != nil || p.ItemID == "" || c.conn == nil {
@@ -1408,7 +1410,6 @@ func (c *conversation) refuseDynamicToolCall(params json.RawMessage) error {
 }
 
 const (
-	mcpNeedsSignIn   = "needs-auth"
 	mcpSignInFailed  = "signInFailed"
 	mcpSignInWait    = 10 * time.Minute
 	mcpSignInNoCause = "The sign-in did not complete."
@@ -1423,7 +1424,7 @@ func (c *conversation) SignInMCPServer(ctx context.Context, name string) (string
 	if err := c.conn.request(ctx, codexproto.MethodMcpServerOauthLogin, params, &resp); err != nil {
 		return "", errors.Errorf("%s: %w", codexproto.MethodMcpServerOauthLogin, err)
 	}
-	c.emit(ports.ChatEvent{Kind: ports.ChatEventMCPServers, MCPServers: []ports.ChatMCPServer{{Name: name, Status: mcpNeedsSignIn}}})
+	c.emit(ports.ChatEvent{Kind: ports.ChatEventMCPServers, MCPServers: []ports.ChatMCPServer{{Name: name, Status: codexreader.MCPNeedsSignIn}}})
 	return resp.AuthorizationURL, nil
 }
 
@@ -1441,7 +1442,7 @@ func (c *conversation) observeMCPSignIn(n notification) {
 			cause = *p.Error
 		}
 		c.emit(ports.ChatEvent{Kind: ports.ChatEventMCPServers, MCPServers: []ports.ChatMCPServer{
-			{Name: p.Name, Status: mcpNeedsSignIn, Error: cause, FailureReason: mcpSignInFailed},
+			{Name: p.Name, Status: codexreader.MCPNeedsSignIn, Error: cause, FailureReason: mcpSignInFailed},
 		}})
 		return
 	}
@@ -1661,7 +1662,7 @@ func parseApproval(method string, params json.RawMessage) ([]ports.ChatDecisionO
 	summary := "Approval required"
 	switch {
 	case p.Command != "":
-		summary = "Run " + commandSummary(p.Command)
+		summary = "Run " + codexreader.CommandSummary(p.Command)
 	case method == "item/fileChange/requestApproval":
 		summary = "Apply file changes"
 	case p.Reason != "":

@@ -2979,6 +2979,9 @@ func TestSendQueuesDuringInterfaceTransition(t *testing.T) {
 		TargetMode: domain.SessionModeChat, Policy: domain.SessionInterfaceTransitionDrain,
 		Phase: domain.SessionInterfaceTransitionDraining, CreatedAt: now, UpdatedAt: now,
 	}
+	if err := manager.send(t.Context(), "session-1", "image", "moved-image", ports.MessageDeliveryOptions{SourceDeliveryContentJSON: `[{"type":"image","mimeType":"image/png","data":"aW1hZ2U="}]`}); !errors.Is(err, ErrInterfaceTransitionInProgress) {
+		t.Fatalf("attachment return during switch: %v", err)
+	}
 	if err := manager.Send(context.Background(), "session-1", "CI failed on linux", nil); err != nil {
 		t.Fatal(err)
 	}

@@ -6,7 +6,7 @@ import (
 )
 
 func TestAnOrchestratorNamesTheSubcommandOfAListedGroupDirectly(t *testing.T) {
-	policy := Policy{}
+	policy := Policy("", "")
 	for command, group := range map[string]string{
 		`ao decision "$x"`:                  "decision",
 		`ao --json decision "$x"`:           "decision",

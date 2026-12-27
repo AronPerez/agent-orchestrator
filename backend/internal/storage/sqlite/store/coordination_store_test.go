@@ -56,6 +56,48 @@ func TestSessionParentSurvivesRestartAndUpdates(t *testing.T) {
 	}
 }
 
+func TestFolderMembershipKeepsRemoteParentsHostQualified(t *testing.T) {
+	ctx := t.Context()
+	s := newTestStore(t)
+	seedProject(t, s, "parent")
+	seedProject(t, s, "worker")
+	rec := sampleRecord("parent")
+	rec.Kind = domain.KindOrchestrator
+	parent, err := s.CreateSession(ctx, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, host, listed, refused string
+	}{
+		{"local", "", "parent", "worker"},
+		{"remote", "other-computer", "worker", "parent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := sampleRecord("worker")
+			rec.ParentSessionID, rec.ParentHostID = parent.ID, tc.host
+			worker, err := s.CreateSession(ctx, rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, project := range []string{tc.refused, tc.listed} {
+				folder := domain.SessionFolder{ID: "fld-" + tc.name + "-" + project, ProjectID: domain.ProjectID(project), Name: tc.name, CreatedAt: time.Now(), SessionIDs: []domain.SessionID{worker.ID}}
+				id, created, refused, err := s.CreateSessionFolder(ctx, folder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if project == tc.refused {
+					if id != "" || created || refused != worker.ID {
+						t.Fatalf("file in wrong project %s: id=%q created=%v refused=%q", project, id, created, refused)
+					}
+				} else if id != folder.ID || !created || refused != "" {
+					t.Fatalf("file in listed project %s: id=%q created=%v refused=%q", project, id, created, refused)
+				}
+			}
+		})
+	}
+}
+
 func TestSessionCoordinationBoundedAndAttributed(t *testing.T) {
 	s, receiver, conversation := conversationFixture(t)
 	ctx := context.Background()
