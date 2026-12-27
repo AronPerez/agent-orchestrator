@@ -929,7 +929,7 @@ func (q *Queries) FailEndedOrchestratorActivities(ctx context.Context, updatedAt
 	return err
 }
 
-const failEndedOrchestratorTurns = `-- name: FailEndedOrchestratorTurns :exec
+const failEndedOrchestratorTurns = `-- name: FailEndedOrchestratorTurns :many
 UPDATE conversation_turns
 SET state = 'failed',
     error_message = 'controller ended before the turn completed',
@@ -944,11 +944,35 @@ WHERE state IN ('queued', 'running')
       AND conversations.current_session_id <> conversation_turns.handled_by_session_id
       AND sessions.is_terminated = 1
   )
+RETURNING id, conversation_id
 `
 
-func (q *Queries) FailEndedOrchestratorTurns(ctx context.Context, completedAt sql.NullTime) error {
-	_, err := q.db.ExecContext(ctx, failEndedOrchestratorTurns, completedAt)
-	return err
+type FailEndedOrchestratorTurnsRow struct {
+	ID             string
+	ConversationID string
+}
+
+func (q *Queries) FailEndedOrchestratorTurns(ctx context.Context, completedAt sql.NullTime) ([]FailEndedOrchestratorTurnsRow, error) {
+	rows, err := q.db.QueryContext(ctx, failEndedOrchestratorTurns, completedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FailEndedOrchestratorTurnsRow{}
+	for rows.Next() {
+		var i FailEndedOrchestratorTurnsRow
+		if err := rows.Scan(&i.ID, &i.ConversationID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const failLostTurnlessReasoning = `-- name: FailLostTurnlessReasoning :exec
@@ -1233,6 +1257,55 @@ type FinishLostTurnlessMessagesParams struct {
 // Text an agent process that is gone wrote outside any turn: nothing else ends it.
 func (q *Queries) FinishLostTurnlessMessages(ctx context.Context, arg FinishLostTurnlessMessagesParams) error {
 	_, err := q.db.ExecContext(ctx, finishLostTurnlessMessages, arg.UpdatedAt, arg.ConversationID)
+	return err
+}
+
+const finishMessagesOfEndedReviewTurns = `-- name: FinishMessagesOfEndedReviewTurns :exec
+UPDATE conversation_messages
+SET streaming = 0, revision = revision + 1, updated_at = ?1
+WHERE role = 'assistant'
+  AND streaming = 1
+  AND turn_id IN (
+      SELECT ended.id FROM conversation_turns AS ended
+      WHERE ended.conversation_id = ?2
+        AND ended.handled_by_review_id = ?3
+        AND ended.state IN ('completed', 'recovered', 'interrupted', 'failed', 'cancelled')
+  )
+`
+
+type FinishMessagesOfEndedReviewTurnsParams struct {
+	UpdatedAt      time.Time
+	ConversationID string
+	ReviewID       sql.NullString
+}
+
+func (q *Queries) FinishMessagesOfEndedReviewTurns(ctx context.Context, arg FinishMessagesOfEndedReviewTurnsParams) error {
+	_, err := q.db.ExecContext(ctx, finishMessagesOfEndedReviewTurns, arg.UpdatedAt, arg.ConversationID, arg.ReviewID)
+	return err
+}
+
+const finishMessagesOfEndedTurns = `-- name: FinishMessagesOfEndedTurns :exec
+UPDATE conversation_messages
+SET streaming = 0, revision = revision + 1, updated_at = ?1
+WHERE role = 'assistant'
+  AND streaming = 1
+  AND turn_id IN (
+      SELECT ended.id FROM conversation_turns AS ended
+      WHERE ended.handled_by_session_id = ?2
+        AND ended.handled_by_review_id IS NULL
+        AND ended.state IN ('completed', 'recovered', 'interrupted', 'failed', 'cancelled')
+  )
+`
+
+type FinishMessagesOfEndedTurnsParams struct {
+	UpdatedAt          time.Time
+	HandledBySessionID domain.SessionID
+}
+
+// Messages an agent was at when its work was ended in bulk. A reviewer's turn names
+// its worker's session too, but its agent is another one and may still be writing.
+func (q *Queries) FinishMessagesOfEndedTurns(ctx context.Context, arg FinishMessagesOfEndedTurnsParams) error {
+	_, err := q.db.ExecContext(ctx, finishMessagesOfEndedTurns, arg.UpdatedAt, arg.HandledBySessionID)
 	return err
 }
 
@@ -7789,7 +7862,7 @@ func (q *Queries) SettleOrphanedReviewTurns(ctx context.Context, arg SettleOrpha
 	return err
 }
 
-const settleRetiredControllerTurns = `-- name: SettleRetiredControllerTurns :exec
+const settleRetiredControllerTurns = `-- name: SettleRetiredControllerTurns :many
 UPDATE conversation_turns
 SET state = 'failed',
     error_message = 'controller ended before the turn completed',
@@ -7797,6 +7870,7 @@ SET state = 'failed',
 WHERE handled_by_session_id = ?2
   AND state IN ('queued', 'running')
   AND (state = 'running' OR promotion_started_at IS NOT NULL OR provider_delivery_state <> 'none')
+RETURNING id
 `
 
 type SettleRetiredControllerTurnsParams struct {
@@ -7806,9 +7880,27 @@ type SettleRetiredControllerTurnsParams struct {
 
 // A replaced Chat orchestrator's controller closes what was handed to it. What
 // it never received stays queued for the next orchestrator.
-func (q *Queries) SettleRetiredControllerTurns(ctx context.Context, arg SettleRetiredControllerTurnsParams) error {
-	_, err := q.db.ExecContext(ctx, settleRetiredControllerTurns, arg.CompletedAt, arg.HandledBySessionID)
-	return err
+func (q *Queries) SettleRetiredControllerTurns(ctx context.Context, arg SettleRetiredControllerTurnsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, settleRetiredControllerTurns, arg.CompletedAt, arg.HandledBySessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const settleRunningConversationActivitiesForTurn = `-- name: SettleRunningConversationActivitiesForTurn :exec

@@ -49,6 +49,8 @@ type turnlessChat struct {
 	answered []map[string]any
 	// prompt is the request id of the running turn.
 	prompt json.RawMessage
+	// hostGone is the service's proof that the agent process and its host are gone.
+	hostGone func(domain.SessionID) bool
 }
 
 // testTurnlessChat runs a test on a fake clock.
@@ -118,7 +120,7 @@ func (c *turnlessChat) start() {
 	}
 	c.svc = chatsvc.New(chatsvc.Options{
 		Store: c.st, Sessions: c.st, Drivers: turnlessDrivers{driver}, Log: slog.New(slog.DiscardHandler),
-		NewID: uuid.NewString, Activity: lifecycle.New(c.st, nil),
+		NewID: uuid.NewString, Activity: lifecycle.New(c.st, nil), ProviderHostGone: c.hostGone,
 		Reader: chatsvc.SnapshotReaderFunc(func(ctx context.Context, id string) (chatsvc.ConversationRows, error) {
 			snapshot, err := c.st.LoadConversationSnapshot(ctx, id)
 			return chatsvc.ConversationRows{
