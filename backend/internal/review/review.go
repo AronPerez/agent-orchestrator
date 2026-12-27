@@ -901,7 +901,15 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 				return TriggerResult{}, rollbackReplacement(err)
 			}
 		}
-		if err := e.setReviewerInterfaceMode(ctx, reviewRow.ID, selectedMode, now); err != nil {
+		if selectedMode == domain.ReviewerInterfaceChat && reviewRow.InterfaceMode == selectedMode {
+			// The Chat may still be live, and the store refuses what it reports once its generation
+			// is blanked. An upsert without one keeps the stored generation.
+			relaunched := reviewRow
+			relaunched.ReviewerHandleID, relaunched.ControllerError, relaunched.ControllerGeneration = "", "", ""
+			if err := e.store.UpsertReview(ctx, relaunched); err != nil {
+				return TriggerResult{}, rollbackReplacement(err)
+			}
+		} else if err := e.setReviewerInterfaceMode(ctx, reviewRow.ID, selectedMode, now); err != nil {
 			return TriggerResult{}, rollbackReplacement(err)
 		}
 		projectEnv, err := e.projectEnv(ctx, worker.ProjectID)

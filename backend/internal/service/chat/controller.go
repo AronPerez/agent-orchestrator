@@ -257,6 +257,8 @@ func interfaceHandoff(policy domain.SessionInterfaceTransitionPolicy) controller
 type Controller struct {
 	// turnEndedSinceRequest is set when the primary turn ends and cleared by a newer request.
 	turnEndedSinceRequest bool
+	// disownedLogged is touched only by the projecting goroutine.
+	disownedLogged bool
 
 	sessionID    domain.SessionID
 	reviewID     string
@@ -4692,6 +4694,8 @@ func (c *Controller) projectUnit(
 		captureChatFault(ctx, err, c.harness, "chat_projection", "")
 	} else if projected {
 		c.afterProject(ctx, event, primaryTurn)
+	} else {
+		c.warnIfReviewDisowned(ctx)
 	}
 	if lifecycle {
 		c.sendMu.Unlock()
@@ -4763,6 +4767,22 @@ func (c *Controller) hasUnexpectedRunningWorkOnStop(ctx context.Context) bool {
 	}
 	running, err := c.store.ListVisibleRunningTurnProviderIDs(ctx, c.conversation.ID)
 	return err == nil && len(running) > 0
+}
+
+// warnIfReviewDisowned logs once that the store refuses this reviewer's events
+// because another generation owns the review: its turn can then never end.
+func (c *Controller) warnIfReviewDisowned(ctx context.Context) {
+	reviews, ok := c.store.(reviewerConversationStore)
+	if !ok || c.reviewID == "" || c.disownedLogged {
+		return
+	}
+	review, found, err := reviews.GetReviewByID(ctx, c.reviewID)
+	if err != nil || !found || review.ControllerGeneration == c.generation {
+		return
+	}
+	c.disownedLogged = true
+	c.log.Warn("reviewer chat events are refused: the review belongs to another controller",
+		"review", c.reviewID, "session", c.sessionID, "generation", c.generation, "owner", review.ControllerGeneration)
 }
 
 // projectEvent archives one normalized provider event and applies its durable
