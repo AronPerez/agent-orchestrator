@@ -118,8 +118,9 @@ func TestReviewActionsStopAReviewerThatWasNotRestored(t *testing.T) {
 	}
 }
 
-// Cancelling asks a connected reviewer to end its turn and never stops it, also
-// when a restart lies in between and also while its handle is not stored.
+// Cancelling never stops a connected reviewer, also when a restart lies in
+// between and also while its handle is not stored. Without a stored handle the
+// cancel does not interrupt it either.
 func TestCancellingAReviewKeepsAConnectedReviewer(t *testing.T) {
 	awaitsFirstPass := func(d *review.Deps) { d.AwaitBootPass = true }
 	for name, reconnect := range map[string]func(*testing.T) (*reviewedChat, *review.Engine, *[]domain.SessionID){

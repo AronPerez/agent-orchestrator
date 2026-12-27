@@ -2127,8 +2127,10 @@ func (e *Engine) Cancel(ctx stdctx.Context, workerID domain.SessionID) (CancelRe
 	if len(reviewers) > 0 {
 		primaryHandle = reviewers[0].ReviewerHandleID
 	}
+	asked := make(map[string]bool, len(running))
 	for _, run := range running {
-		if run.Status == domain.ReviewRunRunning && e.fromPreviousDaemon(run) {
+		if run.Status == domain.ReviewRunRunning && e.fromPreviousDaemon(run) && !asked[run.ReviewID] {
+			asked[run.ReviewID] = true
 			if err := e.stopUnrestoredReviewer(ctx, workerID, run.ReviewID); err != nil {
 				return CancelResult{}, err
 			}
@@ -2180,25 +2182,37 @@ func (e *Engine) Cancel(ctx stdctx.Context, workerID domain.SessionID) (CancelRe
 
 // stopUnrestoredReviewer stops a Chat reviewer that a restart could not
 // reconnect. It has no stored handle, and no connection that could interrupt its
-// turn. A reviewer that is connected, or being started, is left alone.
+// turn. A reviewer that is connected, or being started, is left alone. Only the
+// stop waits for the worker's lock: any other cancel must not.
 func (e *Engine) stopUnrestoredReviewer(ctx stdctx.Context, workerID domain.SessionID, reviewID string) error {
-	unlock := e.lockWorker(workerID)
-	defer unlock()
-	reviews, err := e.store.ListReviewsBySession(ctx, workerID)
-	if err != nil {
+	if _, ok, err := e.unrestoredReviewer(ctx, workerID, reviewID); err != nil || !ok {
 		return err
 	}
-	for _, review := range reviews {
-		if review.ID != reviewID || review.InterfaceMode != domain.ReviewerInterfaceChat || review.ReviewerHandleID != "" {
-			continue
-		}
-		handle := reviewerProbeHandle(review)
-		if alive, err := e.launcher.Alive(ctx, handle, review.ReviewerLaunchID); err != nil || alive {
-			return err
-		}
-		return e.launcher.Destroy(ctx, handle)
+	unlock := e.lockWorker(workerID)
+	defer unlock()
+	review, ok, err := e.unrestoredReviewer(ctx, workerID, reviewID)
+	if err != nil || !ok {
+		return err
 	}
-	return nil
+	handle := reviewerProbeHandle(review)
+	if alive, err := e.launcher.Alive(ctx, handle, review.ReviewerLaunchID); err != nil || alive {
+		return err
+	}
+	return e.launcher.Destroy(ctx, handle)
+}
+
+// unrestoredReviewer finds the review if its reviewer is a Chat without a stored handle.
+func (e *Engine) unrestoredReviewer(ctx stdctx.Context, workerID domain.SessionID, reviewID string) (domain.Review, bool, error) {
+	reviews, err := e.store.ListReviewsBySession(ctx, workerID)
+	if err != nil {
+		return domain.Review{}, false, err
+	}
+	for _, review := range reviews {
+		if review.ID == reviewID {
+			return review, review.InterfaceMode == domain.ReviewerInterfaceChat && review.ReviewerHandleID == "", nil
+		}
+	}
+	return domain.Review{}, false, nil
 }
 
 // cancelConfirmed reports whether an interrupted reviewer has already
