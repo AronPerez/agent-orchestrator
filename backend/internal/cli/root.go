@@ -169,7 +169,7 @@ type Deps struct {
 	CommandOutput         func(ctx context.Context, name string, args ...string) ([]byte, error)
 	CommandOutputInDir    func(ctx context.Context, dir, name string, args ...string) ([]byte, error)
 	RunInteractiveCommand func(ctx context.Context, name, dir string, args []string, stdin io.Reader, stdout, stderr io.Writer) error
-	WithOpenCodeV2Auth    func(context.Context, string, string, string, func() error) error
+	WithOpenCodeV2Auth    func(context.Context, string, string, func() error) error
 	ReadSecret            func(io.Reader) ([]byte, error)
 	// DoctorGitHubRESTBase lets tests point the doctor GitHub token probe at
 	// httptest without mutating package-global state.
@@ -211,7 +211,6 @@ func DefaultDeps() Deps {
 		CommandOutput:            commandOutput,
 		CommandOutputInDir:       commandOutputInDir,
 		RunInteractiveCommand:    runInteractiveCommand,
-		WithOpenCodeV2Auth:       opencode.WithV2NativeAuth,
 		ReadSecret:               readSecret,
 		DoctorGitHubRESTBase:     defaultDoctorGitHubRESTBase,
 		DoctorGitLabRESTBase:     defaultDoctorGitLabRESTBase,
@@ -220,6 +219,13 @@ func DefaultDeps() Deps {
 		Now:                      time.Now,
 		Sleep:                    time.Sleep,
 
+		WithOpenCodeV2Auth: func(ctx context.Context, binary, action string, run func() error) error {
+			home, err := opencode.V2LaunchAuthHome()
+			if err != nil {
+				return usageError{err}
+			}
+			return opencode.WithV2NativeAuth(ctx, binary, home, action, run)
+		},
 		ResolveAgentBinary: func(ctx context.Context, name string) (string, error) {
 			if name == "claude" {
 				return claudecode.ResolveClaudeBinary(ctx)
@@ -465,6 +471,7 @@ func newRootCommand(deps Deps) (*cobra.Command, *commandContext) {
 	root.AddCommand(newTaskCommand(ctx))
 	root.AddCommand(newReportCommand(ctx))
 	root.AddCommand(newDecisionCommand(ctx))
+	root.AddCommand(newFolderCommand(ctx))
 	root.AddCommand(newFollowUpCommand(ctx))
 	root.AddCommand(newRoutineCommand(ctx))
 	root.AddCommand(newArtifactCommand(ctx))

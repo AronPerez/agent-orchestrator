@@ -8,6 +8,8 @@ import { Button } from "../ui/button";
 export interface UsageLimitNoticeProps {
 	usageLimit: ConversationUsageLimit;
 	onResume?: () => void;
+	/** The picked agent or model Resume carries on with now. The limited one's reset does not matter to it, so Resume is all that is offered. */
+	resumeOn?: string;
 	onAutoResumeChange?: (enabled: boolean) => void;
 	pending?: boolean;
 	/** Prevents starting work; cancellation only waits for an in-flight request. */
@@ -40,6 +42,7 @@ export function formatResetTime(resetsAt: string, language: string, now = Date.n
 export function UsageLimitNotice({
 	usageLimit,
 	onResume,
+	resumeOn,
 	onAutoResumeChange,
 	pending = false,
 	disabled = false,
@@ -53,9 +56,10 @@ export function UsageLimitNotice({
 	const resetAt = Number.isFinite(parsedReset) ? parsedReset : undefined;
 	const ready = resetAt === undefined || now >= resetAt;
 	const actionError = error ?? usageLimit.resumeError;
-	const scheduled = usageLimit.autoResume;
-	const showResume = onResume && resetAt === undefined && !scheduled;
-	const showAutoResume = onAutoResumeChange && (scheduled || (resetAt !== undefined && !ready));
+	const picked = Boolean(onResume && resumeOn);
+	const scheduled = usageLimit.autoResume && !picked;
+	const showResume = onResume && (picked || (resetAt === undefined && !scheduled));
+	const showAutoResume = onAutoResumeChange && !picked && (scheduled || (resetAt !== undefined && !ready));
 	const resetTime = usageLimit.resetsAt ? formatResetTime(usageLimit.resetsAt, i18n.language, now) : undefined;
 
 	useEffect(() => {
@@ -93,7 +97,7 @@ export function UsageLimitNotice({
 					disabled={disabled}
 				>
 					<Play aria-hidden="true" className="size-icon-sm" />
-					{t("chat.usageLimit.resume")}
+					{resumeOn ? t("chat.usageLimit.resumeOn", { name: resumeOn }) : t("chat.usageLimit.resume")}
 				</Button>
 			) : null}
 			{showAutoResume ? (

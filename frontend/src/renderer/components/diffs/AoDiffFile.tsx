@@ -15,6 +15,7 @@ import { useUiStore } from "../../stores/ui-store";
 import { FileAnnotationComposer, LineFeedbackButtonControl, RetryButton, type FileAnnotationModel } from "../WorkspaceDiffView";
 import { useDiffViewOptions } from "../../lib/diff-view-options";
 import { usePRViewEnabled } from "../../lib/pr-view";
+import { prepareFoldedLineButtons } from "./foldedLineButtons";
 import { AO_PIERRE_SURFACE_CSS, PIERRE_HIGHLIGHTER, pierreCalmCSS } from "./pierreTheme";
 import { SelectionAskButton } from "./SelectionAskButton";
 import { endsAtLastHunk, hydratedCopy, patchIdentity } from "./trailingContext";
@@ -184,7 +185,7 @@ export function AoDiffFile({
 	const captureSource = fileReferenceSource(source, commitSha);
 	const codeSelection = useCodeSelection(containerRef, (selection) => captureSource ? askInChat?.({ ...codeReference(detail.path, selection, true), ...captureSource, scope: source.kind === "snapshot" ? "committed" : scope, previousPath: detail.previousPath, fileFingerprint: detail.fileFingerprint, workspaceVersion: detail.workspaceVersion }) ?? false : false, askInChat !== undefined && captureSource !== undefined);
 
-	const onPostRender = useLatestCallback(() => { gutterHover.restoreAfterRender(); annotationReveal.reveal(); });
+	const onPostRender = useLatestCallback((host: HTMLElement) => { prepareFoldedLineButtons(host, t("files.showFoldedLines")); gutterHover.restoreAfterRender(); annotationReveal.reveal(); });
 	const currentLoadDiffFiles = useLatestCallback(loadDiffFiles);
 	if (!metadata) return <>{fallback}</>;
 

@@ -57,23 +57,31 @@ type sendAPIResponse struct {
 // POST /api/v1/sessions/{id}/send. The CLI keeps its own copy so it need not
 // import httpd.
 type sendAPIRequest struct {
-	UserAuthored       bool   `json:"userAuthored,omitempty"`
-	AutomationAuthored bool   `json:"automationAuthored,omitempty"`
-	SenderSessionID    string `json:"senderSessionId,omitempty"`
-	SenderName         string `json:"senderName,omitempty"`
-	Message            string `json:"message"`
+	UserAuthored       bool           `json:"userAuthored,omitempty"`
+	AutomationAuthored bool           `json:"automationAuthored,omitempty"`
+	SenderSessionID    string         `json:"senderSessionId,omitempty"`
+	SenderName         string         `json:"senderName,omitempty"`
+	SenderHost         *senderHostAPI `json:"senderHost,omitempty"`
+	Message            string         `json:"message"`
+}
+
+type senderHostAPI struct {
+	HostID    string `json:"hostId"`
+	SessionID string `json:"sessionId"`
+	ProjectID string `json:"projectId,omitempty"`
 }
 
 // The steering DTOs mirror the daemon conversation API without coupling the
 // thin CLI to the HTTP controller package.
 type conversationMessageAPIRequest struct {
-	Text               string `json:"text"`
-	ClientMessageID    string `json:"clientMessageId"`
-	SenderSessionID    string `json:"senderSessionId,omitempty"`
-	SenderName         string `json:"senderName,omitempty"`
-	AutomationAuthored bool   `json:"automationAuthored,omitempty"`
-	RecoverOnly        bool   `json:"recoverOnly,omitempty"`
-	StartedFrom        string `json:"startedFrom,omitempty"`
+	Text               string         `json:"text"`
+	ClientMessageID    string         `json:"clientMessageId"`
+	SenderSessionID    string         `json:"senderSessionId,omitempty"`
+	SenderName         string         `json:"senderName,omitempty"`
+	SenderHost         *senderHostAPI `json:"senderHost,omitempty"`
+	AutomationAuthored bool           `json:"automationAuthored,omitempty"`
+	RecoverOnly        bool           `json:"recoverOnly,omitempty"`
+	StartedFrom        string         `json:"startedFrom,omitempty"`
 }
 
 type steerOrSendAPIResponse struct {
@@ -334,7 +342,7 @@ func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) (str
 		raw := &rawResponse{}
 		err := c.retryWhileCode(ctx, []string{"CHAT_INTERFACE_TRANSITION"}, func() error {
 			return c.postJSON(ctx, path+"/send", sendAPIRequest{
-				Message: message, SenderSessionID: source.senderSessionID, SenderName: source.senderName,
+				Message: message, SenderSessionID: source.senderSessionID, SenderName: source.senderName, SenderHost: source.senderHost,
 				UserAuthored: source.userAuthored, AutomationAuthored: source.automationAuthored,
 			}, raw)
 		})
@@ -361,7 +369,7 @@ func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) (str
 		}
 		return delivery, nil
 	}
-	return "", c.steerMessage(ctx, path, message, source.senderSessionID, source.senderName, strings.TrimSpace(opts.clientMessageID), source.automationAuthored, opts.recoverOnly, opts.result)
+	return "", c.steerMessage(ctx, path, message, source.senderSessionID, source.senderName, source.senderHost, strings.TrimSpace(opts.clientMessageID), source.automationAuthored, opts.recoverOnly, opts.result)
 }
 
 // messageSource is who a message comes from: the text put in front of it and what the receiving daemon is told.
@@ -369,18 +377,19 @@ type messageSource struct {
 	prefix             string
 	senderSessionID    string
 	senderName         string
+	senderHost         *senderHostAPI
 	userAuthored       bool
 	automationAuthored bool
 }
 
 func (c *commandContext) messageSource(ctx context.Context, markSession bool) (messageSource, error) {
 	if c.remote == nil {
-		name, session := c.sender(ctx)
+		name, session, host := c.sender(ctx)
 		prefix := "[from " + session + "] "
 		if session == "" {
 			prefix = "[via " + name + "] "
 		}
-		source := messageSource{prefix: prefix, senderSessionID: session, senderName: name, userAuthored: session == ""}
+		source := messageSource{prefix: prefix, senderSessionID: session, senderName: name, senderHost: host, userAuthored: session == ""}
 		if markSession && c.host != "" && !c.onCloud() && c.fromSession != "" {
 			if err := c.requireRemoteCoordinationCapability(ctx, coordinationCapabilityAutomationAuthored); err != nil {
 				// A machine that did not answer is not an old one.
@@ -412,10 +421,10 @@ func (c *commandContext) messageSource(ctx context.Context, markSession bool) (m
 	return messageSource{prefix: "[from " + session + " on " + sourceHostID + "] ", automationAuthored: true}, nil
 }
 
-func (c *commandContext) sender(ctx context.Context) (name, session string) {
+func (c *commandContext) sender(ctx context.Context) (name, session string, host *senderHostAPI) {
 	name = c.fromSession
 	if name != "" && c.host == "" {
-		return "", name
+		return "", name, nil
 	}
 	if name == "" {
 		name = "ao send"
@@ -424,7 +433,11 @@ func (c *commandContext) sender(ctx context.Context) (name, session string) {
 		}
 	}
 	if c.host != "" {
-		name += " on " + c.machineName(ctx)
+		label, hostID := c.localHost(ctx)
+		name += " on " + label
+		if hostID != "" && c.fromSession != "" {
+			host = &senderHostAPI{HostID: hostID, SessionID: c.fromSession, ProjectID: strings.TrimSpace(os.Getenv("AO_PROJECT_ID"))}
+		}
 	}
 	name = strings.Map(func(r rune) rune {
 		if r == ']' || r == '#' || r == '\n' {
@@ -435,26 +448,31 @@ func (c *commandContext) sender(ctx context.Context) (name, session string) {
 	if runes := []rune(name); len(runes) > 60 {
 		name = string(runes[:60])
 	}
-	return name, ""
+	return name, "", host
 }
 
-func (c *commandContext) machineName(ctx context.Context) string {
+func (c *commandContext) localHost(ctx context.Context) (label, hostID string) {
 	var status remoteHostStatus
 	local := &commandContext{deps: c.deps}
-	if login, err := readCLILogin(); err == nil && login != nil && local.doJSON(ctx, http.MethodGet, "mobile/status", nil, &status) == nil {
-		for _, host := range login.Hosts {
-			if host.HostID == status.HostID && host.Label != "" {
-				return host.Label
+	if local.doJSON(ctx, http.MethodGet, "mobile/status", nil, &status) == nil {
+		hostID = status.HostID
+		if login, err := readCLILogin(); err == nil && login != nil {
+			for _, host := range login.Hosts {
+				if host.HostID == hostID && host.Label != "" {
+					return host.Label, hostID
+				}
 			}
 		}
 	}
 	name, _ := os.Hostname()
-	return fitHostLabel(name)
+	return fitHostLabel(name), hostID
 }
 
 func (c *commandContext) steerMessage(
 	ctx context.Context,
-	sessionPath, message, sender, senderName, clientMessageID string,
+	sessionPath, message, sender, senderName string,
+	senderHost *senderHostAPI,
+	clientMessageID string,
 	automationAuthored, recoverOnly bool,
 	into *sendResult,
 ) error {
@@ -463,7 +481,7 @@ func (c *commandContext) steerMessage(
 	}
 	var result steerOrSendAPIResponse
 	err := c.postJSON(ctx, sessionPath+"/conversation/steer-or-send", conversationMessageAPIRequest{
-		Text: message, ClientMessageID: clientMessageID, SenderSessionID: sender, SenderName: senderName,
+		Text: message, ClientMessageID: clientMessageID, SenderSessionID: sender, SenderName: senderName, SenderHost: senderHost,
 		AutomationAuthored: automationAuthored, RecoverOnly: recoverOnly,
 	}, &result)
 	if err != nil {
