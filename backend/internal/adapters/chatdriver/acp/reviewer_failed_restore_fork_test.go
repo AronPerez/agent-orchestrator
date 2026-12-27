@@ -5,6 +5,7 @@ package acp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +27,29 @@ type reviewerChats struct {
 }
 
 func (r reviewerChats) SupportsReviewChat(domain.AgentHarness) bool { return true }
+
+func (r reviewerChats) PreflightReviewChat(context.Context, domain.AgentHarness, string) error {
+	return nil
+}
+
+func (r reviewerChats) StartReviewChat(ctx context.Context, start review.ReviewerChatStart) (string, error) {
+	provider, err := r.RestoreReviewChat(ctx, start)
+	if err != nil {
+		return "", err
+	}
+	_, err = r.chat.svc.SendForOwner(ctx, domain.ReviewConversationOwner(start.ReviewID), ports.ChatUserMessage{
+		Text: start.Prompt, Origin: domain.MessageOriginDaemon, ClientMessageID: review.BatchMessageID(start.BatchID),
+	})
+	return provider, err
+}
+
+func (r reviewerChats) InterruptReviewChat(ctx context.Context, id string) error {
+	err := r.chat.svc.InterruptForOwner(ctx, domain.ReviewConversationOwner(id))
+	if errors.Is(err, chatsvc.ErrNoActiveTurn) || errors.Is(err, ports.ErrChatNoActiveTurn) {
+		return nil
+	}
+	return err
+}
 
 func (r reviewerChats) RestoreReviewChat(ctx context.Context, start review.ReviewerChatStart) (string, error) {
 	started, err := r.chat.svc.StartChat(ctx, chatsvc.StartConfig{
@@ -73,11 +97,15 @@ func (w projectWorker) GetSession(ctx context.Context, id domain.SessionID) (dom
 
 // engine is the review engine over this chat. It has no terminals: a test that
 // reaches for one fails.
-func (c *reviewedChat) engine() *review.Engine {
-	return review.New(review.Deps{
+func (c *reviewedChat) engine(options ...func(*review.Deps)) *review.Engine {
+	deps := review.Deps{
 		Store: c.st, Sessions: projectWorker{c}, PRs: c.st, Projects: c.st,
 		Launcher: review.NewLauncher(chatReviewers{chatReviewer{harness: c.config.Harness}}, nil, c.folder, review.WithReviewerChat(reviewerChats{chat: c})),
-	})
+	}
+	for _, option := range options {
+		option(&deps)
+	}
+	return review.New(deps)
 }
 
 func (c *reviewedChat) storedHandle() string {
@@ -119,7 +147,14 @@ type failedRestore struct {
 
 func newFailedRestore(t *testing.T) *failedRestore {
 	t.Helper()
-	chat := newReviewedChat(t)
+	return failRestore(newReviewedChat(t))
+}
+
+// failRestore restarts the service while chat's reviewer works, without getting
+// the reviewer back. options are for the engine of the service that then runs.
+func failRestore(chat *reviewedChat, options ...func(*review.Deps)) *failedRestore {
+	t := chat.t
+	t.Helper()
 	c := &failedRestore{reviewedChat: chat, log: &syncBuffer{}}
 	chat.log = c.log
 	c.stopped = chat.detachReviewer()
@@ -143,7 +178,7 @@ func newFailedRestore(t *testing.T) *failedRestore {
 	c.signal(syscall.SIGSTOP)
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGCONT) })
 	chat.start()
-	c.engine = chat.engine()
+	c.engine = chat.engine(options...)
 	if err := c.engine.RecoverChatReviewers(t.Context()); err == nil {
 		t.Fatal("the service reconnected a reviewer whose host does not answer")
 	}
@@ -217,7 +252,8 @@ func TestAServiceRestartKeepsAReviewerThatWasNotRestored(t *testing.T) {
 	chat.waitForReview("the reviewer's work was lost", domain.TurnStateRunning, "The change is fine.", domain.ActivityStatusRunning)
 }
 
-// A reviewer that never worked does not keep its worker from ending.
+// A reviewer that never worked keeps neither its worker from ending nor another
+// reviewer from taking over.
 func TestEndingAWorkerWhoseReviewerNeverWorked(t *testing.T) {
 	for _, mode := range []domain.ReviewerInterfaceMode{domain.ReviewerInterfaceChat, domain.ReviewerInterfaceTUI} {
 		t.Run(string(mode), func(t *testing.T) {
@@ -234,6 +270,16 @@ func TestEndingAWorkerWhoseReviewerNeverWorked(t *testing.T) {
 				InterfaceMode: mode, CreatedAt: now, UpdatedAt: now,
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if _, err := chat.engine().SwitchReviewer(t.Context(), chat.session, domain.ReviewerCodex, domain.AgentConfig{}); err != nil {
+				t.Fatal(err)
+			}
+			asks := len(*stopped)
+			if _, err := chat.engine().SwitchReviewer(t.Context(), chat.session, domain.ReviewerCopilot, domain.AgentConfig{}); err != nil {
+				t.Fatal(err)
+			}
+			if len(*stopped) != asks {
+				t.Fatalf("hosts told to stop = %q, want none for a retired reviewer", (*stopped)[asks:])
 			}
 			if _, err := chat.engine().TerminateReviewer(t.Context(), chat.session, ""); err != nil {
 				t.Fatal(err)

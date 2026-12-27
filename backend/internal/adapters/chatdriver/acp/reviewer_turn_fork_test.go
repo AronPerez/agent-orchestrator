@@ -29,6 +29,27 @@ type reviewedChat struct {
 
 func newReviewedChat(t *testing.T) *reviewedChat {
 	t.Helper()
+	c := newWorkerToReview(t)
+	now := time.Now().UTC()
+	if err := c.st.UpsertReview(t.Context(), domain.Review{
+		ID: testReview, SessionID: c.session, ProjectID: testReviewProject, Harness: domain.ReviewerHarness(c.config.Harness),
+		InterfaceMode: domain.ReviewerInterfaceChat, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.startReviewer()
+	if _, err := c.svc.SendForOwner(t.Context(), c.owner(), ports.ChatUserMessage{
+		Text: "Review the change.", ClientMessageID: "review-asked", Origin: domain.MessageOriginDaemon,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.reviewerWorks()
+	return c
+}
+
+// newWorkerToReview is the worker alone; its reviewer has an agent but no review yet.
+func newWorkerToReview(t *testing.T) *reviewedChat {
+	t.Helper()
 	worker := newHostedTurn(t)
 	hostID := domain.SessionID("review-" + testReview)
 	c := &reviewedChat{hostedChat: worker, reviewer: &hostedChat{
@@ -36,6 +57,7 @@ func newReviewedChat(t *testing.T) *reviewedChat {
 		agent:        t.TempDir(),
 	}}
 	c.config.ReadOnly = func(LaunchConfig) ReadOnlySession { return ReadOnlySession{} }
+	c.config.Probe = func(context.Context) error { return nil }
 	launchWorker := c.config.Launch
 	c.config.Launch = func(ctx context.Context, cfg LaunchConfig) (Launch, error) {
 		if !cfg.ReadOnly {
@@ -47,28 +69,20 @@ func newReviewedChat(t *testing.T) *reviewedChat {
 		}, nil
 	}
 	t.Cleanup(func() { _ = persistenthost.Shutdown(context.Background(), c.folder, string(hostID)) })
-	now := time.Now().UTC()
-	if err := c.st.UpsertProject(t.Context(), domain.ProjectRecord{ID: testReviewProject, Path: c.folder, RegisteredAt: now}); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.st.UpsertReview(t.Context(), domain.Review{
-		ID: testReview, SessionID: c.session, ProjectID: testReviewProject, Harness: domain.ReviewerHarness(c.config.Harness),
-		InterfaceMode: domain.ReviewerInterfaceChat, CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
+	if err := c.st.UpsertProject(t.Context(), domain.ProjectRecord{ID: testReviewProject, Path: c.folder, RegisteredAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	c.stop()
 	c.start()
-	c.startReviewer()
-	if _, err := c.svc.SendForOwner(t.Context(), c.owner(), ports.ChatUserMessage{
-		Text: "Review the change.", ClientMessageID: "review-asked", Origin: domain.MessageOriginDaemon,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	return c
+}
+
+// reviewerWorks brings the asked reviewer to the middle of a message and a command.
+func (c *reviewedChat) reviewerWorks() {
+	c.t.Helper()
 	c.reviewer.writeUpdate(runningCommand("review-call"))
 	c.reviewer.writeUpdate(namedText("review-message", "The change"))
 	c.waitForReview("the review never began", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
-	return c
 }
 
 func (c *reviewedChat) owner() domain.ConversationOwner {
