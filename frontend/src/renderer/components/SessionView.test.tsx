@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render as rtlRender, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { activatePRTab, deactivatePRTab, openPRTab, resetPRTabs } from "../lib/pr-tabs";
+import { activatePRTab, deactivatePRTab, isPRTabInFront, isPRTabOpen, openPRTab, resetPRTabs } from "../lib/pr-tabs";
 import { panelTabId } from "../lib/dock-panels";
 import { dockMoverFor } from "../lib/tab-dock";
 import { requestSessionSearchReveal, resetSessionSearchReveals } from "../lib/session-search-reveal";
@@ -6156,12 +6156,19 @@ describe("SessionView", () => {
 		};
 		const openDevice = () => act(() => deviceRevealWatcherProps.current!.onReveal());
 		const openDesktop = () => act(() => cloudDesktopRevealWatcherProps.current!.onReveal());
+		/** The session's Computer use steps as its next read has them; undefined is a read that has not answered, or failed. */
+		const readSteps = (view: View, steps: typeof computerUseTimelineState.steps) => {
+			computerUseTimelineState.steps = steps;
+			view.rerender(<SessionView sessionId="sess-1" />);
+		};
+		const startComputerUse = (view: View) => readSteps(view, [stepNow("1")]);
 		const kinds: [string, InspectorView, (view: View) => void][] = [
 			["a web preview", "browser", openPreview],
 			["a page in Browser", "browser", openBrowserCommand],
 			["a new file", "artifacts", addFile],
 			["a device", "device", openDevice],
 			["a desktop", "desktop", openDesktop],
+			["Computer use", "computerUse", startComputerUse],
 		];
 		const originalWidth = window.innerWidth;
 
@@ -6181,6 +6188,8 @@ describe("SessionView", () => {
 			window.innerWidth = originalWidth;
 			delete workerSession("sess-1").artifactFiles;
 			sessionOfferingFeatures.current = undefined;
+			computerUseTimelineState.steps = undefined;
+			resetPRTabs();
 		});
 
 		it.each(kinds)("keeps the panel closed on a phone-width screen for %s, and marks its button until opened", (name, tab, agentOpens) => {
@@ -6200,6 +6209,7 @@ describe("SessionView", () => {
 			expect(panelDot()).toBeNull();
 			expect(useUiStore.getState().inspectorSessions["sess-1"]).not.toMatchObject({ browserUnseen: true });
 			expect(useUiStore.getState().inspectorSessions["sess-1"]).not.toMatchObject({ artifactsUnseen: true });
+			expect(useUiStore.getState().inspectorSessions["sess-1"]).not.toMatchObject({ computerUseUnseen: true });
 		});
 
 		it.each(kinds)("opens the panel beside the chat on a wide screen for %s", (name, tab, agentOpens) => {
@@ -6280,6 +6290,7 @@ describe("SessionView", () => {
 			["a new file", "artifacts", addFile, removeFile],
 			["a device", "device", openDevice, () => act(() => deviceRevealWatcherProps.current!.onGone())],
 			["a desktop", "desktop", openDesktop, () => act(() => cloudDesktopRevealWatcherProps.current!.onGone())],
+			["Computer use", "computerUse", startComputerUse, (view) => readSteps(view, [])],
 		];
 
 		it.each(takenBack)("drops the dot when the agent takes back %s, and opens the panel as it was left", (name, tab, agentOpens, takeBack) => {
@@ -6435,6 +6446,108 @@ describe("SessionView", () => {
 			expect(panelDot()).toBeNull();
 			openPanel();
 			expect(shownView("sess-orch")).toBe("summary");
+		});
+
+		it("keeps Computer use waiting through a failed read and a visit to another session", () => {
+			const view = openChat("Computer use", 390);
+			startComputerUse(view);
+			const steps = computerUseTimelineState.steps;
+			readSteps(view, undefined);
+			expect(panelDot()).toBeInTheDocument();
+
+			view.rerender(<SessionView sessionId="sess-orch" />);
+			view.rerender(<SessionView sessionId="sess-1" />);
+			expect(panelDot()).toBeInTheDocument();
+			readSteps(view, steps);
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe("computerUse");
+		});
+
+		it("does not open the panel for the next step of a run that started before the window widened", () => {
+			const view = openChat("Computer use", 390);
+			startComputerUse(view);
+			window.innerWidth = 1280;
+			act(() => void window.dispatchEvent(new Event("resize")));
+			readSteps(view, [...computerUseTimelineState.steps!, stepNow("2")]);
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe("computerUse");
+		});
+
+		it("falls back from Computer use to a file still waiting, and keeps Computer use behind a newer one", () => {
+			const view = openChat("Computer use", 390);
+			addFile(view);
+			startComputerUse(view);
+			openDevice();
+			act(() => deviceRevealWatcherProps.current!.onGone());
+			expect(shownView()).toBe("computerUse");
+			readSteps(view, []);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe("artifacts");
+			expect(screen.getByText("selected report.md")).toBeInTheDocument();
+		});
+
+		const dockable: [string, InspectorView, (view: View) => void, (view: View) => void][] = [
+			["Computer use", "computerUse", startComputerUse, (view) => readSteps(view, [])],
+			["a new file", "artifacts", addFile, removeFile],
+		];
+		const dock = (...tabs: InspectorView[]) => act(() => {
+			for (const tab of tabs) openPRTab("sess-1", panelTabId(tab));
+			deactivatePRTab("sess-1");
+		});
+		const docked = (tab: InspectorView) => (isPRTabInFront("sess-1", panelTabId(tab)) ? "in front" : isPRTabOpen("sess-1", panelTabId(tab)) ? "behind" : "gone");
+		it.each(dockable)("puts a tab docked behind the chat back into the closed panel for %s, to wait there", (name, tab, agentOpens) => {
+			const view = openChat(name, 390);
+			dock(tab);
+			agentOpens(view);
+			expect(docked(tab)).toBe("gone");
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe(tab);
+		});
+
+		it.each(dockable)("puts a docked tab back behind what is in front when the agent takes back %s", (name, tab, agentOpens, takesBack) => {
+			const older = { id: "a1", kind: "markdown" as const, name: "older.md", path: "older.md", size: 10, updatedAt: "2026-06-10T00:00:00Z", registered: true };
+			workerSession("sess-1").artifactFiles = [older];
+			const view = openChat(name, 390);
+			dock(tab);
+			act(() => openPRTab("sess-1", panelTabId("reviews")));
+			agentOpens(view);
+			expect(docked(tab)).toBe("gone");
+			takesBack(view);
+			expect(docked(tab)).toBe("behind");
+			expect(docked("reviews")).toBe("in front");
+			expect(panelDot()).toBeNull();
+			openPanel();
+			expect(shownView()).toBe("summary");
+		});
+
+		it("puts docked tabs back one by one when several things wait", () => {
+			const view = openChat("Computer use", 390);
+			dock("artifacts", "computerUse");
+			addFile(view);
+			startComputerUse(view);
+			readSteps(view, []);
+			expect([docked("artifacts"), docked("computerUse")]).toEqual(["gone", "behind"]);
+			expect(shownView()).toBe("artifacts");
+			expect(panelDot()).toBeInTheDocument();
+			removeFile(view);
+			expect([docked("artifacts"), docked("computerUse")]).toEqual(["behind", "behind"]);
+			expect(panelDot()).toBeNull();
+		});
+
+		it.each(dockable)("leaves a docked tab where it is for %s when the person already has it in front of the chat", (name, tab, agentOpens) => {
+			const view = openChat(name, 390);
+			act(() => openPRTab("sess-1", panelTabId(tab)));
+			agentOpens(view);
+			expect(isPRTabOpen("sess-1", panelTabId(tab))).toBe(true);
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(panelDot()).toBeNull();
 		});
 
 		it("draws no dot in a worker for an agent that only uses Browser", () => {
