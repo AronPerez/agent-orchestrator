@@ -18,6 +18,7 @@ import {
 	type ViewProps,
 } from "react-native";
 import { SafeAreaListener } from "react-native-safe-area-context";
+import { fleetReportsGoTo } from "../../product-ui/src/fleet-teams";
 import {
 	fleetState,
 	fleetStateOrder,
@@ -54,6 +55,7 @@ import {
 	isMobileFleetTeam,
 	mobileFleetAncestors,
 	mobileFleetCollapsedKeys,
+	mobileFleetNames,
 	mobileFleetProjectName,
 	mobileFleetResults,
 	mobileFleetSearchText,
@@ -103,7 +105,7 @@ type ArchiveStatusRow = { kind: "archive-status"; key: string };
 export type MobileFleetRow = ProjectRow | MachineRow | SessionRow | ArchiveHeaderRow | ArchivedSessionRow | ArchiveStatusRow;
 
 type MissingAncestor = { key: string; hostId: string; sessionId: string };
-type LineageRow = { id: string; hostId: string; parentHostId?: string; parentSessionId?: string };
+type LineageRow = { id: string; hostId: string; parentHostId?: string; parentSessionId?: string; managerSessionId?: string };
 type AncestorController = { hostId: string; controller: AbortController };
 type AncestorFailure = { hostId: string; count: number; retryAt: number };
 type AncestorRetryTimer = { hostId: string; timer: ReturnType<typeof setTimeout> };
@@ -115,6 +117,8 @@ function resolveFleetLineage(
 	liveSessions: readonly HostedSession[],
 	orchestrators: readonly HostedOrchestrator[],
 	candidates: readonly HostedSession[],
+	/** Stands in for its own look-up until that answers. */
+	kept?: HostedSession,
 ): { ancestors: HostedSession[]; missing: MissingAncestor[] } {
 	const current = new Map<string, LineageRow>();
 	for (const session of liveSessions) current.set(hostedRowKey(session.hostId, session.id), session);
@@ -124,25 +128,25 @@ function resolveFleetLineage(
 	const missing = new Map<string, MissingAncestor>();
 	const visited = new Set<string>();
 
+	const find = (hostId: string, sessionId: string): LineageRow | undefined => {
+		const key = hostedRowKey(hostId, sessionId);
+		const available = current.get(key);
+		if (available) return available;
+		const lookedUp = history.get(key);
+		if (!lookedUp) missing.set(key, { key, hostId, sessionId });
+		const historical = lookedUp ?? (kept && hostedSessionKey(kept) === key ? kept : undefined);
+		if (historical) ancestors.set(key, historical);
+		return historical;
+	};
 	const visit = (row: LineageRow) => {
 		const rowKey = hostedRowKey(row.hostId, row.id);
 		if (visited.has(rowKey)) return;
 		visited.add(rowKey);
-		const parentHostId = row.parentHostId || row.hostId;
-		if (!row.parentSessionId || (parentHostId === row.hostId && row.parentSessionId === row.id)) return;
-		const parentKey = hostedRowKey(parentHostId, row.parentSessionId);
-		const available = current.get(parentKey);
-		if (available) {
-			visit(available);
-			return;
-		}
-		const historical = history.get(parentKey);
-		if (!historical) {
-			missing.set(parentKey, { key: parentKey, hostId: parentHostId, sessionId: row.parentSessionId });
-			return;
-		}
-		ancestors.set(parentKey, historical);
-		visit(historical);
+		const manager = row.managerSessionId ? find(row.hostId, row.managerSessionId) : undefined;
+		const starter = row.parentSessionId ? find(row.parentHostId || row.hostId, row.parentSessionId) : undefined;
+		// The starter of a session with a manager is only named, so nobody above it is needed.
+		const above = row.managerSessionId ? manager : starter;
+		if (above) visit(above);
 	};
 
 	for (const session of liveSessions) visit(session);
@@ -214,7 +218,7 @@ function rowHasChildren(row: ProjectRow | MachineRow | SessionRow): boolean {
 }
 
 function isWorkerSession(source: DashboardSession | { projectId: string }): source is DashboardSession {
-	return "createdAt" in source && source.kind !== "orchestrator";
+	return "branch" in source && source.kind !== "orchestrator";
 }
 
 function sessionRole(node: FleetSessionNode<MobileFleetSession>): "Orchestrator" | "Manager" | "Worker" {
@@ -286,6 +290,8 @@ function FleetSessionPath({ node, ancestors, machineName, projectName }: {
 
 function FleetSessionDetails({
 	entry: { node, parent },
+	reportsTo,
+	startedBy,
 	ancestors,
 	host,
 	projectName,
@@ -300,6 +306,10 @@ function FleetSessionDetails({
 	onFocusTeam,
 }: {
 	entry: MobileFleetEntry;
+	/** Who gets its reports now. Null: nobody. Absent: not known. */
+	reportsTo?: string | null;
+	/** Who started it, when that is somebody else. */
+	startedBy?: string;
 	ancestors: readonly MobileFleetNode[];
 	host: MobileFleetHost | undefined;
 	projectName: string;
@@ -331,9 +341,10 @@ function FleetSessionDetails({
 	const pullRequests = worker ? sessionPullRequests(worker) : [];
 	const waiting = !isFleetSessionArchived(session) && session.rollupStatus === "needs_input";
 	const parentUnavailable = parentUnavailableText(node);
-	const manager = parent ? `Reports to ${parent.session.title}`
+	const managerName = reportsTo === undefined ? parent?.session.title : reportsTo;
+	const manager = managerName ? `Reports to ${managerName}`
 		: parentUnavailable ? [parentUnavailable, node.parentAddress?.sessionId].filter(Boolean).join(" · ")
-			: "No recorded parent";
+			: node.parentAddress ? undefined : "No recorded parent";
 	const branch = worker?.branchNaming ? undefined : worker?.branch;
 	const machineName = host?.name ?? node.machineId;
 	const timeLeft = worker?.goal ? contractTimeLeft(worker, now) : undefined;
@@ -390,7 +401,8 @@ function FleetSessionDetails({
 					{session.title === session.id ? null : <Text style={styles.detail}>{session.id}</Text>}
 					<Text style={styles.fact}>{`${sessionRole(node)} · ${reason}`}</Text>
 					<Text style={styles.detail}>{[projectName, machineName, connectionLabel(host)].filter(Boolean).join(" · ")}</Text>
-					<Text style={styles.detail}>{manager}</Text>
+					{manager ? <Text style={styles.detail}>{manager}</Text> : null}
+					{startedBy ? <Text style={styles.detail}>{`Spawned by ${startedBy}`}</Text> : null}
 					{worker?.goal ? <Text style={styles.detail}>{`Goal: ${worker.goal}`}</Text> : null}
 					{timeLeft ? <Text style={styles.detail}>{timeLeft}</Text> : null}
 				</View>
@@ -566,9 +578,14 @@ export function FleetTreeList({
 			return next;
 		});
 	}, [archiveCandidates]);
+	/** The focused team's manager as last read, to keep the team when it closes. */
+	const [focusedManager, setFocusedManager] = useState<HostedSession>();
 	const lineage = useMemo(
-		() => resolveFleetLineage(liveSessions, orchestrators, [...archiveCandidates, ...lookedUpAncestors.values()]),
-		[archiveCandidates, liveSessions, lookedUpAncestors, orchestrators],
+		() => resolveFleetLineage(
+			liveSessions, orchestrators, [...archiveCandidates, ...lookedUpAncestors.values()],
+			focusedManager && { ...focusedManager, status: "terminated", displayStatus: undefined, isTerminated: true },
+		),
+		[archiveCandidates, focusedManager, liveSessions, lookedUpAncestors, orchestrators],
 	);
 	const [ancestorRequestEpoch, setAncestorRequestEpoch] = useState(0);
 	const ancestorControllers = useRef(new Map<string, AncestorController>());
@@ -667,6 +684,7 @@ export function FleetTreeList({
 				if (cause instanceof ApiError && (cause.status === 404 || cause.status === 410)) {
 					ancestorFailures.current.delete(request.key);
 					ancestorMissingAtRefresh.current.set(request.key, archiveRefresh);
+					setFocusedManager((manager) => manager && hostedSessionKey(manager) === request.key ? undefined : manager);
 					return;
 				}
 				const count = (ancestorFailures.current.get(request.key)?.count ?? 0) + 1;
@@ -744,8 +762,24 @@ export function FleetTreeList({
 		[projectNames],
 	);
 	const entries = useMemo(() => indexMobileFleet(tree), [tree]);
+	const names = useMemo(() => mobileFleetNames(treeSessions, orchestrators), [orchestrators, treeSessions]);
+	const reportsToName = ({ session: { hostId, reportsToId } }: MobileFleetNode) =>
+		reportsToId ? names.get(hostedRowKey(hostId, reportsToId))?.full : reportsToId;
+	const startedByName = ({ parentAddress, session: { hostId, reportsToId, source } }: MobileFleetNode) => {
+		if (!source.parentSessionId) return undefined;
+		const receiverKey = reportsToId === undefined
+			? parentAddress && hostedRowKey(parentAddress.machineId, parentAddress.sessionId)
+			: reportsToId && hostedRowKey(hostId, reportsToId);
+		const starterKey = hostedRowKey(source.parentHostId || hostId, source.parentSessionId);
+		const starter = names.get(starterKey);
+		if (!starter || starterKey === receiverKey) return undefined;
+		return starter.archived ? `${starter.full} · Archived` : starter.full;
+	};
 	const team = teamKey ? entries.get(teamKey)?.node : undefined;
 	if (teamKey && !team) setTeamKey(undefined);
+	const teamManager = team && liveSessions.find((session) => hostedSessionKey(session) === hostedRowKey(team.machineId, team.session.id));
+	// One that has closed is not among the live sessions: its last copy stays.
+	if (teamManager !== focusedManager && (teamManager || !team)) setFocusedManager(teamManager);
 	/** Every session that is not archived, or only the focused team's. */
 	const live = useMemo(() => {
 		const teamKeys = teamKey ? fleetTeamKeys(tree, teamKey) : undefined;
@@ -1123,17 +1157,16 @@ export function FleetTreeList({
 			: undefined;
 		const connection = item.otherMachine ? connectionLabel(hostsById.get(item.node.machineId)) : undefined;
 		const parentUnavailable = parentUnavailableText(item.node);
-		const detail = [role, visual.label, onMachine, connection, parentUnavailable].filter(Boolean).join(" · ");
+		// From every worker of the team: a filter must not change what the row says.
+		const receiver = fleetReportsGoTo(entries.get(item.key)!.node);
+		const receiverName = receiver && names.get(hostedRowKey(receiver.machineId, receiver.sessionId));
+		const reportsLine = receiverName && `Reports go to ${receiverName.full}`;
+		const detail = [role, visual.label, onMachine, connection, parentUnavailable, reportsLine].filter(Boolean).join(" · ");
 		const descendants = rollupText(item.node.children, visible.leadIns);
 		const source = item.node.session.source;
 		if (isWorkerSession(source)) {
 			const rowKey = hostedSessionKey(source);
-			const projectName = [
-				role,
-				onMachine,
-				connection,
-				parentUnavailable,
-			].filter(Boolean).join(" · ");
+			const lineWith = (reports: string | undefined) => [role, onMachine, connection, parentUnavailable, reports].filter(Boolean).join(" · ");
 			return (
 				<WorkerListRow
 					activeSwipeId={activeSwipeId}
@@ -1153,7 +1186,8 @@ export function FleetTreeList({
 					onSwipeOpen={openExclusiveSwipe}
 					onTreeToggle={expandable ? () => toggle(item.key) : undefined}
 					onInspect={() => inspect(item.key)}
-					projectName={projectName}
+					projectName={lineWith(receiverName && `Reports go to ${receiverName.short}`)}
+					spokenProjectName={lineWith(reportsLine)}
 					rowKey={rowKey}
 					session={source}
 					treeDepth={item.depth}
@@ -1174,6 +1208,7 @@ export function FleetTreeList({
 					onMachine,
 					connection,
 					parentUnavailable,
+					reportsLine,
 					descendants,
 				].filter(Boolean).join(", ")}
 				accessibilityRole="button"
@@ -1206,14 +1241,14 @@ export function FleetTreeList({
 				<View style={styles.nameAndCounts}>
 					<View style={styles.copy}>
 						<Text numberOfLines={1} style={styles.title}>{item.node.session.title}</Text>
-						<Text numberOfLines={1} style={styles.detail}>{detail}</Text>
+						<Text numberOfLines={reportsLine ? undefined : 1} style={styles.detail}>{detail}</Text>
 					</View>
 					{descendants ? <Text style={styles.rollup}>{descendants}</Text> : null}
 				</View>
 			</Pressable>
 		);
 	}, [activeSwipeId, archive.error, archive.loadMore, archive.loading, archive.retry, archiveCount, archiveShown,
-		closeExclusiveSwipe, collapsed, confirmDeleteSession, currentHostId, hostsById, inspect, machineOffline, nowBucket,
+		closeExclusiveSwipe, collapsed, confirmDeleteSession, currentHostId, entries, hostsById, inspect, machineOffline, names, nowBucket,
 		openExclusiveSwipe, projectNames, renameTreeWorker, renamingWorkerId, restoreArchived, restoreErrors, restoringKey, router,
 		runWorkerRecovery, searching, styles, theme, toggle, updateWorkerPin, visible.leadIns]);
 
@@ -1329,6 +1364,8 @@ export function FleetTreeList({
 			{selected ? (
 				<FleetSessionDetails
 					entry={selected}
+					reportsTo={reportsToName(selected.node)}
+					startedBy={startedByName(selected.node)}
 					ancestors={ancestors}
 					host={hostsById.get(selected.node.machineId)}
 					projectName={projectNameFor(selected.node.machineId, selected.node.projectId)}

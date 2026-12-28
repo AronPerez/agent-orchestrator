@@ -81,6 +81,8 @@ export type DashboardSession = {
 	parentHostId?: string;
 	/** The session that spawned this one, when the daemon still has that lineage. */
 	parentSessionId?: string;
+	/** The manager a person chose for it, on its own computer. Absent: it reports to the session that spawned it. */
+	managerSessionId?: string;
 	/** Opaque daemon runtime handle used only for terminal mux operations. */
 	terminalHandleId?: string;
 	status: string | null;
@@ -185,6 +187,7 @@ export type OrchestratorLink = {
 	projectId: string;
 	parentHostId?: string;
 	parentSessionId?: string;
+	createdAt?: string;
 	/** Opaque daemon runtime handle used only for terminal mux operations. */
 	terminalHandleId?: string;
 	projectName: string;
@@ -337,6 +340,7 @@ type WireSession = {
 	projectId?: string;
 	parentHostId?: string;
 	parentSessionId?: string;
+	managerSessionId?: string;
 	terminalHandleId?: string;
 	issueId?: string;
 	kind?: string; // worker | orchestrator
@@ -453,6 +457,7 @@ function mapSession(s: WireSession): DashboardSession {
 		projectId: s.projectId ?? "",
 		parentHostId: s.parentHostId,
 		parentSessionId: s.parentSessionId,
+		managerSessionId: s.managerSessionId,
 		terminalHandleId: s.terminalHandleId,
 		status: s.status ?? null,
 		kanbanColumn: isKanbanColumn(s.kanbanColumn) ? s.kanbanColumn : null,
@@ -510,6 +515,7 @@ function mapOrchestrator(s: WireSession, projectName: string, identity?: Orchest
 		projectId: s.projectId ?? "",
 		parentHostId: s.parentHostId,
 		parentSessionId: s.parentSessionId,
+		createdAt: s.createdAt,
 		terminalHandleId: s.terminalHandleId,
 		projectName,
 		...(title ? { title } : {}),
