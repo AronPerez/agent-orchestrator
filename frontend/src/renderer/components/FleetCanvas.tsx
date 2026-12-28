@@ -84,6 +84,13 @@ const shiftIntoView = (start: number, end: number, from: number, limit: number) 
 	if (start < from) return from - start;
 	return end > limit ? limit - end : 0;
 };
+/** Moves a span into the room, with less free space if it needs that. One that needs more than the room fills it. */
+const placeInRoom = ({ start, end }: { start: number; end: number }, room: number, margin: number, freeSides: number) => {
+	const spare = room - (end - start);
+	const free = spare < 0 ? margin : Math.min(margin, spare / freeSides);
+	const limit = room - (freeSides - 1) * free;
+	return { free, limit, moved: spare < 0 ? -shiftIntoView(free, limit, start, end) : shiftIntoView(start, end, free, limit) };
+};
 
 export function FleetCanvas({
 	cards,
@@ -147,8 +154,9 @@ export function FleetCanvas({
 	const behaviorRef = useRef<ZoomBehavior<HTMLDivElement, unknown>>(undefined);
 	const cardRefs = useRef(new Map<string, HTMLElement>());
 	const fittedView = useRef<string>(undefined);
-	// "whole" and "part" are automatic views (all of it, or full size on one card), "fit" was asked for, "free" is the person's.
-	const view = useRef<"whole" | "part" | "fit" | "free">("free");
+	// "whole" and "part" are automatic views (all of it, or full size on one card), "fit" was asked for, "free" is the
+	// person's, and "aside" is a map that went aside to show the picked card beside the details.
+	const view = useRef<"whole" | "part" | "fit" | "free" | "aside">("free");
 	const drawnDirection = useRef(direction);
 	const drawnStacks = useRef(true);
 	// The card of a view the map chose by itself, until a card has had focus or the person moved the view since.
@@ -281,12 +289,7 @@ export function FleetCanvas({
 				start: drawnAt(Math.min(...areas.map((area) => area[axis]))),
 				end: drawnAt(Math.max(...areas.map((area) => area[axis] + area[side]))),
 			});
-			const place = ({ start, end }: { start: number; end: number }) => {
-				const spare = room - (end - start);
-				const free = spare < 0 ? margin[axis] : Math.min(margin[axis], spare / freeSides);
-				const limit = room - (freeSides - 1) * free;
-				return { free, limit, moved: spare < 0 ? -shiftIntoView(free, limit, start, end) : shiftIntoView(start, end, free, limit) };
-			};
+			const place = (span: { start: number; end: number }) => placeInRoom(span, room, margin[axis], freeSides);
 			const showsWhole = whole[side] * current.k <= room;
 			const needed = spanOf(showsWhole ? [whole] : kept.length ? kept : [toggled]);
 			const card = spanOf([toggled]);
@@ -318,7 +321,7 @@ export function FleetCanvas({
 		return true;
 	};
 	const follow = (key: string) => {
-		if (reveal(key) && view.current === "part") view.current = "free";
+		if (reveal(key) && (view.current === "part" || view.current === "free")) view.current = selectedKey ? "aside" : "free";
 	};
 	const closedStackOf = (key: string) =>
 		layout.boxes.find((box) => box.pile && !box.pile.open && box.pile.memberKeys.includes(key));
@@ -446,8 +449,17 @@ export function FleetCanvas({
 	useEffect(() => {
 		keepsView.current = false;
 	});
+	/** Once the details no longer take their room, no card stays cut off beside an empty side. */
+	const comeBack = () => {
+		const surface = surfaceRef.current;
+		if (!surface || !size.width) return;
+		const { x, y, k } = zoomTransform(surface);
+		const start = x + ((layout.origin?.x ?? 0) + shift.x) * k;
+		applyTransform({ k, x: x + placeInRoom({ start, end: start + layout.width * k }, size.width, margin.x, 2).moved, y });
+	};
 	useEffect(() => {
 		if (selectedKey) follow(selectedKey);
+		else if (view.current === "aside") comeBack();
 		else if (view.current === "fit") fit();
 		else if (view.current !== "free") {
 			enter();
@@ -500,7 +512,7 @@ export function FleetCanvas({
 			inView: new Set(layout.boxes.map(({ key }) => key).filter(isInView)),
 			drawn: new Set(boxesByKey.keys()),
 		};
-		view.current = "free";
+		if (view.current !== "aside") view.current = "free";
 		if (box.kind !== "stack") return onToggle(box.key);
 		if (selectedKey && box.pile!.open && box.pile!.memberKeys.includes(selectedKey)) closedOverKey.current = selectedKey;
 		setOpenStacks((current) => {
