@@ -461,10 +461,10 @@ export function FleetCanvas({
 	};
 	useEffect(() => {
 		if (selectedKey) follow(selectedKey);
-		else if (view.current === "aside") comeBack();
 		else if (view.current === "fit") fit();
 		else if (view.current !== "free") {
-			enter();
+			if (view.current === "aside") comeBack();
+			else enter();
 			// Kept readable, the drawing may no longer show the session the keyboard is on.
 			if (hasFocus && focusedKey && cardsByKey.get(focusedKey)?.session) reveal(focusedKey);
 		}

@@ -1875,6 +1875,26 @@ describe("FleetOverview", () => {
 					expect(drawing()).toEqual(moved);
 				});
 
+				it("keeps the card with the focus in view when the window narrows later", async () => {
+					Object.assign(room, { width: 1030, height: 841 });
+					render(<FleetOverview localWorkspaces={[workspace("project", "Project", [
+						session("lead", "Lead", "working", { kind: "orchestrator" }),
+						...[1, 2, 3, 4, 5].map((index) => session(`own-${index}`, `Own worker ${index}`, "working", { parentSessionId: "lead" })),
+					])]} onOpen={vi.fn()} />);
+					await userEvent.click(card("5 Working"));
+					for (const index of [1, 2, 3]) {
+						await pick(`Own worker ${index}`);
+						await closeDetails();
+						expect(card(`Own worker ${index}`)).toHaveFocus();
+						room.width = 640;
+						measure();
+						const { left, right } = sidesOf(card(`Own worker ${index}`));
+						expect([index, left >= -0.5, right <= 640.5]).toEqual([index, true, true]);
+						room.width = 1030;
+						measure();
+					}
+				});
+
 				it("moves nothing while they are open, or for another session", async () => {
 					openProject([8, 4, 2, 1, 3], 1);
 					await pick("Beta worker 1");
