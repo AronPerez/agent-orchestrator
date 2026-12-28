@@ -924,20 +924,22 @@ func (q *Queries) SelectSwarmTurnStarts(ctx context.Context, conversationID stri
 }
 
 const selectSwarmTurns = `-- name: SelectSwarmTurns :many
-SELECT id, handled_by_session_id, state, requested_at, started_at, completed_at, stopped_at, stopped_by_session_id
+SELECT id, handled_by_session_id, state, requested_at, started_at, completed_at, stopped_at, stopped_by_session_id,
+    batch_delivery_steer_id
 FROM conversation_turns
 WHERE id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j)
 `
 
 type SelectSwarmTurnsRow struct {
-	ID                 string
-	HandledBySessionID domain.SessionID
-	State              domain.TurnState
-	RequestedAt        time.Time
-	StartedAt          sql.NullTime
-	CompletedAt        sql.NullTime
-	StoppedAt          sql.NullTime
-	StoppedBySessionID string
+	ID                   string
+	HandledBySessionID   domain.SessionID
+	State                domain.TurnState
+	RequestedAt          time.Time
+	StartedAt            sql.NullTime
+	CompletedAt          sql.NullTime
+	StoppedAt            sql.NullTime
+	StoppedBySessionID   string
+	BatchDeliverySteerID string
 }
 
 func (q *Queries) SelectSwarmTurns(ctx context.Context, turnIds string) ([]SelectSwarmTurnsRow, error) {
@@ -958,6 +960,7 @@ func (q *Queries) SelectSwarmTurns(ctx context.Context, turnIds string) ([]Selec
 			&i.CompletedAt,
 			&i.StoppedAt,
 			&i.StoppedBySessionID,
+			&i.BatchDeliverySteerID,
 		); err != nil {
 			return nil, err
 		}

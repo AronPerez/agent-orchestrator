@@ -105,7 +105,8 @@ SET recipient_session_id = sqlc.arg(recipient_session_id), state = sqlc.arg(stat
 WHERE id = sqlc.arg(id) AND state = sqlc.arg(was);
 
 -- name: SelectSwarmTurns :many
-SELECT id, handled_by_session_id, state, requested_at, started_at, completed_at, stopped_at, stopped_by_session_id
+SELECT id, handled_by_session_id, state, requested_at, started_at, completed_at, stopped_at, stopped_by_session_id,
+    batch_delivery_steer_id
 FROM conversation_turns
 WHERE id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j);
 

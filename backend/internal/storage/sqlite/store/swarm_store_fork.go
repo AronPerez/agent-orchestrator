@@ -283,6 +283,7 @@ func (s *Store) SwarmTurns(ctx context.Context, turnIDs []string) (map[string]do
 			SessionID: row.HandledBySessionID, State: row.State, RequestedAt: row.RequestedAt,
 			StartedAt: nullTimePtr(row.StartedAt), CompletedAt: nullTimePtr(row.CompletedAt),
 			StoppedAt: nullTimePtr(row.StoppedAt), StoppedBy: domain.SessionID(row.StoppedBySessionID),
+			Steered: row.BatchDeliverySteerID != "",
 		}
 	}
 	return out, nil
@@ -307,7 +308,7 @@ func (s *Store) SwarmOpenRequests(ctx context.Context, conversationID string) ([
 	turns = slices.DeleteFunc(turns, func(turn gen.SelectSwarmTurnStartsRow) bool { return turn.PromotedToTurnID.Valid })
 	open := make([]domain.OpenRequest, len(asked))
 	for i, request := range asked {
-		open[i].RequestID = request.RequestID
+		open[i].RequestID, open[i].AskedAt = request.RequestID, request.CreatedAt
 		open[i].AskedIn = lastStarted(turns, request.CreatedAt)
 	}
 	return open, nil

@@ -166,6 +166,8 @@ type SwarmTurn struct {
 	CompletedAt *time.Time
 	StoppedAt   *time.Time
 	StoppedBy   SessionID
+	// Steered reports a message that went into a turn already running, in a batch.
+	Steered bool
 }
 
 // SwarmSend is one message a session put into another session's chat.
