@@ -281,6 +281,8 @@ export type ActivityDetail = {
 	tokensReclaimed?: number;
 	contextWindow?: number;
 	inputMode?: "form" | "url";
+	/** The question outlives the turn that asked it. */
+	inputAsync?: boolean;
 	message?: string;
 	schema?: {
 		title?: string;

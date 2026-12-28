@@ -15,6 +15,7 @@ declare global {
 		/** "on", "off" or "" (unset); see src/shared/teams-flag.ts. */
 		readonly VITE_AO_TEAMS?: string;
 		readonly VITE_AO_FORK_BUILD?: string;
+		readonly VITE_AO_SKIP_INTRO?: string;
 	}
 }
 
