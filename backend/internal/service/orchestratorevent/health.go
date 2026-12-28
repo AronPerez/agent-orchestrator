@@ -390,7 +390,7 @@ func (h *HealthLoop) checkSilentStops(ctx context.Context, t *tickState) error {
 			continue
 		}
 		// Nobody waits for a quiet note on a task the user started, and one would hide its last real report.
-		if rec.StartedByUser {
+		if rec.ReportsFollowUser() {
 			awaited, err := h.followedUp(ctx, rec)
 			if err != nil {
 				errs = append(errs, err)

@@ -10,11 +10,13 @@ import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedR
 const fixtures = vi.hoisted(() => ({
 	push: vi.fn(),
 	platform: "ios",
+	scrollToOffset: vi.fn(),
 	focusEffects: new Set<{ focus(): void; blur(): void }>(),
 	blur: () => { for (const effect of fixtures.focusEffects) effect.blur(); },
 	focus: () => { for (const effect of fixtures.focusEffects) effect.focus(); },
 	back: [] as (() => boolean)[],
 	dismissKeyboard: vi.fn(),
+	announce: vi.fn(),
 	getItem: vi.fn(async (_key: string) => null as string | null),
 	setItem: vi.fn(async (_key: string, _value: string) => {}),
 	getSession: vi.fn(),
@@ -58,6 +60,7 @@ vi.mock("./api", () => ({
 		}
 	},
 }));
+vi.mock("react-native-safe-area-context", () => ({ SafeAreaListener: "SafeAreaListener" }));
 vi.mock("@react-native-async-storage/async-storage", () => ({
 	default: { getItem: fixtures.getItem, setItem: fixtures.setItem },
 }));
@@ -65,11 +68,12 @@ vi.mock("react-native", async () => {
 	const React = await import("react");
 	const host = (name: string) => ({ children, ...props }: { children?: React.ReactNode }) => React.createElement(name, props, children);
 	return {
-		FlatList: React.forwardRef(function FlatList({ data, renderItem, ListHeaderComponent, ListEmptyComponent, ...props }: any, ref) {
-			React.useImperativeHandle(ref, () => ({ scrollToOffset: vi.fn() }));
+		AccessibilityInfo: { announceForAccessibility: fixtures.announce },
+		FlatList: React.forwardRef(function FlatList({ data, renderItem, CellRendererComponent, ListHeaderComponent, ListEmptyComponent, ...props }: any, ref) {
+			React.useImperativeHandle(ref, () => ({ scrollToOffset: fixtures.scrollToOffset }));
 			return React.createElement("FlatList", { ...props, data },
 				ListHeaderComponent,
-				data.length ? data.map((item: unknown, index: number) => React.createElement(React.Fragment, { key: (item as { key: string }).key }, renderItem({ item, index }))) : ListEmptyComponent);
+				data.length ? data.map((item: { key: string }, index: number) => React.createElement(CellRendererComponent, { key: item.key, cellKey: item.key }, renderItem({ item, index }))) : ListEmptyComponent);
 		}),
 		BackHandler: {
 			addEventListener: (_event: string, handler: () => boolean) => {
@@ -82,7 +86,7 @@ vi.mock("react-native", async () => {
 		Pressable: host("Pressable"),
 		ScrollView: host("ScrollView"),
 		RefreshControl: host("RefreshControl"),
-		StyleSheet: { create: (styles: object) => styles },
+		StyleSheet: { absoluteFill: {}, create: (styles: object) => styles },
 		Text: host("Text"),
 		View: host("View"),
 		Alert: { alert: vi.fn() },
@@ -103,6 +107,8 @@ vi.mock("./ThemeProvider", () => ({
 	useThemedStyles: (factory: (theme: object) => object) => factory(fixtures.theme),
 }));
 vi.mock("./AppSymbol", () => ({ AppSymbol: "AppSymbol" }));
+vi.mock("./icons", () => ({ Feather: "Feather" }));
+vi.mock("./useNow", () => ({ useNow: () => Date.parse("2026-12-27T12:00:00Z"), MINUTE_MS: 60_000 }));
 vi.mock("./ui", () => ({ Button: "Button", Dot: "Dot", EmptyState: "EmptyState" }));
 vi.mock("./refreshControlColors", () => ({ refreshControlColors: () => ({}) }));
 
@@ -209,12 +215,15 @@ afterEach(() => {
 		for (const view of mountedViews) view.unmount();
 	});
 	mountedViews = [];
+	vi.useRealTimers();
 });
 
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	fixtures.push.mockClear();
+	fixtures.announce.mockClear();
 	fixtures.platform = "ios";
+	fixtures.scrollToOffset.mockClear();
 	fixtures.back = [];
 	fixtures.getItem.mockReset().mockResolvedValue(null);
 	fixtures.setItem.mockClear();
@@ -880,7 +889,7 @@ describe("FleetTreeList", () => {
 		expect(list.props.importantForAccessibility).toBe("no-hide-descendants");
 		expect(list.props.scrollsToTop).toBe(false);
 
-		act(() => details.findByType("Button" as never).props.onPress());
+		act(() => details.findByProps({ title: "Reply" }).props.onPress());
 		expect(fixtures.push).toHaveBeenCalledTimes(1);
 		expect(fixtures.push).toHaveBeenCalledWith({
 			pathname: "/session/[id]",
@@ -1008,6 +1017,572 @@ describe("FleetTreeList", () => {
 		const lead = view.root.findAllByType("Pressable" as never)
 			.find((node) => String(node.props.accessibilityLabel).startsWith("Storefront lead, "))!;
 		expect(inspected(() => lead.props.onPress()).join("\n")).not.toContain("Goal");
+	});
+
+	const teamSessions = [
+		worker("Release", { parentSessionId: "orch" }),
+		worker("Tax", { parentSessionId: "Release", status: "needs_input" }),
+		worker("Retries", { parentSessionId: "Release" }),
+		worker("Reporting", { parentSessionId: "orch" }),
+		worker("Refunds", { parentSessionId: "Reporting", status: "needs_input" }),
+		worker("Alone", { parentSessionId: "orch" }),
+	];
+	const teamList = (over: Partial<ComponentProps<typeof FleetTreeList>> = {}, sessions = teamSessions) =>
+		fleetList(sessions, [], "open", [], [orchestrator("orch")], over);
+	function renderTeams(over: Partial<ComponentProps<typeof FleetTreeList>> = {}, sessions = teamSessions) {
+		let view!: ReactTestRenderer;
+		act(() => { view = create(teamList(over, sessions)); });
+		mountedViews.push(view);
+		return view;
+	}
+	const press = (view: ReactTestRenderer, accessibilityLabel: string) =>
+		act(() => view.root.findByProps({ accessibilityLabel }).props.onPress({ stopPropagation() {} }));
+	const button = (view: ReactTestRenderer, title: string) =>
+		view.root.findAllByType("Button" as never).find((node) => node.props.title === title);
+	const list = (view: ReactTestRenderer) => view.root.findAll((node) => (node.type as unknown) === "FlatList")[0]!;
+	const rowIndex = (view: ReactTestRenderer, id: string) => {
+		const index = list(view).props.data.findIndex((row: { key: string }) => row.key.endsWith(`"${id}"]`));
+		expect(index).toBeGreaterThanOrEqual(0);
+		return index;
+	};
+	const HEADER = 200;
+	const ROW = 60;
+	/** Lays the list out in a page of `height`: a header, then rows, under bars that cover its top and bottom. */
+	const layOut = (view: ReactTestRenderer, { height, top = 0, bottom = 0 }: { height: number; top?: number; bottom?: number }) => act(() => {
+		const content = HEADER + list(view).props.data.length * ROW;
+		view.root.findByType("SafeAreaListener" as never).props.onChange({ insets: { top, bottom }, frame: { height } });
+		list(view).props.onContentSizeChange(400, content);
+		const cells = view.root.findAll((node) => (node.type as unknown) === "View" && node.props.cellKey);
+		expect(cells).toHaveLength(list(view).props.data.length);
+		cells.forEach((cell, index) => cell.props.onLayout({ nativeEvent: { layout: { y: HEADER + index * ROW, height: ROW } } }));
+	});
+	const offsets = () => fixtures.scrollToOffset.mock.calls.map(([{ offset }]) => offset);
+	const inspectRow = (view: ReactTestRenderer, id: string) => act(() => workerRow(view, id)!.props.onInspect());
+	const shownTitle = (view: ReactTestRenderer) => view.root.findByProps({ testID: "fleet-session-details" })
+		.findAll((node) => (node.type as unknown) === "Text" && node.props.accessibilityRole === "header")[0]!.props.children;
+
+	it("steps through every listed session in the list's order, closed teams included, and stops at the ends", () => {
+		const view = renderTeams();
+		const lead = view.root.findAllByType("Pressable" as never)
+			.find((node) => String(node.props.accessibilityLabel).startsWith("Storefront lead, "))!;
+		act(() => lead.props.onPress());
+		const seen = [shownTitle(view)];
+		expect(texts(view)).toContain("1 of 7");
+		expect(view.root.findByProps({ accessibilityLabel: "Previous result" }).props.disabled).toBe(true);
+		for (let step = 0; step < 6; step += 1) {
+			press(view, "Next result");
+			seen.push(shownTitle(view));
+		}
+		expect(texts(view)).toContain("7 of 7");
+		expect(view.root.findByProps({ accessibilityLabel: "Next result" }).props.disabled).toBe(true);
+		expect(seen[0]).toBe("Storefront lead");
+		expect([...seen].sort()).toEqual(["Alone", "Refunds", "Release", "Reporting", "Retries", "Storefront lead", "Tax"]);
+		expect(seen.indexOf("Tax")).toBeGreaterThan(seen.indexOf("Release"));
+		expect(fixtures.announce).toHaveBeenLastCalledWith(`${seen.at(-1)}, 7 of 7`);
+
+		press(view, "Previous result");
+		expect(shownTitle(view)).toBe(seen.at(-2));
+	});
+
+	it("steps only through what the filter and search list, without the managers that lead there", () => {
+		const view = renderTeams();
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		inspectRow(view, "Tax");
+		expect(texts(view)).toContain("1 of 2");
+		press(view, "Next result");
+		expect(shownTitle(view)).toBe("Refunds");
+
+		act(() => view.update(teamList({}, teamSessions.map((session) => session.id === "Refunds" ? { ...session, status: "working" } : session))));
+		expect(shownTitle(view)).toBe("Refunds");
+		expect(view.root.findAllByProps({ accessibilityLabel: "Next result" })).toHaveLength(0);
+	});
+
+	it("shows the session stepped to in the list on the way back, by opening its team", () => {
+		const view = renderTeams();
+		expect(workerRow(view, "Tax")).toBeUndefined();
+		inspectRow(view, "Release");
+		press(view, "Next result");
+		const stepped = shownTitle(view);
+		act(() => { fixtures.back.at(-1)!(); });
+		expect(workerRow(view, String(stepped))).toBeDefined();
+	});
+
+	it("opens a folded project on the way to the session stepped to, without saving that", () => {
+		const second: HostedProject = { ...project, id: "second", name: "Second" };
+		const view = render([]);
+		act(() => view.update(fleetList([
+			worker("First"),
+			...Array.from({ length: 8 }, (_, index) => worker(`Later ${index}`, { projectId: "second" })),
+		], [], "open", [], [], { projects: [project, second] })));
+		expect(shownRows(view)).toEqual(["box/First"]);
+		fixtures.setItem.mockClear();
+		inspectRow(view, "First");
+		press(view, "Next result");
+		const stepped = String(shownTitle(view));
+		press(view, "Back to results");
+		expect(workerRow(view, stepped)).toBeDefined();
+		expect(fixtures.setItem).not.toHaveBeenCalled();
+
+		press(view, "Second, 8 working");
+		expect(shownRows(view)).toEqual(["box/First"]);
+	});
+
+	it("opens a folded lead, and a team folded under a filter, for the session stepped to", () => {
+		const view = renderTeams();
+		const lead = () => view.root.findAllByType("Pressable" as never)
+			.find((node) => String(node.props.accessibilityLabel).startsWith("Storefront lead, "))!;
+		press(view, "Collapse Storefront lead");
+		expect(shownRows(view)).toEqual([]);
+		act(() => lead().props.onPress());
+		press(view, "Next result");
+		const stepped = String(shownTitle(view));
+		press(view, "Back to results");
+		expect(workerRow(view, stepped)).toBeDefined();
+
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		toggleTeam(view, "Reporting");
+		expect(workerRow(view, "Refunds")).toBeUndefined();
+		inspectRow(view, "Tax");
+		press(view, "Next result");
+		press(view, "Back to results");
+		expect(workerRow(view, "Refunds")).toBeDefined();
+		toggleTeam(view, "Reporting");
+		expect(workerRow(view, "Refunds")).toBeUndefined();
+	});
+
+	it("focuses one team from a member's details, and goes back to all teams", () => {
+		fixtures.archive.total = 2;
+		const view = renderTeams();
+		toggleTeam(view, "Release");
+		inspectRow(view, "Tax");
+		act(() => button(view, "Focus team")!.props.onPress());
+
+		expect(view.root.findAllByProps({ testID: "fleet-session-details" })).toHaveLength(0);
+		expect(shownRows(view).sort()).toEqual(["box/Release", "box/Retries", "box/Tax"]);
+		expect(texts(view)).toContain("All 3");
+		expect(texts(view)).toContain("Needs you 1");
+		expect(texts(view)).not.toContain("Archive");
+		inspectRow(view, "Retries");
+		expect(button(view, "Focus team")).toBeUndefined();
+		expect(texts(view)).toContain("3 of 3");
+		act(() => { fixtures.back.at(-1)!(); });
+
+		press(view, "All teams");
+		expect(shownRows(view)).toContain("box/Reporting");
+		expect(texts(view)).toContain("All 7");
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
+	});
+
+	it("keeps the filter with a focused team, and says when nothing there needs you", () => {
+		const view = renderTeams();
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		inspectRow(view, "Tax");
+		act(() => button(view, "Focus team")!.props.onPress());
+		expect(shownRows(view).sort()).toEqual(["box/Release", "box/Tax"]);
+
+		const answered = teamSessions.map((session) => session.id === "Tax" ? { ...session, status: "working" as const } : session);
+		act(() => view.update(teamList({}, answered)));
+		const empty = view.root.findByType("EmptyState" as never).props;
+		expect([empty.title, empty.message]).toEqual([
+			"Nothing needs you in this team", "3 sessions are working. You can leave Fleet open or check progress.",
+		]);
+		act(() => empty.action.props.onPress());
+		expect(shownRows(view).sort()).toEqual(["box/Release", "box/Retries", "box/Tax"]);
+	});
+
+	it.each([
+		["iOS, under a clear bar", "ios", 116, -116],
+		["iOS, below a solid bar", "ios", 0, 0],
+		["Android", "android", 24, 0],
+	])("shows the list from its top after focusing a team and after going back to all teams: %s", (_name, platform, top, offset) => {
+		fixtures.platform = platform;
+		const view = renderTeams({ contentInsetAdjustmentBehavior: "automatic" });
+		layOut(view, { height: 400, top, bottom: 83 });
+		inspectRow(view, "Release");
+		press(view, "Next result");
+		act(() => button(view, "Focus team")!.props.onPress());
+		expect(fixtures.scrollToOffset.mock.calls).toEqual([[{ offset, animated: false }]]);
+		press(view, "All teams");
+		expect(offsets()).toEqual([offset, offset]);
+	});
+
+	it("scrolls the session stepped to a third down the page on the way back, and nowhere without a step", () => {
+		const view = renderTeams();
+		inspectRow(view, "Release");
+		press(view, "Back to results");
+		expect(offsets()).toEqual([]);
+
+		for (const back of [() => press(view, "Back to results"), () => act(() => { fixtures.back.at(-1)!(); })]) {
+			fixtures.scrollToOffset.mockClear();
+			inspectRow(view, "Release");
+			press(view, "Next result");
+			const stepped = String(shownTitle(view));
+			layOut(view, { height: 240 });
+			expect(offsets()).toEqual([]);
+			back();
+			expect(offsets()).toEqual([HEADER + rowIndex(view, stepped) * ROW - (240 - ROW) / 3]);
+		}
+
+		fixtures.scrollToOffset.mockClear();
+		inspectRow(view, "Release");
+		press(view, "Back to results");
+		expect(offsets()).toEqual([]);
+	});
+
+	it("stops at the list's own ends on the way back: the last row clears the tab bar, and a list that fits stays put", () => {
+		const view = renderTeams({ contentInsetAdjustmentBehavior: "automatic" });
+		const stepToLast = () => {
+			inspectRow(view, "Release");
+			while (!view.root.findByProps({ accessibilityLabel: "Next result" }).props.disabled) press(view, "Next result");
+		};
+		stepToLast();
+		const content = HEADER + list(view).props.data.length * ROW;
+		layOut(view, { height: 400, top: 116, bottom: 83 });
+		press(view, "Back to results");
+		expect(offsets()).toEqual([content + 83 - 400]);
+
+		fixtures.scrollToOffset.mockClear();
+		stepToLast();
+		layOut(view, { height: content + 300, top: 116, bottom: 83 });
+		// Grown to the page, the content would reach past the bars and scroll.
+		expect(list(view).props.contentContainerStyle.flexGrow).toBe(0);
+		press(view, "Back to results");
+		expect(offsets()).toEqual([-116]);
+	});
+
+	it("goes near a row that isn't drawn, then to its place, and gives up on a row or a list that is gone", () => {
+		vi.useFakeTimers();
+		const view = renderTeams();
+		const wait = () => act(() => { vi.advanceTimersByTime(120); });
+		const without = (id: string) => act(() => view.update(teamList({}, teamSessions.filter((session) => session.id !== id))));
+		const stepAndBack = () => {
+			fixtures.scrollToOffset.mockClear();
+			inspectRow(view, "Release");
+			press(view, "Next result");
+			const stepped = String(shownTitle(view));
+			press(view, "Back to results");
+			return stepped;
+		};
+		const stepped = stepAndBack();
+		layOut(view, { height: 240 });
+		wait();
+		// Off the list and back, the row is drawn anew: its old place no longer counts.
+		without(stepped);
+		act(() => view.update(teamList({})));
+		stepAndBack();
+		const place = HEADER + rowIndex(view, stepped) * ROW - (240 - ROW) / 3;
+		expect(offsets()).toHaveLength(1);
+		expect(Math.abs(offsets()[0]! - place)).toBeLessThan(HEADER);
+		expect(offsets()[0]).not.toBe(place);
+		layOut(view, { height: 240 });
+		wait();
+		expect(offsets().slice(1)).toEqual([place]);
+		expect(vi.getTimerCount()).toBe(0);
+
+		without(stepped);
+		act(() => view.update(teamList({})));
+		stepAndBack();
+		without(stepped);
+		wait();
+		expect(offsets()).toHaveLength(1);
+		expect(vi.getTimerCount()).toBe(0);
+
+		act(() => view.update(teamList({})));
+		stepAndBack();
+		act(() => view.unmount());
+		mountedViews = [];
+		wait();
+		expect(offsets()).toHaveLength(1);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("stops looking for a row that is never drawn, at once when the person moves on", () => {
+		vi.useFakeTimers();
+		const view = renderTeams();
+		const lookFor = () => {
+			fixtures.scrollToOffset.mockClear();
+			inspectRow(view, "Release");
+			press(view, "Next result");
+			press(view, "Back to results");
+			act(() => { vi.advanceTimersByTime(120); });
+			expect(offsets()).toHaveLength(2);
+		};
+		lookFor();
+		act(() => { vi.advanceTimersByTime(10_000); });
+		expect(offsets()).toHaveLength(5);
+
+		for (const moveOn of [
+			() => inspectRow(view, "Release"),
+			() => act(() => list(view).props.onTouchStart()),
+			() => { inspectRow(view, "Release"); act(() => button(view, "Focus team")!.props.onPress()); },
+			() => press(view, "All teams"),
+		]) {
+			lookFor();
+			moveOn();
+			expect(vi.getTimerCount()).toBe(0);
+			if (view.root.findAllByProps({ testID: "fleet-session-details" }).length) press(view, "Back to results");
+		}
+	});
+
+	it("offers no team to focus for a lead or a worker without a manager, and drops a team that is gone", () => {
+		const view = renderTeams();
+		inspectRow(view, "Alone");
+		expect(button(view, "Focus team")).toBeUndefined();
+		act(() => { fixtures.back.at(-1)!(); });
+		inspectRow(view, "Reporting");
+		act(() => button(view, "Focus team")!.props.onPress());
+		act(() => view.update(teamList({}, teamSessions.filter(({ id }) => id !== "Reporting" && id !== "Refunds"))));
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
+		expect(shownRows(view)).toContain("box/Release");
+	});
+
+	it("draws the path from the computer to the session, and names a parent it cannot reach", () => {
+		const path = (view: ReactTestRenderer) => view.root.findByProps({ testID: "fleet-session-path" })
+			.findAllByType("Text" as never).map((node) => node.props.children);
+		const view = renderTeams();
+		toggleTeam(view, "Release");
+		inspectRow(view, "Tax");
+		expect(path(view)).toEqual(["Build box", "Project", "Storefront lead", "Release", "Tax"]);
+		expect(texts(view)).toEqual(expect.arrayContaining(["Reports to Release", "Project · Build box"]));
+
+		const orphan = render([worker("Lost", { parentSessionId: "gone", displayName: "Lost work" })], [], "open");
+		inspectRow(orphan, "Lost");
+		expect(path(orphan)).toEqual(["Build box", "Project", "Parent unavailable", "Lost"]);
+	});
+
+	const past = (id: string, over: Partial<DashboardSession> = {}) => worker(id, { status: "terminated", isTerminated: true, ...over });
+	const answerWith = (...found: HostedSession[]) => fixtures.getSession.mockImplementation(async (_config, id: string) => {
+		const session = found.find((item) => item.id === id);
+		if (!session) throw new ApiError(404, "Not Found");
+		return session;
+	});
+	/** The ID of every session row the list draws, indented by how deep it is. */
+	const outline = (view: ReactTestRenderer) => list(view).props.data
+		.filter((row: { kind: string }) => row.kind === "session")
+		.map(({ depth, node }: { depth: number; node: { session: { id: string } } }) => `${"  ".repeat(depth - 2)}${node.session.id}`);
+	const detailLines = (view: ReactTestRenderer) => texts(view).filter((line) => /^(Reports to|Spawned by|Parent unavailable|No recorded parent)/.test(line));
+	const lookUps = () => fixtures.getSession.mock.calls.map(([, id]) => id);
+	async function renderTeam(sessions: HostedSession[], orchestrators: HostedOrchestrator[]) {
+		const view = render(sessions, [], "open", [], orchestrators);
+		// One look-up at a time for each machine.
+		for (let round = 0; round < 6; round++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+		return view;
+	}
+
+	it("draws a replaced orchestrator's workers under the current one, and says who started them", async () => {
+		answerWith(past("lead-1", { kind: "orchestrator", displayName: "Orchestrator" }));
+		const view = await renderTeam([
+			worker("Release", { parentSessionId: "lead-1" }),
+			worker("Tax", { parentSessionId: "Release", status: "needs_input" }),
+			worker("New", { parentSessionId: "lead-2" }),
+		], [orchestrator("lead-2", { title: "Orchestrator" })]);
+		toggleTeam(view, "Release");
+		expect(outline(view)).toEqual(["lead-2", "  Release", "    Tax", "  New"]);
+		expect(texts(view)).not.toContain("Parent unavailable");
+
+		inspectRow(view, "Release");
+		expect(detailLines(view)).toEqual(["Reports to Orchestrator · lead-2", "Spawned by Orchestrator · lead-1 · Archived"]);
+		expect(view.root.findByProps({ testID: "fleet-session-path" }).findAllByType("Text" as never).map((node) => node.props.children))
+			.toEqual(["Build box", "Project", "Orchestrator", "Release"]);
+		press(view, "Next result");
+		expect(shownTitle(view)).toBe("Tax");
+		expect(detailLines(view)).toEqual(["Reports to Release"]);
+		press(view, "Next result");
+		expect(detailLines(view)).toEqual(["Reports to Orchestrator · lead-2"]);
+	});
+
+	it("names orchestrators without their ID while their names differ", async () => {
+		answerWith(past("lead-1", { kind: "orchestrator", displayName: "First lead" }));
+		const view = await renderTeam([worker("Release", { parentSessionId: "lead-1" })], [orchestrator("lead-2")]);
+		inspectRow(view, "Release");
+		expect(detailLines(view)).toEqual(["Reports to Storefront lead", "Spawned by First lead · Archived"]);
+	});
+
+	it("keeps a closed manager's workers together under it until the last one is done, and says where their reports go", async () => {
+		answerWith(past("Release", { parentSessionId: "old" }), past("old", { kind: "orchestrator", displayName: "Storefront lead" }));
+		const team = [worker("Tax", { parentSessionId: "Release" }), worker("Retries", { parentSessionId: "Release" })];
+		const view = await renderTeam(team, [orchestrator("lead")]);
+		toggleTeam(view, "Release");
+		expect(outline(view)).toEqual(["lead", "  Release", "    Tax", "    Retries"]);
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Orchestrator · lead");
+		expect(workerRow(view, "Tax")!.props.projectName).toBe("Worker");
+		inspectRow(view, "Tax");
+		expect(detailLines(view)).toEqual(["Reports to Orchestrator · lead", "Spawned by Release · Archived"]);
+
+		act(() => view.update(fleetList(team.map((session) => past(session.id, { parentSessionId: "Release" })), [], "open", [], [orchestrator("lead")])));
+		expect(outline(view)).toEqual(["lead"]);
+	});
+
+	it("says where the reports of an exited manager's workers go until it is back", () => {
+		const team = (activity: string) => teamSessions.map((session) => session.id === "Release" ? { ...session, activity } : session);
+		const view = renderTeams({}, team("exited"));
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Storefront lead");
+		toggleTeam(view, "Release");
+		inspectRow(view, "Tax");
+		expect(detailLines(view)).toEqual(["Reports to Storefront lead", "Spawned by Release"]);
+		act(() => view.update(teamList({}, team("active"))));
+		expect(detailLines(view)).toEqual(["Reports to Release"]);
+		press(view, "Back to results");
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager");
+	});
+
+	it("keeps the workers of an older open orchestrator there, and says that the newest gets their reports", () => {
+		const view = render([worker("Release", { parentSessionId: "lead-1" })], [], "open", [], [
+			orchestrator("lead-1", { title: "First lead", createdAt: "2026-12-21T09:00:00Z", otherLive: [
+				orchestrator("lead-2", { title: "Second lead", createdAt: "2026-12-22T09:00:00Z" }),
+			] }),
+		]);
+		expect(outline(view)).toEqual(["lead-1", "  Release", "lead-2"]);
+		const said = view.root.findAllByType("Pressable" as never).map((row) => String(row.props.accessibilityLabel));
+		expect(said).toEqual(expect.arrayContaining([
+			"First lead, Orchestrator, Working, Reports go to Second lead, 1 working",
+			"Second lead, Orchestrator, Working",
+		]));
+		inspectRow(view, "Release");
+		expect(detailLines(view)).toEqual(["Reports to Second lead", "Spawned by First lead"]);
+	});
+
+	it("tells the newest orchestrator apart by its ID on a team's row, and does not cut it on an orchestrator's", () => {
+		const view = render([
+			worker("Release", { parentSessionId: "lead-1" }),
+			worker("Reporting", { parentSessionId: "lead-2", activity: "exited" }),
+			worker("Refunds", { parentSessionId: "Reporting" }),
+		], [], "open", [], [orchestrator("lead-1", { title: "First lead", otherLive: [orchestrator("lead-3"), orchestrator("lead-2")] })]);
+		const line = view.root.findAllByType("Text" as never)
+			.find((node) => node.props.children === "Orchestrator · Working · Reports go to Orchestrator · lead-2")!;
+		expect(line.props.numberOfLines).toBeUndefined();
+		expect(workerRow(view, "Reporting")!.props.projectName).toBe("Manager · Reports go to Orchestrator · lead-2");
+	});
+
+	it("keeps saying where a team's reports go while a filter hides some of its workers", () => {
+		const view = renderTeams({ query: "Tax" }, teamSessions.map((session) => session.id === "Release" ? { ...session, activity: "exited" } : session));
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Storefront lead");
+	});
+
+	it("draws and counts a moved worker under its manager, for the team's focus too", () => {
+		const view = renderTeams({}, teamSessions.map((session) => session.id === "Tax" ? { ...session, managerSessionId: "Reporting" } : session));
+		expect(workerRow(view, "Release")!.props.counts).toBe("1 working");
+		expect(workerRow(view, "Reporting")!.props.counts).toBe("2 needs you");
+		toggleTeam(view, "Reporting");
+		inspectRow(view, "Tax");
+		expect(detailLines(view)).toEqual(["Reports to Reporting", "Spawned by Release"]);
+		act(() => button(view, "Focus team")!.props.onPress());
+		expect(outline(view)).toEqual(["orch", "  Reporting", "    Tax", "    Refunds"]);
+	});
+
+	it("keeps a focused team when its manager closes while a worker runs on, and drops it with the last worker", async () => {
+		answerWith(past("Release", { parentSessionId: "orch" }));
+		const view = renderTeams();
+		inspectRow(view, "Release");
+		act(() => button(view, "Focus team")!.props.onPress());
+		const without = (...closed: string[]) => teamList({}, teamSessions.filter(({ id }) => !closed.includes(id)));
+
+		act(() => view.update(without("Release")));
+		expect(outline(view)).toEqual(["orch", "  Release", "    Tax", "    Retries"]);
+		expect(texts(view)).not.toContain("Parent unavailable");
+		expect(workerRow(view, "Release")!.props.session).toMatchObject({ status: "terminated", isTerminated: true });
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+		act(() => view.update(without("Release", "Tax")));
+		expect(outline(view)).toEqual(["orch", "  Release", "    Retries"]);
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).not.toHaveLength(0);
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Storefront lead");
+
+		act(() => view.update(without("Release", "Tax", "Retries")));
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
+		expect(outline(view)).toContain("  Reporting");
+	});
+
+	it("lets go of a focused team whose manager was deleted, once its computer says so", async () => {
+		answerWith();
+		const view = renderTeams();
+		inspectRow(view, "Release");
+		act(() => button(view, "Focus team")!.props.onPress());
+		act(() => view.update(teamList({}, teamSessions.filter(({ id }) => id !== "Release"))));
+		expect(outline(view)).toEqual(["orch", "  Release", "    Tax", "    Retries"]);
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+		expect(lookUps()).toEqual(["Release"]);
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
+		expect(outline(view).map((row: string) => row.trim())).toEqual(expect.arrayContaining(["Tax", "Retries", "Reporting"]));
+		expect(workerRow(view, "Release")).toBeUndefined();
+	});
+
+	it("looks up a closed manager before whoever started the worker, and nobody above the starter", async () => {
+		answerWith(past("Manager", { parentSessionId: "lead" }), past("Starter", { parentSessionId: "Above the starter" }));
+		const view = await renderTeam([worker("Task", { parentSessionId: "Starter", managerSessionId: "Manager" })], [orchestrator("lead")]);
+		expect(lookUps()).toEqual(["Manager", "Starter"]);
+		toggleTeam(view, "Manager");
+		expect(outline(view)).toEqual(["lead", "  Manager", "    Task"]);
+		inspectRow(view, "Task");
+		expect(detailLines(view)).toEqual(["Reports to Storefront lead", "Spawned by Starter · Archived"]);
+	});
+
+	it("names a starter on another computer, and says so when the manager is gone", async () => {
+		answerWith();
+		const mac = { hostId: "mac", hostName: "Mac" };
+		const view = render([
+			worker("Here", { parentHostId: "mac", parentSessionId: "Far", managerSessionId: "Lead" }),
+			worker("There", { parentHostId: "mac", parentSessionId: "Far" }),
+			worker("Lost", { parentSessionId: "Lead", managerSessionId: "gone" }),
+			worker("Lead"),
+			{ ...worker("Far"), ...mac },
+		], [], "open", twinHosts, []);
+		toggleTeam(view, "Lead", "box");
+		inspectRow(view, "Here");
+		expect(detailLines(view)).toEqual(["Reports to Lead", "Spawned by Far"]);
+		press(view, "Back to results");
+		inspectRow(view, "Lost");
+		expect(detailLines(view)).toEqual(["Parent unavailable", "Parent unavailable · gone", "Spawned by Lead"]);
+		press(view, "Back to results");
+		toggleTeam(view, "Far", "mac");
+		inspectRow(view, "There");
+		expect(detailLines(view)).toEqual(["Spawned by Far"]);
+	});
+
+	it("names nobody for reports that wait for an orchestrator to start, and still says who started the session", async () => {
+		const exited = orchestrator("lead", { activity: "exited" });
+		const cases: [string, HostedSession[], HostedOrchestrator[], string][] = [
+			["a closed orchestrator", [], [], "Spawned by First lead · Archived"],
+			["an exited orchestrator", [], [exited], "Spawned by Storefront lead"],
+			["a closed manager", [past("Starter")], [], "Spawned by Starter · Archived"],
+			["an exited manager", [worker("Starter", { activity: "exited" })], [exited], "Spawned by Starter"],
+		];
+		for (const [name, starters, orchestrators, line] of cases) {
+			const starter = starters[0]?.id ?? "lead";
+			answerWith(past("lead", { kind: "orchestrator", displayName: "First lead" }), past("Starter"));
+			const view = await renderTeam([worker("Task", { parentSessionId: starter }), ...starters.filter((session) => !session.isTerminated)], orchestrators);
+			if (starter === "Starter") {
+				expect(workerRow(view, "Starter")!.props.projectName, name).toBe("Manager");
+				toggleTeam(view, "Starter");
+			}
+			expect(texts(view).filter((text) => String(text).includes("Reports go to")), name).toEqual([]);
+			inspectRow(view, "Task");
+			expect(detailLines(view), name).toEqual([line]);
+			act(() => view.unmount());
+		}
+	});
+
+	it("does not say that an orchestrator reports to whoever started it", () => {
+		const view = render([], [], "open", [], [orchestrator("lead-1", { title: "First lead", otherLive: [
+			orchestrator("lead-2", { title: "Second lead", parentSessionId: "lead-1" }),
+		] })]);
+		act(() => view.root.findAllByType("Pressable" as never)
+			.find((row) => String(row.props.accessibilityLabel).startsWith("Second lead, "))!.props.onPress());
+		expect(shownTitle(view)).toBe("Second lead");
+		expect(detailLines(view)).toEqual(["Spawned by First lead"]);
+	});
+
+	it("shows the time left on a goal only", () => {
+		const timeboxDeadlineAt = "2026-12-27T12:18:00Z";
+		const view = render([
+			worker("Timed", { goal: "Ship the login fix", timeboxDeadlineAt }),
+			worker("Goalless", { timeboxDeadlineAt }),
+		], [], "open");
+		inspectRow(view, "Timed");
+		const lines = texts(view);
+		expect(lines[lines.indexOf("Goal: Ship the login fix") + 1]).toBe("18m left");
+		act(() => { fixtures.back.at(-1)!(); });
+		inspectRow(view, "Goalless");
+		expect(texts(view)).not.toContain("18m left");
 	});
 
 	it("searches the archive only once its own disclosure is opened", () => {

@@ -81,6 +81,8 @@ export type DashboardSession = {
 	parentHostId?: string;
 	/** The session that spawned this one, when the daemon still has that lineage. */
 	parentSessionId?: string;
+	/** The manager a person chose for it, on its own computer. Absent: it reports to the session that spawned it. */
+	managerSessionId?: string;
 	/** Opaque daemon runtime handle used only for terminal mux operations. */
 	terminalHandleId?: string;
 	status: string | null;
@@ -156,6 +158,10 @@ export type DashboardSession = {
 	/** worker or orchestrator. Absent from rows built before the daemon named kinds. */
 	kind?: string;
 	goal?: string;
+	/** When the goal's time limit runs out. */
+	timeboxDeadlineAt?: string;
+	/** How the work toward the goal ended: met, blocked or limit_hit. Absent while it goes on. */
+	contractOutcome?: string;
 	/** When the stored row last changed. The archive is ordered by it, as on desktop. */
 	updatedAt?: string;
 	isPinned?: boolean;
@@ -181,6 +187,7 @@ export type OrchestratorLink = {
 	projectId: string;
 	parentHostId?: string;
 	parentSessionId?: string;
+	createdAt?: string;
 	/** Opaque daemon runtime handle used only for terminal mux operations. */
 	terminalHandleId?: string;
 	projectName: string;
@@ -333,10 +340,13 @@ type WireSession = {
 	projectId?: string;
 	parentHostId?: string;
 	parentSessionId?: string;
+	managerSessionId?: string;
 	terminalHandleId?: string;
 	issueId?: string;
 	kind?: string; // worker | orchestrator
 	goal?: unknown;
+	timeboxDeadlineAt?: string | null;
+	contractOutcome?: string;
 	harness?: string;
 	reviewerHarness?: string;
 	reviewerConfig?: ReviewerAgentConfig;
@@ -447,6 +457,7 @@ function mapSession(s: WireSession): DashboardSession {
 		projectId: s.projectId ?? "",
 		parentHostId: s.parentHostId,
 		parentSessionId: s.parentSessionId,
+		managerSessionId: s.managerSessionId,
 		terminalHandleId: s.terminalHandleId,
 		status: s.status ?? null,
 		kanbanColumn: isKanbanColumn(s.kanbanColumn) ? s.kanbanColumn : null,
@@ -485,6 +496,8 @@ function mapSession(s: WireSession): DashboardSession {
 		pinnedAt: s.pinnedAt ?? null,
 		kind: s.kind || undefined,
 		...(goal ? { goal } : {}),
+		...(s.timeboxDeadlineAt ? { timeboxDeadlineAt: s.timeboxDeadlineAt } : {}),
+		...(s.contractOutcome ? { contractOutcome: s.contractOutcome } : {}),
 		updatedAt: s.updatedAt || undefined,
 		autoReviewEnabled: !!s.autoReviewEnabled,
 		autoInjectReview: s.autoInjectReview ?? true,
@@ -502,6 +515,7 @@ function mapOrchestrator(s: WireSession, projectName: string, identity?: Orchest
 		projectId: s.projectId ?? "",
 		parentHostId: s.parentHostId,
 		parentSessionId: s.parentSessionId,
+		createdAt: s.createdAt,
 		terminalHandleId: s.terminalHandleId,
 		projectName,
 		...(title ? { title } : {}),

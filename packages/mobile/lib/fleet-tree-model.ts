@@ -1,17 +1,20 @@
+import { followFleetReports, type FleetReportingSession, type FleetReportLine } from "../../product-ui/src/fleet-teams";
 import {
 	buildFleetTree,
+	fleetResultKeys,
 	fleetRollupStatus,
 	fleetState,
+	flattenFleetSessions,
 	resolveFleetCollapsedKeys,
 	type FleetCollapsePreferences,
 	type FleetProjectNode,
 	type FleetSessionNode,
 	type FleetState,
-	type FleetTreeSession,
 } from "../../product-ui/src/fleet-tree";
 import { toSessionStatus, type SessionStatus } from "../../product-ui/src/session-models";
 import type { DashboardPR, DashboardSession, OrchestratorLink } from "./api";
-import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedRows";
+import { isArchived } from "./agentsView";
+import { hostedRowKey, type HostedOrchestrator, type HostedProject, type HostedSession } from "./hostedRows";
 import type { MachineFreshness } from "./machineFreshness";
 import { sessionTitle } from "./sessionStatus";
 
@@ -23,7 +26,7 @@ export type MobileFleetHost = {
 	freshness?: MachineFreshness;
 };
 
-export type MobileFleetSession = FleetTreeSession & {
+export type MobileFleetSession = FleetReportingSession & FleetReportLine & {
 	projectId: string;
 	hostId: string;
 	title: string;
@@ -109,6 +112,8 @@ export function buildMobileFleetTree({
 			title: item.title ?? item.id,
 			parentHostId: item.parentHostId,
 			parentSessionId: item.parentSessionId,
+			createdAt: item.createdAt,
+			activity: item.activity,
 			kind: "orchestrator",
 			status,
 			rollupStatus: fleetRollupStatus({
@@ -133,6 +138,9 @@ export function buildMobileFleetTree({
 			title: sessionTitle(item),
 			parentHostId: item.parentHostId,
 			parentSessionId: item.parentSessionId,
+			managerSessionId: item.managerSessionId,
+			createdAt: item.createdAt,
+			activity: item.activity,
 			kind: item.kind === "orchestrator" ? "orchestrator" : "worker",
 			status,
 			rollupStatus: sessionRollupStatus(item, status),
@@ -155,7 +163,7 @@ export function buildMobileFleetTree({
 				name: project?.hostName ?? host?.name ?? first.hostId,
 				reachable: host ? host.connection === "open" : true,
 			},
-			sessions: rows,
+			sessions: followFleetReports(rows),
 		};
 	}), {
 		knownMachines: hosts.map((host) => ({ id: host.hostId, reachable: host.connection === "open" })),
@@ -164,6 +172,29 @@ export function buildMobileFleetTree({
 		const machines = project.machines.filter((machine) => machine.sessions.length > 0);
 		return machines.length > 0 ? [{ ...project, machines }] : [];
 	});
+}
+
+export type MobileFleetName = {
+	/** The title, or "Orchestrator" and its ID when two orchestrators of the project share the title. */
+	full: string;
+	archived: boolean;
+};
+
+/** Names the sessions Fleet knows of, drawn or not, by their qualified key. */
+export function mobileFleetNames(
+	sessions: readonly HostedSession[],
+	orchestrators: readonly HostedOrchestrator[],
+): Map<string, MobileFleetName> {
+	const rows = [
+		...sessions.map((item) => ({ item, title: sessionTitle(item), orchestrator: item.kind === "orchestrator", archived: isArchived(item) })),
+		...orchestrators.map((item) => ({ item, title: item.title ?? item.id, orchestrator: true, archived: item.isTerminal === true })),
+	];
+	const leads = rows.filter((row) => row.orchestrator);
+	return new Map(rows.map(({ item, title, orchestrator, archived }) => {
+		const shared = orchestrator && leads.some((lead) => lead.item.id !== item.id && lead.title === title
+			&& lead.item.hostId === item.hostId && lead.item.projectId === item.projectId);
+		return [hostedRowKey(item.hostId, item.id), { full: shared ? `Orchestrator · ${item.id}` : title, archived }];
+	}));
 }
 
 export function mobileFleetSearchText(
@@ -182,26 +213,50 @@ export function mobileFleetSearchText(
 }
 
 export type MobileFleetNode = FleetSessionNode<MobileFleetSession>;
-export type MobileFleetEntry = { node: MobileFleetNode; parent?: MobileFleetNode };
+export type MobileFleetEntry = {
+	node: MobileFleetNode;
+	parent?: MobileFleetNode;
+	/** The rows it is drawn under: project, computer and every session above it. */
+	above: readonly string[];
+};
 
 export function indexMobileFleet(projects: readonly FleetProjectNode<MobileFleetSession>[]): Map<string, MobileFleetEntry> {
 	const entries = new Map<string, MobileFleetEntry>();
-	const visit = (node: MobileFleetNode, parent?: MobileFleetNode) => {
-		entries.set(node.key, { node, parent });
-		for (const child of node.children) visit(child, node);
+	const visit = (node: MobileFleetNode, above: readonly string[], parent?: MobileFleetNode) => {
+		entries.set(node.key, { node, parent, above });
+		for (const child of node.children) visit(child, [...above, node.key], node);
 	};
-	for (const project of projects) for (const machine of project.machines) for (const node of machine.sessions) visit(node);
+	for (const project of projects) for (const machine of project.machines) for (const node of machine.sessions) visit(node, [project.key, machine.key]);
 	return entries;
 }
 
 export const isMobileFleetTeam = ({ node, parent }: MobileFleetEntry): boolean =>
 	node.children.length > 0 && (node.role !== "orchestrator" || parent !== undefined);
 
+/** A session's parents, nearest first. */
+export function mobileFleetAncestors({ parent }: MobileFleetEntry, entries: ReadonlyMap<string, MobileFleetEntry>): MobileFleetNode[] {
+	const ancestors: MobileFleetNode[] = [];
+	for (let node = parent; node; node = entries.get(node.key)?.parent) ancestors.push(node);
+	return ancestors;
+}
+
+/** The listed sessions in the list's order, folded ones included and mere lead-ins left out. */
+export const mobileFleetResults = (
+	projects: readonly FleetProjectNode<MobileFleetSession>[],
+	leadIns: ReadonlySet<string>,
+): string[] => fleetResultKeys(
+	flattenFleetSessions(projects.flatMap((project) => project.machines.flatMap((machine) => machine.sessions)), new Set())
+		.map(({ node }) => node),
+	leadIns,
+	"manager",
+);
+
 export function mobileFleetCollapsedKeys(
 	projects: readonly FleetProjectNode<MobileFleetSession>[],
 	preferences: FleetCollapsePreferences,
 	entries: ReadonlyMap<string, MobileFleetEntry>,
 	expandedTeamKey: string | undefined,
+	openedKeys: ReadonlySet<string>,
 ): Set<string> {
 	const leaf = (node: MobileFleetNode): MobileFleetNode => ({ ...node, children: [] });
 	const collapsed = resolveFleetCollapsedKeys(projects.map((project) => ({
@@ -212,6 +267,8 @@ export function mobileFleetCollapsedKeys(
 				node.role === "orchestrator" ? { ...node, children: node.children.map(leaf) } : leaf(node)),
 		})),
 	})), preferences);
+	for (const key of openedKeys) collapsed.delete(key);
+	// Of the teams, only the expanded one and those above it are open.
 	for (const [key, entry] of entries) if (isMobileFleetTeam(entry)) collapsed.add(key);
 	let open = expandedTeamKey ? entries.get(expandedTeamKey) : undefined;
 	while (open && isMobileFleetTeam(open)) {
