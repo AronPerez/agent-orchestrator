@@ -5038,6 +5038,119 @@ describe("ChatWorkspace timeline", () => {
 		expect(within(screen.getByRole("region", { name: "Agent question history" })).getByText("Please tell me the worktree names first.")).toBeVisible();
 	});
 
+	/** A chat where an agent asked an ask_user question, which the daemon files under no turn, at `askedAt`. */
+	function askedInTurn({ state = "completed", askedAt = "10:02", open = false, turn = {}, prompt = {}, extraTurns = [], extraItems = [] }: {
+		state?: ConversationTurn["state"]; askedAt?: string; open?: boolean; turn?: Partial<ConversationTurn>; prompt?: Partial<ConversationMessage>;
+		extraTurns?: ConversationTurn[]; extraItems?: ConversationItem[];
+	} = {}) {
+		const time = (clock: string) => `2026-08-11T${clock}:00Z`;
+		const message = (id: string, sequence: number, role: "user" | "assistant", text: string, at: string): ConversationItem => ({
+			kind: "message", id, turnId: "asked", sequence, revision: 0, role, origin: role === "user" ? "human" : "provider", text, streaming: false, createdAt: time(at),
+		});
+		const question: ConversationActivity = {
+			kind: "activity", id: "which-repo", sequence: 4, revision: 0, activityKind: "user_input", status: open ? "pending" : "resolved",
+			summary: "Which repo first?", requestId: "ao-ask-1", createdAt: time(askedAt),
+			...(open ? {} : { inputResponse: { action: "accept" as const, content: { question_0: "web" } } }),
+			detail: { inputMode: "form", message: "Which repo first?", schema: { type: "object", properties: { question_0: { title: "Repo", type: "string", oneOf: [{ const: "api", title: "api" }, { const: "web", title: "web" }] } } } },
+		};
+		const command = (id: string, sequence: number, at: string): ConversationItem => ({
+			kind: "activity", id, turnId: "asked", sequence, revision: 0, activityKind: "command", status: "completed", summary: `run ${id}`, createdAt: time(at),
+		});
+		const items = [
+			{ ...message("prompt", 1, "user", "Update both repos", "10:00"), ...prompt } as ConversationItem,
+			message("before", 2, "assistant", "Both repos need the change.", "10:01"),
+			command("look", 3, "10:01"),
+			question,
+			command("edit", 5, "10:03"),
+			message("after", 6, "assistant", "Starting with web.", "10:03"),
+			...extraItems,
+			// The daemon leaves out what a rolled-back turn held.
+		].filter((item) => !turn.rolledBack || item === question).sort((a, b) => a.sequence - b.sequence);
+		return {
+			...chatFixtureEmpty, latestSequence: items.at(-1)!.sequence, items,
+			turns: [
+				{ id: "asked", state, requestedAt: time("10:00"), startedAt: time("10:00"), ...(state === "running" ? {} : { completedAt: time("10:04") }), ...turn },
+				...extraTurns,
+			],
+		};
+	}
+
+	/** Whether the first text shows above the second in the conversation. */
+	const showsAbove = (first: string, second: string) => {
+		const log = within(screen.getByRole("log", { name: "Conversation" }));
+		return Boolean(log.getAllByText(first)[0]!.compareDocumentPosition(log.getAllByText(second)[0]!) & Node.DOCUMENT_POSITION_FOLLOWING);
+	};
+
+	it.each([
+		["bubbles", true, "running"], ["bubbles", true, "completed"], ["plain", false, "running"], ["plain", false, "completed"],
+	] as const)("shows an answered ask_user question above the reply its turn wrote after it (%s, %s, %s)", async (_name, bubbles, state) => {
+		render(
+			<BubbleReplies.Provider value={bubbles}>
+				<ChatWorkspace snapshot={askedInTurn({ state })} onResolveInput={vi.fn()} />
+			</BubbleReplies.Provider>,
+		);
+		await waitFor(() => expect(screen.getByText("Starting with web.")).toBeVisible());
+		expect(showsAbove("Update both repos", "Which repo first?")).toBe(true);
+		expect(showsAbove("Which repo first?", "Starting with web.")).toBe(true);
+	});
+
+	const askedTurnEnds: Array<[string, Partial<ConversationTurn>]> = [
+		["completed", {}],
+		["stopped", { state: "interrupted" }],
+		["failed", { state: "failed", errorMessage: "The agent stopped." }],
+		["rolled back", { state: "interrupted", rolledBack: true }],
+	];
+	it.each(askedTurnEnds.flatMap(([name, turn]) => [[name, "answered", false, turn], [name, "answered", true, turn], [name, "open", false, turn], [name, "open", true, turn]] as const))(
+		"keeps an ask_user question in view once its turn is %s (%s, bubbles: %s)", async (_name, asked, bubbles, turn) => {
+			render(
+				<BubbleReplies.Provider value={bubbles}>
+					<ChatWorkspace snapshot={askedInTurn({ turn, open: asked === "open" })} onResolveInput={vi.fn()} />
+				</BubbleReplies.Provider>,
+			);
+			await waitFor(() => expect(screen.getByText("Which repo first?")).toBeVisible());
+			// An open one can still be answered.
+			if (asked === "open") expect(screen.getByRole("radio", { name: /web/ })).toBeEnabled();
+		},
+	);
+
+	it.each([["running", false], ["running", true], ["completed", false], ["completed", true]] as const)(
+		"keeps an ask_user question from a wake in view in the orchestrator's chat (%s, open: %s)", async (state, open) => {
+			render(
+				<BubbleReplies.Provider value>
+					<ChatWorkspace
+						snapshot={askedInTurn({ state, open, prompt: { origin: "automation", text: "Why you woke: Audit finished.\nWake key: wk_1" } })}
+						sessionRole="orchestrator" orchestratorV2 onResolveInput={vi.fn()}
+					/>
+				</BubbleReplies.Provider>,
+			);
+			await waitFor(() => expect(screen.getByText("Which repo first?")).toBeVisible());
+			expect(screen.queryByText(/Why you woke/)).toBeNull();
+			if (open) expect(screen.getByRole("radio", { name: /web/ })).toBeEnabled();
+		},
+	);
+
+	it("leaves an ask_user question asked after the turn ended below that turn", async () => {
+		render(<ChatWorkspace snapshot={askedInTurn({ askedAt: "10:05" })} onResolveInput={vi.fn()} />);
+		await waitFor(() => expect(screen.getByText("Starting with web.")).toBeVisible());
+		expect(showsAbove("Starting with web.", "Which repo first?")).toBe(true);
+	});
+
+	it("files an ask_user question under the agent's turn, not its subagent's", async () => {
+		const at = "2026-08-11T10:01:30Z";
+		render(<ChatWorkspace
+			snapshot={askedInTurn({
+				extraTurns: [{ id: "child", state: "completed", requestedAt: at, startedAt: at, completedAt: "2026-08-11T10:03:30Z" }],
+				extraItems: [{
+					kind: "activity", id: "child-step", turnId: "child", sequence: 3.5, revision: 0, activityKind: "command", status: "completed",
+					summary: "ls", createdAt: at, detail: { childTurn: true },
+				}],
+			})}
+			onResolveInput={vi.fn()}
+		/>);
+		await waitFor(() => expect(screen.getByText("Starting with web.")).toBeVisible());
+		expect(showsAbove("Which repo first?", "Starting with web.")).toBe(true);
+	});
+
 	it.each([false, true])("does not repeat a docked question in tool activity (other tools: %s)", async (withOtherTool) => {
 		const snapshot = withUserInput("pending");
 		snapshot.items = snapshot.items.filter((item) => item.kind === "activity" && item.activityKind === "user_input");

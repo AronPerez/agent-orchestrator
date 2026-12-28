@@ -5961,7 +5961,7 @@ export function Timeline({
 		const reports = workerUpdateIndex?.latest;
 		const items = withLaunchHarness(reports ? withSpawnedSessions(carried, reports, subagentSessions) : carried, find.gapBeforeSequence);
 		const pendingTurns = new Set(snapshot.turns.filter((turn) => turn.agentPending).map((turn) => turn.id));
-		const visible = withResponseSwitches(withoutRepeatedTerminations(groupByTurn({ ...snapshot, items }, { controllerStopped })
+		const visible = withResponseSwitches(withoutRepeatedTerminations(groupByTurn({ ...snapshot, items }, { controllerStopped, notDrawn: dropped })
 			.filter((group) => !group.turnId || !hiddenTurns.has(group.turnId))), snapshot);
 		// The user's own queued prompts sit in the dock, so feedback queued around one still merges.
 		// After the live labels are set, since a label takes the live row a compaction would show on.
@@ -10345,7 +10345,9 @@ const sentEcho = (item: ConversationItem) =>
  * daemon's ordering, grouped.
  *
  * Items with no turn (an automation relay that arrived between turns) form their
- * own group and keep their sequence position.
+ * own group and keep their sequence position. An ask_user question also carries no
+ * turn, but it draws in the turn that asked it, above what that turn wrote after it.
+ * It stays on its own when that turn is one of `notDrawn`, so it never hides with it.
  *
  * With the controller really stopped, a turn the daemon still holds as running is
  * not live: nothing is working on it. It settles with an unknown outcome instead
@@ -10353,13 +10355,17 @@ const sentEcho = (item: ConversationItem) =>
  * daemon refuses to roll back a turn it still holds open; the stopped banner's
  * Resume and Open shell are the way on.
  */
-function groupByTurn(snapshot: ConversationSnapshot, { controllerStopped = false }: { controllerStopped?: boolean } = {}): TimelineGroup[] {
+function groupByTurn(
+	snapshot: ConversationSnapshot,
+	{ controllerStopped = false, notDrawn }: { controllerStopped?: boolean; notDrawn?: ReadonlySet<string> } = {},
+): TimelineGroup[] {
 	const byTurn = new Map(snapshot.turns.map((turn) => [turn.id, turn]));
 	const groups: TimelineGroup[] = [];
 	const groupForTurn = new Map<string, TimelineGroup>();
+	const askedIn = askingTurns(snapshot, notDrawn);
 
 	for (const item of snapshot.items) {
-		const turnId = carriedInto.get(item) ?? item.turnId;
+		const turnId = carriedInto.get(item) ?? item.turnId ?? askedIn.get(item);
 		if (turnId === undefined) {
 			// Consecutive turn-less items share one group rather than getting one each.
 			// A provider can run a turn AO never dispatched — a compaction, or a turn
@@ -10562,6 +10568,33 @@ function groupByTurn(snapshot: ConversationSnapshot, { controllerStopped = false
 		return own || merged.live || (merged.outcome !== undefined && merged.outcome.state !== "completed") ? [merged] : [];
 	});
 	return inDrawOrder(parts, groups, byTurn);
+}
+
+/**
+ * The turn each ask_user question with no turn of its own was asked in: the one that
+ * last started before it and had not ended. The daemon files these questions under no
+ * turn, since they stay open after it. A subagent's own turn runs beside the one that asked.
+ */
+function askingTurns({ items, turns }: ConversationSnapshot, notDrawn?: ReadonlySet<string>): ReadonlyMap<ConversationItem, string> {
+	const questions = items.filter((item) => item.kind === "activity" && item.activityKind === "user_input" && !item.turnId && outlivesTurn(item));
+	const askedIn = new Map<ConversationItem, string>();
+	if (questions.length === 0) return askedIn;
+	const childTurns = new Set(items.flatMap((item) => (item.turnId && isChildTurnStep(item) ? [item.turnId] : [])));
+	const ran = turns
+		.filter((turn) => !childTurns.has(turn.id) && !notDrawn?.has(turn.id))
+		.map((turn) => ({
+			id: turn.id,
+			startedAt: Date.parse(turn.startedAt ?? ""),
+			endedAt: turn.state === "running" ? Infinity : Date.parse(turn.completedAt ?? ""),
+		}))
+		.filter(({ startedAt }) => Number.isFinite(startedAt))
+		.sort((a, b) => a.startedAt - b.startedAt);
+	for (const question of questions) {
+		const at = Date.parse(question.createdAt);
+		const turn = ran.findLast(({ startedAt, endedAt }) => startedAt <= at && at <= endedAt);
+		if (turn) askedIn.set(question, turn.id);
+	}
+	return askedIn;
 }
 
 /** A plan row showing only its own steps; the same object while those do not change, so the row keeps its identity. */
