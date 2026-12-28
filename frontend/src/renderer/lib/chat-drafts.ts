@@ -87,6 +87,8 @@ export interface ChatDraftQueuedEdit {
 	hidden?: string;
 	/** Daemon message revision, held fixed across retries of this edit. */
 	expectedRevision?: number;
+	/** What the reader saw of the message when the editor opened; absent on edits saved before this was kept. */
+	opened?: string;
 	attachments?: ChatDraftRetainedAttachment[];
 	stagedAttachments?: ChatDraftAttachment[];
 	/** The daemon may have saved this exact edit before the response was lost. */
@@ -946,6 +948,7 @@ function isChatSessionDraft(value: unknown, scope: ChatDraftScope): value is Cha
 			(draft.queuedEdit.clientMessageId === undefined || typeof draft.queuedEdit.clientMessageId === "string") &&
 			(draft.queuedEdit.ownerId === undefined || typeof draft.queuedEdit.ownerId === "string") &&
 			(draft.queuedEdit.expectedRevision === undefined || (Number.isSafeInteger(draft.queuedEdit.expectedRevision) && draft.queuedEdit.expectedRevision >= 0)) &&
+			(draft.queuedEdit.opened === undefined || typeof draft.queuedEdit.opened === "string") &&
 			(draft.queuedEdit.stagedAttachments === undefined || (Array.isArray(draft.queuedEdit.stagedAttachments) && draft.queuedEdit.stagedAttachments.every(isAttachment))) &&
 			(draft.queuedEdit.attachments === undefined || (Array.isArray(draft.queuedEdit.attachments) && draft.queuedEdit.attachments.every((item) =>
 				item !== null && typeof item === "object" && typeof item.id === "string" && typeof item.name === "string" &&
