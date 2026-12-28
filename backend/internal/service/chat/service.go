@@ -4325,7 +4325,7 @@ func (s *Service) relayChatTurn(
 				return domain.ConversationTurn{}, err
 			}
 			queued := msg
-			if !queued.Parked && !sentByUser(msg) {
+			if !queued.Parked && waitsForPerson(ctx, msg) {
 				if queued.Parked, err = s.personsMessagesHeldAsleep(ctx, id); err != nil {
 					return domain.ConversationTurn{}, err
 				}

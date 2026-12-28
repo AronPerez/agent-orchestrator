@@ -117,6 +117,22 @@ func HeldMessagesKeptFromContext(ctx context.Context) bool {
 	return kept
 }
 
+type unnamedSendKey struct{}
+
+// WithUnnamedSend marks a send that names no sender at all, such as the app's git
+// step buttons. A person clicked it, so it does not wait behind the person's
+// messages a failed turn left waiting. Nothing else may read this: in every
+// other way the message counts as automation.
+func WithUnnamedSend(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unnamedSendKey{}, true)
+}
+
+// UnnamedSendFromContext reports whether WithUnnamedSend marked ctx.
+func UnnamedSendFromContext(ctx context.Context) bool {
+	unnamed, _ := ctx.Value(unnamedSendKey{}).(bool)
+	return unnamed
+}
+
 // ErrMessagesHeld refuses a relay marked by WithHeldMessagesKept.
 var ErrMessagesHeld = errors.New("chat: the person's messages are held after a failed turn")
 

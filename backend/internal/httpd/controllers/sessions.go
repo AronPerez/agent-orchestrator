@@ -2992,7 +2992,7 @@ func (c *SessionsController) send(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		err = c.Svc.Send(r.Context(), sessionID(r), message, attachment)
+		err = c.Svc.Send(unnamedSend(r), sessionID(r), message, attachment)
 	}
 	if errors.Is(err, chatsvc.ErrControllerHandoff) {
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "CHAT_INTERFACE_TRANSITION",

@@ -13,11 +13,8 @@ type promptedTurnStore interface {
 	LastPromptedTurnHoldsQueue(context.Context, string) (bool, error)
 }
 
-// personsMessagesHeld reports that a message of the person's waits after a turn
-// that did not complete, for them to send or delete. Call it with no turn
-// running: only a completed one releases the queue. Messages AO sent itself do
-// not count, since nobody may be there to send them.
-func personsMessagesHeld(ctx context.Context, store Store, conversationID string) (bool, error) {
+// personsMessageQueued reports that a message of the person's is in the queue.
+func personsMessageQueued(ctx context.Context, store Store, conversationID string) (bool, error) {
 	queue, err := store.ListQueuedBatch(ctx, conversationID, 0)
 	if errors.Is(err, domain.ErrNoQueuedTurn) {
 		return false, nil
@@ -25,8 +22,16 @@ func personsMessagesHeld(ctx context.Context, store Store, conversationID string
 	if err != nil {
 		return false, err
 	}
-	if !slices.ContainsFunc(queue, func(q domain.QueuedTurn) bool { return typedByUser(q) || resumesUser(q) }) {
-		return false, nil
+	return slices.ContainsFunc(queue, func(q domain.QueuedTurn) bool { return typedByUser(q) || resumesUser(q) }), nil
+}
+
+// personsMessagesHeld reports that a message of the person's waits after a turn
+// that did not complete, for them to send or delete. Call it with no turn
+// running: only a completed one releases the queue. Messages AO sent itself do
+// not count, since nobody may be there to send them.
+func personsMessagesHeld(ctx context.Context, store Store, conversationID string) (bool, error) {
+	if queued, err := personsMessageQueued(ctx, store, conversationID); err != nil || !queued {
+		return false, err
 	}
 	if held, err := queueHeldByFailedTurn(ctx, store, conversationID); err != nil || held {
 		return held, err
@@ -62,10 +67,16 @@ func (c *Controller) refuseIfHeld(ctx context.Context, msg ports.ChatUserMessage
 // person's held messages. It is parked behind them, and goes when they do. A
 // reviewer's chat takes its tasks as they come.
 func (c *Controller) parksBehindPerson(ctx context.Context, msg ports.ChatUserMessage) (bool, error) {
-	if c.reviewID != "" || sentByUser(msg) || c.busy() {
+	if c.reviewID != "" || !waitsForPerson(ctx, msg) || c.busy() {
 		return false, nil
 	}
 	return personsMessagesHeld(ctx, c.store, c.conversation.ID)
+}
+
+// waitsForPerson reports a message that must not send what the person left
+// waiting. A send with no named sender is a click in the app.
+func waitsForPerson(ctx context.Context, msg ports.ChatUserMessage) bool {
+	return !sentByUser(msg) && !ports.UnnamedSendFromContext(ctx)
 }
 
 func sentByUser(msg ports.ChatUserMessage) bool {

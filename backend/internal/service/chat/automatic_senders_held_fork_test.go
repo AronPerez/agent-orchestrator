@@ -330,3 +330,82 @@ func TestAnAutomaticMessageDoesNotWakeAChatThatHoldsThePersonsMessages(t *testin
 		}
 	}
 }
+
+// The agent can refuse a steer because its turn is over before AO has read how it
+// ended. The message waits behind the person's until that is known.
+func TestAnAutomaticSteerRefusedAtATurnsEndWaitsForItsResult(t *testing.T) {
+	for _, state := range []domain.TurnState{domain.TurnStateFailed, domain.TurnStateCompleted} {
+		t.Run(string(state), func(t *testing.T) {
+			h, provider := steerHarness(t)
+			ctx := context.Background()
+			if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "fix the login", Origin: domain.MessageOriginHuman}); err != nil {
+				t.Fatal(err)
+			}
+			running := provider.sentTexts()
+			provider.failWith(ports.ErrChatNoSteerableTurn)
+			worker := otherSession(t, h.st, "Reporter", domain.SessionModeChat)
+			if _, err := h.svc.SteerOrSend(ctx, testSession, ports.ChatUserMessage{
+				Text: "main is green", ClientMessageID: "steer-1", SenderSessionID: string(worker),
+			}, false); err != nil {
+				t.Fatal(err)
+			}
+			if got := provider.sentTexts(); len(got) != len(running) {
+				t.Fatalf("the agent is sent %q before the turn's end is known", got[len(running):])
+			}
+
+			provider.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: state})
+			if state == domain.TurnStateFailed {
+				h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return s.Turns[0].State == state })
+				time.Sleep(50 * time.Millisecond)
+				if got := provider.sentTexts(); len(got) != len(running) {
+					t.Fatalf("the agent is sent %q after a failed turn", got[len(running):])
+				}
+				if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "go on", Origin: domain.MessageOriginHuman}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(provider.sentTexts()) == len(running)+1 })
+			got := provider.sentTexts()[len(running)]
+			if strings.Count(got, "fix the login") != 1 || strings.Count(got, "main is green") != 1 {
+				t.Fatalf("the agent is sent %q", got)
+			}
+		})
+	}
+}
+
+// Steering wakes a sleeping chat, but does not send what the person left there.
+func TestAnAutomaticSteerToASleepingChatWaits(t *testing.T) {
+	waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateFailed, Err: errors.New("provider broke")})
+	agent := keptAgent()
+	svc, _, fresh, _ := waiting.replaceableDaemon(t, agent)
+	ctx := context.Background()
+	record, _, err := waiting.st.GetSession(ctx, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asleep := time.Now().UTC()
+	if applied, err := waiting.st.SetSessionHibernated(ctx, testSession, record.Revision, &asleep); err != nil || !applied {
+		t.Fatalf("hibernate = %v, %v", applied, err)
+	}
+	worker := otherSession(t, waiting.st, "Reporter", domain.SessionModeChat)
+	if _, err := svc.SteerOrSend(ctx, testSession, ports.ChatUserMessage{
+		Text: "main is green", ClientMessageID: "steer-1", SenderSessionID: string(worker),
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	assertNothingSent(t, agent.fakeConversation)
+	assertNothingSent(t, fresh)
+
+	if _, err := svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "go on", Origin: domain.MessageOriginHuman}); err != nil {
+		t.Fatal(err)
+	}
+	got := awaitSentTexts(agent.fakeConversation, 1)
+	if len(got) != 1 {
+		t.Fatalf("sent to the agent = %q, want one input", got)
+	}
+	for _, once := range []string{"second", "third", "main is green", "go on"} {
+		if strings.Count(got[0], once) != 1 {
+			t.Fatalf("the agent is sent %q, want %q once", got[0], once)
+		}
+	}
+}
