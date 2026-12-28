@@ -10015,6 +10015,13 @@ html[data-new-desktop-ui]:root[data-style-theme][data-theme="light"][data-window
 	--ao-shell-tint: color-mix(in srgb, var(--sidebar) 75%, transparent);
 }
 
+/* Dark: the centre panel is see-through, so what has to cover its content takes
+ * its shade as an opaque colour: the centre plate over the shell colour. In
+ * every other window the panel's own background is opaque already. */
+html[data-new-desktop-ui][data-window-translucent="true"]:not([data-theme="light"]) {
+	--ao-center-cover: color-mix(in srgb, black 15%, var(--ao-shell-solid));
+}
+
 html[data-new-desktop-ui][data-window-translucent="true"] .first-run-onboarding {
 	background-color: color-mix(in srgb, var(--sidebar) 75%, transparent);
 }
@@ -11040,15 +11047,15 @@ html[data-window-inactive="true"] .multi-step-loader__shimmer {
 	animation-play-state: running, paused !important;
 }
 /* Team list: a manager's row held above its scrolling workers hides them. Only
-   then has it a fill, since over a translucent window the solid one differs
-   from the page around it. */
+   then has it a fill, since over a translucent window no opaque colour is
+   exactly that of the page around it. */
 .fleet-team-lead {
 	container-type: scroll-state;
 }
 
 @container scroll-state(stuck: top) {
 	.fleet-team-lead > h3 {
-		background: var(--solid-bg-primary, var(--color-bg-primary));
+		background: var(--ao-center-cover, var(--color-bg-primary));
 	}
 }
 
