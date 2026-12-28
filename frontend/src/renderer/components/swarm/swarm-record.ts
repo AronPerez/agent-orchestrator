@@ -162,19 +162,18 @@ function fromTurn(page: ConversationPage, turnId: string | undefined, goalTurnId
 /**
  * The turn a question was asked in. AO's own ask tool files its question under
  * no turn: it belongs to the turn that last started before it. Times are whole
- * seconds here, and a turn of the same second asked it: the tool holds its turn
- * for 50 to 100 s unless answered. Only a Stop, or a stuck worker's report that
- * interrupts the chat, could let another turn start in the second it asks.
+ * seconds here, so when that turn started in the question's own second and an
+ * earlier one could have asked it, it is no turn's and stays in the chat.
  */
 function askedInTurn(page: ConversationPage, activity: ConversationActivityRow): string | undefined {
 	if (activity.turnId) return activity.turnId;
 	const askedAt = Date.parse(activity.createdAt);
-	let asked: { id: string; at: number } | undefined;
-	for (const { id, startedAt } of page.turns) {
-		const at = startedAt ? Date.parse(startedAt) : Number.NaN;
-		if (at <= askedAt && at >= (asked?.at ?? 0)) asked = { id, at };
-	}
-	return asked?.id;
+	const started = page.turns
+		.map(({ id, startedAt }) => ({ id, at: startedAt ? Date.parse(startedAt) : Number.NaN }))
+		.filter(({ at }) => at <= askedAt)
+		.sort((a, b) => a.at - b.at);
+	const last = started.at(-1);
+	return last && (last.at < askedAt || started.length === 1) ? last.id : undefined;
 }
 
 /**
