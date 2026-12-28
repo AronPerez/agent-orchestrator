@@ -291,6 +291,7 @@ func notificationResponse(n notificationsvc.Notification) NotificationResponse {
 		CreatedAt:  n.CreatedAt,
 		ResolvedAt: optionalTime(n.ResolvedAt),
 		Target:     notificationTargetResponse(n.Target),
+		SwarmState: string(n.SwarmState),
 	}
 }
 
@@ -307,6 +308,7 @@ func notificationResponseFromRecord(rec domain.NotificationRecord) NotificationR
 		CreatedAt:  rec.CreatedAt,
 		ResolvedAt: optionalTime(rec.ResolvedAt),
 		Target:     notificationTargetResponse(notificationsvc.TargetForRecord(rec)),
+		SwarmState: string(rec.SwarmState),
 	}
 }
 
@@ -317,5 +319,6 @@ func notificationTargetResponse(t notificationsvc.Target) NotificationTarget {
 		PRURL:        t.PRURL,
 		CallID:       t.CallID,
 		OriginHostID: t.OriginHostID,
+		SwarmID:      t.SwarmID,
 	}
 }

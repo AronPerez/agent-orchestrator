@@ -99,6 +99,47 @@ func TestPhoneListLeavesEveryOtherKindUnchanged(t *testing.T) {
 	}
 }
 
+// The shipped phone app has no swarm_ended case and would label the row with
+// that raw word. It is sent as the orchestrator message the app knows.
+func TestPhoneListShowsASwarmsEndingAsAnOrchestratorMessage(t *testing.T) {
+	at := time.Date(2026, 12, 2, 21, 12, 0, 0, time.UTC)
+	st := &fakeStore{unreadCount: 2, rows: []domain.NotificationRecord{
+		{ID: "n_swarm", SessionID: "ao-5", ProjectID: "ao", Type: domain.NotificationSwarmEnded, SwarmID: "swarm-1",
+			SwarmState: domain.SwarmDone, Title: "Write the notes", Body: "Finished\nnotes.md", Status: domain.NotificationUnread, CreatedAt: at},
+		// The goal's session was deleted, so there is no chat to open.
+		{ID: "n_gone", ProjectID: "ao", Type: domain.NotificationSwarmEnded, SwarmID: "swarm-2",
+			SwarmState: domain.SwarmFailed, Title: "Move the report", Body: "Failed\nSession deleted", Status: domain.NotificationUnread, CreatedAt: at.Add(-time.Minute)},
+	}}
+	m := New(Deps{Store: st})
+	m.SetPhoneScope("h_here", &fakeOwners{})
+
+	got, err := m.List(context.Background(), ListFilter{Status: ListAll, Limit: 10, Phone: true})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got.Notifications) != 2 || got.UnreadCount != 2 {
+		t.Fatalf("list = %+v", got)
+	}
+	for i, session := range []domain.SessionID{"ao-5", ""} {
+		n := got.Notifications[i]
+		if n.Type != domain.NotificationOrchestratorMessage || n.SessionID != session ||
+			n.Target != (Target{Kind: TargetSession, SessionID: session}) {
+			t.Fatalf("phone swarm row = %+v, want an orchestrator message for %q", n, session)
+		}
+		if n.ID != st.rows[i].ID || n.Title != st.rows[i].Title || n.Body != st.rows[i].Body {
+			t.Fatalf("phone swarm row lost its identity or copy: %+v", n)
+		}
+	}
+
+	desktop, err := m.List(context.Background(), ListFilter{Status: ListAll, Limit: 10})
+	if err != nil {
+		t.Fatalf("desktop List: %v", err)
+	}
+	if n := desktop.Notifications[0]; n.Type != domain.NotificationSwarmEnded || n.Target.Kind != TargetSwarm {
+		t.Fatalf("desktop swarm row = %+v", n)
+	}
+}
+
 // The desktop and the CLI keep every machine's copy and the real decision
 // shape: the bell merges copies by call id and answers in place.
 func TestDesktopListKeepsEveryDecisionCopyAndItsShape(t *testing.T) {
