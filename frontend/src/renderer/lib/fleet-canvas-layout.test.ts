@@ -217,18 +217,43 @@ describe("layoutFleetCanvas", () => {
 			expect(draw(team().slice(1))).toEqual(["w2", "w3", "w4", "w5", "apart"]);
 		});
 
-		it("holds its place when a waiting session before it is answered and joins it", () => {
+		it("does not take in a loose session that is answered, though it takes in one that starts", () => {
 			const draw = watch();
 			const five = children("root", "w", 5, working);
 			expect(draw([item("asked", "root"), ...five, item("apart", "root")])).toEqual(["asked", stackKey, "apart"]);
-			expect(draw([item("asked", "root", working), ...five, item("apart", "root")])).toEqual([stackKey, "apart"]);
+			const answered = item("asked", "root", working);
+			expect(draw([answered, ...five, item("apart", "root")])).toEqual(["asked", stackKey, "apart"]);
+			expect(draw([answered, ...five, item("apart", "root"), item("later", "root", working)])).toEqual(["asked", stackKey, "apart"]);
 		});
 
-		it("holds nothing for a machine that has not answered, nor while stacks are off", () => {
+		it("is not formed by a status change, only by a session that starts", () => {
+			const draw = watch();
+			const four = children("root", "w", 4, working);
+			expect(draw([...four, item("asked", "root")])).toEqual(["w1", "w2", "w3", "w4", "asked"]);
+			const answered = item("asked", "root", working);
+			expect(draw([...four, answered])).toEqual(["w1", "w2", "w3", "w4", "asked"]);
+			expect(draw([...four, answered, item("later", "root")])).toEqual(["w1", "w2", "w3", "w4", "asked", "later"]);
+			expect(draw([...four, answered, item("later", "root", working)])).toEqual(["w1", "w2", "w3", "w4", "asked", "later"]);
+			expect(draw([...four, answered, item("later", "root", working), item("fifth", "root", working)])).toEqual([stackKey, "asked", "later"]);
+		});
+
+		it("takes back every session that left, and none of them form another stack meanwhile", () => {
+			const draw = watch();
+			const all = (pileState: string) => [...children("root", "w", 5, { pileState }), item("apart", "root")];
+			expect(draw(all("working"))).toEqual([stackKey, "apart"]);
+			expect(draw(all("idle"))).toEqual(["apart", "w1", "w2", "w3", "w4", "w5"]);
+			expect(draw(all("working"))).toEqual([stackKey, "apart"]);
+		});
+
+		it("holds nothing for a machine that has not answered", () => {
 			const draw = watch();
 			const saved = team().map((session) => ({ ...session, unread: true }));
-			draw(saved);
+			expect(draw(saved)).toEqual([stackKey, "apart"]);
 			expect(draw(team(["w1"]))).toEqual(["w1", "apart", "w2", "w3", "w4", "w5"]);
+		});
+
+		it("is held through a time with stacks off", () => {
+			const draw = watch();
 			draw(team());
 			expect(draw(team(["w1"]), { pile: false })).toEqual(["w1", "apart", "w2", "w3", "w4", "w5"]);
 			expect(draw(team(["w1"]))).toEqual([stackKey, "apart", "w1"]);
