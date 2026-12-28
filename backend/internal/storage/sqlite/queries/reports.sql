@@ -168,7 +168,8 @@ RETURNING *;
 
 -- name: FailReportBatch :many
 UPDATE reports
-SET delivery_state = 'failed', claim_token = '', claimed_at = NULL, last_error = sqlc.arg(last_error)
+SET delivery_state = CASE WHEN moves_to_session_id IS NULL THEN 'failed' ELSE 'pending' END,
+    claim_token = '', claimed_at = NULL, last_error = sqlc.arg(last_error)
 WHERE project_id = sqlc.arg(project_id) AND delivery_state = 'claimed'
   AND claim_token = sqlc.arg(claim_token)
 RETURNING *;
@@ -211,6 +212,7 @@ RETURNING *;
 -- name: RequeueClaimedReports :execrows
 UPDATE reports
 SET delivery_state = 'pending', claim_token = '', claimed_at = NULL,
+    maybe_sent = 1, moves_to_session_id = NULL,
     last_error = 'delivery claim recovered after daemon restart'
 WHERE delivery_state = 'claimed';
 
@@ -361,7 +363,7 @@ RETURNING id;
 -- name: RequeueReportsOfUndeliveredTurn :exec
 UPDATE reports
 SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledged_at = NULL,
-    delivered_turn_id = '',
+    delivered_turn_id = '', maybe_sent = 0,
     available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
     delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
 WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(turn_id);

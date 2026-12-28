@@ -873,6 +873,8 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersListFollowUpsResponse":            "ListFollowUpsResponse",
 	"ControllersRoutineResponse":                  "RoutineResponse",
 	"ControllersListRoutinesResponse":             "ListRoutinesResponse",
+	"ControllersChangeSessionManagerRequest":      "ChangeSessionManagerRequest",
+	"ControllersChangeSessionManagerResponse":     "ChangeSessionManagerResponse",
 	"ControllersSessionFolderResponse":            "SessionFolderResponse",
 	"ControllersListSessionFoldersResponse":       "ListSessionFoldersResponse",
 	"ControllersCreateSessionFolderRequest":       "CreateSessionFolderRequest",
@@ -1303,6 +1305,7 @@ func operations() []operation {
 	ops = append(ops, followUpOperations()...)
 	ops = append(ops, routineOperations()...)
 	ops = append(ops, sessionFolderOperations()...)
+	ops = append(ops, sessionManagerOperations()...)
 	ops = append(ops, usageOperations()...)
 	ops = append(ops, pushOperations()...)
 	ops = append(ops, webhookOperations()...)
