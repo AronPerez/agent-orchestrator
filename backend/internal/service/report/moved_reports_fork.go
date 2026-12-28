@@ -28,10 +28,13 @@ func (c *Coordinator) RouteMovedReports(route func(context.Context, domain.Repor
 
 func (c *Coordinator) routeMoved(ctx context.Context) error {
 	moved, ok := c.store.(movedReportStore)
-	if !ok || c.routeMovedReport == nil {
+	if !ok {
 		return nil
 	}
 	reports, err := moved.TakeMovedReports(ctx)
+	if c.routeMovedReport == nil {
+		return err // They go out at their usual time.
+	}
 	for _, report := range reports {
 		c.routeMovedReport(ctx, report)
 	}
