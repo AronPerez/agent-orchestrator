@@ -47,12 +47,18 @@ export function ContextMenuContent({
 export function ContextMenuItem({
 	className,
 	inset,
+	keepIcon,
 	...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Item> & { inset?: boolean }) {
+}: React.ComponentProps<typeof ContextMenuPrimitive.Item> & {
+	inset?: boolean;
+	/** Action menus are words only (see styles.css); this row shows its icon all the same. */
+	keepIcon?: boolean;
+}) {
 	return (
 		<ContextMenuPrimitive.Item
 			className={cn(
 				actionMenuItemClass,
+				keepIcon && "menu-item-keeps-icon",
 				inset && "pl-8",
 				className,
 			)}

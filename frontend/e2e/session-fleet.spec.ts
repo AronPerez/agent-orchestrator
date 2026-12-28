@@ -656,6 +656,72 @@ test("closing the menu or search leaves the whole-fleet map where it was panned 
 	await expect(tree.locator('[role="treeitem"]:focus')).toBeInViewport();
 });
 
+test("only Search fleet shows an icon in the map's menu, and other menus stay words only @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await installFakeAgent(page, { workers: [{ id: "listed", title: "Listed worker" }] });
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	// A submenu's chevron stands at the end of its row and stays.
+	const leadingIcons = (rows: Locator) => rows.locator(".action-menu-item > svg:not(.ml-auto)");
+	const shownIcons = (rows: Locator) => leadingIcons(rows).filter({ visible: true });
+
+	await tree.click({ button: "right", position: { x: 12, y: 12 } });
+	await expect(menu.getByRole("menuitem", { name: "Search fleet" }).locator("svg")).toBeVisible();
+	await expect(shownIcons(menu)).toHaveCount(1);
+	await menu.getByRole("menuitem", { name: /^Layout/ }).click();
+	const layouts = page.getByRole("menu", { name: /^Layout/ });
+	await expect(layouts.getByRole("menuitemradio").first()).toBeVisible();
+	await expect(shownIcons(layouts)).toHaveCount(0);
+	await page.keyboard.press("Escape");
+	await expect(page.getByRole("menu")).toHaveCount(0);
+
+	await tree.getByRole("treeitem", { name: /^Listed worker/ }).click({ button: "right" });
+	await expect(shownIcons(menu)).toHaveCount(1);
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+
+	await page.getByRole("button", { name: /^Project actions for / }).first().click({ button: "right", force: true });
+	const project = page.getByRole("menu");
+	await expect(project.getByRole("menuitem", { name: /New task/ })).toBeVisible();
+	expect(await leadingIcons(project).count()).toBeGreaterThan(0);
+	await expect(shownIcons(project)).toHaveCount(0);
+});
+
+for (const width of [1280, 700]) test(`closing the details cuts no card beside an empty side at ${width} @T0`, async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	const teams = [["Delta", 8], ["Echo", 4], ["Foxtrot", 2], ["Golf", 1], ["Hotel", 3]] as const;
+	await installFakeAgent(page, {
+		projectId: "five",
+		workers: teams.flatMap(([name, count]) => [
+			{ id: name, title: `${name} team`, parentSessionId: "five-orchestrator" },
+			...Array.from({ length: count }, (_, index) => ({ id: `${name}-${index}`, title: `${name} worker ${index + 1}`, parentSessionId: name, status: "idle" as const, activity: "idle" as const })),
+		]),
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const details = page.getByRole("complementary", { name: "Session details" });
+	/** Free room beside the drawing, less than none where a card is cut. */
+	const sides = async () => {
+		const map = (await tree.boundingBox())!;
+		const cards = await tree.getByRole("treeitem").evaluateAll((all) => all.map((card) => card.getBoundingClientRect()).map(({ left, right }) => ({ left, right })));
+		return { left: Math.min(...cards.map(({ left }) => left)) - map.x, right: map.x + map.width - Math.max(...cards.map(({ right }) => right)) };
+	};
+	await tree.getByRole("treeitem", { name: /^Echo worker 2/ }).click();
+	await expect(details).toBeVisible();
+	await expect.poll(async () => (await sides()).left).toBeLessThan(-1);
+	// In a narrow window the details cover the map instead of standing beside it.
+	await page.setViewportSize({ width, height: 800 });
+	await details.getByRole("button", { name: "Close details" }).first().click();
+	await expect(details).toHaveCount(0);
+	await expect.poll(async () => {
+		const { left, right } = await sides();
+		return (left < -1 && right > 24) || (right < -1 && left > 24);
+	}).toBe(false);
+	await expect(tree.getByRole("treeitem", { name: /^Echo worker 2/ })).toBeInViewport({ ratio: 0.99 });
+});
+
 test("closing the menu or search keeps the status list in place, or on the worker once search redraws it @T0", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 420 });
 	await installFakeAgent(page, {
