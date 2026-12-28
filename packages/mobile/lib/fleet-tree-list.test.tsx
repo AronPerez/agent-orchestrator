@@ -1442,12 +1442,12 @@ describe("FleetTreeList", () => {
 		expect(detailLines(view)).toEqual(["Reports to Second lead", "Spawned by First lead"]);
 	});
 
-	it("adds the ID to the newest orchestrator's name on the row of one with the same name, and does not cut it", () => {
+	it("tells the newest orchestrator apart by its ID on another orchestrator's row, and does not cut it", () => {
 		const view = render([
 			worker("Release", { parentSessionId: "lead-1" }),
 			worker("Reporting", { parentSessionId: "lead-2", activity: "exited" }),
 			worker("Refunds", { parentSessionId: "Reporting" }),
-		], [], "open", [], [orchestrator("lead-1", { otherLive: [orchestrator("lead-2")] })]);
+		], [], "open", [], [orchestrator("lead-1", { title: "First lead", otherLive: [orchestrator("lead-3"), orchestrator("lead-2")] })]);
 		const line = view.root.findAllByType("Text" as never)
 			.find((node) => node.props.children === "Orchestrator · Working · Reports go to Orchestrator · lead-2")!;
 		expect(line.props.numberOfLines).toBeUndefined();

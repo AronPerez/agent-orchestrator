@@ -1146,9 +1146,9 @@ export function FleetTreeList({
 		// From every worker of the team: a filter must not change what the row says.
 		const receiver = fleetReportsGoTo(entries.get(item.key)!.node);
 		const receiverName = receiver && names.get(hostedRowKey(receiver.machineId, receiver.sessionId));
-		// The ID only where the name alone would read as this row itself.
+		// Beside another orchestrator's name, the short one could mean either.
 		const reportsLine = receiverName
-			? `Reports go to ${receiverName.title === item.node.session.title ? receiverName.full : receiverName.title}`
+			? `Reports go to ${item.node.role === "orchestrator" ? receiverName.full : receiverName.title}`
 			: undefined;
 		const detail = [role, visual.label, onMachine, connection, parentUnavailable, reportsLine].filter(Boolean).join(" · ");
 		const descendants = rollupText(item.node.children, visible.leadIns);

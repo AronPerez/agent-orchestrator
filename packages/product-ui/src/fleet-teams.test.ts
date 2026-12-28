@@ -172,6 +172,7 @@ describe("fleetReportsGoTo", () => {
 		expect(goTo(manager(closed), "current")).toBeUndefined();
 		expect(goTo(manager(closed), "a")).toBeUndefined();
 		expect(goTo(manager(closed).slice(1), "lead")).toBeUndefined();
+		expect(goTo([orchestrator("only", MONDAY, { activity: "exited" }), worker("a", "only")], "only")).toBeUndefined();
 	});
 
 	it("says nothing when its workers' reports go to different sessions", () => {
