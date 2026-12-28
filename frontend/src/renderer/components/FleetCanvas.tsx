@@ -39,7 +39,8 @@ export type FleetCanvasCard = {
 
 export type FleetCanvasHandle = {
 	revealCard: (key: string) => void;
-	focusCard: (key: string) => void;
+	/** `closing`: the details are about to give their room back, so the map waits for that before it moves. */
+	focusCard: (key: string, closing?: boolean) => void;
 	/**
 	 * Hands focus back to the view without moving it, after a menu or field closes.
 	 * A view redrawn meanwhile goes to the first of `kept` it draws: a worker, then what it is under.
@@ -169,6 +170,7 @@ export function FleetCanvas({
 	const clickEndsDrag = useRef(false);
 	const keepsView = useRef(false);
 	const closedOverKey = useRef<string>(undefined);
+	const detailsClosing = useRef(false);
 	const selectedPath = useRef<{ key: string; above: string[] }>(undefined);
 
 	const topDown = direction === "down" && !positions;
@@ -211,6 +213,11 @@ export function FleetCanvas({
 		return keys;
 	}, [activeKey, boxesByKey]);
 
+	const measure = () => {
+		const surface = surfaceRef.current;
+		const frameWidth = frameRef.current?.clientWidth;
+		if (surface) setSize({ width: surface.clientWidth, height: surface.clientHeight, room: frameWidth ? frameWidth - 2 * TOP_DOWN_SIDE_MARGIN : undefined });
+	};
 	const applyTransform = (next: { x: number; y: number; k: number }) => {
 		const surface = surfaceRef.current;
 		const behavior = behaviorRef.current;
@@ -347,14 +354,15 @@ export function FleetCanvas({
 		cardRefs.current.get(key)?.focus({ preventScroll: true });
 		if (!still) follow(key);
 	};
-	const focusCard = (key?: string) => {
+	const focusCard = (key?: string, closing = false) => {
 		if (!key) return;
-		if (boxesByKey.has(key)) return focusBox(key);
+		detailsClosing.current = closing;
+		if (boxesByKey.has(key)) return focusBox(key, closing);
 		const stack = closedStackOf(key);
-		if (stack) return closedOverKey.current === key ? focusBox(stack.key) : setPendingCard({ key, focus: true });
+		if (stack) return closedOverKey.current === key ? focusBox(stack.key, closing) : setPendingCard({ key, focus: true });
 		const path = selectedPath.current;
 		const survivor = (path?.key === key ? path.above.find((above) => boxesByKey.has(above)) : undefined) ?? tabStopKey;
-		if (survivor) focusBox(survivor);
+		if (survivor) focusBox(survivor, closing);
 	};
 	const revealCard = (key: string) => {
 		closedOverKey.current = undefined;
@@ -413,11 +421,6 @@ export function FleetCanvas({
 		};
 		surface.addEventListener("wheel", pan, { passive: false });
 		const frame = frameRef.current;
-		const measure = () => setSize({
-			width: surface.clientWidth,
-			height: surface.clientHeight,
-			room: frame?.clientWidth ? frame.clientWidth - 2 * TOP_DOWN_SIDE_MARGIN : undefined,
-		});
 		const observer = new ResizeObserver(measure);
 		observer.observe(surface);
 		if (frame) observer.observe(frame);
@@ -449,25 +452,36 @@ export function FleetCanvas({
 	useEffect(() => {
 		keepsView.current = false;
 	});
+	// Closing the details gives their room back in this very step, which the observer reports only later.
+	useLayoutEffect(() => {
+		if (!selectedKey && surfaceRef.current?.clientWidth !== size.width) measure();
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only closing the details changes the room without a resize
+	}, [selectedKey]);
 	/** Once the details no longer take their room, no card stays cut off beside an empty side. */
 	const comeBack = () => {
 		const surface = surfaceRef.current;
-		// Measured now: "size" still has the narrow room at the moment the details close.
-		const width = surface?.clientWidth;
-		if (!surface || !width) return;
+		if (!surface || !size.width) return;
 		const { x, y, k } = zoomTransform(surface);
 		const start = x + ((layout.origin?.x ?? 0) + shift.x) * k;
-		applyTransform({ k, x: x + placeInRoom({ start, end: start + layout.width * k }, width, margin.x, 2).moved, y });
+		applyTransform({ k, x: x + placeInRoom({ start, end: start + layout.width * k }, size.width, margin.x, 2).moved, y });
 	};
 	useEffect(() => {
-		if (selectedKey) follow(selectedKey);
-		else if (view.current === "fit") fit();
-		else if (view.current !== "free") {
-			if (view.current === "aside") comeBack();
-			else enter();
-			// Kept readable, the drawing may no longer show the session the keyboard is on.
-			if (hasFocus && focusedKey && cardsByKey.get(focusedKey)?.session) reveal(focusedKey);
+		if (selectedKey) return follow(selectedKey);
+		// Still the narrow room from beside the details: this runs again with the new one.
+		if (surfaceRef.current?.clientWidth !== size.width) return;
+		const closed = detailsClosing.current;
+		detailsClosing.current = false;
+		if (view.current === "fit") return fit();
+		const focused = hasFocus && focusedKey && cardsByKey.get(focusedKey)?.session ? focusedKey : undefined;
+		if (view.current === "free") {
+			// The person's own view stays, unless the card that got the keyboard back is cut in it.
+			if (closed && focused && !isInView(focused)) reveal(focused);
+			return;
 		}
+		if (view.current === "aside") comeBack();
+		else enter();
+		// Kept readable, the drawing may no longer show the session the keyboard is on.
+		if (focused) reveal(focused);
 	}, [selectedKey, size.width, size.height]);
 	useLayoutEffect(() => {
 		const anchor = held.current;
@@ -676,7 +690,7 @@ export function FleetCanvas({
 		const selected = card.session && box.key === selectedKey;
 		const separator = <span aria-hidden="true">{CAPTION_SEPARATOR}</span>;
 		return (
-			<Pressable asChild key={box.key} onClick={() => activate(box)} onDoubleClick={card.session ? () => onOpen(box.key) : undefined}>
+			<Pressable asChild key={box.key} onClick={() => activate(box)}>
 				<div
 					{...itemProps(box)}
 					onPointerDown={movable && card.session ? (event) => startDrag(event, box) : undefined}
@@ -715,7 +729,6 @@ export function FleetCanvas({
 								event.stopPropagation();
 								toggle(box);
 							}}
-							onDoubleClick={(event) => event.stopPropagation()}
 							size="icon-xs"
 							tabIndex={tabStopKey === box.key ? 0 : -1}
 							variant="quiet"

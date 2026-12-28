@@ -3059,6 +3059,40 @@ describe("Fleet map menu", () => {
 			}
 		});
 
+		it("opens the session of the first click when the second one lands elsewhere, and presses nothing there", async () => {
+			const onOpen = vi.fn();
+			render(<FleetOverview localWorkspaces={[storefront]} onOpen={onOpen} scope={scope} />);
+			await chooseGrouping("By status");
+			const twice = (first: HTMLElement, second: () => HTMLElement) => {
+				fireEvent.click(first, { detail: 1 });
+				fireEvent.click(second(), { detail: 2 });
+				fireEvent.doubleClick(second(), { detail: 2 });
+			};
+			const openedIds = () => onOpen.mock.calls.map(([opened]) => (opened as WorkspaceSession).id);
+			const details = () => screen.getByRole("complementary", { name: "Session details" });
+
+			twice(result("Fix checkout timeout"), () => result("Review refund policy"));
+			expect(openedIds()).toEqual(["store-216"]);
+			expect(result("Fix checkout timeout")).toHaveAttribute("aria-pressed", "true");
+			// The first click may also be the one that closes the details.
+			twice(result("Fix checkout timeout"), () => result("Review refund policy"));
+			expect(openedIds()).toEqual(["store-216", "store-216"]);
+			expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+			const next = () => within(details()).getByRole("button", { name: "Next result" });
+			twice(result("Confirm tax rounding"), next);
+			expect(openedIds()).toEqual(["store-216", "store-216", "store-214"]);
+			expect(result("Confirm tax rounding")).toHaveAttribute("aria-pressed", "true");
+
+			// Not a session's click first: nothing opens, and both clicks count.
+			twice(next(), () => result("Review refund policy"));
+			expect(openedIds()).toHaveLength(3);
+			expect(result("Review refund policy")).toHaveAttribute("aria-pressed", "true");
+			// Far from the first click it is a click of its own, as at the end of a drag.
+			fireEvent.click(result("Fix checkout timeout"), { detail: 1, clientX: 10, clientY: 10 });
+			fireEvent.doubleClick(result("Review refund policy"), { detail: 2, clientX: 90, clientY: 10 });
+			expect(openedIds()).toHaveLength(3);
+		});
+
 		it("names the project of a session that reports to nobody, and the machine it is on, across the whole fleet", async () => {
 			const away = session("away", "Remote lead", "working", { hostId: "build-box", kind: "orchestrator" });
 			const fleet = (status: RemoteHost["status"]) => (
