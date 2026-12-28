@@ -1470,6 +1470,28 @@ describe("FleetTreeList", () => {
 		expect(outline(view)).toEqual(["orch", "  Reporting", "    Tax", "    Refunds"]);
 	});
 
+	it("keeps a focused team when its manager closes while a worker runs on, and drops it with the last worker", async () => {
+		answerWith(past("Release", { parentSessionId: "orch" }));
+		const view = renderTeams();
+		inspectRow(view, "Release");
+		act(() => button(view, "Focus team")!.props.onPress());
+		const without = (...closed: string[]) => teamList({}, teamSessions.filter(({ id }) => !closed.includes(id)));
+
+		act(() => view.update(without("Release")));
+		expect(outline(view)).toEqual(["orch", "  Release", "    Tax", "    Retries"]);
+		expect(texts(view)).not.toContain("Parent unavailable");
+		expect(workerRow(view, "Release")!.props.session).toMatchObject({ status: "terminated", isTerminated: true });
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+		act(() => view.update(without("Release", "Tax")));
+		expect(outline(view)).toEqual(["orch", "  Release", "    Retries"]);
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).not.toHaveLength(0);
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Storefront lead");
+
+		act(() => view.update(without("Release", "Tax", "Retries")));
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
+		expect(outline(view)).toContain("  Reporting");
+	});
+
 	it("looks up a closed manager before whoever started the worker, and nobody above the starter", async () => {
 		answerWith(past("Manager", { parentSessionId: "lead" }), past("Starter", { parentSessionId: "Above the starter" }));
 		const view = await renderTeam([worker("Task", { parentSessionId: "Starter", managerSessionId: "Manager" })], [orchestrator("lead")]);
