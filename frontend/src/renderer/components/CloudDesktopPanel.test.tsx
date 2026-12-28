@@ -174,6 +174,7 @@ describe("CloudDesktopPanel", () => {
 				<CloudDesktopRevealWatcher
 					baseUrl="https://cloud.example.test"
 					enabled
+					onGone={vi.fn()}
 					onReveal={onReveal}
 					orgId="org-1"
 					sessionId="ses-reveal"
@@ -188,6 +189,32 @@ describe("CloudDesktopPanel", () => {
 
 		await client.invalidateQueries({ queryKey: ["cloud-desktop-stats"] });
 		await waitFor(() => expect(onReveal).toHaveBeenCalledTimes(1));
+	});
+
+	it("says when the desktop stops, but not for a failed probe, and when the session ends", async () => {
+		const fetchMock = vi.fn()
+			.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ running: true, available: true }) })
+			.mockResolvedValueOnce({ ok: false, status: 502, json: async () => ({}) })
+			.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ running: false, available: true }) });
+		vi.stubGlobal("fetch", fetchMock);
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const onGone = vi.fn();
+		const watcher = (terminated: boolean) => (
+			<QueryClientProvider client={client}>
+				<CloudDesktopRevealWatcher baseUrl="https://cloud.example.test" enabled onGone={onGone} onReveal={vi.fn()} orgId="org-1" sessionId="ses-gone" terminated={terminated} uiSessionId="ses-gone" />
+			</QueryClientProvider>
+		);
+		const view = render(watcher(false));
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+		await client.invalidateQueries({ queryKey: ["cloud-desktop-stats"] });
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		expect(onGone).not.toHaveBeenCalled();
+		await client.invalidateQueries({ queryKey: ["cloud-desktop-stats"] });
+		await waitFor(() => expect(onGone).toHaveBeenCalled());
+
+		onGone.mockClear();
+		view.rerender(watcher(true));
+		expect(onGone).toHaveBeenCalled();
 	});
 
 	it("does not re-reveal Desktop after a transient failed stats probe", async () => {
@@ -205,6 +232,7 @@ describe("CloudDesktopPanel", () => {
 				<CloudDesktopRevealWatcher
 					baseUrl="https://cloud.example.test"
 					enabled
+					onGone={vi.fn()}
 					onReveal={onReveal}
 					orgId="org-1"
 					sessionId="ses-transient"

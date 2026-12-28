@@ -10614,6 +10614,35 @@ describe("SessionInspector modular sidebar", () => {
     expect(useUiStore.getState().inspectorSessions[key]?.view).toBe("files");
   });
 
+  it("scrolls to the selected tab when the panel opens on what waited while it was closed", () => {
+    vi.stubGlobal("IntersectionObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const key = sessionUiKey("sess-1");
+    function Host() {
+      const state = useUiStore((ui) => ui.inspectorSessions[key]);
+      return (
+        <SessionInspector
+          isInspectorVisible={state?.isOpen ?? false}
+          onViewChange={(view) => useUiStore.getState().setInspectorView(key, view)}
+          session={session([], { artifactFiles: [artifact({ path: "report.md", registered: true })] })}
+          view={state?.view ?? "summary"}
+        />
+      );
+    }
+    renderWithQuery(<Host />);
+    act(() => useUiStore.getState().holdAgentView(key, "browser"));
+    act(() => useUiStore.getState().holdAgentView(key, "artifacts"));
+
+    // A closed panel has no tab strip, so nothing could scroll before now.
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    act(() => useUiStore.getState().toggleInspector(key));
+    expect(scrolled.mock.contexts.map((element) => (element as Element).textContent)).toEqual([expect.stringContaining("Artifacts")]);
+    scrolled.mockRestore();
+  });
+
   it("names an orchestrator's Summary after its bot, in the tab and the + menu, with the bot's details on top", async () => {
     useUiStore.setState({ developerMode: true });
     renderWithQuery(
