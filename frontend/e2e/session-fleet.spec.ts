@@ -629,96 +629,117 @@ const fiveTeams = ([["Delta", 8], ["Echo", 4], ["Foxtrot", 2], ["Golf", 1], ["Ho
 	...Array.from({ length: count }, (_, index) => ({ id: `${name}-${index}`, title: `${name} worker ${index + 1}`, parentSessionId: name, status: "idle" as const, activity: "idle" as const })),
 ]);
 
-for (const width of [1280, 700]) test(`closing the details cuts no card beside an empty side at ${width} @T0`, async ({ page }) => {
-	await page.setViewportSize({ width: 1280, height: 800 });
-	await page.emulateMedia({ reducedMotion: "reduce" });
-	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
-	await page.goto("/#/fleet");
-	const tree = page.getByRole("tree", { name: "Session hierarchy" });
-	const details = page.getByRole("complementary", { name: "Session details" });
-	/** Free room beside the drawing, less than none where a card is cut. */
-	const sides = async () => {
-		const map = (await tree.boundingBox())!;
-		const cards = await tree.getByRole("treeitem").evaluateAll((all) => all.map((card) => card.getBoundingClientRect()).map(({ left, right }) => ({ left, right })));
-		return { left: Math.min(...cards.map(({ left }) => left)) - map.x, right: map.x + map.width - Math.max(...cards.map(({ right }) => right)) };
-	};
-	await tree.getByRole("treeitem", { name: /^Echo worker 2/ }).click();
-	await expect(details).toBeVisible();
-	await expect.poll(async () => (await sides()).left).toBeLessThan(-1);
-	// In a narrow window the details cover the map instead of standing beside it.
-	await page.setViewportSize({ width, height: 800 });
-	await details.getByRole("button", { name: "Close details" }).first().click();
-	await expect(details).toHaveCount(0);
-	await expect.poll(async () => {
-		const { left, right } = await sides();
-		return (left < -1 && right > 24) || (right < -1 && left > 24);
-	}).toBe(false);
-	await expect(tree.getByRole("treeitem", { name: /^Echo worker 2/ })).toBeInViewport({ ratio: 0.99 });
-});
+// Off the Mac the map is 8px narrower, so at 1280 the teams stand in one column and another one is on the right.
+for (const { name, platform, userAgent, rightHandWorker } of [
+	{ name: "macOS", platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36", rightHandWorker: /^Echo worker 2/ },
+	{ name: "Linux", platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36", rightHandWorker: /^Foxtrot worker 1/ },
+]) test.describe(name, () => {
+	test.use({ userAgent });
 
-test("closing the details leaves a map the person moved where it is, unless it hides the picked card @T0", async ({ page }) => {
-	await page.setViewportSize({ width: 1280, height: 800 });
-	await page.emulateMedia({ reducedMotion: "reduce" });
-	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
-	const tree = page.getByRole("tree", { name: "Session hierarchy" });
-	const card = tree.getByRole("treeitem", { name: /^Echo worker 4/ });
-	const details = page.getByRole("complementary", { name: "Session details" });
-	const place = async () => (await card.boundingBox())!;
-	const settled = async () => {
-		let last = await place();
-		await expect.poll(async () => {
-			const before = last;
-			await page.waitForTimeout(150);
-			last = await place();
-			return Math.abs(last.x - before.x) + Math.abs(last.y - before.y);
-		}).toBeLessThan(0.1);
-		return last;
+	const installFiveTeams = async (page: Page) => {
+		await page.addInitScript((system) => {
+			Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: system }), configurable: true });
+		}, name);
+		await installFakeAgent(page, { platform, projectId: "five", workers: fiveTeams });
 	};
-	const drag = async (right: number) => {
-		const map = (await tree.boundingBox())!;
-		await page.mouse.move(map.x + 12, map.y + 200);
-		await page.mouse.down();
-		await page.mouse.move(map.x + 12 + right, map.y + 200, { steps: 4 });
-		await page.mouse.up();
-	};
-	const zoomIn = () => page.getByRole("button", { name: "Zoom in" }).click();
-	const close = details.getByRole("button", { name: "Close details" }).first();
-	const withButton = () => close.click();
-	const withEscape = async () => {
-		await close.focus();
-		await page.keyboard.press("Escape");
-	};
-	const opened = async (move: () => Promise<void>) => {
-		await page.goto("about:blank");
+
+	for (const width of [1280, 700]) test(`closing the details cuts no card beside an empty side at ${width} @T0`, async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		await installFiveTeams(page);
 		await page.goto("/#/fleet");
-		await card.click();
+		const tree = page.getByRole("tree", { name: "Session hierarchy" });
+		const details = page.getByRole("complementary", { name: "Session details" });
+		/** Free room beside the drawing, less than none where a card is cut. */
+		const sides = async () => {
+			const map = (await tree.boundingBox())!;
+			const cards = await tree.getByRole("treeitem").evaluateAll((all) => all.map((card) => card.getBoundingClientRect()).map(({ left, right }) => ({ left, right })));
+			return { left: Math.min(...cards.map(({ left }) => left)) - map.x, right: map.x + map.width - Math.max(...cards.map(({ right }) => right)) };
+		};
+		await tree.getByRole("treeitem", { name: rightHandWorker }).click();
 		await expect(details).toBeVisible();
-		await settled();
-		await move();
-		return settled();
-	};
-	for (const [name, move] of [["right 90", () => drag(90)], ["right 200", () => drag(200)], ["zoomed in", zoomIn]] as const) {
-		for (const [by, closeDetails] of [["button", withButton], ["Escape", withEscape]] as const) await test.step(`${name}, closed with ${by}`, async () => {
-			const before = await opened(move);
-			await closeDetails();
-			await expect(details).toHaveCount(0);
-			await expect(card).toBeFocused();
-			const after = await settled();
-			for (const side of ["x", "y", "width"] as const) expect(Math.abs(after[side] - before[side]), side).toBeLessThan(1);
-		});
-	}
+		await expect.poll(async () => (await sides()).left).toBeLessThan(-1);
+		// In a narrow window the details cover the map instead of standing beside it.
+		await page.setViewportSize({ width, height: 800 });
+		await details.getByRole("button", { name: "Close details" }).first().click();
+		await expect(details).toHaveCount(0);
+		await expect.poll(async () => {
+			const { left, right } = await sides();
+			return (left < -1 && right > 24) || (right < -1 && left > 24);
+		}).toBe(false);
+		await expect(tree.getByRole("treeitem", { name: rightHandWorker })).toBeInViewport({ ratio: 0.99 });
+	});
 
-	// Out of view with the whole width too: the card comes back, just past the edge it left.
-	const before = await opened(() => drag(700));
-	const map = async () => (await tree.boundingBox())!;
-	await withButton();
-	await expect(details).toHaveCount(0);
-	const after = await settled();
-	const edge = (await map()).x + (await map()).width;
-	expect(before.x + before.width).toBeGreaterThan(edge);
-	expect(edge - after.x - after.width).toBeGreaterThanOrEqual(0);
-	expect(edge - after.x - after.width).toBeLessThan(30);
-	expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+	test("closing the details leaves a map the person moved where it is, unless it hides the picked card @T0", async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		await installFiveTeams(page);
+		const tree = page.getByRole("tree", { name: "Session hierarchy" });
+		const card = tree.getByRole("treeitem", { name: /^Echo worker 4/ });
+		const details = page.getByRole("complementary", { name: "Session details" });
+		const place = async () => (await card.boundingBox())!;
+		const settled = async () => {
+			let last = await place();
+			await expect.poll(async () => {
+				const before = last;
+				await page.waitForTimeout(150);
+				last = await place();
+				return Math.abs(last.x - before.x) + Math.abs(last.y - before.y);
+			}).toBeLessThan(0.1);
+			return last;
+		};
+		const drag = async (right: number, down = 0) => {
+			const map = (await tree.boundingBox())!;
+			await page.mouse.move(map.x + 12, map.y + 200);
+			await page.mouse.down();
+			await page.mouse.move(map.x + 12 + right, map.y + 200 + down, { steps: 4 });
+			await page.mouse.up();
+		};
+		/** The card's lower edge is then 20px above the map's, level with the controls and to their right. */
+		const besideControls = async () => {
+			const map = (await tree.boundingBox())!;
+			const { y, height } = await place();
+			await drag(0, map.y + map.height - 20 - y - height);
+		};
+		const zoomIn = () => page.getByRole("button", { name: "Zoom in" }).click();
+		const close = details.getByRole("button", { name: "Close details" }).first();
+		const withButton = () => close.click();
+		const withEscape = async () => {
+			await close.focus();
+			await page.keyboard.press("Escape");
+		};
+		const opened = async (move: () => Promise<void>) => {
+			await page.goto("about:blank");
+			await page.goto("/#/fleet");
+			await card.click();
+			await expect(details).toBeVisible();
+			await settled();
+			await move();
+			return settled();
+		};
+		for (const [moved, move] of [["right 90", () => drag(90)], ["right 200", () => drag(200)], ["beside the controls", besideControls], ["zoomed in", zoomIn]] as const) {
+			for (const [by, closeDetails] of [["button", withButton], ["Escape", withEscape]] as const) await test.step(`${moved}, closed with ${by}`, async () => {
+				const before = await opened(move);
+				await closeDetails();
+				await expect(details).toHaveCount(0);
+				await expect(card).toBeFocused();
+				const after = await settled();
+				for (const side of ["x", "y", "width"] as const) expect(Math.abs(after[side] - before[side]), side).toBeLessThan(1);
+			});
+		}
+
+		// Out of view with the whole width too: the card comes back, just past the edge it left.
+		const before = await opened(() => drag(700));
+		const map = async () => (await tree.boundingBox())!;
+		await withButton();
+		await expect(details).toHaveCount(0);
+		const after = await settled();
+		const edge = (await map()).x + (await map()).width;
+		expect(before.x + before.width).toBeGreaterThan(edge);
+		expect(edge - after.x - after.width).toBeGreaterThanOrEqual(0);
+		expect(edge - after.x - after.width).toBeLessThan(30);
+		expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+	});
 });
 
 test("the map goes straight to its place when the details close @T0", async ({ page }) => {
