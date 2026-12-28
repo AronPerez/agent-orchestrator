@@ -29,6 +29,15 @@ export function DropOutline() {
 /** The project whose folders take the session rows below; null where rows have no folders. */
 export const FolderScopeContext = createContext<FolderScope | null>(null);
 
+/** Sessions another project's folders hold, by row key: see `sessionsFiledElsewhere`. */
+export const FiledElsewhereContext = createContext<ReadonlySet<string>>(new Set());
+
+/** Whether the folders of the list a session is in can take it. Orchestrator Cloud keeps no folders. */
+export function useTakesFolder(session: WorkspaceSession): boolean {
+	const filedElsewhere = useContext(FiledElsewhereContext);
+	return !session.cloud && !filedElsewhere.has(sessionUiKey(session.id, session.hostId));
+}
+
 /** Returning focus to a closing menu's trigger would blur the new folder's name field and end the edit. */
 export function keepFocusWhileNamingFolder(event: Event) {
 	const { editingFolderId, folderDraft } = useSidebarViewStore.getState();
@@ -39,7 +48,7 @@ export function SessionRowMenuItems({ session, ...options }: { session: Workspac
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
 	const scope = useContext(FolderScopeContext);
-	const folders = useProjectFolders(session.cloud ? null : scope);
+	const folders = useProjectFolders(useTakesFolder(session) ? scope : null);
 	const setFolderDraft = useSidebarViewStore((state) => state.setFolderDraft);
 	const key = sessionUiKey(session.id, session.hostId);
 	const current = folders?.find((folder) => folder.sessionKeys.includes(key));
@@ -83,7 +92,7 @@ export function SessionRowMenuItems({ session, ...options }: { session: Workspac
 /** What a collapsed folder's row says about the sessions it hides. */
 export type FolderSignal = { indicator: SessionRowIndicator | null; label: string; urgent: boolean; session: WorkspaceSession };
 
-export function SidebarFolderRow({ scope, folder, count, containsActive, dropOver, detailed, signal, flat = false, children }: {
+export function SidebarFolderRow({ scope, folder, count, containsActive, dropOver, detailed, signal, flat = false, treeLevel, children }: {
 	scope: FolderScope;
 	folder: ListedFolder;
 	count: number;
@@ -92,6 +101,8 @@ export function SidebarFolderRow({ scope, folder, count, containsActive, dropOve
 	detailed: boolean;
 	signal: FolderSignal | null;
 	flat?: boolean;
+	/** The row's level in a sidebar that is one keyboard tree. */
+	treeLevel?: number;
 	children: ReactNode;
 }) {
 	const { t } = useTranslation();
@@ -103,10 +114,11 @@ export function SidebarFolderRow({ scope, folder, count, containsActive, dropOve
 			data-sidebar-folder={folder.id}
 			data-slot="sidebar-menu-sub-item"
 			ref={setNodeRef}
+			role={treeLevel ? "presentation" : undefined}
 		>
-			<FolderHeader count={count} folder={folder} dropOver={dropOver} highlighted={dropOver || (folder.collapsed && containsActive)} scope={scope} signal={signal} />
+			<FolderHeader count={count} folder={folder} dropOver={dropOver} highlighted={dropOver || (folder.collapsed && containsActive)} scope={scope} signal={signal} treeLevel={treeLevel} />
 			{folder.collapsed ? null : count > 0 ? (
-				<ul aria-label={folder.name} className="sidebar-tree-nested flex min-w-0 flex-col gap-0.5 pt-0.5" data-slot="sidebar-menu-sub">
+				<ul aria-label={treeLevel ? undefined : folder.name} className="sidebar-tree-nested flex min-w-0 flex-col gap-0.5 pt-0.5" data-slot="sidebar-menu-sub" role={treeLevel ? "presentation" : undefined}>
 					{children}
 				</ul>
 			) : (
@@ -203,13 +215,14 @@ function focusHome(group: Element | null | undefined, home: RefObject<HTMLElemen
 	requestAnimationFrame(() => (home ? home.current?.querySelector<HTMLElement>("button") : group?.querySelector<HTMLElement>("[data-orchestrator-open]"))?.focus());
 }
 
-function FolderHeader({ scope, folder, count, dropOver, highlighted, signal }: {
+function FolderHeader({ scope, folder, count, dropOver, highlighted, signal, treeLevel }: {
 	scope: FolderScope;
 	folder: ListedFolder;
 	count: number;
 	dropOver: boolean;
 	highlighted: boolean;
 	signal: FolderSignal | null;
+	treeLevel?: number;
 }) {
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
@@ -267,6 +280,7 @@ function FolderHeader({ scope, folder, count, dropOver, highlighted, signal }: {
 				<div
 					className={cn(NAV_ROW_HIGHLIGHT_HOST_CLASS, "group/folder flex h-8 w-full items-center rounded-lg text-sm hover:text-foreground", highlighted || signal?.urgent ? "text-foreground" : "text-muted-foreground")}
 					data-folder-header=""
+					data-sidebar-nav-box={treeLevel ? "" : undefined}
 				>
 					<NavRowHighlight active={highlighted} />
 					{dropOver ? <DropOutline /> : null}
@@ -275,7 +289,10 @@ function FolderHeader({ scope, folder, count, dropOver, highlighted, signal }: {
 						aria-keyshortcuts="F2"
 						aria-label={[folder.name, folder.collapsed ? String(count) : "", signal?.label].filter(Boolean).join(", ")}
 						className="relative z-1 flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg pl-2 pr-2 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring [&_svg]:size-icon-sm"
+						aria-level={treeLevel}
+						data-sidebar-nav-row={treeLevel ? "folder" : undefined}
 						data-telemetry-id="sidebar.folder_toggle"
+						role={treeLevel ? "treeitem" : undefined}
 						onClick={(event) => {
 							if (event.detail > 1) return;
 							setFolderCollapsed(folder.id, !folder.collapsed);

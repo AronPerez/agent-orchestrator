@@ -1449,6 +1449,16 @@ describe("a chat's recorded swarms", () => {
 		expect(result).not.toHaveTextContent("Invalid params");
 	});
 
+	it("says Failed in the answer's place when no plain message covers the error", async () => {
+		shown(record({
+			state: "failed", endedAt: "2026-01-01T01:00:00Z",
+			reason: 'worker w1 failed: ACP session/prompt: {"code":-32603,"message":"Internal error"}',
+			workers: [started("w1", { state: "failed" })],
+		}));
+
+		expect(await screen.findByTestId("swarm-result")).toHaveTextContent(/^Project orchestratorFailed$/);
+	});
+
 	it("says Finished under the goal when a finished swarm left no result text", async () => {
 		shown(record({ state: "done", workers: [started("w1", { state: "finished" })] }));
 

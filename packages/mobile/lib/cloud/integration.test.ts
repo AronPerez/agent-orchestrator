@@ -40,12 +40,12 @@ describe("cloud rows on the shared screens", () => {
 
 	it("lists orchestrators apart from workers and keeps unchanged rows identical between polls", () => {
 		const build = createCloudEnvironment();
-		const orchestrator = session({ id: "o1", kind: "orchestrator", displayName: "Orchestrator", interfaceMode: "tui" });
+		const orchestrator = session({ id: "o1", kind: "orchestrator", displayName: "Storefront lead", interfaceMode: "tui" });
 		const first = build([project()], [session(), orchestrator, session({ id: "gone", kind: "orchestrator", isTerminated: true })]);
 		expect(first.hostId).toBe(CLOUD_HOST_ID);
 		expect(first.appearance).toEqual({ symbol: "cloud" });
 		expect(first.sessions.map((row) => row.id)).toEqual(["s1"]);
-		expect(first.orchestrators).toEqual([expect.objectContaining({ id: "o1", projectName: "web", mode: "tui", hasRuntime: true })]);
+		expect(first.orchestrators).toEqual([expect.objectContaining({ id: "o1", title: "Storefront lead", projectName: "web", mode: "tui", hasRuntime: true })]);
 		const second = build([project()], [{ ...session() }, { ...orchestrator }]);
 		expect(second.sessions[0]).toBe(first.sessions[0]);
 		expect(second.projects[0]).toBe(first.projects[0]);
