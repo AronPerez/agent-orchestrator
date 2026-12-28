@@ -366,6 +366,12 @@ test("a swarm goal's file comes back after a reload and goes to the orchestrator
 
 const workspaceFiles = (fixture: Awaited<ReturnType<typeof openNewTask>>) => Object.values(fixture.workspaces).map((files) => files.length);
 
+const leaveNewTask = async (page: Page) => {
+	await page.evaluate(() => { location.hash = "#/fleet"; });
+	// Until Fleet has loaded, the page is only hidden.
+	await expect(page.getByRole("combobox", { name: "Message the agent", includeHidden: true })).toHaveCount(0);
+};
+
 test("a file put in the workspace goes with the task after a reload @T0", async ({ page, baseURL }) => {
 	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
 	fixture.releasePermissions();
@@ -429,8 +435,7 @@ test("a file put in the workspace stays there while the workspace lasts @T0", as
 	await attach(page, TEXT);
 	await expect.poll(() => workspaceFiles(fixture)).toEqual([1]);
 	await expect(removeButton(page, TEXT)).toBeVisible();
-	await page.evaluate(() => { location.hash = "#/fleet"; });
-	await expect(fixture.task).toHaveCount(0);
+	await leaveNewTask(page);
 	await page.evaluate(() => { location.hash = "#/new?project=storefront"; });
 	await expect(removeButton(page, TEXT)).toBeVisible();
 	await expect(fixture.sendButton).toBeEnabled();
@@ -442,17 +447,16 @@ test("a file put in the workspace stays there while the workspace lasts @T0", as
 	expect(fixture.pageErrors).toEqual([]);
 });
 
-test("a file put in the workspace goes with the task after a return once the workspace is gone @T0", async ({ page, baseURL }) => {
+test("files put in the workspace go with the task after a return once the workspace is gone @T0", async ({ page, baseURL }) => {
 	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
 	fixture.releasePermissions();
-	await fixture.task.fill("Add a size filter");
+	await fixture.task.fill("Match this ");
 	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
 	await page.waitForTimeout(500);
-	await attach(page, TEXT);
-	await expect.poll(() => workspaceFiles(fixture)).toEqual([1]);
+	await attach(page, PICTURE, TEXT);
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([2]);
 	await expect(removeButton(page, TEXT)).toBeVisible();
-	await page.evaluate(() => { location.hash = "#/fleet"; });
-	await expect(fixture.task).toHaveCount(0);
+	await leaveNewTask(page);
 	await page.evaluate(() => {
 		const now = Date.now.bind(Date);
 		Date.now = () => now() + 5 * 60_000;
@@ -462,7 +466,8 @@ test("a file put in the workspace goes with the task after a return once the wor
 	await expect(fixture.sendButton).toBeEnabled();
 	await fixture.sendButton.click();
 	await expect.poll(() => fixture.requests.length).toBe(1);
-	expect(fixture.requests[0]).toMatchObject({ brief: "Add a size filter", attachments: [inline(TEXT)] });
+	expect(fixture.requests[0]).toMatchObject({ brief: "Match this", attachments: [inline(PICTURE), inline(TEXT)] });
+	expect(fixture.rawRequests[0]).not.toContain("goal-workspace-1");
 	expect(fixture.pageErrors).toEqual([]);
 });
 
