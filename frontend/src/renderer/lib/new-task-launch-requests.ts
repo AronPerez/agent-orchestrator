@@ -77,7 +77,7 @@ function validRequest(value: unknown, hostKey: string, owner: DraftOwner, id: st
 	if (launch.clientMessageId !== id || launch.projectId !== value.projectId || (launch.settings.hostId ?? "local") !== hostKey ||
 		body.clientRequestId !== id || body.projectId !== value.projectId ||
 		body.mode !== "tui" || typeof body.brief !== "string") return false;
-	const strings = ["clientRequestId", "projectId", "brief", "branch", "agent", "model", "effort", "mode", "approvalMode", "accountId", "taskPreparation", "autoCompactWindow", "goal"];
+	const strings = ["clientRequestId", "projectId", "brief", "branch", "agent", "model", "effort", "mode", "approvalMode", "accountId", "taskPreparation", "autoCompactWindow", "goal", "managerSessionId"];
 	if (Object.keys(body).some((key) => !strings.includes(key) && !["fastMode", "timeboxSeconds", "attachments"].includes(key)) ||
 		strings.some((key) => body[key] !== undefined && typeof body[key] !== "string") ||
 		(body.fastMode !== undefined && typeof body.fastMode !== "boolean") ||
@@ -88,7 +88,7 @@ function validRequest(value: unknown, hostKey: string, owner: DraftOwner, id: st
 	for (const key of ["agent", "effort", "approvalMode", "goal", "timeboxSeconds"]) {
 		if (body[key] !== (launch.replay as Record<string, unknown>)[key]) return false;
 	}
-	for (const key of ["model", "accountId", "fastMode", "autoCompactWindow"]) {
+	for (const key of ["model", "accountId", "fastMode", "autoCompactWindow", "managerSessionId"]) {
 		if (body[key] !== ((launch.replay as Record<string, unknown>)[key] || undefined)) return false;
 	}
 	if (body.branch !== (launch.replay.branch ?? undefined)) return false;

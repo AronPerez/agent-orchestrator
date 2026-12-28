@@ -57,6 +57,12 @@ describe("remote daemon reporting fetch", () => {
 		expect(captureMock).toHaveBeenCalledOnce();
 	});
 
+	it.each(["", "/box-1"])("does not report a service that is too old to say what it can do (%s)", async (host) => {
+		vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ code: "ROUTE_NOT_FOUND", message: "no such route" }), { status: 404 }));
+		await reportingFetch(new Request(`http://127.0.0.1:4123${host}/api/v1/coordination/capabilities`));
+		expect(captureMock).not.toHaveBeenCalled();
+	});
+
 	// The hover card's expected outcome for a page or PR its host would not
 	// return. The daemon already keeps these out of its own Sentry (AO-ELECTRON-42).
 	it.each([

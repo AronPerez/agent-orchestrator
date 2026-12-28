@@ -92,7 +92,7 @@ export function NewTaskNavigator() {
 			return;
 		}
 		if (newTaskRequest.nonce === lastNonce.current) return;
-		const { projectId, hostId, report } = newTaskRequest;
+		const { projectId, hostId, report, managerId } = newTaskRequest;
 		const cloudProject = hostId || newTaskRequest.cloudProject === false ? undefined : cloudProjects?.find((project) => project.id === projectId);
 		// A request for a project the lists can't place yet waits for them, so it
 		// never opens a new task in an agent (the shortcut on an agent's session
@@ -137,6 +137,8 @@ export function NewTaskNavigator() {
 				project: target === STANDALONE_WORKSPACE_ID ? undefined : target,
 				host: hostId,
 				report,
+				// A manager leads sessions of its own project only.
+				manager: target === projectId ? managerId : undefined,
 			},
 			replace: onNewChat,
 		});

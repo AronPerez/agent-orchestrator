@@ -3619,7 +3619,8 @@ describe("Fleet map menu", () => {
 			await userEvent.click(screen.getByRole("button", { name: "Reply" }));
 
 			expect(onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "store-214" }), "build-box", wholeFleetOrigin(fleetSessionKey("storefront", "build-box", "store-214")));
-			expect(daemonRead).not.toHaveBeenCalled();
+			// It reads no session; what the service can do is asked once, for the menu.
+			expect(daemonRead.mock.calls).toEqual([["/api/v1/coordination/capabilities"]]);
 			expect(screen.getByRole("button", { name: "Reply" })).toBeInTheDocument();
 		});
 

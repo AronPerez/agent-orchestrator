@@ -111,6 +111,7 @@ export function setApiDaemonStatus(nextStatus: DaemonStatus): void {
 // would miss (orchestrators/{id}). Keep in sync with schema.ts.
 const ROUTE_TEMPLATES = [
 	"/api/v1/access/check",
+	"/api/v1/coordination/capabilities",
 	"/api/v1/sessions/{sessionId}/coordination",
     "/api/v1/awake/observations", "/api/v1/awake", "/api/v1/awake/sessions", "/api/v1/awake/settings",
     "/api/v1/awake/rules", "/api/v1/awake/stop", "/api/v1/awake/resume",
@@ -350,11 +351,13 @@ const EXPECTED_API_ERROR_CODES = new Set([
 
 // Codes that are an expected state only on one route.
 const RESUME_STATE_CODES = new Set(["SESSION_OPEN_ELSEWHERE", "AGENT_NOT_EXITED", "AGENT_RESUME_IN_PROGRESS"]);
-// Fleet asks whether it may change managers; a service older than that call has no route for it.
-const ACCESS_CHECK_CODES = new Set(["ROUTE_NOT_FOUND"]);
+// Fleet asks what it may change and what the service can do; one older than that call has no route for it.
+const FLEET_CHECK_CODES = new Set(["ROUTE_NOT_FOUND"]);
 const EXPECTED_OPERATION_CODES = new Map<string, ReadonlySet<string>>([
-	["POST /api/v1/access/check", ACCESS_CHECK_CODES],
-	["POST /:id/api/v1/access/check", ACCESS_CHECK_CODES],
+	["POST /api/v1/access/check", FLEET_CHECK_CODES],
+	["POST /:id/api/v1/access/check", FLEET_CHECK_CODES],
+	["GET /api/v1/coordination/capabilities", FLEET_CHECK_CODES],
+	["GET /:id/api/v1/coordination/capabilities", FLEET_CHECK_CODES],
 	["POST /api/v1/sessions/:id/resume-agent", RESUME_STATE_CODES],
 	["POST /:id/api/v1/sessions/:id/resume-agent", RESUME_STATE_CODES],
 ]);

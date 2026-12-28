@@ -56,6 +56,8 @@ const h = vi.hoisted(() => ({
 	remoteWorkspaces: [] as Array<Record<string, unknown>>,
 	preparedSessionId: "",
 	swarmRoutes: false,
+	showTray: false,
+	managerTitle: undefined as ((id: string) => string) | undefined,
 	autoCompact: undefined as { value?: "200k" | "1m" | "off"; beforeStart?: boolean; onChange: (value?: "200k" | "1m" | "off") => void } | undefined,
 }));
 
@@ -88,7 +90,7 @@ vi.mock("./chat/ChatWorkspace", async () => {
 			h.swarm = swarm;
 			return (
 				<>
-					{props.composerFields}{props.draftNotice}
+					{props.composerFields}{props.draftNotice}{h.showTray ? props.composerTray : null}
 					{swarm?.menuItem ? (
 						<OptionMenu>
 							<OptionMenuTrigger aria-label="Add">+</OptionMenuTrigger>
@@ -103,7 +105,7 @@ vi.mock("./chat/ChatWorkspace", async () => {
 	};
 });
 vi.mock("./TaskComposer", () => ({
-	useTaskLaunch: () => ({
+	useTaskLaunch: ({ managerSessionId, managerTitle }: { managerSessionId?: string; managerTitle?: (id: string) => string }) => (h.managerTitle = managerTitle, {
 		launch: h.launch,
 		launchFallback: h.launchFallback,
 		fallbackAction: h.fallbackAction,
@@ -119,7 +121,7 @@ vi.mock("./TaskComposer", () => ({
 		readinessPending: h.readinessPending,
 		projectLoading: h.projectLoading,
 		catalogProjectId: "proj-1",
-		launchSnapshot: (terminal = false) => ({ ...h.replay, ...(terminal ? { branch: null, mode: "tui" } : {}) }),
+		launchSnapshot: (terminal = false) => ({ ...h.replay, ...(managerSessionId ? { managerSessionId } : {}), ...(terminal ? { branch: null, mode: "tui" } : {}) }),
 		effectiveInterface: "chat",
 		refreshModels: async () => undefined,
 		notePreparationUsed: () => undefined,
@@ -261,6 +263,7 @@ beforeEach(() => {
 	h.remoteWorkspaces = [];
 	h.preparedSessionId = "";
 	h.swarmRoutes = false;
+	h.showTray = false;
 	useSwarmStore.setState({ requests: {}, busy: {}, looked: {}, sent: {}, discarded: {}, on: {}, workers: {} });
 	useNewTaskGoalStore.setState({ drafts: {} });
 	window.localStorage.clear();
@@ -2199,5 +2202,160 @@ describe("NewChatPage and a swarm", () => {
 
 		expect(h.launch.mock.calls[0]).toEqual(before);
 		expect(useSwarmStore.getState().requests).toEqual({});
+	});
+});
+
+describe("New task for a manager", () => {
+	const manager = (id: string, title: string) => ({ id, title, status: "working", prs: [] });
+	const chip = () => screen.queryByRole("button", { name: /Clear manager$/ });
+	const show = (props: Partial<Parameters<typeof NewChatPage>[0]> = {}) => {
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		let mount = 0;
+		const page = (more: typeof props) => <QueryClientProvider client={queryClient}><NewChatPage key={mount} projectId="proj-1" managerId="release" {...props} {...more} /></QueryClientProvider>;
+		const { rerender } = render(page({}));
+		return { change: (more: typeof props) => rerender(page(more)), remount: (more: typeof props = {}) => { mount += 1; rerender(page(more)); } };
+	};
+	const closedSentence = "Checkout release is closed. Clear the manager to start this task without one.";
+	const send = async (files?: FileAttachmentPayload[]) => {
+		let outcome: unknown;
+		await act(async () => { outcome = await Promise.resolve(h.workspace!.onSend!("Add a filter", files, "cid-1")).catch((error: unknown) => error); });
+		return outcome;
+	};
+	const deliver = () => prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "cid-1", requestText: "Add a filter", composerText: "Add a filter", attachments: [] });
+	const replayOf = (call = 0) => (h.launch.mock.calls[call]?.[1] as TaskLaunchOptions).replay;
+
+	beforeEach(() => {
+		h.showTray = true;
+		h.workspaces = [
+			{ id: "proj-1", name: "Storefront", kind: "project", sessions: [manager("release", "Checkout release")] },
+			{ id: "proj-2", name: "Docs", kind: "project", sessions: [manager("release", "Somebody else")] },
+		];
+	});
+
+	it("names the manager, sends it, and lets go of it on Clear manager", async () => {
+		h.launch.mockResolvedValue("sess-1");
+		const page = show();
+		expect(chip()).toHaveAccessibleName("Manager: Checkout release. Clear manager");
+		expect(chip()).toHaveTextContent("Manager:Checkout release");
+		await userEvent.click(chip()!);
+		expect(h.navigate).toHaveBeenLastCalledWith({ to: "/new", search: { project: "proj-1", host: undefined }, replace: true });
+		page.change({ managerId: undefined });
+		expect(chip()).toBeNull();
+		page.change({});
+		await send();
+		expect(replayOf()).toMatchObject({ managerSessionId: "release" });
+	});
+
+	it("names a manager on another computer, and one it does not know by its ID", () => {
+		h.remoteWorkspaces = [{ id: "proj-1", name: "Storefront", kind: "project", hostId: "box", sessions: [manager("release", "Bakery release")] }];
+		const page = show({ hostId: "box" });
+		expect(chip()).toHaveAccessibleName("Manager: Bakery release. Clear manager");
+		page.change({ managerId: "gone" });
+		expect(chip()).toHaveAccessibleName("Manager: gone. Clear manager");
+	});
+
+	it("keeps the manager when the same project is picked, and lets go of it for another", async () => {
+		show();
+		const pick = async (name: string) => {
+			await userEvent.click(screen.getByRole("button", { name: "Project: Storefront" }));
+			await userEvent.click(await screen.findByRole("menuitem", { name }));
+		};
+		await pick("Storefront");
+		expect(h.navigate.mock.lastCall?.[0].search).toEqual({ project: "proj-1", host: undefined, manager: "release" });
+		await pick("Docs");
+		expect(h.navigate.mock.lastCall?.[0].search).toEqual({ project: "proj-2", host: undefined });
+	});
+
+	it("keeps the manager, files, goal and picks when it closed meanwhile, and says why", async () => {
+		h.launch.mockRejectedValueOnce(Object.assign(new Error(closedSentence), { name: "TaskCreateError", code: "MANAGER_CLOSED" })).mockResolvedValueOnce("sess-1");
+		useNewTaskGoalStore.getState().setDraft("local", { goal: "Finish the report", timeboxSeconds: 7200 });
+		const files = [{ mimeType: "text/plain", data: btoa("notes") }];
+		const page = show();
+		// The composer puts the text and files back for this answer.
+		expect(await send(files)).toMatchObject({ code: "TASK_CREATE_FAILED", message: closedSentence });
+		expect(chip()).toBeEnabled();
+		expect(screen.getByRole("textbox", { name: "Goal" })).toHaveValue("Finish the report");
+		expect(h.switchAgent).not.toHaveBeenCalled();
+		expect(h.chooseTurnSettings).not.toHaveBeenCalled();
+		expect(JSON.parse(window.localStorage.getItem("ao.newTask.pendingLaunch.v1") ?? "{}")).toEqual({});
+
+		page.change({ managerId: undefined });
+		await send(files);
+		expect(replayOf(1)).toMatchObject({ goal: "Finish the report", timeboxSeconds: 7200 });
+		expect(replayOf(1)).not.toHaveProperty("managerSessionId");
+	});
+
+	it("tells the start what the chip calls the manager", () => {
+		const long = `The "print" & <export> ${"team ".repeat(12)}`.trim();
+		h.workspaces = [{ id: "proj-1", name: "Storefront", kind: "project", sessions: [manager("release", long)] }];
+		show();
+		expect(chip()).toHaveAccessibleName(`Manager: ${long}. Clear manager`);
+		expect(h.managerTitle?.("release")).toBe(long);
+		expect(h.managerTitle?.("gone")).toBe("gone");
+	});
+
+	it("repeats a send whose answer was lost for the same manager, even after a reload elsewhere", async () => {
+		h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce("sess-1");
+		const page = show();
+		deliver();
+		await send();
+		expect(chip()).toBeNull();
+		expect(screen.getByText("Manager: Checkout release")).toBeInTheDocument();
+
+		act(() => page.remount({ projectId: "proj-2", managerId: undefined }));
+		expect(h.navigate.mock.lastCall?.[0].search).toMatchObject({ project: "proj-1", manager: "release" });
+		act(() => page.remount({ managerId: undefined }));
+		expect(screen.getByText("Manager: Checkout release")).toBeInTheDocument();
+		await send();
+		expect(replayOf(1)).toMatchObject({ managerSessionId: "release" });
+	});
+
+	it("adds no manager to a saved send that had none", async () => {
+		h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce("sess-1");
+		const page = show({ managerId: undefined });
+		deliver();
+		await send();
+		act(() => page.remount({ managerId: "release" }));
+		expect(screen.queryByText(/^Manager:/)).toBeNull();
+		await send();
+		expect(replayOf(1)).not.toHaveProperty("managerSessionId");
+	});
+
+	it("gives a failed background start its manager back", async () => {
+		useUiStore.setState({ newChatBackgroundStarts: [], globalToasts: [], globalToast: null, newTaskRequest: null });
+		let refuse!: (error: unknown) => void;
+		h.launch.mockReturnValue(new Promise<string>((_, fail) => { refuse = fail; }));
+		show();
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace?.onSend?.("Add a filter", undefined, "cid-1")); });
+		await waitFor(() => expect(h.launch).toHaveBeenCalled());
+		act(() => { useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })); });
+		await act(async () => { await sent; });
+		await act(async () => {
+			refuse(Object.assign(new Error(closedSentence), { name: "TaskCreateError", code: "MANAGER_CLOSED" }));
+			await new Promise((done) => setTimeout(done, 0));
+		});
+		expect(useUiStore.getState().globalToast?.body).toBe(closedSentence);
+		act(() => useUiStore.getState().globalToast?.action?.run());
+		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "proj-1", managerId: "release" });
+	});
+
+	it("puts the manager away while Swarm is on", async () => {
+		h.swarmRoutes = true;
+		show();
+		await userEvent.click(await screen.findByRole("button", { name: "Add" }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: /^Start swarm/ }));
+		expect(h.swarm!.on).toBe(true);
+		expect(chip()).toBeNull();
+		act(() => h.swarm!.turnOff());
+		expect(chip()).toBeInTheDocument();
+	});
+
+	it("has no manager in Cloud or in a problem report", () => {
+		const page = show({ report: true });
+		expect(chip()).toBeNull();
+		h.isCloudProject = true;
+		page.change({ report: false });
+		expect(chip()).toBeNull();
 	});
 });

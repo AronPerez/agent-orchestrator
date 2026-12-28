@@ -61,6 +61,7 @@ import { NewTaskGoalFields } from "./NewTaskGoalFields";
 import { useNewTaskSwarm } from "./swarm/NewTaskSwarm";
 import { SwarmBoxContext } from "./swarm/SwarmBoxContext";
 import { SessionTabsTopbar } from "./PageTopbar";
+import { FilterChip } from "./PageToolbar";
 import { useTaskLaunch, type DelegateTaskBody, type LaunchReplay } from "./TaskComposer";
 import { agentAccountChoiceOption, agentAccountUsable, oneRowPerLogin, useAgentAccounts } from "../hooks/useAgentAccounts";
 import { switchEffort, type AccountChoice } from "./chat/AgentSwitchPicker";
@@ -78,7 +79,8 @@ import { TryCloudNudge } from "./nudges/Nudges";
  */
 // A page opened from Report a problem is `report`: its agent runs on Scratchpad only.
 // `home` is the same page as Home ("/"), with the recent orchestrators under the composer.
-export function NewChatPage({ projectId, hostId, report, home = false }: { projectId: string; hostId?: string; report?: boolean; home?: boolean }) {
+// `managerId` is the session the new one reports to.
+export function NewChatPage({ projectId, hostId, report, managerId, home = false }: { projectId: string; hostId?: string; report?: boolean; managerId?: string; home?: boolean }) {
 	useTelemetrySurface("new_chat");
 	const { t } = useTranslation();
 	const navigate = useNavigate();
@@ -86,8 +88,9 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	const queryClient = useQueryClient();
 	// Picks made here stay on this page: Home keeps its recents.
 	const pagePath = home ? "/" : "/new";
+	const managerTitle = useManagerTitle(projectId, hostId);
 	// A Cloud task's session starts spinning up as the page opens (not Coder's).
-	const task = useTaskLaunch({ projectId, hostId });
+	const task = useTaskLaunch({ projectId, hostId, managerSessionId: report ? undefined : managerId, managerTitle });
 	// ao:// links in the echoed brief open in place, as in every other chat.
 	const openSessionLink = useSessionLinkNavigation(hostId);
 	const hostAccounts = useAgentAccounts(Boolean(task.account), hostId);
@@ -174,7 +177,9 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			const staged = attachments.filter(({ path }) => path).length;
 			if (staged > 0) showGlobalToast(t("newTask.attachmentsStay", { count: staged }));
 		}
-		void navigate({ to: pagePath, search: { project: nextProject, host: nextHost }, replace: true });
+		// A manager leads sessions of its own project on its own computer only.
+		const manager = nextHost === hostId && nextProject === projectId ? managerId : undefined;
+		void navigate({ to: pagePath, search: { project: nextProject, host: nextHost, manager }, replace: true });
 	};
 	const [echo, setEcho] = useState<ConversationLocalEcho>();
 	// A follow-up typed while the session is created goes on to the session's composer.
@@ -411,7 +416,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		if (!pendingLaunch || pendingLaunch.projectId === projectId || pendingLaunch.clientMessageId === startedLaunch.current) return;
 		void navigate({
 			to: pagePath,
-			search: { project: pendingLaunch.projectId === STANDALONE_WORKSPACE_ID ? undefined : pendingLaunch.projectId, host: hostId, report },
+			search: { project: pendingLaunch.projectId === STANDALONE_WORKSPACE_ID ? undefined : pendingLaunch.projectId, host: hostId, report, manager: pendingLaunch.replay.managerSessionId },
 			replace: true,
 		});
 	}, [hostId, navigate, pagePath, pendingLaunch, projectId, report]);
@@ -640,6 +645,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 				...(storesGoal(launch.isCloudProject, target.projectId) ? workerGoal(live.goalDraft) : undefined),
 			};
 			if (!replay.goal) live.goalDraft = undefined;
+			live.managerId = replay.managerSessionId;
 			setLaunched(settings);
 			const attempt: PendingLaunch = saved ?? { clientMessageId, projectId: target.projectId, replay, settings, ...(live.terminal ? { terminal: 1, opening: brief } : {}) };
 			if (live.terminal) live.attempt = attempt;
@@ -822,6 +828,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	const frozenSettings = launched ?? pendingLaunch?.settings;
 	// A send whose answer was lost repeats what it was saved with, so that is what shows.
 	const frozenReplay = pendingLaunch?.replay ?? liveSend.current?.terminal?.replay ?? terminalSubmission.current?.replay;
+	const shownManager = report || task.isCloudProject ? undefined : frozenReplay ? frozenReplay.managerSessionId : managerId;
 	const awaitingLaunch = pending && !pendingLaunch && Boolean(liveSend.current && !liveSend.current.inFlight);
 	const savedGoal: NewTaskGoalDraft | undefined = frozenReplay?.goal
 		? { goal: frozenReplay.goal, timeboxSeconds: frozenReplay.timeboxSeconds }
@@ -963,6 +970,14 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 					<>
 						<NewChatProjectPicker orchestrators={orchestrators} projectId={projectId} hostId={hostId} disabled={frozen || report} onChange={switchHost} />
 						{developerMode && !orchestrators ? <NewChatHostPicker projectId={projectId} hostId={hostId} disabled={frozen || report} onChange={switchHost} /> : null}
+						{/* A swarm goes to the project's orchestrator; the manager waits for Swarm to go off. */}
+						{shownManager && (frozen || !swarmBox.on) ? (
+							<NewChatManager
+								title={managerTitle(shownManager)}
+								disabled={frozen}
+								onClear={() => void navigate({ to: pagePath, search: { project: projectId, host: hostId }, replace: true })}
+							/>
+						) : null}
 						{hostId ? null : <MobileConnected />}
 					</>
 				}
@@ -1119,6 +1134,7 @@ type LiveSend = {
 	detached: boolean;
 	followUp?: ComposerHandoff;
 	goalDraft?: NewTaskGoalDraft;
+	managerId?: string;
 	release: () => void;
 	settled?: Promise<unknown>;
 };
@@ -1153,7 +1169,7 @@ function reportBackgroundStartFailure(t: TFunction, live: LiveSend, hostId: stri
 		}
 		if (live.goalDraft) useNewTaskGoalStore.getState().setDraft(hostId ?? "local", live.goalDraft);
 		useUiStore.setState((state) => ({ newChatDraftRevision: state.newChatDraftRevision + 1 }));
-		useUiStore.getState().requestNewTask(live.projectId, hostId, { report: live.report });
+		useUiStore.getState().requestNewTask(live.projectId, hostId, { report: live.report, managerId: live.managerId });
 	};
 	useUiStore.getState().showGlobalToast(
 		t(uncertain ? "newTask.backgroundStartMaybe" : "newTask.backgroundStartFailed", { name: live.name }),
@@ -1414,6 +1430,23 @@ function NewChatHostPicker({ projectId, hostId, disabled, onChange }: { projectI
 			)}
 		/>
 	);
+}
+
+/** What this page calls a session of its project: its title, or its ID while it is not known. */
+function useManagerTitle(projectId: string, hostId?: string): (id: string) => string {
+	const local = useWorkspaceQuery({ enabled: !hostId }).data;
+	const remote = useRemoteWorkspaces().data;
+	const workspaces = hostId ? remote?.filter((workspace) => workspace.hostId === hostId) : local;
+	const sessions = workspaces?.find((workspace) => workspace.id === projectId)?.sessions;
+	return (id) => sessions?.find((session) => session.id === id)?.title ?? id;
+}
+
+/** The manager this task is started for, until the person clears it. */
+function NewChatManager({ title, disabled, onClear }: { title: string; disabled: boolean; onClear: () => void }) {
+	const { t } = useTranslation();
+	const label = t("fleet.manager");
+	if (disabled) return <span className="min-w-0 truncate text-xs text-muted-foreground">{`${label}: ${title}`}</span>;
+	return <FilterChip label={label} value={title} removeLabel={`${label}: ${title}. ${t("newTask.clearManager")}`} onRemove={onClear} />;
 }
 
 /** When the project was last active: its newest session, timed as the sidebar times it. */

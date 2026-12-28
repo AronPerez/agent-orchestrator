@@ -15,11 +15,11 @@ type Overrides = Partial<WorkspaceSession>;
 type Call = { params?: { path: { sessionId: string } }; body: Record<string, string | null> };
 type Answer = { data?: unknown; error?: unknown; response: { status: number } };
 
-const api = vi.hoisted(() => ({ GET: vi.fn(), PUT: vi.fn(), POST: vi.fn() }));
+const api = vi.hoisted(() => ({ CAN: vi.fn(), GET: vi.fn(), PUT: vi.fn(), POST: vi.fn() }));
 vi.mock("../lib/host-clients", async (original) => ({
 	...await original<typeof import("../lib/host-clients")>(),
 	clientForSessionHost: (hostId?: string) => ({
-		GET: api.GET,
+		GET: (path: string, call: Call) => path === "/api/v1/coordination/capabilities" ? api.CAN(hostId) as Promise<Answer> : api.GET(path, call) as Promise<Answer>,
 		PUT: (_: string, call: Call) => api.PUT(hostId, call.params!.path.sessionId, call.body.managerSessionId) as Promise<Answer>,
 		POST: (_: string, call: Call) => api.POST(hostId, call.body) as Promise<Answer>,
 	}),
@@ -95,7 +95,8 @@ beforeEach(() => {
 	window.localStorage.clear();
 	queryClient.clear();
 	vi.clearAllMocks();
-	useUiStore.setState({ globalToasts: [] });
+	useUiStore.setState({ globalToasts: [], newTaskRequest: null });
+	api.CAN.mockResolvedValue({ error: { code: "ROUTE_NOT_FOUND" }, response: { status: 404 } });
 	api.POST.mockResolvedValue({ data: { allowed: true }, response: { status: 200 } });
 	api.PUT.mockImplementation(async (hostId: string | undefined, sessionId: string, managerSessionId: string | null) => {
 		const list = hostId ? "box" : "here";
@@ -422,5 +423,74 @@ describe("Change manager", () => {
 		await act(() => queryClient.invalidateQueries({ queryKey: workspaceQueryKey }));
 		await waitFor(() => expect(outline()).toContain("        Audit the footer"));
 		expect(document.body).toHaveFocus();
+	});
+});
+
+describe("New task for this manager", () => {
+	const entry = "New task for this manager";
+	const can = { data: { capabilities: ["automation-authored", "spawn-manager"] }, response: { status: 200 } };
+	beforeEach(() => { api.CAN.mockResolvedValue(can); });
+	const offered = async (name: string) => {
+		const found = within(await menuOf(name)).queryByRole("menuitem", { name: entry }) !== null;
+		await userEvent.keyboard("{Escape}");
+		return found;
+	};
+
+	it("stands after Change manager in a manager's menu, by right-click and by Shift+F10, and opens New task for it", async () => {
+		await show();
+		const menu = await menuOf("Checkout release");
+		expect(menu.textContent).toMatch(/^Checkout releaseChange managerNew task for this managerSearch fleet/);
+		await userEvent.click(within(menu).getByRole("menuitem", { name: entry }));
+		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "store", hostId: undefined, managerId: "release" });
+
+		act(() => card("Search team").focus());
+		fireEvent.keyDown(card("Search team"), { key: "F10", shiftKey: true });
+		expect(await screen.findByRole("menuitem", { name: entry })).toBeInTheDocument();
+		await userEvent.keyboard("{ArrowDown}{Enter}");
+		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "store", hostId: undefined, managerId: "search" });
+	});
+
+	it("is for managers only", async () => {
+		await show();
+		expect(await offered("Checkout release")).toBe(true);
+		expect(await offered("store-9")).toBe(false);
+		expect(await offered("Audit the footer")).toBe(false);
+	});
+
+	it.each([
+		["a manager that has closed", closed],
+		["a manager in Cloud", { cloud: { orgId: "org" } as WorkspaceSession["cloud"] }],
+	])("is not for %s", async (_, overrides) => {
+		await show(team.map((each) => each.id === "release" ? { ...each, ...overrides } : each));
+		expect(await offered("Checkout release")).toBe(false);
+	});
+
+	it("needs no right to change managers", async () => {
+		api.POST.mockResolvedValue({ data: { allowed: false }, response: { status: 200 } });
+		await show();
+		expect((await menuOf("Checkout release")).textContent).toMatch(/^Checkout releaseNew task for this managerSearch fleet/);
+	});
+
+	it.each([
+		["an older service", "connected", { data: { capabilities: ["automation-authored"] }, response: { status: 200 } }],
+		["a service without that call", "connected", { error: { code: "ROUTE_NOT_FOUND" }, response: { status: 404 } }],
+		["a computer that cannot be reached", "offline", can],
+	] as const)("is not on %s, and still on this one", async (_, status, answer) => {
+		api.CAN.mockImplementation(async (hostId?: string) => hostId ? answer : can);
+		await show(team, { remoteHosts: [{ ...box, status }] }, [session("bake", "Bakery release"), session("oven", "Watch the oven", "bake")]);
+		expect(await offered("Bakery release")).toBe(false);
+		expect(await offered("Checkout release")).toBe(true);
+	});
+
+	it("opens on the manager's own computer", async () => {
+		await show(team, { remoteHosts: [box] }, [session("bake", "Bakery release"), session("oven", "Watch the oven", "bake")]);
+		await userEvent.click(within(await menuOf("Bakery release")).getByRole("menuitem", { name: entry }));
+		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "store", hostId: "box", managerId: "bake" });
+	});
+
+	it("asks each computer once, however many projects and managers it has", async () => {
+		await show(team, { remoteHosts: [box] }, [session("bake", "Bakery release"), session("oven", "Watch the oven", "bake")]);
+		await userEvent.click(card("Checkout release"));
+		expect(api.CAN.mock.calls).toEqual([[undefined], ["box"]]);
 	});
 });
