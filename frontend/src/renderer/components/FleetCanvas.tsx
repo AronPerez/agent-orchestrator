@@ -228,10 +228,11 @@ export function FleetCanvas({
 		return { k, x: Math.max(margin.x, (size.width - layout.width * k) / 2) - (x + shift.x) * k, y: margin.y - (y + shift.y) * k };
 	};
 	const widthScale = () => Math.min(1, (size.width - 2 * margin.x) / layout.width);
-	const fittedScale = () => Math.max(MIN_ZOOM, Math.min(widthScale(), (size.height - margin.y - CONTROLS_CLEARANCE) / layout.height));
+	const fittedScale = () => Math.min(widthScale(), (size.height - margin.y - CONTROLS_CLEARANCE) / layout.height);
 	const fit = () => {
-		if (!size.width || !size.height || !layout.width) return;
-		applyTransform(drawnAtScale(fittedScale()));
+		const k = fittedScale();
+		if (!layout.width || k <= 0) return;
+		applyTransform(drawnAtScale(k));
 		view.current = "fit";
 		framedKey.current = undefined;
 	};
@@ -407,6 +408,8 @@ export function FleetCanvas({
 					view.current = "free";
 					framedKey.current = undefined;
 				}
+				// Fit may go below the limit; from there zooming by hand only goes in.
+				behavior.scaleExtent([Math.min(MIN_ZOOM, event.transform.k), MAX_ZOOM]);
 				setTransform({ x: event.transform.x, y: event.transform.y, k: event.transform.k });
 			});
 		const selection = select(surface);

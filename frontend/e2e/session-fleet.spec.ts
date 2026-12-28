@@ -743,6 +743,75 @@ const fiveTeams = ([["Delta", 8], ["Echo", 4], ["Foxtrot", 2], ["Golf", 1], ["Ho
 	...Array.from({ length: count }, (_, index) => ({ id: `${name}-${index}`, title: `${name} worker ${index + 1}`, parentSessionId: name, status: "idle" as const, activity: "idle" as const })),
 ]);
 
+const fiftyTeams = Array.from({ length: 50 }, (_, team) => [
+	{ id: `team-${team}`, title: `Team ${team + 1}`, parentSessionId: "fifty-orchestrator" },
+	...Array.from({ length: 4 }, (_, index) => ({ id: `team-${team}-${index}`, title: `Team ${team + 1} worker ${index + 1}`, parentSessionId: `team-${team}`, status: "idle" as const, activity: "idle" as const })),
+]).flat();
+
+for (const { name, platform, userAgent } of [
+	{ name: "macOS", platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36" },
+	{ name: "Linux", platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36" },
+]) test.describe(name, () => {
+	test.use({ userAgent });
+
+	test("Fit shows all of a very large fleet, and zooming by hand goes on from there @T0", async ({ page }, testInfo) => {
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		await page.addInitScript((system) => {
+			Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: system }), configurable: true });
+		}, name);
+		await installFakeAgent(page, { platform, projectId: "fifty", workers: fiftyTeams });
+		await page.goto("/#/fleet");
+		const tree = page.getByRole("tree", { name: "Session hierarchy" });
+		const cards = tree.getByRole("treeitem");
+		const fit = page.getByRole("button", { name: "Fit to view" });
+		const zoomIn = page.getByRole("button", { name: "Zoom in" });
+		const zoomOut = page.getByRole("button", { name: "Zoom out" });
+		const zoom = async () => Number(await tree.getAttribute("data-zoom"));
+		const cutCards = async () => {
+			const [map, controls] = [(await tree.boundingBox())!, (await fit.locator("..").boundingBox())!];
+			return cards.evaluateAll((all, room) => all.map((card) => card.getBoundingClientRect())
+				.filter(({ left, right, top, bottom }) => left < room.left || right > room.right || top < room.top || bottom > room.bottom).length,
+			{ left: map.x, right: map.x + map.width, top: map.y, bottom: controls.y });
+		};
+		await expect(tree.getByRole("treeitem", { name: /^Team \d+/ })).toHaveCount(250);
+
+		await fit.click();
+		await expect.poll(cutCards).toBe(0);
+		const fitted = await zoom();
+		expect(fitted).toBeLessThan(0.1);
+		await page.screenshot({ path: testInfo.outputPath("fit-250.png") });
+
+		await zoomOut.click();
+		expect(await zoom()).toBe(fitted);
+		const map = (await tree.boundingBox())!;
+		await page.mouse.move(map.x + map.width / 2, map.y + map.height / 2);
+		await page.keyboard.down("Meta");
+		await page.mouse.wheel(0, 200);
+		await page.mouse.wheel(0, -50);
+		await page.keyboard.up("Meta");
+		await expect.poll(zoom).toBeCloseTo(fitted * 2 ** 0.1, 2);
+		await expect.poll(zoom).toBeGreaterThan(fitted);
+
+		await fit.click();
+		await expect.poll(zoom).toBe(fitted);
+		await zoomIn.click();
+		await expect.poll(zoom).toBeCloseTo(fitted * 1.2, 2);
+		await zoomIn.click();
+		await zoomOut.click();
+		await zoomOut.click();
+		await zoomOut.click();
+		await expect.poll(zoom).toBe(0.1);
+
+		await cards.first().focus();
+		await page.keyboard.press("0");
+		await expect.poll(zoom).toBe(fitted);
+		await page.setViewportSize({ width: 1280, height: 700 });
+		await expect.poll(zoom).toBeLessThan(fitted);
+		expect(await cutCards()).toBe(0);
+	});
+});
+
 for (const width of [1280, 700]) test(`closing the details cuts no card beside an empty side at ${width} @T0`, async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: "reduce" });
