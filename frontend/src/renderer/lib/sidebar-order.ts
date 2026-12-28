@@ -191,12 +191,39 @@ export function arrangeProjectSessions<T extends { key: string; session: Workspa
 }
 
 /**
+ * Row keys of the workers another project's orchestrator started. The daemon
+ * files those only in that orchestrator's project (`IsListedInProject`), though
+ * the sidebar lists them in their own.
+ */
+export function sessionsFiledElsewhere(workspaces: readonly WorkspaceSummary[]): ReadonlySet<string> {
+	const onDaemon = workspaces.filter((workspace) => workspace.kind !== CLOUD_PROJECT_KIND);
+	const projectOfOrchestrator = new Map(
+		onDaemon
+			.filter((workspace) => workspace.kind !== STANDALONE_PROJECT_KIND)
+			.flatMap(({ hostId, id, sessions }) => sessions.filter((session) => session.kind === "orchestrator").map((session) => [sessionUiKey(session.id, hostId), id] as const)),
+	);
+	return new Set(
+		onDaemon.flatMap(({ hostId, id, sessions }) =>
+			sessions
+				.filter(({ parentHostId, parentSessionId }) => {
+					const owner = parentSessionId && !parentHostId ? projectOfOrchestrator.get(sessionUiKey(parentSessionId, hostId)) : undefined;
+					return owner !== undefined && owner !== id;
+				})
+				.map((session) => sessionUiKey(session.id, hostId))),
+	);
+}
+
+/**
  * `sessionOrders` key the Sessions list publishes under while it is not grouped
  * by project: every listed session's `sessionUiKey`, in the
  * order shown. Keyboard navigation then follows that list instead.
  */
 export const FLAT_SESSION_ORDER_KEY = "@sidebar/flat";
 export const FLAT_ATTENTION_ORDER_KEY = "@sidebar/attention";
+
+/** `sessionOrders` keys of a list with folders: every session in the order shown, and the ones closed folders hide. */
+export const folderOrderKey = (listKey: string) => `@sidebar/folders/${listKey}`;
+export const closedFolderOrderKey = (listKey: string) => `@sidebar/closed-folders/${listKey}`;
 
 export type SidebarNavSession = {
 	sessionId: string;
@@ -226,13 +253,20 @@ export type SidebarOrderInput = {
 function listedSessions(
 	workspace: WorkspaceSummary,
 	sessionOrders: SidebarOrderInput["sessionOrders"],
+	includeCollapsed: boolean,
 ): WorkspaceSession[] {
 	const visible = sortedWorkerSessions(workspace.sessions).filter((session) => session.isTerminated !== true);
 	// The published order is what the group shows now, so splitting it by each
 	// session's current pin reproduces that list exactly.
 	// Own keys only: a project id can be an Object property name such as "constructor".
 	const key = sessionUiKey(workspace.id, workspace.hostId);
-	const saved = sessionOrders && Object.hasOwn(sessionOrders, key) ? sessionOrders[key] : undefined;
+	const published = (orderKey: string) => (sessionOrders && Object.hasOwn(sessionOrders, orderKey) ? sessionOrders[orderKey] : undefined);
+	const foldered = published(folderOrderKey(key));
+	if (foldered) {
+		const closed = new Set(includeCollapsed ? [] : published(closedFolderOrderKey(key)));
+		return applyOrder(visible, (session) => session.id, foldered, "start").filter((session) => !closed.has(session.id));
+	}
+	const saved = published(key);
 	return orderGroupSessions(visible, splitGroupOrder(saved ?? [], visible));
 }
 
@@ -276,17 +310,17 @@ export function buildSidebarSessionOrder({
 			{ id: STANDALONE_WORKSPACE_ID, name: "", kind: STANDALONE_PROJECT_KIND, path: "" }),
 		sessions: scratchpads.flatMap((workspace) => workspace.sessions),
 	};
-	for (const session of listedSessions(scratchpad, sessionOrders)) add(session, scratchpadOf.get(session.id) ?? scratchpad);
+	for (const session of listedSessions(scratchpad, sessionOrders, includeCollapsed)) add(session, scratchpadOf.get(session.id) ?? scratchpad);
 	// A hidden project's sessions are not on screen, so they are not stepped through.
 	const hidden = new Set(hiddenProjectKeys);
 	const listed = (workspace: WorkspaceSummary) => !hidden.has(hiddenProjectKey(workspace));
 	const projects = workspaces.filter((workspace) => !scratchpads.includes(workspace) && listed(workspace));
 	const orderedProjects = orderedSidebarProjects(projects, projectOrder, pinnedProjectIds);
 	for (const workspace of orderedProjects) {
-		for (const session of listedSessions(workspace, sessionOrders)) add(session, workspace);
+		for (const session of listedSessions(workspace, sessionOrders, includeCollapsed)) add(session, workspace);
 	}
 	for (const workspace of remoteWorkspaces.filter(listed)) {
-		for (const session of listedSessions(workspace, sessionOrders)) add(session, workspace);
+		for (const session of listedSessions(workspace, sessionOrders, includeCollapsed)) add(session, workspace);
 	}
 	const flatOrder = (includeCollapsed && sessionOrders?.[FLAT_ATTENTION_ORDER_KEY]) || sessionOrders?.[FLAT_SESSION_ORDER_KEY];
 	if (!flatOrder) return entries;
