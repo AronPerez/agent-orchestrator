@@ -1318,7 +1318,9 @@ export function FleetOverview({
 	}) : [];
 	const teamEntry = (row: SessionRow): FleetTeamEntry => {
 		const { node } = row;
-		const parent = node.role === "worker" ? undefined : reportsToName(node);
+		const reportsGoTo = reportsGoToText(row);
+		// Who gets the team's reports says more than who the manager itself reports to.
+		const parent = node.role === "worker" || reportsGoTo ? undefined : reportsToName(node);
 		return {
 			key: row.key,
 			title: node.session.title,
@@ -1327,7 +1329,7 @@ export function FleetOverview({
 				roleLabel(row),
 				parent === undefined ? undefined : t("fleet.reportsTo", { name: parent }),
 				sessionStatus(row),
-				reportsGoToText(row),
+				reportsGoTo,
 				node.session.isTerminated ? t("fleet.archived") : undefined,
 				otherMachineText(row),
 				otherMachineWarning(row),

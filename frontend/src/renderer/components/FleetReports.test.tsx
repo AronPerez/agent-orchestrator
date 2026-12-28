@@ -180,15 +180,16 @@ describe("Fleet follows the reports", () => {
 
 	describe("who gets the reports", () => {
 		it.each([
-			["a closed manager", closed],
-			["a manager that exited", exited],
-		])("is said on the card of %s", async (_, state) => {
+			["a closed manager", closed, "Manager · Terminated · Reports go to Orchestrator · store-9 · Archived"],
+			["a manager that exited", exited, "Manager · Working · Reports go to Orchestrator · store-9"],
+		])("is said on the card of %s, and in Team list without its own receiver", async (_, state, line) => {
 			show([old, current, { ...release, ...state }, tax]);
 			expect(within(card("Checkout release")).getByText("Reports go to Orchestrator")).toBeInTheDocument();
 			expect(card("Checkout release")).toHaveAccessibleName(/, Reports go to Orchestrator · store-9/);
 			expect(await inspect("Checkout release")).toContain("Reports go to Orchestrator · store-9");
 			await choose(/^Group sessions/, "Team list");
-			expect(result("Checkout release")).toHaveTextContent("Reports go to Orchestrator · store-9");
+			expect(within(result("Checkout release")).getByText(line)).toBeInTheDocument();
+			expect(result("Checkout release")).not.toHaveTextContent("Reports to");
 		});
 
 		it("is said on the card of an older orchestrator that is still open, telling two of one name apart", () => {
