@@ -6,7 +6,7 @@ import { ChevronRight } from "../app-icons";
 import { useSwarmStatuses } from "../swarm/useSwarmRecords";
 import { Pressable } from "../ui/pressable";
 import { swarmGoalText, swarmLead, swarmRowTime, swarmStanding, type SwarmStanding } from "./swarm-history";
-import { useSwarmListStore, type SwarmOrigin } from "./swarm-list-store";
+import { isSwarmShown, useSwarmListStore, type SwarmOrigin } from "./swarm-list-store";
 import { swarmQuestionText } from "./swarm-question";
 import { SwarmStandingLabel } from "./SwarmStandingLabel";
 
@@ -46,8 +46,9 @@ declare module "@tanstack/history" {
 	}
 }
 
-/** Opens a swarm's page, noting where it was opened from for the way back. */
+/** Opens a swarm's page, noting where it was opened from for the way back. The one on screen stays as it is. */
 export function openSwarmRecord(navigate: ReturnType<typeof useNavigate>, { swarm, hostId }: SwarmEntry, from: SwarmOrigin, scrollTop = 0) {
+	if (isSwarmShown(swarm.id, hostId)) return;
 	useSwarmListStore.setState({ openedKey: swarmEntryKey(swarm.id, hostId), openedFrom: from, returning: false, scrollTop });
 	// On the visit's own history entry: a swarm opened since does not change it.
 	const swarmOpened = { from, search: useSwarmListStore.getState().openedSearch, scrollTop };

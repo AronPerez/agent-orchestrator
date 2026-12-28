@@ -521,6 +521,21 @@ describe("a swarm's page", () => {
 		expect(useSwarmListStore.getState()).toMatchObject({ openedKey: "sw1", openedFrom: "home", returning: true, paletteQuery: undefined });
 	});
 
+	it("is not opened again while on screen, so no second entry is added", async () => {
+		const open = (id: string, hostId?: string) => openSwarmRecord(app.navigate, { swarm: swarm({ id }), hostId, offline: false }, "search");
+		const view = await page(swarm());
+
+		open("sw1");
+		expect(app.navigate).not.toHaveBeenCalled();
+		// Another swarm, or one with the same id on another computer, still opens.
+		open("sw2");
+		open("sw1", "h_near");
+		expect(app.navigate).toHaveBeenCalledTimes(2);
+		view.unmount();
+		open("sw1");
+		expect(app.navigate).toHaveBeenCalledTimes(3);
+	});
+
 	it("says when there is no such record", async () => {
 		computer("local", []);
 		draw(<SwarmRecordView swarmId="nothing" />);

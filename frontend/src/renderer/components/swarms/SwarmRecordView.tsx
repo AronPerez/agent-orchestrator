@@ -30,6 +30,11 @@ export function SwarmRecordView({ swarmId, hostId }: { swarmId: string; hostId?:
 	const navigate = useNavigate();
 	const record = useSwarmRecord(swarmId, hostId);
 
+	useEffect(() => {
+		useSwarmListStore.setState({ shownKey: swarmEntryKey(swarmId, hostId) });
+		return () => useSwarmListStore.setState({ shownKey: undefined });
+	}, [swarmId, hostId]);
+
 	// Opened from a row, Back returns to where that row is, as it was left.
 	const opened = router.history.location.state.swarmOpened;
 	const from = opened?.from ?? "list";

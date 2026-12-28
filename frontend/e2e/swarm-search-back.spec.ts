@@ -179,6 +179,23 @@ test("renderer: a swarm's page opened from Home still returns there after Search
 	await expect(row).toBeFocused();
 });
 
+test("renderer: picking the swarm already on screen in Search only closes Search @P0", async ({ page }) => {
+	await openApp(page, "/#/");
+	const main = page.getByRole("main");
+	const row = main.getByRole("button", { name: new RegExp(goal) });
+	await row.click();
+	await expect(page.getByRole("heading", { name: goal })).toBeVisible();
+	await page.keyboard.press("ControlOrMeta+k");
+	await page.keyboard.type("keyboard");
+	await page.getByRole("dialog").getByRole("option", { name: new RegExp(goal) }).click();
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+
+	// One press leaves the page: nothing was put on top of its visit.
+	await main.getByRole("button", { name: "Home", exact: true }).click();
+
+	await expect(row).toBeFocused();
+});
+
 // A reopened Search holds the caret against the message box only. Whatever else
 // opens over it must work as it does over a Search opened by its shortcut.
 const searches = [
