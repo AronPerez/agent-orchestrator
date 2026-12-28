@@ -2085,6 +2085,7 @@ describe("NotificationCenter swarm notices", () => {
 
 	it.each([
 		["failed", "Failed\nThe build never passed.", "Failed", "The build never passed."],
+		["failed", "Failed", "Failed", undefined],
 		["stopped", "Stopped", "Stopped", undefined],
 	] as const)("says a %s swarm ended that way", async (swarmState, body, label, line) => {
 		showNotice(swarmNotice({ swarmState, body }));

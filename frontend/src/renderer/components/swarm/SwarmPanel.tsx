@@ -66,7 +66,7 @@ function WorkerState({ state }: { state: keyof typeof WORKER_STATES }) {
 	);
 }
 
-function WorkerRow({ row, picked, onOpen }: { row: SwarmWorkerRow; picked: boolean; onOpen: (sessionId: string) => void }) {
+function WorkerRow({ swarm, row, picked, onOpen }: { swarm: Swarm; row: SwarmWorkerRow; picked: boolean; onOpen: (sessionId: string) => void }) {
 	const { t, i18n } = useTranslation();
 	const item = useRef<HTMLLIElement>(null);
 	// Picked in the replay's graph: bring it into view and put the keyboard on it.
@@ -79,7 +79,7 @@ function WorkerRow({ row, picked, onOpen }: { row: SwarmWorkerRow; picked: boole
 		return <li className="px-2 py-3 text-sm text-muted-foreground wrap-anywhere">{t("swarm.worker.deletedName", { ...VALUES_AS_TYPED, name: row.name })}</li>;
 	}
 	const resets = row.pausedUntil ? formatResetTime(row.pausedUntil, new Date(), i18n.language) : null;
-	const line = resets ? t("swarm.worker.pausedUntil", { ...VALUES_AS_TYPED, time: resets }) : row.lineIsReason ? workerReason(row.line, t) : row.line;
+	const line = resets ? t("swarm.worker.pausedUntil", { ...VALUES_AS_TYPED, time: resets }) : row.lineIsReason ? workerReason(swarm, row, t) : row.line;
 	const content = (
 		<>
 			<AgentAvatar decorative provider={row.agent ?? ""} className="mt-0.5 size-icon-md shrink-0" />
@@ -266,7 +266,7 @@ function SwarmWorkers({ swarm, surface, picked, ruled }: { swarm: Swarm; surface
 		return (
 			<ul aria-label={t("swarm.workers")} className={cn("-mx-2 flex flex-col divide-y divide-border", ruled && "border-t border-border")}>
 				{rows.map((row) => (
-					<WorkerRow key={row.key} row={row} picked={Boolean(picked) && row.sessionId === picked} onOpen={open} />
+					<WorkerRow key={row.key} swarm={swarm} row={row} picked={Boolean(picked) && row.sessionId === picked} onOpen={open} />
 				))}
 			</ul>
 		);

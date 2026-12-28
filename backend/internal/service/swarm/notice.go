@@ -38,7 +38,8 @@ func (s *Service) announce(ctx context.Context, ended domain.Swarm) {
 }
 
 // endingLine is the one thing that says most about an ending: a file a worker
-// made, else why it ended, else the reply.
+// made, else why it ended, else the reply. A failure with no plain words says
+// nothing more than its state, which the notice shows already.
 func endingLine(swarm domain.Swarm) string {
 	for _, worker := range swarm.Workers {
 		// A reused worker's files may be from its other work.
@@ -48,6 +49,9 @@ func endingLine(swarm domain.Swarm) string {
 	}
 	if swarm.ReasonCode == domain.SwarmReasonGoalSessionDeleted {
 		return "Session deleted"
+	}
+	if swarm.State == domain.SwarmFailed && swarm.Reason != "" {
+		return failureLine(swarm)
 	}
 	return cmp.Or(swarm.Reason, swarm.Result)
 }

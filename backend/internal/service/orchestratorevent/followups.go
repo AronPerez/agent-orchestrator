@@ -425,17 +425,17 @@ func (s *FollowUps) requireWorker(ctx context.Context, projectID domain.ProjectI
 	if !ok || rec.ProjectID != projectID || rec.Kind != domain.KindWorker {
 		return apierr.NotFound("FOLLOW_UP_WORKER_NOT_FOUND", "No worker with that id in this project")
 	}
-	if !watch || rec.ParentSessionID == "" {
+	if !watch || rec.Manager() == "" {
 		return nil
 	}
-	// A watch fires on the worker's reports, and these go to a parent worker, never to the orchestrator.
-	parent, found, err := s.store.GetSession(ctx, rec.ParentSessionID)
+	// A watch fires on the worker's reports, and these go to its manager, never to the orchestrator.
+	manager, found, err := s.store.GetSession(ctx, rec.Manager())
 	if err != nil {
 		return err
 	}
-	if found && parent.Kind != domain.KindOrchestrator {
+	if target := domain.ReportTarget(rec, manager, found); target != "" {
 		return apierr.Invalid("FOLLOW_UP_WORKER_REPORTS_TO_PARENT",
-			"That worker reports to worker "+string(parent.ID)+", not to you; watch "+string(parent.ID)+" or set a timer instead", nil)
+			"That worker reports to worker "+string(target)+", not to you; watch "+string(target)+" or set a timer instead", nil)
 	}
 	return nil
 }
