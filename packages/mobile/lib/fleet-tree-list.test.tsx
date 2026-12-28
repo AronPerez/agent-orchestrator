@@ -1413,9 +1413,50 @@ describe("FleetTreeList", () => {
 		expect(outline(view)).toEqual(["lead"]);
 	});
 
-	it("does not say where the reports of a manager that is still open go", () => {
-		const view = renderTeams();
+	it("says where the reports of an exited manager's workers go until it is back", () => {
+		const team = (activity: string) => teamSessions.map((session) => session.id === "Release" ? { ...session, activity } : session);
+		const view = renderTeams({}, team("exited"));
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Storefront lead");
+		toggleTeam(view, "Release");
+		inspectRow(view, "Tax");
+		expect(detailLines(view)).toEqual(["Reports to Storefront lead", "Spawned by Release"]);
+		act(() => view.update(teamList({}, team("active"))));
+		expect(detailLines(view)).toEqual(["Reports to Release"]);
+		press(view, "Back to results");
 		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager");
+	});
+
+	it("keeps the workers of an older open orchestrator there, and says that the newest gets their reports", () => {
+		const view = render([worker("Release", { parentSessionId: "lead-1" })], [], "open", [], [
+			orchestrator("lead-1", { title: "First lead", createdAt: "2026-12-21T09:00:00Z", otherLive: [
+				orchestrator("lead-2", { title: "Second lead", createdAt: "2026-12-22T09:00:00Z" }),
+			] }),
+		]);
+		expect(outline(view)).toEqual(["lead-1", "  Release", "lead-2"]);
+		const said = view.root.findAllByType("Pressable" as never).map((row) => String(row.props.accessibilityLabel));
+		expect(said).toEqual(expect.arrayContaining([
+			"First lead, Orchestrator, Working, Reports go to Second lead, 1 working",
+			"Second lead, Orchestrator, Working",
+		]));
+		inspectRow(view, "Release");
+		expect(detailLines(view)).toEqual(["Reports to Second lead", "Spawned by First lead"]);
+	});
+
+	it("adds the ID to the newest orchestrator's name on the row of one with the same name, and does not cut it", () => {
+		const view = render([
+			worker("Release", { parentSessionId: "lead-1" }),
+			worker("Reporting", { parentSessionId: "lead-2", activity: "exited" }),
+			worker("Refunds", { parentSessionId: "Reporting" }),
+		], [], "open", [], [orchestrator("lead-1", { otherLive: [orchestrator("lead-2")] })]);
+		const line = view.root.findAllByType("Text" as never)
+			.find((node) => node.props.children === "Orchestrator · Working · Reports go to Orchestrator · lead-2")!;
+		expect(line.props.numberOfLines).toBeUndefined();
+		expect(workerRow(view, "Reporting")!.props.projectName).toBe("Manager · Reports go to Storefront lead");
+	});
+
+	it("keeps saying where a team's reports go while a filter hides some of its workers", () => {
+		const view = renderTeams({ query: "Tax" }, teamSessions.map((session) => session.id === "Release" ? { ...session, activity: "exited" } : session));
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Storefront lead");
 	});
 
 	it("draws and counts a moved worker under its manager, for the team's focus too", () => {

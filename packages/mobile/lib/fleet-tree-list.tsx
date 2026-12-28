@@ -18,6 +18,7 @@ import {
 	type ViewProps,
 } from "react-native";
 import { SafeAreaListener } from "react-native-safe-area-context";
+import { fleetReportsGoTo } from "../../product-ui/src/fleet-teams";
 import {
 	fleetState,
 	fleetStateOrder,
@@ -753,11 +754,8 @@ export function FleetTreeList({
 	);
 	const entries = useMemo(() => indexMobileFleet(tree), [tree]);
 	const names = useMemo(() => mobileFleetNames(treeSessions, orchestrators), [orchestrators, treeSessions]);
-	const reportsTo = useCallback(
-		({ session: { hostId, reportsToId } }: MobileFleetNode) =>
-			reportsToId ? names.get(hostedRowKey(hostId, reportsToId)) : undefined,
-		[names],
-	);
+	const reportsToName = ({ session: { hostId, reportsToId } }: MobileFleetNode) =>
+		reportsToId ? names.get(hostedRowKey(hostId, reportsToId))?.full : undefined;
 	const startedByName = ({ parentAddress, session: { hostId, reportsToId, source } }: MobileFleetNode) => {
 		const manager = reportsToId ? { machineId: hostId, sessionId: reportsToId } : parentAddress;
 		if (!source.parentSessionId || !manager) return undefined;
@@ -1145,11 +1143,13 @@ export function FleetTreeList({
 			: undefined;
 		const connection = item.otherMachine ? connectionLabel(hostsById.get(item.node.machineId)) : undefined;
 		const parentUnavailable = parentUnavailableText(item.node);
-		// A closed session's workers report to somebody else.
-		const reportsGoTo = isFleetSessionArchived(item.node.session)
-			? item.node.children.map(reportsTo).find(Boolean)
+		// From every worker of the team: a filter must not change what the row says.
+		const receiver = fleetReportsGoTo(entries.get(item.key)!.node);
+		const receiverName = receiver && names.get(hostedRowKey(receiver.machineId, receiver.sessionId));
+		// The ID only where the name alone would read as this row itself.
+		const reportsLine = receiverName
+			? `Reports go to ${receiverName.title === item.node.session.title ? receiverName.full : receiverName.title}`
 			: undefined;
-		const reportsLine = reportsGoTo ? `Reports go to ${reportsGoTo.title}` : undefined;
 		const detail = [role, visual.label, onMachine, connection, parentUnavailable, reportsLine].filter(Boolean).join(" · ");
 		const descendants = rollupText(item.node.children, visible.leadIns);
 		const source = item.node.session.source;
@@ -1235,15 +1235,15 @@ export function FleetTreeList({
 				<View style={styles.nameAndCounts}>
 					<View style={styles.copy}>
 						<Text numberOfLines={1} style={styles.title}>{item.node.session.title}</Text>
-						<Text numberOfLines={1} style={styles.detail}>{detail}</Text>
+						<Text numberOfLines={reportsLine ? undefined : 1} style={styles.detail}>{detail}</Text>
 					</View>
 					{descendants ? <Text style={styles.rollup}>{descendants}</Text> : null}
 				</View>
 			</Pressable>
 		);
 	}, [activeSwipeId, archive.error, archive.loadMore, archive.loading, archive.retry, archiveCount, archiveShown,
-		closeExclusiveSwipe, collapsed, confirmDeleteSession, currentHostId, hostsById, inspect, machineOffline, nowBucket,
-		openExclusiveSwipe, projectNames, renameTreeWorker, renamingWorkerId, reportsTo, restoreArchived, restoreErrors, restoringKey, router,
+		closeExclusiveSwipe, collapsed, confirmDeleteSession, currentHostId, entries, hostsById, inspect, machineOffline, names, nowBucket,
+		openExclusiveSwipe, projectNames, renameTreeWorker, renamingWorkerId, restoreArchived, restoreErrors, restoringKey, router,
 		runWorkerRecovery, searching, styles, theme, toggle, updateWorkerPin, visible.leadIns]);
 
 	const total = countAll(stateCounts);
@@ -1358,7 +1358,7 @@ export function FleetTreeList({
 			{selected ? (
 				<FleetSessionDetails
 					entry={selected}
-					reportsTo={reportsTo(selected.node)?.full}
+					reportsTo={reportsToName(selected.node)}
 					startedBy={startedByName(selected.node)}
 					ancestors={ancestors}
 					host={hostsById.get(selected.node.machineId)}

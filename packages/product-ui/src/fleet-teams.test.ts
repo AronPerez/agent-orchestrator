@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { followFleetReports, type FleetReportingSession } from "./fleet-teams";
+import { fleetReportsGoTo, followFleetReports, type FleetReportingSession } from "./fleet-teams";
 import { buildFleetTree, flattenFleetSessions } from "./fleet-tree";
 
 const worker = (id: string, parentSessionId?: string, extra: Partial<FleetReportingSession> = {}): FleetReportingSession => ({
@@ -37,6 +37,18 @@ const drawn = (sessions: FleetReportingSession[]) => {
 	}]);
 	return flattenFleetSessions(project!.machines[0]!.sessions, new Set())
 		.map(({ node, depth }) => `${"  ".repeat(depth)}${node.session.id}${node.parentUnavailable ? " ?" : ""}`);
+};
+
+/** What the card of `id` says about its workers' reports, in a project whose other computer is "box". */
+const goTo = (sessions: FleetReportingSession[], id: string, there: FleetReportingSession[] = []) => {
+	const [project] = buildFleetTree([["mac", sessions], ["box", there]].map(([machine, items]) => ({
+		project: { id: "store", name: "Store" },
+		projectLinkId: "store",
+		machine: { id: machine as string, name: machine as string, reachable: true },
+		sessions: followFleetReports(items as FleetReportingSession[]),
+	})));
+	const nodes = project!.machines.flatMap((machine) => flattenFleetSessions(machine.sessions, new Set()).map(({ node }) => node));
+	return fleetReportsGoTo(nodes.find((node) => node.session.id === id)!)?.sessionId;
 };
 
 describe("followFleetReports", () => {
@@ -78,9 +90,22 @@ describe("followFleetReports", () => {
 		expect(lineOf([old, orchestrator("first"), orchestrator("last"), worker("task", "old")], "task")).toMatchObject({ under: "last" });
 	});
 
-	it("leaves a worker under the open orchestrator that started it while a newer one is open", () => {
+	it("leaves a worker under the open orchestrator that started it, though the newest one gets its reports", () => {
 		const sessions = [orchestrator("first", MONDAY), current, worker("a", "first"), worker("b", "current")];
+		expect(lineOf(sessions, "a")).toEqual({ under: "first", reportsTo: "current" });
 		expect(drawn(sessions)).toEqual(["first", "  a", "current", "  b"]);
+	});
+
+	it("leaves a worker under an orchestrator that has exited but is not closed", () => {
+		const exited = orchestrator("first", MONDAY, { activity: "exited" });
+		expect(lineOf([exited, current, worker("a", "first")], "a")).toEqual({ under: "first", reportsTo: "current" });
+	});
+
+	it("keeps an exited manager's workers under it, and sends their reports there again once it is back", () => {
+		const team = (activity: string) => [current, worker("lead", "current", { activity }), worker("a", "lead")];
+		expect(lineOf(team("exited"), "a")).toEqual({ under: "lead", reportsTo: "current" });
+		expect(lineOf(team("active"), "a")).toEqual({ under: "lead", reportsTo: "lead" });
+		expect(lineOf(team("exited").slice(1), "a")).toEqual({ under: "lead", reportsTo: undefined });
 	});
 
 	it("keeps the workers of a closed manager together under it, and says who gets their reports", () => {
@@ -97,7 +122,8 @@ describe("followFleetReports", () => {
 	it("leaves a session started from another computer under who started it, unless it was given a manager", () => {
 		const remote = { parentHostId: "box" };
 		const sessions = [current, worker("lead", "current"), worker("there", "lead", remote), worker("here", "lead", { ...remote, managerSessionId: "current" })];
-		expect(lineOf(sessions, "there")).toEqual({ host: "box", under: "lead", reportsTo: undefined });
+		expect(lineOf(sessions, "there")).toEqual({ host: "box", under: "lead", reportsTo: "current" });
+		expect(lineOf(sessions.slice(1), "there")).toEqual({ host: "box", under: "lead", reportsTo: undefined });
 		expect(lineOf(sessions, "here")).toEqual({ host: undefined, under: "current", reportsTo: "current" });
 	});
 
@@ -129,5 +155,35 @@ describe("followFleetReports", () => {
 		expect(drawn(sessions).map((line) => line.replace(" ?", "").trim()).sort()).toEqual(["a", "b", "c", "current"]);
 		const looped = orchestrator("looped", TUESDAY, { parentSessionId: "a" });
 		expect(drawn([looped, worker("a", "b"), worker("b", "a")])).toHaveLength(3);
+	});
+});
+
+describe("fleetReportsGoTo", () => {
+	const manager = (extra: Partial<FleetReportingSession> = {}) => [current, worker("lead", "current", extra), worker("a", "lead"), worker("b", "lead")];
+
+	it("names the one who gets the reports of a card's workers when that is not the card", () => {
+		expect(goTo(manager(closed), "lead")).toBe("current");
+		expect(goTo(manager({ activity: "exited" }), "lead")).toBe("current");
+		expect(goTo([orchestrator("first", MONDAY), current, worker("a", "first")], "first")).toBe("current");
+	});
+
+	it("says nothing for a card that gets them itself, or has no workers", () => {
+		expect(goTo(manager(), "lead")).toBeUndefined();
+		expect(goTo(manager(closed), "current")).toBeUndefined();
+		expect(goTo(manager(closed), "a")).toBeUndefined();
+		expect(goTo(manager(closed).slice(1), "lead")).toBeUndefined();
+	});
+
+	it("says nothing when its workers' reports go to different sessions", () => {
+		const away = worker("away", "lead", { parentHostId: "mac" });
+		const there = orchestrator("there", MONDAY);
+		expect(goTo(manager(), "lead", [there, away])).toBeUndefined();
+		expect(goTo(manager(closed), "lead", [there, away])).toBeUndefined();
+		expect(goTo([current, worker("lead", "current")], "lead", [there, away])).toBe("there");
+	});
+
+	it("leaves out an orchestrator drawn under the card, which reports to nobody", () => {
+		const next = orchestrator("next", TUESDAY, { parentSessionId: "first" });
+		expect(goTo([orchestrator("first", MONDAY), next, worker("a", "first")], "first")).toBe("next");
 	});
 });
