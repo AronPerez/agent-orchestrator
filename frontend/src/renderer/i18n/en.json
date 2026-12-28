@@ -7264,6 +7264,8 @@
 	"fleet.stillWorking_one": "{{count}} session is working. You can leave Fleet open or check progress.",
 	"fleet.stillWorking_other": "{{count}} sessions are working. You can leave Fleet open or check progress.",
 	"fleet.reply": "Reply",
+	"fleet.checkFailedHint": "The last check failed. Open the session to review what happened.",
+	"fleet.awaitsReplyHint": "The agent is waiting for your answer. Reply to let it continue.",
 	"fleet.focusTeamAction": "Focus team",
 	"fleet.previousResult": "Previous result",
 	"fleet.nextResult": "Next result",
