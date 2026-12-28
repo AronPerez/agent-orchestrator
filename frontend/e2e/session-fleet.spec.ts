@@ -668,9 +668,10 @@ test("closing the details leaves a map the person moved where it is, unless it h
 		let last = await place();
 		await expect.poll(async () => {
 			const before = last;
+			await page.waitForTimeout(150);
 			last = await place();
 			return Math.abs(last.x - before.x) + Math.abs(last.y - before.y);
-		}, { intervals: [150] }).toBeLessThan(0.1);
+		}).toBeLessThan(0.1);
 		return last;
 	};
 	const drag = async (right: number) => {
