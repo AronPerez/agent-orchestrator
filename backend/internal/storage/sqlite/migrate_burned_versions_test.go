@@ -421,6 +421,7 @@ var shippedMigrations = map[int64]string{
 	20261226145254391: "20261226145254391_message_sender_host.sql",
 	20261227180538567: "20261227180538567_bot_reply_turns.sql",
 	20261227200209947: "20261227200209947_swarm_ended_notifications.sql",
+	20261228011847976: "20261228011847976_session_manager.sql",
 }
 
 // burnedVersion reports version numbers that must never be (re)used: they

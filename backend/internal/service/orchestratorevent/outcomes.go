@@ -314,7 +314,7 @@ func (o *Outcomes) status(ctx context.Context, projectID domain.ProjectID) strin
 			continue
 		}
 		line := "- " + statusLink(projectID, rec)
-		if rec.StartedByUser {
+		if rec.ReportsFollowUser() {
 			line += " (started by the user)"
 		}
 		line += ": " + activityText(rec)

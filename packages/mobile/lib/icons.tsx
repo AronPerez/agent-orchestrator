@@ -109,6 +109,8 @@ import Database from "lucide-react-native/icons/database";
 import Cloud from "lucide-react-native/icons/cloud";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import Bot from "lucide-react-native/icons/bot";
+import Users from "lucide-react-native/icons/users";
+import Workflow from "lucide-react-native/icons/workflow";
 import X from "lucide-react-native/icons/x";
 import { useTheme } from "./ThemeProvider";
 
@@ -226,6 +228,8 @@ export const glyphs = {
 	"cloud": Cloud,
 	"square-terminal": SquareTerminal,
 	"bot": Bot,
+	"users": Users,
+	"workflow": Workflow,
 } as const;
 
 export type FeatherIconName = keyof typeof glyphs;

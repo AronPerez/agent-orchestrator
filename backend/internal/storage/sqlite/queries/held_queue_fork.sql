@@ -44,7 +44,7 @@ WHERE project_id = sqlc.arg(project_id) AND delivery_state = 'claimed'
 -- name: RequeueReportsOfStoppedTurn :many
 UPDATE reports
 SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledged_at = NULL,
-    delivered_turn_id = '',
+    delivered_turn_id = '', maybe_sent = 0,
     available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
     delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
 WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(turn_id)
