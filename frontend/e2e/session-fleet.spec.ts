@@ -317,6 +317,8 @@ for (const grouping of ["map", "status list"] as const) {
 			await menu.getByRole("menuitem", { name: submenu }).press("ArrowRight");
 			await page.getByRole("menuitemradio", { name: choice }).press("Enter");
 			await expect(page.getByRole("menu")).toHaveCount(0);
+			// The page takes the keyboard back a moment after the menu is gone.
+			await expect(page.locator("body")).not.toBeFocused();
 		};
 		const worker = grouping === "map"
 			? tree.getByRole("treeitem", { name: /^South worker 2,/ })

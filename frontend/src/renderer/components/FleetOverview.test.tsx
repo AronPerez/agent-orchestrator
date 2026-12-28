@@ -2360,6 +2360,24 @@ describe("Fleet map menu", () => {
 	const results = () => screen.getAllByRole("listitem").map((item) => item.querySelector("button span.font-medium")!.textContent);
 	const result = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}`) });
 
+	it("gives the status list the keyboard back when the entry its menu opened on is not in the chosen team", async () => {
+		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+		const choose = async (menuItem: RegExp, choice: RegExp) => {
+			await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+			act(() => within(screen.getByRole("menu", { name: "Fleet options" })).getByRole("menuitem", { name: menuItem }).focus());
+			await userEvent.keyboard("{ArrowRight}");
+			act(() => screen.getByRole("menuitemradio", { name: choice }).focus());
+			await userEvent.keyboard("{Enter}");
+			await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+		};
+		act(() => card("Checkout release").focus());
+		await choose(/^Group sessions/, /^By status/);
+		act(() => result("Confirm tax rounding").focus());
+		await choose(/^Focus a team/, /^Receipts & reporting/);
+		expect(screen.queryByRole("button", { name: /^Confirm tax rounding/ })).not.toBeInTheDocument();
+		await waitFor(() => expect(result(results()[0]!)).toHaveFocus());
+	});
+
 	it("lists Focus a team before Layout, for the keyboard too, with an icon beside Search fleet", async () => {
 		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
 		act(() => card("Checkout release").focus());
