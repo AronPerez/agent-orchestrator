@@ -1162,6 +1162,7 @@ export function FleetOverview({
 			expanded,
 			foldLabel: t(expanded ? "fleet.collapse" : "fleet.expand", { title: titleOf(row) }),
 			pileState: pileStateOf(row),
+			unread: row.kind === "session" && machinePending(row.node.machineId),
 			team: row.kind === "session" && row.node.role === "manager",
 			...countsOf(row),
 		};
