@@ -84,6 +84,8 @@ type HeldTeam = {
 	 * None for a card that stood loose when its state changed: it stays loose.
 	 */
 	homes: ReadonlyMap<string, readonly string[]>;
+	/** The most sessions each open tray has held since it was opened. It keeps that size, so one leaving moves no team. */
+	trays: ReadonlyMap<string, number>;
 };
 
 type FleetCanvasRoute = Pick<FleetCanvasConnector, "path" | "tip" | "heading">;
@@ -223,9 +225,9 @@ function createNode(axes: Axes, key: string, kind: LayoutNode["kind"], parent: L
 
 const pileStateOf = (node: LayoutNode) => (node.children.length === 0 ? node.pileState : undefined);
 
-function openTray(stack: LayoutNode, members: LayoutNode[]): LayoutNode["tray"] {
-	const columns = Math.min(TRAY_COLUMNS, members.length);
-	const lines = Math.ceil(members.length / columns);
+function openTray(stack: LayoutNode, members: LayoutNode[], size: number): LayoutNode["tray"] {
+	const columns = Math.min(TRAY_COLUMNS, size);
+	const lines = Math.ceil(size / columns);
 	for (const member of members) {
 		member.parent = stack;
 		member.level = stack.level + 1;
@@ -240,10 +242,10 @@ function openTray(stack: LayoutNode, members: LayoutNode[]): LayoutNode["tray"] 
 	};
 }
 
-function createStack(axes: Axes, parent: LayoutNode, stackKey: string, members: LayoutNode[], open: boolean): LayoutNode {
+function createStack(axes: Axes, parent: LayoutNode, stackKey: string, members: LayoutNode[], traySize?: number): LayoutNode {
 	const stack = createNode(axes, stackKey, "stack", parent);
-	stack.pile = { state: members[0]!.pileState!, memberKeys: members.map((member) => member.key), open };
-	if (open) stack.tray = openTray(stack, members);
+	stack.pile = { state: members[0]!.pileState!, memberKeys: members.map((member) => member.key), open: traySize !== undefined };
+	if (traySize !== undefined) stack.tray = openTray(stack, members, traySize);
 	return stack;
 }
 
@@ -273,9 +275,9 @@ function holdOrder(parent: LayoutNode, units: ReadonlyMap<string, LayoutNode>, {
 }
 
 const sameTeam = (one: HeldTeam, other: HeldTeam) =>
-	JSON.stringify([one.order, [...one.homes]]) === JSON.stringify([other.order, [...other.homes]]);
+	JSON.stringify([one.order, [...one.homes], [...one.trays]]) === JSON.stringify([other.order, [...other.homes], [...other.trays]]);
 
-const NO_TEAM: HeldTeam = { order: [], homes: new Map() };
+const NO_TEAM: HeldTeam = { order: [], homes: new Map(), trays: new Map() };
 
 /**
  * Which stack each session under a card may be in, and the sessions of each stack that is drawn. A card in view is never
@@ -325,21 +327,25 @@ function sortIntoStacks(parent: LayoutNode, held: HeldTeam, openStacks: Readonly
 /** Draws the stacks under a card, and returns what to hold for the next layout. */
 function pileChildren(axes: Axes, parent: LayoutNode, openStacks: ReadonlySet<string>, held: HeldTeam): HeldTeam {
 	const { homes, membersByStack } = sortIntoStacks(parent, held, openStacks);
+	const trays = new Map<string, number>();
+	for (const [stackKey, members] of membersByStack) {
+		if (openStacks.has(stackKey)) trays.set(stackKey, Math.max(members.length, held.trays.get(stackKey) ?? 0));
+	}
 	const units = new Map<string, LayoutNode>();
 	for (const child of parent.children) {
 		const stackKey = ownStackKey(parent, child) ?? "";
 		const members = membersByStack.get(stackKey);
 		if (!members?.includes(child)) units.set(child.key, child);
-		else if (!units.has(stackKey)) units.set(stackKey, createStack(axes, parent, stackKey, members, openStacks.has(stackKey)));
+		else if (!units.has(stackKey)) units.set(stackKey, createStack(axes, parent, stackKey, members, trays.get(stackKey)));
 	}
-	const order = holdOrder(parent, units, { order: held.order, homes });
+	const order = holdOrder(parent, units, { ...held, homes });
 	for (const child of parent.children) {
 		const home = homes.get(child.key)?.at(-1);
 		if (home && home !== ownStackKey(parent, child) && !order.includes(home)) homes.set(child.key, []);
 	}
 	const isUnread = parent.children.some((child) => child.unread);
 	parent.children = order.flatMap((key) => units.get(key) ?? []);
-	const next = { order, homes };
+	const next = { order, homes, trays };
 	return isUnread || sameTeam(held, next) ? held : next;
 }
 
