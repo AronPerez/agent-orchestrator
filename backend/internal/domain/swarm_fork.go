@@ -64,6 +64,7 @@ type Swarm struct {
 	SentToSessionID    SessionID       `json:"sentToSessionId" description:"The session the goal was first sent to."`
 	AskedBySessionID   SessionID       `json:"askedBySessionId,omitempty" description:"The session that sent the goal; absent for a person."`
 	AskedByName        string          `json:"askedByName,omitempty"`
+	AskedByAgent       bool            `json:"-"` // Also an agent with no session id here.
 	StartedInSessionID SessionID       `json:"startedInSessionId,omitempty" description:"The chat where a person pressed Start swarm."`
 	StartedInName      string          `json:"startedInName,omitempty"`
 	StartedFrom        string          `json:"startedFrom,omitempty" enum:"new_task,command" description:"Where a person asked; absent when unknown."`

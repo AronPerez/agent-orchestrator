@@ -23,10 +23,13 @@ func enrich(intent Intent) (domain.NotificationRecord, error) {
 		CreatedAt: intent.CreatedAt,
 		SourceKey: strings.TrimSpace(intent.SourceKey),
 	}
+	if intent.Type.TargetsSwarm() {
+		rec.SwarmID, rec.SwarmState = intent.SwarmID, intent.SwarmState
+	}
 	if !intent.Type.Valid() {
 		return domain.NotificationRecord{}, domain.ErrInvalidNotificationType
 	}
-	if intent.Type == domain.NotificationOrchestratorMessage || intent.Type == domain.NotificationTurnFinished {
+	if intent.Type == domain.NotificationOrchestratorMessage || intent.Type == domain.NotificationTurnFinished || intent.Type.TargetsSwarm() {
 		if rec.SourceKey == "" {
 			return domain.NotificationRecord{}, domain.ErrInvalidNotificationRecord
 		}
@@ -70,6 +73,8 @@ func titleForIntent(intent Intent) string {
 		return oneLine(cmp.Or(strings.TrimSpace(intent.Title), sessionLabel(intent)))
 	case domain.NotificationTurnFinished:
 		return oneLine(cmp.Or(strings.TrimSpace(intent.Title), sessionLabel(intent)+" replied"))
+	case domain.NotificationSwarmEnded:
+		return cmp.Or(clipLine(goalLine(intent.Title)), swarmEndedWords[intent.SwarmState])
 	default:
 		return "Notification"
 	}
@@ -111,9 +116,41 @@ func bodyForIntent(intent Intent) string {
 		return strings.TrimSpace(intent.Body)
 	case domain.NotificationTurnFinished:
 		return cmp.Or(strings.TrimSpace(intent.Body), "Finished replying to your message.")
+	case domain.NotificationSwarmEnded:
+		// The app's bell shows the state itself and reads the line after it.
+		return strings.TrimSuffix(swarmEndedWords[intent.SwarmState]+"\n"+clipLine(intent.Body), "\n")
 	default:
 		return ""
 	}
+}
+
+// swarmEndedWords are the states a swarm's notice names, as the bell labels them.
+var swarmEndedWords = map[domain.SwarmState]string{
+	domain.SwarmDone:    "Finished",
+	domain.SwarmFailed:  "Failed",
+	domain.SwarmStopped: "Stopped",
+}
+
+// lineRunes is how much of a goal or of what it came to a swarm's notice shows.
+const lineRunes = 160
+
+// clipLine is the start of s on one line.
+func clipLine(s string) string {
+	text := oneLine(s)
+	if utf8.RuneCountInString(text) <= lineRunes {
+		return text
+	}
+	return strings.TrimRight(string([]rune(text)[:lineRunes]), " ") + "…"
+}
+
+// goalLine is a goal's first line. The files and workers sent with it follow its
+// words, so a first line that only heads the files means there were none.
+func goalLine(goal string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(goal), "\n")
+	if strings.HasPrefix(line, "Attached files (read") || strings.HasPrefix(line, "Attached images (read") {
+		return ""
+	}
+	return line
 }
 
 func sessionLabel(intent Intent) string {
