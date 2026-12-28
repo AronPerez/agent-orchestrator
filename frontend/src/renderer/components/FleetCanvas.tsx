@@ -55,7 +55,7 @@ const ZOOM_STEP = 1.2;
 const TILE_ZOOM = 0.5;
 const MARGIN = 24;
 // Top down needs the width: with this, two teams stand side by side in a 1280 window beside the sidebar.
-const TOP_DOWN_SIDE_MARGIN = 12;
+const TOP_DOWN_SIDE_MARGIN = 8;
 const CONTROLS_CLEARANCE = 56;
 const COUNT_LINE_HEIGHT = 18;
 const COUNTS_GAP = 8;

@@ -151,6 +151,8 @@ const TEAM_PAIRS: Rows = { wrap: 2 * FLEET_CARD_WIDTH + TEAM_GAP, gap: TEAM_GAP,
 const STACK_PAIRS: Rows = { ...TEAM_PAIRS, steady: true };
 // One worker to a row, each reached from the rail at its side.
 const TEAM_COLUMN: Rows = { wrap: 0, gap: TEAM_GAP, rowGap: TEAM_GAP, inset: 24, rail: 8, column: true };
+// Every card above the teams feeds its rows from a slim strip, so the teams keep the width.
+const TEAM_STRIP = { inset: 12, rail: 4 };
 const ONE_TEAM = TEAM_PAIRS.inset + TEAM_PAIRS.wrap;
 const TWO_TEAMS = 2 * ONE_TEAM + TEAM_GAP;
 
@@ -377,6 +379,8 @@ const isRailed = (node: LayoutNode) => node.rows.length > 1 || (node.setIn.colum
 const insetOf = (node: LayoutNode) => (isRailed(node) || node.setIn.steady ? node.setIn.inset : 0);
 const busRise = (parent: LayoutNode, line: readonly LayoutNode[]) => (line === parent.rows[0] ? BUS_RISE : parent.setIn.rowGap / 2);
 const holdsTeam = (node: LayoutNode): boolean => node.team === true || node.children.some(holdsTeam);
+/** How many cards stand above the deepest team, from this one down. */
+const levelsOverTeams = (node: LayoutNode): number => Math.max(0, ...node.children.filter(holdsTeam).map((child) => 1 + levelsOverTeams(child)));
 
 /** Teams stand side by side as far as the room goes. A folded team still counts, so closing one never resets the others. */
 function setTeams(trees: readonly LayoutNode[], room?: number): void {
@@ -390,15 +394,15 @@ function setTeams(trees: readonly LayoutNode[], room?: number): void {
 	// Under one card: a manager alone there needs no room for a second one, whatever else its lead has started.
 	const abreast = nodes.some((node) => node.children.filter((child) => child.team).length > 1) ? 2 : 1;
 	const needed = abreast === 1 ? ONE_TEAM : TWO_TEAMS;
-	// Room for the rail of a second row counts from the start, so a card that starts one changes no team's columns.
-	const pairsFit = room === undefined || (needed + TEAM_PAIRS.inset) * FLEET_READABLE_ZOOM <= room;
+	// The strip of every level counts from the start, so a card that starts a second row on one changes no team's columns.
+	const strips = Math.max(0, ...trees.map(levelsOverTeams)) * TEAM_STRIP.inset;
+	const pairsFit = room === undefined || (needed + strips) * FLEET_READABLE_ZOOM <= room;
 	for (const node of nodes) {
 		const pairs = node.children.some((child) => child.pile) ? STACK_PAIRS : TEAM_PAIRS;
 		if (node.team && !holdsTeams(node)) node.setIn = pairsFit ? pairs : TEAM_COLUMN;
 		else if (node.children.some(holdsTeam)) {
-			const { gap, inset, rail } = holdsTeams(node) ? TEAM_PAIRS : node.setIn;
-			const wrap = room === undefined ? node.setIn.wrap : Math.max(pairsFit ? needed : 0, room - inset);
-			node.setIn = { ...node.setIn, wrap, gap, inset, rail };
+			const wrap = room === undefined ? node.setIn.wrap : Math.max(pairsFit ? needed : 0, room - strips);
+			node.setIn = { ...node.setIn, ...TEAM_STRIP, wrap, gap: holdsTeams(node) ? TEAM_GAP : node.setIn.gap };
 		}
 	}
 }

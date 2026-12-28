@@ -628,7 +628,7 @@ describe("managers side by side, top down", () => {
 	const above = [item("machine"), item("project", "machine"), item("lead", "project")];
 	const sample = [...above, ...team("a", 4), ...team("b", 4)];
 	// The map's width at 100%, inside its margins, in a 1280 window with the sidebar open, and in a narrow one.
-	const WIDE = 1007;
+	const WIDE = 1014;
 	const NARROW = 615;
 	const at = (layout: FleetCanvasLayout, key: string) => [boxOf(layout, key).x, boxOf(layout, key).y];
 	const expectNoOverlap = (layout: FleetCanvasLayout) => {
@@ -694,20 +694,30 @@ describe("managers side by side, top down", () => {
 
 	const columnsOf = (layout: FleetCanvasLayout, key: string) => new Set([1, 2, 3, 4].map((index) => boxOf(layout, `${key}-${index}`).x)).size;
 
-	it.each([[975, 1], [997, 1], [998, 2], [WIDE, 2], [1050, 2], [1067, 2], [1068, 2], [1087, 2], [1088, 2], [1119, 2]])(
-		"keeps the teams' columns and places in a room of %s when their lead starts a worker and then a third manager",
+	// Teams, and what may come beside them on every level above: a worker of the lead's, a session without a manager, a project.
+	const own = children("lead", "own-", 1);
+	const loose = children("project", "loose-", 1);
+	const other = [item("other", "machine"), item("other-lead", "other")];
+	const steps = { own, loose, other, third: team("c", 4) };
+
+	it.each([[980, 1], [1011, 1], [1012, 2], [WIDE, 2], [1050, 2], [1068, 2], [1079, 2], [1080, 2], [1103, 2], [1104, 2], [1119, 2], [1284, 2]])(
+		"keeps the teams' columns and places in a room of %s whatever starts beside them on any level",
 		(room, columns) => {
-			let before: FleetCanvasLayout | undefined;
-			for (const started of [[], children("lead", "own-", 1), [...children("lead", "own-", 1), ...team("c", 4)]]) {
-				const layout = layoutFleetCanvas([...sample, ...started], { room });
-				expect([columnsOf(layout, "a"), columnsOf(layout, "b")]).toEqual([columns, columns]);
-				for (const { key, x, y } of before?.boxes.filter((box) => /^[ab]/.test(box.key)) ?? []) {
-					expect(Math.abs(boxOf(layout, key).x - x), key).toBeLessThanOrEqual(20);
-					expect(boxOf(layout, key).y, key).toBe(y);
+			for (const order of [["own", "third", "loose", "other"], ["other", "loose", "own", "third"], ["loose", "own", "other", "third"]] as const) {
+				let items = sample;
+				let before = layoutFleetCanvas(items, { room });
+				for (const step of order) {
+					items = [...items, ...steps[step]];
+					const layout = layoutFleetCanvas(items, { room });
+					expect([columnsOf(layout, "a"), columnsOf(layout, "b")], step).toEqual([columns, columns]);
+					for (const { key, x, y } of before.boxes.filter((box) => /^[ab]/.test(box.key))) {
+						expect(Math.abs(boxOf(layout, key).x - x), `${key} after ${step}`).toBeLessThanOrEqual(12);
+						expect(boxOf(layout, key).y, `${key} after ${step}`).toBe(y);
+					}
+					expect(layout.width * FLEET_READABLE_ZOOM, step).toBeLessThanOrEqual(room);
+					expectNoOverlap(layout);
+					before = layout;
 				}
-				expect(layout.width * FLEET_READABLE_ZOOM).toBeLessThanOrEqual(room);
-				expectNoOverlap(layout);
-				before = layout;
 			}
 		},
 	);
