@@ -5039,8 +5039,8 @@ describe("ChatWorkspace timeline", () => {
 	});
 
 	/** A chat where an agent asked an ask_user question, which the daemon files under no turn, at `askedAt`. */
-	function askedInTurn({ state = "completed", askedAt = "10:02", open = false, turn = {}, prompt = {}, extraTurns = [], extraItems = [] }: {
-		state?: ConversationTurn["state"]; askedAt?: string; open?: boolean; turn?: Partial<ConversationTurn>; prompt?: Partial<ConversationMessage>;
+	function askedInTurn({ state = "completed", askedAt = "10:02", open = false, lastWord = false, turn = {}, prompt = {}, extraTurns = [], extraItems = [] }: {
+		state?: ConversationTurn["state"]; askedAt?: string; open?: boolean; /** The turn wrote nothing after it. */ lastWord?: boolean; turn?: Partial<ConversationTurn>; prompt?: Partial<ConversationMessage>;
 		extraTurns?: ConversationTurn[]; extraItems?: ConversationItem[];
 	} = {}) {
 		const time = (clock: string) => `2026-08-11T${clock}:00Z`;
@@ -5062,7 +5062,7 @@ describe("ChatWorkspace timeline", () => {
 			command("look", 3, "10:01"),
 			question,
 			command("edit", 5, "10:03"),
-			message("after", 6, "assistant", "Starting with web.", "10:03"),
+			...(lastWord ? [] : [message("after", 6, "assistant", "Starting with web.", "10:03")]),
 			...extraItems,
 			// The daemon leaves out what a rolled-back turn held.
 		].filter((item) => !turn.rolledBack || item === question).sort((a, b) => a.sequence - b.sequence);
@@ -5092,6 +5092,19 @@ describe("ChatWorkspace timeline", () => {
 		await waitFor(() => expect(screen.getByText("Starting with web.")).toBeVisible());
 		expect(showsAbove("Update both repos", "Which repo first?")).toBe(true);
 		expect(showsAbove("Which repo first?", "Starting with web.")).toBe(true);
+	});
+
+	it.each([
+		["plain", false, "completed"], ["plain", false, "interrupted"], ["plain", false, "failed"], ["bubbles", true, "completed"],
+	] as const)("shows an ask_user question its turn wrote nothing after below what the agent said before it (%s, %s, %s)", async (_name, bubbles, state) => {
+		render(
+			<BubbleReplies.Provider value={bubbles}>
+				<ChatWorkspace snapshot={askedInTurn({ state, lastWord: true })} onResolveInput={vi.fn()} />
+			</BubbleReplies.Provider>,
+		);
+		await waitFor(() => expect(screen.getByText("Both repos need the change.")).toBeVisible());
+		expect(screen.getByText("Which repo first?")).toBeVisible();
+		expect(showsAbove("Both repos need the change.", "Which repo first?")).toBe(true);
 	});
 
 	const askedTurnEnds: Array<[string, Partial<ConversationTurn>]> = [
