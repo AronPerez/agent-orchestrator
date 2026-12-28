@@ -27,11 +27,11 @@ function mockApi(state: { supportOn: boolean; lease: unknown }) {
 	);
 }
 
-function renderWatcher(onReveal: () => void, { terminated = false } = {}) {
+function renderWatcher(onReveal: () => void, { terminated = false, onGone = vi.fn() } = {}) {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	render(
 		<QueryClientProvider client={client}>
-			<DeviceRevealWatcher enabled onReveal={onReveal} sessionId="ao-1" terminated={terminated} uiSessionId="ao-1" />
+			<DeviceRevealWatcher enabled onGone={onGone} onReveal={onReveal} sessionId="ao-1" terminated={terminated} uiSessionId="ao-1" />
 		</QueryClientProvider>,
 	);
 	return client;
@@ -65,6 +65,38 @@ describe("DeviceRevealWatcher", () => {
 		await act(() => client.invalidateQueries({ queryKey: ["session-device", "ao-1"] }));
 
 		await waitFor(() => expect(onReveal).toHaveBeenCalledTimes(1));
+	});
+
+	it("says when the session's device is gone, and not while it holds one", async () => {
+		const state = { supportOn: true, lease: lease as unknown };
+		mockApi(state);
+		const onGone = vi.fn();
+		const client = renderWatcher(vi.fn(), { onGone });
+		await waitFor(() => expect(client.getQueryState(["session-device", "ao-1"])?.dataUpdatedAt).toBeGreaterThan(0));
+		await act(async () => {});
+		expect(onGone).not.toHaveBeenCalled();
+
+		state.lease = null;
+		await act(() => client.invalidateQueries({ queryKey: ["session-device", "ao-1"] }));
+		await waitFor(() => expect(onGone).toHaveBeenCalled());
+	});
+
+	it("does not take a failed support check for a closed device, but does take support turned off", async () => {
+		mockApi({ supportOn: true, lease });
+		const onGone = vi.fn();
+		const client = renderWatcher(vi.fn(), { onGone });
+		await waitFor(() => expect(client.getQueryState(["session-device", "ao-1"])?.dataUpdatedAt).toBeGreaterThan(0));
+		await waitFor(() => expect(client.getQueryState(["devices", "support"])?.status).toBe("success"));
+
+		getMock.mockImplementation(async (path: string) => (path === "/api/v1/devices" ? { error: { message: "busy" } } : { data: { lease } }));
+		await act(() => client.invalidateQueries({ queryKey: ["devices", "support"] }));
+		await waitFor(() => expect(client.getQueryState(["devices", "support"])?.status).toBe("error"));
+		await act(async () => {});
+		expect(onGone).not.toHaveBeenCalled();
+
+		mockApi({ supportOn: false, lease });
+		await act(() => client.invalidateQueries({ queryKey: ["devices", "support"] }));
+		await waitFor(() => expect(onGone).toHaveBeenCalled());
 	});
 
 	it("does not reveal a device the session already held when it was entered", async () => {
@@ -114,7 +146,7 @@ describe("DeviceRevealWatcher", () => {
 		const onReveal = vi.fn();
 		const watcher = (sessionId: string, enabled = true) => (
 			<QueryClientProvider client={client}>
-				<DeviceRevealWatcher enabled={enabled} onReveal={onReveal} sessionId={sessionId} terminated={false} uiSessionId={sessionId} />
+				<DeviceRevealWatcher enabled={enabled} onGone={vi.fn()} onReveal={onReveal} sessionId={sessionId} terminated={false} uiSessionId={sessionId} />
 			</QueryClientProvider>
 		);
 		const leaseReads = (sessionId: string) =>
@@ -147,7 +179,7 @@ describe("DeviceRevealWatcher", () => {
 		const onReveal = vi.fn();
 		const watcher = (sessionId: string) => (
 			<QueryClientProvider client={client}>
-				<DeviceRevealWatcher enabled onReveal={onReveal} sessionId={sessionId} terminated={false} uiSessionId={sessionId} />
+				<DeviceRevealWatcher enabled onGone={vi.fn()} onReveal={onReveal} sessionId={sessionId} terminated={false} uiSessionId={sessionId} />
 			</QueryClientProvider>
 		);
 		const answers = (sessionId: string) => client.getQueryState(["session-device", sessionId])?.dataUpdateCount ?? 0;
