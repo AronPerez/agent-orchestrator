@@ -656,6 +656,38 @@ test("closing the menu or search leaves the whole-fleet map where it was panned 
 	await expect(tree.locator('[role="treeitem"]:focus')).toBeInViewport();
 });
 
+test("only Search fleet shows an icon in the map's menu, and other menus stay words only @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await installFakeAgent(page, { workers: [{ id: "listed", title: "Listed worker" }] });
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	// A submenu's chevron stands at the end of its row and stays.
+	const leadingIcons = (rows: Locator) => rows.locator(".action-menu-item > svg:not(.ml-auto)");
+	const shownIcons = (rows: Locator) => leadingIcons(rows).filter({ visible: true });
+
+	await tree.click({ button: "right", position: { x: 12, y: 12 } });
+	await expect(menu.getByRole("menuitem", { name: "Search fleet" }).locator("svg")).toBeVisible();
+	await expect(shownIcons(menu)).toHaveCount(1);
+	await menu.getByRole("menuitem", { name: /^Layout/ }).click();
+	const layouts = page.getByRole("menu", { name: /^Layout/ });
+	await expect(layouts.getByRole("menuitemradio").first()).toBeVisible();
+	await expect(shownIcons(layouts)).toHaveCount(0);
+	await page.keyboard.press("Escape");
+	await expect(page.getByRole("menu")).toHaveCount(0);
+
+	await tree.getByRole("treeitem", { name: /^Listed worker/ }).click({ button: "right" });
+	await expect(shownIcons(menu)).toHaveCount(1);
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+
+	await page.getByRole("button", { name: /^Project actions for / }).first().click({ button: "right", force: true });
+	const project = page.getByRole("menu");
+	await expect(project.getByRole("menuitem", { name: /New task/ })).toBeVisible();
+	expect(await leadingIcons(project).count()).toBeGreaterThan(0);
+	await expect(shownIcons(project)).toHaveCount(0);
+});
+
 test("closing the menu or search keeps the status list in place, or on the worker once search redraws it @T0", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 420 });
 	await installFakeAgent(page, {
