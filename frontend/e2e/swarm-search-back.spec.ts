@@ -10,8 +10,8 @@ const swarm = {
 	goal, requestedAt: at, endedAt: at, state: "done", workers: [],
 };
 
-/** Opens the app on a page and, from Search on it, the one recorded swarm's page. */
-async function openFromSearch(page: Page, path: string) {
+/** Opens the app on a page, with one swarm recorded. */
+async function openApp(page: Page, path: string) {
 	await installFakeAgent(page, { projectId, projectName: projectId, workers: [{ id: sessionId, provider: "codex", title: "Long titles", mode: "chat" }] });
 	await page.route("**/api/v1/swarms**", async (route) => {
 		const { pathname } = new URL(route.request().url());
@@ -19,6 +19,11 @@ async function openFromSearch(page: Page, path: string) {
 	});
 	await page.goto(path);
 	await expect(page.getByRole("button", { name: /^Search/ }).first()).toBeVisible({ timeout: 15_000 });
+}
+
+/** From Search on a page, the recorded swarm's page. */
+async function openFromSearch(page: Page, path: string) {
+	await openApp(page, path);
 	await page.keyboard.press("ControlOrMeta+k");
 	await expect(page.getByRole("dialog").getByRole("option", { name: new RegExp(goal) })).toBeVisible();
 	await page.keyboard.type("keyboard");
@@ -29,6 +34,7 @@ async function openFromSearch(page: Page, path: string) {
 
 const places = [
 	["Home", "/#/"],
+	["New task", `/#/new?project=${projectId}`],
 	["a project's page", `/#/projects/${projectId}`],
 	["a session chat", `/#/projects/${projectId}/sessions/${sessionId}`],
 ] as const;
@@ -76,3 +82,22 @@ test("renderer: closing that Search on Home gives the message box the caret, by 
 	await page.mouse.click(5, 300);
 	await expect(search).toHaveCount(0);
 });
+
+for (const [way, goBack] of [
+	["its back link", (page: Page) => page.getByRole("main").getByRole("button", { name: "Home", exact: true }).click()],
+	["Escape", (page: Page) => page.keyboard.press("Escape")],
+] as const) {
+	test(`renderer: ${way} on a swarm's page opened from Home gives its row the caret again @P0`, async ({ page }) => {
+		await openApp(page, "/#/");
+		const row = page.getByRole("main").getByRole("button", { name: new RegExp(goal) });
+		await row.click();
+		await expect(page.getByRole("heading", { name: goal })).toBeVisible();
+
+		await goBack(page);
+
+		await expect(row).toBeFocused();
+		// The message box mounts beside the row and must not take the caret from it.
+		await page.waitForTimeout(600);
+		await expect(row).toBeFocused();
+	});
+}

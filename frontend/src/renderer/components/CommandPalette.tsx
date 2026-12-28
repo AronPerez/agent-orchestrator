@@ -1539,6 +1539,8 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 						event.preventDefault();
 						// It gets the caret once Search closes.
 						returnFocusRef.current = event.target as Element;
+						// The dialog's own trap does not pull it back.
+						queueMicrotask(() => inputRef.current?.focus());
 					},
 					onEscapeKeyDown: (event) => {
 						event.preventDefault();
