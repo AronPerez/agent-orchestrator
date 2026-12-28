@@ -1,4 +1,4 @@
-import { fileObjectUrl, isSupportedImageAttachment, type FileAttachment } from "../hooks/useFileAttachments";
+import { fileObjectUrl, forgetStagedPaths, isSupportedImageAttachment, type FileAttachment } from "../hooks/useFileAttachments";
 import { keepUploadsWith, readBlobAsBase64, rememberUpload, type AttachmentUpload } from "./attachment-uploads";
 import { removeInlineImagePath } from "../components/chat/messageAttachments";
 import { chatDraftScopeKey, loadChatSessionDraft, writeChatAttachments, writeChatComposerText, type ChatDraftScope } from "./chat-drafts";
@@ -135,6 +135,7 @@ export function releaseLostStagedFiles(scope: ChatDraftScope, isAlive: (preparat
 	const lost = attachments.filter(({ id, path }) => path && !isCloudAttachmentReference(path) && !isAlive(stagedIn.get(id) ?? ""));
 	if (lost.length === 0) return;
 	if (!writeChatAttachments(scope, attachments.map((file) => lost.includes(file) ? { ...file, path: "" } : file)).ok) return;
+	forgetStagedPaths(chatDraftScopeKey(scope), new Set(lost.map(({ id }) => id)));
 	writeChatComposerText(scope, lost.reduce((rest, { path }) => removeInlineImagePath(rest, path), text));
 }
 

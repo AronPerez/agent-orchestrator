@@ -1,5 +1,7 @@
+import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { newChatDraftScope, prepareChatComposerDelivery, readChatSessionDraft, writeChatAttachments, writeChatComposerText } from "./chat-drafts";
+import { useFileAttachments } from "../hooks/useFileAttachments";
+import { chatDraftScopeKey, newChatDraftScope, prepareChatComposerDelivery, readChatSessionDraft, writeChatAttachments, writeChatComposerText } from "./chat-drafts";
 import { noteStagedIn, releaseLostStagedFiles } from "./held-files";
 
 const scope = newChatDraftScope();
@@ -36,6 +38,21 @@ describe("releaseLostStagedFiles", () => {
 		noteStagedIn("workspace-2", [kept]);
 		releaseLostStagedFiles(scope, alive);
 		expect(saved()).toMatchObject({ text: `Match ${kept.path}`, attachments: [kept] });
+	});
+
+	it("does not get a lost path back from the box that was closed", async () => {
+		const staged = { ...NOTES, id: "staged" };
+		const box = () => renderHook(() => useFileAttachments({ initialKey: chatDraftScopeKey(scope), prepareAttachments: async (files) => files.map((file) => ({ ...file, id: staged.id, stagedPath: staged.path })) }));
+		const closed = box();
+		await act(async () => { await closed.result.current.addFiles([new File(["sizes"], staged.name, { type: staged.mimeType })]); });
+		closed.unmount();
+		writeChatAttachments(scope, [staged]);
+
+		releaseLostStagedFiles(scope, alive);
+
+		const reopened = box();
+		expect(reopened.result.current.attachments).toEqual([expect.objectContaining({ id: "staged", name: NOTES.name })]);
+		expect(reopened.result.current.attachments[0].stagedPath).toBeUndefined();
 	});
 
 	it("leaves a send that may be out as it went", () => {
