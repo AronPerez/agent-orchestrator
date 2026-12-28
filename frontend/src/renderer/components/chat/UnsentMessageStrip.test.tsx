@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { attachmentURL } from "./messageAttachments";
@@ -40,6 +40,21 @@ describe("an unsent message with pictures in its words", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Show the full message" }));
 		expect(row).toHaveTextContent("The prices in [Image 1] are last year's.");
 		expect(row).not.toHaveTextContent(".ao/attachments");
+	});
+
+	it("numbers two pictures by their order in the message's attachments, as the chips do", async () => {
+		const text = `Put ${OVEN} above ${MENU}.`;
+		const { row } = pictureStrip(text, [MENU, OVEN], { apiBaseUrl: null });
+		expect(row.querySelector("p")).toHaveTextContent("Put [Image 2] above [Image 1].");
+		await userEvent.click(screen.getByRole("button", { name: "Show the full message" }));
+		expect(row.querySelector("pre")).toHaveTextContent("Put [Image 2] above [Image 1].");
+	});
+
+	it("keeps the picture's name when it cannot be loaded", () => {
+		const { row } = pictureStrip(`The prices in ${MENU} are last year's.`, [MENU]);
+		fireEvent.error(row.querySelector("img")!);
+		expect(row.querySelector("img")).toBeNull();
+		expect(row.querySelector("p")).toHaveTextContent(/^The prices in\s*Image 1\s*are last year's\.$/);
 	});
 
 	it("draws a message that is only a picture", () => {
