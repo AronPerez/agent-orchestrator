@@ -120,8 +120,9 @@ Available harnesses: `claude-code`, `codex`, `aider`, `opencode`, `opencode-v2`,
 ## Who a worker reports to
 
 A worker reports to the session that started it. When your brief names another
-manager for it, pass `--manager <session-id>`: from its first turn the worker
-reports to that session, and the output ends with `reports to <session-id>`.
+manager for it, pass `--manager <session-id>` (`managerSessionId` on the
+`session_spawn` tool): from its first turn the worker reports to that session,
+and the output ends with `reports to <session-id>`.
 
 - The manager must be an open worker or orchestrator of the same project on the
   computer that starts the worker. Otherwise nothing is started, and the error
