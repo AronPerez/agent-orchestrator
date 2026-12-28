@@ -62,6 +62,7 @@ export function useFleetListEntries({ keys, viewKey, keyInNextRow, onPick, onRea
 		if (handled) event.preventDefault();
 	};
 	return (key: string) => ({
+		"data-fleet-session": key,
 		onClick: () => onPick(key),
 		onDoubleClick: () => onOpen(key),
 		onFocus: () => {

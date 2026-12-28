@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { installFakeAgent, installFakeBridge } from "./support/fake-bridge";
 import { installSessionGoals } from "./support/session-goals";
 
@@ -1298,7 +1298,8 @@ test.describe("Needs you while another machine's waiting worker cannot be read",
 	}
 });
 
-test("Fleet draws each session under its manager and says who gets a closed manager's reports @T0", async ({ page }, testInfo) => {
+/** One project with five teams side by side, one of them under a closed manager. */
+async function openTeams(page: Page, testInfo: TestInfo) {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
 	await installFakeAgent(page, { projectId: "store", projectName: "Storefront" });
@@ -1324,9 +1325,12 @@ test("Fleet draws each session under its manager and says who gets a closed mana
 		const controller = window.__aoFakeAgent!;
 		const { snapshot } = controller;
 		controller.snapshot = () => snapshot().map((project) => ({ ...(project as object), sessions: structuredClone(sessions) }));
-		Object.assign(window, { giveManager: (id: string, managerSessionId: string) => {
-			Object.assign(sessions.find((item) => item.id === id)!, { managerSessionId });
-			controller.emitCdc("session_updated", { sessionId: id });
+		Object.assign(window, { giveManager: (id: string, managerSessionId: string | null, tell: boolean) => {
+			const item = sessions.find((each) => each.id === id)!;
+			const previous = item.managerSessionId ?? null;
+			Object.assign(item, { managerSessionId: managerSessionId ?? undefined });
+			if (tell) controller.emitCdc("session_updated", { sessionId: id });
+			return previous;
 		} });
 	});
 	await page.goto("/#/fleet");
@@ -1341,6 +1345,20 @@ test("Fleet draws each session under its manager and says who gets a closed mana
 		}
 	};
 
+	const titles = () => tree.getByRole("treeitem").evaluateAll((cards) => cards.map((element) => element.getAttribute("title")));
+	const overlaps = () => tree.getByRole("treeitem").evaluateAll((cards) => {
+		const boxes = cards.map((element) => element.getBoundingClientRect());
+		return boxes.some((a, index) => boxes.slice(index + 1).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+	});
+	return { tree, card, panel, picture, titles, overlaps };
+}
+
+/** Changes a manager as the service stores it; the page hears of it when told to. */
+const giveManager = (page: Page, id: string, manager: string | null, tell: boolean) => page.evaluate(([id, manager, tell]) =>
+	(window as unknown as { giveManager: (id: string, manager: string | null, tell: boolean) => string | null }).giveManager(id, manager, tell), [id, manager, tell] as const);
+
+test("Fleet draws each session under its manager and says who gets a closed manager's reports @T0", async ({ page }, testInfo) => {
+	const { tree, card, panel, picture, titles, overlaps } = await openTeams(page, testInfo);
 	// The old orchestrator has left the map; the team it started stands under the current one.
 	await expect(card("Checkout release")).toHaveAttribute("aria-level", "4");
 	await expect(card("store-5")).toHaveCount(0);
@@ -1351,12 +1369,8 @@ test("Fleet draws each session under its manager and says who gets a closed mana
 	expect(await isWhole()).toBe(true);
 	await expect(card("Receipts team")).toHaveAccessibleName(/, Reports go to Orchestrator · store-26/);
 	await picture("closed-manager-map-1280");
-	const boxes = await tree.getByRole("treeitem").evaluateAll((cards) => cards.map((element) => {
-		const { left, right, top, bottom } = element.getBoundingClientRect();
-		return { left, right, top, bottom };
-	}));
-	expect(boxes).toHaveLength(18);
-	expect(boxes.some((a, index) => boxes.slice(index + 1).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom))).toBe(false);
+	await expect(tree.getByRole("treeitem")).toHaveCount(18);
+	expect(await overlaps()).toBe(false);
 
 	for (const [name, title, lines] of [
 		["old-orchestrator", "Checkout release", ["Reports to Orchestrator · store-26", "Spawned by Orchestrator · store-5 · Archived"]],
@@ -1377,7 +1391,93 @@ test("Fleet draws each session under its manager and says who gets a closed mana
 	}
 
 	// A manager changed elsewhere is drawn without a click, at the end of the new team.
-	await page.evaluate(() => (window as unknown as { giveManager: (id: string, manager: string) => void }).giveManager("search-0", "mobile"));
-	await expect.poll(() => tree.getByRole("treeitem").evaluateAll((cards) => cards.map((element) => element.getAttribute("title")).slice(-4)))
-		.toEqual(["Mobile team", "Fix the cart badge", "Load pictures sooner", "Rank exact matches"]);
+	await giveManager(page, "search-0", "mobile", true);
+	await expect.poll(async () => (await titles()).slice(-4)).toEqual(["Mobile team", "Fix the cart badge", "Load pictures sooner", "Rank exact matches"]);
+});
+
+test("Change manager moves a session, then a whole team, with the keyboard on the moved card @T0", async ({ page }, testInfo) => {
+	const asked: unknown[] = [];
+	await page.route("http://127.0.0.1:8080/api/v1/access/check", (route) => {
+		asked.push(route.request().postDataJSON());
+		return route.fulfill({ json: { allowed: true } });
+	});
+	await page.route("http://127.0.0.1:8080/api/v1/sessions/*/manager", async (route) => {
+		const { managerSessionId } = route.request().postDataJSON() as { managerSessionId: string | null };
+		const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
+		await route.fulfill({ json: { managerSessionId, previousManagerSessionId: await giveManager(page, id, managerSessionId, false) } });
+	});
+	const { tree, card, panel, picture, titles, overlaps } = await openTeams(page, testInfo);
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	const picker = page.getByRole("dialog", { name: "Change manager" });
+	const field = picker.getByRole("combobox", { name: "Search fleet" });
+	const before = ["Checkout release", "Confirm tax rounding", "Check payment retries", "Receipts team"];
+	const release = async () => {
+		const all = await titles();
+		return all.slice(all.indexOf("Checkout release"), all.indexOf("Checkout release") + 4);
+	};
+	const width = (value: number) => page.setViewportSize({ width: value, height: 800 });
+	const inView = async (title: string) => {
+		const [box, map] = [await card(title).boundingBox(), await tree.boundingBox()];
+		return box!.x >= map!.x && box!.y >= map!.y && box!.x + box!.width <= map!.x + map!.width && box!.y + box!.height <= map!.y + map!.height;
+	};
+	await expect(card("Confirm tax rounding")).toBeVisible();
+	await expect.poll(() => asked).toEqual([{ method: "PUT", path: "/api/v1/sessions/release/manager" }]);
+
+	// One session, by pointer.
+	for (const value of [700, 1280]) {
+		await width(value);
+		await card("Confirm tax rounding").click({ button: "right" });
+		await expect(menu.getByText("Confirm tax rounding")).toBeVisible();
+		await picture(`change-manager-menu-${value}`);
+		await menu.getByRole("menuitem", { name: "Change manager" }).click();
+		await expect(field).toBeFocused();
+		await expect(picker.getByRole("option", { selected: true })).toHaveText(/Checkout release.*Current/);
+		await picture(`change-manager-list-${value}`);
+		await page.keyboard.press("Escape");
+		await expect(picker).toHaveCount(0);
+		await expect(card("Confirm tax rounding")).toBeFocused();
+	}
+	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("Enter");
+	await expect(field).toBeFocused();
+	await page.keyboard.type("search team");
+	await page.keyboard.press("Enter");
+	await expect(picker).toHaveCount(0);
+	await expect(page.getByText("Moved to Search team")).toBeVisible();
+	await expect(card("Confirm tax rounding")).toBeFocused();
+	expect((await titles()).slice((await titles()).indexOf("Search team")).slice(0, 4)).toEqual(["Search team", "Rank exact matches", "Index new products", "Confirm tax rounding"]);
+	await expect(panel.getByText("Reports to Search team", { exact: true })).toBeVisible();
+	await expect(panel.getByText("Spawned by Checkout release", { exact: true })).toBeVisible();
+	await expect.poll(() => inView("Confirm tax rounding")).toBe(true);
+	expect(await overlaps()).toBe(false);
+	await picture("change-manager-moved-1280");
+	await width(700);
+	await picture("change-manager-moved-700");
+	await width(1280);
+	await page.getByRole("button", { name: "Undo" }).click();
+	await expect.poll(release).toEqual(before);
+	await expect(card("Confirm tax rounding")).toBeFocused();
+	await expect.poll(() => inView("Confirm tax rounding")).toBe(true);
+
+	// A whole team, from its details.
+	await card("Checkout release").click();
+	const button = panel.getByRole("button", { name: "Change manager" });
+	for (const value of [700, 1280]) {
+		await width(value);
+		await button.click();
+		await expect(picker.getByText("Checkout release · 2 sessions come along").first()).toBeVisible();
+		await picture(`change-manager-team-list-${value}`);
+		await page.keyboard.press("Escape");
+		await expect(button).toBeFocused();
+	}
+	await button.click();
+	await picker.getByRole("option", { name: /^Mobile team/ }).click();
+	await expect(page.getByText("Moved to Mobile team")).toBeVisible();
+	await expect(card("Checkout release")).toBeFocused();
+	expect((await titles()).slice(-6)).toEqual(["Mobile team", "Fix the cart badge", "Load pictures sooner", "Checkout release", "Confirm tax rounding", "Check payment retries"]);
+	await expect.poll(() => inView("Checkout release")).toBe(true);
+	expect(await overlaps()).toBe(false);
+	await picture("change-manager-team-moved-1280");
+	await width(700);
+	await picture("change-manager-team-moved-700");
 });

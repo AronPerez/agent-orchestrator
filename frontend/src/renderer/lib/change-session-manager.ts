@@ -1,0 +1,89 @@
+import { create } from "zustand";
+import {
+	remoteSessionsQueryKey,
+	remoteWorkspaceQueryKey,
+	workspaceQueryKey,
+	workspaceQueryKeyForHost,
+} from "../hooks/useWorkspaceQuery";
+import { appI18n } from "../i18n";
+import { useUiStore } from "../stores/ui-store";
+import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
+import { apiErrorCode } from "./api-client";
+import { clientForSessionHost } from "./host-clients";
+import { sessionUiKey } from "./hosts";
+import { queryClient } from "./query-client";
+
+const UNDO_MS = 8_000;
+
+type ManagedSession = Pick<WorkspaceSession, "id" | "hostId" | "managerSessionId">;
+/** Null: whoever started it. */
+type StoredManager = string | null;
+
+export type ManagerChange = { sessionId: string; hostId?: string; managerSessionId?: string };
+
+/** The last change this window made, Undo included, for a view that follows the session. */
+export const useManagerChange = create<{ change?: ManagerChange }>(() => ({}));
+
+/** Undefined: it did not change, as far as anyone can say. */
+async function send(session: ManagedSession, managerSessionId: StoredManager): Promise<{ stored: StoredManager; previous: StoredManager } | undefined> {
+	const params = { path: { sessionId: session.id } };
+	try {
+		const { data, error } = await clientForSessionHost(session.hostId).PUT("/api/v1/sessions/{sessionId}/manager", { params, body: { managerSessionId } });
+		if (data) return { stored: data.managerSessionId, previous: data.previousManagerSessionId };
+		if (apiErrorCode(error)) return undefined;
+	} catch {
+		// No answer came. The change may still have arrived.
+	}
+	try {
+		const { data } = await clientForSessionHost(session.hostId).GET("/api/v1/sessions/{sessionId}", { params });
+		const stored = data?.session.managerSessionId ?? null;
+		return data && stored === managerSessionId ? { stored, previous: session.managerSessionId ?? null } : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Draws the answer in every list. A read that began before it is dropped, so only a later one can say otherwise. */
+async function show({ id, hostId }: ManagedSession, managerSessionId?: string) {
+	const lists = hostId ? remoteWorkspaceQueryKey(hostId) : workspaceQueryKey;
+	const single = hostId ? remoteSessionsQueryKey(hostId) : ["session", id];
+	await Promise.all([lists, single].map((queryKey) => queryClient.cancelQueries({ queryKey, exact: true })));
+	const change = <Session extends { id: string }>(session: Session): Session => session.id === id ? { ...session, managerSessionId } : session;
+	queryClient.setQueryData<WorkspaceSummary[]>(lists, (workspaces) =>
+		workspaces?.map((workspace) => ({ ...workspace, sessions: workspace.sessions.map(change) })));
+	queryClient.setQueryData<{ id: string } | { id: string }[]>(single, (current) => Array.isArray(current) ? current.map(change) : current && change(current));
+	useManagerChange.setState({ change: { sessionId: id, hostId, managerSessionId } });
+}
+
+async function makeChange(session: ManagedSession, managerSessionId: StoredManager, name?: string) {
+	const { showGlobalToast } = useUiStore.getState();
+	const answer = await send(session, managerSessionId);
+	if (answer) {
+		const managed = { ...session, managerSessionId: answer.stored ?? undefined };
+		await show(session, managed.managerSessionId);
+		if (name !== undefined) {
+			showGlobalToast(appI18n.t("fleet.movedTo", { name }), undefined, {
+				durationMs: UNDO_MS,
+				// One for each session: an older Undo would take back a newer move.
+				dedupeKey: `session-manager:${sessionUiKey(session.id, session.hostId)}`,
+				action: { label: appI18n.t("fleet.undo"), run: () => void changeSessionManager(managed, { managerSessionId: answer.previous }) },
+			});
+		}
+	} else showGlobalToast(appI18n.t("fleet.changeManagerFailed"), undefined, "error");
+	void queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost(session.hostId) });
+}
+
+const pending = new Map<string, Promise<void>>();
+
+/**
+ * Gives a session to another manager, and says so with Undo when `name` is given. It belongs to
+ * the window, not to the page it was asked on. Changes of one session go out one after the other.
+ */
+export function changeSessionManager(session: ManagedSession, { managerSessionId, name }: { managerSessionId: StoredManager; name?: string }): Promise<void> {
+	const key = sessionUiKey(session.id, session.hostId);
+	const change = (pending.get(key) ?? Promise.resolve()).then(() => makeChange(session, managerSessionId, name));
+	pending.set(key, change);
+	return change.finally(() => {
+		if (pending.get(key) === change) pending.delete(key);
+	});
+}
