@@ -1,4 +1,4 @@
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from "react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
 import type { FleetCanvasHandle } from "../components/FleetCanvas";
 
 export type FleetListEvents = {
@@ -11,13 +11,15 @@ export type FleetListEvents = {
 type Entries = ReadonlyMap<string, HTMLElement>;
 
 /** What Fleet's lists share: one tab stop, arrow keys between entries, and the handle the map has too. */
-export function useFleetListEntries({ keys, viewKey, keyInNextRow, onPick, onReach, onOpen, onDetach, ref }: FleetListEvents & {
+export function useFleetListEntries({ keys, viewKey, keyInNextRow, onHold, onPick, onReach, onOpen, onDetach, ref }: FleetListEvents & {
 	/** Every entry, in the order it is drawn. */
 	keys: readonly string[];
 	/** Changes when the person changes which sessions are listed. */
 	viewKey: string;
 	/** For entries side by side: the one Up or Down goes to. Without it they follow one another. */
 	keyInNextRow?: (entries: Entries, key: string, direction: 1 | -1) => string | undefined;
+	/** An entry is about to be picked, or put back by closing the details: either may redraw the list at another width. */
+	onHold?: (entry: HTMLElement) => void;
 	ref?: Ref<FleetCanvasHandle>;
 }) {
 	const [focusedKey, setFocusedKey] = useState<string>();
@@ -28,8 +30,10 @@ export function useFleetListEntries({ keys, viewKey, keyInNextRow, onPick, onRea
 		reached.current = false;
 	}, [viewKey]);
 	const tabStopKey = focusedKey !== undefined && keys.includes(focusedKey) ? focusedKey : keys[0];
-	const focusCard = (key?: string) => {
-		if (key) entries.current.get(key)?.focus();
+	const focusCard = (key?: string, closing = false) => {
+		const entry = key ? entries.current.get(key) : undefined;
+		entry?.focus();
+		if (entry && closing) onHold?.(entry);
 	};
 	const focusTabStop = (kept: readonly string[] = []) => {
 		const key = reached.current ? undefined : kept.find((candidate) => entries.current.has(candidate));
@@ -63,8 +67,10 @@ export function useFleetListEntries({ keys, viewKey, keyInNextRow, onPick, onRea
 	};
 	return (key: string) => ({
 		"data-fleet-session": key,
-		onClick: () => onPick(key),
-		onDoubleClick: () => onOpen(key),
+		onClick: (event: MouseEvent<HTMLElement>) => {
+			onHold?.(event.currentTarget);
+			onPick(key);
+		},
 		onFocus: () => {
 			setFocusedKey(key);
 			reached.current = true;

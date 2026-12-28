@@ -687,17 +687,15 @@ test("only Search fleet shows an icon in the map's menu, and other menus stay wo
 	await expect(shownIcons(project)).toHaveCount(0);
 });
 
+const fiveTeams = ([["Delta", 8], ["Echo", 4], ["Foxtrot", 2], ["Golf", 1], ["Hotel", 3]] as const).flatMap(([name, count]) => [
+	{ id: name, title: `${name} team`, parentSessionId: "five-orchestrator" },
+	...Array.from({ length: count }, (_, index) => ({ id: `${name}-${index}`, title: `${name} worker ${index + 1}`, parentSessionId: name, status: "idle" as const, activity: "idle" as const })),
+]);
+
 for (const width of [1280, 700]) test(`closing the details cuts no card beside an empty side at ${width} @T0`, async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: "reduce" });
-	const teams = [["Delta", 8], ["Echo", 4], ["Foxtrot", 2], ["Golf", 1], ["Hotel", 3]] as const;
-	await installFakeAgent(page, {
-		projectId: "five",
-		workers: teams.flatMap(([name, count]) => [
-			{ id: name, title: `${name} team`, parentSessionId: "five-orchestrator" },
-			...Array.from({ length: count }, (_, index) => ({ id: `${name}-${index}`, title: `${name} worker ${index + 1}`, parentSessionId: name, status: "idle" as const, activity: "idle" as const })),
-		]),
-	});
+	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
 	await page.goto("/#/fleet");
 	const tree = page.getByRole("tree", { name: "Session hierarchy" });
 	const details = page.getByRole("complementary", { name: "Session details" });
@@ -719,6 +717,111 @@ for (const width of [1280, 700]) test(`closing the details cuts no card beside a
 		return (left < -1 && right > 24) || (right < -1 && left > 24);
 	}).toBe(false);
 	await expect(tree.getByRole("treeitem", { name: /^Echo worker 2/ })).toBeInViewport({ ratio: 0.99 });
+});
+
+test("closing the details leaves a map the person moved where it is, unless it hides the picked card @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const card = tree.getByRole("treeitem", { name: /^Echo worker 4/ });
+	const details = page.getByRole("complementary", { name: "Session details" });
+	const place = async () => (await card.boundingBox())!;
+	const settled = async () => {
+		let last = await place();
+		await expect.poll(async () => {
+			const before = last;
+			await page.waitForTimeout(150);
+			last = await place();
+			return Math.abs(last.x - before.x) + Math.abs(last.y - before.y);
+		}).toBeLessThan(0.1);
+		return last;
+	};
+	const drag = async (right: number) => {
+		const map = (await tree.boundingBox())!;
+		await page.mouse.move(map.x + 12, map.y + 200);
+		await page.mouse.down();
+		await page.mouse.move(map.x + 12 + right, map.y + 200, { steps: 4 });
+		await page.mouse.up();
+	};
+	const zoomIn = () => page.getByRole("button", { name: "Zoom in" }).click();
+	const close = details.getByRole("button", { name: "Close details" }).first();
+	const withButton = () => close.click();
+	const withEscape = async () => {
+		await close.focus();
+		await page.keyboard.press("Escape");
+	};
+	const opened = async (move: () => Promise<void>) => {
+		await page.goto("about:blank");
+		await page.goto("/#/fleet");
+		await card.click();
+		await expect(details).toBeVisible();
+		await settled();
+		await move();
+		return settled();
+	};
+	for (const [name, move] of [["right 90", () => drag(90)], ["right 200", () => drag(200)], ["zoomed in", zoomIn]] as const) {
+		for (const [by, closeDetails] of [["button", withButton], ["Escape", withEscape]] as const) await test.step(`${name}, closed with ${by}`, async () => {
+			const before = await opened(move);
+			await closeDetails();
+			await expect(details).toHaveCount(0);
+			await expect(card).toBeFocused();
+			const after = await settled();
+			for (const side of ["x", "y", "width"] as const) expect(Math.abs(after[side] - before[side]), side).toBeLessThan(1);
+		});
+	}
+
+	// Out of view with the whole width too: the card comes back, just past the edge it left.
+	const before = await opened(() => drag(700));
+	const map = async () => (await tree.boundingBox())!;
+	await withButton();
+	await expect(details).toHaveCount(0);
+	const after = await settled();
+	const edge = (await map()).x + (await map()).width;
+	expect(before.x + before.width).toBeGreaterThan(edge);
+	expect(edge - after.x - after.width).toBeGreaterThanOrEqual(0);
+	expect(edge - after.x - after.width).toBeLessThan(30);
+	expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+});
+
+test("the map goes straight to its place when the details close @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	// Drawn a little below full size, which the room beside the details would not be.
+	await installFakeAgent(page, {
+		workers: ["Delta", "Echo", "Foxtrot", "Golf"].flatMap((name) => [
+			{ id: name, title: `${name} team` },
+			...[1, 2].map((index) => ({ id: `${name}-${index}`, title: `${name} worker ${index}`, parentSessionId: name })),
+		]),
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const details = page.getByRole("complementary", { name: "Session details" });
+	const zoom = () => tree.getAttribute("data-zoom");
+	await expect.poll(zoom).not.toBe("1.000");
+	const whole = await zoom();
+	for (const name of [/^Delta worker 1/, /^Golf worker 2/]) {
+		await tree.getByRole("treeitem", { name }).click();
+		await expect(details).toBeVisible();
+		await expect.poll(() => tree.evaluate((map) => map.clientWidth)).toBeLessThan(700);
+		const steps = await tree.evaluateHandle((map: HTMLElement) => {
+			const seen: string[] = [];
+			const note = () => {
+				const now = ["--fleet-pan-x", "--fleet-pan-y", "--fleet-zoom"].map((name) => map.style.getPropertyValue(name)).join(" ");
+				if (now !== seen.at(-1)) seen.push(now);
+			};
+			new MutationObserver(note).observe(map, { attributeFilter: ["style"] });
+			note();
+			return seen;
+		});
+		await details.getByRole("button", { name: "Close details" }).first().click();
+		await expect(details).toHaveCount(0);
+		await expect.poll(() => tree.evaluate((map) => map.clientWidth)).toBeGreaterThan(1000);
+		await page.waitForTimeout(300);
+		// Where it was beside the details, and where it is now.
+		expect((await steps.jsonValue()).length, String(name)).toBeLessThanOrEqual(2);
+		expect(await zoom()).toBe(whole);
+	}
 });
 
 test("a long manager's name on a By status card gives way to the status after it @T0", async ({ page }) => {
@@ -769,6 +872,156 @@ test("a long manager's name on a By status card gives way to the status after it
 	expect(shed.lines.length).toBeGreaterThan(1);
 	expect(shed.lines.filter((line) => line.trimStart().startsWith("·"))).toEqual([]);
 	expect(shed).toMatchObject({ cut: true, past: 0 });
+});
+
+const listedBy = async (page: Page, view: RegExp) => {
+	// A fresh load: coming back from a session keeps the view it was opened from.
+	await page.goto("about:blank");
+	await page.goto("/#/projects/five");
+	await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	await expect(tree.getByRole("treeitem").first()).toBeVisible();
+	await tree.click({ button: "right", position: { x: 4, y: 4 } });
+	await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Group sessions/ }).click();
+	await page.getByRole("menuitemradio", { name: view }).click();
+	await expect(page.getByRole("menu")).toHaveCount(0);
+	return page.getByRole("region", { name: "Session fleet" }).getByRole("listitem").getByRole("button");
+};
+/** Two clicks at one point of the window, with what the second one finds there. */
+const doubleClickAt = async (page: Page, x: number, y: number) => {
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.mouse.up();
+	await expect(page.getByRole("complementary", { name: "Session details" })).toBeVisible();
+	const under = await page.evaluate(([left, top]) => document.elementFromPoint(left!, top!)?.closest("button, [role=treeitem], aside")?.textContent ?? "", [x, y]);
+	await page.mouse.down({ clickCount: 2 });
+	await page.mouse.up({ clickCount: 2 });
+	return under;
+};
+
+for (const width of [1280, 1440, 700, 390]) test(`a double-click opens the session of its first click at ${width} @T0`, async ({ page }) => {
+	// Four full page loads.
+	test.slow();
+	await page.setViewportSize({ width, height: 800 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
+	const sessions = [{ title: "Delta team", id: "Delta" }, { title: "Foxtrot team", id: "Foxtrot" }, { title: "Golf team", id: "Golf" }, { title: "Hotel worker 3", id: "Hotel-2" }];
+	const found: string[] = [];
+	for (const { title, id } of sessions) {
+		const card = (await listedBy(page, /^By status/)).filter({ hasText: new RegExp(`^${title}`) });
+		await card.scrollIntoViewIfNeeded();
+		const box = (await card.boundingBox())!;
+		found.push(await doubleClickAt(page, box.x + 60, box.y + box.height / 2));
+		await expect(page).toHaveURL(new RegExp(`/${id}$`));
+	}
+	// The point of the test: the first click put something else under the pointer.
+	expect(found.filter((under, index) => !under.startsWith(sessions[index]!.title)).length).toBeGreaterThan(1);
+});
+
+test("a double-click opens the session of its first click on the map and over a details button @T0", async ({ page }) => {
+	test.slow();
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	// At the right edge the map goes aside for the details; at 700 they cover it.
+	for (const { width, title, id } of [{ width: 1280, title: "Golf worker 1", id: "Golf-0" }, { width: 700, title: "Golf team", id: "Golf" }]) {
+		await page.setViewportSize({ width, height: 800 });
+		await page.goto("about:blank");
+		await page.goto("/#/projects/five");
+		await page.getByRole("button", { name: "Fleet", exact: true }).click();
+		const card = tree.getByRole("treeitem", { name: new RegExp(`^${title}`) });
+		await expect(card).toBeVisible();
+		// The map draws once at its origin before it frames the cards.
+		await expect.poll(() => panOf(tree)).not.toEqual({ x: "0px", y: "0px" });
+		const box = (await card.boundingBox())!;
+		expect(await doubleClickAt(page, box.x + 60, box.y + box.height / 2)).not.toMatch(new RegExp(`^${title}`));
+		await expect(page).toHaveURL(new RegExp(`/${id}$`));
+	}
+
+	const cards = await listedBy(page, /^By status/);
+	const details = page.getByRole("complementary", { name: "Session details" });
+	const managers = cards.filter({ hasText: /^\w+ team/ });
+	await managers.first().click();
+	const button = (await details.getByRole("button", { name: "Focus team" }).boundingBox())!;
+	await page.keyboard.press("Escape");
+	await expect(details).toHaveCount(0);
+	// A manager's card that the button will cover, and a point both share.
+	const shared = (await managers.evaluateAll((all) => all.map((element) => ({ title: element.querySelector(".font-medium")!.textContent!, box: element.getBoundingClientRect() }))))
+		.map(({ title, box: { left, right, top, bottom } }) => {
+			const [from, to] = [Math.max(left, button.x), Math.min(right, button.x + button.width)];
+			const [above, below] = [Math.max(top, button.y), Math.min(bottom, button.y + button.height)];
+			return { title, room: Math.min(to - from, below - above), x: (from + to) / 2, y: (above + below) / 2 };
+		})
+		.sort((a, b) => b.room - a.room)[0]!;
+	expect(shared.room).toBeGreaterThan(4);
+	const { id } = fiveTeams.find(({ title }) => title === shared.title)!;
+	expect(await doubleClickAt(page, shared.x, shared.y)).toBe("Focus team");
+	await expect(page).toHaveURL(new RegExp(`/${id}$`));
+});
+
+test("a double-click on a Team list row opens it where the details cover the list @T0", async ({ page }) => {
+	// Six full page loads.
+	test.slow();
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
+	// At 960 the sidebar leaves Fleet less than it needs for both.
+	for (const width of [390, 700, 960]) for (const { title, id } of [{ title: "Delta worker 1", id: "Delta-0" }, { title: "Echo worker 3", id: "Echo-2" }]) {
+		await page.setViewportSize({ width, height: 800 });
+		const row = (await listedBy(page, /^Team list/)).filter({ hasText: new RegExp(`^${title}`) });
+		await row.scrollIntoViewIfNeeded();
+		const box = (await row.boundingBox())!;
+		expect(await doubleClickAt(page, box.x + 60, box.y + box.height / 2)).not.toMatch(new RegExp(`^${title}`));
+		await expect(page).toHaveURL(new RegExp(`/${id}$`));
+	}
+});
+
+test("a picked By status card keeps its height while the details take and give back their room @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
+	const cards = await listedBy(page, /^By status/);
+	const details = page.getByRole("complementary", { name: "Session details" });
+	const look = (card: Locator) => card.evaluate((element) => {
+		const list = element.closest("ul")!;
+		let window = list.parentElement!;
+		while (getComputedStyle(window).overflowY !== "auto") window = window.parentElement!;
+		const [cardBox, windowBox] = [element.getBoundingClientRect(), window.getBoundingClientRect()];
+		return {
+			top: cardBox.top,
+			columns: getComputedStyle(list).gridTemplateColumns.split(" ").length,
+			whole: cardBox.top >= windowBox.top - 0.5 && cardBox.bottom <= windowBox.bottom + 0.5,
+			atAnEnd: window.scrollTop < 1 || window.scrollTop + window.clientHeight > window.scrollHeight - 1,
+		};
+	});
+	const expectHeld = (before: Awaited<ReturnType<typeof look>>, after: Awaited<ReturnType<typeof look>>) => {
+		expect(after.columns).not.toBe(before.columns);
+		expect(after.whole).toBe(true);
+		if (!after.atAnEnd) expect(Math.abs(after.top - before.top)).toBeLessThan(1);
+		return Math.abs(after.top - before.top) < 1;
+	};
+	const kept: boolean[] = [];
+	for (const [title, by, close] of [
+		["Foxtrot team", "click", "button"],
+		["Golf team", "Space", "Escape"],
+		["Delta worker 3", "click", "card"],
+		["Echo worker 1", "click", "button"],
+		["Echo worker 2", "Space", "Escape"],
+		["Hotel worker 3", "click", "button"],
+	] as const) {
+		const card = cards.filter({ hasText: new RegExp(`^${title}`) });
+		const resting = await look(card);
+		if (by === "click") await card.click();
+		else await card.press("Space");
+		await expect(details).toBeVisible();
+		const beside = await look(card);
+		kept.push(expectHeld(resting, beside));
+		if (close === "button") await details.getByRole("button", { name: "Close details" }).click();
+		else if (close === "Escape") await page.keyboard.press("Escape");
+		else await card.click();
+		await expect(details).toHaveCount(0);
+		expectHeld(beside, await look(card));
+	}
+	expect(kept.filter(Boolean).length).toBeGreaterThan(2);
 });
 
 test("closing the menu or search keeps the status list in place, or on the worker once search redraws it @T0", async ({ page }) => {
