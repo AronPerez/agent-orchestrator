@@ -72,8 +72,11 @@ export type FleetHeldStacks = ReadonlyMap<string, HeldTeam>;
 type HeldTeam = {
 	/** Cards and stacks, as they were first drawn. */
 	order: readonly string[];
-	/** The one stack each session may be in. None for a card that stood loose when its state changed: it stays loose. */
-	homes: ReadonlyMap<string, string | undefined>;
+	/**
+	 * The stacks each session has belonged to, in the order they joined; the last is the one it may be in now.
+	 * None for a card that stood loose when its state changed: it stays loose.
+	 */
+	homes: ReadonlyMap<string, readonly string[]>;
 };
 
 type FleetCanvasRoute = Pick<FleetCanvasConnector, "path" | "tip" | "heading">;
@@ -239,7 +242,7 @@ function holdOrder(parent: LayoutNode, units: ReadonlyMap<string, LayoutNode>, {
 			return order.includes(stackKey) ? [] : [stackKey];
 		}
 		if (!isFleetStackKey(key) || units.has(key)) return [key];
-		const spread = parent.children.filter((candidate) => homes.get(candidate.key) === key && ownStackKey(parent, candidate) === key);
+		const spread = parent.children.filter((candidate) => homes.get(candidate.key)?.at(-1) === key && ownStackKey(parent, candidate) === key);
 		return spread.length ? spread.map((candidate) => candidate.key) : [key];
 	});
 	return [...new Set([...placed, ...units.keys()])];
@@ -250,29 +253,53 @@ const sameTeam = (one: HeldTeam, other: HeldTeam) =>
 
 const NO_TEAM: HeldTeam = { order: [], homes: new Map() };
 
-/** Which stack each session under a card may be in, and the sessions of each stack that is drawn. */
-function sortIntoStacks(parent: LayoutNode, held: HeldTeam) {
+/**
+ * Which stack each session under a card may be in, and the sessions of each stack that is drawn. A card in view is never
+ * taken into another stack; a session inside a closed one is not in view, so it goes to the stack of its new state.
+ */
+function sortIntoStacks(parent: LayoutNode, held: HeldTeam, openStacks: ReadonlySet<string>) {
+	const childrenByKey = new Map(parent.children.map((child) => [child.key, child]));
+	const drawnStacks = new Set<string>();
+	for (const key of childrenByKey.keys()) {
+		const home = held.homes.get(key)?.at(-1);
+		if (home && held.order.includes(home) && !held.order.includes(key)) drawnStacks.add(home);
+	}
 	const homes = new Map(held.homes);
-	const membersByStack = new Map<string, LayoutNode[]>();
-	// A session that left for another state still counts, or one leaving a stack of five would spread the other four.
-	const awayByStack = new Map<string, number>();
 	for (const child of parent.children) {
 		const stackKey = ownStackKey(parent, child);
-		if (!homes.has(child.key)) homes.set(child.key, stackKey);
-		const home = homes.get(child.key);
-		if (!home || child.placed) continue;
-		if (home === stackKey) membersByStack.set(home, [...(membersByStack.get(home) ?? []), child]);
-		else if (held.order.includes(home)) awayByStack.set(home, (awayByStack.get(home) ?? 0) + 1);
+		const stacks = homes.get(child.key);
+		if (!stacks) {
+			homes.set(child.key, stackKey ? [stackKey] : []);
+			continue;
+		}
+		const home = stacks.at(-1);
+		const isInClosedStack = home !== undefined && drawnStacks.has(home) && !openStacks.has(home) && !held.order.includes(child.key);
+		if (!isInClosedStack || !stackKey || stackKey === home || !drawnStacks.has(stackKey)) continue;
+		// Set anew, so that it comes last in the other stack's tray.
+		homes.delete(child.key);
+		homes.set(child.key, [...stacks.filter((left) => left !== stackKey), stackKey]);
+	}
+	const membersByStack = new Map<string, LayoutNode[]>();
+	// A stack someone left stays drawn below five, or the first to leave would spread the others.
+	const leftStacks = new Set<string>();
+	for (const [key, stacks] of homes) {
+		const child = childrenByKey.get(key);
+		if (!child || child.placed) continue;
+		const home = stacks.at(-1);
+		const isMember = home !== undefined && home === ownStackKey(parent, child);
+		if (isMember) membersByStack.set(home, [...(membersByStack.get(home) ?? []), child]);
+		const left = isMember ? stacks.slice(0, -1) : stacks;
+		left.filter((stackKey) => held.order.includes(stackKey)).forEach((stackKey) => leftStacks.add(stackKey));
 	}
 	for (const [stackKey, members] of membersByStack) {
-		if (members.length + (awayByStack.get(stackKey) ?? 0) < FLEET_PILE_FROM) membersByStack.delete(stackKey);
+		if (members.length < FLEET_PILE_FROM && !leftStacks.has(stackKey)) membersByStack.delete(stackKey);
 	}
 	return { homes, membersByStack };
 }
 
 /** Draws the stacks under a card, and returns what to hold for the next layout. */
 function pileChildren(axes: Axes, parent: LayoutNode, openStacks: ReadonlySet<string>, held: HeldTeam): HeldTeam {
-	const { homes, membersByStack } = sortIntoStacks(parent, held);
+	const { homes, membersByStack } = sortIntoStacks(parent, held, openStacks);
 	const units = new Map<string, LayoutNode>();
 	for (const child of parent.children) {
 		const stackKey = ownStackKey(parent, child) ?? "";
@@ -282,8 +309,8 @@ function pileChildren(axes: Axes, parent: LayoutNode, openStacks: ReadonlySet<st
 	}
 	const order = holdOrder(parent, units, { order: held.order, homes });
 	for (const child of parent.children) {
-		const home = homes.get(child.key);
-		if (home && home !== ownStackKey(parent, child) && !order.includes(home)) homes.set(child.key, undefined);
+		const home = homes.get(child.key)?.at(-1);
+		if (home && home !== ownStackKey(parent, child) && !order.includes(home)) homes.set(child.key, []);
 	}
 	const isUnread = parent.children.some((child) => child.unread);
 	parent.children = order.flatMap((key) => units.get(key) ?? []);

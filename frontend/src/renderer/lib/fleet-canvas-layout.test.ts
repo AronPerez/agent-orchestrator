@@ -224,18 +224,104 @@ describe("layoutFleetCanvas", () => {
 			expect(draw(all("working"))).toEqual([stackKey, "apart"]);
 		});
 
-		it("keeps two stacks of five while a session goes from one's state to the other's", () => {
-			const draw = watch();
+		describe("with a stack for each of two states", () => {
+			const idleKey = fleetStackKey("root", "idle");
 			const idle = { pileState: "idle" };
-			const both = (changed: Partial<FleetCanvasItem>) => [
-				item("w1", "root", changed),
-				...children("root", "w", 5, working).slice(1),
+			const states: Record<string, Partial<FleetCanvasItem>> = { working, idle, done: { pileState: "done" }, asking: {} };
+			/** Five working, `apart` on its own, and five idle, apart from the sessions given another state. */
+			const crew = (changed: Record<string, string> = {}) => [
+				...children("root", "w", 5, working),
+				item("apart", "root"),
 				...children("root", "i", 5, idle),
-			];
-			const stacks = [stackKey, fleetStackKey("root", "idle")];
-			expect(draw(both(working))).toEqual(stacks);
-			expect(draw(both(idle))).toEqual([...stacks, "w1"]);
-			expect(draw(both(working))).toEqual(stacks);
+			].map((each) => ({ ...each, ...(changed[each.key] ? { pileState: undefined, ...states[changed[each.key]!] } : {}) }));
+			const stacks = [stackKey, "apart", idleKey];
+			const watchBoxes = () => {
+				let heldStacks: FleetHeldStacks | undefined;
+				return (changed?: Record<string, string>, open: string[] = []) => {
+					const layout = layoutFleetCanvas([item("root"), ...crew(changed)], { heldStacks, openStacks: new Set(open) });
+					heldStacks = layout.heldStacks;
+					expect(layoutFleetCanvas([item("root"), ...crew(changed)], { heldStacks, openStacks: new Set(open) }).heldStacks, "settles at once").toBe(heldStacks);
+					const members = (key: string) => layout.boxes.find((box) => box.key === key)?.pile?.memberKeys;
+					return {
+						keys: keys(layout).slice(1),
+						places: layout.boxes.map(({ key, x, y }) => ({ key, x, y })),
+						counts: [members(stackKey)?.length, members(idleKey)?.length],
+						members,
+					};
+				};
+			};
+
+			it("changes only the counts when a session goes from one closed stack to the other, and back", () => {
+				const draw = watchBoxes();
+				const opened = draw();
+				expect(opened).toMatchObject({ keys: stacks, counts: [5, 5] });
+				const changed = draw({ w1: "idle" });
+				expect(changed.counts).toEqual([4, 6]);
+				expect(changed.places).toEqual(opened.places);
+				const back = draw();
+				expect(back.counts).toEqual([5, 5]);
+				expect(back.places).toEqual(opened.places);
+				expect(draw({ i1: "working" }).counts).toEqual([6, 4]);
+			});
+
+			it("belongs to the new stack from then on", () => {
+				const draw = watchBoxes();
+				draw();
+				draw({ w1: "idle" });
+				expect(draw({ w1: "asking" })).toMatchObject({ keys: [...stacks, "w1"], counts: [4, 5] });
+				// Its card is in view now, so it goes back to the stack it left, not to the first one.
+				expect(draw({ w1: "working" })).toMatchObject({ keys: [...stacks, "w1"], counts: [4, 5] });
+				expect(draw({ w1: "idle" })).toMatchObject({ keys: stacks, counts: [4, 6] });
+			});
+
+			it("keeps a session in view when it leaves an open stack, whatever the other stack, and takes it back", () => {
+				const draw = watchBoxes();
+				const trays = (first: number) => [stackKey, ...["w1", "w2", "w3", "w4", "w5"].slice(first), "apart", idleKey];
+				expect(draw({}, [stackKey]).keys.toSorted()).toEqual(trays(0).toSorted());
+				const left = draw({ w1: "idle" }, [stackKey]);
+				expect(left.counts).toEqual([4, 5]);
+				expect(left.keys.toSorted()).toEqual([...trays(1), "w1"].toSorted());
+				expect(draw({ w1: "idle" })).toMatchObject({ keys: [...stacks, "w1"], counts: [4, 5] });
+				expect(draw()).toMatchObject({ keys: stacks, counts: [5, 5] });
+			});
+
+			it("puts one that joins an open stack last in its tray", () => {
+				const draw = watchBoxes();
+				draw({}, [idleKey]);
+				expect(draw({ w1: "idle" }, [idleKey]).members(idleKey)).toEqual(["i1", "i2", "i3", "i4", "i5", "w1"]);
+				expect(draw({ w1: "idle", w3: "idle" }, [idleKey]).members(idleKey)).toEqual(["i1", "i2", "i3", "i4", "i5", "w1", "w3"]);
+				expect(draw({ w1: "idle", w2: "idle", w3: "idle" }, [idleKey]).members(idleKey)).toEqual(["i1", "i2", "i3", "i4", "i5", "w1", "w3", "w2"]);
+			});
+
+			it("stands below five until the last one has left, one by one", () => {
+				const draw = watchBoxes();
+				draw();
+				const changed: Record<string, string> = {};
+				for (const [index, key] of ["w1", "w2", "w3", "w4"].entries()) {
+					changed[key] = "idle";
+					expect(draw(changed)).toMatchObject({ keys: stacks, counts: [4 - index, 6 + index] });
+				}
+				expect(draw({ ...changed, w5: "idle" })).toMatchObject({ keys: ["apart", idleKey], counts: [undefined, 10] });
+				// The stack is gone, so what works again has none to go to.
+				expect(draw({ ...changed, w5: "idle", i1: "working" })).toMatchObject({ keys: ["apart", idleKey, "i1"], counts: [undefined, 9] });
+			});
+
+			it("puts one that needs the person, or whose state has no stack, at the end", () => {
+				const draw = watchBoxes();
+				const opened = draw();
+				const changed = draw({ w1: "asking", i1: "done" });
+				expect(changed).toMatchObject({ keys: [...stacks, "w1", "i1"], counts: [4, 4] });
+				expect(changed.places.slice(0, opened.places.length).map(({ y }) => y)).toEqual(opened.places.map(({ y }) => y));
+				// Both are in view, so neither goes into the other's stack.
+				expect(draw({ w1: "idle", i1: "working" })).toMatchObject({ keys: [...stacks, "w1", "i1"], counts: [4, 4] });
+				expect(draw()).toMatchObject({ keys: stacks, counts: [5, 5] });
+			});
+
+			it("stays below five after one that left it for the other stack, also when another ends", () => {
+				const draw = watch();
+				draw(crew());
+				expect(draw(crew({ w1: "idle" }).filter(({ key }) => key !== "w2"))).toEqual(stacks);
+			});
 		});
 
 		it("holds nothing for a machine that has not answered", () => {
