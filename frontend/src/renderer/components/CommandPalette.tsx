@@ -837,12 +837,18 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 	}, [sessionSearchHits, query, sessionSearchSettled, sessionRowsStale, t, workspaces, remoteWorkspaceQuery.data]);
 
 	const { rows: swarmItems, searchAll: searchAllSwarms } = useSwarmPaletteItems({ enabled: isOpen && view.mode === "root", query });
-	// Back from a swarm's page, the search opens with the words that found it.
+	// Back from a swarm's page, the search opens with the words that found it. It
+	// is up before the page under it, whose message box then takes the caret; that
+	// is not the person leaving Search.
 	const seededQuery = useSwarmListStore((state) => state.paletteQuery);
+	const reopenedRef = useRef(false);
 	useEffect(() => {
-		if (!isOpen || seededQuery === undefined) return;
-		setQuery(seededQuery);
-		useSwarmListStore.setState({ paletteQuery: undefined });
+		if (!isOpen) reopenedRef.current = false;
+		else if (seededQuery !== undefined) {
+			reopenedRef.current = true;
+			setQuery(seededQuery);
+			useSwarmListStore.setState({ paletteQuery: undefined });
+		}
 	}, [isOpen, seededQuery]);
 
 	const groups = useMemo(() => {
@@ -1528,6 +1534,12 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 				onOpenChange={(open) => (open ? setOpen(true) : requestDismiss("close"))}
 					contentProps={{
 						onAnimationEnd: handlePaletteAnimationEnd,
+					onFocusOutside: (event) => {
+						if (!reopenedRef.current) return;
+						event.preventDefault();
+						// It gets the caret once Search closes.
+						returnFocusRef.current = event.target as Element;
+					},
 					onEscapeKeyDown: (event) => {
 						event.preventDefault();
 						if (event.isComposing) return;
