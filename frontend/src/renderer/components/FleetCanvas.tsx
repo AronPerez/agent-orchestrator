@@ -222,41 +222,48 @@ export function FleetCanvas({
 		view.current = "free";
 		framedKey.current = undefined;
 	};
-	/** How far the view would have to move to show a card. */
-	const offViewOf = (key: string) => {
+	/** How far the view would have to move to show a card with this much free space around it. */
+	const offViewOf = (key: string, free: Point = margin) => {
 		const surface = surfaceRef.current;
 		const box = boxesByKey.get(key);
 		if (!surface || !box || !size.width || !size.height) return;
 		const current = zoomTransform(surface);
 		const left = current.x + (box.x + shift.x) * current.k;
 		const top = current.y + (box.y + shift.y) * current.k;
-		const dx = shiftIntoView(left, left + box.width * current.k, margin.x, size.width - margin.x);
-		const dy = shiftIntoView(top, top + box.height * current.k, margin.y, size.height - CONTROLS_CLEARANCE);
+		const dx = shiftIntoView(left, left + box.width * current.k, free.x, size.width - free.x);
+		const dy = shiftIntoView(top, top + box.height * current.k, free.y, size.height - CONTROLS_CLEARANCE);
 		return { current, dx, dy };
 	};
+	/** Whole on the map, even with less than the usual free space. A tight fit ends exactly on an edge, so rounding does not count. */
 	const isInView = (key: string) => {
-		const off = offViewOf(key);
-		return off !== undefined && !off.dx && !off.dy;
+		const off = offViewOf(key, { x: 0, y: 0 });
+		return off !== undefined && Math.abs(off.dx) < 1 && Math.abs(off.dy) < 1;
 	};
-	/** Where to draw a map once a card opened or closed. In each direction all of it shows if it fits, or else the cards that did, and always that card. */
+	/**
+	 * Where to draw a map once a card opened or closed. In each direction all of it shows if it fits, or else the cards
+	 * that did, with less free space if they need it. Cards that need more than the room fill it, so none is cut off
+	 * beside an empty side. The card itself always shows.
+	 */
 	const keepInView = (from: Point, toggled: FleetCanvasBox, inView: ReadonlySet<string>): Point => {
 		const surface = surfaceRef.current;
 		if (!surface || !size.width || !size.height) return from;
 		const current = zoomTransform(surface);
 		const whole = { x: 0, y: 0, ...layout.origin, width: layout.width, height: layout.height };
 		const kept = layout.boxes.filter((box) => inView.has(box.key));
-		const along = (axis: "x" | "y", side: "width" | "height", limit: number) => {
-			const fits = (length: number) => length * current.k <= limit - margin[axis];
-			const showing = (at: number, areas: readonly Pick<FleetCanvasBox, "x" | "y" | "width" | "height">[]) => {
-				const start = Math.min(...areas.map((area) => area[axis]));
-				const end = Math.max(...areas.map((area) => area[axis] + area[side]));
-				if (!areas.length || !fits(end - start)) return at;
-				const drawnAt = (edge: number) => current[axis] + (at + edge) * current.k;
-				return at + shiftIntoView(drawnAt(start), drawnAt(end), margin[axis], limit) / current.k;
-			};
-			return showing(showing(from[axis], fits(whole[side]) ? [whole] : kept), [toggled]);
+		// The room ends above the controls, so up and down only the top has free space to give.
+		const along = (axis: "x" | "y", side: "width" | "height", room: number, freeSides: number) => {
+			const shown = whole[side] * current.k <= room ? [whole] : kept.length ? kept : [toggled];
+			const drawnAt = (edge: number) => current[axis] + (from[axis] + edge) * current.k;
+			const start = drawnAt(Math.min(...shown.map((area) => area[axis])));
+			const end = drawnAt(Math.max(...shown.map((area) => area[axis] + area[side])));
+			const spare = room - (end - start);
+			const free = spare < 0 ? margin[axis] : Math.min(margin[axis], spare / freeSides);
+			const limit = room - (freeSides - 1) * free;
+			const moved = spare < 0 ? -shiftIntoView(free, limit, start, end) : shiftIntoView(start, end, free, limit);
+			const card = drawnAt(toggled[axis]) + moved;
+			return from[axis] + (moved + shiftIntoView(card, card + toggled[side] * current.k, free, limit)) / current.k;
 		};
-		return { x: along("x", "width", size.width - margin.x), y: along("y", "height", size.height - CONTROLS_CLEARANCE) };
+		return { x: along("x", "width", size.width, 2), y: along("y", "height", size.height - CONTROLS_CLEARANCE, 1) };
 	};
 	const reveal = (key: string) => {
 		const off = offViewOf(key);

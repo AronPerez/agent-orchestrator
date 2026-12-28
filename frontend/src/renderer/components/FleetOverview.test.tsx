@@ -1660,6 +1660,48 @@ describe("FleetOverview", () => {
 				expect(cutAtTheSides(), "opened again").toEqual([]);
 			});
 
+			const sidesOf = (element: HTMLElement) => {
+				const { left } = drawnAt(element);
+				return { left, right: left + zoom() * parseFloat(element.style.width) };
+			};
+			/** Closes a team, and returns the sides of the cards that were whole on the map and are still drawn. */
+			const closeTeam = (name: string) => {
+				const inView = screen.getAllByRole("treeitem").filter((element) => {
+					const { left, right } = sidesOf(element);
+					const { top, bottom } = drawnAt(element);
+					return left >= -0.5 && right <= room.width + 0.5 && top >= -0.5 && bottom <= room.height - 55.5;
+				});
+				fold(card(name));
+				expect(card(name)).toHaveAttribute("aria-expanded", "false");
+				expect(sidesOf(card(name)).left, name).toBeGreaterThanOrEqual(-0.5);
+				expect(sidesOf(card(name)).right, name).toBeLessThanOrEqual(room.width + 0.5);
+				const kept = screen.getAllByRole("treeitem").filter((element) => inView.includes(element)).map(sidesOf);
+				return { left: Math.min(...kept.map(({ left }) => left)), right: Math.max(...kept.map(({ right }) => right)) };
+			};
+
+			// The map's width beside the sidebar in a window of 1280.
+			it.each([
+				["when one closes", [2, 1, 3], ["Gamma team"]],
+				["and again at the next close", [8, 4, 2, 1, 3], ["Beta team", "Echo team"]],
+			] as const)("keeps every card that was in view when they only just fit, %s", (_, counts, closed) => {
+				Object.assign(room, { width: 1030, height: 841 });
+				render(<FleetOverview localWorkspaces={teamsOf(counts, 1)} onOpen={vi.fn()} />);
+				for (const name of closed) {
+					const { left, right } = closeTeam(name);
+					expect(left, name).toBeGreaterThanOrEqual(-0.5);
+					expect(right, name).toBeLessThanOrEqual(1030.5);
+				}
+			});
+
+			it("leaves no side empty when the cards that were in view need more than the map's width", () => {
+				Object.assign(room, { width: 1030, height: 841 });
+				render(<FleetOverview localWorkspaces={teamsOf([8, 4, 2, 1, 3], 1)} onOpen={vi.fn()} />);
+				const { left, right } = closeTeam("Gamma team");
+				expect(right - left).toBeGreaterThan(1030.5);
+				expect(left).toBeLessThanOrEqual(8.5);
+				expect(right).toBeGreaterThanOrEqual(1021.5);
+			});
+
 			it("leaves the card where it is when nothing would be cut", () => {
 				Object.assign(room, { width: 1800, height: 1000 });
 				render(<FleetOverview localWorkspaces={teamsOf([4, 4], 0)} onOpen={vi.fn()} />);
