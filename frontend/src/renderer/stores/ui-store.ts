@@ -587,6 +587,8 @@ export type UiState = {
 	holdAgentView: (sessionId: string, view: InspectorView, files?: string[]) => void;
 	/** The agent took back something that waits: the newest thing left comes in front, or the panel is as it was. */
 	releaseAgentView: (sessionId: string, view: InspectorView) => void;
+	/** The files that still wait, by the id or path they have now. */
+	setWaitingFiles: (sessionId: string, files: string[]) => void;
 	/** Opens a background task in the side panel's Background tasks tab. */
 	openTaskTab: (sessionId: string, task: BackgroundTask) => void;
 	/** Opens a task the Background tasks list already holds, keeping how it ended. */
@@ -1470,6 +1472,17 @@ export const useUiStore = create<UiState>((set, get) => ({
 						openTabs: current.openTabs?.filter((tab) => tab !== view || waiting.before.openTabs?.includes(tab)),
 						agentViewsWaiting: views.length > 0 ? { ...waiting, views, files: view === "artifacts" ? [] : waiting.files } : undefined,
 					},
+				},
+			};
+		}),
+	setWaitingFiles: (sessionId, files) =>
+		set((state) => {
+			const current = state.inspectorSessions[sessionId];
+			if (!current?.agentViewsWaiting) return state;
+			return {
+				inspectorSessions: {
+					...state.inspectorSessions,
+					[sessionId]: { ...current, agentViewsWaiting: { ...current.agentViewsWaiting, files } },
 				},
 			};
 		}),

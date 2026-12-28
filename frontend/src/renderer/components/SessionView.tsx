@@ -981,6 +981,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	const initializeInspectorSession = useUiStore((state) => state.initializeInspectorSession);
 	const setBrowserContentRevealed = useUiStore((state) => state.setBrowserContentRevealed);
 	const releaseAgentView = useUiStore((state) => state.releaseAgentView);
+	const setWaitingFiles = useUiStore((state) => state.setWaitingFiles);
 	const setBrowserUnseen = useUiStore((state) => state.setBrowserUnseen);
 	const setComputerUseUnseen = useUiStore((state) => state.setComputerUseUnseen);
 	const setArtifactsUnseen = useUiStore((state) => state.setArtifactsUnseen);
@@ -3614,22 +3615,25 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 
 	// A file removed before the panel showed it no longer waits there: the newest
 	// one left does. A list that failed to load reads as empty too, so a file that
-	// comes back counts as new and waits again.
+	// comes back counts as new and waits again. A renamed file waits under its new
+	// path only, or the old one would still make it known when it comes back.
 	useEffect(() => {
 		const waiting = useUiStore.getState().inspectorSessions[uiSessionId]?.agentViewsWaiting;
 		if (!hasInspector || artifactListUnsettled || !waiting?.views.includes("artifacts")) return;
-		const keysOf = (file: SessionArtifact) => [artifactKey(file), ...(file.previousPaths ?? [])];
-		const left = (artifactFiles ?? []).filter((file) => file.registered && keysOf(file).some((key) => waiting.files.includes(key)));
-		const listed = left.flatMap(keysOf);
-		for (const key of waiting.files) if (!listed.includes(key)) registeredArtifactsBaselineRef.current?.keys.delete(key);
+		const left = (artifactFiles ?? []).filter(
+			(file) => file.registered && [artifactKey(file), ...(file.previousPaths ?? [])].some((key) => waiting.files.includes(key)),
+		);
+		const files = left.map(artifactKey);
+		for (const key of waiting.files) if (!files.includes(key)) registeredArtifactsBaselineRef.current?.keys.delete(key);
 		if (left.length === 0) releaseAgentView(uiSessionId, "artifacts");
+		else setWaitingFiles(uiSessionId, files);
 		setArtifactRequestsBySession((current) => {
 			const { [uiSessionId]: request, ...others } = current;
 			if (left.length === 0) return others;
 			const { path } = newestArtifact(left);
 			return request?.path === path ? current : { ...others, [uiSessionId]: { path, key: nextArtifactRequestKey() } };
 		});
-	}, [artifactFiles, artifactListUnsettled, hasInspector, releaseAgentView, uiSessionId]);
+	}, [artifactFiles, artifactListUnsettled, hasInspector, releaseAgentView, setWaitingFiles, uiSessionId]);
 
 	// The toast's Open writes this session's inspector state through its own
 	// closure, so it must not outlive the session it was raised for.

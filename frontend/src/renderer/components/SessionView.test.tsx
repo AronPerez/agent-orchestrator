@@ -6374,6 +6374,29 @@ describe("SessionView", () => {
 			expect(screen.getByText("selected final.md")).toBeInTheDocument();
 		});
 
+		it.each([["", false], [" and a visit to another session", true]])("waits for a renamed file again after a failed list%s", (_, visitsAnother) => {
+			const view = openChat("a new file", 390);
+			const list = (files: NonNullable<ReturnType<typeof workerSession>["artifactFiles"]> | undefined) => {
+				workerSession("sess-1").artifactFiles = files;
+				view.rerender(<SessionView sessionId="sess-1" />);
+			};
+			const draft = { kind: "markdown" as const, name: "draft.md", path: "draft.md", size: 10, updatedAt: "2026-06-11T00:00:00Z", registered: true };
+			const renamed = [{ ...draft, name: "final.md", path: "final.md", previousPaths: ["draft.md"] }];
+			list([draft]);
+			list(renamed);
+			if (visitsAnother) {
+				view.rerender(<SessionView sessionId="sess-orch" />);
+				view.rerender(<SessionView sessionId="sess-1" />);
+			}
+			list(undefined);
+			list(renamed);
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe("artifacts");
+			expect(screen.getByText("selected final.md")).toBeInTheDocument();
+		});
+
 		it("keeps a waiting page while a return to its session is still finding it", () => {
 			const view = openChat("a page in Browser", 390);
 			openBrowserCommand(view);
