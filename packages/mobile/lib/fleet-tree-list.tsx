@@ -343,6 +343,7 @@ function FleetSessionPath({ node, ancestors, machineName, projectName }: {
 function FleetSessionDetails({
 	entry: { node, parent },
 	reportsTo,
+	reportsGoTo,
 	startedBy,
 	ancestors,
 	host,
@@ -362,6 +363,8 @@ function FleetSessionDetails({
 	entry: MobileFleetEntry;
 	/** Who gets its reports now. Null: nobody. Absent: not known. */
 	reportsTo?: string | null;
+	/** Who gets its workers' reports, when it is closed. */
+	reportsGoTo?: string;
 	/** Who started it, when that is somebody else. */
 	startedBy?: string;
 	ancestors: readonly MobileFleetNode[];
@@ -459,6 +462,7 @@ function FleetSessionDetails({
 					<Text style={styles.fact}>{`${sessionRole(node)} · ${reason}`}</Text>
 					<Text style={styles.detail}>{[projectName, machineName, connectionLabel(host)].filter(Boolean).join(" · ")}</Text>
 					{manager ? <Text style={styles.detail}>{manager}</Text> : null}
+					{reportsGoTo ? <Text style={styles.detail}>{`Reports go to ${reportsGoTo}`}</Text> : null}
 					{startedBy ? <Text style={styles.detail}>{`Spawned by ${startedBy}`}</Text> : null}
 				</View>
 				<View style={[styles.detailsBody, styles.actions]}>
@@ -840,9 +844,20 @@ export function FleetTreeList({
 	);
 	const entries = useMemo(() => indexMobileFleet(tree), [tree]);
 	const names = useMemo(() => mobileFleetNames(treeSessions, orchestrators), [orchestrators, treeSessions]);
-	const reportsToName = ({ session: { hostId, reportsToId } }: MobileFleetNode) =>
-		reportsToId ? names.get(hostedRowKey(hostId, reportsToId))?.full : reportsToId;
-	const startedByName = ({ parentAddress, session: { hostId, reportsToId, source } }: MobileFleetNode) => {
+	/** From every worker of the team: a filter must not change what is said. */
+	const reportsGoToName = useCallback((key: string) => {
+		const receiver = fleetReportsGoTo(entries.get(key)!.node);
+		return receiver && names.get(hostedRowKey(receiver.machineId, receiver.sessionId));
+	}, [entries, names]);
+	/** A closed session reports to nobody: only its workers' reports still go somewhere. */
+	const reportsToIdOf = ({ session }: MobileFleetNode) => isFleetSessionArchived(session) ? null : session.reportsToId;
+	const reportsToName = (node: MobileFleetNode) => {
+		const reportsToId = reportsToIdOf(node);
+		return reportsToId ? names.get(hostedRowKey(node.session.hostId, reportsToId))?.full : reportsToId;
+	};
+	const startedByName = (node: MobileFleetNode) => {
+		const { parentAddress, session: { hostId, source } } = node;
+		const reportsToId = reportsToIdOf(node);
 		if (!source.parentSessionId) return undefined;
 		const receiverKey = reportsToId === undefined
 			? parentAddress && hostedRowKey(parentAddress.machineId, parentAddress.sessionId)
@@ -1293,9 +1308,7 @@ export function FleetTreeList({
 			: undefined;
 		const connection = item.otherMachine ? connectionLabel(hostsById.get(item.node.machineId)) : undefined;
 		const parentUnavailable = parentUnavailableText(item.node);
-		// From every worker of the team: a filter must not change what the row says.
-		const receiver = fleetReportsGoTo(entries.get(item.key)!.node);
-		const receiverName = receiver && names.get(hostedRowKey(receiver.machineId, receiver.sessionId));
+		const receiverName = reportsGoToName(item.key);
 		const reportsLine = receiverName && `Reports go to ${receiverName.full}`;
 		const detail = [role, visual.label, onMachine, connection, parentUnavailable, reportsLine].filter(Boolean).join(" · ");
 		const descendants = rollupText(item.node.children, visible.leadIns);
@@ -1384,8 +1397,8 @@ export function FleetTreeList({
 			</Pressable>
 		);
 	}, [activeSwipeId, archive.error, archive.loadMore, archive.loading, archive.retry, archiveCount, archiveShown,
-		closeExclusiveSwipe, collapsed, confirmDeleteSession, currentHostId, entries, hostsById, inspect, machineOffline, names, nowBucket,
-		openExclusiveSwipe, projectNames, renameTreeWorker, renamingWorkerId, restoreArchived, restoreErrors, restoringKey, router,
+		closeExclusiveSwipe, collapsed, confirmDeleteSession, currentHostId, hostsById, inspect, machineOffline, nowBucket,
+		openExclusiveSwipe, projectNames, renameTreeWorker, renamingWorkerId, reportsGoToName, restoreArchived, restoreErrors, restoringKey, router,
 		runWorkerRecovery, searching, styles, theme, toggle, updateWorkerPin, visible.leadIns]);
 
 	const total = countAll(stateCounts);
@@ -1501,6 +1514,7 @@ export function FleetTreeList({
 				<FleetSessionDetails
 					entry={selected}
 					reportsTo={reportsToName(selected.node)}
+					reportsGoTo={isFleetSessionArchived(selected.node.session) ? reportsGoToName(selected.node.key)?.full : undefined}
 					startedBy={startedByName(selected.node)}
 					ancestors={ancestors}
 					host={hostsById.get(selected.node.machineId)}
