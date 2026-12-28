@@ -303,6 +303,19 @@ describe("SwarmPanel", () => {
 		expect(screen.getByText("The project credential was rejected. Not retried: it may already have its task.")).toBeInTheDocument();
 	});
 
+	it("says only that it failed when no plain message covers the error", () => {
+		const reason = 'ACP session/prompt: {"code":-32603,"message":"Internal error"}';
+		draw(swarm({ state: "failed", reason: `worker w1 failed: ${reason}`, workers: [worker({ state: "failed", reason })] }));
+		expect(screen.getByRole("status")).toHaveTextContent(/^Failed$/);
+		expect(screen.getByRole("button", { name: /Keyboard review/ })).toHaveTextContent(/^Keyboard reviewClaude CodeFailed$/);
+		expect(screen.getByTestId("swarm-panel")).not.toHaveTextContent(/ACP|w1/);
+	});
+
+	it("says why a start was refused, also in lower case", () => {
+		draw(swarm({ workers: [worker({ sessionId: undefined, state: "failed", reasonCode: "never_started", reason: 'agent "codex" is not signed in' })] }));
+		expect(screen.getByText('agent "codex" is not signed in')).toBeInTheDocument();
+	});
+
 	it("keeps a worker's own words when they read like a stored failure", () => {
 		load(session("w1", { latestMessage: STALL }));
 		draw(swarm());

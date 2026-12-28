@@ -64,6 +64,7 @@ const NOW = new Date(2026, 11, 24, 15, 0);
 const at = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60_000).toISOString();
 
 const STALL = 'ACP session/prompt: {"code":-32603,"message":"provider stopped responding: no ACP output for 15m0s; failing the stalled prompt","data":{"ao.persistentEventId":"acp-host:7d41c9e2:12"}}';
+const UNREADABLE = 'ACP session/prompt: {"code":-32603,"message":"Internal error"}';
 
 const worker = (overrides: Partial<SwarmWorker> = {}): SwarmWorker => ({ sessionId: "w1", name: "Keyboard review", agent: "claude-code", state: "finished", ...overrides });
 const swarm = (overrides: Partial<Swarm> = {}): Swarm => ({
@@ -154,6 +155,13 @@ describe("See all swarms", () => {
 		draw(<SwarmsView />);
 		await screen.findByText("Failed goal");
 		expect(row("Failed goal")).toHaveTextContent("Storefront · 2:00 PM · Keyboard review: stopped responding. Nothing came from it for 15 minutes.");
+	});
+
+	it("names the workers on a failed swarm's row when no plain message covers the error", async () => {
+		computer("local", [swarm({ goal: "Failed goal", state: "failed", reason: `worker w1 failed: ${UNREADABLE}`, workers: [worker({ state: "failed", reason: UNREADABLE })] })]);
+		draw(<SwarmsView />);
+		await screen.findByText("Failed goal");
+		expect(row("Failed goal")).toHaveTextContent(/Storefront · 2:00 PM · Keyboard reviewFailed$/);
 	});
 
 	it("narrows by state and by the find box, and clears both when nothing matches", async () => {
@@ -320,6 +328,19 @@ describe("a swarm's page", () => {
 		);
 		expect(screen.getByText("Small screens: didn't start. The project credential was rejected.")).toBeInTheDocument();
 		expect(group("Workers")).toHaveTextContent("Claude Code · The project credential was rejected. Not retried: it may already have its task.");
+	});
+
+	it("says only that it failed, and that a worker did not start, when no plain message covers the errors", async () => {
+		await page(
+			swarm({
+				state: "failed",
+				reason: `worker w1 failed: ${UNREADABLE}`,
+				workers: [worker({ state: "failed", reason: UNREADABLE }), worker({ sessionId: undefined, name: "Small screens", agent: "codex", state: "failed", reasonCode: "never_started", reason: "spawn worker: exit status 128" })],
+			}),
+		);
+		expect(screen.getByText("Failed")).toBeInTheDocument();
+		expect(group("Workers")).toHaveTextContent(/Small screensCodexDidn’t start$/);
+		expect(document.body).not.toHaveTextContent(/ACP|exit status/);
 	});
 
 	it("names the session that asked", async () => {

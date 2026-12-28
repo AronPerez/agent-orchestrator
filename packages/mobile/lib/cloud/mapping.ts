@@ -112,6 +112,7 @@ export function cloudOrchestratorLink(session: CloudSession, projectName: string
 		id: session.id,
 		projectId: session.projectId,
 		projectName,
+		...(session.displayName?.trim() ? { title: session.displayName.trim() } : {}),
 		status: session.status || null,
 		activity: session.activityState || null,
 		harness: session.harness,
