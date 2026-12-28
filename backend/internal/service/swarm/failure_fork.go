@@ -33,7 +33,7 @@ var (
 	// sentence starts as one does, with more than one word where words have capitals.
 	sentence = regexp.MustCompile(`^(?:\p{Lu}\S* |\p{Lo})[^\n]+`)
 	// serviceWords are the failures the service words itself for people.
-	serviceWords = regexp.MustCompile(`^(?:the (?:agent|team request)|a queued worker) `)
+	serviceWords = regexp.MustCompile(`^(?:the (?:agent(?:'s turn)?|task|team request)|a queued worker) `)
 	sentenceEnd  = regexp.MustCompile(`[.!?…]$`)
 	nodeNoise    = regexp.MustCompile("^\\(node:\\d+\\)|^\\(Use `node --trace-")
 	cancelled    = regexp.MustCompile(`(?i)^request cancell?ed$`)

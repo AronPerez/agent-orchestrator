@@ -35,7 +35,7 @@ const isMachineText = (text: string, workers: SwarmWorker[]) => MACHINE_TEXT.som
 /** Starts as a sentence does, with more than one word where words have capitals. */
 const SENTENCE = /^(?:\p{Lu}\S* |\p{Lo})[^\n]+/u;
 /** The failures the service words itself for people. */
-const SERVICE_WORDS = /^(?:the (?:agent|team request)|a queued worker) /;
+const SERVICE_WORDS = /^(?:the (?:agent(?:'s turn)?|task|team request)|a queued worker) /;
 
 type Failure =
 	| { kind: "stalled"; count: number }

@@ -112,6 +112,34 @@
 		"row": "the agent process exited (terminal session)"
 	},
 	{
+		"name": "a turn that failed without an error",
+		"by": "worker",
+		"stored": "the agent's turn failed",
+		"line": "Update the notes tests: the agent's turn failed",
+		"row": "the agent's turn failed"
+	},
+	{
+		"name": "an interrupted turn",
+		"by": "worker",
+		"stored": "the agent's turn was interrupted before it finished",
+		"line": "Update the notes tests: the agent's turn was interrupted before it finished",
+		"row": "the agent's turn was interrupted before it finished"
+	},
+	{
+		"name": "a cancelled task",
+		"by": "worker",
+		"stored": "the task was cancelled before the agent started it",
+		"line": "Update the notes tests: the task was cancelled before the agent started it",
+		"row": "the task was cancelled before the agent started it"
+	},
+	{
+		"name": "a turn that failed with only a code",
+		"by": "worker",
+		"stored": "the agent's turn failed (model_unavailable)",
+		"line": "Update the notes tests: the agent's turn failed",
+		"row": "the agent's turn failed"
+	},
+	{
 		"name": "the service's own words with a code",
 		"by": "worker",
 		"stored": "the agent needs to sign in again (auth_required)",
