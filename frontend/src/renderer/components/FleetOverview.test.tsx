@@ -276,6 +276,149 @@ describe("FleetOverview", () => {
 		expect(machines[0]).toHaveTextContent("2 Working");
 	});
 
+	describe("card order while Fleet is open", () => {
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		const worker = (id: string, title: string, status: WorkspaceSession["status"], overrides: Partial<WorkspaceSession> = {}) =>
+			session(id, title, status, { parentSessionId: "lead", ...overrides });
+		const alpha = worker("alpha", "Alpha", "working");
+		const bravo = worker("bravo", "Bravo", "working");
+		const answered = worker("answered", "Answered", "needs_input");
+		const titles = () => screen.getAllByRole("treeitem").map((item) => item.getAttribute("title"));
+		const places = () => Object.fromEntries(screen.getAllByRole("treeitem").map((item) => [item.getAttribute("title"), [item.style.left, item.style.top]]));
+
+		it.each([
+			["the whole fleet", undefined],
+			["a project's own tab", { projectId: "project", machineId: LOCAL_HOST }],
+		])("holds every card on %s as statuses change, and sorts by urgency at the next opening", (_, scope) => {
+			const fleet = (...workers: WorkspaceSession[]) => (
+				<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} scope={scope} />
+			);
+			const opened = render(fleet(alpha, bravo, answered));
+			expect(titles().slice(-3)).toEqual(["Answered", "Alpha", "Bravo"]);
+			const before = places();
+
+			const [working, waiting] = [{ ...answered, status: "working" as const }, { ...bravo, status: "needs_input" as const }];
+			opened.rerender(fleet(alpha, waiting, working));
+			expect(places()).toEqual(before);
+
+			const newcomer = worker("newcomer", "Newcomer", "needs_input");
+			opened.rerender(fleet(newcomer, alpha, waiting, working));
+			expect(titles().slice(-4)).toEqual(["Answered", "Alpha", "Bravo", "Newcomer"]);
+
+			opened.unmount();
+			render(fleet(alpha, waiting, working));
+			expect(titles().slice(-3)).toEqual(["Bravo", "Alpha", "Answered"]);
+		});
+
+		it.each(["Top down", "Left to right"])("moves only the worker that leaves a stack because it needs the person, in %s", async (layout) => {
+			const crew = Array.from({ length: 5 }, (_, index) => worker(`crew-${index}`, `Crew ${index + 1}`, "working"));
+			const review = worker("review", "Review", "review_pending");
+			const fleet = (...workers: WorkspaceSession[]) => (
+				<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} />
+			);
+			const { rerender } = render(fleet(...crew, review));
+			await userEvent.click(within(await openSubmenu(/^Layout/)).getByRole("menuitemradio", { name: layout }));
+			const before = places();
+			expect(titles().slice(-2)).toEqual(["Review", "5 Working"]);
+
+			rerender(fleet({ ...crew[0]!, status: "needs_input" }, ...crew.slice(1), review));
+			expect(titles().slice(-3)).toEqual(["Review", "4 Working", "Crew 1"]);
+			expect(places()).toMatchObject({ Review: before.Review, "4 Working": before["5 Working"] });
+
+			rerender(fleet(...crew, review));
+			expect(places()).toEqual(before);
+		});
+
+		it("keeps a worker that is answered in its place, out of the stack, until the next opening", () => {
+			const crew = Array.from({ length: 5 }, (_, index) => worker(`crew-${index}`, `Crew ${index + 1}`, "working"));
+			const review = worker("review", "Review", "review_pending");
+			const fleet = (...workers: WorkspaceSession[]) => (
+				<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} />
+			);
+			const opened = render(fleet(answered, review, ...crew));
+			const before = places();
+			expect(titles().slice(-3)).toEqual(["Answered", "Review", "5 Working"]);
+
+			const working = { ...answered, status: "working" as const };
+			opened.rerender(fleet(working, review, ...crew));
+			expect(places()).toEqual(before);
+
+			opened.unmount();
+			render(fleet(working, review, ...crew));
+			expect(titles().slice(-2)).toEqual(["Review", "6 Working"]);
+		});
+
+		it("holds the stacks through a filter that matches nothing", async () => {
+			const crew = Array.from({ length: 5 }, (_, index) => worker(`crew-${index}`, `Crew ${index + 1}`, "working"));
+			const fleet = (...workers: WorkspaceSession[]) => (
+				<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} />
+			);
+			const { rerender } = render(fleet(answered, ...crew));
+			rerender(fleet({ ...answered, status: "working" }, { ...crew[0]!, status: "idle" }, ...crew.slice(1)));
+			const before = titles();
+			expect(before.slice(-3)).toEqual(["Answered", "4 Working", "Crew 1"]);
+
+			await chooseStatus("Ready to merge");
+			expect(screen.queryByRole("tree")).not.toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "View all sessions" }));
+			expect(titles()).toEqual(before);
+		});
+
+		it("holds the projects too, and gives a worker that was away its place back", () => {
+			const fleet = (first: WorkspaceSession["status"], second: WorkspaceSession["status"], away = false) => (
+				<FleetOverview
+					localWorkspaces={[
+						workspace("one", "One", [session("a", "Apple", first), ...(away ? [] : [session("b", "Banana", "working")])]),
+						workspace("two", "Two", [session("c", "Cherry", second)]),
+					]}
+					onOpen={vi.fn()}
+				/>
+			);
+			const opened = render(fleet("working", "needs_input"));
+			const before = titles();
+			expect(before).toEqual(["This computer", "Two", "Cherry", "One", "Apple", "Banana"]);
+			opened.rerender(fleet("needs_input", "working", true));
+			opened.rerender(fleet("needs_input", "working"));
+			expect(titles()).toEqual(before);
+		});
+
+		it("sorts another machine's projects once its first read arrives, not by what was saved from it", () => {
+			const fleet = (status: RemoteHost["status"], first: WorkspaceSession["status"], second: WorkspaceSession["status"]) => (
+				<FleetOverview
+					localWorkspaces={[]}
+					remoteHosts={[host("mini", "Mini", status)]}
+					remoteWorkspaces={[
+						workspace("one", "One", [session("a", "Apple", first)], { hostId: "mini" }),
+						workspace("two", "Two", [session("b", "Banana", second)], { hostId: "mini" }),
+					]}
+					onOpen={vi.fn()}
+				/>
+			);
+			const opened = render(fleet("connecting", "needs_input", "working"));
+			expect(titles().slice(-4)).toEqual(["One", "Apple", "Two", "Banana"]);
+			opened.rerender(fleet("connected", "working", "needs_input"));
+			expect(titles().slice(-4)).toEqual(["Two", "Banana", "One", "Apple"]);
+		});
+
+		it("sorts another machine's sessions once its first read arrives, not by what was saved from it", () => {
+			const mini = { id: "mini", name: "Mini" };
+			const fleet = (status: RemoteHost["status"], first: WorkspaceSession["status"], second: WorkspaceSession["status"]) => (
+				<FleetOverview
+					localWorkspaces={[]}
+					remoteHosts={[host(mini.id, mini.name, status)]}
+					remoteWorkspaces={[workspace("app", "App", [session("a", "Apple", first), session("b", "Banana", second)], { hostId: mini.id })]}
+					onOpen={vi.fn()}
+				/>
+			);
+			const opened = render(fleet("connecting", "needs_input", "working"));
+			expect(titles().slice(-2)).toEqual(["Apple", "Banana"]);
+			opened.rerender(fleet("connected", "working", "needs_input"));
+			expect(titles().slice(-2)).toEqual(["Banana", "Apple"]);
+			opened.rerender(fleet("connected", "needs_input", "working"));
+			expect(titles().slice(-2)).toEqual(["Banana", "Apple"]);
+		});
+	});
+
 	it("keeps cached sessions visible on unreachable machines and lists hosts without a cache", () => {
 		const cached = workspace(
 			"remote-project",
@@ -3154,6 +3297,24 @@ describe("placing cards by hand", () => {
 		expect(at("Fix checkout timeout").y).toBe(parseFloat(mine["Fix checkout timeout"]![1]!) + 12);
 	});
 
+	it("keeps a dragged card, and every other card in My layout, where it is when statuses change", () => {
+		const statuses = (...[first, second, third]: WorkspaceSession["status"][]) => (
+			<FleetOverview
+				localWorkspaces={[workspace("storefront", "Storefront", [manager, { ...tax, status: first! }, { ...timeout, status: second! }, { ...retries, status: third! }])]}
+				onOpen={vi.fn()}
+				scope={scope}
+			/>
+		);
+		const view = render(statuses("needs_input", "needs_input", "working"));
+		drag("Confirm tax rounding", -30, 90);
+		const mine = everywhere();
+
+		view.rerender(statuses("working", "ci_failed", "needs_input"));
+		expect(everywhere()).toEqual(mine);
+		view.rerender(statuses("mergeable", "working", "idle"));
+		expect(everywhere()).toEqual(mine);
+	});
+
 	it("starts only after 5 pixels with the main button on a session card, and a cancelled drag changes nothing", async () => {
 		render(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
 		const before = everywhere();
@@ -3281,19 +3442,19 @@ describe("placing cards by hand", () => {
 		const newcomer = worker("store-217", "Validate order totals", "needs_input");
 		const team = (...workers: WorkspaceSession[]) => <FleetOverview localWorkspaces={[workspace("storefront", "Storefront", [manager, ...workers])]} onOpen={vi.fn()} scope={scope} />;
 		const { rerender, unmount } = render(team(tax, timeout, retries));
-		drag("Check payment retries", 0, 60);
-		const place = at("Fix checkout timeout");
+		drag("Fix checkout timeout", 0, 60);
+		const place = at("Check payment retries");
 
-		rerender(team(tax, newcomer, retries));
+		rerender(team(tax, timeout, newcomer));
 		expect(at("Validate order totals")).toEqual(place);
-		nudge("Check payment retries", "ArrowDown");
-		nudge("Check payment retries", "ArrowDown");
+		nudge("Fix checkout timeout", "ArrowDown");
+		nudge("Fix checkout timeout", "ArrowDown");
 		expect(at("Validate order totals")).toEqual(place);
 
 		rerender(team(tax, timeout, newcomer, retries));
-		expect(at("Fix checkout timeout")).toEqual(place);
-		nudge("Check payment retries", "ArrowDown");
-		expect(at("Fix checkout timeout")).toEqual(place);
+		expect(at("Check payment retries")).toEqual(place);
+		nudge("Fix checkout timeout", "ArrowDown");
+		expect(at("Check payment retries")).toEqual(place);
 		const mine = everywhere();
 		unmount();
 		render(team(tax, timeout, newcomer, retries));
@@ -3305,14 +3466,14 @@ describe("placing cards by hand", () => {
 		const newcomer = worker("store-217", "Validate order totals", "needs_input");
 		const team = (...workers: WorkspaceSession[]) => <FleetOverview localWorkspaces={[workspace("storefront", "Storefront", [manager, ...workers])]} onOpen={vi.fn()} scope={scope} />;
 		const { rerender } = render(team(tax, timeout, retries));
-		drag("Check payment retries", 0, 60);
-		const place = at("Fix checkout timeout");
-		rerender(team(tax, newcomer, retries));
+		drag("Fix checkout timeout", 0, 60);
+		const place = at("Check payment retries");
+		rerender(team(tax, timeout, newcomer));
 		drag("Validate order totals", 0, 200);
 		await undo();
 		expect(at("Validate order totals")).toEqual(place);
 		rerender(team(tax, timeout, newcomer, retries));
-		expect(at("Fix checkout timeout")).toEqual(place);
+		expect(at("Check payment retries")).toEqual(place);
 	});
 
 	it("keeps a folded team's saved places while a newcomer sits on one and other cards move", async () => {
