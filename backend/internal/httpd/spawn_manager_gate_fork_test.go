@@ -51,3 +51,39 @@ func TestATokenNamesAManagerOnlyWhereItMayStartSessions(t *testing.T) {
 		t.Errorf("the real route with a token: %d %s", w.Code, w.Body)
 	}
 }
+
+// A token limited to a project must not learn which sessions exist elsewhere.
+func TestALimitedTokenGetsOneAnswerForAnyManagerOutsideItsProjects(t *testing.T) {
+	f := newGateFixture(t)
+	api, both, all := f.token("api", access.LevelOperate, "api"), f.token("both", access.LevelOperate, "api", "web"), f.token("all", access.LevelOperate)
+	for _, path := range []string{"/api/v1/sessions", "/api/v1/orchestrators/delegate"} {
+		for name, tc := range map[string]struct {
+			token, project, manager string
+			allowed                 bool
+		}{
+			"in its project":                  {api, "api", "api-1", true},
+			"none named":                      {api, "api", "", true},
+			"in another project":              {api, "api", "web-1", false},
+			"made up":                         {api, "api", "ghost", false},
+			"with spaces":                     {api, "api", " web-1 ", false},
+			"its own, for a worker elsewhere": {api, "web", "api-1", false},
+			"both projects granted":           {both, "api", "web-1", true},
+			"no limit, made up":               {all, "api", "ghost", true},
+		} {
+			body := `{"projectId":"` + tc.project + `","managerSessionId":"` + tc.manager + `"}`
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			f.router.ServeHTTP(w, req)
+			if allowed := w.Code == http.StatusOK; allowed != tc.allowed || (!allowed && !strings.Contains(w.Body.String(), `"this grant is limited to: api"`)) {
+				t.Errorf("%s, %s: %d %s", path, name, w.Code, w.Body)
+			}
+			if _, verdict := f.check(tc.token, `{"method":"POST","path":"`+path+`","body":`+body+`}`); verdict.Allowed != tc.allowed {
+				t.Errorf("%s, %s: the check says allowed %v", path, name, verdict.Allowed)
+			}
+		}
+		if status, code, _ := f.do(gateCall{method: http.MethodPost, path: path, token: api, body: `{"projectId":"api","ManagerSessionId":"web-1"}`}); status != http.StatusBadRequest || code != "GRANT_TARGET_UNREADABLE" {
+			t.Errorf("%s, other spelling: %d %s", path, status, code)
+		}
+	}
+}
