@@ -28,6 +28,17 @@ export function reportReceivers(sessions: readonly HostedSession[], orchestrator
 		[...fleetReportReceivers(project)].map(([id, receiver]) => [hostedRowKey(project[0]!.hostId, id), receiver] as const)));
 }
 
+type Rows = { allSessions: readonly HostedSession[]; allOrchestrators: readonly HostedOrchestrator[] };
+let latest: { rows: Rows; receivers: ReportReceivers } | undefined;
+
+/** `reportReceivers` of the board, worked out once for each read, however many screens and rows ask. */
+export function currentReportReceivers({ allSessions, allOrchestrators }: Rows): ReportReceivers {
+	if (latest?.rows.allSessions !== allSessions || latest.rows.allOrchestrators !== allOrchestrators) {
+		latest = { rows: { allSessions, allOrchestrators }, receivers: reportReceivers(allSessions, allOrchestrators) };
+	}
+	return latest.receivers;
+}
+
 /**
  * The orchestrator that gets this worker's reports, on its own machine. None
  * for one the user started, whose reports wait or go to another worker, or on a V1 machine.
