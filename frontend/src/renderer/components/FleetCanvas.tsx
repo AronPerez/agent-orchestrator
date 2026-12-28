@@ -405,6 +405,7 @@ export function FleetCanvas({
 			setShift(anchor.inView ? keepInView(still, box, anchor.inView) : still);
 		}
 		held.current = undefined;
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only a new drawing can move the card that is held
 	}, [layout]);
 	useLayoutEffect(() => {
 		if (closedOverKey.current !== selectedKey) closedOverKey.current = undefined;
