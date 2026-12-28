@@ -1741,6 +1741,40 @@ describe("FleetOverview", () => {
 				expect(right - left).toBeGreaterThan(1030.5);
 				expect(left).toBeLessThanOrEqual(8.5);
 				expect(right).toBeGreaterThanOrEqual(1021.5);
+				// No more than is missing, although the closed card is at the edge and shows whole.
+				expect(Math.max(-left, right - 1030)).toBeLessThanOrEqual(right - left - 1030 + 0.5);
+			});
+
+			it("shares what is missing between both sides when an opened team leaves the cards in view too little width", () => {
+				Object.assign(room, { width: 1030, height: 741 });
+				render(<FleetOverview localWorkspaces={teamsOf([12, 2, 2], 1)} onOpen={vi.fn()} />);
+				const seen = screen.getAllByRole("treeitem").filter((element) => drawnAt(element).bottom <= 741 - 56);
+				unfold(card("Alpha team"));
+				const kept = seen.map(sidesOf);
+				const left = Math.min(...kept.map((sides) => sides.left));
+				const right = Math.max(...kept.map((sides) => sides.right));
+				expect(right - left).toBeGreaterThan(1030.5);
+				expect(-left).toBeCloseTo(right - 1030, 0);
+			});
+
+			it("shows the opened team's own workers too when they fit beside the cards that were in view", () => {
+				Object.assign(room, { width: 1030, height: 741 });
+				render(<FleetOverview localWorkspaces={teamsOf([9, 4, 2], 3)} onOpen={vi.fn()} />);
+				unfold(card("Alpha team"));
+				const { left, right } = sidesOf(screen.getByRole("treeitem", { name: "9 Idle" }));
+				expect(left).toBeGreaterThanOrEqual(-0.5);
+				expect(right).toBeLessThanOrEqual(1030.5);
+			});
+
+			it("gives the opened team's own workers only the room that the cards in view leave", () => {
+				Object.assign(room, { width: 1030, height: 741 });
+				render(<FleetOverview localWorkspaces={teamsOf([8, 4], 0)} onOpen={vi.fn()} />);
+				const seen = screen.getAllByRole("treeitem");
+				unfold(card("Alpha team"));
+				const kept = seen.map(sidesOf);
+				expect(Math.min(...kept.map(({ left }) => left))).toBeGreaterThanOrEqual(-0.5);
+				expect(Math.max(...kept.map(({ right }) => right))).toBeCloseTo(1022, 0);
+				expect(sidesOf(screen.getByRole("treeitem", { name: "8 Idle" })).left).toBeLessThan(-0.5);
 			});
 
 			it("leaves the card where it is when nothing would be cut", () => {

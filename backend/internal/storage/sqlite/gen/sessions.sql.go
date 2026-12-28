@@ -790,7 +790,7 @@ INSERT INTO sessions (
     created_at, updated_at, is_pinned, pinned_at, auto_inject_review, auto_inject_ci,
     provision_state, provision_error, is_task_preparation, automation_run_id, automation_launch_completed,
     client_request_id, client_request_hash, parent_session_id, parent_host_id, import_source, display_name_explicit, role_agent,
-    workspace_layout, started_by_user, cloud_origin, browser_temporary
+    workspace_layout, started_by_user, cloud_origin, browser_temporary, manager_session_id
 ) VALUES (
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -799,7 +799,7 @@ INSERT INTO sessions (
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?
 )
 `
 
@@ -880,6 +880,7 @@ type InsertSessionParams struct {
 	StartedByUser                    int64
 	CloudOrigin                      string
 	BrowserTemporary                 int64
+	ManagerSessionID                 string
 }
 
 func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) error {
@@ -960,6 +961,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.StartedByUser,
 		arg.CloudOrigin,
 		arg.BrowserTemporary,
+		arg.ManagerSessionID,
 	)
 	return err
 }
@@ -2183,45 +2185,47 @@ const promoteTaskPreparation = `-- name: PromoteTaskPreparation :execrows
 UPDATE sessions SET
     parent_host_id = ?1,
     parent_session_id = ?2,
-    issue_id = ?3,
-    kind = ?4,
-    harness = ?5,
-    auto_review_enabled = ?6,
-    display_name = ?7,
-    display_name_explicit = ?8,
-    activity_state = ?9,
-    activity_last_at = ?10,
+    manager_session_id = ?3,
+    issue_id = ?4,
+    kind = ?5,
+    harness = ?6,
+    auto_review_enabled = ?7,
+    display_name = ?8,
+    display_name_explicit = ?9,
+    activity_state = ?10,
+    activity_last_at = ?11,
     is_terminated = 0,
-    session_mode = ?11,
-    model = ?12,
-    effort = ?13,
-    session_permissions = ?14,
-    requested_output = ?15,
-    goal = ?16,
-    timebox_deadline_at = ?17,
-    contract_outcome = ?18,
-    artifact_dir = ?19,
-    session_output_type = ?20,
-    prompt = ?21,
-    branch_naming = ?22,
-    created_at = ?23,
-    updated_at = ?24,
-    auto_inject_review = ?25,
-    auto_inject_ci = ?26,
-    plan_first_state = ?27,
-    terminate_on_pr_merge = ?28,
-    provision_state = ?29,
+    session_mode = ?12,
+    model = ?13,
+    effort = ?14,
+    session_permissions = ?15,
+    requested_output = ?16,
+    goal = ?17,
+    timebox_deadline_at = ?18,
+    contract_outcome = ?19,
+    artifact_dir = ?20,
+    session_output_type = ?21,
+    prompt = ?22,
+    branch_naming = ?23,
+    created_at = ?24,
+    updated_at = ?25,
+    auto_inject_review = ?26,
+    auto_inject_ci = ?27,
+    plan_first_state = ?28,
+    terminate_on_pr_merge = ?29,
+    provision_state = ?30,
     provision_error = '',
-    client_request_id = ?30,
-    client_request_hash = ?31,
-    started_by_user = ?32,
+    client_request_id = ?31,
+    client_request_hash = ?32,
+    started_by_user = ?33,
     is_task_preparation = 0
-WHERE id = ?33 AND is_task_preparation = 1
+WHERE id = ?34 AND is_task_preparation = 1
 `
 
 type PromoteTaskPreparationParams struct {
 	ParentHostID        string
 	ParentSessionID     string
+	ManagerSessionID    string
 	IssueID             domain.IssueID
 	Kind                domain.SessionKind
 	Harness             domain.AgentHarness
@@ -2261,6 +2265,7 @@ func (q *Queries) PromoteTaskPreparation(ctx context.Context, arg PromoteTaskPre
 	result, err := q.db.ExecContext(ctx, promoteTaskPreparation,
 		arg.ParentHostID,
 		arg.ParentSessionID,
+		arg.ManagerSessionID,
 		arg.IssueID,
 		arg.Kind,
 		arg.Harness,
