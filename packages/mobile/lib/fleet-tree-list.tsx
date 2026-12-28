@@ -113,16 +113,17 @@ export type MobileFleetRow = ProjectRow | MachineRow | SessionRow | ArchiveHeade
 /** A manager just chosen here, shown until a read that began after it has brought the row. */
 type ManagerMove = { key: string; managerSessionId?: string; /** The row before the change. */ row?: HostedSession; readAgain: boolean };
 
-/** Changes who a session reports to. Answers the manager it has now, or nothing when it did not move. */
-async function storeManager(config: ServerConfig, sessionId: string, managerSessionId: string | null): Promise<{ stored?: string } | undefined> {
+/** Changes who a session reports to. Answers the manager it has now, that it did not move, or that nobody could say. */
+async function storeManager(config: ServerConfig, sessionId: string, managerSessionId: string | null): Promise<{ stored?: string } | "not moved" | "unknown"> {
 	try {
 		return { stored: await changeSessionManager(config, sessionId, managerSessionId) };
 	} catch (cause) {
 		// Only a 4xx says that nothing was stored. After anything else the machine is asked.
-		if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500) return undefined;
+		if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500) return "not moved";
 	}
 	const session = await getSession(config, sessionId).catch(() => undefined);
-	return session && session.managerSessionId === (managerSessionId ?? undefined) ? { stored: session.managerSessionId } : undefined;
+	if (!session) return "unknown";
+	return session.managerSessionId === (managerSessionId ?? undefined) ? { stored: session.managerSessionId } : "not moved";
 }
 
 type MissingAncestor = { key: string; hostId: string; sessionId: string };
@@ -997,13 +998,15 @@ export function FleetTreeList({
 	const changeManager = async (hostId: string, sessionId: string, { managerSessionId, name }: ManagerChoice) => {
 		const config = configForHost(hostId);
 		setChangingManager(true);
-		const answer = config && await storeManager(config, sessionId, managerSessionId);
+		const answer = config ? await storeManager(config, sessionId, managerSessionId) : "not moved";
 		// Read again after a failure too: a refusal can mean that the list is old.
 		const readAgain = refreshHost(hostId).catch(() => {});
-		if (!answer) {
+		if (typeof answer === "string") {
 			setChangingManager(false);
 			haptics.error();
-			toast.show("Could not change the manager. Nothing moved.", { tone: "warning", duration: "long" });
+			toast.show(answer === "unknown"
+				? "Could not confirm the new manager. Check the list before you try again."
+				: "Could not change the manager. Nothing moved.", { tone: "warning", duration: "long" });
 			return;
 		}
 		haptics.success();
