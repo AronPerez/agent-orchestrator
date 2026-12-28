@@ -470,7 +470,8 @@ test("Team list keeps the manager's row in view above the worker the keyboard re
 	];
 	const garden = ["Arrange seed planner", "Tidy watering checklist", "Polish harvest summary", "Sort tool shed list"];
 	const kitchen = ["Update recipe cards", "Check pantry counts", "Plan bread rota", "Label spice jars"];
-	await page.setViewportSize({ width: 1280, height: 480 });
+	// Low enough that each team scrolls under its manager.
+	await page.setViewportSize({ width: 1280, height: 280 });
 	await installFakeAgent(page, {
 		projectId: "web-app",
 		projectName: "Web app",
