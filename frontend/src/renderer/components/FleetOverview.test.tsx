@@ -3453,6 +3453,30 @@ describe("Fleet map menu", () => {
 			expectWarning("Old Mac · Access rejected");
 		});
 
+		it("on a project's own tab keeps naming a machine that refused access until it has been read again", async () => {
+			const connecting = [host("old-mac", "Old Mac", "connecting")];
+			const unread = { remoteLoadedProjectHostIds: [], remoteLoadedSessionHostIds: [] };
+			const { rerender } = render(view({ remoteHosts: refused, ...unread, scope: store }));
+			await chooseStatus("Needs you");
+			expectWarning("Old Mac · Access rejected");
+
+			rerender(view({ remoteHosts: connecting, ...unread, scope: store }));
+			expectWarning("Old Mac · Checking…");
+			rerender(view({ remoteHosts: offline, ...unread, scope: store }));
+			expectWarning("Old Mac · Offline");
+			rerender(view({ ...unread, scope: store }));
+			expectWarning("Old Mac · Checking…");
+			rerender(view({ ...unread, remoteFailedHostIds: ["old-mac"], scope: store }));
+			expectWarning(notLoaded);
+			rerender(view({ ...unread, remoteLoadedProjectHostIds: ["old-mac"], scope: store }));
+			expectWarning("Old Mac · Checking…");
+
+			rerender(view({ scope: store }));
+			expect(clear()).toBeInTheDocument();
+			rerender(view({ remoteHosts: connecting, ...unread, scope: store }));
+			expect(clear()).toBeInTheDocument();
+		});
+
 		it.each<[string, string, Partial<Parameters<typeof FleetOverview>[0]>]>([
 			["is still being read", "Checking…", {}],
 			["could not be read", "Could not load saved hosts.", { remoteHostsFailed: true }],

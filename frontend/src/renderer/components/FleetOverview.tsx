@@ -822,6 +822,13 @@ export function FleetOverview({
 		if (remoteLoadedProjectHostIds === undefined && remoteLoadedSessionHostIds === undefined) return "ready";
 		return remoteLoadedProjectHostIds?.includes(hostId) && remoteLoadedSessionHostIds?.includes(hostId) ? "ready" : "pending";
 	};
+	// Refusing access erases what was saved from a machine, so it stays unread until its lists load again.
+	const [unreadSinceRefusal, setUnreadSinceRefusal] = useState(NO_KEYS);
+	const stillUnread = [...hostsById].filter(([hostId, { status }]) => refusedHostIds.has(hostId)
+		|| (unreadSinceRefusal.has(hostId) && (status !== "connected" || remoteReadState(hostId) !== "ready"))).map(([hostId]) => hostId);
+	if (stillUnread.length !== unreadSinceRefusal.size || stillUnread.some((hostId) => !unreadSinceRefusal.has(hostId))) {
+		setUnreadSinceRefusal(new Set(stillUnread));
+	}
 	const machinePending = (machineId: string) => {
 		if (machineId === LOCAL_HOST) return !localWorkspacesLoaded;
 		const host = hostsById.get(machineId);
@@ -1817,9 +1824,9 @@ export function FleetOverview({
 	const unreadMachines = (): MachineLine[] => {
 		const withWork = scoped || teamKey ? machinesWithWork({ localWorkspaces, remoteWorkspaces, localHostId, scope, teamKey }) : undefined;
 		// A machine with nothing saved could hold part of any team. A project's own tab does not take on such a machine,
-		// unless it refused access: what was saved from it is erased then, its work for this project included.
+		// unless it refused access and has not been read since: its work for this project was erased with the rest.
 		const matters = (machineId: string) => !withWork || machineId === scopeMachineId || withWork.has(machineId)
-			|| refusedHostIds.has(machineId) || (!scoped && !machinesWithSessions.has(machineId));
+			|| (!machinesWithSessions.has(machineId) && (!scoped || unreadSinceRefusal.has(machineId)));
 		const machines = [...new Set([LOCAL_HOST, ...hostOrder, ...machinesWithSessions])]
 			.filter((machineId) => matters(machineId) && machineWarning(machineId))
 			.map((machineId) => ({ machineId, text: `${machineLabel(machineId)} · ${machineWarning(machineId)}` }));
