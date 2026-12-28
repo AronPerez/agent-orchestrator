@@ -69,9 +69,12 @@ describe("BotSessionList", () => {
 		await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: "/sessions/$sessionId", params: { sessionId: "w2" } }));
 	});
 
-	it("shows the red alert for a session whose start failed", () => {
+	it("says a session failed to start, in red beside the alert, where the service says Idle", () => {
 		show([session({ displayStatus: "Idle", status: "idle", provisionState: "failed" })]);
-		expect(screen.getByRole("button", { name: /^Fix login/ }).querySelector("[data-session-marker]")).toHaveAttribute("data-session-marker", "attention");
+		const words = screen.getByText("Failed to start").parentElement!;
+		expect(words).toHaveClass("text-destructive");
+		expect(words.querySelector("[data-session-marker]")).toHaveAttribute("data-session-marker", "attention");
+		expect(screen.queryByText("Idle")).not.toBeInTheDocument();
 	});
 
 	it("opens a session in the page's right sidebar when it can show there, and on its own page when it can't", async () => {
