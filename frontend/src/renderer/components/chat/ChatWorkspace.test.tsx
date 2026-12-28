@@ -5142,6 +5142,20 @@ describe("ChatWorkspace timeline", () => {
 		},
 	);
 
+	it.each([["words", false], ["a step", true]] as const)(
+		"says Thinking beside an open ask_user question only when the agent's last act was not a reply (%s)", async (_name, step) => {
+			const snapshot = askedInTurn({ state: "running", open: true, lastWord: true });
+			render(
+				<BubbleReplies.Provider value>
+					<ChatWorkspace snapshot={{ ...snapshot, items: snapshot.items.filter((item) => item.id !== "edit" && (step || item.id !== "look")) }} sessionRole="orchestrator" orchestratorV2 onResolveInput={vi.fn()} />
+				</BubbleReplies.Provider>,
+			);
+			await waitFor(() => expect(screen.getByText("Which repo first?")).toBeVisible());
+			expect(screen.queryAllByText("Thinking")).toHaveLength(step ? 1 : 0);
+			if (step) expect(showsAbove("Which repo first?", "Thinking")).toBe(true);
+		},
+	);
+
 	it("leaves an ask_user question asked after the turn ended below that turn", async () => {
 		render(<ChatWorkspace snapshot={askedInTurn({ askedAt: "10:05" })} onResolveInput={vi.fn()} />);
 		await waitFor(() => expect(screen.getByText("Starting with web.")).toBeVisible());

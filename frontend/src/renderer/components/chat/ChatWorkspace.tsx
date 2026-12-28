@@ -8706,7 +8706,8 @@ const TurnGroup = memo(function TurnGroup({
 		body.unshift(<ProviderSwitchMarker key="response-switch" activity={group.responseSwitch}
 			response={group.live ? "resuming" : group.outcome?.state === "completed" ? "resumed" : undefined} />);
 	}
-	const tail = workedRuns.at(-1);
+	// What the agent did last: a question it left open is the reader's to act on.
+	const tail = workedRuns.findLast((run) => !isTurnlessQuestion(run.items[0]));
 	const tailIsReply = group.live && tail !== undefined && isReplyRun(tail);
 	const tailItem = tail?.items[0];
 	const quiet = hideWakeTurns && !group.awaited;
