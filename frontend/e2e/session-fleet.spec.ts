@@ -875,7 +875,7 @@ test("a long manager's name on a By status card gives way to the status after it
 	expect(shed).toMatchObject({ cut: true, past: 0 });
 });
 
-const byStatus = async (page: Page) => {
+const listedBy = async (page: Page, view: RegExp) => {
 	// A fresh load: coming back from a session keeps the view it was opened from.
 	await page.goto("about:blank");
 	await page.goto("/#/projects/five");
@@ -884,7 +884,7 @@ const byStatus = async (page: Page) => {
 	await expect(tree.getByRole("treeitem").first()).toBeVisible();
 	await tree.click({ button: "right", position: { x: 4, y: 4 } });
 	await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Group sessions/ }).click();
-	await page.getByRole("menuitemradio", { name: /^By status/ }).click();
+	await page.getByRole("menuitemradio", { name: view }).click();
 	await expect(page.getByRole("menu")).toHaveCount(0);
 	return page.getByRole("region", { name: "Session fleet" }).getByRole("listitem").getByRole("button");
 };
@@ -909,7 +909,7 @@ for (const width of [1280, 1440, 700, 390]) test(`a double-click opens the sessi
 	const sessions = [{ title: "Delta team", id: "Delta" }, { title: "Foxtrot team", id: "Foxtrot" }, { title: "Golf team", id: "Golf" }, { title: "Hotel worker 3", id: "Hotel-2" }];
 	const found: string[] = [];
 	for (const { title, id } of sessions) {
-		const card = (await byStatus(page)).filter({ hasText: new RegExp(`^${title}`) });
+		const card = (await listedBy(page, /^By status/)).filter({ hasText: new RegExp(`^${title}`) });
 		await card.scrollIntoViewIfNeeded();
 		const box = (await card.boundingBox())!;
 		found.push(await doubleClickAt(page, box.x + 60, box.y + box.height / 2));
@@ -939,7 +939,7 @@ test("a double-click opens the session of its first click on the map and over a 
 		await expect(page).toHaveURL(new RegExp(`/${id}$`));
 	}
 
-	const cards = await byStatus(page);
+	const cards = await listedBy(page, /^By status/);
 	const details = page.getByRole("complementary", { name: "Session details" });
 	const managers = cards.filter({ hasText: /^\w+ team/ });
 	await managers.first().click();
@@ -960,11 +960,27 @@ test("a double-click opens the session of its first click on the map and over a 
 	await expect(page).toHaveURL(new RegExp(`/${id}$`));
 });
 
+test("a double-click on a Team list row opens it where the details cover the list @T0", async ({ page }) => {
+	// Six full page loads.
+	test.slow();
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
+	// At 960 the sidebar leaves Fleet less than it needs for both.
+	for (const width of [390, 700, 960]) for (const { title, id } of [{ title: "Delta worker 1", id: "Delta-0" }, { title: "Echo worker 3", id: "Echo-2" }]) {
+		await page.setViewportSize({ width, height: 800 });
+		const row = (await listedBy(page, /^Team list/)).filter({ hasText: new RegExp(`^${title}`) });
+		await row.scrollIntoViewIfNeeded();
+		const box = (await row.boundingBox())!;
+		expect(await doubleClickAt(page, box.x + 60, box.y + box.height / 2)).not.toMatch(new RegExp(`^${title}`));
+		await expect(page).toHaveURL(new RegExp(`/${id}$`));
+	}
+});
+
 test("a picked By status card keeps its height while the details take and give back their room @T0", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
-	const cards = await byStatus(page);
+	const cards = await listedBy(page, /^By status/);
 	const details = page.getByRole("complementary", { name: "Session details" });
 	const look = (card: Locator) => card.evaluate((element) => {
 		const list = element.closest("ul")!;
