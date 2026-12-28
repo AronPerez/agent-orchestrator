@@ -1451,6 +1451,8 @@ export const useUiStore = create<UiState>((set, get) => ({
 						// Its own tab stays marked too, should the panel open on something else.
 						browserUnseen: isBrowserInspectorView(view) || current.browserUnseen,
 						artifactsUnseen: view === "artifacts" || current.artifactsUnseen,
+						canvasUnseen: view === "canvas" || current.canvasUnseen,
+						computerUseUnseen: view === "computerUse" || current.computerUseUnseen,
 					},
 				},
 			};

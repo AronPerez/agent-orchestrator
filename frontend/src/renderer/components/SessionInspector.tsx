@@ -150,6 +150,7 @@ import { FilesActionsHostContext, FilesTopbarHostContext } from "./files-topbar-
 import { isBrowserInspectorView, mergeVisibleInspectorTabOrder, normalizeInspectorOpenTabs, useUiStore } from "../stores/ui-store";
 import { aoBridge } from "../lib/bridge";
 import { isSettingsPageOpen, onDedicatedShortcut, useSessionShortcut } from "../hooks/useAppShortcut";
+import { heldForNarrowChat } from "../lib/held-agent-view";
 import { leaveInspectorShortcutScope, tabShortcutsTargetInspector, useTabShortcutsTargetInspector } from "../lib/inspector-shortcut-scope";
 import { isMacPlatform } from "../lib/platform";
 import { beginPaneTabDrag } from "../lib/pane-drag";
@@ -541,6 +542,11 @@ export const SessionInspector = memo(function SessionInspector({
 	const openArtifactsView = useCallback(() => setView("artifacts"), [setView]);
 	// The agent's first frame opens the canvas beside the chat, as a preview opens
 	// Browser; later drawing while another tab shows badges Canvas instead.
+	const revealCanvas = useCallback(() => {
+		if (heldForNarrowChat(uiKey, "canvas")) return;
+		useUiStore.getState().setInspectorOpen(uiKey, true);
+		setView("canvas");
+	}, [setView, uiKey]);
 	const seenCanvasRevision = useRef<{ key: string; revision: number; frames: number } | undefined>(undefined);
 	const canvasWatchedSince = useRef<{ key: string; at: number } | undefined>(undefined);
 	if (uiKey && canvasWatchedSince.current?.key !== uiKey) canvasWatchedSince.current = { key: uiKey, at: Date.now() };
@@ -561,10 +567,7 @@ export const SessionInspector = memo(function SessionInspector({
 			const since = canvasWatchedSince.current?.at ?? Date.now();
 			const allNew = canvas.frames.length > 0
 				&& canvas.frames.every((frame) => Date.parse(frame.updatedAt) >= since);
-			if (allNew && !watching) {
-				useUiStore.getState().setInspectorOpen(uiKey, true);
-				setView("canvas");
-			}
+			if (allNew && !watching) revealCanvas();
 			return;
 		}
 		if (canvas.revision <= previous.revision) return;
@@ -572,12 +575,11 @@ export const SessionInspector = memo(function SessionInspector({
 		// Once its drawing opened Canvas, the first frame landing does not pull
 		// back a reader who moved on: it badges the tab like later frames.
 		if (previous.frames === 0 && canvas.frames.length > 0 && !revealedByDraw) {
-			useUiStore.getState().setInspectorOpen(uiKey, true);
-			setView("canvas");
+			revealCanvas();
 			return;
 		}
 		useUiStore.getState().setCanvasUnseen(uiKey, true);
-	}, [canvas, isInspectorVisible, requestedView, setView, uiKey]);
+	}, [canvas, isInspectorVisible, requestedView, revealCanvas, uiKey]);
 	// The first frame opens the canvas as soon as the agent starts drawing it,
 	// so its skeleton is in view instead of a tab that is not there yet.
 	const drawingSeen = useRef<{ key: string; drawing: boolean } | undefined>(undefined);
@@ -588,9 +590,29 @@ export const SessionInspector = memo(function SessionInspector({
 		if (!canvasDrawing || wasDrawing || canvasFrameCount > 0) return;
 		canvasRevealedByDraw.current = uiKey;
 		if (isInspectorVisible && requestedView === "canvas") return;
-		useUiStore.getState().setInspectorOpen(uiKey, true);
-		setView("canvas");
-	}, [canvasDrawing, canvasFrameCount, isInspectorVisible, requestedView, setView, uiKey]);
+		revealCanvas();
+	}, [canvasDrawing, canvasFrameCount, isInspectorVisible, requestedView, revealCanvas, uiKey]);
+	// A canvas left empty before the panel showed it no longer waits there: the
+	// drawing came to nothing, or its frames were removed. Only a reading made
+	// since the drawing ended, and on this visit, can say so: the chat may report
+	// a frame done before the canvas has it, and a kept copy may predate it.
+	const canvasWaiting = useUiStore((state) => state.inspectorSessions[uiKey]?.agentViewsWaiting?.views.includes("canvas") === true);
+	const canvasTurnedOff = localSettings !== undefined && !canvasEnabled;
+	const canvasEmpty = canvas !== undefined && canvasFrameCount === 0 && !canvasDrawing;
+	const { dataUpdatedAt: canvasReadAt, refetch: rereadCanvas } = canvasQuery;
+	const canvasQuietSince = useRef(0);
+	useEffect(() => {
+		canvasQuietSince.current = Date.now();
+	}, [canvasDrawing, uiKey]);
+	useEffect(() => {
+		if (!canvasWaiting || !(canvasEmpty || canvasTurnedOff)) return;
+		if (!canvasTurnedOff && canvasReadAt < canvasQuietSince.current) {
+			void rereadCanvas();
+			return;
+		}
+		canvasRevealedByDraw.current = undefined;
+		useUiStore.getState().releaseAgentView(uiKey, "canvas");
+	}, [canvasEmpty, canvasReadAt, canvasTurnedOff, canvasWaiting, rereadCanvas, uiKey]);
 	// A persisted/controlled Reviews selection can outlive the last reviewable PR.
 	// Keep the shell on a real, visible tab instead of rendering an empty, unlabelled body.
 	const reviewsAvailable = reviewsTabVisible(session);

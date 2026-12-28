@@ -45,6 +45,7 @@ import { SessionTabAgentMenuContext, SessionTabMenuButton, TabSplitMenuContext, 
 import { useSplitPanesEnabled } from "../lib/split-panes";
 import { MainViewVisibleContext, useMainViewVisible } from "../lib/main-view-visibility";
 import { useSessionSplitGroups, useSplitPanesStore } from "../stores/split-panes-store";
+import { PanelUnseenDot } from "./PanelUnseenDot";
 import { SessionPane } from "./SessionPane";
 import { notifySessionPaneFocus, registerSessionPaneTarget } from "../lib/session-pane-target";
 import { isArchivedSession } from "../lib/standalone-archive";
@@ -217,6 +218,7 @@ import { clientForSessionHost } from "../lib/host-clients";
 import { useChatViewLease } from "../hooks/useChatViewLease";
 import { useHostConnection } from "../hooks/useHostConnection";
 import { sessionReviewsQueryKey } from "../lib/session-reviews";
+import { heldForNarrowChat } from "../lib/held-agent-view";
 import { HOST_UNREACHABLE_CODES, sessionUiKey } from "../lib/hosts";
 import { localFileDetailFromInspect, resolveSessionWorkspacePath, sessionLocalFileQueryKey, sessionWorkspaceFilesQueryOptions, type FilesSource, type WorkspaceFilesResponse } from "../hooks/useSessionWorkspaceFiles";
 import { isAbsoluteFileReference, matchWorkspaceFilePath, normalizeWorkspaceFileReference } from "../lib/workspace-file-path";
@@ -313,17 +315,6 @@ function previewRevealKey(previewUrl?: string, previewRevision?: number): string
 }
 
 const BROWSER_REVEAL_ACTIONS = new Set(["open", "tab-new"]);
-
-/**
- * In a narrow window an open panel covers the chat, so what an agent opens waits
- * in the closed panel instead. False when the panel should open or switch as usual.
- */
-function heldForNarrowChat(uiSessionId: string, view: InspectorView, files?: string[]): boolean {
-	const { holdAgentView, inspectorSessions } = useUiStore.getState();
-	if (!isMobileWidth() || inspectorIsOpen(inspectorSessions, uiSessionId)) return false;
-	holdAgentView(uiSessionId, view, files);
-	return true;
-}
 
 const artifactKey = (file: SessionArtifact) => file.id ?? file.path;
 
@@ -550,13 +541,7 @@ function InspectorToggleButton({ uiSessionId, showBrowserUnseen, onToggle }: { u
 				>
 					<span className="relative inline-flex">
 						<PanelRight className="size-icon-sm" aria-hidden="true" />
-						{(showBrowserUnseen || agentViewWaiting) && !isOpen ? (
-							<span
-								aria-hidden="true"
-								className="pointer-events-none absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-primary ring-2 ring-background"
-								data-testid="inspector-unseen-indicator"
-							/>
-						) : null}
+						{(showBrowserUnseen || agentViewWaiting) && !isOpen ? <PanelUnseenDot /> : null}
 					</span>
 				</Button>
 			</TooltipTrigger>
@@ -4252,6 +4237,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			return beforeAt === null || Date.parse(entry.at) - beforeAt >= COMPUTER_USE_RUN_GAP_MS;
 		});
 		if (runStarted) {
+			if (heldForNarrowChat(uiSessionId, "computerUse")) return;
 			setComputerUseUnseen(uiSessionId, false);
 			// A maximized Browser or Files would hide the tab it opens.
 			setBrowserPopOutState({ sessionId, phase: "docked" });
@@ -4276,6 +4262,12 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		transitionInspectorView,
 		uiSessionId,
 	]);
+	// Steps gone before the panel showed them no longer wait there. A read that
+	// failed says nothing, and a run that only ended still has its steps to show.
+	const computerUseGone = computerUseTimeline.isSuccess && latestComputerUseStep === null;
+	useEffect(() => {
+		if (hasInspector && computerUseGone) releaseAgentView(uiSessionId, "computerUse");
+	}, [computerUseGone, hasInspector, releaseAgentView, uiSessionId]);
 	// Reopening the inspector while parked on Computer Use also clears its badge.
 	useEffect(() => {
 		if (hasInspector && computerUseInspectorOpen) setComputerUseUnseen(uiSessionId, false);

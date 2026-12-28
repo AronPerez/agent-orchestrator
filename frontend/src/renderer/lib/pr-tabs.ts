@@ -134,6 +134,11 @@ export function isPRTabOpen(sessionKey: string, url: string): boolean {
 	return Boolean(bySession.get(sessionKey)?.open.includes(url));
 }
 
+/** Whether a tab beside the chat is the one in front of it. */
+export function isPRTabInFront(sessionKey: string, url: string): boolean {
+	return bySession.get(sessionKey)?.active === url;
+}
+
 export function activatePRTab(sessionKey: string, url: string): void {
 	const current = bySession.get(sessionKey) ?? EMPTY;
 	if (!current.open.includes(url) || current.active === url) return;

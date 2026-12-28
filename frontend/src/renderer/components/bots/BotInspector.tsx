@@ -7,6 +7,7 @@ import { useHostConnection } from "../../hooks/useHostConnection";
 import { workspaceQueryKey } from "../../hooks/useWorkspaceQuery";
 import { sessionPreviewUnavailable } from "../../lib/artifact-preview";
 import { nextArtifactRequestKey } from "../../lib/artifact-requests";
+import { heldForNarrowChat } from "../../lib/held-agent-view";
 import { LOCAL_HOST, sessionUiKey } from "../../lib/hosts";
 import { scrollParent } from "../../lib/scroll-parent";
 import { type SideChatTabs, useSideChatsAvailable, useSideChatTab } from "../../lib/side-chats";
@@ -286,7 +287,8 @@ export function useBotInspector({ bot, home, hostId, panelOpen, onPanelOpenChang
 /**
  * The inspector on the bot's home session. Its Browser is that session's own
  * view, the one its session page shows, so what the bot opens with
- * `ao preview` is there; a new preview opens the tab, as on the session page.
+ * `ao preview` is there; a new preview opens the tab, or waits in the closed
+ * panel in a narrow window, as on the session page.
  */
 function BotInspectorRail({ home, hostId, panelOpen, settledClosed, summaryTab, sideChatTabs, sideChatView, subagentsView, artifactRequest, onArtifactRequestConsumed, onOpenArtifact, onOpenView, onBrowserLink, prSessions, sessionTabs, subagentTabs }: {
 	home: WorkspaceSession;
@@ -342,8 +344,15 @@ function BotInspectorRail({ home, hostId, panelOpen, settledClosed, summaryTab, 
 		const was = previewBaseline.current;
 		previewBaseline.current = { key: uiKey, preview: previewKey };
 		if (was.key !== uiKey || was.preview === previewKey) return;
-		if (previewKey && !previewUnavailable) onOpenView("browser");
+		if (previewKey && !previewUnavailable && !heldForNarrowChat(uiKey, "browser")) onOpenView("browser");
 	}, [onOpenView, previewKey, previewUnavailable, uiKey]);
+	// Cleared before the panel showed it, as on the session page: until the view
+	// is found (a return to the page), what its browser holds is not known.
+	const previewWaiting = useUiStore((state) => state.inspectorSessions[uiKey]?.agentViewsWaiting?.views.includes("browser") === true);
+	const browserEmpty = browserView.viewId !== "" && !browserView.navState.url.trim() && (!previewUrl || previewUnavailable);
+	useEffect(() => {
+		if (previewWaiting && browserEmpty) useUiStore.getState().releaseAgentView(uiKey, "browser");
+	}, [browserEmpty, previewWaiting, uiKey]);
 	return (
 		<SessionInspector
 			orchestrator

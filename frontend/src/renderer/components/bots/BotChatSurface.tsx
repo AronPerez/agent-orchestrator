@@ -22,6 +22,7 @@ import type { WorkspaceSession } from "../../types/workspace";
 import { inspectorMaxWidthCss } from "../../lib/inspector-width";
 import { noDragStyle, PageTopbar, PageTopbarTrailingAction } from "../PageTopbar";
 import { INSPECTOR_SPRING_EASING, INSPECTOR_SPRING_MS, SessionInspectorRail, inspectorSizing } from "../SessionInspectorRail";
+import { PanelUnseenDot } from "../PanelUnseenDot";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { STALLED_SETUP_MS } from "../chat/ChatTimelineItems";
@@ -172,6 +173,8 @@ export function BotChatSurface({ bot, hostId, headerBadge, noHome, noHomeFailed,
 		if (isMobileWidth()) onPanelOpenChange(false);
 	});
 	useEffect(() => (chatKey ? subscribeChatReveal(chatKey, closePanelOverChat) : undefined), [chatKey, closePanelOverChat]);
+	// As on a session's page: what an agent opened in a narrow window waits in the closed panel.
+	const agentViewWaiting = useUiStore((state) => Boolean(state.inspectorSessions[chatKey]?.agentViewsWaiting));
 	const splitRef = useRef<HTMLDivElement | null>(null);
 	const [settledClosed, setSettledClosed] = useState(!panelOpen);
 	useLayoutEffect(() => {
@@ -282,7 +285,10 @@ export function BotChatSurface({ bot, hostId, headerBadge, noHome, noHomeFailed,
 								aria-pressed={panelOpen}
 								onClick={() => onPanelOpenChange(!panelOpen)}
 							>
-								<PanelRight aria-hidden="true" />
+								<span className="relative inline-flex">
+									<PanelRight aria-hidden="true" />
+									{agentViewWaiting && !panelOpen ? <PanelUnseenDot /> : null}
+								</span>
 							</Button>
 						</TooltipTrigger>
 						<TooltipContent side="bottom">{t("orchestratorView.details")}</TooltipContent>
