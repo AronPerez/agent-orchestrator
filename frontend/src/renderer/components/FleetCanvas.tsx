@@ -1,9 +1,9 @@
 import { pointer, select } from "d3-selection";
 import { zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3-zoom";
-import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent, type ReactNode, type Ref } from "react";
+import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Maximize2, Minus, Plus } from "@/components/app-icons";
-import { fleetCanvasFootprints, layoutFleetCanvas, moveFleetCanvasBox, type FleetCanvasBox, type FleetCanvasConnector, type FleetCanvasDirection, type FleetCanvasHeading, type FleetHeldStacks } from "../lib/fleet-canvas-layout";
+import { fleetCanvasFootprints, FLEET_READABLE_ZOOM, layoutFleetCanvas, moveFleetCanvasBox, type FleetCanvasBox, type FleetCanvasConnector, type FleetCanvasDirection, type FleetCanvasHeading, type FleetHeldStacks } from "../lib/fleet-canvas-layout";
 import { moveCard, type Point, type Positions } from "../lib/fleet-positions";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
@@ -29,6 +29,8 @@ export type FleetCanvasCard = {
 	pileState?: string;
 	/** Its machine has not answered yet, so its place is not held. */
 	unread?: boolean;
+	/** A manager, whose workers stand together beside the other teams. */
+	team?: boolean;
 };
 
 export type FleetCanvasHandle = {
@@ -51,9 +53,9 @@ const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 1.5;
 const ZOOM_STEP = 1.2;
 const TILE_ZOOM = 0.5;
-// Captions, the smallest text on a card, are 12px, and DESIGN.md lets nothing a person reads go below 11px.
-const READABLE_ZOOM = 11 / 12;
 const MARGIN = 24;
+// Top down needs the width: with this, two teams stand side by side in a 1280 window beside the sidebar.
+const TOP_DOWN_SIDE_MARGIN = 8;
 const CONTROLS_CLEARANCE = 56;
 const COUNT_LINE_HEIGHT = 18;
 const COUNTS_GAP = 8;
@@ -74,8 +76,8 @@ const arrowhead = ({ x, y }: FleetCanvasConnector["tip"], heading: FleetCanvasHe
 	const [side, rise] = back.x ? [0, 4] : [4, 0];
 	return `M ${x + back.x - side} ${y + back.y - rise} L ${x} ${y} L ${x + back.x + side} ${y + back.y + rise}`;
 };
-const shiftIntoView = (start: number, end: number, limit: number) => {
-	if (start < MARGIN) return MARGIN - start;
+const shiftIntoView = (start: number, end: number, from: number, limit: number) => {
+	if (start < from) return from - start;
 	return end > limit ? limit - end : 0;
 };
 
@@ -100,6 +102,7 @@ export function FleetCanvas({
 	onOpen,
 	onToggle,
 	onEscape,
+	frameRef,
 	ref,
 }: {
 	cards: readonly FleetCanvasCard[];
@@ -124,13 +127,15 @@ export function FleetCanvas({
 	onOpen: (key: string) => void;
 	onToggle: (key: string) => void;
 	onEscape: () => boolean;
+	/** What the map shares with the details beside it. Teams wrap to its width, so opening details rearranges nothing. */
+	frameRef: RefObject<HTMLElement | null>;
 	ref?: Ref<FleetMapHandle>;
 }) {
 	const { t } = useTranslation();
 	const [openStacks, setOpenStacks] = useState<ReadonlySet<string>>(new Set());
 	const [stacksOn, setStacksOn] = useState(true);
 	const [transform, setTransform] = useState({ x: 0, y: 0, k: 1 });
-	const [size, setSize] = useState({ width: 0, height: 0 });
+	const [size, setSize] = useState<{ width: number; height: number; room?: number }>({ width: 0, height: 0 });
 	const [shift, setShift] = useState({ x: 0, y: 0 });
 	const [focusedKey, setFocusedKey] = useState<string>();
 	const [hoveredKey, setHoveredKey] = useState<string>();
@@ -145,7 +150,8 @@ export function FleetCanvas({
 	const drawnStacks = useRef(true);
 	// The card of a view the map chose by itself, until a card has had focus or the person moved the view since.
 	const framedKey = useRef<string>(undefined);
-	const held = useRef<{ key: string; x: number; y: number }>(undefined);
+	// `inView`: the cards that were in view, which stay there.
+	const held = useRef<{ key: string; x: number; y: number; inView: ReadonlySet<string> }>(undefined);
 	const [pendingCard, setPendingCard] = useState<{ key: string; focus: boolean; still?: boolean }>();
 	const drag = useRef<{ key: string; pointerId: number; press: Point; grabbed: Point; from: Point; carrying: boolean }>(undefined);
 	const [carried, setCarried] = useState<{ key: string; to: Point }>();
@@ -154,6 +160,8 @@ export function FleetCanvas({
 	const closedOverKey = useRef<string>(undefined);
 	const selectedPath = useRef<{ key: string; above: string[] }>(undefined);
 
+	const topDown = direction === "down" && !positions;
+	const margin = { x: topDown ? TOP_DOWN_SIDE_MARGIN : MARGIN, y: MARGIN };
 	const piles = pile && stacksOn;
 	const shown = `${viewKey}\n${stacksOn}`;
 	const cardsByKey = useMemo(() => new Map(cards.map((card) => [card.key, card])), [cards]);
@@ -164,11 +172,12 @@ export function FleetCanvas({
 				parentKey: card.parentKey,
 				pileState: card.pileState,
 				unread: card.unread,
+				team: card.team,
 				below: card.counts ? COUNTS_GAP + (card.countLines ?? 1) * COUNT_LINE_HEIGHT : 0,
 			})),
-			{ pile: piles, openStacks, heldStacks, direction, positions },
+			{ pile: piles, openStacks, heldStacks, direction, positions, room: size.room },
 		),
-		[cards, piles, openStacks, heldStacks, direction, positions],
+		[cards, piles, openStacks, heldStacks, direction, positions, size.room],
 	);
 	useLayoutEffect(() => onHoldStacks(layout.heldStacks), [layout.heldStacks, onHoldStacks]);
 	const boxesByKey = useMemo(() => new Map(layout.boxes.map((box) => [box.key, box])), [layout]);
@@ -196,12 +205,10 @@ export function FleetCanvas({
 	};
 	const drawnAtScale = (k: number) => {
 		const { x, y } = layout.origin ?? { x: 0, y: 0 };
-		return { k, x: Math.max(MARGIN, (size.width - layout.width * k) / 2) - (x + shift.x) * k, y: MARGIN - (y + shift.y) * k };
+		return { k, x: Math.max(margin.x, (size.width - layout.width * k) / 2) - (x + shift.x) * k, y: margin.y - (y + shift.y) * k };
 	};
-	const fittedScale = () => {
-		const room = { width: size.width - 2 * MARGIN, height: size.height - MARGIN - CONTROLS_CLEARANCE };
-		return Math.min(1, Math.max(MIN_ZOOM, Math.min(room.width / layout.width, room.height / layout.height)));
-	};
+	const widthScale = () => Math.min(1, (size.width - 2 * margin.x) / layout.width);
+	const fittedScale = () => Math.max(MIN_ZOOM, Math.min(widthScale(), (size.height - margin.y - CONTROLS_CLEARANCE) / layout.height));
 	const fit = () => {
 		if (!size.width || !size.height || !layout.width) return;
 		applyTransform(drawnAtScale(fittedScale()));
@@ -215,17 +222,48 @@ export function FleetCanvas({
 		view.current = "free";
 		framedKey.current = undefined;
 	};
-	/** How far the view would have to move to show a card. */
-	const offViewOf = (key: string) => {
+	/** How far the view would have to move to show a card with this much free space around it. */
+	const offViewOf = (key: string, free: Point = margin) => {
 		const surface = surfaceRef.current;
 		const box = boxesByKey.get(key);
 		if (!surface || !box || !size.width || !size.height) return;
 		const current = zoomTransform(surface);
 		const left = current.x + (box.x + shift.x) * current.k;
 		const top = current.y + (box.y + shift.y) * current.k;
-		const dx = shiftIntoView(left, left + box.width * current.k, size.width - MARGIN);
-		const dy = shiftIntoView(top, top + box.height * current.k, size.height - CONTROLS_CLEARANCE);
+		const dx = shiftIntoView(left, left + box.width * current.k, free.x, size.width - free.x);
+		const dy = shiftIntoView(top, top + box.height * current.k, free.y, size.height - CONTROLS_CLEARANCE);
 		return { current, dx, dy };
+	};
+	/** Whole on the map, even with less than the usual free space. A tight fit ends exactly on an edge, so rounding does not count. */
+	const isInView = (key: string) => {
+		const off = offViewOf(key, { x: 0, y: 0 });
+		return off !== undefined && Math.abs(off.dx) < 1 && Math.abs(off.dy) < 1;
+	};
+	/**
+	 * Where to draw a map once a card opened or closed. In each direction all of it shows if it fits, or else the cards
+	 * that did, with less free space if they need it. Cards that need more than the room fill it, so none is cut off
+	 * beside an empty side. The card itself always shows.
+	 */
+	const keepInView = (from: Point, toggled: FleetCanvasBox, inView: ReadonlySet<string>): Point => {
+		const surface = surfaceRef.current;
+		if (!surface || !size.width || !size.height) return from;
+		const current = zoomTransform(surface);
+		const whole = { x: 0, y: 0, ...layout.origin, width: layout.width, height: layout.height };
+		const kept = layout.boxes.filter((box) => inView.has(box.key));
+		// The room ends above the controls, so up and down only the top has free space to give.
+		const along = (axis: "x" | "y", side: "width" | "height", room: number, freeSides: number) => {
+			const shown = whole[side] * current.k <= room ? [whole] : kept.length ? kept : [toggled];
+			const drawnAt = (edge: number) => current[axis] + (from[axis] + edge) * current.k;
+			const start = drawnAt(Math.min(...shown.map((area) => area[axis])));
+			const end = drawnAt(Math.max(...shown.map((area) => area[axis] + area[side])));
+			const spare = room - (end - start);
+			const free = spare < 0 ? margin[axis] : Math.min(margin[axis], spare / freeSides);
+			const limit = room - (freeSides - 1) * free;
+			const moved = spare < 0 ? -shiftIntoView(free, limit, start, end) : shiftIntoView(start, end, free, limit);
+			const card = drawnAt(toggled[axis]) + moved;
+			return from[axis] + (moved + shiftIntoView(card, card + toggled[side] * current.k, free, limit)) / current.k;
+		};
+		return { x: along("x", "width", size.width, 2), y: along("y", "height", size.height - CONTROLS_CLEARANCE, 1) };
 	};
 	const reveal = (key: string) => {
 		const off = offViewOf(key);
@@ -239,12 +277,14 @@ export function FleetCanvas({
 	const closedStackOf = (key: string) =>
 		layout.boxes.find((box) => box.pile && !box.pile.open && box.pile.memberKeys.includes(key));
 	const drawnKey = (key?: string) => key === undefined ? undefined : boxesByKey.has(key) ? key : closedStackOf(key)?.key;
-	// An automatic view never shrinks the names away: a drawing too big for that opens at full size on one card.
+	// An automatic view never shrinks the names away: a drawing too big for that opens on one card, at full size or, Top
+	// down, at the size its width fits.
 	const enter = (kept?: string) => {
 		if (!size.width || !size.height || !layout.width) return;
 		const k = fittedScale();
-		const whole = k >= READABLE_ZOOM;
-		applyTransform(drawnAtScale(whole ? k : 1));
+		const whole = k >= FLEET_READABLE_ZOOM;
+		const part = topDown && widthScale() >= FLEET_READABLE_ZOOM ? widthScale() : 1;
+		applyTransform(drawnAtScale(whole ? k : part));
 		view.current = whole ? "whole" : "part";
 		const target = drawnKey(kept) ?? drawnKey(firstResultKey) ?? layout.boxes[0]?.key;
 		// Moved onto a card the person was on, the view is theirs: a later resize must not go back to the first match.
@@ -323,9 +363,16 @@ export function FleetCanvas({
 			framedKey.current = undefined;
 		};
 		surface.addEventListener("wheel", pan, { passive: false });
-		const observer = new ResizeObserver(() => setSize({ width: surface.clientWidth, height: surface.clientHeight }));
+		const frame = frameRef.current;
+		const measure = () => setSize({
+			width: surface.clientWidth,
+			height: surface.clientHeight,
+			room: frame?.clientWidth ? frame.clientWidth - 2 * TOP_DOWN_SIDE_MARGIN : undefined,
+		});
+		const observer = new ResizeObserver(measure);
 		observer.observe(surface);
-		setSize({ width: surface.clientWidth, height: surface.clientHeight });
+		if (frame) observer.observe(frame);
+		measure();
 		behaviorRef.current = behavior;
 		return () => {
 			observer.disconnect();
@@ -365,8 +412,12 @@ export function FleetCanvas({
 	useLayoutEffect(() => {
 		const anchor = held.current;
 		const box = anchor && boxesByKey.get(anchor.key);
-		if (box) setShift({ x: anchor.x - box.x, y: anchor.y - box.y });
+		if (box) {
+			const still = { x: anchor.x - box.x, y: anchor.y - box.y };
+			setShift(keepInView(still, box, anchor.inView));
+		}
 		held.current = undefined;
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only a new drawing can move the card that is held
 	}, [layout]);
 	useLayoutEffect(() => {
 		if (closedOverKey.current !== selectedKey) closedOverKey.current = undefined;
@@ -396,7 +447,12 @@ export function FleetCanvas({
 	}, [pendingCard, layout]);
 
 	const toggle = (box: FleetCanvasBox) => {
-		held.current = { key: box.key, x: box.x + shift.x, y: box.y + shift.y };
+		held.current = {
+			key: box.key,
+			x: box.x + shift.x,
+			y: box.y + shift.y,
+			inView: new Set(layout.boxes.map(({ key }) => key).filter(isInView)),
+		};
 		view.current = "free";
 		if (box.kind !== "stack") return onToggle(box.key);
 		if (selectedKey && box.pile!.open && box.pile!.memberKeys.includes(selectedKey)) closedOverKey.current = selectedKey;

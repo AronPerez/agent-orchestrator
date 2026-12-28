@@ -1561,6 +1561,221 @@ describe("FleetOverview", () => {
 		height.mockRestore();
 	});
 
+	describe("managers side by side", () => {
+		const DETAILS_WIDTH = 352;
+		const names = ["Alpha", "Beta", "Gamma", "Delta", "Echo"];
+		const room = { width: 1200, height: 1000 };
+		const fleet = (teams: number) => [workspace("project", "Project", [
+			session("lead", "Lead", "working", { kind: "orchestrator" }),
+			...names.slice(0, teams).flatMap((name) => [
+				session(name, `${name} team`, "working", { parentSessionId: "lead" }),
+				...[1, 2, 3, 4].map((index) => session(`${name}-${index}`, `${name} worker ${index}`, "working", { parentSessionId: name })),
+			]),
+		])];
+		const card = (name: string) => screen.getByRole("treeitem", { name: new RegExp(`^${name}(,|$)`) });
+		const isShown = (element: HTMLElement) => {
+			const { left, top, bottom } = drawnAt(element);
+			const right = left + Number(screen.getByRole("tree").getAttribute("data-zoom")) * parseFloat(element.style.width);
+			return left >= 8 && right <= room.width - 8 && top >= 24 && bottom <= room.height - 56;
+		};
+		let resized: ResizeObserverCallback[] = [];
+		beforeEach(() => {
+			Object.assign(room, { width: 1200, height: 1000 });
+			resized = [];
+			vi.stubGlobal("ResizeObserver", class {
+				constructor(callback: ResizeObserverCallback) {
+					resized.push(callback);
+				}
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			});
+			vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(() => room.height);
+			// The details stand beside the map, inside the same frame.
+			vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+				const detailsOpen = this.classList.contains("fleet-canvas") && screen.queryByRole("complementary", { name: "Session details" });
+				return room.width - (detailsOpen ? DETAILS_WIDTH : 0);
+			});
+		});
+		afterEach(() => {
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+		});
+
+		it("keeps the other teams in view when one is closed, and the closed one too", () => {
+			render(<FleetOverview localWorkspaces={fleet(5)} onOpen={vi.fn()} />);
+			const others = names.slice(1).flatMap((name) => [`${name} team`, ...[1, 2, 3, 4].map((index) => `${name} worker ${index}`)]);
+			const before = others.filter((name) => isShown(card(name)));
+			expect(before).toEqual(expect.arrayContaining(["Beta worker 4", "Gamma worker 1", "Delta worker 4"]));
+
+			fold(card("Alpha team"));
+
+			expect(card("Alpha team")).toHaveAttribute("aria-expanded", "false");
+			for (const name of ["Alpha team", ...before]) expect(isShown(card(name)), name).toBe(true);
+		});
+
+		describe("opening a team", () => {
+			const teamsOf = (counts: readonly number[], ownWorkers: number) => [workspace("project", "Project", [
+				session("lead", "Lead", "working", { kind: "orchestrator" }),
+				...counts.flatMap((count, team) => [
+					session(names[team]!, `${names[team]} team`, "working", { parentSessionId: "lead" }),
+					...Array.from({ length: count }, (_, index) => session(`${names[team]}-${index}`, `${names[team]} worker ${index}`, "idle", { parentSessionId: names[team] })),
+				]),
+				...Array.from({ length: ownWorkers }, (_, index) => session(`own-${index}`, `Own worker ${index}`, "working", { parentSessionId: "lead" })),
+			])];
+			const cutAtTheSides = () => screen.getAllByRole("treeitem").filter((element) => {
+				const { left } = drawnAt(element);
+				// The zoom attribute is rounded.
+				return left < 7.5 || left + zoom() * parseFloat(element.style.width) > room.width - 7.5;
+			}).map((element) => element.getAttribute("aria-label"));
+
+			const unfold = (row: HTMLElement) => fireEvent.click(within(row).getByRole("button", { name: /^Expand / }));
+
+			// The map's width beside the sidebar in a window of 1680 and of 1440.
+			it.each([
+				["a large first team that starts closed", 1430, [7, 4, 4], 0],
+				["a large first team that starts closed", 1190, [7, 4, 4], 0],
+				["the first of five", 1430, [8, 4, 4, 4, 4], 0],
+				["the first of five", 1190, [8, 4, 4, 4, 4], 0],
+			] as const)("cuts no card at the sides: %s, map %i", (_, width, counts, ownWorkers) => {
+				Object.assign(room, { width, height: 841 });
+				render(<FleetOverview localWorkspaces={teamsOf(counts, ownWorkers)} onOpen={vi.fn()} />);
+				expect(card("Alpha team")).toHaveAttribute("aria-expanded", "false");
+				expect(cutAtTheSides()).toEqual([]);
+
+				unfold(card("Alpha team"));
+				expect(card("Alpha team")).toHaveAttribute("aria-expanded", "true");
+				expect(cutAtTheSides()).toEqual([]);
+				expect(isShown(card("Alpha team"))).toBe(true);
+			});
+
+			it.each([1430, 1190])("cuts no card at the sides when the middle one is closed and opened again, map %i", (width) => {
+				Object.assign(room, { width, height: 841 });
+				render(<FleetOverview localWorkspaces={teamsOf([1, 3, 4], 2)} onOpen={vi.fn()} />);
+				expect(cutAtTheSides(), "at first").toEqual([]);
+				fold(card("Beta team"));
+				expect(cutAtTheSides(), "closed").toEqual([]);
+				unfold(card("Beta team"));
+				expect(card("Beta team")).toHaveAttribute("aria-expanded", "true");
+				expect(cutAtTheSides(), "opened again").toEqual([]);
+			});
+
+			const sidesOf = (element: HTMLElement) => {
+				const { left } = drawnAt(element);
+				return { left, right: left + zoom() * parseFloat(element.style.width) };
+			};
+			/** Closes a team, and returns the sides of the cards that were whole on the map and are still drawn. */
+			const closeTeam = (name: string) => {
+				const inView = screen.getAllByRole("treeitem").filter((element) => {
+					const { left, right } = sidesOf(element);
+					const { top, bottom } = drawnAt(element);
+					return left >= -0.5 && right <= room.width + 0.5 && top >= -0.5 && bottom <= room.height - 55.5;
+				});
+				fold(card(name));
+				expect(card(name)).toHaveAttribute("aria-expanded", "false");
+				expect(sidesOf(card(name)).left, name).toBeGreaterThanOrEqual(-0.5);
+				expect(sidesOf(card(name)).right, name).toBeLessThanOrEqual(room.width + 0.5);
+				const kept = screen.getAllByRole("treeitem").filter((element) => inView.includes(element)).map(sidesOf);
+				return { left: Math.min(...kept.map(({ left }) => left)), right: Math.max(...kept.map(({ right }) => right)) };
+			};
+
+			// The map's width beside the sidebar in a window of 1280.
+			it.each([
+				["when one closes", [2, 1, 3], ["Gamma team"]],
+				["and again at the next close", [8, 4, 2, 1, 3], ["Beta team", "Echo team"]],
+			] as const)("keeps every card that was in view when they only just fit, %s", (_, counts, closed) => {
+				Object.assign(room, { width: 1030, height: 841 });
+				render(<FleetOverview localWorkspaces={teamsOf(counts, 1)} onOpen={vi.fn()} />);
+				for (const name of closed) {
+					const { left, right } = closeTeam(name);
+					expect(left, name).toBeGreaterThanOrEqual(-0.5);
+					expect(right, name).toBeLessThanOrEqual(1030.5);
+				}
+			});
+
+			it("leaves no side empty when the cards that were in view need more than the map's width", () => {
+				Object.assign(room, { width: 1030, height: 841 });
+				render(<FleetOverview localWorkspaces={teamsOf([8, 4, 2, 1, 3], 1)} onOpen={vi.fn()} />);
+				const { left, right } = closeTeam("Gamma team");
+				expect(right - left).toBeGreaterThan(1030.5);
+				expect(left).toBeLessThanOrEqual(8.5);
+				expect(right).toBeGreaterThanOrEqual(1021.5);
+			});
+
+			it("leaves the card where it is when nothing would be cut", () => {
+				Object.assign(room, { width: 1800, height: 1000 });
+				render(<FleetOverview localWorkspaces={teamsOf([4, 4], 0)} onOpen={vi.fn()} />);
+				fold(card("Alpha team"));
+				const closed = drawnAt(card("Alpha team"));
+				unfold(card("Alpha team"));
+				expect(card("Alpha team")).toHaveAttribute("aria-expanded", "true");
+				expect(drawnAt(card("Alpha team"))).toEqual(closed);
+			});
+		});
+
+		const zoom = () => Number(screen.getByRole("tree").getAttribute("data-zoom"));
+		const own = session("own", "Own worker", "working", { parentSessionId: "lead" });
+		const loose = session("loose", "Loose session", "working");
+		const other = workspace("other", "Other project", [session("other-lead", "Other lead", "working", { kind: "orchestrator" })]);
+		it.each([
+			["two managers", [], [], 1068],
+			["a worker of the lead's own", [own], [], 1088],
+			["a session without a manager too", [own, loose], [], 1092],
+			["a second project too", [own, loose], [other], 1104],
+		])("opens Top down with whole teams, two by two, in a 1280 window beside the sidebar: %s", (_, sessions, projects, width) => {
+			// Too low to show it whole.
+			Object.assign(room, { width: 1030, height: 420 });
+			const [project] = fleet(2);
+			render(<FleetOverview localWorkspaces={[{ ...project!, sessions: [...project!.sessions, ...sessions] }, ...projects]} onOpen={vi.fn()} />);
+			expect(zoom()).toBeCloseTo(1014 / width, 2);
+			expect(zoom() * 12).toBeGreaterThanOrEqual(11);
+			expect(card("Alpha worker 1").style.top).toBe(card("Alpha worker 2").style.top);
+			expect(card("Alpha team").style.top).toBe(card("Beta team").style.top);
+			for (const element of screen.getAllByRole("treeitem")) {
+				const { left } = drawnAt(element);
+				expect(left).toBeGreaterThanOrEqual(8);
+				// The zoom attribute is rounded.
+				expect(left + zoom() * parseFloat(element.style.width)).toBeLessThan(1030 - 7);
+			}
+		});
+
+		it("opens the other layouts at full size", async () => {
+			Object.assign(room, { width: 1030, height: 720 });
+			render(<FleetOverview localWorkspaces={fleet(5)} onOpen={vi.fn()} />);
+			expect(zoom()).toBeLessThan(1);
+			const choose = async (name: string) => userEvent.click(within(await openSubmenu(/^Layout/)).getByRole("menuitemradio", { name }));
+			await choose("Left to right");
+			expect(zoom()).toBe(1);
+			await choose("Top down");
+			expect(zoom()).toBeLessThan(1);
+			// Moving a card is what makes a layout of one's own.
+			act(() => card("Alpha team").focus());
+			fireEvent.keyDown(card("Alpha team"), { key: "ArrowUp", shiftKey: true });
+			await choose("Top down");
+			await choose("My layout");
+			expect(zoom()).toBe(1);
+		});
+
+		it("opens a drawing too wide and too tall at full size", () => {
+			Object.assign(room, { width: 560, height: 500 });
+			render(<FleetOverview localWorkspaces={fleet(5)} onOpen={vi.fn()} />);
+			expect(screen.getByRole("tree")).toHaveAttribute("data-zoom", "1.000");
+		});
+
+		it("does not rearrange the teams when the details open or close", async () => {
+			Object.assign(room, { width: 1030, height: 720 });
+			render(<FleetOverview localWorkspaces={fleet(2)} onOpen={vi.fn()} />);
+			const places = () => screen.getAllByRole("treeitem").map(({ style }) => [style.left, style.top]);
+			const before = places();
+			expect(card("Alpha worker 1").style.top).toBe(card("Alpha worker 2").style.top);
+
+			await userEvent.click(card("Beta worker 4"));
+			expect(screen.getByRole("complementary", { name: "Session details" })).toBeInTheDocument();
+			act(() => resized.forEach((callback) => callback([], {} as ResizeObserver)));
+			expect(places()).toEqual(before);
+		});
+	});
+
 	it("keeps the fitted drawing, and a card brought into view, above the zoom controls", async () => {
 		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
 		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(760);
@@ -1726,8 +1941,11 @@ describe("FleetOverview", () => {
 
 	describe("a large set of requests on a 960 × 720 canvas", () => {
 		const room = { width: 960, height: 720 };
+		// Top down keeps 8px free at its sides, the other layouts 24px.
+		let side = 8;
 		let resized: ResizeObserverCallback[] = [];
 		beforeEach(() => {
+			side = 8;
 			Object.assign(room, { width: 960, height: 720 });
 			resized = [];
 			vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => room.width);
@@ -1759,12 +1977,13 @@ describe("FleetOverview", () => {
 		const card = (name: string) => screen.getByRole("treeitem", { name: new RegExp(`^${name},`) });
 		const expectInRoom = (element: HTMLElement) => {
 			const { left, top, bottom } = drawnAt(element);
-			expect(left).toBeGreaterThanOrEqual(24);
-			expect(left + Number(zoom()) * parseFloat(element.style.width)).toBeLessThanOrEqual(room.width - 24);
+			expect(left).toBeGreaterThanOrEqual(side);
+			expect(left + Number(zoom()) * parseFloat(element.style.width)).toBeLessThanOrEqual(room.width - side);
 			expect(top).toBeGreaterThanOrEqual(24);
 			expect(bottom).toBeLessThanOrEqual(room.height - 56);
 		};
 		const chooseLayout = async (name: "Top down" | "Left to right") => {
+			side = name === "Top down" ? 8 : 24;
 			const layouts = await openSubmenu(/^Layout/);
 			await userEvent.click(within(layouts).getByRole("menuitemradio", { name }));
 		};
@@ -1828,7 +2047,7 @@ describe("FleetOverview", () => {
 		});
 
 		it.each([
-			["Top down", 1000, 1020, 720, 720],
+			["Top down", 972, 988, 720, 720],
 			["Left to right", 1300, 1300, 321, 335],
 		] as const)("opens %s at full size when a fit would make captions too small, and fits once they stay readable", async (layout, tightWidth, roomyWidth, tightHeight, roomyHeight) => {
 			resizeTo(tightWidth, tightHeight);
@@ -1862,9 +2081,9 @@ describe("FleetOverview", () => {
 			expect(zoom()).toBe("1.000");
 			expectInRoom(card("Request 3"));
 			// Fitted, the 13px titles would still be readable here, but not the 12px captions.
-			resizeTo(1000);
+			resizeTo(972);
 			expect(zoom()).toBe("1.000");
-			resizeTo(1020);
+			resizeTo(988);
 			expect(Number(zoom())).toBeCloseTo(972 / 1052, 2);
 		});
 
@@ -1872,8 +2091,8 @@ describe("FleetOverview", () => {
 			.map((status, index) => session(`sibling-${index}`, `Sibling ${index}`, status)))];
 
 		it.each([
-			["cut off", 682, /^Sibling 0,/],
-			["out of view", 542, /^Sibling 0,/],
+			["cut off", 650, /^Sibling 0,/],
+			["out of view", 510, /^Sibling 0,/],
 			["in view", 1250, /^This computer$/],
 		])("Tab and Shift+Tab reach a card in view, without moving the map, when the first card is %s", async (_, width, reached) => {
 			resizeTo(width);
@@ -1968,6 +2187,7 @@ describe("FleetOverview", () => {
 			const menu = await openMapMenu(fromCard ? root : undefined);
 			await userEvent.click(within(menu).getByRole("menuitem", { name: /^Layout/ }));
 			await userEvent.click(await screen.findByRole("menuitemradio", { name: "Left to right" }));
+			side = 24;
 
 			await waitFor(() => expect(card("Request 0")).toHaveFocus());
 			expectInRoom(card("Request 0"));
