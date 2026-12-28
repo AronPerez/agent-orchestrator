@@ -51,6 +51,8 @@ const details = () => screen.queryByRole("complementary", { name: "Session detai
 const picked = () => details() && within(details()!).getByRole("heading", { level: 2 }).textContent;
 const headings = () => within(fleet()).getAllByRole("heading", { level: 3 }).filter((heading) => !details()?.contains(heading));
 const entry = (name: string) => screen.getAllByRole("button", { name: new RegExp(`^${name}`) }).find((button) => button.hasAttribute("aria-pressed"))!;
+const path = () => within(details()!).queryByRole("navigation", { name: "Breadcrumb" });
+const steps = () => path() && within(path()!).getAllByRole("listitem").map((step) => step.textContent);
 /** Each heading with the workers listed under it. */
 const teams = () => headings().map((heading) => [
 	heading.querySelector(".font-medium")?.textContent ?? heading.textContent,
@@ -266,6 +268,46 @@ describe("Team list", () => {
 		expect(details()).not.toBeInTheDocument();
 	});
 
+	it("shows the way from the computer down to the session, and picks the manager whose step is pressed", async () => {
+		show();
+		await chooseTeamList();
+		expect(steps()).toEqual(["This computer", "Orchestrator · Storefront lead", "Checkout release", "Confirm tax rounding"]);
+		expect(within(path()!).getByText("Confirm tax rounding")).toHaveAttribute("aria-current", "page");
+		expect(within(path()!).getAllByRole("button").map((step) => step.textContent)).toEqual(["Orchestrator · Storefront lead", "Checkout release"]);
+
+		await userEvent.click(within(path()!).getByRole("button", { name: "Checkout release" }));
+		expect(picked()).toBe("Checkout release");
+		expect(steps()).toEqual(["This computer", "Orchestrator · Storefront lead", "Checkout release"]);
+		expect(within(details()!).getByRole("heading", { level: 2 })).toHaveFocus();
+		expect(entry("Checkout release")).toHaveAttribute("aria-pressed", "true");
+		expect(entry("Checkout release")).toHaveAttribute("tabindex", "0");
+	});
+
+	it("shows the way in a narrow window too, and only in Team list", async () => {
+		room = 700;
+		show();
+		await chooseTeamList();
+		await userEvent.click(entry("Update receipt copy"));
+		await userEvent.click(within(path()!).getByRole("button", { name: "Receipts & reporting" }));
+		expect(picked()).toBe("Receipts & reporting");
+		await userEvent.click(screen.getByRole("button", { name: "Close details" }));
+		expect(entry("Receipts & reporting")).toHaveFocus();
+
+		await userEvent.click(entry("Receipts & reporting"));
+		resizeTo(1200);
+		await choose(/^Group sessions/, /^By status$/);
+		expect(picked()).toBe("Receipts & reporting");
+		expect(path()).not.toBeInTheDocument();
+	});
+
+	it("leads through a manager that a search leaves only as the way to its match", async () => {
+		show();
+		await chooseTeamList();
+		await search("tax rounding");
+		await userEvent.click(within(path()!).getByRole("button", { name: "Checkout release" }));
+		expect(picked()).toBe("Checkout release");
+	});
+
 	describe("across machines", () => {
 		const host = (hostId: string, label: string, status: RemoteHost["status"]): RemoteHost => ({ hostId, label, status, url: `https://${hostId}.example.test` });
 		const remote = (sessions: WorkspaceSession[]) => workspace(sessions.map((item) => ({ ...item, workspaceId: "bakery", workspaceName: "Bakery", hostId: "build-box" })), { id: "bakery", name: "Bakery", hostId: "build-box" });
@@ -282,6 +324,19 @@ describe("Team list", () => {
 			expect(teams().slice(-3)).toEqual([["No manager · 1", ["Old check-in"]], ["Bakery lead", ["Watch the oven"]], ["No manager · 1", ["Sweep the floor"]]]);
 			expect(entry("Watch the oven")).toHaveTextContent(/Worker · Working$/);
 			expect(screen.getByText("Spare, Offline")).toBeInTheDocument();
+		});
+
+		it("starts the way at the computer and project the team is drawn under", async () => {
+			show({
+				scope: undefined,
+				remoteHosts: [host("build-box", "Build box", "connected")],
+				remoteWorkspaces: [remote([session("baker", "Bakery lead", "working", undefined, { kind: "orchestrator" }), session("oven", "Watch the oven", "working", "baker")])],
+			});
+			await chooseTeamList();
+			await userEvent.click(entry("Watch the oven"));
+			expect(steps()).toEqual(["Build box", "Bakery", "Orchestrator · Bakery lead", "Watch the oven"]);
+			await userEvent.click(entry("Old check-in"));
+			expect(steps()).toEqual(["This computer", "Storefront", "Old check-in"]);
 		});
 
 		it("says who a worker reports to when Fleet cannot draw that manager, not that it has none", async () => {

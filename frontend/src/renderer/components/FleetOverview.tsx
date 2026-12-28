@@ -43,6 +43,7 @@ import { cn } from "../lib/utils";
 import { CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import { FleetCanvas, type FleetCanvasCard, type FleetCanvasHandle, type FleetMapHandle } from "./FleetCanvas";
 import { EmptyState } from "./EmptyState";
+import { FleetPath, type FleetPathStep } from "./FleetPath";
 import { FleetSessionDetails } from "./FleetSessionDetails";
 import { FleetTeamList, type FleetTeamEntry, type FleetTeamSection } from "./FleetTeamList";
 import { FilterChip, ToolbarSearch } from "./PageToolbar";
@@ -1414,14 +1415,35 @@ export function FleetOverview({
 	});
 	useImperativeHandle(ref, () => ({ openSearch }));
 
-	const stepTo = (index: number) => {
-		const key = resultKeys[index]!;
-		// At either end the pressed button turns off and cannot keep the keyboard.
-		titleTakesFocus.current = index === 0 || index === resultKeys.length - 1;
+	const goTo = (key: string) => {
 		setTemporaryOpenKeys(keysAbove(key));
 		setSelectedKey(key);
 		canvasRef.current?.revealCard(key);
 		listRef.current?.revealCard(key);
+	};
+	const stepTo = (index: number) => {
+		// At either end the pressed button turns off and cannot keep the keyboard.
+		titleTakesFocus.current = index === 0 || index === resultKeys.length - 1;
+		goTo(resultKeys[index]!);
+	};
+	const pathTo = (row: SessionRow): FleetPathStep[] => {
+		const path: SessionRow[] = [];
+		for (let each: SessionRow | undefined = row; each; each = unfoldedByKey.get(each.parentKey)) path.unshift(each);
+		// A worker on another machine is drawn under its manager's.
+		const { machineId, session: { workspaceName } } = path[0]!.node;
+		return [
+			{ key: "machine", label: machineLabel(machineId) },
+			...(scoped ? [] : [{ key: "project", label: workspaceName }]),
+			...path.map((each) => ({
+				key: each.key,
+				label: [each.node.role === "orchestrator" && roleLabel(each), each.node.session.title].filter(Boolean).join(" · "),
+				onSelect: () => {
+					// The pressed step becomes the last one, which is no button.
+					titleTakesFocus.current = true;
+					goTo(each.key);
+				},
+			})),
+		];
 	};
 	const endReturn = (place: "here" | "elsewhere") => {
 		setPendingReturn(undefined);
@@ -1763,6 +1785,7 @@ export function FleetOverview({
 							)}
 							{detailsStay ? null : <CloseButton aria-label={t("fleet.closeDetails")} onClick={dismissDetails} size="icon-sm" />}
 						</div>
+						{groupBy === "team" ? <FleetPath steps={pathTo(selectedSession)} /> : null}
 						<FleetSessionDetails
 							key={selectedSession.key}
 							className={cn("mx-2 mb-2", detailsStay && "@container/details")}
