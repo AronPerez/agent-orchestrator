@@ -489,7 +489,11 @@ test("Team list keeps the manager's row in view above the worker the keyboard re
 		const box = element.getBoundingClientRect();
 		return [3, box.height - 3].every((y) => element.contains(document.elementFromPoint(box.left + 20, box.top + y)));
 	});
+	// Only a manager's row held over its workers has a fill to hide them with.
+	const fillOf = (name: string) => row(name).evaluate((element) => getComputedStyle(element.closest("h3")!).backgroundColor);
+	expect(await fillOf("Kitchen manager")).toBe("rgba(0, 0, 0, 0)");
 	await row("Label spice jars").focus();
+	await expect.poll(() => fillOf("Kitchen manager")).not.toBe("rgba(0, 0, 0, 0)");
 	for (const [manager, names] of [["Kitchen manager", kitchen.slice(0, -1)], ["Garden manager", garden]] as const) {
 		for (const name of [...names].reverse()) {
 			await page.keyboard.press("ArrowUp");
@@ -504,6 +508,8 @@ test("Team list keeps the manager's row in view above the worker the keyboard re
 	await page.setViewportSize({ width: 700, height: 480 });
 	await expect(details).toHaveCount(0);
 	await row("Check pantry counts").click();
+	const [open, focusTeam] = await Promise.all(["Open session", "Focus team"].map((name) => details.getByRole("button", { name }).boundingBox()));
+	expect(focusTeam!.y).toBe(open!.y);
 	await details.getByRole("navigation").getByRole("button", { name: "Kitchen manager" }).click();
 	await expect(details.getByRole("heading", { level: 2 })).toHaveText("Kitchen manager");
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(700);
