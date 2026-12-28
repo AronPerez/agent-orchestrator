@@ -74,6 +74,7 @@ import {
 import { prLifecycle, prRowStatus } from "./prView";
 import { refreshControlColors } from "./refreshControlColors";
 import { sessionTitle } from "./sessionStatus";
+import { SYSTEM_GLASS_HEADER } from "./stackScreenOptions";
 import { statusVisual, type Theme } from "./theme";
 import { useTheme, useThemedStyles } from "./ThemeProvider";
 import { Button, Dot, EmptyState } from "./ui";
@@ -500,6 +501,10 @@ export function FleetTreeList({
 	/** Rows opened to show the session last stepped to. Never saved. */
 	const [openedKeys, setOpenedKeys] = useState<ReadonlySet<string>>(NO_KEYS);
 	const [selectedKey, setSelectedKey] = useState<string>();
+	/** The session Previous or Next last went to, for the way back to scroll to. */
+	const steppedKey = useRef<string>(undefined);
+	const ownListRef = useRef<FlatList<MobileFleetRow>>(null);
+	const list = listRef ?? ownListRef;
 	const searchWords = useMemo(() => query.toLowerCase().split(/\s+/).filter(Boolean), [query]);
 	const searching = searchWords.length > 0;
 	const narrowedBy = searching || filter || teamKey ? JSON.stringify([teamKey ?? "", filter ?? "", searchWords]) : "";
@@ -773,6 +778,8 @@ export function FleetTreeList({
 		}
 		return [...treeRows, ...archiveRows];
 	}, [archive.error, archive.hasMore, archive.loading, archive.total, archiveHidden, archiveShown, shownArchive, treeRows]);
+	const rowsRef = useRef(rows);
+	rowsRef.current = rows;
 
 	const setCollapsed = useCallback((key: string, nextCollapsed: boolean) => {
 		const next = rememberFleetCollapsePreference(preferencesRef.current, key, nextCollapsed);
@@ -805,14 +812,29 @@ export function FleetTreeList({
 	}, [inspecting, onInspectingChange]);
 	const inspect = useCallback((key: string) => {
 		Keyboard.dismiss();
+		steppedKey.current = undefined;
 		setSelectedKey(key);
 	}, []);
-	const closeDetails = useCallback(() => setSelectedKey(undefined), []);
+	// Under the clear glass bar the list rests above 0.
+	const restingTop = SYSTEM_GLASS_HEADER ? overlayTopInset : 0;
+	const showTeam = (key: string | undefined) => {
+		setTeamKey(key);
+		list.current?.scrollToOffset({ offset: restingTop ? -restingTop : 0, animated: false });
+	};
+	const scrollToRow = useCallback((key: string) => {
+		const index = rowsRef.current.findIndex((row) => row.key === key);
+		if (index >= 0) list.current?.scrollToIndex({ index, animated: false, viewPosition: 1 / 3, viewOffset: restingTop });
+	}, [list, restingTop]);
+	const backToResults = useCallback(() => {
+		setSelectedKey(undefined);
+		if (steppedKey.current) scrollToRow(steppedKey.current);
+	}, [scrollToRow]);
 	const results = useMemo(() => inspecting ? mobileFleetResults(visible.projects, visible.leadIns) : [], [inspecting, visible]);
 	const stepTo = (position: number) => {
 		const key = results[position]!;
 		const { node, parent, above } = entries.get(key)!;
 		haptics.select();
+		steppedKey.current = key;
 		setSelectedKey(key);
 		// The list opens every row above the session, so the way back finds it there.
 		setOpenedKeys(new Set(above));
@@ -822,8 +844,8 @@ export function FleetTreeList({
 	const ancestors = selected ? mobileFleetAncestors(selected, entries) : [];
 	const manager = selected && [selected.node, ...ancestors].find((node) => node.role === "manager");
 	const focusTeam = manager && manager.key !== teamKey ? () => {
-		setTeamKey(manager.key);
-		closeDetails();
+		showTeam(manager.key);
+		setSelectedKey(undefined);
 	} : undefined;
 	const openSelected = () => {
 		if (!selected) return;
@@ -1180,7 +1202,7 @@ export function FleetTreeList({
 					<Pressable
 						accessibilityLabel="All teams"
 						accessibilityRole="button"
-						onPress={() => setTeamKey(undefined)}
+						onPress={() => showTeam(undefined)}
 						style={({ pressed }) => [styles.back, pressed && styles.pressed]}
 					>
 						<AppSymbol name="back" size={iconSize.sm} color={theme.accent} />
@@ -1225,7 +1247,7 @@ export function FleetTreeList({
 					title={emptyTitle}
 					message={emptyMessage}
 					action={archiveHidden
-						? <Button title="View all sessions" variant="secondary" onPress={() => filter ? setFilter(undefined) : setTeamKey(undefined)} />
+						? <Button title="View all sessions" variant="secondary" onPress={() => filter ? setFilter(undefined) : showTeam(undefined)} />
 						: undefined}
 				/>
 			) : null}
@@ -1235,11 +1257,19 @@ export function FleetTreeList({
 	return (
 		<>
 			<FlatList
-				ref={listRef}
+				ref={list}
 				accessibilityElementsHidden={inspecting}
 				importantForAccessibility={inspecting ? "no-hide-descendants" : "auto"}
 				scrollsToTop={!inspecting}
 				data={rows}
+				// Lets a scroll by code reach the top iOS insets for its bars, as on the board.
+				scrollToOverflowEnabled={Platform.OS === "ios" && contentInsetAdjustmentBehavior === "automatic"}
+				// A row far down has no measured place yet: go near it, then look it up again.
+				onScrollToIndexFailed={({ index, averageItemLength }) => {
+					const { key } = rows[index]!;
+					list.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
+					setTimeout(() => scrollToRow(key), 120);
+				}}
 				keyExtractor={(item) => item.key}
 				contentContainerStyle={{ flexGrow: 1, paddingBottom: contentBottomInset }}
 				contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
@@ -1271,7 +1301,7 @@ export function FleetTreeList({
 					contentBottomInset={contentBottomInset}
 					contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
 					overlayTopInset={overlayTopInset}
-					onBack={closeDetails}
+					onBack={backToResults}
 					onStep={stepTo}
 					onOpen={openSelected}
 					onFocusTeam={focusTeam}

@@ -10,6 +10,9 @@ import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedR
 const fixtures = vi.hoisted(() => ({
 	push: vi.fn(),
 	platform: "ios",
+	glassHeader: false,
+	scrollToOffset: vi.fn(),
+	scrollToIndex: vi.fn(),
 	focusEffects: new Set<{ focus(): void; blur(): void }>(),
 	blur: () => { for (const effect of fixtures.focusEffects) effect.blur(); },
 	focus: () => { for (const effect of fixtures.focusEffects) effect.focus(); },
@@ -68,7 +71,7 @@ vi.mock("react-native", async () => {
 	return {
 		AccessibilityInfo: { announceForAccessibility: fixtures.announce },
 		FlatList: React.forwardRef(function FlatList({ data, renderItem, ListHeaderComponent, ListEmptyComponent, ...props }: any, ref) {
-			React.useImperativeHandle(ref, () => ({ scrollToOffset: vi.fn() }));
+			React.useImperativeHandle(ref, () => ({ scrollToOffset: fixtures.scrollToOffset, scrollToIndex: fixtures.scrollToIndex }));
 			return React.createElement("FlatList", { ...props, data },
 				ListHeaderComponent,
 				data.length ? data.map((item: unknown, index: number) => React.createElement(React.Fragment, { key: (item as { key: string }).key }, renderItem({ item, index }))) : ListEmptyComponent);
@@ -90,6 +93,7 @@ vi.mock("react-native", async () => {
 		Alert: { alert: vi.fn() },
 	};
 });
+vi.mock("./stackScreenOptions", () => ({ get SYSTEM_GLASS_HEADER() { return fixtures.glassHeader; } }));
 vi.mock("./store", () => ({ useApp: () => fixtures.app }));
 vi.mock("./archive/useArchivedSessions", () => ({
 	useArchivedSessions: (_sources: unknown, options: { active: boolean; exhaustive: boolean; refreshToken: number }) => {
@@ -213,6 +217,7 @@ afterEach(() => {
 		for (const view of mountedViews) view.unmount();
 	});
 	mountedViews = [];
+	vi.useRealTimers();
 });
 
 beforeEach(() => {
@@ -220,6 +225,9 @@ beforeEach(() => {
 	fixtures.push.mockClear();
 	fixtures.announce.mockClear();
 	fixtures.platform = "ios";
+	fixtures.glassHeader = false;
+	fixtures.scrollToOffset.mockClear();
+	fixtures.scrollToIndex.mockClear();
 	fixtures.back = [];
 	fixtures.getItem.mockReset().mockResolvedValue(null);
 	fixtures.setItem.mockClear();
@@ -1035,6 +1043,12 @@ describe("FleetTreeList", () => {
 		act(() => view.root.findByProps({ accessibilityLabel }).props.onPress({ stopPropagation() {} }));
 	const button = (view: ReactTestRenderer, title: string) =>
 		view.root.findAllByType("Button" as never).find((node) => node.props.title === title);
+	const list = (view: ReactTestRenderer) => view.root.findAll((node) => (node.type as unknown) === "FlatList")[0]!;
+	const rowIndex = (view: ReactTestRenderer, id: string) => {
+		const index = list(view).props.data.findIndex((row: { key: string }) => row.key.endsWith(`"${id}"]`));
+		expect(index).toBeGreaterThanOrEqual(0);
+		return index;
+	};
 	const inspectRow = (view: ReactTestRenderer, id: string) => act(() => workerRow(view, id)!.props.onInspect());
 	const shownTitle = (view: ReactTestRenderer) => view.root.findByProps({ testID: "fleet-session-details" })
 		.findAll((node) => (node.type as unknown) === "Text" && node.props.accessibilityRole === "header")[0]!.props.children;
@@ -1166,6 +1180,72 @@ describe("FleetTreeList", () => {
 		]);
 		act(() => empty.action.props.onPress());
 		expect(shownRows(view).sort()).toEqual(["box/Release", "box/Retries", "box/Tax"]);
+	});
+
+	it("shows the list from its top after focusing a team and after going back to all teams", () => {
+		const view = renderTeams({ overlayTopInset: 98 });
+		inspectRow(view, "Release");
+		press(view, "Next result");
+		fixtures.scrollToOffset.mockClear();
+		act(() => button(view, "Focus team")!.props.onPress());
+		expect(fixtures.scrollToOffset.mock.calls).toEqual([[{ offset: 0, animated: false }]]);
+		press(view, "All teams");
+		expect(fixtures.scrollToOffset).toHaveBeenCalledTimes(2);
+		expect(fixtures.scrollToIndex).not.toHaveBeenCalled();
+	});
+
+	it("counts the clear glass bar the list rests under, for its top and for a row", () => {
+		fixtures.glassHeader = true;
+		const view = renderTeams({ overlayTopInset: 98, contentInsetAdjustmentBehavior: "automatic" });
+		expect(list(view).props.scrollToOverflowEnabled).toBe(true);
+		inspectRow(view, "Release");
+		press(view, "Next result");
+		press(view, "Back to results");
+		expect(fixtures.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ viewOffset: 98 }));
+		inspectRow(view, "Release");
+		act(() => button(view, "Focus team")!.props.onPress());
+		expect(fixtures.scrollToOffset).toHaveBeenLastCalledWith({ offset: -98, animated: false });
+	});
+
+	it("scrolls to the session stepped to on the way back, and nowhere without a step", () => {
+		const view = renderTeams();
+		inspectRow(view, "Release");
+		press(view, "Back to results");
+		expect(fixtures.scrollToIndex).not.toHaveBeenCalled();
+
+		for (const back of [() => press(view, "Back to results"), () => act(() => { fixtures.back.at(-1)!(); })]) {
+			fixtures.scrollToIndex.mockClear();
+			inspectRow(view, "Release");
+			press(view, "Next result");
+			const stepped = String(shownTitle(view));
+			expect(fixtures.scrollToIndex).not.toHaveBeenCalled();
+			back();
+			expect(fixtures.scrollToIndex.mock.calls).toEqual([[{
+				index: rowIndex(view, stepped), animated: false, viewPosition: 1 / 3, viewOffset: 0,
+			}]]);
+		}
+
+		fixtures.scrollToIndex.mockClear();
+		inspectRow(view, "Release");
+		press(view, "Back to results");
+		expect(fixtures.scrollToIndex).not.toHaveBeenCalled();
+		expect(fixtures.scrollToOffset).not.toHaveBeenCalled();
+	});
+
+	it("goes near a row the list has not measured yet, then looks it up again", () => {
+		vi.useFakeTimers();
+		const view = renderTeams();
+		const index = rowIndex(view, "Alone");
+		act(() => list(view).props.onScrollToIndexFailed({ index, averageItemLength: 50, highestMeasuredFrameIndex: 0 }));
+		expect(fixtures.scrollToOffset.mock.calls).toEqual([[{ offset: index * 50, animated: false }]]);
+		act(() => view.update(teamList({}, teamSessions.filter(({ id }) => id !== "Reporting" && id !== "Refunds"))));
+		act(() => { vi.advanceTimersByTime(120); });
+		expect(fixtures.scrollToIndex.mock.calls.map(([call]) => call.index)).toEqual([rowIndex(view, "Alone")]);
+
+		act(() => list(view).props.onScrollToIndexFailed({ index: rowIndex(view, "Alone"), averageItemLength: 50, highestMeasuredFrameIndex: 0 }));
+		act(() => view.update(teamList({}, teamSessions.filter(({ id }) => id !== "Alone"))));
+		act(() => { vi.advanceTimersByTime(120); });
+		expect(fixtures.scrollToIndex).toHaveBeenCalledTimes(1);
 	});
 
 	it("offers no team to focus for a lead or a worker without a manager, and drops a team that is gone", () => {
