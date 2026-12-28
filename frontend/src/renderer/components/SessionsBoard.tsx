@@ -398,7 +398,7 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	const showFleet = canShowFleet && view === "fleet";
 	const endReturn = (place: "here" | "elsewhere") => {
 		forgetReturn();
-		if (returnTo && place === "elsewhere") void navigate({ to: "/fleet", replace: true, state: { fleetReturn: { ...returnTo, scope: undefined } } });
+		if (returnTo && !returnTo.onBack && place === "elsewhere") void navigate({ to: "/fleet", replace: true, state: { fleetReturn: { ...returnTo, scope: undefined } } });
 	};
 	const projectSettled = hostId
 		? remoteProjectQuery.isSuccess || (savedHost?.status !== "connecting" && (remoteProjectQuery.isError || !connected))
