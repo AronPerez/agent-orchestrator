@@ -64,7 +64,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Rows the board keys by id: each one an object with a string id. */
-function isRowList(value: unknown): value is Array<{ id: string }> {
+export function isRowList(value: unknown): value is Array<{ id: string }> {
 	return Array.isArray(value) && value.every((row) => isRecord(row) && typeof row.id === "string");
 }
 

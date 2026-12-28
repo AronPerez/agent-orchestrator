@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { forgetShareRecords } from "./artifactShareLinks";
 import { forgetBoard } from "./boardSnapshot";
+import { forgetClosedParents } from "./closedParentsStore";
 import { forgetCloudBoard } from "./cloud/cloudBoard";
 import { CLOUD_HOST_ID } from "./cloud/mapping";
 import { hostMachineIdentity } from "./config";
@@ -37,6 +38,7 @@ export async function forgetMachineState(hostId: string): Promise<void> {
 	forgetHostReviews(hostId);
 	await forgetAll("a forgotten machine", [
 		() => forgetBoard(hostMachineIdentity(hostId)),
+		() => forgetClosedParents(hostId),
 		() => forgetSpawnDraftFor({ hostId }),
 		() => forgetSentReviewComments(hostId),
 		() => AsyncStorage.removeItem(LAST_ROUTE_KEY),
