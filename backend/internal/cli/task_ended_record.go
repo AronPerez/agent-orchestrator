@@ -1,0 +1,79 @@
+package cli
+
+import (
+	"context"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+)
+
+// recordsStarting lists the records of the goals that started worker, none when
+// they cannot be read.
+func (c *commandContext) recordsStarting(ctx context.Context, project, worker string) []domain.Swarm {
+	var got struct {
+		Swarms []domain.Swarm `json:"swarms"`
+	}
+	query := url.Values{"projectId": {project}, "workerSessionId": {worker}}
+	if err := c.getJSON(ctx, "swarms?"+query.Encode(), &got); err != nil {
+		return nil
+	}
+	return got.Swarms
+}
+
+// endedAsDone returns when the record of a finished goal ended as done, to the
+// second, as a chat's times are. It is zero when the goal went on since: a turn of
+// its own started, or its agent woke by itself and started a worker for it. One
+// in that same second counts as since.
+func (c *commandContext) endedAsDone(ctx context.Context, project string, conv *taskConversation, eval taskEvaluation) time.Time {
+	if !eval.readsQueue || eval.status != taskStatusDone {
+		return time.Time{}
+	}
+	for _, worker := range eval.spawned {
+		for _, record := range c.recordsStarting(ctx, project, worker) {
+			if record.TurnID != eval.goal {
+				continue
+			}
+			if record.State != domain.SwarmDone || record.EndedAt == nil {
+				return time.Time{}
+			}
+			ended := record.EndedAt.Truncate(time.Second)
+			wentOn := slices.ContainsFunc(eval.turns, func(turn string) bool { return conv.startedSince(turn, ended) }) ||
+				slices.ContainsFunc(conv.Activities, func(act taskActivity) bool {
+					return !act.CreatedAt.Before(ended) && slices.Contains(eval.turns, detailString(act.Detail, "originTurnId"))
+				})
+			if wentOn {
+				return time.Time{}
+			}
+			return ended
+		}
+	}
+	return time.Time{}
+}
+
+func (conv *taskConversation) startedSince(turnID string, at time.Time) bool {
+	i := conv.findTurn(turnID)
+	return i >= 0 && conv.Turns[i].StartedAt != nil && !conv.Turns[i].StartedAt.Before(at)
+}
+
+// reportsOf keeps the reports made by the time the goal's record ended. If one of
+// them reached the orchestrator only later, or not yet, the goal went on with it:
+// every report counts, and still is zero. A report known only from the chat has
+// no time of its own, so its turn's start stands in for it.
+func (conv *taskConversation) reportsOf(reports []taskReport, ended time.Time) (kept []taskReport, still time.Time) {
+	if ended.IsZero() {
+		return reports, ended
+	}
+	for _, r := range reports {
+		undelivered := r.DeliveryState == "pending" || r.DeliveryState == "claimed" || conv.startedSince(r.DeliveredTurnID, ended)
+		switch {
+		case r.CreatedAt.Truncate(time.Second).After(ended), r.CreatedAt.IsZero() && undelivered:
+		case undelivered:
+			return reports, time.Time{}
+		default:
+			kept = append(kept, r)
+		}
+	}
+	return kept, ended
+}

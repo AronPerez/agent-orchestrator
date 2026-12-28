@@ -27,14 +27,7 @@ func (c *commandContext) deletedWorker(ctx context.Context, project, worker stri
 	if !sessionGone(cause) {
 		return taskResult{}, false
 	}
-	var got struct {
-		Swarms []domain.Swarm `json:"swarms"`
-	}
-	query := url.Values{"projectId": {project}, "workerSessionId": {worker}}
-	if err := c.getJSON(ctx, "swarms?"+query.Encode(), &got); err != nil {
-		return taskResult{}, false
-	}
-	for _, swarm := range got.Swarms {
+	for _, swarm := range c.recordsStarting(ctx, project, worker) {
 		for _, kept := range swarm.Workers {
 			if string(kept.SessionID) == worker && !kept.Reused {
 				return keptReading(kept)
