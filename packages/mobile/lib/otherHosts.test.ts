@@ -273,6 +273,38 @@ describe("another paired host's live runner", () => {
 		} finally { runner.stop(); }
 	});
 
+	it("connects again after a late credential repair that comes while an action waits for a new read", async () => {
+		const { connectToHost } = await import("./connectRuntime");
+		const { getSessions, getNotifications } = await import("./api");
+		const endpoint = { kind: "lan" as const, host: config.host, port: 3011, secure: false };
+		let repair!: (repaired: boolean) => void;
+		const first = { ...config, password: "aod_first" };
+		vi.mocked(connectToHost)
+			.mockResolvedValueOnce({ ok: true, hostId: host.id, endpoint, config: first, credentialRepair: new Promise<boolean>((done) => { repair = done; }) })
+			.mockResolvedValueOnce({ ok: true, hostId: host.id, endpoint, config });
+		const answers: (() => void)[] = [];
+		vi.mocked(getSessions).mockImplementation(() => new Promise((done) => { answers.push(() => done({ projects: [], sessions: [], orchestrators: [], orchestratorId: null, stats: {} })); }));
+		vi.mocked(getNotifications).mockResolvedValue({ notifications: [], unreadCount: 0, nextCursor: undefined });
+		const { emptyHostSnapshot, startOtherHost } = await import("./otherHosts");
+		let snapshot = emptyHostSnapshot(host);
+		const runner = startOtherHost(host, undefined, (patch) => { snapshot = { ...snapshot, ...patch }; });
+		try {
+			void runner.refresh();
+			await vi.waitFor(() => expect(answers).toHaveLength(1));
+			void runner.refreshFromNow();
+			repair(true);
+			await Promise.resolve();
+			answers[0]();
+			await vi.waitFor(() => expect(answers).toHaveLength(2));
+			answers[1]();
+			await vi.waitFor(() => expect(answers).toHaveLength(3));
+			answers[2]();
+			await vi.waitFor(() => expect(snapshot.connection).toBe("open"));
+			expect(runner.config).toBe(config);
+			expect(connectToHost).toHaveBeenCalledTimes(2);
+		} finally { runner.stop(); }
+	});
+
 	it("hides a cached bearer until a returning host has passed identity verification", async () => {
 		const { connectToHost } = await import("./connectRuntime");
 		const { getSessions, getNotifications } = await import("./api");

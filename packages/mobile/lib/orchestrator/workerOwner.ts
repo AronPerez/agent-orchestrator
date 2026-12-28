@@ -28,6 +28,25 @@ export function reportReceivers(sessions: readonly HostedSession[], orchestrator
 		[...fleetReportReceivers(project)].map(([id, receiver]) => [hostedRowKey(project[0]!.hostId, id), receiver] as const)));
 }
 
+type Rows = { allSessions: readonly HostedSession[]; allOrchestrators: readonly HostedOrchestrator[] };
+let latest: { rows: Rows; receivers: ReportReceivers } | undefined;
+
+/** `reportReceivers` of the board, worked out once for each read, however many screens and rows ask. */
+export function currentReportReceivers({ allSessions, allOrchestrators }: Rows): ReportReceivers {
+	if (latest?.rows.allSessions !== allSessions || latest.rows.allOrchestrators !== allOrchestrators) {
+		latest = { rows: { allSessions, allOrchestrators }, receivers: reportReceivers(allSessions, allOrchestrators) };
+	}
+	return latest.receivers;
+}
+
+/** The session that gets this worker's reports, on its own machine, or for a closed worker the one that had them last. */
+export function workerReceiver(receivers: ReportReceivers, session: DashboardSession, hostId: string): string | null | undefined {
+	const receiver = receivers.get(hostedRowKey(hostId, session.id));
+	if (receiver !== undefined) return receiver;
+	// A closed worker is not among the receivers.
+	return session.managerSessionId || (session.parentHostId ? undefined : session.parentSessionId);
+}
+
 /**
  * The orchestrator that gets this worker's reports, on its own machine. None
  * for one the user started, whose reports wait or go to another worker, or on a V1 machine.
@@ -39,9 +58,7 @@ export function workerOwner(
 	hostId: string | undefined,
 ): WorkerOwner | undefined {
 	if (!hostId) return undefined;
-	let receiver = receivers.get(hostedRowKey(hostId, session.id));
-	// A closed worker is not among the receivers.
-	if (receiver === undefined) receiver = session.managerSessionId || (session.parentHostId ? undefined : session.parentSessionId);
+	const receiver = workerReceiver(receivers, session, hostId);
 	return receiver ? index.get(hostedRowKey(hostId, receiver)) : undefined;
 }
 
