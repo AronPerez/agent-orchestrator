@@ -693,6 +693,7 @@ export function FleetOverview({
 		};
 	}, []);
 	const canvasRef = useRef<FleetMapHandle>(null);
+	const frameRef = useRef<HTMLDivElement>(null);
 	const listRef = useRef<FleetCanvasHandle>(null);
 	const emptyRef = useRef<HTMLDivElement>(null);
 	const ownSearchRef = useRef<HTMLInputElement>(null);
@@ -1170,6 +1171,7 @@ export function FleetOverview({
 			foldLabel: t(expanded ? "fleet.collapse" : "fleet.expand", { title: titleOf(row) }),
 			pileState: pileStateOf(row),
 			unread: isUnread(row),
+			team: row.kind === "session" && row.node.role === "manager",
 			...countsOf(row),
 		};
 	});
@@ -1523,7 +1525,7 @@ export function FleetOverview({
 					) : null}
 				</div>
 			) : null}
-			<div className="@container relative flex min-h-0 flex-1">
+			<div className="@container relative flex min-h-0 flex-1" ref={frameRef}>
 				<ContextMenu>
 					<ContextMenuTrigger asChild>
 						<div className="flex min-h-0 min-w-0 flex-1 flex-col" inert={mapCovered} onKeyDown={openMenuFromKeyboard} onKeyDownCapture={clearNotice} onPointerDownCapture={clearNotice} ref={mapRef}>
@@ -1541,6 +1543,7 @@ export function FleetOverview({
 											onDetach={detachPick}
 											onToggle={toggle}
 											pile={!isNarrowed}
+											frameRef={frameRef}
 											heldStacks={heldStacks}
 											onHoldStacks={setHeldStacks}
 											ref={canvasRef}
