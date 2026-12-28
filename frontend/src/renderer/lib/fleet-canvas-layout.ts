@@ -252,18 +252,17 @@ const NO_TEAM: HeldTeam = { order: [], homes: new Map() };
 
 /** Which stack each session under a card may be in, and the sessions of each stack that is drawn. */
 function sortIntoStacks(parent: LayoutNode, held: HeldTeam) {
-	const stands = (stackKey?: string) => stackKey !== undefined && held.order.includes(stackKey);
 	const homes = new Map(held.homes);
 	const membersByStack = new Map<string, LayoutNode[]>();
 	// A session that left for another state still counts, or one leaving a stack of five would spread the other four.
 	const awayByStack = new Map<string, number>();
 	for (const child of parent.children) {
 		const stackKey = ownStackKey(parent, child);
-		if (!homes.has(child.key) || (stands(homes.get(child.key)) && stands(stackKey))) homes.set(child.key, stackKey);
+		if (!homes.has(child.key)) homes.set(child.key, stackKey);
 		const home = homes.get(child.key);
 		if (!home || child.placed) continue;
 		if (home === stackKey) membersByStack.set(home, [...(membersByStack.get(home) ?? []), child]);
-		else if (stands(home)) awayByStack.set(home, (awayByStack.get(home) ?? 0) + 1);
+		else if (held.order.includes(home)) awayByStack.set(home, (awayByStack.get(home) ?? 0) + 1);
 	}
 	for (const [stackKey, members] of membersByStack) {
 		if (members.length + (awayByStack.get(stackKey) ?? 0) < FLEET_PILE_FROM) membersByStack.delete(stackKey);

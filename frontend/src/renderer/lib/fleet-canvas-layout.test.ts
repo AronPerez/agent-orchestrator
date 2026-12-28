@@ -224,6 +224,20 @@ describe("layoutFleetCanvas", () => {
 			expect(draw(all("working"))).toEqual([stackKey, "apart"]);
 		});
 
+		it("keeps two stacks of five while a session goes from one's state to the other's", () => {
+			const draw = watch();
+			const idle = { pileState: "idle" };
+			const both = (changed: Partial<FleetCanvasItem>) => [
+				item("w1", "root", changed),
+				...children("root", "w", 5, working).slice(1),
+				...children("root", "i", 5, idle),
+			];
+			const stacks = [stackKey, fleetStackKey("root", "idle")];
+			expect(draw(both(working))).toEqual(stacks);
+			expect(draw(both(idle))).toEqual([...stacks, "w1"]);
+			expect(draw(both(working))).toEqual(stacks);
+		});
+
 		it("holds nothing for a machine that has not answered", () => {
 			const draw = watch();
 			const saved = team().map((session) => ({ ...session, unread: true }));

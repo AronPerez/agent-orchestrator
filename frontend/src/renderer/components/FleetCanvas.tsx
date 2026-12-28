@@ -90,6 +90,8 @@ export function FleetCanvas({
 	movable,
 	firstResultKey,
 	stackView,
+	heldStacks,
+	onHoldStacks,
 	onMove,
 	onMoveBlocked,
 	onPick,
@@ -110,6 +112,9 @@ export function FleetCanvas({
 	movable: boolean;
 	firstResultKey?: string;
 	stackView: (state: string, count: number) => { label: string; dotClassName: string };
+	/** Kept by the page: a filter that matches nothing takes the canvas away, and the stacks must come back as they were. */
+	heldStacks: FleetHeldStacks;
+	onHoldStacks: (held: FleetHeldStacks) => void;
 	onMove: (key: string, to: Point) => void;
 	onMoveBlocked: () => void;
 	onPick: (key: string) => void;
@@ -123,7 +128,6 @@ export function FleetCanvas({
 }) {
 	const { t } = useTranslation();
 	const [openStacks, setOpenStacks] = useState<ReadonlySet<string>>(new Set());
-	const [heldStacks, setHeldStacks] = useState<FleetHeldStacks>(new Map());
 	const [stacksOn, setStacksOn] = useState(true);
 	const [transform, setTransform] = useState({ x: 0, y: 0, k: 1 });
 	const [size, setSize] = useState({ width: 0, height: 0 });
@@ -166,7 +170,7 @@ export function FleetCanvas({
 		),
 		[cards, piles, openStacks, heldStacks, direction, positions],
 	);
-	if (layout.heldStacks !== heldStacks) setHeldStacks(layout.heldStacks);
+	useLayoutEffect(() => onHoldStacks(layout.heldStacks), [layout.heldStacks, onHoldStacks]);
 	const boxesByKey = useMemo(() => new Map(layout.boxes.map((box) => [box.key, box])), [layout]);
 	if (carried && !boxesByKey.has(carried.key)) setCarried(undefined);
 	const drawn = useMemo(() => carried && boxesByKey.has(carried.key) ? moveFleetCanvasBox(layout, carried.key, carried.to) : layout, [boxesByKey, carried, layout]);
