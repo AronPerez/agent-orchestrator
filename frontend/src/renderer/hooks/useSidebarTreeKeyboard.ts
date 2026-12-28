@@ -5,7 +5,7 @@ import { useCallback, type RefCallback } from "react";
  * Keyboard for the sidebar's project and session tree (DESIGN.md §4 and §11):
  * one Tab stop, arrow keys between rows, as in Fleet and the Decisions list.
  *
- * - A row is an element marked `data-sidebar-nav-row` (a project, session,
+ * - A row is an element marked `data-sidebar-nav-row` (a project, folder, session,
  *   bot, section label, "N hidden", Show more). Its box, the nearest
  *   `data-sidebar-nav-box`, holds the row and the row's own buttons.
  * - Up and Down move between rows, Home and End to the first and last.
@@ -76,13 +76,15 @@ function toggleOf(row: HTMLElement): HTMLElement {
 	return row;
 }
 
-/** The row that holds this one: a session's project or Sessions section, a
+/** The row that holds this one: a session's folder, project or Sessions section, a
  *  bot's Bots section, a hidden project's "N hidden" line, a project's (or a
  *  "N hidden" or Show more line's) machine or section label, a machine's
  *  Projects label. */
 function parentRow(row: HTMLElement, rows: HTMLElement[]): HTMLElement | null {
 	const kind = row.dataset.sidebarNavRow;
-	if (kind === "session") {
+	const folder = kind === "session" ? row.closest("[data-sidebar-folder]") : null;
+	if (folder) return folder.querySelector<HTMLElement>('[data-sidebar-nav-row="folder"]');
+	if (kind === "session" || kind === "folder") {
 		return row.closest("li[data-project-id], [data-scratchpad-section]")
 			?.querySelector<HTMLElement>('[data-sidebar-nav-row="project"], [data-sidebar-nav-row="section"]') ?? null;
 	}
@@ -99,9 +101,9 @@ function parentRow(row: HTMLElement, rows: HTMLElement[]): HTMLElement | null {
 /** The first row an open row holds, or null when it holds none on screen. */
 function firstChild(row: HTMLElement, rows: HTMLElement[]): HTMLElement | null {
 	const kind = row.dataset.sidebarNavRow;
-	if (kind === "project") {
-		const session = row.closest("li[data-project-id]")?.querySelector<HTMLElement>('[data-sidebar-nav-row="session"]');
-		return session && rows.includes(session) ? session : null;
+	if (kind === "project" || kind === "folder") {
+		const holder = row.closest(kind === "project" ? "li[data-project-id]" : "[data-sidebar-folder]");
+		return rows.find((other) => other !== row && holder?.contains(other) && ["session", "folder"].includes(other.dataset.sidebarNavRow ?? "")) ?? null;
 	}
 	const next = rows[rows.indexOf(row) + 1];
 	if (!next) return null;
