@@ -42,6 +42,7 @@ import { useArchivedSessions, type ArchiveSource } from "./archive/useArchivedSe
 import { isArchived } from "./agentsView";
 import { ARCHIVE_CLOUD_SESSION_CONFIRM } from "./cloud/sessionMenu";
 import { isCloudHost } from "./cloud/mapping";
+import type { ServerConfig } from "./config";
 import { userFacingError } from "./connectionError";
 import { contractTimeLeft } from "./contractTimeLeft";
 import {
@@ -111,6 +112,18 @@ export type MobileFleetRow = ProjectRow | MachineRow | SessionRow | ArchiveHeade
 
 /** A manager just chosen here, shown until a read that began after it has brought the row. */
 type ManagerMove = { key: string; managerSessionId?: string; /** The row before the change. */ row?: HostedSession; readAgain: boolean };
+
+/** Changes who a session reports to. Answers the manager it has now, or nothing when it did not move. */
+async function storeManager(config: ServerConfig, sessionId: string, managerSessionId: string | null): Promise<{ stored?: string } | undefined> {
+	try {
+		return { stored: await changeSessionManager(config, sessionId, managerSessionId) };
+	} catch (cause) {
+		// Only a 4xx says that nothing was stored. After anything else the machine is asked.
+		if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500) return undefined;
+	}
+	const session = await getSession(config, sessionId).catch(() => undefined);
+	return session && session.managerSessionId === (managerSessionId ?? undefined) ? { stored: session.managerSessionId } : undefined;
+}
 
 type MissingAncestor = { key: string; hostId: string; sessionId: string };
 type LineageRow = { id: string; hostId: string; parentHostId?: string; parentSessionId?: string; managerSessionId?: string };
@@ -980,10 +993,9 @@ export function FleetTreeList({
 	const changeManager = async (hostId: string, sessionId: string, { managerSessionId, name }: ManagerChoice) => {
 		const config = configForHost(hostId);
 		setChangingManager(true);
-		const answer = config && await changeSessionManager(config, sessionId, managerSessionId)
-			.then((stored) => ({ stored }), () => undefined);
+		const answer = config && await storeManager(config, sessionId, managerSessionId);
 		setChangingManager(false);
-		// Read again after a failure too: the change may have arrived without its answer.
+		// Read again after a failure too: a refusal can mean that the list is old.
 		const readAgain = refreshHost(hostId).catch(() => {});
 		if (!answer) {
 			haptics.error();
