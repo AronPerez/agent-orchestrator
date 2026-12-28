@@ -33,7 +33,7 @@ import { useFleetListEntries, type FleetListEvents } from "../hooks/useFleetList
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import type { MessageKey } from "../i18n";
 import { boardSearchText, boardSearchTokens } from "../lib/board-search";
-import { isFleetStackKey, type FleetCanvasDirection } from "../lib/fleet-canvas-layout";
+import { isFleetStackKey, type FleetCanvasDirection, type FleetHeldStacks } from "../lib/fleet-canvas-layout";
 import { moveCard, readPositions, writePositions, type Point, type Positions } from "../lib/fleet-positions";
 import { scopeFleetTree } from "../lib/fleet-scope";
 import { fleetTeams } from "../lib/fleet-team-list";
@@ -804,6 +804,7 @@ export function FleetOverview({
 		return scopeFleetTree(fleet.projects, target);
 	}, [fleet, hostsById, scoped, scopeMachineId, scopeProjectId, t]);
 	const [heldOrder, setHeldOrder] = useState(NOTHING_HELD);
+	const [heldStacks, setHeldStacks] = useState<FleetHeldStacks>(new Map());
 	// What was saved from a machine may be old, so its cards are held only once it has answered.
 	const unreadMachineIds = JSON.stringify([LOCAL_HOST, ...hostsById.keys()].filter(machinePending));
 	const { projects: allProjects, held: nextHeldOrder } = useMemo(() => {
@@ -1659,6 +1660,8 @@ export function FleetOverview({
 											onToggle={toggle}
 											pile={!isNarrowed}
 											frameRef={frameRef}
+											heldStacks={heldStacks}
+											onHoldStacks={setHeldStacks}
 											ref={canvasRef}
 											selectedKey={pickedRow?.key}
 											stackView={(state, count) => {
