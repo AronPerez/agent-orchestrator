@@ -138,12 +138,16 @@ describe("changeSessionManager", () => {
 			await vi.waitFor(() => expect(api.PUT).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ body: { managerSessionId: "search" } })));
 		});
 
-		it("says it could not when the session shows that it did not move", async () => {
+		it("never says that nothing moved while the session shows the old manager: the change can still arrive", async () => {
 			api.PUT.mockImplementation(lose);
 			api.GET.mockResolvedValue(stored());
 			await changeSessionManager(session, toRelease);
-			expect(toasts()).toEqual([failed]);
+			expect(toasts()).toEqual([unconfirmed]);
 			expect([...useManagerChange.getState().changing]).toEqual([]);
+			expect(listed()[0]).toEqual(["audit", undefined]);
+			await queryClient.fetchQuery({ queryKey: workspaceQueryKey, staleTime: 0, queryFn: () => [workspace("release")] });
+			expect(listed()[0]).toEqual(["audit", "release"]);
+			expect(toasts()).toEqual([unconfirmed]);
 		});
 
 		it.each([
@@ -173,12 +177,12 @@ describe("changeSessionManager", () => {
 			expect(toasts().map(({ title }) => title)).not.toContain("Could not change the manager. Nothing moved.");
 		});
 
-		it("says so when Undo did not arrive", async () => {
+		it("says the same when the session does not show Undo", async () => {
 			api.PUT.mockResolvedValueOnce(answers("release", null)).mockImplementationOnce(lose);
 			api.GET.mockResolvedValue(stored("release"));
 			await changeSessionManager(session, toRelease);
 			undo();
-			await vi.waitFor(() => expect(toasts().at(-1)).toEqual(failed));
+			await vi.waitFor(() => expect(toasts().at(-1)).toEqual(unconfirmed));
 			expect(listed()[0]).toEqual(["audit", "release"]);
 		});
 	});
