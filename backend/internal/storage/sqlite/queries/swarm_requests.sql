@@ -94,6 +94,27 @@ SELECT * FROM swarm_requests
 WHERE state = 'open' OR workers_json LIKE '%"state":"working"%'
 ORDER BY requested_at;
 
+-- name: SelectSwarmUsageBefore :many
+-- What a session used by then, for each model. An event with no time is left out.
+SELECT ub.harness, mue.model_id,
+    CAST(COUNT(*) AS INTEGER) AS event_count,
+    CAST(COALESCE(SUM(mue.input_tokens), 0) AS INTEGER) AS input_tokens,
+    CAST(COUNT(mue.input_tokens) AS INTEGER) AS known_input_count,
+    CAST(COALESCE(SUM(mue.cached_input_tokens), 0) AS INTEGER) AS cached_input_tokens,
+    CAST(COUNT(mue.cached_input_tokens) AS INTEGER) AS known_cached_input_count,
+    CAST(COALESCE(SUM(mue.output_tokens), 0) AS INTEGER) AS output_tokens,
+    CAST(COUNT(mue.output_tokens) AS INTEGER) AS known_output_count,
+    CAST(COUNT(mue.estimated_cost_nanos) AS INTEGER) AS priced_event_count,
+    CAST(COALESCE(SUM(mue.estimated_cost_nanos), 0) AS INTEGER) AS priced_total_nanos
+FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
+WHERE ub.session_id = sqlc.arg(session_id) AND mue.created_at < sqlc.arg(before)
+GROUP BY ub.harness, mue.model_id
+ORDER BY SUM(mue.input_tokens + mue.output_tokens) DESC, ub.harness, mue.model_id;
+
+-- name: CountSwarmUntimedUsage :one
+SELECT COUNT(*) FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
+WHERE ub.session_id = sqlc.arg(session_id) AND mue.created_at IS NULL;
+
 -- name: UpdateSwarmRequest :execrows
 -- was is the state the reading began from. A record a retry has reopened since
 -- is left as it is, and read again.

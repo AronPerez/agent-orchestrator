@@ -322,6 +322,47 @@ func (s *Store) LastTurnStartedBy(ctx context.Context, conversationID string, at
 	return lastStarted(turns, at), nil
 }
 
+// SwarmNextTurnStart is when the first turn after that time started, or zero.
+func (s *Store) SwarmNextTurnStart(ctx context.Context, conversationID string, after time.Time) (time.Time, error) {
+	turns, err := s.qr.SelectSwarmTurnStarts(ctx, conversationID)
+	if err != nil {
+		return time.Time{}, errors.Errorf("read when the turns of %s started: %w", conversationID, err)
+	}
+	var next time.Time
+	for _, turn := range turns {
+		if started := turn.StartedAt.Time; started.After(after) && (next.IsZero() || started.Before(next)) {
+			next = started
+		}
+	}
+	return next, nil
+}
+
+// SwarmUsageBefore is what a session used before that time, for each model, with
+// the counts a swarm's record keeps. untimed reports usage with no time, which is
+// left out.
+func (s *Store) SwarmUsageBefore(ctx context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, untimed bool, err error) {
+	used, err := s.qr.SelectSwarmUsageBefore(ctx, gen.SelectSwarmUsageBeforeParams{SessionID: id, Before: sql.NullTime{Time: before.UTC(), Valid: true}})
+	if err != nil {
+		return nil, false, errors.Errorf("read what %s used before %s: %w", id, before, err)
+	}
+	for _, row := range used {
+		rows = append(rows, domain.UsageModelAggregate{
+			Harness: row.Harness, ModelID: row.ModelID,
+			Tokens: domain.UsageTokenMetrics{
+				InputTokens:       int64PtrWhen(row.InputTokens, row.KnownInputCount == row.EventCount),
+				CachedInputTokens: int64PtrWhen(row.CachedInputTokens, row.KnownCachedInputCount == row.EventCount),
+				OutputTokens:      int64PtrWhen(row.OutputTokens, row.KnownOutputCount == row.EventCount),
+			},
+			Cost: domain.UsageCostAggregate{EventCount: row.EventCount, PricedEventCount: row.PricedEventCount, PricedTotalNanos: row.PricedTotalNanos},
+		})
+	}
+	count, err := s.qr.CountSwarmUntimedUsage(ctx, id)
+	if err != nil {
+		return nil, false, errors.Errorf("count the usage of %s with no time: %w", id, err)
+	}
+	return rows, count > 0, nil
+}
+
 func lastStarted(turns []gen.SelectSwarmTurnStartsRow, at time.Time) string {
 	id, last := "", time.Time{}
 	for _, turn := range turns {

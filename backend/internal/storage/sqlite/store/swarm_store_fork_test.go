@@ -158,3 +158,42 @@ func TestSwarmOpenRequestsNameTheTurnThatStartedLast(t *testing.T) {
 	}
 	last(time.Second, "whole")
 }
+
+// What a session used is read up to a moment, with its price and model.
+func TestSwarmUsageBeforeStopsAtTheMoment(t *testing.T) {
+	s, ctx := newTestStore(t), context.Background()
+	session := seedUsageSession(t, s, domain.HarnessClaudeCode)
+	moment := time.Date(2026, 1, 2, 3, 0, 0, 120_000_000, time.UTC)
+	source := seedUsageSource(t, s, session, moment)
+	cost := int64(7)
+	event := func(key, model string, at time.Time) domain.ModelUsageEvent {
+		return domain.ModelUsageEvent{
+			ProviderID: domain.UsageProviderAnthropic, BillingProviderID: "anthropic", BillingProviderSource: domain.UsageBillingProviderObserved,
+			ModelID: model, MeasurementKind: domain.UsageMeasurementNativeReported, Tokens: canonicalUsageTokens(30, 10, 20, 5),
+			Costs: domain.UsageEventCosts{EstimatedCostNanos: &cost, PricingVersion: "test"}, CreatedAt: at, SourceEventKey: key,
+		}
+	}
+	apply := func(from, to int64, events ...domain.ModelUsageEvent) {
+		t.Helper()
+		mustNoError(t, s.ApplyUsageChunk(ctx, source.ID, from, source.UpdatedAt, domain.SourceCursorState{
+			ByteOffset: to, State: domain.UsageSourceActive, UpdatedAt: source.UpdatedAt,
+		}, events))
+	}
+	apply(0, 10,
+		event("early", "model-a", moment.Add(-time.Hour)),
+		event("just before", "model-a", moment.Add(-20*time.Millisecond)),
+		event("at", "model-a", moment),
+		event("after", "model-b", moment.Add(time.Hour)))
+	rows, untimed, err := s.SwarmUsageBefore(ctx, session.ID, moment)
+	mustNoError(t, err)
+	if untimed || len(rows) != 1 || rows[0].ModelID != "model-a" || rows[0].Cost.EventCount != 2 || rows[0].Cost.PricedTotalNanos != 14 ||
+		tokenOrNil(rows[0].Tokens.InputTokens) != 60 || tokenOrNil(rows[0].Tokens.CachedInputTokens) != 20 || tokenOrNil(rows[0].Tokens.OutputTokens) != 10 {
+		t.Fatalf("usage = %+v (untimed %v), want the two events before", rows, untimed)
+	}
+	apply(10, 20, event("no time", "model-a", time.Time{}))
+	rows, untimed, err = s.SwarmUsageBefore(ctx, session.ID, moment)
+	mustNoError(t, err)
+	if !untimed || len(rows) != 1 || rows[0].Cost.EventCount != 2 {
+		t.Fatalf("usage = %+v (untimed %v), want the event with no time named and left out", rows, untimed)
+	}
+}

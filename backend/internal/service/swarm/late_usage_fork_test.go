@@ -1,0 +1,126 @@
+package swarm_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+)
+
+type timedUsage struct {
+	at time.Time
+	domain.UsageModelAggregate
+}
+
+func (f facts) SwarmUsageBefore(_ context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, untimed bool, err error) {
+	for _, used := range f.timed[id] {
+		if used.at.Before(before) {
+			rows = append(rows, used.UsageModelAggregate)
+		}
+	}
+	return rows, len(f.usage[id]) > 0, nil
+}
+
+func spent(model string, tokens, nanos int64) domain.UsageModelAggregate {
+	none := int64(0)
+	return domain.UsageModelAggregate{ModelID: model, Tokens: domain.UsageTokenMetrics{InputTokens: &none, CachedInputTokens: &none, OutputTokens: &tokens},
+		Cost: domain.UsageCostAggregate{EventCount: 1, PricedEventCount: 1, PricedTotalNanos: nanos}}
+}
+
+func (w *world) used(id domain.SessionID, at time.Time, usage domain.UsageModelAggregate) {
+	w.store.timed[id] = append(w.store.timed[id], timedUsage{at, usage})
+}
+
+// opened is the worker as someone opening the record sees it.
+func (w *world) opened(id domain.SessionID) domain.SwarmWorker {
+	w.t.Helper()
+	got, err := w.svc.Get(w.ctx, "", "", w.only().ID)
+	w.must(err)
+	return got.Workers[slices.IndexFunc(got.Workers, func(worker domain.SwarmWorker) bool { return worker.SessionID == id })]
+}
+
+func wantUsage(t *testing.T, why string, got *domain.SwarmUsage, tokens int64, cost float64, model string, reasons ...domain.SwarmInexactReason) {
+	t.Helper()
+	if got == nil || got.OutputTokens == nil || *got.OutputTokens != tokens || got.CostUSD == nil || *got.CostUSD != cost || got.Model != model ||
+		!slices.Equal(got.InexactReasons, reasons) || got.Exact != (len(reasons) == 0) {
+		t.Fatalf("%s: usage = %+v, want %d tokens, $%v, %s, %v", why, got, tokens, cost, model, reasons)
+	}
+}
+
+// endedSwarm is a done swarm whose worker had this much usage recorded by then.
+func endedSwarm(t *testing.T, saved ...domain.UsageModelAggregate) (w *world, boss, builder domain.SessionID, finished time.Time) {
+	t.Helper()
+	w, boss, builder = openGoal(t)
+	w.work(builder, boss, "build")
+	w.run("build")
+	w.store.usage[builder] = saved
+	finished = w.settle("build", domain.TurnStateCompleted)
+	w.finish(boss, builder)
+	w.sweepToEnd()
+	if got := w.only(); got.State != domain.SwarmDone || got.Workers[0].EndedAt == nil || !got.Workers[0].EndedAt.Equal(finished) {
+		t.Fatalf("record = %+v, want it done and the worker finished at %s", got, finished)
+	}
+	return w, boss, builder, finished
+}
+
+// again gives the worker more work once the swarm is over.
+func (w *world) again(worker domain.SessionID) (started time.Time) {
+	w.t.Helper()
+	w.clock = w.clock.Add(time.Minute)
+	_, err := w.message(worker, "later", domain.ConversationMessage{})
+	w.must(err)
+	w.run("later")
+	turns, err := w.store.SwarmTurns(w.ctx, []string{"later"})
+	w.must(err)
+	return *turns["later"].StartedAt
+}
+
+func TestUsageRecordedAfterTheSwarmEndedIsCounted(t *testing.T) {
+	w, _, builder, finished := endedSwarm(t)
+	w.used(builder, finished.Add(-time.Second), spent("model-a", 5, 2e9))
+	// The last reply's usage can carry a time after the turn's end.
+	w.used(builder, finished.Add(time.Second), spent("model-a", 7, 1e9))
+	wantUsage(t, "before any later work", w.opened(builder).Usage, 12, 3, "model-a")
+
+	next := w.again(builder)
+	w.used(builder, next, spent("model-b", 100, 50e9))
+	wantUsage(t, "after later work", w.opened(builder).Usage, 12, 3, "model-a")
+
+	// Usage with no time could be the later work's.
+	w.store.usage[builder] = []domain.UsageModelAggregate{spent("model-c", 1000, 1e9)}
+	wantUsage(t, "with usage that has no time", w.opened(builder).Usage, 12, 3, "model-a", domain.SwarmInexactMissingCounts)
+
+	// Deleting the session keeps what was recorded late.
+	w.store.usage[builder] = nil
+	w.remove(builder)
+	wantUsage(t, "after the session's delete", w.opened(builder).Usage, 12, 3, "model-a")
+}
+
+func TestASavedCountIsNeverLowered(t *testing.T) {
+	w, boss, builder, _ := endedSwarm(t, spent("model-a", 40, 4e9))
+	kept := func(why string) {
+		t.Helper()
+		wantUsage(t, why, w.opened(builder).Usage, 40, 4, "model-a")
+	}
+	kept("as saved")
+
+	w.store.usage[builder] = nil
+	kept("the service has nothing")
+	w.used(builder, w.clock, spent("model-a", 3, 1e9))
+	kept("the service has less")
+	w.used(builder, w.clock, spent("model-a", 90, 1e9))
+	w.store.terminal[builder] = true
+	kept("the worker is in a terminal now")
+	w.store.terminal[builder] = false
+	w.reader.fail[boss] = errors.New("the goal cannot be read")
+	kept("the goal cannot be read")
+	delete(w.reader.fail, boss)
+	rec, _, err := w.store.GetSession(w.ctx, builder)
+	w.must(err)
+	rec.IsTerminated = true
+	w.must(w.store.UpdateSession(w.ctx, rec))
+	wantUsage(t, "the service has more and the worker's session has ended", w.opened(builder).Usage, 93, 2, "model-a")
+}

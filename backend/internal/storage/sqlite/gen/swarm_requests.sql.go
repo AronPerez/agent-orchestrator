@@ -93,6 +93,18 @@ func (q *Queries) CountSwarmSubagents(ctx context.Context, sessionID string) (in
 	return count, err
 }
 
+const countSwarmUntimedUsage = `-- name: CountSwarmUntimedUsage :one
+SELECT COUNT(*) FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
+WHERE ub.session_id = ?1 AND mue.created_at IS NULL
+`
+
+func (q *Queries) CountSwarmUntimedUsage(ctx context.Context, sessionID domain.SessionID) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSwarmUntimedUsage, sessionID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const insertSwarmRequest = `-- name: InsertSwarmRequest :exec
 INSERT OR IGNORE INTO swarm_requests (
     id, project_id, client_message_id, recipient_session_id, sent_to_session_id, asked_by_session_id, asked_by_name,
@@ -952,6 +964,78 @@ func (q *Queries) SelectSwarmTurns(ctx context.Context, turnIds string) ([]Selec
 			&i.CompletedAt,
 			&i.StoppedAt,
 			&i.StoppedBySessionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const selectSwarmUsageBefore = `-- name: SelectSwarmUsageBefore :many
+SELECT ub.harness, mue.model_id,
+    CAST(COUNT(*) AS INTEGER) AS event_count,
+    CAST(COALESCE(SUM(mue.input_tokens), 0) AS INTEGER) AS input_tokens,
+    CAST(COUNT(mue.input_tokens) AS INTEGER) AS known_input_count,
+    CAST(COALESCE(SUM(mue.cached_input_tokens), 0) AS INTEGER) AS cached_input_tokens,
+    CAST(COUNT(mue.cached_input_tokens) AS INTEGER) AS known_cached_input_count,
+    CAST(COALESCE(SUM(mue.output_tokens), 0) AS INTEGER) AS output_tokens,
+    CAST(COUNT(mue.output_tokens) AS INTEGER) AS known_output_count,
+    CAST(COUNT(mue.estimated_cost_nanos) AS INTEGER) AS priced_event_count,
+    CAST(COALESCE(SUM(mue.estimated_cost_nanos), 0) AS INTEGER) AS priced_total_nanos
+FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
+WHERE ub.session_id = ?1 AND mue.created_at < ?2
+GROUP BY ub.harness, mue.model_id
+ORDER BY SUM(mue.input_tokens + mue.output_tokens) DESC, ub.harness, mue.model_id
+`
+
+type SelectSwarmUsageBeforeParams struct {
+	SessionID domain.SessionID
+	Before    sql.NullTime
+}
+
+type SelectSwarmUsageBeforeRow struct {
+	Harness               domain.AgentHarness
+	ModelID               string
+	EventCount            int64
+	InputTokens           int64
+	KnownInputCount       int64
+	CachedInputTokens     int64
+	KnownCachedInputCount int64
+	OutputTokens          int64
+	KnownOutputCount      int64
+	PricedEventCount      int64
+	PricedTotalNanos      int64
+}
+
+// What a session used by then, for each model. An event with no time is left out.
+func (q *Queries) SelectSwarmUsageBefore(ctx context.Context, arg SelectSwarmUsageBeforeParams) ([]SelectSwarmUsageBeforeRow, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmUsageBefore, arg.SessionID, arg.Before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SelectSwarmUsageBeforeRow{}
+	for rows.Next() {
+		var i SelectSwarmUsageBeforeRow
+		if err := rows.Scan(
+			&i.Harness,
+			&i.ModelID,
+			&i.EventCount,
+			&i.InputTokens,
+			&i.KnownInputCount,
+			&i.CachedInputTokens,
+			&i.KnownCachedInputCount,
+			&i.OutputTokens,
+			&i.KnownOutputCount,
+			&i.PricedEventCount,
+			&i.PricedTotalNanos,
 		); err != nil {
 			return nil, err
 		}
