@@ -16,11 +16,13 @@ export function FleetPath({ steps }: { steps: readonly FleetPathStep[] }) {
 			<BreadcrumbList>
 				{steps.map(({ key, label, onSelect }, index) => {
 					const isLast = index === steps.length - 1;
+					const isButton = !isLast && onSelect !== undefined;
 					return (
 						<Fragment key={key}>
-							<BreadcrumbItem>
+							{/* A button's own padding fills the gap, so every name stands as far from its arrow. */}
+							<BreadcrumbItem className={isButton ? "-mx-2" : undefined}>
 								{isLast ? <BreadcrumbPage>{label}</BreadcrumbPage>
-									: onSelect ? <Button className="max-w-full" onClick={onSelect} size="xs" variant="quiet"><span className="truncate">{label}</span></Button>
+									: isButton ? <Button className="max-w-full" onClick={onSelect} size="xs" variant="quiet"><span className="truncate">{label}</span></Button>
 									: <span className="truncate text-muted-foreground">{label}</span>}
 							</BreadcrumbItem>
 							{isLast ? null : <BreadcrumbSeparator />}

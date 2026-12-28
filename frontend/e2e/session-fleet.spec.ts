@@ -513,6 +513,13 @@ test("Team list keeps the manager's row in view above the worker the keyboard re
 	await row("Check pantry counts").click();
 	const [open, focusTeam] = await Promise.all(["Open session", "Focus team"].map((name) => details.getByRole("button", { name }).boundingBox()));
 	expect(focusTeam!.y).toBe(open!.y);
+	// Every name stands as far from its arrow, whether it is a button or not. At a line's end there is no name to measure.
+	const gaps = await details.getByRole("navigation").evaluate((path) => {
+		const boxes = [...path.querySelectorAll("li")].map((step) => step.querySelector("svg, span")!.getBoundingClientRect());
+		return boxes.slice(1).flatMap((box, index) => (box.left > boxes[index]!.left ? [Math.round(box.left - boxes[index]!.right)] : []));
+	});
+	expect(gaps.length).toBeGreaterThan(4);
+	expect(new Set(gaps)).toEqual(new Set([8]));
 	await details.getByRole("navigation").getByRole("button", { name: "Kitchen manager" }).click();
 	await expect(details.getByRole("heading", { level: 2 })).toHaveText("Kitchen manager");
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(700);

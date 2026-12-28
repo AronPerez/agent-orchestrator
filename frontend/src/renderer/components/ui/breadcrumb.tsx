@@ -19,7 +19,7 @@ function Breadcrumb({ size = "default", className, ...props }: React.ComponentPr
 }
 
 function BreadcrumbList({ className, ...props }: React.ComponentProps<"ol">) {
-	return <ol data-slot="breadcrumb-list" className={cn("flex min-w-0 items-baseline gap-2 group-data-[size=sm]/breadcrumb:flex-wrap group-data-[size=sm]/breadcrumb:items-center group-data-[size=sm]/breadcrumb:gap-x-1 group-data-[size=sm]/breadcrumb:gap-y-0.5", className)} {...props} />;
+	return <ol data-slot="breadcrumb-list" className={cn("flex min-w-0 items-baseline gap-2 group-data-[size=sm]/breadcrumb:flex-wrap group-data-[size=sm]/breadcrumb:items-center group-data-[size=sm]/breadcrumb:gap-y-0.5", className)} {...props} />;
 }
 
 function BreadcrumbItem({ className, ...props }: React.ComponentProps<"li">) {
