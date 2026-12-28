@@ -575,8 +575,14 @@ export function FleetTreeList({
 			return next;
 		});
 	}, [archiveCandidates]);
+	/** The focused team's manager as last read, to keep the team when it closes. */
+	const focusedManager = useRef<HostedSession>(undefined);
 	const lineage = useMemo(
-		() => resolveFleetLineage(liveSessions, orchestrators, [...archiveCandidates, ...lookedUpAncestors.values()]),
+		() => resolveFleetLineage(liveSessions, orchestrators, [
+			...(focusedManager.current ? [{ ...focusedManager.current, status: "terminated", displayStatus: undefined, isTerminated: true }] : []),
+			...archiveCandidates,
+			...lookedUpAncestors.values(),
+		]),
 		[archiveCandidates, liveSessions, lookedUpAncestors, orchestrators],
 	);
 	const [ancestorRequestEpoch, setAncestorRequestEpoch] = useState(0);
@@ -766,6 +772,7 @@ export function FleetTreeList({
 	};
 	const team = teamKey ? entries.get(teamKey)?.node : undefined;
 	if (teamKey && !team) setTeamKey(undefined);
+	focusedManager.current = team ? treeSessions.find((session) => hostedSessionKey(session) === hostedRowKey(team.machineId, team.session.id)) : undefined;
 	/** Every session that is not archived, or only the focused team's. */
 	const live = useMemo(() => {
 		const teamKeys = teamKey ? fleetTeamKeys(tree, teamKey) : undefined;
