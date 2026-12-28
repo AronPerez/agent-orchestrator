@@ -303,7 +303,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user, cloud_origin, browser_temporary
+    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user, cloud_origin, browser_temporary, manager_session_id
 FROM sessions WHERE id = ?
 `
 
@@ -409,6 +409,7 @@ type GetSessionRow struct {
 	StartedByUser                    int64
 	CloudOrigin                      string
 	BrowserTemporary                 int64
+	ManagerSessionID                 string
 }
 
 func (q *Queries) GetSession(ctx context.Context, id domain.SessionID) (GetSessionRow, error) {
@@ -516,6 +517,7 @@ func (q *Queries) GetSession(ctx context.Context, id domain.SessionID) (GetSessi
 		&i.StartedByUser,
 		&i.CloudOrigin,
 		&i.BrowserTemporary,
+		&i.ManagerSessionID,
 	)
 	return i, err
 }
@@ -541,7 +543,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user, cloud_origin, browser_temporary
+    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user, cloud_origin, browser_temporary, manager_session_id
 FROM sessions WHERE automation_run_id = ?
 `
 
@@ -647,6 +649,7 @@ type GetSessionByAutomationRunIDRow struct {
 	StartedByUser                    int64
 	CloudOrigin                      string
 	BrowserTemporary                 int64
+	ManagerSessionID                 string
 }
 
 func (q *Queries) GetSessionByAutomationRunID(ctx context.Context, automationRunID *domain.AutomationRunID) (GetSessionByAutomationRunIDRow, error) {
@@ -754,6 +757,7 @@ func (q *Queries) GetSessionByAutomationRunID(ctx context.Context, automationRun
 		&i.StartedByUser,
 		&i.CloudOrigin,
 		&i.BrowserTemporary,
+		&i.ManagerSessionID,
 	)
 	return i, err
 }
@@ -981,7 +985,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user, cloud_origin, browser_temporary
+    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user, cloud_origin, browser_temporary, manager_session_id
 FROM sessions ORDER BY project_id, num
 `
 
@@ -1087,6 +1091,7 @@ type ListAllSessionsRow struct {
 	StartedByUser                    int64
 	CloudOrigin                      string
 	BrowserTemporary                 int64
+	ManagerSessionID                 string
 }
 
 func (q *Queries) ListAllSessions(ctx context.Context) ([]ListAllSessionsRow, error) {
@@ -1200,6 +1205,7 @@ func (q *Queries) ListAllSessions(ctx context.Context) ([]ListAllSessionsRow, er
 			&i.StartedByUser,
 			&i.CloudOrigin,
 			&i.BrowserTemporary,
+			&i.ManagerSessionID,
 		); err != nil {
 			return nil, err
 		}
@@ -1268,7 +1274,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user, cloud_origin, browser_temporary
+    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user, cloud_origin, browser_temporary, manager_session_id
 FROM sessions WHERE is_terminated = 0 ORDER BY +project_id, num
 `
 
@@ -1374,6 +1380,7 @@ type ListLiveSessionsRow struct {
 	StartedByUser                    int64
 	CloudOrigin                      string
 	BrowserTemporary                 int64
+	ManagerSessionID                 string
 }
 
 // The unary + keeps SQLite on the live-row index; ordering by the project index reads every archived row.
@@ -1488,6 +1495,7 @@ func (q *Queries) ListLiveSessions(ctx context.Context) ([]ListLiveSessionsRow, 
 			&i.StartedByUser,
 			&i.CloudOrigin,
 			&i.BrowserTemporary,
+			&i.ManagerSessionID,
 		); err != nil {
 			return nil, err
 		}
@@ -1693,7 +1701,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user, cloud_origin, browser_temporary
+    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user, cloud_origin, browser_temporary, manager_session_id
 FROM sessions WHERE project_id IS ? ORDER BY num
 `
 
@@ -1799,6 +1807,7 @@ type ListSessionsByProjectRow struct {
 	StartedByUser                    int64
 	CloudOrigin                      string
 	BrowserTemporary                 int64
+	ManagerSessionID                 string
 }
 
 func (q *Queries) ListSessionsByProject(ctx context.Context, projectID *domain.ProjectID) ([]ListSessionsByProjectRow, error) {
@@ -1912,6 +1921,7 @@ func (q *Queries) ListSessionsByProject(ctx context.Context, projectID *domain.P
 			&i.StartedByUser,
 			&i.CloudOrigin,
 			&i.BrowserTemporary,
+			&i.ManagerSessionID,
 		); err != nil {
 			return nil, err
 		}

@@ -1192,7 +1192,9 @@ func (s *Service) resultForReport(ctx context.Context, caller domain.SessionReco
 	if err != nil {
 		return nil, err
 	}
-	if !found || (session.ID != caller.ID && (session.ParentSessionID != caller.ID || (session.ParentHostID != "" && session.ParentHostID != s.hostID))) {
+	// A starter that is no longer the manager may still hold an older report.
+	started := session.ParentSessionID == caller.ID && (session.ParentHostID == "" || session.ParentHostID == s.hostID)
+	if !found || (session.ID != caller.ID && session.Manager() != caller.ID && !started) {
 		return nil, apierr.Invalid("DECISION_RESULT_INVALID", "Result report is unavailable.", nil)
 	}
 	latest, err := s.store.ListLatestDoneReportsForSessions(ctx, []domain.SessionID{session.ID})

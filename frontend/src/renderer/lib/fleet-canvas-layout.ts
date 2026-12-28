@@ -28,6 +28,8 @@ export type FleetCanvasItem = {
 	parentKey?: string;
 	// Unset for a card that must never pile: one that needs the person, or holds folded sessions.
 	pileState?: string;
+	/** Its machine has not answered yet, so what is known of it may be old and holds no place. */
+	unread?: boolean;
 	below?: number;
 };
 
@@ -65,12 +67,26 @@ export type FleetCanvasTray = {
 	connector: FleetCanvasRoute;
 };
 
+/** What was drawn under each card, so that a changed status moves only the session that leaves a stack or goes back. */
+export type FleetHeldStacks = ReadonlyMap<string, HeldTeam>;
+type HeldTeam = {
+	/** Cards and stacks, as they were first drawn. */
+	order: readonly string[];
+	/**
+	 * The stacks each session has belonged to, in the order they joined; the last is the one it may be in now.
+	 * None for a card that stood loose when its state changed: it stays loose.
+	 */
+	homes: ReadonlyMap<string, readonly string[]>;
+};
+
 type FleetCanvasRoute = Pick<FleetCanvasConnector, "path" | "tip" | "heading">;
 
 export type FleetCanvasLayout = {
 	boxes: FleetCanvasBox[];
 	connectors: FleetCanvasConnector[];
 	trays: FleetCanvasTray[];
+	/** To hand to the next layout; the same object while nothing in it changed. */
+	heldStacks: FleetHeldStacks;
 	origin?: Point;
 	width: number;
 	height: number;
@@ -81,6 +97,7 @@ export type FleetCanvasDirection = "down" | "right";
 export type FleetCanvasOptions = {
 	pile?: boolean;
 	openStacks?: ReadonlySet<string>;
+	heldStacks?: FleetHeldStacks;
 	direction?: FleetCanvasDirection;
 	positions?: Positions;
 };
@@ -126,6 +143,9 @@ type LayoutNode = {
 	trail: number;
 	port: number;
 	pileState?: string;
+	/** Put somewhere by the person. */
+	placed?: boolean;
+	unread?: boolean;
 	pile?: FleetCanvasPile;
 	tray?: {
 		members: LayoutNode[];
@@ -196,36 +216,128 @@ function openTray(stack: LayoutNode, members: LayoutNode[]): LayoutNode["tray"] 
 	};
 }
 
-function pileChildren(axes: Axes, parent: LayoutNode, openStacks: ReadonlySet<string>): LayoutNode[] {
-	const membersByState = new Map<string, LayoutNode[]>();
-	for (const child of parent.children) {
-		const state = pileStateOf(child);
-		if (state !== undefined) membersByState.set(state, [...(membersByState.get(state) ?? []), child]);
-	}
-	return parent.children.flatMap((child) => {
-		const state = pileStateOf(child);
-		const members = state === undefined ? [] : membersByState.get(state)!;
-		if (state === undefined || members.length < FLEET_PILE_FROM) return [child];
-		if (members[0] !== child) return [];
-		const stack = createNode(axes, fleetStackKey(parent.key, state), "stack", parent);
-		stack.pile = { state, memberKeys: members.map((member) => member.key), open: openStacks.has(stack.key) };
-		if (stack.pile.open) stack.tray = openTray(stack, members);
-		return [stack];
-	});
+function createStack(axes: Axes, parent: LayoutNode, stackKey: string, members: LayoutNode[], open: boolean): LayoutNode {
+	const stack = createNode(axes, stackKey, "stack", parent);
+	stack.pile = { state: members[0]!.pileState!, memberKeys: members.map((member) => member.key), open };
+	if (open) stack.tray = openTray(stack, members);
+	return stack;
 }
 
-function buildTrees(axes: Axes, items: readonly FleetCanvasItem[], { pile = true, openStacks = new Set(), positions }: FleetCanvasOptions): LayoutNode[] {
+/** The stack for a session's state, whether or not it is drawn. */
+const ownStackKey = (parent: LayoutNode, child: LayoutNode): string | undefined => {
+	const state = pileStateOf(child);
+	return state === undefined ? undefined : fleetStackKey(parent.key, state);
+};
+
+/**
+ * What stood under a card before, and then what is new. A stack keeps its place whichever of its sessions leave it,
+ * and a session that left stands at the end, as a new one does, until it goes back in.
+ */
+function holdOrder(parent: LayoutNode, units: ReadonlyMap<string, LayoutNode>, { order, homes }: HeldTeam): string[] {
+	const childrenByKey = new Map(parent.children.map((child) => [child.key, child]));
+	const placed = order.flatMap((key) => {
+		const child = childrenByKey.get(key);
+		if (child && !units.has(key)) {
+			const stackKey = ownStackKey(parent, child)!;
+			return order.includes(stackKey) ? [] : [stackKey];
+		}
+		if (!isFleetStackKey(key) || units.has(key)) return [key];
+		const spread = parent.children.filter((candidate) => homes.get(candidate.key)?.at(-1) === key && ownStackKey(parent, candidate) === key);
+		return spread.length ? spread.map((candidate) => candidate.key) : [key];
+	});
+	return [...new Set([...placed, ...units.keys()])];
+}
+
+const sameTeam = (one: HeldTeam, other: HeldTeam) =>
+	JSON.stringify([one.order, [...one.homes]]) === JSON.stringify([other.order, [...other.homes]]);
+
+const NO_TEAM: HeldTeam = { order: [], homes: new Map() };
+
+/**
+ * Which stack each session under a card may be in, and the sessions of each stack that is drawn. A card in view is never
+ * taken into another stack; a session inside a closed one is not in view, so it goes to the stack of its new state.
+ */
+function sortIntoStacks(parent: LayoutNode, held: HeldTeam, openStacks: ReadonlySet<string>) {
+	const childrenByKey = new Map(parent.children.map((child) => [child.key, child]));
+	const drawnStacks = new Set<string>();
+	for (const key of childrenByKey.keys()) {
+		const home = held.homes.get(key)?.at(-1);
+		if (home && held.order.includes(home) && !held.order.includes(key)) drawnStacks.add(home);
+	}
+	const homes = new Map(held.homes);
+	for (const child of parent.children) {
+		const stackKey = ownStackKey(parent, child);
+		const stacks = homes.get(child.key);
+		if (!stacks) {
+			homes.set(child.key, stackKey ? [stackKey] : []);
+			continue;
+		}
+		const home = stacks.at(-1);
+		const isInClosedStack = home !== undefined && drawnStacks.has(home) && !openStacks.has(home) && !held.order.includes(child.key);
+		if (!isInClosedStack || !stackKey || stackKey === home || !drawnStacks.has(stackKey)) continue;
+		// Set anew, so that it comes last in the other stack's tray.
+		homes.delete(child.key);
+		homes.set(child.key, [...stacks.filter((left) => left !== stackKey), stackKey]);
+	}
+	const membersByStack = new Map<string, LayoutNode[]>();
+	// A stack someone left stays drawn below five, or the first to leave would spread the others.
+	const leftStacks = new Set<string>();
+	for (const [key, stacks] of homes) {
+		const child = childrenByKey.get(key);
+		if (!child) continue;
+		const home = stacks.at(-1);
+		// A card moved by hand is in no stack, but one it left still stands.
+		const isMember = !child.placed && home !== undefined && home === ownStackKey(parent, child);
+		if (isMember) membersByStack.set(home, [...(membersByStack.get(home) ?? []), child]);
+		const left = isMember ? stacks.slice(0, -1) : stacks;
+		left.filter((stackKey) => held.order.includes(stackKey)).forEach((stackKey) => leftStacks.add(stackKey));
+	}
+	for (const [stackKey, members] of membersByStack) {
+		if (members.length < FLEET_PILE_FROM && !leftStacks.has(stackKey)) membersByStack.delete(stackKey);
+	}
+	return { homes, membersByStack };
+}
+
+/** Draws the stacks under a card, and returns what to hold for the next layout. */
+function pileChildren(axes: Axes, parent: LayoutNode, openStacks: ReadonlySet<string>, held: HeldTeam): HeldTeam {
+	const { homes, membersByStack } = sortIntoStacks(parent, held, openStacks);
+	const units = new Map<string, LayoutNode>();
+	for (const child of parent.children) {
+		const stackKey = ownStackKey(parent, child) ?? "";
+		const members = membersByStack.get(stackKey);
+		if (!members?.includes(child)) units.set(child.key, child);
+		else if (!units.has(stackKey)) units.set(stackKey, createStack(axes, parent, stackKey, members, openStacks.has(stackKey)));
+	}
+	const order = holdOrder(parent, units, { order: held.order, homes });
+	for (const child of parent.children) {
+		const home = homes.get(child.key)?.at(-1);
+		if (home && home !== ownStackKey(parent, child) && !order.includes(home)) homes.set(child.key, []);
+	}
+	const isUnread = parent.children.some((child) => child.unread);
+	parent.children = order.flatMap((key) => units.get(key) ?? []);
+	const next = { order, homes };
+	return isUnread || sameTeam(held, next) ? held : next;
+}
+
+function buildTrees(axes: Axes, items: readonly FleetCanvasItem[], { pile = true, openStacks = new Set(), heldStacks = new Map(), positions }: FleetCanvasOptions): { trees: LayoutNode[]; heldStacks: FleetHeldStacks } {
 	const nodes = new Map<string, LayoutNode>();
 	const roots: LayoutNode[] = [];
 	for (const item of items) {
 		const parent = item.parentKey === undefined ? undefined : nodes.get(item.parentKey);
 		const node = createNode(axes, item.key, "card", parent, item.below);
-		node.pileState = positions?.has(item.key) ? undefined : item.pileState;
+		node.placed = positions?.has(item.key);
+		node.pileState = item.pileState;
+		node.unread = item.unread;
 		nodes.set(item.key, node);
 		(parent ? parent.children : roots).push(node);
 	}
-	if (pile) for (const node of nodes.values()) node.children = pileChildren(axes, node, openStacks);
-	return roots;
+	let nextHeld = heldStacks;
+	if (pile) for (const node of nodes.values()) {
+		const held = heldStacks.get(node.key) ?? NO_TEAM;
+		const team = pileChildren(axes, node, openStacks, held);
+		if (team !== held) nextHeld = new Map(nextHeld).set(node.key, team);
+	}
+	return { trees: roots, heldStacks: nextHeld };
 }
 
 const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
@@ -493,6 +605,7 @@ function arrange(automatic: FleetCanvasLayout, positions: Positions, direction: 
 	}
 	const routed = (from: Area, to: Area, tipInset?: number) => route(from, to, direction, taken.filter((area) => area !== from && area !== to), tipInset);
 	return measured({
+		heldStacks: automatic.heldStacks,
 		boxes: automatic.boxes.map((box) => placed.get(box.key)!),
 		connectors: automatic.connectors.map(({ fromKey, toKey }) => ({ fromKey, toKey, ...routed(placed.get(fromKey)!, placed.get(toKey)!) })),
 		trays: [...trays.values()].map((tray) => ({ ...tray, connector: routed(placed.get(tray.stackKey)!, tray, TRAY_TIP_INSET) })),
@@ -510,6 +623,7 @@ export function moveFleetCanvasBox(layout: FleetCanvasLayout, key: string, to: P
 	const boxes = layout.boxes.map((box) => box.key === key ? { ...box, ...to } : box);
 	const byKey = new Map(boxes.map((box) => [box.key, box]));
 	return measured({
+		heldStacks: layout.heldStacks,
 		boxes,
 		trays: layout.trays,
 		connectors: layout.connectors.map((connector) => {
@@ -525,9 +639,9 @@ export function layoutFleetCanvas(items: readonly FleetCanvasItem[], options: Fl
 	const positions = options.positions?.size ? options.positions : undefined;
 	const direction = options.direction ?? (positions ? placedDirection(items, positions) : "down");
 	const axes = AXES[direction];
-	const trees = buildTrees(axes, items, options);
+	const { trees, heldStacks } = buildTrees(axes, items, options);
 	trees.forEach((tree) => measure(axes, tree));
-	const layout: FleetCanvasLayout = { boxes: [], connectors: [], trays: [], width: 0, height: 0 };
+	const layout: FleetCanvasLayout = { boxes: [], connectors: [], trays: [], heldStacks, width: 0, height: 0 };
 	const down = direction === "down";
 	const widest = Math.max(0, ...trees.map((tree) => tree.treeWidth));
 	// Trees sit under one another on screen either way, so they never read as deeper levels.
