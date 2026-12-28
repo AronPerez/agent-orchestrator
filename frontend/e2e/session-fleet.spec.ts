@@ -670,7 +670,11 @@ for (const { name, platform, userAgent, rightHandWorker } of [
 		await expect(tree.getByRole("treeitem", { name: rightHandWorker })).toBeInViewport({ ratio: 0.99 });
 	});
 
-	test("closing the details leaves a map the person moved where it is, unless it hides the picked card @T0", async ({ page }) => {
+	// The button does every case. Escape shares its path and a click never moves the map, so a few on one layout will do.
+	const ways = name === "macOS" ? ["the button", "Escape", "a click on the card"] as const : ["the button"] as const;
+	for (const by of ways) test(`closing the details with ${by} leaves a map the person moved where it is, unless it hides the picked card @T0`, async ({ page }) => {
+		// Every step loads the page again, up to six times, which a busy machine cannot do in the usual 30 seconds.
+		test.setTimeout(90_000);
 		await page.setViewportSize({ width: 1280, height: 800 });
 		await page.emulateMedia({ reducedMotion: "reduce" });
 		await installFiveTeams(page);
@@ -703,10 +707,16 @@ for (const { name, platform, userAgent, rightHandWorker } of [
 		};
 		const zoomIn = () => page.getByRole("button", { name: "Zoom in" }).click();
 		const close = details.getByRole("button", { name: "Close details" }).first();
-		const withButton = () => close.click();
-		const withEscape = async () => {
-			await close.focus();
-			await page.keyboard.press("Escape");
+		const closeDetails = async () => {
+			if (by === "the button") await close.click();
+			else if (by === "Escape") {
+				await close.focus();
+				await page.keyboard.press("Escape");
+			} else {
+				const { x, y } = await place();
+				await page.mouse.click(x + 12, y + 12);
+			}
+			await expect(details).toHaveCount(0);
 		};
 		const opened = async (move: () => Promise<void>) => {
 			await page.goto("about:blank");
@@ -717,22 +727,36 @@ for (const { name, platform, userAgent, rightHandWorker } of [
 			await move();
 			return settled();
 		};
-		for (const [moved, move] of [["right 90", () => drag(90)], ["right 200", () => drag(200)], ["beside the controls", besideControls], ["zoomed in", zoomIn]] as const) {
-			for (const [by, closeDetails] of [["button", withButton], ["Escape", withEscape]] as const) await test.step(`${moved}, closed with ${by}`, async () => {
-				const before = await opened(move);
-				await closeDetails();
-				await expect(details).toHaveCount(0);
-				await expect(card).toBeFocused();
-				const after = await settled();
-				for (const side of ["x", "y", "width"] as const) expect(Math.abs(after[side] - before[side]), side).toBeLessThan(1);
-			});
-		}
+		const moves: [string, () => Promise<void>][] = [["right 90", () => drag(90)], ["beside the controls", besideControls]];
+		if (by === "the button") moves.push(["right 200", () => drag(200)], ["zoomed in", zoomIn]);
+		for (const [moved, move] of moves) await test.step(moved, async () => {
+			const before = await opened(move);
+			await closeDetails();
+			await expect(card).toBeFocused();
+			const after = await settled();
+			for (const side of ["x", "y", "width"] as const) expect(Math.abs(after[side] - before[side]), side).toBeLessThan(1);
+		});
+
+		// The Fit button's view still shows every card once the details close.
+		if (by === "the button") await test.step("at Fit", async () => {
+			await opened(() => page.getByRole("button", { name: "Fit to view" }).click());
+			await closeDetails();
+			await settled();
+			const map = (await tree.boundingBox())!;
+			const controls = (await page.getByRole("button", { name: "Zoom in" }).locator("..").boundingBox())!;
+			const cards = await tree.getByRole("treeitem").evaluateAll((all) => all.map((one) => one.getBoundingClientRect()).map(({ left, top, right, bottom }) => ({ left, top, right, bottom })));
+			const hidden = cards.filter(({ left, top, right, bottom }) =>
+				left < map.x - 1 || top < map.y - 1 || right > map.x + map.width + 1 || bottom > map.y + map.height + 1
+				|| (left < controls.x + controls.width && right > controls.x && top < controls.y + controls.height && bottom > controls.y));
+			expect(hidden).toEqual([]);
+		});
 
 		// Out of view with the whole width too: the card comes back, just past the edge it left.
+		// There it cannot be clicked.
+		if (by === "a click on the card") return;
 		const before = await opened(() => drag(700));
 		const map = async () => (await tree.boundingBox())!;
-		await withButton();
-		await expect(details).toHaveCount(0);
+		await closeDetails();
 		const after = await settled();
 		const edge = (await map()).x + (await map()).width;
 		expect(before.x + before.width).toBeGreaterThan(edge);
