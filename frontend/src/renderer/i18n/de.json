@@ -7157,6 +7157,7 @@
 	"fleet.previousResult": "Vorheriges Ergebnis",
 	"fleet.nextResult": "Nächstes Ergebnis",
 	"fleet.resultPosition": "{{position}} von {{total}}",
+	"fleet.matchCount": "{{shown}} von {{total}} Sitzungen",
 	"fleet.showInFleet": "In der Übersicht anzeigen",
 	"fleet.showInFleetHint": "Diese Sitzung auf der Karte finden",
 	"fleet.showInFleetClears": "{{filter}} entfernen, um diese Sitzung anzuzeigen",

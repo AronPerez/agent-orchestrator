@@ -7139,6 +7139,7 @@
 	"fleet.previousResult": "上一个结果",
 	"fleet.nextResult": "下一个结果",
 	"fleet.resultPosition": "{{position}} / {{total}}",
+	"fleet.matchCount": "{{total}} 个会话中的 {{shown}} 个",
 	"fleet.showInFleet": "在集群中显示",
 	"fleet.showInFleetHint": "在地图上找到此会话",
 	"fleet.showInFleetClears": "清除 {{filter}} 以显示此会话",

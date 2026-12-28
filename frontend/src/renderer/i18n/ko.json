@@ -7157,6 +7157,7 @@
 	"fleet.previousResult": "이전 결과",
 	"fleet.nextResult": "다음 결과",
 	"fleet.resultPosition": "{{position}} / {{total}}",
+	"fleet.matchCount": "세션 {{total}}개 중 {{shown}}개",
 	"fleet.showInFleet": "세션 그룹에서 보기",
 	"fleet.showInFleetHint": "지도에서 이 세션 찾기",
 	"fleet.showInFleetClears": "{{filter}} 해제 후 이 세션 표시",

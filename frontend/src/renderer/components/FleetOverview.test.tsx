@@ -2429,6 +2429,24 @@ describe("Fleet map menu", () => {
 	const results = () => screen.getAllByRole("listitem").map((item) => item.querySelector("button span.font-medium")!.textContent);
 	const result = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}`) });
 
+	it("gives the status list the keyboard back when the entry its menu opened on is not in the chosen team", async () => {
+		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+		const choose = async (menuItem: RegExp, choice: RegExp) => {
+			await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+			act(() => within(screen.getByRole("menu", { name: "Fleet options" })).getByRole("menuitem", { name: menuItem }).focus());
+			await userEvent.keyboard("{ArrowRight}");
+			act(() => screen.getByRole("menuitemradio", { name: choice }).focus());
+			await userEvent.keyboard("{Enter}");
+			await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+		};
+		act(() => card("Checkout release").focus());
+		await choose(/^Group sessions/, /^By status/);
+		act(() => result("Confirm tax rounding").focus());
+		await choose(/^Focus a team/, /^Receipts & reporting/);
+		expect(screen.queryByRole("button", { name: /^Confirm tax rounding/ })).not.toBeInTheDocument();
+		await waitFor(() => expect(result(results()[0]!)).toHaveFocus());
+	});
+
 	it("lists Focus a team before Layout, for the keyboard too, with an icon beside Search fleet", async () => {
 		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
 		act(() => card("Checkout release").focus());
@@ -2441,6 +2459,146 @@ describe("Fleet map menu", () => {
 			expect(within(menu).getByRole("menuitem", { name })).toHaveFocus();
 			await userEvent.keyboard("{ArrowDown}");
 		}
+	});
+
+	describe("Escape steps back to the whole map", () => {
+		const details = () => screen.queryByRole("complementary", { name: "Session details" });
+		const filterChip = () => screen.queryByRole("button", { name: "Clear Needs you filter" });
+		const teamButton = () => screen.queryByRole("button", { name: "All teams" });
+		const press = () => userEvent.keyboard("{Escape}");
+		const show = () => render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+
+		it.each([
+			["the map", "By manager", card],
+			["By status", "By status", result],
+		] as const)("undoes one thing at a time on %s, and keeps the keyboard on the worker", async (_, grouping, entry) => {
+			show();
+			if (grouping === "By status") await chooseGrouping(grouping);
+			await chooseTeam("Checkout release");
+			await chooseStatus("Needs you");
+			await userEvent.click(entry("Confirm tax rounding"));
+			expect(details()).toBeInTheDocument();
+
+			await press();
+			expect(details()).not.toBeInTheDocument();
+			expect(filterChip()).toBeInTheDocument();
+			expect(entry("Confirm tax rounding")).toHaveFocus();
+
+			await press();
+			expect(filterChip()).not.toBeInTheDocument();
+			expect(teamButton()).toBeInTheDocument();
+			expect(entry("Confirm tax rounding")).toHaveFocus();
+
+			await press();
+			expect(teamButton()).not.toBeInTheDocument();
+			expect(entry("Review refund policy")).toBeInTheDocument();
+			expect(entry("Confirm tax rounding")).toHaveFocus();
+
+			await press();
+			expect(entry("Confirm tax rounding")).toHaveFocus();
+		});
+
+		it("closes a search before the filter, from the field and from a card", async () => {
+			show();
+			await chooseStatus("Needs you");
+			const field = await openSearch();
+			await userEvent.type(field, "tax");
+			await press();
+			expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+			expect(filterChip()).toBeInTheDocument();
+
+			await userEvent.type(await openSearch(), "tax");
+			act(() => card("Confirm tax rounding").focus());
+			await press();
+			expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+			expect(filterChip()).toBeInTheDocument();
+			expect(card("Confirm tax rounding")).toHaveFocus();
+			await press();
+			expect(filterChip()).not.toBeInTheDocument();
+		});
+
+		it("leaves the filter alone while the menu or its submenu closes", async () => {
+			show();
+			await chooseStatus("Needs you");
+			await openMapMenu();
+			await press();
+			expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+			expect(filterChip()).toBeInTheDocument();
+			await openSubmenu(/^Statuses/);
+			await press();
+			expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+			expect(filterChip()).toBeInTheDocument();
+		});
+
+		it("works from the filter's own button and when nothing matches", async () => {
+			render(<FleetOverview localWorkspaces={[{ ...storefront, sessions: storefront.sessions.filter(({ id }) => id !== "store-221") }]} onOpen={vi.fn()} scope={scope} />);
+			act(() => card("Rebuild invoice PDF").focus());
+			await chooseStatus("Ready to merge");
+			act(() => screen.getByRole("button", { name: "View all sessions" }).focus());
+			await press();
+			expect(card("Rebuild invoice PDF")).toHaveFocus();
+
+			await chooseStatus("Needs you");
+			act(() => filterChip()!.focus());
+			await press();
+			expect(filterChip()).not.toBeInTheDocument();
+			expect(card("Rebuild invoice PDF")).toHaveFocus();
+		});
+
+		it("clears the filter in one press when it hides the picked session", async () => {
+			show();
+			await userEvent.click(card("Rebuild invoice PDF"));
+			await chooseStatus("Needs you");
+			expect(details()).not.toBeInTheDocument();
+			act(() => card("Confirm tax rounding").focus());
+			await press();
+			expect(filterChip()).not.toBeInTheDocument();
+			expect(details()).toBeInTheDocument();
+		});
+	});
+
+	describe("the match count", () => {
+		const count = () => screen.queryByText(/^\d+ of \d+ sessions$/, { ignore: "[aria-live]" })?.textContent;
+		const announced = () => document.querySelector("[aria-live]")!.textContent;
+
+		it("shows only while a status or search is on, and counts matches without the cards that lead to them", async () => {
+			render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+			expect(count()).toBeUndefined();
+			await chooseStatus("Needs you");
+			expect(count()).toBe("3 of 11 sessions");
+			await chooseGrouping("By status");
+			expect(count()).toBe("3 of 11 sessions");
+			await chooseStatus("All");
+			expect(count()).toBeUndefined();
+
+			// Of the team, as the Statuses menu counts it.
+			await chooseTeam("Checkout release");
+			expect(count()).toBeUndefined();
+			await chooseStatus("Needs you");
+			expect(count()).toBe("2 of 5 sessions");
+			await chooseStatus("All");
+			await userEvent.type(await openSearch(), "tax");
+			expect(count()).toBe("1 of 5 sessions");
+			await userEvent.type(screen.getByRole("searchbox"), " nothing");
+			expect(count()).toBe("0 of 5 sessions");
+		});
+
+		it("is announced when the filter changes, not when a session does", async () => {
+			const { rerender } = render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+			expect(announced()).toBe("");
+			await chooseStatus("Needs you");
+			expect(announced()).toBe("3 of 11 sessions");
+
+			const answered = storefront.sessions.map((item) => item.id === "store-214" ? { ...item, status: "working" as const } : item);
+			rerender(<FleetOverview localWorkspaces={[{ ...storefront, sessions: answered }]} onOpen={vi.fn()} scope={scope} />);
+			expect(count()).toBe("2 of 11 sessions");
+			expect(announced()).toBe("3 of 11 sessions");
+
+			await chooseStatus("Working");
+			expect(announced()).toBe("6 of 11 sessions");
+			await chooseStatus("All");
+			expect(announced()).toBe("");
+		});
 	});
 
 	it("Statuses owns every filter even with zero matches", async () => {
@@ -3463,6 +3621,23 @@ describe("placing cards by hand", () => {
 		expect(everywhere()).toEqual(mine);
 		view.rerender(statuses("mergeable", "working", "idle"));
 		expect(everywhere()).toEqual(mine);
+	});
+
+	it("puts a carried card back on Escape before the filter is touched", async () => {
+		render(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
+		await chooseStatus("Needs you");
+		const chip = () => screen.queryByRole("button", { name: "Clear Needs you filter" });
+		const before = everywhere();
+		press(card("Confirm tax rounding"));
+		carry(card("Confirm tax rounding"), 60, 90);
+		expect(everywhere()).not.toEqual(before);
+		fireEvent.keyDown(card("Confirm tax rounding"), { key: "Escape" });
+		expect(everywhere()).toEqual(before);
+		expect(chip()).toBeInTheDocument();
+		release(card("Confirm tax rounding"));
+
+		fireEvent.keyDown(card("Confirm tax rounding"), { key: "Escape" });
+		expect(chip()).not.toBeInTheDocument();
 	});
 
 	it("starts only after 5 pixels with the main button on a session card, and a cancelled drag changes nothing", async () => {

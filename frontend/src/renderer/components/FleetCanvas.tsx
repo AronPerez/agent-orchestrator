@@ -103,7 +103,6 @@ export function FleetCanvas({
 	onDetach,
 	onOpen,
 	onToggle,
-	onEscape,
 	frameRef,
 	ref,
 }: {
@@ -128,7 +127,6 @@ export function FleetCanvas({
 	onDetach: (key: string, element: HTMLElement) => void;
 	onOpen: (key: string) => void;
 	onToggle: (key: string) => void;
-	onEscape: () => boolean;
 	/** What the map shares with the details beside it. Teams wrap to its width, so opening details rearranges nothing. */
 	frameRef: RefObject<HTMLElement | null>;
 	ref?: Ref<FleetMapHandle>;
@@ -548,7 +546,6 @@ export function FleetCanvas({
 				else activate(box);
 				break;
 			case " ": activate(box); break;
-			case "Escape": handled = onEscape(); break;
 			case "+":
 			case "=": zoomBy(ZOOM_STEP); break;
 			case "-": zoomBy(1 / ZOOM_STEP); break;
