@@ -1629,6 +1629,63 @@ describe("FleetOverview", () => {
 			for (const name of ["Alpha team", ...before]) expect(isShown(card(name)), name).toBe(true);
 		});
 
+		describe("opening a team", () => {
+			const teamsOf = (counts: readonly number[], ownWorkers: number) => [workspace("project", "Project", [
+				session("lead", "Lead", "working", { kind: "orchestrator" }),
+				...counts.flatMap((count, team) => [
+					session(names[team]!, `${names[team]} team`, "working", { parentSessionId: "lead" }),
+					...Array.from({ length: count }, (_, index) => session(`${names[team]}-${index}`, `${names[team]} worker ${index}`, "idle", { parentSessionId: names[team] })),
+				]),
+				...Array.from({ length: ownWorkers }, (_, index) => session(`own-${index}`, `Own worker ${index}`, "working", { parentSessionId: "lead" })),
+			])];
+			const cutAtTheSides = () => screen.getAllByRole("treeitem").filter((element) => {
+				const { left } = drawnAt(element);
+				// The zoom attribute is rounded.
+				return left < 7.5 || left + zoom() * parseFloat(element.style.width) > room.width - 7.5;
+			}).map((element) => element.getAttribute("aria-label"));
+
+			const unfold = (row: HTMLElement) => fireEvent.click(within(row).getByRole("button", { name: /^Expand / }));
+
+			// The map's width beside the sidebar in a window of 1680 and of 1440.
+			it.each([
+				["a large first team that starts closed", 1430, [7, 4, 4], 0],
+				["a large first team that starts closed", 1190, [7, 4, 4], 0],
+				["the first of five", 1430, [8, 4, 4, 4, 4], 0],
+				["the first of five", 1190, [8, 4, 4, 4, 4], 0],
+			] as const)("cuts no card at the sides: %s, map %i", (_, width, counts, ownWorkers) => {
+				Object.assign(room, { width, height: 841 });
+				render(<FleetOverview localWorkspaces={teamsOf(counts, ownWorkers)} onOpen={vi.fn()} />);
+				expect(card("Alpha team")).toHaveAttribute("aria-expanded", "false");
+				expect(cutAtTheSides()).toEqual([]);
+
+				unfold(card("Alpha team"));
+				expect(card("Alpha team")).toHaveAttribute("aria-expanded", "true");
+				expect(cutAtTheSides()).toEqual([]);
+				expect(isShown(card("Alpha team"))).toBe(true);
+			});
+
+			it.each([1430, 1190])("cuts no card at the sides when the middle one is closed and opened again, map %i", (width) => {
+				Object.assign(room, { width, height: 841 });
+				render(<FleetOverview localWorkspaces={teamsOf([1, 3, 4], 2)} onOpen={vi.fn()} />);
+				expect(cutAtTheSides(), "at first").toEqual([]);
+				fold(card("Beta team"));
+				expect(cutAtTheSides(), "closed").toEqual([]);
+				unfold(card("Beta team"));
+				expect(card("Beta team")).toHaveAttribute("aria-expanded", "true");
+				expect(cutAtTheSides(), "opened again").toEqual([]);
+			});
+
+			it("leaves the card where it is when nothing would be cut", () => {
+				Object.assign(room, { width: 1800, height: 1000 });
+				render(<FleetOverview localWorkspaces={teamsOf([4, 4], 0)} onOpen={vi.fn()} />);
+				fold(card("Alpha team"));
+				const closed = drawnAt(card("Alpha team"));
+				unfold(card("Alpha team"));
+				expect(card("Alpha team")).toHaveAttribute("aria-expanded", "true");
+				expect(drawnAt(card("Alpha team"))).toEqual(closed);
+			});
+		});
+
 		const zoom = () => Number(screen.getByRole("tree").getAttribute("data-zoom"));
 		const own = session("own", "Own worker", "working", { parentSessionId: "lead" });
 		const loose = session("loose", "Loose session", "working");
