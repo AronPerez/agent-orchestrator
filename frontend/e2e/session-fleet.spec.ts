@@ -728,7 +728,7 @@ test("a long manager's name on a By status card gives way to the status after it
 	await page.setViewportSize({ width: 1170, height: 800 });
 	await installFakeAgent(page, {
 		workers: [
-			{ id: "garden", title: "Garden manager who also looks after the greenhouse and the compost", kind: "orchestrator" },
+			{ id: "garden", title: "Garden manager who also looks after the greenhouse and the compost" },
 			{ id: "summary", title: "Polish harvest summary", parentSessionId: "garden", status: "ci_failed", activity: "idle", prs: [pr] },
 			{ id: "shed", title: "Sort tool shed list", parentSessionId: "garden", status: "changes_requested", activity: "idle", prs: [pr] },
 		],
