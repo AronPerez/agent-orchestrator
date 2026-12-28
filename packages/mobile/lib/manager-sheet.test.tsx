@@ -15,10 +15,9 @@ vi.mock("./store", () => ({ useApp: () => fixtures.app }));
 vi.mock("./haptics", () => ({ haptics: { select: vi.fn() } }));
 vi.mock("./NativePickerList", async () => {
 	const React = await import("react");
-	return { NativePickerList: ({ header, ...props }: { header: React.ReactNode }) => React.createElement("NativePickerList", props, header) };
+	return { NativePickerList: ({ search, ...props }: { search: React.ReactNode }) => React.createElement("NativePickerList", props, search) };
 });
 vi.mock("./chat/ComposerSearchField", () => ({ ComposerSearchField: "ComposerSearchField" }));
-vi.mock("./ui", () => ({ SheetHeader: "SheetHeader" }));
 vi.mock("./RouteErrorBoundary", () => ({ SheetErrorBoundary: "SheetErrorBoundary" }));
 vi.mock("./ThemeProvider", async () => {
 	const { darkTheme } = await import("./theme");
@@ -91,7 +90,6 @@ describe("Change manager sheet", () => {
 		]);
 		expect(picker().selected).toBe("Reporting");
 		expect(line()).toBe("Refunds");
-		expect(view!.root.findAllByType("SheetHeader" as never)).toEqual([]);
 	});
 
 	it("leaves out everybody below a manager, through a closed session too, and says how many come along", () => {
@@ -107,7 +105,7 @@ describe("Change manager sheet", () => {
 	it("carries its title on Android, where no bar does", () => {
 		fixtures.platform = "android";
 		open("Refunds");
-		expect(view!.root.findByType("SheetHeader" as never).props).toEqual({ title: "Change manager" });
+		expect(picker().title).toBe("Change manager");
 	});
 
 	it("finds a manager by words of its name, its ID or what the row says", () => {

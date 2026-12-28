@@ -1,17 +1,21 @@
 import { FieldGroup, ListItem } from "@expo/ui";
 import { ListItem as ComposeListItem, RadioButton, RNHostView, Surface, Text as ComposeText } from "@expo/ui/jetpack-compose";
 import { alpha, fillMaxWidth, selectable } from "@expo/ui/jetpack-compose/modifiers";
-import { Text as SwiftUIText } from "@expo/ui/swift-ui";
-import { accessibilityAddTraits, disabled as disabledModifier, font, foregroundStyle, refreshable, scrollContentBackground } from "@expo/ui/swift-ui/modifiers";
+import { ProgressView, Text as SwiftUIText, VStack } from "@expo/ui/swift-ui";
+import { accessibilityAddTraits, accessibilityLabel, disabled as disabledModifier, font, foregroundStyle, refreshable, scrollContentBackground } from "@expo/ui/swift-ui/modifiers";
 import { type ReactElement, type ReactNode } from "react";
 import { FlatList, Platform, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { AppSymbol } from "./AppSymbol";
 import { keyboardClearance } from "./keyboardClearance";
 import { refreshControlColors } from "./refreshControlColors";
+import { Spinner } from "./Spinner";
+import { appFont } from "./swiftUIFont";
 import { secondaryForeground } from "./swiftUIStyles";
 import type { Theme } from "./theme";
 import { useTheme, useThemedStyles, useThemeState } from "./ThemeProvider";
 import { iconSize, sheetInset, space, stateOpacity, type } from "./tokens";
+import { SheetHeader } from "./ui";
+import { useAnnounceAlerts } from "./useAnnounceAlerts";
 import { InlineHost, ScreenHost } from "./native-host";
 
 export type PickerOption = {
@@ -29,6 +33,9 @@ export type PickerOption = {
 	section?: string;
 };
 
+/** Something that went wrong, said above the rows. */
+export type PickerAlert = { text: string; tone: "warning" | "error" };
+
 /** Consecutive options with the same `section`, in order. */
 export function pickerSections(options: readonly PickerOption[]): { title?: string; options: PickerOption[] }[] {
 	const sections: { title?: string; options: PickerOption[] }[] = [];
@@ -40,17 +47,31 @@ export function pickerSections(options: readonly PickerOption[]): { title?: stri
 	return sections;
 }
 
+const footnote = (color: string) => [appFont("footnote"), foregroundStyle(color)];
+
 /**
  * A single choice in a sheet, as each platform draws one: on iOS a Form whose
  * current row carries a checkmark, on Android Material list items led by a
  * radio button. Pull down on either to refresh.
  *
- * `header` is React Native and sits above the rows. `footer` follows them and
- * is native: SwiftUI `FieldGroup.Section`s on iOS, a React Native element
- * (holding its own Compose host) on Android.
+ * `hint`, `alerts`, `loading` and `note` stand above the rows. iOS lays the
+ * sheet's bar over anything put above the Form, so there they head its first
+ * section. `footer` follows the rows and is native: SwiftUI
+ * `FieldGroup.Section`s on iOS, a React Native element (holding its own Compose
+ * host) on Android.
  */
-export function NativePickerList({ header, options, selected, onSelect, refreshing, onRefresh, empty, footer }: {
-	header: ReactNode;
+export function NativePickerList({ title, hint, alerts = [], loading, search, note, options, selected, onSelect, refreshing, onRefresh, empty, footer }: {
+	/** Android's, in the body; iOS titles the sheet in its native bar. */
+	title: string;
+	/** What the choice is for. */
+	hint?: string;
+	alerts?: readonly PickerAlert[];
+	/** Names what is still being read, beside a spinner. */
+	loading?: string;
+	/** A `ComposerSearchField`, which iOS draws in the bar. */
+	search?: ReactNode;
+	/** What the list leaves out. */
+	note?: string;
 	options: PickerOption[];
 	selected: string;
 	onSelect(id: string): void;
@@ -64,18 +85,34 @@ export function NativePickerList({ header, options, selected, onSelect, refreshi
 	const t = useTheme();
 	const styles = useThemedStyles(makeStyles);
 	const { scheme } = useThemeState();
-	if (Platform.OS === "ios") {
+	const ios = Platform.OS === "ios";
+	useAnnounceAlerts(ios ? alerts.map((alert) => alert.text) : []);
+	const alertColor = { warning: t.amber, error: t.red };
+	if (ios) {
+		const heading = hint || alerts.length || loading || note ? (sectionTitle?: string) => (
+			<FieldGroup.SectionHeader>
+				<VStack alignment="leading" spacing={space.sm}>
+					{hint ? <SwiftUIText modifiers={footnote(t.textSecondary)}>{hint}</SwiftUIText> : null}
+					{alerts.map((alert, index) => <SwiftUIText key={index} modifiers={footnote(alertColor[alert.tone])}>{alert.text}</SwiftUIText>)}
+					{loading ? <ProgressView modifiers={[accessibilityLabel(loading)]} /> : null}
+					{note ? <SwiftUIText modifiers={footnote(t.textTertiary)}>{note}</SwiftUIText> : null}
+					{sectionTitle ? <SwiftUIText modifiers={[accessibilityAddTraits(["isHeader"])]}>{sectionTitle}</SwiftUIText> : null}
+				</VStack>
+			</FieldGroup.SectionHeader>
+		) : undefined;
 		return (
 			<View style={styles.screen}>
-				<View style={styles.header}>{header}</View>
+				{search}
 				<ScreenHost style={styles.form} colorScheme={scheme}>
 					<FieldGroup modifiers={[scrollContentBackground("hidden"), refreshable(onRefresh), keyboardClearance()]}>
 						{options.length === 0 ? (
 							<FieldGroup.Section>
+								{heading?.()}
 								{empty ? <SwiftUIText modifiers={[secondaryForeground]}>{empty}</SwiftUIText> : null}
 							</FieldGroup.Section>
 						) : pickerSections(options).map((section, index) => (
 							<FieldGroup.Section key={`${index}:${section.title ?? ""}`} title={section.title}>
+								{index === 0 ? heading?.(section.title) : null}
 								{section.options.map((option) => <OptionRow key={option.id} option={option} selected={option.id === selected} onSelect={onSelect} />)}
 							</FieldGroup.Section>
 						))}
@@ -99,7 +136,15 @@ export function NativePickerList({ header, options, selected, onSelect, refreshi
 			keyboardShouldPersistTaps="handled"
 			contentContainerStyle={styles.content}
 			refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} {...refreshControlColors(t)} />}
-			ListHeaderComponent={<View style={styles.header}>{header}</View>}
+			ListHeaderComponent={
+				<View style={styles.header}>
+					<SheetHeader title={title} subtitle={hint} />
+					{alerts.map((alert, index) => <Text key={index} accessibilityRole="alert" style={[styles.alert, { color: alertColor[alert.tone] }]}>{alert.text}</Text>)}
+					{loading ? <Spinner size="large" accessibilityLabel={loading} style={styles.loading} /> : null}
+					{search}
+					{note ? <Text style={styles.note}>{note}</Text> : null}
+				</View>
+			}
 			ListEmptyComponent={empty ? <Text style={styles.empty}>{empty}</Text> : undefined}
 			ListFooterComponent={footer ? <View style={styles.footer}>{footer}</View> : undefined}
 			renderItem={({ item, index }) => {
@@ -169,6 +214,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
 	// iOS sets the form's rows on the grouped background they are drawn for.
 	screen: { flex: 1, backgroundColor: t.bgBase },
 	header: { paddingHorizontal: sheetInset.horizontal, paddingTop: sheetInset.top, gap: space.sm },
+	alert: { fontFamily: type.footnote.fontFamily, fontSize: type.footnote.fontSize, lineHeight: type.footnote.lineHeight },
+	loading: { marginVertical: space.lg },
+	note: { fontFamily: type.footnote.fontFamily, color: t.textTertiary, fontSize: type.footnote.fontSize, lineHeight: type.footnote.lineHeight },
 	form: { flex: 1 },
 	list: { flex: 1, backgroundColor: t.bgSurface },
 	content: { paddingBottom: sheetInset.bottom },
