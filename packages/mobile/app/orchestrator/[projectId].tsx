@@ -45,7 +45,11 @@ export default function OrchestratorDetailsScreen() {
 		if (inCloud) return host?.sessions.filter((session) => session.projectId === projectId) ?? [];
 		if (!link || !host) return [];
 		const receivers = currentReportReceivers({ allSessions, allOrchestrators });
-		return host.sessions.filter((session) => workerReceiver(receivers, session, host.hostId) === link.id);
+		return host.sessions.filter((session) => {
+			const receiver = workerReceiver(receivers, session, host.hostId);
+			// Nobody gets them while its agent has exited: they wait for it to run again.
+			return receiver === link.id || (receiver === null && session.projectId === projectId);
+		});
 	}, [allOrchestrators, allSessions, host, inCloud, link, projectId]);
 	const [opening, setOpening] = useState(false);
 

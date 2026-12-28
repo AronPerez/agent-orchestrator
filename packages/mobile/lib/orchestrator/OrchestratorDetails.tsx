@@ -33,7 +33,7 @@ export function OrchestratorDetails({ backend, config, projectId, presentation, 
 	machineName: string;
 	/** The machine's projects, whose folders it can add. */
 	projects: readonly ProjectInfo[];
-	/** The workers that report to it now. */
+	/** The workers that report to it now, or wait for it to run again. */
 	workers: readonly DashboardSession[];
 	/** Someone else's: it can be talked to, with nothing here to change. */
 	readOnly?: boolean;

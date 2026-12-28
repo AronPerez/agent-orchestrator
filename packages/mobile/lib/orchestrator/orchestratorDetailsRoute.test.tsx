@@ -93,12 +93,23 @@ describe("the workers on an orchestrator's page", () => {
 		expect(listed()).toEqual(["closed", "closed after a move here"]);
 	});
 
-	it("are none while the project has no orchestrator, or its agent has exited", () => {
-		const waiting = [worker("w", { parentSessionId: "orch" })];
-		lab.hostStates = [machine("mac", waiting, [])];
-		expect(listed()).toEqual([]);
+	it("stay while its agent has exited: their reports wait for it", () => {
+		const sessions = [
+			worker("its own", { parentSessionId: "orch" }),
+			worker("of a closed manager", { parentSessionId: "closed manager" }),
+			worker("of a running worker", { parentSessionId: "orch", managerSessionId: "its own" }),
+			worker("started by you"),
+			worker("of another project", { projectId: "other", parentSessionId: "closed manager" }),
+		];
+		lab.hostStates = [machine("mac", sessions)];
+		expect(listed()).toEqual(["its own", "of a closed manager"]);
 		act(() => renderer!.unmount());
-		lab.hostStates = [machine("mac", waiting, [lead("orch", { activity: "exited" })])];
+		lab.hostStates = [machine("mac", sessions, [lead("orch", { activity: "exited" })])];
+		expect(listed()).toEqual(["its own", "of a closed manager"]);
+	});
+
+	it("are none while the project has no orchestrator", () => {
+		lab.hostStates = [machine("mac", [worker("w", { parentSessionId: "orch" })], [])];
 		expect(listed()).toEqual([]);
 	});
 
