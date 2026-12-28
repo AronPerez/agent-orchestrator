@@ -31,8 +31,9 @@ import { managerSheetRoute, resetSheetResults, takeSheetResult, type ClosedSessi
 const session = (id: string, over: Partial<HostedSession> = {}) => ({
 	id, projectId: "project", hostId: "box", hostName: "Build box", displayName: id, status: "working", mode: "chat", branch: null, ...over,
 }) as HostedSession;
+/** Without a title, as a normal start leaves it. */
 const orchestrator = (id: string, over: Partial<HostedOrchestrator> = {}): HostedOrchestrator => ({
-	id, projectId: "project", projectName: "Project", hostId: "box", hostName: "Build box", status: "working", mode: "chat", title: "Orchestrator", ...over,
+	id, projectId: "project", projectName: "Project", hostId: "box", hostName: "Build box", status: "working", mode: "chat", ...over,
 });
 const team = [
 	session("Alone", { parentSessionId: "lead", status: "idle" }),
@@ -132,6 +133,14 @@ describe("Change manager sheet", () => {
 		expect(rows()).toEqual(["Docs: Worker · Working · app-2"]);
 		choose("lead-2");
 		expect(chosen).toHaveBeenCalledExactlyOnceWith({ managerSessionId: "lead-2", name: "Orchestrator · lead-2" });
+	});
+
+	it("lists an orchestrator that has a title of its own under it", () => {
+		fixtures.app.allOrchestrators = [orchestrator("lead", { title: "Storefront lead" })];
+		open("Refunds");
+		expect(rows()[0]).toBe("Storefront lead: Working");
+		choose("lead");
+		expect(chosen).toHaveBeenCalledExactlyOnceWith({ managerSessionId: "lead", name: "Storefront lead" });
 	});
 
 	it("closes and hands back the choice, or null for whoever started the session", () => {

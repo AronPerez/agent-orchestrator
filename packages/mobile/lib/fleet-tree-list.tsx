@@ -1296,13 +1296,7 @@ export function FleetTreeList({
 		const source = item.node.session.source;
 		if (isWorkerSession(source)) {
 			const rowKey = hostedSessionKey(source);
-			const projectName = [
-				role,
-				onMachine,
-				connection,
-				parentUnavailable,
-				reportsLine,
-			].filter(Boolean).join(" · ");
+			const lineWith = (reports: string | undefined) => [role, onMachine, connection, parentUnavailable, reports].filter(Boolean).join(" · ");
 			return (
 				<WorkerListRow
 					activeSwipeId={activeSwipeId}
@@ -1322,7 +1316,8 @@ export function FleetTreeList({
 					onSwipeOpen={openExclusiveSwipe}
 					onTreeToggle={expandable ? () => toggle(item.key) : undefined}
 					onInspect={() => inspect(item.key)}
-					projectName={projectName}
+					projectName={lineWith(receiverName && `Reports go to ${receiverName.short}`)}
+					spokenProjectName={lineWith(reportsLine)}
 					rowKey={rowKey}
 					session={source}
 					treeDepth={item.depth}

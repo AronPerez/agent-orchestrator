@@ -183,8 +183,14 @@ describe("fleetReportsGoTo", () => {
 		const there = orchestrator("there", MONDAY);
 		expect(goTo(manager(), "lead", [there, away])).toBeUndefined();
 		expect(goTo(manager(closed), "lead", [there, away])).toBeUndefined();
-		expect(goTo([current, worker("lead", "current")], "lead", [there, away])).toBe("there");
 		expect(goTo(manager(closed).slice(1), "lead", [there, away])).toBeUndefined();
+	});
+
+	it("says nothing about a receiver on another computer, also when its ID is the same as one here", () => {
+		const away = worker("away", "lead", { parentHostId: "mac" });
+		expect(goTo([current, worker("lead", "current")], "lead", [orchestrator("there", MONDAY), away])).toBeUndefined();
+		expect(goTo([current, worker("lead", "current")], "lead", [orchestrator("current", MONDAY), away])).toBeUndefined();
+		expect(goTo([current, worker("lead", "current")], "lead", [orchestrator("lead", MONDAY), away])).toBeUndefined();
 	});
 
 	it("leaves out an orchestrator drawn under the card, which reports to nobody", () => {
