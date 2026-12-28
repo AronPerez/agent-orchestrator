@@ -184,7 +184,7 @@ describe("Fleet follows the reports", () => {
 			["a manager that exited", exited],
 		])("is said on the card of %s", async (_, state) => {
 			show([old, current, { ...release, ...state }, tax]);
-			expect(within(card("Checkout release")).getByText("Reports go to Orchestrator · store-9")).toBeInTheDocument();
+			expect(within(card("Checkout release")).getByText("Reports go to Orchestrator")).toBeInTheDocument();
 			expect(card("Checkout release")).toHaveAccessibleName(/, Reports go to Orchestrator · store-9/);
 			expect(await inspect("Checkout release")).toContain("Reports go to Orchestrator · store-9");
 			await choose(/^Group sessions/, "Team list");
@@ -196,14 +196,20 @@ describe("Fleet follows the reports", () => {
 			const [older, newer] = screen.getAllByRole("treeitem", { name: /^Lead/ });
 			expect(outline()).toContain("    Checkout release");
 			const texts = [older!, newer!].map((item) => item.textContent);
-			expect(texts.filter((text) => text!.includes("Reports go to Orchestrator · store-9"))).toHaveLength(1);
+			expect(texts.filter((text) => text!.includes("Reports go to Orchestrator"))).toHaveLength(1);
 			expect(texts.filter((text) => text!.includes("Reports go to"))).toHaveLength(1);
+			expect(screen.getAllByRole("treeitem", { name: /, Reports go to Orchestrator · store-9/ })).toHaveLength(1);
+		});
+
+		it("is said on the card with the name of an orchestrator that has one of its own", () => {
+			show([orchestrator("store-9", "Storefront lead", 24), { ...release, parentSessionId: "store-9", ...closed }, tax]);
+			expect(within(card("Checkout release")).getByText("Reports go to Storefront lead")).toBeInTheDocument();
 		});
 
 		it("is said whatever a search leaves of the team", async () => {
 			show([old, current, { ...release, ...exited }, tax, session("own", "Has its own", from("release", { status: "idle" }))]);
 			await choose(/^Statuses/, "Idle1");
-			expect(card("Checkout release")).toHaveTextContent("Reports go to Orchestrator · store-9");
+			expect(card("Checkout release")).toHaveTextContent("Reports go to Orchestrator");
 		});
 
 		it.each([

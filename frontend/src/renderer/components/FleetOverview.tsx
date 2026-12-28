@@ -562,7 +562,8 @@ type FleetSession = WorkspaceSession & FleetReportLine & {
 	source: WorkspaceSession;
 };
 
-type SessionName = { name: string; archived: boolean };
+/** `short` is for a card on the map, where an ID after "Orchestrator" does not fit. */
+type SessionName = { name: string; short: string; archived: boolean };
 
 /** The sessions of one project on one computer, each under who it reports to. */
 function fleetSessions(workspace: WorkspaceSummary, localHostId: string | undefined): FleetSession[] {
@@ -950,8 +951,10 @@ export function FleetOverview({
 				// An orchestrator without a title of its own is titled by its ID.
 				const needsId = session.kind === "orchestrator" && (session.title === session.id
 					|| orchestrators.some((other) => other.id !== session.id && other.title === session.title));
+				const short = needsId ? t("shell.orchestrator") : session.title;
 				machine.set(session.id, {
-					name: needsId ? `${t("shell.orchestrator")} · ${session.id}` : session.title,
+					name: needsId ? `${short} · ${session.id}` : short,
+					short,
 					archived: isFleetSessionArchived(session),
 				});
 			}
@@ -1047,8 +1050,8 @@ export function FleetOverview({
 		: hostsById.get(machineId)?.label ?? machineId;
 	const otherMachineText = (row: SessionRow) =>
 		row.otherMachine ? t("fleet.onMachine", { machine: machineLabel(row.node.machineId) }) : undefined;
-	const nameOf = ({ machineId, sessionId }: FleetSessionAddress) =>
-		sessionNames.get(machineId)?.get(sessionId)?.name ?? `${machineLabel(machineId)}/${sessionId}`;
+	const nameOf = ({ machineId, sessionId }: FleetSessionAddress, form: "name" | "short" = "name") =>
+		sessionNames.get(machineId)?.get(sessionId)?.[form] ?? `${machineLabel(machineId)}/${sessionId}`;
 	const adoptedParentText = ({ adoptedParent }: SessionRow) =>
 		adoptedParent && t("fleet.spawnedBy", { name: nameOf({ machineId: adoptedParent.machineId, sessionId: adoptedParent.session.id }) });
 	const parentUnavailableText = (row: SessionRow) => {
@@ -1065,9 +1068,9 @@ export function FleetOverview({
 		return reportsToId ? nameOf({ machineId, sessionId: reportsToId }) : undefined;
 	};
 	/** On the card of a team whose reports go past it. */
-	const reportsGoToText = (row: SessionRow) => {
+	const reportsGoToText = (row: SessionRow, form?: "short") => {
 		const receiver = reportReceivers.get(row.key);
-		return receiver && t("fleet.reportsGoTo", { name: nameOf(receiver) });
+		return receiver && t("fleet.reportsGoTo", { name: nameOf(receiver, form) });
 	};
 	const startedByName = ({ key }: FleetSessionNode<WorkspaceSession>) => {
 		const { startedBy } = sessionsByKey.get(key)!;
@@ -1216,7 +1219,7 @@ export function FleetOverview({
 		}
 		const pullRequests = scmRollupFor(row).pullRequests;
 		return said([
-			reportsGoToText(row),
+			reportsGoToText(row, "short"),
 			`${roleLabel(row)} · ${sessionStatus(row)}`,
 			otherMachineText(row),
 			adoptedParentText(row),

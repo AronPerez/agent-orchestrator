@@ -1344,7 +1344,12 @@ test("Fleet draws each session under its manager and says who gets a closed mana
 	// The old orchestrator has left the map; the team it started stands under the current one.
 	await expect(card("Checkout release")).toHaveAttribute("aria-level", "4");
 	await expect(card("store-5")).toHaveCount(0);
-	await expect(card("Receipts team").getByText("Reports go to Orchestrator · store-26", { exact: true })).toBeVisible();
+	// Without the ID, which does not fit; the spoken label has it.
+	const goTo = card("Receipts team").getByText("Reports go to Orchestrator", { exact: true });
+	const isWhole = () => goTo.evaluate((line) => line.scrollWidth <= line.clientWidth);
+	await expect(goTo).toBeVisible();
+	expect(await isWhole()).toBe(true);
+	await expect(card("Receipts team")).toHaveAccessibleName(/, Reports go to Orchestrator · store-26/);
 	await picture("closed-manager-map-1280");
 	const boxes = await tree.getByRole("treeitem").evaluateAll((cards) => cards.map((element) => {
 		const { left, right, top, bottom } = element.getBoundingClientRect();
@@ -1367,6 +1372,7 @@ test("Fleet draws each session under its manager and says who gets a closed mana
 		}
 		await page.keyboard.press("Escape");
 		await expect(panel).toHaveCount(0);
+		expect(await isWhole()).toBe(true);
 		await picture(`${name}-map-700`);
 	}
 
