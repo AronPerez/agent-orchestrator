@@ -1741,21 +1741,31 @@ export function FleetOverview({
 		const row = unfoldedByKey.get(key);
 		if (row) openSession(row.node);
 	};
-	const firstClick = useRef<{ x: number; y: number; pickedKey?: string }>(undefined);
+	const firstClick = useRef<{ x: number; y: number; onPage: boolean; pickedKey?: string }>(undefined);
 	const pick = (key: string) => {
 		if (firstClick.current) firstClick.current.pickedKey = key;
 		setSelectedKey((current) => current === key && !detailsStay ? undefined : key);
 	};
-	/** The session a double-click opens: the one its first click picked. That click may have moved another card, or the details, under the second. */
-	const doubleClickedKey = ({ detail, clientX, clientY }: ReactMouseEvent) => {
+	/** The first click of the double-click this event ends, if it does end one. */
+	const doubleClickStart = ({ detail, clientX, clientY }: ReactMouseEvent) => {
 		const first = firstClick.current;
-		return first && detail > 1 && Math.hypot(clientX - first.x, clientY - first.y) <= DOUBLE_CLICK_REACH ? first.pickedKey : undefined;
+		return first && detail > 1 && Math.hypot(clientX - first.x, clientY - first.y) <= DOUBLE_CLICK_REACH ? first : undefined;
 	};
+	/** The session a double-click opens: the one its first click picked. That click may have moved another card, or the details, under the second. */
+	const doubleClickedKey = (event: ReactMouseEvent) => doubleClickStart(event)?.pickedKey;
+	// A list or menu drawn over the page hands its clicks on to the page too, but does not sit in it.
+	const isOnPage = (event: ReactMouseEvent) => event.currentTarget.contains(event.target as Node);
+	/** Whether the first click closed the list or menu it landed on, so that this one, meant for it, reaches what lay under it. */
+	const fellThrough = (event: ReactMouseEvent) => doubleClickStart(event)?.onPage === false && isOnPage(event);
 	const takeClick = (event: ReactMouseEvent) => {
-		if (doubleClickedKey(event)) {
+		if (doubleClickedKey(event) || fellThrough(event)) {
 			event.preventDefault();
 			event.stopPropagation();
-		} else firstClick.current = event.detail === 1 ? { x: event.clientX, y: event.clientY } : undefined;
+		} else firstClick.current = event.detail === 1 ? { x: event.clientX, y: event.clientY, onPage: isOnPage(event) } : undefined;
+	};
+	/** The press before such a click leaves the keyboard where it is. */
+	const takePress = (event: ReactMouseEvent) => {
+		if (fellThrough(event)) event.preventDefault();
 	};
 	const openDoubleClicked = (event: ReactMouseEvent) => {
 		const key = doubleClickedKey(event);
@@ -1847,7 +1857,7 @@ export function FleetOverview({
 		viewKey: narrowedBy,
 	};
 	return (
-		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col" onClickCapture={takeClick} onDoubleClick={openDoubleClicked} onKeyDown={stepBack}>
+		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col" onClickCapture={takeClick} onDoubleClick={openDoubleClicked} onKeyDown={stepBack} onMouseDownCapture={takePress}>
 			{missingReturnText ? <p className="px-4 py-2 text-xs text-muted-foreground" role="status">{missingReturnText}</p> : null}
 			{searchOpen || stateFilter || teamKey ? (
 				<div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
