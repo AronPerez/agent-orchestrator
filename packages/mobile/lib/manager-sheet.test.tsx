@@ -150,8 +150,22 @@ describe("Change manager sheet", () => {
 		choose("Reporting");
 		expect(fixtures.back).toHaveBeenCalledOnce();
 		expect(chosen).toHaveBeenLastCalledWith({ managerSessionId: "Reporting", name: "Reporting" });
+		act(() => view!.unmount());
+		open("Tax");
 		choose("Release");
 		expect(chosen).toHaveBeenLastCalledWith({ managerSessionId: null, name: "Release" });
+	});
+
+	it.each([["the same row", "Release"], ["another row", "Alone"], ["the present manager", "Reporting"]])("takes only the first of two quick taps, the second on %s", (_what, second) => {
+		open("Refunds");
+		act(() => {
+			const { onSelect } = picker();
+			onSelect("Release");
+			onSelect(second);
+		});
+		choose(second);
+		expect(chosen).toHaveBeenCalledExactlyOnceWith({ managerSessionId: "Release", name: "Release" });
+		expect(fixtures.back).toHaveBeenCalledOnce();
 	});
 
 	it("does not take a session with the starter's ID for the starter, when that is on another computer", () => {
