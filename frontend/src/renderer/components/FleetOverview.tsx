@@ -1833,7 +1833,7 @@ export function FleetOverview({
 						aria-label={t("fleet.detailsPanel")}
 						className={cn(
 							// oxlint-disable-next-line shadcn/no-arbitrary-values -- translucent windows clear bg-background; no theme class supplies its solid fallback
-							"flex flex-col overflow-y-auto border-l border-border bg-background @max-[720px]:absolute @max-[720px]:inset-0 @max-[720px]:w-auto @max-[720px]:border-l-0 @max-[720px]:bg-[var(--solid-bg-primary,var(--color-bg-primary))]",
+							"flex flex-col overflow-y-auto border-l border-border bg-background @max-[720px]:absolute @max-[720px]:inset-0 @max-[720px]:w-auto @max-[720px]:border-l-0 @max-[720px]:bg-[var(--ao-center-cover,var(--color-bg-primary))]",
 							detailsStay ? "min-w-0 flex-1" : "w-detail-panel shrink-0",
 						)}
 						ref={detailsRef}
