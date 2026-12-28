@@ -73,7 +73,7 @@ import { interfaceTransitionIsActive, useSessionInterfaceTransitionStatus } from
 import { reviewerConversationQueryKey } from "../hooks/useReviewerConversation";
 import { apiErrorMessage } from "../lib/api-client";
 import { clientForSessionHost } from "../lib/host-clients";
-import { LOCAL_HOST, sessionUiKey } from "../lib/hosts";
+import { LOCAL_HOST, sessionHostId, sessionUiKey } from "../lib/hosts";
 import { useBackgroundTasks, useReleaseTaskOutputs } from "../hooks/useBackgroundTasks";
 import { BackgroundTasksPanel } from "./BackgroundTaskPanel";
 import { supportsBackgroundTasks } from "./BackgroundTasks";
@@ -117,9 +117,9 @@ import {
 } from "../hooks/useSessionScmSummary";
 import { sessionWorkspaceFilesQueryKey, sessionWorkspaceHistoryQueryOptions, useSessionWorkspaceFilesChangedCount, type FilesSource } from "../hooks/useSessionWorkspaceFiles";
 import { useCloudCp } from "../hooks/useCloudCp";
+import { useCachedQueryData } from "../hooks/useCloudScriptRuns";
 import { cloudPRDetailsQueryKey, mergeCloudPRDetails, useCloudPRAccess, useCloudPRDetails } from "../hooks/useCloudPRDetails";
-import { cloudWorkspaceReviewSummaryQueryOptions } from "../hooks/useCloudWorkspaceReview";
-import { useCloudWorkspaceReady } from "../hooks/useCloudWorkspaceReady";
+import { useSessionFilesReady } from "../hooks/useCloudWorkspaceReady";
 import { sessionWorkerMessageMaxBytes, useSendToSessionWorker } from "../hooks/useSendToSessionWorker";
 import { pendingMergeRequestFor, useMergeRequestActions, useProjectMergeRequests } from "../hooks/useProjectMergeRequests";
 import { useSessionBrowserLink } from "../hooks/useSessionBrowserLink";
@@ -130,7 +130,6 @@ import {
 	openPRs,
 	resolveNextNavigationAfterSessionKill,
 	sessionDeliverables,
-	sessionWorkspaceReady,
 	sortedPRs,
 	STANDALONE_WORKSPACE_ID,
 } from "../types/workspace";
@@ -150,6 +149,7 @@ import { FilesActionsHostContext, FilesTopbarHostContext } from "./files-topbar-
 import { isBrowserInspectorView, mergeVisibleInspectorTabOrder, normalizeInspectorOpenTabs, useUiStore } from "../stores/ui-store";
 import { aoBridge } from "../lib/bridge";
 import { isSettingsPageOpen, onDedicatedShortcut, useSessionShortcut } from "../hooks/useAppShortcut";
+import { heldForNarrowChat, releaseHeldView } from "../lib/held-agent-view";
 import { leaveInspectorShortcutScope, tabShortcutsTargetInspector, useTabShortcutsTargetInspector } from "../lib/inspector-shortcut-scope";
 import { isMacPlatform } from "../lib/platform";
 import { beginPaneTabDrag } from "../lib/pane-drag";
@@ -177,6 +177,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { appI18n } from "../i18n";
 import type { MessageKey } from "../i18n";
 import { usesPreviewWorkspaceData as usePreviewData } from "../lib/preview-mode";
+import { skipIntroScreens } from "../lib/skip-intro-screens";
 import {
 	openReviewStatesFor,
 	reviewIsRunning,
@@ -481,27 +482,10 @@ export const SessionInspector = memo(function SessionInspector({
 	const computerUseEntries = computerUseTimeline.data ?? [];
 	const hasComputerUse = computerUseEntries.length > 0;
 	// An imported chat has no AO workspace until it is opened and resumes.
-	const localFilesChangedCount = useSessionWorkspaceFilesChangedCount(
-		orchestrator || session?.cloud || session?.needsResume || (session && !sessionWorkspaceReady(session)) ? undefined : session?.id,
-		hostId,
-		isInspectorVisible,
-	);
-	const localWorkspaceData = session ? inspectorQueryClient.getQueryData<{ files?: unknown[] }>(sessionWorkspaceFilesQueryKey(session.id, hostId)) : undefined;
-	const { client: cloudCpClient, ready: cloudReady, baseUrl: cloudBaseUrl } = useCloudCp();
-	const cloudOrgId = session?.cloud?.orgId;
-	const cloudWorkspaceReady = useCloudWorkspaceReady(session);
-	const cloudReview = useQuery({
-		...cloudWorkspaceReviewSummaryQueryOptions({
-			client: cloudCpClient, baseUrl: cloudBaseUrl, orgId: cloudOrgId ?? "", sessionId: session?.id ?? "",
-			// Only a worker with its workspace ready answers for its files, as in
-			// the Files panel: a waking or starting session's count is not polled
-			// until it is, and the count read before stays on the tab meanwhile.
-			enabled: cloudReady && session?.cloud !== undefined && cloudOrgId !== undefined && cloudWorkspaceReady,
-		}),
-	});
-	const cloudFilesChangedCount = cloudReview.data?.summary.files;
-	const filesChangedCount = session?.cloud ? (cloudFilesChangedCount ? cloudFilesChangedCount : undefined) : localFilesChangedCount;
-	const hasWorkspaceInventory = session?.cloud ? Boolean(cloudReview.data?.files.length) : Boolean(localWorkspaceData?.files?.length);
+	const filesHostId = sessionHostId(session, hostId);
+	const filesReady = useSessionFilesReady(session);
+	const filesChangedCount = useSessionWorkspaceFilesChangedCount(orchestrator && !session?.cloud ? undefined : session?.id, filesHostId, isInspectorVisible, filesReady);
+	const hasWorkspaceInventory = Boolean(session && inspectorQueryClient.getQueryData<{ files?: unknown[] }>(sessionWorkspaceFilesQueryKey(session.id, filesHostId))?.files?.length);
 	// An artifact link can open the Artifacts tab before a session refresh lists
 	// the file. The request keeps the tab available until the file is listed or
 	// another tab is picked.
@@ -541,6 +525,11 @@ export const SessionInspector = memo(function SessionInspector({
 	const openArtifactsView = useCallback(() => setView("artifacts"), [setView]);
 	// The agent's first frame opens the canvas beside the chat, as a preview opens
 	// Browser; later drawing while another tab shows badges Canvas instead.
+	const revealCanvas = useCallback(() => {
+		if (heldForNarrowChat(uiKey, "canvas", { tabsShown: !orchestrator })) return;
+		useUiStore.getState().setInspectorOpen(uiKey, true);
+		setView("canvas");
+	}, [orchestrator, setView, uiKey]);
 	const seenCanvasRevision = useRef<{ key: string; revision: number; frames: number } | undefined>(undefined);
 	const canvasWatchedSince = useRef<{ key: string; at: number } | undefined>(undefined);
 	if (uiKey && canvasWatchedSince.current?.key !== uiKey) canvasWatchedSince.current = { key: uiKey, at: Date.now() };
@@ -561,10 +550,7 @@ export const SessionInspector = memo(function SessionInspector({
 			const since = canvasWatchedSince.current?.at ?? Date.now();
 			const allNew = canvas.frames.length > 0
 				&& canvas.frames.every((frame) => Date.parse(frame.updatedAt) >= since);
-			if (allNew && !watching) {
-				useUiStore.getState().setInspectorOpen(uiKey, true);
-				setView("canvas");
-			}
+			if (allNew && !watching) revealCanvas();
 			return;
 		}
 		if (canvas.revision <= previous.revision) return;
@@ -572,12 +558,11 @@ export const SessionInspector = memo(function SessionInspector({
 		// Once its drawing opened Canvas, the first frame landing does not pull
 		// back a reader who moved on: it badges the tab like later frames.
 		if (previous.frames === 0 && canvas.frames.length > 0 && !revealedByDraw) {
-			useUiStore.getState().setInspectorOpen(uiKey, true);
-			setView("canvas");
+			revealCanvas();
 			return;
 		}
 		useUiStore.getState().setCanvasUnseen(uiKey, true);
-	}, [canvas, isInspectorVisible, requestedView, setView, uiKey]);
+	}, [canvas, isInspectorVisible, requestedView, revealCanvas, uiKey]);
 	// The first frame opens the canvas as soon as the agent starts drawing it,
 	// so its skeleton is in view instead of a tab that is not there yet.
 	const drawingSeen = useRef<{ key: string; drawing: boolean } | undefined>(undefined);
@@ -588,9 +573,29 @@ export const SessionInspector = memo(function SessionInspector({
 		if (!canvasDrawing || wasDrawing || canvasFrameCount > 0) return;
 		canvasRevealedByDraw.current = uiKey;
 		if (isInspectorVisible && requestedView === "canvas") return;
-		useUiStore.getState().setInspectorOpen(uiKey, true);
-		setView("canvas");
-	}, [canvasDrawing, canvasFrameCount, isInspectorVisible, requestedView, setView, uiKey]);
+		revealCanvas();
+	}, [canvasDrawing, canvasFrameCount, isInspectorVisible, requestedView, revealCanvas, uiKey]);
+	// A canvas left empty before the panel showed it no longer waits there: the
+	// drawing came to nothing, or its frames were removed. Only a reading made
+	// since the drawing ended, and on this visit, can say so: the chat may report
+	// a frame done before the canvas has it, and a kept copy may predate it.
+	const canvasWaiting = useUiStore((state) => state.inspectorSessions[uiKey]?.agentViewsWaiting?.views.includes("canvas") === true);
+	const canvasTurnedOff = localSettings !== undefined && !canvasEnabled;
+	const canvasEmpty = canvas !== undefined && canvasFrameCount === 0 && !canvasDrawing;
+	const { dataUpdatedAt: canvasReadAt, refetch: rereadCanvas } = canvasQuery;
+	const canvasQuietSince = useRef(0);
+	useEffect(() => {
+		canvasQuietSince.current = Date.now();
+	}, [canvasDrawing, uiKey]);
+	useEffect(() => {
+		if (!canvasWaiting || !(canvasEmpty || canvasTurnedOff)) return;
+		if (!canvasTurnedOff && canvasReadAt < canvasQuietSince.current) {
+			void rereadCanvas();
+			return;
+		}
+		canvasRevealedByDraw.current = undefined;
+		releaseHeldView(uiKey, "canvas");
+	}, [canvasEmpty, canvasReadAt, canvasTurnedOff, canvasWaiting, rereadCanvas, uiKey]);
 	// A persisted/controlled Reviews selection can outlive the last reviewable PR.
 	// Keep the shell on a real, visible tab instead of rendering an empty, unlabelled body.
 	const reviewsAvailable = reviewsTabVisible(session);
@@ -689,6 +694,7 @@ export const SessionInspector = memo(function SessionInspector({
 	// local worker sessions only until remote and cloud providers exist.
 	const deviceAvailable = session !== undefined && !session.cloud && !hostId && !orchestrator;
 	// Isolated Linux virtual desktop runs inside Cloud sandboxes only; local and remote sessions stay untouched.
+	const { ready: cloudReady, baseUrl: cloudBaseUrl } = useCloudCp();
 	const cloudDesktopAvailable = Boolean(session?.cloud && cloudReady && cloudBaseUrl && cloudDesktopOffered);
 	const cloudDesktopOn = useCloudDesktopStats(
 		session?.cloud && cloudDesktopAvailable && cloudBaseUrl ? { baseUrl: cloudBaseUrl, orgId: session.cloud.orgId, sessionId: session.id } : undefined,
@@ -1633,7 +1639,7 @@ const SummaryView = memo(function SummaryView({
 			// activityTitle={t("inspector.activity")}
 			footer={
 				<>
-					<SessionAccountSummary session={session} hostId={hostId} />
+					{lead === undefined ? <SessionAccountSummary session={session} hostId={hostId} /> : null}
 					<ResumeAgentControl
 						className="w-full"
 						containerClassName="mt-3 border-t border-(--color-border-settings-input) pt-3"
@@ -2093,7 +2099,7 @@ function PRSettingsHint({ session, hostId }: { session: WorkspaceSession; hostId
 	const seen = useUiStore((state) => state.prSettingsHintSeen);
 	const markSeen = useUiStore((state) => state.markPrSettingsHintSeen);
 	const openProjectSettings = useUiStore((state) => state.openProjectSettings);
-	if (seen) return null;
+	if (seen || skipIntroScreens) return null;
 	return (
 		<div className="my-1 rounded-md bg-muted px-3 pt-2 pb-1" data-testid="pr-settings-hint" role="note">
 			<p className="text-xs leading-normal text-muted-foreground">{t("inspector.prSettingsHint")}</p>
@@ -2894,28 +2900,18 @@ const TIMELINE_COMMIT_LIMIT = 5;
 
 export function ActivityTimeline({ hostId, prs, session }: { hostId?: string; prs: SessionPRSummary[]; session: WorkspaceSession }) {
 	// Keyed on the daemon's commit count, not the shared history query that every
-	// file edit invalidates, so only a new commit refetches.
-	const commitCount = session.branchState?.commits ?? 0;
+	// file edit invalidates, so only a new commit refetches. Cloud sends no count.
+	const filesHostId = sessionHostId(session, hostId);
+	const filesReady = useSessionFilesReady(session);
+	const cloudVersion = useCachedQueryData<{ workspaceVersion?: string }>(sessionWorkspaceFilesQueryKey(session.id, filesHostId), Boolean(session.cloud))?.workspaceVersion;
 	const history = useQuery({
-		queryKey: ["session-activity-commits", hostId ?? "", session.id, commitCount],
-		queryFn: sessionWorkspaceHistoryQueryOptions(session.id, undefined, hostId).queryFn,
+		queryKey: ["session-activity-commits", filesHostId ?? "", session.id, session.cloud ? cloudVersion : session.branchState?.commits ?? 0],
+		queryFn: sessionWorkspaceHistoryQueryOptions(session.id, undefined, filesHostId).queryFn,
 		staleTime: Infinity,
 		placeholderData: (previous) => previous,
-		enabled: !session.cloud && session.kind !== "orchestrator" && !session.needsResume && sessionWorkspaceReady(session),
+		enabled: session.kind !== "orchestrator" && filesReady,
 	});
-	// A Cloud session's commits come from its worker's workspace review, the
-	// same read (and cache entry) the inspector polls for its Files count.
-	const { client: cloudCpClient, ready: cloudReady, baseUrl: cloudBaseUrl } = useCloudCp();
-	const cloudOrgId = session.cloud?.orgId;
-	const cloudWorkspaceReady = useCloudWorkspaceReady(session);
-	const cloudReview = useQuery({
-		...cloudWorkspaceReviewSummaryQueryOptions({
-			client: cloudCpClient, baseUrl: cloudBaseUrl, orgId: cloudOrgId ?? "", sessionId: session.id, visible: false,
-			enabled: cloudReady && cloudOrgId !== undefined && cloudWorkspaceReady && session.kind !== "orchestrator",
-		}),
-		placeholderData: (previous) => previous,
-	});
-	const commits = session.cloud ? cloudReview.data?.commits : history.data?.commits;
+	const commits = history.data?.commits;
 	const events: SortableTimelineEvent[] = [];
 	const pushEvent = (event: InspectorTimelineEvent, timestamp?: string | null) => {
 		events.push({ ...event, sortTime: timelineSortTime(timestamp) });

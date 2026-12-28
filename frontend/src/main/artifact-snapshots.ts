@@ -67,6 +67,10 @@ export function artifactSnapshotKey(snapshot: ArtifactSnapshotIdentity): string 
 	return createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 40);
 }
 
+function accountHash(userId: string) {
+	return createHash("sha256").update(userId).digest("hex").slice(0, 32);
+}
+
 export function createArtifactSnapshotStore(options: {
 	directory: string;
 	render: SnapshotRenderer;
@@ -183,7 +187,7 @@ export function createArtifactSnapshotStore(options: {
 		waiting.pop()?.start();
 	}
 
-	function enqueue(job: ArtifactSnapshotJob, key: string, seq: number): Promise<SnapshotResult> {
+	function enqueue(job: ArtifactSnapshotJob, key: string | undefined, seq: number): Promise<SnapshotResult> {
 		const cloud = isAccountBoundSnapshot(job);
 		const epoch = cloudEpoch;
 		const signedOut = () => cloud && (epoch !== cloudEpoch || cloudOwner === undefined);
@@ -200,6 +204,10 @@ export function createArtifactSnapshotStore(options: {
 							if (signedOut()) throw new Error("signed out before the render began");
 							const bytes = await render(job);
 							if (signedOut()) throw new Error("signed out during the render");
+							if (!key) {
+								resolve(bytes);
+								return;
+							}
 							const writing = write(key, bytes, cloud);
 							if (cloud) {
 								cloudWrites.add(writing);
@@ -210,7 +218,7 @@ export function createArtifactSnapshotStore(options: {
 							failedAt.delete(key);
 							resolve(bytes);
 						} catch (error) {
-							if (!(error instanceof SnapshotCancelledError)) failedAt.set(key, error instanceof SnapshotUnavailableError ? Number.POSITIVE_INFINITY : now());
+							if (key && !(error instanceof SnapshotCancelledError)) failedAt.set(key, error instanceof SnapshotUnavailableError ? Number.POSITIVE_INFINITY : now());
 							resolve(null);
 						} finally {
 							if (gapMs > 0) await new Promise((wait) => setTimeout(wait, gapMs));
@@ -258,6 +266,13 @@ export function createArtifactSnapshotStore(options: {
 			});
 			return pending;
 		},
+		async paint(job: ArtifactSnapshotJob, userId: string): Promise<Buffer | null> {
+			const bound = isAccountBoundSnapshot(job);
+			if (bound && (!userId || cloudOwner !== accountHash(userId))) return null;
+			const current = ownerCheck(bound);
+			const result = await enqueue(job, undefined, ++requestSeq);
+			return current() && Buffer.isBuffer(result) ? result : null;
+		},
 		prune,
 		/**
 		 * Drops every request still waiting, each answering as dropped, for when nothing is left to
@@ -281,7 +296,7 @@ export function createArtifactSnapshotStore(options: {
 		 * record, so the next call (a restart, a new sign-in) tries again, and rejects so the caller can report it.
 		 */
 		bindCloudAccount(userId: string | null): Promise<void> {
-			const owner = userId ? createHash("sha256").update(userId).digest("hex").slice(0, 32) : "";
+			const owner = userId ? accountHash(userId) : "";
 			// The same account again, with nothing pending (a session refresh says so too): nothing changes, and
 			// Cloud renders under way and requests keep going. While a bind is pending the owner is unset, so
 			// that never counts as settled, and a lost or different account always takes the full path.
@@ -309,7 +324,13 @@ export function createArtifactSnapshotStore(options: {
 }
 
 /** Answers the renderer's request to render a missing snapshot: true once it is cached. */
-export function registerArtifactSnapshotIpc(deps: { ipcMain: Pick<IpcMain, "handle">; store: Pick<ArtifactSnapshotStore, "request"> }): void {
+export function registerArtifactSnapshotIpc(deps: { ipcMain: Pick<IpcMain, "handle">; trusted: (id: number) => boolean; store: Pick<ArtifactSnapshotStore, "request" | "paint"> }): void {
+	deps.ipcMain.handle("artifactSnapshot:paint", async (event, value: unknown, userId: unknown) => {
+		if (!deps.trusted(event.sender.id) || event.senderFrame !== event.sender.mainFrame) return null;
+		const job = parseArtifactSnapshotJob(value);
+		if (job?.size !== "5:4" || typeof userId !== "string") return null;
+		return deps.store.paint(job, userId);
+	});
 	deps.ipcMain.handle("artifactSnapshot:request", async (_event, value: unknown) => {
 		const job = parseArtifactSnapshotJob(value);
 		if (!job) return false;

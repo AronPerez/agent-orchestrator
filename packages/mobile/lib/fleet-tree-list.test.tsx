@@ -91,7 +91,7 @@ vi.mock("react-native", async () => {
 		Pressable: host("Pressable"),
 		ScrollView: host("ScrollView"),
 		RefreshControl: host("RefreshControl"),
-		StyleSheet: { absoluteFill: {}, create: (styles: object) => styles },
+		StyleSheet: { absoluteFill: {}, hairlineWidth: 0.5, create: (styles: object) => styles },
 		Text: host("Text"),
 		View: host("View"),
 		Alert: { alert: vi.fn() },
@@ -114,6 +114,7 @@ vi.mock("./ThemeProvider", () => ({
 vi.mock("./Toast", () => ({ ToastHost: "ToastHost" }));
 vi.mock("./AppSymbol", () => ({ AppSymbol: "AppSymbol" }));
 vi.mock("./icons", () => ({ Feather: "Feather" }));
+vi.mock("react-native-svg", () => ({ default: "Svg", Circle: "Circle", Defs: "Defs", Pattern: "Pattern", Rect: "Rect" }));
 vi.mock("./useNow", () => ({ useNow: () => Date.parse("2026-12-27T12:00:00Z"), MINUTE_MS: 60_000 }));
 vi.mock("./ui", () => ({ Button: "Button", Dot: "Dot", EmptyState: "EmptyState" }));
 vi.mock("./refreshControlColors", () => ({ refreshControlColors: () => ({}) }));
@@ -1357,6 +1358,35 @@ describe("FleetTreeList", () => {
 		expect(path(orphan)).toEqual(["Build box", "Project", "Parent unavailable", "Lost"]);
 	});
 
+	it("outlines only the path's last step in blue, on a dotted band that takes no touches and is not read out", () => {
+		const view = renderTeams();
+		toggleTeam(view, "Release");
+		inspectRow(view, "Tax");
+		const path = view.root.findByProps({ testID: "fleet-session-path" });
+		const card = (text: string) => path.findAllByType("Text" as never).find((node) => node.props.children === text)!
+			.parent!.parent!.props.style.flat().reduce((style: object, part: object | false) => ({ ...style, ...part }), {});
+		const cards = ["Build box", "Project", "Storefront lead", "Release", "Tax"].map(card);
+		expect(cards.map(({ borderColor, borderWidth }) => [borderColor, borderWidth]))
+			.toEqual([["#borderDefault", 0.5], ["#borderDefault", 0.5], ["#borderDefault", 0.5], ["#borderDefault", 0.5], ["#highlight", 1]]);
+		// The wider edge comes off the padding, so the step keeps its size.
+		const inset = ({ borderWidth, paddingHorizontal, paddingVertical }: Record<string, number>) => [borderWidth! + paddingHorizontal!, borderWidth! + paddingVertical!];
+		expect(inset(cards[4])).toEqual(inset(cards[0]));
+
+		const ground = path.findByProps({ testID: "fleet-path-ground" });
+		// A size in percent does not follow a path that grows, so its new rows had no dots.
+		expect(ground.findByType("Rect" as never).props).toMatchObject({ width: expect.any(Number), height: expect.any(Number) });
+		expect(ground.props).toMatchObject({ accessibilityElementsHidden: true, importantForAccessibility: "no-hide-descendants", pointerEvents: "none" });
+		expect(ground.findAllByType("Text" as never)).toEqual([]);
+	});
+
+	it("draws a screen for the computer in the path and a team tree on Focus team", () => {
+		const view = renderTeams();
+		inspectRow(view, "Release");
+		const [first] = view.root.findByProps({ testID: "fleet-session-path" }).findAllByType("Feather" as never);
+		expect(first!.props.name).toBe("monitor");
+		expect(button(view, "Focus team")!.props.icon).toBe("network");
+	});
+
 	const past = (id: string, over: Partial<DashboardSession> = {}) => worker(id, { status: "terminated", isTerminated: true, ...over });
 	const answerWith = (...found: HostedSession[]) => fixtures.getSession.mockImplementation(async (_config, id: string) => {
 		const session = found.find((item) => item.id === id);
@@ -1535,6 +1565,28 @@ describe("FleetTreeList", () => {
 		expect(lookUps()).toEqual(["Release"]);
 		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
 		expect(outline(view).map((row: string) => row.trim())).toEqual(expect.arrayContaining(["Tax", "Retries", "Reporting"]));
+		expect(workerRow(view, "Release")).toBeUndefined();
+	});
+
+	it("keeps a team that was focused after its manager had closed through a refresh, until that manager is deleted", async () => {
+		answerWith(past("Release", { parentSessionId: "orch" }));
+		const view = await renderTeam(teamSessions.filter(({ id }) => id !== "Release"), [orchestrator("orch")]);
+		const refresh = async () => {
+			await act(async () => list(view).props.refreshControl.props.onRefresh());
+			await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+		};
+		inspectRow(view, "Release");
+		act(() => button(view, "Focus team")!.props.onPress());
+		expect(outline(view)).toEqual(["orch", "  Release", "    Tax", "    Retries"]);
+
+		await refresh();
+		expect(lookUps()).toEqual(["Release", "Release"]);
+		expect(outline(view)).toEqual(["orch", "  Release", "    Tax", "    Retries"]);
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).not.toHaveLength(0);
+
+		answerWith();
+		await refresh();
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
 		expect(workerRow(view, "Release")).toBeUndefined();
 	});
 
@@ -1838,18 +1890,28 @@ describe("FleetTreeList", () => {
 		});
 	});
 
-	it("shows the time left on a goal only", () => {
+	it("gives a goal its own part between the buttons and Work, with a clock while it has time left", () => {
 		const timeboxDeadlineAt = "2026-12-27T12:18:00Z";
+		const goal = "Ship the login fix";
 		const view = render([
-			worker("Timed", { goal: "Ship the login fix", timeboxDeadlineAt }),
+			worker("Timed", { goal, timeboxDeadlineAt }),
+			worker("Untimed", { goal }),
+			worker("Ended", { goal, timeboxDeadlineAt, contractOutcome: "completed" }),
 			worker("Goalless", { timeboxDeadlineAt }),
 		], [], "open");
-		inspectRow(view, "Timed");
-		const lines = texts(view);
-		expect(lines[lines.indexOf("Goal: Ship the login fix") + 1]).toBe("18m left");
-		act(() => { fixtures.back.at(-1)!(); });
-		inspectRow(view, "Goalless");
-		expect(texts(view)).not.toContain("18m left");
+		const goalPart = (id: string) => {
+			inspectRow(view, id);
+			const details = view.root.findByProps({ testID: "fleet-session-details" });
+			const lines = details.findAllByType("Text" as never).map((node) => [node.props.children].flat().join(""));
+			const clocks = details.findAllByType("Feather" as never).filter((node) => node.props.name === "clock").length;
+			const headings = details.findAllByType("Text" as never).filter((node) => node.props.accessibilityRole === "header").map((node) => node.props.children);
+			act(() => { fixtures.back.at(-1)!(); });
+			return { lines: lines.includes("Goal") ? lines.slice(lines.indexOf("Goal"), lines.indexOf("Work")) : [], clocks, headings };
+		};
+		expect(goalPart("Timed")).toEqual({ lines: ["Goal", "18m left", goal], clocks: 1, headings: ["Timed", "Goal", "Work"] });
+		expect(goalPart("Untimed")).toEqual({ lines: ["Goal", goal], clocks: 0, headings: ["Untimed", "Goal", "Work"] });
+		expect(goalPart("Ended")).toEqual({ lines: ["Goal", goal], clocks: 0, headings: ["Ended", "Goal", "Work"] });
+		expect(goalPart("Goalless")).toEqual({ lines: [], clocks: 0, headings: ["Goalless", "Work"] });
 	});
 
 	it("searches the archive only once its own disclosure is opened", () => {

@@ -16,6 +16,8 @@ describe("resolveChromeIcon", () => {
 
 	it("keeps Lucide for a name with no system symbol", () => {
 		expect(resolveChromeIcon("git-pull-request")).toEqual({ lucide: "git-pull-request" });
+		// iOS's own "network" is a globe, so the team tree is drawn on both.
+		expect(resolveChromeIcon("network")).toEqual({ lucide: "network" });
 	});
 
 	it("does not mistake an inherited property for a registry name", () => {

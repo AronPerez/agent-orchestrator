@@ -33,8 +33,8 @@ export type FleetCanvasCard = {
 	starting?: boolean;
 	/** A manager, whose workers stand together beside the other teams. */
 	team?: boolean;
-	/** Leads two sessions or more, whether or not they are folded away. */
-	leadsSeveral?: boolean;
+	/** A manager of managers, drawn above their teams. */
+	leadsManagers?: boolean;
 };
 
 export type FleetCanvasHandle = {
@@ -187,7 +187,7 @@ export function FleetCanvas({
 				unread: card.unread,
 				starting: card.starting,
 				team: card.team,
-				leadsSeveral: card.leadsSeveral,
+				leadsManagers: card.leadsManagers,
 				below: card.counts ? COUNTS_GAP + (card.countLines ?? 1) * COUNT_LINE_HEIGHT : 0,
 			})),
 			{ pile: piles, openStacks, heldStacks, direction, positions, room: size.room },
@@ -259,6 +259,21 @@ export function FleetCanvas({
 		const off = offViewOf(key, { x: 0, y: 0 });
 		return off !== undefined && Math.abs(off.dx) < 1 && Math.abs(off.dy) < 1;
 	};
+	/** Tells whether a card, with the drawing moved by `at`, is whole on the map and clear of the controls in its corner. */
+	const wholeCardCheck = (surface: HTMLElement) => {
+		const current = zoomTransform(surface);
+		const bounds = surface.getBoundingClientRect();
+		const controls = controlsRef.current!.getBoundingClientRect();
+		return (box: FleetCanvasBox, at: Point) => {
+			const left = current.x + (at.x + box.x) * current.k;
+			const top = current.y + (at.y + box.y) * current.k;
+			const right = left + box.width * current.k;
+			const bottom = top + box.height * current.k;
+			const isCovered = left < controls.right - bounds.left && right > controls.left - bounds.left
+				&& top < controls.bottom - bounds.top && bottom > controls.top - bounds.top;
+			return !isCovered && left > -1 && top > -1 && right < size.width + 1 && bottom < size.height + 1;
+		};
+	};
 	/**
 	 * Where to draw a map once a card opened or closed. In each direction all of it shows if it fits, or else the cards
 	 * that did, with less free space if they need it. Cards that need more than the room fill it, so none is cut off
@@ -274,19 +289,9 @@ export function FleetCanvas({
 		const brought = layout.boxes.filter((box) => !drawn.has(box.key));
 		/** Of these places across, the first where most cards stay whole. */
 		const mostWhole = (places: readonly number[], y: number) => {
-			const bounds = surface.getBoundingClientRect();
-			const controls = controlsRef.current!.getBoundingClientRect();
-			const showsWholeAt = (x: number) => (box: FleetCanvasBox) => {
-				const left = current.x + (x + box.x) * current.k;
-				const top = current.y + (y + box.y) * current.k;
-				const right = left + box.width * current.k;
-				const bottom = top + box.height * current.k;
-				const isCovered = left < controls.right - bounds.left && right > controls.left - bounds.left
-					&& top < controls.bottom - bounds.top && bottom > controls.top - bounds.top;
-				return !isCovered && left > -1 && top > -1 && right < size.width + 1 && bottom < size.height + 1;
-			};
+			const showsWhole = wholeCardCheck(surface);
 			return places
-				.map((x) => ({ x, count: layout.boxes.filter(showsWholeAt(x)).length }))
+				.map((x) => ({ x, count: layout.boxes.filter((box) => showsWhole(box, { x, y })).length }))
 				.reduce((best, next) => next.count > best.count ? next : best).x;
 		};
 		// The room ends above the controls, so up and down only the top has free space to give.
@@ -474,8 +479,9 @@ export function FleetCanvas({
 		if (view.current === "fit") return fit();
 		const focused = hasFocus && focusedKey && cardsByKey.get(focusedKey)?.session ? focusedKey : undefined;
 		if (view.current === "free") {
-			// The person's own view stays, unless the card that got the keyboard back is cut in it.
-			if (closed && focused && !isInView(focused)) reveal(focused);
+			// The person's own view stays, unless the card that got the keyboard back is cut in it. Beside the controls it is not.
+			const box = closed && focused ? boxesByKey.get(focused) : undefined;
+			if (box && !wholeCardCheck(surfaceRef.current)(box, shift)) reveal(box.key);
 			return;
 		}
 		if (view.current === "aside") comeBack();

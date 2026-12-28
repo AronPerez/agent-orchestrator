@@ -54,6 +54,7 @@ const h = vi.hoisted(() => ({
 	offering: { ready: false, loaded: false, org: undefined as { id: string } | undefined, features: [] as string[], maxAttachmentBytes: undefined as number | undefined },
 	workspaces: [] as Array<Record<string, unknown>>,
 	remoteWorkspaces: [] as Array<Record<string, unknown>>,
+	remoteHostWorkspaceQuery: vi.fn(),
 	preparedSessionId: "",
 	swarmRoutes: false,
 	showTray: false,
@@ -155,6 +156,10 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: () => ({ data: h.workspaces }),
 	useCloudProjectsQuery: () => ({ data: [], isPending: false }),
 	useRemoteWorkspaces: () => ({ data: h.remoteWorkspaces }),
+	useRemoteHostWorkspacesQuery: (_hostId: string, options: { enabled?: boolean }) => {
+		h.remoteHostWorkspaceQuery(options);
+		return { data: h.remoteWorkspaces };
+	},
 	workspaceQueryKeyForHost: () => ["workspaces"],
 }));
 
@@ -261,6 +266,7 @@ beforeEach(() => {
 	h.offering = { ready: false, loaded: false, org: undefined, features: [], maxAttachmentBytes: undefined };
 	h.workspaces = [{ id: "proj-1", name: "Project", kind: "project", sessions: [] }];
 	h.remoteWorkspaces = [];
+	h.remoteHostWorkspaceQuery.mockReset();
 	h.preparedSessionId = "";
 	h.swarmRoutes = false;
 	h.showTray = false;
@@ -412,6 +418,13 @@ describe("NewChatPage", () => {
 		act(() => { if (change === "leave") page.unmount(); else page.showProject("proj-2"); });
 		await act(async () => { await sent; });
 		expect(h.launch).not.toHaveBeenCalled();
+	});
+
+	it("loads remote workspace metadata on a direct host visit", () => {
+		h.remoteWorkspaces = [{ id: "proj-1", name: "Project", kind: "project", path: "C:\\work\\repo", sessions: [] }];
+		renderPage("studio");
+		expect(h.remoteHostWorkspaceQuery).toHaveBeenCalledWith({ enabled: true, subscribed: true });
+		expect(h.workspace?.filePathsCaseInsensitive).toBe(true);
 	});
 
 	it("uses a commands hint for Cloud tasks and leaves the local skills hint unchanged", () => {

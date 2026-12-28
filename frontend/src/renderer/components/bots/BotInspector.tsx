@@ -1,12 +1,15 @@
 import { type ComponentProps, type CSSProperties, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { agentAccountProviderFor } from "../../hooks/useAgentAccounts";
 import { useBrowserView } from "../../hooks/useBrowserView";
+import { CLOUD_ACCOUNT_SWITCH_HARNESSES } from "../../hooks/useCloudAgentAccounts";
 import { useCloudCp } from "../../hooks/useCloudCp";
 import { useHostConnection } from "../../hooks/useHostConnection";
 import { workspaceQueryKey } from "../../hooks/useWorkspaceQuery";
 import { sessionPreviewUnavailable } from "../../lib/artifact-preview";
 import { nextArtifactRequestKey } from "../../lib/artifact-requests";
+import { heldForNarrowChat, releaseHeldView } from "../../lib/held-agent-view";
 import { LOCAL_HOST, sessionUiKey } from "../../lib/hosts";
 import { scrollParent } from "../../lib/scroll-parent";
 import { type SideChatTabs, useSideChatsAvailable, useSideChatTab } from "../../lib/side-chats";
@@ -190,7 +193,9 @@ export function useBotInspector({ bot, home, hostId, panelOpen, onPanelOpenChang
 	}, [openFullscreenArtifact, openView, uiKey]);
 
 	// A card with only the bot's name says nothing: it shows once there is something to list.
-	const cardHasRows = botSessions.length > 0 || Boolean(subagents?.length) || Boolean(botRoutines?.length)
+	const accountRow = Boolean(home && !home.isTerminated
+		&& (home.cloud ? CLOUD_ACCOUNT_SWITCH_HARNESSES.includes(home.provider) : agentAccountProviderFor(home.provider)));
+	const cardHasRows = botSessions.length > 0 || Boolean(subagents?.length) || Boolean(botRoutines?.length) || accountRow
 		|| Boolean(home && (sessionDeliverables(home).length > 0 || home.artifactFiles?.length));
 	const quickDetailsWanted = enabled && quickDetailsOpen && !setupActive && cardHasRows;
 	const quickDetailsShown = quickDetailsWanted && !panelOpen;
@@ -286,7 +291,8 @@ export function useBotInspector({ bot, home, hostId, panelOpen, onPanelOpenChang
 /**
  * The inspector on the bot's home session. Its Browser is that session's own
  * view, the one its session page shows, so what the bot opens with
- * `ao preview` is there; a new preview opens the tab, as on the session page.
+ * `ao preview` is there; a new preview opens the tab, or waits in the closed
+ * panel in a narrow window, as on the session page.
  */
 function BotInspectorRail({ home, hostId, panelOpen, settledClosed, summaryTab, sideChatTabs, sideChatView, subagentsView, artifactRequest, onArtifactRequestConsumed, onOpenArtifact, onOpenView, onBrowserLink, prSessions, sessionTabs, subagentTabs }: {
 	home: WorkspaceSession;
@@ -342,8 +348,15 @@ function BotInspectorRail({ home, hostId, panelOpen, settledClosed, summaryTab, 
 		const was = previewBaseline.current;
 		previewBaseline.current = { key: uiKey, preview: previewKey };
 		if (was.key !== uiKey || was.preview === previewKey) return;
-		if (previewKey && !previewUnavailable) onOpenView("browser");
+		if (previewKey && !previewUnavailable && !heldForNarrowChat(uiKey, "browser")) onOpenView("browser");
 	}, [onOpenView, previewKey, previewUnavailable, uiKey]);
+	// Cleared before the panel showed it, as on the session page: until the view
+	// is found (a return to the page), what its browser holds is not known.
+	const previewWaiting = useUiStore((state) => state.inspectorSessions[uiKey]?.agentViewsWaiting?.views.includes("browser") === true);
+	const browserEmpty = browserView.viewId !== "" && !browserView.navState.url.trim() && (!previewUrl || previewUnavailable);
+	useEffect(() => {
+		if (previewWaiting && browserEmpty) releaseHeldView(uiKey, "browser");
+	}, [browserEmpty, previewWaiting, uiKey]);
 	return (
 		<SessionInspector
 			orchestrator
