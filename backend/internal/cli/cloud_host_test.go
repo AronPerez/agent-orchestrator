@@ -1247,7 +1247,8 @@ func TestSwitchBetweenLocalAndCloudTargets(t *testing.T) {
 	if ExitCode(err) != 1 || !strings.Contains(err.Error(), "not available on Orchestrator Cloud") || json.Unmarshal([]byte(out), &result) != nil || result.Agent != "codex" || result.Outcome != "failed" {
 		t.Fatalf("cloud switch: %s %v", out, err)
 	}
-	if _, _, err := executeCLIRoot(t, fakeClockDeps(), "account", "switch", "demo-1", "work", "--host", "cloud", "--wait"); ExitCode(err) != 2 || !strings.Contains(err.Error(), "--host") {
+	// The fork accepts --host globally for saved hosts; Cloud account switching is still refused.
+	if _, _, err := executeCLIRoot(t, fakeClockDeps(), "account", "switch", "demo-1", "work", "--host", "cloud", "--wait"); ExitCode(err) != 1 || !strings.Contains(err.Error(), "not available on Orchestrator Cloud yet (PUT agents/accounts/sessions/demo-1)") {
 		t.Fatalf("cloud account switch: %v", err)
 	}
 	local()
