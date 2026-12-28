@@ -726,12 +726,18 @@ describe("NewChatPage", () => {
 		h.launch.mockResolvedValue("sess-1");
 		renderPage();
 		expect(h.workspace?.holdAttachments).toBe(true);
-		const files = [{ mimeType: "image/png", data: "iVBORw==", name: "shot.png" }];
+		const files = [
+			{ mimeType: "image/png", data: "iVBORw==", name: "shot.png" },
+			{ mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", data: "UEsDBA==", name: "brief.docx" },
+			{ mimeType: "text/plain", data: "aGk=" },
+		];
 
 		await act(async () => { await h.workspace?.onSend?.("What is this?", files, "cid-1"); });
 
 		expect(h.launch).toHaveBeenCalledWith("What is this?", expect.objectContaining({ clientRequestId: "cid-1", attachments: files }));
 		expect(originalAttachmentName(".ao/attachments/attachment-1.png", "sess-1")).toBe("shot.png");
+		expect(originalAttachmentName(".ao/attachments/attachment-2.docx", "sess-1")).toBe("brief.docx");
+		expect(originalAttachmentName(".ao/attachments/attachment-3.txt", "sess-1")).toBeUndefined();
 		expect(originalAttachmentName(".ao/attachments/attachment-1.png", "sess-2")).toBeUndefined();
 	});
 

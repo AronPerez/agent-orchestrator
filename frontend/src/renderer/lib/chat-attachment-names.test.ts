@@ -31,6 +31,18 @@ describe("chat attachment names", () => {
 		expect(originalAttachmentName(".ao/attachments/attachment-a.csv", "shop-1")).toBe("before.csv");
 	});
 
+	it("finds a new task's file whatever extension the service gave it", () => {
+		rememberAttachmentName(".ao/attachments/attachment-1.vnd.openxmlformats-officedocument.wordprocessingml.document", "brief.docx", "shop-1");
+		rememberAttachmentName(".ao/attachments/attachment-2.octet-stream", "sizes.parquet", "shop-1");
+		const read = (file: string) => originalAttachmentName(`.ao/attachments/${file}`, "shop-1");
+
+		expect(["attachment-1.docx", "attachment-2.bin", "attachment-12.docx", "attachment-3.bin"].map(read)).toEqual(["brief.docx", "sizes.parquet", undefined, undefined]);
+
+		// The next task on the same page sends a file without a name.
+		rememberAttachmentName(".ao/attachments/attachment-1.png", undefined, "shop-1");
+		expect(read("attachment-1.png")).toBeUndefined();
+	});
+
 	it("reads changes to storage, and ignores anything that isn't a name", () => {
 		window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ a: "a.pdf", b: { name: "b.pdf" }, c: 3 }));
 		expect(readAttachmentNames()).toEqual({ a: "a.pdf" });
