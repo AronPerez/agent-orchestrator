@@ -314,8 +314,8 @@ for (const grouping of ["map", "status list"] as const) {
 		const menu = page.getByRole("menu", { name: "Fleet options" });
 		const choose = async (submenu: RegExp, choice: RegExp) => {
 			await page.keyboard.press("Shift+F10");
-			await menu.getByRole("menuitem", { name: submenu }).click();
-			await page.getByRole("menuitemradio", { name: choice }).click();
+			await menu.getByRole("menuitem", { name: submenu }).press("ArrowRight");
+			await page.getByRole("menuitemradio", { name: choice }).press("Enter");
 			await expect(page.getByRole("menu")).toHaveCount(0);
 		};
 		const worker = grouping === "map"
