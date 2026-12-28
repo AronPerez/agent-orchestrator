@@ -1647,8 +1647,10 @@ test("Change manager works from Team list, tells two managers with one name apar
 
 	// In My layout the person has placed the cards: only the line goes to the new manager.
 	await groupAs(page.getByRole("region", { name: "Session fleet" }), "By manager");
-	await page.keyboard.press("Escape");
+	// Closed only once the map is drawn beside the details, or its zoom depends on which comes first.
 	await expect(card("Check payment retries")).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(panel).toHaveCount(0);
 	await card("Check payment retries").focus();
 	await page.keyboard.press("Shift+ArrowDown");
 	const places = () => tree.getByRole("treeitem").evaluateAll((items) =>
