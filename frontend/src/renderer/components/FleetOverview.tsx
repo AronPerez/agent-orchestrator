@@ -1574,7 +1574,7 @@ export function FleetOverview({
 		mapRef.current?.removeAttribute("inert");
 		// A session the status list leaves out has no entry to return to.
 		if (listed && !hasEntry(selectedKey)) listRef.current?.focusTabStop();
-		else drawnView()?.focusCard(selectedKey);
+		else drawnView()?.focusCard(selectedKey, true);
 	};
 	/** Escape undoes one thing at a time, back to the whole map. Menus, the search field and a carried card take it first. */
 	const stepBack = (event: KeyboardEvent<HTMLElement>) => {
