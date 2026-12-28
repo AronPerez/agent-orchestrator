@@ -143,6 +143,7 @@ export function FleetCanvas({
 	const [hoveredKey, setHoveredKey] = useState<string>();
 	const [hasFocus, setHasFocus] = useState(false);
 	const surfaceRef = useRef<HTMLDivElement>(null);
+	const controlsRef = useRef<HTMLDivElement>(null);
 	const behaviorRef = useRef<ZoomBehavior<HTMLDivElement, unknown>>(undefined);
 	const cardRefs = useRef(new Map<string, HTMLElement>());
 	const fittedView = useRef<string>(undefined);
@@ -246,7 +247,8 @@ export function FleetCanvas({
 	/**
 	 * Where to draw a map once a card opened or closed. In each direction all of it shows if it fits, or else the cards
 	 * that did, with less free space if they need it. Cards that need more than the room fill it, so none is cut off
-	 * beside an empty side. The card itself always shows, and so do the cards it brought as far as the others leave room.
+	 * beside an empty side; across, they stand where most cards stay whole. The card itself always shows, and so do the
+	 * cards it brought as far as the others leave room.
 	 */
 	const keepInView = (from: Point, toggled: FleetCanvasBox, { inView, drawn }: { inView: ReadonlySet<string>; drawn: ReadonlySet<string> }): Point => {
 		const surface = surfaceRef.current;
@@ -255,8 +257,25 @@ export function FleetCanvas({
 		const whole = { x: 0, y: 0, ...layout.origin, width: layout.width, height: layout.height };
 		const kept = layout.boxes.filter((box) => inView.has(box.key));
 		const brought = layout.boxes.filter((box) => !drawn.has(box.key));
+		/** Of these places across, the first where most cards stay whole. */
+		const mostWhole = (places: readonly number[], y: number) => {
+			const bounds = surface.getBoundingClientRect();
+			const controls = controlsRef.current!.getBoundingClientRect();
+			const showsWholeAt = (x: number) => (box: FleetCanvasBox) => {
+				const left = current.x + (x + box.x) * current.k;
+				const top = current.y + (y + box.y) * current.k;
+				const right = left + box.width * current.k;
+				const bottom = top + box.height * current.k;
+				const isCovered = left < controls.right - bounds.left && right > controls.left - bounds.left
+					&& top < controls.bottom - bounds.top && bottom > controls.top - bounds.top;
+				return !isCovered && left > -1 && top > -1 && right < size.width + 1 && bottom < size.height + 1;
+			};
+			return places
+				.map((x) => ({ x, count: layout.boxes.filter(showsWholeAt(x)).length }))
+				.reduce((best, next) => next.count > best.count ? next : best).x;
+		};
 		// The room ends above the controls, so up and down only the top has free space to give.
-		const along = (axis: "x" | "y", side: "width" | "height", room: number, freeSides: number) => {
+		const along = (axis: "x" | "y", side: "width" | "height", room: number, freeSides: number, choose?: (places: readonly number[]) => number) => {
 			const drawnAt = (edge: number) => current[axis] + (from[axis] + edge) * current.k;
 			const spanOf = (areas: readonly Pick<FleetCanvasBox, "x" | "y" | "width" | "height">[]) => ({
 				start: drawnAt(Math.min(...areas.map((area) => area[axis]))),
@@ -264,17 +283,20 @@ export function FleetCanvas({
 			});
 			const place = ({ start, end }: { start: number; end: number }) => {
 				const spare = room - (end - start);
-				// Across, both sides share what is missing, so each card loses little.
-				if (spare < 0 && axis === "x") return { free: 0, limit: room, moved: spare / 2 - start };
 				const free = spare < 0 ? margin[axis] : Math.min(margin[axis], spare / freeSides);
 				const limit = room - (freeSides - 1) * free;
 				return { free, limit, moved: spare < 0 ? -shiftIntoView(free, limit, start, end) : shiftIntoView(start, end, free, limit) };
 			};
 			const showsWhole = whole[side] * current.k <= room;
-			const { free, limit, moved } = place(spanOf(showsWhole ? [whole] : kept.length ? kept : [toggled]));
+			const needed = spanOf(showsWhole ? [whole] : kept.length ? kept : [toggled]);
 			const card = spanOf([toggled]);
-			const settled = moved + shiftIntoView(card.start + moved, card.end + moved, free, limit);
 			const at = (by: number) => from[axis] + by / current.k;
+			const settle = (moved: number, free: number, limit: number) => moved + shiftIntoView(card.start + moved, card.end + moved, free, limit);
+			const missing = needed.end - needed.start - room;
+			// Both sides share what is missing, or else one side loses all of it.
+			if (choose && missing > 0) return choose([missing / 2, 0, missing].map((cut) => at(settle(-cut - needed.start, 0, room))));
+			const { free, limit, moved } = place(needed);
+			const settled = settle(moved, free, limit);
 			if (showsWhole || !brought.length) return at(settled);
 			const added = spanOf(brought);
 			if (Math.abs(shiftIntoView(added.start + settled, added.end + settled, 0, room)) < 1) return at(settled);
@@ -286,7 +308,8 @@ export function FleetCanvas({
 			const toAdded = shiftIntoView(added.start + settled, added.end + settled, free, limit);
 			return at(settled + Math.min(roomAfter, Math.max(roomBefore, toAdded)));
 		};
-		return { x: along("x", "width", size.width, 2), y: along("y", "height", size.height - CONTROLS_CLEARANCE, 1) };
+		const y = along("y", "height", size.height - CONTROLS_CLEARANCE, 1);
+		return { x: along("x", "width", size.width, 2, (places) => mostWhole(places, y)), y };
 	};
 	const reveal = (key: string) => {
 		const off = offViewOf(key);
@@ -768,6 +791,7 @@ export function FleetCanvas({
 				className="absolute bottom-3 left-3 flex cursor-default items-center gap-0.5 rounded-md border border-border bg-overlay p-0.5"
 				// The controls are not the map: a right-click here opens no map menu.
 				onContextMenu={(event) => event.stopPropagation()}
+				ref={controlsRef}
 			>
 				<Button aria-label={t("fleet.zoomOut")} onClick={() => zoomBy(1 / ZOOM_STEP)} size="icon-sm" variant="quiet"><Minus /></Button>
 				<span className="w-10 text-center text-xs tabular-nums text-muted-foreground">{Math.round(transform.k * 100)}%</span>
