@@ -5164,6 +5164,65 @@ describe("ChatWorkspace timeline", () => {
 		expect(showsAbove("Which repo first?", "Starting with web.")).toBe(true);
 	});
 
+	it("keeps the agent's turn whole when it asks before its subagent's first step", async () => {
+		const at = "2026-08-11T10:01:30Z";
+		render(<ChatWorkspace
+			snapshot={askedInTurn({ state: "running", extraTurns: [{ id: "child", state: "running", requestedAt: at, startedAt: at }] })}
+			onResolveInput={vi.fn()}
+		/>);
+		await waitFor(() => expect(screen.getByText("Starting with web.")).toBeVisible());
+		expect(showsAbove("Which repo first?", "Starting with web.")).toBe(true);
+		expect(screen.queryByText(/^Worked for/)).toBeNull();
+	});
+
+	/** The turn that asked ends, and the user's next message starts one, in the second of the question. */
+	const nextTurnAtOnce = (promptSequence: number, items: ConversationItem[] = []) => {
+		const at = "2026-08-11T10:02:00Z";
+		const said = (id: string, sequence: number, role: "user" | "assistant", text: string): ConversationItem => ({
+			kind: "message", id, turnId: "next", sequence, revision: 0, role, origin: role === "user" ? "human" : "provider", text, streaming: false, createdAt: at,
+		});
+		const snapshot = askedInTurn({
+			lastWord: true, turn: { completedAt: at },
+			extraTurns: [{ id: "next", state: "completed", requestedAt: at, startedAt: at, completedAt: "2026-08-11T10:06:00Z" }],
+			extraItems: [said("next-prompt", promptSequence, "user", "Second task"), said("next-reply", 9, "assistant", "Second task is done."), {
+				kind: "activity", id: "next-step", turnId: "next", sequence: 8, revision: 0, activityKind: "command", status: "completed", summary: "run next", createdAt: at,
+			}, ...items],
+		});
+		return { ...snapshot, items: snapshot.items.filter((item) => item.id !== "edit") };
+	};
+
+	it.each([["sent after the question", 7], ["already waiting in the queue", 2.5]] as const)(
+		"shows an ask_user question above the next message when both turns share its second (%s)", async (_name, promptSequence) => {
+			render(<ChatWorkspace snapshot={nextTurnAtOnce(promptSequence)} onResolveInput={vi.fn()} />);
+			await waitFor(() => expect(screen.getByText("Second task is done.")).toBeVisible());
+			expect(showsAbove("Both repos need the change.", "Which repo first?")).toBe(true);
+			expect(showsAbove("Which repo first?", "Second task")).toBe(true);
+			const worked = screen.getAllByRole("button", { name: /Worked for/ }).at(-1)!;
+			expect(worked).toHaveTextContent("Worked for 4m");
+			expect(screen.getByText("Second task").compareDocumentPosition(worked) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		},
+	);
+
+	it("files an ask_user question under the next turn once that turn's agent wrote before it in the same second", async () => {
+		render(<ChatWorkspace
+			snapshot={nextTurnAtOnce(2.5, [{
+				kind: "message", id: "next-start", turnId: "next", sequence: 3.5, revision: 0, role: "assistant", origin: "provider",
+				text: "On to the second task.", streaming: false, createdAt: "2026-08-11T10:02:00Z",
+			}])}
+			onResolveInput={vi.fn()}
+		/>);
+		await waitFor(() => expect(screen.getByText("Second task is done.")).toBeVisible());
+		expect(showsAbove("Second task", "Which repo first?")).toBe(true);
+		expect(showsAbove("Which repo first?", "Second task is done.")).toBe(true);
+	});
+
+	it("files an ask_user question under a turn that began above the loaded history", async () => {
+		const snapshot = askedInTurn({ turn: { anchorSequence: 1 } });
+		render(<ChatWorkspace snapshot={{ ...snapshot, items: snapshot.items.filter((item) => item.sequence >= 4) }} onResolveInput={vi.fn()} />);
+		await waitFor(() => expect(screen.getByText("Starting with web.")).toBeVisible());
+		expect(showsAbove("Which repo first?", "Starting with web.")).toBe(true);
+	});
+
 	it.each([false, true])("does not repeat a docked question in tool activity (other tools: %s)", async (withOtherTool) => {
 		const snapshot = withUserInput("pending");
 		snapshot.items = snapshot.items.filter((item) => item.kind === "activity" && item.activityKind === "user_input");

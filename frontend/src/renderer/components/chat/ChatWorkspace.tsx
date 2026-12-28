@@ -10578,27 +10578,43 @@ const isTurnlessQuestion = (item: ConversationItem | undefined): boolean =>
 	item?.kind === "activity" && item.activityKind === "user_input" && !item.turnId && outlivesTurn(item);
 
 /**
- * The turn each ask_user question with no turn of its own was asked in: the one that
- * last started before it and had not ended. The daemon files these questions under no
- * turn, since they stay open after it. A subagent's own turn runs beside the one that asked.
+ * The turn each ask_user question with no turn of its own was asked in: one that ran at
+ * that time and began before the question in the chat's order. The daemon files these
+ * questions under no turn, since they stay open after it.
+ *
+ * Times are whole seconds, so the turn that ended and the next one can both match. The
+ * later one whose agent had already written asked it; with neither, the one that ended.
+ * A subagent's own turn runs beside the one that asked, and may have no step yet.
  */
 function askingTurns({ items, turns }: ConversationSnapshot, notDrawn?: ReadonlySet<string>): ReadonlyMap<ConversationItem, string> {
 	const questions = items.filter(isTurnlessQuestion);
 	const askedIn = new Map<ConversationItem, string>();
 	if (questions.length === 0) return askedIn;
-	const childTurns = new Set(items.flatMap((item) => (item.turnId && isChildTurnStep(item) ? [item.turnId] : [])));
+	const childTurns = new Set<string>();
+	const firstRow = new Map<string, number>();
+	const firstWritten = new Map<string, number>();
+	for (const item of items) {
+		const turnId = carriedInto.get(item) ?? item.turnId;
+		if (turnId === undefined) continue;
+		if (isChildTurnStep(item)) childTurns.add(turnId);
+		if (!firstRow.has(turnId)) firstRow.set(turnId, item.sequence);
+		if (!isHumanRun(item) && !firstWritten.has(turnId)) firstWritten.set(turnId, item.sequence);
+	}
 	const ran = turns
 		.filter((turn) => !childTurns.has(turn.id) && !notDrawn?.has(turn.id))
 		.map((turn) => ({
 			id: turn.id,
 			startedAt: Date.parse(turn.startedAt ?? ""),
 			endedAt: turn.state === "running" ? Infinity : Date.parse(turn.completedAt ?? ""),
+			from: turn.anchorSequence ?? firstRow.get(turn.id) ?? Infinity,
+			wroteFrom: firstWritten.get(turn.id) ?? Infinity,
 		}))
 		.filter(({ startedAt }) => Number.isFinite(startedAt))
 		.sort((a, b) => a.startedAt - b.startedAt);
 	for (const question of questions) {
 		const at = Date.parse(question.createdAt);
-		const turn = ran.findLast(({ startedAt, endedAt }) => startedAt <= at && at <= endedAt);
+		const matches = ran.filter(({ startedAt, endedAt, from }) => startedAt <= at && at <= endedAt && from < question.sequence);
+		const turn = matches.findLast(({ wroteFrom }) => wroteFrom < question.sequence) ?? matches[0];
 		if (turn) askedIn.set(question, turn.id);
 	}
 	return askedIn;
