@@ -1205,10 +1205,11 @@ export function FleetOverview({
 	 * (an empty project) still says so.
 	 */
 	const showsCounts = (row: FleetOverviewRow) => !hasChildren(row) || collapsed.has(row.key);
-	/** An open session row keeps its own pull requests; folded, it speaks for its workers too. */
+	/** An open session row keeps its own pull requests; folded, it speaks for its workers too. Failing checks its status names are not said again. */
 	const scmRollupFor = (row: FleetOverviewRow): ScmRollup => {
-		if (showsCounts(row)) return scmRollups.get(row.key) ?? emptyScmRollup();
-		return row.kind === "session" ? ownScmRollup(row.node.session) : emptyScmRollup();
+		const rollup = showsCounts(row) ? scmRollups.get(row.key) : row.kind === "session" ? ownScmRollup(row.node.session) : undefined;
+		if (!rollup) return emptyScmRollup();
+		return row.kind === "session" && namesFailingChecks(row.node.session) ? { ...rollup, checksFailing: false } : rollup;
 	};
 	const scmRollupText = (row: FleetOverviewRow) => {
 		const rollup = scmRollupFor(row);
