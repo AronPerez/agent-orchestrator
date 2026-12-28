@@ -289,8 +289,9 @@ func (s *Store) SwarmTurns(ctx context.Context, turnIDs []string) (map[string]do
 }
 
 // SwarmOpenRequests returns each pending approval or question that no turn
-// holds, with the turn that last started before it was asked, or "". The times
-// are compared here, as stored they are text.
+// holds, with the turn that last started before it was asked, or "". A message
+// another turn took along has a start too, but that turn is the one that asked.
+// The times are compared here, as stored they are text.
 func (s *Store) SwarmOpenRequests(ctx context.Context, conversationID string) ([]domain.OpenRequest, error) {
 	asked, err := s.qr.SelectSwarmOpenRequests(ctx, conversationID)
 	if err != nil {
@@ -303,6 +304,7 @@ func (s *Store) SwarmOpenRequests(ctx context.Context, conversationID string) ([
 	if err != nil {
 		return nil, errors.Errorf("read when the turns of %s started: %w", conversationID, err)
 	}
+	turns = slices.DeleteFunc(turns, func(turn gen.SelectSwarmTurnStartsRow) bool { return turn.PromotedToTurnID.Valid })
 	open := make([]domain.OpenRequest, len(asked))
 	for i, request := range asked {
 		open[i].RequestID = request.RequestID

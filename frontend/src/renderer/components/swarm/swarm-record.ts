@@ -163,7 +163,8 @@ function fromTurn(page: ConversationPage, turnId: string | undefined, goalTurnId
  * The turn a question was asked in. AO's own ask tool files its question under
  * no turn: it belongs to the turn that last started before it. Times are whole
  * seconds here, and a turn of the same second asked it: the tool holds its turn
- * for 50 to 100 s unless answered, so no other turn starts in the second it asks.
+ * for 50 to 100 s unless answered. Only a Stop, or a stuck worker's report that
+ * interrupts the chat, could let another turn start in the second it asks.
  */
 function askedInTurn(page: ConversationPage, activity: ConversationActivityRow): string | undefined {
 	if (activity.turnId) return activity.turnId;

@@ -884,14 +884,15 @@ func (q *Queries) SelectSwarmTurnFacts(ctx context.Context, arg SelectSwarmTurnF
 }
 
 const selectSwarmTurnStarts = `-- name: SelectSwarmTurnStarts :many
-SELECT id, started_at, rolled_back_at FROM conversation_turns
+SELECT id, started_at, rolled_back_at, promoted_to_turn_id FROM conversation_turns
 WHERE conversation_id = ?1 AND started_at IS NOT NULL
 `
 
 type SelectSwarmTurnStartsRow struct {
-	ID           string
-	StartedAt    sql.NullTime
-	RolledBackAt sql.NullTime
+	ID               string
+	StartedAt        sql.NullTime
+	RolledBackAt     sql.NullTime
+	PromotedToTurnID sql.NullString
 }
 
 func (q *Queries) SelectSwarmTurnStarts(ctx context.Context, conversationID string) ([]SelectSwarmTurnStartsRow, error) {
@@ -903,7 +904,12 @@ func (q *Queries) SelectSwarmTurnStarts(ctx context.Context, conversationID stri
 	items := []SelectSwarmTurnStartsRow{}
 	for rows.Next() {
 		var i SelectSwarmTurnStartsRow
-		if err := rows.Scan(&i.ID, &i.StartedAt, &i.RolledBackAt); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.StartedAt,
+			&i.RolledBackAt,
+			&i.PromotedToTurnID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

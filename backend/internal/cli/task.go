@@ -1078,6 +1078,7 @@ type taskMessage struct {
 type taskBatchedDelivery struct {
 	TurnID              string `json:"turnId"`
 	DeliveredWithTurnID string `json:"deliveredWithTurnId"`
+	SteerActivityID     string `json:"steerActivityId"`
 }
 
 // taskConversation is the part of GET /sessions/{id}/conversation a task
@@ -1228,16 +1229,19 @@ func (conv *taskConversation) findTurn(turnID string) int {
 }
 
 // takenBy resolves a queued message's turn to the one that took it: a batched
-// delivery, or "send now" into a running turn. The latter leaves only a steer
-// note on that turn, returned with it.
+// delivery, or "send now" into a running turn. A turn that was already running
+// has a steer note for it, returned with it.
 func (conv *taskConversation) takenBy(turnID string) (string, taskActivity) {
-	target := turnID
+	target, steer := turnID, ""
 	for _, batched := range conv.BatchedDeliveries {
 		if batched.TurnID == target && batched.DeliveredWithTurnID != "" {
-			target = batched.DeliveredWithTurnID
+			target, steer = batched.DeliveredWithTurnID, batched.SteerActivityID
 		}
 	}
 	for _, act := range conv.Activities {
+		if steer != "" && act.ID == steer {
+			return target, act
+		}
 		// A direct steer's note names no turn, which must not match "no turn".
 		if target != "" && detailString(act.Detail, "event") == "steer" && detailString(act.Detail, "sourceTurnId") == target {
 			return act.TurnID, act
@@ -1247,11 +1251,11 @@ func (conv *taskConversation) takenBy(turnID string) (string, taskActivity) {
 }
 
 // askedBeforeTaking reports a request that was already open when a running turn
-// took in the goal of turnID, sent now: it is an earlier goal's.
+// took in the goal of turnID: it is an earlier goal's.
 func (conv *taskConversation) askedBeforeTaking(turnID, request string) bool {
-	_, sentNow := conv.takenBy(turnID)
+	_, steer := conv.takenBy(turnID)
 	return slices.ContainsFunc(conv.Activities, func(act taskActivity) bool {
-		return act.RequestID == request && act.Sequence < sentNow.Sequence
+		return act.RequestID == request && act.Sequence < steer.Sequence
 	})
 }
 

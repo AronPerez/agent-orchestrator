@@ -630,14 +630,32 @@ func TestTaskNeedsInputWhileItsOwnQuestionIsOpenAndWorkStillRuns(t *testing.T) {
 		Summary: "steer", Detail: []byte(`{"event":"steer","sourceTurnId":"sent-now"}`),
 	}, tick()))
 	settled("sent-now", domain.TurnStateCompleted)
-	sentNow := string(boss.ID) + ":sent-now"
-	wantAsk("the turn asked before it took in another goal", string(boss.ID)+":taker", boss)
-	want("the goal it took in", sentNow, taskStatusRunning)
+	// So does one that waited in the queue until another agent's steer took it along.
+	queueTaskMessage(t, store, boss, bossConv, domain.ConversationMessage{
+		ID: "message-taken-along", Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: "taken-along",
+	}, "taken-along", "", tick())
+	_, err := store.ClaimQueuedBatch(ctx, bossConv.ID, false, 0, tick())
+	must(err)
+	must(store.UpsertActivity(ctx, bossConv.ID, "provider-taker", domain.ConversationActivity{
+		ID: "steer-batch", ProviderItemID: "steer-batch", Kind: domain.ActivityKindSystem, Status: domain.ActivityStatusCompleted,
+		Summary: "steer", Detail: []byte(`{"event":"steer"}`),
+	}, tick()))
+	must(store.MarkQueuedBatchStarted(ctx, bossConv.ID, []string{"taken-along"}, tick()))
+	must(store.CompleteQueuedBatch(ctx, bossConv.ID, []string{"taken-along"}, "provider-taker", "steer-batch", tick()))
+	takenIn := []string{string(boss.ID) + ":sent-now", string(boss.ID) + ":taken-along"}
+	wantAsk("the turn asked before it took in other goals", string(boss.ID)+":taker", boss)
+	for _, taken := range takenIn {
+		want("a goal it took in", taken, taskStatusRunning)
+	}
 	ask(bossConv, "ao-ask-after")
-	wantAsk("the turn asks again", sentNow, boss)
+	for _, taken := range takenIn {
+		wantAsk("the turn asks again", taken, boss)
+	}
 	answer(bossConv, "ao-ask-after")
 	settled("taker", domain.TurnStateCompleted)
-	want("the turn ended with the earlier question open", sentNow, taskStatusDone)
+	for _, taken := range takenIn {
+		want("the turn ended with the earlier question open", taken, taskStatusDone)
+	}
 	answer(bossConv, "ao-ask-before")
 
 	// A failure stands, whatever the finished worker left open.

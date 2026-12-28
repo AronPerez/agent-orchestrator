@@ -126,7 +126,7 @@ WHERE conversation_id = sqlc.arg(conversation_id) AND turn_id IS NULL
 ORDER BY sequence;
 
 -- name: SelectSwarmTurnStarts :many
-SELECT id, started_at, rolled_back_at FROM conversation_turns
+SELECT id, started_at, rolled_back_at, promoted_to_turn_id FROM conversation_turns
 WHERE conversation_id = sqlc.arg(conversation_id) AND started_at IS NOT NULL;
 
 -- name: MarkSwarmTurnsStopped :many
