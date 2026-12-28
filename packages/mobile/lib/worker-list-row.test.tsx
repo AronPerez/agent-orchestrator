@@ -349,6 +349,12 @@ describe("WorkerListRow", () => {
 			renderer.update(<WorkerListRow session={session} projectName="Agent Orchestrator" counts={fewer} isRenaming={false} nowBucket={1} {...handlers} />);
 		});
 		expect(text(fewer)).toBeTruthy();
+
+		act(() => {
+			renderer.update(<WorkerListRow session={session} projectName="Agent Orchestrator" spokenProjectName="Agent Orchestrator · ao-8" counts={fewer} isRenaming={false} nowBucket={1} {...handlers} />);
+		});
+		expect(text("Agent Orchestrator")).toBeTruthy();
+		expect(renderer.root.findByType("RowInteraction" as never).props.accessibilityLabel).toContain(`Agent Orchestrator · ao-8 · ${fewer}`);
 		act(() => renderer.unmount());
 	});
 

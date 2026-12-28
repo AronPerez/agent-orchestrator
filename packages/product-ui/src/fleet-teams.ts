@@ -65,7 +65,7 @@ export function followFleetReports<Session extends FleetReportingSession>(
 	});
 }
 
-/** Who gets the reports of a card's workers, when that is one session and not the card itself. */
+/** Who gets the reports of a card's workers, when that is one session on the card's computer and not the card itself. */
 export function fleetReportsGoTo<Session extends FleetTreeSession & FleetReportLine>(
 	{ machineId, session, children }: FleetSessionNode<Session>,
 ): FleetSessionAddress | undefined {
@@ -76,6 +76,6 @@ export function fleetReportsGoTo<Session extends FleetTreeSession & FleetReportL
 		return [JSON.stringify([receiver.machineId, receiver.sessionId]), receiver];
 	}));
 	const [receiver] = receivers.values();
-	const isCard = receiver?.machineId === machineId && receiver.sessionId === session.id;
-	return receivers.size === 1 && !isCard ? receiver : undefined;
+	const isNeighbor = receiver?.machineId === machineId && receiver.sessionId !== session.id;
+	return receivers.size === 1 && isNeighbor ? receiver : undefined;
 }
