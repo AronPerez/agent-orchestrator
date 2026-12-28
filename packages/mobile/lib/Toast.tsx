@@ -34,7 +34,8 @@ export function ToastHost({ toast, bottomOffset }: ToastHostProps) {
 
 	useEffect(() => {
 		if (!current) return;
-		AccessibilityInfo.announceForAccessibility(current.text);
+		// Queued: a sheet closing at the same moment would cut it off.
+		AccessibilityInfo.announceForAccessibilityWithOptions(current.text, { queue: true });
 		const timer = setTimeout(() => hide(current.id), VISIBLE_MS[current.duration]);
 		return () => clearTimeout(timer);
 	}, [current, hide]);

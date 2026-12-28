@@ -19,6 +19,10 @@ const isOrchestrator = (session: FleetTreeSession): boolean => session.kind === 
 const takesReports = (session: FleetReportingSession): boolean =>
 	!isFleetSessionArchived(session) && session.activity !== "exited";
 
+/** The session it was given, else whoever started it. Nobody when that was on another computer. */
+const managerIdOf = (session: FleetReportingSession): string | undefined =>
+	session.managerSessionId || (session.parentHostId ? undefined : session.parentSessionId);
+
 /** The project's current orchestrator, picked as the service does: the newest that is open and has not exited. */
 function currentOrchestrator<Session extends FleetReportingSession>(sessions: readonly Session[]): Session | undefined {
 	const startedAt = (session: Session) => Date.parse(session.createdAt ?? "");
@@ -43,9 +47,6 @@ export function followFleetReports<Session extends FleetReportingSession>(
 	sessions: readonly Session[],
 ): (Session & FleetReportLine)[] {
 	const byId = new Map(sessions.map((session) => [session.id, session]));
-	// Without a manager here, a session started from another computer has nobody above it on this one.
-	const managerIdOf = (session: Session): string | undefined =>
-		session.managerSessionId || (session.parentHostId ? undefined : session.parentSessionId);
 	const current = currentOrchestrator(sessions);
 	const currentId = current?.id ?? null;
 	// Nobody above the current orchestrator can be drawn under it.
@@ -78,4 +79,52 @@ export function fleetReportsGoTo<Session extends FleetTreeSession & FleetReportL
 	const [receiver] = receivers.values();
 	const isNeighbor = receiver?.machineId === machineId && receiver.sessionId !== session.id;
 	return receivers.size === 1 && isNeighbor ? receiver : undefined;
+}
+
+/**
+ * Who gets the reports of each worker now, by the worker's ID, on the workers' own computer.
+ * Null: nobody, they wait for an orchestrator. A worker nobody started is left out.
+ * Takes every open session of one project there: a manager that is not among them counts as closed.
+ */
+export function fleetReportReceivers(sessions: readonly FleetReportingSession[]): Map<string, string | null> {
+	const currentId = currentOrchestrator(sessions)?.id ?? null;
+	return new Map(followFleetReports(sessions)
+		.filter((session) => !isOrchestrator(session) && session.parentSessionId)
+		.map(({ id, reportsToId }) => [id, reportsToId === undefined ? currentId : reportsToId]));
+}
+
+export type FleetManagerChoices<Session> = {
+	/** The manager it has now, on its own computer. */
+	managerId?: string;
+	choices: { session: Session; /** It has open workers already. */ manages: boolean }[];
+	/** How many open sessions below it move with it. */
+	comingAlong: number;
+};
+
+/**
+ * Who a session can be moved to: the open sessions of its project on its computer, without itself
+ * and without anybody below it, which the service refuses. Closed sessions are not offered, but
+ * they are needed among `sessions` to know who is below. The orchestrator comes first, then managers.
+ */
+export function fleetManagerChoices<Session extends FleetReportingSession>(
+	sessionId: string,
+	sessions: readonly Session[],
+): FleetManagerChoices<Session> {
+	const below = new Set([sessionId]);
+	for (let size = 0; size !== below.size;) {
+		size = below.size;
+		for (const session of sessions) if (below.has(managerIdOf(session) ?? "")) below.add(session.id);
+	}
+	const open = sessions.filter((session) => !isFleetSessionArchived(session));
+	const managers = new Set(open.map(managerIdOf));
+	const rank = ({ session, manages }: { session: Session; manages: boolean }) => isOrchestrator(session) ? 0 : manages ? 1 : 2;
+	const drawn = followFleetReports(sessions).find((session) => session.id === sessionId);
+	return {
+		managerId: drawn?.parentHostId ? undefined : drawn?.parentSessionId,
+		choices: open
+			.filter((session) => !below.has(session.id))
+			.map((session) => ({ session, manages: managers.has(session.id) }))
+			.sort((left, right) => rank(left) - rank(right)),
+		comingAlong: open.filter((session) => below.has(session.id) && session.id !== sessionId).length,
+	};
 }

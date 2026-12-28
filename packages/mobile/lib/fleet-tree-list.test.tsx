@@ -5,6 +5,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from "rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type DashboardSession, type OrchestratorLink } from "./api";
 import type { ArchiveSource } from "./archive/useArchivedSessions";
+import { CLOUD_HOST_ID } from "./cloud/mapping";
 import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedRows";
 
 const fixtures = vi.hoisted(() => ({
@@ -20,6 +21,8 @@ const fixtures = vi.hoisted(() => ({
 	getItem: vi.fn(async (_key: string) => null as string | null),
 	setItem: vi.fn(async (_key: string, _value: string) => {}),
 	getSession: vi.fn(),
+	canChangeSessionManager: vi.fn(async () => false),
+	changeSessionManager: vi.fn(),
 	archiveOptions: null as null | { active: boolean; exhaustive: boolean; refreshToken: number },
 	archive: {
 		rows: [] as HostedSession[], total: 0, loading: false, error: null as string | null,
@@ -28,7 +31,7 @@ const fixtures = vi.hoisted(() => ({
 	app: {
 		kill: vi.fn(async () => {}), renameWorker: vi.fn(async () => {}), setWorkerPinned: vi.fn(async () => {}),
 		setWorkerRead: vi.fn(async () => {}),
-		restore: vi.fn(async () => {}), resumeAgent: vi.fn(async () => {}), configForHost: vi.fn(),
+		restore: vi.fn(async () => {}), resumeAgent: vi.fn(async () => {}), configForHost: vi.fn(), refreshHost: vi.fn(async () => {}),
 		connection: "open", currentHostId: "box", hostStates: [], projects: [], allProjects: [],
 	},
 	theme: new Proxy({}, { get: (_, key) => `#${String(key)}` }),
@@ -54,6 +57,8 @@ vi.mock("expo-router", async () => {
 });
 vi.mock("./api", () => ({
 	getSession: fixtures.getSession,
+	canChangeSessionManager: fixtures.canChangeSessionManager,
+	changeSessionManager: fixtures.changeSessionManager,
 	ApiError: class ApiError extends Error {
 		constructor(readonly status: number, message: string) {
 			super(message);
@@ -106,6 +111,7 @@ vi.mock("./ThemeProvider", () => ({
 	useTheme: () => fixtures.theme,
 	useThemedStyles: (factory: (theme: object) => object) => factory(fixtures.theme),
 }));
+vi.mock("./Toast", () => ({ ToastHost: "ToastHost" }));
 vi.mock("./AppSymbol", () => ({ AppSymbol: "AppSymbol" }));
 vi.mock("./icons", () => ({ Feather: "Feather" }));
 vi.mock("./useNow", () => ({ useNow: () => Date.parse("2026-12-27T12:00:00Z"), MINUTE_MS: 60_000 }));
@@ -115,6 +121,7 @@ vi.mock("./refreshControlColors", () => ({ refreshControlColors: () => ({}) }));
 import { FleetTreeList } from "./fleet-tree-list";
 import { FLEET_COLLAPSE_STORAGE_KEY } from "./fleet-collapse-store";
 import type { MobileFleetHost } from "./fleet-tree-model";
+import { takeSheetResult, type ManagerChoice, type managerSheetRoute } from "./sheetResult";
 
 function worker(id: string, over: Partial<DashboardSession> = {}): HostedSession {
 	return {
@@ -1594,6 +1601,241 @@ describe("FleetTreeList", () => {
 			.find((row) => String(row.props.accessibilityLabel).startsWith("Second lead, "))!.props.onPress());
 		expect(shownTitle(view)).toBe("Second lead");
 		expect(detailLines(view)).toEqual(["Spawned by First lead"]);
+	});
+
+	describe("Change manager", () => {
+		const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+		const said = (view: ReactTestRenderer) => view.root.findByType("ToastHost" as never).props.toast.current;
+		const offered = (view: ReactTestRenderer) => button(view, "Change manager") !== undefined;
+		/** Opens a session's details and waits for the machine's answer about the route. */
+		async function inspectAsked(view: ReactTestRenderer, id: string) {
+			inspectRow(view, id);
+			await settle();
+		}
+		/** What the sheet was opened with, and the way it hands back a choice. */
+		function openSheet(view: ReactTestRenderer) {
+			act(() => button(view, "Change manager")!.props.onPress());
+			const { pathname, params } = fixtures.push.mock.lastCall![0] as ReturnType<typeof managerSheetRoute>;
+			expect(pathname).toBe("/sheets/manager");
+			return { params, choose: (managerSessionId: string | null, name: string) => act(async () => takeSheetResult<ManagerChoice>(params.resultKey)!({ managerSessionId, name })) };
+		}
+		const moved = (id: string, managerSessionId?: string) => teamSessions.map((session) => session.id === id ? { ...session, managerSessionId } : session);
+
+		beforeEach(() => {
+			fixtures.canChangeSessionManager.mockReset().mockResolvedValue(true);
+			fixtures.changeSessionManager.mockReset().mockImplementation(async (_config, _id, managerSessionId: string | null) => managerSessionId ?? undefined);
+			fixtures.app.refreshHost.mockReset().mockResolvedValue(undefined);
+			fixtures.app.configForHost.mockImplementation((hostId: string) => ({ hostId }));
+		});
+
+		it("opens the sheet for the session on its computer, with the closed sessions the list leaves out", async () => {
+			answerWith(past("Closed", { parentSessionId: "Release" }), past("elsewhere", { projectId: "other" }));
+			const view = renderTeams({}, [...teamSessions, worker("Left", { parentSessionId: "Closed" }), worker("Other", { projectId: "other", parentSessionId: "elsewhere" })]);
+			for (let round = 0; round < 4; round++) await settle();
+			await inspectAsked(view, "Release");
+			expect(fixtures.canChangeSessionManager).toHaveBeenCalledExactlyOnceWith({ hostId: "box" }, "Release", { signal: expect.any(AbortSignal) });
+			const { params } = openSheet(view);
+			expect(params).toMatchObject({ sessionId: "Release", hostId: "box", projectId: "project" });
+			expect(JSON.parse(params.closed!)).toEqual([{ id: "Closed", parentSessionId: "Release" }]);
+		});
+
+		it("moves the session at once from the answer, says who to, and then follows the next read", async () => {
+			let read!: () => void;
+			fixtures.app.refreshHost.mockImplementation(() => new Promise<void>((resolve) => { read = resolve; }));
+			const view = renderTeams();
+			toggleTeam(view, "Release");
+			await inspectAsked(view, "Tax");
+			await openSheet(view).choose("Reporting", "Reporting");
+			expect(fixtures.changeSessionManager).toHaveBeenCalledExactlyOnceWith({ hostId: "box" }, "Tax", "Reporting");
+			expect(said(view)).toMatchObject({ text: "Moved to Reporting", tone: "success" });
+			expect(detailLines(view)).toEqual(["Reports to Reporting", "Spawned by Release"]);
+			expect(fixtures.app.refreshHost).toHaveBeenCalledExactlyOnceWith("box");
+
+			// A read that began before the change must not move it back.
+			act(() => view.update(teamList({}, teamSessions.map((session) => ({ ...session })))));
+			expect(detailLines(view)).toEqual(["Reports to Reporting", "Spawned by Release"]);
+			act(() => view.update(teamList({}, moved("Tax", "Reporting"))));
+			await act(async () => read());
+			expect(detailLines(view)).toEqual(["Reports to Reporting", "Spawned by Release"]);
+			// Somebody else moves it again.
+			act(() => view.update(teamList({}, moved("Tax", "Alone"))));
+			expect(detailLines(view)).toEqual(["Reports to Alone", "Spawned by Release"]);
+		});
+
+		it("keeps the move when the read after it fails, until one comes", async () => {
+			const view = renderTeams();
+			toggleTeam(view, "Release");
+			fixtures.app.refreshHost.mockRejectedValue(new ApiError(503, "Busy"));
+			await inspectAsked(view, "Tax");
+			await openSheet(view).choose("Reporting", "Reporting");
+			await settle();
+			expect(detailLines(view)).toEqual(["Reports to Reporting", "Spawned by Release"]);
+			act(() => view.update(teamList({}, teamSessions.map((session) => ({ ...session })))));
+			expect(detailLines(view)).toEqual(["Reports to Release"]);
+		});
+
+		it("goes back to as started with null", async () => {
+			const view = renderTeams({}, moved("Tax", "Reporting"));
+			toggleTeam(view, "Reporting");
+			await inspectAsked(view, "Tax");
+			await openSheet(view).choose(null, "Release");
+			expect(fixtures.changeSessionManager).toHaveBeenCalledExactlyOnceWith({ hostId: "box" }, "Tax", null);
+			expect(said(view)!.text).toBe("Moved to Release");
+			expect(detailLines(view)).toEqual(["Reports to Release"]);
+		});
+
+		const NOTHING_MOVED = { text: "Could not change the manager. Nothing moved.", tone: "warning" };
+
+		it("says at once that nothing moved when it is refused, reads again, and can be tried again before that read is back", async () => {
+			fixtures.app.refreshHost.mockReturnValue(new Promise(() => {}));
+			fixtures.changeSessionManager.mockRejectedValue(new ApiError(409, "Session Reporting already reports to this session"));
+			const view = renderTeams();
+			toggleTeam(view, "Release");
+			await inspectAsked(view, "Tax");
+			await openSheet(view).choose("Reporting", "Reporting");
+			expect(said(view)).toMatchObject(NOTHING_MOVED);
+			expect(fixtures.getSession).not.toHaveBeenCalled();
+			expect(detailLines(view)).toEqual(["Reports to Release"]);
+			expect(fixtures.app.refreshHost).toHaveBeenCalledExactlyOnceWith("box");
+			expect(button(view, "Change manager")!.props.disabled).toBe(false);
+		});
+
+		it.each([
+			["no answer", new Error("offline")],
+			["a broken service", new ApiError(502, "Bad Gateway")],
+			["an answer that cannot be read", new SyntaxError("Unexpected token <")],
+		])("says nothing after %s until a read shows that the session moved", async (_what, cause) => {
+			let read!: (session: DashboardSession) => void;
+			fixtures.changeSessionManager.mockRejectedValue(cause);
+			fixtures.getSession.mockImplementation(() => new Promise((resolve) => { read = resolve; }));
+			const view = renderTeams();
+			toggleTeam(view, "Release");
+			await inspectAsked(view, "Tax");
+			await openSheet(view).choose("Reporting", "Reporting");
+			expect(fixtures.getSession).toHaveBeenCalledExactlyOnceWith({ hostId: "box" }, "Tax");
+			expect(said(view)).toBeUndefined();
+			expect(button(view, "Change manager")!.props.disabled).toBe(true);
+
+			await act(async () => read(worker("Tax", { managerSessionId: "Reporting" })));
+			expect(said(view)).toMatchObject({ text: "Moved to Reporting", tone: "success" });
+			expect(detailLines(view)).toEqual(["Reports to Reporting", "Spawned by Release"]);
+			expect(fixtures.app.refreshHost).toHaveBeenCalledExactlyOnceWith("box");
+			expect(button(view, "Change manager")!.props.disabled).toBe(false);
+		});
+
+		it("knows after no answer that the session is back as it was started", async () => {
+			fixtures.changeSessionManager.mockRejectedValue(new Error("offline"));
+			fixtures.getSession.mockResolvedValue(worker("Tax", { parentSessionId: "Release" }));
+			const view = renderTeams({}, moved("Tax", "Reporting"));
+			toggleTeam(view, "Reporting");
+			await inspectAsked(view, "Tax");
+			await openSheet(view).choose(null, "Release");
+			expect(said(view)).toMatchObject({ text: "Moved to Release", tone: "success" });
+			expect(detailLines(view)).toEqual(["Reports to Release"]);
+		});
+
+		it.each([
+			["a read shows it did not", async () => worker("Tax", { parentSessionId: "Release" })],
+			["the read fails too", async () => { throw new Error("offline"); }],
+		])("says that nothing moved after no answer when %s", async (_what, read) => {
+			fixtures.changeSessionManager.mockRejectedValue(new Error("offline"));
+			fixtures.getSession.mockImplementation(read);
+			const view = renderTeams();
+			toggleTeam(view, "Release");
+			await inspectAsked(view, "Tax");
+			await openSheet(view).choose("Reporting", "Reporting");
+			expect(fixtures.getSession).toHaveBeenCalledExactlyOnceWith({ hostId: "box" }, "Tax");
+			expect(said(view)).toMatchObject(NOTHING_MOVED);
+			expect(detailLines(view)).toEqual(["Reports to Release"]);
+			expect(fixtures.app.refreshHost).toHaveBeenCalledExactlyOnceWith("box");
+			expect(button(view, "Change manager")!.props.disabled).toBe(false);
+		});
+
+		it("waits for one change before it takes the next", async () => {
+			let answer!: (managerSessionId: string) => void;
+			fixtures.changeSessionManager.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+			const view = renderTeams();
+			await inspectAsked(view, "Alone");
+			await openSheet(view).choose("Reporting", "Reporting");
+			expect(button(view, "Change manager")!.props.disabled).toBe(true);
+			expect(said(view)).toBeUndefined();
+			await act(async () => answer("Reporting"));
+			expect(button(view, "Change manager")!.props.disabled).toBe(false);
+		});
+
+		it.each([
+			["has come back", (read: PromiseWithResolvers<void>) => read.resolve()],
+			["has failed", (read: PromiseWithResolvers<void>) => read.reject(new ApiError(503, "Busy"))],
+		])("can be used again after a move only once the read after it %s", async (_what, finish) => {
+			const read = Promise.withResolvers<void>();
+			fixtures.app.refreshHost.mockReturnValue(read.promise);
+			const view = renderTeams();
+			await inspectAsked(view, "Alone");
+			await openSheet(view).choose("Reporting", "Reporting");
+			// Until then the sheet would mark the old manager, from the old list.
+			expect(said(view)!.text).toBe("Moved to Reporting");
+			expect(button(view, "Change manager")!.props.disabled).toBe(true);
+			await act(async () => finish(read));
+			expect(button(view, "Change manager")!.props.disabled).toBe(false);
+		});
+
+		it("is not offered by a machine that is too old, refuses, or cannot say", async () => {
+			for (const answer of [async () => false, async () => { throw new ApiError(500, "Broken"); }]) {
+				fixtures.canChangeSessionManager.mockImplementation(answer);
+				const view = renderTeams();
+				await inspectAsked(view, "Alone");
+				expect(offered(view)).toBe(false);
+			}
+		});
+
+		it("asks a machine again after a no, and once for each project after a yes", async () => {
+			fixtures.canChangeSessionManager.mockResolvedValueOnce(false);
+			const view = renderTeams();
+			await inspectAsked(view, "Alone");
+			expect(offered(view)).toBe(false);
+			press(view, "Back to results");
+			await inspectAsked(view, "Alone");
+			expect(offered(view)).toBe(true);
+			press(view, "Back to results");
+			inspectRow(view, "Release");
+			expect(offered(view)).toBe(true);
+			expect(fixtures.canChangeSessionManager).toHaveBeenCalledTimes(2);
+		});
+
+		it("is not offered for an orchestrator, a cloud session, or a computer or phone that is offline", async () => {
+			const lead = renderTeams();
+			act(() => lead.root.findAllByType("Pressable" as never).find((row) => String(row.props.accessibilityLabel).startsWith("Storefront lead, Orchestrator"))!.props.onPress());
+			await settle();
+			expect(texts(lead)).toContain("orch");
+			expect(offered(lead)).toBe(false);
+
+			const cloud = render([{ ...worker("Cloud"), hostId: CLOUD_HOST_ID }], [], "open", [{ hostId: CLOUD_HOST_ID, name: "Cloud", connection: "open" }]);
+			act(() => workerRow(cloud, "Cloud", CLOUD_HOST_ID)!.props.onInspect());
+			await settle();
+			expect(offered(cloud)).toBe(false);
+
+			const away = render([worker("Alone")], [], "closed");
+			await inspectAsked(away, "Alone");
+			expect(offered(away)).toBe(false);
+			const offline = renderTeams({ phoneOffline: true });
+			await inspectAsked(offline, "Alone");
+			expect(offered(offline)).toBe(false);
+			expect(fixtures.canChangeSessionManager).not.toHaveBeenCalled();
+		});
+
+		it("takes the button away when the session closes or its computer goes offline", async () => {
+			answerWith(past("Release", { parentSessionId: "orch" }));
+			const view = renderTeams();
+			await inspectAsked(view, "Release");
+			expect(offered(view)).toBe(true);
+			act(() => button(view, "Focus team")!.props.onPress());
+			inspectRow(view, "Release");
+			act(() => view.update(teamList({}, teamSessions.filter(({ id }) => id !== "Release"))));
+			expect(texts(view)).toContain("Release");
+			expect(offered(view)).toBe(false);
+			act(() => view.update(teamList({ hosts: [{ hostId: "box", name: "Build box", connection: "closed" }] })));
+			expect(offered(view)).toBe(false);
+		});
 	});
 
 	it("shows the time left on a goal only", () => {
