@@ -26,6 +26,7 @@ import { Button } from "../ui/button";
 import { Pressable } from "../ui/pressable";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
+import { swarmReason, workerReason } from "./swarm-failure";
 import { recordedGoal, type Swarm, type SwarmPanelState, type SwarmQuestion, type SwarmWorkerRow, type SwarmWorkerStateWord } from "./swarm-record";
 import { entryMessageId, patchSwarmView, swarmViewKey, useSwarmView, type SwarmTab, type SwarmUpdate } from "./swarm-feed";
 import { SwarmReplay } from "./SwarmReplay";
@@ -78,7 +79,7 @@ function WorkerRow({ row, picked, onOpen }: { row: SwarmWorkerRow; picked: boole
 		return <li className="px-2 py-3 text-sm text-muted-foreground wrap-anywhere">{t("swarm.worker.deletedName", { ...VALUES_AS_TYPED, name: row.name })}</li>;
 	}
 	const resets = row.pausedUntil ? formatResetTime(row.pausedUntil, new Date(), i18n.language) : null;
-	const line = resets ? t("swarm.worker.pausedUntil", { ...VALUES_AS_TYPED, time: resets }) : row.line;
+	const line = resets ? t("swarm.worker.pausedUntil", { ...VALUES_AS_TYPED, time: resets }) : row.lineIsReason ? workerReason(row.line, t) : row.line;
 	const content = (
 		<>
 			<AgentAvatar decorative provider={row.agent ?? ""} className="mt-0.5 size-icon-md shrink-0" />
@@ -209,7 +210,7 @@ function useSwarmSurface({ swarm, hostId, onViewResult }: SwarmSurfaceProps, fee
 		};
 	};
 	const failure = status.state === "failed" || status.state === "stopped";
-	const reason = !failure ? undefined : swarm.reasonCode === "goal_session_deleted" ? t("swarm.worker.sessionDeleted") : swarm.reason;
+	const reason = failure ? swarmReason(swarm, t) : undefined;
 	return { ...status, gone, open, openEntry, viewResult, reason, goal: recordedGoal(swarm.goal).text };
 }
 

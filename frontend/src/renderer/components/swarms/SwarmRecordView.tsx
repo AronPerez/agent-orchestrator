@@ -11,10 +11,11 @@ import { ArrowRight, Bot, ChevronLeft, MessagesSquare, RotateCw } from "../app-i
 import { ChatMarkdown } from "../chat/ChatMarkdown";
 import { PageTopbar } from "../PageTopbar";
 import { openSwarmPanel } from "../swarm/openSwarm";
+import { swarmReason } from "../swarm/swarm-failure";
 import { useSwarmStatus } from "../swarm/useSwarmRecords";
 import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
-import { ownWorkers, refusedWorkers, stoppedByPerson, swarmClock, swarmDay, swarmGoalText, swarmPulls, swarmReason, swarmStanding, type SwarmStanding } from "./swarm-history";
+import { ownWorkers, refusedWorkers, stoppedByPerson, swarmClock, swarmDay, swarmGoalText, swarmPulls, swarmStanding, type SwarmStanding } from "./swarm-history";
 import { useSwarmListStore } from "./swarm-list-store";
 import { swarmQuestionText } from "./swarm-question";
 import { SwarmRecordFiles, SwarmRecordPulls, SwarmSection } from "./SwarmRecordMaterials";

@@ -26,6 +26,8 @@ export type SwarmWorkerRow = {
 	/** Absent when nothing says how a reused worker stands. */
 	state?: SwarmWorkerStateWord;
 	line?: string;
+	/** The line is the stored reason of a failure, not a message. */
+	lineIsReason?: boolean;
 	/** When a usage-limited worker's account resets. */
 	pausedUntil?: string;
 	reused: boolean;
@@ -72,18 +74,19 @@ function liveState(session: WorkspaceSession | undefined): "needsYou" | "working
 function workerRow(worker: SwarmWorker, session: WorkspaceSession | undefined, pausedUntil: string | undefined, asked: boolean): Omit<SwarmWorkerRow, "key"> {
 	const base = { sessionId: worker.sessionId, name: worker.name, agent: worker.agent, reused: Boolean(worker.reused) };
 	const canOpen = Boolean(worker.sessionId);
-	if (neverStarted(worker)) return { ...base, state: "notStarted", line: worker.reason, canOpen: false };
+	if (neverStarted(worker)) return { ...base, state: "notStarted", line: worker.reason, lineIsReason: true, canOpen: false };
 	if (worker.reasonCode === "session_deleted") return { ...base, state: "deleted", canOpen: false };
 	const live = liveState(session);
 	// Needing the person outranks the record's word, finished or not. A paused
 	// account alone is not a question.
 	if (asked || (pausedUntil === undefined && live === "needsYou")) {
-		return { ...base, state: "needsYou", line: worker.state === "failed" ? worker.reason : session?.latestMessage, canOpen };
+		const said = worker.state === "failed" ? { line: worker.reason, lineIsReason: true } : { line: session?.latestMessage };
+		return { ...base, state: "needsYou", ...said, canOpen };
 	}
 	// The record follows a minute behind, so a pause still ahead outranks its word.
 	if (pausedUntil && worker.state !== "finished" && worker.state !== "stopped") return { ...base, state: "waiting", pausedUntil, canOpen };
 	if (worker.state === "finished") return { ...base, state: "done", line: session?.latestMessage, canOpen };
-	if (worker.state === "failed") return { ...base, state: "failed", line: worker.reason, canOpen };
+	if (worker.state === "failed") return { ...base, state: "failed", line: worker.reason, lineIsReason: true, canOpen };
 	if (worker.state === "stopped") return { ...base, state: "stopped", line: session?.latestMessage, canOpen };
 	const state = worker.state === "working" ? (pausedUntil !== undefined ? "waiting" : (live ?? "working")) : live;
 	return { ...base, state, line: session?.latestMessage, canOpen };

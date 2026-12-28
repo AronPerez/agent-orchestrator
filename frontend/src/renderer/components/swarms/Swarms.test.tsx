@@ -67,6 +67,8 @@ import { SwarmsView } from "./SwarmsView";
 const NOW = new Date(2026, 11, 24, 15, 0);
 const at = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60_000).toISOString();
 
+const STALL = 'ACP session/prompt: {"code":-32603,"message":"provider stopped responding: no ACP output for 15m0s; failing the stalled prompt","data":{"ao.persistentEventId":"acp-host:7d41c9e2:12"}}';
+
 const worker = (overrides: Partial<SwarmWorker> = {}): SwarmWorker => ({ sessionId: "w1", name: "Keyboard review", agent: "claude-code", state: "finished", ...overrides });
 const swarm = (overrides: Partial<Swarm> = {}): Swarm => ({
 	id: "sw1",
@@ -151,6 +153,13 @@ describe("See all swarms", () => {
 		await userEvent.click(more);
 		await waitFor(() => expect(rows("Past swarms")).toHaveLength(240));
 		expect(screen.queryByRole("button", { name: /Show all/ })).not.toBeInTheDocument();
+	});
+
+	it("says on a failed swarm's row which worker failed and why", async () => {
+		computer("local", [swarm({ goal: "Failed goal", state: "failed", reason: `worker w1 failed: ${STALL}`, workers: [worker({ state: "failed", reason: STALL })] })]);
+		draw(<SwarmsView />);
+		await screen.findByText("Failed goal");
+		expect(row("Failed goal")).toHaveTextContent("Storefront · 2:00 PM · Keyboard review: stopped responding. Nothing came from it for 15 minutes.");
 	});
 
 	it("narrows by state and by the find box, and clears both when nothing matches", async () => {
@@ -304,6 +313,19 @@ describe("a swarm's page", () => {
 		expect(usage).toHaveFocus();
 		await userEvent.keyboard("{Escape}");
 		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms" });
+	});
+
+	it("says why it failed, and on a worker that never started why it did not", async () => {
+		const reason = "Launch did not complete; not retried, because the worker may already have received its prompt. Re-add the task if it still needs doing. Cause: The project credential was rejected";
+		await page(
+			swarm({
+				state: "failed",
+				reason: `backlog task task-9 failed: ${reason}`,
+				workers: [worker(), worker({ sessionId: undefined, backlogTaskId: "task-9", name: "Small screens", state: "failed", reasonCode: "never_started", reason })],
+			}),
+		);
+		expect(screen.getByText("Small screens: didn't start. The project credential was rejected.")).toBeInTheDocument();
+		expect(group("Workers")).toHaveTextContent("Claude Code · The project credential was rejected. Not retried: it may already have its task.");
 	});
 
 	it("names the session that asked", async () => {

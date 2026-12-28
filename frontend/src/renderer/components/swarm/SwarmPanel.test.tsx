@@ -39,6 +39,8 @@ vi.mock("../../lib/host-clients", () => ({
 import { cardQuestions } from "../chat/BotQuestionCard";
 import { SwarmPanel } from "./SwarmPanel";
 
+const STALL = 'ACP session/prompt: {"code":-32603,"message":"provider stopped responding: no ACP output for 15m0s; failing the stalled prompt","data":{"ao.persistentEventId":"acp-host:7d41c9e2:12"}}';
+
 const worker = (overrides: Partial<SwarmWorker> = {}): SwarmWorker => ({ sessionId: "w1", name: "Keyboard review", agent: "claude-code", state: "working", ...overrides });
 
 const swarm = (overrides: Partial<Swarm> = {}): Swarm => ({
@@ -286,6 +288,25 @@ describe("SwarmPanel", () => {
 		expect(screen.getByText("Failed")).toBeInTheDocument();
 		expect(screen.getByText("Session deleted")).toBeInTheDocument();
 		expect(screen.queryByText("Waiting for workers…")).not.toBeInTheDocument();
+	});
+
+	it("names the worker that stopped responding, and says it again on its row without the name", () => {
+		draw(swarm({ state: "failed", reason: `worker w1 failed: ${STALL}`, workers: [worker({ state: "failed", reason: STALL })] }));
+		expect(screen.getByText("Keyboard review: stopped responding. Nothing came from it for 15 minutes.")).toBeInTheDocument();
+		expect(within(screen.getByRole("button", { name: /Keyboard review/ })).getByText("Stopped responding: nothing from it for 15 minutes.")).toBeInTheDocument();
+		expect(screen.getByTestId("swarm-panel")).not.toHaveTextContent("ACP");
+	});
+
+	it("says why a worker never started before the row's two lines end", () => {
+		const reason = "Launch did not complete; not retried, because the worker may already have received its prompt. Re-add the task if it still needs doing. Cause: The project credential was rejected";
+		draw(swarm({ workers: [worker({ sessionId: undefined, state: "failed", reasonCode: "never_started", reason })] }));
+		expect(screen.getByText("The project credential was rejected. Not retried: it may already have its task.")).toBeInTheDocument();
+	});
+
+	it("keeps a worker's own words when they read like a stored failure", () => {
+		load(session("w1", { latestMessage: STALL }));
+		draw(swarm());
+		expect(screen.getByRole("button", { name: /Keyboard review/ })).toHaveTextContent(STALL);
 	});
 
 	it("shows a stopped swarm's reported reason", () => {
