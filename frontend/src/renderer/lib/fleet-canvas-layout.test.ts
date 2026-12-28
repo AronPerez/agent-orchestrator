@@ -324,6 +324,19 @@ describe("layoutFleetCanvas", () => {
 			});
 		});
 
+		it("keeps the stack while one that left it stands where the person put it, and takes it back once that is undone", () => {
+			const draw = watch();
+			draw(team());
+			const left = [stackKey, "apart", "w1"];
+			expect(draw(team(["w1"]))).toEqual(left);
+			// Moving one card saves the place of every card on its own.
+			const positions = new Map([["root", { x: 0, y: 0 }], ["apart", { x: 600, y: 300 }], ["w1", { x: 900, y: 300 }]]);
+			expect(draw(team(["w1"]), { positions })).toEqual(left);
+			expect(draw(team(), { positions })).toEqual(left);
+			expect(draw(team(["w1"]))).toEqual(left);
+			expect(draw(team())).toEqual([stackKey, "apart"]);
+		});
+
 		it("holds nothing for a machine that has not answered", () => {
 			const draw = watch();
 			const saved = team().map((session) => ({ ...session, unread: true }));
