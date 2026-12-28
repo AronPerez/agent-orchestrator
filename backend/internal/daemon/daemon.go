@@ -1179,6 +1179,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			orchestrators, err := sessionSvc.List(ctx, sessionsvc.ListFilter{ProjectID: projectID, Active: &active, OrchestratorOnly: true})
 			return err == nil && len(orchestrators) > 0
 		}})
+	managerChanges := newManagerChanges(managerChangeDeps{
+		store: store, sessions: sessMgr, reports: reportCoordinator, arrived: orchestratorEvents.ReportCreated, log: log,
+	})
 	followUpSvc := orchestratorevent.NewFollowUps(store, settingsSvc.OrchestratorMode, func(ctx context.Context, id domain.SessionID, message string) error {
 		return sessionSvc.Send(ctx, id, message, nil)
 	}, nil)
@@ -1244,6 +1247,8 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	reportDeliveryDone, unsubscribeReportActivity := startReportCoordinator(ctx, cdcPipe.Broadcaster, reportCoordinator)
 	lcStack.SetOrchestratorTurnEnded(func(rec domain.SessionRecord) { wakeOutcomes.TurnEnded(ctx, rec) })
 	healthLoop.AddAnyModeTickHook(orchestratorevent.NewRetention(store, reportCoordinator.Exclusive, wakeOutcomes.OpenWakeReports, log))
+	healthLoop.AddAnyModeTickHook(managerChanges)
+	managerNoticesDone := managerChanges.Start(ctx)
 	healthDone := healthLoop.Start(ctx)
 	defer func() {
 		unsubscribeReportActivity()
@@ -1253,6 +1258,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		<-subagentsDone
 		<-botMentionsDone
 		<-healthDone
+		<-managerNoticesDone
 	}()
 	trackerIntakeStart := make(chan struct{})
 	lcStack.trackerDone = startTrackerIntake(ctx, cfg, store, sessionSvc, tracker, log, trackerIntakeStart, trackerIntakeStartupCheck(sessMgr))
@@ -1869,6 +1875,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		FollowUps:          followUpSvc,
 		Routines:           orchestratorevent.NewRoutineStatuses(store, nil, nil),
 		SessionFolders:     sessionfolder.New(store),
+		SessionManagers:    managerChanges,
 		NotificationStream: notificationHub,
 		Push:               pushRegistry,
 		Webhook:            webhooks,
@@ -2568,6 +2575,9 @@ func (d reportSemanticDelivery) Submit(ctx context.Context, id domain.SessionID,
 	}
 	if errors.Is(err, sessionmanager.ErrSemanticAcceptanceUnsupported) {
 		return "", errors.Errorf("%w: %w", reportsvc.ErrReportDeliveryModeUnsupported, err)
+	}
+	if err != nil && d.nothingHandedOver(ctx, id, idempotencyKey, err) {
+		return "", errors.Errorf("%w: %w", reportsvc.ErrNotHandedOver, err)
 	}
 	return turnID, err
 }

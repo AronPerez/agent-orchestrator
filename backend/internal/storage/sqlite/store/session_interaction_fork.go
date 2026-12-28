@@ -7,11 +7,11 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
-// managerDirects reports an Orchestrator V2 manager messaging a worker it
-// started, which counts as new direction like the orchestrator's message.
+// managerDirects reports an Orchestrator V2 manager messaging its worker,
+// which counts as new direction like the orchestrator's message.
 func managerDirects(ctx context.Context, q *gen.Queries, source, target gen.GetSessionRow) (bool, error) {
 	if source.IsTerminated || target.Kind != domain.KindWorker ||
-		target.ParentSessionID != string(source.ID) || target.ParentHostID != "" {
+		rowToRecord(target).Manager() != source.ID {
 		return false, nil
 	}
 	settings, err := q.GetAppSettings(ctx)

@@ -168,6 +168,8 @@ func (s *Service) CreateImmediateOnce(ctx context.Context, input CreateInput, ke
 	now := s.now().UTC()
 	sum := sha256.Sum256([]byte(key))
 	rec := domain.ReportRecord{
+		FiledUnder: &session.ManagerSessionID,
+
 		ID: fmt.Sprintf("%s%x", domain.StallReportIDPrefix, sum[:16]), SessionID: session.ID, ProjectID: session.ProjectID, TargetSessionID: target,
 		State: input.State, Note: input.Note, Message: input.Message, Outputs: input.Outputs,
 		CreatedAt: now, DeliveryState: domain.ReportPending, AvailableAt: now, RepeatCount: 1,
@@ -252,6 +254,9 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (domain.ReportR
 	if err != nil {
 		return domain.ReportRecord{}, err
 	}
+	if input.FollowUpID != "" && target != "" && session.ManagerSessionID != "" && s.checkFollowUp(ctx, session, input.FollowUpID) == nil {
+		target = "" // The orchestrator asked before the worker got this manager.
+	}
 	if input, err = s.stateForMode(ctx, input, session, target); err != nil {
 		return domain.ReportRecord{}, err
 	}
@@ -268,16 +273,10 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (domain.ReportR
 		return domain.ReportRecord{}, err
 	}
 	now := s.now().UTC()
-	var availableAt time.Time
+	availableAt := domain.ReportDueAt(input.State, now)
 	var settlementDeadline time.Time
-	switch input.State {
-	case domain.ReportDone:
-		settlementDeadline = now.Add(domain.ReportSettlementWindow)
-		availableAt = settlementDeadline
-	case domain.ReportNeedsInput, domain.ReportStuck, domain.ReportBlocked:
-		availableAt = now
-	default:
-		availableAt = now.Add(domain.ReportBatchFallback)
+	if input.State == domain.ReportDone {
+		settlementDeadline = availableAt
 	}
 	if input.WaitingFor > 0 {
 		settlementDeadline = now.Add(input.WaitingFor)
@@ -290,6 +289,7 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (domain.ReportR
 		}
 	}
 	rec := domain.ReportRecord{
+		FiledUnder:         &session.ManagerSessionID,
 		WaitingOnSessionID: input.WaitingOnSessionID,
 
 		ID: reportID, SessionID: session.ID, ProjectID: session.ProjectID, TargetSessionID: target,
@@ -644,15 +644,15 @@ func (s *Service) createOnceAndClassify(ctx context.Context, rec domain.ReportRe
 	return created, inserted, err
 }
 func (s *Service) reportTarget(ctx context.Context, worker domain.SessionRecord) (domain.SessionID, error) {
-	// A parent on another host is only an id here, and ids repeat across hosts.
-	if worker.ParentSessionID == "" || worker.ParentHostID != "" {
+	id := worker.Manager()
+	if id == "" {
 		return "", nil
 	}
-	parent, found, err := s.store.GetSession(ctx, worker.ParentSessionID)
-	if err != nil || !found || (parent.Kind == domain.KindOrchestrator && worker.Kind != domain.KindSubagent) {
+	manager, found, err := s.store.GetSession(ctx, id)
+	if err != nil {
 		return "", err
 	}
-	return parent.ID, nil
+	return domain.ReportTarget(worker, manager, found), nil
 }
 
 // routineOrchestrator is the orchestrator a routine worker runs for: its parent. A worker reporting to an orchestrator has
@@ -676,8 +676,10 @@ func (s *Service) stateForMode(ctx context.Context, input CreateInput, worker do
 	// A task the user started keeps V2 states even with no orchestrator running, as its prompt teaches.
 	v2 := target == "" && s.mode != nil && s.mode(ctx).WithDefault() == domain.OrchestratorModeV2 &&
 		worker.ProjectID != "" && (worker.StartedByUser || s.orchestrated != nil && s.orchestrated(ctx, worker.ProjectID))
+	// It still reports the way it was taught under its manager before.
+	reassigned := worker.ManagerSessionID != ""
 	if input.WaitingFor != 0 {
-		if !v2 || input.State != domain.ReportWaiting {
+		if (!v2 && !reassigned) || input.State != domain.ReportWaiting {
 			return input, apierr.Invalid("REPORT_WAITING_FOR_INVALID", "--for goes only with --waiting, in Orchestrator V2", nil)
 		}
 		if input.WaitingFor < MinWaitingFor || input.WaitingFor > MaxWaitingFor {
@@ -691,6 +693,9 @@ func (s *Service) stateForMode(ctx context.Context, input CreateInput, worker do
 		return input, nil
 	}
 	state, refused := orchestratorv2.WorkerReportState(string(input.State))
+	if refused != nil && reassigned {
+		return input, nil
+	}
 	if refused != nil {
 		return input, apierr.Invalid(refused.Code, refused.Message, nil)
 	}

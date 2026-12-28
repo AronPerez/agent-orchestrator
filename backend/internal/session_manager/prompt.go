@@ -50,6 +50,9 @@ type taskPromptConfig struct {
 }
 
 type systemPromptConfig struct {
+	// Reassigned says a person chose who the worker reports to, ParentSessionID or the orchestrator.
+	Reassigned bool
+
 	Role       sessionPromptRole
 	Standalone bool
 	// Chat says the agent has the ao tools, which only a chat session gets.
@@ -211,6 +214,7 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		if v2Worker && !usersOwn {
 			resolvedCallTo = orchestratorID
 		}
+		started := len(sections)
 		sections = append(sections, words(workerSystemPrompt(cfg.Project, orchestratorID != "", parentID, hasParent, cfg.Automation, cfg.V2, v2Reports, usersOwn)))
 		if orchestratorID != "" {
 			coordination := orchestratorv2.OrchestratorCoordination(orchestratorID, usersOwn)
@@ -225,6 +229,9 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		}
 		if strings.TrimSpace(cfg.Project.Repo) != "" {
 			sections = append(sections, words(workerNativeReviewPrompt(cfg.Project, orchestratorID != "", builder)))
+		}
+		if cfg.Reassigned {
+			sections = append(sections[:started], reassignedWording(sections[started:], cfg.V2 && cfg.StartedByUser)...)
 		}
 		subagents := subagentsPrompt(cfg.Chat)
 		// The daemon opens or refuses starts to every V2 worker under an orchestrator,

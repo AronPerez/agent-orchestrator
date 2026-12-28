@@ -10073,6 +10073,7 @@ func (m *Manager) buildSystemPrompt(ctx context.Context, kind domain.SessionKind
 		}
 		starting, _ := ctx.Value(startedByUserKey{}).(bool)
 		cfg.StartedByUser = rec.StartedByUser || starting
+		cfg.Reassigned = rec.ManagerSessionID != ""
 		rules, err := buildProjectRules(projectRulesConfig{
 			ProjectPath:    project.Path,
 			Rules:          project.Config.AgentRules,
@@ -10305,12 +10306,13 @@ func (m *Manager) workerReportingContext(ctx context.Context, id domain.SessionI
 	if err != nil || !found {
 		return "", false, false, err
 	}
-	hasParent := strings.TrimSpace(string(rec.ParentSessionID)) != ""
+	managerID := rec.Manager()
+	hasParent := managerID != "" || strings.TrimSpace(string(rec.ParentSessionID)) != ""
 	isAutomation := rec.AutomationRunID != nil
-	if !hasParent || rec.ParentHostID != "" {
+	if managerID == "" {
 		return "", hasParent, isAutomation, nil
 	}
-	parent, found, err := m.store.GetSession(ctx, rec.ParentSessionID)
+	parent, found, err := m.store.GetSession(ctx, managerID)
 	if err != nil || !found || parent.Kind == domain.KindOrchestrator || parent.IsTerminated {
 		return "", hasParent, isAutomation, err
 	}
