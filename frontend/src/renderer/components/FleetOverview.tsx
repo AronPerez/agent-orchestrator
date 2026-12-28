@@ -1213,6 +1213,13 @@ export function FleetOverview({
 		const state = fleetState(row.node);
 		return state === "action" ? undefined : state;
 	};
+	const isUnread = (row: FleetOverviewRow) => {
+		switch (row.kind) {
+			case "machine": return machinePending(row.node.machine.id);
+			case "session": return machinePending(row.node.machineId);
+			default: return false;
+		}
+	};
 	const cards = rows.map((row): FleetCanvasCard => {
 		const expanded = hasChildren(row) ? !collapsed.has(row.key) : undefined;
 		return {
@@ -1230,7 +1237,7 @@ export function FleetOverview({
 			expanded,
 			foldLabel: t(expanded ? "fleet.collapse" : "fleet.expand", { title: titleOf(row) }),
 			pileState: pileStateOf(row),
-			unread: row.kind === "session" && machinePending(row.node.machineId),
+			unread: isUnread(row),
 			team: row.kind === "session" && row.node.role === "manager",
 			...countsOf(row),
 		};
