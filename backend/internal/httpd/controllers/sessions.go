@@ -653,6 +653,9 @@ func extensionForMimeType(mimeType string) string {
 		"video/quicktime": ".mov",
 		// Go's table also lists .f4v for MP4, and which comes first differs by platform.
 		"video/mp4": ".mp4",
+		// Go's table may lack Markdown, and the subtype would then name the file .markdown.
+		"text/markdown":   ".md",
+		"text/x-markdown": ".md",
 	}
 
 	// Check if we have a preferred extension for this MIME type
