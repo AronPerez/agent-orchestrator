@@ -2523,6 +2523,8 @@ export const ChatComposer = memo(function ChatComposer({
 		const delivery = current.ok ? current.draft.composer.delivery : durableDelivery;
 		if (!delivery || delivery.clientMessageId !== durableDelivery.clientMessageId) {
 			setDurableDelivery(delivery);
+			// Handed back or settled by the box that sent it: nothing is left to confirm.
+			if (!delivery) setDeliveryRecoveryNotice(null);
 			return;
 		}
 		// The chat already holds this message (or steer): it arrived though its answer was lost.
