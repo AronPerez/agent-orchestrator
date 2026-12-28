@@ -151,6 +151,20 @@ describe("mobile Chat API boundaries", () => {
 		expect(result.sessions[0]).toMatchObject({ isPinned: true, pinnedAt: "2026-08-09T10:00:00Z", lastActivityAt: "2026-08-08T10:00:00Z" });
 	});
 
+	it("reads a worker's time limit and how its goal ended", async () => {
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(response({ archived: NO_ARCHIVE, sessions: [
+				{ id: "w-1", projectId: "p-1", mode: "chat", goal: "Ship it", timeboxDeadlineAt: "2026-12-27T12:18:00Z", contractOutcome: "limit_hit" },
+				{ id: "w-2", projectId: "p-1", mode: "chat", goal: "Ship it", timeboxDeadlineAt: null, contractOutcome: "new_outcome" },
+			] }))
+			.mockResolvedValueOnce(response({ sessions: [] }))
+			.mockResolvedValueOnce(response({ projects: [] }));
+		const { sessions } = await getSessions(cfg);
+		expect(sessions[0]).toMatchObject({ timeboxDeadlineAt: "2026-12-27T12:18:00Z", contractOutcome: "limit_hit" });
+		expect(sessions[1]).not.toHaveProperty("timeboxDeadlineAt");
+		expect(sessions[1]?.contractOutcome).toBe("new_outcome");
+	});
+
 	it("polls live workers only and reads the archive's size", async () => {
 		vi.mocked(fetch)
 			.mockResolvedValueOnce(response({ archived: { total: 5, byProject: { "p-1": 4, "": 1 } }, sessions: [{ id: "w-1", projectId: "p-1", mode: "chat" }] }))
