@@ -506,7 +506,7 @@ func TestSpawnMarksARoutineWorker(t *testing.T) {
 	}
 }
 
-func TestCallerTurnIDNamesOnlyTheCallersOneRunningTurn(t *testing.T) {
+func TestCallerTurnIDNamesTheCallersRunningTurnOrTheOneBeforeItsWake(t *testing.T) {
 	own := caller.With(context.Background(), "parent")
 	for _, tc := range []struct {
 		name    string
@@ -518,7 +518,8 @@ func TestCallerTurnIDNamesOnlyTheCallersOneRunningTurn(t *testing.T) {
 		{name: "no caller", ctx: context.Background(), running: []string{"provider-1"}},
 		{name: "another session", ctx: caller.With(context.Background(), "mer-1"), running: []string{"provider-1"}},
 		{name: "two running turns", ctx: own, running: []string{"provider-1", "provider-2"}},
-		{name: "idle", ctx: own},
+		{name: "woken with no turn", ctx: own, want: "turn-before"},
+		{name: "another session while it is idle", ctx: caller.With(context.Background(), "mer-1")},
 		{name: "a turn not stored", ctx: own, running: []string{"provider-9"}},
 		{name: "a turn the provider has not named", ctx: own, running: []string{""}},
 	} {

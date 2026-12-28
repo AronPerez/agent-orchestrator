@@ -161,7 +161,9 @@ type turnByProviderReader interface {
 	TurnByProviderID(ctx context.Context, conversationID, providerTurnID string) (domain.ConversationTurn, error)
 }
 
-// CallerTurnID is the one running turn of session when session itself sent the command, else "".
+// CallerTurnID is the turn a command that session itself sent counts for: its one
+// running turn, or with none running the last one started, as an agent that its
+// own background job woke has. It is "" when that is unclear.
 func (s *Service) CallerTurnID(ctx context.Context, session domain.SessionID) string {
 	writer, ok := s.store.(conversationActionWriter)
 	reader, readsTurns := s.store.(turnByProviderReader)
@@ -177,7 +179,7 @@ func (s *Service) CallerTurnID(ctx context.Context, session domain.SessionID) st
 	}
 	providerTurnID := s.callerTurn(ctx, session, conversation.ID)
 	if providerTurnID == "" {
-		return ""
+		return s.wokenOrigin(ctx, session, conversation.ID, s.now())
 	}
 	turn, err := reader.TurnByProviderID(ctx, conversation.ID, providerTurnID)
 	if err != nil {

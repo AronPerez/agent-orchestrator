@@ -31,7 +31,7 @@ type BacklogService interface {
 	Tickets(context.Context, domain.ProjectID, backlogsvc.TicketFilter) (backlogsvc.TicketList, error)
 }
 
-// CallerTurns names the running turn of the session that sent a command.
+// CallerTurns names the turn that a session's own command counts for.
 type CallerTurns interface {
 	CallerTurnID(context.Context, domain.SessionID) string
 }
