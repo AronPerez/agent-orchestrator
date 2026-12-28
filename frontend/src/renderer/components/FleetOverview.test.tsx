@@ -1576,7 +1576,7 @@ describe("FleetOverview", () => {
 		const isShown = (element: HTMLElement) => {
 			const { left, top, bottom } = drawnAt(element);
 			const right = left + Number(screen.getByRole("tree").getAttribute("data-zoom")) * parseFloat(element.style.width);
-			return left >= 24 && right <= room.width - 24 && top >= 24 && bottom <= room.height - 56;
+			return left >= 12 && right <= room.width - 12 && top >= 24 && bottom <= room.height - 56;
 		};
 		let resized: ResizeObserverCallback[] = [];
 		beforeEach(() => {
@@ -1612,6 +1612,39 @@ describe("FleetOverview", () => {
 
 			expect(card("Alpha team")).toHaveAttribute("aria-expanded", "false");
 			for (const name of ["Alpha team", ...before]) expect(isShown(card(name)), name).toBe(true);
+		});
+
+		it("opens Top down at the largest size its width fits when it is too tall, and the other layouts at full size", async () => {
+			Object.assign(room, { width: 1031, height: 720 });
+			render(<FleetOverview localWorkspaces={fleet(5)} onOpen={vi.fn()} />);
+			const zoom = () => Number(screen.getByRole("tree").getAttribute("data-zoom"));
+			expect(card("Alpha worker 1").style.top).toBe(card("Alpha worker 2").style.top);
+			expect(card("Alpha team").style.top).toBe(card("Beta team").style.top);
+			expect(zoom()).toBeCloseTo(1007 / 1088, 2);
+			for (const name of ["Alpha worker 1", "Beta worker 2"]) {
+				const { left } = drawnAt(card(name));
+				expect(left, name).toBeGreaterThanOrEqual(12);
+				// The zoom attribute is rounded.
+				expect(left + zoom() * parseFloat(card(name).style.width), name).toBeLessThan(1031 - 11);
+			}
+
+			const choose = async (name: string) => userEvent.click(within(await openSubmenu(/^Layout/)).getByRole("menuitemradio", { name }));
+			await choose("Left to right");
+			expect(zoom()).toBe(1);
+			await choose("Top down");
+			expect(zoom()).toBeCloseTo(1007 / 1088, 2);
+			// Moving a card is what makes a layout of one's own.
+			act(() => card("Alpha team").focus());
+			fireEvent.keyDown(card("Alpha team"), { key: "ArrowUp", shiftKey: true });
+			await choose("Top down");
+			await choose("My layout");
+			expect(zoom()).toBe(1);
+		});
+
+		it("opens a drawing too wide and too tall at full size", () => {
+			Object.assign(room, { width: 560, height: 500 });
+			render(<FleetOverview localWorkspaces={fleet(5)} onOpen={vi.fn()} />);
+			expect(screen.getByRole("tree")).toHaveAttribute("data-zoom", "1.000");
 		});
 
 		it("does not rearrange the teams when the details open or close", async () => {
@@ -1793,8 +1826,11 @@ describe("FleetOverview", () => {
 
 	describe("a large set of requests on a 960 × 720 canvas", () => {
 		const room = { width: 960, height: 720 };
+		// Top down keeps 12px free at its sides, the other layouts 24px.
+		let side = 12;
 		let resized: ResizeObserverCallback[] = [];
 		beforeEach(() => {
+			side = 12;
 			Object.assign(room, { width: 960, height: 720 });
 			resized = [];
 			vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => room.width);
@@ -1826,12 +1862,13 @@ describe("FleetOverview", () => {
 		const card = (name: string) => screen.getByRole("treeitem", { name: new RegExp(`^${name},`) });
 		const expectInRoom = (element: HTMLElement) => {
 			const { left, top, bottom } = drawnAt(element);
-			expect(left).toBeGreaterThanOrEqual(24);
-			expect(left + Number(zoom()) * parseFloat(element.style.width)).toBeLessThanOrEqual(room.width - 24);
+			expect(left).toBeGreaterThanOrEqual(side);
+			expect(left + Number(zoom()) * parseFloat(element.style.width)).toBeLessThanOrEqual(room.width - side);
 			expect(top).toBeGreaterThanOrEqual(24);
 			expect(bottom).toBeLessThanOrEqual(room.height - 56);
 		};
 		const chooseLayout = async (name: "Top down" | "Left to right") => {
+			side = name === "Top down" ? 12 : 24;
 			const layouts = await openSubmenu(/^Layout/);
 			await userEvent.click(within(layouts).getByRole("menuitemradio", { name }));
 		};
@@ -1895,7 +1932,7 @@ describe("FleetOverview", () => {
 		});
 
 		it.each([
-			["Top down", 1000, 1020, 720, 720],
+			["Top down", 980, 996, 720, 720],
 			["Left to right", 1300, 1300, 321, 335],
 		] as const)("opens %s at full size when a fit would make captions too small, and fits once they stay readable", async (layout, tightWidth, roomyWidth, tightHeight, roomyHeight) => {
 			resizeTo(tightWidth, tightHeight);
@@ -1929,9 +1966,9 @@ describe("FleetOverview", () => {
 			expect(zoom()).toBe("1.000");
 			expectInRoom(card("Request 3"));
 			// Fitted, the 13px titles would still be readable here, but not the 12px captions.
-			resizeTo(1000);
+			resizeTo(980);
 			expect(zoom()).toBe("1.000");
-			resizeTo(1020);
+			resizeTo(996);
 			expect(Number(zoom())).toBeCloseTo(972 / 1052, 2);
 		});
 
@@ -1939,8 +1976,8 @@ describe("FleetOverview", () => {
 			.map((status, index) => session(`sibling-${index}`, `Sibling ${index}`, status)))];
 
 		it.each([
-			["cut off", 682, /^Sibling 0,/],
-			["out of view", 542, /^Sibling 0,/],
+			["cut off", 658, /^Sibling 0,/],
+			["out of view", 518, /^Sibling 0,/],
 			["in view", 1250, /^This computer$/],
 		])("Tab and Shift+Tab reach a card in view, without moving the map, when the first card is %s", async (_, width, reached) => {
 			resizeTo(width);
@@ -2035,6 +2072,7 @@ describe("FleetOverview", () => {
 			const menu = await openMapMenu(fromCard ? root : undefined);
 			await userEvent.click(within(menu).getByRole("menuitem", { name: /^Layout/ }));
 			await userEvent.click(await screen.findByRole("menuitemradio", { name: "Left to right" }));
+			side = 24;
 
 			await waitFor(() => expect(card("Request 0")).toHaveFocus());
 			expectInRoom(card("Request 0"));

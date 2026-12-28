@@ -628,7 +628,7 @@ describe("managers side by side, top down", () => {
 	const above = [item("machine"), item("project", "machine"), item("lead", "project")];
 	const sample = [...above, ...team("a", 4), ...team("b", 4)];
 	// The map's width at 100%, inside its margins, in a 1280 window with the sidebar open, and in a narrow one.
-	const WIDE = 983;
+	const WIDE = 1007;
 	const NARROW = 615;
 	const at = (layout: FleetCanvasLayout, key: string) => [boxOf(layout, key).x, boxOf(layout, key).y];
 	const expectNoOverlap = (layout: FleetCanvasLayout) => {
@@ -687,13 +687,32 @@ describe("managers side by side, top down", () => {
 			const before = row[index]!;
 			expect(box.y > before.y || (box.y === before.y && box.x > before.x), `${box.key} follows ${before.key}`).toBe(true);
 		}
-		if (room) expect(layout.width).toBeLessThanOrEqual(room);
+		if (room) expect(layout.width * FLEET_READABLE_ZOOM).toBeLessThanOrEqual(room);
 		expect(new Set(row.map((box) => box.y)).size).toBeGreaterThan(1);
 		expectNoOverlap(layout);
 	});
 
+	const columnsOf = (layout: FleetCanvasLayout, key: string) => new Set([1, 2, 3, 4].map((index) => boxOf(layout, `${key}-${index}`).x)).size;
+
+	it.each([[975, 1], [997, 1], [998, 2], [WIDE, 2], [1050, 2], [1067, 2], [1068, 2], [1087, 2], [1088, 2], [1119, 2]])(
+		"keeps the teams' columns and places in a room of %s when their lead starts a worker and then a third manager",
+		(room, columns) => {
+			let before: FleetCanvasLayout | undefined;
+			for (const started of [[], children("lead", "own-", 1), [...children("lead", "own-", 1), ...team("c", 4)]]) {
+				const layout = layoutFleetCanvas([...sample, ...started], { room });
+				expect([columnsOf(layout, "a"), columnsOf(layout, "b")]).toEqual([columns, columns]);
+				for (const { key, x, y } of before?.boxes.filter((box) => /^[ab]/.test(box.key)) ?? []) {
+					expect(Math.abs(boxOf(layout, key).x - x), key).toBeLessThanOrEqual(20);
+					expect(boxOf(layout, key).y, key).toBe(y);
+				}
+				expect(layout.width * FLEET_READABLE_ZOOM).toBeLessThanOrEqual(room);
+				expectNoOverlap(layout);
+				before = layout;
+			}
+		},
+	);
+
 	describe("one manager", () => {
-		const columnsOf = (layout: FleetCanvasLayout, key: string) => new Set([1, 2, 3, 4].map((index) => boxOf(layout, `${key}-${index}`).x)).size;
 		const besideWorkers = (count: number) => [...above, ...team("a", 4), ...children("lead", "own-", count)];
 
 		it.each([[1, WIDE], [2, WIDE], [4, WIDE], [1, NARROW], [2, NARROW], [4, NARROW]])("keeps its workers two by two beside %s workers of the lead's own, in a room of %s", (count, room) => {
