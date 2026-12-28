@@ -33,6 +33,8 @@ export type FleetCanvasItem = {
 	pileState?: string;
 	/** Its machine has not answered yet, so what is known of it may be old and holds no place. */
 	unread?: boolean;
+	/** Still being set up, so it has not worked yet. Its first work counts as its arrival. */
+	starting?: boolean;
 	below?: number;
 	/** A manager: top down, teams stand side by side with their workers two by two. */
 	team?: boolean;
@@ -169,6 +171,7 @@ type LayoutNode = {
 	/** Put somewhere by the person. */
 	placed?: boolean;
 	unread?: boolean;
+	starting?: boolean;
 	team?: boolean;
 	setIn: Rows;
 	pile?: FleetCanvasPile;
@@ -279,6 +282,9 @@ const sameTeam = (one: HeldTeam, other: HeldTeam) =>
 
 const NO_TEAM: HeldTeam = { order: [], homes: new Map(), trays: new Map() };
 
+/** Belongs to no stack yet. One that was given its place before keeps it, also when its start is tried again. */
+const isArriving = (child: LayoutNode, held: HeldTeam) => Boolean(child.starting) && !held.homes.has(child.key);
+
 /**
  * Which stack each session under a card may be in, and the sessions of each stack that is drawn. A card in view is never
  * taken into another stack; a session inside a closed one is not in view, so it goes to the stack of its new state.
@@ -319,7 +325,9 @@ function sortIntoStacks(parent: LayoutNode, held: HeldTeam, openStacks: Readonly
 		left.filter((stackKey) => held.order.includes(stackKey)).forEach((stackKey) => leftStacks.add(stackKey));
 	}
 	for (const [stackKey, members] of membersByStack) {
-		if (members.length < FLEET_PILE_FROM && !leftStacks.has(stackKey)) membersByStack.delete(stackKey);
+		// One still arriving forms no stack: it would gather the others, and spread them again when it starts to work.
+		const settled = members.filter((member) => !isArriving(member, held));
+		if (settled.length < FLEET_PILE_FROM && !leftStacks.has(stackKey)) membersByStack.delete(stackKey);
 	}
 	return { homes, membersByStack };
 }
@@ -341,7 +349,8 @@ function pileChildren(axes: Axes, parent: LayoutNode, openStacks: ReadonlySet<st
 	const order = holdOrder(parent, units, { ...held, homes });
 	for (const child of parent.children) {
 		const home = homes.get(child.key)?.at(-1);
-		if (home && home !== ownStackKey(parent, child) && !order.includes(home)) homes.set(child.key, []);
+		if (isArriving(child, held)) homes.delete(child.key);
+		else if (home && home !== ownStackKey(parent, child) && !order.includes(home)) homes.set(child.key, []);
 	}
 	const isUnread = parent.children.some((child) => child.unread);
 	parent.children = order.flatMap((key) => units.get(key) ?? []);
@@ -358,6 +367,7 @@ function buildTrees(axes: Axes, items: readonly FleetCanvasItem[], { pile = true
 		node.placed = positions?.has(item.key);
 		node.pileState = item.pileState;
 		node.unread = item.unread;
+		node.starting = item.starting;
 		node.team = item.team;
 		nodes.set(item.key, node);
 		(parent ? parent.children : roots).push(node);

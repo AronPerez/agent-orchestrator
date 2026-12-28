@@ -29,6 +29,8 @@ export type FleetCanvasCard = {
 	pileState?: string;
 	/** Its machine has not answered yet, so its place is not held. */
 	unread?: boolean;
+	/** Still being set up, so it has not worked yet. */
+	starting?: boolean;
 	/** A manager, whose workers stand together beside the other teams. */
 	team?: boolean;
 };
@@ -168,6 +170,7 @@ export function FleetCanvas({
 				parentKey: card.parentKey,
 				pileState: card.pileState,
 				unread: card.unread,
+				starting: card.starting,
 				team: card.team,
 				below: card.counts ? COUNTS_GAP + (card.countLines ?? 1) * COUNT_LINE_HEIGHT : 0,
 			})),
