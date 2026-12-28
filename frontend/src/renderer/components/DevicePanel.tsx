@@ -43,7 +43,7 @@ const FOLD_LEAD_MS = 3000;
 /** What decides the frame and the picture's way up: the lit display, its size and its orientation. */
 const screenShape = (screen: ScreenConfig) => `${screen.screenId} ${screen.orientation} ${screen.width}x${screen.height}`;
 // Under devicesQueryKey, so invalidating the status refreshes it too.
-const deviceSupportQueryKey = ["devices", "support"] as const;
+export const deviceSupportQueryKey = ["devices", "support"] as const;
 export const sessionDeviceQueryKey = (sessionId: string) => ["session-device", sessionId] as const;
 
 async function fetchDeviceStatus(): Promise<DeviceStatus> {

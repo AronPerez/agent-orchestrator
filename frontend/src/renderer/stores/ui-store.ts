@@ -188,6 +188,15 @@ export type InspectorSessionState = {
 	canvasUnseen?: boolean;
 	/** A computer-use step arrived while the Computer Use tab was not visible. */
 	computerUseUnseen?: boolean;
+	/** What an agent opened while a narrow window kept the panel closed; the panel button shows a dot until the panel opens. */
+	agentViewsWaiting?: {
+		/** Oldest first; the panel opens on the last. */
+		views: InspectorView[];
+		/** The registered files behind `artifacts`, by id or path. */
+		files: string[];
+		/** The panel as it was left, for when the agent takes everything back. */
+		before: Pick<InspectorSessionState, "view" | "openTabs">;
+	};
 	/** Files tab: review changed files directly. Defaults to true; false shows the full tree. */
 	filesChangedOnly?: boolean;
 	/** Files tab: the branch and changes under review, shared by the docked and maximized explorers. Unset follows the default. */
@@ -574,6 +583,12 @@ export type UiState = {
 	setQuickDetailsOpen: (isOpen: boolean, options?: { closeInspectorSessionId?: string }) => void;
 	toggleQuickDetails: (sessionId: string, options?: { closeInspector?: boolean }) => void;
 	setInspectorView: (sessionId: string, view: InspectorView) => void;
+	/** Puts what an agent opened in front in the closed panel, and marks the panel button until the panel opens. */
+	holdAgentView: (sessionId: string, view: InspectorView, files?: string[]) => void;
+	/** The agent took back something that waits: the newest thing left comes in front, or the panel is as it was. */
+	releaseAgentView: (sessionId: string, view: InspectorView) => void;
+	/** The files that still wait, by the id or path they have now. */
+	setWaitingFiles: (sessionId: string, files: string[]) => void;
 	/** Opens a background task in the side panel's Background tasks tab. */
 	openTaskTab: (sessionId: string, task: BackgroundTask) => void;
 	/** Opens a task the Background tasks list already holds, keeping how it ended. */
@@ -764,6 +779,22 @@ function sameArtifactsView(a: RememberedArtifactsView | undefined, b: Remembered
 
 function inspectorState(sessions: Record<string, InspectorSessionState>, sessionId: string): InspectorSessionState {
 	return sessions[sessionId] ?? { isOpen: false, view: "summary" };
+}
+
+/** The "new" marks left once `view` has been shown. */
+function unseenAfter(current: InspectorSessionState, view: InspectorView) {
+	return {
+		browserUnseen: isBrowserInspectorView(view) ? false : current.browserUnseen,
+		artifactsUnseen: view === "artifacts" ? false : current.artifactsUnseen,
+		canvasUnseen: view === "canvas" ? false : current.canvasUnseen,
+		computerUseUnseen: view === "computerUse" ? false : current.computerUseUnseen,
+	};
+}
+
+/** Opening the panel shows what an agent left waiting in it. */
+function openedInspector(current: InspectorSessionState): InspectorSessionState {
+	if (!current.agentViewsWaiting) return { ...current, isOpen: true };
+	return { ...current, ...unseenAfter(current, current.view), isOpen: true, agentViewsWaiting: undefined };
 }
 
 /**
@@ -1333,7 +1364,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 			return {
 				inspectorSessions: {
 					...state.inspectorSessions,
-					[sessionId]: { ...current, isOpen },
+					[sessionId]: isOpen ? openedInspector(current) : { ...current, isOpen },
 				},
 			};
 		}),
@@ -1343,7 +1374,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 			return {
 				inspectorSessions: {
 					...state.inspectorSessions,
-					[sessionId]: { ...current, isOpen: !current.isOpen },
+					[sessionId]: current.isOpen ? { ...current, isOpen: false } : openedInspector(current),
 				},
 			};
 		}),
@@ -1393,15 +1424,65 @@ export const useUiStore = create<UiState>((set, get) => ({
 	setInspectorView: (sessionId, view) =>
 		set((state) => {
 			const current = inspectorState(state.inspectorSessions, sessionId);
-			const browserUnseen = isBrowserInspectorView(view) ? false : current.browserUnseen;
-			const artifactsUnseen = view === "artifacts" ? false : current.artifactsUnseen;
-			const canvasUnseen = view === "canvas" ? false : current.canvasUnseen;
-			const computerUseUnseen = view === "computerUse" ? false : current.computerUseUnseen;
 			const openTabs = normalizeInspectorOpenTabs(current.openTabs, view);
 			return {
 				inspectorSessions: {
 					...state.inspectorSessions,
-					[sessionId]: { ...current, view, openTabs, browserUnseen, artifactsUnseen, canvasUnseen, computerUseUnseen },
+					[sessionId]: { ...current, view, openTabs, ...unseenAfter(current, view) },
+				},
+			};
+		}),
+	holdAgentView: (sessionId, view, files = []) =>
+		set((state) => {
+			const current = inspectorState(state.inspectorSessions, sessionId);
+			const waiting = current.agentViewsWaiting;
+			return {
+				inspectorSessions: {
+					...state.inspectorSessions,
+					[sessionId]: {
+						...current,
+						view,
+						openTabs: normalizeInspectorOpenTabs(current.openTabs, view),
+						agentViewsWaiting: {
+							views: [...(waiting?.views ?? []).filter((other) => other !== view), view],
+							files: [...(waiting?.files ?? []), ...files],
+							before: waiting?.before ?? { view: current.view, openTabs: normalizeInspectorOpenTabs(current.openTabs) },
+						},
+						// Its own tab stays marked too, should the panel open on something else.
+						browserUnseen: isBrowserInspectorView(view) || current.browserUnseen,
+						artifactsUnseen: view === "artifacts" || current.artifactsUnseen,
+					},
+				},
+			};
+		}),
+	releaseAgentView: (sessionId, view) =>
+		set((state) => {
+			const current = inspectorState(state.inspectorSessions, sessionId);
+			const waiting = current.agentViewsWaiting;
+			if (!waiting?.views.includes(view)) return state;
+			const views = waiting.views.filter((other) => other !== view);
+			const inFront = current.view === view || (view === "browser" && isBrowserInspectorView(current.view));
+			return {
+				inspectorSessions: {
+					...state.inspectorSessions,
+					[sessionId]: {
+						...current,
+						...unseenAfter(current, view),
+						view: inFront ? (views.at(-1) ?? waiting.before.view) : current.view,
+						openTabs: current.openTabs?.filter((tab) => tab !== view || waiting.before.openTabs?.includes(tab)),
+						agentViewsWaiting: views.length > 0 ? { ...waiting, views, files: view === "artifacts" ? [] : waiting.files } : undefined,
+					},
+				},
+			};
+		}),
+	setWaitingFiles: (sessionId, files) =>
+		set((state) => {
+			const current = state.inspectorSessions[sessionId];
+			if (!current?.agentViewsWaiting) return state;
+			return {
+				inspectorSessions: {
+					...state.inspectorSessions,
+					[sessionId]: { ...current, agentViewsWaiting: { ...current.agentViewsWaiting, files } },
 				},
 			};
 		}),
@@ -1409,14 +1490,10 @@ export const useUiStore = create<UiState>((set, get) => ({
 		set((state) => {
 			const current = inspectorState(state.inspectorSessions, sessionId);
 			const openTabs = normalizeInspectorOpenTabs(current.openTabs, view);
-			const browserUnseen = isBrowserInspectorView(view) ? false : current.browserUnseen;
-			const artifactsUnseen = view === "artifacts" ? false : current.artifactsUnseen;
-			const canvasUnseen = view === "canvas" ? false : current.canvasUnseen;
-			const computerUseUnseen = view === "computerUse" ? false : current.computerUseUnseen;
 			return {
 				inspectorSessions: {
 					...state.inspectorSessions,
-					[sessionId]: { ...current, view, openTabs, browserUnseen, artifactsUnseen, canvasUnseen, computerUseUnseen },
+					[sessionId]: { ...current, view, openTabs, ...unseenAfter(current, view) },
 				},
 			};
 		}),
@@ -1463,7 +1540,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 			return {
 				inspectorSessions: {
 					...state.inspectorSessions,
-					[sessionId]: { ...current, isOpen: true, view: "task", openTabs, taskTabs, activeTaskTab: task.id },
+					[sessionId]: { ...current, isOpen: true, agentViewsWaiting: undefined, view: "task", openTabs, taskTabs, activeTaskTab: task.id },
 				},
 			};
 		}),

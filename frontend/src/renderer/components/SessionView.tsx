@@ -314,6 +314,22 @@ function previewRevealKey(previewUrl?: string, previewRevision?: number): string
 
 const BROWSER_REVEAL_ACTIONS = new Set(["open", "tab-new"]);
 
+/**
+ * In a narrow window an open panel covers the chat, so what an agent opens waits
+ * in the closed panel instead. False when the panel should open or switch as usual.
+ */
+function heldForNarrowChat(uiSessionId: string, view: InspectorView, files?: string[]): boolean {
+	const { holdAgentView, inspectorSessions } = useUiStore.getState();
+	if (!isMobileWidth() || inspectorIsOpen(inspectorSessions, uiSessionId)) return false;
+	holdAgentView(uiSessionId, view, files);
+	return true;
+}
+
+const artifactKey = (file: SessionArtifact) => file.id ?? file.path;
+
+const newestArtifact = (files: SessionArtifact[]) =>
+	files.reduce((latest, file) => ((Date.parse(file.updatedAt) || 0) > (Date.parse(latest.updatedAt) || 0) ? file : latest));
+
 function browserIsVisible(sessionId: string, browserPoppedOut: boolean): boolean {
 	if (browserPoppedOut) return true;
 	const { inspectorSessions } = useUiStore.getState();
@@ -512,10 +528,14 @@ function QuickDetailsTriggerSlot({ uiSessionId, isOpen, onToggle }: { uiSessionI
 	return inspectorOpen ? null : <SessionQuickDetailsTrigger isOpen={isOpen} onToggle={onToggle} />;
 }
 
-/** The top bar's inspector toggle, subscribed on its own so its label follows the rail without re-rendering SessionView. */
+/**
+ * The top bar's inspector toggle, subscribed on its own so its label follows the rail without re-rendering SessionView.
+ * Its dot says something new waits in the closed panel: what an agent opened in a narrow window, or an orchestrator's Browser activity.
+ */
 function InspectorToggleButton({ uiSessionId, showBrowserUnseen, onToggle }: { uiSessionId: string; showBrowserUnseen: boolean; onToggle: () => void }) {
 	const { t } = useTranslation();
 	const isOpen = useUiStore((state) => inspectorIsOpen(state.inspectorSessions, uiSessionId));
+	const agentViewWaiting = useUiStore((state) => Boolean(state.inspectorSessions[uiSessionId]?.agentViewsWaiting));
 	const label = isOpen ? t("shell.closeInspector") : t("shell.openInspector");
 	return (
 		<Tooltip>
@@ -530,11 +550,11 @@ function InspectorToggleButton({ uiSessionId, showBrowserUnseen, onToggle }: { u
 				>
 					<span className="relative inline-flex">
 						<PanelRight className="size-icon-sm" aria-hidden="true" />
-						{showBrowserUnseen && !isOpen ? (
+						{(showBrowserUnseen || agentViewWaiting) && !isOpen ? (
 							<span
 								aria-hidden="true"
 								className="pointer-events-none absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-primary ring-2 ring-background"
-								data-testid="orchestrator-browser-unseen-indicator"
+								data-testid="inspector-unseen-indicator"
 							/>
 						) : null}
 					</span>
@@ -960,6 +980,8 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	const clearWorkspaceFileOpenRequest = useUiStore((state) => state.clearWorkspaceFileOpenRequest);
 	const initializeInspectorSession = useUiStore((state) => state.initializeInspectorSession);
 	const setBrowserContentRevealed = useUiStore((state) => state.setBrowserContentRevealed);
+	const releaseAgentView = useUiStore((state) => state.releaseAgentView);
+	const setWaitingFiles = useUiStore((state) => state.setWaitingFiles);
 	const setBrowserUnseen = useUiStore((state) => state.setBrowserUnseen);
 	const setComputerUseUnseen = useUiStore((state) => state.setComputerUseUnseen);
 	const setArtifactsUnseen = useUiStore((state) => state.setArtifactsUnseen);
@@ -2474,6 +2496,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	// A maximized Files or Browser would cover the revealed tab, so both go back
 	// to the inspector first, as opening an artifact does.
 	const revealDevice = useCallback(() => {
+		if (heldForNarrowChat(uiSessionId, "device")) return;
 		setBrowserPopOutState({ sessionId, phase: "docked" });
 		closeMaximized();
 		transitionInspectorView("device");
@@ -2486,6 +2509,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	const cloudDesktopAvailable = Boolean(session?.cloud && cloudCpReady && cloudCpBaseUrl)
 		&& sessionOffering.features.includes(CLOUD_DESKTOP_FEATURE);
 	const revealCloudDesktop = useCallback(() => {
+		if (heldForNarrowChat(uiSessionId, "desktop")) return;
 		setBrowserPopOutState({ sessionId, phase: "docked" });
 		closeMaximized();
 		transitionInspectorView("desktop");
@@ -3509,6 +3533,13 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 
 	const { fullscreenArtifact, openFullscreenArtifact } = useFullscreenArtifact(session, hostId);
 	const fullscreenArtifactOpen = fullscreenArtifact !== null;
+	const selectArtifact = useCallback(
+		(target: { feedback?: boolean; path: string }) => setArtifactRequestsBySession((current) => ({
+			...current,
+			[uiSessionId]: { feedback: target.feedback, path: target.path, key: nextArtifactRequestKey() },
+		})),
+		[uiSessionId],
+	);
 	const handleOpenArtifact = useCallback(
 		(target: { feedback?: boolean; fullscreen?: boolean; path: string }) => {
 			if (target.fullscreen) {
@@ -3519,12 +3550,9 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			closeMaximized();
 			transitionInspectorView("artifacts");
 			setInspectorOpenForSession(uiSessionId, true);
-			setArtifactRequestsBySession((current) => ({
-				...current,
-				[uiSessionId]: { feedback: target.feedback, path: target.path, key: nextArtifactRequestKey() },
-			}));
+			selectArtifact(target);
 		},
-		[closeMaximized, openFullscreenArtifact, sessionId, setInspectorOpenForSession, transitionInspectorView, uiSessionId],
+		[closeMaximized, openFullscreenArtifact, selectArtifact, sessionId, setInspectorOpenForSession, transitionInspectorView, uiSessionId],
 	);
 
 	// A deliverable the agent registers with `ao artifact add` while the user
@@ -3548,27 +3576,26 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	useEffect(() => {
 		if (!hasInspector) return;
 		const registered = (artifactFiles ?? []).filter((file) => file.registered);
-		const keyOf = (file: SessionArtifact) => file.id ?? file.path;
 		const baseline = registeredArtifactsBaselineRef.current;
 		if (!baseline || baseline.sessionId !== uiSessionId) {
-			registeredArtifactsBaselineRef.current = { sessionId: uiSessionId, keys: new Set(registered.map(keyOf)), settled: !artifactListUnsettled };
+			registeredArtifactsBaselineRef.current = { sessionId: uiSessionId, keys: new Set(registered.map(artifactKey)), settled: !artifactListUnsettled };
 			return;
 		}
 		if (!baseline.settled) {
-			for (const file of registered) baseline.keys.add(keyOf(file));
+			for (const file of registered) baseline.keys.add(artifactKey(file));
 			baseline.settled = !artifactListUnsettled;
 			return;
 		}
 		// A rename keeps its id; a file without one counts as known under an old path.
 		const added = registered.filter(
-			(file) => !baseline.keys.has(keyOf(file)) && !(file.previousPaths ?? []).some((previous) => baseline.keys.has(previous)),
+			(file) => !baseline.keys.has(artifactKey(file)) && !(file.previousPaths ?? []).some((previous) => baseline.keys.has(previous)),
 		);
-		for (const file of registered) baseline.keys.add(keyOf(file));
+		for (const file of registered) baseline.keys.add(artifactKey(file));
 		if (added.length === 0 || terminated) return;
 		const inspector = useUiStore.getState().inspectorSessions[uiSessionId];
 		const busy = fullscreenArtifactOpen || workspaceCovered || (browserPoppedOut && hasBrowserContent)
 			|| Boolean(inspector?.isOpen && (inspector.view === "files" || (isBrowserInspectorView(inspector.view) && hasBrowserContent)));
-		const newest = added.reduce((latest, file) => ((Date.parse(file.updatedAt) || 0) > (Date.parse(latest.updatedAt) || 0) ? file : latest));
+		const newest = newestArtifact(added);
 		if (busy) {
 			setArtifactsUnseen(uiSessionId, true);
 			// The badge sits on the rail, which a maximized Browser covers and a
@@ -3582,8 +3609,31 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			});
 			return;
 		}
-		handleOpenArtifact({ path: newest.path });
-	}, [artifactFiles, browserPoppedOut, fullscreenArtifactOpen, workspaceCovered, handleOpenArtifact, hasBrowserContent, artifactListUnsettled, hasInspector, setArtifactsUnseen, showGlobalToast, t, terminated, uiSessionId]);
+		if (heldForNarrowChat(uiSessionId, "artifacts", added.map(artifactKey))) selectArtifact({ path: newest.path });
+		else handleOpenArtifact({ path: newest.path });
+	}, [artifactFiles, browserPoppedOut, fullscreenArtifactOpen, workspaceCovered, handleOpenArtifact, hasBrowserContent, artifactListUnsettled, hasInspector, selectArtifact, setArtifactsUnseen, showGlobalToast, t, terminated, uiSessionId]);
+
+	// A file removed before the panel showed it no longer waits there: the newest
+	// one left does. A list that failed to load reads as empty too, so a file that
+	// comes back counts as new and waits again. A renamed file waits under its new
+	// path only, or the old one would still make it known when it comes back.
+	useEffect(() => {
+		const waiting = useUiStore.getState().inspectorSessions[uiSessionId]?.agentViewsWaiting;
+		if (!hasInspector || artifactListUnsettled || !waiting?.views.includes("artifacts")) return;
+		const left = (artifactFiles ?? []).filter(
+			(file) => file.registered && [artifactKey(file), ...(file.previousPaths ?? [])].some((key) => waiting.files.includes(key)),
+		);
+		const files = left.map(artifactKey);
+		for (const key of waiting.files) if (!files.includes(key)) registeredArtifactsBaselineRef.current?.keys.delete(key);
+		if (left.length === 0) releaseAgentView(uiSessionId, "artifacts");
+		else setWaitingFiles(uiSessionId, files);
+		setArtifactRequestsBySession((current) => {
+			const { [uiSessionId]: request, ...others } = current;
+			if (left.length === 0) return others;
+			const { path } = newestArtifact(left);
+			return request?.path === path ? current : { ...others, [uiSessionId]: { path, key: nextArtifactRequestKey() } };
+		});
+	}, [artifactFiles, artifactListUnsettled, hasInspector, releaseAgentView, setWaitingFiles, uiSessionId]);
 
 	// The toast's Open writes this session's inspector state through its own
 	// closure, so it must not outlive the session it was raised for.
@@ -3892,6 +3942,11 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	useEffect(() => {
 		if (!hasInspector) return;
 		const current = useUiStore.getState().inspectorSessions[uiSessionId];
+		if (!hasBrowserContent && current?.agentViewsWaiting?.views.includes("browser")) {
+			// On a return to a session its page is unknown until its view is found.
+			if (!browserViewId) return;
+			releaseAgentView(uiSessionId, "browser");
+		}
 		if (browserOnly) {
 			if (terminated && current?.browserUnseen) setBrowserUnseen(uiSessionId, false);
 			return;
@@ -3906,8 +3961,10 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	}, [
 		hasBrowserContent,
 		browserOnly,
+		browserViewId,
 		hasInspector,
 		previewRevision,
+		releaseAgentView,
 		uiSessionId,
 		setBrowserContentRevealed,
 		setBrowserUnseen,
@@ -3922,7 +3979,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	const revealBrowserPanel = useCallback(() => {
 		setBrowserContentRevealed(uiSessionId, true);
 		setBrowserUnseen(uiSessionId, false);
-		if (browserIsVisible(uiSessionId, browserPoppedOut)) return;
+		if (browserIsVisible(uiSessionId, browserPoppedOut) || heldForNarrowChat(uiSessionId, "browser")) return;
 		closeMaximized();
 		transitionInspectorView("browser");
 		setInspectorOpenForSession(uiSessionId, true);
@@ -4386,11 +4443,12 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 					sessionId={session.id}
 				/>
 			) : null}
-			<DeviceRevealWatcher enabled={deviceAvailable} onReveal={revealDevice} sessionId={sessionId} terminated={terminated} uiSessionId={uiSessionId} />
+			<DeviceRevealWatcher enabled={deviceAvailable} onGone={() => releaseAgentView(uiSessionId, "device")} onReveal={revealDevice} sessionId={sessionId} terminated={terminated} uiSessionId={uiSessionId} />
 			{session?.cloud && cloudDesktopAvailable ? (
 				<CloudDesktopRevealWatcher
 					baseUrl={cloudCpBaseUrl}
 					enabled={cloudDesktopAvailable}
+					onGone={() => releaseAgentView(uiSessionId, "desktop")}
 					onReveal={revealCloudDesktop}
 					orgId={session.cloud.orgId}
 					sessionId={session.id}

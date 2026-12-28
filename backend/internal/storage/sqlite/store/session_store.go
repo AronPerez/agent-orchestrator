@@ -1591,6 +1591,8 @@ func cloudOriginValue(text string) *domain.CloudOrigin {
 
 func rowToRecord(row gen.GetSessionRow) domain.SessionRecord {
 	return domain.SessionRecord{
+		ManagerSessionID: domain.SessionID(row.ManagerSessionID),
+
 		ParentHostID:              row.ParentHostID,
 		ParentSessionID:           domain.SessionID(row.ParentSessionID),
 		Revision:                  row.Revision,

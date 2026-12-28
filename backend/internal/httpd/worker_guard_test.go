@@ -269,7 +269,7 @@ const permissionChange = `{"permissions":"default"}`
 // userSettingPath is a route key as a method and a concrete path.
 func userSettingPath(key string) (method, path string) {
 	method, pattern, _ := strings.Cut(key, " ")
-	return method, strings.NewReplacer("{agent}", "codex", "{tokenId}", "tok_1").Replace(pattern)
+	return method, strings.NewReplacer("{agent}", "codex", "{tokenId}", "tok_1", "{sessionId}", "ao-2").Replace(pattern)
 }
 
 // Only the user changes app-wide settings, with both orchestrator modes. A

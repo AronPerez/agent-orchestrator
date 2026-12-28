@@ -1,7 +1,9 @@
 import {
 	buildFleetTree,
+	fleetResultKeys,
 	fleetRollupStatus,
 	fleetState,
+	flattenFleetSessions,
 	resolveFleetCollapsedKeys,
 	type FleetCollapsePreferences,
 	type FleetProjectNode,
@@ -182,26 +184,50 @@ export function mobileFleetSearchText(
 }
 
 export type MobileFleetNode = FleetSessionNode<MobileFleetSession>;
-export type MobileFleetEntry = { node: MobileFleetNode; parent?: MobileFleetNode };
+export type MobileFleetEntry = {
+	node: MobileFleetNode;
+	parent?: MobileFleetNode;
+	/** The rows it is drawn under: project, computer and every session above it. */
+	above: readonly string[];
+};
 
 export function indexMobileFleet(projects: readonly FleetProjectNode<MobileFleetSession>[]): Map<string, MobileFleetEntry> {
 	const entries = new Map<string, MobileFleetEntry>();
-	const visit = (node: MobileFleetNode, parent?: MobileFleetNode) => {
-		entries.set(node.key, { node, parent });
-		for (const child of node.children) visit(child, node);
+	const visit = (node: MobileFleetNode, above: readonly string[], parent?: MobileFleetNode) => {
+		entries.set(node.key, { node, parent, above });
+		for (const child of node.children) visit(child, [...above, node.key], node);
 	};
-	for (const project of projects) for (const machine of project.machines) for (const node of machine.sessions) visit(node);
+	for (const project of projects) for (const machine of project.machines) for (const node of machine.sessions) visit(node, [project.key, machine.key]);
 	return entries;
 }
 
 export const isMobileFleetTeam = ({ node, parent }: MobileFleetEntry): boolean =>
 	node.children.length > 0 && (node.role !== "orchestrator" || parent !== undefined);
 
+/** A session's parents, nearest first. */
+export function mobileFleetAncestors({ parent }: MobileFleetEntry, entries: ReadonlyMap<string, MobileFleetEntry>): MobileFleetNode[] {
+	const ancestors: MobileFleetNode[] = [];
+	for (let node = parent; node; node = entries.get(node.key)?.parent) ancestors.push(node);
+	return ancestors;
+}
+
+/** The listed sessions in the list's order, folded ones included and mere lead-ins left out. */
+export const mobileFleetResults = (
+	projects: readonly FleetProjectNode<MobileFleetSession>[],
+	leadIns: ReadonlySet<string>,
+): string[] => fleetResultKeys(
+	flattenFleetSessions(projects.flatMap((project) => project.machines.flatMap((machine) => machine.sessions)), new Set())
+		.map(({ node }) => node),
+	leadIns,
+	"manager",
+);
+
 export function mobileFleetCollapsedKeys(
 	projects: readonly FleetProjectNode<MobileFleetSession>[],
 	preferences: FleetCollapsePreferences,
 	entries: ReadonlyMap<string, MobileFleetEntry>,
 	expandedTeamKey: string | undefined,
+	openedKeys: ReadonlySet<string>,
 ): Set<string> {
 	const leaf = (node: MobileFleetNode): MobileFleetNode => ({ ...node, children: [] });
 	const collapsed = resolveFleetCollapsedKeys(projects.map((project) => ({
@@ -212,6 +238,8 @@ export function mobileFleetCollapsedKeys(
 				node.role === "orchestrator" ? { ...node, children: node.children.map(leaf) } : leaf(node)),
 		})),
 	})), preferences);
+	for (const key of openedKeys) collapsed.delete(key);
+	// Of the teams, only the expanded one and those above it are open.
 	for (const [key, entry] of entries) if (isMobileFleetTeam(entry)) collapsed.add(key);
 	let open = expandedTeamKey ? entries.get(expandedTeamKey) : undefined;
 	while (open && isMobileFleetTeam(open)) {

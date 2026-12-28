@@ -58,6 +58,8 @@ session so the change renders in the desktop browser panel (the inspector rail's
 Browser tab); do not just describe it. A new `ao preview` target, `ao browser open`,
 or `ao browser tab new` reveals Browser for the session being viewed. Revealing
 opens the inspector and selects Browser without changing the routed session,
-project, or OS window focus. Passive browser activity (`snapshot`, `click`,
+project, or OS window focus. In a window under 768px a closed inspector stays
+closed, since it would cover the chat: its button shows a dot, and opening it
+shows Browser. Passive browser activity (`snapshot`, `click`,
 `fill`, `errors`, etc.) only badges a hidden Browser tab as unseen. Mention
 "check the Browser tab" when passive activity is the only update.
