@@ -3,7 +3,9 @@ package push
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
@@ -13,6 +15,7 @@ type fakeOrchestrators struct {
 	mode       domain.OrchestratorMode
 	sessions   map[domain.SessionID]domain.SessionRecord
 	identities map[domain.ProjectID]Orchestrator
+	activeErr  error
 }
 
 func (f fakeOrchestrators) OrchestratorMode(context.Context) domain.OrchestratorMode { return f.mode }
@@ -23,6 +26,9 @@ func (f fakeOrchestrators) GetSession(_ context.Context, id domain.SessionID) (d
 }
 
 func (f fakeOrchestrators) ActiveOrchestrator(_ context.Context, id domain.ProjectID) (domain.SessionRecord, bool, error) {
+	if f.activeErr != nil {
+		return domain.SessionRecord{}, false, f.activeErr
+	}
 	var sessions []domain.SessionRecord
 	for _, session := range f.sessions {
 		if session.ProjectID == id {
@@ -116,8 +122,27 @@ func TestPushNamesTheV2OrchestratorItBelongsTo(t *testing.T) {
 	}
 }
 
+func TestPushNamesTheNewestOfTwoOpenOrchestrators(t *testing.T) {
+	src := orchestratorFixture(domain.OrchestratorModeV2)
+	src.sessions["new-orch"] = domain.SessionRecord{ID: "new-orch", ProjectID: "release-app", Kind: domain.KindOrchestrator, CreatedAt: time.Unix(1, 0)}
+	for name, session := range map[string]domain.SessionID{
+		"a worker the older one started":  "rel-1",
+		"a worker moved to the older one": "rel-6",
+		"a worker of an ended one":        "rel-3",
+	} {
+		msg := pushFor(t, src, domain.NotificationRecord{ID: "ntf_1", SessionID: session, ProjectID: "release-app", Type: domain.NotificationNeedsInput})
+		if msg.Data["ownerSessionId"] != "new-orch" {
+			t.Errorf("%s: ownerSessionId = %v, want new-orch", name, msg.Data["ownerSessionId"])
+		}
+	}
+}
+
 func TestPushLeavesOutAnOrchestratorItDoesNotBelongTo(t *testing.T) {
 	v2 := orchestratorFixture(domain.OrchestratorModeV2)
+	exited := orchestratorFixture(domain.OrchestratorModeV2)
+	exited.sessions["rel-orch"] = domain.SessionRecord{ID: "rel-orch", ProjectID: "release-app", Kind: domain.KindOrchestrator, Activity: domain.Activity{State: domain.ActivityExited}}
+	unread := orchestratorFixture(domain.OrchestratorModeV2)
+	unread.activeErr = errors.New("db closed")
 	for name, tc := range map[string]struct {
 		src     Orchestrators
 		session domain.SessionID
@@ -129,6 +154,9 @@ func TestPushLeavesOutAnOrchestratorItDoesNotBelongTo(t *testing.T) {
 		"moved worker with V1":                      {orchestratorFixture(domain.OrchestratorModeV1), "rel-6"},
 		"worker of a project it shows as a project": {v2, "web-1"},
 		"orchestrator shown as a project":           {v2, "web-orch"},
+		"worker whose orchestrator has exited":      {exited, "rel-1"},
+		"worker with everybody above it exited":     {exited, "rel-8"},
+		"worker while sessions cannot be read":      {unread, "rel-1"},
 		"unknown session":                           {v2, "gone"},
 		"no session":                                {v2, ""},
 		"no orchestrator source":                    {nil, "rel-orch"},
