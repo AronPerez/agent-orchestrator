@@ -193,7 +193,7 @@ describe("layoutFleetCanvas", () => {
 
 		it.each([
 			["nothing when its team has two rows already", 2, 0],
-			["no card further than the rail its team's second row needs", 1, 20],
+			["nothing either when its team gets its second row", 1, 0],
 		])("moves %s, when managers stand side by side", (_, beside, furthest) => {
 			const fleet = (asking: boolean) => [
 				item("lead"),
@@ -699,6 +699,49 @@ describe("managers side by side, top down", () => {
 		for (const room of [WIDE, NARROW, 1300]) {
 			expect(columnsOf(layoutFleetCanvas(five("a"), { room }))).toBe(columnsOf(layoutFleetCanvas(five(), { room })));
 		}
+	});
+
+	describe("a team with a stack", () => {
+		const stackKey = fleetStackKey("a", "working");
+		/** One to five of its workers leave the stack because they need the person. */
+		const fleet = (asking: number, beside: string[], loose = 0) => [
+			...above,
+			item("a", "lead", { team: true }),
+			...children("a", "s", 5, { pileState: "working" }).map((each, index) => index < asking ? { ...each, pileState: undefined } : each),
+			...children("a", "loose", loose),
+			...beside.flatMap((key) => team(key, 1)),
+		];
+
+		it.each([[["b", "c"]], [["b", "c", "d"]]])("moves nothing when workers leave the stack it is alone with, beside %s", (beside) => {
+			const before = layoutFleetCanvas(fleet(0, beside), { room: 1200 });
+			for (const asking of [1, 2, 3, 4]) {
+				const after = layoutFleetCanvas(fleet(asking, beside), { room: 1200, heldStacks: before.heldStacks });
+				expect(after.boxes).toHaveLength(before.boxes.length + asking);
+				const sameRow = before.boxes.filter((box) => boxOf(after, box.key).y === box.y);
+				for (const box of before.boxes) expect(boxOf(after, box.key).x, box.key).toBe(box.x);
+				// Only its own second row makes room, below it.
+				if (asking === 1) expect(sameRow).toHaveLength(before.boxes.length);
+				expectNoOverlap(after);
+			}
+		});
+
+		it("stands in the left column from the start, and leaves a team without one as narrow as its workers", () => {
+			const layout = layoutFleetCanvas(fleet(0, ["b"]), { room: 1200 });
+			const asked = layoutFleetCanvas(fleet(1, ["b"]), { room: 1200, heldStacks: layout.heldStacks });
+			expect(boxOf(layout, stackKey).x).toBeLessThan(boxOf(layout, "a").x);
+			expect(boxOf(asked, "s1").x).toBeGreaterThan(boxOf(asked, stackKey).x);
+			expect(boxOf(layout, "b").x).toBe(boxOf(layout, "b-1").x);
+		});
+
+		it("grows by one card in a narrow window, and moves no team sideways", () => {
+			const before = layoutFleetCanvas(fleet(0, ["b", "c"]), { room: NARROW });
+			const after = layoutFleetCanvas(fleet(1, ["b", "c"]), { room: NARROW, heldStacks: before.heldStacks });
+			for (const box of before.boxes) {
+				expect(boxOf(after, box.key).x, box.key).toBe(box.x);
+				expect(boxOf(after, box.key).y - box.y).toBeGreaterThanOrEqual(0);
+				expect(boxOf(after, box.key).y - box.y).toBeLessThanOrEqual(64);
+			}
+		});
 	});
 
 	it("keeps a pile's tray clear of the team it opens in and the team beside it", () => {
