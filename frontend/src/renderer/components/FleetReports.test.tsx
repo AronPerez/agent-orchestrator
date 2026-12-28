@@ -63,6 +63,18 @@ async function choose(menu: RegExp, choice: string) {
 	await userEvent.click(within(await screen.findByRole("menu", { name: menu })).getByRole("menuitemradio", { name: choice }));
 }
 
+/** All that is drawn and read out about a session: its card, its details, and its entry in both lists. */
+async function everythingSaid(name: string) {
+	const spokenCard = card(name).getAttribute("aria-label");
+	const details = await inspect(name);
+	await choose(/^Group sessions/, "By status");
+	await userEvent.click(within(await openMenu()).getByRole("menuitemcheckbox", { name: "Show archived" }));
+	const status = { text: result(name).textContent, spoken: result(name).getAttribute("aria-label") };
+	await choose(/^Group sessions/, "Team list");
+	const team = result(name).textContent;
+	return { details, status, team, all: [spokenCard, ...details, status.text, status.spoken, team].join("\n") };
+}
+
 describe("Fleet follows the reports", () => {
 	beforeEach(() => window.localStorage.clear());
 
@@ -192,6 +204,30 @@ describe("Fleet follows the reports", () => {
 			expect(result("Checkout release")).not.toHaveTextContent("Reports to");
 		});
 
+		it.each([
+			["the one who gets them", "store-9", "Spawned by Orchestrator · store-9"],
+			["somebody else", "store-1", "Spawned by Orchestrator · store-1 · Archived"],
+		])("of a closed manager's team is all that is said, never who it reported to itself, with who started it: %s", async (_, parentSessionId, spawnedBy) => {
+			show([old, current, { ...release, parentSessionId, ...closed }, tax]);
+			const { details, status, team, all } = await everythingSaid("Checkout release");
+			expect(all).not.toContain("Reports to");
+			expect(details).toEqual(expect.arrayContaining([spawnedBy, "Reports go to Orchestrator · store-9"]));
+			expect(status.spoken).toBe("Checkout release, Manager, Terminated, Archived");
+			expect(status.text).toContain("Manager");
+			expect(team).toContain("Manager · Terminated · Reports go to Orchestrator · store-9 · Archived");
+		});
+
+		it.each([
+			["a manager that exited", "Checkout release", [{ ...release, ...exited }, tax]],
+			["a closed worker", "Confirm tax rounding", [release, { ...tax, ...closed, managerSessionId: "store-9" }, session("copy", "Update receipt copy", from("release"))]],
+		])("does not hide who %s reports to", async (_, name, team) => {
+			show([old, current, ...team]);
+			if (name === "Confirm tax rounding") await userEvent.click(within(await openMenu()).getByRole("menuitemcheckbox", { name: "Show archived" }));
+			expect(await inspect(name)).toContain("Reports to Orchestrator · store-9");
+			await choose(/^Group sessions/, "By status");
+			expect(result(name)).toHaveAccessibleName(/, Reports to Orchestrator · store-9, /);
+		});
+
 		it("is said on the card of an older orchestrator that is still open, telling two of one name apart", () => {
 			show([orchestrator("store-1", "Lead", 21), orchestrator("store-9", "Lead", 24), release, audit]);
 			const [older, newer] = screen.getAllByRole("treeitem", { name: /^Lead/ });
@@ -263,6 +299,18 @@ describe("Fleet follows the reports", () => {
 				expect(card("Bakery release")).not.toHaveAccessibleName(/Reports go to/);
 				expect(card("Bakery release")).not.toHaveTextContent("Reports go to");
 				expect(await inspect("Sweep the crumbs")).toEqual(expect.arrayContaining(["Reports to Orchestrator · store-9", "Spawned by Bakery release · Archived"]));
+			});
+
+			it.each([
+				["two", [crumbs], [oven]],
+				["one on another computer", [crumbs], []],
+			])("leaves the closed manager without either line when its workers report to %s", async (_, here, away) => {
+				showBoth(here, away);
+				const { details, status, team, all } = await everythingSaid("Bakery release");
+				expect(all).not.toMatch(/Reports (go )?to/);
+				expect(details).toContain("Spawned by Box lead");
+				expect(status.spoken).toBe("Bakery release, Manager, Terminated, Storefront, Build box, Archived");
+				expect(team).toContain("Manager · Terminated · Archived");
 			});
 
 			it("is left to the workers' own details when they report to two", async () => {
