@@ -1814,6 +1814,76 @@ describe("FleetOverview", () => {
 				expect(sidesOf(screen.getByRole("treeitem", { name: "8 Idle" })).left).toBeLessThan(-0.5);
 			});
 
+			describe("closing the details", () => {
+				const measure = () => act(() => resized.forEach((callback) => callback([], {} as ResizeObserver)));
+				/** Picks a session, as the details take room from the map. */
+				const pick = async (name: string) => {
+					await userEvent.click(card(name));
+					await screen.findByRole("complementary", { name: "Session details" });
+					measure();
+				};
+				const closeDetails = async () => {
+					await userEvent.click(screen.getAllByRole("button", { name: "Close details" })[0]!);
+					expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+					measure();
+				};
+				const drawing = () => {
+					const sides = screen.getAllByRole("treeitem").map(sidesOf);
+					return { left: Math.min(...sides.map(({ left }) => left)), right: Math.max(...sides.map(({ right }) => right)) };
+				};
+				it.each(["Beta worker 0", "Beta worker 1", "Beta worker 2", "Beta worker 3", "Gamma worker 0", "Gamma worker 1", "Delta worker 0"])("shows the whole width again: %s", async (name) => {
+					openProject([8, 4, 2, 1, 3], 1);
+					const before = wholeCards().length;
+					await pick(name);
+					expect(sidesOf(card(name)).right).toBeLessThanOrEqual(1030.5 - DETAILS_WIDTH);
+					await closeDetails();
+					expect(drawing().left).toBeGreaterThanOrEqual(-0.5);
+					expect(drawing().right).toBeLessThanOrEqual(1030.5);
+					expect(wholeCards()).toHaveLength(before);
+				});
+
+				it("fills the width when the drawing needs more", async () => {
+					openProject([8, 4, 2, 1, 3], 1);
+					fold(card("Gamma team"));
+					expect(drawing().right - drawing().left).toBeGreaterThan(1030.5);
+					await pick("Gamma team");
+					expect(drawing().right).toBeLessThan(1000);
+					await closeDetails();
+					expect(drawing().right).toBeCloseTo(1022, 0);
+					expect(sidesOf(card("Gamma team")).right).toBeLessThanOrEqual(1030.5);
+				});
+
+				it("leaves the map alone when the person moved it meanwhile", async () => {
+					openProject([8, 4, 2, 1, 3], 1);
+					await pick("Beta worker 1");
+					fireEvent.wheel(screen.getByRole("tree"), { deltaX: 40 });
+					const moved = drawing();
+					expect(moved.left).toBeLessThan(-0.5);
+					await closeDetails();
+					expect(drawing()).toEqual(moved);
+				});
+
+				it("moves nothing while they are open, or for another session", async () => {
+					openProject([8, 4, 2, 1, 3], 1);
+					await pick("Beta worker 1");
+					const picked = drawing();
+					expect(picked.left).toBeLessThan(-0.5);
+					measure();
+					expect(drawing()).toEqual(picked);
+					await pick("Beta worker 3");
+					expect(drawing()).toEqual(picked);
+				});
+
+				it("counts a team closed beside them as no move of the person's", async () => {
+					openProject([8, 4, 2, 1, 3], 1);
+					await pick("Beta worker 1");
+					fold(card("Delta team"));
+					await closeDetails();
+					const { left, right } = drawing();
+					expect(left < -0.5 && right < 1021.5).toBe(false);
+				});
+			});
+
 			it("leaves the card where it is when nothing would be cut", () => {
 				Object.assign(room, { width: 1800, height: 1000 });
 				render(<FleetOverview localWorkspaces={teamsOf([4, 4], 0)} onOpen={vi.fn()} />);
