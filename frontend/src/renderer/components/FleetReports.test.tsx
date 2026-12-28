@@ -229,6 +229,52 @@ describe("Fleet follows the reports", () => {
 			expect(lines().join()).not.toContain("Reports to");
 		});
 
+		describe("for a closed manager on another computer whose list was read", () => {
+			const there: Overrides = { hostId: "box" };
+			const oven = session("oven", "Watch the oven", from("release", there));
+			// Started from there, and working here under the same IDs.
+			const crumbs = session("crumbs", "Sweep the crumbs", from("release", { parentHostId: "box" }));
+			const showBoth = (here: WorkspaceSession[], away: WorkspaceSession[]) => show([current, { ...release, parentSessionId: "store-9" }, ...here], {
+				scope: undefined,
+				remoteHosts: [buildBox],
+				remoteWorkspaces: [workspace([
+					orchestrator("store-9", "Box lead", 24, there),
+					session("release", "Bakery release", from("store-9", { ...there, ...closed })),
+					...away,
+				], { hostId: "box" })],
+			});
+
+			it("is said by the names of that computer", async () => {
+				showBoth([], [oven]);
+				expect(card("Bakery release")).toHaveAccessibleName(/, Reports go to Box lead/);
+				expect(card("Bakery release")).toHaveAccessibleName(/, Archived/);
+				expect(await inspect("Watch the oven")).toEqual(expect.arrayContaining(["Reports to Box lead", "Spawned by Bakery release · Archived"]));
+			});
+
+			it("is the orchestrator here for a worker it started here", async () => {
+				showBoth([crumbs], []);
+				expect(card("Bakery release")).toHaveAccessibleName(/, Reports go to Orchestrator · store-9/);
+				expect(await inspect("Sweep the crumbs")).toEqual(expect.arrayContaining(["Reports to Orchestrator · store-9", "Spawned by Bakery release · Archived"]));
+			});
+
+			it("is left to the workers' own details when they report to two", async () => {
+				showBoth([crumbs], [oven]);
+				expect(card("Bakery release")).not.toHaveAccessibleName(/Reports go to/);
+				expect(await inspect("Watch the oven")).toContain("Reports to Box lead");
+				expect(await inspect("Sweep the crumbs")).toContain("Reports to Orchestrator · store-9");
+			});
+		});
+
+		it("names no session of this computer for a starter on another one whose list could not be read", async () => {
+			const here = session("crumbs", "Sweep the crumbs", from("release", { parentHostId: "box" }));
+			show([current, { ...release, parentSessionId: "store-9" }, here], { remoteHosts: [{ ...buildBox, status: "offline" }] });
+			expect(card("Sweep the crumbs")).toHaveAttribute("aria-level", "2");
+			expect(card("Sweep the crumbs")).toHaveTextContent("Parent's machine not connected");
+			const said = await inspect("Sweep the crumbs");
+			expect(said).toEqual(expect.arrayContaining(["Reports to Orchestrator · store-9", "Spawned by Build box/release", "Parent's machine not connected"]));
+			expect(said.join()).not.toContain("Checkout release");
+		});
+
 		it("is not a manager Fleet cannot find", async () => {
 			show([current, session("lost", "Lost worker", from("gone"))]);
 			const said = await inspect("Lost worker");
