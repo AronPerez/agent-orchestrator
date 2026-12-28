@@ -945,6 +945,8 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 				// from outside this page.
 				key={`${projectId}:${draftRevision}`}
 				snapshot={snapshot}
+				// Until the project says which agent it runs, the one shown is a guess.
+				openingAgentUnknown={task.projectLoading && !task.agentPicked}
 				onSessionLinkOpen={openSessionLink}
 				uiSessionId={draftId}
 				assetBaseUrl={remoteBase}
