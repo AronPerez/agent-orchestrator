@@ -65,7 +65,11 @@ vi.mock("./api", () => ({
 		}
 	},
 }));
-vi.mock("react-native-safe-area-context", () => ({ SafeAreaListener: "SafeAreaListener", SafeAreaView: "SafeAreaView" }));
+vi.mock("react-native-safe-area-context", () => ({
+	SafeAreaListener: "SafeAreaListener",
+	SafeAreaProvider: "SafeAreaProvider",
+	SafeAreaView: "SafeAreaView",
+}));
 vi.mock("@react-native-async-storage/async-storage", () => ({
 	default: { getItem: fixtures.getItem, setItem: fixtures.setItem },
 }));
@@ -1207,9 +1211,12 @@ describe("FleetTreeList", () => {
 		const view = renderTeams({ overlayTopInset: 24, contentBottomInset: 83 });
 		inspectRow(view, "Release");
 		const details = view.root.findByProps({ testID: "fleet-session-details" });
-		expect(details.type).toBe("SafeAreaView");
-		expect(details.props.edges).toEqual(edges);
-		expect(Object.assign({}, ...details.props.style).paddingTop).toBe(paddingTop);
+		// Its own provider: the app's outer one measures the window, without this screen's navigation bar.
+		expect(details.type).toBe("SafeAreaProvider");
+		const row = details.findByProps({ testID: "fleet-details-bar" });
+		expect(row.type).toBe("SafeAreaView");
+		expect(row.props.edges).toEqual(edges);
+		expect(Object.assign({}, ...row.props.style).paddingTop).toBe(paddingTop);
 		const page = details.findByType("ScrollView" as never);
 		expect(page.props.contentContainerStyle).toEqual({ paddingBottom: 83 });
 		for (const accessibilityLabel of ["Back to results", "Previous result", "Next result"]) {

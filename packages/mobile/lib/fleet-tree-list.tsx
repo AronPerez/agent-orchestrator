@@ -17,7 +17,7 @@ import {
 	type ScrollViewProps,
 	type ViewProps,
 } from "react-native";
-import { SafeAreaListener, SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaListener, SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import Svg, { Circle, Defs, Pattern, Rect } from "react-native-svg";
 import { fleetReportsGoTo } from "../../product-ui/src/fleet-teams";
 import {
@@ -411,14 +411,18 @@ function FleetSessionDetails({
 	const android = Platform.OS === "android";
 
 	return (
-		<SafeAreaView
+		// Its own provider: the app's outer one measures the window, without this screen's navigation bar.
+		<SafeAreaProvider
 			accessibilityViewIsModal
-			edges={android ? [] : ["top"]}
 			onAccessibilityEscape={onBack}
-			style={[StyleSheet.absoluteFill, styles.details, { paddingTop: android ? overlayTopInset : 0 }]}
+			style={[StyleSheet.absoluteFill, styles.details]}
 			testID="fleet-session-details"
 		>
-			<View style={[styles.bar, styles.detailsBar]} testID="fleet-details-bar">
+			<SafeAreaView
+				edges={android ? [] : ["top"]}
+				style={[styles.bar, styles.detailsBar, { paddingTop: android ? overlayTopInset : 0 }]}
+				testID="fleet-details-bar"
+			>
 				<Pressable
 					accessibilityLabel="Back to results"
 					accessibilityRole="button"
@@ -426,7 +430,7 @@ function FleetSessionDetails({
 					style={({ pressed }) => [styles.back, styles.barBack, pressed && styles.pressed]}
 				>
 					<AppSymbol name="back" size={iconSize.sm} color={theme.accent} />
-					<Text maxFontSizeMultiplier={fontScaleCap.chrome} style={styles.backLabel}>Back to results</Text>
+					<Text maxFontSizeMultiplier={fontScaleCap.chrome} style={[styles.backLabel, styles.barBackLabel]}>Back to results</Text>
 				</Pressable>
 				{position < 0 ? null : (
 					<>
@@ -452,7 +456,7 @@ function FleetSessionDetails({
 						})}
 					</>
 				)}
-			</View>
+			</SafeAreaView>
 			<ScrollView
 				contentContainerStyle={{ paddingBottom: contentBottomInset }}
 				contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
@@ -502,7 +506,7 @@ function FleetSessionDetails({
 					</View>
 				) : null}
 			</ScrollView>
-		</SafeAreaView>
+		</SafeAreaProvider>
 	);
 }
 
@@ -1575,7 +1579,8 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
 	details: { backgroundColor: theme.bgBase },
 	bar: { flexDirection: "row", alignItems: "center" },
 	detailsBar: { borderBottomWidth: rowDividerWidth, borderBottomColor: theme.borderDefault },
-	barBack: { flexGrow: 1, flexShrink: 1 },
+	barBack: { flexGrow: 1, flexShrink: 1, paddingRight: space.sm },
+	barBackLabel: { flexShrink: 1 },
 	position: { ...type.footnote, color: theme.textTertiary, fontVariant: ["tabular-nums"] },
 	step: { minWidth: touchTarget, minHeight: touchTarget, alignItems: "center", justifyContent: "center" },
 	stepDisabled: { opacity: stateOpacity.disabled },
