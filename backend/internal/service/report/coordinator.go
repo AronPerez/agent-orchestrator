@@ -561,7 +561,7 @@ func settlesDone(report domain.ReportRecord) bool {
 // unless they have already reported done. Without a live recipient the batch
 // keeps its deadline, so no retry loop starts early.
 func (c *Coordinator) earlyFlushAt(ctx context.Context, lane domain.ReportLane, pending []domain.ReportRecord) (time.Time, bool, error) {
-	if _, ok, err := c.recipient(ctx, lane); err != nil || !ok {
+	if _, ok, err := c.recipient(ctx, lane, false); err != nil || !ok {
 		return time.Time{}, false, err
 	}
 	recs, err := c.store.ListSessions(ctx, lane.ProjectID)
@@ -620,12 +620,11 @@ func (c *Coordinator) deliverLane(ctx context.Context, lane domain.ReportLane) e
 	if err != nil || len(batch.Reports) == 0 {
 		return err
 	}
-	target, ok, err := c.recipient(ctx, lane)
+	target, ok, err := c.recipient(ctx, lane, batch.fromSubagent())
 	if err != nil {
 		return c.release(ctx, batch, err)
 	}
-	// A subagent's result is its parent's business: it waits for the parent, not the orchestrator.
-	if !ok || (lane.Target != "" && target.ID != lane.Target && batch.fromSubagent()) {
+	if !ok {
 		return c.awaitRecipient(ctx, lane, batch)
 	}
 	return c.deliverTo(ctx, lane, batch, target)
@@ -700,17 +699,14 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 		turnID, err = c.delivery.Submit(submitCtx, target.ID, batch.RecoveryNotice(), delivery+":recovery")
 	}
 	if errors.Is(err, ErrReportDeliveryModeUnsupported) && target.ID == lane.Target {
-		if batch.fromSubagent() {
-			return c.awaitRecipient(ctx, lane, batch)
-		}
-		orchestrator, found, lookupErr := c.activeOrchestrator(ctx, lane.ProjectID)
+		next, found, lookupErr := domain.ReportReceiver(lane.Target, target, false, batch.fromSubagent(), c.orchestratorOf(ctx, lane.ProjectID))
 		switch {
 		case lookupErr != nil:
 			return c.release(ctx, batch, lookupErr)
 		case !found:
 			return c.awaitRecipient(ctx, lane, batch)
-		case orchestrator.ID != target.ID:
-			return c.deliverTo(ctx, lane, batch, orchestrator)
+		case next.ID != target.ID:
+			return c.deliverTo(ctx, lane, batch, next)
 		}
 	}
 	if err != nil {
@@ -745,17 +741,21 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 	return nil
 }
 
-func (c *Coordinator) recipient(ctx context.Context, lane domain.ReportLane) (domain.SessionRecord, bool, error) {
+func (c *Coordinator) recipient(ctx context.Context, lane domain.ReportLane, fromSubagent bool) (domain.SessionRecord, bool, error) {
+	var manager domain.SessionRecord
+	takes := false
 	if lane.Target != "" {
 		rec, found, err := c.store.GetSession(ctx, lane.Target)
 		if err != nil {
 			return domain.SessionRecord{}, false, err
 		}
-		if found && rec.TakesReports() {
-			return rec, true, nil
-		}
+		manager, takes = rec, found && rec.TakesReports()
 	}
-	return c.activeOrchestrator(ctx, lane.ProjectID)
+	return domain.ReportReceiver(lane.Target, manager, takes, fromSubagent, c.orchestratorOf(ctx, lane.ProjectID))
+}
+
+func (c *Coordinator) orchestratorOf(ctx context.Context, projectID domain.ProjectID) func() (domain.SessionRecord, bool, error) {
+	return func() (domain.SessionRecord, bool, error) { return c.activeOrchestrator(ctx, projectID) }
 }
 
 func (c *Coordinator) activeOrchestrator(ctx context.Context, projectID domain.ProjectID) (domain.SessionRecord, bool, error) {
