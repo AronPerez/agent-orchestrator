@@ -11,6 +11,7 @@ import { formatResetTime, UsageLimitMarker } from "../chat/UsageLimitNotice";
 import { SessionMarkerIcon } from "../SessionMarkerGlyph";
 import { Button } from "../ui/button";
 import { openSwarmPanel, swarmResultId, viewSwarmResult } from "./openSwarm";
+import { markdownAsTyped, swarmReason } from "./swarm-failure";
 import { swarmAnswer, swarmCardState, swarmFiles, type Swarm } from "./swarm-record";
 import { SwarmBoxContext } from "./SwarmBoxContext";
 import { chooseSwarm } from "./swarm-request";
@@ -132,7 +133,7 @@ function SwarmAnswer({ swarm, hostId }: Props) {
 				<AgentAvatar provider={orchestrator?.provider ?? ""} className="size-icon-md shrink-0" decorative />
 				{t("swarm.orchestrator")}
 			</p>
-			<ChatMarkdown text={swarmAnswer(swarm) ?? ""} />
+			<ChatMarkdown text={swarm.result || (swarmReason(swarm, t, markdownAsTyped) ?? "")} />
 			<SwarmFiles swarm={swarm} hostId={hostId} />
 		</div>
 	);

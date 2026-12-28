@@ -79,7 +79,7 @@ WHERE NOT EXISTS (
     WHERE c.call_id = ?8
       AND c.state <> 'needs_you'
 )
-RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 `
 
 type CreateDecisionNotificationParams struct {
@@ -127,6 +127,8 @@ func (q *Queries) CreateDecisionNotification(ctx context.Context, arg CreateDeci
 		&i.SourceKey,
 		&i.DecisionCallID,
 		&i.DecisionOriginHostID,
+		&i.SwarmID,
+		&i.SwarmState,
 	)
 	return i, err
 }
@@ -134,9 +136,9 @@ func (q *Queries) CreateDecisionNotification(ctx context.Context, arg CreateDeci
 const createNotification = `-- name: CreateNotification :one
 INSERT INTO notifications (
     id, session_id, project_id, pr_url, type, title, body, status, created_at, source_key,
-    decision_call_id, decision_origin_host_id
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+    decision_call_id, decision_origin_host_id, swarm_id, swarm_state
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 `
 
 type CreateNotificationParams struct {
@@ -152,6 +154,8 @@ type CreateNotificationParams struct {
 	SourceKey            string
 	DecisionCallID       string
 	DecisionOriginHostID string
+	SwarmID              string
+	SwarmState           domain.SwarmState
 }
 
 func (q *Queries) CreateNotification(ctx context.Context, arg CreateNotificationParams) (Notification, error) {
@@ -168,6 +172,8 @@ func (q *Queries) CreateNotification(ctx context.Context, arg CreateNotification
 		arg.SourceKey,
 		arg.DecisionCallID,
 		arg.DecisionOriginHostID,
+		arg.SwarmID,
+		arg.SwarmState,
 	)
 	var i Notification
 	err := row.Scan(
@@ -185,12 +191,14 @@ func (q *Queries) CreateNotification(ctx context.Context, arg CreateNotification
 		&i.SourceKey,
 		&i.DecisionCallID,
 		&i.DecisionOriginHostID,
+		&i.SwarmID,
+		&i.SwarmState,
 	)
 	return i, err
 }
 
 const deleteDecisionNotificationForReplacement = `-- name: DeleteDecisionNotificationForReplacement :one
-DELETE FROM notifications WHERE decision_call_id = ? RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+DELETE FROM notifications WHERE decision_call_id = ? RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 `
 
 func (q *Queries) DeleteDecisionNotificationForReplacement(ctx context.Context, decisionCallID string) (Notification, error) {
@@ -211,6 +219,8 @@ func (q *Queries) DeleteDecisionNotificationForReplacement(ctx context.Context, 
 		&i.SourceKey,
 		&i.DecisionCallID,
 		&i.DecisionOriginHostID,
+		&i.SwarmID,
+		&i.SwarmState,
 	)
 	return i, err
 }
@@ -350,7 +360,7 @@ func (q *Queries) DismissNotificationsByType(ctx context.Context, type_ domain.N
 }
 
 const getNotificationBySourceKey = `-- name: GetNotificationBySourceKey :one
-SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id FROM notifications WHERE source_key = ? AND source_key <> '' LIMIT 1
+SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state FROM notifications WHERE source_key = ? AND source_key <> '' LIMIT 1
 `
 
 func (q *Queries) GetNotificationBySourceKey(ctx context.Context, sourceKey string) (Notification, error) {
@@ -371,12 +381,14 @@ func (q *Queries) GetNotificationBySourceKey(ctx context.Context, sourceKey stri
 		&i.SourceKey,
 		&i.DecisionCallID,
 		&i.DecisionOriginHostID,
+		&i.SwarmID,
+		&i.SwarmState,
 	)
 	return i, err
 }
 
 const getNotificationForDismissal = `-- name: GetNotificationForDismissal :one
-SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 FROM notifications
 WHERE id = ?
   AND dismissed_at IS NULL
@@ -402,12 +414,14 @@ func (q *Queries) GetNotificationForDismissal(ctx context.Context, id string) (N
 		&i.SourceKey,
 		&i.DecisionCallID,
 		&i.DecisionOriginHostID,
+		&i.SwarmID,
+		&i.SwarmState,
 	)
 	return i, err
 }
 
 const getOpenNotificationByDedupe = `-- name: GetOpenNotificationByDedupe :one
-SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 FROM notifications
 WHERE session_id = ?
   AND type = ?
@@ -440,6 +454,8 @@ func (q *Queries) GetOpenNotificationByDedupe(ctx context.Context, arg GetOpenNo
 		&i.SourceKey,
 		&i.DecisionCallID,
 		&i.DecisionOriginHostID,
+		&i.SwarmID,
+		&i.SwarmState,
 	)
 	return i, err
 }
@@ -484,7 +500,7 @@ func (q *Queries) ListAnsweredNeedsInputSessions(ctx context.Context) ([]*domain
 }
 
 const listNotificationsPage = `-- name: ListNotificationsPage :many
-SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 FROM notifications
 WHERE dismissed_at IS NULL
   AND (
@@ -537,6 +553,8 @@ func (q *Queries) ListNotificationsPage(ctx context.Context, arg ListNotificatio
 			&i.SourceKey,
 			&i.DecisionCallID,
 			&i.DecisionOriginHostID,
+			&i.SwarmID,
+			&i.SwarmState,
 		); err != nil {
 			return nil, err
 		}
@@ -552,7 +570,7 @@ func (q *Queries) ListNotificationsPage(ctx context.Context, arg ListNotificatio
 }
 
 const listOpenReadyToMergeNotifications = `-- name: ListOpenReadyToMergeNotifications :many
-SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 FROM notifications
 WHERE type = 'ready_to_merge'
   AND resolved_at IS NULL
@@ -586,6 +604,8 @@ func (q *Queries) ListOpenReadyToMergeNotifications(ctx context.Context) ([]Noti
 			&i.SourceKey,
 			&i.DecisionCallID,
 			&i.DecisionOriginHostID,
+			&i.SwarmID,
+			&i.SwarmState,
 		); err != nil {
 			return nil, err
 		}
@@ -601,7 +621,7 @@ func (q *Queries) ListOpenReadyToMergeNotifications(ctx context.Context) ([]Noti
 }
 
 const listUnreadNotificationsPage = `-- name: ListUnreadNotificationsPage :many
-SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 FROM notifications
 WHERE status = 'unread'
   AND dismissed_at IS NULL
@@ -660,6 +680,8 @@ func (q *Queries) ListUnreadNotificationsPage(ctx context.Context, arg ListUnrea
 			&i.SourceKey,
 			&i.DecisionCallID,
 			&i.DecisionOriginHostID,
+			&i.SwarmID,
+			&i.SwarmState,
 		); err != nil {
 			return nil, err
 		}
@@ -675,7 +697,7 @@ func (q *Queries) ListUnreadNotificationsPage(ctx context.Context, arg ListUnrea
 }
 
 const listUnresolvedNotificationsPage = `-- name: ListUnresolvedNotificationsPage :many
-SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 FROM notifications
 WHERE resolved_at IS NULL
   AND dismissed_at IS NULL
@@ -735,6 +757,8 @@ func (q *Queries) ListUnresolvedNotificationsPage(ctx context.Context, arg ListU
 			&i.SourceKey,
 			&i.DecisionCallID,
 			&i.DecisionOriginHostID,
+			&i.SwarmID,
+			&i.SwarmState,
 		); err != nil {
 			return nil, err
 		}
@@ -770,7 +794,7 @@ SET status = 'read'
 WHERE id = ?
   AND status = 'unread'
   AND dismissed_at IS NULL
-RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 `
 
 func (q *Queries) MarkNotificationRead(ctx context.Context, id string) (Notification, error) {
@@ -791,6 +815,8 @@ func (q *Queries) MarkNotificationRead(ctx context.Context, id string) (Notifica
 		&i.SourceKey,
 		&i.DecisionCallID,
 		&i.DecisionOriginHostID,
+		&i.SwarmID,
+		&i.SwarmState,
 	)
 	return i, err
 }
@@ -802,7 +828,7 @@ WHERE decision_call_id = ?2
   AND type = ?3
   AND resolved_at IS NULL
   AND dismissed_at IS NULL
-RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 `
 
 type ResolveDecisionNotificationsByCallParams struct {
@@ -835,6 +861,8 @@ func (q *Queries) ResolveDecisionNotificationsByCall(ctx context.Context, arg Re
 			&i.SourceKey,
 			&i.DecisionCallID,
 			&i.DecisionOriginHostID,
+			&i.SwarmID,
+			&i.SwarmState,
 		); err != nil {
 			return nil, err
 		}
@@ -857,7 +885,7 @@ WHERE pr_url = ?2
   AND type = ?3
   AND resolved_at IS NULL
   AND dismissed_at IS NULL
-RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 `
 
 type ResolvePRNotificationsByTypeParams struct {
@@ -890,6 +918,8 @@ func (q *Queries) ResolvePRNotificationsByType(ctx context.Context, arg ResolveP
 			&i.SourceKey,
 			&i.DecisionCallID,
 			&i.DecisionOriginHostID,
+			&i.SwarmID,
+			&i.SwarmState,
 		); err != nil {
 			return nil, err
 		}
@@ -912,7 +942,7 @@ WHERE session_id = ?2
   AND type = ?3
   AND resolved_at IS NULL
   AND dismissed_at IS NULL
-RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 `
 
 type ResolveSessionNotificationsByTypeParams struct {
@@ -945,6 +975,8 @@ func (q *Queries) ResolveSessionNotificationsByType(ctx context.Context, arg Res
 			&i.SourceKey,
 			&i.DecisionCallID,
 			&i.DecisionOriginHostID,
+			&i.SwarmID,
+			&i.SwarmState,
 		); err != nil {
 			return nil, err
 		}
@@ -970,7 +1002,7 @@ WHERE type = 'decision_needed'
     WHERE c.call_id = notifications.decision_call_id
       AND c.state = 'needs_you'
   )
-RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id, swarm_id, swarm_state
 `
 
 // A decision notification is stale once its call is no longer in Needs you,
@@ -1001,6 +1033,8 @@ func (q *Queries) ResolveStaleDecisionNotifications(ctx context.Context, resolve
 			&i.SourceKey,
 			&i.DecisionCallID,
 			&i.DecisionOriginHostID,
+			&i.SwarmID,
+			&i.SwarmState,
 		); err != nil {
 			return nil, err
 		}

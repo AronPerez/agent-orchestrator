@@ -13,6 +13,8 @@ const (
 	TargetPR TargetKind = "pr"
 	// TargetDecision navigates to one decision-ledger call.
 	TargetDecision TargetKind = "decision"
+	// TargetSwarm navigates to one swarm's record.
+	TargetSwarm TargetKind = "swarm"
 )
 
 // Target is the service-facing navigation metadata for a notification.
@@ -22,6 +24,7 @@ type Target struct {
 	PRURL        string
 	CallID       string
 	OriginHostID string
+	SwarmID      string
 }
 
 // Notification is the dashboard-facing service DTO assembled from a stored row.
