@@ -1788,7 +1788,7 @@ export function FleetOverview({
 						{groupBy === "team" ? <FleetPath steps={pathTo(selectedSession)} /> : null}
 						<FleetSessionDetails
 							key={selectedSession.key}
-							className={cn("mx-2 mb-2", detailsStay && "@container/details")}
+							className={cn("mx-2 mb-2", groupBy === "team" && "@container/details")}
 							onClose={detailsStay ? undefined : dismissDetails}
 							context={detailsContext(selectedSession)}
 							onFocusTeam={focusTeam}

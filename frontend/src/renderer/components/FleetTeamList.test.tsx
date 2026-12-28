@@ -56,7 +56,7 @@ const steps = () => path() && within(path()!).getAllByRole("listitem").map((step
 /** Each heading with the workers listed under it. */
 const teams = () => headings().map((heading) => [
 	heading.querySelector(".font-medium")?.textContent ?? heading.textContent,
-	[...heading.parentElement!.querySelectorAll("li .font-medium")].map((title) => title.textContent),
+	[...heading.closest("section")!.querySelectorAll("li .font-medium")].map((title) => title.textContent),
 ]);
 
 async function openMenu() {
@@ -258,6 +258,8 @@ describe("Team list", () => {
 		expect(details()).not.toBeInTheDocument();
 		await userEvent.click(entry("Update receipt copy"));
 		expect(picked()).toBe("Update receipt copy");
+		// Over the list the details are as wide as beside it, so the buttons share a row there too.
+		expect(within(details()!).getByRole("group", { name: "Selected session" })).toHaveClass("@container/details");
 		await userEvent.click(screen.getByRole("button", { name: "Close details" }));
 		expect(details()).not.toBeInTheDocument();
 		expect(entry("Update receipt copy")).toHaveFocus();
