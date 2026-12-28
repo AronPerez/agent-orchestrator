@@ -6333,6 +6333,36 @@ describe("SessionView", () => {
 			expect(screen.getByText("selected report.md")).toBeInTheDocument();
 		});
 
+		it("waits for a file again once a list that failed to load has it back", () => {
+			const view = openChat("a new file", 390);
+			addFile(view);
+			const listed = workerSession("sess-1").artifactFiles;
+			delete workerSession("sess-1").artifactFiles;
+			view.rerender(<SessionView sessionId="sess-1" />);
+			expect(panelDot()).toBeNull();
+
+			workerSession("sess-1").artifactFiles = listed;
+			view.rerender(<SessionView sessionId="sess-1" />);
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe("artifacts");
+			expect(screen.getByText("selected report.md")).toBeInTheDocument();
+		});
+
+		it("does not wait again for a file already seen when a failed list has it back", () => {
+			const view = openChat("a new file", 390);
+			addFile(view);
+			openPanel();
+			closePanel();
+			const listed = workerSession("sess-1").artifactFiles;
+			delete workerSession("sess-1").artifactFiles;
+			view.rerender(<SessionView sessionId="sess-1" />);
+			workerSession("sess-1").artifactFiles = listed;
+			view.rerender(<SessionView sessionId="sess-1" />);
+			expect(panelDot()).toBeNull();
+		});
+
 		it("keeps a waiting file through a rename", () => {
 			const view = openChat("a new file", 390);
 			workerSession("sess-1").artifactFiles = [{ kind: "markdown", name: "draft.md", path: "draft.md", size: 10, updatedAt: "2026-06-11T00:00:00Z", registered: true }];

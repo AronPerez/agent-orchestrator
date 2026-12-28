@@ -3613,11 +3613,15 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	}, [artifactFiles, browserPoppedOut, fullscreenArtifactOpen, workspaceCovered, handleOpenArtifact, hasBrowserContent, artifactListUnsettled, hasInspector, selectArtifact, setArtifactsUnseen, showGlobalToast, t, terminated, uiSessionId]);
 
 	// A file removed before the panel showed it no longer waits there: the newest
-	// one left does.
+	// one left does. A list that failed to load reads as empty too, so a file that
+	// comes back counts as new and waits again.
 	useEffect(() => {
 		const waiting = useUiStore.getState().inspectorSessions[uiSessionId]?.agentViewsWaiting;
 		if (!hasInspector || artifactListUnsettled || !waiting?.views.includes("artifacts")) return;
-		const left = (artifactFiles ?? []).filter((file) => file.registered && [artifactKey(file), ...(file.previousPaths ?? [])].some((key) => waiting.files.includes(key)));
+		const keysOf = (file: SessionArtifact) => [artifactKey(file), ...(file.previousPaths ?? [])];
+		const left = (artifactFiles ?? []).filter((file) => file.registered && keysOf(file).some((key) => waiting.files.includes(key)));
+		const listed = left.flatMap(keysOf);
+		for (const key of waiting.files) if (!listed.includes(key)) registeredArtifactsBaselineRef.current?.keys.delete(key);
 		if (left.length === 0) releaseAgentView(uiSessionId, "artifacts");
 		setArtifactRequestsBySession((current) => {
 			const { [uiSessionId]: request, ...others } = current;

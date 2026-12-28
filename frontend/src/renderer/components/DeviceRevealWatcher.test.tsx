@@ -81,6 +81,24 @@ describe("DeviceRevealWatcher", () => {
 		await waitFor(() => expect(onGone).toHaveBeenCalled());
 	});
 
+	it("does not take a failed support check for a closed device, but does take support turned off", async () => {
+		mockApi({ supportOn: true, lease });
+		const onGone = vi.fn();
+		const client = renderWatcher(vi.fn(), { onGone });
+		await waitFor(() => expect(client.getQueryState(["session-device", "ao-1"])?.dataUpdatedAt).toBeGreaterThan(0));
+		await waitFor(() => expect(client.getQueryState(["devices", "support"])?.status).toBe("success"));
+
+		getMock.mockImplementation(async (path: string) => (path === "/api/v1/devices" ? { error: { message: "busy" } } : { data: { lease } }));
+		await act(() => client.invalidateQueries({ queryKey: ["devices", "support"] }));
+		await waitFor(() => expect(client.getQueryState(["devices", "support"])?.status).toBe("error"));
+		await act(async () => {});
+		expect(onGone).not.toHaveBeenCalled();
+
+		mockApi({ supportOn: false, lease });
+		await act(() => client.invalidateQueries({ queryKey: ["devices", "support"] }));
+		await waitFor(() => expect(onGone).toHaveBeenCalled());
+	});
+
 	it("does not reveal a device the session already held when it was entered", async () => {
 		mockApi({ supportOn: true, lease });
 		const onReveal = vi.fn();
