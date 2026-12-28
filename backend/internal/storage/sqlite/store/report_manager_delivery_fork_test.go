@@ -1,7 +1,10 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,5 +197,147 @@ func TestAReportPutOffArrivesAtTheNewManagerAsNew(t *testing.T) {
 	}
 	if rec.DeliveryAttempts != 0 {
 		t.Errorf("%d tries, want none with the new manager", rec.DeliveryAttempts)
+	}
+}
+
+// Nobody handles moved reports as new arrivals here. They must still be delivered, and not stop delivery for good.
+func TestAMovedReportIsDeliveredWithoutARouter(t *testing.T) {
+	for name, deliver := range map[string]func(context.Context, *reportsvc.Coordinator) error{
+		"when it is due": func(ctx context.Context, c *reportsvc.Coordinator) error {
+			_, err := c.RunDue(ctx)
+			return err
+		},
+		"with another wake": func(ctx context.Context, c *reportsvc.Coordinator) error {
+			return c.DeliverEvent(ctx, "p", "an event", "event")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			s := newTestStore(t)
+			seedProject(t, s, "p")
+			orchestrator := managed(t, s, "p", func(rec *domain.SessionRecord) { rec.Kind = domain.KindOrchestrator })
+			manager := managed(t, s, "p", nil)
+			worker := managed(t, s, "p", startedBy(manager))
+			fileReport(t, s, worker, manager, "r", func(r *domain.ReportRecord) { r.State = domain.ReportNeedsInput })
+			s.OnReportsMoved(func() {})
+			change(t, s, worker, orchestrator)
+
+			delivery := &managerDelivery{}
+			c := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: s, Delivery: delivery, Now: func() time.Time { return testNow }})
+			done := make(chan error, 1)
+			go func() { done <- deliver(ctx, c) }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("delivery never ends")
+			}
+			if rec, _, err := s.GetReport(ctx, "r"); err != nil || rec.DeliveryState != domain.ReportAcknowledged {
+				t.Errorf("report = %+v, %v", rec, err)
+			}
+			if len(delivery.sent) != 1 || delivery.sent[0] != orchestrator {
+				t.Errorf("sent to %v, want %s once", delivery.sent, orchestrator)
+			}
+		})
+	}
+}
+
+// movesBeforeClaim runs move once, between the look at the done reports and the claim.
+type movesBeforeClaim struct {
+	*sqlite.Store
+	move func()
+}
+
+func (s *movesBeforeClaim) ListPendingReportsOfDoneProjects(ctx context.Context) ([]domain.ReportRecord, error) {
+	reports, err := s.Store.ListPendingReportsOfDoneProjects(ctx)
+	if s.move != nil {
+		s.move()
+		s.move = nil
+	}
+	return reports, err
+}
+
+// The claim of a finished worker's report is refused because another worker's report moved just then.
+func TestARefusedClaimDoesNotHoldBackADoneReport(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	seedProject(t, s, "p")
+	manager, before, after := managed(t, s, "p", nil), managed(t, s, "p", nil), managed(t, s, "p", nil)
+	finished, other := managed(t, s, "p", startedBy(manager)), managed(t, s, "p", startedBy(before))
+	fileReport(t, s, finished, manager, "done", func(r *domain.ReportRecord) {
+		r.State, r.AvailableAt = domain.ReportDone, testNow.Add(domain.ReportSettlementWindow)
+		r.SettlementDeadline = r.AvailableAt
+	})
+	fileReport(t, s, other, before, "other", nil)
+	delivery := &managerDelivery{}
+	c := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{
+		Store:    &movesBeforeClaim{Store: s, move: func() { change(t, s, other, after) }},
+		Delivery: delivery, Now: func() time.Time { return testNow.Add(domain.ReportEarlyFlushDebounce) },
+	})
+	c.RouteMovedReports(func(context.Context, domain.ReportRecord) {})
+	if _, err := c.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(delivery.sent) != 1 || delivery.sent[0] != manager {
+		t.Errorf("sent to %v, want the done report with %s now", delivery.sent, manager)
+	}
+}
+
+// Reports that stay claimed because nothing can be written must leave a trace, but not one for every try.
+func TestABatchThatCannotBePutBackIsLogged(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	seedProject(t, s, "p")
+	manager := managed(t, s, "p", nil)
+	worker := managed(t, s, "p", startedBy(manager))
+	fileReport(t, s, worker, manager, "r", func(r *domain.ReportRecord) { r.State, r.AvailableAt = domain.ReportNeedsInput, testNow })
+	store := &unwritable{Store: s, keep: 1, putBack: 1000}
+	delivery := &managerDelivery{errs: []error{errors.New("connection lost")}}
+	var logs bytes.Buffer
+	now := testNow
+	c := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{
+		Store: store, Delivery: delivery, Now: func() time.Time { return now }, Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+	})
+	lines := func() int { return strings.Count(logs.String(), "\n") }
+
+	_, _ = c.RunDue(ctx)
+	if lines() != 0 {
+		t.Fatalf("logged before the first new try: %s", logs.String())
+	}
+	for range 5 {
+		now = now.Add(time.Minute)
+		_, _ = c.RunDue(ctx)
+	}
+	if got := logs.String(); lines() != 1 || !strings.Contains(got, "level=WARN") || !strings.Contains(got, "report-batch:r") || !strings.Contains(got, errUnwritable.Error()) {
+		t.Fatalf("after 5 minutes of failed tries: %q, want one warning that names the batch and the error", got)
+	}
+	now = now.Add(10 * time.Minute)
+	_, _ = c.RunDue(ctx)
+	if lines() != 2 {
+		t.Fatalf("still failing much later: %q, want a second warning", logs.String())
+	}
+
+	store.keep, store.putBack = 1, 0
+	delivery.errs = []error{errors.New("connection lost")}
+	_, _ = c.RunDue(ctx)
+	store.putBack = 1000
+	for range 2 {
+		now = now.Add(time.Minute)
+		_, _ = c.RunDue(ctx)
+	}
+	if lines() != 3 {
+		t.Fatalf("a new failure after the batch was put back: %q, want its own warning", logs.String())
+	}
+
+	store.putBack = 0
+	for range 2 {
+		now = now.Add(time.Hour)
+		_, _ = c.RunDue(ctx)
+	}
+	if rec, _, err := s.GetReport(ctx, "r"); err != nil || rec.DeliveryState != domain.ReportAcknowledged {
+		t.Errorf("report = %+v, %v", rec, err)
 	}
 }
