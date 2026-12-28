@@ -9568,6 +9568,74 @@ describe("ChatWorkspace message actions", () => {
 		);
 	});
 
+	describe("an unsent edit of a sent message after a reload", () => {
+		const onBranch = (activeBranchId: string | undefined, over: Partial<ConversationSnapshot> = {}): ConversationSnapshot =>
+			({ ...idleSnapshot(), activeBranchId, ...over });
+		const chat = (snapshot: ConversationSnapshot) => <ChatWorkspace snapshot={snapshot} onEditMessage={vi.fn(async () => undefined)} />;
+		const editor = () => screen.queryByRole("textbox", { name: "Edit message" });
+		const typeEdit = async (snapshot: ConversationSnapshot) => {
+			const user = userEvent.setup();
+			const view = render(chat(snapshot));
+			await user.click(screen.getAllByRole("button", { name: "Edit user message" })[0]!);
+			await user.clear(editor()!);
+			await user.type(editor()!, "unsent edit");
+			return view;
+		};
+		// The service hides a branch's replaced messages, but names every branch point.
+		const forked: Partial<ConversationSnapshot> = { branchPoints: [{ turnId: "turn-elsewhere", position: 1, total: 2, nextBranchId: "conv:b" }] };
+
+		it.each([
+			["a placeholder branch", "branch-root"],
+			["no branch", undefined],
+		])("comes back when the reload first draws %s", async (_name, first) => {
+			(await typeEdit(onBranch("conv:root"))).unmount();
+
+			const view = render(chat(onBranch(first)));
+			view.rerender(chat(onBranch("conv:root")));
+
+			expect(await screen.findByRole("textbox", { name: "Edit message" })).toHaveValue("unsent edit");
+		});
+
+		it("stays hidden on another branch, also after a reload there, and is back on its own", async () => {
+			const view = await typeEdit(onBranch("conv:root", forked));
+			view.rerender(chat(onBranch("conv:b", forked)));
+			expect(editor()).not.toBeInTheDocument();
+			view.unmount();
+
+			const reloaded = render(chat(onBranch("conv:b", forked)));
+			expect(editor()).not.toBeInTheDocument();
+			reloaded.rerender(chat(onBranch("conv:root", forked)));
+			expect(editor()).toHaveValue("unsent edit");
+		});
+
+		it("is kept on its own branch while it is typed on after a switch and back", async () => {
+			const view = await typeEdit(onBranch("conv:root", forked));
+			view.rerender(chat(onBranch("conv:b", forked)));
+			view.rerender(chat(onBranch("conv:root", forked)));
+			await userEvent.setup().type(editor()!, " more");
+			view.unmount();
+
+			render(chat(onBranch("conv:b", forked)));
+			expect(editor()).not.toBeInTheDocument();
+			expect(readChatSessionDraft(idleSnapshot().sessionId).inlineEdit).toMatchObject({ text: "unsent edit more", branchId: "conv:root" });
+		});
+
+		it.each([
+			["shows in a chat with no other branch", {}, true],
+			["stays hidden in a chat with branches", forked, false],
+			["stays hidden on a branch made from an earlier message", { branchedFromEarlierMessage: true }, false],
+		])("saved before branches were recorded: %s", (_name, over, shown) => {
+			const snapshot = onBranch("conv:root", over);
+			writeChatInlineEdit(snapshot.sessionId, { turnId: "turn-not-in-timeline", text: "older edit", content: [] });
+			render(chat(snapshot));
+			if (shown) expect(editor()).toHaveValue("older edit");
+			else {
+				expect(editor()).not.toBeInTheDocument();
+				expect(readChatSessionDraft(snapshot.sessionId).inlineEdit?.text).toBe("older edit");
+			}
+		});
+	});
+
 	it("locks and clears an accepted inline edit across a same-session remount", async () => {
 		const user = userEvent.setup();
 		const snapshot = idleSnapshot();

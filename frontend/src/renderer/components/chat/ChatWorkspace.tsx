@@ -119,6 +119,7 @@ import {
 	type ChatDraftRetainedAttachment,
 	type DraftClearResult,
 	type ChatDraftInlineEdit,
+	type ChatSessionDraft,
 	type ChatDraftScope,
 	type ChatInlineEditDelivery,
 } from "../../lib/chat-drafts";
@@ -457,6 +458,19 @@ const isMac = isMacPlatform();
 const isLinux = isLinuxPlatform();
 
 type MessageEditDraft = ChatDraftInlineEdit;
+
+/**
+ * The saved edit this branch may show. One made on another branch stays saved but
+ * hidden: its Send would edit that branch's message. An unresolved delivery shows on
+ * any branch, since its editor owns the only Retry/Abandon controls. An edit saved
+ * before branches were recorded shows only in a chat that has no other branch.
+ */
+function inlineEditOnBranch(draft: ChatSessionDraft, branchId: string, branched: boolean): MessageEditDraft | undefined {
+	const edit = draft.inlineEdit;
+	if (!edit || draft.inlineEditDelivery) return edit;
+	const shown = edit.branchId === undefined ? !branched : edit.branchId === branchId;
+	return shown ? edit : undefined;
+}
 
 /** The excerpts and file references a local echo carries, as its message's content. */
 export function localEchoContent(echo: Pick<ConversationLocalEcho, "excerpts" | "fileReferences">): ConversationContentSummary[] {
@@ -5039,8 +5053,10 @@ export function Timeline({
 	}, []);
 	const hoveredMarkerRef = useRef<number | null>(null);
 	hoveredMarkerRef.current = hoveredMarker;
+	const branchId = snapshot.activeBranchId ?? "";
+	const branched = Boolean(snapshot.branchPoints?.length || snapshot.branchedFromEarlierMessage);
 	const [messageEdit, setMessageEdit] = useState<MessageEditDraft | undefined>(
-		() => (draftPersistenceAvailable ? readChatSessionDraft(draftScope).inlineEdit : undefined),
+		() => (draftPersistenceAvailable ? inlineEditOnBranch(readChatSessionDraft(draftScope), branchId, branched) : undefined),
 	);
 	const messageEditRef = useRef(messageEdit);
 	const [durableInlineEditDelivery, setDurableInlineEditDelivery] =
@@ -5448,14 +5464,16 @@ export function Timeline({
 		snapshot.turns,
 	]);
 
-	// An ordinary branch change hides an edit that belongs to the previous branch.
-	// An unresolved delivery is different: its exact persisted editor owns the only
-	// Retry/Abandon controls, so keep it actionable when an ambiguous send activates
-	// and refetches the replacement branch.
+	// The branch can change under an open chat, and after a reload it can arrive later
+	// than the chat itself: show the saved edit only on the branch it was made on.
+	// An unresolved delivery stays, also when an ambiguous send activates and refetches
+	// the replacement branch.
 	useEffect(() => {
-		if (draftPersistenceAvailable && readChatSessionDraft(draftScope).inlineEditDelivery) return;
-		setMessageEdit(undefined);
-	}, [draftPersistenceAvailable, draftScope, snapshot.activeBranchId, snapshot.sessionId]);
+		const draft = draftPersistenceAvailable ? readChatSessionDraft(draftScope) : undefined;
+		const edit = draft && inlineEditOnBranch(draft, branchId, branched);
+		messageEditRef.current = edit;
+		setMessageEdit(edit);
+	}, [draftPersistenceAvailable, draftScope, branchId, branched, snapshot.sessionId]);
 	// Measured before paint, so a chat that opens too narrow never flashes the
 	// minimap; then on every resize (a narrow window, split view, either sidebar).
 	useLayoutEffect(() => {
@@ -5516,8 +5534,7 @@ export function Timeline({
 
 	useEffect(() => {
 		const restored = draftPersistenceAvailable ? readChatSessionDraft(draftScope) : undefined;
-		messageEditRef.current = restored?.inlineEdit;
-		setMessageEdit(restored?.inlineEdit);
+		// The effect above picks the edit for the branch on screen.
 		setDurableInlineEditDelivery(restored?.inlineEditDelivery);
 		setInlineEditUncertain(restored?.inlineEditDelivery?.state === "dispatching");
 		setDraftPersistenceError(undefined);
@@ -5639,6 +5656,7 @@ export function Timeline({
 			turnId: message.turnId,
 			text: message.text,
 			content: message.content ?? [],
+			branchId,
 		});
 		const next = result.draft.inlineEdit;
 		if (!next) return;
@@ -5651,7 +5669,7 @@ export function Timeline({
 				? undefined
 				: "chat.draft.editSaveFailed",
 		);
-	}, [draftScope, inlineEditLocked]);
+	}, [branchId, draftScope, inlineEditLocked]);
 	const updateMessageEdit = useCallback((text: string) => {
 		if (inlineEditLocked) return;
 		const current = messageEditRef.current;
@@ -5660,6 +5678,7 @@ export function Timeline({
 			turnId: current.turnId,
 			text,
 			content: current.content,
+			branchId: current.branchId ?? branchId,
 		});
 		const next = result.draft.inlineEdit;
 		if (!next) return;
@@ -5672,7 +5691,7 @@ export function Timeline({
 				? undefined
 				: "chat.draft.editSaveFailed",
 		);
-	}, [draftScope, inlineEditLocked]);
+	}, [branchId, draftScope, inlineEditLocked]);
 	const cancelMessageEdit = useCallback(() => {
 		if (inlineEditLocked) return;
 		const result = writeChatInlineEdit(draftScope, undefined);
@@ -5702,6 +5721,7 @@ export function Timeline({
 					turnId: current.turnId,
 					text,
 					content: current.content,
+					branchId: current.branchId,
 					clientMessageId:
 					durableInlineEditDelivery?.clientMessageId ?? crypto.randomUUID(),
 			});
