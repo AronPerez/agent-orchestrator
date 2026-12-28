@@ -461,6 +461,56 @@ for (const view of ["map", "status list"] as const) {
 	});
 }
 
+test("Team list keeps the manager's row in view above the worker the keyboard reaches, wide and narrow @T0", async ({ page }) => {
+	const team = (id: string, title: string, names: string[]) => [
+		{ id, title, parentSessionId: "web-app-orchestrator" },
+		...names.map((name, index) => ({ id: `${id}-${index}`, title: name, parentSessionId: id })),
+	];
+	const garden = ["Arrange seed planner", "Tidy watering checklist", "Polish harvest summary", "Sort tool shed list"];
+	const kitchen = ["Update recipe cards", "Check pantry counts", "Plan bread rota", "Label spice jars"];
+	await page.setViewportSize({ width: 1280, height: 480 });
+	await installFakeAgent(page, {
+		projectId: "web-app",
+		projectName: "Web app",
+		orchestrator: { title: "Fleet lead" },
+		workers: [...team("garden", "Garden manager", garden), ...team("kitchen", "Kitchen manager", kitchen)],
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	await expect(tree.getByRole("treeitem", { name: /^Garden manager/ })).toBeVisible();
+	await tree.click({ button: "right", position: { x: 12, y: 12 } });
+	await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Group sessions/ }).click();
+	await page.getByRole("menuitemradio", { name: "Team list" }).click();
+	const details = page.getByRole("complementary", { name: "Session details" });
+	await expect(details.getByRole("heading", { level: 2 })).toHaveText(garden[0]!);
+
+	const row = (name: string) => page.locator("button[aria-pressed]").filter({ hasText: new RegExp(`^${name}`) });
+	const inView = (name: string) => row(name).evaluate((element) => {
+		const box = element.getBoundingClientRect();
+		return [3, box.height - 3].every((y) => element.contains(document.elementFromPoint(box.left + 20, box.top + y)));
+	});
+	await row("Label spice jars").focus();
+	for (const [manager, names] of [["Kitchen manager", kitchen.slice(0, -1)], ["Garden manager", garden]] as const) {
+		for (const name of [...names].reverse()) {
+			await page.keyboard.press("ArrowUp");
+			await expect(row(name)).toBeFocused();
+			expect(await inView(name), name).toBe(true);
+			expect(await inView(manager), `${manager} over ${name}`).toBe(true);
+		}
+		await page.keyboard.press("ArrowUp");
+		await expect(row(manager)).toBeFocused();
+	}
+
+	await page.setViewportSize({ width: 700, height: 480 });
+	await expect(details).toHaveCount(0);
+	await row("Check pantry counts").click();
+	await details.getByRole("navigation").getByRole("button", { name: "Kitchen manager" }).click();
+	await expect(details.getByRole("heading", { level: 2 })).toHaveText("Kitchen manager");
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(700);
+	await page.keyboard.press("Escape");
+	await expect(row("Kitchen manager")).toBeFocused();
+});
+
 test("details over a narrow map hold the keyboard until they close or the map is uncovered @T0", async ({ page }, testInfo) => {
 	await page.setViewportSize({ width: 960, height: 720 });
 	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
