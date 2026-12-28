@@ -957,11 +957,11 @@ export function FleetTreeList({
 				onMachine,
 				connection,
 				parentUnavailable,
-				descendants,
 			].filter(Boolean).join(" · ");
 			return (
 				<WorkerListRow
 					activeSwipeId={activeSwipeId}
+					counts={descendants}
 					hostId={item.node.machineId ?? currentHostId}
 					isRenaming={renamingWorkerId === rowKey}
 					nowBucket={nowBucket}
