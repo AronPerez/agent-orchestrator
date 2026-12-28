@@ -87,7 +87,7 @@ func TestGetCoordinationCapabilitiesAdvertisesCrossMachineContracts(t *testing.T
 	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	want := []string{"automation-authored", "host-qualified-parent"}
+	want := []string{"automation-authored", "host-qualified-parent", "spawn-manager"}
 	if !reflect.DeepEqual(got.Capabilities, want) {
 		t.Fatalf("capabilities = %v, want %v", got.Capabilities, want)
 	}

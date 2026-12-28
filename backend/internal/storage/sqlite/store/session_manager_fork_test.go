@@ -475,3 +475,85 @@ func TestOnlyACommittedMoveIsAnnounced(t *testing.T) {
 		t.Fatalf("after the write: announced %d times, report %+v", announced, got)
 	}
 }
+
+func TestAWorkerStartsUnderTheManagerItNames(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	seedProject(t, s, "p")
+	seedProject(t, s, "q")
+	end := func(rec *domain.SessionRecord) { rec.IsTerminated = true }
+	starter, manager := managed(t, s, "p", nil), managed(t, s, "p", nil)
+	orchestrator := managed(t, s, "p", func(rec *domain.SessionRecord) { rec.Kind = domain.KindOrchestrator })
+	subagent := managed(t, s, "p", func(rec *domain.SessionRecord) { rec.Kind, rec.ParentSessionID = domain.KindSubagent, starter })
+	routine := managed(t, s, "p", func(rec *domain.SessionRecord) { rec.RequestedOutput = domain.RequestedOutputRoutine })
+	closed, elsewhere := managed(t, s, "p", end), managed(t, s, "q", nil)
+
+	asWorker := func(*domain.SessionRecord) {}
+	for name, tc := range map[string]struct {
+		manager domain.SessionID
+		edit    func(*domain.SessionRecord)
+		reason  domain.ManagerRefusal // empty when the start is allowed
+	}{
+		"a worker":            {manager, asWorker, ""},
+		"the orchestrator":    {orchestrator, asWorker, ""},
+		"an unknown session":  {"p-99", asWorker, domain.ManagerRefusedUnknown},
+		"a closed one":        {closed, asWorker, domain.ManagerRefusedClosed},
+		"another project's":   {elsewhere, asWorker, domain.ManagerRefusedOtherProject},
+		"a subagent":          {subagent, asWorker, domain.ManagerRefusedHidden},
+		"a routine":           {routine, asWorker, domain.ManagerRefusedHidden},
+		"for an orchestrator": {manager, func(rec *domain.SessionRecord) { rec.Kind = domain.KindOrchestrator }, domain.ManagerRefusedNotWorker},
+		"for a subagent":      {manager, func(rec *domain.SessionRecord) { rec.Kind = domain.KindSubagent }, domain.ManagerRefusedNotWorker},
+		"for a routine":       {manager, func(rec *domain.SessionRecord) { rec.RequestedOutput = domain.RequestedOutputRoutine }, domain.ManagerRefusedNotWorker},
+	} {
+		// Every write that makes a worker checks the manager itself.
+		for path, start := range map[string]func(domain.SessionRecord) (domain.SessionID, error){
+			"plain": func(rec domain.SessionRecord) (domain.SessionID, error) {
+				rec, err := s.CreateSession(ctx, rec)
+				return rec.ID, err
+			},
+			"retryable": func(rec domain.SessionRecord) (domain.SessionID, error) {
+				rec.ClientRequestID, rec.ClientRequestHash = name, "v1:"+name
+				rec, _, err := s.CreateClientRequestSession(ctx, rec)
+				return rec.ID, err
+			},
+			"prepared": func(rec domain.SessionRecord) (domain.SessionID, error) {
+				prep := managed(t, s, "p", func(rec *domain.SessionRecord) { rec.IsTaskPreparation = true })
+				_, err := s.PromoteTaskPreparation(ctx, prep, rec)
+				if err == nil {
+					return prep, nil
+				}
+				if left, _, readErr := s.GetSession(ctx, prep); readErr != nil || !left.IsTaskPreparation {
+					t.Errorf("%s: a refused start left %+v, %v", name, left, readErr)
+				}
+				_, deleteErr := s.DeleteTaskPreparation(ctx, prep)
+				return "", errors.Join(err, deleteErr)
+			},
+		} {
+			before, err := s.ListSessions(ctx, "p")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := sampleRecord("p")
+			rec.ParentSessionID, rec.ManagerSessionID = starter, tc.manager
+			tc.edit(&rec)
+			id, err := start(rec)
+			if tc.reason == "" {
+				got, _, readErr := s.GetSession(ctx, id)
+				if err != nil || readErr != nil || got.ManagerSessionID != tc.manager || got.ParentSessionID != starter {
+					t.Errorf("%s, %s: started %+v, %v, %v", name, path, got, err, readErr)
+				}
+				continue
+			}
+			var refused *domain.ManagerChangeRefusedError
+			if !errors.As(err, &refused) || refused.Reason != tc.reason {
+				t.Errorf("%s, %s: err = %v, want %q", name, path, err, tc.reason)
+			}
+			if after, err := s.ListSessions(ctx, "p"); err != nil || len(after) != len(before) {
+				t.Errorf("%s, %s: %d sessions after a refused start, want %d, %v", name, path, len(after), len(before), err)
+			}
+		}
+	}
+	if notices, err := s.ListManagerChangeNotices(ctx); err != nil || len(notices) != 0 {
+		t.Errorf("a start is no change, but stored %+v, %v", notices, err)
+	}
+}

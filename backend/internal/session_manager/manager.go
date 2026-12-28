@@ -1568,6 +1568,9 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	defer func() {
 		resultErr = RelabelSpawnTimeout(resultErr, requestCtx, budget)
 	}()
+	if err := CheckSpawnManager(cfg); err != nil {
+		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
+	}
 	if cfg.Kind == domain.KindSubagent {
 		return m.spawnSubagent(ctx, cfg)
 	}
@@ -1679,6 +1682,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 			cfg.ParentSessionID = ""
 		}
 	}
+	cfg.ManagerSessionID = storedManager(cfg)
 	if base := strings.TrimSpace(cfg.BaseBranch); base != "" {
 		if projectKind != domain.ProjectKindSingleRepo {
 			return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", ErrBaseBranchUnsupported)
@@ -2162,10 +2166,14 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		}
 		rec, err = m.promoteTaskPreparation(ctx, prep, seed)
 		if err != nil {
-			cleanupCtx, cancel := spawnRollbackContext(ctx)
-			m.discardClaimedTaskPreparation(cleanupCtx, prep)
-			cancel()
-			m.cleanupArtifactDir(id)
+			if errors.As(err, new(*domain.ManagerChangeRefusedError)) {
+				m.returnTaskPreparation(prep)
+			} else {
+				cleanupCtx, cancel := spawnRollbackContext(ctx)
+				m.discardClaimedTaskPreparation(cleanupCtx, prep)
+				cancel()
+				m.cleanupArtifactDir(id)
+			}
 			if cfg.ClientRequestID != "" {
 				existing, found, lookupErr := m.store.GetSessionByClientRequestID(ctx, cfg.ClientRequestID)
 				if lookupErr == nil && found {
@@ -9678,6 +9686,8 @@ func seedRecordWithDefault(cfg ports.SpawnConfig, projectConfig domain.ProjectCo
 		timeboxDeadlineAt = &deadline
 	}
 	return domain.SessionRecord{
+		ManagerSessionID: cfg.ManagerSessionID,
+
 		ParentHostID:        cfg.ParentHostID,
 		ParentSessionID:     cfg.ParentSessionID,
 		ProjectID:           cfg.ProjectID,
@@ -9997,6 +10007,7 @@ func (m *Manager) spawnTexts(ctx context.Context, cfg ports.SpawnConfig, session
 	}
 	// A prepared task's row gets this only when it is promoted, after the prompt.
 	ctx = context.WithValue(ctx, startedByUserKey{}, startedByUser(ctx, cfg))
+	ctx = context.WithValue(ctx, spawnManagerKey{}, cfg.ManagerSessionID)
 	// Decide attribution once, before the first prompt asks for the footer.
 	attr = m.recordSpawnAttribution(ctx, cfg.ProjectID, sessionID)
 	systemPrompt, err = m.buildSystemPrompt(ctx, cfg.Kind, cfg.ProjectID, sessionID, cfg.RequestedOutput, domain.NormalizeSessionMode(cfg.RequestedMode) == domain.SessionModeChat)
@@ -10073,7 +10084,7 @@ func (m *Manager) buildSystemPrompt(ctx context.Context, kind domain.SessionKind
 		}
 		starting, _ := ctx.Value(startedByUserKey{}).(bool)
 		cfg.StartedByUser = rec.StartedByUser || starting
-		cfg.Reassigned = rec.ManagerSessionID != ""
+		cfg.Reassigned = withStartingManager(ctx, rec).ManagerSessionID != ""
 		rules, err := buildProjectRules(projectRulesConfig{
 			ProjectPath:    project.Path,
 			Rules:          project.Config.AgentRules,
@@ -10306,7 +10317,7 @@ func (m *Manager) workerReportingContext(ctx context.Context, id domain.SessionI
 	if err != nil || !found {
 		return "", false, false, err
 	}
-	managerID := rec.Manager()
+	managerID := withStartingManager(ctx, rec).Manager()
 	hasParent := managerID != "" || strings.TrimSpace(string(rec.ParentSessionID)) != ""
 	isAutomation := rec.AutomationRunID != nil
 	if managerID == "" {

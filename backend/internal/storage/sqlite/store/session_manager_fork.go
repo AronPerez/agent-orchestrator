@@ -94,23 +94,42 @@ func (s *Store) checkManagerChange(ctx context.Context, q *gen.Queries, change d
 	if change.Manager == "" || change.Manager == worker.ManagerSessionID {
 		return worker, nil
 	}
-	manager, found, err := sessionInTx(ctx, q, change.Manager)
+	return worker, s.checkManager(ctx, q, worker, change.Manager)
+}
+
+// checkManager refuses id when it cannot be the manager of worker.
+func (s *Store) checkManager(ctx context.Context, q *gen.Queries, worker domain.SessionRecord, id domain.SessionID) error {
+	manager, found, err := sessionInTx(ctx, q, id)
 	if err != nil {
-		return worker, err
+		return err
 	}
 	if !found {
-		return worker, refuse(domain.ManagerRefusedUnknown, change.Manager)
+		return &domain.ManagerChangeRefusedError{Reason: domain.ManagerRefusedUnknown, Session: id}
 	}
 	moved := false
 	if manager.IsTerminated {
-		if _, moved, err = s.SessionMovedTo(ctx, manager.ID); err != nil {
-			return worker, err
+		if _, moved, err = s.SessionMovedTo(ctx, id); err != nil {
+			return err
 		}
 	}
 	if reason := domain.ManagerRefusalFor(worker, manager, moved); reason != "" {
-		return worker, refuse(reason, manager.ID)
+		return &domain.ManagerChangeRefusedError{Reason: reason, Session: id}
 	}
-	return worker, nil
+	return nil
+}
+
+// checkNewSessionManager refuses a session about to be stored under a manager
+// it cannot have. The caller holds writeMu until the session is stored, so the
+// manager cannot close in between. Nobody reports to a new session yet, so it
+// cannot make a loop.
+func (s *Store) checkNewSessionManager(ctx context.Context, q *gen.Queries, rec domain.SessionRecord) error {
+	if rec.ManagerSessionID == "" {
+		return nil
+	}
+	if reason := domain.ManagedWorkerRefusal(rec); reason != "" {
+		return &domain.ManagerChangeRefusedError{Reason: reason, Session: rec.ID}
+	}
+	return s.checkManager(ctx, q, rec, rec.ManagerSessionID)
 }
 
 func checkManagerLoop(ctx context.Context, q *gen.Queries, worker domain.SessionRecord) error {

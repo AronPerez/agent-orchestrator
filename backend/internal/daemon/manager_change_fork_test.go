@@ -208,3 +208,39 @@ func TestAMovedReportIsRoutedBeforeItIsDelivered(t *testing.T) {
 		t.Fatalf("steps = %v, want the report routed, then sent", steps)
 	}
 }
+
+func TestTheFirstReportOfAWorkerGoesToTheManagerItWasStartedFor(t *testing.T) {
+	ctx := context.Background()
+	store, session := managerChangeStore(t)
+	starter, manager := session("Starter"), session("Lead")
+	now := time.Now().UTC()
+	for name, start := range map[string]domain.SessionRecord{
+		"started by a session": {ParentSessionID: starter},
+		"started by a person":  {StartedByUser: true},
+	} {
+		start.ProjectID, start.Kind, start.Harness, start.Mode = "p", domain.KindWorker, domain.HarnessClaudeCode, domain.SessionModeChat
+		start.ManagerSessionID, start.CreatedAt, start.UpdatedAt = manager, now, now
+		start.Activity = domain.Activity{State: domain.ActivityIdle, LastActivityAt: now}
+		worker, err := store.CreateSession(ctx, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reportsvc.New(reportsvc.Deps{Store: store}).Create(ctx, reportsvc.CreateInput{SessionID: worker.ID, State: domain.ReportNeedsInput, Note: "Which one?"}); err != nil {
+			t.Fatal(err)
+		}
+		var sent []domain.SessionID
+		coordinator := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: store, Delivery: claimProbe{submit: func(id domain.SessionID) error {
+			sent = append(sent, id)
+			return nil
+		}}})
+		if _, err := coordinator.RunDue(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(sent, []domain.SessionID{manager}) {
+			t.Errorf("%s: report sent to %v, want %s", name, sent, manager)
+		}
+	}
+	if notices, err := store.ListManagerChangeNotices(ctx); err != nil || len(notices) != 0 {
+		t.Errorf("a start sent notices of a change: %+v, %v", notices, err)
+	}
+}

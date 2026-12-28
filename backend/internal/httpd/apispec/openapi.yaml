@@ -37444,6 +37444,8 @@ components:
         goal:
           maxLength: 1000
           type: string
+        managerSessionId:
+          type: string
         mode:
           enum:
           - tui
@@ -45705,6 +45707,8 @@ components:
           - string
         fastMode:
           type: boolean
+        managerSessionId:
+          type: string
         mode:
           enum:
           - tui
@@ -46553,6 +46557,8 @@ components:
           - worker
           - orchestrator
           - subagent
+          type: string
+        managerSessionId:
           type: string
         mode:
           enum:
