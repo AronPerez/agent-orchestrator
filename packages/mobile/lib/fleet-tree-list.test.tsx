@@ -1376,13 +1376,16 @@ describe("FleetTreeList", () => {
 		return view;
 	}
 
+	/** As a normal start leaves an orchestrator: its rows are titled by the ID. */
+	const UNNAMED = { title: undefined };
+
 	it("draws a replaced orchestrator's workers under the current one, and says who started them", async () => {
-		answerWith(past("lead-1", { kind: "orchestrator", displayName: "Orchestrator" }));
+		answerWith(past("lead-1", { kind: "orchestrator" }));
 		const view = await renderTeam([
 			worker("Release", { parentSessionId: "lead-1" }),
 			worker("Tax", { parentSessionId: "Release", status: "needs_input" }),
 			worker("New", { parentSessionId: "lead-2" }),
-		], [orchestrator("lead-2", { title: "Orchestrator" })]);
+		], [orchestrator("lead-2", UNNAMED)]);
 		toggleTeam(view, "Release");
 		expect(outline(view)).toEqual(["lead-2", "  Release", "    Tax", "  New"]);
 		expect(texts(view)).not.toContain("Parent unavailable");
@@ -1390,7 +1393,7 @@ describe("FleetTreeList", () => {
 		inspectRow(view, "Release");
 		expect(detailLines(view)).toEqual(["Reports to Orchestrator · lead-2", "Spawned by Orchestrator · lead-1 · Archived"]);
 		expect(view.root.findByProps({ testID: "fleet-session-path" }).findAllByType("Text" as never).map((node) => node.props.children))
-			.toEqual(["Build box", "Project", "Orchestrator", "Release"]);
+			.toEqual(["Build box", "Project", "lead-2", "Release"]);
 		press(view, "Next result");
 		expect(shownTitle(view)).toBe("Tax");
 		expect(detailLines(view)).toEqual(["Reports to Release"]);
@@ -1405,18 +1408,37 @@ describe("FleetTreeList", () => {
 		expect(detailLines(view)).toEqual(["Reports to Storefront lead", "Spawned by First lead · Archived"]);
 	});
 
+	it("tells orchestrators apart by their ID when they share a name", async () => {
+		answerWith(past("lead-1", { kind: "orchestrator", displayName: "Storefront lead" }));
+		const view = await renderTeam([worker("Release", { parentSessionId: "lead-1" })], [orchestrator("lead-2")]);
+		inspectRow(view, "Release");
+		expect(detailLines(view)).toEqual(["Reports to Orchestrator · lead-2", "Spawned by Orchestrator · lead-1 · Archived"]);
+	});
+
+	it("leaves the workers of a closed orchestrator there when its replacement has exited, and names nobody for their reports", async () => {
+		answerWith(past("lead-1", { kind: "orchestrator" }));
+		const view = await renderTeam([worker("Release", { parentSessionId: "lead-1" })], [orchestrator("lead-2", { ...UNNAMED, activity: "exited" })]);
+		expect(outline(view)).toEqual(["lead-2", "lead-1", "  Release"]);
+		expect(texts(view).filter((text) => String(text).includes("Reports go to"))).toEqual([]);
+		inspectRow(view, "Release");
+		expect(detailLines(view)).toEqual(["Spawned by Orchestrator · lead-1 · Archived"]);
+	});
+
 	it("keeps a closed manager's workers together under it until the last one is done, and says where their reports go", async () => {
-		answerWith(past("Release", { parentSessionId: "old" }), past("old", { kind: "orchestrator", displayName: "Storefront lead" }));
+		answerWith(past("Release", { parentSessionId: "old" }), past("old", { kind: "orchestrator" }));
 		const team = [worker("Tax", { parentSessionId: "Release" }), worker("Retries", { parentSessionId: "Release" })];
-		const view = await renderTeam(team, [orchestrator("lead")]);
+		const view = await renderTeam(team, [orchestrator("lead", UNNAMED)]);
 		toggleTeam(view, "Release");
 		expect(outline(view)).toEqual(["lead", "  Release", "    Tax", "    Retries"]);
-		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Orchestrator · lead");
+		expect(workerRow(view, "Release")!.props).toMatchObject({
+			projectName: "Manager · Reports go to Orchestrator",
+			spokenProjectName: "Manager · Reports go to Orchestrator · lead",
+		});
 		expect(workerRow(view, "Tax")!.props.projectName).toBe("Worker");
 		inspectRow(view, "Tax");
 		expect(detailLines(view)).toEqual(["Reports to Orchestrator · lead", "Spawned by Release · Archived"]);
 
-		act(() => view.update(fleetList(team.map((session) => past(session.id, { parentSessionId: "Release" })), [], "open", [], [orchestrator("lead")])));
+		act(() => view.update(fleetList(team.map((session) => past(session.id, { parentSessionId: "Release" })), [], "open", [], [orchestrator("lead", UNNAMED)])));
 		expect(outline(view)).toEqual(["lead"]);
 	});
 
@@ -1449,16 +1471,19 @@ describe("FleetTreeList", () => {
 		expect(detailLines(view)).toEqual(["Reports to Second lead", "Spawned by First lead"]);
 	});
 
-	it("tells the newest orchestrator apart by its ID on a team's row, and does not cut it on an orchestrator's", () => {
+	it("shows the newest orchestrator's ID on an orchestrator's row, which wraps, and only speaks it on a manager's", () => {
 		const view = render([
 			worker("Release", { parentSessionId: "lead-1" }),
 			worker("Reporting", { parentSessionId: "lead-2", activity: "exited" }),
 			worker("Refunds", { parentSessionId: "Reporting" }),
-		], [], "open", [], [orchestrator("lead-1", { title: "First lead", otherLive: [orchestrator("lead-3"), orchestrator("lead-2")] })]);
+		], [], "open", [], [orchestrator("lead-1", { title: "First lead", otherLive: [orchestrator("lead-3", UNNAMED), orchestrator("lead-2", UNNAMED)] })]);
 		const line = view.root.findAllByType("Text" as never)
 			.find((node) => node.props.children === "Orchestrator · Working · Reports go to Orchestrator · lead-2")!;
 		expect(line.props.numberOfLines).toBeUndefined();
-		expect(workerRow(view, "Reporting")!.props.projectName).toBe("Manager · Reports go to Orchestrator · lead-2");
+		expect(workerRow(view, "Reporting")!.props).toMatchObject({
+			projectName: "Manager · Reports go to Orchestrator",
+			spokenProjectName: "Manager · Reports go to Orchestrator · lead-2",
+		});
 	});
 
 	it("keeps saying where a team's reports go while a filter hides some of its workers", () => {

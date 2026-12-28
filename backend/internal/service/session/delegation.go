@@ -29,6 +29,9 @@ const (
 // may be empty to open an idle worker that the user can instruct later. Empty
 // RequestedAgent means the spawn uses the project's worker-agent default.
 type DelegateTaskInput struct {
+	// ManagerSessionID is the session the worker reports to, if any.
+	ManagerSessionID domain.SessionID
+
 	ProjectID         domain.ProjectID
 	Brief             string
 	Goal              string
@@ -97,6 +100,8 @@ func (s *Service) SetTaskAgent(ctx context.Context, token string, in *DelegateTa
 func taskSpawnConfig(in DelegateTaskInput) ports.SpawnConfig {
 	effort, effortOverride := optionalTuningValue(in.Effort)
 	return ports.SpawnConfig{
+		ManagerSessionID: in.ManagerSessionID,
+
 		ProjectID: in.ProjectID,
 		Kind:      domain.KindWorker,
 		Harness:   in.RequestedAgent,

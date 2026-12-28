@@ -41,6 +41,10 @@ func (e *SpawnCanceledBeforeLaunchError) Unwrap() error { return e.Cause }
 // SpawnConfig is the request to start a new session: which project/issue, which
 // agent harness, and the branch/prompt the agent launches with.
 type SpawnConfig struct {
+	// ManagerSessionID is the session a worker reports to, instead of
+	// ParentSessionID. It gives the worker no rights and no settings.
+	ManagerSessionID domain.SessionID
+
 	ProjectID domain.ProjectID
 	IssueID   domain.IssueID
 	// TrackerIntakeLimits requests atomic tracker-intake admission: the store
