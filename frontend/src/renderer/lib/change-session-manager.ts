@@ -28,26 +28,25 @@ export const useManagerChange = create<{
 }>(() => ({ changing: new Set() }));
 
 /**
- * Only a 4xx is a refusal. After anything else the change may be stored, so the session itself is
- * read: a list read can have begun before it. Without that either, nobody can say what is stored.
+ * Only a 4xx is a refusal. After anything else the change may be stored, or still on its way, so the
+ * session itself is read: a list read can have begun before it. An old manager there proves nothing.
  */
-async function send(session: ManagedSession, managerSessionId: StoredManager): Promise<{ stored: StoredManager; previous: StoredManager } | "unchanged" | "unknown"> {
+async function send(session: ManagedSession, managerSessionId: StoredManager): Promise<{ stored: StoredManager; previous: StoredManager } | "refused" | "unknown"> {
 	const params = { path: { sessionId: session.id } };
 	try {
 		const { data, response } = await clientForSessionHost(session.hostId).PUT("/api/v1/sessions/{sessionId}/manager", { params, body: { managerSessionId } });
 		if (data?.managerSessionId !== undefined) return { stored: data.managerSessionId, previous: data.previousManagerSessionId };
-		if (response.status >= 400 && response.status < 500) return "unchanged";
+		if (response.status >= 400 && response.status < 500) return "refused";
 	} catch {
 		// No answer, or one that cannot be read.
 	}
 	try {
 		const { data } = await clientForSessionHost(session.hostId).GET("/api/v1/sessions/{sessionId}", { params });
-		if (!data) return "unknown";
-		const stored = data.session.managerSessionId ?? null;
-		return stored === managerSessionId ? { stored, previous: session.managerSessionId ?? null } : "unchanged";
+		if (data && (data.session.managerSessionId ?? null) === managerSessionId) return { stored: managerSessionId, previous: session.managerSessionId ?? null };
 	} catch {
-		return "unknown";
+		// The session cannot be read either.
 	}
+	return "unknown";
 }
 
 /** Draws the answer in every list. A read that began before it is dropped, so only a later one can say otherwise. */
@@ -76,7 +75,7 @@ async function makeChange(session: ManagedSession, managerSessionId: StoredManag
 				action: { label: appI18n.t("fleet.undo"), run: () => void changeSessionManager(managed, { managerSessionId: answer.previous }) },
 			});
 		}
-	} else showGlobalToast(appI18n.t(answer === "unknown" ? "fleet.changeManagerUnconfirmed" : "fleet.changeManagerFailed"), undefined, "error");
+	} else showGlobalToast(appI18n.t(answer === "refused" ? "fleet.changeManagerFailed" : "fleet.changeManagerUnconfirmed"), undefined, "error");
 	void queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost(session.hostId) });
 }
 
