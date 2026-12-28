@@ -14,6 +14,7 @@ import { orchestratorPresentation } from "../../lib/orchestrator/identity";
 import { alertOpenFailure } from "../../lib/orchestrator/openFailure";
 import { OrchestratorDetails } from "../../lib/orchestrator/OrchestratorDetails";
 import { ORCHESTRATOR_V2_EXPERIMENT } from "../../lib/orchestrator/useOrchestratorPresentation";
+import { currentReportReceivers, workerReceiver } from "../../lib/orchestrator/workerOwner";
 import { useApp } from "../../lib/store";
 import { useTheme } from "../../lib/ThemeProvider";
 import { EmptyState } from "../../lib/ui";
@@ -26,7 +27,7 @@ export default function OrchestratorDetailsScreen() {
 	const router = useRouter();
 	const navigation = useNavigation();
 	const { projectId, hostId } = useLocalSearchParams<{ projectId: string; hostId?: string }>();
-	const { hostStates, cloud, launchConductor, refreshHost } = useApp();
+	const { hostStates, cloud, allSessions, allOrchestrators, launchConductor, refreshHost } = useApp();
 	const { org, projects: cloudProjects, refreshProjects } = useCloud();
 	const cloudBackend = useCloudOrchestrators();
 	const inCloud = isCloudHost(hostId);
@@ -42,8 +43,10 @@ export default function OrchestratorDetailsScreen() {
 	const workers = useMemo(() => {
 		// Cloud names no session's parent: a project's sessions are its orchestrator's.
 		if (inCloud) return host?.sessions.filter((session) => session.projectId === projectId) ?? [];
-		return link && host ? host.sessions.filter((session) => session.parentSessionId === link.id) : [];
-	}, [host, inCloud, link, projectId]);
+		if (!link || !host) return [];
+		const receivers = currentReportReceivers({ allSessions, allOrchestrators });
+		return host.sessions.filter((session) => workerReceiver(receivers, session, host.hostId) === link.id);
+	}, [allOrchestrators, allSessions, host, inCloud, link, projectId]);
 	const [opening, setOpening] = useState(false);
 
 	const openChat = useCallback(async () => {

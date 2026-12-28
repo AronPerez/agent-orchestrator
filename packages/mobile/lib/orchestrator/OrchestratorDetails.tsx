@@ -1,6 +1,6 @@
 // A V2 orchestrator's details, as desktop's orchestrator panel: its face and
-// look, its name, its objective, its routines, the workers it started and the
-// repos they work in. Each change saves to the machine at once.
+// look, its name, its objective, its routines, the workers that report to it
+// and the repos they work in. Each change saves to the machine at once.
 import { useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
@@ -33,7 +33,7 @@ export function OrchestratorDetails({ backend, config, projectId, presentation, 
 	machineName: string;
 	/** The machine's projects, whose folders it can add. */
 	projects: readonly ProjectInfo[];
-	/** The workers its session started. */
+	/** The workers that report to it now. */
 	workers: readonly DashboardSession[];
 	/** Someone else's: it can be talked to, with nothing here to change. */
 	readOnly?: boolean;
