@@ -344,6 +344,56 @@ for (const grouping of ["map", "status list"] as const) {
 	});
 }
 
+test("Escape steps back right after the empty map is dragged or clicked @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 720 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await installFakeAgent(page, { workers: [
+		{ id: "north", title: "North", parentSessionId: "fake-proj-orchestrator" },
+		{ id: "north-1", title: "North worker 1", parentSessionId: "north", status: "needs_input", activity: "waiting_input" as const },
+		{ id: "north-2", title: "North worker 2", parentSessionId: "north" },
+	] });
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const worker = tree.getByRole("treeitem", { name: /^North worker 1,/ });
+	const details = page.getByRole("complementary", { name: "Session details" });
+	const filter = page.getByRole("button", { name: "Clear Needs you filter" });
+	const strongLines = tree.locator(".fleet-canvas-line-strong");
+	const pressEmptyMap = async (right: number) => {
+		const map = (await tree.boundingBox())!;
+		const pan = () => tree.evaluate((surface) => parseFloat(surface.style.getPropertyValue("--fleet-pan-x")));
+		const before = await pan();
+		await page.mouse.move(map.x + 12, map.y + map.height - 60);
+		await page.mouse.down();
+		if (right) await page.mouse.move(map.x + 12 + right, map.y + map.height - 60, { steps: 4 });
+		await page.mouse.up();
+		await expect.poll(async () => Math.round(await pan() - before)).toBe(right);
+	};
+
+	await pressEmptyMap(40);
+	await expect(strongLines).toHaveCount(0);
+	await expect(tree).toHaveCSS("outline-style", "none");
+	await tree.click({ button: "right", position: { x: 4, y: 4 } });
+	await page.getByRole("menuitem", { name: /^Statuses/ }).click();
+	await page.getByRole("menuitemradio", { name: /^Needs you/ }).click();
+	await expect(page.getByRole("menu")).toHaveCount(0);
+	// The menu gives the keyboard to a card, not back to the bare map.
+	await expect(tree.locator('[role="treeitem"]:focus')).toHaveCount(1);
+
+	for (const right of [40, 0]) {
+		await worker.click();
+		await expect(details).toBeVisible();
+		await pressEmptyMap(right);
+		await expect(details).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(details).toHaveCount(0);
+		await expect(worker).toBeFocused();
+	}
+	await pressEmptyMap(40);
+	await page.keyboard.press("Escape");
+	await expect(filter).toHaveCount(0);
+	await expect(worker).toBeFocused();
+});
+
 test("Fleet goals preserve list lines, including blank and Windows lines @T0", async ({ page }) => {
 	await installSessionGoals(page);
 	await page.goto("/#/projects/fake-proj");

@@ -764,14 +764,14 @@ export function FleetCanvas({
 	return (
 		<div
 			aria-label={label}
-			className="fleet-canvas relative min-h-0 min-w-0 flex-1 cursor-grab overflow-clip active:cursor-grabbing"
+			className="fleet-canvas relative min-h-0 min-w-0 flex-1 cursor-grab overflow-clip outline-none active:cursor-grabbing"
 			data-tiles={transform.k < TILE_ZOOM ? "" : undefined}
 			data-zoom={transform.k.toFixed(3)}
 			onBlur={() => setHasFocus(false)}
 			onClickCapture={stopClickOfDrag}
 			onDoubleClickCapture={stopClickOfDrag}
-			onFocus={({ target }) => {
-				setHasFocus(true);
+			onFocus={({ target, currentTarget }) => {
+				setHasFocus(target !== currentTarget);
 				if (!target.closest('[role="treeitem"]')) return;
 				focusFramedIfHidden(target);
 				framedKey.current = undefined;
@@ -792,6 +792,8 @@ export function FleetCanvas({
 				"--fleet-zoom": transform.k,
 				"--fleet-dot-spacing": `${GROUND_DOT_SPACING * transform.k}px`,
 			} as CSSProperties}
+			// A press on the empty map keeps the keyboard in Fleet, so Escape still works.
+			tabIndex={-1}
 		>
 			<div
 				className="fleet-canvas-tree absolute left-0 top-0 origin-top-left"

@@ -468,6 +468,9 @@ function hasStatus(session: WorkspaceSession, { status, displayStatus }: Pick<Wo
 	return session.displayStatus ? session.displayStatus === displayStatus : session.status === status;
 }
 
+/** The map itself, which a press on its empty part leaves the keyboard on, and none of its cards. */
+const isBareMap = (element: Element) => element.matches('[role="tree"]');
+
 /** Its status already says that checks fail. */
 function namesFailingChecks(session: WorkspaceSession): boolean {
 	return hasStatus(session, { status: "ci_failed", displayStatus: "CI failing" }) || session.displayStatus === "Fixing CI failures";
@@ -1693,7 +1696,7 @@ export function FleetOverview({
 		followedChange.current = managerChange;
 		const key = fleetSessionKey(scopeOfChange.project.id, hostId, sessionId);
 		const active = document.activeElement;
-		const nowhere = !active || active === document.body;
+		const nowhere = !active || active === document.body || isBareMap(active);
 		const onSession = active?.closest("[data-fleet-session]")?.getAttribute("data-fleet-session") === key
 			|| (selectedKey === key && detailsTitleRef.current?.closest("aside")?.contains(active));
 		// Somebody who went on is left where they are.
@@ -1977,9 +1980,9 @@ export function FleetOverview({
 								openSearch();
 								return;
 							}
-							// Where the menu opened may be gone, or in a map that a list hides or details cover.
+							// Where the menu opened may be gone, the empty map, or in a map that a list hides or details cover.
 							const opener = menuFocusReturnTarget();
-							const target = opener && !opener.closest("[hidden], [inert]") ? opener : undefined;
+							const target = opener && !isBareMap(opener) && !opener.closest("[hidden], [inert]") ? opener : undefined;
 							if (canvasRef.current?.focusFramedIfHidden(target)) event.preventDefault();
 							else if (!target) {
 								event.preventDefault();

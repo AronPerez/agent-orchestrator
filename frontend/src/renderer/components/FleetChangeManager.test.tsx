@@ -400,6 +400,22 @@ describe("Change manager", () => {
 			expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
 		});
 
+		it("still takes the keyboard when a press left it on the empty map meanwhile", async () => {
+			let answer!: () => void;
+			const answered = api.PUT.getMockImplementation()!;
+			api.PUT.mockImplementationOnce(async (...call: unknown[]) => {
+				await new Promise<void>((resolve) => { answer = resolve; });
+				return answered(...call) as Promise<Answer>;
+			});
+			await show();
+			await move("Audit the footer", "Checkout release");
+			await waitFor(() => expect(card("Audit the footer")).toHaveFocus());
+			act(() => screen.getByRole("tree").focus());
+			expect(card("Audit the footer")).not.toHaveFocus();
+			await act(async () => answer());
+			await waitFor(() => expect(card("Audit the footer")).toHaveFocus());
+		});
+
 		it("cannot be followed by another one for that session until the answer is known", async () => {
 			let answer!: () => void;
 			api.PUT.mockImplementationOnce(() => new Promise((_, reject) => { answer = () => reject(new TypeError("Failed to fetch")); }));
