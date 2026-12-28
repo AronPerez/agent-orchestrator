@@ -400,6 +400,31 @@ describe("FleetTreeList", () => {
 			expect(workerRow(await open("closed"), "Manager")!.props.session.displayName).toBe("Renamed");
 		});
 
+		const refresh = async (view: ReactTestRenderer) => {
+			await act(async () => list(view).props.refreshControl.props.onRefresh());
+			await settle();
+		};
+
+		it("keeps a worker where it stood when the computer goes off while the list is open, also after a refresh", async () => {
+			const view = await open("open");
+			const connected = shownRows(view);
+			act(() => view.update(fleetList([child], [], "closed")));
+			await refresh(view);
+			expect(shownRows(view)).toEqual(connected);
+			expect(labels(view).some((label) => label.startsWith("Lead, Orchestrator"))).toBe(true);
+			expect(workerRow(view, "Manager")!.props.projectName).not.toContain("Parent unavailable");
+		});
+
+		it("lets go of a parent deleted since, once a refresh reaches the computer", async () => {
+			const view = await open("open");
+			answer({});
+			await refresh(view);
+			expect(shownRows(view)).toEqual(["box/Child"]);
+			act(() => view.update(fleetList([child], [], "closed")));
+			await refresh(view);
+			expect(shownRows(view)).toEqual(["box/Child"]);
+		});
+
 		it("forgets a parent the computer no longer has", async () => {
 			await open("open");
 			answer({});
@@ -413,6 +438,8 @@ describe("FleetTreeList", () => {
 			fixtures.getSession.mockImplementation(() => new Promise(() => {}));
 			await act(async () => { workerRow(view, "Manager")!.props.onRestore(); });
 			await settle();
+			expect(shownRows(view)).toEqual(["box/Child"]);
+			await refresh(view);
 			expect(shownRows(view)).toEqual(["box/Child"]);
 			expect(shownRows(await open("closed"))).toEqual(["box/Child"]);
 		});

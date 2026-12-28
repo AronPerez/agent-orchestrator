@@ -29,10 +29,19 @@ export function useClosedParents(hosts: readonly { hostId: string; name: string 
 			const changed = parents.filter((session) =>
 				session.hostId === hostId && remembered.current.get(hostedSessionKey(session)) !== session);
 			if (!changed.length) continue;
-			for (const session of changed) remembered.current.set(hostedSessionKey(session), session);
+			for (const session of changed) {
+				remembered.current.set(hostedSessionKey(session), session);
+				dropped.current.delete(hostedSessionKey(session));
+			}
 			void rememberClosedParents(hostId, changed);
 		}
 	}, [hosts]);
+
+	/** Lets those seen since the app opened stand in too, once the list lets go of what it looked up. */
+	const recall = useCallback(() => {
+		const known = [...remembered.current].filter(([key]) => !dropped.current.has(key));
+		if (known.length) setSaved((current) => new Map([...current, ...known]));
+	}, []);
 
 	/** For a session that is gone, or open again. */
 	const drop = useCallback((hostId: string, sessionId: string) => {
@@ -42,5 +51,5 @@ export function useClosedParents(hosts: readonly { hostId: string; name: string 
 		void forgetClosedParent(hostId, sessionId);
 	}, []);
 
-	return { saved, remember, drop };
+	return { saved, remember, recall, drop };
 }

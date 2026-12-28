@@ -658,7 +658,7 @@ export function FleetTreeList({
 	}, [archiveCandidates]);
 	/** The focused team's manager as last read, to keep the team when it closes. */
 	const [focusedManager, setFocusedManager] = useState<HostedSession>();
-	const { saved: savedParents, remember: rememberParents, drop: dropSavedParent } = useClosedParents(hosts);
+	const { saved: savedParents, remember: rememberParents, recall: recallParents, drop: dropSavedParent } = useClosedParents(hosts);
 	const keptParents = useMemo(() => focusedManager ? new Map(savedParents).set(
 		hostedSessionKey(focusedManager),
 		{ ...focusedManager, status: "terminated", displayStatus: undefined, isTerminated: true },
@@ -815,6 +815,7 @@ export function FleetTreeList({
 		setArchiveRefresh((value) => value + 1);
 	}, [dropSavedParent]);
 	const clearLookedUpAncestors = useCallback(() => {
+		recallParents();
 		for (const active of ancestorControllers.current.values()) active.controller.abort();
 		ancestorControllers.current.clear();
 		for (const retry of ancestorRetryTimers.current.values()) clearTimeout(retry.timer);
@@ -824,7 +825,7 @@ export function FleetTreeList({
 		const next = new Map<string, HostedSession>();
 		lookedUpAncestorsRef.current = next;
 		setLookedUpAncestors(next);
-	}, []);
+	}, [recallParents]);
 	const treeSessions = useMemo(() => {
 		const byAddress = new Map<string, HostedSession>();
 		for (const session of lineage.ancestors) byAddress.set(hostedSessionKey(session), session);
