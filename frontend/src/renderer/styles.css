@@ -11036,12 +11036,12 @@ html[data-window-inactive="true"] .multi-step-loader__shimmer {
 }
 /* Fleet canvas: a dotted ground that pans and zooms with the drawing. The lines
    follow the tree rails' weight, drawn stronger because here they carry the
-   structure; the picked or hovered card's path back to its machine is stronger
-   still. A closed stack shows two more card edges under it; that is a drawing of
-   a pile, not elevation. */
+   structure; the picked or hovered card's path back to its machine takes the
+   blue of the picked card's edge. A closed stack shows two more card edges under
+   it; that is a drawing of a pile, not elevation. */
 .fleet-canvas {
 	--fleet-canvas-line: color-mix(in srgb, var(--color-text-muted) 42%, var(--color-bg-primary));
-	--fleet-canvas-line-strong: color-mix(in srgb, var(--color-text-primary) 78%, var(--color-bg-primary));
+	--fleet-canvas-line-strong: var(--color-logo-accent-text);
 	--fleet-canvas-edge: color-mix(in srgb, var(--color-text-primary) 9%, var(--color-bg-secondary));
 	background-image: radial-gradient(circle, color-mix(in srgb, var(--color-text-muted) 22%, transparent) 1px, transparent 1.5px);
 	background-position: var(--fleet-pan-x) var(--fleet-pan-y);

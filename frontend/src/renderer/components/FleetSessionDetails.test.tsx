@@ -172,6 +172,7 @@ describe("FleetSessionDetails", () => {
 		for (const [before, after] of [[screen.getByRole("heading", { level: 2, name: "Implement login" }), id], [id, reason], [reason, action], [action, team]]) {
 			expect(before!.compareDocumentPosition(after!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		}
+		expect(team).toHaveClass("w-full");
 		fireEvent.click(team);
 		expect(focusTeam).toHaveBeenCalledTimes(1);
 		expect(open).not.toHaveBeenCalled();

@@ -267,6 +267,38 @@ test("Fleet stylesheet draws the tree, connectors and open tray at their geometr
 	}
 });
 
+for (const colorScheme of ["light", "dark"] as const) {
+	test(`the picked card's path is drawn in its own blue, and Focus team has its own row, ${colorScheme} @T0`, async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.emulateMedia({ reducedMotion: "reduce", colorScheme });
+		await installFakeAgent(page, {
+			workers: [
+				{ id: "path", title: "Path manager", parentSessionId: "fake-proj-orchestrator" },
+				...Array.from({ length: 3 }, (_, index) => ({ id: `path-${index}`, title: `Path worker ${index + 1}`, parentSessionId: "path" })),
+			],
+		});
+		await page.goto("/#/fleet");
+		const canvas = page.getByRole("tree", { name: "Session hierarchy" });
+		const picked = canvas.getByRole("treeitem", { name: /^Path worker 2/ });
+		await picked.click();
+		await expect(picked).toHaveAttribute("aria-selected", "true");
+		const edge = await picked.evaluate((card) => getComputedStyle(card).borderTopColor);
+		const path = canvas.locator(".fleet-canvas-line-strong path").first();
+		await expect(path).toHaveCSS("stroke", edge);
+		await expect(canvas.locator(".fleet-canvas-line path").first()).not.toHaveCSS("stroke", edge);
+
+		// Focus team takes a row of its own under the main button.
+		const details = page.getByRole("group", { name: "Selected session" });
+		const [open, team, block] = await Promise.all([
+			details.getByRole("button", { name: "Open session" }).boundingBox(),
+			details.getByRole("button", { name: "Focus team" }).boundingBox(),
+			details.getByRole("heading", { level: 2 }).boundingBox(),
+		]);
+		expect(team!.y).toBeGreaterThanOrEqual(open!.y + open!.height);
+		expect(team!.width).toBeCloseTo(block!.width, 0);
+	});
+}
+
 test("Fleet goals preserve list lines, including blank and Windows lines @T0", async ({ page }) => {
 	await installSessionGoals(page);
 	await page.goto("/#/projects/fake-proj");

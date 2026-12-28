@@ -2429,6 +2429,20 @@ describe("Fleet map menu", () => {
 	const results = () => screen.getAllByRole("listitem").map((item) => item.querySelector("button span.font-medium")!.textContent);
 	const result = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}`) });
 
+	it("lists Focus a team before Layout, for the keyboard too, with an icon beside Search fleet", async () => {
+		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+		act(() => card("Checkout release").focus());
+		await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+		const menu = screen.getByRole("menu", { name: "Fleet options" });
+		const search = within(menu).getByRole("menuitem", { name: "Search fleet" });
+		expect(search.querySelector("svg[aria-hidden]")).toBeInTheDocument();
+
+		for (const name of [/^Search fleet/, /^Statuses/, /^Focus a team/, /^Layout/, /^Group sessions/]) {
+			expect(within(menu).getByRole("menuitem", { name })).toHaveFocus();
+			await userEvent.keyboard("{ArrowDown}");
+		}
+	});
+
 	it("Statuses owns every filter even with zero matches", async () => {
 		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
 		expect(screen.queryByRole("group", { name: "Show one state" })).not.toBeInTheDocument();
