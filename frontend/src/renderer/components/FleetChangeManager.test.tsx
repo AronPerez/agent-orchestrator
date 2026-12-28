@@ -73,8 +73,10 @@ async function show(sessions: WorkspaceSession[] = team, props: Parameters<typeo
 	queryClient.setQueryData(workspaceQueryKey, workspaceOf(stored.here));
 	queryClient.setQueryData(remoteWorkspaceQueryKey("box"), workspaceOf(stored.box, "box"));
 	const { rerender } = render(<Page {...props} />);
-	// The answers about what may be changed.
-	await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+	// A menu offers what was known when it opened, so wait for the answers, unless a test holds them back.
+	for (let turn = 0; turn < 20 && (turn === 0 || queryClient.isFetching()); turn++) {
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+	}
 	return (next: Parameters<typeof Page>[0]) => rerender(<Page {...props} {...next} />);
 }
 
