@@ -56,6 +56,7 @@ const fixtures = vi.hoisted(() => {
 		refreshBoard: vi.fn(async () => {}),
 		boardRows: [] as unknown[],
 		presentation: undefined as Record<string, unknown> | undefined,
+		workerOwner: undefined as { sessionId: string; name: string; look: string } | undefined,
 		orchestratorMode: "v1",
 		ensureChat: vi.fn(async (_config: unknown, _projectId: string) => ({ state: "ready" })),
 		setWorkerRead: vi.fn(async (..._args: unknown[]) => {}),
@@ -141,7 +142,7 @@ vi.mock("../ThemeProvider", () => {
 	const theme = new Proxy({}, { get: (_target, key) => `#${String(key)}` });
 	return { useTheme: () => theme, useThemeState: () => ({ theme, scheme: "dark" }), useThemedStyles: (factory: (value: unknown) => unknown) => factory(theme) };
 });
-vi.mock("../orchestrator/useWorkerOwners", () => { const none = () => undefined; return { useWorkerOwners: () => none }; });
+vi.mock("../orchestrator/useWorkerOwners", () => { const ownerOf = () => fixtures.workerOwner; return { useWorkerOwners: () => ownerOf }; });
 vi.mock("../experiments/store", () => ({ useExperiment: () => false }));
 vi.mock("../orchestrator/useOrchestratorPresentation", () => ({ ORCHESTRATOR_V2_EXPERIMENT: "orchestrator-v2", useOrchestratorPresentation: (_hostId: unknown, name: string) => fixtures.presentation ?? { kind: "project", name }, useShownOrchestratorModes: () => () => fixtures.orchestratorMode }));
 vi.mock("./api", () => ({
@@ -245,6 +246,7 @@ beforeEach(() => {
 	fixtures.refreshBoard.mockReset().mockResolvedValue(undefined);
 	fixtures.boardRows = [];
 	fixtures.presentation = undefined;
+	fixtures.workerOwner = undefined;
 	fixtures.orchestratorMode = "v1";
 	fixtures.ensureChat.mockClear();
 	fixtures.setWorkerRead.mockReset().mockResolvedValue(undefined);
@@ -732,6 +734,18 @@ describe("A send waiting for the machine's connection", () => {
 		expect(bannerTitles()).toEqual([]);
 		expect(waitingCopy()).toBe(false);
 	});
+});
+
+it("opens the orchestrator its header names, not the session that started the worker", async () => {
+	fixtures.workerOwner = { sessionId: "orch-2", name: "QA", look: "blue.conductor" };
+	fixtures.navigation.setOptions.mockClear();
+	fixtures.router.push.mockClear();
+	await mount({ ...(session as object), parentSessionId: "orch-1" } as never);
+	const { headerTitle } = Object.assign({}, ...fixtures.navigation.setOptions.mock.calls.map(([options]) => options as object)) as { headerTitle: () => { props: { owner: { name: string; onOpen(): void } } } };
+	const { owner } = headerTitle().props;
+	expect(owner.name).toBe("QA");
+	owner.onOpen();
+	expect(fixtures.router.push).toHaveBeenCalledExactlyOnceWith({ pathname: "/session/[id]", params: { id: "orch-2", projectId: "project-1", hostId: "host-1" } });
 });
 
 describe("A new V2 orchestrator's chat", () => {
