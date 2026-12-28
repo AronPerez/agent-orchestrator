@@ -26,6 +26,8 @@ import (
 const maxGatedBodyBytes = 16 << 20
 
 var grantOpenRoutes = map[string]bool{
+	"GET /api/v1/coordination/capabilities": true,
+
 	"GET /healthz":                             true,
 	"GET /readyz":                              true,
 	"POST /internal/telemetry/cli-invoked":     true,
