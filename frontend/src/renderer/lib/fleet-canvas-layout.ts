@@ -305,9 +305,10 @@ function sortIntoStacks(parent: LayoutNode, held: HeldTeam, openStacks: Readonly
 	const leftStacks = new Set<string>();
 	for (const [key, stacks] of homes) {
 		const child = childrenByKey.get(key);
-		if (!child || child.placed) continue;
+		if (!child) continue;
 		const home = stacks.at(-1);
-		const isMember = home !== undefined && home === ownStackKey(parent, child);
+		// A card moved by hand is in no stack, but one it left still stands.
+		const isMember = !child.placed && home !== undefined && home === ownStackKey(parent, child);
 		if (isMember) membersByStack.set(home, [...(membersByStack.get(home) ?? []), child]);
 		const left = isMember ? stacks.slice(0, -1) : stacks;
 		left.filter((stackKey) => held.order.includes(stackKey)).forEach((stackKey) => leftStacks.add(stackKey));
