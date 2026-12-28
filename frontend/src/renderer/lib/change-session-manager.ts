@@ -28,24 +28,25 @@ export const useManagerChange = create<{
 }>(() => ({ changing: new Set() }));
 
 /**
- * Undefined: it did not change, as far as anyone can say. Only a 4xx is a refusal. After anything
- * else the change may be stored, so the session itself is read: a list read can have begun before it.
+ * Only a 4xx is a refusal. After anything else the change may be stored, so the session itself is
+ * read: a list read can have begun before it. Without that either, nobody can say what is stored.
  */
-async function send(session: ManagedSession, managerSessionId: StoredManager): Promise<{ stored: StoredManager; previous: StoredManager } | undefined> {
+async function send(session: ManagedSession, managerSessionId: StoredManager): Promise<{ stored: StoredManager; previous: StoredManager } | "unchanged" | "unknown"> {
 	const params = { path: { sessionId: session.id } };
 	try {
 		const { data, response } = await clientForSessionHost(session.hostId).PUT("/api/v1/sessions/{sessionId}/manager", { params, body: { managerSessionId } });
 		if (data?.managerSessionId !== undefined) return { stored: data.managerSessionId, previous: data.previousManagerSessionId };
-		if (response.status >= 400 && response.status < 500) return undefined;
+		if (response.status >= 400 && response.status < 500) return "unchanged";
 	} catch {
 		// No answer, or one that cannot be read.
 	}
 	try {
 		const { data } = await clientForSessionHost(session.hostId).GET("/api/v1/sessions/{sessionId}", { params });
-		const stored = data?.session.managerSessionId ?? null;
-		return data && stored === managerSessionId ? { stored, previous: session.managerSessionId ?? null } : undefined;
+		if (!data) return "unknown";
+		const stored = data.session.managerSessionId ?? null;
+		return stored === managerSessionId ? { stored, previous: session.managerSessionId ?? null } : "unchanged";
 	} catch {
-		return undefined;
+		return "unknown";
 	}
 }
 
@@ -64,7 +65,7 @@ async function show({ id, hostId }: ManagedSession, managerSessionId?: string) {
 async function makeChange(session: ManagedSession, managerSessionId: StoredManager, name?: string) {
 	const { showGlobalToast } = useUiStore.getState();
 	const answer = await send(session, managerSessionId);
-	if (answer) {
+	if (typeof answer === "object") {
 		const managed = { ...session, managerSessionId: answer.stored ?? undefined };
 		await show(session, managed.managerSessionId);
 		if (name !== undefined) {
@@ -75,7 +76,7 @@ async function makeChange(session: ManagedSession, managerSessionId: StoredManag
 				action: { label: appI18n.t("fleet.undo"), run: () => void changeSessionManager(managed, { managerSessionId: answer.previous }) },
 			});
 		}
-	} else showGlobalToast(appI18n.t("fleet.changeManagerFailed"), undefined, "error");
+	} else showGlobalToast(appI18n.t(answer === "unknown" ? "fleet.changeManagerUnconfirmed" : "fleet.changeManagerFailed"), undefined, "error");
 	void queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost(session.hostId) });
 }
 

@@ -7376,6 +7376,7 @@
 	"fleet.changeManager": "Cambiar gestor",
 	"fleet.newTaskForManager": "Nueva tarea para este gestor",
 	"fleet.changeManagerFailed": "No se pudo cambiar el gestor. No se movió nada.",
+	"fleet.changeManagerUnconfirmed": "No se pudo confirmar el nuevo gestor. Comprueba el mapa antes de volver a intentarlo.",
 	"fleet.currentManager": "Actual",
 	"fleet.movedTo": "Movida a {{name}}",
 	"fleet.comeAlong_one": "{{count}} sesión se mueve también",

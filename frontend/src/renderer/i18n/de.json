@@ -7162,6 +7162,7 @@
 	"fleet.changeManager": "Manager ändern",
 	"fleet.newTaskForManager": "Neue Aufgabe für diesen Manager",
 	"fleet.changeManagerFailed": "Der Manager konnte nicht geändert werden. Es wurde nichts verschoben.",
+	"fleet.changeManagerUnconfirmed": "Der neue Manager konnte nicht bestätigt werden. Sieh auf der Karte nach, bevor du es erneut versuchst.",
 	"fleet.currentManager": "Aktuell",
 	"fleet.movedTo": "Verschoben zu {{name}}",
 	"fleet.comeAlong_one": "{{count}} Sitzung kommt mit",

@@ -7275,6 +7275,7 @@
 	"fleet.changeManager": "Change manager",
 	"fleet.newTaskForManager": "New task for this manager",
 	"fleet.changeManagerFailed": "Could not change the manager. Nothing moved.",
+	"fleet.changeManagerUnconfirmed": "Could not confirm the new manager. Check the map before you try again.",
 	"fleet.currentManager": "Current",
 	"fleet.movedTo": "Moved to {{name}}",
 	"fleet.comeAlong_one": "{{count}} session comes along",

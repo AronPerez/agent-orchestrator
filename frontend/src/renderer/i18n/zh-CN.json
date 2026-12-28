@@ -7144,6 +7144,7 @@
 	"fleet.changeManager": "更换管理者",
 	"fleet.newTaskForManager": "为此管理者新建任务",
 	"fleet.changeManagerFailed": "无法更换管理者。未移动任何内容。",
+	"fleet.changeManagerUnconfirmed": "无法确认新的管理者。重试前请先查看地图。",
 	"fleet.currentManager": "当前",
 	"fleet.movedTo": "已移至 {{name}}",
 	"fleet.comeAlong_one": "{{count}} 个会话会一起移动",
