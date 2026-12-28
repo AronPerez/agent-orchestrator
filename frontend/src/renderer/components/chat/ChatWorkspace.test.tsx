@@ -10891,6 +10891,57 @@ describe("ChatWorkspace shell tabs", () => {
 		expect(onSelectChat).toHaveBeenCalledOnce();
 	});
 
+	describe("the header strip's scroll", () => {
+		const renderStrip = () => {
+			const common = { snapshot: idleSnapshot(), session: chatSession, onSelectChat: vi.fn(), onSelectShellTerminal: vi.fn() };
+			const view = render(<ChatWorkspace {...common} />);
+			const strip = screen.getByRole("tab", { selected: true }).closest<HTMLElement>("[data-tab-scroll-region]")!;
+			const scrollTo = vi.fn();
+			strip.scrollTo = scrollTo as typeof strip.scrollTo;
+			Object.defineProperty(strip, "scrollWidth", { configurable: true, value: 400 });
+			// The strip shows 200px: all of the chat's tab, none of a terminal's.
+			const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+				const behind = this !== strip && this.closest('[data-terminal-tab-key="shell-1"]');
+				return { left: behind ? 200 : 0, right: behind ? 300 : 200, top: 0, bottom: 36, width: 200, height: 36, x: 0, y: 0, toJSON: () => ({}) };
+			});
+			return { common, view, scrollTo, restore: () => rect.mockRestore() };
+		};
+
+		it("stays on the chat's tab when a tab is added behind it", () => {
+			const { common, view, scrollTo, restore } = renderStrip();
+			try {
+				view.rerender(<ChatWorkspace {...common} shellTerminals={shells} />);
+				expect(screen.getByRole("tab", { name: /^Reviewer chat/ })).toHaveAttribute("aria-selected", "true");
+				expect(document.querySelector('[data-terminal-tab-key="shell-1"]')).not.toBeNull();
+				expect(scrollTo).not.toHaveBeenCalled();
+			} finally {
+				restore();
+			}
+		});
+
+		it("glides to a tab that opens in front", () => {
+			const { common, view, scrollTo, restore } = renderStrip();
+			try {
+				view.rerender(<ChatWorkspace {...common} shellTerminals={shells} shellTarget={shellTarget(shells.at(-1)!.handleId)} />);
+				expect(scrollTo).toHaveBeenLastCalledWith({ left: 400, behavior: "smooth" });
+			} finally {
+				restore();
+			}
+		});
+
+		it("reveals a tab that comes to the front after it was added", () => {
+			const { common, view, scrollTo, restore } = renderStrip();
+			try {
+				view.rerender(<ChatWorkspace {...common} shellTerminals={shells} />);
+				scrollTo.mockClear();
+				view.rerender(<ChatWorkspace {...common} shellTerminals={shells} shellTarget={shellTarget("shell-1")} />);
+				expect(scrollTo).toHaveBeenLastCalledWith({ left: 100, behavior: "smooth" });
+			} finally {
+				restore();
+			}
+		});
+	});
+
 	it("reveals the selected Cloud chat tab when the header strip narrows, scrolling only the strip", async () => {
 		const observers = captureResizeObservers();
 		try {

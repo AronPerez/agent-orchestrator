@@ -4112,11 +4112,24 @@ function ChatHeader({
 		// leave the selected tab clipped past its edge.
 		onResize: () => revealSelectedTab(tabsOverflowRef.current),
 	});
+	// The tab in front stays in view: one that opens in front at the row's end
+	// glides in, one added behind it moves nothing. The set is sorted, so
+	// reordering by drag does not scroll the row under the pointer.
+	const frontTabKey = workspaceActiveTabKey ?? shellActiveHandleId ?? (reviewerActive
+		? orderedAuxiliaryTabs.find((tab) => tab.kind === "reviewer" || tab.kind === "reviewer-chat")?.key
+		: undefined);
+	const tabSet = orderedAuxiliaryTabs.map((tab) => tab.key).sort().join("|");
+	const lastTabSetRef = useRef<string | null>(null);
 	const previousTabCountRef = useRef(orderedAuxiliaryTabs.length);
 	useEffect(() => {
-		if (orderedAuxiliaryTabs.length > previousTabCountRef.current) scrollTabsToEnd();
+		const sameTabSet = lastTabSetRef.current === tabSet;
+		const added = orderedAuxiliaryTabs.length > previousTabCountRef.current;
+		lastTabSetRef.current = tabSet;
 		previousTabCountRef.current = orderedAuxiliaryTabs.length;
-	}, [orderedAuxiliaryTabs.length, scrollTabsToEnd]);
+		if (added && orderedAuxiliaryTabs.at(-1)?.key === frontTabKey) scrollTabsToEnd();
+		else revealSelectedTab(tabsOverflowRef.current, sameTabSet ? "smooth" : "auto");
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the tab in front and the tab set only (see above)
+	}, [frontTabKey, tabSet]);
 	const selectShellTerminal = useStableCallback(onSelectShellTerminal);
 	const closeShellTerminal = useStableCallback(onCloseShellTerminal);
 	const renameShellTerminal = useStableCallback(onRenameShellTerminal);
