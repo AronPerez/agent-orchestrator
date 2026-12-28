@@ -20090,6 +20090,69 @@ paths:
       summary: Mark a session terminated and tear down runtime/workspace resources
       tags:
       - sessions
+  /api/v1/sessions/{sessionId}/manager:
+    put:
+      operationId: changeSessionManager
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeSessionManagerRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChangeSessionManagerResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Change which session a worker reports to; its waiting reports follow
+      tags:
+      - sessions
   /api/v1/sessions/{sessionId}/media:
     post:
       operationId: publishSessionMedia
@@ -30826,6 +30889,33 @@ components:
       - state
       - stateChangedAt
       type: object
+    ChangeSessionManagerRequest:
+      properties:
+        managerSessionId:
+          description: Open worker or orchestrator of the same project. null goes
+            back to the session that started it.
+          type:
+          - "null"
+          - string
+      required:
+      - managerSessionId
+      type: object
+    ChangeSessionManagerResponse:
+      properties:
+        managerSessionId:
+          description: null when the session reports to the one that started it.
+          type:
+          - "null"
+          - string
+        previousManagerSessionId:
+          description: Send this to undo the change.
+          type:
+          - "null"
+          - string
+      required:
+      - managerSessionId
+      - previousManagerSessionId
+      type: object
     ChatAgentPermissionModes:
       properties:
         agent:
@@ -34169,6 +34259,8 @@ components:
           description: 'One plain line of the session''s newest transcript text: the
             agent''s latest reply, or the latest prompt before a reply.'
           maxLength: 160
+          type: string
+        managerSessionId:
           type: string
         mode:
           enum:
@@ -43468,6 +43560,8 @@ components:
           type: string
         lastTurnFailure:
           $ref: '#/components/schemas/SessionTurnFailure'
+        managerSessionId:
+          type: string
         mode:
           enum:
           - chat

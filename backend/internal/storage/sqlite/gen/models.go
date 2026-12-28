@@ -667,6 +667,15 @@ type ManagedHarnessRelease struct {
 	UpdatedAt time.Time
 }
 
+type ManagerChangeNotice struct {
+	ID                string
+	WorkerSessionID   string
+	ReceiverSessionID string
+	Message           string
+	Sending           int64
+	CreatedAt         time.Time
+}
+
 type ModelUsageEvent struct {
 	ID                    int64
 	BindingID             int64
@@ -963,6 +972,9 @@ type Report struct {
 	FollowUpID                    string
 	WakeKey                       sql.NullString
 	WaitingOnSessionID            string
+	MovesToSessionID              sql.NullString
+	MaybeSent                     int64
+	MovedAt                       sql.NullTime
 }
 
 type ReportOutput struct {
@@ -1142,6 +1154,7 @@ type Session struct {
 	StartedByUser                    int64
 	CloudOrigin                      string
 	BrowserTemporary                 int64
+	ManagerSessionID                 string
 }
 
 type SessionAgentAccount struct {

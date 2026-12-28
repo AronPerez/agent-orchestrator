@@ -4010,7 +4010,7 @@ func (s *Store) CancelAllQueuedTurns(
 				return errors.Errorf("requeue reports of turn %s: %w", turn.ID, err)
 			}
 		}
-		return nil
+		return s.moveReturnedReports(ctx, q, now)
 	})
 	if err != nil {
 		return 0, err
@@ -4049,7 +4049,7 @@ func (s *Store) CancelQueuedTurnByID(
 		if err := handOnQueuedReports(ctx, q, notes, conversationID, turnID, waiting, now); err != nil {
 			return errors.Errorf("keep the reports of turn %s: %w", turnID, err)
 		}
-		return nil
+		return s.moveReturnedReports(ctx, q, now)
 	})
 }
 

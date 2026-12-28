@@ -53,6 +53,9 @@ func (s *Store) CreateReportWithContractOutcomeOnce(ctx context.Context, rec dom
 			return err
 		}
 		inserted = true
+		if row, err = retargetNewReport(ctx, q, rec, row); err != nil {
+			return err
+		}
 		return createReportOutputsAndOutcome(ctx, q, rec, outcome)
 	})
 	if err != nil {
@@ -85,6 +88,9 @@ func (s *Store) createReport(ctx context.Context, rec domain.ReportRecord, outco
 		var err error
 		row, err = q.CreateReport(ctx, reportCreateParams(rec))
 		if err != nil {
+			return err
+		}
+		if row, err = retargetNewReport(ctx, q, rec, row); err != nil {
 			return err
 		}
 		return createReportOutputsAndOutcome(ctx, q, rec, outcome)
@@ -221,7 +227,9 @@ func (s *Store) ClaimPendingReportBatch(ctx context.Context, lane domain.ReportL
 			return err
 		}
 		if batchID == "" {
-			batchID = "report-batch:" + firstID
+			if batchID, err = newReportBatchID(ctx, q, firstID); err != nil {
+				return err
+			}
 			if err := assignStoppedReports(ctx, q, lane, batchID); err != nil {
 				return err
 			}
@@ -280,15 +288,12 @@ func (s *Store) ReleaseReportBatch(ctx context.Context, projectID domain.Project
 	if token == "" || at.IsZero() {
 		return 0, domain.ErrInvalidReport
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	rows, err := s.qw.ReleaseReportBatch(ctx, gen.ReleaseReportBatchParams{
-		ProjectID: string(projectID), ClaimToken: token, AvailableAt: at, LastError: lastError,
+	return s.putBackReports(ctx, "release project report batch", at, func(q *gen.Queries) (int, error) {
+		rows, err := q.ReleaseReportBatch(ctx, gen.ReleaseReportBatchParams{
+			ProjectID: string(projectID), ClaimToken: token, AvailableAt: at, LastError: lastError,
+		})
+		return len(rows), err
 	})
-	if err != nil {
-		return 0, errors.Errorf("release project report batch: %w", err)
-	}
-	return len(rows), nil
 }
 
 // DeferReportBatch coalesces a throttled urgent retry until it may request the
@@ -298,15 +303,12 @@ func (s *Store) DeferReportBatch(ctx context.Context, projectID domain.ProjectID
 	if token == "" || at.IsZero() {
 		return 0, domain.ErrInvalidReport
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	rows, err := s.qw.DeferReportBatch(ctx, gen.DeferReportBatchParams{
-		ProjectID: string(projectID), ClaimToken: token, AvailableAt: at, LastError: lastError,
+	return s.putBackReports(ctx, "defer project report batch", at, func(q *gen.Queries) (int, error) {
+		rows, err := q.DeferReportBatch(ctx, gen.DeferReportBatchParams{
+			ProjectID: string(projectID), ClaimToken: token, AvailableAt: at, LastError: lastError,
+		})
+		return len(rows), err
 	})
-	if err != nil {
-		return 0, errors.Errorf("defer project report batch: %w", err)
-	}
-	return len(rows), nil
 }
 
 // FailReportBatch marks the matching project batch permanently failed after reaching the attempt limit.
@@ -314,15 +316,12 @@ func (s *Store) FailReportBatch(ctx context.Context, projectID domain.ProjectID,
 	if token == "" || at.IsZero() {
 		return 0, domain.ErrInvalidReport
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	rows, err := s.qw.FailReportBatch(ctx, gen.FailReportBatchParams{
-		ProjectID: string(projectID), ClaimToken: token, LastError: lastError,
+	return s.putBackReports(ctx, "fail project report batch", at, func(q *gen.Queries) (int, error) {
+		rows, err := q.FailReportBatch(ctx, gen.FailReportBatchParams{
+			ProjectID: string(projectID), ClaimToken: token, LastError: lastError,
+		})
+		return failedReports(rows), err
 	})
-	if err != nil {
-		return 0, errors.Errorf("fail project report batch: %w", err)
-	}
-	return len(rows), nil
 }
 
 // RetryUnacknowledgedReportBatch atomically records a submitted-but-unobserved
@@ -498,8 +497,8 @@ func reportFromGen(r gen.Report) domain.ReportRecord {
 		ClaimToken: r.ClaimToken, ClaimedAt: timeFromNull(r.ClaimedAt), DeliveryAttempts: r.DeliveryAttempts,
 		AcknowledgedAt: timeFromNull(r.AcknowledgedAt), LastError: r.LastError,
 		DeliveryBatchID: r.DeliveryBatchID, TargetSessionID: domain.SessionID(r.TargetSessionID),
-		DeliveredTurnID: r.DeliveredTurnID,
-		FilterDecision:  domain.ReportFilterDecision(r.FilterDecision.String), FilterReason: r.FilterReason.String,
+		DeliveredTurnID: r.DeliveredTurnID, MovedAt: timeFromNull(r.MovedAt),
+		FilterDecision: domain.ReportFilterDecision(r.FilterDecision.String), FilterReason: r.FilterReason.String,
 		FollowUpID: r.FollowUpID, WakeKey: r.WakeKey.String,
 	}
 	if r.VerificationState != "" {

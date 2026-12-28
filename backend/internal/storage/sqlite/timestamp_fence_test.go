@@ -160,7 +160,8 @@ func TestTimestampRepairTriggerInventory(t *testing.T) {
 	// swarm_requests_project_removed fires only when archived_at goes from NULL to set; repair keeps NULL and set as they are.
 	// session_folders_cdc_* and session_folder_members_cdc_* fire on inserts, deletes, and
 	// name or folder_id changes, none of which repair writes; a folder of standalone sessions has a NULL project_id.
-	const reviewed = "485d81313ea6df810efc6517888024cc691f3d19f2996d841aba9b8b9899dcf3"
+	// sessions_cdc_update also watches manager_session_id, which repair never writes.
+	const reviewed = "c81ed07948d0282153e0acc338b8c4a0cb13dbe11911d538f09a0efb76eba70b"
 	if got := fmt.Sprintf("%x", hash.Sum(nil)); got != reviewed {
 		t.Fatalf("timestamp trigger inventory changed; review preservation logic before updating fingerprint: %s", got)
 	}

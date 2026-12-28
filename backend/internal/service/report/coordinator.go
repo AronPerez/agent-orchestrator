@@ -582,10 +582,7 @@ func (c *Coordinator) earlyFlushAt(ctx context.Context, lane domain.ReportLane, 
 		if rec.IsTaskPreparation || (rec.Kind != domain.KindWorker || subagentsOnly) && rec.Kind != domain.KindSubagent {
 			continue
 		}
-		if rec.ParentHostID != "" && lane.Target != "" {
-			continue
-		}
-		if rec.ParentSessionID != lane.Target && (lane.Target != "" || rec.Kind == domain.KindSubagent) {
+		if rec.Manager() != lane.Target && (lane.Target != "" || rec.Kind == domain.KindSubagent) {
 			continue
 		}
 		if !rec.IsTerminated && (rec.Activity.State == domain.ActivityActive || rec.ProvisionState.IsProvisioning()) {
@@ -705,6 +702,9 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 		}
 	}
 	if err != nil {
+		if keepErr := c.keepIfHandedOver(ctx, batch, err); keepErr != nil {
+			return errors.Join(err, keepErr)
+		}
 		if errors.Is(err, ports.ErrMessagesHeld) {
 			return c.waitWithHeldMessages(ctx, batch)
 		}
@@ -902,6 +902,9 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 		if len(batch.Reports) == 0 {
 			return err
 		}
+		if keepErr := c.keepIfHandedOver(ctx, batch, err); keepErr != nil {
+			return errors.Join(err, keepErr)
+		}
 		_, deferErr := c.store.DeferReportBatch(ctx, batch.ProjectID, batch.Token, c.now().UTC(), err.Error())
 		return errors.Join(err, deferErr)
 	}
@@ -1073,7 +1076,11 @@ func (c *Coordinator) isExpired(ctx context.Context, batch PreparedBatch) bool {
 		if report.FilterDecision == domain.ReportFilterRideAlong {
 			continue
 		}
-		if !report.CreatedAt.IsZero() && now.Sub(report.CreatedAt) >= c.expiry {
+		since := report.CreatedAt
+		if report.MovedAt.After(since) {
+			since = report.MovedAt
+		}
+		if !since.IsZero() && now.Sub(since) >= c.expiry {
 			return true
 		}
 	}

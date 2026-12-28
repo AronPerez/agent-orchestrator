@@ -25,6 +25,9 @@ import (
 // CDC is captured by DB triggers (migration 0001), NOT by this layer: the store
 // never writes change_log, it only reads it for the CDC poller.
 type Store struct {
+	// onReportsMoved is told of reports that went to a new manager; guarded by writeMu.
+	onReportsMoved func(ids []string)
+
 	decisionWait *decisionWaitState
 
 	stopTimestampRepair   func()

@@ -6540,6 +6540,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/{sessionId}/manager": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Change which session a worker reports to; its waiting reports follow */
+        put: operations["changeSessionManager"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{sessionId}/media": {
         parameters: {
             query?: never;
@@ -10149,6 +10166,16 @@ export interface components {
             /** Format: date-time */
             stateChangedAt: string;
         };
+        ChangeSessionManagerRequest: {
+            /** @description Open worker or orchestrator of the same project. null goes back to the session that started it. */
+            managerSessionId: null | string;
+        };
+        ChangeSessionManagerResponse: {
+            /** @description null when the session reports to the one that started it. */
+            managerSessionId: null | string;
+            /** @description Send this to undo the change. */
+            previousManagerSessionId: null | string;
+        };
         ChatAgentPermissionModes: {
             agent: string;
             modes: string[];
@@ -11527,6 +11554,7 @@ export interface components {
             latestDoneReport?: components["schemas"]["SessionDoneReportResponse"];
             /** @description One plain line of the session's newest transcript text: the agent's latest reply, or the latest prompt before a reply. */
             latestMessage?: string;
+            managerSessionId?: string;
             /** @enum {string} */
             mode: "chat" | "tui";
             model?: string;
@@ -15168,6 +15196,7 @@ export interface components {
             /** @description Error of the session's latest Chat turn when that turn failed; absent once a newer turn starts. Best effort: also absent when the turn could not be read, so its absence does not prove the latest turn succeeded. */
             lastTurnError?: string;
             lastTurnFailure?: components["schemas"]["SessionTurnFailure"];
+            managerSessionId?: string;
             /** @enum {string} */
             mode: "chat" | "tui";
             moveStarted?: string;
@@ -42759,6 +42788,87 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    changeSessionManager: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Session identifier, e.g. project-1. */
+                sessionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeSessionManagerRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeSessionManagerResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
