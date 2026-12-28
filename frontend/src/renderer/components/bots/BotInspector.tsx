@@ -7,7 +7,7 @@ import { useHostConnection } from "../../hooks/useHostConnection";
 import { workspaceQueryKey } from "../../hooks/useWorkspaceQuery";
 import { sessionPreviewUnavailable } from "../../lib/artifact-preview";
 import { nextArtifactRequestKey } from "../../lib/artifact-requests";
-import { heldForNarrowChat } from "../../lib/held-agent-view";
+import { heldForNarrowChat, releaseHeldView } from "../../lib/held-agent-view";
 import { LOCAL_HOST, sessionUiKey } from "../../lib/hosts";
 import { scrollParent } from "../../lib/scroll-parent";
 import { type SideChatTabs, useSideChatsAvailable, useSideChatTab } from "../../lib/side-chats";
@@ -351,7 +351,7 @@ function BotInspectorRail({ home, hostId, panelOpen, settledClosed, summaryTab, 
 	const previewWaiting = useUiStore((state) => state.inspectorSessions[uiKey]?.agentViewsWaiting?.views.includes("browser") === true);
 	const browserEmpty = browserView.viewId !== "" && !browserView.navState.url.trim() && (!previewUrl || previewUnavailable);
 	useEffect(() => {
-		if (previewWaiting && browserEmpty) useUiStore.getState().releaseAgentView(uiKey, "browser");
+		if (previewWaiting && browserEmpty) releaseHeldView(uiKey, "browser");
 	}, [browserEmpty, previewWaiting, uiKey]);
 	return (
 		<SessionInspector

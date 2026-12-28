@@ -194,6 +194,8 @@ export type InspectorSessionState = {
 		views: InspectorView[];
 		/** The registered files behind `artifacts`, by id or path. */
 		files: string[];
+		/** Those that were a tab behind the chat, and go back there if the agent takes them back. */
+		docked: InspectorView[];
 		/** The panel as it was left, for when the agent takes everything back. */
 		before: Pick<InspectorSessionState, "view" | "openTabs">;
 	};
@@ -584,7 +586,7 @@ export type UiState = {
 	toggleQuickDetails: (sessionId: string, options?: { closeInspector?: boolean }) => void;
 	setInspectorView: (sessionId: string, view: InspectorView) => void;
 	/** Puts what an agent opened in front in the closed panel, and marks the panel button until the panel opens. */
-	holdAgentView: (sessionId: string, view: InspectorView, files?: string[]) => void;
+	holdAgentView: (sessionId: string, view: InspectorView, options?: { files?: string[]; docked?: boolean; leftOn?: InspectorView }) => void;
 	/** The agent took back something that waits: the newest thing left comes in front, or the panel is as it was. */
 	releaseAgentView: (sessionId: string, view: InspectorView) => void;
 	/** The files that still wait, by the id or path they have now. */
@@ -1432,7 +1434,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 				},
 			};
 		}),
-	holdAgentView: (sessionId, view, files = []) =>
+	holdAgentView: (sessionId, view, { files = [], docked = false, leftOn } = {}) =>
 		set((state) => {
 			const current = inspectorState(state.inspectorSessions, sessionId);
 			const waiting = current.agentViewsWaiting;
@@ -1446,7 +1448,8 @@ export const useUiStore = create<UiState>((set, get) => ({
 						agentViewsWaiting: {
 							views: [...(waiting?.views ?? []).filter((other) => other !== view), view],
 							files: [...(waiting?.files ?? []), ...files],
-							before: waiting?.before ?? { view: current.view, openTabs: normalizeInspectorOpenTabs(current.openTabs) },
+							docked: [...(waiting?.docked ?? []), ...(docked ? [view] : [])],
+							before: waiting?.before ?? { view: leftOn ?? current.view, openTabs: normalizeInspectorOpenTabs(current.openTabs) },
 						},
 						// Its own tab stays marked too, should the panel open on something else.
 						browserUnseen: isBrowserInspectorView(view) || current.browserUnseen,
@@ -1472,7 +1475,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 						...unseenAfter(current, view),
 						view: inFront ? (views.at(-1) ?? waiting.before.view) : current.view,
 						openTabs: current.openTabs?.filter((tab) => tab !== view || waiting.before.openTabs?.includes(tab)),
-						agentViewsWaiting: views.length > 0 ? { ...waiting, views, files: view === "artifacts" ? [] : waiting.files } : undefined,
+						agentViewsWaiting: views.length > 0 ? { ...waiting, views, docked: waiting.docked.filter((other) => other !== view), files: view === "artifacts" ? [] : waiting.files } : undefined,
 					},
 				},
 			};

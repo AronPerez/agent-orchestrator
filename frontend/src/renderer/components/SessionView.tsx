@@ -218,7 +218,7 @@ import { clientForSessionHost } from "../lib/host-clients";
 import { useChatViewLease } from "../hooks/useChatViewLease";
 import { useHostConnection } from "../hooks/useHostConnection";
 import { sessionReviewsQueryKey } from "../lib/session-reviews";
-import { heldForNarrowChat } from "../lib/held-agent-view";
+import { heldForNarrowChat, releaseHeldView } from "../lib/held-agent-view";
 import { HOST_UNREACHABLE_CODES, sessionUiKey } from "../lib/hosts";
 import { localFileDetailFromInspect, resolveSessionWorkspacePath, sessionLocalFileQueryKey, sessionWorkspaceFilesQueryOptions, type FilesSource, type WorkspaceFilesResponse } from "../hooks/useSessionWorkspaceFiles";
 import { isAbsoluteFileReference, matchWorkspaceFilePath, normalizeWorkspaceFileReference } from "../lib/workspace-file-path";
@@ -965,7 +965,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	const clearWorkspaceFileOpenRequest = useUiStore((state) => state.clearWorkspaceFileOpenRequest);
 	const initializeInspectorSession = useUiStore((state) => state.initializeInspectorSession);
 	const setBrowserContentRevealed = useUiStore((state) => state.setBrowserContentRevealed);
-	const releaseAgentView = useUiStore((state) => state.releaseAgentView);
 	const setWaitingFiles = useUiStore((state) => state.setWaitingFiles);
 	const setBrowserUnseen = useUiStore((state) => state.setBrowserUnseen);
 	const setComputerUseUnseen = useUiStore((state) => state.setComputerUseUnseen);
@@ -3594,7 +3593,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			});
 			return;
 		}
-		if (heldForNarrowChat(uiSessionId, "artifacts", added.map(artifactKey))) selectArtifact({ path: newest.path });
+		if (heldForNarrowChat(uiSessionId, "artifacts", { files: added.map(artifactKey) })) selectArtifact({ path: newest.path });
 		else handleOpenArtifact({ path: newest.path });
 	}, [artifactFiles, browserPoppedOut, fullscreenArtifactOpen, workspaceCovered, handleOpenArtifact, hasBrowserContent, artifactListUnsettled, hasInspector, selectArtifact, setArtifactsUnseen, showGlobalToast, t, terminated, uiSessionId]);
 
@@ -3610,7 +3609,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		);
 		const files = left.map(artifactKey);
 		for (const key of waiting.files) if (!files.includes(key)) registeredArtifactsBaselineRef.current?.keys.delete(key);
-		if (left.length === 0) releaseAgentView(uiSessionId, "artifacts");
+		if (left.length === 0) releaseHeldView(uiSessionId, "artifacts");
 		else setWaitingFiles(uiSessionId, files);
 		setArtifactRequestsBySession((current) => {
 			const { [uiSessionId]: request, ...others } = current;
@@ -3618,7 +3617,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			const { path } = newestArtifact(left);
 			return request?.path === path ? current : { ...others, [uiSessionId]: { path, key: nextArtifactRequestKey() } };
 		});
-	}, [artifactFiles, artifactListUnsettled, hasInspector, releaseAgentView, setWaitingFiles, uiSessionId]);
+	}, [artifactFiles, artifactListUnsettled, hasInspector, setWaitingFiles, uiSessionId]);
 
 	// The toast's Open writes this session's inspector state through its own
 	// closure, so it must not outlive the session it was raised for.
@@ -3930,7 +3929,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		if (!hasBrowserContent && current?.agentViewsWaiting?.views.includes("browser")) {
 			// On a return to a session its page is unknown until its view is found.
 			if (!browserViewId) return;
-			releaseAgentView(uiSessionId, "browser");
+			releaseHeldView(uiSessionId, "browser");
 		}
 		if (browserOnly) {
 			if (terminated && current?.browserUnseen) setBrowserUnseen(uiSessionId, false);
@@ -3949,7 +3948,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		browserViewId,
 		hasInspector,
 		previewRevision,
-		releaseAgentView,
 		uiSessionId,
 		setBrowserContentRevealed,
 		setBrowserUnseen,
@@ -4266,8 +4264,8 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	// failed says nothing, and a run that only ended still has its steps to show.
 	const computerUseGone = computerUseTimeline.isSuccess && latestComputerUseStep === null;
 	useEffect(() => {
-		if (hasInspector && computerUseGone) releaseAgentView(uiSessionId, "computerUse");
-	}, [computerUseGone, hasInspector, releaseAgentView, uiSessionId]);
+		if (hasInspector && computerUseGone) releaseHeldView(uiSessionId, "computerUse");
+	}, [computerUseGone, hasInspector, uiSessionId]);
 	// Reopening the inspector while parked on Computer Use also clears its badge.
 	useEffect(() => {
 		if (hasInspector && computerUseInspectorOpen) setComputerUseUnseen(uiSessionId, false);
@@ -4435,12 +4433,12 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 					sessionId={session.id}
 				/>
 			) : null}
-			<DeviceRevealWatcher enabled={deviceAvailable} onGone={() => releaseAgentView(uiSessionId, "device")} onReveal={revealDevice} sessionId={sessionId} terminated={terminated} uiSessionId={uiSessionId} />
+			<DeviceRevealWatcher enabled={deviceAvailable} onGone={() => releaseHeldView(uiSessionId, "device")} onReveal={revealDevice} sessionId={sessionId} terminated={terminated} uiSessionId={uiSessionId} />
 			{session?.cloud && cloudDesktopAvailable ? (
 				<CloudDesktopRevealWatcher
 					baseUrl={cloudCpBaseUrl}
 					enabled={cloudDesktopAvailable}
-					onGone={() => releaseAgentView(uiSessionId, "desktop")}
+					onGone={() => releaseHeldView(uiSessionId, "desktop")}
 					onReveal={revealCloudDesktop}
 					orgId={session.cloud.orgId}
 					sessionId={session.id}

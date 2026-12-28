@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render as rtlRender, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { activatePRTab, deactivatePRTab, isPRTabOpen, openPRTab, resetPRTabs } from "../lib/pr-tabs";
+import { activatePRTab, deactivatePRTab, isPRTabInFront, isPRTabOpen, openPRTab, resetPRTabs } from "../lib/pr-tabs";
 import { panelTabId } from "../lib/dock-panels";
 import { dockMoverFor } from "../lib/tab-dock";
 import { requestSessionSearchReveal, resetSessionSearchReveals } from "../lib/session-search-reveal";
@@ -6491,22 +6491,54 @@ describe("SessionView", () => {
 			expect(screen.getByText("selected report.md")).toBeInTheDocument();
 		});
 
-		const dockable: [string, InspectorView, (view: View) => void][] = [
-			["Computer use", "computerUse", startComputerUse],
-			["a new file", "artifacts", addFile],
+		const dockable: [string, InspectorView, (view: View) => void, (view: View) => void][] = [
+			["Computer use", "computerUse", startComputerUse, (view) => readSteps(view, [])],
+			["a new file", "artifacts", addFile, removeFile],
 		];
+		const dock = (...tabs: InspectorView[]) => act(() => {
+			for (const tab of tabs) openPRTab("sess-1", panelTabId(tab));
+			deactivatePRTab("sess-1");
+		});
+		const docked = (tab: InspectorView) => (isPRTabInFront("sess-1", panelTabId(tab)) ? "in front" : isPRTabOpen("sess-1", panelTabId(tab)) ? "behind" : "gone");
 		it.each(dockable)("puts a tab docked behind the chat back into the closed panel for %s, to wait there", (name, tab, agentOpens) => {
 			const view = openChat(name, 390);
-			act(() => {
-				openPRTab("sess-1", panelTabId(tab));
-				deactivatePRTab("sess-1");
-			});
+			dock(tab);
 			agentOpens(view);
-			expect(isPRTabOpen("sess-1", panelTabId(tab))).toBe(false);
+			expect(docked(tab)).toBe("gone");
 			expect(inspectorOpen("sess-1")).toBe(false);
 			expect(panelDot()).toBeInTheDocument();
 			openPanel();
 			expect(shownView()).toBe(tab);
+		});
+
+		it.each(dockable)("puts a docked tab back behind what is in front when the agent takes back %s", (name, tab, agentOpens, takesBack) => {
+			const older = { id: "a1", kind: "markdown" as const, name: "older.md", path: "older.md", size: 10, updatedAt: "2026-06-10T00:00:00Z", registered: true };
+			workerSession("sess-1").artifactFiles = [older];
+			const view = openChat(name, 390);
+			dock(tab);
+			act(() => openPRTab("sess-1", panelTabId("reviews")));
+			agentOpens(view);
+			expect(docked(tab)).toBe("gone");
+			takesBack(view);
+			expect(docked(tab)).toBe("behind");
+			expect(docked("reviews")).toBe("in front");
+			expect(panelDot()).toBeNull();
+			openPanel();
+			expect(shownView()).toBe("summary");
+		});
+
+		it("puts docked tabs back one by one when several things wait", () => {
+			const view = openChat("Computer use", 390);
+			dock("artifacts", "computerUse");
+			addFile(view);
+			startComputerUse(view);
+			readSteps(view, []);
+			expect([docked("artifacts"), docked("computerUse")]).toEqual(["gone", "behind"]);
+			expect(shownView()).toBe("artifacts");
+			expect(panelDot()).toBeInTheDocument();
+			removeFile(view);
+			expect([docked("artifacts"), docked("computerUse")]).toEqual(["behind", "behind"]);
+			expect(panelDot()).toBeNull();
 		});
 
 		it.each(dockable)("leaves a docked tab where it is for %s when the person already has it in front of the chat", (name, tab, agentOpens) => {

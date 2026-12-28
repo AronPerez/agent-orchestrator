@@ -466,7 +466,7 @@ describe("cloud review cleanup", () => {
 		const held = () => useUiStore.getState().inspectorSessions["sess-held"];
 		store.setInspectorView("sess-held", "files");
 		store.holdAgentView("sess-held", "browser");
-		store.holdAgentView("sess-held", "artifacts", ["a1"]);
+		store.holdAgentView("sess-held", "artifacts", { files: ["a1"] });
 		store.holdAgentView("sess-held", "browser");
 		expect(held()).toMatchObject({ view: "browser", agentViewsWaiting: { views: ["artifacts", "browser"], files: ["a1"] } });
 

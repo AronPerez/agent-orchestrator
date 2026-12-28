@@ -215,7 +215,7 @@ test("@P1 the dot stays for a file still waiting when the agent clears its previ
 	await expect(dot).toHaveCount(0);
 });
 
-test("@P1 a new file waits in the panel, not over the chat, when Artifacts is docked as a tab behind it", async ({ page }) => {
+test("@P1 a new file waits in the panel, not over the chat, when Artifacts is docked as a tab behind it, and the tab comes back when the file goes", async ({ page }) => {
 	await openChat(page, 390);
 	const panel = page.getByTestId("panel-inspector");
 	const dot = page.getByTestId("inspector-unseen-indicator");
@@ -233,6 +233,9 @@ test("@P1 a new file waits in the panel, not over the chat, when Artifacts is do
 		deactivatePRTab(id);
 	}, sessionId);
 	const docked = page.locator('[data-docked-panel="artifacts"]');
+	// The panel is closed, so the only Artifacts tab on screen is the one beside the chat.
+	const dockedTab = page.getByRole("tab", { name: "Artifacts" });
+	await expect(dockedTab).toHaveAttribute("aria-selected", "false");
 	await expect(docked).toBeAttached();
 	await expect(page.getByText(reply)).toBeInViewport();
 
@@ -242,9 +245,37 @@ test("@P1 a new file waits in the panel, not over the chat, when Artifacts is do
 	await expect(panel).toBeHidden();
 	await expect(page.getByText(reply)).toBeInViewport();
 
+	// The agent removes it: the tab is back behind the chat, as the person left it.
+	await expect(dockedTab).toHaveCount(0);
+	await setFiles(page, ["upload-times.csv"]);
+	await expect(dot).toHaveCount(0);
+	await expect(dockedTab).toHaveAttribute("aria-selected", "false");
+	await expect(panel).toBeHidden();
+	await expect(page.getByText(reply)).toBeInViewport();
+
+	await setFiles(page, ["upload-times.csv", "slow-uploads.csv"]);
+	await expect(dot).toBeVisible();
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
 	await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Artifacts" })).toHaveAttribute("aria-selected", "true");
 	await expect(panel.getByText("slow-uploads.csv").first()).toBeVisible();
+});
+
+test("@P1 Canvas opens at once on a phone-width screen when the person presses Design in the session's details", async ({ page }) => {
+	const service = await openChat(page, 390);
+	const panel = page.getByTestId("panel-inspector");
+	await drawFrame(page, service);
+	await expect(page.getByTestId("inspector-unseen-indicator")).toBeVisible();
+	await page.getByRole("button", { name: "Open inspector panel" }).click();
+	await panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Summary" }).click();
+	await page.getByRole("button", { name: "Close inspector panel" }).click();
+	await expect(panel).toBeHidden();
+
+	const design = page.getByTestId("quick-details-design-row");
+	if (!(await design.isVisible())) await page.getByTestId("quick-details-trigger").click();
+	await design.click();
+	await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Canvas" })).toHaveAttribute("aria-selected", "true");
+	await expect(panel).toBeVisible();
+	await expect(page.getByTestId("inspector-unseen-indicator")).toHaveCount(0);
 });
 
 const takenBack: { name: string; session?: string; open: (page: Page, session?: string) => Promise<unknown>; takeBack: (page: Page, session?: string) => Promise<unknown> }[] = [

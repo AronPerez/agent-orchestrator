@@ -1,14 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { Activity } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { conversationQueryKey } from "../hooks/useConversation";
 import { type CanvasFrame, sessionCanvasQueryKey } from "../hooks/useSessionCanvas";
 import { settingsQueryKey } from "../hooks/useSettings";
 import { panelTabId } from "../lib/dock-panels";
-import { heldForNarrowChat } from "../lib/held-agent-view";
+import { heldForNarrowChat, releaseHeldView } from "../lib/held-agent-view";
 import { deactivatePRTab, isPRTabInFront, isPRTabOpen, openPRTab, resetPRTabs } from "../lib/pr-tabs";
-import { useUiStore } from "../stores/ui-store";
+import { type InspectorView, useUiStore } from "../stores/ui-store";
 import type { WorkspaceSession } from "../types/workspace";
 import { SessionInspector } from "./SessionInspector";
 import { TooltipProvider } from "./ui/tooltip";
@@ -56,13 +57,14 @@ const waits = (id = "sess-1") => Boolean(panel(id)?.agentViewsWaiting) && !panel
 const openPanel = () => act(() => useUiStore.getState().setInspectorOpen("sess-1", true));
 const closePanel = () => act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
 
-function Host({ id }: { id: string }) {
+function Host({ id, ownPage = false }: { id: string; ownPage?: boolean }) {
 	const state = useUiStore((ui) => ui.inspectorSessions[id]);
 	return (
 		<QueryClientProvider client={client}>
 			<TooltipProvider>
 				<SessionInspector
 					isInspectorVisible={state?.isOpen ?? false}
+					orchestrator={ownPage}
 					onViewChange={(view) => useUiStore.getState().setInspectorView(id, view)}
 					session={worker(id)}
 					view={state?.view ?? "summary"}
@@ -99,9 +101,9 @@ async function setDrawing(drawing: boolean, id = "sess-1") {
 	});
 }
 
-async function openChat(width: number) {
+async function openChat(width: number, ownPage = false) {
 	window.innerWidth = width;
-	const view = render(<Host id="sess-1" />);
+	const view = render(<Host id="sess-1" ownPage={ownPage} />);
 	await waitFor(() => expect(client.getQueryData(sessionCanvasQueryKey("sess-1"))).toBeDefined());
 	await act(settle);
 	return view;
@@ -168,8 +170,12 @@ describe("an agent's first Canvas frame", () => {
 	it("opens at once on a phone-width screen when the person asks for it", async () => {
 		boards.set("sess-1", { revision: 1, frames: [{ ...frame("Old"), updatedAt: "2020-01-01T00:00:00Z" }] });
 		await openChat(390);
-		act(() => useUiStore.getState().openInspectorTab("sess-1", "canvas"));
 		openPanel();
+		expect(screen.queryByTestId("canvas")).toBeNull();
+		await userEvent.click(screen.getByRole("button", { name: "Open a panel" }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: "Canvas" }));
+		expect(panel()).toMatchObject({ isOpen: true, view: "canvas" });
+		expect(waits()).toBe(false);
 		expect(screen.getByTestId("canvas")).toHaveTextContent("Old");
 	});
 
@@ -287,7 +293,7 @@ describe("an agent's first Canvas frame", () => {
 
 	it("falls back to what waited before it when the agent clears the canvas", async () => {
 		await openChat(390);
-		act(() => useUiStore.getState().holdAgentView("sess-1", "artifacts", ["a1"]));
+		act(() => useUiStore.getState().holdAgentView("sess-1", "artifacts", { files: ["a1"] }));
 		await readBoard({ revision: 1, frames: [frame("Upload")] });
 		await readBoard({ revision: 2, frames: [] });
 		expect(waits()).toBe(true);
@@ -298,7 +304,7 @@ describe("an agent's first Canvas frame", () => {
 	it("stays behind something newer, and leaves that in front when it is cleared", async () => {
 		await openChat(390);
 		await readBoard({ revision: 1, frames: [frame("Upload")] });
-		act(() => useUiStore.getState().holdAgentView("sess-1", "artifacts", ["a1"]));
+		act(() => useUiStore.getState().holdAgentView("sess-1", "artifacts", { files: ["a1"] }));
 		await readBoard({ revision: 2, frames: [] });
 		expect(waits()).toBe(true);
 		expect(panel()).toMatchObject({ view: "artifacts", canvasUnseen: false });
@@ -314,27 +320,96 @@ describe("an agent's first Canvas frame", () => {
 		expect(waits()).toBe(false);
 	});
 
-	it("comes back from a tab behind the chat into the closed panel, not over the chat", async () => {
+	it("leaves a tab in front of the chat where it is, without a dot", async () => {
 		await openChat(390);
-		act(() => {
-			openPRTab("sess-1", panelTabId("canvas"));
-			deactivatePRTab("sess-1");
-		});
+		act(() => openPRTab("sess-1", panelTabId("canvas")));
 		await readBoard({ revision: 1, frames: [frame("Upload")] });
-		expect(isPRTabOpen("sess-1", panelTabId("canvas"))).toBe(false);
+		expect(isPRTabInFront("sess-1", panelTabId("canvas"))).toBe(true);
+		expect(panel()?.isOpen ?? false).toBe(false);
+		expect(waits()).toBe(false);
+	});
+
+	it("waits on an orchestrator's own page, which has no tabs beside the chat, when its session page has Canvas in front", async () => {
+		await openChat(390, true);
+		act(() => openPRTab("sess-1", panelTabId("canvas")));
+		await readBoard({ revision: 1, frames: [frame("Upload")] });
 		expect(waits()).toBe(true);
+		openPanel();
+		expect(screen.getByRole("tab", { name: "Canvas" })).toHaveAttribute("aria-selected", "true");
 	});
 });
 
-// The inspector brings a docked tab forward when its view is asked for, which here would cover the chat.
-it("keeps Artifacts from coming over the chat for a new file when it is a tab behind it", async () => {
-	await openChat(390);
-	act(() => {
-		openPRTab("sess-1", panelTabId("artifacts"));
-		deactivatePRTab("sess-1");
+describe("a tab the person left behind the chat", () => {
+	const tab = (view: string) => panelTabId(view);
+	/** Drags the tabs out, then goes back to the chat. */
+	const dock = (...views: string[]) => {
+		act(() => views.forEach((view) => openPRTab("sess-1", tab(view))));
+		act(() => deactivatePRTab("sess-1"));
+	};
+	const docked = (view: string) => (isPRTabInFront("sess-1", tab(view)) ? "in front" : isPRTabOpen("sess-1", tab(view)) ? "behind" : "gone");
+	const addFile = () => act(() => void heldForNarrowChat("sess-1", "artifacts", { files: ["a2"] }));
+	const removeFile = () => act(() => releaseHeldView("sess-1", "artifacts"));
+	const draw = (revision = 1) => readBoard({ revision, frames: [frame("Upload")] });
+	const clear = (revision = 2) => readBoard({ revision, frames: [] });
+
+	// The inspector brings a docked tab forward when its view is asked for, which here would cover the chat.
+	it.each([["canvas", draw, clear], ["artifacts", addFile, removeFile]] as const)("waits in the closed panel, and is back behind the chat when the agent takes it back: %s", async (view, add, takeBack) => {
+		await openChat(390);
+		dock(view);
+		await add();
+		expect(docked(view)).toBe("gone");
+		expect(waits()).toBe(true);
+		await takeBack();
+		expect(docked(view)).toBe("behind");
+		expect(waits()).toBe(false);
+		expect(panel()).toMatchObject({ view: "summary", openTabs: ["summary"] });
 	});
-	act(() => void heldForNarrowChat("sess-1", "artifacts", ["a2"]));
-	expect(isPRTabInFront("sess-1", panelTabId("artifacts"))).toBe(false);
-	expect(isPRTabOpen("sess-1", panelTabId("artifacts"))).toBe(false);
-	expect(waits()).toBe(true);
+
+	it("stays in the panel once the person has opened it there", async () => {
+		await openChat(390);
+		dock("canvas");
+		await draw();
+		openPanel();
+		closePanel();
+		await clear();
+		expect(docked("canvas")).toBe("gone");
+		expect(panel()?.openTabs).toContain("canvas");
+	});
+
+	it("leaves another tab in front", async () => {
+		await openChat(390);
+		dock("canvas");
+		act(() => openPRTab("sess-1", tab("reviews")));
+		await draw();
+		await clear();
+		expect(docked("canvas")).toBe("behind");
+		expect(docked("reviews")).toBe("in front");
+	});
+
+	it("goes back one by one when several wait", async () => {
+		await openChat(390);
+		dock("artifacts", "canvas");
+		addFile();
+		await draw();
+		await clear();
+		expect([docked("artifacts"), docked("canvas"), waits()]).toEqual(["gone", "behind", true]);
+		expect(panel()?.view).toBe("artifacts");
+		await draw(3);
+		removeFile();
+		expect([docked("artifacts"), docked("canvas"), waits()]).toEqual(["behind", "gone", true]);
+		await clear(4);
+		expect([docked("artifacts"), docked("canvas"), waits()]).toEqual(["behind", "behind", false]);
+	});
+
+	it.each([["itself", ["canvas"]], ["something else", ["artifacts"]]])("stays behind when the panel was last asked for %s and Canvas is taken back", async (_, views) => {
+		await openChat(390);
+		// As a link to it leaves the panel: on a view whose tab is beside the chat.
+		act(() => useUiStore.getState().openInspectorTab("sess-1", views[0] as InspectorView));
+		dock(...views);
+		expect(docked(views[0])).toBe("behind");
+		await draw();
+		await clear();
+		expect(docked(views[0])).toBe("behind");
+		expect(waits()).toBe(false);
+	});
 });

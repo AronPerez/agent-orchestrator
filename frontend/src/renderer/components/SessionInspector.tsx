@@ -150,7 +150,7 @@ import { FilesActionsHostContext, FilesTopbarHostContext } from "./files-topbar-
 import { isBrowserInspectorView, mergeVisibleInspectorTabOrder, normalizeInspectorOpenTabs, useUiStore } from "../stores/ui-store";
 import { aoBridge } from "../lib/bridge";
 import { isSettingsPageOpen, onDedicatedShortcut, useSessionShortcut } from "../hooks/useAppShortcut";
-import { heldForNarrowChat } from "../lib/held-agent-view";
+import { heldForNarrowChat, releaseHeldView } from "../lib/held-agent-view";
 import { leaveInspectorShortcutScope, tabShortcutsTargetInspector, useTabShortcutsTargetInspector } from "../lib/inspector-shortcut-scope";
 import { isMacPlatform } from "../lib/platform";
 import { beginPaneTabDrag } from "../lib/pane-drag";
@@ -543,10 +543,10 @@ export const SessionInspector = memo(function SessionInspector({
 	// The agent's first frame opens the canvas beside the chat, as a preview opens
 	// Browser; later drawing while another tab shows badges Canvas instead.
 	const revealCanvas = useCallback(() => {
-		if (heldForNarrowChat(uiKey, "canvas")) return;
+		if (heldForNarrowChat(uiKey, "canvas", { tabsShown: !orchestrator })) return;
 		useUiStore.getState().setInspectorOpen(uiKey, true);
 		setView("canvas");
-	}, [setView, uiKey]);
+	}, [orchestrator, setView, uiKey]);
 	const seenCanvasRevision = useRef<{ key: string; revision: number; frames: number } | undefined>(undefined);
 	const canvasWatchedSince = useRef<{ key: string; at: number } | undefined>(undefined);
 	if (uiKey && canvasWatchedSince.current?.key !== uiKey) canvasWatchedSince.current = { key: uiKey, at: Date.now() };
@@ -611,7 +611,7 @@ export const SessionInspector = memo(function SessionInspector({
 			return;
 		}
 		canvasRevealedByDraw.current = undefined;
-		useUiStore.getState().releaseAgentView(uiKey, "canvas");
+		releaseHeldView(uiKey, "canvas");
 	}, [canvasEmpty, canvasReadAt, canvasTurnedOff, canvasWaiting, rereadCanvas, uiKey]);
 	// A persisted/controlled Reviews selection can outlive the last reviewable PR.
 	// Keep the shell on a real, visible tab instead of rendering an empty, unlabelled body.

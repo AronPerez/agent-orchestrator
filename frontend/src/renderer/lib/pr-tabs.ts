@@ -68,6 +68,12 @@ export function openPRTab(sessionKey: string, url: string, section: PRTabSection
 	});
 }
 
+/** Puts a tab back beside the chat, behind whatever is in front. */
+export function openPRTabBehind(sessionKey: string, url: string): void {
+	const current = bySession.get(sessionKey) ?? EMPTY;
+	if (!current.open.includes(url)) update(sessionKey, { ...current, open: [...current.open, url] });
+}
+
 /** Shows a PR in the right sidebar's PR tab, on the part asked for. */
 export function showPRInSidebar(sessionKey: string, url: string, section: PRTabSection = "summary"): void {
 	const current = bySession.get(sessionKey) ?? EMPTY;
