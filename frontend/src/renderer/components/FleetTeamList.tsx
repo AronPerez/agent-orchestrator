@@ -62,7 +62,7 @@ export function FleetTeamList({ sections, otherMachines, viewKey, selectedKey, r
 					{place ? <p className="px-2 pb-2 text-xs text-muted-foreground">{place}</p> : null}
 					<section className="mb-3">
 						{lead ? (
-							<h3 className="sticky -top-3 z-10 bg-background in-data-[window-translucent=true]:bg-(--solid-bg-primary)">{draw(lead)}</h3>
+							<div className="fleet-team-lead sticky -top-3 z-10"><h3>{draw(lead)}</h3></div>
 						) : <h3 className="px-2 pb-1 text-xs text-muted-foreground">{heading}</h3>}
 						{members.length ? (
 							<ul className={lead ? "pl-6" : undefined}>

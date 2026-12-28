@@ -11034,6 +11034,19 @@ html[data-window-inactive="true"] .animate-attention-card-pulse::before {
 html[data-window-inactive="true"] .multi-step-loader__shimmer {
 	animation-play-state: running, paused !important;
 }
+/* Team list: a manager's row held above its scrolling workers hides them. Only
+   then has it a fill, since over a translucent window the solid one differs
+   from the page around it. */
+.fleet-team-lead {
+	container-type: scroll-state;
+}
+
+@container scroll-state(stuck: top) {
+	.fleet-team-lead > h3 {
+		background: var(--solid-bg-primary, var(--color-bg-primary));
+	}
+}
+
 /* Fleet canvas: a dotted ground that pans and zooms with the drawing. The lines
    follow the tree rails' weight, drawn stronger because here they carry the
    structure; the picked or hovered card's path back to its machine takes the

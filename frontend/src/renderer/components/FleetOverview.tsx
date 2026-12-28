@@ -1765,7 +1765,7 @@ export function FleetOverview({
 						</div>
 						<FleetSessionDetails
 							key={selectedSession.key}
-							className={cn("mx-2 mb-2", detailsStay && "@container/details")}
+							className={cn("mx-2 mb-2", groupBy === "team" && "@container/details")}
 							onClose={detailsStay ? undefined : dismissDetails}
 							context={detailsContext(selectedSession)}
 							onFocusTeam={focusTeam}
