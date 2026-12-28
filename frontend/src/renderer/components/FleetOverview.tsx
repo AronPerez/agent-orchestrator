@@ -1173,6 +1173,7 @@ export function FleetOverview({
 			unread: isUnread(row),
 			starting: row.kind === "session" && row.node.session.provisionState === "provisioning" && fleetState(row.node) === "idle",
 			team: row.kind === "session" && row.node.role === "manager",
+			leadsSeveral: row.kind === "session" && row.node.children.length > 1,
 			...countsOf(row),
 		};
 	});

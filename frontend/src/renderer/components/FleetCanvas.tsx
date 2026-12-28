@@ -33,6 +33,8 @@ export type FleetCanvasCard = {
 	starting?: boolean;
 	/** A manager, whose workers stand together beside the other teams. */
 	team?: boolean;
+	/** Leads two sessions or more, whether or not they are folded away. */
+	leadsSeveral?: boolean;
 };
 
 export type FleetCanvasHandle = {
@@ -174,6 +176,7 @@ export function FleetCanvas({
 				unread: card.unread,
 				starting: card.starting,
 				team: card.team,
+				leadsSeveral: card.leadsSeveral,
 				below: card.counts ? COUNTS_GAP + (card.countLines ?? 1) * COUNT_LINE_HEIGHT : 0,
 			})),
 			{ pile: piles, openStacks, heldStacks, direction, positions, room: size.room },

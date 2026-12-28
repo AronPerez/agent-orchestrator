@@ -1664,6 +1664,32 @@ describe("FleetOverview", () => {
 				expect(isShown(card("Alpha team"))).toBe(true);
 			});
 
+			it("keeps two managers under one manager side by side when it starts workers, and when one of them is closed", () => {
+				Object.assign(room, { width: 1190, height: 841 });
+				const fleet = (own: number) => [workspace("project", "Project", [
+					session("lead", "Lead", "working", { kind: "orchestrator" }),
+					session("top", "Top manager", "working", { parentSessionId: "lead" }),
+					...["alpha", "beta"].flatMap((team) => [
+						session(team, `${team} team`, "working", { parentSessionId: "top" }),
+						...Array.from({ length: 2 }, (_, index) => session(`${team}-${index}`, `${team} worker ${index}`, "working", { parentSessionId: team })),
+					]),
+					...Array.from({ length: own }, (_, index) => session(`own-${index}`, `Own worker ${index}`, "working", { parentSessionId: "top" })),
+				])];
+				const areBeside = (one: string, other: string) => expect(drawnAt(card(one)).top).toBe(drawnAt(card(other)).top);
+				const { rerender } = render(<FleetOverview localWorkspaces={fleet(0)} onOpen={vi.fn()} />);
+				// Opened by the person, so it stays open when it grows to eight sessions.
+				fold(card("Top manager"));
+				unfold(card("Top manager"));
+				for (const own of [0, 1, 2]) {
+					rerender(<FleetOverview localWorkspaces={fleet(own)} onOpen={vi.fn()} />);
+					areBeside("alpha team", "beta team");
+					areBeside("beta worker 0", "beta worker 1");
+				}
+				fold(card("alpha team"));
+				areBeside("alpha team", "beta team");
+				areBeside("beta worker 0", "beta worker 1");
+			});
+
 			it.each([1430, 1190])("cuts no card at the sides when the middle one is closed and opened again, map %i", (width) => {
 				Object.assign(room, { width, height: 841 });
 				render(<FleetOverview localWorkspaces={teamsOf([1, 3, 4], 2)} onOpen={vi.fn()} />);
