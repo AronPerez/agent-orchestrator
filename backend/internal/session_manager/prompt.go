@@ -50,7 +50,7 @@ type taskPromptConfig struct {
 }
 
 type systemPromptConfig struct {
-	// Reassigned says a person chose who the worker reports to, ParentSessionID or the orchestrator.
+	// Reassigned says the worker has a named manager, from its start or changed later: ParentSessionID or the orchestrator.
 	Reassigned bool
 
 	Role       sessionPromptRole
@@ -509,6 +509,7 @@ func projectOrchestratorScope(project promptProject) orchestratorScope {
 			strings.ReplaceAll(`- `+"`"+`ao spawn --queue-if-full --project %s --name "<label>" --prompt "<clear worker task>"`+"`"+` - start or queue a project worker. Add `+"`"+`--issue <issue-id>`+"`"+` to link an issue, and `+"`"+`--request-id <id>`+"`"+` so that running it again after a lost reply starts no second worker.`, "%s", project.ID),
 			"- Set urgency with `--priority urgent|high|normal|low`. You decide what to do and how urgent it is. The daemon starts queued work in order when a backlog slot frees. Keep no private list of pending work. Inspect it with `ao task ls --project " + project.ID + "`, reorder it with `ao task bump <task-id>`, or drop it with `ao task rm <task-id>`.",
 			strings.ReplaceAll("- A queued task has a task ID. Use its linked session ID to contact the worker after it starts. Start at once with `ao spawn --project %s --name \"<label>\" --prompt \"<clear worker task>\"` when the assignment needs `--claim-pr`, `--plan-first`, or a custom branch.", "%s", project.ID),
+			"- When a brief names the worker's manager, add `--manager <session-id>` and no queue flag: the worker then reports to that session, not to you.",
 		},
 		firstStep:  `1. Inspect current state with ` + "`" + `ao status` + "`" + `.`,
 		links:      true,

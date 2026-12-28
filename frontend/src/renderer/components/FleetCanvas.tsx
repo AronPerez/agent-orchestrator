@@ -152,8 +152,8 @@ export function FleetCanvas({
 	const drawnStacks = useRef(true);
 	// The card of a view the map chose by itself, until a card has had focus or the person moved the view since.
 	const framedKey = useRef<string>(undefined);
-	// `inView`: the cards that were in view, which stay there.
-	const held = useRef<{ key: string; x: number; y: number; inView: ReadonlySet<string> }>(undefined);
+	// `inView`: the cards that were in view, which stay there. `drawn`: all the map had, so any other card is new.
+	const held = useRef<{ key: string; x: number; y: number; inView: ReadonlySet<string>; drawn: ReadonlySet<string> }>(undefined);
 	const [pendingCard, setPendingCard] = useState<{ key: string; focus: boolean; still?: boolean }>();
 	const drag = useRef<{ key: string; pointerId: number; press: Point; grabbed: Point; from: Point; carrying: boolean }>(undefined);
 	const [carried, setCarried] = useState<{ key: string; to: Point }>();
@@ -246,26 +246,45 @@ export function FleetCanvas({
 	/**
 	 * Where to draw a map once a card opened or closed. In each direction all of it shows if it fits, or else the cards
 	 * that did, with less free space if they need it. Cards that need more than the room fill it, so none is cut off
-	 * beside an empty side. The card itself always shows.
+	 * beside an empty side. The card itself always shows, and so do the cards it brought as far as the others leave room.
 	 */
-	const keepInView = (from: Point, toggled: FleetCanvasBox, inView: ReadonlySet<string>): Point => {
+	const keepInView = (from: Point, toggled: FleetCanvasBox, { inView, drawn }: { inView: ReadonlySet<string>; drawn: ReadonlySet<string> }): Point => {
 		const surface = surfaceRef.current;
 		if (!surface || !size.width || !size.height) return from;
 		const current = zoomTransform(surface);
 		const whole = { x: 0, y: 0, ...layout.origin, width: layout.width, height: layout.height };
 		const kept = layout.boxes.filter((box) => inView.has(box.key));
+		const brought = layout.boxes.filter((box) => !drawn.has(box.key));
 		// The room ends above the controls, so up and down only the top has free space to give.
 		const along = (axis: "x" | "y", side: "width" | "height", room: number, freeSides: number) => {
-			const shown = whole[side] * current.k <= room ? [whole] : kept.length ? kept : [toggled];
 			const drawnAt = (edge: number) => current[axis] + (from[axis] + edge) * current.k;
-			const start = drawnAt(Math.min(...shown.map((area) => area[axis])));
-			const end = drawnAt(Math.max(...shown.map((area) => area[axis] + area[side])));
-			const spare = room - (end - start);
-			const free = spare < 0 ? margin[axis] : Math.min(margin[axis], spare / freeSides);
-			const limit = room - (freeSides - 1) * free;
-			const moved = spare < 0 ? -shiftIntoView(free, limit, start, end) : shiftIntoView(start, end, free, limit);
-			const card = drawnAt(toggled[axis]) + moved;
-			return from[axis] + (moved + shiftIntoView(card, card + toggled[side] * current.k, free, limit)) / current.k;
+			const spanOf = (areas: readonly Pick<FleetCanvasBox, "x" | "y" | "width" | "height">[]) => ({
+				start: drawnAt(Math.min(...areas.map((area) => area[axis]))),
+				end: drawnAt(Math.max(...areas.map((area) => area[axis] + area[side]))),
+			});
+			const place = ({ start, end }: { start: number; end: number }) => {
+				const spare = room - (end - start);
+				// Across, both sides share what is missing, so each card loses little.
+				if (spare < 0 && axis === "x") return { free: 0, limit: room, moved: spare / 2 - start };
+				const free = spare < 0 ? margin[axis] : Math.min(margin[axis], spare / freeSides);
+				const limit = room - (freeSides - 1) * free;
+				return { free, limit, moved: spare < 0 ? -shiftIntoView(free, limit, start, end) : shiftIntoView(start, end, free, limit) };
+			};
+			const showsWhole = whole[side] * current.k <= room;
+			const { free, limit, moved } = place(spanOf(showsWhole ? [whole] : kept.length ? kept : [toggled]));
+			const card = spanOf([toggled]);
+			const settled = moved + shiftIntoView(card.start + moved, card.end + moved, free, limit);
+			const at = (by: number) => from[axis] + by / current.k;
+			if (showsWhole || !brought.length) return at(settled);
+			const added = spanOf(brought);
+			if (Math.abs(shiftIntoView(added.start + settled, added.end + settled, 0, room)) < 1) return at(settled);
+			const together = spanOf([...kept, toggled, ...brought]);
+			if (together.end - together.start <= room) return at(place(together).moved);
+			const stays = spanOf([...kept, toggled]);
+			const roomBefore = Math.min(0, free - stays.start - settled);
+			const roomAfter = Math.max(0, limit - stays.end - settled);
+			const toAdded = shiftIntoView(added.start + settled, added.end + settled, free, limit);
+			return at(settled + Math.min(roomAfter, Math.max(roomBefore, toAdded)));
 		};
 		return { x: along("x", "width", size.width, 2), y: along("y", "height", size.height - CONTROLS_CLEARANCE, 1) };
 	};
@@ -418,7 +437,7 @@ export function FleetCanvas({
 		const box = anchor && boxesByKey.get(anchor.key);
 		if (box) {
 			const still = { x: anchor.x - box.x, y: anchor.y - box.y };
-			setShift(keepInView(still, box, anchor.inView));
+			setShift(keepInView(still, box, anchor));
 		}
 		held.current = undefined;
 	// oxlint-disable-next-line react-hooks/exhaustive-deps -- only a new drawing can move the card that is held
@@ -456,6 +475,7 @@ export function FleetCanvas({
 			x: box.x + shift.x,
 			y: box.y + shift.y,
 			inView: new Set(layout.boxes.map(({ key }) => key).filter(isInView)),
+			drawn: new Set(boxesByKey.keys()),
 		};
 		view.current = "free";
 		if (box.kind !== "stack") return onToggle(box.key);

@@ -12780,6 +12780,7 @@ export interface components {
             effort?: null | string;
             fastMode?: boolean;
             goal?: string;
+            managerSessionId?: string;
             /** @enum {string} */
             mode?: "tui" | "chat";
             model?: string;
@@ -16031,6 +16032,7 @@ export interface components {
             autoCompactWindow?: "200k" | "500k" | "1m" | "off";
             effort?: null | string;
             fastMode?: boolean;
+            managerSessionId?: string;
             /** @enum {string} */
             mode?: "tui" | "chat";
             model?: string;
@@ -16362,6 +16364,7 @@ export interface components {
             issueId?: string;
             /** @enum {string} */
             kind?: "worker" | "orchestrator" | "subagent";
+            managerSessionId?: string;
             /** @enum {string} */
             mode?: "chat" | "tui";
             model?: string;
