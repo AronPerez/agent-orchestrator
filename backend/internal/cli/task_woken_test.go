@@ -619,6 +619,27 @@ func TestTaskNeedsInputWhileItsOwnQuestionIsOpenAndWorkStillRuns(t *testing.T) {
 	answer(bossConv, "ao-ask-other")
 	settled("other", domain.TurnStateCompleted)
 
+	// A goal sent into a running turn does not take the question asked before it.
+	turn(boss, bossConv, "taker")
+	ask(bossConv, "ao-ask-before")
+	queueTaskMessage(t, store, boss, bossConv, domain.ConversationMessage{
+		ID: "message-sent-now", Role: domain.MessageRoleUser, Origin: domain.MessageOriginHuman, Text: "sent-now",
+	}, "sent-now", "", tick())
+	must(store.UpsertActivity(ctx, bossConv.ID, "provider-taker", domain.ConversationActivity{
+		ID: "steer-sent-now", ProviderItemID: "steer-sent-now", Kind: domain.ActivityKindSystem, Status: domain.ActivityStatusCompleted,
+		Summary: "steer", Detail: []byte(`{"event":"steer","sourceTurnId":"sent-now"}`),
+	}, tick()))
+	settled("sent-now", domain.TurnStateCompleted)
+	sentNow := string(boss.ID) + ":sent-now"
+	wantAsk("the turn asked before it took in another goal", string(boss.ID)+":taker", boss)
+	want("the goal it took in", sentNow, taskStatusRunning)
+	ask(bossConv, "ao-ask-after")
+	wantAsk("the turn asks again", sentNow, boss)
+	answer(bossConv, "ao-ask-after")
+	settled("taker", domain.TurnStateCompleted)
+	want("the turn ended with the earlier question open", sentNow, taskStatusDone)
+	answer(bossConv, "ao-ask-before")
+
 	// A failure stands, whatever the finished worker left open.
 	ask(firstConv, "ao-ask-late")
 	settled("second-work", domain.TurnStateFailed)

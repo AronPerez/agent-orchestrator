@@ -1246,6 +1246,15 @@ func (conv *taskConversation) takenBy(turnID string) (string, taskActivity) {
 	return target, taskActivity{}
 }
 
+// askedBeforeTaking reports a request that was already open when a running turn
+// took in the goal of turnID, sent now: it is an earlier goal's.
+func (conv *taskConversation) askedBeforeTaking(turnID, request string) bool {
+	_, sentNow := conv.takenBy(turnID)
+	return slices.ContainsFunc(conv.Activities, func(act taskActivity) bool {
+		return act.RequestID == request && act.Sequence < sentNow.Sequence
+	})
+}
+
 func (conv *taskConversation) turnEnded(turnID string) bool {
 	if conv == nil || turnID == "" {
 		return false
@@ -1533,7 +1542,7 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	}
 	// The task's own chat also takes other work, whose requests are not its.
 	counts := func(request domain.OpenRequest) bool {
-		return request.Session != worker || slices.Contains(eval.turns, request.AskedIn)
+		return request.Session != worker || slices.Contains(eval.turns, request.AskedIn) && !conv.askedBeforeTaking(id.turn, request.RequestID)
 	}
 	switch {
 	case strict && res.Status == taskStatusDone:

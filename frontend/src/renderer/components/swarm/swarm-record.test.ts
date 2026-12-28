@@ -317,13 +317,14 @@ describe("waiting chat questions", () => {
 		const asked = (id: string, createdAt: string, status = "pending") => activity(id, undefined as never, { createdAt, status });
 		const activities = [
 			asked("before", "2026-12-24T20:00:09Z"),
-			asked("same-second", "2026-12-24T20:00:10Z"),
+			asked("same-second-as-its-start", "2026-12-24T20:00:10Z"),
 			asked("answered", "2026-12-24T20:01:00Z", "resolved"),
 			asked("during", "2026-12-24T20:01:00Z"),
+			asked("same-second-as-the-next-start", "2026-12-24T20:05:00Z"),
 			asked("later-turn", "2026-12-24T20:05:01Z"),
 		];
 		const found = pendingSwarmQuestions(swarm(), new Map([["orch", { activities, turns: started } as never]]));
-		expect(found.map((question) => question.activity.id)).toEqual(["same-second", "during"]);
+		expect(found.map((question) => question.activity.id)).toEqual(["during", "same-second-as-the-next-start"]);
 	});
 
 	it("takes the goal session's permission prompt only from this swarm's turn or a retry of it", () => {

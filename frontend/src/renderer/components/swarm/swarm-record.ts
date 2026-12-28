@@ -162,7 +162,8 @@ function fromTurn(page: ConversationPage, turnId: string | undefined, goalTurnId
 /**
  * The turn a question was asked in. AO's own ask tool files its question under
  * no turn: it belongs to the turn that last started before it. Times are whole
- * seconds here, so one that started in the same second counts.
+ * seconds here, so a turn of the same second started after it: an agent takes
+ * longer than that to ask. Task status reads it the same way.
  */
 function askedInTurn(page: ConversationPage, activity: ConversationActivityRow): string | undefined {
 	if (activity.turnId) return activity.turnId;
@@ -170,7 +171,7 @@ function askedInTurn(page: ConversationPage, activity: ConversationActivityRow):
 	let asked: { id: string; at: number } | undefined;
 	for (const { id, startedAt } of page.turns) {
 		const at = startedAt ? Date.parse(startedAt) : Number.NaN;
-		if (at <= askedAt && at >= (asked?.at ?? 0)) asked = { id, at };
+		if (at < askedAt && at >= (asked?.at ?? 0)) asked = { id, at };
 	}
 	return asked?.id;
 }
