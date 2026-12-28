@@ -8,13 +8,13 @@ import { developerModeStorageKey, readStoredWindowTranslucency, windowTranslucen
 import { applyPointerCursor, pointerCursorStorageKey, readStoredPointerCursor } from "../lib/pointer-cursor";
 import { sessionUiKey } from "../lib/hosts";
 import { markCloudTried } from "../lib/cloud-tried";
+import { skipIntroScreens } from "../lib/skip-intro-screens";
 import type { ProjectSettingsSection as ProjectFormSection } from "../components/ProjectSettingsForm";
 import type { TerminalTarget } from "../types/terminal";
 import type { TerminalClickMode } from "../lib/terminal-mouse";
 import type { WorkspaceSession } from "../types/workspace";
 import type { LeaveShareTarget } from "../lib/leave-share";
 import type { FilesSelection } from "../hooks/useSessionWorkspaceFiles";
-import type { CloudCpWorkspaceReviewScope } from "../lib/cloud-cp";
 import type { BackgroundTask } from "../hooks/useBackgroundTasks";
 import {
 	applyDocumentTheme,
@@ -158,19 +158,6 @@ function pruneTaskTabs(tabs: BackgroundTaskTab[], active: string | undefined, se
 	};
 }
 
-export type CloudReviewUiState = {
-	showChanges?: boolean;
-	filter?: string;
-	selectedPath?: string | null;
-	commitBrowserOpen?: boolean;
-	/** The branch (or PR) and changes under review; unset follows the checked-out branch. */
-	filesSelection?: FilesSelection;
-	pane?: {
-		selectionKey: string;
-		files: Record<string, { fingerprint: string; collapsed: boolean; loadedDeferred: boolean }>;
-	};
-};
-
 export type InspectorSessionState = {
 	isOpen: boolean;
 	view: InspectorView;
@@ -194,6 +181,8 @@ export type InspectorSessionState = {
 		views: InspectorView[];
 		/** The registered files behind `artifacts`, by id or path. */
 		files: string[];
+		/** Those that were a tab behind the chat, and go back there if the agent takes them back. */
+		docked: InspectorView[];
 		/** The panel as it was left, for when the agent takes everything back. */
 		before: Pick<InspectorSessionState, "view" | "openTabs">;
 	};
@@ -201,11 +190,6 @@ export type InspectorSessionState = {
 	filesChangedOnly?: boolean;
 	/** Files tab: the branch and changes under review, shared by the docked and maximized explorers. Unset follows the default. */
 	filesSelection?: FilesSelection;
-	/** Cloud Files: review targets per repository, shared by docked and maximized explorers. The main repository uses "". */
-	cloudReviewSelection?: Record<string, { scope: CloudCpWorkspaceReviewScope; commitSha?: string }>;
-	/** Cloud Files: selected repository across remounts; "" or unset selects the main repository. */
-	cloudReviewRepository?: string;
-	cloudReviewUi?: Record<string, CloudReviewUiState>;
 	/** Files: display mode picked per path in a centre tab, restored for the same open request after a remount. */
 	fileDisplayModes?: Record<string, RememberedFileDisplayMode>;
 	/** Artifacts: the view as it was left, put back when the tab or the session is shown again. In memory only, like the tab itself. */
@@ -584,7 +568,7 @@ export type UiState = {
 	toggleQuickDetails: (sessionId: string, options?: { closeInspector?: boolean }) => void;
 	setInspectorView: (sessionId: string, view: InspectorView) => void;
 	/** Puts what an agent opened in front in the closed panel, and marks the panel button until the panel opens. */
-	holdAgentView: (sessionId: string, view: InspectorView, files?: string[]) => void;
+	holdAgentView: (sessionId: string, view: InspectorView, options?: { files?: string[]; docked?: boolean; leftOn?: InspectorView }) => void;
 	/** The agent took back something that waits: the newest thing left comes in front, or the panel is as it was. */
 	releaseAgentView: (sessionId: string, view: InspectorView) => void;
 	/** The files that still wait, by the id or path they have now. */
@@ -620,9 +604,6 @@ export type UiState = {
 	setFilesSelection: (sessionId: string, selection: FilesSelection) => void;
 	/** Back to the checked-out branch and the default changes. */
 	resetFilesSelection: (sessionId: string) => void;
-	setCloudReviewSelection: (sessionId: string, repository: string | undefined, selection: { scope: CloudCpWorkspaceReviewScope; commitSha?: string }) => void;
-	setCloudReviewRepository: (sessionId: string, repository: string) => void;
-	setCloudReviewUi: (sessionId: string, repository: string | undefined, changes: CloudReviewUiState) => void;
 	setFileDisplayMode: (sessionId: string, path: string, mode: FileDisplayMode, requestKey: number) => void;
 	/** Remembers how the session's Artifacts view was left. */
 	setArtifactsView: (sessionId: string, view: RememberedArtifactsView) => void;
@@ -961,7 +942,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 	projectAvatars: initialProjectAvatars(),
 	restartingProjectIds: new Set<string>(),
 	provisioningProjectIds: new Set<string>(),
-	firstRunLaunch: aoBridge.appState?.firstRunLaunch?.() === true,
+	firstRunLaunch: !skipIntroScreens && aoBridge.appState?.firstRunLaunch?.() === true,
 	endFirstRunLaunch: () => set({ firstRunLaunch: false }),
 	firstRunOnboardingOpen: false,
 	setFirstRunOnboardingOpen: (open) => set({ firstRunOnboardingOpen: open }),
@@ -1274,7 +1255,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 	})),
 	openProjectSettings: (projectId, options) => {
 		const hostId = typeof options === "string" ? options : options?.hostId;
-		if (!get().prSettingsHintSeen) get().markPrSettingsHintSeen();
+		if (!skipIntroScreens && !get().prSettingsHintSeen) get().markPrSettingsHintSeen();
 		set({
 			accountLogin: null,
 			settingsModal: {
@@ -1432,7 +1413,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 				},
 			};
 		}),
-	holdAgentView: (sessionId, view, files = []) =>
+	holdAgentView: (sessionId, view, { files = [], docked = false, leftOn } = {}) =>
 		set((state) => {
 			const current = inspectorState(state.inspectorSessions, sessionId);
 			const waiting = current.agentViewsWaiting;
@@ -1446,11 +1427,14 @@ export const useUiStore = create<UiState>((set, get) => ({
 						agentViewsWaiting: {
 							views: [...(waiting?.views ?? []).filter((other) => other !== view), view],
 							files: [...(waiting?.files ?? []), ...files],
-							before: waiting?.before ?? { view: current.view, openTabs: normalizeInspectorOpenTabs(current.openTabs) },
+							docked: [...(waiting?.docked ?? []), ...(docked ? [view] : [])],
+							before: waiting?.before ?? { view: leftOn ?? current.view, openTabs: normalizeInspectorOpenTabs(current.openTabs) },
 						},
 						// Its own tab stays marked too, should the panel open on something else.
 						browserUnseen: isBrowserInspectorView(view) || current.browserUnseen,
 						artifactsUnseen: view === "artifacts" || current.artifactsUnseen,
+						canvasUnseen: view === "canvas" || current.canvasUnseen,
+						computerUseUnseen: view === "computerUse" || current.computerUseUnseen,
 					},
 				},
 			};
@@ -1470,7 +1454,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 						...unseenAfter(current, view),
 						view: inFront ? (views.at(-1) ?? waiting.before.view) : current.view,
 						openTabs: current.openTabs?.filter((tab) => tab !== view || waiting.before.openTabs?.includes(tab)),
-						agentViewsWaiting: views.length > 0 ? { ...waiting, views, files: view === "artifacts" ? [] : waiting.files } : undefined,
+						agentViewsWaiting: views.length > 0 ? { ...waiting, views, docked: waiting.docked.filter((other) => other !== view), files: view === "artifacts" ? [] : waiting.files } : undefined,
 					},
 				},
 			};
@@ -1712,51 +1696,11 @@ export const useUiStore = create<UiState>((set, get) => ({
 	resetFilesSelection: (sessionId) =>
 		set((state) => {
 			const current = state.inspectorSessions[sessionId];
-			if (!current || (!current.filesSelection && !current.cloudReviewSelection && current.cloudReviewRepository === undefined && !current.cloudReviewUi)) return state;
+			if (!current || !current.filesSelection) return state;
 			return {
 				inspectorSessions: {
 					...state.inspectorSessions,
-					[sessionId]: { ...current, filesSelection: undefined, cloudReviewSelection: undefined, cloudReviewRepository: undefined, cloudReviewUi: undefined },
-				},
-			};
-		}),
-	setCloudReviewSelection: (sessionId, repository, selection) =>
-		set((state) => {
-			const current = inspectorState(state.inspectorSessions, sessionId);
-			const key = repository ?? "";
-			const previous = current.cloudReviewSelection?.[key];
-			if (previous?.scope === selection.scope && previous.commitSha === selection.commitSha) return state;
-			const cloudReviewUi = current.cloudReviewUi?.[key]?.pane
-				? { ...current.cloudReviewUi, [key]: { ...current.cloudReviewUi[key], pane: undefined } }
-				: current.cloudReviewUi;
-			return {
-				inspectorSessions: {
-					...state.inspectorSessions,
-					[sessionId]: { ...current, cloudReviewSelection: { ...current.cloudReviewSelection, [key]: selection }, cloudReviewUi },
-				},
-			};
-		}),
-	setCloudReviewRepository: (sessionId, cloudReviewRepository) =>
-		set((state) => {
-			const current = inspectorState(state.inspectorSessions, sessionId);
-			if ((current.cloudReviewRepository ?? "") === cloudReviewRepository) return state;
-			return {
-				inspectorSessions: {
-					...state.inspectorSessions,
-					[sessionId]: { ...current, cloudReviewRepository },
-				},
-			};
-		}),
-	setCloudReviewUi: (sessionId, repository, changes) =>
-		set((state) => {
-			const current = inspectorState(state.inspectorSessions, sessionId);
-			const key = repository ?? "";
-			const previous = current.cloudReviewUi?.[key];
-			if (previous && Object.entries(changes).every(([field, value]) => previous[field as keyof CloudReviewUiState] === value)) return state;
-			return {
-				inspectorSessions: {
-					...state.inspectorSessions,
-					[sessionId]: { ...current, cloudReviewUi: { ...current.cloudReviewUi, [key]: { ...previous, ...changes } } },
+					[sessionId]: { ...current, filesSelection: undefined },
 				},
 			};
 		}),
