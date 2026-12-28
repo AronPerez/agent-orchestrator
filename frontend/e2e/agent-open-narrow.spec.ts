@@ -10,7 +10,7 @@ const orchestratorId = `${projectId}-orchestrator`;
 const orchestratorPage = `/#/orchestrators/${projectId}`;
 
 /** What the service answers with for the session's device, its canvas and its Computer use steps. */
-type Service = { device: { lease: unknown; leases: unknown[] }; canvas: { revision: number; frames: unknown[]; comments: unknown[] }; steps: unknown[] };
+type Service = { device: { lease: unknown; leases: unknown[] }; canvas: { revision: number; frames: unknown[]; comments: unknown[] }; canvasRead?: number; steps: unknown[] };
 
 type CanvasStream = { _dispatch: (type: string) => void };
 declare global {
@@ -52,14 +52,17 @@ async function openChat(page: Page, width: number, session = sessionId, path = `
 		const pathname = new URL(route.request().url()).pathname;
 		const conversation = `/api/v1/sessions/${session}/conversation`;
 		const canvas = `/api/v1/sessions/${session}/canvas`;
-		if (pathname.startsWith(`${canvas}/frames/`)) return route.fulfill({ contentType: "text/html", body: "<h1>Upload a file</h1>" });
 		let json: unknown = { status: "ok" };
 		if (pathname.endsWith("/draft")) json = { contentJson: "" };
 		else if (pathname.startsWith("/api/v1/agents/readiness")) json = { agents: [agentReadiness("claude-code", "Claude Code")] };
 		else if (pathname === `/api/v1/projects/${projectId}`) json = { status: "ok", project: { id: projectId, agent: "claude-code", config: {} } };
 		else if (pathname === "/api/v1/devices") json = { enabled: true, platforms: [], devices: [] };
 		else if (pathname === `/api/v1/sessions/${sessionId}/device`) json = service.device;
-		else if (pathname === canvas) json = service.canvas;
+		else if (pathname === canvas) {
+			json = service.canvas;
+			service.canvasRead = service.canvas.revision;
+		}
+		else if (pathname.startsWith(`${canvas}/frames/`)) json = { html: "<h1>Upload a file</h1>", revision: 1 };
 		else if (pathname === `/api/v1/computer-use/sessions/${session}/timeline`) json = { entries: service.steps };
 		else if (pathname === "/api/v1/settings") json = { defaultSessionMode: "chat", chatHarnesses: ["claude-code"], canvas: true, computerUse: true, orchestratorMode: ownPage ? "v2" : "v1" };
 		else if (pathname === `/api/v1/projects/${projectId}/orchestrator/ensure-chat`) json = { state: "ready", session: { id: orchestratorId } };
@@ -115,11 +118,14 @@ const setFile = (page: Page, listed: boolean) => page.evaluate(({ id, listed, up
 }, { id: sessionId, listed, updatedAt: at });
 const addFile = (page: Page) => setFile(page, true);
 
-/** The canvas changed: the page's stream says so, and the page reads it again. */
+/** The canvas changed: the page's stream says so until the page has read it (one said during its first read is lost). */
 async function setCanvas(page: Page, service: Service, frames: unknown[]) {
 	await page.waitForFunction(() => window.__canvasStream !== undefined);
 	service.canvas = { revision: service.canvas.revision + 1, frames, comments: [] };
-	await page.evaluate(() => window.__canvasStream!._dispatch("canvas_changed"));
+	await expect.poll(async () => {
+		await page.evaluate(() => window.__canvasStream!._dispatch("canvas_changed"));
+		return service.canvasRead;
+	}).toBe(service.canvas.revision);
 }
 const drawFrame = (page: Page, service: Service) => setCanvas(page, service, [{ id: "upload", title: "Upload page", revision: 1, updatedAt: new Date().toISOString(), x: 0, y: 0, width: 390, height: 520 }]);
 const clearCanvas = (page: Page, service: Service) => setCanvas(page, service, []);
