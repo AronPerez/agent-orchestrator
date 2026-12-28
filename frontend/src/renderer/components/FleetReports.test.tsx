@@ -257,9 +257,10 @@ describe("Fleet follows the reports", () => {
 				expect(await inspect("Watch the oven")).toEqual(expect.arrayContaining(["Reports to Box lead", "Spawned by Bakery release · Archived"]));
 			});
 
-			it("is the orchestrator here for a worker it started here", async () => {
+			it("is left to a worker's own details when they go to the orchestrator here", async () => {
 				showBoth([crumbs], []);
-				expect(card("Bakery release")).toHaveAccessibleName(/, Reports go to Orchestrator · store-9/);
+				expect(card("Bakery release")).not.toHaveAccessibleName(/Reports go to/);
+				expect(card("Bakery release")).not.toHaveTextContent("Reports go to");
 				expect(await inspect("Sweep the crumbs")).toEqual(expect.arrayContaining(["Reports to Orchestrator · store-9", "Spawned by Bakery release · Archived"]));
 			});
 
