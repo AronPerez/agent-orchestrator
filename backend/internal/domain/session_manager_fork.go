@@ -84,6 +84,7 @@ const (
 	ManagerRefusedUnknown        ManagerRefusal = "unknown manager"
 	ManagerRefusedClosed         ManagerRefusal = "manager closed"
 	ManagerRefusedMoved          ManagerRefusal = "manager moved to another computer"
+	ManagerRefusedElsewhere      ManagerRefusal = "manager on another computer"
 	ManagerRefusedHidden         ManagerRefusal = "manager hidden"
 	ManagerRefusedOtherProject   ManagerRefusal = "manager in another project"
 	ManagerRefusedSelf           ManagerRefusal = "manager is the session itself"

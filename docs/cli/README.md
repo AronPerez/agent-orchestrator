@@ -901,6 +901,13 @@ A queued start sends the id as `clientRequestId` to the backlog route; an
 immediate start sends a project-scoped form of it as the session route's
 `clientRequestId`.
 
+`ao spawn --manager <session>` starts a worker that reports to that session
+instead of the one that runs the command. The session must be an open worker or
+orchestrator of the same project on the computer that starts the worker. The
+daemon checks it in the write that stores the new session, so a refusal starts
+nothing. The option is rejected for orchestrators and with the queue flags, and
+the CLI refuses it when the daemon does not list the `spawn-manager` capability.
+
 Standalone spawns require `--agent` because there is no project configuration
 from which to resolve a default harness.
 

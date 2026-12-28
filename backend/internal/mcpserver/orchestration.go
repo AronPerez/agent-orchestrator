@@ -560,6 +560,13 @@ func callSubagentStart(ctx context.Context, s *server, args map[string]any) (any
 func callSessionSpawn(ctx context.Context, s *server, args map[string]any) (any, error) {
 	caller := s.cfg.callerSession()
 	body := map[string]any{"parentSessionId": caller, "senderSessionId": caller, "async": true}
+	manager := stringArg(args, "managerSessionId")
+	if manager != "" {
+		if err := requireSpawnManager(ctx, s); err != nil {
+			return nil, err
+		}
+		body["managerSessionId"] = manager
+	}
 	for _, name := range []string{"prompt", "projectId", "kind", "harness", "model", "effort", "mode", "branch", "baseBranch"} {
 		if value := stringArg(args, name); value != "" {
 			body[name] = value
@@ -587,7 +594,11 @@ func callSessionSpawn(ctx context.Context, s *server, args map[string]any) (any,
 	if err := s.daemon.DoJSON(ctx, http.MethodPost, "sessions", body, &response); err != nil {
 		return nil, err
 	}
-	return sessionSummary(response.Session), nil
+	out := sessionSummary(response.Session)
+	if manager != "" {
+		out["managerSessionId"] = manager
+	}
+	return out, nil
 }
 
 func callSessionRestore(ctx context.Context, s *server, args map[string]any) (any, error) {

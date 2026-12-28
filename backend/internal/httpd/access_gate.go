@@ -26,6 +26,8 @@ import (
 const maxGatedBodyBytes = 16 << 20
 
 var grantOpenRoutes = map[string]bool{
+	"GET /api/v1/coordination/capabilities": true,
+
 	"GET /healthz":                             true,
 	"GET /readyz":                              true,
 	"POST /internal/telemetry/cli-invoked":     true,
@@ -101,11 +103,15 @@ func (g *accessGate) middleware(next http.Handler) http.Handler {
 			return
 		}
 		project, known, err := g.targetProject(r, rctx, action, who.Grant)
+		var refusal *access.Refusal
+		if err == nil {
+			refusal, err = g.checkGrant(r, action, who.Grant, project, known)
+		}
 		if err != nil {
 			envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "GRANT_TARGET_UNREADABLE", err.Error(), nil)
 			return
 		}
-		if refusal := who.Grant.Check(action, project, known); refusal != nil {
+		if refusal != nil {
 			writeGrantRefused(w, r, refusal)
 			return
 		}
@@ -151,12 +157,12 @@ func (g *accessGate) check(w http.ResponseWriter, r *http.Request) {
 		out.Action, out.Level = action.ID, action.Level
 		session, project, known, err := g.target(probe, rctx, action)
 		limited := grant != nil && len(grant.Projects) > 0
+		if grant != nil && (err == nil || !limited) {
+			refusal, err = g.checkGrant(probe, action, grant, project, known)
+		}
 		if err != nil && limited {
 			envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "GRANT_TARGET_UNREADABLE", err.Error(), nil)
 			return
-		}
-		if grant != nil {
-			refusal = grant.Check(action, project, known)
 		}
 		if limited && !slices.Contains(grant.Projects, project) {
 			project = ""

@@ -97,7 +97,7 @@ Most used:
 - `ao status` and `ao session ls --orchestrator {{.ID}}` - what is running.{{if not .Cloud}} Queued: `ao task ls --orchestrator {{.ID}}`; keep no other list.{{end}}
 {{if .Cloud}}- `ao session get <id>` - inspect a worker and its latest report.
 {{else}}- `ao session get|history <id>` - inspect a worker or read its conversation.
-{{end}}- `ao spawn --orchestrator {{.ID}} --name "<label, at most 100 characters>" --prompt "<task>"` (or `--issue <id>`) - start a visible worker.{{if .Cloud}} With `--request-id <id>`, a repeat starts no second one.{{else}} Only unasked work adds `--queue-if-full`.{{end}}
+{{end}}- `ao spawn --orchestrator {{.ID}} --name "<label, at most 100 characters>" --prompt "<task>"` (or `--issue <id>`) - start a visible worker.{{if .Cloud}} With `--request-id <id>`, a repeat starts no second one.{{else}} Only unasked work adds `--queue-if-full`. When a brief names the worker's manager, add `--manager <session-id>` and no queue flag: the worker then reports to that session, not to you.{{end}}
 - `ao send --session <id> --message "<text>"` - message a worker{{if not .Cloud}} or subagent{{end}}.
 {{if .Cloud}}- `ao send --session <id> --message "Run ao review trigger"` - have a worker request a review of its PR; the verdict shows on the PR's page.
 {{else}}- `ao review trigger|ls <id>` - review a worker's PR, or see the verdict.

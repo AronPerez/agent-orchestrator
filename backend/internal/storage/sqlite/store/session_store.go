@@ -139,6 +139,10 @@ func (s *Store) createSessionLocked(ctx context.Context, q *gen.Queries, rec dom
 		}
 	}
 
+	if err := s.checkNewSessionManager(ctx, q, rec); err != nil {
+		return domain.SessionRecord{}, false, err
+	}
+
 	var num int64
 	var err error
 	prefix := string(rec.ProjectID)
@@ -355,8 +359,14 @@ func (s *Store) SetSessionBranchState(ctx context.Context, id domain.SessionID, 
 func (s *Store) PromoteTaskPreparation(ctx context.Context, id domain.SessionID, rec domain.SessionRecord) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	rec.ID = id
+	if err := s.checkNewSessionManager(ctx, s.qw, rec); err != nil {
+		return false, err
+	}
 	activity := normalActivity(rec.Activity, rec.UpdatedAt)
 	rows, err := s.qw.PromoteTaskPreparation(ctx, gen.PromoteTaskPreparationParams{
+		ManagerSessionID: string(rec.ManagerSessionID),
+
 		ParentHostID:        rec.ParentHostID,
 		ParentSessionID:     string(rec.ParentSessionID),
 		IssueID:             rec.IssueID,
@@ -1759,6 +1769,8 @@ func listAllSessionsRowToRecord(row gen.ListAllSessionsRow) domain.SessionRecord
 func recordToInsert(rec domain.SessionRecord, num int64) gen.InsertSessionParams {
 	activity := normalActivity(rec.Activity, rec.CreatedAt)
 	return gen.InsertSessionParams{
+		ManagerSessionID: string(rec.ManagerSessionID),
+
 		ParentHostID:                     rec.ParentHostID,
 		ParentSessionID:                  string(rec.ParentSessionID),
 		ImportSource:                     marshalImportSource(rec.Metadata.ImportSource),
