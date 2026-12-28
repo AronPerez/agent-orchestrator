@@ -1350,6 +1350,117 @@ describe("FleetTreeList", () => {
 		expect(path(orphan)).toEqual(["Build box", "Project", "Parent unavailable", "Lost"]);
 	});
 
+	const past = (id: string, over: Partial<DashboardSession> = {}) => worker(id, { status: "terminated", isTerminated: true, ...over });
+	const answerWith = (...found: HostedSession[]) => fixtures.getSession.mockImplementation(async (_config, id: string) => {
+		const session = found.find((item) => item.id === id);
+		if (!session) throw new ApiError(404, "Not Found");
+		return session;
+	});
+	/** The ID of every session row the list draws, indented by how deep it is. */
+	const outline = (view: ReactTestRenderer) => list(view).props.data
+		.filter((row: { kind: string }) => row.kind === "session")
+		.map(({ depth, node }: { depth: number; node: { session: { id: string } } }) => `${"  ".repeat(depth - 2)}${node.session.id}`);
+	const detailLines = (view: ReactTestRenderer) => texts(view).filter((line) => /^(Reports to|Spawned by|Parent unavailable|No recorded parent)/.test(line));
+	const lookUps = () => fixtures.getSession.mock.calls.map(([, id]) => id);
+	async function renderTeam(sessions: HostedSession[], orchestrators: HostedOrchestrator[]) {
+		const view = render(sessions, [], "open", [], orchestrators);
+		// One look-up at a time for each machine.
+		for (let round = 0; round < 6; round++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+		return view;
+	}
+
+	it("draws a replaced orchestrator's workers under the current one, and says who started them", async () => {
+		answerWith(past("lead-1", { kind: "orchestrator", displayName: "Orchestrator" }));
+		const view = await renderTeam([
+			worker("Release", { parentSessionId: "lead-1" }),
+			worker("Tax", { parentSessionId: "Release", status: "needs_input" }),
+			worker("New", { parentSessionId: "lead-2" }),
+		], [orchestrator("lead-2", { title: "Orchestrator" })]);
+		toggleTeam(view, "Release");
+		expect(outline(view)).toEqual(["lead-2", "  Release", "    Tax", "  New"]);
+		expect(texts(view)).not.toContain("Parent unavailable");
+
+		inspectRow(view, "Release");
+		expect(detailLines(view)).toEqual(["Reports to Orchestrator · lead-2", "Spawned by Orchestrator · lead-1 · Archived"]);
+		expect(view.root.findByProps({ testID: "fleet-session-path" }).findAllByType("Text" as never).map((node) => node.props.children))
+			.toEqual(["Build box", "Project", "Orchestrator", "Release"]);
+		press(view, "Next result");
+		expect(shownTitle(view)).toBe("Tax");
+		expect(detailLines(view)).toEqual(["Reports to Release"]);
+		press(view, "Next result");
+		expect(detailLines(view)).toEqual(["Reports to Orchestrator · lead-2"]);
+	});
+
+	it("names orchestrators without their ID while their names differ", async () => {
+		answerWith(past("lead-1", { kind: "orchestrator", displayName: "First lead" }));
+		const view = await renderTeam([worker("Release", { parentSessionId: "lead-1" })], [orchestrator("lead-2")]);
+		inspectRow(view, "Release");
+		expect(detailLines(view)).toEqual(["Reports to Storefront lead", "Spawned by First lead · Archived"]);
+	});
+
+	it("keeps a closed manager's workers together under it until the last one is done, and says where their reports go", async () => {
+		answerWith(past("Release", { parentSessionId: "old" }), past("old", { kind: "orchestrator", displayName: "Storefront lead" }));
+		const team = [worker("Tax", { parentSessionId: "Release" }), worker("Retries", { parentSessionId: "Release" })];
+		const view = await renderTeam(team, [orchestrator("lead")]);
+		toggleTeam(view, "Release");
+		expect(outline(view)).toEqual(["lead", "  Release", "    Tax", "    Retries"]);
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Storefront lead");
+		expect(workerRow(view, "Tax")!.props.projectName).toBe("Worker");
+		inspectRow(view, "Tax");
+		expect(detailLines(view)).toEqual(["Reports to Orchestrator · lead", "Spawned by Release · Archived"]);
+
+		act(() => view.update(fleetList(team.map((session) => past(session.id, { parentSessionId: "Release" })), [], "open", [], [orchestrator("lead")])));
+		expect(outline(view)).toEqual(["lead"]);
+	});
+
+	it("does not say where the reports of a manager that is still open go", () => {
+		const view = renderTeams();
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager");
+	});
+
+	it("draws and counts a moved worker under its manager, for the team's focus too", () => {
+		const view = renderTeams({}, teamSessions.map((session) => session.id === "Tax" ? { ...session, managerSessionId: "Reporting" } : session));
+		expect(workerRow(view, "Release")!.props.counts).toBe("1 working");
+		expect(workerRow(view, "Reporting")!.props.counts).toBe("2 needs you");
+		toggleTeam(view, "Reporting");
+		inspectRow(view, "Tax");
+		expect(detailLines(view)).toEqual(["Reports to Reporting", "Spawned by Release"]);
+		act(() => button(view, "Focus team")!.props.onPress());
+		expect(outline(view)).toEqual(["orch", "  Reporting", "    Tax", "    Refunds"]);
+	});
+
+	it("looks up a closed manager before whoever started the worker, and nobody above the starter", async () => {
+		answerWith(past("Manager", { parentSessionId: "lead" }), past("Starter", { parentSessionId: "Above the starter" }));
+		const view = await renderTeam([worker("Task", { parentSessionId: "Starter", managerSessionId: "Manager" })], [orchestrator("lead")]);
+		expect(lookUps()).toEqual(["Manager", "Starter"]);
+		toggleTeam(view, "Manager");
+		expect(outline(view)).toEqual(["lead", "  Manager", "    Task"]);
+		inspectRow(view, "Task");
+		expect(detailLines(view)).toEqual(["Reports to Storefront lead", "Spawned by Starter · Archived"]);
+	});
+
+	it("names a starter on another computer, and says so when the manager is gone", async () => {
+		answerWith();
+		const mac = { hostId: "mac", hostName: "Mac" };
+		const view = render([
+			worker("Here", { parentHostId: "mac", parentSessionId: "Far", managerSessionId: "Lead" }),
+			worker("There", { parentHostId: "mac", parentSessionId: "Far" }),
+			worker("Lost", { parentSessionId: "Lead", managerSessionId: "gone" }),
+			worker("Lead"),
+			{ ...worker("Far"), ...mac },
+		], [], "open", twinHosts, []);
+		toggleTeam(view, "Lead", "box");
+		inspectRow(view, "Here");
+		expect(detailLines(view)).toEqual(["Reports to Lead", "Spawned by Far"]);
+		press(view, "Back to results");
+		inspectRow(view, "Lost");
+		expect(detailLines(view)).toEqual(["Parent unavailable", "Parent unavailable · gone", "Spawned by Lead"]);
+		press(view, "Back to results");
+		toggleTeam(view, "Far", "mac");
+		inspectRow(view, "There");
+		expect(detailLines(view)).toEqual(["Reports to Far"]);
+	});
+
 	it("shows the time left on a goal only", () => {
 		const timeboxDeadlineAt = "2026-12-27T12:18:00Z";
 		const view = render([

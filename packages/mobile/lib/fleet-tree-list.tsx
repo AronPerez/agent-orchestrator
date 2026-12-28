@@ -54,6 +54,7 @@ import {
 	isMobileFleetTeam,
 	mobileFleetAncestors,
 	mobileFleetCollapsedKeys,
+	mobileFleetNames,
 	mobileFleetProjectName,
 	mobileFleetResults,
 	mobileFleetSearchText,
@@ -103,7 +104,7 @@ type ArchiveStatusRow = { kind: "archive-status"; key: string };
 export type MobileFleetRow = ProjectRow | MachineRow | SessionRow | ArchiveHeaderRow | ArchivedSessionRow | ArchiveStatusRow;
 
 type MissingAncestor = { key: string; hostId: string; sessionId: string };
-type LineageRow = { id: string; hostId: string; parentHostId?: string; parentSessionId?: string };
+type LineageRow = { id: string; hostId: string; parentHostId?: string; parentSessionId?: string; managerSessionId?: string };
 type AncestorController = { hostId: string; controller: AbortController };
 type AncestorFailure = { hostId: string; count: number; retryAt: number };
 type AncestorRetryTimer = { hostId: string; timer: ReturnType<typeof setTimeout> };
@@ -124,25 +125,24 @@ function resolveFleetLineage(
 	const missing = new Map<string, MissingAncestor>();
 	const visited = new Set<string>();
 
+	const find = (hostId: string, sessionId: string): LineageRow | undefined => {
+		const key = hostedRowKey(hostId, sessionId);
+		const available = current.get(key);
+		if (available) return available;
+		const historical = history.get(key);
+		if (historical) ancestors.set(key, historical);
+		else missing.set(key, { key, hostId, sessionId });
+		return historical;
+	};
 	const visit = (row: LineageRow) => {
 		const rowKey = hostedRowKey(row.hostId, row.id);
 		if (visited.has(rowKey)) return;
 		visited.add(rowKey);
-		const parentHostId = row.parentHostId || row.hostId;
-		if (!row.parentSessionId || (parentHostId === row.hostId && row.parentSessionId === row.id)) return;
-		const parentKey = hostedRowKey(parentHostId, row.parentSessionId);
-		const available = current.get(parentKey);
-		if (available) {
-			visit(available);
-			return;
-		}
-		const historical = history.get(parentKey);
-		if (!historical) {
-			missing.set(parentKey, { key: parentKey, hostId: parentHostId, sessionId: row.parentSessionId });
-			return;
-		}
-		ancestors.set(parentKey, historical);
-		visit(historical);
+		const manager = row.managerSessionId ? find(row.hostId, row.managerSessionId) : undefined;
+		const starter = row.parentSessionId ? find(row.parentHostId || row.hostId, row.parentSessionId) : undefined;
+		// The starter of a session with a manager is only named, so nobody above it is needed.
+		const above = row.managerSessionId ? manager : starter;
+		if (above) visit(above);
 	};
 
 	for (const session of liveSessions) visit(session);
@@ -214,7 +214,7 @@ function rowHasChildren(row: ProjectRow | MachineRow | SessionRow): boolean {
 }
 
 function isWorkerSession(source: DashboardSession | { projectId: string }): source is DashboardSession {
-	return "createdAt" in source && source.kind !== "orchestrator";
+	return "branch" in source && source.kind !== "orchestrator";
 }
 
 function sessionRole(node: FleetSessionNode<MobileFleetSession>): "Orchestrator" | "Manager" | "Worker" {
@@ -286,6 +286,8 @@ function FleetSessionPath({ node, ancestors, machineName, projectName }: {
 
 function FleetSessionDetails({
 	entry: { node, parent },
+	reportsTo,
+	startedBy,
 	ancestors,
 	host,
 	projectName,
@@ -300,6 +302,10 @@ function FleetSessionDetails({
 	onFocusTeam,
 }: {
 	entry: MobileFleetEntry;
+	/** Who gets its reports now, when that is known. */
+	reportsTo?: string;
+	/** Who started it, when that is somebody else. */
+	startedBy?: string;
 	ancestors: readonly MobileFleetNode[];
 	host: MobileFleetHost | undefined;
 	projectName: string;
@@ -331,7 +337,8 @@ function FleetSessionDetails({
 	const pullRequests = worker ? sessionPullRequests(worker) : [];
 	const waiting = !isFleetSessionArchived(session) && session.rollupStatus === "needs_input";
 	const parentUnavailable = parentUnavailableText(node);
-	const manager = parent ? `Reports to ${parent.session.title}`
+	const managerName = reportsTo ?? parent?.session.title;
+	const manager = managerName ? `Reports to ${managerName}`
 		: parentUnavailable ? [parentUnavailable, node.parentAddress?.sessionId].filter(Boolean).join(" · ")
 			: "No recorded parent";
 	const branch = worker?.branchNaming ? undefined : worker?.branch;
@@ -391,6 +398,7 @@ function FleetSessionDetails({
 					<Text style={styles.fact}>{`${sessionRole(node)} · ${reason}`}</Text>
 					<Text style={styles.detail}>{[projectName, machineName, connectionLabel(host)].filter(Boolean).join(" · ")}</Text>
 					<Text style={styles.detail}>{manager}</Text>
+					{startedBy ? <Text style={styles.detail}>{`Spawned by ${startedBy}`}</Text> : null}
 					{worker?.goal ? <Text style={styles.detail}>{`Goal: ${worker.goal}`}</Text> : null}
 					{timeLeft ? <Text style={styles.detail}>{timeLeft}</Text> : null}
 				</View>
@@ -744,6 +752,20 @@ export function FleetTreeList({
 		[projectNames],
 	);
 	const entries = useMemo(() => indexMobileFleet(tree), [tree]);
+	const names = useMemo(() => mobileFleetNames(treeSessions, orchestrators), [orchestrators, treeSessions]);
+	const reportsTo = useCallback(
+		({ session: { hostId, reportsToId } }: MobileFleetNode) =>
+			reportsToId ? names.get(hostedRowKey(hostId, reportsToId)) : undefined,
+		[names],
+	);
+	const startedByName = ({ parentAddress, session: { hostId, reportsToId, source } }: MobileFleetNode) => {
+		const manager = reportsToId ? { machineId: hostId, sessionId: reportsToId } : parentAddress;
+		if (!source.parentSessionId || !manager) return undefined;
+		const starterKey = hostedRowKey(source.parentHostId || hostId, source.parentSessionId);
+		const starter = names.get(starterKey);
+		if (!starter || starterKey === hostedRowKey(manager.machineId, manager.sessionId)) return undefined;
+		return starter.archived ? `${starter.full} · Archived` : starter.full;
+	};
 	const team = teamKey ? entries.get(teamKey)?.node : undefined;
 	if (teamKey && !team) setTeamKey(undefined);
 	/** Every session that is not archived, or only the focused team's. */
@@ -1123,7 +1145,12 @@ export function FleetTreeList({
 			: undefined;
 		const connection = item.otherMachine ? connectionLabel(hostsById.get(item.node.machineId)) : undefined;
 		const parentUnavailable = parentUnavailableText(item.node);
-		const detail = [role, visual.label, onMachine, connection, parentUnavailable].filter(Boolean).join(" · ");
+		// A closed session's workers report to somebody else.
+		const reportsGoTo = isFleetSessionArchived(item.node.session)
+			? item.node.children.map(reportsTo).find(Boolean)
+			: undefined;
+		const reportsLine = reportsGoTo ? `Reports go to ${reportsGoTo.title}` : undefined;
+		const detail = [role, visual.label, onMachine, connection, parentUnavailable, reportsLine].filter(Boolean).join(" · ");
 		const descendants = rollupText(item.node.children, visible.leadIns);
 		const source = item.node.session.source;
 		if (isWorkerSession(source)) {
@@ -1133,6 +1160,7 @@ export function FleetTreeList({
 				onMachine,
 				connection,
 				parentUnavailable,
+				reportsLine,
 			].filter(Boolean).join(" · ");
 			return (
 				<WorkerListRow
@@ -1174,6 +1202,7 @@ export function FleetTreeList({
 					onMachine,
 					connection,
 					parentUnavailable,
+					reportsLine,
 					descendants,
 				].filter(Boolean).join(", ")}
 				accessibilityRole="button"
@@ -1214,7 +1243,7 @@ export function FleetTreeList({
 		);
 	}, [activeSwipeId, archive.error, archive.loadMore, archive.loading, archive.retry, archiveCount, archiveShown,
 		closeExclusiveSwipe, collapsed, confirmDeleteSession, currentHostId, hostsById, inspect, machineOffline, nowBucket,
-		openExclusiveSwipe, projectNames, renameTreeWorker, renamingWorkerId, restoreArchived, restoreErrors, restoringKey, router,
+		openExclusiveSwipe, projectNames, renameTreeWorker, renamingWorkerId, reportsTo, restoreArchived, restoreErrors, restoringKey, router,
 		runWorkerRecovery, searching, styles, theme, toggle, updateWorkerPin, visible.leadIns]);
 
 	const total = countAll(stateCounts);
@@ -1329,6 +1358,8 @@ export function FleetTreeList({
 			{selected ? (
 				<FleetSessionDetails
 					entry={selected}
+					reportsTo={reportsTo(selected.node)?.full}
+					startedBy={startedByName(selected.node)}
 					ancestors={ancestors}
 					host={hostsById.get(selected.node.machineId)}
 					projectName={projectNameFor(selected.node.machineId, selected.node.projectId)}
