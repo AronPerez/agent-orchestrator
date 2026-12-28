@@ -2,7 +2,7 @@ import { FieldGroup, ListItem } from "@expo/ui";
 import { ListItem as ComposeListItem, RadioButton, RNHostView, Surface, Text as ComposeText } from "@expo/ui/jetpack-compose";
 import { alpha, fillMaxWidth, selectable } from "@expo/ui/jetpack-compose/modifiers";
 import { ProgressView, Text as SwiftUIText, VStack } from "@expo/ui/swift-ui";
-import { accessibilityAddTraits, accessibilityLabel, disabled as disabledModifier, font, foregroundStyle, refreshable, scrollContentBackground } from "@expo/ui/swift-ui/modifiers";
+import { accessibilityAddTraits, accessibilityLabel, disabled as disabledModifier, font, foregroundStyle, listRowBackground, listRowInsets, listRowSeparator, listSectionSpacing, refreshable, scrollContentBackground } from "@expo/ui/swift-ui/modifiers";
 import { type ReactElement, type ReactNode } from "react";
 import { FlatList, Platform, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { AppSymbol } from "./AppSymbol";
@@ -47,6 +47,8 @@ export function pickerSections(options: readonly PickerOption[]): { title?: stri
 	return sections;
 }
 
+// The notes stand close to the rows they are about, in line with their text.
+const noteInsets = { top: 0, leading: space.xl, bottom: space.sm, trailing: space.xl };
 const footnote = (color: string) => [appFont("footnote"), foregroundStyle(color)];
 
 /**
@@ -55,7 +57,7 @@ const footnote = (color: string) => [appFont("footnote"), foregroundStyle(color)
  * radio button. Pull down on either to refresh.
  *
  * `hint`, `alerts`, `loading` and `note` stand above the rows. iOS lays the
- * sheet's bar over anything put above the Form, so there they head its first
+ * sheet's bar over anything put above the Form, so there they are its first
  * section. `footer` follows the rows and is native: SwiftUI
  * `FieldGroup.Section`s on iOS, a React Native element (holding its own Compose
  * host) on Android.
@@ -89,30 +91,29 @@ export function NativePickerList({ title, hint, alerts = [], loading, search, no
 	useAnnounceAlerts(ios ? alerts.map((alert) => alert.text) : []);
 	const alertColor = { warning: t.amber, error: t.red };
 	if (ios) {
-		const heading = hint || alerts.length || loading || note ? (sectionTitle?: string) => (
-			<FieldGroup.SectionHeader>
-				<VStack alignment="leading" spacing={space.sm}>
+		// Rows, not a section header: before iOS 26 a Form sets its headers in capitals.
+		const notes = hint || alerts.length || loading || note ? (
+			<FieldGroup.Section modifiers={[listSectionSpacing(0)]}>
+				<VStack alignment="leading" spacing={space.sm} modifiers={[listRowBackground("transparent"), listRowInsets(noteInsets), listRowSeparator("hidden")]}>
 					{hint ? <SwiftUIText modifiers={footnote(t.textSecondary)}>{hint}</SwiftUIText> : null}
 					{alerts.map((alert, index) => <SwiftUIText key={index} modifiers={footnote(alertColor[alert.tone])}>{alert.text}</SwiftUIText>)}
 					{loading ? <ProgressView modifiers={[accessibilityLabel(loading)]} /> : null}
 					{note ? <SwiftUIText modifiers={footnote(t.textTertiary)}>{note}</SwiftUIText> : null}
-					{sectionTitle ? <SwiftUIText modifiers={[accessibilityAddTraits(["isHeader"])]}>{sectionTitle}</SwiftUIText> : null}
 				</VStack>
-			</FieldGroup.SectionHeader>
-		) : undefined;
+			</FieldGroup.Section>
+		) : null;
 		return (
 			<View style={styles.screen}>
 				{search}
 				<ScreenHost style={styles.form} colorScheme={scheme}>
 					<FieldGroup modifiers={[scrollContentBackground("hidden"), refreshable(onRefresh), keyboardClearance()]}>
+						{notes}
 						{options.length === 0 ? (
 							<FieldGroup.Section>
-								{heading?.()}
 								{empty ? <SwiftUIText modifiers={[secondaryForeground]}>{empty}</SwiftUIText> : null}
 							</FieldGroup.Section>
 						) : pickerSections(options).map((section, index) => (
 							<FieldGroup.Section key={`${index}:${section.title ?? ""}`} title={section.title}>
-								{index === 0 ? heading?.(section.title) : null}
 								{section.options.map((option) => <OptionRow key={option.id} option={option} selected={option.id === selected} onSelect={onSelect} />)}
 							</FieldGroup.Section>
 						))}

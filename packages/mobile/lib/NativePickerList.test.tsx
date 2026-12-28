@@ -42,6 +42,10 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => ({
 	disabled: (value: boolean) => ({ disabled: value }),
 	font: (params: object) => ({ font: params }),
 	foregroundStyle: (style: unknown) => ({ foregroundStyle: style }),
+	listRowBackground: (color: string) => ({ listRowBackground: color }),
+	listRowInsets: (insets: object) => ({ listRowInsets: insets }),
+	listRowSeparator: (visibility: string) => ({ listRowSeparator: visibility }),
+	listSectionSpacing: (spacing: number) => ({ listSectionSpacing: spacing }),
 	refreshable: (handler: () => Promise<void>) => ({ refreshable: handler }),
 	scrollContentBackground: (visible: string) => ({ scrollContentBackground: visible }),
 }));
@@ -189,9 +193,9 @@ describe("what a sheet says above its rows", () => {
 	it("says a service warning, the models left out and the wait there too", () => {
 		platform.OS = "ios";
 		open({ catalog, loading: true });
-		const [header] = byType("SectionHeader");
-		expect(header.findAllByType("SwiftUIText" as never).map((node) => node.props.children)).toEqual(["Choose how this agent runs the task.", "These are yesterday's models.", "40 more. Search to narrow them."]);
-		expect(header.findByType("ProgressView" as never).props.modifiers).toEqual([{ label: "Loading models" }]);
+		const [notes] = byType("FieldGroupSection");
+		expect(notes.findAllByType("SwiftUIText" as never).map((node) => node.props.children)).toEqual(["Choose how this agent runs the task.", "These are yesterday's models.", "40 more. Search to narrow them."]);
+		expect(notes.findByType("ProgressView" as never).props.modifiers).toEqual([{ label: "Loading models" }]);
 		expect(byType("ComposerSearchField")).toHaveLength(1);
 		expect(byType("Spinner")).toEqual([]);
 	});
@@ -211,9 +215,11 @@ describe("what a sheet says above its rows", () => {
 		platform.OS = "ios";
 		const alerts = [{ text: "The commits could not be read.", tone: "warning" as const }];
 		render({ alerts, options: [{ id: "all", title: "All changes", section: "Working tree" }, { id: "c1", title: "Fix", section: "Commits" }] });
-		const [first, second] = byType("FieldGroupSection");
-		expect(first.findByType("SectionHeader" as never).findAllByType("SwiftUIText" as never).map((node) => node.props.children)).toEqual(["The commits could not be read.", "Working tree"]);
-		expect(second.props.title).toBe("Commits");
+		const [notes, ...groups] = byType("FieldGroupSection");
+		expect(notes.findAllByType("SwiftUIText" as never).map((node) => node.props.children)).toEqual(["The commits could not be read."]);
+		expect(groups.map((group) => group.props.title)).toEqual(["Working tree", "Commits"]);
+		// Before iOS 26 a Form sets a section's header in capitals, an error's paths and commands too.
+		expect(byType("SectionHeader")).toEqual([]);
 		act(() => renderer!.unmount());
 		render({ alerts, options: [] });
 		expect(words("SwiftUIText")).toEqual(["The commits could not be read."]);
