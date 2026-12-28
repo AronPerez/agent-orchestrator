@@ -1309,6 +1309,12 @@ html:not([data-window-translucent="true"]) .sidebar-v2-projects [data-active-pro
 		padding-left: max(0px, calc(var(--ao-titlebar-content-left) - 2 * (var(--size-control-md) + var(--space-1))));
 	}
 
+	/* The drag strip ends where the row now starts. It comes after the row in
+	 * the page, so over a tab it would win and a press would move the window. */
+	.app-shell-root[data-session-page] [data-slot="titlebar-drag-region"] {
+		width: calc(var(--size-titlebar-content-offset) - 2 * (var(--size-control-md) + var(--space-1)));
+	}
+
 	.app-shell-root[data-session-page] .session-topbar-titlebar-clearance-linux {
 		padding-left: calc(var(--size-titlebar-content-offset-linux) - var(--size-center-panel-inline-inset) - 2 * (var(--size-control-md) + var(--space-1)));
 	}
@@ -3747,9 +3753,14 @@ html[data-inspector-fills] .panel-topbar-controls > :not(.contents) {
 	display: none;
 }
 
-/* The Mac drag strip would take the clicks of the tabs under it. */
+/* In a browser the Mac drag strip would take the clicks of the tabs under it.
+ * The desktop app's drag areas ignore pointer-events: there the strip ends at
+ * the window buttons, where the tabs begin. */
 html[data-inspector-fills] [data-slot="titlebar-drag-region"] {
 	pointer-events: none;
+}
+html[data-inspector-fills="window-buttons"] .app-shell-root:not(.native-fullscreen) [data-slot="titlebar-drag-region"] {
+	width: var(--size-titlebar-cluster-left);
 }
 
 /* A windowed Mac still draws its window buttons over that row's start. */
