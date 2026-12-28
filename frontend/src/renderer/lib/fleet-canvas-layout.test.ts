@@ -12,6 +12,8 @@ import {
 	type FleetCanvasBox,
 	type FleetCanvasItem,
 	type FleetCanvasLayout,
+	type FleetCanvasOptions,
+	type FleetHeldStacks,
 } from "./fleet-canvas-layout";
 import { moveCard, readPositions, writePositions, type Point, type Positions } from "./fleet-positions";
 
@@ -147,6 +149,69 @@ describe("layoutFleetCanvas", () => {
 		expect(keys(layout)).toEqual(["root", "before", stackKey, "after"]);
 		expect(boxOf(layout, "before").x).toBeLessThan(boxOf(layout, stackKey).x);
 		expect(boxOf(layout, stackKey).x).toBeLessThan(boxOf(layout, "after").x);
+	});
+
+	describe("a stack that sessions leave and join", () => {
+		const stackKey = fleetStackKey("root", "working");
+		const working = { pileState: "working" };
+		/** Draws one state of the team after another, each knowing what the one before it held. */
+		const watch = () => {
+			let heldStacks: FleetHeldStacks | undefined;
+			return (team: FleetCanvasItem[], options: FleetCanvasOptions = {}) => {
+				const layout = layoutFleetCanvas([item("root"), ...team], { heldStacks, ...options });
+				heldStacks = layout.heldStacks;
+				expect(layoutFleetCanvas([item("root"), ...team], { heldStacks, ...options }).heldStacks, "settles at once").toBe(heldStacks);
+				return keys(layout).slice(1);
+			};
+		};
+		const team = (asking: string[] = [], more: FleetCanvasItem[] = []) => [
+			item("w1", "root", asking.includes("w1") ? {} : working),
+			item("apart", "root"),
+			...["w2", "w3", "w4", "w5"].map((key) => item(key, "root", asking.includes(key) ? {} : working)),
+			...more,
+		];
+
+		it("puts one that needs the person at the end, changes nothing else, and takes it back", () => {
+			const draw = watch();
+			expect(draw(team())).toEqual([stackKey, "apart"]);
+			// The first of exactly five: the stack neither moves to its second session nor breaks up.
+			expect(draw(team(["w1"]))).toEqual([stackKey, "apart", "w1"]);
+			expect(draw(team())).toEqual([stackKey, "apart"]);
+		});
+
+		it("keeps those that left in the order they left, before what starts later", () => {
+			const draw = watch();
+			draw(team());
+			expect(draw(team(["w4"]))).toEqual([stackKey, "apart", "w4"]);
+			expect(draw(team(["w4", "w2"]))).toEqual([stackKey, "apart", "w4", "w2"]);
+			const later = [item("later", "root")];
+			expect(draw(team(["w4", "w2"], later))).toEqual([stackKey, "apart", "w4", "w2", "later"]);
+			expect(draw(team(["w2"], later))).toEqual([stackKey, "apart", "w2", "later"]);
+			expect(draw(team(["w4", "w2"], later))).toEqual([stackKey, "apart", "w2", "later", "w4"]);
+		});
+
+		it("breaks up in place when sessions end and fewer than five are left", () => {
+			const draw = watch();
+			draw(team());
+			expect(draw(team().slice(1))).toEqual(["w2", "w3", "w4", "w5", "apart"]);
+		});
+
+		it("holds its place when a waiting session before it is answered and joins it", () => {
+			const draw = watch();
+			const five = children("root", "w", 5, working);
+			expect(draw([item("asked", "root"), ...five, item("apart", "root")])).toEqual(["asked", stackKey, "apart"]);
+			expect(draw([item("asked", "root", working), ...five, item("apart", "root")])).toEqual([stackKey, "apart"]);
+		});
+
+		it("holds nothing for a machine that has not answered, nor while stacks are off", () => {
+			const draw = watch();
+			const saved = team().map((session) => ({ ...session, unread: true }));
+			draw(saved);
+			expect(draw(team(["w1"]))).toEqual(["w1", "apart", "w2", "w3", "w4", "w5"]);
+			draw(team());
+			expect(draw(team(["w1"]), { pile: false })).toEqual(["w1", "apart", "w2", "w3", "w4", "w5"]);
+			expect(draw(team(["w1"]))).toEqual([stackKey, "apart", "w1"]);
+		});
 	});
 
 	it("opens a stack into a tray under its row, with its sessions in rows of four", () => {
@@ -293,7 +358,7 @@ describe("layoutFleetCanvas", () => {
 	});
 
 	it("returns an empty drawing for no sessions", () => {
-		expect(layoutFleetCanvas([])).toEqual({ boxes: [], connectors: [], trays: [], width: 0, height: 0 });
+		expect(layoutFleetCanvas([])).toEqual({ boxes: [], connectors: [], trays: [], heldStacks: new Map(), width: 0, height: 0 });
 	});
 
 	it("rightward tree keeps card dimensions and trays clear", () => {

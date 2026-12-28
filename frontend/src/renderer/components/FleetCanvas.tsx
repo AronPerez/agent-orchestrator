@@ -3,7 +3,7 @@ import { zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3-zoom";
 import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Maximize2, Minus, Plus } from "@/components/app-icons";
-import { fleetCanvasFootprints, layoutFleetCanvas, moveFleetCanvasBox, type FleetCanvasBox, type FleetCanvasConnector, type FleetCanvasDirection, type FleetCanvasHeading } from "../lib/fleet-canvas-layout";
+import { fleetCanvasFootprints, layoutFleetCanvas, moveFleetCanvasBox, type FleetCanvasBox, type FleetCanvasConnector, type FleetCanvasDirection, type FleetCanvasHeading, type FleetHeldStacks } from "../lib/fleet-canvas-layout";
 import { moveCard, type Point, type Positions } from "../lib/fleet-positions";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
@@ -27,6 +27,8 @@ export type FleetCanvasCard = {
 	counts?: ReactNode;
 	countLines?: number;
 	pileState?: string;
+	/** Its machine has not answered yet, so its place is not held. */
+	unread?: boolean;
 };
 
 export type FleetCanvasHandle = {
@@ -121,6 +123,7 @@ export function FleetCanvas({
 }) {
 	const { t } = useTranslation();
 	const [openStacks, setOpenStacks] = useState<ReadonlySet<string>>(new Set());
+	const [heldStacks, setHeldStacks] = useState<FleetHeldStacks>(new Map());
 	const [stacksOn, setStacksOn] = useState(true);
 	const [transform, setTransform] = useState({ x: 0, y: 0, k: 1 });
 	const [size, setSize] = useState({ width: 0, height: 0 });
@@ -156,12 +159,14 @@ export function FleetCanvas({
 				key: card.key,
 				parentKey: card.parentKey,
 				pileState: card.pileState,
+				unread: card.unread,
 				below: card.counts ? COUNTS_GAP + (card.countLines ?? 1) * COUNT_LINE_HEIGHT : 0,
 			})),
-			{ pile: piles, openStacks, direction, positions },
+			{ pile: piles, openStacks, heldStacks, direction, positions },
 		),
-		[cards, piles, openStacks, direction, positions],
+		[cards, piles, openStacks, heldStacks, direction, positions],
 	);
+	if (layout.heldStacks !== heldStacks) setHeldStacks(layout.heldStacks);
 	const boxesByKey = useMemo(() => new Map(layout.boxes.map((box) => [box.key, box])), [layout]);
 	if (carried && !boxesByKey.has(carried.key)) setCarried(undefined);
 	const drawn = useMemo(() => carried && boxesByKey.has(carried.key) ? moveFleetCanvasBox(layout, carried.key, carried.to) : layout, [boxesByKey, carried, layout]);
