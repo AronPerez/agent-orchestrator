@@ -1842,6 +1842,18 @@ describe("FleetOverview", () => {
 					expect(wholeCards()).toHaveLength(before);
 				});
 
+				it.each(["Beta worker 0", "Beta worker 2", "Gamma worker 0", "Gamma worker 1"])("leaves a map alone that was not cut on the left: %s", async (name) => {
+					openProject([8, 4, 2, 1, 3], 1);
+					// Low enough that a card in the last row moves the map up a little.
+					room.height = 664;
+					measure();
+					const before = drawing();
+					await pick(name);
+					expect(drawing()).toEqual(before);
+					await closeDetails();
+					expect(drawing()).toEqual(before);
+				});
+
 				it("fills the width when the drawing needs more", async () => {
 					openProject([8, 4, 2, 1, 3], 1);
 					fold(card("Gamma team"));
