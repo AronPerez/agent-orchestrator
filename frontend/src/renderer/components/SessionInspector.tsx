@@ -1185,6 +1185,8 @@ export const SessionInspector = memo(function SessionInspector({
 		scrollToEnd: scrollModularTabsToEnd,
 	} = useTabScrollEdges([totalModularTabs, isInspectorVisible]);
 	const previousModularTabCountRef = useRef(totalModularTabs);
+	// Also as the panel opens: a closed strip has no layout, so it could not
+	// scroll to a tab that was added or selected meanwhile.
 	useEffect(() => {
 		if (totalModularTabs > previousModularTabCountRef.current && view !== "sideChat") {
 			scrollModularTabsToEnd();
@@ -1194,7 +1196,7 @@ export const SessionInspector = memo(function SessionInspector({
 				?.scrollIntoView({ block: "nearest", inline: "nearest" });
 		}
 		previousModularTabCountRef.current = totalModularTabs;
-	}, [modularTabScrollRef, scrollModularTabsToEnd, totalModularTabs, selectedTab, view]);
+	}, [isInspectorVisible, modularTabScrollRef, scrollModularTabsToEnd, totalModularTabs, selectedTab, view]);
 	const isMac = isMacPlatform();
 	// The person's own binding when they changed it, as the shortcut runs.
 	const keybindingOverrides = useKeybindingsStore((state) => state.overrides);
