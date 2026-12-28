@@ -1338,6 +1338,8 @@ async function openTeams(page: Page, testInfo: TestInfo) {
 	const card = (title: string) => tree.locator(`[role="treeitem"][title="${title}"]`);
 	const panel = page.getByRole("complementary", { name: "Session details" });
 	const picture = async (name: string) => {
+		// At the window's edge, so that no card is drawn as pointed at.
+		await page.mouse.move(2, 798);
 		for (const colorScheme of ["light", "dark"] as const) {
 			await page.emulateMedia({ reducedMotion: "reduce", colorScheme });
 			await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
