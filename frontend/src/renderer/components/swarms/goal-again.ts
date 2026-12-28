@@ -11,6 +11,18 @@ export type GoalAgain = { text: string; files: GoalFile[]; missing: string[] };
 /** The name the file was attached under, where this app knows it; else the staged one. */
 export const goalFileName = (path: string) => readAttachmentNames()[path] ?? attachmentName(path);
 
+/**
+ * The service saves a file under the type it is attached with. For a file it has
+ * no type for it answers with a guess, which would save the copy as .txt or .bin,
+ * so the type then names the old extension.
+ */
+function goalFileType(path: string, served: string) {
+	const type = served.split(";")[0];
+	const extension = /\.([^./]+)$/.exec(path)?.[1];
+	const guessed = type === "text/plain" || type === "application/octet-stream";
+	return guessed && extension && extension !== "txt" ? `${type.split("/")[0]}/${extension}` : type;
+}
+
 /** Undefined when the chat is gone, the file is gone, or the service cannot be reached. */
 async function readGoalFile(origin: string, sessionId: string, path: string): Promise<File | undefined> {
 	if (!sessionId) return undefined;
@@ -19,7 +31,7 @@ async function readGoalFile(origin: string, sessionId: string, path: string): Pr
 		const response = await fetch(`${attachmentURL(origin, sessionId, path)}?raw=true`);
 		if (!response.ok) return undefined;
 		const blob = await response.blob();
-		return new File([blob], goalFileName(path), { type: blob.type });
+		return new File([blob], goalFileName(path), { type: goalFileType(path, blob.type) });
 	} catch {
 		return undefined;
 	}

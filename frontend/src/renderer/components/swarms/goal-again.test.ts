@@ -50,6 +50,22 @@ describe("readGoalAgain", () => {
 		window.localStorage.clear();
 	});
 
+	// The service saves a file under the type it is attached with.
+	it.each([
+		["markdown", "text/plain; charset=utf-8", "text/markdown"],
+		["md", "text/plain; charset=utf-8", "text/md"],
+		["yaml", "text/plain; charset=utf-8", "text/yaml"],
+		["x-sqlite3", "application/octet-stream", "application/x-sqlite3"],
+		["txt", "text/plain; charset=utf-8", "text/plain"],
+		["csv", "text/csv; charset=utf-8", "text/csv"],
+		["png", "image/png", "image/png"],
+	])("keeps a .%s file's extension on its copy", async (ext, served, expected) => {
+		vi.stubGlobal("fetch", vi.fn(async () => new Response("x", { headers: { "Content-Type": served } })));
+		const again = await readGoalAgain(record("Read it.", [`.ao/attachments/attachment-c3.${ext}`]), "");
+
+		expect(again.files.map(({ file }) => file.type)).toEqual([expected]);
+	});
+
 	it("lists a file it cannot read and keeps the rest", async () => {
 		serve({ "lead-1": { [LOG]: "failed once" } });
 		const again = await readGoalAgain(record("Fix the filter.", [PICTURE, LOG]), "");
