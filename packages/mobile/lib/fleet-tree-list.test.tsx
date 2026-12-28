@@ -65,7 +65,7 @@ vi.mock("./api", () => ({
 		}
 	},
 }));
-vi.mock("react-native-safe-area-context", () => ({ SafeAreaListener: "SafeAreaListener" }));
+vi.mock("react-native-safe-area-context", () => ({ SafeAreaListener: "SafeAreaListener", SafeAreaView: "SafeAreaView" }));
 vi.mock("@react-native-async-storage/async-storage", () => ({
 	default: { getItem: fixtures.getItem, setItem: fixtures.setItem },
 }));
@@ -1181,6 +1181,47 @@ describe("FleetTreeList", () => {
 		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
 	});
 
+	it("takes the second tap of a double tap on Focus team, so that it opens nothing in the list", () => {
+		vi.useFakeTimers();
+		const view = renderTeams();
+		const covers = () => view.root.findAll((node) => (node.type as unknown) === "View" && node.props.testID === "fleet-tap-cover");
+		inspectRow(view, "Release");
+		press(view, "Back to results");
+		expect(covers()).toHaveLength(0);
+
+		inspectRow(view, "Release");
+		act(() => button(view, "Focus team")!.props.onPress());
+		expect(covers()).toHaveLength(1);
+		expect(covers()[0]!.props.onStartShouldSetResponder()).toBe(true);
+		act(() => { vi.advanceTimersByTime(350); });
+		expect(covers()).toHaveLength(1);
+		act(() => { vi.advanceTimersByTime(150); });
+		expect(covers()).toHaveLength(0);
+	});
+
+	it.each([
+		["ios", ["top"], 0],
+		["android", [], 24],
+	])("keeps the way back, the count and the steps above what scrolls, below the bars: %s", (platform, edges, paddingTop) => {
+		fixtures.platform = platform;
+		const view = renderTeams({ overlayTopInset: 24, contentBottomInset: 83 });
+		inspectRow(view, "Release");
+		const details = view.root.findByProps({ testID: "fleet-session-details" });
+		expect(details.type).toBe("SafeAreaView");
+		expect(details.props.edges).toEqual(edges);
+		expect(Object.assign({}, ...details.props.style).paddingTop).toBe(paddingTop);
+		const page = details.findByType("ScrollView" as never);
+		expect(page.props.contentContainerStyle).toEqual({ paddingBottom: 83 });
+		for (const accessibilityLabel of ["Back to results", "Previous result", "Next result"]) {
+			expect(details.findAllByProps({ accessibilityLabel }).length).toBeGreaterThan(0);
+			expect(page.findAllByProps({ accessibilityLabel })).toHaveLength(0);
+		}
+		const count = (node: typeof page) => node.findAllByType("Text" as never).filter((text) => / of \d+$/.test(String(text.props.children)));
+		expect(count(details)).toHaveLength(1);
+		expect(count(page)).toHaveLength(0);
+		expect(page.findAllByProps({ testID: "fleet-session-path" }).length).toBeGreaterThan(0);
+	});
+
 	it("keeps the filter with a focused team, and says when nothing there needs you", () => {
 		const view = renderTeams();
 		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
@@ -1327,7 +1368,9 @@ describe("FleetTreeList", () => {
 		]) {
 			lookFor();
 			moveOn();
-			expect(vi.getTimerCount()).toBe(0);
+			const scrolled = offsets().length;
+			act(() => { vi.advanceTimersByTime(10_000); });
+			expect(offsets()).toHaveLength(scrolled);
 			if (view.root.findAllByProps({ testID: "fleet-session-details" }).length) press(view, "Back to results");
 		}
 	});
