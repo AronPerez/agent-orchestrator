@@ -10,7 +10,6 @@ import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedR
 const fixtures = vi.hoisted(() => ({
 	push: vi.fn(),
 	platform: "ios",
-	glassHeader: false,
 	scrollToOffset: vi.fn(),
 	scrollToIndex: vi.fn(),
 	focusEffects: new Set<{ focus(): void; blur(): void }>(),
@@ -93,7 +92,6 @@ vi.mock("react-native", async () => {
 		Alert: { alert: vi.fn() },
 	};
 });
-vi.mock("./stackScreenOptions", () => ({ get SYSTEM_GLASS_HEADER() { return fixtures.glassHeader; } }));
 vi.mock("./store", () => ({ useApp: () => fixtures.app }));
 vi.mock("./archive/useArchivedSessions", () => ({
 	useArchivedSessions: (_sources: unknown, options: { active: boolean; exhaustive: boolean; refreshToken: number }) => {
@@ -225,7 +223,6 @@ beforeEach(() => {
 	fixtures.push.mockClear();
 	fixtures.announce.mockClear();
 	fixtures.platform = "ios";
-	fixtures.glassHeader = false;
 	fixtures.scrollToOffset.mockClear();
 	fixtures.scrollToIndex.mockClear();
 	fixtures.back = [];
@@ -1183,7 +1180,7 @@ describe("FleetTreeList", () => {
 	});
 
 	it("shows the list from its top after focusing a team and after going back to all teams", () => {
-		const view = renderTeams({ overlayTopInset: 98 });
+		const view = renderTeams();
 		inspectRow(view, "Release");
 		press(view, "Next result");
 		fixtures.scrollToOffset.mockClear();
@@ -1192,19 +1189,6 @@ describe("FleetTreeList", () => {
 		press(view, "All teams");
 		expect(fixtures.scrollToOffset).toHaveBeenCalledTimes(2);
 		expect(fixtures.scrollToIndex).not.toHaveBeenCalled();
-	});
-
-	it("counts the clear glass bar the list rests under, for its top and for a row", () => {
-		fixtures.glassHeader = true;
-		const view = renderTeams({ overlayTopInset: 98, contentInsetAdjustmentBehavior: "automatic" });
-		expect(list(view).props.scrollToOverflowEnabled).toBe(true);
-		inspectRow(view, "Release");
-		press(view, "Next result");
-		press(view, "Back to results");
-		expect(fixtures.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ viewOffset: 98 }));
-		inspectRow(view, "Release");
-		act(() => button(view, "Focus team")!.props.onPress());
-		expect(fixtures.scrollToOffset).toHaveBeenLastCalledWith({ offset: -98, animated: false });
 	});
 
 	it("scrolls to the session stepped to on the way back, and nowhere without a step", () => {
@@ -1221,7 +1205,7 @@ describe("FleetTreeList", () => {
 			expect(fixtures.scrollToIndex).not.toHaveBeenCalled();
 			back();
 			expect(fixtures.scrollToIndex.mock.calls).toEqual([[{
-				index: rowIndex(view, stepped), animated: false, viewPosition: 1 / 3, viewOffset: 0,
+				index: rowIndex(view, stepped), animated: false, viewPosition: 1 / 3,
 			}]]);
 		}
 

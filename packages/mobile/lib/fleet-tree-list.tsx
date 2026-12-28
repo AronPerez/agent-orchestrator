@@ -74,7 +74,6 @@ import {
 import { prLifecycle, prRowStatus } from "./prView";
 import { refreshControlColors } from "./refreshControlColors";
 import { sessionTitle } from "./sessionStatus";
-import { SYSTEM_GLASS_HEADER } from "./stackScreenOptions";
 import { statusVisual, type Theme } from "./theme";
 import { useTheme, useThemedStyles } from "./ThemeProvider";
 import { Button, Dot, EmptyState } from "./ui";
@@ -815,16 +814,14 @@ export function FleetTreeList({
 		steppedKey.current = undefined;
 		setSelectedKey(key);
 	}, []);
-	// Under the clear glass bar the list rests above 0.
-	const restingTop = SYSTEM_GLASS_HEADER ? overlayTopInset : 0;
 	const showTeam = (key: string | undefined) => {
 		setTeamKey(key);
-		list.current?.scrollToOffset({ offset: restingTop ? -restingTop : 0, animated: false });
+		list.current?.scrollToOffset({ offset: 0, animated: false });
 	};
 	const scrollToRow = useCallback((key: string) => {
 		const index = rowsRef.current.findIndex((row) => row.key === key);
-		if (index >= 0) list.current?.scrollToIndex({ index, animated: false, viewPosition: 1 / 3, viewOffset: restingTop });
-	}, [list, restingTop]);
+		if (index >= 0) list.current?.scrollToIndex({ index, animated: false, viewPosition: 1 / 3 });
+	}, [list]);
 	const backToResults = useCallback(() => {
 		setSelectedKey(undefined);
 		if (steppedKey.current) scrollToRow(steppedKey.current);
@@ -1262,8 +1259,6 @@ export function FleetTreeList({
 				importantForAccessibility={inspecting ? "no-hide-descendants" : "auto"}
 				scrollsToTop={!inspecting}
 				data={rows}
-				// Lets a scroll by code reach the top iOS insets for its bars, as on the board.
-				scrollToOverflowEnabled={Platform.OS === "ios" && contentInsetAdjustmentBehavior === "automatic"}
 				// A row far down has no measured place yet: go near it, then look it up again.
 				onScrollToIndexFailed={({ index, averageItemLength }) => {
 					const { key } = rows[index]!;
