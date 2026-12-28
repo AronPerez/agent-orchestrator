@@ -1659,13 +1659,67 @@ describe("FleetTreeList", () => {
 			expect(detailLines(view)).toEqual(["Reports to Release"]);
 		});
 
-		it("says only that nothing moved when it fails, reads again, and can be tried again", async () => {
+		const NOTHING_MOVED = { text: "Could not change the manager. Nothing moved.", tone: "warning" };
+
+		it("says at once that nothing moved when it is refused, reads again, and can be tried again", async () => {
 			fixtures.changeSessionManager.mockRejectedValue(new ApiError(409, "Session Reporting already reports to this session"));
 			const view = renderTeams();
 			toggleTeam(view, "Release");
 			await inspectAsked(view, "Tax");
 			await openSheet(view).choose("Reporting", "Reporting");
-			expect(said(view)).toMatchObject({ text: "Could not change the manager. Nothing moved.", tone: "warning" });
+			expect(said(view)).toMatchObject(NOTHING_MOVED);
+			expect(fixtures.getSession).not.toHaveBeenCalled();
+			expect(detailLines(view)).toEqual(["Reports to Release"]);
+			expect(fixtures.app.refreshHost).toHaveBeenCalledExactlyOnceWith("box");
+			expect(button(view, "Change manager")!.props.disabled).toBe(false);
+		});
+
+		it.each([
+			["no answer", new Error("offline")],
+			["a broken service", new ApiError(502, "Bad Gateway")],
+			["an answer that cannot be read", new SyntaxError("Unexpected token <")],
+		])("says nothing after %s until a read shows that the session moved", async (_what, cause) => {
+			let read!: (session: DashboardSession) => void;
+			fixtures.changeSessionManager.mockRejectedValue(cause);
+			fixtures.getSession.mockImplementation(() => new Promise((resolve) => { read = resolve; }));
+			const view = renderTeams();
+			toggleTeam(view, "Release");
+			await inspectAsked(view, "Tax");
+			await openSheet(view).choose("Reporting", "Reporting");
+			expect(fixtures.getSession).toHaveBeenCalledExactlyOnceWith({ hostId: "box" }, "Tax");
+			expect(said(view)).toBeUndefined();
+			expect(button(view, "Change manager")!.props.disabled).toBe(true);
+
+			await act(async () => read(worker("Tax", { managerSessionId: "Reporting" })));
+			expect(said(view)).toMatchObject({ text: "Moved to Reporting", tone: "success" });
+			expect(detailLines(view)).toEqual(["Reports to Reporting", "Spawned by Release"]);
+			expect(fixtures.app.refreshHost).toHaveBeenCalledExactlyOnceWith("box");
+			expect(button(view, "Change manager")!.props.disabled).toBe(false);
+		});
+
+		it("knows after no answer that the session is back as it was started", async () => {
+			fixtures.changeSessionManager.mockRejectedValue(new Error("offline"));
+			fixtures.getSession.mockResolvedValue(worker("Tax", { parentSessionId: "Release" }));
+			const view = renderTeams({}, moved("Tax", "Reporting"));
+			toggleTeam(view, "Reporting");
+			await inspectAsked(view, "Tax");
+			await openSheet(view).choose(null, "Release");
+			expect(said(view)).toMatchObject({ text: "Moved to Release", tone: "success" });
+			expect(detailLines(view)).toEqual(["Reports to Release"]);
+		});
+
+		it.each([
+			["a read shows it did not", async () => worker("Tax", { parentSessionId: "Release" })],
+			["the read fails too", async () => { throw new Error("offline"); }],
+		])("says that nothing moved after no answer when %s", async (_what, read) => {
+			fixtures.changeSessionManager.mockRejectedValue(new Error("offline"));
+			fixtures.getSession.mockImplementation(read);
+			const view = renderTeams();
+			toggleTeam(view, "Release");
+			await inspectAsked(view, "Tax");
+			await openSheet(view).choose("Reporting", "Reporting");
+			expect(fixtures.getSession).toHaveBeenCalledExactlyOnceWith({ hostId: "box" }, "Tax");
+			expect(said(view)).toMatchObject(NOTHING_MOVED);
 			expect(detailLines(view)).toEqual(["Reports to Release"]);
 			expect(fixtures.app.refreshHost).toHaveBeenCalledExactlyOnceWith("box");
 			expect(button(view, "Change manager")!.props.disabled).toBe(false);
