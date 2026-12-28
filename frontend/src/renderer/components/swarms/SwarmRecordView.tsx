@@ -31,13 +31,13 @@ export function SwarmRecordView({ swarmId, hostId }: { swarmId: string; hostId?:
 	const record = useSwarmRecord(swarmId, hostId);
 
 	// Opened from a row, Back returns to where that row is, as it was left.
-	const { openedKey, openedFrom, openedSearch } = useSwarmListStore.getState();
-	const opened = openedKey === swarmEntryKey(swarmId, hostId);
-	const from = opened ? openedFrom : "list";
+	const opened = router.history.location.state.swarmOpened;
+	const from = opened?.from ?? "list";
 	const origin = t(from === "home" ? "swarms.home" : from === "search" ? "shell.search" : "swarms.title");
 	const back = () => {
 		if (!opened || !router.history.canGoBack()) return void navigate({ to: "/swarms" });
-		useSwarmListStore.setState({ returning: true, paletteQuery: from === "search" ? openedSearch : undefined });
+		// The list and Home give the keyboard to this swarm's row, whichever was opened last.
+		useSwarmListStore.setState({ returning: true, openedKey: swarmEntryKey(swarmId, hostId), openedFrom: from, scrollTop: opened.scrollTop, paletteQuery: from === "search" ? opened.search : undefined });
 		router.history.back();
 		// Search is not a page: it opens again over the one it was used on.
 		if (from === "search") useUiStore.getState().setCommandPaletteOpen(true);

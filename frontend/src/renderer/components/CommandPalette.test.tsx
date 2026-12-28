@@ -244,6 +244,7 @@ vi.mock("./CreateProjectFlow", () => ({
 }));
 
 import { CommandPalette } from "./CommandPalette";
+import { QuitConfirmDialog } from "./QuitConfirmDialog";
 import { onDedicatedShortcut } from "../hooks/useAppShortcut";
 import { appShortcutBus } from "../test/app-shortcut-bus";
 
@@ -2417,7 +2418,7 @@ describe("CommandPalette swarms", () => {
 		expect(row).toHaveTextContent("Audit the sizes.");
 		expect(row).toHaveTextContent("Finished");
 		fireEvent.click(row);
-		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: {} }));
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: {}, state: expect.anything() }));
 		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
 		expect(useSwarmListStore.getState()).toMatchObject({ openedFrom: "search", openedSearch: "holiday" });
 	});
@@ -2432,7 +2433,43 @@ describe("CommandPalette swarms", () => {
 
 		// With words typed, the swarm they found is the one Enter opens.
 		fireEvent.keyDown(paletteInput()!, { key: "Enter" });
-		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "a" }, search: {} }));
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "a" }, search: {}, state: expect.anything() }));
+	});
+
+	it("gives the message box the caret when a reopened Search closes", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		const box = document.body.appendChild(document.createElement("div"));
+		box.setAttribute("aria-label", "Message the agent");
+		box.tabIndex = 0;
+		useSwarmListStore.setState({ paletteQuery: "holiday" });
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+
+		pressEscape();
+
+		await waitFor(() => expect(box).toHaveFocus());
+		box.remove();
+	});
+
+	it("lets a dialog opened over a reopened Search keep focus", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		useSwarmListStore.setState({ paletteQuery: "holiday" });
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		const input = paletteInput()!;
+		// The dialog holds focus too. Were Search to keep taking it back, the two
+		// would never stop; this ends the chase so that the test can report it.
+		let taken = 0;
+		const focus = input.focus.bind(input);
+		vi.spyOn(input, "focus").mockImplementation(() => {
+			if (++taken < 20) focus();
+		});
+
+		render(<QuitConfirmDialog open onResolve={vi.fn()} />);
+
+		await waitFor(() => expect(screen.getByRole("button", { name: "Quit" })).toHaveFocus());
+		expect(taken).toBeLessThan(20);
+		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
 	});
 
 	it("does not give focus back once it is gone", async () => {

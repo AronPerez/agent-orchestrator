@@ -2116,11 +2116,12 @@ export const ChatComposer = memo(function ChatComposer({
 	// Taking the caret on its own (the session opening, the composer turning
 	// enabled, the window coming back) leaves it in the aside pane's reply box:
 	// opening a mention or an aside reply focuses that box. It also stays on a
-	// swarm's row, which a way back from that swarm's page gave it to. A person
-	// clicking back into the conversation still moves it (the focus handle).
+	// swarm's row or in Search, either of which a way back from that swarm's page
+	// gave it to. A person clicking back into the conversation still moves it
+	// (the focus handle).
 	const takesFocus = useContext(ComposerTakesFocusContext);
 	const autoFocusEditor = useCallback(() => {
-		if (!takesFocus || asideReplyBoxHasFocus() || document.activeElement?.closest("[data-swarm]")) return;
+		if (!takesFocus || asideReplyBoxHasFocus() || document.activeElement?.closest("[data-swarm], [data-slot='command-dialog-content']")) return;
 		focusEditor();
 	}, [focusEditor, takesFocus]);
 

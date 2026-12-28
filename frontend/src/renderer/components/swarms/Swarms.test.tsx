@@ -25,7 +25,8 @@ const app = vi.hoisted(() => ({
 
 vi.mock("@tanstack/react-router", () => ({
 	useNavigate: () => app.navigate,
-	useRouter: () => ({ history: { canGoBack: () => true, back: app.back } }),
+	// The entry in view is the one navigate pushed last.
+	useRouter: () => ({ history: { canGoBack: () => true, back: app.back, location: { state: app.navigate.mock.lastCall?.[0].state ?? {} } } }),
 }));
 vi.mock("../../hooks/useDecisionInbox", () => ({ useDecisionBoard: () => ({ isError: false, data: { calls: app.calls, servingHostId: "h_here" } }) }));
 vi.mock("../../hooks/useHostConnection", () => ({ useConnectedHosts: () => app.connected }));
@@ -62,6 +63,7 @@ import { useSwarmStore } from "../swarm/swarm-request";
 import { HomeSwarms } from "./HomeSwarms";
 import { resetSwarmList, useSwarmListStore } from "./swarm-list-store";
 import { SwarmRecordView } from "./SwarmRecordView";
+import { openSwarmRecord } from "./SwarmRows";
 import { SwarmsView } from "./SwarmsView";
 
 const NOW = new Date(2026, 11, 24, 15, 0);
@@ -211,7 +213,7 @@ describe("See all swarms", () => {
 		expect(screen.queryByText("Old goal")).not.toBeInTheDocument();
 
 		await userEvent.click(row("Near goal"));
-		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: { host: "h_near" } });
+		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: { host: "h_near" }, state: expect.anything() });
 		view.unmount();
 	});
 
@@ -272,7 +274,7 @@ describe("See all swarms", () => {
 		await userEvent.keyboard("{Home}");
 		expect(row("First goal")).toHaveFocus();
 		await userEvent.keyboard("{End}{Enter}");
-		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: {} });
+		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: {}, state: expect.anything() });
 
 		view.unmount();
 		draw(<SwarmsView />);
@@ -496,13 +498,27 @@ describe("a swarm's page", () => {
 	});
 
 	it("goes back to Search, with its words, from a page Search opened", async () => {
-		useSwarmListStore.setState({ openedKey: "sw1", openedFrom: "search", openedSearch: "wishlist" });
+		useSwarmListStore.setState({ openedSearch: "wishlist" });
+		openSwarmRecord(app.navigate, { swarm: swarm(), offline: false }, "search");
 		await page(swarm());
 		await userEvent.click(screen.getByRole("button", { name: "Search" }));
 		expect(app.back).toHaveBeenCalledTimes(1);
 		expect(useUiStore.getState().isCommandPaletteOpen).toBe(true);
 		expect(useSwarmListStore.getState().paletteQuery).toBe("wishlist");
 		useUiStore.getState().setCommandPaletteOpen(false);
+	});
+
+	it("keeps its own way back after Search opened another swarm from it", async () => {
+		openSwarmRecord(app.navigate, { swarm: swarm(), offline: false }, "home");
+		const first = app.navigate.mock.lastCall![0];
+		openSwarmRecord(app.navigate, { swarm: swarm({ id: "sw2" }), offline: false }, "search");
+		// Going back from the second swarm puts the first one's entry in view again.
+		app.navigate(first);
+
+		await page(swarm());
+		await userEvent.click(screen.getByRole("button", { name: "Home" }));
+		expect(app.back).toHaveBeenCalledTimes(1);
+		expect(useSwarmListStore.getState()).toMatchObject({ openedKey: "sw1", openedFrom: "home", returning: true, paletteQuery: undefined });
 	});
 
 	it("says when there is no such record", async () => {
@@ -561,7 +577,7 @@ describe("swarms on Home", () => {
 		computer("local", [swarm({ id: "a", goal: "First goal", requestedAt: at(10) }), swarm({ id: "b", goal: "Second goal", requestedAt: at(20) })]);
 		const home = draw(<HomeSwarms />);
 		await userEvent.click((await screen.findByText("Second goal")).closest("button")!);
-		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: {} });
+		expect(app.navigate).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: {}, state: expect.anything() });
 		home.unmount();
 
 		const page = draw(<SwarmRecordView swarmId="b" />);

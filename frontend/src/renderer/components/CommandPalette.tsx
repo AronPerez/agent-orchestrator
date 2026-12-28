@@ -77,7 +77,8 @@ import { WorkerLabelContext } from "./WorkerLabelContext";
 import { useCopyToClipboard, useSessionMenuEntries } from "./SessionContextMenuItems";
 import type { MenuEntry } from "./menu-model";
 import { useSplitPanesEnabled } from "../lib/split-panes";
-import { isDialogOrMenuOpen } from "../lib/dom-selectors";
+import { isDialogOrMenuOpen, queryShown } from "../lib/dom-selectors";
+import { COMPOSER_SELECTOR } from "../hooks/useRestoreFocusOnClose";
 import { LOCAL_HOST } from "../lib/hosts";
 import { isMacPlatform, isWindowsPlatform } from "../lib/platform";
 import { revealSessionSearchMatch } from "../lib/session-search-reveal";
@@ -965,9 +966,14 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		// command already moved it somewhere on purpose.
 		const returnTo = returnFocusRef.current;
 		returnFocusRef.current = null;
+		const reopened = reopenedRef.current;
 		focusReturnTimerRef.current = window.setTimeout(() => {
 			const active = document.activeElement;
-			if (returnTo instanceof HTMLElement && returnTo.isConnected && (!active || active === document.body)) returnTo.focus();
+			if (active && active !== document.body) return;
+			if (returnTo instanceof HTMLElement && returnTo.isConnected && returnTo !== document.body) returnTo.focus();
+			// A back link reopens Search and is gone with its page: the message
+			// box, which stood aside for Search, gets the caret.
+			else if (reopened) queryShown<HTMLElement>(COMPOSER_SELECTOR)?.focus();
 		}, 160);
 	}, [resetTransient, setOpen]);
 	// The import flow has its own cloud/query/dialog subtree. Mounting it beside a
@@ -1534,14 +1540,6 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 				onOpenChange={(open) => (open ? setOpen(true) : requestDismiss("close"))}
 					contentProps={{
 						onAnimationEnd: handlePaletteAnimationEnd,
-					onFocusOutside: (event) => {
-						if (!reopenedRef.current) return;
-						event.preventDefault();
-						// It gets the caret once Search closes.
-						returnFocusRef.current = event.target as Element;
-						// The dialog's own trap does not pull it back.
-						queueMicrotask(() => inputRef.current?.focus());
-					},
 					onEscapeKeyDown: (event) => {
 						event.preventDefault();
 						if (event.isComposing) return;

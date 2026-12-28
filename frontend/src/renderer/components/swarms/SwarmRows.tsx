@@ -39,10 +39,19 @@ export function useSwarmRows(list: Pick<SwarmList, "open" | "ended">) {
 	};
 }
 
+declare module "@tanstack/history" {
+	interface HistoryState {
+		/** How this visit to a swarm's page was opened, which its way back follows. */
+		swarmOpened?: { from: SwarmOrigin; search?: string; scrollTop: number };
+	}
+}
+
 /** Opens a swarm's page, noting where it was opened from for the way back. */
 export function openSwarmRecord(navigate: ReturnType<typeof useNavigate>, { swarm, hostId }: SwarmEntry, from: SwarmOrigin, scrollTop = 0) {
 	useSwarmListStore.setState({ openedKey: swarmEntryKey(swarm.id, hostId), openedFrom: from, returning: false, scrollTop });
-	void navigate({ to: "/swarms/$swarmId", params: { swarmId: swarm.id }, search: hostId ? { host: hostId } : {} });
+	// On the visit's own history entry: a swarm opened since does not change it.
+	const swarmOpened = { from, search: useSwarmListStore.getState().openedSearch, scrollTop };
+	void navigate({ to: "/swarms/$swarmId", params: { swarmId: swarm.id }, search: hostId ? { host: hostId } : {}, state: { swarmOpened } });
 }
 
 export function focusSwarmRow(container: HTMLElement, key: string) {
