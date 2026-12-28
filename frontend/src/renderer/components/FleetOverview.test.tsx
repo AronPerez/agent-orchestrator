@@ -310,6 +310,25 @@ describe("FleetOverview", () => {
 			expect(titles().slice(-3)).toEqual(["Bravo", "Alpha", "Answered"]);
 		});
 
+		it.each(["Top down", "Left to right"])("moves only the worker that leaves a stack because it needs the person, in %s", async (layout) => {
+			const crew = Array.from({ length: 5 }, (_, index) => worker(`crew-${index}`, `Crew ${index + 1}`, "working"));
+			const review = worker("review", "Review", "review_pending");
+			const fleet = (...workers: WorkspaceSession[]) => (
+				<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} />
+			);
+			const { rerender } = render(fleet(...crew, review));
+			await userEvent.click(within(await openSubmenu(/^Layout/)).getByRole("menuitemradio", { name: layout }));
+			const before = places();
+			expect(titles().slice(-2)).toEqual(["Review", "5 Working"]);
+
+			rerender(fleet({ ...crew[0]!, status: "needs_input" }, ...crew.slice(1), review));
+			expect(titles().slice(-3)).toEqual(["Review", "4 Working", "Crew 1"]);
+			expect(places()).toMatchObject({ Review: before.Review, "4 Working": before["5 Working"] });
+
+			rerender(fleet(...crew, review));
+			expect(places()).toEqual(before);
+		});
+
 		it("holds the projects too, and gives a worker that was away its place back", () => {
 			const fleet = (first: WorkspaceSession["status"], second: WorkspaceSession["status"], away = false) => (
 				<FleetOverview
