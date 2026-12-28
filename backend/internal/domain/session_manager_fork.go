@@ -46,6 +46,19 @@ func (s SessionRecord) TakesReports() bool {
 	return !s.IsTerminated && s.Activity.State != ActivityExited
 }
 
+// ReportReceiver is who gets a report filed for target, its ReportTarget, now:
+// manager, the row of target, when it takes one, else the project's
+// orchestrator. A subagent's result waits for the session that started it.
+func ReportReceiver(target SessionID, manager SessionRecord, takes, fromSubagent bool, orchestrator func() (SessionRecord, bool, error)) (SessionRecord, bool, error) {
+	switch {
+	case target != "" && takes:
+		return manager, true, nil
+	case target != "" && fromSubagent:
+		return SessionRecord{}, false, nil
+	}
+	return orchestrator()
+}
+
 // ReportDueAt is when a report filed at is due if nothing else decides it.
 func ReportDueAt(state ReportState, at time.Time) time.Time {
 	switch state {
