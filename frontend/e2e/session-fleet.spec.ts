@@ -1575,6 +1575,8 @@ test("New task for this manager starts a worker in that team, and says so when t
 	await page.keyboard.press("Shift+F10");
 	await expect(entry).toBeVisible();
 	await page.keyboard.press("ArrowDown");
+	// The menu moves the keyboard a moment after the key.
+	await expect(entry).toBeFocused();
 	await page.keyboard.press("Enter");
 	await expect(chip).toHaveAccessibleName("Manager: Checkout release. Clear manager");
 	await expect.poll(() => early).toEqual(["release"]);
