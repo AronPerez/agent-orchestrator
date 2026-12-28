@@ -40,6 +40,9 @@ func TestAGoalWaitsForAReportWhoseQueuedMessageWasStopped(t *testing.T) {
 
 	claimed, err := w.store.ClaimPendingReportBatch(ctx, domain.ReportLane{ProjectID: "repo"}, "again", w.tick())
 	w.must(err)
+	if len(claimed) != 1 || claimed[0].ID != batch.Reports[0].ID {
+		t.Fatalf("the next message claims %+v, want the stopped report %s", claimed, batch.Reports[0].ID)
+	}
 	next := reportsvc.PreparedBatch{ProjectID: "repo", Token: "again", Reports: claimed}
 	w.turn(w.boss, w.goalIn, "next", "typed-next", next.AppendToUserMessage("go on"))
 	_, err = w.store.AcknowledgeReportBatch(ctx, "repo", "again", w.tick(), "next")
