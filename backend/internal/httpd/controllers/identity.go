@@ -23,6 +23,11 @@ const CoordinationCapabilityAutomationAuthored = "automation-authored"
 // never receive the host-local session ID by itself because it can collide.
 const CoordinationCapabilityHostQualifiedParent = "host-qualified-parent"
 
+// CoordinationCapabilitySpawnManager means a start can name the session its
+// worker reports to. An older daemon ignores the field and starts the worker
+// without it.
+const CoordinationCapabilitySpawnManager = "spawn-manager"
+
 // IdentityController serves the unauthenticated host-identity probe.
 //
 // The phone races several endpoints, and a private address is not an identity:
@@ -55,6 +60,7 @@ func (c *IdentityController) coordinationCapabilities(w http.ResponseWriter, _ *
 		Capabilities: []string{
 			CoordinationCapabilityAutomationAuthored,
 			CoordinationCapabilityHostQualifiedParent,
+			CoordinationCapabilitySpawnManager,
 		},
 	})
 }

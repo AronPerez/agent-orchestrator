@@ -550,8 +550,8 @@ type PreviewSession struct {
 // facts: identity, agent harness, activity_state, is_terminated, and operational
 // metadata. The user-facing Status is derived from these facts plus PR facts.
 type SessionRecord struct {
-	// ManagerSessionID is the session a person made this one report to. Empty
-	// means nobody changed it: see Manager.
+	// ManagerSessionID is the session this one was started for or a person made
+	// it report to. Empty means the one that started it: see Manager.
 	ManagerSessionID SessionID `json:"managerSessionId,omitempty"`
 
 	// ParentHostID is the stable installation that owns ParentSessionID when the

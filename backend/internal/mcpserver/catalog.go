@@ -673,6 +673,8 @@ var catalog = []catalogTool{
 			"Pass requestId, so that a retry of this call does not start a second session. " +
 			"The project, agent and model default to this session's project and that project's settings.",
 		props: map[string]any{
+			"managerSessionId": stringProp("Session the worker reports to, instead of this one: an open worker or orchestrator of the same project. Use it when your brief names a manager."),
+
 			"prompt":           stringProp("The task, as a complete brief."),
 			"projectId":        stringProp("Project id. Defaults to this session's project."),
 			"kind":             enumProp("Defaults to worker.", "worker", "orchestrator"),
