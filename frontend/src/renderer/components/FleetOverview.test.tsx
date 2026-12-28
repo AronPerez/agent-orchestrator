@@ -348,6 +348,21 @@ describe("FleetOverview", () => {
 			expect(titles().slice(-2)).toEqual(["Review", "6 Working"]);
 		});
 
+		it("stacks new workers once they work, though they were idle while they were set up", () => {
+			const crew = (count: number, status: WorkspaceSession["status"], overrides: Partial<WorkspaceSession>) =>
+				Array.from({ length: count }, (_, index) => worker(`${status}-${index}`, `Crew ${index + 1}`, status, overrides));
+			const fleet = (...workers: WorkspaceSession[]) => (
+				<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} />
+			);
+			const idle = crew(5, "idle", { provisionState: "ready" });
+			const fresh = Array.from({ length: 5 }, (_, index) => worker(`fresh-${index}`, `Fresh ${index + 1}`, "idle", { provisionState: "provisioning" }));
+			const { rerender } = render(fleet(...idle, ...fresh));
+			expect(titles().slice(-1)).toEqual(["10 Idle"]);
+
+			rerender(fleet(...idle, ...fresh.map((each) => ({ ...each, status: "working" as const }))));
+			expect(titles().slice(-2)).toEqual(["5 Idle", "5 Working"]);
+		});
+
 		it("holds the stacks through a filter that matches nothing", async () => {
 			const crew = Array.from({ length: 5 }, (_, index) => worker(`crew-${index}`, `Crew ${index + 1}`, "working"));
 			const fleet = (...workers: WorkspaceSession[]) => (
