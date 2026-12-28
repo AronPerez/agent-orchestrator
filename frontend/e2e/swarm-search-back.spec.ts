@@ -65,9 +65,12 @@ async function openApp(page: Page, path: string, swarms = [swarm]) {
 		await route.fulfill({ json });
 	});
 	await page.route("**/api/v1/swarms**", async (route) => {
-		const { pathname } = new URL(route.request().url());
+		const { pathname, searchParams } = new URL(route.request().url());
 		const one = swarms.find(({ id }) => pathname.endsWith(`/${id}`));
-		await route.fulfill({ json: pathname === "/api/v1/swarms" ? { swarms, total: swarms.length } : { swarm: one } });
+		const state = searchParams.get("state");
+		const words = (searchParams.get("q") ?? "").toLowerCase();
+		const found = swarms.filter((each) => (!state || each.state === state) && each.goal.toLowerCase().includes(words));
+		await route.fulfill({ json: pathname === "/api/v1/swarms" ? { swarms: found, total: found.length } : { swarm: one } });
 	});
 	await page.goto(path);
 	await expect(page.getByRole("button", { name: /^Search/ }).first()).toBeVisible({ timeout: 15_000 });
@@ -194,6 +197,87 @@ test("renderer: picking the swarm already on screen in Search only closes Search
 	await main.getByRole("button", { name: "Home", exact: true }).click();
 
 	await expect(row).toBeFocused();
+});
+
+// Eight swarms match "size", two more than Search shows, and others do not.
+const sized = Array.from({ length: 8 }, (_, index) => ({ ...swarm, id: `size${index}`, clientMessageId: `ao-size-${index}`, goal: `Check size ${index} of the covers.` }));
+const others = Array.from({ length: 20 }, (_, index) => ({ ...swarm, id: `other${index}`, clientMessageId: `ao-other-${index}`, goal: `Sort shelf ${index} by author.` }));
+const allMatches = (page: Page) => page.getByRole("dialog").getByRole("option", { name: "Search all swarms" });
+
+/** The Swarms page with every match, its words in the find box and the caret there. */
+async function expectAllSizes(page: Page) {
+	await expect(page).toHaveURL((url) => url.hash === "#/swarms");
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	const main = page.getByRole("main");
+	await expect(main.locator("[data-swarm]")).toHaveCount(sized.length);
+	const find = main.getByRole("searchbox", { name: "Find a swarm" });
+	await expect(find).toHaveValue("size");
+	await expect(find).toBeFocused();
+	await expect(find).toBeInViewport();
+	// Search hands the caret back as it closes, which must not take it from here.
+	await page.waitForTimeout(600);
+	await expect(find).toBeFocused();
+}
+
+const openings = [
+	["its shortcut", (page: Page) => page.keyboard.press("ControlOrMeta+k")],
+	["its button", (page: Page) => page.getByRole("button", { name: /^Search/ }).first().click()],
+] as const;
+for (const [place, path] of [places[0], places[3]]) {
+	for (const [way, openSearch] of openings) {
+		test(`renderer: from ${place}, a Search opened by ${way} leads to every swarm its words match @P0`, async ({ page }) => {
+			await openApp(page, path, [...sized, ...others]);
+			await openSearch(page);
+			await expect(page.getByRole("dialog").getByRole("combobox")).toBeFocused();
+			await page.keyboard.type("size");
+			await expect(allMatches(page)).toBeVisible();
+			await expect(page.getByRole("dialog").getByRole("option", { name: /of the covers/ })).toHaveCount(6);
+
+			// The arrows go round, so the last swarm row is reached either way.
+			for (let press = 0; press < 12 && (await allMatches(page).getAttribute("aria-selected")) !== "true"; press++) await page.keyboard.press("ArrowDown");
+			await expect(allMatches(page)).toHaveAttribute("aria-selected", "true");
+			await page.keyboard.press("Enter");
+
+			await expectAllSizes(page);
+		});
+	}
+}
+
+test("renderer: on the Swarms page, Search's words replace the filter, words and place left there @P0", async ({ page }) => {
+	await openApp(page, "/#/swarms", [...sized, ...others]);
+	const main = page.getByRole("main");
+	await main.getByRole("button", { name: "Finished", exact: true }).click();
+	await main.getByRole("searchbox").fill("author");
+	await main.getByRole("button", { name: "Show all 20 past swarms" }).click();
+	await main.locator("[data-swarm]").last().focus();
+	await expect(main.getByRole("searchbox")).not.toBeInViewport();
+
+	await page.keyboard.press("ControlOrMeta+k");
+	await page.keyboard.type("size");
+	await allMatches(page).click();
+
+	await expectAllSizes(page);
+	await expect(main.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("renderer: from a swarm's page that Search opened, the page of all matches leaves its way back to Search @P0", async ({ page }) => {
+	await openApp(page, "/#/", [...sized, ...others]);
+	const main = page.getByRole("main");
+	await page.keyboard.press("ControlOrMeta+k");
+	await page.keyboard.type("shelf 7");
+	await page.getByRole("dialog").getByRole("option", { name: /Sort shelf 7/ }).click();
+	await expect(page.getByRole("heading", { name: "Sort shelf 7 by author." })).toBeVisible();
+	await page.keyboard.press("ControlOrMeta+k");
+	await page.keyboard.type("size");
+	await allMatches(page).click();
+	await expectAllSizes(page);
+
+	await page.goBack();
+	await expect(page.getByRole("heading", { name: "Sort shelf 7 by author." })).toBeVisible();
+	await main.getByRole("button", { name: "Search", exact: true }).click();
+
+	await expect(page).toHaveURL((url) => url.hash === "#/");
+	await expect(page.getByRole("dialog").getByRole("combobox")).toHaveValue("shelf 7");
 });
 
 // A reopened Search holds the caret against the message box only. Whatever else

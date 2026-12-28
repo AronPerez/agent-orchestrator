@@ -23,15 +23,21 @@ type SwarmListState = {
 	/** The words that found the swarm in Search, and those the palette is to open with. */
 	openedSearch?: string;
 	paletteQuery?: string;
+	/** Search sent its words here, so the find box takes the keyboard. */
+	fromSearch: boolean;
 	/** The swarm whose page is on screen. */
 	shownKey?: string;
 };
 
-const START: SwarmListState = { filter: "all", search: "", allPast: false, allWaiting: false, scrollTop: 0, openedKey: undefined, openedFrom: "list", returning: false, openedSearch: undefined, paletteQuery: undefined, shownKey: undefined };
+const START: SwarmListState = { filter: "all", search: "", allPast: false, allWaiting: false, scrollTop: 0, openedKey: undefined, openedFrom: "list", returning: false, openedSearch: undefined, paletteQuery: undefined, fromSearch: false, shownKey: undefined };
 
 export const useSwarmListStore = create<SwarmListState>(() => START);
 
 export const resetSwarmList = () => useSwarmListStore.setState(START, true);
+
+/** Sets the Swarms page to every match for Search's words, from its top, whatever an earlier visit left. */
+export const showSwarmMatches = (search: string) =>
+	useSwarmListStore.setState({ filter: "all", search, allPast: false, allWaiting: false, scrollTop: 0, openedKey: undefined, openedFrom: "list", returning: false, fromSearch: true });
 
 /** Opening the swarm already on screen would put a second history entry over its page. */
 export const isSwarmShown = (swarmId: string, hostId?: HostId) => useSwarmListStore.getState().shownKey === swarmEntryKey(swarmId, hostId);
