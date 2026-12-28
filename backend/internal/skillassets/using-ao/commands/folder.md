@@ -28,6 +28,9 @@ ao folder delete <folder>
 - Standalone sessions have folders of their own: `--project __standalone__`, the default in a
   standalone session. Only standalone sessions go in them. The sidebar shows
   them for its own computer, not for another computer's standalone sessions.
+- A worker that an orchestrator started in another project goes only in folders
+  of the orchestrator's project. The sidebar lists it under the project it runs
+  in, so it does not show inside that folder.
 - Folders are not available for Orchestrator Cloud projects.
 
 ## When to use it

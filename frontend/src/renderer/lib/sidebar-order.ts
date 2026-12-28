@@ -191,6 +191,29 @@ export function arrangeProjectSessions<T extends { key: string; session: Workspa
 }
 
 /**
+ * Row keys of the workers another project's orchestrator started. The daemon
+ * files those only in that orchestrator's project (`IsListedInProject`), though
+ * the sidebar lists them in their own.
+ */
+export function sessionsFiledElsewhere(workspaces: readonly WorkspaceSummary[]): ReadonlySet<string> {
+	const onDaemon = workspaces.filter((workspace) => workspace.kind !== CLOUD_PROJECT_KIND);
+	const projectOfOrchestrator = new Map(
+		onDaemon
+			.filter((workspace) => workspace.kind !== STANDALONE_PROJECT_KIND)
+			.flatMap(({ hostId, id, sessions }) => sessions.filter((session) => session.kind === "orchestrator").map((session) => [sessionUiKey(session.id, hostId), id] as const)),
+	);
+	return new Set(
+		onDaemon.flatMap(({ hostId, id, sessions }) =>
+			sessions
+				.filter(({ parentHostId, parentSessionId }) => {
+					const owner = parentSessionId && !parentHostId ? projectOfOrchestrator.get(sessionUiKey(parentSessionId, hostId)) : undefined;
+					return owner !== undefined && owner !== id;
+				})
+				.map((session) => sessionUiKey(session.id, hostId))),
+	);
+}
+
+/**
  * `sessionOrders` key the Sessions list publishes under while it is not grouped
  * by project: every listed session's `sessionUiKey`, in the
  * order shown. Keyboard navigation then follows that list instead.

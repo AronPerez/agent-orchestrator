@@ -95,7 +95,7 @@ import {
 } from "../lib/session-presentation";
 import { isSessionTitleNaming } from "../lib/session-branch";
 import { useCopyToClipboard } from "./SessionContextMenuItems";
-import { DropOutline, FolderHomeContext, FolderScopeContext, keepFocusWhileNamingFolder, SessionRowMenuItems } from "./SidebarProjectFolders";
+import { DropOutline, FiledElsewhereContext, FolderHomeContext, FolderScopeContext, keepFocusWhileNamingFolder, SessionRowMenuItems, useTakesFolder } from "./SidebarProjectFolders";
 import { FolderedSessionList, STANDALONE_FOLDER_SCOPE, unfiledLimit, useFolderedSessions } from "./SidebarFolderList.fork";
 import { folderScope as folderScopeOf } from "../hooks/useSessionFolders";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
@@ -120,7 +120,7 @@ import { resumeOrchestrator, spawnOrchestrator } from "../lib/spawn-orchestrator
 import { formatTimeCompact, formatTimeTerse } from "../lib/format-time";
 import { useTerminateSession } from "../hooks/useTerminateSession";
 import { useResizable } from "../hooks/useResizable";
-import { useLatestCallback, useStableArray } from "../hooks/useStable";
+import { useLatestCallback, useStableArray, useStableSet } from "../hooks/useStable";
 import { useCloudLocalAuth } from "../hooks/useCloudLocalAuth";
 import { useLocalSignInDialogStore } from "../stores/local-signin-dialog-store";
 import { useCloudSession } from "../lib/cloud-session";
@@ -188,7 +188,7 @@ import { cloudWorkspaceOrderOrigin } from "../lib/workspace-project-receipts.for
 import { useSessionImportStore } from "../stores/session-import-store";
 import { isSessionUnread, sessionReadKey, useSessionReadStore, useSessionUnread } from "../stores/session-read-store";
 import { useOrchestratorReplyState } from "../stores/orchestrator-reply-store";
-import { applyOrder, type GroupOrder, isPinnedWorker, mergeListedOrder, pinnedFirst, pruneGroupOrder, splitGroupOrder } from "../lib/sidebar-order";
+import { applyOrder, type GroupOrder, isPinnedWorker, mergeListedOrder, pinnedFirst, pruneGroupOrder, sessionsFiledElsewhere, splitGroupOrder } from "../lib/sidebar-order";
 import { isUrgentMarker, useSidebarGroup } from "../hooks/useSidebarGroup";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { AccountAvatar, CloudAccountMenuHeader, useCloudAccountUser } from "./CloudAccount";
@@ -1103,6 +1103,7 @@ export const Sidebar = memo(function Sidebar({
 			sessions: scratchpads.flatMap((workspace) => workspace.sessions),
 		};
 	}, [t, workspaces]);
+	const filedElsewhere = useStableSet(useMemo(() => sessionsFiledElsewhere([...workspaces, ...remoteWorkspaces]), [remoteWorkspaces, workspaces]));
 	const remoteHostLabels = useMemo(() => new Map(remoteHosts.map((host) => [host.hostId, host.label])), [remoteHosts]);
 	// Hidden rows keep their avatars; hidden remote rows are already in remoteWorkspaces.
 	const avatarWorkspaces = useMemo(
@@ -1342,6 +1343,7 @@ export const Sidebar = memo(function Sidebar({
 	return (
 		// Pinned sidebars start below shell chrome.
 		<SessionRowMutationsContext.Provider value={sessionRowMutations}>
+		<FiledElsewhereContext.Provider value={filedElsewhere}>
 		<SidebarRoot
 			role="complementary"
 			aria-label={t("common.sidebar")}
@@ -1790,6 +1792,7 @@ export const Sidebar = memo(function Sidebar({
 				onPointerDown={onCollapsedResizePointerDown}
 			/>
 		</SidebarRoot>
+		</FiledElsewhereContext.Provider>
 		</SessionRowMutationsContext.Provider>
 	);
 });
@@ -1957,7 +1960,7 @@ const ProjectItem = memo(function ProjectItem({
 	const { hostId, id: projectId, kind } = workspace;
 	// Another computer's standalone sessions have no folders.
 	const folderScope = useMemo(() => (isStandalone ? null : folderScopeOf({ hostId, id: projectId, kind })), [hostId, isStandalone, kind, projectId]);
-	const { foldered, takesFolders } = useFolderedSessions(folderScope, projectKey, orderedSessions, selection.activeSessionId);
+	const { foldered, shown: shownSessions, takesFolders } = useFolderedSessions(folderScope, projectKey, orderedSessions, selection.activeSessionId);
 	const projectItemRef = useRef<HTMLLIElement>(null);
 	const [rootDropOver, setRootDropOver] = useState(false);
 	// Publish the order shown here so keyboard navigation follows it.
@@ -2035,7 +2038,7 @@ const ProjectItem = memo(function ProjectItem({
 	});
 	const handleSessionKilled = useLatestCallback((killedSession: WorkspaceSession) => {
 		if (selection.activeSessionId !== killedSession.id) return;
-		const nextRoute = resolveNextNavigationAfterSessionKill(workspace, killedSession.id, foldered?.shown ?? sessions);
+		const nextRoute = resolveNextNavigationAfterSessionKill(workspace, killedSession.id, shownSessions ?? sessions);
 		if (nextRoute.target === "session") {
 			selection.goSession(workspace.id, nextRoute.sessionId);
 		} else if (workspace.id === STANDALONE_WORKSPACE_ID || isAgent) {
@@ -2993,7 +2996,7 @@ function ScratchpadSection({
 		useSidebarOrderStore.getState().setSessionOrder(scratchpadKey, sessionIds);
 		return () => useSidebarOrderStore.getState().clearSessionOrder(scratchpadKey);
 	}, [scratchpadKey, sessions]);
-	const { foldered, takesFolders } = useFolderedSessions(STANDALONE_FOLDER_SCOPE, scratchpadKey, sessions, selection.activeSessionId);
+	const { foldered, shown: shownSessions, takesFolders } = useFolderedSessions(STANDALONE_FOLDER_SCOPE, scratchpadKey, sessions, selection.activeSessionId);
 	const headerRef = useRef<HTMLDivElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
 	const [rootDropOver, setRootDropOver] = useState(false);
@@ -3037,7 +3040,7 @@ function ScratchpadSection({
 	});
 	const handleSessionKilled = useLatestCallback((killedSession: WorkspaceSession) => {
 		if (selection.activeSessionId !== killedSession.id) return;
-		const nextRoute = resolveNextNavigationAfterSessionKill(workspace, killedSession.id, foldered?.shown ?? sessions);
+		const nextRoute = resolveNextNavigationAfterSessionKill(workspace, killedSession.id, shownSessions ?? sessions);
 		// An ad hoc agent has no project board to fall back to.
 		if (nextRoute.target === "session") {
 			selection.goSession(scratchpadRouteOf(nextRoute.sessionId), nextRoute.sessionId);
@@ -3288,10 +3291,11 @@ const SortableSessionRow = memo(function SortableSessionRow(props: DragSessionRo
 	return <DragSessionRow {...props} drag={useSortable({ id: props.session.id })} />;
 }, sameDragSessionRow);
 
-/** A row of a list with folders: a drag files the session. A Cloud agent goes in no folder. */
+/** A row of a list with folders: a drag files the session. */
 const FiledSessionRow = memo(function FiledSessionRow(props: DragSessionRowProps) {
-	const { cloud, hostId, id } = props.session;
-	return <DragSessionRow {...props} drag={useDraggable({ id: sessionUiKey(id, hostId), disabled: Boolean(cloud) })} />;
+	const { hostId, id } = props.session;
+	const disabled = !useTakesFolder(props.session);
+	return <DragSessionRow {...props} drag={useDraggable({ id: sessionUiKey(id, hostId), disabled })} />;
 }, sameDragSessionRow);
 
 /** The reorderable session list shared by a project's tree and the Scratchpad

@@ -38,7 +38,7 @@ import { useUiStore } from "../stores/ui-store";
 import { aoBridge } from "../lib/bridge";
 import { useSidebarOrderStore } from "../stores/sidebar-order-store";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
-import { buildSidebarSessionOrder } from "../lib/sidebar-order";
+import { buildSidebarSessionOrder, stepSessionNav } from "../lib/sidebar-order";
 import { sessionFoldersQueryKey } from "../hooks/useSessionFolders";
 import { FOLDER_HOME_DROP_ID, PROJECT_ROOT_DROP_ID } from "./SidebarProjectFolders";
 import { useSessionImportStore } from "../stores/session-import-store";
@@ -68,6 +68,7 @@ const {
 	cloudGateState,
 	cloudSessionState,
 	dragEnds,
+	draggableRows,
 	dragOvers,
 	dragStarts,
 	downloadUpdateMock,
@@ -93,6 +94,8 @@ const {
 			signOut: vi.fn().mockResolvedValue(undefined),
 		},
 		dragEnds: new Map<string, (event: { active: { id: string }; over: { id: string } | null }) => void>(),
+		/** Whether each row of a list with folders can be dragged, by row key. */
+		draggableRows: new Map<string, boolean>(),
 		dragOvers: new Map<string, (event: DragOverTestEvent) => void>(),
 		dragStarts: new Map<string, (event: { active: { id: string } }) => void>(),
 		getMock: vi.fn(),
@@ -130,6 +133,10 @@ vi.mock("@dnd-kit/core", async (importOriginal) => {
 			return <div data-dnd-context={id}>{children}</div>;
 		},
 		DragOverlay: ({ children }: { children: React.ReactNode }) => children,
+		useDraggable: (options: Parameters<typeof actual.useDraggable>[0]) => {
+			draggableRows.set(String(options.id), options.disabled !== true);
+			return actual.useDraggable(options);
+		},
 	};
 });
 
@@ -585,6 +592,7 @@ beforeEach(() => {
 	useSidebarOrderStore.setState({ projectOrder: [], pendingCreatedProjectIds: [], pinnedProjectIds: [], hiddenProjectKeys: [], sessionOrders: {}, groupOrders: {} });
 	useSessionImportStore.setState({ importedCounts: {} });
 	dragEnds.clear();
+	draggableRows.clear();
 	dragOvers.clear();
 	dragStarts.clear();
 	document.documentElement.style.removeProperty("--ao-sidebar-w");
@@ -6763,6 +6771,51 @@ describe("Sidebar folders in quiet rows", () => {
 		fireEvent.contextMenu(folderRow(/^Open cloudy/));
 		await screen.findByRole("menuitem", { name: /^Archive/ });
 		expect(screen.queryByRole("menuitem", { name: "Move to folder" })).toBeNull();
+	});
+
+	it("offers no folder to a worker that another project's orchestrator started", async () => {
+		// The daemon files these only in the orchestrator's own project, and refuses them here.
+		const lead: WorkspaceSummary = { ...workspace, id: "lead", name: "Lead", sessions: [at("lead-orch", 1, { workspaceId: "lead", kind: "orchestrator" })] };
+		const own = at("own-orch", 1, { kind: "orchestrator" });
+		const workspaces = [
+			lead,
+			project([own, at("mine", 6, { parentSessionId: "own-orch" }), at("lent", 5, { parentSessionId: "lead-orch" }), at("far", 4, { parentSessionId: "lead-orch", parentHostId: "box" })]),
+			standalone([at("solo-lent", 5, { parentSessionId: "lead-orch" }), at("solo", 4)]),
+		];
+		renderSidebar({
+			workspaces,
+			seed: seedFolders({ "proj-1": [{ id: "bugs", name: "Bugs", sessionKeys: [] }], [STANDALONE_WORKSPACE_ID]: [{ id: "notes", name: "Notes", sessionKeys: [] }] }),
+		});
+		expect(Object.fromEntries(draggableRows)).toEqual({ mine: true, lent: false, far: true, "solo-lent": false, solo: true });
+
+		for (const [name, offered] of [["mine", true], ["lent", false], ["solo-lent", false]] as const) {
+			fireEvent.contextMenu(folderRow(`Open ${name}`));
+			await screen.findByRole("menuitem", { name: /^Archive/ });
+			expect(screen.queryAllByRole("menuitem", { name: "Move to folder" })).toHaveLength(offered ? 1 : 0);
+			fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+			await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+		}
+	});
+
+	it("steps from the open session to its neighbours after its folder is closed", async () => {
+		const user = userEvent.setup();
+		const workspaces = [project([at("first", 9), at("fix", 5), at("form", 4), at("last", 3)])];
+		mockParams.projectId = "proj-1";
+		mockParams.sessionId = "form";
+		renderSidebar({ workspaces, seed: seedFolders({ "proj-1": [{ id: "a", name: "Alpha", sessionKeys: ["first"] }, { id: "b", name: "Bugs", sessionKeys: ["fix", "form"] }] }) });
+		await user.click(folderRow("Bugs"));
+		expect(screen.queryByRole("treeitem", { name: "Open form" })).toBeNull();
+
+		const step = (direction: -1 | 1) =>
+			stepSessionNav(order(workspaces).map((sessionId) => ({ sessionId })), { sessionId: "form" }, direction)?.sessionId;
+		expect(order(workspaces)).toEqual(["first", "form", "last"]);
+		expect([step(-1), step(1)]).toEqual(["first", "last"]);
+
+		act(() => {
+			mockParams.sessionId = "last";
+			notifyRouteChange();
+		});
+		await waitFor(() => expect(order(workspaces)).toEqual(["first", "last"]));
 	});
 
 	it("opens a closed folder when one of its sessions is opened elsewhere", async () => {

@@ -23,8 +23,6 @@ export type FolderedSessions = {
 	groups: readonly { folder: ListedFolder; sessions: WorkspaceSession[] }[];
 	/** The sessions in no folder, pinned ones first. */
 	unfiled: WorkspaceSession[];
-	/** Every session on screen while the list is open, in the order shown. */
-	shown: WorkspaceSession[];
 	placement: ReadonlyMap<string, SidebarStackPlacement>;
 };
 
@@ -50,23 +48,29 @@ export function useFolderedSessions(scope: FolderScope | null, listKey: string, 
 				folders: folders ?? NO_FOLDERS,
 				groups,
 				unfiled,
-				shown: inOrder(groups.flatMap((group) => (group.folder.collapsed ? [] : group.sessions))),
 				placement,
 			},
 			all: inOrder(groups.flatMap((group) => group.sessions)),
 		};
 	}, [folders, hasFolderRows, sessions]);
 
+	// The sessions closed folders hide, but for the open one: next, previous and
+	// closing it start from its place in the list.
+	const hidden = useMemo(
+		() => new Set(foldered?.groups.flatMap((group) => (group.folder.collapsed ? ids(group.sessions) : [])).filter((id) => id !== activeSessionId)),
+		[activeSessionId, foldered],
+	);
+
 	useEffect(() => {
 		if (!foldered) return;
 		const { setSessionOrder, clearSessionOrder } = useSidebarOrderStore.getState();
 		setSessionOrder(folderOrderKey(listKey), ids(all));
-		setSessionOrder(closedFolderOrderKey(listKey), ids(foldered.groups.flatMap((group) => (group.folder.collapsed ? group.sessions : []))));
+		setSessionOrder(closedFolderOrderKey(listKey), [...hidden]);
 		return () => {
 			clearSessionOrder(folderOrderKey(listKey));
 			clearSessionOrder(closedFolderOrderKey(listKey));
 		};
-	}, [all, foldered, listKey]);
+	}, [all, foldered, hidden, listKey]);
 
 	const lastActiveId = useRef(activeSessionId);
 	const revealId = useRef<string | undefined>(undefined);
@@ -83,7 +87,7 @@ export function useFolderedSessions(scope: FolderScope | null, listKey: string, 
 		if (folder?.collapsed) useSidebarViewStore.getState().setFolderCollapsed(folder.id, false);
 	}, [activeSessionId, folders, sessions]);
 
-	return { foldered, takesFolders: folders !== undefined };
+	return { foldered, shown: foldered && all.filter((session) => !hidden.has(session.id)), takesFolders: folders !== undefined };
 }
 
 /** How many sessions outside folders to list before Show more. `sessionLimit` makes room for every pinned session; those in a folder need none. */

@@ -29,6 +29,15 @@ export function DropOutline() {
 /** The project whose folders take the session rows below; null where rows have no folders. */
 export const FolderScopeContext = createContext<FolderScope | null>(null);
 
+/** Sessions another project's folders hold, by row key: see `sessionsFiledElsewhere`. */
+export const FiledElsewhereContext = createContext<ReadonlySet<string>>(new Set());
+
+/** Whether the folders of the list a session is in can take it. Orchestrator Cloud keeps no folders. */
+export function useTakesFolder(session: WorkspaceSession): boolean {
+	const filedElsewhere = useContext(FiledElsewhereContext);
+	return !session.cloud && !filedElsewhere.has(sessionUiKey(session.id, session.hostId));
+}
+
 /** Returning focus to a closing menu's trigger would blur the new folder's name field and end the edit. */
 export function keepFocusWhileNamingFolder(event: Event) {
 	const { editingFolderId, folderDraft } = useSidebarViewStore.getState();
@@ -39,7 +48,7 @@ export function SessionRowMenuItems({ session, ...options }: { session: Workspac
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
 	const scope = useContext(FolderScopeContext);
-	const folders = useProjectFolders(session.cloud ? null : scope);
+	const folders = useProjectFolders(useTakesFolder(session) ? scope : null);
 	const setFolderDraft = useSidebarViewStore((state) => state.setFolderDraft);
 	const key = sessionUiKey(session.id, session.hostId);
 	const current = folders?.find((folder) => folder.sessionKeys.includes(key));
