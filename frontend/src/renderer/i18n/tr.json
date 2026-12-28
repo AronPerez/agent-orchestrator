@@ -7391,6 +7391,7 @@
 	"fleet.previousResult": "Önceki sonuç",
 	"fleet.nextResult": "Sonraki sonuç",
 	"fleet.resultPosition": "{{position}} / {{total}}",
+	"fleet.matchCount": "{{total}} oturum içinden {{shown}}",
 	"fleet.showInFleet": "Fleet içinde göster",
 	"fleet.showInFleetHint": "Bu oturumu haritada bul",
 	"fleet.showInFleetClears": "Bu oturumu göstermek için {{filter}} filtresini kaldır",

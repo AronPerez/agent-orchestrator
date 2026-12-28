@@ -430,7 +430,7 @@ type FleetResult = {
 type MachineLine = { machineId: string; text: string };
 
 /** By status: the same matches as the map, listed under their state with who each reports to. */
-function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick, onReach, onOpen, onEscape, onDetach, ref }: {
+function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick, onReach, onOpen, onDetach, ref }: {
 	results: readonly FleetResult[];
 	/** Changes when the person changes which sessions are listed. */
 	viewKey: string;
@@ -440,7 +440,6 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 	onPick: (key: string) => void;
 	onReach: (key: string) => void;
 	onOpen: (key: string) => void;
-	onEscape: () => boolean;
 	onDetach: (key: string, element: HTMLElement) => void;
 	ref?: Ref<FleetCanvasHandle>;
 }) {
@@ -458,8 +457,10 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 	};
 	const focusTabStop = (kept: readonly string[] = []) => {
 		const key = reached.current ? undefined : kept.find((candidate) => entryRefs.current.has(candidate));
-		if (key) focusCard(key);
-		else entryRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
+		if (key) {
+			revealCard(key);
+			focusCard(key);
+		} else entryRefs.current.get(tabStopKey ?? "")?.focus({ preventScroll: true });
 	};
 	const revealCard = (key: string) => {
 		// As on the map, the keyboard returns to the session the details panel stepped to.
@@ -476,7 +477,6 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 			case "Home": focusCard(results[0]?.key); break;
 			case "End": focusCard(results.at(-1)?.key); break;
 			case "Enter": onOpen(key); break;
-			case "Escape": handled = onEscape(); break;
 			default: handled = false;
 		}
 		if (handled) event.preventDefault();
@@ -1168,6 +1168,10 @@ export function FleetOverview({
 	});
 
 	const resultKeys: readonly string[] = fleetResultKeys(unfoldedRows.map((row) => row.node), leadIns, groupBy);
+	const matchCount = stateFilter || searchWords ? t("fleet.matchCount", { shown: resultKeys.length, total: sessionTotal }) : undefined;
+	// Read out when what narrows the map changes, not each time a session does.
+	const [announcedCount, setAnnouncedCount] = useState({ narrowedBy, text: matchCount });
+	if (announcedCount.narrowedBy !== narrowedBy) setAnnouncedCount({ narrowedBy, text: matchCount });
 	const resultIndex = selectedSession ? resultKeys.indexOf(selectedSession.key) : -1;
 	const results = groupBy === "status" ? resultKeys.map((key): FleetResult => {
 		const row = unfoldedByKey.get(key)!;
@@ -1415,14 +1419,23 @@ export function FleetOverview({
 	};
 	const pick = (key: string) => setSelectedKey((current) => current === key ? undefined : key);
 	const dismissDetails = () => {
-		if (!selectedKey) return false;
+		if (!selectedKey) return;
 		setSelectedKey(undefined);
 		// The card cannot take the keyboard while covered, and the panel leaves only with the next render.
 		mapRef.current?.removeAttribute("inert");
 		// A session the status list only has as context has no entry to return to.
 		if (groupBy === "status" && !resultKeys.includes(selectedKey)) listRef.current?.focusTabStop();
 		else drawnView()?.focusCard(selectedKey);
-		return true;
+	};
+	/** Escape undoes one thing at a time, back to the whole map. Menus, the search field and a carried card take it first. */
+	const stepBack = (event: KeyboardEvent<HTMLElement>) => {
+		if (event.key !== "Escape" || event.defaultPrevented) return;
+		if (selectedSession && !empty) dismissDetails();
+		else if (searchOpen) closeSearch();
+		else if (stateFilter) widen(() => setStateFilter(undefined));
+		else if (teamKey) widen(() => setTeamKey(undefined));
+		else return;
+		event.preventDefault();
 	};
 	/** Shift+F10 and the Menu key open the map's menu at whatever has focus. */
 	const openMenuFromKeyboard = (event: KeyboardEvent<HTMLElement>) => {
@@ -1481,7 +1494,7 @@ export function FleetOverview({
 	);
 
 	return (
-		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col">
+		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col" onKeyDown={stepBack}>
 			{missingReturnText ? <p className="px-4 py-2 text-xs text-muted-foreground" role="status">{missingReturnText}</p> : null}
 			{searchOpen || stateFilter || teamKey ? (
 				<div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
@@ -1501,6 +1514,7 @@ export function FleetOverview({
 							removeLabel={t("fleet.clearFilter", { filter: stateView(stateFilter, t).label })}
 						/>
 					) : null}
+					{matchCount ? <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{matchCount}</span> : null}
 					{searchOpen ? (
 						<div
 							className="ms-auto flex min-w-0 items-center gap-1"
@@ -1527,7 +1541,6 @@ export function FleetOverview({
 										<FleetCanvas
 											cards={cards}
 											label={t("fleet.hierarchy")}
-											onEscape={dismissDetails}
 											onOpen={openResult}
 											onPick={pick}
 											onReach={reach}
@@ -1555,7 +1568,6 @@ export function FleetOverview({
 									</div>
 									{groupBy === "status" ? (
 										<FleetStatusList
-											onEscape={dismissDetails}
 											onOpen={openResult}
 											onPick={pick}
 											onReach={reach}
@@ -1626,11 +1638,6 @@ export function FleetOverview({
 						aria-label={t("fleet.detailsPanel")}
 						// oxlint-disable-next-line shadcn/no-arbitrary-values -- translucent windows clear bg-background; no theme class supplies its solid fallback
 						className="flex w-detail-panel shrink-0 flex-col overflow-y-auto border-l border-border bg-background @max-[720px]:absolute @max-[720px]:inset-0 @max-[720px]:w-auto @max-[720px]:border-l-0 @max-[720px]:bg-[var(--solid-bg-primary,var(--color-bg-primary))]"
-						onKeyDown={(event) => {
-							if (event.key !== "Escape") return;
-							event.preventDefault();
-							dismissDetails();
-						}}
 						ref={detailsRef}
 					>
 						<div className="flex h-9 shrink-0 items-center gap-0.5 pl-4 pr-1.5">
@@ -1666,6 +1673,7 @@ export function FleetOverview({
 					</aside>
 				) : null}
 			</div>
+			<span aria-live="polite" className="sr-only">{announcedCount.text}</span>
 		</section>
 	);
 }

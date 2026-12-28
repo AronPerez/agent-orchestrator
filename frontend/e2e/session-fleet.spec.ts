@@ -299,6 +299,48 @@ for (const colorScheme of ["light", "dark"] as const) {
 	});
 }
 
+for (const grouping of ["map", "status list"] as const) {
+	test(`Escape steps from the details back to the whole fleet on the ${grouping} @T0`, async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 720 });
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		const asking = { status: "needs_input", activity: "waiting_input" as const };
+		const team = (id: string, title: string) => [
+			{ id, title, parentSessionId: "fake-proj-orchestrator" },
+			...Array.from({ length: 4 }, (_, index) => ({ id: `${id}-${index}`, title: `${title} worker ${index + 1}`, parentSessionId: id, ...(index < 2 ? asking : {}) })),
+		];
+		await installFakeAgent(page, { workers: [...team("north", "North"), ...team("south", "South")] });
+		await page.goto("/#/fleet");
+		const tree = page.getByRole("tree", { name: "Session hierarchy" });
+		const menu = page.getByRole("menu", { name: "Fleet options" });
+		const choose = async (submenu: RegExp, choice: RegExp) => {
+			await page.keyboard.press("Shift+F10");
+			await menu.getByRole("menuitem", { name: submenu }).click();
+			await page.getByRole("menuitemradio", { name: choice }).click();
+			await expect(page.getByRole("menu")).toHaveCount(0);
+		};
+		const worker = grouping === "map"
+			? tree.getByRole("treeitem", { name: /^South worker 2,/ })
+			: page.getByRole("button", { name: /^South worker 2\b/ });
+		await tree.getByRole("treeitem", { name: /^South worker 2,/ }).focus();
+		if (grouping === "status list") await choose(/^Group sessions/, /^By status/);
+		await choose(/^Focus a team/, /^South/);
+		await choose(/^Statuses/, /^Needs you/);
+		await expect(page.getByText("2 of 5 sessions").first()).toBeVisible();
+		await worker.focus();
+		await page.keyboard.press("Space");
+		const details = page.getByRole("complementary", { name: "Session details" });
+		await expect(details).toBeVisible();
+
+		for (const gone of [details, page.getByRole("button", { name: "Clear Needs you filter" }), page.getByRole("button", { name: "All teams" })]) {
+			await expect(gone).toHaveCount(1);
+			await page.keyboard.press("Escape");
+			await expect(gone).toHaveCount(0);
+			await expect(worker).toBeFocused();
+			await expect(worker).toBeInViewport({ ratio: 1 });
+		}
+	});
+}
+
 test("Fleet goals preserve list lines, including blank and Windows lines @T0", async ({ page }) => {
 	await installSessionGoals(page);
 	await page.goto("/#/projects/fake-proj");

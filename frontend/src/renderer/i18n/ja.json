@@ -7157,6 +7157,7 @@
 	"fleet.previousResult": "前の結果",
 	"fleet.nextResult": "次の結果",
 	"fleet.resultPosition": "{{position}} / {{total}}",
+	"fleet.matchCount": "{{total}}件中{{shown}}件のセッション",
 	"fleet.showInFleet": "セッション群で表示",
 	"fleet.showInFleetHint": "マップでこのセッションを見つけます",
 	"fleet.showInFleetClears": "{{filter}} を解除してこのセッションを表示します",

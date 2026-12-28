@@ -7270,6 +7270,7 @@
 	"fleet.previousResult": "Previous result",
 	"fleet.nextResult": "Next result",
 	"fleet.resultPosition": "{{position}} of {{total}}",
+	"fleet.matchCount": "{{shown}} of {{total}} sessions",
 	"fleet.showInFleet": "Show in Fleet",
 	"fleet.showInFleetHint": "Find this session on the map",
 	"fleet.showInFleetClears": "Clear {{filter}} to show this session",

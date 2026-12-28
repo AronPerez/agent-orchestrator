@@ -7371,6 +7371,7 @@
 	"fleet.previousResult": "Resultado anterior",
 	"fleet.nextResult": "Resultado siguiente",
 	"fleet.resultPosition": "{{position}} de {{total}}",
+	"fleet.matchCount": "{{shown}} de {{total}} sesiones",
 	"fleet.showInFleet": "Mostrar en Flota",
 	"fleet.showInFleetHint": "Buscar esta sesión en el mapa",
 	"fleet.showInFleetClears": "Quitar {{filter}} para mostrar esta sesión",
