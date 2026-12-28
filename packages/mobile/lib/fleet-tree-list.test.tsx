@@ -1738,7 +1738,8 @@ describe("FleetTreeList", () => {
 
 		const NOTHING_MOVED = { text: "Could not change the manager. Nothing moved.", tone: "warning" };
 
-		it("says at once that nothing moved when it is refused, reads again, and can be tried again", async () => {
+		it("says at once that nothing moved when it is refused, reads again, and can be tried again before that read is back", async () => {
+			fixtures.app.refreshHost.mockReturnValue(new Promise(() => {}));
 			fixtures.changeSessionManager.mockRejectedValue(new ApiError(409, "Session Reporting already reports to this session"));
 			const view = renderTeams();
 			toggleTeam(view, "Release");
@@ -1811,6 +1812,22 @@ describe("FleetTreeList", () => {
 			expect(button(view, "Change manager")!.props.disabled).toBe(true);
 			expect(said(view)).toBeUndefined();
 			await act(async () => answer("Reporting"));
+			expect(button(view, "Change manager")!.props.disabled).toBe(false);
+		});
+
+		it.each([
+			["has come back", (read: PromiseWithResolvers<void>) => read.resolve()],
+			["has failed", (read: PromiseWithResolvers<void>) => read.reject(new ApiError(503, "Busy"))],
+		])("can be used again after a move only once the read after it %s", async (_what, finish) => {
+			const read = Promise.withResolvers<void>();
+			fixtures.app.refreshHost.mockReturnValue(read.promise);
+			const view = renderTeams();
+			await inspectAsked(view, "Alone");
+			await openSheet(view).choose("Reporting", "Reporting");
+			// Until then the sheet would mark the old manager, from the old list.
+			expect(said(view)!.text).toBe("Moved to Reporting");
+			expect(button(view, "Change manager")!.props.disabled).toBe(true);
+			await act(async () => finish(read));
 			expect(button(view, "Change manager")!.props.disabled).toBe(false);
 		});
 

@@ -74,7 +74,7 @@ var toolOutputs = map[string]map[string]any{
 	"review_list":       object(map[string]any{"reviews": listOut, "runs": listOut, "reviewerHarness": textOut}),
 	"automation_list":   object(map[string]any{"automations": anyOut, "nextCursor": textOut}),
 	"automation_runs":   object(map[string]any{"runs": anyOut, "nextCursor": textOut}),
-	"session_spawn":     sessionOut,
+	"session_spawn":     object(withField(sessionFields, "managerSessionId", textOut)),
 	"subagent_start":    object(map[string]any{"id": textOut, "title": textOut, "harness": textOut, "model": textOut, "status": textOut, "next": textOut}),
 	"session_send":      object(map[string]any{"ok": boolOut, "sessionId": textOut, "message": textOut}),
 	"session_interrupt": object(map[string]any{"ok": boolOut}),

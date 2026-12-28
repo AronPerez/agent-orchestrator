@@ -24,6 +24,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/reqid"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/managerchange"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/sessionfork"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionartifacts"
@@ -708,6 +709,9 @@ func (s *Service) Spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Sess
 	} else if found {
 		sess, err := s.toSession(ctx, rec)
 		return sess, 0, 0, err
+	}
+	if err := sessionmanager.CheckSpawnManager(cfg); err != nil {
+		return domain.Session{}, 0, 0, managerchange.Refusal(err)
 	}
 	if cfg.Kind == domain.KindSubagent {
 		parent, found, err := s.store.GetSession(ctx, cfg.ParentSessionID)
@@ -3025,6 +3029,9 @@ func mapSpawnError(err error) error {
 	var already *apierr.Error
 	if errors.As(err, &already) {
 		return already
+	}
+	if refused := new(domain.ManagerChangeRefusedError); errors.As(err, &refused) {
+		return managerchange.Refusal(refused)
 	}
 	if mapped := toAPIError(err); errors.As(mapped, new(*apierr.Error)) {
 		return mapped

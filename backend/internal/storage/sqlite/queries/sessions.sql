@@ -24,7 +24,7 @@ INSERT INTO sessions (
     created_at, updated_at, is_pinned, pinned_at, auto_inject_review, auto_inject_ci,
     provision_state, provision_error, is_task_preparation, automation_run_id, automation_launch_completed,
     client_request_id, client_request_hash, parent_session_id, parent_host_id, import_source, display_name_explicit, role_agent,
-    workspace_layout, started_by_user, cloud_origin, browser_temporary
+    workspace_layout, started_by_user, cloud_origin, browser_temporary, manager_session_id
 ) VALUES (
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -33,7 +33,7 @@ INSERT INTO sessions (
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?
 );
 
 -- name: GetClientRequestSession :one
@@ -505,6 +505,7 @@ ORDER BY id;
 UPDATE sessions SET
     parent_host_id = sqlc.arg(parent_host_id),
     parent_session_id = sqlc.arg(parent_session_id),
+    manager_session_id = sqlc.arg(manager_session_id),
     issue_id = sqlc.arg(issue_id),
     kind = sqlc.arg(kind),
     harness = sqlc.arg(harness),

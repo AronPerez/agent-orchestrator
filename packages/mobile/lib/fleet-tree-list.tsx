@@ -998,10 +998,10 @@ export function FleetTreeList({
 		const config = configForHost(hostId);
 		setChangingManager(true);
 		const answer = config && await storeManager(config, sessionId, managerSessionId);
-		setChangingManager(false);
 		// Read again after a failure too: a refusal can mean that the list is old.
 		const readAgain = refreshHost(hostId).catch(() => {});
 		if (!answer) {
+			setChangingManager(false);
 			haptics.error();
 			toast.show("Could not change the manager. Nothing moved.", { tone: "warning", duration: "long" });
 			return;
@@ -1016,6 +1016,8 @@ export function FleetTreeList({
 		setMove(made);
 		await readAgain;
 		setMove((current) => current === made ? { ...made, readAgain: true } : current);
+		// Not before: the sheet reads the list, which had the old manager until now.
+		setChangingManager(false);
 	};
 	/** The session whose manager could be changed, if its machine allows it. */
 	const movable = selected && !phoneOffline && isWorkerSession(selected.node.session.source)

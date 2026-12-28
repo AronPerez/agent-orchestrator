@@ -1218,6 +1218,11 @@ type CloudSpawnOrigin struct {
 
 // SpawnSessionRequest is the body of POST /api/v1/sessions.
 type SpawnSessionRequest struct {
+	// ManagerSessionID is the open worker or orchestrator of the same project
+	// that the worker reports to, instead of the session that starts it. It
+	// gives the worker no rights.
+	ManagerSessionID domain.SessionID `json:"managerSessionId,omitempty"`
+
 	ClientRequestID string `json:"clientRequestId,omitempty" maxLength:"128"`
 	// ProjectID is omitted for a standalone worker session.
 	ProjectID domain.ProjectID `json:"projectId,omitempty"`
@@ -2163,6 +2168,11 @@ type SendSessionMessageResponse struct {
 // DelegateTaskRequest is the body of POST /api/v1/orchestrators/delegate.
 // An omitted agent tells the orchestrator to use the project's worker default.
 type DelegateTaskRequest struct {
+	// ManagerSessionID is the open worker or orchestrator of the same project
+	// that the worker reports to, instead of the session that starts it. It
+	// gives the worker no rights.
+	ManagerSessionID domain.SessionID `json:"managerSessionId,omitempty"`
+
 	ClientRequestID string           `json:"clientRequestId,omitempty" maxLength:"128"`
 	ProjectID       domain.ProjectID `json:"projectId"`
 	Brief           string           `json:"brief" maxLength:"102400"`
@@ -2206,6 +2216,9 @@ type DelegateTaskRequest struct {
 // the new-chat page's current selection, with the same meaning as in
 // DelegateTaskRequest.
 type SetTaskAgentRequest struct {
+	// ManagerSessionID is the manager the send will name. Only the send checks it.
+	ManagerSessionID domain.SessionID `json:"managerSessionId,omitempty"`
+
 	Agent             domain.AgentHarness   `json:"agent,omitempty"`
 	Model             string                `json:"model,omitempty" maxLength:"256"`
 	Effort            *string               `json:"effort,omitempty" maxLength:"64"`

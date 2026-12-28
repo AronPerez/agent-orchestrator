@@ -68,6 +68,8 @@ export type SwarmBox = {
 	goals?: ReadonlyMap<string, SwarmGoalView>;
 	/** Reads the record again, for a message that may be a goal it has not listed. */
 	reread?: () => void;
+	/** What could not be brought back into the box with a goal asked for again. */
+	filesNotice?: ReactNode;
 	/** The message box's way to this chat's swarm. */
 	entry?: ReactNode;
 	retry: () => void;

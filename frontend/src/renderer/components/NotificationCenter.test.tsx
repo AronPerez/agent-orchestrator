@@ -16,6 +16,7 @@ import { useDecisionOverlayStore } from "../stores/decision-overlay-store";
 import { useNotificationPreferencesStore } from "../stores/notification-preferences-store";
 import { SidebarToastProvider, SidebarToastSlot } from "./SidebarToastSlot";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
+import { useSwarmListStore } from "./swarms/swarm-list-store";
 import { NotificationCenter, NotificationRuntime } from "./NotificationCenter";
 import { clearMentionFocus, peekMentionFocus } from "../lib/cloud-mention-open";
 import { peekOpenAside, resetOpenAsides } from "../lib/cloud-asides";
@@ -2060,6 +2061,17 @@ describe("NotificationCenter swarm notices", () => {
 			await userEvent.click(screen.getByText("Ship the checkout report"));
 
 			expect(navigateMock.mock.calls).toEqual([[{ to: "/swarms/$swarmId", params: { swarmId: "swm_1" }, search: {} }]]);
+		});
+
+		it("does not open a swarm's page again while it is on screen", async () => {
+			useSwarmListStore.setState({ shownKey: "swm_1" });
+			showNotice(swarmNotice());
+			renderNotificationCenter();
+			await clickOpen();
+			await userEvent.click(screen.getByText("Ship the checkout report"));
+
+			expect(navigateMock).not.toHaveBeenCalled();
+			useSwarmListStore.setState({ shownKey: undefined });
 		});
 
 		it("opens from the keyboard", async () => {
