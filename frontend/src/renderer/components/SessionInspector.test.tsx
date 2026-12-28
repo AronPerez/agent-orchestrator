@@ -10636,7 +10636,7 @@ describe("SessionInspector modular sidebar", () => {
     act(() => useUiStore.getState().holdAgentView(key, "browser"));
     act(() => useUiStore.getState().holdAgentView(key, "artifacts"));
 
-    // A closed panel has no layout, so whatever scrolled before now moved nothing.
+    // A closed panel has no tab strip, so nothing could scroll before now.
     const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
     act(() => useUiStore.getState().toggleInspector(key));
     expect(scrolled.mock.contexts.map((element) => (element as Element).textContent)).toEqual([expect.stringContaining("Artifacts")]);

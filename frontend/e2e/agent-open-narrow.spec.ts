@@ -124,13 +124,16 @@ for (const { name, tab, open } of kinds) {
 test("@P1 the panel opens with its selected tab in view when several things waited", async ({ page }) => {
 	await openChat(page, 390);
 	const dot = page.getByTestId("inspector-unseen-indicator");
-	const tabs = page.getByTestId("panel-inspector").locator(".session-inspector__tablist");
+	const panel = page.getByTestId("panel-inspector");
 	await openPreview(page);
 	await expect(dot).toBeVisible();
 	await addFile(page);
-	// The closed panel already holds the file's tab, past the end of the strip.
-	await expect(tabs.locator('[role="tab"]').filter({ hasText: "Artifacts" })).toHaveAttribute("aria-selected", "true");
+	// The closed panel already holds the file; its tab strip is drawn only once it opens.
+	await expect(panel.getByText("upload-times.csv").first()).toBeAttached();
+	await expect(panel).toBeHidden();
 
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
-	await expect(tabs.getByRole("tab", { name: "Artifacts" })).toBeInViewport({ ratio: 1 });
+	const tab = panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Artifacts" });
+	await expect(tab).toHaveAttribute("aria-selected", "true");
+	await expect(tab).toBeInViewport({ ratio: 1 });
 });

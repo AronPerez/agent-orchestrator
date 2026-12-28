@@ -1185,8 +1185,8 @@ export const SessionInspector = memo(function SessionInspector({
 		scrollToEnd: scrollModularTabsToEnd,
 	} = useTabScrollEdges([totalModularTabs, isInspectorVisible]);
 	const previousModularTabCountRef = useRef(totalModularTabs);
-	// Also as the panel opens: a closed strip has no layout, so it could not
-	// scroll to a tab that was added or selected meanwhile.
+	// Also as the panel opens: the strip is drawn anew each time, scrolled to its
+	// start, so the selected tab can be out of view.
 	useEffect(() => {
 		if (totalModularTabs > previousModularTabCountRef.current && view !== "sideChat") {
 			scrollModularTabsToEnd();
