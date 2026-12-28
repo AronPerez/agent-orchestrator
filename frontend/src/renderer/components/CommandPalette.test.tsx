@@ -2403,6 +2403,98 @@ describe("CommandPalette swarms", () => {
 		await waitFor(() => expect(screen.queryByText("Search all swarms")).not.toBeInTheDocument());
 	});
 
+	// Seven that match "goal", in every state a swarm can be in.
+	const seven = () => (["open", "open", "open", "done", "done", "stopped", "failed"] as const)
+		.map((state, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index, { state, ...(state === "open" ? { endedAt: undefined } : {}) }));
+	const type = (value: string) => fireEvent.change(paletteInput()!, { target: { value } });
+	const allRow = () => screen.queryByText("Search all swarms")?.closest("[cmdk-item]");
+
+	it.each([
+		[6, false],
+		[7, true],
+	])("offers the Swarms page after the sixth match for typed words (%i match)", async (count, offered) => {
+		daemon.swarms = [...seven().slice(0, count), swarm("other", "Something else", 1)];
+		await open();
+		await screen.findByText("Recent swarms");
+		type(" goal ");
+		await waitFor(() => expect(titles()).toHaveLength(6));
+
+		expect(Boolean(allRow())).toBe(offered);
+		if (!offered) return;
+		expect(allRow()!.previousElementSibling).toHaveAttribute("data-value", "swarm:s5");
+		expect(allRow()!.nextElementSibling).toBeNull();
+		fireEvent.click(allRow()!);
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms" }));
+		expect(useSwarmListStore.getState()).toMatchObject({ search: "goal", filter: "all" });
+		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
+	});
+
+	it("leaves the row out until the words now typed are answered, then opens the page with those", async () => {
+		daemon.swarms = [...seven(), swarm("last", "Goal of the last one", 1)];
+		await open();
+		type("goal");
+		await waitFor(() => expect(allRow()).toBeInTheDocument());
+
+		// Eight matched the words before; only one matches these.
+		type("goal of");
+		expect(titles().length).toBeGreaterThan(1);
+		expect(allRow()).toBeUndefined();
+		await waitFor(() => expect(titles()).toEqual(["Goal of the last one"]));
+		expect(allRow()).toBeUndefined();
+
+		type("goa");
+		expect(allRow()).toBeUndefined();
+		await waitFor(() => expect(allRow()).toBeInTheDocument());
+		fireEvent.click(allRow()!);
+		expect(useSwarmListStore.getState().search).toBe("goa");
+	});
+
+	it("reaches the row with the arrows and opens the page on Enter", async () => {
+		daemon.swarms = seven();
+		await open();
+		type("goal");
+		await waitFor(() => expect(allRow()).toBeInTheDocument());
+		// Enter's first row is a match, not the way to all of them.
+		expect(allRow()).toHaveAttribute("aria-selected", "false");
+
+		for (let press = 0; press < 12 && allRow()!.getAttribute("aria-selected") !== "true"; press++) fireEvent.keyDown(paletteInput()!, { key: "ArrowDown" });
+		expect(allRow()).toHaveAttribute("aria-selected", "true");
+		fireEvent.keyDown(paletteInput()!, { key: "Enter" });
+
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms" }));
+		expect(useSwarmListStore.getState().search).toBe("goal");
+	});
+
+	it("leaves a highlight placed with the arrows where it is when the row arrives", async () => {
+		daemon.swarms = seven();
+		await open();
+		await screen.findByText("Recent swarms");
+		// Words that several commands match too.
+		type("go");
+		const highlighted = () => document.querySelector("[cmdk-item][aria-selected='true']")?.getAttribute("data-value");
+		const first = highlighted();
+		fireEvent.keyDown(paletteInput()!, { key: "ArrowDown" });
+		const placed = highlighted();
+		expect(placed).not.toBe(first);
+		expect(allRow()).toBeUndefined();
+
+		await waitFor(() => expect(allRow()).toBeInTheDocument());
+
+		expect(highlighted()).toBe(placed);
+	});
+
+	it.each(["gone", "no-count"] as const)("offers nothing for typed words where the service is too old (%s)", async (recordRoute) => {
+		daemon.swarms = seven();
+		daemon.recordRoute = recordRoute;
+		await open();
+		const before = daemon.calls.length;
+		type("goal");
+		await waitFor(() => expect(daemon.calls.length).toBeGreaterThan(before));
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+		expect(titles()).toEqual([]);
+		expect(allRow()).toBeUndefined();
+	});
+
 	it("finds a swarm by a file's name and opens its page", async () => {
 		daemon.swarms = [
 			swarm("a", "Check the holiday pages.", 5),

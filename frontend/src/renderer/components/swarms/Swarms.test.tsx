@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,10 +61,11 @@ import { useUiStore } from "../../stores/ui-store";
 import { useGoalAgainStore } from "./useGoalAgain";
 import { useSwarmStore } from "../swarm/swarm-request";
 import { HomeSwarms } from "./HomeSwarms";
-import { resetSwarmList, useSwarmListStore } from "./swarm-list-store";
+import { resetSwarmList, showSwarmMatches, useSwarmListStore } from "./swarm-list-store";
 import { SwarmRecordView } from "./SwarmRecordView";
 import { openSwarmRecord } from "./SwarmRows";
 import { SwarmsView } from "./SwarmsView";
+import { useSwarmPaletteItems } from "./useSwarmPaletteItems";
 
 const NOW = new Date(2026, 11, 24, 15, 0);
 const at = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60_000).toISOString();
@@ -281,6 +282,76 @@ describe("See all swarms", () => {
 		await waitFor(() => expect(row("Second goal")).toHaveFocus());
 		await userEvent.keyboard("{Escape}");
 		expect(app.back).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("all matches for Search's words", () => {
+	const box = () => screen.getByRole("searchbox", { name: "Find a swarm" });
+	const search = (query: string) =>
+		renderHook(() => useSwarmPaletteItems({ enabled: true, query }), { wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> }).result;
+	const sizes = (count: number, make: (overrides: Partial<Swarm>) => Swarm, name: string) =>
+		Array.from({ length: count }, (_, index) => make({ id: `${name}${index}`, goal: `Size ${name} ${index}`, requestedAt: at(100 + index) }));
+	const picked = (words: string) => act(() => showSwarmMatches(words));
+
+	it("counts what waits, what runs and what ended, on every computer", async () => {
+		computer("local", [running({ id: "asks", goal: "Size question" }), ...sizes(2, running, "run"), ...sizes(3, swarm, "past"), swarm({ id: "x", goal: "Colour" })]);
+		app.calls = [{ id: "call-1", title: "Which size?", state: "needs_you", hostId: "h_here", ownerSessionId: "w1", raisedAt: at(5) }];
+		const here = search("size");
+		await waitFor(() => expect(here.current.rows).toHaveLength(6));
+		expect(here.current.rows.map((row) => row.id)).not.toContain("global-swarms");
+
+		app.connected = ["far"];
+		computer("far", sizes(1, swarm, "far"));
+		const both = search("size");
+		await waitFor(() => expect(both.current.rows).toHaveLength(7));
+		expect(both.current.rows.at(-1)).toMatchObject({ id: "global-swarms", title: "Search all swarms" });
+	});
+
+	it("shows them all, whatever filter, words, place or row an earlier visit left", async () => {
+		computer("local", [...sizes(8, swarm, "past"), swarm({ id: "x", goal: "Colour", state: "stopped" })]);
+		useSwarmListStore.setState({ filter: "stopped", search: "colour", allPast: true, scrollTop: 300, openedKey: "past3", openedFrom: "list", returning: true });
+		picked("size");
+		expect(useSwarmListStore.getState()).toMatchObject({ openedKey: undefined, openedFrom: "list", returning: false, scrollTop: 0, allPast: false });
+		draw(<SwarmsView />);
+
+		await waitFor(() => expect(rows("Past swarms")).toHaveLength(8));
+		expect(screen.queryByText("Colour")).not.toBeInTheDocument();
+		expect(box()).toHaveValue("size");
+		expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+		await waitFor(() => expect(box()).toHaveFocus());
+	});
+
+	it("shows them on the page already open, from its top, once Search has closed", async () => {
+		computer("local", [...sizes(8, swarm, "past"), swarm({ id: "x", goal: "Colour" })]);
+		useSwarmListStore.setState({ search: "colour" });
+		const { container } = draw(<SwarmsView />);
+		await screen.findByText("Colour");
+		const scroller = container.querySelector(".overflow-y-auto")!;
+		scroller.scrollTop = 300;
+
+		act(() => useUiStore.setState({ isCommandPaletteOpen: true }));
+		picked("size");
+		await waitFor(() => expect(rows("Past swarms")).toHaveLength(8));
+		// Search still has the keyboard.
+		expect(box()).not.toHaveFocus();
+		act(() => useUiStore.setState({ isCommandPaletteOpen: false }));
+
+		await waitFor(() => expect(box()).toHaveFocus());
+		expect(box()).toHaveValue("size");
+		expect(scroller.scrollTop).toBe(0);
+	});
+
+	it("takes the keyboard only when Search sent it", async () => {
+		computer("local", sizes(2, swarm, "past"));
+		picked("size");
+		const first = draw(<SwarmsView />);
+		await waitFor(() => expect(box()).toHaveFocus());
+		first.unmount();
+
+		draw(<SwarmsView />);
+		await screen.findByText("Size past 0");
+		await act(() => vi.advanceTimersByTimeAsync(50));
+		expect(box()).not.toHaveFocus();
 	});
 });
 
