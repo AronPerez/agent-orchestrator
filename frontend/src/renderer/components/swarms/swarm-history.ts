@@ -1,4 +1,5 @@
 import type { TFunction } from "i18next";
+import { swarmReason } from "../swarm/swarm-failure";
 import { recordedGoal, type Swarm, type SwarmPanelState, type SwarmWorker } from "../swarm/swarm-record";
 
 // What a past swarm's row and page say, from its record.
@@ -21,12 +22,6 @@ export function swarmStanding(swarm: Swarm, panel: SwarmPanelState | undefined, 
 export const stoppedByPerson = (swarm: Swarm) => swarm.state === "stopped" && !swarm.stoppedBySessionId;
 
 export const swarmGoalText = (swarm: Swarm) => recordedGoal(swarm.goal).text;
-
-/** Why it stands as it does, in the service's or an agent's words. */
-export function swarmReason(swarm: Swarm, t: TFunction): string | undefined {
-	if (swarm.reasonCode === "goal_session_deleted") return t("swarm.worker.sessionDeleted");
-	return swarm.reason || undefined;
-}
 
 const pullName = (pull: { number?: number; title?: string; url: string }) =>
 	[pull.number ? `#${pull.number}` : "", pull.title ?? ""].filter(Boolean).join(" · ") || pull.url;
