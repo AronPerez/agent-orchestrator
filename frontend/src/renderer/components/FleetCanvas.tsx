@@ -452,10 +452,12 @@ export function FleetCanvas({
 	/** Once the details no longer take their room, no card stays cut off beside an empty side. */
 	const comeBack = () => {
 		const surface = surfaceRef.current;
-		if (!surface || !size.width) return;
+		// Measured now: "size" still has the narrow room at the moment the details close.
+		const width = surface?.clientWidth;
+		if (!surface || !width) return;
 		const { x, y, k } = zoomTransform(surface);
 		const start = x + ((layout.origin?.x ?? 0) + shift.x) * k;
-		applyTransform({ k, x: x + placeInRoom({ start, end: start + layout.width * k }, size.width, margin.x, 2).moved, y });
+		applyTransform({ k, x: x + placeInRoom({ start, end: start + layout.width * k }, width, margin.x, 2).moved, y });
 	};
 	useEffect(() => {
 		if (selectedKey) follow(selectedKey);
