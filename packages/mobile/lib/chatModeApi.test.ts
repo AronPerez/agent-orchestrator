@@ -176,6 +176,22 @@ describe("mobile Chat API boundaries", () => {
 		expect(result.orchestrators.find((o) => o.id === "o-2")).not.toHaveProperty("identity");
 	});
 
+	it("titles an orchestrator in the desktop's order, and leaves one without a name untitled", async () => {
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(response({ archived: NO_ARCHIVE, sessions: [] }))
+			.mockResolvedValueOnce(response({ sessions: [
+				{ id: "o-1", projectId: "p-1", kind: "orchestrator", mode: "tui", terminalTitle: "Planning the sale", displayName: "Storefront lead", issueId: "SHOP-1" },
+				{ id: "o-2", projectId: "p-2", kind: "orchestrator", mode: "chat", displayName: " Storefront lead ", issueId: "SHOP-1" },
+				{ id: "o-3", projectId: "p-3", kind: "orchestrator", mode: "chat", displayName: " ", issueId: "SHOP-1" },
+				{ id: "o-4", projectId: "p-4", kind: "orchestrator", mode: "chat" },
+			] }))
+			.mockResolvedValueOnce(response({ projects: [] }));
+		const { orchestrators } = await getSessions(cfg);
+		expect(Object.fromEntries(orchestrators.map((o) => [o.id, o.title]))).toEqual({
+			"o-1": "Planning the sale", "o-2": "Storefront lead", "o-3": "SHOP-1", "o-4": undefined,
+		});
+	});
+
 	it("dates an orchestrator by its conversation, not by a restart", async () => {
 		vi.mocked(fetch)
 			.mockResolvedValueOnce(response({ archived: NO_ARCHIVE, sessions: [] }))
