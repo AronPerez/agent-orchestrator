@@ -67,6 +67,7 @@ import Monitor from "lucide-react-native/icons/monitor";
 import MonitorCog from "lucide-react-native/icons/monitor-cog";
 import MonitorOff from "lucide-react-native/icons/monitor-off";
 import MonitorSmartphone from "lucide-react-native/icons/monitor-smartphone";
+import Network from "lucide-react-native/icons/network";
 import RouteOff from "lucide-react-native/icons/route-off";
 import Timer from "lucide-react-native/icons/timer";
 import Unplug from "lucide-react-native/icons/unplug";
@@ -179,6 +180,7 @@ export const glyphs = {
 	"monitor-cog": MonitorCog,
 	"monitor-off": MonitorOff,
 	"monitor-smartphone": MonitorSmartphone,
+	"network": Network,
 	"moon": Moon,
 	"music": Music,
 	"mouse-pointer": MousePointer2,

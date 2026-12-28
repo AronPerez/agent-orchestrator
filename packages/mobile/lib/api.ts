@@ -81,6 +81,8 @@ export type DashboardSession = {
 	parentHostId?: string;
 	/** The session that spawned this one, when the daemon still has that lineage. */
 	parentSessionId?: string;
+	/** The manager a person chose for it, on its own computer. Absent: it reports to the session that spawned it. */
+	managerSessionId?: string;
 	/** Opaque daemon runtime handle used only for terminal mux operations. */
 	terminalHandleId?: string;
 	status: string | null;
@@ -185,6 +187,7 @@ export type OrchestratorLink = {
 	projectId: string;
 	parentHostId?: string;
 	parentSessionId?: string;
+	createdAt?: string;
 	/** Opaque daemon runtime handle used only for terminal mux operations. */
 	terminalHandleId?: string;
 	projectName: string;
@@ -337,6 +340,7 @@ type WireSession = {
 	projectId?: string;
 	parentHostId?: string;
 	parentSessionId?: string;
+	managerSessionId?: string;
 	terminalHandleId?: string;
 	issueId?: string;
 	kind?: string; // worker | orchestrator
@@ -453,6 +457,7 @@ function mapSession(s: WireSession): DashboardSession {
 		projectId: s.projectId ?? "",
 		parentHostId: s.parentHostId,
 		parentSessionId: s.parentSessionId,
+		managerSessionId: s.managerSessionId,
 		terminalHandleId: s.terminalHandleId,
 		status: s.status ?? null,
 		kanbanColumn: isKanbanColumn(s.kanbanColumn) ? s.kanbanColumn : null,
@@ -510,6 +515,7 @@ function mapOrchestrator(s: WireSession, projectName: string, identity?: Orchest
 		projectId: s.projectId ?? "",
 		parentHostId: s.parentHostId,
 		parentSessionId: s.parentSessionId,
+		createdAt: s.createdAt,
 		terminalHandleId: s.terminalHandleId,
 		projectName,
 		...(title ? { title } : {}),
@@ -2110,6 +2116,30 @@ export async function renameSession(cfg: ServerConfig, id: string, displayName: 
 		method: "PATCH",
 		body: JSON.stringify({ displayName }),
 	});
+}
+
+const sessionManagerPath = (id: string) => `${API}/sessions/${encodeURIComponent(id)}/manager`;
+
+/**
+ * Whether the machine lets this app change who a session reports to. An older
+ * one has no such route, or cannot be asked: both answer 404.
+ */
+export async function canChangeSessionManager(cfg: ServerConfig, id: string, init?: Pick<RequestInit, "signal">): Promise<boolean> {
+	try {
+		const res = await req(cfg, `${API}/access/check`, {
+			...init, method: "POST", body: JSON.stringify({ method: "PUT", path: sessionManagerPath(id) }),
+		}, undefined, { priority: "background" });
+		return ((await res.json()) as { allowed?: unknown }).allowed === true;
+	} catch (cause) {
+		if (cause instanceof ApiError && cause.status === 404) return false;
+		throw cause;
+	}
+}
+
+/** Makes a session report to another one of its project, or with null as when it was started. Answers the stored manager. */
+export async function changeSessionManager(cfg: ServerConfig, id: string, managerSessionId: string | null): Promise<string | undefined> {
+	const res = await req(cfg, sessionManagerPath(id), { method: "PUT", body: JSON.stringify({ managerSessionId }) });
+	return ((await res.json()) as { managerSessionId: string | null }).managerSessionId ?? undefined;
 }
 
 export async function pinSession(cfg: ServerConfig, id: string): Promise<void> {

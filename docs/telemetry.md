@@ -1018,6 +1018,7 @@ AO Cloud and send none of these.
   `daily`, `model` (a limit on one model, such as Opus), `credits` (out of
   usage credits, extra usage or prepaid balance), `plan` (the seat or the
   admin does not allow usage), or `usage` (a limit the refusal does not name).
+  A Codex plan limit is `usage`, even when its text offers more credits.
 - `model` is the session's chosen model when the refusal arrives, as a
   family alias or `custom`, and absent when no model was chosen (the
   provider's default). A model changed while the refused turn was still
@@ -1809,7 +1810,8 @@ screenshot. There is no session replay.
   Cloud session of one's own), `cloud_new_team` (a team made from its people
   field), `cloud_new_project`, `new_orchestrator` (New orchestrator on an
   Orchestrator V2 machine), `orchestrator_details`, `orchestrator_intro`, `cloud_plan`,
-  `conversation_usage`, `model_picker`, `agent_picker`, `account`,
+  `conversation_usage`, `model_picker`, `agent_picker`,
+  `manager_picker` (Change manager), `account`,
   `machine_name`, `machines`, `onboarding`, `pair`, `connect`, `settings`,
   `settings_theme`, `settings_notifications`, `settings_experimental`,
   `settings_machine`, `settings_cloud`, `not_found` (a link

@@ -74,6 +74,7 @@ const sheetRoutes = [
 	"sheets/files-changes.tsx",
 	"sheets/machine-name.tsx",
 	"sheets/machines.tsx",
+	"sheets/manager.tsx",
 	"sheets/model.tsx",
 	"sheets/orchestrator-intro.tsx",
 	"sheets/review-actions.tsx",

@@ -1690,6 +1690,77 @@ describe("FleetOverview", () => {
 				areBeside("beta worker 0", "beta worker 1");
 			});
 
+			describe("a manager of managers while Fleet stays open", () => {
+				const tiers = (alpha: number, own = 0, ...ended: string[]) => [workspace("project", "Project", [
+					session("lead", "Lead", "working", { kind: "orchestrator" }),
+					session("top", "Top manager", "working", { parentSessionId: "lead" }),
+					...([["alpha", alpha], ["beta", 4]] as const).flatMap(([team, workers]) => [
+						session(team, `${team} team`, "working", { parentSessionId: "top" }),
+						...Array.from({ length: workers }, (_, index) => session(`${team}-${index}`, `${team} worker ${index}`, "working", { parentSessionId: team })),
+					]),
+					...Array.from({ length: own }, (_, index) => session(`own-${index}`, `Own worker ${index}`, "working", { parentSessionId: "top" })),
+				].map((item) => ended.includes(item.id) ? { ...item, status: "terminated" as const, isTerminated: true } : item))];
+				const show = (fleet: WorkspaceSummary[], loaded = true) => {
+					Object.assign(room, { width: 1190, height: 841 });
+					const view = render(<FleetOverview localWorkspaces={fleet} localWorkspacesLoaded={loaded} onOpen={vi.fn()} />);
+					// Opened by the person, so it stays open whatever its size.
+					if (card("Top manager").getAttribute("aria-expanded") === "true") fold(card("Top manager"));
+					unfold(card("Top manager"));
+					return { ...view, change: (next: WorkspaceSummary[]) => view.rerender(<FleetOverview localWorkspaces={next} onOpen={vi.fn()} />) };
+				};
+				const isBeside = (one: string, other: string) => drawnAt(card(one)).top === drawnAt(card(other)).top;
+				const areBeside = () => ({ teams: isBeside("alpha team", "beta team"), workers: isBeside("beta worker 0", "beta worker 1") });
+				const SIDE_BY_SIDE = { teams: true, workers: true };
+				const BELOW = { teams: false, workers: false };
+
+				it("keeps its teams side by side when one of them drops to a single worker, to none, and ends", () => {
+					const { change } = show(tiers(2));
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					change(tiers(2, 0, "alpha-0"));
+					expect(screen.queryByRole("treeitem", { name: /^alpha worker 0/ })).not.toBeInTheDocument();
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					change(tiers(2, 0, "alpha-0", "alpha-1"));
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					change(tiers(2, 1, "alpha-0", "alpha-1", "alpha"));
+					expect(screen.queryByRole("treeitem", { name: /^alpha/ })).not.toBeInTheDocument();
+					expect(isBeside("beta worker 0", "beta worker 1")).toBe(true);
+				});
+
+				it("keeps its teams under each other when one of them gets its second worker", () => {
+					const { change } = show(tiers(1));
+					expect(areBeside()).toEqual(BELOW);
+					change(tiers(2));
+					expect(card("alpha worker 1")).toBeInTheDocument();
+					expect(areBeside()).toEqual(BELOW);
+				});
+
+				it("does not hold what was saved from a machine until it has answered", () => {
+					const { rerender } = show(tiers(1), false);
+					expect(areBeside()).toEqual(BELOW);
+					rerender(<FleetOverview localWorkspaces={tiers(2)} localWorkspacesLoaded onOpen={vi.fn()} />);
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+				});
+
+				it("comes back from By status as it was", async () => {
+					const { change } = show(tiers(2));
+					change(tiers(2, 0, "alpha-0"));
+					await chooseGrouping("By status");
+					await chooseGrouping("By manager");
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+				});
+
+				it("decides again when Fleet is opened again, and when the person changes what is shown", async () => {
+					const { change, unmount } = show(tiers(1));
+					change(tiers(2));
+					expect(areBeside()).toEqual(BELOW);
+					await showArchived();
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					unmount();
+					show(tiers(1));
+					expect(areBeside()).toEqual(BELOW);
+				});
+			});
+
 			it.each([1430, 1190])("cuts no card at the sides when the middle one is closed and opened again, map %i", (width) => {
 				Object.assign(room, { width, height: 841 });
 				render(<FleetOverview localWorkspaces={teamsOf([1, 3, 4], 2)} onOpen={vi.fn()} />);

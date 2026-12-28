@@ -17,6 +17,8 @@ type Orchestrator struct {
 type Orchestrators interface {
 	OrchestratorMode(ctx context.Context) domain.OrchestratorMode
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
+	// ActiveOrchestrator is the project's domain.ActiveOrchestrator.
+	ActiveOrchestrator(ctx context.Context, projectID domain.ProjectID) (domain.SessionRecord, bool, error)
 	OrchestratorIdentity(ctx context.Context, projectID domain.ProjectID) (Orchestrator, bool)
 }
 
@@ -25,7 +27,7 @@ type orchestratorOwner struct {
 	sessionID domain.SessionID
 }
 
-// orchestratorFor is the V2 orchestrator whose session raised the notification or started the worker that did, or nil.
+// orchestratorFor is the V2 orchestrator whose session raised the notification, or who gets the reports of the worker that did, or nil.
 func orchestratorFor(ctx context.Context, src Orchestrators, rec domain.NotificationRecord) *orchestratorOwner {
 	if src == nil || rec.SessionID == "" || src.OrchestratorMode(ctx).WithDefault() != domain.OrchestratorModeV2 {
 		return nil
@@ -36,14 +38,10 @@ func orchestratorFor(ctx context.Context, src Orchestrators, rec domain.Notifica
 	}
 	owner := sess
 	if sess.Kind != domain.KindOrchestrator {
-		if sess.ParentSessionID == "" {
+		owner, found, err = reportReceiver(ctx, src, sess)
+		if err != nil || !found || owner.Kind != domain.KindOrchestrator {
 			return nil
 		}
-		parent, found, err := src.GetSession(ctx, sess.ParentSessionID)
-		if err != nil || !found || parent.Kind != domain.KindOrchestrator || parent.IsTerminated {
-			return nil
-		}
-		owner = parent
 	}
 	if owner.ProjectID == "" {
 		return nil
@@ -53,6 +51,23 @@ func orchestratorFor(ctx context.Context, src Orchestrators, rec domain.Notifica
 		return nil
 	}
 	return &orchestratorOwner{Orchestrator: identity, sessionID: owner.ID}
+}
+
+// reportReceiver is who gets the reports of worker now. A session that nobody started and that has no manager has none.
+func reportReceiver(ctx context.Context, src Orchestrators, worker domain.SessionRecord) (domain.SessionRecord, bool, error) {
+	if worker.ManagerSessionID == "" && worker.ParentSessionID == "" {
+		return domain.SessionRecord{}, false, nil
+	}
+	if id := worker.Manager(); id != "" {
+		manager, found, err := src.GetSession(ctx, id)
+		if err != nil {
+			return domain.SessionRecord{}, false, err
+		}
+		if domain.ReportTarget(worker, manager, found) != "" && manager.TakesReports() {
+			return manager, true, nil
+		}
+	}
+	return src.ActiveOrchestrator(ctx, worker.ProjectID)
 }
 
 func (o *orchestratorOwner) apply(msg *Message) {

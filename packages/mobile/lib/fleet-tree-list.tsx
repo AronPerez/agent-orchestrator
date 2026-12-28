@@ -18,6 +18,8 @@ import {
 	type ViewProps,
 } from "react-native";
 import { SafeAreaListener } from "react-native-safe-area-context";
+import Svg, { Circle, Defs, Pattern, Rect } from "react-native-svg";
+import { fleetReportsGoTo } from "../../product-ui/src/fleet-teams";
 import {
 	fleetState,
 	fleetStateOrder,
@@ -33,13 +35,14 @@ import {
 	type FleetState,
 } from "../../product-ui/src/fleet-tree";
 import { AppSymbol } from "./AppSymbol";
-import { ApiError, getSession, type DashboardSession } from "./api";
+import { ApiError, canChangeSessionManager, changeSessionManager, getSession, type DashboardSession } from "./api";
 import { ArchivedWorkerRow } from "./archived-worker-row";
 import { archivedSessionHref, rememberArchivedRow } from "./session/sessionRoute";
 import { useArchivedSessions, type ArchiveSource } from "./archive/useArchivedSessions";
 import { isArchived } from "./agentsView";
 import { ARCHIVE_CLOUD_SESSION_CONFIRM } from "./cloud/sessionMenu";
 import { isCloudHost } from "./cloud/mapping";
+import type { ServerConfig } from "./config";
 import { userFacingError } from "./connectionError";
 import { contractTimeLeft } from "./contractTimeLeft";
 import {
@@ -54,9 +57,11 @@ import {
 	isMobileFleetTeam,
 	mobileFleetAncestors,
 	mobileFleetCollapsedKeys,
+	mobileFleetNames,
 	mobileFleetProjectName,
 	mobileFleetResults,
 	mobileFleetSearchText,
+	mobileFleetStateLabel,
 	sessionPullRequests,
 	type MobileFleetEntry,
 	type MobileFleetHost,
@@ -77,13 +82,16 @@ import {
 import { prLifecycle, prRowStatus } from "./prView";
 import { refreshControlColors } from "./refreshControlColors";
 import { sessionTitle } from "./sessionStatus";
+import { managerSheetRoute, type ManagerChoice } from "./sheetResult";
 import { statusVisual, type Theme } from "./theme";
 import { useTheme, useThemedStyles } from "./ThemeProvider";
+import { ToastHost } from "./Toast";
 import { Button, Dot, EmptyState } from "./ui";
 import { gutter, iconSize, press, radius, space, stateOpacity, touchTarget, type } from "./tokens";
 import { rowDividerWidth } from "./divider";
 import { useApp } from "./store";
 import { MINUTE_MS, useNow } from "./useNow";
+import { useToast } from "./useToast";
 import { ARCHIVE_SESSION_CONFIRM } from "./worker-action-model";
 import { WorkerListRow } from "./worker-list-row";
 
@@ -102,8 +110,23 @@ type ArchivedSessionRow = { kind: "archived"; key: string; session: DashboardSes
 type ArchiveStatusRow = { kind: "archive-status"; key: string };
 export type MobileFleetRow = ProjectRow | MachineRow | SessionRow | ArchiveHeaderRow | ArchivedSessionRow | ArchiveStatusRow;
 
+/** A manager just chosen here, shown until a read that began after it has brought the row. */
+type ManagerMove = { key: string; managerSessionId?: string; /** The row before the change. */ row?: HostedSession; readAgain: boolean };
+
+/** Changes who a session reports to. Answers the manager it has now, or nothing when it did not move. */
+async function storeManager(config: ServerConfig, sessionId: string, managerSessionId: string | null): Promise<{ stored?: string } | undefined> {
+	try {
+		return { stored: await changeSessionManager(config, sessionId, managerSessionId) };
+	} catch (cause) {
+		// Only a 4xx says that nothing was stored. After anything else the machine is asked.
+		if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500) return undefined;
+	}
+	const session = await getSession(config, sessionId).catch(() => undefined);
+	return session && session.managerSessionId === (managerSessionId ?? undefined) ? { stored: session.managerSessionId } : undefined;
+}
+
 type MissingAncestor = { key: string; hostId: string; sessionId: string };
-type LineageRow = { id: string; hostId: string; parentHostId?: string; parentSessionId?: string };
+type LineageRow = { id: string; hostId: string; parentHostId?: string; parentSessionId?: string; managerSessionId?: string };
 type AncestorController = { hostId: string; controller: AbortController };
 type AncestorFailure = { hostId: string; count: number; retryAt: number };
 type AncestorRetryTimer = { hostId: string; timer: ReturnType<typeof setTimeout> };
@@ -115,6 +138,8 @@ function resolveFleetLineage(
 	liveSessions: readonly HostedSession[],
 	orchestrators: readonly HostedOrchestrator[],
 	candidates: readonly HostedSession[],
+	/** Stands in for its own look-up until that answers. */
+	kept?: HostedSession,
 ): { ancestors: HostedSession[]; missing: MissingAncestor[] } {
 	const current = new Map<string, LineageRow>();
 	for (const session of liveSessions) current.set(hostedRowKey(session.hostId, session.id), session);
@@ -124,25 +149,25 @@ function resolveFleetLineage(
 	const missing = new Map<string, MissingAncestor>();
 	const visited = new Set<string>();
 
+	const find = (hostId: string, sessionId: string): LineageRow | undefined => {
+		const key = hostedRowKey(hostId, sessionId);
+		const available = current.get(key);
+		if (available) return available;
+		const lookedUp = history.get(key);
+		if (!lookedUp) missing.set(key, { key, hostId, sessionId });
+		const historical = lookedUp ?? (kept && hostedSessionKey(kept) === key ? kept : undefined);
+		if (historical) ancestors.set(key, historical);
+		return historical;
+	};
 	const visit = (row: LineageRow) => {
 		const rowKey = hostedRowKey(row.hostId, row.id);
 		if (visited.has(rowKey)) return;
 		visited.add(rowKey);
-		const parentHostId = row.parentHostId || row.hostId;
-		if (!row.parentSessionId || (parentHostId === row.hostId && row.parentSessionId === row.id)) return;
-		const parentKey = hostedRowKey(parentHostId, row.parentSessionId);
-		const available = current.get(parentKey);
-		if (available) {
-			visit(available);
-			return;
-		}
-		const historical = history.get(parentKey);
-		if (!historical) {
-			missing.set(parentKey, { key: parentKey, hostId: parentHostId, sessionId: row.parentSessionId });
-			return;
-		}
-		ancestors.set(parentKey, historical);
-		visit(historical);
+		const manager = row.managerSessionId ? find(row.hostId, row.managerSessionId) : undefined;
+		const starter = row.parentSessionId ? find(row.parentHostId || row.hostId, row.parentSessionId) : undefined;
+		// The starter of a session with a manager is only named, so nobody above it is needed.
+		const above = row.managerSessionId ? manager : starter;
+		if (above) visit(above);
 	};
 
 	for (const session of liveSessions) visit(session);
@@ -214,7 +239,7 @@ function rowHasChildren(row: ProjectRow | MachineRow | SessionRow): boolean {
 }
 
 function isWorkerSession(source: DashboardSession | { projectId: string }): source is DashboardSession {
-	return "createdAt" in source && source.kind !== "orchestrator";
+	return "branch" in source && source.kind !== "orchestrator";
 }
 
 function sessionRole(node: FleetSessionNode<MobileFleetSession>): "Orchestrator" | "Manager" | "Worker" {
@@ -247,6 +272,36 @@ function unreadReasons(hosts: readonly MobileFleetHost[], phoneOffline: boolean)
 /** The desktop's icon for each role. */
 const roleIcons: Record<MobileFleetNode["role"], FeatherIconName> = { orchestrator: "workflow", manager: "users", worker: "bot" };
 
+/** The blue edge around the session the path leads to. */
+const PATH_LAST_EDGE_WIDTH = 1;
+/** Points between the dots, as on the desktop map's ground. */
+const GROUND_DOT_SPACING = 20;
+/** Taller and wider than any path. A size in percent keeps its first height on iOS when the path grows. */
+const GROUND_SIZE = 10_000;
+
+/** The desktop map's dotted ground, behind the path. */
+function FleetPathGround() {
+	const theme = useTheme();
+	return (
+		<View
+			accessibilityElementsHidden
+			importantForAccessibility="no-hide-descendants"
+			pointerEvents="none"
+			style={StyleSheet.absoluteFill}
+			testID="fleet-path-ground"
+		>
+			<Svg width="100%" height="100%">
+				<Defs>
+					<Pattern id="dots" width={GROUND_DOT_SPACING} height={GROUND_DOT_SPACING} patternUnits="userSpaceOnUse">
+						<Circle cx={GROUND_DOT_SPACING / 2} cy={GROUND_DOT_SPACING / 2} r={1} fill={theme.textTertiary} fillOpacity={0.22} />
+					</Pattern>
+				</Defs>
+				<Rect width={GROUND_SIZE} height={GROUND_SIZE} fill="url(#dots)" />
+			</Svg>
+		</View>
+	);
+}
+
 /** Computer, project and everyone above the session, down to the session itself. */
 function FleetSessionPath({ node, ancestors, machineName, projectName }: {
 	node: MobileFleetNode;
@@ -260,7 +315,7 @@ function FleetSessionPath({ node, ancestors, machineName, projectName }: {
 	const unavailable = parentUnavailableText(ancestors.at(-1) ?? node);
 	const icon = (name: FeatherIconName) => <Feather name={name} size={iconSize.sm} color={theme.textSecondary} />;
 	const steps: { key: string; icon: ReactElement; text: string }[] = [
-		{ key: "machine", icon: <AppSymbol name="server" size={iconSize.sm} />, text: machineName },
+		{ key: "machine", icon: icon("monitor"), text: machineName },
 		{ key: "project", icon: <AppSymbol name="folder" size={iconSize.sm} />, text: projectName },
 		...(unavailable ? [{ key: "unavailable", icon: icon("circle"), text: unavailable }] : []),
 		...[...ancestors].reverse().map(({ key, role, session }) => ({ key, icon: icon(roleIcons[role]), text: session.title })),
@@ -268,6 +323,7 @@ function FleetSessionPath({ node, ancestors, machineName, projectName }: {
 	];
 	return (
 		<View style={styles.path} testID="fleet-session-path">
+			<FleetPathGround />
 			{steps.map((step) => {
 				const last = step.key === node.key;
 				return (
@@ -286,6 +342,8 @@ function FleetSessionPath({ node, ancestors, machineName, projectName }: {
 
 function FleetSessionDetails({
 	entry: { node, parent },
+	reportsTo,
+	startedBy,
 	ancestors,
 	host,
 	projectName,
@@ -298,8 +356,14 @@ function FleetSessionDetails({
 	onStep,
 	onOpen,
 	onFocusTeam,
+	onChangeManager,
+	changingManager,
 }: {
 	entry: MobileFleetEntry;
+	/** Who gets its reports now. Null: nobody. Absent: not known. */
+	reportsTo?: string | null;
+	/** Who started it, when that is somebody else. */
+	startedBy?: string;
 	ancestors: readonly MobileFleetNode[];
 	host: MobileFleetHost | undefined;
 	projectName: string;
@@ -313,6 +377,9 @@ function FleetSessionDetails({
 	onStep(position: number): void;
 	onOpen(): void;
 	onFocusTeam?(): void;
+	/** Absent when its manager cannot be changed from here. */
+	onChangeManager?(): void;
+	changingManager: boolean;
 }) {
 	const theme = useTheme();
 	const styles = useThemedStyles(makeStyles);
@@ -326,14 +393,15 @@ function FleetSessionDetails({
 	}, [onBack]));
 
 	const { session } = node;
-	const reason = session.source.displayStatus?.trim() || statusVisual(theme, session.source.status).label;
+	const reason = mobileFleetStateLabel(session, theme);
 	const worker = isWorkerSession(session.source) ? session.source : undefined;
 	const pullRequests = worker ? sessionPullRequests(worker) : [];
 	const waiting = !isFleetSessionArchived(session) && session.rollupStatus === "needs_input";
 	const parentUnavailable = parentUnavailableText(node);
-	const manager = parent ? `Reports to ${parent.session.title}`
+	const managerName = reportsTo === undefined ? parent?.session.title : reportsTo;
+	const manager = managerName ? `Reports to ${managerName}`
 		: parentUnavailable ? [parentUnavailable, node.parentAddress?.sessionId].filter(Boolean).join(" · ")
-			: "No recorded parent";
+			: node.parentAddress ? undefined : "No recorded parent";
 	const branch = worker?.branchNaming ? undefined : worker?.branch;
 	const machineName = host?.name ?? node.machineId;
 	const timeLeft = worker?.goal ? contractTimeLeft(worker, now) : undefined;
@@ -390,14 +458,28 @@ function FleetSessionDetails({
 					{session.title === session.id ? null : <Text style={styles.detail}>{session.id}</Text>}
 					<Text style={styles.fact}>{`${sessionRole(node)} · ${reason}`}</Text>
 					<Text style={styles.detail}>{[projectName, machineName, connectionLabel(host)].filter(Boolean).join(" · ")}</Text>
-					<Text style={styles.detail}>{manager}</Text>
-					{worker?.goal ? <Text style={styles.detail}>{`Goal: ${worker.goal}`}</Text> : null}
-					{timeLeft ? <Text style={styles.detail}>{timeLeft}</Text> : null}
+					{manager ? <Text style={styles.detail}>{manager}</Text> : null}
+					{startedBy ? <Text style={styles.detail}>{`Spawned by ${startedBy}`}</Text> : null}
 				</View>
 				<View style={[styles.detailsBody, styles.actions]}>
 					<Button title={waiting ? "Reply" : "Open session"} icon="openExternal" onPress={onOpen} />
-					{onFocusTeam ? <Button title="Focus team" variant="secondary" icon="list-tree" onPress={onFocusTeam} /> : null}
+					{onFocusTeam ? <Button title="Focus team" variant="secondary" icon="network" onPress={onFocusTeam} /> : null}
+					{onChangeManager ? <Button title="Change manager" variant="secondary" disabled={changingManager} onPress={onChangeManager} /> : null}
 				</View>
+				{worker?.goal ? (
+					<View style={styles.detailsBody}>
+						<View style={styles.goalHead}>
+							<Text accessibilityRole="header" style={styles.title}>Goal</Text>
+							{timeLeft ? (
+								<View style={styles.goalTime}>
+									<Feather name="clock" size={iconSize.sm} color={theme.textTertiary} />
+									<Text style={[styles.detail, styles.goalTimeText]}>{timeLeft}</Text>
+								</View>
+							) : null}
+						</View>
+						<Text style={styles.detail}>{worker.goal}</Text>
+					</View>
+				) : null}
 				{worker ? (
 					<View style={styles.detailsBody}>
 						<Text accessibilityRole="header" style={styles.title}>Work</Text>
@@ -421,7 +503,7 @@ function FleetSessionDetails({
 
 export function FleetTreeList({
 	projects,
-	sessions,
+	sessions: readSessions,
 	orchestrators: mainOrchestrators,
 	hosts,
 	phoneOffline = false,
@@ -464,6 +546,7 @@ export function FleetTreeList({
 		configForHost,
 		currentHostId,
 		kill,
+		refreshHost,
 		renameWorker,
 		setWorkerPinned,
 		setWorkerRead,
@@ -493,6 +576,12 @@ export function FleetTreeList({
 		return () => { active = false; };
 	}, []);
 
+	const [move, setMove] = useState<ManagerMove>();
+	const sessions = useMemo(() => move ? readSessions.map((session) =>
+		hostedSessionKey(session) === move.key && (!move.readAgain || session === move.row)
+			? { ...session, managerSessionId: move.managerSessionId } : session) : readSessions, [move, readSessions]);
+	const readSessionsRef = useRef(readSessions);
+	readSessionsRef.current = readSessions;
 	const orchestrators = useMemo(() => allLiveOrchestrators(mainOrchestrators), [mainOrchestrators]);
 	const liveSessions = useMemo(() => sessions.filter((session) => !isArchived(session)), [sessions]);
 	const inlineArchive = useMemo(() => sessions.filter(isArchived), [sessions]);
@@ -566,9 +655,14 @@ export function FleetTreeList({
 			return next;
 		});
 	}, [archiveCandidates]);
+	/** The focused team's manager as last read, to keep the team when it closes. */
+	const [focusedManager, setFocusedManager] = useState<HostedSession>();
 	const lineage = useMemo(
-		() => resolveFleetLineage(liveSessions, orchestrators, [...archiveCandidates, ...lookedUpAncestors.values()]),
-		[archiveCandidates, liveSessions, lookedUpAncestors, orchestrators],
+		() => resolveFleetLineage(
+			liveSessions, orchestrators, [...archiveCandidates, ...lookedUpAncestors.values()],
+			focusedManager && { ...focusedManager, status: "terminated", displayStatus: undefined, isTerminated: true },
+		),
+		[archiveCandidates, focusedManager, liveSessions, lookedUpAncestors, orchestrators],
 	);
 	const [ancestorRequestEpoch, setAncestorRequestEpoch] = useState(0);
 	const ancestorControllers = useRef(new Map<string, AncestorController>());
@@ -667,6 +761,7 @@ export function FleetTreeList({
 				if (cause instanceof ApiError && (cause.status === 404 || cause.status === 410)) {
 					ancestorFailures.current.delete(request.key);
 					ancestorMissingAtRefresh.current.set(request.key, archiveRefresh);
+					setFocusedManager((manager) => manager && hostedSessionKey(manager) === request.key ? undefined : manager);
 					return;
 				}
 				const count = (ancestorFailures.current.get(request.key)?.count ?? 0) + 1;
@@ -744,8 +839,28 @@ export function FleetTreeList({
 		[projectNames],
 	);
 	const entries = useMemo(() => indexMobileFleet(tree), [tree]);
+	const names = useMemo(() => mobileFleetNames(treeSessions, orchestrators), [orchestrators, treeSessions]);
+	const reportsToName = ({ session: { hostId, reportsToId } }: MobileFleetNode) =>
+		reportsToId ? names.get(hostedRowKey(hostId, reportsToId))?.full : reportsToId;
+	const startedByName = ({ parentAddress, session: { hostId, reportsToId, source } }: MobileFleetNode) => {
+		if (!source.parentSessionId) return undefined;
+		const receiverKey = reportsToId === undefined
+			? parentAddress && hostedRowKey(parentAddress.machineId, parentAddress.sessionId)
+			: reportsToId && hostedRowKey(hostId, reportsToId);
+		const starterKey = hostedRowKey(source.parentHostId || hostId, source.parentSessionId);
+		const starter = names.get(starterKey);
+		if (!starter || starterKey === receiverKey) return undefined;
+		return starter.archived ? `${starter.full} · Archived` : starter.full;
+	};
 	const team = teamKey ? entries.get(teamKey)?.node : undefined;
 	if (teamKey && !team) setTeamKey(undefined);
+	const teamAddress = team && hostedRowKey(team.machineId, team.session.id);
+	const atTeamAddress = (session: HostedSession) => hostedSessionKey(session) === teamAddress;
+	const teamManager = teamAddress
+		? liveSessions.find(atTeamAddress) ?? archiveCandidates.find(atTeamAddress) ?? lookedUpAncestors.get(teamAddress)
+		: undefined;
+	// One that has closed can be in none of them for a while: its last copy stays.
+	if (teamManager !== focusedManager && (teamManager || !team)) setFocusedManager(teamManager);
 	/** Every session that is not archived, or only the focused team's. */
 	const live = useMemo(() => {
 		const teamKeys = teamKey ? fleetTeamKeys(tree, teamKey) : undefined;
@@ -876,6 +991,61 @@ export function FleetTreeList({
 	const focusTeam = manager && manager.key !== teamKey ? () => {
 		showTeam(manager.key);
 		setSelectedKey(undefined);
+	} : undefined;
+	const toast = useToast();
+	const [changingManager, setChangingManager] = useState(false);
+	const changeManager = async (hostId: string, sessionId: string, { managerSessionId, name }: ManagerChoice) => {
+		const config = configForHost(hostId);
+		setChangingManager(true);
+		const answer = config && await storeManager(config, sessionId, managerSessionId);
+		// Read again after a failure too: a refusal can mean that the list is old.
+		const readAgain = refreshHost(hostId).catch(() => {});
+		if (!answer) {
+			setChangingManager(false);
+			haptics.error();
+			toast.show("Could not change the manager. Nothing moved.", { tone: "warning", duration: "long" });
+			return;
+		}
+		haptics.success();
+		toast.show(`Moved to ${name}`, { tone: "success" });
+		const key = hostedRowKey(hostId, sessionId);
+		const made: ManagerMove = {
+			key, managerSessionId: answer.stored, readAgain: false,
+			row: readSessionsRef.current.find((session) => hostedSessionKey(session) === key),
+		};
+		setMove(made);
+		await readAgain;
+		setMove((current) => current === made ? { ...made, readAgain: true } : current);
+		// Not before: the sheet reads the list, which had the old manager until now.
+		setChangingManager(false);
+	};
+	/** The session whose manager could be changed, if its machine allows it. */
+	const movable = selected && !phoneOffline && isWorkerSession(selected.node.session.source)
+		&& !isFleetSessionArchived(selected.node.session) && !isCloudHost(selected.node.machineId)
+		&& hostsById.get(selected.node.machineId)?.connection === "open" ? selected.node : undefined;
+	const movableHostId = movable?.machineId;
+	const movableId = movable?.session.id;
+	const movableProject = movable && hostedRowKey(movable.machineId, movable.projectId);
+	/** The projects whose machine said yes. Any other answer is asked for again. */
+	const [changeableProjects, setChangeableProjects] = useState(NO_KEYS);
+	const changeable = movableProject !== undefined && changeableProjects.has(movableProject);
+	useEffect(() => {
+		if (!movableHostId || !movableId || !movableProject || changeable) return;
+		const config = configForHost(movableHostId);
+		if (!config) return;
+		const controller = new AbortController();
+		canChangeSessionManager(config, movableId, { signal: controller.signal }).then((allowed) => {
+			if (allowed && !controller.signal.aborted) setChangeableProjects((projects) => new Set(projects).add(movableProject));
+		}).catch(() => { /* Not offered while the machine cannot say. */ });
+		return () => controller.abort();
+	}, [changeable, configForHost, movableHostId, movableId, movableProject]);
+	const openManagerSheet = movable && changeable ? () => {
+		const { machineId: hostId, projectId, session: { id: sessionId } } = movable;
+		router.push(managerSheetRoute({
+			sessionId, hostId, projectId,
+			closed: lineage.ancestors.filter((session) => session.hostId === hostId && session.projectId === projectId),
+			onSelect: (choice) => void changeManager(hostId, sessionId, choice),
+		}));
 	} : undefined;
 	const openSelected = () => {
 		if (!selected) return;
@@ -1123,17 +1293,16 @@ export function FleetTreeList({
 			: undefined;
 		const connection = item.otherMachine ? connectionLabel(hostsById.get(item.node.machineId)) : undefined;
 		const parentUnavailable = parentUnavailableText(item.node);
-		const detail = [role, visual.label, onMachine, connection, parentUnavailable].filter(Boolean).join(" · ");
+		// From every worker of the team: a filter must not change what the row says.
+		const receiver = fleetReportsGoTo(entries.get(item.key)!.node);
+		const receiverName = receiver && names.get(hostedRowKey(receiver.machineId, receiver.sessionId));
+		const reportsLine = receiverName && `Reports go to ${receiverName.full}`;
+		const detail = [role, visual.label, onMachine, connection, parentUnavailable, reportsLine].filter(Boolean).join(" · ");
 		const descendants = rollupText(item.node.children, visible.leadIns);
 		const source = item.node.session.source;
 		if (isWorkerSession(source)) {
 			const rowKey = hostedSessionKey(source);
-			const projectName = [
-				role,
-				onMachine,
-				connection,
-				parentUnavailable,
-			].filter(Boolean).join(" · ");
+			const lineWith = (reports: string | undefined) => [role, onMachine, connection, parentUnavailable, reports].filter(Boolean).join(" · ");
 			return (
 				<WorkerListRow
 					activeSwipeId={activeSwipeId}
@@ -1153,7 +1322,8 @@ export function FleetTreeList({
 					onSwipeOpen={openExclusiveSwipe}
 					onTreeToggle={expandable ? () => toggle(item.key) : undefined}
 					onInspect={() => inspect(item.key)}
-					projectName={projectName}
+					projectName={lineWith(receiverName && `Reports go to ${receiverName.short}`)}
+					spokenProjectName={lineWith(reportsLine)}
 					rowKey={rowKey}
 					session={source}
 					treeDepth={item.depth}
@@ -1174,6 +1344,7 @@ export function FleetTreeList({
 					onMachine,
 					connection,
 					parentUnavailable,
+					reportsLine,
 					descendants,
 				].filter(Boolean).join(", ")}
 				accessibilityRole="button"
@@ -1206,14 +1377,14 @@ export function FleetTreeList({
 				<View style={styles.nameAndCounts}>
 					<View style={styles.copy}>
 						<Text numberOfLines={1} style={styles.title}>{item.node.session.title}</Text>
-						<Text numberOfLines={1} style={styles.detail}>{detail}</Text>
+						<Text numberOfLines={reportsLine ? undefined : 1} style={styles.detail}>{detail}</Text>
 					</View>
 					{descendants ? <Text style={styles.rollup}>{descendants}</Text> : null}
 				</View>
 			</Pressable>
 		);
 	}, [activeSwipeId, archive.error, archive.loadMore, archive.loading, archive.retry, archiveCount, archiveShown,
-		closeExclusiveSwipe, collapsed, confirmDeleteSession, currentHostId, hostsById, inspect, machineOffline, nowBucket,
+		closeExclusiveSwipe, collapsed, confirmDeleteSession, currentHostId, entries, hostsById, inspect, machineOffline, names, nowBucket,
 		openExclusiveSwipe, projectNames, renameTreeWorker, renamingWorkerId, restoreArchived, restoreErrors, restoringKey, router,
 		runWorkerRecovery, searching, styles, theme, toggle, updateWorkerPin, visible.leadIns]);
 
@@ -1329,6 +1500,8 @@ export function FleetTreeList({
 			{selected ? (
 				<FleetSessionDetails
 					entry={selected}
+					reportsTo={reportsToName(selected.node)}
+					startedBy={startedByName(selected.node)}
 					ancestors={ancestors}
 					host={hostsById.get(selected.node.machineId)}
 					projectName={projectNameFor(selected.node.machineId, selected.node.projectId)}
@@ -1341,8 +1514,11 @@ export function FleetTreeList({
 					onStep={stepTo}
 					onOpen={openSelected}
 					onFocusTeam={focusTeam}
+					onChangeManager={openManagerSheet}
+					changingManager={changingManager}
 				/>
 			) : null}
+			<ToastHost toast={toast} bottomOffset={Platform.OS === "android" ? contentBottomInset : undefined} />
 		</>
 	);
 }
@@ -1391,6 +1567,7 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
 	path: {
 		flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm,
 		paddingHorizontal: gutter, paddingVertical: space.sm,
+		borderBottomWidth: rowDividerWidth, borderBottomColor: theme.borderDefault,
 	},
 	pathStep: { flexDirection: "row", alignItems: "center", gap: space.sm, maxWidth: "100%" },
 	pathCard: {
@@ -1399,7 +1576,12 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
 		borderWidth: rowDividerWidth, borderColor: theme.borderDefault, borderRadius: radius.sm, borderCurve: "continuous",
 		backgroundColor: theme.bgElevated,
 	},
-	pathCardLast: { borderColor: theme.accent },
+	// The wider edge comes off the padding, so the step keeps its size.
+	pathCardLast: {
+		borderWidth: PATH_LAST_EDGE_WIDTH, borderColor: theme.highlight,
+		paddingHorizontal: space.sm + rowDividerWidth - PATH_LAST_EDGE_WIDTH,
+		paddingVertical: space.xs + rowDividerWidth - PATH_LAST_EDGE_WIDTH,
+	},
 	pathText: { ...type.footnote, color: theme.textPrimary, flexShrink: 1 },
 	actions: { gap: space.sm },
 	back: { minHeight: touchTarget, flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: gutter },
@@ -1407,4 +1589,8 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
 	detailsBody: { gap: space.xxs, paddingHorizontal: gutter, paddingVertical: space.sm },
 	detailsTitle: { ...type.title2, color: theme.textPrimary },
 	fact: { ...type.body, color: theme.textPrimary },
+	// A time that does not fit beside the heading moves under it.
+	goalHead: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: space.sm },
+	goalTime: { flexDirection: "row", alignItems: "center", gap: space.xs, maxWidth: "100%" },
+	goalTimeText: { flexShrink: 1 },
 });

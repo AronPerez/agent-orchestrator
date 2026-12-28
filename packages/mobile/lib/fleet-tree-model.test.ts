@@ -79,6 +79,40 @@ describe("buildMobileFleetTree", () => {
 		expect(remote.sessions[0]!.session.status).toBe("unknown");
 	});
 
+	it("follows reports within one machine: an orchestrator replaced there moves no other machine's workers", () => {
+		const closed = { kind: "orchestrator", status: "terminated", isTerminated: true } as const;
+		const hosts = [
+			{ hostId: "mac", name: "Mac", connection: "open" },
+			{ hostId: "box", name: "Build box", connection: "open" },
+		] as const;
+		const tree = buildMobileFleetTree({
+			projects: [project("mac"), project("box")],
+			sessions: ["mac", "box"].flatMap((hostId) => [
+				worker("old", hostId, "same", closed),
+				worker("task", hostId, "same", { parentSessionId: "old" }),
+			]),
+			orchestrators: [orchestrator("next", "mac", "same", { createdAt: "2026-11-18T12:00:00Z" })],
+			hosts,
+		});
+		const rows = Object.fromEntries(tree.map(({ machines: [machine] }) => [
+			machine!.machine.id,
+			flattenFleetSessions(machine!.sessions, new Set()).map(({ node, depth }) => [node.session.id, depth]),
+		]));
+		expect(rows).toEqual({ mac: [["next", 0], ["task", 1]], box: [["old", 0], ["task", 1]] });
+	});
+
+	it("draws a list saved before managers were in it, by who started each session", () => {
+		const saved = <T,>(row: T): T => JSON.parse(JSON.stringify(row));
+		const tree = buildMobileFleetTree({
+			projects: [project("mac")],
+			sessions: [worker("lead", "mac", "same", { parentSessionId: "second" }), worker("task", "mac", "same", { parentSessionId: "lead" })].map(saved),
+			orchestrators: [orchestrator("first", "mac", "same"), orchestrator("second", "mac", "same")].map(saved),
+			hosts: [{ hostId: "mac", name: "Mac", connection: "closed" }],
+		});
+		expect(flattenFleetSessions(tree[0]!.machines[0]!.sessions, new Set()).map(({ node, depth }) => [node.session.id, depth]))
+			.toEqual([["first", 0], ["second", 0], ["lead", 1], ["task", 2]]);
+	});
+
 	it("raises folded rollups for failing checks and requested changes", () => {
 		const tree = buildMobileFleetTree({
 			projects: [project("mac")],

@@ -2470,6 +2470,32 @@ describe("ChatWorkspace timeline", () => {
 		expect(onSend).toHaveBeenCalledTimes(1);
 	});
 
+	it.each([
+		["a wake's tell", { kind: "activity", id: "answer", turnId: "wake", sequence: 1, revision: 2, activityKind: "system", status: "completed", summary: "Dark mode is done.", createdAt: "2026-08-11T10:01:00Z", detail: { event: "orchestrator_message", orchestratorMessage: { kind: "tell", text: "Dark mode is done." } } }],
+		["a reply with a wake tag", { kind: "message", id: "answer", turnId: "wake", sequence: 1, revision: 2, role: "assistant", origin: "provider", text: "[now] Dark mode is done.", streaming: false, createdAt: "2026-08-11T10:01:00Z" }],
+	] as [string, ConversationSnapshot["items"][number]][])("replies and reacts to %s", async (name, item) => {
+		const at = "2026-08-11T10:01:00Z";
+		const snapshot: ConversationSnapshot = {
+			...chatFixtureEmpty, sessionId: `reply-${name}`, latestSequence: 1, items: [item],
+			turns: [{ id: "wake", state: "completed", requestedAt: at, startedAt: at, completedAt: at }],
+		};
+		const onSend = vi.fn();
+		render(
+			<ChatBotIdentity.Provider value={{ name: "Atlas", face: null }}>
+				<BubbleReplies.Provider value>
+					<ChatWorkspace snapshot={snapshot} sessionRole="orchestrator" orchestratorV2 wakeTurnIds={new Set()} excerptsEnabled onSend={onSend} />
+				</BubbleReplies.Provider>
+			</ChatBotIdentity.Provider>,
+		);
+		const row = within(screen.getByText("Dark mode is done.").closest<HTMLElement>("[data-bubble-row]")!);
+		await userEvent.click(row.getByRole("button", { name: "Reply" }));
+		const target = expect.objectContaining({ messageId: "answer", revision: 2, text: "Dark mode is done." });
+		expect(readChatSessionDraft(snapshot.sessionId).composer.excerpts).toEqual([target]);
+		await userEvent.click(row.getByRole("button", { name: "Add reaction" }));
+		await userEvent.click(await screen.findByRole("button", { name: "👍" }));
+		expect(onSend).toHaveBeenCalledWith("👍", undefined, expect.any(String), [target]);
+	});
+
 	it("keeps a saved bot reaction on the original bubble when worker reports follow the emoji", async () => {
 		const turnId = "reaction-history";
 		const createdAt = "2026-08-11T10:01:00Z";
@@ -10889,6 +10915,57 @@ describe("ChatWorkspace shell tabs", () => {
 		);
 		act(() => [...previousTabListeners][0]?.());
 		expect(onSelectChat).toHaveBeenCalledOnce();
+	});
+
+	describe("the header strip's scroll", () => {
+		const renderStrip = () => {
+			const common = { snapshot: idleSnapshot(), session: chatSession, onSelectChat: vi.fn(), onSelectShellTerminal: vi.fn() };
+			const view = render(<ChatWorkspace {...common} />);
+			const strip = screen.getByRole("tab", { selected: true }).closest<HTMLElement>("[data-tab-scroll-region]")!;
+			const scrollTo = vi.fn();
+			strip.scrollTo = scrollTo as typeof strip.scrollTo;
+			Object.defineProperty(strip, "scrollWidth", { configurable: true, value: 400 });
+			// The strip shows 200px: all of the chat's tab, none of a terminal's.
+			const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+				const behind = this !== strip && this.closest('[data-terminal-tab-key="shell-1"]');
+				return { left: behind ? 200 : 0, right: behind ? 300 : 200, top: 0, bottom: 36, width: 200, height: 36, x: 0, y: 0, toJSON: () => ({}) };
+			});
+			return { common, view, scrollTo, restore: () => rect.mockRestore() };
+		};
+
+		it("stays on the chat's tab when a tab is added behind it", () => {
+			const { common, view, scrollTo, restore } = renderStrip();
+			try {
+				view.rerender(<ChatWorkspace {...common} shellTerminals={shells} />);
+				expect(screen.getByRole("tab", { name: /^Reviewer chat/ })).toHaveAttribute("aria-selected", "true");
+				expect(document.querySelector('[data-terminal-tab-key="shell-1"]')).not.toBeNull();
+				expect(scrollTo).not.toHaveBeenCalled();
+			} finally {
+				restore();
+			}
+		});
+
+		it("glides to a tab that opens in front", () => {
+			const { common, view, scrollTo, restore } = renderStrip();
+			try {
+				view.rerender(<ChatWorkspace {...common} shellTerminals={shells} shellTarget={shellTarget(shells.at(-1)!.handleId)} />);
+				expect(scrollTo).toHaveBeenLastCalledWith({ left: 400, behavior: "smooth" });
+			} finally {
+				restore();
+			}
+		});
+
+		it("reveals a tab that comes to the front after it was added", () => {
+			const { common, view, scrollTo, restore } = renderStrip();
+			try {
+				view.rerender(<ChatWorkspace {...common} shellTerminals={shells} />);
+				scrollTo.mockClear();
+				view.rerender(<ChatWorkspace {...common} shellTerminals={shells} shellTarget={shellTarget("shell-1")} />);
+				expect(scrollTo).toHaveBeenLastCalledWith({ left: 100, behavior: "smooth" });
+			} finally {
+				restore();
+			}
+		});
 	});
 
 	it("reveals the selected Cloud chat tab when the header strip narrows, scrolling only the strip", async () => {

@@ -7,13 +7,13 @@ import { Cloud, Folder, Monitor, Plus, Smartphone, StickyNote } from "@/componen
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { useRemoteWorkspaces, useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
+import { useRemoteHostWorkspacesQuery, useRemoteWorkspaces, useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
 import { useOrchestratorMode } from "../hooks/useOrchestratorMode";
 import { useHostConnection } from "../hooks/useHostConnection";
 import { projectAvatarKey, useProjectAvatars } from "../hooks/useProjectAvatars";
 import { fetchWorkspaceFilePaths, seedOpeningLocalEcho, useStageAttachments, type ConversationLocalEcho } from "../hooks/useConversation";
 import { purgeFileAttachments, type FileAttachmentPayload } from "../hooks/useFileAttachments";
-import { apiErrorMessage } from "../lib/api-client";
+import { apiErrorMessage, getApiBaseUrl } from "../lib/api-client";
 import { PLAN_REFUSAL_CODES } from "../lib/cloud-cp/client";
 import { dropReportPrompt, sessionNameFromBrief } from "../lib/report-problem";
 import { chatDraftScopeKey, getChatComposerMutation, loadChatSessionDraft, newChatDraftScope, readChatSessionDraft, returnUnsentChatComposerDelivery, subscribeChatDraftRuntime, writeChatAttachments, writeChatComposerText } from "../lib/chat-drafts";
@@ -55,10 +55,11 @@ import { goalNeedsTimeLimit, useNewTaskGoalStore, workerGoal, type NewTaskGoalDr
 import { useUiStore } from "../stores/ui-store";
 import { BareTopbarDragStrip } from "./BareTopbarDragStrip";
 import { CloudMark } from "./CloudMark";
-import { HomeRecents, useOpenOrchestratorShortcut } from "./HomeRecents";
+import { HomeLists, useOpenOrchestratorShortcut } from "./HomeRecents";
 import { ProjectIcon } from "./ProjectIcon";
 import { NewTaskGoalFields } from "./NewTaskGoalFields";
 import { useNewTaskSwarm } from "./swarm/NewTaskSwarm";
+import { useGoalAgain } from "./swarms/useGoalAgain";
 import { SwarmBoxContext } from "./swarm/SwarmBoxContext";
 import { SessionTabsTopbar } from "./PageTopbar";
 import { useTaskLaunch, type DelegateTaskBody, type LaunchReplay } from "./TaskComposer";
@@ -68,6 +69,8 @@ import { accountLetters } from "../lib/account-identity";
 import { Button } from "./ui/button";
 import { cn } from "../lib/utils";
 import { useSessionLinkNavigation } from "../lib/use-session-link-navigation";
+import { isWindowsPlatform } from "../lib/platform";
+import { isWindowsWorkspacePath } from "../lib/workspace-file-path";
 import { MAX_CLOUD_CP_BINARY_BYTES } from "../../shared/cloud-binary";
 import { TryCloudNudge } from "./nudges/Nudges";
 
@@ -421,6 +424,11 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	// person's own and the Scratchpad beside one shared with them. A report page
 	// already goes back to Scratchpad by itself (below), keeping its report flag.
 	const listedWorkspaces = useWorkspaceQuery({ enabled: !hostId }).data;
+	// A remote host's projects live under its own cache key; the local list above
+	// says nothing about that machine's paths.
+	const { data: hostWorkspaces } = useRemoteHostWorkspacesQuery(hostId ?? "", { enabled: Boolean(hostId), subscribed: Boolean(hostId) });
+	const workspaceRootPath = (hostId ? hostWorkspaces : listedWorkspaces)?.find((workspace) => workspace.id === projectId)?.path;
+	const caseInsensitiveFilePaths = !task.isCloudProject && (isWindowsWorkspacePath(workspaceRootPath) || (!hostId && isWindowsPlatform()));
 	const agentWorkspace = hostId ? undefined : listedWorkspaces?.find((workspace) => workspace.id === projectId && workspace.standaloneAgent);
 	useEffect(() => {
 		if (!agentWorkspace || pendingLaunch || report) return;
@@ -836,7 +844,17 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	}, [draftScope, frozen, report]);
 	pendingRef.current = pending;
 	// A swarm hands the goal to the project's orchestrator instead of starting one worker.
+	const goalAgain = useGoalAgain({
+		enabled: takesGoal && !frozen && !offline,
+		hostId,
+		projectId,
+		composerRef,
+		draftScope,
+		origin: hostId ? remoteBase : getApiBaseUrl(),
+		staging: workspaceReady,
+	});
 	const { box: swarmBox } = useNewTaskSwarm({
+		holds: goalAgain.holds,
 		enabled: takesGoal,
 		paused: frozen || offline,
 		hostId,
@@ -920,7 +938,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			</div>
 			{/* The placeholder bar above is its drag region; without it (bar-less panel) this keeps the top edge draggable. */}
 			<BareTopbarDragStrip />
-			<SwarmBoxContext.Provider value={swarmBox}>
+			<SwarmBoxContext.Provider value={goalAgain.filesNotice ? { ...swarmBox, filesNotice: goalAgain.filesNotice } : swarmBox}>
 			<ChatWorkspace
 				// A different project is a different worktree: the composer reloads its
 				// draft (text kept, staged files dropped above). So does a draft written
@@ -955,6 +973,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 				onHeldAttachmentsChange={onHeldAttachmentsChange}
 				onStageAttachments={workspaceReady ? stagePrepared : undefined}
 				filePaths={workspaceFiles.data?.paths}
+				filePathsCaseInsensitive={caseInsensitiveFilePaths}
 				filePathsTruncated={workspaceFiles.data?.truncated}
 				filePathsLoading={workspaceFiles.isLoading}
 				skills={skills}
@@ -1017,9 +1036,10 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 						/>
 					</>
 				)}
-				draftNotice={home ? <>{notice}{frozen || report ? null : <HomeRecents />}</> : notice}
+				draftNotice={home ? <>{notice}{frozen || report ? null : <HomeLists />}</> : notice}
 			/>
 			</SwarmBoxContext.Provider>
+			{goalAgain.dialog}
 			{/* Try Cloud for someone who only works locally: one quiet line at the bottom
 			    that never moves the composer, gone once a task is on its way. */}
 			<div className="pointer-events-none absolute inset-x-0 bottom-8">

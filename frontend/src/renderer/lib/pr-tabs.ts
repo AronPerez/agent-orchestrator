@@ -68,6 +68,12 @@ export function openPRTab(sessionKey: string, url: string, section: PRTabSection
 	});
 }
 
+/** Puts a tab back beside the chat, behind whatever is in front. */
+export function openPRTabBehind(sessionKey: string, url: string): void {
+	const current = bySession.get(sessionKey) ?? EMPTY;
+	if (!current.open.includes(url)) update(sessionKey, { ...current, open: [...current.open, url] });
+}
+
 /** Shows a PR in the right sidebar's PR tab, on the part asked for. */
 export function showPRInSidebar(sessionKey: string, url: string, section: PRTabSection = "summary"): void {
 	const current = bySession.get(sessionKey) ?? EMPTY;
@@ -132,6 +138,11 @@ export function prSidebarUrl(view: InspectorView | undefined): string | undefine
 
 export function isPRTabOpen(sessionKey: string, url: string): boolean {
 	return Boolean(bySession.get(sessionKey)?.open.includes(url));
+}
+
+/** Whether a tab beside the chat is the one in front of it. */
+export function isPRTabInFront(sessionKey: string, url: string): boolean {
+	return bySession.get(sessionKey)?.active === url;
 }
 
 export function activatePRTab(sessionKey: string, url: string): void {
