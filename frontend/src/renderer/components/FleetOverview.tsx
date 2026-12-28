@@ -373,6 +373,9 @@ function archivedAsContext(projects: FleetProjectNode<WorkspaceSession>[]) {
 	};
 }
 
+/** Only its workers' reports still matter: "Reports to" would read as if it sent some itself. */
+const isClosedManager = ({ role, session }: FleetSessionNode<WorkspaceSession>): boolean => role === "manager" && isFleetSessionArchived(session);
+
 function hasChildren(row: FleetOverviewRow): boolean {
 	switch (row.kind) {
 		case "host": return row.group.branches.length > 0;
@@ -1102,8 +1105,10 @@ export function FleetOverview({
 			case "missing": return t("fleet.parentUnavailable");
 		}
 	};
-	/** Who gets its reports: nobody while they wait for an orchestrator, and not said when it is not known. */
-	const reportsToName = ({ key, machineId }: FleetSessionNode<WorkspaceSession>) => {
+	/** Who gets its reports: nobody while they wait for an orchestrator, and not said when it is not known. A closed manager sends none. */
+	const reportsToName = (node: FleetSessionNode<WorkspaceSession>) => {
+		if (isClosedManager(node)) return undefined;
+		const { key, machineId } = node;
 		const { reportsToId } = sessionsByKey.get(key)!;
 		return reportsToId ? nameOf({ machineId, sessionId: reportsToId }) : undefined;
 	};
@@ -1492,10 +1497,11 @@ export function FleetOverview({
 	};
 
 	const mapCovered = panelOverlays && Boolean(selectedSession) && !empty;
-	/** The details name who started a session unless that is who gets its reports, or is drawn right above it. */
+	/** The details name who started a session unless that is who they say gets its reports, or is drawn right above it. A closed manager's always do. */
 	const starterSaid = ({ key, parentKey, node }: SessionRow) => {
 		const { startedBy, reportsToId } = sessionsByKey.get(key)!;
 		if (!startedBy) return Boolean(node.parentAddress);
+		if (isClosedManager(node)) return false;
 		const isStarter = (address?: FleetSessionAddress) => address?.machineId === startedBy.machineId && address.sessionId === startedBy.sessionId;
 		if (reportsToId) return isStarter({ machineId: node.machineId, sessionId: reportsToId });
 		return groupBy === "manager" && !mapCovered && unfoldedByKey.has(parentKey) && isStarter(node.parentAddress);
