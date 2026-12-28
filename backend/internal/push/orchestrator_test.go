@@ -22,6 +22,17 @@ func (f fakeOrchestrators) GetSession(_ context.Context, id domain.SessionID) (d
 	return rec, ok, nil
 }
 
+func (f fakeOrchestrators) ActiveOrchestrator(_ context.Context, id domain.ProjectID) (domain.SessionRecord, bool, error) {
+	var sessions []domain.SessionRecord
+	for _, session := range f.sessions {
+		if session.ProjectID == id {
+			sessions = append(sessions, session)
+		}
+	}
+	active, ok := domain.ActiveOrchestrator(sessions)
+	return active, ok, nil
+}
+
 func (f fakeOrchestrators) OrchestratorIdentity(_ context.Context, id domain.ProjectID) (Orchestrator, bool) {
 	o, ok := f.identities[id]
 	return o, ok
@@ -37,6 +48,13 @@ func orchestratorFixture(mode domain.OrchestratorMode) fakeOrchestrators {
 			"old-orch": {ID: "old-orch", ProjectID: "release-app", Kind: domain.KindOrchestrator, IsTerminated: true},
 			"rel-3":    {ID: "rel-3", ProjectID: "release-app", Kind: domain.KindWorker, ParentSessionID: "old-orch"},
 			"rel-4":    {ID: "rel-4", ProjectID: "release-app", Kind: domain.KindWorker, ParentSessionID: "rel-2"},
+			"rel-5":    {ID: "rel-5", ProjectID: "release-app", Kind: domain.KindWorker, ParentSessionID: "rel-orch", ManagerSessionID: "rel-2"},
+			"rel-6":    {ID: "rel-6", ProjectID: "release-app", Kind: domain.KindWorker, ParentSessionID: "rel-2", ManagerSessionID: "rel-orch"},
+			"rel-7":    {ID: "rel-7", ProjectID: "release-app", Kind: domain.KindWorker, ParentSessionID: "rel-2", Activity: domain.Activity{State: domain.ActivityExited}},
+			"rel-8":    {ID: "rel-8", ProjectID: "release-app", Kind: domain.KindWorker, ParentSessionID: "rel-orch", ManagerSessionID: "rel-7"},
+			"rel-9":    {ID: "rel-9", ProjectID: "release-app", Kind: domain.KindWorker, ParentSessionID: "mac-3", ParentHostID: "mac"},
+			"web-1":    {ID: "web-1", ProjectID: "web", Kind: domain.KindWorker, ParentSessionID: "old-web"},
+			"old-web":  {ID: "old-web", ProjectID: "web", Kind: domain.KindOrchestrator, IsTerminated: true},
 			"web-orch": {ID: "web-orch", ProjectID: "web", Kind: domain.KindOrchestrator},
 		},
 		identities: map[domain.ProjectID]Orchestrator{
@@ -72,8 +90,12 @@ func TestPushNamesTheV2OrchestratorItBelongsTo(t *testing.T) {
 		session domain.SessionID
 		body    string
 	}{
-		"its own session":     {"rel-orch", "Needs your input\nWhich provider?\nMac"},
-		"a worker it started": {"rel-1", "Fix login needs your input\nWhich provider?\nMac"},
+		"its own session":                        {"rel-orch", "Needs your input\nWhich provider?\nMac"},
+		"a worker it started":                    {"rel-1", "Fix login needs your input\nWhich provider?\nMac"},
+		"a worker moved to it":                   {"rel-6", "Fix login needs your input\nWhich provider?\nMac"},
+		"a worker of an ended orchestrator":      {"rel-3", "Fix login needs your input\nWhich provider?\nMac"},
+		"a worker whose manager has exited":      {"rel-8", "Fix login needs your input\nWhich provider?\nMac"},
+		"a worker started from another computer": {"rel-9", "Fix login needs your input\nWhich provider?\nMac"},
 	} {
 		session := tc.session
 		msg := pushFor(t, orchestratorFixture(domain.OrchestratorModeV2), domain.NotificationRecord{
@@ -100,14 +122,16 @@ func TestPushLeavesOutAnOrchestratorItDoesNotBelongTo(t *testing.T) {
 		src     Orchestrators
 		session domain.SessionID
 	}{
-		"V1 orchestrator":                 {orchestratorFixture(domain.OrchestratorModeV1), "rel-orch"},
-		"worker the user started":         {v2, "rel-2"},
-		"worker another worker started":   {v2, "rel-4"},
-		"worker of an ended orchestrator": {v2, "rel-3"},
-		"orchestrator shown as a project": {v2, "web-orch"},
-		"unknown session":                 {v2, "gone"},
-		"no session":                      {v2, ""},
-		"no orchestrator source":          {nil, "rel-orch"},
+		"V1 orchestrator":                           {orchestratorFixture(domain.OrchestratorModeV1), "rel-orch"},
+		"worker the user started":                   {v2, "rel-2"},
+		"worker another worker started":             {v2, "rel-4"},
+		"worker moved to another worker":            {v2, "rel-5"},
+		"moved worker with V1":                      {orchestratorFixture(domain.OrchestratorModeV1), "rel-6"},
+		"worker of a project it shows as a project": {v2, "web-1"},
+		"orchestrator shown as a project":           {v2, "web-orch"},
+		"unknown session":                           {v2, "gone"},
+		"no session":                                {v2, ""},
+		"no orchestrator source":                    {nil, "rel-orch"},
 	} {
 		msg := pushFor(t, tc.src, domain.NotificationRecord{ID: "ntf_1", SessionID: tc.session, ProjectID: "release-app", Type: domain.NotificationNeedsInput})
 		for _, key := range orchestratorKeys {
