@@ -348,6 +348,22 @@ describe("FleetOverview", () => {
 			expect(titles().slice(-2)).toEqual(["Review", "6 Working"]);
 		});
 
+		it("holds the stacks through a filter that matches nothing", async () => {
+			const crew = Array.from({ length: 5 }, (_, index) => worker(`crew-${index}`, `Crew ${index + 1}`, "working"));
+			const fleet = (...workers: WorkspaceSession[]) => (
+				<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} />
+			);
+			const { rerender } = render(fleet(answered, ...crew));
+			rerender(fleet({ ...answered, status: "working" }, { ...crew[0]!, status: "idle" }, ...crew.slice(1)));
+			const before = titles();
+			expect(before.slice(-3)).toEqual(["Answered", "4 Working", "Crew 1"]);
+
+			await chooseStatus("Ready to merge");
+			expect(screen.queryByRole("tree")).not.toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "View all sessions" }));
+			expect(titles()).toEqual(before);
+		});
+
 		it("holds the projects too, and gives a worker that was away its place back", () => {
 			const fleet = (first: WorkspaceSession["status"], second: WorkspaceSession["status"], away = false) => (
 				<FleetOverview
