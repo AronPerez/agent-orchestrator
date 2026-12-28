@@ -25,6 +25,7 @@ const undo = () => toasts().at(-1)!.action!.run();
 const listed = (key: readonly unknown[] = workspaceQueryKey) =>
 	queryClient.getQueryData<WorkspaceSummary[]>(key)![0]!.sessions.map(({ id, managerSessionId }) => [id, managerSessionId]);
 const failed = expect.objectContaining({ title: "Could not change the manager. Nothing moved." });
+const unconfirmed = expect.objectContaining({ title: "Could not confirm the new manager. Check the map before you try again.", body: undefined, tone: "error" });
 const toRelease = { managerSessionId: "release", name: "Checkout release" };
 
 describe("changeSessionManager", () => {
@@ -137,15 +138,30 @@ describe("changeSessionManager", () => {
 			await vi.waitFor(() => expect(api.PUT).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ body: { managerSessionId: "search" } })));
 		});
 
-		it.each([
-			["it did not move", () => Promise.resolve(stored())],
-			["the session cannot be read either", () => Promise.reject(new TypeError("Failed to fetch"))],
-		])("says it could not when %s", async (_, look) => {
+		it("says it could not when the session shows that it did not move", async () => {
 			api.PUT.mockImplementation(lose);
-			api.GET.mockImplementation(look);
+			api.GET.mockResolvedValue(stored());
 			await changeSessionManager(session, toRelease);
 			expect(toasts()).toEqual([failed]);
 			expect([...useManagerChange.getState().changing]).toEqual([]);
+		});
+
+		it.each([
+			["cannot be reached", () => Promise.reject(new TypeError("Failed to fetch"))],
+			["is answered with an error", () => Promise.resolve({ error: "<html>Bad gateway</html>", response: { status: 502 } })],
+		])("says that it is not known when the session %s either, also for Undo", async (_, look) => {
+			api.PUT.mockImplementationOnce(lose).mockResolvedValueOnce(answers("release", null)).mockImplementationOnce(lose);
+			api.GET.mockImplementation(look);
+			await changeSessionManager(session, toRelease);
+			expect(toasts()).toEqual([unconfirmed]);
+			expect(listed()[0]).toEqual(["audit", undefined]);
+			expect([...useManagerChange.getState().changing]).toEqual([]);
+
+			useUiStore.setState({ globalToasts: [] });
+			await changeSessionManager(session, toRelease);
+			undo();
+			await vi.waitFor(() => expect(toasts().at(-1)).toEqual(unconfirmed));
+			expect(listed()[0]).toEqual(["audit", "release"]);
 		});
 
 		it("does the same for Undo", async () => {

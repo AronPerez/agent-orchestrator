@@ -7373,6 +7373,7 @@
 	"fleet.focusTeamAction": "Cibler l’équipe",
 	"fleet.changeManager": "Changer de gestionnaire",
 	"fleet.changeManagerFailed": "Impossible de changer de gestionnaire. Rien n’a été déplacé.",
+	"fleet.changeManagerUnconfirmed": "Impossible de confirmer le nouveau gestionnaire. Vérifiez la carte avant de réessayer.",
 	"fleet.currentManager": "Actuel",
 	"fleet.movedTo": "Déplacée vers {{name}}",
 	"fleet.comeAlong_one": "{{count}} session suit",

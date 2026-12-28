@@ -7621,6 +7621,7 @@
 	"fleet.focusTeamAction": "Выбрать команду",
 	"fleet.changeManager": "Сменить менеджера",
 	"fleet.changeManagerFailed": "Не удалось сменить менеджера. Ничего не перемещено.",
+	"fleet.changeManagerUnconfirmed": "Не удалось подтвердить нового менеджера. Проверьте карту, прежде чем пробовать снова.",
 	"fleet.currentManager": "Текущий",
 	"fleet.movedTo": "Перемещено к: {{name}}",
 	"fleet.comeAlong_one": "Вместе с ней переместится {{count}} сессия",

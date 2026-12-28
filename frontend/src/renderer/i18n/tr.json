@@ -7393,6 +7393,7 @@
 	"fleet.focusTeamAction": "Ekibe odaklan",
 	"fleet.changeManager": "Yöneticiyi değiştir",
 	"fleet.changeManagerFailed": "Yönetici değiştirilemedi. Hiçbir şey taşınmadı.",
+	"fleet.changeManagerUnconfirmed": "Yeni yönetici doğrulanamadı. Yeniden denemeden önce haritayı kontrol et.",
 	"fleet.currentManager": "Geçerli",
 	"fleet.movedTo": "Taşındığı yer: {{name}}",
 	"fleet.comeAlong_one": "{{count}} oturum birlikte taşınır",
