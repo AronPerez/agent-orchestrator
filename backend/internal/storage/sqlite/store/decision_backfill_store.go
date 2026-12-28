@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
-	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
 // staleRecommendWhySQL finds calls whose raised entry gives a reason for the
@@ -20,21 +19,21 @@ WHERE COALESCE(json_extract(raised.payload, '$.recommendWhy'), '') <> ''
 // written before the reason for a recommendation was understood, so the
 // reason shows and is found by search. It returns how many it rewrote.
 func (s *Store) BackfillDecisionRecommendWhy(ctx context.Context) (int, error) {
-	ids, err := s.callsMissingRecommendWhy(ctx)
+	return s.reprojectDecisionCallsFrom(ctx, staleRecommendWhySQL, "recommendation reason")
+}
+
+// reprojectDecisionCallsFrom re-projects each call that query names, for a read
+// model that lacks what is missing.
+func (s *Store) reprojectDecisionCallsFrom(ctx context.Context, query, missing string) (int, error) {
+	ids, err := s.decisionCallIDs(ctx, query)
 	if err != nil {
-		return 0, errors.Errorf("find decision calls missing their recommendation reason: %w", err)
+		return 0, errors.Errorf("find decision calls missing their %s: %w", missing, err)
 	}
 	changed := 0
 	var errs []error
 	for _, id := range ids {
-		s.writeMu.Lock()
-		err := s.inTx(ctx, "backfill decision recommendation reason", func(q *gen.Queries) error {
-			_, _, err := reprojectDecisionCall(ctx, q, id)
-			return err
-		})
-		s.writeMu.Unlock()
-		if err != nil {
-			errs = append(errs, errors.Errorf("reproject decision call %s: %w", id, err))
+		if _, _, err := s.ReprojectDecisionCall(ctx, id); err != nil {
+			errs = append(errs, err)
 			continue
 		}
 		changed++
@@ -42,8 +41,8 @@ func (s *Store) BackfillDecisionRecommendWhy(ctx context.Context) (int, error) {
 	return changed, errors.Join(errs...)
 }
 
-func (s *Store) callsMissingRecommendWhy(ctx context.Context) ([]string, error) {
-	rows, err := s.readDB.QueryContext(ctx, staleRecommendWhySQL)
+func (s *Store) decisionCallIDs(ctx context.Context, query string) ([]string, error) {
+	rows, err := s.readDB.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}

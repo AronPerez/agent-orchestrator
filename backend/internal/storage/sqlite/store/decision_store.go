@@ -53,6 +53,17 @@ func (s *Store) appendDecisionEntries(ctx context.Context, entries []domain.Deci
 			if err != nil {
 				return err
 			}
+			if entry.Kind != domain.DecisionKindRaised {
+				continue
+			}
+			// Its manager may have changed since the stream was read.
+			moved, err := moveDecisions(ctx, q, calls[i].Raised.ProjectID, calls[i:i+1], now)
+			if err != nil {
+				return err
+			}
+			if len(moved) == 1 {
+				calls[i] = moved[0]
+			}
 		}
 		return nil
 	})

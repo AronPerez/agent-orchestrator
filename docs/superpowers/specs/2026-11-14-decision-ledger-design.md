@@ -237,6 +237,7 @@ A project often has several lines of work running at once, each led by a manager
 - **Recorded when raised.** The `raised` entry carries the stream's session id and that session's name at the time. Other machines cannot see the owning machine's sessions, and sessions are deleted eventually, so the stream cannot be worked out later.
 - **Named after its manager session.** If that session is renamed, the row shows the name from the stream's newest call.
 - **A manager's early calls.** A session can raise a call before it has spawned anyone, so that call is recorded with no stream. Once later calls name that session as their stream, its earlier calls are shown in that stream too. This is worked out from the ledger alone, so every machine agrees.
+- **A waiting call follows its session's manager.** A person can give a session another manager. The walk above then follows managers instead of spawners, and each call of the project that still waits for the person and now belongs to another stream gets a `stream_changed` entry with the new stream's session id and name, both empty for no stream. It is written by the machine that raised the call, together with the change. It counts only while the call waits, so an answered, dismissed or withdrawn call keeps the stream it had then. It is not an answer, notifies nobody and is not shown in the history. An older version stores it and passes it on, keeps the old stream, and lists it in the history as an unknown entry.
 - **A stream lives on one machine.** The same project on two machines is one group on the board, with each machine's streams as separate rows.
 
 ### 3. States
@@ -276,7 +277,7 @@ The ledger is an append-only log. Each entry records one fact:
 | Origin sequence | 1, 2, 3 and so on per origin, with no gaps. Lets a machine ask a peer for "everything from origin X after number N" and notice a gap. |
 | Order stamp | A logical or hybrid clock value used to order entries the same way on every machine. |
 | Call id | The call the entry belongs to. |
-| Kind | `raised`, `answered`, `dismissed`, `delivered`, `outcome`, `withdrawn`, `retired` (with a true or false value), and later `reassigned`, `asked` and `replied` if section 13 is built, and `decided` and `overruled` from the [autonomy-levels design delta](2026-11-18-autonomy-levels-design.md). |
+| Kind | `raised`, `answered`, `dismissed`, `delivered`, `outcome`, `withdrawn`, `retired` (with a true or false value), and later `reassigned`, `asked` and `replied` if section 13 is built, and `decided` and `overruled` from the [autonomy-levels design delta](2026-11-18-autonomy-levels-design.md). `stream_changed` moves a waiting question to another work stream (section 2c). |
 | Payload | The kind's data, as JSON. |
 | Written at | Wall-clock time, for display only. |
 | Author | The person (with the surface: desktop, phone or their own shell) or a session (machine and session id). |

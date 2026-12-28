@@ -65,12 +65,17 @@ type ManagerChange struct {
 	At              time.Time
 	// NoticeID names the notices of this change.
 	NoticeID string
+	// LedgerOrigin names this computer in the decision ledger. Without it no
+	// question moves.
+	LedgerOrigin string
 }
 
 // ManagerChanged is what a ManagerChange did.
 type ManagerChanged struct {
 	// Manager and Previous are the stored values, empty for "as started".
 	Manager, Previous SessionID
+	// MovedQuestions counts the waiting questions now in another stream.
+	MovedQuestions int
 }
 
 // ManagerRefusal is why a session cannot get a manager.
