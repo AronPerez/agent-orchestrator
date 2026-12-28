@@ -1411,7 +1411,7 @@ describe("FleetTreeList", () => {
 		const view = await renderTeam(team, [orchestrator("lead")]);
 		toggleTeam(view, "Release");
 		expect(outline(view)).toEqual(["lead", "  Release", "    Tax", "    Retries"]);
-		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Storefront lead");
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Orchestrator · lead");
 		expect(workerRow(view, "Tax")!.props.projectName).toBe("Worker");
 		inspectRow(view, "Tax");
 		expect(detailLines(view)).toEqual(["Reports to Orchestrator · lead", "Spawned by Release · Archived"]);
@@ -1449,7 +1449,7 @@ describe("FleetTreeList", () => {
 		expect(detailLines(view)).toEqual(["Reports to Second lead", "Spawned by First lead"]);
 	});
 
-	it("tells the newest orchestrator apart by its ID on another orchestrator's row, and does not cut it", () => {
+	it("tells the newest orchestrator apart by its ID on a team's row, and does not cut it on an orchestrator's", () => {
 		const view = render([
 			worker("Release", { parentSessionId: "lead-1" }),
 			worker("Reporting", { parentSessionId: "lead-2", activity: "exited" }),
@@ -1458,7 +1458,7 @@ describe("FleetTreeList", () => {
 		const line = view.root.findAllByType("Text" as never)
 			.find((node) => node.props.children === "Orchestrator · Working · Reports go to Orchestrator · lead-2")!;
 		expect(line.props.numberOfLines).toBeUndefined();
-		expect(workerRow(view, "Reporting")!.props.projectName).toBe("Manager · Reports go to Storefront lead");
+		expect(workerRow(view, "Reporting")!.props.projectName).toBe("Manager · Reports go to Orchestrator · lead-2");
 	});
 
 	it("keeps saying where a team's reports go while a filter hides some of its workers", () => {
@@ -1499,6 +1499,20 @@ describe("FleetTreeList", () => {
 		expect(outline(view)).toContain("  Reporting");
 	});
 
+	it("lets go of a focused team whose manager was deleted, once its computer says so", async () => {
+		answerWith();
+		const view = renderTeams();
+		inspectRow(view, "Release");
+		act(() => button(view, "Focus team")!.props.onPress());
+		act(() => view.update(teamList({}, teamSessions.filter(({ id }) => id !== "Release"))));
+		expect(outline(view)).toEqual(["orch", "  Release", "    Tax", "    Retries"]);
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+		expect(lookUps()).toEqual(["Release"]);
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
+		expect(outline(view).map((row: string) => row.trim())).toEqual(expect.arrayContaining(["Tax", "Retries", "Reporting"]));
+		expect(workerRow(view, "Release")).toBeUndefined();
+	});
+
 	it("looks up a closed manager before whoever started the worker, and nobody above the starter", async () => {
 		answerWith(past("Manager", { parentSessionId: "lead" }), past("Starter", { parentSessionId: "Above the starter" }));
 		const view = await renderTeam([worker("Task", { parentSessionId: "Starter", managerSessionId: "Manager" })], [orchestrator("lead")]);
@@ -1528,7 +1542,40 @@ describe("FleetTreeList", () => {
 		press(view, "Back to results");
 		toggleTeam(view, "Far", "mac");
 		inspectRow(view, "There");
-		expect(detailLines(view)).toEqual(["Reports to Far"]);
+		expect(detailLines(view)).toEqual(["Spawned by Far"]);
+	});
+
+	it("names nobody for reports that wait for an orchestrator to start, and still says who started the session", async () => {
+		const exited = orchestrator("lead", { activity: "exited" });
+		const cases: [string, HostedSession[], HostedOrchestrator[], string][] = [
+			["a closed orchestrator", [], [], "Spawned by First lead · Archived"],
+			["an exited orchestrator", [], [exited], "Spawned by Storefront lead"],
+			["a closed manager", [past("Starter")], [], "Spawned by Starter · Archived"],
+			["an exited manager", [worker("Starter", { activity: "exited" })], [exited], "Spawned by Starter"],
+		];
+		for (const [name, starters, orchestrators, line] of cases) {
+			const starter = starters[0]?.id ?? "lead";
+			answerWith(past("lead", { kind: "orchestrator", displayName: "First lead" }), past("Starter"));
+			const view = await renderTeam([worker("Task", { parentSessionId: starter }), ...starters.filter((session) => !session.isTerminated)], orchestrators);
+			if (starter === "Starter") {
+				expect(workerRow(view, "Starter")!.props.projectName, name).toBe("Manager");
+				toggleTeam(view, "Starter");
+			}
+			expect(texts(view).filter((text) => String(text).includes("Reports go to")), name).toEqual([]);
+			inspectRow(view, "Task");
+			expect(detailLines(view), name).toEqual([line]);
+			act(() => view.unmount());
+		}
+	});
+
+	it("does not say that an orchestrator reports to whoever started it", () => {
+		const view = render([], [], "open", [], [orchestrator("lead-1", { title: "First lead", otherLive: [
+			orchestrator("lead-2", { title: "Second lead", parentSessionId: "lead-1" }),
+		] })]);
+		act(() => view.root.findAllByType("Pressable" as never)
+			.find((row) => String(row.props.accessibilityLabel).startsWith("Second lead, "))!.props.onPress());
+		expect(shownTitle(view)).toBe("Second lead");
+		expect(detailLines(view)).toEqual(["Spawned by First lead"]);
 	});
 
 	describe("Change manager", () => {
