@@ -70,7 +70,7 @@ func (s *Service) Change(ctx context.Context, worker, manager domain.SessionID) 
 		Worker: worker, Manager: manager, At: s.d.Now().UTC(), NoticeID: "manager-change:" + hex.EncodeToString(raw),
 	})
 	if err != nil {
-		return domain.ManagerChanged{}, refusal(err)
+		return domain.ManagerChanged{}, Refusal(err)
 	}
 	s.wake()
 	return changed, nil
@@ -156,7 +156,8 @@ func (s *Service) deliver(ctx context.Context, notice domain.ManagerChangeNotice
 	}
 }
 
-func refusal(err error) error {
+// Refusal says in a sentence why a manager was refused; other errors stay as they are.
+func Refusal(err error) error {
 	var refused *domain.ManagerChangeRefusedError
 	if !errors.As(err, &refused) {
 		return err
@@ -166,6 +167,9 @@ func refusal(err error) error {
 	case domain.ManagerRefusedUnknownSession:
 		return apierr.NotFound("SESSION_NOT_FOUND", fmt.Sprintf("There is no session %s.", id))
 	case domain.ManagerRefusedNotWorker:
+		if id == "" { // It is only being started.
+			return apierr.Invalid("MANAGER_WORKERS_ONLY", "Only a worker can be started for a manager.", nil)
+		}
 		return apierr.Invalid("MANAGER_WORKERS_ONLY", fmt.Sprintf("Session %s is not a worker, so its manager cannot change.", id), nil)
 	case domain.ManagerRefusedWorkerClosed:
 		return apierr.Conflict("SESSION_CLOSED", fmt.Sprintf("Session %s is closed, so its manager cannot change.", id), nil)
@@ -175,6 +179,8 @@ func refusal(err error) error {
 		return apierr.Conflict("MANAGER_CLOSED", fmt.Sprintf("Session %s is closed. Name an open manager.", id), nil)
 	case domain.ManagerRefusedMoved:
 		return apierr.Conflict("MANAGER_MOVED", fmt.Sprintf("Session %s moved to another computer. Name a manager on this one.", id), nil)
+	case domain.ManagerRefusedElsewhere:
+		return apierr.Invalid("MANAGER_ON_OTHER_COMPUTER", fmt.Sprintf("Session %s is on another computer. Name a manager on this one.", id), nil)
 	case domain.ManagerRefusedHidden:
 		return apierr.Invalid("MANAGER_NOT_ALLOWED", fmt.Sprintf("Session %s cannot be a manager. Name an open worker or the orchestrator.", id), nil)
 	case domain.ManagerRefusedOtherProject:

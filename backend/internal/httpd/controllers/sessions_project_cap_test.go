@@ -41,6 +41,7 @@ func TestCoordinationSpawnErrorNamesSettingForPermissionRefusal(t *testing.T) {
 	}{
 		{"coordination key, permission refused", coordinationKey, "SPAWN_PERMISSION_EXCEEDS_POLICY", settingText},
 		{"coordination key, other code", coordinationKey, "UNSUPPORTED_MODEL", coordinationSpawnFailureMessage},
+		{"coordination key, manager refused", coordinationKey, "MANAGER_CLOSED", detail},
 		{"full credential, permission refused", &requestscope.Credential{Kind: requestscope.CredentialPassword}, "SPAWN_PERMISSION_EXCEEDS_POLICY", detail},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
