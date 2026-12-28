@@ -399,16 +399,16 @@ function setTeams(trees: readonly LayoutNode[], room?: number): void {
 	const holdsTeams = (node: LayoutNode) => node.children.some((child) => child.team);
 	// Under one card: a manager alone there needs no room for a second one, whatever else its lead has started.
 	const abreast = nodes.some((node) => node.children.filter((child) => child.team).length > 1) ? 2 : 1;
-	// Teams that fill one row may be drawn a little smaller; more than one row opens at 100%.
-	const wraps = nodes.some((node) => holdsTeams(node) && node.children.length > abreast);
 	const needed = abreast === 1 ? ONE_TEAM : TWO_TEAMS;
-	const pairsFit = room === undefined || (wraps ? needed + RAIL_INSET : needed * FLEET_READABLE_ZOOM) <= room;
-	const teamWrap = room === undefined ? undefined : pairsFit ? Math.max(needed, room - RAIL_INSET) : room - RAIL_INSET;
+	// Room for the rail of a second row counts from the start, so a card that starts one changes no team's columns.
+	const pairsFit = room === undefined || (needed + TEAM_PAIRS.inset) * FLEET_READABLE_ZOOM <= room;
 	for (const node of nodes) {
 		const pairs = node.children.some((child) => child.pile) ? STACK_PAIRS : TEAM_PAIRS;
 		if (node.team && !holdsTeams(node)) node.setIn = pairsFit ? pairs : TEAM_COLUMN;
 		else if (node.children.some(holdsTeam)) {
-			node.setIn = { ...node.setIn, wrap: teamWrap ?? node.setIn.wrap, gap: holdsTeams(node) ? TEAM_GAP : node.setIn.gap };
+			const { gap, inset, rail } = holdsTeams(node) ? TEAM_PAIRS : node.setIn;
+			const wrap = room === undefined ? node.setIn.wrap : Math.max(pairsFit ? needed : 0, room - inset);
+			node.setIn = { ...node.setIn, wrap, gap, inset, rail };
 		}
 	}
 }

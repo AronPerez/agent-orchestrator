@@ -56,6 +56,8 @@ const MAX_ZOOM = 1.5;
 const ZOOM_STEP = 1.2;
 const TILE_ZOOM = 0.5;
 const MARGIN = 24;
+// Top down needs the width: with this, two teams stand side by side in a 1280 window beside the sidebar.
+const TOP_DOWN_SIDE_MARGIN = 12;
 const CONTROLS_CLEARANCE = 56;
 const COUNT_LINE_HEIGHT = 18;
 const COUNTS_GAP = 8;
@@ -76,8 +78,8 @@ const arrowhead = ({ x, y }: FleetCanvasConnector["tip"], heading: FleetCanvasHe
 	const [side, rise] = back.x ? [0, 4] : [4, 0];
 	return `M ${x + back.x - side} ${y + back.y - rise} L ${x} ${y} L ${x + back.x + side} ${y + back.y + rise}`;
 };
-const shiftIntoView = (start: number, end: number, limit: number) => {
-	if (start < MARGIN) return MARGIN - start;
+const shiftIntoView = (start: number, end: number, from: number, limit: number) => {
+	if (start < from) return from - start;
 	return end > limit ? limit - end : 0;
 };
 
@@ -160,6 +162,8 @@ export function FleetCanvas({
 	const closedOverKey = useRef<string>(undefined);
 	const selectedPath = useRef<{ key: string; above: string[] }>(undefined);
 
+	const topDown = direction === "down" && !positions;
+	const margin = { x: topDown ? TOP_DOWN_SIDE_MARGIN : MARGIN, y: MARGIN };
 	const piles = pile && stacksOn;
 	const shown = `${viewKey}\n${stacksOn}`;
 	const cardsByKey = useMemo(() => new Map(cards.map((card) => [card.key, card])), [cards]);
@@ -204,12 +208,10 @@ export function FleetCanvas({
 	};
 	const drawnAtScale = (k: number) => {
 		const { x, y } = layout.origin ?? { x: 0, y: 0 };
-		return { k, x: Math.max(MARGIN, (size.width - layout.width * k) / 2) - (x + shift.x) * k, y: MARGIN - (y + shift.y) * k };
+		return { k, x: Math.max(margin.x, (size.width - layout.width * k) / 2) - (x + shift.x) * k, y: margin.y - (y + shift.y) * k };
 	};
-	const fittedScale = () => {
-		const room = { width: size.width - 2 * MARGIN, height: size.height - MARGIN - CONTROLS_CLEARANCE };
-		return Math.min(1, Math.max(MIN_ZOOM, Math.min(room.width / layout.width, room.height / layout.height)));
-	};
+	const widthScale = () => Math.min(1, (size.width - 2 * margin.x) / layout.width);
+	const fittedScale = () => Math.max(MIN_ZOOM, Math.min(widthScale(), (size.height - margin.y - CONTROLS_CLEARANCE) / layout.height));
 	const fit = () => {
 		if (!size.width || !size.height || !layout.width) return;
 		applyTransform(drawnAtScale(fittedScale()));
@@ -231,8 +233,8 @@ export function FleetCanvas({
 		const current = zoomTransform(surface);
 		const left = current.x + (box.x + shift.x) * current.k;
 		const top = current.y + (box.y + shift.y) * current.k;
-		const dx = shiftIntoView(left, left + box.width * current.k, size.width - MARGIN);
-		const dy = shiftIntoView(top, top + box.height * current.k, size.height - CONTROLS_CLEARANCE);
+		const dx = shiftIntoView(left, left + box.width * current.k, margin.x, size.width - margin.x);
+		const dy = shiftIntoView(top, top + box.height * current.k, margin.y, size.height - CONTROLS_CLEARANCE);
 		return { current, dx, dy };
 	};
 	const isInView = (key: string) => {
@@ -244,17 +246,17 @@ export function FleetCanvas({
 		const surface = surfaceRef.current;
 		if (!surface || !size.width || !size.height) return from;
 		const current = zoomTransform(surface);
-		const limit = { x: size.width - MARGIN, y: size.height - CONTROLS_CLEARANCE };
+		const limit = { x: size.width - margin.x, y: size.height - CONTROLS_CLEARANCE };
 		const show = (at: Point, areas: readonly Pick<FleetCanvasBox, "x" | "y" | "width" | "height">[]): Point => {
 			const along = (axis: "x" | "y", side: "width" | "height") => {
 				const start = current[axis] + (at[axis] + Math.min(...areas.map((area) => area[axis]))) * current.k;
 				const end = current[axis] + (at[axis] + Math.max(...areas.map((area) => area[axis] + area[side]))) * current.k;
-				const fits = end - start <= limit[axis] - MARGIN;
-				return fits ? at[axis] + shiftIntoView(start, end, limit[axis]) / current.k : at[axis];
+				const fits = end - start <= limit[axis] - margin[axis];
+				return fits ? at[axis] + shiftIntoView(start, end, margin[axis], limit[axis]) / current.k : at[axis];
 			};
 			return areas.length ? { x: along("x", "width"), y: along("y", "height") } : at;
 		};
-		const allFits = layout.width * current.k <= limit.x - MARGIN && layout.height * current.k <= limit.y - MARGIN;
+		const allFits = layout.width * current.k <= limit.x - margin.x && layout.height * current.k <= limit.y - margin.y;
 		const whole = { x: 0, y: 0, ...layout.origin, width: layout.width, height: layout.height };
 		return show(show(from, allFits ? [whole] : layout.boxes.filter((box) => inView.has(box.key))), [closed]);
 	};
@@ -270,12 +272,14 @@ export function FleetCanvas({
 	const closedStackOf = (key: string) =>
 		layout.boxes.find((box) => box.pile && !box.pile.open && box.pile.memberKeys.includes(key));
 	const drawnKey = (key?: string) => key === undefined ? undefined : boxesByKey.has(key) ? key : closedStackOf(key)?.key;
-	// An automatic view never shrinks the names away: a drawing too big for that opens at full size on one card.
+	// An automatic view never shrinks the names away: a drawing too big for that opens on one card, at full size or, Top
+	// down, at the size its width fits.
 	const enter = (kept?: string) => {
 		if (!size.width || !size.height || !layout.width) return;
 		const k = fittedScale();
 		const whole = k >= FLEET_READABLE_ZOOM;
-		applyTransform(drawnAtScale(whole ? k : 1));
+		const part = topDown && widthScale() >= FLEET_READABLE_ZOOM ? widthScale() : 1;
+		applyTransform(drawnAtScale(whole ? k : part));
 		view.current = whole ? "whole" : "part";
 		const target = drawnKey(kept) ?? drawnKey(firstResultKey) ?? layout.boxes[0]?.key;
 		// Moved onto a card the person was on, the view is theirs: a later resize must not go back to the first match.
@@ -358,7 +362,7 @@ export function FleetCanvas({
 		const measure = () => setSize({
 			width: surface.clientWidth,
 			height: surface.clientHeight,
-			room: frame?.clientWidth ? frame.clientWidth - 2 * MARGIN : undefined,
+			room: frame?.clientWidth ? frame.clientWidth - 2 * TOP_DOWN_SIDE_MARGIN : undefined,
 		});
 		const observer = new ResizeObserver(measure);
 		observer.observe(surface);
