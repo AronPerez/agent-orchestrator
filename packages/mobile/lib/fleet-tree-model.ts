@@ -184,15 +184,20 @@ export function mobileFleetSearchText(
 }
 
 export type MobileFleetNode = FleetSessionNode<MobileFleetSession>;
-export type MobileFleetEntry = { node: MobileFleetNode; parent?: MobileFleetNode };
+export type MobileFleetEntry = {
+	node: MobileFleetNode;
+	parent?: MobileFleetNode;
+	/** The rows it is drawn under: project, computer and every session above it. */
+	above: readonly string[];
+};
 
 export function indexMobileFleet(projects: readonly FleetProjectNode<MobileFleetSession>[]): Map<string, MobileFleetEntry> {
 	const entries = new Map<string, MobileFleetEntry>();
-	const visit = (node: MobileFleetNode, parent?: MobileFleetNode) => {
-		entries.set(node.key, { node, parent });
-		for (const child of node.children) visit(child, node);
+	const visit = (node: MobileFleetNode, above: readonly string[], parent?: MobileFleetNode) => {
+		entries.set(node.key, { node, parent, above });
+		for (const child of node.children) visit(child, [...above, node.key], node);
 	};
-	for (const project of projects) for (const machine of project.machines) for (const node of machine.sessions) visit(node);
+	for (const project of projects) for (const machine of project.machines) for (const node of machine.sessions) visit(node, [project.key, machine.key]);
 	return entries;
 }
 
@@ -222,6 +227,7 @@ export function mobileFleetCollapsedKeys(
 	preferences: FleetCollapsePreferences,
 	entries: ReadonlyMap<string, MobileFleetEntry>,
 	expandedTeamKey: string | undefined,
+	openedKeys: ReadonlySet<string>,
 ): Set<string> {
 	const leaf = (node: MobileFleetNode): MobileFleetNode => ({ ...node, children: [] });
 	const collapsed = resolveFleetCollapsedKeys(projects.map((project) => ({
@@ -232,6 +238,8 @@ export function mobileFleetCollapsedKeys(
 				node.role === "orchestrator" ? { ...node, children: node.children.map(leaf) } : leaf(node)),
 		})),
 	})), preferences);
+	for (const key of openedKeys) collapsed.delete(key);
+	// Of the teams, only the expanded one and those above it are open.
 	for (const [key, entry] of entries) if (isMobileFleetTeam(entry)) collapsed.add(key);
 	let open = expandedTeamKey ? entries.get(expandedTeamKey) : undefined;
 	while (open && isMobileFleetTeam(open)) {

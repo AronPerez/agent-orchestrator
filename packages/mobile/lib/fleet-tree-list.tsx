@@ -497,6 +497,8 @@ export function FleetTreeList({
 	const [filter, setFilter] = useState<FleetState>();
 	const [teamKey, setTeamKey] = useState<string>();
 	const [expandedTeamKey, setExpandedTeamKey] = useState<string>();
+	/** Rows opened to show the session last stepped to. Never saved. */
+	const [openedKeys, setOpenedKeys] = useState<ReadonlySet<string>>(NO_KEYS);
 	const [selectedKey, setSelectedKey] = useState<string>();
 	const searchWords = useMemo(() => query.toLowerCase().split(/\s+/).filter(Boolean), [query]);
 	const searching = searchWords.length > 0;
@@ -742,9 +744,9 @@ export function FleetTreeList({
 	}, [filter, live, matchesSearch, searching]);
 	const collapsed = useMemo(
 		() => narrowedBy
-			? narrowedFolds.keys
-			: mobileFleetCollapsedKeys(visible.projects, preferences, entries, expandedTeamKey),
-		[entries, expandedTeamKey, narrowedBy, narrowedFolds.keys, preferences, visible.projects],
+			? new Set([...narrowedFolds.keys].filter((key) => !openedKeys.has(key)))
+			: mobileFleetCollapsedKeys(visible.projects, preferences, entries, expandedTeamKey, openedKeys),
+		[entries, expandedTeamKey, narrowedBy, narrowedFolds.keys, openedKeys, preferences, visible.projects],
 	);
 	const treeRows = useMemo(() => flattenRows(visible.projects, collapsed), [collapsed, visible.projects]);
 	const shownArchive = useMemo(
@@ -781,6 +783,7 @@ export function FleetTreeList({
 	}, []);
 	const toggle = useCallback((key: string) => {
 		const folded = collapsed.has(key);
+		setOpenedKeys((current) => current.has(key) ? new Set([...current].filter((opened) => opened !== key)) : current);
 		if (narrowedBy) {
 			const keys = new Set(collapsed);
 			if (folded) keys.delete(key);
@@ -808,10 +811,11 @@ export function FleetTreeList({
 	const results = useMemo(() => inspecting ? mobileFleetResults(visible.projects, visible.leadIns) : [], [inspecting, visible]);
 	const stepTo = (position: number) => {
 		const key = results[position]!;
-		const { node, parent } = entries.get(key)!;
+		const { node, parent, above } = entries.get(key)!;
 		haptics.select();
 		setSelectedKey(key);
-		// The list opens the team stepped into, so the way back finds the session there.
+		// The list opens every row above the session, so the way back finds it there.
+		setOpenedKeys(new Set(above));
 		if (!narrowedBy && parent && isMobileFleetTeam(entries.get(parent.key)!)) setExpandedTeamKey(parent.key);
 		AccessibilityInfo.announceForAccessibility(`${node.session.title}, ${position + 1} of ${results.length}`);
 	};

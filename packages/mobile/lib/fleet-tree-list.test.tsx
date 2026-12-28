@@ -1032,7 +1032,7 @@ describe("FleetTreeList", () => {
 		return view;
 	}
 	const press = (view: ReactTestRenderer, accessibilityLabel: string) =>
-		act(() => view.root.findByProps({ accessibilityLabel }).props.onPress());
+		act(() => view.root.findByProps({ accessibilityLabel }).props.onPress({ stopPropagation() {} }));
 	const button = (view: ReactTestRenderer, title: string) =>
 		view.root.findAllByType("Button" as never).find((node) => node.props.title === title);
 	const inspectRow = (view: ReactTestRenderer, id: string) => act(() => workerRow(view, id)!.props.onInspect());
@@ -1083,6 +1083,49 @@ describe("FleetTreeList", () => {
 		const stepped = shownTitle(view);
 		act(() => { fixtures.back.at(-1)!(); });
 		expect(workerRow(view, String(stepped))).toBeDefined();
+	});
+
+	it("opens a folded project on the way to the session stepped to, without saving that", () => {
+		const second: HostedProject = { ...project, id: "second", name: "Second" };
+		const view = render([]);
+		act(() => view.update(fleetList([
+			worker("First"),
+			...Array.from({ length: 8 }, (_, index) => worker(`Later ${index}`, { projectId: "second" })),
+		], [], "open", [], [], { projects: [project, second] })));
+		expect(shownRows(view)).toEqual(["box/First"]);
+		fixtures.setItem.mockClear();
+		inspectRow(view, "First");
+		press(view, "Next result");
+		const stepped = String(shownTitle(view));
+		press(view, "Back to results");
+		expect(workerRow(view, stepped)).toBeDefined();
+		expect(fixtures.setItem).not.toHaveBeenCalled();
+
+		press(view, "Second, 8 working");
+		expect(shownRows(view)).toEqual(["box/First"]);
+	});
+
+	it("opens a folded lead, and a team folded under a filter, for the session stepped to", () => {
+		const view = renderTeams();
+		const lead = () => view.root.findAllByType("Pressable" as never)
+			.find((node) => String(node.props.accessibilityLabel).startsWith("Storefront lead, "))!;
+		press(view, "Collapse Storefront lead");
+		expect(shownRows(view)).toEqual([]);
+		act(() => lead().props.onPress());
+		press(view, "Next result");
+		const stepped = String(shownTitle(view));
+		press(view, "Back to results");
+		expect(workerRow(view, stepped)).toBeDefined();
+
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		toggleTeam(view, "Reporting");
+		expect(workerRow(view, "Refunds")).toBeUndefined();
+		inspectRow(view, "Tax");
+		press(view, "Next result");
+		press(view, "Back to results");
+		expect(workerRow(view, "Refunds")).toBeDefined();
+		toggleTeam(view, "Reporting");
+		expect(workerRow(view, "Refunds")).toBeUndefined();
 	});
 
 	it("focuses one team from a member's details, and goes back to all teams", () => {
