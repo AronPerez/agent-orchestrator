@@ -1474,7 +1474,7 @@ export const SessionInspector = memo(function SessionInspector({
 const NO_CANVAS_FRAMES: CanvasFrame[] = [];
 const SUBAGENT_STATE_DOT: Record<SubagentState, string | undefined> = {
 	working: "bg-status-working",
-	waiting: "bg-status-needs-you",
+	waiting: "bg-status-in-review",
 	failed: "bg-destructive",
 	done: undefined,
 	stopped: undefined,
