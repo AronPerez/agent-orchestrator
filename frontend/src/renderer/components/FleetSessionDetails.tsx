@@ -112,13 +112,13 @@ export function FleetSessionDetails({
 					</p>
 				)}
 				{context?.map((line) => <p className="text-xs text-muted-foreground" key={line}>{line}</p>)}
-				<div className="flex flex-wrap gap-2 pt-1">
+				<div className="flex flex-col items-start gap-2 pt-1">
 					<Button variant="primary" size="sm" onClick={open}>
 						{awaitsReply ? t("fleet.reply") : t("notify.openSessionTitle")}
 						<ExternalLink className="size-icon-xs" />
 					</Button>
 					{onFocusTeam ? (
-						<Button variant="secondary" size="sm" onClick={onFocusTeam}>
+						<Button className="w-full" variant="secondary" size="sm" onClick={onFocusTeam}>
 							{t("fleet.focusTeamAction")}
 						</Button>
 					) : null}

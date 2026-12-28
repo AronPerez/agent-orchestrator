@@ -27,7 +27,7 @@ import { useCallback, useDeferredValue, useEffect, useImperativeHandle, useLayou
 import { flushSync } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, Bot, Check, ChevronLeft, ChevronRight, Folder, Monitor, Server, Users, Workflow } from "@/components/app-icons";
+import { ArrowLeft, Bot, Check, ChevronLeft, ChevronRight, Folder, Monitor, Search, Server, Users, Workflow } from "@/components/app-icons";
 import { fleetReturnConflicts, sessionRollupStatus, stateView, type FleetReturn } from "../hooks/useOpenFleetSession";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import type { MessageKey } from "../i18n";
@@ -1591,7 +1591,10 @@ export function FleetOverview({
 							}
 						}}
 					>
-						<ContextMenuItem onSelect={() => { searchRequested.current = true; }}>{t("fleet.search")}</ContextMenuItem>
+						<ContextMenuItem onSelect={() => { searchRequested.current = true; }}>
+							<Search aria-hidden="true" />
+							{t("fleet.search")}
+						</ContextMenuItem>
 						<ContextMenuSeparator />
 						<MenuChoices
 							choices={statusChoices}
@@ -1599,10 +1602,10 @@ export function FleetOverview({
 							onChoose={(value) => setStateFilter((value || undefined) as FleetState | undefined)}
 							value={stateFilter ?? ""}
 						/>
+						<MenuChoices choices={teamChoices} label={t("fleet.focusTeam")} onChoose={(value) => setTeamKey(value || undefined)} value={teamKey ?? ""} />
 						{groupBy === "manager" ? (
 							<MenuChoices choices={layoutChoices} label={t("fleet.layout")} onChoose={chooseLayout} value={layout} />
 						) : null}
-						<MenuChoices choices={teamChoices} label={t("fleet.focusTeam")} onChoose={(value) => setTeamKey(value || undefined)} value={teamKey ?? ""} />
 						<MenuChoices choices={groupChoices} label={t("fleet.groupSessions")} onChoose={(value) => setGroupBy(value as FleetGroupBy)} value={groupBy} />
 						<ContextMenuSeparator />
 						<ContextMenuItem aria-checked={showArchived} onSelect={() => setShowArchived((value) => !value)} role="menuitemcheckbox">
