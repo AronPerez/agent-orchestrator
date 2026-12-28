@@ -7126,6 +7126,7 @@
 	"fleet.closeSearch": "关闭搜索",
 	"fleet.viewAll": "查看所有会话",
 	"fleet.reportsTo": "汇报给 {{name}}",
+	"fleet.reportsGoTo": "汇报会发给 {{name}}",
 	"fleet.searchEmptyTitle": "无匹配结果",
 	"fleet.searchEmptyHint": "试试其他名称、会话 ID、分支或 Pull Request。",
 	"fleet.nothingNeedsYou": "没有需要你处理的内容",

@@ -7257,6 +7257,7 @@
 	"fleet.closeSearch": "Close search",
 	"fleet.viewAll": "View all sessions",
 	"fleet.reportsTo": "Reports to {{name}}",
+	"fleet.reportsGoTo": "Reports go to {{name}}",
 	"fleet.searchEmptyTitle": "No matches",
 	"fleet.searchEmptyHint": "Try a different name, session ID, branch or pull request.",
 	"fleet.nothingNeedsYou": "Nothing needs you",

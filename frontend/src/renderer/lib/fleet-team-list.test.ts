@@ -1,8 +1,8 @@
-import { buildFleetTree, type FleetSessionNode, type FleetTreeSession } from "@aoagents/product-ui";
+import { buildFleetTree, type FleetReportLine, type FleetSessionNode, type FleetTreeSession } from "@aoagents/product-ui";
 import { describe, expect, it } from "vitest";
 import { fleetTeams, type FleetTeamRow } from "./fleet-team-list";
 
-type Session = FleetTreeSession;
+type Session = FleetTreeSession & FleetReportLine;
 
 function rowsOf(projects: Record<string, Session[]>): FleetTeamRow<Session>[] {
 	const machine = { id: "this-computer", name: "This computer", reachable: true };
@@ -32,6 +32,12 @@ describe("fleetTeams", () => {
 		const keys = fleetTeams(rows).map((team) => team.key);
 		expect(new Set(keys).size).toBe(keys.length);
 		expect(new Set(fleetTeams(rows).map((team) => team.placeKey)).size).toBe(2);
+	});
+
+	it("lists sessions without a lead here together when the same session gets their reports, whoever started them", () => {
+		const started = (id: string, parentSessionId: string, reportsToId?: string | null): Session => ({ ...worker(id, parentSessionId), parentHostId: "elsewhere", reportsToId });
+		const rows = rowsOf({ store: [started("a", "far", "lead"), started("b", "farther", "lead"), started("c", "far", null), started("d", "farther", null)] });
+		expect(drawn(rows)).toEqual([[undefined, ["a", "b"]], [undefined, ["c"]], [undefined, ["d"]]]);
 	});
 
 	it("keeps every session exactly once", () => {

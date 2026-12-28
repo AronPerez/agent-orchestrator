@@ -3502,7 +3502,7 @@ describe("Fleet map menu", () => {
 
 				expect(covered()).toBe(true);
 				expect(title()).toHaveFocus();
-				expect(panel()).toHaveTextContent("Spawned by Checkout release");
+				expect(panel()).toHaveTextContent("Reports to Checkout release");
 				await userEvent.click(next());
 				expect(next()).toHaveFocus();
 				await userEvent.keyboard("{Escape}");
@@ -3520,7 +3520,7 @@ describe("Fleet map menu", () => {
 				setNarrow(true);
 				expect(covered()).toBe(true);
 				expect(title()).toHaveFocus();
-				expect(panel()).toHaveTextContent("Spawned by Checkout release");
+				expect(panel()).toHaveTextContent("Reports to Checkout release");
 
 				setNarrow(false);
 				expect(covered()).toBe(false);
@@ -3581,7 +3581,7 @@ describe("Fleet map menu", () => {
 			expect(screen.getByRole("button", { name: "Reply" })).toBeInTheDocument();
 		});
 
-		it("repeats the parent only where the view does not draw it, and keeps real warnings", async () => {
+		it("says who started a session only when that is not who it reports to, and keeps real warnings", async () => {
 			render(
 				<FleetOverview
 					localWorkspaces={[workspace("storefront", "Storefront", [release, tax])]}
@@ -3600,7 +3600,7 @@ describe("Fleet map menu", () => {
 
 			await chooseGrouping("By status");
 			await userEvent.click(result("Confirm tax rounding"));
-			expect(panel()).toHaveTextContent("Spawned by Checkout release");
+			expect(panel()).toHaveTextContent("Reports to Checkout release");
 		});
 
 		it("keeps an archived manager as context until archived sessions are shown", async () => {

@@ -7604,6 +7604,7 @@
 	"fleet.closeSearch": "Закрыть поиск",
 	"fleet.viewAll": "Показать все сессии",
 	"fleet.reportsTo": "Подчиняется: {{name}}",
+	"fleet.reportsGoTo": "Отчёты получает: {{name}}",
 	"fleet.searchEmptyTitle": "Ничего не найдено",
 	"fleet.searchEmptyHint": "Попробуйте другое название, ID сессии, ветку или pull request.",
 	"fleet.nothingNeedsYou": "Вашего внимания ничего не требует",

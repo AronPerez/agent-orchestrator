@@ -200,6 +200,8 @@ export type WorkspaceSession = {
 	/** Stable installation that owns parentSessionId; absent means a local parent. */
 	parentHostId?: string;
 	parentSessionId?: string;
+	/** The manager a person chose, on the session's own computer; absent means it reports to who started it. */
+	managerSessionId?: string;
 	activeAgentSwitch?: AgentSwitchSummary;
 	workspaceCleanup?: "pending" | "removed" | "preserved_dirty" | "failed" | "not_applicable";
 	/** The cleanup was started by a sweep, not an archive: its state raises no app feedback. */
