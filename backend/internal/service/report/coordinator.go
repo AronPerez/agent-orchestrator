@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"slices"
 	"sort"
@@ -81,6 +82,7 @@ type Delivery interface {
 // Coordinator delivers durable report batches to active orchestrators.
 type Coordinator struct {
 	unreturned       []unreturnedBatch                          // guarded by mu
+	unreturnedLogged time.Time                                  // guarded by mu
 	routeMovedReport func(context.Context, domain.ReportRecord) // guarded by mu
 
 	store               DeliveryStore
@@ -93,6 +95,7 @@ type Coordinator struct {
 	onBatchFailed       func(context.Context, PreparedBatch, error)
 	held                func(context.Context, domain.ProjectID) bool
 	artifactDir         func(domain.SessionID) string
+	log                 *slog.Logger
 	failureSeq          map[domain.ReportLane]int
 	failureAckedSeq     map[domain.ReportLane]int
 	wake                chan struct{}
@@ -269,6 +272,8 @@ type CoordinatorDeps struct {
 	Held func(context.Context, domain.ProjectID) bool
 	// ArtifactDir is a session's artifact directory. With it, a routine worker's text artifacts are read into its done report.
 	ArtifactDir func(domain.SessionID) string
+	// Logger defaults to slog.Default.
+	Logger *slog.Logger
 }
 
 // NewCoordinator constructs an idle report delivery coordinator.
@@ -290,6 +295,9 @@ func NewCoordinator(d CoordinatorDeps) *Coordinator {
 	} else if d.Expiry < 0 {
 		d.Expiry = 0
 	}
+	if d.Logger == nil {
+		d.Logger = slog.Default()
+	}
 	return &Coordinator{
 		store:               d.Store,
 		delivery:            d.Delivery,
@@ -301,6 +309,7 @@ func NewCoordinator(d CoordinatorDeps) *Coordinator {
 		onBatchFailed:       d.OnBatchFailed,
 		held:                d.Held,
 		artifactDir:         d.ArtifactDir,
+		log:                 d.Logger,
 		failureSeq:          make(map[domain.ReportLane]int),
 		failureAckedSeq:     make(map[domain.ReportLane]int),
 		wake:                make(chan struct{}, 1),
@@ -435,8 +444,6 @@ func (c *Coordinator) RunDue(ctx context.Context) (time.Duration, error) {
 			}
 			continue
 		}
-		// Held until a batch of the lane is delivered (see deliverLane).
-		c.earlyHold[lane] = now.Add(OrchestratorBusyRetry)
 		if err := c.deliverLane(ctx, lane); err != nil && !errors.Is(err, domain.ErrMovedReportsUnrouted) {
 			return c.retryDelay, err
 		}
@@ -617,8 +624,13 @@ func (c *Coordinator) earlyFlushAt(ctx context.Context, lane domain.ReportLane, 
 
 func (c *Coordinator) deliverLane(ctx context.Context, lane domain.ReportLane) error {
 	batch, err := c.claim(ctx, lane)
-	if err != nil || len(batch.Reports) == 0 {
+	if err != nil {
 		return err
+	}
+	// Held until a batch of the lane is delivered.
+	c.earlyHold[lane] = c.now().UTC().Add(OrchestratorBusyRetry)
+	if len(batch.Reports) == 0 {
+		return nil
 	}
 	target, ok, err := c.recipient(ctx, lane, batch.fromSubagent())
 	if err != nil {
