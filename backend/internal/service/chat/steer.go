@@ -931,6 +931,9 @@ func (c *Controller) SteerOrSend(
 				queuedBatchIDs(batch), reason, c.now(), false); failErr != nil {
 				c.log.Error("failed to settle fallback batch", "error", failErr)
 			}
+			if c.neverSent(turn, err) {
+				c.returnNotes(ctx, queuedBatchIDs(batch)...)
+			}
 		}
 		return SteerOrSendResult{}, err
 	}

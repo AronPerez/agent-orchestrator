@@ -16,10 +16,11 @@ WHERE (origin_session_id, client_message_id, target_project_id) IN (
 DELETE FROM bot_reply_turns WHERE turn_id = ?;
 
 -- A stop settles a message that still waited as interrupted, like one that ran,
--- but only one that ran has a start.
+-- but only one that ran has a start. One closed with its chat says so in its error.
 -- name: QueuedTurnDropped :one
 SELECT EXISTS (
     SELECT 1 FROM conversation_turns
-    WHERE id = ? AND (state = 'cancelled'
+    WHERE id = sqlc.arg(id) AND (state = 'cancelled'
+        OR (state = 'failed' AND error_message = sqlc.arg(never_delivered))
         OR (state = 'interrupted' AND started_at IS NULL AND provider_turn_id = ''))
 );

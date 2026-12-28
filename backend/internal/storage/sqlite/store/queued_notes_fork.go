@@ -3,13 +3,14 @@ package store
 import (
 	"context"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
-// OnQueuedNotesDropped registers who is told that a queued message was deleted
-// or stopped, and which message took over its hidden block, "" when none did. It
-// runs once that is committed, before the next write, so it must not write.
+// OnQueuedNotesDropped registers who is told that a queued message was dropped
+// before its agent got it, and which message took over its hidden block, "" when
+// none did. It runs once that is committed, before the next write, so it must not write.
 func (s *Store) OnQueuedNotesDropped(listener func(turnID, movedTo string)) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -22,21 +23,60 @@ type droppedNote struct{ turnID, movedTo string }
 // droppedNotes are the queued messages one write dropped, in order.
 type droppedNotes []droppedNote
 
-// inQueueDropTx is inTx for a write that drops queued messages. Only when it has
-// committed is the listener told: a rolled back drop leaves the notes where they
-// were, and whoever looks up the message then finds it dropped. The caller must
-// hold writeMu.
+// inQueueDropTx is inTx for a write that drops queued messages. The caller must hold writeMu.
 func (s *Store) inQueueDropTx(ctx context.Context, what string, fn func(*gen.Queries, *droppedNotes) error) error {
+	return s.inTx(ctx, what, func(q *gen.Queries) error { return s.droppingNotes(q, fn) })
+}
+
+// droppingNotes runs fn, which drops queued messages, in the transaction q. Only
+// when that has committed is the listener told: a rolled back drop leaves the notes
+// where they were, and whoever looks up the message then finds it dropped.
+func (s *Store) droppingNotes(q *gen.Queries, fn func(*gen.Queries, *droppedNotes) error) error {
 	var dropped droppedNotes
-	if err := s.inTx(ctx, what, func(q *gen.Queries) error { return fn(q, &dropped) }); err != nil {
+	if err := fn(q, &dropped); err != nil {
 		return err
 	}
-	if s.onNotesDropped != nil {
-		for _, notes := range dropped {
-			s.onNotesDropped(notes.turnID, notes.movedTo)
+	if len(dropped) > 0 {
+		if s.notesDropping == nil {
+			s.notesDropping = map[*gen.Queries]droppedNotes{}
 		}
+		s.notesDropping[q] = append(s.notesDropping[q], dropped...)
 	}
 	return nil
+}
+
+// endNotesDropping closes the transaction q. Only what it committed is told.
+func (s *Store) endNotesDropping(q *gen.Queries, committed bool) {
+	dropped := s.notesDropping[q]
+	delete(s.notesDropping, q)
+	if !committed || s.onNotesDropped == nil {
+		return
+	}
+	for _, notes := range dropped {
+		s.onNotesDropped(notes.turnID, notes.movedTo)
+	}
+}
+
+// ReturnNotesOfTurns has the notes of queued messages whose send never arrived owed again.
+func (s *Store) ReturnNotesOfTurns(ctx context.Context, turnIDs []string) error {
+	for _, turnID := range turnIDs {
+		s.neverArrived.Store(turnID, true)
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.inTx(ctx, "return notes", func(q *gen.Queries) error { return s.returnNotes(ctx, q, turnIDs...) })
+}
+
+// returnNotes has the notes of queued messages that were dropped owed again. q must be a transaction.
+func (s *Store) returnNotes(ctx context.Context, q *gen.Queries, turnIDs ...string) error {
+	return s.droppingNotes(q, func(q *gen.Queries, dropped *droppedNotes) error {
+		for _, turnID := range turnIDs {
+			if err := followQueuedNotes(ctx, q, dropped, turnID, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // followQueuedNotes keeps the notes a dropped queued message carried given when
@@ -59,10 +99,17 @@ func followQueuedNotes(ctx context.Context, q *gen.Queries, dropped *droppedNote
 	return nil
 }
 
-// QueuedTurnDropped reports whether a message was deleted or stopped while it
-// still waited, so its agent never got it.
+// QueuedTurnDropped reports whether a message was deleted, stopped, closed with its
+// chat or refused before its agent got any of it.
 func (s *Store) QueuedTurnDropped(ctx context.Context, turnID string) (bool, error) {
-	dropped, err := s.qr.QueuedTurnDropped(ctx, turnID)
+	return s.queuedTurnDropped(ctx, s.qr, turnID)
+}
+
+func (s *Store) queuedTurnDropped(ctx context.Context, q *gen.Queries, turnID string) (bool, error) {
+	if _, refused := s.neverArrived.Load(turnID); refused {
+		return true, nil
+	}
+	dropped, err := q.QueuedTurnDropped(ctx, gen.QueuedTurnDroppedParams{ID: turnID, NeverDelivered: domain.TurnErrorNeverDelivered})
 	if err != nil {
 		return false, errors.Errorf("read whether turn %s was dropped: %w", turnID, err)
 	}
