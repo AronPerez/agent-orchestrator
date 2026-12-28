@@ -74,11 +74,16 @@ func (conv *taskConversation) isGoalTurn(i int) bool {
 	})
 }
 
-// takesLateAnswer reports a turn that was sent the answer to a late question.
-func (conv *taskConversation) takesLateAnswer(i int) bool {
+// takesAnswer reports a turn that is part of an earlier goal for the answer it
+// was sent: to a late question, or to a team request.
+func (conv *taskConversation) takesAnswer(i int) bool {
 	return slices.ContainsFunc(conv.sentTo(i), func(msg taskMessage) bool {
-		asked, _ := conv.askedIn(msg)
-		return asked != ""
+		if asked, _ := conv.askedIn(msg); asked != "" {
+			return true
+		}
+		call, ok := conv.teamCall(msg)
+		entry, _ := answerEntry(msg)
+		return ok && call.answeredBy(entry) && !staleAnswer(msg)
 	})
 }
 
@@ -96,13 +101,13 @@ func (conv *taskConversation) askerOf(i int) int {
 	return -1
 }
 
-// answeredGoal returns the goal that a late answer is for, and the answer's
-// turn: the answer running, else one waiting, else the newest one if it failed
-// or was stopped and no newer goal followed it.
+// answeredGoal returns the goal that an answer is for, and the answer's turn:
+// the answer running, else one waiting, else the newest one if it failed or was
+// stopped and no newer goal followed it.
 func (conv *taskConversation) answeredGoal() (goal, answer int, ok bool) {
 	for _, state := range []string{"running", "queued"} {
 		for i := len(conv.Turns) - 1; i >= 0; i-- {
-			if conv.Turns[i].State != state || !conv.takesLateAnswer(i) {
+			if conv.Turns[i].State != state || !conv.takesAnswer(i) {
 				continue
 			}
 			if goal, ok := conv.goalOf(i); ok {
@@ -111,7 +116,7 @@ func (conv *taskConversation) answeredGoal() (goal, answer int, ok bool) {
 		}
 	}
 	for i := len(conv.Turns) - 1; i >= 0; i-- {
-		if conv.takesLateAnswer(i) {
+		if conv.takesAnswer(i) {
 			state := conv.Turns[i].State
 			goal, ok = conv.goalOf(i)
 			return goal, i, ok && (state == "failed" || state == "interrupted")
@@ -137,7 +142,7 @@ func (conv *taskConversation) goalOf(i int) (int, bool) {
 }
 
 // standIn returns the goal a session's latest read takes instead of the turn at
-// latest, for a late answer not yet acted on or one that failed. A turn that
+// latest, for an answer not yet acted on or one that failed. A turn that
 // runs comes first, and so does a newer one that waits to, unless the answer's
 // turn waits for the user, which only its own goal shows.
 func (conv *taskConversation) standIn(latest int) (int, bool) {
