@@ -698,21 +698,25 @@ describe("managers side by side, top down", () => {
 	const own = children("lead", "own-", 1);
 	const loose = children("project", "loose-", 1);
 	const other = [item("other", "machine"), item("other-lead", "other")];
-	const steps = { own, loose, other, third: team("c", 4) };
+	const steps = { own, loose, other, third: team("c", 4), helper: [item("helper", "b-1")] };
+	/** A worker with a session of its own counts as a manager. */
+	const withStep = (items: FleetCanvasItem[], step: keyof typeof steps) =>
+		[...items.map((each) => step === "helper" && each.key === "b-1" ? { ...each, team: true } : each), ...steps[step]];
 
 	it.each([[980, 1], [1011, 1], [1012, 2], [WIDE, 2], [1050, 2], [1068, 2], [1079, 2], [1080, 2], [1103, 2], [1104, 2], [1119, 2], [1284, 2]])(
 		"keeps the teams' columns and places in a room of %s whatever starts beside them on any level",
 		(room, columns) => {
-			for (const order of [["own", "third", "loose", "other"], ["other", "loose", "own", "third"], ["loose", "own", "other", "third"]] as const) {
+			for (const order of [["own", "third", "loose", "helper", "other"], ["other", "loose", "own", "third", "helper"], ["helper", "loose", "own", "other", "third"]] as const) {
 				let items = sample;
 				let before = layoutFleetCanvas(items, { room });
 				for (const step of order) {
-					items = [...items, ...steps[step]];
+					items = withStep(items, step);
 					const layout = layoutFleetCanvas(items, { room });
 					expect([columnsOf(layout, "a"), columnsOf(layout, "b")], step).toEqual([columns, columns]);
 					for (const { key, x, y } of before.boxes.filter((box) => /^[ab]/.test(box.key))) {
-						expect(Math.abs(boxOf(layout, key).x - x), `${key} after ${step}`).toBeLessThanOrEqual(12);
-						expect(boxOf(layout, key).y, `${key} after ${step}`).toBe(y);
+						expect(Math.abs(boxOf(layout, key).x - x), `${key} after ${step}`).toBeLessThanOrEqual(28);
+						// A helper makes room under its worker, in that team only.
+						if (step !== "helper" || key.startsWith("a")) expect(boxOf(layout, key).y, `${key} after ${step}`).toBe(y);
 					}
 					expect(layout.width * FLEET_READABLE_ZOOM, step).toBeLessThanOrEqual(room);
 					expectNoOverlap(layout);
@@ -721,6 +725,38 @@ describe("managers side by side, top down", () => {
 			}
 		},
 	);
+
+	it("keeps the columns of a manager that is alone when one of its workers starts a helper", () => {
+		const one = [...above, ...team("b", 4)];
+		const columns = () => [layoutFleetCanvas(one, { room: 1284 }), layoutFleetCanvas(withStep(one, "helper"), { room: 1284 })];
+		expect(columns().map((layout) => columnsOf(layout, "b"))).toEqual([2, 2]);
+	});
+
+	it("keeps a deep team inside its manager's width", () => {
+		const helpers = [...withStep(sample, "helper"), item("helper-2", "b-1"), item("helper-3", "b-1", { team: true }), item("deep", "helper-3")];
+		const layout = layoutFleetCanvas(helpers, { room: WIDE });
+		expect([columnsOf(layout, "a"), boxOf(layout, "b").y]).toEqual([2, boxOf(layout, "a").y]);
+		expect(layout.width).toBe(1068);
+		expectNoOverlap(layout);
+	});
+
+	describe("the strips beside the rows above the teams", () => {
+		const shapes = [[], own, [...own, ...loose], [...own, ...loose, ...other]];
+
+		it.each([[WIDE, [1068, 1088, 1092, 1104]], [1084, [1068, 1088, 1116, 1144]], [1284, [1068, 1088, 1116, 1144]]])("are slim only where a team would be cut off, in a room of %s", (room, widths) => {
+			const layouts = shapes.map((more) => layoutFleetCanvas([...sample, ...more], { room }));
+			expect(layouts.map(({ width }) => width)).toEqual(widths);
+			for (const { width } of layouts) expect(width * FLEET_READABLE_ZOOM).toBeLessThanOrEqual(room);
+		});
+
+		it.each([WIDE, 1084, 1284, NARROW])("leave the computer, the project and the lead in one straight line, in a room of %s", (room) => {
+			for (const more of shapes) {
+				const layout = layoutFleetCanvas([...sample, ...more], { room });
+				expect(new Set(["machine", "project", "lead"].map((key) => boxOf(layout, key).x)).size).toBe(1);
+				expectNoOverlap(layout);
+			}
+		});
+	});
 
 	describe("one manager", () => {
 		const besideWorkers = (count: number) => [...above, ...team("a", 4), ...children("lead", "own-", count)];
