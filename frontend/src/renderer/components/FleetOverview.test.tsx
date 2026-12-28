@@ -329,6 +329,25 @@ describe("FleetOverview", () => {
 			expect(places()).toEqual(before);
 		});
 
+		it("keeps a worker that is answered in its place, out of the stack, until the next opening", () => {
+			const crew = Array.from({ length: 5 }, (_, index) => worker(`crew-${index}`, `Crew ${index + 1}`, "working"));
+			const review = worker("review", "Review", "review_pending");
+			const fleet = (...workers: WorkspaceSession[]) => (
+				<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} />
+			);
+			const opened = render(fleet(answered, review, ...crew));
+			const before = places();
+			expect(titles().slice(-3)).toEqual(["Answered", "Review", "5 Working"]);
+
+			const working = { ...answered, status: "working" as const };
+			opened.rerender(fleet(working, review, ...crew));
+			expect(places()).toEqual(before);
+
+			opened.unmount();
+			render(fleet(working, review, ...crew));
+			expect(titles().slice(-2)).toEqual(["Review", "6 Working"]);
+		});
+
 		it("holds the projects too, and gives a worker that was away its place back", () => {
 			const fleet = (first: WorkspaceSession["status"], second: WorkspaceSession["status"], away = false) => (
 				<FleetOverview
@@ -345,6 +364,24 @@ describe("FleetOverview", () => {
 			opened.rerender(fleet("needs_input", "working", true));
 			opened.rerender(fleet("needs_input", "working"));
 			expect(titles()).toEqual(before);
+		});
+
+		it("sorts another machine's projects once its first read arrives, not by what was saved from it", () => {
+			const fleet = (status: RemoteHost["status"], first: WorkspaceSession["status"], second: WorkspaceSession["status"]) => (
+				<FleetOverview
+					localWorkspaces={[]}
+					remoteHosts={[host("mini", "Mini", status)]}
+					remoteWorkspaces={[
+						workspace("one", "One", [session("a", "Apple", first)], { hostId: "mini" }),
+						workspace("two", "Two", [session("b", "Banana", second)], { hostId: "mini" }),
+					]}
+					onOpen={vi.fn()}
+				/>
+			);
+			const opened = render(fleet("connecting", "needs_input", "working"));
+			expect(titles().slice(-4)).toEqual(["One", "Apple", "Two", "Banana"]);
+			opened.rerender(fleet("connected", "working", "needs_input"));
+			expect(titles().slice(-4)).toEqual(["Two", "Banana", "One", "Apple"]);
 		});
 
 		it("sorts another machine's sessions once its first read arrives, not by what was saved from it", () => {
