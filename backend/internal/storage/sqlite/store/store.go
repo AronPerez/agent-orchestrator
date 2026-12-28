@@ -25,8 +25,7 @@ import (
 // CDC is captured by DB triggers (migration 0001), NOT by this layer: the store
 // never writes change_log, it only reads it for the CDC poller.
 type Store struct {
-	// onReportsMoved is told of reports that went to a new manager; guarded by writeMu.
-	onReportsMoved func(ids []string)
+	moves *reportMoves
 
 	decisionWait *decisionWaitState
 
@@ -229,6 +228,8 @@ func (s *Store) conversationReader(ctx context.Context) *gen.Queries {
 // NewStore wraps an opened writer + reader *sql.DB (see Open) as a Store.
 func NewStore(writeDB, readDB *sql.DB) *Store {
 	return &Store{
+		moves: &reportMoves{},
+
 		decisionWait: newDecisionWaitState(),
 		writeDB:      writeDB,
 		readDB:       readDB,
@@ -311,6 +312,7 @@ func (s *Store) inTxDB(ctx context.Context, what string, fn func(*gen.Queries, g
 	q := s.txQueries(tx)
 	s.beginDecisionWaitTransaction(q)
 	defer s.endDecisionWaitTransaction(q, false)
+	defer s.moves.end(q, false)
 	if err := fn(q, utcTimes{tx}); err != nil {
 		return errors.Errorf("%s: %w", what, err)
 	}
@@ -319,5 +321,6 @@ func (s *Store) inTxDB(ctx context.Context, what string, fn func(*gen.Queries, g
 		return err
 	}
 	s.endDecisionWaitTransaction(q, true)
+	s.moves.end(q, true)
 	return nil
 }

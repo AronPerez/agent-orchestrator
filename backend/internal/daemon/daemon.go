@@ -1179,9 +1179,8 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			orchestrators, err := sessionSvc.List(ctx, sessionsvc.ListFilter{ProjectID: projectID, Active: &active, OrchestratorOnly: true})
 			return err == nil && len(orchestrators) > 0
 		}})
-	managerChanges := newManagerChanges(ctx, managerChangeDeps{
-		store: store, sessions: sessMgr, exclusive: reportCoordinator.Exclusive,
-		arrived: orchestratorEvents.ReportCreated, wake: reportCoordinator.Wake, log: log,
+	managerChanges := newManagerChanges(managerChangeDeps{
+		store: store, sessions: sessMgr, reports: reportCoordinator, arrived: orchestratorEvents.ReportCreated, log: log,
 	})
 	followUpSvc := orchestratorevent.NewFollowUps(store, settingsSvc.OrchestratorMode, func(ctx context.Context, id domain.SessionID, message string) error {
 		return sessionSvc.Send(ctx, id, message, nil)

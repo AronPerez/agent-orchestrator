@@ -29,7 +29,7 @@ func (s *Store) HoldReportBatch(ctx context.Context, projectID domain.ProjectID,
 	if token == "" || at.IsZero() {
 		return 0, domain.ErrInvalidReport
 	}
-	return s.putBackReports(ctx, "hold project report batch", at, func(q *gen.Queries) (int, error) {
+	return s.putBackReports(ctx, "hold project report batch", func(q *gen.Queries) (int, error) {
 		n, err := q.HoldReportBatch(ctx, gen.HoldReportBatchParams{
 			ProjectID: string(projectID), ClaimToken: token, AvailableAt: at, LastError: lastError, Mark: domain.ReportBatchHeldMark,
 		})

@@ -73,7 +73,7 @@ func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, droppe
 			}
 		}
 	}
-	if err := s.moveReturnedReports(ctx, q, now); err != nil {
+	if err := s.moveReadyReports(ctx, q, now); err != nil {
 		return err
 	}
 	if len(returned) == 0 {

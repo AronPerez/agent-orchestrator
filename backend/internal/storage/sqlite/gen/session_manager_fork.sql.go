@@ -263,7 +263,7 @@ const moveReport = `-- name: MoveReport :one
 UPDATE reports
 SET target_session_id = ?1, moves_to_session_id = NULL, moved_at = ?2,
     available_at = ?3, delivery_batch_id = '', filter_decision = NULL, filter_reason = NULL,
-    maybe_sent = 0, unacknowledged_attempts = 0, last_error = ''
+    maybe_sent = 0, delivery_attempts = 0, unacknowledged_attempts = 0, last_error = ''
 WHERE id = ?4
 RETURNING id, session_id, project_id, state, note, message, created_at, delivery_state, available_at, settlement_deadline, repeat_count, claim_token, claimed_at, delivery_attempts, acknowledged_at, last_error, delivery_batch_id, verification_state, verification_evidence, verification_started_at, verification_completed_at, verification_workspace_revision, verification_interaction_at, unacknowledged_attempts, target_session_id, delivered_turn_id, filter_decision, filter_reason, follow_up_id, wake_key, waiting_on_session_id, moves_to_session_id, maybe_sent, moved_at
 `

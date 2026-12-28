@@ -214,6 +214,9 @@ func (s *Store) ClaimPendingReportBatch(ctx context.Context, lane domain.ReportL
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if len(s.moves.unrouted()) > 0 {
+		return nil, domain.ErrMovedReportsUnrouted
+	}
 	var rows []gen.Report
 	err := s.inTx(ctx, "claim project report batch", func(q *gen.Queries) error {
 		scheduled, err := q.ListPendingReportsByProjectSchedule(ctx, gen.ListPendingReportsByProjectScheduleParams{
@@ -288,7 +291,7 @@ func (s *Store) ReleaseReportBatch(ctx context.Context, projectID domain.Project
 	if token == "" || at.IsZero() {
 		return 0, domain.ErrInvalidReport
 	}
-	return s.putBackReports(ctx, "release project report batch", at, func(q *gen.Queries) (int, error) {
+	return s.putBackReports(ctx, "release project report batch", func(q *gen.Queries) (int, error) {
 		rows, err := q.ReleaseReportBatch(ctx, gen.ReleaseReportBatchParams{
 			ProjectID: string(projectID), ClaimToken: token, AvailableAt: at, LastError: lastError,
 		})
@@ -303,7 +306,7 @@ func (s *Store) DeferReportBatch(ctx context.Context, projectID domain.ProjectID
 	if token == "" || at.IsZero() {
 		return 0, domain.ErrInvalidReport
 	}
-	return s.putBackReports(ctx, "defer project report batch", at, func(q *gen.Queries) (int, error) {
+	return s.putBackReports(ctx, "defer project report batch", func(q *gen.Queries) (int, error) {
 		rows, err := q.DeferReportBatch(ctx, gen.DeferReportBatchParams{
 			ProjectID: string(projectID), ClaimToken: token, AvailableAt: at, LastError: lastError,
 		})
@@ -316,7 +319,7 @@ func (s *Store) FailReportBatch(ctx context.Context, projectID domain.ProjectID,
 	if token == "" || at.IsZero() {
 		return 0, domain.ErrInvalidReport
 	}
-	return s.putBackReports(ctx, "fail project report batch", at, func(q *gen.Queries) (int, error) {
+	return s.putBackReports(ctx, "fail project report batch", func(q *gen.Queries) (int, error) {
 		rows, err := q.FailReportBatch(ctx, gen.FailReportBatchParams{
 			ProjectID: string(projectID), ClaimToken: token, LastError: lastError,
 		})

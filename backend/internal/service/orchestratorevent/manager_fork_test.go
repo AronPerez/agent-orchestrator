@@ -79,10 +79,9 @@ func TestARepeatForANewManagerIsNotLeftWithTheOldOne(t *testing.T) {
 // giveAndRoute is giveTo as the daemon runs it: moved reports arrive anew.
 func (f *flow) giveAndRoute(worker, manager domain.SessionID) {
 	f.t.Helper()
-	var ids []string
-	f.store.OnReportsMoved(func(moved []string) { ids = append(ids, moved...) })
+	f.store.OnReportsMoved(func() {})
 	f.giveTo(worker, manager)
-	reports, err := f.store.MovedReports(f.ctx, ids)
+	reports, err := f.store.TakeMovedReports(f.ctx)
 	if err != nil {
 		f.t.Fatal(err)
 	}

@@ -168,3 +168,31 @@ func TestABatchThatCannotBeKeptIsTriedAgainWithItsRecipient(t *testing.T) {
 		})
 	}
 }
+
+// A batch put off until later moves now, and what the old manager's tries cost is nothing to the new one.
+func TestAReportPutOffArrivesAtTheNewManagerAsNew(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	seedProject(t, s, "p")
+	before, after := managed(t, s, "p", nil), managed(t, s, "p", nil)
+	worker := managed(t, s, "p", startedBy(before))
+	fileReport(t, s, worker, before, "r", nil)
+	if got := claimed(t, s, before, "t"); len(got) != 1 || got[0].DeliveryAttempts != 1 {
+		t.Fatalf("claimed = %+v", got)
+	}
+	change(t, s, worker, after)
+	start := time.Now()
+	if _, err := s.DeferReportBatch(ctx, "p", "t", start.Add(24*time.Hour), "busy"); err != nil {
+		t.Fatal(err)
+	}
+	rec, _, err := s.GetReport(ctx, "r")
+	if err != nil || rec.TargetSessionID != after {
+		t.Fatalf("report = %+v, %v", rec, err)
+	}
+	if rec.MovedAt.Before(start.Add(-time.Second)) || rec.MovedAt.After(time.Now()) {
+		t.Errorf("moved at %v, want now", rec.MovedAt)
+	}
+	if rec.DeliveryAttempts != 0 {
+		t.Errorf("%d tries, want none with the new manager", rec.DeliveryAttempts)
+	}
+}

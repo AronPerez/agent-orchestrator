@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
@@ -27,8 +29,9 @@ func (n managerNotices) SendWithClientMessageID(_ context.Context, id domain.Ses
 	return nil
 }
 
-func TestAManagerChangeRoutesItsReportsAndTellsBothSessions(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+func managerChangeStore(t *testing.T) (*sqlite.Store, func(name string) domain.SessionID) {
+	t.Helper()
+	ctx := context.Background()
 	store, err := sqlitetest.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -48,31 +51,27 @@ func TestAManagerChangeRoutesItsReportsAndTellsBothSessions(t *testing.T) {
 		}
 		return rec.ID
 	}
+	return store, session
+}
+
+func TestAManagerChangeRoutesItsReportsAndTellsBothSessions(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	store, session := managerChangeStore(t)
 	worker, manager := session("Docs"), session("Lead")
 	filed, err := reportsvc.New(reportsvc.Deps{Store: store}).Create(ctx, reportsvc.CreateInput{SessionID: worker, State: domain.ReportCheckpoint, Note: "Half way"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	paused := false
-	arrived, woken, notices := make(chan domain.ReportRecord, 4), make(chan struct{}, 4), make(managerNotices, 4)
-	changes := newManagerChanges(ctx, managerChangeDeps{
-		store: store, sessions: notices,
-		exclusive: func(_ context.Context, fn func()) error {
-			paused = true
-			fn()
-			paused = false
-			return nil
-		},
-		arrived: func(_ context.Context, rec domain.ReportRecord) {
-			if !paused {
-				t.Error("a moved report was routed while it could be claimed")
-			}
-			arrived <- rec
-		},
-		wake: func() { woken <- struct{}{} },
-		log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	arrived, notices := make(chan domain.ReportRecord, 4), make(managerNotices, 4)
+	coordinator := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: store, Delivery: claimProbe{}})
+	changes := newManagerChanges(managerChangeDeps{
+		store: store, sessions: notices, reports: coordinator,
+		arrived: func(_ context.Context, rec domain.ReportRecord) { arrived <- rec },
+		log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
+	delivering := coordinator.Start(ctx)
+	defer func() { <-delivering }()
 	done := changes.Start(ctx)
 	defer func() {
 		cancel()
@@ -85,7 +84,6 @@ func TestAManagerChangeRoutesItsReportsAndTellsBothSessions(t *testing.T) {
 	if got := receive(t, arrived); got.ID != filed.ID || got.TargetSessionID != manager {
 		t.Errorf("routed %+v, want the waiting report for its new manager", got)
 	}
-	receive(t, woken)
 	toWorker, toManager := receive(t, notices), receive(t, notices)
 	if toWorker.to != worker {
 		toWorker, toManager = toManager, toWorker
@@ -163,5 +161,50 @@ func TestAFailedReportDeliverySaysWhetherAnythingWasHandedOver(t *testing.T) {
 				t.Fatalf("Submit error = %v, nothing handed over = %v, want %v", err, !tc.want, tc.want)
 			}
 		})
+	}
+}
+
+type claimProbe struct {
+	submit func(domain.SessionID) error
+}
+
+func (p claimProbe) Submit(_ context.Context, id domain.SessionID, _, _ string) (string, error) {
+	return "", p.submit(id)
+}
+
+func (claimProbe) Interrupt(context.Context, domain.SessionID) error { return nil }
+
+// A refused batch moves while delivery goes on: the same pass must not send the report on before it was routed.
+func TestAMovedReportIsRoutedBeforeItIsDelivered(t *testing.T) {
+	ctx := context.Background()
+	store, session := managerChangeStore(t)
+	before, after, worker := session("Before"), session("After"), session("Docs")
+	changed := func(manager domain.SessionID) {
+		if _, err := store.ChangeSessionManager(ctx, domain.ManagerChange{Worker: worker, Manager: manager, At: time.Now().UTC(), NoticeID: "n-" + string(manager)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed(before)
+	if _, err := reportsvc.New(reportsvc.Deps{Store: store}).Create(ctx, reportsvc.CreateInput{SessionID: worker, State: domain.ReportNeedsInput, Note: "Which one?"}); err != nil {
+		t.Fatal(err)
+	}
+	var steps []string
+	coordinator := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: store, Delivery: claimProbe{submit: func(id domain.SessionID) error {
+		if id == before {
+			changed(after)
+			return reportsvc.ErrOrchestratorBusy
+		}
+		steps = append(steps, "sent")
+		return nil
+	}}})
+	newManagerChanges(managerChangeDeps{
+		store: store, sessions: make(managerNotices, 8), reports: coordinator,
+		arrived: func(context.Context, domain.ReportRecord) { steps = append(steps, "routed") },
+	})
+	if _, err := coordinator.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(steps, []string{"routed", "sent"}) {
+		t.Fatalf("steps = %v, want the report routed, then sent", steps)
 	}
 }

@@ -4010,7 +4010,7 @@ func (s *Store) CancelAllQueuedTurns(
 				return errors.Errorf("requeue reports of turn %s: %w", turn.ID, err)
 			}
 		}
-		return s.moveReturnedReports(ctx, q, now)
+		return s.moveReadyReports(ctx, q, now)
 	})
 	if err != nil {
 		return 0, err
@@ -4049,7 +4049,7 @@ func (s *Store) CancelQueuedTurnByID(
 		if err := handOnQueuedReports(ctx, q, notes, conversationID, turnID, waiting, now); err != nil {
 			return errors.Errorf("keep the reports of turn %s: %w", turnID, err)
 		}
-		return s.moveReturnedReports(ctx, q, now)
+		return s.moveReadyReports(ctx, q, now)
 	})
 }
 
@@ -4809,6 +4809,7 @@ func (s *Store) projectProviderEvent(
 	}
 	defer func() { _ = tx.Rollback() }()
 	q := s.txQueries(tx)
+	defer s.moves.end(q, false)
 	projected, err := projectProviderEventTx(
 		ctx, q, utcTimes{tx}, conversationID, session, reviewID, generation,
 		providerEventID, method, payloadJSON, now, project,
@@ -4819,6 +4820,7 @@ func (s *Store) projectProviderEvent(
 	if err := tx.Commit(); err != nil {
 		return false, errors.Errorf("commit provider event %s: %w", method, err)
 	}
+	s.moves.end(q, true)
 	return projected, nil
 }
 

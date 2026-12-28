@@ -18,7 +18,6 @@ func (s *Store) ChangeSessionManager(ctx context.Context, change domain.ManagerC
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	out := domain.ManagerChanged{Manager: change.Manager}
-	var moved []string
 	err := s.inTx(ctx, "change session manager", func(q *gen.Queries) error {
 		worker, err := s.checkManagerChange(ctx, q, change)
 		if err != nil {
@@ -50,7 +49,7 @@ func (s *Store) ChangeSessionManager(ctx context.Context, change domain.ManagerC
 				return err
 			}
 		}
-		if moved, err = redirectReports(ctx, q, worker, target, change.At); err != nil {
+		if err := s.redirectReports(ctx, q, worker, target, change.At); err != nil {
 			return err
 		}
 		if worker.Manager() == before {
@@ -61,7 +60,6 @@ func (s *Store) ChangeSessionManager(ctx context.Context, change domain.ManagerC
 	if err != nil {
 		return domain.ManagerChanged{}, err
 	}
-	s.reportsMoved(moved)
 	return out, nil
 }
 
@@ -165,13 +163,13 @@ func storeManagerNotices(ctx context.Context, q *gen.Queries, change domain.Mana
 
 // redirectReports sends worker's undelivered reports to target. One in delivery
 // goes there only if that delivery fails.
-func redirectReports(ctx context.Context, q *gen.Queries, worker domain.SessionRecord, target domain.SessionID, now time.Time) ([]string, error) {
+func (s *Store) redirectReports(ctx context.Context, q *gen.Queries, worker domain.SessionRecord, target domain.SessionID, now time.Time) error {
 	if worker.ProjectID == "" && target == "" {
-		return nil, nil // Nobody gets reports there, so they wait where they are.
+		return nil // Nobody gets reports there, so they wait where they are.
 	}
 	rows, err := q.ListReportsToMove(ctx, string(worker.ID))
 	if err != nil {
-		return nil, errors.Errorf("list reports of %s: %w", worker.ID, err)
+		return errors.Errorf("list reports of %s: %w", worker.ID, err)
 	}
 	for _, row := range rows {
 		to := sql.NullString{String: string(target), Valid: row.TargetSessionID != string(target)}
@@ -179,20 +177,19 @@ func redirectReports(ctx context.Context, q *gen.Queries, worker domain.SessionR
 			continue
 		}
 		if err := q.SetReportMove(ctx, gen.SetReportMoveParams{MovesToSessionID: to, ID: row.ID}); err != nil {
-			return nil, errors.Errorf("move report %s: %w", row.ID, err)
+			return errors.Errorf("move report %s: %w", row.ID, err)
 		}
 	}
-	return moveReadyReports(ctx, q, now)
+	return s.moveReadyReports(ctx, q, now)
 }
 
 // moveReadyReports moves the reports that are to go to another manager and that
-// nobody is delivering now. It returns their ids.
-func moveReadyReports(ctx context.Context, q *gen.Queries, now time.Time) ([]string, error) {
+// nobody is delivering now. q must be a transaction.
+func (s *Store) moveReadyReports(ctx context.Context, q *gen.Queries, now time.Time) error {
 	rows, err := q.ListReportsReadyToMove(ctx)
 	if err != nil {
-		return nil, errors.Errorf("list reports to move: %w", err)
+		return errors.Errorf("list reports to move: %w", err)
 	}
-	ids := make([]string, 0, len(rows))
 	for _, row := range rows {
 		due := domain.ReportDueAt(domain.ReportState(row.State), row.CreatedAt)
 		if reportFromGen(row).IsStallAlert() {
@@ -201,32 +198,29 @@ func moveReadyReports(ctx context.Context, q *gen.Queries, now time.Time) ([]str
 		if _, err := q.MoveReport(ctx, gen.MoveReportParams{
 			TargetSessionID: row.MovesToSessionID.String, MovedAt: nullTime(now), AvailableAt: due, ID: row.ID,
 		}); err != nil {
-			return nil, errors.Errorf("move report %s: %w", row.ID, err)
+			return errors.Errorf("move report %s: %w", row.ID, err)
 		}
-		ids = append(ids, row.ID)
+		s.moves.add(q, row.ID)
 	}
-	return ids, nil
+	return nil
 }
 
 // putBackReports runs put, which returns claimed reports to waiting, and moves
 // those that are to go to another manager in the same write.
-func (s *Store) putBackReports(ctx context.Context, what string, now time.Time, put func(*gen.Queries) (int, error)) (int, error) {
+func (s *Store) putBackReports(ctx context.Context, what string, put func(*gen.Queries) (int, error)) (int, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	n := 0
-	var moved []string
 	err := s.inTx(ctx, what, func(q *gen.Queries) error {
 		var err error
 		if n, err = put(q); err != nil {
 			return err
 		}
-		moved, err = moveReadyReports(ctx, q, now)
-		return err
+		return s.moveReadyReports(ctx, q, time.Now().UTC())
 	})
 	if err != nil {
 		return 0, err
 	}
-	s.reportsMoved(moved)
 	return n, nil
 }
 
@@ -239,46 +233,6 @@ func failedReports(rows []gen.Report) int {
 		}
 	}
 	return n
-}
-
-// moveReturnedReports moves the reports a cancelled message gave back that are
-// to go to another manager. q must be a transaction.
-func (s *Store) moveReturnedReports(ctx context.Context, q *gen.Queries, now time.Time) error {
-	moved, err := moveReadyReports(ctx, q, now)
-	if err == nil {
-		s.reportsMoved(moved)
-	}
-	return err
-}
-
-// OnReportsMoved registers who is told which reports went to a new manager. It
-// runs inside the write, so it must only hand off, and read with MovedReports.
-func (s *Store) OnReportsMoved(listener func(ids []string)) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	s.onReportsMoved = listener
-}
-
-func (s *Store) reportsMoved(ids []string) {
-	if len(ids) > 0 && s.onReportsMoved != nil {
-		s.onReportsMoved(ids)
-	}
-}
-
-// MovedReports reads the reports OnReportsMoved named that still wait.
-func (s *Store) MovedReports(ctx context.Context, ids []string) ([]domain.ReportRecord, error) {
-	s.afterCurrentWrite(ctx)
-	var out []domain.ReportRecord
-	for _, id := range ids {
-		rec, ok, err := s.GetReport(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if ok && rec.DeliveryState == domain.ReportPending {
-			out = append(out, rec)
-		}
-	}
-	return out, nil
 }
 
 // KeepReportBatchWithRecipient records that the claimed batch may have reached

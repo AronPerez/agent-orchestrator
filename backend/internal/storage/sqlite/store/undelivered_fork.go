@@ -49,7 +49,7 @@ func (s *Store) settleMarkingUndelivered(ctx context.Context, q *gen.Queries, se
 	if undelivered && s.onUndelivered != nil {
 		s.onUndelivered(session, now)
 	}
-	return s.moveReturnedReports(ctx, q, now)
+	return s.moveReadyReports(ctx, q, now)
 }
 
 // afterCurrentWrite reads once the close that set off a note has committed.

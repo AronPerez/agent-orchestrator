@@ -3,7 +3,13 @@ package domain
 import (
 	"fmt"
 	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
+
+// ErrMovedReportsUnrouted refuses a claim while reports that just went to a new
+// manager are not routed there yet.
+var ErrMovedReportsUnrouted = errors.New("moved reports are not routed yet")
 
 // Manager is the session this one reports to: the one a person chose, else the
 // one that started it. It is empty when neither is set, or when the session was

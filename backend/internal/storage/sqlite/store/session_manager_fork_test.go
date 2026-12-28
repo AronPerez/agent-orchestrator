@@ -223,10 +223,15 @@ func TestWaitingAndHeldReportsMoveAsIfTheyJustArrived(t *testing.T) {
 			manager, worker := managed(t, s, "p", nil), managed(t, s, "p", nil)
 			fileReport(t, s, worker, "", "r", nil)
 			park(t, s)
-			var moved []string
-			s.OnReportsMoved(func(ids []string) { moved = append(moved, ids...) })
+			s.OnReportsMoved(func() {})
 			check := func(want domain.SessionID) {
 				t.Helper()
+				if _, err := s.ClaimPendingReportBatch(ctx, lane(want), "early", testNow); !errors.Is(err, domain.ErrMovedReportsUnrouted) {
+					t.Fatalf("claim before the report was routed: %v", err)
+				}
+				if moved, err := s.TakeMovedReports(ctx); err != nil || len(moved) != 1 || moved[0].TargetSessionID != want {
+					t.Fatalf("moved = %+v, %v", moved, err)
+				}
 				rec, _, err := s.GetReport(ctx, "r")
 				if err != nil || rec.TargetSessionID != want || rec.FilterDecision != "" || rec.FilterReason != "" ||
 					rec.DeliveryBatchID != "" || !rec.AvailableAt.Equal(testNow.Add(domain.ReportBatchFallback)) || !rec.MovedAt.Equal(testNow) {
@@ -238,9 +243,6 @@ func TestWaitingAndHeldReportsMoveAsIfTheyJustArrived(t *testing.T) {
 			park(t, s)
 			change(t, s, worker, "")
 			check("")
-			if strings.Join(moved, " ") != "r r" {
-				t.Errorf("moved = %q", moved)
-			}
 		})
 	}
 }
@@ -425,5 +427,51 @@ func TestAReportFiledDuringAChangeGoesToTheNewManager(t *testing.T) {
 		if err != nil || created.TargetSessionID != after {
 			t.Errorf("once %v: report goes to %q, %v; want %q", once, created.TargetSessionID, err, after)
 		}
+	}
+}
+
+// The report did not move when the write that closed its message is taken back.
+func TestOnlyACommittedMoveIsAnnounced(t *testing.T) {
+	ctx := context.Background()
+	s, manager, conversation := seededChatConversation(t)
+	rec := sampleRecord("branches")
+	rec.ParentSessionID = manager.ID
+	worker, err := s.CreateSession(ctx, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := managed(t, s, "branches", nil)
+	fileReport(t, s, worker.ID, manager.ID, "r", func(r *domain.ReportRecord) { r.ProjectID = "branches" })
+	if batch, err := s.ClaimPendingReportBatch(ctx, domain.ReportLane{ProjectID: "branches", Target: manager.ID}, "t", testNow); err != nil || len(batch) != 1 {
+		t.Fatalf("claim = %+v, %v", batch, err)
+	}
+	appendBranchPrompt(t, s, manager, conversation, "generation-root", "a", "the report")
+	if _, err := s.AcknowledgeReportBatch(ctx, "branches", "t", testNow, "turn-a"); err != nil {
+		t.Fatal(err)
+	}
+	change(t, s, worker.ID, other)
+	announced := 0
+	s.OnReportsMoved(func() { announced++ })
+	settle := func(eventID string, after error) error {
+		_, err := s.ProjectProviderEvent(ctx, conversation.ID, manager.ID, "generation-root", eventID, "session.ended", `{}`, testNow, func(txCtx context.Context) error {
+			if err := s.SettleOrphanedTurns(txCtx, manager.ID, "", testNow); err != nil {
+				return err
+			}
+			return after
+		})
+		return err
+	}
+	undone := errors.New("undone")
+	if err := settle("one", undone); !errors.Is(err, undone) {
+		t.Fatalf("settle = %v", err)
+	}
+	if got, _, _ := s.GetReport(ctx, "r"); got.TargetSessionID != manager.ID || announced != 0 {
+		t.Fatalf("after the undone write: announced %d times, report %+v", announced, got)
+	}
+	if err := settle("two", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := s.GetReport(ctx, "r"); got.TargetSessionID != other || announced != 1 {
+		t.Fatalf("after the write: announced %d times, report %+v", announced, got)
 	}
 }

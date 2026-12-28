@@ -80,7 +80,8 @@ type Delivery interface {
 
 // Coordinator delivers durable report batches to active orchestrators.
 type Coordinator struct {
-	unreturned []unreturnedBatch // guarded by mu
+	unreturned       []unreturnedBatch                          // guarded by mu
+	routeMovedReport func(context.Context, domain.ReportRecord) // guarded by mu
 
 	store               DeliveryStore
 	delivery            Delivery
@@ -397,6 +398,9 @@ func (c *Coordinator) RunDue(ctx context.Context) (time.Duration, error) {
 		return c.retryDelay, err
 	}
 	for {
+		if err := c.routeMoved(ctx); err != nil {
+			return c.retryDelay, err
+		}
 		pending, err := c.store.ListPendingReportSchedule(ctx, 1)
 		if err != nil {
 			return c.retryDelay, err
@@ -433,7 +437,7 @@ func (c *Coordinator) RunDue(ctx context.Context) (time.Duration, error) {
 		}
 		// Held until a batch of the lane is delivered (see deliverLane).
 		c.earlyHold[lane] = now.Add(OrchestratorBusyRetry)
-		if err := c.deliverLane(ctx, lane); err != nil {
+		if err := c.deliverLane(ctx, lane); err != nil && !errors.Is(err, domain.ErrMovedReportsUnrouted) {
 			return c.retryDelay, err
 		}
 	}
@@ -870,7 +874,7 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	if !ok {
 		return ErrNoActiveOrchestrator
 	}
-	batch, err := c.claim(ctx, domain.ReportLane{ProjectID: projectID})
+	batch, err := c.claimRouted(ctx, domain.ReportLane{ProjectID: projectID})
 	if err != nil {
 		return err
 	}
@@ -959,7 +963,7 @@ func (c *Coordinator) PreparePiggyback(ctx context.Context, target domain.Sessio
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	batch, err := c.claim(ctx, domain.ReportLane{ProjectID: rec.ProjectID})
+	batch, err := c.claimRouted(ctx, domain.ReportLane{ProjectID: rec.ProjectID})
 	if err != nil || len(batch.Reports) == 0 {
 		return batch, err
 	}

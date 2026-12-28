@@ -30,7 +30,7 @@ ORDER BY created_at, id;
 UPDATE reports
 SET target_session_id = sqlc.arg(target_session_id), moves_to_session_id = NULL, moved_at = sqlc.arg(moved_at),
     available_at = sqlc.arg(available_at), delivery_batch_id = '', filter_decision = NULL, filter_reason = NULL,
-    maybe_sent = 0, unacknowledged_attempts = 0, last_error = ''
+    maybe_sent = 0, delivery_attempts = 0, unacknowledged_attempts = 0, last_error = ''
 WHERE id = sqlc.arg(id)
 RETURNING *;
 
