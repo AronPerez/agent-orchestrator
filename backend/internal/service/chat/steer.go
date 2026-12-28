@@ -874,9 +874,14 @@ func (c *Controller) SteerOrSend(
 	}
 
 	if !domain.UserSentMessage(normalizeOrigin(msg.Origin), msg.SenderSessionID, msg.AuthoredByUser) {
-		if held, err := c.queueHeld(ctx); err != nil {
+		held, err := c.queueHeld(ctx)
+		if err == nil && !held {
+			held, err = c.parksBehindPerson(ctx, msg)
+		}
+		if err != nil {
 			return SteerOrSendResult{}, err
-		} else if held || c.userWaits(ctx) {
+		}
+		if held || c.userWaits(ctx) {
 			turn, err := c.sendLocked(ctx, msg, true, nil, nil, nil)
 			return SteerOrSendResult{Turn: turn}, err
 		}

@@ -10,9 +10,10 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
-// LastPromptedTurnFailed reports whether the last turn to end on the active
-// branch lineage, of those that carried a prompt, failed.
-func (s *Store) LastPromptedTurnFailed(ctx context.Context, conversationID string) (bool, error) {
+// LastPromptedTurnHoldsQueue reports whether the last turn to end on the active
+// branch lineage, of those that carried a prompt, did anything but complete: it
+// failed, was interrupted, or was recovered with no known outcome.
+func (s *Store) LastPromptedTurnHoldsQueue(ctx context.Context, conversationID string) (bool, error) {
 	state, err := s.conversationReader(ctx).SelectLastEndedPromptedTurnState(ctx, conversationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -20,7 +21,7 @@ func (s *Store) LastPromptedTurnFailed(ctx context.Context, conversationID strin
 	if err != nil {
 		return false, errors.Errorf("select last ended turn of %s: %w", conversationID, err)
 	}
-	return state == domain.TurnStateFailed, nil
+	return state != domain.TurnStateCompleted, nil
 }
 
 // HoldReportBatch defers a claimed batch as DeferReportBatch does, and marks it
