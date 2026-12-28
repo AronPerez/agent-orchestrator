@@ -1,7 +1,8 @@
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { swarmEntryKey, useSwarmList, useSwarmSessions, type SwarmEntry, type SwarmFilter } from "../../hooks/useSwarms";
+import { useUiStore } from "../../stores/ui-store";
 import { Users } from "../app-icons";
 import { PageTopbar } from "../PageTopbar";
 import { ToolbarSearch } from "../PageToolbar";
@@ -27,7 +28,7 @@ export function SwarmsView() {
 	const { t } = useTranslation();
 	const router = useRouter();
 	const navigate = useNavigate();
-	const { filter, search, allPast, allWaiting } = useSwarmListStore();
+	const { filter, search, allPast, allWaiting, fromSearch } = useSwarmListStore();
 	const { projectName } = useSwarmSessions();
 	const list = useSwarmList({ filter, search, everything: allPast, projectName });
 	const { waiting, running, past } = useSwarmRows(list);
@@ -48,6 +49,20 @@ export function SwarmsView() {
 		focusSwarmRow(scroller.current, openedKey);
 		useSwarmListStore.setState({ openedKey: undefined });
 	}, [empty]);
+
+	// Search holds the keyboard while it is open and hands it back as it closes,
+	// so the find box takes it after that.
+	const searchOpen = useUiStore((state) => state.isCommandPaletteOpen);
+	useEffect(() => {
+		if (!fromSearch || searchOpen) return;
+		const timer = setTimeout(() => {
+			useSwarmListStore.setState({ fromSearch: false });
+			if (!scroller.current) return;
+			scroller.current.scrollTop = 0;
+			scroller.current.querySelector("input")?.focus();
+		}, 0);
+		return () => clearTimeout(timer);
+	}, [fromSearch, searchOpen]);
 
 	useSwarmEscape(() => {
 		if (router.history.canGoBack()) router.history.back();
