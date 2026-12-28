@@ -29,6 +29,8 @@ const (
 )
 
 type spawnOptions struct {
+	manager string
+
 	project          string
 	standalone       bool
 	harness          string
@@ -66,6 +68,8 @@ type spawnOptions struct {
 // spawnRequest mirrors the daemon's SpawnSessionRequest body for
 // POST /api/v1/sessions. The CLI keeps its own copy so it need not import httpd.
 type spawnRequest struct {
+	ManagerSessionID string `json:"managerSessionId,omitempty"`
+
 	ClientRequestID     string `json:"clientRequestId,omitempty"`
 	ProjectID           string `json:"projectId,omitempty"`
 	IssueID             string `json:"issueId,omitempty"`
@@ -98,6 +102,8 @@ type spawnRequest struct {
 }
 
 type spawnedSession struct {
+	ManagerSessionID string `json:"managerSessionId,omitempty"`
+
 	ID             string `json:"id"`
 	URL            string `json:"url,omitempty"`
 	Status         string `json:"status"`
@@ -209,6 +215,12 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			if cmd.Flags().Changed("repo") {
 				return usageError{errRepoFlagRemoved}
 			}
+			if cmd.Flags().Changed("manager") {
+				if err := checkManagerFlag(opts); err != nil {
+					return err
+				}
+				opts.manager = strings.TrimSpace(opts.manager)
+			}
 			if opts.queue || opts.queueIfFull {
 				return ctx.spawnThroughBacklog(cmd, opts, name)
 			}
@@ -296,7 +308,14 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 					parentHostID = sourceHostID
 				}
 			}
+			if opts.manager != "" {
+				if err := ctx.requireSpawnManager(cmd.Context(), opts.manager, parentSessionID, parentHostID != ""); err != nil {
+					return err
+				}
+			}
 			req := spawnRequest{
+				ManagerSessionID: opts.manager,
+
 				ProjectID:           opts.project,
 				IssueID:             opts.issue,
 				ParentHostID:        parentHostID,
@@ -405,7 +424,11 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 					BranchChanged bool   `json:"branchChanged,omitempty"`
 				}{res, claimed, claim.BranchChanged})
 			}
-			if _, err := fmt.Fprintf(out, "spawned session %s %q (%s)%s%s%s\n", res.Session.ID, displayName, res.Session.Status, claimLabel, promptSize, ctx.resolvedBySuffix()); err != nil {
+			reportsTo := ""
+			if opts.manager != "" {
+				reportsTo = ", reports to " + opts.manager
+			}
+			if _, err := fmt.Fprintf(out, "spawned session %s %q (%s)%s%s%s%s\n", res.Session.ID, displayName, res.Session.Status, claimLabel, promptSize, ctx.resolvedBySuffix(), reportsTo); err != nil {
 				return err
 			}
 			if opts.claimPR != "" {
@@ -425,6 +448,7 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 	})
 	f.StringVarP(&opts.project, "project", "p", "", "Project id to spawn the session in; --orchestrator is an alias (default: AO_PROJECT_ID or the current registered repo; required with --url)")
 	aliasOrchestratorFlag(f)
+	f.StringVar(&opts.manager, "manager", "", "Session the worker reports to, instead of the one that starts it: an open worker or orchestrator of the same project on the same computer")
 	f.StringArrayVar(&opts.removedRepo, "repo", nil, "Removed: a worker gets every one of its project's repos")
 	_ = f.MarkHidden("repo")
 	f.BoolVar(&opts.standalone, "standalone", false, "Spawn a projectless worker in an Orchestrator-managed plain directory (requires --agent)")
@@ -483,7 +507,7 @@ func (c *commandContext) spawnThroughBacklog(cmd *cobra.Command, opts spawnOptio
 	case strings.TrimSpace(opts.prompt) == "":
 		return usageError{fmt.Errorf("--prompt is required with --queue or --queue-if-full")}
 	}
-	for _, flag := range []string{"branch", "base", "mode", "goal", "timebox", "output", "plan-first", "account", "permission", "tracker-provider"} {
+	for _, flag := range []string{"branch", "base", "mode", "goal", "timebox", "output", "plan-first", "account", "permission", "tracker-provider", "manager"} {
 		if cmd.Flags().Changed(flag) {
 			return usageError{fmt.Errorf("--%s cannot be used with --queue or --queue-if-full", flag)}
 		}
