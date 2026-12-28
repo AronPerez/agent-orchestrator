@@ -107,7 +107,7 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 	await menu.getByRole("menuitem", { name: /^Group sessions/ }).click();
 	await page.getByRole("menuitemradio", { name: /^By status/ }).click();
 	await expect(page.getByRole("heading", { name: /^Needs you · \d+/ })).toBeVisible();
-	await expect(page.getByText("Reports to Build screenshot-ready dashboard data").first()).toBeVisible();
+	await expect(page.getByRole("button", { name: /, Reports to Build screenshot-ready dashboard data, / }).first()).toBeVisible();
 	await page.screenshot({ path: testInfo.outputPath("fleet-by-status.png") });
 	const entry = page.getByRole("button", { name: /^Resolve reviewer feedback on terminal polish/ });
 	await expect(entry).toHaveAttribute("aria-pressed", "true");
@@ -593,7 +593,7 @@ test("closing the menu or search leaves the whole-fleet map where it was panned 
 test("closing the menu or search keeps the status list in place, or on the worker once search redraws it @T0", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 420 });
 	await installFakeAgent(page, {
-		workers: Array.from({ length: 20 }, (_, index) => ({ id: `listed-${index}`, title: `Listed worker ${index + 1}` })),
+		workers: Array.from({ length: 80 }, (_, index) => ({ id: `listed-${index}`, title: `Listed worker ${index + 1}` })),
 	});
 	await page.goto("/#/fleet");
 	const tree = page.getByRole("tree", { name: "Session hierarchy" });
@@ -611,7 +611,7 @@ test("closing the menu or search keeps the status list in place, or on the worke
 	});
 	const before = await scrolled();
 	expect(before).toBeGreaterThan(0);
-	// The list's own padding, not an entry.
+	// Between the cards, not an entry.
 	const bounds = (await last.boundingBox())!;
 	await page.mouse.click(bounds.x - 6, bounds.y + bounds.height / 2, { button: "right" });
 	await expect(menu).toBeVisible();
@@ -621,13 +621,13 @@ test("closing the menu or search keeps the status list in place, or on the worke
 
 	// Search shortens the list, which puts it back at its top; closing search goes back down to the worker.
 	const entries = page.getByRole("region", { name: "Session fleet" }).getByRole("listitem");
-	const worker = entries.getByRole("button", { name: /^Listed worker 20/ });
+	const worker = entries.getByRole("button", { name: /^Listed worker 80/ });
 	const search = page.getByRole("searchbox", { name: "Search fleet" });
 	await worker.focus();
 	await page.keyboard.press("Shift+F10");
 	await page.keyboard.press("Enter");
 	await expect(search).toBeFocused();
-	await page.keyboard.type("listed-3");
+	await page.keyboard.type("listed-79");
 	await expect(entries).toHaveCount(1);
 	await page.keyboard.press("Escape");
 	await expect(search).toHaveCount(0);

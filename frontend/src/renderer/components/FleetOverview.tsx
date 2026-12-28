@@ -27,7 +27,7 @@ import { useCallback, useDeferredValue, useEffect, useImperativeHandle, useLayou
 import { flushSync } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, Bot, Check, ChevronLeft, ChevronRight, Folder, Monitor, Search, Server, Users, Workflow } from "@/components/app-icons";
+import { Activity, Archive, ArrowLeft, Bot, Check, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleHelp, Clock, Folder, GitPullRequest, Monitor, Search, Server, Users, Workflow } from "@/components/app-icons";
 import { fleetReturnConflicts, sessionRollupStatus, stateView, type FleetReturn } from "../hooks/useOpenFleetSession";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import type { MessageKey } from "../i18n";
@@ -36,7 +36,7 @@ import { isFleetStackKey, type FleetCanvasDirection } from "../lib/fleet-canvas-
 import { moveCard, readPositions, writePositions, type Point, type Positions } from "../lib/fleet-positions";
 import { scopeFleetTree } from "../lib/fleet-scope";
 import { LOCAL_HOST } from "../lib/hosts";
-import { getSessionStatusView } from "../lib/session-presentation";
+import { getSessionStatusView, sessionNeedsInput } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
 import { CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import { FleetCanvas, type FleetCanvasCard, type FleetCanvasHandle, type FleetMapHandle } from "./FleetCanvas";
@@ -423,13 +423,69 @@ type FleetResult = {
 	key: string;
 	state: FleetState;
 	title: string;
-	details: string[];
+	/** Everything known of the session, for a screen reader. The card shows only part of it. */
+	label: string;
+	/** Who the session reports to, or its role. */
+	lead: string;
+	/** Its status, when that is not the one its group stands for, and what else the group does not say. */
+	notes: string[];
+	/** It waits for an answer or an approval, not for a fix. */
+	asks: boolean;
 	alert?: string;
+	/** The machine it runs on and why that cannot be read. */
+	place: string;
 };
+
+/** The status each group stands for, so a card in it need not repeat it. */
+const GROUP_STATUS: Record<FleetState, Pick<WorkspaceSession, "status" | "displayStatus">> = {
+	action: { status: "needs_input", displayStatus: "Needs input" },
+	merge: { status: "mergeable", displayStatus: "Mergeable" },
+	pending: { status: "review_pending", displayStatus: "Awaiting review" },
+	working: { status: "working", displayStatus: "Working" },
+	idle: { status: "idle", displayStatus: "Idle" },
+	done: { status: "terminated", displayStatus: "Terminated" },
+};
+
+function hasStatus(session: WorkspaceSession, { status, displayStatus }: Pick<WorkspaceSession, "status" | "displayStatus">): boolean {
+	return session.displayStatus ? session.displayStatus === displayStatus : session.status === status;
+}
+
+/** Its status already says that checks fail. */
+function namesFailingChecks(session: WorkspaceSession): boolean {
+	return hasStatus(session, { status: "ci_failed", displayStatus: "CI failing" }) || session.displayStatus === "Fixing CI failures";
+}
+
+const GROUP_ICON: Record<FleetState, { icon: typeof Circle; className: string }> = {
+	action: { icon: CircleAlert, className: "text-status-needs-you" },
+	merge: { icon: GitPullRequest, className: "text-status-ready" },
+	pending: { icon: Clock, className: "text-status-in-review" },
+	working: { icon: Activity, className: "text-status-working" },
+	idle: { icon: Circle, className: "text-status-idle" },
+	done: { icon: Archive, className: "text-status-terminated" },
+};
+
+function ResultIcon({ result }: { result: FleetResult }) {
+	const { icon, className } = GROUP_ICON[result.state];
+	const Icon = result.asks ? CircleHelp : icon;
+	return <Icon aria-hidden="true" className={cn("mt-0.5 size-icon-sm shrink-0", className)} />;
+}
+
+/** The card of the nearest row above or below, closest to straight up or down. */
+function cardInNextRow(cards: ReadonlyMap<string, HTMLElement>, key: string, direction: 1 | -1): string | undefined {
+	const from = cards.get(key)?.getBoundingClientRect();
+	if (!from) return undefined;
+	return [...cards]
+		.map(([candidate, element]) => {
+			const { top, left } = element.getBoundingClientRect();
+			return { key: candidate, down: (top - from.top) * direction, across: Math.abs(left - from.left) };
+		})
+		.filter(({ down }) => down > 0)
+		.sort((a, b) => a.down - b.down || a.across - b.across)[0]?.key;
+}
 
 type MachineLine = { machineId: string; text: string };
 
-/** By status: the same matches as the map, listed under their state with who each reports to. */
+/** By status: the same matches as the map, as cards under their state with who each reports to. */
 function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick, onReach, onOpen, onDetach, ref }: {
 	results: readonly FleetResult[];
 	/** Changes when the person changes which sessions are listed. */
@@ -470,10 +526,14 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 	useImperativeHandle(ref, () => ({ revealCard, focusCard, focusTabStop }));
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>, key: string) => {
 		const position = results.findIndex((result) => result.key === key);
+		const next = results[position + 1]?.key;
+		const previous = results[position - 1]?.key;
 		let handled = true;
 		switch (event.key) {
-			case "ArrowDown": focusCard(results[position + 1]?.key); break;
-			case "ArrowUp": focusCard(results[position - 1]?.key); break;
+			case "ArrowRight": focusCard(next); break;
+			case "ArrowLeft": focusCard(previous); break;
+			case "ArrowDown": focusCard(cardInNextRow(entryRefs.current, key, 1) ?? next); break;
+			case "ArrowUp": focusCard(cardInNextRow(entryRefs.current, key, -1) ?? previous); break;
 			case "Home": focusCard(results[0]?.key); break;
 			case "End": focusCard(results.at(-1)?.key); break;
 			case "Enter": onOpen(key); break;
@@ -482,25 +542,26 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 		if (handled) event.preventDefault();
 	};
 	return (
-		<div className="min-h-0 flex-1 overflow-y-auto p-3">
+		<div className="@container min-h-0 flex-1 overflow-y-auto p-3">
 			{fleetStateOrder.map((state) => {
 				const entries = results.filter((result) => result.state === state);
 				if (!entries.length) return null;
 				const view = stateView(state, t);
 				return (
-					<section className="mb-3" key={state}>
-						<h3 className="flex items-center gap-1.5 px-2 pb-1 text-xs text-muted-foreground">
+					<section className="mb-5" key={state}>
+						<h3 className="flex items-center gap-1.5 px-1 pb-2 text-xs text-muted-foreground">
 							<span aria-hidden="true" className={cn("size-1.5 rounded-full", view.dotClassName)} />
 							{`${view.label} · ${entries.length}`}
 						</h3>
-						<ul>
+						<ul className="grid grid-cols-1 gap-3 @md:grid-cols-2 @2xl:grid-cols-3 @4xl:grid-cols-4">
 							{entries.map((result) => (
-								<li key={result.key}>
+								<li className="min-w-0" key={result.key}>
 									<Pressable
+										aria-label={result.label}
 										aria-pressed={result.key === selectedKey}
 										className={cn(
-											"flex w-full min-w-0 flex-col rounded-md px-2 py-1.5 text-left text-control hover:bg-interactive-hover focus-visible:outline-2 focus-visible:outline-ring",
-											result.key === selectedKey && "bg-interactive-hover",
+											"flex h-full w-full min-w-0 items-start gap-2.5 rounded-lg border border-border bg-surface px-3 py-2.5 text-control hover:bg-interactive-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+											result.key === selectedKey && "border-logo-accent-text bg-logo-accent-text/10 hover:bg-logo-accent-text/10",
 										)}
 										onClick={() => onPick(result.key)}
 										onDoubleClick={() => onOpen(result.key)}
@@ -520,11 +581,18 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 										}}
 										tabIndex={result.key === tabStopKey ? 0 : -1}
 									>
-										<span className="max-w-full truncate font-medium">{result.title}</span>
-										<span className="max-w-full text-xs text-muted-foreground">
-											{result.details.join(" · ")}
-											{result.alert ? <span className="text-destructive">{` · ${result.alert}`}</span> : null}
+										<ResultIcon result={result} />
+										<span className="flex min-w-0 flex-1 flex-col">
+											<span className="truncate font-medium">{result.title}</span>
+											<span className="text-xs text-muted-foreground">
+												{/* A long name is cut, never the status after it. */}
+												<span className="inline-block max-w-full truncate align-bottom">{result.lead}</span>
+												{result.notes.map((note) => ` · ${note}`).join("")}
+												{result.alert ? <span className="text-destructive">{` · ${result.alert}`}</span> : null}
+											</span>
+											{result.place ? <span className="text-xs text-muted-foreground">{result.place}</span> : null}
 										</span>
+										<ChevronRight aria-hidden="true" className="size-icon-sm shrink-0 self-center text-muted-foreground" />
 									</Pressable>
 								</li>
 							))}
@@ -1175,22 +1243,37 @@ export function FleetOverview({
 	const resultIndex = selectedSession ? resultKeys.indexOf(selectedSession.key) : -1;
 	const results = groupBy === "status" ? resultKeys.map((key): FleetResult => {
 		const row = unfoldedByKey.get(key)!;
-		const { node } = row;
-		const parent = parentName(node);
+		const { session, machineId } = row.node;
+		const state = fleetState(row.node);
+		const parent = parentName(row.node);
+		const project = scoped ? undefined : session.workspaceName;
+		const machine = machineId === LOCAL_HOST ? undefined : machineLabel(machineId);
+		const warning = machineWarning(machineId);
+		const archived = session.isTerminated ? t("fleet.archived") : undefined;
+		const parentMissing = parentUnavailableText(row);
+		const checksFailing = ownScmRollup(session).checksFailing ? t("pr.card.checksFailing") : undefined;
+		const said = (parts: (string | undefined)[]) => parts.filter((part): part is string => Boolean(part));
 		return {
 			key,
-			state: fleetState(node),
-			title: node.session.title,
-			details: [
+			state,
+			title: session.title,
+			label: said([
+				session.title,
 				parent === undefined ? roleLabel(row) : t("fleet.reportsTo", { name: parent }),
 				sessionStatus(row),
-				scoped ? undefined : node.session.workspaceName,
-				node.machineId === LOCAL_HOST ? undefined : machineLabel(node.machineId),
-				machineWarning(node.machineId),
-				node.session.isTerminated ? t("fleet.archived") : undefined,
-				parentUnavailableText(row),
-			].filter((part): part is string => Boolean(part)),
-			alert: ownScmRollup(node.session).checksFailing ? t("pr.card.checksFailing") : undefined,
+				project,
+				machine,
+				warning,
+				archived,
+				parentMissing,
+				checksFailing,
+			]).join(", "),
+			lead: parent ?? roleLabel(row),
+			notes: said([parent === undefined ? project : undefined, hasStatus(session, GROUP_STATUS[state]) ? undefined : sessionStatus(row), archived]),
+			asks: state === "action" && sessionNeedsInput(session),
+			alert: namesFailingChecks(session) ? undefined : checksFailing,
+			// The project's own page already names its machine; there it is worth a line only with a warning.
+			place: said([warning || machineId !== scopeMachineId ? machine : undefined, warning, parentMissing]).join(" · "),
 		};
 	}) : [];
 	const otherMachines = isNarrowed ? [] : unscopedHosts.map((host) => ({ machineId: host.hostId, text: `${host.label}, ${unscopedMachineLabel(host)}` }));

@@ -2523,10 +2523,10 @@ describe("Fleet map menu", () => {
 			"Storefront lead", "Checkout release", "Check payment retries", "Receipts & reporting", "Rebuild invoice PDF",
 			"Reconcile test orders",
 		]);
-		expect(result("Confirm tax rounding")).toHaveTextContent("Reports to Checkout release");
-		expect(result("Review refund policy")).toHaveTextContent("Reports to Receipts & reporting");
-		expect(result("Checkout release")).toHaveTextContent("Reports to Storefront lead");
-		expect(result("Storefront lead")).not.toHaveTextContent("Reports to");
+		expect(result("Confirm tax rounding")).toHaveAccessibleName(/, Reports to Checkout release, /);
+		expect(result("Review refund policy")).toHaveAccessibleName(/, Reports to Receipts & reporting, /);
+		expect(result("Checkout release")).toHaveAccessibleName(/, Reports to Storefront lead, /);
+		expect(result("Storefront lead")).not.toHaveAccessibleName(/Reports to/);
 		expect(result("Confirm tax rounding")).toHaveAttribute("aria-pressed", "true");
 		expect(screen.getByRole("group", { name: "Details for Confirm tax rounding" })).toBeInTheDocument();
 
@@ -2555,8 +2555,101 @@ describe("Fleet map menu", () => {
 		await chooseStatus("Needs you");
 		await chooseGrouping("By status");
 		expect(results()).toEqual(["Confirm tax rounding", "Fix checkout timeout"]);
-		expect(result("Confirm tax rounding")).toHaveTextContent("Reports to Checkout release");
+		expect(result("Confirm tax rounding")).toHaveAccessibleName(/, Reports to Checkout release, /);
 		expect(screen.getByRole("heading").textContent).toBe("Needs you · 2");
+	});
+
+	describe("the By status cards", () => {
+		const facts = (id: string) => {
+			const item = storefront.sessions.find((candidate) => candidate.id === id)!;
+			const pr = { url: "https://example.test/pr/1", number: 1, state: "open", ci: "failing", review: "none", mergeability: "blocked", reviewComments: false, updatedAt: item.updatedAt } as const;
+			return { ...item, prs: [pr] };
+		};
+
+		it("says who a session reports to, and its status only where the icon and heading do not", async () => {
+			const sessions = storefront.sessions.map((item): WorkspaceSession => {
+				switch (item.id) {
+					case "store-216": return { ...facts(item.id), status: "ci_failed", displayStatus: "CI failing" };
+					case "store-215": return { ...facts(item.id), status: "changes_requested", displayStatus: "Merge conflicts" };
+					case "store-218": return { ...facts(item.id), displayStatus: "Fixing CI failures", ...activity("active") };
+					default: return item;
+				}
+			});
+			render(<FleetOverview localWorkspaces={[{ ...storefront, sessions }]} onOpen={vi.fn()} scope={scope} />);
+			await chooseGrouping("By status");
+			const text = (name: string) => result(name).textContent;
+
+			expect(text("Confirm tax rounding")).toBe("Confirm tax roundingCheckout release");
+			expect(text("Fix checkout timeout")).toBe("Fix checkout timeoutCheckout release · CI failing");
+			expect(text("Review refund policy")).toBe("Review refund policyReceipts & reporting · Merge conflicts · Checks failing");
+			expect(text("Check payment retries")).toBe("Check payment retriesCheckout release · Fixing CI failures");
+			expect(text("Add refund metrics")).toBe("Add refund metricsReceipts & reporting");
+			expect(text("Storefront lead")).toBe("Storefront leadOrchestrator");
+			expect(text("Reconcile test orders")).toBe("Reconcile test ordersCheckout release");
+			// What the card leaves out is still spoken.
+			expect(result("Confirm tax rounding")).toHaveAccessibleName("Confirm tax rounding, Reports to Checkout release, Input needed");
+			expect(result("Fix checkout timeout")).toHaveAccessibleName("Fix checkout timeout, Reports to Checkout release, CI failing, Checks failing");
+			for (const [name, icon] of [
+				["Confirm tax rounding", "circle-help"],
+				["Fix checkout timeout", "circle-alert"],
+				["Add refund metrics", "git-pull-request"],
+				["Update receipt copy", "clock"],
+				["Check payment retries", "activity"],
+				["Reconcile test orders", "circle"],
+			]) {
+				const icons = [...result(name!).querySelectorAll("svg[aria-hidden]")].map((svg) => svg.classList.value);
+				expect(icons, name).toEqual([expect.stringMatching(new RegExp(`\\bicon-${icon}( |$)`)), expect.stringContaining("icon-chevron-right")]);
+			}
+		});
+
+		it("names the project of a session that reports to nobody, and the machine it is on, across the whole fleet", async () => {
+			const away = session("away", "Remote lead", "working", { hostId: "build-box", kind: "orchestrator" });
+			const fleet = (status: RemoteHost["status"]) => (
+				<FleetOverview
+					localWorkspaces={[storefront]}
+					onOpen={vi.fn()}
+					remoteHosts={[host("build-box", "Build box", status)]}
+					remoteWorkspaces={[workspace("bakery", "Bakery", [away], { hostId: "build-box" })]}
+				/>
+			);
+			const { rerender } = render(fleet("connected"));
+			await chooseGrouping("By status");
+			expect(result("Storefront lead").textContent).toBe("Storefront leadOrchestrator · Storefront");
+			expect(result("Confirm tax rounding").textContent).toBe("Confirm tax roundingCheckout release");
+			expect(result("Remote lead").textContent).toBe("Remote leadOrchestrator · BakeryBuild box");
+			rerender(fleet("offline"));
+			expect(screen.getByText("Build box · Offline")).toBeVisible();
+			expect(result("Remote lead")).toHaveAccessibleName("Remote lead, Orchestrator, Working, Bakery, Build box, Offline");
+		});
+
+		it("moves along a row with Left and Right, and to the card above or below with Up and Down", async () => {
+			render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+			await chooseGrouping("By status");
+			// As drawn four across: a row for each state, and a second one under Working.
+			const rows = [["Confirm tax rounding", "Fix checkout timeout", "Review refund policy"], ["Add refund metrics"], ["Update receipt copy"], ["Storefront lead", "Checkout release", "Check payment retries", "Receipts & reporting"], ["Rebuild invoice PDF"], ["Reconcile test orders"]];
+			rows.forEach((row, top) => row.forEach((name, left) => {
+				result(name).getBoundingClientRect = () => new DOMRect(left * 250, top * 70, 240, 58);
+			}));
+			act(() => result("Confirm tax rounding").focus());
+			for (const [key, name] of [
+				["ArrowRight", "Fix checkout timeout"],
+				["ArrowRight", "Review refund policy"],
+				["ArrowDown", "Add refund metrics"],
+				["ArrowLeft", "Review refund policy"],
+				["ArrowLeft", "Fix checkout timeout"],
+				["End", "Reconcile test orders"],
+				["ArrowUp", "Rebuild invoice PDF"],
+				["ArrowUp", "Storefront lead"],
+				["ArrowRight", "Checkout release"],
+				["ArrowRight", "Check payment retries"],
+				["ArrowDown", "Rebuild invoice PDF"],
+				["Home", "Confirm tax rounding"],
+				["ArrowUp", "Confirm tax rounding"],
+			] as const) {
+				await userEvent.keyboard(`{${key}}`);
+				expect(result(name), key).toHaveFocus();
+			}
+		});
 	});
 
 	it("moves focus to the view drawn when the grouping changes or the picked session is not listed", async () => {
