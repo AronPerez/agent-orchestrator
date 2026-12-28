@@ -67,6 +67,8 @@ vi.mock("../lib/api-client", () => ({
 	apiClient: { GET: mocks.localGet, POST: mocks.localPost },
 	apiErrorCode: (error: { code?: string }) => error?.code,
 	apiErrorMessage: (error: { message?: string }, fallback: string) => error?.message ?? fallback,
+	getApiBaseUrl: () => "http://127.0.0.1:3001",
+	subscribeApiBaseUrl: () => () => undefined,
 }));
 vi.mock("../lib/host-clients", () => ({
 	clientForSessionHost: (hostId?: string) => ({ GET: (...args: unknown[]) => hostId ? mocks.remoteGet(hostId, ...args) : mocks.localGet(...args) }),
