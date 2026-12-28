@@ -11,6 +11,7 @@ import {
 	getSessionTimelinePillView,
 	isAgentActivityWorking,
 	isSessionIdle,
+	sessionAttentionLabelKey,
 	sessionTurnFailureReason,
 } from "./session-presentation";
 import type { WorkspaceSession } from "../types/workspace";
@@ -98,6 +99,28 @@ describe("session presentation", () => {
 
 		it("spins while the session is still being set up", () => {
 			expect(getSessionRowIndicator(sessionWith({ ...mergeable, provisionState: "provisioning" }))).toBe("working");
+		});
+
+		it("flags a failed start with the red alert until the session is started again", () => {
+			const idle = { status: "idle", activity: { state: "idle", lastActivityAt: "2026-01-01T00:00:00Z" } } as const;
+			const failed = sessionWith({ ...idle, provisionState: "failed" });
+			expect(getSessionRowIndicator(failed)).toBe("attention");
+			expect(getSessionRowIndicator(sessionWith({ status: "exited", displayStatus: "Exited", provisionState: "failed" }))).toBe("attention");
+			expect(sessionAttentionLabelKey(failed)).toBe("inspector.workersReason.startup_failed");
+			// Started again: it spins while it is set up, and is quiet once it is ready.
+			expect(getSessionRowIndicator(sessionWith({ ...idle, provisionState: "provisioning" }))).toBe("working");
+			expect(getSessionRowIndicator(sessionWith({ ...idle, provisionState: "ready" }))).toBeNull();
+		});
+
+		it("keeps a closed session quiet even when its start had failed", () => {
+			expect(getSessionRowIndicator(sessionWith({ status: "terminated", displayStatus: "Terminated", provisionState: "failed" }))).toBeNull();
+		});
+
+		it("names what the red alert is about", () => {
+			expect(sessionAttentionLabelKey({ displayStatus: "CI failing" })).toBe("shell.activityCiFailing");
+			expect(sessionAttentionLabelKey({ displayStatus: "Merge conflicts" })).toBe("shell.activityConflicts");
+			expect(sessionAttentionLabelKey({ displayStatus: "Changes requested" })).toBe("shell.activityChangesRequested");
+			expect(sessionAttentionLabelKey({})).toBe("shell.activityAttention");
 		});
 
 		it("never spins for a terminated session", () => {
