@@ -103,20 +103,20 @@ async function openChat(page: Page, width: number, session = sessionId, path = `
 const setPreview = (page: Page, url: string, session = sessionId) => page.evaluate(({ id, url }) => window.__aoFakeAgent!.setPreview(id, url), { id: session, url });
 const openPreview = (page: Page) => setPreview(page, "http://localhost:5173/");
 
-/** The agent registers a deliverable, or removes it: the session's next reading says so. */
-const setFile = (page: Page, listed: boolean) => page.evaluate(({ id, listed, updatedAt }) => {
+/** The deliverables the agent has registered: the session's next reading lists them. */
+const setFiles = (page: Page, names: string[]) => page.evaluate(({ id, names, updatedAt }) => {
 	const agent = window.__aoFakeAgent!;
 	const read = agent.snapshot;
 	agent.snapshot = () => {
 		const workspaces = read() as { sessions: { id: string; artifactFiles?: unknown[] }[] }[];
 		for (const session of workspaces.flatMap((workspace) => workspace.sessions)) {
-			if (session.id === id) session.artifactFiles = listed ? [{ id: "a-1", kind: "file", name: "upload-times.csv", path: "upload-times.csv", size: 2048, updatedAt, registered: true }] : [];
+			if (session.id === id) session.artifactFiles = names.map((name) => ({ id: name, kind: "file", name, path: name, size: 2048, updatedAt, registered: true }));
 		}
 		return workspaces;
 	};
 	agent.setStatus(id, "working");
-}, { id: sessionId, listed, updatedAt: at });
-const addFile = (page: Page) => setFile(page, true);
+}, { id: sessionId, names, updatedAt: at });
+const addFile = (page: Page) => setFiles(page, ["upload-times.csv"]);
 
 /** The canvas changed: the page's stream says so until the page has read it (one said during its first read is lost). */
 async function setCanvas(page: Page, service: Service, frames: unknown[]) {
@@ -215,10 +215,42 @@ test("@P1 the dot stays for a file still waiting when the agent clears its previ
 	await expect(dot).toHaveCount(0);
 });
 
+test("@P1 a new file waits in the panel, not over the chat, when Artifacts is docked as a tab behind it", async ({ page }) => {
+	await openChat(page, 390);
+	const panel = page.getByTestId("panel-inspector");
+	const dot = page.getByTestId("inspector-unseen-indicator");
+	await addFile(page);
+	await page.getByRole("button", { name: "Open inspector panel" }).click();
+	await expect(panel.getByText("upload-times.csv").first()).toBeVisible();
+	await page.getByRole("button", { name: "Close inspector panel" }).click();
+	// What dragging the tab out beside the chat does, and then going back to the chat.
+	await page.evaluate(async (id) => {
+		const [store, tabs] = ["/src/renderer/stores/ui-store.ts", "/src/renderer/lib/pr-tabs.ts"];
+		const { useUiStore } = await import(/* @vite-ignore */ store);
+		const { openPRTab, deactivatePRTab } = await import(/* @vite-ignore */ tabs);
+		useUiStore.getState().closeInspectorTab(id, "artifacts");
+		openPRTab(id, "panel:artifacts");
+		deactivatePRTab(id);
+	}, sessionId);
+	const docked = page.locator('[data-docked-panel="artifacts"]');
+	await expect(docked).toBeAttached();
+	await expect(page.getByText(reply)).toBeInViewport();
+
+	await setFiles(page, ["upload-times.csv", "slow-uploads.csv"]);
+	await expect(dot).toBeVisible();
+	await expect(docked).toHaveCount(0);
+	await expect(panel).toBeHidden();
+	await expect(page.getByText(reply)).toBeInViewport();
+
+	await page.getByRole("button", { name: "Open inspector panel" }).click();
+	await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Artifacts" })).toHaveAttribute("aria-selected", "true");
+	await expect(panel.getByText("slow-uploads.csv").first()).toBeVisible();
+});
+
 const takenBack: { name: string; session?: string; open: (page: Page, session?: string) => Promise<unknown>; takeBack: (page: Page, session?: string) => Promise<unknown> }[] = [
 	{ name: "its preview", open: openPreview, takeBack: (page) => setPreview(page, "") },
 	{ name: "its preview in an orchestrator's chat", session: `${projectId}-orchestrator`, open: (page, session) => setPreview(page, "http://localhost:5173/", session), takeBack: (page, session) => setPreview(page, "", session) },
-	{ name: "its file", open: addFile, takeBack: (page) => setFile(page, false) },
+	{ name: "its file", open: addFile, takeBack: (page) => setFiles(page, []) },
 ];
 for (const { name, session, open, takeBack } of takenBack) {
 	test(`@P1 the dot goes when the agent takes back ${name}, and the panel opens on Summary`, async ({ page }) => {

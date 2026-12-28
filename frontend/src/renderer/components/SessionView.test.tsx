@@ -6491,23 +6491,29 @@ describe("SessionView", () => {
 			expect(screen.getByText("selected report.md")).toBeInTheDocument();
 		});
 
-		it("brings Computer use back from a tab behind the chat into the closed panel, not over the chat", () => {
-			const view = openChat("Computer use", 390);
+		const dockable: [string, InspectorView, (view: View) => void][] = [
+			["Computer use", "computerUse", startComputerUse],
+			["a new file", "artifacts", addFile],
+		];
+		it.each(dockable)("puts a tab docked behind the chat back into the closed panel for %s, to wait there", (name, tab, agentOpens) => {
+			const view = openChat(name, 390);
 			act(() => {
-				openPRTab("sess-1", panelTabId("computerUse"));
+				openPRTab("sess-1", panelTabId(tab));
 				deactivatePRTab("sess-1");
 			});
-			startComputerUse(view);
-			expect(isPRTabOpen("sess-1", panelTabId("computerUse"))).toBe(false);
+			agentOpens(view);
+			expect(isPRTabOpen("sess-1", panelTabId(tab))).toBe(false);
 			expect(inspectorOpen("sess-1")).toBe(false);
 			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe(tab);
 		});
 
-		it("leaves Computer use where it is when the person already has it in front of the chat", () => {
-			const view = openChat("Computer use", 390);
-			act(() => openPRTab("sess-1", panelTabId("computerUse")));
-			startComputerUse(view);
-			expect(isPRTabOpen("sess-1", panelTabId("computerUse"))).toBe(true);
+		it.each(dockable)("leaves a docked tab where it is for %s when the person already has it in front of the chat", (name, tab, agentOpens) => {
+			const view = openChat(name, 390);
+			act(() => openPRTab("sess-1", panelTabId(tab)));
+			agentOpens(view);
+			expect(isPRTabOpen("sess-1", panelTabId(tab))).toBe(true);
 			expect(inspectorOpen("sess-1")).toBe(false);
 			expect(panelDot()).toBeNull();
 		});

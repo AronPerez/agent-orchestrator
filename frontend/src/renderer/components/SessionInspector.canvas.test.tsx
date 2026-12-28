@@ -6,7 +6,8 @@ import { conversationQueryKey } from "../hooks/useConversation";
 import { type CanvasFrame, sessionCanvasQueryKey } from "../hooks/useSessionCanvas";
 import { settingsQueryKey } from "../hooks/useSettings";
 import { panelTabId } from "../lib/dock-panels";
-import { deactivatePRTab, isPRTabOpen, openPRTab, resetPRTabs } from "../lib/pr-tabs";
+import { heldForNarrowChat } from "../lib/held-agent-view";
+import { deactivatePRTab, isPRTabInFront, isPRTabOpen, openPRTab, resetPRTabs } from "../lib/pr-tabs";
 import { useUiStore } from "../stores/ui-store";
 import type { WorkspaceSession } from "../types/workspace";
 import { SessionInspector } from "./SessionInspector";
@@ -323,4 +324,17 @@ describe("an agent's first Canvas frame", () => {
 		expect(isPRTabOpen("sess-1", panelTabId("canvas"))).toBe(false);
 		expect(waits()).toBe(true);
 	});
+});
+
+// The inspector brings a docked tab forward when its view is asked for, which here would cover the chat.
+it("keeps Artifacts from coming over the chat for a new file when it is a tab behind it", async () => {
+	await openChat(390);
+	act(() => {
+		openPRTab("sess-1", panelTabId("artifacts"));
+		deactivatePRTab("sess-1");
+	});
+	act(() => void heldForNarrowChat("sess-1", "artifacts", ["a2"]));
+	expect(isPRTabInFront("sess-1", panelTabId("artifacts"))).toBe(false);
+	expect(isPRTabOpen("sess-1", panelTabId("artifacts"))).toBe(false);
+	expect(waits()).toBe(true);
 });
