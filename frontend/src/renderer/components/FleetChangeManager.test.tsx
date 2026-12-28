@@ -266,6 +266,36 @@ describe("Change manager", () => {
 	});
 
 	describe("a choice", () => {
+		it("made with a double-click leaves alone the card its second click lands on", async () => {
+			await show();
+			/** Presses and clicks, and says whether the press may take the keyboard. */
+			const pressed = (at: HTMLElement, detail: number, clientX = 100) => {
+				const takesKeyboard = fireEvent.mouseDown(at, { detail, clientX, clientY: 100 });
+				fireEvent.click(at, { detail, clientX, clientY: 100 });
+				return takesKeyboard;
+			};
+			await openPicker("Audit the footer");
+			// While the list stays open, both clicks count.
+			pressed(within(picker()).getByRole("combobox"), 1);
+			pressed(choice("Checkout release"), 2);
+			await waitFor(() => expect(panel()).toHaveTextContent("Reports to Checkout release"));
+
+			await openPicker("Audit the footer");
+			pressed(choice("Search team"), 1);
+			await waitFor(() => expect(panel()).toHaveTextContent("Reports to Search team"));
+			expect(pressed(card("Update receipt copy"), 2)).toBe(false);
+			fireEvent.doubleClick(card("Update receipt copy"), { detail: 2, clientX: 100, clientY: 100 });
+			expect(within(panel()).getByRole("heading", { name: "Audit the footer" })).toBeInTheDocument();
+
+			// A click of its own counts, right after the list closed too: a new one, or one further away.
+			for (const [title, detail, clientX] of [["Update receipt copy", 1, 100], ["Rank exact matches", 2, 140]] as const) {
+				await openPicker("Audit the footer");
+				pressed(choice("Search team"), 1);
+				expect(pressed(card(title), detail, clientX)).toBe(true);
+				expect(within(panel()).getByRole("heading", { name: title })).toBeInTheDocument();
+			}
+		});
+
 		it("moves the card to the end of the new team, opens its details and keeps the keyboard on it", async () => {
 			await show();
 			await move("Audit the footer", "Checkout release");
