@@ -387,12 +387,13 @@ function setTeams(trees: readonly LayoutNode[], room?: number): void {
 	};
 	trees.forEach(visit);
 	const holdsTeams = (node: LayoutNode) => node.children.some((child) => child.team);
-	const alone = nodes.every((node) => node.children.length < 2 || !holdsTeams(node));
-	// Two teams in one row may be drawn a little smaller; more than one row opens at 100%.
-	const wraps = nodes.some((node) => holdsTeams(node) && node.children.length > 2);
-	const needed = alone ? ONE_TEAM : TWO_TEAMS;
+	// Under one card: a manager alone there needs no room for a second one, whatever else its lead has started.
+	const abreast = nodes.some((node) => node.children.filter((child) => child.team).length > 1) ? 2 : 1;
+	// Teams that fill one row may be drawn a little smaller; more than one row opens at 100%.
+	const wraps = nodes.some((node) => holdsTeams(node) && node.children.length > abreast);
+	const needed = abreast === 1 ? ONE_TEAM : TWO_TEAMS;
 	const pairsFit = room === undefined || (wraps ? needed + RAIL_INSET : needed * FLEET_READABLE_ZOOM) <= room;
-	const teamWrap = room === undefined ? undefined : pairsFit ? Math.max(TWO_TEAMS, room - RAIL_INSET) : room - RAIL_INSET;
+	const teamWrap = room === undefined ? undefined : pairsFit ? Math.max(needed, room - RAIL_INSET) : room - RAIL_INSET;
 	for (const node of nodes) {
 		const pairs = node.children.some((child) => child.pile) ? STACK_PAIRS : TEAM_PAIRS;
 		if (node.team && !holdsTeams(node)) node.setIn = pairsFit ? pairs : TEAM_COLUMN;
@@ -572,13 +573,15 @@ function roundedPath(points: readonly Point[]): string {
 	return [`M ${bends[0]!.x} ${bends[0]!.y}`, ...parts].join(" ");
 }
 
-/** Down past the cards above and into the card's left side; nothing when the card is not far enough below for that. */
+/** Down past the cards above and into the card's left side; nothing when there is no clear way to it from there. */
 function routeIntoSide(from: Area, to: Area, others: readonly Area[]): FleetCanvasRoute | undefined {
 	const start = { x: from.x + from.width / 2, y: from.y + from.height };
 	const busY = start.y + BUS_RISE;
 	const tip = { x: to.x - TIP_GAP, y: to.y + to.height / 2 };
 	if (to.y < busY) return;
 	const railX = clearOf(others.filter((area) => area.y < tip.y && bottomOf(area) > busY), to.x - (TEAM_COLUMN.inset - TEAM_COLUMN.rail));
+	const isBlocked = others.some((area) => area.x < tip.x && area.x + area.width > railX && area.y < tip.y && bottomOf(area) > tip.y);
+	if (isBlocked) return;
 	return { heading: "right", tip, path: roundedPath([start, { x: start.x, y: busY }, { x: railX, y: busY }, { x: railX, y: tip.y }, tip]) };
 }
 

@@ -692,6 +692,42 @@ describe("managers side by side, top down", () => {
 		expectNoOverlap(layout);
 	});
 
+	describe("one manager", () => {
+		const columnsOf = (layout: FleetCanvasLayout, key: string) => new Set([1, 2, 3, 4].map((index) => boxOf(layout, `${key}-${index}`).x)).size;
+		const besideWorkers = (count: number) => [...above, ...team("a", 4), ...children("lead", "own-", count)];
+
+		it.each([[1, WIDE], [2, WIDE], [4, WIDE], [1, NARROW], [2, NARROW], [4, NARROW]])("keeps its workers two by two beside %s workers of the lead's own, in a room of %s", (count, room) => {
+			const layout = layoutFleetCanvas(besideWorkers(count), { room });
+			expect(columnsOf(layout, "a")).toBe(2);
+			expect(layout.width).toBeLessThanOrEqual(room);
+			expectNoOverlap(layout);
+		});
+
+		it("sets them in one column where even one team does not fit", () => {
+			const layout = layoutFleetCanvas(besideWorkers(2), { room: 480 });
+			expect(columnsOf(layout, "a")).toBe(1);
+			expect(layout.width).toBeLessThanOrEqual(480);
+			expectNoOverlap(layout);
+		});
+
+		it("does so in each of two projects", () => {
+			const projects = [...besideWorkers(1), item("other", "machine"), item("other-lead", "other"), ...team("b", 4, "other-lead")];
+			const layout = layoutFleetCanvas(projects, { room: NARROW });
+			expect([columnsOf(layout, "a"), columnsOf(layout, "b")]).toEqual([2, 2]);
+			expectNoOverlap(layout);
+		});
+	});
+
+	it("draws no line through a card in My layout when the window gets narrow after its places were saved", () => {
+		const wide = layoutFleetCanvas(sample, { room: WIDE });
+		const positions = new Map(wide.boxes.map(({ key, x, y }) => [key, { x, y }]));
+		const narrow = layoutFleetCanvas(sample, { room: NARROW, positions });
+		for (const { key } of sample) expect(at(narrow, key), key).toEqual(at(wide, key));
+		expectNoOverlap(narrow);
+		// One moved by hand is drawn by the same rule while it moves.
+		expectNoOverlap(moveFleetCanvasBox(narrow, "a-2", { x: boxOf(narrow, "a-2").x, y: boxOf(narrow, "a-2").y + 4 }));
+	});
+
 	it("does not rearrange the other teams when one is closed", () => {
 		const five = (closed?: string) => [...above, ...["a", "b", "c", "d", "e"].flatMap((key) => key === closed ? [item(key, "lead", { team: true, below: 26 })] : team(key, 4))];
 		const columnsOf = (layout: FleetCanvasLayout) => new Set([1, 2, 3, 4].map((index) => boxOf(layout, `b-${index}`).x)).size;
