@@ -441,6 +441,13 @@ describe("Swarm window", () => {
 		return { onClose };
 	};
 
+	it("names the worker that made the swarm fail", async () => {
+		const failed = feedSwarm();
+		const [first] = failed.workers;
+		draw(<SwarmFullView swarm={{ ...failed, state: "failed", reason: `worker ${first!.sessionId} failed: The build failed. (auth_required)` }} onClose={vi.fn()} />);
+		expect(await screen.findByText(`${first!.name}: The build failed.`)).toBeInTheDocument();
+	});
+
 	it("shows the workers beside Updates and Replay, with no Workers tab", async () => {
 		const { onClose } = full();
 		expect(screen.getByRole("heading", { name: "Workers" })).toBeInTheDocument();
