@@ -1745,16 +1745,53 @@ describe("FleetOverview", () => {
 				expect(Math.max(-left, right - 1030)).toBeLessThanOrEqual(right - left - 1030 + 0.5);
 			});
 
-			it("shares what is missing between both sides when an opened team leaves the cards in view too little width", () => {
-				Object.assign(room, { width: 1030, height: 741 });
-				render(<FleetOverview localWorkspaces={teamsOf([12, 2, 2], 1)} onOpen={vi.fn()} />);
-				const seen = screen.getAllByRole("treeitem").filter((element) => drawnAt(element).bottom <= 741 - 56);
-				unfold(card("Alpha team"));
-				const kept = seen.map(sidesOf);
+			// The project's page in a window of 1280 by 800, beside the sidebar.
+			const openProject = (counts: readonly number[], ownWorkers: number, mixed = false) => {
+				Object.assign(room, { width: 1030, height: 696 });
+				vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+					return this === screen.getByRole("button", { name: "Zoom out" }).parentElement ? new DOMRect(12, 650, 207, 34) : new DOMRect();
+				});
+				const [project] = teamsOf(counts, ownWorkers);
+				// Workers in different states do not pile up.
+				const sessions = project!.sessions.map((item, index) => mixed && /^[A-Z].*-/.test(item.id) ? { ...item, status: (["working", "needs_input", "idle"] as const)[index % 3]! } : item);
+				render(<FleetOverview localWorkspaces={[{ ...project!, sessions }]} onOpen={vi.fn()} scope={{ projectId: "project", machineId: LOCAL_HOST }} />);
+			};
+			const wholeCards = () => screen.getAllByRole("treeitem").filter((element) => {
+				const { left, right } = sidesOf(element);
+				const { top, bottom } = drawnAt(element);
+				const covered = left < 219 && right > 12 && top < 684 && bottom > 650;
+				return left >= -0.5 && right <= 1030.5 && top >= -0.5 && bottom <= 696.5 && !covered;
+			});
+			const toggle = (name: string) => (card(name).getAttribute("aria-expanded") === "true" ? fold : unfold)(card(name));
+
+			it.each<[string, number[], number, string[], "left" | "right" | "both", boolean?]>([
+				["the left side whole", [1, 8], 1, ["Beta team"], "left"],
+				["the right side whole", [8, 4, 2, 1, 3], 1, ["Gamma team", "Alpha team"], "right"],
+				["the right side whole, as the controls cover a card at the left", [1, 7], 2, ["Beta team"], "right", true],
+				["the left side whole when the right one keeps as many", [8, 4, 2, 1, 3], 1, ["Alpha team"], "left"],
+				["both sides cut alike when no side keeps more", [8, 2, 3], 1, ["Alpha team"], "both", true],
+			])("keeps the most cards whole when those in view need more than the width: %s", (_, counts, ownWorkers, toggled, whole, mixed = false) => {
+				openProject(counts, ownWorkers, mixed);
+				toggled.slice(0, -1).forEach(toggle);
+				const seen = wholeCards().filter((element) => drawnAt(element).bottom <= 696 - 56);
+				toggle(toggled.at(-1)!);
+				const kept = seen.filter((element) => element.isConnected).map(sidesOf);
 				const left = Math.min(...kept.map((sides) => sides.left));
 				const right = Math.max(...kept.map((sides) => sides.right));
 				expect(right - left).toBeGreaterThan(1030.5);
-				expect(-left).toBeCloseTo(right - 1030, 0);
+				if (whole === "left") expect(left).toBeCloseTo(0, 0);
+				if (whole === "right") expect(right).toBeCloseTo(1030, 0);
+				if (whole === "both") expect(-left).toBeCloseTo(right - 1030, 0);
+			});
+
+			it.each([
+				["five teams, the large one opened", [8, 4, 2, 1, 3], 1, ["Alpha team"], 12],
+				["three teams, the large one opened", [7, 3, 2], 0, ["Alpha team"], 10],
+				["five teams, one closed and the large one opened", [8, 4, 2, 1, 3], 1, ["Gamma team", "Alpha team"], 13],
+			] as const)("counts the cards that stay whole: %s", (_, counts, ownWorkers, toggled, whole) => {
+				openProject(counts, ownWorkers);
+				toggled.forEach(toggle);
+				expect(wholeCards()).toHaveLength(whole);
 			});
 
 			it("shows the opened team's own workers too when they fit beside the cards that were in view", () => {
