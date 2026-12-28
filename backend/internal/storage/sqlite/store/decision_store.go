@@ -53,10 +53,10 @@ func (s *Store) appendDecisionEntries(ctx context.Context, entries []domain.Deci
 			if err != nil {
 				return err
 			}
-			if entry.Kind != domain.DecisionKindRaised {
+			// Only these two can make a question wait, and its manager may have changed before.
+			if entry.Kind != domain.DecisionKindRaised && entry.Kind != domain.DecisionKindDelivered {
 				continue
 			}
-			// Its manager may have changed since the stream was read.
 			moved, err := moveDecisions(ctx, q, calls[i].Raised.ProjectID, calls[i:i+1], now)
 			if err != nil {
 				return err

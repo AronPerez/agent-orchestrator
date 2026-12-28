@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -157,6 +158,31 @@ func TestAQuestionAskedAsItsManagerChangesStartsInTheNewStream(t *testing.T) {
 		t.Errorf("the returned question stands in %q", call.Raised.StreamSessionID)
 	}
 	wantStream(t, f.Store, "late", f.payments, "Payments")
+}
+
+func TestAQuestionThatWaitsAgainStandsInTheNewStream(t *testing.T) {
+	f := newStreamTeams(t)
+	for _, call := range []string{"outdated", "arrived", "undelivered"} {
+		f.ask(t, call, "h_a", f.worker, f.checkout, "Checkout")
+		appendDecision(t, f.Store, decisionAnswered("a-"+call, "h_a", call, 1, testNow), testNow)
+	}
+	if moved := f.moveTo(t, f.worker, f.payments); moved != 0 {
+		t.Errorf("moved %d answered questions", moved)
+	}
+	returned := decisionDelivered("d1", "h_a", "outdated", "a-outdated", f.worker, testNow)
+	returned.Payload = mustDecisionJSON(domain.DecisionDeliveredPayload{ForEntry: "a-outdated", Status: domain.DecisionDeliveredOutdated})
+	_, call := appendDecision(t, f.Store, returned, testNow)
+	if call.State != domain.DecisionStateNeedsYou || call.Raised.StreamSessionID != f.payments {
+		t.Errorf("the returned question is %q in %q", call.State, call.Raised.StreamSessionID)
+	}
+	appendDecision(t, f.Store, decisionDelivered("d2", "h_a", "arrived", "a-arrived", f.worker, testNow), testNow)
+	wantStream(t, f.Store, "outdated", f.payments, "Payments")
+	for _, call := range []string{"arrived", "undelivered"} {
+		wantStream(t, f.Store, call, f.checkout, "Checkout")
+		if kinds := entryKinds(t, f.Store, call); slices.Contains(kinds, domain.DecisionKindStreamChanged) {
+			t.Errorf("%s: entries = %v", call, kinds)
+		}
+	}
 }
 
 func TestAnotherComputerShowsTheSameStreamFromTheEntriesAlone(t *testing.T) {
