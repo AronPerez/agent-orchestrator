@@ -22,6 +22,7 @@ ao spawn [flags]
 |---|---|---|
 | `--branch string` | Branch for the session worktree | `orchestrator/<session-id>/root` |
 | `--base string` | Start the session's branch from this branch, to stack on its PR; with `--branch`, that branch must be new. Single-repository projects only: a workspace or Scratch project refuses it | The project's default branch |
+| `--manager string` | Session the worker reports to, instead of the one that starts it. Use it when your brief names a manager for the worker. See [Who a worker reports to](#who-a-worker-reports-to) | The session that runs the command |
 | `--claim-pr string` | Claim an existing PR. For review-only work, add `--no-takeover --review` | - |
 | `--kind string` | Session role: `worker` or `orchestrator` | `worker` |
 | `--harness string` | Agent harness to use (see list below) | Project `worker.agent`; required if the project has none |
@@ -116,6 +117,21 @@ Available harnesses: `claude-code`, `codex`, `aider`, `opencode`, `opencode-v2`,
 
 `freebuff` is Terminal UI only, and its sessions cannot start yet: Freebuff has no private channel for standing instructions, so spawn and restore fail with `STANDING_INSTRUCTIONS_UNSUPPORTED`.
 
+## Who a worker reports to
+
+A worker reports to the session that started it. When your brief names another
+manager for it, pass `--manager <session-id>`: from its first turn the worker
+reports to that session, and the output ends with `reports to <session-id>`.
+
+- The manager must be an open worker or orchestrator of the same project on the
+  computer that starts the worker. Otherwise nothing is started, and the error
+  says why.
+- You still count as the starter: what you may allow the worker stays the limit.
+  The manager gets its reports, nothing else.
+- It is for workers only, and not for a queued start: leave out `--queue` and
+  `--queue-if-full`.
+- Only a person can change the manager later.
+
 ## Which browser a worker gets
 
 By default every session's browser uses the user's one signed-in profile, so
@@ -155,6 +171,11 @@ ao spawn --project agent-orchestrator --issue 142 --name "fix-session-leak" --pr
 # Require plan approval through the Decision Ledger before implementation
 ao spawn --project agent-orchestrator --name "plan-session-leak" --plan-first \
   --prompt "Fix the session leak described in issue 142."
+```
+
+```bash
+# Start a worker that reports to the session leading the work, not to you
+ao spawn --project agent-orchestrator --name "fix-login-test" --manager agent-orchestrator-42 --prompt "Fix the login test."
 ```
 
 ```bash
