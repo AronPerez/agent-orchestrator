@@ -7125,6 +7125,8 @@
 	"fleet.groupSessions": "세션 그룹화",
 	"fleet.byManager": "매니저별",
 	"fleet.byStatus": "상태별",
+	"fleet.teamList": "팀 목록",
+	"fleet.noManager": "매니저 없음",
 	"fleet.layout": "레이아웃",
 	"fleet.layoutDown": "위에서 아래로",
 	"fleet.layoutRight": "왼쪽에서 오른쪽으로",

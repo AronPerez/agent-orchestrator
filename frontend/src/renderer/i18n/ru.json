@@ -7585,6 +7585,8 @@
 	"fleet.groupSessions": "Группировка сессий",
 	"fleet.byManager": "По менеджерам",
 	"fleet.byStatus": "По статусам",
+	"fleet.teamList": "Список команд",
+	"fleet.noManager": "Без менеджера",
 	"fleet.layout": "Расположение",
 	"fleet.layoutDown": "Сверху вниз",
 	"fleet.layoutRight": "Слева направо",

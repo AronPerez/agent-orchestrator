@@ -7125,6 +7125,8 @@
 	"fleet.groupSessions": "Sitzungen gruppieren",
 	"fleet.byManager": "Nach Manager",
 	"fleet.byStatus": "Nach Status",
+	"fleet.teamList": "Teamliste",
+	"fleet.noManager": "Kein Manager",
 	"fleet.layout": "Anordnung",
 	"fleet.layoutDown": "Von oben nach unten",
 	"fleet.layoutRight": "Von links nach rechts",

@@ -7125,6 +7125,8 @@
 	"fleet.groupSessions": "セッションのグループ化",
 	"fleet.byManager": "マネージャー別",
 	"fleet.byStatus": "ステータス別",
+	"fleet.teamList": "チーム一覧",
+	"fleet.noManager": "マネージャーなし",
 	"fleet.layout": "レイアウト",
 	"fleet.layoutDown": "上から下",
 	"fleet.layoutRight": "左から右",
