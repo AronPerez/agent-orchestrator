@@ -58,9 +58,8 @@ it("drops the click of a slower double-click, as a system may be set to", () => 
 	dropRestOfDoubleClick({ ...at, detail: 1 }, gone);
 	vi.advanceTimersByTime(900);
 	press(2);
-	expect(heard).not.toContain("mousedown");
-	expect(heard).not.toContain("click");
-	expect(heard).not.toContain("dblclick");
+	// Nothing tells its press-down from a new one, and what that starts, such as a drag, has to hear its end.
+	expect(heard).toEqual(["pointerdown", "pointerup"]);
 });
 
 it("lets a later press in the same place through, and the double-click it starts", () => {

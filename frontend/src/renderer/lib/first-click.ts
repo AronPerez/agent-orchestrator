@@ -30,7 +30,7 @@ export function dropRestOfDoubleClick(first: Pick<MouseEvent, "button" | "client
 	const startedAt = performance.now();
 	const listening = new AbortController();
 	const capture = { capture: true, signal: listening.signal };
-	let dropping = false;
+	const dropping = { pointer: false, mouse: false };
 
 	const isAway = (event: MouseEvent) => Math.hypot(event.clientX - first.clientX, event.clientY - first.clientY) > DOUBLE_CLICK_SLOP_PX;
 	const freeFrames = () => delete root.dataset.doubleClickRest;
@@ -47,18 +47,21 @@ export function dropRestOfDoubleClick(first: Pick<MouseEvent, "button" | "client
 	const framesTimer = window.setTimeout(freeFrames, DOUBLE_CLICK_MS);
 	let endTimer = window.setTimeout(stop, SLOW_DOUBLE_CLICK_MS);
 
+	const isRest = (event: MouseEvent) => event.button === 0 && !pressed.isConnected && !isAway(event)
+		&& (event.detail > 1 || performance.now() - startedAt < DOUBLE_CLICK_MS);
 	const onPress = (event: MouseEvent) => {
+		// Pointer events carry no click count, so a slow second press gets through
+		// as one. Then its release must too, or a drag it began would never end.
+		const kind = event.type.startsWith("pointer") ? "pointer" : "mouse";
 		if (event.type === "pointerdown" || event.type === "mousedown") {
-			// Pointer events carry no click count, so time decides for them.
-			dropping = event.button === 0 && !pressed.isConnected && !isAway(event)
-				&& (event.detail > 1 || performance.now() - startedAt < DOUBLE_CLICK_MS);
-			if (dropping) {
+			dropping[kind] = isRest(event);
+			if (dropping[kind]) {
 				// Time for its release, and for the third press of a triple click.
 				window.clearTimeout(endTimer);
 				endTimer = window.setTimeout(stop, SLOW_DOUBLE_CLICK_MS);
-			} else if (event.type === "mousedown") return stop();
+			} else if (kind === "mouse") return stop();
 		}
-		if (!dropping || (event.type === "click" && event.detail === 0)) return;
+		if (!dropping[kind] || (event.type === "click" && event.detail === 0)) return;
 		event.stopImmediatePropagation();
 		// Leaves the caret where the new page put it. A prevented pointerdown would hold back the mouse events after it.
 		if (event.type !== "pointerdown") event.preventDefault();
