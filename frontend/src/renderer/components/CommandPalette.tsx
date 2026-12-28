@@ -915,10 +915,10 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		const shownRootItems = currentSession
 			? rootItems.map((item) => (item.group === "current" || item.id === "current-copy-branch" ? { ...item, searchOnly: true } : item))
 			: rootItems;
-		// The daemon puts a pasted PR link's owner first even when nothing in it matched; its PR row already opens it.
 		const listedRootItems = searchAllSwarms
 			? shownRootItems.flatMap((item) => (item.id === "global-artifacts" ? [searchAllSwarms, item] : [item]))
 			: shownRootItems;
+		// The daemon puts a pasted PR link's owner first even when nothing in it matched; its PR row already opens it.
 		const localGroups = displayGroups([...listedRootItems, ...rootContextItems, ...artifactItems], query, t);
 		const pullRequestRows = localGroups.find((group) => group.id === "prs")?.items ?? [];
 		const owners = namedPullRequestSessions(pullRequestRows, query);
@@ -982,6 +982,8 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 	// What was highlighted at the last commit, and for which search.
 	const highlightedRef = useRef<{ search: string; item: CommandItemModel } | null>(null);
 	const autoSelectable = (item: CommandItemModel) => !item.disabled && !(searchStale && isSearchGroup(item.group));
+	// Before a query the highlight starts below the recent swarms, so Enter keeps
+	// its usual row.
 	const skipped = query.trim() === "" && groups[0]?.id === "swarms" ? groups[0].items.length : 0;
 	const searchKey = `${view.mode}:${query.trim()}`;
 	const heldItem = (() => {
