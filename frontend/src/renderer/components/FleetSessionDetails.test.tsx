@@ -183,6 +183,41 @@ describe("FleetSessionDetails", () => {
 		expect(screen.queryByRole("button", { name: "Focus team" })).not.toBeInTheDocument();
 	});
 
+	describe("what to do when the session needs the person", () => {
+		const checkFailed = "The last check failed. Open the session to review what happened.";
+		const awaitsAnswer = "The agent is waiting for your answer. Reply to let it continue.";
+		const waiting = (state: "waiting_input" | "blocked") => ({ activity: { state, lastActivityAt: worker.updatedAt } });
+		const failingPr = { url: "https://example.test/pr/44", number: 44, state: "open", ci: "failing", review: "approved", mergeability: "clean", reviewComments: false, updatedAt: worker.updatedAt } as const;
+
+		it.each([
+			["a failed check", { status: "ci_failed", displayStatus: "CI failing" }, checkFailed, "Open session"],
+			["a failed check from an older service", { status: "ci_failed" }, checkFailed, "Open session"],
+			["a question", { status: "needs_input", displayStatus: "Needs input", ...waiting("waiting_input") }, awaitsAnswer, "Reply"],
+			["an approval", { status: "needs_input", displayStatus: "Blocked", ...waiting("blocked") }, awaitsAnswer, "Reply"],
+			["a question while a check failed", { status: "ci_failed", displayStatus: "Needs input", ...waiting("waiting_input") }, awaitsAnswer, "Reply"],
+		] satisfies [string, Partial<WorkspaceSession>, string, string][])("says it for %s, right after the status", (_, facts, sentence, action) => {
+			renderDetails({ ...worker, ...facts });
+			const hint = screen.getByText(sentence);
+			expect(screen.getByText("Worker · Working").nextElementSibling).toBe(hint);
+			expect(screen.getByRole("button", { name: action })).toBeInTheDocument();
+			expect(screen.queryByText(sentence === checkFailed ? awaitsAnswer : checkFailed)).not.toBeInTheDocument();
+		});
+
+		it.each([
+			["a working session", {}],
+			["an agent already fixing the check", { displayStatus: "Fixing CI failures", prs: [failingPr] }],
+			["merge conflicts", { displayStatus: "Merge conflicts" }],
+			["requested changes", { status: "changes_requested", displayStatus: "Changes requested", prs: [failingPr] }],
+			["a mergeable session", { status: "mergeable", displayStatus: "Mergeable" }],
+			["an archived session with a failed check", { status: "ci_failed", isTerminated: true }],
+			["an archived session with a stale question", { status: "needs_input", isTerminated: true }],
+		] satisfies [string, Partial<WorkspaceSession>][])("says nothing for %s", (_, facts) => {
+			renderDetails({ ...worker, ...facts });
+			expect(screen.queryByText(checkFailed)).not.toBeInTheDocument();
+			expect(screen.queryByText(awaitsAnswer)).not.toBeInTheDocument();
+		});
+	});
+
 	it("leaves out a parent the view already shows and keeps the context it is given", () => {
 		render(
 			<FleetSessionDetails context={["On Build box · Offline", "Parent unavailable"]} onClose={vi.fn()} onOpen={vi.fn()} parentName={null} roleLabel="Worker" session={worker} statusLabel="Working" />,

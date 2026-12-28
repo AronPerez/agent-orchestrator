@@ -7133,6 +7133,8 @@
 	"fleet.stillWorking_one": "{{count}} 个会话正在工作。你可以让 Fleet 保持打开，或查看进度。",
 	"fleet.stillWorking_other": "{{count}} 个会话正在工作。你可以让 Fleet 保持打开，或查看进度。",
 	"fleet.reply": "回复",
+	"fleet.checkFailedHint": "最近一次检查失败。打开会话查看发生了什么。",
+	"fleet.awaitsReplyHint": "代理正在等待你的回答。回复后它会继续。",
 	"fleet.focusTeamAction": "聚焦团队",
 	"fleet.previousResult": "上一个结果",
 	"fleet.nextResult": "下一个结果",

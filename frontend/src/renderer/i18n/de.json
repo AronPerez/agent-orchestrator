@@ -7151,6 +7151,8 @@
 	"fleet.stillWorking_one": "{{count}} Sitzung arbeitet. Du kannst Fleet offen lassen oder den Fortschritt prüfen.",
 	"fleet.stillWorking_other": "{{count}} Sitzungen arbeiten. Du kannst Fleet offen lassen oder den Fortschritt prüfen.",
 	"fleet.reply": "Antworten",
+	"fleet.checkFailedHint": "Die letzte Prüfung ist fehlgeschlagen. Öffne die Sitzung, um zu sehen, was passiert ist.",
+	"fleet.awaitsReplyHint": "Der Agent wartet auf deine Antwort. Antworte, damit er weitermachen kann.",
 	"fleet.focusTeamAction": "Team fokussieren",
 	"fleet.previousResult": "Vorheriges Ergebnis",
 	"fleet.nextResult": "Nächstes Ergebnis",
