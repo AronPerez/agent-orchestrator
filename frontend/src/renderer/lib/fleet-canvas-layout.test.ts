@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	FLEET_CARD_HEIGHT,
 	FLEET_CARD_WIDTH,
+	FLEET_READABLE_ZOOM,
 	FLEET_STACK_HEIGHT,
 	fleetCanvasFootprints,
 	fleetStackKey,
@@ -396,6 +397,119 @@ describe("layoutFleetCanvas", () => {
 				expect(overlaps(box, other), `${box.key} overlaps ${other.key}`).toBe(false);
 			}
 		}
+	});
+});
+
+describe("managers side by side, top down", () => {
+	const team = (key: string, workers: number, parentKey = "lead") => [item(key, parentKey, { team: true }), ...children(key, `${key}-`, workers)];
+	const above = [item("machine"), item("project", "machine"), item("lead", "project")];
+	const sample = [...above, ...team("a", 4), ...team("b", 4)];
+	// The map's width at 100%, inside its margins, in a 1280 window with the sidebar open, and in a narrow one.
+	const WIDE = 983;
+	const NARROW = 615;
+	const at = (layout: FleetCanvasLayout, key: string) => [boxOf(layout, key).x, boxOf(layout, key).y];
+	const expectNoOverlap = (layout: FleetCanvasLayout) => {
+		for (const [index, box] of layout.boxes.entries()) {
+			for (const other of layout.boxes.slice(index + 1)) expect(overlaps(box, other), `${box.key} overlaps ${other.key}`).toBe(false);
+			for (const connector of layout.connectors) {
+				if (box.key !== connector.fromKey && box.key !== connector.toKey) {
+					expect(crosses(connector.path, box), `${connector.toKey} line through ${box.key}`).toBe(false);
+				}
+			}
+		}
+	};
+
+	it("puts two managers next to each other with their workers two by two, readable at 1280", () => {
+		const layout = layoutFleetCanvas(sample, { room: WIDE });
+		const y = (key: string) => boxOf(layout, key).y;
+
+		expect(y("a")).toBe(y("b"));
+		expect(boxOf(layout, "b").x).toBeGreaterThan(boxOf(layout, "a-2").x);
+		for (const key of ["a", "b"]) {
+			expect([y(`${key}-1`), y(`${key}-3`)]).toEqual([y(`${key}-2`), y(`${key}-4`)]);
+			expect(y(`${key}-3`)).toBeGreaterThan(y(`${key}-1`));
+			expect(boxOf(layout, `${key}-3`).x).toBe(boxOf(layout, `${key}-1`).x);
+		}
+		expect(layout.width * FLEET_READABLE_ZOOM).toBeLessThanOrEqual(WIDE);
+		expectNoOverlap(layout);
+	});
+
+	it("keeps them side by side in a narrow window, each with its workers in one column", () => {
+		const layout = layoutFleetCanvas(sample, { room: NARROW });
+
+		expect(boxOf(layout, "a").y).toBe(boxOf(layout, "b").y);
+		for (const key of ["a", "b"]) {
+			const workers = [1, 2, 3, 4].map((index) => boxOf(layout, `${key}-${index}`));
+			expect(new Set(workers.map((box) => box.x)).size).toBe(1);
+			expect(workers.map((box) => box.y)).toEqual([...workers.map((box) => box.y)].sort((left, right) => left - right));
+			for (const box of workers) {
+				const connector = layout.connectors.find(({ toKey }) => toKey === box.key)!;
+				expect(connector).toMatchObject({ heading: "right", tip: { x: box.x - 2, y: box.y + box.height / 2 } });
+			}
+		}
+		expect(layout.width).toBeLessThanOrEqual(NARROW);
+		expect(layout.height).toBeLessThanOrEqual(630);
+		expectNoOverlap(layout);
+	});
+
+	it.each([[WIDE], [NARROW], [1300], [undefined]])("wraps five managers and the lead's own workers in order, in a room of %s", (room) => {
+		const items = [
+			...above, item("w1", "lead"), ...team("a", 4), ...team("b", 3), item("w2", "lead"), ...team("c", 5), ...team("d", 1), item("w3", "lead"), ...team("e", 2),
+		];
+		const layout = layoutFleetCanvas(items, { room });
+		const row = layout.boxes.filter((box) => box.parentKey === "lead");
+
+		expect(row.map((box) => box.key)).toEqual(["w1", "a", "b", "w2", "c", "d", "w3", "e"]);
+		for (const [index, box] of row.slice(1).entries()) {
+			const before = row[index]!;
+			expect(box.y > before.y || (box.y === before.y && box.x > before.x), `${box.key} follows ${before.key}`).toBe(true);
+		}
+		if (room) expect(layout.width).toBeLessThanOrEqual(room);
+		expect(new Set(row.map((box) => box.y)).size).toBeGreaterThan(1);
+		expectNoOverlap(layout);
+	});
+
+	it("does not rearrange the other teams when one is closed", () => {
+		const five = (closed?: string) => [...above, ...["a", "b", "c", "d", "e"].flatMap((key) => key === closed ? [item(key, "lead", { team: true, below: 26 })] : team(key, 4))];
+		const columnsOf = (layout: FleetCanvasLayout) => new Set([1, 2, 3, 4].map((index) => boxOf(layout, `b-${index}`).x)).size;
+
+		for (const room of [WIDE, NARROW, 1300]) {
+			expect(columnsOf(layoutFleetCanvas(five("a"), { room }))).toBe(columnsOf(layoutFleetCanvas(five(), { room })));
+		}
+	});
+
+	it("keeps a pile's tray clear of the team it opens in and the team beside it", () => {
+		const items = [...above, item("a", "lead", { team: true }), item("a-0", "a"), ...children("a", "a-", 6, { pileState: "done" }), ...team("b", 4)];
+		for (const room of [WIDE, NARROW]) {
+			const layout = layoutFleetCanvas(items, { room, openStacks: new Set([fleetStackKey("a", "done")]) });
+			const [tray] = layout.trays;
+			expectNoOverlap(layout);
+			for (const box of layout.boxes) expect(overlaps(box, tray!), `${box.key} and the tray`).toBe(box.parentKey === tray!.stackKey);
+		}
+	});
+
+	it("sets a team shown alone two by two in a narrow window too", () => {
+		const layout = layoutFleetCanvas([...above, ...team("a", 4)], { room: NARROW });
+		expect(boxOf(layout, "a-1").y).toBe(boxOf(layout, "a-2").y);
+		expect(layout.width).toBeLessThanOrEqual(NARROW);
+	});
+
+	it("leaves a lead's own workers in rows of five, and Left to right as it was", () => {
+		const alone = [...above, ...children("lead", "c", 7)];
+		expect(layoutFleetCanvas(alone, { room: NARROW })).toEqual(layoutFleetCanvas(alone));
+
+		const plain = sample.map(({ team: _, ...rest }) => rest);
+		expect(layoutFleetCanvas(sample, { direction: "right", room: NARROW })).toEqual(layoutFleetCanvas(plain, { direction: "right" }));
+	});
+
+	it("keeps lines off the other cards once a card in a one-column team is moved by hand", () => {
+		const drawn = layoutFleetCanvas(sample, { room: NARROW });
+		const { x, y } = boxOf(drawn, "b-4");
+		const layout = layoutFleetCanvas(sample, { room: NARROW, positions: moveCard(drawn.boxes, "b-4", { x, y: y + 24 }) });
+
+		for (const box of drawn.boxes) expect(at(layout, box.key)).toEqual(box.key === "b-4" ? [x, y + 24] : at(drawn, box.key));
+		expectNoOverlap(layout);
+		expectNoOverlap(moveFleetCanvasBox(layout, "b-4", { x, y: y + 60 }));
 	});
 });
 

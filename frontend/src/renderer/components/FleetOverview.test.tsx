@@ -1489,6 +1489,73 @@ describe("FleetOverview", () => {
 		height.mockRestore();
 	});
 
+	describe("managers side by side", () => {
+		const DETAILS_WIDTH = 352;
+		const names = ["Alpha", "Beta", "Gamma", "Delta", "Echo"];
+		const room = { width: 1200, height: 1000 };
+		const fleet = (teams: number) => [workspace("project", "Project", [
+			session("lead", "Lead", "working", { kind: "orchestrator" }),
+			...names.slice(0, teams).flatMap((name) => [
+				session(name, `${name} team`, "working", { parentSessionId: "lead" }),
+				...[1, 2, 3, 4].map((index) => session(`${name}-${index}`, `${name} worker ${index}`, "working", { parentSessionId: name })),
+			]),
+		])];
+		const card = (name: string) => screen.getByRole("treeitem", { name: new RegExp(`^${name}(,|$)`) });
+		const isShown = (element: HTMLElement) => {
+			const { left, top, bottom } = drawnAt(element);
+			const right = left + Number(screen.getByRole("tree").getAttribute("data-zoom")) * parseFloat(element.style.width);
+			return left >= 24 && right <= room.width - 24 && top >= 24 && bottom <= room.height - 56;
+		};
+		let resized: ResizeObserverCallback[] = [];
+		beforeEach(() => {
+			Object.assign(room, { width: 1200, height: 1000 });
+			resized = [];
+			vi.stubGlobal("ResizeObserver", class {
+				constructor(callback: ResizeObserverCallback) {
+					resized.push(callback);
+				}
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			});
+			vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(() => room.height);
+			// The details stand beside the map, inside the same frame.
+			vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+				const detailsOpen = this.classList.contains("fleet-canvas") && screen.queryByRole("complementary", { name: "Session details" });
+				return room.width - (detailsOpen ? DETAILS_WIDTH : 0);
+			});
+		});
+		afterEach(() => {
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+		});
+
+		it("keeps the other teams in view when one is closed, and the closed one too", () => {
+			render(<FleetOverview localWorkspaces={fleet(5)} onOpen={vi.fn()} />);
+			const others = names.slice(1).flatMap((name) => [`${name} team`, ...[1, 2, 3, 4].map((index) => `${name} worker ${index}`)]);
+			const before = others.filter((name) => isShown(card(name)));
+			expect(before).toEqual(expect.arrayContaining(["Beta worker 4", "Gamma worker 1", "Delta worker 4"]));
+
+			fold(card("Alpha team"));
+
+			expect(card("Alpha team")).toHaveAttribute("aria-expanded", "false");
+			for (const name of ["Alpha team", ...before]) expect(isShown(card(name)), name).toBe(true);
+		});
+
+		it("does not rearrange the teams when the details open or close", async () => {
+			Object.assign(room, { width: 1031, height: 720 });
+			render(<FleetOverview localWorkspaces={fleet(2)} onOpen={vi.fn()} />);
+			const places = () => screen.getAllByRole("treeitem").map(({ style }) => [style.left, style.top]);
+			const before = places();
+			expect(card("Alpha worker 1").style.top).toBe(card("Alpha worker 2").style.top);
+
+			await userEvent.click(card("Beta worker 4"));
+			expect(screen.getByRole("complementary", { name: "Session details" })).toBeInTheDocument();
+			act(() => resized.forEach((callback) => callback([], {} as ResizeObserver)));
+			expect(places()).toEqual(before);
+		});
+	});
+
 	it("keeps the fitted drawing, and a card brought into view, above the zoom controls", async () => {
 		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
 		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(760);
