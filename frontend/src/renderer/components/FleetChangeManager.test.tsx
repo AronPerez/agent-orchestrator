@@ -279,6 +279,26 @@ describe("Change manager", () => {
 			expect(api.PUT).toHaveBeenCalledTimes(1);
 		});
 
+		it("moves no card in My layout, also for a whole team, only the team's own lines", async () => {
+			vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
+			vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
+			await show();
+			act(() => card("Update receipt copy").focus());
+			fireEvent.keyDown(card("Update receipt copy"), { key: "ArrowDown", shiftKey: true });
+			const places = () => Object.fromEntries(screen.getAllByRole("treeitem").map((item) => [item.getAttribute("title"), [item.style.left, item.style.top]]));
+			const lines = () => [...document.querySelectorAll(".fleet-canvas-connectors path:first-child")].map((line) => line.getAttribute("d"));
+			const [placesBefore, linesBefore] = [places(), lines()];
+			await move("Checkout release", "Search team");
+			await waitFor(() => expect(card("Checkout release")).toHaveAttribute("aria-level", "5"));
+			expect(card("Confirm tax rounding")).toHaveAttribute("aria-level", "6");
+			expect(places()).toEqual(placesBefore);
+			// Its line now comes from Search team. The two inside the team may take another way; the other five stay.
+			expect(lines()).toHaveLength(8);
+			expect(lines()).not.toEqual(linesBefore);
+			expect(lines().filter((line) => linesBefore.includes(line)).length).toBeGreaterThanOrEqual(5);
+			vi.restoreAllMocks();
+		});
+
 		it("of who started it sends no manager, and names an orchestrator as details do", async () => {
 			await show(team.map((each) => each.id === "audit" ? { ...each, managerSessionId: "release" } : each));
 			await move("Audit the footer", "store-9");
