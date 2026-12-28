@@ -288,7 +288,7 @@ for (const colorScheme of ["light", "dark"] as const) {
 		await expect(canvas.locator(".fleet-canvas-line path").first()).not.toHaveCSS("stroke", edge);
 
 		// Focus team takes a row of its own under the main button.
-		const details = page.getByRole("group", { name: "Details for Path worker 2" });
+		const details = page.getByRole("group", { name: "Selected session" });
 		const [open, team, block] = await Promise.all([
 			details.getByRole("button", { name: "Open session" }).boundingBox(),
 			details.getByRole("button", { name: "Focus team" }).boundingBox(),
