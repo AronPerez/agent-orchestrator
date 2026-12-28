@@ -175,7 +175,6 @@ export function buildMobileFleetTree({
 }
 
 export type MobileFleetName = {
-	title: string;
 	/** The title, or "Orchestrator" and its ID when two orchestrators of the project share the title. */
 	full: string;
 	archived: boolean;
@@ -194,7 +193,7 @@ export function mobileFleetNames(
 	return new Map(rows.map(({ item, title, orchestrator, archived }) => {
 		const shared = orchestrator && leads.some((lead) => lead.item.id !== item.id && lead.title === title
 			&& lead.item.hostId === item.hostId && lead.item.projectId === item.projectId);
-		return [hostedRowKey(item.hostId, item.id), { title, full: shared ? `Orchestrator · ${item.id}` : title, archived }];
+		return [hostedRowKey(item.hostId, item.id), { full: shared ? `Orchestrator · ${item.id}` : title, archived }];
 	}));
 }
 

@@ -72,8 +72,9 @@ describe("followFleetReports", () => {
 
 	it("leaves the workers of a closed orchestrator there when the project has no current one", () => {
 		const exited = orchestrator("exited", TUESDAY, { activity: "exited" });
-		expect(lineOf([old, worker("task", "old")], "task")).toEqual({ under: "old", reportsTo: undefined });
-		expect(lineOf([old, exited, worker("task", "old")], "task")).toEqual({ under: "old", reportsTo: undefined });
+		expect(lineOf([old, worker("task", "old")], "task")).toEqual({ under: "old", reportsTo: null });
+		expect(lineOf([old, exited, worker("task", "old")], "task")).toEqual({ under: "old", reportsTo: null });
+		expect(lineOf([exited, worker("task", "exited")], "task")).toEqual({ under: "exited", reportsTo: null });
 	});
 
 	it("takes the newest orchestrator that is open and has not exited", () => {
@@ -105,13 +106,14 @@ describe("followFleetReports", () => {
 		const team = (activity: string) => [current, worker("lead", "current", { activity }), worker("a", "lead")];
 		expect(lineOf(team("exited"), "a")).toEqual({ under: "lead", reportsTo: "current" });
 		expect(lineOf(team("active"), "a")).toEqual({ under: "lead", reportsTo: "lead" });
-		expect(lineOf(team("exited").slice(1), "a")).toEqual({ under: "lead", reportsTo: undefined });
+		expect(lineOf(team("exited").slice(1), "a")).toEqual({ under: "lead", reportsTo: null });
 	});
 
 	it("keeps the workers of a closed manager together under it, and says who gets their reports", () => {
 		const sessions = [old, current, worker("lead", "old", closed), worker("a", "lead"), worker("b", "current", { managerSessionId: "lead" })];
 		expect(lineOf(sessions, "a")).toEqual({ under: "lead", reportsTo: "current" });
 		expect(lineOf(sessions, "b")).toEqual({ under: "lead", reportsTo: "current" });
+		expect(lineOf(sessions.filter(({ id }) => id !== "current"), "a")).toEqual({ under: "lead", reportsTo: null });
 		expect(drawn(sessions)).toEqual(["current", "  lead", "    a", "    b"]);
 	});
 
@@ -123,7 +125,7 @@ describe("followFleetReports", () => {
 		const remote = { parentHostId: "box" };
 		const sessions = [current, worker("lead", "current"), worker("there", "lead", remote), worker("here", "lead", { ...remote, managerSessionId: "current" })];
 		expect(lineOf(sessions, "there")).toEqual({ host: "box", under: "lead", reportsTo: "current" });
-		expect(lineOf(sessions.slice(1), "there")).toEqual({ host: "box", under: "lead", reportsTo: undefined });
+		expect(lineOf(sessions.slice(1), "there")).toEqual({ host: "box", under: "lead", reportsTo: null });
 		expect(lineOf(sessions, "here")).toEqual({ host: undefined, under: "current", reportsTo: "current" });
 	});
 
@@ -141,6 +143,7 @@ describe("followFleetReports", () => {
 	it("leaves orchestrators where they are, also the one a closed orchestrator started", () => {
 		const next = orchestrator("next", TUESDAY, { parentSessionId: "old" });
 		expect(drawn([old, next, worker("task", "old")])).toEqual(["old", "  next", "    task"]);
+		expect(lineOf([old, next], "next")).toEqual({ under: "old", reportsTo: null });
 	});
 
 	it("does not draw the current orchestrator under its own worker", () => {
@@ -181,6 +184,7 @@ describe("fleetReportsGoTo", () => {
 		expect(goTo(manager(), "lead", [there, away])).toBeUndefined();
 		expect(goTo(manager(closed), "lead", [there, away])).toBeUndefined();
 		expect(goTo([current, worker("lead", "current")], "lead", [there, away])).toBe("there");
+		expect(goTo(manager(closed).slice(1), "lead", [there, away])).toBeUndefined();
 	});
 
 	it("leaves out an orchestrator drawn under the card, which reports to nobody", () => {

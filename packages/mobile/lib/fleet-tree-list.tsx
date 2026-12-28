@@ -117,6 +117,8 @@ function resolveFleetLineage(
 	liveSessions: readonly HostedSession[],
 	orchestrators: readonly HostedOrchestrator[],
 	candidates: readonly HostedSession[],
+	/** Stands in for its own look-up until that answers. */
+	kept?: HostedSession,
 ): { ancestors: HostedSession[]; missing: MissingAncestor[] } {
 	const current = new Map<string, LineageRow>();
 	for (const session of liveSessions) current.set(hostedRowKey(session.hostId, session.id), session);
@@ -130,9 +132,10 @@ function resolveFleetLineage(
 		const key = hostedRowKey(hostId, sessionId);
 		const available = current.get(key);
 		if (available) return available;
-		const historical = history.get(key);
+		const lookedUp = history.get(key);
+		if (!lookedUp) missing.set(key, { key, hostId, sessionId });
+		const historical = lookedUp ?? (kept && hostedSessionKey(kept) === key ? kept : undefined);
 		if (historical) ancestors.set(key, historical);
-		else missing.set(key, { key, hostId, sessionId });
 		return historical;
 	};
 	const visit = (row: LineageRow) => {
@@ -303,8 +306,8 @@ function FleetSessionDetails({
 	onFocusTeam,
 }: {
 	entry: MobileFleetEntry;
-	/** Who gets its reports now, when that is known. */
-	reportsTo?: string;
+	/** Who gets its reports now. Null: nobody. Absent: not known. */
+	reportsTo?: string | null;
 	/** Who started it, when that is somebody else. */
 	startedBy?: string;
 	ancestors: readonly MobileFleetNode[];
@@ -338,10 +341,10 @@ function FleetSessionDetails({
 	const pullRequests = worker ? sessionPullRequests(worker) : [];
 	const waiting = !isFleetSessionArchived(session) && session.rollupStatus === "needs_input";
 	const parentUnavailable = parentUnavailableText(node);
-	const managerName = reportsTo ?? parent?.session.title;
+	const managerName = reportsTo === undefined ? parent?.session.title : reportsTo;
 	const manager = managerName ? `Reports to ${managerName}`
 		: parentUnavailable ? [parentUnavailable, node.parentAddress?.sessionId].filter(Boolean).join(" · ")
-			: "No recorded parent";
+			: node.parentAddress ? undefined : "No recorded parent";
 	const branch = worker?.branchNaming ? undefined : worker?.branch;
 	const machineName = host?.name ?? node.machineId;
 	const timeLeft = worker?.goal ? contractTimeLeft(worker, now) : undefined;
@@ -398,7 +401,7 @@ function FleetSessionDetails({
 					{session.title === session.id ? null : <Text style={styles.detail}>{session.id}</Text>}
 					<Text style={styles.fact}>{`${sessionRole(node)} · ${reason}`}</Text>
 					<Text style={styles.detail}>{[projectName, machineName, connectionLabel(host)].filter(Boolean).join(" · ")}</Text>
-					<Text style={styles.detail}>{manager}</Text>
+					{manager ? <Text style={styles.detail}>{manager}</Text> : null}
 					{startedBy ? <Text style={styles.detail}>{`Spawned by ${startedBy}`}</Text> : null}
 					{worker?.goal ? <Text style={styles.detail}>{`Goal: ${worker.goal}`}</Text> : null}
 					{timeLeft ? <Text style={styles.detail}>{timeLeft}</Text> : null}
@@ -576,14 +579,13 @@ export function FleetTreeList({
 		});
 	}, [archiveCandidates]);
 	/** The focused team's manager as last read, to keep the team when it closes. */
-	const focusedManager = useRef<HostedSession>(undefined);
+	const [focusedManager, setFocusedManager] = useState<HostedSession>();
 	const lineage = useMemo(
-		() => resolveFleetLineage(liveSessions, orchestrators, [
-			...(focusedManager.current ? [{ ...focusedManager.current, status: "terminated", displayStatus: undefined, isTerminated: true }] : []),
-			...archiveCandidates,
-			...lookedUpAncestors.values(),
-		]),
-		[archiveCandidates, liveSessions, lookedUpAncestors, orchestrators],
+		() => resolveFleetLineage(
+			liveSessions, orchestrators, [...archiveCandidates, ...lookedUpAncestors.values()],
+			focusedManager && { ...focusedManager, status: "terminated", displayStatus: undefined, isTerminated: true },
+		),
+		[archiveCandidates, focusedManager, liveSessions, lookedUpAncestors, orchestrators],
 	);
 	const [ancestorRequestEpoch, setAncestorRequestEpoch] = useState(0);
 	const ancestorControllers = useRef(new Map<string, AncestorController>());
@@ -682,6 +684,7 @@ export function FleetTreeList({
 				if (cause instanceof ApiError && (cause.status === 404 || cause.status === 410)) {
 					ancestorFailures.current.delete(request.key);
 					ancestorMissingAtRefresh.current.set(request.key, archiveRefresh);
+					setFocusedManager((manager) => manager && hostedSessionKey(manager) === request.key ? undefined : manager);
 					return;
 				}
 				const count = (ancestorFailures.current.get(request.key)?.count ?? 0) + 1;
@@ -761,18 +764,22 @@ export function FleetTreeList({
 	const entries = useMemo(() => indexMobileFleet(tree), [tree]);
 	const names = useMemo(() => mobileFleetNames(treeSessions, orchestrators), [orchestrators, treeSessions]);
 	const reportsToName = ({ session: { hostId, reportsToId } }: MobileFleetNode) =>
-		reportsToId ? names.get(hostedRowKey(hostId, reportsToId))?.full : undefined;
+		reportsToId ? names.get(hostedRowKey(hostId, reportsToId))?.full : reportsToId;
 	const startedByName = ({ parentAddress, session: { hostId, reportsToId, source } }: MobileFleetNode) => {
-		const manager = reportsToId ? { machineId: hostId, sessionId: reportsToId } : parentAddress;
-		if (!source.parentSessionId || !manager) return undefined;
+		if (!source.parentSessionId) return undefined;
+		const receiverKey = reportsToId === undefined
+			? parentAddress && hostedRowKey(parentAddress.machineId, parentAddress.sessionId)
+			: reportsToId && hostedRowKey(hostId, reportsToId);
 		const starterKey = hostedRowKey(source.parentHostId || hostId, source.parentSessionId);
 		const starter = names.get(starterKey);
-		if (!starter || starterKey === hostedRowKey(manager.machineId, manager.sessionId)) return undefined;
+		if (!starter || starterKey === receiverKey) return undefined;
 		return starter.archived ? `${starter.full} · Archived` : starter.full;
 	};
 	const team = teamKey ? entries.get(teamKey)?.node : undefined;
 	if (teamKey && !team) setTeamKey(undefined);
-	focusedManager.current = team ? treeSessions.find((session) => hostedSessionKey(session) === hostedRowKey(team.machineId, team.session.id)) : undefined;
+	const teamManager = team && liveSessions.find((session) => hostedSessionKey(session) === hostedRowKey(team.machineId, team.session.id));
+	// One that has closed is not among the live sessions: its last copy stays.
+	if (teamManager !== focusedManager && (teamManager || !team)) setFocusedManager(teamManager);
 	/** Every session that is not archived, or only the focused team's. */
 	const live = useMemo(() => {
 		const teamKeys = teamKey ? fleetTeamKeys(tree, teamKey) : undefined;
@@ -1153,10 +1160,7 @@ export function FleetTreeList({
 		// From every worker of the team: a filter must not change what the row says.
 		const receiver = fleetReportsGoTo(entries.get(item.key)!.node);
 		const receiverName = receiver && names.get(hostedRowKey(receiver.machineId, receiver.sessionId));
-		// Beside another orchestrator's name, the short one could mean either.
-		const reportsLine = receiverName
-			? `Reports go to ${item.node.role === "orchestrator" ? receiverName.full : receiverName.title}`
-			: undefined;
+		const reportsLine = receiverName && `Reports go to ${receiverName.full}`;
 		const detail = [role, visual.label, onMachine, connection, parentUnavailable, reportsLine].filter(Boolean).join(" · ");
 		const descendants = rollupText(item.node.children, visible.leadIns);
 		const source = item.node.session.source;

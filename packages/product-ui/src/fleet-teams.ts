@@ -8,8 +8,11 @@ export type FleetReportingSession = FleetTreeSession & {
 };
 
 export type FleetReportLine = {
-	/** Who gets the session's reports now, on its own computer. Absent: whoever it is drawn under. */
-	reportsToId?: string;
+	/**
+	 * Who gets the session's reports now, on its own computer. Null: nobody, they wait for an
+	 * orchestrator to start. Absent: not known here.
+	 */
+	reportsToId?: string | null;
 };
 
 const isOrchestrator = (session: FleetTreeSession): boolean => session.kind === "orchestrator";
@@ -31,9 +34,10 @@ function currentOrchestrator<Session extends FleetReportingSession>(sessions: re
  *
  * It is drawn under the manager it was given, otherwise under who started it. Only a closed
  * orchestrator hands its workers on, to the project's current one. Its reports go to that
- * manager while it is a worker and running, otherwise to the current orchestrator.
+ * manager while it is a worker and running, otherwise to the current orchestrator, and to
+ * nobody while there is none.
  *
- * Orchestrators, and sessions nobody started, stay as they are.
+ * Orchestrators stay where they are and report to nobody. Sessions nobody started stay as they are.
  */
 export function followFleetReports<Session extends FleetReportingSession>(
 	sessions: readonly Session[],
@@ -43,20 +47,21 @@ export function followFleetReports<Session extends FleetReportingSession>(
 	const managerIdOf = (session: Session): string | undefined =>
 		session.managerSessionId || (session.parentHostId ? undefined : session.parentSessionId);
 	const current = currentOrchestrator(sessions);
+	const currentId = current?.id ?? null;
 	// Nobody above the current orchestrator can be drawn under it.
 	const aboveCurrent = new Set<string>();
 	for (let above = current; above && !aboveCurrent.has(above.id); above = byId.get(managerIdOf(above) ?? "")) aboveCurrent.add(above.id);
 
 	return sessions.map((session) => {
-		if (isOrchestrator(session)) return session;
+		if (isOrchestrator(session)) return { ...session, reportsToId: null };
 		const managerId = managerIdOf(session);
-		if (!managerId) return session.parentSessionId ? { ...session, reportsToId: current?.id } : session;
+		if (!managerId) return session.parentSessionId ? { ...session, reportsToId: currentId } : session;
 		const manager = byId.get(managerId);
 		const drawn = { ...session, parentHostId: undefined, parentSessionId: managerId };
 		if (!manager || manager === session) return drawn;
-		if (!isOrchestrator(manager)) return { ...drawn, reportsToId: takesReports(manager) ? managerId : current?.id };
+		if (!isOrchestrator(manager)) return { ...drawn, reportsToId: takesReports(manager) ? managerId : currentId };
 		const moves = current && isFleetSessionArchived(manager) && !aboveCurrent.has(session.id);
-		return { ...drawn, parentSessionId: moves ? current.id : managerId, reportsToId: current?.id };
+		return { ...drawn, parentSessionId: moves ? current.id : managerId, reportsToId: currentId };
 	});
 }
 
@@ -66,6 +71,7 @@ export function fleetReportsGoTo<Session extends FleetTreeSession & FleetReportL
 ): FleetSessionAddress | undefined {
 	const receivers = new Map(children.filter((child) => !isOrchestrator(child.session)).map((child) => {
 		const { reportsToId } = child.session;
+		if (reportsToId === null) return ["", undefined];
 		const receiver = reportsToId ? { machineId: child.machineId, sessionId: reportsToId } : { machineId, sessionId: session.id };
 		return [JSON.stringify([receiver.machineId, receiver.sessionId]), receiver];
 	}));
