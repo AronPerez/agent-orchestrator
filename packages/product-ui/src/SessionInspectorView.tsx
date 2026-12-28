@@ -292,8 +292,9 @@ export function SessionInspectorShellView({
 			<div className="session-inspector__topbar session-inspector__topbar--modular flex h-inspector-tabs shrink-0 items-center border-b border-border-strong">
 				{isVisible ? (
 					<div className="flex h-full min-w-0 flex-1 items-center">
+						{/* scroll-px-6 is the edge fade's width, so a tab scrolled into view is never under the fade. */}
 						<div
-							className="session-inspector__tablist session-inspector__tablist--modular edge-fade edge-fade-x flex h-full min-w-0 items-center overflow-x-auto"
+							className="session-inspector__tablist session-inspector__tablist--modular edge-fade edge-fade-x scroll-px-6 flex h-full min-w-0 items-center overflow-x-auto"
 							data-tab-dock-strip="sidebar"
 							data-tab-scroll-region=""
 							data-tab-strip=""
