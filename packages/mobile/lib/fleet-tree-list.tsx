@@ -34,13 +34,14 @@ import {
 	type FleetState,
 } from "../../product-ui/src/fleet-tree";
 import { AppSymbol } from "./AppSymbol";
-import { ApiError, getSession, type DashboardSession } from "./api";
+import { ApiError, canChangeSessionManager, changeSessionManager, getSession, type DashboardSession } from "./api";
 import { ArchivedWorkerRow } from "./archived-worker-row";
 import { archivedSessionHref, rememberArchivedRow } from "./session/sessionRoute";
 import { useArchivedSessions, type ArchiveSource } from "./archive/useArchivedSessions";
 import { isArchived } from "./agentsView";
 import { ARCHIVE_CLOUD_SESSION_CONFIRM } from "./cloud/sessionMenu";
 import { isCloudHost } from "./cloud/mapping";
+import type { ServerConfig } from "./config";
 import { userFacingError } from "./connectionError";
 import { contractTimeLeft } from "./contractTimeLeft";
 import {
@@ -59,6 +60,7 @@ import {
 	mobileFleetProjectName,
 	mobileFleetResults,
 	mobileFleetSearchText,
+	mobileFleetStateLabel,
 	sessionPullRequests,
 	type MobileFleetEntry,
 	type MobileFleetHost,
@@ -79,13 +81,16 @@ import {
 import { prLifecycle, prRowStatus } from "./prView";
 import { refreshControlColors } from "./refreshControlColors";
 import { sessionTitle } from "./sessionStatus";
+import { managerSheetRoute, type ManagerChoice } from "./sheetResult";
 import { statusVisual, type Theme } from "./theme";
 import { useTheme, useThemedStyles } from "./ThemeProvider";
+import { ToastHost } from "./Toast";
 import { Button, Dot, EmptyState } from "./ui";
 import { gutter, iconSize, press, radius, space, stateOpacity, touchTarget, type } from "./tokens";
 import { rowDividerWidth } from "./divider";
 import { useApp } from "./store";
 import { MINUTE_MS, useNow } from "./useNow";
+import { useToast } from "./useToast";
 import { ARCHIVE_SESSION_CONFIRM } from "./worker-action-model";
 import { WorkerListRow } from "./worker-list-row";
 
@@ -103,6 +108,21 @@ type ArchiveHeaderRow = { kind: "archive"; key: string };
 type ArchivedSessionRow = { kind: "archived"; key: string; session: DashboardSession };
 type ArchiveStatusRow = { kind: "archive-status"; key: string };
 export type MobileFleetRow = ProjectRow | MachineRow | SessionRow | ArchiveHeaderRow | ArchivedSessionRow | ArchiveStatusRow;
+
+/** A manager just chosen here, shown until a read that began after it has brought the row. */
+type ManagerMove = { key: string; managerSessionId?: string; /** The row before the change. */ row?: HostedSession; readAgain: boolean };
+
+/** Changes who a session reports to. Answers the manager it has now, or nothing when it did not move. */
+async function storeManager(config: ServerConfig, sessionId: string, managerSessionId: string | null): Promise<{ stored?: string } | undefined> {
+	try {
+		return { stored: await changeSessionManager(config, sessionId, managerSessionId) };
+	} catch (cause) {
+		// Only a 4xx says that nothing was stored. After anything else the machine is asked.
+		if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500) return undefined;
+	}
+	const session = await getSession(config, sessionId).catch(() => undefined);
+	return session && session.managerSessionId === (managerSessionId ?? undefined) ? { stored: session.managerSessionId } : undefined;
+}
 
 type MissingAncestor = { key: string; hostId: string; sessionId: string };
 type LineageRow = { id: string; hostId: string; parentHostId?: string; parentSessionId?: string; managerSessionId?: string };
@@ -304,6 +324,8 @@ function FleetSessionDetails({
 	onStep,
 	onOpen,
 	onFocusTeam,
+	onChangeManager,
+	changingManager,
 }: {
 	entry: MobileFleetEntry;
 	/** Who gets its reports now. Null: nobody. Absent: not known. */
@@ -323,6 +345,9 @@ function FleetSessionDetails({
 	onStep(position: number): void;
 	onOpen(): void;
 	onFocusTeam?(): void;
+	/** Absent when its manager cannot be changed from here. */
+	onChangeManager?(): void;
+	changingManager: boolean;
 }) {
 	const theme = useTheme();
 	const styles = useThemedStyles(makeStyles);
@@ -336,7 +361,7 @@ function FleetSessionDetails({
 	}, [onBack]));
 
 	const { session } = node;
-	const reason = session.source.displayStatus?.trim() || statusVisual(theme, session.source.status).label;
+	const reason = mobileFleetStateLabel(session, theme);
 	const worker = isWorkerSession(session.source) ? session.source : undefined;
 	const pullRequests = worker ? sessionPullRequests(worker) : [];
 	const waiting = !isFleetSessionArchived(session) && session.rollupStatus === "needs_input";
@@ -409,6 +434,7 @@ function FleetSessionDetails({
 				<View style={[styles.detailsBody, styles.actions]}>
 					<Button title={waiting ? "Reply" : "Open session"} icon="openExternal" onPress={onOpen} />
 					{onFocusTeam ? <Button title="Focus team" variant="secondary" icon="list-tree" onPress={onFocusTeam} /> : null}
+					{onChangeManager ? <Button title="Change manager" variant="secondary" disabled={changingManager} onPress={onChangeManager} /> : null}
 				</View>
 				{worker ? (
 					<View style={styles.detailsBody}>
@@ -433,7 +459,7 @@ function FleetSessionDetails({
 
 export function FleetTreeList({
 	projects,
-	sessions,
+	sessions: readSessions,
 	orchestrators: mainOrchestrators,
 	hosts,
 	phoneOffline = false,
@@ -476,6 +502,7 @@ export function FleetTreeList({
 		configForHost,
 		currentHostId,
 		kill,
+		refreshHost,
 		renameWorker,
 		setWorkerPinned,
 		setWorkerRead,
@@ -505,6 +532,12 @@ export function FleetTreeList({
 		return () => { active = false; };
 	}, []);
 
+	const [move, setMove] = useState<ManagerMove>();
+	const sessions = useMemo(() => move ? readSessions.map((session) =>
+		hostedSessionKey(session) === move.key && (!move.readAgain || session === move.row)
+			? { ...session, managerSessionId: move.managerSessionId } : session) : readSessions, [move, readSessions]);
+	const readSessionsRef = useRef(readSessions);
+	readSessionsRef.current = readSessions;
 	const orchestrators = useMemo(() => allLiveOrchestrators(mainOrchestrators), [mainOrchestrators]);
 	const liveSessions = useMemo(() => sessions.filter((session) => !isArchived(session)), [sessions]);
 	const inlineArchive = useMemo(() => sessions.filter(isArchived), [sessions]);
@@ -910,6 +943,61 @@ export function FleetTreeList({
 	const focusTeam = manager && manager.key !== teamKey ? () => {
 		showTeam(manager.key);
 		setSelectedKey(undefined);
+	} : undefined;
+	const toast = useToast();
+	const [changingManager, setChangingManager] = useState(false);
+	const changeManager = async (hostId: string, sessionId: string, { managerSessionId, name }: ManagerChoice) => {
+		const config = configForHost(hostId);
+		setChangingManager(true);
+		const answer = config && await storeManager(config, sessionId, managerSessionId);
+		// Read again after a failure too: a refusal can mean that the list is old.
+		const readAgain = refreshHost(hostId).catch(() => {});
+		if (!answer) {
+			setChangingManager(false);
+			haptics.error();
+			toast.show("Could not change the manager. Nothing moved.", { tone: "warning", duration: "long" });
+			return;
+		}
+		haptics.success();
+		toast.show(`Moved to ${name}`, { tone: "success" });
+		const key = hostedRowKey(hostId, sessionId);
+		const made: ManagerMove = {
+			key, managerSessionId: answer.stored, readAgain: false,
+			row: readSessionsRef.current.find((session) => hostedSessionKey(session) === key),
+		};
+		setMove(made);
+		await readAgain;
+		setMove((current) => current === made ? { ...made, readAgain: true } : current);
+		// Not before: the sheet reads the list, which had the old manager until now.
+		setChangingManager(false);
+	};
+	/** The session whose manager could be changed, if its machine allows it. */
+	const movable = selected && !phoneOffline && isWorkerSession(selected.node.session.source)
+		&& !isFleetSessionArchived(selected.node.session) && !isCloudHost(selected.node.machineId)
+		&& hostsById.get(selected.node.machineId)?.connection === "open" ? selected.node : undefined;
+	const movableHostId = movable?.machineId;
+	const movableId = movable?.session.id;
+	const movableProject = movable && hostedRowKey(movable.machineId, movable.projectId);
+	/** The projects whose machine said yes. Any other answer is asked for again. */
+	const [changeableProjects, setChangeableProjects] = useState(NO_KEYS);
+	const changeable = movableProject !== undefined && changeableProjects.has(movableProject);
+	useEffect(() => {
+		if (!movableHostId || !movableId || !movableProject || changeable) return;
+		const config = configForHost(movableHostId);
+		if (!config) return;
+		const controller = new AbortController();
+		canChangeSessionManager(config, movableId, { signal: controller.signal }).then((allowed) => {
+			if (allowed && !controller.signal.aborted) setChangeableProjects((projects) => new Set(projects).add(movableProject));
+		}).catch(() => { /* Not offered while the machine cannot say. */ });
+		return () => controller.abort();
+	}, [changeable, configForHost, movableHostId, movableId, movableProject]);
+	const openManagerSheet = movable && changeable ? () => {
+		const { machineId: hostId, projectId, session: { id: sessionId } } = movable;
+		router.push(managerSheetRoute({
+			sessionId, hostId, projectId,
+			closed: lineage.ancestors.filter((session) => session.hostId === hostId && session.projectId === projectId),
+			onSelect: (choice) => void changeManager(hostId, sessionId, choice),
+		}));
 	} : undefined;
 	const openSelected = () => {
 		if (!selected) return;
@@ -1378,8 +1466,11 @@ export function FleetTreeList({
 					onStep={stepTo}
 					onOpen={openSelected}
 					onFocusTeam={focusTeam}
+					onChangeManager={openManagerSheet}
+					changingManager={changingManager}
 				/>
 			) : null}
+			<ToastHost toast={toast} bottomOffset={Platform.OS === "android" ? contentBottomInset : undefined} />
 		</>
 	);
 }

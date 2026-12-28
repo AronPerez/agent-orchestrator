@@ -40,6 +40,12 @@ func ReportTarget(worker, manager SessionRecord, found bool) SessionID {
 	return manager.ID
 }
 
+// TakesReports says that reports can be given to this session now. When its
+// workers' manager does not, they go to the project's orchestrator.
+func (s SessionRecord) TakesReports() bool {
+	return !s.IsTerminated && s.Activity.State != ActivityExited
+}
+
 // ReportDueAt is when a report filed at is due if nothing else decides it.
 func ReportDueAt(state ReportState, at time.Time) time.Time {
 	switch state {

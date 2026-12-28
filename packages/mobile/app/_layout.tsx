@@ -75,6 +75,7 @@ const PICKER_SHEETS = [
 	{ name: "sheets/files-branch", title: "Branch" },
 	{ name: "sheets/files-changes", title: "Changes" },
 	{ name: "sheets/account", title: "Account" },
+	{ name: "sheets/manager", title: "Change manager" },
 ] as const;
 
 // iOS's machine-name sheet, the one sheet with a text input: a native bar

@@ -23,6 +23,22 @@ func TestManagerIsTheChosenOneElseTheLocalStarter(t *testing.T) {
 	}
 }
 
+func TestOnlyARunningSessionTakesReports(t *testing.T) {
+	for name, tc := range map[string]struct {
+		session SessionRecord
+		want    bool
+	}{
+		"running": {SessionRecord{Activity: Activity{State: ActivityActive}}, true},
+		"idle":    {SessionRecord{Activity: Activity{State: ActivityIdle}}, true},
+		"exited":  {SessionRecord{Activity: Activity{State: ActivityExited}}, false},
+		"closed":  {SessionRecord{IsTerminated: true}, false},
+	} {
+		if got := tc.session.TakesReports(); got != tc.want {
+			t.Errorf("%s: takes reports = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 func TestManagerChangeNoticesNameWhoGetsTheReports(t *testing.T) {
 	change := ManagerChange{NoticeID: "n", At: time.Unix(1, 0)}
 	worker := SessionRecord{ID: "p-1", Kind: KindWorker, DisplayName: "Fix login"}

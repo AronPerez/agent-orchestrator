@@ -2118,6 +2118,30 @@ export async function renameSession(cfg: ServerConfig, id: string, displayName: 
 	});
 }
 
+const sessionManagerPath = (id: string) => `${API}/sessions/${encodeURIComponent(id)}/manager`;
+
+/**
+ * Whether the machine lets this app change who a session reports to. An older
+ * one has no such route, or cannot be asked: both answer 404.
+ */
+export async function canChangeSessionManager(cfg: ServerConfig, id: string, init?: Pick<RequestInit, "signal">): Promise<boolean> {
+	try {
+		const res = await req(cfg, `${API}/access/check`, {
+			...init, method: "POST", body: JSON.stringify({ method: "PUT", path: sessionManagerPath(id) }),
+		}, undefined, { priority: "background" });
+		return ((await res.json()) as { allowed?: unknown }).allowed === true;
+	} catch (cause) {
+		if (cause instanceof ApiError && cause.status === 404) return false;
+		throw cause;
+	}
+}
+
+/** Makes a session report to another one of its project, or with null as when it was started. Answers the stored manager. */
+export async function changeSessionManager(cfg: ServerConfig, id: string, managerSessionId: string | null): Promise<string | undefined> {
+	const res = await req(cfg, sessionManagerPath(id), { method: "PUT", body: JSON.stringify({ managerSessionId }) });
+	return ((await res.json()) as { managerSessionId: string | null }).managerSessionId ?? undefined;
+}
+
 export async function pinSession(cfg: ServerConfig, id: string): Promise<void> {
 	await req(cfg, `${API}/sessions/${encodeURIComponent(id)}/pin`, { method: "POST" });
 }

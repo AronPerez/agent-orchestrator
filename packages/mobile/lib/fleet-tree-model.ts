@@ -17,6 +17,7 @@ import { isArchived } from "./agentsView";
 import { hostedRowKey, type HostedOrchestrator, type HostedProject, type HostedSession } from "./hostedRows";
 import type { MachineFreshness } from "./machineFreshness";
 import { sessionTitle } from "./sessionStatus";
+import { statusVisual, type Theme } from "./theme";
 
 export type MobileFleetHost = {
 	hostId: string;
@@ -85,27 +86,15 @@ function sessionRollupStatus(session: DashboardSession, status: SessionStatus): 
 	});
 }
 
-/** Adapt the phone's host-qualified cache to the shared project → machine tree. */
-export function buildMobileFleetTree({
-	projects,
-	sessions,
-	orchestrators,
-	hosts,
-}: MobileFleetInput): FleetProjectNode<MobileFleetSession>[] {
-	const projectsByScope = new Map(projects.map((project) => [scopeKey(project.hostId, project.id), project]));
-	const hostsById = new Map(hosts.map((host) => [host.hostId, host]));
-	const grouped = new Map<string, MobileFleetSession[]>();
-
-	const add = (hostId: string, projectId: string, item: MobileFleetSession) => {
-		const key = scopeKey(hostId, projectId);
-		const current = grouped.get(key) ?? [];
-		current.push(item);
-		grouped.set(key, current);
-	};
-	for (const item of orchestrators) {
+/** The phone's rows as Fleet's shared rules read them, orchestrators first. */
+export function mobileFleetSessions(
+	sessions: readonly HostedSession[],
+	orchestrators: readonly HostedOrchestrator[],
+): MobileFleetSession[] {
+	const leads = orchestrators.map((item): MobileFleetSession => {
 		const terminated = item.isTerminal === true;
 		const status = toSessionStatus(item.status ?? undefined, terminated);
-		add(item.hostId, item.projectId, {
+		return {
 			id: item.id,
 			projectId: item.projectId,
 			hostId: item.hostId,
@@ -127,11 +116,11 @@ export function buildMobileFleetTree({
 			}),
 			isTerminated: terminated,
 			source: item,
-		});
-	}
-	for (const item of sessions) {
+		};
+	});
+	const workers = sessions.map((item): MobileFleetSession => {
 		const status = toSessionStatus(item.status ?? undefined, item.isTerminated);
-		add(item.hostId, item.projectId, {
+		return {
 			id: item.id,
 			projectId: item.projectId,
 			hostId: item.hostId,
@@ -146,10 +135,37 @@ export function buildMobileFleetTree({
 			rollupStatus: sessionRollupStatus(item, status),
 			isTerminated: item.isTerminated,
 			source: item,
-		});
-	}
+		};
+	});
+	return [...leads, ...workers];
+}
 
-	const tree = buildFleetTree([...grouped.entries()].map(([key, rows]) => {
+/** The state as Fleet writes it on a session's details. */
+export const mobileFleetStateLabel = ({ source }: MobileFleetSession, theme: Theme): string =>
+	source.displayStatus?.trim() || statusVisual(theme, source.status).label;
+
+/** Each project's rows on each computer, by both. */
+export function mobileFleetScopes(rows: readonly MobileFleetSession[]): Map<string, MobileFleetSession[]> {
+	const scopes = new Map<string, MobileFleetSession[]>();
+	for (const row of rows) {
+		const key = scopeKey(row.hostId, row.projectId);
+		const scope = scopes.get(key);
+		if (scope) scope.push(row);
+		else scopes.set(key, [row]);
+	}
+	return scopes;
+}
+
+/** Adapt the phone's host-qualified cache to the shared project → machine tree. */
+export function buildMobileFleetTree({
+	projects,
+	sessions,
+	orchestrators,
+	hosts,
+}: MobileFleetInput): FleetProjectNode<MobileFleetSession>[] {
+	const projectsByScope = new Map(projects.map((project) => [scopeKey(project.hostId, project.id), project]));
+	const hostsById = new Map(hosts.map((host) => [host.hostId, host]));
+	const tree = buildFleetTree([...mobileFleetScopes(mobileFleetSessions(sessions, orchestrators))].map(([key, rows]) => {
 		const first = rows[0]!;
 		const project = projectsByScope.get(key);
 		const host = hostsById.get(first.hostId);

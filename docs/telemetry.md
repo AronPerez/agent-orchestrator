@@ -1809,7 +1809,8 @@ screenshot. There is no session replay.
   Cloud session of one's own), `cloud_new_team` (a team made from its people
   field), `cloud_new_project`, `new_orchestrator` (New orchestrator on an
   Orchestrator V2 machine), `orchestrator_details`, `orchestrator_intro`, `cloud_plan`,
-  `conversation_usage`, `model_picker`, `agent_picker`, `account`,
+  `conversation_usage`, `model_picker`, `agent_picker`,
+  `manager_picker` (Change manager), `account`,
   `machine_name`, `machines`, `onboarding`, `pair`, `connect`, `settings`,
   `settings_theme`, `settings_notifications`, `settings_experimental`,
   `settings_machine`, `settings_cloud`, `not_found` (a link
