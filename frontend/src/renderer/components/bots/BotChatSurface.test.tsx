@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readBotSetup, resetBotSetupCache } from "../../lib/bot-setup";
@@ -19,11 +19,14 @@ vi.mock("../../hooks/useSwitchHistoryRead", () => ({
 }));
 vi.mock("../../hooks/useBotLastMessage", () => ({ useBotLastMessage: () => ({ isSuccess: true, isPending: false, data: state.last }) }));
 vi.mock("../../hooks/useCloudSessionPresence", () => ({ useCloudSessionPresence: state.presence }));
-vi.mock("../PageTopbar", () => ({
-	noDragStyle: undefined,
-	PageTopbar: ({ lead }: { lead: ReactNode }) => <header>{lead}</header>,
-	PageTopbarTrailingAction: () => null,
-}));
+vi.mock("../PageTopbar", async () => {
+	const { TooltipProvider } = await import("../ui/tooltip");
+	return {
+		noDragStyle: undefined,
+		PageTopbar: ({ lead }: { lead: ReactNode }) => <header>{lead}</header>,
+		PageTopbarTrailingAction: ({ children }: { children: ReactNode }) => <TooltipProvider>{children}</TooltipProvider>,
+	};
+});
 vi.mock("../SessionInspectorRail", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../SessionInspectorRail")>()),
 	SessionInspectorRail: () => null,
@@ -52,6 +55,7 @@ vi.mock("./BotSetup", () => ({
 
 import { runAppShortcut } from "../../hooks/useAppShortcut";
 import { STALLED_SETUP_MS } from "../chat/ChatTimelineItems";
+import { useUiStore } from "../../stores/ui-store";
 import { BotChatSurface } from "./BotChatSurface";
 
 const orchestrator: BotView = { id: "p1", name: "Web", color: "teal", homeSessionId: "home-1", repos: [], orchestrator: true };
@@ -118,6 +122,25 @@ describe("BotChatSurface", () => {
 			window.innerWidth = width;
 			stop();
 		}
+	});
+
+	it("marks its panel button while something an agent opened waits in the closed panel", () => {
+		useUiStore.setState({ inspectorSessions: {} });
+		// Set up: the panel button is hidden while the setup questions are open.
+		window.localStorage.setItem("ao.bots.setup.p1", JSON.stringify({ repos: { names: ["web"] }, done: true }));
+		const page = (panelOpen: boolean) => <BotChatSurface bot={orchestrator} panelOpen={panelOpen} onPanelOpenChange={vi.fn()} />;
+		const { rerender } = render(page(false));
+		const button = screen.getByRole("button", { name: "Orchestrator details" });
+		const dot = () => within(button).queryByTestId("inspector-unseen-indicator");
+		expect(dot()).toBeNull();
+		act(() => useUiStore.getState().holdAgentView("home-1", "canvas"));
+		expect(dot()).toBeInTheDocument();
+		rerender(page(true));
+		expect(dot()).toBeNull();
+		rerender(page(false));
+		expect(dot()).toBeInTheDocument();
+		act(() => useUiStore.getState().releaseAgentView("home-1", "canvas"));
+		expect(dot()).toBeNull();
 	});
 
 	it("waits for the chat's history before drawing it, so it opens on its final transcript", () => {
