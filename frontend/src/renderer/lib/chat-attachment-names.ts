@@ -21,7 +21,7 @@ function parse(raw: string | null): Record<string, string> {
 	return names;
 }
 
-/** The remembered names, by staged path. Read-only: it is shared between callers. */
+/** The remembered names, by nameKey. Read-only: it is shared between callers. */
 export function readAttachmentNames(): Readonly<Record<string, string>> {
 	let raw: string | null = null;
 	try {
@@ -33,14 +33,29 @@ export function readAttachmentNames(): Readonly<Record<string, string>> {
 	return cached.names;
 }
 
-export function rememberAttachmentName(path: string, name: string): void {
+// A file staged for a message has a path of its own. The files sent with a new
+// task are attachment-1, attachment-2… in every session, so those names are kept
+// per chat, by its UI key: two computers can both have a session of one id.
+function nameKey(path: string, chat?: string): string {
+	return chat === undefined ? path : `${chat}\u0000${path}`;
+}
+
+/** The name a file was attached under, in this chat or under a path of its own. */
+export function originalAttachmentName(path: string, chat?: string): string | undefined {
+	const names = readAttachmentNames();
+	return names[nameKey(path, chat)] ?? names[path];
+}
+
+/** `chat` is needed for a path other chats use too: a file sent with a new task. */
+export function rememberAttachmentName(path: string, name: string, chat?: string): void {
 	try {
+		const key = nameKey(path, chat);
 		const entries = { ...readAttachmentNames() };
-		delete entries[path];
-		entries[path] = name;
+		delete entries[key];
+		entries[key] = name;
 		// Insertion order is recency, so the oldest files drop first.
 		const keys = Object.keys(entries);
-		for (const key of keys.slice(0, Math.max(0, keys.length - MAX_FILES))) delete entries[key];
+		for (const oldest of keys.slice(0, Math.max(0, keys.length - MAX_FILES))) delete entries[oldest];
 		window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
 	} catch {
 		// Storage can be full or blocked; the file just shows its generated name.

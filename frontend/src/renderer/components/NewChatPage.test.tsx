@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { originalAttachmentName } from "../lib/chat-attachment-names";
 import { beginChatComposerMutation, cancelChatComposerMutation, clearAcceptedChatComposer, clearRejectedChatComposerDelivery, markChatComposerDeliveryAccepted, newChatDraftScope, prepareChatComposerDelivery, readChatSessionDraft, writeChatComposerText } from "../lib/chat-drafts";
 import type { FileAttachmentPayload } from "../hooks/useFileAttachments";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
@@ -730,6 +731,8 @@ describe("NewChatPage", () => {
 		await act(async () => { await h.workspace?.onSend?.("What is this?", files, "cid-1"); });
 
 		expect(h.launch).toHaveBeenCalledWith("What is this?", expect.objectContaining({ clientRequestId: "cid-1", attachments: files }));
+		expect(originalAttachmentName(".ao/attachments/attachment-1.png", "sess-1")).toBe("shot.png");
+		expect(originalAttachmentName(".ao/attachments/attachment-1.png", "sess-2")).toBeUndefined();
 	});
 
 	it("takes the session's top bar from the send until the page returns the brief or closes", async () => {

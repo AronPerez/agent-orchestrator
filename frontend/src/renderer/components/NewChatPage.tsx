@@ -19,6 +19,7 @@ import { dropReportPrompt, sessionNameFromBrief } from "../lib/report-problem";
 import { chatDraftScopeKey, getChatComposerMutation, loadChatSessionDraft, newChatDraftScope, readChatSessionDraft, returnUnsentChatComposerDelivery, subscribeChatDraftRuntime, writeChatAttachments, writeChatComposerText } from "../lib/chat-drafts";
 import { isTerminalLaunch, pruneTerminalLaunchRequests, readTerminalLaunchRequest, writeTerminalLaunchRequest, type PendingLaunch } from "../lib/new-task-launch-requests";
 import { pruneHeldFiles } from "../lib/held-files";
+import { rememberAttachmentName } from "../lib/chat-attachment-names";
 import { labelForHost } from "../lib/host-clients";
 import { LOCAL_HOST, refKey } from "../lib/hosts";
 import { hostsWithRepo } from "../lib/repo-hosts";
@@ -40,7 +41,7 @@ import { mergeChatSkills, useAgentSkillsQuery } from "../hooks/useAgentSkillsQue
 import { agentModelDisplayLabel } from "../lib/agent-model-choices";
 import { ChatWorkspace } from "./chat/ChatWorkspace";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
-import { spawnAttachmentPaths, stagedAttachmentParts, withSpawnAttachmentReferences } from "./chat/messageAttachments";
+import { attachmentName, spawnAttachmentPaths, stagedAttachmentParts, withSpawnAttachmentReferences } from "./chat/messageAttachments";
 import { decodeSentAttachment, rememberSentAttachments, type SentAttachmentSource } from "../lib/sent-attachment-previews";
 import { markQuickDetailsEntry } from "../lib/quick-details-entry";
 import { handOffComposerDraft, type ComposerHandoff } from "../lib/chat-context-bus";
@@ -543,6 +544,12 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			bytes: attachment.file?.size ?? Math.floor((attachment.data.length * 3) / 4),
 			file: attachment.file ?? (attachment.data ? decodeSentAttachment(attachment.data, attachment.mimeType) : undefined),
 		}));
+		// Every new task gives its files the same paths, so an unnamed one is recorded
+		// too, or it would show the name of an earlier task's file on this page.
+		const nameFilesIn = (sessionId: string) => held.forEach((attachment, index) => {
+			rememberAttachmentName(paths[index]!, attachment.name ?? attachmentName(paths[index]!), sessionUiKey(sessionId, hostId));
+		});
+		nameFilesIn(draftId);
 		// The page's message tiles belong to its draft chat; its inline images to the prepared worktree's session.
 		if (previews.length > 0) {
 			rememberSentAttachments(previews, draftId);
@@ -551,6 +558,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		return {
 			text: withSpawnAttachmentReferences(text, paths),
 			showInSession: (sessionId: string) => {
+				nameFilesIn(sessionId);
 				if (previews.length > 0) rememberSentAttachments(previews, sessionId);
 			},
 		};

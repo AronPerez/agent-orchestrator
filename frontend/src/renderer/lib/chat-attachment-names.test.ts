@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { readAttachmentNames, rememberAttachmentName } from "./chat-attachment-names";
+import { originalAttachmentName, readAttachmentNames, rememberAttachmentName } from "./chat-attachment-names";
 
 const STORAGE_KEY = "ao.chatAttachmentNames.v1";
 
@@ -19,6 +19,16 @@ describe("chat attachment names", () => {
 		expect(Object.keys(names)).toHaveLength(500);
 		expect(names[".ao/attachments/attachment-0.txt"]).toBeUndefined();
 		expect(names[".ao/attachments/attachment-500.txt"]).toBe("500.txt");
+	});
+
+	it("keeps the names of files sent with a new task per chat, and reads what was saved without one", () => {
+		const first = ".ao/attachments/attachment-1.csv";
+		window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ ".ao/attachments/attachment-a.csv": "before.csv" }));
+		rememberAttachmentName(first, "sizes.csv", "shop-1");
+		rememberAttachmentName(first, "prices.csv", "shop-2");
+
+		expect(["shop-1", "shop-2", "shop-3", undefined].map((chat) => originalAttachmentName(first, chat))).toEqual(["sizes.csv", "prices.csv", undefined, undefined]);
+		expect(originalAttachmentName(".ao/attachments/attachment-a.csv", "shop-1")).toBe("before.csv");
 	});
 
 	it("reads changes to storage, and ignores anything that isn't a name", () => {
