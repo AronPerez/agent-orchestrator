@@ -1,7 +1,9 @@
 import {
 	buildFleetTree,
+	fleetResultKeys,
 	fleetRollupStatus,
 	fleetState,
+	flattenFleetSessions,
 	resolveFleetCollapsedKeys,
 	type FleetCollapsePreferences,
 	type FleetProjectNode,
@@ -196,6 +198,24 @@ export function indexMobileFleet(projects: readonly FleetProjectNode<MobileFleet
 
 export const isMobileFleetTeam = ({ node, parent }: MobileFleetEntry): boolean =>
 	node.children.length > 0 && (node.role !== "orchestrator" || parent !== undefined);
+
+/** A session's parents, nearest first. */
+export function mobileFleetAncestors({ parent }: MobileFleetEntry, entries: ReadonlyMap<string, MobileFleetEntry>): MobileFleetNode[] {
+	const ancestors: MobileFleetNode[] = [];
+	for (let node = parent; node; node = entries.get(node.key)?.parent) ancestors.push(node);
+	return ancestors;
+}
+
+/** The listed sessions in the list's order, folded ones included and mere lead-ins left out. */
+export const mobileFleetResults = (
+	projects: readonly FleetProjectNode<MobileFleetSession>[],
+	leadIns: ReadonlySet<string>,
+): string[] => fleetResultKeys(
+	flattenFleetSessions(projects.flatMap((project) => project.machines.flatMap((machine) => machine.sessions)), new Set())
+		.map(({ node }) => node),
+	leadIns,
+	"manager",
+);
 
 export function mobileFleetCollapsedKeys(
 	projects: readonly FleetProjectNode<MobileFleetSession>[],

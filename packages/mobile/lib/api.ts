@@ -156,6 +156,10 @@ export type DashboardSession = {
 	/** worker or orchestrator. Absent from rows built before the daemon named kinds. */
 	kind?: string;
 	goal?: string;
+	/** When the goal's time limit runs out. */
+	timeboxDeadlineAt?: string;
+	/** How the work toward the goal ended: met, blocked or limit_hit. Absent while it goes on. */
+	contractOutcome?: string;
 	/** When the stored row last changed. The archive is ordered by it, as on desktop. */
 	updatedAt?: string;
 	isPinned?: boolean;
@@ -337,6 +341,8 @@ type WireSession = {
 	issueId?: string;
 	kind?: string; // worker | orchestrator
 	goal?: unknown;
+	timeboxDeadlineAt?: string | null;
+	contractOutcome?: string;
 	harness?: string;
 	reviewerHarness?: string;
 	reviewerConfig?: ReviewerAgentConfig;
@@ -485,6 +491,8 @@ function mapSession(s: WireSession): DashboardSession {
 		pinnedAt: s.pinnedAt ?? null,
 		kind: s.kind || undefined,
 		...(goal ? { goal } : {}),
+		...(s.timeboxDeadlineAt ? { timeboxDeadlineAt: s.timeboxDeadlineAt } : {}),
+		...(s.contractOutcome ? { contractOutcome: s.contractOutcome } : {}),
 		updatedAt: s.updatedAt || undefined,
 		autoReviewEnabled: !!s.autoReviewEnabled,
 		autoInjectReview: s.autoInjectReview ?? true,

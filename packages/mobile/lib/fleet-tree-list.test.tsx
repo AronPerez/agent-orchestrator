@@ -15,6 +15,7 @@ const fixtures = vi.hoisted(() => ({
 	focus: () => { for (const effect of fixtures.focusEffects) effect.focus(); },
 	back: [] as (() => boolean)[],
 	dismissKeyboard: vi.fn(),
+	announce: vi.fn(),
 	getItem: vi.fn(async (_key: string) => null as string | null),
 	setItem: vi.fn(async (_key: string, _value: string) => {}),
 	getSession: vi.fn(),
@@ -65,6 +66,7 @@ vi.mock("react-native", async () => {
 	const React = await import("react");
 	const host = (name: string) => ({ children, ...props }: { children?: React.ReactNode }) => React.createElement(name, props, children);
 	return {
+		AccessibilityInfo: { announceForAccessibility: fixtures.announce },
 		FlatList: React.forwardRef(function FlatList({ data, renderItem, ListHeaderComponent, ListEmptyComponent, ...props }: any, ref) {
 			React.useImperativeHandle(ref, () => ({ scrollToOffset: vi.fn() }));
 			return React.createElement("FlatList", { ...props, data },
@@ -103,6 +105,8 @@ vi.mock("./ThemeProvider", () => ({
 	useThemedStyles: (factory: (theme: object) => object) => factory(fixtures.theme),
 }));
 vi.mock("./AppSymbol", () => ({ AppSymbol: "AppSymbol" }));
+vi.mock("./icons", () => ({ Feather: "Feather" }));
+vi.mock("./useNow", () => ({ useNow: () => Date.parse("2026-12-27T12:00:00Z"), MINUTE_MS: 60_000 }));
 vi.mock("./ui", () => ({ Button: "Button", Dot: "Dot", EmptyState: "EmptyState" }));
 vi.mock("./refreshControlColors", () => ({ refreshControlColors: () => ({}) }));
 
@@ -214,6 +218,7 @@ afterEach(() => {
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	fixtures.push.mockClear();
+	fixtures.announce.mockClear();
 	fixtures.platform = "ios";
 	fixtures.back = [];
 	fixtures.getItem.mockReset().mockResolvedValue(null);
@@ -880,7 +885,7 @@ describe("FleetTreeList", () => {
 		expect(list.props.importantForAccessibility).toBe("no-hide-descendants");
 		expect(list.props.scrollsToTop).toBe(false);
 
-		act(() => details.findByType("Button" as never).props.onPress());
+		act(() => details.findByProps({ title: "Reply" }).props.onPress());
 		expect(fixtures.push).toHaveBeenCalledTimes(1);
 		expect(fixtures.push).toHaveBeenCalledWith({
 			pathname: "/session/[id]",
@@ -1008,6 +1013,156 @@ describe("FleetTreeList", () => {
 		const lead = view.root.findAllByType("Pressable" as never)
 			.find((node) => String(node.props.accessibilityLabel).startsWith("Storefront lead, "))!;
 		expect(inspected(() => lead.props.onPress()).join("\n")).not.toContain("Goal");
+	});
+
+	const teamSessions = [
+		worker("Release", { parentSessionId: "orch" }),
+		worker("Tax", { parentSessionId: "Release", status: "needs_input" }),
+		worker("Retries", { parentSessionId: "Release" }),
+		worker("Reporting", { parentSessionId: "orch" }),
+		worker("Refunds", { parentSessionId: "Reporting", status: "needs_input" }),
+		worker("Alone", { parentSessionId: "orch" }),
+	];
+	const teamList = (over: Partial<ComponentProps<typeof FleetTreeList>> = {}, sessions = teamSessions) =>
+		fleetList(sessions, [], "open", [], [orchestrator("orch")], over);
+	function renderTeams(over: Partial<ComponentProps<typeof FleetTreeList>> = {}, sessions = teamSessions) {
+		let view!: ReactTestRenderer;
+		act(() => { view = create(teamList(over, sessions)); });
+		mountedViews.push(view);
+		return view;
+	}
+	const press = (view: ReactTestRenderer, accessibilityLabel: string) =>
+		act(() => view.root.findByProps({ accessibilityLabel }).props.onPress());
+	const button = (view: ReactTestRenderer, title: string) =>
+		view.root.findAllByType("Button" as never).find((node) => node.props.title === title);
+	const inspectRow = (view: ReactTestRenderer, id: string) => act(() => workerRow(view, id)!.props.onInspect());
+	const shownTitle = (view: ReactTestRenderer) => view.root.findByProps({ testID: "fleet-session-details" })
+		.findAll((node) => (node.type as unknown) === "Text" && node.props.accessibilityRole === "header")[0]!.props.children;
+
+	it("steps through every listed session in the list's order, closed teams included, and stops at the ends", () => {
+		const view = renderTeams();
+		const lead = view.root.findAllByType("Pressable" as never)
+			.find((node) => String(node.props.accessibilityLabel).startsWith("Storefront lead, "))!;
+		act(() => lead.props.onPress());
+		const seen = [shownTitle(view)];
+		expect(texts(view)).toContain("1 of 7");
+		expect(view.root.findByProps({ accessibilityLabel: "Previous result" }).props.disabled).toBe(true);
+		for (let step = 0; step < 6; step += 1) {
+			press(view, "Next result");
+			seen.push(shownTitle(view));
+		}
+		expect(texts(view)).toContain("7 of 7");
+		expect(view.root.findByProps({ accessibilityLabel: "Next result" }).props.disabled).toBe(true);
+		expect(seen[0]).toBe("Storefront lead");
+		expect([...seen].sort()).toEqual(["Alone", "Refunds", "Release", "Reporting", "Retries", "Storefront lead", "Tax"]);
+		expect(seen.indexOf("Tax")).toBeGreaterThan(seen.indexOf("Release"));
+		expect(fixtures.announce).toHaveBeenLastCalledWith(`${seen.at(-1)}, 7 of 7`);
+
+		press(view, "Previous result");
+		expect(shownTitle(view)).toBe(seen.at(-2));
+	});
+
+	it("steps only through what the filter and search list, without the managers that lead there", () => {
+		const view = renderTeams();
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		inspectRow(view, "Tax");
+		expect(texts(view)).toContain("1 of 2");
+		press(view, "Next result");
+		expect(shownTitle(view)).toBe("Refunds");
+
+		act(() => view.update(teamList({}, teamSessions.map((session) => session.id === "Refunds" ? { ...session, status: "working" } : session))));
+		expect(shownTitle(view)).toBe("Refunds");
+		expect(view.root.findAllByProps({ accessibilityLabel: "Next result" })).toHaveLength(0);
+	});
+
+	it("shows the session stepped to in the list on the way back, by opening its team", () => {
+		const view = renderTeams();
+		expect(workerRow(view, "Tax")).toBeUndefined();
+		inspectRow(view, "Release");
+		press(view, "Next result");
+		const stepped = shownTitle(view);
+		act(() => { fixtures.back.at(-1)!(); });
+		expect(workerRow(view, String(stepped))).toBeDefined();
+	});
+
+	it("focuses one team from a member's details, and goes back to all teams", () => {
+		fixtures.archive.total = 2;
+		const view = renderTeams();
+		toggleTeam(view, "Release");
+		inspectRow(view, "Tax");
+		act(() => button(view, "Focus team")!.props.onPress());
+
+		expect(view.root.findAllByProps({ testID: "fleet-session-details" })).toHaveLength(0);
+		expect(shownRows(view).sort()).toEqual(["box/Release", "box/Retries", "box/Tax"]);
+		expect(texts(view)).toContain("All 3");
+		expect(texts(view)).toContain("Needs you 1");
+		expect(texts(view)).not.toContain("Archive");
+		inspectRow(view, "Retries");
+		expect(button(view, "Focus team")).toBeUndefined();
+		expect(texts(view)).toContain("3 of 3");
+		act(() => { fixtures.back.at(-1)!(); });
+
+		press(view, "All teams");
+		expect(shownRows(view)).toContain("box/Reporting");
+		expect(texts(view)).toContain("All 7");
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
+	});
+
+	it("keeps the filter with a focused team, and says when nothing there needs you", () => {
+		const view = renderTeams();
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		inspectRow(view, "Tax");
+		act(() => button(view, "Focus team")!.props.onPress());
+		expect(shownRows(view).sort()).toEqual(["box/Release", "box/Tax"]);
+
+		const answered = teamSessions.map((session) => session.id === "Tax" ? { ...session, status: "working" as const } : session);
+		act(() => view.update(teamList({}, answered)));
+		const empty = view.root.findByType("EmptyState" as never).props;
+		expect([empty.title, empty.message]).toEqual([
+			"Nothing needs you in this team", "3 sessions are working. You can leave Fleet open or check progress.",
+		]);
+		act(() => empty.action.props.onPress());
+		expect(shownRows(view).sort()).toEqual(["box/Release", "box/Retries", "box/Tax"]);
+	});
+
+	it("offers no team to focus for a lead or a worker without a manager, and drops a team that is gone", () => {
+		const view = renderTeams();
+		inspectRow(view, "Alone");
+		expect(button(view, "Focus team")).toBeUndefined();
+		act(() => { fixtures.back.at(-1)!(); });
+		inspectRow(view, "Reporting");
+		act(() => button(view, "Focus team")!.props.onPress());
+		act(() => view.update(teamList({}, teamSessions.filter(({ id }) => id !== "Reporting" && id !== "Refunds"))));
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
+		expect(shownRows(view)).toContain("box/Release");
+	});
+
+	it("draws the path from the computer to the session, and names a parent it cannot reach", () => {
+		const path = (view: ReactTestRenderer) => view.root.findByProps({ testID: "fleet-session-path" })
+			.findAllByType("Text" as never).map((node) => node.props.children);
+		const view = renderTeams();
+		toggleTeam(view, "Release");
+		inspectRow(view, "Tax");
+		expect(path(view)).toEqual(["Build box", "Project", "Storefront lead", "Release", "Tax"]);
+		expect(texts(view)).toEqual(expect.arrayContaining(["Reports to Release", "Project · Build box"]));
+
+		const orphan = render([worker("Lost", { parentSessionId: "gone", displayName: "Lost work" })], [], "open");
+		inspectRow(orphan, "Lost");
+		expect(path(orphan)).toEqual(["Build box", "Project", "Parent unavailable", "Lost"]);
+	});
+
+	it("shows the time left on a goal only", () => {
+		const timeboxDeadlineAt = "2026-12-27T12:18:00Z";
+		const view = render([
+			worker("Timed", { goal: "Ship the login fix", timeboxDeadlineAt }),
+			worker("Goalless", { timeboxDeadlineAt }),
+		], [], "open");
+		inspectRow(view, "Timed");
+		const lines = texts(view);
+		expect(lines[lines.indexOf("Goal: Ship the login fix") + 1]).toBe("18m left");
+		act(() => { fixtures.back.at(-1)!(); });
+		inspectRow(view, "Goalless");
+		expect(texts(view)).not.toContain("18m left");
 	});
 
 	it("searches the archive only once its own disclosure is opened", () => {
