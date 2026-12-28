@@ -49,6 +49,7 @@ import {
 	commandPaletteFileSearchQueryOptions,
 } from "../lib/command-palette-file-search";
 import { iconForCommand } from "../lib/command-palette-icons";
+import { dropRestOfDoubleClick } from "../lib/first-click";
 import { pickerArtifacts, rankArtifacts, searchArtifacts, type PickerArtifact } from "../lib/artifact-picker";
 import { readOpenedArtifacts } from "../lib/opened-artifacts";
 import { useAllArtifacts } from "../hooks/useAllArtifacts";
@@ -1558,6 +1559,11 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 					},
 					onKeyDownCapture: (event) => {
 						if (isRowNavigationKey(event)) userPickRef.current = true;
+					},
+					// A picked row goes at once, with the palette or for the list it opens.
+					onClickCapture: (event) => {
+						const row = event.target instanceof Element ? event.target.closest("[cmdk-item]") : null;
+						if (row) dropRestOfDoubleClick(event, row);
 					},
 						onPointerMoveCapture: (event) => {
 							if (event.target instanceof Element && event.target.closest("[cmdk-item]:not([aria-disabled='true'])")) {

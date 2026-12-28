@@ -2588,3 +2588,77 @@ describe("CommandPalette swarms", () => {
 		expect(screen.queryByText("Recent swarms")).not.toBeInTheDocument();
 	});
 });
+
+describe("CommandPalette double-click", () => {
+	// Every test presses the same spot, so the pointer leaves it in between.
+	afterEach(() => void fireEvent.pointerMove(document.body, { clientX: 900, clientY: 900 }));
+
+	/** A press as the browser sends it; the second of a double-click has a count of 2. */
+	function press(target: Element, count: number, at = 100) {
+		const spot = { button: 0, clientX: at, clientY: at };
+		fireEvent.pointerDown(target, spot);
+		fireEvent.mouseDown(target, { ...spot, detail: count });
+		fireEvent.pointerUp(target, spot);
+		fireEvent.mouseUp(target, { ...spot, detail: count });
+		fireEvent.click(target, { ...spot, detail: count });
+	}
+
+	async function openWith(words: string) {
+		renderPalette();
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: words } });
+	}
+
+	it("keeps the second press off the page the first one opened", async () => {
+		const pressed = vi.fn();
+		render(<button onClick={pressed} onPointerDown={pressed} type="button">On the page</button>);
+		await openWith("lib");
+		press(await screen.findByText(rowTitle("lib")), 1);
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId", params: { projectId: "proj-2" } });
+		await waitFor(() => expect(paletteInput()).toBeNull());
+
+		press(screen.getByText("On the page"), 2);
+		expect(pressed).not.toHaveBeenCalled();
+	});
+
+	it.each(["Go to session", "Go to project"])("opens the list of %s on a double-click, and picks from it with a slower click", async (title) => {
+		await openWith(title);
+		press(await screen.findByText(rowTitle(new RegExp(`^${title}`))), 1);
+		const row = await screen.findByText(rowTitle(title === "Go to session" ? "ship banner" : "lib"));
+		press(row, 2);
+		expect(navigateMock).not.toHaveBeenCalled();
+
+		const later = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 600);
+		press(row, 1);
+		later.mockRestore();
+		expect(navigateMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("picks from that list at once with a click on another spot, or with Enter", async () => {
+		await openWith("Go to session");
+		press(await screen.findByText(rowTitle(/^Go to session/)), 1);
+		const row = await screen.findByText(rowTitle("ship banner"));
+		fireEvent.pointerMove(row, { clientX: 160, clientY: 100 });
+		press(row, 1, 160);
+		expect(navigateMock).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(paletteInput()).toBeNull());
+
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		const input = await screen.findByPlaceholderText(/search sessions/i);
+		fireEvent.change(input, { target: { value: "Go to session" } });
+		press(await screen.findByText(rowTitle(/^Go to session/)), 1);
+		await screen.findByText(rowTitle("ship banner"));
+		fireEvent.keyDown(document.querySelector("[data-slot='command-input']")!, { key: "Enter" });
+		expect(navigateMock).toHaveBeenCalledTimes(2);
+	});
+
+	it("leaves a switch that stays in Search to both presses", async () => {
+		const before = useUiStore.getState().projectAvatars;
+		await openWith("Repository avatars");
+		const row = await screen.findByText(rowTitle("Repository avatars"));
+		press(row, 1);
+		expect(useUiStore.getState().projectAvatars).toBe(!before);
+		press(screen.getByText(rowTitle("Repository avatars")), 2);
+		expect(useUiStore.getState().projectAvatars).toBe(before);
+	});
+});

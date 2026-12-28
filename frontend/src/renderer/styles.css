@@ -9083,6 +9083,12 @@ html:not([data-window-translucent="true"]) .onboarding-preview-stage {
 	pointer-events: none;
 }
 
+/* Set by lib/first-click.ts while the second press of a double-click can still come. */
+:root[data-double-click-rest] iframe,
+:root[data-double-click-rest] webview {
+	pointer-events: none;
+}
+
 /* ── Split panes: tab drag, divider ──────────────────────────────────────── */
 /* A tab dragged by lib/pane-drag.ts stays in its strip, dimmed like a dragged
  * row. A drop that opens a pane highlights the area it will take; a drop in a
