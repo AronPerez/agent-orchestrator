@@ -2166,10 +2166,14 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		}
 		rec, err = m.promoteTaskPreparation(ctx, prep, seed)
 		if err != nil {
-			cleanupCtx, cancel := spawnRollbackContext(ctx)
-			m.discardClaimedTaskPreparation(cleanupCtx, prep)
-			cancel()
-			m.cleanupArtifactDir(id)
+			if errors.As(err, new(*domain.ManagerChangeRefusedError)) {
+				m.returnTaskPreparation(prep)
+			} else {
+				cleanupCtx, cancel := spawnRollbackContext(ctx)
+				m.discardClaimedTaskPreparation(cleanupCtx, prep)
+				cancel()
+				m.cleanupArtifactDir(id)
+			}
 			if cfg.ClientRequestID != "" {
 				existing, found, lookupErr := m.store.GetSessionByClientRequestID(ctx, cfg.ClientRequestID)
 				if lookupErr == nil && found {

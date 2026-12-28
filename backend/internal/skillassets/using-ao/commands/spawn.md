@@ -176,7 +176,7 @@ ao spawn --project agent-orchestrator --name "plan-session-leak" --plan-first \
 
 ```bash
 # Start a worker that reports to the session leading the work, not to you
-ao spawn --project agent-orchestrator --name "fix-login-test" --manager agent-orchestrator-42 --prompt "Fix the login test."
+ao spawn --project web --name "fix-login-test" --manager web-7 --prompt "Fix the login test."
 ```
 
 ```bash

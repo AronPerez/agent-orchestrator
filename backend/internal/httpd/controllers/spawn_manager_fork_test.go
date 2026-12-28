@@ -30,3 +30,20 @@ func TestTheServiceSaysThatAStartTakesAManager(t *testing.T) {
 		t.Errorf("capabilities = %d %s", status, body)
 	}
 }
+
+func TestASpaceInTheManagerIsNotAnotherRequest(t *testing.T) {
+	svc := newFakeSessionService()
+	srv := newSessionTestServer(t, svc)
+	hashes := map[string][]string{}
+	for _, manager := range []string{"ao-3", " ao-3 ", "ao-4"} {
+		doRequest(t, srv, http.MethodPost, "/api/v1/sessions", `{"clientRequestId":"r1","projectId":"ao","kind":"worker","harness":"codex","prompt":"fix","managerSessionId":"`+manager+`"}`)
+		doRequest(t, srv, http.MethodPost, "/api/v1/orchestrators/delegate", `{"clientRequestId":"r1","projectId":"ao","brief":"fix","managerSessionId":"`+manager+`"}`)
+		hashes["session"] = append(hashes["session"], svc.lastSpawn.ClientRequestHash)
+		hashes["new task"] = append(hashes["new task"], svc.delegationInput.ClientRequestHash)
+	}
+	for route, got := range hashes {
+		if got[0] == "" || got[0] != got[1] || got[0] == got[2] {
+			t.Errorf("%s: same manager %q and %q, another %q", route, got[0], got[1], got[2])
+		}
+	}
+}

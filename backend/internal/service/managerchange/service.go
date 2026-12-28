@@ -179,6 +179,8 @@ func Refusal(err error) error {
 		return apierr.Conflict("MANAGER_CLOSED", fmt.Sprintf("Session %s is closed. Name an open manager.", id), nil)
 	case domain.ManagerRefusedMoved:
 		return apierr.Conflict("MANAGER_MOVED", fmt.Sprintf("Session %s moved to another computer. Name a manager on this one.", id), nil)
+	case domain.ManagerRefusedElsewhere:
+		return apierr.Invalid("MANAGER_ON_OTHER_COMPUTER", fmt.Sprintf("Session %s is on another computer. Name a manager on this one.", id), nil)
 	case domain.ManagerRefusedHidden:
 		return apierr.Invalid("MANAGER_NOT_ALLOWED", fmt.Sprintf("Session %s cannot be a manager. Name an open worker or the orchestrator.", id), nil)
 	case domain.ManagerRefusedOtherProject:

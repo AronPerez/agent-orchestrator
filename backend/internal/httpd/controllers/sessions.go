@@ -572,6 +572,7 @@ func (c *SessionsController) startSession(w http.ResponseWriter, r *http.Request
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", attachErr.code, attachErr.message, nil)
 		return
 	}
+	in.ManagerSessionID = domain.SessionID(strings.TrimSpace(string(in.ManagerSessionID)))
 	requestHash := ""
 	if in.ClientRequestID != "" {
 		keyless := in
@@ -585,7 +586,7 @@ func (c *SessionsController) startSession(w http.ResponseWriter, r *http.Request
 	}
 	// A standalone worker has no project to start in the background.
 	async := in.Async && in.ProjectID != ""
-	sess, promptBytes, systemPromptBytes, err := c.Svc.Spawn(r.Context(), ports.SpawnConfig{ManagerSessionID: domain.SessionID(strings.TrimSpace(string(in.ManagerSessionID))), ProjectID: in.ProjectID, IssueID: in.IssueID, ParentHostID: in.ParentHostID, ParentSessionID: in.ParentSessionID, TrackerProvider: in.TrackerProvider, Kind: in.Kind, Harness: in.Harness, Branch: in.Branch, BaseBranch: strings.TrimSpace(in.BaseBranch), RequestedMode: in.Mode, Prompt: in.Prompt, Goal: goal, Timebox: timebox, RequestedOutput: in.RequestedOutput, PlanFirst: in.PlanFirst, DisplayName: displayName, DisplayNameExplicit: in.DisplayNameExplicit && displayName != "", TerminateOnPRMerge: in.TerminateOnPRMerge, Attachments: attachments, AgentConfig: ports.AgentConfig{Model: in.Model, Effort: in.Effort, Permissions: in.ApprovalMode}, EffortOverride: strings.TrimSpace(in.Effort) != "", AgentAccountID: strings.TrimSpace(in.AccountID), ClientRequestID: in.ClientRequestID, ClientRequestHash: requestHash, Async: async, FastMode: in.FastMode, AutoCompactWindow: in.AutoCompactWindow, IsolateSubagent: in.Isolation == "worktree", SenderSessionID: in.SenderSessionID, AwaitSubagent: in.AwaitResult, CapApprovalAtProject: isAgentCoordinationRequest(r.Context()), Walled: origin != nil && origin.Walled, CloudOrigin: origin, BrowserTemporary: in.BrowserTemporary})
+	sess, promptBytes, systemPromptBytes, err := c.Svc.Spawn(r.Context(), ports.SpawnConfig{ManagerSessionID: in.ManagerSessionID, ProjectID: in.ProjectID, IssueID: in.IssueID, ParentHostID: in.ParentHostID, ParentSessionID: in.ParentSessionID, TrackerProvider: in.TrackerProvider, Kind: in.Kind, Harness: in.Harness, Branch: in.Branch, BaseBranch: strings.TrimSpace(in.BaseBranch), RequestedMode: in.Mode, Prompt: in.Prompt, Goal: goal, Timebox: timebox, RequestedOutput: in.RequestedOutput, PlanFirst: in.PlanFirst, DisplayName: displayName, DisplayNameExplicit: in.DisplayNameExplicit && displayName != "", TerminateOnPRMerge: in.TerminateOnPRMerge, Attachments: attachments, AgentConfig: ports.AgentConfig{Model: in.Model, Effort: in.Effort, Permissions: in.ApprovalMode}, EffortOverride: strings.TrimSpace(in.Effort) != "", AgentAccountID: strings.TrimSpace(in.AccountID), ClientRequestID: in.ClientRequestID, ClientRequestHash: requestHash, Async: async, FastMode: in.FastMode, AutoCompactWindow: in.AutoCompactWindow, IsolateSubagent: in.Isolation == "worktree", SenderSessionID: in.SenderSessionID, AwaitSubagent: in.AwaitResult, CapApprovalAtProject: isAgentCoordinationRequest(r.Context()), Walled: origin != nil && origin.Walled, CloudOrigin: origin, BrowserTemporary: in.BrowserTemporary})
 	if errors.Is(err, ports.ErrWalledUnsupported) {
 		envelope.WriteAPIError(w, r, http.StatusUnprocessableEntity, "validation", "WALLED_UNSUPPORTED", ports.ErrWalledUnsupported.Error(), nil)
 		return
@@ -3077,6 +3078,7 @@ func (c *SessionsController) delegateTask(w http.ResponseWriter, r *http.Request
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", attachErr.code, attachErr.message, nil)
 		return
 	}
+	in.ManagerSessionID = domain.SessionID(strings.TrimSpace(string(in.ManagerSessionID)))
 	requestHash := ""
 	if in.ClientRequestID != "" {
 		keyless := in
@@ -3087,7 +3089,7 @@ func (c *SessionsController) delegateTask(w http.ResponseWriter, r *http.Request
 	}
 
 	out, err := c.Svc.DelegateTask(r.Context(), sessionsvc.DelegateTaskInput{
-		ManagerSessionID: domain.SessionID(strings.TrimSpace(string(in.ManagerSessionID))),
+		ManagerSessionID: in.ManagerSessionID,
 
 		ClientRequestID:   in.ClientRequestID,
 		ClientRequestHash: requestHash,

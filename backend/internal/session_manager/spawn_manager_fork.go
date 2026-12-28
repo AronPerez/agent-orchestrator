@@ -8,7 +8,9 @@ import (
 )
 
 // CheckSpawnManager refuses a named manager for a session that cannot have one.
-// Whether that manager fits is checked in the write that stores the session.
+// It also refuses a starter on another computer as manager: here, its id could
+// be some other session. Whether the manager fits is checked in the write that
+// stores the session.
 func CheckSpawnManager(cfg ports.SpawnConfig) error {
 	if cfg.ManagerSessionID == "" {
 		return nil
@@ -16,13 +18,16 @@ func CheckSpawnManager(cfg ports.SpawnConfig) error {
 	if reason := domain.ManagedWorkerRefusal(domain.SessionRecord{Kind: cfg.Kind, RequestedOutput: cfg.RequestedOutput}); reason != "" {
 		return &domain.ManagerChangeRefusedError{Reason: reason}
 	}
+	if cfg.ParentHostID != "" && cfg.ManagerSessionID == cfg.ParentSessionID {
+		return &domain.ManagerChangeRefusedError{Reason: domain.ManagerRefusedElsewhere, Session: cfg.ManagerSessionID}
+	}
 	return nil
 }
 
 // storedManager is the manager to store for a new session: none when it is the
 // session that starts it, which is its manager anyway.
 func storedManager(cfg ports.SpawnConfig) domain.SessionID {
-	if cfg.ParentHostID == "" && cfg.ManagerSessionID == cfg.ParentSessionID {
+	if cfg.ManagerSessionID == cfg.ParentSessionID {
 		return ""
 	}
 	return cfg.ManagerSessionID

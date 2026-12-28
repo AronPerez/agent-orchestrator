@@ -173,37 +173,74 @@ func managerClosed() error {
 
 // The write that stores the session has the last word: refused there, nothing may be left of the start.
 func TestAManagerThatClosesDuringTheStartStartsNothing(t *testing.T) {
-	for _, prepared := range []bool{false, true} {
+	m, st, launcher := newSpawnManagerFixture(t, domain.OrchestratorModeV2)
+	before := len(st.sessions)
+	m.store = managerClosesStore{st}
+	cfg := asyncChatSpawnConfig("do the thing")
+	cfg.CreatedBy, cfg.ManagerSessionID = domain.SessionCreatedByUser, "mer-4"
+	_, _, _, err := m.Spawn(context.Background(), cfg)
+	var refused *domain.ManagerChangeRefusedError
+	if !errors.As(err, &refused) || refused.Reason != domain.ManagerRefusedClosed {
+		t.Errorf("err = %v", err)
+	}
+	if len(st.sessions) != before || len(launcher.started) != 0 {
+		t.Errorf("%d sessions, want %d; %d agents", len(st.sessions), before, len(launcher.started))
+	}
+}
+
+// The person picks another manager and sends again: the page keeps its worktree, files and agent.
+func TestARefusedSendKeepsThePreparedTask(t *testing.T) {
+	for next, agents := range map[domain.SessionID]int{"mer-4": 1, "mer-2": 2} {
 		m, st, launcher := newSpawnManagerFixture(t, domain.OrchestratorModeV2)
-		before := len(st.sessions)
-		cfg := asyncChatSpawnConfig("do the thing")
-		cfg.CreatedBy, cfg.ManagerSessionID = domain.SessionCreatedByUser, "mer-4"
-		if prepared {
-			token, err := m.PrepareTaskWorkspace(context.Background(), st.projects[string(chatTestProject)])
-			if err != nil {
-				t.Fatal(err)
-			}
-			m.StartTaskAgent(token, asyncChatSpawnConfig(""))
-			cfg.TaskPreparation, st.promoteTaskErr = token, managerClosed()
-		} else {
-			m.store = managerClosesStore{st}
+		token, err := m.PrepareTaskWorkspace(context.Background(), st.projects[string(chatTestProject)])
+		if err != nil {
+			t.Fatal(err)
 		}
-		_, _, _, err := m.Spawn(context.Background(), cfg)
+		early := asyncChatSpawnConfig("")
+		early.CreatedBy, early.ManagerSessionID = domain.SessionCreatedByUser, "mer-4"
+		m.StartTaskAgent(token, early)
+		before := len(st.sessions)
+
+		cfg := asyncChatSpawnConfig("do the thing")
+		cfg.CreatedBy, cfg.ManagerSessionID, cfg.TaskPreparation = domain.SessionCreatedByUser, "mer-4", token
+		st.promoteTaskErr = managerClosed()
+		_, _, _, err = m.Spawn(context.Background(), cfg)
 		var refused *domain.ManagerChangeRefusedError
 		if !errors.As(err, &refused) || refused.Reason != domain.ManagerRefusedClosed {
-			t.Errorf("prepared %v: err = %v", prepared, err)
+			t.Fatalf("err = %v", err)
 		}
-		if len(st.sessions) != before || launcher.live || len(launcher.queued) != 0 {
-			t.Errorf("prepared %v: %d sessions, want %d; agent live %v; %d prompts", prepared, len(st.sessions), before, launcher.live, len(launcher.queued))
+		if prepared := st.sessions[domain.SessionID(token)]; !prepared.IsTaskPreparation || len(st.sessions) != before || !launcher.live || len(launcher.queued) != 0 {
+			t.Errorf("after the refusal: prepared %v, %d sessions, want %d; agent live %v; %d prompts", prepared.IsTaskPreparation, len(st.sessions), before, launcher.live, len(launcher.queued))
 		}
-		if !prepared {
+
+		cfg.ManagerSessionID, st.promoteTaskErr = next, nil
+		rec, _, _, err := m.Spawn(context.Background(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.ID != domain.SessionID(token) || st.sessions[rec.ID].ManagerSessionID != next || len(launcher.started) != agents {
+			t.Errorf("sent again for %s: session %s, want %s; manager %q; %d agents, want %d", next, rec.ID, token, st.sessions[rec.ID].ManagerSessionID, len(launcher.started), agents)
+		}
+	}
+}
+
+// A starter on another computer has an id of that computer. Here, the same id is some other session.
+func TestAStarterOnAnotherComputerIsNotTheManager(t *testing.T) {
+	for manager, allowed := range map[domain.SessionID]bool{"mer-4": false, "mer-2": true} {
+		m, st, _ := newSpawnManagerFixture(t, domain.OrchestratorModeV2)
+		before := len(st.sessions)
+		cfg := asyncChatSpawnConfig("do the thing")
+		cfg.ParentHostID, cfg.ParentSessionID, cfg.ManagerSessionID = "h_other", "mer-4", manager
+		rec, _, _, err := m.Spawn(context.Background(), cfg)
+		if allowed {
+			if err != nil || st.sessions[rec.ID].ManagerSessionID != manager {
+				t.Errorf("manager %s: stored %q, err %v", manager, st.sessions[rec.ID].ManagerSessionID, err)
+			}
 			continue
 		}
-		// Sent again from the same page, for a manager that is open.
-		cfg.ManagerSessionID, st.promoteTaskErr = "mer-2", nil
-		rec, _, _, err := m.Spawn(context.Background(), cfg)
-		if err != nil || st.sessions[rec.ID].ManagerSessionID != "mer-2" {
-			t.Errorf("sent again: manager %q, err %v", st.sessions[rec.ID].ManagerSessionID, err)
+		var refused *domain.ManagerChangeRefusedError
+		if !errors.As(err, &refused) || refused.Reason != domain.ManagerRefusedElsewhere || refused.Session != manager || len(st.sessions) != before {
+			t.Errorf("manager %s: err = %v, %d sessions, want %d", manager, err, len(st.sessions), before)
 		}
 	}
 }

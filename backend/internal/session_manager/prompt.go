@@ -50,7 +50,7 @@ type taskPromptConfig struct {
 }
 
 type systemPromptConfig struct {
-	// Reassigned says a person chose who the worker reports to, ParentSessionID or the orchestrator.
+	// Reassigned says the worker has a named manager, from its start or changed later: ParentSessionID or the orchestrator.
 	Reassigned bool
 
 	Role       sessionPromptRole
