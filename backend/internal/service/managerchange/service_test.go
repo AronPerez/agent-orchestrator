@@ -204,6 +204,7 @@ func TestEveryRefusalHasItsOwnCodeAndASentence(t *testing.T) {
 		domain.ManagerRefusedUnknown:        {apierr.KindNotFound, "MANAGER_NOT_FOUND", "x"},
 		domain.ManagerRefusedClosed:         {apierr.KindConflict, "MANAGER_CLOSED", "Session x is closed. Name an open manager."},
 		domain.ManagerRefusedMoved:          {apierr.KindConflict, "MANAGER_MOVED", "x"},
+		domain.ManagerRefusedElsewhere:      {apierr.KindInvalid, "MANAGER_ON_OTHER_COMPUTER", "Session x is on another computer. Name a manager on this one."},
 		domain.ManagerRefusedHidden:         {apierr.KindInvalid, "MANAGER_NOT_ALLOWED", "x"},
 		domain.ManagerRefusedOtherProject:   {apierr.KindInvalid, "MANAGER_IN_OTHER_PROJECT", "x"},
 		domain.ManagerRefusedSelf:           {apierr.KindInvalid, "MANAGER_IS_SELF", "x"},

@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { deviceRevealStep, type DeviceBaseline } from "../lib/device-reveal";
-import { sessionDeviceQueryKey, useSessionDevice } from "./DevicePanel";
+import { deviceSupportQueryKey, sessionDeviceQueryKey, useSessionDevice } from "./DevicePanel";
 
 /**
  * Opens the Device tab when an agent's `ao device open` gives the session a
@@ -11,12 +11,15 @@ import { sessionDeviceQueryKey, useSessionDevice } from "./DevicePanel";
  */
 export function DeviceRevealWatcher({
 	enabled,
+	onGone,
 	onReveal,
 	sessionId,
 	terminated,
 	uiSessionId,
 }: {
 	enabled: boolean;
+	/** The session holds no device, or has ended; called again on later answers. */
+	onGone: () => void;
 	onReveal: () => void;
 	sessionId: string;
 	terminated: boolean;
@@ -39,7 +42,11 @@ export function DeviceRevealWatcher({
 	}
 	const onRevealRef = useRef(onReveal);
 	onRevealRef.current = onReveal;
+	const onGoneRef = useRef(onGone);
+	onGoneRef.current = onGone;
 	const pending = lease.isPending;
+	// A failed support check reads as no device, but the session may still hold one.
+	const supportUnknown = queryClient.getQueryState(deviceSupportQueryKey)?.status === "error";
 	// Read so each poll's end re-renders this, even one answering as before in
 	// the same millisecond, which a changed answer count alone would not.
 	const fetching = lease.isFetching;
@@ -48,6 +55,7 @@ export function DeviceRevealWatcher({
 		const step = deviceRevealStep(baselineRef.current, { sessionId: uiSessionId, key, answers, cachedAnswers: enteredRef.current.cachedAnswers });
 		baselineRef.current = step.baseline;
 		if (step.reveal && !terminated) onRevealRef.current();
-	}, [answers, enabled, fetching, key, pending, terminated, uiSessionId]);
+		if (terminated || (step.baseline?.key === "" && !supportUnknown)) onGoneRef.current();
+	}, [answers, enabled, fetching, key, pending, supportUnknown, terminated, uiSessionId]);
 	return null;
 }

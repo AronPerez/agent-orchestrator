@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FINISHED_TASK_TABS_KEPT, failedTaskKey, normalizeInspectorOpenTabs, rememberedFileDisplayMode, sidebarIsVisible, sidebarOccupiesLayout, useUiStore } from "./ui-store";
+import type { BackgroundTask } from "../hooks/useBackgroundTasks";
 import { sessionUiKey } from "../lib/hosts";
 import { previewDocumentThemeStyle } from "../lib/theme";
 import { aoBridge } from "../lib/bridge";
@@ -427,6 +428,46 @@ describe("cloud review cleanup", () => {
 		useUiStore.getState().resetFilesSelection("sess-1");
 		useUiStore.getState().resetFilesSelection("absent");
 		expect(useUiStore.getState()).toBe(state);
+	});
+
+	it.each([
+		["the toggle", (id: string) => useUiStore.getState().toggleInspector(id)],
+		["an open", (id: string) => useUiStore.getState().setInspectorOpen(id, true)],
+	])("holds what an agent opened in the closed panel until %s shows it", (_, open) => {
+		useUiStore.setState({ inspectorSessions: {} });
+		const held = () => useUiStore.getState().inspectorSessions["sess-held"];
+		useUiStore.getState().holdAgentView("sess-held", "artifacts");
+		expect(held()).toMatchObject({ isOpen: false, view: "artifacts", agentViewsWaiting: { views: ["artifacts"] }, artifactsUnseen: true, openTabs: ["summary", "artifacts"] });
+
+		open("sess-held");
+		expect(held()).toMatchObject({ isOpen: true, view: "artifacts", artifactsUnseen: false });
+		expect(held()?.agentViewsWaiting).toBeUndefined();
+	});
+
+	it("falls back through what still waits as an agent takes things back, then to how the panel was", () => {
+		useUiStore.setState({ inspectorSessions: {} });
+		const store = useUiStore.getState();
+		const held = () => useUiStore.getState().inspectorSessions["sess-held"];
+		store.setInspectorView("sess-held", "files");
+		store.holdAgentView("sess-held", "browser");
+		store.holdAgentView("sess-held", "artifacts", ["a1"]);
+		store.holdAgentView("sess-held", "browser");
+		expect(held()).toMatchObject({ view: "browser", agentViewsWaiting: { views: ["artifacts", "browser"], files: ["a1"] } });
+
+		store.releaseAgentView("sess-held", "browser");
+		expect(held()).toMatchObject({ view: "artifacts", browserUnseen: false, artifactsUnseen: true, openTabs: ["summary", "files", "artifacts"] });
+		store.releaseAgentView("sess-held", "device");
+		expect(held()).toMatchObject({ view: "artifacts" });
+		store.releaseAgentView("sess-held", "artifacts");
+		expect(held()).toMatchObject({ view: "files", artifactsUnseen: false, openTabs: ["summary", "files"] });
+		expect(held()?.agentViewsWaiting).toBeUndefined();
+	});
+
+	it("counts a background task opened first as opening the panel", () => {
+		useUiStore.setState({ inspectorSessions: {} });
+		useUiStore.getState().holdAgentView("sess-held", "browser");
+		useUiStore.getState().openTaskTab("sess-held", { id: "task-1", kind: "shell", state: "running", title: "Build" } as unknown as BackgroundTask);
+		expect(useUiStore.getState().inspectorSessions["sess-held"]).toMatchObject({ isOpen: true, view: "task", agentViewsWaiting: undefined, browserUnseen: true });
 	});
 
 	it("clears Computer use's new-step dot when its tab opens, either way", () => {

@@ -64,6 +64,7 @@ export function CloudDesktopRevealWatcher({
 	enabled,
 	terminated,
 	uiSessionId,
+	onGone,
 	onReveal,
 }: {
 	baseUrl: string;
@@ -72,6 +73,8 @@ export function CloudDesktopRevealWatcher({
 	enabled: boolean;
 	terminated: boolean;
 	uiSessionId: string;
+	/** The session has no running desktop; called again on later answers. */
+	onGone: () => void;
 	onReveal: () => void;
 }) {
 	const probe = useCloudDesktopStats(
@@ -93,12 +96,16 @@ export function CloudDesktopRevealWatcher({
 
 	const onRevealRef = useRef(onReveal);
 	onRevealRef.current = onReveal;
+	const onGoneRef = useRef(onGone);
+	onGoneRef.current = onGone;
 
 	const updatedAt = probe.dataUpdatedAt;
 	const pending = probe.isPending;
 
 	useEffect(() => {
+		if (terminated) onGoneRef.current();
 		if (!enabled || terminated || pending || !known || updatedAt < enteredRef.current.at) return;
+		if (!running) onGoneRef.current();
 		const prev = baselineRef.current;
 		if (!prev.initialized || prev.sessionId !== uiSessionId) {
 			baselineRef.current = { sessionId: uiSessionId, initialized: true, running };
