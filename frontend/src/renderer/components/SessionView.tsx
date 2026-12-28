@@ -318,12 +318,17 @@ const BROWSER_REVEAL_ACTIONS = new Set(["open", "tab-new"]);
  * In a narrow window an open panel covers the chat, so what an agent opens waits
  * in the closed panel instead. False when the panel should open or switch as usual.
  */
-function heldForNarrowChat(uiSessionId: string, view: InspectorView): boolean {
+function heldForNarrowChat(uiSessionId: string, view: InspectorView, files?: string[]): boolean {
 	const { holdAgentView, inspectorSessions } = useUiStore.getState();
 	if (!isMobileWidth() || inspectorIsOpen(inspectorSessions, uiSessionId)) return false;
-	holdAgentView(uiSessionId, view);
+	holdAgentView(uiSessionId, view, files);
 	return true;
 }
+
+const artifactKey = (file: SessionArtifact) => file.id ?? file.path;
+
+const newestArtifact = (files: SessionArtifact[]) =>
+	files.reduce((latest, file) => ((Date.parse(file.updatedAt) || 0) > (Date.parse(latest.updatedAt) || 0) ? file : latest));
 
 function browserIsVisible(sessionId: string, browserPoppedOut: boolean): boolean {
 	if (browserPoppedOut) return true;
@@ -530,7 +535,7 @@ function QuickDetailsTriggerSlot({ uiSessionId, isOpen, onToggle }: { uiSessionI
 function InspectorToggleButton({ uiSessionId, showBrowserUnseen, onToggle }: { uiSessionId: string; showBrowserUnseen: boolean; onToggle: () => void }) {
 	const { t } = useTranslation();
 	const isOpen = useUiStore((state) => inspectorIsOpen(state.inspectorSessions, uiSessionId));
-	const agentViewWaiting = useUiStore((state) => Boolean(state.inspectorSessions[uiSessionId]?.agentViewWaiting));
+	const agentViewWaiting = useUiStore((state) => Boolean(state.inspectorSessions[uiSessionId]?.agentViewsWaiting));
 	const label = isOpen ? t("shell.closeInspector") : t("shell.openInspector");
 	return (
 		<Tooltip>
@@ -975,6 +980,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	const clearWorkspaceFileOpenRequest = useUiStore((state) => state.clearWorkspaceFileOpenRequest);
 	const initializeInspectorSession = useUiStore((state) => state.initializeInspectorSession);
 	const setBrowserContentRevealed = useUiStore((state) => state.setBrowserContentRevealed);
+	const releaseAgentView = useUiStore((state) => state.releaseAgentView);
 	const setBrowserUnseen = useUiStore((state) => state.setBrowserUnseen);
 	const setComputerUseUnseen = useUiStore((state) => state.setComputerUseUnseen);
 	const setArtifactsUnseen = useUiStore((state) => state.setArtifactsUnseen);
@@ -3569,27 +3575,26 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	useEffect(() => {
 		if (!hasInspector) return;
 		const registered = (artifactFiles ?? []).filter((file) => file.registered);
-		const keyOf = (file: SessionArtifact) => file.id ?? file.path;
 		const baseline = registeredArtifactsBaselineRef.current;
 		if (!baseline || baseline.sessionId !== uiSessionId) {
-			registeredArtifactsBaselineRef.current = { sessionId: uiSessionId, keys: new Set(registered.map(keyOf)), settled: !artifactListUnsettled };
+			registeredArtifactsBaselineRef.current = { sessionId: uiSessionId, keys: new Set(registered.map(artifactKey)), settled: !artifactListUnsettled };
 			return;
 		}
 		if (!baseline.settled) {
-			for (const file of registered) baseline.keys.add(keyOf(file));
+			for (const file of registered) baseline.keys.add(artifactKey(file));
 			baseline.settled = !artifactListUnsettled;
 			return;
 		}
 		// A rename keeps its id; a file without one counts as known under an old path.
 		const added = registered.filter(
-			(file) => !baseline.keys.has(keyOf(file)) && !(file.previousPaths ?? []).some((previous) => baseline.keys.has(previous)),
+			(file) => !baseline.keys.has(artifactKey(file)) && !(file.previousPaths ?? []).some((previous) => baseline.keys.has(previous)),
 		);
-		for (const file of registered) baseline.keys.add(keyOf(file));
+		for (const file of registered) baseline.keys.add(artifactKey(file));
 		if (added.length === 0 || terminated) return;
 		const inspector = useUiStore.getState().inspectorSessions[uiSessionId];
 		const busy = fullscreenArtifactOpen || workspaceCovered || (browserPoppedOut && hasBrowserContent)
 			|| Boolean(inspector?.isOpen && (inspector.view === "files" || (isBrowserInspectorView(inspector.view) && hasBrowserContent)));
-		const newest = added.reduce((latest, file) => ((Date.parse(file.updatedAt) || 0) > (Date.parse(latest.updatedAt) || 0) ? file : latest));
+		const newest = newestArtifact(added);
 		if (busy) {
 			setArtifactsUnseen(uiSessionId, true);
 			// The badge sits on the rail, which a maximized Browser covers and a
@@ -3603,9 +3608,24 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			});
 			return;
 		}
-		if (heldForNarrowChat(uiSessionId, "artifacts")) selectArtifact({ path: newest.path });
+		if (heldForNarrowChat(uiSessionId, "artifacts", added.map(artifactKey))) selectArtifact({ path: newest.path });
 		else handleOpenArtifact({ path: newest.path });
 	}, [artifactFiles, browserPoppedOut, fullscreenArtifactOpen, workspaceCovered, handleOpenArtifact, hasBrowserContent, artifactListUnsettled, hasInspector, selectArtifact, setArtifactsUnseen, showGlobalToast, t, terminated, uiSessionId]);
+
+	// A file removed before the panel showed it no longer waits there: the newest
+	// one left does.
+	useEffect(() => {
+		const waiting = useUiStore.getState().inspectorSessions[uiSessionId]?.agentViewsWaiting;
+		if (!hasInspector || artifactListUnsettled || !waiting?.views.includes("artifacts")) return;
+		const left = (artifactFiles ?? []).filter((file) => file.registered && [artifactKey(file), ...(file.previousPaths ?? [])].some((key) => waiting.files.includes(key)));
+		if (left.length === 0) releaseAgentView(uiSessionId, "artifacts");
+		setArtifactRequestsBySession((current) => {
+			const { [uiSessionId]: request, ...others } = current;
+			if (left.length === 0) return others;
+			const { path } = newestArtifact(left);
+			return request?.path === path ? current : { ...others, [uiSessionId]: { path, key: nextArtifactRequestKey() } };
+		});
+	}, [artifactFiles, artifactListUnsettled, hasInspector, releaseAgentView, uiSessionId]);
 
 	// The toast's Open writes this session's inspector state through its own
 	// closure, so it must not outlive the session it was raised for.
@@ -3914,6 +3934,11 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	useEffect(() => {
 		if (!hasInspector) return;
 		const current = useUiStore.getState().inspectorSessions[uiSessionId];
+		if (!hasBrowserContent && current?.agentViewsWaiting?.views.includes("browser")) {
+			// On a return to a session its page is unknown until its view is found.
+			if (!browserViewId) return;
+			releaseAgentView(uiSessionId, "browser");
+		}
 		if (browserOnly) {
 			if (terminated && current?.browserUnseen) setBrowserUnseen(uiSessionId, false);
 			return;
@@ -3928,8 +3953,10 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	}, [
 		hasBrowserContent,
 		browserOnly,
+		browserViewId,
 		hasInspector,
 		previewRevision,
+		releaseAgentView,
 		uiSessionId,
 		setBrowserContentRevealed,
 		setBrowserUnseen,
@@ -4408,11 +4435,12 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 					sessionId={session.id}
 				/>
 			) : null}
-			<DeviceRevealWatcher enabled={deviceAvailable} onReveal={revealDevice} sessionId={sessionId} terminated={terminated} uiSessionId={uiSessionId} />
+			<DeviceRevealWatcher enabled={deviceAvailable} onGone={() => releaseAgentView(uiSessionId, "device")} onReveal={revealDevice} sessionId={sessionId} terminated={terminated} uiSessionId={uiSessionId} />
 			{session?.cloud && cloudDesktopAvailable ? (
 				<CloudDesktopRevealWatcher
 					baseUrl={cloudCpBaseUrl}
 					enabled={cloudDesktopAvailable}
+					onGone={() => releaseAgentView(uiSessionId, "desktop")}
 					onReveal={revealCloudDesktop}
 					orgId={session.cloud.orgId}
 					sessionId={session.id}

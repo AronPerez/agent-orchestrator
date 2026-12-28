@@ -846,15 +846,15 @@ const { browserDestroy, browserOpenLink, browserViewOptions, browserViewState } 
 	browserDestroy: vi.fn(),
 	browserOpenLink: vi.fn(async (_url: string) => undefined),
 	browserViewOptions: { current: undefined as { active: boolean; sessionId: string; previewUnavailable: boolean; sessionEnded: boolean } | undefined },
-	browserViewState: { url: "", tabCount: 1, agentBrowserActive: false, agentBrowserActivity: null as ObservedBrowserAgentActivity | null },
+	browserViewState: { viewId: "browser:sess-1", url: "", tabCount: 1, agentBrowserActive: false, agentBrowserActivity: null as ObservedBrowserAgentActivity | null },
 }));
 vi.mock("../hooks/useBrowserView", () => ({
 	useBrowserView: (options: { active: boolean; sessionId: string; previewUnavailable: boolean; sessionEnded: boolean }) => {
 		browserViewOptions.current = options;
 		return {
-			viewId: "browser:sess-1",
+			viewId: browserViewState.viewId,
 			navState: {
-				viewId: "browser:sess-1",
+				viewId: browserViewState.viewId,
 				url: browserViewState.url,
 				title: browserViewState.url ? "Calculator" : "",
 				canGoBack: false,
@@ -900,17 +900,17 @@ function ArtifactsViewMock({
 	</div>;
 }
 const deviceRevealWatcherProps = vi.hoisted(() => ({
-	current: undefined as undefined | { enabled: boolean; onReveal: () => void; sessionId: string; terminated: boolean },
+	current: undefined as undefined | { enabled: boolean; onGone: () => void; onReveal: () => void; sessionId: string; terminated: boolean },
 }));
 vi.mock("./DeviceRevealWatcher", () => ({
-	DeviceRevealWatcher: (props: { enabled: boolean; onReveal: () => void; sessionId: string; terminated: boolean }) => {
+	DeviceRevealWatcher: (props: { enabled: boolean; onGone: () => void; onReveal: () => void; sessionId: string; terminated: boolean }) => {
 		deviceRevealWatcherProps.current = props;
 		return null;
 	},
 }));
-const cloudDesktopRevealWatcherProps = vi.hoisted(() => ({ current: undefined as undefined | { onReveal: () => void } }));
+const cloudDesktopRevealWatcherProps = vi.hoisted(() => ({ current: undefined as undefined | { onGone: () => void; onReveal: () => void } }));
 vi.mock("./CloudDesktopRevealWatcher", () => ({
-	CloudDesktopRevealWatcher: (props: { onReveal: () => void }) => {
+	CloudDesktopRevealWatcher: (props: { onGone: () => void; onReveal: () => void }) => {
 		cloudDesktopRevealWatcherProps.current = props;
 		return null;
 	},
@@ -1268,6 +1268,7 @@ describe("SessionView", () => {
 		useTerminalResetStore.setState({ baselineEpoch: {}, nonces: {}, reconnecting: {} });
 		browserDestroy.mockReset();
 		browserViewOptions.current = undefined;
+		browserViewState.viewId = "browser:sess-1";
 		browserViewState.url = "";
 		browserViewState.tabCount = 1;
 		browserViewState.agentBrowserActive = false;
@@ -6265,13 +6266,122 @@ describe("SessionView", () => {
 			expect(panelDot()).toBeInTheDocument();
 		});
 
-		it("drops the dot when the agent clears its preview", () => {
+		const clearPreview = (view: View, id = "sess-1") => {
+			delete workerSession(id).previewUrl;
+			view.rerender(<SessionView sessionId={id} />);
+		};
+		const removeFile = (view: View, file = "report.md") => {
+			const worker = workerSession("sess-1");
+			worker.artifactFiles = worker.artifactFiles?.filter((entry) => entry.path !== file);
+			view.rerender(<SessionView sessionId="sess-1" />);
+		};
+		const takenBack: [string, InspectorView, (view: View) => void, (view: View) => void][] = [
+			["a web preview", "browser", openPreview, clearPreview],
+			["a new file", "artifacts", addFile, removeFile],
+			["a device", "device", openDevice, () => act(() => deviceRevealWatcherProps.current!.onGone())],
+			["a desktop", "desktop", openDesktop, () => act(() => cloudDesktopRevealWatcherProps.current!.onGone())],
+		];
+
+		it.each(takenBack)("drops the dot when the agent takes back %s, and opens the panel as it was left", (name, tab, agentOpens, takeBack) => {
+			const view = openChat(name, 390);
+			act(() => useUiStore.getState().setInspectorView("sess-1", "files"));
+			const before = useUiStore.getState().inspectorSessions["sess-1"]?.openTabs;
+			agentOpens(view);
+			expect(shownView()).toBe(tab);
+
+			takeBack(view);
+			expect(panelDot()).toBeNull();
+			openPanel();
+			expect(shownView()).toBe("files");
+			expect(useUiStore.getState().inspectorSessions["sess-1"]?.openTabs).toEqual(before);
+		});
+
+		it.each([
+			["a web preview", clearPreview, openPreview],
+			["a device", () => act(() => deviceRevealWatcherProps.current!.onGone()), openDevice],
+		] as [string, (view: View) => void, (view: View) => void][])("keeps the dot for a file still waiting when the agent takes back %s", (name, takeBack, agentOpens) => {
+			const view = openChat(name, 390);
+			addFile(view);
+			agentOpens(view);
+			takeBack(view);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe("artifacts");
+			expect(screen.getByText("selected report.md")).toBeInTheDocument();
+			expect(panelDot()).toBeNull();
+		});
+
+		it("keeps showing the newest when something older is taken back", () => {
+			const view = openChat("a device", 390);
+			openPreview(view);
+			openDevice();
+			clearPreview(view);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe("device");
+		});
+
+		it("opens the newest file left when the newest one is removed", () => {
+			const view = openChat("a new file", 390);
+			addFile(view);
+			workerSession("sess-1").artifactFiles?.push({ id: "a3", kind: "markdown", name: "notes.md", path: "notes.md", size: 10, updatedAt: "2026-06-12T00:00:00Z", registered: true });
+			workerSession("sess-1").artifactFiles = [...workerSession("sess-1").artifactFiles!];
+			view.rerender(<SessionView sessionId="sess-1" />);
+			removeFile(view, "notes.md");
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(screen.getByText("selected report.md")).toBeInTheDocument();
+		});
+
+		it("keeps a waiting file through a rename", () => {
+			const view = openChat("a new file", 390);
+			workerSession("sess-1").artifactFiles = [{ kind: "markdown", name: "draft.md", path: "draft.md", size: 10, updatedAt: "2026-06-11T00:00:00Z", registered: true }];
+			view.rerender(<SessionView sessionId="sess-1" />);
+			workerSession("sess-1").artifactFiles = [{ kind: "markdown", name: "final.md", path: "final.md", previousPaths: ["draft.md"], size: 10, updatedAt: "2026-06-11T00:00:00Z", registered: true }];
+			view.rerender(<SessionView sessionId="sess-1" />);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(screen.getByText("selected final.md")).toBeInTheDocument();
+		});
+
+		it("keeps a waiting page while a return to its session is still finding it", () => {
+			const view = openChat("a page in Browser", 390);
+			openBrowserCommand(view);
+			browserViewState.url = "http://localhost:5173/";
+			view.rerender(<SessionView sessionId="sess-1" />);
+			view.rerender(<SessionView sessionId="sess-orch" />);
+			Object.assign(browserViewState, { viewId: "", url: "", agentBrowserActive: false, agentBrowserActivity: null });
+			view.rerender(<SessionView sessionId="sess-1" />);
+			expect(panelDot()).toBeInTheDocument();
+
+			Object.assign(browserViewState, { viewId: "browser:sess-1", url: "http://localhost:5173/" });
+			view.rerender(<SessionView sessionId="sess-1" />);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe("browser");
+		});
+
+		it("drops the dot on a return to a session whose page was closed meanwhile", () => {
 			const view = openChat("a web preview", 390);
 			openPreview(view);
-			expect(panelDot()).toBeInTheDocument();
+			view.rerender(<SessionView sessionId="sess-orch" />);
 			delete workerSession("sess-1").previewUrl;
+			browserViewState.viewId = "";
+			view.rerender(<SessionView sessionId="sess-1" />);
+			browserViewState.viewId = "browser:sess-1";
 			view.rerender(<SessionView sessionId="sess-1" />);
 			expect(panelDot()).toBeNull();
+		});
+
+		it("drops an orchestrator's dot when its agent clears the preview", () => {
+			window.innerWidth = 390;
+			const view = render(<SessionView sessionId="sess-orch" />);
+			openPreview(view, "sess-orch");
+			expect(panelDot()).toBeInTheDocument();
+			clearPreview(view, "sess-orch");
+			expect(panelDot()).toBeNull();
+			openPanel();
+			expect(shownView("sess-orch")).toBe("summary");
 		});
 
 		it("draws no dot in a worker for an agent that only uses Browser", () => {

@@ -11,12 +11,15 @@ import { sessionDeviceQueryKey, useSessionDevice } from "./DevicePanel";
  */
 export function DeviceRevealWatcher({
 	enabled,
+	onGone,
 	onReveal,
 	sessionId,
 	terminated,
 	uiSessionId,
 }: {
 	enabled: boolean;
+	/** The session holds no device, or has ended; called again on later answers. */
+	onGone: () => void;
 	onReveal: () => void;
 	sessionId: string;
 	terminated: boolean;
@@ -39,6 +42,8 @@ export function DeviceRevealWatcher({
 	}
 	const onRevealRef = useRef(onReveal);
 	onRevealRef.current = onReveal;
+	const onGoneRef = useRef(onGone);
+	onGoneRef.current = onGone;
 	const pending = lease.isPending;
 	// Read so each poll's end re-renders this, even one answering as before in
 	// the same millisecond, which a changed answer count alone would not.
@@ -48,6 +53,7 @@ export function DeviceRevealWatcher({
 		const step = deviceRevealStep(baselineRef.current, { sessionId: uiSessionId, key, answers, cachedAnswers: enteredRef.current.cachedAnswers });
 		baselineRef.current = step.baseline;
 		if (step.reveal && !terminated) onRevealRef.current();
+		if (terminated || step.baseline?.key === "") onGoneRef.current();
 	}, [answers, enabled, fetching, key, pending, terminated, uiSessionId]);
 	return null;
 }

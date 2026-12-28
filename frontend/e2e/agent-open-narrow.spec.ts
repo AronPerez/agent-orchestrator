@@ -7,7 +7,7 @@ const sessionId = "lantern-kite-worker";
 const at = "2026-03-04T10:00:00Z";
 const reply = "The upload page now shows how far each file has come.";
 
-async function openChat(page: Page, width: number) {
+async function openChat(page: Page, width: number, session = sessionId) {
 	const device = { lease: null as unknown, leases: [] as unknown[] };
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await page.setViewportSize({ width, height: 844 });
@@ -15,6 +15,7 @@ async function openChat(page: Page, width: number) {
 	await installFakeAgent(page, {
 		projectId,
 		projectName: projectId,
+		orchestrator: { mode: "chat", title: "Lantern lead" },
 		workers: [{ id: sessionId, provider: "claude-code", title: "Show upload progress", mode: "chat" }],
 	});
 	// Browser's tab takes the page's title, which the fake browser leaves empty.
@@ -23,7 +24,7 @@ async function openChat(page: Page, width: number) {
 	});
 	await page.route("http://127.0.0.1:8080/api/v1/**", async (route) => {
 		const pathname = new URL(route.request().url()).pathname;
-		const conversation = `/api/v1/sessions/${sessionId}/conversation`;
+		const conversation = `/api/v1/sessions/${session}/conversation`;
 		let json: unknown = { status: "ok" };
 		if (pathname.endsWith("/draft")) json = { contentJson: "" };
 		else if (pathname.startsWith("/api/v1/agents/readiness")) json = { agents: [agentReadiness("claude-code", "Claude Code")] };
@@ -37,7 +38,7 @@ async function openChat(page: Page, width: number) {
 			const message = { kind: "message", turnId: "turn-1", revision: 0, streaming: false, createdAt: at, content: [] };
 			json = {
 				conversationId: "conversation-lantern",
-				sessionId,
+				sessionId: session,
 				harness: "claude-code",
 				mode: "chat",
 				controller: "ready",
@@ -56,27 +57,29 @@ async function openChat(page: Page, width: number) {
 		}
 		await route.fulfill({ json });
 	});
-	await page.goto(`/#/projects/${projectId}/sessions/${sessionId}`);
+	await page.goto(`/#/projects/${projectId}/sessions/${session}`);
 	await expect(page.getByText(reply)).toBeInViewport();
 	await expect(page.getByRole("button", { name: "Open inspector panel" })).toBeVisible();
 	return device;
 }
 
-const openPreview = (page: Page) => page.evaluate((id) => window.__aoFakeAgent!.setPreview(id, "http://localhost:5173/"), sessionId);
+const setPreview = (page: Page, url: string, session = sessionId) => page.evaluate(({ id, url }) => window.__aoFakeAgent!.setPreview(id, url), { id: session, url });
+const openPreview = (page: Page) => setPreview(page, "http://localhost:5173/");
 
-/** The agent registers a deliverable: the session's next reading lists it. */
-const addFile = (page: Page) => page.evaluate(({ id, updatedAt }) => {
+/** The agent registers a deliverable, or removes it: the session's next reading says so. */
+const setFile = (page: Page, listed: boolean) => page.evaluate(({ id, listed, updatedAt }) => {
 	const agent = window.__aoFakeAgent!;
 	const read = agent.snapshot;
 	agent.snapshot = () => {
 		const workspaces = read() as { sessions: { id: string; artifactFiles?: unknown[] }[] }[];
 		for (const session of workspaces.flatMap((workspace) => workspace.sessions)) {
-			if (session.id === id) session.artifactFiles = [{ id: "a-1", kind: "file", name: "upload-times.csv", path: "upload-times.csv", size: 2048, updatedAt, registered: true }];
+			if (session.id === id) session.artifactFiles = listed ? [{ id: "a-1", kind: "file", name: "upload-times.csv", path: "upload-times.csv", size: 2048, updatedAt, registered: true }] : [];
 		}
 		return workspaces;
 	};
 	agent.setStatus(id, "working");
-}, { id: sessionId, updatedAt: at });
+}, { id: sessionId, listed, updatedAt: at });
+const addFile = (page: Page) => setFile(page, true);
 
 const kinds: { name: string; tab: string; open: (page: Page, device: Awaited<ReturnType<typeof openChat>>) => Promise<unknown> }[] = [
 	{ name: "a web preview", tab: "Upload a file", open: openPreview },
@@ -136,4 +139,54 @@ test("@P1 the panel opens with its selected tab in view when several things wait
 	const tab = panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Artifacts" });
 	await expect(tab).toHaveAttribute("aria-selected", "true");
 	await expect(tab).toBeInViewport({ ratio: 1 });
+});
+
+test("@P1 the dot stays for a file still waiting when the agent clears its preview", async ({ page }) => {
+	await openChat(page, 390);
+	const panel = page.getByTestId("panel-inspector");
+	const dot = page.getByTestId("inspector-unseen-indicator");
+	await addFile(page);
+	await expect(panel.getByText("upload-times.csv").first()).toBeAttached();
+	await openPreview(page);
+	await expect(panel.getByText("upload-times.csv")).toHaveCount(0);
+	await setPreview(page, "");
+	await expect(panel.getByText("upload-times.csv").first()).toBeAttached();
+	await expect(dot).toBeVisible();
+
+	await page.getByRole("button", { name: "Open inspector panel" }).click();
+	await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Artifacts" })).toHaveAttribute("aria-selected", "true");
+	await expect(panel.getByText("upload-times.csv").first()).toBeVisible();
+	await expect(dot).toHaveCount(0);
+});
+
+const takenBack: { name: string; session?: string; open: (page: Page, session?: string) => Promise<unknown>; takeBack: (page: Page, session?: string) => Promise<unknown> }[] = [
+	{ name: "its preview", open: openPreview, takeBack: (page) => setPreview(page, "") },
+	{ name: "its preview in an orchestrator's chat", session: `${projectId}-orchestrator`, open: (page, session) => setPreview(page, "http://localhost:5173/", session), takeBack: (page, session) => setPreview(page, "", session) },
+	{ name: "its file", open: addFile, takeBack: (page) => setFile(page, false) },
+];
+for (const { name, session, open, takeBack } of takenBack) {
+	test(`@P1 the dot goes when the agent takes back ${name}, and the panel opens on Summary`, async ({ page }) => {
+		await openChat(page, 390, session);
+		const dot = page.getByTestId("inspector-unseen-indicator");
+		await open(page, session);
+		await expect(dot).toBeVisible();
+		await takeBack(page, session);
+		await expect(dot).toHaveCount(0);
+
+		await page.getByRole("button", { name: "Open inspector panel" }).click();
+		const tabs = page.getByTestId("panel-inspector").locator(".session-inspector__tablist");
+		await expect(tabs.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
+		await expect(tabs.getByRole("tab")).toHaveCount(1);
+	});
+}
+
+test("@P1 the dot goes when the agent closes its device, and the panel opens on Summary", async ({ page }) => {
+	const device = await openChat(page, 390);
+	const dot = page.getByTestId("inspector-unseen-indicator");
+	await kinds[2].open(page, device);
+	await expect(dot).toBeVisible({ timeout: 15_000 });
+	Object.assign(device, { lease: null, leases: [] });
+	await expect(dot).toHaveCount(0, { timeout: 15_000 });
+	await page.getByRole("button", { name: "Open inspector panel" }).click();
+	await expect(page.getByTestId("panel-inspector").getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
 });
