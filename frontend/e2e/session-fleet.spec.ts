@@ -688,6 +688,40 @@ test("only Search fleet shows an icon in the map's menu, and other menus stay wo
 	await expect(shownIcons(project)).toHaveCount(0);
 });
 
+for (const width of [1280, 700]) test(`closing the details cuts no card beside an empty side at ${width} @T0`, async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	const teams = [["Delta", 8], ["Echo", 4], ["Foxtrot", 2], ["Golf", 1], ["Hotel", 3]] as const;
+	await installFakeAgent(page, {
+		projectId: "five",
+		workers: teams.flatMap(([name, count]) => [
+			{ id: name, title: `${name} team`, parentSessionId: "five-orchestrator" },
+			...Array.from({ length: count }, (_, index) => ({ id: `${name}-${index}`, title: `${name} worker ${index + 1}`, parentSessionId: name, status: "idle" as const, activity: "idle" as const })),
+		]),
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const details = page.getByRole("complementary", { name: "Session details" });
+	/** Free room beside the drawing, less than none where a card is cut. */
+	const sides = async () => {
+		const map = (await tree.boundingBox())!;
+		const cards = await tree.getByRole("treeitem").evaluateAll((all) => all.map((card) => card.getBoundingClientRect()).map(({ left, right }) => ({ left, right })));
+		return { left: Math.min(...cards.map(({ left }) => left)) - map.x, right: map.x + map.width - Math.max(...cards.map(({ right }) => right)) };
+	};
+	await tree.getByRole("treeitem", { name: /^Echo worker 2/ }).click();
+	await expect(details).toBeVisible();
+	await expect.poll(async () => (await sides()).left).toBeLessThan(-1);
+	// In a narrow window the details cover the map instead of standing beside it.
+	await page.setViewportSize({ width, height: 800 });
+	await details.getByRole("button", { name: "Close details" }).first().click();
+	await expect(details).toHaveCount(0);
+	await expect.poll(async () => {
+		const { left, right } = await sides();
+		return (left < -1 && right > 24) || (right < -1 && left > 24);
+	}).toBe(false);
+	await expect(tree.getByRole("treeitem", { name: /^Echo worker 2/ })).toBeInViewport({ ratio: 0.99 });
+});
+
 test("closing the menu or search keeps the status list in place, or on the worker once search redraws it @T0", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 420 });
 	await installFakeAgent(page, {
