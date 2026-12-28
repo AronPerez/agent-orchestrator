@@ -314,25 +314,27 @@ describe("waiting chat questions", () => {
 			{ id: "turn-3", startedAt: "2026-12-24T20:05:00Z" },
 			{ id: "turn-4", startedAt: null },
 		];
-		// turn-3 was sent between the two questions of the second it started in.
-		const messages = [
-			{ turnId: "turn-1", role: "user", sequence: 1 },
-			{ turnId: "turn-3", role: "user", sequence: 6 },
-			{ turnId: "turn-1", role: "assistant", sequence: 9 },
-		];
-		const asked = (id: string, sequence: number, createdAt: string, status = "pending") =>
-			activity(id, undefined as never, { sequence, createdAt, status });
-		const activities = [
-			asked("before", 0, "2026-12-24T20:00:09Z"),
-			asked("right-after-its-start", 2, "2026-12-24T20:00:10Z"),
-			asked("answered", 3, "2026-12-24T20:01:00Z", "resolved"),
-			asked("during", 4, "2026-12-24T20:01:00Z"),
-			asked("right-before-the-next-start", 5, "2026-12-24T20:05:00Z"),
-			asked("right-after-the-next-start", 7, "2026-12-24T20:05:00Z"),
-			asked("later-turn", 8, "2026-12-24T20:05:01Z"),
-		];
-		const found = pendingSwarmQuestions(swarm(), new Map([["orch", { activities, messages, turns: started } as never]]));
-		expect(found.map((question) => question.activity.id)).toEqual(["right-after-its-start", "during", "right-before-the-next-start"]);
+		const asked = (id: string, createdAt: string, status = "pending") => activity(id, undefined as never, { createdAt, status });
+		const found = pendingSwarmQuestions(
+			swarm(),
+			new Map([
+				[
+					"orch",
+					{
+						activities: [
+							asked("before", "2026-12-24T20:00:09Z"),
+							asked("same-second-as-its-start", "2026-12-24T20:00:10Z"),
+							asked("answered", "2026-12-24T20:01:00Z", "resolved"),
+							asked("during", "2026-12-24T20:01:00Z"),
+							asked("same-second-as-the-next-start", "2026-12-24T20:05:00Z"),
+							asked("later-turn", "2026-12-24T20:05:01Z"),
+						],
+						turns: started,
+					} as never,
+				],
+			]),
+		);
+		expect(found.map((question) => question.activity.id)).toEqual(["same-second-as-its-start", "during"]);
 	});
 
 	it("takes the goal session's permission prompt only from this swarm's turn or a retry of it", () => {

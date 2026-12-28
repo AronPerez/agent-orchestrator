@@ -162,18 +162,16 @@ function fromTurn(page: ConversationPage, turnId: string | undefined, goalTurnId
 /**
  * The turn a question was asked in. AO's own ask tool files its question under
  * no turn: it belongs to the turn that last started before it. Times are whole
- * seconds here. Within one second, a turn sent after the question started later.
+ * seconds here, and a turn of the same second asked it: the tool holds its turn
+ * for 50 to 100 s unless answered, so no other turn starts in the second it asks.
  */
 function askedInTurn(page: ConversationPage, activity: ConversationActivityRow): string | undefined {
 	if (activity.turnId) return activity.turnId;
 	const askedAt = Date.parse(activity.createdAt);
-	const sentLater = (turnId: string) =>
-		page.messages.some((message) => message.turnId === turnId && message.role === "user" && message.sequence > activity.sequence);
 	let asked: { id: string; at: number } | undefined;
 	for (const { id, startedAt } of page.turns) {
 		const at = startedAt ? Date.parse(startedAt) : Number.NaN;
-		const startedFirst = at < askedAt || (at === askedAt && !sentLater(id));
-		if (startedFirst && at >= (asked?.at ?? 0)) asked = { id, at };
+		if (at <= askedAt && at >= (asked?.at ?? 0)) asked = { id, at };
 	}
 	return asked?.id;
 }
