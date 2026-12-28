@@ -295,6 +295,25 @@ func (s *Store) KeepReportBatchWithRecipient(ctx context.Context, projectID doma
 	return nil
 }
 
+// ReturnReportBatchToRecipient puts the claimed batch back to waiting until at
+// and records, in the same write, what KeepReportBatchWithRecipient does.
+func (s *Store) ReturnReportBatchToRecipient(ctx context.Context, projectID domain.ProjectID, token string, at time.Time, lastError string) error {
+	if token == "" || at.IsZero() {
+		return domain.ErrInvalidReport
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.inTx(ctx, "return report batch to its recipient", func(q *gen.Queries) error {
+		if err := q.KeepReportBatchWithRecipient(ctx, gen.KeepReportBatchWithRecipientParams{ProjectID: string(projectID), ClaimToken: token}); err != nil {
+			return err
+		}
+		_, err := q.DeferReportBatch(ctx, gen.DeferReportBatchParams{
+			ProjectID: string(projectID), ClaimToken: token, AvailableAt: at, LastError: lastError,
+		})
+		return err
+	})
+}
+
 // retargetNewReport sends a report just stored to its worker's present manager
 // when that changed after the report's target was worked out.
 func retargetNewReport(ctx context.Context, q *gen.Queries, rec domain.ReportRecord, row gen.Report) (gen.Report, error) {

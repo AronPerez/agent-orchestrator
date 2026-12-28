@@ -80,6 +80,8 @@ type Delivery interface {
 
 // Coordinator delivers durable report batches to active orchestrators.
 type Coordinator struct {
+	unreturned []unreturnedBatch // guarded by mu
+
 	store               DeliveryStore
 	delivery            Delivery
 	now                 func() time.Time
@@ -391,6 +393,9 @@ func (c *Coordinator) RunDue(ctx context.Context) (time.Duration, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	heldThisPass := map[domain.ProjectID]bool{}
+	if err := c.returnUnreturned(ctx); err != nil {
+		return c.retryDelay, err
+	}
 	for {
 		pending, err := c.store.ListPendingReportSchedule(ctx, 1)
 		if err != nil {
@@ -685,6 +690,9 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 	submitCtx := ports.WithHeldMessagesKept(ctx)
 	turnID, err := c.delivery.Submit(submitCtx, target.ID, message, delivery)
 	if errors.Is(err, domain.ErrReportDeliveryTruncated) {
+		if keepErr := c.keepIfHandedOver(ctx, batch, err); keepErr != nil {
+			return keepErr
+		}
 		turnID, err = c.delivery.Submit(submitCtx, target.ID, batch.RecoveryNotice(), delivery+":recovery")
 	}
 	if errors.Is(err, ErrReportDeliveryModeUnsupported) && target.ID == lane.Target {
@@ -703,7 +711,7 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 	}
 	if err != nil {
 		if keepErr := c.keepIfHandedOver(ctx, batch, err); keepErr != nil {
-			return errors.Join(err, keepErr)
+			return keepErr
 		}
 		if errors.Is(err, ports.ErrMessagesHeld) {
 			return c.waitWithHeldMessages(ctx, batch)
@@ -903,7 +911,7 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 			return err
 		}
 		if keepErr := c.keepIfHandedOver(ctx, batch, err); keepErr != nil {
-			return errors.Join(err, keepErr)
+			return keepErr
 		}
 		_, deferErr := c.store.DeferReportBatch(ctx, batch.ProjectID, batch.Token, c.now().UTC(), err.Error())
 		return errors.Join(err, deferErr)
