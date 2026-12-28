@@ -184,6 +184,8 @@ export type OrchestratorLink = {
 	/** Opaque daemon runtime handle used only for terminal mux operations. */
 	terminalHandleId?: string;
 	projectName: string;
+	/** What the desktop titles it. Absent for most orchestrators, which have only their ID. */
+	title?: string;
 	status?: string | null;
 	displayStatus?: string | null;
 	scmStatus?: string | null;
@@ -340,6 +342,8 @@ type WireSession = {
 	reviewerConfig?: ReviewerAgentConfig;
 	mode?: SessionMode;
 	displayName?: string;
+	/** What the session's terminal program calls itself. */
+	terminalTitle?: string;
 	activity?: unknown;
 	isTerminated?: boolean;
 	workspacePublished?: boolean;
@@ -490,6 +494,8 @@ function mapSession(s: WireSession): DashboardSession {
 }
 
 function mapOrchestrator(s: WireSession, projectName: string, identity?: OrchestratorIdentity): OrchestratorLink {
+	// The desktop's order (useWorkspaceQuery.ts); its last step is the ID.
+	const title = [s.terminalTitle, s.displayName, s.issueId].find((name) => name?.trim())?.trim();
 	return {
 		...(identity ? { identity } : {}),
 		id: s.id,
@@ -498,6 +504,7 @@ function mapOrchestrator(s: WireSession, projectName: string, identity?: Orchest
 		parentSessionId: s.parentSessionId,
 		terminalHandleId: s.terminalHandleId,
 		projectName,
+		...(title ? { title } : {}),
 		status: s.status ?? null,
 		displayStatus: s.displayStatus?.trim() || null,
 		...(s.scmStatus ? { scmStatus: s.scmStatus } : {}),

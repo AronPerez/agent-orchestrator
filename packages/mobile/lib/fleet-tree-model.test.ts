@@ -138,6 +138,21 @@ describe("buildMobileFleetTree", () => {
 		expect(tree[0]!.rollup).toMatchObject({ action: 1, working: 0 });
 	});
 
+	it("names a lead by its own name, and by its ID when it has none", () => {
+		const tree = buildMobileFleetTree({
+			projects: [project("mac")],
+			sessions: [],
+			orchestrators: [
+				orchestrator("store-1", "mac", "same", { title: "Storefront lead" }),
+				orchestrator("store-2", "mac", "same"),
+			],
+			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
+		});
+
+		expect(tree[0]!.machines[0]!.sessions.map(({ session }) => session.title).sort())
+			.toEqual(["Storefront lead", "store-2"]);
+	});
+
 	it("falls back to the single pull request and ignores closed ones", () => {
 		const failing = { number: 1, url: "u", state: "open", ciStatus: "failing" } as const;
 		const tree = buildMobileFleetTree({
@@ -301,7 +316,7 @@ describe("mobileFleetSearchText", () => {
 				}),
 				worker("store-8", "mac", "same", { branch: "placeholder", branchNaming: true, pr: { number: 9, url: "w", state: "open" } }),
 			],
-			orchestrators: [orchestrator("store-1", "mac", "same")],
+			orchestrators: [orchestrator("store-1", "mac", "same", { title: "Storefront lead" })],
 			hosts: [{ hostId: "mac", name: "Mac", connection: "open" }],
 		});
 		const text = Object.fromEntries(tree!.machines[0]!.sessions
@@ -310,6 +325,6 @@ describe("mobileFleetSearchText", () => {
 		for (const word of ["checkout fix", "store-7", "web store", "fix/checkout", "#214", "#215"]) expect(text["store-7"]).toContain(word);
 		expect(text["store-8"]).toContain("#9");
 		expect(text["store-8"]).not.toContain("placeholder");
-		for (const word of ["orchestrator", "store-1", "web store"]) expect(text["store-1"]).toContain(word);
+		for (const word of ["storefront lead", "orchestrator", "store-1", "web store"]) expect(text["store-1"]).toContain(word);
 	});
 });

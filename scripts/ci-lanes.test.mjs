@@ -45,6 +45,7 @@ test('frontend workflow runs for its source and test inputs', () => {
     'backend/internal/renderpage/artifact_find.js',
     'backend/pkg/pagecomments/comment_mode.js',
     'backend/internal/service/automation/testdata/overnight_windows.json',
+    'backend/internal/service/swarm/testdata/failure_lines.json',
     'scripts/render-homebrew-cask.sh',
     '.github/actions/macos-signing-setup/action.yml',
     'integrations/grok-bot/manifest.json',
