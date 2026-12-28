@@ -1425,7 +1425,6 @@ test("New task for this manager starts a worker in that team, and says so when t
 	const sendButton = page.getByRole("button", { name: "Send message", exact: true });
 	const width = (value: number) => page.setViewportSize({ width: value, height: 800 });
 	const pictures = async (name: string) => {
-		await page.mouse.move(5, 795);
 		for (const value of [700, 1280]) {
 			await width(value);
 			await picture(`${name}-${value}`);
