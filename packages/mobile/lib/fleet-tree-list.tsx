@@ -18,6 +18,7 @@ import {
 	type ViewProps,
 } from "react-native";
 import { SafeAreaListener } from "react-native-safe-area-context";
+import Svg, { Circle, Defs, Pattern, Rect } from "react-native-svg";
 import { fleetReportsGoTo } from "../../product-ui/src/fleet-teams";
 import {
 	fleetState,
@@ -271,6 +272,36 @@ function unreadReasons(hosts: readonly MobileFleetHost[], phoneOffline: boolean)
 /** The desktop's icon for each role. */
 const roleIcons: Record<MobileFleetNode["role"], FeatherIconName> = { orchestrator: "workflow", manager: "users", worker: "bot" };
 
+/** The blue edge around the session the path leads to. */
+const PATH_LAST_EDGE_WIDTH = 1;
+/** Points between the dots, as on the desktop map's ground. */
+const GROUND_DOT_SPACING = 20;
+/** Taller and wider than any path. A size in percent keeps its first height on iOS when the path grows. */
+const GROUND_SIZE = 10_000;
+
+/** The desktop map's dotted ground, behind the path. */
+function FleetPathGround() {
+	const theme = useTheme();
+	return (
+		<View
+			accessibilityElementsHidden
+			importantForAccessibility="no-hide-descendants"
+			pointerEvents="none"
+			style={StyleSheet.absoluteFill}
+			testID="fleet-path-ground"
+		>
+			<Svg width="100%" height="100%">
+				<Defs>
+					<Pattern id="dots" width={GROUND_DOT_SPACING} height={GROUND_DOT_SPACING} patternUnits="userSpaceOnUse">
+						<Circle cx={GROUND_DOT_SPACING / 2} cy={GROUND_DOT_SPACING / 2} r={1} fill={theme.textTertiary} fillOpacity={0.22} />
+					</Pattern>
+				</Defs>
+				<Rect width={GROUND_SIZE} height={GROUND_SIZE} fill="url(#dots)" />
+			</Svg>
+		</View>
+	);
+}
+
 /** Computer, project and everyone above the session, down to the session itself. */
 function FleetSessionPath({ node, ancestors, machineName, projectName }: {
 	node: MobileFleetNode;
@@ -284,7 +315,7 @@ function FleetSessionPath({ node, ancestors, machineName, projectName }: {
 	const unavailable = parentUnavailableText(ancestors.at(-1) ?? node);
 	const icon = (name: FeatherIconName) => <Feather name={name} size={iconSize.sm} color={theme.textSecondary} />;
 	const steps: { key: string; icon: ReactElement; text: string }[] = [
-		{ key: "machine", icon: <AppSymbol name="server" size={iconSize.sm} />, text: machineName },
+		{ key: "machine", icon: icon("monitor"), text: machineName },
 		{ key: "project", icon: <AppSymbol name="folder" size={iconSize.sm} />, text: projectName },
 		...(unavailable ? [{ key: "unavailable", icon: icon("circle"), text: unavailable }] : []),
 		...[...ancestors].reverse().map(({ key, role, session }) => ({ key, icon: icon(roleIcons[role]), text: session.title })),
@@ -292,6 +323,7 @@ function FleetSessionPath({ node, ancestors, machineName, projectName }: {
 	];
 	return (
 		<View style={styles.path} testID="fleet-session-path">
+			<FleetPathGround />
 			{steps.map((step) => {
 				const last = step.key === node.key;
 				return (
@@ -428,14 +460,26 @@ function FleetSessionDetails({
 					<Text style={styles.detail}>{[projectName, machineName, connectionLabel(host)].filter(Boolean).join(" · ")}</Text>
 					{manager ? <Text style={styles.detail}>{manager}</Text> : null}
 					{startedBy ? <Text style={styles.detail}>{`Spawned by ${startedBy}`}</Text> : null}
-					{worker?.goal ? <Text style={styles.detail}>{`Goal: ${worker.goal}`}</Text> : null}
-					{timeLeft ? <Text style={styles.detail}>{timeLeft}</Text> : null}
 				</View>
 				<View style={[styles.detailsBody, styles.actions]}>
 					<Button title={waiting ? "Reply" : "Open session"} icon="openExternal" onPress={onOpen} />
-					{onFocusTeam ? <Button title="Focus team" variant="secondary" icon="list-tree" onPress={onFocusTeam} /> : null}
+					{onFocusTeam ? <Button title="Focus team" variant="secondary" icon="network" onPress={onFocusTeam} /> : null}
 					{onChangeManager ? <Button title="Change manager" variant="secondary" disabled={changingManager} onPress={onChangeManager} /> : null}
 				</View>
+				{worker?.goal ? (
+					<View style={styles.detailsBody}>
+						<View style={styles.goalHead}>
+							<Text accessibilityRole="header" style={styles.title}>Goal</Text>
+							{timeLeft ? (
+								<View style={styles.goalTime}>
+									<Feather name="clock" size={iconSize.sm} color={theme.textTertiary} />
+									<Text style={[styles.detail, styles.goalTimeText]}>{timeLeft}</Text>
+								</View>
+							) : null}
+						</View>
+						<Text style={styles.detail}>{worker.goal}</Text>
+					</View>
+				) : null}
 				{worker ? (
 					<View style={styles.detailsBody}>
 						<Text accessibilityRole="header" style={styles.title}>Work</Text>
@@ -810,8 +854,12 @@ export function FleetTreeList({
 	};
 	const team = teamKey ? entries.get(teamKey)?.node : undefined;
 	if (teamKey && !team) setTeamKey(undefined);
-	const teamManager = team && liveSessions.find((session) => hostedSessionKey(session) === hostedRowKey(team.machineId, team.session.id));
-	// One that has closed is not among the live sessions: its last copy stays.
+	const teamAddress = team && hostedRowKey(team.machineId, team.session.id);
+	const atTeamAddress = (session: HostedSession) => hostedSessionKey(session) === teamAddress;
+	const teamManager = teamAddress
+		? liveSessions.find(atTeamAddress) ?? archiveCandidates.find(atTeamAddress) ?? lookedUpAncestors.get(teamAddress)
+		: undefined;
+	// One that has closed can be in none of them for a while: its last copy stays.
 	if (teamManager !== focusedManager && (teamManager || !team)) setFocusedManager(teamManager);
 	/** Every session that is not archived, or only the focused team's. */
 	const live = useMemo(() => {
@@ -1519,6 +1567,7 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
 	path: {
 		flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm,
 		paddingHorizontal: gutter, paddingVertical: space.sm,
+		borderBottomWidth: rowDividerWidth, borderBottomColor: theme.borderDefault,
 	},
 	pathStep: { flexDirection: "row", alignItems: "center", gap: space.sm, maxWidth: "100%" },
 	pathCard: {
@@ -1527,7 +1576,12 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
 		borderWidth: rowDividerWidth, borderColor: theme.borderDefault, borderRadius: radius.sm, borderCurve: "continuous",
 		backgroundColor: theme.bgElevated,
 	},
-	pathCardLast: { borderColor: theme.accent },
+	// The wider edge comes off the padding, so the step keeps its size.
+	pathCardLast: {
+		borderWidth: PATH_LAST_EDGE_WIDTH, borderColor: theme.highlight,
+		paddingHorizontal: space.sm + rowDividerWidth - PATH_LAST_EDGE_WIDTH,
+		paddingVertical: space.xs + rowDividerWidth - PATH_LAST_EDGE_WIDTH,
+	},
 	pathText: { ...type.footnote, color: theme.textPrimary, flexShrink: 1 },
 	actions: { gap: space.sm },
 	back: { minHeight: touchTarget, flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: gutter },
@@ -1535,4 +1589,8 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
 	detailsBody: { gap: space.xxs, paddingHorizontal: gutter, paddingVertical: space.sm },
 	detailsTitle: { ...type.title2, color: theme.textPrimary },
 	fact: { ...type.body, color: theme.textPrimary },
+	// A time that does not fit beside the heading moves under it.
+	goalHead: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: space.sm },
+	goalTime: { flexDirection: "row", alignItems: "center", gap: space.xs, maxWidth: "100%" },
+	goalTimeText: { flexShrink: 1 },
 });
