@@ -197,6 +197,31 @@ function orderFleet(
 	return { projects: ordered, held: drawn };
 }
 
+/** For each session with others under it, whether Fleet first drew it as a manager of managers. */
+type HeldTiers = ReadonlyMap<string, boolean>;
+const NO_TIERS: HeldTiers = new Map();
+
+/** Two of its sessions each lead at least two. That is decided once, so a session that starts or ends moves no team beside it. */
+function findManagersOfManagers(
+	projects: readonly FleetProjectNode<WorkspaceSession>[],
+	held: HeldTiers,
+	isRead: (machineId: string) => boolean,
+): { keys: ReadonlySet<string>; held: HeldTiers } {
+	const keys = new Set<string>();
+	const joining: [string, boolean][] = [];
+	const visit = (node: FleetSessionNode<WorkspaceSession>) => {
+		if (!node.children.length) return;
+		const known = held.get(node.key);
+		const leadsManagers = known ?? node.children.filter((child) => child.children.length > 1).length > 1;
+		if (leadsManagers) keys.add(node.key);
+		const counted = [node, ...node.children, ...node.children.flatMap((child) => child.children)];
+		if (known === undefined && counted.every(({ machineId }) => isRead(machineId))) joining.push([node.key, leadsManagers]);
+		node.children.forEach(visit);
+	};
+	for (const project of projects) for (const machine of project.machines) machine.sessions.forEach(visit);
+	return { keys, held: joining.length ? new Map([...held, ...joining]) : held };
+}
+
 const fleetHostKey = (machineId: string): string => JSON.stringify(["host", machineId]);
 
 /** This computer first, then saved hosts in their saved order, then any machine that is not saved. */
@@ -818,6 +843,15 @@ export function FleetOverview({
 			return words.every((word) => text.includes(word));
 		});
 	}, [allProjects, searchWords, showArchived, stateFilter, teamKeys]);
+	// Held until the person changes what is shown, which arranges the map anew. By status keeps the map as it was.
+	const tiersView = JSON.stringify([scopeMachineId, scopeProjectId, layout, narrowedBy, showArchived]);
+	const [heldTiers, setHeldTiers] = useState({ view: tiersView, held: NO_TIERS });
+	const tiersInView = heldTiers.view === tiersView ? heldTiers.held : NO_TIERS;
+	const { keys: managersOfManagers, held: nextHeldTiers } = useMemo(() => {
+		const unreadIds = new Set(JSON.parse(unreadMachineIds) as string[]);
+		return findManagersOfManagers(visibleProjects, tiersInView, (machineId) => !unreadIds.has(machineId));
+	}, [tiersInView, unreadMachineIds, visibleProjects]);
+	if (heldTiers.view !== tiersView || nextHeldTiers !== tiersInView) setHeldTiers({ view: tiersView, held: nextHeldTiers });
 	// Every change of team, search or state starts with the whole tree open, a return to an earlier one included.
 	if (foldsWhileNarrowed.narrowedBy !== narrowedBy) setFoldsWhileNarrowed({ narrowedBy, keys: NO_KEYS });
 	const narrowedFolds = foldsWhileNarrowed.narrowedBy === narrowedBy ? foldsWhileNarrowed.keys : NO_KEYS;
@@ -1173,7 +1207,7 @@ export function FleetOverview({
 			unread: isUnread(row),
 			starting: row.kind === "session" && row.node.session.provisionState === "provisioning" && fleetState(row.node) === "idle",
 			team: row.kind === "session" && row.node.role === "manager",
-			leadsSeveral: row.kind === "session" && row.node.children.length > 1,
+			leadsManagers: managersOfManagers.has(row.key),
 			...countsOf(row),
 		};
 	});
