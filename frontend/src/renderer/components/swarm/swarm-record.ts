@@ -160,6 +160,22 @@ function fromTurn(page: ConversationPage, turnId: string | undefined, goalTurnId
 }
 
 /**
+ * The turn a question was asked in. AO's own ask tool files its question under
+ * no turn: it belongs to the turn that last started before it. Times are whole
+ * seconds here, so one that started in the same second counts.
+ */
+function askedInTurn(page: ConversationPage, activity: ConversationActivityRow): string | undefined {
+	if (activity.turnId) return activity.turnId;
+	const askedAt = Date.parse(activity.createdAt);
+	let asked: { id: string; at: number } | undefined;
+	for (const { id, startedAt } of page.turns) {
+		const at = startedAt ? Date.parse(startedAt) : Number.NaN;
+		if (at <= askedAt && at >= (asked?.at ?? 0)) asked = { id, at };
+	}
+	return asked?.id;
+}
+
+/**
  * What waits for the person in this swarm's chats: any question of a worker it
  * started, and the goal session's questions and permission prompts only from the
  * goal's own turn, since that session also holds other goals and ordinary chat.
@@ -177,7 +193,7 @@ export function pendingSwarmQuestions(swarm: Swarm, pages: Map<string, Conversat
 					activity.status === "pending" &&
 					Boolean(activity.requestId) &&
 					!activity.requestId!.startsWith(DECISION_CARD_PREFIX) &&
-					(sessionId !== swarm.recipientSessionId || fromTurn(page, activity.turnId, swarm.turnId)),
+					(sessionId !== swarm.recipientSessionId || fromTurn(page, askedInTurn(page, activity), swarm.turnId)),
 			)
 			.map((activity) => ({ sessionId, activity }));
 	});

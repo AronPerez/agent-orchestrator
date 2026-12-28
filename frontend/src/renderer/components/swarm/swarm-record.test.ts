@@ -307,6 +307,25 @@ describe("waiting chat questions", () => {
 		]);
 	});
 
+	it("counts the goal session's question that names no turn for the turn that last started before it", () => {
+		const started = [
+			{ id: "turn-0", startedAt: "2026-12-24T19:59:00Z" },
+			{ id: "turn-1", startedAt: "2026-12-24T20:00:10Z" },
+			{ id: "turn-3", startedAt: "2026-12-24T20:05:00Z" },
+			{ id: "turn-4", startedAt: null },
+		];
+		const asked = (id: string, createdAt: string, status = "pending") => activity(id, undefined as never, { createdAt, status });
+		const activities = [
+			asked("before", "2026-12-24T20:00:09Z"),
+			asked("same-second", "2026-12-24T20:00:10Z"),
+			asked("answered", "2026-12-24T20:01:00Z", "resolved"),
+			asked("during", "2026-12-24T20:01:00Z"),
+			asked("later-turn", "2026-12-24T20:05:01Z"),
+		];
+		const found = pendingSwarmQuestions(swarm(), new Map([["orch", { activities, turns: started } as never]]));
+		expect(found.map((question) => question.activity.id)).toEqual(["same-second", "during"]);
+	});
+
 	it("takes the goal session's permission prompt only from this swarm's turn or a retry of it", () => {
 		const approval = (id: string, turnId: string, overrides: Record<string, unknown> = {}) => activity(id, turnId, { activityKind: "approval", ...overrides });
 		const found = pendingSwarmQuestions(
