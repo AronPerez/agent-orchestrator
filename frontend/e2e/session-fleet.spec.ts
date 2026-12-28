@@ -1366,11 +1366,11 @@ test.describe("Needs you while another machine's waiting worker cannot be read",
 });
 
 /** One project with five teams side by side, one of them under a closed manager. */
-async function openTeams(page: Page, testInfo: TestInfo) {
+async function openTeams(page: Page, testInfo: TestInfo, { accounts = "Accounts team" } = {}) {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
 	await installFakeAgent(page, { projectId: "store", projectName: "Storefront" });
-	await page.addInitScript(() => {
+	await page.addInitScript((accounts) => {
 		const started = (day: number) => ({ createdAt: `2026-12-${day}T09:00:00Z`, updatedAt: `2026-12-${day}T09:00:00Z` });
 		const session = (id: string, title: string, parentSessionId: string | undefined, more: Record<string, unknown> = {}) => ({
 			id, title, parentSessionId, workspaceId: "store", workspaceName: "Storefront", provider: "codex", kind: "worker", mode: "chat", status: "working", prs: [], ...started(24), ...more,
@@ -1386,7 +1386,7 @@ async function openTeams(page: Page, testInfo: TestInfo) {
 			...team("release", "Checkout release", ["Confirm tax rounding", "Check payment retries"], { parentSessionId: "store-5" }),
 			...team("receipts", "Receipts team", ["Update receipt copy", "Rebuild invoice PDF"], closed),
 			...team("search", "Search team", ["Rank exact matches", "Index new products"]),
-			...team("accounts", "Accounts team", ["Shorten the sign-up form", "Merge duplicate accounts"]),
+			...team("accounts", accounts, ["Shorten the sign-up form", "Merge duplicate accounts"]),
 			...team("mobile", "Mobile team", ["Fix the cart badge", "Load pictures sooner"]),
 		];
 		const controller = window.__aoFakeAgent!;
@@ -1404,7 +1404,7 @@ async function openTeams(page: Page, testInfo: TestInfo) {
 			else sessions.push(session(id, id, undefined, change));
 			controller.emitCdc(item ? "session_updated" : "session_created", { sessionId: id });
 		} });
-	});
+	}, accounts);
 	await page.goto("/#/fleet");
 	const tree = page.getByRole("tree", { name: "Session hierarchy" });
 	const card = (title: string) => tree.locator(`[role="treeitem"][title="${title}"]`);
@@ -1430,6 +1430,13 @@ async function openTeams(page: Page, testInfo: TestInfo) {
 /** Changes a manager as the service stores it; the page hears of it when told to. */
 const giveManager = (page: Page, id: string, manager: string | null, tell: boolean) => page.evaluate(([id, manager, tell]) =>
 	(window as unknown as { giveManager: (id: string, manager: string | null, tell: boolean) => string | null }).giveManager(id, manager, tell), [id, manager, tell] as const);
+
+/** The service's answer to Change manager. */
+const storeManagers = (page: Page) => page.route("http://127.0.0.1:8080/api/v1/sessions/*/manager", async (route) => {
+	const { managerSessionId } = route.request().postDataJSON() as { managerSessionId: string | null };
+	const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
+	await route.fulfill({ json: { managerSessionId, previousManagerSessionId: await giveManager(page, id, managerSessionId, false) } });
+});
 
 /** Changes a session as the service stores it, or starts it, and tells the page. */
 const changeSession = (page: Page, id: string, change: Record<string, unknown>) => page.evaluate(([id, change]) =>
@@ -1659,11 +1666,7 @@ test("Change manager moves a session, then a whole team, with the keyboard on th
 		asked.push(route.request().postDataJSON());
 		return route.fulfill({ json: { allowed: true } });
 	});
-	await page.route("http://127.0.0.1:8080/api/v1/sessions/*/manager", async (route) => {
-		const { managerSessionId } = route.request().postDataJSON() as { managerSessionId: string | null };
-		const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
-		await route.fulfill({ json: { managerSessionId, previousManagerSessionId: await giveManager(page, id, managerSessionId, false) } });
-	});
+	await storeManagers(page);
 	const { tree, card, panel, picture, titles, overlaps } = await openTeams(page, testInfo);
 	const menu = page.getByRole("menu", { name: "Fleet options" });
 	const picker = page.getByRole("dialog", { name: "Change manager" });
@@ -1738,4 +1741,63 @@ test("Change manager moves a session, then a whole team, with the keyboard on th
 	await picture("change-manager-team-moved-1280");
 	await width(700);
 	await picture("change-manager-team-moved-700");
+});
+
+test("Change manager works from Team list, tells two managers with one name apart, and moves no card in My layout @T0", async ({ page }, testInfo) => {
+	await page.route("http://127.0.0.1:8080/api/v1/access/check", (route) => route.fulfill({ json: { allowed: true } }));
+	await storeManagers(page);
+	const { tree, card, panel, picture } = await openTeams(page, testInfo, { accounts: "Search team" });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	const picker = page.getByRole("dialog", { name: "Change manager" });
+	const open = async (on: Locator) => {
+		await on.click({ button: "right" });
+		await menu.getByRole("menuitem", { name: "Change manager" }).click();
+		await expect(picker.getByRole("combobox", { name: "Search fleet" })).toBeFocused();
+	};
+	const groupAs = async (from: Locator, name: string) => {
+		await from.click({ button: "right", position: { x: 4, y: 4 } });
+		await menu.getByRole("menuitem", { name: /^Group sessions/ }).click();
+		await page.getByRole("menuitemradio", { name }).click();
+		await expect(menu).toHaveCount(0);
+	};
+	await expect(card("Confirm tax rounding")).toBeVisible();
+
+	// Two managers have one name, so the list adds their IDs, and the choice goes to the right one.
+	await open(card("Confirm tax rounding"));
+	await expect(picker.getByRole("option", { name: /^Search team/ })).toHaveText([/Manager · Working · search$/, /Manager · Working · accounts$/]);
+	await picture("change-manager-same-name-1280");
+	await page.keyboard.press("Escape");
+
+	// From Team list, which stays open.
+	await groupAs(tree, "Team list");
+	const row = (title: string) => page.locator("button[aria-pressed]").filter({ hasText: new RegExp(`^${title}`) });
+	await open(row("Confirm tax rounding"));
+	await picture("change-manager-in-team-list-1280");
+	await picker.getByRole("option", { name: /^Search team.*accounts$/ }).click();
+	await expect(page.getByText("Moved to Search team")).toBeVisible();
+	await expect(row("Confirm tax rounding")).toBeFocused();
+	await expect(row("Confirm tax rounding")).toHaveAttribute("aria-pressed", "true");
+	await expect(panel.getByText(/^Reports to Search team/)).toBeVisible();
+	const rows = await page.locator("button[aria-pressed]").evaluateAll((items) => items.map((item) => item.textContent ?? ""));
+	const at = (title: string) => rows.findIndex((text) => text.startsWith(title));
+	expect(at("Confirm tax rounding")).toBe(at("Merge duplicate accounts") + 1);
+	await picture("change-manager-in-team-list-moved-1280");
+	await page.getByRole("button", { name: "Undo" }).click();
+	await expect(panel.getByText("Reports to Checkout release", { exact: true })).toBeVisible();
+
+	// In My layout the person has placed the cards: only the line goes to the new manager.
+	await groupAs(page.getByRole("region", { name: "Session fleet" }), "By manager");
+	await page.keyboard.press("Escape");
+	await expect(card("Check payment retries")).toBeVisible();
+	await card("Check payment retries").focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	const places = () => tree.getByRole("treeitem").evaluateAll((items) =>
+		Object.fromEntries(items.map((item) => [item.getAttribute("aria-label")?.split(",")[0], `${(item as HTMLElement).style.left} ${(item as HTMLElement).style.top}`])));
+	const placed = await places();
+	await open(card("Confirm tax rounding"));
+	await picker.getByRole("option", { name: /^Mobile team/ }).click();
+	await expect(page.getByText("Moved to Mobile team")).toBeVisible();
+	await expect(panel.getByText("Reports to Mobile team", { exact: true })).toBeVisible();
+	expect(await places()).toEqual(placed);
+	await picture("change-manager-my-layout-1280");
 });

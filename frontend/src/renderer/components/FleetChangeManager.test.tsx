@@ -106,7 +106,10 @@ beforeEach(() => {
 	});
 });
 
-afterEach(() => setApiBaseUrl(null));
+afterEach(() => {
+	setApiBaseUrl(null);
+	vi.restoreAllMocks();
+});
 
 describe("Change manager", () => {
 	describe("is offered", () => {
@@ -297,7 +300,6 @@ describe("Change manager", () => {
 			expect(lines()).toHaveLength(8);
 			expect(lines()).not.toEqual(linesBefore);
 			expect(lines().filter((line) => linesBefore.includes(line)).length).toBeGreaterThanOrEqual(5);
-			vi.restoreAllMocks();
 		});
 
 		it("of who started it sends no manager, and names an orchestrator as details do", async () => {
