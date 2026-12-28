@@ -55,4 +55,12 @@ describe("worker owners", () => {
 		const session = hosted("task", { parentSessionId: "older" });
 		expect(workerOwner(workerOwnerIndex(orchestrators, () => "v2"), reportReceivers([session], orchestrators), session, "host-a")).toEqual(QA);
 	});
+
+	it("names nobody for an open worker whose orchestrator exited, and still who had a closed one", () => {
+		const orchestrators = [orchestrator({ activity: "exited" })];
+		const sessions = [hosted("open", { parentSessionId: "orc-1" }), hosted("closed", { parentSessionId: "orc-1", isTerminated: true })];
+		const receivers = reportReceivers(sessions, orchestrators);
+		const index = workerOwnerIndex(orchestrators, () => "v2");
+		expect(sessions.map((session) => workerOwner(index, receivers, session, session.hostId)?.name)).toEqual([undefined, "QA"]);
+	});
 });

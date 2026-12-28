@@ -245,6 +245,14 @@ describe("fleetReportReceivers", () => {
 
 	it("counts a manager that is not listed as closed", () => {
 		expect(receivers(current, worker("Task", "closed one"))).toEqual({ Task: "current" });
-		expect(receivers(worker("Task", "closed one"))).toEqual({});
+		expect(receivers(worker("Task", "closed one"))).toEqual({ Task: null });
+	});
+
+	it("says nobody while the reports wait for an orchestrator", () => {
+		const exited = { ...current, activity: "exited" };
+		expect(receivers(
+			exited, worker("Release", "current"), worker("Tax", "Release"),
+			worker("Far", "far", { parentHostId: "mac" }), worker("Own"),
+		)).toEqual({ Release: null, Tax: "Release", Far: null });
 	});
 });

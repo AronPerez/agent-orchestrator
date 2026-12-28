@@ -5,23 +5,23 @@ import { sessionHostId, type HostedOrchestrator, type HostedSession } from "../h
 import { useOrchestratorModes } from "../orchestratorMode";
 import { useAppSelector } from "../store";
 import { ORCHESTRATOR_V2_EXPERIMENT } from "./useOrchestratorPresentation";
-import { orchestratorSession, reportReceivers, workerOwner, workerOwnerIndex, type WorkerOwner } from "./workerOwner";
+import { orchestratorSession, reportReceivers, workerOwner, workerOwnerIndex, type ReportReceivers, type WorkerOwner } from "./workerOwner";
 
 const NO_OWNERS: ReadonlyMap<string, WorkerOwner> = new Map();
-const NO_RECEIVERS: ReadonlyMap<string, string> = new Map();
+const NO_RECEIVERS: ReportReceivers = new Map();
 
 type Rows = { allSessions: readonly HostedSession[]; allOrchestrators: readonly HostedOrchestrator[] };
-let latest: { rows: Rows; receivers: ReadonlyMap<string, string> } | undefined;
+let latest: { rows: Rows; receivers: ReportReceivers } | undefined;
 
 /** Worked out once for each read, however many screens and rows ask. */
-function selectReceivers({ allSessions, allOrchestrators }: Rows): ReadonlyMap<string, string> {
+function selectReceivers({ allSessions, allOrchestrators }: Rows): ReportReceivers {
 	if (latest?.rows.allSessions !== allSessions || latest.rows.allOrchestrators !== allOrchestrators) {
 		latest = { rows: { allSessions, allOrchestrators }, receivers: reportReceivers(allSessions, allOrchestrators) };
 	}
 	return latest.receivers;
 }
 
-const sameReceivers = (a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean =>
+const sameReceivers = (a: ReportReceivers, b: ReportReceivers): boolean =>
 	a === b || (a.size === b.size && [...a].every(([key, receiver]) => b.get(key) === receiver));
 
 /** Every V2 orchestrator's session by machine; empty with the Orchestrator V2 experiment off. */

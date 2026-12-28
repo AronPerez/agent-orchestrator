@@ -9,6 +9,9 @@ import { orchestratorPresentation } from "./identity";
 
 export type WorkerOwner = { sessionId: string; name: string; look: string };
 
+/** The session that gets each open worker's reports now, by the worker's host and session id. Null while they wait. */
+export type ReportReceivers = ReadonlyMap<string, string | null>;
+
 /** Each V2 orchestrator's session on each machine, by host and session id. */
 export function workerOwnerIndex(orchestrators: readonly HostedOrchestrator[], modeOf: (hostId: string) => OrchestratorMode): ReadonlyMap<string, WorkerOwner> {
 	const index = new Map<string, WorkerOwner>();
@@ -19,8 +22,7 @@ export function workerOwnerIndex(orchestrators: readonly HostedOrchestrator[], m
 	return index;
 }
 
-/** The session that gets each open worker's reports now, by the worker's host and session id. */
-export function reportReceivers(sessions: readonly HostedSession[], orchestrators: readonly HostedOrchestrator[]): Map<string, string> {
+export function reportReceivers(sessions: readonly HostedSession[], orchestrators: readonly HostedOrchestrator[]): ReportReceivers {
 	const rows = mobileFleetSessions(sessions.filter((session) => !isArchived(session)), allLiveOrchestrators(orchestrators));
 	return new Map([...mobileFleetScopes(rows).values()].flatMap((project) =>
 		[...fleetReportReceivers(project)].map(([id, receiver]) => [hostedRowKey(project[0]!.hostId, id), receiver] as const)));
@@ -28,17 +30,18 @@ export function reportReceivers(sessions: readonly HostedSession[], orchestrator
 
 /**
  * The orchestrator that gets this worker's reports, on its own machine. None
- * for one the user started, that reports to another worker, or on a V1 machine.
+ * for one the user started, whose reports wait or go to another worker, or on a V1 machine.
  */
 export function workerOwner(
 	index: ReadonlyMap<string, WorkerOwner>,
-	receivers: ReadonlyMap<string, string>,
+	receivers: ReportReceivers,
 	session: DashboardSession,
 	hostId: string | undefined,
 ): WorkerOwner | undefined {
 	if (!hostId) return undefined;
+	let receiver = receivers.get(hostedRowKey(hostId, session.id));
 	// A closed worker is not among the receivers.
-	const receiver = receivers.get(hostedRowKey(hostId, session.id)) ?? (session.managerSessionId || (session.parentHostId ? undefined : session.parentSessionId));
+	if (receiver === undefined) receiver = session.managerSessionId || (session.parentHostId ? undefined : session.parentSessionId);
 	return receiver ? index.get(hostedRowKey(hostId, receiver)) : undefined;
 }
 

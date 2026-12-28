@@ -83,16 +83,14 @@ export function fleetReportsGoTo<Session extends FleetTreeSession & FleetReportL
 
 /**
  * Who gets the reports of each worker now, by the worker's ID, on the workers' own computer.
+ * Null: nobody, they wait for an orchestrator. A worker nobody started is left out.
  * Takes every open session of one project there: a manager that is not among them counts as closed.
  */
-export function fleetReportReceivers(sessions: readonly FleetReportingSession[]): Map<string, string> {
-	const open = new Set(sessions.map((session) => session.id));
-	const current = currentOrchestrator(sessions);
-	return new Map(followFleetReports(sessions).flatMap(({ id, kind, parentSessionId, reportsToId }) => {
-		if (kind === "orchestrator" || !parentSessionId) return [];
-		const receiver = reportsToId ?? (open.has(parentSessionId) ? parentSessionId : current?.id);
-		return receiver ? [[id, receiver] as const] : [];
-	}));
+export function fleetReportReceivers(sessions: readonly FleetReportingSession[]): Map<string, string | null> {
+	const currentId = currentOrchestrator(sessions)?.id ?? null;
+	return new Map(followFleetReports(sessions)
+		.filter((session) => !isOrchestrator(session) && session.parentSessionId)
+		.map(({ id, reportsToId }) => [id, reportsToId === undefined ? currentId : reportsToId]));
 }
 
 export type FleetManagerChoices<Session> = {
