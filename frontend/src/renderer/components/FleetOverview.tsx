@@ -23,7 +23,7 @@ import {
 	type FleetSessionNode,
 	type FleetState,
 } from "@aoagents/product-ui";
-import { useCallback, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
+import { useCallback, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -510,6 +510,9 @@ function cardInNextRow(cards: ReadonlyMap<string, HTMLElement>, key: string, dir
 		.sort((a, b) => a.down - b.down || a.across - b.across)[0]?.key;
 }
 
+/** How far the second click of a double-click may be from the first. Past it, the pointer dragged something. */
+const DOUBLE_CLICK_REACH = 8;
+
 type MachineLine = { machineId: string; text: string };
 
 /** By status: the same matches as the map, as cards under their state with who each reports to. */
@@ -535,8 +538,25 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 		reached.current = false;
 	}, [viewKey]);
 	const tabStopKey = results.some((result) => result.key === focusedKey) ? focusedKey : results[0]?.key;
-	const focusCard = (key?: string) => {
-		if (key) entryRefs.current.get(key)?.focus();
+	const windowRef = useRef<HTMLDivElement>(null);
+	/** The card just picked or put back, where it stood before the details took or gave back their room. */
+	const held = useRef<{ card: HTMLElement; top: number; width: number }>(undefined);
+	const holdHeight = (card?: HTMLElement) => {
+		if (card && windowRef.current) held.current = { card, top: card.getBoundingClientRect().top, width: windowRef.current.clientWidth };
+	};
+	useLayoutEffect(() => {
+		const from = held.current;
+		held.current = undefined;
+		const list = windowRef.current;
+		// Without a new width there are no new columns, and nothing has moved.
+		if (!from || !list || list.clientWidth === from.width) return;
+		list.scrollTop += from.card.getBoundingClientRect().top - from.top;
+		from.card.scrollIntoView({ block: "nearest" });
+	}, [selectedKey]);
+	const focusCard = (key?: string, closing = false) => {
+		const card = key ? entryRefs.current.get(key) : undefined;
+		card?.focus();
+		if (closing) holdHeight(card);
 	};
 	const focusTabStop = (kept: readonly string[] = []) => {
 		const key = reached.current ? undefined : kept.find((candidate) => entryRefs.current.has(candidate));
@@ -569,7 +589,7 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 		if (handled) event.preventDefault();
 	};
 	return (
-		<div className="@container min-h-0 flex-1 overflow-y-auto p-3">
+		<div className="@container min-h-0 flex-1 overflow-y-auto p-3" ref={windowRef}>
 			{fleetStateOrder.map((state) => {
 				const entries = results.filter((result) => result.state === state);
 				if (!entries.length) return null;
@@ -590,8 +610,10 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, onPick,
 											"flex h-full w-full min-w-0 items-start gap-2.5 rounded-lg border border-border bg-surface px-3 py-2.5 text-control hover:bg-interactive-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
 											result.key === selectedKey && "border-logo-accent-text bg-logo-accent-text/10 hover:bg-logo-accent-text/10",
 										)}
-										onClick={() => onPick(result.key)}
-										onDoubleClick={() => onOpen(result.key)}
+										onClick={(event) => {
+											holdHeight(event.currentTarget);
+											onPick(result.key);
+										}}
 										onFocus={() => {
 											setFocusedKey(result.key);
 											reached.current = true;
@@ -1534,7 +1556,26 @@ export function FleetOverview({
 		const row = unfoldedByKey.get(key);
 		if (row) openSession(row.node);
 	};
-	const pick = (key: string) => setSelectedKey((current) => current === key ? undefined : key);
+	const firstClick = useRef<{ x: number; y: number; pickedKey?: string }>(undefined);
+	const pick = (key: string) => {
+		if (firstClick.current) firstClick.current.pickedKey = key;
+		setSelectedKey((current) => current === key ? undefined : key);
+	};
+	/** The session a double-click opens: the one its first click picked. That click may have moved another card, or the details, under the second. */
+	const doubleClickedKey = ({ detail, clientX, clientY }: ReactMouseEvent) => {
+		const first = firstClick.current;
+		return first && detail > 1 && Math.hypot(clientX - first.x, clientY - first.y) <= DOUBLE_CLICK_REACH ? first.pickedKey : undefined;
+	};
+	const takeClick = (event: ReactMouseEvent) => {
+		if (doubleClickedKey(event)) {
+			event.preventDefault();
+			event.stopPropagation();
+		} else firstClick.current = event.detail === 1 ? { x: event.clientX, y: event.clientY } : undefined;
+	};
+	const openDoubleClicked = (event: ReactMouseEvent) => {
+		const key = doubleClickedKey(event);
+		if (key) openResult(key);
+	};
 	const dismissDetails = () => {
 		if (!selectedKey) return;
 		setSelectedKey(undefined);
@@ -1611,7 +1652,7 @@ export function FleetOverview({
 	);
 
 	return (
-		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col" onKeyDown={stepBack}>
+		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col" onClickCapture={takeClick} onDoubleClick={openDoubleClicked} onKeyDown={stepBack}>
 			{missingReturnText ? <p className="px-4 py-2 text-xs text-muted-foreground" role="status">{missingReturnText}</p> : null}
 			{searchOpen || stateFilter || teamKey ? (
 				<div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">

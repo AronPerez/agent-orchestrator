@@ -690,7 +690,7 @@ export function FleetCanvas({
 		const selected = card.session && box.key === selectedKey;
 		const separator = <span aria-hidden="true">{CAPTION_SEPARATOR}</span>;
 		return (
-			<Pressable asChild key={box.key} onClick={() => activate(box)} onDoubleClick={card.session ? () => onOpen(box.key) : undefined}>
+			<Pressable asChild key={box.key} onClick={() => activate(box)}>
 				<div
 					{...itemProps(box)}
 					onPointerDown={movable && card.session ? (event) => startDrag(event, box) : undefined}
@@ -728,7 +728,6 @@ export function FleetCanvas({
 								event.stopPropagation();
 								toggle(box);
 							}}
-							onDoubleClick={(event) => event.stopPropagation()}
 							size="icon-xs"
 							tabIndex={tabStopKey === box.key ? 0 : -1}
 							variant="quiet"
