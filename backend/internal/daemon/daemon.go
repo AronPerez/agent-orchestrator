@@ -2577,7 +2577,7 @@ func (d reportSemanticDelivery) Submit(ctx context.Context, id domain.SessionID,
 	if errors.Is(err, sessionmanager.ErrSemanticAcceptanceUnsupported) {
 		return "", errors.Errorf("%w: %w", reportsvc.ErrReportDeliveryModeUnsupported, err)
 	}
-	if err != nil && d.chatLacks(ctx, id, idempotencyKey) {
+	if err != nil && d.nothingHandedOver(ctx, id, idempotencyKey, err) {
 		return "", errors.Errorf("%w: %w", reportsvc.ErrNotHandedOver, err)
 	}
 	return turnID, err

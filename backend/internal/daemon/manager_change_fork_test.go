@@ -11,6 +11,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
+	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
@@ -128,21 +129,32 @@ var _ interface {
 	TurnForClientMessage(context.Context, domain.SessionID, string) (string, bool, error)
 } = (*chatsvc.Service)(nil)
 
-// Only a chat that has no message for a failed delivery proves that nothing arrived.
+// A chat without the message, or a terminal refusal made before typing, proves
+// that nothing arrived. An ended terminal session does not: that error can also
+// follow the typing.
 func TestAFailedReportDeliverySaysWhetherAnythingWasHandedOver(t *testing.T) {
+	refused := errors.New("refused")
 	for name, tc := range map[string]struct {
-		mode  domain.SessionMode
-		turns chatTurns
-		want  bool
+		mode    domain.SessionMode
+		turns   chatTurns
+		sendErr error
+		want    bool
 	}{
-		"chat without the message": {mode: domain.SessionModeChat, want: true},
-		"chat with the message":    {mode: domain.SessionModeChat, turns: chatTurns{recorded: true}},
-		"chat that cannot be read": {mode: domain.SessionModeChat, turns: chatTurns{err: errors.New("busy")}},
-		"terminal":                 {mode: domain.SessionModeTUI},
+		"chat without the message":                    {mode: domain.SessionModeChat, sendErr: refused, want: true},
+		"chat with the message":                       {mode: domain.SessionModeChat, sendErr: refused, turns: chatTurns{recorded: true}},
+		"chat that cannot be read":                    {mode: domain.SessionModeChat, sendErr: refused, turns: chatTurns{err: errors.New("busy")}},
+		"chat with the message, in another operation": {mode: domain.SessionModeChat, sendErr: sessionmanager.ErrOperationInProgress, turns: chatTurns{recorded: true}},
+		"terminal, unknown failure":                   {mode: domain.SessionModeTUI, sendErr: refused},
+		"terminal waiting for a decision":             {mode: domain.SessionModeTUI, sendErr: errors.Errorf("send: %w", sessionmanager.ErrAwaitingDecision), want: true},
+		"terminal still starting":                     {mode: domain.SessionModeTUI, sendErr: errors.Errorf("send: %w", sessionmanager.ErrStartupPending), want: true},
+		"terminal in another operation":               {mode: domain.SessionModeTUI, sendErr: errors.Errorf("send: %w", sessionmanager.ErrOperationInProgress), want: true},
+		"terminal that ended":                         {mode: domain.SessionModeTUI, sendErr: errors.Errorf("send: %w", sessionmanager.ErrTerminated)},
+		"terminal, unconfirmed after typing": {mode: domain.SessionModeTUI, sendErr: errors.Errorf(
+			"send: %w: confirmation: %w", sessionmanager.ErrDeliveryUnconfirmed, sessionmanager.ErrAwaitingDecision)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			delivery := reportSemanticDelivery{
-				sessions:  &reportDeliverySession{sendErr: errors.New("refused")},
+				sessions:  &reportDeliverySession{sendErr: tc.sendErr},
 				store:     reportDeliveryStore{rec: domain.SessionRecord{ID: "ao-1", Mode: tc.mode}},
 				delivered: tc.turns,
 			}
