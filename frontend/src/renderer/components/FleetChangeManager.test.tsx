@@ -347,6 +347,29 @@ describe("Change manager", () => {
 			expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
 		});
 
+		it("cannot be followed by another one for that session until the answer is known", async () => {
+			let answer!: () => void;
+			api.PUT.mockImplementationOnce(() => new Promise((_, reject) => { answer = () => reject(new TypeError("Failed to fetch")); }));
+			api.GET.mockImplementation(async () => ({ data: { session: { id: "audit", managerSessionId: "release" } }, response: { status: 200 } }));
+			await show();
+			await userEvent.click(card("Audit the footer"));
+			const button = () => within(panel()).getByRole("button", { name: "Change manager" });
+			await userEvent.click(button());
+			await userEvent.click(choice("Checkout release"));
+			await waitFor(() => expect(button()).toHaveAttribute("aria-disabled", "true"));
+			await waitFor(() => expect(button()).toHaveFocus());
+			await userEvent.keyboard("{Enter}");
+			expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+			expect(within(await menuOf("Audit the footer")).getByRole("menuitem", { name: "Change manager" })).toHaveAttribute("aria-disabled", "true");
+			await userEvent.keyboard("{Escape}");
+			expect(within(await menuOf("Search team")).getByRole("menuitem", { name: "Change manager" })).not.toHaveAttribute("aria-disabled");
+			await userEvent.keyboard("{Escape}");
+			give("here", "audit", "release");
+			await act(async () => answer());
+			expect(await screen.findByText("Moved to Checkout release")).toBeInTheDocument();
+			await waitFor(() => expect(button()).not.toHaveAttribute("aria-disabled", "true"));
+		});
+
 		it("that is refused leaves every card in place and says so as an alert", async () => {
 			api.PUT.mockResolvedValue({ error: { code: "MANAGER_LOOP", message: "Internal words" }, response: { status: 409 } });
 			await show();

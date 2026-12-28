@@ -46,7 +46,7 @@ import { isFleetStackKey, type FleetCanvasDirection, type FleetHeldStacks } from
 import { moveCard, readPositions, writePositions, type Point, type Positions } from "../lib/fleet-positions";
 import { scopeFleetTree } from "../lib/fleet-scope";
 import { fleetTeams } from "../lib/fleet-team-list";
-import { LOCAL_HOST } from "../lib/hosts";
+import { LOCAL_HOST, sessionUiKey } from "../lib/hosts";
 import { getSessionStatusView, sessionNeedsInput } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
 import { CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
@@ -1616,7 +1616,8 @@ export function FleetOverview({
 	const pickerRow = changeableRow(picking?.key);
 	// Its session closed or left meanwhile.
 	if (picking && !pickerRow) setPicking(undefined);
-	const managerChange = useManagerChange((state) => state.change);
+	const { change: managerChange, changing } = useManagerChange();
+	const isChanging = (row: SessionRow) => changing.has(sessionUiKey(row.node.session.id, row.node.session.hostId));
 	const followedChange = useRef(managerChange);
 	useLayoutEffect(() => {
 		if (!managerChange || followedChange.current === managerChange) return;
@@ -1896,7 +1897,7 @@ export function FleetOverview({
 						{menuRow ? (
 							<>
 								<ContextMenuLabel>{menuRow.node.session.title}</ContextMenuLabel>
-								<ContextMenuItem onSelect={() => { pickerRequested.current = menuRow.key; }}>{t("fleet.changeManager")}</ContextMenuItem>
+								<ContextMenuItem disabled={isChanging(menuRow)} onSelect={() => { pickerRequested.current = menuRow.key; }}>{t("fleet.changeManager")}</ContextMenuItem>
 								<ContextMenuSeparator />
 							</>
 						) : null}
@@ -1964,6 +1965,7 @@ export function FleetOverview({
 							onClose={detailsStay ? undefined : dismissDetails}
 							context={detailsContext(selectedSession)}
 							onFocusTeam={focusTeam}
+							changingManager={isChanging(selectedSession)}
 							onChangeManager={changeableRow(selectedSession.key) && ((button) => setPicking({ key: selectedSession.key, button }))}
 							onOpen={() => openSession(selectedSession.node)}
 							reportsTo={reportsToName(selectedSession.node)}

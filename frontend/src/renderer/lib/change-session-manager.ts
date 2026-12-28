@@ -8,7 +8,6 @@ import {
 import { appI18n } from "../i18n";
 import { useUiStore } from "../stores/ui-store";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
-import { apiErrorCode } from "./api-client";
 import { clientForSessionHost } from "./host-clients";
 import { sessionUiKey } from "./hosts";
 import { queryClient } from "./query-client";
@@ -21,18 +20,25 @@ type StoredManager = string | null;
 
 export type ManagerChange = { sessionId: string; hostId?: string; managerSessionId?: string };
 
-/** The last change this window made, Undo included, for a view that follows the session. */
-export const useManagerChange = create<{ change?: ManagerChange }>(() => ({}));
+export const useManagerChange = create<{
+	/** The last change this window made, Undo included, for a view that follows the session. */
+	change?: ManagerChange;
+	/** Sessions, by sessionUiKey, whose change is not settled. No other one is offered meanwhile. */
+	changing: ReadonlySet<string>;
+}>(() => ({ changing: new Set() }));
 
-/** Undefined: it did not change, as far as anyone can say. */
+/**
+ * Undefined: it did not change, as far as anyone can say. Only a 4xx is a refusal. After anything
+ * else the change may be stored, so the session itself is read: a list read can have begun before it.
+ */
 async function send(session: ManagedSession, managerSessionId: StoredManager): Promise<{ stored: StoredManager; previous: StoredManager } | undefined> {
 	const params = { path: { sessionId: session.id } };
 	try {
-		const { data, error } = await clientForSessionHost(session.hostId).PUT("/api/v1/sessions/{sessionId}/manager", { params, body: { managerSessionId } });
-		if (data) return { stored: data.managerSessionId, previous: data.previousManagerSessionId };
-		if (apiErrorCode(error)) return undefined;
+		const { data, response } = await clientForSessionHost(session.hostId).PUT("/api/v1/sessions/{sessionId}/manager", { params, body: { managerSessionId } });
+		if (data?.managerSessionId !== undefined) return { stored: data.managerSessionId, previous: data.previousManagerSessionId };
+		if (response.status >= 400 && response.status < 500) return undefined;
 	} catch {
-		// No answer came. The change may still have arrived.
+		// No answer, or one that cannot be read.
 	}
 	try {
 		const { data } = await clientForSessionHost(session.hostId).GET("/api/v1/sessions/{sessionId}", { params });
@@ -82,8 +88,12 @@ const pending = new Map<string, Promise<void>>();
 export function changeSessionManager(session: ManagedSession, { managerSessionId, name }: { managerSessionId: StoredManager; name?: string }): Promise<void> {
 	const key = sessionUiKey(session.id, session.hostId);
 	const change = (pending.get(key) ?? Promise.resolve()).then(() => makeChange(session, managerSessionId, name));
+	const settle = () => useManagerChange.setState({ changing: new Set(pending.keys()) });
 	pending.set(key, change);
+	settle();
 	return change.finally(() => {
-		if (pending.get(key) === change) pending.delete(key);
+		if (pending.get(key) !== change) return;
+		pending.delete(key);
+		settle();
 	});
 }

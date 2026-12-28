@@ -54,6 +54,7 @@ export function FleetSessionDetails({
 	onOpen,
 	onFocusTeam,
 	onChangeManager,
+	changingManager,
 	onClose,
 	titleRef,
 	className,
@@ -71,6 +72,8 @@ export function FleetSessionDetails({
 	onFocusTeam?: () => void;
 	/** Absent where its manager cannot be changed. Takes the button, for the keyboard to return to. */
 	onChangeManager?: (button: HTMLElement) => void;
+	/** A change is not settled yet. The button keeps the keyboard. */
+	changingManager?: boolean;
 	/** Absent while the details cannot be closed. */
 	onClose?: () => void;
 	titleRef?: Ref<HTMLHeadingElement>;
@@ -135,7 +138,7 @@ export function FleetSessionDetails({
 						</Button>
 					) : null}
 					{onChangeManager ? (
-						<Button className="w-full @sm/details:w-auto" variant="secondary" size="sm" onClick={(event) => onChangeManager(event.currentTarget)}>
+						<Button className="w-full @sm/details:w-auto" disabled={changingManager} focusableWhenDisabled variant="secondary" size="sm" onClick={(event) => onChangeManager(event.currentTarget)}>
 							{t("fleet.changeManager")}
 						</Button>
 					) : null}

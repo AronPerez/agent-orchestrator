@@ -24,6 +24,7 @@ const toasts = () => useUiStore.getState().globalToasts;
 const undo = () => toasts().at(-1)!.action!.run();
 const listed = (key: readonly unknown[] = workspaceQueryKey) =>
 	queryClient.getQueryData<WorkspaceSummary[]>(key)![0]!.sessions.map(({ id, managerSessionId }) => [id, managerSessionId]);
+const failed = expect.objectContaining({ title: "Could not change the manager. Nothing moved." });
 const toRelease = { managerSessionId: "release", name: "Checkout release" };
 
 describe("changeSessionManager", () => {
@@ -103,13 +104,34 @@ describe("changeSessionManager", () => {
 		expect(listed()[0]).toEqual(["audit", "release"]);
 	});
 
-	describe("when the connection ends before the answer", () => {
+	it("takes any 4xx for a refusal, also without a code, and does not ask again", async () => {
+		api.PUT.mockResolvedValue({ error: "<html>Not found</html>", response: { status: 404 } });
+		await changeSessionManager(session, toRelease);
+		expect(toasts()).toEqual([failed]);
+		expect(api.GET).not.toHaveBeenCalled();
+	});
+
+	describe.each([
+		["no answer comes", () => Promise.reject(new TypeError("Failed to fetch"))],
+		["the service fails", () => Promise.resolve({ error: { code: "INTERNAL_ERROR", message: "Internal words" }, response: { status: 500 } })],
+		["a gateway answers", () => Promise.resolve({ error: "<html>Bad gateway</html>", response: { status: 502 } })],
+		["the answer cannot be read", () => Promise.reject(new SyntaxError("Unexpected token '<'"))],
+		["the answer says nothing", () => Promise.resolve({ data: {}, response: { status: 200 } })],
+	])("when %s", (_, lose) => {
 		const stored = (managerSessionId?: string) => ({ data: { session: { id: "audit", managerSessionId } }, response: { status: 200 } });
 
-		it("looks first, and says it moved when it did, with Undo to the manager it had", async () => {
-			api.PUT.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(answers("search", "release"));
-			api.GET.mockResolvedValue(stored("release"));
-			await changeSessionManager({ ...session, managerSessionId: "search" }, toRelease);
+		it("asks the session, says nothing until it knows, and cannot be used meanwhile", async () => {
+			let answer!: (value: unknown) => void;
+			api.PUT.mockImplementationOnce(lose).mockResolvedValueOnce(answers("search", "release"));
+			api.GET.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+			const change = changeSessionManager({ ...session, managerSessionId: "search" }, toRelease);
+			await vi.waitFor(() => expect(api.GET).toHaveBeenCalledWith("/api/v1/sessions/{sessionId}", { params: { path: { sessionId: "audit" } } }));
+			expect(toasts()).toEqual([]);
+			expect([...useManagerChange.getState().changing]).toEqual(["audit"]);
+			answer(stored("release"));
+			await change;
+			expect([...useManagerChange.getState().changing]).toEqual([]);
+			expect(listed()[0]).toEqual(["audit", "release"]);
 			expect(toasts()).toEqual([expect.objectContaining({ title: "Moved to Checkout release" })]);
 			undo();
 			await vi.waitFor(() => expect(api.PUT).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ body: { managerSessionId: "search" } })));
@@ -117,12 +139,31 @@ describe("changeSessionManager", () => {
 
 		it.each([
 			["it did not move", () => Promise.resolve(stored())],
-			["nobody can say", () => Promise.reject(new TypeError("Failed to fetch"))],
+			["the session cannot be read either", () => Promise.reject(new TypeError("Failed to fetch"))],
 		])("says it could not when %s", async (_, look) => {
-			api.PUT.mockResolvedValue({ error: "<html>Bad gateway</html>", response: { status: 502 } });
+			api.PUT.mockImplementation(lose);
 			api.GET.mockImplementation(look);
 			await changeSessionManager(session, toRelease);
-			expect(toasts()).toEqual([expect.objectContaining({ title: "Could not change the manager. Nothing moved." })]);
+			expect(toasts()).toEqual([failed]);
+			expect([...useManagerChange.getState().changing]).toEqual([]);
+		});
+
+		it("does the same for Undo", async () => {
+			api.PUT.mockResolvedValueOnce(answers("release", null)).mockImplementationOnce(lose);
+			api.GET.mockResolvedValue(stored());
+			await changeSessionManager(session, toRelease);
+			undo();
+			await vi.waitFor(() => expect(listed()[0]).toEqual(["audit", undefined]));
+			expect(toasts().map(({ title }) => title)).not.toContain("Could not change the manager. Nothing moved.");
+		});
+
+		it("says so when Undo did not arrive", async () => {
+			api.PUT.mockResolvedValueOnce(answers("release", null)).mockImplementationOnce(lose);
+			api.GET.mockResolvedValue(stored("release"));
+			await changeSessionManager(session, toRelease);
+			undo();
+			await vi.waitFor(() => expect(toasts().at(-1)).toEqual(failed));
+			expect(listed()[0]).toEqual(["audit", "release"]);
 		});
 	});
 
