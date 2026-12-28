@@ -444,13 +444,29 @@ describe("cloud review cleanup", () => {
 		expect(held()?.agentViewsWaiting).toBeUndefined();
 	});
 
+	it.each([
+		["canvas", "canvasUnseen"],
+		["computerUse", "computerUseUnseen"],
+	] as const)("keeps %s marked on its own tab when the panel opens on something newer", (view, unseen) => {
+		useUiStore.setState({ inspectorSessions: {} });
+		const store = useUiStore.getState();
+		const held = () => useUiStore.getState().inspectorSessions["sess-held"];
+		store.holdAgentView("sess-held", view);
+		store.holdAgentView("sess-held", "artifacts");
+		store.setInspectorOpen("sess-held", true);
+		expect(held()).toMatchObject({ view: "artifacts", [unseen]: true, openTabs: ["summary", view, "artifacts"] });
+
+		store.openInspectorTab("sess-held", view);
+		expect(held()?.[unseen]).toBe(false);
+	});
+
 	it("falls back through what still waits as an agent takes things back, then to how the panel was", () => {
 		useUiStore.setState({ inspectorSessions: {} });
 		const store = useUiStore.getState();
 		const held = () => useUiStore.getState().inspectorSessions["sess-held"];
 		store.setInspectorView("sess-held", "files");
 		store.holdAgentView("sess-held", "browser");
-		store.holdAgentView("sess-held", "artifacts", ["a1"]);
+		store.holdAgentView("sess-held", "artifacts", { files: ["a1"] });
 		store.holdAgentView("sess-held", "browser");
 		expect(held()).toMatchObject({ view: "browser", agentViewsWaiting: { views: ["artifacts", "browser"], files: ["a1"] } });
 

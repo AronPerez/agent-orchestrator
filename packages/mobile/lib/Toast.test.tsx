@@ -13,7 +13,7 @@ vi.mock("react-native", async () => {
 	const React = await import("react");
 	const host = (name: string) => ({ children, ...props }: { children?: React.ReactNode }) => React.createElement(name, props, children);
 	return {
-		AccessibilityInfo: { announceForAccessibility: fixtures.announce },
+		AccessibilityInfo: { announceForAccessibilityWithOptions: fixtures.announce },
 		Platform: { OS: "ios" },
 		StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 0.33 },
 		Text: host("Text"),
@@ -110,7 +110,7 @@ describe("ToastHost on iOS", () => {
 		expect(hud()).toBeUndefined();
 		act(() => toast.show("Comment added to the review."));
 		expect(hud().props.entering).toEqual({ name: "FadeIn", ms: BANNER_MS });
-		expect(fixtures.announce).toHaveBeenCalledExactlyOnceWith("Comment added to the review.");
+		expect(fixtures.announce).toHaveBeenCalledExactlyOnceWith("Comment added to the review.", { queue: true });
 		act(() => { vi.advanceTimersByTime(2_999); });
 		expect(toast.current).toBeDefined();
 		act(() => { vi.advanceTimersByTime(1); });

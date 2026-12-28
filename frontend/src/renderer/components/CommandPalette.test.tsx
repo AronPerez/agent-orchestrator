@@ -9,6 +9,9 @@ import { useSessionImportStore } from "../stores/session-import-store";
 import { peekSessionSearchReveal, resetSessionSearchReveals } from "../lib/session-search-reveal";
 import { sessionUiKey } from "../lib/hosts";
 import { useSidebarOrderStore } from "../stores/sidebar-order-store";
+import { resetSwarmDaemon, swarmClient, type SwarmDaemon } from "../test/swarm-daemon";
+import type { Swarm } from "./swarm/swarm-record";
+import { resetSwarmList, useSwarmListStore } from "./swarms/swarm-list-store";
 
 const navigateMock = vi.hoisted(() => vi.fn());
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -169,6 +172,7 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 
 vi.mock("../lib/shell-context", () => ({
 	useShell: () => ({ cloneProject: vi.fn(), createProject: vi.fn(), initializeProjectRepository: vi.fn(), daemonStatus: { state: "ready" } }),
+	useShellMaybe: () => undefined,
 }));
 
 vi.mock("../lib/spawn-orchestrator", () => ({ spawnOrchestrator: spawnMock }));
@@ -240,6 +244,7 @@ vi.mock("./CreateProjectFlow", () => ({
 }));
 
 import { CommandPalette } from "./CommandPalette";
+import { QuitConfirmDialog } from "./QuitConfirmDialog";
 import { onDedicatedShortcut } from "../hooks/useAppShortcut";
 import { appShortcutBus } from "../test/app-shortcut-bus";
 
@@ -2321,5 +2326,265 @@ describe("CommandPalette session-text search", () => {
 		act(() => useUiStore.getState().setCommandPaletteOpen(true));
 		fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: "flaky" } });
 		expect(await screen.findByText(/could not finish building/, {}, { timeout: 2_000 })).toBeInTheDocument();
+	});
+});
+
+describe("CommandPalette swarms", () => {
+	const daemon = {} as SwarmDaemon;
+	const swarm = (id: string, goal: string, minutesAgo: number, overrides: Partial<Swarm> = {}): Swarm => {
+		const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+		return { id, projectId: "proj-1", clientMessageId: id, recipientSessionId: "orch", sentToSessionId: "orch", goal, turnId: "t", requestedAt: at, endedAt: at, state: "done", workers: [], ...overrides };
+	};
+	const open = async () => {
+		const palette = renderPalette();
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		return palette;
+	};
+	const titles = () => [...document.querySelectorAll('[data-value^="swarm:"] [data-slot="command-item-title"]')].map((node) => node.textContent);
+
+	beforeEach(() => {
+		resetSwarmDaemon(daemon);
+		resetSwarmList();
+		const others = getMock.getMockImplementation()!;
+		getMock.mockImplementation(async (path: string, options: never) => (path === "/api/v1/swarms" ? swarmClient(daemon).GET(path, options) : others(path, options)));
+	});
+
+	it("offers the five latest swarms before a query", async () => {
+		daemon.swarms = Array.from({ length: 7 }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
+		await open();
+		expect(await screen.findByText("Recent swarms")).toBeInTheDocument();
+		expect(titles()).toEqual(["Goal 0", "Goal 1", "Goal 2", "Goal 3", "Goal 4"]);
+	});
+
+	it("lists the recent swarms first and still opens New task on Enter", async () => {
+		ctx.params = { projectId: "proj-1" };
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		await open();
+		await screen.findByText("Recent swarms");
+
+		expect(document.querySelector("[cmdk-item]")).toHaveAttribute("data-value", "swarm:a");
+		fireEvent.keyDown(paletteInput()!, { key: "Enter" });
+
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ to: "/new" })));
+	});
+
+	it("keeps to a few rows while a query is on its way, and once it is answered", async () => {
+		daemon.swarms = Array.from({ length: 9 }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
+		await open();
+		await screen.findByText("Recent swarms");
+
+		fireEvent.change(paletteInput()!, { target: { value: "goal" } });
+
+		expect(titles()).toHaveLength(5);
+		await waitFor(() => expect(titles()).toHaveLength(6));
+	});
+
+	it.each([
+		[5, false],
+		[6, true],
+	])("offers the Swarms page above Artifacts past five swarms (%i recorded)", async (count, offered) => {
+		daemon.swarms = Array.from({ length: count }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
+		await open();
+		await screen.findByText("Recent swarms");
+		const row = () => screen.queryByText("Search all swarms");
+
+		expect(Boolean(row())).toBe(offered);
+		if (!offered) return;
+		expect(row()!.closest("[cmdk-item]")!.nextElementSibling).toHaveTextContent("Artifacts");
+		fireEvent.click(row()!);
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms" }));
+	});
+
+	it("keeps the Swarms page row for before a query", async () => {
+		daemon.swarms = Array.from({ length: 6 }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
+		await open();
+		await screen.findByText("Search all swarms");
+		fireEvent.change(paletteInput()!, { target: { value: "swarms" } });
+		await waitFor(() => expect(screen.queryByText("Search all swarms")).not.toBeInTheDocument());
+	});
+
+	// Seven that match "goal", in every state a swarm can be in.
+	const seven = () => (["open", "open", "open", "done", "done", "stopped", "failed"] as const)
+		.map((state, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index, { state, ...(state === "open" ? { endedAt: undefined } : {}) }));
+	const type = (value: string) => fireEvent.change(paletteInput()!, { target: { value } });
+	const allRow = () => screen.queryByText("Search all swarms")?.closest("[cmdk-item]");
+
+	it.each([
+		[6, false],
+		[7, true],
+	])("offers the Swarms page after the sixth match for typed words (%i match)", async (count, offered) => {
+		daemon.swarms = [...seven().slice(0, count), swarm("other", "Something else", 1)];
+		await open();
+		await screen.findByText("Recent swarms");
+		type(" goal ");
+		await waitFor(() => expect(titles()).toHaveLength(6));
+
+		expect(Boolean(allRow())).toBe(offered);
+		if (!offered) return;
+		expect(allRow()!.previousElementSibling).toHaveAttribute("data-value", "swarm:s5");
+		expect(allRow()!.nextElementSibling).toBeNull();
+		fireEvent.click(allRow()!);
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms" }));
+		expect(useSwarmListStore.getState()).toMatchObject({ search: "goal", filter: "all" });
+		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
+	});
+
+	it("leaves the row out until the words now typed are answered, then opens the page with those", async () => {
+		daemon.swarms = [...seven(), swarm("last", "Goal of the last one", 1)];
+		await open();
+		type("goal");
+		await waitFor(() => expect(allRow()).toBeInTheDocument());
+
+		// Eight matched the words before; only one matches these.
+		type("goal of");
+		expect(titles().length).toBeGreaterThan(1);
+		expect(allRow()).toBeUndefined();
+		await waitFor(() => expect(titles()).toEqual(["Goal of the last one"]));
+		expect(allRow()).toBeUndefined();
+
+		type("goa");
+		expect(allRow()).toBeUndefined();
+		await waitFor(() => expect(allRow()).toBeInTheDocument());
+		fireEvent.click(allRow()!);
+		expect(useSwarmListStore.getState().search).toBe("goa");
+	});
+
+	it("reaches the row with the arrows and opens the page on Enter", async () => {
+		daemon.swarms = seven();
+		await open();
+		type("goal");
+		await waitFor(() => expect(allRow()).toBeInTheDocument());
+		// Enter's first row is a match, not the way to all of them.
+		expect(allRow()).toHaveAttribute("aria-selected", "false");
+
+		for (let press = 0; press < 12 && allRow()!.getAttribute("aria-selected") !== "true"; press++) fireEvent.keyDown(paletteInput()!, { key: "ArrowDown" });
+		expect(allRow()).toHaveAttribute("aria-selected", "true");
+		fireEvent.keyDown(paletteInput()!, { key: "Enter" });
+
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms" }));
+		expect(useSwarmListStore.getState().search).toBe("goal");
+	});
+
+	it("leaves a highlight placed with the arrows where it is when the row arrives", async () => {
+		daemon.swarms = seven();
+		await open();
+		await screen.findByText("Recent swarms");
+		// Words that several commands match too.
+		type("go");
+		const highlighted = () => document.querySelector("[cmdk-item][aria-selected='true']")?.getAttribute("data-value");
+		const first = highlighted();
+		fireEvent.keyDown(paletteInput()!, { key: "ArrowDown" });
+		const placed = highlighted();
+		expect(placed).not.toBe(first);
+		expect(allRow()).toBeUndefined();
+
+		await waitFor(() => expect(allRow()).toBeInTheDocument());
+
+		expect(highlighted()).toBe(placed);
+	});
+
+	it.each(["gone", "no-count"] as const)("offers nothing for typed words where the service is too old (%s)", async (recordRoute) => {
+		daemon.swarms = seven();
+		daemon.recordRoute = recordRoute;
+		await open();
+		const before = daemon.calls.length;
+		type("goal");
+		await waitFor(() => expect(daemon.calls.length).toBeGreaterThan(before));
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+		expect(titles()).toEqual([]);
+		expect(allRow()).toBeUndefined();
+	});
+
+	it("finds a swarm by a file's name and opens its page", async () => {
+		daemon.swarms = [
+			swarm("a", "Check the holiday pages.", 5),
+			swarm("b", "Audit the sizes.", 50, { workers: [{ sessionId: "w1", name: "Audit", agent: "codex", state: "finished", files: [".ao/artifacts/holiday-audit.csv"] }] }),
+		];
+		await open();
+		fireEvent.change(paletteInput()!, { target: { value: "holiday" } });
+
+		await waitFor(() => expect(titles()).toEqual(["holiday-audit.csv", "Check the holiday pages."]));
+		expect(screen.getByText("Swarms")).toBeInTheDocument();
+		const row = document.querySelector<HTMLElement>('[data-value="swarm:b"]')!;
+		expect(row).toHaveTextContent("app · ");
+		expect(row).toHaveTextContent("Audit the sizes.");
+		expect(row).toHaveTextContent("Finished");
+		fireEvent.click(row);
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: {}, state: expect.anything() }));
+		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
+		expect(useSwarmListStore.getState()).toMatchObject({ openedFrom: "search", openedSearch: "holiday" });
+	});
+
+	it("comes back with the words that found the swarm", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		useSwarmListStore.setState({ paletteQuery: "holiday" });
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveValue("holiday"));
+		await waitFor(() => expect(titles()).toEqual(["Check the holiday pages."]));
+		expect(useSwarmListStore.getState().paletteQuery).toBeUndefined();
+
+		// With words typed, the swarm they found is the one Enter opens.
+		fireEvent.keyDown(paletteInput()!, { key: "Enter" });
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "a" }, search: {}, state: expect.anything() }));
+	});
+
+	it("gives the message box the caret when a reopened Search closes", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		const box = document.body.appendChild(document.createElement("div"));
+		box.setAttribute("aria-label", "Message the agent");
+		box.tabIndex = 0;
+		useSwarmListStore.setState({ paletteQuery: "holiday" });
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+
+		pressEscape();
+
+		await waitFor(() => expect(box).toHaveFocus());
+		box.remove();
+	});
+
+	it("lets a dialog opened over a reopened Search keep focus", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		useSwarmListStore.setState({ paletteQuery: "holiday" });
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		const input = paletteInput()!;
+		// The dialog holds focus too. Were Search to keep taking it back, the two
+		// would never stop; this ends the chase so that the test can report it.
+		let taken = 0;
+		const focus = input.focus.bind(input);
+		vi.spyOn(input, "focus").mockImplementation(() => {
+			if (++taken < 20) focus();
+		});
+
+		render(<QuitConfirmDialog open onResolve={vi.fn()} />);
+
+		await waitFor(() => expect(screen.getByRole("button", { name: "Quit" })).toHaveFocus());
+		expect(taken).toBeLessThan(20);
+		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
+	});
+
+	it("does not give focus back once it is gone", async () => {
+		const outside = document.body.appendChild(document.createElement("button"));
+		outside.focus();
+		const palette = await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		pressEscape();
+		palette.unmount();
+		// Past the dialog's own hand-back, which is at once, so only the palette's later one is watched.
+		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+		outside.blur();
+		await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+		expect(outside).not.toHaveFocus();
+		outside.remove();
+	});
+
+	it.each(["gone", "no-count"] as const)("stays as before where the service is older (%s)", async (recordRoute) => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		daemon.recordRoute = recordRoute;
+		await open();
+		await waitFor(() => expect(daemon.calls.length).toBeGreaterThan(0));
+		await screen.findByText(/Notifications/);
+		expect(screen.queryByText("Recent swarms")).not.toBeInTheDocument();
 	});
 });
