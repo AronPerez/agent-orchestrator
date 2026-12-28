@@ -123,6 +123,30 @@ func TestANoticeNamesAWorkersFileBeforeTheReply(t *testing.T) {
 	}
 }
 
+func TestANoticeNamesTheWorkerThatFailedInPlainWords(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	builder := w.spawn("shop", domain.KindWorker, "Update the notes tests", boss)
+	w.work(builder, boss, "build")
+	w.settle("build", domain.TurnStateFailed)
+	stall := `ACP session/prompt: {"code":-32603,"message":"provider stopped responding: no ACP output for 15m0s; failing the stalled prompt"}`
+	w.reader.workers[builder] = failed("build", stall, builder)
+	w.settle("goal", domain.TurnStateCompleted)
+	stored := "worker " + string(builder) + " failed: " + stall
+	w.reader.goals[boss] = failed("goal", stored, boss, builder)
+	w.sweepToEnd()
+
+	got := w.notices()
+	if want := "Failed\nUpdate the notes tests: stopped responding. Nothing came from it for 15 minutes."; len(got) != 1 || got[0].Body != want {
+		t.Fatalf("notices = %+v, want body %q", got, want)
+	}
+	if kept := w.only().Reason; kept != stored {
+		t.Fatalf("stored reason = %q, want %q", kept, stored)
+	}
+}
+
 func TestANoticeSaysHowTheSwarmEnded(t *testing.T) {
 	long := strings.Repeat("word ", 80)
 	for _, tc := range []struct {
@@ -142,6 +166,26 @@ func TestANoticeSaysHowTheSwarmEnded(t *testing.T) {
 				w.sweep()
 			},
 			state: domain.SwarmFailed, title: "do goal", body: "Failed\nThe connection ended before the checks reported back.",
+		},
+		{
+			name: "failed with an error no plain line covers, after a reply",
+			end: func(w *world, boss domain.SessionID) {
+				w.answer("goal", "I gave this to two workers.")
+				w.settle("goal", domain.TurnStateFailed)
+				w.reader.goals[boss] = failed("goal", `ACP session/prompt: {"code":-32603,"message":"Internal error"}`, boss)
+				w.sweep()
+			},
+			state: domain.SwarmFailed, title: "do goal", body: "Failed",
+		},
+		{
+			name: "failed without a reason, after a reply",
+			end: func(w *world, boss domain.SessionID) {
+				w.answer("goal", "I gave this to two workers.")
+				w.settle("goal", domain.TurnStateFailed)
+				w.reader.goals[boss] = failed("goal", "", boss)
+				w.sweep()
+			},
+			state: domain.SwarmFailed, title: "do goal", body: "Failed\nI gave this to two workers.",
 		},
 		{
 			name: "stopped with nothing to say",

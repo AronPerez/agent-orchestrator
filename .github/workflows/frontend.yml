@@ -20,6 +20,7 @@ on:
       - "backend/internal/domain/reviewerharness.go"
       - "backend/internal/renderpage/**"
       - "backend/internal/service/automation/testdata/**"
+      - "backend/internal/service/swarm/testdata/**"
       - "backend/internal/skillassets/**"
       - "backend/pkg/pagecomments/**"
       - "backend/go.mod"

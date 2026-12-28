@@ -135,6 +135,7 @@ function orchestrator(id: string, over: Partial<OrchestratorLink> = {}): HostedO
 		id,
 		projectId: "project",
 		projectName: "Project",
+		title: "Storefront lead",
 		hostId: "box",
 		hostName: "Build box",
 		status: "working",
@@ -368,7 +369,7 @@ describe("FleetTreeList", () => {
 			act(() => view.update(list(connection)));
 			expect(workerRow(view, "Task")!.props.projectName).toBe(["Worker", ...words].join(" · "));
 			expect(texts(view)).toContain(["Orchestrator", "Working", ...words].join(" · "));
-			expect(view.root.findByProps({ accessibilityLabel: ["Orchestrator", "Orchestrator", "Working", ...words].join(", ") })).toBeTruthy();
+			expect(view.root.findByProps({ accessibilityLabel: ["Storefront lead", "Orchestrator", "Working", ...words].join(", ") })).toBeTruthy();
 		}
 	});
 
@@ -750,7 +751,7 @@ describe("FleetTreeList", () => {
 		const text = (value: string) => (node: ReactTestInstance) =>
 			(node.type as unknown) === "Text" && [node.props.children].flat().join("") === value;
 
-		for (const name of ["Project", "Build box", "Orchestrator"]) {
+		for (const name of ["Project", "Build box", "Storefront lead"]) {
 			const row = view.root.findAll((node) => (node.type as unknown) === "Pressable"
 				&& String(node.props.accessibilityLabel).startsWith(`${name}, `))[0]!;
 			// The row's label ends with the same counts, so nothing the row says is reworded on screen.
@@ -790,13 +791,45 @@ describe("FleetTreeList", () => {
 		act(() => view.update(list("working", "open", "connecting")));
 		expect(empty()).toEqual([["No sessions here", "studio · Connecting…"]]);
 		act(() => view.update(list("working", "open", "open")));
-		expect(empty()).toEqual([["Nothing needs you", "This filter has no current matches."]]);
+		expect(empty()).toEqual([["Nothing needs you", "1 session is working. You can leave Fleet open or check progress."]]);
 
 		act(() => view.update(list("working", "closed", "open")));
 		expect(empty()).toEqual([["No sessions here", "Mac · Offline"]]);
 		act(() => view.root.findByType("EmptyState" as never).props.action.props.onPress());
 		expect(empty()).toEqual([]);
 		expect(shownRows(view)).toEqual(["box/Asks"]);
+	});
+
+	it.each([
+		[0, "0 sessions are working."],
+		[1, "1 session is working."],
+		[5, "5 sessions are working."],
+	])("says how much work goes on when nothing needs you, with %i working", (count, sentence) => {
+		const list = (asks: DashboardSession["status"], mac: MobileFleetHost["connection"]) => fleetList([
+			worker("Asks", { status: asks }),
+			...Array.from({ length: count }, (_, index) => worker(`Busy ${index}`)),
+		], [], "open", [{ hostId: "mac", name: "Mac", connection: mac }]);
+		let view!: ReactTestRenderer;
+		act(() => { view = create(list("needs_input", "open")); });
+		mountedViews.push(view);
+		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
+		const empty = () => view.root.findAllByType("EmptyState" as never).map(({ props }) => [props.title, props.message]);
+
+		act(() => view.update(list("idle", "open")));
+		expect(empty()).toEqual([["Nothing needs you", `${sentence} You can leave Fleet open or check progress.`]]);
+		act(() => view.update(list("idle", "closed")));
+		expect(empty()).toEqual([["No sessions here", "Mac · Offline"]]);
+	});
+
+	it("keeps the plain sentence for another state that has emptied", () => {
+		const list = (status: DashboardSession["status"]) => fleetList([worker("Task", { status })], [], "open");
+		let view!: ReactTestRenderer;
+		act(() => { view = create(list("mergeable")); });
+		mountedViews.push(view);
+		act(() => view.root.findByProps({ testID: "fleet-state-merge" }).props.onPress());
+		act(() => view.update(list("working")));
+		const { title, message } = view.root.findByType("EmptyState" as never).props;
+		expect([title, message]).toEqual(["No sessions here", "This filter has no current matches."]);
 	});
 
 	it("does not say nothing needs you from rows that may be out of date", () => {
@@ -816,7 +849,7 @@ describe("FleetTreeList", () => {
 		act(() => view.update(list("live", true)));
 		expect(empty()).toEqual([["No sessions here", "You're offline"]]);
 		act(() => view.update(list("live")));
-		expect(empty()).toEqual([["Nothing needs you", "This filter has no current matches."]]);
+		expect(empty()).toEqual([["Nothing needs you", "1 session is working. You can leave Fleet open or check progress."]]);
 	});
 
 	it("shows a second live orchestrator of one project, and counts it when it needs you", () => {
@@ -825,7 +858,7 @@ describe("FleetTreeList", () => {
 		]);
 		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
 		expect(view.root.findAllByType("EmptyState" as never)).toHaveLength(0);
-		expect(texts(view)).toContain("Orchestrator");
+		expect(texts(view)).toContain("Storefront lead");
 	});
 
 	it("shows one session's details over the list and returns to the same row and search", () => {
@@ -931,7 +964,7 @@ describe("FleetTreeList", () => {
 			worker("Shared", { cloudShare: { orgId: "org-2", role: "viewer" } }),
 		], [], "open", [], [orchestrator("orch")]);
 		const row = view.root.findAllByType("Pressable" as never)
-			.find((node) => String(node.props.accessibilityLabel).startsWith("Orchestrator, "))!;
+			.find((node) => String(node.props.accessibilityLabel).startsWith("Storefront lead, "))!;
 		act(() => row.props.onPress());
 		expect(fixtures.push).not.toHaveBeenCalled();
 		act(() => view.root.findByType("Button" as never).props.onPress());
@@ -973,7 +1006,7 @@ describe("FleetTreeList", () => {
 		toggleTeam(view, "Lead", "mac");
 		expect(inspected(() => workerRow(view, "Task", "mac")!.props.onInspect()).join("\n")).not.toContain("Goal");
 		const lead = view.root.findAllByType("Pressable" as never)
-			.find((node) => String(node.props.accessibilityLabel).startsWith("Orchestrator, "))!;
+			.find((node) => String(node.props.accessibilityLabel).startsWith("Storefront lead, "))!;
 		expect(inspected(() => lead.props.onPress()).join("\n")).not.toContain("Goal");
 	});
 

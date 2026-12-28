@@ -133,7 +133,7 @@ function SwarmAnswer({ swarm, hostId }: Props) {
 				<AgentAvatar provider={orchestrator?.provider ?? ""} className="size-icon-md shrink-0" decorative />
 				{t("swarm.orchestrator")}
 			</p>
-			<ChatMarkdown text={swarm.result || (swarmReason(swarm, t, markdownAsTyped) ?? "")} />
+			<ChatMarkdown text={swarm.result || swarmReason(swarm, t, markdownAsTyped) || t("chat.subagent.state.failed")} />
 			<SwarmFiles swarm={swarm} hostId={hostId} />
 		</div>
 	);

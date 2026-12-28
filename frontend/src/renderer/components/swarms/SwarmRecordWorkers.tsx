@@ -50,6 +50,7 @@ export function SwarmRecordWorkers({
 						open={usage === index}
 						session={worker.sessionId ? sessions.get(worker.sessionId) : undefined}
 						setUsage={setUsage}
+						swarm={swarm}
 						worker={worker}
 					/>
 				))}
@@ -59,6 +60,7 @@ export function SwarmRecordWorkers({
 }
 
 function WorkerRow({
+	swarm,
 	worker,
 	index,
 	session,
@@ -67,6 +69,7 @@ function WorkerRow({
 	open,
 	setUsage,
 }: {
+	swarm: Swarm;
 	worker: SwarmWorker;
 	index: number;
 	session?: WorkspaceSession;
@@ -80,7 +83,7 @@ function WorkerRow({
 	const tokens = workerTokens(worker);
 	const refused = worker.reasonCode === "never_started";
 	const note = refused
-		? workerReason(worker.reason, t)
+		? workerReason(swarm, { line: worker.reason, state: "notStarted" }, t)
 		: worker.usage?.inexactReasons?.includes("other_work")
 			? t("swarms.includesOtherWork")
 			: worker.reasonCode === "session_deleted"
