@@ -1,10 +1,11 @@
 import { createContext, useContext, useLayoutEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { LayoutGrid, LoaderCircle, Monitor, MoreVertical, Plus, RotateCw, Settings2, Trash2, WifiOff } from "@/components/app-icons";
+import { FolderPlus, LayoutGrid, LoaderCircle, Monitor, MoreVertical, Plus, RotateCw, Settings2, Trash2, WifiOff } from "@/components/app-icons";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import type { WorkspaceSummary } from "../types/workspace";
 import { useUiStore } from "../stores/ui-store";
 import { MenuEntries, type MenuEntry } from "./menu-model";
+import { keepFocusWhileNamingFolder } from "./SidebarProjectFolders";
 import { Button } from "./ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
@@ -132,14 +133,15 @@ export function quietHiddenWorkspaces(workspaces: readonly WorkspaceSummary[], h
 	return [...workspaces.filter((workspace) => !workspace.hostId), ...hosts.filter((host) => eligible.has(host.hostId)).flatMap((host) => workspaces.filter((workspace) => workspace.hostId === host.hostId))];
 }
 
-export function QuietStandaloneActions({ name, onBoard, onNew, onOpenChange }: { name: string; onBoard: () => void; onNew: () => void; onOpenChange: (open: boolean) => void }) {
+export function QuietStandaloneActions({ name, onBoard, onNew, onNewFolder, onOpenChange }: { name: string; onBoard: () => void; onNew: () => void; onNewFolder?: () => void; onOpenChange: (open: boolean) => void }) {
 	const { t } = useTranslation();
 	return <div className="flex items-center justify-end gap-0.5">
 		<Tooltip><TooltipTrigger asChild><Button size="icon-xs" variant="quiet" data-telemetry-id="sidebar.archived_sessions" data-project-hover-action="" aria-label={t("shell.archivedSessions")} onClick={onBoard}><LayoutGrid aria-hidden="true" className="size-icon-sm" /></Button></TooltipTrigger><TooltipContent>{t("shell.archivedSessions")}</TooltipContent></Tooltip>
 		<DropdownMenu onOpenChange={onOpenChange}>
 			<DropdownMenuTrigger asChild><Button size="icon-xs" variant="quiet" data-project-hover-action="" aria-label={t("shell.projectActions", { name: `${name} · ${t("remote.thisComputer")}` })}><MoreVertical aria-hidden="true" className="size-icon-sm" /></Button></DropdownMenuTrigger>
-			<DropdownMenuContent side="right" align="start">
+			<DropdownMenuContent side="right" align="start" onCloseAutoFocus={keepFocusWhileNamingFolder}>
 				<DropdownMenuItem data-telemetry-id="sidebar.project_new_session" data-ao-target="new-session" onSelect={onNew}><Plus aria-hidden="true" className="size-icon-sm" />{t("shell.openNewAgent")}</DropdownMenuItem>
+				{onNewFolder ? <DropdownMenuItem onSelect={onNewFolder}><FolderPlus aria-hidden="true" className="size-icon-sm" />{t("shell.newFolder")}</DropdownMenuItem> : null}
 				<DropdownMenuItem onSelect={onBoard}><LayoutGrid aria-hidden="true" className="size-icon-sm" />{t("shell.archivedSessions")}</DropdownMenuItem>
 			</DropdownMenuContent>
 		</DropdownMenu>

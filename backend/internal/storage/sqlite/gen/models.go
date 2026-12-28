@@ -707,6 +707,8 @@ type Notification struct {
 	SourceKey            string
 	DecisionCallID       string
 	DecisionOriginHostID string
+	SwarmID              string
+	SwarmState           domain.SwarmState
 }
 
 type OrchestratorDigestItem struct {
@@ -1391,6 +1393,7 @@ type SwarmRequest struct {
 	Result             string
 	WorkersJson        string
 	ResultSentAt       sql.NullTime
+	AskedByAgent       bool
 }
 
 type SwitchContinueOutcome struct {
