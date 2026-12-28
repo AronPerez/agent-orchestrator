@@ -9,6 +9,9 @@ import { useSessionImportStore } from "../stores/session-import-store";
 import { peekSessionSearchReveal, resetSessionSearchReveals } from "../lib/session-search-reveal";
 import { sessionUiKey } from "../lib/hosts";
 import { useSidebarOrderStore } from "../stores/sidebar-order-store";
+import { resetSwarmDaemon, swarmClient, type SwarmDaemon } from "../test/swarm-daemon";
+import type { Swarm } from "./swarm/swarm-record";
+import { resetSwarmList, useSwarmListStore } from "./swarms/swarm-list-store";
 
 const navigateMock = vi.hoisted(() => vi.fn());
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -21,8 +24,10 @@ const openExternalMock = vi.hoisted(() => vi.fn());
 const writeTextMock = vi.hoisted(() => vi.fn());
 const restoreMock = vi.hoisted(() => vi.fn());
 const workspaceSubscriptionMock = vi.hoisted(() => vi.fn());
-const cloudSearchMock = vi.hoisted(() => vi.fn());
+const sessionHostMock = vi.hoisted(() => vi.fn());
 const cloudChatSearchMock = vi.hoisted(() => vi.fn());
+const cloudMeMock = vi.hoisted(() => vi.fn());
+const cloudUser = vi.hoisted(() => ({ id: "user-1", baseUrl: "https://cloud.example.test" }));
 const createProjectFlowMock = vi.hoisted(() => ({
 	props: null as null | {
 		existingProjectPaths?: readonly string[];
@@ -138,10 +143,10 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("../hooks/useCloudCp", () => ({
 	useCloudCp: () => ({
-		client: { searchWorkspaceReview: cloudSearchMock, searchChats: cloudChatSearchMock },
+		client: { searchChats: cloudChatSearchMock, me: cloudMeMock },
 		ready: true,
-		baseUrl: "https://cloud.example.test",
-		userId: "user-1",
+		baseUrl: cloudUser.baseUrl,
+		userId: cloudUser.id,
 	}),
 }));
 
@@ -169,6 +174,7 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 
 vi.mock("../lib/shell-context", () => ({
 	useShell: () => ({ cloneProject: vi.fn(), createProject: vi.fn(), initializeProjectRepository: vi.fn(), daemonStatus: { state: "ready" } }),
+	useShellMaybe: () => undefined,
 }));
 
 vi.mock("../lib/spawn-orchestrator", () => ({ spawnOrchestrator: spawnMock }));
@@ -203,7 +209,10 @@ vi.mock("../hooks/useRemoteMachineSearch", () => ({
 }));
 
 vi.mock("../lib/host-clients", () => ({
-	clientForSessionHost: () => ({ GET: getMock, POST: postMock }),
+	clientForSessionHost: (hostId?: string) => {
+		sessionHostMock(hostId);
+		return { GET: getMock, POST: postMock };
+	},
 	clientForHost: () => ({ GET: getMock, POST: postMock }),
 	// The session menu's hooks read the connected hosts.
 	subscribeConnectedHosts: () => () => {},
@@ -240,11 +249,11 @@ vi.mock("./CreateProjectFlow", () => ({
 }));
 
 import { CommandPalette } from "./CommandPalette";
+import { QuitConfirmDialog } from "./QuitConfirmDialog";
 import { onDedicatedShortcut } from "../hooks/useAppShortcut";
 import { appShortcutBus } from "../test/app-shortcut-bus";
 
-function renderPalette() {
-	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPalette(queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
 	const wrap = () => (
 		<QueryClientProvider client={queryClient}>
 			<CommandPalette />
@@ -337,8 +346,11 @@ beforeEach(() => {
 	writeTextMock.mockReset();
 	restoreMock.mockReset();
 	workspaceSubscriptionMock.mockReset();
-	cloudSearchMock.mockReset();
+	sessionHostMock.mockReset();
 	cloudChatSearchMock.mockReset().mockResolvedValue({ results: [] });
+	cloudMeMock.mockReset().mockResolvedValue({ user: { id: "cp-user" }, organizations: [{ id: "org-member" }] });
+	cloudUser.id = "user-1";
+	cloudUser.baseUrl = "https://cloud.example.test";
 	createProjectFlowMock.props = null;
 	createProjectFlowMock.lastOpenSignal = 0;
 	restoreMock.mockResolvedValue({ status: "success" });
@@ -679,24 +691,16 @@ describe("CommandPalette workspace file search", () => {
 		ctx.params = { projectId: "proj-1", sessionId: "w-fix" };
 		ctx.workspaces[0].kind = "cloud";
 		ctx.workspaces[0].sessions[1]!.cloud = { orgId: "org-1" };
-		cloudSearchMock.mockResolvedValue({
-			query: "cloud",
-			results: [{ path: "src/cloud.ts", status: "added", size: 10, binary: false, fileFingerprint: "v1" }],
-			truncated: false,
-		});
+		getMock.mockImplementation(async (path: string) => path.endsWith("/workspace/search")
+			? { data: { query: "cloud", results: [{ path: "src/cloud.ts", status: "added", size: 10, binary: false, fileFingerprint: "v1" }], truncated: false } }
+			: { data: { results: [] } });
 		renderPalette();
 		act(() => appShortcutBus.emit({ id: "quick-open-file" }));
 		const input = await screen.findByPlaceholderText("Search files");
 		fireEvent.change(input, { target: { value: "cloud" } });
 
 		expect(await screen.findByText(rowTitle("cloud.ts"), {}, { timeout: 2_000 })).toBeInTheDocument();
-		expect(cloudSearchMock).toHaveBeenCalledWith(
-			"org-1",
-			"w-fix",
-			{ query: "cloud", limit: 20 },
-			expect.objectContaining({ signal: expect.any(AbortSignal) }),
-		);
-		expect(getMock).not.toHaveBeenCalledWith(expect.stringContaining("/workspace/search"), expect.anything());
+		expect(sessionHostMock).toHaveBeenCalledWith("cloud:org-1");
 	});
 
 	it("goes quiet and stops asking while Cloud chat search is rate limited", async () => {
@@ -1424,6 +1428,283 @@ describe("CommandPalette PR and review actions", () => {
 			}),
 		);
 		await waitFor(() => expect(paletteInput()).toBeNull());
+	});
+
+	it("puts a chat that names the PR above past sessions that only hold the number", async () => {
+		getMock.mockImplementation(async (path: string) => {
+			if (path === "/api/v1/conversations/search") {
+				return { data: { results: [{ messageId: "chat-1", sessionId: "w-fix", projectId: "proj-1", title: "Release chat", text: "merged #\x0213300\x03 today" }] } };
+			}
+			if (path === "/api/v1/search/sessions") {
+				return { data: { results: [
+					{ sessionId: "w-archived", projectId: "proj-1", harness: "codex", kind: "tool", messageId: "m1", seq: 1, snippet: "took 13300 ms", highlights: [{ start: 5, end: 10 }], sessionName: "timing run", rank: 1, createdAt: "2026-06-10T00:00:00Z" },
+					{ sessionId: "w-fix", projectId: "proj-1", harness: "codex", kind: "tool", messageId: "m2", seq: 2, snippet: "line 13300", highlights: [{ start: 5, end: 10 }], sessionName: "fix flake", rank: 2, createdAt: "2026-06-10T00:00:00Z" },
+				], total: 2, sort: "relevance", coverage: { state: "ready" } } };
+			}
+			return { data: undefined };
+		});
+		await openPaletteWithQuery("#13300");
+		await screen.findByText(rowTitle("timing run"), {}, { timeout: 2_000 });
+		await waitFor(() => {
+			const titles = [...document.querySelectorAll('[data-slot="command-item-title"]')].map((node) => node.textContent);
+			expect(titles).toEqual(["Release chat", "timing run"]);
+		});
+	});
+
+	it("opens the PR's worker on Enter before and after late transcript matches land", async () => {
+		const archived = ctx.workspaces[0].sessions[2];
+		archived.prs = [{ ...openPr, number: 13300, state: "merged", url: "https://github.com/o/r/pull/13300" }];
+		let answer = () => {};
+		const late = new Promise<void>((resolve) => { answer = resolve; });
+		getMock.mockImplementation(async (path: string) => {
+			if (path !== "/api/v1/conversations/search" && path !== "/api/v1/search/sessions") return { data: undefined };
+			await late;
+			return path === "/api/v1/conversations/search"
+				? { data: { results: [{ messageId: "chat-1", sessionId: "w-fix", projectId: "proj-1", title: "Release chat", text: "merged #\x0213300\x03 today" }] } }
+				: { data: { results: [{ sessionId: "w-merge", projectId: "proj-1", harness: "codex", kind: "tool", messageId: "m1", seq: 1, snippet: "took 13300 ms", highlights: [{ start: 5, end: 10 }], sessionName: "timing run", rank: 1, createdAt: "2026-06-10T00:00:00Z" }], total: 1, sort: "relevance", coverage: { state: "ready" } } };
+		});
+		const worker = { to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "proj-1", sessionId: "w-archived" } };
+		try {
+			const input = await openPaletteWithQuery("#13300");
+			fireEvent.keyDown(input, { key: "Enter" });
+			expect(navigateMock).toHaveBeenLastCalledWith(worker);
+			await waitFor(() => expect(paletteInput()).toBeNull());
+			navigateMock.mockClear();
+			act(() => useUiStore.getState().setCommandPaletteOpen(true));
+			const reopened = await screen.findByPlaceholderText(/search sessions/i);
+			fireEvent.change(reopened, { target: { value: "#13300" } });
+			await waitFor(() => expect(getMock.mock.calls.some(([path]) => path === "/api/v1/conversations/search")).toBe(true), { timeout: 2_000 });
+			await act(async () => answer());
+			await screen.findByText(rowTitle("timing run"), {}, { timeout: 2_000 });
+			await screen.findByText(rowTitle("Release chat"), {}, { timeout: 2_000 });
+			fireEvent.keyDown(reopened, { key: "Enter" });
+			expect(navigateMock).toHaveBeenLastCalledWith(worker);
+			expect(restoreMock).not.toHaveBeenCalled();
+		} finally {
+			archived.prs = [];
+		}
+	});
+
+	it("reads the current state of an archived worker's PR once it is named, and opening the worker only navigates", async () => {
+		const archived = ctx.workspaces[0].sessions[2];
+		archived.prs = [{ ...openPr, number: 88, url: "https://github.com/o/r/pull/88" }];
+		getMock.mockImplementation(async (path: string) => path === "/api/v1/pr-preview" ? { data: { state: "merged" } } : { data: undefined });
+		try {
+			await openPaletteWithQuery("#88");
+			expect(await screen.findByText("Merged · Archived", {}, { timeout: 2_000 })).toBeInTheDocument();
+			fireEvent.keyDown(await screen.findByPlaceholderText(/search sessions/i), { key: "Enter" });
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "proj-1", sessionId: "w-archived" } });
+			expect(restoreMock).not.toHaveBeenCalled();
+			expect(postMock).not.toHaveBeenCalled();
+		} finally {
+			archived.prs = [];
+		}
+	});
+
+	const chatHit = (sessionId: string, title: string) => ({ messageId: `chat-${sessionId}`, sessionId, projectId: "proj-1", title, text: "the \x02needle\x03 here" });
+	const pastHit = (sessionId: string, sessionName: string) => ({ sessionId, projectId: "proj-1", harness: "codex", kind: "tool", messageId: `m-${sessionId}`, seq: 1, snippet: "a needle", highlights: [{ start: 2, end: 8 }], sessionName, rank: 1, createdAt: "2026-06-10T00:00:00Z" });
+	const selectedTitle = () => document.querySelector("[cmdk-item][aria-selected='true'] [data-slot='command-item-title']")?.textContent;
+
+	it("keeps a PR owner's chat match when its past-session row matched nothing itself", async () => {
+		ctx.workspaces[0].sessions[1].prs = [{ ...openPr, number: 13300, url: "https://github.com/o/r/pull/13300" }];
+		getMock.mockImplementation(async (path: string) => {
+			if (path === "/api/v1/conversations/search") return { data: { results: [chatHit("w-fix", "Release chat")] } };
+			if (path === "/api/v1/search/sessions") {
+				return { data: { results: [{ ...pastHit("w-fix", "past fix"), messageId: "", kind: "session", snippet: "", highlights: [] }, pastHit("w-archived", "other run")], total: 2, sort: "relevance", coverage: { state: "ready" } } };
+			}
+			return { data: undefined };
+		});
+		try {
+			await openPaletteWithQuery("https://github.com/o/r/pull/13300");
+			await screen.findByText(rowTitle("other run"), {}, { timeout: 2_000 });
+			expect(await screen.findByText(rowTitle("Release chat"))).toBeInTheDocument();
+			expect(screen.queryByText(rowTitle("past fix"))).toBeNull();
+		} finally {
+			ctx.workspaces[0].sessions[1].prs = [];
+		}
+	});
+
+	it("keeps an owner's past-session row when the list is too full to show its PR row", async () => {
+		const project = ctx.workspaces[0];
+		const kept = project.sessions;
+		project.sessions = [...kept, ...Array.from({ length: 21 }, (_, index) => ({
+			...kept[2], id: `w-old-${index}`, title: `old ${index}`,
+			prs: [{ ...openPr, number: 13300, state: "merged" as const, url: `https://github.com/o/r${index}/pull/13300` }],
+		}))];
+		const past = (index: number) => ({ ...pastHit(`w-old-${index}`, `past ${index}`), messageId: "", kind: "session", snippet: "", highlights: [] });
+		getMock.mockImplementation(async (path: string) => path === "/api/v1/search/sessions"
+			? { data: { results: [past(0), past(20)], total: 2, sort: "relevance", coverage: { state: "ready" } } }
+			: { data: undefined });
+		try {
+			await openPaletteWithQuery("#13300");
+			expect(await screen.findByText(rowTitle("past 20"), {}, { timeout: 2_000 })).toBeInTheDocument();
+			expect(screen.queryByText(rowTitle("past 0"))).toBeNull();
+		} finally {
+			project.sessions = kept;
+		}
+	});
+
+	it.each([
+		["the row chosen with the arrow keys", "arrow", "Second chat", "past fix"],
+		["the row chosen with the pointer", "pointer", "Second chat", "past fix"],
+		["the row highlighted on its own", "none", "First chat", "First chat"],
+	])("keeps %s when past sessions arrive after chats", async (_name, choose, before, after) => {
+		let answerPast = () => {};
+		const past = new Promise<void>((resolve) => { answerPast = resolve; });
+		getMock.mockImplementation(async (path: string) => {
+			if (path === "/api/v1/conversations/search") return { data: { results: [chatHit("w-merge", "First chat"), chatHit("w-fix", "Second chat")] } };
+			if (path === "/api/v1/search/sessions") {
+				await past;
+				return { data: { results: [pastHit("w-archived", "unrelated run"), pastHit("w-fix", "past fix")], total: 2, sort: "relevance", coverage: { state: "ready" } } };
+			}
+			return { data: undefined };
+		});
+		const input = await openPaletteWithQuery("needle");
+		await screen.findByText(rowTitle("Second chat"), {}, { timeout: 2_000 });
+		if (choose === "arrow") fireEvent.keyDown(input, { key: "ArrowDown" });
+		if (choose === "pointer") fireEvent.pointerMove(screen.getByText(rowTitle("Second chat")).closest("[cmdk-item]")!);
+		await waitFor(() => expect(selectedTitle()).toBe(before));
+		expect(input).toHaveAttribute("aria-activedescendant", document.querySelector("[cmdk-item][aria-selected='true']")?.id);
+		await act(async () => answerPast());
+		await screen.findByText(rowTitle("unrelated run"), {}, { timeout: 2_000 });
+		expect(selectedTitle()).toBe(after);
+	});
+
+	it("says so when Cloud chats could not be searched", async () => {
+		ctx.workspaces[1].kind = "cloud";
+		ctx.workspaces[1].cloudOrgId = "org-a";
+		cloudChatSearchMock.mockRejectedValue(new Error("offline"));
+		getMock.mockImplementation(async (path: string) => path === "/api/v1/conversations/search" ? { data: { results: [] } } : { data: { results: [], total: 0, coverage: { state: "ready" } } });
+		try {
+			await openPaletteWithQuery("needle");
+			await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Unable to search chats."), { timeout: 3_000 });
+		} finally {
+			delete ctx.workspaces[1].cloudOrgId;
+		}
+	});
+
+	describe("chats of Cloud organizations", () => {
+		const cloudWorkspace = (id: string, orgId: string, shared: boolean): WorkspaceSummary => ({
+			id, name: id, path: "", kind: "cloud", cloudOrgId: orgId,
+			...(shared ? { shared: { byName: "Sam", sessions: {} } } : {}),
+			sessions: [{ ...ctx.workspaces[0].sessions[1]!, id: `${id}-worker`, workspaceId: id, workspaceName: id, title: `${id} chat`, cloud: { orgId, ...(shared ? { shared: true } : {}) }, prs: [] }],
+		});
+		const cloudHit = (workspaceId: string) => ({ sessionId: `${workspaceId}-worker`, sessionTitle: `${workspaceId} chat`, projectId: workspaceId, sequence: 3, role: "user", snippet: "the needle here", createdAt: "2026-06-10T00:00:00Z" });
+		const searchedOrgs = () => [...new Set(cloudChatSearchMock.mock.calls.map(([orgId]) => orgId))].sort();
+		const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)); });
+		let kept: WorkspaceSummary[];
+		beforeEach(() => {
+			kept = ctx.workspaces;
+			getMock.mockImplementation(async (path: string) => path === "/api/v1/conversations/search"
+				? { data: { results: [chatHit("w-fix", "Local chat")] } }
+				: { data: { results: [], total: 0, coverage: { state: "ready" } } });
+		});
+		afterEach(() => { ctx.workspaces = kept; });
+
+		it("never asks an organization that only shared a project, and still opens local and shared results from the keyboard", async () => {
+			ctx.workspaces = [...kept, cloudWorkspace("guest", "org-guest", true)];
+			const input = await openPaletteWithQuery("needle");
+			await screen.findByText(rowTitle("Local chat"), {}, { timeout: 2_000 });
+			await settle();
+			expect(cloudChatSearchMock).not.toHaveBeenCalled();
+			expect(screen.queryByRole("alert")).toBeNull();
+			fireEvent.change(input, { target: { value: "guest chat" } });
+			await waitFor(() => expect(selectedTitle()).toBe("guest chat"));
+			fireEvent.keyDown(input, { key: "Enter" });
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "guest", sessionId: "guest-worker" } });
+		});
+
+		it("searches the organizations this person belongs to, shared project or not, beside one that only shared", async () => {
+			ctx.workspaces = [...kept, cloudWorkspace("own", "org-own", false), cloudWorkspace("joined", "org-member", true), cloudWorkspace("guest", "org-guest", true)];
+			cloudChatSearchMock.mockImplementation(async (orgId: string) => ({ results: [cloudHit(orgId === "org-own" ? "own" : "joined")] }));
+			await openPaletteWithQuery("needle");
+			expect(await screen.findByText(rowTitle("own chat"), {}, { timeout: 2_000 })).toBeInTheDocument();
+			expect(await screen.findByText(rowTitle("joined chat"), {}, { timeout: 2_000 })).toBeInTheDocument();
+			expect(searchedOrgs()).toEqual(["org-member", "org-own"]);
+			expect(screen.queryByRole("alert")).toBeNull();
+		});
+
+		it("still says so when a member organization's search fails beside one that only shared", async () => {
+			ctx.workspaces = [...kept, cloudWorkspace("own", "org-own", false), cloudWorkspace("guest", "org-guest", true)];
+			cloudChatSearchMock.mockRejectedValue(new Error("offline"));
+			await openPaletteWithQuery("needle");
+			await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Unable to search chats."), { timeout: 3_000 });
+			expect(searchedOrgs()).toEqual(["org-own"]);
+			expect(screen.getByText(rowTitle("Local chat"))).toBeInTheDocument();
+		});
+
+		it("stays quiet when access ends before the membership list says so", async () => {
+			const { CloudCpError } = await import("../lib/cloud-cp/errors");
+			ctx.workspaces = [...kept, cloudWorkspace("own", "org-own", false)];
+			cloudChatSearchMock.mockRejectedValue(new CloudCpError("You do not have access to this organization.", { status: 403, code: "forbidden" }));
+			await openPaletteWithQuery("needle");
+			await waitFor(() => expect(cloudChatSearchMock).toHaveBeenCalled(), { timeout: 2_000 });
+			await settle();
+			expect(screen.queryByRole("alert")).toBeNull();
+		});
+
+		it("drops an organization's matches once this person no longer belongs to it", async () => {
+			const { cloudMeQueryKey } = await import("../lib/cloud-offering");
+			ctx.workspaces = [...kept, cloudWorkspace("joined", "org-member", true)];
+			cloudChatSearchMock.mockResolvedValue({ results: [cloudHit("joined")] });
+			const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+			renderPalette(queryClient);
+			act(() => useUiStore.getState().setCommandPaletteOpen(true));
+			fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: "needle" } });
+			await screen.findByText(rowTitle("joined chat"), {}, { timeout: 2_000 });
+			act(() => queryClient.setQueryData([...cloudMeQueryKey, "https://cloud.example.test", "user-1"], { user: { id: "cp-user" }, organizations: [] }));
+			await waitFor(() => expect(screen.queryByText(rowTitle("joined chat"))).toBeNull());
+			expect(screen.getByText(rowTitle("Local chat"))).toBeInTheDocument();
+		});
+
+		it("drops one control plane's matches when the app moves to another", async () => {
+			ctx.workspaces = [...kept, cloudWorkspace("own", "org-own", false)];
+			cloudChatSearchMock.mockResolvedValue({ results: [cloudHit("own")] });
+			const { rerenderPalette } = renderPalette();
+			act(() => useUiStore.getState().setCommandPaletteOpen(true));
+			fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: "needle" } });
+			await screen.findByText(rowTitle("own chat"), {}, { timeout: 2_000 });
+			cloudChatSearchMock.mockReturnValue(new Promise(() => {}));
+			cloudUser.baseUrl = "https://other.example.test";
+			rerenderPalette();
+			await waitFor(() => expect(screen.queryByText(rowTitle("own chat"))).toBeNull());
+			expect(screen.getByText(rowTitle("Local chat"))).toBeInTheDocument();
+		});
+
+		it("asks again for the next account, with its own memberships and without the last account's matches", async () => {
+			ctx.workspaces = [...kept, cloudWorkspace("joined", "org-member", true), cloudWorkspace("other", "org-other", true)];
+			cloudChatSearchMock.mockImplementation(async (orgId: string) => ({ results: [cloudHit(orgId === "org-member" ? "joined" : "other")] }));
+			const { rerenderPalette } = renderPalette();
+			act(() => useUiStore.getState().setCommandPaletteOpen(true));
+			fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: "needle" } });
+			await screen.findByText(rowTitle("joined chat"), {}, { timeout: 2_000 });
+			expect(searchedOrgs()).toEqual(["org-member"]);
+			cloudChatSearchMock.mockClear();
+			cloudMeMock.mockResolvedValue({ user: { id: "cp-user" }, organizations: [{ id: "org-other" }] });
+			cloudUser.id = "user-2";
+			rerenderPalette();
+			await waitFor(() => expect(screen.queryByText(rowTitle("joined chat"))).toBeNull());
+			expect(await screen.findByText(rowTitle("other chat"), {}, { timeout: 2_000 })).toBeInTheDocument();
+			expect(searchedOrgs()).toEqual(["org-other"]);
+		});
+	});
+
+	it("shows an open session's PR commands once", async () => {
+		ctx.params = { projectId: "proj-1", sessionId: "w-merge" };
+		await openPaletteWithQuery("#7");
+		expect(await screen.findAllByText(rowTitle("Open PR #7"))).toHaveLength(1);
+		expect(screen.getAllByText(rowTitle("Copy PR URL #7"))).toHaveLength(1);
+	});
+
+	it("starts a local project's new task on this machine while a remote session is open", async () => {
+		ctx.params = { hostId: "host-b", projectId: "remote-project", sessionId: "remote-session" };
+		const requestNewTask = vi.spyOn(useUiStore.getState(), "requestNewTask");
+		const input = await openPaletteWithQuery("lib");
+		await screen.findByText(rowTitle("lib"));
+		fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+		fireEvent.click(await screen.findByText(rowTitle("New task")));
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ to: "/new", search: expect.objectContaining({ project: "proj-2" }) })));
+		expect(requestNewTask).not.toHaveBeenCalled();
 	});
 
 	it("does not post when the review item is not eligible to run", async () => {
@@ -2321,5 +2602,265 @@ describe("CommandPalette session-text search", () => {
 		act(() => useUiStore.getState().setCommandPaletteOpen(true));
 		fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: "flaky" } });
 		expect(await screen.findByText(/could not finish building/, {}, { timeout: 2_000 })).toBeInTheDocument();
+	});
+});
+
+describe("CommandPalette swarms", () => {
+	const daemon = {} as SwarmDaemon;
+	const swarm = (id: string, goal: string, minutesAgo: number, overrides: Partial<Swarm> = {}): Swarm => {
+		const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+		return { id, projectId: "proj-1", clientMessageId: id, recipientSessionId: "orch", sentToSessionId: "orch", goal, turnId: "t", requestedAt: at, endedAt: at, state: "done", workers: [], ...overrides };
+	};
+	const open = async () => {
+		const palette = renderPalette();
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		return palette;
+	};
+	const titles = () => [...document.querySelectorAll('[data-value^="swarm:"] [data-slot="command-item-title"]')].map((node) => node.textContent);
+
+	beforeEach(() => {
+		resetSwarmDaemon(daemon);
+		resetSwarmList();
+		const others = getMock.getMockImplementation()!;
+		getMock.mockImplementation(async (path: string, options: never) => (path === "/api/v1/swarms" ? swarmClient(daemon).GET(path, options) : others(path, options)));
+	});
+
+	it("offers the five latest swarms before a query", async () => {
+		daemon.swarms = Array.from({ length: 7 }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
+		await open();
+		expect(await screen.findByText("Recent swarms")).toBeInTheDocument();
+		expect(titles()).toEqual(["Goal 0", "Goal 1", "Goal 2", "Goal 3", "Goal 4"]);
+	});
+
+	it("lists the recent swarms first and still opens New task on Enter", async () => {
+		ctx.params = { projectId: "proj-1" };
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		await open();
+		await screen.findByText("Recent swarms");
+
+		expect(document.querySelector("[cmdk-item]")).toHaveAttribute("data-value", "swarm:a");
+		fireEvent.keyDown(paletteInput()!, { key: "Enter" });
+
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ to: "/new" })));
+	});
+
+	it("keeps to a few rows while a query is on its way, and once it is answered", async () => {
+		daemon.swarms = Array.from({ length: 9 }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
+		await open();
+		await screen.findByText("Recent swarms");
+
+		fireEvent.change(paletteInput()!, { target: { value: "goal" } });
+
+		expect(titles()).toHaveLength(5);
+		await waitFor(() => expect(titles()).toHaveLength(6));
+	});
+
+	it.each([
+		[5, false],
+		[6, true],
+	])("offers the Swarms page above Artifacts past five swarms (%i recorded)", async (count, offered) => {
+		daemon.swarms = Array.from({ length: count }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
+		await open();
+		await screen.findByText("Recent swarms");
+		const row = () => screen.queryByText("Search all swarms");
+
+		expect(Boolean(row())).toBe(offered);
+		if (!offered) return;
+		expect(row()!.closest("[cmdk-item]")!.nextElementSibling).toHaveTextContent("Artifacts");
+		fireEvent.click(row()!);
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms" }));
+	});
+
+	it("keeps the Swarms page row for before a query", async () => {
+		daemon.swarms = Array.from({ length: 6 }, (_, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index));
+		await open();
+		await screen.findByText("Search all swarms");
+		fireEvent.change(paletteInput()!, { target: { value: "swarms" } });
+		await waitFor(() => expect(screen.queryByText("Search all swarms")).not.toBeInTheDocument());
+	});
+
+	// Seven that match "goal", in every state a swarm can be in.
+	const seven = () => (["open", "open", "open", "done", "done", "stopped", "failed"] as const)
+		.map((state, index) => swarm(`s${index}`, `Goal ${index}`, 10 + index, { state, ...(state === "open" ? { endedAt: undefined } : {}) }));
+	const type = (value: string) => fireEvent.change(paletteInput()!, { target: { value } });
+	const allRow = () => screen.queryByText("Search all swarms")?.closest("[cmdk-item]");
+
+	it.each([
+		[6, false],
+		[7, true],
+	])("offers the Swarms page after the sixth match for typed words (%i match)", async (count, offered) => {
+		daemon.swarms = [...seven().slice(0, count), swarm("other", "Something else", 1)];
+		await open();
+		await screen.findByText("Recent swarms");
+		type(" goal ");
+		await waitFor(() => expect(titles()).toHaveLength(6));
+
+		expect(Boolean(allRow())).toBe(offered);
+		if (!offered) return;
+		expect(allRow()!.previousElementSibling).toHaveAttribute("data-value", "swarm:s5");
+		expect(allRow()!.nextElementSibling).toBeNull();
+		fireEvent.click(allRow()!);
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms" }));
+		expect(useSwarmListStore.getState()).toMatchObject({ search: "goal", filter: "all" });
+		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
+	});
+
+	it("leaves the row out until the words now typed are answered, then opens the page with those", async () => {
+		daemon.swarms = [...seven(), swarm("last", "Goal of the last one", 1)];
+		await open();
+		type("goal");
+		await waitFor(() => expect(allRow()).toBeInTheDocument());
+
+		// Eight matched the words before; only one matches these.
+		type("goal of");
+		expect(titles().length).toBeGreaterThan(1);
+		expect(allRow()).toBeUndefined();
+		await waitFor(() => expect(titles()).toEqual(["Goal of the last one"]));
+		expect(allRow()).toBeUndefined();
+
+		type("goa");
+		expect(allRow()).toBeUndefined();
+		await waitFor(() => expect(allRow()).toBeInTheDocument());
+		fireEvent.click(allRow()!);
+		expect(useSwarmListStore.getState().search).toBe("goa");
+	});
+
+	it("reaches the row with the arrows and opens the page on Enter", async () => {
+		daemon.swarms = seven();
+		await open();
+		type("goal");
+		await waitFor(() => expect(allRow()).toBeInTheDocument());
+		// Enter's first row is a match, not the way to all of them.
+		expect(allRow()).toHaveAttribute("aria-selected", "false");
+
+		for (let press = 0; press < 12 && allRow()!.getAttribute("aria-selected") !== "true"; press++) fireEvent.keyDown(paletteInput()!, { key: "ArrowDown" });
+		expect(allRow()).toHaveAttribute("aria-selected", "true");
+		fireEvent.keyDown(paletteInput()!, { key: "Enter" });
+
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms" }));
+		expect(useSwarmListStore.getState().search).toBe("goal");
+	});
+
+	it("leaves a highlight placed with the arrows where it is when the row arrives", async () => {
+		daemon.swarms = seven();
+		await open();
+		await screen.findByText("Recent swarms");
+		// Words that several commands match too.
+		type("go");
+		const highlighted = () => document.querySelector("[cmdk-item][aria-selected='true']")?.getAttribute("data-value");
+		const first = highlighted();
+		fireEvent.keyDown(paletteInput()!, { key: "ArrowDown" });
+		const placed = highlighted();
+		expect(placed).not.toBe(first);
+		expect(allRow()).toBeUndefined();
+
+		await waitFor(() => expect(allRow()).toBeInTheDocument());
+
+		expect(highlighted()).toBe(placed);
+	});
+
+	it.each(["gone", "no-count"] as const)("offers nothing for typed words where the service is too old (%s)", async (recordRoute) => {
+		daemon.swarms = seven();
+		daemon.recordRoute = recordRoute;
+		await open();
+		const before = daemon.calls.length;
+		type("goal");
+		await waitFor(() => expect(daemon.calls.length).toBeGreaterThan(before));
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+		expect(titles()).toEqual([]);
+		expect(allRow()).toBeUndefined();
+	});
+
+	it("finds a swarm by a file's name and opens its page", async () => {
+		daemon.swarms = [
+			swarm("a", "Check the holiday pages.", 5),
+			swarm("b", "Audit the sizes.", 50, { workers: [{ sessionId: "w1", name: "Audit", agent: "codex", state: "finished", files: [".ao/artifacts/holiday-audit.csv"] }] }),
+		];
+		await open();
+		fireEvent.change(paletteInput()!, { target: { value: "holiday" } });
+
+		await waitFor(() => expect(titles()).toEqual(["holiday-audit.csv", "Check the holiday pages."]));
+		expect(screen.getByText("Swarms")).toBeInTheDocument();
+		const row = document.querySelector<HTMLElement>('[data-value="swarm:b"]')!;
+		expect(row).toHaveTextContent("app · ");
+		expect(row).toHaveTextContent("Audit the sizes.");
+		expect(row).toHaveTextContent("Finished");
+		fireEvent.click(row);
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "b" }, search: {}, state: expect.anything() }));
+		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
+		expect(useSwarmListStore.getState()).toMatchObject({ openedFrom: "search", openedSearch: "holiday" });
+	});
+
+	it("comes back with the words that found the swarm", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		useSwarmListStore.setState({ paletteQuery: "holiday" });
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveValue("holiday"));
+		await waitFor(() => expect(titles()).toEqual(["Check the holiday pages."]));
+		expect(useSwarmListStore.getState().paletteQuery).toBeUndefined();
+
+		// With words typed, the swarm they found is the one Enter opens.
+		fireEvent.keyDown(paletteInput()!, { key: "Enter" });
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/swarms/$swarmId", params: { swarmId: "a" }, search: {}, state: expect.anything() }));
+	});
+
+	it("gives the message box the caret when a reopened Search closes", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		const box = document.body.appendChild(document.createElement("div"));
+		box.setAttribute("aria-label", "Message the agent");
+		box.tabIndex = 0;
+		useSwarmListStore.setState({ paletteQuery: "holiday" });
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+
+		pressEscape();
+
+		await waitFor(() => expect(box).toHaveFocus());
+		box.remove();
+	});
+
+	it("lets a dialog opened over a reopened Search keep focus", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		useSwarmListStore.setState({ paletteQuery: "holiday" });
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		const input = paletteInput()!;
+		// The dialog holds focus too. Were Search to keep taking it back, the two
+		// would never stop; this ends the chase so that the test can report it.
+		let taken = 0;
+		const focus = input.focus.bind(input);
+		vi.spyOn(input, "focus").mockImplementation(() => {
+			if (++taken < 20) focus();
+		});
+
+		render(<QuitConfirmDialog open onResolve={vi.fn()} />);
+
+		await waitFor(() => expect(screen.getByRole("button", { name: "Quit" })).toHaveFocus());
+		expect(taken).toBeLessThan(20);
+		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
+	});
+
+	it("does not give focus back once it is gone", async () => {
+		const outside = document.body.appendChild(document.createElement("button"));
+		outside.focus();
+		const palette = await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		pressEscape();
+		palette.unmount();
+		// Past the dialog's own hand-back, which is at once, so only the palette's later one is watched.
+		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+		outside.blur();
+		await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+		expect(outside).not.toHaveFocus();
+		outside.remove();
+	});
+
+	it.each(["gone", "no-count"] as const)("stays as before where the service is older (%s)", async (recordRoute) => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		daemon.recordRoute = recordRoute;
+		await open();
+		await waitFor(() => expect(daemon.calls.length).toBeGreaterThan(0));
+		await screen.findByText(/Notifications/);
+		expect(screen.queryByText("Recent swarms")).not.toBeInTheDocument();
 	});
 });

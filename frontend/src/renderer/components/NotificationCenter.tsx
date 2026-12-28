@@ -90,6 +90,7 @@ import {
 import { uncoverSession, useNavigateToAlertedSession } from "../lib/uncover-session";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
 import { SwarmNotificationRow } from "./swarms/SwarmNotificationRow";
+import { isSwarmShown } from "./swarms/swarm-list-store";
 import { captureRendererEvent } from "../lib/telemetry";
 import { captureTopbarAction } from "../lib/topbar-telemetry";
 import { recordManualWorkerOpen } from "../lib/session-management-telemetry";
@@ -284,7 +285,7 @@ function useNotificationTargetNavigation() {
 			const { swarmId } = notification.target;
 			if (notification.target.kind === "swarm" && swarmId) {
 				void captureRendererEvent("ao.notifications.opened", notificationOpenedProperties(notification, "swarm", channel, hostId === LOCAL_HOST));
-				void navigate({ to: "/swarms/$swarmId", params: { swarmId }, search: hostId === LOCAL_HOST ? {} : { host: hostId } });
+				if (!isSwarmShown(swarmId, hostId)) void navigate({ to: "/swarms/$swarmId", params: { swarmId }, search: hostId === LOCAL_HOST ? {} : { host: hostId } });
 				return;
 			}
 			if (notification.target.kind === "pr" && notification.target.prUrl) {

@@ -43,6 +43,7 @@ export const WorkerListRow = memo(
 	hostId,
 	rowKey,
 	projectName,
+	spokenProjectName,
 	counts,
 	ownerLook,
 	machine,
@@ -70,6 +71,8 @@ export const WorkerListRow = memo(
 	hostId?: string;
 	rowKey?: string;
 	projectName?: string;
+	/** What a screen reader says for `projectName` when the row has no room for all of it. */
+	spokenProjectName?: string;
 	/** Fleet's status counts for the team under this row. Shown in full, on more lines when needed. */
 	counts?: string;
 	/** The look of the V2 orchestrator that started it; `projectName` then reads "by {name}". */
@@ -270,7 +273,7 @@ export const WorkerListRow = memo(
 			// the row's actions, and announces that it has them.
 			accessibilityLabel={workerRowAccessibilityLabel({
 				title: row.title,
-				project: counts ? `${row.project} · ${counts}` : row.project,
+				project: [spokenProjectName ?? row.project, counts].filter(Boolean).join(" · "),
 				indicator,
 				displayStatus: session.displayStatus,
 				statusLabel: visual.label,
@@ -346,6 +349,7 @@ export const WorkerListRow = memo(
 		prev.nowBucket === next.nowBucket &&
 		prev.rowKey === next.rowKey &&
 		prev.projectName === next.projectName &&
+		prev.spokenProjectName === next.spokenProjectName &&
 		prev.counts === next.counts &&
 		prev.ownerLook === next.ownerLook &&
 		prev.hostId === next.hostId &&

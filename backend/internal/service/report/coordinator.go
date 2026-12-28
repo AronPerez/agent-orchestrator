@@ -751,7 +751,7 @@ func (c *Coordinator) recipient(ctx context.Context, lane domain.ReportLane) (do
 		if err != nil {
 			return domain.SessionRecord{}, false, err
 		}
-		if found && !rec.IsTerminated && rec.Activity.State != domain.ActivityExited {
+		if found && rec.TakesReports() {
 			return rec, true, nil
 		}
 	}
