@@ -141,9 +141,12 @@ const AXES: Record<FleetCanvasDirection, Axes> = {
 };
 
 /** How the children of one card are set in rows, and where the rail that feeds the later rows runs. */
-type Rows = { wrap: number; gap: number; rowGap: number; inset: number; rail: number; column?: boolean };
+type Rows = { wrap: number; gap: number; rowGap: number; inset: number; rail: number; column?: boolean; steady?: boolean };
 
 const TEAM_PAIRS: Rows = { wrap: 2 * FLEET_CARD_WIDTH + TEAM_GAP, gap: TEAM_GAP, rowGap: 28, inset: 20, rail: 8 };
+// A stack is one card however many are in it. Its team keeps the room for two columns and the rail, and fills it from
+// the left, so a worker that leaves the stack moves no other team.
+const STACK_PAIRS: Rows = { ...TEAM_PAIRS, steady: true };
 // One worker to a row, each reached from the rail at its side.
 const TEAM_COLUMN: Rows = { wrap: 0, gap: TEAM_GAP, rowGap: TEAM_GAP, inset: 24, rail: 8, column: true };
 const ONE_TEAM = TEAM_PAIRS.inset + TEAM_PAIRS.wrap;
@@ -365,7 +368,7 @@ function buildTrees(axes: Axes, items: readonly FleetCanvasItem[], { pile = true
 const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
 const isRailed = (node: LayoutNode) => node.rows.length > 1 || (node.setIn.column === true && node.rows.length > 0);
 /** The room the rail takes on the left of a card's rows. */
-const insetOf = (node: LayoutNode) => (isRailed(node) ? node.setIn.inset : 0);
+const insetOf = (node: LayoutNode) => (isRailed(node) || node.setIn.steady ? node.setIn.inset : 0);
 const busRise = (parent: LayoutNode, line: readonly LayoutNode[]) => (line === parent.rows[0] ? BUS_RISE : parent.setIn.rowGap / 2);
 const holdsTeam = (node: LayoutNode): boolean => node.team === true || node.children.some(holdsTeam);
 
@@ -385,7 +388,8 @@ function setTeams(trees: readonly LayoutNode[], room?: number): void {
 	const pairsFit = room === undefined || (wraps ? needed + RAIL_INSET : needed * FLEET_READABLE_ZOOM) <= room;
 	const teamWrap = room === undefined ? undefined : pairsFit ? Math.max(TWO_TEAMS, room - RAIL_INSET) : room - RAIL_INSET;
 	for (const node of nodes) {
-		if (node.team && !holdsTeams(node)) node.setIn = pairsFit ? TEAM_PAIRS : TEAM_COLUMN;
+		const pairs = node.children.some((child) => child.pile) ? STACK_PAIRS : TEAM_PAIRS;
+		if (node.team && !holdsTeams(node)) node.setIn = pairsFit ? pairs : TEAM_COLUMN;
 		else if (node.children.some(holdsTeam)) {
 			node.setIn = { ...node.setIn, wrap: teamWrap ?? node.setIn.wrap, gap: holdsTeams(node) ? TEAM_GAP : node.setIn.gap };
 		}
@@ -399,7 +403,7 @@ function measure(axes: Axes, node: LayoutNode): void {
 	node.children.forEach((child) => measure(axes, child));
 	let row: LayoutNode[] = [];
 	let rowWidth = 0;
-	const { wrap, gap, rowGap } = node.setIn;
+	const { wrap, gap, rowGap, steady } = node.setIn;
 	for (const child of node.children) {
 		const widthWithChild = rowWidth + (row.length ? gap : 0) + child.treeWidth;
 		if (row.length && widthWithChild > wrap) {
@@ -415,7 +419,7 @@ function measure(axes: Axes, node: LayoutNode): void {
 	node.rowWidths = node.rows.map((line) => sum(line.map((child) => child.treeWidth)) + gap * (line.length - 1));
 	node.rowHeights = node.rows.map((line) => tallestTree(line) + sum(traysOf(line).map(({ tray }) => TRAY_DROP + tray.height)));
 	const trayWidths = node.rows.flatMap((line) => traysOf(line).map(({ tray }) => tray.width + corridorOf(line)));
-	node.contentWidth = Math.max(0, ...node.rowWidths, ...trayWidths) + insetOf(node);
+	node.contentWidth = Math.max(steady ? wrap : 0, ...node.rowWidths, ...trayWidths) + insetOf(node);
 	node.treeWidth = Math.max(node.across, node.contentWidth);
 	node.treeHeight = node.deep + node.trail + sum(node.rowHeights.map((height, index) => (index ? rowGap : ROW_GAP) + height));
 }
@@ -428,7 +432,7 @@ function place(node: LayoutNode, left: number, top: number): void {
 	let rowTop = top + node.deep + node.trail;
 	node.rows.forEach((line, index) => {
 		rowTop += index ? rowGap : ROW_GAP;
-		let childLeft = isRailed(node) ? node.contentLeft + node.setIn.inset : left + (node.treeWidth - node.rowWidths[index]!) / 2;
+		let childLeft = insetOf(node) ? node.contentLeft + insetOf(node) : left + (node.treeWidth - node.rowWidths[index]!) / 2;
 		for (const child of line) {
 			place(child, childLeft, rowTop);
 			childLeft += child.treeWidth + gap;
