@@ -37,6 +37,10 @@ import { sessionReadKey, useSessionReadStore } from "../stores/session-read-stor
 import { useUiStore } from "../stores/ui-store";
 import { aoBridge } from "../lib/bridge";
 import { useSidebarOrderStore } from "../stores/sidebar-order-store";
+import { useSidebarViewStore } from "../stores/sidebar-view-store";
+import { buildSidebarSessionOrder, stepSessionNav } from "../lib/sidebar-order";
+import { sessionFoldersQueryKey } from "../hooks/useSessionFolders";
+import { FOLDER_HOME_DROP_ID, PROJECT_ROOT_DROP_ID } from "./SidebarProjectFolders";
 import { useSessionImportStore } from "../stores/session-import-store";
 import { sessionInterfaceTransitionQueryKey } from "../hooks/useSessionInterfaceTransition";
 import { resetSessionPreviewWarmth } from "../hooks/useSessionPreviewHover";
@@ -64,6 +68,7 @@ const {
 	cloudGateState,
 	cloudSessionState,
 	dragEnds,
+	draggableRows,
 	dragOvers,
 	dragStarts,
 	downloadUpdateMock,
@@ -89,6 +94,8 @@ const {
 			signOut: vi.fn().mockResolvedValue(undefined),
 		},
 		dragEnds: new Map<string, (event: { active: { id: string }; over: { id: string } | null }) => void>(),
+		/** Whether each row of a list with folders can be dragged, by row key. */
+		draggableRows: new Map<string, boolean>(),
 		dragOvers: new Map<string, (event: DragOverTestEvent) => void>(),
 		dragStarts: new Map<string, (event: { active: { id: string } }) => void>(),
 		getMock: vi.fn(),
@@ -126,6 +133,10 @@ vi.mock("@dnd-kit/core", async (importOriginal) => {
 			return <div data-dnd-context={id}>{children}</div>;
 		},
 		DragOverlay: ({ children }: { children: React.ReactNode }) => children,
+		useDraggable: (options: Parameters<typeof actual.useDraggable>[0]) => {
+			draggableRows.set(String(options.id), options.disabled !== true);
+			return actual.useDraggable(options);
+		},
 	};
 });
 
@@ -135,6 +146,7 @@ vi.mock("../lib/spawn-orchestrator", () => ({
 	spawnOrchestrator: spawnMock,
 	resumeOrchestrator: resumeOrchestratorMock,
 }));
+const { deleteMock, patchMock } = vi.hoisted(() => ({ deleteMock: vi.fn(), patchMock: vi.fn() }));
 // Counts session-row renders by id; every SessionRow calls this hook once.
 const sessionRowRenders = vi.hoisted(() => new Map<string, number>());
 vi.mock("../hooks/useSessionRename", async (importOriginal) => {
@@ -239,7 +251,7 @@ vi.mock("../hooks/useSettings", () => ({
 }));
 
 vi.mock("../lib/api-client", () => ({
-	apiClient: { GET: getMock, POST: postMock },
+	apiClient: { DELETE: deleteMock, GET: getMock, PATCH: patchMock, POST: postMock },
 	hasTrustedApiBaseUrl: () => trustedApi.current,
 	apiErrorCode: (error: unknown) =>
 		typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string"
@@ -580,6 +592,7 @@ beforeEach(() => {
 	useSidebarOrderStore.setState({ projectOrder: [], pendingCreatedProjectIds: [], pinnedProjectIds: [], hiddenProjectKeys: [], sessionOrders: {}, groupOrders: {} });
 	useSessionImportStore.setState({ importedCounts: {} });
 	dragEnds.clear();
+	draggableRows.clear();
 	dragOvers.clear();
 	dragStarts.clear();
 	document.documentElement.style.removeProperty("--ao-sidebar-w");
@@ -609,6 +622,9 @@ beforeEach(() => {
 		},
 		error: undefined,
 	});
+	useSidebarViewStore.setState({ collapsedFolders: new Set(), folderDraft: null });
+	deleteMock.mockReset().mockResolvedValue({});
+	patchMock.mockReset().mockResolvedValue({});
 	postMock.mockReset();
 	postMock.mockImplementation(async (path: string, options?: { body?: { importKind?: string; path?: string; remoteUrl?: string } }) => {
 		if (path === "/api/v1/projects/clone/check") {
@@ -6603,5 +6619,261 @@ describe("Sidebar pins in their home group", () => {
 		mount([scratchpad([worker("adhoc-1", "loose note", 9), worker("adhoc-2", "pinned note", 1, 1)])], []);
 		expect(screen.queryByTestId(`session-list-${STANDALONE_WORKSPACE_ID}`)).not.toBeInTheDocument();
 		expect(screen.queryByRole("treeitem", { name: "Open pinned note" })).not.toBeInTheDocument();
+	});
+});
+
+describe("Sidebar folders in quiet rows", () => {
+	const at = (id: string, minute: number, extra: Partial<WorkspaceSession> = {}): WorkspaceSession => ({
+		...session,
+		id,
+		title: id,
+		lastUserMessageAt: `2026-06-30T00:${String(minute).padStart(2, "0")}:00Z`,
+		...extra,
+	});
+	const project = (sessions: WorkspaceSession[]): WorkspaceSummary => ({ ...workspace, sessions });
+	const standalone = (sessions: WorkspaceSession[]): WorkspaceSummary => ({
+		id: STANDALONE_WORKSPACE_ID,
+		name: "Sessions",
+		kind: STANDALONE_PROJECT_KIND,
+		path: "",
+		sessions: sessions.map((item) => ({ ...item, workspaceId: STANDALONE_WORKSPACE_ID, workspaceName: "Sessions" })),
+	});
+	type Folders = Record<string, { id: string; name: string; sessionKeys: string[] }[]>;
+	const seedFolders = (folders: Folders, hostId?: string) => (client: QueryClient) => client.setQueryData(sessionFoldersQueryKey(hostId), folders);
+	const order = (workspaces: WorkspaceSummary[], includeCollapsed = false) =>
+		buildSidebarSessionOrder({ workspaces, includeCollapsed, sessionOrders: useSidebarOrderStore.getState().sessionOrders }).map((entry) => entry.sessionId);
+	/** The list's rows from top to bottom: folders by name, sessions by title. */
+	const rowsIn = (testId: string) =>
+		Array.from(screen.getByTestId(testId).querySelectorAll<HTMLElement>("[data-sidebar-nav-row]"), (row) => (row.getAttribute("aria-label") ?? row.textContent ?? "").replace(/^Open /, ""));
+	const folderRow = (name: string | RegExp) => screen.getByRole("treeitem", { name });
+
+	it("shows a folder made with the CLI under its project, with its sessions inside", async () => {
+		trustedApi.current = true;
+		getMock.mockImplementation(async (path: string) =>
+			path === "/api/v1/session-folders"
+				? { data: { folders: [{ id: "bugs", projectId: "proj-1", name: "Bugs", sessionIds: ["fix"] }] }, error: undefined }
+				: { data: { agents: [] }, error: undefined });
+		renderSidebar({ workspaces: [project([at("form", 9), at("fix", 5), at("pin", 1, { isPinned: true, pinnedAt: "2026-06-30T01:00:00Z" })])] });
+
+		await waitFor(() => expect(rowsIn("session-list-proj-1")).toEqual(["pin", "Bugs", "fix", "form"]));
+		expect(folderRow("Bugs")).toHaveAttribute("aria-expanded", "true");
+		expect(folderRow("Bugs")).toHaveAttribute("aria-level", "3");
+		expect(folderRow("Open fix")).toHaveAttribute("aria-level", "4");
+		expect(folderRow("Open form")).toHaveAttribute("aria-level", "3");
+	});
+
+	it("files sessions in a project's folders without losing any from the keyboard order or on delete", async () => {
+		const user = userEvent.setup();
+		const workspaces = [project([at("fix", 5, { status: "needs_input" }), at("form", 4), at("pin", 3, { isPinned: true })])];
+		postMock.mockResolvedValue({});
+		renderSidebar({ workspaces, seed: seedFolders({ "proj-1": [{ id: "bugs", name: "Bugs", sessionKeys: ["archived-long-ago", "fix"] }] }) });
+		expect(order(workspaces)).toEqual(["pin", "fix", "form"]);
+
+		await user.click(folderRow("Bugs"));
+		expect(screen.queryByRole("treeitem", { name: "Open fix" })).toBeNull();
+		expect(folderRow("Bugs, 1, Needs input")).toHaveAttribute("aria-expanded", "false");
+		expect(order(workspaces)).toEqual(["pin", "form"]);
+		expect(order(workspaces, true)).toEqual(["pin", "fix", "form"]);
+
+		act(() => dragEnds.get("sidebar-folders:proj-1")?.({ active: { id: "form" }, over: { id: "bugs" } }));
+		await waitFor(() => expect(order(workspaces)).toEqual(["pin"]));
+		expect(postMock).toHaveBeenCalledWith("/api/v1/projects/{id}/session-folders/assign", { params: { path: { id: "proj-1" } }, body: { folderId: "bugs", sessionIds: ["form"] } });
+		act(() => dragEnds.get("sidebar-folders:proj-1")?.({ active: { id: "form" }, over: null }));
+		expect(order(workspaces, true)).toEqual(["pin", "fix", "form"]);
+		expect(postMock).toHaveBeenCalledOnce();
+
+		await user.click(screen.getByRole("button", { name: "Actions for Bugs" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Delete folder" }));
+		await waitFor(() => expect(order(workspaces)).toEqual(["pin", "fix", "form"]));
+		expect(deleteMock).toHaveBeenCalledWith("/api/v1/projects/{id}/session-folders/{folderId}", { params: { path: { id: "proj-1", folderId: "bugs" } } });
+		expect(postMock).toHaveBeenCalledOnce();
+	});
+
+	it("takes a session out of its folder when it is dropped on the project", async () => {
+		const workspaces = [project([at("fix", 5), at("form", 4)])];
+		postMock.mockResolvedValue({});
+		renderSidebar({ workspaces, seed: seedFolders({ "proj-1": [{ id: "bugs", name: "Bugs", sessionKeys: ["form"] }] }) });
+		expect(rowsIn("session-list-proj-1")).toEqual(["Bugs", "form", "fix"]);
+
+		act(() => dragEnds.get("sidebar-folders:proj-1")?.({ active: { id: "form" }, over: { id: PROJECT_ROOT_DROP_ID } }));
+		await waitFor(() => expect(rowsIn("session-list-proj-1")).toEqual(["Bugs", "fix", "form"]));
+		expect(postMock).toHaveBeenCalledWith("/api/v1/projects/{id}/session-folders/assign", { params: { path: { id: "proj-1" } }, body: { sessionIds: ["form"] } });
+	});
+
+	it("files standalone sessions in this computer's standalone folders", async () => {
+		const user = userEvent.setup();
+		const workspaces = [standalone([at("solo-a", 9), at("solo-b", 8)])];
+		postMock.mockResolvedValue({});
+		renderSidebar({ workspaces, seed: seedFolders({ [STANDALONE_WORKSPACE_ID]: [{ id: "notes", name: "Notes", sessionKeys: ["solo-a"] }] }) });
+		expect(rowsIn(`session-list-${STANDALONE_WORKSPACE_ID}`)).toEqual(["Notes", "solo-a", "solo-b"]);
+		expect(order(workspaces)).toEqual(["solo-a", "solo-b"]);
+
+		await user.click(folderRow("Notes"));
+		expect(screen.queryByRole("treeitem", { name: "Open solo-a" })).toBeNull();
+		expect(order(workspaces)).toEqual(["solo-b"]);
+		expect(order(workspaces, true)).toEqual(["solo-a", "solo-b"]);
+
+		const params = { path: { id: STANDALONE_WORKSPACE_ID } };
+		act(() => dragEnds.get(`sidebar-folders:${STANDALONE_WORKSPACE_ID}`)?.({ active: { id: "solo-b" }, over: { id: "notes" } }));
+		await waitFor(() => expect(postMock).toHaveBeenCalledWith("/api/v1/projects/{id}/session-folders/assign", { params, body: { folderId: "notes", sessionIds: ["solo-b"] } }));
+		act(() => dragEnds.get(`sidebar-folders:${STANDALONE_WORKSPACE_ID}`)?.({ active: { id: "solo-a" }, over: { id: FOLDER_HOME_DROP_ID } }));
+		await waitFor(() => expect(postMock).toHaveBeenCalledWith("/api/v1/projects/{id}/session-folders/assign", { params, body: { sessionIds: ["solo-a"] } }));
+	});
+
+	it("makes a project's first folder from its menu", async () => {
+		const user = userEvent.setup();
+		postMock.mockResolvedValue({ data: { folder: { id: "bugs", projectId: "proj-1", name: "Bugs", sessionIds: [] } } });
+		renderSidebar({ workspaces: [project([at("fix", 5)])], seed: seedFolders({}) });
+
+		await user.click(screen.getByLabelText("Project actions for Project One"));
+		await openOrganize();
+		await user.click(await screen.findByRole("menuitem", { name: "New folder" }));
+		const name = await screen.findByRole("textbox");
+		await waitFor(() => expect(name).toHaveFocus());
+		await user.keyboard("Bugs{Enter}");
+		expect(postMock).toHaveBeenCalledWith("/api/v1/projects/{id}/session-folders", { params: { path: { id: "proj-1" } }, body: { name: "Bugs", sessionIds: [] } });
+		await waitFor(() => expect(rowsIn("session-list-proj-1")).toEqual(["Bugs", "fix"]));
+	});
+
+	it.each(["right-click", "actions"])("makes a standalone folder from the header's %s menu without folding the list", async (menu) => {
+		const user = userEvent.setup();
+		postMock.mockResolvedValue({ data: { folder: { id: "bills", projectId: STANDALONE_WORKSPACE_ID, name: "Bills", sessionIds: [] } } });
+		renderSidebar({ workspaces: [project([]), standalone([at("solo", 5)])], seed: seedFolders({}) });
+		const header = folderRow("Sessions");
+
+		if (menu === "actions") await user.click(screen.getByRole("button", { name: /^Project actions for Sessions/ }));
+		else fireEvent.contextMenu(header);
+		await user.click(await screen.findByRole("menuitem", { name: "New folder" }));
+		await waitFor(() => expect(screen.getByRole("textbox", { name: "Folder name" })).toHaveFocus());
+		expect(header).toHaveAttribute("aria-expanded", "true");
+		await user.keyboard("Bills{Enter}");
+		await waitFor(() => expect(rowsIn(`session-list-${STANDALONE_WORKSPACE_ID}`)).toEqual(["Bills", "solo"]));
+	});
+
+	it("moves a session to a folder from its right-click menu", async () => {
+		const user = userEvent.setup();
+		postMock.mockResolvedValue({});
+		renderSidebar({ workspaces: [project([at("fix", 5)])], seed: seedFolders({ "proj-1": [{ id: "bugs", name: "Bugs", sessionKeys: [] }] }) });
+
+		fireEvent.contextMenu(folderRow("Open fix"));
+		const move = await screen.findByRole("menuitem", { name: "Move to folder" });
+		act(() => move.focus());
+		await user.keyboard("{ArrowRight}");
+		await waitFor(() => expect(screen.getByRole("menuitem", { name: "Bugs" })).toHaveFocus());
+		await user.keyboard("{Enter}");
+		await waitFor(() => expect(postMock).toHaveBeenCalledWith("/api/v1/projects/{id}/session-folders/assign", { params: { path: { id: "proj-1" } }, body: { folderId: "bugs", sessionIds: ["fix"] } }));
+	});
+
+	it("offers no folder to a Cloud agent in the standalone list", async () => {
+		const workspaces = [standalone([at("solo", 5), at("cloudy", 4, { cloud: { orgId: "org-1" } })])];
+		renderSidebar({ workspaces, seed: seedFolders({ [STANDALONE_WORKSPACE_ID]: [{ id: "notes", name: "Notes", sessionKeys: [] }] }) });
+
+		fireEvent.contextMenu(folderRow(/^Open cloudy/));
+		await screen.findByRole("menuitem", { name: /^Archive/ });
+		expect(screen.queryByRole("menuitem", { name: "Move to folder" })).toBeNull();
+	});
+
+	it("offers no folder to a worker that another project's orchestrator started", async () => {
+		// The daemon files these only in the orchestrator's own project, and refuses them here.
+		const lead: WorkspaceSummary = { ...workspace, id: "lead", name: "Lead", sessions: [at("lead-orch", 1, { workspaceId: "lead", kind: "orchestrator" })] };
+		const own = at("own-orch", 1, { kind: "orchestrator" });
+		const workspaces = [
+			lead,
+			project([own, at("mine", 6, { parentSessionId: "own-orch" }), at("lent", 5, { parentSessionId: "lead-orch" }), at("far", 4, { parentSessionId: "lead-orch", parentHostId: "box" })]),
+			standalone([at("solo-lent", 5, { parentSessionId: "lead-orch" }), at("solo", 4)]),
+		];
+		renderSidebar({
+			workspaces,
+			seed: seedFolders({ "proj-1": [{ id: "bugs", name: "Bugs", sessionKeys: [] }], [STANDALONE_WORKSPACE_ID]: [{ id: "notes", name: "Notes", sessionKeys: [] }] }),
+		});
+		expect(Object.fromEntries(draggableRows)).toEqual({ mine: true, lent: false, far: true, "solo-lent": false, solo: true });
+
+		for (const [name, offered] of [["mine", true], ["lent", false], ["solo-lent", false]] as const) {
+			fireEvent.contextMenu(folderRow(`Open ${name}`));
+			await screen.findByRole("menuitem", { name: /^Archive/ });
+			expect(screen.queryAllByRole("menuitem", { name: "Move to folder" })).toHaveLength(offered ? 1 : 0);
+			fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+			await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+		}
+	});
+
+	it("steps from the open session to its neighbours after its folder is closed", async () => {
+		const user = userEvent.setup();
+		const workspaces = [project([at("first", 9), at("fix", 5), at("form", 4), at("last", 3)])];
+		mockParams.projectId = "proj-1";
+		mockParams.sessionId = "form";
+		renderSidebar({ workspaces, seed: seedFolders({ "proj-1": [{ id: "a", name: "Alpha", sessionKeys: ["first"] }, { id: "b", name: "Bugs", sessionKeys: ["fix", "form"] }] }) });
+		await user.click(folderRow("Bugs"));
+		expect(screen.queryByRole("treeitem", { name: "Open form" })).toBeNull();
+
+		const step = (direction: -1 | 1) =>
+			stepSessionNav(order(workspaces).map((sessionId) => ({ sessionId })), { sessionId: "form" }, direction)?.sessionId;
+		expect(order(workspaces)).toEqual(["first", "form", "last"]);
+		expect([step(-1), step(1)]).toEqual(["first", "last"]);
+
+		act(() => {
+			mockParams.sessionId = "last";
+			notifyRouteChange();
+		});
+		await waitFor(() => expect(order(workspaces)).toEqual(["first", "last"]));
+	});
+
+	it("opens a closed folder when one of its sessions is opened elsewhere", async () => {
+		useSidebarViewStore.setState({ collapsedFolders: new Set(["bugs"]) });
+		renderSidebar({ workspaces: [project([at("fix", 5), at("form", 4)])], seed: seedFolders({ "proj-1": [{ id: "bugs", name: "Bugs", sessionKeys: ["fix"] }] }) });
+		expect(rowsIn("session-list-proj-1")).toHaveLength(2);
+
+		act(() => {
+			mockParams.projectId = "proj-1";
+			mockParams.sessionId = "fix";
+			notifyRouteChange();
+		});
+		await waitFor(() => expect(rowsIn("session-list-proj-1")).toEqual(["Bugs", "fix", "form"]));
+	});
+
+	it("counts only sessions outside folders behind Show more, whatever the folders hold", async () => {
+		const user = userEvent.setup();
+		const filed = Array.from({ length: 8 }, (_, index) => at(`pin-${index}`, index, { isPinned: true, pinnedAt: `2026-06-30T01:0${index}:00Z` }));
+		const rest = Array.from({ length: 9 }, (_, index) => at(`rest-${index}`, 30 - index));
+		renderSidebar({
+			workspaces: [project([...filed, ...rest])],
+			seed: seedFolders({ "proj-1": [{ id: "bugs", name: "Bugs", sessionKeys: filed.map(({ id }) => id) }] }),
+		});
+		const listed = rowsIn("session-list-proj-1").filter((name) => name.startsWith("rest-"));
+		expect(listed).toEqual(["rest-0", "rest-1", "rest-2", "rest-3", "rest-4", "rest-5"]);
+		expect(rowsIn("session-list-proj-1").filter((name) => name.startsWith("pin-"))).toHaveLength(8);
+
+		await user.click(screen.getByRole("button", { name: "Show 3 more agents" }));
+		expect(rowsIn("session-list-proj-1").filter((name) => name.startsWith("rest-"))).toHaveLength(9);
+	});
+
+	it("walks folders with the arrow keys", async () => {
+		const user = userEvent.setup();
+		renderSidebar({ workspaces: [project([at("fix", 5), at("form", 4)])], seed: seedFolders({ "proj-1": [{ id: "bugs", name: "Bugs", sessionKeys: ["fix"] }] }) });
+		const project1 = document.querySelector<HTMLElement>('[data-sidebar-nav-row="project"]')!;
+		act(() => project1.focus());
+		await user.keyboard("{ArrowRight}");
+		expect(folderRow("Bugs")).toHaveFocus();
+		await user.keyboard("{ArrowRight}");
+		expect(folderRow("Open fix")).toHaveFocus();
+		await user.keyboard("{ArrowLeft}");
+		expect(folderRow("Bugs")).toHaveFocus();
+		await user.keyboard("{ArrowLeft}");
+		expect(folderRow(/^Bugs/)).toHaveAttribute("aria-expanded", "false");
+		await user.keyboard("{ArrowLeft}");
+		expect(project1).toHaveFocus();
+	});
+
+	it("files sessions of another computer's project on that computer", () => {
+		const remote = { ...workspace, id: "web", name: "web", hostId: "box", sessions: [at("fix", 5, { workspaceId: "web", hostId: "box" }), at("form", 4, { workspaceId: "web", hostId: "box" })] };
+		const key = sessionUiKey("web", "box");
+		renderSidebar({
+			workspaces: [project([])],
+			remoteHosts: [{ hostId: "box", label: "Build box", url: "http://box:3001", status: "connected" }],
+			remoteWorkspaces: [remote],
+			expandedProjectIds: [key],
+			seed: seedFolders({ [key]: [{ id: "bugs", name: "Bugs", sessionKeys: [sessionUiKey("form", "box")] }] }, "box"),
+		});
+		expect(rowsIn(`session-list-${key}`).map((name) => name.split(" · ")[0])).toEqual(["Bugs", "form", "fix"]);
 	});
 });
