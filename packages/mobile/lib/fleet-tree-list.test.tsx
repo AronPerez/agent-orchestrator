@@ -1181,16 +1181,16 @@ describe("FleetTreeList", () => {
 		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
 	});
 
-	it("takes the second tap of a double tap on Focus team, so that it opens nothing in the list", () => {
+	it.each([
+		["Focus team", (view: ReactTestRenderer) => act(() => button(view, "Focus team")!.props.onPress())],
+		["Back to results", (view: ReactTestRenderer) => press(view, "Back to results")],
+	])("takes the second tap of a double tap on %s, so that it opens nothing in the list", (_name, leaveDetails) => {
 		vi.useFakeTimers();
 		const view = renderTeams();
 		const covers = () => view.root.findAll((node) => (node.type as unknown) === "View" && node.props.testID === "fleet-tap-cover");
 		inspectRow(view, "Release");
-		press(view, "Back to results");
 		expect(covers()).toHaveLength(0);
-
-		inspectRow(view, "Release");
-		act(() => button(view, "Focus team")!.props.onPress());
+		leaveDetails(view);
 		expect(covers()).toHaveLength(1);
 		expect(covers()[0]!.props.onStartShouldSetResponder()).toBe(true);
 		act(() => { vi.advanceTimersByTime(350); });
@@ -1220,6 +1220,15 @@ describe("FleetTreeList", () => {
 		expect(count(details)).toHaveLength(1);
 		expect(count(page)).toHaveLength(0);
 		expect(page.findAllByProps({ testID: "fleet-session-path" }).length).toBeGreaterThan(0);
+	});
+
+	it("limits how large the text of the details' top row gets, and draws a line under that row", () => {
+		const view = renderTeams();
+		inspectRow(view, "Release");
+		const row = view.root.findByProps({ testID: "fleet-details-bar" });
+		expect(row.findAllByType("Text" as never).map(({ props }) => [props.children, props.maxFontSizeMultiplier]))
+			.toEqual([["Back to results", 1.3], [expect.stringMatching(/^\d+ of \d+$/), 1.3]]);
+		expect(Object.assign({}, ...row.props.style)).toMatchObject({ borderBottomWidth: 0.5, borderBottomColor: "#borderDefault" });
 	});
 
 	it("keeps the filter with a focused team, and says when nothing there needs you", () => {
@@ -1303,6 +1312,7 @@ describe("FleetTreeList", () => {
 		vi.useFakeTimers();
 		const view = renderTeams();
 		const wait = () => act(() => { vi.advanceTimersByTime(120); });
+		const later = () => act(() => { vi.advanceTimersByTime(10_000); });
 		const without = (id: string) => act(() => view.update(teamList({}, teamSessions.filter((session) => session.id !== id))));
 		const stepAndBack = () => {
 			fixtures.scrollToOffset.mockClear();
@@ -1325,6 +1335,7 @@ describe("FleetTreeList", () => {
 		expect(offsets()[0]).not.toBe(place);
 		layOut(view, { height: 240 });
 		wait();
+		later();
 		expect(offsets().slice(1)).toEqual([place]);
 		expect(vi.getTimerCount()).toBe(0);
 
@@ -1332,7 +1343,7 @@ describe("FleetTreeList", () => {
 		act(() => view.update(teamList({})));
 		stepAndBack();
 		without(stepped);
-		wait();
+		later();
 		expect(offsets()).toHaveLength(1);
 		expect(vi.getTimerCount()).toBe(0);
 

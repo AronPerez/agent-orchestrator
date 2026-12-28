@@ -87,7 +87,7 @@ import { statusVisual, type Theme } from "./theme";
 import { useTheme, useThemedStyles } from "./ThemeProvider";
 import { ToastHost } from "./Toast";
 import { Button, Dot, EmptyState } from "./ui";
-import { gutter, iconSize, press, radius, space, stateOpacity, touchTarget, type } from "./tokens";
+import { fontScaleCap, gutter, iconSize, press, radius, space, stateOpacity, touchTarget, type } from "./tokens";
 import { rowDividerWidth } from "./divider";
 import { useApp } from "./store";
 import { MINUTE_MS, useNow } from "./useNow";
@@ -418,7 +418,7 @@ function FleetSessionDetails({
 			style={[StyleSheet.absoluteFill, styles.details, { paddingTop: android ? overlayTopInset : 0 }]}
 			testID="fleet-session-details"
 		>
-			<View style={styles.bar}>
+			<View style={[styles.bar, styles.detailsBar]} testID="fleet-details-bar">
 				<Pressable
 					accessibilityLabel="Back to results"
 					accessibilityRole="button"
@@ -426,11 +426,11 @@ function FleetSessionDetails({
 					style={({ pressed }) => [styles.back, styles.barBack, pressed && styles.pressed]}
 				>
 					<AppSymbol name="back" size={iconSize.sm} color={theme.accent} />
-					<Text style={styles.backLabel}>Back to results</Text>
+					<Text maxFontSizeMultiplier={fontScaleCap.chrome} style={styles.backLabel}>Back to results</Text>
 				</Pressable>
 				{position < 0 ? null : (
 					<>
-						<Text style={styles.position}>{`${position + 1} of ${total}`}</Text>
+						<Text maxFontSizeMultiplier={fontScaleCap.chrome} style={styles.position}>{`${position + 1} of ${total}`}</Text>
 						{([
 							["Previous result", "chevronBackward", position - 1],
 							["Next result", "chevronForward", position + 1],
@@ -975,8 +975,16 @@ export function FleetTreeList({
 		// A row far away isn't drawn yet: that went near it, so look it up again.
 		if (!place && looks > 1) nextLook.current = setTimeout(() => scrollToRow(key, looks - 1), 120);
 	}, [layout, list, scrollTo]);
+	/** The details just closed under a tap: a second one would open what the list has there. */
+	const [tapCovered, setTapCovered] = useState(false);
+	useEffect(() => {
+		if (!tapCovered) return;
+		const timer = setTimeout(() => setTapCovered(false), DOUBLE_TAP_MS);
+		return () => clearTimeout(timer);
+	}, [tapCovered]);
 	const backToResults = useCallback(() => {
 		setSelectedKey(undefined);
+		setTapCovered(true);
 		if (steppedKey.current) scrollToRow(steppedKey.current);
 	}, [scrollToRow]);
 	const results = useMemo(() => inspecting ? mobileFleetResults(visible.projects, visible.leadIns) : [], [inspecting, visible]);
@@ -993,13 +1001,6 @@ export function FleetTreeList({
 	};
 	const ancestors = selected ? mobileFleetAncestors(selected, entries) : [];
 	const manager = selected && [selected.node, ...ancestors].find((node) => node.role === "manager");
-	/** The details just closed under a tap: a second one would open what the list has there. */
-	const [tapCovered, setTapCovered] = useState(false);
-	useEffect(() => {
-		if (!tapCovered) return;
-		const timer = setTimeout(() => setTapCovered(false), DOUBLE_TAP_MS);
-		return () => clearTimeout(timer);
-	}, [tapCovered]);
 	const focusTeam = manager && manager.key !== teamKey ? () => {
 		showTeam(manager.key);
 		setSelectedKey(undefined);
@@ -1573,6 +1574,7 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
 	matches: { paddingHorizontal: gutter, paddingBottom: space.sm },
 	details: { backgroundColor: theme.bgBase },
 	bar: { flexDirection: "row", alignItems: "center" },
+	detailsBar: { borderBottomWidth: rowDividerWidth, borderBottomColor: theme.borderDefault },
 	barBack: { flexGrow: 1, flexShrink: 1 },
 	position: { ...type.footnote, color: theme.textTertiary, fontVariant: ["tabular-nums"] },
 	step: { minWidth: touchTarget, minHeight: touchTarget, alignItems: "center", justifyContent: "center" },
