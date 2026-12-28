@@ -1,0 +1,454 @@
+[
+	{
+		"name": "a stall",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"provider stopped responding: no ACP output for 15m0s; failing the stalled prompt\",\"data\":{\"ao.persistentEventId\":\"acp-host:7d41c9e2b8a05f367d41c9e2b8a05f36:1397\",\"providerData\":{\"ao.promptStalled\":true}}}",
+		"line": "Update the notes tests: stopped responding. Nothing came from it for 15 minutes.",
+		"row": "Stopped responding: nothing from it for 15 minutes."
+	},
+	{
+		"name": "another stall limit",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"provider stopped responding: no ACP output for 1m0s; failing the stalled prompt\",\"data\":{\"ao.persistentEventId\":\"acp-host:7d41c9e2b8a05f367d41c9e2b8a05f36:1397\",\"providerData\":{\"ao.promptStalled\":true}}}",
+		"line": "Update the notes tests: stopped responding. Nothing came from it for 1 minute.",
+		"row": "Stopped responding: nothing from it for 1 minute."
+	},
+	{
+		"name": "a stall that ignored the cancel",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"provider stopped responding: no ACP output for 15m0s and no answer to the cancel; failing the stalled prompt\",\"data\":{\"ao.persistentEventId\":\"acp-host:7d41c9e2b8a05f367d41c9e2b8a05f36:1397\",\"providerData\":{\"ao.promptStalled\":true}}}",
+		"line": "Update the notes tests: stopped responding. Nothing came from it for 15 minutes.",
+		"row": "Stopped responding: nothing from it for 15 minutes."
+	},
+	{
+		"name": "an agent error with a sentence in it",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error: You've hit your limit. It resets at 5pm.\"}",
+		"line": "Update the notes tests: You've hit your limit. It resets at 5pm.",
+		"row": "You've hit your limit. It resets at 5pm."
+	},
+	{
+		"name": "an agent error with a sentence in its details",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error\",\"data\":{\"details\":\"You've hit your limit. It resets at 5pm.\"}}",
+		"line": "Update the notes tests: You've hit your limit. It resets at 5pm.",
+		"row": "You've hit your limit. It resets at 5pm."
+	},
+	{
+		"name": "an agent error with a sentence after it",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error\"}: (node:12) Warning: old\nThe model is busy.",
+		"line": "Update the notes tests: The model is busy.",
+		"row": "The model is busy."
+	},
+	{
+		"name": "a refused sign-in",
+		"by": "worker",
+		"stored": "chat driver requires authentication: ACP session/prompt: {\"code\":-32000,\"message\":\"Authentication required\",\"data\":{\"ao.persistentEventId\":\"acp-host:7d41c9e2b8a05f367d41c9e2b8a05f36:1397\"}} (auth_required)",
+		"line": "Update the notes tests: sign-in refused. Open its chat to log in.",
+		"row": "Sign-in refused. Open its chat to log in."
+	},
+	{
+		"name": "a refused sign-in the provider explains",
+		"by": "worker",
+		"stored": "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again. (auth_required)",
+		"line": "Update the notes tests: Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+		"row": "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."
+	},
+	{
+		"name": "a refused effort",
+		"by": "worker",
+		"stored": "The agent refused the effort setting \"Max\". Choose another one in the chat's settings, then send your message again.\nset ACP session option \"effort\": {\"code\":-32602,\"message\":\"Invalid params: Unknown config option: effort\"}",
+		"line": "Update the notes tests: the agent refused the effort setting “Max”.",
+		"row": "The agent refused the effort setting “Max”. Choose another one in its chat."
+	},
+	{
+		"name": "a refused model with quotes in its name",
+		"by": "worker",
+		"stored": "The agent refused the model setting \"Big \"2\"\". Choose another one in the chat's settings, then send your message again.\nset ACP session option \"model\": {\"code\":-32602,\"message\":\"Invalid params: Unknown config option: model\"}",
+		"line": "Update the notes tests: the agent refused the model setting “Big \"2\"”.",
+		"row": "The agent refused the model setting “Big \"2\"”. Choose another one in its chat."
+	},
+	{
+		"name": "a refused permission",
+		"by": "worker",
+		"stored": "The agent refused the permission setting \"Plan\". Choose another one in the chat's settings, then send your message again.\nset ACP session option \"permission\": {\"code\":-32602,\"message\":\"Invalid params: Unknown config option: permission\"}",
+		"line": "Update the notes tests: the agent refused the permission setting “Plan”.",
+		"row": "The agent refused the permission setting “Plan”. Choose another one in its chat."
+	},
+	{
+		"name": "a plain sentence",
+		"by": "worker",
+		"stored": "The build failed.",
+		"line": "Update the notes tests: The build failed.",
+		"row": "The build failed."
+	},
+	{
+		"name": "a sentence with more lines",
+		"by": "worker",
+		"stored": "Usage limit exceeded\n\nIt resets at 5pm.",
+		"line": "Update the notes tests: Usage limit exceeded\n\nIt resets at 5pm.",
+		"row": "Usage limit exceeded\n\nIt resets at 5pm."
+	},
+	{
+		"name": "a sentence in a script without capitals",
+		"by": "worker",
+		"stored": "ビルドに失敗しました。",
+		"line": "Update the notes tests: ビルドに失敗しました。",
+		"row": "ビルドに失敗しました。"
+	},
+	{
+		"name": "a sentence with a name and a number",
+		"by": "worker",
+		"stored": "GPT-5 is busy. The notes are saved as UTF-8.",
+		"line": "Update the notes tests: GPT-5 is busy. The notes are saved as UTF-8.",
+		"row": "GPT-5 is busy. The notes are saved as UTF-8."
+	},
+	{
+		"name": "the service's own words",
+		"by": "worker",
+		"stored": "the agent process exited (terminal session)",
+		"line": "Update the notes tests: the agent process exited (terminal session)",
+		"row": "the agent process exited (terminal session)"
+	},
+	{
+		"name": "a turn that failed without an error",
+		"by": "worker",
+		"stored": "the agent's turn failed",
+		"line": "Update the notes tests: the agent's turn failed",
+		"row": "the agent's turn failed"
+	},
+	{
+		"name": "an interrupted turn",
+		"by": "worker",
+		"stored": "the agent's turn was interrupted before it finished",
+		"line": "Update the notes tests: the agent's turn was interrupted before it finished",
+		"row": "the agent's turn was interrupted before it finished"
+	},
+	{
+		"name": "a cancelled task",
+		"by": "worker",
+		"stored": "the task was cancelled before the agent started it",
+		"line": "Update the notes tests: the task was cancelled before the agent started it",
+		"row": "the task was cancelled before the agent started it"
+	},
+	{
+		"name": "a turn that failed with only a code",
+		"by": "worker",
+		"stored": "the agent's turn failed (model_unavailable)",
+		"line": "Update the notes tests: the agent's turn failed",
+		"row": "the agent's turn failed"
+	},
+	{
+		"name": "the service's own words with a code",
+		"by": "worker",
+		"stored": "the agent needs to sign in again (auth_required)",
+		"line": "Update the notes tests: the agent needs to sign in again",
+		"row": "the agent needs to sign in again"
+	},
+	{
+		"name": "a stall of a worker that has only its id",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"provider stopped responding: no ACP output for 15m0s; failing the stalled prompt\",\"data\":{\"ao.persistentEventId\":\"acp-host:7d41c9e2b8a05f367d41c9e2b8a05f36:1397\",\"providerData\":{\"ao.promptStalled\":true}}}",
+		"line": "Stopped responding: nothing from it for 15 minutes.",
+		"row": "Stopped responding: nothing from it for 15 minutes.",
+		"workers": [
+			{
+				"sessionId": "storefront-12",
+				"name": "storefront-12"
+			}
+		]
+	},
+	{
+		"name": "a sentence of a worker that has only its id",
+		"by": "worker",
+		"stored": "The build failed.",
+		"line": "The build failed.",
+		"row": "The build failed.",
+		"workers": [
+			{
+				"sessionId": "storefront-12",
+				"name": "storefront-12"
+			}
+		]
+	},
+	{
+		"name": "a stall of a worker the record does not list",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"provider stopped responding: no ACP output for 15m0s; failing the stalled prompt\",\"data\":{\"ao.persistentEventId\":\"acp-host:7d41c9e2b8a05f367d41c9e2b8a05f36:1397\",\"providerData\":{\"ao.promptStalled\":true}}}",
+		"line": "Stopped responding: nothing from it for 15 minutes.",
+		"row": "Stopped responding: nothing from it for 15 minutes.",
+		"workers": []
+	},
+	{
+		"name": "the second worker's failure",
+		"by": "worker",
+		"stored": "The build failed.",
+		"line": "Check the links: The build failed.",
+		"row": "The build failed.",
+		"workers": [
+			{
+				"sessionId": "storefront-11",
+				"name": "Update the notes tests"
+			},
+			{
+				"sessionId": "storefront-12",
+				"name": "Check the links"
+			}
+		]
+	},
+	{
+		"name": "a start that may have reached the agent",
+		"by": "backlog task",
+		"stored": "Launch did not complete; not retried, because the worker may already have received its prompt. Re-add the task if it still needs doing. Cause: The agent is installed but the project credential was rejected",
+		"line": "Update the notes tests: didn't start. The agent is installed but the project credential was rejected.",
+		"row": "The agent is installed but the project credential was rejected. Not retried: it may already have its task."
+	},
+	{
+		"name": "a cause that ends its own sentence",
+		"by": "backlog task",
+		"stored": "Launch did not complete; not retried, because the worker may already have received its prompt. Re-add the task if it still needs doing. Cause: No agent.",
+		"line": "Update the notes tests: didn't start. No agent.",
+		"row": "No agent. Not retried: it may already have its task."
+	},
+	{
+		"name": "a refused start",
+		"by": "backlog task",
+		"stored": "Linked session is missing",
+		"line": "Update the notes tests: didn't start. Linked session is missing.",
+		"row": "Linked session is missing"
+	},
+	{
+		"name": "a refused start in lower case",
+		"by": "backlog task",
+		"stored": "agent \"codex\" is not signed in (auth_required)",
+		"line": "Update the notes tests: didn't start. agent \"codex\" is not signed in.",
+		"row": "agent \"codex\" is not signed in"
+	},
+	{
+		"name": "a refused start the record does not list",
+		"by": "backlog task",
+		"stored": "Linked session is missing",
+		"line": "Linked session is missing",
+		"row": "Linked session is missing",
+		"workers": []
+	},
+	{
+		"name": "an agent error with nothing to read",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error\",\"data\":{\"ao.persistentEventId\":\"acp-host:7d41c9e2b8a05f367d41c9e2b8a05f36:1397\"}}",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a rate limit",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error: API Error: 429 This request would exceed your account's rate limit. Please try again later.\"}",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a rate limit with its number at the end",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error: API Error: Request rejected (429)\"}",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a sentence with a status number",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error: API Error: 529 Overloaded\"}",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a sentence with a setting's name",
+		"by": "worker",
+		"stored": "Set CLINE_API_KEY and try again.",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a sentence with an id",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error: No conversation found with id 7d41c9e2-b8a0-4f36-9d41-c9e2b8a05f36\"}",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a sentence with JSON",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error: Bad reply {\\\"type\\\":\\\"error\\\"}\"}",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "the protocol's own words",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Invalid params: Unknown config option: effort\"}",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "an agent error that is not a sentence",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error: context deadline exceeded\"}",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "the same without its wrapper",
+		"by": "worker",
+		"stored": "context deadline exceeded",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a cancelled request",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Request cancelled\"}",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a request the provider cancelled",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error\",\"data\":{\"error\":\"Context canceled by the caller\"}}",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "an agent error cut short",
+		"by": "worker",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"provider stopped responding: no ACP output for 15m0s; failing the stalled ",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a session that failed to start",
+		"by": "worker",
+		"stored": "session failed to start: The workspace folder could not be created.",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "an option refused without its value",
+		"by": "worker",
+		"stored": "set ACP session option \"effort\": {\"code\":-32602,\"message\":\"Invalid params\"}",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "the session's id",
+		"by": "worker",
+		"stored": "session storefront-12 was archived before the task finished",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "the id of a worker of this swarm",
+		"by": "worker",
+		"stored": "The report from storefront-11 is missing.",
+		"line": "",
+		"row": "",
+		"workers": [
+			{
+				"sessionId": "storefront-11",
+				"name": "Check the links"
+			},
+			{
+				"sessionId": "storefront-12",
+				"name": "Update the notes tests"
+			}
+		]
+	},
+	{
+		"name": "the id of a queued task of this swarm",
+		"by": "worker",
+		"stored": "It waits for task-9.",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a start whose session ended",
+		"by": "backlog task",
+		"stored": "Launch did not complete; not retried, because the worker may already have received its prompt. Re-add the task if it still needs doing. Cause: session storefront-14 ended before its launch was committed",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a start with an exit code",
+		"by": "backlog task",
+		"stored": "spawn worker: exit status 128",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a start with no usable key",
+		"by": "backlog task",
+		"stored": "chat driver requires authentication: cline: Chat cannot use the API key saved for provider \"openrouter\"",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "a start with no usable key that may have reached the agent",
+		"by": "backlog task",
+		"stored": "Launch did not complete; not retried, because the worker may already have received its prompt. Re-add the task if it still needs doing. Cause: chat driver requires authentication: cline: Chat cannot use the API key saved for provider \"openrouter\"",
+		"line": "",
+		"row": ""
+	},
+	{
+		"name": "the orchestrator's own sentence",
+		"by": "",
+		"stored": "The orchestrator stopped.",
+		"line": "The orchestrator stopped."
+	},
+	{
+		"name": "the orchestrator's own sentence with a code",
+		"by": "",
+		"stored": "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again. (auth_required)",
+		"line": "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."
+	},
+	{
+		"name": "the orchestrator's own error with a sentence in it",
+		"by": "",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error: You've hit your limit. It resets at 5pm.\"}",
+		"line": "You've hit your limit. It resets at 5pm."
+	},
+	{
+		"name": "a declined team request",
+		"by": "",
+		"stored": "the team request was declined",
+		"line": "the team request was declined"
+	},
+	{
+		"name": "the orchestrator's own stall",
+		"by": "",
+		"stored": "ACP session/prompt: {\"code\":-32603,\"message\":\"provider stopped responding: no ACP output for 15m0s; failing the stalled prompt\",\"data\":{\"ao.persistentEventId\":\"acp-host:7d41c9e2b8a05f367d41c9e2b8a05f36:1397\",\"providerData\":{\"ao.promptStalled\":true}}}",
+		"line": ""
+	},
+	{
+		"name": "the orchestrator's own sign-in",
+		"by": "",
+		"stored": "chat driver requires authentication: ACP session/prompt: {\"code\":-32000,\"message\":\"Authentication required\",\"data\":{\"ao.persistentEventId\":\"acp-host:7d41c9e2b8a05f367d41c9e2b8a05f36:1397\"}} (auth_required)",
+		"line": ""
+	},
+	{
+		"name": "the orchestrator's own refused setting",
+		"by": "",
+		"stored": "The agent refused the effort setting \"Max\". Choose another one in the chat's settings, then send your message again.\nset ACP session option \"effort\": {\"code\":-32602,\"message\":\"Invalid params: Unknown config option: effort\"}",
+		"line": ""
+	},
+	{
+		"name": "a task that waited too long",
+		"by": "",
+		"stored": "backlog task task-9 expired: ",
+		"line": ""
+	},
+	{
+		"name": "a replaced orchestrator",
+		"by": "",
+		"stored": "the project's orchestrator was restarted or replaced after storefront-1 was given this goal, and the goal failed: You've hit your usage limit.",
+		"line": ""
+	}
+]
