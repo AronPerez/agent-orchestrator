@@ -1568,6 +1568,28 @@ describe("FleetTreeList", () => {
 		expect(workerRow(view, "Release")).toBeUndefined();
 	});
 
+	it("keeps a team that was focused after its manager had closed through a refresh, until that manager is deleted", async () => {
+		answerWith(past("Release", { parentSessionId: "orch" }));
+		const view = await renderTeam(teamSessions.filter(({ id }) => id !== "Release"), [orchestrator("orch")]);
+		const refresh = async () => {
+			await act(async () => list(view).props.refreshControl.props.onRefresh());
+			await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+		};
+		inspectRow(view, "Release");
+		act(() => button(view, "Focus team")!.props.onPress());
+		expect(outline(view)).toEqual(["orch", "  Release", "    Tax", "    Retries"]);
+
+		await refresh();
+		expect(lookUps()).toEqual(["Release", "Release"]);
+		expect(outline(view)).toEqual(["orch", "  Release", "    Tax", "    Retries"]);
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).not.toHaveLength(0);
+
+		answerWith();
+		await refresh();
+		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
+		expect(workerRow(view, "Release")).toBeUndefined();
+	});
+
 	it("looks up a closed manager before whoever started the worker, and nobody above the starter", async () => {
 		answerWith(past("Manager", { parentSessionId: "lead" }), past("Starter", { parentSessionId: "Above the starter" }));
 		const view = await renderTeam([worker("Task", { parentSessionId: "Starter", managerSessionId: "Manager" })], [orchestrator("lead")]);

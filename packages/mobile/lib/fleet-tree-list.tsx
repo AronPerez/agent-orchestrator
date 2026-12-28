@@ -854,8 +854,12 @@ export function FleetTreeList({
 	};
 	const team = teamKey ? entries.get(teamKey)?.node : undefined;
 	if (teamKey && !team) setTeamKey(undefined);
-	const teamManager = team && liveSessions.find((session) => hostedSessionKey(session) === hostedRowKey(team.machineId, team.session.id));
-	// One that has closed is not among the live sessions: its last copy stays.
+	const teamAddress = team && hostedRowKey(team.machineId, team.session.id);
+	const atTeamAddress = (session: HostedSession) => hostedSessionKey(session) === teamAddress;
+	const teamManager = teamAddress
+		? liveSessions.find(atTeamAddress) ?? archiveCandidates.find(atTeamAddress) ?? lookedUpAncestors.get(teamAddress)
+		: undefined;
+	// One that has closed can be in none of them for a while: its last copy stays.
 	if (teamManager !== focusedManager && (teamManager || !team)) setFocusedManager(teamManager);
 	/** Every session that is not archived, or only the focused team's. */
 	const live = useMemo(() => {
