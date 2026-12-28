@@ -63,6 +63,19 @@ describe("an unsent message with pictures in its words", () => {
 		expect(row).not.toHaveTextContent(".ao/attachments");
 	});
 
+	// Only a browser scrolls and cuts the line, so this checks what the strip itself does about it.
+	it("shows a picture past the end of the line while it has focus, then the start of the message again", async () => {
+		const { row } = pictureStrip(`${"Check every page of the site. ".repeat(20)}Compare the footer with ${MENU}.`, [MENU]);
+		const line = row.querySelector("p")!;
+		expect(line).toHaveClass("truncate", "focus-within:text-clip");
+		await userEvent.tab();
+		expect(line).toContainElement(document.activeElement as HTMLElement);
+		line.scrollLeft = 883;
+		await userEvent.tab();
+		expect(line).not.toContainElement(document.activeElement as HTMLElement);
+		expect(line.scrollLeft).toBe(0);
+	});
+
 	it("draws both pictures in the opened message too, and copies and retries it as written", async () => {
 		const user = userEvent.setup();
 		const text = `Use the layout of ${MENU}\nand put ${OVEN} at the top.`;

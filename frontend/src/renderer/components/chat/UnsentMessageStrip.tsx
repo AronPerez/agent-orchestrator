@@ -65,7 +65,13 @@ export function UnsentMessageStrip(props:
 				<span className={cn("shrink-0 text-xs font-medium", sending ? "text-muted-foreground" : "text-status-needs-you")}>
 					{sending ? t("chat.unsent.sending") : label ?? t("chat.unsent.label")}
 				</span>
-				<p className={cn("min-w-0 flex-1 truncate text-xs leading-relaxed", sending ? "text-muted-foreground" : "text-foreground")} title={expanded ? undefined : withLabels(text)}>
+				{/* The padding keeps a picture's focus ring whole. Focus scrolls the line to a picture past its end, where
+				    text-ellipsis draws nothing, so it is off until focus leaves and the line returns to its start. */}
+				<p
+					className={cn("-m-1 min-w-0 flex-1 truncate p-1 text-xs leading-relaxed focus-within:text-clip", sending ? "text-muted-foreground" : "text-foreground")}
+					title={expanded ? undefined : withLabels(text)}
+					onBlur={(event) => { event.currentTarget.scrollLeft = 0; }}
+				>
 					{expanded ? t("chat.unsent.retryHint") : withPictures(preview)}
 				</p>
 				{sending ? null : (
