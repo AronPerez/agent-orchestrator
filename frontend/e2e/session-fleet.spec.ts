@@ -288,7 +288,7 @@ for (const colorScheme of ["light", "dark"] as const) {
 		await expect(canvas.locator(".fleet-canvas-line path").first()).not.toHaveCSS("stroke", edge);
 
 		// Focus team takes a row of its own under the main button.
-		const details = page.getByRole("group", { name: "Details for Path worker 2" });
+		const details = page.getByRole("group", { name: "Selected session" });
 		const [open, team, block] = await Promise.all([
 			details.getByRole("button", { name: "Open session" }).boundingBox(),
 			details.getByRole("button", { name: "Focus team" }).boundingBox(),
@@ -314,8 +314,8 @@ for (const grouping of ["map", "status list"] as const) {
 		const menu = page.getByRole("menu", { name: "Fleet options" });
 		const choose = async (submenu: RegExp, choice: RegExp) => {
 			await page.keyboard.press("Shift+F10");
-			await menu.getByRole("menuitem", { name: submenu }).click();
-			await page.getByRole("menuitemradio", { name: choice }).click();
+			await menu.getByRole("menuitem", { name: submenu }).press("ArrowRight");
+			await page.getByRole("menuitemradio", { name: choice }).press("Enter");
 			await expect(page.getByRole("menu")).toHaveCount(0);
 		};
 		const worker = grouping === "map"
