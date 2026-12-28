@@ -460,16 +460,19 @@ func TestActionJoinsTheCallersRunningTurn(t *testing.T) {
 func TestAStartWithNoTurnNamesTheTurnItCountsFor(t *testing.T) {
 	for _, tc := range []struct {
 		name, from string
+		mode       domain.SessionMode
 		running    []string
 		want       string
 	}{
-		{name: "the woken agent", from: "parent", want: "turn-before"},
-		{name: "in its turn", from: "parent", running: []string{"turn-1"}},
-		{name: "two running turns", from: "parent", running: []string{"turn-1", "turn-2"}},
-		{name: "another session", from: "mer-1"},
-		{name: "the desktop, a routine or the queue"},
+		{name: "the woken agent", from: "parent", mode: domain.SessionModeChat, want: "turn-before"},
+		{name: "after its switch to a terminal", from: "parent", mode: domain.SessionModeTUI},
+		{name: "in its turn", from: "parent", mode: domain.SessionModeChat, running: []string{"turn-1"}},
+		{name: "two running turns", from: "parent", mode: domain.SessionModeChat, running: []string{"turn-1", "turn-2"}},
+		{name: "another session", from: "mer-1", mode: domain.SessionModeChat},
+		{name: "the desktop, a routine or the queue", mode: domain.SessionModeChat},
 	} {
 		svc, st, fc := actionFixture(t)
+		st.sessions["parent"] = domain.SessionRecord{ID: "parent", ProjectID: "mer", Mode: tc.mode}
 		st.runningTurns = map[string][]string{"conv-parent": tc.running}
 		fc.spawnRecord = domain.SessionRecord{ID: "child", ProjectID: "mer", Harness: "codex", CreatedAt: time.Now()}
 		cfg := ports.SpawnConfig{ProjectID: "mer", Kind: domain.KindWorker, ParentSessionID: "parent"}
