@@ -145,7 +145,7 @@ const AXES: Record<FleetCanvasDirection, Axes> = {
 };
 
 /** How the children of one card are set in rows, and where the rail that feeds the later rows runs. */
-type Rows = { wrap: number; gap: number; rowGap: number; inset: number; rail: number; column?: boolean; steady?: boolean };
+type Rows = { wrap: number; gap: number; rowGap: number; inset: number; rail: number; column?: boolean; steady?: boolean; straight?: boolean };
 
 const TEAM_PAIRS: Rows = { wrap: 2 * FLEET_CARD_WIDTH + TEAM_GAP, gap: TEAM_GAP, rowGap: 28, inset: 20, rail: 8 };
 // A stack is one card however many are in it. Its team keeps the room for two columns and the rail, and fills it from
@@ -153,8 +153,8 @@ const TEAM_PAIRS: Rows = { wrap: 2 * FLEET_CARD_WIDTH + TEAM_GAP, gap: TEAM_GAP,
 const STACK_PAIRS: Rows = { ...TEAM_PAIRS, steady: true };
 // One worker to a row, each reached from the rail at its side.
 const TEAM_COLUMN: Rows = { wrap: 0, gap: TEAM_GAP, rowGap: TEAM_GAP, inset: 24, rail: 8, column: true };
-// Every card above the teams feeds its rows from a slim strip, so the teams keep the width.
-const TEAM_STRIP = { inset: 12, rail: 4 };
+// What every card outside the teams feeds its rows from where the usual room for a rail would cut a team off.
+const SLIM_STRIP = { inset: 12, rail: 4 };
 const ONE_TEAM = TEAM_PAIRS.inset + TEAM_PAIRS.wrap;
 const TWO_TEAMS = 2 * ONE_TEAM + TEAM_GAP;
 
@@ -389,32 +389,59 @@ const isRailed = (node: LayoutNode) => node.rows.length > 1 || (node.setIn.colum
 const insetOf = (node: LayoutNode) => (isRailed(node) || node.setIn.steady ? node.setIn.inset : 0);
 const busRise = (parent: LayoutNode, line: readonly LayoutNode[]) => (line === parent.rows[0] ? BUS_RISE : parent.setIn.rowGap / 2);
 const holdsTeam = (node: LayoutNode): boolean => node.team === true || node.children.some(holdsTeam);
-/** How many cards stand above the deepest team, from this one down. */
-const levelsOverTeams = (node: LayoutNode): number => Math.max(0, ...node.children.filter(holdsTeam).map((child) => 1 + levelsOverTeams(child)));
+const teamsUnder = (node: LayoutNode) => node.children.filter((child) => child.team).length;
+/** Most of its sessions lead others. One or two workers with a helper do not make their manager one of these. */
+const leadsManagers = (node: LayoutNode) => {
+	const sessions = sum(node.children.map((child) => child.pile?.memberKeys.length ?? 1));
+	return teamsUnder(node) > 1 && 2 * teamsUnder(node) > sessions;
+};
 
 /** Teams stand side by side as far as the room goes. A folded team still counts, so closing one never resets the others. */
-function setTeams(trees: readonly LayoutNode[], room?: number): void {
-	const nodes: LayoutNode[] = [];
-	const visit = (node: LayoutNode) => {
-		nodes.push(node);
-		node.children.forEach(visit);
-	};
-	trees.forEach(visit);
-	const holdsTeams = (node: LayoutNode) => node.children.some((child) => child.team);
-	// Under one card: a manager alone there needs no room for a second one, whatever else its lead has started.
-	const abreast = nodes.some((node) => node.children.filter((child) => child.team).length > 1) ? 2 : 1;
-	const needed = abreast === 1 ? ONE_TEAM : TWO_TEAMS;
-	// The strip of every level counts from the start, so a card that starts a second row on one changes no team's columns.
-	const strips = Math.max(0, ...trees.map(levelsOverTeams)) * TEAM_STRIP.inset;
-	const pairsFit = room === undefined || (needed + strips) * FLEET_READABLE_ZOOM <= room;
-	for (const node of nodes) {
-		const pairs = node.children.some((child) => child.pile) ? STACK_PAIRS : TEAM_PAIRS;
-		if (node.team && !holdsTeams(node)) node.setIn = pairsFit ? pairs : TEAM_COLUMN;
+function measureTeams(axes: Axes, trees: readonly LayoutNode[], room?: number): void {
+	// Teams under a manager of managers are fitted by themselves, at its level, so a new one there changes no other team.
+	const above = new Map<LayoutNode, number | undefined>();
+	const teams: { node: LayoutNode; nested: boolean; under?: number }[] = [];
+	const others: LayoutNode[] = [];
+	let levels = 0;
+	const visit = (node: LayoutNode, level: number, nested: boolean, under?: number) => {
+		const isTeam = nested || (node.team === true && !leadsManagers(node));
+		const within = node.team && !isTeam ? level : under;
+		if (isTeam) teams.push({ node, nested, under });
 		else if (node.children.some(holdsTeam)) {
-			const wrap = room === undefined ? node.setIn.wrap : Math.max(pairsFit ? needed : 0, room - strips);
-			node.setIn = { ...node.setIn, ...TEAM_STRIP, wrap, gap: holdsTeams(node) ? TEAM_GAP : node.setIn.gap };
-		}
+			above.set(node, within);
+			if (within === undefined) levels = Math.max(levels, level);
+		} else others.push(node);
+		node.children.forEach((child) => visit(child, level + 1, isTeam, within));
+	};
+	trees.forEach((tree) => visit(tree, 1, false));
+	// Under one card: a manager alone there needs no room for a second one, whatever else its lead has started.
+	const isBeside = [...above].some(([node, under]) => under === undefined && teamsUnder(node) > 1);
+	// The strip of every level counts from the start, so a card that starts a second row on one changes no team's columns.
+	const fit = (under?: number) => {
+		const needed = isBeside || under ? TWO_TEAMS : ONE_TEAM;
+		const strips = under ?? levels;
+		const pairsFit = room === undefined || (needed + strips * SLIM_STRIP.inset) * FLEET_READABLE_ZOOM <= room;
+		return { pairsFit, wrap: room && (pairsFit ? Math.max(needed, room - strips * RAIL_INSET) : room - strips * SLIM_STRIP.inset) };
+	};
+	for (const { node, nested, under } of teams) {
+		const pairs = !nested && node.children.some((child) => child.pile) ? STACK_PAIRS : TEAM_PAIRS;
+		node.setIn = (nested ? node.children.length === 1 : fit(under).pairsFit) ? pairs : TEAM_COLUMN;
 	}
+	for (const [node, under] of above) {
+		const { gap, inset, rail } = teamsUnder(node) ? TEAM_PAIRS : node.setIn;
+		node.setIn = { ...node.setIn, wrap: fit(under).wrap ?? node.setIn.wrap, gap, inset, rail, straight: !node.team };
+	}
+	// Next to teams, no other card's rows are wider than theirs either.
+	const { wrap } = fit();
+	if (teams.length && wrap) for (const { setIn } of others) setIn.wrap = Math.min(setIn.wrap, wrap);
+	trees.forEach((tree) => measure(axes, tree));
+	if (!teams.length || !room) return;
+	const widthOf = (node: LayoutNode): number =>
+		insetOf(node) + (above.has(node) ? Math.max(node.setIn.wrap, ...node.children.map(widthOf)) : Math.max(0, ...node.rowWidths));
+	const cutsATeam = Math.max(...trees.map(widthOf)) * FLEET_READABLE_ZOOM > room;
+	if (!cutsATeam) return;
+	for (const node of [...above.keys(), ...others]) node.setIn = { ...node.setIn, ...SLIM_STRIP };
+	trees.forEach((tree) => measure(axes, tree));
 }
 const tallestTree = (line: readonly LayoutNode[]) => Math.max(...line.map((child) => child.treeHeight));
 const traysOf = (line: readonly LayoutNode[]) => line.flatMap((child) => (child.tray ? [{ stack: child, tray: child.tray }] : []));
@@ -422,6 +449,7 @@ const corridorOf = (line: readonly LayoutNode[]) => (traysOf(line).length > 1 ? 
 
 function measure(axes: Axes, node: LayoutNode): void {
 	node.children.forEach((child) => measure(axes, child));
+	node.rows = [];
 	let row: LayoutNode[] = [];
 	let rowWidth = 0;
 	const { wrap, gap, rowGap, steady } = node.setIn;
@@ -446,7 +474,7 @@ function measure(axes: Axes, node: LayoutNode): void {
 }
 
 function place(node: LayoutNode, left: number, top: number): void {
-	const { column, gap, rowGap } = node.setIn;
+	const { column, gap, rowGap, straight } = node.setIn;
 	node.x = column ? left : left + (node.treeWidth - node.across) / 2;
 	node.y = top;
 	node.contentLeft = left + (node.treeWidth - node.contentWidth) / 2;
@@ -461,6 +489,9 @@ function place(node: LayoutNode, left: number, top: number): void {
 		placeTrays(node, line, rowTop + tallestTree(line));
 		rowTop += node.rowHeights[index]!;
 	});
+	// The computer, the project and the lead over the same teams stand in one line.
+	const [only, second] = node.rows[0] ?? [];
+	if (straight && only && !second && holdsTeam(only)) node.x = only.x + (only.across - node.across) / 2;
 }
 
 function placeTrays(parent: LayoutNode, line: readonly LayoutNode[], bottom: number): void {
@@ -750,8 +781,8 @@ export function layoutFleetCanvas(items: readonly FleetCanvasItem[], options: Fl
 	const direction = options.direction ?? (positions ? placedDirection(items, positions) : "down");
 	const axes = AXES[direction];
 	const { trees, heldStacks } = buildTrees(axes, items, options);
-	if (direction === "down") setTeams(trees, options.room);
-	trees.forEach((tree) => measure(axes, tree));
+	if (direction === "down") measureTeams(axes, trees, options.room);
+	else trees.forEach((tree) => measure(axes, tree));
 	const layout: FleetCanvasLayout = { boxes: [], connectors: [], trays: [], heldStacks, width: 0, height: 0 };
 	const down = direction === "down";
 	const widest = Math.max(0, ...trees.map((tree) => tree.treeWidth));

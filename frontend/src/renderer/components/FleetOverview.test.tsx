@@ -1692,7 +1692,7 @@ describe("FleetOverview", () => {
 		const other = workspace("other", "Other project", [session("other-lead", "Other lead", "working", { kind: "orchestrator" })]);
 		it.each([
 			["two managers", [], [], 1068],
-			["a worker of the lead's own", [own], [], 1080],
+			["a worker of the lead's own", [own], [], 1088],
 			["a session without a manager too", [own, loose], [], 1092],
 			["a second project too", [own, loose], [other], 1104],
 		])("opens Top down with whole teams, two by two, in a 1280 window beside the sidebar: %s", (_, sessions, projects, width) => {

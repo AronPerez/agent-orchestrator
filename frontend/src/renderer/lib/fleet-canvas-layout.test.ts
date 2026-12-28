@@ -761,21 +761,27 @@ describe("managers side by side, top down", () => {
 	const own = children("lead", "own-", 1);
 	const loose = children("project", "loose-", 1);
 	const other = [item("other", "machine"), item("other-lead", "other")];
-	const steps = { own, loose, other, third: team("c", 4) };
+	const steps = { own, loose, other, third: team("c", 4), helper: [item("helper", "b-1")] };
+	/** A worker with a session of its own counts as a manager. */
+	const leading = (items: readonly FleetCanvasItem[], ...keys: string[]) =>
+		items.map((each) => (keys.includes(each.key) ? { ...each, pileState: undefined, team: true } : each));
+	const withStep = (items: FleetCanvasItem[], step: keyof typeof steps) =>
+		[...(step === "helper" ? leading(items, "b-1") : items), ...steps[step]];
 
 	it.each([[980, 1], [1011, 1], [1012, 2], [WIDE, 2], [1050, 2], [1068, 2], [1079, 2], [1080, 2], [1103, 2], [1104, 2], [1119, 2], [1284, 2]])(
 		"keeps the teams' columns and places in a room of %s whatever starts beside them on any level",
 		(room, columns) => {
-			for (const order of [["own", "third", "loose", "other"], ["other", "loose", "own", "third"], ["loose", "own", "other", "third"]] as const) {
+			for (const order of [["own", "third", "loose", "helper", "other"], ["other", "loose", "own", "third", "helper"], ["helper", "loose", "own", "other", "third"]] as const) {
 				let items = sample;
 				let before = layoutFleetCanvas(items, { room });
 				for (const step of order) {
-					items = [...items, ...steps[step]];
+					items = withStep(items, step);
 					const layout = layoutFleetCanvas(items, { room });
 					expect([columnsOf(layout, "a"), columnsOf(layout, "b")], step).toEqual([columns, columns]);
 					for (const { key, x, y } of before.boxes.filter((box) => /^[ab]/.test(box.key))) {
-						expect(Math.abs(boxOf(layout, key).x - x), `${key} after ${step}`).toBeLessThanOrEqual(12);
-						expect(boxOf(layout, key).y, `${key} after ${step}`).toBe(y);
+						expect(Math.abs(boxOf(layout, key).x - x), `${key} after ${step}`).toBeLessThanOrEqual(28);
+						// A helper makes room under its worker, in that team only.
+						if (step !== "helper" || key.startsWith("a")) expect(boxOf(layout, key).y, `${key} after ${step}`).toBe(y);
 					}
 					expect(layout.width * FLEET_READABLE_ZOOM, step).toBeLessThanOrEqual(room);
 					expectNoOverlap(layout);
@@ -784,6 +790,129 @@ describe("managers side by side, top down", () => {
 			}
 		},
 	);
+
+	it("keeps the columns of a manager that is alone when one of its workers starts a helper", () => {
+		const one = [...above, ...team("b", 4)];
+		const columns = () => [layoutFleetCanvas(one, { room: 1284 }), layoutFleetCanvas(withStep(one, "helper"), { room: 1284 })];
+		expect(columns().map((layout) => columnsOf(layout, "b"))).toEqual([2, 2]);
+	});
+
+	it.each([[NARROW], [WIDE], [1284]])("keeps a worker with a stack of helpers inside its team's width, in a room of %s", (room) => {
+		const layout = layoutFleetCanvas([...leading(sample, "b-1"), ...children("b-1", "idle-", 5, { pileState: "done" })], { room });
+		expect([columnsOf(layout, "a"), boxOf(layout, "b").y]).toEqual([room === NARROW ? 1 : 2, boxOf(layout, "a").y]);
+		expect(layout.width).toBe(layoutFleetCanvas(sample, { room }).width);
+		expectNoOverlap(layout);
+	});
+
+	it.each([1, 2, 3])("changes no other team's columns when %s of a manager's three workers start helpers", (helped) => {
+		const workers = ["c-1", "c-2", "c-3"].slice(0, helped);
+		const second = [...other, ...leading(team("c", 3, "other-lead"), ...workers), ...workers.map((key) => item(`${key}-helper`, key))];
+		const layout = layoutFleetCanvas([...sample, ...second], { room: WIDE });
+		expect([columnsOf(layout, "a"), columnsOf(layout, "b")]).toEqual([2, 2]);
+		expect(layout.width * FLEET_READABLE_ZOOM).toBeLessThanOrEqual(WIDE);
+		expectNoOverlap(layout);
+	});
+
+	it("keeps managers under one manager side by side when a worker beside it starts a helper", () => {
+		const tiers = [...above, item("top", "lead", { team: true }), ...team("a", 4, "top"), ...team("b", 4, "top"), item("own-1", "lead")];
+		const helped = [...leading(tiers, "own-1"), item("helper", "own-1")];
+		for (const items of [tiers, helped]) {
+			const layout = layoutFleetCanvas(items, { room: 1284 });
+			expect([columnsOf(layout, "a"), columnsOf(layout, "b"), boxOf(layout, "b").y]).toEqual([2, 2, boxOf(layout, "a").y]);
+		}
+	});
+
+	it("keeps a deep team inside its manager's width", () => {
+		const helpers = [...withStep(sample, "helper"), item("helper-2", "b-1"), item("helper-3", "b-1", { team: true }), item("deep", "helper-3")];
+		const layout = layoutFleetCanvas(helpers, { room: WIDE });
+		expect([columnsOf(layout, "a"), boxOf(layout, "b").y]).toEqual([2, boxOf(layout, "a").y]);
+		expect(layout.width).toBe(1068);
+		expectNoOverlap(layout);
+	});
+
+	describe("the strips beside the rows above the teams", () => {
+		const shapes = [[], own, [...own, ...loose], [...own, ...loose, ...other]];
+
+		it.each([[WIDE, [1068, 1088, 1092, 1104]], [1084, [1068, 1088, 1116, 1144]], [1284, [1068, 1088, 1116, 1144]]])("are slim only where a team would be cut off, in a room of %s", (room, widths) => {
+			const layouts = shapes.map((more) => layoutFleetCanvas([...sample, ...more], { room }));
+			expect(layouts.map(({ width }) => width)).toEqual(widths);
+			for (const { width } of layouts) expect(width * FLEET_READABLE_ZOOM).toBeLessThanOrEqual(room);
+		});
+
+		it.each([WIDE, 1084, 1284, NARROW])("leave the computer, the project and the lead in one straight line, in a room of %s", (room) => {
+			for (const more of shapes) {
+				const layout = layoutFleetCanvas([...sample, ...more], { room });
+				expect(new Set(["machine", "project", "lead"].map((key) => boxOf(layout, key).x)).size).toBe(1);
+				expectNoOverlap(layout);
+			}
+		});
+	});
+
+	it.each([
+		["five sessions without a manager", children("other", "s-", 5)],
+		["a lead with five workers and a session beside it", [item("lead-2", "other"), ...children("lead-2", "s-", 5), item("s-6", "other")]],
+	])("cuts no team off when a second project has %s", (_, more) => {
+		for (const room of [1012, WIDE, 1084, 1174, 1414]) {
+			const layout = layoutFleetCanvas([...sample, ...own, item("other", "machine"), ...more], { room });
+			expect([columnsOf(layout, "a"), columnsOf(layout, "b")], `${room}`).toEqual([2, 2]);
+			expect(layout.width * FLEET_READABLE_ZOOM, `${room}`).toBeLessThanOrEqual(room);
+			expectNoOverlap(layout);
+		}
+	});
+
+	it("leaves rows of five in a fleet without teams, whatever the room is", () => {
+		const items = [...above, ...children("lead", "w-", 7)];
+		expect(layoutFleetCanvas(items, { room: NARROW })).toEqual(layoutFleetCanvas(items));
+	});
+
+	it("never cuts off teams with two columns, sets a card on another, or changes a team for another's helper, in 400 random fleets", () => {
+		const columnsUnder = (boxes: readonly FleetCanvasBox[], key: string) => new Set(boxes.filter((box) => box.parentKey === key).map(({ x }) => x)).size;
+		// Mulberry32 with a fixed seed: the same fleets in every run.
+		let seed = 631;
+		const random = () => {
+			seed = (seed + 0x6d2b79f5) | 0;
+			let mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+			mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+			return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+		};
+		const upTo = (most: number) => Math.floor(random() * (most + 1));
+		const some = (parentKey: string, prefix: string, count: number) =>
+			children(parentKey, prefix, count).map((child) => (random() < 0.4 ? { ...child, pileState: "working" } : child));
+		const manager = (key: string) => {
+			const workers = some(key, `${key}-`, 1 + upTo(7));
+			if (random() < 0.6) return [item(key, "lead" + key[1], { team: true }), ...workers];
+			const helped = { ...workers[0]!, pileState: undefined, team: true };
+			return [item(key, "lead" + key[1], { team: true }), helped, ...workers.slice(1), ...some(helped.key, `${helped.key}-`, 1 + upTo(2))];
+		};
+		const project = (index: number) => [
+			item(`p${index}`, "machine"),
+			item(`lead${index}`, `p${index}`),
+			...Array.from({ length: upTo(4) }, (_, each) => manager(`m${index}${each}`)).flat(),
+			...some(`lead${index}`, `own${index}-`, upTo(7)),
+			...some(`p${index}`, `loose${index}-`, upTo(7)),
+		];
+		const faults: string[] = [];
+		for (let run = 0; run < 400; run++) {
+			const items = [item("machine"), ...Array.from({ length: 1 + upTo(2) }, (_, index) => project(index)).flat()];
+			const room = run % 2 ? 980 + upTo(100) : 560 + upTo(1140);
+			const { boxes, width } = layoutFleetCanvas(items, { room });
+			const teams = new Set(items.filter((each) => each.team && each.parentKey?.startsWith("lead")).map(({ key }) => key));
+			const isPaired = [...teams].some((key) => columnsUnder(boxes, key) === 2);
+			if (isPaired && width * FLEET_READABLE_ZOOM > room) faults.push(`fleet ${run} is ${width} wide in a room of ${room}`);
+			boxes.forEach((box, index) => {
+				const other = boxes.slice(index + 1).find((later) => overlaps(box, later));
+				if (other) faults.push(`fleet ${run}: ${box.key} on ${other.key}, in a room of ${room}`);
+			});
+			const workers = items.filter((each) => !each.team && each.parentKey && teams.has(each.parentKey));
+			const helped = workers[upTo(workers.length - 1)];
+			if (!helped) continue;
+			const after = layoutFleetCanvas([...leading(items, helped.key), item("new", helped.key)], { room });
+			for (const key of teams) {
+				if (key !== helped.parentKey && columnsUnder(boxes, key) !== columnsUnder(after.boxes, key)) faults.push(`fleet ${run}: a helper under ${helped.key} changes ${key}, in a room of ${room}`);
+			}
+		}
+		expect(faults).toEqual([]);
+	});
 
 	describe("one manager", () => {
 		const besideWorkers = (count: number) => [...above, ...team("a", 4), ...children("lead", "own-", count)];
