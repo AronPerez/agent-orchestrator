@@ -106,7 +106,7 @@ export function buildMobileFleetTree({
 			id: item.id,
 			projectId: item.projectId,
 			hostId: item.hostId,
-			title: "Orchestrator",
+			title: item.title ?? item.id,
 			parentHostId: item.parentHostId,
 			parentSessionId: item.parentSessionId,
 			kind: "orchestrator",
@@ -175,6 +175,7 @@ export function mobileFleetSearchText(
 		title,
 		id,
 		projectName,
+		worker ? undefined : "Orchestrator",
 		worker?.branchNaming ? undefined : worker?.branch,
 		...(worker ? sessionPullRequests(worker).map((pr) => `#${pr.number}`) : []),
 	].filter(Boolean).join("\n").toLowerCase();

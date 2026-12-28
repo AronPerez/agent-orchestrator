@@ -217,6 +217,10 @@ function connectionLabel(host: MobileFleetHost | undefined): string | undefined 
 	return host?.connection === "closed" ? "Offline" : undefined;
 }
 
+/** What an empty "Needs you" list says once every machine is read: the desktop's sentence. */
+const stillWorkingText = (count: number): string =>
+	`${count} ${count === 1 ? "session is" : "sessions are"} working. You can leave Fleet open or check progress.`;
+
 /** Why an empty "Needs you" list cannot be trusted, in the words the app uses for each cause. */
 function unreadReasons(hosts: readonly MobileFleetHost[], phoneOffline: boolean): string[] {
 	const staleText = (machine?: string, freshness?: MobileFleetHost["freshness"]) =>
@@ -1044,6 +1048,10 @@ export function FleetTreeList({
 	const total = countAll(stateCounts);
 	const matched = countAll(countMobileFleetStates(fleetSessions(visible.projects), visible.leadIns));
 	const unread = filter === "action" ? unreadReasons(hosts, phoneOffline) : [];
+	const [emptyTitle, emptyMessage] = searching ? ["No matches", "Try a different name, session ID, branch or pull request."]
+		: unread.length ? ["No sessions here", unread.join("\n")]
+			: filter === "action" ? ["Nothing needs you", stillWorkingText(stateCounts.working)]
+				: ["No sessions here", "This filter has no current matches."];
 	const header = (
 		<>
 			{ListHeaderComponent}
@@ -1080,8 +1088,8 @@ export function FleetTreeList({
 			{narrowedBy && matched === 0 && !(searching && archiveShown) ? (
 				<EmptyState
 					icon="search"
-					title={searching ? "No matches" : filter === "action" && !unread.length ? "Nothing needs you" : "No sessions here"}
-					message={searching ? "Try a different name, session ID, branch or pull request." : unread.join("\n") || "This filter has no current matches."}
+					title={emptyTitle}
+					message={emptyMessage}
 					action={filter ? <Button title="View all sessions" variant="secondary" onPress={() => setFilter(undefined)} /> : undefined}
 				/>
 			) : null}
