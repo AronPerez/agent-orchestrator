@@ -878,6 +878,89 @@ for (const { name, platform, userAgent, rightHandWorker } of [
 		expect(shed.lines.filter((line) => line.trimStart().startsWith("·"))).toEqual([]);
 		expect(shed).toMatchObject({ cut: true, past: 0 });
 	});
+
+	test("Change manager moves a session, then a whole team, with the keyboard on the moved card @T0", async ({ page }, testInfo) => {
+		const asked: unknown[] = [];
+		await page.route("http://127.0.0.1:8080/api/v1/access/check", (route) => {
+			asked.push(route.request().postDataJSON());
+			return route.fulfill({ json: { allowed: true } });
+		});
+		await storeManagers(page);
+		const { tree, card, panel, picture, titles, overlaps } = await openTeams(page, testInfo, { install });
+		const menu = page.getByRole("menu", { name: "Fleet options" });
+		const picker = page.getByRole("dialog", { name: "Change manager" });
+		const field = picker.getByRole("combobox", { name: "Search fleet" });
+		const before = ["Checkout release", "Confirm tax rounding", "Check payment retries", "Receipts team"];
+		const release = async () => {
+			const all = await titles();
+			return all.slice(all.indexOf("Checkout release"), all.indexOf("Checkout release") + 4);
+		};
+		const width = (value: number) => page.setViewportSize({ width: value, height: 800 });
+		const inView = async (title: string) => {
+			const [box, map] = [await card(title).boundingBox(), await tree.boundingBox()];
+			return box!.x >= map!.x && box!.y >= map!.y && box!.x + box!.width <= map!.x + map!.width && box!.y + box!.height <= map!.y + map!.height;
+		};
+		await expect(card("Confirm tax rounding")).toBeVisible();
+		await expect.poll(() => asked).toEqual([{ method: "PUT", path: "/api/v1/sessions/release/manager" }]);
+
+		// One session, by pointer.
+		for (const value of [700, 1280]) {
+			await width(value);
+			await card("Confirm tax rounding").click({ button: "right" });
+			await expect(menu.getByText("Confirm tax rounding")).toBeVisible();
+			await picture(`change-manager-menu-${value}`);
+			await menu.getByRole("menuitem", { name: "Change manager" }).click();
+			await expect(field).toBeFocused();
+			await expect(picker.getByRole("option", { selected: true })).toHaveText(/Checkout release.*Current/);
+			await picture(`change-manager-list-${value}`);
+			await page.keyboard.press("Escape");
+			await expect(picker).toHaveCount(0);
+			await expect(card("Confirm tax rounding")).toBeFocused();
+		}
+		await page.keyboard.press("Shift+F10");
+		await page.keyboard.press("Enter");
+		await expect(field).toBeFocused();
+		await page.keyboard.type("search team");
+		await page.keyboard.press("Enter");
+		await expect(picker).toHaveCount(0);
+		await expect(page.getByText("Moved to Search team")).toBeVisible();
+		await expect(card("Confirm tax rounding")).toBeFocused();
+		expect((await titles()).slice((await titles()).indexOf("Search team")).slice(0, 4)).toEqual(["Search team", "Rank exact matches", "Index new products", "Confirm tax rounding"]);
+		await expect(panel.getByText("Reports to Search team", { exact: true })).toBeVisible();
+		await expect(panel.getByText("Spawned by Checkout release", { exact: true })).toBeVisible();
+		await expect.poll(() => inView("Confirm tax rounding")).toBe(true);
+		expect(await overlaps()).toBe(false);
+		await picture("change-manager-moved-1280");
+		await width(700);
+		await picture("change-manager-moved-700");
+		await width(1280);
+		await page.getByRole("button", { name: "Undo" }).click();
+		await expect.poll(release).toEqual(before);
+		await expect(card("Confirm tax rounding")).toBeFocused();
+		await expect.poll(() => inView("Confirm tax rounding")).toBe(true);
+
+		// A whole team, from its details.
+		await card("Checkout release").click();
+		const button = panel.getByRole("button", { name: "Change manager" });
+		for (const value of [700, 1280]) {
+			await width(value);
+			await button.click();
+			await expect(picker.getByText("Checkout release · 2 sessions come along").first()).toBeVisible();
+			await picture(`change-manager-team-list-${value}`);
+			await page.keyboard.press("Escape");
+			await expect(button).toBeFocused();
+		}
+		await button.click();
+		await picker.getByRole("option", { name: /^Mobile team/ }).click();
+		await expect(page.getByText("Moved to Mobile team")).toBeVisible();
+		await expect(card("Checkout release")).toBeFocused();
+		expect((await titles()).slice(-6)).toEqual(["Mobile team", "Fix the cart badge", "Load pictures sooner", "Checkout release", "Confirm tax rounding", "Check payment retries"]);
+		await expect.poll(() => inView("Checkout release")).toBe(true);
+		expect(await overlaps()).toBe(false);
+		await picture("change-manager-team-moved-1280");
+		await width(700);
+		await picture("change-manager-team-moved-700");
+	});
 });
 
 test("the map goes straight to its place when the details close @T0", async ({ page }) => {
@@ -1714,10 +1797,10 @@ test.describe("Needs you while another machine's waiting worker cannot be read",
 });
 
 /** One project with five teams side by side, one of them under a closed manager. */
-async function openTeams(page: Page, testInfo: TestInfo, { accounts = "Accounts team" } = {}) {
+async function openTeams(page: Page, testInfo: TestInfo, { accounts = "Accounts team", install = installFakeAgent } = {}) {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
-	await installFakeAgent(page, { projectId: "store", projectName: "Storefront" });
+	await install(page, { projectId: "store", projectName: "Storefront" });
 	await page.addInitScript((accounts) => {
 		const started = (day: number) => ({ createdAt: `2026-12-${day}T09:00:00Z`, updatedAt: `2026-12-${day}T09:00:00Z` });
 		const session = (id: string, title: string, parentSessionId: string | undefined, more: Record<string, unknown> = {}) => ({
@@ -1817,89 +1900,6 @@ test("Fleet draws each session under its manager and says who gets a closed mana
 	// A manager changed elsewhere is drawn without a click, at the end of the new team.
 	await giveManager(page, "search-0", "mobile", true);
 	await expect.poll(async () => (await titles()).slice(-4)).toEqual(["Mobile team", "Fix the cart badge", "Load pictures sooner", "Rank exact matches"]);
-});
-
-test("Change manager moves a session, then a whole team, with the keyboard on the moved card @T0", async ({ page }, testInfo) => {
-	const asked: unknown[] = [];
-	await page.route("http://127.0.0.1:8080/api/v1/access/check", (route) => {
-		asked.push(route.request().postDataJSON());
-		return route.fulfill({ json: { allowed: true } });
-	});
-	await storeManagers(page);
-	const { tree, card, panel, picture, titles, overlaps } = await openTeams(page, testInfo);
-	const menu = page.getByRole("menu", { name: "Fleet options" });
-	const picker = page.getByRole("dialog", { name: "Change manager" });
-	const field = picker.getByRole("combobox", { name: "Search fleet" });
-	const before = ["Checkout release", "Confirm tax rounding", "Check payment retries", "Receipts team"];
-	const release = async () => {
-		const all = await titles();
-		return all.slice(all.indexOf("Checkout release"), all.indexOf("Checkout release") + 4);
-	};
-	const width = (value: number) => page.setViewportSize({ width: value, height: 800 });
-	const inView = async (title: string) => {
-		const [box, map] = [await card(title).boundingBox(), await tree.boundingBox()];
-		return box!.x >= map!.x && box!.y >= map!.y && box!.x + box!.width <= map!.x + map!.width && box!.y + box!.height <= map!.y + map!.height;
-	};
-	await expect(card("Confirm tax rounding")).toBeVisible();
-	await expect.poll(() => asked).toEqual([{ method: "PUT", path: "/api/v1/sessions/release/manager" }]);
-
-	// One session, by pointer.
-	for (const value of [700, 1280]) {
-		await width(value);
-		await card("Confirm tax rounding").click({ button: "right" });
-		await expect(menu.getByText("Confirm tax rounding")).toBeVisible();
-		await picture(`change-manager-menu-${value}`);
-		await menu.getByRole("menuitem", { name: "Change manager" }).click();
-		await expect(field).toBeFocused();
-		await expect(picker.getByRole("option", { selected: true })).toHaveText(/Checkout release.*Current/);
-		await picture(`change-manager-list-${value}`);
-		await page.keyboard.press("Escape");
-		await expect(picker).toHaveCount(0);
-		await expect(card("Confirm tax rounding")).toBeFocused();
-	}
-	await page.keyboard.press("Shift+F10");
-	await page.keyboard.press("Enter");
-	await expect(field).toBeFocused();
-	await page.keyboard.type("search team");
-	await page.keyboard.press("Enter");
-	await expect(picker).toHaveCount(0);
-	await expect(page.getByText("Moved to Search team")).toBeVisible();
-	await expect(card("Confirm tax rounding")).toBeFocused();
-	expect((await titles()).slice((await titles()).indexOf("Search team")).slice(0, 4)).toEqual(["Search team", "Rank exact matches", "Index new products", "Confirm tax rounding"]);
-	await expect(panel.getByText("Reports to Search team", { exact: true })).toBeVisible();
-	await expect(panel.getByText("Spawned by Checkout release", { exact: true })).toBeVisible();
-	await expect.poll(() => inView("Confirm tax rounding")).toBe(true);
-	expect(await overlaps()).toBe(false);
-	await picture("change-manager-moved-1280");
-	await width(700);
-	await picture("change-manager-moved-700");
-	await width(1280);
-	await page.getByRole("button", { name: "Undo" }).click();
-	await expect.poll(release).toEqual(before);
-	await expect(card("Confirm tax rounding")).toBeFocused();
-	await expect.poll(() => inView("Confirm tax rounding")).toBe(true);
-
-	// A whole team, from its details.
-	await card("Checkout release").click();
-	const button = panel.getByRole("button", { name: "Change manager" });
-	for (const value of [700, 1280]) {
-		await width(value);
-		await button.click();
-		await expect(picker.getByText("Checkout release · 2 sessions come along").first()).toBeVisible();
-		await picture(`change-manager-team-list-${value}`);
-		await page.keyboard.press("Escape");
-		await expect(button).toBeFocused();
-	}
-	await button.click();
-	await picker.getByRole("option", { name: /^Mobile team/ }).click();
-	await expect(page.getByText("Moved to Mobile team")).toBeVisible();
-	await expect(card("Checkout release")).toBeFocused();
-	expect((await titles()).slice(-6)).toEqual(["Mobile team", "Fix the cart badge", "Load pictures sooner", "Checkout release", "Confirm tax rounding", "Check payment retries"]);
-	await expect.poll(() => inView("Checkout release")).toBe(true);
-	expect(await overlaps()).toBe(false);
-	await picture("change-manager-team-moved-1280");
-	await width(700);
-	await picture("change-manager-team-moved-700");
 });
 
 test("Change manager works from Team list, tells two managers with one name apart, and moves no card in My layout @T0", async ({ page }, testInfo) => {
