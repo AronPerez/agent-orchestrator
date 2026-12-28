@@ -67,7 +67,14 @@ func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, droppe
 		if err != nil {
 			return errors.Errorf("requeue reports of turn %s: %w", turnID, err)
 		}
-		returned = append(returned, reports...)
+		for _, report := range reports {
+			if !report.MovesToSessionID.Valid {
+				returned = append(returned, report)
+			}
+		}
+	}
+	if err := s.moveReadyReports(ctx, q, now); err != nil {
+		return err
 	}
 	if len(returned) == 0 {
 		return nil

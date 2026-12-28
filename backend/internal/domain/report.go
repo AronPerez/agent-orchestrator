@@ -321,6 +321,12 @@ func (v ReportVerification) Validate() error {
 // ReportRecord is the durable report and outbox persistence shape. State and
 // outputs are independent, and neither changes authoritative session state.
 type ReportRecord struct {
+	// MovedAt is when the report last went to a new manager; zero if never.
+	MovedAt time.Time
+	// FiledUnder is the worker's stored manager when TargetSessionID was worked
+	// out. The store works it out again if the manager changed since; nil skips that.
+	FiledUnder *SessionID
+
 	// WaitingOnSessionID is the session a waiting report names with --on.
 	WaitingOnSessionID SessionID
 

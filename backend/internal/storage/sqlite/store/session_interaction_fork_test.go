@@ -55,4 +55,14 @@ func TestManagerMessageIsDirectionInV2AndNotOnTheWayBackToV1(t *testing.T) {
 	send(domain.OrchestratorModeV2, builder, peer, false)
 	send(domain.OrchestratorModeV2, orphan, ended, false)
 	send(domain.OrchestratorModeV2, remote, manager, false)
+
+	change(t, st, builder, peer)
+	send(domain.OrchestratorModeV2, builder, peer, true)
+	send(domain.OrchestratorModeV2, builder, manager, false)
+	send(domain.OrchestratorModeV1, builder, peer, false)
+	change(t, st, remote, manager)
+	send(domain.OrchestratorModeV2, remote, manager, true)
+	orchestrator := create(func(r *domain.SessionRecord) { r.Kind = domain.KindOrchestrator })
+	send(domain.OrchestratorModeV2, builder, orchestrator, true)
+	send(domain.OrchestratorModeV1, builder, orchestrator, true)
 }

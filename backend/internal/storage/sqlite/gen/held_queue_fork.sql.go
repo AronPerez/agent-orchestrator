@@ -165,13 +165,13 @@ func (q *Queries) MarkStoppedReportBatchSent(ctx context.Context, arg MarkStoppe
 const requeueReportsOfStoppedTurn = `-- name: RequeueReportsOfStoppedTurn :many
 UPDATE reports
 SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledged_at = NULL,
-    delivered_turn_id = '',
+    delivered_turn_id = '', maybe_sent = 0,
     available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
     delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
 WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?1
   AND (CAST(?2 AS BOOLEAN)
        OR session_id NOT IN (SELECT id FROM sessions WHERE kind = 'subagent'))
-RETURNING id, session_id, project_id, state, note, message, created_at, delivery_state, available_at, settlement_deadline, repeat_count, claim_token, claimed_at, delivery_attempts, acknowledged_at, last_error, delivery_batch_id, verification_state, verification_evidence, verification_started_at, verification_completed_at, verification_workspace_revision, verification_interaction_at, unacknowledged_attempts, target_session_id, delivered_turn_id, filter_decision, filter_reason, follow_up_id, wake_key, waiting_on_session_id
+RETURNING id, session_id, project_id, state, note, message, created_at, delivery_state, available_at, settlement_deadline, repeat_count, claim_token, claimed_at, delivery_attempts, acknowledged_at, last_error, delivery_batch_id, verification_state, verification_evidence, verification_started_at, verification_completed_at, verification_workspace_revision, verification_interaction_at, unacknowledged_attempts, target_session_id, delivered_turn_id, filter_decision, filter_reason, follow_up_id, wake_key, waiting_on_session_id, moves_to_session_id, maybe_sent, moved_at
 `
 
 type RequeueReportsOfStoppedTurnParams struct {
@@ -223,6 +223,9 @@ func (q *Queries) RequeueReportsOfStoppedTurn(ctx context.Context, arg RequeueRe
 			&i.FollowUpID,
 			&i.WakeKey,
 			&i.WaitingOnSessionID,
+			&i.MovesToSessionID,
+			&i.MaybeSent,
+			&i.MovedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -342,7 +342,7 @@ func (f *Filter) report(ctx context.Context, event domain.OrchestratorEvent) err
 // orchestrator's next turn without waking it, unless a follow-up waits for it.
 func (f *Filter) saveUserStarted(ctx context.Context, self domain.ReportRecord, earlier []domain.ReportRecord, now time.Time) (bool, error) {
 	session, ok, err := f.store.GetSession(ctx, self.SessionID)
-	if err != nil || !ok || !session.StartedByUser {
+	if err != nil || !ok || !session.ReportsFollowUser() {
 		return false, err
 	}
 	if awaited, err := f.matchesWatch(ctx, self); err != nil || awaited {
@@ -358,6 +358,9 @@ func (f *Filter) saveUserStarted(ctx context.Context, self domain.ReportRecord, 
 // absorbRepeat counts an exact repeat of an undelivered report on that report instead of keeping it.
 func (f *Filter) absorbRepeat(ctx context.Context, event domain.OrchestratorEvent, self domain.ReportRecord, earlier []domain.ReportRecord, now time.Time) (domain.ReportRecord, bool, error) {
 	for _, other := range earlier {
+		if other.TargetSessionID != self.TargetSessionID {
+			continue // It is for the worker's manager before.
+		}
 		if other.FilterReason == domain.ReportHeldStopped {
 			continue // It wakes nobody, and the repeat may have to.
 		}
@@ -460,14 +463,14 @@ func (f *Filter) fireFollowUps(ctx context.Context, self domain.ReportRecord, no
 	}
 	var ids []string
 	reason := domain.ReportReasonTimerSatisfied
-	for _, watch := range watches {
-		if watch.Matches(self) {
-			ids = append(ids, watch.ID)
-			reason = domain.ReportReasonWatchFired
-		}
-	}
-	// A report for a parent session does not reach the orchestrator, so it satisfies no timer.
+	// A report for a manager does not reach the orchestrator, so it fires no watch and satisfies no timer.
 	if self.TargetSessionID == "" {
+		for _, watch := range watches {
+			if watch.Matches(self) {
+				ids = append(ids, watch.ID)
+				reason = domain.ReportReasonWatchFired
+			}
+		}
 		timers, err := f.store.ListOpenOrchestratorTimers(ctx, self.SessionID)
 		if err != nil {
 			return false, err

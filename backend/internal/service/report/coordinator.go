@@ -80,6 +80,9 @@ type Delivery interface {
 
 // Coordinator delivers durable report batches to active orchestrators.
 type Coordinator struct {
+	unreturned       []unreturnedBatch                          // guarded by mu
+	routeMovedReport func(context.Context, domain.ReportRecord) // guarded by mu
+
 	store               DeliveryStore
 	delivery            Delivery
 	now                 func() time.Time
@@ -391,7 +394,13 @@ func (c *Coordinator) RunDue(ctx context.Context) (time.Duration, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	heldThisPass := map[domain.ProjectID]bool{}
+	if err := c.returnUnreturned(ctx); err != nil {
+		return c.retryDelay, err
+	}
 	for {
+		if err := c.routeMoved(ctx); err != nil {
+			return c.retryDelay, err
+		}
 		pending, err := c.store.ListPendingReportSchedule(ctx, 1)
 		if err != nil {
 			return c.retryDelay, err
@@ -428,7 +437,7 @@ func (c *Coordinator) RunDue(ctx context.Context) (time.Duration, error) {
 		}
 		// Held until a batch of the lane is delivered (see deliverLane).
 		c.earlyHold[lane] = now.Add(OrchestratorBusyRetry)
-		if err := c.deliverLane(ctx, lane); err != nil {
+		if err := c.deliverLane(ctx, lane); err != nil && !errors.Is(err, domain.ErrMovedReportsUnrouted) {
 			return c.retryDelay, err
 		}
 	}
@@ -582,10 +591,7 @@ func (c *Coordinator) earlyFlushAt(ctx context.Context, lane domain.ReportLane, 
 		if rec.IsTaskPreparation || (rec.Kind != domain.KindWorker || subagentsOnly) && rec.Kind != domain.KindSubagent {
 			continue
 		}
-		if rec.ParentHostID != "" && lane.Target != "" {
-			continue
-		}
-		if rec.ParentSessionID != lane.Target && (lane.Target != "" || rec.Kind == domain.KindSubagent) {
+		if rec.Manager() != lane.Target && (lane.Target != "" || rec.Kind == domain.KindSubagent) {
 			continue
 		}
 		if !rec.IsTerminated && (rec.Activity.State == domain.ActivityActive || rec.ProvisionState.IsProvisioning()) {
@@ -688,6 +694,9 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 	submitCtx := ports.WithHeldMessagesKept(ctx)
 	turnID, err := c.delivery.Submit(submitCtx, target.ID, message, delivery)
 	if errors.Is(err, domain.ErrReportDeliveryTruncated) {
+		if keepErr := c.keepIfHandedOver(ctx, batch, err); keepErr != nil {
+			return keepErr
+		}
 		turnID, err = c.delivery.Submit(submitCtx, target.ID, batch.RecoveryNotice(), delivery+":recovery")
 	}
 	if errors.Is(err, ErrReportDeliveryModeUnsupported) && target.ID == lane.Target {
@@ -705,6 +714,9 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 		}
 	}
 	if err != nil {
+		if keepErr := c.keepIfHandedOver(ctx, batch, err); keepErr != nil {
+			return keepErr
+		}
 		if errors.Is(err, ports.ErrMessagesHeld) {
 			return c.waitWithHeldMessages(ctx, batch)
 		}
@@ -862,7 +874,7 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	if !ok {
 		return ErrNoActiveOrchestrator
 	}
-	batch, err := c.claim(ctx, domain.ReportLane{ProjectID: projectID})
+	batch, err := c.claimRouted(ctx, domain.ReportLane{ProjectID: projectID})
 	if err != nil {
 		return err
 	}
@@ -901,6 +913,9 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	if err != nil {
 		if len(batch.Reports) == 0 {
 			return err
+		}
+		if keepErr := c.keepIfHandedOver(ctx, batch, err); keepErr != nil {
+			return keepErr
 		}
 		_, deferErr := c.store.DeferReportBatch(ctx, batch.ProjectID, batch.Token, c.now().UTC(), err.Error())
 		return errors.Join(err, deferErr)
@@ -948,7 +963,7 @@ func (c *Coordinator) PreparePiggyback(ctx context.Context, target domain.Sessio
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	batch, err := c.claim(ctx, domain.ReportLane{ProjectID: rec.ProjectID})
+	batch, err := c.claimRouted(ctx, domain.ReportLane{ProjectID: rec.ProjectID})
 	if err != nil || len(batch.Reports) == 0 {
 		return batch, err
 	}
@@ -1073,7 +1088,11 @@ func (c *Coordinator) isExpired(ctx context.Context, batch PreparedBatch) bool {
 		if report.FilterDecision == domain.ReportFilterRideAlong {
 			continue
 		}
-		if !report.CreatedAt.IsZero() && now.Sub(report.CreatedAt) >= c.expiry {
+		since := report.CreatedAt
+		if report.MovedAt.After(since) {
+			since = report.MovedAt
+		}
+		if !since.IsZero() && now.Sub(since) >= c.expiry {
 			return true
 		}
 	}
