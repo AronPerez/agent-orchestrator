@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Platform } from "react-native";
 import { fleetManagerChoices } from "../../product-ui/src/fleet-teams";
 import { ComposerSearchField } from "./chat/ComposerSearchField";
-import { allLiveOrchestrators, mobileFleetNames, mobileFleetSessions, mobileFleetStateLabel } from "./fleet-tree-model";
+import { allLiveOrchestrators, mobileFleetNames, mobileFleetSessions, mobileFleetStateLabel, type MobileFleetSession } from "./fleet-tree-model";
 import { haptics } from "./haptics";
 import { hostedRowKey, type HostedOrchestrator, type HostedSession } from "./hostedRows";
 import { NativePickerList } from "./NativePickerList";
@@ -35,12 +35,15 @@ export function ManagerPickerSheet({ sessionId, sessions, orchestrators, onClose
 		moved?.title,
 		comingAlong ? `${comingAlong} ${comingAlong === 1 ? "session comes" : "sessions come"} along` : undefined,
 	].filter(Boolean).join(" · ");
+	// An orchestrator without a title of its own is titled by its ID.
+	const titleOf = ({ id, kind, title }: MobileFleetSession) => kind === "orchestrator" && title === id ? "Orchestrator" : title;
 	const options = choices.map(({ session, manages }) => {
-		const sameTitle = choices.some((other) => other.session !== session && other.session.title === session.title);
+		const title = titleOf(session);
+		const sameTitle = choices.some((other) => other.session !== session && titleOf(other.session) === title);
 		return {
 			id: session.id,
 			section,
-			title: session.title,
+			title,
 			detail: [
 				session.kind === "orchestrator" ? undefined : manages ? "Manager" : "Worker",
 				mobileFleetStateLabel(session, theme),
