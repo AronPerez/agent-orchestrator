@@ -804,8 +804,8 @@ export function FleetOverview({
 	const ownSearchRef = useRef<HTMLInputElement>(null);
 	const searchRef = searchInputRef ?? ownSearchRef;
 	const searchRequested = useRef(false);
-	// The session whose card or row the menu was opened on.
-	const [menuKey, setMenuKey] = useState<string>();
+	/** The session whose card or row the menu was opened on, and what it offered then: an open menu does not grow. */
+	const [menu, setMenu] = useState<{ key: string; change: boolean }>();
 	const pickerRequested = useRef<string>(undefined);
 	/** Whose manager is being chosen, and the button that asked; without one the keyboard returns to the card. */
 	const [picking, setPicking] = useState<{ key: string; button?: HTMLElement }>();
@@ -869,12 +869,6 @@ export function FleetOverview({
 			sessions.map((session) => [fleetSessionKey(project.id, machine.id, session.id), session] as const))),
 		[fleet],
 	);
-	const changeable = useCanChangeManagers(useMemo(() => fleet.scopes.flatMap(({ project, machine, sessions }) => {
-		const hostId = machine.id === LOCAL_HOST ? undefined : machine.id;
-		const session = sessions.find(({ source }) => canHaveManager(source));
-		if (!session || (hostId && (hostsById.get(hostId)?.status !== "connected" || refusedHostIds.has(hostId)))) return [];
-		return [{ key: fleetProjectKey(project.id, machine.id), projectId: project.id, hostId, sessionId: session.id }];
-	}), [fleet, hostsById, refusedHostIds]));
 	const machinesWithSessions = useMemo(
 		() => new Set(fleet.scopes.flatMap(({ machine, sessions }) => sessions.length ? [machine.id] : [])),
 		[fleet],
@@ -897,6 +891,20 @@ export function FleetOverview({
 		};
 		return scopeFleetTree(fleet.projects, target);
 	}, [fleet, hostsById, scoped, scopeMachineId, scopeProjectId, t]);
+	/** Those with a session drawn here, whatever a search leaves of them. A project's board gets the whole fleet, only to look up who started what. */
+	const managedProjects = useMemo(() => {
+		const drawn = new Set(unorderedProjects.flatMap((project) => project.machines)
+			.flatMap(({ sessions }) => flattenFleetSessions(sessions, NO_KEYS))
+			.map(({ node }) => fleetProjectKey(node.projectId, node.machineId)));
+		return fleet.scopes.flatMap(({ project, machine, sessions }) => {
+			const key = fleetProjectKey(project.id, machine.id);
+			const hostId = machine.id === LOCAL_HOST ? undefined : machine.id;
+			const session = drawn.has(key) ? sessions.find(({ source }) => canHaveManager(source)) : undefined;
+			if (!session || (hostId && (hostsById.get(hostId)?.status !== "connected" || refusedHostIds.has(hostId)))) return [];
+			return [{ key, projectId: project.id, hostId, sessionId: session.id }];
+		});
+	}, [fleet, hostsById, refusedHostIds, unorderedProjects]);
+	const changeable = useCanChangeManagers(managedProjects);
 	const [heldOrder, setHeldOrder] = useState(NOTHING_HELD);
 	const [heldStacks, setHeldStacks] = useState<FleetHeldStacks>(new Map());
 	// What was saved from a machine may be old, so its cards are held only once it has answered.
@@ -1661,7 +1669,11 @@ export function FleetOverview({
 			},
 		};
 	};
-	const menuRow = changeableRow(menuKey);
+	const openMenuOn = (target: Element) => {
+		const key = target.closest("[data-fleet-session]")?.getAttribute("data-fleet-session");
+		setMenu(key ? { key, change: Boolean(changeableRow(key)) } : undefined);
+	};
+	const menuRow = menu?.change ? changeableRow(menu.key) : undefined;
 	const pickerRow = changeableRow(picking?.key);
 	// Its session closed or left meanwhile.
 	if (picking && !pickerRow) setPicking(undefined);
@@ -1903,7 +1915,7 @@ export function FleetOverview({
 				<ContextMenu>
 					<ContextMenuTrigger
 						asChild
-						onContextMenu={(event) => setMenuKey((event.target as Element).closest("[data-fleet-session]")?.getAttribute("data-fleet-session") ?? undefined)}
+						onContextMenu={(event) => openMenuOn(event.target as Element)}
 					>
 						<div className={cn("flex min-h-0 min-w-0 flex-col", detailsStay && selectedSession && !empty ? "w-detail-panel shrink-0" : "flex-1")} inert={mapCovered} onKeyDown={openMenuFromKeyboard} onKeyDownCapture={clearNotice} onPointerDownCapture={clearNotice} ref={mapRef}>
 							{empty ? emptyMessage : (

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { remoteWorkspaceQueryKey, workspaceQueryKey } from "../hooks/useWorkspaceQuery";
 import { setApiBaseUrl } from "../lib/api-client";
+import { LOCAL_HOST } from "../lib/hosts";
 import { queryClient } from "../lib/query-client";
 import { useUiStore } from "../stores/ui-store";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
@@ -16,13 +17,18 @@ type Call = { params?: { path: { sessionId: string } }; body: Record<string, str
 type Answer = { data?: unknown; error?: unknown; response: { status: number } };
 
 const api = vi.hoisted(() => ({ GET: vi.fn(), PUT: vi.fn(), POST: vi.fn() }));
+/** Every request, in the order it was sent: which computer, how, and what. */
+const sent = vi.hoisted(() => [] as string[]);
 vi.mock("../lib/host-clients", async (original) => ({
 	...await original<typeof import("../lib/host-clients")>(),
-	clientForSessionHost: (hostId?: string) => ({
-		GET: api.GET,
-		PUT: (_: string, call: Call) => api.PUT(hostId, call.params!.path.sessionId, call.body.managerSessionId) as Promise<Answer>,
-		POST: (_: string, call: Call) => api.POST(hostId, call.body) as Promise<Answer>,
-	}),
+	clientForSessionHost: (hostId?: string) => {
+		const send = (method: string, path: string) => sent.push(`${hostId ?? "here"} ${method} ${path}`);
+		return {
+			GET: (path: string, ...rest: unknown[]) => { send("GET", path); return api.GET(path, ...rest); },
+			PUT: (path: string, call: Call) => { send("PUT", path); return api.PUT(hostId, call.params!.path.sessionId, call.body.managerSessionId) as Promise<Answer>; },
+			POST: (path: string, call: Call) => { send("POST", path); return api.POST(hostId, call.body) as Promise<Answer>; },
+		};
+	},
 }));
 
 const session = (id: string, title: string, parentSessionId?: string, overrides: Overrides = {}): WorkspaceSession => ({
@@ -50,12 +56,13 @@ const give = (list: "here" | "box", sessionId: string, managerSessionId?: string
 	stored[list] = stored[list].map((each) => each.id === sessionId ? { ...each, managerSessionId } : each);
 };
 
-function Page({ remoteHosts = [], open = true }: { remoteHosts?: RemoteHost[]; open?: boolean }) {
+type Scope = Parameters<typeof FleetOverview>[0]["scope"];
+function Page({ remoteHosts = [], open = true, scope }: { remoteHosts?: RemoteHost[]; open?: boolean; scope?: Scope }) {
 	const here = useQuery({ queryKey: workspaceQueryKey, queryFn: async () => workspaceOf(stored.here), staleTime: Infinity }, queryClient);
 	const there = useQuery({ queryKey: remoteWorkspaceQueryKey("box"), queryFn: async () => workspaceOf(stored.box, "box"), staleTime: Infinity }, queryClient);
 	return (
 		<>
-			{open ? <FleetOverview localWorkspaces={here.data ?? []} onOpen={vi.fn()} remoteHosts={remoteHosts} remoteWorkspaces={there.data ?? []} /> : null}
+			{open ? <FleetOverview localWorkspaces={here.data ?? []} onOpen={vi.fn()} remoteHosts={remoteHosts} remoteWorkspaces={there.data ?? []} scope={scope} /> : null}
 			<input aria-label="Elsewhere" />
 			<GlobalToast />
 		</>
@@ -95,6 +102,7 @@ beforeEach(() => {
 	window.localStorage.clear();
 	queryClient.clear();
 	vi.clearAllMocks();
+	sent.length = 0;
 	useUiStore.setState({ globalToasts: [] });
 	api.POST.mockResolvedValue({ data: { allowed: true }, response: { status: 200 } });
 	api.PUT.mockImplementation(async (hostId: string | undefined, sessionId: string, managerSessionId: string | null) => {
@@ -166,6 +174,50 @@ describe("Change manager", () => {
 			await userEvent.click(card("Audit the footer"));
 			expect(within(panel()).getByRole("button", { name: "Change manager" })).toBeInTheDocument();
 			expect(api.POST).toHaveBeenCalledWith(undefined, { method: "PUT", path: "/api/v1/sessions/audit/manager" });
+		});
+	});
+
+	describe("asks who may change managers", () => {
+		const here = "here POST /api/v1/access/check";
+		const there = "box POST /api/v1/access/check";
+		const oven = session("oven", "Watch the oven");
+		const boardOf = (machineId: string) => ({ projectId: "store", machineId });
+		const offline: RemoteHost = { ...box, status: "offline" };
+
+		it.each([
+			["this computer, on the board of a project here", LOCAL_HOST, box, [here], "Audit the footer"],
+			["the other computer, on the board of a project there", "box", box, [there], "Watch the oven"],
+			["nobody, on the board of a project on a computer that is offline", "box", offline, [], undefined],
+			["both, on the page of the whole fleet", undefined, box, [here, there], "Watch the oven"],
+			["this computer alone, on the page of the whole fleet while the other is offline", undefined, offline, [here], "Audit the footer"],
+		] as const)("%s", async (_, machineId, host, asked, offered) => {
+			await show(team, { remoteHosts: [host], scope: machineId ? boardOf(machineId) : undefined }, [oven]);
+			expect(sent).toEqual(asked);
+			if (offered) expect(within(await menuOf(offered)).getByRole("menuitem", { name: "Change manager" })).toBeInTheDocument();
+			else expect(within(await menuOf("Watch the oven")).queryByRole("menuitem", { name: "Change manager" })).not.toBeInTheDocument();
+			expect(sent).toEqual(asked);
+		});
+
+		it("here too, once a session started from the other computer is drawn on its board", async () => {
+			await show([lead, session("audit", "Audit the footer", "store-9")], { remoteHosts: [box], scope: boardOf("box") }, [oven]);
+			expect(sent).toEqual([there]);
+			stored.here = [...stored.here, session("crumbs", "Sweep the crumbs", "oven", { parentHostId: "box" })];
+			await act(() => queryClient.invalidateQueries({ queryKey: workspaceQueryKey }));
+			await waitFor(() => expect(sent).toEqual([there, here]));
+			expect(card("Sweep the crumbs")).toHaveAttribute("aria-level", "3");
+			expect(within(await menuOf("Sweep the crumbs")).getByRole("menuitem", { name: "Change manager" })).toBeInTheDocument();
+		});
+
+		it("and an answer that comes while a menu is open waits for the next one", async () => {
+			let answer!: (value: Answer) => void;
+			api.POST.mockReturnValue(new Promise<Answer>((resolve) => { answer = resolve; }));
+			await show();
+			const menu = await menuOf("Audit the footer");
+			const before = menu.textContent;
+			await act(async () => { answer({ data: { allowed: true }, response: { status: 200 } }); await new Promise((resolve) => setTimeout(resolve, 0)); });
+			expect(menu.textContent).toBe(before);
+			await userEvent.keyboard("{Escape}");
+			expect(within(await menuOf("Audit the footer")).getByRole("menuitem", { name: "Change manager" })).toBeInTheDocument();
 		});
 	});
 
