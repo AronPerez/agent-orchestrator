@@ -733,6 +733,31 @@ describe("managers side by side, top down", () => {
 			expect(boxOf(layout, "b").x).toBe(boxOf(layout, "b-1").x);
 		});
 
+		it("keeps its open tray's size while workers leave it, and sizes it anew once it is closed and opened", () => {
+			const openStacks = new Set([stackKey]);
+			let layout = layoutFleetCanvas(fleet(0, ["b", "c"]), { room: 1200, openStacks });
+			const size = ({ trays: [tray] }: FleetCanvasLayout) => [tray!.width, tray!.height];
+			const opened = size(layout);
+			// Those that left stand two by two after the stack. Their rows push the teams below down, and nothing else moves.
+			for (const [asking, down] of [[1, 12], [2, 80], [3, 0], [4, 80]] as const) {
+				const team = fleet(asking, ["b", "c"]);
+				const next = layoutFleetCanvas(team, { room: 1200, openStacks, heldStacks: layout.heldStacks });
+				expect(size(next)).toEqual(opened);
+				for (const key of ["machine", "project", "lead", "a", stackKey, "b", "b-1", "c", "c-1"]) {
+					const before = boxOf(layout, key);
+					expect(boxOf(next, key), key).toMatchObject({ x: before.x, y: before.y + (/^[bc]/.test(key) ? down : 0) });
+				}
+				const settled = layoutFleetCanvas(team, { room: 1200, openStacks, heldStacks: next.heldStacks });
+				expect(settled.heldStacks, "nothing new to hold").toBe(next.heldStacks);
+				expectNoOverlap(next);
+				layout = next;
+			}
+			const closed = layoutFleetCanvas(fleet(4, ["b", "c"]), { room: 1200, heldStacks: layout.heldStacks });
+			const again = layoutFleetCanvas(fleet(4, ["b", "c"]), { room: 1200, openStacks, heldStacks: closed.heldStacks });
+			expect(size(again)[0]).toBeLessThan(opened[0]!);
+			expect(size(again)[1]).toBeLessThan(opened[1]!);
+		});
+
 		it("grows by one card in a narrow window, and moves no team sideways", () => {
 			const before = layoutFleetCanvas(fleet(0, ["b", "c"]), { room: NARROW });
 			const after = layoutFleetCanvas(fleet(1, ["b", "c"]), { room: NARROW, heldStacks: before.heldStacks });
