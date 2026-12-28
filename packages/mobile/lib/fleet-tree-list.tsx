@@ -13,8 +13,11 @@ import {
 	StyleSheet,
 	Text,
 	View,
+	type LayoutRectangle,
 	type ScrollViewProps,
+	type ViewProps,
 } from "react-native";
+import { SafeAreaListener } from "react-native-safe-area-context";
 import {
 	fleetState,
 	fleetStateOrder,
@@ -504,6 +507,22 @@ export function FleetTreeList({
 	const steppedKey = useRef<string>(undefined);
 	const ownListRef = useRef<FlatList<MobileFleetRow>>(null);
 	const list = listRef ?? ownListRef;
+	/** The list's page, what iOS's bars cover of it, its content, and the places of the rows now drawn. */
+	const layout = useRef({ height: 0, top: 0, bottom: 0, content: 0, rows: new Map<string, LayoutRectangle>() }).current;
+	const insetsForBars = Platform.OS === "ios" && contentInsetAdjustmentBehavior === "automatic";
+	const FleetCell = useMemo(() => function FleetCell({ onLayout, ...cell }: ViewProps & { cellKey: string }) {
+		const { cellKey } = cell;
+		useEffect(() => () => { layout.rows.delete(cellKey); }, [cellKey]);
+		return (
+			<View
+				{...cell}
+				onLayout={(event) => {
+					layout.rows.set(cellKey, event.nativeEvent.layout);
+					onLayout?.(event);
+				}}
+			/>
+		);
+	}, [layout]);
 	const searchWords = useMemo(() => query.toLowerCase().split(/\s+/).filter(Boolean), [query]);
 	const searching = searchWords.length > 0;
 	const narrowedBy = searching || filter || teamKey ? JSON.stringify([teamKey ?? "", filter ?? "", searchWords]) : "";
@@ -809,19 +828,33 @@ export function FleetTreeList({
 		onInspectingChange?.(true);
 		return () => onInspectingChange?.(false);
 	}, [inspecting, onInspectingChange]);
+	/** The next look for a row that wasn't drawn yet. It ends when the person moves on. */
+	const nextLook = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const inspect = useCallback((key: string) => {
 		Keyboard.dismiss();
+		clearTimeout(nextLook.current);
 		steppedKey.current = undefined;
 		setSelectedKey(key);
 	}, []);
+	// The native scroll stops at ends that leave out the bars, so the list's own are kept to here.
+	const scrollTo = useCallback((offset: number) => {
+		clearTimeout(nextLook.current);
+		const { height, top, bottom, content } = layout;
+		list.current?.scrollToOffset({ offset: Math.max(0 - top, Math.min(offset, content + bottom - height)), animated: false });
+	}, [layout, list]);
 	const showTeam = (key: string | undefined) => {
 		setTeamKey(key);
-		list.current?.scrollToOffset({ offset: 0, animated: false });
+		scrollTo(-layout.top);
 	};
-	const scrollToRow = useCallback((key: string) => {
+	const scrollToRow = useCallback((key: string, looks = 5) => {
 		const index = rowsRef.current.findIndex((row) => row.key === key);
-		if (index >= 0) list.current?.scrollToIndex({ index, animated: false, viewPosition: 1 / 3 });
-	}, [list]);
+		if (index < 0 || !list.current) return;
+		const place = layout.rows.get(key);
+		const { y, height } = place ?? { y: (layout.content * index) / rowsRef.current.length, height: 0 };
+		scrollTo(y - (layout.height - height) / 3);
+		// A row far away isn't drawn yet: that went near it, so look it up again.
+		if (!place && looks > 1) nextLook.current = setTimeout(() => scrollToRow(key, looks - 1), 120);
+	}, [layout, list, scrollTo]);
 	const backToResults = useCallback(() => {
 		setSelectedKey(undefined);
 		if (steppedKey.current) scrollToRow(steppedKey.current);
@@ -1259,14 +1292,13 @@ export function FleetTreeList({
 				importantForAccessibility={inspecting ? "no-hide-descendants" : "auto"}
 				scrollsToTop={!inspecting}
 				data={rows}
-				// A row far down has no measured place yet: go near it, then look it up again.
-				onScrollToIndexFailed={({ index, averageItemLength }) => {
-					const { key } = rows[index]!;
-					list.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
-					setTimeout(() => scrollToRow(key), 120);
-				}}
+				CellRendererComponent={FleetCell}
+				onContentSizeChange={(_width, height) => { layout.content = height; }}
+				onTouchStart={() => clearTimeout(nextLook.current)}
+				scrollToOverflowEnabled={insetsForBars}
 				keyExtractor={(item) => item.key}
-				contentContainerStyle={{ flexGrow: 1, paddingBottom: contentBottomInset }}
+				// Grown for an empty list's message only: rows that fit between the bars don't scroll.
+				contentContainerStyle={{ flexGrow: rows.length ? 0 : 1, paddingBottom: contentBottomInset }}
 				contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
 				keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
 				keyboardShouldPersistTaps="handled"
@@ -1284,6 +1316,15 @@ export function FleetTreeList({
 					/>
 				)}
 				renderItem={renderItem}
+			/>
+			{/* After the list, never before it: iOS's large title follows the page's first views to a scroll view. */}
+			<SafeAreaListener
+				pointerEvents="none"
+				style={StyleSheet.absoluteFill}
+				onChange={({ insets, frame }) => {
+					layout.height = frame.height;
+					if (insetsForBars) Object.assign(layout, { top: insets.top, bottom: insets.bottom });
+				}}
 			/>
 			{selected ? (
 				<FleetSessionDetails

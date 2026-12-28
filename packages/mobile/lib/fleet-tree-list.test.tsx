@@ -11,7 +11,6 @@ const fixtures = vi.hoisted(() => ({
 	push: vi.fn(),
 	platform: "ios",
 	scrollToOffset: vi.fn(),
-	scrollToIndex: vi.fn(),
 	focusEffects: new Set<{ focus(): void; blur(): void }>(),
 	blur: () => { for (const effect of fixtures.focusEffects) effect.blur(); },
 	focus: () => { for (const effect of fixtures.focusEffects) effect.focus(); },
@@ -61,6 +60,7 @@ vi.mock("./api", () => ({
 		}
 	},
 }));
+vi.mock("react-native-safe-area-context", () => ({ SafeAreaListener: "SafeAreaListener" }));
 vi.mock("@react-native-async-storage/async-storage", () => ({
 	default: { getItem: fixtures.getItem, setItem: fixtures.setItem },
 }));
@@ -69,11 +69,11 @@ vi.mock("react-native", async () => {
 	const host = (name: string) => ({ children, ...props }: { children?: React.ReactNode }) => React.createElement(name, props, children);
 	return {
 		AccessibilityInfo: { announceForAccessibility: fixtures.announce },
-		FlatList: React.forwardRef(function FlatList({ data, renderItem, ListHeaderComponent, ListEmptyComponent, ...props }: any, ref) {
-			React.useImperativeHandle(ref, () => ({ scrollToOffset: fixtures.scrollToOffset, scrollToIndex: fixtures.scrollToIndex }));
+		FlatList: React.forwardRef(function FlatList({ data, renderItem, CellRendererComponent, ListHeaderComponent, ListEmptyComponent, ...props }: any, ref) {
+			React.useImperativeHandle(ref, () => ({ scrollToOffset: fixtures.scrollToOffset }));
 			return React.createElement("FlatList", { ...props, data },
 				ListHeaderComponent,
-				data.length ? data.map((item: unknown, index: number) => React.createElement(React.Fragment, { key: (item as { key: string }).key }, renderItem({ item, index }))) : ListEmptyComponent);
+				data.length ? data.map((item: { key: string }, index: number) => React.createElement(CellRendererComponent, { key: item.key, cellKey: item.key }, renderItem({ item, index }))) : ListEmptyComponent);
 		}),
 		BackHandler: {
 			addEventListener: (_event: string, handler: () => boolean) => {
@@ -86,7 +86,7 @@ vi.mock("react-native", async () => {
 		Pressable: host("Pressable"),
 		ScrollView: host("ScrollView"),
 		RefreshControl: host("RefreshControl"),
-		StyleSheet: { create: (styles: object) => styles },
+		StyleSheet: { absoluteFill: {}, create: (styles: object) => styles },
 		Text: host("Text"),
 		View: host("View"),
 		Alert: { alert: vi.fn() },
@@ -224,7 +224,6 @@ beforeEach(() => {
 	fixtures.announce.mockClear();
 	fixtures.platform = "ios";
 	fixtures.scrollToOffset.mockClear();
-	fixtures.scrollToIndex.mockClear();
 	fixtures.back = [];
 	fixtures.getItem.mockReset().mockResolvedValue(null);
 	fixtures.setItem.mockClear();
@@ -1046,6 +1045,18 @@ describe("FleetTreeList", () => {
 		expect(index).toBeGreaterThanOrEqual(0);
 		return index;
 	};
+	const HEADER = 200;
+	const ROW = 60;
+	/** Lays the list out in a page of `height`: a header, then rows, under bars that cover its top and bottom. */
+	const layOut = (view: ReactTestRenderer, { height, top = 0, bottom = 0 }: { height: number; top?: number; bottom?: number }) => act(() => {
+		const content = HEADER + list(view).props.data.length * ROW;
+		view.root.findByType("SafeAreaListener" as never).props.onChange({ insets: { top, bottom }, frame: { height } });
+		list(view).props.onContentSizeChange(400, content);
+		const cells = view.root.findAll((node) => (node.type as unknown) === "View" && node.props.cellKey);
+		expect(cells).toHaveLength(list(view).props.data.length);
+		cells.forEach((cell, index) => cell.props.onLayout({ nativeEvent: { layout: { y: HEADER + index * ROW, height: ROW } } }));
+	});
+	const offsets = () => fixtures.scrollToOffset.mock.calls.map(([{ offset }]) => offset);
 	const inspectRow = (view: ReactTestRenderer, id: string) => act(() => workerRow(view, id)!.props.onInspect());
 	const shownTitle = (view: ReactTestRenderer) => view.root.findByProps({ testID: "fleet-session-details" })
 		.findAll((node) => (node.type as unknown) === "Text" && node.props.accessibilityRole === "header")[0]!.props.children;
@@ -1179,57 +1190,138 @@ describe("FleetTreeList", () => {
 		expect(shownRows(view).sort()).toEqual(["box/Release", "box/Retries", "box/Tax"]);
 	});
 
-	it("shows the list from its top after focusing a team and after going back to all teams", () => {
-		const view = renderTeams();
+	it.each([
+		["iOS, under a clear bar", "ios", 116, -116],
+		["iOS, below a solid bar", "ios", 0, 0],
+		["Android", "android", 24, 0],
+	])("shows the list from its top after focusing a team and after going back to all teams: %s", (_name, platform, top, offset) => {
+		fixtures.platform = platform;
+		const view = renderTeams({ contentInsetAdjustmentBehavior: "automatic" });
+		layOut(view, { height: 400, top, bottom: 83 });
 		inspectRow(view, "Release");
 		press(view, "Next result");
-		fixtures.scrollToOffset.mockClear();
 		act(() => button(view, "Focus team")!.props.onPress());
-		expect(fixtures.scrollToOffset.mock.calls).toEqual([[{ offset: 0, animated: false }]]);
+		expect(fixtures.scrollToOffset.mock.calls).toEqual([[{ offset, animated: false }]]);
 		press(view, "All teams");
-		expect(fixtures.scrollToOffset).toHaveBeenCalledTimes(2);
-		expect(fixtures.scrollToIndex).not.toHaveBeenCalled();
+		expect(offsets()).toEqual([offset, offset]);
 	});
 
-	it("scrolls to the session stepped to on the way back, and nowhere without a step", () => {
+	it("scrolls the session stepped to a third down the page on the way back, and nowhere without a step", () => {
 		const view = renderTeams();
 		inspectRow(view, "Release");
 		press(view, "Back to results");
-		expect(fixtures.scrollToIndex).not.toHaveBeenCalled();
+		expect(offsets()).toEqual([]);
 
 		for (const back of [() => press(view, "Back to results"), () => act(() => { fixtures.back.at(-1)!(); })]) {
-			fixtures.scrollToIndex.mockClear();
+			fixtures.scrollToOffset.mockClear();
 			inspectRow(view, "Release");
 			press(view, "Next result");
 			const stepped = String(shownTitle(view));
-			expect(fixtures.scrollToIndex).not.toHaveBeenCalled();
+			layOut(view, { height: 240 });
+			expect(offsets()).toEqual([]);
 			back();
-			expect(fixtures.scrollToIndex.mock.calls).toEqual([[{
-				index: rowIndex(view, stepped), animated: false, viewPosition: 1 / 3,
-			}]]);
+			expect(offsets()).toEqual([HEADER + rowIndex(view, stepped) * ROW - (240 - ROW) / 3]);
 		}
 
-		fixtures.scrollToIndex.mockClear();
+		fixtures.scrollToOffset.mockClear();
 		inspectRow(view, "Release");
 		press(view, "Back to results");
-		expect(fixtures.scrollToIndex).not.toHaveBeenCalled();
-		expect(fixtures.scrollToOffset).not.toHaveBeenCalled();
+		expect(offsets()).toEqual([]);
 	});
 
-	it("goes near a row the list has not measured yet, then looks it up again", () => {
+	it("stops at the list's own ends on the way back: the last row clears the tab bar, and a list that fits stays put", () => {
+		const view = renderTeams({ contentInsetAdjustmentBehavior: "automatic" });
+		const stepToLast = () => {
+			inspectRow(view, "Release");
+			while (!view.root.findByProps({ accessibilityLabel: "Next result" }).props.disabled) press(view, "Next result");
+		};
+		stepToLast();
+		const content = HEADER + list(view).props.data.length * ROW;
+		layOut(view, { height: 400, top: 116, bottom: 83 });
+		press(view, "Back to results");
+		expect(offsets()).toEqual([content + 83 - 400]);
+
+		fixtures.scrollToOffset.mockClear();
+		stepToLast();
+		layOut(view, { height: content + 300, top: 116, bottom: 83 });
+		// Grown to the page, the content would reach past the bars and scroll.
+		expect(list(view).props.contentContainerStyle.flexGrow).toBe(0);
+		press(view, "Back to results");
+		expect(offsets()).toEqual([-116]);
+	});
+
+	it("goes near a row that isn't drawn, then to its place, and gives up on a row or a list that is gone", () => {
 		vi.useFakeTimers();
 		const view = renderTeams();
-		const index = rowIndex(view, "Alone");
-		act(() => list(view).props.onScrollToIndexFailed({ index, averageItemLength: 50, highestMeasuredFrameIndex: 0 }));
-		expect(fixtures.scrollToOffset.mock.calls).toEqual([[{ offset: index * 50, animated: false }]]);
-		act(() => view.update(teamList({}, teamSessions.filter(({ id }) => id !== "Reporting" && id !== "Refunds"))));
-		act(() => { vi.advanceTimersByTime(120); });
-		expect(fixtures.scrollToIndex.mock.calls.map(([call]) => call.index)).toEqual([rowIndex(view, "Alone")]);
+		const wait = () => act(() => { vi.advanceTimersByTime(120); });
+		const without = (id: string) => act(() => view.update(teamList({}, teamSessions.filter((session) => session.id !== id))));
+		const stepAndBack = () => {
+			fixtures.scrollToOffset.mockClear();
+			inspectRow(view, "Release");
+			press(view, "Next result");
+			const stepped = String(shownTitle(view));
+			press(view, "Back to results");
+			return stepped;
+		};
+		const stepped = stepAndBack();
+		layOut(view, { height: 240 });
+		wait();
+		// Off the list and back, the row is drawn anew: its old place no longer counts.
+		without(stepped);
+		act(() => view.update(teamList({})));
+		stepAndBack();
+		const place = HEADER + rowIndex(view, stepped) * ROW - (240 - ROW) / 3;
+		expect(offsets()).toHaveLength(1);
+		expect(Math.abs(offsets()[0]! - place)).toBeLessThan(HEADER);
+		expect(offsets()[0]).not.toBe(place);
+		layOut(view, { height: 240 });
+		wait();
+		expect(offsets().slice(1)).toEqual([place]);
+		expect(vi.getTimerCount()).toBe(0);
 
-		act(() => list(view).props.onScrollToIndexFailed({ index: rowIndex(view, "Alone"), averageItemLength: 50, highestMeasuredFrameIndex: 0 }));
-		act(() => view.update(teamList({}, teamSessions.filter(({ id }) => id !== "Alone"))));
-		act(() => { vi.advanceTimersByTime(120); });
-		expect(fixtures.scrollToIndex).toHaveBeenCalledTimes(1);
+		without(stepped);
+		act(() => view.update(teamList({})));
+		stepAndBack();
+		without(stepped);
+		wait();
+		expect(offsets()).toHaveLength(1);
+		expect(vi.getTimerCount()).toBe(0);
+
+		act(() => view.update(teamList({})));
+		stepAndBack();
+		act(() => view.unmount());
+		mountedViews = [];
+		wait();
+		expect(offsets()).toHaveLength(1);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("stops looking for a row that is never drawn, at once when the person moves on", () => {
+		vi.useFakeTimers();
+		const view = renderTeams();
+		const lookFor = () => {
+			fixtures.scrollToOffset.mockClear();
+			inspectRow(view, "Release");
+			press(view, "Next result");
+			press(view, "Back to results");
+			act(() => { vi.advanceTimersByTime(120); });
+			expect(offsets()).toHaveLength(2);
+		};
+		lookFor();
+		act(() => { vi.advanceTimersByTime(10_000); });
+		expect(offsets()).toHaveLength(5);
+
+		for (const moveOn of [
+			() => inspectRow(view, "Release"),
+			() => act(() => list(view).props.onTouchStart()),
+			() => { inspectRow(view, "Release"); act(() => button(view, "Focus team")!.props.onPress()); },
+			() => press(view, "All teams"),
+		]) {
+			lookFor();
+			moveOn();
+			expect(vi.getTimerCount()).toBe(0);
+			if (view.root.findAllByProps({ testID: "fleet-session-details" }).length) press(view, "Back to results");
+		}
 	});
 
 	it("offers no team to focus for a lead or a worker without a manager, and drops a team that is gone", () => {
