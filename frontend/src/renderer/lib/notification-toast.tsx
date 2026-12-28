@@ -17,6 +17,8 @@ export type IncomingNotification = {
 	hostLabel?: string;
 	/** The agent of the session it is about, drawn on the tile. */
 	provider?: AgentProvider;
+	/** How a swarm's notice says it ended. */
+	swarmState?: "done" | "failed" | "stopped";
 };
 
 /**
@@ -70,11 +72,13 @@ export function showNotificationToast(
 	const dedupeKey = notificationToastKey(notification.id);
 	// A new popup rings the bell it comes out of; updating one already up does not.
 	const isNew = !useUiStore.getState().globalToasts.some((toast) => toast.dedupeKey === dedupeKey);
+	// A swarm's notice is told apart by how it ended.
+	const kind = notification.swarmState ? `swarm_${notification.swarmState}` : notification.type;
 	useUiStore.getState().showGlobalToast(title, notification.body || undefined, {
 		dedupeKey,
 		durationMs,
-		tone: notificationTone(notification.type),
-		art: { kind: "tile", marker: notificationMarker(notification.type), provider: notification.provider },
+		tone: notificationTone(kind),
+		art: { kind: "tile", marker: notificationMarker(kind), provider: notification.provider },
 		onOpen: open,
 		onDismiss: read,
 	});
@@ -85,12 +89,14 @@ function notificationTone(type: string): "info" | "success" | "error" {
 	switch (type) {
 		case "agent_failed":
 		case "pr_closed_unmerged":
+		case "swarm_failed":
 			return "error";
 		case "ready_to_merge":
 		case "review_completed":
 		case "agent_completed":
 		case "turn_finished":
 		case "pr_merged":
+		case "swarm_done":
 			return "success";
 		default:
 			return "info";
@@ -117,6 +123,10 @@ export function notificationMarker(type: string): ToastMarker {
 		case "agent_completed":
 		case "turn_finished":
 			return "done";
+		case "swarm_done":
+			return "success";
+		case "swarm_failed":
+			return "error";
 		default:
 			return "info";
 	}

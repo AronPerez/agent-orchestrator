@@ -3,6 +3,7 @@ import { agentLabel } from "../../lib/agent-options";
 import { isArchivedSession } from "../../lib/standalone-archive";
 import type { WorkspaceSession } from "../../types/workspace";
 import { ChevronDown, ChevronRight } from "../app-icons";
+import { workerReason } from "../swarm/swarm-failure";
 import type { Swarm, SwarmWorker } from "../swarm/swarm-record";
 import { Pressable } from "../ui/pressable";
 import { swarmTokens, workerTokens, type TokenDoubt } from "./swarm-history";
@@ -79,7 +80,7 @@ function WorkerRow({
 	const tokens = workerTokens(worker);
 	const refused = worker.reasonCode === "never_started";
 	const note = refused
-		? worker.reason
+		? workerReason(worker.reason, t)
 		: worker.usage?.inexactReasons?.includes("other_work")
 			? t("swarms.includesOtherWork")
 			: worker.reasonCode === "session_deleted"

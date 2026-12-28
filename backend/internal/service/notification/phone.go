@@ -15,8 +15,9 @@ import (
 // Its view is therefore narrower than the desktop's: a decision row is listed
 // only by the machine that raised the call, and in the needs_input shape the
 // app already handles, naming the session that asked, so a tap opens that
-// session. The stored record, the desktop, the CLI, and every other kind are
-// unchanged.
+// session. A swarm's ending is newer than the app too, and is sent as an
+// orchestrator message. The stored record, the desktop, the CLI, and every
+// other kind are unchanged.
 
 // DecisionOwnerLookup names the local session a phone opens for a decision
 // call. It returns "" (and no error) when there is no such session.
@@ -48,11 +49,18 @@ func (m *Manager) listScope(phone bool) phoneScope {
 	return phoneScope{}
 }
 
-// forPhone rewrites a decision notification into the needs_input shape. Every
-// other kind is returned as it is. A call with no session to open gets an
-// empty session, which the app reports as not available rather than routing
-// to Pull Requests.
+// forPhone rewrites a decision notification into the needs_input shape, and a
+// swarm's ending into an orchestrator message. Every other kind is returned as
+// it is. A call with no session to open gets an empty session, which the app
+// reports as not available rather than routing to Pull Requests. A swarm whose
+// goal's session is gone has none either, and there the app does open them.
 func (m *Manager) forPhone(ctx context.Context, scope phoneScope, n Notification) Notification {
+	// The app would label an unknown type with its raw word.
+	if n.Type.TargetsSwarm() {
+		n.Type = domain.NotificationOrchestratorMessage
+		n.Target = Target{Kind: TargetSession, SessionID: n.SessionID}
+		return n
+	}
 	if !n.Type.TargetsDecision() {
 		return n
 	}

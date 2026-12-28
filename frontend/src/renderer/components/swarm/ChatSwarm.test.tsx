@@ -1437,6 +1437,18 @@ describe("a chat's recorded swarms", () => {
 		expect(within(card()).queryByRole("button", { name: "View swarm" })).not.toBeInTheDocument();
 	});
 
+	it("says in the answer's place which worker failed and why, with its name as it was typed", async () => {
+		shown(record({
+			state: "failed", endedAt: "2026-01-01T01:00:00Z",
+			reason: 'worker w1 failed: The agent refused the effort setting "*Max*". Choose another one in the chat\'s settings, then send your message again.\nset ACP session option "effort": {"code":-32602,"message":"Invalid params"}',
+			workers: [started("w1", { name: "1. Update <notes> *tests*", state: "failed" })],
+		}));
+
+		const result = await screen.findByTestId("swarm-result");
+		await waitFor(() => expect(result).toHaveTextContent("1. Update <notes> *tests*: the agent refused the effort setting “*Max*”."));
+		expect(result).not.toHaveTextContent("Invalid params");
+	});
+
 	it("says Finished under the goal when a finished swarm left no result text", async () => {
 		shown(record({ state: "done", workers: [started("w1", { state: "finished" })] }));
 

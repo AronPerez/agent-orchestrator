@@ -42,7 +42,7 @@ func TestSwarmsOfAChatIncludeAGoalThatMovedOn(t *testing.T) {
 	}
 	moved := swarms[0]
 	moved.RecipientSessionID = newer
-	if err := s.SaveSwarm(ctx, moved, moved.State, nil, 0); err != nil {
+	if _, err := s.SaveSwarm(ctx, moved, moved.State, nil, 0); err != nil {
 		t.Fatalf("move the goal: %v", err)
 	}
 
@@ -67,7 +67,8 @@ func TestSavingASwarmStopsWaitingForTheWriterWithItsContext(t *testing.T) {
 	s := newTestStore(t)
 	for name, save := range map[string]func(context.Context) error{
 		"a reading": func(ctx context.Context) error {
-			return s.SaveSwarm(ctx, domain.Swarm{ID: "one"}, domain.SwarmOpen, nil, 0)
+			_, err := s.SaveSwarm(ctx, domain.Swarm{ID: "one"}, domain.SwarmOpen, nil, 0)
+			return err
 		},
 		"a copy": func(ctx context.Context) error { return s.SaveSwarmWorkers(ctx, "one", nil) },
 	} {
