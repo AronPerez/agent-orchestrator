@@ -1542,7 +1542,7 @@ export function FleetOverview({
 		mapRef.current?.removeAttribute("inert");
 		// A session the status list only has as context has no entry to return to.
 		if (groupBy === "status" && !resultKeys.includes(selectedKey)) listRef.current?.focusTabStop();
-		else drawnView()?.focusCard(selectedKey);
+		else drawnView()?.focusCard(selectedKey, true);
 	};
 	/** Escape undoes one thing at a time, back to the whole map. Menus, the search field and a carried card take it first. */
 	const stepBack = (event: KeyboardEvent<HTMLElement>) => {
