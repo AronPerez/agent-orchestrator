@@ -47,7 +47,7 @@ SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledge
     delivered_turn_id = '', maybe_sent = 0,
     available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
     delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
-WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(turn_id)
+WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = sqlc.arg(turn_id)
   AND (CAST(sqlc.arg(with_subagents) AS BOOLEAN)
        OR session_id NOT IN (SELECT id FROM sessions WHERE kind = 'subagent'))
 RETURNING *;
@@ -88,9 +88,18 @@ WHERE project_id = sqlc.arg(project_id) AND delivery_state = 'claimed' AND claim
 -- name: TurnCarriesSubagentReports :one
 SELECT EXISTS (
     SELECT 1 FROM reports
-    WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(turn_id)
+    WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = sqlc.arg(turn_id)
       AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')
 );
+
+-- A message that a stop, a delete or a close took out of the queue: the agent
+-- never got it.
+-- name: SelectWithdrawnTurn :one
+SELECT handled_by_session_id, state FROM conversation_turns
+WHERE id = sqlc.arg(id)
+  AND (state IN ('cancelled', 'interrupted') OR (state = 'failed' AND error_message = sqlc.arg(never_delivered)))
+  AND provider_delivery_state = 'none' AND provider_turn_id = '' AND started_at IS NULL
+  AND promoted_to_turn_id IS NULL;
 
 -- name: FirstUnbatchedPendingReport :one
 SELECT id FROM reports

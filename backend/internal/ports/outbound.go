@@ -102,6 +102,20 @@ func ParkedFromContext(ctx context.Context) bool {
 	return parked
 }
 
+type reportClaimKey struct{}
+
+// WithReportClaim names the claim of the worker reports a Chat relay carries, so
+// that they are saved with the message and come back if it is cancelled.
+func WithReportClaim(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, reportClaimKey{}, token)
+}
+
+// ReportClaimFromContext returns the claim WithReportClaim put in ctx, or "".
+func ReportClaimFromContext(ctx context.Context) string {
+	token, _ := ctx.Value(reportClaimKey{}).(string)
+	return token
+}
+
 type heldMessagesKeptKey struct{}
 
 // WithHeldMessagesKept marks a Chat relay that must not send the person's
