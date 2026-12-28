@@ -1616,7 +1616,7 @@ export function FleetOverview({
 							}
 						}}
 					>
-						<ContextMenuItem onSelect={() => { searchRequested.current = true; }}>
+						<ContextMenuItem keepIcon onSelect={() => { searchRequested.current = true; }}>
 							<Search aria-hidden="true" />
 							{t("fleet.search")}
 						</ContextMenuItem>

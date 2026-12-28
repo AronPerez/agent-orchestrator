@@ -10153,13 +10153,18 @@ html[data-new-desktop-ui] [role="menu"] :is([role="menuitem"], [role="menuitemch
  * ("Open in" and its apps), which names the row faster than its word. A
  * menu that lists apps keeps every row's icon, so "Copy path" lines up, and so
  * does one that marks itself with .menu-keeps-icons (the new chat's project
- * picker, whose avatars name each project).
+ * picker, whose avatars name each project). A single row keeps its icon with
+ * .menu-item-keeps-icon ("Search fleet" on the Fleet map, chosen that way).
  *
  * The menu decides and its rows read the answer through a style query. A
  * `:has()` on the menu with the icon as the matched element makes Chromium
  * restyle every svg under any changed node, the whole chat on each streamed row. */
 html[data-new-desktop-ui] [role="menu"]:not(:has(> [role="menuitem"]:not([aria-haspopup]) > .open-target-icon), .menu-keeps-icons) {
 	--action-menu-icons: none;
+}
+
+html[data-new-desktop-ui] [role="menu"] .menu-item-keeps-icon {
+	--action-menu-icons: initial;
 }
 
 @container style(--action-menu-icons: none) {
