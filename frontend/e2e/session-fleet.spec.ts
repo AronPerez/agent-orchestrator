@@ -624,17 +624,15 @@ test("only Search fleet shows an icon in the map's menu, and other menus stay wo
 	await expect(shownIcons(project)).toHaveCount(0);
 });
 
+const fiveTeams = ([["Delta", 8], ["Echo", 4], ["Foxtrot", 2], ["Golf", 1], ["Hotel", 3]] as const).flatMap(([name, count]) => [
+	{ id: name, title: `${name} team`, parentSessionId: "five-orchestrator" },
+	...Array.from({ length: count }, (_, index) => ({ id: `${name}-${index}`, title: `${name} worker ${index + 1}`, parentSessionId: name, status: "idle" as const, activity: "idle" as const })),
+]);
+
 for (const width of [1280, 700]) test(`closing the details cuts no card beside an empty side at ${width} @T0`, async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: "reduce" });
-	const teams = [["Delta", 8], ["Echo", 4], ["Foxtrot", 2], ["Golf", 1], ["Hotel", 3]] as const;
-	await installFakeAgent(page, {
-		projectId: "five",
-		workers: teams.flatMap(([name, count]) => [
-			{ id: name, title: `${name} team`, parentSessionId: "five-orchestrator" },
-			...Array.from({ length: count }, (_, index) => ({ id: `${name}-${index}`, title: `${name} worker ${index + 1}`, parentSessionId: name, status: "idle" as const, activity: "idle" as const })),
-		]),
-	});
+	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
 	await page.goto("/#/fleet");
 	const tree = page.getByRole("tree", { name: "Session hierarchy" });
 	const details = page.getByRole("complementary", { name: "Session details" });
@@ -656,6 +654,110 @@ for (const width of [1280, 700]) test(`closing the details cuts no card beside a
 		return (left < -1 && right > 24) || (right < -1 && left > 24);
 	}).toBe(false);
 	await expect(tree.getByRole("treeitem", { name: /^Echo worker 2/ })).toBeInViewport({ ratio: 0.99 });
+});
+
+test("closing the details leaves a map the person moved where it is, unless it hides the picked card @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const card = tree.getByRole("treeitem", { name: /^Echo worker 4/ });
+	const details = page.getByRole("complementary", { name: "Session details" });
+	const place = async () => (await card.boundingBox())!;
+	const settled = async () => {
+		let last = await place();
+		await expect.poll(async () => {
+			const before = last;
+			last = await place();
+			return Math.abs(last.x - before.x) + Math.abs(last.y - before.y);
+		}, { intervals: [150] }).toBeLessThan(0.1);
+		return last;
+	};
+	const drag = async (right: number) => {
+		const map = (await tree.boundingBox())!;
+		await page.mouse.move(map.x + 12, map.y + 200);
+		await page.mouse.down();
+		await page.mouse.move(map.x + 12 + right, map.y + 200, { steps: 4 });
+		await page.mouse.up();
+	};
+	const zoomIn = () => page.getByRole("button", { name: "Zoom in" }).click();
+	const close = details.getByRole("button", { name: "Close details" }).first();
+	const withButton = () => close.click();
+	const withEscape = async () => {
+		await close.focus();
+		await page.keyboard.press("Escape");
+	};
+	const opened = async (move: () => Promise<void>) => {
+		await page.goto("about:blank");
+		await page.goto("/#/fleet");
+		await card.click();
+		await expect(details).toBeVisible();
+		await settled();
+		await move();
+		return settled();
+	};
+	for (const [name, move] of [["right 90", () => drag(90)], ["right 200", () => drag(200)], ["zoomed in", zoomIn]] as const) {
+		for (const [by, closeDetails] of [["button", withButton], ["Escape", withEscape]] as const) await test.step(`${name}, closed with ${by}`, async () => {
+			const before = await opened(move);
+			await closeDetails();
+			await expect(details).toHaveCount(0);
+			await expect(card).toBeFocused();
+			const after = await settled();
+			for (const side of ["x", "y", "width"] as const) expect(Math.abs(after[side] - before[side]), side).toBeLessThan(1);
+		});
+	}
+
+	// Out of view with the whole width too: the card comes back, just past the edge it left.
+	const before = await opened(() => drag(700));
+	const map = async () => (await tree.boundingBox())!;
+	await withButton();
+	await expect(details).toHaveCount(0);
+	const after = await settled();
+	const edge = (await map()).x + (await map()).width;
+	expect(before.x + before.width).toBeGreaterThan(edge);
+	expect(edge - after.x - after.width).toBeGreaterThanOrEqual(0);
+	expect(edge - after.x - after.width).toBeLessThan(30);
+	expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+});
+
+test("the map goes straight to its place when the details close @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	// Drawn a little below full size, which the room beside the details would not be.
+	await installFakeAgent(page, {
+		workers: ["Delta", "Echo", "Foxtrot", "Golf"].flatMap((name) => [
+			{ id: name, title: `${name} team` },
+			...[1, 2].map((index) => ({ id: `${name}-${index}`, title: `${name} worker ${index}`, parentSessionId: name })),
+		]),
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const details = page.getByRole("complementary", { name: "Session details" });
+	const zoom = () => tree.getAttribute("data-zoom");
+	await expect.poll(zoom).not.toBe("1.000");
+	const whole = await zoom();
+	for (const name of [/^Delta worker 1/, /^Golf worker 2/]) {
+		await tree.getByRole("treeitem", { name }).click();
+		await expect(details).toBeVisible();
+		await expect.poll(() => tree.evaluate((map) => map.clientWidth)).toBeLessThan(700);
+		const steps = await tree.evaluateHandle((map: HTMLElement) => {
+			const seen: string[] = [];
+			const note = () => {
+				const now = ["--fleet-pan-x", "--fleet-pan-y", "--fleet-zoom"].map((name) => map.style.getPropertyValue(name)).join(" ");
+				if (now !== seen.at(-1)) seen.push(now);
+			};
+			new MutationObserver(note).observe(map, { attributeFilter: ["style"] });
+			note();
+			return seen;
+		});
+		await details.getByRole("button", { name: "Close details" }).first().click();
+		await expect(details).toHaveCount(0);
+		await expect.poll(() => tree.evaluate((map) => map.clientWidth)).toBeGreaterThan(1000);
+		await page.waitForTimeout(300);
+		// Where it was beside the details, and where it is now.
+		expect((await steps.jsonValue()).length, String(name)).toBeLessThanOrEqual(2);
+		expect(await zoom()).toBe(whole);
+	}
 });
 
 test("closing the menu or search keeps the status list in place, or on the worker once search redraws it @T0", async ({ page }) => {
