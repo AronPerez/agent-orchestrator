@@ -5,7 +5,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
 // stoppedBy is who the stops that wait for one turn to end count as: a person,
@@ -57,4 +59,17 @@ func (s *Service) sendStoppedReports(ctx context.Context, id domain.SessionID, t
 	if err != nil {
 		s.log.Error("chat send: send the reports of a stopped message", "session", id, "error", err)
 	}
+}
+
+// followPersonsRelay is sendStoppedReports for a message AO carried, if a person
+// wrote it. A session or an agent token that says so does not count.
+func (s *Service) followPersonsRelay(ctx context.Context, id domain.SessionID, msg ports.ChatUserMessage, turn domain.ConversationTurn) {
+	if turn.ID == "" || !domain.UserSentMessage(normalizeOrigin(msg.Origin), msg.SenderSessionID, msg.AuthoredByUser) {
+		return
+	}
+	switch access.CallerFrom(ctx).Kind {
+	case access.CallerSession, access.CallerToken:
+		return
+	}
+	s.sendStoppedReports(ctx, id, turn)
 }
