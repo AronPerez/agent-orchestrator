@@ -102,8 +102,11 @@ for fleet views; it does not grant the remote parent authority on the
 destination or inherit settings from a same-named destination session.
 
 It prints `spawned session <id> "<name>" (<status>)`; with `--json`,
-`{session: {id, status, displayName, url?, provisionState?}, ...}`, where
-fields marked `?` are left out when empty. If the command exits with an error,
+`{session: {id, status, displayName, url?, provisionState?, harness?, model?, modelPending?, effort?}, ...}`, where
+fields marked `?` are left out when empty. The session reports the settings
+returned by the daemon. A true `modelPending` means the model is still being
+determined. Check the account with `ao account show <id>`.
+If the command exits with an error,
 a session may or may not exist: follow the error's own hint. Without a hint,
 run the same command again if you passed `--request-id`, and otherwise check
 `ao session ls --project <id> --include-terminated` before spawning again. Pass

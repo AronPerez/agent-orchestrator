@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render as rtlRender, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { activatePRTab, deactivatePRTab, openPRTab, resetPRTabs } from "../lib/pr-tabs";
+import { activatePRTab, deactivatePRTab, isPRTabInFront, isPRTabOpen, openPRTab, resetPRTabs } from "../lib/pr-tabs";
 import { panelTabId } from "../lib/dock-panels";
 import { dockMoverFor } from "../lib/tab-dock";
 import { requestSessionSearchReveal, resetSessionSearchReveals } from "../lib/session-search-reveal";
@@ -729,12 +729,14 @@ vi.mock("./BrowserPanel", () => ({
 }));
 vi.mock("./SessionFileExplorer", () => ({
 	SessionFileExplorer: ({
+		hostId,
 		isMaximized,
 		onOpenFile,
 		onSplitChange,
 		onToggleMaximized,
 		split,
 	}: {
+		hostId?: string;
 		isMaximized?: boolean;
 		onOpenFile?: (path: string, options?: import("./FileContentPane").FileOpenOptions) => void;
 		onSplitChange?: (split: boolean) => void;
@@ -742,6 +744,7 @@ vi.mock("./SessionFileExplorer", () => ({
 		split?: boolean;
 	}) => {
 		const topbarHost = useFilesTopbarHost();
+		if (hostId?.startsWith("cloud:")) return <CloudFilesMock isMaximized={isMaximized} onOpenFile={onOpenFile} onToggleMaximized={onToggleMaximized} />;
 		return <div>
 			{topbarHost ? createPortal(<input aria-label="files filter" />, topbarHost) : null}
 			<button type="button" onClick={() => onToggleMaximized?.(!isMaximized)}>
@@ -769,7 +772,7 @@ vi.mock("./SessionFileExplorer", () => ({
 	},
 }));
 vi.mock("./SessionFileWorkspace", () => ({
-	SessionFileWorkspace: ({ active, annotation, initialEditing, initialLine, initialMode, initialRequestKey, onInitialLineConsumed, path, previousPath, scope, source, split }: {
+	SessionFileWorkspace: ({ active, annotation, annotationRange, commitSha, fileKey, hostId, onDirtyChange, onSaveReady, initialEditing, initialLine, initialMode, initialRequestKey, onInitialLineConsumed, path, previousPath, scope, source, split }: {
 		annotation: {
 			begin: (target: { path: string; scope: string; side: string; surface: string }) => void;
 			draftFor: (target: { path: string }) => string;
@@ -777,6 +780,7 @@ vi.mock("./SessionFileWorkspace", () => ({
 			targets: Array<{ path: string }>;
 		};
 		active: boolean;
+		hostId?: string;
 		initialEditing?: boolean;
 		initialLine?: number;
 		initialMode?: string;
@@ -787,9 +791,11 @@ vi.mock("./SessionFileWorkspace", () => ({
 		scope?: string;
 		source?: { kind: string };
 		split: boolean;
-	}) => {
+	} & Omit<Parameters<typeof CloudFileMock>[0], "initialMode" | "path" | "scope" | "source">) => {
+		const mainViewVisible = useMainViewVisible();
+		if (hostId?.startsWith("cloud:")) return <CloudFileMock annotationRange={annotationRange} commitSha={commitSha} fileKey={fileKey} initialMode={initialMode} onDirtyChange={onDirtyChange} onSaveReady={onSaveReady} path={path} scope={scope} source={source} />;
 		return (
-			<div data-active={String(active)} data-main-view-visible={String(useMainViewVisible())} data-previous-path={previousPath} data-editing={String(Boolean(initialEditing))} data-line={initialLine} data-mode={initialMode} data-request-key={initialRequestKey} data-source={source?.kind ?? ""} data-split={String(split)} data-testid="session-file-workspace">
+			<div data-active={String(active)} data-main-view-visible={String(mainViewVisible)} data-previous-path={previousPath} data-editing={String(Boolean(initialEditing))} data-line={initialLine} data-mode={initialMode} data-request-key={initialRequestKey} data-source={source?.kind ?? ""} data-split={String(split)} data-testid="session-file-workspace">
 				{path}
 				{initialLine != null ? <button onClick={() => onInitialLineConsumed?.(path, initialRequestKey ?? 0)} type="button">consume initial line</button> : null}
 				<button onClick={() => annotation.begin({ path, scope: scope ?? "combined", side: "file", surface: "focused" })} type="button">header feedback</button>
@@ -800,8 +806,7 @@ vi.mock("./SessionFileWorkspace", () => ({
 }));
 const cloudFileSave = vi.hoisted(() => vi.fn(async (_path?: string): Promise<true | CloudErrorCopy> => true));
 const snapshotFileSave = vi.hoisted(() => vi.fn(async (): Promise<true | CloudErrorCopy> => ({ summary: "Read-only snapshot", retryable: false })));
-vi.mock("./CloudWorkspaceDiff", () => ({
-	CloudFileContentPane: ({ annotationRange, commitSha, fileKey, initialMode, path, scope, source, onDirtyChange, onSaveReady }: { fileKey?: string; annotationRange?: { line: number; endLine: number; lines: Array<{ newNo: number | null }> }; commitSha?: string; initialMode?: string; path: string; scope?: string; source?: { kind: string; view?: { prNumber?: number }; commitShas?: string[] }; onDirtyChange?: (path: string, dirty: boolean) => void; onSaveReady?: (path: string, save: (() => Promise<true | CloudErrorCopy>) | null) => void }) => {
+function CloudFileMock({ annotationRange, commitSha, fileKey, initialMode, path, scope, source, onDirtyChange, onSaveReady }: { fileKey?: string; annotationRange?: { line: number; endLine: number; lines: Array<{ newNo: number | null }> }; commitSha?: string; initialMode?: string; path: string; scope?: string; source?: { kind: string; view?: { prNumber?: number }; commitShas?: string[] }; onDirtyChange?: (path: string, dirty: boolean) => void; onSaveReady?: (path: string, save: (() => Promise<true | CloudErrorCopy>) | null) => void }) {
 		const tabKey = fileKey ?? path;
 		const [dirty, setDirty] = useState(false);
 		const save = source?.kind === "snapshot" ? snapshotFileSave : cloudFileSave;
@@ -818,16 +823,17 @@ vi.mock("./CloudWorkspaceDiff", () => ({
 		useEffect(() => { onDirtyChange?.(tabKey, dirty); }, [onDirtyChange, tabKey, dirty]);
 		useEffect(() => () => onDirtyChange?.(tabKey, false), [onDirtyChange, tabKey]);
 		return <><div data-commit={commitSha ?? ""} data-mode={initialMode} data-range={annotationRange ? `${annotationRange.line}-${annotationRange.endLine}:${annotationRange.lines.map((row) => row.newNo).join(",")}` : ""} data-scope={scope ?? ""} data-source={source ? `${source.kind}:${source.view?.prNumber ?? ""}:${source.commitShas?.join(",") ?? ""}` : ""} data-testid="cloud-file-workspace">{path}</div><button onClick={() => setDirty(true)} type="button">edit cloud file</button></>;
-	},
-	CloudWorkspaceDiff: ({ isMaximized, onOpenFile, onToggleMaximized }: { isMaximized?: boolean; onOpenFile?: (path: string, options?: import("./FileContentPane").FileOpenOptions) => void; onToggleMaximized?: (next: boolean) => void }) => (
+}
+function CloudFilesMock({ isMaximized, onOpenFile, onToggleMaximized }: { isMaximized?: boolean; onOpenFile?: (path: string, options?: import("./FileContentPane").FileOpenOptions) => void; onToggleMaximized?: (next: boolean) => void }) {
+	return (
 		<>
 			<button onClick={() => onOpenFile?.("src/cloud.ts")} type="button">open cloud file</button>
 			<button onClick={() => onOpenFile?.("src/other.ts")} type="button">open other cloud file</button>
 			<button onClick={() => onOpenFile?.("src/cloud.ts", { mode: "file", source: { kind: "snapshot", view: { branch: "feature", expectedTipSha: "a".repeat(40) }, label: "feature" } })} type="button">open cloud snapshot</button>
 			{onToggleMaximized ? <button onClick={() => onToggleMaximized(!isMaximized)} type="button">{isMaximized ? "cloud files center" : "cloud files rail"}</button> : null}
 		</>
-	),
-}));
+	);
+}
 // What the session view tells the cloud notification reader.
 vi.mock("./CloudSessionNotificationReader", () => ({
 	CloudSessionNotificationReader: ({ conversationShown = true }: { conversationShown?: boolean }) => (
@@ -6156,12 +6162,19 @@ describe("SessionView", () => {
 		};
 		const openDevice = () => act(() => deviceRevealWatcherProps.current!.onReveal());
 		const openDesktop = () => act(() => cloudDesktopRevealWatcherProps.current!.onReveal());
+		/** The session's Computer use steps as its next read has them; undefined is a read that has not answered, or failed. */
+		const readSteps = (view: View, steps: typeof computerUseTimelineState.steps) => {
+			computerUseTimelineState.steps = steps;
+			view.rerender(<SessionView sessionId="sess-1" />);
+		};
+		const startComputerUse = (view: View) => readSteps(view, [stepNow("1")]);
 		const kinds: [string, InspectorView, (view: View) => void][] = [
 			["a web preview", "browser", openPreview],
 			["a page in Browser", "browser", openBrowserCommand],
 			["a new file", "artifacts", addFile],
 			["a device", "device", openDevice],
 			["a desktop", "desktop", openDesktop],
+			["Computer use", "computerUse", startComputerUse],
 		];
 		const originalWidth = window.innerWidth;
 
@@ -6181,6 +6194,8 @@ describe("SessionView", () => {
 			window.innerWidth = originalWidth;
 			delete workerSession("sess-1").artifactFiles;
 			sessionOfferingFeatures.current = undefined;
+			computerUseTimelineState.steps = undefined;
+			resetPRTabs();
 		});
 
 		it.each(kinds)("keeps the panel closed on a phone-width screen for %s, and marks its button until opened", (name, tab, agentOpens) => {
@@ -6200,6 +6215,7 @@ describe("SessionView", () => {
 			expect(panelDot()).toBeNull();
 			expect(useUiStore.getState().inspectorSessions["sess-1"]).not.toMatchObject({ browserUnseen: true });
 			expect(useUiStore.getState().inspectorSessions["sess-1"]).not.toMatchObject({ artifactsUnseen: true });
+			expect(useUiStore.getState().inspectorSessions["sess-1"]).not.toMatchObject({ computerUseUnseen: true });
 		});
 
 		it.each(kinds)("opens the panel beside the chat on a wide screen for %s", (name, tab, agentOpens) => {
@@ -6280,6 +6296,7 @@ describe("SessionView", () => {
 			["a new file", "artifacts", addFile, removeFile],
 			["a device", "device", openDevice, () => act(() => deviceRevealWatcherProps.current!.onGone())],
 			["a desktop", "desktop", openDesktop, () => act(() => cloudDesktopRevealWatcherProps.current!.onGone())],
+			["Computer use", "computerUse", startComputerUse, (view) => readSteps(view, [])],
 		];
 
 		it.each(takenBack)("drops the dot when the agent takes back %s, and opens the panel as it was left", (name, tab, agentOpens, takeBack) => {
@@ -6435,6 +6452,108 @@ describe("SessionView", () => {
 			expect(panelDot()).toBeNull();
 			openPanel();
 			expect(shownView("sess-orch")).toBe("summary");
+		});
+
+		it("keeps Computer use waiting through a failed read and a visit to another session", () => {
+			const view = openChat("Computer use", 390);
+			startComputerUse(view);
+			const steps = computerUseTimelineState.steps;
+			readSteps(view, undefined);
+			expect(panelDot()).toBeInTheDocument();
+
+			view.rerender(<SessionView sessionId="sess-orch" />);
+			view.rerender(<SessionView sessionId="sess-1" />);
+			expect(panelDot()).toBeInTheDocument();
+			readSteps(view, steps);
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe("computerUse");
+		});
+
+		it("does not open the panel for the next step of a run that started before the window widened", () => {
+			const view = openChat("Computer use", 390);
+			startComputerUse(view);
+			window.innerWidth = 1280;
+			act(() => void window.dispatchEvent(new Event("resize")));
+			readSteps(view, [...computerUseTimelineState.steps!, stepNow("2")]);
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe("computerUse");
+		});
+
+		it("falls back from Computer use to a file still waiting, and keeps Computer use behind a newer one", () => {
+			const view = openChat("Computer use", 390);
+			addFile(view);
+			startComputerUse(view);
+			openDevice();
+			act(() => deviceRevealWatcherProps.current!.onGone());
+			expect(shownView()).toBe("computerUse");
+			readSteps(view, []);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe("artifacts");
+			expect(screen.getByText("selected report.md")).toBeInTheDocument();
+		});
+
+		const dockable: [string, InspectorView, (view: View) => void, (view: View) => void][] = [
+			["Computer use", "computerUse", startComputerUse, (view) => readSteps(view, [])],
+			["a new file", "artifacts", addFile, removeFile],
+		];
+		const dock = (...tabs: InspectorView[]) => act(() => {
+			for (const tab of tabs) openPRTab("sess-1", panelTabId(tab));
+			deactivatePRTab("sess-1");
+		});
+		const docked = (tab: InspectorView) => (isPRTabInFront("sess-1", panelTabId(tab)) ? "in front" : isPRTabOpen("sess-1", panelTabId(tab)) ? "behind" : "gone");
+		it.each(dockable)("puts a tab docked behind the chat back into the closed panel for %s, to wait there", (name, tab, agentOpens) => {
+			const view = openChat(name, 390);
+			dock(tab);
+			agentOpens(view);
+			expect(docked(tab)).toBe("gone");
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(panelDot()).toBeInTheDocument();
+			openPanel();
+			expect(shownView()).toBe(tab);
+		});
+
+		it.each(dockable)("puts a docked tab back behind what is in front when the agent takes back %s", (name, tab, agentOpens, takesBack) => {
+			const older = { id: "a1", kind: "markdown" as const, name: "older.md", path: "older.md", size: 10, updatedAt: "2026-06-10T00:00:00Z", registered: true };
+			workerSession("sess-1").artifactFiles = [older];
+			const view = openChat(name, 390);
+			dock(tab);
+			act(() => openPRTab("sess-1", panelTabId("reviews")));
+			agentOpens(view);
+			expect(docked(tab)).toBe("gone");
+			takesBack(view);
+			expect(docked(tab)).toBe("behind");
+			expect(docked("reviews")).toBe("in front");
+			expect(panelDot()).toBeNull();
+			openPanel();
+			expect(shownView()).toBe("summary");
+		});
+
+		it("puts docked tabs back one by one when several things wait", () => {
+			const view = openChat("Computer use", 390);
+			dock("artifacts", "computerUse");
+			addFile(view);
+			startComputerUse(view);
+			readSteps(view, []);
+			expect([docked("artifacts"), docked("computerUse")]).toEqual(["gone", "behind"]);
+			expect(shownView()).toBe("artifacts");
+			expect(panelDot()).toBeInTheDocument();
+			removeFile(view);
+			expect([docked("artifacts"), docked("computerUse")]).toEqual(["behind", "behind"]);
+			expect(panelDot()).toBeNull();
+		});
+
+		it.each(dockable)("leaves a docked tab where it is for %s when the person already has it in front of the chat", (name, tab, agentOpens) => {
+			const view = openChat(name, 390);
+			act(() => openPRTab("sess-1", panelTabId(tab)));
+			agentOpens(view);
+			expect(isPRTabOpen("sess-1", panelTabId(tab))).toBe(true);
+			expect(inspectorOpen("sess-1")).toBe(false);
+			expect(panelDot()).toBeNull();
 		});
 
 		it("draws no dot in a worker for an agent that only uses Browser", () => {

@@ -806,6 +806,41 @@ describe("CenterPane toolbar session label", () => {
 		expect(scrollTo).toHaveBeenCalledWith({ behavior: "smooth", left: 170 });
 	});
 
+	it.each(["behind", "in front"] as const)("keeps the front tab in view when a tab is added %s", (place) => {
+		const [shell] = makeShells(1);
+		const view = renderCenterPane({ session: worker });
+		const scrollRegion = document.querySelector(".overflow-x-auto") as HTMLElement;
+		const scrollTo = vi.fn();
+		Object.defineProperties(scrollRegion, {
+			scrollLeft: { configurable: true, value: 0 },
+			scrollTo: { configurable: true, value: scrollTo },
+			scrollWidth: { configurable: true, value: 400 },
+		});
+		// The row shows 200px: all of the session's tab, none of the added one.
+		const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+			if (this === scrollRegion) return { left: 100, right: 300 } as DOMRect;
+			return (this.dataset.terminalTabKey === "h-0" ? { left: 300, right: 400 } : { left: 100, right: 300 }) as DOMRect;
+		});
+		try {
+			view.rerender(
+				<TooltipProvider>
+					<CenterPane
+						daemonReady
+						session={worker}
+						shellTerminals={[shell]}
+						terminalTarget={place === "behind" ? { kind: "worker" } : { generation: shell.createdAt, handleId: shell.handleId, kind: "shell", title: shell.title }}
+						theme="dark"
+					/>
+				</TooltipProvider>,
+			);
+			expect(screen.getAllByRole("tab")).toHaveLength(2);
+			if (place === "behind") expect(scrollTo).not.toHaveBeenCalled();
+			else expect(scrollTo).toHaveBeenLastCalledWith({ behavior: "auto", left: 100 });
+		} finally {
+			rect.mockRestore();
+		}
+	});
+
 	it.each(["shell", "worker"] as const)("reveals the active %s again when the tab strip narrows", (kind) => {
 		let notify: (() => void) | undefined;
 		const originalObserver = globalThis.ResizeObserver;

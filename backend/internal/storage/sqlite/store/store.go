@@ -36,6 +36,7 @@ type Store struct {
 	qw                    *gen.Queries // bound to the single writer connection
 	qr                    *gen.Queries // bound to the reader pool
 	writeMu               *contextMutex
+	autoResumeProbes      map[autoResumeProbe]int
 	usageTelemetryAllowed func() bool
 	// onUndelivered is told of closes that left messages undelivered; guarded by writeMu.
 	onUndelivered func(domain.SessionID, time.Time)
@@ -230,12 +231,13 @@ func NewStore(writeDB, readDB *sql.DB) *Store {
 	return &Store{
 		moves: &reportMoves{},
 
-		decisionWait: newDecisionWaitState(),
-		writeDB:      writeDB,
-		readDB:       readDB,
-		qw:           gen.New(utcTimes{writeDB}),
-		qr:           gen.New(utcTimes{readDB}),
-		writeMu:      newContextMutex(),
+		decisionWait:     newDecisionWaitState(),
+		writeDB:          writeDB,
+		readDB:           readDB,
+		qw:               gen.New(utcTimes{writeDB}),
+		qr:               gen.New(utcTimes{readDB}),
+		writeMu:          newContextMutex(),
+		autoResumeProbes: make(map[autoResumeProbe]int),
 	}
 }
 

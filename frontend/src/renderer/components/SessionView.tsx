@@ -45,6 +45,7 @@ import { SessionTabAgentMenuContext, SessionTabMenuButton, TabSplitMenuContext, 
 import { useSplitPanesEnabled } from "../lib/split-panes";
 import { MainViewVisibleContext, useMainViewVisible } from "../lib/main-view-visibility";
 import { useSessionSplitGroups, useSplitPanesStore } from "../stores/split-panes-store";
+import { PanelUnseenDot } from "./PanelUnseenDot";
 import { SessionPane } from "./SessionPane";
 import { notifySessionPaneFocus, registerSessionPaneTarget } from "../lib/session-pane-target";
 import { isArchivedSession } from "../lib/standalone-archive";
@@ -108,7 +109,6 @@ import { useOpenSwarmPanelOnFirstWorker, viewSwarmResult } from "./swarm/openSwa
 import { swarmAnswer } from "./swarm/swarm-record";
 import { CloudSuggestionSessionBanner } from "./cloud-suggestions/CloudSuggestionSessionBanner";
 import { FilesTopbarHostContext } from "./files-topbar-host";
-import { CloudFileContentPane } from "./CloudWorkspaceDiff";
 import { CloudSessionStartupError } from "./CloudSessionStartupError";
 import { FreeCloudUsedDock, useFreeCloudUsedSession } from "./FreeCloud";
 import { planHoldsOpenWake } from "../lib/cloud-plan-pause";
@@ -217,7 +217,8 @@ import { clientForSessionHost } from "../lib/host-clients";
 import { useChatViewLease } from "../hooks/useChatViewLease";
 import { useHostConnection } from "../hooks/useHostConnection";
 import { sessionReviewsQueryKey } from "../lib/session-reviews";
-import { HOST_UNREACHABLE_CODES, sessionUiKey } from "../lib/hosts";
+import { heldForNarrowChat, releaseHeldView } from "../lib/held-agent-view";
+import { HOST_UNREACHABLE_CODES, sessionHostId, sessionUiKey } from "../lib/hosts";
 import { localFileDetailFromInspect, resolveSessionWorkspacePath, sessionLocalFileQueryKey, sessionWorkspaceFilesQueryOptions, type FilesSource, type WorkspaceFilesResponse } from "../hooks/useSessionWorkspaceFiles";
 import { isAbsoluteFileReference, matchWorkspaceFilePath, normalizeWorkspaceFileReference } from "../lib/workspace-file-path";
 import { isKnownTextFilePath, isUnpreviewableBinaryPath } from "../../shared/local-file";
@@ -313,17 +314,6 @@ function previewRevealKey(previewUrl?: string, previewRevision?: number): string
 }
 
 const BROWSER_REVEAL_ACTIONS = new Set(["open", "tab-new"]);
-
-/**
- * In a narrow window an open panel covers the chat, so what an agent opens waits
- * in the closed panel instead. False when the panel should open or switch as usual.
- */
-function heldForNarrowChat(uiSessionId: string, view: InspectorView, files?: string[]): boolean {
-	const { holdAgentView, inspectorSessions } = useUiStore.getState();
-	if (!isMobileWidth() || inspectorIsOpen(inspectorSessions, uiSessionId)) return false;
-	holdAgentView(uiSessionId, view, files);
-	return true;
-}
 
 const artifactKey = (file: SessionArtifact) => file.id ?? file.path;
 
@@ -550,13 +540,7 @@ function InspectorToggleButton({ uiSessionId, showBrowserUnseen, onToggle }: { u
 				>
 					<span className="relative inline-flex">
 						<PanelRight className="size-icon-sm" aria-hidden="true" />
-						{(showBrowserUnseen || agentViewWaiting) && !isOpen ? (
-							<span
-								aria-hidden="true"
-								className="pointer-events-none absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-primary ring-2 ring-background"
-								data-testid="inspector-unseen-indicator"
-							/>
-						) : null}
+						{(showBrowserUnseen || agentViewWaiting) && !isOpen ? <PanelUnseenDot /> : null}
 					</span>
 				</Button>
 			</TooltipTrigger>
@@ -894,6 +878,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	const remoteSessionProject = useRemoteSessionProject(sessionId, hostId);
 	const sessionWorkspace = hostId ? undefined : workspaces.find((workspace) => workspace.id === session?.workspaceId);
 	const sessionWorkspaceKind = hostId ? remoteSessionProject?.kind : sessionWorkspace?.kind;
+	const filesHostId = sessionHostId(session, hostId);
 	const filesKind = session ? filesProjectKind(session, sessionWorkspaceKind) : undefined;
 	const interfaceContext = hostId ?? (session ? session.cloud ?? null : cloudOrgId && projectId ? { orgId: cloudOrgId } : undefined);
 	const interfaceUi = useSessionInterfaceSwitch(sessionId, session, interfaceContext);
@@ -980,7 +965,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	const clearWorkspaceFileOpenRequest = useUiStore((state) => state.clearWorkspaceFileOpenRequest);
 	const initializeInspectorSession = useUiStore((state) => state.initializeInspectorSession);
 	const setBrowserContentRevealed = useUiStore((state) => state.setBrowserContentRevealed);
-	const releaseAgentView = useUiStore((state) => state.releaseAgentView);
 	const setWaitingFiles = useUiStore((state) => state.setWaitingFiles);
 	const setBrowserUnseen = useUiStore((state) => state.setBrowserUnseen);
 	const setComputerUseUnseen = useUiStore((state) => state.setComputerUseUnseen);
@@ -2374,12 +2358,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		) : null,
 		[hostId, isOrchestrator, newTerminalError, openNewTabAgent, openNewTabSession, openNewTabTerminal, session],
 	);
-	const sendCloudFileAnnotation = useCallback(async (message: string) => {
-		const orgId = session?.cloud?.orgId;
-		if (!orgId) throw new Error(t("files.feedbackError"));
-		await cloudCpClient.sendSessionMessage(orgId, sessionId, { text: message });
-	}, [cloudCpClient, session?.cloud?.orgId, sessionId, t]);
-	const fileAnnotation = useFileAnnotation(sessionId, { hostId, sendMessage: session?.cloud ? sendCloudFileAnnotation : undefined });
+	const fileAnnotation = useFileAnnotation(sessionId, { hostId: filesHostId });
 	const centerFileTabs = useMemo(
 		() =>
 			fileTabs.openPaths.map((path) => ({
@@ -3521,7 +3500,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 	}, [browserOnly, closeMaximized, sessionId, uiSessionId, setFilesChangedOnly, setInspectorOpenForSession, transitionInspectorView]);
 
 	const fetchWorkspaceFiles = useCallback(async () => {
-		const options = sessionWorkspaceFilesQueryOptions(sessionId, t("files.error.loadWorkspace"), hostId);
+		const options = sessionWorkspaceFilesQueryOptions(sessionId, t("files.error.loadWorkspace"), filesHostId);
 		for (let attempt = 1; ; attempt++) {
 			try {
 				return await queryClient.fetchQuery(options);
@@ -3529,7 +3508,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 				if (!isCancelledError(error) || attempt === 3) throw error;
 			}
 		}
-	}, [hostId, queryClient, sessionId, t]);
+	}, [filesHostId, queryClient, sessionId, t]);
 
 	const { fullscreenArtifact, openFullscreenArtifact } = useFullscreenArtifact(session, hostId);
 	const fullscreenArtifactOpen = fullscreenArtifact !== null;
@@ -3609,7 +3588,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			});
 			return;
 		}
-		if (heldForNarrowChat(uiSessionId, "artifacts", added.map(artifactKey))) selectArtifact({ path: newest.path });
+		if (heldForNarrowChat(uiSessionId, "artifacts", { files: added.map(artifactKey) })) selectArtifact({ path: newest.path });
 		else handleOpenArtifact({ path: newest.path });
 	}, [artifactFiles, browserPoppedOut, fullscreenArtifactOpen, workspaceCovered, handleOpenArtifact, hasBrowserContent, artifactListUnsettled, hasInspector, selectArtifact, setArtifactsUnseen, showGlobalToast, t, terminated, uiSessionId]);
 
@@ -3625,7 +3604,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		);
 		const files = left.map(artifactKey);
 		for (const key of waiting.files) if (!files.includes(key)) registeredArtifactsBaselineRef.current?.keys.delete(key);
-		if (left.length === 0) releaseAgentView(uiSessionId, "artifacts");
+		if (left.length === 0) releaseHeldView(uiSessionId, "artifacts");
 		else setWaitingFiles(uiSessionId, files);
 		setArtifactRequestsBySession((current) => {
 			const { [uiSessionId]: request, ...others } = current;
@@ -3633,7 +3612,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			const { path } = newestArtifact(left);
 			return request?.path === path ? current : { ...others, [uiSessionId]: { path, key: nextArtifactRequestKey() } };
 		});
-	}, [artifactFiles, artifactListUnsettled, hasInspector, releaseAgentView, setWaitingFiles, uiSessionId]);
+	}, [artifactFiles, artifactListUnsettled, hasInspector, setWaitingFiles, uiSessionId]);
 
 	// The toast's Open writes this session's inspector state through its own
 	// closure, so it must not outlive the session it was raised for.
@@ -3768,7 +3747,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			if (activeSessionKeyRef.current !== originKey) return;
 			if (resolved?.kind === "workspace") {
 				const cachedFiles = queryClient.getQueryData<WorkspaceFilesResponse>(
-					sessionWorkspaceFilesQueryOptions(sessionId, t("files.error.loadWorkspace"), hostId).queryKey,
+					sessionWorkspaceFilesQueryOptions(sessionId, t("files.error.loadWorkspace"), filesHostId).queryKey,
 				)?.files;
 				const manifestEntry = cachedFiles?.find((entry) => entry.path === resolved.path);
 				if (await maybeOpenWorkspaceBinaryInDefaultApp(resolved.path, manifestEntry?.binary, options, originKey)) return;
@@ -3815,8 +3794,8 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		// changes, or its commits when the worktree is clean.
 		resetFilesSelection(uiSessionId);
 		prepareFilesInspector();
-		void queryClient.prefetchQuery(sessionWorkspaceFilesQueryOptions(sessionId, t("files.error.loadWorkspace"), hostId));
-	}, [hostId, prepareFilesInspector, queryClient, resetFilesSelection, sessionId, t, uiSessionId]);
+		void queryClient.prefetchQuery(sessionWorkspaceFilesQueryOptions(sessionId, t("files.error.loadWorkspace"), filesHostId));
+	}, [filesHostId, prepareFilesInspector, queryClient, resetFilesSelection, sessionId, t, uiSessionId]);
 
 	const handleOpenReviewFile = useCallback(
 		(target: { line?: number; path: string; source?: FilesSource }) => {
@@ -3945,7 +3924,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		if (!hasBrowserContent && current?.agentViewsWaiting?.views.includes("browser")) {
 			// On a return to a session its page is unknown until its view is found.
 			if (!browserViewId) return;
-			releaseAgentView(uiSessionId, "browser");
+			releaseHeldView(uiSessionId, "browser");
 		}
 		if (browserOnly) {
 			if (terminated && current?.browserUnseen) setBrowserUnseen(uiSessionId, false);
@@ -3964,7 +3943,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		browserViewId,
 		hasInspector,
 		previewRevision,
-		releaseAgentView,
 		uiSessionId,
 		setBrowserContentRevealed,
 		setBrowserUnseen,
@@ -4252,6 +4230,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 			return beforeAt === null || Date.parse(entry.at) - beforeAt >= COMPUTER_USE_RUN_GAP_MS;
 		});
 		if (runStarted) {
+			if (heldForNarrowChat(uiSessionId, "computerUse")) return;
 			setComputerUseUnseen(uiSessionId, false);
 			// A maximized Browser or Files would hide the tab it opens.
 			setBrowserPopOutState({ sessionId, phase: "docked" });
@@ -4276,6 +4255,12 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 		transitionInspectorView,
 		uiSessionId,
 	]);
+	// Steps gone before the panel showed them no longer wait there. A read that
+	// failed says nothing, and a run that only ended still has its steps to show.
+	const computerUseGone = computerUseTimeline.isSuccess && latestComputerUseStep === null;
+	useEffect(() => {
+		if (hasInspector && computerUseGone) releaseHeldView(uiSessionId, "computerUse");
+	}, [computerUseGone, hasInspector, uiSessionId]);
 	// Reopening the inspector while parked on Computer Use also clears its badge.
 	useEffect(() => {
 		if (hasInspector && computerUseInspectorOpen) setComputerUseUnseen(uiSessionId, false);
@@ -4443,12 +4428,12 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 					sessionId={session.id}
 				/>
 			) : null}
-			<DeviceRevealWatcher enabled={deviceAvailable} onGone={() => releaseAgentView(uiSessionId, "device")} onReveal={revealDevice} sessionId={sessionId} terminated={terminated} uiSessionId={uiSessionId} />
+			<DeviceRevealWatcher enabled={deviceAvailable} onGone={() => releaseHeldView(uiSessionId, "device")} onReveal={revealDevice} sessionId={sessionId} terminated={terminated} uiSessionId={uiSessionId} />
 			{session?.cloud && cloudDesktopAvailable ? (
 				<CloudDesktopRevealWatcher
 					baseUrl={cloudCpBaseUrl}
 					enabled={cloudDesktopAvailable}
-					onGone={() => releaseAgentView(uiSessionId, "desktop")}
+					onGone={() => releaseHeldView(uiSessionId, "desktop")}
 					onReveal={revealCloudDesktop}
 					orgId={session.cloud.orgId}
 					sessionId={session.id}
@@ -4790,49 +4775,28 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 												inert={!visible ? true : undefined}
 												style={inPane ? paneStyle(paneKey) : FULL_PANE_STYLE}
 											>
-												{session?.cloud ? (
-													<CloudFileContentPane
-														active={visible && !workspaceCovered}
-														annotation={fileAnnotation}
-														commitSha={request?.commitSha}
-														fileKey={fileKey}
-														initialEditing={Boolean(request?.editing && !consumedCenterEditingRequestsRef.current.has(token))}
-														initialLine={request?.line != null && !consumedCenterLineRequestsRef.current.has(token) ? request.line : undefined}
-														initialMode={request?.mode ?? "file"}
-														initialRequestKey={request?.key ?? 0}
-														onDirtyChange={setCenterFileDirty}
-														onSaveReady={registerFileSave}
-														path={request?.path ?? fileKey}
-														source={request?.source}
-														annotationRange={request?.annotationRange}
-														// Uncommitted is local-only; a cloud review's nearest scope is combined.
-														scope={request?.scope === "uncommitted" ? "combined" : request?.scope}
-														session={session}
-														split={filesSplit}
-													/>
-												) : (
-													<SessionFileWorkspace
-														active={visible && !workspaceCovered}
-														focusRequest={paneFocusRequests[paneKey] ?? 0}
-														fileKey={fileKey}
-														hostId={hostId}
-														source={request?.source} annotationRange={request?.annotationRange}
-														previousPath={request?.previousPath}
-														annotation={fileAnnotation}
-														commitSha={request?.commitSha}
-														initialEditing={Boolean(request?.editing && !consumedCenterEditingRequestsRef.current.has(token))}
-														initialLine={request?.line != null && !consumedCenterLineRequestsRef.current.has(token) ? request.line : undefined}
-														initialMode={request?.mode ?? "file"}
-														initialRequestKey={request?.key ?? 0}
-														onDirtyChange={setCenterFileDirty}
-														onInitialEditingConsumed={markCenterFileEditingConsumed}
-														onInitialLineConsumed={markCenterFileLineConsumed}
-														path={request?.path ?? fileKey}
-														sessionId={sessionId}
-														split={filesSplit}
-														scope={request?.scope}
-													/>
-												)}
+												<SessionFileWorkspace
+													active={visible && !workspaceCovered}
+													focusRequest={paneFocusRequests[paneKey] ?? 0}
+													fileKey={fileKey}
+													hostId={filesHostId}
+													source={request?.source} annotationRange={request?.annotationRange}
+													previousPath={request?.previousPath}
+													annotation={fileAnnotation}
+													commitSha={request?.commitSha}
+													initialEditing={Boolean(request?.editing && !consumedCenterEditingRequestsRef.current.has(token))}
+													initialLine={request?.line != null && !consumedCenterLineRequestsRef.current.has(token) ? request.line : undefined}
+													initialMode={request?.mode ?? "file"}
+													initialRequestKey={request?.key ?? 0}
+													onDirtyChange={setCenterFileDirty}
+													onSaveReady={registerFileSave}
+													onInitialEditingConsumed={markCenterFileEditingConsumed}
+													onInitialLineConsumed={markCenterFileLineConsumed}
+													path={request?.path ?? fileKey}
+													sessionId={sessionId}
+													split={filesSplit}
+													scope={request?.scope}
+												/>
 											</div>
 										);
 									})}
@@ -4981,7 +4945,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 							filesView={
 								inspectorView === "files" && session ? (
 									<SessionFiles
-										annotation={fileAnnotation}
 										hostId={hostId}
 										onOpenFile={openCenterFile}
 										onSplitChange={setFilesSplit}
@@ -5156,7 +5119,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId }: Sessio
 						<SessionFilesPopOut onClose={() => handleToggleFilesPopOut(false)}>{(topbarHost) =>
 							<FilesTopbarHostContext.Provider value={topbarHost}>
 								<SessionFiles
-									annotation={fileAnnotation}
 									hostId={hostId}
 									isMaximized
 									onOpenFile={openCenterFile}
