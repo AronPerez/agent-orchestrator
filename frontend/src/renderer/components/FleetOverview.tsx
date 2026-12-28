@@ -431,6 +431,8 @@ type FleetResult = {
 	label: string;
 	/** Who the session reports to, or its role. */
 	lead: string;
+	/** `lead` is a name somebody gave, so it can be of any length. */
+	leadIsName: boolean;
 	/** Its status, when that is not the one its group stands for, and what else the group does not say. */
 	notes: string[];
 	/** It waits for an answer or an approval, not for a fix. */
@@ -472,6 +474,31 @@ function ResultIcon({ result }: { result: FleetResult }) {
 	const { icon, className } = GROUP_ICON[result.state];
 	const Icon = result.asks ? CircleHelp : icon;
 	return <Icon aria-hidden="true" className={cn("mt-0.5 size-icon-sm shrink-0", className)} />;
+}
+
+/** Who the session reports to and its status. A long name is cut to what the words after it leave, and those are never cut. */
+function ResultLine({ result: { lead, leadIsName, notes, alert } }: { result: FleetResult }) {
+	const phrases = alert ? [...notes, alert] : notes;
+	const colorOf = (index: number) => (index === notes.length ? "text-destructive" : undefined);
+	// Each dot belongs to the word before it, so that no line begins with one.
+	const dotBefore = (index: number) => (index < phrases.length ? <span className={cn("whitespace-pre", colorOf(index))}>{" · "}</span> : null);
+	return (
+		<span className={cn("text-xs text-muted-foreground", leadIsName && "flex flex-wrap")}>
+			{/* A name asks for a few letters only, then grows into the room that is left on its line. */}
+			<span className="max-w-max grow basis-11 truncate">{lead}</span>
+			{dotBefore(0)}
+			{phrases.flatMap((phrase, index) => {
+				// Beside a name each word is an item of its own, so the words wrap as in a sentence.
+				const words = leadIsName ? phrase.split(/(?<= )/) : [phrase];
+				return words.map((word, position) => (
+					<span className={cn(leadIsName && "whitespace-break-spaces", colorOf(index))} key={`${index}-${position}`}>
+						{word}
+						{position === words.length - 1 ? dotBefore(index + 1) : null}
+					</span>
+				));
+			})}
+		</span>
+	);
 }
 
 /** The card of the nearest row above or below, closest to straight up or down. */
@@ -528,12 +555,7 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, ref, ..
 										<ResultIcon result={result} />
 										<span className="flex min-w-0 flex-1 flex-col">
 											<span className="truncate font-medium">{result.title}</span>
-											<span className="text-xs text-muted-foreground">
-												{/* A long name is cut, never the status after it. */}
-												<span className="inline-block max-w-full truncate align-bottom">{result.lead}</span>
-												{result.notes.map((note) => ` · ${note}`).join("")}
-												{result.alert ? <span className="text-destructive">{` · ${result.alert}`}</span> : null}
-											</span>
+											<ResultLine result={result} />
 											{result.place ? <span className="text-xs text-muted-foreground">{result.place}</span> : null}
 										</span>
 										<ChevronRight aria-hidden="true" className="size-icon-sm shrink-0 self-center text-muted-foreground" />
@@ -1251,6 +1273,7 @@ export function FleetOverview({
 				checksFailing,
 			]).join(", "),
 			lead: parent ?? roleLabel(row),
+			leadIsName: parent !== undefined,
 			notes: said([parent === undefined ? project : undefined, hasStatus(session, GROUP_STATUS[state]) ? undefined : sessionStatus(row), archived]),
 			asks: state === "action" && sessionNeedsInput(session),
 			alert: namesFailingChecks(session) ? undefined : checksFailing,
