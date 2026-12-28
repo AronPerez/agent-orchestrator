@@ -101,6 +101,9 @@ const dockArtifacts = (page: Page) => page.evaluate(async (id) => {
 	openPRTab(id, "panel:artifacts");
 }, sessionId);
 
+/** The pull request smoke run takes only @P0: one case of each behaviour. */
+const priority = (smoke: boolean) => (smoke ? "@P0" : "@P1");
+
 /** Phone-width layouts. The app's window is at least 960px wide, so there they come from View zoom. */
 const narrow = [{ width: 390, zoom: 1 }, { width: 700, zoom: 1 }, { width: 640, zoom: 1.5 }, { width: 480, zoom: 2 }];
 /** The width macOS keeps for the window buttons, whatever the zoom. */
@@ -133,7 +136,7 @@ async function expectTabsTakePresses(page: Page, strip: Locator, zoom: number) {
 for (const mode of modes) {
 	// 390px cuts the session's own tab short; at 520px it fits and the next one does not.
 	for (const width of [390, 520]) {
-		test(`@P1 the ${mode} session's tab stays in view when a tab comes back behind it at ${width}px`, async ({ page }) => {
+		test(`${priority(width === 520)} the ${mode} session's tab stays in view when a tab comes back behind it at ${width}px`, async ({ page }) => {
 			await openSession(page, mode, width);
 			await setFiles(page, ["upload-times.csv"]);
 			const dot = page.getByTestId("inspector-unseen-indicator");
@@ -165,7 +168,7 @@ for (const mode of modes) {
 	}
 
 	for (const { width, zoom } of [...narrow, { width: 768, zoom: 1.25 }, { width: 1280, zoom: 1 }]) {
-		test(`every visible part of the ${mode} tab row takes a press at ${width}px and ${zoom * 100}% zoom, and the window still drags @P1`, async ({ page }) => {
+		test(`every visible part of the ${mode} tab row takes a press at ${width}px and ${zoom * 100}% zoom, and the window still drags ${priority(zoom === 1.5)}`, async ({ page }) => {
 			await openSession(page, mode, width, zoom);
 			// Over an open sidebar the drag strip never meets the row, so close it in a wide window.
 			if (width >= 768) await page.locator('[data-slot="titlebar-nav"]').getByRole("button", { name: "Collapse sidebar", exact: true }).click();
@@ -185,7 +188,7 @@ for (const mode of modes) {
 }
 
 for (const { width, zoom } of [...narrow, { width: 767, zoom: 1.25 }]) {
-	test(`every tab of a side panel that fills the window takes a press at ${width}px and ${zoom * 100}% zoom, and the window still drags @P1`, async ({ page }) => {
+	test(`every tab of a side panel that fills the window takes a press at ${width}px and ${zoom * 100}% zoom, and the window still drags ${priority(zoom === 1.5)}`, async ({ page }) => {
 		await openSession(page, "chat", width, zoom);
 		await setFiles(page, ["upload-times.csv"]);
 		await expect(page.getByTestId("inspector-unseen-indicator")).toBeVisible();
