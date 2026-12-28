@@ -157,7 +157,8 @@ func (s *Service) wokenOrigin(ctx context.Context, audience domain.SessionID, co
 	return turn
 }
 
-type turnByProviderReader interface {
+type turnReader interface {
+	TurnByID(ctx context.Context, turnID string) (domain.ConversationTurn, error)
 	TurnByProviderID(ctx context.Context, conversationID, providerTurnID string) (domain.ConversationTurn, error)
 }
 
@@ -166,7 +167,7 @@ type turnByProviderReader interface {
 // own background job woke has. It is "" when that is unclear.
 func (s *Service) CallerTurnID(ctx context.Context, session domain.SessionID) string {
 	writer, ok := s.store.(conversationActionWriter)
-	reader, readsTurns := s.store.(turnByProviderReader)
+	reader, readsTurns := s.store.(turnReader)
 	if !ok || !readsTurns || session == "" || caller.From(ctx) != string(session) {
 		return ""
 	}
@@ -179,7 +180,7 @@ func (s *Service) CallerTurnID(ctx context.Context, session domain.SessionID) st
 	}
 	providerTurnID := s.callerTurn(ctx, session, conversation.ID)
 	if providerTurnID == "" {
-		return s.wokenOrigin(ctx, session, conversation.ID, s.now())
+		return s.turnThatRan(ctx, reader, session, s.wokenOrigin(ctx, session, conversation.ID, s.now()))
 	}
 	turn, err := reader.TurnByProviderID(ctx, conversation.ID, providerTurnID)
 	if err != nil {
@@ -189,6 +190,22 @@ func (s *Service) CallerTurnID(ctx context.Context, session domain.SessionID) st
 		return ""
 	}
 	return turn.ID
+}
+
+// turnThatRan returns the turn that took turnID's message along, else turnID. Such
+// a message is stamped as started too, but its goal is read at the turn that ran.
+func (s *Service) turnThatRan(ctx context.Context, reader turnReader, session domain.SessionID, turnID string) string {
+	for next := turnID; next != ""; {
+		turn, err := reader.TurnByID(ctx, next)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("caller turn: turn lookup failed", "session", session, "err", err)
+			}
+			return ""
+		}
+		turnID, next = next, turn.DeliveredWithTurnID
+	}
+	return turnID
 }
 
 func actionSummary(action string) string {

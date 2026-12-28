@@ -105,6 +105,7 @@ type fakeStore struct {
 	activities          []domain.ConversationActivity
 	runningTurns        map[string][]string
 	turnsByProviderID   map[string]domain.ConversationTurn
+	takenAlongBy        map[string]string
 
 	// getCleanupFactsCalls counts single-session reads; listCleanupFactsCalls
 	// counts batched ones, and cleanupFactsRequested records the ids they asked for.
@@ -175,6 +176,10 @@ func (f *fakeStore) ListVisibleRunningTurnProviderIDs(_ context.Context, convers
 
 func (f *fakeStore) LastTurnStartedBy(context.Context, string, time.Time) (string, error) {
 	return "turn-before", nil
+}
+
+func (f *fakeStore) TurnByID(_ context.Context, turnID string) (domain.ConversationTurn, error) {
+	return domain.ConversationTurn{ID: turnID, DeliveredWithTurnID: f.takenAlongBy[turnID]}, nil
 }
 
 func (f *fakeStore) TurnByProviderID(_ context.Context, _ string, providerTurnID string) (domain.ConversationTurn, error) {

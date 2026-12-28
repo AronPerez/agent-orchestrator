@@ -132,23 +132,19 @@ func (d *Deliverer) answeredTurns(ctx context.Context, conversationID, callID st
 	return turns, nil
 }
 
-// unstoppedTurn returns turnID, or "" when that turn, or the one that carried its
-// message, was cancelled or interrupted. An orchestrator that its own background
-// job wakes after a Stop is no longer working for the stopped goal, whose team
-// requests goalStopped would turn down.
+// unstoppedTurn returns turnID, or "" when that turn was cancelled or interrupted.
+// An orchestrator that its own background job wakes after a Stop is no longer
+// working for the stopped goal, whose team requests goalStopped would turn down.
 func (s *Service) unstoppedTurn(ctx context.Context, turnID string) (string, error) {
-	for id := turnID; id != ""; {
-		turn, err := s.store.TurnByID(ctx, id)
-		if errors.Is(err, domain.ErrNoConversationTurn) {
-			return turnID, nil
-		}
-		if err != nil {
-			return "", err
-		}
-		if turn.State == domain.TurnStateCancelled || turn.State == domain.TurnStateInterrupted {
-			return "", nil
-		}
-		id = turn.DeliveredWithTurnID
+	if turnID == "" {
+		return "", nil
+	}
+	turn, err := s.store.TurnByID(ctx, turnID)
+	if errors.Is(err, domain.ErrNoConversationTurn) {
+		return turnID, nil
+	}
+	if err != nil || turn.State == domain.TurnStateCancelled || turn.State == domain.TurnStateInterrupted {
+		return "", err
 	}
 	return turnID, nil
 }

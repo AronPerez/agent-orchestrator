@@ -512,6 +512,7 @@ func TestCallerTurnIDNamesTheCallersRunningTurnOrTheOneBeforeItsWake(t *testing.
 		name    string
 		ctx     context.Context
 		running []string
+		taken   map[string]string
 		want    string
 	}{
 		{name: "own command", ctx: own, running: []string{"provider-1"}, want: "turn-1"},
@@ -519,12 +520,13 @@ func TestCallerTurnIDNamesTheCallersRunningTurnOrTheOneBeforeItsWake(t *testing.
 		{name: "another session", ctx: caller.With(context.Background(), "mer-1"), running: []string{"provider-1"}},
 		{name: "two running turns", ctx: own, running: []string{"provider-1", "provider-2"}},
 		{name: "woken with no turn", ctx: own, want: "turn-before"},
+		{name: "woken after another turn took the last message along", ctx: own, taken: map[string]string{"turn-before": "turn-ran"}, want: "turn-ran"},
 		{name: "another session while it is idle", ctx: caller.With(context.Background(), "mer-1")},
 		{name: "a turn not stored", ctx: own, running: []string{"provider-9"}},
 		{name: "a turn the provider has not named", ctx: own, running: []string{""}},
 	} {
 		svc, st, _ := actionFixture(t)
-		st.runningTurns = map[string][]string{"conv-parent": tc.running}
+		st.runningTurns, st.takenAlongBy = map[string][]string{"conv-parent": tc.running}, tc.taken
 		st.turnsByProviderID = map[string]domain.ConversationTurn{"provider-1": {ID: "turn-1"}, "provider-2": {ID: "turn-2"}, "": {ID: "turn-0"}}
 		if got := svc.CallerTurnID(tc.ctx, "parent"); got != tc.want {
 			t.Errorf("%s: turn = %q, want %q", tc.name, got, tc.want)

@@ -17,6 +17,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	backlogsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/backlog"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
@@ -48,6 +49,7 @@ func serveTaskChats(t *testing.T, cfg testConfig, store *sqlite.Store, attaching
 			})})},
 		Projects:   projectsvc.New(store),
 		Sessions:   sessionsvc.NewWithDeps(sessions),
+		Backlog:    backlogsvc.New(backlogsvc.Deps{Store: store}),
 		Reports:    reportsvc.New(reportsvc.Deps{Store: store}),
 		Swarms:     swarmsvc.New(swarmsvc.Deps{Store: store, Attaching: attaching}),
 		TaskStatus: daemonTaskStatus,
@@ -696,6 +698,43 @@ func TestAWorkerStartedWithNoTurnCountsForTheTurnBeforeIt(t *testing.T) {
 	completed("late-work")
 	want("the late worker finished", "last", taskStatusDone, late)
 	passes("the late worker finished", 10*time.Second, domain.SwarmDone)
+}
+
+// A goal's message that a running turn took along never ran by itself. A worker
+// queued after that turn ended counts for the turn, and so for both goals.
+func TestAWorkerQueuedOnAWakeCountsForTheTurnThatTookTheMessage(t *testing.T) {
+	ctx := context.Background()
+	w := newDeletedWorkers(t)
+	queueTaskMessage(t, w.store, w.boss, w.goalIn, domain.ConversationMessage{
+		ID: "message-second", Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: "second",
+	}, "second", "", w.tick())
+	_, err := w.store.ClaimQueuedBatch(ctx, w.goalIn.ID, false, 0, w.tick())
+	w.must(err)
+	w.must(w.store.UpsertActivity(ctx, w.goalIn.ID, "provider-goal", domain.ConversationActivity{
+		ID: "steer", ProviderItemID: "steer", Kind: domain.ActivityKindSystem, Status: domain.ActivityStatusCompleted,
+		Summary: "steer", Detail: []byte(`{"event":"steer"}`),
+	}, w.tick()))
+	w.must(w.store.MarkQueuedBatchStarted(ctx, w.goalIn.ID, []string{"second"}, w.tick()))
+	w.must(w.store.CompleteQueuedBatch(ctx, w.goalIn.ID, []string{"second"}, "provider-goal", "steer", w.tick()))
+	w.settle("goal", domain.TurnStateCompleted, "")
+
+	want := func(status string) {
+		t.Helper()
+		for _, goal := range []string{"goal", "second"} {
+			out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", string(w.boss.ID)+":"+goal, "--json")
+			if got := taskJSON(t, out); got.Status != status {
+				t.Errorf("%s = %s (%s), want %s", goal, got.Status, got.Reason, status)
+			}
+		}
+	}
+	want(taskStatusDone)
+	t.Setenv("AO_SESSION_ID", string(w.boss.ID))
+	_, stderr, err := executeCLI(t, fakeClockDeps(), "spawn", "--queue", "--project", "repo", "--agent", "claude-code", "--name", "more", "--prompt", "more", "--skip-agent-check")
+	clearCallerEnv(t)
+	if err != nil {
+		t.Fatalf("ao spawn --queue: %v %s", err, stderr)
+	}
+	want(taskStatusRunning)
 }
 
 // Between a background job's end and the work it wakes nothing shows, so a job

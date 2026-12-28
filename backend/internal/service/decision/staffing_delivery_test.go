@@ -164,21 +164,6 @@ func TestDelivererMarksATeamAnswerForAStoppedGoal(t *testing.T) {
 	}
 }
 
-// takenAlong reads teamTurn's message as taken along by another turn.
-type takenAlong struct {
-	Store
-	by domain.ConversationTurn
-}
-
-func (s takenAlong) TurnByID(ctx context.Context, turnID string) (domain.ConversationTurn, error) {
-	if turnID == s.by.ID {
-		return s.by, nil
-	}
-	turn, err := s.Store.TurnByID(ctx, turnID)
-	turn.DeliveredWithTurnID = s.by.ID
-	return turn, err
-}
-
 // An orchestrator that its own background job woke asks for a team after its last turn ended.
 func TestATeamRequestMadeAfterAStopIsNotPartOfTheStoppedGoal(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -188,12 +173,6 @@ func TestATeamRequestMadeAfterAStopIsNotPartOfTheStoppedGoal(t *testing.T) {
 		"the last turn completed":       {before: func(teamDelivery) {}, origin: teamTurn},
 		"the last turn was interrupted": {before: func(d teamDelivery) { d.settleTurn(teamTurn, domain.TurnStateInterrupted) }},
 		"the last turn was cancelled":   {before: func(d teamDelivery) { d.settleTurn(teamTurn, domain.TurnStateCancelled) }},
-		"it was taken along by a completed turn": {before: func(d teamDelivery) {
-			d.fixture.service.store = takenAlong{d.fixture.store, domain.ConversationTurn{ID: "turn-8", State: domain.TurnStateCompleted}}
-		}, origin: teamTurn},
-		"it was taken along by a stopped turn": {before: func(d teamDelivery) {
-			d.fixture.service.store = takenAlong{d.fixture.store, domain.ConversationTurn{ID: "turn-8", State: domain.TurnStateInterrupted}}
-		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newTeamDelivery(t)
