@@ -259,6 +259,8 @@ function unreadReasons(hosts: readonly MobileFleetHost[], phoneOffline: boolean)
 /** The desktop's icon for each role. */
 const roleIcons: Record<MobileFleetNode["role"], FeatherIconName> = { orchestrator: "workflow", manager: "users", worker: "bot" };
 
+/** The blue edge around the session the path leads to. */
+const PATH_LAST_EDGE_WIDTH = 1;
 /** Points between the dots, as on the desktop map's ground. */
 const GROUND_DOT_SPACING = 20;
 /** Taller and wider than any path. A size in percent keeps its first height on iOS when the path grows. */
@@ -1561,7 +1563,12 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
 		borderWidth: rowDividerWidth, borderColor: theme.borderDefault, borderRadius: radius.sm, borderCurve: "continuous",
 		backgroundColor: theme.bgElevated,
 	},
-	pathCardLast: { borderColor: theme.highlight },
+	// The wider edge comes off the padding, so the step keeps its size.
+	pathCardLast: {
+		borderWidth: PATH_LAST_EDGE_WIDTH, borderColor: theme.highlight,
+		paddingHorizontal: space.sm + rowDividerWidth - PATH_LAST_EDGE_WIDTH,
+		paddingVertical: space.xs + rowDividerWidth - PATH_LAST_EDGE_WIDTH,
+	},
 	pathText: { ...type.footnote, color: theme.textPrimary, flexShrink: 1 },
 	actions: { gap: space.sm },
 	back: { minHeight: touchTarget, flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: gutter },

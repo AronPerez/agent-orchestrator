@@ -91,7 +91,7 @@ vi.mock("react-native", async () => {
 		Pressable: host("Pressable"),
 		ScrollView: host("ScrollView"),
 		RefreshControl: host("RefreshControl"),
-		StyleSheet: { absoluteFill: {}, create: (styles: object) => styles },
+		StyleSheet: { absoluteFill: {}, hairlineWidth: 0.5, create: (styles: object) => styles },
 		Text: host("Text"),
 		View: host("View"),
 		Alert: { alert: vi.fn() },
@@ -1363,10 +1363,14 @@ describe("FleetTreeList", () => {
 		toggleTeam(view, "Release");
 		inspectRow(view, "Tax");
 		const path = view.root.findByProps({ testID: "fleet-session-path" });
-		const edge = (text: string) => path.findAllByType("Text" as never).find((node) => node.props.children === text)!
-			.parent!.parent!.props.style.flat().reduce((style: object, part: object | false) => ({ ...style, ...part }), {}).borderColor;
-		expect(["Build box", "Project", "Storefront lead", "Release", "Tax"].map(edge))
-			.toEqual(["#borderDefault", "#borderDefault", "#borderDefault", "#borderDefault", "#highlight"]);
+		const card = (text: string) => path.findAllByType("Text" as never).find((node) => node.props.children === text)!
+			.parent!.parent!.props.style.flat().reduce((style: object, part: object | false) => ({ ...style, ...part }), {});
+		const cards = ["Build box", "Project", "Storefront lead", "Release", "Tax"].map(card);
+		expect(cards.map(({ borderColor, borderWidth }) => [borderColor, borderWidth]))
+			.toEqual([["#borderDefault", 0.5], ["#borderDefault", 0.5], ["#borderDefault", 0.5], ["#borderDefault", 0.5], ["#highlight", 1]]);
+		// The wider edge comes off the padding, so the step keeps its size.
+		const inset = ({ borderWidth, paddingHorizontal, paddingVertical }: Record<string, number>) => [borderWidth! + paddingHorizontal!, borderWidth! + paddingVertical!];
+		expect(inset(cards[4])).toEqual(inset(cards[0]));
 
 		const ground = path.findByProps({ testID: "fleet-path-ground" });
 		// A size in percent does not follow a path that grows, so its new rows had no dots.
