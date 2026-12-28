@@ -1164,6 +1164,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		ArtifactDir: func(id domain.SessionID) string {
 			return sessionartifacts.Dir(cfg.DataDir, id)
 		},
+		Logger: log,
 	})
 	wakeFilter := orchestratorevent.NewFilter(store, reportCoordinator, nil)
 	reportCoordinator.SetEventSource(wakeFilter)
