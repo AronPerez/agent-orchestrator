@@ -10,6 +10,7 @@ import (
 
 type pushOrchestratorSessions interface {
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
+	ListSessions(ctx context.Context, project domain.ProjectID) ([]domain.SessionRecord, error)
 }
 
 type pushOrchestratorSettings interface {
@@ -34,6 +35,15 @@ func (p pushOrchestrators) OrchestratorMode(ctx context.Context) domain.Orchestr
 
 func (p pushOrchestrators) GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error) {
 	return p.sessions.GetSession(ctx, id)
+}
+
+func (p pushOrchestrators) ActiveOrchestrator(ctx context.Context, projectID domain.ProjectID) (domain.SessionRecord, bool, error) {
+	sessions, err := p.sessions.ListSessions(ctx, projectID)
+	if err != nil {
+		return domain.SessionRecord{}, false, err
+	}
+	active, found := domain.ActiveOrchestrator(sessions)
+	return active, found, nil
 }
 
 func (p pushOrchestrators) OrchestratorIdentity(ctx context.Context, projectID domain.ProjectID) (push.Orchestrator, bool) {

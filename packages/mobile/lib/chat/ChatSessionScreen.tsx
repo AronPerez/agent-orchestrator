@@ -691,14 +691,13 @@ export function ChatSessionScreen({ session: boardSession, justMade = false }: {
 	// Every PR the worker raised, as a chip over the composer: one opens its
 	// review, several open a list of them. An orchestrator has none.
 	const workerSession = "projectName" in session ? undefined : session;
-	// A worker a V2 orchestrator started names it under the title, which goes back to its chat.
+	// A worker that reports to a V2 orchestrator names it under the title, which goes to its chat.
 	const workerOwner = workerSession ? ownerOf(workerSession) : undefined;
-	const ownerSessionId = workerOwner ? workerSession?.parentSessionId : undefined;
-	const headerOwner = useMemo(() => (workerOwner && ownerSessionId ? {
+	const headerOwner = useMemo(() => (workerOwner ? {
 		name: workerOwner.name,
 		look: workerOwner.look,
-		onOpen: () => router.push({ pathname: "/session/[id]", params: { id: ownerSessionId, projectId: session.projectId, hostId: currentHostId ?? undefined } }),
-	} : undefined), [currentHostId, ownerSessionId, router, session.projectId, workerOwner]);
+		onOpen: () => router.push({ pathname: "/session/[id]", params: { id: workerOwner.sessionId, projectId: session.projectId, hostId: currentHostId ?? undefined } }),
+	} : undefined), [currentHostId, router, session.projectId, workerOwner]);
 	const hasPullRequests = Boolean(workerSession && (workerSession.prs?.length || workerSession.pr));
 	// The ⋯ menu's "Pull requests" asks the composer for the list by bumping this.
 	const [pullRequestListRequest, setPullRequestListRequest] = useState(0);

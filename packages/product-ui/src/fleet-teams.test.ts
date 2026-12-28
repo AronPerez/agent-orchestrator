@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fleetReportsGoTo, followFleetReports, type FleetReportingSession } from "./fleet-teams";
+import { fleetManagerChoices, fleetReportReceivers, fleetReportsGoTo, followFleetReports, type FleetReportingSession } from "./fleet-teams";
 import { buildFleetTree, flattenFleetSessions } from "./fleet-tree";
 
 const worker = (id: string, parentSessionId?: string, extra: Partial<FleetReportingSession> = {}): FleetReportingSession => ({
@@ -190,5 +190,69 @@ describe("fleetReportsGoTo", () => {
 	it("leaves out an orchestrator drawn under the card, which reports to nobody", () => {
 		const next = orchestrator("next", TUESDAY, { parentSessionId: "first" });
 		expect(goTo([orchestrator("first", MONDAY), next, worker("a", "first")], "first")).toBe("next");
+	});
+});
+
+describe("fleetManagerChoices", () => {
+	const choicesFor = (id: string, sessions: FleetReportingSession[]) => {
+		const { managerId, choices, comingAlong } = fleetManagerChoices(id, sessions);
+		return { managerId, ids: choices.map(({ session }) => session.id), managing: choices.filter(({ manages }) => manages).map(({ session }) => session.id), comingAlong };
+	};
+
+	it("offers open workers and orchestrators, the orchestrator first and then those with workers", () => {
+		expect(choicesFor("Task", [
+			worker("Task", "current"), worker("Alone", "current"), worker("Closed", "current", closed), old,
+			worker("Release", "current"), worker("Tax", "Release"), worker("Left alone", "current"), worker("Gone", "Left alone", closed), current,
+		])).toEqual({ managerId: "current", ids: ["current", "Release", "Alone", "Tax", "Left alone"], managing: ["current", "Release"], comingAlong: 0 });
+	});
+
+	it("leaves out the session and everyone below it, through a closed one too, and counts the open ones that come along", () => {
+		expect(choicesFor("Release", [
+			current, worker("Release", "current"), worker("Tax", "Release"), worker("Closed", "Release", closed), worker("Refunds", "Closed"),
+			worker("Moved in", "Reporting", { managerSessionId: "Tax" }), worker("Moved out", "Release", { managerSessionId: "Reporting" }), worker("Reporting", "current"),
+		])).toEqual({ managerId: "current", ids: ["current", "Reporting", "Moved out"], managing: ["current", "Reporting"], comingAlong: 3 });
+	});
+
+	it("does not offer an orchestrator that the session started, as the service would refuse it", () => {
+		expect(choicesFor("Lead", [worker("Lead"), orchestrator("current", TUESDAY, { parentSessionId: "Lead" }), worker("Task", "current")]).ids).toEqual([]);
+	});
+
+	it("names the manager it has now: the chosen one, also when that has exited, or the orchestrator that replaced a closed one", () => {
+		const Release = worker("Release", "current", { activity: "exited" });
+		expect(choicesFor("Task", [current, Release, worker("Task", "current", { managerSessionId: "Release" })]).managerId).toBe("Release");
+		expect(choicesFor("Task", [old, current, worker("Task", "old")]).managerId).toBe("current");
+		expect(choicesFor("Task", [current, worker("Task", "far", { parentHostId: "mac" })]).managerId).toBeUndefined();
+		expect(choicesFor("Task", [current, worker("Task")]).managerId).toBeUndefined();
+	});
+
+	it("ends when managers form a loop, and offers everyone for a session it does not know", () => {
+		expect(choicesFor("a", [worker("a", "b"), worker("b", "a"), current]).ids).toEqual(["current"]);
+		expect(choicesFor("gone", [current, worker("Task", "current")]).ids).toEqual(["current", "Task"]);
+	});
+});
+
+describe("fleetReportReceivers", () => {
+	const receivers = (...sessions: FleetReportingSession[]) => Object.fromEntries(fleetReportReceivers(sessions));
+
+	it("says who gets each worker's reports now, not who started it", () => {
+		expect(receivers(
+			current, worker("Release", "current"), worker("Tax", "Release"),
+			worker("Moved", "Release", { managerSessionId: "current" }), worker("Moved away", "current", { managerSessionId: "Release" }),
+			worker("Exited", "current", { activity: "exited" }), worker("Left", "Exited"),
+			worker("Far", "far", { parentHostId: "mac" }), worker("Own"),
+		)).toEqual({ Release: "current", Tax: "Release", Moved: "current", "Moved away": "Release", Exited: "current", Left: "current", Far: "current" });
+	});
+
+	it("counts a manager that is not listed as closed", () => {
+		expect(receivers(current, worker("Task", "closed one"))).toEqual({ Task: "current" });
+		expect(receivers(worker("Task", "closed one"))).toEqual({ Task: null });
+	});
+
+	it("says nobody while the reports wait for an orchestrator", () => {
+		const exited = { ...current, activity: "exited" };
+		expect(receivers(
+			exited, worker("Release", "current"), worker("Tax", "Release"),
+			worker("Far", "far", { parentHostId: "mac" }), worker("Own"),
+		)).toEqual({ Release: null, Tax: "Release", Far: null });
 	});
 });

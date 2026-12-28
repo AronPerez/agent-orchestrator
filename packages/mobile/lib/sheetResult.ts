@@ -9,6 +9,7 @@
 // swipe-dismiss with no selection), so a closure can't outlive its sheet.
 
 import { branchId, selectionParams, type FilesBranch, type FilesChanges, type FilesSelection } from "./files/selection";
+import type { HostedSession } from "./hostedRows";
 import type { MachineAppearance } from "./machineAppearance";
 import type { MachineNameChoice } from "./pairFlow";
 
@@ -101,6 +102,26 @@ export function machineNameSheetRoute(opts: {
 			suggested: opts.suggested,
 			symbol: opts.appearance.symbol,
 			hostId: opts.hostId,
+		},
+	};
+}
+
+/** What the manager sheet needs of a closed session: who it stands between. */
+export type ClosedSession = Pick<HostedSession, "id" | "kind" | "managerSessionId" | "parentSessionId" | "parentHostId">;
+/** The manager chosen; null goes back to whoever started the session. */
+export type ManagerChoice = { managerSessionId: string | null; name: string };
+
+/** Picks who a session reports to. `closed` are the project's closed sessions Fleet knows, which the machine's own list leaves out. */
+export function managerSheetRoute(opts: { sessionId: string; hostId: string; projectId: string; closed: readonly ClosedSession[]; onSelect: (choice: ManagerChoice) => void }) {
+	const closed = opts.closed.map(({ id, kind, managerSessionId, parentSessionId, parentHostId }) => ({ id, kind, managerSessionId, parentSessionId, parentHostId }));
+	return {
+		pathname: "/sheets/manager" as const,
+		params: {
+			resultKey: parkSheetResult(opts.onSelect),
+			sessionId: opts.sessionId,
+			hostId: opts.hostId,
+			projectId: opts.projectId,
+			...(closed.length ? { closed: JSON.stringify(closed) } : {}),
 		},
 	};
 }
