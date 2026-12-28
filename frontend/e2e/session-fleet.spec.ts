@@ -700,12 +700,13 @@ for (const { name, platform, userAgent, rightHandWorker } of [
 ]) test.describe(name, () => {
 	test.use({ userAgent });
 
-	const installFiveTeams = async (page: Page) => {
+	const install = async (page: Page, fleet: Parameters<typeof installFakeAgent>[1]) => {
 		await page.addInitScript((system) => {
 			Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: system }), configurable: true });
 		}, name);
-		await installFakeAgent(page, { platform, projectId: "five", workers: fiveTeams });
+		await installFakeAgent(page, { platform, ...fleet });
 	};
+	const installFiveTeams = (page: Page) => install(page, { projectId: "five", workers: fiveTeams });
 
 	for (const width of [1280, 700]) test(`closing the details cuts no card beside an empty side at ${width} @T0`, async ({ page }) => {
 		await page.setViewportSize({ width: 1280, height: 800 });
@@ -828,6 +829,56 @@ for (const { name, platform, userAgent, rightHandWorker } of [
 		expect(edge - after.x - after.width).toBeLessThan(30);
 		expect(Math.abs(after.y - before.y)).toBeLessThan(1);
 	});
+
+	test("a long manager's name on a By status card gives way to the status after it @T0", async ({ page }) => {
+		const pr = { number: 12, url: "https://example.test/pr/12", state: "open", ci: "failing", review: "none", mergeability: "unknown", reviewComments: false, updatedAt: "2026-12-27T10:00:00Z" } as const;
+		// Four cards across start at 1170 on macOS and at 1178 on Linux. There a card is at its narrowest.
+		await page.setViewportSize({ width: 1178, height: 800 });
+		await install(page, {
+			workers: [
+				{ id: "garden", title: "Garden manager who also looks after the greenhouse and the compost" },
+				{ id: "summary", title: "Polish harvest summary", parentSessionId: "garden", status: "ci_failed", activity: "idle", prs: [pr] },
+				{ id: "shed", title: "Sort tool shed list", parentSessionId: "garden", status: "changes_requested", activity: "idle", prs: [pr] },
+			],
+		});
+		await page.goto("/#/fleet");
+		await page.getByRole("tree", { name: "Session hierarchy" }).click({ button: "right", position: { x: 12, y: 12 } });
+		await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Group sessions/ }).click();
+		await page.getByRole("menuitemradio", { name: /^By status/ }).click();
+		const card = (name: RegExp) => page.getByRole("listitem").getByRole("button", { name });
+		// The text under the title as it is drawn, line by line, and how far its last words reach past their column.
+		const drawn = (name: RegExp) => card(name).evaluate((element) => {
+			const text = element.querySelector(".text-xs")!;
+			const lines = new Map<number, string>();
+			const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+			const range = document.createRange();
+			let right = 0;
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				for (let index = 0; index < node.textContent!.length; index++) {
+					range.setStart(node, index);
+					range.setEnd(node, index + 1);
+					const box = range.getBoundingClientRect();
+					const top = Math.round(box.top);
+					lines.set(top, (lines.get(top) ?? "") + node.textContent![index]);
+					right = box.right;
+				}
+			}
+			const name = text.firstElementChild!;
+			return { lines: [...lines.values()], past: Math.max(0, right - text.getBoundingClientRect().right), name: name.clientWidth, cut: name.scrollWidth > name.clientWidth };
+		});
+
+		await expect(card(/^Polish harvest summary/)).toBeVisible();
+		expect((await card(/^Polish harvest summary/).boundingBox())!.width).toBeLessThan(220);
+		const summary = await drawn(/^Polish harvest summary/);
+		expect(summary.lines).toEqual(["Garden manager who also looks after the greenhouse and the compost · CI failed"]);
+		expect(summary).toMatchObject({ cut: true, past: 0 });
+		expect(summary.name).toBeGreaterThan(40);
+		// Too much for one line: it wraps, but no line begins with the dot.
+		const shed = await drawn(/^Sort tool shed list/);
+		expect(shed.lines.length).toBeGreaterThan(1);
+		expect(shed.lines.filter((line) => line.trimStart().startsWith("·"))).toEqual([]);
+		expect(shed).toMatchObject({ cut: true, past: 0 });
+	});
 });
 
 test("the map goes straight to its place when the details close @T0", async ({ page }) => {
@@ -868,56 +919,6 @@ test("the map goes straight to its place when the details close @T0", async ({ p
 		expect((await steps.jsonValue()).length, String(name)).toBeLessThanOrEqual(2);
 		expect(await zoom()).toBe(whole);
 	}
-});
-
-test("a long manager's name on a By status card gives way to the status after it @T0", async ({ page }) => {
-	const pr = { number: 12, url: "https://example.test/pr/12", state: "open", ci: "failing", review: "none", mergeability: "unknown", reviewComments: false, updatedAt: "2026-12-27T10:00:00Z" } as const;
-	// Four cards across start here, the narrowest a card gets.
-	await page.setViewportSize({ width: 1170, height: 800 });
-	await installFakeAgent(page, {
-		workers: [
-			{ id: "garden", title: "Garden manager who also looks after the greenhouse and the compost" },
-			{ id: "summary", title: "Polish harvest summary", parentSessionId: "garden", status: "ci_failed", activity: "idle", prs: [pr] },
-			{ id: "shed", title: "Sort tool shed list", parentSessionId: "garden", status: "changes_requested", activity: "idle", prs: [pr] },
-		],
-	});
-	await page.goto("/#/fleet");
-	await page.getByRole("tree", { name: "Session hierarchy" }).click({ button: "right", position: { x: 12, y: 12 } });
-	await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Group sessions/ }).click();
-	await page.getByRole("menuitemradio", { name: /^By status/ }).click();
-	const card = (name: RegExp) => page.getByRole("listitem").getByRole("button", { name });
-	// The text under the title as it is drawn, line by line, and how far its last words reach past their column.
-	const drawn = (name: RegExp) => card(name).evaluate((element) => {
-		const text = element.querySelector(".text-xs")!;
-		const lines = new Map<number, string>();
-		const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
-		const range = document.createRange();
-		let right = 0;
-		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-			for (let index = 0; index < node.textContent!.length; index++) {
-				range.setStart(node, index);
-				range.setEnd(node, index + 1);
-				const box = range.getBoundingClientRect();
-				const top = Math.round(box.top);
-				lines.set(top, (lines.get(top) ?? "") + node.textContent![index]);
-				right = box.right;
-			}
-		}
-		const name = text.firstElementChild!;
-		return { lines: [...lines.values()], past: Math.max(0, right - text.getBoundingClientRect().right), name: name.clientWidth, cut: name.scrollWidth > name.clientWidth };
-	});
-
-	await expect(card(/^Polish harvest summary/)).toBeVisible();
-	expect((await card(/^Polish harvest summary/).boundingBox())!.width).toBeLessThan(220);
-	const summary = await drawn(/^Polish harvest summary/);
-	expect(summary.lines).toEqual(["Garden manager who also looks after the greenhouse and the compost · CI failed"]);
-	expect(summary).toMatchObject({ cut: true, past: 0 });
-	expect(summary.name).toBeGreaterThan(40);
-	// Too much for one line: it wraps, but no line begins with the dot.
-	const shed = await drawn(/^Sort tool shed list/);
-	expect(shed.lines.length).toBeGreaterThan(1);
-	expect(shed.lines.filter((line) => line.trimStart().startsWith("·"))).toEqual([]);
-	expect(shed).toMatchObject({ cut: true, past: 0 });
 });
 
 const listedBy = async (page: Page, view: RegExp) => {
