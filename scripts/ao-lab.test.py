@@ -163,6 +163,18 @@ class OwnedLabTest(unittest.TestCase):
         finally:
             descriptor.write_text(saved_descriptor)
 
+        for pool in ("claude-servers", "codex-servers"):
+            with self.subTest(pool=pool):
+                pooled = data / pool / "chat-hosts" / "fixture"
+                pooled.mkdir(parents=True)
+                record = pooled / "host.json"
+                record.write_text(json.dumps({"pid": host, "providerPid": other_host}))
+                try:
+                    self.assertIn("unverified", self.call("end", first, ok=False))
+                    self.assert_running(daemon, host, other_daemon, other_host)
+                finally:
+                    record.unlink()
+
         elapsed = time.monotonic()
         result = self.call("end", first)
         self.assertGreaterEqual(time.monotonic() - elapsed, 15)
@@ -173,6 +185,22 @@ class OwnedLabTest(unittest.TestCase):
         self.assert_running(other_daemon, other_host)
         self.assertEqual((first / "data" / "evidence").read_text(), "keep this evidence")
         self.assertIn(str(second / "data"), self.call("list"))
+
+
+    def test_end_after_registered_daemon_exits(self):
+        root, daemon, host = self.start_lab()
+        self.send_signal(self.process(daemon), signal.SIGKILL)
+        for _ in range(100):
+            if self.process(daemon) is None:
+                break
+            time.sleep(0.05)
+        self.assertIsNone(self.process(daemon))
+        self.assert_running(host)
+
+        self.assertIn(str(root / "data"), self.call("list"))
+        self.assertIn("Owned processes after 15 s: 0", self.call("end", root))
+        self.assertIsNone(self.process(host))
+        self.assertEqual((root / "data" / "evidence").read_text(), "keep this evidence")
 
 
 if __name__ == "__main__":

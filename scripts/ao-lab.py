@@ -234,8 +234,12 @@ def start(parent, binary):
 
 def host_records(root):
     data = root / "data"
-    for name in ("chat-hosts", "claude-servers", "codex-servers"):
-        folder = data / name
+    chat_dirs = (
+        data / "chat-hosts",
+        data / "claude-servers" / "chat-hosts",
+        data / "codex-servers" / "chat-hosts",
+    )
+    for folder in chat_dirs:
         if folder.resolve() != folder:
             raise Refused("noncanonical chat host directory")
         if not folder.exists():
@@ -244,8 +248,7 @@ def host_records(root):
             if path.is_symlink():
                 raise Refused("noncanonical chat host record")
             if path.is_dir():
-                if name == "chat-hosts":
-                    yield from chat_records(path)
+                yield from chat_records(path)
             elif path.name.endswith(".ready.json"):
                 try:
                     yield read_json(path)["hostPid"]
@@ -289,7 +292,14 @@ def owned(root, manifest, verify_launch=True):
             raise Refused("unverified tracked process ancestry")
         recorded[entry["unique"]] = entry["pid"]
     current = found.get(launched["pid"])
+    if current is None and launched["pid"] not in unclear:
+        try:
+            current = process(launched["pid"])
+        except Refused:
+            unclear.add(launched["pid"])
     root_matches = current is not None and current["unique"] == launched["unique"]
+    if root_matches:
+        found[current["pid"]] = current
     if verify_launch and root_matches:
         expected = {
             os.fsencode(f"AO_LAB_OWNER={manifest['owner']}"),
@@ -312,7 +322,7 @@ def owned(root, manifest, verify_launch=True):
         recorded.update((entry["unique"], entry["pid"]) for entry in added)
         candidates = [entry for entry in candidates if entry["pid"] not in tree]
 
-    if launched["pid"] in unclear or (not manifest.get("ending") and not root_matches):
+    if launched["pid"] in unclear or (current is not None and not root_matches):
         remaining = sorted(pid for pid in tree if pid != launched["pid"])
         raise Refused(f"stale or unverified lab process identity. Verified remaining PIDs: {remaining}")
 
@@ -373,7 +383,7 @@ def end(parent, root):
                 time.sleep(max(0, min(0.25, deadline - time.monotonic())))
         except (Refused, OSError, ValueError, TypeError, KeyError) as error:
             raise Refused(
-                f"{error}. Last verified verified PIDs: {sorted(verified)}. "
+                f"{error}. Last verified PIDs: {sorted(verified)}. "
                 f"Unverified PIDs: {sorted(uncertain)}. Lab root kept."
             ) from error
 
