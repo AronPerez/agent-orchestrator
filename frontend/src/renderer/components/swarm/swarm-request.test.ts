@@ -758,6 +758,22 @@ describe("throwing a kept goal away", () => {
 		}
 	});
 
+	it("keeps another project's thrown away files named when one goal is brought back", async () => {
+		const swarm = await lose("lose-request", withImage);
+		const other = "local:proj-2";
+		const goal = swarm.useSwarmStore.getState().requests[KEY]!;
+		swarm.useSwarmStore.setState({ requests: { [KEY]: goal, [other]: { ...goal, projectId: "proj-2", clientMessageId: "ao-task-other", boxFiles: [{ ...boxImage, id: "file-2" }] } } });
+		const noted = () => window.localStorage.getItem("ao.swarm.discardedFiles.v1");
+		swarm.dropSwarmRequest(KEY);
+		swarm.dropSwarmRequest(other);
+		swarm.restoreSwarmRequest(KEY);
+		expect(Object.keys(JSON.parse(noted()!))).toEqual(["ao-task-other"]);
+		expect(saved()[KEY]).toBeDefined();
+		swarm.restoreSwarmRequest(other);
+		expect(noted()).toBeNull();
+		expect(Object.keys(saved()).sort()).toEqual([KEY, other].sort());
+	});
+
 	it("releases every staged file once Undo is gone", async () => {
 		const swarm = await dropped();
 

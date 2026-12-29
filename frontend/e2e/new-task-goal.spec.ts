@@ -748,20 +748,24 @@ test("a refused swarm goal is in the box once when New task is left and opened a
 
 test("a refused swarm goal keeps its file when storage has room for the box's longer text but not for the file's name @T0", async ({ page, baseURL }) => {
 	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, firstGoal: "refused" }, "Add a size filter", TEXT);
+	// Saved while there is room.
+	await fixture.task.fill("Later");
+	await expect.poll(() => page.evaluate(() => localStorage.getItem("ao.chat.draft:new-chat%3Alocal"))).toContain("Later");
 	await page.evaluate(() => {
 		const setItem = Storage.prototype.setItem;
 		const used = () => Object.entries({ ...localStorage }).reduce((sum, [key, value]) => sum + key.length + value.length, 0);
 		// The refused goal, and a draft of only its text: what is typed since fills the rest of the goal's room but for 60 characters.
 		const { orchestratorId: _orchestratorId, text: _text, ...goal } = Object.values(JSON.parse(localStorage.getItem("ao.newTask.swarm.v1")!))[0] as Record<string, unknown>;
 		const refused = JSON.stringify({ "local:storefront": { ...goal, back: { error: "The goal was refused" } } }).length - 2;
-		const draft = "ao.chat.draft:new-chat%3Alocal".length
-			+ JSON.stringify({ schemaVersion: 3, sessionId: "new-chat:local", incarnation: "new-chat:local", composer: { revision: 9, text: "Add a size filter\n\n", attachments: [] } }).length;
-		Object.assign(window, { typed: "x".repeat(refused - draft - 60) });
+		const later = localStorage.getItem("ao.chat.draft:new-chat%3Alocal")!;
+		const draft = JSON.stringify({ schemaVersion: 3, sessionId: "new-chat:local", incarnation: "new-chat:local", composer: { revision: 9, text: "Add a size filter\n\n", attachments: [] } }).length - later.length;
+		Object.assign(window, { typed: "x".repeat(refused - draft - 60), stored: [later] });
 		let room = 0;
 		Storage.prototype.setItem = function (key, value) {
 			if (key === "ao.newTask.swarm.v1" && value.includes('"back"') && !room) {
 				setItem.call(this, key, value);
 				room = used();
+				(window as unknown as { stored: string[] }).stored.push(value);
 				return;
 			}
 			const before = this.getItem(key);
@@ -779,8 +783,15 @@ test("a refused swarm goal keeps its file when storage has room for the box's lo
 	await expect(page.getByText("The goal was refused")).toBeVisible();
 	await page.waitForTimeout(1000);
 	expect(await copies(page)).toEqual([TEXT.name]);
+	// Both the earlier draft and the goal are stored as they were.
+	const { stored, now } = await page.evaluate(() => ({
+		stored: (window as unknown as { stored: string[] }).stored,
+		now: ["ao.chat.draft:new-chat%3Alocal", "ao.newTask.swarm.v1"].map((key) => localStorage.getItem(key)),
+	}));
+	expect(now).toEqual(stored);
 	await page.reload();
 	await expect(fixture.task).toContainText("Add a size filter");
+	await expect(fixture.task).toContainText("Later");
 	await sendsAgain(page, fixture, TEXT);
 });
 
