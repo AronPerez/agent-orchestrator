@@ -1081,7 +1081,9 @@ func TestUsageLimitAutoResumeMovesOnlyToABatchOfEvents(t *testing.T) {
 			if err := h.svc.SetTurnAutoResume(ctx, testSession, running.ID, true); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "CI is failing on PR 14", ClientMessageID: "later", Origin: domain.MessageOriginAutomation}); err != nil {
+			// Fork: only a person's message sends the person's after a failed turn.
+			if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "CI is failing on PR 14", ClientMessageID: "later",
+				Origin: domain.MessageOriginAutomation, AuthoredByUser: authoredByUser}); err != nil {
 				t.Fatal(err)
 			}
 			drained, _ := turnByID(h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {

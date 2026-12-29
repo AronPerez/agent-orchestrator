@@ -124,7 +124,7 @@ func (c *Controller) CancelQueuedTurn(ctx context.Context, turnID string) error 
 	if c.handoffActive() {
 		return ErrControllerHandoff
 	}
-	return c.store.CancelQueuedTurnByID(ctx, c.conversation.ID, turnID, c.now())
+	return c.cancelQueuedLocked(ctx, turnID)
 }
 
 // EditQueuedTurn rewrites the durable human prompt for a queued turn.

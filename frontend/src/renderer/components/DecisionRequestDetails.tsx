@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { ChevronDown } from "@/components/app-icons";
 import type { DecisionCall } from "../lib/decision-inbox";
 import { useDecisionLeave } from "../lib/decision-leave";
-import { decisionSessionChain, decisionSessionTarget, type DecisionMachine, type DecisionSessionTarget } from "../lib/decision-session-target";
+import { decisionCallChain, decisionSessionTarget, type DecisionMachine, type DecisionSessionTarget } from "../lib/decision-session-target";
 import { formatTimeCompact } from "../lib/format-time";
 import { projectNavigateTarget } from "../lib/navigate-to-session";
 import { cn } from "../lib/utils";
@@ -62,7 +62,7 @@ export function DecisionRequestDetails({ call, machine, machineLabel, machineIdS
 	const id = useId();
 	const target = decisionSessionTarget(machine, call.ownerSessionId);
 	const problem = ownerProblem(target, t);
-	const chain = decisionSessionChain(machine, call.ownerSessionId);
+	const chain = decisionCallChain(machine, call);
 	const name = shortSessionName(call.ownerSessionName || call.ownerSessionId);
 	// The managers above the session already name its stream.
 	const stream = call.streamSessionId && call.streamSessionId !== call.ownerSessionId && !chain.some((session) => session.id === call.streamSessionId)
