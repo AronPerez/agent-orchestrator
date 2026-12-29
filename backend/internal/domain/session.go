@@ -933,6 +933,8 @@ func (r SessionRecord) ControllerOwner() SessionControllerOwner {
 type Session struct {
 	// WaitingOn is the session this one reported it waits for, until its own next report or its end.
 	WaitingOn *SessionWaitingOn `json:"waitingOn,omitempty"`
+	// ReportsTo is who gets this session's reports now. It is never stored. Nil when this read does not say, and for orchestrators.
+	ReportsTo *SessionReportsTo `json:"reportsTo,omitempty"`
 
 	NeedsResume bool `json:"needsResume"`
 	SessionRecord

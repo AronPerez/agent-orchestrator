@@ -8,37 +8,9 @@ type DecisionStream struct {
 }
 
 // DeriveDecisionStream finds the highest manager below the project's
-// orchestrator on the raising session's spawn path.
+// orchestrator that the raising session reports to, directly or through others.
 func DeriveDecisionStream(raiser SessionID, sessions []SessionRecord) (SessionRecord, bool) {
-	byID := make(map[SessionID]SessionRecord, len(sessions))
-	hasChild := make(map[SessionID]bool)
-	for _, session := range sessions {
-		byID[session.ID] = session
-		if session.ParentHostID == "" && session.ParentSessionID != "" && session.ParentSessionID != session.ID {
-			hasChild[session.ParentSessionID] = true
-		}
-	}
-	current, ok := byID[raiser]
-	if !ok {
-		return SessionRecord{}, false
-	}
-	visited := make(map[SessionID]bool)
-	var stream SessionRecord
-	var found bool
-	for !visited[current.ID] && current.Kind != KindOrchestrator {
-		visited[current.ID] = true
-		if hasChild[current.ID] {
-			stream, found = current, true
-		}
-		if current.ParentHostID != "" || current.ParentSessionID == "" {
-			break
-		}
-		parent, exists := byID[current.ParentSessionID]
-		if !exists {
-			break
-		}
-		current = parent
-	}
+	stream, found, _ := NewDecisionStreams(sessions).of(raiser)
 	return stream, found
 }
 

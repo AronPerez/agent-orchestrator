@@ -82,6 +82,9 @@ const (
 	// what a decided entry recorded. Sessions record before acting, so a
 	// decision without it is an intent that may not have happened.
 	DecisionKindCarriedOut DecisionEntryKind = "carried_out"
+	// DecisionKindStreamChanged records that a waiting question belongs to
+	// another stream. It is not shown in the question's history.
+	DecisionKindStreamChanged DecisionEntryKind = "stream_changed"
 )
 
 // DecisionAuthorKind identifies who wrote a ledger entry.

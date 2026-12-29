@@ -653,6 +653,9 @@ func extensionForMimeType(mimeType string) string {
 		"video/quicktime": ".mov",
 		// Go's table also lists .f4v for MP4, and which comes first differs by platform.
 		"video/mp4": ".mp4",
+		// Go's table may lack Markdown, and the subtype would then name the file .markdown.
+		"text/markdown":   ".md",
+		"text/x-markdown": ".md",
 	}
 
 	// Check if we have a preferred extension for this MIME type
@@ -2992,7 +2995,7 @@ func (c *SessionsController) send(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		err = c.Svc.Send(r.Context(), sessionID(r), message, attachment)
+		err = c.Svc.Send(unnamedSend(r), sessionID(r), message, attachment)
 	}
 	if errors.Is(err, chatsvc.ErrControllerHandoff) {
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "CHAT_INTERFACE_TRANSITION",

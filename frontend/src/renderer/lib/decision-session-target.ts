@@ -117,6 +117,22 @@ export function decisionSessionChain(machine: DecisionMachine, sessionId: string
 }
 
 /**
+ * The sessions a call stands under: the orchestrator, its stream, and the
+ * managers between that stream and the asking session when they are known. A
+ * stream is the highest manager below the orchestrator, so no other is above it.
+ */
+export function decisionCallChain(machine: DecisionMachine, call: { ownerSessionId: string; streamSessionId?: string; projectId?: string }): DecisionSourceSession[] {
+	const own = decisionSessionChain(machine, call.ownerSessionId);
+	const orchestrators = (chain: DecisionSourceSession[]) => chain.filter((session) => session.kind === "orchestrator");
+	const { streamSessionId } = call;
+	if (!streamSessionId) return call.projectId ? orchestrators(own) : own;
+	const at = own.findIndex((session) => session.id === streamSessionId);
+	if (at >= 0) return [...orchestrators(own.slice(0, at)), ...own.slice(at)];
+	const stream = streamSessionId === call.ownerSessionId ? undefined : findDecisionSession(machine, streamSessionId)?.session;
+	return stream ? [...orchestrators(decisionSessionChain(machine, streamSessionId)), stream] : orchestrators(own);
+}
+
+/**
  * Where "Open session" may go for a call. The owner is looked up only on the
  * machine that raised the call: this computer when its daemon served the
  * board, otherwise that machine's own connection. A session with the same id

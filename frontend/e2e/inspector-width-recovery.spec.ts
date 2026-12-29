@@ -117,3 +117,50 @@ test("@P0 toggling the sidebar leaves the Browser rail's width alone", async ({ 
 	await expect(page.locator('[data-slot="sidebar"]')).toHaveAttribute("data-state", "collapsed");
 	expect(Math.abs((await settledInspectorWidth(page)) - before)).toBeLessThanOrEqual(1);
 });
+
+test("@P0 the selected tab stays in view while the panel narrows, and scrolling by hand is left alone", async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 720 });
+	await page.goto("/#/projects/ao-demo/sessions/demo-working");
+	const inspector = await openInspector(page);
+	for (const panel of ["browser", "files", "reviews"] as const) await openInspectorPanel(page, panel);
+	const strip = inspector.locator(".session-inspector__tablist");
+	const selected = strip.getByRole("tab", { selected: true });
+	await expect(selected).toHaveAccessibleName(/^Reviews/);
+	const cutOff = () => strip.evaluate((element) => {
+		const tab = element.querySelector("[data-terminal-tab-frame][data-active]")!.getBoundingClientRect();
+		const view = element.getBoundingClientRect();
+		// A tab under a faded edge is not fully visible either.
+		const fade = getComputedStyle(element);
+		const left = view.left + parseFloat(fade.getPropertyValue("--edge-fade-start"));
+		const right = view.right - parseFloat(fade.getPropertyValue("--edge-fade-end"));
+		return Math.round(Math.max(0, left - tab.left, tab.right - right));
+	});
+	const scrolled = () => strip.evaluate((element) => element.scrollLeft);
+	const wide = await settledInspectorWidth(page);
+
+	const handle = await page.getByTestId("inspector-resize-handle").boundingBox();
+	if (!handle) throw new Error("inspector resize handle not visible");
+	const x = handle.x + handle.width / 2;
+	const y = handle.y + handle.height / 2;
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	for (const step of [80, 160, 400]) {
+		await page.mouse.move(x + step, y, { steps: 4 });
+		await expect.poll(cutOff, `cut off ${step}px into the drag`).toBe(0);
+	}
+	await page.mouse.up();
+	expect(await settledInspectorWidth(page)).toBeLessThan(wide);
+	expect(await cutOff()).toBe(0);
+	expect(await scrolled()).toBeGreaterThan(0);
+
+	await strip.hover();
+	await page.mouse.wheel(-2000, 0);
+	await expect.poll(scrolled).toBe(0);
+	await settledInspectorWidth(page);
+	expect(await scrolled()).toBe(0);
+	expect(await cutOff()).toBeGreaterThan(0);
+
+	await page.setViewportSize({ width: 960, height: 720 });
+	await settledInspectorWidth(page);
+	await expect.poll(cutOff).toBe(0);
+});

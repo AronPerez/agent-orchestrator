@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decisionSessionChain, decisionSessionTarget, resolveDecisionSessionTarget, type DecisionMachine, type DecisionWorkspaceSource } from "./decision-session-target";
+import { decisionCallChain, decisionSessionChain, decisionSessionTarget, resolveDecisionSessionTarget, type DecisionMachine, type DecisionWorkspaceSource } from "./decision-session-target";
 
 const ready = (workspaces: Array<{ id: string; sessions: Array<{ id: string; isTerminated?: boolean }> }>): DecisionWorkspaceSource => ({ status: "ready", workspaces });
 const call = { hostId: "h_mac", machineLabel: "mac-mini", ownerSessionId: "s-1" };
@@ -83,5 +83,41 @@ describe("decisionSessionChain", () => {
 	it("opens any session the machine lists, not only the owner", () => {
 		expect(decisionSessionTarget(machine, "mgr")).toEqual({ kind: "open", host: "local", projectId: "shop", sessionId: "mgr", terminated: false });
 		expect(decisionSessionTarget(machine, "gone")).toEqual({ kind: "missing" });
+	});
+});
+
+describe("decisionCallChain", () => {
+	const machine: DecisionMachine = {
+		kind: "ready",
+		host: "local",
+		workspaces: [{
+			id: "shop",
+			sessions: [
+				{ id: "orch", kind: "orchestrator" },
+				{ id: "checkout", parentSessionId: "orch" },
+				{ id: "payments", parentSessionId: "orch" },
+				{ id: "refunds", parentSessionId: "checkout" },
+				{ id: "lead", parentSessionId: "checkout" },
+				{ id: "worker", parentSessionId: "lead" },
+			],
+		}],
+	};
+	const under = (ownerSessionId: string, streamSessionId?: string, projectId = "shop") =>
+		decisionCallChain(machine, { ownerSessionId, streamSessionId, projectId }).map((session) => session.id);
+
+	it.each([
+		["the managers down to the asking session when one of them is the stream", under("worker", "checkout"), ["orch", "checkout", "lead"]],
+		["the stream itself for a worker that moved", under("worker", "payments"), ["orch", "payments"]],
+		["no other team above a stream that one started", under("worker", "refunds"), ["orch", "refunds"]],
+		["no other team above a manager's own stream", under("lead", "lead"), ["orch"]],
+		["only the orchestrator without a stream", under("worker"), ["orch"]],
+		["only the orchestrator when the stream is no longer listed", under("worker", "gone"), ["orch"]],
+		["every starter outside a project", under("worker", undefined, ""), ["orch", "checkout", "lead"]],
+	])("shows %s", (_name, shown, expected) => {
+		expect(shown).toEqual(expected);
+	});
+
+	it("is empty when the machine's sessions cannot be read", () => {
+		expect(decisionCallChain({ kind: "offline", machine: "laptop" }, { ownerSessionId: "worker", streamSessionId: "payments", projectId: "shop" })).toEqual([]);
 	});
 });
