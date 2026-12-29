@@ -111,8 +111,8 @@ export function getSessionStatusDotView(
  * the few icons that appear stand out:
  *  - "input", amber question mark: the agent stopped to ask you something
  *    (a question, a decision or a permission prompt)
- *  - "attention", red: something went wrong that you have to fix (CI failing,
- *    merge conflicts or changes requested)
+ *  - "attention", red: something went wrong that you have to fix (a start
+ *    that failed, CI failing, merge conflicts or changes requested)
  *  - "ready", green: a PR you can merge
  *  - "review", amber alert: a person's review is next (same amber as "input";
  *    the shape tells them apart)
@@ -130,6 +130,7 @@ export function getSessionRowMarker(session: {
 	activity?: SessionActivity | null;
 	displayStatus?: string;
 	kanbanColumn?: KanbanColumn;
+	provisionState?: string;
 	scmStatus?: SessionStatus;
 	status: SessionStatus;
 }): SessionRowMarker | null {
@@ -137,6 +138,8 @@ export function getSessionRowMarker(session: {
 	const display = session.displayStatus;
 	if (display === "Terminated" || sectionStatus === "terminated" || display === "Closed without merge") return null;
 
+	// A start that failed left no agent to ask or to work: it is the first thing to fix.
+	if (session.provisionState === "failed") return "attention";
 	if (sessionNeedsInput(session)) return "input";
 	if (display === "CI failing" || display === "Merge conflicts" || display === "Changes requested") return "attention";
 	if (!display && (session.status === "ci_failed" || session.status === "changes_requested")) {
@@ -161,6 +164,18 @@ export function getSessionRowMarker(session: {
 		default:
 			return null;
 	}
+}
+
+const ATTENTION_LABEL_KEYS = {
+	"CI failing": "shell.activityCiFailing",
+	"Merge conflicts": "shell.activityConflicts",
+	"Changes requested": "shell.activityChangesRequested",
+} as const;
+
+/** The words for a row's red alert: what went wrong, for screen readers and for a closed folder. */
+export function sessionAttentionLabelKey(session: { displayStatus?: string; provisionState?: string }) {
+	if (session.provisionState === "failed") return "inspector.workersReason.startup_failed" as const;
+	return ATTENTION_LABEL_KEYS[session.displayStatus as keyof typeof ATTENTION_LABEL_KEYS] ?? "shell.activityAttention";
 }
 
 /**
