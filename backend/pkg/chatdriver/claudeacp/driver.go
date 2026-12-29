@@ -249,6 +249,7 @@ func requireClaudeChatVersion(ctx context.Context, binary string) error {
 	})
 }
 
+// Full-history resume needs a dedicated adapter for backpressure because full replay can overflow the shared host's 32 MiB backlog.
 func sharesClaudeHost(cfg acpdriver.LaunchConfig, env map[string]string) bool {
 	return cfg.SessionID != "" && cfg.DataDir != "" && cfg.SkillSessionID == cfg.SessionID &&
 		!cfg.DisableTools && !cfg.ReadOnly && !cfg.RequireHistory &&
