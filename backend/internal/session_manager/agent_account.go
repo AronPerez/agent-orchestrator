@@ -416,7 +416,7 @@ func (m *Manager) finishAccountMoveResume(store interfaceTransitionStore, transi
 	}
 	for !step() {
 		if !time.Now().Before(giveUp) {
-			return finished || finish()
+			return finished
 		}
 		time.Sleep(interfaceTransitionPoll)
 	}

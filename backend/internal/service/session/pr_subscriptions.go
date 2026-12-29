@@ -349,17 +349,25 @@ func (s *Service) buildPRSubscriptionBaseline(ctx context.Context, pr domain.Pul
 // detectPushedHeadSHA returns a push the observer has not seen yet: a tracking ref that contains the PR's known head,
 // or one force-pushed over it. Any other ref may be out of date and returns nothing.
 func (s *Service) detectPushedHeadSHA(ctx context.Context, rec domain.SessionRecord, sourceBranch, knownHead string) string {
-	ref := "refs/remotes/origin/" + sourceBranch
 	for _, root := range s.sessionCheckouts(ctx, rec) {
-		branchOut, err := gitWorkspaceOutput(ctx, root, "rev-parse", "--abbrev-ref", "HEAD")
-		if err != nil || strings.TrimSpace(branchOut) != sourceBranch {
+		_, _, branch, _, ok := readGitHead(root)
+		if !ok || branch != sourceBranch {
 			continue
 		}
-		shaOut, err := gitWorkspaceOutput(ctx, root, "rev-parse", "--verify", ref)
-		sha := strings.TrimSpace(shaOut)
-		if err != nil || sha == "" {
+		checkout := rec
+		checkout.Metadata.WorkspacePath = root
+		tips, ok := readRefTips(ctx, []branchTarget{{rec: checkout, branch: sourceBranch}})
+		if !ok {
 			continue
 		}
+		_, ref, ok := branchRemoteRef(sourceBranch, tips.shas["refs/heads/"+sourceBranch], tips, func() (map[string]string, bool) {
+			urls, _, ok := readRemoteURLs(ctx, root)
+			return urls, ok
+		})
+		if !ok || ref == "" {
+			continue
+		}
+		sha := tips.shas[ref]
 		if knownHead != "" && !gitIsAncestor(ctx, root, knownHead, sha) && !gitRefWasAt(ctx, root, ref, knownHead) {
 			return ""
 		}

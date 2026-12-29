@@ -1,4 +1,4 @@
-import { IS_DEV } from "../lib/is-dev";
+import { wrappedInSeason } from "../../shared/wrapped";
 import { QuietMachineCaption, QuietProjectMenu, QuietStandaloneActions, QuietProjectChooser, quietHiddenWorkspaces, quietHostStatus, useQuietMachineDescription } from "./QuietRows.fork";
 import { CloudSuggestionSidebarBanner } from "./cloud-suggestions/CloudSuggestionSidebarBanner";
 import { markNavRowPending, settleNavRowPending } from "../lib/optimistic-nav-row";
@@ -1438,7 +1438,7 @@ export const Sidebar = memo(function Sidebar({
 							trailing: artifactTotal > 0 ? String(artifactTotal) : undefined,
 						}}
 					/>
-					{IS_DEV ? (
+					{wrappedInSeason() ? (
 						<SidebarMenuItem onFocus={prefetchWrapped} onPointerDown={prefetchWrapped} onPointerEnter={prefetchWrapped}>
 							<SidebarTopNavRow
 								active={selection.isWrapped}

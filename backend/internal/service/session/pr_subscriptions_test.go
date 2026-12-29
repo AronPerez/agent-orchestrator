@@ -19,6 +19,7 @@ func TestPRSubscriptionLifecycleAndHeadDetection(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	repo := t.TempDir()
 	runGit(t, repo, "init", "-q", "-b", "feat/x")
+	runGit(t, repo, "config", "remote.origin.url", "https://example.test/repo.git")
 	commit := func(text string) string {
 		runGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", text)
 		return strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
@@ -62,6 +63,20 @@ func TestPRSubscriptionLifecycleAndHeadDetection(t *testing.T) {
 			t.Fatalf("%s: head = %q, want %q (%v)", tc.name, res.Subscription.HeadSHA, tc.want, err)
 		}
 	}
+	runGit(t, repo, "config", "remote.fork.url", "https://example.test/fork.git")
+	runGit(t, repo, "config", "branch.feat/x.pushRemote", "fork")
+	for _, tc := range []struct{ name, origin, tracking, want string }{
+		{"the configured remote has no newer push", third, second, ""},
+		{"the configured remote has a newer push", first, third, third},
+		{"the configured remote was force pushed", third, diverged, diverged},
+	} {
+		pushed(tc.origin)
+		runGit(t, repo, "update-ref", "refs/remotes/fork/feat/x", tc.tracking)
+		if res, err := create(""); err != nil || res.Subscription.HeadSHA != tc.want {
+			t.Fatalf("%s: head = %q, want %q (%v)", tc.name, res.Subscription.HeadSHA, tc.want, err)
+		}
+	}
+	runGit(t, repo, "config", "branch.feat/x.pushRemote", "origin")
 	pushed(second)
 	pushed(diverged)
 	if res, err := create(""); err != nil || res.Subscription.HeadSHA != diverged {

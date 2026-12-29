@@ -1247,13 +1247,34 @@ func TestAccountTransitionResumeFallbackFollowsLaterMoves(t *testing.T) {
 			}
 			time.Sleep(accountMoveResumeGrace + 3*interfaceTransitionPoll)
 			defer settleLater()
-			chat.set(func() {
-				if tc.refused {
+			if tc.refused {
+				time.Sleep(5 * accountMoveResumeGrace)
+				move, found, err := store.GetSessionInterfaceTransition(t.Context(), transition.ID)
+				if err != nil || !found || move.ResumeTurnID != "turn-limited" || move.ResumeHarness != domain.HarnessClaudeCode {
+					t.Fatalf("resume after retry timeout = %+v, found=%v, err=%v; want the request kept", move, found, err)
+				}
+				chat.set(func() {
 					if len(chat.resumed) == 0 || len(chat.drained) != 0 {
 						t.Fatalf("resumed %v and delivered the queue %d times, want the queue kept behind the request", chat.resumed, len(chat.drained))
 					}
-					return
+					chat.resumeErr = nil
+					chat.resumed = nil
+				})
+				if err := manager.deliverAllTransitionMessages(t.Context()); err != nil {
+					t.Fatal(err)
 				}
+				awaitCondition(t, func() (done bool) {
+					chat.set(func() { done = len(chat.drained) == 1 })
+					return done
+				})
+				chat.set(func() {
+					if !slices.Equal(chat.resumed, resumed) || !slices.Equal(chat.drained, []bool{false}) {
+						t.Fatalf("recovered resume = %v, queue = %v", chat.resumed, chat.drained)
+					}
+				})
+				return
+			}
+			chat.set(func() {
 				if !slices.Equal(chat.resumed, tc.want) || len(chat.drained) != tc.drains {
 					t.Fatalf("resumed %v and delivered the queue %d times, want %v and %d", chat.resumed, len(chat.drained), tc.want, tc.drains)
 				}

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { AoError } from "../../../../../packages/shared/telemetry/ao-error";
+import { FORK_BUILD } from "../../../shared/fork-build";
 import type { WrappedStats } from "../../../shared/wrapped";
 import { useCloudCp } from "../../hooks/useCloudCp";
 import { useConnectedHosts } from "../../hooks/useHostConnection";
@@ -62,7 +63,7 @@ export function useWrapped() {
 		return () => clearTimeout(timer);
 	}, []);
 	const settling = cloud.loading || shell?.remoteHostsSettled === false || Boolean(saved?.some((host) => host.status === "connecting"));
-	const account = cloud.userId;
+	const account = cloud.userId || (FORK_BUILD ? "fork-local" : "");
 
 	const local = useQuery({
 		queryKey: ["wrapped", "local"],
