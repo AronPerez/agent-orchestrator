@@ -272,6 +272,43 @@ func (q *Queries) ListPromptedTurnsNotCompletedSince(ctx context.Context, arg Li
 	return items, nil
 }
 
+const listUntriedTurns = `-- name: ListUntriedTurns :many
+SELECT turn.id FROM conversation_turns AS turn
+WHERE turn.handled_by_session_id = ?1 AND turn.handled_by_review_id IS NULL
+  AND turn.provider_delivery_state = 'none' AND turn.provider_turn_id = '' AND turn.rolled_back_at IS NULL
+  AND (turn.state = 'running'
+       OR (turn.state = 'queued' AND turn.promotion_started_at IS NOT NULL AND EXISTS (
+           SELECT 1 FROM conversation_turns AS first
+           WHERE first.conversation_id = turn.conversation_id AND first.handled_by_session_id = turn.handled_by_session_id
+             AND first.state = 'running' AND first.provider_delivery_state = 'none' AND first.provider_turn_id = ''
+             AND first.rolled_back_at IS NULL)))
+`
+
+// Messages that were taken from the queue, alone or with others, before the send
+// of the first was tried: dispatch records the attempt before it sends anything.
+func (q *Queries) ListUntriedTurns(ctx context.Context, sessionID domain.SessionID) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listUntriedTurns, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markStoppedReportBatchSent = `-- name: MarkStoppedReportBatchSent :exec
 UPDATE reports
 SET delivery_batch_id = delivery_batch_id || CAST(?1 AS TEXT)

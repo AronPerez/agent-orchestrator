@@ -951,7 +951,7 @@ func (c *Controller) SteerOrSend(
 				c.log.Error("failed to settle fallback batch", "error", failErr)
 			}
 			if c.neverSent(turn, err) {
-				c.returnNotes(ctx, queuedBatchIDs(batch)...)
+				c.returnUnsent(ctx, queuedBatchIDs(batch)...)
 			}
 		}
 		return SteerOrSendResult{}, err
