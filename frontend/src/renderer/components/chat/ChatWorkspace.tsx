@@ -5961,7 +5961,7 @@ export function Timeline({
 		const reports = workerUpdateIndex?.latest;
 		const items = withLaunchHarness(reports ? withSpawnedSessions(carried, reports, subagentSessions) : carried, find.gapBeforeSequence);
 		const pendingTurns = new Set(snapshot.turns.filter((turn) => turn.agentPending).map((turn) => turn.id));
-		const visible = withResponseSwitches(withoutRepeatedTerminations(groupByTurn({ ...snapshot, items }, { controllerStopped })
+		const visible = withResponseSwitches(withoutRepeatedTerminations(groupByTurn({ ...snapshot, items }, { controllerStopped, notDrawn: dropped })
 			.filter((group) => !group.turnId || !hiddenTurns.has(group.turnId))), snapshot);
 		// The user's own queued prompts sit in the dock, so feedback queued around one still merges.
 		// After the live labels are set, since a label takes the live row a compaction would show on.
@@ -8457,6 +8457,8 @@ const TurnGroup = memo(function TurnGroup({
 		? workedRuns.filter((run) => isHumanRun(run.items[0]) || isNoticeRun(run, bubbleReplies) || run.kind === "subagents" || keepReply(run) || (bubbleReplies && isPendingQuestionRun(run)))
 		: [];
 	const foldedRuns = workedRuns.filter((run) => !noticeRuns.includes(run) && !rendersNothing(run));
+	// The reply drawn last can come before a question the turn then ended on.
+	const askedAfterReply = finalRun ? noticeRuns.filter((run) => isTurnlessQuestion(run.items[0]) && runs.indexOf(run) > finalAssistantRunIndex) : [];
 	// A worker turn the orchestrator only read has nothing to unfold; its duration alone is noise.
 	const onlyRead = workerUpdates && foldedRuns.length === 0 && !finalRun && (group.leadless || isWorkerLead(group.items[0]));
 	// What the live row names: the step the agent is on right now. Items the user acts
@@ -8704,7 +8706,8 @@ const TurnGroup = memo(function TurnGroup({
 		body.unshift(<ProviderSwitchMarker key="response-switch" activity={group.responseSwitch}
 			response={group.live ? "resuming" : group.outcome?.state === "completed" ? "resumed" : undefined} />);
 	}
-	const tail = workedRuns.at(-1);
+	// What the agent did last: a question it left open is the reader's to act on.
+	const tail = workedRuns.findLast((run) => !isTurnlessQuestion(run.items[0]));
 	const tailIsReply = group.live && tail !== undefined && isReplyRun(tail);
 	const tailItem = tail?.items[0];
 	const quiet = hideWakeTurns && !group.awaited;
@@ -8830,10 +8833,11 @@ const TurnGroup = memo(function TurnGroup({
 	// and only what is said (replies, steers, questions and errors) and the subagents it starts show while it works.
 	if (!outcome) body.push(...renderRunsWithCards(bubbleReplies ? workedRuns.filter((run) => isHumanRun(run.items[0]) || isNoticeRun(run, bubbleReplies) || isReplyRun(run) || isPendingQuestionRun(run) || run.kind === "subagents") : workedRuns));
 	// Settled steers still carry the reports they delivered.
-	if (outcome) body.push(...renderRunsWithCards(noticeRuns));
+	if (outcome) body.push(...renderRunsWithCards(noticeRuns.filter((run) => !askedAfterReply.includes(run))));
 	// Under the reply, so the reply streams in above the tree, and above the reply's
 	// copy and undo row, which belongs to the whole turn.
 	if (finalRun) body.push(...cardsBefore(finalRun), finalReply && spawnTree ? renderSingleRun(finalRun, spawnTree) : renderRun(finalRun));
+	body.push(...renderRunsWithCards(askedAfterReply));
 	if (spawnTree && !finalReply) body.push(spawnTree);
 	body.push(...renderWorkerRuns(botRuns));
 	const endsTurn = Boolean(outcome) && !group.earlierSegment;
@@ -10345,7 +10349,9 @@ const sentEcho = (item: ConversationItem) =>
  * daemon's ordering, grouped.
  *
  * Items with no turn (an automation relay that arrived between turns) form their
- * own group and keep their sequence position.
+ * own group and keep their sequence position. An ask_user question also carries no
+ * turn, but it draws in the turn that asked it, above what that turn wrote after it.
+ * It stays on its own when that turn is one of `notDrawn`, so it never hides with it.
  *
  * With the controller really stopped, a turn the daemon still holds as running is
  * not live: nothing is working on it. It settles with an unknown outcome instead
@@ -10353,13 +10359,17 @@ const sentEcho = (item: ConversationItem) =>
  * daemon refuses to roll back a turn it still holds open; the stopped banner's
  * Resume and Open shell are the way on.
  */
-function groupByTurn(snapshot: ConversationSnapshot, { controllerStopped = false }: { controllerStopped?: boolean } = {}): TimelineGroup[] {
+function groupByTurn(
+	snapshot: ConversationSnapshot,
+	{ controllerStopped = false, notDrawn }: { controllerStopped?: boolean; notDrawn?: ReadonlySet<string> } = {},
+): TimelineGroup[] {
 	const byTurn = new Map(snapshot.turns.map((turn) => [turn.id, turn]));
 	const groups: TimelineGroup[] = [];
 	const groupForTurn = new Map<string, TimelineGroup>();
+	const askedIn = askingTurns(snapshot, notDrawn);
 
 	for (const item of snapshot.items) {
-		const turnId = carriedInto.get(item) ?? item.turnId;
+		const turnId = carriedInto.get(item) ?? item.turnId ?? askedIn.get(item);
 		if (turnId === undefined) {
 			// Consecutive turn-less items share one group rather than getting one each.
 			// A provider can run a turn AO never dispatched — a compaction, or a turn
@@ -10562,6 +10572,53 @@ function groupByTurn(snapshot: ConversationSnapshot, { controllerStopped = false
 		return own || merged.live || (merged.outcome !== undefined && merged.outcome.state !== "completed") ? [merged] : [];
 	});
 	return inDrawOrder(parts, groups, byTurn);
+}
+
+/** An ask_user question, which the daemon files under no turn. */
+const isTurnlessQuestion = (item: ConversationItem | undefined): boolean =>
+	item?.kind === "activity" && item.activityKind === "user_input" && !item.turnId && outlivesTurn(item);
+
+/**
+ * The turn each ask_user question with no turn of its own was asked in: one that ran at
+ * that time and began before the question in the chat's order. The daemon files these
+ * questions under no turn, since they stay open after it.
+ *
+ * Times are whole seconds, so the turn that ended and the next one can both match. The
+ * later one whose agent had already written asked it; with neither, the one that ended.
+ * A subagent's own turn runs beside the one that asked, and may have no step yet.
+ */
+function askingTurns({ items, turns }: ConversationSnapshot, notDrawn?: ReadonlySet<string>): ReadonlyMap<ConversationItem, string> {
+	const questions = items.filter(isTurnlessQuestion);
+	const askedIn = new Map<ConversationItem, string>();
+	if (questions.length === 0) return askedIn;
+	const childTurns = new Set<string>();
+	const firstRow = new Map<string, number>();
+	const firstWritten = new Map<string, number>();
+	for (const item of items) {
+		const turnId = carriedInto.get(item) ?? item.turnId;
+		if (turnId === undefined) continue;
+		if (isChildTurnStep(item)) childTurns.add(turnId);
+		if (!firstRow.has(turnId)) firstRow.set(turnId, item.sequence);
+		if (!isHumanRun(item) && !firstWritten.has(turnId)) firstWritten.set(turnId, item.sequence);
+	}
+	const ran = turns
+		.filter((turn) => !childTurns.has(turn.id) && !notDrawn?.has(turn.id))
+		.map((turn) => ({
+			id: turn.id,
+			startedAt: Date.parse(turn.startedAt ?? ""),
+			endedAt: turn.state === "running" ? Infinity : Date.parse(turn.completedAt ?? ""),
+			from: turn.anchorSequence ?? firstRow.get(turn.id) ?? Infinity,
+			wroteFrom: firstWritten.get(turn.id) ?? Infinity,
+		}))
+		.filter(({ startedAt }) => Number.isFinite(startedAt))
+		.sort((a, b) => a.startedAt - b.startedAt);
+	for (const question of questions) {
+		const at = Date.parse(question.createdAt);
+		const matches = ran.filter(({ startedAt, endedAt, from }) => startedAt <= at && at <= endedAt && from < question.sequence);
+		const turn = matches.findLast(({ wroteFrom }) => wroteFrom < question.sequence) ?? matches[0];
+		if (turn) askedIn.set(question, turn.id);
+	}
+	return askedIn;
 }
 
 /** A plan row showing only its own steps; the same object while those do not change, so the row keeps its identity. */
