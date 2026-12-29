@@ -886,6 +886,7 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersAssignSessionFolderRequest":       "AssignSessionFolderRequest",
 	"ControllersReportOutputResponse":             "ReportOutputResponse",
 	"ControllersSessionCoordinationResponse":      "SessionCoordinationResponse",
+	"ControllersSessionRequestResponse":           "SessionRequestResponse",
 	"DomainCoordinationEvent":                     "CoordinationEvent",
 	"ControllersReportResponse":                   "ReportResponse",
 	"ControllersReportVerificationResponse":       "ReportVerificationResponse",
@@ -5589,6 +5590,12 @@ func projectOperations() []operation {
 
 func sessionOperations() []operation {
 	return []operation{
+		{
+			method: http.MethodGet, path: "/api/v1/session-requests", id: "getSessionRequest", tag: "sessions",
+			summary:    "Tell what became of the task a clientRequestId was sent with",
+			pathParams: []any{controllers.SessionRequestQuery{}},
+			resps:      []respUnit{{http.StatusOK, controllers.SessionRequestResponse{}}, {http.StatusBadRequest, envelope.APIError{}}, {http.StatusInternalServerError, envelope.APIError{}}, {http.StatusNotImplemented, envelope.APIError{}}},
+		},
 		{
 			method: http.MethodGet, path: "/api/v1/sessions/{sessionId}/coordination", id: "getSessionCoordination", tag: "sessions",
 			summary:    "Read the latest 50 recorded coordination events",

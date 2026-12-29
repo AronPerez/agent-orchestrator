@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
@@ -65,6 +66,36 @@ func (s *Store) ReturnNotesOfTurns(ctx context.Context, turnIDs []string) error 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.inTx(ctx, "return notes", func(q *gen.Queries) error { return s.returnNotes(ctx, q, turnIDs...) })
+}
+
+// FailUnsentTurn fails a queued message before anything is sent, and has its notes
+// owed again in the same write. They stay given when it no longer waits or a send
+// was tried: the agent may have it.
+func (s *Store) FailUnsentTurn(ctx context.Context, turnID, errMessage string, now time.Time) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	returned := false
+	err := s.inTx(ctx, "fail unsent turn "+turnID, func(q *gen.Queries) error {
+		before, err := settleTurn(ctx, q, turnID, nil, domain.TurnStateFailed, errMessage, now)
+		if err != nil || !stillUnsent(before) {
+			return err
+		}
+		returned = true
+		s.neverArrived.Store(turnID, true)
+		return s.returnNotes(ctx, q, turnID)
+	})
+	if err != nil && returned {
+		s.neverArrived.Delete(turnID)
+	}
+	return err
+}
+
+// stillUnsent is ListNeverDeliveredTurns for one turn: dispatch records the
+// attempt before it sends anything.
+func stillUnsent(turn gen.ConversationTurn) bool {
+	return turn.State == domain.TurnStateQueued && !turn.PromotionStartedAt.Valid &&
+		turn.ProviderDeliveryState == string(domain.ProviderDeliveryNone) &&
+		turn.ProviderTurnID == "" && !turn.StartedAt.Valid && !turn.RolledBackAt.Valid
 }
 
 // returnNotes has the notes of queued messages that were dropped owed again. q must be a transaction.

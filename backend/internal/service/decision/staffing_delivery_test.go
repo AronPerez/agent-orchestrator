@@ -164,6 +164,24 @@ func TestDelivererMarksATeamAnswerForAStoppedGoal(t *testing.T) {
 	}
 }
 
+// An orchestrator that its own background job woke asks for a team after its last turn ended.
+// The caller's running turn is read before Raise, so a Stop can end it in between.
+func TestATeamRequestKeepsItsTurnWhenAStopEndsItMeanwhile(t *testing.T) {
+	for _, state := range []domain.TurnState{domain.TurnStateInterrupted, domain.TurnStateCancelled} {
+		t.Run(string(state), func(t *testing.T) {
+			d := newTeamDelivery(t)
+			d.settleTurn(teamTurn, state)
+			call := d.raise()
+			if got := call.Raised.OriginTurnID; got != teamTurn {
+				t.Fatalf("origin turn = %q, want %q", got, teamTurn)
+			}
+			d.answer(call.ID, 1)
+			d.pass(0, d.fixture.orch, nil, 0)
+			d.wantMessage(call.ID, d.fixture.orch, staleStoppedLine)
+		})
+	}
+}
+
 func TestDelivererMarksATeamAnswerWhenTheGoalStoppedOnAnotherRequest(t *testing.T) {
 	for name, tc := range map[string]struct {
 		goal  func(teamDelivery) domain.DecisionCall // returns the request answered last

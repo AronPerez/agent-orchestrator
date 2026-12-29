@@ -7,6 +7,7 @@ import { useRemoteWorkspaces, useWorkspaceQuery, workspaceQueryOptions } from ".
 import { getSessionRowIndicator } from "../lib/session-presentation";
 import { sessionUiKey } from "../lib/hosts";
 import { sessionMenuGroups } from "../lib/session-menu";
+import { cn } from "../lib/utils";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
 import { ownScratchpadWorkspaces, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import { BotMascot } from "./bots/BotMascot";
@@ -30,14 +31,17 @@ export function useRecentMenuSessions(exclude: readonly string[], limit: number)
 }
 
 export function SessionMenuItem({ session, onOpen }: { session: WorkspaceSession; onOpen: (session: WorkspaceSession) => void }) {
+	const indicator = getSessionRowIndicator(session);
+	const startFailed = indicator === "attention" && session.provisionState === "failed";
 	return (
 		<DropdownMenuItem
 			data-session-id={session.id}
 			onSelect={() => onOpen(session)}
 			textValue={session.title || session.id}
 		>
-			<span className="inline-flex size-icon-sm shrink-0 items-center justify-center">
-				<SessionStatusDot indicator={getSessionRowIndicator(session)} session={session} />
+			{/* ! because the row's [&_svg] colour outranks the mark's own. */}
+			<span className={cn("inline-flex size-icon-sm shrink-0 items-center justify-center", startFailed && "[&_svg]:text-destructive!")}>
+				<SessionStatusDot indicator={indicator} session={session} />
 			</span>
 			<span className="min-w-0 flex-1 truncate">{session.title || session.id}</span>
 			<SessionMessageAge inline session={session} />

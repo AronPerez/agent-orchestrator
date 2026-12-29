@@ -6,10 +6,12 @@ const workerId = "goal-worker";
 const at = "2026-08-26T06:00:00Z";
 
 /** A New task page for one local project, with its chat session once a task starts. */
-export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, terminalRecovery, ordinaryReadiness, holdProject, swarm, workspace }: {
+export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, lookup, terminalRecovery, ordinaryReadiness, holdProject, swarm, workspace }: {
 	projectId?: string;
 	/** The first start gets no answer at all, so nobody knows whether it went through. */
 	loseFirstAnswer?: boolean;
+	/** What the service says a lost start became, read at each ask. Without it, the service is too old to say. */
+	lookup?: () => "started" | "none" | "unreachable";
 	/** What the first start is refused with; later ones go through. */
 	refusal?: { code: string; message: string };
 	terminalRecovery?: { failure: "lost" | "server"; baseURL: string };
@@ -95,6 +97,12 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 			const { attachments } = route.request().postDataJSON() as { attachments: unknown[] };
 			staged.push(...attachments);
 			return route.fulfill({ json: { attachments: attachments.map((_, index) => ({ path: `.ao/attachments/goal-${index + 1}.txt` })) } });
+		}
+		if (pathname === "/api/v1/session-requests") {
+			const found = lookup?.();
+			if (found === "unreachable") return route.abort("connectionrefused");
+			if (!found) return route.fulfill({ status: 404, json: { code: "NOT_FOUND" } });
+			return route.fulfill({ json: found === "started" ? { state: "started", session: { id: workerId, projectId, displayName: "Size filter for the product list" } } : { state: "none" } });
 		}
 		if (pathname === "/api/v1/settings") return route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"] } });
 		if (pathname === "/api/v1/agents/chat/permission-modes") {

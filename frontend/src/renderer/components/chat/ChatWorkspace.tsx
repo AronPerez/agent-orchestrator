@@ -526,6 +526,11 @@ function useQueuedMessages(snapshot: ConversationSnapshot, excludeTurnId?: strin
 	}, [excludeTurnId, snapshot.items, snapshot.turns]);
 }
 
+/** The parts of a queued message its reader sees, to tell a change of theirs from a hidden one. */
+function queuedMessageSeen(message: ConversationMessage): string {
+	return JSON.stringify([humanVisibleText(message.text), message.content ?? [], message.cloudAttachments ?? []]);
+}
+
 /** A request to open find in chat; see ChatWorkspaceProps.findRequest. */
 export type ChatFindRequest = { id: string; query: string; messageId?: string };
 
@@ -924,6 +929,8 @@ export interface ChatWorkspaceProps {
 	sentMessageIds?: ReadonlySet<string>;
 	onPrepareSend?: (clientMessageId: string, preview: PreparedSend) => (() => void) | undefined;
 	onEditQueuedTurn?: (turnId: string, text: string, options?: QueuedMessageEditOptions) => Promise<unknown>;
+	/** Reads a queued message again after its edit was refused; undefined once it left the queue. */
+	onReadQueuedMessage?: (turnId: string) => Promise<ConversationMessage | undefined>;
 	/** Which queued human messages onEditQueuedTurn can edit; every one when absent. */
 	canEditQueuedMessage?: (message: ConversationMessage) => boolean;
 	onCancelQueuedTurn?: (turnId: string) => Promise<unknown>;
@@ -1273,6 +1280,7 @@ function ChatWorkspaceContent({
 	sentMessageIds,
 	onPrepareSend,
 	onEditQueuedTurn,
+	onReadQueuedMessage,
 	canEditQueuedMessage,
 	onCancelQueuedTurn,
 	canCancelQueuedMessage,
@@ -1950,6 +1958,20 @@ function ChatWorkspaceContent({
 			// The message still goes; a question that could not be cancelled stays as it was.
 		}
 	});
+	// Worker reports join a queued message out of sight and give it a new version, so a
+	// save made against the old one is refused although nothing the reader saw changed.
+	const editOnNewVersion = useStableCallback(async (edit: ChatDraftQueuedEdit) => {
+		if (!edit.opened) return undefined;
+		const message = await onReadQueuedMessage?.(edit.turnId).catch(() => undefined);
+		if (!message || message.revision === edit.expectedRevision || queuedMessageSeen(message) !== edit.opened) return undefined;
+		const result = updateQueueDraft({
+			...edit,
+			clientMessageId: crypto.randomUUID(),
+			hidden: message.text.slice(humanVisibleText(message.text).length) || undefined,
+			expectedRevision: message.revision,
+		}, edit.revision);
+		return result.ok ? result.draft.queuedEdit : undefined;
+	});
 	const sendWithRoute = useStableCallback(
 		async (
 			capturedQueueEdit: typeof queueEdit,
@@ -1982,15 +2004,25 @@ function ChatWorkspaceContent({
 					nativeImages: currentEdit.nativeImages ?? Boolean(nativeImages),
 				}, currentEdit.revision);
 				if (!prepared.ok || !prepared.draft.queuedEdit) throw new Error("chat.draft.queuePrepareFailed");
-				try {
+				let saving = prepared.draft.queuedEdit;
+				const save = () =>
 					// Sent back so a service that stores the text as given keeps it too.
-					await onEditQueuedTurn(capturedQueueEdit.turnId, text + (prepared.draft.queuedEdit.hidden ?? ""), {
-						clientMessageId: prepared.draft.queuedEdit.clientMessageId,
+					onEditQueuedTurn(saving.turnId, text + (saving.hidden ?? ""), {
+						clientMessageId: saving.clientMessageId,
 						...(attachments?.length ? { attachments } : {}),
 						...(mentions?.length ? { mentions } : {}),
 						retainedContent: capturedQueueEdit.attachments === undefined ? undefined : retainedContent,
-						expectedRevision: capturedQueueEdit.expectedRevision,
+						expectedRevision: saving.expectedRevision,
 					});
+				try {
+					try {
+						await save();
+					} catch (error) {
+						const moved = apiErrorCode(error) === "CHAT_QUEUED_EDIT_CONFLICT" ? await editOnNewVersion(saving) : undefined;
+						if (!moved) throw error;
+						saving = moved;
+						await save();
+					}
 				} catch (error) {
 					// These outcomes follow the daemon's atomic receipt lookup, so even
 					// a recovered retry proves this exact edit was never accepted. A
@@ -2003,14 +2035,14 @@ function ChatWorkspaceContent({
 						"CHAT_QUEUED_EDIT_REFUSED",
 					].includes(apiErrorCode(error) ?? "")) {
 						updateQueueDraft({
-							...prepared.draft.queuedEdit,
+							...saving,
 							clientMessageId: undefined, saving: undefined, nativeImages: undefined,
-						}, prepared.draft.queuedEdit.revision);
+						}, saving.revision);
 					}
 					throw error;
 				}
 				if (queueEditRef.current?.ownerId === capturedQueueEdit.ownerId) {
-					if (!updateQueueDraft(undefined, prepared.draft.queuedEdit.revision).ok) throw new Error("chat.draft.queueClearFailed");
+					if (!updateQueueDraft(undefined, saving.revision).ok) throw new Error("chat.draft.queueClearFailed");
 				}
 				return;
 			}
@@ -2089,7 +2121,7 @@ function ChatWorkspaceContent({
 				const path = cloudAttachmentReference(attachment);
 				attachments.push({ id: path, name: attachment.fileName, path });
 			});
-			updateQueueDraft({ turnId, ownerId: crypto.randomUUID(), text: parts.body, hidden: text.slice(typed.length) || undefined, expectedRevision: message.revision, attachments, stagedAttachments: [] });
+			updateQueueDraft({ turnId, ownerId: crypto.randomUUID(), text: parts.body, hidden: text.slice(typed.length) || undefined, expectedRevision: message.revision, opened: queuedMessageSeen(message), attachments, stagedAttachments: [] });
 		},
 		[newWorkDisabled, queuedMessages, updateQueueDraft],
 	);

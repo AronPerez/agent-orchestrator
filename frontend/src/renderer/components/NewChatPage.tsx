@@ -13,7 +13,9 @@ import { useHostConnection } from "../hooks/useHostConnection";
 import { projectAvatarKey, useProjectAvatars } from "../hooks/useProjectAvatars";
 import { fetchWorkspaceFilePaths, seedOpeningLocalEcho, useStageAttachments, type ConversationLocalEcho } from "../hooks/useConversation";
 import { purgeFileAttachments, type FileAttachmentPayload } from "../hooks/useFileAttachments";
-import { apiErrorMessage, getApiBaseUrl } from "../lib/api-client";
+import { apiErrorCode, apiErrorMessage, getApiBaseUrl } from "../lib/api-client";
+import { TASK_ALREADY_STARTED } from "../lib/composer-send-failure";
+import { askLaunchOutcome } from "../lib/launch-outcome";
 import { PLAN_REFUSAL_CODES } from "../lib/cloud-cp/client";
 import { dropReportPrompt, sessionNameFromBrief } from "../lib/report-problem";
 import { chatDraftScopeKey, getChatComposerMutation, loadChatSessionDraft, newChatDraftScope, readChatSessionDraft, returnUnsentChatComposerDelivery, subscribeChatDraftRuntime, writeChatAttachments, writeChatComposerText, type ChatDraftScope } from "../lib/chat-drafts";
@@ -60,6 +62,8 @@ import { HomeLists, useOpenOrchestratorShortcut } from "./HomeRecents";
 import { ProjectIcon } from "./ProjectIcon";
 import { NewTaskGoalFields } from "./NewTaskGoalFields";
 import { useNewTaskSwarm } from "./swarm/NewTaskSwarm";
+import { useLaunchCheck } from "./useLaunchCheck";
+import { LaunchCheckContext } from "./chat/LaunchCheckContext";
 import { useGoalAgain } from "./swarms/useGoalAgain";
 import { SwarmBoxContext } from "./swarm/SwarmBoxContext";
 import { SessionTabsTopbar } from "./PageTopbar";
@@ -197,6 +201,8 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	const [reportedLoadError, setReportedLoadError] = useState<string>();
 	// Why the daemon refused a retry of a send whose first answer was lost.
 	const [refusedRetry, setRefusedRetry] = useState<string>();
+	// Why a send from this page got no usable answer, said once its task is known never to have started.
+	const [lostSend, setLostSend] = useState<{ id: string; reason: string; neverStarted?: boolean }>();
 	// The reason the composer shows with a refused brief, so a notice under it does not repeat it.
 	const [reportedSendError, setReportedSendError] = useState<string>();
 	// A fallback start keeps its request id until it is answered, so a retry after a
@@ -449,6 +455,24 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		clearPendingLaunch(hostKey, clientMessageId);
 		setLaunchRevision((revision) => revision + 1);
 	};
+	const { check: launchCheck, showStarted } = useLaunchCheck({
+		hostId,
+		hostKey,
+		draftScope,
+		projectId,
+		composerRef,
+		isSending: () => Boolean(liveSend.current),
+		// Read as it is now: a send can end before the page has drawn what it was saved with.
+		savedLaunch: (clientMessageId) => readPendingLaunch(hostKey, draftScope, clientMessageId) ??
+			(terminalPending.current?.clientMessageId === clientMessageId ? terminalPending.current : undefined),
+		forgetLaunch: (clientMessageId) => {
+			if (terminalPending.current?.clientMessageId === clientMessageId) terminalPending.current = undefined;
+			if (recoveryRequired.current?.id === clientMessageId) recoveryRequired.current = undefined;
+			resolveLaunch(clientMessageId);
+		},
+		clearGoal,
+		onNeverStarted: (clientMessageId) => setLostSend((lost) => lost?.id === clientMessageId ? { ...lost, neverStarted: true } : lost),
+	});
 
 	// Escape leaves, as closing the old dialog did; the draft is kept. Not while
 	// Settings (which closes on the same key) or an input method owns it.
@@ -618,6 +642,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		let brief = saved?.opening ?? { clientMessageId, text: opening.text, createdAt: new Date().toISOString() };
 		setEcho(brief);
 		setRefusedRetry(undefined);
+		setLostSend(undefined);
 		// Held still from Enter; replaced by the loaded bar once the page is ready.
 		setLaunched(saved?.settings ?? barRef.current);
 		try {
@@ -663,7 +688,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			};
 			if (!replay.goal) live.goalDraft = undefined;
 			setLaunched(settings);
-			const attempt: PendingLaunch = saved ?? { clientMessageId, projectId: target.projectId, replay, settings, ...(live.terminal ? { terminal: 1, opening: brief } : {}) };
+			const attempt: PendingLaunch = saved ?? { clientMessageId, projectId: target.projectId, replay, settings, ...(launch.isCloudProject ? { cloud: 1 } : {}), ...(live.terminal ? { terminal: 1, opening: brief } : {}) };
 			if (live.terminal) live.attempt = attempt;
 			let terminalRequest: DelegateTaskBody | undefined;
 			if (live.terminal) {
@@ -725,12 +750,22 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			// retry says nothing about the attempt whose answer was lost: the composer
 			// still holds it, so it stays pinned to its project and settings.
 			if (live.retry && !sendIsUncertain(error)) setRefusedRetry(apiErrorMessage(error, t("newTask.unableToStart")));
-			if (live.retry || sendIsUncertain(error) && (!live.terminal || live.admitted)) throw error;
+			// The id is taken by its first send, whose answer was lost: what became of that one decides.
+			const code = apiErrorCode(error) ?? "";
+			const earlier = !live.retry && SEND_ID_TAKEN.has(code) ? await askLaunchOutcome(hostId, clientMessageId) : undefined;
+			const undecided = earlier?.kind === "starting" || earlier?.kind === "undecided";
+			if (live.retry || undecided || sendIsUncertain(error) && (!live.terminal || live.admitted)) {
+				setLostSend({ id: clientMessageId, reason: undecided || error instanceof TypeError ? t("newTask.unableToStart") : apiErrorMessage(error, t("newTask.unableToStart")) });
+				throw error;
+			}
+			const usedUp = earlier?.kind === "failed";
+			const alreadyStarted = earlier && !usedUp && earlier.kind !== "none";
+			if (alreadyStarted) showStarted(earlier.kind === "started" ? earlier.task : {});
 			if (!live.terminal) {
 				resolveLaunch(clientMessageId);
 				keepFollowUpBelowBrief();
 			}
-			const refused = Object.assign(apiErrorException(error, t("newTask.unableToStart")), { code: "TASK_CREATE_FAILED" });
+			const refused = Object.assign(usedUp ? new AoError("TASK_CREATE_FAILED", t("newTask.unableToStart")) : apiErrorException(error, t("newTask.unableToStart")), { code: alreadyStarted ? TASK_ALREADY_STARTED : "TASK_CREATE_FAILED" });
 			setReportedSendError(refused.message);
 			throw refused;
 		} finally {
@@ -894,7 +929,8 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	const loadErrorInComposer = task.remoteLoadError === reportedLoadError;
 	// The composer already shows a refused send's reason with its brief: the notice keeps only the way out.
 	const sendErrorInComposer = task.error !== undefined && task.error === reportedSendError;
-	const notice = pending ? null : failedRecovery ? (
+	// A lost send is being asked about, so its recovery has nothing to report yet.
+	const notice = pending ? null : failedRecovery && !(recoveryId && launchCheck.quiet) ? (
 		<p role="alert" className="px-1 text-xs text-destructive">{t("chat.draft.saveFailed")}</p>
 	) : task.error && (task.errorAction || fallbackFailed) ? (
 		<div role={sendErrorInComposer ? undefined : "alert"} className={cn("flex items-center gap-2 px-1 text-xs text-destructive", sendErrorInComposer && "justify-end")}>
@@ -919,6 +955,8 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		</div>
 	) : pendingLaunch && refusedRetry ? (
 		<p role="alert" className="px-1 text-xs text-destructive">{refusedRetry}</p>
+	) : lostSend?.neverStarted ? (
+		<p role="alert" className="px-1 text-xs text-destructive">{lostSend.reason}</p>
 	) : task.remoteLoadError && (!loadErrorInComposer || task.remoteLoadErrorAction) ? (
 		<div role={loadErrorInComposer ? undefined : "alert"} className="flex items-center gap-2 px-1 text-xs text-destructive">
 			{loadErrorInComposer ? null : <span>{task.remoteLoadError}</span>}
@@ -952,6 +990,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			</div>
 			{/* The placeholder bar above is its drag region; without it (bar-less panel) this keeps the top edge draggable. */}
 			<BareTopbarDragStrip />
+			<LaunchCheckContext.Provider value={launchCheck}>
 			<SwarmBoxContext.Provider value={goalAgain.filesNotice ? { ...swarmBox, filesNotice: goalAgain.filesNotice } : swarmBox}>
 			<ChatWorkspace
 				// A different project is a different worktree: the composer reloads its
@@ -1055,6 +1094,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 				draftNotice={home ? <>{notice}{frozen || report ? null : <HomeLists />}</> : notice}
 			/>
 			</SwarmBoxContext.Provider>
+			</LaunchCheckContext.Provider>
 			{goalAgain.dialog}
 			{/* Try Cloud for someone who only works locally: one quiet line at the bottom
 			    that never moves the composer, gone once a task is on its way. */}
@@ -1197,6 +1237,9 @@ function reportBackgroundStartFailure(t: TFunction, live: LiveSend, hostId: stri
 		{ tone: "error", durationMs: 0, dismissible: true, action: { label: t("newTask.restoreBrief"), run: restore } },
 	);
 }
+
+/** The service answers a send with these when its id already belongs to another one. */
+const SEND_ID_TAKEN = new Set(["CLIENT_REQUEST_CONFLICT", "CLIENT_REQUEST_INCOMPLETE"]);
 
 const PENDING_LAUNCH_KEY = "ao.newTask.pendingLaunch.v1";
 const heldSendKey = (hostKey: string) => `ao.newTask.heldSend.v1:${hostKey}`;

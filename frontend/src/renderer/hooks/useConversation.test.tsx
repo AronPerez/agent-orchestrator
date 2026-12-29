@@ -66,6 +66,25 @@ it("preserves queued-edit API error codes for delivery recovery", async () => {
 	await expect(result.current.editQueuedTurn("queued-1", "edited")).rejects.toBe(refusal);
 });
 
+it("reads a queued message again, and nothing once it has left the queue", async () => {
+	const queued = (state: string, text: string, revision: number) => ({ data: {
+		...WIRE, controller: "ready", latestSequence: 1,
+		turns: [{ id: "q1", state, requestedAt: "2026-08-03T00:00:00Z" }],
+		messages: [{ id: "m1", turnId: "q1", sequence: 1, revision, role: "user", origin: "human", text, streaming: false, createdAt: "2026-08-03T00:00:00Z" }],
+	} });
+	getMock.mockResolvedValue(queued("queued", "inspect this", 0));
+	const { result } = renderHook(() => ({ chat: useConversation("ao-1"), commands: useConversationCommands("ao-1") }), { wrapper });
+	await waitFor(() => expect(result.current.chat.snapshot?.items).toHaveLength(1));
+	getMock.mockResolvedValue(queued("queued", "inspect this, with a report", 1));
+	await act(async () => {
+		await expect(result.current.commands.readQueuedMessage("q1")).resolves.toMatchObject({ text: "inspect this, with a report", revision: 1 });
+	});
+	getMock.mockResolvedValue(queued("running", "inspect this, with a report", 1));
+	await act(async () => {
+		await expect(result.current.commands.readQueuedMessage("q1")).resolves.toBeUndefined();
+	});
+});
+
 it("persists and cancels auto-resume for the selected failed turn", async () => {
 	patchMock.mockResolvedValue({ error: undefined });
 	const { result } = renderHook(() => useConversationCommands("ao-1"), { wrapper });

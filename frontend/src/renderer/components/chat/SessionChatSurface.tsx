@@ -1668,6 +1668,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				onPromoteQueuedTurn={startupHold ? undefined : commands.promoteQueuedTurn}
 				steerUnsupported={commands.steerUnsupported}
 				onEditQueuedTurn={commands.editQueuedTurn}
+				onReadQueuedMessage={commands.readQueuedMessage}
 				onCancelQueuedTurn={commands.cancelQueuedTurn}
 				onReorderQueuedTurns={commands.reorderQueuedTurns}
 				promoteQueuedTurnPendingTurnId={commands.promoteQueuedTurnPendingTurnId}

@@ -342,6 +342,17 @@ export function forgetStagedPaths(key: string, ids: ReadonlySet<string>): void {
 	entry.attachments = entry.attachments.map((file) => ids.has(file.id) ? { ...file, stagedPath: undefined } : file);
 }
 
+/**
+ * Makes the shared list hold just these files, before a new box takes it. Those in memory keep their bytes. The box
+ * still on screen is not told, or it would save the list as its own change.
+ */
+export function replaceSharedAttachments(key: string, files: readonly FileAttachment[]): void {
+	const entry = sharedAttachmentEntries.get(key);
+	if (!entry?.attachments) return;
+	const held = new Map(entry.attachments.map((file) => [file.id, file]));
+	entry.attachments = files.map((file) => ({ ...(held.get(file.id) ?? file), stagedPath: file.stagedPath }));
+}
+
 // Client-side mirror of the backend image-preview allowlist. Non-image files can
 // still be attached; they render with the generic file icon.
 const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp"]);

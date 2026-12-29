@@ -1475,6 +1475,7 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	}
 	var reply, pending string
 	eval.readsQueue = id.turn != "" && !terminalTask && conv != nil
+	eval.goal = id.turn
 	// A goal with team requests also reads queued behind an answer, while a report
 	// turn may hold another one.
 	if eval.status == taskStatusRunning || eval.status == taskStatusDone || eval.status == taskStatusQueued && len(eval.teamCalls) > 0 {
@@ -1490,8 +1491,8 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 					unsupported = errors.New("this Orchestrator host does not record which turn a worker report was delivered into; update it to use --until done")
 				}
 			}
-		} else {
-			err = c.addQueuedWork(ctx, sess, &eval)
+		} else if err = c.addQueuedWork(ctx, sess, &eval); err == nil {
+			eval.ended = c.endedAsDone(ctx, sess.ProjectID, conv, eval)
 		}
 		if err != nil {
 			return taskObservation{
@@ -1539,7 +1540,11 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	// An orchestrator task is only as finished as the workers its turn started.
 	var finished []string
 	if id.turn != "" && (len(eval.spawned) > 0 || eval.queue != taskQueue{}) && (res.Status == taskStatusRunning || res.Status == taskStatusDone) {
-		res, finished = c.foldTaskWorkers(ctx, sess.ProjectID, res, eval.spawned, eval.spawnedNow, eval.queue)
+		if eval.ended.IsZero() {
+			res, finished = c.foldTaskWorkers(ctx, sess.ProjectID, res, eval.spawned, eval.spawnedNow, eval.queue)
+		} else {
+			res.Reason = finishedWithWorkers(eval.spawned)
+		}
 	}
 	if res.Status == taskStatusDone && pending != "" {
 		res.Status, res.Reason = taskStatusRunning, pending
@@ -1550,7 +1555,14 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	}
 	switch {
 	case strict && res.Status == taskStatusDone:
-		asking, busy, err := c.busyAgent(ctx, append([]string{worker}, eval.spawned...), counts)
+		var asking, busy string
+		var err error
+		if eval.ended.IsZero() {
+			asking, busy, err = c.busyAgent(ctx, append([]string{worker}, eval.spawned...), counts)
+		} else {
+			// The workers and the jobs of an ended goal may be on other work.
+			asking, _, err = c.askingAgent(ctx, []string{worker}, counts)
+		}
 		if err != nil {
 			return taskObservation{result: failedTask(id.String(), sessions, err.Error(), "").withCause(err), harness: sess.Harness, readFailed: true, transient: isTransientReadErr(err)}
 		}
@@ -1588,9 +1600,10 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 }
 
 type taskReport struct {
-	SessionID       string `json:"sessionId"`
-	DeliveryState   string `json:"deliveryState"`
-	DeliveredTurnID string `json:"deliveredTurnId"`
+	SessionID       string    `json:"sessionId"`
+	DeliveryState   string    `json:"deliveryState"`
+	DeliveredTurnID string    `json:"deliveredTurnId"`
+	CreatedAt       time.Time `json:"createdAt"`
 }
 
 func (c *commandContext) followReports(ctx context.Context, sess taskSession, conv *taskConversation, eval taskEvaluation) (followed taskEvaluation, reply, pending string, recorded bool, err error) {
@@ -1601,12 +1614,18 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 	var answers []taskEvaluation
 	var reports []taskReport
 	for known := -1; known < len(eval.turns)+len(eval.spawned); {
+		first := known < 0
 		known = len(eval.turns) + len(eval.spawned)
 		if err := c.addQueuedWork(ctx, sess, &eval); err != nil {
 			return eval, "", "", true, err
 		}
 		if len(eval.spawned) == 0 {
 			continue
+		}
+		if first {
+			eval.ended = c.endedAsDone(ctx, sess.ProjectID, conv, eval)
+		} else if conv.wentOn(eval) {
+			eval.ended = time.Time{}
 		}
 		var got struct {
 			Reports              []taskReport `json:"reports"`
@@ -1624,6 +1643,7 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 			return eval, "", "", false, nil
 		}
 		reports = slices.Concat(got.Reports, c.deletedReports(ctx, conv, eval.spawned, got.Reports))
+		reports, eval.ended = conv.reportsOf(reports, eval.ended)
 		for _, r := range reports {
 			if r.DeliveryState != "acknowledged" || r.DeliveredTurnID == "" {
 				continue
@@ -1920,9 +1940,13 @@ func (c *commandContext) foldTaskWorkers(ctx context.Context, project string, re
 			res.Reason = "the orchestrator is working on it; workers started so far: " + strings.Join(workers, ", ")
 		}
 	case turnDone:
-		res.Reason = fmt.Sprintf("the orchestrator and its %d worker(s) finished", len(workers))
+		res.Reason = finishedWithWorkers(workers)
 	}
 	return res, pass.finished
+}
+
+func finishedWithWorkers(workers []string) string {
+	return fmt.Sprintf("the orchestrator and its %d worker(s) finished", len(workers))
 }
 
 type taskEvaluation struct {
@@ -1946,11 +1970,18 @@ type taskEvaluation struct {
 	// readsQueue: the task names a turn, so what its turns queued is its work.
 	readsQueue bool
 	queue      taskQueue
+	// lastQueued is when the goal's turns last queued a start that was not removed.
+	lastQueued time.Time
 	// takenAt is when a turn took in a goal sent now. What that turn queued
 	// before is an earlier goal's.
 	takenAt time.Time
 	// teamCalls are the team requests raised by the goal's turns.
 	teamCalls []taskTeamCall
+	// goal is the turn the task names, whose id its record has too.
+	goal string
+	// ended is when the goal's record ended as done, if nothing of the goal's
+	// went on after that. What its workers did since is not the goal's.
+	ended time.Time
 }
 
 // Why a task has not started yet.

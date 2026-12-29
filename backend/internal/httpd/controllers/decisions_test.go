@@ -880,7 +880,11 @@ func (f *fakeStaffingService) StaffingCalls(_ context.Context, turnIDs, _ []stri
 
 type fixedCallerTurn string
 
-func (t fixedCallerTurn) CallerTurnID(context.Context, domain.SessionID) string { return string(t) }
+func (t fixedCallerTurn) CallerTurnID(context.Context, domain.SessionID) string { return "" }
+
+func (t fixedCallerTurn) TeamRequestTurnID(context.Context, domain.SessionID) string {
+	return string(t)
+}
 
 func TestDecisionsAPI_TeamRequestKeepsItsTurnAndIsReadByIt(t *testing.T) {
 	svc := &fakeStaffingService{fakeDecisionService: &fakeDecisionService{}}
