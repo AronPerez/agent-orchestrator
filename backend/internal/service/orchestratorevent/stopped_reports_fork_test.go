@@ -37,7 +37,7 @@ func (f *flow) stopQueued() {
 	if err := f.store.CancelQueuedTurns(f.ctx, conversation.ID, f.now, f.now, "", domain.QueueStoppedByPerson); err != nil {
 		f.t.Fatal(err)
 	}
-	f.delivery.sent = nil
+	f.delivery.sent, f.delivery.cleared = nil, last
 }
 
 // However long nobody writes, a stopped report wakes nobody and is not given up.

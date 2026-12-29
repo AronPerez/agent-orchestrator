@@ -33,9 +33,13 @@ export type FleetCanvasItem = {
 	pileState?: string;
 	/** Its machine has not answered yet, so what is known of it may be old and holds no place. */
 	unread?: boolean;
+	/** Still being set up, so it has not worked yet. Its first work counts as its arrival. */
+	starting?: boolean;
 	below?: number;
 	/** A manager: top down, teams stand side by side with their workers two by two. */
 	team?: boolean;
+	/** A manager of managers: it stands above their teams, whatever else it started. */
+	leadsManagers?: boolean;
 };
 
 export type FleetCanvasBox = {
@@ -171,7 +175,9 @@ type LayoutNode = {
 	/** Put somewhere by the person. */
 	placed?: boolean;
 	unread?: boolean;
+	starting?: boolean;
 	team?: boolean;
+	leadsManagers?: boolean;
 	setIn: Rows;
 	pile?: FleetCanvasPile;
 	tray?: {
@@ -281,6 +287,9 @@ const sameTeam = (one: HeldTeam, other: HeldTeam) =>
 
 const NO_TEAM: HeldTeam = { order: [], homes: new Map(), trays: new Map() };
 
+/** Belongs to no stack yet. One that was given its place before keeps it, also when its start is tried again. */
+const isArriving = (child: LayoutNode, held: HeldTeam) => Boolean(child.starting) && !held.homes.has(child.key);
+
 /**
  * Which stack each session under a card may be in, and the sessions of each stack that is drawn. A card in view is never
  * taken into another stack; a session inside a closed one is not in view, so it goes to the stack of its new state.
@@ -321,7 +330,9 @@ function sortIntoStacks(parent: LayoutNode, held: HeldTeam, openStacks: Readonly
 		left.filter((stackKey) => held.order.includes(stackKey)).forEach((stackKey) => leftStacks.add(stackKey));
 	}
 	for (const [stackKey, members] of membersByStack) {
-		if (members.length < FLEET_PILE_FROM && !leftStacks.has(stackKey)) membersByStack.delete(stackKey);
+		// One still arriving forms no stack: it would gather the others, and spread them again when it starts to work.
+		const settled = members.filter((member) => !isArriving(member, held));
+		if (settled.length < FLEET_PILE_FROM && !leftStacks.has(stackKey)) membersByStack.delete(stackKey);
 	}
 	return { homes, membersByStack };
 }
@@ -343,7 +354,8 @@ function pileChildren(axes: Axes, parent: LayoutNode, openStacks: ReadonlySet<st
 	const order = holdOrder(parent, units, { ...held, homes });
 	for (const child of parent.children) {
 		const home = homes.get(child.key)?.at(-1);
-		if (home && home !== ownStackKey(parent, child) && !order.includes(home)) homes.set(child.key, []);
+		if (isArriving(child, held)) homes.delete(child.key);
+		else if (home && home !== ownStackKey(parent, child) && !order.includes(home)) homes.set(child.key, []);
 	}
 	const isUnread = parent.children.some((child) => child.unread);
 	parent.children = order.flatMap((key) => units.get(key) ?? []);
@@ -360,7 +372,9 @@ function buildTrees(axes: Axes, items: readonly FleetCanvasItem[], { pile = true
 		node.placed = positions?.has(item.key);
 		node.pileState = item.pileState;
 		node.unread = item.unread;
+		node.starting = item.starting;
 		node.team = item.team;
+		node.leadsManagers = item.leadsManagers;
 		nodes.set(item.key, node);
 		(parent ? parent.children : roots).push(node);
 	}
@@ -380,11 +394,8 @@ const insetOf = (node: LayoutNode) => (isRailed(node) || node.setIn.steady ? nod
 const busRise = (parent: LayoutNode, line: readonly LayoutNode[]) => (line === parent.rows[0] ? BUS_RISE : parent.setIn.rowGap / 2);
 const holdsTeam = (node: LayoutNode): boolean => node.team === true || node.children.some(holdsTeam);
 const teamsUnder = (node: LayoutNode) => node.children.filter((child) => child.team).length;
-/** Most of its sessions lead others. One or two workers with a helper do not make their manager one of these. */
-const leadsManagers = (node: LayoutNode) => {
-	const sessions = sum(node.children.map((child) => child.pile?.memberKeys.length ?? 1));
-	return teamsUnder(node) > 1 && 2 * teamsUnder(node) > sessions;
-};
+/** A folded one is drawn as a team, like any other manager. */
+const standsAboveTeams = (node: LayoutNode) => node.leadsManagers === true && node.children.length > 0;
 
 /** Teams stand side by side as far as the room goes. A folded team still counts, so closing one never resets the others. */
 function measureTeams(axes: Axes, trees: readonly LayoutNode[], room?: number): void {
@@ -394,7 +405,7 @@ function measureTeams(axes: Axes, trees: readonly LayoutNode[], room?: number): 
 	const others: LayoutNode[] = [];
 	let levels = 0;
 	const visit = (node: LayoutNode, level: number, nested: boolean, under?: number) => {
-		const isTeam = nested || (node.team === true && !leadsManagers(node));
+		const isTeam = nested || (node.team === true && !standsAboveTeams(node));
 		const within = node.team && !isTeam ? level : under;
 		if (isTeam) teams.push({ node, nested, under });
 		else if (node.children.some(holdsTeam)) {

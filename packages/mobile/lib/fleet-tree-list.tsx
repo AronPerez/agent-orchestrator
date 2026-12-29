@@ -120,12 +120,12 @@ async function storeManager(config: ServerConfig, sessionId: string, managerSess
 	try {
 		return { stored: await changeSessionManager(config, sessionId, managerSessionId) };
 	} catch (cause) {
-		// Only a 4xx says that nothing was stored. After anything else the machine is asked.
+		// Only a 4xx says that nothing was stored. After anything else the change can still
+		// arrive, so the machine is asked, and the old manager there proves nothing.
 		if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500) return "not moved";
 	}
 	const session = await getSession(config, sessionId).catch(() => undefined);
-	if (!session) return "unknown";
-	return session.managerSessionId === (managerSessionId ?? undefined) ? { stored: session.managerSessionId } : "not moved";
+	return session && session.managerSessionId === (managerSessionId ?? undefined) ? { stored: session.managerSessionId } : "unknown";
 }
 
 type MissingAncestor = { key: string; hostId: string; sessionId: string };

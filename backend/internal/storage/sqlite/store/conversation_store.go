@@ -1663,6 +1663,13 @@ func (s *Store) appendUserMessage(
 		}); err != nil {
 			return err
 		}
+		if msg.ReportClaimToken != "" {
+			if err := q.NoteReportsCarriedByTurn(ctx, gen.NoteReportsCarriedByTurnParams{
+				TurnID: turnID, ClaimToken: msg.ReportClaimToken,
+			}); err != nil {
+				return errors.Errorf("note reports carried by turn %s: %w", turnID, err)
+			}
+		}
 		if err := recordSwarm(ctx, q, session, reviewID, retryOfTurnID, msg, turnID, now); err != nil {
 			return err
 		}

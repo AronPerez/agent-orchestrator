@@ -30119,6 +30119,13 @@ components:
       type: object
     AutomationRunSummaryResponse:
       properties:
+        closingSince:
+          description: When the run ended, while its session is still to be closed;
+            omitted otherwise. An ordinary close takes 30 seconds at most.
+          format: date-time
+          type:
+          - "null"
+          - string
         errorMessage:
           type: string
         finishedAt:

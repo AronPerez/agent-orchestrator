@@ -1558,6 +1558,30 @@ describe("send keys", () => {
 		await waitFor(() => expect(getChatDraftBoundaries(sessionId)).toEqual([]));
 	});
 
+	// New task holds a send while its page loads. Going to another New task page meanwhile hands it back unsent.
+	it.each([
+		{ outcome: "was handed back unsent", code: "TASK_CREATE_FAILED", unconfirmed: false },
+		{ outcome: "got no answer", code: undefined, unconfirmed: true },
+	])("a box opened during another's send says it is unconfirmed only if it may have gone out: $outcome", async ({ code, unconfirmed }) => {
+		const sessionId = `composer-replaced-during-send-${unconfirmed}`;
+		let fail!: (error: Error) => void;
+		const onSend = vi.fn(() => new Promise<void>((_, reject) => { fail = reject; }));
+		const box = () => render(<ChatComposer parkUnsentSends={false} onSend={onSend} draftSessionId={sessionId} />);
+		const first = box();
+		await typeInComposer(screen.getByLabelText("Message the agent"), "Add a size filter");
+		fireEvent.keyDown(screen.getByLabelText("Message the agent"), { key: "Enter" });
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		first.unmount();
+		box();
+		await act(async () => { fail(Object.assign(new Error("Not sent"), code ? { code } : {})); });
+
+		await waitFor(() => expect(screen.getByLabelText("Message the agent")).toHaveTextContent("Add a size filter"));
+		if (unconfirmed) expect(screen.getByRole("alert")).toHaveTextContent("Message delivery wasn’t confirmed before Chat restarted");
+		else expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		expect(readChatSessionDraft(sessionId).composer.delivery?.state).toBe(unconfirmed ? "dispatching" : undefined);
+		expect(onSend).toHaveBeenCalledOnce();
+	});
+
 	// Signed out, nothing can be sent: a restored delivery waits for the login
 	// rather than offering a retry whose send would be dropped.
 	it.each([

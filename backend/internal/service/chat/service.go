@@ -2041,6 +2041,7 @@ func (s *Service) Send(
 			return domain.ConversationTurn{}, errors.Errorf("prepare worker reports: %w", err)
 		}
 		msg.Text = reports.AppendToUserMessage(msg.Text)
+		msg.ReportClaimToken = reports.Token
 	}
 	msg.Text = reportsvc.AppendNoteToUserMessage(msg.Text, orchestratorNote)
 	msg.Text = reportsvc.AppendNoteToUserMessage(msg.Text, msg.AgentNote)
@@ -4283,6 +4284,7 @@ func (s *Service) relayChatTurn(
 		SenderHost:        options.SenderHost,
 		Origin:            domain.MessageOriginAutomation, AuthoredByUser: options.AuthoredByUser,
 		Parked: ports.ParkedFromContext(ctx), KeepsHeldMessages: ports.HeldMessagesKeptFromContext(ctx),
+		ReportClaimToken: ports.ReportClaimFromContext(ctx),
 	})
 	if options.SourceDeliveryContentJSON != "" {
 		if err := json.Unmarshal([]byte(options.SourceDeliveryContentJSON), &msg.Content); err != nil {

@@ -63,7 +63,7 @@ func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string
 			if err := c.readStaffing(ctx, &conv); err != nil && !refusedByGrant(err) {
 				return "", err
 			}
-			return conv.latestTaskTurn(), nil
+			return conv.latestTaskTurn(sessionID), nil
 		}
 		goal, err := latest()
 		if err != nil {
@@ -114,7 +114,7 @@ func daemonTaskStatus(r *http.Request, root http.Handler, sessionID, turn string
 	return out, nil
 }
 
-func (conv *taskConversation) latestTaskTurn() string {
+func (conv *taskConversation) latestTaskTurn(sessionID string) string {
 	latest := -1
 	for i := len(conv.Turns) - 1; i >= 0; i-- {
 		if !conv.isGoalTurn(i) {
@@ -130,7 +130,7 @@ func (conv *taskConversation) latestTaskTurn() string {
 	if latest < 0 {
 		return ""
 	}
-	if goal, ok := conv.standIn(latest); ok {
+	if goal, ok := conv.standIn(sessionID, latest); ok {
 		latest = goal
 	}
 	return conv.Turns[latest].ID

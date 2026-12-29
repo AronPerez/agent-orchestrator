@@ -66,6 +66,9 @@ func (f runNowFixture) refusedRunNow(t *testing.T, auto domain.Automation, id do
 	if !errors.As(err, &got) || got.Kind != kind || got.Code != code || got.Message != message {
 		t.Fatalf("RunNow = %#v, want %v %s %q", err, kind, code, message)
 	}
+	if marked := got.Details["lastRunNotClosed"] == true; marked != (message == lastRunNotClosed) {
+		t.Fatalf("details = %v beside %q", got.Details, message)
+	}
 	runs, err := f.svc.Runs(f.ctx, domain.AutomationRunFilter{AutomationID: auto.ID})
 	if err != nil {
 		t.Fatal(err)
