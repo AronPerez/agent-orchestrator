@@ -25,6 +25,7 @@ type fakeDelivery struct {
 	failNext error
 	err      error
 	during   func()
+	cleared  int // submissions taken out of sent, whose turn ids are used up
 }
 
 func (d *fakeDelivery) Submit(_ context.Context, id domain.SessionID, message, key string) (string, error) {
@@ -37,7 +38,7 @@ func (d *fakeDelivery) Submit(_ context.Context, id domain.SessionID, message, k
 	d.sent = append(d.sent, submission{string(id), message, key})
 	err := d.failNext
 	d.failNext = nil
-	return "turn-" + strconv.Itoa(len(d.sent)), err
+	return "turn-" + strconv.Itoa(d.cleared+len(d.sent)), err
 }
 
 func (d *fakeDelivery) Interrupt(context.Context, domain.SessionID) error { return nil }

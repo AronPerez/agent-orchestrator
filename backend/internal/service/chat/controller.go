@@ -2085,6 +2085,7 @@ func (c *Controller) sendLocked(
 		Continuation:        msg.Continuation,
 		InteractionAt:       msg.InteractionAt,
 		ExpectedOwnerID:     msg.ExpectedOwnerID,
+		ReportClaimToken:    msg.ReportClaimToken,
 	}
 	if waitsForSwitch {
 		record.ProviderSwitchJSON = msg.QueuedProviderSwitch

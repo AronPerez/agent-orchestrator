@@ -643,6 +643,9 @@ type ChatUserMessage struct {
 	// KeepsHeldMessages refuses this message rather than send the person's
 	// messages a failed turn left waiting (see ports.WithHeldMessagesKept).
 	KeepsHeldMessages bool
+	// ReportClaimToken is the claim of the worker reports this message carries
+	// (see ports.WithReportClaim).
+	ReportClaimToken string
 	// Continuation marks the user's one-click "continue" after stopping a turn,
 	// so the timeline can show a marker instead of a message bubble.
 	Continuation bool

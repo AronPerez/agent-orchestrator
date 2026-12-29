@@ -168,7 +168,7 @@ SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledge
     delivered_turn_id = '', maybe_sent = 0,
     available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
     delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
-WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?1
+WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = ?1
   AND (CAST(?2 AS BOOLEAN)
        OR session_id NOT IN (SELECT id FROM sessions WHERE kind = 'subagent'))
 RETURNING id, session_id, project_id, state, note, message, created_at, delivery_state, available_at, settlement_deadline, repeat_count, claim_token, claimed_at, delivery_attempts, acknowledged_at, last_error, delivery_batch_id, verification_state, verification_evidence, verification_started_at, verification_completed_at, verification_workspace_revision, verification_interaction_at, unacknowledged_attempts, target_session_id, delivered_turn_id, filter_decision, filter_reason, follow_up_id, wake_key, waiting_on_session_id, moves_to_session_id, maybe_sent, moved_at
@@ -303,10 +303,37 @@ func (q *Queries) SelectLastEndedPromptedTurnState(ctx context.Context, conversa
 	return state, err
 }
 
+const selectWithdrawnTurn = `-- name: SelectWithdrawnTurn :one
+SELECT handled_by_session_id, state FROM conversation_turns
+WHERE id = ?1
+  AND (state IN ('cancelled', 'interrupted') OR (state = 'failed' AND error_message = ?2))
+  AND provider_delivery_state = 'none' AND provider_turn_id = '' AND started_at IS NULL
+  AND promoted_to_turn_id IS NULL
+`
+
+type SelectWithdrawnTurnParams struct {
+	ID             string
+	NeverDelivered string
+}
+
+type SelectWithdrawnTurnRow struct {
+	HandledBySessionID domain.SessionID
+	State              domain.TurnState
+}
+
+// A message that a stop, a delete or a close took out of the queue: the agent
+// never got it.
+func (q *Queries) SelectWithdrawnTurn(ctx context.Context, arg SelectWithdrawnTurnParams) (SelectWithdrawnTurnRow, error) {
+	row := q.db.QueryRowContext(ctx, selectWithdrawnTurn, arg.ID, arg.NeverDelivered)
+	var i SelectWithdrawnTurnRow
+	err := row.Scan(&i.HandledBySessionID, &i.State)
+	return i, err
+}
+
 const turnCarriesSubagentReports = `-- name: TurnCarriesSubagentReports :one
 SELECT EXISTS (
     SELECT 1 FROM reports
-    WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?1
+    WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = ?1
       AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')
 )
 `

@@ -702,7 +702,7 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 	if err := c.markSent(ctx, &batch); err != nil {
 		return c.release(ctx, batch, err)
 	}
-	submitCtx := ports.WithHeldMessagesKept(ctx)
+	submitCtx := ports.WithReportClaim(ports.WithHeldMessagesKept(ctx), batch.Token)
 	turnID, err := c.delivery.Submit(submitCtx, target.ID, message, delivery)
 	if errors.Is(err, domain.ErrReportDeliveryTruncated) {
 		if keepErr := c.keepIfHandedOver(ctx, batch, err); keepErr != nil {
@@ -918,7 +918,7 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	if err := c.markSent(ctx, &batch); err != nil {
 		return c.release(ctx, batch, err)
 	}
-	turnID, err := c.delivery.Submit(submitCtx, target.ID, text, delivery)
+	turnID, err := c.delivery.Submit(ports.WithReportClaim(submitCtx, batch.Token), target.ID, text, delivery)
 	if errors.Is(err, ports.ErrMessagesHeld) {
 		return c.waitWithHeldMessages(ctx, batch)
 	}
