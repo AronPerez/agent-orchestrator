@@ -144,7 +144,6 @@ func TestAStuckReportHeldWithThePersonsMessagesNeverInterrupts(t *testing.T) {
 	}
 }
 
-// The person's messages can come to be held between the check and the send.
 // A repeated stuck report is not tried while its window is open, so it cannot see
 // that messages waited in that time. It asks when the window ends.
 func TestAStuckReportThatMissedThePersonsHeldMessagesDoesNotInterrupt(t *testing.T) {
@@ -190,6 +189,7 @@ func TestAStuckReportThatMissedThePersonsHeldMessagesDoesNotInterrupt(t *testing
 	}
 }
 
+// The person's messages can come to be held between the check and the send.
 func TestReportsHeldWithMessagesOnlyAtTheSendWaitToo(t *testing.T) {
 	now := time.Date(2026, 9, 14, 13, 0, 0, 0, time.UTC)
 	c, store, delivery := heldCoordinator(&now)
