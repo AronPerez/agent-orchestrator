@@ -64,6 +64,20 @@ func TestDecodeSpawnAttachments(t *testing.T) {
 		}
 	})
 
+	// Not every machine's MIME table knows Markdown, and New task expects .md.
+	t.Run("names Markdown files .md", func(t *testing.T) {
+		out, err := decodeSpawnAttachments([]AttachmentInput{
+			{MimeType: "text/markdown", Data: b64([]byte("# Sizes"))},
+			{MimeType: "text/x-markdown", Data: b64([]byte("# Sizes"))},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %+v", err)
+		}
+		if len(out) != 2 || out[0].Ext != ".md" || out[1].Ext != ".md" {
+			t.Fatalf("Markdown extensions = %+v, want .md for both", out)
+		}
+	})
+
 	t.Run("accepts video above previous file limit", func(t *testing.T) {
 		const size = 11 << 20
 		out, err := decodeSpawnAttachments([]AttachmentInput{{MimeType: "video/quicktime", Data: b64(make([]byte, size))}})

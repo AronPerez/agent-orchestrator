@@ -595,7 +595,7 @@ func (s *Service) RunNow(ctx context.Context, id domain.AutomationID) (domain.Au
 		}
 	}
 	if errors.Is(err, sessionmanager.ErrAgentStopUnconfirmed) {
-		refused := apierr.Conflict("AGENT_STOP_UNCONFIRMED", lastRunNotClosedMessage, nil)
+		refused := apierr.Conflict("AGENT_STOP_UNCONFIRMED", lastRunNotClosedMessage, map[string]any{lastRunNotClosedDetail: true})
 		refused.Cause = err
 		return domain.AutomationRun{}, refused
 	}
@@ -604,12 +604,13 @@ func (s *Service) RunNow(ctx context.Context, id domain.AutomationID) (domain.Au
 	}
 	if !inserted {
 		message := "This automation already has a run in progress (" + string(run.ID) + ")"
+		details := map[string]any{"runId": string(run.ID), "status": string(run.Status)}
 		// The run's outcome is recorded and the scheduler still has to close it.
 		if run.Closing() {
 			message = lastRunNotClosedMessage
+			details[lastRunNotClosedDetail] = true
 		}
-		return domain.AutomationRun{}, apierr.Conflict("AUTOMATION_RUN_IN_PROGRESS", message,
-			map[string]any{"runId": string(run.ID), "status": string(run.Status)})
+		return domain.AutomationRun{}, apierr.Conflict("AUTOMATION_RUN_IN_PROGRESS", message, details)
 	}
 	s.wake()
 	return run, nil
@@ -617,6 +618,10 @@ func (s *Service) RunNow(ctx context.Context, id domain.AutomationID) (domain.Au
 
 // lastRunNotClosedMessage answers Run now while the last run cannot be closed.
 const lastRunNotClosedMessage = "The last run could not be closed, so a new one was not started. Try again in a moment. If it keeps failing, restart this computer, then run it again."
+
+// lastRunNotClosedDetail marks that answer, so an app on another computer can
+// name this one instead of repeating "this computer".
+const lastRunNotClosedDetail = "lastRunNotClosed"
 
 // exitedBeforeDoneMessage ends a Run now whose agent process exited without
 // reporting done.

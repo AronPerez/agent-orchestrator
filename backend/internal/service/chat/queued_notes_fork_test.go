@@ -30,8 +30,12 @@ type queuedNotes struct {
 
 func newQueuedNotes(t *testing.T) *queuedNotes {
 	t.Helper()
+	return queueNotesOn(t, chatWithALastingAgent(t))
+}
+
+func queueNotesOn(t *testing.T, h *harness) *queuedNotes {
+	t.Helper()
 	ctx := context.Background()
-	h := chatWithALastingAgent(t)
 	n := &queuedNotes{queuedReports: &queuedReports{harness: h}}
 	n.hearUser()
 	n.queuedReports = queueReportsOn(t, h) // its running turn was told there are no repos
@@ -64,7 +68,12 @@ func (n *queuedNotes) hearUser() {
 			n.t.Errorf("told of dropped message %s before that was saved (err %v)", turnID, err)
 		}
 	})
-	bots := botmention.New(botmention.Deps{Store: n.st, Chat: n.svc, Mode: v2})
+	n.addNotes()
+}
+
+// addNotes has the chat service send the notes along with the person's messages.
+func (n *queuedNotes) addNotes() {
+	bots := botmention.New(botmention.Deps{Store: n.st, Chat: n.svc, Mode: func(context.Context) domain.OrchestratorMode { return domain.OrchestratorModeV2 }})
 	n.svc.SetOrchestratorUserMessage(func(ctx context.Context, orchestrator domain.SessionRecord) (string, func(string)) {
 		repos, reposTold := n.outcomes.UserMessage(ctx, orchestrator)
 		replies, repliesTold := bots.UserMessage(ctx, orchestrator)
@@ -81,10 +90,17 @@ func (n *queuedNotes) hearUser() {
 // restart is a new daemon with the same data and the agent that kept running.
 func (n *queuedNotes) restart() {
 	n.t.Helper()
+	n.reopen()
+	n.hearUser()
+}
+
+// reopen opens the chat again after it was closed.
+func (n *queuedNotes) reopen() {
+	n.t.Helper()
 	h, agent := n.restartKeepingAgent(n.t)
 	h.conv = agent
 	n.harness = h
-	n.hearUser()
+	n.addNotes()
 }
 
 // holdQueue ends the running turn at a usage limit, so what is queued waits for

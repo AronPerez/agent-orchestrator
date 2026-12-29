@@ -6,12 +6,13 @@ import type { DecisionCall } from "../../lib/decision-inbox";
 import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
 import type { Swarm, SwarmWorker } from "./swarm-record";
 
-const { board, local, navigateMock, pages, posts } = vi.hoisted(() => ({
+const { board, local, navigateMock, pages, posts, reports } = vi.hoisted(() => ({
 	board: { current: {} as { isError: boolean; data?: { calls: unknown[]; servingHostId: string } } },
 	local: { current: [] as unknown[] },
 	navigateMock: vi.fn(),
 	pages: { current: {} as Record<string, unknown> },
 	posts: [] as { path: string; params: unknown; body: unknown }[],
+	reports: { current: { recordsDeliveredTurn: true, reports: [] } as { recordsDeliveredTurn: boolean; reports: { sessionId: string; createdAt: string }[] } | undefined },
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock }));
 vi.mock("../../hooks/useDecisionInbox", () => ({ useDecisionBoard: () => board.current }));
@@ -23,12 +24,18 @@ vi.mock("../../hooks/useWorkspaceQuery", () => ({
 }));
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
-		GET: async (path: string, options: { params: { path: { sessionId: string } } }) => ({
-			data:
-				path === "/api/v1/swarms/{swarmId}/feed"
-					? { entries: [], gaps: { deletedSessions: [], reportsMayBeMissing: false } }
-					: (pages.current[options.params.path.sessionId] ?? { activities: [], turns: [] }),
-		}),
+		GET: async (path: string, options: { params: { path: { sessionId: string }; query: { sessionId: string[] } } }) => {
+			if (path === "/api/v1/reports") {
+				const asked = options.params.query.sessionId;
+				return reports.current ? { data: { ...reports.current, reports: reports.current.reports.filter((report) => asked.includes(report.sessionId)) } } : { error: {} };
+			}
+			return {
+				data:
+					path === "/api/v1/swarms/{swarmId}/feed"
+						? { entries: [], gaps: { deletedSessions: [], reportsMayBeMissing: false } }
+						: (pages.current[options.params.path.sessionId] ?? { activities: [], turns: [] }),
+			};
+		},
 		POST: async (path: string, options: { params: unknown; body: unknown }) => {
 			posts.push({ path, params: options.params, body: options.body });
 			return { data: {} };
@@ -70,6 +77,7 @@ const loadCalls = (...calls: DecisionCall[]) => {
 };
 const question = (turnId: string, options = ["No", "Yes, start it"]) => ({
 	turns: [{ id: turnId }],
+	messages: [] as { turnId: string; origin: string; authoredByUser?: boolean; senderSessionId?: string }[],
 	activities: [
 		{
 			id: "a1",
@@ -104,6 +112,7 @@ beforeEach(() => {
 	navigateMock.mockReset();
 	posts.length = 0;
 	pages.current = {};
+	reports.current = { recordsDeliveredTurn: true, reports: [] };
 	load(session("w1", { latestMessage: "Tab reaches the picker. I’m checking Escape next." }));
 	loadCalls();
 });
@@ -208,6 +217,118 @@ describe("SwarmPanel", () => {
 		await waitFor(() => expect(client.isFetching()).toBe(0));
 		expect(screen.queryByText("Filter tests didn't start. Start it again?")).not.toBeInTheDocument();
 		expect(screen.getByText("In progress")).toBeInTheDocument();
+	});
+
+	describe("while the goal's agent handles a worker's report", () => {
+		const report = (sessionId: string, deliveredTurnId: string, deliveryState = "acknowledged") => ({ sessionId, deliveredTurnId, deliveryState, createdAt: "2026-12-24T20:10:00Z" });
+		const open = async (overrides: Partial<Swarm> = {}) => {
+			load(session("w1"), session("old"), session("w9"), session("orch", { kind: "orchestrator", status: "needs_input" }));
+			const { client } = draw(swarm({ workers: [worker(), worker({ sessionId: "old", name: "Old", reused: true, state: undefined })], ...overrides }));
+			await waitFor(() => expect(client.isFetching()).toBe(0));
+			return async (page: unknown, state: "Needs you" | "In progress" | "Finished") => {
+				pages.current = { orch: page };
+				await client.invalidateQueries();
+				await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(state));
+				expect(screen.queryAllByText("Filter tests didn't start. Start it again?")).toHaveLength(state === "Needs you" ? 1 : 0);
+			};
+		};
+
+		it("needs you for its question until the answer, and for no other", async () => {
+			reports.current!.reports = [
+				report("w1", "turn-report"),
+				report("w1", "turn-chat"),
+				report("w1", "turn-1"),
+				report("w1", "turn-queued"),
+				report("w1", "turn-claimed", "claimed"),
+				report("old", "turn-old"),
+				report("w9", "turn-goal-2"),
+			];
+			const shows = await open();
+			const asked = question("turn-report");
+			const answered = { ...asked, activities: [{ ...asked.activities[0], status: "completed" }] };
+			const sentTogether = [{ turnId: "turn-queued", deliveredWithTurnId: "turn-other" }];
+			// The service delivers it as automation.
+			const note = { turnId: "turn-other", origin: "automation", authoredByUser: true };
+			const others = {
+				answered,
+				"ordinary chat": question("turn-other"),
+				"a person's message that a report went along with": { ...question("turn-chat"), turns: [{ id: "turn-chat", hasHumanPrompt: true }] },
+				"a retry of that message, which is on an older page": { ...question("turn-again"), turns: [{ id: "turn-again", retryOfTurnId: "turn-chat", hasHumanPrompt: true }] },
+				"a running turn a queued report was sent into": { ...question("turn-other"), batchedDeliveries: [{ turnId: "turn-queued", deliveredWithTurnId: "turn-other", steerActivityId: "steer-1" }] },
+				"a person's message sent with a queued report": { ...question("turn-other"), turns: [{ id: "turn-other", hasHumanPrompt: true }], batchedDeliveries: sentTogether },
+				"a queued report and a person's message sent with another one": {
+					...question("turn-other"),
+					messages: [{ turnId: "turn-typed", origin: "human" }],
+					batchedDeliveries: [...sentTogether, { turnId: "turn-typed", deliveredWithTurnId: "turn-other" }],
+				},
+				"a report sent with a person's message queued behind it": {
+					...asked,
+					messages: [{ turnId: "turn-typed", origin: "human" }],
+					batchedDeliveries: [{ turnId: "turn-typed", deliveredWithTurnId: "turn-report" }],
+				},
+				"a person's Browser note sent with a queued report": { ...question("turn-other"), messages: [note], batchedDeliveries: sentTogether },
+				"a retry of that note": {
+					...question("turn-again"),
+					turns: [{ id: "turn-other" }, { id: "turn-again", retryOfTurnId: "turn-other" }],
+					messages: [note, { ...note, turnId: "turn-again" }],
+					batchedDeliveries: sentTogether,
+				},
+				"a report sent with a person's Browser note queued behind it": {
+					...asked,
+					messages: [{ ...note, turnId: "turn-typed" }],
+					batchedDeliveries: [{ turnId: "turn-typed", deliveredWithTurnId: "turn-report" }],
+				},
+				"a report not delivered yet": question("turn-claimed"),
+				"a reused worker's report, maybe about its other work": question("turn-old"),
+				"another goal's worker's report": question("turn-goal-2"),
+			};
+			for (const [why, page] of Object.entries(others)) {
+				await shows(asked, "Needs you");
+				await shows(page, "In progress").catch((cause) => expect.fail(`${why}: ${cause}`));
+			}
+			for (const page of [
+				{ ...question("turn-retry"), turns: [{ id: "turn-report" }, { id: "turn-retry", retryOfTurnId: "turn-report" }] },
+				// A report that waited in the queue went along with the message ahead of it.
+				{ ...question("turn-other"), messages: [{ turnId: "turn-other", origin: "automation" }], batchedDeliveries: sentTogether },
+				{ ...question("turn-again"), turns: [{ id: "turn-other" }, { id: "turn-again", retryOfTurnId: "turn-other" }], batchedDeliveries: sentTogether },
+				// What another session sent is no person's message.
+				{ ...question("turn-other"), messages: [{ turnId: "turn-other", origin: "human", senderSessionId: "s1" }], batchedDeliveries: sentTogether },
+			]) {
+				await shows(page, "Needs you");
+				await shows(answered, "In progress");
+			}
+			// The goal is a person's message too.
+			await shows({ ...question("turn-1"), turns: [{ id: "turn-1", hasHumanPrompt: true }] }, "Needs you");
+			await shows(answered, "In progress");
+			await shows({ ...question("turn-1-again"), turns: [{ id: "turn-1-again", retryOfTurnId: "turn-1", hasHumanPrompt: true }] }, "Needs you");
+		});
+
+		it("needs you for a report from a worker's own worker, once that worker is gone", async () => {
+			reports.current!.reports = [report("w2", "turn-report")];
+			const shows = await open({ workers: [worker(), worker({ sessionId: "w2", name: "Filter tests", startedBySessionId: "w1" })] });
+			await shows(question("turn-report"), "Needs you");
+			await shows(question("turn-other"), "In progress");
+		});
+
+		it("leaves a finished swarm finished when its worker reports later work", async () => {
+			reports.current!.reports = [
+				{ ...report("w1", "turn-before"), createdAt: "2026-12-24T20:30:00.900Z" },
+				{ ...report("w1", "turn-later"), createdAt: "2026-12-24T20:30:01Z" },
+			];
+			const shows = await open({ state: "done", endedAt: "2026-12-24T20:30:00.100Z", workers: [worker({ state: "finished" })] });
+			await shows(question("turn-before"), "Needs you");
+			await shows(question("turn-later"), "Finished");
+		});
+
+		it.each([
+			["does not record which turn took a report", { recordsDeliveredTurn: false, reports: [report("w1", "")] }],
+			["cannot give the reports", undefined],
+		])("asks only the goal's own question when the service %s", async (_why, answer) => {
+			reports.current = answer;
+			const shows = await open();
+			await shows(question("turn-1"), "Needs you");
+			await shows(question("turn-report"), "In progress");
+		});
 	});
 
 	it("needs you for a started worker's decision call, not the orchestrator's or a reused worker's", () => {

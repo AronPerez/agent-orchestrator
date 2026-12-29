@@ -58,16 +58,18 @@ func reportReceiver(ctx context.Context, src Orchestrators, worker domain.Sessio
 	if worker.ManagerSessionID == "" && worker.ParentSessionID == "" {
 		return domain.SessionRecord{}, false, nil
 	}
+	var manager domain.SessionRecord
+	var target domain.SessionID
 	if id := worker.Manager(); id != "" {
-		manager, found, err := src.GetSession(ctx, id)
+		rec, found, err := src.GetSession(ctx, id)
 		if err != nil {
 			return domain.SessionRecord{}, false, err
 		}
-		if domain.ReportTarget(worker, manager, found) != "" && manager.TakesReports() {
-			return manager, true, nil
-		}
+		manager, target = rec, domain.ReportTarget(worker, rec, found)
 	}
-	return src.ActiveOrchestrator(ctx, worker.ProjectID)
+	return domain.ReportReceiver(target, manager, manager.TakesReports(), worker.Kind == domain.KindSubagent, func() (domain.SessionRecord, bool, error) {
+		return src.ActiveOrchestrator(ctx, worker.ProjectID)
+	})
 }
 
 func (o *orchestratorOwner) apply(msg *Message) {

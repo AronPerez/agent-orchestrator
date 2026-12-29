@@ -1663,6 +1663,13 @@ func (s *Store) appendUserMessage(
 		}); err != nil {
 			return err
 		}
+		if msg.ReportClaimToken != "" {
+			if err := q.NoteReportsCarriedByTurn(ctx, gen.NoteReportsCarriedByTurnParams{
+				TurnID: turnID, ClaimToken: msg.ReportClaimToken,
+			}); err != nil {
+				return errors.Errorf("note reports carried by turn %s: %w", turnID, err)
+			}
+		}
 		if err := recordSwarm(ctx, q, session, reviewID, retryOfTurnID, msg, turnID, now); err != nil {
 			return err
 		}
@@ -3984,11 +3991,28 @@ func failUndispatchedReviewPasses(ctx context.Context, q *gen.Queries, turnIDs [
 // CancelAllQueuedTurns closes the whole durable queue after an interface
 // handoff has synchronously fenced intake and promotion. Unlike an ordinary Stop
 // action, there is no post-request message to preserve with a timestamp cutoff.
-// The worker reports the queued messages carried go back to pending with it.
+// The worker reports the queued messages carried go back to pending with it, and
+// their notes are owed again.
 func (s *Store) CancelAllQueuedTurns(
 	ctx context.Context,
 	conversationID string,
 	now time.Time,
+) (int, error) {
+	return s.cancelAllQueuedTurns(ctx, conversationID, now, false)
+}
+
+// CancelMovedQueuedTurns closes the queue of a chat that a move takes elsewhere.
+// The text goes along with its notes in it, so those stay given.
+func (s *Store) CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error {
+	_, err := s.cancelAllQueuedTurns(ctx, conversationID, now, true)
+	return err
+}
+
+func (s *Store) cancelAllQueuedTurns(
+	ctx context.Context,
+	conversationID string,
+	now time.Time,
+	keepNotesGiven bool,
 ) (int, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -4009,6 +4033,12 @@ func (s *Store) CancelAllQueuedTurns(
 		for _, turn := range waiting {
 			if err := q.RequeueReportsOfUndeliveredTurn(ctx, turn.ID); err != nil {
 				return errors.Errorf("requeue reports of turn %s: %w", turn.ID, err)
+			}
+			if keepNotesGiven {
+				continue
+			}
+			if err := s.returnNotes(ctx, q, turn.ID); err != nil {
+				return err
 			}
 		}
 		return s.moveReadyReports(ctx, q, now)
@@ -4224,24 +4254,30 @@ func (s *Store) settleTurnByID(ctx context.Context, turnID string, followers []s
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.inTx(ctx, "settle turn "+turnID, func(q *gen.Queries) error {
-		turn, err := q.SelectConversationTurnByID(ctx, turnID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return errors.Errorf("select turn %s: %w", turnID, err)
-		}
-		if err := q.SettleConversationTurn(ctx, gen.SettleConversationTurnParams{
-			State:        state,
-			ErrorMessage: errMessage,
-			FailureCode:  "",
-			CompletedAt:  sql.NullTime{Time: now, Valid: true},
-			ID:           turnID,
-		}); err != nil {
-			return errors.Errorf("settle turn %s: %w", turnID, err)
-		}
-		if turn.ID == "" {
-			return nil
-		}
-		return holdQueueBehindUsageLimit(ctx, q, turn, followers, state, errMessage, now)
+		_, err := settleTurn(ctx, q, turnID, followers, state, errMessage, now)
+		return err
 	})
+}
+
+// settleTurn returns the turn as it was before, zero when there is none. q must be a transaction.
+func settleTurn(ctx context.Context, q *gen.Queries, turnID string, followers []string, state domain.TurnState, errMessage string, now time.Time) (gen.ConversationTurn, error) {
+	turn, err := q.SelectConversationTurnByID(ctx, turnID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return turn, errors.Errorf("select turn %s: %w", turnID, err)
+	}
+	if err := q.SettleConversationTurn(ctx, gen.SettleConversationTurnParams{
+		State:        state,
+		ErrorMessage: errMessage,
+		FailureCode:  "",
+		CompletedAt:  sql.NullTime{Time: now, Valid: true},
+		ID:           turnID,
+	}); err != nil {
+		return turn, errors.Errorf("settle turn %s: %w", turnID, err)
+	}
+	if turn.ID == "" {
+		return turn, nil
+	}
+	return turn, holdQueueBehindUsageLimit(ctx, q, turn, followers, state, errMessage, now)
 }
 
 func holdQueueBehindUsageLimit(ctx context.Context, q *gen.Queries, turn gen.ConversationTurn, followers []string, state domain.TurnState, errMessage string, now time.Time) error {
@@ -4811,6 +4847,7 @@ func (s *Store) projectProviderEvent(
 	defer func() { _ = tx.Rollback() }()
 	q := s.txQueries(tx)
 	defer s.moves.end(q, false)
+	defer s.endNotesDropping(q, false)
 	projected, err := projectProviderEventTx(
 		ctx, q, utcTimes{tx}, conversationID, session, reviewID, generation,
 		providerEventID, method, payloadJSON, now, project,
@@ -4822,6 +4859,7 @@ func (s *Store) projectProviderEvent(
 		return false, errors.Errorf("commit provider event %s: %w", method, err)
 	}
 	s.moves.end(q, true)
+	s.endNotesDropping(q, true)
 	return projected, nil
 }
 

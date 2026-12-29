@@ -1,12 +1,10 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { Platform } from "react-native";
 import { backOr } from "../../lib/backNavigation";
 import { readChatSheet, releaseChatSheet } from "../../lib/chat/chatSheetRegistry";
 import { useSheetEntryPresent } from "../../lib/chat/useSheetEntryPresent";
 import { haptics } from "../../lib/haptics";
 import { NativePickerList } from "../../lib/NativePickerList";
-import { SheetHeader } from "../../lib/ui";
 
 export default function AccountSheetRoute() {
 	const router = useRouter();
@@ -21,7 +19,8 @@ export default function AccountSheetRoute() {
 	if (entry?.kind !== "account-picker") return null;
 	return (
 		<NativePickerList
-			header={<SheetHeader title={Platform.OS === "ios" ? undefined : "Account"} subtitle={entry.subtitle} />}
+			title="Account"
+			hint={entry.subtitle}
 			options={state?.options ?? entry.options}
 			selected={state?.selected ?? entry.selected}
 			onSelect={(id) => {

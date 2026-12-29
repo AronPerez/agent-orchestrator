@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useProjectFolders, type FolderScope, type ListedFolder } from "../hooks/useSessionFolders";
 import { isUrgentMarker } from "../hooks/useSidebarGroup";
 import { sessionUiKey } from "../lib/hosts";
-import { getSessionRowIndicator, isSessionRowWorkingIndicator } from "../lib/session-presentation";
+import { getSessionRowIndicator, isSessionRowWorkingIndicator, sessionAttentionLabelKey } from "../lib/session-presentation";
 import { arrangeProjectSessions, closedFolderOrderKey, folderOrderKey, isPinnedWorker } from "../lib/sidebar-order";
 import { nestStackedSessions, type SidebarStackPlacement } from "../lib/sidebar-stack";
 import { cn } from "../lib/utils";
@@ -166,16 +166,6 @@ const INDICATOR_LABEL_KEYS = {
 	merged: "shell.activityMerged",
 } as const;
 
-const ATTENTION_LABEL_KEYS = {
-	"CI failing": "shell.activityCiFailing",
-	"Merge conflicts": "shell.activityConflicts",
-	"Changes requested": "shell.activityChangesRequested",
-} as const;
-
-function attentionLabelKey(displayStatus: string | undefined) {
-	return ATTENTION_LABEL_KEYS[displayStatus as keyof typeof ATTENTION_LABEL_KEYS] ?? "shell.activityAttention";
-}
-
 const SIGNAL_ORDER = ["input", "attention", "ready", "review", "unread", "fixing_ci", "working"];
 
 /** The hidden session a closed folder speaks for: the one that asks the most of the user. */
@@ -210,7 +200,7 @@ function SessionFolder({ activeSessionId, dropOver, flat, folder, scope, session
 		signal = {
 			indicator,
 			urgent: !indicator || isUrgentMarker(isSessionRowWorkingIndicator(indicator) ? null : indicator),
-			label: indicator ? t(indicator === "attention" ? attentionLabelKey(session.displayStatus) : INDICATOR_LABEL_KEYS[indicator]) : t("threads.unread"),
+			label: indicator ? t(indicator === "attention" ? sessionAttentionLabelKey(session) : INDICATOR_LABEL_KEYS[indicator]) : t("threads.unread"),
 			session,
 		};
 	}

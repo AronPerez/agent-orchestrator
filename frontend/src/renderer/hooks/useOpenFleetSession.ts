@@ -27,6 +27,8 @@ export type FleetReturn = {
 	groupBy: FleetGroupBy;
 	layout: "down" | "right" | "mine";
 	showArchived: boolean;
+	/** Saved on the page being left: Back stays there even if the session is gone. */
+	onBack?: boolean;
 };
 
 declare module "@tanstack/history" {
@@ -78,23 +80,34 @@ export function fleetReturnConflicts(session: WorkspaceSession, origin: FleetRet
 /** Open a fleet row's session on the machine it runs on (undefined: this computer). */
 export function useOpenFleetSession(): (session: WorkspaceSession, hostId?: string, origin?: FleetReturn) => void {
 	const navigate = useNavigate();
+	const router = useRouter({ warn: false });
 	return useCallback((session: WorkspaceSession, hostId?: string, origin?: FleetReturn) => {
 		if (session.kind === "worker") recordManualWorkerOpen(session.id, hostId);
+		if (router && origin) {
+			const { href, state } = router.history.location;
+			router.history.replace(href, { ...state, fleetReturn: { ...origin, onBack: true } }, { ignoreBlocker: true });
+			// Unflushed, the history merges this with the push below and drops it.
+			router.history.flush();
+		}
 		void navigate({
 			...sessionNavigateTarget(session.workspaceId, session.id, hostId),
 			...(origin ? { state: { fleetReturn: origin } } : {}),
 		});
-	}, [navigate]);
+	}, [navigate, router]);
 }
 
 export function useFleetReturn(): [returnTo: FleetReturn | undefined, forget: () => void] {
 	const router = useRouter({ warn: false });
 	const [returnTo, setReturnTo] = useState(() => router?.history.location.state.fleetReturn);
-	useEffect(() => {
+	const clearSaved = useCallback(() => {
 		const location = router?.history.location;
 		if (location?.state.fleetReturn) router.history.replace(location.href, { ...location.state, fleetReturn: undefined });
 	}, [router]);
-	return [returnTo, useCallback(() => setReturnTo(undefined), [])];
+	useEffect(clearSaved, [clearSaved]);
+	return [returnTo, useCallback(() => {
+		setReturnTo(undefined);
+		clearSaved();
+	}, [clearSaved])];
 }
 
 export function useShowInFleet(session: WorkspaceSession, hostId?: string): { show?: () => void; clears?: string } {

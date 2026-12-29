@@ -27,8 +27,9 @@ import { attachmentName, attachmentURL, IMAGE_ATTACHMENT_PATH, labelInlineImages
 import { AttachmentPreviewButton } from "./AttachmentPreviewButton";
 import { cloudAttachmentReference } from "../../lib/cloud-attachments";
 import { ChatImageDialog } from "./ChatImage";
-import { readAttachmentNames } from "../../lib/chat-attachment-names";
+import { originalAttachmentName } from "../../lib/chat-attachment-names";
 import { mediaCrossOrigin } from "../../lib/file-media";
+import { sessionUiKey, type HostId } from "../../lib/hosts";
 import { useSentAttachmentPreview } from "../../lib/sent-attachment-previews";
 import { humanVisibleText, withoutAnnotationPlaceholder } from "./ChatTimelineItems";
 import { parseBrowserAnnotationMessage, type ParsedBrowserAnnotationItem } from "../../../shared/browser-annotations";
@@ -67,7 +68,7 @@ function oneLine(text: string, max: number): string {
 }
 
 /** Where the dock reads a queued message's staged files from. */
-export type QueuedAttachmentSource = { sessionId: string; apiBaseUrl: string | null };
+export type QueuedAttachmentSource = { sessionId: string; hostId?: HostId; apiBaseUrl: string | null };
 
 /**
  * One attached image as a small thumbnail that opens at full size. A message
@@ -208,10 +209,10 @@ function QueuedMessageRowContent({
 	// A swarm's goal reads as one here too, without the list of workers sent with it.
 	const swarmGoal = Boolean(message.clientMessageId && swarmRows?.goals?.has(message.clientMessageId));
 	const images = attachments.filter((path) => IMAGE_ATTACHMENT_PATH.test(path));
-	const originalNames = readAttachmentNames();
+	const chat = attachmentSource && sessionUiKey(attachmentSource.sessionId, attachmentSource.hostId);
 	const imageLabel = (index: number) => t("chat.image.numbered", { index });
-	const imageName = (path: string) => originalNames[path] ?? imageLabel(images.indexOf(path) + 1);
-	const files = attachments.filter((path) => !images.includes(path)).map((path) => ({ path, name: originalNames[path] ?? attachmentName(path) }));
+	const imageName = (path: string) => originalAttachmentName(path, chat) ?? imageLabel(images.indexOf(path) + 1);
+	const files = attachments.filter((path) => !images.includes(path)).map((path) => ({ path, name: originalAttachmentName(path, chat) ?? attachmentName(path) }));
 	const cloudFiles = message.cloudAttachments ?? [];
 	const fileNames = [...files.map((file) => file.name), ...cloudFiles.map((file) => file.fileName)];
 	const typed = labelInlineImages(swarmGoal ? recordedGoal(body).text : body, images, imageLabel);

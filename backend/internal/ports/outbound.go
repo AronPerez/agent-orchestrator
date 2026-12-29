@@ -102,6 +102,20 @@ func ParkedFromContext(ctx context.Context) bool {
 	return parked
 }
 
+type reportClaimKey struct{}
+
+// WithReportClaim names the claim of the worker reports a Chat relay carries, so
+// that they are saved with the message and come back if it is cancelled.
+func WithReportClaim(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, reportClaimKey{}, token)
+}
+
+// ReportClaimFromContext returns the claim WithReportClaim put in ctx, or "".
+func ReportClaimFromContext(ctx context.Context) string {
+	token, _ := ctx.Value(reportClaimKey{}).(string)
+	return token
+}
+
 type heldMessagesKeptKey struct{}
 
 // WithHeldMessagesKept marks a Chat relay that must not send the person's
@@ -115,6 +129,22 @@ func WithHeldMessagesKept(ctx context.Context) context.Context {
 func HeldMessagesKeptFromContext(ctx context.Context) bool {
 	kept, _ := ctx.Value(heldMessagesKeptKey{}).(bool)
 	return kept
+}
+
+type unnamedSendKey struct{}
+
+// WithUnnamedSend marks a send that names no sender at all, such as the app's git
+// step buttons. A person clicked it, so it does not wait behind the person's
+// messages a failed turn left waiting. Nothing else may read this: in every
+// other way the message counts as automation.
+func WithUnnamedSend(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unnamedSendKey{}, true)
+}
+
+// UnnamedSendFromContext reports whether WithUnnamedSend marked ctx.
+func UnnamedSendFromContext(ctx context.Context) bool {
+	unnamed, _ := ctx.Value(unnamedSendKey{}).(bool)
+	return unnamed
 }
 
 // ErrMessagesHeld refuses a relay marked by WithHeldMessagesKept.
