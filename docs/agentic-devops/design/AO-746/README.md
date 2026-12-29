@@ -17,7 +17,7 @@ Follow one operator through the eight steps in order. Laptop figures come from t
 
 ## Step 1. Install a build and open the app (AO-714)
 
-**Do:** Run `scripts/install-build.sh` from a build checkout in a disposable macOS account or VM for QA. In a separate lab case use `scripts/install-build.sh --no-launch`. Also open the app over a running older build.
+**Do:** In a disposable macOS account or VM, seed a known prior host-backed install with a working LaunchAgent and verify that the app is configured to use the host daemon. Start both matched cases from that fixture. Run `scripts/install-build.sh` in one case and `scripts/install-build.sh --no-launch` in the other. Also open the app over a running older build. Exercise the clean app-only install separately. Without host-daemon configuration, the current installer skips host setup and `--no-launch` leaves the service stopped.
 
 **Today** — Laptop, AO-714, condensed lifecycle excerpt. IDs omitted.
 
@@ -44,7 +44,7 @@ daemon_ready
 
 App open: one new start expected. With `--no-launch`: one headless start expected, with no `app_start`. If an older service is still running when the app opens, expect the existing replacement sequence and one new start. Line order across files is illustrative.
 
-**Measured:** A, count new `daemon_start` records between install and ready, and check the launcher branch and ownership events. Laptop baseline: 2 for AO-714's install. Lab target: 1 per install in each branch and a ready service. Run the old-build case and inject a failed desktop start in the disposable account or VM to verify that rollback remains available.
+**Measured:** A, count new `daemon_start` records between install and ready, and check the launcher branch and ownership events. Laptop baseline: 2 for AO-714's install. Lab target for the matched host-backed cases: 1 start per install in each branch and a ready service. Run the old-build case and inject a failed desktop start in the disposable account or VM to verify that rollback remains available.
 
 **Switch:** Plain fix, reverted by one revert. The installer chooses a single starter and the desktop retains its browser token and quit ownership checks.
 
@@ -78,7 +78,7 @@ INFO daemon listening
 
 The in-flight case follows existing boot settlement. A queued or launching run that lost its trigger does not become a running review merely because a host can start. A failed probe is an error, not proof of a dead host. A later trigger can still restore the stopped review.
 
-**Measured:** B, count reviewer launch lines within 60 seconds of listen in an isolated startup log, and use C for run states and G for process identity. Laptop baseline: 7 idle launches in the cited start. Lab target: 0 for settled stopped reviewers, same-process adoption for the live host, and successful settlement for a recoverable running review. Verify explicit retry still restores a stopped review. AO-719 target is full history with the same adapter selection. The laptop's adapter ratio describes the observation, with no new ratio target.
+**Measured:** B, count launch lines by each fixture's exact `sessionID` within 60 seconds of listen in the isolated startup log, and use C for run states and G for process identity. Keep the settled stopped reviewer, live reviewer, recoverable reviewer and full-history worker counts distinct. Laptop baseline: 7 idle launches in the cited start. Lab target: 0 for settled stopped reviewers, same-process adoption for the live host, and successful settlement for a recoverable running review. Verify explicit retry still restores a stopped review. AO-719 target is full history with the same adapter selection. The laptop's adapter ratio describes the observation, with no new ratio target.
 
 **Switch:** Plain fix, reverted by one revert. Recovery keeps its existing live and active cases. The AO-719 comment has no behavioral switch.
 
@@ -310,8 +310,10 @@ Run these recipes on disposable fixtures. Set `AO_DATA_DIR` and `AO_RUN_FILE` to
 
 **A — Install lifecycle. B — Startup and lab log markers. C — SQLite samples. E — File and directory metadata.** The desktop Mac baseline lifecycle counts were bounded-tail totals. There was no `daemon listening` marker in the final baseline log tails, so those tails cannot measure a fresh startup window. For QA, bound the measurement to the new install or start window and pair start, ready, reviewer launches and delivered notices by time and process. Find the lab-only crash marker with `tail -c 262144 "$LAB_APP_STATE/daemon.log" | grep -F 'startup crash'` and repeat against `daemon.log.1`. The baseline did not include crash injection or the marker check.
 
+For step 2, enable debug logging and put the structured log capture from listen through the next 60 seconds in `LAB_STARTUP_LOG`. Include rotated records if necessary. Set `LAB_LAUNCH_FIXTURES` to a JSON object mapping the role labels `settled_reviewer`, `live_reviewer`, `recoverable_reviewer` and `full_history_worker` to their distinct lab session IDs. Use the structured capture once because the app log can mirror those records. Run the count only when the capture covers the full window within the bounded read. Keep fixture IDs and raw log lines private.
+
 ```python
-import collections, json, os, pathlib, sqlite3, time
+import collections, json, os, pathlib, shlex, sqlite3, time
 
 app_state = pathlib.Path(os.environ["LAB_APP_STATE"]).resolve()
 data = pathlib.Path(os.environ["AO_DATA_DIR"]).resolve()
@@ -340,7 +342,19 @@ for name, path in (("app", app_state / "daemon.log"),
                    ("structured", data / "daemon.log")):
     lines = tail(path, 262144)
     print(name, *(f"{key.decode()}={sum(key in line for line in lines)}" for key in
-        (b"daemon listening", b"Claude launch prepared", b"reviewer chat recovery deferred")))
+        (b"daemon listening", b"reviewer chat recovery deferred")))
+
+if startup_log := os.environ.get("LAB_STARTUP_LOG"):
+    fixtures = json.loads(os.environ["LAB_LAUNCH_FIXTURES"])
+    by_session = {session_id: role for role, session_id in fixtures.items()}
+    launches = collections.Counter()
+    for line in tail(pathlib.Path(startup_log), 262144):
+        if b"Claude launch prepared" not in line:
+            continue
+        fields = dict(field.split("=", 1) for field in shlex.split(line.decode()) if "=" in field)
+        if fields.get("msg") == "Claude launch prepared" and fields.get("sessionID") in by_session:
+            launches[by_session[fields["sessionID"]]] += 1
+    print("Claude launch prepared by fixture:", {role: launches[role] for role in fixtures})
 
 # C: bounded rowid samples and an indexed open-session read. No payload output.
 with sqlite3.connect((data / "ao.db").as_uri()+"?mode=ro",
