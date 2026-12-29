@@ -2043,7 +2043,7 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 			goals = []int{len(conv.Turns) - 1}
 		}
 		idx = conv.currentTurn(goals)
-		if goal, ok := conv.standIn(idx); ok {
+		if goal, ok := conv.standIn(sess.ID, idx); ok {
 			idx = goal
 		}
 	case len(conv.Turns) > 0 && !conv.HasMoreBefore:
