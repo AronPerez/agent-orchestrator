@@ -130,6 +130,36 @@ func TestAQuestionKeepsWorkingAfterARestart(t *testing.T) {
 	}
 }
 
+// A restart can leave a question open with no agent attached. A move must not close it unasked.
+func TestAMoveRefusesAnOpenQuestionThatLostItsAgent(t *testing.T) {
+	ctx := context.Background()
+	h := chatWithALastingAgent(t)
+	request := h.leaveOpen(t, askuser.Question{Question: "Why?"})
+	h.svc.StopAll(ctx)
+	if _, err := h.svc.Controller(testSession); !errors.Is(err, chatsvc.ErrNoController) {
+		t.Fatalf("Controller = %v, want ErrNoController", err)
+	}
+
+	if busy, err := h.svc.ChatMidTurn(ctx, testSession); err != nil || !busy {
+		t.Fatalf("mid-turn = %v, %v; want a question to count", busy, err)
+	}
+	var kept []domain.SessionTransferMessage
+	keep := func(messages []domain.SessionTransferMessage) error { kept = messages; return nil }
+	if err := h.svc.HoldChatForMove(ctx, testSession, false, keep); !errors.Is(err, chatsvc.ErrTurnRunning) || kept != nil {
+		t.Fatalf("hold = %v, kept %+v; want ErrTurnRunning", err, kept)
+	}
+	if got, _ := h.request(t, request); got != domain.ActivityStatusPending {
+		t.Fatalf("the refused move left the question %s", got)
+	}
+
+	if err := h.svc.HoldChatForMove(ctx, testSession, true, keep); err != nil || len(kept) != 1 {
+		t.Fatalf("stopping hold = %v, kept %+v; want the note about the question", err, kept)
+	}
+	if got, _ := h.request(t, request); got == domain.ActivityStatusPending {
+		t.Fatal("the move left the question open")
+	}
+}
+
 // The turn that asked can still run at the restart. Its end must read as waiting
 // for the user, and a later turn's end must not say so again.
 func TestAChatReadsWaitingWhenTheTurnThatAskedEndsAfterARestart(t *testing.T) {

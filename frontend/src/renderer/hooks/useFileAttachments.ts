@@ -541,7 +541,10 @@ export function useFileAttachments(options: FileAttachmentOptions = {}) {
 		// Append to the live list, read after any wait: a removal that happened
 		// while bytes were being staged must not resurrect an older snapshot.
 		const commit = (prepared: FileAttachment[]) => {
-			const next = [...attachmentsRef.current, ...prepared];
+			// A box closed meanwhile no longer hears of changes to the list, so it adds to the shared one.
+			const shared = initialKey ? sharedAttachmentEntries.get(initialKey) : undefined;
+			const live = shared?.attachments && !shared.listeners.has(listenerTokenRef.current) ? shared.attachments : attachmentsRef.current;
+			const next = [...live, ...prepared];
 			added = [...added, ...prepared];
 			attachmentsRef.current = next;
 			setAttachments(next);

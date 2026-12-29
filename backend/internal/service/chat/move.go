@@ -19,7 +19,15 @@ const movedQuestionNote = "Your last turn was stopped to move this session while
 func (s *Service) ChatMidTurn(ctx context.Context, id domain.SessionID) (bool, error) {
 	controller, err := s.Controller(id)
 	if errors.Is(err, ErrNoController) {
-		return false, nil
+		conversation, err := s.store.ConversationForSession(ctx, id)
+		if errors.Is(err, domain.ErrNoConversation) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		// A question outlives its agent and can still be answered.
+		return s.store.HasPendingConversationInteractions(ctx, conversation.ID)
 	}
 	if err != nil {
 		return false, err
@@ -34,7 +42,7 @@ func (s *Service) ChatMidTurn(ctx context.Context, id domain.SessionID) (bool, e
 
 func (c *Controller) midTurn(ctx context.Context) (bool, error) {
 	if c.State() == ports.ChatControllerStopped {
-		return false, nil
+		return c.store.HasPendingConversationInteractions(ctx, c.conversation.ID)
 	}
 	c.mu.Lock()
 	busy := c.pendingTurnID != "" || c.dispatchingTurnID != "" || c.compactionPending
@@ -77,6 +85,9 @@ func (s *Service) HoldChatForMove(ctx context.Context, id domain.SessionID, stop
 		first, err := closedQuestionNote(ctx, s.store, conversation.ID)
 		if err != nil {
 			return err
+		}
+		if len(first) > 0 && !stopTurn {
+			return ErrTurnRunning
 		}
 		return keepQueueForMove(ctx, s.store, conversation.ID, first, keep, s.now())
 	}

@@ -839,6 +839,20 @@ func (c *movedChat) HoldChatForMove(_ context.Context, _ domain.SessionID, stopT
 	return nil
 }
 
+func TestAMoveAsksAnExitedChatForAnOpenQuestion(t *testing.T) {
+	m, store, _, _ := newMoveManager(t)
+	rec := store.sessions["mer-1"]
+	rec.Mode = domain.SessionModeChat
+	rec.Activity.State = domain.ActivityExited
+	store.sessions[rec.ID] = rec
+	for _, open := range []bool{true, false} {
+		m.chat = &movedChat{recordingLauncher: &recordingLauncher{}, midTurn: open}
+		if busy, err := m.MidTurnForMove(ctx, rec.ID); err != nil || busy != open {
+			t.Fatalf("question open %v: mid-turn = %v, %v", open, busy, err)
+		}
+	}
+}
+
 func TestPrepareTransferKeepsAChatsQuestionAndQueue(t *testing.T) {
 	m, store, ws, _ := newMoveManager(t)
 	rec := store.sessions["mer-1"]

@@ -90,7 +90,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		const goals = useNewTaskGoalStore.getState();
 		if (launch?.goal && !goals.drafts[hostKey]) goals.setDraft(hostKey, launch.goal);
 		// Files staged for another project's workspace come back from their copies.
-		releaseLostStagedFiles(draftScope, launch?.projectId && launch.projectId !== projectId ? () => false : isTaskPreparationAlive);
+		releaseLostStagedFiles(draftScope, (preparation) => isTaskPreparationAlive(preparation, projectId));
 		reloadBox();
 		return true;
 	};
@@ -106,7 +106,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 	const settleHeld = async (delivery: ChatComposerDelivery, isCurrent: () => boolean): Promise<boolean> => {
 		const id = delivery.clientMessageId;
 		const launch = savedLaunch(id);
-		// The page is on its way back to the send's project, and drops the box's files as it gets there.
+		// The page is on its way back to the send's project.
 		if (launch && launch.projectId !== projectId) return true;
 		// Nobody can say what became of a Cloud send. Its text comes back, and Send repeats the same request. Cloud takes
 		// an id again only for the same request, and with files would send the old ones, so an edited text goes out as a new one.

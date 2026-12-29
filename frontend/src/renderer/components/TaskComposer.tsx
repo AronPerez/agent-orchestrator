@@ -158,6 +158,7 @@ const READINESS_RECONCILE_CODES = new Set(["AGENT_BINARY_NOT_FOUND", "AGENT_AUTH
 function cancelTaskPreparation(token: string, hostId?: string): void {
 	if (!token) return;
 	preparationAliveAt.delete(token);
+	preparationProjects.delete(token);
 	try {
 		void (hostId ? clientForHost(hostId) : apiClient).DELETE("/api/v1/task-preparations/{token}", {
 			params: { path: { token } },
@@ -229,10 +230,11 @@ const keptPreparations = new Map<string, KeptPreparation>();
 // When the host last restarted the expiry of each preparation this app asked for:
 // its request, then each use the page reports.
 const preparationAliveAt = new Map<string, number>();
+const preparationProjects = new Map<string, string>();
 
-/** Whether a preparation, and the files put in it, can still be used. A reload forgets them all. */
-export function isTaskPreparationAlive(token: string): boolean {
-	return Date.now() - (preparationAliveAt.get(token) ?? 0) < KEPT_PREPARATION_REUSE_MS;
+/** Whether a preparation, and the files put in it, can still be used for this project. A reload forgets them all. */
+export function isTaskPreparationAlive(token: string, projectId: string): boolean {
+	return preparationProjects.get(token) === projectId && Date.now() - (preparationAliveAt.get(token) ?? 0) < KEPT_PREPARATION_REUSE_MS;
 }
 
 function keptPreparationKey(projectId: string, hostId?: string): string {
@@ -267,6 +269,7 @@ function takeKeptPreparation(key: string, hostId?: string): KeptPreparation | un
 export function resetKeptTaskPreparationsForTests(): void {
 	keptPreparations.clear();
 	preparationAliveAt.clear();
+	preparationProjects.clear();
 }
 
 class TaskCreateError extends Error {
@@ -764,6 +767,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 		const hold = (token: string, aliveAt: number) => {
 			taskPreparationRef.current = token;
 			preparationAliveAt.set(token, aliveAt);
+			preparationProjects.set(token, id);
 			setPreparedSessionId(token);
 		};
 		const kept = takeKeptPreparation(key, hostId);

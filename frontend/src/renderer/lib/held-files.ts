@@ -49,6 +49,8 @@ const saving = new Set<string>();
 const heldAs = new WeakMap<Blob, [scope: string, id: string]>();
 // By file id, the prepared workspace it was staged in. A reload forgets it, and starts another workspace.
 const stagedIn = new Map<string, string>();
+// By scope, which prepared workspaces the box on screen can use.
+const usableIn = new Map<string, (preparation: string) => boolean>();
 
 keepUploadsWith(async (file, upload) => {
 	const key = heldAs.get(file);
@@ -124,11 +126,18 @@ export function noteStagedIn(preparation: string, files: readonly FileAttachment
 	for (const { id } of files) stagedIn.set(id, preparation);
 }
 
+/** Whether the box can use this prepared workspace. It may have moved to another project while a file was copied there. */
+export function canUseStagedIn(scope: ChatDraftScope, preparation: string): boolean {
+	return usableIn.get(chatDraftScopeKey(scope))?.(preparation) ?? true;
+}
+
 /**
- * Turns the draft's files whose prepared workspace is gone into held ones, before a box shows them: the box reads
- * them back from their copies. A picture written into the text loses its place there. A send still out is left as it went.
+ * Turns the draft's files whose prepared workspace is gone, or is another project's, into held ones, before a box shows
+ * them: the box reads them back from their copies. A picture written into the text loses its place there. A send still
+ * out is left as it went.
  */
 export function releaseLostStagedFiles(scope: ChatDraftScope, isAlive: (preparation: string) => boolean): void {
+	usableIn.set(chatDraftScopeKey(scope), isAlive);
 	const loaded = loadChatSessionDraft(scope);
 	if (!loaded.ok || loaded.draft.composer.delivery) return;
 	const { text, attachments } = loaded.draft.composer;

@@ -495,6 +495,112 @@ test("files put in the workspace go with the task after a return once the worksp
 	expect(fixture.pageErrors).toEqual([]);
 });
 
+for (const way of ["in the box", "after leaving New task"]) {
+	test(`files put in one project's workspace go with a task for another project picked ${way} @T0`, async ({ page, baseURL }) => {
+		const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
+		fixture.releasePermissions();
+		await fixture.task.fill("Match this ");
+		await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+		await page.waitForTimeout(500);
+		await attach(page, PICTURE, TEXT);
+		await expect.poll(() => workspaceFiles(fixture)).toEqual([2]);
+		await expect(removeButton(page, TEXT)).toBeVisible();
+		if (way === "after leaving New task") await leaveNewTask(page);
+		await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+		await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(2);
+		await page.waitForTimeout(500);
+		await expect(removeButton(page, TEXT)).toBeVisible();
+		await expect(fixture.sendButton).toBeEnabled();
+		await fixture.sendButton.click();
+		await expect.poll(() => fixture.requests.length).toBe(1);
+		expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this", taskPreparation: "goal-workspace-2", attachments: [inline(PICTURE), inline(TEXT)] });
+		expect(fixture.rawRequests[0]).not.toContain("goal-workspace-1");
+		expect(fixture.pageErrors).toEqual([]);
+	});
+}
+
+test("a file still being put in the workspace, and what was just typed, go along to another project @T0", async ({ page, baseURL }) => {
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
+	fixture.releasePermissions();
+	await fixture.task.fill("Match this ");
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+	await page.waitForTimeout(500);
+	await attach(page, PICTURE);
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([1]);
+	let finishUpload = () => {};
+	const upload = new Promise<void>((resolve) => { finishUpload = resolve; });
+	await page.route("**/api/v1/sessions/goal-workspace-1/attachments", async (route) => { await upload; await route.fallback(); });
+	const uploading = page.waitForRequest("**/api/v1/sessions/goal-workspace-1/attachments");
+	await attach(page, TEXT);
+	await uploading;
+	// The box saves typing after a moment; the project changes before that.
+	await fixture.task.pressSequentially("today");
+	await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(2);
+	finishUpload();
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([2, 0]);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await expect(fixture.sendButton).toBeEnabled();
+	await fixture.sendButton.click();
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this today", attachments: [inline(PICTURE), inline(TEXT)] });
+	expect(fixture.rawRequests[0]).not.toContain("goal-workspace-1");
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+test("a target that takes no files says so and keeps them, and they go with the next project's task @T0", async ({ page, baseURL }) => {
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, cloudWithoutFiles: true });
+	fixture.releasePermissions();
+	await fixture.task.fill("Match this ");
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+	await page.waitForTimeout(500);
+	await attach(page, PICTURE, TEXT);
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([2]);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await page.evaluate(() => { location.hash = "#/new?project=__cloud_standalone__"; });
+	await expect(page.getByText("File attachments are not supported for cloud tasks yet.")).toBeVisible();
+	await expect(removeButton(page, PICTURE)).toBeVisible();
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await fixture.task.press("Enter");
+	await expect(fixture.task).toHaveText("Match this");
+	expect(fixture.requests).toHaveLength(0);
+	await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+	await expect(page.getByText("File attachments are not supported for cloud tasks yet.")).toHaveCount(0);
+	await expect(fixture.sendButton).toBeEnabled();
+	await fixture.sendButton.click();
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this", attachments: [inline(PICTURE), inline(TEXT)] });
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+test("a file whose contents cannot be read back stays named after a switch, and Send says why it waits @T0", async ({ page, baseURL }) => {
+	await startCopying(page, "fails");
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
+	fixture.releasePermissions();
+	await fixture.task.fill("Add a size filter");
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+	await page.waitForTimeout(500);
+	await attach(page, TEXT);
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([1]);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(2);
+	const unavailable = page.getByText("The files are not durably available. Nothing was sent.");
+	await expect(unavailable).toBeVisible();
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await fixture.task.press("Enter");
+	await page.waitForTimeout(500);
+	await expect(fixture.task).toHaveText("Add a size filter");
+	await expect(unavailable).toBeVisible();
+	expect(fixture.requests).toHaveLength(0);
+	await removeButton(page, TEXT).click();
+	await fixture.sendButton.click();
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Add a size filter" });
+	expect(fixture.requests[0].attachments).toBeUndefined();
+	expect(fixture.pageErrors).toEqual([]);
+});
+
 test("a swarm goal's file put in the workspace goes to the orchestrator after a reload @T0", async ({ page, baseURL }) => {
 	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, swarm: true });
 	fixture.releasePermissions();
@@ -612,7 +718,7 @@ test("a start that got no answer is retried with the same goal, time limit and r
 
 for (const reloads of [false, true]) test(`a start that got no answer never locks the box, and comes back with its file${reloads ? " after a reload" : ""} @T0`, async ({ page }) => {
 	let found: "started" | "none" | "unreachable" = "unreachable";
-	const { requests, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found });
+	const { requests, workerId, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found });
 	await task.click();
 	await page.keyboard.type("Add a size filter");
 	await attach(page, TEXT);
@@ -646,6 +752,7 @@ for (const reloads of [false, true]) test(`a start that got no answer never lock
 	await sendButton.click();
 	await expect.poll(() => requests.length).toBe(2);
 	expect(requests[1]).toMatchObject({ brief: "Add a size filter\n\nFix the header", clientRequestId: requests[0].clientRequestId, attachments: [inline(TEXT), inline(PICTURE)] });
+	await expect(page).toHaveURL(new RegExp(`sessions/${workerId}`));
 });
 
 test("a start that got no answer but went through is named, and opens @T0", async ({ page }) => {
