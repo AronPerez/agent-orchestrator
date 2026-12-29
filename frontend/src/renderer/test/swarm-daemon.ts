@@ -26,6 +26,9 @@ export type SwarmDaemon = {
 	stagedName: string;
 	activities: Record<string, Array<Record<string, unknown>>>;
 	turns: Record<string, Array<Record<string, unknown>>>;
+	/** The reports workers have made, and which workers each read asked about. */
+	reports: Array<{ sessionId: string; deliveredTurnId: string; createdAt: string }>;
+	reportReads: string[][];
 	/** Every chat page says there is more history before it, as a very busy chat does. */
 	endless: boolean;
 	orchestratorId: string;
@@ -54,7 +57,7 @@ export type SwarmDaemon = {
 
 export function resetSwarmDaemon(daemon: SwarmDaemon) {
 	Object.assign(daemon, {
-		calls: [], chats: {}, records: {}, swarms: [], recordRoute: "ok", feed: undefined, onRecordRead: undefined, staged: 0, stagedName: "new", activities: {}, turns: {}, endless: false, orchestratorId: "orch-1", spawnFails: false, holdSpawn: false, stageFails: false, holdTask: false, unreadable: [], terminated: [],
+		calls: [], chats: {}, records: {}, swarms: [], recordRoute: "ok", feed: undefined, onRecordRead: undefined, staged: 0, stagedName: "new", activities: {}, turns: {}, reports: [], reportReads: [], endless: false, orchestratorId: "orch-1", spawnFails: false, holdSpawn: false, stageFails: false, holdTask: false, unreadable: [], terminated: [],
 		capabilities: [], send: "accept", onSend: undefined, answer: undefined, suggestions: undefined, holdSuggestions: false,
 		task: { status: "running", reason: "", sessionIds: ["orch-1"] }, taskRefusal: undefined,
 	} satisfies { [K in keyof Required<SwarmDaemon>]: SwarmDaemon[K] });
@@ -119,6 +122,12 @@ export function swarmClient(daemon: SwarmDaemon) {
 				if (refusal) return { error: { code: refusal.code, message: refusal.code }, response: { status: refusal.status } };
 				if (!sessionId.startsWith("orch-")) return { error: { code: "SESSION_NOT_FOUND", message: "session not found" }, response: { status: 404 } };
 				return { data: daemon.task, response: { status: 200 } };
+			}
+			if (path === "/api/v1/reports") {
+				const workers = [options.params?.query?.sessionId ?? []].flat();
+				daemon.reportReads.push(workers);
+				const reports = daemon.reports.filter((report) => workers.includes(report.sessionId)).map((report) => ({ ...report, deliveryState: "acknowledged" }));
+				return { data: { recordsDeliveredTurn: true, reports }, response: { status: 200 } };
 			}
 			const kind = path === "/api/v1/sessions/{sessionId}" ? "session" : "chat";
 			if (daemon.unreadable.includes(`${kind}:${sessionId}`)) throw new TypeError("Failed to fetch");
