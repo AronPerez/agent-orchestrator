@@ -86,6 +86,8 @@ func TestProviderEventPayloadRetention(t *testing.T) {
 		{name: "ended-after-cutoff", ended: recent, received: old},
 		{name: "late-event-after-end", ended: old, received: recent},
 		{name: "missing-end", received: old, state: "ended"},
+		{name: "shutdown-saved", ended: old, received: old, state: "restore-marker"},
+		{name: "unsettled-worktree", ended: old, received: old, state: "unsettled-worktree"},
 		{name: "auth-repair-old", ended: old, received: old, state: "auth"},
 		{name: "auth-repair-recent", ended: recent, received: old, state: "auth"},
 		{name: "queued-work", ended: old, received: old, state: "queued"},
@@ -146,6 +148,14 @@ func TestProviderEventPayloadRetention(t *testing.T) {
 		case "branch":
 			_, err := raw.ExecContext(ctx, "UPDATE conversation_branches SET session_id = NULL WHERE id = ?", conversation.ActiveBranchID)
 			mustNoError(t, err)
+		case "restore-marker", "unsettled-worktree":
+			state := "removed"
+			if tt.state == "unsettled-worktree" {
+				state = "unavailable"
+			}
+			mustNoError(t, s.UpsertSessionWorktree(ctx, domain.SessionWorktreeRecord{
+				SessionID: session.ID, RepoName: domain.RootWorkspaceRepoName, State: state,
+			}))
 		case "hibernated":
 			_, err := raw.ExecContext(ctx, "UPDATE sessions SET hibernated_at = ? WHERE id = ?", old, session.ID)
 			mustNoError(t, err)

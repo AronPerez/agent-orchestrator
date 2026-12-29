@@ -3470,6 +3470,10 @@ WHERE id IN (
           SELECT 1 FROM session_interface_transitions transition
           WHERE transition.session_id = owner.id AND transition.phase NOT IN ('completed', 'failed', 'cancelled')
       )
+      -- A terminated session with retained worktree rows may be waiting for RestoreAll.
+      AND NOT EXISTS (
+          SELECT 1 FROM session_worktrees saved WHERE saved.session_id = owner.id
+      )
       AND NOT EXISTS (
           SELECT 1 FROM session_version_moves move WHERE move.session_id = owner.id
       )
