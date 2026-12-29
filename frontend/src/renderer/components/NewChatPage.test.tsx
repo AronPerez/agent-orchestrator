@@ -2335,6 +2335,28 @@ describe("NewChatPage after a send whose answer was lost", () => {
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	});
 
+	it("waits for a file that is still loading before it touches the box", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			h.outcome = { kind: "none" };
+			h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+			renderPage();
+			writeChatComposerText(draftScope, "Add a size filter");
+			const composer = installTerminalComposer();
+			let loading = true;
+			h.workspace!.composerRef!.current!.hasPendingAttachments = () => loading;
+			await act(async () => { await composer.submit(); });
+			await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+			expect(saved().composer).toMatchObject({ text: "", delivery: { state: "dispatching" } });
+			loading = false;
+			await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+			expect(saved().composer.text).toBe("Add a size filter");
+			expect(saved().composer.delivery).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("sets the text aside while the service cannot be asked, then puts it above what was typed since", async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		try {

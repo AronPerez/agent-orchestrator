@@ -112,7 +112,9 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		// Nobody can say what became of a Cloud send. Its text comes back, and Send repeats the same request. Cloud takes
 		// an id again only for the same request, and with files would send the old ones, so an edited text goes out as a new one.
 		const outcome: LaunchOutcome = launch?.cloud ? { kind: "none" } : await askLaunchOutcome(hostId, id);
-		if (!isCurrent() || composerRef.current?.hasUnsavedText?.()) return true;
+		const box = composerRef.current;
+		// A file still loading would be saved over the files put back here.
+		if (!isCurrent() || box?.hasUnsavedText?.() || box?.hasPendingAttachments?.()) return true;
 		const loaded = loadChatSessionDraft(draftScope);
 		if (!loaded.ok || isSending() || getChatComposerMutation(draftScope).pending || loaded.draft.composer.delivery?.clientMessageId !== id) return true;
 		const { goal, timeboxSeconds } = launch?.replay ?? {};
