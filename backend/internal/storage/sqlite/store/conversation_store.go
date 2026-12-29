@@ -3991,11 +3991,28 @@ func failUndispatchedReviewPasses(ctx context.Context, q *gen.Queries, turnIDs [
 // CancelAllQueuedTurns closes the whole durable queue after an interface
 // handoff has synchronously fenced intake and promotion. Unlike an ordinary Stop
 // action, there is no post-request message to preserve with a timestamp cutoff.
-// The worker reports the queued messages carried go back to pending with it.
+// The worker reports the queued messages carried go back to pending with it, and
+// their notes are owed again.
 func (s *Store) CancelAllQueuedTurns(
 	ctx context.Context,
 	conversationID string,
 	now time.Time,
+) (int, error) {
+	return s.cancelAllQueuedTurns(ctx, conversationID, now, false)
+}
+
+// CancelMovedQueuedTurns closes the queue of a chat that a move takes elsewhere.
+// The text goes along with its notes in it, so those stay given.
+func (s *Store) CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error {
+	_, err := s.cancelAllQueuedTurns(ctx, conversationID, now, true)
+	return err
+}
+
+func (s *Store) cancelAllQueuedTurns(
+	ctx context.Context,
+	conversationID string,
+	now time.Time,
+	keepNotesGiven bool,
 ) (int, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -4016,6 +4033,12 @@ func (s *Store) CancelAllQueuedTurns(
 		for _, turn := range waiting {
 			if err := q.RequeueReportsOfUndeliveredTurn(ctx, turn.ID); err != nil {
 				return errors.Errorf("requeue reports of turn %s: %w", turn.ID, err)
+			}
+			if keepNotesGiven {
+				continue
+			}
+			if err := s.returnNotes(ctx, q, turn.ID); err != nil {
+				return err
 			}
 		}
 		return s.moveReadyReports(ctx, q, now)
@@ -4818,6 +4841,7 @@ func (s *Store) projectProviderEvent(
 	defer func() { _ = tx.Rollback() }()
 	q := s.txQueries(tx)
 	defer s.moves.end(q, false)
+	defer s.endNotesDropping(q, false)
 	projected, err := projectProviderEventTx(
 		ctx, q, utcTimes{tx}, conversationID, session, reviewID, generation,
 		providerEventID, method, payloadJSON, now, project,
@@ -4829,6 +4853,7 @@ func (s *Store) projectProviderEvent(
 		return false, errors.Errorf("commit provider event %s: %w", method, err)
 	}
 	s.moves.end(q, true)
+	s.endNotesDropping(q, true)
 	return projected, nil
 }
 
