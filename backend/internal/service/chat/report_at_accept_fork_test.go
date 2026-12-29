@@ -233,38 +233,49 @@ func TestAMessageCancelledAfterARestartGivesItsReportBack(t *testing.T) {
 	}
 }
 
-// cancelledOnceCounted has the message cancelled in the middle of a retry, right
-// after its report was counted as delivered.
-type cancelledOnceCounted struct {
+// cancelledInTheRetry has the message cancelled in the middle of a retry, right
+// before or after its report is counted as delivered.
+type cancelledInTheRetry struct {
 	*store.Store
-	cancel func()
+	before, after func()
 }
 
-func (s *cancelledOnceCounted) AcknowledgeCarriedReports(ctx context.Context, lane domain.ReportLane, at time.Time) ([]domain.CarriedReports, error) {
-	carried, err := s.Store.AcknowledgeCarriedReports(ctx, lane, at)
-	if cancel := s.cancel; cancel != nil && len(carried) > 0 {
-		s.cancel = nil
-		cancel()
+func (s *cancelledInTheRetry) AcknowledgeCarriedReports(ctx context.Context, lane domain.ReportLane, turnID string, at time.Time) (int, error) {
+	if before := s.before; before != nil {
+		s.before = nil
+		before()
 	}
-	return carried, err
+	counted, err := s.Store.AcknowledgeCarriedReports(ctx, lane, turnID, at)
+	if after := s.after; after != nil && counted > 0 {
+		s.after = nil
+		after()
+	}
+	return counted, err
 }
 
 // The retry after a restart may be on its way when the saved message is
 // cancelled. The report then comes in a message of its own.
 func TestAMessageCancelledDuringTheRetryGivesItsReportOnce(t *testing.T) {
 	for carrier, send := range carriers {
-		t.Run(carrier, func(t *testing.T) {
-			q, wakes := savedBeforeARestart(t, send)
-			saved := q.nextQueued()
-			st := &cancelledOnceCounted{Store: q.st, cancel: func() { q.delete(saved) }}
-			retry := newReportWakes(t, st, q.svc)
-			retry.now = wakes.now.Add(time.Minute)
-			retry.retry()
-			if st.cancel != nil {
-				t.Fatal("the report was not counted")
-			}
-			q.arrivesOnce("tests pass", wakes)
-		})
+		for moment, before := range map[string]bool{"before its report is counted": true, "after": false} {
+			t.Run(carrier+", "+moment, func(t *testing.T) {
+				q, wakes := savedBeforeARestart(t, send)
+				saved := q.nextQueued()
+				st := &cancelledInTheRetry{Store: q.st}
+				if cancel := func() { q.delete(saved) }; before {
+					st.before = cancel
+				} else {
+					st.after = cancel
+				}
+				retry := newReportWakes(t, st, q.svc)
+				retry.now = wakes.now.Add(time.Minute)
+				retry.retry()
+				if st.before != nil || st.after != nil {
+					t.Fatal("the message was not cancelled")
+				}
+				q.arrivesOnce("tests pass", wakes)
+			})
+		}
 	}
 }
 

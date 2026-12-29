@@ -101,6 +101,66 @@ func TestATimerSavedWithAReportBeforeARestartComesOnce(t *testing.T) {
 	}
 }
 
+// secondStop is a service that stops again while it recovers: it saves this many
+// more things.
+type secondStop struct {
+	*store.Store
+	timer *buildTimer
+	saves int
+}
+
+func (s *secondStop) save() error {
+	if s.saves == 0 {
+		return errors.New("the service quit")
+	}
+	s.saves--
+	return nil
+}
+
+func (s *secondStop) AcknowledgeCarriedReports(ctx context.Context, lane domain.ReportLane, turnID string, at time.Time) (int, error) {
+	if err := s.save(); err != nil {
+		return 0, err
+	}
+	return s.Store.AcknowledgeCarriedReports(ctx, lane, turnID, at)
+}
+
+func (s *secondStop) DueEvents(ctx context.Context, project domain.ProjectID, at time.Time) ([]reportsvc.DueEvent, error) {
+	events, err := s.timer.DueEvents(ctx, project, at)
+	for i, event := range events {
+		events[i].Commit = func(ctx context.Context, turnID string) error {
+			if err := s.save(); err != nil {
+				return err
+			}
+			return event.Commit(ctx, turnID)
+		}
+	}
+	return events, err
+}
+
+// The service can stop again in the middle of the recovery. Wherever that is, the
+// start after it tells neither the report nor the timer twice.
+func TestASecondStopDuringTheRecoveryTellsNothingTwice(t *testing.T) {
+	for name, saves := range map[string]int{"before anything is saved": 0, "after the first save": 1} {
+		t.Run(name, func(t *testing.T) {
+			timer := &buildTimer{quits: true}
+			q, _ := savedBeforeARestart(t, carriers["as its own wake"], timer)
+			timer.quits = false
+			stop := &secondStop{Store: q.st, timer: timer, saves: saves}
+			second := newReportWakes(t, stop, q.svc)
+			second.reports.SetEventSource(stop)
+			_, err := second.reports.RunDue(context.Background())
+			t.Logf("the recovery ended with: %v", err)
+
+			third := newReportWakes(t, q.st, q.svc)
+			third.reports.SetEventSource(timer)
+			q.svc.SetReportCoordinator(third.reports)
+			q.afterEachTurn(third)
+			q.got(1, "tests pass")
+			q.got(1, timerText)
+		})
+	}
+}
+
 // recordedWakes keeps the turn of each wake that is recorded as delivered with
 // one report and this many timers.
 type recordedWakes struct {
@@ -403,8 +463,8 @@ type lookedForCarried struct {
 	looked func()
 }
 
-func (s *lookedForCarried) AcknowledgeCarriedReports(ctx context.Context, lane domain.ReportLane, at time.Time) ([]domain.CarriedReports, error) {
-	carried, err := s.Store.AcknowledgeCarriedReports(ctx, lane, at)
+func (s *lookedForCarried) CarriedReports(ctx context.Context, lane domain.ReportLane) ([]domain.CarriedReports, error) {
+	carried, err := s.Store.CarriedReports(ctx, lane)
 	s.looked()
 	return carried, err
 }

@@ -150,9 +150,12 @@ func TestAReportCountsAsDeliveredByItsMessage(t *testing.T) {
 				step(c)
 			}
 
-			carried, err := s.AcknowledgeCarriedReports(ctx, lane, testNow)
+			carried, err := s.CarriedReports(ctx, lane)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if n, err := s.AcknowledgeCarriedReports(ctx, lane, "turn-a", testNow); err != nil || n != len(carried) {
+				t.Fatalf("counted %d reports of %+v, %v", n, carried, err)
 			}
 			if !tc.counts {
 				if len(carried) != 0 {

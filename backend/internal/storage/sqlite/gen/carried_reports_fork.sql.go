@@ -19,7 +19,7 @@ SET delivery_state = 'acknowledged', acknowledged_at = ?1,
     claim_token = delivered_turn_id, claimed_at = ?1
 WHERE project_id = ?2 AND target_session_id = ?3
   AND delivery_state = 'pending' AND delivered_turn_id = ?4
-RETURNING id, session_id, project_id, state, note, message, created_at, delivery_state, available_at, settlement_deadline, repeat_count, claim_token, claimed_at, delivery_attempts, acknowledged_at, last_error, delivery_batch_id, verification_state, verification_evidence, verification_started_at, verification_completed_at, verification_workspace_revision, verification_interaction_at, unacknowledged_attempts, target_session_id, delivered_turn_id, filter_decision, filter_reason, follow_up_id, wake_key, waiting_on_session_id, moves_to_session_id, maybe_sent, moved_at
+RETURNING id
 `
 
 type AcknowledgeReportsCarriedByTurnParams struct {
@@ -29,7 +29,7 @@ type AcknowledgeReportsCarriedByTurnParams struct {
 	TurnID          string
 }
 
-func (q *Queries) AcknowledgeReportsCarriedByTurn(ctx context.Context, arg AcknowledgeReportsCarriedByTurnParams) ([]Report, error) {
+func (q *Queries) AcknowledgeReportsCarriedByTurn(ctx context.Context, arg AcknowledgeReportsCarriedByTurnParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, acknowledgeReportsCarriedByTurn,
 		arg.AcknowledgedAt,
 		arg.ProjectID,
@@ -40,48 +40,13 @@ func (q *Queries) AcknowledgeReportsCarriedByTurn(ctx context.Context, arg Ackno
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Report{}
+	items := []string{}
 	for rows.Next() {
-		var i Report
-		if err := rows.Scan(
-			&i.ID,
-			&i.SessionID,
-			&i.ProjectID,
-			&i.State,
-			&i.Note,
-			&i.Message,
-			&i.CreatedAt,
-			&i.DeliveryState,
-			&i.AvailableAt,
-			&i.SettlementDeadline,
-			&i.RepeatCount,
-			&i.ClaimToken,
-			&i.ClaimedAt,
-			&i.DeliveryAttempts,
-			&i.AcknowledgedAt,
-			&i.LastError,
-			&i.DeliveryBatchID,
-			&i.VerificationState,
-			&i.VerificationEvidence,
-			&i.VerificationStartedAt,
-			&i.VerificationCompletedAt,
-			&i.VerificationWorkspaceRevision,
-			&i.VerificationInteractionAt,
-			&i.UnacknowledgedAttempts,
-			&i.TargetSessionID,
-			&i.DeliveredTurnID,
-			&i.FilterDecision,
-			&i.FilterReason,
-			&i.FollowUpID,
-			&i.WakeKey,
-			&i.WaitingOnSessionID,
-			&i.MovesToSessionID,
-			&i.MaybeSent,
-			&i.MovedAt,
-		); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -203,6 +168,76 @@ func (q *Queries) ListMessagesCarryingPendingReports(ctx context.Context, arg Li
 			&i.HandledBySessionID,
 			&i.ClientMessageID,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingReportsCarriedByTurn = `-- name: ListPendingReportsCarriedByTurn :many
+SELECT id, session_id, project_id, state, note, message, created_at, delivery_state, available_at, settlement_deadline, repeat_count, claim_token, claimed_at, delivery_attempts, acknowledged_at, last_error, delivery_batch_id, verification_state, verification_evidence, verification_started_at, verification_completed_at, verification_workspace_revision, verification_interaction_at, unacknowledged_attempts, target_session_id, delivered_turn_id, filter_decision, filter_reason, follow_up_id, wake_key, waiting_on_session_id, moves_to_session_id, maybe_sent, moved_at FROM reports
+WHERE project_id = ?1 AND target_session_id = ?2
+  AND delivery_state = 'pending' AND delivered_turn_id = ?3
+`
+
+type ListPendingReportsCarriedByTurnParams struct {
+	ProjectID       string
+	TargetSessionID string
+	TurnID          string
+}
+
+func (q *Queries) ListPendingReportsCarriedByTurn(ctx context.Context, arg ListPendingReportsCarriedByTurnParams) ([]Report, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingReportsCarriedByTurn, arg.ProjectID, arg.TargetSessionID, arg.TurnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Report{}
+	for rows.Next() {
+		var i Report
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.ProjectID,
+			&i.State,
+			&i.Note,
+			&i.Message,
+			&i.CreatedAt,
+			&i.DeliveryState,
+			&i.AvailableAt,
+			&i.SettlementDeadline,
+			&i.RepeatCount,
+			&i.ClaimToken,
+			&i.ClaimedAt,
+			&i.DeliveryAttempts,
+			&i.AcknowledgedAt,
+			&i.LastError,
+			&i.DeliveryBatchID,
+			&i.VerificationState,
+			&i.VerificationEvidence,
+			&i.VerificationStartedAt,
+			&i.VerificationCompletedAt,
+			&i.VerificationWorkspaceRevision,
+			&i.VerificationInteractionAt,
+			&i.UnacknowledgedAttempts,
+			&i.TargetSessionID,
+			&i.DeliveredTurnID,
+			&i.FilterDecision,
+			&i.FilterReason,
+			&i.FollowUpID,
+			&i.WakeKey,
+			&i.WaitingOnSessionID,
+			&i.MovesToSessionID,
+			&i.MaybeSent,
+			&i.MovedAt,
 		); err != nil {
 			return nil, err
 		}

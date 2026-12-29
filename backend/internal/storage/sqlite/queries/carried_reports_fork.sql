@@ -21,13 +21,18 @@ WHERE t.id IN (
            AND t.provider_turn_id = '' AND t.started_at IS NULL))
 ORDER BY m.created_at, m.sequence;
 
+-- name: ListPendingReportsCarriedByTurn :many
+SELECT * FROM reports
+WHERE project_id = sqlc.arg(project_id) AND target_session_id = sqlc.arg(target_session_id)
+  AND delivery_state = 'pending' AND delivered_turn_id = sqlc.arg(turn_id);
+
 -- name: AcknowledgeReportsCarriedByTurn :many
 UPDATE reports
 SET delivery_state = 'acknowledged', acknowledged_at = sqlc.arg(acknowledged_at),
     claim_token = delivered_turn_id, claimed_at = sqlc.arg(acknowledged_at)
 WHERE project_id = sqlc.arg(project_id) AND target_session_id = sqlc.arg(target_session_id)
   AND delivery_state = 'pending' AND delivered_turn_id = sqlc.arg(turn_id)
-RETURNING *;
+RETURNING id;
 
 -- The follow-ups marked as told in a turn, without the watches that a report
 -- fired. One that is still due was not marked completely, and is listed as due.

@@ -8,7 +8,8 @@ import (
 )
 
 type carriedReportStore interface {
-	AcknowledgeCarriedReports(ctx context.Context, lane domain.ReportLane, at time.Time) ([]domain.CarriedReports, error)
+	CarriedReports(ctx context.Context, lane domain.ReportLane) ([]domain.CarriedReports, error)
+	AcknowledgeCarriedReports(ctx context.Context, lane domain.ReportLane, turnID string, at time.Time) (int, error)
 }
 
 type toldEventSource interface {
@@ -39,25 +40,41 @@ func (c *Coordinator) settleCarried(ctx context.Context, lane domain.ReportLane,
 	if !ok {
 		return false, false, nil
 	}
-	messages, err := store.AcknowledgeCarriedReports(ctx, lane, c.now().UTC())
-	if err != nil || len(messages) == 0 {
+	messages, err := store.CarriedReports(ctx, lane)
+	if err != nil {
 		return false, false, err
 	}
-	delete(c.earlyHold, lane)
 	for _, message := range messages {
 		c.describeSessions(ctx, message.Reports)
-		if c.settleWake(ctx, lane, message, trigger, idempotencyKey) {
-			told = true
+		saved := c.savedWake(ctx, lane, message, trigger, idempotencyKey)
+		// In the order of a delivery: timers that are marked are known to be of this
+		// message when the service quits before its reports are saved, not the reverse.
+		commitDueEvents(ctx, saved.events, message.TurnID)
+		n, err := store.AcknowledgeCarriedReports(ctx, lane, message.TurnID, c.now().UTC())
+		if err != nil {
+			return carried, told, err
 		}
+		if n == 0 {
+			continue // Taken back meanwhile, so the reports still have to be sent.
+		}
+		delete(c.earlyHold, lane)
+		c.recordSavedWake(ctx, lane, message, saved, trigger)
+		carried, told = true, told || saved.told
 	}
-	return true, told, nil
+	return carried, told, nil
 }
 
-// settleWake does for a wake that is in the chat already what follows its
-// delivery: the timers it told are not told again, and it is recorded. The key it
-// was saved with says what was in it, so a message that a person typed, or a wake
-// that is not known by its key, is left as it is. It reports whether trigger was in it.
-func (c *Coordinator) settleWake(ctx context.Context, lane domain.ReportLane, message domain.CarriedReports, trigger WakeTrigger, idempotencyKey string) bool {
+// savedWake is what a message in the chat is known to be by its key.
+type savedWake struct {
+	batch  PreparedBatch
+	events []DueEvent
+	known  bool // A wake of Orchestrator's. One a person typed is not.
+	told   bool // It has the trigger in it that is delivered now.
+}
+
+// savedWake finds what the message was saved with: its key says which timers and
+// which trigger were in it.
+func (c *Coordinator) savedWake(ctx context.Context, lane domain.ReportLane, message domain.CarriedReports, trigger WakeTrigger, idempotencyKey string) savedWake {
 	batch := PreparedBatch{
 		ProjectID: lane.ProjectID, Target: lane.Target, ID: message.Reports[0].DeliveryBatchID,
 		Reports: message.Reports, FollowUps: c.firedFollowUps(ctx, message.Reports),
@@ -68,21 +85,26 @@ func (c *Coordinator) settleWake(ctx context.Context, lane domain.ReportLane, me
 		_, keys := withDueEvents(events, "")
 		keys = append(keys, batch.IdempotencyKey())
 		inMessage := trigger.Text != "" && deliveryKey(append(keys, idempotencyKey)...) == message.ClientMessageID
-		if !inMessage && deliveryKey(keys...) != message.ClientMessageID {
-			continue
+		if inMessage || deliveryKey(keys...) == message.ClientMessageID {
+			return savedWake{batch: batch, events: events, known: true, told: inMessage}
 		}
-		commitDueEvents(ctx, events, message.TurnID)
-		if !inMessage {
-			target, found, err := c.store.GetSession(ctx, message.SessionID)
-			kind, wakes := wakeKind(lane, batch, target)
-			if err != nil || !found || !wakes {
-				return false
-			}
-			trigger = WakeTrigger{Kind: kind}
-		}
-		wake, composed := c.composeWake(ctx, WakeInput{ProjectID: lane.ProjectID, Trigger: trigger, Batch: batch, Events: events, DeliveryID: message.ClientMessageID})
-		c.wakeDelivered(ctx, wake, composed, message.SessionID, message.TurnID)
-		return inMessage
 	}
-	return false
+	return savedWake{}
+}
+
+// recordSavedWake records a wake that is in the chat already as delivered.
+func (c *Coordinator) recordSavedWake(ctx context.Context, lane domain.ReportLane, message domain.CarriedReports, saved savedWake, trigger WakeTrigger) {
+	if !saved.known {
+		return
+	}
+	if !saved.told {
+		target, found, err := c.store.GetSession(ctx, message.SessionID)
+		kind, wakes := wakeKind(lane, saved.batch, target)
+		if err != nil || !found || !wakes {
+			return
+		}
+		trigger = WakeTrigger{Kind: kind}
+	}
+	wake, composed := c.composeWake(ctx, WakeInput{ProjectID: lane.ProjectID, Trigger: trigger, Batch: saved.batch, Events: saved.events, DeliveryID: message.ClientMessageID})
+	c.wakeDelivered(ctx, wake, composed, message.SessionID, message.TurnID)
 }
