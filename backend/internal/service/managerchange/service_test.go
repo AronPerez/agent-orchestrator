@@ -227,3 +227,25 @@ func TestEveryRefusalHasItsOwnCodeAndASentence(t *testing.T) {
 		codes[api.Code] = reason
 	}
 }
+
+func TestMovedQuestionsAreAnnouncedOnceSaved(t *testing.T) {
+	for name, tc := range map[string]struct {
+		moved int
+		err   error
+		want  int
+	}{
+		"some moved": {moved: 2, want: 1},
+		"none moved": {},
+		"refused":    {moved: 2, err: errors.New("no")},
+	} {
+		f := newFixture(domain.SessionModeChat)
+		f.store.changed, f.store.err = domain.ManagerChanged{MovedQuestions: tc.moved}, tc.err
+		f.svc.d.LedgerOrigin = "h_a"
+		told := 0
+		f.svc.OnQuestionsMoved(func() { told++ })
+		_, _ = f.svc.Change(context.Background(), "w", "m")
+		if told != tc.want || len(f.store.asked) != 1 || f.store.asked[0].LedgerOrigin != "h_a" {
+			t.Errorf("%s: told %d times, want %d; asked %+v", name, told, tc.want, f.store.asked)
+		}
+	}
+}

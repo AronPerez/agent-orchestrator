@@ -525,6 +525,8 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		log.Warn("could not establish host identity; /api/v1/identity will report unimplemented", "error", identityErr)
 	}
 
+	moveWaitingDecisions(ctx, store, hostIdentity.HostID, log)
+
 	webhooks := webhook.NewDispatcher(cfg.DataDir, hostIdentity.HostID, log)
 	webhooks.SetOwners(func(ctx context.Context, id string) (string, string) {
 		rec, ok, err := store.GetSession(ctx, domain.SessionID(id))
@@ -1181,7 +1183,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			return err == nil && len(orchestrators) > 0
 		}})
 	managerChanges := newManagerChanges(managerChangeDeps{
-		store: store, sessions: sessMgr, reports: reportCoordinator, arrived: orchestratorEvents.ReportCreated, log: log,
+		store: store, sessions: sessMgr, reports: reportCoordinator, arrived: orchestratorEvents.ReportCreated, hostID: hostIdentity.HostID, log: log,
 	})
 	followUpSvc := orchestratorevent.NewFollowUps(store, settingsSvc.OrchestratorMode, func(ctx context.Context, id domain.SessionID, message string) error {
 		return sessionSvc.Send(ctx, id, message, nil)
@@ -1708,14 +1710,16 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// remote listener. A pushed answer for a call this machine owns wakes the
 	// deliverer exactly as a local answer does.
 	var syncRuntime atomic.Pointer[decisionSyncRuntime]
+	decisionAppended := decisionAppendHook(wakeDecisionDeliverer, decisionNotifications.Wake, decisionCards.Wake, func() {
+		if rt := syncRuntime.Load(); rt != nil {
+			rt.changed()
+		}
+	})
+	managerChanges.OnQuestionsMoved(func() { decisionAppended(domain.DecisionEntry{}) })
 	decisionSvc := decisionsvc.New(decisionsvc.Deps{
 		Store: store, HostID: hostIdentity.HostID,
 		MutationGate: decisionMutationGate,
-		OnAppended: decisionAppendHook(wakeDecisionDeliverer, decisionNotifications.Wake, decisionCards.Wake, func() {
-			if rt := syncRuntime.Load(); rt != nil {
-				rt.changed()
-			}
-		}),
+		OnAppended:   decisionAppended,
 	})
 	decisionSync := startDecisionSync(ctx, cfg.DataDir, store, decisionSvc, hostIdentity.HostID, bs, log, wakeDecisionDeliverer, decisionNotifications.Wake, decisionCards.Wake)
 	syncRuntime.Store(decisionSync)

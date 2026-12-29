@@ -32,3 +32,11 @@ func (s *Store) DropRecommendWhyForTest(ctx context.Context, callID string) erro
 	_, err := s.writeDB.ExecContext(ctx, `UPDATE decision_calls SET body = json_remove(body, '$.raised.recommendWhy') WHERE call_id = ?`, callID)
 	return err
 }
+
+// ExecForTest changes the database past the store's own rules.
+func (s *Store) ExecForTest(ctx context.Context, query string, args ...any) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.ExecContext(ctx, query, args...)
+	return err
+}

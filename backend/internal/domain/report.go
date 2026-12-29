@@ -309,6 +309,11 @@ type SessionWaitingOn struct {
 	Since     time.Time `json:"since"`
 }
 
+// SessionReportsTo is who gets the next report a session files, as delivery would decide now.
+type SessionReportsTo struct {
+	SessionID SessionID `json:"sessionId,omitempty" description:"Gets the next report this session files. Absent when nobody does and the report waits. A snapshot: delivery still tries, and may move on to the project's orchestrator. A worker that nobody started and that has no managerSessionId names the orchestrator here as well, though Orchestrator V2 is not woken by its reports; clients that show no manager for it must look at parentSessionId and managerSessionId."`
+}
+
 // Validate checks the persisted verification fields. OutputTail is ephemeral
 // response data and is intentionally not part of the durable invariant.
 func (v ReportVerification) Validate() error {

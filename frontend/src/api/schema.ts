@@ -11582,6 +11582,7 @@ export interface components {
             readAt?: null | string;
             /** Format: date-time */
             replyAt?: null | string;
+            reportsTo?: components["schemas"]["SessionReportsTo"];
             /** @enum {string} */
             requestedOutput?: "artifact" | "onboarding";
             reviewerConfig?: components["schemas"]["AgentConfig"];
@@ -15216,6 +15217,7 @@ export interface components {
             /** @enum {string} */
             provisionState?: "provisioning" | "ready" | "failed";
             provisionSteps?: components["schemas"]["SessionProvisionStep"][];
+            reportsTo?: components["schemas"]["SessionReportsTo"];
             /** @enum {string} */
             requestedOutput?: "artifact" | "onboarding";
             reviewerConfig?: components["schemas"]["AgentConfig"];
@@ -15660,6 +15662,10 @@ export interface components {
             startedAt?: null | string;
             /** @enum {string} */
             status: "pending" | "running" | "done";
+        };
+        SessionReportsTo: {
+            /** @description Gets the next report this session files. Absent when nobody does and the report waits. A snapshot: delivery still tries, and may move on to the project's orchestrator. A worker that nobody started and that has no managerSessionId names the orchestrator here as well, though Orchestrator V2 is not woken by its reports; clients that show no manager for it must look at parentSessionId and managerSessionId. */
+            sessionId?: string;
         };
         SessionResponse: {
             session: components["schemas"]["ControllersSessionView"];
