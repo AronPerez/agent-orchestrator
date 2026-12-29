@@ -341,17 +341,20 @@ describe("waiting chat questions", () => {
 		const before = { id: "turn-0", startedAt: "2026-12-24T20:00:00Z" };
 		const goal = { id: "turn-1", startedAt: "2026-12-24T20:00:10Z" };
 		const next = { id: "turn-3", startedAt: "2026-12-24T20:05:00Z" };
-		const claimed = (createdAt: string, turnId: string, ...started: unknown[]) =>
+		const claimedOn = (hasMoreBefore: boolean, createdAt: string, turnId: string, ...started: unknown[]) =>
 			pendingSwarmQuestions(
 				swarm({ turnId }),
-				new Map([["orch", { activities: [activity("a", undefined as never, { createdAt })], turns: started } as never]]),
+				new Map([["orch", { activities: [activity("a", undefined as never, { createdAt })], turns: started, hasMoreBefore } as never]]),
 			).length;
+		const claimed = (createdAt: string, turnId: string, ...started: unknown[]) => claimedOn(false, createdAt, turnId, ...started);
 		// The goal's question, and the next goal starts within the second.
 		expect(claimed(next.startedAt, "turn-1", goal, next)).toBe(0);
 		expect(claimed(next.startedAt, "turn-3", goal, next)).toBe(0);
 		// Whichever of two that started in one second asked.
 		expect(claimed(goal.startedAt, "turn-1", goal, { ...next, startedAt: goal.startedAt })).toBe(0);
 		expect(claimed(goal.startedAt, "turn-1", before, goal)).toBe(0);
+		// An earlier turn may be on an older page of the chat.
+		expect(claimedOn(true, goal.startedAt, "turn-1", goal, next)).toBe(0);
 		// No earlier turn could have asked it.
 		expect(claimed(goal.startedAt, "turn-1", goal, next)).toBe(1);
 	});

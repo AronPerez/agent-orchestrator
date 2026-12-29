@@ -163,7 +163,8 @@ function fromTurn(page: ConversationPage, turnId: string | undefined, goalTurnId
  * The turn a question was asked in. AO's own ask tool files its question under
  * no turn: it belongs to the turn that last started before it. Times are whole
  * seconds here, so when that turn started in the question's own second and an
- * earlier one could have asked it, it is no turn's and stays in the chat.
+ * earlier one, maybe on an older page, could have asked it, it is no turn's and
+ * stays in the chat.
  */
 function askedInTurn(page: ConversationPage, activity: ConversationActivityRow): string | undefined {
 	if (activity.turnId) return activity.turnId;
@@ -173,7 +174,8 @@ function askedInTurn(page: ConversationPage, activity: ConversationActivityRow):
 		.filter(({ at }) => at <= askedAt)
 		.sort((a, b) => a.at - b.at);
 	const last = started.at(-1);
-	return last && (last.at < askedAt || started.length === 1) ? last.id : undefined;
+	const nothingEarlier = started.length === 1 && !page.hasMoreBefore;
+	return last && (last.at < askedAt || nothingEarlier) ? last.id : undefined;
 }
 
 /**
