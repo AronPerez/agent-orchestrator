@@ -130,8 +130,9 @@ const SEND_ANSWER_TIMEOUT_MS = 60_000;
 const SEND_IMAGES_ANSWER_TIMEOUT_MS = 10 * 60_000;
 const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_INLINE_IMAGES_BYTES = 25 * 1024 * 1024;
-const CHECK_PAGE_SIZE = 200;
-const CHECK_MAX_PAGES = 10;
+/** How far back a chat is searched: about 2,000 messages. */
+export const CHECK_PAGE_SIZE = 200;
+export const CHECK_MAX_PAGES = 10;
 // The goal is no older than the press. Reading back this much further covers two computers' clocks differing.
 const CHECK_CLOCK_MARGIN_MS = 10 * 60 * 1000;
 

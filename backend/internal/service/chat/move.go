@@ -19,7 +19,15 @@ const movedQuestionNote = "Your last turn was stopped to move this session while
 func (s *Service) ChatMidTurn(ctx context.Context, id domain.SessionID) (bool, error) {
 	controller, err := s.Controller(id)
 	if errors.Is(err, ErrNoController) {
-		return false, nil
+		conversation, err := s.store.ConversationForSession(ctx, id)
+		if errors.Is(err, domain.ErrNoConversation) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		// A question outlives its agent and can still be answered.
+		return s.store.HasPendingConversationInteractions(ctx, conversation.ID)
 	}
 	if err != nil {
 		return false, err
@@ -34,7 +42,7 @@ func (s *Service) ChatMidTurn(ctx context.Context, id domain.SessionID) (bool, e
 
 func (c *Controller) midTurn(ctx context.Context) (bool, error) {
 	if c.State() == ports.ChatControllerStopped {
-		return false, nil
+		return c.store.HasPendingConversationInteractions(ctx, c.conversation.ID)
 	}
 	c.mu.Lock()
 	busy := c.pendingTurnID != "" || c.dispatchingTurnID != "" || c.compactionPending
@@ -74,7 +82,14 @@ func (s *Service) HoldChatForMove(ctx context.Context, id domain.SessionID, stop
 		if err != nil {
 			return err
 		}
-		return keepQueueForMove(ctx, s.store, conversation.ID, nil, keep, s.now())
+		first, err := closedQuestionNote(ctx, s.store, conversation.ID)
+		if err != nil {
+			return err
+		}
+		if len(first) > 0 && !stopTurn {
+			return ErrTurnRunning
+		}
+		return keepQueueForMove(ctx, s.store, conversation.ID, first, keep, s.now())
 	}
 	if err != nil {
 		return err
@@ -111,7 +126,7 @@ func (c *Controller) holdForMove(ctx context.Context, stopTurn bool, keep func([
 			return ErrTurnRunning
 		}
 	}
-	first, err := c.closedQuestionNote(ctx)
+	first, err := closedQuestionNote(ctx, c.store, c.conversation.ID)
 	if err != nil {
 		return err
 	}
@@ -132,7 +147,7 @@ func (c *Controller) holdForMove(ctx context.Context, stopTurn bool, keep func([
 // holdStuckChatForMove stops a provider that never acknowledged a send, which
 // frees the lock, and takes the queue before the stop would fail it.
 func (c *Controller) holdStuckChatForMove(ctx context.Context, keep func([]domain.SessionTransferMessage) error) error {
-	first, err := c.closedQuestionNote(ctx)
+	first, err := closedQuestionNote(ctx, c.store, c.conversation.ID)
 	if err != nil {
 		return err
 	}
@@ -175,9 +190,9 @@ func (c *Controller) interruptRunningTurns(ctx context.Context) {
 	}
 }
 
-func (c *Controller) closedQuestionNote(ctx context.Context) ([]domain.SessionTransferMessage, error) {
-	pending, err := c.store.HasPendingConversationInteractions(ctx, c.conversation.ID)
-	if err != nil || !pending || c.State() == ports.ChatControllerStopped {
+func closedQuestionNote(ctx context.Context, store Store, conversationID string) ([]domain.SessionTransferMessage, error) {
+	pending, err := store.HasPendingConversationInteractions(ctx, conversationID)
+	if err != nil || !pending {
 		return nil, err
 	}
 	return []domain.SessionTransferMessage{{Text: movedQuestionNote}}, nil
@@ -241,8 +256,12 @@ func keepQueueForMove(ctx context.Context, store Store, conversationID string, m
 	if err := keep(messages); err != nil {
 		return err
 	}
-	if len(queued) == 0 {
-		return nil
+	if len(queued) > 0 {
+		if err := store.CancelMovedQueuedTurns(ctx, conversationID, now); err != nil {
+			return err
+		}
 	}
-	return store.CancelMovedQueuedTurns(ctx, conversationID, now)
+	// An error here would drop the saved queue; a question left open can still be answered.
+	_ = store.FailPendingInputs(ctx, conversationID, "", now)
+	return nil
 }
