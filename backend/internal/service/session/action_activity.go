@@ -171,46 +171,65 @@ type turnReader interface {
 // running turn, or with none running the last one started, as an agent that its
 // own background job woke has. It is "" when that is unclear.
 func (s *Service) CallerTurnID(ctx context.Context, session domain.SessionID) string {
+	turn, _ := s.commandTurn(ctx, session)
+	return turn.ID
+}
+
+// TeamRequestTurnID is CallerTurnID for a team request. An orchestrator woken
+// after a Stop no longer works for the stopped goal, whose answers are turned
+// down, so its request names no turn. A turn that was running stays, also when a
+// Stop ends it before the request is stored.
+func (s *Service) TeamRequestTurnID(ctx context.Context, session domain.SessionID) string {
+	turn, woken := s.commandTurn(ctx, session)
+	if woken && (turn.State == domain.TurnStateCancelled || turn.State == domain.TurnStateInterrupted) {
+		return ""
+	}
+	return turn.ID
+}
+
+// commandTurn returns the turn that session's own command counts for, and whether
+// none was running, so that it is the last one started.
+func (s *Service) commandTurn(ctx context.Context, session domain.SessionID) (turn domain.ConversationTurn, woken bool) {
 	writer, ok := s.store.(conversationActionWriter)
 	reader, readsTurns := s.store.(turnReader)
 	if !ok || !readsTurns || session == "" || caller.From(ctx) != string(session) {
-		return ""
+		return domain.ConversationTurn{}, false
 	}
 	conversation, err := writer.ConversationForSession(ctx, session)
 	if err != nil {
 		if !errors.Is(err, domain.ErrNoConversation) && s.logger != nil {
 			s.logger.Warn("caller turn: conversation lookup failed", "session", session, "err", err)
 		}
-		return ""
+		return domain.ConversationTurn{}, false
 	}
 	providerTurnID := s.callerTurn(ctx, session, conversation.ID)
 	if providerTurnID == "" {
-		return s.turnThatRan(ctx, reader, session, s.wokenOrigin(ctx, session, conversation.ID, s.now()))
+		return s.turnThatRan(ctx, reader, session, s.wokenOrigin(ctx, session, conversation.ID, s.now())), true
 	}
-	turn, err := reader.TurnByProviderID(ctx, conversation.ID, providerTurnID)
+	turn, err = reader.TurnByProviderID(ctx, conversation.ID, providerTurnID)
 	if err != nil {
 		if !errors.Is(err, domain.ErrNoConversationTurn) && s.logger != nil {
 			s.logger.Warn("caller turn: turn lookup failed", "session", session, "err", err)
 		}
-		return ""
+		return domain.ConversationTurn{}, false
 	}
-	return turn.ID
+	return turn, false
 }
 
-// turnThatRan returns the turn that took turnID's message along, else turnID. Such
+// turnThatRan returns the turn that took turnID's message along, else its own. Such
 // a message is stamped as started too, but its goal is read at the turn that ran.
-func (s *Service) turnThatRan(ctx context.Context, reader turnReader, session domain.SessionID, turnID string) string {
-	for next := turnID; next != ""; {
-		turn, err := reader.TurnByID(ctx, next)
-		if err != nil {
+func (s *Service) turnThatRan(ctx context.Context, reader turnReader, session domain.SessionID, turnID string) domain.ConversationTurn {
+	var turn domain.ConversationTurn
+	for next := turnID; next != ""; next = turn.DeliveredWithTurnID {
+		var err error
+		if turn, err = reader.TurnByID(ctx, next); err != nil {
 			if s.logger != nil {
 				s.logger.Warn("caller turn: turn lookup failed", "session", session, "err", err)
 			}
-			return ""
+			return domain.ConversationTurn{}
 		}
-		turnID, next = next, turn.DeliveredWithTurnID
 	}
-	return turnID
+	return turn
 }
 
 func actionSummary(action string) string {

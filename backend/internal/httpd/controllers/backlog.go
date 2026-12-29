@@ -31,9 +31,10 @@ type BacklogService interface {
 	Tickets(context.Context, domain.ProjectID, backlogsvc.TicketFilter) (backlogsvc.TicketList, error)
 }
 
-// CallerTurns names the turn that a session's own command counts for.
+// CallerTurns names the turn that a session's own command, or its team request, counts for.
 type CallerTurns interface {
 	CallerTurnID(context.Context, domain.SessionID) string
+	TeamRequestTurnID(context.Context, domain.SessionID) string
 }
 
 // BacklogController serves the project backlog routes.

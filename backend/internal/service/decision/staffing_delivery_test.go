@@ -165,25 +165,19 @@ func TestDelivererMarksATeamAnswerForAStoppedGoal(t *testing.T) {
 }
 
 // An orchestrator that its own background job woke asks for a team after its last turn ended.
-func TestATeamRequestMadeAfterAStopIsNotPartOfTheStoppedGoal(t *testing.T) {
-	for name, tc := range map[string]struct {
-		before func(teamDelivery)
-		origin string
-	}{
-		"the last turn completed":       {before: func(teamDelivery) {}, origin: teamTurn},
-		"the last turn was interrupted": {before: func(d teamDelivery) { d.settleTurn(teamTurn, domain.TurnStateInterrupted) }},
-		"the last turn was cancelled":   {before: func(d teamDelivery) { d.settleTurn(teamTurn, domain.TurnStateCancelled) }},
-	} {
-		t.Run(name, func(t *testing.T) {
+// The caller's running turn is read before Raise, so a Stop can end it in between.
+func TestATeamRequestKeepsItsTurnWhenAStopEndsItMeanwhile(t *testing.T) {
+	for _, state := range []domain.TurnState{domain.TurnStateInterrupted, domain.TurnStateCancelled} {
+		t.Run(string(state), func(t *testing.T) {
 			d := newTeamDelivery(t)
-			tc.before(d)
+			d.settleTurn(teamTurn, state)
 			call := d.raise()
-			if got := call.Raised.OriginTurnID; got != tc.origin {
-				t.Fatalf("origin turn = %q, want %q", got, tc.origin)
+			if got := call.Raised.OriginTurnID; got != teamTurn {
+				t.Fatalf("origin turn = %q, want %q", got, teamTurn)
 			}
 			d.answer(call.ID, 1)
 			d.pass(0, d.fixture.orch, nil, 0)
-			d.wantMessage(call.ID, d.fixture.orch, "")
+			d.wantMessage(call.ID, d.fixture.orch, staleStoppedLine)
 		})
 	}
 }

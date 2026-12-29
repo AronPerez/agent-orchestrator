@@ -100,7 +100,7 @@ func (c *DecisionsController) raise(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := decisionActor(r)
 	if c.Turns != nil && strings.TrimSpace(req.Reference) == domain.GoalStaffingDecisionReference {
-		input.OriginTurnID = c.Turns.CallerTurnID(r.Context(), actor.Session)
+		input.OriginTurnID = c.Turns.TeamRequestTurnID(r.Context(), actor.Session)
 	}
 	call, err := c.Svc.Raise(r.Context(), actor, input)
 	if err != nil {

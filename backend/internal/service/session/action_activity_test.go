@@ -543,3 +543,35 @@ func TestCallerTurnIDNamesTheCallersRunningTurnOrTheOneBeforeItsWake(t *testing.
 		}
 	}
 }
+
+// A queued start of a woken orchestrator still counts for a stopped goal, as a
+// direct one does; its team request does not.
+func TestATeamRequestNamesNoStoppedTurnItWasOnlyWokenAfter(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		running []string
+		taken   map[string]string
+		stopped string
+		state   domain.TurnState
+		want    string
+	}{
+		{name: "woken after a finished turn", want: "turn-before"},
+		{name: "woken after an interrupted turn", stopped: "turn-before", state: domain.TurnStateInterrupted},
+		{name: "woken after a cancelled turn", stopped: "turn-before", state: domain.TurnStateCancelled},
+		{name: "woken after a stopped turn took the last message along", taken: map[string]string{"turn-before": "turn-ran"}, stopped: "turn-ran", state: domain.TurnStateInterrupted},
+		{name: "its running turn is stopped meanwhile", running: []string{"provider-1"}, state: domain.TurnStateInterrupted, want: "turn-1"},
+	} {
+		svc, st, _ := actionFixture(t)
+		st.sessions["parent"] = domain.SessionRecord{ID: "parent", ProjectID: "mer", Mode: domain.SessionModeChat}
+		st.runningTurns, st.takenAlongBy = map[string][]string{"conv-parent": tc.running}, tc.taken
+		st.turnStates = map[string]domain.TurnState{tc.stopped: tc.state}
+		st.turnsByProviderID = map[string]domain.ConversationTurn{"provider-1": {ID: "turn-1", State: tc.state}}
+		ctx := caller.With(context.Background(), "parent")
+		if got := svc.TeamRequestTurnID(ctx, "parent"); got != tc.want {
+			t.Errorf("%s: turn = %q, want %q", tc.name, got, tc.want)
+		}
+		if tc.stopped != "" && svc.CallerTurnID(ctx, "parent") != tc.stopped {
+			t.Errorf("%s: a queued start no longer names %s", tc.name, tc.stopped)
+		}
+	}
+}
