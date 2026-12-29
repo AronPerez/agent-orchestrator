@@ -7,7 +7,7 @@ import { readChatSessionDraft } from "../../lib/chat-drafts";
 import { chatFixture } from "../../lib/chat-fixture";
 import { typeInLexicalEditor } from "../../test/lexical";
 import { renderChat as render } from "../../test/render-chat";
-import type { ConversationContentSummary, ConversationSnapshot } from "../../types/conversation";
+import type { ConversationContentSummary, ConversationMessage, ConversationSnapshot } from "../../types/conversation";
 
 beforeEach(() => {
 	window.localStorage.clear();
@@ -22,6 +22,7 @@ function setup(text = "inspect this", content: ConversationContentSummary[] = []
 	const send = vi.fn().mockResolvedValue(undefined);
 	const stage = vi.fn().mockResolvedValue([path]);
 	const cancel = vi.fn().mockResolvedValue(undefined);
+	const read = vi.fn().mockResolvedValue(undefined);
 	const snapshot: ConversationSnapshot = {
 		...chatFixture,
 		turns: [{ id: "q1", state: "queued" as const, requestedAt: "2026-09-06T10:00:00Z" }],
@@ -46,6 +47,7 @@ function setup(text = "inspect this", content: ConversationContentSummary[] = []
 			snapshot={snapshot}
 			onSend={send}
 			onEditQueuedTurn={edit}
+			onReadQueuedMessage={read}
 			onCancelQueuedTurn={cancel}
 			onStageAttachments={stage}
 			nativeImages={nativeImages}
@@ -57,6 +59,7 @@ function setup(text = "inspect this", content: ConversationContentSummary[] = []
 		send,
 		stage,
 		cancel,
+		read,
 		snapshot,
 		field: screen.getByRole("combobox"),
 		rerenderSnapshot: (next: ConversationSnapshot) =>
@@ -65,6 +68,7 @@ function setup(text = "inspect this", content: ConversationContentSummary[] = []
 					snapshot={next}
 					onSend={send}
 					onEditQueuedTurn={edit}
+					onReadQueuedMessage={read}
 					onCancelQueuedTurn={cancel}
 					onStageAttachments={stage}
 					nativeImages={nativeImages}
@@ -88,6 +92,90 @@ async function pasteImage(field: HTMLElement, name = "shot.png") {
 	});
 	await screen.findByLabelText(`Remove ${name}`);
 }
+
+describe("a queued message that got worker reports while it was edited", () => {
+	const conflict = { code: "CHAT_QUEUED_EDIT_CONFLICT", message: "That queued message changed" };
+	const report = (text: string) => `\n\n<ao-worker-reports>\n${text}\n</ao-worker-reports>`;
+	const draft = () => readChatSessionDraft(chatFixture.sessionId).queuedEdit;
+	/** The message as the service has it now, one version on. */
+	const newer = (snapshot: ConversationSnapshot, change: Partial<ConversationMessage>) => ({
+		...(snapshot.items[0] as ConversationMessage), revision: 1, ...change,
+	});
+	async function editAndSave() {
+		await beginEdit();
+		await typeInLexicalEditor(screen.getByRole("combobox"), " carefully");
+		await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+	}
+
+	it("saves the typed text on the new version, with the moved report once", async () => {
+		const { edit, read, snapshot } = setup();
+		edit.mockRejectedValueOnce(conflict);
+		read.mockResolvedValue(newer(snapshot, { text: `inspect this${report("tests pass")}` }));
+		await editAndSave();
+		await waitFor(() => expect(edit).toHaveBeenCalledTimes(2));
+		expect(edit.mock.calls[1]).toEqual(["q1", `inspect this carefully${report("tests pass")}`, expect.objectContaining({ expectedRevision: 1 })]);
+		expect(edit.mock.calls[1]?.[2].clientMessageId).not.toBe(edit.mock.calls[0]?.[2].clientMessageId);
+		await waitFor(() => expect(draft()).toBeUndefined());
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
+	it("sends the new version's reports, never the ones the editor opened with", async () => {
+		const { edit, read, snapshot } = setup(`inspect this${report("one")}`);
+		edit.mockRejectedValueOnce(conflict);
+		read.mockResolvedValue(newer(snapshot, { text: `inspect this${report("one\ntwo")}` }));
+		await editAndSave();
+		await waitFor(() => expect(edit).toHaveBeenCalledTimes(2));
+		expect(edit.mock.calls[0]?.[1]).toBe(`inspect this carefully${report("one")}`);
+		expect(edit.mock.calls[1]?.[1]).toBe(`inspect this carefully${report("one\ntwo")}`);
+	});
+
+	it.each<[string, Partial<ConversationMessage> | undefined]>([
+		["its words changed", { text: "inspect that" }],
+		["its attachments changed", { content: [{ type: "image", mimeType: "image/png" }] }],
+		["it is still the version that was refused", { revision: 0 }],
+		["it left the queue", undefined],
+	])("keeps the refusal and the typed text when %s", async (_case, change) => {
+		const { edit, read, snapshot } = setup();
+		edit.mockRejectedValue(conflict);
+		read.mockResolvedValue(change && newer(snapshot, change));
+		await editAndSave();
+		await screen.findByText(conflict.message);
+		expect(edit).toHaveBeenCalledOnce();
+		expect(read).toHaveBeenCalledOnce();
+		expect(draft()).toMatchObject({ text: "inspect this carefully", expectedRevision: 0 });
+		expect(draft()?.clientMessageId).toBeUndefined();
+	});
+
+	it("keeps the refusal when the message cannot be read", async () => {
+		const { edit, read } = setup();
+		edit.mockRejectedValue(conflict);
+		read.mockRejectedValue(new Error("offline"));
+		await editAndSave();
+		await screen.findByText(conflict.message);
+		expect(edit).toHaveBeenCalledOnce();
+		expect(draft()?.text).toBe("inspect this carefully");
+	});
+
+	it("tries once, then shows the refusal and keeps the text for another save", async () => {
+		const { edit, read, snapshot } = setup();
+		edit.mockRejectedValue(conflict);
+		read.mockResolvedValue(newer(snapshot, { text: `inspect this${report("one")}` }));
+		await editAndSave();
+		await screen.findByText(conflict.message);
+		expect(edit).toHaveBeenCalledTimes(2);
+		expect(draft()).toMatchObject({ text: "inspect this carefully", expectedRevision: 1 });
+		expect(draft()?.clientMessageId).toBeUndefined();
+		expect(screen.getByRole("button", { name: "Cancel edit" })).toBeEnabled();
+	});
+
+	it("does not read the message again after another refusal", async () => {
+		const { edit, read } = setup();
+		edit.mockRejectedValue({ code: "CHAT_TURN_NOT_QUEUED", message: "Already sent" });
+		await editAndSave();
+		await screen.findByText("Already sent");
+		expect(read).not.toHaveBeenCalled();
+	});
+});
 
 describe("queued message attachments", () => {
 	it("shows an attached image in the queue row instead of the reference block", () => {
