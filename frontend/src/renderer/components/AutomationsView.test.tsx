@@ -327,6 +327,26 @@ describe("AutomationsView", () => {
 		expect(screen.queryByText(/could not be closed/)).not.toBeInTheDocument();
 	});
 
+	it("names the machine to restart in its refusal of Run now, and keeps an older daemon's words", async () => {
+		const user = userEvent.setup();
+		const daemonWords = "The last run could not be closed, so a new one was not started. If it keeps failing, restart this computer, then run it again.";
+		mocks.hosts = [
+			{ hostId: "local", automations: [], status: "ready", stale: false, updatedAt: 0 },
+			{ hostId: "https://nuc.example", automations: [{ id: "nightly", projectId: "my-home", displayName: "Nightly on the NUC", prompt: "Run the nightly", kind: "worker", rrule: "FREQ=DAILY", timezone: "UTC", enabled: true }], status: "ready", stale: false, updatedAt: 0 },
+		];
+		mocks.shell = { remoteHosts: [{ hostId: "https://nuc.example", label: "NUC", url: "https://nuc.example", status: "connected" }], remoteWorkspaces: [{ id: "my-home", name: "My home", hostId: "https://nuc.example" }], retryRemoteHosts: vi.fn() };
+		const refusal = (details?: object) => apiErrorException({ error: "conflict", code: "AUTOMATION_RUN_IN_PROGRESS", message: daemonWords, details });
+		mocks.runLocal.mockRejectedValueOnce(refusal({ lastRunNotClosed: true })).mockRejectedValueOnce(refusal());
+		renderView();
+		await openDetails(user, "Nightly on the NUC");
+		const details = screen.getByRole("complementary", { name: "Nightly on the NUC" });
+		const runNow = within(details).getByRole("button", { name: "Run Nightly on the NUC now" });
+		await user.click(runNow);
+		expect(within(details).getByRole("alert").textContent).toBe("NUC: The last run could not be closed, so a new one was not started. Try again in a moment. If it keeps failing, restart NUC, then run it again.");
+		await user.click(runNow);
+		expect(within(details).getByRole("alert").textContent).toBe(`NUC: ${daemonWords}`);
+	});
+
 	it("keeps creating here while remote machines' lists fail or load", () => {
 		mocks.hosts = [
 			{ hostId: "local", automations: [], status: "ready", stale: false, updatedAt: 0 },
@@ -1354,7 +1374,7 @@ describe("AutomationsView", () => {
 		mocks.automations = [{ id: "a1", projectId: "demo", displayName: "Morning triage", prompt: "Review", kind: "orchestrator", harness: "codex", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=30;BYSECOND=0", timezone: "UTC", enabled: true, trigger: "schedule" }];
 		mocks.runs = [];
 		// What useRunAutomation throws for the daemon's 409.
-		mocks.runLocal.mockRejectedValueOnce(apiErrorException({ error: "conflict", code, message: sentence }));
+		mocks.runLocal.mockRejectedValueOnce(apiErrorException({ error: "conflict", code, message: sentence, details: { lastRunNotClosed: true } }));
 		renderView();
 		await openDetails(user, "Morning triage");
 		await user.click(screen.getByRole("button", { name: "Run Morning triage now" }));
