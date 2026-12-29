@@ -9822,15 +9822,37 @@ describe("ChatWorkspace message actions", () => {
 			expect(readChatSessionDraft(idleSnapshot().sessionId).inlineEdit).toMatchObject({ text: "unsent edit more", branchId: "conv:root" });
 		});
 
-		// Neither replaces a message, so the branch points of the new branch do not name the old one.
-		it("shows after a switch of agent or a cleared context, and belongs to the new branch once typed on", async () => {
-			(await typeEdit(onBranch("conv:b", forked))).unmount();
-
-			const view = render(chat(onBranch("conv:switched")));
+		// Neither replaces a message, so the branch points of the new branch do not name the old one. The
+		// service offers no Edit on the messages from before it any more, and refuses one that is sent.
+		it.each([
+			["while the editor is open", false],
+			["after a reload", true],
+		])("shows after a switch of agent or a cleared context %s, and Send says why the service refuses it", async (_name, reload) => {
+			const reason = "that editable prompt is not in this conversation";
+			const onEditMessage = vi.fn(async () => ({ status: "not-accepted" as const, reason }));
+			const switched = onBranch("conv:switched", {
+				items: idleSnapshot().items.map((item) => (item.kind === "message" ? { ...item, editAvailable: undefined } : item)),
+			});
+			const after = <ChatWorkspace snapshot={switched} onEditMessage={onEditMessage} />;
+			let view = await typeEdit(onBranch("conv:b", forked));
+			if (reload) {
+				view.unmount();
+				view = render(after);
+			} else view.rerender(after);
 			expect(editor()).toHaveValue("unsent edit");
-			await userEvent.setup().type(editor()!, " more");
+			expect(screen.queryByRole("button", { name: "Edit user message" })).not.toBeInTheDocument();
+
+			const user = userEvent.setup();
+			await user.type(editor()!, " more");
+			fireEvent.keyDown(editor()!, { key: "Enter", ctrlKey: true });
+			expect(await screen.findByText(reason)).toBeInTheDocument();
+			expect(onEditMessage).toHaveBeenCalledExactlyOnceWith(expect.any(String), "unsent edit more", expect.any(String));
+			expect(editor()).toHaveValue("unsent edit more");
 			view.unmount();
-			expect(readChatSessionDraft(idleSnapshot().sessionId).inlineEdit).toMatchObject({ text: "unsent edit more", branchId: "conv:switched" });
+
+			render(after);
+			expect(editor()).toHaveValue("unsent edit more");
+			expect(readChatSessionDraft(idleSnapshot().sessionId).inlineEdit).toMatchObject({ branchId: "conv:switched" });
 		});
 
 		it("does not show another branch's edit while the chat still loads", async () => {

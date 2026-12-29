@@ -71,7 +71,7 @@ export interface ChatDraftInlineEdit {
 	turnId: string;
 	text: string;
 	content: ConversationContentSummary[];
-	/** The branch the edit was made on, "" where the chat names none. Absent on edits saved before this was recorded. */
+	/** The branch the edit was made on. Absent where the chat named none, and on edits saved before this was recorded. */
 	branchId?: string;
 }
 

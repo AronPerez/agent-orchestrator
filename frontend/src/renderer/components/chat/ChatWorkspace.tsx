@@ -9107,7 +9107,8 @@ const TimelineItem = memo(function TimelineItem({
 					sessionId={sessionId}
 					apiBaseUrl={apiBaseUrl}
 					queued={queued}
-					onEdit={editAvailable ? (_turnID, text) => onSubmitMessageEdit(text) : undefined}
+					// An open editor always sends: a message no longer editable gets its reason from the service.
+					onEdit={editAvailable || editing ? (_turnID, text) => onSubmitMessageEdit(text) : undefined}
 					editing={editing}
 					editText={editing ? messageEdit?.text : undefined}
 					onEditStart={editAvailable ? () => onStartMessageEdit(item) : undefined}
