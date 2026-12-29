@@ -1206,6 +1206,9 @@ export interface McpServer {
 	origin?: string;
 }
 
+/** The branch a chat names until its real one is read. */
+export const PLACEHOLDER_BRANCH_ID = "branch-root";
+
 export interface ConversationSnapshot {
 	switchingTurnId?: string;
 	supportsFileReferences?: boolean;

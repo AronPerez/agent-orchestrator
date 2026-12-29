@@ -356,6 +356,7 @@ import {
 	type ChatSteerOutcome,
 	type ChatEditOutcome,
 	type ConversationActivity,
+	PLACEHOLDER_BRANCH_ID,
 	type ConversationBranchPoint,
 	latestPendingInteraction,
 	outlivesTurn,
@@ -460,16 +461,19 @@ const isLinux = isLinuxPlatform();
 type MessageEditDraft = ChatDraftInlineEdit;
 
 /**
- * The saved edit this branch may show. One made on another branch stays saved but
- * hidden: its Send would edit that branch's message. An unresolved delivery shows on
- * any branch, since its editor owns the only Retry/Abandon controls. An edit saved
- * before branches were recorded shows only in a chat that has no other branch.
+ * The saved edit this branch may show. One made on another branch the arrows lead to stays
+ * saved but hidden: its Send would edit that branch's message. Branch points name every such
+ * branch, but not the one a switch of agent or a cleared context went on from, so an edit
+ * made there still shows. An edit saved before branches were recorded shows on any branch, and
+ * so does an unresolved delivery, since its editor owns the only Retry/Abandon controls.
  */
-function inlineEditOnBranch(draft: ChatSessionDraft, branchId: string, branched: boolean): MessageEditDraft | undefined {
+function inlineEditOnBranch(draft: ChatSessionDraft, branchId: string, branchPoints: ConversationBranchPoint[] | undefined): MessageEditDraft | undefined {
 	const edit = draft.inlineEdit;
-	if (!edit || draft.inlineEditDelivery) return edit;
-	const shown = edit.branchId === undefined ? !branched : edit.branchId === branchId;
-	return shown ? edit : undefined;
+	if (!edit || draft.inlineEditDelivery || edit.branchId === undefined || edit.branchId === branchId) return edit;
+	// The chat is still loading, and its branches are not known yet.
+	if (!branchId || branchId === PLACEHOLDER_BRANCH_ID) return undefined;
+	const reachable = branchPoints?.some((point) => point.previousBranchId === edit.branchId || point.nextBranchId === edit.branchId);
+	return reachable ? undefined : edit;
 }
 
 /** The excerpts and file references a local echo carries, as its message's content. */
@@ -5054,9 +5058,8 @@ export function Timeline({
 	const hoveredMarkerRef = useRef<number | null>(null);
 	hoveredMarkerRef.current = hoveredMarker;
 	const branchId = snapshot.activeBranchId ?? "";
-	const branched = Boolean(snapshot.branchPoints?.length || snapshot.branchedFromEarlierMessage);
 	const [messageEdit, setMessageEdit] = useState<MessageEditDraft | undefined>(
-		() => (draftPersistenceAvailable ? inlineEditOnBranch(readChatSessionDraft(draftScope), branchId, branched) : undefined),
+		() => (draftPersistenceAvailable ? inlineEditOnBranch(readChatSessionDraft(draftScope), branchId, snapshot.branchPoints) : undefined),
 	);
 	const messageEditRef = useRef(messageEdit);
 	const [durableInlineEditDelivery, setDurableInlineEditDelivery] =
@@ -5470,10 +5473,10 @@ export function Timeline({
 	// the replacement branch.
 	useEffect(() => {
 		const draft = draftPersistenceAvailable ? readChatSessionDraft(draftScope) : undefined;
-		const edit = draft && inlineEditOnBranch(draft, branchId, branched);
+		const edit = draft && inlineEditOnBranch(draft, branchId, stableBranchPoints);
 		messageEditRef.current = edit;
 		setMessageEdit(edit);
-	}, [draftPersistenceAvailable, draftScope, branchId, branched, snapshot.sessionId]);
+	}, [draftPersistenceAvailable, draftScope, branchId, stableBranchPoints, snapshot.sessionId]);
 	// Measured before paint, so a chat that opens too narrow never flashes the
 	// minimap; then on every resize (a narrow window, split view, either sidebar).
 	useLayoutEffect(() => {
@@ -5678,7 +5681,7 @@ export function Timeline({
 			turnId: current.turnId,
 			text,
 			content: current.content,
-			branchId: current.branchId ?? branchId,
+			branchId,
 		});
 		const next = result.draft.inlineEdit;
 		if (!next) return;

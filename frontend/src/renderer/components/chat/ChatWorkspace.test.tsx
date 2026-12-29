@@ -9781,7 +9781,10 @@ describe("ChatWorkspace message actions", () => {
 			return view;
 		};
 		// The service hides a branch's replaced messages, but names every branch point.
-		const forked: Partial<ConversationSnapshot> = { branchPoints: [{ turnId: "turn-elsewhere", position: 1, total: 2, nextBranchId: "conv:b" }] };
+		const forked: Partial<ConversationSnapshot> = { branchPoints: [
+			{ turnId: "turn-elsewhere", position: 1, total: 2, nextBranchId: "conv:b" },
+			{ turnId: "turn-on-b", position: 2, total: 2, previousBranchId: "conv:root" },
+		] };
 
 		it.each([
 			["a placeholder branch", "branch-root"],
@@ -9819,19 +9822,34 @@ describe("ChatWorkspace message actions", () => {
 			expect(readChatSessionDraft(idleSnapshot().sessionId).inlineEdit).toMatchObject({ text: "unsent edit more", branchId: "conv:root" });
 		});
 
+		// Neither replaces a message, so the branch points of the new branch do not name the old one.
+		it("shows after a switch of agent or a cleared context, and belongs to the new branch once typed on", async () => {
+			(await typeEdit(onBranch("conv:b", forked))).unmount();
+
+			const view = render(chat(onBranch("conv:switched")));
+			expect(editor()).toHaveValue("unsent edit");
+			await userEvent.setup().type(editor()!, " more");
+			view.unmount();
+			expect(readChatSessionDraft(idleSnapshot().sessionId).inlineEdit).toMatchObject({ text: "unsent edit more", branchId: "conv:switched" });
+		});
+
+		it("does not show another branch's edit while the chat still loads", async () => {
+			(await typeEdit(onBranch("conv:b", forked))).unmount();
+			const view = render(chat(onBranch("branch-root")));
+			expect(editor()).not.toBeInTheDocument();
+			view.rerender(chat(onBranch("conv:root", forked)));
+			expect(editor()).not.toBeInTheDocument();
+		});
+
 		it.each([
-			["shows in a chat with no other branch", {}, true],
-			["stays hidden in a chat with branches", forked, false],
-			["stays hidden on a branch made from an earlier message", { branchedFromEarlierMessage: true }, false],
-		])("saved before branches were recorded: %s", (_name, over, shown) => {
+			["with no other branch", {}],
+			["with branches", forked],
+			["on a branch made from an earlier message", { branchedFromEarlierMessage: true }],
+		])("shows when it was saved before branches were recorded, in a chat %s", (_name, over) => {
 			const snapshot = onBranch("conv:root", over);
 			writeChatInlineEdit(snapshot.sessionId, { turnId: "turn-not-in-timeline", text: "older edit", content: [] });
 			render(chat(snapshot));
-			if (shown) expect(editor()).toHaveValue("older edit");
-			else {
-				expect(editor()).not.toBeInTheDocument();
-				expect(readChatSessionDraft(snapshot.sessionId).inlineEdit?.text).toBe("older edit");
-			}
+			expect(editor()).toHaveValue("older edit");
 		});
 	});
 
