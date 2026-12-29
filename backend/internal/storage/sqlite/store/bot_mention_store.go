@@ -72,7 +72,7 @@ func (s *Store) MarkBotReplyShared(ctx context.Context, m domain.BotMention, tur
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.inTx(ctx, "mark bot reply shared", func(q *gen.Queries) error {
-		if dropped, err := q.QueuedTurnDropped(ctx, turnID); err != nil || dropped {
+		if dropped, err := s.queuedTurnDropped(ctx, q, turnID); err != nil || dropped {
 			return err
 		}
 		if err := q.MarkBotReplyShared(ctx, gen.MarkBotReplySharedParams{

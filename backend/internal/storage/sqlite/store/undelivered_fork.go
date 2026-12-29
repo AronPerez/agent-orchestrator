@@ -20,8 +20,9 @@ func (s *Store) OnMessagesUndelivered(listener func(receiver domain.SessionID, s
 }
 
 // settleMarkingUndelivered runs settle, then marks the turns it closed that the
-// agent never received and puts the worker reports they carried back to pending.
-// q must be a transaction. Turns settle left waiting are not touched.
+// agent never received. The worker reports they carried go back to pending, and
+// their notes are owed again. q must be a transaction. Turns settle left waiting
+// are not touched.
 func (s *Store) settleMarkingUndelivered(ctx context.Context, q *gen.Queries, session domain.SessionID, now time.Time, settle func() error) error {
 	waiting, err := q.ListNeverDeliveredTurns(ctx, session)
 	if err != nil {
@@ -43,6 +44,9 @@ func (s *Store) settleMarkingUndelivered(ctx context.Context, q *gen.Queries, se
 		}
 		if err := q.RequeueReportsOfUndeliveredTurn(ctx, turnID); err != nil {
 			return errors.Errorf("requeue reports of turn %s: %w", turnID, err)
+		}
+		if err := s.returnNotes(ctx, q, turnID); err != nil {
+			return err
 		}
 		undelivered = true
 	}

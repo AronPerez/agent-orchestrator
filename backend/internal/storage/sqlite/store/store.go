@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -40,8 +41,13 @@ type Store struct {
 	usageTelemetryAllowed func() bool
 	// onUndelivered is told of closes that left messages undelivered; guarded by writeMu.
 	onUndelivered func(domain.SessionID, time.Time)
-	// onNotesDropped is told of deleted and stopped queued messages; guarded by writeMu.
+	// onNotesDropped is told of queued messages dropped before their agent got them; guarded by writeMu.
 	onNotesDropped func(turnID, movedTo string)
+	// notesDropping holds what an open transaction dropped; guarded by writeMu.
+	notesDropping map[*gen.Queries]droppedNotes
+	// neverArrived are the messages whose send failed before the agent got any of
+	// it. Their row does not say so, and only a send still being accepted asks.
+	neverArrived *sync.Map
 	// The session search index lives in its own file, search.db
 	// (storage/sqlite/search_db.go), and is optional: nothing outside search
 	// touches it. searchDB is its single writer; searchReadDB is a separate
@@ -229,7 +235,8 @@ func (s *Store) conversationReader(ctx context.Context) *gen.Queries {
 // NewStore wraps an opened writer + reader *sql.DB (see Open) as a Store.
 func NewStore(writeDB, readDB *sql.DB) *Store {
 	return &Store{
-		moves: &reportMoves{},
+		moves:        &reportMoves{},
+		neverArrived: &sync.Map{},
 
 		decisionWait:     newDecisionWaitState(),
 		writeDB:          writeDB,
@@ -315,6 +322,7 @@ func (s *Store) inTxDB(ctx context.Context, what string, fn func(*gen.Queries, g
 	s.beginDecisionWaitTransaction(q)
 	defer s.endDecisionWaitTransaction(q, false)
 	defer s.moves.end(q, false)
+	defer s.endNotesDropping(q, false)
 	if err := fn(q, utcTimes{tx}); err != nil {
 		return errors.Errorf("%s: %w", what, err)
 	}
@@ -324,5 +332,6 @@ func (s *Store) inTxDB(ctx context.Context, what string, fn func(*gen.Queries, g
 	}
 	s.endDecisionWaitTransaction(q, true)
 	s.moves.end(q, true)
+	s.endNotesDropping(q, true)
 	return nil
 }
