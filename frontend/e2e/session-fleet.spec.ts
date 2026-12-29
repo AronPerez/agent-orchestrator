@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { showNewSidebar, startInNewFolder } from "./support/new-task-goal";
 import { installFakeAgent, installFakeBridge } from "./support/fake-bridge";
 import { installSessionGoals } from "./support/session-goals";
 import { agentReadiness } from "../src/renderer/test/agent-readiness-fixtures";
@@ -2084,10 +2085,11 @@ test("New task for this manager starts a worker in that team, and says so when t
 	await pictures("start-for-manager-back");
 });
 
-test("a long manager name with quotes breaks no line in New task @T0", async ({ page }, testInfo) => {
+for (const folder of [undefined, "Invoices and refunds"]) test(`a long manager name with quotes breaks no line in New task${folder ? ", beside a sidebar folder" : ""} @T0`, async ({ page }, testInfo) => {
 	const name = 'The "print & <export>" team that also looks after invoices, receipts and refunds';
 	expect(name).toHaveLength(80);
 	const { starts } = await startsForManagers(page, () => true);
+	if (folder) await showNewSidebar(page);
 	const { picture } = await openTeams(page, testInfo);
 	await changeSession(page, "search", { title: name });
 	await expect(page.locator(`[role="treeitem"][title='${name}']`)).toHaveCount(1);
@@ -2095,6 +2097,7 @@ test("a long manager name with quotes breaks no line in New task @T0", async ({ 
 	await page.getByRole("menuitem", { name: "New task for this manager" }).click();
 	const chip = page.getByRole("button", { name: `Manager: ${name}. Clear manager`, exact: true });
 	const task = page.getByRole("combobox", { name: "Message the agent" });
+	if (folder) await startInNewFolder(page, folder);
 	await task.fill("Rank new products first");
 	await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
 	await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -2102,10 +2105,12 @@ test("a long manager name with quotes breaks no line in New task @T0", async ({ 
 	await expect(sentence).toBeVisible();
 	expect(starts).toHaveLength(1);
 	const project = page.getByRole("button", { name: "Project: Storefront" });
+	const folderPicker = page.getByRole("button", { name: `Folder: ${folder}`, exact: true });
+	await expect(folderPicker).toHaveCount(folder ? 1 : 0);
 	for (const width of [700, 1280]) {
 		await page.setViewportSize({ width, height: 800 });
 		// Measured only once the sidebar has stopped sliding.
-		const measure = async () => Promise.all([chip, sentence, project].map((each) => each.boundingBox()));
+		const measure = async () => Promise.all([chip, sentence, folder ? folderPicker : project].map((each) => each.boundingBox()));
 		let last = await measure();
 		await expect.poll(async () => {
 			const before = JSON.stringify(last);
@@ -2118,7 +2123,13 @@ test("a long manager name with quotes breaks no line in New task @T0", async ({ 
 		expect(box!.x).toBeGreaterThanOrEqual(beside!.x + beside!.width);
 		for (const each of [box!, line!]) expect(each.x + each.width).toBeLessThanOrEqual(width);
 		expect(await sentence.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-		await picture(`start-for-manager-long-name-${width}`);
+		// The last thing in the row under the box, which the others would push out.
+		await expect(page.getByRole("button", { name: "Phone connected" })).toBeVisible();
+		expect(await chip.evaluate((element) => {
+			const row = element.closest(".chat-composer-tray")!;
+			return row.scrollWidth - row.clientWidth;
+		})).toBe(0);
+		await picture(`start-for-manager-long-name${folder ? "-folder" : ""}-${width}`);
 	}
 });
 

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openNewTask } from "./support/new-task-goal";
+import { openNewTask, showNewSidebar, startInNewFolder } from "./support/new-task-goal";
 
 const NEEDS_LIMIT = "Add a time limit, or clear the goal.";
 
@@ -798,6 +798,35 @@ test("a start for a manager that got no answer comes back on Home with its manag
 	await expect(chip).toHaveCount(0);
 	await expect(task).toHaveText("Add a size filter");
 	await expect(removeButton(page, TEXT)).toBeVisible();
+});
+
+test("the manager that comes back with a text leaves the folder picked meanwhile @T0", async ({ page }) => {
+	let found: "unreachable" | "none" = "unreachable";
+	const { requests, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found });
+	await showNewSidebar(page);
+	await page.goto("about:blank");
+	await page.goto("/#/new?project=storefront&manager=release");
+	const chip = page.getByRole("button", { name: "Manager: release. Clear manager", exact: true });
+	await expect(chip).toBeVisible();
+	await task.click();
+	await page.keyboard.type("Add a size filter");
+	await sendButton.click();
+	await expect.poll(() => requests.length).toBe(1);
+	await page.goto("about:blank");
+	await page.goto("/#/new?project=storefront");
+	await expect(task).toBeEditable();
+	await expect(chip).toHaveCount(0);
+	await startInNewFolder(page, "Launch week");
+
+	found = "none";
+	await expect(task).toHaveText("Add a size filter");
+	await expect(chip).toBeEnabled();
+	await expect(page.getByRole("button", { name: "Folder: Launch week" })).toBeEnabled();
+	await expect(sendButton).toBeEnabled();
+	await sendButton.click();
+	await expect.poll(() => requests.length).toBe(2);
+	expect(requests[1]).toMatchObject({ clientRequestId: requests[0].clientRequestId, managerSessionId: "release", folder: "Launch week" });
+	expect(requests[0]).not.toHaveProperty("folder");
 });
 
 test("a start that got no answer but went through is named, and opens @T0", async ({ page }) => {

@@ -1726,7 +1726,12 @@ function NewChatManager({ title, disabled, onClear }: { title: string; disabled:
 	const { t } = useTranslation();
 	const label = t("fleet.manager");
 	if (disabled) return <span className="min-w-0 truncate text-xs text-muted-foreground">{`${label}: ${title}`}</span>;
-	return <FilterChip label={label} value={title} removeLabel={`${label}: ${title}. ${t("newTask.clearManager")}`} onRemove={onClear} />;
+	// Nothing else in this row gives way, so a long name does.
+	return (
+		<div className="flex min-w-0 *:min-w-0 *:shrink">
+			<FilterChip label={label} value={title} removeLabel={`${label}: ${title}. ${t("newTask.clearManager")}`} onRemove={onClear} />
+		</div>
+	);
 }
 
 /** When the project was last active: its newest session, timed as the sidebar times it. */

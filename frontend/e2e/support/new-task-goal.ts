@@ -5,6 +5,19 @@ import { installFakeAgent } from "./fake-bridge";
 const workerId = "goal-worker";
 const at = "2026-08-26T06:00:00Z";
 
+/** The new sidebar, with which New task has a folder picker. Called after the page's other routes. */
+export const showNewSidebar = (page: Page) => page.route("http://127.0.0.1:8080/api/v1/settings", (route) =>
+	route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"], orchestratorMode: "v2" } }));
+
+/** Has New task start its session in a new folder. */
+export async function startInNewFolder(page: Page, name: string) {
+	await page.getByRole("button", { name: "Folder: No folder" }).click();
+	await page.getByRole("menuitem", { name: "New folder" }).click();
+	await page.getByRole("textbox", { name: "Folder name" }).fill(name);
+	await page.keyboard.press("Enter");
+	await expect(page.getByRole("button", { name: `Folder: ${name}`, exact: true })).toBeEnabled();
+}
+
 /** A New task page for one local project, with its chat session once a task starts. */
 export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, lookup, terminalRecovery, ordinaryReadiness, holdProject, swarm, workspace, cloudWithoutFiles }: {
 	projectId?: string;

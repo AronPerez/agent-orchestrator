@@ -17,6 +17,7 @@ import { rememberChatSettingsTemplate } from "../lib/chat-settings-template";
 import type { AgentSwitchProps, PickerSource } from "./chat/AgentSwitchPicker";
 import type { ChatWorkspaceProps } from "./chat/ChatWorkspace";
 import { NewChatPage } from "./NewChatPage";
+import { sessionFoldersQueryKey } from "../hooks/useSessionFolders";
 import { NEW_TASK_GOAL_KEY, useNewTaskGoalStore } from "../stores/new-task-goal-store";
 import { useUiStore } from "../stores/ui-store";
 import type { SwarmBox } from "./swarm/SwarmBoxContext";
@@ -2286,8 +2287,9 @@ describe("NewChatPage and a swarm", () => {
 describe("New task for a manager", () => {
 	const manager = (id: string, title: string) => ({ id, title, status: "working", prs: [] });
 	const chip = () => screen.queryByRole("button", { name: /Clear manager$/ });
-	const show = (props: Partial<Parameters<typeof NewChatPage>[0]> = {}) => {
+	const show = (props: Partial<Parameters<typeof NewChatPage>[0]> = {}, prepare?: (client: QueryClient) => void) => {
 		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		prepare?.(queryClient);
 		let mount = 0;
 		const page = (more: typeof props) => <QueryClientProvider client={queryClient}><NewChatPage key={mount} projectId="proj-1" managerId="release" {...props} {...more} /></QueryClientProvider>;
 		const { rerender } = render(page({}));
@@ -2397,6 +2399,59 @@ describe("New task for a manager", () => {
 		expect(screen.queryByText(/^Manager:/)).toBeNull();
 		await send();
 		expect(replayOf(1)).not.toHaveProperty("managerSessionId");
+	});
+
+	describe("with a sidebar folder", () => {
+		const withFolders = (client: QueryClient) => {
+			client.setQueryData(["settings"], { orchestratorMode: "v2" });
+			client.setQueryData(sessionFoldersQueryKey(), { "proj-1": [] });
+		};
+		const folder = (name: string) => screen.getByRole("button", { name: `Folder: ${name}` });
+		const nameFolder = async (name: string) => {
+			await userEvent.click(folder("No folder"));
+			await userEvent.click(await screen.findByRole("menuitem", { name: "New folder" }));
+			const field = await screen.findByRole("textbox", { name: "Folder name" });
+			await userEvent.clear(field);
+			await userEvent.type(field, `${name}{Enter}`);
+		};
+
+		it("asks for both, and keeps both with the text and files when the manager has closed", async () => {
+			h.launch.mockRejectedValueOnce(Object.assign(new Error(closedSentence), { name: "TaskCreateError", code: "MANAGER_CLOSED" })).mockResolvedValueOnce("sess-1");
+			const files = [{ mimeType: "text/plain", data: btoa("notes") }];
+			const page = show({}, withFolders);
+			await nameFolder("Launch week");
+			expect(await send(files)).toMatchObject({ code: "TASK_CREATE_FAILED", message: closedSentence });
+			expect(h.launch.mock.lastCall?.[1]).toMatchObject({ folder: "Launch week", attachments: files, replay: { folder: "Launch week", managerSessionId: "release" } });
+			expect(chip()).toBeEnabled();
+			expect(folder("Launch week")).toBeEnabled();
+
+			page.change({ managerId: undefined });
+			await send(files);
+			expect(h.launch.mock.lastCall?.[1]).toMatchObject({ folder: "Launch week", replay: { folder: "Launch week" } });
+			expect(replayOf(1)).not.toHaveProperty("managerSessionId");
+		});
+
+		it("asks for both in a Terminal start", async () => {
+			h.fallbackAction = "tui";
+			h.launch.mockResolvedValue("sess-1");
+			writeChatComposerText(draftScope, "Add a filter");
+			show({}, withFolders);
+			await nameFolder("Launch week");
+			const composer = installTerminalComposer();
+			fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" }));
+			await waitFor(() => expect(composer.settled).toHaveBeenCalledOnce());
+			expect(h.launch.mock.lastCall?.[1]).toMatchObject({ folder: "Launch week", replay: { folder: "Launch week", managerSessionId: "release", mode: "tui" } });
+		});
+	});
+
+	it("lets go of the manager for a project of a saved computer", async () => {
+		publishSavedRemoteHosts([{ hostId: "box", label: "Build Mac", status: "connected" }]);
+		h.remoteWorkspaces = [{ id: "proj-1", name: "Storefront on the Mac", kind: "project", hostId: "box", sessions: [manager("release", "Somebody else")] }];
+		show();
+		await userEvent.click(screen.getByRole("button", { name: "Project: Storefront" }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: /^Storefront on the Mac/ }));
+		expect(h.navigate.mock.lastCall?.[0].search).toEqual({ project: "proj-1", host: "box" });
+		publishSavedRemoteHosts([]);
 	});
 
 	describe("after a send whose answer was lost", () => {
