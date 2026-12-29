@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +31,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/systeminstall"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
@@ -1893,4 +1895,90 @@ func TestNewAOMCPServiceOffersA2UIToolForSupportedHarnesses(t *testing.T) {
 			t.Fatalf("side %s a2ui_render=%v, want %v", tc.hostID, got, tc.want)
 		}
 	}
+}
+
+func TestProviderEventRetentionResumesAFullWindowAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := sqlitetest.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if store != nil {
+			_ = store.Close()
+		}
+	})
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "ao.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	old := time.Now().UTC().Add(-8 * 24 * time.Hour).Truncate(time.Second)
+	project := domain.ProjectID("retention")
+	if err := store.UpsertProject(ctx, domain.ProjectRecord{ID: string(project), Path: dir, RegisteredAt: old}); err != nil {
+		t.Fatal(err)
+	}
+	seed := func(name string, count int) domain.ConversationRecord {
+		t.Helper()
+		rec, err := store.CreateSession(ctx, domain.SessionRecord{
+			ProjectID: project, Mode: domain.SessionModeChat, Kind: domain.KindWorker, Harness: domain.HarnessCodex,
+			CreatedAt: old, UpdatedAt: old,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv, err := store.CreateConversation(ctx, name, domain.ConversationScopeSession, project, rec.ID, old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.ExecContext(ctx, `
+			WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i < ?)
+			INSERT INTO conversation_provider_events (conversation_id, session_id, provider_event_id, method, payload_json, received_at, branch_id)
+			SELECT ?, ?, printf('test-%d', i), 'message.delta', '{"kind":"message.delta"}', ?, ? FROM rows`,
+			count, conv.ID, rec.ID, old, conv.ActiveBranchID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conv
+	}
+	archive := func(conv domain.ConversationRecord) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, "UPDATE sessions SET is_terminated = 1, activity_state = 'exited' WHERE id = ?", conv.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE sessions SET terminated_at = ? WHERE id = ?", old.Add(time.Hour).Format(time.DateTime), conv.SessionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertPayload := func(conv domain.ConversationRecord, want bool) {
+		t.Helper()
+		rows, err := store.ProviderEventsSince(ctx, conv.ID, 0, 1)
+		if err != nil || (len(rows) > 0) != want {
+			t.Fatalf("retained payload in %s = %v, err = %v, want %v", conv.ID, len(rows) > 0, err, want)
+		}
+	}
+
+	log := slog.New(slog.DiscardHandler)
+	protected := seed("protected-prefix", providerEventBatchSize*providerEventBatches)
+	eligible := seed("eligible-tail", 1)
+	archive(eligible)
+	maintainProviderEventArchive(ctx, store, log, dir)
+	assertPayload(eligible, true)
+
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = sqlite.OpenPreMigrated(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maintainProviderEventArchive(ctx, store, log, dir)
+	assertPayload(eligible, false)
+	assertPayload(protected, true)
+
+	archive(protected)
+	maintainProviderEventArchive(ctx, store, log, dir)
+	assertPayload(protected, false)
 }
