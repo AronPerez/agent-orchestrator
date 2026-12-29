@@ -1652,6 +1652,43 @@ describe("registerRemotesIpc", () => {
 			})]);
 		});
 
+		it("keeps a child queued while an older cleanup of the same host finishes", async () => {
+			const file = await tempFile();
+			const row = { hostId: "h_workbox", label: "workbox", url: "http://192.0.2.1:1", password: "old", accountUserId: TEST_ACCOUNT };
+			await writeFile(file, JSON.stringify({ remotes: [row, { ...row, cleanupOnly: true, pendingCoordinationDeviceIds: ["dev_old"] }] }));
+			let issue: () => void = () => {};
+			const issued = new Promise<void>((resolve) => { issue = resolve; });
+			let retireOld: () => void = () => {};
+			const oldRetired = new Promise<void>((resolve) => { retireOld = resolve; });
+			const issueCoordination = vi.fn<NonNullable<RemotesIpcDeps["issueCoordination"]>>(async () => {
+				await issued;
+				return { kind: "issued", token: coordinationToken, deviceId: coordinationDeviceId };
+			});
+			const revokeCoordination = vi.fn<NonNullable<RemotesIpcDeps["revokeCoordination"]>>(async (_entry, id) => {
+				if (id !== "dev_old") return "offline";
+				await oldRetired;
+				return "retired";
+			});
+			const ipc = fakeIpc();
+			registerRemotes(ipc.ipcMain, {
+				file, registry: new RemoteRegistry(proxy()), requireAccount: signedIn, identity: async () => "h_workbox",
+				probe: async () => "online", issueCoordination, revokeCoordination,
+			});
+			const connecting = ipc.invoke("remotes:connect", row.url);
+			await vi.waitFor(() => expect(issueCoordination).toHaveBeenCalledOnce());
+			await ipc.invoke("remotes:remove", row.url);
+			const cleaning = ipc.invoke("remotes:remove", row.url);
+			await vi.waitFor(() => expect(revokeCoordination).toHaveBeenCalledWith(expect.anything(), "dev_old"));
+			issue();
+			await expect(connecting).rejects.toThrow();
+			retireOld();
+			await cleaning;
+
+			expect(await saved(file)).toEqual([expect.objectContaining({
+				cleanupOnly: true, hostId: "h_workbox", pendingCoordinationDeviceIds: [coordinationDeviceId],
+			})]);
+		});
+
 		it("keeps desktop connections working when the remote release has no issuer", async () => {
 			const file = await tempFile();
 			const ipc = fakeIpc();

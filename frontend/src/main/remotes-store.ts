@@ -219,7 +219,7 @@ export async function addRemote(path: string, entry: RemoteEntry): Promise<void>
 	});
 }
 
-function coordinationDeviceIDs(entry: RemoteEntry, extra: string[] = []): string[] {
+function coordinationDeviceIDs(entry: Pick<RemoteEntry, "coordinationDeviceId" | "pendingCoordinationDeviceIds">, extra: string[] = []): string[] {
 	return [...new Set([
 		...(entry.pendingCoordinationDeviceIds ?? []),
 		...(entry.coordinationDeviceId ? [entry.coordinationDeviceId] : []),
@@ -296,15 +296,17 @@ export async function queueRemovedRemoteCleanup(path: string, entry: RemoteEntry
 	});
 }
 
-/** Drop exactly one completed cleanup tombstone without touching an active row at the same address. */
-export async function removeCleanupRemote(path: string, url: string, hostId?: string): Promise<void> {
+/** Drop the children a cleanup revoked. Its tombstone stays while others, queued meanwhile, still wait. */
+export async function removeCleanupRemote(path: string, done: RemoteEntry): Promise<void> {
+	const revoked = coordinationDeviceIDs(done);
 	return serializeMutation(async () => {
 		const saved = await readStoredRemotes(path);
-		const existing = saved.remotes;
-		const remaining = existing.filter((candidate) => !(candidate.cleanupOnly
-			&& candidate.url === url
-			&& (!hostId || candidate.hostId === hostId)));
-		if (remaining.length !== existing.length) await writeRemotes(path, { ...saved, remotes: remaining });
+		const remotes = saved.remotes.flatMap((candidate) => {
+			if (!candidate.cleanupOnly || candidate.url !== done.url || (done.hostId && candidate.hostId !== done.hostId)) return [candidate];
+			const waiting = coordinationDeviceIDs(candidate).filter((id) => !revoked.includes(id));
+			return waiting.length > 0 ? [{ ...candidate, pendingCoordinationDeviceIds: waiting }] : [];
+		});
+		await writeRemotes(path, { ...saved, remotes });
 	});
 }
 

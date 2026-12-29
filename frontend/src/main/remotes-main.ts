@@ -419,7 +419,7 @@ export function registerRemotesIpc(
 	// Asks the remote host, so it never runs inside `commits`.
 	const retireCleanup = async (cleanup: RemoteEntry, account: string): Promise<void> => {
 		if (await retireCoordinationChildren(cleanup, account)) {
-			await removeCleanupRemote(file, cleanup.url, cleanup.hostId);
+			await removeCleanupRemote(file, cleanup);
 		}
 	};
 	const settled = (result: Promise<unknown>): Promise<void> => result.then(() => undefined, () => undefined);
