@@ -66,3 +66,63 @@ test("@P0 Fleet details keep the wide dark canvas background unchanged", async (
 	expect(paint.pageColor).toBe("transparent");
 	expect(paint.alpha, JSON.stringify(paint)).toBe(0);
 });
+
+/** What the screen shows at a point, where a see-through window's own tint counts too. */
+async function pixel(page: Page, x: number, y: number) {
+	const png = (await page.screenshot({ clip: { x, y, width: 1, height: 1 } })).toString("base64");
+	return page.evaluate(async (png) => {
+		const image = new Image();
+		image.src = `data:image/png;base64,${png}`;
+		await image.decode();
+		const context = document.createElement("canvas").getContext("2d")!;
+		context.drawImage(image, 0, 0);
+		return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+	}, png);
+}
+
+for (const theme of ["dark", "light"] as const) for (const translucent of [true, false]) {
+	test(`Team list's held manager row and narrow details have the list's colour: ${theme}, ${translucent ? "translucent" : "solid"} window @T0`, async ({ page }) => {
+		// Low enough that a team scrolls under its manager.
+		await page.setViewportSize({ width: 1280, height: 280 });
+		await page.emulateMedia({ reducedMotion: "reduce", colorScheme: theme });
+		await installFakeAgent(page, {
+			platform: "MacIntel",
+			projectId: "marigold-tools",
+			projectName: "Marigold tools",
+			workers: ["Garden", "Kitchen"].flatMap((name) => [
+				{ id: name, title: `${name} manager`, parentSessionId: "marigold-tools-orchestrator" },
+				...[1, 2, 3, 4].map((index) => ({ id: `${name}-${index}`, title: `${name} worker ${index}`, parentSessionId: name })),
+			]),
+		});
+		await page.addInitScript(([theme, translucent]) => {
+			localStorage.setItem("ao.theme", theme!);
+			localStorage.setItem("ao.windowTranslucency", translucent!);
+		}, [theme, String(translucent)]);
+		await page.goto("/#/fleet");
+		await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
+		await expect(page.locator("html[data-window-translucent=true]")).toHaveCount(translucent ? 1 : 0);
+		const tree = page.getByRole("tree", { name: "Session hierarchy" });
+		await expect(tree.getByRole("treeitem", { name: /^Garden manager/ })).toBeVisible();
+		await tree.click({ button: "right", position: { x: 12, y: 12 } });
+		await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Group sessions/ }).click();
+		await page.getByRole("menuitemradio", { name: "Team list" }).click();
+
+		const row = (name: string) => page.locator("button[aria-pressed]").filter({ hasText: new RegExp(`^${name}`) });
+		// No opaque colour follows a see-through window's material exactly, so a step or two apart is the same.
+		const furthest = (one: number[], other: number[]) => Math.max(...one.map((part, index) => Math.abs(part - other[index]!)));
+		await row("Kitchen worker 4").focus();
+		const held = page.locator("h3").filter({ has: row("Kitchen manager") });
+		await expect.poll(async () => (await readPaint(held)).alpha).toBe(255);
+		const box = (await row("Kitchen manager").boundingBox())!;
+		const list = await pixel(page, box.x - 6, box.y + 20);
+		expect(furthest(await pixel(page, box.x + box.width - 10, box.y + 20), list)).toBeLessThanOrEqual(3);
+
+		await page.setViewportSize({ width: 700, height: 480 });
+		await row("Kitchen worker 2").click();
+		const panel = page.getByRole("complementary", { name: "Session details" });
+		await expect(panel).toHaveCSS("position", "absolute");
+		expect((await readPaint(panel)).alpha).toBe(255);
+		const cover = (await panel.boundingBox())!;
+		expect(furthest(await pixel(page, cover.x + 4, cover.y + cover.height - 20), list)).toBeLessThanOrEqual(3);
+	});
+}

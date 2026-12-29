@@ -91,6 +91,7 @@ import {
 import {
 	getSessionRowIndicator,
 	isSessionRowWorkingIndicator,
+	sessionAttentionLabelKey,
 	sessionNeedsInput,
 } from "../lib/session-presentation";
 import { isSessionTitleNaming } from "../lib/session-branch";
@@ -1944,8 +1945,9 @@ const ProjectItem = memo(function ProjectItem({
 	const projectWorking = !projectNeedsInput && sessionIndicators.some(isSessionRowWorkingIndicator);
 	const projectHasUnread = useSessionReadStore((state) => {
 		if (projectNeedsInput || projectWorking) return false;
+		// A closed project shows no alert, so a failed start still counts as unread news.
 		return visibleSessions.some(
-			(session, index) => session.id !== openSessionId && sessionIndicators[index] === null && isSessionUnread(session, state),
+			(session, index) => session.id !== openSessionId && (sessionIndicators[index] === null || session.provisionState === "failed") && isSessionUnread(session, state),
 		);
 	});
 	const projectActivity = projectNeedsInput
@@ -3460,6 +3462,8 @@ const SessionRow = memo(function SessionRow({
 	][Math.min(stack?.depth ?? 0, 3)];
 	const isDragging = Boolean(dragHandle?.isDragging);
 	const indicator = getSessionRowIndicator(session);
+	// The alert is a picture only, so a failed start is also named for screen readers.
+	const startFailedLabel = indicator === "attention" && session.provisionState === "failed" ? t(sessionAttentionLabelKey(session)) : undefined;
 	const naming = isSessionTitleNaming(session);
 	const wasNamingRef = useRef(naming);
 	const [titleRevealed, setTitleRevealed] = useState(false);
@@ -3669,7 +3673,7 @@ const SessionRow = memo(function SessionRow({
 					data-sidebar-nav-row="session"
 					role="treeitem"
 					aria-level={level}
-					aria-label={t("shell.openSession", { title: [session.title, stackLabel, hostLabel, cloud ? t("shell.cloudProjectBadge") : undefined].filter(Boolean).join(" · ") })}
+					aria-label={t("shell.openSession", { title: [session.title, startFailedLabel, stackLabel, hostLabel, cloud ? t("shell.cloudProjectBadge") : undefined].filter(Boolean).join(" · ") })}
 					className={cn(
 						"flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg py-0 text-left text-sm outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring",
 						// In the tree the pill starts after the arm, so the dot keeps the

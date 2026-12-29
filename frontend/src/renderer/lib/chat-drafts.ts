@@ -71,6 +71,8 @@ export interface ChatDraftInlineEdit {
 	turnId: string;
 	text: string;
 	content: ConversationContentSummary[];
+	/** The branch the edit was made on. Absent where the chat named none, and on edits saved before this was recorded. */
+	branchId?: string;
 }
 
 export interface ChatDraftQueuedEdit {
@@ -848,7 +850,8 @@ function isInlineEdit(value: unknown): value is ChatDraftInlineEdit {
 			edit.turnId.length > 0 &&
 			typeof edit.text === "string" &&
 			Array.isArray(edit.content) &&
-			edit.content.every(isContentSummary)
+			edit.content.every(isContentSummary) &&
+			(edit.branchId === undefined || typeof edit.branchId === "string")
 	);
 }
 
@@ -1618,6 +1621,7 @@ export function prepareChatInlineEditDelivery(
 					text: input.text,
 					content: input.content,
 					revision: draftEditRevision(),
+					branchId: input.branchId,
 			};
 	const mutation: ChatInlineEditDelivery = {
 		kind: "inline-edit",

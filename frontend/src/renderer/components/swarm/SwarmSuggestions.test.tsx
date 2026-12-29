@@ -121,8 +121,9 @@ function renderPage({ text = GOAL, on = false, workers }: { text?: string; on?: 
 	if (on) useSwarmStore.setState({ on: { [scopes[0].sessionId]: true } });
 	if (workers) setSwarmWorkers(scopes[0].sessionId, workers);
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-	const view = render(<QueryClientProvider client={client}><TooltipProvider><Page /></TooltipProvider></QueryClientProvider>);
-	return { ...view, user: userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) }) };
+	const page = () => <QueryClientProvider client={client}><TooltipProvider><Page /></TooltipProvider></QueryClientProvider>;
+	const view = render(page());
+	return { ...view, redraw: () => view.rerender(page()), user: userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) }) };
 }
 
 type User = ReturnType<typeof userEvent.setup>;
@@ -601,6 +602,37 @@ describe("a run that fails", () => {
 		await press(user, "Suggest workers");
 		expect(screen.queryByTestId("usage-limit-marker")).not.toBeInTheDocument();
 		expect(asks()).toHaveLength(2);
+	});
+});
+
+describe("a suggestion refused for its usage limit, once the orchestrator is at one too", () => {
+	/** Refused, then the orchestrator's own turn says until when; that time passes. */
+	async function limitLifts(provider: WorkspaceSession["provider"]) {
+		h.workspaces = project([orchestrator({ provider })]);
+		const { user, redraw } = renderPage();
+		await turnOn(user);
+		await wait();
+		await lastAsk().refuse(409, "CHAT_USAGE_LIMITED", "The agent's account is at its usage limit");
+		h.workspaces = project([orchestrator({ provider, lastTurnFailure: { turnId: "turn-1", usageLimited: true } } as Partial<WorkspaceSession>)]);
+		h.daemon.turns["orch-1"] = [{ id: "turn-1", state: "failed", usageLimit: { resetsAt: new Date(Date.now() + 60_000).toISOString(), autoResume: false } }];
+		redraw();
+		await wait();
+		// One strip, and it names the time.
+		expect(screen.getAllByTestId("usage-limit-marker")).toHaveLength(1);
+		expect(screen.getByText(/^Resets at .+\.$/)).toBeInTheDocument();
+		await idle(60_000);
+	}
+
+	it("goes with the orchestrator's limit when that runs on Claude Code too", async () => {
+		await limitLifts("claude-code");
+		expect(screen.queryByTestId("usage-limit-marker")).not.toBeInTheDocument();
+		expect(suggestionButtons()).toEqual(["Suggest workers"]);
+	});
+
+	it("comes back when the orchestrator runs on another agent, whose limit is its own", async () => {
+		await limitLifts("codex");
+		expect(screen.getByTestId("usage-limit-marker")).toBeInTheDocument();
+		expect(screen.queryByText(/^Resets at/)).not.toBeInTheDocument();
 	});
 });
 

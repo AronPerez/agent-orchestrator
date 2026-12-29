@@ -1549,7 +1549,7 @@ function copyWholeMessageAsTyped(event: ClipboardEvent<HTMLDivElement>, typed: s
  * render as chips that open the image. "Image N" counts images in attachment
  * order, the same label the attachment row and the composer use.
  */
-function ProseWithInlineImages({
+export function ProseWithInlineImages({
 	text,
 	attachments,
 	sessionId,

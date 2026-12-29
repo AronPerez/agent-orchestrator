@@ -24,7 +24,7 @@ export type FleetTreeScope<Session extends FleetTreeSession> = {
 export type FleetRollup = Record<AttentionZone, number>;
 /** A session's state as Fleet says it: the attention zones, with idle on its own. */
 export type FleetState = AttentionZone | "idle";
-export type FleetGroupBy = "manager" | "status";
+export type FleetGroupBy = "manager" | "status" | "team";
 export type FleetSessionRole = "orchestrator" | "manager" | "worker";
 export type FleetSessionAddress = { machineId: string; sessionId: string };
 /**

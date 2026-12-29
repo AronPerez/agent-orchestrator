@@ -5,6 +5,8 @@ import { rememberSentAttachments, resetSentAttachmentPreviewsForTest } from "../
 import { rememberAttachmentName } from "../../lib/chat-attachment-names";
 import { AttachmentStrip, StagedAttachmentItems } from "./StagedAttachmentItems";
 import { attachmentURL } from "./messageAttachments";
+import { ChatHostId } from "./ChatTimelineItems";
+import { sessionUiKey } from "../../lib/hosts";
 
 const API = "http://127.0.0.1:4000";
 const IMAGE = ".ao/attachments/attachment-shot.png";
@@ -302,4 +304,23 @@ describe("StagedAttachmentItems opening a text file", () => {
 		expect(await within(viewer).findByRole("alert", {}, { timeout: 10_000 })).toHaveTextContent("damaged or password protected");
 		expect(screen.queryByRole("button", { name: "attachment-c.zip" })).not.toBeInTheDocument();
 	}, 20_000);
+});
+
+// Every new task's first file is attachment-1, and two computers can both have a session shop-1.
+it("names a new task's file as it was attached in that session on that computer", () => {
+	const path = ".ao/attachments/attachment-1.csv";
+	rememberAttachmentName(path, "sizes.csv", sessionUiKey("shop-1"));
+	rememberAttachmentName(path, "prices.csv", sessionUiKey("shop-1", "studio"));
+	const items = (sessionId: string) => <StagedAttachmentItems paths={[path]} sessionId={sessionId} apiBaseUrl={null} ariaLabel={sessionId} />;
+
+	render(<>
+		<section aria-label="here">{items("shop-1")}</section>
+		<section aria-label="other session">{items("shop-2")}</section>
+		<ChatHostId.Provider value="studio"><section aria-label="other computer">{items("shop-1")}</section></ChatHostId.Provider>
+	</>);
+
+	expect(screen.getByRole("region", { name: "here" })).toHaveTextContent("sizes.csv");
+	expect(screen.getByRole("region", { name: "other session" })).toHaveTextContent("attachment-1.csv");
+	expect(screen.getByRole("region", { name: "other computer" })).toHaveTextContent("prices.csv");
+	window.localStorage.clear();
 });

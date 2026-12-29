@@ -21,6 +21,7 @@ import { dropReportPrompt, sessionNameFromBrief } from "../lib/report-problem";
 import { chatDraftScopeKey, getChatComposerMutation, loadChatSessionDraft, newChatDraftScope, readChatSessionDraft, returnUnsentChatComposerDelivery, subscribeChatDraftRuntime, writeChatAttachments, writeChatComposerText, type ChatDraftScope } from "../lib/chat-drafts";
 import { isTerminalLaunch, pruneTerminalLaunchRequests, readTerminalLaunchRequest, writeTerminalLaunchRequest, type PendingLaunch } from "../lib/new-task-launch-requests";
 import { pruneHeldFiles, releaseLostStagedFiles } from "../lib/held-files";
+import { rememberAttachmentName } from "../lib/chat-attachment-names";
 import { labelForHost } from "../lib/host-clients";
 import { LOCAL_HOST, refKey } from "../lib/hosts";
 import { hostsWithRepo } from "../lib/repo-hosts";
@@ -573,6 +574,12 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			bytes: attachment.file?.size ?? Math.floor((attachment.data.length * 3) / 4),
 			file: attachment.file ?? (attachment.data ? decodeSentAttachment(attachment.data, attachment.mimeType) : undefined),
 		}));
+		// Every new task gives its files the same paths, so an unnamed one clears the
+		// name an earlier task's file left on this page.
+		const nameFilesIn = (sessionId: string) => held.forEach((attachment, index) => {
+			rememberAttachmentName(paths[index]!, attachment.name, sessionUiKey(sessionId, hostId));
+		});
+		nameFilesIn(draftId);
 		// The page's message tiles belong to its draft chat; its inline images to the prepared worktree's session.
 		if (previews.length > 0) {
 			rememberSentAttachments(previews, draftId);
@@ -581,6 +588,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		return {
 			text: withSpawnAttachmentReferences(text, paths),
 			showInSession: (sessionId: string) => {
+				nameFilesIn(sessionId);
 				if (previews.length > 0) rememberSentAttachments(previews, sessionId);
 			},
 		};
@@ -990,6 +998,8 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 				// from outside this page.
 				key={`${projectId}:${draftRevision}`}
 				snapshot={snapshot}
+				// Until the project says which agent it runs, the one shown is a guess.
+				openingAgentUnknown={task.projectLoading && !task.agentPicked}
 				onSessionLinkOpen={openSessionLink}
 				uiSessionId={draftId}
 				assetBaseUrl={remoteBase}

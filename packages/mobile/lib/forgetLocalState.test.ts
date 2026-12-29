@@ -32,6 +32,7 @@ vi.mock("./hosts", () => ({ loadHosts: async () => [] }));
 vi.mock("./files/reviewPersistence", () => ({ flushReviewPersistence: () => reviews.flush?.() ?? Promise.resolve() }));
 
 import { boardKey } from "./boardSnapshot";
+import { closedParentsKey } from "./closedParentsStore";
 import { addReviewComment, reviewComments, reviewKey } from "./files/reviewStore";
 import { cloudBoardKey } from "./cloud/cloudBoard";
 import { forgetAccountState, forgetMachineState } from "./forgetLocalState";
@@ -48,6 +49,8 @@ describe("forgetting what the app kept across being closed", () => {
 	it("leaves nothing of a forgotten machine's: board, New task draft, review comments, last screen", async () => {
 		store.items.set(boardKey("host.machine-a"), "{}");
 		store.items.set(boardKey("host.machine-b"), "{}");
+		store.items.set(closedParentsKey("machine-a"), "[]");
+		store.items.set(closedParentsKey("machine-b"), "[]");
 		store.items.set(SPAWN_DRAFT_KEY, draft({ hostId: "machine-a", accountId: null }));
 		store.items.set(LAST_ROUTE_KEY, JSON.stringify({ href: "/session/s1?hostId=machine-a", leftAt: 1 }));
 		// Repository names, which can be private, kept with the merge method picked for each.
@@ -55,7 +58,7 @@ describe("forgetting what the app kept across being closed", () => {
 		addReviewComment(reviewKey("machine-a", "s1"), { label: "x", feedback: "a's", target });
 		addReviewComment(reviewKey("machine-b", "s1"), { label: "x", feedback: "b's", target });
 		await forgetMachineState("machine-a");
-		expect([...store.items.keys()]).toEqual([boardKey("host.machine-b")]);
+		expect([...store.items.keys()]).toEqual([boardKey("host.machine-b"), closedParentsKey("machine-b")]);
 		expect(reviewComments(reviewKey("machine-a", "s1"))).toEqual([]);
 		expect(reviewComments(reviewKey("machine-b", "s1"))).toHaveLength(1);
 	});

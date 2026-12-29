@@ -84,6 +84,30 @@ for (const followUp of ["", "Keep the old order"]) {
 	});
 }
 
+test("leaving while a send waits for its project hands the text back, with nothing to confirm or send later @T0", async ({ page, baseURL }) => {
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, holdProject: true });
+	try {
+		fixture.releasePermissions();
+		await expect.poll(() => fixture.projectLoaded).toBe(true);
+		await fixture.task.fill("Add a size filter");
+		await expect(fixture.sendButton).toBeEnabled();
+		await fixture.task.press("Enter");
+		await expect(fixture.task).not.toContainText("Add a size filter");
+		// Home is a New task page of its own, open before the first one's wait has ended.
+		await page.evaluate(() => { location.hash = "#/?project=storefront"; });
+		await expect(fixture.task).toContainText("Add a size filter");
+		await expect(fixture.task).toHaveAttribute("contenteditable", "true");
+		await expect(page.getByText(/delivery wasn’t confirmed/)).toHaveCount(0);
+		fixture.releaseProject();
+		await expect(fixture.sendButton).toBeEnabled();
+		expect(fixture.requests).toHaveLength(0);
+		await expect(page.getByText(/delivery wasn’t confirmed/)).toHaveCount(0);
+		expect(fixture.pageErrors).toEqual([]);
+	} finally {
+		fixture.releaseProject();
+	}
+});
+
 test("ordinary Chat retry details must be saved before the first launch @T0", async ({ page, baseURL }, info) => {
 	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
 	fixture.releasePermissions();

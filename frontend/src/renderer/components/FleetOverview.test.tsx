@@ -348,6 +348,21 @@ describe("FleetOverview", () => {
 			expect(titles().slice(-2)).toEqual(["Review", "6 Working"]);
 		});
 
+		it("stacks new workers once they work, though they were idle while they were set up", () => {
+			const crew = (count: number, status: WorkspaceSession["status"], overrides: Partial<WorkspaceSession>) =>
+				Array.from({ length: count }, (_, index) => worker(`${status}-${index}`, `Crew ${index + 1}`, status, overrides));
+			const fleet = (...workers: WorkspaceSession[]) => (
+				<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} />
+			);
+			const idle = crew(5, "idle", { provisionState: "ready" });
+			const fresh = Array.from({ length: 5 }, (_, index) => worker(`fresh-${index}`, `Fresh ${index + 1}`, "idle", { provisionState: "provisioning" }));
+			const { rerender } = render(fleet(...idle, ...fresh));
+			expect(titles().slice(-1)).toEqual(["10 Idle"]);
+
+			rerender(fleet(...idle, ...fresh.map((each) => ({ ...each, status: "working" as const }))));
+			expect(titles().slice(-2)).toEqual(["5 Idle", "5 Working"]);
+		});
+
 		it("holds the stacks through a filter that matches nothing", async () => {
 			const crew = Array.from({ length: 5 }, (_, index) => worker(`crew-${index}`, `Crew ${index + 1}`, "working"));
 			const fleet = (...workers: WorkspaceSession[]) => (
@@ -1649,6 +1664,103 @@ describe("FleetOverview", () => {
 				expect(isShown(card("Alpha team"))).toBe(true);
 			});
 
+			it("keeps two managers under one manager side by side when it starts workers, and when one of them is closed", () => {
+				Object.assign(room, { width: 1190, height: 841 });
+				const fleet = (own: number) => [workspace("project", "Project", [
+					session("lead", "Lead", "working", { kind: "orchestrator" }),
+					session("top", "Top manager", "working", { parentSessionId: "lead" }),
+					...["alpha", "beta"].flatMap((team) => [
+						session(team, `${team} team`, "working", { parentSessionId: "top" }),
+						...Array.from({ length: 2 }, (_, index) => session(`${team}-${index}`, `${team} worker ${index}`, "working", { parentSessionId: team })),
+					]),
+					...Array.from({ length: own }, (_, index) => session(`own-${index}`, `Own worker ${index}`, "working", { parentSessionId: "top" })),
+				])];
+				const areBeside = (one: string, other: string) => expect(drawnAt(card(one)).top).toBe(drawnAt(card(other)).top);
+				const { rerender } = render(<FleetOverview localWorkspaces={fleet(0)} onOpen={vi.fn()} />);
+				// Opened by the person, so it stays open when it grows to eight sessions.
+				fold(card("Top manager"));
+				unfold(card("Top manager"));
+				for (const own of [0, 1, 2]) {
+					rerender(<FleetOverview localWorkspaces={fleet(own)} onOpen={vi.fn()} />);
+					areBeside("alpha team", "beta team");
+					areBeside("beta worker 0", "beta worker 1");
+				}
+				fold(card("alpha team"));
+				areBeside("alpha team", "beta team");
+				areBeside("beta worker 0", "beta worker 1");
+			});
+
+			describe("a manager of managers while Fleet stays open", () => {
+				const tiers = (alpha: number, own = 0, ...ended: string[]) => [workspace("project", "Project", [
+					session("lead", "Lead", "working", { kind: "orchestrator" }),
+					session("top", "Top manager", "working", { parentSessionId: "lead" }),
+					...([["alpha", alpha], ["beta", 4]] as const).flatMap(([team, workers]) => [
+						session(team, `${team} team`, "working", { parentSessionId: "top" }),
+						...Array.from({ length: workers }, (_, index) => session(`${team}-${index}`, `${team} worker ${index}`, "working", { parentSessionId: team })),
+					]),
+					...Array.from({ length: own }, (_, index) => session(`own-${index}`, `Own worker ${index}`, "working", { parentSessionId: "top" })),
+				].map((item) => ended.includes(item.id) ? { ...item, status: "terminated" as const, isTerminated: true } : item))];
+				const show = (fleet: WorkspaceSummary[], loaded = true) => {
+					Object.assign(room, { width: 1190, height: 841 });
+					const view = render(<FleetOverview localWorkspaces={fleet} localWorkspacesLoaded={loaded} onOpen={vi.fn()} />);
+					// Opened by the person, so it stays open whatever its size.
+					if (card("Top manager").getAttribute("aria-expanded") === "true") fold(card("Top manager"));
+					unfold(card("Top manager"));
+					return { ...view, change: (next: WorkspaceSummary[]) => view.rerender(<FleetOverview localWorkspaces={next} onOpen={vi.fn()} />) };
+				};
+				const isBeside = (one: string, other: string) => drawnAt(card(one)).top === drawnAt(card(other)).top;
+				const areBeside = () => ({ teams: isBeside("alpha team", "beta team"), workers: isBeside("beta worker 0", "beta worker 1") });
+				const SIDE_BY_SIDE = { teams: true, workers: true };
+				const BELOW = { teams: false, workers: false };
+
+				it("keeps its teams side by side when one of them drops to a single worker, to none, and ends", () => {
+					const { change } = show(tiers(2));
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					change(tiers(2, 0, "alpha-0"));
+					expect(screen.queryByRole("treeitem", { name: /^alpha worker 0/ })).not.toBeInTheDocument();
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					change(tiers(2, 0, "alpha-0", "alpha-1"));
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					change(tiers(2, 1, "alpha-0", "alpha-1", "alpha"));
+					expect(screen.queryByRole("treeitem", { name: /^alpha/ })).not.toBeInTheDocument();
+					expect(isBeside("beta worker 0", "beta worker 1")).toBe(true);
+				});
+
+				it("keeps its teams under each other when one of them gets its second worker", () => {
+					const { change } = show(tiers(1));
+					expect(areBeside()).toEqual(BELOW);
+					change(tiers(2));
+					expect(card("alpha worker 1")).toBeInTheDocument();
+					expect(areBeside()).toEqual(BELOW);
+				});
+
+				it("does not hold what was saved from a machine until it has answered", () => {
+					const { rerender } = show(tiers(1), false);
+					expect(areBeside()).toEqual(BELOW);
+					rerender(<FleetOverview localWorkspaces={tiers(2)} localWorkspacesLoaded onOpen={vi.fn()} />);
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+				});
+
+				it("comes back from By status as it was", async () => {
+					const { change } = show(tiers(2));
+					change(tiers(2, 0, "alpha-0"));
+					await chooseGrouping("By status");
+					await chooseGrouping("By manager");
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+				});
+
+				it("decides again when Fleet is opened again, and when the person changes what is shown", async () => {
+					const { change, unmount } = show(tiers(1));
+					change(tiers(2));
+					expect(areBeside()).toEqual(BELOW);
+					await showArchived();
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					unmount();
+					show(tiers(1));
+					expect(areBeside()).toEqual(BELOW);
+				});
+			});
+
 			it.each([1430, 1190])("cuts no card at the sides when the middle one is closed and opened again, map %i", (width) => {
 				Object.assign(room, { width, height: 841 });
 				render(<FleetOverview localWorkspaces={teamsOf([1, 3, 4], 2)} onOpen={vi.fn()} />);
@@ -1700,6 +1812,179 @@ describe("FleetOverview", () => {
 				expect(right - left).toBeGreaterThan(1030.5);
 				expect(left).toBeLessThanOrEqual(8.5);
 				expect(right).toBeGreaterThanOrEqual(1021.5);
+				// No more than is missing, although the closed card is at the edge and shows whole.
+				expect(Math.max(-left, right - 1030)).toBeLessThanOrEqual(right - left - 1030 + 0.5);
+			});
+
+			// The project's page in a window of 1280 by 800, beside the sidebar.
+			const openProject = (counts: readonly number[], ownWorkers: number, mixed = false) => {
+				Object.assign(room, { width: 1030, height: 696 });
+				vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+					return this === screen.getByRole("button", { name: "Zoom out" }).parentElement ? new DOMRect(12, 650, 207, 34) : new DOMRect();
+				});
+				const [project] = teamsOf(counts, ownWorkers);
+				// Workers in different states do not pile up.
+				const sessions = project!.sessions.map((item, index) => mixed && /^[A-Z].*-/.test(item.id) ? { ...item, status: (["working", "needs_input", "idle"] as const)[index % 3]! } : item);
+				render(<FleetOverview localWorkspaces={[{ ...project!, sessions }]} onOpen={vi.fn()} scope={{ projectId: "project", machineId: LOCAL_HOST }} />);
+			};
+			const wholeCards = () => screen.getAllByRole("treeitem").filter((element) => {
+				const { left, right } = sidesOf(element);
+				const { top, bottom } = drawnAt(element);
+				const covered = left < 219 && right > 12 && top < 684 && bottom > 650;
+				return left >= -0.5 && right <= 1030.5 && top >= -0.5 && bottom <= 696.5 && !covered;
+			});
+			const toggle = (name: string) => (card(name).getAttribute("aria-expanded") === "true" ? fold : unfold)(card(name));
+
+			it.each<[string, number[], number, string[], "left" | "right" | "both", boolean?]>([
+				["the left side whole", [1, 8], 1, ["Beta team"], "left"],
+				["the right side whole", [8, 4, 2, 1, 3], 1, ["Gamma team", "Alpha team"], "right"],
+				["the right side whole, as the controls cover a card at the left", [1, 7], 2, ["Beta team"], "right", true],
+				["the left side whole when the right one keeps as many", [8, 4, 2, 1, 3], 1, ["Alpha team"], "left"],
+				["both sides cut alike when no side keeps more", [8, 2, 3], 1, ["Alpha team"], "both", true],
+			])("keeps the most cards whole when those in view need more than the width: %s", (_, counts, ownWorkers, toggled, whole, mixed = false) => {
+				openProject(counts, ownWorkers, mixed);
+				toggled.slice(0, -1).forEach(toggle);
+				const seen = wholeCards().filter((element) => drawnAt(element).bottom <= 696 - 56);
+				toggle(toggled.at(-1)!);
+				const kept = seen.filter((element) => element.isConnected).map(sidesOf);
+				const left = Math.min(...kept.map((sides) => sides.left));
+				const right = Math.max(...kept.map((sides) => sides.right));
+				expect(right - left).toBeGreaterThan(1030.5);
+				if (whole === "left") expect(left).toBeCloseTo(0, 0);
+				if (whole === "right") expect(right).toBeCloseTo(1030, 0);
+				if (whole === "both") expect(-left).toBeCloseTo(right - 1030, 0);
+			});
+
+			it.each([
+				["five teams, the large one opened", [8, 4, 2, 1, 3], 1, ["Alpha team"], 12],
+				["three teams, the large one opened", [7, 3, 2], 0, ["Alpha team"], 10],
+				["five teams, one closed and the large one opened", [8, 4, 2, 1, 3], 1, ["Gamma team", "Alpha team"], 13],
+			] as const)("counts the cards that stay whole: %s", (_, counts, ownWorkers, toggled, whole) => {
+				openProject(counts, ownWorkers);
+				toggled.forEach(toggle);
+				expect(wholeCards()).toHaveLength(whole);
+			});
+
+			it("shows the opened team's own workers too when they fit beside the cards that were in view", () => {
+				Object.assign(room, { width: 1030, height: 741 });
+				render(<FleetOverview localWorkspaces={teamsOf([9, 4, 2], 3)} onOpen={vi.fn()} />);
+				unfold(card("Alpha team"));
+				const { left, right } = sidesOf(screen.getByRole("treeitem", { name: "9 Idle" }));
+				expect(left).toBeGreaterThanOrEqual(-0.5);
+				expect(right).toBeLessThanOrEqual(1030.5);
+			});
+
+			it("gives the opened team's own workers only the room that the cards in view leave", () => {
+				Object.assign(room, { width: 1030, height: 741 });
+				render(<FleetOverview localWorkspaces={teamsOf([8, 4], 0)} onOpen={vi.fn()} />);
+				const seen = screen.getAllByRole("treeitem");
+				unfold(card("Alpha team"));
+				const kept = seen.map(sidesOf);
+				expect(Math.min(...kept.map(({ left }) => left))).toBeGreaterThanOrEqual(-0.5);
+				expect(Math.max(...kept.map(({ right }) => right))).toBeCloseTo(1022, 0);
+				expect(sidesOf(screen.getByRole("treeitem", { name: "8 Idle" })).left).toBeLessThan(-0.5);
+			});
+
+			describe("closing the details", () => {
+				const measure = () => act(() => resized.forEach((callback) => callback([], {} as ResizeObserver)));
+				/** Picks a session, as the details take room from the map. */
+				const pick = async (name: string) => {
+					await userEvent.click(card(name));
+					await screen.findByRole("complementary", { name: "Session details" });
+					measure();
+				};
+				const closeDetails = async () => {
+					await userEvent.click(screen.getAllByRole("button", { name: "Close details" })[0]!);
+					expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+					measure();
+				};
+				const drawing = () => {
+					const sides = screen.getAllByRole("treeitem").map(sidesOf);
+					return { left: Math.min(...sides.map(({ left }) => left)), right: Math.max(...sides.map(({ right }) => right)) };
+				};
+				it.each(["Beta worker 0", "Beta worker 1", "Beta worker 2", "Beta worker 3", "Gamma worker 0", "Gamma worker 1", "Delta worker 0"])("shows the whole width again: %s", async (name) => {
+					openProject([8, 4, 2, 1, 3], 1);
+					const before = wholeCards().length;
+					await pick(name);
+					expect(sidesOf(card(name)).right).toBeLessThanOrEqual(1030.5 - DETAILS_WIDTH);
+					await closeDetails();
+					expect(drawing().left).toBeGreaterThanOrEqual(-0.5);
+					expect(drawing().right).toBeLessThanOrEqual(1030.5);
+					expect(wholeCards()).toHaveLength(before);
+				});
+
+				it.each(["Beta worker 0", "Beta worker 2", "Gamma worker 0", "Gamma worker 1"])("leaves a map alone that was not cut on the left: %s", async (name) => {
+					openProject([8, 4, 2, 1, 3], 1);
+					// Low enough that a card in the last row moves the map up a little.
+					room.height = 664;
+					measure();
+					const before = drawing();
+					await pick(name);
+					expect(drawing()).toEqual(before);
+					await closeDetails();
+					expect(drawing()).toEqual(before);
+				});
+
+				it("fills the width when the drawing needs more", async () => {
+					openProject([8, 4, 2, 1, 3], 1);
+					fold(card("Gamma team"));
+					expect(drawing().right - drawing().left).toBeGreaterThan(1030.5);
+					await pick("Gamma team");
+					expect(drawing().right).toBeLessThan(1000);
+					await closeDetails();
+					expect(drawing().right).toBeCloseTo(1022, 0);
+					expect(sidesOf(card("Gamma team")).right).toBeLessThanOrEqual(1030.5);
+				});
+
+				it("leaves the map alone when the person moved it meanwhile", async () => {
+					openProject([8, 4, 2, 1, 3], 1);
+					await pick("Beta worker 1");
+					fireEvent.wheel(screen.getByRole("tree"), { deltaX: 40 });
+					const moved = drawing();
+					expect(moved.left).toBeLessThan(-0.5);
+					await closeDetails();
+					expect(drawing()).toEqual(moved);
+				});
+
+				it("keeps the card with the focus in view when the window narrows later", async () => {
+					Object.assign(room, { width: 1030, height: 841 });
+					render(<FleetOverview localWorkspaces={[workspace("project", "Project", [
+						session("lead", "Lead", "working", { kind: "orchestrator" }),
+						...[1, 2, 3, 4, 5].map((index) => session(`own-${index}`, `Own worker ${index}`, "working", { parentSessionId: "lead" })),
+					])]} onOpen={vi.fn()} />);
+					await userEvent.click(card("5 Working"));
+					for (const index of [1, 2, 3]) {
+						await pick(`Own worker ${index}`);
+						await closeDetails();
+						expect(card(`Own worker ${index}`)).toHaveFocus();
+						room.width = 640;
+						measure();
+						const { left, right } = sidesOf(card(`Own worker ${index}`));
+						expect([index, left >= -0.5, right <= 640.5]).toEqual([index, true, true]);
+						room.width = 1030;
+						measure();
+					}
+				});
+
+				it("moves nothing while they are open, or for another session", async () => {
+					openProject([8, 4, 2, 1, 3], 1);
+					await pick("Beta worker 1");
+					const picked = drawing();
+					expect(picked.left).toBeLessThan(-0.5);
+					measure();
+					expect(drawing()).toEqual(picked);
+					await pick("Beta worker 3");
+					expect(drawing()).toEqual(picked);
+				});
+
+				it("counts a team closed beside them as no move of the person's", async () => {
+					openProject([8, 4, 2, 1, 3], 1);
+					await pick("Beta worker 1");
+					fold(card("Delta team"));
+					await closeDetails();
+					const { left, right } = drawing();
+					expect(left < -0.5 && right < 1021.5).toBe(false);
+				});
 			});
 
 			it("leaves the card where it is when nothing would be cut", () => {
@@ -2513,6 +2798,178 @@ describe("Fleet map menu", () => {
 	const results = () => screen.getAllByRole("listitem").map((item) => item.querySelector("button span.font-medium")!.textContent);
 	const result = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}`) });
 
+	it("gives the status list the keyboard back when the entry its menu opened on is not in the chosen team", async () => {
+		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+		const choose = async (menuItem: RegExp, choice: RegExp) => {
+			await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+			act(() => within(screen.getByRole("menu", { name: "Fleet options" })).getByRole("menuitem", { name: menuItem }).focus());
+			await userEvent.keyboard("{ArrowRight}");
+			act(() => screen.getByRole("menuitemradio", { name: choice }).focus());
+			await userEvent.keyboard("{Enter}");
+			await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+		};
+		act(() => card("Checkout release").focus());
+		await choose(/^Group sessions/, /^By status/);
+		act(() => result("Confirm tax rounding").focus());
+		await choose(/^Focus a team/, /^Receipts & reporting/);
+		expect(screen.queryByRole("button", { name: /^Confirm tax rounding/ })).not.toBeInTheDocument();
+		await waitFor(() => expect(result(results()[0]!)).toHaveFocus());
+	});
+
+	it("lists Focus a team before Layout, for the keyboard too, with an icon beside Search fleet", async () => {
+		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+		act(() => card("Checkout release").focus());
+		await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+		const menu = screen.getByRole("menu", { name: "Fleet options" });
+		const search = within(menu).getByRole("menuitem", { name: "Search fleet" });
+		expect(search.querySelector("svg[aria-hidden]")).toBeInTheDocument();
+
+		for (const name of [/^Search fleet/, /^Statuses/, /^Focus a team/, /^Layout/, /^Group sessions/]) {
+			expect(within(menu).getByRole("menuitem", { name })).toHaveFocus();
+			await userEvent.keyboard("{ArrowDown}");
+		}
+	});
+
+	describe("Escape steps back to the whole map", () => {
+		const details = () => screen.queryByRole("complementary", { name: "Session details" });
+		const filterChip = () => screen.queryByRole("button", { name: "Clear Needs you filter" });
+		const teamButton = () => screen.queryByRole("button", { name: "All teams" });
+		const press = () => userEvent.keyboard("{Escape}");
+		const show = () => render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+
+		it.each([
+			["the map", "By manager", card],
+			["By status", "By status", result],
+		] as const)("undoes one thing at a time on %s, and keeps the keyboard on the worker", async (_, grouping, entry) => {
+			show();
+			if (grouping === "By status") await chooseGrouping(grouping);
+			await chooseTeam("Checkout release");
+			await chooseStatus("Needs you");
+			await userEvent.click(entry("Confirm tax rounding"));
+			expect(details()).toBeInTheDocument();
+
+			await press();
+			expect(details()).not.toBeInTheDocument();
+			expect(filterChip()).toBeInTheDocument();
+			expect(entry("Confirm tax rounding")).toHaveFocus();
+
+			await press();
+			expect(filterChip()).not.toBeInTheDocument();
+			expect(teamButton()).toBeInTheDocument();
+			expect(entry("Confirm tax rounding")).toHaveFocus();
+
+			await press();
+			expect(teamButton()).not.toBeInTheDocument();
+			expect(entry("Review refund policy")).toBeInTheDocument();
+			expect(entry("Confirm tax rounding")).toHaveFocus();
+
+			await press();
+			expect(entry("Confirm tax rounding")).toHaveFocus();
+		});
+
+		it("closes a search before the filter, from the field and from a card", async () => {
+			show();
+			await chooseStatus("Needs you");
+			const field = await openSearch();
+			await userEvent.type(field, "tax");
+			await press();
+			expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+			expect(filterChip()).toBeInTheDocument();
+
+			await userEvent.type(await openSearch(), "tax");
+			act(() => card("Confirm tax rounding").focus());
+			await press();
+			expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+			expect(filterChip()).toBeInTheDocument();
+			expect(card("Confirm tax rounding")).toHaveFocus();
+			await press();
+			expect(filterChip()).not.toBeInTheDocument();
+		});
+
+		it("leaves the filter alone while the menu or its submenu closes", async () => {
+			show();
+			await chooseStatus("Needs you");
+			await openMapMenu();
+			await press();
+			expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+			expect(filterChip()).toBeInTheDocument();
+			await openSubmenu(/^Statuses/);
+			await press();
+			expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+			expect(filterChip()).toBeInTheDocument();
+		});
+
+		it("works from the filter's own button and when nothing matches", async () => {
+			render(<FleetOverview localWorkspaces={[{ ...storefront, sessions: storefront.sessions.filter(({ id }) => id !== "store-221") }]} onOpen={vi.fn()} scope={scope} />);
+			act(() => card("Rebuild invoice PDF").focus());
+			await chooseStatus("Ready to merge");
+			act(() => screen.getByRole("button", { name: "View all sessions" }).focus());
+			await press();
+			expect(card("Rebuild invoice PDF")).toHaveFocus();
+
+			await chooseStatus("Needs you");
+			act(() => filterChip()!.focus());
+			await press();
+			expect(filterChip()).not.toBeInTheDocument();
+			expect(card("Rebuild invoice PDF")).toHaveFocus();
+		});
+
+		it("clears the filter in one press when it hides the picked session", async () => {
+			show();
+			await userEvent.click(card("Rebuild invoice PDF"));
+			await chooseStatus("Needs you");
+			expect(details()).not.toBeInTheDocument();
+			act(() => card("Confirm tax rounding").focus());
+			await press();
+			expect(filterChip()).not.toBeInTheDocument();
+			expect(details()).toBeInTheDocument();
+		});
+	});
+
+	describe("the match count", () => {
+		const count = () => screen.queryByText(/^\d+ of \d+ sessions$/, { ignore: "[aria-live]" })?.textContent;
+		const announced = () => document.querySelector("[aria-live]")!.textContent;
+
+		it("shows only while a status or search is on, and counts matches without the cards that lead to them", async () => {
+			render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+			expect(count()).toBeUndefined();
+			await chooseStatus("Needs you");
+			expect(count()).toBe("3 of 11 sessions");
+			await chooseGrouping("By status");
+			expect(count()).toBe("3 of 11 sessions");
+			await chooseStatus("All");
+			expect(count()).toBeUndefined();
+
+			// Of the team, as the Statuses menu counts it.
+			await chooseTeam("Checkout release");
+			expect(count()).toBeUndefined();
+			await chooseStatus("Needs you");
+			expect(count()).toBe("2 of 5 sessions");
+			await chooseStatus("All");
+			await userEvent.type(await openSearch(), "tax");
+			expect(count()).toBe("1 of 5 sessions");
+			await userEvent.type(screen.getByRole("searchbox"), " nothing");
+			expect(count()).toBe("0 of 5 sessions");
+		});
+
+		it("is announced when the filter changes, not when a session does", async () => {
+			const { rerender } = render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+			expect(announced()).toBe("");
+			await chooseStatus("Needs you");
+			expect(announced()).toBe("3 of 11 sessions");
+
+			const answered = storefront.sessions.map((item) => item.id === "store-214" ? { ...item, status: "working" as const } : item);
+			rerender(<FleetOverview localWorkspaces={[{ ...storefront, sessions: answered }]} onOpen={vi.fn()} scope={scope} />);
+			expect(count()).toBe("2 of 11 sessions");
+			expect(announced()).toBe("3 of 11 sessions");
+
+			await chooseStatus("Working");
+			expect(announced()).toBe("6 of 11 sessions");
+			await chooseStatus("All");
+			expect(announced()).toBe("");
+		});
+	});
+
 	it("Statuses owns every filter even with zero matches", async () => {
 		render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
 		expect(screen.queryByRole("group", { name: "Show one state" })).not.toBeInTheDocument();
@@ -2594,10 +3051,10 @@ describe("Fleet map menu", () => {
 			"Storefront lead", "Checkout release", "Check payment retries", "Receipts & reporting", "Rebuild invoice PDF",
 			"Reconcile test orders",
 		]);
-		expect(result("Confirm tax rounding")).toHaveTextContent("Reports to Checkout release");
-		expect(result("Review refund policy")).toHaveTextContent("Reports to Receipts & reporting");
-		expect(result("Checkout release")).toHaveTextContent("Reports to Storefront lead");
-		expect(result("Storefront lead")).not.toHaveTextContent("Reports to");
+		expect(result("Confirm tax rounding")).toHaveAccessibleName(/, Reports to Checkout release, /);
+		expect(result("Review refund policy")).toHaveAccessibleName(/, Reports to Receipts & reporting, /);
+		expect(result("Checkout release")).toHaveAccessibleName(/, Reports to Storefront lead, /);
+		expect(result("Storefront lead")).not.toHaveAccessibleName(/Reports to/);
 		expect(result("Confirm tax rounding")).toHaveAttribute("aria-pressed", "true");
 		expect(screen.getByRole("group", { name: "Details for Confirm tax rounding" })).toBeInTheDocument();
 
@@ -2626,8 +3083,135 @@ describe("Fleet map menu", () => {
 		await chooseStatus("Needs you");
 		await chooseGrouping("By status");
 		expect(results()).toEqual(["Confirm tax rounding", "Fix checkout timeout"]);
-		expect(result("Confirm tax rounding")).toHaveTextContent("Reports to Checkout release");
+		expect(result("Confirm tax rounding")).toHaveAccessibleName(/, Reports to Checkout release, /);
 		expect(screen.getByRole("heading").textContent).toBe("Needs you · 2");
+	});
+
+	describe("the By status cards", () => {
+		const facts = (id: string) => {
+			const item = storefront.sessions.find((candidate) => candidate.id === id)!;
+			const pr = { url: "https://example.test/pr/1", number: 1, state: "open", ci: "failing", review: "none", mergeability: "blocked", reviewComments: false, updatedAt: item.updatedAt } as const;
+			return { ...item, prs: [pr] };
+		};
+
+		it("says who a session reports to, and its status only where the icon and heading do not", async () => {
+			const sessions = storefront.sessions.map((item): WorkspaceSession => {
+				switch (item.id) {
+					case "store-216": return { ...facts(item.id), status: "ci_failed", displayStatus: "CI failing" };
+					case "store-215": return { ...facts(item.id), status: "changes_requested", displayStatus: "Merge conflicts" };
+					case "store-218": return { ...facts(item.id), displayStatus: "Fixing CI failures", ...activity("active") };
+					default: return item;
+				}
+			});
+			render(<FleetOverview localWorkspaces={[{ ...storefront, sessions }]} onOpen={vi.fn()} scope={scope} />);
+			await chooseGrouping("By status");
+			const text = (name: string) => result(name).textContent;
+
+			expect(text("Confirm tax rounding")).toBe("Confirm tax roundingCheckout release");
+			expect(text("Fix checkout timeout")).toBe("Fix checkout timeoutCheckout release · CI failing");
+			expect(text("Review refund policy")).toBe("Review refund policyReceipts & reporting · Merge conflicts · Checks failing");
+			expect(text("Check payment retries")).toBe("Check payment retriesCheckout release · Fixing CI failures");
+			expect(text("Add refund metrics")).toBe("Add refund metricsReceipts & reporting");
+			expect(text("Storefront lead")).toBe("Storefront leadOrchestrator");
+			expect(text("Reconcile test orders")).toBe("Reconcile test ordersCheckout release");
+			// What the card leaves out is still spoken.
+			expect(result("Confirm tax rounding")).toHaveAccessibleName("Confirm tax rounding, Reports to Checkout release, Input needed");
+			expect(result("Fix checkout timeout")).toHaveAccessibleName("Fix checkout timeout, Reports to Checkout release, CI failing, Checks failing");
+			for (const [name, icon] of [
+				["Confirm tax rounding", "circle-help"],
+				["Fix checkout timeout", "circle-alert"],
+				["Add refund metrics", "git-pull-request"],
+				["Update receipt copy", "clock"],
+				["Check payment retries", "activity"],
+				["Reconcile test orders", "circle"],
+			]) {
+				const icons = [...result(name!).querySelectorAll("svg[aria-hidden]")].map((svg) => svg.classList.value);
+				expect(icons, name).toEqual([expect.stringMatching(new RegExp(`\\bicon-${icon}( |$)`)), expect.stringContaining("icon-chevron-right")]);
+			}
+		});
+
+		it("opens the session of the first click when the second one lands elsewhere, and presses nothing there", async () => {
+			const onOpen = vi.fn();
+			render(<FleetOverview localWorkspaces={[storefront]} onOpen={onOpen} scope={scope} />);
+			await chooseGrouping("By status");
+			const twice = (first: HTMLElement, second: () => HTMLElement) => {
+				fireEvent.click(first, { detail: 1 });
+				fireEvent.click(second(), { detail: 2 });
+				fireEvent.doubleClick(second(), { detail: 2 });
+			};
+			const openedIds = () => onOpen.mock.calls.map(([opened]) => (opened as WorkspaceSession).id);
+			const details = () => screen.getByRole("complementary", { name: "Session details" });
+
+			twice(result("Fix checkout timeout"), () => result("Review refund policy"));
+			expect(openedIds()).toEqual(["store-216"]);
+			expect(result("Fix checkout timeout")).toHaveAttribute("aria-pressed", "true");
+			// The first click may also be the one that closes the details.
+			twice(result("Fix checkout timeout"), () => result("Review refund policy"));
+			expect(openedIds()).toEqual(["store-216", "store-216"]);
+			expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+			const next = () => within(details()).getByRole("button", { name: "Next result" });
+			twice(result("Confirm tax rounding"), next);
+			expect(openedIds()).toEqual(["store-216", "store-216", "store-214"]);
+			expect(result("Confirm tax rounding")).toHaveAttribute("aria-pressed", "true");
+
+			// Not a session's click first: nothing opens, and both clicks count.
+			twice(next(), () => result("Review refund policy"));
+			expect(openedIds()).toHaveLength(3);
+			expect(result("Review refund policy")).toHaveAttribute("aria-pressed", "true");
+			// Far from the first click it is a click of its own, as at the end of a drag.
+			fireEvent.click(result("Fix checkout timeout"), { detail: 1, clientX: 10, clientY: 10 });
+			fireEvent.doubleClick(result("Review refund policy"), { detail: 2, clientX: 90, clientY: 10 });
+			expect(openedIds()).toHaveLength(3);
+		});
+
+		it("names the project of a session that reports to nobody, and the machine it is on, across the whole fleet", async () => {
+			const away = session("away", "Remote lead", "working", { hostId: "build-box", kind: "orchestrator" });
+			const fleet = (status: RemoteHost["status"]) => (
+				<FleetOverview
+					localWorkspaces={[storefront]}
+					onOpen={vi.fn()}
+					remoteHosts={[host("build-box", "Build box", status)]}
+					remoteWorkspaces={[workspace("bakery", "Bakery", [away], { hostId: "build-box" })]}
+				/>
+			);
+			const { rerender } = render(fleet("connected"));
+			await chooseGrouping("By status");
+			expect(result("Storefront lead").textContent).toBe("Storefront leadOrchestrator · Storefront");
+			expect(result("Confirm tax rounding").textContent).toBe("Confirm tax roundingCheckout release");
+			expect(result("Remote lead").textContent).toBe("Remote leadOrchestrator · BakeryBuild box");
+			rerender(fleet("offline"));
+			expect(screen.getByText("Build box · Offline")).toBeVisible();
+			expect(result("Remote lead")).toHaveAccessibleName("Remote lead, Orchestrator, Working, Bakery, Build box, Offline");
+		});
+
+		it("moves along a row with Left and Right, and to the card above or below with Up and Down", async () => {
+			render(<FleetOverview localWorkspaces={[storefront]} onOpen={vi.fn()} scope={scope} />);
+			await chooseGrouping("By status");
+			// As drawn four across: a row for each state, and a second one under Working.
+			const rows = [["Confirm tax rounding", "Fix checkout timeout", "Review refund policy"], ["Add refund metrics"], ["Update receipt copy"], ["Storefront lead", "Checkout release", "Check payment retries", "Receipts & reporting"], ["Rebuild invoice PDF"], ["Reconcile test orders"]];
+			rows.forEach((row, top) => row.forEach((name, left) => {
+				result(name).getBoundingClientRect = () => new DOMRect(left * 250, top * 70, 240, 58);
+			}));
+			act(() => result("Confirm tax rounding").focus());
+			for (const [key, name] of [
+				["ArrowRight", "Fix checkout timeout"],
+				["ArrowRight", "Review refund policy"],
+				["ArrowDown", "Add refund metrics"],
+				["ArrowLeft", "Review refund policy"],
+				["ArrowLeft", "Fix checkout timeout"],
+				["End", "Reconcile test orders"],
+				["ArrowUp", "Rebuild invoice PDF"],
+				["ArrowUp", "Storefront lead"],
+				["ArrowRight", "Checkout release"],
+				["ArrowRight", "Check payment retries"],
+				["ArrowDown", "Rebuild invoice PDF"],
+				["Home", "Confirm tax rounding"],
+				["ArrowUp", "Confirm tax rounding"],
+			] as const) {
+				await userEvent.keyboard(`{${key}}`);
+				expect(result(name), key).toHaveFocus();
+			}
+		});
 	});
 
 	it("moves focus to the view drawn when the grouping changes or the picked session is not listed", async () => {
@@ -3533,6 +4117,23 @@ describe("placing cards by hand", () => {
 		expect(everywhere()).toEqual(mine);
 		view.rerender(statuses("mergeable", "working", "idle"));
 		expect(everywhere()).toEqual(mine);
+	});
+
+	it("puts a carried card back on Escape before the filter is touched", async () => {
+		render(<FleetOverview localWorkspaces={[storefront()]} onOpen={vi.fn()} scope={scope} />);
+		await chooseStatus("Needs you");
+		const chip = () => screen.queryByRole("button", { name: "Clear Needs you filter" });
+		const before = everywhere();
+		press(card("Confirm tax rounding"));
+		carry(card("Confirm tax rounding"), 60, 90);
+		expect(everywhere()).not.toEqual(before);
+		fireEvent.keyDown(card("Confirm tax rounding"), { key: "Escape" });
+		expect(everywhere()).toEqual(before);
+		expect(chip()).toBeInTheDocument();
+		release(card("Confirm tax rounding"));
+
+		fireEvent.keyDown(card("Confirm tax rounding"), { key: "Escape" });
+		expect(chip()).not.toBeInTheDocument();
 	});
 
 	it("starts only after 5 pixels with the main button on a session card, and a cancelled drag changes nothing", async () => {
