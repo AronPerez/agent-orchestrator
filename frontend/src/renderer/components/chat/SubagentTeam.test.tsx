@@ -150,6 +150,33 @@ describe("SubagentTeam", () => {
 		expect(within(screen.getByRole("button", { name: /1 subagent/ })).getByText("1 failed")).toBeInTheDocument();
 	});
 
+	it("marks a child that waits on the reader amber, and only a failed one red", () => {
+		// Its own session has asked and has no answer yet.
+		const asks: ConversationActivity = {
+			...command("a1", "tool-asks", "", "pending"),
+			activityKind: "mcp_tool",
+			detail: { parentProviderItemId: "tool-asks", providerToolName: "SubagentRun" },
+		};
+		render(
+			<SubagentTeam
+				launches={[launch("asks", "Audit: allergens"), launch("over", "Audit: cart", "failed")]}
+				steps={new Map([["asks", [asks]]])}
+				live={new Set(["asks"])}
+				harness="claude-code"
+			/>,
+		);
+		const header = within(screen.getByRole("button", { name: /2 subagents/ }));
+		expect(header.getByText("1 needs you")).toHaveClass("text-status-in-review");
+		expect(header.getByText("1 failed")).toHaveClass("text-destructive");
+		openTeam();
+		const waiting = screen.getByRole("button", { name: /Audit: allergens/ });
+		expect(within(waiting).getByText("Needs you")).toHaveClass("text-status-in-review");
+		expect(waiting.querySelector(".rounded-full.ring-1")).toHaveClass("bg-status-in-review");
+		const failed = screen.getByRole("button", { name: /Audit: cart/ });
+		expect(within(failed).getByText("Failed")).toHaveClass("text-destructive");
+		expect(failed.querySelector(".rounded-full.ring-1")).toHaveClass("bg-destructive");
+	});
+
 	it("keeps a child working after its turn settles while one of its steps still runs", () => {
 		team(false);
 		openTeam();

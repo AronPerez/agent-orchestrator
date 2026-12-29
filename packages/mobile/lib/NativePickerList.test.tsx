@@ -3,11 +3,12 @@ import { type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const platform = vi.hoisted(() => ({ OS: "android" }));
+const announce = vi.hoisted(() => vi.fn());
 
 vi.mock("@expo/ui", async () => {
 	const { createElement } = await import("react");
 	const host = (name: string) => (props: { children?: ReactNode }) => createElement(name, props, props.children);
-	return { FieldGroup: Object.assign(host("FieldGroup"), { Section: host("FieldGroupSection") }), Host: "Host", ListItem: "ListItem" };
+	return { FieldGroup: Object.assign(host("FieldGroup"), { Section: host("FieldGroupSection"), SectionHeader: host("SectionHeader") }), Host: "Host", ListItem: "ListItem" };
 });
 vi.mock("@expo/ui/jetpack-compose", async () => {
 	const { createElement } = await import("react");
@@ -30,12 +31,21 @@ vi.mock("@expo/ui/jetpack-compose/modifiers", () => ({
 	fillMaxWidth: () => ({ fillMaxWidth: true }),
 	selectable: (selected: boolean, handler: () => void, role: string) => ({ selectable: { selected, handler, role } }),
 }));
-vi.mock("@expo/ui/swift-ui", () => ({ Text: "SwiftUIText" }));
+vi.mock("@expo/ui/swift-ui", async () => {
+	const { createElement } = await import("react");
+	const host = (name: string) => (props: { children?: ReactNode }) => createElement(name, props, props.children);
+	return { ProgressView: "ProgressView", Text: "SwiftUIText", VStack: host("VStack") };
+});
 vi.mock("@expo/ui/swift-ui/modifiers", () => ({
 	accessibilityAddTraits: (traits: string[]) => ({ traits }),
+	accessibilityLabel: (label: string) => ({ label }),
 	disabled: (value: boolean) => ({ disabled: value }),
 	font: (params: object) => ({ font: params }),
 	foregroundStyle: (style: unknown) => ({ foregroundStyle: style }),
+	listRowBackground: (color: string) => ({ listRowBackground: color }),
+	listRowInsets: (insets: object) => ({ listRowInsets: insets }),
+	listRowSeparator: (visibility: string) => ({ listRowSeparator: visibility }),
+	listSectionSpacing: (spacing: number) => ({ listSectionSpacing: spacing }),
 	refreshable: (handler: () => Promise<void>) => ({ refreshable: handler }),
 	scrollContentBackground: (visible: string) => ({ scrollContentBackground: visible }),
 }));
@@ -46,6 +56,7 @@ vi.mock("react-native", async () => {
 		return createElement("FlatList", props, props.ListHeaderComponent, ...props.data.map((item, index) => props.renderItem({ item, index })), props.data.length ? null : props.ListEmptyComponent, props.ListFooterComponent);
 	}
 	return {
+		AccessibilityInfo: { announceForAccessibility: announce },
 		FlatList,
 		Platform: { get OS() { return platform.OS; } },
 		RefreshControl: "RefreshControl",
@@ -77,6 +88,7 @@ let renderer: ReactTestRenderer | undefined;
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	platform.OS = "android";
+	announce.mockClear();
 	const error = console.error;
 	vi.spyOn(console, "error").mockImplementation((...args) => {
 		if (String(args[0]).startsWith("react-test-renderer is deprecated")) return;
@@ -100,7 +112,7 @@ const options: PickerOption[] = [
 function render(over: Partial<Parameters<typeof NativePickerList>[0]> = {}) {
 	const handlers = { onSelect: vi.fn(), onRefresh: vi.fn(() => Promise.resolve()) };
 	act(() => {
-		renderer = create(<NativePickerList header={<Logo />} options={options} selected="claude-code" refreshing={false} {...handlers} {...over} />);
+		renderer = create(<NativePickerList title="Agent" options={options} selected="claude-code" refreshing={false} {...handlers} {...over} />);
 	});
 	return handlers;
 }
@@ -158,6 +170,74 @@ describe("iOS picker list", () => {
 		const refresh = form.props.modifiers.find((modifier: { refreshable?: () => Promise<void> }) => modifier.refreshable).refreshable;
 		await refresh();
 		expect(onRefresh).toHaveBeenCalledOnce();
+	});
+});
+
+describe("what a sheet says above its rows", () => {
+	const models = Array.from({ length: 240 }, (_, index) => ({ id: `m${index}`, label: `Model ${index}` }));
+	const catalog = { agentId: "codex", selectionMode: "catalog", allowCustom: false, models, source: "", stale: false, fetchedAt: "", warning: "These are yesterday's models." } as const;
+	const sheet = (props: Partial<Parameters<typeof ModelPickerSheet>[0]>) => <ModelPickerSheet selected="" onClose={() => {}} onSelect={() => {}} onRefresh={async () => {}} {...props} />;
+	const open = (props: Partial<Parameters<typeof ModelPickerSheet>[0]>) => act(() => { renderer = create(sheet(props)); });
+	const words = (type: string) => byType(type).map((node) => node.props.children);
+
+	// iOS lays the sheet's bar over anything the page puts above the form.
+	it("says it inside the iOS form, clear of the bar", () => {
+		platform.OS = "ios";
+		open({ error: "Codex did not answer." });
+		const [form] = byType("FieldGroup");
+		expect(form.findAllByType("SwiftUIText" as never).map((node) => node.props.children)).toEqual(expect.arrayContaining(["Choose how this agent runs the task.", "Codex did not answer."]));
+		expect(byType("Text")).toEqual([]);
+		expect(byType("SheetHeader")).toEqual([]);
+	});
+
+	it("says a service warning, the models left out and the wait there too", () => {
+		platform.OS = "ios";
+		open({ catalog, loading: true });
+		const [notes] = byType("FieldGroupSection");
+		expect(notes.findAllByType("SwiftUIText" as never).map((node) => node.props.children)).toEqual(["Choose how this agent runs the task.", "These are yesterday's models.", "40 more. Search to narrow them."]);
+		expect(notes.findByType("ProgressView" as never).props.modifiers).toEqual([{ label: "Loading models" }]);
+		expect(byType("ComposerSearchField")).toHaveLength(1);
+		expect(byType("Spinner")).toEqual([]);
+	});
+
+	it("reads an error aloud on iOS once, and a new one again", () => {
+		platform.OS = "ios";
+		open({ loading: true });
+		expect(announce).not.toHaveBeenCalled();
+		act(() => renderer!.update(sheet({ error: "Codex did not answer." })));
+		act(() => renderer!.update(sheet({ error: "Codex did not answer.", refreshing: true })));
+		expect(announce.mock.calls).toEqual([["Codex did not answer."]]);
+		act(() => renderer!.update(sheet({ error: "Codex is signed out." })));
+		expect(announce).toHaveBeenLastCalledWith("Codex is signed out.");
+	});
+
+	it("says an error above the group titles of a list that has them, also with no rows", () => {
+		platform.OS = "ios";
+		const alerts = [{ text: "The commits could not be read.", tone: "warning" as const }];
+		render({ alerts, options: [{ id: "all", title: "All changes", section: "Working tree" }, { id: "c1", title: "Fix", section: "Commits" }] });
+		const [notes, ...groups] = byType("FieldGroupSection");
+		expect(notes.findAllByType("SwiftUIText" as never).map((node) => node.props.children)).toEqual(["The commits could not be read."]);
+		expect(groups.map((group) => group.props.title)).toEqual(["Working tree", "Commits"]);
+		// Before iOS 26 a Form sets a section's header in capitals, an error's paths and commands too.
+		expect(byType("SectionHeader")).toEqual([]);
+		act(() => renderer!.unmount());
+		render({ alerts, options: [] });
+		expect(words("SwiftUIText")).toEqual(["The commits could not be read."]);
+	});
+
+	it("keeps it above the rows on Android, where nothing covers it", () => {
+		open({ catalog, loading: true });
+		const [header] = byType("FlatList")[0].findAllByType("View" as never);
+		expect((header.children as { type: unknown; props: Record<string, unknown> }[]).map(({ type, props }) => [type, props.title ?? props.children ?? props.accessibilityLabel ?? props.placeholder])).toEqual([
+			["SheetHeader", "Model"],
+			["Text", "These are yesterday's models."],
+			["Spinner", "Loading models"],
+			["ComposerSearchField", "Search 240 models"],
+			["Text", "40 more. Search to narrow them."],
+		]);
+		expect(byType("SheetHeader")[0].props.subtitle).toBe("Choose how this agent runs the task.");
+		expect(byType("Text")[0].props.accessibilityRole).toBe("alert");
+		expect(announce).not.toHaveBeenCalled();
 	});
 });
 

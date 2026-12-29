@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import type { DashboardSession, OrchestratorLink } from "../api";
+import { hostedRowKey } from "../hostedRows";
+import { currentReportReceivers } from "../orchestrator/workerOwner";
 import { useAppSelector } from "../store";
 import type { ConversationSnapshot } from "./types";
 
@@ -13,11 +15,17 @@ function startedHelpers(snapshot: ConversationSnapshot): boolean {
 }
 
 /**
- * Whether an orchestrator between turns still waits on agents it started. Its
- * workers are on the board; its subagents show only as its own working status.
+ * Whether an orchestrator between turns still waits on its agents. The workers
+ * that report to it now, whoever started them, are on the board; its subagents
+ * show only as its own working status.
  */
 export function useWaitsOnAgents(orchestrator: OrchestratorLink | undefined, snapshot: ConversationSnapshot | undefined): boolean {
-	const workerAtWork = useAppSelector((state) => Boolean(orchestrator) && state.sessions.some((worker) => worker.parentSessionId === orchestrator?.id && atWork(worker)));
+	const workerAtWork = useAppSelector((state) => {
+		const hostId = state.currentHostId;
+		if (!orchestrator || !hostId) return false;
+		const receivers = currentReportReceivers(state);
+		return state.sessions.some((worker) => atWork(worker) && receivers.get(hostedRowKey(hostId, worker.id)) === orchestrator.id);
+	});
 	const resting = Boolean(orchestrator && !orchestrator.isTerminal && snapshot?.controller.state === "ready" && !snapshot.turns.some((turn) => turn.state === "running" || turn.state === "queued"));
 	const waits = resting && (workerAtWork || (orchestrator?.status === "working" && Boolean(snapshot && startedHelpers(snapshot))));
 	const [settled, setSettled] = useState(false);

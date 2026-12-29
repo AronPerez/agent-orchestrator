@@ -1,6 +1,5 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, StyleSheet, Text } from "react-native";
 import { backOr } from "../../lib/backNavigation";
 import { userFacingError } from "../../lib/connectionError";
 import type { WorkspaceHistory, WorkspaceManifest } from "../../lib/files/api";
@@ -10,14 +9,9 @@ import { useFilesBackend } from "../../lib/files/useFilesBackend";
 import { useKeyedBackend } from "../../lib/files/useChangeList";
 import { cachedManifest } from "../../lib/files/useWorkspace";
 import { haptics } from "../../lib/haptics";
-import { NativePickerList } from "../../lib/NativePickerList";
+import { NativePickerList, type PickerAlert } from "../../lib/NativePickerList";
 import { releaseSheetResult, takeSheetResult } from "../../lib/sheetResult";
-import { Spinner } from "../../lib/Spinner";
 import { HostScope } from "../../lib/store";
-import type { Theme } from "../../lib/theme";
-import { useThemedStyles } from "../../lib/ThemeProvider";
-import { space, type } from "../../lib/tokens";
-import { SheetHeader } from "../../lib/ui";
 
 /** Which changes the Files screen lists: a worktree scope, every commit on the branch, or one. */
 export default function FilesChangesSheetRoute() {
@@ -27,7 +21,6 @@ export default function FilesChangesSheetRoute() {
 
 function FilesChangesSheet() {
 	const router = useRouter();
-	const styles = useThemedStyles(makeStyles);
 	const params = useLocalSearchParams<SelectionParams & { resultKey?: string; sessionId?: string; base?: string }>();
 	const { resultKey, sessionId = "", base } = params;
 	const selection = useMemo(() => selectionFromParams(params), [params]);
@@ -92,17 +85,13 @@ function FilesChangesSheet() {
 		if (id !== selected) takeSheetResult<FilesChanges>(resultKey)?.(changesOfId(id));
 	};
 	const options = changesOptions({ selection, manifest, history, base });
-	const loading = !history && !error;
+	const alerts = [manifestError, error].flatMap((text): PickerAlert[] => text ? [{ text, tone: "warning" }] : []);
 	return (
 		<NativePickerList
-			header={<>
-				{/* iOS titles the sheet in its native bar. */}
-				{Platform.OS === "ios" ? null : <SheetHeader title="Changes" />}
-				{manifestError ? <Text accessibilityRole="alert" style={styles.notice}>{manifestError}</Text> : null}
-				{error ? <Text accessibilityRole="alert" style={styles.notice}>{error}</Text> : null}
-				{loading ? <Spinner size="large" accessibilityLabel="Loading commits" style={styles.loading} /> : null}
-				{history?.commitsTruncated ? <Text style={styles.more}>Only the newest commits are listed.</Text> : null}
-			</>}
+			title="Changes"
+			alerts={alerts}
+			loading={!history && !error ? "Loading commits" : undefined}
+			note={history?.commitsTruncated ? "Only the newest commits are listed." : undefined}
 			empty={history && !history.commits.length && !checkedOut ? "This branch has no commits of its own." : undefined}
 			options={options}
 			selected={selected}
@@ -112,11 +101,5 @@ function FilesChangesSheet() {
 		/>
 	);
 }
-
-const makeStyles = (t: Theme) => StyleSheet.create({
-	more: { fontFamily: type.footnote.fontFamily, color: t.textTertiary, fontSize: type.footnote.fontSize, lineHeight: type.footnote.lineHeight },
-	notice: { fontFamily: type.footnote.fontFamily, color: t.amber, fontSize: type.footnote.fontSize, lineHeight: type.footnote.lineHeight },
-	loading: { marginVertical: space.lg },
-});
 
 export { SheetErrorBoundary as ErrorBoundary } from "../../lib/RouteErrorBoundary";

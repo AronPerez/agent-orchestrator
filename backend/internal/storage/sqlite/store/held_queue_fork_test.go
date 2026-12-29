@@ -8,14 +8,14 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
-func TestLastPromptedTurnFailedReadsTheLastPromptToEndOnTheActiveBranch(t *testing.T) {
+func TestLastPromptedTurnHoldsQueueReadsTheLastPromptToEndOnTheActiveBranch(t *testing.T) {
 	ctx := context.Background()
 	s, session, conversation := seededChatConversation(t)
 	rootBranch := conversation.ActiveBranchID
 	want := func(want bool, when string) {
 		t.Helper()
-		if got, err := s.LastPromptedTurnFailed(ctx, conversation.ID); err != nil || got != want {
-			t.Fatalf("%s: failed = %v, %v, want %v", when, got, err, want)
+		if got, err := s.LastPromptedTurnHoldsQueue(ctx, conversation.ID); err != nil || got != want {
+			t.Fatalf("%s: holds = %v, %v, want %v", when, got, err, want)
 		}
 	}
 	settle := func(turnID string, state domain.TurnState, after time.Duration) {
@@ -36,6 +36,12 @@ func TestLastPromptedTurnFailedReadsTheLastPromptToEndOnTheActiveBranch(t *testi
 	want(true, "a message waits behind it")
 	settle("turn-c", domain.TurnStateCompleted, 3*time.Minute)
 	want(false, "a later one completed")
+	for i, state := range []domain.TurnState{domain.TurnStateRecovered, domain.TurnStateInterrupted} {
+		id := string(state)
+		appendBranchPrompt(t, s, session, conversation, "generation-root", id, id)
+		settle("turn-"+id, state, 3*time.Minute+time.Duration(i+1)*time.Second)
+		want(true, "the last to end was "+id)
+	}
 
 	child := domain.ConversationBranch{
 		ID: "held-child", ConversationID: conversation.ID, SessionID: session.ID,
