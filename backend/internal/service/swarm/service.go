@@ -395,7 +395,7 @@ type goalRead struct {
 	turnIDs []string
 	turns   map[string]domain.SwarmTurn
 	holder  domain.SessionID
-	// takenAt is when another turn took the goal in, as "send now" does, and
+	// takenAt is when a running turn took the goal in, as "send now" does, and
 	// zero otherwise. What happened before is not this goal's.
 	takenAt time.Time
 }
@@ -438,8 +438,9 @@ func (s *Service) readGoal(ctx context.Context, swarm domain.Swarm) (goalRead, e
 		}
 	}
 	goal.turns, err = s.store.SwarmTurns(ctx, goal.turnIDs)
-	// Only a turn taken into another completes without ever starting.
-	if asked := goal.turns[swarm.TurnID]; asked.State == domain.TurnStateCompleted && asked.StartedAt == nil && asked.CompletedAt != nil {
+	// Only a turn taken into another completes without ever starting. One taken in
+	// with a batch is given a start.
+	if asked := goal.turns[swarm.TurnID]; asked.State == domain.TurnStateCompleted && (asked.StartedAt == nil || asked.Steered) && asked.CompletedAt != nil {
 		goal.takenAt = *asked.CompletedAt
 	}
 	return goal, err
@@ -641,11 +642,12 @@ func (s *Service) openRequests(ctx context.Context, rec domain.SessionRecord) ([
 }
 
 // asksForGoal reports a chat with a request open that the goal waits for. The
-// goal's own chat also takes other work, whose requests are not the goal's.
+// goal's own chat also takes other work, whose requests are not the goal's, and
+// neither are those from before a running turn took the goal in.
 func (s *Service) asksForGoal(ctx context.Context, rec domain.SessionRecord, goal goalRead) (bool, error) {
 	open, err := s.openRequests(ctx, rec)
 	return slices.ContainsFunc(open, func(request domain.OpenRequest) bool {
-		return rec.ID != goal.holder || slices.Contains(goal.turnIDs, request.AskedIn)
+		return rec.ID != goal.holder || slices.Contains(goal.turnIDs, request.AskedIn) && !request.AskedAt.Before(goal.takenAt)
 	}), err
 }
 

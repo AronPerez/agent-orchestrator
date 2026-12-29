@@ -123,9 +123,10 @@ describe("Change manager sheet", () => {
 	});
 
 	it("tells two with one name apart by their ID, also after a search hides one of them", () => {
-		fixtures.app.allSessions = [...team, session("app-1", { displayName: "Docs" }), session("app-2", { displayName: "Docs" })];
-		fixtures.app.allOrchestrators = [orchestrator("lead", { otherLive: [orchestrator("lead-2")] })];
-		open("Refunds");
+		fixtures.app.allSessions = [...team, session("app-1", { displayName: "Docs" }), session("app-2", { displayName: "Docs" }), session("Moved", { managerSessionId: "lead" })];
+		// The older one is still offered as the manager the session has now.
+		fixtures.app.allOrchestrators = [orchestrator("lead-2", { createdAt: "2026-12-22T09:00:00Z", otherLive: [orchestrator("lead", { createdAt: "2026-12-21T09:00:00Z" })] })];
+		open("Moved");
 		expect(rows()).toEqual(expect.arrayContaining(["Docs: Worker · Working · app-1", "Docs: Worker · Working · app-2", "Orchestrator: Working · lead", "Orchestrator: Working · lead-2"]));
 		search("app-2");
 		expect(rows()).toEqual(["Docs: Worker · Working · app-2"]);

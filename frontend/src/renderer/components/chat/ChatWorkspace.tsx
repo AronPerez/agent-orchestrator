@@ -119,6 +119,7 @@ import {
 	type ChatDraftRetainedAttachment,
 	type DraftClearResult,
 	type ChatDraftInlineEdit,
+	type ChatSessionDraft,
 	type ChatDraftScope,
 	type ChatInlineEditDelivery,
 } from "../../lib/chat-drafts";
@@ -355,6 +356,7 @@ import {
 	type ChatSteerOutcome,
 	type ChatEditOutcome,
 	type ConversationActivity,
+	PLACEHOLDER_BRANCH_ID,
 	type ConversationBranchPoint,
 	latestPendingInteraction,
 	outlivesTurn,
@@ -457,6 +459,23 @@ const isMac = isMacPlatform();
 const isLinux = isLinuxPlatform();
 
 type MessageEditDraft = ChatDraftInlineEdit;
+
+/**
+ * The saved edit this branch may show. One made on another branch the arrows lead to stays
+ * saved but hidden: its Send would edit that branch's message. Local branch points name every
+ * such branch, but not the one a switch of agent or a cleared context went on from, so an edit
+ * made there still shows. In Cloud the arrows lead to every branch (onlyByEdit). An edit saved
+ * before branches were recorded shows on any branch, and so does an unresolved delivery, since
+ * its editor owns the only Retry/Abandon controls.
+ */
+function inlineEditOnBranch(draft: ChatSessionDraft, branchId: string, branchPoints: ConversationBranchPoint[] | undefined, onlyByEdit = false): MessageEditDraft | undefined {
+	const edit = draft.inlineEdit;
+	if (!edit || draft.inlineEditDelivery || edit.branchId === undefined || edit.branchId === branchId) return edit;
+	// The chat is still loading, and its branches are not known yet.
+	if (!branchId || branchId === PLACEHOLDER_BRANCH_ID) return undefined;
+	const reachable = onlyByEdit || branchPoints?.some((point) => point.previousBranchId === edit.branchId || point.nextBranchId === edit.branchId);
+	return reachable ? undefined : edit;
+}
 
 /** The excerpts and file references a local echo carries, as its message's content. */
 export function localEchoContent(echo: Pick<ConversationLocalEcho, "excerpts" | "fileReferences">): ConversationContentSummary[] {
@@ -931,6 +950,8 @@ export interface ChatWorkspaceProps {
 	 * on it, waits in the box for the surface to hand over (composerRef).
 	 */
 	followUpWhileOpening?: boolean;
+	/** The opening brief was sent before its agent is known, so the composer names none. */
+	openingAgentUnknown?: boolean;
 	/** The composer, for a surface that hands its draft on (the new chat page). */
 	composerRef?: MutableRefObject<ChatComposerHandle | null>;
 	/** A tray tucked under the composer while the chat is empty, e.g. the new chat page's project picker. */
@@ -1115,6 +1136,7 @@ function ChatWorkspaceContent({
 	agentInputDisabled = false,
 	newWorkDisabled = false,
 	pendingInPlaceStart = false,
+	openingAgentUnknown = false,
 	reviewerTerminal,
 	onOpenReviewerTerminal,
 	reviewerChat,
@@ -2755,6 +2777,7 @@ function ChatWorkspaceContent({
 	const queuedAttachmentSource = useMemo(
 		() => ({
 			sessionId: snapshot.sessionId,
+			hostId: activeRemoteHostId,
 			apiBaseUrl: activeRemoteHostId ? assetBaseUrl ?? null : assetBaseUrl ?? queuedLocalBaseUrl,
 		}),
 		[activeRemoteHostId, assetBaseUrl, queuedLocalBaseUrl, snapshot.sessionId],
@@ -3523,7 +3546,7 @@ function ChatWorkspaceContent({
 												? arrivingPlaceholder
 												: (openingStarting && !session) || pendingInPlaceStart
 												// Same words the session shows once it can queue, so nothing changes on handoff.
-												? t("chat.startup.queuePlaceholder", { agent: agentLabel(snapshot.harness) })
+												? openingAgentUnknown ? t("sideChat.nextMessageQueued") : t("chat.startup.queuePlaceholder", { agent: agentLabel(snapshot.harness) })
 												: orchestratorBlocksComposer
 												? setupPlaceholder
 												: accountMoving
@@ -5039,8 +5062,9 @@ export function Timeline({
 	}, []);
 	const hoveredMarkerRef = useRef<number | null>(null);
 	hoveredMarkerRef.current = hoveredMarker;
+	const branchId = snapshot.activeBranchId ?? "";
 	const [messageEdit, setMessageEdit] = useState<MessageEditDraft | undefined>(
-		() => (draftPersistenceAvailable ? readChatSessionDraft(draftScope).inlineEdit : undefined),
+		() => (draftPersistenceAvailable ? inlineEditOnBranch(readChatSessionDraft(draftScope), branchId, snapshot.branchPoints, snapshot.branchesOnlyByEdit) : undefined),
 	);
 	const messageEditRef = useRef(messageEdit);
 	const [durableInlineEditDelivery, setDurableInlineEditDelivery] =
@@ -5448,14 +5472,16 @@ export function Timeline({
 		snapshot.turns,
 	]);
 
-	// An ordinary branch change hides an edit that belongs to the previous branch.
-	// An unresolved delivery is different: its exact persisted editor owns the only
-	// Retry/Abandon controls, so keep it actionable when an ambiguous send activates
-	// and refetches the replacement branch.
+	// The branch can change under an open chat, and after a reload it can arrive later
+	// than the chat itself: show the saved edit only on the branch it was made on.
+	// An unresolved delivery stays, also when an ambiguous send activates and refetches
+	// the replacement branch.
 	useEffect(() => {
-		if (draftPersistenceAvailable && readChatSessionDraft(draftScope).inlineEditDelivery) return;
-		setMessageEdit(undefined);
-	}, [draftPersistenceAvailable, draftScope, snapshot.activeBranchId, snapshot.sessionId]);
+		const draft = draftPersistenceAvailable ? readChatSessionDraft(draftScope) : undefined;
+		const edit = draft && inlineEditOnBranch(draft, branchId, stableBranchPoints, snapshot.branchesOnlyByEdit);
+		messageEditRef.current = edit;
+		setMessageEdit(edit);
+	}, [draftPersistenceAvailable, draftScope, branchId, stableBranchPoints, snapshot.branchesOnlyByEdit, snapshot.sessionId]);
 	// Measured before paint, so a chat that opens too narrow never flashes the
 	// minimap; then on every resize (a narrow window, split view, either sidebar).
 	useLayoutEffect(() => {
@@ -5516,8 +5542,7 @@ export function Timeline({
 
 	useEffect(() => {
 		const restored = draftPersistenceAvailable ? readChatSessionDraft(draftScope) : undefined;
-		messageEditRef.current = restored?.inlineEdit;
-		setMessageEdit(restored?.inlineEdit);
+		// The effect above picks the edit for the branch on screen.
 		setDurableInlineEditDelivery(restored?.inlineEditDelivery);
 		setInlineEditUncertain(restored?.inlineEditDelivery?.state === "dispatching");
 		setDraftPersistenceError(undefined);
@@ -5639,6 +5664,7 @@ export function Timeline({
 			turnId: message.turnId,
 			text: message.text,
 			content: message.content ?? [],
+			branchId: branchId || undefined,
 		});
 		const next = result.draft.inlineEdit;
 		if (!next) return;
@@ -5651,7 +5677,7 @@ export function Timeline({
 				? undefined
 				: "chat.draft.editSaveFailed",
 		);
-	}, [draftScope, inlineEditLocked]);
+	}, [branchId, draftScope, inlineEditLocked]);
 	const updateMessageEdit = useCallback((text: string) => {
 		if (inlineEditLocked) return;
 		const current = messageEditRef.current;
@@ -5660,6 +5686,7 @@ export function Timeline({
 			turnId: current.turnId,
 			text,
 			content: current.content,
+			branchId: branchId || undefined,
 		});
 		const next = result.draft.inlineEdit;
 		if (!next) return;
@@ -5672,7 +5699,7 @@ export function Timeline({
 				? undefined
 				: "chat.draft.editSaveFailed",
 		);
-	}, [draftScope, inlineEditLocked]);
+	}, [branchId, draftScope, inlineEditLocked]);
 	const cancelMessageEdit = useCallback(() => {
 		if (inlineEditLocked) return;
 		const result = writeChatInlineEdit(draftScope, undefined);
@@ -5702,6 +5729,7 @@ export function Timeline({
 					turnId: current.turnId,
 					text,
 					content: current.content,
+					branchId: current.branchId,
 					clientMessageId:
 					durableInlineEditDelivery?.clientMessageId ?? crypto.randomUUID(),
 			});
@@ -5961,7 +5989,7 @@ export function Timeline({
 		const reports = workerUpdateIndex?.latest;
 		const items = withLaunchHarness(reports ? withSpawnedSessions(carried, reports, subagentSessions) : carried, find.gapBeforeSequence);
 		const pendingTurns = new Set(snapshot.turns.filter((turn) => turn.agentPending).map((turn) => turn.id));
-		const visible = withResponseSwitches(withoutRepeatedTerminations(groupByTurn({ ...snapshot, items }, { controllerStopped })
+		const visible = withResponseSwitches(withoutRepeatedTerminations(groupByTurn({ ...snapshot, items }, { controllerStopped, notDrawn: dropped })
 			.filter((group) => !group.turnId || !hiddenTurns.has(group.turnId))), snapshot);
 		// The user's own queued prompts sit in the dock, so feedback queued around one still merges.
 		// After the live labels are set, since a label takes the live row a compaction would show on.
@@ -8457,6 +8485,8 @@ const TurnGroup = memo(function TurnGroup({
 		? workedRuns.filter((run) => isHumanRun(run.items[0]) || isNoticeRun(run, bubbleReplies) || run.kind === "subagents" || keepReply(run) || (bubbleReplies && isPendingQuestionRun(run)))
 		: [];
 	const foldedRuns = workedRuns.filter((run) => !noticeRuns.includes(run) && !rendersNothing(run));
+	// The reply drawn last can come before a question the turn then ended on.
+	const askedAfterReply = finalRun ? noticeRuns.filter((run) => isTurnlessQuestion(run.items[0]) && runs.indexOf(run) > finalAssistantRunIndex) : [];
 	// A worker turn the orchestrator only read has nothing to unfold; its duration alone is noise.
 	const onlyRead = workerUpdates && foldedRuns.length === 0 && !finalRun && (group.leadless || isWorkerLead(group.items[0]));
 	// What the live row names: the step the agent is on right now. Items the user acts
@@ -8704,7 +8734,8 @@ const TurnGroup = memo(function TurnGroup({
 		body.unshift(<ProviderSwitchMarker key="response-switch" activity={group.responseSwitch}
 			response={group.live ? "resuming" : group.outcome?.state === "completed" ? "resumed" : undefined} />);
 	}
-	const tail = workedRuns.at(-1);
+	// What the agent did last: a question it left open is the reader's to act on.
+	const tail = workedRuns.findLast((run) => !isTurnlessQuestion(run.items[0]));
 	const tailIsReply = group.live && tail !== undefined && isReplyRun(tail);
 	const tailItem = tail?.items[0];
 	const quiet = hideWakeTurns && !group.awaited;
@@ -8830,10 +8861,11 @@ const TurnGroup = memo(function TurnGroup({
 	// and only what is said (replies, steers, questions and errors) and the subagents it starts show while it works.
 	if (!outcome) body.push(...renderRunsWithCards(bubbleReplies ? workedRuns.filter((run) => isHumanRun(run.items[0]) || isNoticeRun(run, bubbleReplies) || isReplyRun(run) || isPendingQuestionRun(run) || run.kind === "subagents") : workedRuns));
 	// Settled steers still carry the reports they delivered.
-	if (outcome) body.push(...renderRunsWithCards(noticeRuns));
+	if (outcome) body.push(...renderRunsWithCards(noticeRuns.filter((run) => !askedAfterReply.includes(run))));
 	// Under the reply, so the reply streams in above the tree, and above the reply's
 	// copy and undo row, which belongs to the whole turn.
 	if (finalRun) body.push(...cardsBefore(finalRun), finalReply && spawnTree ? renderSingleRun(finalRun, spawnTree) : renderRun(finalRun));
+	body.push(...renderRunsWithCards(askedAfterReply));
 	if (spawnTree && !finalReply) body.push(spawnTree);
 	body.push(...renderWorkerRuns(botRuns));
 	const endsTurn = Boolean(outcome) && !group.earlierSegment;
@@ -9079,7 +9111,8 @@ const TimelineItem = memo(function TimelineItem({
 					sessionId={sessionId}
 					apiBaseUrl={apiBaseUrl}
 					queued={queued}
-					onEdit={editAvailable ? (_turnID, text) => onSubmitMessageEdit(text) : undefined}
+					// An open editor always sends: a message no longer editable gets its reason from the service.
+					onEdit={editAvailable || editing ? (_turnID, text) => onSubmitMessageEdit(text) : undefined}
 					editing={editing}
 					editText={editing ? messageEdit?.text : undefined}
 					onEditStart={editAvailable ? () => onStartMessageEdit(item) : undefined}
@@ -10345,7 +10378,9 @@ const sentEcho = (item: ConversationItem) =>
  * daemon's ordering, grouped.
  *
  * Items with no turn (an automation relay that arrived between turns) form their
- * own group and keep their sequence position.
+ * own group and keep their sequence position. An ask_user question also carries no
+ * turn, but it draws in the turn that asked it, above what that turn wrote after it.
+ * It stays on its own when that turn is one of `notDrawn`, so it never hides with it.
  *
  * With the controller really stopped, a turn the daemon still holds as running is
  * not live: nothing is working on it. It settles with an unknown outcome instead
@@ -10353,13 +10388,17 @@ const sentEcho = (item: ConversationItem) =>
  * daemon refuses to roll back a turn it still holds open; the stopped banner's
  * Resume and Open shell are the way on.
  */
-function groupByTurn(snapshot: ConversationSnapshot, { controllerStopped = false }: { controllerStopped?: boolean } = {}): TimelineGroup[] {
+function groupByTurn(
+	snapshot: ConversationSnapshot,
+	{ controllerStopped = false, notDrawn }: { controllerStopped?: boolean; notDrawn?: ReadonlySet<string> } = {},
+): TimelineGroup[] {
 	const byTurn = new Map(snapshot.turns.map((turn) => [turn.id, turn]));
 	const groups: TimelineGroup[] = [];
 	const groupForTurn = new Map<string, TimelineGroup>();
+	const askedIn = askingTurns(snapshot, notDrawn);
 
 	for (const item of snapshot.items) {
-		const turnId = carriedInto.get(item) ?? item.turnId;
+		const turnId = carriedInto.get(item) ?? item.turnId ?? askedIn.get(item);
 		if (turnId === undefined) {
 			// Consecutive turn-less items share one group rather than getting one each.
 			// A provider can run a turn AO never dispatched — a compaction, or a turn
@@ -10562,6 +10601,53 @@ function groupByTurn(snapshot: ConversationSnapshot, { controllerStopped = false
 		return own || merged.live || (merged.outcome !== undefined && merged.outcome.state !== "completed") ? [merged] : [];
 	});
 	return inDrawOrder(parts, groups, byTurn);
+}
+
+/** An ask_user question, which the daemon files under no turn. */
+const isTurnlessQuestion = (item: ConversationItem | undefined): boolean =>
+	item?.kind === "activity" && item.activityKind === "user_input" && !item.turnId && outlivesTurn(item);
+
+/**
+ * The turn each ask_user question with no turn of its own was asked in: one that ran at
+ * that time and began before the question in the chat's order. The daemon files these
+ * questions under no turn, since they stay open after it.
+ *
+ * Times are whole seconds, so the turn that ended and the next one can both match. The
+ * later one whose agent had already written asked it; with neither, the one that ended.
+ * A subagent's own turn runs beside the one that asked, and may have no step yet.
+ */
+function askingTurns({ items, turns }: ConversationSnapshot, notDrawn?: ReadonlySet<string>): ReadonlyMap<ConversationItem, string> {
+	const questions = items.filter(isTurnlessQuestion);
+	const askedIn = new Map<ConversationItem, string>();
+	if (questions.length === 0) return askedIn;
+	const childTurns = new Set<string>();
+	const firstRow = new Map<string, number>();
+	const firstWritten = new Map<string, number>();
+	for (const item of items) {
+		const turnId = carriedInto.get(item) ?? item.turnId;
+		if (turnId === undefined) continue;
+		if (isChildTurnStep(item)) childTurns.add(turnId);
+		if (!firstRow.has(turnId)) firstRow.set(turnId, item.sequence);
+		if (!isHumanRun(item) && !firstWritten.has(turnId)) firstWritten.set(turnId, item.sequence);
+	}
+	const ran = turns
+		.filter((turn) => !childTurns.has(turn.id) && !notDrawn?.has(turn.id))
+		.map((turn) => ({
+			id: turn.id,
+			startedAt: Date.parse(turn.startedAt ?? ""),
+			endedAt: turn.state === "running" ? Infinity : Date.parse(turn.completedAt ?? ""),
+			from: turn.anchorSequence ?? firstRow.get(turn.id) ?? Infinity,
+			wroteFrom: firstWritten.get(turn.id) ?? Infinity,
+		}))
+		.filter(({ startedAt }) => Number.isFinite(startedAt))
+		.sort((a, b) => a.startedAt - b.startedAt);
+	for (const question of questions) {
+		const at = Date.parse(question.createdAt);
+		const matches = ran.filter(({ startedAt, endedAt, from }) => startedAt <= at && at <= endedAt && from < question.sequence);
+		const turn = matches.findLast(({ wroteFrom }) => wroteFrom < question.sequence) ?? matches[0];
+		if (turn) askedIn.set(question, turn.id);
+	}
+	return askedIn;
 }
 
 /** A plan row showing only its own steps; the same object while those do not change, so the row keeps its identity. */

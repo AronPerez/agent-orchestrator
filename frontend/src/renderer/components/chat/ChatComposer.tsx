@@ -181,7 +181,7 @@ import {
 	type ChatSessionDraft,
 	type DraftClearResult,
 } from "../../lib/chat-drafts";
-import { heldFileSaved, pruneHeldFiles, readHeldFiles, saveHeldFiles } from "../../lib/held-files";
+import { heldFileSaved, noteStagedIn, pruneHeldFiles, readHeldFiles, saveHeldFiles } from "../../lib/held-files";
 import { attachmentPreviewKind, attachmentURL, IMAGE_ATTACHMENT_PATH, isInlineImagePath, proseBesideImages, removeInlineImagePath, withAttachmentReferences } from "./messageAttachments";
 import { CanvasCommentTile, ComposerArtifactTile, ComposerAttachmentTile, ComposerPendingTile, ComposerFileReader, type ComposerFileSource, ComposerTileRemove } from "./ComposerAttachmentTile";
 import { MediaGalleryProvider } from "../MediaViewer";
@@ -1433,6 +1433,12 @@ export const ChatComposer = memo(function ChatComposer({
 			if (paths.length !== attachments.length) {
 				throw new AoError("ATTACHMENT_STAGING_INCOMPLETE", "Attachment staging returned an incomplete result");
 			}
+			if (heldScope) {
+				noteStagedIn(assetSessionId ?? "", attachments);
+				// The prepared workspace does not outlive the page. Without a copy the file cannot come back, and Send then says so.
+				await saveHeldFiles(heldScope, attachments);
+				if (signal.aborted) void pruneHeldFiles(heldScope);
+			}
 			return attachments.map((attachment, index) => {
 				const stagedPath = paths[index];
 				// Staging renames the file, and the sent message keeps only that path.
@@ -1440,7 +1446,7 @@ export const ChatComposer = memo(function ChatComposer({
 				return { ...attachment, stagedPath };
 			});
 		},
-		[onStageAttachments],
+		[assetSessionId, heldScope, onStageAttachments],
 	);
 	const copyHeldAttachments = useCallback(async (attachments: FileAttachment[], signal: AbortSignal): Promise<FileAttachment[]> => {
 		if (!heldScope) return attachments;
@@ -3019,8 +3025,9 @@ export const ChatComposer = memo(function ChatComposer({
 		if (missing.length > 0) {
 			fileAttachments.restoreAttachments([...missing, ...held]);
 			persistAttachments([...missing, ...held]);
-			const unstaged = missing.filter((file) => !file.stagedPath);
-			if (heldScope && unstaged.length > 0) fileAttachments.prepareWhile(trackHeldWork(saveHeldFiles(heldScope, unstaged.map(fromMemory))));
+			// Taking the files out deleted their copies.
+			const uncopied = missing.filter((file) => !file.stagedPath || file.data || file.file);
+			if (heldScope && uncopied.length > 0) fileAttachments.prepareWhile(trackHeldWork(saveHeldFiles(heldScope, uncopied.map(fromMemory))));
 		}
 		return true;
 	});
@@ -4423,10 +4430,12 @@ export const ChatComposer = memo(function ChatComposer({
 	// The strip shows the unsent message, the same message while its retry runs, or a short undo after a discard.
 	const retryingDelivery = retryingUnsent && durableDelivery?.clientMessageId === retryingUnsent ? durableDelivery : undefined;
 	const stripDelivery = unsent ?? retryingDelivery;
+	const stripImages = stripDelivery?.draft?.attachments.map((file) => file.path).filter((path) => IMAGE_ATTACHMENT_PATH.test(path) && !isCloudAttachmentReference(path));
 	const unsentStrip = stripDelivery?.draft ? (
 		<UnsentMessageStrip
 			text={stripDelivery.draft.text}
 			attachmentCount={stripDelivery.draft.attachments.length}
+			images={stripImages?.length ? { paths: stripImages, sessionId: previewSessionId, apiBaseUrl: assetOrigin } : undefined}
 			emptyText={unsentContextLabel?.(stripDelivery.clientMessageId)}
 			sending={!unsent}
 			retryDisabled={Boolean(busy || disabled || typingLocked || sendBlockedReason || durableDelivery || submitting || composerMutation.pending)}

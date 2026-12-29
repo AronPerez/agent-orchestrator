@@ -30,7 +30,7 @@ import {
 	chatFixtureThreadError,
 } from "../../lib/chat-fixture";
 import { appI18n } from "../../i18n";
-import type { ChatSteerOutcome, ConversationActivity, ConversationItem, ConversationMessage, ConversationSnapshot, ConversationTurn } from "../../types/conversation";
+import type { ChatSteerOutcome, ConversationActivity, ConversationBranchPoint, ConversationItem, ConversationMessage, ConversationSnapshot, ConversationTurn } from "../../types/conversation";
 import type { ConversationLocalEcho } from "../../hooks/useConversation";
 import { setApiBaseUrl } from "../../lib/api-client";
 import { useUiStore } from "../../stores/ui-store";
@@ -5038,6 +5038,205 @@ describe("ChatWorkspace timeline", () => {
 		expect(within(screen.getByRole("region", { name: "Agent question history" })).getByText("Please tell me the worktree names first.")).toBeVisible();
 	});
 
+	/** A chat where an agent asked an ask_user question, which the daemon files under no turn, at `askedAt`. */
+	function askedInTurn({ state = "completed", askedAt = "10:02", open = false, lastWord = false, turn = {}, prompt = {}, extraTurns = [], extraItems = [] }: {
+		state?: ConversationTurn["state"]; askedAt?: string; open?: boolean; /** The turn wrote nothing after it. */ lastWord?: boolean; turn?: Partial<ConversationTurn>; prompt?: Partial<ConversationMessage>;
+		extraTurns?: ConversationTurn[]; extraItems?: ConversationItem[];
+	} = {}) {
+		const time = (clock: string) => `2026-08-11T${clock}:00Z`;
+		const message = (id: string, sequence: number, role: "user" | "assistant", text: string, at: string): ConversationItem => ({
+			kind: "message", id, turnId: "asked", sequence, revision: 0, role, origin: role === "user" ? "human" : "provider", text, streaming: false, createdAt: time(at),
+		});
+		const question: ConversationActivity = {
+			kind: "activity", id: "which-repo", sequence: 4, revision: 0, activityKind: "user_input", status: open ? "pending" : "resolved",
+			summary: "Which repo first?", requestId: "ao-ask-1", createdAt: time(askedAt),
+			...(open ? {} : { inputResponse: { action: "accept" as const, content: { question_0: "web" } } }),
+			detail: { inputMode: "form", message: "Which repo first?", schema: { type: "object", properties: { question_0: { title: "Repo", type: "string", oneOf: [{ const: "api", title: "api" }, { const: "web", title: "web" }] } } } },
+		};
+		const command = (id: string, sequence: number, at: string): ConversationItem => ({
+			kind: "activity", id, turnId: "asked", sequence, revision: 0, activityKind: "command", status: "completed", summary: `run ${id}`, createdAt: time(at),
+		});
+		const items = [
+			{ ...message("prompt", 1, "user", "Update both repos", "10:00"), ...prompt } as ConversationItem,
+			message("before", 2, "assistant", "Both repos need the change.", "10:01"),
+			command("look", 3, "10:01"),
+			question,
+			command("edit", 5, "10:03"),
+			...(lastWord ? [] : [message("after", 6, "assistant", "Starting with web.", "10:03")]),
+			...extraItems,
+			// The daemon leaves out what a rolled-back turn held.
+		].filter((item) => !turn.rolledBack || item === question).sort((a, b) => a.sequence - b.sequence);
+		return {
+			...chatFixtureEmpty, latestSequence: items.at(-1)!.sequence, items,
+			turns: [
+				{ id: "asked", state, requestedAt: time("10:00"), startedAt: time("10:00"), ...(state === "running" ? {} : { completedAt: time("10:04") }), ...turn },
+				...extraTurns,
+			],
+		};
+	}
+
+	/** Whether the first text shows above the second in the conversation. */
+	const showsAbove = (first: string, second: string) => {
+		const log = within(screen.getByRole("log", { name: "Conversation" }));
+		return Boolean(log.getAllByText(first)[0]!.compareDocumentPosition(log.getAllByText(second)[0]!) & Node.DOCUMENT_POSITION_FOLLOWING);
+	};
+
+	it.each([
+		["bubbles", true, "running"], ["bubbles", true, "completed"], ["plain", false, "running"], ["plain", false, "completed"],
+	] as const)("shows an answered ask_user question above the reply its turn wrote after it (%s, %s, %s)", async (_name, bubbles, state) => {
+		render(
+			<BubbleReplies.Provider value={bubbles}>
+				<ChatWorkspace snapshot={askedInTurn({ state })} onResolveInput={vi.fn()} />
+			</BubbleReplies.Provider>,
+		);
+		await waitFor(() => expect(screen.getByText("Starting with web.")).toBeVisible());
+		expect(showsAbove("Update both repos", "Which repo first?")).toBe(true);
+		expect(showsAbove("Which repo first?", "Starting with web.")).toBe(true);
+	});
+
+	it.each([
+		["plain", false, "completed"], ["plain", false, "interrupted"], ["plain", false, "failed"], ["bubbles", true, "completed"],
+	] as const)("shows an ask_user question its turn wrote nothing after below what the agent said before it (%s, %s, %s)", async (_name, bubbles, state) => {
+		render(
+			<BubbleReplies.Provider value={bubbles}>
+				<ChatWorkspace snapshot={askedInTurn({ state, lastWord: true })} onResolveInput={vi.fn()} />
+			</BubbleReplies.Provider>,
+		);
+		await waitFor(() => expect(screen.getByText("Both repos need the change.")).toBeVisible());
+		expect(screen.getByText("Which repo first?")).toBeVisible();
+		expect(showsAbove("Both repos need the change.", "Which repo first?")).toBe(true);
+	});
+
+	const askedTurnEnds: Array<[string, Partial<ConversationTurn>]> = [
+		["completed", {}],
+		["stopped", { state: "interrupted" }],
+		["failed", { state: "failed", errorMessage: "The agent stopped." }],
+		["rolled back", { state: "interrupted", rolledBack: true }],
+	];
+	it.each(askedTurnEnds.flatMap(([name, turn]) => [[name, "answered", false, turn], [name, "answered", true, turn], [name, "open", false, turn], [name, "open", true, turn]] as const))(
+		"keeps an ask_user question in view once its turn is %s (%s, bubbles: %s)", async (_name, asked, bubbles, turn) => {
+			render(
+				<BubbleReplies.Provider value={bubbles}>
+					<ChatWorkspace snapshot={askedInTurn({ turn, open: asked === "open" })} onResolveInput={vi.fn()} />
+				</BubbleReplies.Provider>,
+			);
+			await waitFor(() => expect(screen.getByText("Which repo first?")).toBeVisible());
+			// An open one can still be answered.
+			if (asked === "open") expect(screen.getByRole("radio", { name: /web/ })).toBeEnabled();
+		},
+	);
+
+	it.each([["running", false], ["running", true], ["completed", false], ["completed", true]] as const)(
+		"keeps an ask_user question from a wake in view in the orchestrator's chat (%s, open: %s)", async (state, open) => {
+			render(
+				<BubbleReplies.Provider value>
+					<ChatWorkspace
+						snapshot={askedInTurn({ state, open, prompt: { origin: "automation", text: "Why you woke: Audit finished.\nWake key: wk_1" } })}
+						sessionRole="orchestrator" orchestratorV2 onResolveInput={vi.fn()}
+					/>
+				</BubbleReplies.Provider>,
+			);
+			await waitFor(() => expect(screen.getByText("Which repo first?")).toBeVisible());
+			expect(screen.queryByText(/Why you woke/)).toBeNull();
+			if (open) expect(screen.getByRole("radio", { name: /web/ })).toBeEnabled();
+		},
+	);
+
+	it.each([["words", false], ["a step", true]] as const)(
+		"says Thinking beside an open ask_user question only when the agent's last act was not a reply (%s)", async (_name, step) => {
+			const snapshot = askedInTurn({ state: "running", open: true, lastWord: true });
+			render(
+				<BubbleReplies.Provider value>
+					<ChatWorkspace snapshot={{ ...snapshot, items: snapshot.items.filter((item) => item.id !== "edit" && (step || item.id !== "look")) }} sessionRole="orchestrator" orchestratorV2 onResolveInput={vi.fn()} />
+				</BubbleReplies.Provider>,
+			);
+			await waitFor(() => expect(screen.getByText("Which repo first?")).toBeVisible());
+			expect(screen.queryAllByText("Thinking")).toHaveLength(step ? 1 : 0);
+			if (step) expect(showsAbove("Which repo first?", "Thinking")).toBe(true);
+		},
+	);
+
+	it("leaves an ask_user question asked after the turn ended below that turn", async () => {
+		render(<ChatWorkspace snapshot={askedInTurn({ askedAt: "10:05" })} onResolveInput={vi.fn()} />);
+		await waitFor(() => expect(screen.getByText("Starting with web.")).toBeVisible());
+		expect(showsAbove("Starting with web.", "Which repo first?")).toBe(true);
+	});
+
+	it("files an ask_user question under the agent's turn, not its subagent's", async () => {
+		const at = "2026-08-11T10:01:30Z";
+		render(<ChatWorkspace
+			snapshot={askedInTurn({
+				extraTurns: [{ id: "child", state: "completed", requestedAt: at, startedAt: at, completedAt: "2026-08-11T10:03:30Z" }],
+				extraItems: [{
+					kind: "activity", id: "child-step", turnId: "child", sequence: 3.5, revision: 0, activityKind: "command", status: "completed",
+					summary: "ls", createdAt: at, detail: { childTurn: true },
+				}],
+			})}
+			onResolveInput={vi.fn()}
+		/>);
+		await waitFor(() => expect(screen.getByText("Starting with web.")).toBeVisible());
+		expect(showsAbove("Which repo first?", "Starting with web.")).toBe(true);
+	});
+
+	it("keeps the agent's turn whole when it asks before its subagent's first step", async () => {
+		const at = "2026-08-11T10:01:30Z";
+		render(<ChatWorkspace
+			snapshot={askedInTurn({ state: "running", extraTurns: [{ id: "child", state: "running", requestedAt: at, startedAt: at }] })}
+			onResolveInput={vi.fn()}
+		/>);
+		await waitFor(() => expect(screen.getByText("Starting with web.")).toBeVisible());
+		expect(showsAbove("Which repo first?", "Starting with web.")).toBe(true);
+		expect(screen.queryByText(/^Worked for/)).toBeNull();
+	});
+
+	/** The turn that asked ends, and the user's next message starts one, in the second of the question. */
+	const nextTurnAtOnce = (promptSequence: number, items: ConversationItem[] = []) => {
+		const at = "2026-08-11T10:02:00Z";
+		const said = (id: string, sequence: number, role: "user" | "assistant", text: string): ConversationItem => ({
+			kind: "message", id, turnId: "next", sequence, revision: 0, role, origin: role === "user" ? "human" : "provider", text, streaming: false, createdAt: at,
+		});
+		const snapshot = askedInTurn({
+			lastWord: true, turn: { completedAt: at },
+			extraTurns: [{ id: "next", state: "completed", requestedAt: at, startedAt: at, completedAt: "2026-08-11T10:06:00Z" }],
+			extraItems: [said("next-prompt", promptSequence, "user", "Second task"), said("next-reply", 9, "assistant", "Second task is done."), {
+				kind: "activity", id: "next-step", turnId: "next", sequence: 8, revision: 0, activityKind: "command", status: "completed", summary: "run next", createdAt: at,
+			}, ...items],
+		});
+		return { ...snapshot, items: snapshot.items.filter((item) => item.id !== "edit") };
+	};
+
+	it.each([["sent after the question", 7], ["already waiting in the queue", 2.5]] as const)(
+		"shows an ask_user question above the next message when both turns share its second (%s)", async (_name, promptSequence) => {
+			render(<ChatWorkspace snapshot={nextTurnAtOnce(promptSequence)} onResolveInput={vi.fn()} />);
+			await waitFor(() => expect(screen.getByText("Second task is done.")).toBeVisible());
+			expect(showsAbove("Both repos need the change.", "Which repo first?")).toBe(true);
+			expect(showsAbove("Which repo first?", "Second task")).toBe(true);
+			const worked = screen.getAllByRole("button", { name: /Worked for/ }).at(-1)!;
+			expect(worked).toHaveTextContent("Worked for 4m");
+			expect(screen.getByText("Second task").compareDocumentPosition(worked) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		},
+	);
+
+	it("files an ask_user question under the next turn once that turn's agent wrote before it in the same second", async () => {
+		render(<ChatWorkspace
+			snapshot={nextTurnAtOnce(2.5, [{
+				kind: "message", id: "next-start", turnId: "next", sequence: 3.5, revision: 0, role: "assistant", origin: "provider",
+				text: "On to the second task.", streaming: false, createdAt: "2026-08-11T10:02:00Z",
+			}])}
+			onResolveInput={vi.fn()}
+		/>);
+		await waitFor(() => expect(screen.getByText("Second task is done.")).toBeVisible());
+		expect(showsAbove("Second task", "Which repo first?")).toBe(true);
+		expect(showsAbove("Which repo first?", "Second task is done.")).toBe(true);
+	});
+
+	it("files an ask_user question under a turn that began above the loaded history", async () => {
+		const snapshot = askedInTurn({ turn: { anchorSequence: 1 } });
+		render(<ChatWorkspace snapshot={{ ...snapshot, items: snapshot.items.filter((item) => item.sequence >= 4) }} onResolveInput={vi.fn()} />);
+		await waitFor(() => expect(screen.getByText("Starting with web.")).toBeVisible());
+		expect(showsAbove("Which repo first?", "Starting with web.")).toBe(true);
+	});
+
 	it.each([false, true])("does not repeat a docked question in tool activity (other tools: %s)", async (withOtherTool) => {
 		const snapshot = withUserInput("pending");
 		snapshot.items = snapshot.items.filter((item) => item.kind === "activity" && item.activityKind === "user_input");
@@ -6142,6 +6341,18 @@ describe("ChatWorkspace timeline", () => {
 
 		expect(screen.getByLabelText("Message the agent")).toHaveAttribute("contenteditable", "true");
 		expect(screen.getByText("Queue a follow-up while Codex gets ready")).toBeInTheDocument();
+	});
+
+	it("names no agent in a new chat's box until its agent is known", async () => {
+		const createdAt = new Date().toISOString();
+		const chat = (harness: string, unknown: boolean) => <ChatWorkspace sessionRole="worker" snapshot={{ ...chatFixtureEmpty, harness, controller: { state: "ready" } }}
+			localEchos={[{ clientMessageId: "brief", text: "Fix the build", createdAt }]} openingStartedAt={createdAt} busy followUpWhileOpening openingAgentUnknown={unknown} />;
+		const view = render(chat("claude-code", true));
+		expect(screen.getByText("Next message you send will be queued")).toBeInTheDocument();
+		expect(screen.queryByText(/gets ready/)).not.toBeInTheDocument();
+
+		view.rerender(chat("codex", false));
+		expect(await screen.findByText("Queue a follow-up while Codex gets ready")).toBeInTheDocument();
 	});
 
 	// A worker started by `ao spawn` has no local echo or opening time in this
@@ -9566,6 +9777,155 @@ describe("ChatWorkspace message actions", () => {
 		expect(screen.getByLabelText("Message the agent")).toHaveTextContent(
 			"independent composer draft",
 		);
+	});
+
+	describe("an unsent edit of a sent message after a reload", () => {
+		const onBranch = (activeBranchId: string | undefined, over: Partial<ConversationSnapshot> = {}): ConversationSnapshot =>
+			({ ...idleSnapshot(), activeBranchId, ...over });
+		const chat = (snapshot: ConversationSnapshot) => <ChatWorkspace snapshot={snapshot} onEditMessage={vi.fn(async () => undefined)} />;
+		const editor = () => screen.queryByRole("textbox", { name: "Edit message" });
+		const typeEdit = async (snapshot: ConversationSnapshot) => {
+			const user = userEvent.setup();
+			const view = render(chat(snapshot));
+			await user.click(screen.getAllByRole("button", { name: "Edit user message" })[0]!);
+			await user.clear(editor()!);
+			await user.type(editor()!, "unsent edit");
+			return view;
+		};
+		// The service hides a branch's replaced messages, but names every branch point.
+		const forked: Partial<ConversationSnapshot> = { branchPoints: [
+			{ turnId: "turn-elsewhere", position: 1, total: 2, nextBranchId: "conv:b" },
+			{ turnId: "turn-on-b", position: 2, total: 2, previousBranchId: "conv:root" },
+		] };
+
+		it.each([
+			["a placeholder branch", "branch-root"],
+			["no branch", undefined],
+		])("comes back when the reload first draws %s", async (_name, first) => {
+			(await typeEdit(onBranch("conv:root"))).unmount();
+
+			const view = render(chat(onBranch(first)));
+			view.rerender(chat(onBranch("conv:root")));
+
+			expect(await screen.findByRole("textbox", { name: "Edit message" })).toHaveValue("unsent edit");
+		});
+
+		it("stays hidden on another branch, also after a reload there, and is back on its own", async () => {
+			const view = await typeEdit(onBranch("conv:root", forked));
+			view.rerender(chat(onBranch("conv:b", forked)));
+			expect(editor()).not.toBeInTheDocument();
+			view.unmount();
+
+			const reloaded = render(chat(onBranch("conv:b", forked)));
+			expect(editor()).not.toBeInTheDocument();
+			reloaded.rerender(chat(onBranch("conv:root", forked)));
+			expect(editor()).toHaveValue("unsent edit");
+		});
+
+		it("is kept on its own branch while it is typed on after a switch and back", async () => {
+			const view = await typeEdit(onBranch("conv:root", forked));
+			view.rerender(chat(onBranch("conv:b", forked)));
+			view.rerender(chat(onBranch("conv:root", forked)));
+			await userEvent.setup().type(editor()!, " more");
+			view.unmount();
+
+			render(chat(onBranch("conv:b", forked)));
+			expect(editor()).not.toBeInTheDocument();
+			expect(readChatSessionDraft(idleSnapshot().sessionId).inlineEdit).toMatchObject({ text: "unsent edit more", branchId: "conv:root" });
+		});
+
+		// Neither replaces a message, so the branch points of the new branch do not name the old one. The
+		// service offers no Edit on the messages from before it any more, and refuses one that is sent.
+		it.each([
+			["while the editor is open", false],
+			["after a reload", true],
+		])("shows after a switch of agent or a cleared context %s, and Send says why the service refuses it", async (_name, reload) => {
+			const reason = "that editable prompt is not in this conversation";
+			const onEditMessage = vi.fn(async () => ({ status: "not-accepted" as const, reason }));
+			const switched = onBranch("conv:switched", {
+				items: idleSnapshot().items.map((item) => (item.kind === "message" ? { ...item, editAvailable: undefined } : item)),
+			});
+			const after = <ChatWorkspace snapshot={switched} onEditMessage={onEditMessage} />;
+			let view = await typeEdit(onBranch("conv:b", forked));
+			if (reload) {
+				view.unmount();
+				view = render(after);
+			} else view.rerender(after);
+			expect(editor()).toHaveValue("unsent edit");
+			expect(screen.queryByRole("button", { name: "Edit user message" })).not.toBeInTheDocument();
+
+			const user = userEvent.setup();
+			await user.type(editor()!, " more");
+			fireEvent.keyDown(editor()!, { key: "Enter", ctrlKey: true });
+			expect(await screen.findByText(reason)).toBeInTheDocument();
+			expect(onEditMessage).toHaveBeenCalledExactlyOnceWith(expect.any(String), "unsent edit more", expect.any(String));
+			expect(editor()).toHaveValue("unsent edit more");
+			view.unmount();
+
+			render(after);
+			expect(editor()).toHaveValue("unsent edit more");
+			expect(readChatSessionDraft(idleSnapshot().sessionId).inlineEdit).toMatchObject({ branchId: "conv:switched" });
+		});
+
+		it("does not show another branch's edit while the chat still loads", async () => {
+			(await typeEdit(onBranch("conv:b", forked))).unmount();
+			const view = render(chat(onBranch("branch-root")));
+			expect(editor()).not.toBeInTheDocument();
+			view.rerender(chat(onBranch("conv:root", forked)));
+			expect(editor()).not.toBeInTheDocument();
+		});
+
+		// Cloud names only the branches next to the shown one, so the third version does not name the first.
+		it("stays on its own branch in a Cloud chat, whichever version the arrows show", async () => {
+			const at = "2026-12-28T00:00:00.000Z";
+			const turn = (sequence: number, turnId: string) => [
+				{ sessionId: "cloud-edit", sequence, type: "chat.user_message", payload: { turnId, text: `Ask ${turnId}`, authorUserId: "me" }, createdAt: at },
+				{ sessionId: "cloud-edit", sequence: sequence + 1, type: "chat.turn_started", payload: { turnId, attempt: 1 }, createdAt: at },
+				{ sessionId: "cloud-edit", sequence: sequence + 2, type: "chat.turn_completed", payload: { turnId, attempt: 1 }, createdAt: at },
+			];
+			const events = [...turn(1, "t-1"), ...turn(4, "t-2"), ...turn(7, "t-3")] as Parameters<typeof toSnapshot>[1];
+			const version = (activeBranchId: string | undefined, shown: string, point: Partial<ConversationBranchPoint>) => chat(toSnapshot(
+				{ ...chatSession, id: "cloud-edit" }, events, "me",
+				{ editable: true, branches: { activeBranchId, hiddenTurnIds: new Set(["t-1", "t-2", "t-3"].filter((id) => id !== shown)), branchPoints: activeBranchId ? [{ turnId: shown, position: 1, total: 3, ...point }] : [] } },
+			));
+			const main = version("main", "t-1", { nextBranchId: "b-1" });
+			const second = version("b-1", "t-2", { position: 2, previousBranchId: "main", nextBranchId: "b-2" });
+			const third = version("b-2", "t-3", { position: 3, previousBranchId: "b-1" });
+			const user = userEvent.setup();
+			const view = render(main);
+			await user.click(screen.getByRole("button", { name: "Edit user message" }));
+			await user.clear(editor()!);
+			await user.type(editor()!, "unsent edit");
+			for (const other of [second, third]) {
+				view.rerender(other);
+				expect(editor()).not.toBeInTheDocument();
+			}
+			view.unmount();
+
+			const reloaded = render(version(undefined, "none", {}));
+			expect(editor()).not.toBeInTheDocument();
+			reloaded.rerender(third);
+			expect(editor()).not.toBeInTheDocument();
+			reloaded.rerender(main);
+			expect(editor()).toHaveValue("unsent edit");
+		});
+
+		it("stays open when it was typed before a Cloud chat knew which version it shows", async () => {
+			const view = await typeEdit(onBranch(undefined, { branchesOnlyByEdit: true }));
+			view.rerender(chat(onBranch("b-1", { branchesOnlyByEdit: true })));
+			expect(editor()).toHaveValue("unsent edit");
+		});
+
+		it.each([
+			["with no other branch", {}],
+			["with branches", forked],
+			["on a branch made from an earlier message", { branchedFromEarlierMessage: true }],
+		])("shows when it was saved before branches were recorded, in a chat %s", (_name, over) => {
+			const snapshot = onBranch("conv:root", over);
+			writeChatInlineEdit(snapshot.sessionId, { turnId: "turn-not-in-timeline", text: "older edit", content: [] });
+			render(chat(snapshot));
+			expect(editor()).toHaveValue("older edit");
+		});
 	});
 
 	it("locks and clears an accepted inline edit across a same-session remount", async () => {

@@ -1,10 +1,10 @@
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { DashboardSession } from "./api";
 import { createContext, createElement, useContext, useImperativeHandle, Fragment } from "react";
 
 const appContext = createContext({ currentHostId: "host-1", notificationsUnread: 0 });
-const counters = vi.hoisted(() => ({ openPage: vi.fn(), renders: 0, scrollToOffset: vi.fn(), foreground: (_state: string) => {}, focus: () => {} }));
+const counters = vi.hoisted(() => ({ openPage: vi.fn(), renders: 0, fontScale: 1, project: "Agent Orchestrator", scrollToOffset: vi.fn(), foreground: (_state: string) => {}, focus: () => {} }));
 const boardStore = vi.hoisted(() => ({
 	// The board reads each machine's freshness; no live sync time belongs to any here.
 	getPrimaryLastSyncAt: () => undefined,
@@ -38,7 +38,7 @@ vi.mock("expo-router", () => ({ useRouter: () => router, useFocusEffect: (callba
 const backHandler = vi.hoisted(() => ({ listeners: [] as (() => boolean)[] }));
 vi.mock("react-native", () => ({
 	ActivityIndicator: "ActivityIndicator",
-	useWindowDimensions: () => ({ fontScale: 1 }),
+	useWindowDimensions: () => ({ fontScale: counters.fontScale }),
 	Alert: { alert: vi.fn() }, AppState: { addEventListener: (_event: string, callback: (state: string) => void) => { counters.foreground = callback; return { remove: vi.fn() }; } }, RefreshControl: "RefreshControl",
 	BackHandler: {
 		addEventListener: (_event: string, listener: () => boolean) => {
@@ -62,7 +62,7 @@ vi.mock("./haptics", () => ({ haptics: { select: vi.fn(), tap: vi.fn(), warning:
 vi.mock("./agentsView", async (importOriginal) => ({
 	...await importOriginal<typeof import("./agentsView")>(),
 	prLine: () => undefined,
-	workerRowPresentation: () => { counters.renders++; return { title: "Polish workers", project: "Agent Orchestrator", branch: "feat/mobile", trailing: "2m", trailingKind: "time" }; },
+	workerRowPresentation: () => { counters.renders++; return { title: "Polish workers", project: counters.project, branch: "feat/mobile", trailing: "2m", trailingKind: "time" }; },
 	workerStatusGlyph: () => undefined,
 }));
 vi.mock("./prView", async (importOriginal) => ({ ...await importOriginal<typeof import("./prView")>(), toneColor: (_t: unknown, tone: string) => `tone:${tone}` }));
@@ -328,33 +328,27 @@ describe("WorkerListRow", () => {
 		act(() => renderer.unmount());
 	});
 
-	it("lets a manager's counts wrap in full, apart from its role, and still reads them out", () => {
+	it("lets a Fleet row's line and counts wrap in full, and still reads them out as one row", () => {
 		const handlers = {
 			onSwipeOpen: vi.fn(), onSwipeClose: vi.fn(), onRenameStart: vi.fn(), onRenameCancel: vi.fn(), onRename: vi.fn(async () => {}),
 			onSetPinned: vi.fn(async () => {}), onSetRead: vi.fn(async () => {}), onDelete: vi.fn(), onResume: vi.fn(), onRestore: vi.fn(),
 		};
-		const counts = "2 needs you · 3 in review · 1 ready to merge · 4 working · 2 idle";
+		const row = (over: { counts?: string; treeDepth?: number }) => <WorkerListRow session={session} projectName="Agent Orchestrator" isRenaming={false} nowBucket={1} {...handlers} {...over} />;
+		Object.assign(counters, { fontScale: 2, project: "Manager · On Build box · Offline" });
+		onTestFinished(() => { Object.assign(counters, { fontScale: 1, project: "Agent Orchestrator" }); });
 		let renderer!: ReactTestRenderer;
-		act(() => {
-			renderer = create(<WorkerListRow session={session} projectName="Agent Orchestrator" counts={counts} isRenaming={false} nowBucket={1} {...handlers} />);
-		});
+		act(() => { renderer = create(row({ treeDepth: 2, counts: "2 needs you · 10 working" })); });
 		const text = (words: string) => renderer.root.findAllByType("Text" as never).find((node) => node.props.children === words)!;
 
-		expect(text("Agent Orchestrator").props.numberOfLines).toBe(1);
-		expect(text(counts).props.numberOfLines).toBeUndefined();
-		expect(renderer.root.findByType("RowInteraction" as never).props.accessibilityLabel).toContain(`Agent Orchestrator · ${counts}`);
+		expect(text("Manager\u00a0· On Build box\u00a0· Offline").props.numberOfLines).toBeUndefined();
+		expect(text("2\u00a0needs\u00a0you\u00a0· 10\u00a0working").props.numberOfLines).toBeUndefined();
+		expect(renderer.root.findByType("RowInteraction" as never).props.accessibilityLabel).toContain("Manager · On Build box · Offline · 2 needs you · 10 working");
+		// The agent's logo stays level with the first line, at any text size.
+		const beside = renderer.root.findByType("AgentLogo" as never).parent!;
+		expect(Object.assign({}, ...beside.props.style)).toMatchObject({ minHeight: 19 * 2, justifyContent: "center" });
 
-		const fewer = "1 idle";
-		act(() => {
-			renderer.update(<WorkerListRow session={session} projectName="Agent Orchestrator" counts={fewer} isRenaming={false} nowBucket={1} {...handlers} />);
-		});
-		expect(text(fewer)).toBeTruthy();
-
-		act(() => {
-			renderer.update(<WorkerListRow session={session} projectName="Agent Orchestrator" spokenProjectName="Agent Orchestrator · ao-8" counts={fewer} isRenaming={false} nowBucket={1} {...handlers} />);
-		});
-		expect(text("Agent Orchestrator")).toBeTruthy();
-		expect(renderer.root.findByType("RowInteraction" as never).props.accessibilityLabel).toContain(`Agent Orchestrator · ao-8 · ${fewer}`);
+		act(() => { renderer.update(row({})); });
+		expect(text("Manager · On Build box · Offline").props.numberOfLines).toBe(1);
 		act(() => renderer.unmount());
 	});
 

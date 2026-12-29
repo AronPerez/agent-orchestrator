@@ -140,10 +140,15 @@ type startedTurnReader interface {
 
 // wokenOrigin names the turn that a session audience started itself with no turn
 // running counts for: the last one started by then. The action stays turn-less,
-// so the chat shows it where it happened.
+// so the chat shows it where it happened. A session in a terminal keeps the chat it
+// had before, whose last turn is not what it works on now.
 func (s *Service) wokenOrigin(ctx context.Context, audience domain.SessionID, conversationID string, at time.Time) string {
 	reader, ok := s.store.(startedTurnReader)
 	if !ok || caller.From(ctx) != string(audience) {
+		return ""
+	}
+	rec, found, err := s.store.GetSession(ctx, audience)
+	if err != nil || !found || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
 		return ""
 	}
 	running, err := reader.ListVisibleRunningTurnProviderIDs(ctx, conversationID)

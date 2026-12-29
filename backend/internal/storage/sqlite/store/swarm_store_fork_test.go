@@ -197,3 +197,51 @@ func TestSwarmUsageBeforeStopsAtTheMoment(t *testing.T) {
 		t.Fatalf("usage = %+v (untimed %v), want the event with no time named and left out", rows, untimed)
 	}
 }
+
+// Messages that waited in the queue go out as one turn, which asks what is asked
+// from then on. Where a woken agent's new worker is filed keeps the last one sent.
+func TestSwarmOpenRequestsNameTheTurnThatTookTheOthersAlong(t *testing.T) {
+	s, ctx, at := newTestStore(t), context.Background(), time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedProject(t, s, "shop")
+	record := sampleRecord("shop")
+	record.Kind, record.Mode = domain.KindOrchestrator, domain.SessionModeChat
+	session, err := s.CreateSession(ctx, record)
+	must(err)
+	conversation, err := s.CreateConversation(ctx, "conv", domain.ConversationScopeSession, "shop", session.ID, at)
+	must(err)
+	for i, id := range []string{"first", "second"} {
+		message := domain.ConversationMessage{ID: "message-" + id, Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: id}
+		_, err := s.AppendUserMessage(ctx, conversation.ID, session.ID, "generation", message, id, at.Add(time.Duration(i)*time.Second))
+		must(err)
+	}
+	batch, err := s.ClaimQueuedBatch(ctx, conversation.ID, true, 0, at.Add(2*time.Second))
+	must(err)
+	if len(batch) != 2 || batch[0].TurnID != "first" {
+		t.Fatalf("claimed %+v, want both messages", batch)
+	}
+	started := at.Add(3 * time.Second)
+	must(s.BindTurnToProvider(ctx, "first", "provider-first", started))
+	must(s.MarkQueuedBatchStarted(ctx, conversation.ID, []string{"second"}, started))
+	must(s.CompleteQueuedBatch(ctx, conversation.ID, []string{"second"}, "provider-first", "", started))
+	asked := started.Add(time.Minute)
+	must(s.UpsertActivity(ctx, conversation.ID, "", domain.ConversationActivity{
+		ID: "ask", ProviderItemID: "ask", RequestID: "ask", Kind: domain.ActivityKindUserInput,
+		Status: domain.ActivityStatusPending, Summary: "which?", Detail: []byte(`{}`),
+	}, asked))
+	open, err := s.SwarmOpenRequests(ctx, conversation.ID)
+	must(err)
+	if len(open) != 1 || open[0].AskedIn != "first" {
+		t.Errorf("open requests = %+v, want one asked in the turn that ran", open)
+	}
+	filed, err := s.LastTurnStartedBy(ctx, conversation.ID, asked)
+	must(err)
+	if filed != "second" {
+		t.Errorf("a wake is filed under %q, want the last message sent", filed)
+	}
+}
