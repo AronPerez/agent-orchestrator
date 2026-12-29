@@ -1,9 +1,11 @@
 import { createContext, useContext, useLayoutEffect, useRef, type ReactNode } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { FolderPlus, LayoutGrid, LoaderCircle, Monitor, MoreVertical, Plus, RotateCw, Settings2, Trash2, WifiOff } from "@/components/app-icons";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import type { WorkspaceSummary } from "../types/workspace";
 import { useUiStore } from "../stores/ui-store";
+import { hostConnectionState, hostStatusText, isHostPending } from "../lib/remote-host-offline";
 import { MenuEntries, type MenuEntry } from "./menu-model";
 import { keepFocusWhileNamingFolder } from "./SidebarProjectFolders";
 import { Button } from "./ui/button";
@@ -12,12 +14,16 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 
 export const QuietMachineContext = createContext<{ host: RemoteHost; retry: () => void; remove: () => void; retrying: boolean } | null>(null);
 
+export function quietHostStatus(host: RemoteHost, retrying: boolean, t: TFunction): string {
+	return retrying ? t("remote.connectingUnnamed") : hostStatusText(hostConnectionState(host, true), "", t);
+}
+
 export function useQuietMachineDescription(label?: string) {
 	const { t } = useTranslation();
 	const machine = useContext(QuietMachineContext);
 	const name = label ?? machine?.host.label ?? t("remote.thisComputer");
-	const state = machine?.host.status;
-	return state && state !== "connected" ? `${name} · ${t(state === "connecting" || machine?.retrying ? "terminal.connecting" : "remote.offline")}` : name;
+	const status = machine ? quietHostStatus(machine.host, machine.retrying, t) : "";
+	return status ? `${name} · ${status}` : name;
 }
 
 export function QuietMachineCaption({ label, host }: { label?: string; host?: RemoteHost }) {
@@ -25,8 +31,8 @@ export function QuietMachineCaption({ label, host }: { label?: string; host?: Re
 	const machine = useContext(QuietMachineContext);
 	const currentHost = host ?? machine?.host;
 	const name = label ?? currentHost?.label ?? t("remote.thisComputer");
-	const state = currentHost?.status;
-	const status = state && state !== "connected" ? t(state === "connecting" || machine?.retrying ? "terminal.connecting" : "remote.offline") : undefined;
+	const pending = currentHost !== undefined && (machine?.retrying === true || isHostPending(hostConnectionState(currentHost, true)));
+	const status = currentHost ? quietHostStatus(currentHost, machine?.retrying === true, t) || undefined : undefined;
 	const captionRef = useRef<HTMLSpanElement>(null);
 	useLayoutEffect(() => {
 		const caption = captionRef.current;
@@ -60,7 +66,7 @@ export function QuietMachineCaption({ label, host }: { label?: string; host?: Re
 		void caption.ownerDocument.fonts?.ready.then(() => { if (caption.isConnected) measure(); });
 		return () => observer.disconnect();
 	}, [name, status]);
-	return <span ref={captionRef} aria-hidden="true" data-machine-caption="" data-quiet-status-text={status ? "icon" : undefined} className="pointer-events-none relative inline-flex min-w-0 items-center justify-end gap-1 text-caption text-passive group-data-[collapsible=icon]:hidden" title={[name, status].filter(Boolean).join(" · ")}><span data-quiet-machine-name="" className="min-w-0 truncate">{name}</span>{status ? <span className="inline-flex shrink-0 items-center gap-0.5"><span data-quiet-status-icon="" className="size-icon-xs shrink-0">{state === "connecting" || machine?.retrying ? <LoaderCircle className="size-icon-xs!" /> : <WifiOff className="size-icon-xs!" />}</span><span data-quiet-status-label="" className="whitespace-nowrap">{status}</span></span> : null}</span>;
+	return <span ref={captionRef} aria-hidden="true" data-machine-caption="" data-quiet-status-text={status ? "icon" : undefined} className="pointer-events-none relative inline-flex min-w-0 items-center justify-end gap-1 text-caption text-passive group-data-[collapsible=icon]:hidden" title={[name, status].filter(Boolean).join(" · ")}><span data-quiet-machine-name="" className="min-w-0 truncate">{name}</span>{status ? <span className="inline-flex shrink-0 items-center gap-0.5"><span data-quiet-status-icon="" className="size-icon-xs shrink-0">{pending ? <LoaderCircle className="size-icon-xs!" /> : <WifiOff className="size-icon-xs!" />}</span><span data-quiet-status-label="" className="whitespace-nowrap">{status}</span></span> : null}</span>;
 }
 
 function useQuietMachineEntries(): MenuEntry[] {

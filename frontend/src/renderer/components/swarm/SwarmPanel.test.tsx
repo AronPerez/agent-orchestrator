@@ -6,9 +6,11 @@ import type { DecisionCall } from "../../lib/decision-inbox";
 import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
 import type { Swarm, SwarmWorker } from "./swarm-record";
 
-const { board, local, navigateMock, pages, posts, reports } = vi.hoisted(() => ({
+const { board, local, lookBack, navigateMock, pages, posts, reports } = vi.hoisted(() => ({
 	board: { current: {} as { isError: boolean; data?: { calls: unknown[]; servingHostId: string } } },
 	local: { current: [] as unknown[] },
+	/** The goal chat's older pages, by the sequence each is asked before, and what was asked. */
+	lookBack: { pages: {} as Record<number, unknown>, asked: [] as number[] },
 	navigateMock: vi.fn(),
 	pages: { current: {} as Record<string, unknown> },
 	posts: [] as { path: string; params: unknown; body: unknown }[],
@@ -24,10 +26,15 @@ vi.mock("../../hooks/useWorkspaceQuery", () => ({
 }));
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
-		GET: async (path: string, options: { params: { path: { sessionId: string }; query: { sessionId: string[] } } }) => {
+		GET: async (path: string, options: { params: { path: { sessionId: string }; query: { sessionId: string[]; beforeSequence?: number } } }) => {
 			if (path === "/api/v1/reports") {
 				const asked = options.params.query.sessionId;
 				return reports.current ? { data: { ...reports.current, reports: reports.current.reports.filter((report) => asked.includes(report.sessionId)) } } : { error: {} };
+			}
+			const before = options.params.query?.beforeSequence;
+			if (before) {
+				lookBack.asked.push(before);
+				return lookBack.pages[before] ? { data: lookBack.pages[before] } : { error: {} };
 			}
 			return {
 				data:
@@ -112,6 +119,8 @@ beforeEach(() => {
 	navigateMock.mockReset();
 	posts.length = 0;
 	pages.current = {};
+	lookBack.pages = {};
+	lookBack.asked = [];
 	reports.current = { recordsDeliveredTurn: true, reports: [] };
 	load(session("w1", { latestMessage: "Tab reaches the picker. I’m checking Escape next." }));
 	loadCalls();
@@ -303,6 +312,111 @@ describe("SwarmPanel", () => {
 			await shows({ ...question("turn-1-again"), turns: [{ id: "turn-1-again", retryOfTurnId: "turn-1", hasHumanPrompt: true }] }, "Needs you");
 		});
 
+		describe("in a turn whose first message is on an older page", () => {
+			// The report waited in the queue and went out in turn-first, which failed.
+			const own = { turnId: "turn-again", role: "user", origin: "automation" };
+			const retry = { ...question("turn-again"), turns: [{ id: "turn-again", retryOfTurnId: "turn-first" }], messages: [own], hasMoreBefore: true, oldestSequence: 900 };
+			const lead = { turnId: "turn-first", role: "user", origin: "automation" };
+			const firstTry = { activities: [], turns: [{ id: "turn-first" }], messages: [lead], batchedDeliveries: [{ turnId: "turn-queued", deliveredWithTurnId: "turn-first" }], hasMoreBefore: true, oldestSequence: 500 };
+			const between = (oldestSequence: number) => ({ activities: [], turns: [], messages: [], hasMoreBefore: true, oldestSequence });
+			const polled = async (client: QueryClient) => {
+				await client.refetchQueries({ queryKey: ["swarm-session"] });
+				await client.refetchQueries({ queryKey: ["swarm-session"] });
+				await waitFor(() => expect(client.isFetching()).toBe(0));
+			};
+			const drawn = async (page: unknown = retry) => {
+				load(session("w1"), session("orch", { kind: "orchestrator", status: "needs_input" }));
+				reports.current!.reports = [report("w1", "turn-queued"), report("w1", "turn-report")];
+				pages.current = { orch: page };
+				const { client } = draw(swarm());
+				await waitFor(() => expect(client.isFetching()).toBe(0));
+				return client;
+			};
+
+			it("needs you, and reads back to the first try only once", async () => {
+				lookBack.pages = { 900: between(700), 700: firstTry };
+				const client = await drawn();
+				await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Needs you"));
+				expect(screen.getByText("Filter tests didn't start. Start it again?")).toBeInTheDocument();
+				await polled(client);
+				// A second view of the swarm, as the message box beside the panel, shares what was found.
+				render(
+					<QueryClientProvider client={client}>
+						<SwarmPanel swarm={swarm()} onViewResult={vi.fn()} />
+					</QueryClientProvider>,
+				);
+				await polled(client);
+				expect(screen.getAllByRole("status").map((status) => status.textContent)).toEqual(["Needs you", "Needs you"]);
+				expect(lookBack.asked).toEqual([900, 700]);
+			});
+
+			it("stays in progress when a person's message was in the first try", async () => {
+				const typed = { turnId: "turn-typed", role: "user", origin: "human" };
+				lookBack.pages = { 900: { ...firstTry, messages: [lead, typed], batchedDeliveries: [...firstTry.batchedDeliveries, { turnId: "turn-typed", deliveredWithTurnId: "turn-first" }] } };
+				await drawn();
+				await waitFor(() => expect(lookBack.asked).toEqual([900]));
+				expect(screen.getByRole("status")).toHaveTextContent("In progress");
+			});
+
+			it("needs you when the report's own message is on a newer page than the first try's", async () => {
+				lookBack.pages = { 900: { ...between(700), batchedDeliveries: firstTry.batchedDeliveries }, 700: { ...firstTry, batchedDeliveries: undefined } };
+				await drawn();
+				await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Needs you"));
+				expect(lookBack.asked).toEqual([900, 700]);
+			});
+
+			it("needs you when the turn itself ran that long, without a retry", async () => {
+				lookBack.pages = { 900: firstTry };
+				const client = await drawn({ ...question("turn-first"), messages: [{ ...lead, role: "assistant" }], hasMoreBefore: true, oldestSequence: 900 });
+				await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Needs you"));
+				await polled(client);
+				expect(lookBack.asked).toEqual([900]);
+			});
+
+			it.each([
+				["ten pages", Object.fromEntries(Array.from({ length: 11 }, (_, page) => [900 - page * 50, between(850 - page * 50)])), 10],
+				["the chat's first page", { 900: between(700), 700: { ...between(1), hasMoreBefore: false } }, 2],
+				["a page that is handed out again", { 900: between(900) }, 1],
+			])("gives up after %s, and does not start again", async (_what, older, reads) => {
+				lookBack.pages = older;
+				const client = await drawn();
+				await waitFor(() => expect(lookBack.asked).toHaveLength(reads));
+				await polled(client);
+				expect(lookBack.asked).toHaveLength(reads);
+				expect(screen.getByRole("status")).toHaveTextContent("In progress");
+			});
+
+			it("tries again after a read that failed", async () => {
+				vi.useFakeTimers({ shouldAdvanceTime: true });
+				try {
+					await drawn();
+					await waitFor(() => expect(lookBack.asked).toEqual([900]));
+					lookBack.pages = { 900: firstTry };
+					await vi.advanceTimersByTimeAsync(5_000);
+					await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Needs you"));
+					expect(lookBack.asked).toEqual([900, 900]);
+				} finally {
+					vi.useRealTimers();
+				}
+			});
+
+			it("reads nothing older when the page settles it", async () => {
+				const settled = {
+					"the first try took the report itself": { ...retry, turns: [{ id: "turn-again", retryOfTurnId: "turn-report" }] },
+					"the retry is of a person's message": { ...retry, turns: [{ id: "turn-again", retryOfTurnId: "turn-first", hasHumanPrompt: true }] },
+					"the first try is on the page": { ...retry, turns: [...retry.turns, { id: "turn-first" }], messages: [own, lead] },
+					"the page is the whole chat": { ...retry, hasMoreBefore: false },
+				};
+				lookBack.pages = { 900: firstTry };
+				const client = await drawn({ ...retry, activities: [] });
+				for (const page of Object.values(settled)) {
+					pages.current = { orch: page };
+					await polled(client);
+				}
+				expect(lookBack.asked).toEqual([]);
+			});
+		});
+
 		it("needs you for a report from a worker's own worker, once that worker is gone", async () => {
 			reports.current!.reports = [report("w2", "turn-report")];
 			const shows = await open({ workers: [worker(), worker({ sessionId: "w2", name: "Filter tests", startedBySessionId: "w1" })] });
@@ -375,6 +489,7 @@ describe("SwarmPanel", () => {
 		load(session("orch", asks));
 		const approval = (status: string) => ({
 			turns: [{ id: "turn-1" }],
+			messages: [],
 			activities: [{ id: "p1", requestId: "req-9", turnId: "turn-1", activityKind: "approval", status, summary: "npm run seed", detail: { command: "npm run seed", subjectKind: "command" } }],
 		});
 		pages.current = { orch: approval("pending") };

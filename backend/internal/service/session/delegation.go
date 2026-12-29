@@ -51,6 +51,8 @@ type DelegateTaskInput struct {
 	// FastMode and AutoCompactWindow are a Chat worker's starting choices.
 	FastMode          bool
 	AutoCompactWindow string
+	// Folder is the id or name of the project's folder the worker is filed in; a new name makes it.
+	Folder string
 }
 
 // DelegateTaskOutcome identifies the spawned worker. OrchestratorID remains
@@ -168,9 +170,14 @@ func (s *Service) DelegateTask(ctx context.Context, in DelegateTaskInput) (Deleg
 	spawnCfg.Async = true
 	spawnCfg.Goal = in.Goal
 	spawnCfg.Timebox = in.Timebox
-	// This path does not go through spawn, so it runs the same check itself.
+	// This path does not go through spawn, so it runs the same checks itself.
 	if err := refuseUnsupportedStartSettings(spawnCfg, project); err != nil {
 		return DelegateTaskOutcome{}, err
+	}
+	if spawnCfg.Folder = strings.TrimSpace(in.Folder); spawnCfg.Folder != "" {
+		if err := s.placeInFolder(ctx, &spawnCfg); err != nil {
+			return DelegateTaskOutcome{}, err
+		}
 	}
 	worker, _, _, err := s.spawnWithTelemetry(ctx, spawnCfg, project)
 	if err != nil {

@@ -44,7 +44,7 @@ func TestDecisionCardsDoNotCountAsAgentQuestions(t *testing.T) {
 	if pending, err := s.HasPendingConversationInteractions(ctx, conversation); err != nil || !pending {
 		t.Fatalf("agent question pending=%v err=%v, want true", pending, err)
 	}
-	if err := s.FailPendingInputs(ctx, conversation, histClock.Add(time.Minute)); err != nil {
+	if err := s.FailPendingInputs(ctx, conversation, "", histClock.Add(time.Minute)); err != nil {
 		t.Fatalf("FailPendingInputs: %v", err)
 	}
 	card, ok, err := s.ConversationActivityByRequest(ctx, conversation, domain.DecisionCardRequestID("dec_1"))

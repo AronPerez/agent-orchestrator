@@ -92,7 +92,7 @@
 		"src/renderer/components/SessionQuickDetails.tsx": 4,
 		"src/renderer/components/SessionView.tsx": 3,
 		"src/renderer/components/SessionsBoardAdapters.tsx": 2,
-		"src/renderer/components/SettingsDialog.tsx": 4,
+		"src/renderer/components/SettingsDialog.tsx": 3,
 		"src/renderer/components/ShareArtifactPopover.tsx": 1,
 		"src/renderer/components/ShareSessionDialog.tsx": 2,
 		"src/renderer/components/SharedArtifactFrame.tsx": 2,

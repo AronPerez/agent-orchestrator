@@ -131,6 +131,8 @@ type CreateTaskInput = {
 	/** A local project worker's goal and time limit; the daemon takes both or neither. */
 	goal?: string;
 	timeboxSeconds?: number;
+	/** The sidebar folder the worker is filed in as it starts: a folder id, or a new folder's name. */
+	folder?: string;
 };
 
 /** How long a started agent update may go unseen before it reads as interrupted. */
@@ -314,6 +316,8 @@ export type TaskLaunchOptions = {
 	attachments?: FileAttachmentPayload[];
 	/** The goal and time limit of a launch without a replay, which carries its own. */
 	workerGoal?: WorkerGoal;
+	/** The sidebar folder to file a local task in: a folder id, or a new folder's name. */
+	folder?: string;
 };
 
 /** The agent, model and permission parts of a create request, saved so a retry can repeat them exactly. */
@@ -332,6 +336,7 @@ export type LaunchReplay = {
 	/** Absent when the task has no goal, and in a send saved before goals existed. */
 	goal?: string;
 	timeboxSeconds?: number;
+	folder?: string;
 };
 
 /**
@@ -636,6 +641,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 					...(input.fastMode ? { fastMode: true } : {}),
 					...(input.autoCompactWindow ? { autoCompactWindow: input.autoCompactWindow } : {}),
 					...(input.goal && input.timeboxSeconds ? { goal: input.goal, timeboxSeconds: input.timeboxSeconds } : {}),
+					...(input.folder ? { folder: input.folder } : {}),
 				};
 				if (input.beforeTerminalRequest) {
 					input.terminalRequest = body;
@@ -700,6 +706,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 					...(wireAttachments ? { attachments: wireAttachments } : {}),
 					...(input.fastMode ? { fastMode: true } : {}),
 					...(input.autoCompactWindow ? { autoCompactWindow: input.autoCompactWindow } : {}),
+					...(input.folder ? { folder: input.folder } : {}),
 				},
 			});
 			if (error) {
@@ -1675,7 +1682,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 		mode === "tui" && effortNeedsChatLaunch ? undefined : requestedEffort;
 
 	// Rejects with the create error after recording it (and any fallback) here.
-	const launch = async (brief: string, { interfaceMode, approvalMode: requestedApproval, clientRequestId, replay, attachments: files, workerGoal, terminalRequest, beforeTerminalRequest }: TaskLaunchOptions = {}): Promise<string> => {
+	const launch = async (brief: string, { interfaceMode, approvalMode: requestedApproval, clientRequestId, replay, attachments: files, folder, workerGoal, terminalRequest, beforeTerminalRequest }: TaskLaunchOptions = {}): Promise<string> => {
 		if (!projectId || !canSubmit || isSubmitting) {
 			throw new Error(remoteLoadError ?? (cloudAgentSignedOut ? t("newTask.cloudAgentSignedOut", { agent: selectedAgentLabel }) : t("newTask.unableToStart")));
 		}
@@ -1740,6 +1747,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 				}),
 				attachments: attachmentPayloads.length > 0 ? attachmentPayloads : undefined,
 				taskPreparation: submittedPreparation || undefined,
+				...(folder && !isCloudProject ? { folder } : {}),
 			};
 			// The endpoint of the agent this task starts. A replay repeats the one
 			// it ran on, or none, whatever endpoint the agent has now.
@@ -1916,10 +1924,10 @@ export function useTaskLaunch({ projectId, hostId }: {
 		earlyAgentTokenRef.current = "";
 		setEarlyAgent(preparedSessionId, undefined, hostId);
 	}, [earlyAgentOrphaned, hostId, preparedSessionId]);
-	const launchFallback = (brief: string, clientRequestId?: string, files?: FileAttachmentPayload[], workerGoal?: WorkerGoal) =>
+	const launchFallback = (brief: string, clientRequestId?: string, files?: FileAttachmentPayload[], folder?: string, workerGoal?: WorkerGoal) =>
 		fallbackAction === "bypass-permissions"
-			? launch(brief, { interfaceMode: isChatOnlyAgent(selectedAgent) ? "chat" : undefined, approvalMode: "bypass-permissions", clientRequestId, attachments: files, workerGoal })
-			: launch(brief, { interfaceMode: "tui", clientRequestId, attachments: files, workerGoal });
+			? launch(brief, { interfaceMode: isChatOnlyAgent(selectedAgent) ? "chat" : undefined, approvalMode: "bypass-permissions", clientRequestId, attachments: files, folder, workerGoal })
+			: launch(brief, { interfaceMode: "tui", clientRequestId, attachments: files, folder, workerGoal });
 
 	const changeAgent = (value: string) => {
 		takeOverComposer();

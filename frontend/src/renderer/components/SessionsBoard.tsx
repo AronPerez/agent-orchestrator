@@ -477,6 +477,7 @@ export function SessionsBoard({ projectId, hostId, cloudScope }: SessionsBoardPr
 	const message = narrow && (hostOffline ? offlineStatus : showProjectControls && !guest && !emptyProjectFeedback && projectActions.spawnError ? projectControls : null);
 	const actions = showProjectControls ? (
 		<>
+			{savedHost?.missedCheck ? <HostOfflineStatus host={savedHost} hostId={hostId} label={savedHost.label} /> : null}
 			{!narrow ? <ProjectTerminationFeedback projectId={projectId} hostId={hostId} /> : null}
 			{memoryLight}
 			{search}

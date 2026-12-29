@@ -264,7 +264,21 @@ func (g *Guard) DeliverWithComposerCheck(
 	composerBusy func(context.Context, domain.SessionRecord) (bool, func()),
 	after func(context.Context) error,
 ) (Outcome, error) {
-	return g.sendThenChecked(ctx, id, msg, g.refuseDeliver, nil, composerBusy, after)
+	return g.DeliverWithReservation(ctx, id, msg, nil, composerBusy, after)
+}
+
+// DeliverWithReservation runs reserve against the admitted runtime under the
+// same input lease as the composer check and pane write. If the outcome is
+// anything other than Sent, a successful reservation can be cancelled.
+func (g *Guard) DeliverWithReservation(
+	ctx context.Context,
+	id domain.SessionID,
+	msg string,
+	reserve func(context.Context, domain.SessionRecord) error,
+	composerBusy func(context.Context, domain.SessionRecord) (bool, func()),
+	after func(context.Context) error,
+) (Outcome, error) {
+	return g.sendThenChecked(ctx, id, msg, g.refuseDeliver, reserve, composerBusy, after)
 }
 
 // DeliverUnderMutation applies the same just-in-time session safety checks as

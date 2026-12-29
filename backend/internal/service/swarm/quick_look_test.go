@@ -263,7 +263,7 @@ func TestAnOpenRequestHoldsTheEndUntilItIsClosed(t *testing.T) {
 			w.doing(asker, domain.ActivityIdle)
 		}},
 		"the orchestrator's question, expired": {kind: question, ofGoalChat: true, closed: func(w *world, asker domain.SessionID) {
-			w.must(w.store.FailPendingInputs(w.ctx, w.convs[asker], w.tick()))
+			w.must(w.store.FailPendingInputs(w.ctx, w.convs[asker], "", w.tick()))
 			w.doing(asker, domain.ActivityIdle)
 		}},
 		"the agent exits": {kind: approval, closed: func(w *world, asker domain.SessionID) { w.doing(asker, domain.ActivityExited) }},
