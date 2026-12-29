@@ -2252,6 +2252,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			ticker := time.NewTicker(workspaceCleanupSweepTick)
 			defer ticker.Stop()
 			for {
+				maintainProviderEventArchive(ctx, store, log, cfg.DataDir)
 				if err := sessMgr.ReconcileWorkspaceCleanup(ctx); err != nil && ctx.Err() == nil {
 					log.Warn("workspace cleanup reconcile failed", "err", err)
 				}

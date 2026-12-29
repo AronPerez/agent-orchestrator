@@ -2747,8 +2747,7 @@ SET display_name = ?, updated_at = ?
 WHERE id = ?
   AND (display_name = '' OR display_name = ?);
 
--- The raw provider event archive. Append-only, and the only way to answer "what
--- did the provider actually say" once a projection turns out to be wrong.
+-- The raw provider event archive. Event identities outlive payload retention.
 --
 -- branch_id is the conversation's active branch, written by the INSERT itself:
 -- conversation_provider_events_branch_insert only acts on a row that arrives with
@@ -2785,8 +2784,91 @@ SELECT conversation_provider_events.* FROM conversation_provider_events
 JOIN active_path AS path ON path.branch_id = conversation_provider_events.branch_id
 WHERE conversation_provider_events.conversation_id = sqlc.arg(conversation_id)
   AND conversation_provider_events.id > sqlc.arg(id)
+  AND conversation_provider_events.payload_json <> 'null'
 ORDER BY conversation_provider_events.id
 LIMIT sqlc.arg(page_limit);
+
+-- name: ProviderEventRetentionHead :one
+SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER) FROM conversation_provider_events;
+
+-- name: ProviderEventPayloadWindowEnd :one
+SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER)
+FROM (
+    SELECT id FROM conversation_provider_events
+    WHERE id > sqlc.arg(after_id) AND id <= sqlc.arg(through_id)
+    ORDER BY id LIMIT sqlc.arg(batch_size)
+);
+
+-- name: PruneProviderEventPayloadWindow :execrows
+UPDATE conversation_provider_events
+SET payload_json = 'null'
+WHERE id IN (
+    SELECT event.id
+    FROM conversation_provider_events AS event
+    CROSS JOIN sessions AS owner ON owner.id = event.session_id
+    CROSS JOIN conversations AS convo ON convo.id = event.conversation_id
+    CROSS JOIN conversation_branches AS branch
+        ON branch.id = event.branch_id AND branch.conversation_id = convo.id
+    LEFT JOIN review AS reviewer ON reviewer.id = convo.review_id
+    WHERE event.id > sqlc.arg(after_id) AND event.id <= sqlc.arg(through_id)
+      AND event.payload_json <> 'null'
+      AND event.received_at <= CAST(sqlc.arg(before_at) AS TEXT)
+      AND owner.is_terminated = 1 AND owner.activity_state = 'exited'
+      AND owner.is_task_preparation = 0 AND owner.hibernated_at IS NULL
+      AND owner.move_started = '' AND owner.moved_to = ''
+      AND owner.terminated_at <= CAST(sqlc.arg(ended_before) AS TEXT)
+      AND strftime('%Y-%m-%d %H:%M:%S', owner.terminated_at) = owner.terminated_at
+      AND substr(event.received_at, 1, 19) <= owner.terminated_at
+      AND branch.session_id = owner.id
+      AND (
+          (convo.scope = 'session' AND convo.session_id = owner.id AND convo.current_session_id = owner.id
+              AND branch.review_id IS NULL AND event.review_id IS NULL)
+          OR
+          (convo.scope = 'review' AND convo.current_review_id = reviewer.id AND branch.review_id = reviewer.id
+              AND (event.review_id IS NULL OR event.review_id = reviewer.id)
+              AND reviewer.session_id = owner.id AND reviewer.is_archived = 1
+              AND reviewer.reviewer_handle_id = '' AND reviewer.reviewer_launch_id = ''
+              AND reviewer.controller_generation = '' AND reviewer.reviewer_activity_state = 'exited'
+              AND NOT EXISTS (
+                  SELECT 1 FROM review_run run WHERE run.session_id = owner.id
+                    AND run.status IN ('queued', 'launching', 'running', 'cancelling')
+              ))
+      )
+      AND CASE
+          WHEN convo.account_json IS NULL THEN TRUE
+          WHEN json_valid(convo.account_json) THEN
+              json_type(convo.account_json) = 'object'
+              AND json_extract(convo.account_json, '$.reauthRequiredAt') IS NULL
+              AND COALESCE(json_extract(convo.account_json, '$.reauthReason'), '') = ''
+          ELSE FALSE
+      END
+      AND EXISTS (
+          SELECT 1 FROM conversation_branches active
+          WHERE active.id = convo.active_branch_id AND active.conversation_id = convo.id
+            AND active.session_id = owner.id AND active.review_id IS branch.review_id
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM conversation_branches other
+          WHERE other.conversation_id = convo.id
+            AND (other.session_id IS NOT owner.id OR other.review_id IS NOT branch.review_id)
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM conversation_turns turn
+          WHERE turn.conversation_id = convo.id AND turn.state IN ('queued', 'running')
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM session_interface_transitions transition
+          WHERE transition.session_id = owner.id AND transition.phase NOT IN ('completed', 'failed', 'cancelled')
+      )
+      -- A terminated session with retained worktree rows may be waiting for RestoreAll.
+      AND NOT EXISTS (
+          SELECT 1 FROM session_worktrees saved WHERE saved.session_id = owner.id
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM session_version_moves move WHERE move.session_id = owner.id
+      )
+);
+
 -- A retry re-dispatches a failed turn's durable prompt as a NEW turn. Content is
 -- loaded from AO's own rows, never from the caller, so the daemon owns what gets
 -- sent again.
