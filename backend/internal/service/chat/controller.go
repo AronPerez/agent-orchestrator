@@ -100,6 +100,7 @@ type Store interface {
 	SettleTurn(ctx context.Context, conversationID, providerTurnID string, state domain.TurnState, errMessage string, now time.Time) error
 	SettleTurnWithFailureCode(ctx context.Context, conversationID, providerTurnID string, state domain.TurnState, errMessage string, failureCode domain.ConversationFailureCode, usageLimitResetsAt time.Time, now time.Time) error
 	SettleTurnByID(ctx context.Context, turnID string, state domain.TurnState, errMessage string, now time.Time) error
+	FailUnsentTurn(ctx context.Context, turnID, errMessage string, now time.Time) error
 	SettleOrphanedTurns(ctx context.Context, session domain.SessionID, resumedConversationID string, now time.Time) error
 	SettleUnboundRunningTurn(ctx context.Context, conversationID string, session domain.SessionID, turnID string, now time.Time) error
 	CleanupOwnedControllerWork(ctx context.Context, session domain.SessionID, conversationID, generation string, keepHeldQueue bool, now time.Time) (bool, error)
@@ -3088,7 +3089,7 @@ func (c *Controller) failQueuedSwitch(ctx context.Context, turnID, reason string
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
 	if next, err := c.store.NextQueuedTurn(ctx, c.conversation.ID); err == nil && next.TurnID == turnID {
-		if err := c.store.SettleTurnByID(ctx, turnID, domain.TurnStateFailed, reason, c.now()); err != nil {
+		if err := c.store.FailUnsentTurn(ctx, turnID, reason, c.now()); err != nil {
 			return err
 		}
 	}
@@ -3194,10 +3195,9 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 			// interface cannot switch agents on the way, so the message fails where
 			// the user can send it again.
 			if handoff == controllerHandoffInterfaceDrain || c.queuedSwitch == nil {
-				if err := c.store.SettleTurnByID(ctx, preview[0].TurnID, domain.TurnStateFailed, queuedSwitchInterrupted, c.now()); err != nil {
+				if err := c.store.FailUnsentTurn(ctx, preview[0].TurnID, queuedSwitchInterrupted, c.now()); err != nil {
 					return err
 				}
-				c.returnNotes(ctx, preview[0].TurnID)
 				continue
 			}
 			c.queuedSwitch(c.sessionID)
@@ -3218,10 +3218,9 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 		previewMsg, err = c.queuedBatchInput(ctx, preview, nil)
 		if err != nil {
 			if id, ok := invalidBatchTurn(err); ok {
-				if settleErr := c.store.SettleTurnByID(ctx, id, domain.TurnStateFailed, err.Error(), c.now()); settleErr != nil {
+				if settleErr := c.store.FailUnsentTurn(ctx, id, err.Error(), c.now()); settleErr != nil {
 					return settleErr
 				}
-				c.returnNotes(ctx, id)
 				continue
 			}
 			return err

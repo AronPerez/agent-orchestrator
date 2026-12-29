@@ -4254,24 +4254,30 @@ func (s *Store) settleTurnByID(ctx context.Context, turnID string, followers []s
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.inTx(ctx, "settle turn "+turnID, func(q *gen.Queries) error {
-		turn, err := q.SelectConversationTurnByID(ctx, turnID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return errors.Errorf("select turn %s: %w", turnID, err)
-		}
-		if err := q.SettleConversationTurn(ctx, gen.SettleConversationTurnParams{
-			State:        state,
-			ErrorMessage: errMessage,
-			FailureCode:  "",
-			CompletedAt:  sql.NullTime{Time: now, Valid: true},
-			ID:           turnID,
-		}); err != nil {
-			return errors.Errorf("settle turn %s: %w", turnID, err)
-		}
-		if turn.ID == "" {
-			return nil
-		}
-		return holdQueueBehindUsageLimit(ctx, q, turn, followers, state, errMessage, now)
+		_, err := settleTurn(ctx, q, turnID, followers, state, errMessage, now)
+		return err
 	})
+}
+
+// settleTurn returns the turn as it was before, zero when there is none. q must be a transaction.
+func settleTurn(ctx context.Context, q *gen.Queries, turnID string, followers []string, state domain.TurnState, errMessage string, now time.Time) (gen.ConversationTurn, error) {
+	turn, err := q.SelectConversationTurnByID(ctx, turnID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return turn, errors.Errorf("select turn %s: %w", turnID, err)
+	}
+	if err := q.SettleConversationTurn(ctx, gen.SettleConversationTurnParams{
+		State:        state,
+		ErrorMessage: errMessage,
+		FailureCode:  "",
+		CompletedAt:  sql.NullTime{Time: now, Valid: true},
+		ID:           turnID,
+	}); err != nil {
+		return turn, errors.Errorf("settle turn %s: %w", turnID, err)
+	}
+	if turn.ID == "" {
+		return turn, nil
+	}
+	return turn, holdQueueBehindUsageLimit(ctx, q, turn, followers, state, errMessage, now)
 }
 
 func holdQueueBehindUsageLimit(ctx context.Context, q *gen.Queries, turn gen.ConversationTurn, followers []string, state domain.TurnState, errMessage string, now time.Time) error {

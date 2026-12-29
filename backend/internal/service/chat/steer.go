@@ -525,7 +525,7 @@ func (c *Controller) startQueueLocked(ctx context.Context, turnID string) (Promo
 		if _, invalid := invalidBatchTurn(err); !invalid {
 			return PromoteQueuedTurnResult{}, err
 		}
-		if settleErr := c.store.SettleTurnByID(ctx, turnID, domain.TurnStateFailed, err.Error(), c.now()); settleErr != nil {
+		if settleErr := c.store.FailUnsentTurn(ctx, turnID, err.Error(), c.now()); settleErr != nil {
 			return PromoteQueuedTurnResult{}, settleErr
 		}
 		return PromoteQueuedTurnResult{}, errors.Errorf("%w: %s: %w", ErrTurnNotQueued, turnID, err)

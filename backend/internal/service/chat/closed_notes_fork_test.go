@@ -8,6 +8,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -23,6 +24,15 @@ func (n *queuedNotes) refuseSends(err error) {
 	n.conv.mu.Lock()
 	defer n.conv.mu.Unlock()
 	n.conv.sendErr = err
+}
+
+// awaitFailed waits until the message in turnID has failed.
+func (n *queuedNotes) awaitFailed(turnID string) {
+	n.t.Helper()
+	n.awaitSnapshot(n.t, func(s store.ConversationSnapshot) bool {
+		turn, ok := turnByID(s, turnID)
+		return ok && turn.State == domain.TurnStateFailed
+	})
 }
 
 // Whatever empties the queue before the agent got the message leaves its notes
@@ -93,10 +103,7 @@ func TestNotesOfAFailedSendComeBackOnlyWhenItNeverArrived(t *testing.T) {
 			n.refuseSends(tc.err)
 			n.endRunningTurn(domain.TurnStateCompleted)
 			for _, turnID := range []string{first, second} {
-				n.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
-					turn, ok := turnByID(s, turnID)
-					return ok && turn.State == domain.TurnStateFailed
-				})
+				n.awaitFailed(turnID)
 			}
 			n.refuseSends(nil)
 
@@ -113,10 +120,7 @@ func TestNotesOfASendRefusedBeforeTheyAreMarkedGivenComeBack(t *testing.T) {
 		n.accepted = nil
 		n.refuseSends(refusedError{msg: "not now"})
 		n.endRunningTurn(domain.TurnStateCompleted)
-		n.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
-			turn, ok := turnByID(s, turnID)
-			return ok && turn.State == domain.TurnStateFailed
-		})
+		n.awaitFailed(turnID)
 		// The notes come back right after the message is marked failed.
 		time.Sleep(quietWait)
 		n.refuseSends(nil)
@@ -125,6 +129,108 @@ func TestNotesOfASendRefusedBeforeTheyAreMarkedGivenComeBack(t *testing.T) {
 
 	n.has(n.send("next"), 1)
 	n.has(n.send("and then"), 0)
+}
+
+// A queued message can fail before anything is sent: its agent cannot start, the
+// chat cannot wake, or the message is no longer valid.
+func TestNotesOfAQueuedMessageThatFailsUnsentGoWithTheNextMessage(t *testing.T) {
+	for name, fail := range map[string]func(t *testing.T) *queuedNotes{
+		"its agent cannot start": func(t *testing.T) *queuedNotes { return failQueuedSwitch(t, nil) },
+		"its agent cannot start and the one before does not come back": func(t *testing.T) *queuedNotes {
+			n := failQueuedSwitch(t, errors.New("does not start either"))
+			if n.svc.HasLiveChatController(testSession) {
+				t.Fatal("the chat still has an agent")
+			}
+			n.reopen()
+			return n
+		},
+		"the chat cannot wake":          failWake,
+		"sent now, but no longer valid": sendInvalidNow,
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := fail(t)
+
+			n.has(n.send("next"), 1)
+			n.has(n.send("and then"), 0)
+		})
+	}
+}
+
+// failQueuedSwitch queues a message for another agent, which cannot start when
+// its turn comes. The agent before it comes back unless restoreErr is set.
+func failQueuedSwitch(t *testing.T, restoreErr error) *queuedNotes {
+	t.Helper()
+	h, _, driver := newEditHarness(t, false)
+	n := queueNotesOn(t, h)
+	turn, switched, err := switchAndSend(context.Background(), h, testSession,
+		domain.ProviderSwitchRequest{TargetHarness: domain.HarnessClaudeCode, IdempotencyKey: "other-agent", QueueWhenBusy: true},
+		ports.ChatUserMessage{Text: "first try", ClientMessageID: "first try", Origin: domain.MessageOriginHuman})
+	if err != nil || switched || turn.State != domain.TurnStateQueued {
+		t.Fatalf("switch and send = %+v, switched %v, err %v, want it queued", turn, switched, err)
+	}
+	n.has(turn.ID, 1)
+	driver.mu.Lock()
+	driver.startErr, driver.resumeErr = errProviderSwitchTarget, restoreErr
+	driver.mu.Unlock()
+	n.endRunningTurn(domain.TurnStateCompleted)
+	n.awaitFailed(turn.ID)
+	return n
+}
+
+// failWake sends a message to an orchestrator that was stopped for a new prompt
+// and cannot start because it is signed out. After that it can start again.
+func failWake(t *testing.T) *queuedNotes {
+	t.Helper()
+	ctx := context.Background()
+	resumed := newFakeConversation()
+	resumed.turnSeq = 1
+	h, before := hibernationHarnessWith(t, "", func(opts *chatsvc.Options) {
+		driver := opts.Drivers.(fakeRegistry).driver.(fakeDriver)
+		driver.resume = func(ports.ChatResumeConfig) (ports.ChatConversation, error) { return resumed, nil }
+		opts.Drivers = fakeRegistry{driver: driver}
+	})
+	makeOrchestrator(t, h)
+	n := queueNotesOn(t, h)
+	n.endRunningTurn(domain.TurnStateCompleted)
+	awaitWake := func() {
+		if err := n.svc.WaitForWake(ctx, testSession); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wakeOnNewRelease(t, h, before, ports.ErrChatAuthRequired)
+	if err := n.svc.DrainQueued(ctx, testSession); err != nil { // the ended turn has let go of the agent
+		t.Fatal(err)
+	}
+	if stopped, err := n.svc.RestartForNewPrompt(ctx, testSession); err != nil || !stopped {
+		t.Fatalf("restart for a new prompt = %v, %v", stopped, err)
+	}
+	awaitWake()
+	turnID := n.send("first try")
+	n.has(turnID, 1)
+	n.awaitFailed(turnID)
+	awaitWake()
+	wakeOnNewRelease(t, h, before, nil)
+	return n
+}
+
+// sendInvalidNow sends a held message that cannot be read any more.
+func sendInvalidNow(t *testing.T) *queuedNotes {
+	t.Helper()
+	ctx := context.Background()
+	n := newQueuedNotes(t)
+	turnID := n.send("first try")
+	n.has(turnID, 1)
+	n.failRunningTurn()
+	message := n.queued(turnID)
+	if err := n.st.UpdateQueuedTurnMessage(ctx, n.ctrl.ConversationID(), turnID, message.Text, "{broken", message.Revision, n.now(),
+		domain.ConversationQueuedEditDelivery{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.svc.PromoteQueuedTurn(ctx, testSession, turnID); !errors.Is(err, chatsvc.ErrTurnNotQueued) {
+		t.Fatalf("send now = %v, want %v", err, chatsvc.ErrTurnNotQueued)
+	}
+	n.awaitFailed(turnID)
+	return n
 }
 
 // Sending now takes the queue along. When the agent refuses that, the queued
