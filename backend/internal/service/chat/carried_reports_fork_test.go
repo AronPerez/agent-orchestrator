@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/orchestratorevent"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
@@ -378,4 +380,78 @@ func TestAReportInABatchTheAgentTookBeforeARestartComesOnce(t *testing.T) {
 			q.got(1, "tests pass", before, agent)
 		})
 	}
+}
+
+// askedChat runs asked for each message, when its send is saved as tried and the
+// agent is about to be asked.
+type askedChat struct {
+	*store.Store
+	asked func(turnID string)
+}
+
+func (s *askedChat) MarkTurnProviderDeliveryAttempted(ctx context.Context, turnID string) error {
+	err := s.Store.MarkTurnProviderDeliveryAttempted(ctx, turnID)
+	if s.asked != nil {
+		s.asked(turnID)
+	}
+	return err
+}
+
+// lookedForCarried runs looked once the retry knows which reports are in the chat.
+type lookedForCarried struct {
+	*store.Store
+	looked func()
+}
+
+func (s *lookedForCarried) AcknowledgeCarriedReports(ctx context.Context, lane domain.ReportLane, at time.Time) ([]domain.CarriedReports, error) {
+	carried, err := s.Store.AcknowledgeCarriedReports(ctx, lane, at)
+	s.looked()
+	return carried, err
+}
+
+// The retry after a restart can fall into the moment in which the agent is asked.
+// Nobody knows its answer yet, so the report is still owed when that is a no.
+func TestAReportRetriedWhileItsMessageIsRefusedAfterARestartStillComes(t *testing.T) {
+	var chat *askedChat
+	q := queueReportsOn(t, newHarnessWithConversationAndStore(t, nil, func(st *store.Store) chatsvc.Store {
+		chat = &askedChat{Store: st}
+		return chat
+	}))
+	wakes := q.saveBeforeARestart(carriers["with a typed message"])
+	saved := q.nextQueued()
+	answer := func(err error) {
+		q.conv.mu.Lock()
+		defer q.conv.mu.Unlock()
+		q.conv.sendErr = err
+	}
+	retried := make(chan struct{})
+	chat.asked = func(turnID string) {
+		if turnID != saved {
+			answer(nil)
+			return
+		}
+		answer(refusedError{msg: "not now"})
+		looked := make(chan struct{})
+		retry := newReportWakes(t, &lookedForCarried{Store: q.st, looked: sync.OnceFunc(func() { close(looked) })}, q.svc)
+		retry.now = wakes.now
+		go func() {
+			defer close(retried)
+			if _, err := retry.reports.RunDue(context.Background()); err != nil {
+				t.Error(err)
+			}
+		}()
+		<-looked
+	}
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateCompleted})
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool {
+		turn, err := q.st.TurnByID(context.Background(), saved)
+		return err == nil && turn.State == domain.TurnStateFailed
+	})
+	<-retried
+	wakes.now = wakes.now.Add(time.Hour)
+	wakes.retry()
+	q.send("go on")
+	q.finishTurn("provider-turn-2", 2)
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return sentTo("go on", q.conv) == 1 })
+	q.got(1, "tests pass")
 }

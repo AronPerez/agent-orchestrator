@@ -34,9 +34,42 @@ func TestAReportCountsAsDeliveredByItsMessage(t *testing.T) {
 	beingSent, reserved := claimed(true), claimed(false)
 	tried := func(c chat) { must(c, c.s.MarkTurnProviderDeliveryAttempted(ctx, "turn-a")) }
 	bound := func(c chat) { must(c, c.s.BindTurnToProvider(ctx, "turn-a", "provider-a", testNow)) }
-	started := func(c chat) { tried(c); bound(c) }
+	halfBound := func(c chat) {
+		must(c, c.s.ExecForTest(ctx, `UPDATE conversation_turns SET provider_turn_id = 'provider-a', started_at = ? WHERE id = 'turn-a'`, testNow))
+	}
+	accepted := func(c chat) { must(c, c.s.MarkTurnProviderDeliveryAccepted(ctx, "turn-a")) }
+	unanswered := func(c chat) { tried(c); bound(c) }
+	started := func(c chat) { unanswered(c); accepted(c) }
 	batchAccepted := func(c chat) {
 		must(c, c.s.MarkQueuedBatchStarted(ctx, c.conversation, []string{"turn-a"}, testNow))
+	}
+	// The message joins another turn: sent along with it, or steered into it.
+	joined := func(steer string, answered bool) func(chat) {
+		return func(c chat) {
+			_, err := c.s.AppendUserMessage(ctx, c.conversation, c.session, "generation-root", domain.ConversationMessage{
+				ID: "message-b", Origin: domain.MessageOriginHuman, Text: "the other message", ClientMessageID: "client-b",
+			}, "turn-b", testNow)
+			must(c, err)
+			must(c, c.s.MarkTurnProviderDeliveryAttempted(ctx, "turn-b"))
+			must(c, c.s.BindTurnToProvider(ctx, "turn-b", "provider-b", testNow))
+			if answered {
+				must(c, c.s.MarkTurnProviderDeliveryAccepted(ctx, "turn-b"))
+			}
+			reserved(c)
+			must(c, c.s.CompleteQueuedBatch(ctx, c.conversation, []string{"turn-a"}, "provider-b", steer, testNow))
+		}
+	}
+	otherSettled := func(state domain.TurnState, message string) func(chat) {
+		return func(c chat) { must(c, c.s.SettleTurnByID(ctx, "turn-b", state, message, testNow)) }
+	}
+	rolledBack := func(turnID string) func(chat) {
+		return func(c chat) {
+			n, err := c.s.RollbackTurns(ctx, c.conversation, turnID, testNow)
+			must(c, err)
+			if n == 0 {
+				c.Fatal("nothing was rolled back")
+			}
+		}
 	}
 	quit := func(c chat) {
 		if owned, err := c.s.CleanupOwnedControllerWorkForQuit(ctx, c.session, c.conversation, "generation-root", testNow); err != nil || !owned {
@@ -50,31 +83,42 @@ func TestAReportCountsAsDeliveredByItsMessage(t *testing.T) {
 		message []func(chat)
 		counts  bool
 	}{
-		"waiting in the queue":     {counts: true},
-		"running":                  {message: []func(chat){started}, counts: true},
-		"completed":                {message: []func(chat){started, settled(domain.TurnStateCompleted, "")}, counts: true},
-		"unknown outcome":          {message: []func(chat){started, settled(domain.TurnStateRecovered, "")}, counts: true},
-		"interrupted":              {message: []func(chat){started, settled(domain.TurnStateInterrupted, "")}, counts: true},
-		"marked to be sent":        {message: []func(chat){beingSent}},
-		"tried":                    {message: []func(chat){beingSent, tried}, counts: true},
-		"prepared, not sent":       {message: []func(chat){beingSent, bound}},
-		"in a batch, not sent":     {message: []func(chat){reserved}},
-		"in a batch the agent has": {message: []func(chat){reserved, batchAccepted}, counts: true},
-		"marked, then quit":        {message: []func(chat){beingSent, quit}},
-		"prepared, then quit":      {message: []func(chat){beingSent, bound, quit}},
-		"sent, then quit":          {message: []func(chat){beingSent, tried, bound, quit}, counts: true},
-		"in a batch, then quit":    {message: []func(chat){reserved, quit}},
-		"batch taken, then quit":   {message: []func(chat){reserved, batchAccepted, quit}, counts: true},
-		"interrupted in the queue": {message: []func(chat){settled(domain.TurnStateInterrupted, "")}},
-		"failed":                   {message: []func(chat){started, settled(domain.TurnStateFailed, "model error")}},
-		"never delivered":          {message: []func(chat){settled(domain.TurnStateFailed, domain.TurnErrorNeverDelivered)}},
+		"waiting in the queue": {counts: true},
+		"running":              {message: []func(chat){started}, counts: true},
+		"completed":            {message: []func(chat){started, settled(domain.TurnStateCompleted, "")}, counts: true},
+		"unknown outcome":      {message: []func(chat){started, settled(domain.TurnStateRecovered, "")}, counts: true},
+		"interrupted":          {message: []func(chat){started, settled(domain.TurnStateInterrupted, "")}, counts: true},
+		"answered, then quit":  {message: []func(chat){beingSent, started, quit}, counts: true},
+
+		"marked to be sent":              {message: []func(chat){beingSent}},
+		"tried":                          {message: []func(chat){beingSent, tried}},
+		"half prepared":                  {message: []func(chat){halfBound}},
+		"prepared, not sent":             {message: []func(chat){beingSent, bound}},
+		"tried, no answer":               {message: []func(chat){beingSent, unanswered}},
+		"interrupted without an answer":  {message: []func(chat){beingSent, unanswered, settled(domain.TurnStateInterrupted, "")}},
+		"unknown without an answer":      {message: []func(chat){beingSent, unanswered, settled(domain.TurnStateRecovered, "")}},
+		"in a batch, not sent":           {message: []func(chat){reserved}},
+		"in a batch the agent just took": {message: []func(chat){reserved, batchAccepted}},
+		"marked, then quit":              {message: []func(chat){beingSent, quit}},
+		"prepared, then quit":            {message: []func(chat){beingSent, bound, quit}},
+		"tried, then quit":               {message: []func(chat){beingSent, unanswered, quit}},
+		"in a batch, then quit":          {message: []func(chat){reserved, quit}},
+		"batch just taken, then quit":    {message: []func(chat){reserved, batchAccepted, quit}},
+		"interrupted in the queue":       {message: []func(chat){settled(domain.TurnStateInterrupted, "")}},
+		"failed":                         {message: []func(chat){started, settled(domain.TurnStateFailed, "model error")}},
+		"never delivered":                {message: []func(chat){settled(domain.TurnStateFailed, domain.TurnErrorNeverDelivered)}},
 		"deleted": {message: []func(chat){func(c chat) {
 			must(c, c.s.CancelQueuedTurnByID(ctx, c.conversation, "turn-a", testNow))
 		}}},
-		"rolled back": {message: []func(chat){started, settled(domain.TurnStateCompleted, ""), func(c chat) {
-			_, err := c.s.RollbackTurns(ctx, c.conversation, "turn-a", testNow)
-			must(c, err)
-		}}},
+		"rolled back": {message: []func(chat){started, settled(domain.TurnStateCompleted, ""), rolledBack("turn-a")}},
+
+		"sent along":                   {message: []func(chat){joined("", true)}, counts: true},
+		"sent along, completed":        {message: []func(chat){joined("", true), otherSettled(domain.TurnStateCompleted, "")}, counts: true},
+		"sent along, no answer":        {message: []func(chat){joined("", false)}},
+		"sent along, failed":           {message: []func(chat){joined("", true), otherSettled(domain.TurnStateFailed, "model error")}},
+		"sent along, rolled back":      {message: []func(chat){joined("", true), otherSettled(domain.TurnStateCompleted, ""), rolledBack("turn-b")}},
+		"steered into a turn":          {message: []func(chat){joined("steer-1", true)}, counts: true},
+		"steered in, no answer so far": {message: []func(chat){joined("steer-1", false)}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, session, conversation := seededChatConversation(t)

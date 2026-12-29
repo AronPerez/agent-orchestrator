@@ -10,9 +10,9 @@ import (
 )
 
 // AcknowledgeCarriedReports saves as delivered the waiting reports of lane that a
-// message in the chat carries already, when the agent got that message or still
-// gets it from the queue. It returns those messages, oldest first. A message taken
-// back later gives its reports back like any other.
+// message in the chat carries already, when the agent is known to have that message
+// or it waits in the queue untouched. It returns those messages, oldest first. A
+// message taken back later gives its reports back like any other.
 func (s *Store) AcknowledgeCarriedReports(ctx context.Context, lane domain.ReportLane, at time.Time) ([]domain.CarriedReports, error) {
 	if (lane.ProjectID == "" && lane.Target == "") || at.IsZero() {
 		return nil, domain.ErrInvalidReport
