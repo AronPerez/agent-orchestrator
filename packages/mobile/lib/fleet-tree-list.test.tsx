@@ -214,8 +214,9 @@ function shownRows(view: ReactTestRenderer): string[] {
 function toggleTeam(view: ReactTestRenderer, id: string, hostId?: string) {
 	act(() => workerRow(view, id, hostId)!.props.onTreeToggle());
 }
+/** Every text on the screen, with its non-breaking spaces as plain ones. */
 function texts(view: ReactTestRenderer): string[] {
-	return view.root.findAllByType("Text" as never).map((node) => [node.props.children].flat().join(""));
+	return view.root.findAllByType("Text" as never).map((node) => [node.props.children].flat().join("").replaceAll("\u00a0", " "));
 }
 function projectRows(view: ReactTestRenderer): string[] {
 	return view.root.findAllByType("Pressable" as never)
@@ -895,8 +896,8 @@ describe("FleetTreeList", () => {
 				&& String(node.props.accessibilityLabel).startsWith(`${name}, `))[0]!;
 			// The row's label ends with the same counts, so nothing the row says is reworded on screen.
 			const counts = row.find((node) => (node.type as unknown) === "Text"
-				&& String(node.props.children).split(" · ").length === statuses.length);
-			expect(String(row.props.accessibilityLabel).endsWith(counts.props.children)).toBe(true);
+				&& String(node.props.children).split("· ").length === statuses.length);
+			expect(String(row.props.accessibilityLabel).endsWith(counts.props.children.replaceAll("\u00a0", " "))).toBe(true);
 			expect(counts.props.numberOfLines).toBeUndefined();
 
 			const line = counts.parent!.parent!;
@@ -1639,10 +1640,7 @@ describe("FleetTreeList", () => {
 		const view = await renderTeam(team, [orchestrator("lead", UNNAMED)]);
 		toggleTeam(view, "Release");
 		expect(outline(view)).toEqual(["lead", "  Release", "    Tax", "    Retries"]);
-		expect(workerRow(view, "Release")!.props).toMatchObject({
-			projectName: "Manager · Reports go to Orchestrator",
-			spokenProjectName: "Manager · Reports go to Orchestrator · lead",
-		});
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Orchestrator · lead");
 		expect(workerRow(view, "Tax")!.props.projectName).toBe("Worker");
 		inspectRow(view, "Tax");
 		expect(detailLines(view)).toEqual(["Reports to Orchestrator · lead", "Spawned by Release · Archived"]);
@@ -1656,7 +1654,7 @@ describe("FleetTreeList", () => {
 		const task = worker("Task", { parentSessionId: "Release" });
 		/** What its details say, after its row said the same. */
 		const said = (view: ReactTestRenderer, onRow?: string) => {
-			expect(workerRow(view, "Release")!.props.spokenProjectName).toBe(["Manager", onRow].filter(Boolean).join(" · "));
+			expect(workerRow(view, "Release")!.props.projectName).toBe(["Manager", onRow].filter(Boolean).join(" · "));
 			inspectRow(view, "Release");
 			return detailLines(view);
 		};
@@ -1725,19 +1723,30 @@ describe("FleetTreeList", () => {
 		expect(detailLines(view)).toEqual(["Reports to Second lead", "Spawned by First lead"]);
 	});
 
-	it("shows the newest orchestrator's ID on an orchestrator's row, which wraps, and only speaks it on a manager's", () => {
+	it("shows the newest orchestrator's ID where reports go to it, on an orchestrator's row and a manager's", () => {
 		const view = render([
 			worker("Release", { parentSessionId: "lead-1" }),
 			worker("Reporting", { parentSessionId: "lead-2", activity: "exited" }),
 			worker("Refunds", { parentSessionId: "Reporting" }),
 		], [], "open", [], [orchestrator("lead-1", { title: "First lead", otherLive: [orchestrator("lead-3", UNNAMED), orchestrator("lead-2", UNNAMED)] })]);
-		const line = view.root.findAllByType("Text" as never)
-			.find((node) => node.props.children === "Orchestrator · Working · Reports go to Orchestrator · lead-2")!;
-		expect(line.props.numberOfLines).toBeUndefined();
-		expect(workerRow(view, "Reporting")!.props).toMatchObject({
-			projectName: "Manager · Reports go to Orchestrator",
-			spokenProjectName: "Manager · Reports go to Orchestrator · lead-2",
-		});
+		expect(texts(view)).toContain("Orchestrator · Working · Reports go to Orchestrator · lead-2");
+		expect(workerRow(view, "Reporting")!.props.projectName).toBe("Manager · Reports go to Orchestrator · lead-2");
+	});
+
+	it("lets the line under a lead's name wrap when its computer is off, and keeps every count with its word", () => {
+		const lead = orchestrator("lead", { parentHostId: "mac", parentSessionId: "Boss" });
+		const view = render([
+			{ ...worker("Boss"), hostId: "mac", hostName: "Mac" },
+			worker("Tax", { parentSessionId: "lead", status: "needs_input" }),
+		], [], "closed", [{ hostId: "mac", name: "Mac", connection: "open" }], [lead]);
+		toggleTeam(view, "Boss", "mac");
+		const shown = (start: string) => view.root.findAllByType("Text" as never).filter((node) => String(node.props.children).startsWith(start));
+		const [line] = shown("Orchestrator");
+		expect(line!.props.children).toBe("Orchestrator\u00a0· Working\u00a0· On Build box\u00a0· Offline");
+		expect(line!.props.numberOfLines).toBeUndefined();
+		// The project's, the computer's and the lead's.
+		expect(shown("1").map((node) => node.props.children)).toEqual(["1\u00a0needs\u00a0you\u00a0· 2\u00a0working", "1\u00a0needs\u00a0you\u00a0· 2\u00a0working", "1\u00a0needs\u00a0you"]);
+		expect(view.root.findByProps({ accessibilityLabel: "Storefront lead, Orchestrator, Working, On Build box, Offline, 1 needs you" })).toBeTruthy();
 	});
 
 	it("keeps saying where a team's reports go while a filter hides some of its workers", () => {

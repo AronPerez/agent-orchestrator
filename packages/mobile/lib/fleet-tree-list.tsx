@@ -89,6 +89,7 @@ import { ToastHost } from "./Toast";
 import { Button, Dot, EmptyState } from "./ui";
 import { fontScaleCap, gutter, iconSize, press, radius, space, stateOpacity, touchTarget, type } from "./tokens";
 import { rowDividerWidth } from "./divider";
+import { breakAfterDots, keepPartsWhole } from "./lineBreaks";
 import { useApp } from "./store";
 import { useClosedParents } from "./useClosedParents";
 import { MINUTE_MS, useNow } from "./useNow";
@@ -865,7 +866,7 @@ export function FleetTreeList({
 	/** From every worker of the team: a filter must not change what is said. */
 	const reportsGoToName = useCallback((key: string) => {
 		const receiver = fleetReportsGoTo(entries.get(key)!.node);
-		return receiver && names.get(hostedRowKey(receiver.machineId, receiver.sessionId));
+		return receiver && names.get(hostedRowKey(receiver.machineId, receiver.sessionId))?.full;
 	}, [entries, names]);
 	/** A closed session reports to nobody: only its workers' reports still go somewhere. */
 	const reportsToIdOf = ({ session }: MobileFleetNode) => isFleetSessionArchived(session) ? null : session.reportsToId;
@@ -1299,7 +1300,7 @@ export function FleetTreeList({
 					<AppSymbol name="folder" size={iconSize.md} />
 					<View style={styles.nameAndCounts}>
 						<Text numberOfLines={1} style={styles.title}>{item.node.project.name}</Text>
-						<Text style={styles.rollup}>{summary}</Text>
+						<Text style={styles.rollup}>{keepPartsWhole(summary)}</Text>
 					</View>
 				</Pressable>
 			);
@@ -1324,7 +1325,7 @@ export function FleetTreeList({
 							<Text numberOfLines={1} style={styles.title}>{item.node.machine.name}</Text>
 							{connection ? <Text style={styles.detail}>{connection === "offline" ? "Offline" : "Connecting…"}</Text> : null}
 						</View>
-						<Text style={styles.rollup}>{summary}</Text>
+						<Text style={styles.rollup}>{keepPartsWhole(summary)}</Text>
 					</View>
 				</Pressable>
 			);
@@ -1337,14 +1338,13 @@ export function FleetTreeList({
 			: undefined;
 		const connection = item.otherMachine ? connectionLabel(hostsById.get(item.node.machineId)) : undefined;
 		const parentUnavailable = parentUnavailableText(item.node);
-		const receiverName = reportsGoToName(item.key);
-		const reportsLine = receiverName && `Reports go to ${receiverName.full}`;
+		const receiver = reportsGoToName(item.key);
+		const reportsLine = receiver && `Reports go to ${receiver}`;
 		const detail = [role, visual.label, onMachine, connection, parentUnavailable, reportsLine].filter(Boolean).join(" · ");
 		const descendants = rollupText(item.node.children, visible.leadIns);
 		const source = item.node.session.source;
 		if (isWorkerSession(source)) {
 			const rowKey = hostedSessionKey(source);
-			const lineWith = (reports: string | undefined) => [role, onMachine, connection, parentUnavailable, reports].filter(Boolean).join(" · ");
 			return (
 				<WorkerListRow
 					activeSwipeId={activeSwipeId}
@@ -1364,8 +1364,7 @@ export function FleetTreeList({
 					onSwipeOpen={openExclusiveSwipe}
 					onTreeToggle={expandable ? () => toggle(item.key) : undefined}
 					onInspect={() => inspect(item.key)}
-					projectName={lineWith(receiverName && `Reports go to ${receiverName.short}`)}
-					spokenProjectName={lineWith(reportsLine)}
+					projectName={[role, onMachine, connection, parentUnavailable, reportsLine].filter(Boolean).join(" · ")}
 					rowKey={rowKey}
 					session={source}
 					treeDepth={item.depth}
@@ -1419,9 +1418,9 @@ export function FleetTreeList({
 				<View style={styles.nameAndCounts}>
 					<View style={styles.copy}>
 						<Text numberOfLines={1} style={styles.title}>{item.node.session.title}</Text>
-						<Text numberOfLines={reportsLine ? undefined : 1} style={styles.detail}>{detail}</Text>
+						<Text style={styles.detail}>{breakAfterDots(detail)}</Text>
 					</View>
-					{descendants ? <Text style={styles.rollup}>{descendants}</Text> : null}
+					{descendants ? <Text style={styles.rollup}>{keepPartsWhole(descendants)}</Text> : null}
 				</View>
 			</Pressable>
 		);
@@ -1543,7 +1542,7 @@ export function FleetTreeList({
 				<FleetSessionDetails
 					entry={selected}
 					reportsTo={reportsToName(selected.node)}
-					reportsGoTo={isFleetSessionArchived(selected.node.session) ? reportsGoToName(selected.node.key)?.full : undefined}
+					reportsGoTo={isFleetSessionArchived(selected.node.session) ? reportsGoToName(selected.node.key) : undefined}
 					startedBy={startedByName(selected.node)}
 					ancestors={ancestors}
 					host={hostsById.get(selected.node.machineId)}
