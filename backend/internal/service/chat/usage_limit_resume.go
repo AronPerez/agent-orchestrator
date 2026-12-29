@@ -186,7 +186,21 @@ func (c *Controller) recordResumeLocked(ctx context.Context, sourceID string, ms
 
 // resumeErrorLocked adds to err that turnID's retry was saved but never sent.
 func (c *Controller) resumeErrorLocked(ctx context.Context, turnID string, err error) error {
-	if retry, _, readErr := recordedRetry(context.WithoutCancel(ctx), c.store, c.conversation.ID, turnID); readErr == nil && retry.State == domain.TurnStateQueued {
+	ctx = context.WithoutCancel(ctx)
+	retry, _, readErr := recordedRetry(ctx, c.store, c.conversation.ID, turnID)
+	if readErr != nil {
+		return err
+	}
+	if retry.State == domain.TurnStateFailed {
+		reopened, reopenErr := c.store.ReopenUndispatchedTurn(ctx, retry.ID)
+		if reopenErr != nil {
+			return errors.Join(err, reopenErr)
+		}
+		if reopened {
+			retry.State = domain.TurnStateQueued
+		}
+	}
+	if retry.State == domain.TurnStateQueued {
 		return errors.Join(ErrResumeQueued, err)
 	}
 	return err

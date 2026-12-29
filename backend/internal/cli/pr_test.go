@@ -313,11 +313,11 @@ func TestPRSubscribeCreateListAndCancel(t *testing.T) {
 	t.Cleanup(srv.Close)
 	writeRunFileFor(t, cfg, srv)
 
-	out, errOut, err := executeCLI(t, aliveDeps(), "pr", "watch", "42", "--say", "Continue after merge")
+	_, errOut, err := executeCLI(t, aliveDeps(), "pr", "watch", "42", "--say", "Continue after merge")
 	if err != nil || lastMethod != http.MethodPost || lastPath != "/api/v1/sessions/ao-9/pr-watches" || !strings.Contains(lastBody, `"say":"Continue after merge"`) {
 		t.Fatalf("watch request = %s %s body=%s err=%v stderr=%s", lastMethod, lastPath, lastBody, err, errOut)
 	}
-	out, errOut, err = executeCLI(t, aliveDeps(), "pr", "subscribe", "--on", "ci_passed,approved", "--pr", "42", "--note", "Merge once green")
+	out, errOut, err := executeCLI(t, aliveDeps(), "pr", "subscribe", "--on", "ci_passed,approved", "--pr", "42", "--note", "Merge once green")
 	if err != nil {
 		t.Fatalf("pr subscribe error: %v stderr=%s", err, errOut)
 	}
