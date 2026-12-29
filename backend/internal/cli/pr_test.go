@@ -277,3 +277,81 @@ func TestPRResolveCommentsRequiresPRNumber(t *testing.T) {
 		t.Fatalf("exit code = %d, want 2; err=%v", got, err)
 	}
 }
+
+func TestPRSubscribeCreateListAndCancel(t *testing.T) {
+	cfg := setConfigEnv(t)
+	t.Setenv("AO_SESSION_ID", "ao-9")
+	var lastMethod, lastPath, lastBody, lastQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method+" "+r.URL.Path == cliInvokedRequest {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		lastMethod, lastPath, lastQuery = r.Method, r.URL.Path, r.URL.RawQuery
+		var raw map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&raw)
+		if b, err := json.Marshal(raw); err == nil {
+			lastBody = string(b)
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/sessions/ao-9/pr-watches":
+			_, _ = w.Write([]byte(`{"prUrl":"https://github.com/acme/widgets/pull/42","prNumber":42,"prState":"open","watch":{"id":"prw_42"}}`))
+		case "POST /api/v1/sessions/ao-9/pr/subscriptions":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"subscription":{"id":"sub_42","sessionId":"ao-9","prUrl":"https://github.com/acme/widgets/pull/42","prNumber":42,"events":["ci_passed","approved"],"note":"Merge once green","status":"active"},"currentState":{"ci":"pending","review":"none","mergeability":"unknown"},"next":"Subscription active. End your turn now."}`))
+		case "GET /api/v1/sessions/ao-9/pr/subscriptions":
+			_, _ = w.Write([]byte(`{"subscriptions":[{"id":"sub_42","sessionId":"ao-9","prUrl":"https://github.com/acme/widgets/pull/42","prNumber":42,"events":["ci_passed","approved"],"note":"Merge once green","status":"active"}]}`))
+		case "DELETE /api/v1/sessions/ao-9/pr/subscriptions/sub_42":
+			_, _ = w.Write([]byte(`{"subscription":{"id":"sub_42","sessionId":"ao-9","prUrl":"https://github.com/acme/widgets/pull/42","prNumber":42,"events":["ci_passed","approved"],"status":"canceled"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	writeRunFileFor(t, cfg, srv)
+
+	out, errOut, err := executeCLI(t, aliveDeps(), "pr", "watch", "42", "--say", "Continue after merge")
+	if err != nil || lastMethod != http.MethodPost || lastPath != "/api/v1/sessions/ao-9/pr-watches" || !strings.Contains(lastBody, `"say":"Continue after merge"`) {
+		t.Fatalf("watch request = %s %s body=%s err=%v stderr=%s", lastMethod, lastPath, lastBody, err, errOut)
+	}
+	out, errOut, err = executeCLI(t, aliveDeps(), "pr", "subscribe", "--on", "ci_passed,approved", "--pr", "42", "--note", "Merge once green")
+	if err != nil {
+		t.Fatalf("pr subscribe error: %v stderr=%s", err, errOut)
+	}
+	if lastMethod != http.MethodPost || lastPath != "/api/v1/sessions/ao-9/pr/subscriptions" {
+		t.Fatalf("watch request = %s %s", lastMethod, lastPath)
+	}
+	if !strings.Contains(lastBody, `"ci_passed"`) || !strings.Contains(lastBody, `"approved"`) || !strings.Contains(out, "sub_42") {
+		t.Fatalf("body=%s stdout=%q", lastBody, out)
+	}
+
+	out, errOut, err = executeCLI(t, aliveDeps(), "pr", "subscribe", "ls", "--all")
+	if err != nil {
+		t.Fatalf("pr subscribe ls error: %v stderr=%s", err, errOut)
+	}
+	if lastMethod != http.MethodGet || lastQuery != "all=true" || !strings.Contains(out, "sub_42") {
+		t.Fatalf("ls method=%s query=%q stdout=%q", lastMethod, lastQuery, out)
+	}
+
+	out, errOut, err = executeCLI(t, aliveDeps(), "pr", "subscribe", "cancel", "sub_42")
+	if err != nil {
+		t.Fatalf("pr subscribe cancel error: %v stderr=%s", err, errOut)
+	}
+	if lastMethod != http.MethodDelete || lastPath != "/api/v1/sessions/ao-9/pr/subscriptions/sub_42" || !strings.Contains(out, "canceled PR subscription sub_42") {
+		t.Fatalf("cancel method=%s path=%s stdout=%q", lastMethod, lastPath, out)
+	}
+}
+
+func TestPRSubscribeRefusesCloud(t *testing.T) {
+	setConfigEnv(t)
+	t.Setenv("AO_SESSION_ID", "ao-9")
+	for _, args := range [][]string{{"pr", "subscribe", "--on", "ci_finished"}, {"pr", "subscribe", "ls"}, {"pr", "subscribe", "cancel", "sub_1"}} {
+		if _, _, err := executeCLI(t, aliveDeps(), append(args, "--host", "cloud")...); ExitCode(err) != 2 || !strings.Contains(err.Error(), "not available for Orchestrator Cloud") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if _, _, err := executeCLI(t, aliveDeps(), "pr", "subscribe", "--session", "ao-9", "--on", "CI_PASSED,ci_pas"); ExitCode(err) != 2 || !strings.Contains(err.Error(), `"ci_pas"`) {
+		t.Fatalf("unknown event: %v", err)
+	}
+}

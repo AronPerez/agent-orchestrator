@@ -589,6 +589,10 @@ function SidebarMenuButtonTooltipContent(props: React.ComponentProps<typeof Tool
 	return <TooltipContent side="right" align="center" hidden={state !== "collapsed" || isMobile} {...props} />;
 }
 
+function SidebarIconAction(props: React.ComponentProps<typeof Button>) {
+	return <Button {...props} size="icon-xs" variant="quiet" className="sidebar-icon-action" />;
+}
+
 function SidebarMenuAction({
 	className,
 	asChild = false,
@@ -743,6 +747,7 @@ export {
 	SidebarInput,
 	SidebarInset,
 	SidebarMenu,
+	SidebarIconAction,
 	SidebarMenuAction,
 	SidebarMenuBadge,
 	SidebarMenuButton,

@@ -1201,6 +1201,8 @@ export interface ConversationSnapshot {
 	branchedFromEarlierMessage?: boolean;
 	/** Queued turns AO batched into another turn's provider input; `turns` leaves them out. */
 	batchedDeliveries?: BatchedDelivery[];
+	/** Open questions older than the page's oldest item, oldest first: a short tail still knows what the chat waits on. */
+	openQuestions?: ConversationActivity[];
 	branchPoints?: ConversationBranchPoint[];
 	/** Every branch is a version of an edited message, as in Cloud. Locally a switch of agent or a cleared context makes one too. */
 	branchesOnlyByEdit?: boolean;

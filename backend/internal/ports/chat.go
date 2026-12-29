@@ -502,8 +502,9 @@ type ChatResumeConfig struct {
 	// Plan is the conversation's stored Plan choice. A driver that reattaches
 	// to a provider still running a turn reads it as that turn's Plan state;
 	// every later turn carries its own ChatTurnSettings.Plan.
-	Plan     bool
-	ReadOnly bool
+	Plan           bool
+	ReadOnly       bool
+	DisableNetwork bool
 	// See ChatStartConfig.NoFileEdits.
 	NoFileEdits bool
 	// SystemPrompt is recomputed by the session manager on restore and reapplied
@@ -680,11 +681,11 @@ type PromptSender struct {
 // MessageDeliveryOptions describes facts about the message independent of the
 // mechanism AO uses to deliver it.
 type MessageDeliveryOptions struct {
-	ClientMessageID           string
-	Content                   []ChatContent
 	SourceDeliveryContentJSON string
 	ExpectedOwnerID           string `json:"-"`
 	InteractionAt             time.Time
+	ClientMessageID           string
+	Content                   []ChatContent
 	// SenderSessionID is cooperative local identity, resolved from stored metadata.
 	SenderSessionID string
 	SenderName      string
@@ -901,7 +902,8 @@ type ChatRateLimits struct {
 
 // ChatTurnDiff is the running diff of what a turn changed on disk.
 type ChatTurnDiff struct {
-	Files []ChatDiffFile
+	Files       []ChatDiffFile
+	UnifiedDiff string `json:"-"`
 }
 
 // ChatDiffFile is one changed path in a turn diff.
@@ -1481,7 +1483,8 @@ func (f *chatProviderFailure) StackTrace() []uintptr { return append([]uintptr(n
 type ChatEvent struct {
 	MCPServersInitial bool
 
-	Kind ChatEventKind
+	Kind            ChatEventKind
+	CompletionError error
 	// NativeUserMessageID is an adapter-proven native user record identity.
 	// Unlike ProviderItemID, it is never synthesized or namespaced by AO.
 	NativeUserMessageID string

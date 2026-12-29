@@ -107,6 +107,7 @@ type Store interface {
 	OnMessagesUndelivered(listener func(receiver domain.SessionID, since time.Time))
 	ListUndeliveredMessagesOfReceiver(ctx context.Context, receiver domain.SessionID, since time.Time) ([]domain.UndeliveredMessage, error)
 	ListUndeliveredMessagesOfSender(ctx context.Context, sender domain.SessionID) ([]domain.UndeliveredMessage, error)
+	CleanupOwnedControllerWorkAfterExit(ctx context.Context, session domain.SessionID, conversationID, generation string, now time.Time) (bool, error)
 	CleanupOwnedControllerWorkForQuit(ctx context.Context, session domain.SessionID, conversationID, generation string, now time.Time) (bool, error)
 	CleanupOwnedReviewControllerWork(ctx context.Context, reviewID, conversationID, generation string, now time.Time) (bool, error)
 	CleanupOwnedControllerWorkKeepingWaiting(ctx context.Context, session domain.SessionID, conversationID, generation string, now time.Time) (bool, error)
@@ -157,6 +158,7 @@ type Store interface {
 	QueuedEditDelivery(ctx context.Context, conversationID, clientMessageID string) (string, bool, error)
 	UpdateQueuedTurnMessage(ctx context.Context, conversationID, turnID, text, contentJSON string, revision int64, now time.Time, delivery domain.ConversationQueuedEditDelivery) error
 	ReorderQueuedTurns(ctx context.Context, conversationID string, turnIDs []string) error
+	PutQueuedTurnFirst(ctx context.Context, conversationID, turnID string) error
 
 	RetryPrompt(ctx context.Context, conversationID, turnID string) (domain.RetryPrompt, error)
 	RunningTurnPrompt(ctx context.Context, conversationID, turnID string) (domain.RetryPrompt, error)
@@ -398,8 +400,12 @@ type Controller struct {
 	// compared when it ends to record which artifacts it created or edited. Nil
 	// when no turn is being watched.
 	artifactBaseline    map[string]artifactStamp
+	artifactTurn        *artifactTurn
+	artifactTurns       *artifactTurns
 	freshEmptyArtifacts bool
 	snapshotReady       chan struct{}
+	steeredCITurns      map[string][]string
+	steeredCIEnded      bool
 	snapshotDone        chan struct{}
 	snapshotCancel      context.CancelFunc
 	state               ports.ChatControllerState
@@ -418,6 +424,8 @@ type Controller struct {
 	// dispatch entirely. The target controller is not started until this
 	// controller reports quiescent and is closed.
 	handoff controllerHandoff
+	// handoffAccountMove is set while the armed handoff moves the chat to another account.
+	handoffAccountMove bool
 	// handoffInterrupted is the provider turn an interrupt-policy handoff
 	// stopped, so the move can say on that exact turn why it ended.
 	handoffInterrupted string
@@ -456,6 +464,7 @@ type Controller struct {
 	failedWorkOnStop bool
 	// keepWaiting leaves undelivered messages queued when this controller stops.
 	keepWaiting bool
+	agentExit   bool
 
 	// account, threadState and mcpServers are merged here before being written,
 	// because the provider reports each of them in pieces: account/updated carries
@@ -2776,7 +2785,7 @@ func (c *Controller) dispatch(
 		}
 		c.activeTurnModel = ""
 		c.activeTurnEffort = ""
-		c.artifactBaseline = nil
+		c.dropArtifactTurnLocked()
 		c.mu.Unlock()
 		// The provider may or may not have accepted it. Settle the turn as failed
 		// rather than retrying: a duplicate turn would run the work twice. Settling
@@ -2833,7 +2842,7 @@ func (c *Controller) dispatch(
 		if c.dispatchingTurnID == turnID {
 			c.dispatchingTurnID = ""
 		}
-		c.artifactBaseline = nil
+		c.dropArtifactTurnLocked()
 		c.mu.Unlock()
 		if hasDeferredStart {
 			deferred.DiscardDeferredTurn(ref.ProviderTurnID)
@@ -2871,7 +2880,7 @@ func (c *Controller) dispatch(
 			c.pendingTurnID = ""
 			c.activeTurnModel = ""
 			c.activeTurnEffort = ""
-			c.artifactBaseline = nil
+			c.dropArtifactTurnLocked()
 			c.mu.Unlock()
 			c.reportActivityUnlessExited(context.WithoutCancel(ctx), domain.ActivityIdle, "chat.turn.start_failed")
 			if settleErr := c.store.SettleTurnByID(
@@ -3433,6 +3442,10 @@ func (c *Controller) ArmHandoff(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	transition, _, err := activeTransition(ctx, c.store, c.sessionID)
+	if err != nil {
+		return errors.Errorf("read the transition to hand off for: %w", err)
+	}
 
 	c.mu.Lock()
 	if c.handoff == want {
@@ -3444,8 +3457,26 @@ func (c *Controller) ArmHandoff(
 		return ErrControllerHandoff
 	}
 	c.handoff = want
+	c.handoffAccountMove = transition.AccountMove()
 	c.mu.Unlock()
 	return nil
+}
+
+// moveKeepsQueue reports whether queued messages stay queued through an account
+// move: they wait behind a request the old account's usage limit stopped, so
+// sending them there would run them ahead of it or have them refused too.
+func (c *Controller) moveKeepsQueue(ctx context.Context) (bool, error) {
+	c.mu.Lock()
+	accountMove := c.handoffAccountMove
+	c.mu.Unlock()
+	if !accountMove {
+		return false, nil
+	}
+	if held, err := c.queueHeld(ctx); err != nil || held {
+		return held, err
+	}
+	_, limited, err := latestLimitedTurn(ctx, c.store, c.conversation.ID)
+	return limited, err
 }
 
 // BeginHandoff quiesces a controller whose dispatch gate is already armed. It
@@ -3493,7 +3524,11 @@ func (c *Controller) BeginHandoff(
 		// A queued row can exist in the narrow gap after a completion was
 		// projected and before its drain ran. Claim it now so drain mode cannot
 		// report quiescent while accepted work is still waiting.
-		if err := c.drain(ctx); err != nil {
+		kept, err := c.moveKeepsQueue(ctx)
+		if err == nil && !kept {
+			err = c.drain(ctx)
+		}
+		if err != nil {
 			c.AbortHandoff()
 			return errors.Errorf("drain queued turns before handoff: %w", err)
 		}
@@ -3521,15 +3556,18 @@ func (c *Controller) BeginHandoff(
 				c.AbortHandoff()
 				return errors.Errorf("check queued turns before handoff: %w", err)
 			case policy == domain.SessionInterfaceTransitionDrain:
-				held, err := c.queueHeld(ctx)
+				kept, err := c.moveKeepsQueue(ctx)
+				if err == nil && kept {
+					c.sendMu.Unlock()
+					return nil
+				}
+				held := false
+				if err == nil {
+					held, err = c.queueHeld(ctx)
+				}
 				if err == nil && held {
-					var transition domain.SessionInterfaceTransition
 					var active bool
-					transition, active, err = activeTransition(ctx, c.store, c.sessionID)
-					if err == nil && transition.AccountMove() {
-						c.sendMu.Unlock()
-						return nil
-					}
+					_, active, err = activeTransition(ctx, c.store, c.sessionID)
 					if err == nil && active {
 						err = releaseHeldQueue(ctx, c.store, c.conversation.ID)
 					}
@@ -3762,18 +3800,20 @@ func lockWithin(ctx context.Context, mu *sync.Mutex, limit time.Duration) bool {
 // AbortHandoff reopens source intake when a drain is cancelled before the source
 // controller is stopped. Any queued work resumes through the ordinary drain.
 func (c *Controller) AbortHandoff() {
+	kept, _ := c.moveKeepsQueue(context.Background())
 	c.mu.Lock()
 	resumeDispatch := c.handoff == controllerHandoffInterfaceDrain ||
 		c.handoff == controllerHandoffInterfaceInterrupt
 	branchHandoffDone := c.branchHandoffDone
 	c.branchHandoffDone = nil
 	c.handoff = controllerHandoffNone
+	c.handoffAccountMove = false
 	c.keepQueuedThroughHandoff = false
 	c.mu.Unlock()
 	if branchHandoffDone != nil {
 		close(branchHandoffDone)
 	}
-	if resumeDispatch {
+	if resumeDispatch && !kept {
 		go func() {
 			_ = c.drain(context.Background()) // drain logs failures; no caller waits on abort.
 		}()
@@ -4676,6 +4716,7 @@ func (c *Controller) project(flushInterval time.Duration) {
 	if !suppressStoppedActivity {
 		c.reportActivity(ctx, domain.ActivityExited, stoppedEvent(explicitClose), now)
 	}
+	c.rearmSteeredCI()
 	if err := c.cleanupOwnedControllerWork(ctx, now); err != nil {
 		c.log.Error("failed to clean up stopped controller work", "session", c.sessionID, "error", err)
 	}
@@ -4804,6 +4845,7 @@ func (c *Controller) cleanupOwnedControllerWork(ctx context.Context, now time.Ti
 	quitStop := c.quitStop
 	keepWaiting := c.keepWaiting
 	keepHeldQueue := !c.terminating
+	agentExit := c.terminating && c.agentExit
 	c.mu.Unlock()
 	if keepQueued {
 		// An idle provider switch admitted nothing running; what is queued behind a failed
@@ -4819,7 +4861,13 @@ func (c *Controller) cleanupOwnedControllerWork(ctx context.Context, now time.Ti
 		return err
 	}
 	hadRunningWork := c.hasUnexpectedRunningWorkOnStop(ctx)
-	owned, err := c.store.CleanupOwnedControllerWork(ctx, c.sessionID, c.conversation.ID, c.generation, keepHeldQueue, now)
+	var owned bool
+	var err error
+	if agentExit {
+		owned, err = c.store.CleanupOwnedControllerWorkAfterExit(ctx, c.sessionID, c.conversation.ID, c.generation, now)
+	} else {
+		owned, err = c.store.CleanupOwnedControllerWork(ctx, c.sessionID, c.conversation.ID, c.generation, keepHeldQueue, now)
+	}
 	if err == nil && owned && hadRunningWork {
 		c.mu.Lock()
 		c.failedWorkOnStop = true
@@ -5624,6 +5672,18 @@ func (c *Controller) afterProject(ctx context.Context, event ports.ChatEvent, pr
 			}
 		}
 		_ = c.drainLocked(ctx, releaseQueue) // drain logs failures.
+		if steeredCI := c.takeSteeredCITurn(event.ProviderTurnID); len(steeredCI) > 0 {
+			sessionID := c.sessionID
+			if !reauthRequired && settledTurnState(event) == domain.TurnStateCompleted {
+				if hook := c.queuedDeliveryCheck.getCISteerTurnEnded(); hook != nil {
+					c.bgWG.Go(func() {
+						hook(c.bgCtx, sessionID, steeredCI)
+					})
+				}
+			} else {
+				c.bgWG.Go(func() { c.dropSteeredCI(steeredCI) })
+			}
+		}
 		if c.onTurnFinished != nil && c.reviewID == "" && !reauthRequired && event.ProviderTurnID != "" &&
 			settledTurnState(event) == domain.TurnStateCompleted {
 			sessionID, conversationID, providerTurnID := c.sessionID, c.conversation.ID, event.ProviderTurnID

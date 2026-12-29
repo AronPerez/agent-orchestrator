@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/acp/acptest"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/chatdriver/acp/acptest"
 )
 
 // OpenCode answers invalid params to a level the model lacks, and to any level
