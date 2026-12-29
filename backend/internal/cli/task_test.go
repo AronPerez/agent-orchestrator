@@ -3955,11 +3955,11 @@ func TestTaskRouteDefaultsToTheLatestTaskTurn(t *testing.T) {
 		"messages":[{"turnId":"t1","role":"user"},{"turnId":"tQ","role":"user"},{"turnId":"tD","role":"user","clientMessageId":"report-batch:x"}]}`), &conv); err != nil {
 		t.Fatal(err)
 	}
-	if got := conv.latestTaskTurn(); got != "t1" {
+	if got := conv.latestTaskTurn(""); got != "t1" {
 		t.Fatalf("latest with a queued follow-up = %q, want the running t1", got)
 	}
 	conv.Turns[0].State = "completed"
-	if got := conv.latestTaskTurn(); got != "tQ" {
+	if got := conv.latestTaskTurn(""); got != "tQ" {
 		t.Fatalf("latest after t1 = %q, want tQ", got)
 	}
 
@@ -4321,32 +4321,48 @@ func TestTaskStatusLatestFollowsATeamAnswerToItsGoal(t *testing.T) {
 	yes := teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "sent")
 	no := teamCall("dec_1", "t1", "in_progress", "option", 2, "dent-1", "sent")
 	dismissed := teamCall("dec_1", "t1", "dismissed", "", 0, "dent-1", "sent")
+	// The orchestrator was busy, so the answer is in the ledger and no turn has it yet.
+	held := teamCall("dec_1", "t1", "in_progress", "option", 1, "dent-1", "pending")
 	for name, tc := range map[string]struct {
-		answered, newer, messages, activities, calls string
-		followed                                     bool
-		goal, want                                   string
+		asker, answered, newer, messages, activities, calls string
+		followed                                            bool
+		goal, want                                          string
 	}{
-		"running":                       {answered: "running", goal: "t1", want: taskStatusRunning},
-		"waits its turn":                {answered: "queued", goal: "t1", want: taskStatusQueued},
-		"failed":                        {answered: "failed", goal: "t1", want: taskStatusFailed},
-		"stopped":                       {answered: "interrupted", goal: "t1", want: taskStatusFailed},
-		"declined":                      {answered: "running", calls: no, goal: "t1", want: taskStatusRunning},
-		"dismissed":                     {answered: "running", calls: dismissed, goal: "t1", want: taskStatusRunning},
-		"asks while the newer waits":    {answered: "running", newer: "queued", activities: asking, goal: "t1", want: taskStatusNeedsInput},
-		"acted on":                      {answered: "completed", goal: "t3", want: taskStatusDone},
-		"failed before the newer goal":  {answered: "failed", followed: true, goal: "t3", want: taskStatusDone},
-		"the newer goal runs":           {answered: "queued", newer: "running", goal: "t3", want: taskStatusRunning},
-		"the newer goal waits":          {answered: "running", newer: "queued", goal: "t3", want: taskStatusQueued},
-		"stale, so it starts nothing":   {answered: "running", messages: teamAnswer("t2", "dent-1", domain.StaleDecisionAnswerPrefix+"the goal was stopped."), goal: "t3", want: taskStatusDone},
-		"not an answer the ledger sent": {answered: "running", messages: teamAnswer("t2", "dent-9", ""), goal: "t3", want: taskStatusDone},
+		"not sent yet":                        {calls: held, goal: "t1", want: taskStatusQueued},
+		"not sent yet, the newer goal runs":   {newer: "running", calls: held, goal: "t3", want: taskStatusRunning},
+		"not sent yet, the newer goal waits":  {newer: "queued", calls: held, goal: "t3", want: taskStatusQueued},
+		"not sent yet, the asker was stopped": {asker: "interrupted", calls: held, goal: "t3", want: taskStatusDone},
+		"not sent yet, declined":              {calls: strings.Replace(held, `"option":1`, `"option":2`, 1), goal: "t3", want: taskStatusDone},
+		"not sent yet, by a replaced session": {calls: strings.Replace(held, "repo-orch", "repo-old", 1), goal: "t3", want: taskStatusDone},
+		"cannot be sent":                      {calls: strings.Replace(held, `"delivery":"pending"`, `"delivery":"no_session"`, 1), goal: "t3", want: taskStatusDone},
+		"closed before it was sent":           {calls: strings.Replace(held, "in_progress", "done", 1), goal: "t3", want: taskStatusDone},
+		"sent, but not in this chat":          {calls: yes, goal: "t3", want: taskStatusDone},
+		"not answered yet":                    {calls: teamCall("dec_1", "t1", "needs_you", "", 0, "", ""), goal: "t3", want: taskStatusDone},
+		"running":                             {answered: "running", goal: "t1", want: taskStatusRunning},
+		"waits its turn":                      {answered: "queued", goal: "t1", want: taskStatusQueued},
+		"failed":                              {answered: "failed", goal: "t1", want: taskStatusFailed},
+		"stopped":                             {answered: "interrupted", goal: "t1", want: taskStatusFailed},
+		"declined":                            {answered: "running", calls: no, goal: "t1", want: taskStatusRunning},
+		"dismissed":                           {answered: "running", calls: dismissed, goal: "t1", want: taskStatusRunning},
+		"asks while the newer waits":          {answered: "running", newer: "queued", activities: asking, goal: "t1", want: taskStatusNeedsInput},
+		"acted on":                            {answered: "completed", goal: "t3", want: taskStatusDone},
+		"failed before the newer goal":        {answered: "failed", followed: true, goal: "t3", want: taskStatusDone},
+		"the newer goal runs":                 {answered: "queued", newer: "running", goal: "t3", want: taskStatusRunning},
+		"the newer goal waits":                {answered: "running", newer: "queued", goal: "t3", want: taskStatusQueued},
+		"stale, so it starts nothing":         {answered: "running", messages: teamAnswer("t2", "dent-1", domain.StaleDecisionAnswerPrefix+"the goal was stopped."), goal: "t3", want: taskStatusDone},
+		"not an answer the ledger sent":       {answered: "running", messages: teamAnswer("t2", "dent-9", ""), goal: "t3", want: taskStatusDone},
 	} {
 		t.Run(name, func(t *testing.T) {
-			answer, newer := teamTurn("t2", tc.answered), teamTurn("t3", cmp.Or(tc.newer, "completed"))
-			turns := teamTurn("t1", "completed") + "," + newer + "," + answer
-			if tc.followed {
-				turns = teamTurn("t1", "completed") + "," + answer + "," + newer
+			asker, newer := teamTurn("t1", cmp.Or(tc.asker, "completed")), teamTurn("t3", cmp.Or(tc.newer, "completed"))
+			turns, messages := asker+","+newer, ""
+			if tc.answered != "" {
+				answer := teamTurn("t2", tc.answered)
+				turns, messages = turns+","+answer, cmp.Or(tc.messages, teamAnswer("t2", "dent-1", ""))
+				if tc.followed {
+					turns = asker + "," + answer + "," + newer
+				}
 			}
-			d := teamDaemon(t, turns, cmp.Or(tc.messages, teamAnswer("t2", "dent-1", "")), tc.activities, cmp.Or(tc.calls, yes))
+			d := teamDaemon(t, turns, messages, tc.activities, cmp.Or(tc.calls, yes))
 			read := func(turn string) domain.TaskStatus {
 				t.Helper()
 				got, err := daemonTaskStatus(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/repo-orch/task", nil), d.handler, "repo-orch", turn, nil, nil, nil)

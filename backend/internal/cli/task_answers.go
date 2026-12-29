@@ -102,9 +102,10 @@ func (conv *taskConversation) askerOf(i int) int {
 }
 
 // answeredGoal returns the goal that an answer is for, and the answer's turn:
-// the answer running, else one waiting, else the newest one if it failed or was
-// stopped and no newer goal followed it.
-func (conv *taskConversation) answeredGoal() (goal, answer int, ok bool) {
+// the answer running, else one waiting, else the asking turn while the answer has
+// no turn yet, else the newest one if it failed or was stopped and no newer goal
+// followed it.
+func (conv *taskConversation) answeredGoal(sessionID string) (goal, answer int, ok bool) {
 	for _, state := range []string{"running", "queued"} {
 		for i := len(conv.Turns) - 1; i >= 0; i-- {
 			if conv.Turns[i].State != state || !conv.takesAnswer(i) {
@@ -114,6 +115,9 @@ func (conv *taskConversation) answeredGoal() (goal, answer int, ok bool) {
 				return goal, i, true
 			}
 		}
+	}
+	if goal, asker := conv.awaitedGoal(sessionID); goal >= 0 {
+		return goal, asker, true
 	}
 	for i := len(conv.Turns) - 1; i >= 0; i-- {
 		if conv.takesAnswer(i) {
@@ -126,6 +130,38 @@ func (conv *taskConversation) answeredGoal() (goal, answer int, ok bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+// awaitedGoal returns the newest goal whose team request got a go-ahead that the
+// service still holds for the session, and the turn that asked, or -1. Nothing
+// is sent for a closed call, and a stopped goal's answer starts nothing.
+func (conv *taskConversation) awaitedGoal(sessionID string) (goal, asker int) {
+	goal, asker = -1, -1
+	for _, call := range conv.Staffing {
+		if !call.held() || call.OwnerSessionID != sessionID {
+			continue
+		}
+		_, team := conv.answerTurns(call)
+		i := conv.findTurn(call.OriginTurnID)
+		if i < 0 || team.joined || team.stale || conv.stopped(i) {
+			continue
+		}
+		if g, ok := conv.goalOf(i); ok && g > goal {
+			goal, asker = g, i
+		}
+	}
+	return goal, asker
+}
+
+// stopped reports a turn that was stopped, by the last of its retries.
+func (conv *taskConversation) stopped(i int) bool {
+	last := conv.Turns[i]
+	for _, turn := range conv.Turns[i+1:] {
+		if turn.RetryOfTurnID == last.ID {
+			last = turn
+		}
+	}
+	return last.State == "interrupted" || last.State == "cancelled"
 }
 
 // goalOf follows the turn at i back through any answers to the turn that asked.
@@ -145,8 +181,8 @@ func (conv *taskConversation) goalOf(i int) (int, bool) {
 // latest, for an answer not yet acted on or one that failed. A turn that
 // runs comes first, and so does a newer one that waits to, unless the answer's
 // turn waits for the user, which only its own goal shows.
-func (conv *taskConversation) standIn(latest int) (int, bool) {
-	goal, answer, ok := conv.answeredGoal()
+func (conv *taskConversation) standIn(sessionID string, latest int) (int, bool) {
+	goal, answer, ok := conv.answeredGoal(sessionID)
 	if !ok {
 		return 0, false
 	}

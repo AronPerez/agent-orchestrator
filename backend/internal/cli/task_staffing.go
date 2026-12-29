@@ -67,6 +67,12 @@ func (call taskStaffingCall) declined() bool {
 	return call.Choice == "" || call.Choice == domain.DecisionChoiceOption && call.Option == 2
 }
 
+// held reports a go-ahead that the service has yet to send to the orchestrator.
+func (call taskStaffingCall) held() bool {
+	return call.State == string(domain.DecisionStateInProgress) && !call.Retired && !call.declined() &&
+		call.Delivery == string(domain.DecisionDeliveryPending)
+}
+
 func answerEntry(msg taskMessage) (string, bool) {
 	entry, ok := strings.CutPrefix(msg.ClientMessageID, answerDeliveryPrefix)
 	return entry, ok && msg.Role == "user"
