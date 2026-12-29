@@ -331,16 +331,22 @@ describe("Fleet follows the reports", () => {
 			expect(said.join()).not.toContain("Checkout release");
 		});
 
-		it("is not a manager Fleet cannot find", async () => {
-			show([current, session("lost", "Lost worker", from("gone"))]);
+		it("is not a manager Fleet cannot find: the orchestrator is, once there is one", async () => {
+			const lost = session("lost", "Lost worker", from("gone"));
+			const redraw = show([lost]);
 			const said = await inspect("Lost worker");
-			expect(said).toContain("Spawned by This computer/gone");
-			expect(said).toContain("Parent unavailable");
+			expect(said).toEqual(expect.arrayContaining(["Spawned by This computer/gone", "Parent unavailable"]));
 			expect(said.join()).not.toContain("Reports to");
 			await choose(/^Group sessions/, "Team list");
 			expect(screen.getByRole("heading", { name: "Spawned by This computer/gone · 1" })).toBeInTheDocument();
 			await choose(/^Group sessions/, "By status");
 			expect(result("Lost worker")).toHaveAccessibleName("Lost worker, Worker, Working, Parent unavailable");
+
+			redraw([current, lost]);
+			expect(lines()).toEqual(expect.arrayContaining(["Reports to Orchestrator · store-9", "Spawned by This computer/gone", "Parent unavailable"]));
+			expect(result("Lost worker")).toHaveAccessibleName("Lost worker, Reports to Orchestrator · store-9, Working, Parent unavailable");
+			await choose(/^Group sessions/, "Team list");
+			expect(screen.getByRole("heading", { name: "Reports to Orchestrator · store-9 · 1" })).toBeInTheDocument();
 		});
 	});
 
