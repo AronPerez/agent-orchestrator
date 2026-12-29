@@ -1554,8 +1554,15 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 		return request.Session != worker || slices.Contains(eval.turns, request.AskedIn) && !conv.askedBeforeTaking(id.turn, request.RequestID)
 	}
 	switch {
-	case strict && eval.ended.IsZero() && res.Status == taskStatusDone:
-		asking, busy, err := c.busyAgent(ctx, append([]string{worker}, eval.spawned...), counts)
+	case strict && res.Status == taskStatusDone:
+		var asking, busy string
+		var err error
+		if eval.ended.IsZero() {
+			asking, busy, err = c.busyAgent(ctx, append([]string{worker}, eval.spawned...), counts)
+		} else {
+			// The workers and the jobs of an ended goal may be on other work.
+			asking, _, err = c.askingAgent(ctx, []string{worker}, counts)
+		}
 		if err != nil {
 			return taskObservation{result: failedTask(id.String(), sessions, err.Error(), "").withCause(err), harness: sess.Harness, readFailed: true, transient: isTransientReadErr(err)}
 		}

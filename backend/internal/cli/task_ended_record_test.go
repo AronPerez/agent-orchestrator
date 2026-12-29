@@ -184,6 +184,33 @@ func TestAWorkerStartedOnAWakeAfterTheRecordEndedIsRead(t *testing.T) {
 	}
 }
 
+// What the orchestrator asks when it wakes by itself is filed under the last turn,
+// so it is the goal's until another message has come in.
+func TestAQuestionAskedOnAWakeAfterTheRecordEndedNeedsInput(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []domain.ActivityKind{domain.ActivityKindUserInput, domain.ActivityKindApproval} {
+		t.Run(string(kind), func(t *testing.T) {
+			w, _, _ := endedGoal(t)
+			ask := func(id string) {
+				t.Helper()
+				w.must(w.store.UpsertActivity(ctx, w.goalIn.ID, "", domain.ConversationActivity{
+					ID: id, ProviderItemID: id, RequestID: id, Kind: kind,
+					Status: domain.ActivityStatusPending, Summary: "May I?", Detail: []byte(`{}`),
+				}, w.tick()))
+			}
+			ask("woken")
+			w.wantStatus("the orchestrator asks", taskStatusNeedsInput)
+			w.must(w.store.ResolveApproval(ctx, w.goalIn.ID, "woken", `{"action":"accept"}`, w.tick()))
+			w.wantStatus("it has its answer", taskStatusDone)
+
+			w.turn(w.boss, w.goalIn, "other", "typed", "something else")
+			w.settle("other", domain.TurnStateCompleted, "")
+			ask("other-woken")
+			w.wantStatus("it asks about a later message", taskStatusDone)
+		})
+	}
+}
+
 // A report the worker made by the time the record ended is the goal's, even in
 // that same second: the goal goes on until the orchestrator has dealt with it.
 func TestAReportMadeBeforeTheRecordEndedKeepsItsGoalLive(t *testing.T) {
