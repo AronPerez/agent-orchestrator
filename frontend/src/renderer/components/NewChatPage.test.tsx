@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { originalAttachmentName } from "../lib/chat-attachment-names";
 import { beginChatComposerMutation, cancelChatComposerMutation, clearAcceptedChatComposer, clearRejectedChatComposerDelivery, markChatComposerDeliveryAccepted, newChatDraftScope, prepareChatComposerDelivery, readChatSessionDraft, writeChatComposerText } from "../lib/chat-drafts";
 import type { FileAttachmentPayload } from "../hooks/useFileAttachments";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
@@ -41,6 +42,7 @@ const h = vi.hoisted(() => ({
 	canSubmit: true,
 	readinessPending: false,
 	projectLoading: false,
+	agentPicked: false,
 	replay: { agent: "codex", model: "gpt-6", effort: "high", approvalMode: undefined as string | undefined, mode: undefined as string | undefined },
 	workspace: undefined as ChatWorkspaceProps | undefined,
 	swarm: undefined as SwarmBox | undefined,
@@ -104,6 +106,7 @@ vi.mock("./chat/ChatWorkspace", async () => {
 	};
 });
 vi.mock("./TaskComposer", () => ({
+	isTaskPreparationAlive: () => true,
 	useTaskLaunch: () => ({
 		launch: h.launch,
 		launchFallback: h.launchFallback,
@@ -119,6 +122,7 @@ vi.mock("./TaskComposer", () => ({
 		canSubmit: h.canSubmit,
 		readinessPending: h.readinessPending,
 		projectLoading: h.projectLoading,
+		agentPicked: h.agentPicked,
 		catalogProjectId: "proj-1",
 		launchSnapshot: (terminal = false) => ({ ...h.replay, ...(terminal ? { branch: null, mode: "tui" } : {}) }),
 		effectiveInterface: "chat",
@@ -233,6 +237,7 @@ function renderPage(hostId?: string) {
 beforeEach(() => {
 	h.readinessPending = false;
 	h.projectLoading = false;
+	h.agentPicked = false;
 	window.localStorage.removeItem("ao.newTask.pendingLaunch.v1");
 	h.navigate.mockReset();
 	h.launch.mockReset();
@@ -301,6 +306,19 @@ describe("NewChatPage", () => {
 			clientRequestId: "cid-loading",
 			replay: expect.objectContaining({ goal: "Finish the report", timeboxSeconds: 7200 }),
 		}));
+	});
+
+	it("calls the agent unknown only while the project loads and none was picked", () => {
+		h.projectLoading = true;
+		const page = renderPage();
+		expect(h.workspace!.openingAgentUnknown).toBe(true);
+		h.agentPicked = true;
+		act(() => page.refresh());
+		expect(h.workspace!.openingAgentUnknown).toBe(false);
+		h.agentPicked = false;
+		h.projectLoading = false;
+		act(() => page.refresh());
+		expect(h.workspace!.openingAgentUnknown).toBe(false);
 	});
 
 	it("does not admit a second send while the project is loading", async () => {
@@ -725,11 +743,19 @@ describe("NewChatPage", () => {
 		h.launch.mockResolvedValue("sess-1");
 		renderPage();
 		expect(h.workspace?.holdAttachments).toBe(true);
-		const files = [{ mimeType: "image/png", data: "iVBORw==", name: "shot.png" }];
+		const files = [
+			{ mimeType: "image/png", data: "iVBORw==", name: "shot.png" },
+			{ mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", data: "UEsDBA==", name: "brief.docx" },
+			{ mimeType: "text/plain", data: "aGk=" },
+		];
 
 		await act(async () => { await h.workspace?.onSend?.("What is this?", files, "cid-1"); });
 
 		expect(h.launch).toHaveBeenCalledWith("What is this?", expect.objectContaining({ clientRequestId: "cid-1", attachments: files }));
+		expect(originalAttachmentName(".ao/attachments/attachment-1.png", "sess-1")).toBe("shot.png");
+		expect(originalAttachmentName(".ao/attachments/attachment-2.docx", "sess-1")).toBe("brief.docx");
+		expect(originalAttachmentName(".ao/attachments/attachment-3.txt", "sess-1")).toBeUndefined();
+		expect(originalAttachmentName(".ao/attachments/attachment-1.png", "sess-2")).toBeUndefined();
 	});
 
 	it("takes the session's top bar from the send until the page returns the brief or closes", async () => {

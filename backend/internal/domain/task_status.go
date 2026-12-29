@@ -11,6 +11,7 @@ type OpenRequest struct {
 	RequestID string
 	// AskedIn is the turn that last started before it was asked, or "".
 	AskedIn string
+	AskedAt time.Time
 }
 
 // TurnlessWork is what the chats of a task are at that no turn shows, as when

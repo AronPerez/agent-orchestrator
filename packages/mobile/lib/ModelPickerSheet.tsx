@@ -4,18 +4,15 @@ import { fillMaxWidth, weight } from "@expo/ui/jetpack-compose/modifiers";
 import { Button as SwiftUIButton, HStack, TextField } from "@expo/ui/swift-ui";
 import { autocorrectionDisabled, buttonStyle, disabled as disabledModifier, onSubmit, submitLabel, textInputAutocapitalization, tint } from "@expo/ui/swift-ui/modifiers";
 import { useState } from "react";
-import { Platform, StyleSheet, Text } from "react-native";
+import { Platform } from "react-native";
 import type { AgentModelCatalog } from "./api";
 import { haptics } from "./haptics";
 import { ComposerSearchField } from "./chat/ComposerSearchField";
 import { NativePickerList, type PickerOption } from "./NativePickerList";
-import { Spinner } from "./Spinner";
-import type { Theme } from "./theme";
-import { useTheme, useThemedStyles, useThemeState } from "./ThemeProvider";
-import { SheetHeader } from "./ui";
+import { useTheme, useThemeState } from "./ThemeProvider";
 import { modelFamilies } from "./modelAvailability";
 import { listsModelVariants } from "../../shared/models/model-variants";
-import { space, type } from "./tokens";
+import { space } from "./tokens";
 import { InlineHost } from "./native-host";
 
 function normalizeModelSearch(text: string): string {
@@ -33,7 +30,6 @@ export function ModelPickerSheet({ catalog, selected, loading, refreshing, error
 	/** Settles once the catalog has been fetched again. */
 	onRefresh(): Promise<void>;
 }) {
-	const styles = useThemedStyles(makeStyles);
 	const [query, setQuery] = useState("");
 	const choose = (value: string) => { if (catalog?.models.find((model) => model.id === value)?.unavailableReason) return; haptics.select(); onClose(); onSelect(value); };
 	const raw = catalog?.models ?? [];
@@ -61,14 +57,12 @@ export function ModelPickerSheet({ catalog, selected, loading, refreshing, error
 		: null;
 	return (
 		<NativePickerList
-			header={<>
-				{/* iOS titles the sheet in its native bar. */}
-				<SheetHeader title={Platform.OS === "ios" ? undefined : "Model"} subtitle="Choose how this agent runs the task." />
-				{notice ? <Text accessibilityRole="alert" style={styles.notice}>{notice}</Text> : null}
-				{loading ? <Spinner size="large" accessibilityLabel="Loading models" style={styles.loading} /> : null}
-				{models.length > SEARCH_FROM ? <ComposerSearchField initialQuery="" placeholder={`Search ${models.length.toLocaleString()} models`} onQuery={setQuery} /> : null}
-				{hidden > 0 ? <Text style={styles.more}>{`${hidden.toLocaleString()} more. Search to narrow them.`}</Text> : null}
-			</>}
+			title="Model"
+			hint="Choose how this agent runs the task."
+			alerts={notice ? [{ text: notice, tone: "warning" }] : []}
+			loading={loading ? "Loading models" : undefined}
+			search={models.length > SEARCH_FROM ? <ComposerSearchField initialQuery="" placeholder={`Search ${models.length.toLocaleString()} models`} onQuery={setQuery} /> : null}
+			note={hidden > 0 ? `${hidden.toLocaleString()} more. Search to narrow them.` : undefined}
 			empty={needle ? `No models match “${query.trim()}”.` : undefined}
 			options={options}
 			selected={selected}
@@ -133,9 +127,3 @@ function CustomModel({ initial, onUse }: { initial: string; onUse(value: string)
 const MAX_ROWS = 200;
 /** A catalog longer than this gets a search field. */
 const SEARCH_FROM = 20;
-
-const makeStyles = (t: Theme) => StyleSheet.create({
-	more: { fontFamily: type.footnote.fontFamily, color: t.textTertiary, fontSize: type.footnote.fontSize, lineHeight: type.footnote.lineHeight },
-	notice: { fontFamily: type.footnote.fontFamily, color: t.amber, fontSize: type.footnote.fontSize, lineHeight: type.footnote.lineHeight },
-	loading: { marginVertical: space.lg },
-});

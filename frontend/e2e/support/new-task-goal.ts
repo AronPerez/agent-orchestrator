@@ -6,7 +6,7 @@ const workerId = "goal-worker";
 const at = "2026-08-26T06:00:00Z";
 
 /** A New task page for one local project, with its chat session once a task starts. */
-export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, terminalRecovery, ordinaryReadiness, holdProject, swarm }: {
+export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, terminalRecovery, ordinaryReadiness, holdProject, swarm, workspace }: {
 	projectId?: string;
 	/** The first start gets no answer at all, so nobody knows whether it went through. */
 	loseFirstAnswer?: boolean;
@@ -18,6 +18,8 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	holdProject?: boolean;
 	/** The project takes a swarm; what its orchestrator is given is in `staged`. */
 	swarm?: boolean;
+	/** Each load of the page gets a workspace of its own, which takes the files attached to the box. */
+	workspace?: boolean;
 } = {}) {
 	const blocked: string[] = [];
 	const pageErrors: string[] = [];
@@ -37,6 +39,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	const requests: Record<string, unknown>[] = [];
 	const rawRequests: string[] = [];
 	const staged: unknown[] = [];
+	const workspaces: Record<string, { path: string; mimeType: string; body: Buffer }[]> = {};
 	const uploads: { bytes: number; uploadId: string }[] = [];
 	let preparations = 0;
 	let preparationReads = 0;
@@ -51,6 +54,27 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	const projectRead = new Promise<void>((resolve) => { releaseProject = resolve; });
 	await page.route("http://127.0.0.1:8080/api/v1/**", async (route) => {
 		const pathname = new URL(route.request().url()).pathname;
+		if (workspace && pathname === `/api/v1/projects/${projectId}/tasks/prepare`) {
+			const token = `goal-workspace-${Object.keys(workspaces).length + 1}`;
+			workspaces[token] = [];
+			return route.fulfill({ json: { taskPreparation: token } });
+		}
+		const [, token, rest] = /^\/api\/v1\/sessions\/(goal-workspace-\d+)\/(.+)$/.exec(pathname) ?? [];
+		if (token && rest === "workspace/paths") return route.fulfill({ json: { paths: [], truncated: false } });
+		if (token && rest === "attachments") {
+			const { attachments } = route.request().postDataJSON() as { attachments: { mimeType: string; data: string }[] };
+			const added = attachments.map(({ mimeType, data }, index) => ({
+				path: `.ao/attachments/attachment-${token}-${workspaces[token].length + index + 1}.${mimeType === "image/png" ? "png" : "txt"}`,
+				mimeType,
+				body: Buffer.from(data, "base64"),
+			}));
+			workspaces[token].push(...added);
+			return route.fulfill({ json: { paths: added.map(({ path }) => path) } });
+		}
+		if (token && rest?.startsWith("preview/files/")) {
+			const file = workspaces[token].find(({ path }) => rest === `preview/files/${path}`);
+			return file ? route.fulfill({ contentType: file.mimeType, body: file.body }) : route.fulfill({ status: 404, json: { code: "NOT_FOUND" } });
+		}
 		if (terminalRecovery && pathname === `/api/v1/projects/${projectId}/tasks/prepare`) {
 			const token = `goal-prepared-${++preparations}`;
 			await preparation;
@@ -127,6 +151,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 		rawRequests,
 		uploads,
 		staged,
+		workspaces,
 		blocked,
 		pageErrors,
 		releasePreparation: async () => {

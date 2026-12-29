@@ -4324,14 +4324,21 @@ func (s *Service) relayChatTurn(
 			if err := s.refuseIfHeldAsleep(ctx, id, msg); err != nil {
 				return domain.ConversationTurn{}, err
 			}
-			turn, err := s.queueWithoutController(ctx, record, msg, false, false)
+			queued := msg
+			if !queued.Parked && waitsForPerson(ctx, msg) {
+				if queued.Parked, err = s.personsMessagesHeldAsleep(ctx, id); err != nil {
+					return domain.ConversationTurn{}, err
+				}
+			}
+			turn, err := s.queueWithoutController(ctx, record, queued, false, false)
 			if err == nil {
 				if turn.ID == "" {
 					return s.retriedSendTurn(ctx, id, msg), nil
 				}
-				if !msg.Parked {
+				if !queued.Parked {
 					s.startBackgroundWake(id)
 				}
+				s.followPersonsRelay(ctx, id, msg, turn)
 				return turn, nil
 			}
 			if !errors.Is(err, ErrNotProvisioning) {
@@ -4356,6 +4363,7 @@ func (s *Service) relayChatTurn(
 		if turn.ID == "" {
 			return s.retriedSendTurn(ctx, id, msg), nil
 		}
+		s.followPersonsRelay(ctx, id, msg, turn)
 		return turn, nil
 	}
 }

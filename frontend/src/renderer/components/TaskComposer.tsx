@@ -155,6 +155,7 @@ const READINESS_RECONCILE_CODES = new Set(["AGENT_BINARY_NOT_FOUND", "AGENT_AUTH
 
 function cancelTaskPreparation(token: string, hostId?: string): void {
 	if (!token) return;
+	preparationAliveAt.delete(token);
 	try {
 		void (hostId ? clientForHost(hostId) : apiClient).DELETE("/api/v1/task-preparations/{token}", {
 			params: { path: { token } },
@@ -223,6 +224,15 @@ type KeptPreparation = { token: string; aliveAt: number };
 // to that project starts from a worktree that already exists.
 const keptPreparations = new Map<string, KeptPreparation>();
 
+// When the host last restarted the expiry of each preparation this app asked for:
+// its request, then each use the page reports.
+const preparationAliveAt = new Map<string, number>();
+
+/** Whether a preparation, and the files put in it, can still be used. A reload forgets them all. */
+export function isTaskPreparationAlive(token: string): boolean {
+	return Date.now() - (preparationAliveAt.get(token) ?? 0) < KEPT_PREPARATION_REUSE_MS;
+}
+
 function keptPreparationKey(projectId: string, hostId?: string): string {
 	return `${hostId ?? ""}\u0000${projectId}`;
 }
@@ -254,6 +264,7 @@ function takeKeptPreparation(key: string, hostId?: string): KeptPreparation | un
 /** Test seam: forget every kept preparation. */
 export function resetKeptTaskPreparationsForTests(): void {
 	keptPreparations.clear();
+	preparationAliveAt.clear();
 }
 
 class TaskCreateError extends Error {
@@ -402,13 +413,10 @@ export function useTaskLaunch({ projectId, hostId }: {
 	}, [projectId, hostId]);
 	const [fallbackAction, setFallbackAction] = useState<FallbackAction>();
 	const taskPreparationRef = useRef("");
-	// When the host last restarted the held preparation's expiry, so a kept one
-	// is not reused past it: its request, then each use the page reports.
-	const taskPreparationAliveAtRef = useRef(0);
 	/** Reports that the host just restarted this preparation's expiry (its files were read). */
 	const notePreparationUsed = useCallback((token: string, at: number) => {
 		if (!token || token !== taskPreparationRef.current) return;
-		taskPreparationAliveAtRef.current = Math.max(taskPreparationAliveAtRef.current, at);
+		preparationAliveAt.set(token, Math.max(preparationAliveAt.get(token) ?? 0, at));
 	}, []);
 	// The preparation a send in flight will claim. Leaving the page or project does not
 	// cancel it; the send does, once answered.
@@ -748,7 +756,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 		const key = keptPreparationKey(id, hostId);
 		const hold = (token: string, aliveAt: number) => {
 			taskPreparationRef.current = token;
-			taskPreparationAliveAtRef.current = aliveAt;
+			preparationAliveAt.set(token, aliveAt);
 			setPreparedSessionId(token);
 		};
 		const kept = takeKeptPreparation(key, hostId);
@@ -783,7 +791,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 			// next visit to this project rather than thrown away.
 			if (token && token !== launchingPreparationRef.current) {
 				setEarlyAgent(token, undefined, hostId);
-				keepPreparation(key, { token, aliveAt: taskPreparationAliveAtRef.current }, hostId);
+				keepPreparation(key, { token, aliveAt: preparationAliveAt.get(token) ?? 0 }, hostId);
 			}
 		};
 	}, [hostId, prepareProjectId]);
@@ -2125,6 +2133,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 		isCoderCloudProject,
 		canSubmit,
 		readinessPending: !remoteLoadError && (settings === undefined || cloudCatalogLoading || endpointDiscoveryPending || usesChatPermissions && permissionDiscovery.isPending || !isCloudProject && !isStandalone && projectQuery.isPending || !isCloudProject && agentsQuery.isPending),
+		agentPicked: agentTouched,
 		projectLoading: !isCloudProject && !isStandalone && Boolean(projectId) && projectQuery.isPending &&
 			hostConnected && settings !== undefined && agentsQuery.isSuccess && !remoteLoadError &&
 			!cloudCatalogLoading && !endpointDiscoveryPending && (!usesChatPermissions || !permissionDiscovery.isPending),

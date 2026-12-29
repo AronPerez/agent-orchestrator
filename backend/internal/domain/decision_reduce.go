@@ -128,6 +128,7 @@ func reduceDecisionCall(entries []DecisionEntry) (DecisionCall, string, bool) {
 	var hasOutcome bool
 	var withdrawn bool
 	var closedUnconfirmed, reopened bool
+	var arrivedFor, outdatedFor string
 	// realOutcomeFor names the answer a real outcome has closed. The system's
 	// session-ended close for that same answer never replaces it, whichever was
 	// written first: linked machines can learn of the two in either order.
@@ -258,6 +259,12 @@ func reduceDecisionCall(entries []DecisionEntry) (DecisionCall, string, bool) {
 			}
 			payload.ForEntry = current(payload.ForEntry)
 			deliveries = append(deliveries, reducedDelivery{entry: entry, payload: payload})
+			switch payload.Status {
+			case DecisionDeliveredSent:
+				arrivedFor = payload.ForEntry
+			case DecisionDeliveredOutdated:
+				outdatedFor = payload.ForEntry
+			}
 		case DecisionKindOutcome:
 			var payload DecisionOutcomePayload
 			if json.Unmarshal(entry.Payload, &payload) != nil {
@@ -312,6 +319,17 @@ func reduceDecisionCall(entries []DecisionEntry) (DecisionCall, string, bool) {
 				continue
 			}
 			call.Retired = payload.Retired
+		case DecisionKindStreamChanged:
+			var payload DecisionStreamChangedPayload
+			if json.Unmarshal(entry.Payload, &payload) != nil || payload.StreamSessionID == nil {
+				continue
+			}
+			unanswered := standing.ID == "" || (outdatedFor == standing.ID && arrivedFor != standing.ID)
+			if !raised || call.Decided != nil || hasOutcome || withdrawn || !unanswered {
+				continue
+			}
+			call.Raised.StreamSessionID = *payload.StreamSessionID
+			call.Raised.StreamName = payload.StreamName
 		}
 	}
 

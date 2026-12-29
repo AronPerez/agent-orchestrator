@@ -243,19 +243,23 @@ func (q *Queries) RequeueReportsOfStoppedTurn(ctx context.Context, arg RequeueRe
 const rescheduleStoppedReports = `-- name: RescheduleStoppedReports :execrows
 UPDATE reports
 SET available_at = ?1
-WHERE delivery_state = 'pending' AND target_session_id = ?2
-  AND filter_reason = ?3
+WHERE delivery_state = 'pending' AND filter_reason = ?2
+  AND (target_session_id = ?3
+       OR (target_session_id = '' AND project_id = (
+           SELECT sessions.project_id FROM sessions
+           WHERE sessions.id = ?3 AND sessions.kind = 'orchestrator')))
 `
 
 type RescheduleStoppedReportsParams struct {
 	AvailableAt     time.Time
-	TargetSessionID string
 	StoppedReason   sql.NullString
+	TargetSessionID string
 }
 
-// Let the stopped reports for a session be due, or keep them from it again.
+// Let the stopped reports for a session be due, or keep them from it again. A
+// report for the project's orchestrator names no target.
 func (q *Queries) RescheduleStoppedReports(ctx context.Context, arg RescheduleStoppedReportsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, rescheduleStoppedReports, arg.AvailableAt, arg.TargetSessionID, arg.StoppedReason)
+	result, err := q.db.ExecContext(ctx, rescheduleStoppedReports, arg.AvailableAt, arg.StoppedReason, arg.TargetSessionID)
 	if err != nil {
 		return 0, err
 	}

@@ -2494,15 +2494,21 @@ func TestStaleEndpointRefreshPreservesQueueHoldAfterFailure(t *testing.T) {
 			t.Fatalf("freshConv sentTexts = %v, want empty after periodic sweep", got)
 		}
 
-		if err := h.svc.ReleaseQueued(ctx, testSession); err != nil {
-			t.Fatalf("ReleaseQueued: %v", err)
+		// Fork: the person's own Send now. ReleaseQueued is for messages AO parked
+		// and no longer sends a person's held message.
+		next, err := h.st.NextQueuedTurn(ctx, "conv-stale-hold")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.svc.PromoteQueuedTurn(ctx, testSession, next.TurnID); err != nil {
+			t.Fatalf("PromoteQueuedTurn: %v", err)
 		}
 		deadline = time.Now().Add(5 * time.Second)
 		for len(freshConv.sentTexts()) == 0 && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
 		}
 		if got := freshConv.sentTexts(); len(got) != 1 || got[0] != "queued follow-up" {
-			t.Fatalf("freshConv sentTexts after ReleaseQueued = %v, want [queued follow-up]", got)
+			t.Fatalf("freshConv sentTexts after PromoteQueuedTurn = %v, want [queued follow-up]", got)
 		}
 	})
 

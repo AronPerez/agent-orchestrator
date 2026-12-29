@@ -193,8 +193,6 @@ export function buildMobileFleetTree({
 export type MobileFleetName = {
 	/** The title, or "Orchestrator" and its ID when it has no title of its own or another one of the project shares it. */
 	full: string;
-	/** `full` without that ID, where there is no room for it. */
-	short: string;
 	archived: boolean;
 };
 
@@ -211,8 +209,7 @@ export function mobileFleetNames(
 	return new Map(rows.map(({ item, title, orchestrator, archived }) => {
 		const needsId = orchestrator && (title === item.id || leads.some((lead) => lead.item.id !== item.id && lead.title === title
 			&& lead.item.hostId === item.hostId && lead.item.projectId === item.projectId));
-		const short = needsId ? "Orchestrator" : title;
-		return [hostedRowKey(item.hostId, item.id), { full: needsId ? `${short} · ${item.id}` : short, short, archived }];
+		return [hostedRowKey(item.hostId, item.id), { full: needsId ? `Orchestrator · ${item.id}` : title, archived }];
 	}));
 }
 

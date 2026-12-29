@@ -75,6 +75,7 @@ import type {
 	TurnSettings,
 	TurnState,
 } from "../types/conversation";
+import { PLACEHOLDER_BRANCH_ID } from "../types/conversation";
 import { sessionIsActive, type WorkspaceSummary } from "../types/workspace";
 
 type WireSnapshot = components["schemas"]["ConversationSnapshotResponse"];
@@ -375,7 +376,7 @@ export function seedDelegatedConversation(
 		oldestSequence: seq,
 		hasMoreBefore: false,
 		nativeForkAvailableAfterSequence: 0,
-		activeBranchId: input.activeBranchId ?? "branch-root",
+		activeBranchId: input.activeBranchId ?? PLACEHOLDER_BRANCH_ID,
 		branchedFromEarlierMessage: false,
 		branchPoints: [],
 		settings: input.settings ?? {},

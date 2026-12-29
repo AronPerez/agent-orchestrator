@@ -288,10 +288,12 @@ func (c *DecisionsController) get(w http.ResponseWriter, r *http.Request) {
 	}
 	response := DecisionDetailResponse{
 		Call:    decisionCallResponse(detail.Call),
-		History: make([]DecisionEntryResponse, len(detail.Entries)),
+		History: make([]DecisionEntryResponse, 0, len(detail.Entries)),
 	}
-	for i := range detail.Entries {
-		response.History[i] = decisionEntryResponse(detail.Entries[i])
+	for _, entry := range detail.Entries {
+		if entry.Kind != domain.DecisionKindStreamChanged {
+			response.History = append(response.History, decisionEntryResponse(entry))
+		}
 	}
 	envelope.WriteJSON(w, http.StatusOK, response)
 }
