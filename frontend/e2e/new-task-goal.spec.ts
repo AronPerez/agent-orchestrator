@@ -755,6 +755,51 @@ for (const reloads of [false, true]) test(`a start that got no answer never lock
 	await expect(page).toHaveURL(new RegExp(`sessions/${workerId}`));
 });
 
+test("a start for a manager that got no answer comes back on Home with its manager and file, also when the manager has closed @T0", async ({ page }) => {
+	// Until the page is opened again the service is too old to say, so the send stays as it was saved.
+	let found: "none" | undefined;
+	const { requests, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found! });
+	const refused: Record<string, unknown>[] = [];
+	await page.route("http://127.0.0.1:8080/api/v1/orchestrators/delegate", (route) => {
+		if (requests.length === 0) return route.fallback();
+		refused.push(route.request().postDataJSON() as Record<string, unknown>);
+		return route.fulfill({ status: 409, json: { error: "conflict", code: "MANAGER_CLOSED", message: "Session release is closed. Name an open manager." } });
+	});
+	await page.evaluate(() => { location.hash = "#/new?project=storefront&manager=release"; });
+	const chip = page.getByRole("button", { name: "Manager: release. Clear manager", exact: true });
+	await expect(chip).toBeVisible();
+	await task.click();
+	await page.keyboard.type("Add a size filter");
+	await attach(page, TEXT);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await sendButton.click();
+	await expect(page.getByRole("button", { name: "Retry message safely", exact: true })).toBeEnabled();
+	await expect(chip).toHaveCount(0);
+
+	found = "none";
+	await page.goto("about:blank");
+	await page.goto("/#/");
+	await expect(task).toHaveText("Add a size filter");
+	await expect(chip).toBeEnabled();
+	await expect(removeButton(page, TEXT)).toBeVisible();
+
+	await expect(sendButton).toBeEnabled();
+	await sendButton.click();
+	await expect(page.getByText("release is closed. Clear the manager to start this task without one.")).toHaveCount(1);
+	expect(refused).toHaveLength(1);
+	expect(refused[0]).toMatchObject({ managerSessionId: "release", clientRequestId: requests[0].clientRequestId, attachments: [inline(TEXT)] });
+	await expect(chip).toBeEnabled();
+	await expect(task).toHaveText("Add a size filter");
+	await expect(removeButton(page, TEXT)).toBeVisible();
+
+	// Another place to start in lets go of the manager only.
+	await page.getByRole("button", { name: /^Project: / }).click();
+	await page.getByRole("menuitem", { name: "Standalone session" }).click();
+	await expect(chip).toHaveCount(0);
+	await expect(task).toHaveText("Add a size filter");
+	await expect(removeButton(page, TEXT)).toBeVisible();
+});
+
 test("a start that got no answer but went through is named, and opens @T0", async ({ page }) => {
 	const { requests, workerId, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => "started" });
 	await task.click();

@@ -41,9 +41,9 @@ describe("shell index route", () => {
 		expect(page).toHaveAttribute("data-project", "proj-1");
 	});
 
-	it("opens New session for the manager in its address", async () => {
+	it.each([["New session", NewRoute], ["Home", HomeRoute]] as const)("opens %s for the manager in its address", async (_, route) => {
 		h.search = validateNewChatSearch({ project: "proj-1", manager: "release" });
-		expect(await renderRoute(NewRoute)).toHaveAttribute("data-manager", "release");
+		expect(await renderRoute(route)).toHaveAttribute("data-manager", "release");
 		expect(validateNewChatSearch({ manager: 7 }).manager).toBeUndefined();
 	});
 

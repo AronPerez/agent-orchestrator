@@ -29,6 +29,7 @@ import { sessionNavigateTarget } from "../lib/navigate-to-session";
 import { refreshAfterCreate } from "../lib/created-session";
 import { openComposerModelPicker, toggleComposerDictation } from "../lib/composer-shortcuts";
 import { useSessionShortcut } from "../hooks/useAppShortcut";
+import { useLatestCallback } from "../hooks/useStable";
 import { CLOUD_PROJECT_KIND, CLOUD_STANDALONE_WORKSPACE_ID, isScratchpadWorkspace, sessionLastMessageTimestamp, STANDALONE_WORKSPACE_ID, type WorkspaceSummary } from "../types/workspace";
 import { useCloudMeUserId } from "../hooks/useCloudMeUserId";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
@@ -62,7 +63,7 @@ import { HomeLists, useOpenOrchestratorShortcut } from "./HomeRecents";
 import { ProjectIcon } from "./ProjectIcon";
 import { NewTaskGoalFields } from "./NewTaskGoalFields";
 import { useNewTaskSwarm } from "./swarm/NewTaskSwarm";
-import { useLaunchCheck } from "./useLaunchCheck";
+import { useLaunchCheck, type SentWith } from "./useLaunchCheck";
 import { LaunchCheckContext } from "./chat/LaunchCheckContext";
 import { useGoalAgain } from "./swarms/useGoalAgain";
 import { SwarmBoxContext } from "./swarm/SwarmBoxContext";
@@ -459,6 +460,12 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 		clearPendingLaunch(hostKey, clientMessageId);
 		setLaunchRevision((revision) => revision + 1);
 	};
+	const chooseManager = (manager?: string) => void navigate({ to: pagePath, search: { project: projectId, host: hostId, manager }, replace: true });
+	// The text of a send goes back to the manager it was for, or to none. After it waited above a free box, a manager picked since stays.
+	const restoreManager = useLatestCallback((sent: SentWith, waited: boolean) => {
+		const manager = waited ? managerId ?? sent.managerId : sent.managerId;
+		if (!report && sent.projectId === projectId && manager !== managerId) chooseManager(manager);
+	});
 	const { check: launchCheck, showStarted } = useLaunchCheck({
 		hostId,
 		hostKey,
@@ -475,6 +482,7 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 			resolveLaunch(clientMessageId);
 		},
 		clearGoal,
+		restoreManager,
 		onNeverStarted: (clientMessageId) => setLostSend((lost) => lost?.id === clientMessageId ? { ...lost, neverStarted: true } : lost),
 	});
 
@@ -1048,7 +1056,7 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 							<NewChatManager
 								title={managerTitle(shownManager)}
 								disabled={frozen}
-								onClear={() => void navigate({ to: pagePath, search: { project: projectId, host: hostId }, replace: true })}
+								onClear={() => chooseManager()}
 							/>
 						) : null}
 						{hostId ? null : <MobileConnected />}

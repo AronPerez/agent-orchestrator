@@ -2367,6 +2367,92 @@ describe("New task for a manager", () => {
 		expect(replayOf(1)).not.toHaveProperty("managerSessionId");
 	});
 
+	describe("after a send whose answer was lost", () => {
+		const closed = () => Object.assign(new Error(closedSentence), { name: "TaskCreateError", code: "MANAGER_CLOSED" });
+		const box = () => readChatSessionDraft(draftScope).composer;
+		const asked = async (kind: LaunchOutcome["kind"], page: ReturnType<typeof show>, props: Parameters<typeof show>[0]) => {
+			h.navigate.mockClear();
+			h.outcome = { kind } as LaunchOutcome;
+			page.remount(props);
+			await waitFor(() => expect(box().text).toBe("Add a filter"));
+		};
+		const submit = () => act(async () => { await installTerminalComposer().submit(); });
+		/** Loses the answer while the service says `kind` about it. */
+		const lose = async (kind: LaunchOutcome["kind"], props: Parameters<typeof show>[0] = {}) => {
+			h.outcome = { kind } as LaunchOutcome;
+			h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+			const page = show(props);
+			writeChatComposerText(draftScope, "Add a filter");
+			await submit();
+			return page;
+		};
+
+		it.each(["none", "starting", "failed"] as const)("brings the manager back with the text when the page was opened again without it: %s", async (kind) => {
+			await asked(kind, await lose("unknown"), { managerId: undefined });
+			expect(h.navigate).toHaveBeenCalledExactlyOnceWith({ to: "/new", search: { project: "proj-1", host: undefined, manager: "release" }, replace: true });
+		});
+
+		it("does so on Home too", async () => {
+			await asked("none", await lose("unknown"), { managerId: undefined, home: true });
+			expect(h.navigate).toHaveBeenCalledExactlyOnceWith({ to: "/", search: { project: "proj-1", host: undefined, manager: "release" }, replace: true });
+		});
+
+		it.each([
+			["the manager it was sent for", "release", "search"],
+			["no manager, as it was sent", undefined, "release"],
+		])("takes the text back to %s, whatever the page was opened for since", async (_, sentFor, openedFor) => {
+			await asked("none", await lose("unknown", { managerId: sentFor }), { managerId: openedFor });
+			expect(h.navigate).toHaveBeenCalledOnce();
+			expect(h.navigate.mock.lastCall?.[0].search.manager).toBe(sentFor);
+		});
+
+		it.each([
+			["comes back with it when the page has none", { managerId: undefined }, "release"],
+			["yields to one picked since", { managerId: "search" }, undefined],
+			["stays away from another project", { managerId: undefined, projectId: "proj-2" }, undefined],
+		] as const)("the manager of a text that waited above the box %s", async (_, props, manager) => {
+			const page = await lose("undecided");
+			await waitFor(() => expect(readChatSessionDraft(draftScope).unsent).toBeDefined());
+			await asked("none", page, props);
+			expect(h.navigate.mock.calls.map(([to]) => to.search.manager)).toEqual(manager ? [manager] : []);
+		});
+
+		it("sends the manager the page shows, under the same request id, also when it was changed", async () => {
+			const page = await lose("none");
+			await waitFor(() => expect(box().text).toBe("Add a filter"));
+			expect(chip()).toHaveAccessibleName("Manager: Checkout release. Clear manager");
+			h.launch.mockResolvedValue("sess-1");
+			page.change({ managerId: undefined });
+			expect(chip()).toBeNull();
+			await submit();
+			expect(replayOf(1)).not.toHaveProperty("managerSessionId");
+			expect(h.launch.mock.calls[1]![1].clientRequestId).toBe(h.launch.mock.calls[0]![1].clientRequestId);
+		});
+
+		it("says why and keeps text and manager when the manager has closed by the next Send", async () => {
+			await lose("none");
+			await waitFor(() => expect(box().text).toBe("Add a filter"));
+			h.launch.mockRejectedValueOnce(closed());
+			await submit();
+			expect(replayOf(1)).toMatchObject({ managerSessionId: "release" });
+			expect(box()).toMatchObject({ text: "Add a filter" });
+			expect(box().delivery).toBeUndefined();
+			expect(chip()).toBeEnabled();
+		});
+
+		it("names a task that had started, with Open", async () => {
+			h.outcome = { kind: "started", task: { session: { id: "sess-1", projectId: "proj-1", title: "Filter for the list" } } };
+			h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+			show();
+			writeChatComposerText(draftScope, "Add a filter");
+			await submit();
+			expect(await screen.findByText("Filter for the list")).toBeInTheDocument();
+			expect(box().text).toBe("");
+			fireEvent.click(screen.getByRole("button", { name: "Open" }));
+			expect(h.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ params: { projectId: "proj-1", sessionId: "sess-1" } }));
+		});
+	});
+
 	it("gives a failed background start its manager back", async () => {
 		useUiStore.setState({ newChatBackgroundStarts: [], globalToasts: [], globalToast: null, newTaskRequest: null });
 		let refuse!: (error: unknown) => void;
