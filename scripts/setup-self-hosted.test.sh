@@ -438,6 +438,79 @@ PY
 		[[ "$(readlink "$tmp/host/current")" == "$good" ]] || { printf '%s\n' 'unready release left the new release active' >&2; exit 1; }
 		[[ "$(grep -c '^restart$' "$tmp/restarts.log")" == 2 ]] || { printf '%s\n' 'unready release did not restart the previous service' >&2; exit 1; }
 		;;
+	desktop-upgrade|headless-upgrade|failed-desktop-upgrade|stale-desktop-readiness)
+		export HOME="$tmp/home" AO_HOST_INSTALL_DIR="$tmp/host" AO_DATA_DIR="$tmp/data" AO_RUN_FILE="$tmp/run.json"
+		export TEST_EVENTS="$tmp/events" TEST_STATUS="$tmp/status" TEST_UPGRADE_CASE="$1"
+		mkdir -p "$HOME" "$AO_DATA_DIR"
+		cat > "$tmp/bin/uname" <<'SH'
+#!/bin/sh
+case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac
+SH
+		cat > "$tmp/pkg/resources/daemon/ao" <<'SH'
+#!/bin/sh
+case "$1" in
+  status) /bin/cat "$TEST_STATUS" ;;
+  stop) printf '{"state":"stopped"}\n' > "$TEST_STATUS" ;;
+esac
+SH
+		cat > "$tmp/bin/launchctl" <<'SH'
+#!/bin/sh
+case "$1" in
+  bootout) rm -f "$AO_HOST_INSTALL_DIR/loaded" ;;
+  print) [ -f "$AO_HOST_INSTALL_DIR/loaded" ] ;;
+  bootstrap)
+    : > "$AO_HOST_INSTALL_DIR/loaded"
+    echo service-start >> "$TEST_EVENTS"
+    printf '{"state":"ready","pid":123,"executablePath":"%s/resources/daemon/ao"}\n' \
+      "$(readlink "$AO_HOST_INSTALL_DIR/current")" > "$TEST_STATUS" ;;
+esac
+SH
+		cat > "$tmp/bin/open" <<'SH'
+#!/bin/sh
+for arg; do
+  case "$arg" in AO_APP_RUN_ID=*) app_run_id="${arg#*=}" ;; esac
+done
+echo app-open >> "$TEST_EVENTS"
+[ ! -f "$AO_HOST_INSTALL_DIR/loaded" ] || exit 2
+[ "$TEST_UPGRADE_CASE" != failed-desktop-upgrade ] || exit 1
+[ "$TEST_UPGRADE_CASE" != stale-desktop-readiness ] || app_run_id=previous-app
+printf '{"pid":234,"appRunId":"%s","owner":"app"}\n' "$app_run_id" > "$AO_RUN_FILE"
+printf '{"state":"ready","pid":234,"runFile":"%s","executablePath":"%s/resources/daemon/ao"}\n' \
+  "$AO_RUN_FILE" "$(readlink "$AO_HOST_INSTALL_DIR/current")" > "$TEST_STATUS"
+echo app-daemon-start >> "$TEST_EVENTS"
+[ "$TEST_UPGRADE_CASE" != stale-desktop-readiness ] || exit 1
+exec /bin/sleep 30
+SH
+		chmod +x "$tmp/bin/uname" "$tmp/bin/launchctl" "$tmp/bin/open"
+		app="$tmp/Orchestrator.app"
+		mkdir -p "$app/Contents"
+		cp -R "$tmp/pkg/resources" "$app/Contents/Resources"
+		printf '{"state":"stopped"}\n' > "$TEST_STATUS"
+		PATH="$tmp/bin" /bin/bash "$script" --app "$app" > "$tmp/out" 2>&1 || { cat "$tmp/out" >&2; exit 1; }
+		prior="$(readlink "$AO_HOST_INSTALL_DIR/current")"
+		[[ -f "$AO_HOST_INSTALL_DIR/loaded" ]]
+		: > "$TEST_EVENTS"
+		args=(--app "$app" --upgrade)
+		[[ "$1" == headless-upgrade ]] || args+=(--launch-app)
+		result=0
+		PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
+		case "$1" in
+			desktop-upgrade)
+				[[ "$result" == 0 ]] || { cat "$tmp/out" >&2; exit 1; }
+				[[ "$(cat "$TEST_EVENTS")" == $'app-open\napp-daemon-start' && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
+			headless-upgrade)
+				[[ "$result" == 0 ]] || { cat "$tmp/out" >&2; exit 1; }
+				[[ "$(cat "$TEST_EVENTS")" == service-start && -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
+			failed-desktop-upgrade)
+				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\nservice-start' ]]
+				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
+			stale-desktop-readiness)
+				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\napp-daemon-start' ]]
+				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
+		esac
+		[[ -x "$prior/resources/daemon/ao" ]]
+		if [[ "$result" == 0 ]]; then [[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" != "$prior" ]]; fi
+		;;
 	failed-mac-bootstrap|failed-mac-readiness)
 		rm "$tmp/bin/uname"
 		printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac' > "$tmp/bin/uname"

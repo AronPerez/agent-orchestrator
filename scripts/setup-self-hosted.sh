@@ -10,6 +10,7 @@ usage() {
 	printf '%s\n' 'Downloads stable by default; --nightly downloads the newest published nightly.'
 	printf '%s\n' '--app installs the daemon from a locally built Agent Orchestrator.app instead.'
 	printf '%s\n' '--upgrade replaces the release of an installed systemd or launchd host and restarts it, keeping its service, access and pairing.'
+	printf '%s\n' '--upgrade --app PATH --launch-app lets the macOS app start the upgraded host.'
 }
 
 bundle=""
@@ -18,6 +19,7 @@ nightly=false
 tunnel=false
 install_only=false
 upgrade=false
+launch_app=false
 while (($#)); do
 	case "$1" in
 		--nightly) nightly=true; shift ;;
@@ -26,6 +28,7 @@ while (($#)); do
 		--tunnel) tunnel=true; shift ;;
 		--install-only) install_only=true; shift ;;
 		--upgrade) upgrade=true; shift ;;
+		--launch-app) launch_app=true; shift ;;
 		-h|--help) usage; exit 0 ;;
 		*) usage >&2; exit 2 ;;
 	esac
@@ -39,6 +42,10 @@ if ((sources > 1)); then
 fi
 if "$upgrade" && { "$install_only" || "$tunnel"; }; then
 	printf '%s\n' '--upgrade cannot be combined with --install-only or --tunnel.' >&2; exit 2
+fi
+platform="$(uname -s)"
+if "$launch_app" && { [[ "$platform" != Darwin || -z "$app" ]] || ! "$upgrade"; }; then
+	printf '%s\n' '--launch-app requires --app and --upgrade on macOS.' >&2; exit 2
 fi
 
 if [[ "$(id -u)" == 0 ]]; then
@@ -82,13 +89,17 @@ case "$lock_state" in
 esac
 
 stage="$(mktemp -d "$host_root/.setup.XXXXXX")"
+app_waiter=""
 cleanup() {
+	if [[ -n "$app_waiter" ]]; then
+		kill "$app_waiter" 2>/dev/null || true
+		wait "$app_waiter" 2>/dev/null || true
+	fi
 	rm -rf "$stage"
 	exec 9>&-
 }
 trap cleanup EXIT
 
-platform="$(uname -s)"
 arch="$(uname -m)"
 case "$platform:$arch" in
 	Darwin:arm64) asset='agent-orchestrator-darwin-arm64.zip' ;;
@@ -402,13 +413,26 @@ PY
 	}
 	launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
 	# A disabled label (e.g. toggled off in Login Items) makes bootstrap fail with EIO.
-	launchctl enable "gui/$(id -u)/dev.aoagents.self-hosted"
+	if ! "$launch_app"; then
+		launchctl enable "gui/$(id -u)/dev.aoagents.self-hosted"
+	elif launchctl print "gui/$(id -u)/dev.aoagents.self-hosted" >/dev/null 2>&1; then
+		printf '%s\n' 'Could not unload the previous Orchestrator LaunchAgent.' >&2
+		exit 1
+	fi
 	if ! stop_running_daemon; then
 		restore_previous_launch_agent
 		exit 1
 	fi
 	ln -sfn "$release" "$host_root/current"
-	if ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
+	if "$launch_app"; then
+		app_run_id="apprun-$(python3 -c 'import uuid; print(uuid.uuid4())')"
+		app_env=(--env "AO_APP_RUN_ID=$app_run_id")
+		for name in AO_DATA_DIR AO_RUN_FILE AO_PORT; do
+			if [[ -n "${!name-}" ]]; then app_env+=(--env "${name}=${!name}"); fi
+		done
+		open -W "${app_env[@]}" "$app" 9>&- &
+		app_waiter=$!
+	elif ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
 		restore_previous_launch_agent
 		printf '%s\n' 'Orchestrator LaunchAgent start failed; inspect its logs.' >&2
 		exit 1
@@ -425,20 +449,55 @@ service_running() {
 		[[ "$(launchctl print "gui/$(id -u)/dev.aoagents.self-hosted" 2>/dev/null)" == *"state = running"* ]]
 	fi
 }
+app_daemon_ready() {
+	python3 -c '
+import json, os, sys
+app_run, expected = sys.argv[1:]
+try:
+    status = json.load(sys.stdin)
+    if status["state"] != "ready" or os.path.realpath(status["executablePath"]) != os.path.realpath(expected):
+        sys.exit(1)
+    with open(status["runFile"]) as f:
+        run = json.load(f)
+    sys.exit(not (run["appRunId"] == app_run and run["pid"] == status["pid"] and run["owner"] in ("app", "persistent")))
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+' "$app_run_id" "$release/resources/daemon/ao" <<< "$status"
+}
+ready=false
 for ((attempt = 1; attempt <= 900; attempt++)); do
-	status="$("$host_root/current/resources/daemon/ao" status --json)"
-	state="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))')"
-	[[ "$state" == ready ]] && break
-	# Give the service manager a few seconds to spawn the process before trusting "not running".
-	if ((attempt > 5)) && ! service_running; then
-		break
+	if "$launch_app"; then
+		if status="$("$release/resources/daemon/ao" status --json)" && app_daemon_ready; then
+			ready=true
+			break
+		fi
+		kill -0 "$app_waiter" 2>/dev/null || break
+	else
+		status="$("$host_root/current/resources/daemon/ao" status --json)"
+		state="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))')"
+		if [[ "$state" == ready ]]; then ready=true; break; fi
+		# Give the service manager a few seconds to spawn the process before trusting "not running".
+		if ((attempt > 5)) && ! service_running; then
+			break
+		fi
 	fi
 	if ((attempt == 20)); then
 		printf '%s\n' 'AO is still starting (database migrations can take several minutes); waiting.' >&2
 	fi
 	sleep 1
 done
-[[ "$state" == ready ]] || {
+"$ready" || {
+	if "$launch_app"; then
+		state="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))' 2>/dev/null || true)"
+		if ! kill -0 "$app_waiter" 2>/dev/null && [[ "$state" == stopped || "$state" == stale ]]; then
+			restore_previous_launch_agent
+		else
+			ln -sfn "$previous_target" "$host_root/current"
+			printf '%s\n' 'Quit the app and confirm its daemon has stopped before starting the previous LaunchAgent.' >&2
+		fi
+		printf '%s\n' 'The desktop daemon did not become ready. Restored the previous host release at current.' >&2
+		exit 1
+	fi
 	if [[ "$platform" == Linux ]]; then
 		restore_previous_service
 	else
