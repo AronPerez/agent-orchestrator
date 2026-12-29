@@ -126,3 +126,57 @@ func TestAClaimTakesStoppedReportsAlong(t *testing.T) {
 		})
 	}
 }
+
+// A report for a project's orchestrator names no target. Only that project's
+// orchestrator lets it go.
+func TestStoppedReportsOfAProjectAreDueForItsOrchestratorOnly(t *testing.T) {
+	for name, tc := range map[string]struct {
+		project domain.ProjectID
+		kind    domain.SessionKind
+		want    int
+	}{
+		"its orchestrator":               {"branches", domain.KindOrchestrator, 1},
+		"a worker":                       {"branches", domain.KindWorker, 0},
+		"another project's orchestrator": {"elsewhere", domain.KindOrchestrator, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s, session, conversation := seededChatConversation(t)
+			if _, err := s.CreateReport(ctx, domain.ReportRecord{
+				ID: "stopped", Message: "stopped", SessionID: session.ID, ProjectID: "branches", CreatedAt: testNow, AvailableAt: testNow,
+				DeliveryState: domain.ReportPending, RepeatCount: 1,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if sent, err := s.ClaimPendingReportBatch(ctx, domain.ReportLane{ProjectID: "branches"}, "first", testNow); err != nil || len(sent) != 1 {
+				t.Fatalf("claim = %+v, %v", sent, err)
+			}
+			appendBranchPrompt(t, s, session, conversation, "generation-root", "a", "the report")
+			if _, err := s.AcknowledgeReportBatch(ctx, "branches", "first", testNow, "turn-a"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.CancelQueuedTurns(ctx, conversation.ID, testNow, testNow, "", domain.QueueStoppedByPerson); err != nil {
+				t.Fatal(err)
+			}
+			if tc.project != "branches" {
+				if err := s.UpsertProject(ctx, domain.ProjectRecord{ID: string(tc.project), Path: "/elsewhere", RegisteredAt: testNow}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			receiver, err := s.CreateSession(ctx, domain.SessionRecord{
+				ProjectID: tc.project, Kind: tc.kind, Harness: domain.HarnessCodex, Mode: domain.SessionModeChat,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := s.MakeStoppedReportsDue(ctx, receiver.ID, testNow)
+			if err != nil || got != tc.want {
+				t.Fatalf("made due = %d, %v, want %d", got, err, tc.want)
+			}
+			if due, err := s.ListPendingReports(ctx, testNow.Add(time.Hour), 10); err != nil || len(due) != tc.want {
+				t.Fatalf("due = %+v, %v, want %d", due, err, tc.want)
+			}
+		})
+	}
+}

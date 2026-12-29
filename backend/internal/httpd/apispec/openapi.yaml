@@ -30119,6 +30119,13 @@ components:
       type: object
     AutomationRunSummaryResponse:
       properties:
+        closingSince:
+          description: When the run ended, while its session is still to be closed;
+            omitted otherwise. An ordinary close takes 30 seconds at most.
+          format: date-time
+          type:
+          - "null"
+          - string
         errorMessage:
           type: string
         finishedAt:
@@ -34342,6 +34349,8 @@ components:
           type:
           - "null"
           - string
+        reportsTo:
+          $ref: '#/components/schemas/SessionReportsTo'
         requestedOutput:
           enum:
           - artifact
@@ -43623,6 +43632,8 @@ components:
           items:
             $ref: '#/components/schemas/SessionProvisionStep'
           type: array
+        reportsTo:
+          $ref: '#/components/schemas/SessionReportsTo'
         requestedOutput:
           enum:
           - artifact
@@ -44838,6 +44849,17 @@ components:
       required:
       - id
       - status
+      type: object
+    SessionReportsTo:
+      properties:
+        sessionId:
+          description: 'Gets the next report this session files. Absent when nobody
+            does and the report waits. A snapshot: delivery still tries, and may move
+            on to the project''s orchestrator. A worker that nobody started and that
+            has no managerSessionId names the orchestrator here as well, though Orchestrator
+            V2 is not woken by its reports; clients that show no manager for it must
+            look at parentSessionId and managerSessionId.'
+          type: string
       type: object
     SessionResponse:
       properties:

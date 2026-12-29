@@ -358,6 +358,69 @@ describe("layoutFleetCanvas", () => {
 			expect(draw(team())).toEqual([stackKey, "apart"]);
 		});
 
+		describe("with workers that are still being set up", () => {
+			const idleKey = fleetStackKey("root", "idle");
+			const crew = (count: number) => children("root", "i", count, { pileState: "idle" });
+			const starting = { pileState: "idle", starting: true };
+			/** New workers, each given as working, starting or idle. */
+			const fresh = (...states: Partial<FleetCanvasItem>[]) => states.map((state, index) => item(`n${index + 1}`, "root", state));
+			const five = (state: Partial<FleetCanvasItem>) => fresh(state, state, state, state, state);
+
+			it("stacks five that were all being set up when the map opened", () => {
+				const draw = watch();
+				expect(draw([...crew(7), ...five(starting)])).toEqual([idleKey]);
+				expect(draw([...crew(7), ...five(working)])).toEqual([idleKey, stackKey]);
+			});
+
+			it("stacks five of which only the last was being set up", () => {
+				const draw = watch();
+				expect(draw([...crew(7), ...fresh(working, working, working, working, starting)])).toEqual([idleKey, "n1", "n2", "n3", "n4"]);
+				expect(draw([...crew(7), ...five(working)])).toEqual([idleKey, stackKey]);
+			});
+
+			it("stacks five that start one by one while the map is open", () => {
+				const draw = watch();
+				draw(crew(7));
+				for (const names of [[], ["n1"], ["n1", "n2"], ["n1", "n2", "n3"], ["n1", "n2", "n3", "n4"]]) {
+					const before = names.map(() => working);
+					expect(draw([...crew(7), ...fresh(...before, starting)])).toEqual([idleKey, ...names]);
+					expect(draw([...crew(7), ...fresh(...before, working)])).toEqual([idleKey, ...(names.length === 4 ? [stackKey] : [...names, `n${names.length + 1}`])]);
+				}
+			});
+
+			it("forms no stack with one, so nothing gathers and spreads again", () => {
+				const draw = watch();
+				const four = ["i1", "i2", "i3", "i4"];
+				expect(draw(crew(4))).toEqual(four);
+				expect(draw([...crew(4), ...fresh(starting)])).toEqual([...four, "n1"]);
+				expect(draw([...crew(4), ...fresh(working)])).toEqual([...four, "n1"]);
+			});
+
+			it.each([
+				["a stack", 7, [idleKey, "n1"]],
+				["cards of their own", 3, ["i1", "i2", "i3", "n1"]],
+			])("leaves one that worked, went idle and works again where it is, beside %s", (_, idle, drawn) => {
+				const draw = watch();
+				draw([...crew(idle), ...fresh(starting)]);
+				for (const state of [working, { pileState: "idle" }, working]) expect(draw([...crew(idle), ...fresh(state)])).toEqual(drawn);
+			});
+
+			it("keeps the place of one whose start is tried again", () => {
+				const draw = watch();
+				const others = [...crew(7), ...children("root", "w", 4, working)];
+				const drawn = [idleKey, "w1", "w2", "w3", "w4", "n1"];
+				draw([...others, ...fresh({})]);
+				for (const state of [starting, working]) expect(draw([...others, ...fresh(state)])).toEqual(drawn);
+			});
+
+			it("holds one that is ready and has nothing to do like any other", () => {
+				const draw = watch();
+				draw([...crew(7), ...five(starting)]);
+				expect(draw([...crew(7), ...five({ pileState: "idle" })])).toEqual([idleKey]);
+				expect(draw([...crew(7), ...five(working)])).toEqual([idleKey, "n1", "n2", "n3", "n4", "n5"]);
+			});
+		});
+
 		it("holds nothing for a machine that has not answered", () => {
 			const draw = watch();
 			const saved = team().map((session) => ({ ...session, unread: true }));
@@ -750,8 +813,20 @@ describe("managers side by side, top down", () => {
 		expectNoOverlap(layout);
 	});
 
+	it.each([[WIDE, 1], [1174, 2], [1414, 2]])("keeps managers under one manager side by side whatever workers it starts and whichever team is closed, in a room of %s", (room, columns) => {
+		const tiers = (own: number) => [...above, item("top", "lead", { team: true, leadsManagers: true }), ...team("a", 4, "top"), ...team("b", 4, "top"), ...children("top", "top-", own)];
+		for (const own of [0, 1, 2, 3, 8]) {
+			const layout = layoutFleetCanvas(tiers(own), { room });
+			expect([columnsOf(layout, "a"), columnsOf(layout, "b"), boxOf(layout, "b").y], `${own}`).toEqual([columns, columns, boxOf(layout, "a").y]);
+			expect(layout.width * FLEET_READABLE_ZOOM).toBeLessThanOrEqual(room);
+			expectNoOverlap(layout);
+		}
+		const closed = layoutFleetCanvas(tiers(2).filter(({ parentKey }) => parentKey !== "a"), { room });
+		expect([columnsOf(closed, "b"), boxOf(closed, "b").y]).toEqual([columns, boxOf(closed, "a").y]);
+	});
+
 	it("keeps managers under one manager side by side when a worker beside it starts a helper", () => {
-		const tiers = [...above, item("top", "lead", { team: true }), ...team("a", 4, "top"), ...team("b", 4, "top"), item("own-1", "lead")];
+		const tiers = [...above, item("top", "lead", { team: true, leadsManagers: true }), ...team("a", 4, "top"), ...team("b", 4, "top"), item("own-1", "lead")];
 		const helped = [...leading(tiers, "own-1"), item("helper", "own-1")];
 		for (const items of [tiers, helped]) {
 			const layout = layoutFleetCanvas(items, { room: 1284 });
@@ -817,9 +892,12 @@ describe("managers side by side, top down", () => {
 			children(parentKey, prefix, count).map((child) => (random() < 0.4 ? { ...child, pileState: "working" } : child));
 		const manager = (key: string) => {
 			const workers = some(key, `${key}-`, 1 + upTo(7));
-			if (random() < 0.6) return [item(key, "lead" + key[1], { team: true }), ...workers];
-			const helped = { ...workers[0]!, pileState: undefined, team: true };
-			return [item(key, "lead" + key[1], { team: true }), helped, ...workers.slice(1), ...some(helped.key, `${helped.key}-`, 1 + upTo(2))];
+			const subTeams = workers.slice(0, random() < 0.6 ? 0 : 1 + upTo(1)).map((worker) => {
+				Object.assign(worker, { pileState: undefined, team: true });
+				return some(worker.key, `${worker.key}-`, 1 + upTo(2));
+			});
+			const leadsManagers = subTeams.length > 1 && (2 * subTeams.length > workers.length || subTeams.every((helpers) => helpers.length > 1));
+			return [item(key, "lead" + key[1], { team: true, leadsManagers }), ...workers, ...subTeams.flat()];
 		};
 		const project = (index: number) => [
 			item(`p${index}`, "machine"),

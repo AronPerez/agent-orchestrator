@@ -868,7 +868,23 @@ function DetailsPrompt({ prompt }: { prompt: string }) {
 	);
 }
 
-function RunNowButton({ name, running, pending, disabled = false, onRun }: { name: string; running: boolean; pending: boolean; disabled?: boolean; onRun: () => void }) {
+// The longest an ordinary close of a run's session takes.
+const RUN_CLOSE_MS = 30_000;
+
+/** Whether a run that ended at `closingSince` is still not closed after the longest ordinary close. */
+function useRunNotClosed(closingSince?: string | null): boolean {
+	const due = closingSince ? Date.parse(closingSince) + RUN_CLOSE_MS : undefined;
+	const [passed, setPassed] = useState<number>();
+	// The list renders again only when it changes, so the wait needs a timer of its own.
+	useEffect(() => {
+		if (due === undefined) return;
+		const timer = window.setTimeout(() => setPassed(due), Math.max(0, due - Date.now()));
+		return () => window.clearTimeout(timer);
+	}, [due]);
+	return due !== undefined && passed === due;
+}
+
+function RunNowButton({ name, running, pending, disabled = false, offReason, onRun }: { name: string; running: boolean; pending: boolean; disabled?: boolean; offReason?: string; onRun: () => void }) {
 	const { t } = useTranslation();
 	const button = (
 		<Button type="button" size="sm" variant="secondary" aria-label={t("automations.cloud.runNow.aria", { name })} disabled={running || pending || disabled} onClick={onRun}>
@@ -885,7 +901,7 @@ function RunNowButton({ name, running, pending, disabled = false, onRun }: { nam
 			<TooltipTrigger asChild>
 				<span tabIndex={0} className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60">{button}</span>
 			</TooltipTrigger>
-			<TooltipContent side="bottom">{t(running ? "automations.cloud.runNow.running" : "automations.runStatus.starting")}</TooltipContent>
+			<TooltipContent side="bottom">{offReason ?? t(running ? "automations.cloud.runNow.running" : "automations.runStatus.starting")}</TooltipContent>
 		</Tooltip>
 	);
 }
@@ -906,6 +922,8 @@ function AutomationDetails({ item, hostId, hostLabel, unavailable = false, proje
 	const blockingRun = item.enabled && item.latestRun?.status === "pending" && item.activeRun?.id !== item.latestRun.id ? item.activeRun : undefined;
 	const blockingSessionId = blockingRun?.sessionId;
 	const runOpen = Boolean(item.activeRun) || (item.latestRun?.status === "pending" && (item.enabled || Boolean(item.latestRun.manual)));
+	const offersRunNow = item.trigger !== "call" && runSupported;
+	const runNotClosed = useRunNotClosed(item.activeRun?.closingSince) && offersRunNow && !unavailable;
 	const closeRef = useRef<HTMLButtonElement>(null);
 	const [visibleRuns, setVisibleRuns] = useState(RUNS_PAGE_SIZE);
 	return (
@@ -922,7 +940,7 @@ function AutomationDetails({ item, hostId, hostLabel, unavailable = false, proje
 						<CloseButton ref={closeRef} aria-label={t("common.close")} onClick={onClose} />
 					</div>
 					<div className="flex items-center gap-1">
-						{item.trigger === "call" || !runSupported ? null : <RunNowButton name={item.displayName} running={runOpen} pending={runNowPending} disabled={unavailable} onRun={onRunNow} />}
+						{offersRunNow ? <RunNowButton name={item.displayName} running={runOpen} pending={runNowPending} disabled={unavailable} offReason={runNotClosed ? t("automations.runNow.notClosed") : undefined} onRun={onRunNow} /> : null}
 						{onEdit ? (
 							<Button type="button" size="sm" variant="secondary" aria-label={t("automations.edit.aria", { name: item.displayName })} disabled={unavailable} onClick={onEdit}>
 								<Pencil aria-hidden="true" className="size-icon-sm" />
@@ -936,6 +954,7 @@ function AutomationDetails({ item, hostId, hostLabel, unavailable = false, proje
 						<span aria-hidden="true" className="ms-auto text-xs text-muted-foreground">{t(item.enabled ? "automations.details.on" : "automations.details.off")}</span>
 						<Switch checked={item.enabled} disabled={busy || unavailable} aria-label={t(item.enabled ? "automations.disable" : "automations.enable", { name: item.displayName })} onCheckedChange={(checked) => void onToggle(checked)} />
 					</div>
+					{runNotClosed ? <p className="text-xs text-muted-foreground">{t("automations.runNow.notClosed")} {t(hostLabel ? "automations.runNow.notClosedHintOnHost" : "automations.runNow.notClosedHint", { host: hostLabel })}</p> : null}
 					{unavailable && hostLabel ? <p className="text-xs text-muted-foreground">{t("automations.host.offlineHint", { host: hostLabel })}</p> : null}
 				</header>
 				<section className="flex flex-col gap-1">

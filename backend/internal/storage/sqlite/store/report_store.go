@@ -273,6 +273,10 @@ func (s *Store) AcknowledgeReportBatch(ctx context.Context, projectID domain.Pro
 		if turnID == "" || len(rows) == 0 {
 			return nil
 		}
+		if withdrawn, err := s.returnReportsOfWithdrawnTurn(ctx, q, turnID, at); err != nil || withdrawn {
+			acknowledged = 0
+			return err
+		}
 		ids := make([]string, len(rows))
 		for i, row := range rows {
 			ids[i] = row.ID
@@ -503,6 +507,9 @@ func reportFromGen(r gen.Report) domain.ReportRecord {
 		DeliveredTurnID: r.DeliveredTurnID, MovedAt: timeFromNull(r.MovedAt),
 		FilterDecision: domain.ReportFilterDecision(r.FilterDecision.String), FilterReason: r.FilterReason.String,
 		FollowUpID: r.FollowUpID, WakeKey: r.WakeKey.String,
+	}
+	if rec.DeliveryState != domain.ReportAcknowledged {
+		rec.DeliveredTurnID = "" // In a message the agent may still not get.
 	}
 	if r.VerificationState != "" {
 		rec.Verification = &domain.ReportVerification{

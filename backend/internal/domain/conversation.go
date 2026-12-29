@@ -934,6 +934,9 @@ func PRFeedbackClientID(id string) bool {
 // ConversationMessage is one readable block of text.
 type ConversationMessage struct {
 	ExpectedOwnerID string `json:"-"`
+	// ReportClaimToken is an internal write fact: the claim of the worker reports
+	// the message carries.
+	ReportClaimToken string `json:"-"`
 	// InteractionAt is an internal write fact, independent of history CreatedAt.
 	InteractionAt  time.Time `json:"-"`
 	ID             string    `json:"id"`

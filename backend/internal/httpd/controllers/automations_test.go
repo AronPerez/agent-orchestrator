@@ -169,6 +169,34 @@ func TestAutomationGetReturnsBlockingRun(t *testing.T) {
 	}
 }
 
+// A run whose outcome is recorded stays the active run until its session is
+// closed. The app tells a long close from an ordinary one by when it began.
+func TestAutomationGetTellsSinceWhenARunIsClosing(t *testing.T) {
+	ended := time.Date(2026, 12, 24, 9, 30, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		run  domain.AutomationRun
+		want *time.Time
+	}{
+		"outcome recorded": {domain.AutomationRun{Status: domain.AutomationRunRunning, LeaseExpiresAt: &ended}, &ended},
+		"still working":    {domain.AutomationRun{Status: domain.AutomationRunRunning}, nil},
+		"claimed to start": {domain.AutomationRun{Status: domain.AutomationRunSpawning, LeaseExpiresAt: &ended}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service := &fakeAutomationService{items: []domain.Automation{{ID: "automation-1", ActiveRun: &tc.run}}}
+			rec := httptest.NewRecorder()
+			automationTestRouter(service).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/automations/automation-1", nil))
+			var response AutomationEnvelope
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != http.StatusOK || response.Automation.ActiveRun == nil {
+				t.Fatalf("status=%d body=%s err=%v", rec.Code, rec.Body.String(), err)
+			}
+			got := response.Automation.ActiveRun.ClosingSince
+			if (got == nil) != (tc.want == nil) || got != nil && !got.Equal(*tc.want) {
+				t.Fatalf("closingSince = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAutomationsDeleteReturnsNoContent(t *testing.T) {
 	service := &fakeAutomationService{}
 	req := httptest.NewRequest(http.MethodDelete, "/automations/automation-1", nil)

@@ -407,6 +407,8 @@ type Controller struct {
 	queueStops []*queueStop
 	// personStopped is the cutoff of the last Stop a person pressed that took effect.
 	personStopped time.Time
+	// stopFollowers are the messages a person sent since a Stop whose turn has not ended.
+	stopFollowers []stopFollower
 	// handoff closes source-controller intake while ownership is being changed.
 	// Interface drain keeps dispatching accepted rows, except a held queue during
 	// an account move; interface interrupt and an idle branch mutation stop
@@ -2007,6 +2009,12 @@ func (c *Controller) sendLocked(
 		if err := c.refuseIfHeld(ctx, msg); err != nil {
 			return domain.ConversationTurn{}, err
 		}
+		if queueWhenBusy && !msg.Parked {
+			var err error
+			if msg.Parked, err = c.parksBehindPerson(ctx, msg); err != nil {
+				return domain.ConversationTurn{}, err
+			}
+		}
 	}
 
 	// Bind retries to the client request before adding durable continuation context.
@@ -2077,6 +2085,7 @@ func (c *Controller) sendLocked(
 		Continuation:        msg.Continuation,
 		InteractionAt:       msg.InteractionAt,
 		ExpectedOwnerID:     msg.ExpectedOwnerID,
+		ReportClaimToken:    msg.ReportClaimToken,
 	}
 	if waitsForSwitch {
 		record.ProviderSwitchJSON = msg.QueuedProviderSwitch
@@ -3111,6 +3120,7 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 		c.removeQueueStop(stop)
 		allowDispatch = true
 	}
+	c.releaseToStopFollowers(ctx)
 	// Before the endpoint refresh too, which would stop the agent mid-turn.
 	if c.inUnrecordedTurn() {
 		return nil

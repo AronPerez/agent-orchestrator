@@ -69,6 +69,14 @@ describe("BotSessionList", () => {
 		await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: "/sessions/$sessionId", params: { sessionId: "w2" } }));
 	});
 
+	it("says a session failed to start, in red beside the alert, where the service says Idle", () => {
+		show([session({ displayStatus: "Idle", status: "idle", provisionState: "failed" })]);
+		const words = screen.getByText("Failed to start").parentElement!;
+		expect(words).toHaveClass("text-destructive");
+		expect(words.querySelector("[data-session-marker]")).toHaveAttribute("data-session-marker", "attention");
+		expect(screen.queryByText("Idle")).not.toBeInTheDocument();
+	});
+
 	it("opens a session in the page's right sidebar when it can show there, and on its own page when it can't", async () => {
 		const openInPanel = vi.fn((sessionId: string) => sessionId === "w1");
 		const ops = { sessions: { data: [session({}), session({ id: "w2", title: "Bump deps" })], isLoading: false, failed: false } } as unknown as BotOps;

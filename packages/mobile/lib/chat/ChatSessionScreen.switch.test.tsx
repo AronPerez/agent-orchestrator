@@ -117,6 +117,8 @@ vi.mock("../store", () => {
 		linkHealth: fixtures.link.health,
 		projects: [],
 		sessions: fixtures.boardRows,
+		allSessions: [],
+		allOrchestrators: [],
 		refresh: fixtures.refreshBoard,
 		refreshHost: fixtures.refreshHost,
 		setWorkerPinned: vi.fn(),

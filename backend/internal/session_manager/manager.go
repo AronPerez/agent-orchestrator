@@ -8480,11 +8480,8 @@ func (m *Manager) sendSemanticTerminal(ctx context.Context, rec domain.SessionRe
 	if rec.IsTerminated || rec.Activity.State == domain.ActivityExited {
 		return semanticDeliveryNotAttempted(ErrTerminated)
 	}
-	if launchID == "" {
-		return errors.Errorf("%w: session has no active runtime launch", ErrSemanticDeliveryNotAttempted)
-	}
-	if !m.harnessSemanticAcceptance(rec.Harness) {
-		return ErrSemanticDeliveryNotAttempted
+	if err := m.semanticTerminalRefusal(rec); err != nil {
+		return err
 	}
 	// A prior attempt already arrived head-less; resending the same text would
 	// be mangled the same way.

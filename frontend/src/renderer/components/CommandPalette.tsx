@@ -52,6 +52,7 @@ import {
 	commandPaletteFileSearchQueryOptions,
 } from "../lib/command-palette-file-search";
 import { iconForCommand } from "../lib/command-palette-icons";
+import { dropRestOfDoubleClick } from "../lib/first-click";
 import { pullRequestPreviewQueryOptions } from "../hooks/usePullRequestPreview";
 import { queryClient as sharedQueryClient } from "../lib/query-client";
 import { prStateIcon } from "./PRPills";
@@ -346,7 +347,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 	const viewRef = useRef(view);
 	viewRef.current = view;
 	const closeResetTimerRef = useRef<number | null>(null);
-	const focusReturnTimerRef = useRef<number | null>(null);
+	const [focusReturnTimers] = useState(() => new Set<number>());
 	const inputRef = useRef<HTMLInputElement>(null);
 	useEffect(() => useUiStore.subscribe((state, previous) => {
 		if (state.isCommandPaletteOpen && !previous.isCommandPaletteOpen) returnFocusRef.current = document.activeElement;
@@ -1039,7 +1040,10 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		const returnTo = returnFocusRef.current;
 		returnFocusRef.current = null;
 		const reopened = reopenedRef.current;
-		focusReturnTimerRef.current = window.setTimeout(() => {
+		// A second close must not cancel the first one's timer, which alone knows
+		// where focus goes back to.
+		const timer = window.setTimeout(() => {
+			focusReturnTimers.delete(timer);
 			const active = document.activeElement;
 			if (active && active !== document.body) return;
 			if (returnTo instanceof HTMLElement && returnTo.isConnected && returnTo !== document.body) returnTo.focus();
@@ -1047,7 +1051,8 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 			// box, which stood aside for Search, gets the caret.
 			else if (reopened) queryShown<HTMLElement>(COMPOSER_SELECTOR)?.focus();
 		}, 160);
-	}, [resetTransient, setOpen]);
+		focusReturnTimers.add(timer);
+	}, [focusReturnTimers, resetTransient, setOpen]);
 	// The import flow has its own cloud/query/dialog subtree. Mounting it beside a
 	// permanently retained palette made every palette render pay for an unrelated
 	// feature. Mount it only after the user chooses New project, then pulse its
@@ -1095,9 +1100,9 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 	useEffect(
 		() => () => {
 			if (closeResetTimerRef.current !== null) window.clearTimeout(closeResetTimerRef.current);
-			if (focusReturnTimerRef.current !== null) window.clearTimeout(focusReturnTimerRef.current);
+			for (const timer of focusReturnTimers) window.clearTimeout(timer);
 		},
-		[],
+		[focusReturnTimers],
 	);
 
 	const handlePaletteAnimationEnd = useCallback(
@@ -1658,6 +1663,11 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 					},
 					onKeyDownCapture: (event) => {
 						if (isRowNavigationKey(event)) userPickRef.current = true;
+					},
+					// A picked row goes at once, with the palette or for the list it opens.
+					onClickCapture: (event) => {
+						const row = event.target instanceof Element ? event.target.closest("[cmdk-item]") : null;
+						if (row) dropRestOfDoubleClick(event, row);
 					},
 						onPointerMoveCapture: (event) => {
 							if (event.target instanceof Element && event.target.closest("[cmdk-item]:not([aria-disabled='true'])")) {

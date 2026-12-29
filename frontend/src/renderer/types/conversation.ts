@@ -1206,6 +1206,9 @@ export interface McpServer {
 	origin?: string;
 }
 
+/** The branch a chat names until its real one is read. */
+export const PLACEHOLDER_BRANCH_ID = "branch-root";
+
 export interface ConversationSnapshot {
 	switchingTurnId?: string;
 	supportsFileReferences?: boolean;
@@ -1231,6 +1234,8 @@ export interface ConversationSnapshot {
 	/** Queued turns AO batched into another turn's provider input; `turns` leaves them out. */
 	batchedDeliveries?: BatchedDelivery[];
 	branchPoints?: ConversationBranchPoint[];
+	/** Every branch is a version of an edited message, as in Cloud. Locally a switch of agent or a cleared context makes one too. */
+	branchesOnlyByEdit?: boolean;
 	/** How the active historical branch acquired its provider context. */
 	branchMaterialization?: ConversationBranchMaterialization;
 	/** What the next turn will be sent with. Daemon-owned, so it survives a
