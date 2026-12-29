@@ -1270,7 +1270,7 @@ test("a card dragged right after a click moves without opening, and a double-cli
 	await expect(page).toHaveURL(/store-214/);
 });
 
-test("two teams under one manager stand side by side when one is on a computer that answers last @T0", async ({ page }) => {
+for (const [when, startsOffline, quayWorkers] of [["answers last", false, 2], ["was offline and comes back, with one worker", true, 1]] as const) test(`two teams under one manager stand side by side when one is on a computer that ${when} @T0`, async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	const under = (parentSessionId: string) => ({ parentSessionId, status: "working", activity: "active" as const });
@@ -1279,16 +1279,20 @@ test("two teams under one manager stand side by side when one is on a computer t
 		{ id: "apple", title: "Apple team", ...under("yard") },
 		...[1, 2].map((index) => ({ id: `apple-${index}`, title: `Apple worker ${index}`, ...under("apple") })),
 	] });
-	await page.addInitScript(() => {
+	await page.addInitScript((offline) => {
 		localStorage.setItem("ao.remoteHosts", "true");
 		const base = `${location.origin}/box`;
 		const machine = { hostId: "build-box", label: "Build Mac", url: base, base };
-		const { ao } = window as unknown as { ao: { remotes: Record<string, unknown> } };
-		Object.assign(ao.remotes, { list: async () => [machine], connect: async () => machine });
-	});
+		const comingBack = window as unknown as { ao: { remotes: Record<string, unknown> }; isOffline: boolean };
+		comingBack.isOffline = offline;
+		Object.assign(comingBack.ao.remotes, { list: async () => [machine], connect: async () => {
+			if (comingBack.isOffline) throw new Error("Build Mac is offline");
+			return machine;
+		} });
+	}, startsOffline);
 	const now = new Date().toISOString();
 	const remote = (id: string, displayName: string, parentSessionId: string, more = {}) => ({ id, mode: "chat", projectId: "store", displayName, kind: "worker", harness: "codex", status: "working", activity: { state: "active", lastActivityAt: now }, parentSessionId, isTerminated: false, createdAt: now, updatedAt: now, prs: [], ...more });
-	const sessions = [remote("quay", "Quay team", "yard", { parentHostId: "h_local" }), remote("quay-1", "Quay worker 1", "quay"), remote("quay-2", "Quay worker 2", "quay")];
+	const sessions = [remote("quay", "Quay team", "yard", { parentHostId: "h_local" }), ...[1, 2].slice(0, quayWorkers).map((index) => remote(`quay-${index}`, `Quay worker ${index}`, "quay"))];
 	let answer = () => {};
 	const answered = new Promise<void>((resolve) => { answer = resolve; });
 	await page.route("http://127.0.0.1:8080/api/v1/identity", (route) => route.fulfill({ json: { hostId: "h_local" } }));
@@ -1315,8 +1319,10 @@ test("two teams under one manager stand side by side when one is on a computer t
 	// This computer's team is drawn before the other computer has answered.
 	await expect(card("Apple worker 2")).toBeVisible();
 	await expect(card("Quay team")).toHaveCount(0);
+	if (startsOffline) await expect(card("Build Mac")).toHaveAccessibleName(/offline/i);
 	answer();
-	await expect(card("Quay worker 2")).toBeVisible();
+	await page.evaluate(() => { (window as unknown as { isOffline: boolean }).isOffline = false; });
+	await expect(card(`Quay worker ${quayWorkers}`)).toBeVisible({ timeout: 15_000 });
 	await expectSideBySide();
 
 	const before = await spots();
@@ -1326,7 +1332,7 @@ test("two teams under one manager stand side by side when one is on a computer t
 	await search.fill("Apple");
 	await expect(card("Quay team")).toHaveCount(0);
 	await search.fill("");
-	await expect(card("Quay worker 2")).toBeVisible();
+	await expect(card(`Quay worker ${quayWorkers}`)).toBeVisible();
 	expect(await spots()).toEqual(before);
 });
 
