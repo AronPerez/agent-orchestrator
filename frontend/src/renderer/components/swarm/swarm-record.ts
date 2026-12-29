@@ -12,6 +12,8 @@ import { REQUESTED_WORKERS_HEADING } from "./swarm-request";
 export type Swarm = components["schemas"]["Swarm"];
 export type SwarmWorker = components["schemas"]["SwarmWorker"];
 type ConversationPage = components["schemas"]["ConversationSnapshotResponse"];
+/** What tells where a turn came from. */
+export type TurnHistory = Pick<ConversationPage, "turns" | "messages" | "batchedDeliveries">;
 type ConversationActivityRow = components["schemas"]["ConversationActivityResponse"];
 
 export type SwarmPanelState = "inProgress" | "needsYou" | "paused" | "finished" | "failed" | "stopped";
@@ -153,7 +155,7 @@ export function swarmCardState(swarm: Swarm, state: SwarmPanelState): SwarmCardS
  * The turn and those whose messages went out in it: what waits in the queue is
  * sent as one. What was sent into a running turn is not among them.
  */
-const sentAs = (page: ConversationPage, turnId: string) => [
+const sentAs = (page: TurnHistory, turnId: string) => [
 	turnId,
 	...(page.batchedDeliveries ?? []).filter((sent) => sent.deliveredWithTurnId === turnId && !sent.steerActivityId).map((sent) => sent.turnId),
 ];
@@ -163,24 +165,53 @@ const isPersonal = (message: ConversationPage["messages"][number]) =>
 	message.authoredByUser || (message.origin === "human" && !message.senderSessionId);
 
 /**
- * Whether `turnId` is the goal's own turn, one that took a report, or a retry of
- * either. A report can go along with a person's message: that turn is theirs, and
- * so is a retry of it, which says so itself when the first try is on an older page.
+ * `turnId`, the turn it is a retry of, and so on back. One is `personal` when it
+ * or a later one was sent with a message of the person's, which a retry says
+ * itself when the first try is on an older page, and `read` when its own message
+ * is among the messages.
  */
-function fromGoal(page: ConversationPage, turnId: string | undefined, goalTurnId: string, reportTurnIds: readonly string[]): boolean {
-	const seen = new Set<string>();
+function attempts(page: TurnHistory, turnId: string | undefined) {
+	const found: { id: string; sent: string[]; personal: boolean; read: boolean }[] = [];
 	let personal = false;
-	for (let id = turnId; id && !seen.has(id); ) {
-		if (id === goalTurnId) return true;
+	for (let id = turnId; id && !found.some((attempt) => attempt.id === id); ) {
 		const turn = page.turns.find((candidate) => candidate.id === id);
 		const sent = sentAs(page, id);
 		personal ||= Boolean(turn?.hasHumanPrompt) || page.messages.some((message) => isPersonal(message) && sent.includes(message.turnId ?? ""));
-		if (!personal && sent.some((one) => reportTurnIds.includes(one))) return true;
-		seen.add(id);
+		const read = Boolean(turn) && page.messages.some((message) => message.role === "user" && message.turnId === id);
+		found.push({ id, sent, personal, read });
 		id = turn?.retryOfTurnId;
 	}
-	return false;
+	return found;
 }
+
+/**
+ * Whether `turnId` is the goal's own turn, one that took a report, or a retry of
+ * either. A report can go along with a person's message: that turn is theirs, and
+ * so is a retry of it.
+ */
+const fromGoal = (page: TurnHistory, turnId: string | undefined, goalTurnId: string, reportTurnIds: readonly string[]) =>
+	attempts(page, turnId).some(({ id, sent, personal }) => id === goalTurnId || (!personal && sent.some((one) => reportTurnIds.includes(one))));
+
+/** The first of `turnId`'s attempts whose own message is not in `page`, unless the turn is a person's anyway. */
+export const unreadAttempt = (page: TurnHistory, turnId: string | undefined): string | undefined =>
+	attempts(page, turnId).find(({ personal, read }) => !personal && !read)?.id;
+
+/** What `page` says about `turnId` and the turns it is a retry of, without the rest. */
+export function historyOf(page: TurnHistory, turnId: string): TurnHistory {
+	const ids = new Set(attempts(page, turnId).flatMap(({ sent }) => sent));
+	return {
+		turns: page.turns.filter((turn) => ids.has(turn.id)),
+		messages: page.messages.filter((message) => ids.has(message.turnId ?? "")),
+		batchedDeliveries: page.batchedDeliveries?.filter((sent) => ids.has(sent.turnId)),
+	};
+}
+
+export const joinHistory = <T extends TurnHistory>(page: T, older: TurnHistory): T => ({
+	...page,
+	turns: [...page.turns, ...older.turns],
+	messages: [...page.messages, ...older.messages],
+	batchedDeliveries: [...(page.batchedDeliveries ?? []), ...(older.batchedDeliveries ?? [])],
+});
 
 /**
  * The turn a question was asked in. AO's own ask tool files its question under
@@ -201,6 +232,25 @@ function askedInTurn(page: ConversationPage, activity: ConversationActivityRow):
 	return last && (last.at < askedAt || nothingEarlier) ? last.id : undefined;
 }
 
+/** A question, or a permission prompt, that waits. A decision card's call is counted on its own. */
+const waits = (activity: ConversationActivityRow) =>
+	(activity.activityKind === "user_input" || activity.activityKind === "approval") &&
+	activity.status === "pending" &&
+	Boolean(activity.requestId) &&
+	!activity.requestId!.startsWith(DECISION_CARD_PREFIX);
+
+/**
+ * The turns to look up on older pages of the goal's chat: one where something
+ * waits may have taken a report, but the message that would tell is not on `page`.
+ */
+export function unreadTurns(swarm: Swarm, page: ConversationPage, reportTurnIds: readonly string[]): string[] {
+	if (!page.hasMoreBefore || reportTurnIds.length === 0) return [];
+	return page.activities.filter(waits).flatMap((activity) => {
+		const turnId = askedInTurn(page, activity);
+		return fromGoal(page, turnId, swarm.turnId, reportTurnIds) ? [] : (unreadAttempt(page, turnId) ?? []);
+	});
+}
+
 /**
  * What waits for the person in this swarm's chats: any question of a worker it
  * started, and the goal session's questions and permission prompts only from the
@@ -216,11 +266,8 @@ export function pendingSwarmQuestions(swarm: Swarm, pages: Map<string, Conversat
 		return page.activities
 			.filter(
 				(activity) =>
-					(activity.activityKind === "user_input" || (activity.activityKind === "approval" && sessionId === swarm.recipientSessionId)) &&
-					activity.status === "pending" &&
-					Boolean(activity.requestId) &&
-					!activity.requestId!.startsWith(DECISION_CARD_PREFIX) &&
-					(sessionId !== swarm.recipientSessionId || fromGoal(page, askedInTurn(page, activity), swarm.turnId, reportTurnIds)),
+					waits(activity) &&
+					(sessionId !== swarm.recipientSessionId ? activity.activityKind === "user_input" : fromGoal(page, askedInTurn(page, activity), swarm.turnId, reportTurnIds)),
 			)
 			.map((activity) => ({ sessionId, activity }));
 	});
