@@ -182,7 +182,7 @@ import {
 	type ChatSessionDraft,
 	type DraftClearResult,
 } from "../../lib/chat-drafts";
-import { heldFileSaved, noteStagedIn, pruneHeldFiles, readHeldFiles, saveHeldFiles } from "../../lib/held-files";
+import { canUseStagedIn, heldFileSaved, noteStagedIn, pruneHeldFiles, readHeldFiles, saveHeldFiles } from "../../lib/held-files";
 import { attachmentPreviewKind, attachmentURL, IMAGE_ATTACHMENT_PATH, isInlineImagePath, proseBesideImages, removeInlineImagePath, withAttachmentReferences } from "./messageAttachments";
 import { CanvasCommentTile, ComposerArtifactTile, ComposerAttachmentTile, ComposerPendingTile, ComposerFileReader, type ComposerFileSource, ComposerTileRemove } from "./ComposerAttachmentTile";
 import { MediaGalleryProvider } from "../MediaViewer";
@@ -1441,8 +1441,9 @@ export const ChatComposer = memo(function ChatComposer({
 				await saveHeldFiles(heldScope, attachments);
 				if (signal.aborted) void pruneHeldFiles(heldScope);
 			}
+			const usable = !heldScope || canUseStagedIn(heldScope, assetSessionId ?? "");
 			return attachments.map((attachment, index) => {
-				const stagedPath = paths[index];
+				const stagedPath = usable ? paths[index] : undefined;
 				// Staging renames the file, and the sent message keeps only that path.
 				if (stagedPath) rememberAttachmentName(stagedPath, attachment.name);
 				return { ...attachment, stagedPath };

@@ -20,7 +20,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	holdProject?: boolean;
 	/** The project takes a swarm; what its orchestrator is given is in `staged`. */
 	swarm?: boolean;
-	/** Each load of the page gets a workspace of its own, which takes the files attached to the box. */
+	/** Each load of the page, and each project opened in it, gets a workspace of its own, which takes the files attached to the box. */
 	workspace?: boolean;
 } = {}) {
 	const blocked: string[] = [];
@@ -56,7 +56,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	const projectRead = new Promise<void>((resolve) => { releaseProject = resolve; });
 	await page.route("http://127.0.0.1:8080/api/v1/**", async (route) => {
 		const pathname = new URL(route.request().url()).pathname;
-		if (workspace && pathname === `/api/v1/projects/${projectId}/tasks/prepare`) {
+		if (workspace && /^\/api\/v1\/projects\/[^/]+\/tasks\/prepare$/.test(pathname)) {
 			const token = `goal-workspace-${Object.keys(workspaces).length + 1}`;
 			workspaces[token] = [];
 			return route.fulfill({ json: { taskPreparation: token } });
@@ -114,10 +114,11 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 		if ((terminalRecovery || ordinaryReadiness) && /^\/api\/v1\/agents\/codex\/models(?:\/refresh)?$/.test(pathname)) {
 			return route.fulfill({ json: { agent: "codex", selectionMode: "catalog", models: [{ id: "default", label: "Default", isDefault: true }], allowCustom: false } });
 		}
-		if (pathname === `/api/v1/projects/${projectId}`) {
+		const [, readId] = /^\/api\/v1\/projects\/([^/]+)$/.exec(pathname) ?? [];
+		if (readId === projectId || (workspace && readId)) {
 			projectLoaded = true;
 			if (holdProject) await projectRead;
-			return route.fulfill({ json: { status: "ok", project: { id: projectId, agent: "codex", config: { worker: { agent: "codex" } } } } });
+			return route.fulfill({ json: { status: "ok", project: { id: readId, agent: "codex", config: { worker: { agent: "codex" } } } } });
 		}
 		if (pathname === "/api/v1/orchestrators/delegate") {
 			requests.push(route.request().postDataJSON() as Record<string, unknown>);

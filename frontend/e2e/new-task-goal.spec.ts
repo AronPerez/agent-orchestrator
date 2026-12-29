@@ -495,6 +495,59 @@ test("files put in the workspace go with the task after a return once the worksp
 	expect(fixture.pageErrors).toEqual([]);
 });
 
+for (const way of ["in the box", "after leaving New task"]) {
+	test(`files put in one project's workspace go with a task for another project picked ${way} @T0`, async ({ page, baseURL }) => {
+		const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
+		fixture.releasePermissions();
+		await fixture.task.fill("Match this ");
+		await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+		await page.waitForTimeout(500);
+		await attach(page, PICTURE, TEXT);
+		await expect.poll(() => workspaceFiles(fixture)).toEqual([2]);
+		await expect(removeButton(page, TEXT)).toBeVisible();
+		if (way === "after leaving New task") await leaveNewTask(page);
+		await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+		await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(2);
+		await page.waitForTimeout(500);
+		await expect(removeButton(page, TEXT)).toBeVisible();
+		await expect(fixture.sendButton).toBeEnabled();
+		await fixture.sendButton.click();
+		await expect.poll(() => fixture.requests.length).toBe(1);
+		expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this", taskPreparation: "goal-workspace-2", attachments: [inline(PICTURE), inline(TEXT)] });
+		expect(fixture.rawRequests[0]).not.toContain("goal-workspace-1");
+		expect(fixture.pageErrors).toEqual([]);
+	});
+}
+
+test("a file still being put in the workspace, and what was just typed, go along to another project @T0", async ({ page, baseURL }) => {
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
+	fixture.releasePermissions();
+	await fixture.task.fill("Match this ");
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+	await page.waitForTimeout(500);
+	await attach(page, PICTURE);
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([1]);
+	let finishUpload = () => {};
+	const upload = new Promise<void>((resolve) => { finishUpload = resolve; });
+	await page.route("**/api/v1/sessions/goal-workspace-1/attachments", async (route) => { await upload; await route.fallback(); });
+	const uploading = page.waitForRequest("**/api/v1/sessions/goal-workspace-1/attachments");
+	await attach(page, TEXT);
+	await uploading;
+	// The box saves typing after a moment; the project changes before that.
+	await fixture.task.pressSequentially("today");
+	await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(2);
+	finishUpload();
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([2, 0]);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await expect(fixture.sendButton).toBeEnabled();
+	await fixture.sendButton.click();
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this today", attachments: [inline(PICTURE), inline(TEXT)] });
+	expect(fixture.rawRequests[0]).not.toContain("goal-workspace-1");
+	expect(fixture.pageErrors).toEqual([]);
+});
+
 test("a swarm goal's file put in the workspace goes to the orchestrator after a reload @T0", async ({ page, baseURL }) => {
 	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, swarm: true });
 	fixture.releasePermissions();
