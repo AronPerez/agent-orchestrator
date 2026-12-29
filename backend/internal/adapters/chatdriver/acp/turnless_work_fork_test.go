@@ -55,6 +55,8 @@ type turnlessChat struct {
 	stopHost func(context.Context, domain.SessionID) error
 	// log takes the service's log, when a test reads it.
 	log io.Writer
+	// newSession makes the next start create the agent's session, not resume it.
+	newSession bool
 }
 
 // testTurnlessChat runs a test on a fake clock.
@@ -137,9 +139,13 @@ func (c *turnlessChat) start() {
 			}, err
 		}),
 	})
+	providerSession := "provider-session"
+	if c.newSession {
+		c.newSession, providerSession = false, ""
+	}
 	if _, err := c.svc.Start(c.t.Context(), chatsvc.StartConfig{
 		SessionID: c.session, Harness: c.config.Harness, WorkspacePath: c.folder, DataDir: c.folder,
-		ProviderConversationID: "provider-session",
+		ProviderConversationID: providerSession,
 	}); err != nil {
 		c.t.Fatalf("Start: %v", err)
 	}

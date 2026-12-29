@@ -182,6 +182,9 @@ type ACPState struct {
 	ActivePrompt         bool            `json:"activePrompt,omitempty"`
 	ActiveCompaction     bool            `json:"activeCompaction,omitempty"`
 	PendingResultEventID string          `json:"pendingResultEventId,omitempty"`
+	// AwaitsFirstPrompt says SessionID was created on this host and no prompt for it
+	// has come. A host from before this field never says so.
+	AwaitsFirstPrompt bool `json:"awaitsFirstPrompt,omitempty"`
 	// AvailableCommands is the latest available_commands_update catalog for
 	// SessionID. Adapters announce it once, as a notification after session
 	// setup, so a controller that reattaches later would otherwise never see it.
@@ -1165,6 +1168,14 @@ func (h *host) handle(conn net.Conn) {
 		providerFrame := frame
 		var clientFrame []byte
 		h.mu.Lock()
+		if h.clientGeneration != generation {
+			// A failed write to this controller let the next one attach while this
+			// line waited for the lock. What the next one was told does not include
+			// it, so the provider may not get it any more.
+			h.mu.Unlock()
+			h.detach(conn)
+			return
+		}
 		if h.acp != nil {
 			relayed, relayErr := h.acp.clientFrame(h.ctx, frame, generation)
 			providerFrame = relayed.provider

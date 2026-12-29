@@ -756,8 +756,8 @@ func (c *conversation) ActivateLiveReconnect(ctx context.Context, providerTurnID
 		return errors.Errorf("%w: ACP host has an active prompt but no durable running turn",
 			ports.ErrChatRecoveryInconclusive)
 	case durableBusy && !c.liveState.ActivePrompt && c.liveState.PendingResultEventID == "":
-		// The host reads all that the last service sent before it takes this one,
-		// and keeps a result until it is acknowledged. So it does not have this
+		// The host takes nothing more from the last service once it has taken this
+		// one, and keeps a result until it is acknowledged. So it does not have this
 		// turn, and nothing will ever end it.
 		c.log.Warn("chat: the agent's host does not have the running turn; ending it", "turn", providerTurnID)
 		c.emit(ports.ChatEvent{
