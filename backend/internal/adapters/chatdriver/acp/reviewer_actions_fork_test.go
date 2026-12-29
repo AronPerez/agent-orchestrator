@@ -128,12 +128,18 @@ func (c *reviewedChat) expectRun(when string, want domain.ReviewRunStatus) {
 }
 
 func TestBootRecoveryOfSettledReviewer(t *testing.T) {
-	for _, stopped := range []bool{true, false} {
-		name := "live"
-		if stopped {
-			name = "stopped"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		stopped      bool
+		turnEnded    bool
+		inconclusive bool
+	}{
+		{name: "stopped", stopped: true, turnEnded: true},
+		{name: "stopped with open turn", stopped: true},
+		{name: "live", turnEnded: true},
+		{name: "inconclusive probe", inconclusive: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			chat := newRequestedReview(t)
 			ctx := t.Context()
 			run := chat.runs()[0]
@@ -143,36 +149,51 @@ func TestBootRecoveryOfSettledReviewer(t *testing.T) {
 			if err != nil || !moved {
 				t.Fatalf("settle review run: moved=%t err=%v", moved, err)
 			}
-			chat.reviewer.writeUpdate(finishedCommand("review-call"))
-			chat.reviewer.endTurn()
-			chat.waitForReview("settle reviewer turn", domain.TurnStateCompleted, "The change", domain.ActivityStatusCompleted)
+			if tc.turnEnded {
+				chat.reviewer.writeUpdate(finishedCommand("review-call"))
+				chat.reviewer.endTurn()
+				chat.waitForReview("settle reviewer turn", domain.TurnStateCompleted, "The change", domain.ActivityStatusCompleted)
+			}
 			hostID := string(chat.reviewer.session)
 			pid, ok := persistenthost.HostPID(chat.folder, hostID)
 			if !ok {
 				t.Fatal("reviewer has no host")
 			}
 			chat.stop()
-			if stopped {
+			if tc.stopped {
 				if err := persistenthost.Shutdown(ctx, chat.folder, hostID); err != nil {
 					t.Fatal(err)
 				}
 				chat.reviewer.agent = t.TempDir()
 			}
+			if tc.inconclusive {
+				if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGCONT) })
+			}
 			chat.start()
 			engine := chat.engine()
-			if err := engine.RecoverChatReviewers(ctx); err != nil {
-				t.Fatalf("recover reviewer: %v", err)
+			if err := engine.RecoverChatReviewers(ctx); (err != nil) != tc.inconclusive {
+				t.Fatalf("recover reviewer: err=%v, want inconclusive=%t", err, tc.inconclusive)
 			}
 			chat.expectRun("after recovery", domain.ReviewRunCompleted)
 			recoveredPID, recovered := persistenthost.HostPID(chat.folder, hostID)
-			if stopped && recovered {
+			if tc.stopped && recovered {
 				t.Fatal("boot launched a host for a stopped reviewer whose review had settled")
 			}
-			if !stopped && (!recovered || recoveredPID != pid || !chat.svc.HasLiveControllerForOwner(chat.owner())) {
-				t.Fatal("boot failed to adopt the existing reviewer host")
+			if !tc.stopped && (!recovered || recoveredPID != pid || chat.svc.HasLiveControllerForOwner(chat.owner()) == tc.inconclusive) {
+				t.Fatal("unexpected recovery of the existing reviewer host")
 			}
-			chat.expectReview("after recovery", domain.TurnStateCompleted, "The change", domain.ActivityStatusCompleted)
-			if stopped {
+			switch {
+			case tc.turnEnded:
+				chat.expectReview("after recovery", domain.TurnStateCompleted, "The change", domain.ActivityStatusCompleted)
+			case tc.stopped:
+				chat.expectReview("after recovery", domain.TurnStateFailed, "The change", domain.ActivityStatusFailed)
+			default:
+				chat.expectReview("after recovery", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
+			}
+			if tc.stopped {
 				result, err := engine.TriggerWithOptions(ctx, chat.session, review.TriggerOptions{Harness: run.Harness, Rerun: true})
 				if err != nil || !result.Created || !chat.svc.HasLiveControllerForOwner(chat.owner()) {
 					t.Fatalf("explicit rerun did not restart the reviewer: created=%t err=%v", result.Created, err)
