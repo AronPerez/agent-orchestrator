@@ -76,7 +76,7 @@ type Store interface {
 	SwarmLastAnswer(ctx context.Context, turnIDs []string) (string, error)
 	SwarmSendsFrom(ctx context.Context, project domain.ProjectID, sender domain.SessionID, since time.Time) ([]domain.SwarmSend, error)
 	SwarmSendsTo(ctx context.Context, session domain.SessionID) ([]domain.SwarmSend, error)
-	SwarmSubagentCount(ctx context.Context, session domain.SessionID) (int64, error)
+	SwarmSubagentCount(ctx context.Context, session domain.SessionID, before time.Time) (int64, error)
 	SwarmFingerprint(ctx context.Context, project domain.ProjectID, sessions []domain.SessionID, since time.Time) (string, error)
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
 	ConversationForSession(ctx context.Context, session domain.SessionID) (domain.ConversationRecord, error)
@@ -1059,21 +1059,23 @@ func processed(usage *domain.SwarmUsage) (total int64) {
 	return total
 }
 
-// usedBy is what a session used, up to when it first went on after ended when that
-// is given. The last reply's usage can carry a time after the finish.
-func (s *Service) usedBy(ctx context.Context, id domain.SessionID, ended *time.Time) (rows []domain.UsageModelAggregate, unplaced bool, err error) {
-	if ended != nil {
-		conversation, err := s.store.ConversationForSession(ctx, id)
-		if err != nil {
-			return nil, false, err
-		}
-		next, err := s.store.SwarmNextWork(ctx, id, conversation.ID, *ended)
-		if err != nil {
-			return nil, false, err
-		}
-		if !next.IsZero() {
-			return s.store.SwarmUsageBefore(ctx, id, next)
-		}
+// wentOn is when a session first went on after ended, or zero when it did not or
+// ended is not given. The last reply's usage can carry a time after the finish.
+func (s *Service) wentOn(ctx context.Context, id domain.SessionID, ended *time.Time) (time.Time, error) {
+	if ended == nil {
+		return time.Time{}, nil
+	}
+	conversation, err := s.store.ConversationForSession(ctx, id)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return s.store.SwarmNextWork(ctx, id, conversation.ID, *ended)
+}
+
+// usedBy is what a session used, only before that time when it is given.
+func (s *Service) usedBy(ctx context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, unplaced bool, err error) {
+	if !before.IsZero() {
+		return s.store.SwarmUsageBefore(ctx, id, before)
 	}
 	rows, err = s.store.ListUsageModelAggregates(ctx, id)
 	return rows, false, err
@@ -1081,7 +1083,11 @@ func (s *Service) usedBy(ctx context.Context, id domain.SessionID, ended *time.T
 
 // usage counts what a session used, all of it or up to its first work after ended.
 func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goalRead, members map[domain.SessionID]bool, ended *time.Time) (*domain.SwarmUsage, error) {
-	rows, unplaced, err := s.usedBy(ctx, rec.ID, ended)
+	next, err := s.wentOn(ctx, rec.ID, ended)
+	if err != nil {
+		return nil, err
+	}
+	rows, unplaced, err := s.usedBy(ctx, rec.ID, next)
 	if err != nil || len(rows) == 0 && !unplaced {
 		return nil, err
 	}
@@ -1118,7 +1124,7 @@ func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goal
 	case outside:
 		reasons = append(reasons, domain.SwarmInexactOtherWork)
 	}
-	subagents, err := s.store.SwarmSubagentCount(ctx, rec.ID)
+	subagents, err := s.store.SwarmSubagentCount(ctx, rec.ID, next)
 	if err != nil {
 		return nil, err
 	}

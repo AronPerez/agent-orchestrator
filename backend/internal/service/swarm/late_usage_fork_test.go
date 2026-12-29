@@ -36,6 +36,11 @@ func (w *world) used(id domain.SessionID, at time.Time, usage domain.UsageModelA
 	w.store.timed[id] = append(w.store.timed[id], timedUsage{at, usage})
 }
 
+// serve has the service read from store.
+func (w *world) serve(store swarm.Store) {
+	w.svc = swarm.New(swarm.Deps{Store: store, Reader: w.reader, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler)})
+}
+
 // opened is the worker as someone opening the record sees it.
 func (w *world) opened(id domain.SessionID) domain.SwarmWorker {
 	w.t.Helper()
@@ -342,7 +347,7 @@ func TestNoShownCountDropsWhenAnotherRises(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, _, builder, finished := endedSwarm(t)
-			w.svc = swarm.New(swarm.Deps{Store: databaseUsage{w.store}, Reader: w.reader, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler)})
+			w.serve(databaseUsage{w.store})
 			binding, err := w.store.UpsertUsageBinding(w.ctx, domain.UsageBindingRecord{SessionID: builder, Harness: test.harness, NativeRootID: "root", State: domain.UsageBindingActive, UpdatedAt: finished})
 			w.must(err)
 			source, err := w.store.InsertUsageSource(w.ctx, domain.UsageSourceRecord{BindingID: binding.ID, Kind: test.kind, NativeSessionID: "native", ArtifactPath: "/tmp/usage", FileIdentity: "one", State: domain.UsageSourcePending, UpdatedAt: finished})
@@ -398,6 +403,37 @@ func TestACountFromTwoReadingsIsPartial(t *testing.T) {
 		if *got.InputTokens != 5000 {
 			t.Fatalf("usage = %+v, want 5000 input tokens", got)
 		}
+	}
+}
+
+// databaseSubagents counts the subagents the database has, not the test's own number.
+type databaseSubagents struct{ facts }
+
+func (d databaseSubagents) SwarmSubagentCount(ctx context.Context, id domain.SessionID, before time.Time) (int64, error) {
+	return d.Store.SwarmSubagentCount(ctx, id, before)
+}
+
+func TestSubagentsOfLaterWorkDoNotMakeTheCountPartial(t *testing.T) {
+	partial := []domain.SwarmInexactReason{domain.SwarmInexactSubagents}
+	for name, test := range map[string]struct {
+		started func(finished, next time.Time) time.Time
+		reasons []domain.SwarmInexactReason
+	}{
+		"started before the finish":     {func(finished, _ time.Time) time.Time { return finished.Add(-time.Second) }, partial},
+		"started before the later work": {func(_, next time.Time) time.Time { return next.Add(-time.Second) }, partial},
+		"started by the later work":     {func(_, next time.Time) time.Time { return next.Add(time.Second) }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, _, builder, finished := endedSwarm(t)
+			w.serve(databaseSubagents{w.store})
+			w.clock = test.started(finished, w.again(builder)).Add(-time.Second)
+			helper := w.spawn("shop", domain.KindSubagent, "helper", builder)
+			w.used(builder, finished.Add(-time.Second), spent("model-a", 5, 2e9))
+			wantUsage(t, "with the subagent", w.opened(builder).Usage, 5, 2, "model-a", test.reasons...)
+			w.drop(helper)
+			w.used(builder, finished.Add(-time.Second), spent("model-a", 7, 1e9))
+			wantUsage(t, "once it was deleted", w.opened(builder).Usage, 12, 3, "model-a", test.reasons...)
+		})
 	}
 }
 

@@ -82,17 +82,6 @@ func (q *Queries) CountSwarmRetries(ctx context.Context, sessionIds string) (int
 	return count, err
 }
 
-const countSwarmSubagents = `-- name: CountSwarmSubagents :one
-SELECT COUNT(*) FROM sessions WHERE parent_session_id = ?1 AND kind = 'subagent'
-`
-
-func (q *Queries) CountSwarmSubagents(ctx context.Context, sessionID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countSwarmSubagents, sessionID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countSwarmUnplacedUsage = `-- name: CountSwarmUnplacedUsage :one
 SELECT COUNT(*) FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
 WHERE ub.session_id = ?1 AND (mue.created_at IS NULL
@@ -857,6 +846,33 @@ func (q *Queries) SelectSwarmStopTargets(ctx context.Context, sessionID domain.S
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const selectSwarmSubagentStarts = `-- name: SelectSwarmSubagentStarts :many
+SELECT created_at FROM sessions WHERE parent_session_id = ?1 AND kind = 'subagent'
+`
+
+func (q *Queries) SelectSwarmSubagentStarts(ctx context.Context, sessionID string) ([]time.Time, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmSubagentStarts, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []time.Time{}
+	for rows.Next() {
+		var created_at time.Time
+		if err := rows.Scan(&created_at); err != nil {
+			return nil, err
+		}
+		items = append(items, created_at)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

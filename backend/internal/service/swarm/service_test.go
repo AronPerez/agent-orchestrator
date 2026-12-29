@@ -94,7 +94,7 @@ func (f facts) GetSession(ctx context.Context, id domain.SessionID) (domain.Sess
 	return rec, found, err
 }
 
-func (f facts) SwarmSubagentCount(_ context.Context, id domain.SessionID) (int64, error) {
+func (f facts) SwarmSubagentCount(_ context.Context, id domain.SessionID, _ time.Time) (int64, error) {
 	return f.subagents[id], nil
 }
 

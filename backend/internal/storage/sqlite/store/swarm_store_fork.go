@@ -507,11 +507,17 @@ func (s *Store) SwarmChildren(ctx context.Context, project domain.ProjectID, par
 	return ids, nil
 }
 
-// SwarmSubagentCount counts the subagent sessions a session started.
-func (s *Store) SwarmSubagentCount(ctx context.Context, session domain.SessionID) (int64, error) {
-	count, err := s.qr.CountSwarmSubagents(ctx, string(session))
+// SwarmSubagentCount counts the subagent sessions a session started, only those from
+// before that time when it is given.
+func (s *Store) SwarmSubagentCount(ctx context.Context, session domain.SessionID, before time.Time) (count int64, err error) {
+	starts, err := s.qr.SelectSwarmSubagentStarts(ctx, string(session))
 	if err != nil {
-		return 0, errors.Errorf("count subagents of %s: %w", session, err)
+		return 0, errors.Errorf("read when the subagents of %s started: %w", session, err)
+	}
+	for _, start := range starts {
+		if before.IsZero() || start.Before(before) {
+			count++
+		}
 	}
 	return count, nil
 }
