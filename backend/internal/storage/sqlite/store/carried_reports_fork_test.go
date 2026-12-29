@@ -16,6 +16,7 @@ func TestAReportCountsAsDeliveredByItsMessage(t *testing.T) {
 	type chat struct {
 		*testing.T
 		s            *sqlite.Store
+		session      domain.SessionID
 		conversation string
 	}
 	must := func(c chat, err error) {
@@ -24,7 +25,24 @@ func TestAReportCountsAsDeliveredByItsMessage(t *testing.T) {
 			c.Fatal(err)
 		}
 	}
-	started := func(c chat) { must(c, c.s.BindTurnToProvider(ctx, "turn-a", "provider-a", testNow)) }
+	claimed := func(dispatch bool) func(chat) {
+		return func(c chat) {
+			_, err := c.s.ClaimQueuedBatch(ctx, c.conversation, dispatch, 0, testNow)
+			must(c, err)
+		}
+	}
+	beingSent, reserved := claimed(true), claimed(false)
+	tried := func(c chat) { must(c, c.s.MarkTurnProviderDeliveryAttempted(ctx, "turn-a")) }
+	bound := func(c chat) { must(c, c.s.BindTurnToProvider(ctx, "turn-a", "provider-a", testNow)) }
+	started := func(c chat) { tried(c); bound(c) }
+	batchAccepted := func(c chat) {
+		must(c, c.s.MarkQueuedBatchStarted(ctx, c.conversation, []string{"turn-a"}, testNow))
+	}
+	quit := func(c chat) {
+		if owned, err := c.s.CleanupOwnedControllerWorkForQuit(ctx, c.session, c.conversation, "generation-root", testNow); err != nil || !owned {
+			c.Fatalf("quit = %v, %v", owned, err)
+		}
+	}
 	settled := func(state domain.TurnState, message string) func(chat) {
 		return func(c chat) { must(c, c.s.SettleTurnByID(ctx, "turn-a", state, message, testNow)) }
 	}
@@ -37,6 +55,16 @@ func TestAReportCountsAsDeliveredByItsMessage(t *testing.T) {
 		"completed":                {message: []func(chat){started, settled(domain.TurnStateCompleted, "")}, counts: true},
 		"unknown outcome":          {message: []func(chat){started, settled(domain.TurnStateRecovered, "")}, counts: true},
 		"interrupted":              {message: []func(chat){started, settled(domain.TurnStateInterrupted, "")}, counts: true},
+		"marked to be sent":        {message: []func(chat){beingSent}},
+		"tried":                    {message: []func(chat){beingSent, tried}, counts: true},
+		"prepared, not sent":       {message: []func(chat){beingSent, bound}},
+		"in a batch, not sent":     {message: []func(chat){reserved}},
+		"in a batch the agent has": {message: []func(chat){reserved, batchAccepted}, counts: true},
+		"marked, then quit":        {message: []func(chat){beingSent, quit}},
+		"prepared, then quit":      {message: []func(chat){beingSent, bound, quit}},
+		"sent, then quit":          {message: []func(chat){beingSent, tried, bound, quit}, counts: true},
+		"in a batch, then quit":    {message: []func(chat){reserved, quit}},
+		"batch taken, then quit":   {message: []func(chat){reserved, batchAccepted, quit}, counts: true},
 		"interrupted in the queue": {message: []func(chat){settled(domain.TurnStateInterrupted, "")}},
 		"failed":                   {message: []func(chat){started, settled(domain.TurnStateFailed, "model error")}},
 		"never delivered":          {message: []func(chat){settled(domain.TurnStateFailed, domain.TurnErrorNeverDelivered)}},
@@ -50,7 +78,7 @@ func TestAReportCountsAsDeliveredByItsMessage(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, session, conversation := seededChatConversation(t)
-			c := chat{t, s, conversation.ID}
+			c := chat{t, s, session.ID, conversation.ID}
 			lane := domain.ReportLane{ProjectID: "branches"}
 			for _, id := range []string{"carried", "later"} {
 				if _, err := s.CreateReport(ctx, domain.ReportRecord{

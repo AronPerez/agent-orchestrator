@@ -264,6 +264,36 @@ func TestAMessageCancelledAfterItsReportCountedGivesItBack(t *testing.T) {
 	}
 }
 
+// restarted starts the service again. An agent that is gone has its messages closed.
+func (q *queuedReports) restarted(kept bool) *fakeConversation {
+	q.t.Helper()
+	h, agent := q.restartKeepingAgent(q.t)
+	h.conv, q.harness = agent, h
+	if !kept {
+		if err := q.st.SettleOrphanedTurns(context.Background(), testSession, "", time.Now().UTC()); err != nil {
+			q.t.Fatal(err)
+		}
+	}
+	return agent
+}
+
+// afterRestart lets the agent finish what it has, tries again whatever is due,
+// and waits until sent messages reached the agent since the restart.
+func (q *queuedReports) afterRestart(wakes *reportWakes, running string, sent int) {
+	q.t.Helper()
+	later := newReportWakes(q.t, q.st, q.svc)
+	later.now = wakes.now
+	q.svc.SetReportCoordinator(later.reports)
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: running, TurnState: domain.TurnStateCompleted})
+	for _, turn := range []string{"provider-turn-11", "provider-turn-12"} {
+		later.now = later.now.Add(time.Hour)
+		later.retry()
+		q.awaitSnapshot(q.t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) >= sent })
+		q.finishTurn(turn, sent)
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // The agent has not got the message when the service starts again. It gets it from
 // the queue when it kept running. When it is gone the message is closed, and the
 // report comes in a new one.
@@ -272,7 +302,6 @@ func TestAReportSavedBeforeARestartIsNeverLost(t *testing.T) {
 		for name, kept := range map[string]bool{"the agent kept running": true, "the agent is gone": false} {
 			for order, counted := range map[string]bool{"": false, ", report counted first": true} {
 				t.Run(name+" "+carrier+order, func(t *testing.T) {
-					ctx := context.Background()
 					q := queueReportsOn(t, chatWithALastingAgent(t))
 					wakes := q.saveBeforeARestart(send)
 					saved, before := q.nextQueued(), q.conv
@@ -280,30 +309,73 @@ func TestAReportSavedBeforeARestartIsNeverLost(t *testing.T) {
 						wakes.retry()
 						q.owes("tests pass", saved)
 					}
-					h, agent := q.restartKeepingAgent(t)
-					h.conv, q.harness = agent, h
+					agent := q.restarted(kept)
 					if !kept {
-						if err := q.st.SettleOrphanedTurns(ctx, testSession, "", time.Now().UTC()); err != nil {
-							t.Fatal(err)
-						}
 						q.owes("tests pass", "")
 					}
-					later := newReportWakes(t, q.st, q.svc)
-					later.now = wakes.now
-					q.svc.SetReportCoordinator(later.reports)
-					agent.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateCompleted})
-					for _, turn := range []string{"provider-turn-11", "provider-turn-12"} {
-						later.now = later.now.Add(time.Hour)
-						later.retry()
-						q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(agent.sentMessages()) >= 1 })
-						agent.emit(
-							ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: turn},
-							ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: turn, TurnState: domain.TurnStateCompleted})
-						time.Sleep(20 * time.Millisecond)
-					}
+					q.afterRestart(wakes, "provider-turn-1", 1)
 					q.got(1, "tests pass", before, agent)
 				})
 			}
 		}
+	}
+}
+
+// A message is marked as running, and those behind it in the batch as taken, a
+// moment before the agent is asked. When the service quits in that moment the
+// agent has none of them, so the report is sent again.
+func TestAReportWhoseMessageWasNotSentYetAtTheRestartIsNotLost(t *testing.T) {
+	for place, ahead := range map[string][]string{"first": nil, "behind another message": {"ahead of it"}} {
+		for name, kept := range map[string]bool{"the agent kept running": true, "the agent is gone": false} {
+			for order, retried := range map[string]bool{"closed first": false, "retried first": true} {
+				t.Run(place+", "+name+", "+order, func(t *testing.T) {
+					ctx := context.Background()
+					q := queueReportsOn(t, chatWithALastingAgent(t))
+					for _, text := range ahead {
+						q.send(text)
+					}
+					wakes := q.saveBeforeARestart(carriers["with a typed message"])
+					conversation, err := q.st.ConversationForSession(ctx, testSession)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if batch, err := q.st.ClaimQueuedBatch(ctx, conversation.ID, true, 0, q.now()); err != nil || len(batch) != len(ahead)+1 {
+						t.Fatalf("claimed %d messages, %v", len(batch), err)
+					}
+					if retried {
+						wakes.retry()
+					}
+					before := q.conv
+					agent := q.restarted(kept)
+					q.afterRestart(wakes, "provider-turn-1", 1)
+					q.got(1, "tests pass", before, agent)
+				})
+			}
+		}
+	}
+}
+
+// The agent took a batch with the report's message behind another one. After a
+// restart the report does not come again.
+func TestAReportInABatchTheAgentTookBeforeARestartComesOnce(t *testing.T) {
+	for order, retried := range map[string]bool{"closed first": false, "retried first": true} {
+		t.Run(order, func(t *testing.T) {
+			q := queueReportsOn(t, chatWithALastingAgent(t))
+			q.send("ahead of it")
+			wakes := q.saveBeforeARestart(carriers["with a typed message"])
+			q.finishTurn("provider-turn-1", 2)
+			q.got(1, "tests pass")
+			q.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+				turn, err := q.st.TurnByID(context.Background(), s.Messages[len(s.Messages)-1].TurnID)
+				return err == nil && turn.State == domain.TurnStateCompleted
+			})
+			if retried {
+				wakes.retry()
+			}
+			before := q.conv
+			agent := q.restarted(true)
+			q.afterRestart(wakes, "provider-turn-2", 0)
+			q.got(1, "tests pass", before, agent)
+		})
 	}
 }

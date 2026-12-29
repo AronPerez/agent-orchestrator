@@ -164,8 +164,11 @@ WHERE t.id IN (
       AND r.delivery_state = 'pending' AND r.delivered_turn_id <> ''
   )
   AND t.state <> 'cancelled' AND t.rolled_back_at IS NULL
-  AND (lead.state IN ('queued', 'running', 'completed', 'recovered')
-       OR (lead.state = 'interrupted' AND lead.started_at IS NOT NULL))
+  AND (lead.state IN ('completed', 'recovered')
+       OR (lead.state = 'queued' AND (lead.promotion_started_at IS NULL OR lead.started_at IS NOT NULL))
+       OR (lead.state = 'running' AND lead.provider_delivery_state <> 'none')
+       OR (lead.state = 'interrupted' AND lead.started_at IS NOT NULL
+           AND (lead.provider_delivery_state <> 'none' OR lead.provider_turn_id = '')))
 ORDER BY m.created_at, m.sequence
 `
 
@@ -185,6 +188,9 @@ type ListMessagesCarryingPendingReportsRow struct {
 // saved with them: the service quit, or the send failed, before the reports were
 // saved as delivered. Only a message that the agent got, or still gets from the
 // queue, is listed. One that a turn took along ends as that turn does.
+// A message is marked running, or taken into a batch, and may be given its start
+// and provider turn, before the send is tried. Until then the agent has not got
+// it. A batch member that the agent accepted has a start and no provider turn.
 func (q *Queries) ListMessagesCarryingPendingReports(ctx context.Context, arg ListMessagesCarryingPendingReportsParams) ([]ListMessagesCarryingPendingReportsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listMessagesCarryingPendingReports, arg.ProjectID, arg.TargetSessionID)
 	if err != nil {
