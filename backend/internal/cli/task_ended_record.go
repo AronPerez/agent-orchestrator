@@ -23,9 +23,7 @@ func (c *commandContext) recordsStarting(ctx context.Context, project, worker st
 }
 
 // endedAsDone returns when the record of a finished goal ended as done, to the
-// second, as a chat's times are. It is zero when the goal went on since: a turn of
-// its own started, or its agent woke by itself and started a worker for it. One
-// in that same second counts as since.
+// second, as a chat's times are. It is zero when the goal went on since.
 func (c *commandContext) endedAsDone(ctx context.Context, project string, conv *taskConversation, eval taskEvaluation) time.Time {
 	if !eval.readsQueue || eval.status != taskStatusDone {
 		return time.Time{}
@@ -38,18 +36,28 @@ func (c *commandContext) endedAsDone(ctx context.Context, project string, conv *
 			if record.State != domain.SwarmDone || record.EndedAt == nil {
 				return time.Time{}
 			}
-			ended := record.EndedAt.Truncate(time.Second)
-			wentOn := slices.ContainsFunc(eval.turns, func(turn string) bool { return conv.startedSince(turn, ended) }) ||
-				slices.ContainsFunc(conv.Activities, func(act taskActivity) bool {
-					return !act.CreatedAt.Before(ended) && slices.Contains(eval.turns, detailString(act.Detail, "originTurnId"))
-				})
-			if wentOn {
+			eval.ended = record.EndedAt.Truncate(time.Second)
+			if conv.wentOn(eval) {
 				return time.Time{}
 			}
-			return ended
+			return eval.ended
 		}
 	}
 	return time.Time{}
+}
+
+// wentOn reports that a goal went on after its record ended: a turn of its own
+// started, or its agent woke by itself and started or queued a worker for it. One
+// in that same second counts as after.
+func (conv *taskConversation) wentOn(eval taskEvaluation) bool {
+	if eval.ended.IsZero() {
+		return false
+	}
+	return !eval.lastQueued.Before(eval.ended) ||
+		slices.ContainsFunc(eval.turns, func(turn string) bool { return conv.startedSince(turn, eval.ended) }) ||
+		slices.ContainsFunc(conv.Activities, func(act taskActivity) bool {
+			return !act.CreatedAt.Before(eval.ended) && slices.Contains(eval.turns, detailString(act.Detail, "originTurnId"))
+		})
 }
 
 func (conv *taskConversation) startedSince(turnID string, at time.Time) bool {

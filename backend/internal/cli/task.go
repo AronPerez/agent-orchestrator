@@ -1617,6 +1617,8 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 		}
 		if first {
 			eval.ended = c.endedAsDone(ctx, sess.ProjectID, conv, eval)
+		} else if conv.wentOn(eval) {
+			eval.ended = time.Time{}
 		}
 		var got struct {
 			Reports              []taskReport `json:"reports"`
@@ -1961,6 +1963,8 @@ type taskEvaluation struct {
 	// readsQueue: the task names a turn, so what its turns queued is its work.
 	readsQueue bool
 	queue      taskQueue
+	// lastQueued is when the goal's turns last queued a start that was not removed.
+	lastQueued time.Time
 	// takenAt is when a turn took in a goal sent now. What that turn queued
 	// before is an earlier goal's.
 	takenAt time.Time

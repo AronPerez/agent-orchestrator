@@ -136,19 +136,52 @@ func TestAGoalThatGoesOnAfterItsRecordEndedIsReadAsItIs(t *testing.T) {
 	w.wantStatus("its worker failed", taskStatusFailed)
 }
 
-// A worker that the orchestrator starts when it wakes by itself is the goal's,
-// also after the goal's record ended.
+// A worker that the orchestrator starts or queues when it wakes by itself is the
+// goal's, also after the goal's record ended. It is filed under the last turn,
+// which can be one that answered a report.
 func TestAWorkerStartedOnAWakeAfterTheRecordEndedIsRead(t *testing.T) {
-	w, _, _ := endedGoal(t)
-	rec, conv := newTaskChat(t, w.store, domain.KindWorker, w.tick())
-	w.must(w.store.UpsertActivity(context.Background(), w.goalIn.ID, "", domain.ConversationActivity{
-		ID: "spawn-woken", ProviderItemID: "spawn-woken", Kind: domain.ActivityKindAOAction, Status: domain.ActivityStatusCompleted,
-		Summary: "spawn", Detail: []byte(`{"action":"session.spawned","originTurnId":"goal","targetSessionId":"` + string(rec.ID) + `"}`),
-	}, w.tick()))
-	w.turn(rec, conv, "woken-work", "", "one more part")
-	w.wantStatus("the new worker is at work", taskStatusRunning)
-	w.settle("woken-work", domain.TurnStateFailed, "tests failed")
-	w.wantStatus("the new worker failed", taskStatusFailed)
+	ctx := context.Background()
+	for _, last := range []string{"goal", "answer"} {
+		ended := func(t *testing.T) *deletedWorkers {
+			t.Helper()
+			w := newDeletedWorkers(t)
+			id := w.worker("work")
+			w.settle("work", domain.TurnStateCompleted, "")
+			w.settle("goal", domain.TurnStateCompleted, "")
+			if last == "answer" {
+				batch := w.report(id)
+				w.turn(w.boss, w.goalIn, "answer", batch.IdempotencyKey(), batch.Render())
+				_, err := w.store.AcknowledgeReportBatch(ctx, "repo", "token", w.tick(), "answer")
+				w.must(err)
+				w.settle("answer", domain.TurnStateCompleted, "")
+			}
+			if got := w.sweep(); got.State != domain.SwarmDone {
+				t.Fatalf("record = %s, want done", got.State)
+			}
+			w.wantStatus("the record ended", taskStatusDone)
+			return w
+		}
+		t.Run("started after "+last, func(t *testing.T) {
+			w := ended(t)
+			rec, conv := newTaskChat(t, w.store, domain.KindWorker, w.tick())
+			w.must(w.store.UpsertActivity(ctx, w.goalIn.ID, "", domain.ConversationActivity{
+				ID: "spawn-woken", ProviderItemID: "spawn-woken", Kind: domain.ActivityKindAOAction, Status: domain.ActivityStatusCompleted,
+				Summary: "spawn", Detail: []byte(`{"action":"session.spawned","originTurnId":"` + last + `","targetSessionId":"` + string(rec.ID) + `"}`),
+			}, w.tick()))
+			w.turn(rec, conv, "woken-work", "", "one more part")
+			w.wantStatus("the new worker is at work", taskStatusRunning)
+			w.settle("woken-work", domain.TurnStateFailed, "tests failed")
+			w.wantStatus("the new worker failed", taskStatusFailed)
+		})
+		t.Run("queued after "+last, func(t *testing.T) {
+			w := ended(t)
+			_, err := w.store.EnqueueBacklogTask(ctx, domain.BacklogTask{
+				ID: "queued", ProjectID: "repo", Name: "more", Prompt: "more", CreatedBy: string(w.boss.ID), CreatedAt: w.tick(), OriginTurnID: last,
+			})
+			w.must(err)
+			w.wantStatus("the new worker waits in the queue", taskStatusRunning)
+		})
+	}
 }
 
 // A report the worker made by the time the record ended is the goal's, even in

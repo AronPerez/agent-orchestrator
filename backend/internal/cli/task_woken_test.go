@@ -20,6 +20,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	backlogsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/backlog"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
@@ -60,6 +61,7 @@ func serveTaskChatService(t *testing.T, cfg testConfig, store *sqlite.Store, cha
 		Conversations: reportsJobs{jobs: jobs, Service: chats},
 		Projects:      projectsvc.New(store),
 		Sessions:      sessionsvc.NewWithDeps(sessions),
+		Backlog:       backlogsvc.New(backlogsvc.Deps{Store: store}),
 		Reports:       reportsvc.New(reportsvc.Deps{Store: store}),
 		Swarms:        swarmsvc.New(swarmsvc.Deps{Store: store, Attaching: attaching}),
 		TaskStatus:    daemonTaskStatus,
