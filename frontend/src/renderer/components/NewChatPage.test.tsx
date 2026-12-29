@@ -42,6 +42,7 @@ const h = vi.hoisted(() => ({
 	canSubmit: true,
 	readinessPending: false,
 	projectLoading: false,
+	agentPicked: false,
 	replay: { agent: "codex", model: "gpt-6", effort: "high", approvalMode: undefined as string | undefined, mode: undefined as string | undefined },
 	workspace: undefined as ChatWorkspaceProps | undefined,
 	swarm: undefined as SwarmBox | undefined,
@@ -121,6 +122,7 @@ vi.mock("./TaskComposer", () => ({
 		canSubmit: h.canSubmit,
 		readinessPending: h.readinessPending,
 		projectLoading: h.projectLoading,
+		agentPicked: h.agentPicked,
 		catalogProjectId: "proj-1",
 		launchSnapshot: (terminal = false) => ({ ...h.replay, ...(terminal ? { branch: null, mode: "tui" } : {}) }),
 		effectiveInterface: "chat",
@@ -235,6 +237,7 @@ function renderPage(hostId?: string) {
 beforeEach(() => {
 	h.readinessPending = false;
 	h.projectLoading = false;
+	h.agentPicked = false;
 	window.localStorage.removeItem("ao.newTask.pendingLaunch.v1");
 	h.navigate.mockReset();
 	h.launch.mockReset();
@@ -303,6 +306,19 @@ describe("NewChatPage", () => {
 			clientRequestId: "cid-loading",
 			replay: expect.objectContaining({ goal: "Finish the report", timeboxSeconds: 7200 }),
 		}));
+	});
+
+	it("calls the agent unknown only while the project loads and none was picked", () => {
+		h.projectLoading = true;
+		const page = renderPage();
+		expect(h.workspace!.openingAgentUnknown).toBe(true);
+		h.agentPicked = true;
+		act(() => page.refresh());
+		expect(h.workspace!.openingAgentUnknown).toBe(false);
+		h.agentPicked = false;
+		h.projectLoading = false;
+		act(() => page.refresh());
+		expect(h.workspace!.openingAgentUnknown).toBe(false);
 	});
 
 	it("does not admit a second send while the project is loading", async () => {

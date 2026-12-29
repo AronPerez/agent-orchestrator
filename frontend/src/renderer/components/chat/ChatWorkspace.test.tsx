@@ -6343,6 +6343,18 @@ describe("ChatWorkspace timeline", () => {
 		expect(screen.getByText("Queue a follow-up while Codex gets ready")).toBeInTheDocument();
 	});
 
+	it("names no agent in a new chat's box until its agent is known", async () => {
+		const createdAt = new Date().toISOString();
+		const chat = (harness: string, unknown: boolean) => <ChatWorkspace sessionRole="worker" snapshot={{ ...chatFixtureEmpty, harness, controller: { state: "ready" } }}
+			localEchos={[{ clientMessageId: "brief", text: "Fix the build", createdAt }]} openingStartedAt={createdAt} busy followUpWhileOpening openingAgentUnknown={unknown} />;
+		const view = render(chat("claude-code", true));
+		expect(screen.getByText("Next message you send will be queued")).toBeInTheDocument();
+		expect(screen.queryByText(/gets ready/)).not.toBeInTheDocument();
+
+		view.rerender(chat("codex", false));
+		expect(await screen.findByText("Queue a follow-up while Codex gets ready")).toBeInTheDocument();
+	});
+
 	// A worker started by `ao spawn` has no local echo or opening time in this
 	// renderer: the daemon's provisioning state and queued brief alone must read
 	// as starting, never as an empty chat whose controller stopped.

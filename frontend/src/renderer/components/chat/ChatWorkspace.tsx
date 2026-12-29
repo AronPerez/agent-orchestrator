@@ -950,6 +950,8 @@ export interface ChatWorkspaceProps {
 	 * on it, waits in the box for the surface to hand over (composerRef).
 	 */
 	followUpWhileOpening?: boolean;
+	/** The opening brief was sent before its agent is known, so the composer names none. */
+	openingAgentUnknown?: boolean;
 	/** The composer, for a surface that hands its draft on (the new chat page). */
 	composerRef?: MutableRefObject<ChatComposerHandle | null>;
 	/** A tray tucked under the composer while the chat is empty, e.g. the new chat page's project picker. */
@@ -1134,6 +1136,7 @@ function ChatWorkspaceContent({
 	agentInputDisabled = false,
 	newWorkDisabled = false,
 	pendingInPlaceStart = false,
+	openingAgentUnknown = false,
 	reviewerTerminal,
 	onOpenReviewerTerminal,
 	reviewerChat,
@@ -3543,7 +3546,7 @@ function ChatWorkspaceContent({
 												? arrivingPlaceholder
 												: (openingStarting && !session) || pendingInPlaceStart
 												// Same words the session shows once it can queue, so nothing changes on handoff.
-												? t("chat.startup.queuePlaceholder", { agent: agentLabel(snapshot.harness) })
+												? openingAgentUnknown ? t("sideChat.nextMessageQueued") : t("chat.startup.queuePlaceholder", { agent: agentLabel(snapshot.harness) })
 												: orchestratorBlocksComposer
 												? setupPlaceholder
 												: accountMoving
