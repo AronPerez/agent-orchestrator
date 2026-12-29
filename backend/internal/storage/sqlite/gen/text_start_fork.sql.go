@@ -12,7 +12,7 @@ import (
 const conversationProviderEventStored = `-- name: ConversationProviderEventStored :one
 SELECT EXISTS (
     SELECT 1 FROM conversation_provider_events
-    WHERE conversation_id = ? AND provider_event_id = ? AND method = ?
+    WHERE conversation_id = ? AND provider_event_id = ? AND method = ? AND provider_event_id <> ''
 )
 `
 
@@ -22,6 +22,8 @@ type ConversationProviderEventStoredParams struct {
 	Method          string
 }
 
+// The last condition always holds. Without it SQLite cannot use the index, which leaves
+// out events without an id, and reads every event of the conversation.
 func (q *Queries) ConversationProviderEventStored(ctx context.Context, arg ConversationProviderEventStoredParams) (bool, error) {
 	row := q.db.QueryRowContext(ctx, conversationProviderEventStored, arg.ConversationID, arg.ProviderEventID, arg.Method)
 	var exists bool
