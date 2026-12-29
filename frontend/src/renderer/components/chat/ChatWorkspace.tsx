@@ -5660,7 +5660,7 @@ export function Timeline({
 			turnId: message.turnId,
 			text: message.text,
 			content: message.content ?? [],
-			branchId,
+			branchId: branchId || undefined,
 		});
 		const next = result.draft.inlineEdit;
 		if (!next) return;
@@ -5682,7 +5682,7 @@ export function Timeline({
 			turnId: current.turnId,
 			text,
 			content: current.content,
-			branchId,
+			branchId: branchId || undefined,
 		});
 		const next = result.draft.inlineEdit;
 		if (!next) return;

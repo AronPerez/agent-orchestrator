@@ -1497,7 +1497,7 @@ const CHAT_COMPACTED_EVENT = "chat.compacted";
 export interface CloudChatBranchView {
 	hiddenTurnIds: ReadonlySet<string>;
 	branchPoints: ConversationBranchPoint[];
-	/** "main" until an edit branched the chat. */
+	/** "main" until an edit branched the chat; absent while it is not known. */
 	activeBranchId?: string;
 }
 
@@ -3189,6 +3189,7 @@ export function CloudSessionChatSurface({
 	const chatControls = useCloudChatControls({
 		client, orgId: cloud?.orgId, sessionId: session.id, features: offering.features,
 		disabled: readOnly || session.isTerminated === true, events: eventsQuery.data,
+		olderUnread: history?.hasOlder ? history.generation : undefined,
 		composerEpoch: () => leaseRef.current.epoch, refresh: () => void invalidate(),
 	});
 	const ownTurns = useMemo(() => ownMessageTurns(eventsQuery.data, me), [eventsQuery.data, me]);

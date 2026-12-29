@@ -9876,6 +9876,12 @@ describe("ChatWorkspace message actions", () => {
 			expect(editor()).toHaveValue("unsent edit");
 		});
 
+		it("stays open when it was typed before a Cloud chat knew which version it shows", async () => {
+			const view = await typeEdit(onBranch(undefined, { branchesOnlyByEdit: true }));
+			view.rerender(chat(onBranch("b-1", { branchesOnlyByEdit: true })));
+			expect(editor()).toHaveValue("unsent edit");
+		});
+
 		it.each([
 			["with no other branch", {}],
 			["with branches", forked],
