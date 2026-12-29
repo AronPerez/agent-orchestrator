@@ -116,6 +116,8 @@ export interface ChatComposerDelivery {
 	revision: number;
 	/** Stable daemon idempotency key. Reused for every recovery attempt. */
 	clientMessageId: string;
+	/** What went out first under this id, once the box was edited and sent under it again. */
+	editedFrom?: string;
 	/** Exact API text, including durable attachment path references. */
 	requestText: string;
 	/** Sent draft, separate from the editable next draft during optimistic delivery. */
@@ -190,6 +192,10 @@ export interface ChatSessionDraft {
 		delivery?: ChatComposerDelivery;
 		/** The id this text already went out under. Its next send keeps it, so it cannot start twice. */
 		requestId?: string;
+		/** What went out first under that id. */
+		firstSent?: string;
+		/** That id repeats only the same text and files: an edit goes out under a new one. */
+		onlyUnedited?: boolean;
 	};
 	/**
 	 * A send whose outcome is unknown and that nothing is sending now (an app
@@ -863,6 +869,7 @@ function isComposerDelivery(value: unknown): value is ChatComposerDelivery {
 		typeof delivery.clientMessageId === "string" &&
 		delivery.clientMessageId.length > 0 &&
 		typeof delivery.requestText === "string" &&
+		(delivery.editedFrom === undefined || typeof delivery.editedFrom === "string") &&
 		(delivery.fileReferenceFormat === undefined || delivery.fileReferenceFormat === "quoted-v1") &&
 		(delivery.fileReferences === undefined || (Array.isArray(delivery.fileReferences) && delivery.fileReferences.every(isFileReference))) &&
 		(delivery.excerpts === undefined ||
@@ -936,6 +943,8 @@ function isChatSessionDraft(value: unknown, scope: ChatDraftScope): value is Cha
 		(composer.fileReferences === undefined || (Array.isArray(composer.fileReferences) && composer.fileReferences.every(isFileReference))) &&
 		(composer.delivery === undefined || isComposerDelivery(composer.delivery)) &&
 		(composer.requestId === undefined || typeof composer.requestId === "string") &&
+		(composer.firstSent === undefined || typeof composer.firstSent === "string") &&
+		(composer.onlyUnedited === undefined || typeof composer.onlyUnedited === "boolean") &&
 		(draft.unsent === undefined || (isComposerDelivery(draft.unsent) &&
 			draft.unsent.kind === "send" && draft.unsent.state === "dispatching" && draft.unsent.draft !== undefined)) &&
 		(draft.steering === undefined || (Array.isArray(draft.steering) && draft.steering.every((steer) =>
@@ -1153,6 +1162,10 @@ function attachmentsEqual(
 	);
 }
 
+/** A draft's text and files, to tell whether it was edited since. */
+const sentContent = ({ text, attachments }: { text: string; attachments: readonly ChatDraftAttachment[] }) =>
+	JSON.stringify([text.trim(), ...attachments.map(({ id }) => id)]);
+
 /**
  * Atomically proves the exact composer snapshot and its stable delivery id
  * before the renderer is allowed to call the daemon.
@@ -1188,6 +1201,9 @@ export function prepareChatComposerDelivery(
 		: loaded.draft.composer.revision + 1;
 	// shortcut: excerpt sends stay locked, enable optimism when refused references can be edited separately.
 	const optimistic = input.optimistic && excerpts.length === 0 && fileReferences.length === 0;
+	const { requestId, firstSent, onlyUnedited } = loaded.draft.composer;
+	const edited = firstSent !== undefined && firstSent !== sentContent({ text: input.composerText, attachments: input.attachments });
+	const asNew = edited && onlyUnedited;
 	const mutation: ChatComposerDelivery = {
 		...(input.resetContext ? { resetContext: true } : {}),
 		fileReferenceFormat: "quoted-v1",
@@ -1195,7 +1211,8 @@ export function prepareChatComposerDelivery(
 		kind: input.kind,
 		state: "dispatching",
 		revision,
-		clientMessageId: loaded.draft.composer.requestId ?? input.clientMessageId,
+		clientMessageId: asNew ? input.clientMessageId : requestId ?? input.clientMessageId,
+		...(edited && !asNew ? { editedFrom: firstSent } : {}),
 		requestText: input.requestText,
 		...(optimistic ? { draft: { text: input.composerText, attachments: input.attachments } } : {}),
 		excerpts,
@@ -1307,13 +1324,14 @@ export function clearRejectedChatComposerDelivery(
 
 /**
  * A send that started nothing goes back to the box, unlocked, with anything typed since below it.
- * It comes from the box or from the unsent slot, and keeps its id for the next send unless that is used up.
+ * It comes from the box or from the unsent slot. Its next send keeps its id, unless that is used up;
+ * with "unedited", an edited one gets a new id.
  */
 export function returnUnsentChatComposerDelivery(
 	scope: ChatDraftScopeInput,
 	clientMessageId: string,
 	storage: DraftStorage | undefined = rendererStorage(),
-	keepsId = true,
+	keepsId: boolean | "unedited" = true,
 ): DraftWriteResult {
 	const loaded = loadChatSessionDraft(scope, storage);
 	const { unsent, ...others } = loaded.draft;
@@ -1330,7 +1348,7 @@ export function returnUnsentChatComposerDelivery(
 		composer: {
 			...composer,
 			revision: composer.revision + 1,
-			...(keepsId ? { requestId: clientMessageId } : {}),
+			...(keepsId ? { requestId: clientMessageId, firstSent: returned.editedFrom ?? sentContent(sent ?? composer), ...(keepsId === "unedited" ? { onlyUnedited: true } : {}) } : {}),
 			...(sent ? {
 				text: composer.text.trim() ? `${sent.text.replace(/\s+$/, "")}\n\n${composer.text}` : sent.text,
 				attachments: [...sent.attachments, ...composer.attachments],

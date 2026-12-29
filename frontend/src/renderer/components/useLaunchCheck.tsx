@@ -54,8 +54,8 @@ function writeParkedLaunch(hostKey: string, parked: ParkedLaunch | undefined): v
 
 /**
  * Finds out what became of a New task send whose answer was lost, so its text never locks the box.
- * A task that started leaves the box; one that did not comes back to it, under the same id if it is still free. While the
- * task is still starting, or the service cannot be asked, the message waits above a free box. Nothing is ever sent from here.
+ * A task that started leaves the box. One that did not, or is still starting, comes back to it, under the same id unless
+ * that is used up. While the service cannot be asked, the message waits above a free box. Nothing is ever sent from here.
  */
 export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, composerRef, isSending, savedLaunch, forgetLaunch, clearGoal }: {
 	hostId?: string;
@@ -84,7 +84,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		useUiStore.setState((state) => ({ newChatDraftRevision: state.newChatDraftRevision + 1 }));
 	};
 
-	const returnToBox = (delivery: ChatComposerDelivery, launch: Pick<ParkedLaunch, "projectId" | "goal"> | undefined, keepsId: boolean): boolean => {
+	const returnToBox = (delivery: ChatComposerDelivery, launch: Pick<ParkedLaunch, "projectId" | "goal"> | undefined, keepsId: boolean | "unedited"): boolean => {
 		if (!returnUnsentChatComposerDelivery(draftScope, delivery.clientMessageId, undefined, keepsId).ok) return false;
 		const goals = useNewTaskGoalStore.getState();
 		if (launch?.goal && !goals.drafts[hostKey]) goals.setDraft(hostKey, launch.goal);
@@ -95,28 +95,40 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		return true;
 	};
 
+	/** A task started under this id, but maybe from the text before its edit, so the edited text stays for a send of its own. */
+	const returnEdited = (delivery: ChatComposerDelivery, launch: Pick<ParkedLaunch, "projectId" | "goal"> | undefined, task: StartedTask): boolean => {
+		if (!returnToBox(delivery, launch, false)) return false;
+		setReturnedId(undefined);
+		showStarted(task);
+		return true;
+	};
+
 	/** Settles the send that holds the box. Reports whether to ask again later. */
 	const settleHeld = async (delivery: ChatComposerDelivery, isCurrent: () => boolean): Promise<boolean> => {
 		const id = delivery.clientMessageId;
 		const launch = savedLaunch(id);
 		// The page is on its way back to the send's project, and drops the box's files as it gets there.
 		if (launch && launch.projectId !== projectId) return true;
-		// Nobody can say what became of a Cloud send. Its text comes back, and the id it keeps makes Send repeat the same request.
+		// Nobody can say what became of a Cloud send. Its text comes back, and Send repeats the same request. Cloud takes
+		// an id again only for the same request, and with files would send the old ones, so an edited text goes out as a new one.
 		const outcome: LaunchOutcome = launch?.cloud ? { kind: "none" } : await askLaunchOutcome(hostId, id);
 		if (!isCurrent() || composerRef.current?.hasUnsavedText?.()) return true;
 		const loaded = loadChatSessionDraft(draftScope);
 		if (!loaded.ok || isSending() || getChatComposerMutation(draftScope).pending || loaded.draft.composer.delivery?.clientMessageId !== id) return true;
 		const { goal, timeboxSeconds } = launch?.replay ?? {};
-		if (outcome.kind === "started") {
+		const sentWith = { projectId: launch?.projectId, ...(goal ? { goal: { goal, timeboxSeconds } } : {}) };
+		if (outcome.kind === "started" && delivery.editedFrom !== undefined) {
+			if (!returnEdited(delivery, sentWith, outcome.task)) return true;
+		} else if (outcome.kind === "started") {
 			if (!markChatComposerDeliveryAccepted(draftScope, id, delivery.revision).ok ||
 				!clearAcceptedChatComposer(draftScope, delivery.revision, undefined, loaded.draft.composer.attachments.map((file) => file.id)).ok) return true;
 			if (goal) clearGoal();
 			showStarted(outcome.task);
 			reloadBox();
-		} else if (outcome.kind === "none" || outcome.kind === "failed") {
-			if (!returnToBox(delivery, { projectId: launch?.projectId, goal: goal ? { goal, timeboxSeconds } : undefined }, outcome.kind === "none")) return true;
+		} else if (outcome.kind === "none" || outcome.kind === "starting" || outcome.kind === "failed") {
+			if (!returnToBox(delivery, sentWith, launch?.cloud ? "unedited" : outcome.kind !== "failed")) return true;
 		} else if (outcome.kind === "undecided" && isParkableChatComposerDelivery(delivery) && parkChatComposerDelivery(draftScope, id).ok) {
-			writeParkedLaunch(hostKey, { id, projectId: launch?.projectId, ...(goal ? { goal: { goal, timeboxSeconds } } : {}) });
+			writeParkedLaunch(hostKey, { id, ...sentWith });
 			if (goal) clearGoal();
 			reloadBox();
 		} else {
@@ -133,7 +145,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		const id = delivery.clientMessageId;
 		const outcome = await askLaunchOutcome(hostId, id);
 		if (!isCurrent() || outcome.kind === "undecided") return;
-		if (outcome.kind === "started") {
+		if (outcome.kind === "started" && delivery.editedFrom === undefined) {
 			// The box lets go of it by itself, so typing goes on.
 			setStartedId(id);
 			showStarted(outcome.task);
@@ -142,7 +154,8 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		}
 		const box = composerRef.current;
 		if (isSending() || getChatComposerMutation(draftScope).pending || box?.hasPendingAttachments?.() || box?.hasUnsavedText?.()) return;
-		if (returnToBox(delivery, readParkedLaunch(hostKey, id), outcome.kind !== "failed")) writeParkedLaunch(hostKey, undefined);
+		const launch = readParkedLaunch(hostKey, id);
+		if (outcome.kind === "started" ? returnEdited(delivery, launch, outcome.task) : returnToBox(delivery, launch, outcome.kind !== "failed")) writeParkedLaunch(hostKey, undefined);
 	};
 
 	const settle = useLatestCallback(async (isCurrent: () => boolean): Promise<boolean> => {

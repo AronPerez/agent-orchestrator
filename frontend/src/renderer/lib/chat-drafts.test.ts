@@ -200,6 +200,18 @@ describe("optimistic composer drafts", () => {
 		expect(again.ok && again.mutation.clientMessageId).toBe(input.clientMessageId);
 	});
 
+	it.each([
+		{ change: "nothing", files: [sent], text: input.composerText, keeps: true },
+		{ change: "the text", files: [sent], text: "edited", keeps: false },
+		{ change: "a file", files: [sent, next], text: input.composerText, keeps: false },
+	])("after $change changed, a returned send that may only repeat itself keeps its id: $keeps", ({ files, text, keeps }) => {
+		const storage = new MemoryStorage();
+		if (!prepareChatComposerDelivery("unedited", input, storage).ok) throw new Error("Failed to prepare test delivery");
+		expect(returnUnsentChatComposerDelivery("unedited", input.clientMessageId, storage, "unedited").ok).toBe(true);
+		const again = prepareChatComposerDelivery("unedited", { ...input, composerText: text, attachments: files, clientMessageId: "a-new-id" }, storage);
+		expect(again.ok && again.mutation.clientMessageId).toBe(keeps ? input.clientMessageId : "a-new-id");
+	});
+
 	it("keeps the editable draft intact when optimistic preparation cannot persist", () => {
 		const backing = new MemoryStorage();
 		writeChatComposerText("unproven-optimistic", input.composerText, backing);

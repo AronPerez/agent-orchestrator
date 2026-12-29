@@ -744,9 +744,9 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			// The id is taken by its first send, whose answer was lost: what became of that one decides.
 			const code = apiErrorCode(error) ?? "";
 			const earlier = !live.retry && SEND_ID_TAKEN.has(code) ? await askLaunchOutcome(hostId, clientMessageId) : undefined;
-			const stillStarting = code === "CLIENT_REQUEST_INCOMPLETE" && earlier?.kind === "undecided";
-			if (live.retry || stillStarting || sendIsUncertain(error) && (!live.terminal || live.admitted)) {
-				setLostSend({ id: clientMessageId, reason: stillStarting || error instanceof TypeError ? t("newTask.unableToStart") : apiErrorMessage(error, t("newTask.unableToStart")) });
+			const undecided = earlier?.kind === "starting" || earlier?.kind === "undecided";
+			if (live.retry || undecided || sendIsUncertain(error) && (!live.terminal || live.admitted)) {
+				setLostSend({ id: clientMessageId, reason: undecided || error instanceof TypeError ? t("newTask.unableToStart") : apiErrorMessage(error, t("newTask.unableToStart")) });
 				throw error;
 			}
 			const usedUp = earlier?.kind === "failed";

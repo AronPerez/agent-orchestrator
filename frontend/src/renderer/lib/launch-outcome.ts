@@ -5,10 +5,10 @@ import { clientForSessionHost } from "./host-clients";
 export type StartedTask = { session?: { id: string; projectId?: string; title: string } };
 
 /**
- * What became of a New task send whose answer was lost. "failed" used its request id up; "undecided" is still
- * starting, or cannot be asked right now; "unknown" is a service that will not say.
+ * What became of a New task send whose answer was lost. "failed" used its request id up; "undecided" cannot be
+ * asked right now; "unknown" is a service that will not say.
  */
-export type LaunchOutcome = { kind: "started"; task: StartedTask } | { kind: "none" | "failed" | "undecided" | "unknown" };
+export type LaunchOutcome = { kind: "started"; task: StartedTask } | { kind: "none" | "starting" | "failed" | "undecided" | "unknown" };
 
 const LOOKUP_TIMEOUT_MS = 2_000;
 /** This computer's access does not cover the lookup, or the service is older than it. */
@@ -22,8 +22,8 @@ export async function askLaunchOutcome(hostId: HostId | undefined, clientRequest
 			signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
 		});
 		if (!data) return { kind: WILL_NOT_SAY.has(response.status) ? "unknown" : "undecided" };
-		if (data.state === "starting") return { kind: "undecided" };
-		if (data.state !== "started" || !data.session) return { kind: data.state === "failed" ? "failed" : "none" };
+		if (data.state !== "started") return { kind: data.state };
+		if (!data.session) return { kind: "none" };
 		const { id, projectId, terminalTitle, displayName } = data.session;
 		return { kind: "started", task: { session: { id, projectId, title: terminalTitle || displayName || id } } };
 	} catch {

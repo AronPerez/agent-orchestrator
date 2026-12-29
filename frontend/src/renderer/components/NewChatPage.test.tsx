@@ -2288,6 +2288,53 @@ describe("NewChatPage after a send whose answer was lost", () => {
 		expect(h.launch.mock.calls[1]![1].clientRequestId).toBe(h.launch.mock.calls[0]![1].clientRequestId);
 	});
 
+	it("sends a Cloud text edited after it came back as a new request", async () => {
+		h.isCloudProject = true;
+		h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue("sess-1");
+		renderPage();
+		writeChatComposerText(draftScope, "Add a size filter");
+		const composer = installTerminalComposer();
+		await act(async () => { await composer.submit(); });
+		await waitFor(() => expect(saved().composer.text).toBe("Add a size filter"));
+		writeChatComposerText(draftScope, "Add a size filter, edited");
+		await act(async () => { await composer.submit(); });
+		expect(h.launch).toHaveBeenCalledTimes(2);
+		expect(h.launch.mock.calls[1]![0]).toBe("Add a size filter, edited");
+		expect(h.launch.mock.calls[1]![1].clientRequestId).not.toBe(h.launch.mock.calls[0]![1].clientRequestId);
+	});
+
+	it("puts the text of a task that is still starting back at once, and a refused edit of it too", async () => {
+		h.outcome = { kind: "starting" };
+		const id = await loseAnswer();
+		await waitFor(() => expect(saved().composer).toMatchObject({ text: "Add a size filter", requestId: id }));
+		expect(saved().unsent).toBeUndefined();
+
+		h.launch.mockRejectedValueOnce(Object.assign(new Error("clientRequestId was already used"), { code: "CLIENT_REQUEST_CONFLICT", status: 409 }));
+		writeChatComposerText(draftScope, "Add a size filter, edited");
+		const composer = installTerminalComposer();
+		await act(async () => { await composer.submit(); });
+		await waitFor(() => expect(saved().composer).toMatchObject({ text: "Add a size filter, edited", requestId: id }));
+		expect(saved().composer.delivery).toBeUndefined();
+		expect(screen.queryByText("Already started")).not.toBeInTheDocument();
+	});
+
+	it("keeps an edited text whose answer is lost too, since the task may have started from the first one", async () => {
+		h.outcome = { kind: "none" };
+		await loseAnswer();
+		await waitFor(() => expect(saved().composer.text).toBe("Add a size filter"));
+
+		h.outcome = { kind: "started", task };
+		h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+		writeChatComposerText(draftScope, "Add a size filter, edited");
+		const composer = installTerminalComposer();
+		await act(async () => { await composer.submit(); });
+		expect(await screen.findByText("Already started")).toBeInTheDocument();
+		expect(saved().composer.text).toBe("Add a size filter, edited");
+		expect(saved().composer.requestId).toBeUndefined();
+		expect(goalNow()).toEqual(goal);
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
 	it("sets the text aside while the service cannot be asked, then puts it above what was typed since", async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		try {
