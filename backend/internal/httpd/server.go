@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/go-chi/chi/v5/middleware"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/access"
 	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
@@ -20,7 +22,6 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/runfile"
 	"github.com/aoagents/agent-orchestrator/backend/internal/terminal"
-	"github.com/go-chi/chi/v5/middleware"
 )
 
 // Server is the daemon's HTTP server together with its lifecycle: bind the
@@ -97,7 +98,7 @@ func NewWithDeps(cfg config.Config, log *slog.Logger, termMgr *terminal.Manager,
 
 func withLoopbackProfiles(router http.Handler, hostID string) http.Handler {
 	protect := func(profile http.HandlerFunc) http.Handler {
-		var handler http.Handler = caller.RefuseHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler := caller.RefuseHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !localControlRequest(r) {
 				envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LOCAL_CONTROL_REQUIRED",
 					"Profiling requires a local request without an Origin header.", nil)
