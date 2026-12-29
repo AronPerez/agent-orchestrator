@@ -172,6 +172,9 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         default:
           $ref: "#/components/responses/Error"
+  # Kept by this fork on purpose, up to and including me/deletion, although
+  # upstream removed them. Nothing in the app uses them. Keep them, and their
+  # schemas, in later syncs.
   /api/cloud/v1/me/profile:
     get:
       operationId: getProfile
