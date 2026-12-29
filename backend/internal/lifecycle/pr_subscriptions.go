@@ -117,10 +117,15 @@ func (m *Manager) collectPRSubscriptionNudges(
 		headSHA = strings.TrimSpace(prRow.HeadSHA)
 	}
 
+	finishedCI := subscriptionFinishedCI(scm, o.CI)
 	if o.Merged || o.Closed {
-		m.noteOpenChecks(o.URL, "", false)
+		m.noteSubscriptionCI(o.URL, "", domain.CIUnknown)
 	} else if scm != nil && !scm.CI.Partial {
-		m.noteOpenChecks(o.URL, headSHA, subscriptionFinishedCI(scm, o.CI) == domain.CIPending)
+		m.noteSubscriptionCI(o.URL, headSHA, finishedCI)
+	}
+	subscriptionObservation := o
+	if subscriptionObservation.CI == domain.CIUnknown {
+		subscriptionObservation.CI = finishedCI
 	}
 
 	self := ""
@@ -159,7 +164,7 @@ func (m *Manager) collectPRSubscriptionNudges(
 			}
 		}
 		firedEvent, summary, updatedBaseline, cancelSilently := evaluatePRSubscription(
-			sub, ownerID, o, scm, headSHA, reviews, comments, details, ready, self, now,
+			sub, ownerID, subscriptionObservation, scm, headSHA, reviews, comments, details, ready, self, now,
 		)
 		if cancelSilently {
 			if _, closeErr := store.ClosePRSubscription(ctx, sub.ID, domain.PRSubscriptionCanceled, "", "", now); closeErr != nil {
@@ -176,12 +181,12 @@ func (m *Manager) collectPRSubscriptionNudges(
 			continue
 		}
 
-		sub.DeliveryHead, sub.DeliveryCI = headSHA, o.CI
+		sub.DeliveryHead, sub.DeliveryCI = headSHA, subscriptionObservation.CI
 		sub.FiredEvent, sub.FiredSummary = firedEvent, summary
 		nudge := pendingNudge{
 			key:     "sub:" + o.URL + ":" + sub.ID,
 			sig:     string(firedEvent) + ":" + headSHA,
-			msg:     formatPRSubscriptionMessage(sub, firedEvent, summary, o, headSHA),
+			msg:     formatPRSubscriptionMessage(sub, firedEvent, summary, subscriptionObservation, headSHA),
 			watches: []domain.PRSubscription{sub},
 		}
 		if sub.SessionID == ownerID {
@@ -216,6 +221,9 @@ func (m *Manager) dispatchOtherPRSubscriptionNudges(
 
 func subscriptionFinishedCI(scm *ports.SCMObservation, fallback domain.CIState) domain.CIState {
 	if scm == nil || scm.CI.Partial {
+		return domain.CIUnknown
+	}
+	if scm.CI.HeadSHA != "" && scm.CI.HeadSHA != scm.PR.HeadSHA {
 		return domain.CIUnknown
 	}
 	if scm.CI.Finished != "" {

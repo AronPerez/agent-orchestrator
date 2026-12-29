@@ -15,6 +15,7 @@ type subscriptionFakeStore struct {
 	*fakeStore
 	subs       map[string]domain.PRSubscription
 	details    map[string]domain.PullRequestDetails
+	turns      map[string]domain.TurnState
 	reserveErr error
 	settleErr  error
 }
@@ -120,6 +121,11 @@ func (s *subscriptionFakeStore) observe(t *testing.T, m *Manager, owner domain.S
 func (s *subscriptionFakeStore) GetPRDetails(_ context.Context, prURL string) (domain.PullRequestDetails, bool, error) {
 	d, ok := s.details[prURL]
 	return d, ok, nil
+}
+
+func (s *subscriptionFakeStore) ReviewNoticeChatDelivery(_ context.Context, _ domain.SessionID, clientMessageID string) (domain.TurnState, string, bool, bool, error) {
+	state, found := s.turns[clientMessageID]
+	return state, "", false, found, nil
 }
 
 func TestPRSubscriptionWakesWorkerOnCIPassedAndMarksFiredOnce(t *testing.T) {
@@ -689,5 +695,103 @@ func TestExplicitHeadIsSupersededOnlyByAPushAfterTheWatchBegan(t *testing.T) {
 		if got := fire(step.head); got != step.want {
 			t.Fatalf("head %q fired %q, want %q", step.head, got, step.want)
 		}
+	}
+}
+
+func TestPRSubscriptionMatchesForkCIWithoutChangingMergeReadiness(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		event    domain.PRSubscriptionEvent
+		target   domain.CIState
+		finished string
+		head     string
+		partial  bool
+		fires    bool
+	}{
+		{name: "fork passes", event: domain.PREventCIPassed, finished: "passing", fires: true},
+		{name: "fork fails", event: domain.PREventCIFailed, finished: "failing", fires: true},
+		{name: "fork still running", event: domain.PREventCIPassed, finished: "pending"},
+		{name: "fork unreadable", event: domain.PREventCIPassed},
+		{name: "partial source", event: domain.PREventCIPassed, finished: "passing", partial: true},
+		{name: "different head", event: domain.PREventCIPassed, finished: "passing", head: "other"},
+		{name: "target still pending", event: domain.PREventCIPassed, target: domain.CIPending, finished: "passing"},
+		{name: "fork cannot make target ready", event: domain.PREventReadyToMerge, finished: "passing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, msg := newSubscriptionFakeStore(), &fakeMessenger{}
+			m := New(st, msg)
+			st.sessions["mer-1"] = working("mer-1")
+			st.subs["sub_a"] = watch("sub_a", tc.event)
+			if tc.target == "" {
+				tc.target = domain.CIUnknown
+			}
+			if tc.head == "" {
+				tc.head = "c1"
+			}
+			o := watchedObservation(tc.target, "c1")
+			o.CI = ports.SCMCIObservation{Summary: string(tc.target), Finished: tc.finished, HeadSHA: tc.head, Partial: tc.partial}
+			o.Review.Decision = string(domain.ReviewApproved)
+			o.Mergeability.State = string(domain.MergeMergeable)
+			st.observe(t, m, "mer-1", o)
+			if got := msg.sent(); (len(got) == 1) != tc.fires || len(got) > 1 {
+				t.Fatalf("fires=%v, sent=%q", tc.fires, got)
+			}
+			if got := st.prs["mer-1"][0].CI; got != tc.target {
+				t.Fatalf("target CI=%s, want %s", got, tc.target)
+			}
+			if tc.fires && (st.subs["sub_a"].DeliveryCI != domain.CIState(tc.finished) || !strings.Contains(msg.sent()[0], "CI: "+tc.finished)) {
+				t.Fatalf("delivery CI=%s, message=%q", st.subs["sub_a"].DeliveryCI, msg.sent())
+			}
+		})
+	}
+}
+
+func TestForkCIRerunRevalidatesQueuedSubscriptions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		event  domain.PRSubscriptionEvent
+		before string
+		after  string
+		stale  bool
+	}{
+		{"passed becomes failed", domain.PREventCIPassed, "passing", "failing", true},
+		{"failed becomes passed", domain.PREventCIFailed, "failing", "passing", true},
+		{"finished success becomes failure", domain.PREventCIFinished, "passing", "failing", true},
+		{"finished failure becomes success", domain.PREventCIFinished, "failing", "passing", true},
+		{"source becomes unreadable", domain.PREventCIFinished, "passing", "", true},
+		{"same outcome remains valid", domain.PREventCIFinished, "passing", "passing", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, st, msg := watchingChat(domain.ActivityActive)
+			m.SetChatQueue(&fakeChatQueue{})
+			st.subs["sub_a"] = watch("sub_a", tc.event)
+			o := watchedObservation(domain.CIUnknown, "c1")
+			o.CI.Finished = tc.before
+			st.observe(t, m, "mer-1", o)
+			if len(msg.clientIDs) != 1 || st.subs["sub_a"].Status != domain.PRSubscriptionPending {
+				t.Fatalf("sent=%q status=%s", msg.sent(), st.subs["sub_a"].Status)
+			}
+			clientID := msg.clientIDs[0]
+			st.turns = map[string]domain.TurnState{clientID: domain.TurnStateQueued}
+			if stale, _, err := m.QueuedNudgeStale(ctx, "mer-1", clientID); stale || err != nil {
+				t.Fatalf("fresh result is stale=%v err=%v", stale, err)
+			}
+			o.CI.Finished = "pending"
+			st.observe(t, m, "mer-1", o)
+			o.CI.Finished = tc.after
+			st.observe(t, m, "mer-1", o)
+			if stale, _, err := m.QueuedNudgeStale(ctx, "mer-1", clientID); stale != tc.stale || err != nil {
+				t.Fatalf("completed rerun stale=%v want=%v err=%v", stale, tc.stale, err)
+			}
+			if st.prs["mer-1"][0].CI != domain.CIUnknown {
+				t.Fatalf("fork result changed target CI: %s", st.prs["mer-1"][0].CI)
+			}
+			if !tc.stale {
+				restarted := New(st, msg)
+				if stale, _, err := restarted.QueuedNudgeStale(ctx, "mer-1", clientID); !stale || err != nil {
+					t.Fatalf("unverified result after restart stale=%v err=%v", stale, err)
+				}
+			}
+		})
 	}
 }

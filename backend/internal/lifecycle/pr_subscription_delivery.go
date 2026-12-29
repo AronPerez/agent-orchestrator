@@ -284,7 +284,11 @@ func (m *Manager) subscriptionDeliveryStale(ctx context.Context, id domain.Sessi
 		}
 		switch sub.FiredEvent {
 		case domain.PREventCIPassed, domain.PREventCIFailed, domain.PREventCIFinished:
-			if pr.CI != sub.DeliveryCI {
+			ci := pr.CI
+			if ci == domain.CIUnknown {
+				ci = m.latestSubscriptionCI(pr.URL, pr.HeadSHA)
+			}
+			if ci != sub.DeliveryCI {
 				return true, nil
 			}
 			// Stored checks keep rows the provider no longer lists, so only the last read can say one is running.

@@ -62,15 +62,19 @@ type steeredCISnapshot struct {
 	steeredAt    time.Time
 }
 
+type subscriptionCIRead struct {
+	headSHA  string
+	finished domain.CIState
+}
+
 type ciSteerState struct {
-	mu        sync.Mutex
-	pending   map[string]steeredCISnapshot
-	retried   map[string]time.Time
-	inFlight  map[string]bool
-	verifying map[string]bool
-	// openChecks holds the head of each watched PR whose last complete read still had running checks.
-	openChecks map[string]string
-	remoteSHA  func(ctx context.Context, workspacePath, sourceBranch string) string
+	mu             sync.Mutex
+	pending        map[string]steeredCISnapshot
+	retried        map[string]time.Time
+	inFlight       map[string]bool
+	verifying      map[string]bool
+	subscriptionCI map[string]subscriptionCIRead
+	remoteSHA      func(ctx context.Context, workspacePath, sourceBranch string) string
 }
 
 func (m *Manager) readRemoteSHA(ctx context.Context, workspacePath, sourceBranch string) string {
@@ -175,24 +179,31 @@ func (m *Manager) ciStillSteerable(ctx context.Context, id domain.SessionID, c s
 	return err == nil && ciSnapshotMatchesChecks(c.checks, pr.HeadSHA, checks)
 }
 
-func (m *Manager) noteOpenChecks(prURL, headSHA string, open bool) {
+func (m *Manager) noteSubscriptionCI(prURL, headSHA string, finished domain.CIState) {
 	m.ciSteer.mu.Lock()
 	defer m.ciSteer.mu.Unlock()
-	if !open {
-		delete(m.ciSteer.openChecks, prURL)
+	if headSHA == "" {
+		delete(m.ciSteer.subscriptionCI, prURL)
 		return
 	}
-	if m.ciSteer.openChecks == nil {
-		m.ciSteer.openChecks = map[string]string{}
+	if m.ciSteer.subscriptionCI == nil {
+		m.ciSteer.subscriptionCI = map[string]subscriptionCIRead{}
 	}
-	m.ciSteer.openChecks[prURL] = headSHA
+	m.ciSteer.subscriptionCI[prURL] = subscriptionCIRead{headSHA: headSHA, finished: finished}
+}
+
+func (m *Manager) latestSubscriptionCI(prURL, headSHA string) domain.CIState {
+	m.ciSteer.mu.Lock()
+	defer m.ciSteer.mu.Unlock()
+	read, ok := m.ciSteer.subscriptionCI[prURL]
+	if !ok || read.headSHA != headSHA {
+		return domain.CIUnknown
+	}
+	return read.finished
 }
 
 func (m *Manager) hasOpenChecks(prURL, headSHA string) bool {
-	m.ciSteer.mu.Lock()
-	defer m.ciSteer.mu.Unlock()
-	open, ok := m.ciSteer.openChecks[prURL]
-	return ok && open == headSHA
+	return m.latestSubscriptionCI(prURL, headSHA) == domain.CIPending
 }
 
 // steerUnverified reports whether clientID's steer had an uncertain outcome its turn's end still has to settle.
