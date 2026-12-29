@@ -919,6 +919,22 @@ describe("CommandPalette shortcuts", () => {
 });
 
 describe("CommandPalette drill-in + Enter", () => {
+	it("heads the open session's actions with its red alert when its start failed", async () => {
+		const failed = ctx.workspaces[0].sessions.find(({ id }) => id === "w-fix")!;
+		Object.assign(failed, { status: "idle", provisionState: "failed" });
+		ctx.params = { projectId: "proj-1", sessionId: "w-fix" };
+		try {
+			renderPalette();
+			act(() => useUiStore.getState().setCommandPaletteOpen(true));
+			await screen.findByPlaceholderText(/search sessions/i);
+			const headings = [...document.querySelectorAll("[cmdk-group-heading]")];
+			const heading = headings.find((item) => item.textContent === "fix flake");
+			expect(heading?.querySelector("[data-session-marker]")).toHaveAttribute("data-session-marker", "attention");
+		} finally {
+			Object.assign(failed, { status: "working", provisionState: undefined });
+		}
+	});
+
 	it("jumps straight to a session on Enter", async () => {
 		ctx.params = {};
 		renderPalette();

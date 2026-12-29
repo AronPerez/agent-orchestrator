@@ -119,6 +119,7 @@ import {
 	type ChatDraftRetainedAttachment,
 	type DraftClearResult,
 	type ChatDraftInlineEdit,
+	type ChatSessionDraft,
 	type ChatDraftScope,
 	type ChatInlineEditDelivery,
 } from "../../lib/chat-drafts";
@@ -355,6 +356,7 @@ import {
 	type ChatSteerOutcome,
 	type ChatEditOutcome,
 	type ConversationActivity,
+	PLACEHOLDER_BRANCH_ID,
 	type ConversationBranchPoint,
 	latestPendingInteraction,
 	outlivesTurn,
@@ -457,6 +459,23 @@ const isMac = isMacPlatform();
 const isLinux = isLinuxPlatform();
 
 type MessageEditDraft = ChatDraftInlineEdit;
+
+/**
+ * The saved edit this branch may show. One made on another branch the arrows lead to stays
+ * saved but hidden: its Send would edit that branch's message. Local branch points name every
+ * such branch, but not the one a switch of agent or a cleared context went on from, so an edit
+ * made there still shows. In Cloud the arrows lead to every branch (onlyByEdit). An edit saved
+ * before branches were recorded shows on any branch, and so does an unresolved delivery, since
+ * its editor owns the only Retry/Abandon controls.
+ */
+function inlineEditOnBranch(draft: ChatSessionDraft, branchId: string, branchPoints: ConversationBranchPoint[] | undefined, onlyByEdit = false): MessageEditDraft | undefined {
+	const edit = draft.inlineEdit;
+	if (!edit || draft.inlineEditDelivery || edit.branchId === undefined || edit.branchId === branchId) return edit;
+	// The chat is still loading, and its branches are not known yet.
+	if (!branchId || branchId === PLACEHOLDER_BRANCH_ID) return undefined;
+	const reachable = onlyByEdit || branchPoints?.some((point) => point.previousBranchId === edit.branchId || point.nextBranchId === edit.branchId);
+	return reachable ? undefined : edit;
+}
 
 /** The excerpts and file references a local echo carries, as its message's content. */
 export function localEchoContent(echo: Pick<ConversationLocalEcho, "excerpts" | "fileReferences">): ConversationContentSummary[] {
@@ -931,6 +950,8 @@ export interface ChatWorkspaceProps {
 	 * on it, waits in the box for the surface to hand over (composerRef).
 	 */
 	followUpWhileOpening?: boolean;
+	/** The opening brief was sent before its agent is known, so the composer names none. */
+	openingAgentUnknown?: boolean;
 	/** The composer, for a surface that hands its draft on (the new chat page). */
 	composerRef?: MutableRefObject<ChatComposerHandle | null>;
 	/** A tray tucked under the composer while the chat is empty, e.g. the new chat page's project picker. */
@@ -1115,6 +1136,7 @@ function ChatWorkspaceContent({
 	agentInputDisabled = false,
 	newWorkDisabled = false,
 	pendingInPlaceStart = false,
+	openingAgentUnknown = false,
 	reviewerTerminal,
 	onOpenReviewerTerminal,
 	reviewerChat,
@@ -2755,6 +2777,7 @@ function ChatWorkspaceContent({
 	const queuedAttachmentSource = useMemo(
 		() => ({
 			sessionId: snapshot.sessionId,
+			hostId: activeRemoteHostId,
 			apiBaseUrl: activeRemoteHostId ? assetBaseUrl ?? null : assetBaseUrl ?? queuedLocalBaseUrl,
 		}),
 		[activeRemoteHostId, assetBaseUrl, queuedLocalBaseUrl, snapshot.sessionId],
@@ -3523,7 +3546,7 @@ function ChatWorkspaceContent({
 												? arrivingPlaceholder
 												: (openingStarting && !session) || pendingInPlaceStart
 												// Same words the session shows once it can queue, so nothing changes on handoff.
-												? t("chat.startup.queuePlaceholder", { agent: agentLabel(snapshot.harness) })
+												? openingAgentUnknown ? t("sideChat.nextMessageQueued") : t("chat.startup.queuePlaceholder", { agent: agentLabel(snapshot.harness) })
 												: orchestratorBlocksComposer
 												? setupPlaceholder
 												: accountMoving
@@ -5039,8 +5062,9 @@ export function Timeline({
 	}, []);
 	const hoveredMarkerRef = useRef<number | null>(null);
 	hoveredMarkerRef.current = hoveredMarker;
+	const branchId = snapshot.activeBranchId ?? "";
 	const [messageEdit, setMessageEdit] = useState<MessageEditDraft | undefined>(
-		() => (draftPersistenceAvailable ? readChatSessionDraft(draftScope).inlineEdit : undefined),
+		() => (draftPersistenceAvailable ? inlineEditOnBranch(readChatSessionDraft(draftScope), branchId, snapshot.branchPoints, snapshot.branchesOnlyByEdit) : undefined),
 	);
 	const messageEditRef = useRef(messageEdit);
 	const [durableInlineEditDelivery, setDurableInlineEditDelivery] =
@@ -5448,14 +5472,16 @@ export function Timeline({
 		snapshot.turns,
 	]);
 
-	// An ordinary branch change hides an edit that belongs to the previous branch.
-	// An unresolved delivery is different: its exact persisted editor owns the only
-	// Retry/Abandon controls, so keep it actionable when an ambiguous send activates
-	// and refetches the replacement branch.
+	// The branch can change under an open chat, and after a reload it can arrive later
+	// than the chat itself: show the saved edit only on the branch it was made on.
+	// An unresolved delivery stays, also when an ambiguous send activates and refetches
+	// the replacement branch.
 	useEffect(() => {
-		if (draftPersistenceAvailable && readChatSessionDraft(draftScope).inlineEditDelivery) return;
-		setMessageEdit(undefined);
-	}, [draftPersistenceAvailable, draftScope, snapshot.activeBranchId, snapshot.sessionId]);
+		const draft = draftPersistenceAvailable ? readChatSessionDraft(draftScope) : undefined;
+		const edit = draft && inlineEditOnBranch(draft, branchId, stableBranchPoints, snapshot.branchesOnlyByEdit);
+		messageEditRef.current = edit;
+		setMessageEdit(edit);
+	}, [draftPersistenceAvailable, draftScope, branchId, stableBranchPoints, snapshot.branchesOnlyByEdit, snapshot.sessionId]);
 	// Measured before paint, so a chat that opens too narrow never flashes the
 	// minimap; then on every resize (a narrow window, split view, either sidebar).
 	useLayoutEffect(() => {
@@ -5516,8 +5542,7 @@ export function Timeline({
 
 	useEffect(() => {
 		const restored = draftPersistenceAvailable ? readChatSessionDraft(draftScope) : undefined;
-		messageEditRef.current = restored?.inlineEdit;
-		setMessageEdit(restored?.inlineEdit);
+		// The effect above picks the edit for the branch on screen.
 		setDurableInlineEditDelivery(restored?.inlineEditDelivery);
 		setInlineEditUncertain(restored?.inlineEditDelivery?.state === "dispatching");
 		setDraftPersistenceError(undefined);
@@ -5639,6 +5664,7 @@ export function Timeline({
 			turnId: message.turnId,
 			text: message.text,
 			content: message.content ?? [],
+			branchId: branchId || undefined,
 		});
 		const next = result.draft.inlineEdit;
 		if (!next) return;
@@ -5651,7 +5677,7 @@ export function Timeline({
 				? undefined
 				: "chat.draft.editSaveFailed",
 		);
-	}, [draftScope, inlineEditLocked]);
+	}, [branchId, draftScope, inlineEditLocked]);
 	const updateMessageEdit = useCallback((text: string) => {
 		if (inlineEditLocked) return;
 		const current = messageEditRef.current;
@@ -5660,6 +5686,7 @@ export function Timeline({
 			turnId: current.turnId,
 			text,
 			content: current.content,
+			branchId: branchId || undefined,
 		});
 		const next = result.draft.inlineEdit;
 		if (!next) return;
@@ -5672,7 +5699,7 @@ export function Timeline({
 				? undefined
 				: "chat.draft.editSaveFailed",
 		);
-	}, [draftScope, inlineEditLocked]);
+	}, [branchId, draftScope, inlineEditLocked]);
 	const cancelMessageEdit = useCallback(() => {
 		if (inlineEditLocked) return;
 		const result = writeChatInlineEdit(draftScope, undefined);
@@ -5702,6 +5729,7 @@ export function Timeline({
 					turnId: current.turnId,
 					text,
 					content: current.content,
+					branchId: current.branchId,
 					clientMessageId:
 					durableInlineEditDelivery?.clientMessageId ?? crypto.randomUUID(),
 			});
@@ -9083,7 +9111,8 @@ const TimelineItem = memo(function TimelineItem({
 					sessionId={sessionId}
 					apiBaseUrl={apiBaseUrl}
 					queued={queued}
-					onEdit={editAvailable ? (_turnID, text) => onSubmitMessageEdit(text) : undefined}
+					// An open editor always sends: a message no longer editable gets its reason from the service.
+					onEdit={editAvailable || editing ? (_turnID, text) => onSubmitMessageEdit(text) : undefined}
 					editing={editing}
 					editText={editing ? messageEdit?.text : undefined}
 					onEditStart={editAvailable ? () => onStartMessageEdit(item) : undefined}

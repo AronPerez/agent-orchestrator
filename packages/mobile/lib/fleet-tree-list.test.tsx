@@ -65,7 +65,11 @@ vi.mock("./api", () => ({
 		}
 	},
 }));
-vi.mock("react-native-safe-area-context", () => ({ SafeAreaListener: "SafeAreaListener" }));
+vi.mock("react-native-safe-area-context", () => ({
+	SafeAreaListener: "SafeAreaListener",
+	SafeAreaProvider: "SafeAreaProvider",
+	SafeAreaView: "SafeAreaView",
+}));
 vi.mock("@react-native-async-storage/async-storage", () => ({
 	default: { getItem: fixtures.getItem, setItem: fixtures.setItem },
 }));
@@ -210,8 +214,9 @@ function shownRows(view: ReactTestRenderer): string[] {
 function toggleTeam(view: ReactTestRenderer, id: string, hostId?: string) {
 	act(() => workerRow(view, id, hostId)!.props.onTreeToggle());
 }
+/** Every text on the screen, with its non-breaking spaces as plain ones. */
 function texts(view: ReactTestRenderer): string[] {
-	return view.root.findAllByType("Text" as never).map((node) => [node.props.children].flat().join(""));
+	return view.root.findAllByType("Text" as never).map((node) => [node.props.children].flat().join("").replaceAll("\u00a0", " "));
 }
 function projectRows(view: ReactTestRenderer): string[] {
 	return view.root.findAllByType("Pressable" as never)
@@ -344,6 +349,124 @@ describe("FleetTreeList", () => {
 		act(() => orchestratorRow.props.onAccessibilityAction({ nativeEvent: { actionName: "toggleBranch" } }));
 		expect(view.root.findAllByType("WorkerListRow" as never)).toHaveLength(0);
 		expect(fixtures.archiveOptions).toMatchObject({ active: false, exhaustive: false });
+	});
+
+	describe("closed parents after the app was closed", () => {
+		const gone = { status: "terminated", isTerminated: true } as const;
+		const parents = {
+			Lead: worker("Lead", { kind: "orchestrator", ...gone }),
+			Manager: worker("Manager", { parentSessionId: "Lead", goal: "Private goal text", ...gone }),
+		};
+		const child = worker("Child", { parentSessionId: "Manager" });
+		let stored: Map<string, string>;
+		beforeEach(() => {
+			stored = new Map();
+			fixtures.getItem.mockImplementation(async (key) => stored.get(key) ?? null);
+			fixtures.setItem.mockImplementation(async (key, value) => { stored.set(key, value); });
+			answer(parents);
+		});
+		afterEach(() => { fixtures.setItem.mockImplementation(async () => {}); });
+		const answer = (known: Record<string, HostedSession>) => fixtures.getSession.mockReset().mockImplementation(async (_config, id: string) => {
+			if (!known[id]) throw new ApiError(404, "Not Found");
+			return known[id];
+		});
+		const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+		/** Opens the app anew, as after it was closed: nothing is left but what is stored. */
+		const open = async (connection: "closed" | "open", sessions = [child]) => {
+			act(() => { for (const view of mountedViews.splice(0)) view.unmount(); });
+			const view = render(sessions, [], connection);
+			await settle();
+			return view;
+		};
+		const labels = (view: ReactTestRenderer) => view.root.findAllByType("Pressable" as never).map((row) => String(row.props.accessibilityLabel));
+
+		it("keeps a worker where it stood when the list opens while the computer is off", async () => {
+			const connected = shownRows(await open("open"));
+			expect(connected).toContain("box/Manager");
+			const looked = fixtures.getSession.mock.calls.length;
+
+			const off = await open("closed");
+			expect(fixtures.getSession).toHaveBeenCalledTimes(looked);
+			expect(shownRows(off)).toEqual(connected);
+			expect(labels(off).some((label) => label.startsWith("Lead, Orchestrator"))).toBe(true);
+			expect(workerRow(off, "Manager")!.props.projectName).not.toContain("Parent unavailable");
+			expect(JSON.stringify([...stored])).not.toContain("Private goal text");
+		});
+
+		it("asks again once the computer is reached: the stored parent stands until the answer, which then counts", async () => {
+			await open("open");
+			answer({});
+			fixtures.getSession.mockImplementation(() => new Promise(() => {}));
+			expect(shownRows(await open("open"))).toEqual(["box/Manager"]);
+			expect(fixtures.getSession.mock.calls.map(([, id]) => id)).toEqual(["Manager"]);
+
+			answer({ ...parents, Manager: { ...parents.Manager, displayName: "Renamed" } });
+			await open("open");
+			expect(workerRow(await open("closed"), "Manager")!.props.session.displayName).toBe("Renamed");
+		});
+
+		const refresh = async (view: ReactTestRenderer) => {
+			await act(async () => list(view).props.refreshControl.props.onRefresh());
+			await settle();
+		};
+
+		it("keeps a worker where it stood when the computer goes off while the list is open, also after a refresh", async () => {
+			const view = await open("open");
+			const connected = shownRows(view);
+			act(() => view.update(fleetList([child], [], "closed")));
+			await refresh(view);
+			expect(shownRows(view)).toEqual(connected);
+			expect(labels(view).some((label) => label.startsWith("Lead, Orchestrator"))).toBe(true);
+			expect(workerRow(view, "Manager")!.props.projectName).not.toContain("Parent unavailable");
+		});
+
+		it("lets go of a parent deleted since, once a refresh reaches the computer", async () => {
+			const view = await open("open");
+			answer({});
+			await refresh(view);
+			expect(shownRows(view)).toEqual(["box/Child"]);
+			act(() => view.update(fleetList([child], [], "closed")));
+			await refresh(view);
+			expect(shownRows(view)).toEqual(["box/Child"]);
+		});
+
+		it("forgets a parent the computer no longer has", async () => {
+			await open("open");
+			answer({});
+			expect(shownRows(await open("open"))).toEqual(["box/Child"]);
+			expect(shownRows(await open("closed"))).toEqual(["box/Child"]);
+		});
+
+		it("forgets a parent that was restored from here", async () => {
+			const view = await open("open");
+			expect([...stored.values()].join()).toContain('"Manager"');
+			fixtures.getSession.mockImplementation(() => new Promise(() => {}));
+			await act(async () => { workerRow(view, "Manager")!.props.onRestore(); });
+			await settle();
+			expect(shownRows(view)).toEqual(["box/Child"]);
+			await refresh(view);
+			expect(shownRows(view)).toEqual(["box/Child"]);
+			expect(shownRows(await open("closed"))).toEqual(["box/Child"]);
+		});
+
+		it("keeps the parents of sessions a filter left out", async () => {
+			const other = worker("Other child", { parentSessionId: "Other manager" });
+			answer({ ...parents, "Other manager": worker("Other manager", gone) });
+			await open("open", [child, other]);
+			await open("open", [child]);
+			expect(shownRows(await open("closed", [child, other])).sort()).toEqual(["box/Manager", "box/Other manager"]);
+		});
+
+		it("stores nothing of a Cloud session", async () => {
+			const cloud = { hostId: CLOUD_HOST_ID, hostName: "Cloud" };
+			answer({ Manager: { ...parents.Manager, ...cloud, parentSessionId: undefined } });
+			act(() => {
+				mountedViews.push(create(fleetList([{ ...child, ...cloud }], [], "open", [{ hostId: CLOUD_HOST_ID, name: "Cloud", connection: "open" }])));
+			});
+			await settle();
+			expect(shownRows(mountedViews.at(-1)!)).toEqual([`${CLOUD_HOST_ID}/Manager`]);
+			expect([...stored.keys()].filter((key) => key.startsWith("ao.board"))).toEqual([]);
+		});
 	});
 
 	it("draws a cross-host worker under its parent and names the worker's machine", () => {
@@ -773,8 +896,8 @@ describe("FleetTreeList", () => {
 				&& String(node.props.accessibilityLabel).startsWith(`${name}, `))[0]!;
 			// The row's label ends with the same counts, so nothing the row says is reworded on screen.
 			const counts = row.find((node) => (node.type as unknown) === "Text"
-				&& String(node.props.children).split(" · ").length === statuses.length);
-			expect(String(row.props.accessibilityLabel).endsWith(counts.props.children)).toBe(true);
+				&& String(node.props.children).split("· ").length === statuses.length);
+			expect(String(row.props.accessibilityLabel).endsWith(counts.props.children.replaceAll("\u00a0", " "))).toBe(true);
 			expect(counts.props.numberOfLines).toBeUndefined();
 
 			const line = counts.parent!.parent!;
@@ -1181,6 +1304,59 @@ describe("FleetTreeList", () => {
 		expect(view.root.findAllByProps({ accessibilityLabel: "All teams" })).toHaveLength(0);
 	});
 
+	it.each([
+		["Focus team", (view: ReactTestRenderer) => act(() => button(view, "Focus team")!.props.onPress())],
+		["Back to results", (view: ReactTestRenderer) => press(view, "Back to results")],
+	])("takes the second tap of a double tap on %s, so that it opens nothing in the list", (_name, leaveDetails) => {
+		vi.useFakeTimers();
+		const view = renderTeams();
+		const covers = () => view.root.findAll((node) => (node.type as unknown) === "View" && node.props.testID === "fleet-tap-cover");
+		inspectRow(view, "Release");
+		expect(covers()).toHaveLength(0);
+		leaveDetails(view);
+		expect(covers()).toHaveLength(1);
+		expect(covers()[0]!.props.onStartShouldSetResponder()).toBe(true);
+		act(() => { vi.advanceTimersByTime(350); });
+		expect(covers()).toHaveLength(1);
+		act(() => { vi.advanceTimersByTime(150); });
+		expect(covers()).toHaveLength(0);
+	});
+
+	it.each([
+		["ios", ["top"], 0],
+		["android", [], 24],
+	])("keeps the way back, the count and the steps above what scrolls, below the bars: %s", (platform, edges, paddingTop) => {
+		fixtures.platform = platform;
+		const view = renderTeams({ overlayTopInset: 24, contentBottomInset: 83 });
+		inspectRow(view, "Release");
+		const details = view.root.findByProps({ testID: "fleet-session-details" });
+		// Its own provider: the app's outer one measures the window, without this screen's navigation bar.
+		expect(details.type).toBe("SafeAreaProvider");
+		const row = details.findByProps({ testID: "fleet-details-bar" });
+		expect(row.type).toBe("SafeAreaView");
+		expect(row.props.edges).toEqual(edges);
+		expect(Object.assign({}, ...row.props.style).paddingTop).toBe(paddingTop);
+		const page = details.findByType("ScrollView" as never);
+		expect(page.props.contentContainerStyle).toEqual({ paddingBottom: 83 });
+		for (const accessibilityLabel of ["Back to results", "Previous result", "Next result"]) {
+			expect(details.findAllByProps({ accessibilityLabel }).length).toBeGreaterThan(0);
+			expect(page.findAllByProps({ accessibilityLabel })).toHaveLength(0);
+		}
+		const count = (node: typeof page) => node.findAllByType("Text" as never).filter((text) => / of \d+$/.test(String(text.props.children)));
+		expect(count(details)).toHaveLength(1);
+		expect(count(page)).toHaveLength(0);
+		expect(page.findAllByProps({ testID: "fleet-session-path" }).length).toBeGreaterThan(0);
+	});
+
+	it("limits how large the text of the details' top row gets, and draws a line under that row", () => {
+		const view = renderTeams();
+		inspectRow(view, "Release");
+		const row = view.root.findByProps({ testID: "fleet-details-bar" });
+		expect(row.findAllByType("Text" as never).map(({ props }) => [props.children, props.maxFontSizeMultiplier]))
+			.toEqual([["Back to results", 1.3], [expect.stringMatching(/^\d+ of \d+$/), 1.3]]);
+		expect(Object.assign({}, ...row.props.style)).toMatchObject({ borderBottomWidth: 0.5, borderBottomColor: "#borderDefault" });
+	});
+
 	it("keeps the filter with a focused team, and says when nothing there needs you", () => {
 		const view = renderTeams();
 		act(() => view.root.findByProps({ testID: "fleet-state-action" }).props.onPress());
@@ -1262,6 +1438,7 @@ describe("FleetTreeList", () => {
 		vi.useFakeTimers();
 		const view = renderTeams();
 		const wait = () => act(() => { vi.advanceTimersByTime(120); });
+		const later = () => act(() => { vi.advanceTimersByTime(10_000); });
 		const without = (id: string) => act(() => view.update(teamList({}, teamSessions.filter((session) => session.id !== id))));
 		const stepAndBack = () => {
 			fixtures.scrollToOffset.mockClear();
@@ -1284,6 +1461,7 @@ describe("FleetTreeList", () => {
 		expect(offsets()[0]).not.toBe(place);
 		layOut(view, { height: 240 });
 		wait();
+		later();
 		expect(offsets().slice(1)).toEqual([place]);
 		expect(vi.getTimerCount()).toBe(0);
 
@@ -1291,7 +1469,7 @@ describe("FleetTreeList", () => {
 		act(() => view.update(teamList({})));
 		stepAndBack();
 		without(stepped);
-		wait();
+		later();
 		expect(offsets()).toHaveLength(1);
 		expect(vi.getTimerCount()).toBe(0);
 
@@ -1327,7 +1505,9 @@ describe("FleetTreeList", () => {
 		]) {
 			lookFor();
 			moveOn();
-			expect(vi.getTimerCount()).toBe(0);
+			const scrolled = offsets().length;
+			act(() => { vi.advanceTimersByTime(10_000); });
+			expect(offsets()).toHaveLength(scrolled);
 			if (view.root.findAllByProps({ testID: "fleet-session-details" }).length) press(view, "Back to results");
 		}
 	});
@@ -1397,7 +1577,7 @@ describe("FleetTreeList", () => {
 	const outline = (view: ReactTestRenderer) => list(view).props.data
 		.filter((row: { kind: string }) => row.kind === "session")
 		.map(({ depth, node }: { depth: number; node: { session: { id: string } } }) => `${"  ".repeat(depth - 2)}${node.session.id}`);
-	const detailLines = (view: ReactTestRenderer) => texts(view).filter((line) => /^(Reports to|Spawned by|Parent unavailable|No recorded parent)/.test(line));
+	const detailLines = (view: ReactTestRenderer) => texts(view).filter((line) => /^(Reports to|Reports go to|Spawned by|Parent unavailable|No recorded parent)/.test(line));
 	const lookUps = () => fixtures.getSession.mock.calls.map(([, id]) => id);
 	async function renderTeam(sessions: HostedSession[], orchestrators: HostedOrchestrator[]) {
 		const view = render(sessions, [], "open", [], orchestrators);
@@ -1460,16 +1640,58 @@ describe("FleetTreeList", () => {
 		const view = await renderTeam(team, [orchestrator("lead", UNNAMED)]);
 		toggleTeam(view, "Release");
 		expect(outline(view)).toEqual(["lead", "  Release", "    Tax", "    Retries"]);
-		expect(workerRow(view, "Release")!.props).toMatchObject({
-			projectName: "Manager · Reports go to Orchestrator",
-			spokenProjectName: "Manager · Reports go to Orchestrator · lead",
-		});
+		expect(workerRow(view, "Release")!.props.projectName).toBe("Manager · Reports go to Orchestrator · lead");
 		expect(workerRow(view, "Tax")!.props.projectName).toBe("Worker");
 		inspectRow(view, "Tax");
 		expect(detailLines(view)).toEqual(["Reports to Orchestrator · lead", "Spawned by Release · Archived"]);
 
 		act(() => view.update(fleetList(team.map((session) => past(session.id, { parentSessionId: "Release" })), [], "open", [], [orchestrator("lead", UNNAMED)])));
 		expect(outline(view)).toEqual(["lead"]);
+	});
+
+	describe("the details of a closed manager", () => {
+		const boss = worker("Boss", { parentSessionId: "lead" });
+		const task = worker("Task", { parentSessionId: "Release" });
+		/** What its details say, after its row said the same. */
+		const said = (view: ReactTestRenderer, onRow?: string) => {
+			expect(workerRow(view, "Release")!.props.projectName).toBe(["Manager", onRow].filter(Boolean).join(" · "));
+			inspectRow(view, "Release");
+			return detailLines(view);
+		};
+
+		it("say where its workers' reports go, as its row does, and never who it reports to itself", async () => {
+			answerWith(past("Release", { parentSessionId: "old" }), past("old", { kind: "orchestrator" }));
+			const view = await renderTeam([task], [orchestrator("lead", UNNAMED)]);
+			expect(said(view, "Reports go to Orchestrator · lead")).toEqual(["Reports go to Orchestrator · lead", "Spawned by Orchestrator · old · Archived"]);
+		});
+
+		it("name a running manager above it only as who started it", async () => {
+			answerWith(past("Release", { parentSessionId: "Boss" }));
+			const view = await renderTeam([boss, task], [orchestrator("lead", UNNAMED)]);
+			toggleTeam(view, "Boss");
+			expect(said(view, "Reports go to Orchestrator · lead")).toEqual(["Reports go to Orchestrator · lead", "Spawned by Boss"]);
+		});
+
+		it("say nothing about reports while no orchestrator runs", async () => {
+			answerWith(past("Release", { parentSessionId: "Boss" }));
+			const view = await renderTeam([worker("Boss"), task], []);
+			toggleTeam(view, "Boss");
+			expect(said(view)).toEqual(["Spawned by Boss"]);
+		});
+
+		it("say nothing about reports that go to two places", async () => {
+			answerWith(past("Release", { parentSessionId: "lead" }));
+			const elsewhere = worker("Elsewhere", { parentSessionId: "Release", projectId: "other" });
+			const view = await renderTeam([task, elsewhere], [orchestrator("lead", UNNAMED)]);
+			expect(said(view)).toEqual(["Spawned by Orchestrator · lead"]);
+		});
+
+		it("still say that its own manager is gone", async () => {
+			answerWith(past("Release", { managerSessionId: "gone", parentSessionId: "lead" }));
+			const view = await renderTeam([task], [orchestrator("lead", UNNAMED)]);
+			expect(said(view, "Parent unavailable · Reports go to Orchestrator · lead").slice(1))
+				.toEqual(["Parent unavailable · gone", "Reports go to Orchestrator · lead", "Spawned by Orchestrator · lead"]);
+		});
 	});
 
 	it("says where the reports of an exited manager's workers go until it is back", () => {
@@ -1501,19 +1723,30 @@ describe("FleetTreeList", () => {
 		expect(detailLines(view)).toEqual(["Reports to Second lead", "Spawned by First lead"]);
 	});
 
-	it("shows the newest orchestrator's ID on an orchestrator's row, which wraps, and only speaks it on a manager's", () => {
+	it("shows the newest orchestrator's ID where reports go to it, on an orchestrator's row and a manager's", () => {
 		const view = render([
 			worker("Release", { parentSessionId: "lead-1" }),
 			worker("Reporting", { parentSessionId: "lead-2", activity: "exited" }),
 			worker("Refunds", { parentSessionId: "Reporting" }),
 		], [], "open", [], [orchestrator("lead-1", { title: "First lead", otherLive: [orchestrator("lead-3", UNNAMED), orchestrator("lead-2", UNNAMED)] })]);
-		const line = view.root.findAllByType("Text" as never)
-			.find((node) => node.props.children === "Orchestrator · Working · Reports go to Orchestrator · lead-2")!;
-		expect(line.props.numberOfLines).toBeUndefined();
-		expect(workerRow(view, "Reporting")!.props).toMatchObject({
-			projectName: "Manager · Reports go to Orchestrator",
-			spokenProjectName: "Manager · Reports go to Orchestrator · lead-2",
-		});
+		expect(texts(view)).toContain("Orchestrator · Working · Reports go to Orchestrator · lead-2");
+		expect(workerRow(view, "Reporting")!.props.projectName).toBe("Manager · Reports go to Orchestrator · lead-2");
+	});
+
+	it("lets the line under a lead's name wrap when its computer is off, and keeps every count with its word", () => {
+		const lead = orchestrator("lead", { parentHostId: "mac", parentSessionId: "Boss" });
+		const view = render([
+			{ ...worker("Boss"), hostId: "mac", hostName: "Mac" },
+			worker("Tax", { parentSessionId: "lead", status: "needs_input" }),
+		], [], "closed", [{ hostId: "mac", name: "Mac", connection: "open" }], [lead]);
+		toggleTeam(view, "Boss", "mac");
+		const shown = (start: string) => view.root.findAllByType("Text" as never).filter((node) => String(node.props.children).startsWith(start));
+		const [line] = shown("Orchestrator");
+		expect(line!.props.children).toBe("Orchestrator\u00a0· Working\u00a0· On Build box\u00a0· Offline");
+		expect(line!.props.numberOfLines).toBeUndefined();
+		// The project's, the computer's and the lead's.
+		expect(shown("1").map((node) => node.props.children)).toEqual(["1\u00a0needs\u00a0you\u00a0· 2\u00a0working", "1\u00a0needs\u00a0you\u00a0· 2\u00a0working", "1\u00a0needs\u00a0you"]);
+		expect(view.root.findByProps({ accessibilityLabel: "Storefront lead, Orchestrator, Working, On Build box, Offline, 1 needs you" })).toBeTruthy();
 	});
 
 	it("keeps saying where a team's reports go while a filter hides some of its workers", () => {
@@ -1689,6 +1922,17 @@ describe("FleetTreeList", () => {
 			const { params } = openSheet(view);
 			expect(params).toMatchObject({ sessionId: "Release", hostId: "box", projectId: "project" });
 			expect(JSON.parse(params.closed!)).toEqual([{ id: "Closed", parentSessionId: "Release" }]);
+		});
+
+		it("is not offered for a closed manager", async () => {
+			answerWith(past("Release", { parentSessionId: "orch" }));
+			const view = renderTeams({}, teamSessions.filter(({ id }) => id !== "Release"));
+			await settle();
+			await inspectAsked(view, "Alone");
+			expect(offered(view)).toBe(true);
+			press(view, "Back to results");
+			await inspectAsked(view, "Release");
+			expect(offered(view)).toBe(false);
 		});
 
 		it("moves the session at once from the answer, says who to, and then follows the next read", async () => {

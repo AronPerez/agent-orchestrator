@@ -63,12 +63,16 @@ SET filter_decision = 'ride_along',
     delivery_batch_id = sqlc.arg(delivery_batch_id)
 WHERE delivery_state = 'pending' AND id IN (sqlc.slice(ids));
 
--- Let the stopped reports for a session be due, or keep them from it again.
+-- Let the stopped reports for a session be due, or keep them from it again. A
+-- report for the project's orchestrator names no target.
 -- name: RescheduleStoppedReports :execrows
 UPDATE reports
 SET available_at = sqlc.arg(available_at)
-WHERE delivery_state = 'pending' AND target_session_id = sqlc.arg(target_session_id)
-  AND filter_reason = sqlc.arg(stopped_reason);
+WHERE delivery_state = 'pending' AND filter_reason = sqlc.arg(stopped_reason)
+  AND (target_session_id = sqlc.arg(target_session_id)
+       OR (target_session_id = '' AND project_id = (
+           SELECT sessions.project_id FROM sessions
+           WHERE sessions.id = sqlc.arg(target_session_id) AND sessions.kind = 'orchestrator')));
 
 -- One whose wake was submitted keeps its batch (domain.ReportBatchSentMark).
 -- name: AssignStoppedReportsToBatch :exec

@@ -4709,6 +4709,23 @@ describe("unsent message strip", () => {
 		return { onSend, view, field: screen.getByLabelText("Message the agent") };
 	}
 
+	it("draws a restored message's picture in its words, and still sends its path", async () => {
+		const path = ".ao/attachments/attachment-menu.png";
+		const text = `The prices in ${path} are last year's.`;
+		prepareChatComposerDelivery("unsent-picture", {
+			kind: "send", composerText: text, requestText: text, clientMessageId: "unsent-picture-old",
+			attachments: [{ id: "menu", path, name: "menu.png", mimeType: "image/png", bytes: 4 }],
+		});
+		const onSend = vi.fn().mockResolvedValue(undefined);
+		render(<ChatComposer draftSessionId="unsent-picture" onSend={onSend} />);
+		const strip = await screen.findByTestId("unsent-message-strip");
+		expect(strip.querySelector("img")).toHaveAttribute("src", attachmentURL(getApiBaseUrl(), "unsent-picture", path));
+		expect(strip).not.toHaveTextContent(path);
+		await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		expect(onSend.mock.calls[0]?.[0]).toBe(text);
+	});
+
 	it("frees the box and sends new text beside a restored unsent message", async () => {
 		const { onSend, field } = restoreUnsent("unsent-free-box");
 		const strip = await screen.findByTestId("unsent-message-strip");

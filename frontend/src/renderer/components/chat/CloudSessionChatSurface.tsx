@@ -1497,7 +1497,8 @@ const CHAT_COMPACTED_EVENT = "chat.compacted";
 export interface CloudChatBranchView {
 	hiddenTurnIds: ReadonlySet<string>;
 	branchPoints: ConversationBranchPoint[];
-	activeBranchId: string;
+	/** "main" until an edit branched the chat; absent while it is not known. */
+	activeBranchId?: string;
 }
 
 export function toSnapshot(session: WorkspaceSession, events: CloudCpClientEvent[], viewerUserId?: string, { partial = false, branches, editable = false, sentIds, wakingTurnIds, now }: { partial?: boolean; branches?: CloudChatBranchView; editable?: boolean; sentIds?: ReadonlyMap<string, string>; wakingTurnIds?: ReadonlySet<string>; now?: number } = {}): ConversationSnapshot {
@@ -2308,7 +2309,8 @@ export function toSnapshot(session: WorkspaceSession, events: CloudCpClientEvent
 		continueTurnId: continueTurn?.state === "interrupted" ? continueTurn.id : "",
 		...(usage ? { usage } : {}),
 		...(compactedAt ? { compactedAt } : {}),
-		...(branches && branches.activeBranchId !== "main" ? { activeBranchId: branches.activeBranchId } : {}),
+		branchesOnlyByEdit: true,
+		...(branches?.activeBranchId ? { activeBranchId: branches.activeBranchId } : {}),
 		...(branches?.branchPoints.length ? { branchPoints: branches.branchPoints } : {}),
 		// File captures reach a Cloud agent inlined in the message text.
 		supportsFileReferences: true,
@@ -3187,6 +3189,7 @@ export function CloudSessionChatSurface({
 	const chatControls = useCloudChatControls({
 		client, orgId: cloud?.orgId, sessionId: session.id, features: offering.features,
 		disabled: readOnly || session.isTerminated === true, events: eventsQuery.data,
+		olderUnread: history?.hasOlder ? history.generation : undefined,
 		composerEpoch: () => leaseRef.current.epoch, refresh: () => void invalidate(),
 	});
 	const ownTurns = useMemo(() => ownMessageTurns(eventsQuery.data, me), [eventsQuery.data, me]);
