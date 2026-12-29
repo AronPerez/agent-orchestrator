@@ -17,7 +17,7 @@ import {
 	type ScrollViewProps,
 	type ViewProps,
 } from "react-native";
-import { SafeAreaListener } from "react-native-safe-area-context";
+import { SafeAreaListener, SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import Svg, { Circle, Defs, Pattern, Rect } from "react-native-svg";
 import { fleetReportsGoTo } from "../../product-ui/src/fleet-teams";
 import {
@@ -87,7 +87,7 @@ import { statusVisual, type Theme } from "./theme";
 import { useTheme, useThemedStyles } from "./ThemeProvider";
 import { ToastHost } from "./Toast";
 import { Button, Dot, EmptyState } from "./ui";
-import { gutter, iconSize, press, radius, space, stateOpacity, touchTarget, type } from "./tokens";
+import { fontScaleCap, gutter, iconSize, press, radius, space, stateOpacity, touchTarget, type } from "./tokens";
 import { rowDividerWidth } from "./divider";
 import { useApp } from "./store";
 import { MINUTE_MS, useNow } from "./useNow";
@@ -270,6 +270,9 @@ function unreadReasons(hosts: readonly MobileFleetHost[], phoneOffline: boolean)
 	return reasons.filter((reason) => reason !== undefined);
 }
 
+/** How long after a tap a second one still counts as a double tap. */
+const DOUBLE_TAP_MS = 500;
+
 /** The desktop's icon for each role. */
 const roleIcons: Record<MobileFleetNode["role"], FeatherIconName> = { orchestrator: "workflow", manager: "users", worker: "bot" };
 
@@ -406,53 +409,59 @@ function FleetSessionDetails({
 	const branch = worker?.branchNaming ? undefined : worker?.branch;
 	const machineName = host?.name ?? node.machineId;
 	const timeLeft = worker?.goal ? contractTimeLeft(worker, now) : undefined;
+	const android = Platform.OS === "android";
 
 	return (
-		<View
+		// Its own provider: the app's outer one measures the window, without this screen's navigation bar.
+		<SafeAreaProvider
 			accessibilityViewIsModal
 			onAccessibilityEscape={onBack}
 			style={[StyleSheet.absoluteFill, styles.details]}
 			testID="fleet-session-details"
 		>
+			<SafeAreaView
+				edges={android ? [] : ["top"]}
+				style={[styles.bar, styles.detailsBar, { paddingTop: android ? overlayTopInset : 0 }]}
+				testID="fleet-details-bar"
+			>
+				<Pressable
+					accessibilityLabel="Back to results"
+					accessibilityRole="button"
+					onPress={onBack}
+					style={({ pressed }) => [styles.back, styles.barBack, pressed && styles.pressed]}
+				>
+					<AppSymbol name="back" size={iconSize.sm} color={theme.accent} />
+					<Text maxFontSizeMultiplier={fontScaleCap.chrome} style={[styles.backLabel, styles.barBackLabel]}>Back to results</Text>
+				</Pressable>
+				{position < 0 ? null : (
+					<>
+						<Text maxFontSizeMultiplier={fontScaleCap.chrome} style={styles.position}>{`${position + 1} of ${total}`}</Text>
+						{([
+							["Previous result", "chevronBackward", position - 1],
+							["Next result", "chevronForward", position + 1],
+						] as const).map(([label, symbol, target]) => {
+							const disabled = target < 0 || target >= total;
+							return (
+								<Pressable
+									key={label}
+									accessibilityLabel={label}
+									accessibilityRole="button"
+									accessibilityState={{ disabled }}
+									disabled={disabled}
+									onPress={() => onStep(target)}
+									style={({ pressed }) => [styles.step, disabled && styles.stepDisabled, pressed && styles.pressed]}
+								>
+									<AppSymbol name={symbol} size={iconSize.md} color={theme.accent} />
+								</Pressable>
+							);
+						})}
+					</>
+				)}
+			</SafeAreaView>
 			<ScrollView
-				contentContainerStyle={{ paddingTop: Platform.OS === "android" ? overlayTopInset : 0, paddingBottom: contentBottomInset }}
+				contentContainerStyle={{ paddingBottom: contentBottomInset }}
 				contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
 			>
-				<View style={styles.bar}>
-					<Pressable
-						accessibilityLabel="Back to results"
-						accessibilityRole="button"
-						onPress={onBack}
-						style={({ pressed }) => [styles.back, styles.barBack, pressed && styles.pressed]}
-					>
-						<AppSymbol name="back" size={iconSize.sm} color={theme.accent} />
-						<Text style={styles.backLabel}>Back to results</Text>
-					</Pressable>
-					{position < 0 ? null : (
-						<>
-							<Text style={styles.position}>{`${position + 1} of ${total}`}</Text>
-							{([
-								["Previous result", "chevronBackward", position - 1],
-								["Next result", "chevronForward", position + 1],
-							] as const).map(([label, symbol, target]) => {
-								const disabled = target < 0 || target >= total;
-								return (
-									<Pressable
-										key={label}
-										accessibilityLabel={label}
-										accessibilityRole="button"
-										accessibilityState={{ disabled }}
-										disabled={disabled}
-										onPress={() => onStep(target)}
-										style={({ pressed }) => [styles.step, disabled && styles.stepDisabled, pressed && styles.pressed]}
-									>
-										<AppSymbol name={symbol} size={iconSize.md} color={theme.accent} />
-									</Pressable>
-								);
-							})}
-						</>
-					)}
-				</View>
 				<FleetSessionPath node={node} ancestors={ancestors} machineName={machineName} projectName={projectName} />
 				<View style={styles.detailsBody}>
 					<Text accessibilityRole="header" style={styles.detailsTitle}>{session.title}</Text>
@@ -498,7 +507,7 @@ function FleetSessionDetails({
 					</View>
 				) : null}
 			</ScrollView>
-		</View>
+		</SafeAreaProvider>
 	);
 }
 
@@ -971,8 +980,16 @@ export function FleetTreeList({
 		// A row far away isn't drawn yet: that went near it, so look it up again.
 		if (!place && looks > 1) nextLook.current = setTimeout(() => scrollToRow(key, looks - 1), 120);
 	}, [layout, list, scrollTo]);
+	/** The details just closed under a tap: a second one would open what the list has there. */
+	const [tapCovered, setTapCovered] = useState(false);
+	useEffect(() => {
+		if (!tapCovered) return;
+		const timer = setTimeout(() => setTapCovered(false), DOUBLE_TAP_MS);
+		return () => clearTimeout(timer);
+	}, [tapCovered]);
 	const backToResults = useCallback(() => {
 		setSelectedKey(undefined);
+		setTapCovered(true);
 		if (steppedKey.current) scrollToRow(steppedKey.current);
 	}, [scrollToRow]);
 	const results = useMemo(() => inspecting ? mobileFleetResults(visible.projects, visible.leadIns) : [], [inspecting, visible]);
@@ -992,6 +1009,7 @@ export function FleetTreeList({
 	const focusTeam = manager && manager.key !== teamKey ? () => {
 		showTeam(manager.key);
 		setSelectedKey(undefined);
+		setTapCovered(true);
 	} : undefined;
 	const toast = useToast();
 	const [changingManager, setChangingManager] = useState(false);
@@ -1521,6 +1539,7 @@ export function FleetTreeList({
 					changingManager={changingManager}
 				/>
 			) : null}
+			{tapCovered ? <View onStartShouldSetResponder={() => true} style={StyleSheet.absoluteFill} testID="fleet-tap-cover" /> : null}
 			<ToastHost toast={toast} bottomOffset={Platform.OS === "android" ? contentBottomInset : undefined} />
 		</>
 	);
@@ -1562,7 +1581,9 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
 	matches: { paddingHorizontal: gutter, paddingBottom: space.sm },
 	details: { backgroundColor: theme.bgBase },
 	bar: { flexDirection: "row", alignItems: "center" },
-	barBack: { flexGrow: 1, flexShrink: 1 },
+	detailsBar: { borderBottomWidth: rowDividerWidth, borderBottomColor: theme.borderDefault },
+	barBack: { flexGrow: 1, flexShrink: 1, paddingRight: space.sm },
+	barBackLabel: { flexShrink: 1 },
 	position: { ...type.footnote, color: theme.textTertiary, fontVariant: ["tabular-nums"] },
 	step: { minWidth: touchTarget, minHeight: touchTarget, alignItems: "center", justifyContent: "center" },
 	stepDisabled: { opacity: stateOpacity.disabled },
