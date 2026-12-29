@@ -30,13 +30,33 @@ const CARD_LINES = {
 	started: "swarm.card.started",
 } as const;
 
-/** The line under the goal's card, from the swarm record. A finished swarm's answer says it instead, where it left one. */
-export function SwarmCardStatus({ swarm, hostId, sessionId }: ChatProps) {
+/**
+ * The line under the goal's card, from the swarm record. A finished swarm's answer
+ * says it instead, where it left one. Its card reads nothing more: what may still
+ * wait for the person there shows at the message box and in the panel.
+ */
+export function SwarmCardStatus(props: ChatProps) {
+	if (props.swarm.state !== "done") return <UnfinishedCardStatus {...props} />;
+	return swarmAnswer(props.swarm) ? null : <CardLine {...props} line="finished" />;
+}
+
+function CardLine({ line, swarm, hostId, sessionId }: ChatProps & { line: keyof typeof CARD_LINES }) {
+	const { t } = useTranslation();
+	return (
+		<div role="status" className="flex flex-wrap items-center justify-end gap-x-2 text-xs text-muted-foreground">
+			<span>{t(CARD_LINES[line])}</span>
+			<Button type="button" variant="quiet" size="sm" onClick={() => openSwarmPanel(sessionUiKey(sessionId, hostId), swarm.id)}>
+				{t("swarm.view")}
+				<ChevronRight aria-hidden="true" className="size-icon-sm shrink-0" />
+			</Button>
+		</div>
+	);
+}
+
+function UnfinishedCardStatus(props: ChatProps) {
 	const { t, i18n } = useTranslation();
-	const { state, paused } = useSwarmStatus(swarm, hostId);
-	const done = swarm.state === "done";
-	if (done && swarmAnswer(swarm)) return null;
-	const line = done ? "finished" : swarmCardState(swarm, state);
+	const { state, paused } = useSwarmStatus(props.swarm, props.hostId);
+	const line = swarmCardState(props.swarm, state);
 	if (line === "waiting") {
 		return (
 			<p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -49,13 +69,7 @@ export function SwarmCardStatus({ swarm, hostId, sessionId }: ChatProps) {
 	const time = resetsAt ? formatResetTime(resetsAt, i18n.language) : undefined;
 	return (
 		<>
-			<div role="status" className="flex flex-wrap items-center justify-end gap-x-2 text-xs text-muted-foreground">
-				<span>{t(CARD_LINES[line])}</span>
-				<Button type="button" variant="quiet" size="sm" onClick={() => openSwarmPanel(sessionUiKey(sessionId, hostId), swarm.id)}>
-					{t("swarm.view")}
-					<ChevronRight aria-hidden="true" className="size-icon-sm shrink-0" />
-				</Button>
-			</div>
+			<CardLine {...props} line={line} />
 			{line === "paused" ? (
 				<div className="flex min-w-0 items-center gap-2 self-start">
 					<UsageLimitMarker />
