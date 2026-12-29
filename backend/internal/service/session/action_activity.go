@@ -277,7 +277,8 @@ func (s *Service) recordSpawnOutcome(ctx context.Context, cfg ports.SpawnConfig,
 		return
 	}
 	audience := cfg.ParentSessionID
-	if audience == "" {
+	// A chat the user opens in a tab is not the parent's action.
+	if audience == "" || cfg.OpensTabChat() && caller.From(ctx) == "" {
 		return
 	}
 	operationID := string(child.ID)

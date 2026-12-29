@@ -254,7 +254,7 @@ func TestTaskStatusIsNotDoneWhileAWokenAgentWorks(t *testing.T) {
 	ask(bossConv, "", domain.ActivityKindUserInput, "ao-ask-2")
 	act(boss, domain.ActivityWaitingInput, time.Minute)
 	wantAsk("the goal's turn ended with a question open", boss)
-	must(store.FailPendingInputs(ctx, bossConv.ID, start))
+	must(store.FailPendingInputs(ctx, bossConv.ID, "", start))
 	want("the question was withdrawn", taskStatusDone)
 
 	// The answer reaches the agent as its next message.
@@ -458,7 +458,7 @@ func TestTaskNeedsInputWhileAWorkerAsksInItsRunningTurn(t *testing.T) {
 	answer(workerConv, "ao-ask-2", `{"action":"cancel"}`)
 	want("the question was dismissed", taskStatusRunning)
 	ask(workerConv, "", domain.ActivityKindUserInput, "ao-ask-3")
-	must(store.FailPendingInputs(ctx, workerConv.ID, tick()))
+	must(store.FailPendingInputs(ctx, workerConv.ID, "", tick()))
 	want("the question expired", taskStatusRunning)
 	ask(workerConv, "", domain.ActivityKindUserInput, domain.DecisionCardRequestPrefix+"call")
 	want("the worker raised a decision call", taskStatusRunning)
