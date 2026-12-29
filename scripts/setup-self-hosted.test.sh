@@ -438,7 +438,7 @@ PY
 		[[ "$(readlink "$tmp/host/current")" == "$good" ]] || { printf '%s\n' 'unready release left the new release active' >&2; exit 1; }
 		[[ "$(grep -c '^restart$' "$tmp/restarts.log")" == 2 ]] || { printf '%s\n' 'unready release did not restart the previous service' >&2; exit 1; }
 		;;
-	desktop-upgrade|headless-upgrade|failed-desktop-upgrade|stale-desktop-readiness)
+	desktop-upgrade|headless-upgrade|failed-desktop-upgrade|stale-desktop-readiness|interrupted-desktop-upgrade)
 		export HOME="$tmp/home" AO_HOST_INSTALL_DIR="$tmp/host" AO_DATA_DIR="$tmp/data" AO_RUN_FILE="$tmp/run.json"
 		export TEST_EVENTS="$tmp/events" TEST_STATUS="$tmp/status" TEST_UPGRADE_CASE="$1"
 		mkdir -p "$HOME" "$AO_DATA_DIR"
@@ -480,10 +480,15 @@ SH
 		cat > "$tmp/bin/open" <<'SH'
 #!/bin/sh
 for arg; do
-  case "$arg" in AO_APP_RUN_ID=*) app_run_id="${arg#*=}" ;; esac
+  case "$arg" in
+    AO_APP_RUN_ID=*) app_run_id="${arg#*=}" ;;
+    AO_KEEP_DAEMON=1) keep_daemon=1 ;;
+  esac
 done
 echo app-open >> "$TEST_EVENTS"
 [ ! -f "$AO_HOST_INSTALL_DIR/loaded" ] || exit 2
+[ "$TEST_UPGRADE_CASE" != interrupted-desktop-upgrade ] || exec /bin/sleep 30
+[ "${keep_daemon:-}" = 1 ] || exit 2
 [ "$TEST_UPGRADE_CASE" != failed-desktop-upgrade ] || exit 1
 if [ "$TEST_UPGRADE_CASE" = stale-desktop-readiness ]; then
   app_run_id=previous-app
@@ -516,7 +521,21 @@ SH
 		[[ "$1" == headless-upgrade ]] || args+=(--launch-app)
 		if [[ "$1" == stale-desktop-readiness ]]; then : > "$TEST_STATUS.arm-race"; fi
 		result=0
-		PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
+		if [[ "$1" == interrupted-desktop-upgrade ]]; then
+			PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 &
+			installer_pid=$!
+			for ((attempt = 1; attempt <= 100; attempt++)); do
+				[[ ! -s "$TEST_EVENTS" ]] || break
+				/bin/sleep 0.05
+			done
+			kill -TERM "$installer_pid"
+			wait "$installer_pid" || result=$?
+			[[ "$result" == 143 && "$(cat "$TEST_EVENTS")" == app-open ]] || { cat "$tmp/out" >&2; exit 1; }
+			[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] ||
+				{ printf '%s\n' 'Interrupted desktop upgrade did not restore the prior release without starting a second daemon.' >&2; exit 1; }
+		else
+			PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
+		fi
 		case "$1" in
 			desktop-upgrade)
 				[[ "$result" == 0 ]] || { cat "$tmp/out" >&2; exit 1; }

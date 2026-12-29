@@ -90,7 +90,11 @@ esac
 
 stage="$(mktemp -d "$host_root/.setup.XXXXXX")"
 app_waiter=""
+desktop_rollback_pending=false
 cleanup() {
+	if "$desktop_rollback_pending"; then
+		restore_desktop_release || true
+	fi
 	if [[ -n "$app_waiter" ]]; then
 		kill "$app_waiter" 2>/dev/null || true
 		wait "$app_waiter" 2>/dev/null || true
@@ -411,6 +415,10 @@ PY
 			printf 'Previous Orchestrator release restored at %s/current, but its LaunchAgent did not start.\n' "$host_root" >&2
 		fi
 	}
+	restore_desktop_release() {
+		ln -sfn "$previous_target" "$host_root/current" || return
+		printf '%s\n' 'Restored the previous host release at current. Quit the app and confirm its daemon has stopped before starting the previous LaunchAgent.' >&2
+	}
 	launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
 	# A disabled label (e.g. toggled off in Login Items) makes bootstrap fail with EIO.
 	if ! "$launch_app"; then
@@ -423,10 +431,15 @@ PY
 		restore_previous_launch_agent
 		exit 1
 	fi
+	if "$launch_app"; then
+		desktop_rollback_pending=true
+		trap 'exit 130' INT
+		trap 'exit 143' TERM
+	fi
 	ln -sfn "$release" "$host_root/current"
 	if "$launch_app"; then
 		app_run_id="apprun-$(python3 -c 'import uuid; print(uuid.uuid4())')"
-		app_env=(--env "AO_APP_RUN_ID=$app_run_id")
+		app_env=(--env "AO_APP_RUN_ID=$app_run_id" --env AO_KEEP_DAEMON=1)
 		for name in AO_DATA_DIR AO_RUN_FILE AO_PORT; do
 			if [[ -n "${!name-}" ]]; then app_env+=(--env "${name}=${!name}"); fi
 		done
@@ -492,13 +505,14 @@ done
 		if ! kill -0 "$app_waiter" 2>/dev/null && status="$("$release/resources/daemon/ao" status --json)"; then
 			state="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))' 2>/dev/null || true)"
 		fi
+		printf '%s\n' 'The desktop daemon did not become ready.' >&2
 		if [[ "$state" == stopped || "$state" == stale ]]; then
 			restore_previous_launch_agent
+			printf '%s\n' 'Restored the previous host release at current.' >&2
 		else
-			ln -sfn "$previous_target" "$host_root/current"
-			printf '%s\n' 'Quit the app and confirm its daemon has stopped before starting the previous LaunchAgent.' >&2
+			restore_desktop_release
 		fi
-		printf '%s\n' 'The desktop daemon did not become ready. Restored the previous host release at current.' >&2
+		desktop_rollback_pending=false
 		exit 1
 	fi
 	if [[ "$platform" == Linux ]]; then
@@ -509,6 +523,7 @@ done
 	printf '%s\n' 'Orchestrator service did not become ready; inspect the service logs.' >&2
 	exit 1
 }
+desktop_rollback_pending=false
 if "$upgrade"; then
 	install_cli_link
 	prune_old_releases
