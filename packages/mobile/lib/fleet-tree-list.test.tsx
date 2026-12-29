@@ -1576,7 +1576,7 @@ describe("FleetTreeList", () => {
 	const outline = (view: ReactTestRenderer) => list(view).props.data
 		.filter((row: { kind: string }) => row.kind === "session")
 		.map(({ depth, node }: { depth: number; node: { session: { id: string } } }) => `${"  ".repeat(depth - 2)}${node.session.id}`);
-	const detailLines = (view: ReactTestRenderer) => texts(view).filter((line) => /^(Reports to|Spawned by|Parent unavailable|No recorded parent)/.test(line));
+	const detailLines = (view: ReactTestRenderer) => texts(view).filter((line) => /^(Reports to|Reports go to|Spawned by|Parent unavailable|No recorded parent)/.test(line));
 	const lookUps = () => fixtures.getSession.mock.calls.map(([, id]) => id);
 	async function renderTeam(sessions: HostedSession[], orchestrators: HostedOrchestrator[]) {
 		const view = render(sessions, [], "open", [], orchestrators);
@@ -1649,6 +1649,51 @@ describe("FleetTreeList", () => {
 
 		act(() => view.update(fleetList(team.map((session) => past(session.id, { parentSessionId: "Release" })), [], "open", [], [orchestrator("lead", UNNAMED)])));
 		expect(outline(view)).toEqual(["lead"]);
+	});
+
+	describe("the details of a closed manager", () => {
+		const boss = worker("Boss", { parentSessionId: "lead" });
+		const task = worker("Task", { parentSessionId: "Release" });
+		/** What its details say, after its row said the same. */
+		const said = (view: ReactTestRenderer, onRow?: string) => {
+			expect(workerRow(view, "Release")!.props.spokenProjectName).toBe(["Manager", onRow].filter(Boolean).join(" · "));
+			inspectRow(view, "Release");
+			return detailLines(view);
+		};
+
+		it("say where its workers' reports go, as its row does, and never who it reports to itself", async () => {
+			answerWith(past("Release", { parentSessionId: "old" }), past("old", { kind: "orchestrator" }));
+			const view = await renderTeam([task], [orchestrator("lead", UNNAMED)]);
+			expect(said(view, "Reports go to Orchestrator · lead")).toEqual(["Reports go to Orchestrator · lead", "Spawned by Orchestrator · old · Archived"]);
+		});
+
+		it("name a running manager above it only as who started it", async () => {
+			answerWith(past("Release", { parentSessionId: "Boss" }));
+			const view = await renderTeam([boss, task], [orchestrator("lead", UNNAMED)]);
+			toggleTeam(view, "Boss");
+			expect(said(view, "Reports go to Orchestrator · lead")).toEqual(["Reports go to Orchestrator · lead", "Spawned by Boss"]);
+		});
+
+		it("say nothing about reports while no orchestrator runs", async () => {
+			answerWith(past("Release", { parentSessionId: "Boss" }));
+			const view = await renderTeam([worker("Boss"), task], []);
+			toggleTeam(view, "Boss");
+			expect(said(view)).toEqual(["Spawned by Boss"]);
+		});
+
+		it("say nothing about reports that go to two places", async () => {
+			answerWith(past("Release", { parentSessionId: "lead" }));
+			const elsewhere = worker("Elsewhere", { parentSessionId: "Release", projectId: "other" });
+			const view = await renderTeam([task, elsewhere], [orchestrator("lead", UNNAMED)]);
+			expect(said(view)).toEqual(["Spawned by Orchestrator · lead"]);
+		});
+
+		it("still say that its own manager is gone", async () => {
+			answerWith(past("Release", { managerSessionId: "gone", parentSessionId: "lead" }));
+			const view = await renderTeam([task], [orchestrator("lead", UNNAMED)]);
+			expect(said(view, "Parent unavailable · Reports go to Orchestrator · lead").slice(1))
+				.toEqual(["Parent unavailable · gone", "Reports go to Orchestrator · lead", "Spawned by Orchestrator · lead"]);
+		});
 	});
 
 	it("says where the reports of an exited manager's workers go until it is back", () => {
@@ -1868,6 +1913,17 @@ describe("FleetTreeList", () => {
 			const { params } = openSheet(view);
 			expect(params).toMatchObject({ sessionId: "Release", hostId: "box", projectId: "project" });
 			expect(JSON.parse(params.closed!)).toEqual([{ id: "Closed", parentSessionId: "Release" }]);
+		});
+
+		it("is not offered for a closed manager", async () => {
+			answerWith(past("Release", { parentSessionId: "orch" }));
+			const view = renderTeams({}, teamSessions.filter(({ id }) => id !== "Release"));
+			await settle();
+			await inspectAsked(view, "Alone");
+			expect(offered(view)).toBe(true);
+			press(view, "Back to results");
+			await inspectAsked(view, "Release");
+			expect(offered(view)).toBe(false);
 		});
 
 		it("moves the session at once from the answer, says who to, and then follows the next read", async () => {
