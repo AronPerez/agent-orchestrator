@@ -102,6 +102,20 @@ func (g *accessGate) middleware(next http.Handler) http.Handler {
 			writeGrantRefused(w, r, catalogRefusal(r.Method, pattern))
 			return
 		}
+		// Only scoped spawns need the manifest to resolve the target project.
+		// Reject an insufficient grant before reading even that bounded part.
+		if len(who.Grant.Projects) > 0 && (pattern == "/api/v1/sessions" || pattern == "/api/v1/cloud-spawns") && isFileCommand(r) {
+			if refusal := who.Grant.Check(action, "", false); refusal != nil && refusal.Reason == access.ReasonLevel {
+				writeGrantRefused(w, r, refusal)
+				return
+			}
+			decoded, finish := openFileCommand(w, r)
+			defer finish()
+			if decoded == nil {
+				return
+			}
+			r = decoded
+		}
 		project, known, err := g.targetProject(r, rctx, action, who.Grant)
 		var refusal *access.Refusal
 		if err == nil {

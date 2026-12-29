@@ -35,10 +35,13 @@ func (m *Manager) MidTurnForMove(ctx context.Context, id domain.SessionID) (bool
 }
 
 func (m *Manager) midTurnForMove(ctx context.Context, rec domain.SessionRecord) (bool, error) {
-	if rec.IsTerminated || rec.Activity.State == domain.ActivityExited {
+	if rec.IsTerminated {
 		return false, nil
 	}
 	if domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
+		if rec.Activity.State == domain.ActivityExited {
+			return false, nil
+		}
 		return rec.MidTurnForMergeArchive(), nil
 	}
 	if rec.Activity.State == domain.ActivityActive || rec.Activity.State == domain.ActivityBlocked {

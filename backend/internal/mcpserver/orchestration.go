@@ -565,7 +565,7 @@ func callSessionSpawn(ctx context.Context, s *server, args map[string]any) (any,
 		}
 		body["managerSessionId"] = manager
 	}
-	for _, name := range []string{"prompt", "projectId", "kind", "harness", "model", "effort", "mode", "branch", "baseBranch"} {
+	for _, name := range []string{"prompt", "projectId", "kind", "harness", "model", "effort", "mode", "branch", "baseBranch", "folder"} {
 		if value := stringArg(args, name); value != "" {
 			body[name] = value
 		}

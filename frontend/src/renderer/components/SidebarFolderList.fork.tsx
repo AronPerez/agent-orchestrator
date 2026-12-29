@@ -138,7 +138,7 @@ export function FolderedSessionList({ scope, foldered, unfiled, level, flat = fa
 								{sessions.map((session) => row(session, true))}
 							</SessionFolder>
 						))}
-						<FolderDraftRow flat={flat} folders={foldered.folders} projectRef={projectRef} scope={scope} />
+						<FolderDraftRow detailed={false} flat={flat} folders={foldered.folders} projectRef={projectRef} scope={scope} />
 						{unfiled.filter((session) => !isPinnedWorker(session)).map((session) => row(session))}
 						{children}
 					</ul>
