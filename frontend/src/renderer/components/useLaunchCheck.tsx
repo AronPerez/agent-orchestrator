@@ -57,7 +57,7 @@ function writeParkedLaunch(hostKey: string, parked: ParkedLaunch | undefined): v
  * A task that started leaves the box. One that did not, or is still starting, comes back to it, under the same id unless
  * that is used up. While the service cannot be asked, the message waits above a free box. Nothing is ever sent from here.
  */
-export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, composerRef, isSending, savedLaunch, forgetLaunch, clearGoal }: {
+export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, composerRef, isSending, savedLaunch, forgetLaunch, clearGoal, onNeverStarted }: {
 	hostId?: string;
 	hostKey: string;
 	draftScope: ChatDraftScope;
@@ -69,6 +69,8 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 	savedLaunch: (clientMessageId: string) => PendingLaunch | undefined;
 	forgetLaunch: (clientMessageId: string) => void;
 	clearGoal: () => void;
+	/** The text of this send is back in the box and its task is known not to run. Not called while nobody knows. */
+	onNeverStarted: (clientMessageId: string) => void;
 }) {
 	const { t } = useTranslation();
 	const navigate = useNavigate();
@@ -76,7 +78,6 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 	const [startedId, setStartedId] = useState<string>();
 	const [started, setStarted] = useState<StartedTask & { hostKey: string }>();
 	const showStarted = (task: StartedTask) => setStarted({ ...task, hostKey });
-	const [returnedId, setReturnedId] = useState<string>();
 	// The box reads its draft when it mounts, and takes the files still in memory over the draft's.
 	const reloadBox = () => {
 		const { ok, draft } = loadChatSessionDraft(draftScope);
@@ -90,7 +91,6 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		if (launch?.goal && !goals.drafts[hostKey]) goals.setDraft(hostKey, launch.goal);
 		// Files staged for another project's workspace come back from their copies.
 		releaseLostStagedFiles(draftScope, launch?.projectId && launch.projectId !== projectId ? () => false : isTaskPreparationAlive);
-		setReturnedId(delivery.clientMessageId);
 		reloadBox();
 		return true;
 	};
@@ -98,7 +98,6 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 	/** A task started under this id, but maybe from the text before its edit, so the edited text stays for a send of its own. */
 	const returnEdited = (delivery: ChatComposerDelivery, launch: Pick<ParkedLaunch, "projectId" | "goal"> | undefined, task: StartedTask): boolean => {
 		if (!returnToBox(delivery, launch, false)) return false;
-		setReturnedId(undefined);
 		showStarted(task);
 		return true;
 	};
@@ -129,6 +128,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 			reloadBox();
 		} else if (outcome.kind === "none" || outcome.kind === "starting" || outcome.kind === "failed") {
 			if (!returnToBox(delivery, sentWith, launch?.cloud ? "unedited" : outcome.kind !== "failed")) return true;
+			if (!launch?.cloud && outcome.kind !== "starting") onNeverStarted(id);
 		} else if (outcome.kind === "undecided" && isParkableChatComposerDelivery(delivery) && parkChatComposerDelivery(draftScope, id).ok) {
 			writeParkedLaunch(hostKey, { id, ...sentWith });
 			if (goal) clearGoal();
@@ -157,7 +157,9 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		const box = composerRef.current;
 		if (isSending() || getChatComposerMutation(draftScope).pending || box?.hasPendingAttachments?.() || box?.hasUnsavedText?.()) return;
 		const launch = readParkedLaunch(hostKey, id);
-		if (outcome.kind === "started" ? returnEdited(delivery, launch, outcome.task) : returnToBox(delivery, launch, outcome.kind !== "failed")) writeParkedLaunch(hostKey, undefined);
+		if (!(outcome.kind === "started" ? returnEdited(delivery, launch, outcome.task) : returnToBox(delivery, launch, outcome.kind !== "failed"))) return;
+		if (outcome.kind === "none" || outcome.kind === "failed") onNeverStarted(id);
+		writeParkedLaunch(hostKey, undefined);
 	};
 
 	const settle = useLatestCallback(async (isCurrent: () => boolean): Promise<boolean> => {
@@ -200,8 +202,6 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 	const session = started?.session;
 	return {
 		showStarted,
-		/** The last send whose text came back to the box. */
-		returnedId,
 		check: {
 			quiet,
 			startedId,

@@ -200,8 +200,8 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	const [reportedLoadError, setReportedLoadError] = useState<string>();
 	// Why the daemon refused a retry of a send whose first answer was lost.
 	const [refusedRetry, setRefusedRetry] = useState<string>();
-	// Why a send from this page got no usable answer, said once its text is back in the box.
-	const [lostSend, setLostSend] = useState<{ id: string; reason: string }>();
+	// Why a send from this page got no usable answer, said once its task is known never to have started.
+	const [lostSend, setLostSend] = useState<{ id: string; reason: string; neverStarted?: boolean }>();
 	// The reason the composer shows with a refused brief, so a notice under it does not repeat it.
 	const [reportedSendError, setReportedSendError] = useState<string>();
 	// A fallback start keeps its request id until it is answered, so a retry after a
@@ -454,7 +454,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		clearPendingLaunch(hostKey, clientMessageId);
 		setLaunchRevision((revision) => revision + 1);
 	};
-	const { check: launchCheck, showStarted, returnedId } = useLaunchCheck({
+	const { check: launchCheck, showStarted } = useLaunchCheck({
 		hostId,
 		hostKey,
 		draftScope,
@@ -470,6 +470,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			resolveLaunch(clientMessageId);
 		},
 		clearGoal,
+		onNeverStarted: (clientMessageId) => setLostSend((lost) => lost?.id === clientMessageId ? { ...lost, neverStarted: true } : lost),
 	});
 
 	// Escape leaves, as closing the old dialog did; the draft is kept. Not while
@@ -946,7 +947,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		</div>
 	) : pendingLaunch && refusedRetry ? (
 		<p role="alert" className="px-1 text-xs text-destructive">{refusedRetry}</p>
-	) : lostSend && returnedId === lostSend.id ? (
+	) : lostSend?.neverStarted ? (
 		<p role="alert" className="px-1 text-xs text-destructive">{lostSend.reason}</p>
 	) : task.remoteLoadError && (!loadErrorInComposer || task.remoteLoadErrorAction) ? (
 		<div role={loadErrorInComposer ? undefined : "alert"} className="flex items-center gap-2 px-1 text-xs text-destructive">

@@ -2281,6 +2281,7 @@ describe("NewChatPage after a send whose answer was lost", () => {
 		await act(async () => { await composer.submit(); });
 		await waitFor(() => expect(saved().composer).toMatchObject({ text: "Add a size filter" }));
 		expect(saved().composer.delivery).toBeUndefined();
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 		expect(h.launch).toHaveBeenCalledTimes(1);
 
 		await act(async () => { await composer.submit(); });
@@ -2308,6 +2309,7 @@ describe("NewChatPage after a send whose answer was lost", () => {
 		const id = await loseAnswer();
 		await waitFor(() => expect(saved().composer).toMatchObject({ text: "Add a size filter", requestId: id }));
 		expect(saved().unsent).toBeUndefined();
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
 		h.launch.mockRejectedValueOnce(Object.assign(new Error("clientRequestId was already used"), { code: "CLIENT_REQUEST_CONFLICT", status: 409 }));
 		writeChatComposerText(draftScope, "Add a size filter, edited");
@@ -2316,6 +2318,22 @@ describe("NewChatPage after a send whose answer was lost", () => {
 		await waitFor(() => expect(saved().composer).toMatchObject({ text: "Add a size filter, edited", requestId: id }));
 		expect(saved().composer.delivery).toBeUndefined();
 		expect(screen.queryByText("Already started")).not.toBeInTheDocument();
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
+	it("takes the reason away when the next send under the same id may still be starting", async () => {
+		h.outcome = { kind: "none" };
+		await loseAnswer();
+		expect(await screen.findByRole("alert")).toHaveTextContent("Unable to start task");
+
+		h.outcome = { kind: "starting" };
+		h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+		const composer = installTerminalComposer();
+		await act(async () => { await composer.submit(); });
+		await waitFor(() => expect(saved().composer.text).toBe("Add a size filter"));
+		expect(saved().composer.delivery).toBeUndefined();
+		expect(h.launch).toHaveBeenCalledTimes(2);
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	});
 
 	it("keeps an edited text whose answer is lost too, since the task may have started from the first one", async () => {
@@ -2357,7 +2375,11 @@ describe("NewChatPage after a send whose answer was lost", () => {
 		}
 	});
 
-	it("sets the text aside while the service cannot be asked, then puts it above what was typed since", async () => {
+	it.each([
+		{ kind: "none", says: ["Unable to start task"] },
+		{ kind: "starting", says: [] },
+		{ kind: "unknown", says: [] },
+	] as const)("sets the text aside while the service cannot be asked, then puts it above what was typed since: $kind", async ({ kind, says }) => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		try {
 			h.outcome = { kind: "undecided" };
@@ -2367,11 +2389,13 @@ describe("NewChatPage after a send whose answer was lost", () => {
 			expect(goalNow()).toBeUndefined();
 			expect(h.workspace!.busy).toBe(false);
 			writeChatComposerText(draftScope, "Fix the header");
-			h.outcome = { kind: "none" };
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+			h.outcome = { kind };
 			await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
 			expect(saved().unsent).toBeUndefined();
 			expect(saved().composer).toMatchObject({ text: "Add a size filter\n\nFix the header", requestId: id });
 			expect(goalNow()).toEqual(goal);
+			expect(screen.queryAllByRole("alert").map((line) => line.textContent)).toEqual(says);
 		} finally {
 			vi.useRealTimers();
 		}
