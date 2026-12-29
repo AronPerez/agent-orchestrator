@@ -170,6 +170,7 @@ import {
 	reviveUnsentChatComposerDelivery,
 	subscribeChatDraftRuntime,
 	writeChatAttachments,
+	writeChatComposerContent,
 	writeChatExcerptReferences,
 	writeChatComposerText,
 	writeChatComposerResetContext,
@@ -3054,9 +3055,18 @@ export const ChatComposer = memo(function ChatComposer({
 	const saveDraft = useLatestCallback((ownerId: string) => {
 		if (!draftScope || !holdsDraft(ownerId)) return undefined;
 		flushPendingDraftPersist();
-		if (unsavedText.current) persistComposerText(unsavedText.current.text);
-		const attached = fileAttachments.getAttachments();
-		return { text: !unsavedText.current, files: persistAttachments(attached), attached: attached.map(({ id }) => id) };
+		const attachments = fileAttachments.getAttachments();
+		const attached = attachments.map(({ id }) => id);
+		const unsaved = unsavedText.current?.text;
+		if (unsaved !== undefined) {
+			if (!writeChatComposerContent(draftScope, { text: unsaved, attachments: describeAttachments(attachments) }).ok) {
+				if (heldScope) void pruneHeldFiles(heldScope);
+				return { text: false, files: false, attached };
+			}
+			// Saved by now: this only says so.
+			persistComposerText(unsaved);
+		}
+		return { text: true, files: persistAttachments(attachments), attached };
 	});
 	useImperativeHandle(
 		focusRef,

@@ -700,6 +700,27 @@ it("stores a goal whose box cannot be saved again in the room it had", async () 
 	}
 });
 
+it("leaves storage as it was when not all of the box fits in a goal's room", async () => {
+	const swarm = await lose("lose-request", withImage);
+	const { orchestratorId: _orchestratorId, text: _text, ...stored } = swarm.useSwarmStore.getState().requests[KEY]!;
+	// That it was refused did not fit any more.
+	const back: SwarmRequest = { ...stored, back: { error: "The goal was refused" } };
+	window.localStorage.setItem("ao.newTask.swarm.v1", JSON.stringify({ [KEY]: stored }));
+	swarm.useSwarmStore.setState({ workers: { "new-chat:local": [{ agent: "codex", task: "Write the tests" }] } });
+	const full = fillStorage(0);
+	try {
+		expect(swarm.saveInsteadOfSwarmRequest(KEY, back, () => false)).toBe(false);
+		expect(saved()[KEY]).toEqual(stored);
+		expect(swarm.useSwarmStore.getState().requests[KEY]).toBe(back);
+		expect(window.localStorage.getItem("ao.swarm.workers.v1")).toBeNull();
+		expect(swarm.saveInsteadOfSwarmRequest(KEY, back, () => true)).toBe(true);
+		expect(saved()[KEY]).toBeUndefined();
+		expect(window.localStorage.getItem("ao.swarm.workers.v1")).toContain("Write the tests");
+	} finally {
+		full.mockRestore();
+	}
+});
+
 describe("throwing a kept goal away", () => {
 	const dropped = async () => {
 		const swarm = await lose("lose-request", withImage);
@@ -725,7 +746,7 @@ describe("throwing a kept goal away", () => {
 	it("names its box's files in storage until it is brought back, also with no more room there", async () => {
 		const swarm = await lose("lose-request", withImage);
 		const noted = () => Object.values(JSON.parse(window.localStorage.getItem("ao.swarm.discardedFiles.v1") ?? "{}") as Record<string, { ids: string[] }>).map(({ ids }) => ids);
-		const full = fillStorage(80);
+		const full = fillStorage(0);
 		try {
 			swarm.dropSwarmRequest(KEY);
 			expect(noted()).toEqual([[boxImage.id]]);

@@ -746,6 +746,44 @@ test("a refused swarm goal is in the box once when New task is left and opened a
 	expect(String(fixture.goals.at(-1)!.text).split("Write the tests")).toHaveLength(2);
 });
 
+test("a refused swarm goal keeps its file when storage has room for the box's longer text but not for the file's name @T0", async ({ page, baseURL }) => {
+	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, firstGoal: "refused" }, "Add a size filter", TEXT);
+	await page.evaluate(() => {
+		const setItem = Storage.prototype.setItem;
+		const used = () => Object.entries({ ...localStorage }).reduce((sum, [key, value]) => sum + key.length + value.length, 0);
+		// The refused goal, and a draft of only its text: what is typed since fills the rest of the goal's room but for 60 characters.
+		const { orchestratorId: _orchestratorId, text: _text, ...goal } = Object.values(JSON.parse(localStorage.getItem("ao.newTask.swarm.v1")!))[0] as Record<string, unknown>;
+		const refused = JSON.stringify({ "local:storefront": { ...goal, back: { error: "The goal was refused" } } }).length - 2;
+		const draft = "ao.chat.draft:new-chat%3Alocal".length
+			+ JSON.stringify({ schemaVersion: 3, sessionId: "new-chat:local", incarnation: "new-chat:local", composer: { revision: 9, text: "Add a size filter\n\n", attachments: [] } }).length;
+		Object.assign(window, { typed: "x".repeat(refused - draft - 60) });
+		let room = 0;
+		Storage.prototype.setItem = function (key, value) {
+			if (key === "ao.newTask.swarm.v1" && value.includes('"back"') && !room) {
+				setItem.call(this, key, value);
+				room = used();
+				return;
+			}
+			const before = this.getItem(key);
+			if (key.startsWith("ao.chat.draft:") && !room) throw new DOMException("full", "QuotaExceededError");
+			setItem.call(this, key, value);
+			if (!room || used() <= room) return;
+			if (before === null) this.removeItem(key);
+			else setItem.call(this, key, before);
+			throw new DOMException("full", "QuotaExceededError");
+		};
+	});
+	await fixture.task.fill(await page.evaluate(() => (window as unknown as { typed: string }).typed));
+	await page.waitForTimeout(500);
+	fixture.releaseGoal();
+	await expect(page.getByText("The goal was refused")).toBeVisible();
+	await page.waitForTimeout(1000);
+	expect(await copies(page)).toEqual([TEXT.name]);
+	await page.reload();
+	await expect(fixture.task).toContainText("Add a size filter");
+	await sendsAgain(page, fixture, TEXT);
+});
+
 test("a refused swarm goal's picture still goes once its workspace is gone while the box cannot be saved @T0", async ({ page, baseURL }) => {
 	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, firstGoal: "refused" }, "Match this ", PICTURE);
 	await fillStorage(page);

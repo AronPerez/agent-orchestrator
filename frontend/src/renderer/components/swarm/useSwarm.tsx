@@ -21,7 +21,7 @@ import type { SwarmBox, SwarmCardView } from "./SwarmBoxContext";
 import { SwarmSuggestionNotice, SwarmUsageLimit } from "./SwarmStrips";
 import { SwarmWorkerRows } from "./SwarmWorkerRows";
 import {
-	checkSwarm, dropSwarmRequest, forgetSwarmRequest, keepSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, saveSwarmWorkers, setSwarmOn, setSwarmSuggestedFor, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
+	checkSwarm, dropSwarmRequest, forgetSwarmRequest, keepSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, saveInsteadOfSwarmRequest, saveSwarmWorkers, setSwarmOn, setSwarmSuggestedFor, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
 	type ReadStagedFile, type SwarmFile, type SwarmRequest, type SwarmWorker,
 } from "./swarm-request";
 import { useOrchestratorLimit } from "./useOrchestratorLimit";
@@ -192,17 +192,21 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		};
 		// Until the draft is saved, only the goal names its files after a restart.
 		const letGo = () => {
-			const save = () => {
-				const workers = saveSwarmWorkers();
-				const box = composerRef.current?.saveDraft?.(draftId);
-				return { workers, text: Boolean(box?.text), attached: box?.attached, all: Boolean(workers && box?.text && box.files) };
-			};
-			let saved = save();
-			forgetSwarmRequest(requestKey);
-			// The goal's own text may be what filled the storage.
-			if (!saved.all) saved = save();
-			if (saved.all) takenFiles.delete(requestKey);
-			else inBox.current = keepSwarmRequest(requestKey, back, saved);
+			const save = () => composerRef.current?.saveDraft?.(draftId);
+			const workers = saveSwarmWorkers();
+			const box = save();
+			if (workers && box?.text && box.files) forgetSwarmRequest(requestKey);
+			else {
+				const kept = keepSwarmRequest(requestKey, back, { workers, text: Boolean(box?.text), attached: box?.attached });
+				inBox.current = kept;
+				// The goal itself may be what fills the storage.
+				const saved = saveInsteadOfSwarmRequest(requestKey, kept, () => {
+					const retried = save();
+					return Boolean(retried?.text && retried.files);
+				});
+				if (!saved) return;
+			}
+			takenFiles.delete(requestKey);
 		};
 		put();
 		const timer = window.setInterval(put, BOX_RETRY_MS);

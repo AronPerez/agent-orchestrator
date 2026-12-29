@@ -159,6 +159,16 @@ function writeJson(key: string, value: unknown): boolean {
 	}
 }
 
+/** Puts back what `getItem` gave, or removes it. */
+function putStored(key: string, value: string | null) {
+	try {
+		if (value === null) window.localStorage.removeItem(key);
+		else window.localStorage.setItem(key, value);
+	} catch {
+		// It stays as it is.
+	}
+}
+
 function storedRequests(): Record<string, SwarmRequest> {
 	const stored = readJson(STORAGE_KEY);
 	if (!stored || typeof stored !== "object") return {};
@@ -226,7 +236,10 @@ function discardedFiles(): DiscardedFiles {
 
 /** Saves the ones whose Undo is not over. */
 function saveDiscardedFiles(files: DiscardedFiles) {
-	writeJson(DISCARDED_FILES_STORAGE_KEY, Object.fromEntries(Object.entries(files).filter(([, { until }]) => until > Date.now())));
+	const undoable = Object.entries(files).filter(([, { until }]) => until > Date.now());
+	// Not even an empty record stays: in full storage a goal brought back needs all the room it had.
+	if (undoable.length > 0) writeJson(DISCARDED_FILES_STORAGE_KEY, Object.fromEntries(undoable));
+	else putStored(DISCARDED_FILES_STORAGE_KEY, null);
 }
 
 function noteDiscardedFiles(request: SwarmRequest, until: number) {
@@ -683,6 +696,25 @@ export function keepSwarmRequest(key: string, request: SwarmRequest, saved: { te
 	const kept = JSON.stringify(next) === JSON.stringify(request) ? request : next;
 	keep(key, kept);
 	return kept;
+}
+
+/**
+ * Tries to save the box, and every box's rows, in the room of a goal that is back in it. All of it is saved and the goal
+ * forgotten, or storage is left as it was: a part of it could take the room that the goal needs to be kept.
+ */
+export function saveInsteadOfSwarmRequest(key: string, request: SwarmRequest, saveBox: () => boolean): boolean {
+	const keys = [WORKERS_STORAGE_KEY, STORAGE_KEY];
+	let before: Array<string | null>;
+	try {
+		before = keys.map((name) => window.localStorage.getItem(name));
+	} catch {
+		return false;
+	}
+	keep(key, undefined);
+	if (saveSwarmWorkers() && saveBox()) return true;
+	keys.forEach((name, at) => putStored(name, before[at] ?? null));
+	setEntry("requests", key, request);
+	return false;
 }
 
 const discarding = new Map<string, number>();
