@@ -34,6 +34,19 @@ func restoreForkDecisions(ctx context.Context, dataDir string, store *sqlite.Sto
 	} else if n > 0 {
 		log.Info("restored the reason on older decision calls", "restored", n)
 	}
+	if _, err := store.BackfillDecisionStreams(ctx); err != nil {
+		log.Warn("could not restore the stream of moved decision calls", "err", err)
+	}
+}
+
+// moveWaitingDecisions catches up with manager changes made before waiting
+// questions moved along.
+func moveWaitingDecisions(ctx context.Context, store *sqlite.Store, hostID string, log *slog.Logger) {
+	if n, err := store.MoveWaitingDecisions(ctx, hostID, time.Now()); err != nil {
+		log.Warn("could not move waiting questions to their stream", "err", err)
+	} else if n > 0 {
+		log.Info("moved waiting questions to their stream", "moved", n)
+	}
 }
 
 func wireForkExitInspection(sessMgr sessionLifecycle, lcStack *lifecycleStack) {

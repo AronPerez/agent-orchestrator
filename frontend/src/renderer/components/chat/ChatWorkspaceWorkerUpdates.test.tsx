@@ -17,7 +17,7 @@ import { botChatItems } from "../../lib/bot-chat";
 import { ChatLinkProvider, useChatLinkWorkspaces } from "./ChatMarkdown";
 import { BotEraLook, BubbleReplies, ChatBotIdentity, formatMessageTimestamp, formatTime, LiveWorkingMarkOverride } from "./ChatTimelineItems";
 import type { SubagentPanelHost } from "./SubagentPanel";
-import { TaskNamedLine, usePlainReferences } from "./WorkerUpdates";
+import { TaskNamedLine, usePlainReferences, WorkerUpdateRows } from "./WorkerUpdates";
 import { settingsQueryKey } from "../../hooks/useSettings";
 import { workspaceQueryKey } from "../../hooks/useWorkspaceQuery";
 import { chatFixtureEmpty } from "../../lib/chat-fixture";
@@ -569,6 +569,28 @@ describe("orchestrator worker updates", () => {
 		await userEvent.click(screen.getByRole("button", { name: /^1 background update/ }));
 		expect(screen.getByTestId("background-turn")).toHaveTextContent("New task named Chat Link Browser");
 		expect(screen.queryByText(/AO TASK TITLE UPDATE/)).not.toBeInTheDocument();
+	});
+
+	it.each([
+		["needs_input", "needs you"], ["stuck", "stuck"], ["blocked", "blocked"],
+	])("says a report's %s in the amber of the question mark, on its row and in the count", async (state, label) => {
+		renderOrchestrator([report("t1", 1, `[${state}] [iOS pages](ao://sessions/proj/proj-286)\nTunnel or loopback?`), reply("t1", 2, "Looking.")]);
+
+		const line = screen.getByTestId("worker-reports");
+		expect(within(line).getByText("1 needs you")).toHaveClass("text-status-in-review");
+		await userEvent.click(within(line).getByRole("button"));
+		expect(within(screen.getByTestId("worker-update")).getByText(label)).toHaveClass("text-status-in-review");
+	});
+
+	it("says it in amber on a row of its own, too", () => {
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<TooltipProvider>
+					<WorkerUpdateRows updates={[{ key: "r1", sessionId: "proj-286", projectId: "proj", name: "iOS pages", state: "needs_input", body: "Tunnel or loopback?", createdAt: at(1) }]} />
+				</TooltipProvider>
+			</QueryClientProvider>,
+		);
+		expect(within(screen.getByTestId("worker-update")).getByText("needs you")).toHaveClass("text-status-in-review");
 	});
 
 	it("draws only the reports sent with a human message that still need the user", async () => {

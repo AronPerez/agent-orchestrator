@@ -1,9 +1,12 @@
-import { fileObjectUrl, isSupportedImageAttachment, type FileAttachment } from "../hooks/useFileAttachments";
+import { fileObjectUrl, forgetStagedPaths, isSupportedImageAttachment, type FileAttachment } from "../hooks/useFileAttachments";
 import { keepUploadsWith, readBlobAsBase64, rememberUpload, type AttachmentUpload } from "./attachment-uploads";
-import { chatDraftScopeKey, loadChatSessionDraft, type ChatDraftScope } from "./chat-drafts";
+import { removeInlineImagePath } from "../components/chat/messageAttachments";
+import { chatDraftScopeKey, loadChatSessionDraft, writeChatAttachments, writeChatComposerText, type ChatDraftScope } from "./chat-drafts";
+import { isCloudAttachmentReference } from "./cloud-attachment-reference";
 import { done } from "./remote-chat-cache";
 
-// The bytes of files New task's box shows before a workspace exists to stage them in; its saved draft names them.
+// The bytes of the files in New task's box; its saved draft names them. A file attached before a workspace exists is
+// sent from here, and one staged in a workspace comes back from here once that workspace is gone.
 
 type HeldFile = {
 	scope: string;
@@ -44,6 +47,8 @@ const keyOf = (scope: ChatDraftScope, id: string) => JSON.stringify([chatDraftSc
 const saved = new Set<string>();
 const saving = new Set<string>();
 const heldAs = new WeakMap<Blob, [scope: string, id: string]>();
+// By file id, the prepared workspace it was staged in. A reload forgets it, and starts another workspace.
+const stagedIn = new Map<string, string>();
 
 keepUploadsWith(async (file, upload) => {
 	const key = heldAs.get(file);
@@ -113,6 +118,25 @@ export async function readHeldFiles(scope: ChatDraftScope, files: readonly FileA
 	} catch {
 		return [];
 	}
+}
+
+export function noteStagedIn(preparation: string, files: readonly FileAttachment[]): void {
+	for (const { id } of files) stagedIn.set(id, preparation);
+}
+
+/**
+ * Turns the draft's files whose prepared workspace is gone into held ones, before a box shows them: the box reads
+ * them back from their copies. A picture written into the text loses its place there. A send still out is left as it went.
+ */
+export function releaseLostStagedFiles(scope: ChatDraftScope, isAlive: (preparation: string) => boolean): void {
+	const loaded = loadChatSessionDraft(scope);
+	if (!loaded.ok || loaded.draft.composer.delivery) return;
+	const { text, attachments } = loaded.draft.composer;
+	const lost = attachments.filter(({ id, path }) => path && !isCloudAttachmentReference(path) && !isAlive(stagedIn.get(id) ?? ""));
+	if (lost.length === 0) return;
+	if (!writeChatAttachments(scope, attachments.map((file) => lost.includes(file) ? { ...file, path: "" } : file)).ok) return;
+	forgetStagedPaths(chatDraftScopeKey(scope), new Set(lost.map(({ id }) => id)));
+	writeChatComposerText(scope, lost.reduce((rest, { path }) => removeInlineImagePath(rest, path), text));
 }
 
 /** Deletes every copy the saved draft no longer names, in the box or in a send still out. */

@@ -104,6 +104,7 @@ vi.mock("./chat/ChatWorkspace", async () => {
 	};
 });
 vi.mock("./TaskComposer", () => ({
+	isTaskPreparationAlive: () => true,
 	useTaskLaunch: () => ({
 		launch: h.launch,
 		launchFallback: h.launchFallback,
