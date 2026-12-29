@@ -1737,6 +1737,7 @@ describe("FleetTreeList", () => {
 		});
 
 		const NOTHING_MOVED = { text: "Could not change the manager. Nothing moved.", tone: "warning" };
+		const NOT_CONFIRMED = { text: "Could not confirm the new manager. Check the list before you try again.", tone: "warning" };
 
 		it("says at once that nothing moved when it is refused, reads again, and can be tried again before that read is back", async () => {
 			fixtures.app.refreshHost.mockReturnValue(new Promise(() => {}));
@@ -1787,9 +1788,9 @@ describe("FleetTreeList", () => {
 		});
 
 		it.each([
-			["a read shows it did not", async () => worker("Tax", { parentSessionId: "Release" })],
-			["the read fails too", async () => { throw new Error("offline"); }],
-		])("says that nothing moved after no answer when %s", async (_what, read) => {
+			["that nothing moved after no answer when a read shows it did not", async () => worker("Tax", { parentSessionId: "Release" }), NOTHING_MOVED],
+			["that it is not known after no answer when the read fails too", async () => { throw new Error("offline"); }, NOT_CONFIRMED],
+		])("says %s", async (_what, read, message) => {
 			fixtures.changeSessionManager.mockRejectedValue(new Error("offline"));
 			fixtures.getSession.mockImplementation(read);
 			const view = renderTeams();
@@ -1797,7 +1798,7 @@ describe("FleetTreeList", () => {
 			await inspectAsked(view, "Tax");
 			await openSheet(view).choose("Reporting", "Reporting");
 			expect(fixtures.getSession).toHaveBeenCalledExactlyOnceWith({ hostId: "box" }, "Tax");
-			expect(said(view)).toMatchObject(NOTHING_MOVED);
+			expect(said(view)).toMatchObject(message);
 			expect(detailLines(view)).toEqual(["Reports to Release"]);
 			expect(fixtures.app.refreshHost).toHaveBeenCalledExactlyOnceWith("box");
 			expect(button(view, "Change manager")!.props.disabled).toBe(false);

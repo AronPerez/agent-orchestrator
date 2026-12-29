@@ -2166,6 +2166,36 @@ describe("DecisionCallPanel", () => {
 		});
 
 		it.each([
+			["a waiting question of a worker that moved", waiting, "payments", "Payments", ["Orchestrator", "Payments"]],
+			["a question it asked later", { ...waiting, id: "dec_1", raisedAt: at(9) }, "payments", "Payments", ["Orchestrator", "Payments"]],
+			["a question answered before it moved", call, "checkout", "Checkout", ["Orchestrator", "Checkout"]],
+			["a question without a team", waiting, undefined, undefined, ["Orchestrator"]],
+		])("names the team %s stands under", async (_name, asked, streamSessionId, streamName, shown) => {
+			ready([
+				{ id: "orch", kind: "orchestrator", title: "shop orchestrator" },
+				{ id: "checkout", title: "Checkout", parentSessionId: "orch" },
+				{ id: "payments", title: "Payments", parentSessionId: "orch" },
+				{ id: "w-5512", title: "worker 5512", parentSessionId: "checkout" },
+			]);
+			serve({ ...asked, projectId: "shop", projectName: "Shop", streamSessionId, streamName });
+			renderPanel();
+			const under = (await screen.findByText("Under")).nextElementSibling as HTMLElement;
+			expect(within(under).getAllByRole("link").map((link) => link.textContent)).toEqual(shown);
+			for (const team of ["Checkout", "Payments"]) {
+				expect(screen.queryAllByRole("link", { name: team })).toHaveLength(shown.includes(team) ? 1 : 0);
+			}
+		});
+
+		it("leaves a change of team out of the history", async () => {
+			serve(call, [
+				entry({ id: "r1", kind: "raised", authorKind: "session", authorSession: "w-5512" }),
+				entry({ id: "m1", kind: "stream_changed", authorKind: "system" }),
+			]);
+			renderPanel();
+			expect(within(await openHistory()).getAllByRole("listitem")).toHaveLength(1);
+		});
+
+		it.each([
 			[{ kind: "checking" } as const, undefined],
 			[{ kind: "offline", machine: "laptop" } as const, "Connect to laptop to open this session."],
 			[{ kind: "error" } as const, "Could not check this session."],

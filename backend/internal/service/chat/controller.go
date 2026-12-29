@@ -2007,6 +2007,12 @@ func (c *Controller) sendLocked(
 		if err := c.refuseIfHeld(ctx, msg); err != nil {
 			return domain.ConversationTurn{}, err
 		}
+		if queueWhenBusy && !msg.Parked {
+			var err error
+			if msg.Parked, err = c.parksBehindPerson(ctx, msg); err != nil {
+				return domain.ConversationTurn{}, err
+			}
+		}
 	}
 
 	// Bind retries to the client request before adding durable continuation context.
