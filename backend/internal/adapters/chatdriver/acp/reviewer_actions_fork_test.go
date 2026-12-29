@@ -127,6 +127,61 @@ func (c *reviewedChat) expectRun(when string, want domain.ReviewRunStatus) {
 	}
 }
 
+func TestBootRecoveryOfSettledReviewer(t *testing.T) {
+	for _, stopped := range []bool{true, false} {
+		name := "live"
+		if stopped {
+			name = "stopped"
+		}
+		t.Run(name, func(t *testing.T) {
+			chat := newRequestedReview(t)
+			ctx := t.Context()
+			run := chat.runs()[0]
+			ended := time.Now().UTC()
+			moved, err := chat.st.TransitionReviewRun(ctx, run.ID, []domain.ReviewRunStatus{domain.ReviewRunRunning}, domain.ReviewRunCompleted,
+				domain.ReviewRunPatch{Verdict: domain.VerdictApproved, EndedAt: &ended})
+			if err != nil || !moved {
+				t.Fatalf("settle review run: moved=%t err=%v", moved, err)
+			}
+			chat.reviewer.writeUpdate(finishedCommand("review-call"))
+			chat.reviewer.endTurn()
+			chat.waitForReview("settle reviewer turn", domain.TurnStateCompleted, "The change", domain.ActivityStatusCompleted)
+			hostID := string(chat.reviewer.session)
+			pid, ok := persistenthost.HostPID(chat.folder, hostID)
+			if !ok {
+				t.Fatal("reviewer has no host")
+			}
+			chat.stop()
+			if stopped {
+				if err := persistenthost.Shutdown(ctx, chat.folder, hostID); err != nil {
+					t.Fatal(err)
+				}
+				chat.reviewer.agent = t.TempDir()
+			}
+			chat.start()
+			engine := chat.engine()
+			if err := engine.RecoverChatReviewers(ctx); err != nil {
+				t.Fatalf("recover reviewer: %v", err)
+			}
+			chat.expectRun("after recovery", domain.ReviewRunCompleted)
+			recoveredPID, recovered := persistenthost.HostPID(chat.folder, hostID)
+			if stopped && recovered {
+				t.Fatal("boot launched a host for a stopped reviewer whose review had settled")
+			}
+			if !stopped && (!recovered || recoveredPID != pid || !chat.svc.HasLiveControllerForOwner(chat.owner())) {
+				t.Fatal("boot failed to adopt the existing reviewer host")
+			}
+			chat.expectReview("after recovery", domain.TurnStateCompleted, "The change", domain.ActivityStatusCompleted)
+			if stopped {
+				result, err := engine.TriggerWithOptions(ctx, chat.session, review.TriggerOptions{Harness: run.Harness, Rerun: true})
+				if err != nil || !result.Created || !chat.svc.HasLiveControllerForOwner(chat.owner()) {
+					t.Fatalf("explicit rerun did not restart the reviewer: created=%t err=%v", result.Created, err)
+				}
+			}
+		})
+	}
+}
+
 // Cancelling, reconfiguring and replacing a reviewer reach one that a restart
 // could not reconnect, as they reach one the service is connected to. Until the
 // reaper's first pass, its run still counts as running.
