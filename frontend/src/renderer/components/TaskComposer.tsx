@@ -2133,6 +2133,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 		isCoderCloudProject,
 		canSubmit,
 		readinessPending: !remoteLoadError && (settings === undefined || cloudCatalogLoading || endpointDiscoveryPending || usesChatPermissions && permissionDiscovery.isPending || !isCloudProject && !isStandalone && projectQuery.isPending || !isCloudProject && agentsQuery.isPending),
+		agentPicked: agentTouched,
 		projectLoading: !isCloudProject && !isStandalone && Boolean(projectId) && projectQuery.isPending &&
 			hostConnected && settings !== undefined && agentsQuery.isSuccess && !remoteLoadError &&
 			!cloudCatalogLoading && !endpointDiscoveryPending && (!usesChatPermissions || !permissionDiscovery.isPending),

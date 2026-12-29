@@ -325,6 +325,9 @@ func automationRunSummaryResponse(run domain.AutomationRun) AutomationRunSummary
 	if run.SessionID != nil {
 		response.SessionID = string(*run.SessionID)
 	}
+	if run.Closing() {
+		response.ClosingSince = run.LeaseExpiresAt
+	}
 	return response
 }
 func automationRunResponse(run domain.AutomationRun) AutomationRunResponse {

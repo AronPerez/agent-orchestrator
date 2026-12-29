@@ -919,6 +919,22 @@ describe("CommandPalette shortcuts", () => {
 });
 
 describe("CommandPalette drill-in + Enter", () => {
+	it("heads the open session's actions with its red alert when its start failed", async () => {
+		const failed = ctx.workspaces[0].sessions.find(({ id }) => id === "w-fix")!;
+		Object.assign(failed, { status: "idle", provisionState: "failed" });
+		ctx.params = { projectId: "proj-1", sessionId: "w-fix" };
+		try {
+			renderPalette();
+			act(() => useUiStore.getState().setCommandPaletteOpen(true));
+			await screen.findByPlaceholderText(/search sessions/i);
+			const headings = [...document.querySelectorAll("[cmdk-group-heading]")];
+			const heading = headings.find((item) => item.textContent === "fix flake");
+			expect(heading?.querySelector("[data-session-marker]")).toHaveAttribute("data-session-marker", "attention");
+		} finally {
+			Object.assign(failed, { status: "working", provisionState: undefined });
+		}
+	});
+
 	it("jumps straight to a session on Enter", async () => {
 		ctx.params = {};
 		renderPalette();
@@ -1956,6 +1972,34 @@ describe("CommandPalette focus", () => {
 		pressEscape();
 		await waitFor(() => expect(opener).toHaveFocus());
 		opener.remove();
+	});
+
+	it.each([
+		{ page: "stays", focused: true },
+		{ page: "goes", focused: false },
+	])("after two quick closes, gives focus back only while its page is there (page $page)", async ({ page, focused }) => {
+		const opener = document.body.appendChild(document.createElement("button"));
+		opener.focus();
+		const palette = renderPalette();
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		vi.useFakeTimers();
+		try {
+			// New project closes Search, and so does the project picked there.
+			fireEvent.click(screen.getByText(rowTitle("New project")));
+			act(() => void vi.advanceTimersByTime(50));
+			act(() => void createProjectFlowMock.props?.onOpenExistingProject?.("/repos/lib"));
+			expect(navigateMock).toHaveBeenCalledTimes(1);
+			if (page === "goes") palette.unmount();
+			// Past the dialog's own hand-back, which is at once, so only the palette's later one is watched.
+			act(() => void vi.advanceTimersByTime(20));
+			opener.blur();
+			act(() => void vi.advanceTimersByTime(300));
+			expect(document.activeElement === opener).toBe(focused);
+		} finally {
+			vi.useRealTimers();
+			opener.remove();
+		}
 	});
 
 	it("opens a session's actions with Right at the end of the query, but not with a modifier held", async () => {

@@ -14,7 +14,7 @@ import { formatTimeTerse } from "../../lib/format-time";
 import { clientForSessionHost } from "../../lib/host-clients";
 import { LOCAL_HOST, sessionUiKey } from "../../lib/hosts";
 import { sessionNavigateTarget } from "../../lib/navigate-to-session";
-import { getSessionRowIndicator, isSessionRowWorkingIndicator } from "../../lib/session-presentation";
+import { getSessionRowIndicator, isSessionRowWorkingIndicator, sessionAttentionLabelKey } from "../../lib/session-presentation";
 import { uncoverSession } from "../../lib/uncover-session";
 import { cn } from "../../lib/utils";
 import { classifyWorker, NO_WORKER_FILTERS, sortWorkers, workerMatches, type ClassifiedWorker, type WorkerFilters } from "../../lib/worker-groups";
@@ -145,7 +145,10 @@ function SessionRow({ session, child, framed, onOpen }: { session: WorkspaceSess
 	const [composing, setComposing] = useState(false);
 	const indicator = getSessionRowIndicator(session);
 	const tone = indicator === null ? "text-muted-foreground" : indicator === "working" ? "text-status-working" : indicator === "fixing_ci" ? "text-status-validating" : SESSION_MARKER_ICONS[indicator].tone;
-	const status = getDisplayStatusLabel(session.displayStatus ?? "", (key, values) => t(key as never, values));
+	// The service has no status for a failed start: it would read "Idle" beside the red alert.
+	const status = indicator === "attention" && session.provisionState === "failed"
+		? t(sessionAttentionLabelKey(session))
+		: getDisplayStatusLabel(session.displayStatus ?? "", (key, values) => t(key as never, values));
 	const pr = session.prs?.[0];
 	const time = formatTimeTerse(session.lastInteractionAt ?? session.lastUserMessageAt ?? session.updatedAt);
 	const actions = framed;

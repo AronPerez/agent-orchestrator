@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, BackHandler, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, BackHandler, Keyboard, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import type { DashboardSession } from "./api";
 import { canRestore } from "./sessionStatus";
 import { AgentLogo } from "./AgentLogo";
@@ -28,6 +28,7 @@ import { LatticeCometLoader } from "./chat/LatticeCometLoader";
 import { normalizeConversationTitle } from "./chat/conversationMenuModel";
 import { useOpenPage } from "./pageNavigation";
 import { iconSize, space, type } from "./tokens";
+import { breakAfterDots, keepPartsWhole } from "./lineBreaks";
 import { userFacingError } from "./connectionError";
 import { reviewRouteForPR } from "./reviewView";
 import { peopleViewer, useSessionPeople } from "./cloud/peopleStore";
@@ -43,7 +44,6 @@ export const WorkerListRow = memo(
 	hostId,
 	rowKey,
 	projectName,
-	spokenProjectName,
 	counts,
 	ownerLook,
 	machine,
@@ -71,8 +71,6 @@ export const WorkerListRow = memo(
 	hostId?: string;
 	rowKey?: string;
 	projectName?: string;
-	/** What a screen reader says for `projectName` when the row has no room for all of it. */
-	spokenProjectName?: string;
 	/** Fleet's status counts for the team under this row. Shown in full, on more lines when needed. */
 	counts?: string;
 	/** The look of the V2 orchestrator that started it; `projectName` then reads "by {name}". */
@@ -273,7 +271,7 @@ export const WorkerListRow = memo(
 			// the row's actions, and announces that it has them.
 			accessibilityLabel={workerRowAccessibilityLabel({
 				title: row.title,
-				project: [spokenProjectName ?? row.project, counts].filter(Boolean).join(" · "),
+				project: [row.project, counts].filter(Boolean).join(" · "),
 				indicator,
 				displayStatus: session.displayStatus,
 				statusLabel: visual.label,
@@ -349,7 +347,6 @@ export const WorkerListRow = memo(
 		prev.nowBucket === next.nowBucket &&
 		prev.rowKey === next.rowKey &&
 		prev.projectName === next.projectName &&
-		prev.spokenProjectName === next.spokenProjectName &&
 		prev.counts === next.counts &&
 		prev.ownerLook === next.ownerLook &&
 		prev.hostId === next.hostId &&
@@ -480,16 +477,22 @@ function WorkerRowContents({
 	// ones stand out. A spinner, an alert or a pull request ready to merge keeps
 	// its row at full strength.
 	const quiet = readState === false && (indicator === null || indicator === "merged");
+	const { fontScale } = useWindowDimensions();
+	// Fleet's rows show their whole line under the title: it wraps, and what stands
+	// beside it stays level with its first line.
+	const wraps = treeDepth !== undefined;
+	const beside = (mark: ReactNode) => wraps
+		? <View style={[styles.beside, { minHeight: type.subheadline.lineHeight * fontScale }]}>{mark}</View> : mark;
 	const subtitle = (
-		<View style={[styles.subtitle, counts ? styles.shrink : undefined]}>
-			<AgentLogo harness={harness} size={12} />
-			{ownerLook ? <OrchestratorFace look={ownerLook} size={14} /> : null}
+		<View style={[styles.subtitle, wraps && styles.subtitleWraps, counts ? styles.shrink : undefined]}>
+			{beside(<AgentLogo harness={harness} size={12} />)}
+			{ownerLook ? beside(<OrchestratorFace look={ownerLook} size={14} />) : null}
 			{/* Shrinks after the machine, before the pill. */}
-			<Text style={[styles.meta, styles.project]} numberOfLines={1}>{row.project}</Text>
+			<Text style={[styles.meta, styles.project]} numberOfLines={wraps ? undefined : 1}>{wraps ? breakAfterDots(row.project) : row.project}</Text>
 			{/* The pull request right after its project: number, glyph and colour. */}
-			{pr ? <PullRequestPill pr={pr} t={t} styles={styles} /> : null}
-			{access ? <SharedAccessTag access={access} t={t} styles={styles} /> : null}
-			{peopleSessionId ? <RowPeople sessionId={peopleSessionId} styles={styles} /> : null}
+			{pr ? beside(<PullRequestPill pr={pr} t={t} styles={styles} />) : null}
+			{access ? beside(<SharedAccessTag access={access} t={t} styles={styles} />) : null}
+			{peopleSessionId ? beside(<RowPeople sessionId={peopleSessionId} styles={styles} />) : null}
 			{/* The machine, its glyph leading, at the line's far end, as the age
 			    ends the title's line. */}
 			{machine ? (
@@ -582,7 +585,7 @@ function WorkerRowContents({
 			{counts ? (
 				<View style={styles.subtitleAndCounts}>
 					{subtitle}
-					<Text style={styles.counts}>{counts}</Text>
+					<Text style={styles.counts}>{keepPartsWhole(counts)}</Text>
 				</View>
 			) : subtitle}
 		</View>
@@ -727,6 +730,8 @@ const makeStyles = (t: Theme) =>
 		// As Fleet's other rows show theirs.
 		counts: { ...type.caption1, color: t.textTertiary, flexShrink: 1 },
 		subtitle: { flexDirection: "row", alignItems: "center", gap: space.xs, minWidth: 0, overflow: "hidden" },
+		subtitleWraps: { alignItems: "flex-start" },
+		beside: { justifyContent: "center", flexShrink: 0 },
 		meta: { fontFamily: "DMSans_400Regular", flexShrink: 0, color: t.textTertiary, fontSize: type.subheadline.fontSize, lineHeight: type.subheadline.lineHeight, fontVariant: ["tabular-nums"] },
 		// Pushed to the line's end. Gives way first when the line runs short: Yoga
 		// weighs shrinking by flexShrink times width, so the machine's far larger

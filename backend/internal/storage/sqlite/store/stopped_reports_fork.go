@@ -94,6 +94,30 @@ func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, droppe
 	return nil
 }
 
+// returnReportsOfWithdrawnTurn puts back reports acknowledged for a message that
+// has left the queue already: a retry finds the message an earlier try saved,
+// whatever became of it. q must be a transaction.
+func (s *Store) returnReportsOfWithdrawnTurn(ctx context.Context, q *gen.Queries, turnID string, now time.Time) (bool, error) {
+	turn, err := q.SelectWithdrawnTurn(ctx, gen.SelectWithdrawnTurnParams{ID: turnID, NeverDelivered: domain.TurnErrorNeverDelivered})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, errors.Errorf("read turn %s of delivered reports: %w", turnID, err)
+	}
+	// A stop ended the session's subagents, so their results stay behind.
+	returned, err := q.RequeueReportsOfStoppedTurn(ctx, gen.RequeueReportsOfStoppedTurnParams{
+		TurnID: turnID, WithSubagents: turn.State != domain.TurnStateInterrupted,
+	})
+	if err != nil {
+		return false, errors.Errorf("requeue reports of withdrawn turn %s: %w", turnID, err)
+	}
+	if len(returned) > 0 && s.onUndelivered != nil {
+		s.onUndelivered(turn.HandledBySessionID, now)
+	}
+	return true, s.moveReadyReports(ctx, q, now)
+}
+
 // holdStoppedReports keeps reports from being due before at, in one batch with
 // those an earlier Stop left, so that the next message takes all of them. They
 // interrupt nothing when they are sent.

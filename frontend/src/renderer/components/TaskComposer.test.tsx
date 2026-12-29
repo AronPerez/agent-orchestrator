@@ -5307,10 +5307,14 @@ describe("useTaskLaunch on the new chat page", () => {
 		expect(task.remoteLoadError).toBeUndefined();
 		expect(task.readinessPending).toBe(true);
 		await waitFor(() => expect(task.projectLoading).toBe(true));
+		expect(task.agentPicked).toBe(false);
 		expect(task.canSubmit).toBe(false);
 		await act(async () => resolveProject({ data: { status: "ok", project: { id: "proj-1", config: {} } } }));
 		await waitFor(() => expect(task.canSubmit).toBe(true));
 		expect(task.agent.value).toBe("codex");
+		expect(task.agentPicked).toBe(false);
+		act(() => task.switchAgent("claude-code"));
+		expect(task.agentPicked).toBe(true);
 	});
 
 	it("does not admit project loading while the agent list is still loading", async () => {

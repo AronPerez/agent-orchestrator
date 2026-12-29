@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
@@ -22,8 +23,10 @@ func personsMessageQueued(ctx context.Context, store Store, conversationID strin
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(queue, func(q domain.QueuedTurn) bool { return typedByUser(q) || resumesUser(q) }), nil
+	return slices.ContainsFunc(queue, isPersons), nil
 }
+
+func isPersons(q domain.QueuedTurn) bool { return typedByUser(q) || resumesUser(q) }
 
 // personsMessagesHeld reports that a message of the person's waits after a turn
 // that did not complete, for them to send or delete. Call it with no turn
@@ -159,6 +162,28 @@ func (s *Service) MessagesHeld(ctx context.Context, id domain.SessionID, clientM
 		return false, false, err
 	}
 	return true, messageAlreadyRecorded(ctx, s.store, conversation.ID, clientMessageID), nil
+}
+
+type heldSinceStore interface {
+	MessagesHeldSince(context.Context, string, time.Time) ([]domain.QueuedTurn, error)
+}
+
+// MessagesHeldSince reports that a turn ended after since without completing while
+// a message of the person's was queued, whether or not it still is.
+func (s *Service) MessagesHeldSince(ctx context.Context, id domain.SessionID, since time.Time) (bool, error) {
+	turns, ok := s.store.(heldSinceStore)
+	if !ok {
+		return false, nil
+	}
+	conversation, err := s.store.ConversationForSession(ctx, id)
+	if errors.Is(err, domain.ErrNoConversation) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	held, err := turns.MessagesHeldSince(ctx, conversation.ID, since)
+	return slices.ContainsFunc(held, isPersons), err
 }
 
 // refuseIfHeldAsleep is refuseIfHeld for a session with no running agent, whose

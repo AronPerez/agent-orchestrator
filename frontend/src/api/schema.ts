@@ -9848,6 +9848,11 @@ export interface components {
             updatedAt: string;
         };
         AutomationRunSummaryResponse: {
+            /**
+             * Format: date-time
+             * @description When the run ended, while its session is still to be closed; omitted otherwise. An ordinary close takes 30 seconds at most.
+             */
+            closingSince?: null | string;
             errorMessage?: string;
             /** Format: date-time */
             finishedAt?: null | string;

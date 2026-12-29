@@ -2529,6 +2529,8 @@ export const ChatComposer = memo(function ChatComposer({
 		const delivery = current.ok ? current.draft.composer.delivery : durableDelivery;
 		if (!delivery || delivery.clientMessageId !== durableDelivery.clientMessageId) {
 			setDurableDelivery(delivery);
+			// Handed back or settled by the box that sent it: nothing is left to confirm.
+			if (!delivery) setDeliveryRecoveryNotice(null);
 			return;
 		}
 		// The chat already holds this message (or steer): it arrived though its answer was lost.
@@ -4430,10 +4432,12 @@ export const ChatComposer = memo(function ChatComposer({
 	// The strip shows the unsent message, the same message while its retry runs, or a short undo after a discard.
 	const retryingDelivery = retryingUnsent && durableDelivery?.clientMessageId === retryingUnsent ? durableDelivery : undefined;
 	const stripDelivery = unsent ?? retryingDelivery;
+	const stripImages = stripDelivery?.draft?.attachments.map((file) => file.path).filter((path) => IMAGE_ATTACHMENT_PATH.test(path) && !isCloudAttachmentReference(path));
 	const unsentStrip = stripDelivery?.draft ? (
 		<UnsentMessageStrip
 			text={stripDelivery.draft.text}
 			attachmentCount={stripDelivery.draft.attachments.length}
+			images={stripImages?.length ? { paths: stripImages, sessionId: previewSessionId, apiBaseUrl: assetOrigin } : undefined}
 			emptyText={unsentContextLabel?.(stripDelivery.clientMessageId)}
 			sending={!unsent}
 			retryDisabled={Boolean(busy || disabled || typingLocked || sendBlockedReason || durableDelivery || submitting || composerMutation.pending)}

@@ -307,6 +307,58 @@ describe("waiting chat questions", () => {
 		]);
 	});
 
+	it("counts the goal session's question that names no turn for the turn that last started before it", () => {
+		const started = [
+			{ id: "turn-0", startedAt: "2026-12-24T19:59:00Z" },
+			{ id: "turn-1", startedAt: "2026-12-24T20:00:10Z" },
+			{ id: "turn-3", startedAt: "2026-12-24T20:05:00Z" },
+			{ id: "turn-4", startedAt: null },
+		];
+		const asked = (id: string, createdAt: string, status = "pending") => activity(id, undefined as never, { createdAt, status });
+		const found = pendingSwarmQuestions(
+			swarm(),
+			new Map([
+				[
+					"orch",
+					{
+						activities: [
+							asked("before", "2026-12-24T20:00:09Z"),
+							asked("same-second-as-its-start", "2026-12-24T20:00:10Z"),
+							asked("answered", "2026-12-24T20:01:00Z", "resolved"),
+							asked("during", "2026-12-24T20:01:00Z"),
+							asked("same-second-as-the-next-start", "2026-12-24T20:05:00Z"),
+							asked("later-turn", "2026-12-24T20:05:01Z"),
+						],
+						turns: started,
+					} as never,
+				],
+			]),
+		);
+		expect(found.map((question) => question.activity.id)).toEqual(["during"]);
+	});
+
+	it("claims a question from the second a turn started in for no goal when an earlier turn could have asked it", () => {
+		const before = { id: "turn-0", startedAt: "2026-12-24T20:00:00Z" };
+		const goal = { id: "turn-1", startedAt: "2026-12-24T20:00:10Z" };
+		const next = { id: "turn-3", startedAt: "2026-12-24T20:05:00Z" };
+		const claimedOn = (hasMoreBefore: boolean, createdAt: string, turnId: string, ...started: unknown[]) =>
+			pendingSwarmQuestions(
+				swarm({ turnId }),
+				new Map([["orch", { activities: [activity("a", undefined as never, { createdAt })], turns: started, hasMoreBefore } as never]]),
+			).length;
+		const claimed = (createdAt: string, turnId: string, ...started: unknown[]) => claimedOn(false, createdAt, turnId, ...started);
+		// The goal's question, and the next goal starts within the second.
+		expect(claimed(next.startedAt, "turn-1", goal, next)).toBe(0);
+		expect(claimed(next.startedAt, "turn-3", goal, next)).toBe(0);
+		// Whichever of two that started in one second asked.
+		expect(claimed(goal.startedAt, "turn-1", goal, { ...next, startedAt: goal.startedAt })).toBe(0);
+		expect(claimed(goal.startedAt, "turn-1", before, goal)).toBe(0);
+		// An earlier turn may be on an older page of the chat.
+		expect(claimedOn(true, goal.startedAt, "turn-1", goal, next)).toBe(0);
+		// No earlier turn could have asked it.
+		expect(claimed(goal.startedAt, "turn-1", goal, next)).toBe(1);
+	});
+
 	it("takes the goal session's permission prompt only from this swarm's turn or a retry of it", () => {
 		const approval = (id: string, turnId: string, overrides: Record<string, unknown> = {}) => activity(id, turnId, { activityKind: "approval", ...overrides });
 		const found = pendingSwarmQuestions(
