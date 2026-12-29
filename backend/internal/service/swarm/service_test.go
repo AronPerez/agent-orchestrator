@@ -35,8 +35,9 @@ type reader struct {
 
 type callerKey struct{}
 
-func (r *reader) Goal(_ context.Context, id domain.SessionID, _ string) (domain.TaskStatus, error) {
+func (r *reader) Goal(ctx context.Context, id domain.SessionID, _ string) (domain.TaskStatus, error) {
 	r.reads++
+	r.caller = ctx.Value(callerKey{})
 	if r.gone[id] {
 		return domain.TaskStatus{}, swarm.ErrSessionGone
 	}

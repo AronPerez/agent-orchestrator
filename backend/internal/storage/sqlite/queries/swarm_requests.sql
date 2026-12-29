@@ -95,10 +95,11 @@ WHERE state = 'open' OR workers_json LIKE '%"state":"working"%'
 ORDER BY requested_at;
 
 -- name: SelectSwarmTerminalSwitches :many
--- A switch to chat that did not complete leaves the session in its terminal.
+-- One to chat that did not complete leaves the session in its terminal, and one to
+-- a terminal that failed or was cancelled leaves it in its chat.
 SELECT created_at, completed_at FROM session_interface_transitions
 WHERE session_id = sqlc.arg(session_id)
-    AND (target_mode = 'tui' OR (source_mode = 'tui' AND phase <> 'completed'));
+    AND ((target_mode = 'tui' AND phase NOT IN ('failed', 'cancelled')) OR (source_mode = 'tui' AND phase <> 'completed'));
 
 -- name: SelectSwarmUsageBefore :many
 -- What a session used by then, for each model. An event with no time is left out.

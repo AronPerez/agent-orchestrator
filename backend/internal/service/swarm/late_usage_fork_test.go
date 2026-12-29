@@ -3,11 +3,13 @@ package swarm_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/swarm"
 )
 
 type timedUsage struct {
@@ -93,10 +95,9 @@ func TestUsageRecordedAfterTheSwarmEndedIsCounted(t *testing.T) {
 	w.store.usage[builder] = []domain.UsageModelAggregate{spent("model-c", 1000, 1e9)}
 	wantUsage(t, "with usage that has no time", w.opened(builder).Usage, 12, 3, "model-a", domain.SwarmInexactMissingCounts)
 
-	// Deleting the session keeps what was recorded late.
-	w.store.usage[builder] = nil
+	// Deleting the session keeps what was shown, that some is missing too.
 	w.remove(builder)
-	wantUsage(t, "after the session's delete", w.opened(builder).Usage, 12, 3, "model-a")
+	wantUsage(t, "after the session's delete", w.opened(builder).Usage, 12, 3, "model-a", domain.SwarmInexactMissingCounts)
 }
 
 // switched records a switch of the worker's interface that ended in this phase.
@@ -172,6 +173,113 @@ func TestASavedCountIsNeverLowered(t *testing.T) {
 	rec.IsTerminated = true
 	w.must(w.store.UpdateSession(w.ctx, rec))
 	wantUsage(t, "the service has more and the worker's session has ended", w.opened(builder).Usage, 93, 2, "model-a")
+}
+
+// A switch to the terminal that failed or was cancelled leaves the worker in its chat.
+func TestASwitchToATerminalThatDidNotHappenDoesNotEndTheCount(t *testing.T) {
+	for _, phase := range []domain.SessionInterfaceTransitionPhase{domain.SessionInterfaceTransitionFailed, domain.SessionInterfaceTransitionCancelled} {
+		w, _, builder, finished := endedSwarm(t)
+		w.used(builder, finished.Add(-time.Second), spent("model-a", 5, 2e9))
+		w.switched(builder, domain.SessionModeChat, domain.SessionModeTUI, phase, finished.Add(500*time.Millisecond), finished.Add(700*time.Millisecond))
+		w.used(builder, finished.Add(time.Second), spent("model-a", 7, 1e9))
+		w.used(builder, w.again(builder), spent("model-b", 100, 50e9))
+		wantUsage(t, string(phase), w.opened(builder).Usage, 12, 3, "model-a")
+	}
+}
+
+// A count someone has seen stays, whatever happens to what it was counted from.
+func TestACountThatWasShownIsKept(t *testing.T) {
+	for name, saved := range map[string][]domain.UsageModelAggregate{"over a saved one": {spent("model-a", 40, 4e9)}, "with none saved": nil} {
+		t.Run(name, func(t *testing.T) {
+			shown := func(t *testing.T) (w *world, boss, builder domain.SessionID, kept func(why string)) {
+				w, boss, builder, finished := endedSwarm(t, saved...)
+				w.used(builder, finished.Add(-time.Second), spent("model-a", 12, 1e9))
+				tokens, cost := int64(12), 1.0
+				if saved != nil {
+					tokens, cost = 52, 5
+				}
+				kept = func(why string) {
+					t.Helper()
+					wantUsage(t, why, w.opened(builder).Usage, tokens, cost, "model-a")
+				}
+				kept("opened")
+				return w, boss, builder, kept
+			}
+			t.Run("the orchestrator is deleted", func(t *testing.T) {
+				w, boss, builder, kept := shown(t)
+				w.remove(boss)
+				kept("without the orchestrator")
+				w.remove(builder)
+				kept("without the worker too")
+			})
+			t.Run("the worker is moved to a terminal", func(t *testing.T) {
+				w, _, builder, kept := shown(t)
+				w.store.terminal[builder] = true
+				kept("in a terminal")
+				w.remove(builder)
+				kept("deleted there")
+			})
+		})
+	}
+}
+
+type unsaved struct{ facts }
+
+func (unsaved) SaveSwarmWorkers(context.Context, string, []domain.SwarmWorker) error {
+	return errors.New("the disk is full")
+}
+
+// A count that cannot be saved is not shown, since it could be lower next time.
+func TestACountThatCannotBeSavedIsNotShown(t *testing.T) {
+	w, _, builder, finished := endedSwarm(t, spent("model-a", 40, 4e9))
+	w.used(builder, finished.Add(-time.Second), spent("model-a", 12, 1e9))
+	w.svc = swarm.New(swarm.Deps{Store: unsaved{w.store}, Reader: w.reader, Log: slog.New(slog.DiscardHandler)})
+	wantUsage(t, "not saved", w.opened(builder).Usage, 40, 4, "model-a")
+	w.restart()
+	wantUsage(t, "saved", w.opened(builder).Usage, 52, 5, "model-a")
+}
+
+// A sweep still reading when the record is opened does not put the old count back.
+func TestASweepDoesNotReplaceACountSavedMeanwhile(t *testing.T) {
+	w, builder, _ := busyRecord(t)
+	w.done(builder, "build")
+	w.clock = w.clock.Add(time.Minute)
+	w.sweep()
+	before := *w.kept(builder).Usage.OutputTokens
+	w.used(builder, w.kept(builder).EndedAt.Add(-time.Millisecond), spent("model-a", 12, 1e9))
+	w.clock = w.clock.Add(time.Hour) // long enough for a sweep to read it again
+	shown := int64(0)
+	w.reader.during = func() { shown = *w.opened(builder).Usage.OutputTokens }
+	w.sweep()
+	if got := *w.kept(builder).Usage.OutputTokens; shown != before+12 || got != shown {
+		t.Fatalf("%d tokens were shown and then %d saved, want %d", shown, got, before+12)
+	}
+}
+
+// The record is the service's own, so who opens it does not limit the count.
+func TestTheCountIsNotReadAsWhoOpensTheRecord(t *testing.T) {
+	w, _, builder, finished := endedSwarm(t)
+	w.used(builder, finished.Add(-time.Second), spent("model-a", 12, 1e9))
+	w.reader.caller = nil
+	_, err := w.svc.Get(context.WithValue(w.ctx, callerKey{}, "an agent token"), "", "", w.only().ID)
+	w.must(err)
+	if w.reader.caller != nil {
+		t.Fatalf("the count was read as %v", w.reader.caller)
+	}
+	wantUsage(t, "saved", w.only().Workers[0].Usage, 12, 1, "model-a")
+}
+
+// A cost stays until every reply has a price, and then is the whole one.
+func TestAKnownCostStaysUntilLateUsageHasItsPrice(t *testing.T) {
+	w, _, builder, finished := endedSwarm(t, spent("model-a", 40, 1e9))
+	unpriced := spent("model-a", 2, 0)
+	unpriced.Cost.PricedEventCount = 0
+	w.used(builder, finished.Add(-time.Second), unpriced)
+	wantUsage(t, "no price yet", w.opened(builder).Usage, 42, 1, "model-a")
+	w.store.timed[builder][0].UsageModelAggregate = spent("model-a", 2, 5e8)
+	wantUsage(t, "the price came", w.opened(builder).Usage, 42, 1.5, "model-a")
+	w.remove(builder)
+	wantUsage(t, "after the session's delete", w.opened(builder).Usage, 42, 1.5, "model-a")
 }
 
 // A terminal session's status names no turn, so its record has no finish to count from.

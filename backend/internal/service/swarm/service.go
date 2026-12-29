@@ -122,7 +122,8 @@ type Service struct {
 	seen map[string]readMark
 	// writing holds one token: whoever writes a record holds it. It is a
 	// channel so that a delete can stop waiting. copies counts the workers
-	// copied before a delete: a reading listed before one is not saved.
+	// copied before a delete and the late counts saved: a reading listed before
+	// one is not saved.
 	writing   chan struct{}
 	copies    atomic.Int64
 	copyLimit time.Duration
@@ -222,11 +223,52 @@ func (s *Service) Get(ctx context.Context, caller domain.SessionID, project doma
 	if len(page.Swarms) == 0 {
 		return domain.Swarm{}, apierr.NotFound("SWARM_NOT_FOUND", "Unknown swarm")
 	}
-	swarm := page.Swarms[0]
-	if _, err := s.recount(ctx, &swarm, ""); err != nil {
-		s.log.Warn("swarm shown with the usage saved when it ended", "swarm", swarm.ID, "error", err)
+	swarm, err := s.withLateUsage(page.Swarms[0])
+	if err != nil {
+		s.log.Warn("swarm shown with the usage saved so far", "swarm", swarm.ID, "error", err)
 	}
 	return swarm, nil
+}
+
+// withLateUsage gives a swarm the usage recorded since it was saved. It is saved
+// before it is shown: the sessions it was counted from can be deleted, and a count
+// must not go down again. As in CopyBeforeDelete, no caller limits the reading.
+func (s *Service) withLateUsage(saved domain.Swarm) (domain.Swarm, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), s.copyLimit)
+	defer cancel()
+	found := saved
+	found.Workers = slices.Clone(saved.Workers)
+	if gained, err := s.recount(ctx, &found, ""); !gained {
+		return saved, err
+	}
+	release, err := s.holdWriting(ctx)
+	if err != nil {
+		return saved, err
+	}
+	defer release()
+	// Read again: a sweep can have saved the record since.
+	latest, err := s.store.ListSwarms(ctx, domain.SwarmFilter{ID: saved.ID})
+	if err != nil || len(latest) == 0 {
+		return saved, err
+	}
+	gained, recountErr := s.recount(ctx, &latest[0], "")
+	if gained {
+		if err := s.store.SaveSwarmWorkers(ctx, saved.ID, latest[0].Workers); err != nil {
+			return saved, err
+		}
+		s.copies.Add(1)
+	}
+	return latest[0], recountErr
+}
+
+// holdWriting takes the token whoever writes a record holds, unless ctx ends first.
+func (s *Service) holdWriting(ctx context.Context) (release func(), err error) {
+	select {
+	case s.writing <- struct{}{}:
+		return func() { <-s.writing }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // encodeCursor names a place in a newest-first list.
@@ -946,12 +988,29 @@ func (s *Service) recount(ctx context.Context, swarm *domain.Swarm, only domain.
 		if err != nil {
 			return gained, err
 		}
-		if processed(usage) > processed(worker.Usage) {
+		if rises(usage, worker.Usage) {
+			// A late reply can have no price yet. The cost known so far stays until then.
+			if usage.CostUSD == nil && worker.Usage != nil {
+				usage.CostUSD = worker.Usage.CostUSD
+			}
 			setUsage(worker, usage)
 			gained = true
 		}
 	}
 	return gained, nil
+}
+
+// rises reports a count that says more than the saved one: more tokens, or for the
+// same tokens a higher cost or that some are missing.
+func rises(usage, saved *domain.SwarmUsage) bool {
+	now, before := processed(usage), processed(saved)
+	if now != before || usage == nil || saved == nil {
+		return now > before
+	}
+	missing := func(u *domain.SwarmUsage) bool {
+		return slices.Contains(u.InexactReasons, domain.SwarmInexactMissingCounts)
+	}
+	return usage.CostUSD != nil && (saved.CostUSD == nil || *usage.CostUSD > *saved.CostUSD) || missing(usage) && !missing(saved)
 }
 
 func processed(usage *domain.SwarmUsage) (total int64) {
@@ -1093,13 +1152,12 @@ func (s *Service) CopyBeforeDelete(_ context.Context, id domain.SessionID) {
 	defer sentryobs.RecoverBackground()
 	ctx, cancel := context.WithTimeout(context.Background(), s.copyLimit)
 	defer cancel()
-	select {
-	case s.writing <- struct{}{}:
-		defer func() { <-s.writing }()
-	case <-ctx.Done():
-		s.log.Warn("worker not recorded before its delete", "session", id, "error", ctx.Err())
+	release, err := s.holdWriting(ctx)
+	if err != nil {
+		s.log.Warn("worker not recorded before its delete", "session", id, "error", err)
 		return
 	}
+	defer release()
 	swarms, err := s.store.ListSwarms(ctx, domain.SwarmFilter{WorkerSessionID: id})
 	if err != nil {
 		s.log.Warn("worker not recorded before its delete", "session", id, "error", err)
