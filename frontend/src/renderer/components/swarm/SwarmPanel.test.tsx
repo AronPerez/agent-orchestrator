@@ -77,6 +77,7 @@ const loadCalls = (...calls: DecisionCall[]) => {
 };
 const question = (turnId: string, options = ["No", "Yes, start it"]) => ({
 	turns: [{ id: turnId }],
+	messages: [] as { turnId: string; origin: string }[],
 	activities: [
 		{
 			id: "a1",
@@ -245,12 +246,24 @@ describe("SwarmPanel", () => {
 			const shows = await open();
 			const asked = question("turn-report");
 			const answered = { ...asked, activities: [{ ...asked.activities[0], status: "completed" }] };
+			const sentTogether = [{ turnId: "turn-queued", deliveredWithTurnId: "turn-other" }];
 			const others = {
 				answered,
 				"ordinary chat": question("turn-other"),
 				"a person's message that a report went along with": { ...question("turn-chat"), turns: [{ id: "turn-chat", hasHumanPrompt: true }] },
 				"a retry of that message, which is on an older page": { ...question("turn-again"), turns: [{ id: "turn-again", retryOfTurnId: "turn-chat", hasHumanPrompt: true }] },
-				"a running turn a queued report was sent into": { ...question("turn-other"), batchedDeliveries: [{ turnId: "turn-queued", deliveredWithTurnId: "turn-other" }] },
+				"a running turn a queued report was sent into": { ...question("turn-other"), batchedDeliveries: [{ turnId: "turn-queued", deliveredWithTurnId: "turn-other", steerActivityId: "steer-1" }] },
+				"a person's message sent with a queued report": { ...question("turn-other"), turns: [{ id: "turn-other", hasHumanPrompt: true }], batchedDeliveries: sentTogether },
+				"a queued report and a person's message sent with another one": {
+					...question("turn-other"),
+					messages: [{ turnId: "turn-typed", origin: "human" }],
+					batchedDeliveries: [...sentTogether, { turnId: "turn-typed", deliveredWithTurnId: "turn-other" }],
+				},
+				"a report sent with a person's message queued behind it": {
+					...asked,
+					messages: [{ turnId: "turn-typed", origin: "human" }],
+					batchedDeliveries: [{ turnId: "turn-typed", deliveredWithTurnId: "turn-report" }],
+				},
 				"a report not delivered yet": question("turn-claimed"),
 				"a reused worker's report, maybe about its other work": question("turn-old"),
 				"another goal's worker's report": question("turn-goal-2"),
@@ -259,8 +272,15 @@ describe("SwarmPanel", () => {
 				await shows(asked, "Needs you");
 				await shows(page, "In progress").catch((cause) => expect.fail(`${why}: ${cause}`));
 			}
-			await shows({ ...question("turn-retry"), turns: [{ id: "turn-report" }, { id: "turn-retry", retryOfTurnId: "turn-report" }] }, "Needs you");
-			await shows(answered, "In progress");
+			for (const page of [
+				{ ...question("turn-retry"), turns: [{ id: "turn-report" }, { id: "turn-retry", retryOfTurnId: "turn-report" }] },
+				// A report that waited in the queue went along with the message ahead of it.
+				{ ...question("turn-other"), messages: [{ turnId: "turn-other", origin: "automation" }], batchedDeliveries: sentTogether },
+				{ ...question("turn-again"), turns: [{ id: "turn-other" }, { id: "turn-again", retryOfTurnId: "turn-other" }], batchedDeliveries: sentTogether },
+			]) {
+				await shows(page, "Needs you");
+				await shows(answered, "In progress");
+			}
 			// The goal is a person's message too.
 			await shows({ ...question("turn-1"), turns: [{ id: "turn-1", hasHumanPrompt: true }] }, "Needs you");
 			await shows(answered, "In progress");

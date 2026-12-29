@@ -150,6 +150,15 @@ export function swarmCardState(swarm: Swarm, state: SwarmPanelState): SwarmCardS
 }
 
 /**
+ * The turn and those whose messages went out in it: what waits in the queue is
+ * sent as one. What was sent into a running turn is not among them.
+ */
+const sentAs = (page: ConversationPage, turnId: string) => [
+	turnId,
+	...(page.batchedDeliveries ?? []).filter((sent) => sent.deliveredWithTurnId === turnId && !sent.steerActivityId).map((sent) => sent.turnId),
+];
+
+/**
  * Whether `turnId` is the goal's own turn, one that took a report, or a retry of
  * either. A report can go along with a person's message: that turn is theirs, and
  * so is a retry of it, which says so itself when the first try is on an older page.
@@ -160,8 +169,9 @@ function fromGoal(page: ConversationPage, turnId: string | undefined, goalTurnId
 	for (let id = turnId; id && !seen.has(id); ) {
 		if (id === goalTurnId) return true;
 		const turn = page.turns.find((candidate) => candidate.id === id);
-		personal ||= Boolean(turn?.hasHumanPrompt);
-		if (!personal && reportTurnIds.includes(id)) return true;
+		const sent = sentAs(page, id);
+		personal ||= Boolean(turn?.hasHumanPrompt) || page.messages.some((message) => message.origin === "human" && sent.includes(message.turnId ?? ""));
+		if (!personal && sent.some((one) => reportTurnIds.includes(one))) return true;
 		seen.add(id);
 		id = turn?.retryOfTurnId;
 	}
