@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type DashboardSession, type OrchestratorLink } from "./api";
 import type { ArchiveSource } from "./archive/useArchivedSessions";
 import { CLOUD_HOST_ID } from "./cloud/mapping";
+import { UnreachableError } from "./connectionError";
 import type { HostedOrchestrator, HostedProject, HostedSession } from "./hostedRows";
 
 const fixtures = vi.hoisted(() => ({
@@ -2032,17 +2033,35 @@ describe("FleetTreeList", () => {
 		});
 
 		it.each([
-			["that nothing moved after no answer when a read shows it did not", async () => worker("Tax", { parentSessionId: "Release" }), NOTHING_MOVED],
-			["that it is not known after no answer when the read fails too", async () => { throw new Error("offline"); }, NOT_CONFIRMED],
-		])("says %s", async (_what, read, message) => {
-			fixtures.changeSessionManager.mockRejectedValue(new Error("offline"));
-			fixtures.getSession.mockImplementation(read);
+			["the time limit", new UnreachableError("timeout")],
+			["a lost connection, before or after the request went out", new UnreachableError("offline")],
+			["an error of the service or of a tunnel", new ApiError(504, "Gateway Timeout")],
+			["an answer that cannot be read", new SyntaxError("Unexpected end of JSON input")],
+		])("does not take the old manager as proof after %s: the change can still arrive", async (_what, cause) => {
+			fixtures.changeSessionManager.mockRejectedValue(cause);
+			fixtures.getSession.mockResolvedValue(worker("Tax", { parentSessionId: "Release" }));
 			const view = renderTeams();
 			toggleTeam(view, "Release");
 			await inspectAsked(view, "Tax");
 			await openSheet(view).choose("Reporting", "Reporting");
 			expect(fixtures.getSession).toHaveBeenCalledExactlyOnceWith({ hostId: "box" }, "Tax");
-			expect(said(view)).toMatchObject(message);
+			expect(said(view)).toMatchObject(NOT_CONFIRMED);
+			expect(detailLines(view)).toEqual(["Reports to Release"]);
+			expect(fixtures.app.refreshHost).toHaveBeenCalledExactlyOnceWith("box");
+			expect(button(view, "Change manager")!.props.disabled).toBe(false);
+			// It arrived after all: a later read brings it.
+			act(() => view.update(teamList({}, moved("Tax", "Reporting"))));
+			expect(detailLines(view)).toEqual(["Reports to Reporting", "Spawned by Release"]);
+		});
+
+		it("says that it is not known when the read fails too", async () => {
+			fixtures.changeSessionManager.mockRejectedValue(new UnreachableError("offline"));
+			fixtures.getSession.mockRejectedValue(new UnreachableError("offline"));
+			const view = renderTeams();
+			toggleTeam(view, "Release");
+			await inspectAsked(view, "Tax");
+			await openSheet(view).choose("Reporting", "Reporting");
+			expect(said(view)).toMatchObject(NOT_CONFIRMED);
 			expect(detailLines(view)).toEqual(["Reports to Release"]);
 			expect(fixtures.app.refreshHost).toHaveBeenCalledExactlyOnceWith("box");
 			expect(button(view, "Change manager")!.props.disabled).toBe(false);
