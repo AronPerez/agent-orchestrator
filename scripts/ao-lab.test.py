@@ -24,6 +24,9 @@ import time
 if sys.argv[1] == "host":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     time.sleep(120)
+elif sys.argv[1] == "provider":
+    helper = subprocess.Popen([sys.executable, __file__, "host"], start_new_session=True, env={})
+    pathlib.Path(sys.argv[2]).write_text(f"{os.getpid()} {helper.pid}")
 else:
     host = subprocess.Popen([sys.executable, __file__, "host"], start_new_session=True)
     data = pathlib.Path(os.environ["AO_DATA_DIR"])
@@ -36,6 +39,8 @@ else:
     chat.mkdir(parents=True)
     (chat / "host.json").write_text(json.dumps({"pid": host.pid}))
     (data / "evidence").write_text("keep this evidence")
+    if pathlib.Path(__file__).with_name("escape-helper").exists():
+        subprocess.run([sys.executable, __file__, "provider", data / "escaped-pids"], check=True)
     (data / "fixture-pids").write_text(f"{os.getpid()} {host.pid}")
     time.sleep(120)
 """
@@ -195,12 +200,30 @@ class OwnedLabTest(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertIsNone(self.process(daemon))
-        self.assert_running(host)
+        self.assertEqual(self.process(host)["parent_pid"], 1)
 
         self.assertIn(str(root / "data"), self.call("list"))
         self.assertIn("Owned processes after 15 s: 0", self.call("end", root))
         self.assertIsNone(self.process(host))
         self.assertEqual((root / "data" / "evidence").read_text(), "keep this evidence")
+
+
+    def test_end_refuses_incomplete_ancestry_of_escaped_helper(self):
+        self.fixture.with_name("escape-helper").touch()
+        root, daemon, host = self.start_lab()
+        provider, helper = map(int, (root / "data" / "escaped-pids").read_text().split())
+        identity = self.process(helper)
+        self.assertIsNotNone(identity)
+        self.addCleanup(self.reap_fixture, [identity])
+        self.assertIsNone(self.process(provider))
+        self.assertEqual(identity["parent_pid"], 1)
+        self.assertNotEqual(os.getsid(daemon), os.getsid(helper))
+
+        refusal = self.call("end", root, ok=False)
+        self.assertIn("incomplete process census", refusal)
+        self.assertRegex(refusal, rf"Unverified PIDs: \[[^\]]*\b{helper}\b")
+        self.assert_running(daemon, host, helper)
+        self.assertFalse(json.loads((root / "lab.json").read_text()).get("ended"))
 
 
 if __name__ == "__main__":

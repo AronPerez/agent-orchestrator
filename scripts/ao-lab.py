@@ -21,6 +21,7 @@ WAIT_SECONDS = 15
 CTL_KERN = 1
 KERN_PROCARGS2 = 49
 PROC_UID_ONLY = 4
+PROC_PIDUNIQIDENTIFIERINFO = 17
 PROC_PIDT_BSDINFOWITHUNIQID = 18
 BSD_INFO_SIZE = 136
 UNIQUE_INFO_SIZE = 56
@@ -43,13 +44,16 @@ def process(pid):
         return None
     if size != len(buf):
         raise Refused(f"unverified process identity for PID {pid}")
-    status, uid = struct.unpack_from("=I12xI", buf, 4)
-    unique, parent, generation = struct.unpack_from("=QQI", buf, BSD_INFO_SIZE + 16)
+    status, parent_pid, uid = struct.unpack_from("=I8xII", buf, 4)
+    unique, parent, generation, original_parent_generation = struct.unpack_from(
+        "=QQII", buf, BSD_INFO_SIZE + 16
+    )
     if status == SZOMB:
         return None
     if uid != os.getuid() or not unique or not generation:
         raise Refused(f"unverified process identity for PID {pid}")
-    return {"pid": pid, "unique": unique, "parent": parent, "generation": generation}
+    return {"pid": pid, "unique": unique, "parent": parent, "generation": generation,
+            "parent_pid": parent_pid, "original_parent_generation": original_parent_generation}
 
 
 def launch_environment(pid):
@@ -280,6 +284,31 @@ def chat_records(folder):
                 continue
 
 
+def peer_launches(root):
+    identities = set()
+    for peer in root.parent.glob("lab-*"):
+        if peer == root:
+            continue
+        try:
+            identities.add(load(root.parent, peer)["process"]["unique"])
+        except (Refused, OSError, ValueError, TypeError, KeyError):
+            continue
+    return identities
+
+
+def launch_matches(root, manifest, identity):
+    expected = {
+        os.fsencode(f"AO_LAB_OWNER={manifest['owner']}"),
+        os.fsencode(f"AO_DATA_DIR={root / 'data'}"),
+        os.fsencode(f"AO_RUN_FILE={root / 'running.json'}"),
+    }
+    pid = identity["pid"]
+    try:
+        return expected <= launch_environment(pid) and process(pid) == identity
+    except Refused:
+        return False
+
+
 def owned(root, manifest, verify_launch=True):
     found, unclear = processes()
     launched = manifest["process"]
@@ -300,25 +329,42 @@ def owned(root, manifest, verify_launch=True):
     root_matches = current is not None and current["unique"] == launched["unique"]
     if root_matches:
         found[current["pid"]] = current
-    if verify_launch and root_matches:
-        expected = {
-            os.fsencode(f"AO_LAB_OWNER={manifest['owner']}"),
-            os.fsencode(f"AO_DATA_DIR={root / 'data'}"),
-            os.fsencode(f"AO_RUN_FILE={root / 'running.json'}"),
-        }
-        if not expected <= launch_environment(current["pid"]) or process(current["pid"]) != current:
-            raise Refused("unverified lab launch identity")
+    if verify_launch and root_matches and not launch_matches(root, manifest, current):
+        raise Refused("unverified lab launch identity")
+
+    hosts = set(host_records(root))
+    if any(type(pid) is not int or pid <= 1 for pid in hosts):
+        raise Refused("unverified detached host identity")
+    peers = peer_launches(root)
+    active_ids = {entry["unique"] for entry in found.values()}
+    init_info = ctypes.create_string_buffer(UNIQUE_INFO_SIZE)
+    if LIB.proc_pidinfo(1, PROC_PIDUNIQIDENTIFIERINFO, ctypes.c_uint64(0),
+                        init_info, len(init_info)) != len(init_info):
+        raise Refused("incomplete process census; launchd identity is unverified")
+    init_generation, = struct.unpack_from("=I", init_info, 32)
+
+    def missing_ancestor(entry):
+        if entry["unique"] <= launched["unique"] or entry["unique"] in peers:
+            return False
+        # Reparented processes can report launchd as their parent but retain the earlier generation.
+        if entry["parent_pid"] == 1 and entry["original_parent_generation"] != init_generation:
+            return True
+        parent = entry["parent"]
+        return parent > launched["unique"] and parent not in active_ids and parent not in recorded
 
     tree = {}
     candidates = list(found.values())
     while True:
         added = []
         for entry in candidates:
-            if (recorded.get(entry["unique"]) == entry["pid"] or entry["parent"] in recorded):
-                tree[entry["pid"]] = entry
+            if recorded.get(entry["unique"]) == entry["pid"] or entry["parent"] in recorded:
                 added.append(entry)
+            elif (entry["pid"] in hosts and missing_ancestor(entry)
+                  and launch_matches(root, manifest, entry)):
+                added.append({**entry, "parent": launched["unique"]})
         if not added:
             break
+        tree.update((entry["pid"], entry) for entry in added)
         recorded.update((entry["unique"], entry["pid"]) for entry in added)
         candidates = [entry for entry in candidates if entry["pid"] not in tree]
 
@@ -326,10 +372,9 @@ def owned(root, manifest, verify_launch=True):
         remaining = sorted(pid for pid in tree if pid != launched["pid"])
         raise Refused(f"stale or unverified lab process identity. Verified remaining PIDs: {remaining}")
 
-    uncertain = set(recorded.values()) & unclear
-    for pid in host_records(root):
-        if type(pid) is not int or pid <= 1:
-            raise Refused("unverified detached host identity")
+    uncertain = unclear | {entry["pid"] for entry in candidates if missing_ancestor(entry)}
+    uncertain.update(entry["pid"] for entry in tree.values() if entry["unique"] in peers)
+    for pid in hosts:
         if pid in tree:
             continue
         try:
@@ -363,7 +408,7 @@ def end(parent, root):
                 verified, uncertain = owned(root, manifest, verify_launch)
                 verify_launch = False
                 if uncertain:
-                    raise Refused(f"unverified tracked process IDs {sorted(uncertain)}")
+                    raise Refused("incomplete process census; ownership is unverified")
                 for entry in verified.values():
                     captured[entry["unique"]] = entry
                 if not manifest.get("ending") or len(captured) > len(manifest["tracked"]):
