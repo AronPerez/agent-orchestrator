@@ -373,6 +373,8 @@ func TestAMessageDeletedWhileASleepingChatAcceptsItGivesItsReportBack(t *testing
 			if applied, err := q.st.SetSessionHibernated(ctx, testSession, record.Revision, &now); err != nil || !applied {
 				t.Fatalf("hibernate = %v, %v", applied, err)
 			}
+			// Still waking when the message is deleted.
+			q.svc.SetWakeCallback(func(ctx context.Context, _ domain.SessionID) error { <-ctx.Done(); return ctx.Err() })
 			st := &atAccept{Store: q.st}
 			wakes := newReportWakes(t, st, q.svc)
 			q.svc.SetReportCoordinator(wakes.reports)
