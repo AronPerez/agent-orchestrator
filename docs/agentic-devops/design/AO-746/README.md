@@ -78,7 +78,7 @@ INFO daemon listening
 
 The in-flight case follows existing boot settlement. A queued or launching run that lost its trigger does not become a running review merely because a host can start. A failed probe is an error, not proof of a dead host. A later trigger can still restore the stopped review.
 
-**Measured:** B, count launch lines by each fixture's exact `sessionID` within 60 seconds of listen in the isolated startup log, and use C for run states and G for process identity. Keep the settled stopped reviewer, live reviewer, recoverable reviewer and full-history worker counts distinct. Laptop baseline: 7 idle launches in the cited start. Lab target: 0 for settled stopped reviewers, same-process adoption for the live host, and successful settlement for a recoverable running review. Verify explicit retry still restores a stopped review. AO-719 target is full history with the same adapter selection. The laptop's adapter ratio describes the observation, with no new ratio target.
+**Measured:** B, count launch lines by the exact ID in the log's `sessionID` field within 60 seconds of listen, and use C for run states and G for process identity. The field contains the provider host ID for a reviewer and the ordinary session ID for a worker. Keep the settled stopped reviewer, live reviewer, recoverable reviewer and full-history worker counts distinct. Laptop baseline: 7 idle launches in the cited start. Lab target: 0 for settled stopped reviewers, same-process adoption for the live host, and successful settlement for a recoverable running review. Verify explicit retry still restores a stopped review. AO-719 target is full history with the same adapter selection. The laptop's adapter ratio describes the observation, with no new ratio target.
 
 **Switch:** Plain fix, reverted by one revert. Recovery keeps its existing live and active cases. The AO-719 comment has no behavioral switch.
 
@@ -310,7 +310,7 @@ Run these recipes on disposable fixtures. Set `AO_DATA_DIR` and `AO_RUN_FILE` to
 
 **A — Install lifecycle. B — Startup and lab log markers. C — SQLite samples. E — File and directory metadata.** The desktop Mac baseline lifecycle counts were bounded-tail totals. There was no `daemon listening` marker in the final baseline log tails, so those tails cannot measure a fresh startup window. For QA, bound the measurement to the new install or start window and pair start, ready, reviewer launches and delivered notices by time and process. Find the lab-only crash marker with `tail -c 262144 "$LAB_APP_STATE/daemon.log" | grep -F 'startup crash'` and repeat against `daemon.log.1`. The baseline did not include crash injection or the marker check.
 
-For step 2, enable debug logging and put the structured log capture from listen through the next 60 seconds in `LAB_STARTUP_LOG`. Include rotated records if necessary. Set `LAB_LAUNCH_FIXTURES` to a JSON object mapping the role labels `settled_reviewer`, `live_reviewer`, `recoverable_reviewer` and `full_history_worker` to their distinct lab session IDs. Use the structured capture once because the app log can mirror those records. Run the count only when the capture covers the full window within the bounded read. Keep fixture IDs and raw log lines private.
+For step 2, enable debug logging and put the structured log capture from listen through the next 60 seconds in `LAB_STARTUP_LOG`. Include rotated records if necessary. Set `LAB_LAUNCH_FIXTURES` to a JSON object with the lab review IDs for `settled_reviewer`, `live_reviewer` and `recoverable_reviewer`, and the ordinary lab session ID for `full_history_worker`. The recipe converts each review ID to the logged provider host ID `review-<review ID>` and uses the worker session ID as supplied. Use the structured capture once because the app log can mirror those records. Run the count only when the capture covers the full window within the bounded read. Keep fixture IDs and raw log lines private.
 
 ```python
 import collections, json, os, pathlib, shlex, sqlite3, time
@@ -346,15 +346,19 @@ for name, path in (("app", app_state / "daemon.log"),
 
 if startup_log := os.environ.get("LAB_STARTUP_LOG"):
     fixtures = json.loads(os.environ["LAB_LAUNCH_FIXTURES"])
-    by_session = {session_id: role for role, session_id in fixtures.items()}
+    reviewer_roles = ("settled_reviewer", "live_reviewer", "recoverable_reviewer")
+    by_logged_id = {f"review-{fixtures[role]}": role for role in reviewer_roles}
+    by_logged_id[fixtures["full_history_worker"]] = "full_history_worker"
+    if len(by_logged_id) != 4:
+        raise ValueError("Each fixture needs a distinct logged ID")
     launches = collections.Counter()
     for line in tail(pathlib.Path(startup_log), 262144):
         if b"Claude launch prepared" not in line:
             continue
         fields = dict(field.split("=", 1) for field in shlex.split(line.decode()) if "=" in field)
-        if fields.get("msg") == "Claude launch prepared" and fields.get("sessionID") in by_session:
-            launches[by_session[fields["sessionID"]]] += 1
-    print("Claude launch prepared by fixture:", {role: launches[role] for role in fixtures})
+        if fields.get("msg") == "Claude launch prepared" and fields.get("sessionID") in by_logged_id:
+            launches[by_logged_id[fields["sessionID"]]] += 1
+    print("Claude launch prepared by fixture:", {role: launches[role] for role in by_logged_id.values()})
 
 # C: bounded rowid samples and an indexed open-session read. No payload output.
 with sqlite3.connect((data / "ao.db").as_uri()+"?mode=ro",
