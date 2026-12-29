@@ -1699,6 +1699,8 @@ export function FleetOverview({
 			return;
 		}
 		setRevealKey(undefined);
+		// A card that kept the keyboard while the list was put in a new order is not scrolled to by focus alone.
+		listRef.current?.revealCard(revealKey);
 		drawnView()?.focusCard(revealKey);
 	// oxlint-disable-next-line react-hooks/exhaustive-deps -- one request selects, then focuses once the card is drawn
 	}, [revealKey, selectedKey]);
