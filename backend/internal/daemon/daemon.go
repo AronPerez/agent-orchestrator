@@ -2595,6 +2595,14 @@ func (d reportSemanticDelivery) MessagesHeld(ctx context.Context, id domain.Sess
 	return d.chat.MessagesHeld(ctx, id, deliveryID)
 }
 
+// MessagesHeldSince implements reportsvc.HeldMessages.
+func (d reportSemanticDelivery) MessagesHeldSince(ctx context.Context, id domain.SessionID, since time.Time) (bool, error) {
+	if d.chat == nil {
+		return false, nil
+	}
+	return d.chat.MessagesHeldSince(ctx, id, since)
+}
+
 var _ reportsvc.HeldMessages = reportSemanticDelivery{}
 
 func (d reportSemanticDelivery) Interrupt(ctx context.Context, id domain.SessionID) error {

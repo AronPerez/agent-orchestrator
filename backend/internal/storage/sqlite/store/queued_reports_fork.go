@@ -37,7 +37,7 @@ func moveQueuedReports(ctx context.Context, q *gen.Queries, conversationID, turn
 	if next == "" || from < 0 {
 		return "", nil
 	}
-	reports, err := q.MoveReportsToTurn(ctx, gen.MoveReportsToTurnParams{ToTurnID: next, FromTurnID: turnID})
+	reports, err := q.MoveReportsToTurn(ctx, gen.MoveReportsToTurnParams{ToTurnID: next, FromTurnID: turnID, MovedAt: nullTime(now)})
 	if err != nil || len(reports) == 0 {
 		return "", err
 	}

@@ -137,6 +137,141 @@ func (q *Queries) HoldStoppedReports(ctx context.Context, arg HoldStoppedReports
 	return err
 }
 
+const listMessagesQueuedAt = `-- name: ListMessagesQueuedAt :many
+SELECT queued.id, message.text, message.origin, message.sender_session_id, message.authored_by_user
+FROM conversation_turns AS queued
+JOIN conversation_messages AS message ON message.turn_id = queued.id AND message.role = 'user'
+JOIN conversation_turns AS sent ON sent.id = COALESCE(queued.promoted_to_turn_id, queued.id)
+WHERE queued.conversation_id = ?1
+  AND queued.requested_at <= ?2
+  AND NOT (sent.state = 'interrupted' AND sent.started_at IS NULL)
+  AND ((sent.started_at IS NULL AND sent.completed_at IS NULL)
+       OR COALESCE(sent.started_at, sent.completed_at) > ?2)
+`
+
+type ListMessagesQueuedAtParams struct {
+	ConversationID string
+	At             time.Time
+}
+
+type ListMessagesQueuedAtRow struct {
+	ID              string
+	Text            string
+	Origin          domain.MessageOrigin
+	SenderSessionID string
+	AuthoredByUser  int64
+}
+
+// The messages that were in the queue at a time, whatever became of them since,
+// except those a Stop took out: it leaves them interrupted before they started.
+// One sent with others started when the turn it was sent in did.
+func (q *Queries) ListMessagesQueuedAt(ctx context.Context, arg ListMessagesQueuedAtParams) ([]ListMessagesQueuedAtRow, error) {
+	rows, err := q.db.QueryContext(ctx, listMessagesQueuedAt, arg.ConversationID, arg.At)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMessagesQueuedAtRow{}
+	for rows.Next() {
+		var i ListMessagesQueuedAtRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Text,
+			&i.Origin,
+			&i.SenderSessionID,
+			&i.AuthoredByUser,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPromptedTurnsNotCompletedSince = `-- name: ListPromptedTurnsNotCompletedSince :many
+SELECT conversation_turns.id, conversation_turns.conversation_id, conversation_turns.handled_by_session_id, conversation_turns.provider_turn_id, conversation_turns.controller_generation, conversation_turns.state, conversation_turns.error_message, conversation_turns.requested_at, conversation_turns.started_at, conversation_turns.completed_at, conversation_turns.diff_json, conversation_turns.rolled_back_at, conversation_turns.plan_json, conversation_turns.branch_id, conversation_turns.promotion_started_at, conversation_turns.promoted_to_turn_id, conversation_turns.retry_of_turn_id, conversation_turns.handled_by_review_id, conversation_turns.usage_limit_resets_at, conversation_turns.usage_limit_auto_resume, conversation_turns.usage_limit_resume_error, conversation_turns.batched_input, conversation_turns.provider_input_text, conversation_turns.failure_code, conversation_turns.batch_delivery_kind, conversation_turns.batch_delivery_steer_id, conversation_turns.artifacts_json, conversation_turns.provider_delivery_state, conversation_turns.released_after_sequence, conversation_turns.released_rank, conversation_turns.provider_switch_json, conversation_turns.model, conversation_turns.reasoning_effort, conversation_turns.stopped_at, conversation_turns.stopped_by_session_id, conversation_turns.usage_limit_arm_version, conversation_turns.usage_limit_requires_verification FROM conversation_turns
+WHERE conversation_turns.conversation_id = ?1
+  AND conversation_turns.promoted_to_turn_id IS NULL
+  AND conversation_turns.state NOT IN ('queued', 'running', 'cancelled', 'completed')
+  AND conversation_turns.completed_at >= ?2
+  AND EXISTS (SELECT 1 FROM conversation_messages AS prompt
+              WHERE prompt.turn_id = conversation_turns.id AND prompt.role = 'user')
+`
+
+type ListPromptedTurnsNotCompletedSinceParams struct {
+	ConversationID string
+	Since          sql.NullTime
+}
+
+// The turns that carried a prompt and ended, since a time, with anything but
+// completion. Not limited to the active branch: each ended while it was.
+func (q *Queries) ListPromptedTurnsNotCompletedSince(ctx context.Context, arg ListPromptedTurnsNotCompletedSinceParams) ([]ConversationTurn, error) {
+	rows, err := q.db.QueryContext(ctx, listPromptedTurnsNotCompletedSince, arg.ConversationID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ConversationTurn{}
+	for rows.Next() {
+		var i ConversationTurn
+		if err := rows.Scan(
+			&i.ID,
+			&i.ConversationID,
+			&i.HandledBySessionID,
+			&i.ProviderTurnID,
+			&i.ControllerGeneration,
+			&i.State,
+			&i.ErrorMessage,
+			&i.RequestedAt,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.DiffJson,
+			&i.RolledBackAt,
+			&i.PlanJson,
+			&i.BranchID,
+			&i.PromotionStartedAt,
+			&i.PromotedToTurnID,
+			&i.RetryOfTurnID,
+			&i.HandledByReviewID,
+			&i.UsageLimitResetsAt,
+			&i.UsageLimitAutoResume,
+			&i.UsageLimitResumeError,
+			&i.BatchedInput,
+			&i.ProviderInputText,
+			&i.FailureCode,
+			&i.BatchDeliveryKind,
+			&i.BatchDeliverySteerID,
+			&i.ArtifactsJson,
+			&i.ProviderDeliveryState,
+			&i.ReleasedAfterSequence,
+			&i.ReleasedRank,
+			&i.ProviderSwitchJson,
+			&i.Model,
+			&i.ReasoningEffort,
+			&i.StoppedAt,
+			&i.StoppedBySessionID,
+			&i.UsageLimitArmVersion,
+			&i.UsageLimitRequiresVerification,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markStoppedReportBatchSent = `-- name: MarkStoppedReportBatchSent :exec
 UPDATE reports
 SET delivery_batch_id = delivery_batch_id || CAST(?1 AS TEXT)
@@ -168,7 +303,7 @@ SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledge
     delivered_turn_id = '', maybe_sent = 0,
     available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
     delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
-WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?1
+WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = ?1
   AND (CAST(?2 AS BOOLEAN)
        OR session_id NOT IN (SELECT id FROM sessions WHERE kind = 'subagent'))
 RETURNING id, session_id, project_id, state, note, message, created_at, delivery_state, available_at, settlement_deadline, repeat_count, claim_token, claimed_at, delivery_attempts, acknowledged_at, last_error, delivery_batch_id, verification_state, verification_evidence, verification_started_at, verification_completed_at, verification_workspace_revision, verification_interaction_at, unacknowledged_attempts, target_session_id, delivered_turn_id, filter_decision, filter_reason, follow_up_id, wake_key, waiting_on_session_id, moves_to_session_id, maybe_sent, moved_at
@@ -303,10 +438,37 @@ func (q *Queries) SelectLastEndedPromptedTurnState(ctx context.Context, conversa
 	return state, err
 }
 
+const selectWithdrawnTurn = `-- name: SelectWithdrawnTurn :one
+SELECT handled_by_session_id, state FROM conversation_turns
+WHERE id = ?1
+  AND (state IN ('cancelled', 'interrupted') OR (state = 'failed' AND error_message = ?2))
+  AND provider_delivery_state = 'none' AND provider_turn_id = '' AND started_at IS NULL
+  AND promoted_to_turn_id IS NULL
+`
+
+type SelectWithdrawnTurnParams struct {
+	ID             string
+	NeverDelivered string
+}
+
+type SelectWithdrawnTurnRow struct {
+	HandledBySessionID domain.SessionID
+	State              domain.TurnState
+}
+
+// A message that a stop, a delete or a close took out of the queue: the agent
+// never got it.
+func (q *Queries) SelectWithdrawnTurn(ctx context.Context, arg SelectWithdrawnTurnParams) (SelectWithdrawnTurnRow, error) {
+	row := q.db.QueryRowContext(ctx, selectWithdrawnTurn, arg.ID, arg.NeverDelivered)
+	var i SelectWithdrawnTurnRow
+	err := row.Scan(&i.HandledBySessionID, &i.State)
+	return i, err
+}
+
 const turnCarriesSubagentReports = `-- name: TurnCarriesSubagentReports :one
 SELECT EXISTS (
     SELECT 1 FROM reports
-    WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?1
+    WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = ?1
       AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')
 )
 `

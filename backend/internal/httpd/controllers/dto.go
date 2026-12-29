@@ -3583,7 +3583,8 @@ type AutomationRunSummaryResponse struct {
 	StartedAt    *time.Time `json:"startedAt,omitempty"`
 	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
 	// Manual is true for a run a person started with Run now.
-	Manual bool `json:"manual,omitempty"`
+	Manual       bool       `json:"manual,omitempty"`
+	ClosingSince *time.Time `json:"closingSince,omitempty" description:"When the run ended, while its session is still to be closed; omitted otherwise. An ordinary close takes 30 seconds at most."`
 }
 
 // AutomationResponse is the API representation of an automation definition.

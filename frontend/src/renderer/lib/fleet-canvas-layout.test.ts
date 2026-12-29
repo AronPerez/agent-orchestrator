@@ -896,7 +896,7 @@ describe("managers side by side, top down", () => {
 				Object.assign(worker, { pileState: undefined, team: true });
 				return some(worker.key, `${worker.key}-`, 1 + upTo(2));
 			});
-			const leadsManagers = subTeams.filter((helpers) => helpers.length > 1).length > 1;
+			const leadsManagers = subTeams.length > 1 && (2 * subTeams.length > workers.length || subTeams.every((helpers) => helpers.length > 1));
 			return [item(key, "lead" + key[1], { team: true, leadsManagers }), ...workers, ...subTeams.flat()];
 		};
 		const project = (index: number) => [

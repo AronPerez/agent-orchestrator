@@ -27,6 +27,31 @@ WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
 ORDER BY conversation_turns.completed_at DESC, conversation_turns.rowid DESC
 LIMIT 1;
 
+-- The turns that carried a prompt and ended, since a time, with anything but
+-- completion. Not limited to the active branch: each ended while it was.
+-- name: ListPromptedTurnsNotCompletedSince :many
+SELECT conversation_turns.* FROM conversation_turns
+WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
+  AND conversation_turns.promoted_to_turn_id IS NULL
+  AND conversation_turns.state NOT IN ('queued', 'running', 'cancelled', 'completed')
+  AND conversation_turns.completed_at >= sqlc.arg(since)
+  AND EXISTS (SELECT 1 FROM conversation_messages AS prompt
+              WHERE prompt.turn_id = conversation_turns.id AND prompt.role = 'user');
+
+-- The messages that were in the queue at a time, whatever became of them since,
+-- except those a Stop took out: it leaves them interrupted before they started.
+-- One sent with others started when the turn it was sent in did.
+-- name: ListMessagesQueuedAt :many
+SELECT queued.id, message.text, message.origin, message.sender_session_id, message.authored_by_user
+FROM conversation_turns AS queued
+JOIN conversation_messages AS message ON message.turn_id = queued.id AND message.role = 'user'
+JOIN conversation_turns AS sent ON sent.id = COALESCE(queued.promoted_to_turn_id, queued.id)
+WHERE queued.conversation_id = sqlc.arg(conversation_id)
+  AND queued.requested_at <= sqlc.arg(at)
+  AND NOT (sent.state = 'interrupted' AND sent.started_at IS NULL)
+  AND ((sent.started_at IS NULL AND sent.completed_at IS NULL)
+       OR COALESCE(sent.started_at, sent.completed_at) > sqlc.arg(at));
+
 -- Defer a claimed batch that waits with the person's held messages, and mark it as
 -- such. The mark is part of the batch id, so reports filed later do not join it.
 -- name: HoldReportBatch :execrows
@@ -47,7 +72,7 @@ SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledge
     delivered_turn_id = '', maybe_sent = 0,
     available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
     delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
-WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(turn_id)
+WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = sqlc.arg(turn_id)
   AND (CAST(sqlc.arg(with_subagents) AS BOOLEAN)
        OR session_id NOT IN (SELECT id FROM sessions WHERE kind = 'subagent'))
 RETURNING *;
@@ -92,9 +117,18 @@ WHERE project_id = sqlc.arg(project_id) AND delivery_state = 'claimed' AND claim
 -- name: TurnCarriesSubagentReports :one
 SELECT EXISTS (
     SELECT 1 FROM reports
-    WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(turn_id)
+    WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = sqlc.arg(turn_id)
       AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')
 );
+
+-- A message that a stop, a delete or a close took out of the queue: the agent
+-- never got it.
+-- name: SelectWithdrawnTurn :one
+SELECT handled_by_session_id, state FROM conversation_turns
+WHERE id = sqlc.arg(id)
+  AND (state IN ('cancelled', 'interrupted') OR (state = 'failed' AND error_message = sqlc.arg(never_delivered)))
+  AND provider_delivery_state = 'none' AND provider_turn_id = '' AND started_at IS NULL
+  AND promoted_to_turn_id IS NULL;
 
 -- name: FirstUnbatchedPendingReport :one
 SELECT id FROM reports
