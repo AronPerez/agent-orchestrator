@@ -508,7 +508,7 @@ func (s *Service) failQueuedSwitch(ctx context.Context, id domain.SessionID, con
 	} else if err != nil {
 		return err
 	}
-	return s.store.SettleTurnByID(ctx, turnID, domain.TurnStateFailed, reason, s.now())
+	return s.store.FailUnsentTurn(ctx, turnID, reason, s.now())
 }
 
 // applyPicksToActiveTarget gives the agent already running the model, effort

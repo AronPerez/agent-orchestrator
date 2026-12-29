@@ -528,7 +528,7 @@ func (c *Controller) startQueueLocked(ctx context.Context, turnID string) (Promo
 		if _, invalid := invalidBatchTurn(err); !invalid {
 			return PromoteQueuedTurnResult{}, err
 		}
-		if settleErr := c.store.SettleTurnByID(ctx, turnID, domain.TurnStateFailed, err.Error(), c.now()); settleErr != nil {
+		if settleErr := c.store.FailUnsentTurn(ctx, turnID, err.Error(), c.now()); settleErr != nil {
 			return PromoteQueuedTurnResult{}, settleErr
 		}
 		return PromoteQueuedTurnResult{}, errors.Errorf("%w: %s: %w", ErrTurnNotQueued, turnID, err)
@@ -964,6 +964,9 @@ func (c *Controller) SteerOrSend(
 			if failErr := c.store.FailQueuedBatch(context.WithoutCancel(ctx), c.conversation.ID,
 				queuedBatchIDs(batch), reason, c.now(), false); failErr != nil {
 				c.log.Error("failed to settle fallback batch", "error", failErr)
+			}
+			if c.neverSent(turn, err) {
+				c.returnNotes(ctx, queuedBatchIDs(batch)...)
 			}
 		}
 		return SteerOrSendResult{}, err

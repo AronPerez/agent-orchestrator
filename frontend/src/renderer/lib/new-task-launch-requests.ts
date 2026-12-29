@@ -10,6 +10,8 @@ export type PendingLaunch = {
 	replay: LaunchReplay;
 	settings: LaunchSettings;
 	terminal?: 1;
+	/** It went to Cloud, which this computer's service knows nothing about. */
+	cloud?: 1;
 	opening?: ConversationLocalEcho;
 };
 

@@ -159,6 +159,82 @@ func TestSwarmOpenRequestsNameTheTurnThatStartedLast(t *testing.T) {
 	last(time.Second, "whole")
 }
 
+// What a session used is read up to a moment, with its price and model.
+func TestSwarmUsageBeforeStopsAtTheMoment(t *testing.T) {
+	s, ctx := newTestStore(t), context.Background()
+	session := seedUsageSession(t, s, domain.HarnessClaudeCode)
+	moment := time.Date(2026, 1, 2, 3, 0, 0, 120_000_000, time.UTC)
+	source := seedUsageSource(t, s, session, moment)
+	cost := int64(7)
+	event := func(key, model string, at time.Time) domain.ModelUsageEvent {
+		return domain.ModelUsageEvent{
+			ProviderID: domain.UsageProviderAnthropic, BillingProviderID: "anthropic", BillingProviderSource: domain.UsageBillingProviderObserved,
+			ModelID: model, MeasurementKind: domain.UsageMeasurementNativeReported, Tokens: canonicalUsageTokens(30, 10, 20, 5),
+			Costs: domain.UsageEventCosts{EstimatedCostNanos: &cost, PricingVersion: "test"}, CreatedAt: at, SourceEventKey: key,
+		}
+	}
+	apply := func(from, to int64, events ...domain.ModelUsageEvent) {
+		t.Helper()
+		mustNoError(t, s.ApplyUsageChunk(ctx, source.ID, from, source.UpdatedAt, domain.SourceCursorState{
+			ByteOffset: to, State: domain.UsageSourceActive, UpdatedAt: source.UpdatedAt,
+		}, events))
+	}
+	apply(0, 10,
+		event("early", "model-a", moment.Add(-time.Hour)),
+		event("just before", "model-a", moment.Add(-20*time.Millisecond)),
+		event("at", "model-a", moment),
+		event("after", "model-b", moment.Add(time.Hour)))
+	rows, unplaced, err := s.SwarmUsageBefore(ctx, session.ID, moment)
+	mustNoError(t, err)
+	if unplaced || len(rows) != 1 || rows[0].ModelID != "model-a" || rows[0].Cost.EventCount != 2 || rows[0].Cost.PricedTotalNanos != 14 ||
+		tokenOrNil(rows[0].Tokens.InputTokens) != 60 || tokenOrNil(rows[0].Tokens.CachedInputTokens) != 20 || tokenOrNil(rows[0].Tokens.OutputTokens) != 10 {
+		t.Fatalf("usage = %+v (unplaced %v), want the two events before", rows, unplaced)
+	}
+	apply(10, 20, event("no time", "model-a", time.Time{}))
+	rows, unplaced, err = s.SwarmUsageBefore(ctx, session.ID, moment)
+	mustNoError(t, err)
+	if !unplaced || len(rows) != 1 || rows[0].Cost.EventCount != 2 {
+		t.Fatalf("usage = %+v (unplaced %v), want the event with no time named and left out", rows, unplaced)
+	}
+}
+
+// Goose keeps whole seconds, so what it used in the second of the moment can be
+// from either side of it.
+func TestSwarmUsageBeforeLeavesOutWhatGooseUsedInTheSecondOfTheMoment(t *testing.T) {
+	for name, test := range map[string]struct {
+		harness  domain.AgentHarness
+		moment   time.Duration
+		counted  int64
+		unplaced bool
+	}{
+		"Goose":                       {domain.HarnessGoose, 200 * time.Millisecond, 1, true},
+		"Goose, on the second itself": {domain.HarnessGoose, 0, 1, false},
+		"an agent with finer times":   {domain.HarnessClaudeCode, 200 * time.Millisecond, 2, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, ctx := newTestStore(t), context.Background()
+			session := seedUsageSession(t, s, test.harness)
+			second := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+			source := seedUsageSource(t, s, session, second)
+			var events []domain.ModelUsageEvent
+			for key, at := range map[string]time.Time{"before": second.Add(-time.Second), "in it": second, "after": second.Add(time.Second)} {
+				events = append(events, domain.ModelUsageEvent{
+					ProviderID: domain.UsageProviderAnthropic, ModelID: "model-a", MeasurementKind: domain.UsageMeasurementNativeReported,
+					Tokens: canonicalUsageTokens(30, 10, 20, 5), CreatedAt: at, SourceEventKey: key,
+				})
+			}
+			mustNoError(t, s.ApplyUsageChunk(ctx, source.ID, 0, source.UpdatedAt, domain.SourceCursorState{
+				ByteOffset: 10, State: domain.UsageSourceActive, UpdatedAt: source.UpdatedAt,
+			}, events))
+			rows, unplaced, err := s.SwarmUsageBefore(ctx, session.ID, second.Add(test.moment))
+			mustNoError(t, err)
+			if len(rows) != 1 || rows[0].Cost.EventCount != test.counted || unplaced != test.unplaced {
+				t.Fatalf("usage = %+v (left out %v), want %d counted, left out %v", rows, unplaced, test.counted, test.unplaced)
+			}
+		})
+	}
+}
+
 // Messages that waited in the queue go out as one turn, which asks what is asked
 // from then on. Where a woken agent's new worker is filed keeps the last one sent.
 func TestSwarmOpenRequestsNameTheTurnThatTookTheOthersAlong(t *testing.T) {

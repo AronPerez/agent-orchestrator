@@ -294,7 +294,7 @@ describe("waiting chat questions", () => {
 		...overrides,
 	});
 	const turns = [{ id: "turn-1" }, { id: "turn-2", retryOfTurnId: "turn-1" }, { id: "turn-3" }];
-	const page = (...activities: unknown[]) => ({ activities, turns }) as never;
+	const page = (...activities: unknown[]) => ({ activities, turns, messages: [] }) as never;
 
 	it("takes the goal session's question only from this swarm's turn or a retry of it", () => {
 		const found = pendingSwarmQuestions(
@@ -330,6 +330,7 @@ describe("waiting chat questions", () => {
 							asked("later-turn", "2026-12-24T20:05:01Z"),
 						],
 						turns: started,
+						messages: [],
 					} as never,
 				],
 			]),
@@ -344,7 +345,7 @@ describe("waiting chat questions", () => {
 		const claimedOn = (hasMoreBefore: boolean, createdAt: string, turnId: string, ...started: unknown[]) =>
 			pendingSwarmQuestions(
 				swarm({ turnId }),
-				new Map([["orch", { activities: [activity("a", undefined as never, { createdAt })], turns: started, hasMoreBefore } as never]]),
+				new Map([["orch", { activities: [activity("a", undefined as never, { createdAt })], turns: started, messages: [], hasMoreBefore } as never]]),
 			).length;
 		const claimed = (createdAt: string, turnId: string, ...started: unknown[]) => claimedOn(false, createdAt, turnId, ...started);
 		// The goal's question, and the next goal starts within the second.

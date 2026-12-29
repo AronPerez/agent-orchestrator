@@ -246,7 +246,7 @@ func keepQueueForMove(ctx context.Context, store Store, conversationID string, m
 		return err
 	}
 	if len(queued) > 0 {
-		if _, err := store.CancelAllQueuedTurns(ctx, conversationID, now); err != nil {
+		if err := store.CancelMovedQueuedTurns(ctx, conversationID, now); err != nil {
 			return err
 		}
 	}

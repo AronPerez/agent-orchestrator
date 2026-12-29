@@ -291,6 +291,7 @@ func (c *SessionsController) Register(r chi.Router) {
 	r.Get("/sessions", c.list)
 	r.Post("/sessions", c.spawn)
 	r.Post("/cloud-spawns", c.cloudSpawn)
+	r.Get("/session-requests", c.sessionRequest)
 	r.Post("/sessions/cleanup", c.cleanup)
 	r.Get("/sessions/{sessionId}", c.get)
 	r.Get("/sessions/{sessionId}/coordination", c.coordination)

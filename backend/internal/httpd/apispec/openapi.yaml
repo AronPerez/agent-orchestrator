@@ -13687,6 +13687,46 @@ paths:
       summary: Import selected histories as idle AO sessions without starting providers
       tags:
       - import
+  /api/v1/session-requests:
+    get:
+      operationId: getSessionRequest
+      parameters:
+      - description: The clientRequestId the task was sent with.
+        in: query
+        name: clientRequestId
+        required: true
+        schema:
+          description: The clientRequestId the task was sent with.
+          maxLength: 128
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionRequestResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Tell what became of the task a clientRequestId was sent with
+      tags:
+      - sessions
   /api/v1/sessions:
     get:
       operationId: listSessions
@@ -45367,6 +45407,26 @@ components:
             V2 is not woken by its reports; clients that show no manager for it must
             look at parentSessionId and managerSessionId.'
           type: string
+      type: object
+    SessionRequestResponse:
+      properties:
+        session:
+          $ref: '#/components/schemas/ControllersSessionView'
+          description: The session that was started. Present only when state is started.
+        state:
+          description: 'none: this daemon holds no session for the request, because
+            it never arrived, is not far enough along to be recorded, or its session
+            was deleted. starting: the launch has not finished and may still fail.
+            failed: the launch ended without starting the task, and the request id
+            is used up.'
+          enum:
+          - none
+          - starting
+          - failed
+          - started
+          type: string
+      required:
+      - state
       type: object
     SessionResponse:
       properties:
