@@ -1,12 +1,17 @@
 package acp
 
 import (
+	"bytes"
+	"context"
+	"io"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	acpsdk "github.com/coder/acp-go-sdk"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
@@ -90,6 +95,48 @@ func TestTextBegunBeforeATurnKeepsItsStart(t *testing.T) {
 	})
 }
 
+// heldPrompts keeps every prompt from the agent's host until it is released.
+type heldPrompts struct {
+	reached chan struct{} // gets a value when the driver, in the turn, sends a prompt
+	release func()
+	open    chan struct{}
+}
+
+func holdPrompts(h *hostedChat) *heldPrompts {
+	held := &heldPrompts{reached: make(chan struct{}, 1), open: make(chan struct{})}
+	held.release = sync.OnceFunc(func() { close(held.open) })
+	h.t.Cleanup(held.release)
+	connect := h.connect
+	h.connect = func(ctx context.Context, cfg persistenthost.Config) (*persistenthost.Transport, error) {
+		transport, err := connect(ctx, cfg)
+		if err == nil {
+			transport.Stdin = heldPromptWriter{transport.Stdin, held}
+		}
+		return transport, err
+	}
+	return held
+}
+
+type heldPromptWriter struct {
+	io.WriteCloser
+	held *heldPrompts
+}
+
+func (w heldPromptWriter) Write(frame []byte) (int, error) {
+	if bytes.Contains(frame, []byte(`"`+acpsdk.AgentMethodSessionPrompt+`"`)) {
+		select {
+		case w.held.reached <- struct{}{}:
+		default:
+		}
+		<-w.held.open
+	}
+	return w.WriteCloser.Write(frame)
+}
+
+func (w heldPromptWriter) CloseWrite() error {
+	return w.WriteCloser.(interface{ CloseWrite() error }).CloseWrite()
+}
+
 // The host repeats a turn's output to the next service only from the moment it had the
 // message. What the agent wrote just before is in the store alone, and the pieces after
 // it are repeated: none may be added twice.
@@ -97,19 +144,20 @@ func TestTextBegunBeforeTheHostHasTheMessageIsStoredOnce(t *testing.T) {
 	eachText(t, func(t *testing.T, piece func(id, text string) acpsdk.SessionUpdate) {
 		chat := newHostedChat(t)
 		chat.stop()
-		latePrompts(chat)
+		prompt := holdPrompts(chat)
 		chat.start()
 		chat.ask()
-		eventually(t, "the turn never started", func() bool {
-			state, _ := chat.answer()
-			return state == domain.TurnStateRunning
-		})
-		time.Sleep(50 * time.Millisecond) // the driver takes up the turn
+		select {
+		case <-prompt.reached:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the turn never started")
+		}
 		chat.writeUpdate(piece("text-1", "Background"))
 		chat.waitForText("before the host has the message", "Background...")
 		if len(chat.prompts()) != 0 {
 			t.Fatal("the host had the message too early for this test")
 		}
+		prompt.release()
 		chat.waitForPrompt(1)
 		chat.writeUpdate(piece("text-1", " task"))
 		chat.writeUpdate(piece("text-1", " number 7"))
