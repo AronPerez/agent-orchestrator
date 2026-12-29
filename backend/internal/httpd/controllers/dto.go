@@ -1280,7 +1280,7 @@ type SpawnSessionRequest struct {
 	SenderSessionID domain.SessionID `json:"senderSessionId,omitempty"`
 	// SenderName and SenderHost name the session on another computer that wrote
 	// a worker's prompt, as cooperative attribution. They give it no rights, and
-	// are ignored with senderSessionId.
+	// are ignored with senderSessionId or when senderHost is this computer.
 	SenderName string             `json:"senderName,omitempty" maxLength:"60"`
 	SenderHost *MessageSenderHost `json:"senderHost,omitempty"`
 	// AwaitResult says the sender reads the subagent's result itself, so it

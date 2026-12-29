@@ -33,11 +33,16 @@ func TestAStartCallNamesASenderOnAnotherComputer(t *testing.T) {
 		},
 		"a computer without a name":  {fields: `"senderHost":{"hostId":"h_laptop","sessionId":"repo-2"}`},
 		"a session of this computer": {fields: `"senderSessionId":"ao-1","senderName":"repo-2 on laptop","senderHost":{"hostId":"h_laptop","sessionId":"repo-2"}`},
-		"nobody":                     {fields: `"senderName":""`},
+		// This computer names its own sessions itself; a caller elsewhere cannot.
+		"this computer":                   {fields: `"senderName":"ao-1 on studio","senderHost":{"hostId":" h_studio\n","sessionId":"ao-1","projectId":"ao"}`},
+		"this computer without a session": {fields: `"senderName":"ao-1 on studio","senderHost":{"hostId":"h_studio","sessionId":""}`},
+		"nobody":                          {fields: `"senderName":""`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc := newFakeSessionService()
-			body, status, _ := doRequest(t, newSessionTestServer(t, svc), http.MethodPost, "/api/v1/sessions", spawnFromLaptop+","+tc.fields+"}")
+			srv := httptest.NewServer(httpd.NewRouterWithControl(config.Config{}, slog.New(slog.DiscardHandler), nil, httpd.APIDeps{Sessions: svc, HostID: "h_studio"}, httpd.ControlDeps{}))
+			t.Cleanup(srv.Close)
+			body, status, _ := doRequest(t, srv, http.MethodPost, "/api/v1/sessions", spawnFromLaptop+","+tc.fields+"}")
 			if status != http.StatusCreated {
 				t.Fatalf("start = %d %s", status, body)
 			}
