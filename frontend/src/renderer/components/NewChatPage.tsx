@@ -16,9 +16,9 @@ import { purgeFileAttachments, type FileAttachmentPayload } from "../hooks/useFi
 import { apiErrorMessage, getApiBaseUrl } from "../lib/api-client";
 import { PLAN_REFUSAL_CODES } from "../lib/cloud-cp/client";
 import { dropReportPrompt, sessionNameFromBrief } from "../lib/report-problem";
-import { chatDraftScopeKey, getChatComposerMutation, loadChatSessionDraft, newChatDraftScope, readChatSessionDraft, returnUnsentChatComposerDelivery, subscribeChatDraftRuntime, writeChatAttachments, writeChatComposerText } from "../lib/chat-drafts";
+import { chatDraftScopeKey, getChatComposerMutation, loadChatSessionDraft, newChatDraftScope, readChatSessionDraft, returnUnsentChatComposerDelivery, subscribeChatDraftRuntime, writeChatAttachments, writeChatComposerText, type ChatDraftScope } from "../lib/chat-drafts";
 import { isTerminalLaunch, pruneTerminalLaunchRequests, readTerminalLaunchRequest, writeTerminalLaunchRequest, type PendingLaunch } from "../lib/new-task-launch-requests";
-import { pruneHeldFiles } from "../lib/held-files";
+import { pruneHeldFiles, releaseLostStagedFiles } from "../lib/held-files";
 import { labelForHost } from "../lib/host-clients";
 import { LOCAL_HOST, refKey } from "../lib/hosts";
 import { hostsWithRepo } from "../lib/repo-hosts";
@@ -62,7 +62,7 @@ import { useNewTaskSwarm } from "./swarm/NewTaskSwarm";
 import { useGoalAgain } from "./swarms/useGoalAgain";
 import { SwarmBoxContext } from "./swarm/SwarmBoxContext";
 import { SessionTabsTopbar } from "./PageTopbar";
-import { useTaskLaunch, type DelegateTaskBody, type LaunchReplay } from "./TaskComposer";
+import { isTaskPreparationAlive, useTaskLaunch, type DelegateTaskBody, type LaunchReplay } from "./TaskComposer";
 import { agentAccountChoiceOption, agentAccountUsable, oneRowPerLogin, useAgentAccounts } from "../hooks/useAgentAccounts";
 import { switchEffort, type AccountChoice } from "./chat/AgentSwitchPicker";
 import { accountLetters } from "../lib/account-identity";
@@ -358,6 +358,12 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	};
 
 	if (!liveSend.current && !getChatComposerMutation(draftScope).pending) releaseHeldSend(hostKey, draftScope);
+	// Once per box, before it mounts and reads the draft.
+	const checkedStagedFiles = useRef<ChatDraftScope | undefined>(undefined);
+	if (checkedStagedFiles.current !== draftScope) {
+		checkedStagedFiles.current = draftScope;
+		releaseLostStagedFiles(draftScope, isTaskPreparationAlive);
+	}
 	// A send whose response was lost is retried with the same request id. It is saved
 	// with its project and request, so the retry repeats exactly that request, even
 	// after a reload; the page returns to that project until it is resolved.

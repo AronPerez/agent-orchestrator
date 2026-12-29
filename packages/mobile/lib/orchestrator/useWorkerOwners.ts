@@ -1,25 +1,14 @@
 import { useCallback, useMemo } from "react";
 import type { DashboardSession } from "../api";
 import { useExperiment } from "../experiments/store";
-import { sessionHostId, type HostedOrchestrator, type HostedSession } from "../hostedRows";
+import { sessionHostId } from "../hostedRows";
 import { useOrchestratorModes } from "../orchestratorMode";
 import { useAppSelector } from "../store";
 import { ORCHESTRATOR_V2_EXPERIMENT } from "./useOrchestratorPresentation";
-import { orchestratorSession, reportReceivers, workerOwner, workerOwnerIndex, type ReportReceivers, type WorkerOwner } from "./workerOwner";
+import { currentReportReceivers, orchestratorSession, workerOwner, workerOwnerIndex, type ReportReceivers, type WorkerOwner } from "./workerOwner";
 
 const NO_OWNERS: ReadonlyMap<string, WorkerOwner> = new Map();
 const NO_RECEIVERS: ReportReceivers = new Map();
-
-type Rows = { allSessions: readonly HostedSession[]; allOrchestrators: readonly HostedOrchestrator[] };
-let latest: { rows: Rows; receivers: ReportReceivers } | undefined;
-
-/** Worked out once for each read, however many screens and rows ask. */
-function selectReceivers({ allSessions, allOrchestrators }: Rows): ReportReceivers {
-	if (latest?.rows.allSessions !== allSessions || latest.rows.allOrchestrators !== allOrchestrators) {
-		latest = { rows: { allSessions, allOrchestrators }, receivers: reportReceivers(allSessions, allOrchestrators) };
-	}
-	return latest.receivers;
-}
 
 const sameReceivers = (a: ReportReceivers, b: ReportReceivers): boolean =>
 	a === b || (a.size === b.size && [...a].every(([key, receiver]) => b.get(key) === receiver));
@@ -36,7 +25,7 @@ function useOrchestratorIndex(): ReadonlyMap<string, WorkerOwner> {
 export function useWorkerOwners(fallbackHostId: string | null | undefined): (session: DashboardSession) => WorkerOwner | undefined {
 	const index = useOrchestratorIndex();
 	// The same map while nobody's receiver changes, so a chat is not drawn again on every read.
-	const receivers = useAppSelector((state) => (index.size ? selectReceivers(state) : NO_RECEIVERS), sameReceivers);
+	const receivers = useAppSelector((state) => (index.size ? currentReportReceivers(state) : NO_RECEIVERS), sameReceivers);
 	return useCallback(
 		(session: DashboardSession) => workerOwner(index, receivers, session, sessionHostId(session) ?? fallbackHostId ?? undefined),
 		[index, receivers, fallbackHostId],

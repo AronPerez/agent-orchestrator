@@ -12,8 +12,9 @@ import (
 )
 
 // ChangeSessionManager stores who a worker reports to from now on. In the same
-// write its undelivered reports go to the new manager, and the notices of the
-// change are stored. A refusal is a *domain.ManagerChangeRefusedError.
+// write its undelivered reports go to the new manager, waiting questions move to
+// the stream they now belong to, and the notices of the change are stored. A
+// refusal is a *domain.ManagerChangeRefusedError.
 func (s *Store) ChangeSessionManager(ctx context.Context, change domain.ManagerChange) (domain.ManagerChanged, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -55,6 +56,15 @@ func (s *Store) ChangeSessionManager(ctx context.Context, change domain.ManagerC
 		if worker.Manager() == before {
 			return nil
 		}
+		waiting, err := waitingDecisions(ctx, q, change.LedgerOrigin)
+		if err != nil {
+			return err
+		}
+		moved, err := moveDecisions(ctx, q, worker.ProjectID, waiting[worker.ProjectID], change.At)
+		if err != nil {
+			return err
+		}
+		out.MovedQuestions = len(moved)
 		return storeManagerNotices(ctx, q, change, worker, manager, found)
 	})
 	if err != nil {

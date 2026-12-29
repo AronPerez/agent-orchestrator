@@ -83,7 +83,18 @@ export function emptyHostSnapshot(host: Host): HostSnapshot {
 	};
 }
 
-type Runner = { config: ServerConfig | null; refresh: () => Promise<void>; stop: () => void };
+type Runner = {
+	config: ServerConfig | null;
+	/** Reads the machine, or joins the read under way. */
+	refresh: () => Promise<void>;
+	/**
+	 * Reads what the machine says from now on. A read under way may have been
+	 * answered before the action that asks, so this waits for it and then starts
+	 * one new read, shared by everything that asked meanwhile.
+	 */
+	refreshFromNow: () => Promise<void>;
+	stop: () => void;
+};
 type Publish = (patch: Partial<HostSnapshot>) => void;
 type RunnerSeed = { config: ServerConfig; connected: true };
 
@@ -160,6 +171,7 @@ function createOtherHostRunner(host: Host, previous: HostSnapshot | undefined, p
 	let lastProjects = previous?.projects ?? [];
 	let projectsKnown = previous?.projectsKnown ?? false;
 	let busy: Promise<void> | null = null;
+	let nextRead: Promise<void> | null = null;
 	let tracker = previous?.linkTracker ?? EMPTY_LINK_TRACKER;
 	// When this machine stopped answering, or 0 while it answers. Tries are paced
 	// by how long it has been out (see recoveryDelayMs), so one that comes back
@@ -171,6 +183,16 @@ function createOtherHostRunner(host: Host, previous: HostSnapshot | undefined, p
 			if (busy) return busy;
 			busy = (runner.config ? poll() : connect()).finally(() => { busy = null; });
 			return busy;
+		},
+		refreshFromNow: () => {
+			if (!busy) return runner.refresh();
+			nextRead ??= busy.then(() => {
+				nextRead = null;
+				// The read that just ended lost the machine or had its credential
+				// refused: its retry is already planned, or must not happen.
+				return busy || runner.config ? runner.refresh() : undefined;
+			});
+			return nextRead;
 		},
 		stop: () => { stopped = true; if (timer) clearTimeout(timer); if (upgradeTimer) clearInterval(upgradeTimer); },
 	};
@@ -242,7 +264,8 @@ function createOtherHostRunner(host: Host, previous: HostSnapshot | undefined, p
 		void result.credentialRepair?.then(async (repaired) => {
 			const ours = () => !stopped && (runner.config === inUse || runner.config === null);
 			if (!repaired || !ours()) return;
-			if (busy) await busy.catch(() => {});
+			// Also a read that something waiting for this one started right after it.
+			while (busy) await busy.catch(() => {});
 			if (!ours()) return;
 			runner.config = null;
 			void runner.refresh();
@@ -521,7 +544,7 @@ export function useOtherHosts(hosts: Host[], selectedHostId: string | null, appA
 	}, [stopRunner]);
 
 	const refreshHost = useCallback(async (hostId: string) => {
-		await runners.current.get(hostId)?.runner.refresh();
+		await runners.current.get(hostId)?.runner.refreshFromNow();
 	}, []);
 	/**
 	 * This machine's verified route, now or once its running attempt finds one.
