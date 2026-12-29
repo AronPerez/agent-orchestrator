@@ -99,16 +99,16 @@ func TestUsageRecordedAfterTheSwarmEndedIsCounted(t *testing.T) {
 	wantUsage(t, "after the session's delete", w.opened(builder).Usage, 12, 3, "model-a")
 }
 
-// switched records a finished switch of the worker's interface.
-func (w *world) switched(worker domain.SessionID, from, to domain.SessionMode, asked, done time.Time) {
+// switched records a switch of the worker's interface that ended in this phase.
+func (w *world) switched(worker domain.SessionID, from, to domain.SessionMode, phase domain.SessionInterfaceTransitionPhase, asked, done time.Time) {
 	w.t.Helper()
-	id := string(from) + "-" + string(to)
+	id := string(from) + "-" + string(to) + "-" + string(phase)
 	_, _, err := w.store.CreateSessionInterfaceTransition(w.ctx, domain.SessionInterfaceTransition{
 		ID: id, SessionID: worker, SourceMode: from, TargetMode: to, Policy: domain.SessionInterfaceTransitionDrain,
 		HistoryPolicy: domain.SessionInterfaceTransitionHistoryStrict, Phase: domain.SessionInterfaceTransitionRequested, CreatedAt: asked, UpdatedAt: asked,
 	})
 	w.must(err)
-	moved, err := w.store.AdvanceSessionInterfaceTransition(w.ctx, id, domain.SessionInterfaceTransitionRequested, domain.SessionInterfaceTransitionCompleted, "", "", "", done)
+	moved, err := w.store.AdvanceSessionInterfaceTransition(w.ctx, id, domain.SessionInterfaceTransitionRequested, phase, "", "", "", done)
 	w.must(err)
 	if !moved {
 		w.t.Fatalf("switch %s did not finish", id)
@@ -117,21 +117,27 @@ func (w *world) switched(worker domain.SessionID, from, to domain.SessionMode, a
 
 func TestTerminalWorkAfterTheSwarmEndedIsNotCounted(t *testing.T) {
 	for name, test := range map[string]struct {
-		asked    time.Duration
-		imported bool
+		asked            time.Duration
+		imported, undone bool
 	}{
 		"with no turn to show for it":              {asked: 2 * time.Second},
 		"with its turns imported on the way back":  {asked: 2 * time.Second, imported: true},
 		"with the switch asked for before the end": {asked: -500 * time.Millisecond},
+		// A switch to chat that fails late puts the session back in its terminal.
+		"with a switch to chat undone after the end": {asked: -500 * time.Millisecond, undone: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, _, builder, finished := endedSwarm(t, spent("model-a", 5, 2e9))
 			w.store.usage[builder] = nil
 			w.used(builder, finished.Add(-time.Second), spent("model-a", 5, 2e9))
 			w.used(builder, finished.Add(time.Second), spent("model-a", 7, 1e9))
-			w.switched(builder, domain.SessionModeChat, domain.SessionModeTUI, finished.Add(test.asked), finished.Add(3*time.Second))
+			from, to, phase := domain.SessionModeChat, domain.SessionModeTUI, domain.SessionInterfaceTransitionCompleted
+			if test.undone {
+				from, to, phase = to, from, domain.SessionInterfaceTransitionFailed
+			}
+			w.switched(builder, from, to, phase, finished.Add(test.asked), finished.Add(3*time.Second))
 			w.used(builder, finished.Add(4*time.Second), spent("model-b", 100, 50e9))
-			w.switched(builder, domain.SessionModeTUI, domain.SessionModeChat, finished.Add(5*time.Second), finished.Add(6*time.Second))
+			w.switched(builder, domain.SessionModeTUI, domain.SessionModeChat, domain.SessionInterfaceTransitionCompleted, finished.Add(5*time.Second), finished.Add(6*time.Second))
 			if test.imported {
 				w.again(builder)
 			}
@@ -166,4 +172,19 @@ func TestASavedCountIsNeverLowered(t *testing.T) {
 	rec.IsTerminated = true
 	w.must(w.store.UpdateSession(w.ctx, rec))
 	wantUsage(t, "the service has more and the worker's session has ended", w.opened(builder).Usage, 93, 2, "model-a")
+}
+
+// A terminal session's status names no turn, so its record has no finish to count from.
+func TestAWorkerThatFinishedInATerminalKeepsItsCount(t *testing.T) {
+	w, boss, builder := openGoal(t)
+	w.store.usage[builder] = []domain.UsageModelAggregate{spent("model-a", 5, 2e9)}
+	ended := w.finish(boss, builder)
+	w.reader.workers[builder] = status("done", "", builder)
+	w.sweepToEnd()
+
+	w.used(builder, ended.Add(time.Second), spent("model-b", 100, 50e9))
+	w.switched(builder, domain.SessionModeTUI, domain.SessionModeChat, domain.SessionInterfaceTransitionCompleted, ended.Add(2*time.Second), ended.Add(3*time.Second))
+	wantUsage(t, "back in chat", w.opened(builder).Usage, 5, 2, "model-a")
+	w.remove(builder)
+	wantUsage(t, "after the session's delete", w.opened(builder).Usage, 5, 2, "model-a")
 }

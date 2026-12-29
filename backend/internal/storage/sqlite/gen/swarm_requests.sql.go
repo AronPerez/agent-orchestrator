@@ -861,7 +861,8 @@ func (q *Queries) SelectSwarmStopTargets(ctx context.Context, sessionID domain.S
 
 const selectSwarmTerminalSwitches = `-- name: SelectSwarmTerminalSwitches :many
 SELECT created_at, completed_at FROM session_interface_transitions
-WHERE session_id = ?1 AND source_mode = 'chat' AND target_mode = 'tui'
+WHERE session_id = ?1
+    AND (target_mode = 'tui' OR (source_mode = 'tui' AND phase <> 'completed'))
 `
 
 type SelectSwarmTerminalSwitchesRow struct {
@@ -869,6 +870,7 @@ type SelectSwarmTerminalSwitchesRow struct {
 	CompletedAt sql.NullTime
 }
 
+// A switch to chat that did not complete leaves the session in its terminal.
 func (q *Queries) SelectSwarmTerminalSwitches(ctx context.Context, sessionID domain.SessionID) ([]SelectSwarmTerminalSwitchesRow, error) {
 	rows, err := q.db.QueryContext(ctx, selectSwarmTerminalSwitches, sessionID)
 	if err != nil {

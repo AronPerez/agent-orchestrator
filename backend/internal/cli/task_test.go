@@ -2307,7 +2307,7 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 		CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	})
 	must(err)
-	if got, err := daemonTaskStatus(reading, router, string(terminal.ID), "", nil, nil, nil); err != nil || got.Status == "" {
+	if got, err := daemonTaskStatus(reading, router, string(terminal.ID), "", nil, nil, nil); err != nil || got.Status == "" || got.TurnID != "" {
 		t.Fatalf("terminal worker read = %+v, %v", got, err)
 	}
 	_, err = daemonTaskStatus(reading, router, "repo-999", "", nil, nil, nil)
