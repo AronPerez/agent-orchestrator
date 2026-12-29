@@ -6339,9 +6339,36 @@ func activityToDomain(row gen.ConversationActivity) domain.ConversationActivity 
 	return activity
 }
 
-// ProviderEventsSince reads the raw provider-event archive forward from an id.
-// This is the recovery path: when a projection turns out to be wrong, these rows
-// are the only account of what the provider actually said.
+// ProviderEventRetentionHead captures the last ID in a retention scan.
+func (s *Store) ProviderEventRetentionHead(ctx context.Context) (int64, error) {
+	return s.qr.ProviderEventRetentionHead(ctx)
+}
+
+// PruneProviderEventPayloads clears eligible payloads in one window up to the scan head.
+func (s *Store) PruneProviderEventPayloads(ctx context.Context, before time.Time, afterID, scanHead, batchSize int64) (int64, int64, error) {
+	if batchSize <= 0 {
+		return 0, 0, errors.New("provider event retention requires a positive batch size")
+	}
+	throughID, err := s.qr.ProviderEventPayloadWindowEnd(ctx, gen.ProviderEventPayloadWindowEndParams{
+		AfterID: afterID, ThroughID: scanHead, BatchSize: min(batchSize, 1024),
+	})
+	if err != nil {
+		return 0, 0, errors.Errorf("find provider event retention window: %w", err)
+	}
+	if throughID == 0 {
+		return 0, 0, nil
+	}
+	before = before.UTC()
+	n, err := s.qw.PruneProviderEventPayloadWindow(ctx, gen.PruneProviderEventPayloadWindowParams{
+		AfterID: afterID, ThroughID: throughID, BeforeAt: before.String(), EndedBefore: before.Format(time.DateTime),
+	})
+	if err != nil {
+		return 0, 0, errors.Errorf("prune provider event payloads: %w", err)
+	}
+	return throughID, n, nil
+}
+
+// ProviderEventsSince reads retained raw provider payloads forward from an id.
 func (s *Store) ProviderEventsSince(
 	ctx context.Context,
 	conversationID string,
