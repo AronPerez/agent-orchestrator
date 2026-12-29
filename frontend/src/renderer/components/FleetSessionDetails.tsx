@@ -73,7 +73,10 @@ export function FleetSessionDetails({
 	const { t } = useTranslation();
 	const goal = session.goal?.trim();
 	const branch = sessionBranchPresentation(session).branch;
-	const awaitsReply = !isFleetSessionArchived(session) && sessionNeedsInput(session);
+	const archived = isFleetSessionArchived(session);
+	const awaitsReply = !archived && sessionNeedsInput(session);
+	const checkFailed = !archived && (session.displayStatus ? session.displayStatus === "CI failing" : session.status === "ci_failed");
+	const hint = awaitsReply ? t("fleet.awaitsReplyHint") : checkFailed ? t("fleet.checkFailedHint") : undefined;
 	const open = () => {
 		// Reply asks for the chat, which a narrow window's side panel would lie over.
 		if (awaitsReply) uncoverSession(sessionUiKey(session.id, session.hostId));
@@ -106,19 +109,20 @@ export function FleetSessionDetails({
 					<p className="break-all font-mono text-xs text-muted-foreground">{session.id}</p>
 				) : null}
 				<p className="text-sm">{roleLabel} · {statusLabel}</p>
+				{hint ? <p className="text-sm text-muted-foreground">{hint}</p> : null}
 				{parentName === null ? null : (
 					<p className="text-xs text-muted-foreground">
 						{parentName ? t("fleet.spawnedBy", { name: parentName }) : t("fleet.noParentExplanation")}
 					</p>
 				)}
 				{context?.map((line) => <p className="text-xs text-muted-foreground" key={line}>{line}</p>)}
-				<div className="flex flex-wrap gap-2 pt-1">
+				<div className="flex flex-col items-start gap-2 pt-1">
 					<Button variant="primary" size="sm" onClick={open}>
 						{awaitsReply ? t("fleet.reply") : t("notify.openSessionTitle")}
 						<ExternalLink className="size-icon-xs" />
 					</Button>
 					{onFocusTeam ? (
-						<Button variant="secondary" size="sm" onClick={onFocusTeam}>
+						<Button className="w-full" variant="secondary" size="sm" onClick={onFocusTeam}>
 							{t("fleet.focusTeamAction")}
 						</Button>
 					) : null}
