@@ -1,5 +1,4 @@
 import { useRef, useState } from "react";
-import { Platform } from "react-native";
 import { fleetManagerChoices } from "../../product-ui/src/fleet-teams";
 import { ComposerSearchField } from "./chat/ComposerSearchField";
 import { allLiveOrchestrators, mobileFleetNames, mobileFleetSessions, mobileFleetStateLabel, type MobileFleetSession } from "./fleet-tree-model";
@@ -8,7 +7,6 @@ import { hostedRowKey, type HostedOrchestrator, type HostedSession } from "./hos
 import { NativePickerList } from "./NativePickerList";
 import type { ManagerChoice } from "./sheetResult";
 import { useTheme } from "./ThemeProvider";
-import { SheetHeader } from "./ui";
 
 /** Picks who a session reports to. iOS titles the sheet, and holds its search, in the native bar. */
 export function ManagerPickerSheet({ sessionId, sessions, orchestrators, onClose, onSelect, refreshing, onRefresh }: {
@@ -68,10 +66,8 @@ export function ManagerPickerSheet({ sessionId, sessions, orchestrators, onClose
 	};
 	return (
 		<NativePickerList
-			header={<>
-				{Platform.OS === "ios" ? null : <SheetHeader title="Change manager" />}
-				<ComposerSearchField initialQuery="" placeholder="Search workers" onQuery={setQuery} />
-			</>}
+			title="Change manager"
+			search={<ComposerSearchField initialQuery="" placeholder="Search workers" onQuery={setQuery} />}
 			empty="No matches"
 			options={options}
 			selected={managerId ?? ""}

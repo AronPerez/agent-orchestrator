@@ -129,10 +129,19 @@ describe("followFleetReports", () => {
 		expect(lineOf(sessions, "here")).toEqual({ host: undefined, under: "current", reportsTo: "current" });
 	});
 
-	it("keeps an ID that points at nothing, or at the session itself, as an unavailable parent", () => {
-		const sessions = [current, worker("a", "gone"), worker("b", "current", { managerSessionId: "gone" }), worker("c", "c")];
-		expect(lineOf(sessions, "b")).toEqual({ under: "gone", reportsTo: undefined });
-		expect(drawn(sessions)).toEqual(["current", "a ?", "b ?", "c ?"]);
+	it("keeps a worker whose manager no longer exists where it is, and names the current orchestrator, which gets its reports", () => {
+		const sessions = [old, current, worker("a", "gone"), worker("b", "current", { managerSessionId: "gone" })];
+		for (const id of ["a", "b"]) {
+			expect(lineOf(sessions, id)).toEqual({ under: "gone", reportsTo: "current" });
+			expect(lineOf(sessions.filter((session) => session !== current), id)).toEqual({ under: "gone", reportsTo: null });
+		}
+		expect(drawn(sessions)).toEqual(["current", "a ?", "b ?"]);
+	});
+
+	it("keeps a session that is its own parent as one with an unavailable parent", () => {
+		const sessions = [current, worker("c", "c")];
+		expect(lineOf(sessions, "c")).toEqual({ under: "c", reportsTo: undefined });
+		expect(drawn(sessions)).toEqual(["current", "c ?"]);
 	});
 
 	it("leaves a session that nobody started and nobody manages where it is", () => {
@@ -221,6 +230,19 @@ describe("fleetManagerChoices", () => {
 
 	it("does not offer an orchestrator that the session started, as the service would refuse it", () => {
 		expect(choicesFor("Lead", [worker("Lead"), orchestrator("current", TUESDAY, { parentSessionId: "Lead" }), worker("Task", "current")]).ids).toEqual([]);
+	});
+
+	it("offers the current orchestrator only, and an older open one just to the workers it still has", () => {
+		const older = orchestrator("older", MONDAY);
+		const sessions = [older, current, worker("Kept", "older"), worker("Given", "current", { managerSessionId: "older" }), worker("Task", "current"), worker("Closed's", "old"), old];
+		expect(choicesFor("Task", sessions).ids).toEqual(["current", "Kept", "Given", "Closed's"]);
+		expect(choicesFor("Closed's", sessions).ids).toEqual(["current", "Kept", "Given", "Task"]);
+		expect(choicesFor("Kept", sessions)).toMatchObject({ managerId: "older", ids: ["older", "current", "Given", "Task", "Closed's"] });
+		expect(choicesFor("Given", sessions)).toMatchObject({ managerId: "older", ids: ["older", "current", "Kept", "Task", "Closed's"] });
+	});
+
+	it("still offers an orchestrator that has exited while no other one runs", () => {
+		expect(choicesFor("Task", [{ ...current, activity: "exited" }, worker("Release", "current"), worker("Task", "Release")]).ids).toEqual(["current", "Release"]);
 	});
 
 	it("names the manager it has now: the chosen one, also when that has exited, or the orchestrator that replaced a closed one", () => {
