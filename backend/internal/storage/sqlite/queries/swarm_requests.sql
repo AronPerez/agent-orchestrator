@@ -102,7 +102,8 @@ WHERE session_id = sqlc.arg(session_id)
     AND ((target_mode = 'tui' AND phase NOT IN ('failed', 'cancelled')) OR (source_mode = 'tui' AND phase <> 'completed'));
 
 -- name: SelectSwarmUsageBefore :many
--- What a session used by then, for each model. An event with no time is left out.
+-- What a session used by then, for each model. An event with no time is left out,
+-- and one from Goose, which keeps whole seconds, from the start of that second on.
 SELECT ub.harness, mue.model_id,
     CAST(COUNT(*) AS INTEGER) AS event_count,
     CAST(COALESCE(SUM(mue.input_tokens), 0) AS INTEGER) AS input_tokens,
@@ -115,12 +116,15 @@ SELECT ub.harness, mue.model_id,
     CAST(COALESCE(SUM(mue.estimated_cost_nanos), 0) AS INTEGER) AS priced_total_nanos
 FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
 WHERE ub.session_id = sqlc.arg(session_id) AND mue.created_at < sqlc.arg(before)
+    AND (ub.harness <> 'goose' OR mue.created_at < sqlc.arg(before_second))
 GROUP BY ub.harness, mue.model_id
 ORDER BY SUM(mue.input_tokens + mue.output_tokens) DESC, ub.harness, mue.model_id;
 
--- name: CountSwarmUntimedUsage :one
+-- name: CountSwarmUnplacedUsage :one
+-- What that leaves out though it may be from before.
 SELECT COUNT(*) FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
-WHERE ub.session_id = sqlc.arg(session_id) AND mue.created_at IS NULL;
+WHERE ub.session_id = sqlc.arg(session_id) AND (mue.created_at IS NULL
+    OR ub.harness = 'goose' AND mue.created_at >= sqlc.arg(before_second) AND mue.created_at < sqlc.arg(before));
 
 -- name: UpdateSwarmRequest :execrows
 -- was is the state the reading began from. A record a retry has reopened since

@@ -17,7 +17,7 @@ type timedUsage struct {
 	domain.UsageModelAggregate
 }
 
-func (f facts) SwarmUsageBefore(_ context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, untimed bool, err error) {
+func (f facts) SwarmUsageBefore(_ context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, unplaced bool, err error) {
 	for _, used := range f.timed[id] {
 		if used.at.Before(before) {
 			rows = append(rows, used.UsageModelAggregate)
@@ -280,6 +280,41 @@ func TestAKnownCostStaysUntilLateUsageHasItsPrice(t *testing.T) {
 	wantUsage(t, "the price came", w.opened(builder).Usage, 42, 1.5, "model-a")
 	w.remove(builder)
 	wantUsage(t, "after the session's delete", w.opened(builder).Usage, 42, 1.5, "model-a")
+}
+
+// A reply can come without one of its counts, which makes that sum unknown.
+func TestALateReplyThatLacksACountKeepsTheKnownOnes(t *testing.T) {
+	tokens := func(input, cached, output *int64) domain.UsageModelAggregate {
+		usage := spent("model-a", 0, 1e9)
+		usage.Tokens = domain.UsageTokenMetrics{InputTokens: input, CachedInputTokens: cached, OutputTokens: output}
+		return usage
+	}
+	count := func(value int64) *int64 { return &value }
+	for name, test := range map[string]struct {
+		late                  domain.UsageModelAggregate
+		input, cached, output int64
+	}{
+		"the output, and less input than the known output": {tokens(count(10), count(5), nil), 110, 45, 20},
+		"the output, and more input":                       {tokens(count(1000), count(5), nil), 1100, 45, 20},
+		"the input":                                        {tokens(nil, nil, count(3)), 100, 40, 23},
+		"everything":                                       {tokens(nil, nil, nil), 100, 40, 20},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, _, builder, finished := endedSwarm(t, tokens(count(100), count(40), count(20)))
+			w.used(builder, finished.Add(-time.Second), test.late)
+			shown := func(why string) {
+				t.Helper()
+				got := w.opened(builder).Usage
+				wantUsage(t, why, got, test.output, 2, "model-a", domain.SwarmInexactMissingCounts)
+				if got.InputTokens == nil || *got.InputTokens != test.input || got.CachedInputTokens == nil || *got.CachedInputTokens != test.cached {
+					t.Fatalf("%s: usage = %+v, want %d input tokens, %d of them cached", why, got, test.input, test.cached)
+				}
+			}
+			shown("with the late reply")
+			w.remove(builder)
+			shown("after the session's delete")
+		})
+	}
 }
 
 // A terminal session's status names no turn, so its record has no finish to count from.

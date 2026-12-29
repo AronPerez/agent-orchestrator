@@ -84,7 +84,7 @@ type Store interface {
 	ListSessionArtifacts(ctx context.Context, id domain.SessionID) ([]domain.SessionArtifactRecord, error)
 	ListPRsBySession(ctx context.Context, id domain.SessionID) ([]domain.PullRequest, error)
 	ListUsageModelAggregates(ctx context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error)
-	SwarmUsageBefore(ctx context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, untimed bool, err error)
+	SwarmUsageBefore(ctx context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, unplaced bool, err error)
 	SwarmNextWork(ctx context.Context, id domain.SessionID, conversationID string, after time.Time) (time.Time, error)
 	ListBacklogTasks(ctx context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error)
 	SwarmGoalLineage(ctx context.Context, turnID string) ([]string, error)
@@ -988,16 +988,25 @@ func (s *Service) recount(ctx context.Context, swarm *domain.Swarm, only domain.
 		if err != nil {
 			return gained, err
 		}
+		keepKnown(usage, worker.Usage)
 		if rises(usage, worker.Usage) {
-			// A late reply can have no price yet. The cost known so far stays until then.
-			if usage.CostUSD == nil && worker.Usage != nil {
-				usage.CostUSD = worker.Usage.CostUSD
-			}
 			setUsage(worker, usage)
 			gained = true
 		}
 	}
 	return gained, nil
+}
+
+// keepKnown gives usage the saved sums it lacks: a late reply without a price or one
+// of its counts makes that sum unknown for all of them.
+func keepKnown(usage, saved *domain.SwarmUsage) {
+	if usage == nil || saved == nil {
+		return
+	}
+	usage.InputTokens = cmp.Or(usage.InputTokens, saved.InputTokens)
+	usage.CachedInputTokens = cmp.Or(usage.CachedInputTokens, saved.CachedInputTokens)
+	usage.OutputTokens = cmp.Or(usage.OutputTokens, saved.OutputTokens)
+	usage.CostUSD = cmp.Or(usage.CostUSD, saved.CostUSD)
 }
 
 // rises reports a count that says more than the saved one: more tokens, or for the
@@ -1027,7 +1036,7 @@ func processed(usage *domain.SwarmUsage) (total int64) {
 
 // usedBy is what a session used, up to when it first went on after ended when that
 // is given. The last reply's usage can carry a time after the finish.
-func (s *Service) usedBy(ctx context.Context, id domain.SessionID, ended *time.Time) (rows []domain.UsageModelAggregate, untimed bool, err error) {
+func (s *Service) usedBy(ctx context.Context, id domain.SessionID, ended *time.Time) (rows []domain.UsageModelAggregate, unplaced bool, err error) {
 	if ended != nil {
 		conversation, err := s.store.ConversationForSession(ctx, id)
 		if err != nil {
@@ -1047,7 +1056,7 @@ func (s *Service) usedBy(ctx context.Context, id domain.SessionID, ended *time.T
 
 // usage counts what a session used, all of it or up to its first work after ended.
 func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goalRead, members map[domain.SessionID]bool, ended *time.Time) (*domain.SwarmUsage, error) {
-	rows, untimed, err := s.usedBy(ctx, rec.ID, ended)
+	rows, unplaced, err := s.usedBy(ctx, rec.ID, ended)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -1071,7 +1080,7 @@ func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goal
 		total.CostUSD = &cost
 	}
 	var reasons []domain.SwarmInexactReason
-	if untimed || input.missing || cached.missing || output.missing {
+	if unplaced || input.missing || cached.missing || output.missing {
 		reasons = append(reasons, domain.SwarmInexactMissingCounts)
 	}
 	outside, err := s.sentOtherWork(ctx, rec.ID, goal, members, ended)

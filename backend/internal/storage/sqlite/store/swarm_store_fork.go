@@ -353,10 +353,12 @@ func (s *Store) SwarmNextWork(ctx context.Context, id domain.SessionID, conversa
 }
 
 // SwarmUsageBefore is what a session used before that time, for each model, with
-// the counts a swarm's record keeps. untimed reports usage with no time, which is
-// left out.
-func (s *Store) SwarmUsageBefore(ctx context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, untimed bool, err error) {
-	used, err := s.qr.SelectSwarmUsageBefore(ctx, gen.SelectSwarmUsageBeforeParams{SessionID: id, Before: sql.NullTime{Time: before.UTC(), Valid: true}})
+// the counts a swarm's record keeps. unplaced reports usage left out because its
+// time does not say whether it came before.
+func (s *Store) SwarmUsageBefore(ctx context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, unplaced bool, err error) {
+	moment := sql.NullTime{Time: before.UTC(), Valid: true}
+	second := sql.NullTime{Time: before.UTC().Truncate(time.Second), Valid: true}
+	used, err := s.qr.SelectSwarmUsageBefore(ctx, gen.SelectSwarmUsageBeforeParams{SessionID: id, Before: moment, BeforeSecond: second})
 	if err != nil {
 		return nil, false, errors.Errorf("read what %s used before %s: %w", id, before, err)
 	}
@@ -371,9 +373,9 @@ func (s *Store) SwarmUsageBefore(ctx context.Context, id domain.SessionID, befor
 			Cost: domain.UsageCostAggregate{EventCount: row.EventCount, PricedEventCount: row.PricedEventCount, PricedTotalNanos: row.PricedTotalNanos},
 		})
 	}
-	count, err := s.qr.CountSwarmUntimedUsage(ctx, id)
+	count, err := s.qr.CountSwarmUnplacedUsage(ctx, gen.CountSwarmUnplacedUsageParams{SessionID: id, Before: moment, BeforeSecond: second})
 	if err != nil {
-		return nil, false, errors.Errorf("count the usage of %s with no time: %w", id, err)
+		return nil, false, errors.Errorf("count the usage of %s that may be from before %s: %w", id, before, err)
 	}
 	return rows, count > 0, nil
 }

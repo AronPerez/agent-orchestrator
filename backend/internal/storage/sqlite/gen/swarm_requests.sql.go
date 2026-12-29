@@ -93,13 +93,21 @@ func (q *Queries) CountSwarmSubagents(ctx context.Context, sessionID string) (in
 	return count, err
 }
 
-const countSwarmUntimedUsage = `-- name: CountSwarmUntimedUsage :one
+const countSwarmUnplacedUsage = `-- name: CountSwarmUnplacedUsage :one
 SELECT COUNT(*) FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
-WHERE ub.session_id = ?1 AND mue.created_at IS NULL
+WHERE ub.session_id = ?1 AND (mue.created_at IS NULL
+    OR ub.harness = 'goose' AND mue.created_at >= ?2 AND mue.created_at < ?3)
 `
 
-func (q *Queries) CountSwarmUntimedUsage(ctx context.Context, sessionID domain.SessionID) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countSwarmUntimedUsage, sessionID)
+type CountSwarmUnplacedUsageParams struct {
+	SessionID    domain.SessionID
+	BeforeSecond sql.NullTime
+	Before       sql.NullTime
+}
+
+// What that leaves out though it may be from before.
+func (q *Queries) CountSwarmUnplacedUsage(ctx context.Context, arg CountSwarmUnplacedUsageParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSwarmUnplacedUsage, arg.SessionID, arg.BeforeSecond, arg.Before)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -1036,13 +1044,15 @@ SELECT ub.harness, mue.model_id,
     CAST(COALESCE(SUM(mue.estimated_cost_nanos), 0) AS INTEGER) AS priced_total_nanos
 FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
 WHERE ub.session_id = ?1 AND mue.created_at < ?2
+    AND (ub.harness <> 'goose' OR mue.created_at < ?3)
 GROUP BY ub.harness, mue.model_id
 ORDER BY SUM(mue.input_tokens + mue.output_tokens) DESC, ub.harness, mue.model_id
 `
 
 type SelectSwarmUsageBeforeParams struct {
-	SessionID domain.SessionID
-	Before    sql.NullTime
+	SessionID    domain.SessionID
+	Before       sql.NullTime
+	BeforeSecond sql.NullTime
 }
 
 type SelectSwarmUsageBeforeRow struct {
@@ -1059,9 +1069,10 @@ type SelectSwarmUsageBeforeRow struct {
 	PricedTotalNanos      int64
 }
 
-// What a session used by then, for each model. An event with no time is left out.
+// What a session used by then, for each model. An event with no time is left out,
+// and one from Goose, which keeps whole seconds, from the start of that second on.
 func (q *Queries) SelectSwarmUsageBefore(ctx context.Context, arg SelectSwarmUsageBeforeParams) ([]SelectSwarmUsageBeforeRow, error) {
-	rows, err := q.db.QueryContext(ctx, selectSwarmUsageBefore, arg.SessionID, arg.Before)
+	rows, err := q.db.QueryContext(ctx, selectSwarmUsageBefore, arg.SessionID, arg.Before, arg.BeforeSecond)
 	if err != nil {
 		return nil, err
 	}
