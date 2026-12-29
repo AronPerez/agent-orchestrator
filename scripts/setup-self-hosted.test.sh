@@ -438,7 +438,7 @@ PY
 		[[ "$(readlink "$tmp/host/current")" == "$good" ]] || { printf '%s\n' 'unready release left the new release active' >&2; exit 1; }
 		[[ "$(grep -c '^restart$' "$tmp/restarts.log")" == 2 ]] || { printf '%s\n' 'unready release did not restart the previous service' >&2; exit 1; }
 		;;
-	desktop-upgrade|headless-upgrade|failed-desktop-upgrade|stale-desktop-readiness|interrupted-desktop-upgrade)
+	desktop-upgrade|headless-upgrade|failed-desktop-upgrade|stale-desktop-readiness|interrupted-desktop-upgrade|detached-desktop-start)
 		export HOME="$tmp/home" AO_HOST_INSTALL_DIR="$tmp/host" AO_DATA_DIR="$tmp/data" AO_RUN_FILE="$tmp/run.json"
 		export TEST_EVENTS="$tmp/events" TEST_STATUS="$tmp/status" TEST_UPGRADE_CASE="$1"
 		mkdir -p "$HOME" "$AO_DATA_DIR"
@@ -449,20 +449,8 @@ SH
 		cat > "$tmp/pkg/resources/daemon/ao" <<'SH'
 #!/bin/sh
 case "$1" in
-  status)
-    /bin/cat "$TEST_STATUS"
-    if [ -f "$TEST_STATUS.race" ]; then
-      rm "$TEST_STATUS.race"
-      : > "$TEST_STATUS.sampled"
-      for attempt in $(/usr/bin/seq 200); do
-        if [ -s "$TEST_STATUS.app-pid" ] && ! kill -0 "$(/bin/cat "$TEST_STATUS.app-pid")" 2>/dev/null; then exit 0; fi
-        /bin/sleep 0.01
-      done
-      exit 1
-    fi ;;
-  stop)
-    printf '{"state":"stopped"}\n' > "$TEST_STATUS"
-    if [ -f "$TEST_STATUS.arm-race" ]; then : > "$TEST_STATUS.race"; fi ;;
+  status) /bin/cat "$TEST_STATUS" ;;
+  stop) printf '{"state":"stopped"}\n' > "$TEST_STATUS" ;;
 esac
 SH
 		cat > "$tmp/bin/launchctl" <<'SH'
@@ -490,22 +478,16 @@ echo app-open >> "$TEST_EVENTS"
 [ "$TEST_UPGRADE_CASE" != interrupted-desktop-upgrade ] || exec /bin/sleep 30
 [ "${keep_daemon:-}" = 1 ] || exit 2
 [ "$TEST_UPGRADE_CASE" != failed-desktop-upgrade ] || exit 1
-if [ "$TEST_UPGRADE_CASE" = stale-desktop-readiness ]; then
-  app_run_id=previous-app
-  for attempt in $(/usr/bin/seq 200); do
-    [ ! -f "$TEST_STATUS.sampled" ] || break
-    /bin/sleep 0.01
-  done
-  [ -f "$TEST_STATUS.sampled" ] || exit 3
+if [ "$TEST_UPGRADE_CASE" = detached-desktop-start ]; then
+  echo app-daemon-start >> "$TEST_EVENTS"
+  exit 0
 fi
+[ "$TEST_UPGRADE_CASE" != stale-desktop-readiness ] || app_run_id=previous-app
 printf '{"pid":234,"appRunId":"%s","owner":"app"}\n' "$app_run_id" > "$AO_RUN_FILE"
 printf '{"state":"ready","pid":234,"runFile":"%s","executablePath":"%s/resources/daemon/ao"}\n' \
   "$AO_RUN_FILE" "$(readlink "$AO_HOST_INSTALL_DIR/current")" > "$TEST_STATUS"
 echo app-daemon-start >> "$TEST_EVENTS"
-if [ "$TEST_UPGRADE_CASE" = stale-desktop-readiness ]; then
-  echo "$$" > "$TEST_STATUS.app-pid"
-  exit 1
-fi
+[ "$TEST_UPGRADE_CASE" != stale-desktop-readiness ] || exit 1
 exec /bin/sleep 30
 SH
 		chmod +x "$tmp/bin/uname" "$tmp/bin/launchctl" "$tmp/bin/open"
@@ -519,7 +501,6 @@ SH
 		: > "$TEST_EVENTS"
 		args=(--app "$app" --upgrade)
 		[[ "$1" == headless-upgrade ]] || args+=(--launch-app)
-		if [[ "$1" == stale-desktop-readiness ]]; then : > "$TEST_STATUS.arm-race"; fi
 		result=0
 		if [[ "$1" == interrupted-desktop-upgrade ]]; then
 			PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 &
@@ -544,10 +525,15 @@ SH
 				[[ "$result" == 0 ]] || { cat "$tmp/out" >&2; exit 1; }
 				[[ "$(cat "$TEST_EVENTS")" == service-start && -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
 			failed-desktop-upgrade)
-				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\nservice-start' ]]
-				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
-			stale-desktop-readiness)
-				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\napp-daemon-start' ]]
+				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == app-open ]] || { cat "$tmp/out" >&2; exit 1; }
+				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] ||
+					{ cat "$tmp/out" >&2; exit 1; }
+				"$tmp/bin/launchctl" bootstrap
+				grep -q '"state":"ready"' "$TEST_STATUS"
+				grep -Fq "$prior/resources/daemon/ao" "$TEST_STATUS" ;;
+			stale-desktop-readiness|detached-desktop-start)
+				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\napp-daemon-start' ]] ||
+					{ printf '%s\n' 'Desktop rollback started a second daemon.' >&2; exit 1; }
 				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
 		esac
 		[[ -x "$prior/resources/daemon/ao" ]]

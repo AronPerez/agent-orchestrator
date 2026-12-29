@@ -418,6 +418,7 @@ PY
 	restore_desktop_release() {
 		ln -sfn "$previous_target" "$host_root/current" || return
 		printf '%s\n' 'Restored the previous host release at current. Quit the app and confirm its daemon has stopped before starting the previous LaunchAgent.' >&2
+		printf 'Start the previous LaunchAgent with: launchctl bootstrap %q %q\n' "gui/$(id -u)" "$plist" >&2
 	}
 	launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
 	# A disabled label (e.g. toggled off in Login Items) makes bootstrap fail with EIO.
@@ -501,18 +502,7 @@ for ((attempt = 1; attempt <= 900; attempt++)); do
 done
 "$ready" || {
 	if "$launch_app"; then
-		state=""
-		if ! kill -0 "$app_waiter" 2>/dev/null && status="$("$release/resources/daemon/ao" status --json)"; then
-			state="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))' 2>/dev/null || true)"
-		fi
 		printf '%s\n' 'The desktop daemon did not become ready.' >&2
-		if [[ "$state" == stopped || "$state" == stale ]]; then
-			restore_previous_launch_agent
-			printf '%s\n' 'Restored the previous host release at current.' >&2
-		else
-			restore_desktop_release
-		fi
-		desktop_rollback_pending=false
 		exit 1
 	fi
 	if [[ "$platform" == Linux ]]; then
