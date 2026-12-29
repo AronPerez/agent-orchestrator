@@ -296,6 +296,11 @@ type conversation struct {
 	// completed early, which settleOpenItems must not complete again.
 	textStreams map[string]*textStream
 	settledText map[textItem]bool
+	// tookOverTurn marks a running turn a previous service started. partialText
+	// holds the ids of the turn's text items whose start this service may not have:
+	// all of a turn it took over, and those the agent began before the turn.
+	tookOverTurn bool
+	partialText  map[string]bool
 	// turnCtx is the running turn's context. A SteerPrompt steer runs its prompt
 	// under it, so cancelling the turn reaches every prompt in it.
 	turnCtx context.Context
@@ -788,6 +793,7 @@ func (c *conversation) ActivateLiveReconnect(ctx context.Context, providerTurnID
 			c.compactionBefore = c.contextTokens
 		}
 		c.resetTurnItemsLocked()
+		c.tookOverTurn, c.partialText = true, make(map[string]bool)
 		c.followRecordsOnReattachLocked()
 	}
 	c.mu.Unlock()
@@ -1501,6 +1507,9 @@ func (c *conversation) StartDeferredTurn(providerTurnID string) error {
 	c.outstanding = map[int]bool{0: true}
 	sessionID := c.sessionID
 	c.resetTurnItemsLocked()
+	if turn.endedCycle != nil {
+		c.partialText = maps.Clone(turn.endedCycle.items)
+	}
 	c.turnDiffs = nil
 	c.turnDiffTurnID = ""
 	c.providerFailure = nil
@@ -2792,6 +2801,7 @@ func (c *conversation) emit(event ports.ChatEvent) {
 	if c.captureHistoryEvent(event) {
 		return
 	}
+	event.TextMayLackStart = c.textMayLackStart(event)
 	if c.emptyTurnNotice != "" && visibleTurnOutput(event) {
 		c.mu.Lock()
 		if event.ProviderTurnID != "" && event.ProviderTurnID == c.activeTurn {
