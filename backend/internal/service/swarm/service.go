@@ -76,7 +76,7 @@ type Store interface {
 	SwarmLastAnswer(ctx context.Context, turnIDs []string) (string, error)
 	SwarmSendsFrom(ctx context.Context, project domain.ProjectID, sender domain.SessionID, since time.Time) ([]domain.SwarmSend, error)
 	SwarmSendsTo(ctx context.Context, session domain.SessionID) ([]domain.SwarmSend, error)
-	SwarmSubagentCount(ctx context.Context, session domain.SessionID) (int64, error)
+	SwarmSubagentCount(ctx context.Context, session domain.SessionID, before time.Time) (int64, error)
 	SwarmFingerprint(ctx context.Context, project domain.ProjectID, sessions []domain.SessionID, since time.Time) (string, error)
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
 	ConversationForSession(ctx context.Context, session domain.SessionID) (domain.ConversationRecord, error)
@@ -84,6 +84,8 @@ type Store interface {
 	ListSessionArtifacts(ctx context.Context, id domain.SessionID) ([]domain.SessionArtifactRecord, error)
 	ListPRsBySession(ctx context.Context, id domain.SessionID) ([]domain.PullRequest, error)
 	ListUsageModelAggregates(ctx context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error)
+	SwarmUsageBefore(ctx context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, unplaced bool, err error)
+	SwarmNextWork(ctx context.Context, id domain.SessionID, conversationID string, after time.Time) (time.Time, error)
 	ListBacklogTasks(ctx context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error)
 	SwarmGoalLineage(ctx context.Context, turnID string) ([]string, error)
 	SwarmFeedRows(ctx context.Context, query domain.SwarmFeedQuery) ([]domain.SwarmFeedEntry, error)
@@ -120,7 +122,8 @@ type Service struct {
 	seen map[string]readMark
 	// writing holds one token: whoever writes a record holds it. It is a
 	// channel so that a delete can stop waiting. copies counts the workers
-	// copied before a delete: a reading listed before one is not saved.
+	// copied before a delete and the late counts saved: a reading listed before
+	// one is not saved.
 	writing   chan struct{}
 	copies    atomic.Int64
 	copyLimit time.Duration
@@ -220,7 +223,52 @@ func (s *Service) Get(ctx context.Context, caller domain.SessionID, project doma
 	if len(page.Swarms) == 0 {
 		return domain.Swarm{}, apierr.NotFound("SWARM_NOT_FOUND", "Unknown swarm")
 	}
-	return page.Swarms[0], nil
+	swarm, err := s.withLateUsage(page.Swarms[0])
+	if err != nil {
+		s.log.Warn("swarm shown with the usage saved so far", "swarm", swarm.ID, "error", err)
+	}
+	return swarm, nil
+}
+
+// withLateUsage gives a swarm the usage recorded since it was saved. It is saved
+// before it is shown: the sessions it was counted from can be deleted, and a count
+// must not go down again. As in CopyBeforeDelete, no caller limits the reading.
+func (s *Service) withLateUsage(saved domain.Swarm) (domain.Swarm, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), s.copyLimit)
+	defer cancel()
+	found := saved
+	found.Workers = slices.Clone(saved.Workers)
+	if gained, err := s.recount(ctx, &found, ""); !gained {
+		return saved, err
+	}
+	release, err := s.holdWriting(ctx)
+	if err != nil {
+		return saved, err
+	}
+	defer release()
+	// Read again: a sweep can have saved the record since.
+	latest, err := s.store.ListSwarms(ctx, domain.SwarmFilter{ID: saved.ID})
+	if err != nil || len(latest) == 0 {
+		return saved, err
+	}
+	gained, recountErr := s.recount(ctx, &latest[0], "")
+	if gained {
+		if err := s.store.SaveSwarmWorkers(ctx, saved.ID, latest[0].Workers); err != nil {
+			return saved, err
+		}
+		s.copies.Add(1)
+	}
+	return latest[0], recountErr
+}
+
+// holdWriting takes the token whoever writes a record holds, unless ctx ends first.
+func (s *Service) holdWriting(ctx context.Context) (release func(), err error) {
+	select {
+	case s.writing <- struct{}{}:
+		return func() { <-s.writing }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // encodeCursor names a place in a newest-first list.
@@ -889,26 +937,158 @@ func (s *Service) copyWorker(ctx context.Context, worker *domain.SwarmWorker, go
 	for _, pr := range prs {
 		worker.PullRequests = withPR(worker.PullRequests, pr)
 	}
-	usage, err := s.usage(ctx, rec, goal, members)
+	usage, err := s.usage(ctx, rec, goal, members, nil)
 	if err != nil {
 		return err
 	}
 	if usage != nil {
-		// Subagents deleted since an earlier reading still leave the total short.
-		subagents := func(u *domain.SwarmUsage) bool {
-			return u != nil && slices.Contains(u.InexactReasons, domain.SwarmInexactSubagents)
-		}
-		if subagents(worker.Usage) && !subagents(usage) {
-			usage.Exact, usage.InexactReasons = false, append(usage.InexactReasons, domain.SwarmInexactSubagents)
-		}
-		worker.Usage = usage
+		setUsage(worker, usage)
 	}
 	return nil
 }
 
-func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goalRead, members map[domain.SessionID]bool) (*domain.SwarmUsage, error) {
-	rows, err := s.store.ListUsageModelAggregates(ctx, rec.ID)
-	if err != nil || len(rows) == 0 {
+func setUsage(worker *domain.SwarmWorker, usage *domain.SwarmUsage) {
+	// Subagents deleted since an earlier reading still leave the total short.
+	subagents := func(u *domain.SwarmUsage) bool {
+		return u != nil && slices.Contains(u.InexactReasons, domain.SwarmInexactSubagents)
+	}
+	if subagents(worker.Usage) && !subagents(usage) {
+		usage.Exact, usage.InexactReasons = false, append(usage.InexactReasons, domain.SwarmInexactSubagents)
+	}
+	worker.Usage = usage
+}
+
+// recount gives an ended swarm's finished workers the usage recorded since they
+// were saved, or only the given one, and reports whether any gained some. Usage
+// can be recorded hours after the work. The saved count stays where the service
+// has no more than it, as once the session was deleted.
+func (s *Service) recount(ctx context.Context, swarm *domain.Swarm, only domain.SessionID) (gained bool, err error) {
+	if swarm.State == domain.SwarmOpen {
+		return false, nil
+	}
+	goal, err := s.readGoal(ctx, *swarm)
+	if err != nil || goal.gone {
+		return false, err
+	}
+	members := startedMembers(swarm.Workers, goal.holder)
+	for i := range swarm.Workers {
+		worker := &swarm.Workers[i]
+		if stillRead(*worker, false) || worker.Reused || worker.EndedAt == nil || only != "" && worker.SessionID != only {
+			continue
+		}
+		rec, found, err := s.store.GetSession(ctx, worker.SessionID)
+		if err != nil {
+			return gained, err
+		}
+		// What a terminal did since shows no turn that would end the count.
+		if !found || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
+			continue
+		}
+		usage, err := s.usage(ctx, rec, goal, members, worker.EndedAt)
+		if err != nil {
+			return gained, err
+		}
+		short := keepShown(usage, worker.Usage)
+		if rises(usage, worker.Usage) {
+			if short && !lacksCounts(usage) {
+				usage.Exact, usage.InexactReasons = false, append(usage.InexactReasons, domain.SwarmInexactMissingCounts)
+			}
+			setUsage(worker, usage)
+			gained = true
+		}
+	}
+	return gained, nil
+}
+
+// keepShown gives usage each saved sum it lacks or falls short of. A late reply
+// without a price or one of its counts makes that sum unknown for all of them. short
+// reports that usage has less of some count: work the saved count has is missing from it,
+// so its price and models are too.
+func keepShown(usage, saved *domain.SwarmUsage) (short bool) {
+	if usage == nil || saved == nil {
+		return false
+	}
+	higher := func(now, before *int64) *int64 {
+		if now != nil && before != nil && *now < *before {
+			short = true
+			return before
+		}
+		return cmp.Or(now, before)
+	}
+	usage.InputTokens = higher(usage.InputTokens, saved.InputTokens)
+	usage.CachedInputTokens = higher(usage.CachedInputTokens, saved.CachedInputTokens)
+	usage.OutputTokens = higher(usage.OutputTokens, saved.OutputTokens)
+	if !short {
+		usage.CostUSD = cmp.Or(usage.CostUSD, saved.CostUSD)
+		return false
+	}
+	if usage.CostUSD == nil || saved.CostUSD == nil || *usage.CostUSD < *saved.CostUSD {
+		usage.CostUSD = saved.CostUSD
+	}
+	models := strings.Split(saved.Model, ", ")
+	for _, model := range strings.Split(usage.Model, ", ") {
+		models = appendNew(models, model)
+	}
+	usage.Model = strings.Join(models, ", ")
+	return true
+}
+
+func lacksCounts(usage *domain.SwarmUsage) bool {
+	return slices.Contains(usage.InexactReasons, domain.SwarmInexactMissingCounts)
+}
+
+// rises reports a count that says more than the saved one: more tokens, or for the
+// same tokens a higher cost or that some are missing.
+func rises(usage, saved *domain.SwarmUsage) bool {
+	now, before := processed(usage), processed(saved)
+	if now != before || usage == nil || saved == nil {
+		return now > before
+	}
+	return usage.CostUSD != nil && (saved.CostUSD == nil || *usage.CostUSD > *saved.CostUSD) || lacksCounts(usage) && !lacksCounts(saved)
+}
+
+func processed(usage *domain.SwarmUsage) (total int64) {
+	if usage == nil {
+		return 0
+	}
+	for _, count := range []*int64{usage.InputTokens, usage.OutputTokens} {
+		if count != nil {
+			total += *count
+		}
+	}
+	return total
+}
+
+// wentOn is when a session first went on after ended, or zero when it did not or
+// ended is not given. The last reply's usage can carry a time after the finish.
+func (s *Service) wentOn(ctx context.Context, id domain.SessionID, ended *time.Time) (time.Time, error) {
+	if ended == nil {
+		return time.Time{}, nil
+	}
+	conversation, err := s.store.ConversationForSession(ctx, id)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return s.store.SwarmNextWork(ctx, id, conversation.ID, *ended)
+}
+
+// usedBy is what a session used, only before that time when it is given.
+func (s *Service) usedBy(ctx context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, unplaced bool, err error) {
+	if !before.IsZero() {
+		return s.store.SwarmUsageBefore(ctx, id, before)
+	}
+	rows, err = s.store.ListUsageModelAggregates(ctx, id)
+	return rows, false, err
+}
+
+// usage counts what a session used, all of it or up to its first work after ended.
+func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goalRead, members map[domain.SessionID]bool, ended *time.Time) (*domain.SwarmUsage, error) {
+	next, err := s.wentOn(ctx, rec.ID, ended)
+	if err != nil {
+		return nil, err
+	}
+	rows, unplaced, err := s.usedBy(ctx, rec.ID, next)
+	if err != nil || len(rows) == 0 && !unplaced {
 		return nil, err
 	}
 	total := &domain.SwarmUsage{}
@@ -931,10 +1111,10 @@ func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goal
 		total.CostUSD = &cost
 	}
 	var reasons []domain.SwarmInexactReason
-	if input.missing || cached.missing || output.missing {
+	if unplaced || input.missing || cached.missing || output.missing {
 		reasons = append(reasons, domain.SwarmInexactMissingCounts)
 	}
-	outside, err := s.sentOtherWork(ctx, rec.ID, goal, members, nil)
+	outside, err := s.sentOtherWork(ctx, rec.ID, goal, members, ended)
 	if err != nil {
 		return nil, err
 	}
@@ -944,7 +1124,7 @@ func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goal
 	case outside:
 		reasons = append(reasons, domain.SwarmInexactOtherWork)
 	}
-	subagents, err := s.store.SwarmSubagentCount(ctx, rec.ID)
+	subagents, err := s.store.SwarmSubagentCount(ctx, rec.ID, next)
 	if err != nil {
 		return nil, err
 	}
@@ -1005,28 +1185,27 @@ func (s *Service) settle(swarm *domain.Swarm, goal goalRead, workersFinished tim
 }
 
 // CopyBeforeDelete records what a worker about to be permanently deleted did,
-// in each record that still reads it. The delete goes on whatever happens here.
+// in each record that lists it. The delete goes on whatever happens here.
 // The delete's context is not used: the record is the daemon's own, and what the
 // caller may read must not limit it.
 func (s *Service) CopyBeforeDelete(_ context.Context, id domain.SessionID) {
 	defer sentryobs.RecoverBackground()
 	ctx, cancel := context.WithTimeout(context.Background(), s.copyLimit)
 	defer cancel()
-	select {
-	case s.writing <- struct{}{}:
-		defer func() { <-s.writing }()
-	case <-ctx.Done():
-		s.log.Warn("worker not recorded before its delete", "session", id, "error", ctx.Err())
+	release, err := s.holdWriting(ctx)
+	if err != nil {
+		s.log.Warn("worker not recorded before its delete", "session", id, "error", err)
 		return
 	}
-	swarms, err := s.store.ListUnsettledSwarms(ctx)
+	defer release()
+	swarms, err := s.store.ListSwarms(ctx, domain.SwarmFilter{WorkerSessionID: id})
 	if err != nil {
 		s.log.Warn("worker not recorded before its delete", "session", id, "error", err)
 		return
 	}
 	for _, swarm := range swarms {
 		at := workerAt(&swarm, id)
-		if at < 0 || !stillRead(swarm.Workers[at], swarm.State == domain.SwarmOpen) {
+		if at < 0 {
 			continue
 		}
 		if err := s.copyDeleted(ctx, swarm, at); err != nil {
@@ -1041,6 +1220,13 @@ func (s *Service) CopyBeforeDelete(_ context.Context, id domain.SessionID) {
 
 // copyDeleted reads the worker at index at into its record and saves it.
 func (s *Service) copyDeleted(ctx context.Context, swarm domain.Swarm, at int) error {
+	if !stillRead(swarm.Workers[at], swarm.State == domain.SwarmOpen) {
+		gained, err := s.recount(ctx, &swarm, swarm.Workers[at].SessionID)
+		if err != nil || !gained {
+			return err
+		}
+		return s.store.SaveSwarmWorkers(ctx, swarm.ID, swarm.Workers)
+	}
 	goal, err := s.readGoal(ctx, swarm)
 	if err != nil {
 		return err

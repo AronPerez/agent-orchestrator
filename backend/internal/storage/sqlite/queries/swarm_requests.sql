@@ -94,6 +94,38 @@ SELECT * FROM swarm_requests
 WHERE state = 'open' OR workers_json LIKE '%"state":"working"%'
 ORDER BY requested_at;
 
+-- name: SelectSwarmTerminalSwitches :many
+-- One to chat that did not complete leaves the session in its terminal, and one to
+-- a terminal that failed or was cancelled leaves it in its chat.
+SELECT created_at, completed_at FROM session_interface_transitions
+WHERE session_id = sqlc.arg(session_id)
+    AND ((target_mode = 'tui' AND phase NOT IN ('failed', 'cancelled')) OR (source_mode = 'tui' AND phase <> 'completed'));
+
+-- name: SelectSwarmUsageBefore :many
+-- What a session used by then, for each model. An event with no time is left out,
+-- and one from Goose, which keeps whole seconds, from the start of that second on.
+SELECT ub.harness, mue.model_id,
+    CAST(COUNT(*) AS INTEGER) AS event_count,
+    CAST(COALESCE(SUM(mue.input_tokens), 0) AS INTEGER) AS input_tokens,
+    CAST(COUNT(mue.input_tokens) AS INTEGER) AS known_input_count,
+    CAST(COALESCE(SUM(mue.cached_input_tokens), 0) AS INTEGER) AS cached_input_tokens,
+    CAST(COUNT(mue.cached_input_tokens) AS INTEGER) AS known_cached_input_count,
+    CAST(COALESCE(SUM(mue.output_tokens), 0) AS INTEGER) AS output_tokens,
+    CAST(COUNT(mue.output_tokens) AS INTEGER) AS known_output_count,
+    CAST(COUNT(mue.estimated_cost_nanos) AS INTEGER) AS priced_event_count,
+    CAST(COALESCE(SUM(mue.estimated_cost_nanos), 0) AS INTEGER) AS priced_total_nanos
+FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
+WHERE ub.session_id = sqlc.arg(session_id) AND mue.created_at < sqlc.arg(before)
+    AND (ub.harness <> 'goose' OR mue.created_at < sqlc.arg(before_second))
+GROUP BY ub.harness, mue.model_id
+ORDER BY SUM(mue.input_tokens + mue.output_tokens) DESC, ub.harness, mue.model_id;
+
+-- name: CountSwarmUnplacedUsage :one
+-- What that leaves out though it may be from before.
+SELECT COUNT(*) FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
+WHERE ub.session_id = sqlc.arg(session_id) AND (mue.created_at IS NULL
+    OR ub.harness = 'goose' AND mue.created_at >= sqlc.arg(before_second) AND mue.created_at < sqlc.arg(before));
+
 -- name: UpdateSwarmRequest :execrows
 -- was is the state the reading began from. A record a retry has reopened since
 -- is left as it is, and read again.
@@ -259,8 +291,8 @@ WHERE state = 'failed'
          WHERE json_extract(w.value, '$.reused') IS NULL
            AND r.delivered_turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(starting_turn_ids) AS TEXT)) AS j)));
 
--- name: CountSwarmSubagents :one
-SELECT COUNT(*) FROM sessions WHERE parent_session_id = sqlc.arg(session_id) AND kind = 'subagent';
+-- name: SelectSwarmSubagentStarts :many
+SELECT created_at FROM sessions WHERE parent_session_id = sqlc.arg(session_id) AND kind = 'subagent';
 
 -- name: SelectSwarmSessionFacts :many
 SELECT CAST(id || ' ' || activity_state || ' ' || is_terminated || ' ' || provision_state || ' ' || updated_at AS TEXT)
