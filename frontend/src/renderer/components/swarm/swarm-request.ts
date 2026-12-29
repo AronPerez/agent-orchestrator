@@ -128,6 +128,7 @@ const STORAGE_KEY = "ao.newTask.swarm.v1";
 const ON_STORAGE_KEY = "ao.swarm.on.v1";
 const WORKERS_STORAGE_KEY = "ao.swarm.workers.v1";
 const SUGGESTED_FOR_STORAGE_KEY = "ao.swarm.goals.v1";
+const DISCARDED_FILES_STORAGE_KEY = "ao.swarm.discardedFiles.v1";
 export const SWARM_UNDO_MS = 5000;
 const SEND_ANSWER_TIMEOUT_MS = 60_000;
 // Images travel inside the request, which takes far longer to upload over a slow link.
@@ -212,12 +213,42 @@ export const useSwarmStore = create<SwarmState>(() => ({
 /** What a send took out of a box, by swarmKey, for as long as this page lives. */
 export const takenFiles = new Map<string, FileAttachment[]>();
 
-// A goal still out, refused or just discarded may bring its files back; another window's goal is only in storage.
+const boxFileIds = ({ boxFiles, heldFiles = [] }: SwarmRequest) => [...boxFiles, ...heldFiles].map(({ id }) => id);
+
+/** By the goal's message id, the box's files a Discard may still bring back, where every window and a restart see them. */
+type DiscardedFiles = Record<string, { hostId?: string; ids: string[]; until: number }>;
+
+function discardedFiles(): DiscardedFiles {
+	const stored = readJson(DISCARDED_FILES_STORAGE_KEY);
+	if (!stored || typeof stored !== "object") return {};
+	return Object.fromEntries(Object.entries(stored as DiscardedFiles).filter(([, files]) => Array.isArray(files?.ids) && typeof files.until === "number"));
+}
+
+/** Saves the ones whose Undo is not over. */
+function saveDiscardedFiles(files: DiscardedFiles) {
+	writeJson(DISCARDED_FILES_STORAGE_KEY, Object.fromEntries(Object.entries(files).filter(([, { until }]) => until > Date.now())));
+}
+
+function noteDiscardedFiles(request: SwarmRequest, until: number) {
+	if (!request.sessionId) saveDiscardedFiles({ ...discardedFiles(), [request.clientMessageId]: { hostId: request.hostId, ids: boxFileIds(request), until } });
+}
+
+// A goal still out, refused or just discarded may bring its files back; another window's is only in storage.
 keepHeldFilesOf(() => {
 	const { requests, discarded } = useSwarmStore.getState();
-	return [requests, storedRequests(), discarded].flatMap((goals) => Object.values(goals))
-		.flatMap(({ boxFiles, heldFiles = [] }) => [...boxFiles, ...heldFiles]).map(({ id }) => id);
+	return [
+		...[requests, storedRequests(), discarded].flatMap((goals) => Object.values(goals)).flatMap(boxFileIds),
+		...Object.values(discardedFiles()).flatMap(({ ids, until }) => until > Date.now() ? ids : []),
+	];
 });
+
+// The app was quit, or its window closed, while Undo was offered: nothing else lets go of those files.
+for (const { hostId, until } of Object.values(discardedFiles())) {
+	window.setTimeout(() => {
+		saveDiscardedFiles(discardedFiles());
+		void pruneHeldFiles(newChatDraftScope(hostId));
+	}, Math.min(SWARM_UNDO_MS, Math.max(0, until - Date.now())));
+}
 
 /** The goal will not come back to the box: what the box kept for that goes, also when New task is closed. */
 function letGoOfBoxFiles(key: string, request: SwarmRequest) {
@@ -630,6 +661,11 @@ export function forgetSwarmRequest(key: string) {
 	keep(key, undefined);
 }
 
+/** Keeps it after all: the box could not be saved. */
+export function keepSwarmRequest(key: string, request: SwarmRequest) {
+	keep(key, request);
+}
+
 const discarding = new Map<string, number>();
 
 /** Gives up on a goal the orchestrator did not get. Its files stay until Undo is gone. */
@@ -638,11 +674,13 @@ export function dropSwarmRequest(key: string) {
 	const request = requests[key];
 	if (!request || busy[key]) return;
 	if (request.sessionId) forgetAwaitedSwarm(awaitedAt(request, request.sessionId));
+	noteDiscardedFiles(request, Date.now() + SWARM_UNDO_MS);
 	keep(key, undefined);
 	setEntry("looked", key, undefined);
 	setEntry("discarded", key, request);
 	discarding.set(key, window.setTimeout(() => {
 		setEntry("discarded", key, undefined);
+		noteDiscardedFiles(request, 0);
 		release(request.hostId, request.orchestratorId, request.files);
 		letGoOfBoxFiles(key, request);
 	}, SWARM_UNDO_MS));
@@ -654,4 +692,5 @@ export function restoreSwarmRequest(key: string) {
 	window.clearTimeout(discarding.get(key));
 	setEntry("discarded", key, undefined);
 	keep(key, request);
+	noteDiscardedFiles(request, 0);
 }

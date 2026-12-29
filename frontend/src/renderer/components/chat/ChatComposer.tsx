@@ -477,6 +477,8 @@ export type ChatComposerHandle = {
 	takeSent?(draftSessionId: string, text: string): FileAttachment[] | null;
 	/** Puts back what was taken, before anything typed since. False while the box holds something else. */
 	putBack?(draftSessionId: string, text: string, files: FileAttachment[]): boolean;
+	/** Saves this draft as the box shows it, text and files. False while it cannot, as with full storage. */
+	saveDraft?(draftSessionId: string): boolean;
 	/** Replaces the draft with text, saved like typed input, and focuses the editor. */
 	setDraft(text: string): void;
 	/** Attaches files as a pick would. Answers where each was staged; undefined for one that was not. */
@@ -1407,11 +1409,11 @@ export const ChatComposer = memo(function ChatComposer({
 		attachments.flatMap(({ id, stagedPath, name, mimeType, bytes }) => stagedPath || heldScope ? [{ id, path: stagedPath ?? "", name, mimeType, bytes }] : []),
 	[heldScope]);
 	const persistAttachments = useCallback(
-		(attachments: FileAttachment[]) => {
+		(attachments: FileAttachment[]): boolean => {
 			const descriptors = describeAttachments(attachments);
 			if (!draftScope) {
 				onQueuedAttachmentsChange?.(descriptors);
-				return;
+				return true;
 			}
 			const sentAttachments = readChatSessionDraft(draftScope).composer.delivery?.draft?.attachments;
 			const result = writeChatAttachments(draftScope, descriptors.filter((attachment) =>
@@ -1423,6 +1425,7 @@ export const ChatComposer = memo(function ChatComposer({
 					: "chat.draft.saveFailed",
 			);
 			if (heldScope) void pruneHeldFiles(heldScope);
+			return result.ok;
 		},
 		[describeAttachments, draftScope, heldScope, onQueuedAttachmentsChange],
 	);
@@ -3045,6 +3048,12 @@ export const ChatComposer = memo(function ChatComposer({
 		}
 		return true;
 	});
+	const saveDraft = useLatestCallback((ownerId: string): boolean => {
+		if (!draftScope || !holdsDraft(ownerId)) return false;
+		flushPendingDraftPersist();
+		if (unsavedText.current) persistComposerText(unsavedText.current.text);
+		return persistAttachments(fileAttachments.getAttachments()) && !unsavedText.current;
+	});
 	useImperativeHandle(
 		focusRef,
 		() => ({
@@ -3063,6 +3072,7 @@ export const ChatComposer = memo(function ChatComposer({
 			hasPendingAttachments: () => fileAttachments.preparing || fileAttachments.hasPendingReads(),
 			takeSent,
 			putBack,
+			saveDraft,
 			setDraft: (text: string) => {
 				editor.current?.setText(text);
 				const snapshot = editor.current?.getSnapshot();
@@ -3084,7 +3094,7 @@ export const ChatComposer = memo(function ChatComposer({
 				return { text, send: held?.text === text };
 			},
 		}),
-		[takeSent, putBack, draftScope, fileAttachments.getAttachments, fileAttachments.hasPendingReads, fileAttachments.preparing, flushPendingDraftPersist, focusEditor, hasDraft, onEditorChange, persistComposerText, setHeldSubmit],
+		[takeSent, putBack, saveDraft, draftScope, fileAttachments.getAttachments, fileAttachments.hasPendingReads, fileAttachments.preparing, flushPendingDraftPersist, focusEditor, hasDraft, onEditorChange, persistComposerText, setHeldSubmit],
 	);
 
 	// A restored or switched-to draft, which no key press reports. Declared after

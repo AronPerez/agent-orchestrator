@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { isSupportedImageAttachment, type FileAttachment, type FileAttachmentPayload } from "../../hooks/useFileAttachments";
 import { useLatestCallback } from "../../hooks/useStable";
@@ -21,7 +21,7 @@ import type { SwarmBox, SwarmCardView } from "./SwarmBoxContext";
 import { SwarmSuggestionNotice, SwarmUsageLimit } from "./SwarmStrips";
 import { SwarmWorkerRows } from "./SwarmWorkerRows";
 import {
-	checkSwarm, dropSwarmRequest, forgetSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, setSwarmOn, setSwarmSuggestedFor, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
+	checkSwarm, dropSwarmRequest, forgetSwarmRequest, keepSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, setSwarmOn, setSwarmSuggestedFor, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
 	type ReadStagedFile, type SwarmFile, type SwarmRequest, type SwarmWorker,
 } from "./swarm-request";
 import { useOrchestratorLimit } from "./useOrchestratorLimit";
@@ -169,10 +169,12 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	// Nothing was sent: the text, rows and files go back. The box may be holding a
 	// recalled or queued message just then, and leaves it without drawing this again.
 	const back = request?.back ? request : undefined;
+	const inBox = useRef<SwarmRequest>(undefined);
 	useEffect(() => {
 		if (!back) return;
 		const put = () => {
 			if (useSwarmStore.getState().requests[requestKey] !== back) return;
+			if (inBox.current === back) return letGo();
 			const held = takenFiles.get(requestKey);
 			if (!composerRef.current?.putBack?.(draftId, back.draftText, held ?? [...back.boxFiles, ...(back.heldFiles ?? [])].map(restoredFile))) return;
 			takenFiles.delete(requestKey);
@@ -182,7 +184,16 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 			// A restart lost the files that had no saved copy.
 			const lost = back.unsavedFiles && !held;
 			setError(lost ? [back.back?.error, t("newTask.backgroundFilesNotRestored")].filter(Boolean).join(" ") : back.back?.error);
+			inBox.current = back;
+			letGo();
+		};
+		// Until the draft is saved, only the goal names its files after a restart.
+		const letGo = () => {
+			const saved = () => composerRef.current?.saveDraft?.(draftId) ?? true;
+			if (saved()) return forgetSwarmRequest(requestKey);
+			// The goal's own text may be what fills the storage.
 			forgetSwarmRequest(requestKey);
+			if (!saved()) keepSwarmRequest(requestKey, back);
 		};
 		put();
 		const timer = window.setInterval(put, BOX_RETRY_MS);

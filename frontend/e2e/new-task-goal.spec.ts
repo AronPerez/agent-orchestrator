@@ -685,6 +685,27 @@ for (const workspace of [true, false]) for (const end of ["a reload", "a quit"])
 	});
 }
 
+test("a swarm goal's file comes back again after a restart that could not save the box @T0", async ({ page, baseURL }) => {
+	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, firstGoal: "files refused" }, "Add a size filter", TEXT);
+	await page.evaluate(() => { Storage.prototype.setItem = () => {}; });
+	await page.addInitScript(() => {
+		const setItem = Storage.prototype.setItem;
+		Storage.prototype.setItem = function (key, value) {
+			if (key.startsWith("ao.chat.draft:") && !("hasRoom" in window)) throw new DOMException("full", "QuotaExceededError");
+			setItem.call(this, key, value);
+		};
+	});
+	for (let restart = 0; restart < 2; restart++) {
+		await page.reload();
+		await expect(fixture.task).toHaveText("Add a size filter");
+		await expect(removeButton(page, TEXT)).toBeVisible();
+		await page.waitForTimeout(500);
+		expect(await copies(page)).toEqual([TEXT.name]);
+	}
+	await page.evaluate(() => { Object.assign(window, { hasRoom: true }); });
+	await sendsAgain(page, fixture, TEXT);
+});
+
 test("a refused swarm goal's file leaves no copy once it is taken out of the box @T0", async ({ page, baseURL }) => {
 	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, firstGoal: "refused" }, "Add a size filter", TEXT);
 	fixture.releaseGoal();
@@ -718,6 +739,23 @@ test("a swarm goal with a lost answer is found after a reload, sends no file twi
 	expect(fixture.staged).toHaveLength(1);
 });
 
+test("another window opened during Undo leaves a thrown away swarm goal its copies @T0", async ({ page, baseURL, context }) => {
+	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, firstGoal: "lost" }, "Add a size filter", TEXT);
+	fixture.releaseGoal();
+	const waiting = page.getByTestId("unsent-message-strip");
+	const other = await context.newPage();
+	await openNewTask(other);
+	await waiting.getByRole("button", { name: "Discard" }).click();
+	await expect(waiting).toContainText("discarded");
+	await other.reload();
+	await expect(other.getByRole("combobox", { name: "Message the agent" })).toBeVisible();
+	await other.waitForTimeout(500);
+	expect(await copies(page)).toEqual([TEXT.name]);
+	await waiting.getByRole("button", { name: "Undo" }).click();
+	await expect(waiting).toContainText("Add a size filter");
+	expect(await copies(page)).toEqual([TEXT.name]);
+});
+
 for (const end of ["is thrown away", "is thrown away and the app quits", "is brought back and sent"]) {
 	test(`a swarm goal that never arrived ${end}, and leaves no copies @T0`, async ({ page, baseURL }) => {
 		const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, firstGoal: "lost" }, "Add a size filter", TEXT);
@@ -726,7 +764,11 @@ for (const end of ["is thrown away", "is thrown away and the app quits", "is bro
 		await waiting.getByRole("button", { name: "Discard" }).click();
 		await expect(waiting).toContainText("discarded");
 		expect(await copies(page)).toEqual([TEXT.name]);
-		if (end.endsWith("quits")) await page.reload();
+		if (end.endsWith("quits")) {
+			// It starts again on another page.
+			await page.evaluate(() => { location.hash = "#/fleet"; });
+			await page.reload();
+		}
 		if (end.endsWith("sent")) {
 			await waiting.getByRole("button", { name: "Undo" }).click();
 			await waiting.getByRole("button", { name: "Retry" }).click();

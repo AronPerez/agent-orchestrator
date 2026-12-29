@@ -115,6 +115,8 @@ it("keeps the copies that a goal of any project may bring back, on each computer
 		expect(copies()).toEqual(["held", "in-box", "staged", "there"]);
 
 		dropSwarmRequest("box-a:storefront");
+		// As another window sees it, which knows only what is stored.
+		useSwarmStore.setState({ discarded: {} });
 		await pruneHeldFiles(elsewhere);
 		expect(copies()).toContain("there");
 		await vi.advanceTimersByTimeAsync(SWARM_UNDO_MS);
