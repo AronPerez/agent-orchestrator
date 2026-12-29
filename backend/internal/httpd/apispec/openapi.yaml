@@ -13633,7 +13633,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/APIError'
           description: Not Implemented
-      summary: Find the session a clientRequestId started
+      summary: Tell what became of the task a clientRequestId was sent with
       tags:
       - sessions
   /api/v1/sessions:
@@ -44898,9 +44898,21 @@ components:
       properties:
         session:
           $ref: '#/components/schemas/ControllersSessionView'
-          description: 'Omitted while this daemon holds no session for the request:
+          description: The session that was started. Present only when state is started.
+        state:
+          description: 'none: this daemon holds no session for the request, because
             it never arrived, is not far enough along to be recorded, or its session
-            was deleted.'
+            was deleted. starting: the launch has not finished and may still fail.
+            failed: the launch ended without starting the task, and the request id
+            is used up.'
+          enum:
+          - none
+          - starting
+          - failed
+          - started
+          type: string
+      required:
+      - state
       type: object
     SessionResponse:
       properties:

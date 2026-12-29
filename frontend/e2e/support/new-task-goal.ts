@@ -102,7 +102,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 			const found = lookup?.();
 			if (found === "unreachable") return route.abort("connectionrefused");
 			if (!found) return route.fulfill({ status: 404, json: { code: "NOT_FOUND" } });
-			return route.fulfill({ json: found === "started" ? { session: { id: workerId, projectId, displayName: "Size filter for the product list" } } : {} });
+			return route.fulfill({ json: found === "started" ? { state: "started", session: { id: workerId, projectId, displayName: "Size filter for the product list" } } : { state: "none" } });
 		}
 		if (pathname === "/api/v1/settings") return route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"] } });
 		if (pathname === "/api/v1/agents/chat/permission-modes") {

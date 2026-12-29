@@ -7,14 +7,14 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
 )
 
 type sessionRequestFinder interface {
-	FindByClientRequest(ctx context.Context, clientRequestID string) (domain.Session, bool, error)
+	FindByClientRequest(ctx context.Context, clientRequestID string) (domain.Session, sessionsvc.ClientRequestState, error)
 }
 
-// sessionRequest tells an app that lost the answer to its send which session
-// that send started. It only reads: an unknown request stays free to use.
+// sessionRequest tells an app that lost the answer to its send what became of it. It only reads: an unknown request stays free to use.
 func (c *SessionsController) sessionRequest(w http.ResponseWriter, r *http.Request) {
 	finder, ok := c.Svc.(sessionRequestFinder)
 	if !ok {
@@ -26,13 +26,13 @@ func (c *SessionsController) sessionRequest(w http.ResponseWriter, r *http.Reque
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_CLIENT_REQUEST_ID", "clientRequestId must be 1-128 visible characters", nil)
 		return
 	}
-	session, found, err := finder.FindByClientRequest(r.Context(), id)
+	session, state, err := finder.FindByClientRequest(r.Context(), id)
 	if err != nil {
 		envelope.WriteError(w, r, err)
 		return
 	}
-	response := SessionRequestResponse{}
-	if found {
+	response := SessionRequestResponse{State: string(state)}
+	if state == sessionsvc.ClientRequestStarted {
 		view := sessionView(r, c.HostID, session)
 		response.Session = &view
 	}

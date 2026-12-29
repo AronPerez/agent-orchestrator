@@ -454,7 +454,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		clearPendingLaunch(hostKey, clientMessageId);
 		setLaunchRevision((revision) => revision + 1);
 	};
-	const { check: launchCheck, showStarted } = useLaunchCheck({
+	const { check: launchCheck, showStarted, returnedId } = useLaunchCheck({
 		hostId,
 		hostKey,
 		draftScope,
@@ -633,6 +633,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		let brief = saved?.opening ?? { clientMessageId, text: opening.text, createdAt: new Date().toISOString() };
 		setEcho(brief);
 		setRefusedRetry(undefined);
+		setLostSend(undefined);
 		// Held still from Enter; replaced by the loaded bar once the page is ready.
 		setLaunched(saved?.settings ?? barRef.current);
 		try {
@@ -678,7 +679,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			};
 			if (!replay.goal) live.goalDraft = undefined;
 			setLaunched(settings);
-			const attempt: PendingLaunch = saved ?? { clientMessageId, projectId: target.projectId, replay, settings, ...(live.terminal ? { terminal: 1, opening: brief } : {}) };
+			const attempt: PendingLaunch = saved ?? { clientMessageId, projectId: target.projectId, replay, settings, ...(launch.isCloudProject ? { cloud: 1 } : {}), ...(live.terminal ? { terminal: 1, opening: brief } : {}) };
 			if (live.terminal) live.attempt = attempt;
 			let terminalRequest: DelegateTaskBody | undefined;
 			if (live.terminal) {
@@ -740,19 +741,22 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			// retry says nothing about the attempt whose answer was lost: the composer
 			// still holds it, so it stays pinned to its project and settings.
 			if (live.retry && !sendIsUncertain(error)) setRefusedRetry(apiErrorMessage(error, t("newTask.unableToStart")));
-			if (live.retry || sendIsUncertain(error) && (!live.terminal || live.admitted)) {
-				setLostSend({ id: clientMessageId, reason: error instanceof TypeError ? t("newTask.unableToStart") : apiErrorMessage(error, t("newTask.unableToStart")) });
+			// The id is taken by its first send, whose answer was lost: what became of that one decides.
+			const code = apiErrorCode(error) ?? "";
+			const earlier = !live.retry && SEND_ID_TAKEN.has(code) ? await askLaunchOutcome(hostId, clientMessageId) : undefined;
+			const stillStarting = code === "CLIENT_REQUEST_INCOMPLETE" && earlier?.kind === "undecided";
+			if (live.retry || stillStarting || sendIsUncertain(error) && (!live.terminal || live.admitted)) {
+				setLostSend({ id: clientMessageId, reason: stillStarting || error instanceof TypeError ? t("newTask.unableToStart") : apiErrorMessage(error, t("newTask.unableToStart")) });
 				throw error;
 			}
-			// Its first send, whose answer was lost, did start a task: say so instead of the refusal.
-			const earlier = SEND_ID_TAKEN.has(apiErrorCode(error) ?? "") ? await askLaunchOutcome(hostId, clientMessageId) : undefined;
-			const alreadyStarted = earlier && earlier.kind !== "none";
+			const usedUp = earlier?.kind === "failed";
+			const alreadyStarted = earlier && !usedUp && earlier.kind !== "none";
 			if (alreadyStarted) showStarted(earlier.kind === "started" ? earlier.task : {});
 			if (!live.terminal) {
 				resolveLaunch(clientMessageId);
 				keepFollowUpBelowBrief();
 			}
-			const refused = Object.assign(apiErrorException(error, t("newTask.unableToStart")), { code: alreadyStarted ? TASK_ALREADY_STARTED : "TASK_CREATE_FAILED" });
+			const refused = Object.assign(usedUp ? new AoError("TASK_CREATE_FAILED", t("newTask.unableToStart")) : apiErrorException(error, t("newTask.unableToStart")), { code: alreadyStarted ? TASK_ALREADY_STARTED : "TASK_CREATE_FAILED" });
 			setReportedSendError(refused.message);
 			throw refused;
 		} finally {
@@ -942,7 +946,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		</div>
 	) : pendingLaunch && refusedRetry ? (
 		<p role="alert" className="px-1 text-xs text-destructive">{refusedRetry}</p>
-	) : lostSend && loadedDraft.draft.composer.requestId === lostSend.id ? (
+	) : lostSend && returnedId === lostSend.id ? (
 		<p role="alert" className="px-1 text-xs text-destructive">{lostSend.reason}</p>
 	) : task.remoteLoadError && (!loadErrorInComposer || task.remoteLoadErrorAction) ? (
 		<div role={loadErrorInComposer ? undefined : "alert"} className="flex items-center gap-2 px-1 text-xs text-destructive">

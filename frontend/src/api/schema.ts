@@ -4659,7 +4659,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Find the session a clientRequestId started */
+        /** Tell what became of the task a clientRequestId was sent with */
         get: operations["getSessionRequest"];
         put?: never;
         post?: never;
@@ -15685,8 +15685,13 @@ export interface components {
             sessionId?: string;
         };
         SessionRequestResponse: {
-            /** @description Omitted while this daemon holds no session for the request: it never arrived, is not far enough along to be recorded, or its session was deleted. */
+            /** @description The session that was started. Present only when state is started. */
             session?: components["schemas"]["ControllersSessionView"];
+            /**
+             * @description none: this daemon holds no session for the request, because it never arrived, is not far enough along to be recorded, or its session was deleted. starting: the launch has not finished and may still fail. failed: the launch ended without starting the task, and the request id is used up.
+             * @enum {string}
+             */
+            state: "none" | "starting" | "failed" | "started";
         };
         SessionResponse: {
             session: components["schemas"]["ControllersSessionView"];

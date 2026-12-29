@@ -2263,10 +2263,35 @@ describe("NewChatPage after a send whose answer was lost", () => {
 		expect(savedLaunch()).toBeUndefined();
 	});
 
+	it("gives the text of a start that failed a new request id, since the old one is used up", async () => {
+		h.outcome = { kind: "failed" };
+		await loseAnswer();
+		await waitFor(() => expect(saved().composer.text).toBe("Add a size filter"));
+		expect(saved().composer.requestId).toBeUndefined();
+		expect(await screen.findByRole("alert")).toHaveTextContent("Unable to start task");
+	});
+
+	it("puts a Cloud send back whatever this computer's service says, and Send repeats the same request", async () => {
+		h.isCloudProject = true;
+		h.outcome = { kind: "unknown" };
+		h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue("sess-1");
+		renderPage();
+		writeChatComposerText(draftScope, "Add a size filter");
+		const composer = installTerminalComposer();
+		await act(async () => { await composer.submit(); });
+		await waitFor(() => expect(saved().composer).toMatchObject({ text: "Add a size filter" }));
+		expect(saved().composer.delivery).toBeUndefined();
+		expect(h.launch).toHaveBeenCalledTimes(1);
+
+		await act(async () => { await composer.submit(); });
+		expect(h.launch).toHaveBeenCalledTimes(2);
+		expect(h.launch.mock.calls[1]![1].clientRequestId).toBe(h.launch.mock.calls[0]![1].clientRequestId);
+	});
+
 	it("sets the text aside while the service cannot be asked, then puts it above what was typed since", async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		try {
-			h.outcome = { kind: "unreachable" };
+			h.outcome = { kind: "undecided" };
 			const id = await loseAnswer();
 			await waitFor(() => expect(saved().unsent).toMatchObject({ clientMessageId: id, draft: { text: "Add a size filter" } }));
 			expect(saved().composer).toMatchObject({ text: "" });
@@ -2295,5 +2320,17 @@ describe("NewChatPage after a send whose answer was lost", () => {
 		expect(refusal).toMatchObject({ code: "TASK_ALREADY_STARTED" });
 		expect(screen.getByText("Already started")).toBeInTheDocument();
 		expect(screen.getByText(task.session.title)).toBeInTheDocument();
+	});
+
+	it("does not call a start that failed a started one when its request id is refused", async () => {
+		h.launch.mockRejectedValue(Object.assign(new Error("clientRequestId was already used"), { code: "CLIENT_REQUEST_CONFLICT", status: 409 }));
+		h.outcome = { kind: "failed" };
+		renderPage();
+		let refusal: unknown;
+		await act(async () => {
+			refusal = await Promise.resolve(h.workspace?.onSend?.("Add a size filter, edited", undefined, "cid-1")).catch((error: unknown) => error);
+		});
+		expect(refusal).toMatchObject({ code: "TASK_CREATE_FAILED", message: "Unable to start task" });
+		expect(screen.queryByText("Already started")).not.toBeInTheDocument();
 	});
 });

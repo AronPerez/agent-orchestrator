@@ -5592,7 +5592,7 @@ func sessionOperations() []operation {
 	return []operation{
 		{
 			method: http.MethodGet, path: "/api/v1/session-requests", id: "getSessionRequest", tag: "sessions",
-			summary:    "Find the session a clientRequestId started",
+			summary:    "Tell what became of the task a clientRequestId was sent with",
 			pathParams: []any{controllers.SessionRequestQuery{}},
 			resps:      []respUnit{{http.StatusOK, controllers.SessionRequestResponse{}}, {http.StatusBadRequest, envelope.APIError{}}, {http.StatusInternalServerError, envelope.APIError{}}, {http.StatusNotImplemented, envelope.APIError{}}},
 		},

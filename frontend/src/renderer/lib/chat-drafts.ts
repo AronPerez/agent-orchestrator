@@ -1307,12 +1307,13 @@ export function clearRejectedChatComposerDelivery(
 
 /**
  * A send that started nothing goes back to the box, unlocked, with anything typed since below it.
- * It comes from the box or from the unsent slot, and keeps its id for the next send.
+ * It comes from the box or from the unsent slot, and keeps its id for the next send unless that is used up.
  */
 export function returnUnsentChatComposerDelivery(
 	scope: ChatDraftScopeInput,
 	clientMessageId: string,
 	storage: DraftStorage | undefined = rendererStorage(),
+	keepsId = true,
 ): DraftWriteResult {
 	const loaded = loadChatSessionDraft(scope, storage);
 	const { unsent, ...others } = loaded.draft;
@@ -1329,7 +1330,7 @@ export function returnUnsentChatComposerDelivery(
 		composer: {
 			...composer,
 			revision: composer.revision + 1,
-			requestId: clientMessageId,
+			...(keepsId ? { requestId: clientMessageId } : {}),
 			...(sent ? {
 				text: composer.text.trim() ? `${sent.text.replace(/\s+$/, "")}\n\n${composer.text}` : sent.text,
 				attachments: [...sent.attachments, ...composer.attachments],

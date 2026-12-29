@@ -6863,9 +6863,10 @@ type SessionRequestQuery struct {
 	ClientRequestID string `query:"clientRequestId" required:"true" maxLength:"128" description:"The clientRequestId the task was sent with."`
 }
 
-// SessionRequestResponse tells which session a request started.
+// SessionRequestResponse tells what became of a request.
 type SessionRequestResponse struct {
-	Session *SessionView `json:"session,omitempty" description:"Omitted while this daemon holds no session for the request: it never arrived, is not far enough along to be recorded, or its session was deleted."`
+	State   string       `json:"state" enum:"none,starting,failed,started" description:"none: this daemon holds no session for the request, because it never arrived, is not far enough along to be recorded, or its session was deleted. starting: the launch has not finished and may still fail. failed: the launch ended without starting the task, and the request id is used up."`
+	Session *SessionView `json:"session,omitempty" description:"The session that was started. Present only when state is started."`
 }
 
 // SessionCoordinationResponse contains the latest 50 recorded events.
