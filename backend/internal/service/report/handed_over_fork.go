@@ -9,6 +9,9 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
+// unreturnedLogInterval is how often a batch that still cannot be put back is logged.
+const unreturnedLogInterval = 10 * time.Minute
+
 // ErrNotHandedOver marks a failed Submit that left nothing with the recipient.
 var ErrNotHandedOver = errors.New("the recipient did not get the reports")
 
@@ -60,9 +63,23 @@ func (c *Coordinator) returnToRecipient(ctx context.Context, batch PreparedBatch
 func (c *Coordinator) returnUnreturned(ctx context.Context) error {
 	for len(c.unreturned) > 0 {
 		if err := c.returnToRecipient(ctx, c.unreturned[0].batch, c.unreturned[0].cause); err != nil {
+			c.logUnreturned(ctx, err)
 			return err
 		}
 		c.unreturned = c.unreturned[1:]
+		c.unreturnedLogged = time.Time{}
 	}
 	return nil
+}
+
+func (c *Coordinator) logUnreturned(ctx context.Context, err error) {
+	now := c.now()
+	if now.Sub(c.unreturnedLogged) < unreturnedLogInterval {
+		return
+	}
+	c.unreturnedLogged = now
+	first := c.unreturned[0]
+	c.log.WarnContext(ctx, "worker reports cannot be put back; due reports wait until this works",
+		"project", first.batch.ProjectID, "batch", first.batch.ID, "reports", len(first.batch.Reports),
+		"batches", len(c.unreturned), "cause", first.cause, "error", err)
 }

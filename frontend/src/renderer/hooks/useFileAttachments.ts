@@ -335,6 +335,13 @@ export function purgeFileAttachments(key: string): void {
 	if (entry.listeners.size === 0) sharedAttachmentEntries.delete(key);
 }
 
+/** Drops the staged paths of files whose workspace is gone, before a new box takes the shared list. Work still pending goes on. */
+export function forgetStagedPaths(key: string, ids: ReadonlySet<string>): void {
+	const entry = sharedAttachmentEntries.get(key);
+	if (!entry?.attachments) return;
+	entry.attachments = entry.attachments.map((file) => ids.has(file.id) ? { ...file, stagedPath: undefined } : file);
+}
+
 // Client-side mirror of the backend image-preview allowlist. Non-image files can
 // still be attached; they render with the generic file icon.
 const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp"]);

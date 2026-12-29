@@ -19,6 +19,7 @@ type managerChangeDeps struct {
 	sessions managerNoticeSender
 	reports  *reportsvc.Coordinator
 	arrived  func(context.Context, domain.ReportRecord)
+	hostID   string
 	log      *slog.Logger
 }
 
@@ -26,5 +27,5 @@ type managerChangeDeps struct {
 // just arrived there.
 func newManagerChanges(d managerChangeDeps) *managerchange.Service {
 	d.reports.RouteMovedReports(d.arrived)
-	return managerchange.New(managerchange.Deps{Store: d.store, Send: d.sessions.SendWithClientMessageID, Logger: d.log})
+	return managerchange.New(managerchange.Deps{Store: d.store, Send: d.sessions.SendWithClientMessageID, LedgerOrigin: d.hostID, Logger: d.log})
 }
