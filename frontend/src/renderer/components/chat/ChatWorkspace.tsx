@@ -2774,6 +2774,7 @@ function ChatWorkspaceContent({
 	const queuedAttachmentSource = useMemo(
 		() => ({
 			sessionId: snapshot.sessionId,
+			hostId: activeRemoteHostId,
 			apiBaseUrl: activeRemoteHostId ? assetBaseUrl ?? null : assetBaseUrl ?? queuedLocalBaseUrl,
 		}),
 		[activeRemoteHostId, assetBaseUrl, queuedLocalBaseUrl, snapshot.sessionId],
