@@ -1986,6 +1986,7 @@ test("Change manager works from Team list, tells two managers with one name apar
 		await expect(menu).toHaveCount(0);
 	};
 	await expect(card("Confirm tax rounding")).toBeVisible();
+	const resting = (await tree.getAttribute("data-zoom"))!;
 
 	// Two managers have one name, so the list adds their IDs, and the choice goes to the right one.
 	await open(card("Confirm tax rounding"));
@@ -2016,7 +2017,7 @@ test("Change manager works from Team list, tells two managers with one name apar
 	await expect(card("Confirm tax rounding")).toBeFocused();
 	await page.keyboard.press("Escape");
 	await expect(panel).toHaveCount(0);
-	await expect(page.getByText("97%", { exact: true })).toBeVisible();
+	await expect(tree).toHaveAttribute("data-zoom", resting);
 	await card("Check payment retries").focus();
 	await page.keyboard.press("Shift+ArrowDown");
 	const places = () => tree.getByRole("treeitem").evaluateAll((items) =>
