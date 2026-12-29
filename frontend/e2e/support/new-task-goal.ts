@@ -6,7 +6,7 @@ const workerId = "goal-worker";
 const at = "2026-08-26T06:00:00Z";
 
 /** A New task page for one local project, with its chat session once a task starts. */
-export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, lookup, terminalRecovery, ordinaryReadiness, holdProject, swarm, workspace }: {
+export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, lookup, terminalRecovery, ordinaryReadiness, holdProject, swarm, workspace, cloudWithoutFiles }: {
 	projectId?: string;
 	/** The first start gets no answer at all, so nobody knows whether it went through. */
 	loseFirstAnswer?: boolean;
@@ -20,8 +20,10 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	holdProject?: boolean;
 	/** The project takes a swarm; what its orchestrator is given is in `staged`. */
 	swarm?: boolean;
-	/** Each load of the page gets a workspace of its own, which takes the files attached to the box. */
+	/** Each load of the page, and each project opened in it, gets a workspace of its own, which takes the files attached to the box. */
 	workspace?: boolean;
+	/** Signed in to a Cloud whose tasks take no files. */
+	cloudWithoutFiles?: boolean;
 } = {}) {
 	const blocked: string[] = [];
 	const pageErrors: string[] = [];
@@ -38,6 +40,19 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	}
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await installFakeAgent(page, { projectId, projectName: projectId, workers: [] });
+	if (cloudWithoutFiles) {
+		await page.addInitScript(() => {
+			const ao = (window as unknown as { ao: Record<string, Record<string, unknown>> }).ao;
+			const user = { id: "user_e2e", email: "e2e@example.test", displayName: "E2E" };
+			ao.cloud.getSession = async () => ({ user, organizations: [] });
+			ao.cloudCp.request = async ({ path }: { path: string }) => {
+				const me = { user, organizations: [{ id: "org-e2e", displayName: "Example", offering: { kind: "b2c", providers: ["freestyle"], defaultProvider: "freestyle", billingMode: "off", features: [] } }] };
+				return path.split("?")[0]!.endsWith("/me")
+					? { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(me) }
+					: { status: 404, headers: { "content-type": "application/json" }, body: "{}" };
+			};
+		});
+	}
 	const requests: Record<string, unknown>[] = [];
 	const rawRequests: string[] = [];
 	const staged: unknown[] = [];
@@ -56,7 +71,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	const projectRead = new Promise<void>((resolve) => { releaseProject = resolve; });
 	await page.route("http://127.0.0.1:8080/api/v1/**", async (route) => {
 		const pathname = new URL(route.request().url()).pathname;
-		if (workspace && pathname === `/api/v1/projects/${projectId}/tasks/prepare`) {
+		if (workspace && /^\/api\/v1\/projects\/[^/]+\/tasks\/prepare$/.test(pathname)) {
 			const token = `goal-workspace-${Object.keys(workspaces).length + 1}`;
 			workspaces[token] = [];
 			return route.fulfill({ json: { taskPreparation: token } });
@@ -104,7 +119,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 			if (!found) return route.fulfill({ status: 404, json: { code: "NOT_FOUND" } });
 			return route.fulfill({ json: found === "started" ? { state: "started", session: { id: workerId, projectId, displayName: "Size filter for the product list" } } : { state: "none" } });
 		}
-		if (pathname === "/api/v1/settings") return route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"] } });
+		if (pathname === "/api/v1/settings") return route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"], ...(cloudWithoutFiles ? { cloudEnabled: true, localEnabled: true, cloudControlPlaneUrl: "https://cloud.e2e.test" } : {}) } });
 		if (pathname === "/api/v1/agents/chat/permission-modes") {
 			permissionReads++;
 			if (ordinaryReadiness && !permissionsReleased) await permissions;
@@ -114,10 +129,11 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 		if ((terminalRecovery || ordinaryReadiness) && /^\/api\/v1\/agents\/codex\/models(?:\/refresh)?$/.test(pathname)) {
 			return route.fulfill({ json: { agent: "codex", selectionMode: "catalog", models: [{ id: "default", label: "Default", isDefault: true }], allowCustom: false } });
 		}
-		if (pathname === `/api/v1/projects/${projectId}`) {
+		const [, readId] = /^\/api\/v1\/projects\/([^/]+)$/.exec(pathname) ?? [];
+		if (readId === projectId || (workspace && readId)) {
 			projectLoaded = true;
 			if (holdProject) await projectRead;
-			return route.fulfill({ json: { status: "ok", project: { id: projectId, agent: "codex", config: { worker: { agent: "codex" } } } } });
+			return route.fulfill({ json: { status: "ok", project: { id: readId, agent: "codex", config: { worker: { agent: "codex" } } } } });
 		}
 		if (pathname === "/api/v1/orchestrators/delegate") {
 			requests.push(route.request().postDataJSON() as Record<string, unknown>);

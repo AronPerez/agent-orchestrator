@@ -295,12 +295,6 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			: t("newTask.cloudProjectNoFiles", { defaultValue: "Files can't start a task in this Cloud project yet. Remove them to continue." })
 		: undefined;
 	const workspaceReady = Boolean(preparedId && workspaceFiles.data);
-	// Files staged into one project's worktree do not exist in another's.
-	const attachmentsProject = useRef(projectId);
-	if (attachmentsProject.current !== projectId) {
-		attachmentsProject.current = projectId;
-		writeChatAttachments(draftScope, []);
-	}
 	// "/" skills come from this computer's agent; a Cloud task's agent runs in its sandbox without them.
 	// The host reads the agent's skill folders, so a first chat with an agent lists
 	// them too; the list a session of this agent last reported comes first.
@@ -369,8 +363,13 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	const checkedStagedFiles = useRef<ChatDraftScope | undefined>(undefined);
 	if (checkedStagedFiles.current !== draftScope) {
 		checkedStagedFiles.current = draftScope;
-		releaseLostStagedFiles(draftScope, isTaskPreparationAlive);
+		releaseLostStagedFiles(draftScope, (preparation) => isTaskPreparationAlive(preparation, projectId));
 	}
+	// Files staged into one project's worktree do not exist in another's. After the box that is closing saved its
+	// last typing, which can still name a staged picture, and before the new box takes the draft.
+	useLayoutEffect(() => {
+		releaseLostStagedFiles(draftScope, (preparation) => isTaskPreparationAlive(preparation, projectId));
+	}, [draftScope, projectId]);
 	// A send whose response was lost is retried with the same request id. It is saved
 	// with its project and request, so the retry repeats exactly that request, even
 	// after a reload; the page returns to that project until it is resolved.
@@ -994,7 +993,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			<SwarmBoxContext.Provider value={goalAgain.filesNotice ? { ...swarmBox, filesNotice: goalAgain.filesNotice } : swarmBox}>
 			<ChatWorkspace
 				// A different project is a different worktree: the composer reloads its
-				// draft (text kept, staged files dropped above). So does a draft written
+				// draft (text and files kept, staged files released above). So does a draft written
 				// from outside this page.
 				key={`${projectId}:${draftRevision}`}
 				snapshot={snapshot}
