@@ -350,7 +350,7 @@ func TestReconcileProjectOverlapNoticesSendsEachSideOnceAndRearmsAfterClear(t *t
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger, Clock: func() time.Time { return now }})
 
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("first reconcile: %v", err)
 	}
 	if len(nudger.calls) != 2 {
@@ -370,7 +370,7 @@ func TestReconcileProjectOverlapNoticesSendsEachSideOnceAndRearmsAfterClear(t *t
 	// A changed path set is still the same active pair, so it must not create
 	// edit-by-edit noise while the collision remains present.
 	setWorkspaceOverlapNoticePaths(t, store, "backend/main.go")
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("repeat reconcile: %v", err)
 	}
 	if len(nudger.calls) != 2 {
@@ -378,14 +378,14 @@ func TestReconcileProjectOverlapNoticesSendsEachSideOnceAndRearmsAfterClear(t *t
 	}
 
 	setWorkspaceOverlapNoticePaths(t, store)
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("clear reconcile: %v", err)
 	}
 	if len(store.notices) != 0 {
 		t.Fatalf("notices after clear = %+v, want none", store.notices)
 	}
 	setWorkspaceOverlapNoticePaths(t, store, "backend/main.go")
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("rearmed reconcile: %v", err)
 	}
 	if len(nudger.calls) != 4 {
@@ -406,7 +406,7 @@ func TestReconcileProjectOverlapNoticesKeepsDedupeAcrossIncompleteRead(t *testin
 			nudger := &recordingOverlapNudger{}
 			svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
 
-			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 				t.Fatalf("initial reconcile: %v", err)
 			}
 			original := store.sessions["demo-b"]
@@ -446,7 +446,7 @@ func TestReconcileProjectOverlapNoticesKeepsDedupeAcrossIncompleteRead(t *testin
 				!slices.Equal(fresh.UnresolvedBaseSessionIDs, incomplete.UnresolvedBaseSessionIDs) {
 				t.Fatalf("fresh incomplete read = %+v, %v; want %+v without an overlap", fresh, err, incomplete)
 			}
-			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 				t.Fatalf("incomplete reconcile: %v", err)
 			}
 			if len(store.notices) != 2 {
@@ -455,7 +455,7 @@ func TestReconcileProjectOverlapNoticesKeepsDedupeAcrossIncompleteRead(t *testin
 			store.sessions["demo-b"] = original
 			runGit(t, root, "read-tree", "HEAD")
 			writeWorkspaceFile(t, root, "shared.go", "recovered\n")
-			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 				t.Fatalf("recovered reconcile: %v", err)
 			}
 			if len(nudger.calls) != 2 {
@@ -474,14 +474,14 @@ func TestReconcileProjectOverlapNoticesRetriesOnlySuppressedRecipient(t *testing
 	}}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
 
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("first reconcile: %v", err)
 	}
 	if len(store.notices) != 1 || !store.hasNotice("demo-b", "demo-a") {
 		t.Fatalf("notices = %+v, want only delivered demo-b -> demo-a", store.notices)
 	}
 	setWorkspaceOverlapNoticePaths(t, store, "b.go")
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("retry reconcile: %v", err)
 	}
 	if len(nudger.calls) != 3 || nudger.calls[2].sessionID != "demo-a" {
@@ -507,7 +507,7 @@ func TestReconcileProjectOverlapNoticesContinuesAfterOneRecipientErrors(t *testi
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
 
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil || !strings.Contains(err.Error(), "guard read failed") {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err == nil || !strings.Contains(err.Error(), "guard read failed") {
 		t.Fatalf("reconcile error = %v, want guard failure", err)
 	}
 	if len(nudger.calls) != 2 || !store.hasNotice("demo-b", "demo-a") {
@@ -535,7 +535,7 @@ func TestReconcileActiveProjectOverlapNoticesDetectsAndRetriesWithoutReader(t *t
 		t.Fatalf("radar topology = %+v, %v; want an eligible project", topology, err)
 	}
 
-	state, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo")
+	state, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps)
 	if err != nil {
 		t.Fatalf("first headless reconcile: %v", err)
 	}
@@ -545,7 +545,7 @@ func TestReconcileActiveProjectOverlapNoticesDetectsAndRetriesWithoutReader(t *t
 	if !state.retry || !store.hasNotice("demo-b", "demo-a") || store.hasNotice("demo-a", "demo-b") {
 		t.Fatalf("initial retry=%t notices=%+v; want suppressed demo-a and delivered demo-b", state.retry, store.notices)
 	}
-	state, err = svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo")
+	state, err = svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps)
 	if err != nil {
 		t.Fatalf("retry headless reconcile: %v", err)
 	}
@@ -1154,7 +1154,7 @@ func TestReconcileCurrentProjectOverlapNoticesSerializesConcurrentReads(t *testi
 	for range 2 {
 		go func() {
 			<-start
-			_, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo")
+			_, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps)
 			errs <- err
 		}()
 	}
@@ -1192,7 +1192,7 @@ func TestReconcileProjectOverlapNoticesReplacesARejectedNoticeOncePerOverlap(t *
 		return count
 	}
 	reconcile := func() {
-		_, _ = svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo")
+		_, _ = svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps)
 	}
 
 	for range 6 {
@@ -1226,13 +1226,13 @@ func TestReconcileProjectOverlapNoticesDoesNotRecordSentWithError(t *testing.T) 
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
 
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err == nil {
 		t.Fatal("first reconcile unexpectedly ignored send error")
 	}
 	if store.hasNotice("demo-a", "demo-b") {
 		t.Fatal("sent-with-error response was recorded as delivered")
 	}
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("retry reconcile: %v", err)
 	}
 	if !store.hasNotice("demo-a", "demo-b") || len(nudger.calls) != 3 {
@@ -1257,10 +1257,10 @@ func TestReconcileProjectOverlapNoticesRetriesSemanticPreflightWithFreshAttempt(
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
 
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); !errors.Is(err, sessionmanager.ErrSemanticDeliveryNotAttempted) {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); !errors.Is(err, sessionmanager.ErrSemanticDeliveryNotAttempted) {
 		t.Fatalf("preflight reconcile error = %v, want delivery-not-attempted", err)
 	}
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("supported retry reconcile: %v", err)
 	}
 	if len(nudger.calls) != 3 || nudger.calls[2].sessionID != "demo-a" || nudger.calls[2].confirmOnly {
@@ -1282,14 +1282,14 @@ func TestReconcileProjectOverlapNoticesConfirmsOriginalAmbiguousPayload(t *testi
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
 
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err == nil {
 		t.Fatal("first reconcile unexpectedly ignored the ambiguous delivery")
 	}
 	rec := store.sessions["demo-b"]
 	rec.DisplayName = "Renamed peer"
 	store.sessions["demo-b"] = rec
 	setWorkspaceOverlapNoticePaths(t, store, "renamed.go")
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("confirm changed overlap: %v", err)
 	}
 	if len(nudger.calls) != 3 || !nudger.calls[2].confirmOnly {
@@ -1319,14 +1319,14 @@ func TestReconcileProjectOverlapNoticesKeepsAmbiguousAttemptAcrossInconclusiveCo
 			}
 			svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
 
-			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil {
+			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err == nil {
 				t.Fatal("first reconcile unexpectedly ignored the ambiguous delivery")
 			}
 			setWorkspaceOverlapNoticePaths(t, store, "renamed.go")
-			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); (err != nil) != (tc.confirmErr != nil) {
+			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); (err != nil) != (tc.confirmErr != nil) {
 				t.Fatalf("inconclusive confirmation error = %v, want error=%t", err, tc.confirmErr != nil)
 			}
-			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 				t.Fatalf("recovered confirmation: %v", err)
 			}
 			if len(nudger.calls) != 4 {
@@ -1354,14 +1354,14 @@ func TestReconcileProjectOverlapNoticesRetriesAfterAmbiguousChatAttemptIsRejecte
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
 
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err == nil {
 		t.Fatal("first reconcile unexpectedly ignored the ambiguous delivery")
 	}
 	setWorkspaceOverlapNoticePaths(t, store, "renamed.go")
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); !errors.Is(err, sessionmanager.ErrSemanticDeliveryRejected) {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); !errors.Is(err, sessionmanager.ErrSemanticDeliveryRejected) {
 		t.Fatalf("confirmation error = %v, want semantic rejection", err)
 	}
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("fresh retry after rejection: %v", err)
 	}
 	if len(nudger.calls) != 4 {
@@ -1387,7 +1387,7 @@ func TestReconcileProjectOverlapNoticesRetiresUnconfirmedAttemptAfterCleanScan(t
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
 
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err == nil {
 		t.Fatal("first reconcile unexpectedly ignored the unconfirmed write")
 	}
 	firstAttempt := nudger.calls[0].deliveryID
@@ -1395,11 +1395,11 @@ func TestReconcileProjectOverlapNoticesRetiresUnconfirmedAttemptAfterCleanScan(t
 		t.Fatal("first reconcile did not allocate a delivery id")
 	}
 	setWorkspaceOverlapNoticePaths(t, store)
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("clean reconcile: %v", err)
 	}
 	setWorkspaceOverlapNoticePaths(t, store, "shared.go")
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("new collision reconcile: %v", err)
 	}
 	if got := nudger.calls[2].deliveryID; got == firstAttempt {
@@ -1417,13 +1417,13 @@ func TestReconcileProjectOverlapNoticesDedupesSuccessfulSendWhilePersistenceRetr
 	nudger := &recordingOverlapNudger{}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
 
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err == nil {
 		t.Fatal("first reconcile unexpectedly ignored persistence error")
 	}
 	if len(nudger.calls) != 2 {
 		t.Fatalf("first nudge calls = %d, want 2", len(nudger.calls))
 	}
-	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo", svc.ProjectOverlaps); err != nil {
 		t.Fatalf("persistence retry: %v", err)
 	}
 	if len(nudger.calls) != 2 || len(store.notices) != 2 || store.upsertCalls != 3 {

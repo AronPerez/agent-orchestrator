@@ -48,13 +48,6 @@ var defaultOverlapIgnoredBasenames = map[string]struct{}{
 // manifests and publishes those snapshots into the shared manifest cache. It
 // stores no derived collision status.
 func (s *Service) ProjectOverlaps(ctx context.Context, projectID domain.ProjectID) (ProjectOverlapResult, error) {
-	return s.projectOverlaps(ctx, projectID, func(ctx context.Context, record domain.SessionRecord) (WorkspaceManifest, error) {
-		// Explicit reads bypass both cache layers, including snapshots collected by the radar.
-		return s.ReconcileWorkspaceManifest(ctx, record.ID)
-	})
-}
-
-func (s *Service) projectOverlaps(ctx context.Context, projectID domain.ProjectID, readManifest func(context.Context, domain.SessionRecord) (WorkspaceManifest, error)) (ProjectOverlapResult, error) {
 	project, active, err := s.activeProjectOverlapSessions(ctx, projectID)
 	if err != nil {
 		return ProjectOverlapResult{}, err
@@ -62,11 +55,13 @@ func (s *Service) projectOverlaps(ctx context.Context, projectID domain.ProjectI
 	if project.Kind.WithDefault() == domain.ProjectKindScratch {
 		return emptyProjectOverlapResult(projectID), nil
 	}
-	return collectProjectOverlaps(ctx, project, active, readManifest)
+	return collectProjectOverlaps(ctx, projectID, project, active, func(ctx context.Context, record domain.SessionRecord) (WorkspaceManifest, error) {
+		// Explicit reads bypass both cache layers, including snapshots collected by the radar.
+		return s.ReconcileWorkspaceManifest(ctx, record.ID)
+	})
 }
 
-func collectProjectOverlaps(ctx context.Context, project domain.ProjectRecord, active []domain.SessionRecord, readManifest func(context.Context, domain.SessionRecord) (WorkspaceManifest, error)) (ProjectOverlapResult, error) {
-	projectID := domain.ProjectID(project.ID)
+func collectProjectOverlaps(ctx context.Context, projectID domain.ProjectID, project domain.ProjectRecord, active []domain.SessionRecord, readManifest func(context.Context, domain.SessionRecord) (WorkspaceManifest, error)) (ProjectOverlapResult, error) {
 	manifests := make([]WorkspaceManifest, len(active))
 	unavailable := make([]bool, len(active))
 	group, groupCtx := errgroup.WithContext(ctx)

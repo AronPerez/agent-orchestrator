@@ -598,7 +598,9 @@ func (s *Service) projectOverlapRadarPollInterval() time.Duration {
 func (s *Service) reconcileProjectOverlapNoticeRadar(ctx context.Context, projectID domain.ProjectID, scans *projectOverlapScans, pass overlapScanPass) projectOverlapNoticeReconcileState {
 	reconcileCtx, cancel := context.WithTimeout(ctx, s.projectOverlapNoticeTimeout())
 	defer cancel()
-	state, err := s.reconcileScannedProjectOverlapNotices(reconcileCtx, projectID, scans, pass)
+	state, err := s.reconcileCurrentProjectOverlapNotices(reconcileCtx, projectID, func(ctx context.Context, projectID domain.ProjectID) (ProjectOverlapResult, error) {
+		return s.scanProjectOverlaps(ctx, projectID, scans, pass)
+	})
 	if err != nil && ctx.Err() == nil {
 		state.retry = true
 		s.logProjectOverlapNoticeError(ctx, "reconcile collision notices", projectID, err)
@@ -650,7 +652,7 @@ func (s *Service) logProjectOverlapNoticeError(ctx context.Context, message stri
 	s.logger.WarnContext(ctx, message, "projectID", projectID, "error", err)
 }
 
-func (s *Service) reconcileCurrentProjectOverlapNotices(ctx context.Context, projectID domain.ProjectID) (projectOverlapNoticeReconcileState, error) {
+func (s *Service) reconcileCurrentProjectOverlapNotices(ctx context.Context, projectID domain.ProjectID, read func(context.Context, domain.ProjectID) (ProjectOverlapResult, error)) (projectOverlapNoticeReconcileState, error) {
 	store, ok := s.store.(projectOverlapNoticeStore)
 	if !ok || s.overlapNudger == nil || projectID == "" {
 		return projectOverlapNoticeReconcileState{}, nil
@@ -660,11 +662,15 @@ func (s *Service) reconcileCurrentProjectOverlapNotices(ctx context.Context, pro
 	}
 	unlock := s.lockProjectOverlapNotices(projectID)
 	defer unlock()
-	result, err := s.ProjectOverlaps(ctx, projectID)
+	result, err := read(ctx, projectID)
 	if err != nil {
 		return projectOverlapNoticeReconcileState{}, err
 	}
+	deliveryStarted := time.Now()
 	state, err := s.reconcileProjectOverlapNoticesLocked(ctx, store, result)
+	if s.logger != nil {
+		s.logger.DebugContext(ctx, "collision radar notice reconciliation finished", "projectID", projectID, "elapsed", time.Since(deliveryStarted), "error", err)
+	}
 	state.coverageUncertain = len(result.UnavailableSessionIDs) > 0
 	return state, err
 }

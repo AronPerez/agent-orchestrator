@@ -49,18 +49,11 @@ func (s *Service) overlapSessionInactive(record domain.SessionRecord) bool {
 		(domain.NormalizeSessionMode(record.Mode) == domain.SessionModeChat && record.HibernatedAt != nil)
 }
 
-func (s *Service) reconcileScannedProjectOverlapNotices(ctx context.Context, projectID domain.ProjectID, scans *projectOverlapScans, pass overlapScanPass) (projectOverlapNoticeReconcileState, error) {
-	store, ok := s.store.(projectOverlapNoticeStore)
-	if !ok || s.overlapNudger == nil || projectID == "" {
-		return projectOverlapNoticeReconcileState{}, nil
-	}
-	unlock := s.lockProjectOverlapNotices(projectID)
-	defer unlock()
-
+func (s *Service) scanProjectOverlaps(ctx context.Context, projectID domain.ProjectID, scans *projectOverlapScans, pass overlapScanPass) (ProjectOverlapResult, error) {
 	scans.nextCold = time.Time{}
 	project, active, err := s.activeProjectOverlapSessions(ctx, projectID)
 	if err != nil {
-		return projectOverlapNoticeReconcileState{}, err
+		return ProjectOverlapResult{}, err
 	}
 	previous := scans.bySession
 	scans.bySession = make(map[domain.SessionID]*projectOverlapScan, len(active))
@@ -101,7 +94,7 @@ func (s *Service) reconcileScannedProjectOverlapNotices(ctx context.Context, pro
 		return a.started.Before(b.started)
 	})
 	scanStarted := time.Now()
-	result, err := collectProjectOverlaps(ctx, project, active, func(ctx context.Context, record domain.SessionRecord) (WorkspaceManifest, error) {
+	result, err := collectProjectOverlaps(ctx, projectID, project, active, func(ctx context.Context, record domain.SessionRecord) (WorkspaceManifest, error) {
 		scan := scans.bySession[record.ID]
 		deadline := scan.started.Add(projectOverlapColdInterval)
 		if scan.valid && ((scan.inactive && scanStarted.Before(deadline)) || (!scan.inactive && pass.name == "cold")) {
@@ -124,7 +117,7 @@ func (s *Service) reconcileScannedProjectOverlapNotices(ctx context.Context, pro
 		return manifest, err
 	})
 	if err != nil {
-		return projectOverlapNoticeReconcileState{}, err
+		return ProjectOverlapResult{}, err
 	}
 	for _, scan := range scans.bySession {
 		if !scan.inactive || !scan.valid {
@@ -136,13 +129,10 @@ func (s *Service) reconcileScannedProjectOverlapNotices(ctx context.Context, pro
 		}
 	}
 
-	deliveryStarted := time.Now()
-	state, err := s.reconcileProjectOverlapNoticesLocked(ctx, store, result)
 	if s.logger != nil {
-		s.logger.DebugContext(ctx, "collision radar pass finished", "projectID", projectID, "pass", pass.name, "roots", len(active), "overlaps", len(result.Overlaps), "scanElapsed", deliveryStarted.Sub(scanStarted), "reconcileElapsed", time.Since(deliveryStarted), "error", err)
+		s.logger.DebugContext(ctx, "collision radar scan pass finished", "projectID", projectID, "pass", pass.name, "sessions", len(active), "overlaps", len(result.Overlaps), "scanElapsed", time.Since(scanStarted))
 	}
-	state.coverageUncertain = len(result.UnavailableSessionIDs) > 0
-	return state, err
+	return result, nil
 }
 
 type overlapGitCommands struct {
