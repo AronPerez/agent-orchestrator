@@ -20,6 +20,7 @@ import { NEW_TASK_GOAL_KEY, useNewTaskGoalStore } from "../stores/new-task-goal-
 import { useUiStore } from "../stores/ui-store";
 import type { SwarmBox } from "./swarm/SwarmBoxContext";
 import { useSwarmStore } from "./swarm/swarm-request";
+import { publishSavedRemoteHosts } from "../lib/saved-remote-hosts";
 import { rememberStandaloneAgent } from "../lib/cloud-standalone-agents";
 import * as launchRequests from "../lib/new-task-launch-requests";
 import { CLOUD_STANDALONE_WORKSPACE_ID, STANDALONE_WORKSPACE_ID } from "../types/workspace";
@@ -655,6 +656,37 @@ describe("NewChatPage", () => {
 		expect(h.navigate).not.toHaveBeenCalled();
 		await user.click(screen.getByRole("menuitem", { name: /Atlas/ }));
 		expect(h.navigate).toHaveBeenCalledWith({ to: "/new", search: { host: "studio", project: "app" }, replace: true });
+	});
+
+	it("starts a standalone session or a new project on a saved machine, and shows one it can't reach as offline", async () => {
+		const user = userEvent.setup();
+		const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+		client.setQueryData(["settings"], { orchestratorMode: "v2" });
+		publishSavedRemoteHosts([
+			{ hostId: "studio", label: "Studio", status: "connected" },
+			{ hostId: "old", label: "Old Mac", status: "offline", failureReason: "incompatible" },
+		]);
+		render(<QueryClientProvider client={client}><NewChatPage projectId={STANDALONE_WORKSPACE_ID} /></QueryClientProvider>);
+		const tray = h.workspace?.composerTray;
+		cleanup();
+		render(<QueryClientProvider client={client}>{tray}</QueryClientProvider>);
+		const filterTo = async (name: string) => {
+			await user.click(screen.getByRole("button", { name: "Orchestrator: Standalone session" }));
+			await user.click(screen.getByRole("menuitem", { name: /Machine/ }));
+			fireEvent.click(await screen.findByRole("menuitemradio", { name: new RegExp(name) }));
+		};
+		await filterTo("Old Mac");
+		expect(screen.getByRole("menuitem", { name: /Standalone session.*Old Mac · Offline/ })).toHaveAttribute("aria-disabled", "true");
+		expect(screen.getByText("Orchestrator versions are incompatible. Update Orchestrator on this computer and the remote host.")).toBeInTheDocument();
+		expect(screen.queryByRole("menuitem", { name: "Create new" })).toBeNull();
+		await user.keyboard("{Escape}{Escape}");
+		await filterTo("Studio");
+		await user.click(screen.getByRole("menuitem", { name: /Standalone session/ }));
+		expect(h.navigate).toHaveBeenCalledWith({ to: "/new", search: { host: "studio", project: STANDALONE_WORKSPACE_ID }, replace: true });
+		await filterTo("Studio");
+		await user.click(screen.getByRole("menuitem", { name: "Create new" }));
+		expect(useUiStore.getState().createProjectHostId).toBe("studio");
+		publishSavedRemoteHosts([]);
 	});
 
 	it("lists the person's Cloud projects beside local ones from a local start, most recently active first", async () => {
@@ -1394,7 +1426,7 @@ describe("NewChatPage", () => {
 			expect(h.launch.mock.calls[0][1].attachments).not.toContainEqual(removedFile);
 			expect(h.launchFallback).not.toHaveBeenCalled();
 		} else {
-			expect(h.launchFallback).toHaveBeenCalledWith("Read the attached file", expect.any(String), files);
+			expect(h.launchFallback).toHaveBeenCalledWith("Read the attached file", expect.any(String), files, undefined);
 			expect(h.launch).not.toHaveBeenCalled();
 		}
 	});
@@ -1941,7 +1973,7 @@ describe("NewChatPage goal and time limit", () => {
 		act(() => page.showProject(project));
 		await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" })); });
 		expect(h.launchFallback).toHaveBeenCalledOnce();
-		expect(h.launchFallback.mock.calls[0]).toHaveLength(3);
+		expect(h.launchFallback.mock.calls[0]).toHaveLength(4);
 		expect(drafts()).toEqual({ local: contract });
 	});
 
@@ -2018,7 +2050,7 @@ describe("NewChatPage goal and time limit", () => {
 		renderPage();
 		const switchHost = () => {
 			const tray = h.workspace?.composerTray as ReactElement<{ children: ReactElement<{ onChange: (host?: string, project?: string) => void }>[] }>;
-			act(() => tray.props.children[1]!.props.onChange("studio", "proj-2"));
+			act(() => tray.props.children[2]!.props.onChange("studio", "proj-2"));
 		};
 		switchHost();
 		expect(drafts()).toEqual({ local: contract });
@@ -2183,7 +2215,7 @@ describe("NewChatPage and a swarm", () => {
 		h.swarmRoutes = true;
 		renderPage("box-a");
 
-		expect(h.workspace!.offlineReason).toBe("Host is offline. Check its address and password.");
+		expect(h.workspace!.offlineReason).toBe("Can't reach this host. Check that it is on and that its address is right.");
 		await waitFor(() => expect(swarmRow()).toBeTruthy());
 		expect(h.swarm!.blocked).toBe(true);
 	});

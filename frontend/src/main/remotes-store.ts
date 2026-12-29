@@ -331,7 +331,7 @@ export async function updateRemote(path: string, url: string, changes: RemoteCha
 		const saved = await readStoredRemotes(path);
 		const existing = saved.remotes.map((entry) => unseal(entry, currentCipher()));
 		const current = existing.find((candidate) => candidate.url === url && !candidate.cleanupOnly);
-		if (!current) throw new AoError("SAVED_REMOTE_NOT_FOUND", `no saved host for ${url}`);
+		if (!current) throw new AoError("SAVED_REMOTE_NOT_FOUND", "no saved host for this address");
 		const updated = applyRemoteChanges(current, changes);
 		// Re-pointing a host MOVES its entry. A different identified host already
 		// sitting on the new address may still own live child credentials, so keep

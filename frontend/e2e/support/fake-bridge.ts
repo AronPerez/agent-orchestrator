@@ -83,7 +83,7 @@ export async function installFakeBridge(page: Page, opts: FakeBridgeOptions = {}
 					pushes: false,
 					onState: () => () => undefined,
 				},
-				wrapped: { stats: async () => null },
+				wrapped: { stats: async () => null, prefetch: () => undefined },
 				triage: {
 					launch: async () => ({ ok: true }),
 				},
@@ -101,6 +101,7 @@ export async function installFakeBridge(page: Page, opts: FakeBridgeOptions = {}
 						chooseZipFile: async () => null,
 						checkGitRepository: async () => true,
 						openExternal: async () => undefined,
+						flushStorage: () => undefined,
 						openChromeExtensions: async () => undefined,
 						scanImportFolder: async ({ path }: { path: string }) => ({ path, repos: [] }),
 						checkAncestorRepo: async () => undefined,
@@ -216,6 +217,7 @@ export async function installFakeBridge(page: Page, opts: FakeBridgeOptions = {}
 				cloudMove: {
 					uploadArtifacts: async () => ({ left: [] }),
 					downloadArtifacts: async () => ({ files: [], left: [] }),
+					cancelArtifacts: () => undefined,
 					onArtifactsProgress: () => () => undefined,
 				},
 				cloudArtifact: {
@@ -1249,7 +1251,7 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 					pushes: false,
 					onState: () => () => undefined,
 				},
-				wrapped: { stats: async () => null },
+				wrapped: { stats: async () => null, prefetch: () => undefined },
 				triage: {
 					launch: async () => ({ ok: true }),
 				},
@@ -1267,6 +1269,7 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 						chooseZipFile: async () => null,
 						checkGitRepository: async () => true,
 						openExternal: async () => undefined,
+						flushStorage: () => undefined,
 						openChromeExtensions: async () => undefined,
 						scanImportFolder: async ({ path }: { path: string }) => ({ path, repos: [] }),
 						checkAncestorRepo: async () => undefined,
@@ -1378,6 +1381,7 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 				cloudMove: {
 					uploadArtifacts: async () => ({ left: [] }),
 					downloadArtifacts: async () => ({ files: [], left: [] }),
+					cancelArtifacts: () => undefined,
 					onArtifactsProgress: () => () => undefined,
 				},
 				cloudArtifact: {

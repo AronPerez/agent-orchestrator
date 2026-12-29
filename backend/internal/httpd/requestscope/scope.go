@@ -38,7 +38,7 @@ const (
 // CredentialDevice, TokenID for CredentialAgent, and Scopes and ClientID for a
 // scoped device credential. An empty Scopes list is the existing full app
 // credential; a non-empty list is a capability credential enforced by the LAN
-// listener.
+// listener. ViewOnly means it may only read.
 type Credential struct {
 	Kind     CredentialKind
 	DeviceID string
@@ -47,6 +47,7 @@ type Credential struct {
 	// ClientID is the originating installation a scoped device token was
 	// issued for (a peer's host id for decision sync tokens).
 	ClientID string
+	ViewOnly bool
 }
 
 // HasScope reports whether the accepted credential carries scope.

@@ -2068,7 +2068,7 @@ func TestFailPendingInputsDoesNotTouchApprovals(t *testing.T) {
 			t.Fatalf("UpsertActivity(%s): %v", activity.ID, err)
 		}
 	}
-	if err := s.FailPendingInputs(ctx, conversation, histClock.Add(time.Minute)); err != nil {
+	if err := s.FailPendingInputs(ctx, conversation, "", histClock.Add(time.Minute)); err != nil {
 		t.Fatalf("FailPendingInputs: %v", err)
 	}
 	snapshot, err := s.LoadConversationSnapshot(ctx, conversation)
@@ -2459,7 +2459,7 @@ func TestUpsertActivityReplayDoesNotReopenAFailedQuestion(t *testing.T) {
 	if err := s.UpsertActivity(ctx, conversation, "", activity, histClock); err != nil {
 		t.Fatalf("UpsertActivity: %v", err)
 	}
-	if err := s.FailPendingInputs(ctx, conversation, histClock.Add(time.Minute)); err != nil {
+	if err := s.FailPendingInputs(ctx, conversation, "", histClock.Add(time.Minute)); err != nil {
 		t.Fatalf("FailPendingInputs: %v", err)
 	}
 

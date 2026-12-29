@@ -33,7 +33,7 @@ vi.mock("../../hooks/useEditorHandoff", () => ({
 
 // The real rows read the cloud gate and the CLI link; this file covers retention.
 vi.mock("./DefaultCloudSandboxRow", () => ({ DefaultCloudSandboxSection: () => null }));
-vi.mock("./ProfileSettingsSection", () => ({ ProfileSettingsSection: () => null }));
+vi.mock("./DataRetentionSection", () => ({ DataRetentionSection: () => null }));
 vi.mock("./CliLinkSettingsRow", () => ({ CliLinkSettings: () => null }));
 
 import { GeneralSettingsSection } from "./GeneralSettingsSection";
@@ -145,27 +145,6 @@ describe("Orchestrator V2 switch", () => {
 		expect(screen.queryByRole("switch", { name })).not.toBeInTheDocument();
 	});
 });
-
-describe("Project instructions Developer Mode switch", () => {
-	it("only appears in Developer Mode", () => {
-		settingsMock.mockReturnValue(settings({}));
-		useUiStore.setState({ developerMode: false, projectInstructions: false });
-		renderSection();
-		expect(screen.queryByRole("switch", { name: "Project instructions" })).not.toBeInTheDocument();
-	});
-
-	it("toggles the ui-store flag in Developer Mode", async () => {
-		settingsMock.mockReturnValue(settings({}));
-		useUiStore.setState({ developerMode: true, projectInstructions: false });
-		renderSection();
-		const toggle = screen.getByRole("switch", { name: "Project instructions" });
-		expect(toggle).not.toBeChecked();
-		await userEvent.click(toggle);
-		expect(useUiStore.getState().projectInstructions).toBe(true);
-		useUiStore.setState({ developerMode: false, projectInstructions: false });
-	});
-});
-
 describe("Share skills between agents switch", () => {
 	const name = "Share skills between agents";
 

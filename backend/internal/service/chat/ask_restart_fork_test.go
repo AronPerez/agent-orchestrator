@@ -327,8 +327,8 @@ func TestAQuestionOfAReplacedOrchestratorStaysClosedAfterARestart(t *testing.T) 
 		t.Fatal(err)
 	}
 	second := daemon("second", replacement.ID, &terminatingConversation{fakeConversation: newFakeConversation()}, "")
-	if got, _ := second.request(t, old); got != domain.ActivityStatusPending {
-		t.Fatalf("before the restart the old question is %s, so this test shows nothing", got)
+	if got, _ := second.request(t, old); got != domain.ActivityStatusFailed {
+		t.Fatalf("under the new orchestrator the old question is %s, want it expired", got)
 	}
 	own := second.leaveOpen(t, askuser.Question{Question: "And then?"})
 	second.svc.StopAll(ctx)
