@@ -12,7 +12,7 @@ const { board, local, navigateMock, pages, posts, reports } = vi.hoisted(() => (
 	navigateMock: vi.fn(),
 	pages: { current: {} as Record<string, unknown> },
 	posts: [] as { path: string; params: unknown; body: unknown }[],
-	reports: { current: { recordsDeliveredTurn: true, reports: [] } as { recordsDeliveredTurn: boolean; reports: { sessionId: string }[] } | undefined },
+	reports: { current: { recordsDeliveredTurn: true, reports: [] } as { recordsDeliveredTurn: boolean; reports: { sessionId: string; createdAt: string }[] } | undefined },
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock }));
 vi.mock("../../hooks/useDecisionInbox", () => ({ useDecisionBoard: () => board.current }));
