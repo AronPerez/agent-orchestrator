@@ -302,9 +302,12 @@ export async function removeCleanupRemote(path: string, done: RemoteEntry): Prom
 	return serializeMutation(async () => {
 		const saved = await readStoredRemotes(path);
 		const remotes = saved.remotes.flatMap((candidate) => {
-			if (!candidate.cleanupOnly || candidate.url !== done.url || (done.hostId && candidate.hostId !== done.hostId)) return [candidate];
+			if (!candidate.cleanupOnly || candidate.url !== done.url || candidate.hostId !== done.hostId
+				|| candidate.accountUserId !== done.accountUserId) return [candidate];
 			const waiting = coordinationDeviceIDs(candidate).filter((id) => !revoked.includes(id));
-			return waiting.length > 0 ? [{ ...candidate, pendingCoordinationDeviceIds: waiting }] : [];
+			// A token without a device ID cannot be revoked, so it was not.
+			const untracked = candidate.coordinationToken && !candidate.coordinationDeviceId;
+			return waiting.length > 0 || untracked ? [{ ...candidate, pendingCoordinationDeviceIds: waiting.length > 0 ? waiting : undefined }] : [];
 		});
 		await writeRemotes(path, { ...saved, remotes });
 	});

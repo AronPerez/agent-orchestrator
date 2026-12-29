@@ -1664,8 +1664,10 @@ describe("registerRemotesIpc", () => {
 				await issued;
 				return { kind: "issued", token: coordinationToken, deviceId: coordinationDeviceId };
 			});
+			let online = false;
+			let retry: () => Promise<void> = async () => {};
 			const revokeCoordination = vi.fn<NonNullable<RemotesIpcDeps["revokeCoordination"]>>(async (_entry, id) => {
-				if (id !== "dev_old") return "offline";
+				if (id !== "dev_old") return online ? "retired" : "offline";
 				await oldRetired;
 				return "retired";
 			});
@@ -1673,6 +1675,7 @@ describe("registerRemotesIpc", () => {
 			registerRemotes(ipc.ipcMain, {
 				file, registry: new RemoteRegistry(proxy()), requireAccount: signedIn, identity: async () => "h_workbox",
 				probe: async () => "online", issueCoordination, revokeCoordination,
+				scheduleCleanupRetry: (callback) => { retry = callback; },
 			});
 			const connecting = ipc.invoke("remotes:connect", row.url);
 			await vi.waitFor(() => expect(issueCoordination).toHaveBeenCalledOnce());
@@ -1687,6 +1690,10 @@ describe("registerRemotesIpc", () => {
 			expect(await saved(file)).toEqual([expect.objectContaining({
 				cleanupOnly: true, hostId: "h_workbox", pendingCoordinationDeviceIds: [coordinationDeviceId],
 			})]);
+			online = true;
+			await retry();
+			expect(revokeCoordination).toHaveBeenLastCalledWith(expect.anything(), coordinationDeviceId);
+			expect(await saved(file)).toHaveLength(0);
 		});
 
 		it("keeps desktop connections working when the remote release has no issuer", async () => {

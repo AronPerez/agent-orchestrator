@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { chmod, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { addRemote, holdsAccountToken, holdsPairingPassword, readRemotes, removeRemote, RemotesFilePermissionError, sealSavedPasswords, setPasswordCipher, updateRemote } from "./remotes-store";
+import { removeCleanupRemote, addRemote, holdsAccountToken, holdsPairingPassword, readRemotes, removeRemote, RemotesFilePermissionError, sealSavedPasswords, setPasswordCipher, updateRemote } from "./remotes-store";
 
 async function tempFile(contents?: string, mode = 0o600): Promise<string> {
 	const dir = await mkdtemp(join(tmpdir(), "ao-remotes-"));
@@ -99,6 +99,24 @@ describe("addRemote", () => {
 			hostId: "h_workbox", label: "new", url: "https://workbox.example", password: "new",
 			pendingCoordinationDeviceIds: ["dev_pending", "dev_active"],
 		}]);
+	});
+
+	it("finishes only its own account's cleanup of a host", async () => {
+		const cleanup = { hostId: "h_workbox", label: "workbox", url: "http://192.0.2.1:1", password: "old", cleanupOnly: true as const };
+		const mine = { ...cleanup, accountUserId: "user_1", pendingCoordinationDeviceIds: ["dev_mine"] };
+		const others = { ...cleanup, accountUserId: "user_2", coordinationToken: "aoc_untracked" };
+		const path = await tempFile(JSON.stringify({ remotes: [mine, others] }));
+		await removeCleanupRemote(path, mine);
+		expect(await savedRemotes(path)).toEqual([others]);
+	});
+
+	it("keeps an untracked token's cleanup when another child of it is done", async () => {
+		const done = { hostId: "h_workbox", label: "workbox", url: "http://192.0.2.1:1", password: "old", cleanupOnly: true as const, pendingCoordinationDeviceIds: ["dev_done"] };
+		const path = await tempFile(JSON.stringify({ remotes: [{ ...done, coordinationToken: "aoc_untracked" }] }));
+		await removeCleanupRemote(path, done);
+		const kept = await savedRemotes(path);
+		expect(kept).toEqual([expect.objectContaining({ coordinationToken: "aoc_untracked" })]);
+		expect(kept[0]).not.toHaveProperty("pendingCoordinationDeviceIds");
 	});
 
 	it("moves one host from its LAN address to its Tailscale address", async () => {
