@@ -350,6 +350,124 @@ describe("FleetTreeList", () => {
 		expect(fixtures.archiveOptions).toMatchObject({ active: false, exhaustive: false });
 	});
 
+	describe("closed parents after the app was closed", () => {
+		const gone = { status: "terminated", isTerminated: true } as const;
+		const parents = {
+			Lead: worker("Lead", { kind: "orchestrator", ...gone }),
+			Manager: worker("Manager", { parentSessionId: "Lead", goal: "Private goal text", ...gone }),
+		};
+		const child = worker("Child", { parentSessionId: "Manager" });
+		let stored: Map<string, string>;
+		beforeEach(() => {
+			stored = new Map();
+			fixtures.getItem.mockImplementation(async (key) => stored.get(key) ?? null);
+			fixtures.setItem.mockImplementation(async (key, value) => { stored.set(key, value); });
+			answer(parents);
+		});
+		afterEach(() => { fixtures.setItem.mockImplementation(async () => {}); });
+		const answer = (known: Record<string, HostedSession>) => fixtures.getSession.mockReset().mockImplementation(async (_config, id: string) => {
+			if (!known[id]) throw new ApiError(404, "Not Found");
+			return known[id];
+		});
+		const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+		/** Opens the app anew, as after it was closed: nothing is left but what is stored. */
+		const open = async (connection: "closed" | "open", sessions = [child]) => {
+			act(() => { for (const view of mountedViews.splice(0)) view.unmount(); });
+			const view = render(sessions, [], connection);
+			await settle();
+			return view;
+		};
+		const labels = (view: ReactTestRenderer) => view.root.findAllByType("Pressable" as never).map((row) => String(row.props.accessibilityLabel));
+
+		it("keeps a worker where it stood when the list opens while the computer is off", async () => {
+			const connected = shownRows(await open("open"));
+			expect(connected).toContain("box/Manager");
+			const looked = fixtures.getSession.mock.calls.length;
+
+			const off = await open("closed");
+			expect(fixtures.getSession).toHaveBeenCalledTimes(looked);
+			expect(shownRows(off)).toEqual(connected);
+			expect(labels(off).some((label) => label.startsWith("Lead, Orchestrator"))).toBe(true);
+			expect(workerRow(off, "Manager")!.props.projectName).not.toContain("Parent unavailable");
+			expect(JSON.stringify([...stored])).not.toContain("Private goal text");
+		});
+
+		it("asks again once the computer is reached: the stored parent stands until the answer, which then counts", async () => {
+			await open("open");
+			answer({});
+			fixtures.getSession.mockImplementation(() => new Promise(() => {}));
+			expect(shownRows(await open("open"))).toEqual(["box/Manager"]);
+			expect(fixtures.getSession.mock.calls.map(([, id]) => id)).toEqual(["Manager"]);
+
+			answer({ ...parents, Manager: { ...parents.Manager, displayName: "Renamed" } });
+			await open("open");
+			expect(workerRow(await open("closed"), "Manager")!.props.session.displayName).toBe("Renamed");
+		});
+
+		const refresh = async (view: ReactTestRenderer) => {
+			await act(async () => list(view).props.refreshControl.props.onRefresh());
+			await settle();
+		};
+
+		it("keeps a worker where it stood when the computer goes off while the list is open, also after a refresh", async () => {
+			const view = await open("open");
+			const connected = shownRows(view);
+			act(() => view.update(fleetList([child], [], "closed")));
+			await refresh(view);
+			expect(shownRows(view)).toEqual(connected);
+			expect(labels(view).some((label) => label.startsWith("Lead, Orchestrator"))).toBe(true);
+			expect(workerRow(view, "Manager")!.props.projectName).not.toContain("Parent unavailable");
+		});
+
+		it("lets go of a parent deleted since, once a refresh reaches the computer", async () => {
+			const view = await open("open");
+			answer({});
+			await refresh(view);
+			expect(shownRows(view)).toEqual(["box/Child"]);
+			act(() => view.update(fleetList([child], [], "closed")));
+			await refresh(view);
+			expect(shownRows(view)).toEqual(["box/Child"]);
+		});
+
+		it("forgets a parent the computer no longer has", async () => {
+			await open("open");
+			answer({});
+			expect(shownRows(await open("open"))).toEqual(["box/Child"]);
+			expect(shownRows(await open("closed"))).toEqual(["box/Child"]);
+		});
+
+		it("forgets a parent that was restored from here", async () => {
+			const view = await open("open");
+			expect([...stored.values()].join()).toContain('"Manager"');
+			fixtures.getSession.mockImplementation(() => new Promise(() => {}));
+			await act(async () => { workerRow(view, "Manager")!.props.onRestore(); });
+			await settle();
+			expect(shownRows(view)).toEqual(["box/Child"]);
+			await refresh(view);
+			expect(shownRows(view)).toEqual(["box/Child"]);
+			expect(shownRows(await open("closed"))).toEqual(["box/Child"]);
+		});
+
+		it("keeps the parents of sessions a filter left out", async () => {
+			const other = worker("Other child", { parentSessionId: "Other manager" });
+			answer({ ...parents, "Other manager": worker("Other manager", gone) });
+			await open("open", [child, other]);
+			await open("open", [child]);
+			expect(shownRows(await open("closed", [child, other])).sort()).toEqual(["box/Manager", "box/Other manager"]);
+		});
+
+		it("stores nothing of a Cloud session", async () => {
+			const cloud = { hostId: CLOUD_HOST_ID, hostName: "Cloud" };
+			answer({ Manager: { ...parents.Manager, ...cloud, parentSessionId: undefined } });
+			act(() => {
+				mountedViews.push(create(fleetList([{ ...child, ...cloud }], [], "open", [{ hostId: CLOUD_HOST_ID, name: "Cloud", connection: "open" }])));
+			});
+			await settle();
+			expect(shownRows(mountedViews.at(-1)!)).toEqual([`${CLOUD_HOST_ID}/Manager`]);
+			expect([...stored.keys()].filter((key) => key.startsWith("ao.board"))).toEqual([]);
+		});
+	});
+
 	it("draws a cross-host worker under its parent and names the worker's machine", () => {
 		const view = render([
 			{ ...worker("Parent"), hostId: "mac", hostName: "Mac" },

@@ -90,6 +90,7 @@ import { Button, Dot, EmptyState } from "./ui";
 import { fontScaleCap, gutter, iconSize, press, radius, space, stateOpacity, touchTarget, type } from "./tokens";
 import { rowDividerWidth } from "./divider";
 import { useApp } from "./store";
+import { useClosedParents } from "./useClosedParents";
 import { MINUTE_MS, useNow } from "./useNow";
 import { useToast } from "./useToast";
 import { ARCHIVE_SESSION_CONFIRM } from "./worker-action-model";
@@ -139,8 +140,8 @@ function resolveFleetLineage(
 	liveSessions: readonly HostedSession[],
 	orchestrators: readonly HostedOrchestrator[],
 	candidates: readonly HostedSession[],
-	/** Stands in for its own look-up until that answers. */
-	kept?: HostedSession,
+	/** Each stands in for its own look-up until that answers. */
+	kept: ReadonlyMap<string, HostedSession>,
 ): { ancestors: HostedSession[]; missing: MissingAncestor[] } {
 	const current = new Map<string, LineageRow>();
 	for (const session of liveSessions) current.set(hostedRowKey(session.hostId, session.id), session);
@@ -156,7 +157,7 @@ function resolveFleetLineage(
 		if (available) return available;
 		const lookedUp = history.get(key);
 		if (!lookedUp) missing.set(key, { key, hostId, sessionId });
-		const historical = lookedUp ?? (kept && hostedSessionKey(kept) === key ? kept : undefined);
+		const historical = lookedUp ?? kept.get(key);
 		if (historical) ancestors.set(key, historical);
 		return historical;
 	};
@@ -667,13 +668,16 @@ export function FleetTreeList({
 	}, [archiveCandidates]);
 	/** The focused team's manager as last read, to keep the team when it closes. */
 	const [focusedManager, setFocusedManager] = useState<HostedSession>();
+	const { saved: savedParents, remember: rememberParents, recall: recallParents, drop: dropSavedParent } = useClosedParents(hosts);
+	const keptParents = useMemo(() => focusedManager ? new Map(savedParents).set(
+		hostedSessionKey(focusedManager),
+		{ ...focusedManager, status: "terminated", displayStatus: undefined, isTerminated: true },
+	) : savedParents, [focusedManager, savedParents]);
 	const lineage = useMemo(
-		() => resolveFleetLineage(
-			liveSessions, orchestrators, [...archiveCandidates, ...lookedUpAncestors.values()],
-			focusedManager && { ...focusedManager, status: "terminated", displayStatus: undefined, isTerminated: true },
-		),
-		[archiveCandidates, focusedManager, liveSessions, lookedUpAncestors, orchestrators],
+		() => resolveFleetLineage(liveSessions, orchestrators, [...archiveCandidates, ...lookedUpAncestors.values()], keptParents),
+		[archiveCandidates, keptParents, liveSessions, lookedUpAncestors, orchestrators],
 	);
+	useEffect(() => rememberParents(lineage.ancestors), [lineage.ancestors, rememberParents]);
 	const [ancestorRequestEpoch, setAncestorRequestEpoch] = useState(0);
 	const ancestorControllers = useRef(new Map<string, AncestorController>());
 	const ancestorMissingAtRefresh = useRef(new Map<string, number>());
@@ -772,6 +776,7 @@ export function FleetTreeList({
 					ancestorFailures.current.delete(request.key);
 					ancestorMissingAtRefresh.current.set(request.key, archiveRefresh);
 					setFocusedManager((manager) => manager && hostedSessionKey(manager) === request.key ? undefined : manager);
+					dropSavedParent(request.hostId, request.sessionId);
 					return;
 				}
 				const count = (ancestorFailures.current.get(request.key)?.count ?? 0) + 1;
@@ -783,7 +788,7 @@ export function FleetTreeList({
 				if (!controller.signal.aborted) setAncestorRequestEpoch((value) => value + 1);
 			});
 		}
-	}, [ancestorRequestEpoch, archiveRefresh, configForHost, hostsById, lineage.missing]);
+	}, [ancestorRequestEpoch, archiveRefresh, configForHost, dropSavedParent, hostsById, lineage.missing]);
 	useEffect(() => () => {
 		for (const active of ancestorControllers.current.values()) active.controller.abort();
 		ancestorControllers.current.clear();
@@ -809,6 +814,8 @@ export function FleetTreeList({
 	}, [hostsById, liveKeys]);
 	const dropLookedUpAncestor = useCallback((session: DashboardSession) => {
 		const key = hostedSessionKey(session);
+		const hostId = sessionHostId(session);
+		if (hostId) dropSavedParent(hostId, session.id);
 		const current = lookedUpAncestorsRef.current;
 		if (!current.has(key)) return;
 		const next = new Map(current);
@@ -816,8 +823,9 @@ export function FleetTreeList({
 		lookedUpAncestorsRef.current = next;
 		setLookedUpAncestors(next);
 		setArchiveRefresh((value) => value + 1);
-	}, []);
+	}, [dropSavedParent]);
 	const clearLookedUpAncestors = useCallback(() => {
+		recallParents();
 		for (const active of ancestorControllers.current.values()) active.controller.abort();
 		ancestorControllers.current.clear();
 		for (const retry of ancestorRetryTimers.current.values()) clearTimeout(retry.timer);
@@ -827,7 +835,7 @@ export function FleetTreeList({
 		const next = new Map<string, HostedSession>();
 		lookedUpAncestorsRef.current = next;
 		setLookedUpAncestors(next);
-	}, []);
+	}, [recallParents]);
 	const treeSessions = useMemo(() => {
 		const byAddress = new Map<string, HostedSession>();
 		for (const session of lineage.ancestors) byAddress.set(hostedSessionKey(session), session);
