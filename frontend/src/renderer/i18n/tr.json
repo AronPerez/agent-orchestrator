@@ -7356,6 +7356,8 @@
 	"fleet.groupSessions": "Oturumları grupla",
 	"fleet.byManager": "Yöneticiye göre",
 	"fleet.byStatus": "Duruma göre",
+	"fleet.teamList": "Ekip listesi",
+	"fleet.noManager": "Yöneticisi yok",
 	"fleet.layout": "Düzen",
 	"fleet.layoutDown": "Yukarıdan aşağıya",
 	"fleet.layoutRight": "Soldan sağa",

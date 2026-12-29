@@ -7334,6 +7334,8 @@
 	"fleet.groupSessions": "Agrupar sessões",
 	"fleet.byManager": "Por gerente",
 	"fleet.byStatus": "Por status",
+	"fleet.teamList": "Lista de equipes",
+	"fleet.noManager": "Sem gerente",
 	"fleet.layout": "Disposição",
 	"fleet.layoutDown": "De cima para baixo",
 	"fleet.layoutRight": "Da esquerda para a direita",

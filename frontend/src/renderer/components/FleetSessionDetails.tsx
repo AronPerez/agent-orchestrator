@@ -65,7 +65,8 @@ export function FleetSessionDetails({
 	context?: readonly string[];
 	onOpen: () => void;
 	onFocusTeam?: () => void;
-	onClose: () => void;
+	/** Absent while the details cannot be closed. */
+	onClose?: () => void;
 	titleRef?: Ref<HTMLHeadingElement>;
 	className?: string;
 	style?: CSSProperties;
@@ -83,7 +84,7 @@ export function FleetSessionDetails({
 		onOpen();
 	};
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-		if (event.key !== "Escape") return;
+		if (event.key !== "Escape" || !onClose) return;
 		event.preventDefault();
 		event.stopPropagation();
 		onClose();
@@ -116,13 +117,13 @@ export function FleetSessionDetails({
 					</p>
 				)}
 				{context?.map((line) => <p className="text-xs text-muted-foreground" key={line}>{line}</p>)}
-				<div className="flex flex-col items-start gap-2 pt-1">
+				<div className="flex flex-col items-start gap-2 pt-1 @sm/details:flex-row">
 					<Button variant="primary" size="sm" onClick={open}>
 						{awaitsReply ? t("fleet.reply") : t("notify.openSessionTitle")}
 						<ExternalLink className="size-icon-xs" />
 					</Button>
 					{onFocusTeam ? (
-						<Button className="w-full" variant="secondary" size="sm" onClick={onFocusTeam}>
+						<Button className="w-full @sm/details:w-auto" variant="secondary" size="sm" onClick={onFocusTeam}>
 							{t("fleet.focusTeamAction")}
 						</Button>
 					) : null}

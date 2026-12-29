@@ -7235,6 +7235,8 @@
 	"fleet.groupSessions": "Group sessions",
 	"fleet.byManager": "By manager",
 	"fleet.byStatus": "By status",
+	"fleet.teamList": "Team list",
+	"fleet.noManager": "No manager",
 	"fleet.layout": "Layout",
 	"fleet.layoutDown": "Top down",
 	"fleet.layoutRight": "Left to right",

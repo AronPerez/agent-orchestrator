@@ -463,6 +463,70 @@ for (const view of ["map", "status list"] as const) {
 	});
 }
 
+test("Team list keeps the manager's row in view above the worker the keyboard reaches, wide and narrow @T0", async ({ page }) => {
+	const team = (id: string, title: string, names: string[]) => [
+		{ id, title, parentSessionId: "web-app-orchestrator" },
+		...names.map((name, index) => ({ id: `${id}-${index}`, title: name, parentSessionId: id })),
+	];
+	const garden = ["Arrange seed planner", "Tidy watering checklist", "Polish harvest summary", "Sort tool shed list"];
+	const kitchen = ["Update recipe cards", "Check pantry counts", "Plan bread rota", "Label spice jars"];
+	// Low enough that each team scrolls under its manager.
+	await page.setViewportSize({ width: 1280, height: 280 });
+	await installFakeAgent(page, {
+		projectId: "web-app",
+		projectName: "Web app",
+		orchestrator: { title: "Fleet lead" },
+		workers: [...team("garden", "Garden manager", garden), ...team("kitchen", "Kitchen manager", kitchen)],
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	await expect(tree.getByRole("treeitem", { name: /^Garden manager/ })).toBeVisible();
+	await tree.click({ button: "right", position: { x: 12, y: 12 } });
+	await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Group sessions/ }).click();
+	await page.getByRole("menuitemradio", { name: "Team list" }).click();
+	const details = page.getByRole("complementary", { name: "Session details" });
+	await expect(details.getByRole("heading", { level: 2 })).toHaveText(garden[0]!);
+
+	const row = (name: string) => page.locator("button[aria-pressed]").filter({ hasText: new RegExp(`^${name}`) });
+	const inView = (name: string) => row(name).evaluate((element) => {
+		const box = element.getBoundingClientRect();
+		return [3, box.height - 3].every((y) => element.contains(document.elementFromPoint(box.left + 20, box.top + y)));
+	});
+	// Only a manager's row held over its workers has a fill to hide them with.
+	const fillOf = (name: string) => row(name).evaluate((element) => getComputedStyle(element.closest("h3")!).backgroundColor);
+	expect(await fillOf("Kitchen manager")).toBe("rgba(0, 0, 0, 0)");
+	await row("Label spice jars").focus();
+	await expect.poll(() => fillOf("Kitchen manager")).not.toBe("rgba(0, 0, 0, 0)");
+	for (const [manager, names] of [["Kitchen manager", kitchen.slice(0, -1)], ["Garden manager", garden]] as const) {
+		for (const name of [...names].reverse()) {
+			await page.keyboard.press("ArrowUp");
+			await expect(row(name)).toBeFocused();
+			expect(await inView(name), name).toBe(true);
+			expect(await inView(manager), `${manager} over ${name}`).toBe(true);
+		}
+		await page.keyboard.press("ArrowUp");
+		await expect(row(manager)).toBeFocused();
+	}
+
+	await page.setViewportSize({ width: 700, height: 480 });
+	await expect(details).toHaveCount(0);
+	await row("Check pantry counts").click();
+	const [open, focusTeam] = await Promise.all(["Open session", "Focus team"].map((name) => details.getByRole("button", { name }).boundingBox()));
+	expect(focusTeam!.y).toBe(open!.y);
+	// Every name stands as far from its arrow, whether it is a button or not. At a line's end there is no name to measure.
+	const gaps = await details.getByRole("navigation").evaluate((path) => {
+		const boxes = [...path.querySelectorAll("li")].map((step) => step.querySelector("svg, span")!.getBoundingClientRect());
+		return boxes.slice(1).flatMap((box, index) => (box.left > boxes[index]!.left ? [Math.round(box.left - boxes[index]!.right)] : []));
+	});
+	expect(gaps.length).toBeGreaterThan(4);
+	expect(new Set(gaps)).toEqual(new Set([8]));
+	await details.getByRole("navigation").getByRole("button", { name: "Kitchen manager" }).click();
+	await expect(details.getByRole("heading", { level: 2 })).toHaveText("Kitchen manager");
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(700);
+	await page.keyboard.press("Escape");
+	await expect(row("Kitchen manager")).toBeFocused();
+});
+
 test("details over a narrow map hold the keyboard until they close or the map is uncovered @T0", async ({ page }, testInfo) => {
 	await page.setViewportSize({ width: 960, height: 720 });
 	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
@@ -857,7 +921,7 @@ test("the map goes straight to its place when the details close @T0", async ({ p
 	}
 });
 
-const byStatus = async (page: Page) => {
+const listedBy = async (page: Page, view: RegExp) => {
 	// A fresh load: coming back from a session keeps the view it was opened from.
 	await page.goto("about:blank");
 	await page.goto("/#/projects/five");
@@ -866,7 +930,7 @@ const byStatus = async (page: Page) => {
 	await expect(tree.getByRole("treeitem").first()).toBeVisible();
 	await tree.click({ button: "right", position: { x: 4, y: 4 } });
 	await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Group sessions/ }).click();
-	await page.getByRole("menuitemradio", { name: /^By status/ }).click();
+	await page.getByRole("menuitemradio", { name: view }).click();
 	await expect(page.getByRole("menu")).toHaveCount(0);
 	return page.getByRole("region", { name: "Session fleet" }).getByRole("listitem").getByRole("button");
 };
@@ -891,7 +955,7 @@ for (const width of [1280, 1440, 700, 390]) test(`a double-click opens the sessi
 	const sessions = [{ title: "Delta team", id: "Delta" }, { title: "Foxtrot team", id: "Foxtrot" }, { title: "Golf team", id: "Golf" }, { title: "Hotel worker 3", id: "Hotel-2" }];
 	const found: string[] = [];
 	for (const { title, id } of sessions) {
-		const card = (await byStatus(page)).filter({ hasText: new RegExp(`^${title}`) });
+		const card = (await listedBy(page, /^By status/)).filter({ hasText: new RegExp(`^${title}`) });
 		await card.scrollIntoViewIfNeeded();
 		const box = (await card.boundingBox())!;
 		found.push(await doubleClickAt(page, box.x + 60, box.y + box.height / 2));
@@ -921,7 +985,7 @@ test("a double-click opens the session of its first click on the map and over a 
 		await expect(page).toHaveURL(new RegExp(`/${id}$`));
 	}
 
-	const cards = await byStatus(page);
+	const cards = await listedBy(page, /^By status/);
 	const details = page.getByRole("complementary", { name: "Session details" });
 	const managers = cards.filter({ hasText: /^\w+ team/ });
 	await managers.first().click();
@@ -942,11 +1006,27 @@ test("a double-click opens the session of its first click on the map and over a 
 	await expect(page).toHaveURL(new RegExp(`/${id}$`));
 });
 
+test("a double-click on a Team list row opens it where the details cover the list @T0", async ({ page }) => {
+	// Six full page loads.
+	test.slow();
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
+	// At 960 the sidebar leaves Fleet less than it needs for both.
+	for (const width of [390, 700, 960]) for (const { title, id } of [{ title: "Delta worker 1", id: "Delta-0" }, { title: "Echo worker 3", id: "Echo-2" }]) {
+		await page.setViewportSize({ width, height: 800 });
+		const row = (await listedBy(page, /^Team list/)).filter({ hasText: new RegExp(`^${title}`) });
+		await row.scrollIntoViewIfNeeded();
+		const box = (await row.boundingBox())!;
+		expect(await doubleClickAt(page, box.x + 60, box.y + box.height / 2)).not.toMatch(new RegExp(`^${title}`));
+		await expect(page).toHaveURL(new RegExp(`/${id}$`));
+	}
+});
+
 test("a picked By status card keeps its height while the details take and give back their room @T0", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
-	const cards = await byStatus(page);
+	const cards = await listedBy(page, /^By status/);
 	const details = page.getByRole("complementary", { name: "Session details" });
 	const look = (card: Locator) => card.evaluate((element) => {
 		const list = element.closest("ul")!;
