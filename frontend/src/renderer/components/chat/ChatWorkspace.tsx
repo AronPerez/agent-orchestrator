@@ -2676,7 +2676,7 @@ function ChatWorkspaceContent({
 					approvalModes={approvalModes}
 					approvalModeLimits={approvalModeLimits}
 					reroute={stableModelReroute}
-					onChange={newWorkDisabled || settingsLocked ? undefined : onChooseSettings}
+					onChange={newWorkDisabled ? undefined : onChooseSettings}
 					onClearSavedEffort={newWorkDisabled || settingsLocked ? undefined : onClearSavedEffort}
 					configOptions={configOptions ?? []}
 					onChangeConfigOption={newWorkDisabled ? undefined : onChooseConfigOption}
