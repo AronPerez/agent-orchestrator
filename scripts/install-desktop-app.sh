@@ -220,6 +220,10 @@ if [ "$reload_daemon" -eq 1 ]; then
   log "Installing the bundled daemon into ~/.ao/host (setup-self-hosted.sh --app)…"
   set -- --app "$app_dest"
   if [ "$upgrade_daemon" -eq 1 ]; then set -- "$@" --upgrade; fi
+  if [ "$upgrade_daemon" -eq 1 ] && [ "$launch" -eq 1 ]; then
+    set -- "$@" --launch-app
+    launch=0
+  fi
   "${script_dir}/setup-self-hosted.sh" "$@"
 fi
 
