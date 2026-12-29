@@ -67,16 +67,21 @@ func (conv *taskConversation) startedSince(turnID string, at time.Time) bool {
 
 // reportsOf keeps the reports made by the time the goal's record ended. If one of
 // them reached the orchestrator only later, or not yet, the goal went on with it:
-// every report counts, and still is zero. A report known only from the chat has
-// no time of its own, so its turn's start stands in for it.
+// every report counts, and still is zero. A deleted worker's report is known only
+// from the chat and has no time of its own, so its turn's start stands in for it:
+// one that was made before the end and delivered in a later second is left out.
 func (conv *taskConversation) reportsOf(reports []taskReport, ended time.Time) (kept []taskReport, still time.Time) {
 	if ended.IsZero() {
 		return reports, ended
 	}
 	for _, r := range reports {
+		made := r.CreatedAt
+		if i := conv.findTurn(r.DeliveredTurnID); made.IsZero() && i >= 0 && conv.Turns[i].StartedAt != nil {
+			made = *conv.Turns[i].StartedAt
+		}
 		undelivered := r.DeliveryState == "pending" || r.DeliveryState == "claimed" || conv.startedSince(r.DeliveredTurnID, ended)
 		switch {
-		case r.CreatedAt.Truncate(time.Second).After(ended), r.CreatedAt.IsZero() && undelivered:
+		case made.Truncate(time.Second).After(ended):
 		case undelivered:
 			return reports, time.Time{}
 		default:

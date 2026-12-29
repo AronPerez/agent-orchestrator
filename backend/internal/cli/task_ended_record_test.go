@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -231,6 +232,57 @@ func TestAReportMadeBeforeTheRecordEndedKeepsItsGoalLive(t *testing.T) {
 	w.wantStatus("the worker does what that answer asked", taskStatusRunning)
 	w.settle("more", domain.TurnStateCompleted, "")
 	w.wantStatus("everything finished", taskStatusDone)
+}
+
+// A deleted worker's report is known only from the chat, by the turn that took it.
+// It counts, or not, as it did before the delete.
+func TestDeletingAWorkerKeepsTheLastReplyOfItsFinishedGoal(t *testing.T) {
+	answered := func(w *deletedWorkers, worker domain.SessionID, reply string, took time.Duration) {
+		w.t.Helper()
+		batch := w.report(worker)
+		w.now = w.now.Truncate(time.Second).Add(-900 * time.Millisecond)
+		w.turn(w.boss, w.goalIn, "answer", batch.IdempotencyKey(), batch.Render())
+		_, err := w.store.AcknowledgeReportBatch(context.Background(), "repo", "token", w.now, "answer")
+		w.must(err)
+		w.now = w.now.Add(took - 2*time.Second)
+		w.say("answer", reply)
+		w.settle("answer", domain.TurnStateCompleted, "")
+	}
+	keeps := func(w *deletedWorkers, worker domain.SessionID, want string) {
+		w.t.Helper()
+		for _, step := range []string{"with its worker", "without it"} {
+			out, _, err := executeCLI(w.t, fakeClockDeps(), "task", "wait", string(w.boss.ID)+":goal", "--until", "done", "--json")
+			if err != nil || !strings.Contains(out, want) {
+				w.t.Errorf("%s: %q, %v, want the reply %q", step, out, err, want)
+			}
+			if step == "with its worker" {
+				w.archive(worker)
+				w.remove(worker)
+			}
+		}
+	}
+	t.Run("the answer to its report ended the goal within a second", func(t *testing.T) {
+		w := newDeletedWorkers(t)
+		id := w.worker("work")
+		w.settle("work", domain.TurnStateCompleted, "")
+		w.say("goal", "started")
+		w.settle("goal", domain.TurnStateCompleted, "")
+		answered(w, id, "shipped it", 700*time.Millisecond)
+		turns, err := w.store.SwarmTurns(context.Background(), []string{"answer"})
+		w.must(err)
+		got, answer := w.sweep(), turns["answer"]
+		if got.State != domain.SwarmDone || !got.EndedAt.Equal(*answer.CompletedAt) || !answer.StartedAt.Truncate(time.Second).Equal(got.EndedAt.Truncate(time.Second)) {
+			t.Fatalf("record = %s at %v, the answer ran %v to %v", got.State, got.EndedAt, answer.StartedAt, answer.CompletedAt)
+		}
+		keeps(w, id, "shipped it")
+	})
+	t.Run("a report of later work", func(t *testing.T) {
+		w, worker, conv := endedGoal(t)
+		w.turn(worker, conv, "later", "", "and this")
+		w.settle("later", domain.TurnStateCompleted, "")
+		answered(w, worker.ID, "noted", 5*time.Second)
+		keeps(w, worker.ID, "shipped it")
+	})
 }
 
 // Only a record known to have ended as done ends its goal.
