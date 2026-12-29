@@ -9,6 +9,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/orchestratorevent"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
@@ -98,15 +99,23 @@ func TestATimerSavedWithAReportBeforeARestartComesOnce(t *testing.T) {
 	}
 }
 
-// recordedWakes keeps the turn of each wake that is recorded as delivered.
-type recordedWakes struct{ turns []string }
+// recordedWakes keeps the turn of each wake that is recorded as delivered with
+// one report and this many timers.
+type recordedWakes struct {
+	turns  []string
+	timers int
+}
 
 func (r *recordedWakes) ComposeWake(_ context.Context, in reportsvc.WakeInput) (reportsvc.Wake, bool) {
-	return reportsvc.Wake{Key: in.DeliveryID, Text: in.Batch.Render(), Input: in}, true
+	text := in.Trigger.Text + "\n" + in.Batch.Render()
+	for _, event := range in.Events {
+		text += "\n" + event.Text
+	}
+	return reportsvc.Wake{Key: in.DeliveryID, Text: text, Input: in}, true
 }
 
 func (r *recordedWakes) WakeDelivered(_ context.Context, wake reportsvc.Wake, target domain.SessionID, turnID string) {
-	if wake.Input.Trigger.Kind == domain.WakeTriggerWorkerReport && target == testSession && len(wake.Input.Batch.Reports) == 1 {
+	if target == testSession && len(wake.Input.Batch.Reports) == 1 && len(wake.Input.Events) == r.timers {
 		r.turns = append(r.turns, turnID)
 	}
 }
@@ -152,6 +161,80 @@ func TestAnEventSavedWithAReportBeforeARestartComesOnce(t *testing.T) {
 			q.got(1, "a routine is due")
 			q.got(want, timerText)
 		})
+	}
+}
+
+// halfMarking saves the turn a timer was told in and quits before it closes the timer.
+type halfMarking struct {
+	*store.Store
+	quits bool
+}
+
+func (s *halfMarking) CloseOrchestratorFollowUp(ctx context.Context, id string, status domain.FollowUpStatus, at time.Time) (bool, error) {
+	if s.quits {
+		return false, errors.New("the service quit")
+	}
+	return s.Store.CloseOrchestratorFollowUp(ctx, id, status, at)
+}
+
+func (s *halfMarking) RearmOrchestratorFollowUp(ctx context.Context, id string, dueAt time.Time) (bool, error) {
+	if s.quits {
+		return false, errors.New("the service quit")
+	}
+	return s.Store.RearmOrchestratorFollowUp(ctx, id, dueAt)
+}
+
+// The service can also quit after it marked the timers that went out, or halfway
+// through, and before it saved the report as delivered. What went out with them is
+// still not told again, and the wake is recorded once, with its timers.
+func TestAWakeSavedWithMarkedTimersBeforeARestartComesOnce(t *testing.T) {
+	ctx := context.Background()
+	const routineText = "a routine is due"
+	sends := map[string]func(*queuedReports, *reportWakes) error{
+		"as its own wake": carriers["as its own wake"],
+		"with an event": func(_ *queuedReports, wakes *reportWakes) error {
+			return wakes.reports.DeliverEvent(ctx, testProject, routineText, "event-1")
+		},
+	}
+	for timer, followUp := range map[string]domain.OrchestratorFollowUp{
+		"a timer": {},
+		"a nudge that repeats": {
+			TargetKind: domain.FollowUpTargetUser, FireMode: domain.FollowUpUnlessEventBy, MatchEvent: domain.FollowUpUserReplied, MaxAttempts: 3,
+		},
+	} {
+		followUp.ID, followUp.ProjectID, followUp.Kind, followUp.Instruction = "build", testProject, domain.FollowUpTimer, timerText
+		for name, send := range sends {
+			for marked, half := range map[string]bool{"marked": false, "half marked": true} {
+				t.Run(timer+" "+name+", "+marked, func(t *testing.T) {
+					q := newQueuedReports(t)
+					due := q.now().Add(-time.Minute)                                  // before the message is saved
+					followUp.DueAt, followUp.CreatedAt = due, due.Add(-100*time.Hour) // so the next nudge is days away
+					if _, err := q.st.CreateOrchestratorFollowUp(ctx, followUp); err != nil {
+						t.Fatal(err)
+					}
+					marking := &halfMarking{Store: q.st, quits: half}
+					wakes := q.saveBeforeARestart(send, orchestratorevent.NewFilter(marking, nil, nil))
+					marking.quits = false
+					saved := q.nextQueued()
+					recorded := &recordedWakes{timers: 1}
+					wakes.reports.SetWakeComposer(recorded)
+
+					if err := send(q, wakes); err != nil {
+						t.Fatal(err)
+					}
+					q.afterEachTurn(wakes)
+
+					q.got(1, "tests pass")
+					q.got(1, timerText)
+					if name == "with an event" {
+						q.got(1, routineText)
+					}
+					if !slices.Equal(recorded.turns, []string{saved}) {
+						t.Fatalf("recorded wakes in %q, want %q", recorded.turns, saved)
+					}
+				})
+			}
+		}
 	}
 }
 

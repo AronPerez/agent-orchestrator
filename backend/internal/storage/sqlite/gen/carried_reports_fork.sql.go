@@ -92,6 +92,67 @@ func (q *Queries) AcknowledgeReportsCarriedByTurn(ctx context.Context, arg Ackno
 	return items, nil
 }
 
+const listFollowUpsToldInTurn = `-- name: ListFollowUpsToldInTurn :many
+SELECT id, project_id, kind, target_session_id, due_at, match_state, instruction, status, created_by_session_id, created_at, closed_at, fired_report_id, target_kind, match_event, fire_mode, related_ref, attempts, max_attempts, pr_seen, outcome, created_turn_id, fired_turn_id, requested_by FROM orchestrator_follow_ups
+WHERE fired_turn_id = ?1 AND fired_report_id = ''
+  AND (status <> 'open' OR due_at > ?2)
+ORDER BY created_at, id
+`
+
+type ListFollowUpsToldInTurnParams struct {
+	TurnID  string
+	SavedAt sql.NullTime
+}
+
+// The follow-ups marked as told in a turn, without the watches that a report
+// fired. One that is still due was not marked completely, and is listed as due.
+func (q *Queries) ListFollowUpsToldInTurn(ctx context.Context, arg ListFollowUpsToldInTurnParams) ([]OrchestratorFollowUp, error) {
+	rows, err := q.db.QueryContext(ctx, listFollowUpsToldInTurn, arg.TurnID, arg.SavedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OrchestratorFollowUp{}
+	for rows.Next() {
+		var i OrchestratorFollowUp
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Kind,
+			&i.TargetSessionID,
+			&i.DueAt,
+			&i.MatchState,
+			&i.Instruction,
+			&i.Status,
+			&i.CreatedBySessionID,
+			&i.CreatedAt,
+			&i.ClosedAt,
+			&i.FiredReportID,
+			&i.TargetKind,
+			&i.MatchEvent,
+			&i.FireMode,
+			&i.RelatedRef,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.PRSeen,
+			&i.Outcome,
+			&i.CreatedTurnID,
+			&i.FiredTurnID,
+			&i.RequestedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMessagesCarryingPendingReports = `-- name: ListMessagesCarryingPendingReports :many
 SELECT t.id AS turn_id, t.handled_by_session_id, m.client_message_id, m.created_at
 FROM conversation_turns t

@@ -24,3 +24,11 @@ SET delivery_state = 'acknowledged', acknowledged_at = sqlc.arg(acknowledged_at)
 WHERE project_id = sqlc.arg(project_id) AND target_session_id = sqlc.arg(target_session_id)
   AND delivery_state = 'pending' AND delivered_turn_id = sqlc.arg(turn_id)
 RETURNING *;
+
+-- The follow-ups marked as told in a turn, without the watches that a report
+-- fired. One that is still due was not marked completely, and is listed as due.
+-- name: ListFollowUpsToldInTurn :many
+SELECT * FROM orchestrator_follow_ups
+WHERE fired_turn_id = sqlc.arg(turn_id) AND fired_report_id = ''
+  AND (status <> 'open' OR due_at > sqlc.arg(saved_at))
+ORDER BY created_at, id;

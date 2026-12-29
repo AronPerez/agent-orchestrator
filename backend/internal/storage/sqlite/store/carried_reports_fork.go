@@ -62,3 +62,13 @@ func (s *Store) AcknowledgeCarriedReports(ctx context.Context, lane domain.Repor
 	}
 	return carried, nil
 }
+
+// FollowUpsToldInTurn returns the follow-ups marked as told in a turn whose message
+// was saved at savedAt. The watches that a report fired are not among them.
+func (s *Store) FollowUpsToldInTurn(ctx context.Context, turnID string, savedAt time.Time) ([]domain.OrchestratorFollowUp, error) {
+	rows, err := s.qr.ListFollowUpsToldInTurn(ctx, gen.ListFollowUpsToldInTurnParams{TurnID: turnID, SavedAt: nullTime(savedAt.UTC())})
+	if err != nil {
+		return nil, errors.Errorf("list follow-ups told in turn %s: %w", turnID, err)
+	}
+	return followUpsFromGen(rows), nil
+}

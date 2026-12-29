@@ -11,6 +11,24 @@ type carriedReportStore interface {
 	AcknowledgeCarriedReports(ctx context.Context, lane domain.ReportLane, at time.Time) ([]domain.CarriedReports, error)
 }
 
+type toldEventSource interface {
+	ToldEvents(ctx context.Context, turnID string, savedAt time.Time) ([]DueEvent, error)
+}
+
+// toldEvents are the due events of a saved message that were marked before the
+// service quit. They are no longer due, but the message's key has them in it.
+func (c *Coordinator) toldEvents(ctx context.Context, message domain.CarriedReports) []DueEvent {
+	source, ok := c.events.(toldEventSource)
+	if !ok {
+		return nil
+	}
+	events, err := source.ToldEvents(ctx, message.TurnID, message.SavedAt)
+	if err != nil {
+		return nil
+	}
+	return events
+}
+
 // settleCarried counts waiting reports of lane as delivered when a message in the
 // chat carries them already: the service quit, or the send failed, between saving
 // the message and saving that. It runs before every claim, which would send them
@@ -44,16 +62,17 @@ func (c *Coordinator) settleWake(ctx context.Context, lane domain.ReportLane, me
 		ProjectID: lane.ProjectID, Target: lane.Target, ID: message.Reports[0].DeliveryBatchID,
 		Reports: message.Reports, FollowUps: c.firedFollowUps(ctx, message.Reports),
 	}
-	due := c.dueEvents(ctx, lane, message.SavedAt)
-	for _, events := range [][]DueEvent{due, nil} {
+	told := c.toldEvents(ctx, message)
+	due := append(c.dueEvents(ctx, lane, message.SavedAt), told...)
+	for _, events := range [][]DueEvent{due, told} {
 		_, keys := withDueEvents(events, "")
 		keys = append(keys, batch.IdempotencyKey())
-		told := trigger.Text != "" && deliveryKey(append(keys, idempotencyKey)...) == message.ClientMessageID
-		if !told && deliveryKey(keys...) != message.ClientMessageID {
+		inMessage := trigger.Text != "" && deliveryKey(append(keys, idempotencyKey)...) == message.ClientMessageID
+		if !inMessage && deliveryKey(keys...) != message.ClientMessageID {
 			continue
 		}
 		commitDueEvents(ctx, events, message.TurnID)
-		if !told {
+		if !inMessage {
 			target, found, err := c.store.GetSession(ctx, message.SessionID)
 			kind, wakes := wakeKind(lane, batch, target)
 			if err != nil || !found || !wakes {
@@ -63,7 +82,7 @@ func (c *Coordinator) settleWake(ctx context.Context, lane domain.ReportLane, me
 		}
 		wake, composed := c.composeWake(ctx, WakeInput{ProjectID: lane.ProjectID, Trigger: trigger, Batch: batch, Events: events, DeliveryID: message.ClientMessageID})
 		c.wakeDelivered(ctx, wake, composed, message.SessionID, message.TurnID)
-		return told
+		return inMessage
 	}
 	return false
 }
