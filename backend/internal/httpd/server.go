@@ -5,16 +5,22 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/runfile"
 	"github.com/aoagents/agent-orchestrator/backend/internal/terminal"
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 // Server is the daemon's HTTP server together with its lifecycle: bind the
@@ -76,13 +82,49 @@ func NewWithDeps(cfg config.Config, log *slog.Logger, termMgr *terminal.Manager,
 		RequestAgentShutdown: srv.requestAgentShutdown,
 		IPv6Loopback:         srv.listen6 != nil,
 	})
+	primary := srv.router
+	if cfg.Pprof && cfg.Host == config.LoopbackHost {
+		primary = withLoopbackProfiles(primary, deps.HostID)
+	}
 	srv.http = &http.Server{
-		Handler: loopbackHostGuard(srv.router),
+		Handler: loopbackHostGuard(primary),
 		// ReadHeaderTimeout guards against slow-loris even on loopback;
 		// per-request body/handler timeouts are applied per-surface.
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return srv, nil
+}
+
+func withLoopbackProfiles(router http.Handler, hostID string) http.Handler {
+	protect := func(profile http.HandlerFunc) http.Handler {
+		var handler http.Handler = caller.RefuseHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !localControlRequest(r) {
+				envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LOCAL_CONTROL_REQUIRED",
+					"Profiling requires a local request without an Origin header.", nil)
+				return
+			}
+			profile(w, r)
+		}))
+		if hostID != "" {
+			handler = expectedHostGuard(hostID)(handler)
+		}
+		return middleware.RequestID(handler)
+	}
+	cpu := protect(pprof.Profile)
+	heap := protect(pprof.Handler("heap").ServeHTTP)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && !strings.HasPrefix(agentBearer(r), access.TokenPrefix) {
+			switch r.URL.Path {
+			case "/debug/pprof/profile":
+				cpu.ServeHTTP(w, r)
+				return
+			case "/debug/pprof/heap":
+				heap.ServeHTTP(w, r)
+				return
+			}
+		}
+		router.ServeHTTP(w, r)
+	})
 }
 
 // bindIPv6Loopback also binds [::1] at the primary listener's port. The
