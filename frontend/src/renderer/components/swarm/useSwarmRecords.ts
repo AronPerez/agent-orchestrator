@@ -140,8 +140,6 @@ export type SwarmOnHost = { swarm: Swarm; hostId?: HostId };
 type Sessions = Map<string, WorkspaceSession>;
 
 const workerIdsOf = (swarm: Swarm) => swarm.workers.filter((worker) => !worker.reused && worker.sessionId).map((worker) => worker.sessionId!);
-/** The workers that report to the goal's session: it started them, not another worker. */
-const reporterIdsOf = (swarm: Swarm) => workerIdsOf({ ...swarm, workers: swarm.workers.filter((worker) => !worker.startedBySessionId) });
 
 const wholeSecond = (at: string) => Math.floor(Date.parse(at) / 1000);
 
@@ -153,7 +151,7 @@ function useReportTurns(entries: readonly SwarmOnHost[], sessionsOf: (hostId: Ho
 	const asking = new Map<string, { hostId?: HostId; projectId: string; workerIds: Set<string> }>();
 	for (const { swarm, hostId } of entries) {
 		const session = sessionsOf(hostId).get(swarm.recipientSessionId);
-		const workerIds = reporterIdsOf(swarm);
+		const workerIds = workerIdsOf(swarm);
 		if (!session || session.isTerminated || !sessionNeedsInput(session) || workerIds.length === 0) continue;
 		const key = sessionUiKey(session.id, hostId);
 		const others = asking.get(key)?.workerIds ?? [];
@@ -176,7 +174,7 @@ function useReportTurns(entries: readonly SwarmOnHost[], sessionsOf: (hostId: Ho
 	});
 	const reports = new Map([...asking.keys()].map((key, index) => [key, results[index]?.data ?? []] as const));
 	return (swarm: Swarm, hostId: HostId | undefined): string[] => {
-		const workerIds = reporterIdsOf(swarm);
+		const workerIds = workerIdsOf(swarm);
 		// What a worker reports after the swarm ended is about other work. Whole seconds, as task status compares them.
 		const ended = swarm.endedAt ? wholeSecond(swarm.endedAt) : Infinity;
 		return (reports.get(sessionUiKey(swarm.recipientSessionId, hostId)) ?? []).flatMap(({ sessionId, deliveredTurnId, createdAt }) =>

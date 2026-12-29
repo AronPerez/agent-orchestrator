@@ -267,6 +267,13 @@ describe("SwarmPanel", () => {
 			await shows({ ...question("turn-1-again"), turns: [{ id: "turn-1-again", retryOfTurnId: "turn-1", hasHumanPrompt: true }] }, "Needs you");
 		});
 
+		it("needs you for a report from a worker's own worker, once that worker is gone", async () => {
+			reports.current!.reports = [report("w2", "turn-report")];
+			const shows = await open({ workers: [worker(), worker({ sessionId: "w2", name: "Filter tests", startedBySessionId: "w1" })] });
+			await shows(question("turn-report"), "Needs you");
+			await shows(question("turn-other"), "In progress");
+		});
+
 		it("leaves a finished swarm finished when its worker reports later work", async () => {
 			reports.current!.reports = [
 				{ ...report("w1", "turn-before"), createdAt: "2026-12-24T20:30:00.900Z" },
