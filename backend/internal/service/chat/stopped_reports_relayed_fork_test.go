@@ -3,6 +3,7 @@ package chat_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,6 +17,13 @@ import (
 // orchestrator chat or in the chat of the worker that started the reporter.
 func stoppedReport(t *testing.T, h *harness, parentWorker bool) (*queuedReports, *reportWakes) {
 	t.Helper()
+	return stoppedReportWith(t, h, parentWorker, func(*queuedReports) {})
+}
+
+// stoppedReportWith runs during after the person pressed Stop and before the
+// agent has ended its turn.
+func stoppedReportWith(t *testing.T, h *harness, parentWorker bool, during func(q *queuedReports)) (*queuedReports, *reportWakes) {
+	t.Helper()
 	q := queueReportsOn(t, h)
 	var target domain.SessionID
 	if parentWorker {
@@ -27,7 +35,7 @@ func stoppedReport(t *testing.T, h *harness, parentWorker bool) (*queuedReports,
 	q.svc.SetReportCoordinator(wakes.reports)
 	wakes.retry()
 	queued := q.reportTurn("cannot build")
-	q.stopRunning(func() {})
+	q.stopRunning(func() { during(q) })
 	q.awaitClosed(queued)
 	q.owes("cannot build", "")
 	return q, wakes
@@ -195,4 +203,80 @@ func TestASecondStopHoldsTheOrchestratorsReportAgain(t *testing.T) {
 	wakes.forDays()
 	q.sentCount(2)
 	q.owes("cannot build", "")
+}
+
+// Stop puts the report back when the agent ends its turn. A person's relayed
+// message that is sent before that brings the report too.
+func TestAPersonsRelayedMessageSentWhileStopEndsTheTurnBringsTheReport(t *testing.T) {
+	for name, body := range map[string]map[string]any{
+		"ao send in a terminal": {"message": "[via Sam] go on", "senderName": "Sam", "userAuthored": true},
+		"a note button":         {"message": "go on", "userAuthored": true},
+	} {
+		for _, parentWorker := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, worker's chat %v", name, parentWorker), func(t *testing.T) {
+				q, wakes := stoppedReportWith(t, newHarness(t), parentWorker, func(q *queuedReports) { q.post("send", "", body) })
+				q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == 2 })
+				wakes.retry()
+				q.reportTurn("cannot build")
+				q.finishTurn("provider-turn-2", 3)
+				q.finishTurn("provider-turn-3", 3)
+				wakes.forDays()
+				q.sentCount(3)
+				if got := sentTo("cannot build", q.conv); got != 1 {
+					t.Fatalf("the agent got the report %d times: %q", got, q.conv.sentTexts())
+				}
+			})
+		}
+	}
+}
+
+// With no message of a person's left to follow, the report waits.
+func TestWhileStopEndsTheTurnOnlyAPersonsWaitingMessageBringsTheReport(t *testing.T) {
+	fromPerson := func(q *queuedReports) {
+		q.post("send", "", map[string]any{"message": "go on", "userAuthored": true})
+	}
+	for name, tc := range map[string]struct {
+		during func(q *queuedReports)
+		sent   int
+	}{
+		"a session's message marked as a person's": {sent: 2, during: func(q *queuedReports) {
+			q.post("send", q.worker, map[string]any{"message": "main is green", "userAuthored": true})
+		}},
+		"an agent token's message marked as a person's": {sent: 2, during: func(q *queuedReports) {
+			ctx := access.WithCaller(context.Background(), access.Caller{Kind: access.CallerToken, Name: "helper"})
+			if _, err := q.svc.RelaySessionChatTurn(ctx, testSession, "main is green", "", ports.MessageDeliveryOptions{AuthoredByUser: true}); err != nil {
+				q.t.Fatal(err)
+			}
+		}},
+		"a person's message, then Stop again": {sent: 1, during: func(q *queuedReports) {
+			fromPerson(q)
+			q.advance(time.Second)
+			if err := q.svc.Interrupt(ports.WithQueueStop(context.Background(), domain.QueueStoppedByPerson), testSession); err != nil {
+				q.t.Fatal(err)
+			}
+		}},
+		"a person's message, deleted again": {sent: 1, during: func(q *queuedReports) {
+			fromPerson(q)
+			q.awaitSnapshot(q.t, func(s store.ConversationSnapshot) bool {
+				i := slices.IndexFunc(s.Messages, func(m domain.ConversationMessage) bool { return m.Text == "go on" })
+				if i < 0 {
+					return false
+				}
+				q.delete(s.Messages[i].TurnID)
+				return true
+			})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q, wakes := stoppedReportWith(t, newHarness(t), true, tc.during)
+			q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(q.conv.sentMessages()) == tc.sent })
+			wakes.forDays()
+			if tc.sent == 2 {
+				q.finishTurn("provider-turn-2", 2)
+				wakes.forDays()
+			}
+			q.sentCount(tc.sent)
+			q.owes("cannot build", "")
+		})
+	}
 }
