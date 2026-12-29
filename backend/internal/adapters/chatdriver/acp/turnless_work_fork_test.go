@@ -105,6 +105,16 @@ func turnlessCaps() ports.ChatCapabilities {
 
 func (c *turnlessChat) start() {
 	c.t.Helper()
+	if err := c.tryStart(); err != nil {
+		c.t.Fatalf("Start: %v", err)
+	}
+	for _, frame := range append(slices.Clone(c.asked), c.answered...) {
+		c.send(frame)
+	}
+}
+
+func (c *turnlessChat) tryStart() error {
+	c.t.Helper()
 	initialize, _ := json.Marshal(acpsdk.InitializeResponse{ProtocolVersion: acpsdk.ProtocolVersionNumber})
 	setup, _ := json.Marshal(acpsdk.NewSessionResponse{SessionId: "provider-session"})
 	daemon, host := net.Pipe()
@@ -143,15 +153,11 @@ func (c *turnlessChat) start() {
 	if c.newSession {
 		c.newSession, providerSession = false, ""
 	}
-	if _, err := c.svc.Start(c.t.Context(), chatsvc.StartConfig{
+	_, err := c.svc.Start(c.t.Context(), chatsvc.StartConfig{
 		SessionID: c.session, Harness: c.config.Harness, WorkspacePath: c.folder, DataDir: c.folder,
 		ProviderConversationID: providerSession,
-	}); err != nil {
-		c.t.Fatalf("Start: %v", err)
-	}
-	for _, frame := range append(slices.Clone(c.asked), c.answered...) {
-		c.send(frame)
-	}
+	})
+	return err
 }
 
 // acceptAnswers records the user's answers as the real host does.

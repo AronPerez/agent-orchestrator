@@ -120,6 +120,9 @@ func TestHostDropsALineOfAServiceItReplaced(t *testing.T) {
 				if got != "" || kept != 0 {
 					t.Fatalf("the agent got %q and the host kept %d decisions, after the next service attached", got, kept)
 				}
+				if state != nil && !state.FencesReplacedController {
+					t.Fatal("the next service was not told that the first one is fenced")
+				}
 				if state != nil && state.ActivePrompt != tc.running {
 					t.Fatalf("the next service was told a prompt runs: %v, want %v", state.ActivePrompt, tc.running)
 				}

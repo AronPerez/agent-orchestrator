@@ -3,6 +3,7 @@ package acp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -25,6 +26,7 @@ type hostLink struct {
 	mu         sync.Mutex
 	losePrompt bool
 	loseOutput bool
+	oldHost    bool // the host is from before it fenced a replaced service
 	prompts    int
 	owner      string
 	output     bytes.Buffer
@@ -42,6 +44,9 @@ func linkHost(chat *hostedChat) *hostLink {
 		link.mu.Lock()
 		defer link.mu.Unlock()
 		link.owner = cfg.OwnershipFingerprint
+		if link.oldHost && transport.ACPState != nil {
+			transport.ACPState.FencesReplacedController, transport.ACPState.AwaitsFirstPrompt = false, false
+		}
 		if transport.Reconnected {
 			link.states = append(link.states, *transport.ACPState)
 		}
@@ -163,12 +168,8 @@ func newPromptOnItsWay(t *testing.T) (*hostedChat, *hostLink) {
 	chat.hostGone = func(id domain.SessionID) bool { return persistenthost.Gone(chat.folder, string(id)) }
 	link := linkHost(chat)
 	chat.stop()
-	link.set(true, false)
 	chat.start()
-	chat.ask()
-	eventually(t, "the service never sent the prompt", func() bool { return link.lostPrompts() == 1 })
-	chat.stop()
-	link.set(false, false)
+	chat.loseMessage(link)
 	return chat, link
 }
 
@@ -191,6 +192,37 @@ func TestChatStartsAgainAfterAStopWithAPromptOnItsWay(t *testing.T) {
 	chat.waitForPrompt(1)
 	chat.endTurn()
 	chat.waitForTurns(domain.TurnStateFailed, domain.TurnStateCompleted)
+}
+
+// An app update leaves the agent's host running. One from before the update may still
+// give the agent the message of the last service, so its idle does not end the turn.
+func TestAnOlderHostDoesNotEndATurnItMayStillGet(t *testing.T) {
+	for name, stopWithAPromptOnItsWay := range map[string]func(t *testing.T) (*hostedChat, *hostLink){
+		"a message": newPromptOnItsWay,
+		"the first message of an agent that takes its instructions with it": func(t *testing.T) (*hostedChat, *hostLink) {
+			chat, link := newInstructedChat(t)
+			chat.loseMessage(link)
+			return chat, link
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			chat, link := stopWithAPromptOnItsWay(t)
+			link.oldHost = true
+			for range 2 {
+				if err := chat.tryStart(); !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+					t.Fatalf("Start = %v, want it refused", err)
+				}
+				if got := link.reported(); got != "idle" {
+					t.Fatalf("the host reported %s, want idle", got)
+				}
+				chat.stop()
+				chat.waitForTurns(domain.TurnStateRunning)
+			}
+			if got := len(chat.prompts()); got != 0 {
+				t.Fatalf("the agent got %d prompts, want none", got)
+			}
+		})
+	}
 }
 
 // A turn the agent has is never taken for one that did not arrive.

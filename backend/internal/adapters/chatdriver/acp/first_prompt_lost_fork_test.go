@@ -39,6 +39,36 @@ func (h *hostedChat) instructed() (brought []bool) {
 	return brought
 }
 
+// newInstructedChat is a chat whose agent has a new session on its host and takes its
+// standing instructions with the first message.
+func newInstructedChat(t *testing.T) (*hostedChat, *hostLink) {
+	t.Helper()
+	chat := newHostedChat(t)
+	chat.config.SessionPreamble = func(LaunchConfig) []acpsdk.ContentBlock {
+		return []acpsdk.ContentBlock{acpsdk.TextBlock(standingText)}
+	}
+	chat.config.Probe = func(context.Context) error { return nil }
+	link := linkHost(chat)
+	chat.stop()
+	if err := persistenthost.Shutdown(t.Context(), chat.folder, string(chat.session)); err != nil {
+		t.Fatal(err)
+	}
+	chat.newSession = true
+	chat.start()
+	return chat, link
+}
+
+// loseMessage stops the service after it had stored a turn as running and before the
+// host had its prompt.
+func (h *hostedChat) loseMessage(link *hostLink) {
+	h.t.Helper()
+	link.set(true, false)
+	h.say("lost")
+	eventually(h.t, "the service never sent the prompt", func() bool { return link.lostPrompts() == 1 })
+	h.stop()
+	link.set(false, false)
+}
+
 // An agent that takes its standing instructions with the first message has to get them
 // with the first one that arrives, and only with that one.
 func TestStandingInstructionsComeWithTheFirstMessageThatArrives(t *testing.T) {
@@ -53,18 +83,7 @@ func TestStandingInstructionsComeWithTheFirstMessageThatArrives(t *testing.T) {
 		"a later message was lost, and then more restarts": {arrived: 2, restarts: 1, want: []bool{true, false, false, false}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			chat := newHostedChat(t)
-			chat.config.SessionPreamble = func(LaunchConfig) []acpsdk.ContentBlock {
-				return []acpsdk.ContentBlock{acpsdk.TextBlock(standingText)}
-			}
-			chat.config.Probe = func(context.Context) error { return nil }
-			link := linkHost(chat)
-			chat.stop()
-			if err := persistenthost.Shutdown(t.Context(), chat.folder, string(chat.session)); err != nil {
-				t.Fatal(err)
-			}
-			chat.newSession = true
-			chat.start()
+			chat, link := newInstructedChat(t)
 			sent := 0
 			deliver := func() {
 				t.Helper()
@@ -80,11 +99,7 @@ func TestStandingInstructionsComeWithTheFirstMessageThatArrives(t *testing.T) {
 			for range tc.arrived {
 				deliver()
 			}
-			link.set(true, false)
-			chat.say("lost")
-			eventually(t, "the service never sent the prompt", func() bool { return link.lostPrompts() == 1 })
-			chat.stop()
-			link.set(false, false)
+			chat.loseMessage(link)
 			chat.start()
 			eventually(t, "the lost turn never ended", func() bool {
 				turns := chat.turns()

@@ -164,6 +164,7 @@ func (r *acpRelay) snapshot() *ACPState {
 	}
 	state.KeepsClientState = true
 	state.ReplacesPendingResult = true
+	state.FencesReplacedController = true
 	if r.clientStateSession != "" && r.clientStateSession == state.SessionID {
 		state.ClientState = append(json.RawMessage(nil), r.clientState...)
 	}
