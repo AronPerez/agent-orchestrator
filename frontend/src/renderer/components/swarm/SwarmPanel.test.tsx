@@ -6,12 +6,13 @@ import type { DecisionCall } from "../../lib/decision-inbox";
 import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
 import type { Swarm, SwarmWorker } from "./swarm-record";
 
-const { board, local, navigateMock, pages, posts } = vi.hoisted(() => ({
+const { board, local, navigateMock, pages, posts, reports } = vi.hoisted(() => ({
 	board: { current: {} as { isError: boolean; data?: { calls: unknown[]; servingHostId: string } } },
 	local: { current: [] as unknown[] },
 	navigateMock: vi.fn(),
 	pages: { current: {} as Record<string, unknown> },
 	posts: [] as { path: string; params: unknown; body: unknown }[],
+	reports: { current: { recordsDeliveredTurn: true, reports: [] } as { recordsDeliveredTurn: boolean; reports: { sessionId: string }[] } | undefined },
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock }));
 vi.mock("../../hooks/useDecisionInbox", () => ({ useDecisionBoard: () => board.current }));
@@ -23,12 +24,18 @@ vi.mock("../../hooks/useWorkspaceQuery", () => ({
 }));
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
-		GET: async (path: string, options: { params: { path: { sessionId: string } } }) => ({
-			data:
-				path === "/api/v1/swarms/{swarmId}/feed"
-					? { entries: [], gaps: { deletedSessions: [], reportsMayBeMissing: false } }
-					: (pages.current[options.params.path.sessionId] ?? { activities: [], turns: [] }),
-		}),
+		GET: async (path: string, options: { params: { path: { sessionId: string }; query: { sessionId: string[] } } }) => {
+			if (path === "/api/v1/reports") {
+				const asked = options.params.query.sessionId;
+				return reports.current ? { data: { ...reports.current, reports: reports.current.reports.filter((report) => asked.includes(report.sessionId)) } } : { error: {} };
+			}
+			return {
+				data:
+					path === "/api/v1/swarms/{swarmId}/feed"
+						? { entries: [], gaps: { deletedSessions: [], reportsMayBeMissing: false } }
+						: (pages.current[options.params.path.sessionId] ?? { activities: [], turns: [] }),
+			};
+		},
 		POST: async (path: string, options: { params: unknown; body: unknown }) => {
 			posts.push({ path, params: options.params, body: options.body });
 			return { data: {} };
@@ -104,6 +111,7 @@ beforeEach(() => {
 	navigateMock.mockReset();
 	posts.length = 0;
 	pages.current = {};
+	reports.current = { recordsDeliveredTurn: true, reports: [] };
 	load(session("w1", { latestMessage: "Tab reaches the picker. I’m checking Escape next." }));
 	loadCalls();
 });
@@ -208,6 +216,63 @@ describe("SwarmPanel", () => {
 		await waitFor(() => expect(client.isFetching()).toBe(0));
 		expect(screen.queryByText("Filter tests didn't start. Start it again?")).not.toBeInTheDocument();
 		expect(screen.getByText("In progress")).toBeInTheDocument();
+	});
+
+	describe("while the goal's agent handles a worker's report", () => {
+		const report = (sessionId: string, deliveredTurnId: string, deliveryState = "acknowledged") => ({ sessionId, deliveredTurnId, deliveryState });
+		const open = async () => {
+			load(session("w1"), session("old"), session("w9"), session("orch", { kind: "orchestrator", status: "needs_input" }));
+			const { client } = draw(swarm({ workers: [worker(), worker({ sessionId: "old", name: "Old", reused: true, state: undefined })] }));
+			await waitFor(() => expect(client.isFetching()).toBe(0));
+			return async (page: unknown, state: "Needs you" | "In progress") => {
+				pages.current = { orch: page };
+				await client.invalidateQueries();
+				await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(state));
+				expect(screen.queryAllByText("Filter tests didn't start. Start it again?")).toHaveLength(state === "Needs you" ? 1 : 0);
+			};
+		};
+
+		it("needs you for its question until the answer, and for no other", async () => {
+			reports.current!.reports = [
+				report("w1", "turn-report"),
+				report("w1", "turn-chat"),
+				report("w1", "turn-1"),
+				report("w1", "turn-queued"),
+				report("w1", "turn-claimed", "claimed"),
+				report("old", "turn-old"),
+				report("w9", "turn-goal-2"),
+			];
+			const shows = await open();
+			const asked = question("turn-report");
+			const answered = { ...asked, activities: [{ ...asked.activities[0], status: "completed" }] };
+			const others = {
+				answered,
+				"ordinary chat": question("turn-other"),
+				"a person's message that a report went along with": { ...question("turn-chat"), turns: [{ id: "turn-chat", hasHumanPrompt: true }] },
+				"a running turn a queued report was sent into": { ...question("turn-other"), batchedDeliveries: [{ turnId: "turn-queued", deliveredWithTurnId: "turn-other" }] },
+				"a report not delivered yet": question("turn-claimed"),
+				"a reused worker's report, maybe about its other work": question("turn-old"),
+				"another goal's worker's report": question("turn-goal-2"),
+			};
+			for (const [why, page] of Object.entries(others)) {
+				await shows(asked, "Needs you");
+				await shows(page, "In progress").catch((cause) => expect.fail(`${why}: ${cause}`));
+			}
+			await shows({ ...question("turn-retry"), turns: [{ id: "turn-report" }, { id: "turn-retry", retryOfTurnId: "turn-report" }] }, "Needs you");
+			await shows(answered, "In progress");
+			// The goal is a person's message too.
+			await shows({ ...question("turn-1"), turns: [{ id: "turn-1", hasHumanPrompt: true }] }, "Needs you");
+		});
+
+		it.each([
+			["does not record which turn took a report", { recordsDeliveredTurn: false, reports: [report("w1", "")] }],
+			["cannot give the reports", undefined],
+		])("asks only the goal's own question when the service %s", async (_why, answer) => {
+			reports.current = answer;
+			const shows = await open();
+			await shows(question("turn-1"), "Needs you");
+			await shows(question("turn-report"), "In progress");
+		});
 	});
 
 	it("needs you for a started worker's decision call, not the orchestrator's or a reused worker's", () => {

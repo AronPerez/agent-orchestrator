@@ -149,11 +149,11 @@ export function swarmCardState(swarm: Swarm, state: SwarmPanelState): SwarmCardS
 	return started.length < swarm.workers.length ? "partly" : "started";
 }
 
-/** Whether `turnId` is `goalTurnId` or a retry of it. */
-function fromTurn(page: ConversationPage, turnId: string | undefined, goalTurnId: string): boolean {
+/** Whether `turnId` is one of `goalTurnIds` or a retry of one. */
+function fromTurn(page: ConversationPage, turnId: string | undefined, goalTurnIds: readonly string[]): boolean {
 	const seen = new Set<string>();
 	for (let id = turnId; id && !seen.has(id); id = page.turns.find((turn) => turn.id === id)?.retryOfTurnId) {
-		if (id === goalTurnId) return true;
+		if (goalTurnIds.includes(id)) return true;
 		seen.add(id);
 	}
 	return false;
@@ -181,14 +181,17 @@ function askedInTurn(page: ConversationPage, activity: ConversationActivityRow):
 /**
  * What waits for the person in this swarm's chats: any question of a worker it
  * started, and the goal session's questions and permission prompts only from the
- * goal's own turn, since that session also holds other goals and ordinary chat.
- * A worker's permission prompt is left to its row.
+ * goal's own turn and `reportTurnIds`, the turns that took its workers' reports,
+ * since that session also holds other goals and ordinary chat. A report can go
+ * along with a person's message, whose turn is theirs. A worker's permission
+ * prompt is left to its row.
  */
-export function pendingSwarmQuestions(swarm: Swarm, pages: Map<string, ConversationPage>): SwarmQuestion[] {
+export function pendingSwarmQuestions(swarm: Swarm, pages: Map<string, ConversationPage>, reportTurnIds: readonly string[] = []): SwarmQuestion[] {
 	const workers = swarm.workers.filter((worker) => !worker.reused && worker.sessionId).map((worker) => worker.sessionId!);
 	return [swarm.recipientSessionId, ...workers].flatMap((sessionId) => {
 		const page = pages.get(sessionId);
 		if (!page) return [];
+		const goalTurnIds = [swarm.turnId, ...reportTurnIds.filter((id) => !page.turns.some((turn) => turn.id === id && turn.hasHumanPrompt))];
 		return page.activities
 			.filter(
 				(activity) =>
@@ -196,7 +199,7 @@ export function pendingSwarmQuestions(swarm: Swarm, pages: Map<string, Conversat
 					activity.status === "pending" &&
 					Boolean(activity.requestId) &&
 					!activity.requestId!.startsWith(DECISION_CARD_PREFIX) &&
-					(sessionId !== swarm.recipientSessionId || fromTurn(page, askedInTurn(page, activity), swarm.turnId)),
+					(sessionId !== swarm.recipientSessionId || fromTurn(page, askedInTurn(page, activity), goalTurnIds)),
 			)
 			.map((activity) => ({ sessionId, activity }));
 	});

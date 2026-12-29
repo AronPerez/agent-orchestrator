@@ -140,6 +140,45 @@ export type SwarmOnHost = { swarm: Swarm; hostId?: HostId };
 type Sessions = Map<string, WorkspaceSession>;
 
 const workerIdsOf = (swarm: Swarm) => swarm.workers.filter((worker) => !worker.reused && worker.sessionId).map((worker) => worker.sessionId!);
+/** The workers that report to the goal's session: it started them, not another worker. */
+const reporterIdsOf = (swarm: Swarm) => workerIdsOf({ ...swarm, workers: swarm.workers.filter((worker) => !worker.startedBySessionId) });
+
+/**
+ * The turns of each goal's session that took its workers' reports. Read only
+ * while that session waits for someone: its agent may have asked in one.
+ */
+function useReportTurns(entries: readonly SwarmOnHost[], sessionsOf: (hostId: HostId | undefined) => Sessions) {
+	const asking = new Map<string, { hostId?: HostId; projectId: string; workerIds: Set<string> }>();
+	for (const { swarm, hostId } of entries) {
+		const session = sessionsOf(hostId).get(swarm.recipientSessionId);
+		const workerIds = reporterIdsOf(swarm);
+		if (!session || session.isTerminated || !sessionNeedsInput(session) || workerIds.length === 0) continue;
+		const key = sessionUiKey(session.id, hostId);
+		const others = asking.get(key)?.workerIds ?? [];
+		asking.set(key, { hostId, projectId: swarm.projectId, workerIds: new Set([...others, ...workerIds]) });
+	}
+	const results = useQueries({
+		queries: [...asking].map(([key, { hostId, projectId, workerIds }]) => {
+			const sessionId = [...workerIds].sort();
+			return {
+				queryKey: ["swarm-reports", key, sessionId],
+				queryFn: async () => {
+					const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/reports", { params: { query: { projectId, sessionId } } });
+					if (error || !data) throw new AoError("SWARM_REPORTS_UNREADABLE", "reports unreadable");
+					return data.recordsDeliveredTurn ? data.reports.filter((report) => report.deliveryState === "acknowledged") : [];
+				},
+				refetchInterval: SWARM_POLL_MS,
+				retry: false,
+			};
+		}),
+	});
+	const reports = new Map([...asking.keys()].map((key, index) => [key, results[index]?.data ?? []] as const));
+	return (swarm: Swarm, hostId: HostId | undefined): string[] => {
+		const workerIds = reporterIdsOf(swarm);
+		return (reports.get(sessionUiKey(swarm.recipientSessionId, hostId)) ?? []).flatMap(({ sessionId, deliveredTurnId }) =>
+			deliveredTurnId && workerIds.includes(sessionId) ? [deliveredTurnId] : []);
+	};
+}
 
 /**
  * How several swarms stand, from their records and the sessions working on them.
@@ -173,17 +212,18 @@ export function useSwarmStatuses(entries: readonly SwarmOnHost[], sessionsOf: (h
 		})),
 	});
 	const read = new Map(list.flatMap(({ hostId, sessionId }, index) => (results[index]?.data ? [[sessionUiKey(sessionId, hostId), results[index]!.data!] as const] : [])));
+	const reportTurnsOf = useReportTurns(entries, sessionsOf);
 	const board = useDecisionBoard();
 	return entries.map(({ swarm, hostId }, at) => {
 		const pages = new Map(wanted[at]!.flatMap((id) => {
 			const page = read.get(sessionUiKey(id, hostId));
 			return page ? [[id, page] as const] : [];
 		}));
-		return swarmStatus(swarm, hostId, sessionsOf(hostId), wanted[at]!, pages, board);
+		return swarmStatus(swarm, hostId, sessionsOf(hostId), wanted[at]!, pages, reportTurnsOf(swarm, hostId), board);
 	});
 }
 
-function swarmStatus(swarm: Swarm, hostId: HostId | undefined, sessions: Sessions, read: string[], pages: Map<string, ConversationPage>, board: ReturnType<typeof useDecisionBoard>) {
+function swarmStatus(swarm: Swarm, hostId: HostId | undefined, sessions: Sessions, read: string[], pages: Map<string, ConversationPage>, reportTurnIds: string[], board: ReturnType<typeof useDecisionBoard>) {
 	const paused = new Map<string, string>();
 	for (const id of read) {
 		const failure = sessions.get(id)?.lastTurnFailure;
@@ -193,7 +233,7 @@ function swarmStatus(swarm: Swarm, hostId: HostId | undefined, sessions: Session
 		else if (Date.parse(resetsAt) > Date.now()) paused.set(id, resetsAt);
 	}
 
-	const questions = pendingSwarmQuestions(swarm, pages);
+	const questions = pendingSwarmQuestions(swarm, pages, reportTurnIds);
 	const calls: DecisionCall[] = [];
 	const callers = workerIdsOf(swarm).flatMap((id) => {
 		const session = sessions.get(id);
