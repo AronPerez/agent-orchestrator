@@ -626,7 +626,7 @@ test("a swarm goal's file put in the workspace goes to the orchestrator after a 
 type SwarmGoal = Awaited<ReturnType<typeof sendSwarmGoal>>;
 
 /** Sends a swarm goal with files, and stops where the service has it but has not answered. */
-const sendSwarmGoal = async (page: Page, options: Parameters<typeof openNewTask>[1], text: string, ...files: { name: string; mimeType: string; buffer: Buffer }[]) => {
+const sendSwarmGoal = async (page: Page, options: Parameters<typeof openNewTask>[1], text: string, ...files: (typeof TEXT)[]) => {
 	const fixture = await openNewTask(page, { swarm: true, ...options });
 	fixture.releasePermissions();
 	await fixture.task.fill(text);
@@ -646,7 +646,7 @@ const sendSwarmGoal = async (page: Page, options: Parameters<typeof openNewTask>
 };
 
 /** The goal in the box goes to the orchestrator with these files, and leaves no copies. */
-const sendsAgain = async (page: Page, fixture: SwarmGoal, ...files: { name: string; mimeType: string; buffer: Buffer }[]) => {
+const sendsAgain = async (page: Page, fixture: SwarmGoal, ...files: (typeof TEXT)[]) => {
 	const [staged, goals] = [fixture.staged.length, fixture.goals.length];
 	for (const file of files) await expect(removeButton(page, file)).toBeVisible();
 	await expect(fixture.start).toBeEnabled();
