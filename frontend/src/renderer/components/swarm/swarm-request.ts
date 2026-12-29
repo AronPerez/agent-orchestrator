@@ -72,7 +72,7 @@ export type SwarmRequest = {
 	/** Some of the box's files were only in memory, so a restart loses them. */
 	unsavedFiles?: true;
 	/** Nothing is out: the text, rows and files go back into the box. */
-	back?: { error?: string };
+	back?: { error?: string; /** They are in this page's box already, which could not be saved whole. */ inBox?: true };
 };
 
 export type SwarmStartResult =
@@ -175,7 +175,7 @@ function storedRequests(): Record<string, SwarmRequest> {
 /** A run that stopped before its send left nothing with the service. */
 function loadRequests(): Record<string, SwarmRequest> {
 	return Object.fromEntries(
-		Object.entries(storedRequests()).map(([key, request]) => [key, isOut(request) ? request : { ...request, back: request.back ?? {} }]),
+		Object.entries(storedRequests()).map(([key, request]) => [key, isOut(request) ? request : { ...request, back: { ...request.back, inBox: undefined } }]),
 	);
 }
 
@@ -278,7 +278,12 @@ export function setSwarmOn(draftId: string, value: boolean) {
 
 export function setSwarmWorkers(draftId: string, workers: SwarmWorker[]) {
 	setEntry("workers", draftId, workers.length > 0 ? workers : undefined);
-	writeJson(WORKERS_STORAGE_KEY, useSwarmStore.getState().workers);
+	saveSwarmWorkers();
+}
+
+/** Reports whether every box's rows would survive a restart. */
+export function saveSwarmWorkers(): boolean {
+	return writeJson(WORKERS_STORAGE_KEY, useSwarmStore.getState().workers);
 }
 
 export function setSwarmSuggestedFor(draftId: string, key: string | undefined) {
@@ -661,9 +666,23 @@ export function forgetSwarmRequest(key: string) {
 	keep(key, undefined);
 }
 
-/** Keeps it after all: the box could not be saved. */
-export function keepSwarmRequest(key: string, request: SwarmRequest) {
-	keep(key, request);
+/** Keeps of a goal in the box what a restart would lose: the files left there, and the text and rows until each is saved. */
+export function keepSwarmRequest(key: string, request: SwarmRequest, saved: { text: boolean; workers: boolean; attached?: string[] }): SwarmRequest {
+	const left = <T extends { id: string }>(files: T[]) => files.filter(({ id }) => saved.attached?.includes(id) ?? true);
+	const taken = takenFiles.get(key);
+	if (taken) takenFiles.set(key, left(taken));
+	const next: SwarmRequest = {
+		...request,
+		draftText: saved.text ? "" : request.draftText,
+		workers: saved.workers ? [] : request.workers,
+		boxFiles: left(request.boxFiles),
+		...(request.heldFiles ? { heldFiles: left(request.heldFiles) } : {}),
+		back: { ...request.back, inBox: true },
+	};
+	// The same object while nothing changed, or each try would draw the page again.
+	const kept = JSON.stringify(next) === JSON.stringify(request) ? request : next;
+	keep(key, kept);
+	return kept;
 }
 
 const discarding = new Map<string, number>();
@@ -674,8 +693,9 @@ export function dropSwarmRequest(key: string) {
 	const request = requests[key];
 	if (!request || busy[key]) return;
 	if (request.sessionId) forgetAwaitedSwarm(awaitedAt(request, request.sessionId));
-	noteDiscardedFiles(request, Date.now() + SWARM_UNDO_MS);
+	// In this order, and the other way round on Undo, one takes the other's room in full storage.
 	keep(key, undefined);
+	noteDiscardedFiles(request, Date.now() + SWARM_UNDO_MS);
 	setEntry("looked", key, undefined);
 	setEntry("discarded", key, request);
 	discarding.set(key, window.setTimeout(() => {
@@ -691,6 +711,6 @@ export function restoreSwarmRequest(key: string) {
 	if (!request) return;
 	window.clearTimeout(discarding.get(key));
 	setEntry("discarded", key, undefined);
-	keep(key, request);
 	noteDiscardedFiles(request, 0);
+	keep(key, request);
 }

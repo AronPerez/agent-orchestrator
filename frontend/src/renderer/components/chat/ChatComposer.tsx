@@ -477,8 +477,8 @@ export type ChatComposerHandle = {
 	takeSent?(draftSessionId: string, text: string): FileAttachment[] | null;
 	/** Puts back what was taken, before anything typed since. False while the box holds something else. */
 	putBack?(draftSessionId: string, text: string, files: FileAttachment[]): boolean;
-	/** Saves this draft as the box shows it, text and files. False while it cannot, as with full storage. */
-	saveDraft?(draftSessionId: string): boolean;
+	/** Saves this draft as the box shows it: whether its text and its files were, and which files it has. Undefined while the box holds something else. */
+	saveDraft?(draftSessionId: string): { text: boolean; files: boolean; attached: string[] } | undefined;
 	/** Replaces the draft with text, saved like typed input, and focuses the editor. */
 	setDraft(text: string): void;
 	/** Attaches files as a pick would. Answers where each was staged; undefined for one that was not. */
@@ -3031,15 +3031,18 @@ export const ChatComposer = memo(function ChatComposer({
 	});
 	const putBack = useLatestCallback((ownerId: string, sent: string, taken: FileAttachment[]): boolean => {
 		if (!draftScope || !holdsDraft(ownerId)) return false;
-		const { text, files } = heldScope ? releaseLostReturn(heldScope, sent, taken) : { text: sent, files: taken };
+		const release = (text: string, files: FileAttachment[]) => heldScope ? releaseLostReturn(heldScope, text, files) : { text, files };
+		const { text, files } = release(sent, taken);
 		flushPendingDraftPersist();
-		const typed = readChatSessionDraft(draftScope).composer.text;
+		const { text: typed } = release(unsavedText.current?.text ?? readChatSessionDraft(draftScope).composer.text, fileAttachments.getAttachments());
 		// The files come back after the text, so name their pictures for the box now.
 		const pictures = [...fileAttachments.getAttachments(), ...files].flatMap(({ stagedPath }) => stagedPath ? [stagedPath] : []);
 		rewriteDraft(!typed.trim() ? text : typed.includes(text) ? typed : `${text}\n\n${typed}`, pictures);
-		const held = fileAttachments.getAttachments();
+		const shown = fileAttachments.getAttachments();
+		// A box that could not be saved still has its files from memory, with the paths they had.
+		const held = release("", shown).files;
 		const missing = files.filter((file) => !held.some(({ id }) => id === file.id));
-		if (missing.length > 0) {
+		if (missing.length > 0 || held.some((file, at) => file !== shown[at])) {
 			fileAttachments.restoreAttachments([...missing, ...held]);
 			persistAttachments([...missing, ...held]);
 			readBareFiles();
@@ -3048,11 +3051,12 @@ export const ChatComposer = memo(function ChatComposer({
 		}
 		return true;
 	});
-	const saveDraft = useLatestCallback((ownerId: string): boolean => {
-		if (!draftScope || !holdsDraft(ownerId)) return false;
+	const saveDraft = useLatestCallback((ownerId: string) => {
+		if (!draftScope || !holdsDraft(ownerId)) return undefined;
 		flushPendingDraftPersist();
 		if (unsavedText.current) persistComposerText(unsavedText.current.text);
-		return persistAttachments(fileAttachments.getAttachments()) && !unsavedText.current;
+		const attached = fileAttachments.getAttachments();
+		return { text: !unsavedText.current, files: persistAttachments(attached), attached: attached.map(({ id }) => id) };
 	});
 	useImperativeHandle(
 		focusRef,

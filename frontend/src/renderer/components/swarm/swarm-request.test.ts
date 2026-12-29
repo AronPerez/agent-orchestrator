@@ -688,6 +688,33 @@ describe("throwing a kept goal away", () => {
 		expect(releases()).toHaveLength(0);
 	});
 
+	it("names its box's files in storage until it is brought back, also with no more room there", async () => {
+		const swarm = await lose("lose-request", withImage);
+		const noted = () => Object.values(JSON.parse(window.localStorage.getItem("ao.swarm.discardedFiles.v1") ?? "{}") as Record<string, { ids: string[] }>).map(({ ids }) => ids);
+		const used = () => Array.from({ length: window.localStorage.length }, (_, at) => window.localStorage.key(at)!)
+			.reduce((sum, key) => sum + key.length + window.localStorage.getItem(key)!.length, 0);
+		const room = used() + 80;
+		const store = window.localStorage;
+		const setItem = store.setItem.bind(store);
+		const full = vi.spyOn(store, "setItem").mockImplementation((key, value) => {
+			const before = store.getItem(key);
+			setItem(key, value);
+			if (used() <= room) return;
+			if (before === null) store.removeItem(key);
+			else setItem(key, before);
+			throw new DOMException("full", "QuotaExceededError");
+		});
+		try {
+			swarm.dropSwarmRequest(KEY);
+			expect(noted()).toEqual([[boxImage.id]]);
+			swarm.restoreSwarmRequest(KEY);
+			expect(noted()).toEqual([]);
+			expect(saved()[KEY]).toMatchObject({ draftText: withImage.draftText });
+		} finally {
+			full.mockRestore();
+		}
+	});
+
 	it("releases every staged file once Undo is gone", async () => {
 		const swarm = await dropped();
 

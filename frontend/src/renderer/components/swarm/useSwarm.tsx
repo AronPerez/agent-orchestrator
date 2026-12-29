@@ -21,7 +21,7 @@ import type { SwarmBox, SwarmCardView } from "./SwarmBoxContext";
 import { SwarmSuggestionNotice, SwarmUsageLimit } from "./SwarmStrips";
 import { SwarmWorkerRows } from "./SwarmWorkerRows";
 import {
-	checkSwarm, dropSwarmRequest, forgetSwarmRequest, keepSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, setSwarmOn, setSwarmSuggestedFor, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
+	checkSwarm, dropSwarmRequest, forgetSwarmRequest, keepSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, saveSwarmWorkers, setSwarmOn, setSwarmSuggestedFor, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
 	type ReadStagedFile, type SwarmFile, type SwarmRequest, type SwarmWorker,
 } from "./swarm-request";
 import { useOrchestratorLimit } from "./useOrchestratorLimit";
@@ -176,24 +176,33 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 			if (useSwarmStore.getState().requests[requestKey] !== back) return;
 			if (inBox.current === back) return letGo();
 			const held = takenFiles.get(requestKey);
-			if (!composerRef.current?.putBack?.(draftId, back.draftText, held ?? [...back.boxFiles, ...(back.heldFiles ?? [])].map(restoredFile))) return;
-			takenFiles.delete(requestKey);
-			setSwarmWorkers(draftId, [...back.workers, ...(useSwarmStore.getState().workers[draftId] ?? NO_WORKERS)]);
-			setSwarmSuggestedFor(draftId, back.suggestedFor);
-			setSwarmOn(draftId, true);
-			// A restart lost the files that had no saved copy.
-			const lost = back.unsavedFiles && !held;
-			setError(lost ? [back.back?.error, t("newTask.backgroundFilesNotRestored")].filter(Boolean).join(" ") : back.back?.error);
+			// Opened again, this page still has the text and rows as they were left; only the files may be missing.
+			const again = back.back?.inBox;
+			if (!composerRef.current?.putBack?.(draftId, again ? "" : back.draftText, held ?? [...back.boxFiles, ...(back.heldFiles ?? [])].map(restoredFile))) return;
+			if (!again) {
+				setSwarmWorkers(draftId, [...back.workers, ...(useSwarmStore.getState().workers[draftId] ?? NO_WORKERS)]);
+				setSwarmSuggestedFor(draftId, back.suggestedFor);
+				setSwarmOn(draftId, true);
+				// A restart lost the files that had no saved copy.
+				const lost = back.unsavedFiles && !held;
+				setError(lost ? [back.back?.error, t("newTask.backgroundFilesNotRestored")].filter(Boolean).join(" ") : back.back?.error);
+			}
 			inBox.current = back;
 			letGo();
 		};
 		// Until the draft is saved, only the goal names its files after a restart.
 		const letGo = () => {
-			const saved = () => composerRef.current?.saveDraft?.(draftId) ?? true;
-			if (saved()) return forgetSwarmRequest(requestKey);
-			// The goal's own text may be what fills the storage.
+			const save = () => {
+				const workers = saveSwarmWorkers();
+				const box = composerRef.current?.saveDraft?.(draftId);
+				return { workers, text: Boolean(box?.text), attached: box?.attached, all: Boolean(workers && box?.text && box.files) };
+			};
+			let saved = save();
 			forgetSwarmRequest(requestKey);
-			if (!saved()) keepSwarmRequest(requestKey, back);
+			// The goal's own text may be what filled the storage.
+			if (!saved.all) saved = save();
+			if (saved.all) takenFiles.delete(requestKey);
+			else inBox.current = keepSwarmRequest(requestKey, back, saved);
 		};
 		put();
 		const timer = window.setInterval(put, BOX_RETRY_MS);
