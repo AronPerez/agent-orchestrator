@@ -988,8 +988,11 @@ func (s *Service) recount(ctx context.Context, swarm *domain.Swarm, only domain.
 		if err != nil {
 			return gained, err
 		}
-		keepKnown(usage, worker.Usage)
+		short := keepShown(usage, worker.Usage)
 		if rises(usage, worker.Usage) {
+			if short && !lacksCounts(usage) {
+				usage.Exact, usage.InexactReasons = false, append(usage.InexactReasons, domain.SwarmInexactMissingCounts)
+			}
 			setUsage(worker, usage)
 			gained = true
 		}
@@ -997,16 +1000,41 @@ func (s *Service) recount(ctx context.Context, swarm *domain.Swarm, only domain.
 	return gained, nil
 }
 
-// keepKnown gives usage the saved sums it lacks: a late reply without a price or one
-// of its counts makes that sum unknown for all of them.
-func keepKnown(usage, saved *domain.SwarmUsage) {
+// keepShown gives usage each saved sum it lacks or falls short of. A late reply
+// without a price or one of its counts makes that sum unknown for all of them. short
+// reports that usage has less of some count: work the saved count has is missing from it,
+// so its price and models are too.
+func keepShown(usage, saved *domain.SwarmUsage) (short bool) {
 	if usage == nil || saved == nil {
-		return
+		return false
 	}
-	usage.InputTokens = cmp.Or(usage.InputTokens, saved.InputTokens)
-	usage.CachedInputTokens = cmp.Or(usage.CachedInputTokens, saved.CachedInputTokens)
-	usage.OutputTokens = cmp.Or(usage.OutputTokens, saved.OutputTokens)
-	usage.CostUSD = cmp.Or(usage.CostUSD, saved.CostUSD)
+	higher := func(now, before *int64) *int64 {
+		if now != nil && before != nil && *now < *before {
+			short = true
+			return before
+		}
+		return cmp.Or(now, before)
+	}
+	usage.InputTokens = higher(usage.InputTokens, saved.InputTokens)
+	usage.CachedInputTokens = higher(usage.CachedInputTokens, saved.CachedInputTokens)
+	usage.OutputTokens = higher(usage.OutputTokens, saved.OutputTokens)
+	if !short {
+		usage.CostUSD = cmp.Or(usage.CostUSD, saved.CostUSD)
+		return false
+	}
+	if usage.CostUSD == nil || saved.CostUSD == nil || *usage.CostUSD < *saved.CostUSD {
+		usage.CostUSD = saved.CostUSD
+	}
+	models := strings.Split(saved.Model, ", ")
+	for _, model := range strings.Split(usage.Model, ", ") {
+		models = appendNew(models, model)
+	}
+	usage.Model = strings.Join(models, ", ")
+	return true
+}
+
+func lacksCounts(usage *domain.SwarmUsage) bool {
+	return slices.Contains(usage.InexactReasons, domain.SwarmInexactMissingCounts)
 }
 
 // rises reports a count that says more than the saved one: more tokens, or for the
@@ -1016,10 +1044,7 @@ func rises(usage, saved *domain.SwarmUsage) bool {
 	if now != before || usage == nil || saved == nil {
 		return now > before
 	}
-	missing := func(u *domain.SwarmUsage) bool {
-		return slices.Contains(u.InexactReasons, domain.SwarmInexactMissingCounts)
-	}
-	return usage.CostUSD != nil && (saved.CostUSD == nil || *usage.CostUSD > *saved.CostUSD) || missing(usage) && !missing(saved)
+	return usage.CostUSD != nil && (saved.CostUSD == nil || *usage.CostUSD > *saved.CostUSD) || lacksCounts(usage) && !lacksCounts(saved)
 }
 
 func processed(usage *domain.SwarmUsage) (total int64) {
@@ -1057,7 +1082,7 @@ func (s *Service) usedBy(ctx context.Context, id domain.SessionID, ended *time.T
 // usage counts what a session used, all of it or up to its first work after ended.
 func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goalRead, members map[domain.SessionID]bool, ended *time.Time) (*domain.SwarmUsage, error) {
 	rows, unplaced, err := s.usedBy(ctx, rec.ID, ended)
-	if err != nil || len(rows) == 0 {
+	if err != nil || len(rows) == 0 && !unplaced {
 		return nil, err
 	}
 	total := &domain.SwarmUsage{}

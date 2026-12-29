@@ -317,6 +317,90 @@ func TestALateReplyThatLacksACountKeepsTheKnownOnes(t *testing.T) {
 	}
 }
 
+// databaseUsage reads usage from the database instead of the test's own.
+type databaseUsage struct{ facts }
+
+func (d databaseUsage) ListUsageModelAggregates(ctx context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error) {
+	return d.Store.ListUsageModelAggregates(ctx, id)
+}
+
+func (d databaseUsage) SwarmUsageBefore(ctx context.Context, id domain.SessionID, before time.Time) ([]domain.UsageModelAggregate, bool, error) {
+	return d.Store.SwarmUsageBefore(ctx, id, before)
+}
+
+// Later work can leave a reply out that was counted before it: one with no time, or
+// one from Goose in the second that work began.
+func TestNoShownCountDropsWhenAnotherRises(t *testing.T) {
+	begins := time.Date(2026, 1, 2, 4, 0, 0, 200_000_000, time.UTC)
+	for name, test := range map[string]struct {
+		harness domain.AgentHarness
+		kind    domain.UsageSourceKind
+		shown   time.Time
+	}{
+		"Goose, in the second later work began": {domain.HarnessGoose, domain.UsageSourceGooseLedger, begins.Truncate(time.Second)},
+		"a reply with no time":                  {domain.HarnessClaudeCode, domain.UsageSourceClaudeMain, time.Time{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, _, builder, finished := endedSwarm(t)
+			w.svc = swarm.New(swarm.Deps{Store: databaseUsage{w.store}, Reader: w.reader, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler)})
+			binding, err := w.store.UpsertUsageBinding(w.ctx, domain.UsageBindingRecord{SessionID: builder, Harness: test.harness, NativeRootID: "root", State: domain.UsageBindingActive, UpdatedAt: finished})
+			w.must(err)
+			source, err := w.store.InsertUsageSource(w.ctx, domain.UsageSourceRecord{BindingID: binding.ID, Kind: test.kind, NativeSessionID: "native", ArtifactPath: "/tmp/usage", FileIdentity: "one", State: domain.UsageSourcePending, UpdatedAt: finished})
+			w.must(err)
+			offset := int64(0)
+			replied := func(model string, at time.Time, input, output, nanos int64) {
+				t.Helper()
+				none := int64(0)
+				w.must(w.store.ApplyUsageChunk(w.ctx, source.ID, offset, finished, domain.SourceCursorState{ByteOffset: offset + 1, State: domain.UsageSourceActive, UpdatedAt: finished}, []domain.ModelUsageEvent{{
+					ProviderID: domain.UsageProviderAnthropic, ModelID: model, MeasurementKind: domain.UsageMeasurementNativeReported, SourceEventKey: model, CreatedAt: at,
+					Tokens: domain.UsageTokenMetrics{InputTokens: &input, CachedInputTokens: &none, UncachedInputTokens: &input, OutputTokens: &output},
+					Costs:  domain.UsageEventCosts{EstimatedCostNanos: &nanos, PricingVersion: "test"},
+				}}))
+				offset++
+			}
+			shows := func(why string, input, output int64, cost float64, model string, reasons ...domain.SwarmInexactReason) {
+				t.Helper()
+				got := w.opened(builder).Usage
+				wantUsage(t, why, got, output, cost, model, reasons...)
+				if got.InputTokens == nil || *got.InputTokens != input {
+					t.Fatalf("%s: usage = %+v, want %d input tokens", why, got, input)
+				}
+			}
+			replied("model-a", test.shown, 10, 500, 2e9)
+			shows("before later work", 10, 500, 2, "model-a")
+
+			w.clock = begins.Add(-time.Minute - 2*time.Second)
+			if next := w.again(builder); !next.Equal(begins) {
+				t.Fatalf("later work began at %s, want %s", next, begins)
+			}
+			shows("once later work began", 10, 500, 2, "model-a", domain.SwarmInexactMissingCounts)
+			replied("model-b", finished.Add(-time.Second), 5000, 10, 1e9)
+			shows("with a late reply", 5000, 500, 2, "model-a, model-b", domain.SwarmInexactMissingCounts)
+			w.remove(builder)
+			shows("after the session's delete", 5000, 500, 2, "model-a, model-b", domain.SwarmInexactMissingCounts)
+		})
+	}
+}
+
+// A count put together from two readings is not exact, though each one was.
+func TestACountFromTwoReadingsIsPartial(t *testing.T) {
+	used := func(input, output, nanos int64) domain.UsageModelAggregate {
+		usage := spent("model-a", output, nanos)
+		usage.Tokens.InputTokens = &input
+		return usage
+	}
+	w, _, builder, finished := endedSwarm(t, used(10, 500, 2e9))
+	w.store.usage[builder] = nil
+	w.used(builder, finished.Add(-time.Second), used(5000, 10, 1e9))
+	for range 2 {
+		got := w.opened(builder).Usage
+		wantUsage(t, "more input and less output", got, 500, 2, "model-a", domain.SwarmInexactMissingCounts)
+		if *got.InputTokens != 5000 {
+			t.Fatalf("usage = %+v, want 5000 input tokens", got)
+		}
+	}
+}
+
 // A terminal session's status names no turn, so its record has no finish to count from.
 func TestAWorkerThatFinishedInATerminalKeepsItsCount(t *testing.T) {
 	w, boss, builder := openGoal(t)
