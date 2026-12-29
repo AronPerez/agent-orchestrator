@@ -859,6 +859,39 @@ func (q *Queries) SelectSwarmStopTargets(ctx context.Context, sessionID domain.S
 	return items, nil
 }
 
+const selectSwarmTerminalSwitches = `-- name: SelectSwarmTerminalSwitches :many
+SELECT created_at, completed_at FROM session_interface_transitions
+WHERE session_id = ?1 AND source_mode = 'chat' AND target_mode = 'tui'
+`
+
+type SelectSwarmTerminalSwitchesRow struct {
+	CreatedAt   time.Time
+	CompletedAt sql.NullTime
+}
+
+func (q *Queries) SelectSwarmTerminalSwitches(ctx context.Context, sessionID domain.SessionID) ([]SelectSwarmTerminalSwitchesRow, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmTerminalSwitches, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SelectSwarmTerminalSwitchesRow{}
+	for rows.Next() {
+		var i SelectSwarmTerminalSwitchesRow
+		if err := rows.Scan(&i.CreatedAt, &i.CompletedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const selectSwarmTurnFacts = `-- name: SelectSwarmTurnFacts :many
 SELECT CAST(id || ' ' || state AS TEXT)
 FROM conversation_turns

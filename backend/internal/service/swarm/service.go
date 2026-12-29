@@ -85,7 +85,7 @@ type Store interface {
 	ListPRsBySession(ctx context.Context, id domain.SessionID) ([]domain.PullRequest, error)
 	ListUsageModelAggregates(ctx context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error)
 	SwarmUsageBefore(ctx context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, untimed bool, err error)
-	SwarmNextTurnStart(ctx context.Context, conversationID string, after time.Time) (time.Time, error)
+	SwarmNextWork(ctx context.Context, id domain.SessionID, conversationID string, after time.Time) (time.Time, error)
 	ListBacklogTasks(ctx context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error)
 	SwarmGoalLineage(ctx context.Context, turnID string) ([]string, error)
 	SwarmFeedRows(ctx context.Context, query domain.SwarmFeedQuery) ([]domain.SwarmFeedEntry, error)
@@ -966,15 +966,15 @@ func processed(usage *domain.SwarmUsage) (total int64) {
 	return total
 }
 
-// usedBy is what a session used, up to the start of its first turn after ended
-// when that is given. The last reply's usage can carry a time after the finish.
+// usedBy is what a session used, up to when it first went on after ended when that
+// is given. The last reply's usage can carry a time after the finish.
 func (s *Service) usedBy(ctx context.Context, id domain.SessionID, ended *time.Time) (rows []domain.UsageModelAggregate, untimed bool, err error) {
 	if ended != nil {
 		conversation, err := s.store.ConversationForSession(ctx, id)
 		if err != nil {
 			return nil, false, err
 		}
-		next, err := s.store.SwarmNextTurnStart(ctx, conversation.ID, *ended)
+		next, err := s.store.SwarmNextWork(ctx, id, conversation.ID, *ended)
 		if err != nil {
 			return nil, false, err
 		}
@@ -986,7 +986,7 @@ func (s *Service) usedBy(ctx context.Context, id domain.SessionID, ended *time.T
 	return rows, false, err
 }
 
-// usage counts what a session used, all of it or up to its first turn after ended.
+// usage counts what a session used, all of it or up to its first work after ended.
 func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goalRead, members map[domain.SessionID]bool, ended *time.Time) (*domain.SwarmUsage, error) {
 	rows, untimed, err := s.usedBy(ctx, rec.ID, ended)
 	if err != nil || len(rows) == 0 {

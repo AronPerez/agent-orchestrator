@@ -99,6 +99,49 @@ func TestUsageRecordedAfterTheSwarmEndedIsCounted(t *testing.T) {
 	wantUsage(t, "after the session's delete", w.opened(builder).Usage, 12, 3, "model-a")
 }
 
+// switched records a finished switch of the worker's interface.
+func (w *world) switched(worker domain.SessionID, from, to domain.SessionMode, asked, done time.Time) {
+	w.t.Helper()
+	id := string(from) + "-" + string(to)
+	_, _, err := w.store.CreateSessionInterfaceTransition(w.ctx, domain.SessionInterfaceTransition{
+		ID: id, SessionID: worker, SourceMode: from, TargetMode: to, Policy: domain.SessionInterfaceTransitionDrain,
+		HistoryPolicy: domain.SessionInterfaceTransitionHistoryStrict, Phase: domain.SessionInterfaceTransitionRequested, CreatedAt: asked, UpdatedAt: asked,
+	})
+	w.must(err)
+	moved, err := w.store.AdvanceSessionInterfaceTransition(w.ctx, id, domain.SessionInterfaceTransitionRequested, domain.SessionInterfaceTransitionCompleted, "", "", "", done)
+	w.must(err)
+	if !moved {
+		w.t.Fatalf("switch %s did not finish", id)
+	}
+}
+
+func TestTerminalWorkAfterTheSwarmEndedIsNotCounted(t *testing.T) {
+	for name, test := range map[string]struct {
+		asked    time.Duration
+		imported bool
+	}{
+		"with no turn to show for it":              {asked: 2 * time.Second},
+		"with its turns imported on the way back":  {asked: 2 * time.Second, imported: true},
+		"with the switch asked for before the end": {asked: -500 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, _, builder, finished := endedSwarm(t, spent("model-a", 5, 2e9))
+			w.store.usage[builder] = nil
+			w.used(builder, finished.Add(-time.Second), spent("model-a", 5, 2e9))
+			w.used(builder, finished.Add(time.Second), spent("model-a", 7, 1e9))
+			w.switched(builder, domain.SessionModeChat, domain.SessionModeTUI, finished.Add(test.asked), finished.Add(3*time.Second))
+			w.used(builder, finished.Add(4*time.Second), spent("model-b", 100, 50e9))
+			w.switched(builder, domain.SessionModeTUI, domain.SessionModeChat, finished.Add(5*time.Second), finished.Add(6*time.Second))
+			if test.imported {
+				w.again(builder)
+			}
+			wantUsage(t, "back in chat", w.opened(builder).Usage, 12, 3, "model-a")
+			w.remove(builder)
+			wantUsage(t, "after the session's delete", w.opened(builder).Usage, 12, 3, "model-a")
+		})
+	}
+}
+
 func TestASavedCountIsNeverLowered(t *testing.T) {
 	w, boss, builder, _ := endedSwarm(t, spent("model-a", 40, 4e9))
 	kept := func(why string) {

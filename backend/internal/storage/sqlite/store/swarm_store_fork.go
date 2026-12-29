@@ -325,17 +325,29 @@ func (s *Store) LastTurnStartedBy(ctx context.Context, conversationID string, at
 	return lastStarted(turns, at), nil
 }
 
-// SwarmNextTurnStart is when the first turn after that time started, or zero.
-func (s *Store) SwarmNextTurnStart(ctx context.Context, conversationID string, after time.Time) (time.Time, error) {
+// SwarmNextWork is when a session first went on after that time, or zero: a turn
+// started, or it was switched to a terminal, whose work has no turn. A switch asked
+// for before that time counts from when it was done.
+func (s *Store) SwarmNextWork(ctx context.Context, id domain.SessionID, conversationID string, after time.Time) (next time.Time, err error) {
 	turns, err := s.qr.SelectSwarmTurnStarts(ctx, conversationID)
 	if err != nil {
 		return time.Time{}, errors.Errorf("read when the turns of %s started: %w", conversationID, err)
 	}
-	var next time.Time
-	for _, turn := range turns {
-		if started := turn.StartedAt.Time; started.After(after) && (next.IsZero() || started.Before(next)) {
-			next = started
+	switches, err := s.qr.SelectSwarmTerminalSwitches(ctx, id)
+	if err != nil {
+		return time.Time{}, errors.Errorf("read when %s was switched to a terminal: %w", id, err)
+	}
+	wentOn := func(at time.Time) {
+		if at.After(after) && (next.IsZero() || at.Before(next)) {
+			next = at
 		}
+	}
+	for _, turn := range turns {
+		wentOn(turn.StartedAt.Time)
+	}
+	for _, toTerminal := range switches {
+		wentOn(toTerminal.CreatedAt)
+		wentOn(toTerminal.CompletedAt.Time)
 	}
 	return next, nil
 }

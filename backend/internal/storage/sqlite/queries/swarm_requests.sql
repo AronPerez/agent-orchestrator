@@ -94,6 +94,10 @@ SELECT * FROM swarm_requests
 WHERE state = 'open' OR workers_json LIKE '%"state":"working"%'
 ORDER BY requested_at;
 
+-- name: SelectSwarmTerminalSwitches :many
+SELECT created_at, completed_at FROM session_interface_transitions
+WHERE session_id = sqlc.arg(session_id) AND source_mode = 'chat' AND target_mode = 'tui';
+
 -- name: SelectSwarmUsageBefore :many
 -- What a session used by then, for each model. An event with no time is left out.
 SELECT ub.harness, mue.model_id,
