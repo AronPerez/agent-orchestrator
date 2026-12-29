@@ -81,6 +81,7 @@ import { ComposerMenuRow, ModePill } from "./TurnSettingsBar";
 import { ComposerErrorNotice } from "./AgentSwitchPicker";
 import { StaysInDraft, type DraftNote } from "../swarm/StaysInDraft";
 import { SwarmBoxContext, SwarmModeContext, type SwarmBox } from "../swarm/SwarmBoxContext";
+import { LaunchCheckContext } from "./LaunchCheckContext";
 import { noteSwarmGoal, stopSuggesting } from "../swarm/worker-suggestions";
 import { ArtifactMenuEntry, ArtifactMenuLoading, type ArtifactFileReader } from "./ComposerArtifactEntry";
 import { LazyChunkBoundary } from "../LazyChunkBoundary";
@@ -95,7 +96,7 @@ import { UnsentMessageStrip } from "./UnsentMessageStrip";
 import { cn } from "../../lib/utils";
 import { useUiStore } from "../../stores/ui-store";
 import { apiErrorCode, apiErrorMessage, getApiBaseUrl } from "../../lib/api-client";
-import { AGENT_SWITCH_FAILED, SEND_REJECTION_CODES, sendRejectionCode, type ComposerErrorCode } from "../../lib/composer-send-failure";
+import { AGENT_SWITCH_FAILED, TASK_ALREADY_STARTED, SEND_REJECTION_CODES, sendRejectionCode, type ComposerErrorCode } from "../../lib/composer-send-failure";
 import { ComposerSuggestMenu } from "./ComposerSuggestMenu";
 import {
 	ComposerEditor,
@@ -181,7 +182,7 @@ import {
 	type ChatSessionDraft,
 	type DraftClearResult,
 } from "../../lib/chat-drafts";
-import { heldFileSaved, pruneHeldFiles, readHeldFiles, saveHeldFiles } from "../../lib/held-files";
+import { canUseStagedIn, heldFileSaved, noteStagedIn, pruneHeldFiles, readHeldFiles, saveHeldFiles } from "../../lib/held-files";
 import { attachmentPreviewKind, attachmentURL, IMAGE_ATTACHMENT_PATH, isInlineImagePath, proseBesideImages, removeInlineImagePath, withAttachmentReferences } from "./messageAttachments";
 import { CanvasCommentTile, ComposerArtifactTile, ComposerAttachmentTile, ComposerPendingTile, ComposerFileReader, type ComposerFileSource, ComposerTileRemove } from "./ComposerAttachmentTile";
 import { MediaGalleryProvider } from "../MediaViewer";
@@ -902,6 +903,7 @@ export const ChatComposer = memo(function ChatComposer({
 	);
 	const draftScopeKey = draftScope ? chatDraftScopeKey(draftScope) : undefined;
 	const swarmBox = useContext(SwarmBoxContext);
+	const launchCheck = useContext(LaunchCheckContext);
 	const swarm = swarmBox && swarmBox.draftSessionId === draftSessionId ? swarmBox : undefined;
 	const leavePlan = useRef<() => void>(undefined);
 	const swarmMode = useMemo(() => swarm && { on: swarm.on, turnOff: swarm.turnOff, entry: swarm.entry, leavePlan }, [swarm]);
@@ -1433,14 +1435,21 @@ export const ChatComposer = memo(function ChatComposer({
 			if (paths.length !== attachments.length) {
 				throw new AoError("ATTACHMENT_STAGING_INCOMPLETE", "Attachment staging returned an incomplete result");
 			}
+			if (heldScope) {
+				noteStagedIn(assetSessionId ?? "", attachments);
+				// The prepared workspace does not outlive the page. Without a copy the file cannot come back, and Send then says so.
+				await saveHeldFiles(heldScope, attachments);
+				if (signal.aborted) void pruneHeldFiles(heldScope);
+			}
+			const usable = !heldScope || canUseStagedIn(heldScope, assetSessionId ?? "");
 			return attachments.map((attachment, index) => {
-				const stagedPath = paths[index];
+				const stagedPath = usable ? paths[index] : undefined;
 				// Staging renames the file, and the sent message keeps only that path.
 				if (stagedPath) rememberAttachmentName(stagedPath, attachment.name);
 				return { ...attachment, stagedPath };
 			});
 		},
-		[onStageAttachments],
+		[assetSessionId, heldScope, onStageAttachments],
 	);
 	const copyHeldAttachments = useCallback(async (attachments: FileAttachment[], signal: AbortSignal): Promise<FileAttachment[]> => {
 		if (!heldScope) return attachments;
@@ -2523,6 +2532,8 @@ export const ChatComposer = memo(function ChatComposer({
 		const delivery = current.ok ? current.draft.composer.delivery : durableDelivery;
 		if (!delivery || delivery.clientMessageId !== durableDelivery.clientMessageId) {
 			setDurableDelivery(delivery);
+			// Handed back or settled by the box that sent it: nothing is left to confirm.
+			if (!delivery) setDeliveryRecoveryNotice(null);
 			return;
 		}
 		// The chat already holds this message (or steer): it arrived though its answer was lost.
@@ -2648,13 +2659,13 @@ export const ChatComposer = memo(function ChatComposer({
 
 	// The chat holds the unsent message after all: its answer was lost, not the message.
 	useEffect(() => {
-		if (!draftScope || !unsent || !acceptedClientMessageIds?.has(unsent.clientMessageId)) return;
+		if (!draftScope || !unsent || !(acceptedClientMessageIds?.has(unsent.clientMessageId) || launchCheck?.startedId === unsent.clientMessageId)) return;
 		const discarded = discardUnsentChatComposerDelivery(draftScope, unsent.clientMessageId);
 		if (discarded.ok) {
 			if (isEmptyStoredDraft(discarded.draft) && !unsavedText.current) clearFailedInactiveDraftWrite(draftScopeKey);
 			setUnsent(undefined);
 		}
-	}, [acceptedClientMessageIds, draftScope, draftScopeKey, unsent]);
+	}, [acceptedClientMessageIds, draftScope, draftScopeKey, launchCheck?.startedId, unsent]);
 
 	const retryUnsent = () => {
 		if (!draftScope || !unsent || durableDelivery) return;
@@ -3019,8 +3030,9 @@ export const ChatComposer = memo(function ChatComposer({
 		if (missing.length > 0) {
 			fileAttachments.restoreAttachments([...missing, ...held]);
 			persistAttachments([...missing, ...held]);
-			const unstaged = missing.filter((file) => !file.stagedPath);
-			if (heldScope && unstaged.length > 0) fileAttachments.prepareWhile(trackHeldWork(saveHeldFiles(heldScope, unstaged.map(fromMemory))));
+			// Taking the files out deleted their copies.
+			const uncopied = missing.filter((file) => !file.stagedPath || file.data || file.file);
+			if (heldScope && uncopied.length > 0) fileAttachments.prepareWhile(trackHeldWork(saveHeldFiles(heldScope, uncopied.map(fromMemory))));
 		}
 		return true;
 	});
@@ -3930,9 +3942,9 @@ export const ChatComposer = memo(function ChatComposer({
 				setDeliveryUncertain(false);
 				setDeliveryRecoveryNotice(null);
 				setTextDraftPersistenceError(cleared.ok ? null : "chat.draft.saveFailed");
-				// A failed agent switch is reported in its own strip above the box.
+				// A failed agent switch and a task that had started are said in their own strip above the box.
 				const code = apiErrorCode(error);
-				setSendError(code === AGENT_SWITCH_FAILED ? null : {
+				setSendError(code === AGENT_SWITCH_FAILED || code === TASK_ALREADY_STARTED ? null : {
 					message: code === "CHAT_OPEN_ELSEWHERE" ? "chat.draft.openElsewhere" : apiErrorMessage(error),
 					code: sendRejectionCode(code),
 				});
@@ -4414,7 +4426,7 @@ export const ChatComposer = memo(function ChatComposer({
 		(sendError?.code === "SESSION_RESTORE_FAILED" ? null : fileAttachments.error) ??
 		artifactReadError ??
 		draftPersistenceError ??
-		(optimisticSend ? null : deliveryRecoveryNotice) ??
+		(optimisticSend || launchCheck?.quiet && durableDelivery?.state === "dispatching" ? null : deliveryRecoveryNotice) ??
 		(attachmentsRefusal && fileAttachments.attachments.length > 0 && !durableDelivery ? attachmentsRefusal : null) ??
 		sendError?.message ??
 		(!heldPending && fileAttachments.attachments.some(lacksBytes)
@@ -4423,18 +4435,21 @@ export const ChatComposer = memo(function ChatComposer({
 	// The strip shows the unsent message, the same message while its retry runs, or a short undo after a discard.
 	const retryingDelivery = retryingUnsent && durableDelivery?.clientMessageId === retryingUnsent ? durableDelivery : undefined;
 	const stripDelivery = unsent ?? retryingDelivery;
+	const stripImages = stripDelivery?.draft?.attachments.map((file) => file.path).filter((path) => IMAGE_ATTACHMENT_PATH.test(path) && !isCloudAttachmentReference(path));
 	const unsentStrip = stripDelivery?.draft ? (
 		<UnsentMessageStrip
 			text={stripDelivery.draft.text}
 			attachmentCount={stripDelivery.draft.attachments.length}
+			images={stripImages?.length ? { paths: stripImages, sessionId: previewSessionId, apiBaseUrl: assetOrigin } : undefined}
 			emptyText={unsentContextLabel?.(stripDelivery.clientMessageId)}
 			sending={!unsent}
 			retryDisabled={Boolean(busy || disabled || typingLocked || sendBlockedReason || durableDelivery || submitting || composerMutation.pending)}
 			onRetry={retryUnsent}
 			onDiscard={discardUnsent}
+			checking={Boolean(launchCheck)}
 		/>
 	) : discardedUnsent ? (
-		<UnsentMessageStrip discarded onUndo={undoDiscardUnsent} />
+		<UnsentMessageStrip discarded onUndo={undoDiscardUnsent} checking={Boolean(launchCheck)} />
 	) : null;
 	const elicitationKey = elicitation ? String((isValidElement(elicitation) && elicitation.key) || "elicitation") : null;
 	const elicitationEnters = useDockEntrance(elicitationKey);
@@ -4515,8 +4530,9 @@ export const ChatComposer = memo(function ChatComposer({
 							{elicitation}
 						</div>
 					) : null}
-					{unsentStrip || swarm?.strip ? (
+					{unsentStrip || launchCheck?.strip || swarm?.strip ? (
 						<div className={cn("relative z-10 mx-auto mb-2 flex w-[calc(100%-2rem)] flex-col gap-2", unsentStrip && unsentEnters && "queue-dock-enter")} data-composer-float-card="">
+							{launchCheck?.strip}
 							{unsentStrip}
 							{swarm?.strip}
 						</div>

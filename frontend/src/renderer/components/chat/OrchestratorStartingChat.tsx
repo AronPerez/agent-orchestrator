@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { SessionProvisionStep } from "../../types/workspace";
 import { SessionTopbarActions } from "../SessionTopbarActions";
-import type { ConversationSnapshot } from "../../types/conversation";
+import { PLACEHOLDER_BRANCH_ID, type ConversationSnapshot } from "../../types/conversation";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { CloudSessionStartupLoader } from "../CloudSessionStartupLoader";
 
@@ -9,7 +9,7 @@ export function startingConversationSnapshot(sessionId: string, harness: Convers
 	return {
 		conversationId: sessionId, sessionId, harness, mode: "chat",
 		controller: { state: "connecting" }, latestSequence: 0, oldestSequence: 0,
-		hasMoreBefore: false, activeBranchId: "branch-root", branchPoints: [],
+		hasMoreBefore: false, activeBranchId: PLACEHOLDER_BRANCH_ID, branchPoints: [],
 		settings: {}, mcpServers: [], capabilities: [], turns: [], items: [],
 	};
 }

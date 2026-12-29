@@ -1534,6 +1534,72 @@ test("a card dragged right after a click moves without opening, and a double-cli
 	await expect(page).toHaveURL(/store-214/);
 });
 
+for (const [when, startsOffline, quayWorkers] of [["answers last", false, 2], ["was offline and comes back, with one worker", true, 1]] as const) test(`two teams under one manager stand side by side when one is on a computer that ${when} @T0`, async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	const under = (parentSessionId: string) => ({ parentSessionId, status: "working", activity: "active" as const });
+	await installFakeAgent(page, { projectId: "store", projectName: "store", orchestrator: { title: "Store lead" }, workers: [
+		{ id: "yard", title: "Yard manager", ...under("store-orchestrator") },
+		{ id: "apple", title: "Apple team", ...under("yard") },
+		...[1, 2].map((index) => ({ id: `apple-${index}`, title: `Apple worker ${index}`, ...under("apple") })),
+	] });
+	await page.addInitScript((offline) => {
+		localStorage.setItem("ao.remoteHosts", "true");
+		const base = `${location.origin}/box`;
+		const machine = { hostId: "build-box", label: "Build Mac", url: base, base };
+		const comingBack = window as unknown as { ao: { remotes: Record<string, unknown> }; isOffline: boolean };
+		comingBack.isOffline = offline;
+		Object.assign(comingBack.ao.remotes, { list: async () => [machine], connect: async () => {
+			if (comingBack.isOffline) throw new Error("Build Mac is offline");
+			return machine;
+		} });
+	}, startsOffline);
+	const now = new Date().toISOString();
+	const remote = (id: string, displayName: string, parentSessionId: string, more = {}) => ({ id, mode: "chat", projectId: "store", displayName, kind: "worker", harness: "codex", status: "working", activity: { state: "active", lastActivityAt: now }, parentSessionId, isTerminated: false, createdAt: now, updatedAt: now, prs: [], ...more });
+	const sessions = [remote("quay", "Quay team", "yard", { parentHostId: "h_local" }), ...[1, 2].slice(0, quayWorkers).map((index) => remote(`quay-${index}`, `Quay worker ${index}`, "quay"))];
+	let answer = () => {};
+	const answered = new Promise<void>((resolve) => { answer = resolve; });
+	await page.route("http://127.0.0.1:8080/api/v1/identity", (route) => route.fulfill({ json: { hostId: "h_local" } }));
+	await page.route("**/box/api/v1/**", async (route) => {
+		const { pathname } = new URL(route.request().url());
+		if (pathname.endsWith("/projects")) return route.fulfill({ json: { projects: [{ id: "store", name: "store", path: "/repos/store", kind: "single_repo" }] } });
+		if (!pathname.endsWith("/sessions")) return route.fulfill({ status: 404, json: {} });
+		await answered;
+		return route.fulfill({ json: { sessions } });
+	});
+
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const card = (name: string) => tree.getByRole("treeitem", { name: new RegExp(`^${name},`) });
+	const spots = () => tree.getByRole("treeitem").evaluateAll((cards) => cards.map((element) => {
+		const { left, top } = (element as HTMLElement).style;
+		return [element.getAttribute("aria-label")!.split(",")[0]!, left, top];
+	}).sort());
+	const expectSideBySide = async () => {
+		const [apple, quay] = await Promise.all([card("Apple team").boundingBox(), card("Quay team").boundingBox()]);
+		expect(quay!.y).toBeCloseTo(apple!.y, 0);
+		expect(Math.abs(quay!.x - apple!.x)).toBeGreaterThan(apple!.width);
+	};
+	// This computer's team is drawn before the other computer has answered.
+	await expect(card("Apple worker 2")).toBeVisible();
+	await expect(card("Quay team")).toHaveCount(0);
+	if (startsOffline) await expect(card("Build Mac")).toHaveAccessibleName(/offline/i);
+	answer();
+	await page.evaluate(() => { (window as unknown as { isOffline: boolean }).isOffline = false; });
+	await expect(card(`Quay worker ${quayWorkers}`)).toBeVisible({ timeout: 15_000 });
+	await expectSideBySide();
+
+	const before = await spots();
+	await tree.click({ button: "right", position: { x: 4, y: 4 } });
+	await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Search/ }).click();
+	const search = page.getByRole("searchbox");
+	await search.fill("Apple");
+	await expect(card("Quay team")).toHaveCount(0);
+	await search.fill("");
+	await expect(card(`Quay worker ${quayWorkers}`)).toBeVisible();
+	expect(await spots()).toEqual(before);
+});
+
 test("Show in Fleet returns to the remote card with local duplicate present @T0", async ({ page }, testInfo) => {
 	// Four full page loads and four trips through a chat.
 	test.slow();

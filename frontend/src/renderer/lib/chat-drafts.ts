@@ -71,6 +71,8 @@ export interface ChatDraftInlineEdit {
 	turnId: string;
 	text: string;
 	content: ConversationContentSummary[];
+	/** The branch the edit was made on. Absent where the chat named none, and on edits saved before this was recorded. */
+	branchId?: string;
 }
 
 export interface ChatDraftQueuedEdit {
@@ -87,6 +89,8 @@ export interface ChatDraftQueuedEdit {
 	hidden?: string;
 	/** Daemon message revision, held fixed across retries of this edit. */
 	expectedRevision?: number;
+	/** What the reader saw of the message when the editor opened; absent on edits saved before this was kept. */
+	opened?: string;
 	attachments?: ChatDraftRetainedAttachment[];
 	stagedAttachments?: ChatDraftAttachment[];
 	/** The daemon may have saved this exact edit before the response was lost. */
@@ -116,6 +120,8 @@ export interface ChatComposerDelivery {
 	revision: number;
 	/** Stable daemon idempotency key. Reused for every recovery attempt. */
 	clientMessageId: string;
+	/** What went out first under this id, once the box was edited and sent under it again. */
+	editedFrom?: string;
 	/** Exact API text, including durable attachment path references. */
 	requestText: string;
 	/** Sent draft, separate from the editable next draft during optimistic delivery. */
@@ -188,6 +194,12 @@ export interface ChatSessionDraft {
 	fileReferences?: ChatFileReference[];
 		/** Durable delivery journal. Present until acceptance is durably cleared. */
 		delivery?: ChatComposerDelivery;
+		/** The id this text already went out under. Its next send keeps it, so it cannot start twice. */
+		requestId?: string;
+		/** What went out first under that id. */
+		firstSent?: string;
+		/** That id repeats only the same text and files: an edit goes out under a new one. */
+		onlyUnedited?: boolean;
 	};
 	/**
 	 * A send whose outcome is unknown and that nothing is sending now (an app
@@ -840,7 +852,8 @@ function isInlineEdit(value: unknown): value is ChatDraftInlineEdit {
 			edit.turnId.length > 0 &&
 			typeof edit.text === "string" &&
 			Array.isArray(edit.content) &&
-			edit.content.every(isContentSummary)
+			edit.content.every(isContentSummary) &&
+			(edit.branchId === undefined || typeof edit.branchId === "string")
 	);
 }
 
@@ -861,6 +874,7 @@ function isComposerDelivery(value: unknown): value is ChatComposerDelivery {
 		typeof delivery.clientMessageId === "string" &&
 		delivery.clientMessageId.length > 0 &&
 		typeof delivery.requestText === "string" &&
+		(delivery.editedFrom === undefined || typeof delivery.editedFrom === "string") &&
 		(delivery.fileReferenceFormat === undefined || delivery.fileReferenceFormat === "quoted-v1") &&
 		(delivery.fileReferences === undefined || (Array.isArray(delivery.fileReferences) && delivery.fileReferences.every(isFileReference))) &&
 		(delivery.excerpts === undefined ||
@@ -933,6 +947,9 @@ function isChatSessionDraft(value: unknown, scope: ChatDraftScope): value is Cha
 			(Array.isArray(composer.excerpts) && composer.excerpts.every(isExcerptReference))) &&
 		(composer.fileReferences === undefined || (Array.isArray(composer.fileReferences) && composer.fileReferences.every(isFileReference))) &&
 		(composer.delivery === undefined || isComposerDelivery(composer.delivery)) &&
+		(composer.requestId === undefined || typeof composer.requestId === "string") &&
+		(composer.firstSent === undefined || typeof composer.firstSent === "string") &&
+		(composer.onlyUnedited === undefined || typeof composer.onlyUnedited === "boolean") &&
 		(draft.unsent === undefined || (isComposerDelivery(draft.unsent) &&
 			draft.unsent.kind === "send" && draft.unsent.state === "dispatching" && draft.unsent.draft !== undefined)) &&
 		(draft.steering === undefined || (Array.isArray(draft.steering) && draft.steering.every((steer) =>
@@ -946,6 +963,7 @@ function isChatSessionDraft(value: unknown, scope: ChatDraftScope): value is Cha
 			(draft.queuedEdit.clientMessageId === undefined || typeof draft.queuedEdit.clientMessageId === "string") &&
 			(draft.queuedEdit.ownerId === undefined || typeof draft.queuedEdit.ownerId === "string") &&
 			(draft.queuedEdit.expectedRevision === undefined || (Number.isSafeInteger(draft.queuedEdit.expectedRevision) && draft.queuedEdit.expectedRevision >= 0)) &&
+			(draft.queuedEdit.opened === undefined || typeof draft.queuedEdit.opened === "string") &&
 			(draft.queuedEdit.stagedAttachments === undefined || (Array.isArray(draft.queuedEdit.stagedAttachments) && draft.queuedEdit.stagedAttachments.every(isAttachment))) &&
 			(draft.queuedEdit.attachments === undefined || (Array.isArray(draft.queuedEdit.attachments) && draft.queuedEdit.attachments.every((item) =>
 				item !== null && typeof item === "object" && typeof item.id === "string" && typeof item.name === "string" &&
@@ -1150,6 +1168,10 @@ function attachmentsEqual(
 	);
 }
 
+/** A draft's text and files, to tell whether it was edited since. */
+const sentContent = ({ text, attachments }: { text: string; attachments: readonly ChatDraftAttachment[] }) =>
+	JSON.stringify([text.trim(), ...attachments.map(({ id }) => id)]);
+
 /**
  * Atomically proves the exact composer snapshot and its stable delivery id
  * before the renderer is allowed to call the daemon.
@@ -1185,6 +1207,9 @@ export function prepareChatComposerDelivery(
 		: loaded.draft.composer.revision + 1;
 	// shortcut: excerpt sends stay locked, enable optimism when refused references can be edited separately.
 	const optimistic = input.optimistic && excerpts.length === 0 && fileReferences.length === 0;
+	const { requestId, firstSent, onlyUnedited } = loaded.draft.composer;
+	const edited = firstSent !== undefined && firstSent !== sentContent({ text: input.composerText, attachments: input.attachments });
+	const asNew = edited && onlyUnedited;
 	const mutation: ChatComposerDelivery = {
 		...(input.resetContext ? { resetContext: true } : {}),
 		fileReferenceFormat: "quoted-v1",
@@ -1192,7 +1217,8 @@ export function prepareChatComposerDelivery(
 		kind: input.kind,
 		state: "dispatching",
 		revision,
-		clientMessageId: input.clientMessageId,
+		clientMessageId: asNew ? input.clientMessageId : requestId ?? input.clientMessageId,
+		...(edited && !asNew ? { editedFrom: firstSent } : {}),
 		requestText: input.requestText,
 		...(optimistic ? { draft: { text: input.composerText, attachments: input.attachments } } : {}),
 		excerpts,
@@ -1302,23 +1328,33 @@ export function clearRejectedChatComposerDelivery(
 	return result.ok ? result : { ok: false, draft: loaded.draft };
 }
 
-/** A send that never left goes back to the box, unlocked, with anything typed since below it. */
+/**
+ * A send that started nothing goes back to the box, unlocked, with anything typed since below it.
+ * It comes from the box or from the unsent slot. Its next send keeps its id, unless that is used up;
+ * with "unedited", an edited one gets a new id.
+ */
 export function returnUnsentChatComposerDelivery(
 	scope: ChatDraftScopeInput,
 	clientMessageId: string,
 	storage: DraftStorage | undefined = rendererStorage(),
+	keepsId: boolean | "unedited" = true,
 ): DraftWriteResult {
 	const loaded = loadChatSessionDraft(scope, storage);
-	const { delivery, ...composer } = loaded.draft.composer;
-	if (!loaded.ok || delivery?.state !== "dispatching" || delivery.clientMessageId !== clientMessageId) {
+	const { unsent, ...others } = loaded.draft;
+	const { delivery, ...composer } = others.composer;
+	const parked = !delivery && unsent?.clientMessageId === clientMessageId;
+	const returned = parked ? unsent : delivery;
+	if (!loaded.ok || returned?.state !== "dispatching" || returned.clientMessageId !== clientMessageId) {
 		return { ok: false, draft: loaded.draft };
 	}
-	const sent = delivery.draft;
+	const sent = returned.draft;
 	const result = persistDraftProven({
-		...loaded.draft,
+		...others,
+		...(unsent && !parked ? { unsent } : {}),
 		composer: {
 			...composer,
 			revision: composer.revision + 1,
+			...(keepsId ? { requestId: clientMessageId, firstSent: returned.editedFrom ?? sentContent(sent ?? composer), ...(keepsId === "unedited" ? { onlyUnedited: true } : {}) } : {}),
 			...(sent ? {
 				text: composer.text.trim() ? `${sent.text.replace(/\s+$/, "")}\n\n${composer.text}` : sent.text,
 				attachments: [...sent.attachments, ...composer.attachments],
@@ -1588,6 +1624,7 @@ export function prepareChatInlineEditDelivery(
 					text: input.text,
 					content: input.content,
 					revision: draftEditRevision(),
+					branchId: input.branchId,
 			};
 	const mutation: ChatInlineEditDelivery = {
 		kind: "inline-edit",

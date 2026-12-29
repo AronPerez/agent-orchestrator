@@ -1558,6 +1558,30 @@ describe("send keys", () => {
 		await waitFor(() => expect(getChatDraftBoundaries(sessionId)).toEqual([]));
 	});
 
+	// New task holds a send while its page loads. Going to another New task page meanwhile hands it back unsent.
+	it.each([
+		{ outcome: "was handed back unsent", code: "TASK_CREATE_FAILED", unconfirmed: false },
+		{ outcome: "got no answer", code: undefined, unconfirmed: true },
+	])("a box opened during another's send says it is unconfirmed only if it may have gone out: $outcome", async ({ code, unconfirmed }) => {
+		const sessionId = `composer-replaced-during-send-${unconfirmed}`;
+		let fail!: (error: Error) => void;
+		const onSend = vi.fn(() => new Promise<void>((_, reject) => { fail = reject; }));
+		const box = () => render(<ChatComposer parkUnsentSends={false} onSend={onSend} draftSessionId={sessionId} />);
+		const first = box();
+		await typeInComposer(screen.getByLabelText("Message the agent"), "Add a size filter");
+		fireEvent.keyDown(screen.getByLabelText("Message the agent"), { key: "Enter" });
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		first.unmount();
+		box();
+		await act(async () => { fail(Object.assign(new Error("Not sent"), code ? { code } : {})); });
+
+		await waitFor(() => expect(screen.getByLabelText("Message the agent")).toHaveTextContent("Add a size filter"));
+		if (unconfirmed) expect(screen.getByRole("alert")).toHaveTextContent("Message delivery wasn’t confirmed before Chat restarted");
+		else expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		expect(readChatSessionDraft(sessionId).composer.delivery?.state).toBe(unconfirmed ? "dispatching" : undefined);
+		expect(onSend).toHaveBeenCalledOnce();
+	});
+
 	// Signed out, nothing can be sent: a restored delivery waits for the login
 	// rather than offering a retry whose send would be dropped.
 	it.each([
@@ -4708,6 +4732,23 @@ describe("unsent message strip", () => {
 		const view = render(<ChatComposer draftSessionId={sessionId} onSend={onSend} />);
 		return { onSend, view, field: screen.getByLabelText("Message the agent") };
 	}
+
+	it("draws a restored message's picture in its words, and still sends its path", async () => {
+		const path = ".ao/attachments/attachment-menu.png";
+		const text = `The prices in ${path} are last year's.`;
+		prepareChatComposerDelivery("unsent-picture", {
+			kind: "send", composerText: text, requestText: text, clientMessageId: "unsent-picture-old",
+			attachments: [{ id: "menu", path, name: "menu.png", mimeType: "image/png", bytes: 4 }],
+		});
+		const onSend = vi.fn().mockResolvedValue(undefined);
+		render(<ChatComposer draftSessionId="unsent-picture" onSend={onSend} />);
+		const strip = await screen.findByTestId("unsent-message-strip");
+		expect(strip.querySelector("img")).toHaveAttribute("src", attachmentURL(getApiBaseUrl(), "unsent-picture", path));
+		expect(strip).not.toHaveTextContent(path);
+		await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		expect(onSend.mock.calls[0]?.[0]).toBe(text);
+	});
 
 	it("frees the box and sends new text beside a restored unsent message", async () => {
 		const { onSend, field } = restoreUnsent("unsent-free-box");

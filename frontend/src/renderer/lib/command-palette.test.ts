@@ -263,6 +263,17 @@ describe("buildCommands attention", () => {
 		expect(ids.slice(0, flagged.length)).toEqual(flagged);
 	});
 
+	it("lists a session whose start failed among those that need you now", () => {
+		const rows = workspaces();
+		rows[0].sessions.push(
+			session({ id: "w-review-turn", status: "review_pending", kanbanColumn: "needs_review", displayStatus: "Awaiting review" }),
+			session({ id: "w-failed-start", status: "idle", provisionState: "failed" }),
+		);
+		const ids = buildCommands({ workspaces: rows }).filter((item) => item.group === "attention").map((item) => item.id);
+		expect(ids).toContain("attention:w-failed-start");
+		expect(ids.indexOf("attention:w-failed-start")).toBeLessThan(ids.indexOf("attention:w-review-turn"));
+	});
+
 	it("puts the most recently active first within the same flag", () => {
 		const rows = workspaces();
 		rows[0].sessions.push(session({ id: "w-newer", status: "needs_input", lastInteractionAt: "2026-06-12T00:00:00Z" }));

@@ -61,15 +61,21 @@ func (q *Queries) OweBotRepliesOfTurn(ctx context.Context, turnID string) error 
 const queuedTurnDropped = `-- name: QueuedTurnDropped :one
 SELECT EXISTS (
     SELECT 1 FROM conversation_turns
-    WHERE id = ? AND (state = 'cancelled'
+    WHERE id = ?1 AND (state = 'cancelled'
+        OR (state = 'failed' AND error_message = ?2)
         OR (state = 'interrupted' AND started_at IS NULL AND provider_turn_id = ''))
 )
 `
 
+type QueuedTurnDroppedParams struct {
+	ID             string
+	NeverDelivered string
+}
+
 // A stop settles a message that still waited as interrupted, like one that ran,
-// but only one that ran has a start.
-func (q *Queries) QueuedTurnDropped(ctx context.Context, id string) (bool, error) {
-	row := q.db.QueryRowContext(ctx, queuedTurnDropped, id)
+// but only one that ran has a start. One closed with its chat says so in its error.
+func (q *Queries) QueuedTurnDropped(ctx context.Context, arg QueuedTurnDroppedParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, queuedTurnDropped, arg.ID, arg.NeverDelivered)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

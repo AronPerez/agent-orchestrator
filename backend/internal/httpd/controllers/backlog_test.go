@@ -222,6 +222,8 @@ func (f fakeCallerTurns) CallerTurnID(_ context.Context, session domain.SessionI
 	return f[session]
 }
 
+func (fakeCallerTurns) TeamRequestTurnID(context.Context, domain.SessionID) string { return "" }
+
 func TestBacklogEnqueueKeepsTheCallersTurn(t *testing.T) {
 	for from, want := range map[string]string{"orch-1": "turn-1", "worker-1": "", "": ""} {
 		service := &fakeBacklogService{}

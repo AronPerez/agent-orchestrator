@@ -36,3 +36,36 @@ func TestARolledBackDropTellsNobodyAboutItsNotes(t *testing.T) {
 		t.Fatalf("after the commit: err %v, told %q, want both in order", err, told)
 	}
 }
+
+// Closing a chat can be one step of a bigger write. Its notes are told only once
+// that whole write is saved.
+func TestADropInsideABiggerWriteIsToldWhenThatIsSaved(t *testing.T) {
+	s, _ := newWaitCommitStore(t)
+	var told []string
+	s.OnQueuedNotesDropped(func(turnID, _ string) { told = append(told, turnID) })
+	refused := errors.New("a later write failed")
+	ctx := context.Background()
+	closeInside := func(after error) error {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		return s.inTxDB(ctx, "replace the chat", func(q *gen.Queries, db gen.DBTX) error {
+			if err := s.inQueueDropTx(projectionContext(ctx, q, db), "close", func(_ *gen.Queries, dropped *droppedNotes) error {
+				*dropped = append(*dropped, droppedNote{turnID: "closed"})
+				return nil
+			}); err != nil {
+				return err
+			}
+			if len(told) != 0 {
+				t.Errorf("told %q before the bigger write was saved", told)
+			}
+			return after
+		})
+	}
+
+	if err := closeInside(refused); !errors.Is(err, refused) || len(told) != 0 {
+		t.Fatalf("after a failed write: err %v, told %q, want nothing told", err, told)
+	}
+	if err := closeInside(nil); err != nil || len(told) != 1 || told[0] != "closed" {
+		t.Fatalf("after the commit: err %v, told %q, want it told once", err, told)
+	}
+}

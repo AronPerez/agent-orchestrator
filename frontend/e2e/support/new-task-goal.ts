@@ -6,10 +6,12 @@ const workerId = "goal-worker";
 const at = "2026-08-26T06:00:00Z";
 
 /** A New task page for one local project, with its chat session once a task starts. */
-export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, terminalRecovery, ordinaryReadiness, holdProject, swarm }: {
+export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, lookup, terminalRecovery, ordinaryReadiness, holdProject, swarm, workspace, cloudWithoutFiles }: {
 	projectId?: string;
 	/** The first start gets no answer at all, so nobody knows whether it went through. */
 	loseFirstAnswer?: boolean;
+	/** What the service says a lost start became, read at each ask. Without it, the service is too old to say. */
+	lookup?: () => "started" | "none" | "unreachable";
 	/** What the first start is refused with; later ones go through. */
 	refusal?: { code: string; message: string };
 	terminalRecovery?: { failure: "lost" | "server"; baseURL: string };
@@ -18,6 +20,10 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	holdProject?: boolean;
 	/** The project takes a swarm; what its orchestrator is given is in `staged`. */
 	swarm?: boolean;
+	/** Each load of the page, and each project opened in it, gets a workspace of its own, which takes the files attached to the box. */
+	workspace?: boolean;
+	/** Signed in to a Cloud whose tasks take no files. */
+	cloudWithoutFiles?: boolean;
 } = {}) {
 	const blocked: string[] = [];
 	const pageErrors: string[] = [];
@@ -34,9 +40,23 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	}
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await installFakeAgent(page, { projectId, projectName: projectId, workers: [] });
+	if (cloudWithoutFiles) {
+		await page.addInitScript(() => {
+			const ao = (window as unknown as { ao: Record<string, Record<string, unknown>> }).ao;
+			const user = { id: "user_e2e", email: "e2e@example.test", displayName: "E2E" };
+			ao.cloud.getSession = async () => ({ user, organizations: [] });
+			ao.cloudCp.request = async ({ path }: { path: string }) => {
+				const me = { user, organizations: [{ id: "org-e2e", displayName: "Example", offering: { kind: "b2c", providers: ["freestyle"], defaultProvider: "freestyle", billingMode: "off", features: [] } }] };
+				return path.split("?")[0]!.endsWith("/me")
+					? { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(me) }
+					: { status: 404, headers: { "content-type": "application/json" }, body: "{}" };
+			};
+		});
+	}
 	const requests: Record<string, unknown>[] = [];
 	const rawRequests: string[] = [];
 	const staged: unknown[] = [];
+	const workspaces: Record<string, { path: string; mimeType: string; body: Buffer }[]> = {};
 	const uploads: { bytes: number; uploadId: string }[] = [];
 	let preparations = 0;
 	let preparationReads = 0;
@@ -51,6 +71,27 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	const projectRead = new Promise<void>((resolve) => { releaseProject = resolve; });
 	await page.route("http://127.0.0.1:8080/api/v1/**", async (route) => {
 		const pathname = new URL(route.request().url()).pathname;
+		if (workspace && /^\/api\/v1\/projects\/[^/]+\/tasks\/prepare$/.test(pathname)) {
+			const token = `goal-workspace-${Object.keys(workspaces).length + 1}`;
+			workspaces[token] = [];
+			return route.fulfill({ json: { taskPreparation: token } });
+		}
+		const [, token, rest] = /^\/api\/v1\/sessions\/(goal-workspace-\d+)\/(.+)$/.exec(pathname) ?? [];
+		if (token && rest === "workspace/paths") return route.fulfill({ json: { paths: [], truncated: false } });
+		if (token && rest === "attachments") {
+			const { attachments } = route.request().postDataJSON() as { attachments: { mimeType: string; data: string }[] };
+			const added = attachments.map(({ mimeType, data }, index) => ({
+				path: `.ao/attachments/attachment-${token}-${workspaces[token].length + index + 1}.${mimeType === "image/png" ? "png" : "txt"}`,
+				mimeType,
+				body: Buffer.from(data, "base64"),
+			}));
+			workspaces[token].push(...added);
+			return route.fulfill({ json: { paths: added.map(({ path }) => path) } });
+		}
+		if (token && rest?.startsWith("preview/files/")) {
+			const file = workspaces[token].find(({ path }) => rest === `preview/files/${path}`);
+			return file ? route.fulfill({ contentType: file.mimeType, body: file.body }) : route.fulfill({ status: 404, json: { code: "NOT_FOUND" } });
+		}
 		if (terminalRecovery && pathname === `/api/v1/projects/${projectId}/tasks/prepare`) {
 			const token = `goal-prepared-${++preparations}`;
 			await preparation;
@@ -72,7 +113,13 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 			staged.push(...attachments);
 			return route.fulfill({ json: { attachments: attachments.map((_, index) => ({ path: `.ao/attachments/goal-${index + 1}.txt` })) } });
 		}
-		if (pathname === "/api/v1/settings") return route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"] } });
+		if (pathname === "/api/v1/session-requests") {
+			const found = lookup?.();
+			if (found === "unreachable") return route.abort("connectionrefused");
+			if (!found) return route.fulfill({ status: 404, json: { code: "NOT_FOUND" } });
+			return route.fulfill({ json: found === "started" ? { state: "started", session: { id: workerId, projectId, displayName: "Size filter for the product list" } } : { state: "none" } });
+		}
+		if (pathname === "/api/v1/settings") return route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"], ...(cloudWithoutFiles ? { cloudEnabled: true, localEnabled: true, cloudControlPlaneUrl: "https://cloud.e2e.test" } : {}) } });
 		if (pathname === "/api/v1/agents/chat/permission-modes") {
 			permissionReads++;
 			if (ordinaryReadiness && !permissionsReleased) await permissions;
@@ -82,10 +129,11 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 		if ((terminalRecovery || ordinaryReadiness) && /^\/api\/v1\/agents\/codex\/models(?:\/refresh)?$/.test(pathname)) {
 			return route.fulfill({ json: { agent: "codex", selectionMode: "catalog", models: [{ id: "default", label: "Default", isDefault: true }], allowCustom: false } });
 		}
-		if (pathname === `/api/v1/projects/${projectId}`) {
+		const [, readId] = /^\/api\/v1\/projects\/([^/]+)$/.exec(pathname) ?? [];
+		if (readId === projectId || (workspace && readId)) {
 			projectLoaded = true;
 			if (holdProject) await projectRead;
-			return route.fulfill({ json: { status: "ok", project: { id: projectId, agent: "codex", config: { worker: { agent: "codex" } } } } });
+			return route.fulfill({ json: { status: "ok", project: { id: readId, agent: "codex", config: { worker: { agent: "codex" } } } } });
 		}
 		if (pathname === "/api/v1/orchestrators/delegate") {
 			requests.push(route.request().postDataJSON() as Record<string, unknown>);
@@ -127,6 +175,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 		rawRequests,
 		uploads,
 		staged,
+		workspaces,
 		blocked,
 		pageErrors,
 		releasePreparation: async () => {

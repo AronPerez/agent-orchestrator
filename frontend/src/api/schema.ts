@@ -4652,6 +4652,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/session-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Tell what became of the task a clientRequestId was sent with */
+        get: operations["getSessionRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions": {
         parameters: {
             query?: never;
@@ -9848,6 +9865,11 @@ export interface components {
             updatedAt: string;
         };
         AutomationRunSummaryResponse: {
+            /**
+             * Format: date-time
+             * @description When the run ended, while its session is still to be closed; omitted otherwise. An ordinary close takes 30 seconds at most.
+             */
+            closingSince?: null | string;
             errorMessage?: string;
             /** Format: date-time */
             finishedAt?: null | string;
@@ -11582,6 +11604,7 @@ export interface components {
             readAt?: null | string;
             /** Format: date-time */
             replyAt?: null | string;
+            reportsTo?: components["schemas"]["SessionReportsTo"];
             /** @enum {string} */
             requestedOutput?: "artifact" | "onboarding";
             reviewerConfig?: components["schemas"]["AgentConfig"];
@@ -15216,6 +15239,7 @@ export interface components {
             /** @enum {string} */
             provisionState?: "provisioning" | "ready" | "failed";
             provisionSteps?: components["schemas"]["SessionProvisionStep"][];
+            reportsTo?: components["schemas"]["SessionReportsTo"];
             /** @enum {string} */
             requestedOutput?: "artifact" | "onboarding";
             reviewerConfig?: components["schemas"]["AgentConfig"];
@@ -15660,6 +15684,19 @@ export interface components {
             startedAt?: null | string;
             /** @enum {string} */
             status: "pending" | "running" | "done";
+        };
+        SessionReportsTo: {
+            /** @description Gets the next report this session files. Absent when nobody does and the report waits. A snapshot: delivery still tries, and may move on to the project's orchestrator. A worker that nobody started and that has no managerSessionId names the orchestrator here as well, though Orchestrator V2 is not woken by its reports; clients that show no manager for it must look at parentSessionId and managerSessionId. */
+            sessionId?: string;
+        };
+        SessionRequestResponse: {
+            /** @description The session that was started. Present only when state is started. */
+            session?: components["schemas"]["ControllersSessionView"];
+            /**
+             * @description none: this daemon holds no session for the request, because it never arrived, is not far enough along to be recorded, or its session was deleted. starting: the launch has not finished and may still fail. failed: the launch ended without starting the task, and the request id is used up.
+             * @enum {string}
+             */
+            state: "none" | "starting" | "failed" | "started";
         };
         SessionResponse: {
             session: components["schemas"]["ControllersSessionView"];
@@ -35126,6 +35163,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionImportResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getSessionRequest: {
+        parameters: {
+            query: {
+                /** @description The clientRequestId the task was sent with. */
+                clientRequestId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionRequestResponse"];
                 };
             };
             /** @description Bad Request */

@@ -75,6 +75,7 @@ import type {
 	TurnSettings,
 	TurnState,
 } from "../types/conversation";
+import { isUserQueuePrompt, PLACEHOLDER_BRANCH_ID } from "../types/conversation";
 import { sessionIsActive, type WorkspaceSummary } from "../types/workspace";
 
 type WireSnapshot = components["schemas"]["ConversationSnapshotResponse"];
@@ -375,7 +376,7 @@ export function seedDelegatedConversation(
 		oldestSequence: seq,
 		hasMoreBefore: false,
 		nativeForkAvailableAfterSequence: 0,
-		activeBranchId: input.activeBranchId ?? "branch-root",
+		activeBranchId: input.activeBranchId ?? PLACEHOLDER_BRANCH_ID,
 		branchedFromEarlierMessage: false,
 		branchPoints: [],
 		settings: input.settings ?? {},
@@ -3485,6 +3486,13 @@ export function useConversationCommands(
 		if (!sessionId) return Promise.reject(new Error("No conversation session is selected."));
 		return editQueuedTurn.mutateAsync({ turnId, text, ...options });
 	});
+	const readQueuedMessageCommand = useLatestCallback(async (turnId: string) => {
+		if (!sessionId) return undefined;
+		await invalidateSession(sessionId);
+		const pages = queryClient.getQueryData<InfiniteData<ConversationSnapshot>>(conversationQueryKey(sessionId, hostId))?.pages ?? [];
+		if (!pages.some((page) => page.turns.some((turn) => turn.id === turnId && turn.state === "queued"))) return undefined;
+		return pages.flatMap((page) => page.items).filter(isUserQueuePrompt).find((message) => message.turnId === turnId);
+	});
 	const reorderQueuedTurnsCommand = useLatestCallback((turnIds: string[]) => {
 		if (!sessionId) return Promise.reject(new Error("No conversation session is selected."));
 		return reorderQueuedTurns.mutateAsync(turnIds);
@@ -3591,6 +3599,7 @@ export function useConversationCommands(
 		promoteQueuedTurn: promoteQueuedTurnCommand,
 		cancelQueuedTurn: cancelQueuedTurnCommand,
 		editQueuedTurn: editQueuedTurnCommand,
+		readQueuedMessage: readQueuedMessageCommand,
 		reorderQueuedTurns: reorderQueuedTurnsCommand,
 		promoteQueuedTurnPendingTurnId: promoteQueuedTurn.isPending
 			? promoteQueuedTurn.variables

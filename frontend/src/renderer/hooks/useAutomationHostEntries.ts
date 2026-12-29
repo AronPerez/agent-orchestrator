@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import type { ListedAutomation } from "../components/AutomationsView";
+import { apiErrorDetails } from "../lib/api-client";
 import { labelForHost } from "../lib/host-clients";
 import { isLocal, type HostId } from "../lib/hosts";
 import type { ShellContextValue } from "../lib/shell-context";
@@ -46,7 +47,10 @@ export function useAutomationHostEntries({ automations, all, savedHosts, remoteW
 	const formHosts = all.hosts.filter((host) => !isLocal(host.hostId)).map((host) => ({ id: host.hostId, label: hostLabel(host.hostId), available: !host.stale }));
 	const failureMessage = (error: unknown, host: HostId | undefined, fallback: string) => {
 		const message = error instanceof Error ? error.message : fallback;
-		return host && !isLocal(host) ? t("automations.host.errorOnHost", { host: hostLabel(host), message }) : message;
+		if (!host || isLocal(host)) return message;
+		// That computer words this one as "restart this computer", which here would mean the wrong one.
+		const notClosed = error instanceof Error && apiErrorDetails(error.cause)?.lastRunNotClosed === true;
+		return t("automations.host.errorOnHost", { host: hostLabel(host), message: notClosed ? t("automations.runNow.refusedOnHost", { host: hostLabel(host) }) : message });
 	};
 	return { staleHosts, hostLabel, entryProjectName, entryHostLabel, projectOptions, hostOptions, formHosts, failureMessage };
 }

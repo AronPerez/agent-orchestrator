@@ -83,7 +83,9 @@ export default function ConnectRoute() {
 						}
 					}).catch(() => {});
 					const done = takeSheetResult<void>(resultKey);
-					if (editingHost) void reloadConfig().catch(() => {});
+					// Always from here: the opener's callback may be missing or
+					// already released (below), and the machine is saved either way.
+					void reloadConfig().catch(() => {});
 					// Left while it connected (Android's system back still works):
 					// going back again would pop the screen under it, and the
 					// opener's callback was already released. The form lets go of

@@ -2347,6 +2347,12 @@ func (s *Service) listPage(ctx context.Context, filter ListFilter, liveOnly bool
 	if err != nil {
 		return ListPage{}, err
 	}
+	receivers := s.newReportReceivers(recs, filter.ProjectID == "")
+	for i := range page.Sessions {
+		if page.Sessions[i].ReportsTo, err = receivers.of(ctx, page.Sessions[i].SessionRecord); err != nil {
+			return ListPage{}, err
+		}
+	}
 	return page, nil
 }
 
@@ -3157,6 +3163,9 @@ func (s *Service) toSession(ctx context.Context, rec domain.SessionRecord) (doma
 	}
 	if hasDoneReport {
 		sess.LatestDoneReport = &latest
+	}
+	if sess.ReportsTo, err = s.newReportReceivers(nil, false).of(ctx, rec); err != nil {
+		return domain.Session{}, err
 	}
 	sess.WaitingOn = currentWait(rec, waits)
 	sess.LastTurnFailure = chatTurnFailure(rec, turnOutcomes[rec.ID])

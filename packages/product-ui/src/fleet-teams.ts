@@ -38,8 +38,8 @@ function currentOrchestrator<Session extends FleetReportingSession>(sessions: re
  *
  * It is drawn under the manager it was given, otherwise under who started it. Only a closed
  * orchestrator hands its workers on, to the project's current one. Its reports go to that
- * manager while it is a worker and running, otherwise to the current orchestrator, and to
- * nobody while there is none.
+ * manager while it is a worker and running, otherwise (also when it no longer exists) to the
+ * current orchestrator, and to nobody while there is none.
  *
  * Orchestrators stay where they are and report to nobody. Sessions nobody started stay as they are.
  */
@@ -59,7 +59,8 @@ export function followFleetReports<Session extends FleetReportingSession>(
 		if (!managerId) return session.parentSessionId ? { ...session, reportsToId: currentId } : session;
 		const manager = byId.get(managerId);
 		const drawn = { ...session, parentHostId: undefined, parentSessionId: managerId };
-		if (!manager || manager === session) return drawn;
+		if (manager === session) return drawn;
+		if (!manager) return { ...drawn, reportsToId: currentId };
 		if (!isOrchestrator(manager)) return { ...drawn, reportsToId: takesReports(manager) ? managerId : currentId };
 		const moves = current && isFleetSessionArchived(manager) && !aboveCurrent.has(session.id);
 		return { ...drawn, parentSessionId: moves ? current.id : managerId, reportsToId: currentId };
@@ -105,6 +106,8 @@ export type FleetManagerChoices<Session> = {
  * Who a session can be moved to: the open sessions of its project on its computer, without itself
  * and without anybody below it, which the service refuses. Closed sessions are not offered, but
  * they are needed among `sessions` to know who is below. The orchestrator comes first, then managers.
+ * That is the current one: an older one, whose workers report to it too, is offered only as the
+ * manager the session has now, or while none runs.
  */
 export function fleetManagerChoices<Session extends FleetReportingSession>(
 	sessionId: string,
@@ -119,10 +122,13 @@ export function fleetManagerChoices<Session extends FleetReportingSession>(
 	const managers = new Set(open.map(managerIdOf));
 	const rank = ({ session, manages }: { session: Session; manages: boolean }) => isOrchestrator(session) ? 0 : manages ? 1 : 2;
 	const drawn = followFleetReports(sessions).find((session) => session.id === sessionId);
+	const managerId = drawn?.parentHostId ? undefined : drawn?.parentSessionId;
+	const current = currentOrchestrator(sessions);
+	const isReplaced = (session: Session) => isOrchestrator(session) && current && session !== current && session.id !== managerId;
 	return {
-		managerId: drawn?.parentHostId ? undefined : drawn?.parentSessionId,
+		managerId,
 		choices: open
-			.filter((session) => !below.has(session.id))
+			.filter((session) => !below.has(session.id) && !isReplaced(session))
 			.map((session) => ({ session, manages: managers.has(session.id) }))
 			.sort((left, right) => rank(left) - rank(right)),
 		comingAlong: open.filter((session) => below.has(session.id) && session.id !== sessionId).length,

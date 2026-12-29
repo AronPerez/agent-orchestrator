@@ -3583,7 +3583,8 @@ type AutomationRunSummaryResponse struct {
 	StartedAt    *time.Time `json:"startedAt,omitempty"`
 	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
 	// Manual is true for a run a person started with Run now.
-	Manual bool `json:"manual,omitempty"`
+	Manual       bool       `json:"manual,omitempty"`
+	ClosingSince *time.Time `json:"closingSince,omitempty" description:"When the run ended, while its session is still to be closed; omitted otherwise. An ordinary close takes 30 seconds at most."`
 }
 
 // AutomationResponse is the API representation of an automation definition.
@@ -6856,6 +6857,17 @@ type SwitchSessionAgentAccountRequest struct {
 	// StopTurn cancels a turn in progress, for an agent stuck waiting on the old
 	// account's limit. Otherwise the move waits for the turn to finish.
 	StopTurn bool `json:"stopTurn,omitempty"`
+}
+
+// SessionRequestQuery names the request to look up.
+type SessionRequestQuery struct {
+	ClientRequestID string `query:"clientRequestId" required:"true" maxLength:"128" description:"The clientRequestId the task was sent with."`
+}
+
+// SessionRequestResponse tells what became of a request.
+type SessionRequestResponse struct {
+	State   string       `json:"state" enum:"none,starting,failed,started" description:"none: this daemon holds no session for the request, because it never arrived, is not far enough along to be recorded, or its session was deleted. starting: the launch has not finished and may still fail. failed: the launch ended without starting the task, and the request id is used up."`
+	Session *SessionView `json:"session,omitempty" description:"The session that was started. Present only when state is started."`
 }
 
 // SessionCoordinationResponse contains the latest 50 recorded events.
