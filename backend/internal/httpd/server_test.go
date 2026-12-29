@@ -330,6 +330,64 @@ func TestServerProfilingListenerBoundary(t *testing.T) {
 	}
 }
 
+func TestServerShutdownInterruptsCPUProfile(t *testing.T) {
+	cfg := config.Config{
+		Host:            config.LoopbackHost,
+		Pprof:           true,
+		ShutdownTimeout: 2 * time.Second,
+		RunFilePath:     filepath.Join(t.TempDir(), "running.json"),
+	}
+	srv, err := NewWithDeps(cfg, discardLogger(), nil, APIDeps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(done)
+		runErr = srv.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	base := "http://" + srv.Addr().String()
+	waitForHealth(t, base)
+	client := &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	type result struct {
+		status int
+		err    error
+	}
+	captures := make(chan result, 2)
+	for range 2 {
+		go func() {
+			resp, err := client.Get(base + "/debug/pprof/profile?seconds=30")
+			if err != nil {
+				captures <- result{err: err}
+				return
+			}
+			defer resp.Body.Close()
+			_, err = io.Copy(io.Discard, resp.Body)
+			captures <- result{status: resp.StatusCode, err: err}
+		}()
+	}
+
+	// The second capture is refused while the process-wide profiler is in use.
+	if first := <-captures; first.err != nil || first.status != http.StatusInternalServerError {
+		t.Fatalf("expected a busy profiler before shutdown, got HTTP %d, err %v", first.status, first.err)
+	}
+	srv.RequestShutdown()
+	<-done
+	if runErr != nil {
+		t.Fatalf("shutdown with an active profile: %v", runErr)
+	}
+	if capture := <-captures; capture.err != nil || capture.status != http.StatusOK {
+		t.Fatalf("interrupted capture got HTTP %d, err %v", capture.status, capture.err)
+	}
+}
+
 func TestServerRunWithReadyPublishesBeforeCallback(t *testing.T) {
 	runPath := filepath.Join(t.TempDir(), "running.json")
 	cfg := config.Config{

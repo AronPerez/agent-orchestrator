@@ -83,20 +83,22 @@ func NewWithDeps(cfg config.Config, log *slog.Logger, termMgr *terminal.Manager,
 		RequestAgentShutdown: srv.requestAgentShutdown,
 		IPv6Loopback:         srv.listen6 != nil,
 	})
-	primary := srv.router
-	if cfg.Pprof && cfg.Host == config.LoopbackHost {
-		primary = withLoopbackProfiles(primary, deps.HostID)
-	}
 	srv.http = &http.Server{
-		Handler: loopbackHostGuard(primary),
 		// ReadHeaderTimeout guards against slow-loris even on loopback;
 		// per-request body/handler timeouts are applied per-surface.
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	primary := srv.router
+	if cfg.Pprof && cfg.Host == config.LoopbackHost {
+		profileCtx, cancelProfiles := context.WithCancel(context.Background())
+		srv.http.RegisterOnShutdown(cancelProfiles)
+		primary = withLoopbackProfiles(profileCtx, primary, deps.HostID)
+	}
+	srv.http.Handler = loopbackHostGuard(primary)
 	return srv, nil
 }
 
-func withLoopbackProfiles(router http.Handler, hostID string) http.Handler {
+func withLoopbackProfiles(profileCtx context.Context, router http.Handler, hostID string) http.Handler {
 	protect := func(profile http.HandlerFunc) http.Handler {
 		handler := caller.RefuseHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !localControlRequest(r) || !browserRequestAllowed(r, nil) {
@@ -104,7 +106,10 @@ func withLoopbackProfiles(router http.Handler, hostID string) http.Handler {
 					"Profiling requires a native local request.", nil)
 				return
 			}
-			profile(w, r)
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			defer context.AfterFunc(profileCtx, cancel)()
+			profile(w, r.WithContext(ctx))
 		}))
 		if hostID != "" {
 			handler = expectedHostGuard(hostID)(handler)
