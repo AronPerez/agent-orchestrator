@@ -548,6 +548,59 @@ test("a file still being put in the workspace, and what was just typed, go along
 	expect(fixture.pageErrors).toEqual([]);
 });
 
+test("a target that takes no files says so and keeps them, and they go with the next project's task @T0", async ({ page, baseURL }) => {
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, cloudWithoutFiles: true });
+	fixture.releasePermissions();
+	await fixture.task.fill("Match this ");
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+	await page.waitForTimeout(500);
+	await attach(page, PICTURE, TEXT);
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([2]);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await page.evaluate(() => { location.hash = "#/new?project=__cloud_standalone__"; });
+	await expect(page.getByText("File attachments are not supported for cloud tasks yet.")).toBeVisible();
+	await expect(removeButton(page, PICTURE)).toBeVisible();
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await fixture.task.press("Enter");
+	await expect(fixture.task).toHaveText("Match this");
+	expect(fixture.requests).toHaveLength(0);
+	await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+	await expect(page.getByText("File attachments are not supported for cloud tasks yet.")).toHaveCount(0);
+	await expect(fixture.sendButton).toBeEnabled();
+	await fixture.sendButton.click();
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this", attachments: [inline(PICTURE), inline(TEXT)] });
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+test("a file whose contents cannot be read back stays named after a switch, and Send says why it waits @T0", async ({ page, baseURL }) => {
+	await startCopying(page, "fails");
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
+	fixture.releasePermissions();
+	await fixture.task.fill("Add a size filter");
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+	await page.waitForTimeout(500);
+	await attach(page, TEXT);
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([1]);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(2);
+	const unavailable = page.getByText("The files are not durably available. Nothing was sent.");
+	await expect(unavailable).toBeVisible();
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await fixture.task.press("Enter");
+	await page.waitForTimeout(500);
+	await expect(fixture.task).toHaveText("Add a size filter");
+	await expect(unavailable).toBeVisible();
+	expect(fixture.requests).toHaveLength(0);
+	await removeButton(page, TEXT).click();
+	await fixture.sendButton.click();
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Add a size filter" });
+	expect(fixture.requests[0].attachments).toBeUndefined();
+	expect(fixture.pageErrors).toEqual([]);
+});
+
 test("a swarm goal's file put in the workspace goes to the orchestrator after a reload @T0", async ({ page, baseURL }) => {
 	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, swarm: true });
 	fixture.releasePermissions();

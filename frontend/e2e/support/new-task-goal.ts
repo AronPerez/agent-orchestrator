@@ -6,7 +6,7 @@ const workerId = "goal-worker";
 const at = "2026-08-26T06:00:00Z";
 
 /** A New task page for one local project, with its chat session once a task starts. */
-export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, lookup, terminalRecovery, ordinaryReadiness, holdProject, swarm, workspace }: {
+export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, lookup, terminalRecovery, ordinaryReadiness, holdProject, swarm, workspace, cloudWithoutFiles }: {
 	projectId?: string;
 	/** The first start gets no answer at all, so nobody knows whether it went through. */
 	loseFirstAnswer?: boolean;
@@ -22,6 +22,8 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	swarm?: boolean;
 	/** Each load of the page, and each project opened in it, gets a workspace of its own, which takes the files attached to the box. */
 	workspace?: boolean;
+	/** Signed in to a Cloud whose tasks take no files. */
+	cloudWithoutFiles?: boolean;
 } = {}) {
 	const blocked: string[] = [];
 	const pageErrors: string[] = [];
@@ -38,6 +40,19 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	}
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await installFakeAgent(page, { projectId, projectName: projectId, workers: [] });
+	if (cloudWithoutFiles) {
+		await page.addInitScript(() => {
+			const ao = (window as unknown as { ao: Record<string, Record<string, unknown>> }).ao;
+			const user = { id: "user_e2e", email: "e2e@example.test", displayName: "E2E" };
+			ao.cloud.getSession = async () => ({ user, organizations: [] });
+			ao.cloudCp.request = async ({ path }: { path: string }) => {
+				const me = { user, organizations: [{ id: "org-e2e", displayName: "Example", offering: { kind: "b2c", providers: ["freestyle"], defaultProvider: "freestyle", billingMode: "off", features: [] } }] };
+				return path.split("?")[0]!.endsWith("/me")
+					? { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(me) }
+					: { status: 404, headers: { "content-type": "application/json" }, body: "{}" };
+			};
+		});
+	}
 	const requests: Record<string, unknown>[] = [];
 	const rawRequests: string[] = [];
 	const staged: unknown[] = [];
@@ -104,7 +119,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 			if (!found) return route.fulfill({ status: 404, json: { code: "NOT_FOUND" } });
 			return route.fulfill({ json: found === "started" ? { state: "started", session: { id: workerId, projectId, displayName: "Size filter for the product list" } } : { state: "none" } });
 		}
-		if (pathname === "/api/v1/settings") return route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"] } });
+		if (pathname === "/api/v1/settings") return route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"], ...(cloudWithoutFiles ? { cloudEnabled: true, localEnabled: true, cloudControlPlaneUrl: "https://cloud.e2e.test" } : {}) } });
 		if (pathname === "/api/v1/agents/chat/permission-modes") {
 			permissionReads++;
 			if (ordinaryReadiness && !permissionsReleased) await permissions;
