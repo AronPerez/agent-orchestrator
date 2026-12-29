@@ -8821,9 +8821,6 @@ func (m *Manager) sendWithConfirmationStop(
 			return ports.MessageDeliveryAccepted, nil
 		}
 	}
-	if options.SourceDeliveryContentJSON != "" {
-		message += movedAttachmentNote
-	}
 	// Contract supervision retries carry one stable session-delivery envelope.
 	// If the current runtime generation already accepted that exact key, a
 	// daemon restart must not type it into the pane again.
@@ -8856,6 +8853,9 @@ func (m *Manager) sendWithConfirmationStop(
 		}
 	}
 
+	if options.SourceDeliveryContentJSON != "" {
+		message += movedAttachmentNote
+	}
 	// The provider envelope may replace a long message with a pointer.
 	// Keep the original file references for the terminal acceptance check.
 	originalMessage := message
