@@ -449,8 +449,20 @@ SH
 		cat > "$tmp/pkg/resources/daemon/ao" <<'SH'
 #!/bin/sh
 case "$1" in
-  status) /bin/cat "$TEST_STATUS" ;;
-  stop) printf '{"state":"stopped"}\n' > "$TEST_STATUS" ;;
+  status)
+    /bin/cat "$TEST_STATUS"
+    if [ -f "$TEST_STATUS.race" ]; then
+      rm "$TEST_STATUS.race"
+      : > "$TEST_STATUS.sampled"
+      for attempt in $(/usr/bin/seq 200); do
+        if [ -s "$TEST_STATUS.app-pid" ] && ! kill -0 "$(/bin/cat "$TEST_STATUS.app-pid")" 2>/dev/null; then exit 0; fi
+        /bin/sleep 0.01
+      done
+      exit 1
+    fi ;;
+  stop)
+    printf '{"state":"stopped"}\n' > "$TEST_STATUS"
+    if [ -f "$TEST_STATUS.arm-race" ]; then : > "$TEST_STATUS.race"; fi ;;
 esac
 SH
 		cat > "$tmp/bin/launchctl" <<'SH'
@@ -473,12 +485,22 @@ done
 echo app-open >> "$TEST_EVENTS"
 [ ! -f "$AO_HOST_INSTALL_DIR/loaded" ] || exit 2
 [ "$TEST_UPGRADE_CASE" != failed-desktop-upgrade ] || exit 1
-[ "$TEST_UPGRADE_CASE" != stale-desktop-readiness ] || app_run_id=previous-app
+if [ "$TEST_UPGRADE_CASE" = stale-desktop-readiness ]; then
+  app_run_id=previous-app
+  for attempt in $(/usr/bin/seq 200); do
+    [ ! -f "$TEST_STATUS.sampled" ] || break
+    /bin/sleep 0.01
+  done
+  [ -f "$TEST_STATUS.sampled" ] || exit 3
+fi
 printf '{"pid":234,"appRunId":"%s","owner":"app"}\n' "$app_run_id" > "$AO_RUN_FILE"
 printf '{"state":"ready","pid":234,"runFile":"%s","executablePath":"%s/resources/daemon/ao"}\n' \
   "$AO_RUN_FILE" "$(readlink "$AO_HOST_INSTALL_DIR/current")" > "$TEST_STATUS"
 echo app-daemon-start >> "$TEST_EVENTS"
-[ "$TEST_UPGRADE_CASE" != stale-desktop-readiness ] || exit 1
+if [ "$TEST_UPGRADE_CASE" = stale-desktop-readiness ]; then
+  echo "$$" > "$TEST_STATUS.app-pid"
+  exit 1
+fi
 exec /bin/sleep 30
 SH
 		chmod +x "$tmp/bin/uname" "$tmp/bin/launchctl" "$tmp/bin/open"
@@ -492,6 +514,7 @@ SH
 		: > "$TEST_EVENTS"
 		args=(--app "$app" --upgrade)
 		[[ "$1" == headless-upgrade ]] || args+=(--launch-app)
+		if [[ "$1" == stale-desktop-readiness ]]; then : > "$TEST_STATUS.arm-race"; fi
 		result=0
 		PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
 		case "$1" in

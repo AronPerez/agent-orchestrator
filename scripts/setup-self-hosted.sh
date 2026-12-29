@@ -488,8 +488,11 @@ for ((attempt = 1; attempt <= 900; attempt++)); do
 done
 "$ready" || {
 	if "$launch_app"; then
-		state="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))' 2>/dev/null || true)"
-		if ! kill -0 "$app_waiter" 2>/dev/null && [[ "$state" == stopped || "$state" == stale ]]; then
+		state=""
+		if ! kill -0 "$app_waiter" 2>/dev/null && status="$("$release/resources/daemon/ao" status --json)"; then
+			state="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))' 2>/dev/null || true)"
+		fi
+		if [[ "$state" == stopped || "$state" == stale ]]; then
 			restore_previous_launch_agent
 		else
 			ln -sfn "$previous_target" "$host_root/current"
