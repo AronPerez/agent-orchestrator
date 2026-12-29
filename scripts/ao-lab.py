@@ -21,9 +21,12 @@ WAIT_SECONDS = 15
 CTL_KERN = 1
 KERN_PROCARGS2 = 49
 PROC_UID_ONLY = 4
+PROC_PIDVNODEPATHINFO = 9
 PROC_PIDUNIQIDENTIFIERINFO = 17
 PROC_PIDT_BSDINFOWITHUNIQID = 18
 BSD_INFO_SIZE = 136
+VNODE_PATH_OFFSET = 152
+MAX_PATH_SIZE = 1024
 UNIQUE_INFO_SIZE = 56
 SZOMB = 5
 LIB = None
@@ -116,14 +119,18 @@ def beneath(path, parent):
     return path != parent and parent in path.parents
 
 
-def registry(create):
-    default = TEMP / f"ao-labs-{os.getuid()}"
-    parent = Path(os.environ.get("AO_LAB_PARENT", default))
+def validate_registry_path(parent):
     if not beneath(parent, TEMP) or parent.resolve() != parent:
         raise Refused("lab registry must be a canonical directory inside system temp")
     real_state = (Path.home() / ".ao").resolve()
     if parent == real_state or beneath(parent, real_state) or beneath(real_state, parent):
         raise Refused("lab registry overlaps real service state")
+
+
+def registry(create):
+    default = TEMP / f"ao-labs-{os.getuid()}"
+    parent = Path(os.environ.get("AO_LAB_PARENT", default))
+    validate_registry_path(parent)
     if create and parent == default:
         parent.mkdir(mode=0o700, exist_ok=True)
     if parent.exists() or parent.is_symlink():
@@ -309,6 +316,28 @@ def launch_matches(root, manifest, identity):
         return False
 
 
+def registered_elsewhere(root, identity):
+    path_size = VNODE_PATH_OFFSET + MAX_PATH_SIZE
+    info = ctypes.create_string_buffer(2 * path_size)
+    pid = identity["pid"]
+    if LIB.proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, ctypes.c_uint64(0), info, len(info)) != len(info):
+        return False
+    cwd = Path(os.fsdecode(info.raw[VNODE_PATH_OFFSET:path_size].split(b"\0", 1)[0]))
+    peer = cwd.parent if cwd.name == "data" else cwd
+    if root == peer or not peer.name.startswith("lab-") or not beneath(peer.parent, TEMP):
+        return False
+    try:
+        validate_registry_path(peer.parent)
+        private_dir(peer.parent)
+        registration = load(peer.parent, peer)
+        launched = registration["process"]
+        return (not registration.get("ended") and launched["pid"] == pid
+                and launched["unique"] == identity["unique"]
+                and launch_matches(peer, registration, identity))
+    except (Refused, OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def owned(root, manifest, verify_launch=True):
     found, unclear = processes()
     launched = manifest["process"]
@@ -372,8 +401,16 @@ def owned(root, manifest, verify_launch=True):
         remaining = sorted(pid for pid in tree if pid != launched["pid"])
         raise Refused(f"stale or unverified lab process identity. Verified remaining PIDs: {remaining}")
 
-    uncertain = unclear | {entry["pid"] for entry in candidates if missing_ancestor(entry)}
-    uncertain.update(entry["pid"] for entry in tree.values() if entry["unique"] in peers)
+    uncertain = unclear | {
+        entry["pid"] for entry in candidates
+        if missing_ancestor(entry) and not registered_elsewhere(root, entry)
+    }
+    uncertain.update(
+        entry["pid"] for entry in tree.values()
+        if entry["unique"] in peers or (
+            entry["unique"] != launched["unique"] and registered_elsewhere(root, entry)
+        )
+    )
     for pid in hosts:
         if pid in tree:
             continue

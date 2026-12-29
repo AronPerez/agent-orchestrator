@@ -64,15 +64,16 @@ class OwnedLabTest(unittest.TestCase):
         self.send_signal = identity["signal_process"]
         self.process.__globals__["LIB"] = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
 
-    def call(self, *args, ok=True):
+    def call(self, *args, ok=True, registry=None):
+        env = self.env if registry is None else dict(self.env, AO_LAB_PARENT=str(registry))
         result = subprocess.run(
-            ["/bin/bash", SCRIPT, *args], env=self.env, text=True, capture_output=True, timeout=30
+            ["/bin/bash", SCRIPT, *args], env=env, text=True, capture_output=True, timeout=30
         )
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
-    def start_lab(self):
-        output = self.call("start", "--", self.fixture, "daemon")
+    def start_lab(self, registry=None):
+        output = self.call("start", "--", self.fixture, "daemon", registry=registry)
         root = pathlib.Path(output.strip().removeprefix("Registered isolated lab at "))
         pids = root / "data" / "fixture-pids"
         for _ in range(100):
@@ -191,7 +192,6 @@ class OwnedLabTest(unittest.TestCase):
         self.assertEqual((first / "data" / "evidence").read_text(), "keep this evidence")
         self.assertIn(str(second / "data"), self.call("list"))
 
-
     def test_end_after_registered_daemon_exits(self):
         root, daemon, host = self.start_lab()
         self.send_signal(self.process(daemon), signal.SIGKILL)
@@ -207,6 +207,30 @@ class OwnedLabTest(unittest.TestCase):
         self.assertIsNone(self.process(host))
         self.assertEqual((root / "data" / "evidence").read_text(), "keep this evidence")
 
+    def test_end_only_selected_lab_across_registries(self):
+        first, daemon, host = self.start_lab()
+        other_registry = self.parent / "other-registry"
+        other_registry.mkdir(mode=0o700)
+        second, other_daemon, other_host = self.start_lab(other_registry)
+        self.assertIn(str(first / "data"), self.call("list"))
+        self.assertIn(str(second / "data"), self.call("list", registry=other_registry))
+
+        manifest = second / "lab.json"
+        original = manifest.read_text()
+        invalid = json.loads(original)
+        invalid["owner"] = "mismatched launch marker"
+        manifest.write_text(json.dumps(invalid))
+        try:
+            refusal = self.call("end", first, ok=False)
+            self.assertIn("incomplete process census", refusal)
+            self.assert_running(daemon, host, other_daemon, other_host)
+        finally:
+            manifest.write_text(original)
+
+        self.assertIn("Owned processes after 15 s: 0", self.call("end", first))
+        self.assertIsNone(self.process(daemon))
+        self.assertIsNone(self.process(host))
+        self.assert_running(other_daemon, other_host)
 
     def test_end_refuses_incomplete_ancestry_of_escaped_helper(self):
         self.fixture.with_name("escape-helper").touch()
