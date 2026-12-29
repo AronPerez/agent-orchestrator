@@ -283,6 +283,8 @@ func TestServerProfilingListenerBoundary(t *testing.T) {
 				}{
 					{"foreign Host", "Host", "rebound.example", http.StatusForbidden},
 					{"Origin", "Origin", config.DefaultAllowedOrigins[0], http.StatusForbidden},
+					{"empty Origin", "Origin", "", http.StatusForbidden},
+					{"browser metadata", "Sec-Fetch-Site", "cross-site", http.StatusForbidden},
 					{"wrong host identity", "X-AO-Expected-Host-ID", "wrong-host", http.StatusMisdirectedRequest},
 					{"unresolved host", "X-AO-Host", "other-host", http.StatusBadRequest},
 					{"granted token", "Authorization", "Bearer " + token, http.StatusNotFound},

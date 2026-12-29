@@ -99,9 +99,9 @@ func NewWithDeps(cfg config.Config, log *slog.Logger, termMgr *terminal.Manager,
 func withLoopbackProfiles(router http.Handler, hostID string) http.Handler {
 	protect := func(profile http.HandlerFunc) http.Handler {
 		handler := caller.RefuseHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !localControlRequest(r) {
+			if !localControlRequest(r) || !browserRequestAllowed(r, nil) {
 				envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LOCAL_CONTROL_REQUIRED",
-					"Profiling requires a local request without an Origin header.", nil)
+					"Profiling requires a native local request.", nil)
 				return
 			}
 			profile(w, r)
