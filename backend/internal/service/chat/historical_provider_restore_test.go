@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -666,5 +668,119 @@ func assertNoHistoricalBoundary(t *testing.T, fixture historicalProviderFixture)
 	if _, err := fixture.store.ConversationBranch(context.Background(), fixture.conversation.ID,
 		historicalTransitionID+":provider"); !errors.Is(err, domain.ErrNoConversationBranch) {
 		t.Fatalf("historical boundary exists after failed commit: %v", err)
+	}
+}
+
+func TestArchivedChatRestoresAfterProviderPayloadRetention(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+	at := time.Now().UTC().Add(-time.Hour)
+	const generation = "initial-controller"
+	const nativeThread = "native-retention-fixture"
+	session, err := st.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: testProject, Kind: domain.KindWorker, Harness: domain.HarnessCodex, Mode: domain.SessionModeChat,
+		Metadata:  domain.SessionMetadata{ProviderConversationID: nativeThread},
+		CreatedAt: at, UpdatedAt: at,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversation, err := st.CreateConversation(ctx, "retention-fixture", domain.ConversationScopeSession, testProject, session.ID, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ClaimChatControllerGeneration(ctx, session.ID, generation); err != nil {
+		t.Fatal(err)
+	}
+	const turn = "retention-turn"
+	const providerTurn = "native-turn"
+	const eventID = "durable-event-key"
+	const reply = "quartz retained answer"
+	if ok, err := st.AppendUserMessage(ctx, conversation.ID, session.ID, generation,
+		domain.ConversationMessage{ID: "retention-question", Text: "question about quartz", Origin: domain.MessageOriginHuman}, turn, at); err != nil || !ok {
+		t.Fatalf("append question = %v, %v", ok, err)
+	}
+	if err := st.BindTurnToProvider(ctx, turn, providerTurn, at); err != nil {
+		t.Fatal(err)
+	}
+	projectReply := func(tx context.Context) error {
+		if err := st.UpsertActivity(tx, conversation.ID, providerTurn, domain.ConversationActivity{
+			ID: "retention-activity", Kind: domain.ActivityKindCommand,
+			Status: domain.ActivityStatusCompleted, Summary: "read quartz reference", ProviderItemID: "native-activity",
+		}, at); err != nil {
+			return err
+		}
+		return st.AppendAssistantDelta(tx, conversation.ID, "retention-reply", providerTurn, reply, "native-reply", at)
+	}
+	const payload = `{"kind":"message.delta","text":"quartz retained answer"}`
+	if ok, err := st.ProjectProviderEvent(ctx, conversation.ID, session.ID, generation, eventID, "message.delta", payload, at, projectReply); err != nil || !ok {
+		t.Fatalf("project original = %v, %v", ok, err)
+	}
+	if err := st.SettleTurn(ctx, conversation.ID, providerTurn, domain.TurnStateCompleted, "", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordUsage(ctx, conversation.ID, domain.ConversationUsage{TotalTokens: 123}); err != nil {
+		t.Fatal(err)
+	}
+	lcm := lifecycle.New(st, nil)
+	if err := lcm.MarkTerminated(ctx, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.LoadConversationSnapshot(ctx, conversation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, n, err := st.PruneProviderEventPayloads(ctx, time.Now().Add(time.Minute), 0, 16); err != nil || n != 1 {
+		t.Fatalf("prune archived payload = %d, %v", n, err)
+	}
+	if rows, err := st.ProviderEventsSince(ctx, conversation.ID, 0, 16); err != nil || len(rows) != 0 {
+		t.Fatalf("raw archive read = %d rows, %v", len(rows), err)
+	}
+
+	provider := newFakeConversation()
+	provider.providerConversationID = nativeThread
+	driver := fakeDriver{resume: func(cfg ports.ChatResumeConfig) (ports.ChatConversation, error) {
+		if cfg.ProviderConversationID != nativeThread {
+			return nil, fmt.Errorf("resume requested %q, want %q", cfg.ProviderConversationID, nativeThread)
+		}
+		return provider, nil
+	}}
+	var nextID atomic.Int64
+	svc := chatsvc.New(chatsvc.Options{
+		Store: st, Reader: fullSnapshotReader(st), Sessions: st, Drivers: fakeRegistry{driver: driver},
+		NewID: func() string { return fmt.Sprintf("retention-restore-%d", nextID.Add(1)) },
+	})
+	controller, err := svc.Start(ctx, chatsvc.StartConfig{
+		SessionID: session.ID, ProjectID: testProject, Kind: domain.KindWorker, Harness: domain.HarnessCodex,
+		WorkspacePath: t.TempDir(), ProviderConversationID: nativeThread,
+		ControllerReady: historicalControllerReady(lcm, session),
+	})
+	if err != nil {
+		t.Fatalf("restore archived chat: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Stop(context.Background(), session.ID) })
+	restored, found, err := st.GetSession(ctx, session.ID)
+	if err != nil || !found || restored.IsTerminated || controller.ConversationID() != conversation.ID {
+		t.Fatalf("restored owner: found=%v, terminated=%v, conversation=%s, err=%v",
+			found, restored.IsTerminated, controller.ConversationID(), err)
+	}
+	replayed := false
+	if ok, err := st.ProjectProviderEvent(ctx, conversation.ID, session.ID, restored.Metadata.ControllerGeneration,
+		eventID, "message.delta", payload, time.Now(), func(tx context.Context) error {
+			replayed = true
+			return projectReply(tx)
+		}); err != nil || ok || replayed {
+		t.Fatalf("replayed durable event: projected=%v, callback=%v, err=%v", ok, replayed, err)
+	}
+	after, err := st.LoadConversationSnapshot(ctx, conversation.ID)
+	if err != nil || !reflect.DeepEqual(before.Messages, after.Messages) ||
+		!reflect.DeepEqual(before.Turns, after.Turns) || !reflect.DeepEqual(before.Activities, after.Activities) ||
+		after.Conversation.Usage == nil || after.Conversation.Usage.TotalTokens != 123 {
+		t.Fatalf("restore changed materialized history or usage: err=%v", err)
+	}
+	hits, err := st.SearchConversationMessages(ctx, "retained answer")
+	if err != nil || len(hits) != 1 || hits[0].MessageID != "native-reply" {
+		t.Fatalf("restored chat search = %+v, %v", hits, err)
 	}
 }
