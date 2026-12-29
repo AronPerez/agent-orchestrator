@@ -2029,3 +2029,55 @@ test("Change manager works from Team list, tells two managers with one name apar
 	expect(await places()).toEqual(placed);
 	await picture("change-manager-my-layout-1280");
 });
+
+for (const list of ["Team list", "By status"]) test(`after Change manager from ${list} the worker stays selected and in view, and Back returns to its new team @T0`, async ({ page }, testInfo) => {
+	await page.route("http://127.0.0.1:8080/api/v1/access/check", (route) => route.fulfill({ json: { allowed: true } }));
+	await storeManagers(page);
+	const { tree, panel } = await openTeams(page, testInfo);
+	// Low enough that the list has to scroll.
+	await page.setViewportSize({ width: 1280, height: 420 });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	const row = (title: string) => page.locator("button[aria-pressed]").filter({ hasText: new RegExp(`^${title}`) });
+	const worker = row("Confirm tax rounding");
+	const choose = async (from: Locator, submenu: RegExp, choice: RegExp) => {
+		await from.click({ button: "right", position: { x: 4, y: 4 } });
+		await menu.getByRole("menuitem", { name: submenu }).click();
+		await page.getByRole("menuitemradio", { name: choice }).click();
+		await expect(menu).toHaveCount(0);
+	};
+	const moveToMobileTeam = async () => {
+		await worker.click({ button: "right" });
+		await menu.getByRole("menuitem", { name: "Change manager" }).click();
+		await page.getByRole("dialog", { name: "Change manager" }).getByRole("option", { name: /^Mobile team/ }).click();
+	};
+	const expectUnder = async (manager: string) => {
+		await expect(panel.getByText(`Reports to ${manager}`, { exact: true })).toBeVisible();
+		await expect(worker).toHaveAttribute("aria-pressed", "true");
+		await expect(worker).toBeFocused();
+		await expect(worker).toBeInViewport({ ratio: 1 });
+	};
+	await choose(tree, /^Group sessions/, new RegExp(`^${list}`));
+
+	await moveToMobileTeam();
+	await expectUnder("Mobile team");
+	await page.getByRole("button", { name: "Undo" }).click();
+	await expectUnder("Checkout release");
+	await moveToMobileTeam();
+	await expectUnder("Mobile team");
+
+	await choose(worker, /^Focus a team/, /^Mobile team/);
+	const expectOnlyMobileTeam = async () => {
+		await expect(page.getByRole("button", { name: "All teams" })).toBeVisible();
+		await expect(row("Load pictures sooner")).toHaveCount(1);
+		for (const other of ["Check payment retries", "Rank exact matches"]) await expect(row(other)).toHaveCount(0);
+	};
+	await expectOnlyMobileTeam();
+	await worker.dblclick();
+	await expect(page).toHaveURL(/sessions\/release-0/);
+	// Until it has left, Back only shows the same page again.
+	await expect(worker).toHaveCount(0);
+	await page.goBack();
+	await expectOnlyMobileTeam();
+	await expectUnder("Mobile team");
+	await page.screenshot({ path: testInfo.outputPath("back-in-the-new-team.png") });
+});
