@@ -731,7 +731,11 @@ func TestArchivedChatRestoresAfterProviderPayloadRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, n, err := st.PruneProviderEventPayloads(ctx, time.Now().Add(time.Minute), 0, 16); err != nil || n != 1 {
+	head, err := st.ProviderEventRetentionHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, n, err := st.PruneProviderEventPayloads(ctx, time.Now().Add(time.Minute), 0, head, 16); err != nil || n != 1 {
 		t.Fatalf("prune archived payload = %d, %v", n, err)
 	}
 	if rows, err := st.ProviderEventsSince(ctx, conversation.ID, 0, 16); err != nil || len(rows) != 0 {

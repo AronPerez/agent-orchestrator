@@ -8,7 +8,7 @@ Implements the raw-event part of [walkthrough Step 6 and measurement recipe C](.
 - Check session, conversation and branch ownership, open work, review liveness and authentication repair in the same write that clears eligible payloads. Keep live and resumable owners, including hibernated sessions and shared provider history.
 - Retain event identities and materialized messages, activities, turns, search and usage. Replace eligible payloads with valid JSON that denotes absence. Historical reprojection of those payloads requires a recovery copy.
 - Use bounded primary-key windows so sparse eligibility cannot turn a limited update into a full-table scan. Confirm the SQLite query plan on the migrated fixture before considering an index.
-- Run small, cancellable batches from daemon maintenance after startup reconciliation. Save each completed window cursor under the daemon data directory so restarts resume the scan. Reuse incremental page reclaim with a fixed budget. Log payload counts and free pages. Check database and WAL file sizes independently in the lab.
+- Run small, cancellable batches from daemon maintenance after startup reconciliation. Save the fixed scan head and each completed window cursor under the daemon data directory so restarts resume the scan and new arrivals cannot delay wraparound. Reuse incremental page reclaim with a fixed budget. Log payload counts and free pages. Check database and WAL file sizes independently in the lab.
 
 ## Implementation and verification
 

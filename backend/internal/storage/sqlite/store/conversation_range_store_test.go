@@ -175,13 +175,15 @@ func TestProviderEventPayloadRetention(t *testing.T) {
 		}
 	}
 
-	cursor, n, err := s.PruneProviderEventPayloads(ctx, cutoff, 0, 2)
+	head, err := s.ProviderEventRetentionHead(ctx)
+	mustNoError(t, err)
+	cursor, n, err := s.PruneProviderEventPayloads(ctx, cutoff, 0, head, 2)
 	if err != nil || cursor <= 0 || n != 0 {
 		t.Fatalf("protected first batch = cursor %d, pruned %d, err %v", cursor, n, err)
 	}
 	total := int64(0)
 	for range len(tests) {
-		next, n, err := s.PruneProviderEventPayloads(ctx, cutoff, cursor, 2)
+		next, n, err := s.PruneProviderEventPayloads(ctx, cutoff, cursor, head, 2)
 		mustNoError(t, err)
 		if n > 2 || (next != 0 && next <= cursor) {
 			t.Fatalf("batch at %d = cursor %d, pruned %d", cursor, next, n)

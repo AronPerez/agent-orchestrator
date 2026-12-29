@@ -6339,14 +6339,18 @@ func activityToDomain(row gen.ConversationActivity) domain.ConversationActivity 
 	return activity
 }
 
-// PruneProviderEventPayloads clears eligible payloads in one bounded ID window.
-// A zero cursor marks the end of the scan, even when the last window pruned nothing.
-func (s *Store) PruneProviderEventPayloads(ctx context.Context, before time.Time, afterID, batchSize int64) (int64, int64, error) {
+// ProviderEventRetentionHead captures the last ID in a retention scan.
+func (s *Store) ProviderEventRetentionHead(ctx context.Context) (int64, error) {
+	return s.qr.ProviderEventRetentionHead(ctx)
+}
+
+// PruneProviderEventPayloads clears eligible payloads in one window up to the scan head.
+func (s *Store) PruneProviderEventPayloads(ctx context.Context, before time.Time, afterID, scanHead, batchSize int64) (int64, int64, error) {
 	if batchSize <= 0 {
 		return 0, 0, errors.New("provider event retention requires a positive batch size")
 	}
 	throughID, err := s.qr.ProviderEventPayloadWindowEnd(ctx, gen.ProviderEventPayloadWindowEndParams{
-		AfterID: afterID, BatchSize: min(batchSize, 1024),
+		AfterID: afterID, ThroughID: scanHead, BatchSize: min(batchSize, 1024),
 	})
 	if err != nil {
 		return 0, 0, errors.Errorf("find provider event retention window: %w", err)

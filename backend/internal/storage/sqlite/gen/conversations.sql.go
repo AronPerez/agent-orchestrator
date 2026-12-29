@@ -3392,18 +3392,30 @@ const providerEventPayloadWindowEnd = `-- name: ProviderEventPayloadWindowEnd :o
 SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER)
 FROM (
     SELECT id FROM conversation_provider_events
-    WHERE id > ?1
-    ORDER BY id LIMIT ?2
+    WHERE id > ?1 AND id <= ?2
+    ORDER BY id LIMIT ?3
 )
 `
 
 type ProviderEventPayloadWindowEndParams struct {
 	AfterID   int64
+	ThroughID int64
 	BatchSize int64
 }
 
 func (q *Queries) ProviderEventPayloadWindowEnd(ctx context.Context, arg ProviderEventPayloadWindowEndParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, providerEventPayloadWindowEnd, arg.AfterID, arg.BatchSize)
+	row := q.db.QueryRowContext(ctx, providerEventPayloadWindowEnd, arg.AfterID, arg.ThroughID, arg.BatchSize)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const providerEventRetentionHead = `-- name: ProviderEventRetentionHead :one
+SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER) FROM conversation_provider_events
+`
+
+func (q *Queries) ProviderEventRetentionHead(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, providerEventRetentionHead)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err

@@ -1966,6 +1966,7 @@ func TestProviderEventRetentionResumesAFullWindowAfterRestart(t *testing.T) {
 	archive(eligible)
 	maintainProviderEventArchive(ctx, store, log, dir)
 	assertPayload(eligible, true)
+	seed("new-arrivals", providerEventBatchSize*providerEventBatches)
 
 	if err := store.Close(); err != nil {
 		t.Fatal(err)

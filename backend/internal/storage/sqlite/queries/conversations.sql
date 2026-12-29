@@ -2751,11 +2751,14 @@ WHERE conversation_provider_events.conversation_id = sqlc.arg(conversation_id)
 ORDER BY conversation_provider_events.id
 LIMIT sqlc.arg(page_limit);
 
+-- name: ProviderEventRetentionHead :one
+SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER) FROM conversation_provider_events;
+
 -- name: ProviderEventPayloadWindowEnd :one
 SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER)
 FROM (
     SELECT id FROM conversation_provider_events
-    WHERE id > sqlc.arg(after_id)
+    WHERE id > sqlc.arg(after_id) AND id <= sqlc.arg(through_id)
     ORDER BY id LIMIT sqlc.arg(batch_size)
 );
 

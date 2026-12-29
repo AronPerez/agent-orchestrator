@@ -2,11 +2,10 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/hookutil"
@@ -22,6 +21,11 @@ const (
 	providerEventPageLimit = 256
 )
 
+type providerEventCursor struct {
+	after int64
+	head  int64
+}
+
 func maintainProviderEventArchive(ctx context.Context, store *sqlite.Store, log *slog.Logger, dataDir string) {
 	cursorPath := filepath.Join(dataDir, "provider-event-retention.cursor")
 	cursor, err := readProviderEventCursor(cursorPath)
@@ -32,9 +36,21 @@ func maintainProviderEventArchive(ctx context.Context, store *sqlite.Store, log 
 	work, cancel := context.WithTimeout(ctx, providerEventBudget)
 	defer cancel()
 
+	if cursor.head == 0 {
+		cursor.head, err = store.ProviderEventRetentionHead(work)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Warn("read provider event retention head failed", "error", err)
+			}
+			return
+		}
+	}
 	var pruned int64
 	for range providerEventBatches {
-		next, n, err := store.PruneProviderEventPayloads(work, cutoff, cursor, providerEventBatchSize)
+		if cursor.head == 0 {
+			break
+		}
+		last, n, err := store.PruneProviderEventPayloads(work, cutoff, cursor.after, cursor.head, providerEventBatchSize)
 		if err != nil {
 			if ctx.Err() == nil {
 				log.Warn("provider event payload retention failed", "error", err)
@@ -42,16 +58,15 @@ func maintainProviderEventArchive(ctx context.Context, store *sqlite.Store, log 
 			break
 		}
 		pruned += n
-		if next != cursor {
-			if err := hookutil.AtomicWriteFile(cursorPath, strconv.AppendInt(nil, next, 10), 0o600); err != nil {
-				log.Warn("save provider event retention cursor failed", "error", err)
-				break
-			}
-			cursor = next
+		next := providerEventCursor{}
+		if last > 0 && last < cursor.head {
+			next = providerEventCursor{after: last, head: cursor.head}
 		}
-		if cursor == 0 {
+		if err := hookutil.AtomicWriteFile(cursorPath, fmt.Appendf(nil, "%d %d", next.after, next.head), 0o600); err != nil {
+			log.Warn("save provider event retention cursor failed", "error", err)
 			break
 		}
+		cursor = next
 	}
 	if pruned > 0 {
 		log.Debug("provider events pruned", "rows", pruned)
@@ -68,17 +83,18 @@ func maintainProviderEventArchive(ctx context.Context, store *sqlite.Store, log 
 	}
 }
 
-func readProviderEventCursor(path string) (int64, error) {
+func readProviderEventCursor(path string) (providerEventCursor, error) {
+	var cursor providerEventCursor
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return cursor, nil
 	}
 	if err != nil {
-		return 0, err
+		return cursor, err
 	}
-	cursor, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-	if err != nil || cursor < 0 {
-		return 0, errors.New("invalid provider event retention cursor")
+	if _, err := fmt.Sscanf(string(data), "%d %d", &cursor.after, &cursor.head); err != nil ||
+		cursor.after < 0 || cursor.head < cursor.after {
+		return providerEventCursor{}, errors.New("invalid provider event retention cursor")
 	}
 	return cursor, nil
 }
