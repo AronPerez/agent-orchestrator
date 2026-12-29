@@ -100,6 +100,7 @@ type Store interface {
 	SettleTurn(ctx context.Context, conversationID, providerTurnID string, state domain.TurnState, errMessage string, now time.Time) error
 	SettleTurnWithFailureCode(ctx context.Context, conversationID, providerTurnID string, state domain.TurnState, errMessage string, failureCode domain.ConversationFailureCode, usageLimitResetsAt time.Time, now time.Time) error
 	SettleTurnByID(ctx context.Context, turnID string, state domain.TurnState, errMessage string, now time.Time) error
+	FailUnsentTurn(ctx context.Context, turnID, errMessage string, now time.Time) error
 	SettleOrphanedTurns(ctx context.Context, session domain.SessionID, resumedConversationID string, now time.Time) error
 	SettleUnboundRunningTurn(ctx context.Context, conversationID string, session domain.SessionID, turnID string, now time.Time) error
 	CleanupOwnedControllerWork(ctx context.Context, session domain.SessionID, conversationID, generation string, keepHeldQueue bool, now time.Time) (bool, error)
@@ -149,6 +150,8 @@ type Store interface {
 	CancelQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, harness domain.AgentHarness, by domain.QueueStop) error
 	DropQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, by domain.QueueStop) (int64, error)
 	CancelAllQueuedTurns(ctx context.Context, conversationID string, now time.Time) (int, error)
+	CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error
+	ReturnNotesOfTurns(ctx context.Context, turnIDs []string) error
 	CancelQueuedTurnByID(ctx context.Context, conversationID, turnID string, now time.Time) error
 	QueuedTurnMessage(ctx context.Context, conversationID, turnID string) (domain.ConversationMessage, error)
 	QueuedEditDelivery(ctx context.Context, conversationID, clientMessageID string) (string, bool, error)
@@ -407,6 +410,8 @@ type Controller struct {
 	queueStops []*queueStop
 	// personStopped is the cutoff of the last Stop a person pressed that took effect.
 	personStopped time.Time
+	// stopFollowers are the messages a person sent since a Stop whose turn has not ended.
+	stopFollowers []stopFollower
 	// handoff closes source-controller intake while ownership is being changed.
 	// Interface drain keeps dispatching accepted rows, except a held queue during
 	// an account move; interface interrupt and an idle branch mutation stop
@@ -2007,6 +2012,12 @@ func (c *Controller) sendLocked(
 		if err := c.refuseIfHeld(ctx, msg); err != nil {
 			return domain.ConversationTurn{}, err
 		}
+		if queueWhenBusy && !msg.Parked {
+			var err error
+			if msg.Parked, err = c.parksBehindPerson(ctx, msg); err != nil {
+				return domain.ConversationTurn{}, err
+			}
+		}
 	}
 
 	// Bind retries to the client request before adding durable continuation context.
@@ -2077,6 +2088,7 @@ func (c *Controller) sendLocked(
 		Continuation:        msg.Continuation,
 		InteractionAt:       msg.InteractionAt,
 		ExpectedOwnerID:     msg.ExpectedOwnerID,
+		ReportClaimToken:    msg.ReportClaimToken,
 	}
 	if waitsForSwitch {
 		record.ProviderSwitchJSON = msg.QueuedProviderSwitch
@@ -2545,6 +2557,20 @@ func sendNeverArrived(conv ports.ChatConversation, err error) bool {
 	var undelivered interface{ ChatUndelivered() bool }
 	return errors.Is(classify(err), ErrProviderRefused) || errors.Is(err, ports.ErrChatConfigOptionInvalid) ||
 		errors.As(err, &undelivered) && undelivered.ChatUndelivered()
+}
+
+// neverSent reports that dispatch failed with err before the agent got anything.
+func (c *Controller) neverSent(turn domain.ConversationTurn, err error) bool {
+	// Only a SendTurn error returns a failed turn.
+	return turn.State == domain.TurnStateFailed && sendNeverArrived(c.conv, err)
+}
+
+// returnNotes has the one-time notes in queued messages that failed before the
+// agent got them go out with the person's next message.
+func (c *Controller) returnNotes(ctx context.Context, turnIDs ...string) {
+	if err := c.store.ReturnNotesOfTurns(context.WithoutCancel(ctx), turnIDs); err != nil {
+		c.log.Error("failed to return the notes of undelivered messages", "session", c.sessionID, "error", err)
+	}
 }
 
 // ActiveTurnSettings reports the resolved model and reasoning effort the
@@ -3063,7 +3089,7 @@ func (c *Controller) failQueuedSwitch(ctx context.Context, turnID, reason string
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
 	if next, err := c.store.NextQueuedTurn(ctx, c.conversation.ID); err == nil && next.TurnID == turnID {
-		if err := c.store.SettleTurnByID(ctx, turnID, domain.TurnStateFailed, reason, c.now()); err != nil {
+		if err := c.store.FailUnsentTurn(ctx, turnID, reason, c.now()); err != nil {
 			return err
 		}
 	}
@@ -3111,6 +3137,7 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 		c.removeQueueStop(stop)
 		allowDispatch = true
 	}
+	c.releaseToStopFollowers(ctx)
 	// Before the endpoint refresh too, which would stop the agent mid-turn.
 	if c.inUnrecordedTurn() {
 		return nil
@@ -3168,7 +3195,7 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 			// interface cannot switch agents on the way, so the message fails where
 			// the user can send it again.
 			if handoff == controllerHandoffInterfaceDrain || c.queuedSwitch == nil {
-				if err := c.store.SettleTurnByID(ctx, preview[0].TurnID, domain.TurnStateFailed, queuedSwitchInterrupted, c.now()); err != nil {
+				if err := c.store.FailUnsentTurn(ctx, preview[0].TurnID, queuedSwitchInterrupted, c.now()); err != nil {
 					return err
 				}
 				continue
@@ -3191,7 +3218,7 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 		previewMsg, err = c.queuedBatchInput(ctx, preview, nil)
 		if err != nil {
 			if id, ok := invalidBatchTurn(err); ok {
-				if settleErr := c.store.SettleTurnByID(ctx, id, domain.TurnStateFailed, err.Error(), c.now()); settleErr != nil {
+				if settleErr := c.store.FailUnsentTurn(ctx, id, err.Error(), c.now()); settleErr != nil {
 					return settleErr
 				}
 				continue
@@ -3215,16 +3242,19 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 				queuedBatchIDs(batch), err.Error(), c.now(), false); failErr != nil {
 				return errors.Join(err, failErr)
 			}
+			c.returnNotes(ctx, queuedBatchIDs(batch)...)
 			return err
 		}
 	}
 	followers := queuedBatchIDs(batch[1:])
 	turn, err := c.dispatch(ctx, batch[0].TurnID, msg, c.now(), true, followers, queuedClientIDs(batch))
 	if err != nil {
-		// Only a SendTurn error returns a failed turn.
-		if c.reviewID != "" && turn.State == domain.TurnStateFailed && sendNeverArrived(c.conv, err) {
-			if failErr := c.store.FailRefusedReviewPasses(context.WithoutCancel(ctx), queuedBatchIDs(batch), c.now()); failErr != nil {
-				c.log.Error("failed to fail undelivered review passes", "session", c.sessionID, "error", failErr)
+		if c.neverSent(turn, err) {
+			c.returnNotes(ctx, queuedBatchIDs(batch)...)
+			if c.reviewID != "" {
+				if failErr := c.store.FailRefusedReviewPasses(context.WithoutCancel(ctx), queuedBatchIDs(batch), c.now()); failErr != nil {
+					c.log.Error("failed to fail undelivered review passes", "session", c.sessionID, "error", failErr)
+				}
 			}
 		}
 		c.log.Error("failed to dispatch queued batch", "session", c.sessionID,

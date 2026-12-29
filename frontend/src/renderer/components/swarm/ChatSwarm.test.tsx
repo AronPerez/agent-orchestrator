@@ -1664,6 +1664,40 @@ describe("a chat's recorded swarms", () => {
 		expect(view()).toMatchObject({ view: "swarm", isOpen: true });
 	});
 
+	describe("while the goal's agent waits for the person", () => {
+		const asking = session("orch-1", { kind: "orchestrator", status: "needs_input" });
+		const finished = (id: string, over: Partial<Swarm> = {}) =>
+			record({ id, clientMessageId: `ao-task-${id}`, state: "done", endedAt: "2026-01-01T01:00:00Z", workers: [started(`${id}-worker`, { state: "finished" })], ...over });
+
+		it("asks for the reports of a running swarm for its card, and of no finished one", async () => {
+			h.daemon.swarms = [
+				finished("answered", { result: "Done." }),
+				finished("unanswered"),
+				record({ id: "older", clientMessageId: "ao-task-older", requestedAt: "2026-01-01T02:00:00Z", workers: [started("older-worker")] }),
+				// The chat's own, which the message box asks for too.
+				record({ id: "newest", clientMessageId: "ao-task-newest", requestedAt: "2026-01-01T03:00:00Z", workers: [started("newest-worker")] }),
+			];
+			h.workspaces = project([worker, asking]);
+			const { client } = renderChat(worker, { text: "" });
+
+			await waitFor(() => expect(cards()).toHaveLength(4));
+			await waitFor(() => expect(h.daemon.reportReads.flat()).toContain("older-worker"));
+			await waitFor(() => expect(client.isFetching()).toBe(0));
+			expect(new Set(h.daemon.reportReads.flat())).toEqual(new Set(["older-worker", "newest-worker"]));
+			expect(cards().filter((drawn) => drawn.textContent?.includes("Finished"))).toHaveLength(1);
+		});
+
+		it("still needs you at the message box for a finished swarm, asked about a report from before its end", async () => {
+			h.daemon.reports = [{ sessionId: "sw1-worker", deliveredTurnId: "turn-report", createdAt: "2026-01-01T00:59:00Z" }];
+			h.daemon.activities["orch-1"] = [{ id: "q1", requestId: "req-1", turnId: "turn-report", activityKind: "user_input", status: "pending" }];
+			h.daemon.swarms = [finished("sw1", { result: "Done." })];
+			h.workspaces = project([worker, asking]);
+			renderChat(worker, { text: "" });
+
+			expect(await entry("Swarm needs you")).toBeInTheDocument();
+		});
+	});
+
 	it("offers only the view of an open swarm in the + menu", async () => {
 		const { user } = shown(record({ workers: [started("w1")] }));
 		// On the card and at the message box.

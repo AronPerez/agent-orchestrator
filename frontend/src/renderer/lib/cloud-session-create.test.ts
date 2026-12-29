@@ -134,6 +134,22 @@ describe("createCloudChatSessionWithFiles", () => {
 		expect(client.sendSessionMessage.mock.calls[1]).toEqual(client.sendSessionMessage.mock.calls[0]);
 	});
 
+	// A task edited after its answer was lost goes out under a new request id:
+	// it takes every file it has now, and leaves the first try's session alone.
+	it("starts an edited task on its own, with every file, beside the session a failed cleanup left", async () => {
+		const client = clientFor();
+		client.sendSessionMessage.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+		client.deleteSession.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+		const upload = vi.fn(async (_sessionId: string, file: { name?: string }) => ({ id: `id-${file.name}` }));
+		await expect(createCloudChatSessionWithFiles(client, "org-1", chatBody, files, upload, { idempotencyKey: "req-first" })).rejects.toBeInstanceOf(CloudTaskFilesUncertainError);
+		client.deleteSession.mockClear();
+		const now = [...files, { mimeType: "text/plain", data: "bmV3", name: "added.txt" }];
+		await createCloudChatSessionWithFiles(client, "org-1", { ...chatBody, prompt: "Edited" }, now, upload, { idempotencyKey: "req-edited" });
+		expect(client.createSession.mock.calls[1]![2].idempotencyKey).toMatch(/^req-edited:files:/);
+		expect(client.sendSessionMessage.mock.calls[1]![2]).toMatchObject({ text: "Edited", attachmentIds: now.map((file) => `id-${file.name}`) });
+		expect(client.deleteSession).not.toHaveBeenCalled();
+	});
+
 	// The page that retries may be a reloaded one, with the request id from its
 	// pending launch: the attempt it continues is kept across the reload.
 	it("continues an unsettled attempt after a reload", async () => {

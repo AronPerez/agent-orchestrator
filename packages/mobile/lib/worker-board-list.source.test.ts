@@ -37,9 +37,9 @@ describe("worker row second line", () => {
 	// status's colour and glyph, and no pill at all without one.
 	it("reads project and machine alone, with the pull request in a pill", () => {
 		expect(row).not.toContain("row.branch");
-		expect(row).toContain("{row.project}</Text>");
+		expect(row).toContain("{wraps ? breakAfterDots(row.project) : row.project}</Text>");
 		// The pill follows the pull request, not the session's status.
-		expect(row).toContain("{pr ? <PullRequestPill pr={pr}");
+		expect(row).toContain("{pr ? beside(<PullRequestPill pr={pr}");
 		expect(row).not.toContain("statusVisual(t, session.status).color");
 	});
 });

@@ -49,6 +49,7 @@ import { useRemoteWorkspaces } from "../hooks/useWorkspaceQuery";
 import { clearOptimisticSessionKill, trackOptimisticSessionKill } from "../hooks/optimistic-session-kills";
 import { useRemoteUnpinStore } from "../stores/remote-unpin-store";
 import { sessionUiKey } from "../lib/hosts";
+import { appI18n } from "../i18n";
 import { connectHost, disconnectHost } from "../lib/host-clients";
 import { resetPRTabs, usePRTabs } from "../lib/pr-tabs";
 import { useLeaveShareSupportStore } from "../lib/leave-share";
@@ -4073,6 +4074,49 @@ describe("Sidebar", () => {
 		expect(marker("ci task")).toHaveClass("icon-circle-alert", "text-destructive");
 	});
 
+	describe("a session whose start failed", () => {
+		const at = "2026-06-30T00:00:00Z";
+		const working: WorkspaceSession = { ...session, id: "proj-1-work", title: "working task", status: "working", updatedAt: "2026-06-30T03:00:00Z", activity: { state: "active", lastActivityAt: at } };
+		const resting: WorkspaceSession = { ...session, id: "proj-1-rest", title: "resting task", status: "idle", updatedAt: "2026-06-30T02:00:00Z", activity: { state: "idle", lastActivityAt: at } };
+		const failed: WorkspaceSession = { ...resting, id: "proj-1-failed", title: "failed task", updatedAt: "2026-06-30T01:00:00Z", provisionState: "failed", provisionError: "The agent exited while it was starting." };
+		const mark = (row: HTMLElement) => row.querySelector<SVGElement | HTMLElement>("[data-session-status]");
+
+		it("shows the red alert, moves up like a row with failing checks, and says what failed", () => {
+			renderSidebar({ workspaces: [{ ...workspace, sessions: [working, resting, failed] }] });
+
+			const row = screen.getByRole("treeitem", { name: "Open failed task · Failed to start" });
+			expect(mark(row)).toHaveAttribute("data-session-marker", "attention");
+			expect(mark(row)).toHaveClass("icon-circle-alert", "text-destructive");
+			const titles = screen.getAllByLabelText(/^Open (working|resting|failed) task/).map((item) => item.getAttribute("aria-label"));
+			expect(titles).toEqual(["Open failed task · Failed to start", "Open working task", "Open resting task"]);
+			// A working and a resting session keep their own marks.
+			expect(mark(screen.getByLabelText("Open working task"))).toHaveAttribute("data-session-spinner");
+			expect(mark(screen.getByLabelText("Open resting task"))).toHaveAttribute("data-session-idle", "idle");
+		});
+
+		it("loses the alert once it is started again and works", () => {
+			const starting: WorkspaceSession = { ...resting, id: "proj-1-starting", title: "starting task", provisionState: "provisioning" };
+			const restarted: WorkspaceSession = { ...working, id: "proj-1-restarted", title: "restarted task", provisionState: "ready" };
+			renderSidebar({ workspaces: [{ ...workspace, sessions: [starting, restarted] }] });
+
+			for (const title of ["starting task", "restarted task"]) {
+				const row = screen.getByRole("treeitem", { name: `Open ${title}` });
+				expect(mark(row)).toHaveAttribute("data-session-spinner");
+				expect(row.querySelector("[data-session-marker]")).not.toBeInTheDocument();
+			}
+		});
+
+		it("says it in the app's language", async () => {
+			await act(() => appI18n.changeLanguage("de"));
+			try {
+				renderSidebar({ workspaces: [{ ...workspace, sessions: [failed] }] });
+				expect(screen.getByRole("treeitem", { name: "failed task · Start fehlgeschlagen öffnen" })).toBeInTheDocument();
+			} finally {
+				await act(() => appI18n.changeLanguage("en"));
+			}
+		});
+	});
+
 	it("gives Scratchpad rows the same status icons and age as project rows", () => {
 		const adhoc = { ...session, workspaceId: STANDALONE_WORKSPACE_ID, workspaceName: "Scratchpad", lastUserMessageAt: "2026-06-29T23:55:00Z" };
 		renderSidebar({
@@ -4171,6 +4215,14 @@ describe("Sidebar", () => {
 		renderSidebar({ expandedProjectIds: [], workspaces: [{ ...workspace, sessions: [unread, working, input] }] });
 		expect(projectMarker()).toHaveAttribute("data-project-marker", "input");
 		expect(projectMarker()).toHaveClass("icon-question-mark", "text-status-in-review");
+	});
+
+	it("keeps the unread dot of a collapsed project whose news is a failed start", () => {
+		useUiStore.setState({ projectAvatars: false });
+		useSessionReadStore.setState({ baseline: 0, readAt: {} });
+		const failed = { ...session, status: "idle", activity: { state: "idle", lastActivityAt: "2026-06-30T00:00:00Z" }, provisionState: "failed" } as const;
+		renderSidebar({ expandedProjectIds: [], workspaces: [{ ...workspace, sessions: [failed] }] });
+		expect(document.querySelector("[data-project-folder-icon] [data-project-marker]")).toHaveAttribute("data-project-marker", "unread");
 	});
 
 	it("keeps the open session read while its project is collapsed", () => {
@@ -6829,6 +6881,17 @@ describe("Sidebar folders in quiet rows", () => {
 			notifyRouteChange();
 		});
 		await waitFor(() => expect(rowsIn("session-list-proj-1")).toEqual(["Bugs", "fix", "form"]));
+	});
+
+	it("shows a failed start on its closed folder, with the words for it", () => {
+		useSidebarViewStore.setState({ collapsedFolders: new Set(["bugs"]) });
+		renderSidebar({
+			workspaces: [project([at("fix", 5, { provisionState: "failed" }), at("form", 4)])],
+			seed: seedFolders({ "proj-1": [{ id: "bugs", name: "Bugs", sessionKeys: ["fix"] }] }),
+		});
+		const folder = folderRow("Bugs, 1, Failed to start");
+		expect(folder.querySelector("[data-session-status]")).toHaveAttribute("data-session-marker", "attention");
+		expect(screen.queryByRole("treeitem", { name: /^Open fix/ })).not.toBeInTheDocument();
 	});
 
 	it("counts only sessions outside folders behind Show more, whatever the folders hold", async () => {

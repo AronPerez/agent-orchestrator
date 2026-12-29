@@ -674,6 +674,7 @@ export type FakeWorker = {
 	branch?: string;
 	status?: string;
 	activity?: "active" | "idle" | "waiting_input" | "exited";
+	provisionState?: WorkspaceSession["provisionState"];
 	autoInjectCI?: boolean;
 	prs?: WorkspaceSession["prs"];
 	previewUrl?: string;
@@ -843,6 +844,7 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 				createdAt: w.createdAt ?? nowIso,
 				updatedAt: new Date().toISOString(),
 				activity: { state: w.activity ?? "active", lastActivityAt: new Date().toISOString() },
+				provisionState: w.provisionState,
 				previewUrl: w.previewUrl,
 				previewRevision: w.previewRevision,
 				artifactFiles: w.artifactFiles,

@@ -253,6 +253,10 @@ func (s *Service) SteerOrSend(
 	result, err := controller.SteerOrSend(ctx, msg, recoverOnly)
 	if err == nil {
 		heard("")
+		// Words steered into a turn, or sent before, start no new message.
+		if !result.Steered && !result.Duplicate {
+			s.followPersonsRelay(ctx, id, msg, result.Turn)
+		}
 	}
 	return result, err
 }
@@ -521,7 +525,7 @@ func (c *Controller) startQueueLocked(ctx context.Context, turnID string) (Promo
 		if _, invalid := invalidBatchTurn(err); !invalid {
 			return PromoteQueuedTurnResult{}, err
 		}
-		if settleErr := c.store.SettleTurnByID(ctx, turnID, domain.TurnStateFailed, err.Error(), c.now()); settleErr != nil {
+		if settleErr := c.store.FailUnsentTurn(ctx, turnID, err.Error(), c.now()); settleErr != nil {
 			return PromoteQueuedTurnResult{}, settleErr
 		}
 		return PromoteQueuedTurnResult{}, errors.Errorf("%w: %s: %w", ErrTurnNotQueued, turnID, err)
@@ -874,9 +878,14 @@ func (c *Controller) SteerOrSend(
 	}
 
 	if !domain.UserSentMessage(normalizeOrigin(msg.Origin), msg.SenderSessionID, msg.AuthoredByUser) {
-		if held, err := c.queueHeld(ctx); err != nil {
+		held, err := c.queueHeld(ctx)
+		if err == nil && !held {
+			held, err = c.parksBehindPerson(ctx, msg)
+		}
+		if err != nil {
 			return SteerOrSendResult{}, err
-		} else if held || c.userWaits(ctx) {
+		}
+		if held || c.userWaits(ctx) {
 			turn, err := c.sendLocked(ctx, msg, true, nil, nil, nil)
 			return SteerOrSendResult{Turn: turn}, err
 		}
@@ -889,6 +898,16 @@ func (c *Controller) SteerOrSend(
 		}
 		if !errors.Is(err, ErrNoActiveTurn) {
 			return SteerOrSendResult{}, err
+		}
+		// The turn is over, and how it ended is not read yet. Until then a message
+		// nobody typed must not send the person's queued ones.
+		if !sentByUser(msg) {
+			if queued, err := personsMessageQueued(ctx, c.store, c.conversation.ID); err != nil {
+				return SteerOrSendResult{}, err
+			} else if queued {
+				turn, err := c.sendLocked(ctx, msg, true, nil, nil, nil)
+				return SteerOrSendResult{Turn: turn}, err
+			}
 		}
 	}
 	// A turn AO holds no record of cannot be steered, and the batch below would
@@ -930,6 +949,9 @@ func (c *Controller) SteerOrSend(
 			if failErr := c.store.FailQueuedBatch(context.WithoutCancel(ctx), c.conversation.ID,
 				queuedBatchIDs(batch), reason, c.now(), false); failErr != nil {
 				c.log.Error("failed to settle fallback batch", "error", failErr)
+			}
+			if c.neverSent(turn, err) {
+				c.returnNotes(ctx, queuedBatchIDs(batch)...)
 			}
 		}
 		return SteerOrSendResult{}, err

@@ -288,6 +288,22 @@ func TestDecisionsAPI_ListSearchAndGet(t *testing.T) {
 	}
 }
 
+func TestDecisionsAPI_HistoryLeavesOutAChangeOfStream(t *testing.T) {
+	srv := newDecisionServer(t, &fakeDecisionService{entries: []domain.DecisionEntry{
+		{ID: "dent_1", Origin: "h_a", CallID: "dec_1", Kind: domain.DecisionKindRaised, Payload: json.RawMessage(raiseDecisionBody), AuthorKind: domain.DecisionAuthorSession},
+		{ID: "dent_2", Origin: "h_a", CallID: "dec_1", Kind: domain.DecisionKindStreamChanged, Payload: json.RawMessage(`{"streamSessionId":"w-2","streamName":"Payments"}`), AuthorKind: domain.DecisionAuthorSystem},
+		{ID: "dent_3", Origin: "h_a", CallID: "dec_1", Kind: domain.DecisionKindDismissed, Payload: json.RawMessage(`{}`), AuthorKind: domain.DecisionAuthorPerson},
+	}})
+	body, status := decisionRequest(t, srv, http.MethodGet, "/api/v1/decisions/dec_1", "", "")
+	var got controllers.DecisionDetailResponse
+	if err := json.Unmarshal(body, &got); err != nil || status != http.StatusOK {
+		t.Fatalf("status %d, %v: %s", status, err, body)
+	}
+	if len(got.History) != 2 || got.History[0].ID != "dent_1" || got.History[1].ID != "dent_3" {
+		t.Fatalf("history = %+v", got.History)
+	}
+}
+
 func TestDecisionsAPI_ExplicitBlankQueryUsesSearchValidation(t *testing.T) {
 	for _, path := range []string{"/api/v1/decisions?q=", "/api/v1/decisions?q=%20%20"} {
 		t.Run(path, func(t *testing.T) {
@@ -864,7 +880,11 @@ func (f *fakeStaffingService) StaffingCalls(_ context.Context, turnIDs, _ []stri
 
 type fixedCallerTurn string
 
-func (t fixedCallerTurn) CallerTurnID(context.Context, domain.SessionID) string { return string(t) }
+func (t fixedCallerTurn) CallerTurnID(context.Context, domain.SessionID) string { return "" }
+
+func (t fixedCallerTurn) TeamRequestTurnID(context.Context, domain.SessionID) string {
+	return string(t)
+}
 
 func TestDecisionsAPI_TeamRequestKeepsItsTurnAndIsReadByIt(t *testing.T) {
 	svc := &fakeStaffingService{fakeDecisionService: &fakeDecisionService{}}

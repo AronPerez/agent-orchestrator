@@ -35,6 +35,8 @@ type Deps struct {
 	// Send delivers a notice without interrupting a turn. A chat takes a
 	// repeated messageID as the same message.
 	Send func(ctx context.Context, id domain.SessionID, text, messageID string) error
+	// LedgerOrigin names this computer in the decision ledger.
+	LedgerOrigin string
 	// Now defaults to time.Now, Logger to slog.Default.
 	Now    func() time.Time
 	Logger *slog.Logger
@@ -44,8 +46,9 @@ type Deps struct {
 type Service struct {
 	d Deps
 	// delivering keeps two passes from sending the same notice.
-	delivering sync.Mutex
-	due        chan struct{}
+	delivering     sync.Mutex
+	due            chan struct{}
+	questionsMoved func()
 }
 
 // New returns a Service.
@@ -59,6 +62,10 @@ func New(d Deps) *Service {
 	return &Service{d: d, due: make(chan struct{}, 1)}
 }
 
+// OnQuestionsMoved calls moved after a change that moved waiting questions. Set
+// it before the first change.
+func (s *Service) OnQuestionsMoved(moved func()) { s.questionsMoved = moved }
+
 // Change makes worker report to manager, or as it did when it was started when
 // manager is empty.
 func (s *Service) Change(ctx context.Context, worker, manager domain.SessionID) (domain.ManagerChanged, error) {
@@ -68,11 +75,15 @@ func (s *Service) Change(ctx context.Context, worker, manager domain.SessionID) 
 	}
 	changed, err := s.d.Store.ChangeSessionManager(ctx, domain.ManagerChange{
 		Worker: worker, Manager: manager, At: s.d.Now().UTC(), NoticeID: "manager-change:" + hex.EncodeToString(raw),
+		LedgerOrigin: s.d.LedgerOrigin,
 	})
 	if err != nil {
 		return domain.ManagerChanged{}, Refusal(err)
 	}
 	s.wake()
+	if changed.MovedQuestions > 0 && s.questionsMoved != nil {
+		s.questionsMoved()
+	}
 	return changed, nil
 }
 

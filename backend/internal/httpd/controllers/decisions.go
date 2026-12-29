@@ -100,7 +100,7 @@ func (c *DecisionsController) raise(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := decisionActor(r)
 	if c.Turns != nil && strings.TrimSpace(req.Reference) == domain.GoalStaffingDecisionReference {
-		input.OriginTurnID = c.Turns.CallerTurnID(r.Context(), actor.Session)
+		input.OriginTurnID = c.Turns.TeamRequestTurnID(r.Context(), actor.Session)
 	}
 	call, err := c.Svc.Raise(r.Context(), actor, input)
 	if err != nil {
@@ -288,10 +288,12 @@ func (c *DecisionsController) get(w http.ResponseWriter, r *http.Request) {
 	}
 	response := DecisionDetailResponse{
 		Call:    decisionCallResponse(detail.Call),
-		History: make([]DecisionEntryResponse, len(detail.Entries)),
+		History: make([]DecisionEntryResponse, 0, len(detail.Entries)),
 	}
-	for i := range detail.Entries {
-		response.History[i] = decisionEntryResponse(detail.Entries[i])
+	for _, entry := range detail.Entries {
+		if entry.Kind != domain.DecisionKindStreamChanged {
+			response.History = append(response.History, decisionEntryResponse(entry))
+		}
 	}
 	envelope.WriteJSON(w, http.StatusOK, response)
 }

@@ -30,6 +30,8 @@ import { useSwarmStore } from "./swarm/swarm-request";
 import { openSwarmPanel } from "./swarm/openSwarm";
 import { inspectorIsOpen, rememberedFileDisplayMode, useUiStore, type InspectorView } from "../stores/ui-store";
 import { useTerminalResetStore } from "../stores/terminal-reset-store";
+import { useSplitPanesStore } from "../stores/split-panes-store";
+import { SESSION_TAB_KEY, sessionPaneKey } from "../lib/pane-split";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
 import { setChatDraftBoundary } from "../lib/chat-draft-boundary";
 import { chatDraftScopeKey } from "../lib/chat-drafts";
@@ -319,6 +321,9 @@ vi.mock("../lib/api-client", () => ({
 	},
 	apiErrorCode: (error: { code?: string }) => error.code,
 	apiErrorMessage: (_error: unknown, fallback: string) => fallback,
+	// The split panes' relay opens no socket without a trusted address.
+	hasTrustedApiBaseUrl: () => false,
+	subscribeApiBaseUrl: () => () => undefined,
 }));
 
 const { workspaces, workspaceQueryState, shellTerminalsState } = vi.hoisted(() => {
@@ -1352,6 +1357,27 @@ describe("SessionView", () => {
 			}
 			return { data: { reviewerHandleId: "", reviews: [], runs: [] }, error: undefined };
 		});
+	});
+
+	it("marks a split pane's title with the red alert when its session's start failed", async () => {
+		const shown = workerSession("sess-2");
+		const before = { ...shown };
+		Object.assign(shown, { mode: "chat", status: "idle", activity: undefined, provisionState: "failed" });
+		const { developerMode, splitPanes } = useUiStore.getState();
+		useUiStore.setState({ developerMode: true, splitPanes: true });
+		useSplitPanesStore.getState().splitBeside("sess-1", SESSION_TAB_KEY, sessionPaneKey("sess-2"), "right");
+		try {
+			render(<SessionView sessionId="sess-1" />);
+			await waitFor(() => {
+				const title = document.querySelector(`[data-split-pane-header="${sessionPaneKey("sess-2")}"]`);
+				expect(title?.querySelector("[data-session-marker]")).toHaveAttribute("data-session-marker", "attention");
+			});
+		} finally {
+			for (const key of Object.keys(shown)) delete (shown as Record<string, unknown>)[key];
+			Object.assign(shown, before);
+			useSplitPanesStore.getState().updateGroups("sess-1", () => []);
+			useUiStore.setState({ developerMode, splitPanes });
+		}
 	});
 
 	it("keeps a PR tab open beside the chat when already docked there", () => {

@@ -485,7 +485,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 					</h3>
 					{historyOpen ? (
 						<ol id={historyId} aria-label={t("decisions.history")} data-history-style={page ? "timeline" : "list"} className={cn("flex flex-col", page ? "ml-1 gap-3 border-l border-border-strong pl-4" : "gap-2.5")}>
-							{history.map((item) => (
+							{history.filter((item) => item.kind !== "stream_changed").map((item) => (
 								<li
 									key={item.id}
 									// oxlint-disable-next-line shadcn/no-arbitrary-values -- The history dot uses a fixed 20.5px offset to sit over the one-pixel timeline rail at the original inset.

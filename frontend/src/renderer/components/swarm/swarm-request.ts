@@ -3,6 +3,7 @@ import { isSupportedImageAttachment, type FileAttachment } from "../../hooks/use
 import { agentLabel } from "../../lib/agent-options";
 import { apiErrorCode, apiErrorMessage } from "../../lib/api-client";
 import { toWireAttachments, type OutgoingAttachment } from "../../lib/attachment-uploads";
+import { rememberAttachmentName } from "../../lib/chat-attachment-names";
 import type { ChatDraftAttachment } from "../../lib/chat-drafts";
 import { clientForSessionHost } from "../../lib/host-clients";
 import { LOCAL_HOST, sessionUiKey } from "../../lib/hosts";
@@ -297,6 +298,10 @@ async function stage(hostId: string | undefined, sessionId: string, files: Outgo
 		body: { attachments: await toWireAttachments(files, hostId), draft: true },
 	});
 	if (error) return { error: apiErrorMessage(error) };
+	data?.paths?.forEach((path, index) => {
+		const name = files[index]?.name;
+		if (name) rememberAttachmentName(path, name);
+	});
 	return {
 		files: (data?.paths ?? []).map((path, index) => ({
 			path,

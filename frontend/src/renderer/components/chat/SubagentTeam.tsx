@@ -246,7 +246,7 @@ function TeamSummary({ counts }: { counts: StateCounts }) {
 	const { t } = useTranslation();
 	const parts: { key: string; text: string; className: string }[] = [];
 	if (counts.waiting) {
-		parts.push({ key: "waiting", text: t("chat.reports.needsYou", { count: counts.waiting }), className: "text-status-needs-you" });
+		parts.push({ key: "waiting", text: t("chat.reports.needsYou", { count: counts.waiting }), className: "text-status-in-review" });
 	}
 	if (counts.done) {
 		parts.push({ key: "done", text: t("chat.subagent.summary.done", { count: counts.done }), className: "text-muted-foreground" });
@@ -412,7 +412,7 @@ export function SubagentAvatar({ harness, state, centered = false }: { harness?:
 						transition={{ duration: reducedMotion ? 0 : MOTION_S.normal, ease: EASE_OUT }}
 						className={cn(
 							"absolute -bottom-0.5 -right-0.5 size-1.5 rounded-full ring-1 ring-background",
-							state === "working" ? "bg-status-working" : state === "waiting" ? "bg-status-needs-you" : "bg-destructive",
+							state === "working" ? "bg-status-working" : state === "waiting" ? "bg-status-in-review" : "bg-destructive",
 						)}
 					/>
 				) : null}
@@ -439,7 +439,7 @@ export function StateGlyph({ state }: { state: SubagentState }) {
 			</span>
 		);
 	} else if (state === "waiting") {
-		glyph = <span className="text-caption text-status-needs-you">{t("chat.subagent.state.waiting")}</span>;
+		glyph = <span className="text-caption text-status-in-review">{t("chat.subagent.state.waiting")}</span>;
 	} else if (state === "done") {
 		glyph = undefined;
 	} else if (state === "failed") {
