@@ -2299,13 +2299,19 @@ func heldQueueForSettlement(ctx context.Context, q *gen.Queries, conversationID 
 
 // SettleStrandedActivities settles rows on finished turns and child runs or idle
 // compactions whose controller state cannot be restored, including live reconnects.
-func (s *Store) SettleStrandedActivities(ctx context.Context, conversationID string, now time.Time) error {
+// The rows named in stillRunning are left as they are.
+func (s *Store) SettleStrandedActivities(ctx context.Context, conversationID string, now time.Time, stillRunning ...string) error {
+	kept, err := json.Marshal(stillRunning)
+	if err != nil {
+		return errors.Errorf("encode the running activities of %s: %w", conversationID, err)
+	}
 	q, unlock := s.conversationWriter(ctx)
 	defer unlock()
 	if err := q.SettleStrandedConversationActivities(ctx,
 		gen.SettleStrandedConversationActivitiesParams{
 			UpdatedAt:      now,
 			ConversationID: conversationID,
+			StillRunning:   string(kept),
 		}); err != nil {
 		return errors.Errorf("settle stranded activities in %s: %w", conversationID, err)
 	}
