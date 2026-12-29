@@ -1567,7 +1567,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		s.finishLostTurnlessText(ctx, cfg.SessionID, conversation.ID)
 	}
 	// A live reconnect restores neither settled-turn notices nor open compactions.
-	s.settleStrandedActivities(ctx, cfg.SessionID, conversation.ID, s.allowedToolRows(ctx, owner, cfg.SessionID, liveRows))
+	s.settleStrandedActivities(ctx, cfg.SessionID, conversation.ID, s.allowedToolRows(ctx, conv, owner, cfg.SessionID, liveRows))
 	// A fresh generation per launch, so events from the controller this one
 	// replaced can be told apart from the current one's.
 	controller := newController(

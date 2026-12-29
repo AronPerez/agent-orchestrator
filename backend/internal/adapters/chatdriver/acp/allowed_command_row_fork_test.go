@@ -116,6 +116,13 @@ func TestStartClosesACommandThatNoLongerRuns(t *testing.T) {
 			},
 			start: newAgent,
 		},
+		"its agent was replaced just before the service stopped": {
+			setup: allowedAfterItsTurn,
+			start: func(chat *turnlessChat) {
+				chat.agentStarted = time.Now()
+				chat.restart()
+			},
+		},
 		"the agent said that it stopped": {
 			config: Config{ReportsWorkState: true},
 			setup: func(t *testing.T, config Config) *turnlessChat {
