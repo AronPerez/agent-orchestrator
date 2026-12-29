@@ -143,6 +143,8 @@ const workerIdsOf = (swarm: Swarm) => swarm.workers.filter((worker) => !worker.r
 /** The workers that report to the goal's session: it started them, not another worker. */
 const reporterIdsOf = (swarm: Swarm) => workerIdsOf({ ...swarm, workers: swarm.workers.filter((worker) => !worker.startedBySessionId) });
 
+const wholeSecond = (at: string) => Math.floor(Date.parse(at) / 1000);
+
 /**
  * The turns of each goal's session that took its workers' reports. Read only
  * while that session waits for someone: its agent may have asked in one.
@@ -175,8 +177,10 @@ function useReportTurns(entries: readonly SwarmOnHost[], sessionsOf: (hostId: Ho
 	const reports = new Map([...asking.keys()].map((key, index) => [key, results[index]?.data ?? []] as const));
 	return (swarm: Swarm, hostId: HostId | undefined): string[] => {
 		const workerIds = reporterIdsOf(swarm);
-		return (reports.get(sessionUiKey(swarm.recipientSessionId, hostId)) ?? []).flatMap(({ sessionId, deliveredTurnId }) =>
-			deliveredTurnId && workerIds.includes(sessionId) ? [deliveredTurnId] : []);
+		// What a worker reports after the swarm ended is about other work. Whole seconds, as task status compares them.
+		const ended = swarm.endedAt ? wholeSecond(swarm.endedAt) : Infinity;
+		return (reports.get(sessionUiKey(swarm.recipientSessionId, hostId)) ?? []).flatMap(({ sessionId, deliveredTurnId, createdAt }) =>
+			deliveredTurnId && workerIds.includes(sessionId) && wholeSecond(createdAt) <= ended ? [deliveredTurnId] : []);
 	};
 }
 

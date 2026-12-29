@@ -219,12 +219,12 @@ describe("SwarmPanel", () => {
 	});
 
 	describe("while the goal's agent handles a worker's report", () => {
-		const report = (sessionId: string, deliveredTurnId: string, deliveryState = "acknowledged") => ({ sessionId, deliveredTurnId, deliveryState });
-		const open = async () => {
+		const report = (sessionId: string, deliveredTurnId: string, deliveryState = "acknowledged") => ({ sessionId, deliveredTurnId, deliveryState, createdAt: "2026-12-24T20:10:00Z" });
+		const open = async (overrides: Partial<Swarm> = {}) => {
 			load(session("w1"), session("old"), session("w9"), session("orch", { kind: "orchestrator", status: "needs_input" }));
-			const { client } = draw(swarm({ workers: [worker(), worker({ sessionId: "old", name: "Old", reused: true, state: undefined })] }));
+			const { client } = draw(swarm({ workers: [worker(), worker({ sessionId: "old", name: "Old", reused: true, state: undefined })], ...overrides }));
 			await waitFor(() => expect(client.isFetching()).toBe(0));
-			return async (page: unknown, state: "Needs you" | "In progress") => {
+			return async (page: unknown, state: "Needs you" | "In progress" | "Finished") => {
 				pages.current = { orch: page };
 				await client.invalidateQueries();
 				await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(state));
@@ -262,6 +262,16 @@ describe("SwarmPanel", () => {
 			await shows(answered, "In progress");
 			// The goal is a person's message too.
 			await shows({ ...question("turn-1"), turns: [{ id: "turn-1", hasHumanPrompt: true }] }, "Needs you");
+		});
+
+		it("leaves a finished swarm finished when its worker reports later work", async () => {
+			reports.current!.reports = [
+				{ ...report("w1", "turn-before"), createdAt: "2026-12-24T20:30:00.900Z" },
+				{ ...report("w1", "turn-later"), createdAt: "2026-12-24T20:30:01Z" },
+			];
+			const shows = await open({ state: "done", endedAt: "2026-12-24T20:30:00.100Z", workers: [worker({ state: "finished" })] });
+			await shows(question("turn-before"), "Needs you");
+			await shows(question("turn-later"), "Finished");
 		});
 
 		it.each([
