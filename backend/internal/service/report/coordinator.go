@@ -659,8 +659,11 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 	// Terminal orchestrators queue typed input during a turn, and a Ctrl-C
 	// there cancels the running turn or a prompt that was just submitted, so
 	// stuck reports are delivered to them like any other report.
-	// A batch that waited for the person must not stop what they started since.
-	if !inChat && !batch.waitedForPerson() && len(batch.stuckWorkers()) > 0 && domain.NormalizeSessionMode(target.Mode) == domain.SessionModeChat {
+	interrupts, err := c.interruptsTurn(ctx, batch, target, inChat)
+	if err != nil {
+		return c.retryLater(ctx, batch, err)
+	}
+	if interrupts {
 		interrupted := false
 		var nextInterrupt time.Time
 		for _, worker := range batch.stuckWorkers() {
@@ -1373,12 +1376,16 @@ func (b PreparedBatch) stuckWorkers() []domain.SessionID {
 	seen := map[domain.SessionID]bool{}
 	var out []domain.SessionID
 	for _, report := range b.Reports {
-		if report.State == domain.ReportStuck && !report.FromSubagent && report.FilterDecision != domain.ReportFilterRideAlong && !seen[report.SessionID] {
+		if interruptsAsStuck(report) && !seen[report.SessionID] {
 			seen[report.SessionID] = true
 			out = append(out, report.SessionID)
 		}
 	}
 	return out
+}
+
+func interruptsAsStuck(report domain.ReportRecord) bool {
+	return report.State == domain.ReportStuck && !report.FromSubagent && report.FilterDecision != domain.ReportFilterRideAlong
 }
 
 func coalesceReports(in []domain.ReportRecord) []domain.ReportRecord {

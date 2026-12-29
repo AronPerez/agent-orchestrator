@@ -2,6 +2,7 @@ package report
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -29,6 +30,8 @@ func (s *coordinatorStore) HoldReportBatch(ctx context.Context, project domain.P
 // are held only once the coordinator has asked.
 type heldDelivery struct {
 	held, late  bool
+	heldAt      time.Time // when messages waited before, if ever
+	sinceErr    error
 	sent, keys  []string
 	inChat      string // the key of a message the chat has already
 	interrupted []domain.SessionID
@@ -37,6 +40,10 @@ type heldDelivery struct {
 func (d *heldDelivery) MessagesHeld(_ context.Context, _ domain.SessionID, key string) (held, inChat bool, err error) {
 	held = d.held && !d.late
 	return held, held && key == d.inChat, nil
+}
+
+func (d *heldDelivery) MessagesHeldSince(_ context.Context, _ domain.SessionID, since time.Time) (bool, error) {
+	return !d.heldAt.IsZero() && !d.heldAt.Before(since), d.sinceErr
 }
 
 func (d *heldDelivery) Submit(ctx context.Context, _ domain.SessionID, message, key string) (string, error) {
@@ -132,6 +139,51 @@ func TestAStuckReportHeldWithThePersonsMessagesNeverInterrupts(t *testing.T) {
 			}
 			if len(delivery.sent) != 2 || !strings.Contains(delivery.sent[1], "no python3") || store.acked != 2 || c.UndeliveredCount("p") != 0 {
 				t.Fatalf("sent %q, acknowledged %d, failed %d", delivery.sent, store.acked, c.UndeliveredCount("p"))
+			}
+		})
+	}
+}
+
+// A repeated stuck report is not tried while its window is open, so it cannot see
+// that messages waited in that time. It asks when the window ends.
+func TestAStuckReportThatMissedThePersonsHeldMessagesDoesNotInterrupt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		heldAfter time.Duration // since the report was filed; 0 for never
+		err       error
+		stops     int
+		sent      int
+	}{
+		"nothing was held":           {stops: 2, sent: 2},
+		"held before it was filed":   {heldAfter: -time.Second, stops: 2, sent: 2},
+		"held while it waited":       {heldAfter: time.Minute, stops: 1, sent: 2},
+		"the chat cannot say so yet": {err: errors.New("database is locked"), stops: 1, sent: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 9, 14, 13, 0, 0, 0, time.UTC)
+			c, store, delivery := heldCoordinator(&now)
+			delivery.held = false
+			store.reports = []domain.ReportRecord{childReport("stuck-1", "worker", "", domain.ReportStuck, now, now, "no python3")}
+			run := func() {
+				t.Helper()
+				if _, err := c.RunDue(context.Background()); !errors.Is(err, delivery.sinceErr) {
+					t.Fatal(err)
+				}
+			}
+			run()
+			now = now.Add(time.Minute)
+			store.add(childReport("stuck-2", "worker", "", domain.ReportStuck, now, now, "no disk space"))
+			run()
+			if len(delivery.interrupted) != 1 || len(delivery.sent) != 1 {
+				t.Fatalf("inside the window: interrupted %v, sent %q", delivery.interrupted, delivery.sent)
+			}
+			if tc.heldAfter != 0 {
+				delivery.heldAt = now.Add(tc.heldAfter)
+			}
+			delivery.sinceErr = tc.err
+			now = now.Add(ReportInterruptWindow)
+			run()
+			if len(delivery.interrupted) != tc.stops || len(delivery.sent) != tc.sent {
+				t.Fatalf("after it: interrupted %v, sent %q", delivery.interrupted, delivery.sent)
 			}
 		})
 	}
