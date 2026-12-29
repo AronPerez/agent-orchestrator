@@ -3405,11 +3405,11 @@ function useReviewRequest(session: WorkspaceSession, ownerKey: string) {
 		/** A focus lasts for the pass it started. */
 		spend: (request: ReviewRequestTarget) =>
 			setState((latest) => (latest.ownerKey === ownerKey && latest.focus.trim() === (request.focus ?? "") ? { ...latest, focus: "" } : latest)),
-		scope: (states: PRReviewState[]) => {
+		scope: (states: PRReviewState[], runs: ReviewRunFacts[] = []) => {
 			const scoped = prUrl ? states.filter((review) => review.prUrl === prUrl) : states;
 			return {
 				heads: scoped.map((review) => `${review.prUrl}@${review.targetSha}`).sort().join("\n"),
-				reviewed: scoped.some((review) => review.latestRun?.targetSha === review.targetSha && review.latestRun.status === "completed"),
+				reviewed: scoped.some((review) => runs.some((run) => run.prUrl === review.prUrl && run.targetSha === review.targetSha && run.status === "completed") || (review.latestRun?.targetSha === review.targetSha && review.latestRun.status === "completed")),
 			};
 		},
 	};
@@ -3467,7 +3467,7 @@ function LocalReviewsSection({
 	const reviewerOwnerKey = sessionUiKey(session.id, hostId);
 	const openReviewStates = openReviewStatesFor(session, reviewsQuery.data?.reviews ?? []);
 	const reviewRequest = useReviewRequest(session, reviewerOwnerKey);
-	const { heads: reviewHeads, reviewed: currentHeadReviewed } = reviewRequest.scope(openReviewStates);
+	const { heads: reviewHeads, reviewed: currentHeadReviewed } = reviewRequest.scope(openReviewStates, reviewsQuery.data?.runs ?? []);
 	useEffect(() => {
 		setRerunConfirmation((current) => current && (current.ownerKey !== reviewerOwnerKey || current.heads !== reviewHeads) ? null : current);
 	}, [reviewerOwnerKey, reviewHeads]);

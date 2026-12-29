@@ -930,7 +930,7 @@ export function FromAgent({ item, queued, status, children }: { item: Conversati
 	if (!update || (!source && !goal && !update.paths?.length && !update.cloudAttachments?.length)) return <>{children}</>;
 	const session = source?.session;
 	const name = session?.kind === "orchestrator" ? t("shell.orchestrator") : session?.title || update.name;
-	const href = sessionHref({ sessionId: update.sessionId, projectId: update.projectId ?? source?.session.workspaceId });
+	const href = source ? sessionHref({ sessionId: update.sessionId, projectId: update.projectId ?? source.session.workspaceId }) : goal ? undefined : sessionHref(update);
 	const row = (
 		<SenderRow avatar={<SenderAvatar provider={session?.provider} />} createdAt={update.createdAt} body={update.body} files={update} queued={goal && queued}>
 			{href ? (

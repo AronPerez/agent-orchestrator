@@ -817,7 +817,7 @@ export function ArtifactsView() {
 							) : !hasArtifacts && !showRecent && (localFailed || cloudFailed) ? null : !hasArtifacts && !showRecent ? (
 								// A failed source keeps its error above; the drawing is for a truly empty list.
 								<EmptyArtifacts className="flex-1 justify-center pb-empty-offset-y" illustration={failedHosts.length === 0 && !(sharedQuery.isError && (location === undefined || location === "cloud"))} triggerRef={createButtonRef} workspaces={workspaces ?? []} />
-							) : showSections ? (
+							) : showSections && showRecent ? (
 								<>
 									{showRecent ? (
 										<ArtifactsSection

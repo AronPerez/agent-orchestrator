@@ -3705,11 +3705,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 		const busy = fullscreenArtifactOpen || workspaceCovered || (browserPoppedOut && hasBrowserContent)
 			|| Boolean(inspector?.isOpen && (inspector.view === "files" || (isBrowserInspectorView(inspector.view) && hasBrowserContent)));
 		const newest = newestArtifact(added);
-		// The panel keeps its view while closed, so one closed on anything but Summary stays closed.
-		const view = inspector?.view ?? "summary";
-		const panelInUse = openPath !== undefined
-			|| (view === "artifacts" ? !inspector?.isOpen : isBrowserInspectorView(view) ? hasBrowserContent : view !== "summary");
-		if (busy || panelInUse) {
+		if (busy) {
 			setArtifactsUnseen(uiSessionId, true);
 			// The badge sits on the rail, which a maximized Browser covers and a
 			// screen reader does not announce; the toast stays above overlays and
