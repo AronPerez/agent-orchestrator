@@ -143,7 +143,7 @@ func (conv *taskConversation) awaitedGoal(sessionID string) (goal, asker int) {
 		}
 		_, team := conv.answerTurns(call)
 		i := conv.findTurn(call.OriginTurnID)
-		if i < 0 || team.joined || team.stale || conv.stopped(i) {
+		if i < 0 || team.joined || team.stale || conv.goalStopped(i) {
 			continue
 		}
 		if g, ok := conv.goalOf(i); ok && g > goal {
@@ -153,15 +153,49 @@ func (conv *taskConversation) awaitedGoal(sessionID string) (goal, asker int) {
 	return goal, asker
 }
 
-// stopped reports a turn that was stopped, by the last of its retries.
-func (conv *taskConversation) stopped(i int) bool {
-	last := conv.Turns[i]
-	for _, turn := range conv.Turns[i+1:] {
-		if turn.RetryOfTurnID == last.ID {
-			last = turn
+// goalStopped reports a goal whose answers are turned down, by the service's own
+// rule: the turn at asker, or one that got an answer after it, was stopped and
+// not retried.
+func (conv *taskConversation) goalStopped(asker int) bool {
+	turns := []int{asker}
+	for at := 0; at < len(turns); at++ {
+		attempts := conv.attempts(turns[at])
+		if state := conv.Turns[attempts[len(attempts)-1]].State; state == "interrupted" || state == "cancelled" {
+			return true
+		}
+		for _, call := range conv.Staffing {
+			if !slices.Contains(attempts, conv.findTurn(call.OriginTurnID)) {
+				continue
+			}
+			answers, _ := conv.answerTurns(call)
+			for _, i := range answers {
+				if !slices.Contains(turns, i) {
+					turns = append(turns, i)
+				}
+			}
 		}
 	}
-	return last.State == "interrupted" || last.State == "cancelled"
+	return false
+}
+
+// attempts returns the turn at i with the turns it retried and its own retries,
+// oldest first.
+func (conv *taskConversation) attempts(i int) []int {
+	for {
+		source := conv.findTurn(conv.Turns[i].RetryOfTurnID)
+		if source < 0 {
+			break
+		}
+		i = source
+	}
+	attempts := []int{i}
+	for next := i + 1; next < len(conv.Turns); next++ {
+		if conv.Turns[next].RetryOfTurnID == conv.Turns[i].ID {
+			i = next
+			attempts = append(attempts, i)
+		}
+	}
+	return attempts
 }
 
 // goalOf follows the turn at i back through any answers to the turn that asked.
