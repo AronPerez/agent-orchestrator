@@ -77,7 +77,7 @@ const loadCalls = (...calls: DecisionCall[]) => {
 };
 const question = (turnId: string, options = ["No", "Yes, start it"]) => ({
 	turns: [{ id: turnId }],
-	messages: [] as { turnId: string; origin: string }[],
+	messages: [] as { turnId: string; origin: string; authoredByUser?: boolean; senderSessionId?: string }[],
 	activities: [
 		{
 			id: "a1",
@@ -247,6 +247,8 @@ describe("SwarmPanel", () => {
 			const asked = question("turn-report");
 			const answered = { ...asked, activities: [{ ...asked.activities[0], status: "completed" }] };
 			const sentTogether = [{ turnId: "turn-queued", deliveredWithTurnId: "turn-other" }];
+			// The service delivers it as automation.
+			const note = { turnId: "turn-other", origin: "automation", authoredByUser: true };
 			const others = {
 				answered,
 				"ordinary chat": question("turn-other"),
@@ -264,6 +266,18 @@ describe("SwarmPanel", () => {
 					messages: [{ turnId: "turn-typed", origin: "human" }],
 					batchedDeliveries: [{ turnId: "turn-typed", deliveredWithTurnId: "turn-report" }],
 				},
+				"a person's Browser note sent with a queued report": { ...question("turn-other"), messages: [note], batchedDeliveries: sentTogether },
+				"a retry of that note": {
+					...question("turn-again"),
+					turns: [{ id: "turn-other" }, { id: "turn-again", retryOfTurnId: "turn-other" }],
+					messages: [note, { ...note, turnId: "turn-again" }],
+					batchedDeliveries: sentTogether,
+				},
+				"a report sent with a person's Browser note queued behind it": {
+					...asked,
+					messages: [{ ...note, turnId: "turn-typed" }],
+					batchedDeliveries: [{ turnId: "turn-typed", deliveredWithTurnId: "turn-report" }],
+				},
 				"a report not delivered yet": question("turn-claimed"),
 				"a reused worker's report, maybe about its other work": question("turn-old"),
 				"another goal's worker's report": question("turn-goal-2"),
@@ -277,6 +291,8 @@ describe("SwarmPanel", () => {
 				// A report that waited in the queue went along with the message ahead of it.
 				{ ...question("turn-other"), messages: [{ turnId: "turn-other", origin: "automation" }], batchedDeliveries: sentTogether },
 				{ ...question("turn-again"), turns: [{ id: "turn-other" }, { id: "turn-again", retryOfTurnId: "turn-other" }], batchedDeliveries: sentTogether },
+				// What another session sent is no person's message.
+				{ ...question("turn-other"), messages: [{ turnId: "turn-other", origin: "human", senderSessionId: "s1" }], batchedDeliveries: sentTogether },
 			]) {
 				await shows(page, "Needs you");
 				await shows(answered, "In progress");

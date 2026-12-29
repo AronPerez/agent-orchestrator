@@ -158,6 +158,10 @@ const sentAs = (page: ConversationPage, turnId: string) => [
 	...(page.batchedDeliveries ?? []).filter((sent) => sent.deliveredWithTurnId === turnId && !sent.steerActivityId).map((sent) => sent.turnId),
 ];
 
+/** The service's rule for a message of the person's own. A Browser note is one too, though it arrives as automation. */
+const isPersonal = (message: ConversationPage["messages"][number]) =>
+	message.authoredByUser || (message.origin === "human" && !message.senderSessionId);
+
 /**
  * Whether `turnId` is the goal's own turn, one that took a report, or a retry of
  * either. A report can go along with a person's message: that turn is theirs, and
@@ -170,7 +174,7 @@ function fromGoal(page: ConversationPage, turnId: string | undefined, goalTurnId
 		if (id === goalTurnId) return true;
 		const turn = page.turns.find((candidate) => candidate.id === id);
 		const sent = sentAs(page, id);
-		personal ||= Boolean(turn?.hasHumanPrompt) || page.messages.some((message) => message.origin === "human" && sent.includes(message.turnId ?? ""));
+		personal ||= Boolean(turn?.hasHumanPrompt) || page.messages.some((message) => isPersonal(message) && sent.includes(message.turnId ?? ""));
 		if (!personal && sent.some((one) => reportTurnIds.includes(one))) return true;
 		seen.add(id);
 		id = turn?.retryOfTurnId;
