@@ -249,6 +249,7 @@ describe("SwarmPanel", () => {
 				answered,
 				"ordinary chat": question("turn-other"),
 				"a person's message that a report went along with": { ...question("turn-chat"), turns: [{ id: "turn-chat", hasHumanPrompt: true }] },
+				"a retry of that message, which is on an older page": { ...question("turn-again"), turns: [{ id: "turn-again", retryOfTurnId: "turn-chat", hasHumanPrompt: true }] },
 				"a running turn a queued report was sent into": { ...question("turn-other"), batchedDeliveries: [{ turnId: "turn-queued", deliveredWithTurnId: "turn-other" }] },
 				"a report not delivered yet": question("turn-claimed"),
 				"a reused worker's report, maybe about its other work": question("turn-old"),
@@ -262,6 +263,8 @@ describe("SwarmPanel", () => {
 			await shows(answered, "In progress");
 			// The goal is a person's message too.
 			await shows({ ...question("turn-1"), turns: [{ id: "turn-1", hasHumanPrompt: true }] }, "Needs you");
+			await shows(answered, "In progress");
+			await shows({ ...question("turn-1-again"), turns: [{ id: "turn-1-again", retryOfTurnId: "turn-1", hasHumanPrompt: true }] }, "Needs you");
 		});
 
 		it("leaves a finished swarm finished when its worker reports later work", async () => {
