@@ -280,6 +280,22 @@ export async function queueRemoteCleanup(path: string, url: string, hostId: stri
 	});
 }
 
+/** Keep the cleanup of a child issued to a host that is no longer saved. False while the host is saved. */
+export async function queueRemovedRemoteCleanup(path: string, entry: RemoteEntry, deviceId: string): Promise<boolean> {
+	return serializeMutation(async () => {
+		const saved = await readStoredRemotes(path);
+		const existing = saved.remotes.map((candidate) => unseal(candidate, currentCipher()));
+		const same = existing.filter((candidate) => candidate.hostId === entry.hostId && candidate.accountUserId === entry.accountUserId);
+		if (!entry.hostId || same.some((candidate) => !candidate.cleanupOnly)) return false;
+		const waiting = same.find((candidate) => candidate.url === entry.url);
+		const cleanup = toCleanupRemote(waiting ?? entry, [deviceId]);
+		if (!cleanup) return false;
+		saved.remotes = waiting ? existing.map((candidate) => candidate === waiting ? cleanup : candidate) : [...existing, cleanup];
+		await writeRemotes(path, saved);
+		return true;
+	});
+}
+
 /** Drop exactly one completed cleanup tombstone without touching an active row at the same address. */
 export async function removeCleanupRemote(path: string, url: string, hostId?: string): Promise<void> {
 	return serializeMutation(async () => {

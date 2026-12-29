@@ -1627,6 +1627,31 @@ describe("registerRemotesIpc", () => {
 			})]);
 		});
 
+		it("saves the cleanup of a child issued while its host was being removed", async () => {
+			const file = await tempFile();
+			let issue: () => void = () => {};
+			const issued = new Promise<void>((resolve) => { issue = resolve; });
+			const issueCoordination = vi.fn<NonNullable<RemotesIpcDeps["issueCoordination"]>>(async () => {
+				await issued;
+				return { kind: "issued", token: coordinationToken, deviceId: coordinationDeviceId };
+			});
+			const ipc = fakeIpc();
+			registerRemotes(ipc.ipcMain, {
+				file, registry: new RemoteRegistry(proxy()), requireAccount: signedIn, identity: async () => "h_workbox",
+				probe: async () => "online", issueCoordination, revokeCoordination: async () => "offline",
+			});
+			const connecting = ipc.invoke("remotes:connect", "http://192.0.2.1:1");
+			await vi.waitFor(() => expect(issueCoordination).toHaveBeenCalledOnce());
+			await ipc.invoke("remotes:remove", "http://192.0.2.1:1");
+			issue();
+
+			await expect(connecting).rejects.toThrow();
+			await expect(ipc.invoke("remotes:list")).resolves.toEqual([]);
+			expect(await saved(file)).toEqual([expect.objectContaining({
+				cleanupOnly: true, hostId: "h_workbox", pendingCoordinationDeviceIds: [coordinationDeviceId],
+			})]);
+		});
+
 		it("keeps desktop connections working when the remote release has no issuer", async () => {
 			const file = await tempFile();
 			const ipc = fakeIpc();

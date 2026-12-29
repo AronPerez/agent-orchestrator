@@ -31,7 +31,7 @@ import { RemoteCheckLog } from "./remote-check-log";
 import { IDENTITY_CHANGED_MESSAGE, LOCAL_NOT_READY_MESSAGE } from "../shared/remote-host-health";
 import { findRemote, toHostViews, updateSavedRemote, type LendState } from "./remotes-ipc";
 import type { ConnectedHostView, RemoteRegistry } from "./remote-registry";
-import { ACCOUNT_TOKEN, DEVICE_TOKEN_PREFIX, completeDeviceStops, forgetRevoked, pendingDeviceStops, addRemote, holdsAccountToken, holdsPairingPassword, queueRemoteCleanup, readRemotes, removeCleanupRemote, updateRemote, type RemoteChanges, type RemoteEntry } from "./remotes-store";
+import { ACCOUNT_TOKEN, DEVICE_TOKEN_PREFIX, completeDeviceStops, forgetRevoked, pendingDeviceStops, addRemote, holdsAccountToken, holdsPairingPassword, queueRemoteCleanup, queueRemovedRemoteCleanup, readRemotes, removeCleanupRemote, updateRemote, type RemoteChanges, type RemoteEntry } from "./remotes-store";
 import { captureMainError, ExpectedIpcError } from "./main-error-capture";
 import { isUnreachableFetchError } from "./network-unreachable";
 
@@ -371,7 +371,11 @@ export function registerRemotesIpc(
 			let retired: CoordinationTokenRevokeResult = "offline";
 			try { retired = await verifiedRevoke(current, candidate.deviceId, localHostId, account); }
 			catch { /* keep the candidate for reuse below */ }
-			if (retired !== "retired") unsavedCoordination.set(key, candidate);
+			if (retired === "retired") return;
+			// After a removal only a saved cleanup outlives a restart.
+			await commits.run(async () => {
+				if (!await queueRemovedRemoteCleanup(file, current, candidate.deviceId).catch(() => false)) unsavedCoordination.set(key, candidate);
+			});
 		};
 		try {
 			await checkConnectionContext(localHostId, account);
