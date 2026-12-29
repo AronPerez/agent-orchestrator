@@ -768,3 +768,75 @@ func TestProjectOverlapRadarRebuildBackoff(t *testing.T) {
 		}
 	}
 }
+
+func TestRunProjectOverlapNoticeRadarFindsColdEditDuringLivePolling(t *testing.T) {
+	store := newMemoryOverlapNoticeStore()
+	store.listNoticeCh = make(chan struct{}, 64)
+	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
+	first, second, cold := newWorkspaceRepo(t), newWorkspaceRepo(t), newWorkspaceRepo(t)
+	unknown := overlapSession("demo-d", newWorkspaceRepo(t))
+	unknown.Activity.State = domain.ActivityExited
+	store.sessions[unknown.ID] = unknown
+	store.sessions["demo-a"] = overlapSession("demo-a", first)
+	store.sessions["demo-b"] = overlapSession("demo-b", second)
+	stopped := overlapSession("demo-c", cold)
+	stopped.Activity.State = domain.ActivityExited
+	stopped.Metadata.RuntimeLaunchID = "stopped-launch"
+	stopped.Metadata.RuntimeReleasedLaunchID = stopped.Metadata.RuntimeLaunchID
+	store.sessions[stopped.ID] = stopped
+
+	synctest.Test(t, func(t *testing.T) {
+		nudger := &recordingOverlapNudger{callCh: make(chan overlapNudgeCall, 12)}
+		svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
+		degraded := make(chan struct{}, 1)
+		svc.overlapWatch = func(context.Context, ...string) (workspacewatch.Subscription, error) {
+			return workspacewatch.Subscription{Changes: make(chan struct{}), Degraded: degraded}, nil
+		}
+		startOverlapRadar(t, svc)
+		waitForOverlapScan(t, store)
+		writeWorkspaceFile(t, first, "README.md", "live edit\n")
+		writeWorkspaceFile(t, cold, "README.md", "unstaged edit after warmup\n")
+		writeWorkspaceFile(t, first, "live.go", "first\n")
+		writeWorkspaceFile(t, second, "live.go", "second\n")
+		writeWorkspaceFile(t, second, "unknown.go", "live edit\n")
+		writeWorkspaceFile(t, unknown.Metadata.WorkspacePath, "unknown.go", "unverified exit\n")
+
+		time.Sleep(30 * time.Second)
+		waitForOverlapScan(t, store)
+		waitForOverlapNudges(t, nudger, 4, "live or unknown-liveness overlap missed the fast poll")
+		synctest.Wait()
+		if len(nudger.callCh) != 0 {
+			t.Fatal("unchanged metadata on a stopped worktree should defer its scan")
+		}
+
+		result, err := svc.ProjectOverlaps(context.Background(), "demo")
+		if err != nil || len(result.Overlaps) != 3 {
+			t.Fatalf("explicit overlap missed the unstaged edit: %+v, %v", result, err)
+		}
+		time.Sleep(3*time.Minute + 30*time.Second)
+		synctest.Wait()
+		waitForOverlapNudges(t, nudger, 2, "cold overlap missed the five-minute bound during live polling")
+		if got := len(nudger.calls); got != 6 {
+			t.Fatalf("directed notices = %d, want 6", got)
+		}
+
+		writeWorkspaceFile(t, second, "src/app.go", "live edit\n")
+		writeWorkspaceFile(t, cold, "src/app.go", "unstaged edit immediately after a cold pass\n")
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		if len(nudger.callCh) != 0 {
+			t.Fatal("fast poll rescanned the stopped worktree")
+		}
+		time.Sleep(3*time.Minute + 30*time.Second)
+		synctest.Wait()
+		waitForOverlapNudges(t, nudger, 2, "edit immediately after a cold pass missed the next cold pass")
+
+		writeWorkspaceFile(t, unknown.Metadata.WorkspacePath, ".gitignore", "live edit\n")
+		writeWorkspaceFile(t, cold, ".gitignore", "cold edit\n")
+		degraded <- struct{}{}
+		synctest.Wait()
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		waitForOverlapNudges(t, nudger, 2, "degraded watch did not get fast poll coverage")
+	})
+}

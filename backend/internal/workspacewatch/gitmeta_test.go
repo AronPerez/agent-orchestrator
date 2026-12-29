@@ -162,7 +162,8 @@ func TestWatchGitMetadataReportsHeadAndIndexChangesOnly(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	subscription, err := WatchGitMetadata(ctx, worktree)
+	other := newCommittedRepo(t, 1, 1)
+	subscription, err := WatchGitMetadata(ctx, worktree, other)
 	if err != nil {
 		t.Fatalf("WatchGitMetadata: %v", err)
 	}
@@ -177,6 +178,10 @@ func TestWatchGitMetadataReportsHeadAndIndexChangesOnly(t *testing.T) {
 	runGit(t, worktree, "add", "notes.md")
 	waitForChange(t, subscription.Changes)
 	drainChanges(subscription.Changes)
+	roots, uncertain := subscription.TakeGitMetadataChanges()
+	if _, found := roots[worktree]; !found || len(roots) != 1 || uncertain {
+		t.Fatalf("Git metadata changes = %v, uncertain = %t, want linked worktree only", roots, uncertain)
+	}
 
 	runGit(t, worktree, "commit", "-q", "-m", "notes")
 	waitForChange(t, subscription.Changes)

@@ -1461,7 +1461,7 @@ type memoryOverlapNoticeStore struct {
 	listCounts    map[domain.ProjectID]int
 }
 
-func (s *memoryOverlapNoticeStore) ListAllSessions(ctx context.Context) ([]domain.SessionRecord, error) {
+func (s *memoryOverlapNoticeStore) ListLiveSessions(ctx context.Context) ([]domain.SessionRecord, error) {
 	s.mu.Lock()
 	if len(s.listAllErrors) > 0 {
 		err := s.listAllErrors[0]
@@ -1473,7 +1473,7 @@ func (s *memoryOverlapNoticeStore) ListAllSessions(ctx context.Context) ([]domai
 	} else {
 		s.mu.Unlock()
 	}
-	return s.fakeStore.ListAllSessions(ctx)
+	return s.fakeStore.ListLiveSessions(ctx)
 }
 
 func (s *memoryOverlapNoticeStore) failNextListAll(err error) {

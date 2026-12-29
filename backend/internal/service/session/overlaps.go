@@ -48,6 +48,13 @@ var defaultOverlapIgnoredBasenames = map[string]struct{}{
 // manifests and publishes those snapshots into the shared manifest cache. It
 // stores no derived collision status.
 func (s *Service) ProjectOverlaps(ctx context.Context, projectID domain.ProjectID) (ProjectOverlapResult, error) {
+	return s.projectOverlaps(ctx, projectID, func(ctx context.Context, record domain.SessionRecord) (WorkspaceManifest, error) {
+		// Explicit reads bypass both cache layers, including snapshots collected by the radar.
+		return s.ReconcileWorkspaceManifest(ctx, record.ID)
+	})
+}
+
+func (s *Service) projectOverlaps(ctx context.Context, projectID domain.ProjectID, readManifest func(context.Context, domain.SessionRecord) (WorkspaceManifest, error)) (ProjectOverlapResult, error) {
 	project, active, err := s.activeProjectOverlapSessions(ctx, projectID)
 	if err != nil {
 		return ProjectOverlapResult{}, err
@@ -55,17 +62,18 @@ func (s *Service) ProjectOverlaps(ctx context.Context, projectID domain.ProjectI
 	if project.Kind.WithDefault() == domain.ProjectKindScratch {
 		return emptyProjectOverlapResult(projectID), nil
 	}
+	return collectProjectOverlaps(ctx, project, active, readManifest)
+}
 
+func collectProjectOverlaps(ctx context.Context, project domain.ProjectRecord, active []domain.SessionRecord, readManifest func(context.Context, domain.SessionRecord) (WorkspaceManifest, error)) (ProjectOverlapResult, error) {
+	projectID := domain.ProjectID(project.ID)
 	manifests := make([]WorkspaceManifest, len(active))
 	unavailable := make([]bool, len(active))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(4)
 	for i := range active {
 		group.Go(func() error {
-			// An explicit collision-radar read is authoritative even when no Files
-			// view has a filesystem watcher open. Reconcile bypasses both cache
-			// layers, and also waits through a watcher-invalidated stale snapshot.
-			manifest, readErr := s.ReconcileWorkspaceManifest(groupCtx, active[i].ID)
+			manifest, readErr := readManifest(groupCtx, active[i])
 			if readErr != nil {
 				if overlapWorkspaceUnavailable(readErr) {
 					unavailable[i] = true
@@ -99,13 +107,16 @@ func (s *Service) ProjectOverlaps(ctx context.Context, projectID domain.ProjectI
 // reported by ProjectOverlaps and do not prevent healthy sessions from being
 // watched.
 func (s *Service) ProjectOverlapWatchPaths(ctx context.Context, projectID domain.ProjectID) ([]string, error) {
-	project, active, err := s.activeProjectOverlapSessions(ctx, projectID)
+	paths, _, err := s.projectOverlapWatchPaths(ctx, projectID)
+	return paths, err
+}
+
+func (s *Service) projectOverlapWatchPaths(ctx context.Context, projectID domain.ProjectID) ([]string, map[domain.SessionID][]string, error) {
+	_, active, err := s.activeProjectOverlapSessions(ctx, projectID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if project.Kind.WithDefault() == domain.ProjectKindScratch {
-		return []string{}, nil
-	}
+	bySession := make(map[domain.SessionID][]string, len(active))
 	seen := make(map[string]struct{})
 	paths := make([]string, 0, len(active))
 	for _, record := range active {
@@ -114,13 +125,14 @@ func (s *Service) ProjectOverlapWatchPaths(ctx context.Context, projectID domain
 			if overlapWorkspaceUnavailable(watchErr) {
 				continue
 			}
-			return nil, errors.Errorf("list overlap watch paths for %s: %w", record.ID, watchErr)
+			return nil, nil, errors.Errorf("list overlap watch paths for %s: %w", record.ID, watchErr)
 		}
 		for _, workspacePath := range workspacePaths {
 			workspacePath = strings.TrimSpace(workspacePath)
 			if workspacePath == "" {
 				continue
 			}
+			bySession[record.ID] = append(bySession[record.ID], workspacePath)
 			if _, ok := seen[workspacePath]; ok {
 				continue
 			}
@@ -129,7 +141,7 @@ func (s *Service) ProjectOverlapWatchPaths(ctx context.Context, projectID domain
 		}
 	}
 	sort.Strings(paths)
-	return paths, nil
+	return paths, bySession, nil
 }
 
 func (s *Service) activeProjectOverlapSessions(ctx context.Context, projectID domain.ProjectID) (domain.ProjectRecord, []domain.SessionRecord, error) {

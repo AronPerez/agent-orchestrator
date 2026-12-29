@@ -12,19 +12,18 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/process"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionguard"
 	"github.com/aoagents/agent-orchestrator/backend/internal/workspacewatch"
 )
 
 const (
-	maxProjectOverlapNoticePaths          = 20
-	maxProjectOverlapNoticePath           = 240
-	defaultProjectOverlapNoticeRetryDelay = 15 * time.Second
-	defaultProjectOverlapNoticeTimeout    = 30 * time.Second
-	defaultProjectOverlapRadarChangeDelay = 15 * time.Second
-	// defaultProjectOverlapRadarPollInterval paces the full rescan that finds
-	// edits the Git metadata watch cannot see.
+	maxProjectOverlapNoticePaths           = 20
+	maxProjectOverlapNoticePath            = 240
+	defaultProjectOverlapNoticeRetryDelay  = 15 * time.Second
+	defaultProjectOverlapNoticeTimeout     = 30 * time.Second
+	defaultProjectOverlapRadarChangeDelay  = 15 * time.Second
 	defaultProjectOverlapRadarPollInterval = 30 * time.Second
 	// A watch that failed for lack of file descriptors is rebuilt after one
 	// minute, then two, then four, then every five.
@@ -93,7 +92,7 @@ func (s *Service) projectOverlapRadarTopology(ctx context.Context) (map[domain.P
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	records, err := s.store.ListAllSessions(ctx)
+	records, err := s.store.ListLiveSessions(ctx)
 	if err != nil {
 		return nil, errors.Errorf("list sessions for collision radar topology: %w", err)
 	}
@@ -180,6 +179,7 @@ func (s *Service) RunProjectOverlapNoticeRadar(ctx context.Context) {
 	workers := make(map[domain.ProjectID]projectOverlapRadarWorker)
 	lastTopology := make(map[domain.ProjectID]string)
 	var workerGroup sync.WaitGroup
+	started := false
 	defer func() {
 		for _, worker := range workers {
 			worker.cancel()
@@ -192,6 +192,18 @@ func (s *Service) RunProjectOverlapNoticeRadar(ctx context.Context) {
 			return nil, err
 		}
 		changed := make(map[domain.ProjectID]bool, len(topology)+len(lastTopology))
+		if !started {
+			records, err := s.store.ListAllSessions(ctx)
+			if err != nil {
+				return nil, errors.Errorf("list historical collision radar projects: %w", err)
+			}
+			for _, record := range records {
+				if projectID := record.ProjectID; projectID != "" {
+					changed[projectID] = true
+				}
+			}
+			started = true
+		}
 		for projectID, current := range topology {
 			previous, existed := lastTopology[projectID]
 			changed[projectID] = !existed || previous != current.fingerprint
@@ -344,16 +356,15 @@ func (s *Service) reconcileProjectOverlapNoticesLockedByProject(ctx context.Cont
 
 // runProjectOverlapNoticeRadar keeps one project's collision notices current.
 // It watches only each worktree's Git HEAD and index, which costs a few file
-// descriptors per worktree; watching every file cost one descriptor per file
-// and a project with many large worktrees exhausted the daemon. Edits that
-// touch neither file are found by a full rescan every poll interval.
+// descriptors per worktree. Polls find edits that touch neither file.
 func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID domain.ProjectID, refresh <-chan struct{}) {
 	changeDelay := s.overlapRadarChangeDelay
 	if changeDelay <= 0 {
 		changeDelay = defaultProjectOverlapRadarChangeDelay
 	}
+	scans := newProjectOverlapScans()
 	for {
-		paths, pathErr := s.ProjectOverlapWatchPaths(ctx, projectID)
+		paths, rootsBySession, pathErr := s.projectOverlapWatchPaths(ctx, projectID)
 		if pathErr != nil {
 			s.logProjectOverlapNoticeError(ctx, "list collision radar watch paths", projectID, pathErr)
 		}
@@ -376,7 +387,14 @@ func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID do
 			watchFailed = true
 		default:
 			var watchErr error
+			var gitCommands overlapGitCommands
+			if s.logger != nil {
+				watchCtx = process.ObserveGitCommands(watchCtx, gitCommands.record)
+			}
 			subscription, watchErr = s.overlapWatch(watchCtx, paths...)
+			if counts := gitCommands.snapshot(); len(counts) > 0 {
+				s.logger.DebugContext(ctx, "collision radar watch Git commands", "projectID", projectID, "pass", "watch", "gitCommandsByRoot", counts)
+			}
 			partialErr := errors.Join(subscription.RootErrors...)
 			switch {
 			case watchErr != nil:
@@ -402,11 +420,26 @@ func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID do
 		rebuildAt := watchBlockedUntil
 		// Install the watcher before the authoritative scan so an edit in the
 		// setup gap always leaves a later edge.
-		state := s.reconcileProjectOverlapNoticeRadar(ctx, projectID)
-		coverageUncertain := watchFailed || state.coverageUncertain
+		coverageUncertain := watchFailed
+		dirty := false
+		runPass := func(pass string, force bool) projectOverlapNoticeReconcileState {
+			input := overlapScanPass{name: pass, rootsBySession: rootsBySession, degraded: coverageUncertain, dirty: force}
+			if pass != "cold" {
+				if subscription.TakeGitMetadataChanges != nil {
+					var uncertain bool
+					input.dirtyRoots, uncertain = subscription.TakeGitMetadataChanges()
+					input.dirty = input.dirty || uncertain
+				} else {
+					input.dirty = input.dirty || dirty
+				}
+				dirty = false
+			}
+			return s.reconcileProjectOverlapNoticeRadar(ctx, projectID, scans, input)
+		}
+		state := runPass("refresh", true)
 
-		var retryTimer, pollTimer, rebuildTimer, changeTimer *time.Timer
-		var retryC, pollC, rebuildC, changeC <-chan time.Time
+		var retryTimer, pollTimer, rebuildTimer, changeTimer, coldTimer *time.Timer
+		var retryC, pollC, rebuildC, changeC, coldC <-chan time.Time
 		needsRebuild := func() bool { return coverageUncertain || state.coverageUncertain }
 		// The rebuild deadline is independent of the other timers: changes
 		// from the roots that are watched, and polls, must not postpone the
@@ -422,6 +455,7 @@ func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID do
 		armRetry := func() {
 			retryTimer, retryC = s.resetProjectOverlapNoticeTimerAfter(retryTimer, state.retry, s.projectOverlapNoticeRetryDelay())
 			armRebuild()
+			coldTimer, coldC = s.resetProjectOverlapNoticeTimerAfter(coldTimer, !scans.nextCold.IsZero(), time.Until(scans.nextCold))
 		}
 		armPoll := func() {
 			pollTimer, pollC = s.resetProjectOverlapNoticeTimerAfter(pollTimer, true, s.projectOverlapRadarPollInterval())
@@ -431,6 +465,7 @@ func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID do
 			s.stopProjectOverlapNoticeTimer(pollTimer)
 			s.stopProjectOverlapNoticeTimer(rebuildTimer)
 			s.stopProjectOverlapNoticeTimer(changeTimer)
+			s.stopProjectOverlapNoticeTimer(coldTimer)
 		}
 		armRetry()
 		armPoll()
@@ -453,12 +488,13 @@ func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID do
 					armRebuild()
 					continue
 				}
+				dirty = true
 				if changeC == nil {
 					changeTimer, changeC = s.resetProjectOverlapNoticeTimerAfter(changeTimer, true, changeDelay)
 				}
 			case <-changeC:
 				changeTimer, changeC = nil, nil
-				state = s.reconcileProjectOverlapNoticeRadar(ctx, projectID)
+				state = runPass("metadata", false)
 				armRetry()
 			case _, ok := <-subscription.Degraded:
 				if !ok {
@@ -469,9 +505,12 @@ func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID do
 				armRebuild()
 			case <-pollC:
 				changeTimer, changeC = s.resetProjectOverlapNoticeTimerAfter(changeTimer, false, 0)
-				state = s.reconcileProjectOverlapNoticeRadar(ctx, projectID)
+				state = runPass("fast", false)
 				armRetry()
 				armPoll()
+			case <-coldC:
+				state = runPass("cold", false)
+				armRetry()
 			case <-rebuildC:
 				rebuildTimer, rebuildC = nil, nil
 				if needsRebuild() {
@@ -481,7 +520,7 @@ func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID do
 				}
 			case <-retryC:
 				changeTimer, changeC = s.resetProjectOverlapNoticeTimerAfter(changeTimer, false, 0)
-				state = s.reconcileProjectOverlapNoticeRadar(ctx, projectID)
+				state = runPass("retry", false)
 				armRetry()
 			}
 		}
@@ -556,10 +595,10 @@ func (s *Service) projectOverlapRadarPollInterval() time.Duration {
 	return s.overlapRadarPollInterval
 }
 
-func (s *Service) reconcileProjectOverlapNoticeRadar(ctx context.Context, projectID domain.ProjectID) projectOverlapNoticeReconcileState {
+func (s *Service) reconcileProjectOverlapNoticeRadar(ctx context.Context, projectID domain.ProjectID, scans *projectOverlapScans, pass overlapScanPass) projectOverlapNoticeReconcileState {
 	reconcileCtx, cancel := context.WithTimeout(ctx, s.projectOverlapNoticeTimeout())
 	defer cancel()
-	state, err := s.reconcileCurrentProjectOverlapNotices(reconcileCtx, projectID)
+	state, err := s.reconcileScannedProjectOverlapNotices(reconcileCtx, projectID, scans, pass)
 	if err != nil && ctx.Err() == nil {
 		state.retry = true
 		s.logProjectOverlapNoticeError(ctx, "reconcile collision notices", projectID, err)
@@ -727,6 +766,9 @@ func (s *Service) reconcileProjectOverlapNoticesLocked(ctx context.Context, stor
 				outcome, nudgeErr = s.overlapNudger.NudgeCoordination(ctx, key.sessionID, message, attempt.deliveryID)
 			}
 			if outcome == sessionguard.Sent && nudgeErr == nil {
+				if s.logger != nil {
+					s.logger.DebugContext(ctx, "collision radar notice delivered", "projectID", result.ProjectID, "sessionID", key.sessionID, "peerSessionID", key.peerSessionID)
+				}
 				delivered[key] = struct{}{}
 				notice := domain.SessionOverlapNotice{SessionID: key.sessionID, PeerSessionID: key.peerSessionID, NotifiedAt: s.clock().UTC()}
 				if err := store.UpsertSessionOverlapNotice(ctx, notice); err != nil {
