@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { originalAttachmentName } from "../../lib/chat-attachment-names";
 import { resetSwarmDaemon, swarmSends, type SwarmDaemon, type SwarmSendBehaviour } from "../../test/swarm-daemon";
 
 // The mock factory runs before this file's imports, so it loads the helper itself.
@@ -276,6 +277,14 @@ describe("files sent with a swarm", () => {
 		expect(sends()[0].body).not.toHaveProperty("attachments");
 		// The staged copy belongs to the message now; the box's own is given up.
 		expect(released()).toEqual([["worker-1", [image.path]]]);
+	});
+
+	it("keeps the file's own name for its new copy", async () => {
+		const swarm = await load();
+
+		await swarm.startSwarm({ ...withImage, files: [{ ...image, read: async () => ({ mimeType: "image/png", data: "aW1n", name: "mockup.png" }) }] });
+
+		expect(originalAttachmentName(".ao/attachments/new-1.png", "orch-1")).toBe("mockup.png");
 	});
 
 	// A connection can stall without closing, and the person must still get Retry.
