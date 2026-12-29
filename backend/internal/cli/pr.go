@@ -397,6 +397,10 @@ func newPRSubscribeCancelCommand(ctx *commandContext) *cobra.Command {
 			if asJSON {
 				return writeJSON(cmd.OutOrStdout(), res)
 			}
+			if res.Subscription.Status == string(domain.PRSubscriptionFired) {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "PR subscription %s already fired (PR #%d)\n", res.Subscription.ID, res.Subscription.PRNumber)
+				return err
+			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "canceled PR subscription %s (PR #%d)\n", res.Subscription.ID, res.Subscription.PRNumber)
 			return err
 		},

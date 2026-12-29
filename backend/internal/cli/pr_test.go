@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -282,6 +283,7 @@ func TestPRSubscribeCreateListAndCancel(t *testing.T) {
 	cfg := setConfigEnv(t)
 	t.Setenv("AO_SESSION_ID", "ao-9")
 	var lastMethod, lastPath, lastBody, lastQuery string
+	cancelStatus := "canceled"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method+" "+r.URL.Path == cliInvokedRequest {
@@ -303,7 +305,7 @@ func TestPRSubscribeCreateListAndCancel(t *testing.T) {
 		case "GET /api/v1/sessions/ao-9/pr/subscriptions":
 			_, _ = w.Write([]byte(`{"subscriptions":[{"id":"sub_42","sessionId":"ao-9","prUrl":"https://github.com/acme/widgets/pull/42","prNumber":42,"events":["ci_passed","approved"],"note":"Merge once green","status":"active"}]}`))
 		case "DELETE /api/v1/sessions/ao-9/pr/subscriptions/sub_42":
-			_, _ = w.Write([]byte(`{"subscription":{"id":"sub_42","sessionId":"ao-9","prUrl":"https://github.com/acme/widgets/pull/42","prNumber":42,"events":["ci_passed","approved"],"status":"canceled"}}`))
+			_, _ = fmt.Fprintf(w, `{"subscription":{"id":"sub_42","sessionId":"ao-9","prUrl":"https://github.com/acme/widgets/pull/42","prNumber":42,"events":["ci_passed","approved"],"status":%q}}`, cancelStatus)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -340,6 +342,11 @@ func TestPRSubscribeCreateListAndCancel(t *testing.T) {
 	}
 	if lastMethod != http.MethodDelete || lastPath != "/api/v1/sessions/ao-9/pr/subscriptions/sub_42" || !strings.Contains(out, "canceled PR subscription sub_42") {
 		t.Fatalf("cancel method=%s path=%s stdout=%q", lastMethod, lastPath, out)
+	}
+	cancelStatus = "fired"
+	out, errOut, err = executeCLI(t, aliveDeps(), "pr", "subscribe", "cancel", "sub_42")
+	if err != nil || !strings.Contains(out, "PR subscription sub_42 already fired") || strings.Contains(out, "canceled") {
+		t.Fatalf("cancel fired subscription stdout=%q err=%v stderr=%s", out, err, errOut)
 	}
 }
 

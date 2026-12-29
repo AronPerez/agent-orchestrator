@@ -557,7 +557,7 @@ func (p *Provider) fetchSingleMR(ctx context.Context, ref ports.SCMPRRef) (ports
 		return ports.SCMObservation{}, errors.Errorf("gitlab scm: fetch CI: %w", err)
 	}
 	if ciObs.NoChecks && prObs.HeadFromFork {
-		ciObs.NoChecks = sourceProjectHasNoPipelines(ctx, hc, mr.SourceProjectID, mr.SHA)
+		ciObs.Finished, ciObs.NoChecks = sourceProjectCIStatus(ctx, hc, mr.SourceProjectID, mr.SHA)
 	}
 
 	// 3. Fetch approvals for review decision. A transient failure here must
@@ -635,15 +635,32 @@ func (p *Provider) fetchSourceProjectCached(ctx context.Context, hc *Client, hos
 	return srcProj.PathWithNamespace, nil
 }
 
-// sourceProjectHasNoPipelines confirms a fork runs none for headSHA either: GitLab runs a fork's pipeline in the fork
-// by default, and the target project does not list it. An unreadable fork confirms nothing.
-func sourceProjectHasNoPipelines(ctx context.Context, hc *Client, sourceProjectID int, headSHA string) bool {
-	resp, err := hc.doGET(ctx, fmt.Sprintf("/projects/%d/pipelines", sourceProjectID), url.Values{"sha": {headSHA}, "per_page": {"1"}})
+func sourceProjectCIStatus(ctx context.Context, hc *Client, sourceProjectID int, headSHA string) (string, bool) {
+	resp, err := hc.doGET(ctx, fmt.Sprintf("/projects/%d/pipelines", sourceProjectID), url.Values{
+		"sha": {headSHA}, "per_page": {"1"}, "order_by": {"id"}, "sort": {"desc"},
+	})
 	if err != nil {
-		return false
+		return "", false
 	}
 	var pipelines []restPipeline
-	return json.Unmarshal(resp.Body, &pipelines) == nil && len(pipelines) == 0
+	if json.Unmarshal(resp.Body, &pipelines) != nil {
+		return "", false
+	}
+	if len(pipelines) == 0 {
+		return "", true
+	}
+	latest := pipelines[0]
+	if latest.SHA != headSHA {
+		return "", false
+	}
+	state := pipelineStatusToCI(latest.Status)
+	if latest.Status == "manual" {
+		state = domain.CIPending
+	}
+	if state == domain.CIUnknown {
+		return "", false
+	}
+	return string(state), false
 }
 
 func (p *Provider) fetchCI(ctx context.Context, repo ports.SCMRepo, headSHA string) (ports.SCMCIObservation, error) {
