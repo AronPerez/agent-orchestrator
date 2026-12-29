@@ -1,6 +1,7 @@
 import { fleetProjectKey, fleetSessionKey } from "@aoagents/product-ui";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
@@ -1739,6 +1740,42 @@ describe("FleetOverview", () => {
 					expect(areBeside()).toEqual(BELOW);
 					rerender(<FleetOverview localWorkspaces={tiers(2)} localWorkspacesLoaded onOpen={vi.fn()} />);
 					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+				});
+
+				describe("with one of its teams on another computer", () => {
+					type Props = Partial<ComponentProps<typeof FleetOverview>>;
+					const remote = (id: string, title: string, parentSessionId: string) => session(id, title, "working", { hostId: "mini", parentSessionId, ...(parentSessionId === "top" ? { parentHostId: "h_local" } : {}) });
+					const local = (alpha: number) => tiers(alpha, 0, "beta", "beta-0", "beta-1", "beta-2", "beta-3");
+					const gamma = workspace("project", "Project", [remote("gamma", "gamma team", "top"), remote("gamma-0", "gamma worker 0", "gamma"), remote("gamma-1", "gamma worker 1", "gamma")], { hostId: "mini" });
+					const arrived: Props = { localHostId: "h_local", remoteHosts: [host("mini", "Mini", "connected")], remoteWorkspaces: [gamma], remoteLoadedProjectHostIds: ["mini"], remoteLoadedSessionHostIds: ["mini"] };
+					const draw = (alpha: number, props: Props) => <FleetOverview localWorkspaces={local(alpha)} onOpen={vi.fn()} {...props} />;
+					beforeEach(() => {
+						Object.assign(room, { width: 1190, height: 841 });
+					});
+
+					it.each<[string, Props]>([
+						["the list of computers is read last", { remoteHosts: [], remoteHostsLoaded: false, remoteWorkspaces: [] }],
+						["that computer connects last", { remoteHosts: [host("mini", "Mini", "connecting")], remoteWorkspaces: [], remoteLoadedProjectHostIds: [], remoteLoadedSessionHostIds: [] }],
+						["its sessions are read last", { remoteWorkspaces: [], remoteLoadedSessionHostIds: [] }],
+						["the ID it knows this computer by is read last", { localHostId: undefined }],
+					])("sets them side by side when %s", (_, before) => {
+						const { rerender } = render(draw(2, { ...arrived, ...before }));
+						expect(card("alpha worker 1")).toBeInTheDocument();
+						rerender(draw(2, arrived));
+						expect(card("gamma team")).toHaveAttribute("aria-level", card("alpha team").getAttribute("aria-level")!);
+						expect(isBeside("alpha team", "gamma team")).toBe(true);
+					});
+
+					it.each<[string, Props]>([
+						["has answered", arrived],
+						["is offline", { ...arrived, remoteHosts: [host("mini", "Mini", "offline")] }],
+					])("keeps them under each other when one gets its second worker and that computer %s", (_, props) => {
+						const { rerender } = render(draw(1, props));
+						expect(isBeside("alpha team", "gamma team")).toBe(false);
+						rerender(draw(2, props));
+						expect(card("alpha worker 1")).toBeInTheDocument();
+						expect(isBeside("alpha team", "gamma team")).toBe(false);
+					});
 				});
 
 				it("comes back from By status as it was", async () => {

@@ -201,11 +201,15 @@ function orderFleet(
 type HeldTiers = ReadonlyMap<string, boolean>;
 const NO_TIERS: HeldTiers = new Map();
 
-/** Two of its sessions each lead at least two. That is decided once, so a session that starts or ends moves no team beside it. */
+/**
+ * Two of its sessions each lead at least two. That is decided once, so a session that starts or ends moves no team
+ * beside it. A team still on its way from another computer can turn a no into a yes, so a no waits for all of them.
+ */
 function findManagersOfManagers(
 	projects: readonly FleetProjectNode<WorkspaceSession>[],
 	held: HeldTiers,
 	isRead: (machineId: string) => boolean,
+	teamsMayArrive: boolean,
 ): { keys: ReadonlySet<string>; held: HeldTiers } {
 	const keys = new Set<string>();
 	const joining: [string, boolean][] = [];
@@ -215,7 +219,8 @@ function findManagersOfManagers(
 		const leadsManagers = known ?? node.children.filter((child) => child.children.length > 1).length > 1;
 		if (leadsManagers) keys.add(node.key);
 		const counted = [node, ...node.children, ...node.children.flatMap((child) => child.children)];
-		if (known === undefined && counted.every(({ machineId }) => isRead(machineId))) joining.push([node.key, leadsManagers]);
+		const isSettled = (leadsManagers || !teamsMayArrive) && counted.every(({ machineId }) => isRead(machineId));
+		if (known === undefined && isSettled) joining.push([node.key, leadsManagers]);
 		node.children.forEach(visit);
 	};
 	for (const project of projects) for (const machine of project.machines) machine.sessions.forEach(visit);
@@ -847,10 +852,12 @@ export function FleetOverview({
 	const tiersView = JSON.stringify([scopeMachineId, scopeProjectId, layout, narrowedBy, showArchived]);
 	const [heldTiers, setHeldTiers] = useState({ view: tiersView, held: NO_TIERS });
 	const tiersInView = heldTiers.view === tiersView ? heldTiers.held : NO_TIERS;
+	// Until the list of computers, their sessions and the ID they know this one by are read, a team can be missing.
+	const teamsMayArrive = !remoteHostsLoaded || unreadMachineIds !== "[]" || (remoteHosts.length > 0 && !localHostId);
 	const { keys: managersOfManagers, held: nextHeldTiers } = useMemo(() => {
 		const unreadIds = new Set(JSON.parse(unreadMachineIds) as string[]);
-		return findManagersOfManagers(visibleProjects, tiersInView, (machineId) => !unreadIds.has(machineId));
-	}, [tiersInView, unreadMachineIds, visibleProjects]);
+		return findManagersOfManagers(visibleProjects, tiersInView, (machineId) => !unreadIds.has(machineId), teamsMayArrive);
+	}, [teamsMayArrive, tiersInView, unreadMachineIds, visibleProjects]);
 	if (heldTiers.view !== tiersView || nextHeldTiers !== tiersInView) setHeldTiers({ view: tiersView, held: nextHeldTiers });
 	// Every change of team, search or state starts with the whole tree open, a return to an earlier one included.
 	if (foldsWhileNarrowed.narrowedBy !== narrowedBy) setFoldsWhileNarrowed({ narrowedBy, keys: NO_KEYS });
