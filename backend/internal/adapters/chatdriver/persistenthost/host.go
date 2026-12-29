@@ -1156,40 +1156,39 @@ func (h *host) handle(conn net.Conn) {
 
 	for {
 		frame, readErr := reader.ReadBytes('\n')
-		if len(frame) > 0 {
-			providerFrame := frame
-			var clientFrame []byte
-			h.mu.Lock()
-			if h.acp != nil {
-				var relayErr error
-				var relayed acpClientFrames
-				relayed, relayErr = h.acp.clientFrame(h.ctx, frame, generation)
-				providerFrame = relayed.provider
-				clientFrame = relayed.client
-				if relayErr != nil {
-					h.shutdownOnce.Do(func() { close(h.shutdown) })
-					h.mu.Unlock()
-					h.detach(conn)
-					return
-				}
-			}
-			h.mu.Unlock()
-			if len(providerFrame) > 0 {
-				if _, err := h.stdin.Write(providerFrame); err != nil {
-					readErr = err
-				} else {
-					h.observeClientFrame(providerFrame)
-				}
-			}
-			if readErr == nil && len(clientFrame) > 0 {
-				if _, err := conn.Write(clientFrame); err != nil {
-					readErr = err
-				}
-			}
-		}
 		if readErr != nil {
+			// Any bytes read are the start of a line the controller never ended.
+			// The provider would take the next controller's line for the rest of it.
 			h.detach(conn)
 			return
+		}
+		providerFrame := frame
+		var clientFrame []byte
+		h.mu.Lock()
+		if h.acp != nil {
+			relayed, relayErr := h.acp.clientFrame(h.ctx, frame, generation)
+			providerFrame = relayed.provider
+			clientFrame = relayed.client
+			if relayErr != nil {
+				h.shutdownOnce.Do(func() { close(h.shutdown) })
+				h.mu.Unlock()
+				h.detach(conn)
+				return
+			}
+		}
+		h.mu.Unlock()
+		if len(providerFrame) > 0 {
+			if _, err := h.stdin.Write(providerFrame); err != nil {
+				h.detach(conn)
+				return
+			}
+			h.observeClientFrame(providerFrame)
+		}
+		if len(clientFrame) > 0 {
+			if _, err := conn.Write(clientFrame); err != nil {
+				h.detach(conn)
+				return
+			}
 		}
 	}
 }
