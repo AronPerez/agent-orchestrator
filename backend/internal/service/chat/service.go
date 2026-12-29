@@ -4338,6 +4338,7 @@ func (s *Service) relayChatTurn(
 				if !queued.Parked {
 					s.startBackgroundWake(id)
 				}
+				s.followPersonsRelay(ctx, id, msg, turn)
 				return turn, nil
 			}
 			if !errors.Is(err, ErrNotProvisioning) {
@@ -4362,6 +4363,7 @@ func (s *Service) relayChatTurn(
 		if turn.ID == "" {
 			return s.retriedSendTurn(ctx, id, msg), nil
 		}
+		s.followPersonsRelay(ctx, id, msg, turn)
 		return turn, nil
 	}
 }
