@@ -8,6 +8,7 @@ import { agentLabel } from "../../lib/agent-options";
 import { getApiBaseUrl } from "../../lib/api-client";
 import { INLINE_ATTACHMENT_BYTES, readBlobAsBase64, type OutgoingAttachment } from "../../lib/attachment-uploads";
 import { readChatSessionDraft, type ChatDraftAttachment, type ChatDraftScope } from "../../lib/chat-drafts";
+import { heldFileSaved } from "../../lib/held-files";
 import { LOCAL_HOST } from "../../lib/hosts";
 import { sessionNavigateTarget } from "../../lib/navigate-to-session";
 import { useUiStore } from "../../stores/ui-store";
@@ -31,7 +32,7 @@ const NO_WORKERS: SwarmWorker[] = [];
 const NO_SENT: SwarmRequest[] = [];
 const BOX_RETRY_MS = 200;
 
-const restoredFile = ({ id, path, name, mimeType, bytes }: ChatDraftAttachment): FileAttachment => ({ id, name, mimeType, bytes, stagedPath: path });
+const restoredFile = ({ id, path, name, mimeType, bytes }: ChatDraftAttachment): FileAttachment => ({ id, name, mimeType, bytes, stagedPath: path || undefined });
 
 /** The goal as the card and the strip show it, with images named rather than pathed. */
 function shownGoal(request: SwarmRequest): string {
@@ -147,6 +148,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 				...(heldAttachments ?? []).map((held): SwarmFile => ({ mimeType: held.mimeType, read: async () => held })),
 			],
 			boxFiles: staged,
+			heldFiles: draft.attachments.filter(({ id, path }) => !path && heldFileSaved(draftScope, id)),
 			boxSessionId: stagedFrom.sessionId,
 			afterSequence: latestSequence,
 			take: () => {
@@ -172,7 +174,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		const put = () => {
 			if (useSwarmStore.getState().requests[requestKey] !== back) return;
 			const held = takenFiles.get(requestKey);
-			if (!composerRef.current?.putBack?.(draftId, back.draftText, held ?? back.boxFiles.map(restoredFile))) return;
+			if (!composerRef.current?.putBack?.(draftId, back.draftText, held ?? [...back.boxFiles, ...(back.heldFiles ?? [])].map(restoredFile))) return;
 			takenFiles.delete(requestKey);
 			setSwarmWorkers(draftId, [...back.workers, ...(useSwarmStore.getState().workers[draftId] ?? NO_WORKERS)]);
 			setSwarmSuggestedFor(draftId, back.suggestedFor);

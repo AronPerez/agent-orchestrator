@@ -182,7 +182,7 @@ import {
 	type ChatSessionDraft,
 	type DraftClearResult,
 } from "../../lib/chat-drafts";
-import { canUseStagedIn, heldFileSaved, noteStagedIn, pruneHeldFiles, readHeldFiles, saveHeldFiles } from "../../lib/held-files";
+import { canUseStagedIn, heldFileSaved, noteStagedIn, pruneHeldFiles, readHeldFiles, releaseLostReturn, saveHeldFiles } from "../../lib/held-files";
 import { attachmentPreviewKind, attachmentURL, IMAGE_ATTACHMENT_PATH, isInlineImagePath, proseBesideImages, removeInlineImagePath, withAttachmentReferences } from "./messageAttachments";
 import { CanvasCommentTile, ComposerArtifactTile, ComposerAttachmentTile, ComposerPendingTile, ComposerFileReader, type ComposerFileSource, ComposerTileRemove } from "./ComposerAttachmentTile";
 import { MediaGalleryProvider } from "../MediaViewer";
@@ -2505,10 +2505,11 @@ export const ChatComposer = memo(function ChatComposer({
 	]);
 
 	const { prepareWhile } = fileAttachments;
-	// After the restore above, which brings back only the held files' names.
-	useEffect(() => {
+	const stopHeldRead = useRef<() => void>(undefined);
+	/** Reads the contents of the files the box has only the names of. */
+	const readBareFiles = useCallback(() => {
 		if (!heldScope) return;
-		setHeldReadFor(chatDraftScopeKey(heldScope));
+		stopHeldRead.current?.();
 		const bare = fileAttachmentsRef.current.getAttachments().filter(lacksBytes);
 		if (bare.length === 0) {
 			void pruneHeldFiles(heldScope);
@@ -2520,8 +2521,15 @@ export const ChatComposer = memo(function ChatComposer({
 			restoreAttachments(fileAttachmentsRef.current.getAttachments().map((attachment) => read.find(({ id }) => id === attachment.id) ?? attachment));
 			void pruneHeldFiles(heldScope);
 		})));
-		return () => { current = false; };
+		stopHeldRead.current = () => { current = false; };
 	}, [heldScope, prepareWhile, restoreAttachments, trackHeldWork]);
+	// After the restore above, which brings back only the held files' names.
+	useEffect(() => {
+		if (!heldScope) return;
+		setHeldReadFor(chatDraftScopeKey(heldScope));
+		readBareFiles();
+		return () => stopHeldRead.current?.();
+	}, [heldScope, readBareFiles]);
 	useEffect(() => {
 		if (!durableDelivery || !draftScope) return;
 		// The live send owns completion until its receipt has been applied.
@@ -3018,8 +3026,9 @@ export const ChatComposer = memo(function ChatComposer({
 		for (const file of files) fileAttachments.remove(file.id);
 		return files;
 	});
-	const putBack = useLatestCallback((ownerId: string, text: string, files: FileAttachment[]): boolean => {
+	const putBack = useLatestCallback((ownerId: string, sent: string, taken: FileAttachment[]): boolean => {
 		if (!draftScope || !holdsDraft(ownerId)) return false;
+		const { text, files } = heldScope ? releaseLostReturn(heldScope, sent, taken) : { text: sent, files: taken };
 		flushPendingDraftPersist();
 		const typed = readChatSessionDraft(draftScope).composer.text;
 		// The files come back after the text, so name their pictures for the box now.
@@ -3030,8 +3039,8 @@ export const ChatComposer = memo(function ChatComposer({
 		if (missing.length > 0) {
 			fileAttachments.restoreAttachments([...missing, ...held]);
 			persistAttachments([...missing, ...held]);
-			// Taking the files out deleted their copies.
-			const uncopied = missing.filter((file) => !file.stagedPath || file.data || file.file);
+			readBareFiles();
+			const uncopied = heldScope ? missing.filter((file) => (file.data || file.file) && !heldFileSaved(heldScope, file.id)) : [];
 			if (heldScope && uncopied.length > 0) fileAttachments.prepareWhile(trackHeldWork(saveHeldFiles(heldScope, uncopied.map(fromMemory))));
 		}
 		return true;

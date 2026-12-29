@@ -4,7 +4,8 @@ import { agentLabel } from "../../lib/agent-options";
 import { apiErrorCode, apiErrorMessage } from "../../lib/api-client";
 import { toWireAttachments, type OutgoingAttachment } from "../../lib/attachment-uploads";
 import { rememberAttachmentName } from "../../lib/chat-attachment-names";
-import type { ChatDraftAttachment } from "../../lib/chat-drafts";
+import { newChatDraftScope, type ChatDraftAttachment } from "../../lib/chat-drafts";
+import { keepHeldFilesOf, pruneHeldFiles } from "../../lib/held-files";
 import { clientForSessionHost } from "../../lib/host-clients";
 import { LOCAL_HOST, sessionUiKey } from "../../lib/hosts";
 import { spawnOrchestrator } from "../../lib/spawn-orchestrator";
@@ -32,7 +33,9 @@ export type SwarmStart = {
 	files: SwarmFile[];
 	/** The box's own staged files, put back if nothing is sent. */
 	boxFiles?: ChatDraftAttachment[];
-	/** Where those are staged, to give them up once the goal is there. */
+	/** The box's files that are staged nowhere and have a saved copy, put back the same way. */
+	heldFiles?: ChatDraftAttachment[];
+	/** Where the staged ones are, to give them up once the goal is there. */
 	boxSessionId?: string;
 	/** The newest row of the asking chat, after which the goal stands there. */
 	afterSequence?: number;
@@ -56,6 +59,7 @@ export type SwarmRequest = {
 	workers: SwarmWorker[];
 	suggestedFor?: string;
 	boxFiles: ChatDraftAttachment[];
+	heldFiles?: ChatDraftAttachment[];
 	boxSessionId?: string;
 	afterSequence?: number;
 	/** The recipient and exactly what was sent, set just before the send: without them nothing has left the app. */
@@ -205,8 +209,22 @@ export const useSwarmStore = create<SwarmState>(() => ({
 	chosen: {},
 }));
 
-/** What a send took out of a box, by swarmKey: files not staged anywhere live only here. */
+/** What a send took out of a box, by swarmKey, for as long as this page lives. */
 export const takenFiles = new Map<string, FileAttachment[]>();
+
+// A goal still out, refused or just discarded may bring its files back; another window's goal is only in storage.
+keepHeldFilesOf(() => {
+	const { requests, discarded } = useSwarmStore.getState();
+	return [requests, storedRequests(), discarded].flatMap((goals) => Object.values(goals))
+		.flatMap(({ boxFiles, heldFiles = [] }) => [...boxFiles, ...heldFiles]).map(({ id }) => id);
+});
+
+/** The goal will not come back to the box: what the box kept for that goes, also when New task is closed. */
+function letGoOfBoxFiles(key: string, request: SwarmRequest) {
+	takenFiles.delete(key);
+	release(request.hostId, request.boxSessionId, request.boxFiles);
+	if (!request.sessionId) void pruneHeldFiles(newChatDraftScope(request.hostId));
+}
 
 /** Whether a send of it may have left the app. */
 function isOut(request: SwarmRequest | undefined): request is SwarmRequest & { orchestratorId: string; text: string } {
@@ -335,12 +353,11 @@ export function forgetAwaitedSwarm(sessionKey: string) {
 /** The service has the goal: the chat keeps showing it, and the box's own copies are done with. */
 function arrived(key: string, request: SwarmRequest): SwarmStartResult {
 	keep(key, undefined);
-	takenFiles.delete(key);
 	setEntry("looked", key, undefined);
 	setEntry("sent", key, [...(useSwarmStore.getState().sent[key] ?? []), request]);
 	// New task's goal has no chat of its own: the panel opens in the orchestrator's.
 	if (!request.sessionId && request.orchestratorId) setEntry("awaited", awaitedAt(request, request.orchestratorId), request.clientMessageId);
-	release(request.hostId, request.boxSessionId, request.boxFiles);
+	letGoOfBoxFiles(key, request);
 	return { status: "sent" };
 }
 
@@ -409,6 +426,7 @@ async function deliver(key: string, request: SwarmRequest, start: SwarmStart): P
 
 /** One press, at most one send: a press while another is out or kept does nothing. */
 export async function startSwarm(start: SwarmStart): Promise<SwarmStartResult> {
+	const heldFiles = start.heldFiles ?? [];
 	const key = swarmKey(start.hostId, start.projectId, start.sessionId);
 	const { requests, busy, discarded } = useSwarmStore.getState();
 	if (busy[key] || requests[key] || discarded[key]) return { status: "ignored" };
@@ -422,8 +440,8 @@ export async function startSwarm(start: SwarmStart): Promise<SwarmStartResult> {
 		workers: start.workers,
 		...(start.suggestedFor === undefined ? {} : { suggestedFor: start.suggestedFor }),
 		boxFiles: start.boxFiles ?? [],
-		// A file with no path has no saved copy.
-		...(start.files.some((file) => !file.path) ? { unsavedFiles: true as const } : {}),
+		...(heldFiles.length > 0 ? { heldFiles } : {}),
+		...(start.files.filter((file) => !file.path).length > heldFiles.length ? { unsavedFiles: true as const } : {}),
 		...(start.boxSessionId ? { boxSessionId: start.boxSessionId } : {}),
 		...(start.afterSequence === undefined ? {} : { afterSequence: start.afterSequence }),
 		files: [],
@@ -625,9 +643,8 @@ export function dropSwarmRequest(key: string) {
 	setEntry("discarded", key, request);
 	discarding.set(key, window.setTimeout(() => {
 		setEntry("discarded", key, undefined);
-		takenFiles.delete(key);
 		release(request.hostId, request.orchestratorId, request.files);
-		release(request.hostId, request.boxSessionId, request.boxFiles);
+		letGoOfBoxFiles(key, request);
 	}, SWARM_UNDO_MS));
 }
 
