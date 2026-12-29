@@ -3201,6 +3201,14 @@ describe("SessionInspector PR section", () => {
     await waitFor(() => expect(onViewChange).toHaveBeenCalledWith("summary"));
   });
 
+  it.each([["waiting", "bg-status-in-review"], ["failed", "bg-destructive"]] as const)("marks the tab of a subagent that is %s with %s", async (state, dot) => {
+    getMock.mockImplementation(commonGetsResponder());
+    const items = [{ id: "scratch-2", title: "Count to ten", harness: "codex", state, startedAt: 0 }];
+    renderWithQuery(<SessionInspector orchestrator session={session([])} view="subagent:scratch-2" subagentTabs={{ items, pending: false, view: <p>its conversation</p> }} />);
+    const tab = await screen.findByRole("tab", { name: /Count to ten/ });
+    expect((tab.closest("[data-tab-id]") ?? tab.parentElement!).querySelector(`.${dot}`)).not.toBeNull();
+  });
+
   it("adds a comment to the session's chat as a quote to build on", async () => {
     const received: string[] = [];
     const stop = subscribeChatComposerText(sessionUiKey("sess-1"), (text) => { received.push(text); return true; });
