@@ -95,26 +95,28 @@ case "${1:-}" in
 		make_built_app
 		printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" > "$TEST_SETUP_ARGS"' > "$repo/scripts/setup-self-hosted.sh"
 		printf '%s\n' '#!/bin/sh' '[ "$*" = "getenv AO_DAEMON_COMMAND" ] && printf "%s\n" "$TEST_DAEMON_COMMAND"' 'exit 0' > "$tmp/bin/launchctl"
-		chmod +x "$repo/scripts/setup-self-hosted.sh" "$tmp/bin/launchctl"
+		printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/open"
+		chmod +x "$repo/scripts/setup-self-hosted.sh" "$tmp/bin/launchctl" "$tmp/bin/open"
 		setup_args() {
 			local command="$1" login_item="$2"; shift 2
 			rm -rf "$tmp/dest" "${tmp:?}/home" "$tmp/setup-args"; mkdir -p "$tmp/dest" "$tmp/home/Library/LaunchAgents"
 			[[ -z "$login_item" ]] || printf '%s\n' "$login_item" > "$tmp/home/Library/LaunchAgents/dev.agent-orchestrator.env.plist"
 			env -u AO_HOST_INSTALL_DIR HOME="$tmp/home" PATH="$tmp/bin:$PATH" TEST_REMOTE_URL="https://github.com/AronPerez/agent-orchestrator.git" \
 				TEST_DAEMON_COMMAND="$command" TEST_SETUP_ARGS="$tmp/setup-args" \
-				/bin/bash "$repo/scripts/install-desktop-app.sh" --skip-build --no-launch --dest "$tmp/dest" "$@" > "$tmp/out" 2>&1 \
+				/bin/bash "$repo/scripts/install-desktop-app.sh" --skip-build --dest "$tmp/dest" "$@" > "$tmp/out" 2>&1 \
 				|| { cat "$tmp/out" >&2; exit 1; }
 			cat "$tmp/setup-args" 2>/dev/null || true
 		}
 		installed="$tmp/dest/Agent Orchestrator.app"
 		host_command="exec '$tmp/home/.ao/host/current/resources/daemon/ao' daemon"
 		login_item="launchctl setenv AO_DAEMON_COMMAND \"exec '\$HOME/.ao/host/current/resources/daemon/ao' daemon\""
-		expect "$(setup_args "$host_command" '' --upgrade-daemon)" "--app $installed --upgrade"
-		expect "$(setup_args '' "$login_item" --upgrade-daemon)" "--app $installed --upgrade"
+		expect "$(setup_args "$host_command" '' --upgrade-daemon)" "--app $installed --upgrade --launch-app"
+		expect "$(setup_args "$host_command" '' --upgrade-daemon --no-launch)" "--app $installed --upgrade"
+		expect "$(setup_args '' "$login_item" --upgrade-daemon)" "--app $installed --upgrade --launch-app"
 		expect "$(setup_args '' '' --upgrade-daemon)" ""
 		expect "$(setup_args 'exec /opt/custom/ao daemon' '' --upgrade-daemon)" ""
 		expect "$(setup_args "$host_command" '' --no-daemon)" ""
-		expect "$(setup_args "$host_command" '')" "--app $installed"
+		expect "$(setup_args "$host_command" '' --no-launch)" "--app $installed"
 		;;
 	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon}\n' "$0" >&2; exit 2 ;;
 esac
