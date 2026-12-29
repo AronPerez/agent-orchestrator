@@ -1,0 +1,24 @@
+name: Owned lab tests
+
+on:
+  pull_request:
+    paths:
+      - "scripts/ao-lab*"
+      - ".github/workflows/ao-lab-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check the script entry point
+        run: bash -n scripts/ao-lab.sh
+      - name: Check lab ownership and detached teardown
+        run: python3 scripts/ao-lab.test.py

@@ -1,0 +1,179 @@
+import ctypes
+import json
+import os
+import pathlib
+import runpy
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+SCRIPT = pathlib.Path(__file__).resolve().with_name("ao-lab.sh")
+
+FIXTURE = """
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+
+if sys.argv[1] == "host":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(120)
+else:
+    host = subprocess.Popen([sys.executable, __file__, "host"], start_new_session=True)
+    data = pathlib.Path(os.environ["AO_DATA_DIR"])
+    run = pathlib.Path(os.environ["AO_RUN_FILE"])
+    run.write_text(json.dumps({"pid": os.getpid()}))
+    (run.parent / "windows-pty-hosts.json").write_text(json.dumps([
+        {"ptyHostPid": host.pid, "sessionId": "fixture"}
+    ]))
+    chat = data / "chat-hosts" / "fixture"
+    chat.mkdir(parents=True)
+    (chat / "host.json").write_text(json.dumps({"pid": host.pid}))
+    (data / "evidence").write_text("keep this evidence")
+    (data / "fixture-pids").write_text(f"{os.getpid()} {host.pid}")
+    time.sleep(120)
+"""
+
+
+@unittest.skipUnless(sys.platform == "darwin", "requires macOS process identities")
+class OwnedLabTest(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory(dir=pathlib.Path("/tmp").resolve())
+        self.addCleanup(self.scratch.cleanup)
+        self.parent = pathlib.Path(self.scratch.name)
+        self.home = self.parent / "simulated-home"
+        self.home.mkdir()
+        (self.parent / "registry").mkdir(mode=0o700)
+        self.env = dict(os.environ, AO_LAB_PARENT=str(self.parent / "registry"), HOME=str(self.home))
+        self.fixture = self.parent / "fixture"
+        self.fixture.write_text(f"#!{sys.executable}\n{FIXTURE}")
+        self.fixture.chmod(0o700)
+        identity = runpy.run_path(SCRIPT.with_suffix(".py"))
+        self.process = identity["process"]
+        self.send_signal = identity["signal_process"]
+        self.process.__globals__["LIB"] = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+
+    def call(self, *args, ok=True):
+        result = subprocess.run(
+            ["/bin/bash", SCRIPT, *args], env=self.env, text=True, capture_output=True, timeout=30
+        )
+        self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def start_lab(self):
+        output = self.call("start", "--", self.fixture, "daemon")
+        root = pathlib.Path(output.strip().removeprefix("Registered isolated lab at "))
+        pids = root / "data" / "fixture-pids"
+        for _ in range(100):
+            if pids.is_file():
+                break
+            time.sleep(0.05)
+        daemon, host = map(int, pids.read_text().split())
+        identities = [self.process(pid) for pid in (daemon, host)]
+        self.assertTrue(all(identities))
+        self.assertEqual(identities[1]["parent"], identities[0]["unique"])
+        self.addCleanup(self.reap_fixture, identities)
+        return root, daemon, host
+
+    def reap_fixture(self, identities):
+        for identity in reversed(identities):
+            self.send_signal(identity, signal.SIGKILL)
+
+    def assert_running(self, *pids):
+        for pid in pids:
+            os.kill(pid, 0)
+
+    def test_end_only_verified_lab_with_detached_host(self):
+        first, daemon, host = self.start_lab()
+        second, other_daemon, other_host = self.start_lab()
+        self.assertNotEqual(os.getsid(daemon), os.getsid(host))
+        listing = self.call("list")
+        self.assertIn(str(first / "data"), listing)
+        self.assertIn(str(second / "data"), listing)
+
+        real = self.home / ".ao"
+        real.mkdir()
+        (real / "running.json").write_text(json.dumps({"pid": other_daemon}))
+        alias = self.parent / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        alias_of_lab = self.parent / "alias-of-lab"
+        alias_of_lab.symlink_to(first, target_is_directory=True)
+        unregistered = self.parent / "unregistered"
+        unregistered.mkdir()
+        for path in (real, alias, alias_of_lab, unregistered):
+            self.assertIn("Refusing", self.call("end", path, ok=False))
+        self.assert_running(daemon, host, other_daemon, other_host)
+
+        manifest = first / "lab.json"
+        original = manifest.read_text()
+        stale = json.loads(original)
+        stale["process"]["unique"] += 1
+        manifest.write_text(json.dumps(stale))
+        try:
+            self.assertIn("identity", self.call("end", first, ok=False))
+            self.assert_running(daemon, host, other_daemon, other_host)
+        finally:
+            manifest.write_text(original)
+
+        run_file = first / "running.json"
+        original_run_file = run_file.read_text()
+        foreign = json.loads(original)
+        foreign["process"] = json.loads((second / "lab.json").read_text())["process"]
+        manifest.write_text(json.dumps(foreign))
+        run_file.write_text(json.dumps({"pid": other_daemon}))
+        try:
+            self.assertIn("launch identity", self.call("end", first, ok=False))
+            self.assert_running(daemon, host, other_daemon, other_host)
+        finally:
+            manifest.write_text(original)
+            run_file.write_text(original_run_file)
+
+        data = first / "data"
+        renamed_data = first / "evidence-data"
+        data.rename(renamed_data)
+        data.mkdir(mode=0o700)
+        try:
+            self.assertIn("sandbox identity", self.call("end", first, ok=False))
+            self.assert_running(daemon, host, other_daemon, other_host)
+        finally:
+            data.rmdir()
+            renamed_data.rename(data)
+
+        registry = first / "windows-pty-hosts.json"
+        saved_registry = registry.read_text()
+        registry.write_text(json.dumps([{"ptyHostPid": other_host, "sessionId": "foreign"}]))
+        try:
+            self.assertIn("unverified", self.call("end", first, ok=False))
+            self.assert_running(daemon, host, other_daemon, other_host)
+        finally:
+            registry.write_text(saved_registry)
+
+        descriptor = first / "data" / "chat-hosts" / "fixture" / "host.json"
+        saved_descriptor = descriptor.read_text()
+        descriptor.write_text(json.dumps({"pid": other_host}))
+        try:
+            self.assertIn("unverified", self.call("end", first, ok=False))
+            self.assert_running(daemon, host, other_daemon, other_host)
+        finally:
+            descriptor.write_text(saved_descriptor)
+
+        elapsed = time.monotonic()
+        result = self.call("end", first)
+        self.assertGreaterEqual(time.monotonic() - elapsed, 15)
+        self.assertIn("Owned processes after 15 s: 0", result)
+        for pid in (daemon, host):
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        self.assert_running(other_daemon, other_host)
+        self.assertEqual((first / "data" / "evidence").read_text(), "keep this evidence")
+        self.assertIn(str(second / "data"), self.call("list"))
+
+
+if __name__ == "__main__":
+    unittest.main()
