@@ -713,11 +713,11 @@ test("a swarm goal's file comes back again after a restart that could not save t
 	await sendsAgain(page, fixture, TEXT);
 });
 
-/** Drafts can no longer be saved, until the page is told it `hasRoom`. */
+/** Drafts and worker rows can no longer be saved, until the page is told it `hasRoom`. */
 const fillStorage = (page: Page) => page.evaluate(() => {
 	const setItem = Storage.prototype.setItem;
 	Storage.prototype.setItem = function (key, value) {
-		if (key.startsWith("ao.chat.draft:") && !("hasRoom" in window)) throw new DOMException("full", "QuotaExceededError");
+		if ((key.startsWith("ao.chat.draft:") || key.startsWith("ao.swarm.workers.")) && !("hasRoom" in window)) throw new DOMException("full", "QuotaExceededError");
 		setItem.call(this, key, value);
 	};
 });

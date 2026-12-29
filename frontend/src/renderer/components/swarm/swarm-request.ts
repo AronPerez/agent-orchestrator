@@ -72,7 +72,7 @@ export type SwarmRequest = {
 	/** Some of the box's files were only in memory, so a restart loses them. */
 	unsavedFiles?: true;
 	/** Nothing is out: the text, rows and files go back into the box. */
-	back?: { error?: string; /** They are in this page's box already, which could not be saved whole. */ inBox?: true };
+	back?: { error?: string; /** Never stored: they are in this page's box already, which could not be saved whole. */ inBox?: true };
 };
 
 export type SwarmStartResult =
@@ -175,7 +175,7 @@ function storedRequests(): Record<string, SwarmRequest> {
 /** A run that stopped before its send left nothing with the service. */
 function loadRequests(): Record<string, SwarmRequest> {
 	return Object.fromEntries(
-		Object.entries(storedRequests()).map(([key, request]) => [key, isOut(request) ? request : { ...request, back: { ...request.back, inBox: undefined } }]),
+		Object.entries(storedRequests()).map(([key, request]) => [key, isOut(request) ? request : { ...request, back: request.back ?? {} }]),
 	);
 }
 
@@ -296,7 +296,7 @@ export function setSwarmSuggestedFor(draftId: string, key: string | undefined) {
 function keep(key: string, request: SwarmRequest | undefined): boolean {
 	setEntry("requests", key, request);
 	const stored = storedRequests();
-	if (request) stored[key] = request;
+	if (request) stored[key] = request.back ? { ...request, back: { ...request.back, inBox: undefined } } : request;
 	else delete stored[key];
 	return writeJson(STORAGE_KEY, stored);
 }

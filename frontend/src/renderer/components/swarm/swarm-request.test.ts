@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { originalAttachmentName } from "../../lib/chat-attachment-names";
 import { resetSwarmDaemon, swarmSends, type SwarmDaemon, type SwarmSendBehaviour } from "../../test/swarm-daemon";
+import type { SwarmRequest } from "./swarm-request";
 
 // The mock factory runs before this file's imports, so it loads the helper itself.
 const daemon = vi.hoisted(() => ({}) as SwarmDaemon);
@@ -666,6 +667,39 @@ describe("Retry", () => {
 	});
 });
 
+/** Storage takes no more than it holds now, and this many characters. */
+function fillStorage(spare: number) {
+	const store = window.localStorage;
+	const setItem = store.setItem.bind(store);
+	const used = () => Array.from({ length: store.length }, (_, at) => store.key(at)!).reduce((sum, key) => sum + key.length + store.getItem(key)!.length, 0);
+	const room = used() + spare;
+	return vi.spyOn(store, "setItem").mockImplementation((key, value) => {
+		const before = store.getItem(key);
+		setItem(key, value);
+		if (used() <= room) return;
+		if (before === null) store.removeItem(key);
+		else setItem(key, before);
+		throw new DOMException("full", "QuotaExceededError");
+	});
+}
+
+it("stores a goal whose box cannot be saved again in the room it had", async () => {
+	const swarm = await lose("lose-request", withImage);
+	const { orchestratorId: _orchestratorId, text: _text, ...request } = swarm.useSwarmStore.getState().requests[KEY]!;
+	const back: SwarmRequest = { ...request, back: { error: "The goal was refused" } };
+	window.localStorage.setItem("ao.newTask.swarm.v1", JSON.stringify({ [KEY]: back }));
+	const full = fillStorage(0);
+	try {
+		swarm.forgetSwarmRequest(KEY);
+		expect(saved()[KEY]).toBeUndefined();
+		swarm.keepSwarmRequest(KEY, back, { text: false, workers: false });
+		expect(saved()[KEY]).toEqual(back);
+		expect(swarm.useSwarmStore.getState().requests[KEY]?.back?.inBox).toBe(true);
+	} finally {
+		full.mockRestore();
+	}
+});
+
 describe("throwing a kept goal away", () => {
 	const dropped = async () => {
 		const swarm = await lose("lose-request", withImage);
@@ -691,19 +725,7 @@ describe("throwing a kept goal away", () => {
 	it("names its box's files in storage until it is brought back, also with no more room there", async () => {
 		const swarm = await lose("lose-request", withImage);
 		const noted = () => Object.values(JSON.parse(window.localStorage.getItem("ao.swarm.discardedFiles.v1") ?? "{}") as Record<string, { ids: string[] }>).map(({ ids }) => ids);
-		const used = () => Array.from({ length: window.localStorage.length }, (_, at) => window.localStorage.key(at)!)
-			.reduce((sum, key) => sum + key.length + window.localStorage.getItem(key)!.length, 0);
-		const room = used() + 80;
-		const store = window.localStorage;
-		const setItem = store.setItem.bind(store);
-		const full = vi.spyOn(store, "setItem").mockImplementation((key, value) => {
-			const before = store.getItem(key);
-			setItem(key, value);
-			if (used() <= room) return;
-			if (before === null) store.removeItem(key);
-			else setItem(key, before);
-			throw new DOMException("full", "QuotaExceededError");
-		});
+		const full = fillStorage(80);
 		try {
 			swarm.dropSwarmRequest(KEY);
 			expect(noted()).toEqual([[boxImage.id]]);
