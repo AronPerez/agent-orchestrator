@@ -26,6 +26,7 @@ func TestWorkerBriefNamesTheSessionThatStartedIt(t *testing.T) {
 		caller          string // "" is a person: the app, or a shell outside a session
 		attributed      bool
 		differentParent bool
+		remote          bool // the start call names a session of another computer
 	}{
 		{name: "spawn from a session", caller: "spawner", attributed: true},
 		{name: "background start from a session", async: true, caller: "spawner", attributed: true},
@@ -33,6 +34,8 @@ func TestWorkerBriefNamesTheSessionThatStartedIt(t *testing.T) {
 		{name: "person", caller: ""},
 		{name: "person, background start", async: true, caller: ""},
 		{name: "caller this daemon does not know", caller: "elsewhere-1"},
+		{name: "session of another computer", remote: true},
+		{name: "session of another computer, background start", async: true, remote: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -93,6 +96,11 @@ func TestWorkerBriefNamesTheSessionThatStartedIt(t *testing.T) {
 				}
 				cfg.ParentSessionID = parent.ID
 			}
+			if tc.remote {
+				// Its id is also a session's here, which did not write the brief.
+				cfg.ParentHostID, cfg.ParentSessionID = "h_laptop", spawner.ID
+				cfg.SenderName, cfg.SenderHost = "repo-2 on laptop", domain.SenderHost{HostID: "h_laptop", SessionID: string(spawner.ID)}
+			}
 			rec, _, _, err := m.Spawn(request, cfg)
 			if err != nil {
 				t.Fatal(err)
@@ -114,7 +122,12 @@ func TestWorkerBriefNamesTheSessionThatStartedIt(t *testing.T) {
 			if got.Origin != domain.MessageOriginHuman || got.Text != brief {
 				t.Fatalf("stored brief = origin %q, text %q", got.Origin, got.Text)
 			}
-			if tc.attributed {
+			if tc.remote {
+				if got.SenderSessionID != "" || got.SenderProjectID != "" || got.SenderDisplayName != cfg.SenderName ||
+					got.SenderHost != cfg.SenderHost || !domain.IsSessionBrief(got.ClientMessageID) {
+					t.Fatalf("sender = %q %q %q %+v, client id %q", got.SenderSessionID, got.SenderProjectID, got.SenderDisplayName, got.SenderHost, got.ClientMessageID)
+				}
+			} else if tc.attributed {
 				if got.SenderSessionID != string(spawner.ID) || got.SenderDisplayName != "Release planning" ||
 					got.SenderProjectID != string(chatTestProject) || !strings.HasPrefix(got.ClientMessageID, domain.SessionBriefClientIDPrefix) {
 					t.Fatalf("sender = %q %q %q, client id %q", got.SenderSessionID, got.SenderDisplayName, got.SenderProjectID, got.ClientMessageID)

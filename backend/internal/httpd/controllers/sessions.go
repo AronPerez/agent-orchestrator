@@ -594,6 +594,8 @@ func (c *SessionsController) startSession(w http.ResponseWriter, r *http.Request
 		keyless := in
 		keyless.ClientRequestID = ""
 		keyless.Attachments = nil
+		// A sender's name can change between two tries of one start.
+		keyless.SenderName, keyless.SenderHost = "", nil
 		route := "session"
 		if origin != nil {
 			route = fmt.Sprintf("cloud-session:%t:%s", origin.Walled, origin.SessionID)
@@ -602,7 +604,8 @@ func (c *SessionsController) startSession(w http.ResponseWriter, r *http.Request
 	}
 	// A standalone worker has no project to start in the background.
 	async := in.Async && in.ProjectID != ""
-	sess, promptBytes, systemPromptBytes, err := c.Svc.Spawn(r.Context(), ports.SpawnConfig{ManagerSessionID: in.ManagerSessionID, ProjectID: in.ProjectID, IssueID: in.IssueID, ParentHostID: in.ParentHostID, ParentSessionID: in.ParentSessionID, TrackerProvider: in.TrackerProvider, Kind: in.Kind, Harness: in.Harness, Branch: in.Branch, BaseBranch: strings.TrimSpace(in.BaseBranch), RequestedMode: in.Mode, Prompt: in.Prompt, Goal: goal, Timebox: timebox, RequestedOutput: in.RequestedOutput, PlanFirst: in.PlanFirst, DisplayName: displayName, DisplayNameExplicit: in.DisplayNameExplicit && displayName != "", TerminateOnPRMerge: in.TerminateOnPRMerge, Attachments: attachments, RetainAttachmentSpace: retainSpace, AgentConfig: ports.AgentConfig{Model: in.Model, Effort: in.Effort, Permissions: in.ApprovalMode}, EffortOverride: strings.TrimSpace(in.Effort) != "", AgentAccountID: strings.TrimSpace(in.AccountID), ClientRequestID: in.ClientRequestID, ClientRequestHash: requestHash, Async: async, FastMode: in.FastMode, AutoCompactWindow: in.AutoCompactWindow, IsolateSubagent: in.Isolation == "worktree", SenderSessionID: in.SenderSessionID, AwaitSubagent: in.AwaitResult, CapApprovalAtProject: isAgentCoordinationRequest(r.Context()), CloudOrigin: origin, BrowserTemporary: in.BrowserTemporary, Folder: in.Folder})
+	from := remoteSender(r, in)
+	sess, promptBytes, systemPromptBytes, err := c.Svc.Spawn(r.Context(), ports.SpawnConfig{ManagerSessionID: in.ManagerSessionID, ProjectID: in.ProjectID, IssueID: in.IssueID, ParentHostID: in.ParentHostID, ParentSessionID: in.ParentSessionID, TrackerProvider: in.TrackerProvider, Kind: in.Kind, Harness: in.Harness, Branch: in.Branch, BaseBranch: strings.TrimSpace(in.BaseBranch), RequestedMode: in.Mode, Prompt: in.Prompt, Goal: goal, Timebox: timebox, RequestedOutput: in.RequestedOutput, PlanFirst: in.PlanFirst, DisplayName: displayName, DisplayNameExplicit: in.DisplayNameExplicit && displayName != "", TerminateOnPRMerge: in.TerminateOnPRMerge, Attachments: attachments, RetainAttachmentSpace: retainSpace, AgentConfig: ports.AgentConfig{Model: in.Model, Effort: in.Effort, Permissions: in.ApprovalMode}, EffortOverride: strings.TrimSpace(in.Effort) != "", AgentAccountID: strings.TrimSpace(in.AccountID), ClientRequestID: in.ClientRequestID, ClientRequestHash: requestHash, Async: async, FastMode: in.FastMode, AutoCompactWindow: in.AutoCompactWindow, IsolateSubagent: in.Isolation == "worktree", SenderSessionID: in.SenderSessionID, SenderName: from.Name, SenderHost: from.Host, AwaitSubagent: in.AwaitResult, CapApprovalAtProject: isAgentCoordinationRequest(r.Context()), CloudOrigin: origin, BrowserTemporary: in.BrowserTemporary, Folder: in.Folder})
 	if err != nil {
 		writeSpawnError(w, r, err)
 		return

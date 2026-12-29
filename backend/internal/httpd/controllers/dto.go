@@ -1278,6 +1278,11 @@ type SpawnSessionRequest struct {
 	// prompt. A subagent's result is sent to the parent only when it is the
 	// parent; any other caller reads it from subagent-result.
 	SenderSessionID domain.SessionID `json:"senderSessionId,omitempty"`
+	// SenderName and SenderHost name the session on another computer that wrote
+	// a worker's prompt, as cooperative attribution. They give it no rights, and
+	// are ignored with senderSessionId.
+	SenderName string             `json:"senderName,omitempty" maxLength:"60"`
+	SenderHost *MessageSenderHost `json:"senderHost,omitempty"`
 	// AwaitResult says the sender reads the subagent's result itself, so it
 	// need not be able to receive it.
 	AwaitResult bool                `json:"awaitResult,omitempty"`

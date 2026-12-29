@@ -2778,6 +2778,9 @@ SELECT conversation_messages.text,
        conversation_messages.sender_session_id,
        conversation_messages.sender_project_id,
        conversation_messages.sender_display_name,
+       conversation_messages.sender_host_id,
+       conversation_messages.sender_host_session_id,
+       conversation_messages.sender_host_project_id,
        conversation_turns.provider_input_text,
        EXISTS (
            SELECT 1
