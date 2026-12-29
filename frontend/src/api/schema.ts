@@ -4652,6 +4652,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/session-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Find the session a clientRequestId started */
+        get: operations["getSessionRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions": {
         parameters: {
             query?: never;
@@ -15666,6 +15683,10 @@ export interface components {
         SessionReportsTo: {
             /** @description Gets the next report this session files. Absent when nobody does and the report waits. A snapshot: delivery still tries, and may move on to the project's orchestrator. A worker that nobody started and that has no managerSessionId names the orchestrator here as well, though Orchestrator V2 is not woken by its reports; clients that show no manager for it must look at parentSessionId and managerSessionId. */
             sessionId?: string;
+        };
+        SessionRequestResponse: {
+            /** @description Omitted while this daemon holds no session for the request: it never arrived, is not far enough along to be recorded, or its session was deleted. */
+            session?: components["schemas"]["ControllersSessionView"];
         };
         SessionResponse: {
             session: components["schemas"]["ControllersSessionView"];
@@ -35132,6 +35153,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionImportResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getSessionRequest: {
+        parameters: {
+            query: {
+                /** @description The clientRequestId the task was sent with. */
+                clientRequestId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionRequestResponse"];
                 };
             };
             /** @description Bad Request */

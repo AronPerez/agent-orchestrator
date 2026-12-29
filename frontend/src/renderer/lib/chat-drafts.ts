@@ -188,6 +188,8 @@ export interface ChatSessionDraft {
 	fileReferences?: ChatFileReference[];
 		/** Durable delivery journal. Present until acceptance is durably cleared. */
 		delivery?: ChatComposerDelivery;
+		/** The id this text already went out under. Its next send keeps it, so it cannot start twice. */
+		requestId?: string;
 	};
 	/**
 	 * A send whose outcome is unknown and that nothing is sending now (an app
@@ -933,6 +935,7 @@ function isChatSessionDraft(value: unknown, scope: ChatDraftScope): value is Cha
 			(Array.isArray(composer.excerpts) && composer.excerpts.every(isExcerptReference))) &&
 		(composer.fileReferences === undefined || (Array.isArray(composer.fileReferences) && composer.fileReferences.every(isFileReference))) &&
 		(composer.delivery === undefined || isComposerDelivery(composer.delivery)) &&
+		(composer.requestId === undefined || typeof composer.requestId === "string") &&
 		(draft.unsent === undefined || (isComposerDelivery(draft.unsent) &&
 			draft.unsent.kind === "send" && draft.unsent.state === "dispatching" && draft.unsent.draft !== undefined)) &&
 		(draft.steering === undefined || (Array.isArray(draft.steering) && draft.steering.every((steer) =>
@@ -1192,7 +1195,7 @@ export function prepareChatComposerDelivery(
 		kind: input.kind,
 		state: "dispatching",
 		revision,
-		clientMessageId: input.clientMessageId,
+		clientMessageId: loaded.draft.composer.requestId ?? input.clientMessageId,
 		requestText: input.requestText,
 		...(optimistic ? { draft: { text: input.composerText, attachments: input.attachments } } : {}),
 		excerpts,
@@ -1302,23 +1305,31 @@ export function clearRejectedChatComposerDelivery(
 	return result.ok ? result : { ok: false, draft: loaded.draft };
 }
 
-/** A send that never left goes back to the box, unlocked, with anything typed since below it. */
+/**
+ * A send that started nothing goes back to the box, unlocked, with anything typed since below it.
+ * It comes from the box or from the unsent slot, and keeps its id for the next send.
+ */
 export function returnUnsentChatComposerDelivery(
 	scope: ChatDraftScopeInput,
 	clientMessageId: string,
 	storage: DraftStorage | undefined = rendererStorage(),
 ): DraftWriteResult {
 	const loaded = loadChatSessionDraft(scope, storage);
-	const { delivery, ...composer } = loaded.draft.composer;
-	if (!loaded.ok || delivery?.state !== "dispatching" || delivery.clientMessageId !== clientMessageId) {
+	const { unsent, ...others } = loaded.draft;
+	const { delivery, ...composer } = others.composer;
+	const parked = !delivery && unsent?.clientMessageId === clientMessageId;
+	const returned = parked ? unsent : delivery;
+	if (!loaded.ok || returned?.state !== "dispatching" || returned.clientMessageId !== clientMessageId) {
 		return { ok: false, draft: loaded.draft };
 	}
-	const sent = delivery.draft;
+	const sent = returned.draft;
 	const result = persistDraftProven({
-		...loaded.draft,
+		...others,
+		...(unsent && !parked ? { unsent } : {}),
 		composer: {
 			...composer,
 			revision: composer.revision + 1,
+			requestId: clientMessageId,
 			...(sent ? {
 				text: composer.text.trim() ? `${sent.text.replace(/\s+$/, "")}\n\n${composer.text}` : sent.text,
 				attachments: [...sent.attachments, ...composer.attachments],

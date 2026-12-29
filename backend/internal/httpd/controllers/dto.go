@@ -6858,6 +6858,16 @@ type SwitchSessionAgentAccountRequest struct {
 	StopTurn bool `json:"stopTurn,omitempty"`
 }
 
+// SessionRequestQuery names the request to look up.
+type SessionRequestQuery struct {
+	ClientRequestID string `query:"clientRequestId" required:"true" maxLength:"128" description:"The clientRequestId the task was sent with."`
+}
+
+// SessionRequestResponse tells which session a request started.
+type SessionRequestResponse struct {
+	Session *SessionView `json:"session,omitempty" description:"Omitted while this daemon holds no session for the request: it never arrived, is not far enough along to be recorded, or its session was deleted."`
+}
+
 // SessionCoordinationResponse contains the latest 50 recorded events.
 type SessionCoordinationResponse struct {
 	Events  []domain.CoordinationEvent `json:"events"`

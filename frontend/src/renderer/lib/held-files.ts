@@ -139,7 +139,7 @@ export function releaseLostStagedFiles(scope: ChatDraftScope, isAlive: (preparat
 	writeChatComposerText(scope, lost.reduce((rest, { path }) => removeInlineImagePath(rest, path), text));
 }
 
-/** Deletes every copy the saved draft no longer names, in the box or in a send still out. */
+/** Deletes every copy the saved draft no longer names, in the box or in a send still out or unanswered. */
 export async function pruneHeldFiles(scope: ChatDraftScope): Promise<void> {
 	if (typeof indexedDB === "undefined") return;
 	const prefix = chatDraftScopeKey(scope);
@@ -148,8 +148,8 @@ export async function pruneHeldFiles(scope: ChatDraftScope): Promise<void> {
 		const keys = (await done(store.getAllKeys(IDBKeyRange.bound([prefix], [prefix, []])))) as [string, string][];
 		const loaded = loadChatSessionDraft(scope);
 		if (!loaded.ok) return;
-		const { attachments, delivery } = loaded.draft.composer;
-		const named = new Set([...attachments, ...(delivery?.draft?.attachments ?? [])].map(({ id }) => id));
+		const { unsent, composer: { attachments, delivery } } = loaded.draft;
+		const named = new Set([...attachments, ...(delivery?.draft?.attachments ?? []), ...(unsent?.draft?.attachments ?? [])].map(({ id }) => id));
 		for (const key of keys) {
 			const held = keyOf(scope, key[1]);
 			if (named.has(key[1]) || saving.has(held)) continue;

@@ -195,6 +195,9 @@ describe("optimistic composer drafts", () => {
 		const returned = readChatSessionDraft("unsent", storage).composer;
 		expect(returned).toMatchObject({ text: `${input.composerText}\n\nnext draft`, attachments: [sent, next] });
 		expect(returned.delivery).toBeUndefined();
+		// Its next send goes out under the same id, so it cannot start twice.
+		const again = prepareChatComposerDelivery("unsent", { ...input, clientMessageId: "a-new-id" }, storage);
+		expect(again.ok && again.mutation.clientMessageId).toBe(input.clientMessageId);
 	});
 
 	it("keeps the editable draft intact when optimistic preparation cannot persist", () => {

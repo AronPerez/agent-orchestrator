@@ -586,6 +586,53 @@ test("a start that got no answer is retried with the same goal, time limit and r
 	expect(requests[1]).toMatchObject({ goal: "Ship the size filter", timeboxSeconds: 3600 });
 });
 
+test("a start that got no answer never locks the box: it says it started, or comes back @T0", async ({ page }) => {
+	let found: "started" | "none" | "unreachable" = "unreachable";
+	const { requests, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found });
+	await task.click();
+	await page.keyboard.type("Add a size filter");
+	await sendButton.click();
+
+	// The service cannot be asked yet: the text waits above a box that is free.
+	const waiting = page.getByTestId("unsent-message-strip");
+	await expect(waiting).toContainText("Checking if this started");
+	await expect(waiting).toContainText("Add a size filter");
+	await expect(waiting.getByRole("button", { name: "Retry" })).toHaveCount(0);
+	await expect(page.getByText("wasn\u2019t confirmed")).toHaveCount(0);
+	await page.keyboard.type("Fix the header");
+	await expect(task).toHaveText("Fix the header");
+	await waiting.getByRole("button", { name: "Discard" }).click();
+	await expect(waiting).toContainText("Discarded");
+	await waiting.getByRole("button", { name: "Undo" }).click();
+	await page.reload();
+	await expect(waiting).toContainText("Checking if this started");
+	await expect(task).toHaveText("Fix the header");
+
+	// It never started: it comes back above the newer text, and goes out under the same request.
+	found = "none";
+	await expect(task).toContainText("Add a size filter");
+	await expect(task).toContainText("Fix the header");
+	await expect(waiting).toHaveCount(0);
+	await sendButton.click();
+	await expect.poll(() => requests.length).toBe(2);
+	expect(requests[1]).toMatchObject({ brief: "Add a size filter\n\nFix the header", clientRequestId: requests[0].clientRequestId });
+});
+
+test("a start that got no answer but went through is named, and opens @T0", async ({ page }) => {
+	const { requests, workerId, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => "started" });
+	await task.click();
+	await page.keyboard.type("Add a size filter");
+	await sendButton.click();
+	const started = page.getByTestId("started-task-strip");
+	await expect(started).toContainText("Already started");
+	await expect(started).toContainText("Size filter for the product list");
+	await expect(task).toHaveText("");
+	await expect(task).toHaveAttribute("contenteditable", "true");
+	expect(requests).toHaveLength(1);
+	await started.getByRole("button", { name: "Open" }).click();
+	await expect(page).toHaveURL(new RegExp(`sessions/${workerId}`));
+});
+
 test("the goal and time limit fit a 640 px window without sideways scroll @T0", async ({ page }) => {
 	await page.setViewportSize({ width: 640, height: 720 });
 	const { goalButton, goal, limit } = await openNewTask(page);

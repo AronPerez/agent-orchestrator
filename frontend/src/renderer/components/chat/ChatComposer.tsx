@@ -81,6 +81,7 @@ import { ComposerMenuRow, ModePill } from "./TurnSettingsBar";
 import { ComposerErrorNotice } from "./AgentSwitchPicker";
 import { StaysInDraft, type DraftNote } from "../swarm/StaysInDraft";
 import { SwarmBoxContext, SwarmModeContext, type SwarmBox } from "../swarm/SwarmBoxContext";
+import { LaunchCheckContext } from "./LaunchCheckContext";
 import { noteSwarmGoal, stopSuggesting } from "../swarm/worker-suggestions";
 import { ArtifactMenuEntry, ArtifactMenuLoading, type ArtifactFileReader } from "./ComposerArtifactEntry";
 import { LazyChunkBoundary } from "../LazyChunkBoundary";
@@ -95,7 +96,7 @@ import { UnsentMessageStrip } from "./UnsentMessageStrip";
 import { cn } from "../../lib/utils";
 import { useUiStore } from "../../stores/ui-store";
 import { apiErrorCode, apiErrorMessage, getApiBaseUrl } from "../../lib/api-client";
-import { AGENT_SWITCH_FAILED, SEND_REJECTION_CODES, sendRejectionCode, type ComposerErrorCode } from "../../lib/composer-send-failure";
+import { AGENT_SWITCH_FAILED, TASK_ALREADY_STARTED, SEND_REJECTION_CODES, sendRejectionCode, type ComposerErrorCode } from "../../lib/composer-send-failure";
 import { ComposerSuggestMenu } from "./ComposerSuggestMenu";
 import {
 	ComposerEditor,
@@ -902,6 +903,7 @@ export const ChatComposer = memo(function ChatComposer({
 	);
 	const draftScopeKey = draftScope ? chatDraftScopeKey(draftScope) : undefined;
 	const swarmBox = useContext(SwarmBoxContext);
+	const launchCheck = useContext(LaunchCheckContext);
 	const swarm = swarmBox && swarmBox.draftSessionId === draftSessionId ? swarmBox : undefined;
 	const leavePlan = useRef<() => void>(undefined);
 	const swarmMode = useMemo(() => swarm && { on: swarm.on, turnOff: swarm.turnOff, entry: swarm.entry, leavePlan }, [swarm]);
@@ -2654,13 +2656,13 @@ export const ChatComposer = memo(function ChatComposer({
 
 	// The chat holds the unsent message after all: its answer was lost, not the message.
 	useEffect(() => {
-		if (!draftScope || !unsent || !acceptedClientMessageIds?.has(unsent.clientMessageId)) return;
+		if (!draftScope || !unsent || !(acceptedClientMessageIds?.has(unsent.clientMessageId) || launchCheck?.startedId === unsent.clientMessageId)) return;
 		const discarded = discardUnsentChatComposerDelivery(draftScope, unsent.clientMessageId);
 		if (discarded.ok) {
 			if (isEmptyStoredDraft(discarded.draft) && !unsavedText.current) clearFailedInactiveDraftWrite(draftScopeKey);
 			setUnsent(undefined);
 		}
-	}, [acceptedClientMessageIds, draftScope, draftScopeKey, unsent]);
+	}, [acceptedClientMessageIds, draftScope, draftScopeKey, launchCheck?.startedId, unsent]);
 
 	const retryUnsent = () => {
 		if (!draftScope || !unsent || durableDelivery) return;
@@ -3937,9 +3939,9 @@ export const ChatComposer = memo(function ChatComposer({
 				setDeliveryUncertain(false);
 				setDeliveryRecoveryNotice(null);
 				setTextDraftPersistenceError(cleared.ok ? null : "chat.draft.saveFailed");
-				// A failed agent switch is reported in its own strip above the box.
+				// A failed agent switch and a task that had started are said in their own strip above the box.
 				const code = apiErrorCode(error);
-				setSendError(code === AGENT_SWITCH_FAILED ? null : {
+				setSendError(code === AGENT_SWITCH_FAILED || code === TASK_ALREADY_STARTED ? null : {
 					message: code === "CHAT_OPEN_ELSEWHERE" ? "chat.draft.openElsewhere" : apiErrorMessage(error),
 					code: sendRejectionCode(code),
 				});
@@ -4421,7 +4423,7 @@ export const ChatComposer = memo(function ChatComposer({
 		(sendError?.code === "SESSION_RESTORE_FAILED" ? null : fileAttachments.error) ??
 		artifactReadError ??
 		draftPersistenceError ??
-		(optimisticSend ? null : deliveryRecoveryNotice) ??
+		(optimisticSend || launchCheck?.quiet && durableDelivery?.state === "dispatching" ? null : deliveryRecoveryNotice) ??
 		(attachmentsRefusal && fileAttachments.attachments.length > 0 && !durableDelivery ? attachmentsRefusal : null) ??
 		sendError?.message ??
 		(!heldPending && fileAttachments.attachments.some(lacksBytes)
@@ -4439,9 +4441,10 @@ export const ChatComposer = memo(function ChatComposer({
 			retryDisabled={Boolean(busy || disabled || typingLocked || sendBlockedReason || durableDelivery || submitting || composerMutation.pending)}
 			onRetry={retryUnsent}
 			onDiscard={discardUnsent}
+			checking={Boolean(launchCheck)}
 		/>
 	) : discardedUnsent ? (
-		<UnsentMessageStrip discarded onUndo={undoDiscardUnsent} />
+		<UnsentMessageStrip discarded onUndo={undoDiscardUnsent} checking={Boolean(launchCheck)} />
 	) : null;
 	const elicitationKey = elicitation ? String((isValidElement(elicitation) && elicitation.key) || "elicitation") : null;
 	const elicitationEnters = useDockEntrance(elicitationKey);
@@ -4522,8 +4525,9 @@ export const ChatComposer = memo(function ChatComposer({
 							{elicitation}
 						</div>
 					) : null}
-					{unsentStrip || swarm?.strip ? (
+					{unsentStrip || launchCheck?.strip || swarm?.strip ? (
 						<div className={cn("relative z-10 mx-auto mb-2 flex w-[calc(100%-2rem)] flex-col gap-2", unsentStrip && unsentEnters && "queue-dock-enter")} data-composer-float-card="">
+							{launchCheck?.strip}
 							{unsentStrip}
 							{swarm?.strip}
 						</div>

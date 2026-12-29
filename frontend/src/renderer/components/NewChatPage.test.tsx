@@ -8,6 +8,7 @@ import { beginChatComposerMutation, cancelChatComposerMutation, clearAcceptedCha
 import type { FileAttachmentPayload } from "../hooks/useFileAttachments";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
 import type { DelegateTaskBody, TaskLaunchOptions } from "./TaskComposer";
+import type { LaunchOutcome } from "../lib/launch-outcome";
 import { takeComposerHandoff, watchComposerHandoff } from "../lib/chat-context-bus";
 import { REPORT_PROBLEM_PROMPT } from "../lib/report-problem";
 import type { ApprovalMode, ChatModel } from "../types/conversation";
@@ -57,6 +58,8 @@ const h = vi.hoisted(() => ({
 	remoteHostWorkspaceQuery: vi.fn(),
 	preparedSessionId: "",
 	swarmRoutes: false,
+	// An older service, which cannot say what became of a send.
+	outcome: { kind: "unknown" } as LaunchOutcome,
 	autoCompact: undefined as { value?: "200k" | "1m" | "off"; beforeStart?: boolean; onChange: (value?: "200k" | "1m" | "off") => void } | undefined,
 }));
 
@@ -77,10 +80,12 @@ vi.mock("./chat/AgentSwitchPicker", async (original) => ({
 		return null;
 	},
 }));
+vi.mock("../lib/launch-outcome", () => ({ askLaunchOutcome: async () => h.outcome }));
 vi.mock("./settings/MobileDevicesSection", () => ({ mobileDevicesQueryKey: ["mobile-devices"], fetchDevices: async () => [] }));
 vi.mock("./chat/ChatWorkspace", async () => {
 	const { useContext } = await import("react");
 	const { SwarmBoxContext } = await import("./swarm/SwarmBoxContext");
+	const { LaunchCheckContext } = await import("./chat/LaunchCheckContext");
 	const { OptionMenu, OptionMenuContent, OptionMenuTrigger } = await import("./ui/option-menu");
 	return {
 		ChatWorkspace: (props: ChatWorkspaceProps) => {
@@ -98,6 +103,7 @@ vi.mock("./chat/ChatWorkspace", async () => {
 					) : null}
 					{swarm?.on ? swarm.rows : null}
 					{swarm?.strip}
+					{useContext(LaunchCheckContext)?.strip}
 				</>
 			);
 		},
@@ -268,6 +274,7 @@ beforeEach(() => {
 	h.remoteHostWorkspaceQuery.mockReset();
 	h.preparedSessionId = "";
 	h.swarmRoutes = false;
+	h.outcome = { kind: "unknown" };
 	useSwarmStore.setState({ requests: {}, busy: {}, looked: {}, sent: {}, discarded: {}, on: {}, workers: {} });
 	useNewTaskGoalStore.setState({ drafts: {} });
 	window.localStorage.clear();
@@ -2213,5 +2220,80 @@ describe("NewChatPage and a swarm", () => {
 
 		expect(h.launch.mock.calls[0]).toEqual(before);
 		expect(useSwarmStore.getState().requests).toEqual({});
+	});
+});
+
+describe("NewChatPage after a send whose answer was lost", () => {
+	const goal = { goal: "Ship the size filter", timeboxSeconds: 3600 };
+	const task = { session: { id: "sess-1", projectId: "proj-1", title: "Size filter for the product list" } };
+	const goalNow = () => useNewTaskGoalStore.getState().drafts.local;
+	const saved = () => readChatSessionDraft(draftScope);
+	const savedLaunch = () => JSON.parse(window.localStorage.getItem("ao.newTask.pendingLaunch.v1") ?? "{}").local;
+
+	/** Sends a task with a goal and loses the answer, as the message box does it. */
+	const loseAnswer = async () => {
+		h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+		useNewTaskGoalStore.getState().setDraft("local", goal);
+		renderPage();
+		writeChatComposerText(draftScope, "Add a size filter");
+		const composer = installTerminalComposer();
+		await act(async () => { await composer.submit(); });
+		return h.launch.mock.calls[0]![1].clientRequestId as string;
+	};
+
+	it("says that the task started and frees the box", async () => {
+		h.outcome = { kind: "started", task };
+		await loseAnswer();
+		expect(await screen.findByText("Already started")).toBeInTheDocument();
+		expect(saved().composer).toMatchObject({ text: "", attachments: [] });
+		expect(saved().composer.delivery).toBeUndefined();
+		expect(goalNow()).toBeUndefined();
+		expect(savedLaunch()).toBeUndefined();
+		fireEvent.click(screen.getByRole("button", { name: "Open" }));
+		expect(h.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ params: { projectId: "proj-1", sessionId: "sess-1" } }));
+	});
+
+	it("puts a task that never started back in the box, and its next send keeps the request id", async () => {
+		h.outcome = { kind: "none" };
+		const id = await loseAnswer();
+		await waitFor(() => expect(saved().composer).toMatchObject({ text: "Add a size filter", requestId: id }));
+		expect(await screen.findByRole("alert")).toHaveTextContent("Unable to start task");
+		expect(saved().composer.delivery).toBeUndefined();
+		expect(goalNow()).toEqual(goal);
+		expect(savedLaunch()).toBeUndefined();
+	});
+
+	it("sets the text aside while the service cannot be asked, then puts it above what was typed since", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			h.outcome = { kind: "unreachable" };
+			const id = await loseAnswer();
+			await waitFor(() => expect(saved().unsent).toMatchObject({ clientMessageId: id, draft: { text: "Add a size filter" } }));
+			expect(saved().composer).toMatchObject({ text: "" });
+			expect(goalNow()).toBeUndefined();
+			expect(h.workspace!.busy).toBe(false);
+			writeChatComposerText(draftScope, "Fix the header");
+			h.outcome = { kind: "none" };
+			await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+			expect(saved().unsent).toBeUndefined();
+			expect(saved().composer).toMatchObject({ text: "Add a size filter\n\nFix the header", requestId: id });
+			expect(goalNow()).toEqual(goal);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps the text of a send whose request id already started a task, and says so", async () => {
+		h.launch.mockRejectedValue(Object.assign(new Error("clientRequestId was already used"), { code: "CLIENT_REQUEST_CONFLICT", status: 409 }));
+		h.outcome = { kind: "started", task };
+		renderPage();
+		let refusal: unknown;
+		await act(async () => {
+			refusal = await Promise.resolve(h.workspace?.onSend?.("Add a size filter, edited", undefined, "cid-1")).catch((error: unknown) => error);
+		});
+		// The box gives the text back on this code and shows no error of its own.
+		expect(refusal).toMatchObject({ code: "TASK_ALREADY_STARTED" });
+		expect(screen.getByText("Already started")).toBeInTheDocument();
+		expect(screen.getByText(task.session.title)).toBeInTheDocument();
 	});
 });
