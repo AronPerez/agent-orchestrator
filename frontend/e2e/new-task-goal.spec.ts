@@ -718,7 +718,7 @@ test("a start that got no answer is retried with the same goal, time limit and r
 
 for (const reloads of [false, true]) test(`a start that got no answer never locks the box, and comes back with its file${reloads ? " after a reload" : ""} @T0`, async ({ page }) => {
 	let found: "started" | "none" | "unreachable" = "unreachable";
-	const { requests, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found });
+	const { requests, workerId, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found });
 	await task.click();
 	await page.keyboard.type("Add a size filter");
 	await attach(page, TEXT);
@@ -752,6 +752,7 @@ for (const reloads of [false, true]) test(`a start that got no answer never lock
 	await sendButton.click();
 	await expect.poll(() => requests.length).toBe(2);
 	expect(requests[1]).toMatchObject({ brief: "Add a size filter\n\nFix the header", clientRequestId: requests[0].clientRequestId, attachments: [inline(TEXT), inline(PICTURE)] });
+	await expect(page).toHaveURL(new RegExp(`sessions/${workerId}`));
 });
 
 test("a start that got no answer but went through is named, and opens @T0", async ({ page }) => {
