@@ -512,11 +512,12 @@ func TestSpawnMarksARoutineWorker(t *testing.T) {
 func TestCallerTurnIDNamesTheCallersRunningTurnOrTheOneBeforeItsWake(t *testing.T) {
 	own := caller.With(context.Background(), "parent")
 	for _, tc := range []struct {
-		name    string
-		ctx     context.Context
-		running []string
-		taken   map[string]string
-		want    string
+		name     string
+		ctx      context.Context
+		terminal bool
+		running  []string
+		taken    map[string]string
+		want     string
 	}{
 		{name: "own command", ctx: own, running: []string{"provider-1"}, want: "turn-1"},
 		{name: "no caller", ctx: context.Background(), running: []string{"provider-1"}},
@@ -524,11 +525,17 @@ func TestCallerTurnIDNamesTheCallersRunningTurnOrTheOneBeforeItsWake(t *testing.
 		{name: "two running turns", ctx: own, running: []string{"provider-1", "provider-2"}},
 		{name: "woken with no turn", ctx: own, want: "turn-before"},
 		{name: "woken after another turn took the last message along", ctx: own, taken: map[string]string{"turn-before": "turn-ran"}, want: "turn-ran"},
+		{name: "after its switch to a terminal", ctx: own, terminal: true},
 		{name: "another session while it is idle", ctx: caller.With(context.Background(), "mer-1")},
 		{name: "a turn not stored", ctx: own, running: []string{"provider-9"}},
 		{name: "a turn the provider has not named", ctx: own, running: []string{""}},
 	} {
 		svc, st, _ := actionFixture(t)
+		mode := domain.SessionModeChat
+		if tc.terminal {
+			mode = domain.SessionModeTUI
+		}
+		st.sessions["parent"] = domain.SessionRecord{ID: "parent", ProjectID: "mer", Mode: mode}
 		st.runningTurns, st.takenAlongBy = map[string][]string{"conv-parent": tc.running}, tc.taken
 		st.turnsByProviderID = map[string]domain.ConversationTurn{"provider-1": {ID: "turn-1"}, "provider-2": {ID: "turn-2"}, "": {ID: "turn-0"}}
 		if got := svc.CallerTurnID(tc.ctx, "parent"); got != tc.want {
