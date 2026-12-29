@@ -409,6 +409,8 @@ type Controller struct {
 	queueStops []*queueStop
 	// personStopped is the cutoff of the last Stop a person pressed that took effect.
 	personStopped time.Time
+	// stopFollowers are the messages a person sent since a Stop whose turn has not ended.
+	stopFollowers []stopFollower
 	// handoff closes source-controller intake while ownership is being changed.
 	// Interface drain keeps dispatching accepted rows, except a held queue during
 	// an account move; interface interrupt and an idle branch mutation stop
@@ -3133,6 +3135,7 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 		c.removeQueueStop(stop)
 		allowDispatch = true
 	}
+	c.releaseToStopFollowers(ctx)
 	// Before the endpoint refresh too, which would stop the agent mid-turn.
 	if c.inUnrecordedTurn() {
 		return nil

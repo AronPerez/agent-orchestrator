@@ -253,6 +253,10 @@ func (s *Service) SteerOrSend(
 	result, err := controller.SteerOrSend(ctx, msg, recoverOnly)
 	if err == nil {
 		heard("")
+		// Words steered into a turn, or sent before, start no new message.
+		if !result.Steered && !result.Duplicate {
+			s.followPersonsRelay(ctx, id, msg, result.Turn)
+		}
 	}
 	return result, err
 }
