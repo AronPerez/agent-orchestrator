@@ -30,7 +30,7 @@ import {
 	chatFixtureThreadError,
 } from "../../lib/chat-fixture";
 import { appI18n } from "../../i18n";
-import type { ChatSteerOutcome, ConversationActivity, ConversationItem, ConversationMessage, ConversationSnapshot, ConversationTurn } from "../../types/conversation";
+import type { ChatSteerOutcome, ConversationActivity, ConversationBranchPoint, ConversationItem, ConversationMessage, ConversationSnapshot, ConversationTurn } from "../../types/conversation";
 import type { ConversationLocalEcho } from "../../hooks/useConversation";
 import { setApiBaseUrl } from "../../lib/api-client";
 import { useUiStore } from "../../stores/ui-store";
@@ -9839,6 +9839,41 @@ describe("ChatWorkspace message actions", () => {
 			expect(editor()).not.toBeInTheDocument();
 			view.rerender(chat(onBranch("conv:root", forked)));
 			expect(editor()).not.toBeInTheDocument();
+		});
+
+		// Cloud names only the branches next to the shown one, so the third version does not name the first.
+		it("stays on its own branch in a Cloud chat, whichever version the arrows show", async () => {
+			const at = "2026-12-28T00:00:00.000Z";
+			const turn = (sequence: number, turnId: string) => [
+				{ sessionId: "cloud-edit", sequence, type: "chat.user_message", payload: { turnId, text: `Ask ${turnId}`, authorUserId: "me" }, createdAt: at },
+				{ sessionId: "cloud-edit", sequence: sequence + 1, type: "chat.turn_started", payload: { turnId, attempt: 1 }, createdAt: at },
+				{ sessionId: "cloud-edit", sequence: sequence + 2, type: "chat.turn_completed", payload: { turnId, attempt: 1 }, createdAt: at },
+			];
+			const events = [...turn(1, "t-1"), ...turn(4, "t-2"), ...turn(7, "t-3")] as Parameters<typeof toSnapshot>[1];
+			const version = (activeBranchId: string | undefined, shown: string, point: Partial<ConversationBranchPoint>) => chat(toSnapshot(
+				{ ...chatSession, id: "cloud-edit" }, events, "me",
+				{ editable: true, branches: { activeBranchId, hiddenTurnIds: new Set(["t-1", "t-2", "t-3"].filter((id) => id !== shown)), branchPoints: activeBranchId ? [{ turnId: shown, position: 1, total: 3, ...point }] : [] } },
+			));
+			const main = version("main", "t-1", { nextBranchId: "b-1" });
+			const second = version("b-1", "t-2", { position: 2, previousBranchId: "main", nextBranchId: "b-2" });
+			const third = version("b-2", "t-3", { position: 3, previousBranchId: "b-1" });
+			const user = userEvent.setup();
+			const view = render(main);
+			await user.click(screen.getByRole("button", { name: "Edit user message" }));
+			await user.clear(editor()!);
+			await user.type(editor()!, "unsent edit");
+			for (const other of [second, third]) {
+				view.rerender(other);
+				expect(editor()).not.toBeInTheDocument();
+			}
+			view.unmount();
+
+			const reloaded = render(version(undefined, "none", {}));
+			expect(editor()).not.toBeInTheDocument();
+			reloaded.rerender(third);
+			expect(editor()).not.toBeInTheDocument();
+			reloaded.rerender(main);
+			expect(editor()).toHaveValue("unsent edit");
 		});
 
 		it.each([

@@ -27,6 +27,8 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 /** A chat no edit has branched: every turn is shown. */
 const UNBRANCHED: CloudChatBranchView = { hiddenTurnIds: new Set(), branchPoints: [], activeBranchId: "main" };
+/** Its events are not read yet, so another branch may turn out to be shown. */
+const UNREAD: CloudChatBranchView = { ...UNBRANCHED, activeBranchId: undefined };
 const BRANCHES_RETRY_MS = 5_000;
 
 /** Turns a refusal the control plane gave a reason for into the edit's own outcome. */
@@ -54,11 +56,12 @@ export function useCloudChatControls({ client, orgId, sessionId, features, disab
 		refetchInterval: (query) => (query.state.status === "error" ? BRANCHES_RETRY_MS : false),
 		queryFn: ({ signal }) => client.getChatBranches(orgId as string, sessionId, { signal }),
 	});
+	const eventsRead = events !== undefined;
 	const branches = useMemo<CloudChatBranchView | undefined>(() => {
 		const data = branchesQuery.data;
-		if (!data) return rerunOffered && lastActivation === 0 ? UNBRANCHED : undefined;
+		if (!data) return rerunOffered && lastActivation === 0 ? (eventsRead ? UNBRANCHED : UNREAD) : undefined;
 		return { hiddenTurnIds: new Set(data.hiddenTurnIds), branchPoints: data.branchPoints, activeBranchId: data.activeBranchId };
-	}, [branchesQuery.data, lastActivation, rerunOffered]);
+	}, [branchesQuery.data, eventsRead, lastActivation, rerunOffered]);
 	// An edit branched the chat, but which turns its shown branch holds is not known yet (or could not be read):
 	// the conversation waits for it rather than showing every branch's turns together.
 	const branchesUnknown = rerunOffered && branches === undefined;

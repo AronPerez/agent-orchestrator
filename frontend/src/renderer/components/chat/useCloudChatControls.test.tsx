@@ -12,10 +12,10 @@ const features = [TURN_RETRY_FEATURE, MESSAGE_RERUN_FEATURE, CHAT_COMPACT_FEATUR
 const event = (sequence: number, type: string): CloudCpClientEvent =>
 	({ sessionId: "s-1", sequence, type, payload: {}, createdAt: "2026-12-13T00:00:00.000Z" }) as CloudCpClientEvent;
 
-function setup(client: Partial<CloudCpClient>, events: CloudCpClientEvent[]) {
+function setup(client: Partial<CloudCpClient>, events: CloudCpClientEvent[] | undefined) {
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
-	const input = (next: CloudCpClientEvent[]): CloudChatControlsInput => ({
+	const input = (next: CloudCpClientEvent[] | undefined): CloudChatControlsInput => ({
 		client: client as CloudCpClient, orgId: "o-1", sessionId: "s-1", features, disabled: false,
 		events: next, composerEpoch: () => undefined, refresh: () => {},
 	});
@@ -31,6 +31,14 @@ describe("useCloudChatControls", () => {
 		expect(result.current.editable).toBe(true);
 		expect(result.current.retryControl).toBeDefined();
 		expect(getChatBranches).not.toHaveBeenCalled();
+	});
+
+	it("names no shown branch before the chat's events are read", () => {
+		const { result, rerender } = setup({}, undefined);
+		expect(result.current.branches?.activeBranchId).toBeUndefined();
+		expect(result.current.branchesUnknown).toBe(false);
+		rerender({ next: [event(1, "chat.user_message")] });
+		expect(result.current.branches?.activeBranchId).toBe("main");
 	});
 
 	it("holds a branched chat, offering no Edit or Retry, until its branches are read, and says when they cannot be", async () => {
