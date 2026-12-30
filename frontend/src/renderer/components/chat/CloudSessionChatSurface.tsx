@@ -10,6 +10,8 @@ import type { ChatFileReference, OpenFileAnnotation } from "../../../shared/chat
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useChatModelChoices } from "../../hooks/useChatModelChoices";
 import { useCloudCp } from "../../hooks/useCloudCp";
+import { useReportCloudSessionRead } from "../../hooks/useReportSessionRead";
+import { assistantMessageTimes, shownChatMessages } from "../../lib/bot-message-preview";
 import { useCloudSubagents, useCloudSubagentStarts } from "../../hooks/useCloudSubagents";
 import { SubagentSourceContext } from "../../hooks/subagent-source";
 import { useCachedQueryData } from "../../hooks/useCloudScriptRuns";
@@ -42,7 +44,7 @@ import { cloudFileReferenceQueryKey, resolveCloudFileReference, useCloudFileRefe
 import { useComposerLease } from "../../hooks/useComposerLease";
 import { cloudSessionsQueryKey, refreshCloudSessionLifecycle, retryCloudArtifactFiles, sharedCloudWorkspacesQueryKey } from "../../hooks/useWorkspaceQuery";
 import { inspectorIsOpen, useUiStore } from "../../stores/ui-store";
-import { parseArtifactLink, sessionArtifactPath } from "../../lib/session-links";
+import { CLOUD_LINK_HOST, parseArtifactLink, sessionArtifactPath } from "../../lib/session-links";
 import { readCloudRenderRef } from "../../lib/render-frame";
 import { appI18n } from "../../i18n";
 import { SendsDirectly } from "./chatBubble";
@@ -118,6 +120,7 @@ import { cloudInboxQueryKey, mentionMetadata, probeCloudInbox } from "../../lib/
 import { clearMentionFocus, mentionFallbackEvents, mentionMessageId, useMentionFocus } from "../../lib/cloud-mention-open";
 import { useCloudInboxSupport } from "../../hooks/useCloudNotifications";
 import { useCloudOrg } from "../../hooks/useCloudOrg";
+import { useStopTurn } from "../../hooks/useStopTurn";
 import { useWindowAttention } from "../../hooks/useWindowAttention";
 import type { CloudCpAside, CloudCpAsideListResponse, CloudCpMentionCandidates, CloudCpNotificationListResponse } from "../../lib/cloud-cp/types";
 import {
@@ -1407,6 +1410,7 @@ export function CloudSessionChatSurface({
 	itemFilter,
 	arrival,
 	movedAt,
+	reportsRead = false,
 	welcomeHeading,
 	welcomeLead,
 	welcomePrompts,
@@ -1435,6 +1439,8 @@ export function CloudSessionChatSurface({
 	arrival?: () => Promise<void>;
 	/** When this chat left its terminal: it shows only what came after. */
 	movedAt?: string;
+	/** Tells Cloud how far the person has read, as an orchestrator's chat does. */
+	reportsRead?: boolean;
 	welcomeHeading?: string;
 	welcomeLead?: ReactNode;
 	welcomePrompts?: boolean;
@@ -2615,6 +2621,16 @@ export function CloudSessionChatSurface({
 	const quietPage = Boolean(eventsQuery.data && history?.hasOlder && !showsConversation(snapshot.items));
 	const readingBack = history?.readBack === "running" || (quietPage && !history?.readBack);
 	const readBackReady = quietPage && !history?.readBack && !recentPending && !history?.recentPending && !olderInFlight;
+	const historyPending = (Boolean(cloud && ready) && ((eventsQuery.data === undefined && !eventsQuery.isError) || readingBack) && !openedNew) || chatControls.branchesUnknown;
+	const hidesWakes = session.kind === "orchestrator" && cloud?.orchestratorV2 === true;
+	// A page can lack the prompt that marks a wake, so its hidden reply counts as shown until the older page lands.
+	const readSettled = reportsRead && !arrival && chatInFront && historySettled && !historyPending;
+	const newestReply = useMemo(() => {
+		if (!readSettled) return 0;
+		const start = sinceMove ? sinceMove[0]?.sequence ?? Infinity : 0;
+		return Math.max(0, ...assistantMessageTimes(shownChatMessages(snapshot, hidesWakes).filter((message) => message.sequence >= start)));
+	}, [hidesWakes, readSettled, sinceMove, snapshot]);
+	useReportCloudSessionRead(session, newestReply);
 	const conversationOf = useRef({ session, me });
 	conversationOf.current = { session, me };
 	useEffect(() => {
@@ -2766,18 +2782,19 @@ export function CloudSessionChatSurface({
 	const promptSuggestion = useCloudPromptSuggestion(session, snapshot,
 		chatInFront && !send.isPending && !sendAwaitingTurn && !activeTurn && !startFailed && !readOnly && !lease.locked && !newWorkDisabled && !controllerTransitioning);
 	const queuedTurnCount = snapshot.turns.filter((turn) => turn.state === "queued").length;
-	const [stoppedTurnId, setStoppedTurnId] = useState<string>();
+	const { stopTurn, stoppingTurn } = useStopTurn(workerTurn && `${session.id}\u0000${workerTurn.id}`);
 	const openPullRequestLink = usePullRequestLinkOpen(session);
 	const interrupt = useMutation({
-		mutationFn: async () => {
-			if (!cloud || !workerTurn) return;
-			const held = heldSequence(session.id);
+		mutationFn: async ({ orgId, sessionId, turnId }: { orgId: string; sessionId: string; turnId: string }) => {
+			const held = heldSequence(sessionId);
 			try {
-				await client.cancelTurn(cloud.orgId, session.id, workerTurn.id);
+				await client.cancelTurn(orgId, sessionId, turnId);
+				return true;
 			} catch (error) {
 				// The turn ended before the Stop landed: that answers the Stop.
 				if (!cloudTurnEnded(error)) throw error;
-				markTurnEnded(session.id, workerTurn.id, held);
+				markTurnEnded(sessionId, turnId, held);
+				return false;
 			}
 		},
 		onSettled: () => void invalidate(),
@@ -3042,7 +3059,7 @@ export function CloudSessionChatSurface({
 	}, [cloud, onOpenArtifact, onOpenFile, openArtifactFromChat, session.id]);
 	const openChatSessionLink = useCallback((url: string, options?: SessionOpenOptions) => {
 		const target = parseArtifactLink(url);
-		if (onOpenArtifact && target?.sessionId === session.id && target.projectId === session.workspaceId) {
+		if (onOpenArtifact && target && (!target.hostId || target.hostId === CLOUD_LINK_HOST) && target.sessionId === session.id && target.projectId === session.workspaceId) {
 			openArtifactFromChat(target.path);
 			return;
 		}
@@ -3458,7 +3475,7 @@ export function CloudSessionChatSurface({
 	const failedCommand =
 		shareSettings.error instanceof Error
 			? shareSettings.error
-			: interrupt.error instanceof Error
+			: interrupt.error instanceof Error && interrupt.variables?.sessionId === session.id && interrupt.variables.turnId === workerTurn?.id
 			? interrupt.error
 			: decide.error instanceof Error
 				? decide.error
@@ -3500,7 +3517,7 @@ export function CloudSessionChatSurface({
 			// worker may start with its task, and a woken session has history: both
 			// wait for the read. A read that found only session and pull request
 			// updates is still pending while it reads back to a message (readingBack).
-			historyPending={(Boolean(cloud && ready) && ((eventsQuery.data === undefined && !eventsQuery.isError) || readingBack) && !openedNew) || chatControls.branchesUnknown}
+			historyPending={historyPending}
 			hasOlder={history?.hasOlder && !sinceMove && !arrival}
 			loadingOlder={history?.loadingOlder}
 			onLoadOlder={onLoadOlder}
@@ -3687,10 +3704,9 @@ export function CloudSessionChatSurface({
 			fileAnnotationResolver={fileAnnotationResolver}
 			canInterrupt={!collaboration || directsTurn(activeTurn?.id)}
 			onInterrupt={workerTurn && lastRole !== "viewer" && (!collaboration || directsTurn(workerTurn.id)) ? () => {
-				setStoppedTurnId(workerTurn.id);
-				interrupt.mutate(undefined, { onError: () => setStoppedTurnId(undefined) });
+				if (cloud) stopTurn(() => interrupt.mutateAsync({ orgId: cloud.orgId, sessionId: session.id, turnId: workerTurn.id }));
 			} : undefined}
-			stoppingTurn={workerTurn !== undefined && stoppedTurnId === workerTurn.id}
+			stoppingTurn={stoppingTurn}
 			// A picked agent takes the next message, which a Continue to the running agent would leave pending.
 			onContinueTurn={continueOffered && !pendingSwitch && !botPlanHeld ? () => {
 				const turnId = `${session.id}:${snapshot.continueTurnId ?? ""}`;
