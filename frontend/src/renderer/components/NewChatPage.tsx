@@ -472,7 +472,7 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 	const chooseManager = (manager?: string) => void navigate({ to: pagePath, search: { project: projectId, host: hostId, manager }, replace: true });
 	const restoreTarget = useLatestCallback((sent: SentWith, waited: boolean) => {
 		if (report || sent.projectId !== projectId) return;
-		if (typeof sent.folder === "string" && sent.folder) folder.restore(sent.folder, waited);
+		if (sent.folder === null || typeof sent.folder === "string") folder.restore(sent.folder, waited);
 		const manager = waited ? managerId ?? sent.managerId : sent.managerId;
 		if (manager !== managerId) chooseManager(manager);
 	});
@@ -1541,7 +1541,7 @@ const FOLDER_ID_SHAPE = /^fld_[0-9a-f]{12}$/u;
 
 function folderChoiceOf(request: string | undefined, folders: readonly ListedFolder[]): FolderChoice {
 	if (!request) return null;
-	return folders.some((folder) => folder.id === request) ? { id: request } : { name: request };
+	return FOLDER_ID_SHAPE.test(request) || folders.some((folder) => folder.id === request) ? { id: request } : { name: request };
 }
 
 /**
@@ -1575,7 +1575,7 @@ function useNewChatFolder(projectId: string, hostId: string | undefined, enabled
 		folders,
 		choice,
 		request: choice ? ("id" in choice ? choice.id : choice.name) : undefined,
-		restore: (request: string, waited: boolean) => {
+		restore: (request: string | null, waited: boolean) => {
 			const scopeKey = sessionUiKey(projectId, hostId);
 			setPick((current) => waited && current?.scopeKey === scopeKey ? current : { scopeKey, choice: request });
 		},

@@ -2448,6 +2448,35 @@ describe("New task for a manager", () => {
 			expect(replayOf(1)).toMatchObject({ folder: "Launch week", managerSessionId: "release" });
 		});
 
+		it.each(["cleared", "deleted"])("reopens without a folder when the suggested folder was %s", async (action) => {
+			const id = "fld_0123456789ab";
+			const page = renderPage();
+			withFolders(page);
+			page.setQueryData(sessionFoldersQueryKey(), { "proj-1": [{ id, name: "Triage", sessionKeys: ["release"] }] });
+			act(() => useUiStore.setState({ lastOpenSessionKey: "release" }));
+			try {
+				await waitFor(() => expect(folder("Triage")).toBeEnabled());
+				if (action === "cleared") {
+					await userEvent.click(folder("Triage"));
+					await userEvent.click(await screen.findByRole("menuitem", { name: "No folder" }));
+				}
+				h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce("sess-1");
+				writeChatComposerText(draftScope, "Add a filter");
+				await act(async () => { await installTerminalComposer().submit(); });
+				expect(replayOf()?.folder).toBe(action === "cleared" ? undefined : id);
+
+				if (action === "deleted") withFolders(page);
+				h.outcome = { kind: "none" };
+				page.remount();
+				await waitFor(() => expect(readChatSessionDraft(draftScope).composer.text).toBe("Add a filter"));
+				expect.soft(screen.getByRole("button", { name: /^Folder: / })).toHaveAccessibleName("Folder: No folder");
+				await send();
+				expect(replayOf(1)).not.toHaveProperty("folder");
+			} finally {
+				act(() => useUiStore.setState({ lastOpenSessionKey: null }));
+			}
+		});
+
 		it("asks for both in a Terminal start", async () => {
 			h.fallbackAction = "tui";
 			h.launch.mockResolvedValue("sess-1");

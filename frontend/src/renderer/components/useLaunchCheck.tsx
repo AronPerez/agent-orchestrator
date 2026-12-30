@@ -31,7 +31,7 @@ import { Button } from "./ui/button";
 const ASK_AGAIN_MS = 5_000;
 
 /** What a send took along besides its message. */
-export type SentWith = { projectId?: string; managerId?: string; folder?: string; goal?: NewTaskGoalDraft };
+export type SentWith = { projectId?: string; managerId?: string; folder?: string | null; goal?: NewTaskGoalDraft };
 /** The same, while it waits above the box. */
 type ParkedLaunch = SentWith & { id: string };
 const parkedLaunchKey = (hostKey: string) => `ao.newTask.parkedLaunch.v1:${hostKey}`;
@@ -94,7 +94,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		if (!returnUnsentChatComposerDelivery(draftScope, delivery.clientMessageId, undefined, keepsId).ok) return false;
 		const goals = useNewTaskGoalStore.getState();
 		if (launch?.goal && !goals.drafts[hostKey]) goals.setDraft(hostKey, launch.goal);
-		if (launch) restoreTarget(launch, waited);
+		if (launch) restoreTarget({ ...launch, folder: launch.folder ?? null }, waited);
 		// Files staged for another project's workspace come back from their copies.
 		releaseLostStagedFiles(draftScope, (preparation) => isTaskPreparationAlive(preparation, projectId));
 		reloadBox();
