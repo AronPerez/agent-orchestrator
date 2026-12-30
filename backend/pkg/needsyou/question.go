@@ -222,5 +222,5 @@ func clip(text string, limit int) string {
 // QuestionNote is what a worker's question tells its orchestrator when it is woken with it. answerWith is the tool or command that answers it.
 func QuestionNote(answerWith string, schema json.RawMessage, summary string) string {
 	return fmt.Sprintf("It asks in its own chat:\n%s\n\nAnswer with %s when the answer follows from the task or from what the user said. "+
-		"Otherwise leave it: once your turn ends the user is asked in that chat, so do not repeat it. If it is no longer open, the user answered it.", clip(QuestionBody(schema, summary), maxQuestionNote), answerWith)
+		"Otherwise follow your human input instructions. Never guess or repeat the question in chat. Check it is still open before passing on an answer.", clip(QuestionBody(schema, summary), maxQuestionNote), answerWith)
 }

@@ -1440,13 +1440,13 @@ func TestOutsideASessionTheSessionOnlyToolsAreNotListed(t *testing.T) {
 		hidden, listed []string
 	}{
 		"agent token": {token: "aoa_test",
-			hidden: []string{"html_preview", "html_render", "media_post", "session_rename", "session_move", "pr_claim", "pr_watch", "pr_subscribe", "pr_subscribe_list", "pr_subscribe_cancel", "report", "connector_list", "connector_propose"},
+			hidden: []string{"ask_user", "html_preview", "html_render", "media_post", "session_rename", "session_move", "pr_claim", "pr_watch", "pr_subscribe", "pr_subscribe_list", "pr_subscribe_cancel", "report", "connector_list", "connector_propose"},
 			listed: []string{"session_list", "session_spawn", "session_send", "call"}},
 		"terminal tab of a chat": {session: "aa-47", shell: true,
-			hidden: []string{"session_rename", "session_move", "pr_claim", "pr_watch", "pr_subscribe", "pr_subscribe_list", "pr_subscribe_cancel", "report", "connector_propose"},
+			hidden: []string{"ask_user", "session_rename", "session_move", "pr_claim", "pr_watch", "pr_subscribe", "pr_subscribe_list", "pr_subscribe_cancel", "report", "connector_propose"},
 			listed: []string{"html_preview", "html_render", "media_post", "connector_list", "session_list"}},
 		"no session and no token": {
-			hidden: []string{"html_render", "media_post", "session_rename", "session_move", "pr_watch", "pr_subscribe", "pr_subscribe_list", "pr_subscribe_cancel", "report", "connector_propose"},
+			hidden: []string{"ask_user", "html_render", "media_post", "session_rename", "session_move", "pr_watch", "pr_subscribe", "pr_subscribe_list", "pr_subscribe_cancel", "report", "connector_propose"},
 			listed: []string{"connector_list", "session_list"}},
 	} {
 		t.Run(name, func(t *testing.T) {
