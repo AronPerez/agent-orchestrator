@@ -278,6 +278,68 @@ test("@P1 Canvas opens at once on a phone-width screen when the person presses D
 	await expect(page.getByTestId("inspector-unseen-indicator")).toHaveCount(0);
 });
 
+/** Refreshes the page; the service still has the preview and the files given here. */
+async function refresh(page: Page, { preview = "", files = [] }: { preview?: string; files?: string[] } = {}, session = sessionId) {
+	await page.addInitScript(({ id, preview, files, updatedAt }) => {
+		const agent = window.__aoFakeAgent!;
+		const read = agent.snapshot;
+		agent.snapshot = () => {
+			const workspaces = read() as { sessions: { id: string; artifactFiles?: unknown[] }[] }[];
+			for (const session of workspaces.flatMap((workspace) => workspace.sessions)) {
+				if (session.id === id && files.length > 0) session.artifactFiles = files.map((name) => ({ id: name, kind: "file", name, path: name, size: 2048, updatedAt, registered: true }));
+			}
+			return workspaces;
+		};
+		if (preview) agent.setPreview(id, preview);
+	}, { id: session, preview, files, updatedAt: at });
+	await page.reload();
+	await expect(page.getByText(reply)).toBeInViewport();
+}
+
+const refreshed: { name: string; tab: string; open: (page: Page, service: Service) => Promise<unknown>; kept?: { preview?: string; files?: string[] }; session?: string; path?: string; button?: string; first?: string }[] = [
+	{ ...kinds[0], kept: { preview: "http://localhost:5173/" } },
+	{ ...kinds[1], kept: { files: ["upload-times.csv"] } },
+	...kinds.slice(2),
+	{ name: "a web preview on the orchestrator's own page", tab: "Upload a file", open: (page) => setPreview(page, "http://localhost:5173/", orchestratorId), kept: { preview: "http://localhost:5173/" }, session: orchestratorId, path: orchestratorPage, button: "Orchestrator details", first: "Lantern lead" },
+];
+for (const { name, tab, open, kept, session, path, button = "Open inspector panel", first = "Summary" } of refreshed) {
+	test(`@P1 ${name} still waits behind the panel button after a page refresh, until the panel shows it`, async ({ page }) => {
+		const service = await openChat(page, 390, session, path);
+		const panel = page.getByTestId("panel-inspector");
+		const dot = page.getByTestId("inspector-unseen-indicator");
+		await open(page, service);
+		await expect(dot).toBeVisible(nextRead);
+
+		await refresh(page, kept, session);
+		await expect(dot).toBeVisible();
+		await expect(panel).toBeHidden();
+		await page.getByRole("button", { name: button }).click();
+		await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
+		if (tab === "Artifacts") await expect(panel.getByText("upload-times.csv").first()).toBeVisible();
+		await page.getByRole("button", { name: button === "Open inspector panel" ? "Close inspector panel" : button }).click();
+		await expect(dot).toHaveCount(0);
+
+		await refresh(page, kept, session);
+		await expect(page.getByRole("button", { name: button })).toBeVisible();
+		await expect(dot).toHaveCount(0);
+	});
+
+	test(`@P1 the dot goes after a page refresh when the agent has taken back ${name} meanwhile`, async ({ page }) => {
+		const service = await openChat(page, 390, session, path);
+		const dot = page.getByTestId("inspector-unseen-indicator");
+		await open(page, service);
+		await expect(dot).toBeVisible(nextRead);
+
+		Object.assign(service, { device: { lease: null, leases: [] }, canvas: { revision: service.canvas.revision + 1, frames: [], comments: [] }, steps: [] });
+		await refresh(page, {}, session);
+		await expect(dot).toHaveCount(0);
+		await page.getByRole("button", { name: button }).click();
+		const tabs = page.getByTestId("panel-inspector").locator(".session-inspector__tablist");
+		await expect(tabs.getByRole("tab", { name: first })).toHaveAttribute("aria-selected", "true");
+		await expect(tabs.getByRole("tab")).toHaveCount(1);
+	});
+}
+
 const takenBack: { name: string; session?: string; open: (page: Page, session?: string) => Promise<unknown>; takeBack: (page: Page, session?: string) => Promise<unknown> }[] = [
 	{ name: "its preview", open: openPreview, takeBack: (page) => setPreview(page, "") },
 	{ name: "its preview in an orchestrator's chat", session: `${projectId}-orchestrator`, open: (page, session) => setPreview(page, "http://localhost:5173/", session), takeBack: (page, session) => setPreview(page, "", session) },

@@ -679,6 +679,8 @@ export const archiveOnMergeNoticeSeenStorageKey = "ao.archiveOnMergeNoticeSeen";
 export const prSettingsHintSeenStorageKey = "ao.prSettingsHintSeen";
 export const followUpLineHintSeenStorageKey = "ao.followUpLineHintSeen";
 const renderMathStorageKey = "ao.renderMath";
+/** Session storage: a page refresh keeps it, quitting the app or another window does not. */
+const agentViewsWaitingStorageKey = "ao.agentViewsWaiting";
 const projectAvatarsStorageKey = "ao.projectAvatars";
 // The retired Developer Mode opt-out from the old left sidebar. Ignored, and
 // cleared at startup so a stored "false" leaves nothing behind.
@@ -777,6 +779,34 @@ function unseenAfter(current: InspectorSessionState, view: InspectorView) {
 		canvasUnseen: view === "canvas" ? false : current.canvasUnseen,
 		computerUseUnseen: view === "computerUse" ? false : current.computerUseUnseen,
 	};
+}
+
+type StoredAgentViews = Pick<NonNullable<InspectorSessionState["agentViewsWaiting"]>, "views" | "files">;
+const agentOpenedViews: readonly unknown[] = ["browser", "desktop", "device", "artifacts", "canvas", "computerUse"] satisfies InspectorView[];
+
+/** What agents left waiting before a page refresh, by session; anything unreadable reads as nothing. */
+function storedAgentViews(): Record<string, StoredAgentViews> {
+	try {
+		const saved: unknown = JSON.parse(window.sessionStorage.getItem(agentViewsWaitingStorageKey) ?? "{}");
+		const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+		return Object.fromEntries(Object.entries(saved ?? {}).map(([sessionId, waiting]) => [sessionId, {
+			views: list(waiting?.views).filter((view): view is InspectorView => agentOpenedViews.includes(view)),
+			files: list(waiting?.files).filter((file) => typeof file === "string"),
+		}]));
+	} catch {
+		return {};
+	}
+}
+
+function storeAgentViews(sessions: Record<string, InspectorSessionState>) {
+	const waiting = Object.entries(sessions).flatMap(([sessionId, { agentViewsWaiting }]) =>
+		agentViewsWaiting ? [[sessionId, { views: agentViewsWaiting.views, files: agentViewsWaiting.files } satisfies StoredAgentViews]] : []);
+	try {
+		if (waiting.length > 0) window.sessionStorage.setItem(agentViewsWaitingStorageKey, JSON.stringify(Object.fromEntries(waiting)));
+		else window.sessionStorage.removeItem(agentViewsWaitingStorageKey);
+	} catch {
+		// Storage can be unavailable (private window, quota); what waits then lasts until a refresh.
+	}
 }
 
 /** Opening the panel shows what an agent left waiting in it. */
@@ -1606,9 +1636,10 @@ export const useUiStore = create<UiState>((set, get) => ({
 						...current,
 						initialized: true,
 						// A PR or a swarm asked for on the way in (a hover card, a chat
-						// link or a swarm's page that switches here) stays in front;
+						// link or a swarm's page that switches here) stays in front, and
+						// so does what an agent left waiting before a page refresh;
 						// anything else starts on Summary.
-						view: current.view?.startsWith("pr:") || current.view === "swarm" ? current.view : "summary",
+						view: current.agentViewsWaiting || current.view?.startsWith("pr:") || current.view === "swarm" ? current.view : "summary",
 						openTabs: normalizeInspectorOpenTabs(current.openTabs),
 						browserContentRevealed: current.browserContentRevealed ?? hasBrowserContent,
 					},
@@ -1900,6 +1931,17 @@ export const useUiStore = create<UiState>((set, get) => ({
 			return { visibleTerminalKindBySession };
 		}),
 }));
+
+// A page refresh closes every panel, so what waited in one is held again.
+for (const [sessionId, { views, files }] of Object.entries(storedAgentViews())) {
+	for (const view of views) useUiStore.getState().holdAgentView(sessionId, view, { files: view === "artifacts" ? files : [] });
+}
+useUiStore.subscribe(({ inspectorSessions }, { inspectorSessions: before }) => {
+	if (inspectorSessions === before) return;
+	const changed = Object.keys({ ...before, ...inspectorSessions })
+		.some((sessionId) => inspectorSessions[sessionId]?.agentViewsWaiting !== before[sessionId]?.agentViewsWaiting);
+	if (changed) storeAgentViews(inspectorSessions);
+});
 
 try {
 	getLocalStorage()?.removeItem(retiredNewSidebarDesignStorageKey);
