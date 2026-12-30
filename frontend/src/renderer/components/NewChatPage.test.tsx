@@ -838,7 +838,7 @@ describe("NewChatPage", () => {
 		await act(async () => {
 			outcome = await Promise.resolve(h.workspace?.onSend?.("Fix the build", undefined, "cid-1")).catch((error: unknown) => error);
 		});
-		expect(outcome).toMatchObject({ message: "Agent is not installed", code: "TASK_CREATE_FAILED" });
+		expect(outcome).toMatchObject({ message: "Agent is not installed", code: "TASK_CREATE_FAILED", hideInSwarm: true });
 		expect(h.workspace?.localEchos).toBeUndefined();
 		expect(h.workspace?.draftSettings).toBeTruthy();
 		expect(h.navigate).not.toHaveBeenCalled();
@@ -964,9 +964,12 @@ describe("NewChatPage", () => {
 			original.call(this, key, value);
 		});
 		try {
+			let refusal: unknown;
 			await act(async () => {
-				await expect(h.workspace!.onSend!("Add a size filter", undefined, "save-failed")).rejects.toMatchObject({ code: "TASK_CREATE_FAILED" });
+				refusal = await Promise.resolve(h.workspace!.onSend!("Add a size filter", undefined, "save-failed")).catch((error: unknown) => error);
 			});
+			expect(refusal).toMatchObject({ code: "TASK_CREATE_FAILED" });
+			expect((refusal as { hideInSwarm?: boolean }).hideInSwarm).toBeUndefined();
 			expect(h.launch).not.toHaveBeenCalled();
 			expect(readChatSessionDraft(draftScope).composer.delivery?.requestText).toBe("Add a size filter");
 		} finally { write.mockRestore(); }

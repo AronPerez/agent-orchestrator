@@ -8,9 +8,9 @@ import { ChatComposer, type ChatComposerHandle } from "./ChatComposer";
 
 const BRIEF = "Add a size filter";
 
-async function refuseSend(draftSessionId: string, code: string, message: string) {
+async function refuseSend(draftSessionId: string, code: string, message: string, extra?: { hideInSwarm?: boolean }) {
 	const box = createRef<ChatComposerHandle>();
-	const onSend = vi.fn().mockRejectedValue(Object.assign(new Error(message), { code }));
+	const onSend = vi.fn().mockRejectedValue(Object.assign(new Error(message), { code, ...extra }));
 	const ui = (on: boolean) => (
 		<TooltipProvider>
 			<SwarmBoxContext.Provider value={{ draftSessionId, on, cards: [] } as Partial<SwarmBox> as SwarmBox}>
@@ -33,8 +33,16 @@ describe("the reason of a refused send while Swarm is on", () => {
 		expect(screen.getByRole("alert")).toHaveTextContent("The file is too large");
 	});
 
+	it("stays for a local draft-save failure that shares TASK_CREATE_FAILED", async () => {
+		const { setSwarm } = await refuseSend("swarm-draft-save-refusal", "TASK_CREATE_FAILED", "Draft could not be saved locally");
+		setSwarm(true);
+		expect(screen.getByRole("alert")).toHaveTextContent("Draft could not be saved locally");
+		setSwarm(false);
+		expect(screen.getByRole("alert")).toHaveTextContent("Draft could not be saved locally");
+	});
+
 	it("hides a refused start while Swarm is on and clears it once a swarm took its text", async () => {
-		const { box, setSwarm } = await refuseSend("swarm-took-text", "TASK_CREATE_FAILED", "Agent is not installed");
+		const { box, setSwarm } = await refuseSend("swarm-took-text", "TASK_CREATE_FAILED", "Agent is not installed", { hideInSwarm: true });
 		setSwarm(true);
 		expect(screen.queryByRole("alert")).toBeNull();
 		setSwarm(false);

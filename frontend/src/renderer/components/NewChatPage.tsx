@@ -672,6 +672,7 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 		setSpentError(undefined);
 		// Held still from Enter; replaced by the loaded bar once the page is ready.
 		setLaunched(saved?.settings ?? barRef.current);
+		let launchedStart = false;
 		try {
 			if (!saved && !live.terminal && recoveryRequired.current?.hostKey === hostKey && recoveryRequired.current.id === clientMessageId) {
 				live.retry = true;
@@ -739,6 +740,7 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 					throw new AoError("TASK_CREATE_FAILED", t(live.retry ? "chat.draft.saveFailed" : "chat.draft.prepareFailed"));
 				}
 			// Ultracode is the one saved with the send, so a retry asks for it as the first try did.
+			launchedStart = true;
 			const launching = launch.launch(settings.ultracode ? withUltracode(text) : text, {
 				clientRequestId: clientMessageId, replay, attachments, folder: replay.folder,
 				...(live.terminal ? {
@@ -801,7 +803,11 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 				resolveLaunch(clientMessageId);
 				keepFollowUpBelowBrief();
 			}
-			const refused = Object.assign(usedUp ? new AoError("TASK_CREATE_FAILED", t("newTask.unableToStart")) : apiErrorException(error, t("newTask.unableToStart")), { code: alreadyStarted ? TASK_ALREADY_STARTED : "TASK_CREATE_FAILED" });
+			const hideInSwarm = !alreadyStarted && launchedStart && code !== "NEW_TASK_RECOVERY_UNAVAILABLE";
+			const refused = Object.assign(
+				usedUp ? new AoError("TASK_CREATE_FAILED", t("newTask.unableToStart")) : apiErrorException(error, t("newTask.unableToStart")),
+				{ code: alreadyStarted ? TASK_ALREADY_STARTED : "TASK_CREATE_FAILED", ...(hideInSwarm ? { hideInSwarm: true } : {}) },
+			);
 			setReportedSendError(refused.message);
 			throw refused;
 		} finally {

@@ -109,7 +109,7 @@ test("leaving while a send waits for its project hands the text back, with nothi
 });
 
 test("ordinary Chat retry details must be saved before the first launch @T0", async ({ page, baseURL }, info) => {
-	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, swarm: true });
 	fixture.releasePermissions();
 	await fixture.task.fill("Add a size filter");
 	await expect(fixture.sendButton).toBeEnabled();
@@ -124,8 +124,19 @@ test("ordinary Chat retry details must be saved before the first launch @T0", as
 		};
 	});
 	await fixture.sendButton.click();
-	await expect(page.getByText("This exact draft and its recovery ID couldn’t be saved locally. Nothing was sent. Restore local storage and try again.", { exact: true })).toBeVisible();
+	const warning = page.getByText("This exact draft and its recovery ID couldn’t be saved locally. Nothing was sent. Restore local storage and try again.", { exact: true });
+	await expect(warning).toBeVisible();
 	await expect(fixture.task).toHaveAttribute("contenteditable", "true");
+	await expect(fixture.task).toContainText("Add a size filter");
+	await expect(page.getByText("retained.txt", { exact: true }).first()).toBeVisible();
+	expect(fixture.requests).toHaveLength(0);
+	await page.getByRole("button", { name: "Add", exact: true }).click();
+	await page.getByRole("menuitem", { name: /Start swarm/ }).click();
+	const swarmOff = page.getByRole("button", { name: "Swarm mode is on. Turn it off" });
+	await expect(swarmOff).toBeVisible();
+	await expect(warning).toBeVisible();
+	await swarmOff.click();
+	await expect(warning).toBeVisible();
 	await expect(fixture.task).toContainText("Add a size filter");
 	await expect(page.getByText("retained.txt", { exact: true }).first()).toBeVisible();
 	expect(fixture.requests).toHaveLength(0);
