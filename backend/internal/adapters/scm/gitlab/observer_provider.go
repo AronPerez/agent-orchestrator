@@ -556,6 +556,9 @@ func (p *Provider) fetchSingleMR(ctx context.Context, ref ports.SCMPRRef) (ports
 	if err != nil {
 		return ports.SCMObservation{}, errors.Errorf("gitlab scm: fetch CI: %w", err)
 	}
+	if ciObs.NoChecks && prObs.HeadFromFork {
+		ciObs.Finished, ciObs.NoChecks = sourceProjectCIStatus(ctx, hc, mr.SourceProjectID, mr.SHA)
+	}
 
 	// 3. Fetch approvals for review decision. A transient failure here must
 	// propagate so the observer preserves the last durable review state
@@ -632,6 +635,34 @@ func (p *Provider) fetchSourceProjectCached(ctx context.Context, hc *Client, hos
 	return srcProj.PathWithNamespace, nil
 }
 
+func sourceProjectCIStatus(ctx context.Context, hc *Client, sourceProjectID int, headSHA string) (string, bool) {
+	resp, err := hc.doGET(ctx, fmt.Sprintf("/projects/%d/pipelines", sourceProjectID), url.Values{
+		"sha": {headSHA}, "per_page": {"1"}, "order_by": {"id"}, "sort": {"desc"},
+	})
+	if err != nil {
+		return "", false
+	}
+	var pipelines []restPipeline
+	if json.Unmarshal(resp.Body, &pipelines) != nil {
+		return "", false
+	}
+	if len(pipelines) == 0 {
+		return "", true
+	}
+	latest := pipelines[0]
+	if latest.SHA != headSHA {
+		return "", false
+	}
+	state := pipelineStatusToCI(latest.Status)
+	if latest.Status == "manual" {
+		state = domain.CIPending
+	}
+	if state == domain.CIUnknown {
+		return "", false
+	}
+	return string(state), false
+}
+
 func (p *Provider) fetchCI(ctx context.Context, repo ports.SCMRepo, headSHA string) (ports.SCMCIObservation, error) {
 	if headSHA == "" {
 		return ports.SCMCIObservation{Summary: string(domain.CIUnknown)}, nil
@@ -665,7 +696,7 @@ func (p *Provider) fetchCI(ctx context.Context, repo ports.SCMRepo, headSHA stri
 		return ports.SCMCIObservation{}, errors.Errorf("unmarshal pipelines: %w", err)
 	}
 	if len(pipelines) == 0 {
-		return ports.SCMCIObservation{Summary: string(domain.CIUnknown), HeadSHA: headSHA}, nil
+		return ports.SCMCIObservation{Summary: string(domain.CIUnknown), HeadSHA: headSHA, NoChecks: true}, nil
 	}
 
 	latest := pipelines[0]
@@ -684,7 +715,17 @@ func (p *Provider) fetchCI(ctx context.Context, repo ports.SCMRepo, headSHA stri
 
 	fp := gitlabFailedFingerprint(headSHA, failedChecks)
 
+	// The pipeline's own verdict allows for optional jobs, which the job list does not.
+	finished := ""
+	switch {
+	case latest.Status == "manual":
+		finished = string(domain.CIPending)
+	case ciState != domain.CIUnknown:
+		finished = string(ciState)
+	}
+
 	return ports.SCMCIObservation{
+		Finished:          finished,
 		Summary:           string(ciState),
 		HeadSHA:           headSHA,
 		FailedFingerprint: fp,

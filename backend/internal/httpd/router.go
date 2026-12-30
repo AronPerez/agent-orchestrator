@@ -104,6 +104,7 @@ func NewRouterWithControl(cfg config.Config, log *slog.Logger, termMgr *terminal
 		projects: deps.Projects, backlog: deps.Backlog, automations: deps.Automations}
 	if deps.Sessions != nil {
 		guard.orchestratedWorker = orchestratedWorkerCheck(deps.Sessions)
+		guard.maySwitch = maySwitchCheck(deps.Sessions)
 	}
 	r.Use(guard.middleware)
 	v2Guard := &v2OrchestratorGuard{routes: r, mode: deps.LoadOrchestratorMode}

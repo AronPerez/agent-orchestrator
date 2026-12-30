@@ -60,7 +60,7 @@ async function answerWithPersonReview(page: Page, sessionId: string, number: num
 	);
 	const run = {
 		id: "sample-orchestrator-run", batchId: "sample-review-batch", reviewId: "sample-review", sessionId,
-		prUrl: url, githubReviewId: "31801", harness: "codex", status: "completed", targetSha: pr.headSha, triggerSource: "manual",
+		prUrl: url, githubReviewId: "31801", harness: "codex", reviewerModel: "", status: "completed", targetSha: pr.headSha, triggerSource: "manual",
 		verdict: "changes_requested", body: "The sample layout needs another pass.", createdAt: observedAt, autoInjectReview: true,
 	} satisfies components["schemas"]["ReviewRun"];
 	await page.route(`http://127.0.0.1:8080/api/v1/sessions/${sessionId}/reviews`, (route) =>

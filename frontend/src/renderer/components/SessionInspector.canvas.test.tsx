@@ -310,14 +310,14 @@ describe("an agent's first Canvas frame", () => {
 		expect(panel()).toMatchObject({ view: "artifacts", canvasUnseen: false });
 	});
 
-	it("stops waiting when Canvas is turned off", async () => {
+	it("keeps waiting when the retired Canvas flag is false", async () => {
 		await openChat(390);
 		await readBoard({ revision: 1, frames: [frame("Upload")] });
 		await act(async () => {
 			client.setQueryData(settingsQueryKey, { canvas: false });
 			await settle();
 		});
-		expect(waits()).toBe(false);
+		expect(waits()).toBe(true);
 	});
 
 	it("leaves a tab in front of the chat where it is, without a dot", async () => {
