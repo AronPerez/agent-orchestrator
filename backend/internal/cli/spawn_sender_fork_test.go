@@ -16,6 +16,7 @@ import (
 // The computer that starts the worker cannot look up a session of this one, so the start call names it.
 func TestSpawnOnAnotherComputerNamesTheSessionThatWroteTheBrief(t *testing.T) {
 	hostname, _ := os.Hostname()
+	fromHere := cleanSenderName("repo-2 on " + fitHostLabel(hostname))
 	session := map[string]string{"AO_SESSION_ID": "repo-2", "AO_PROJECT_ID": "repo"}
 	file := filepath.Join(t.TempDir(), "invoices.csv")
 	if err := os.WriteFile(file, []byte("a,b"), 0o600); err != nil {
@@ -29,15 +30,15 @@ func TestSpawnOnAnotherComputerNamesTheSessionThatWroteTheBrief(t *testing.T) {
 		wantName    string
 		wantID      any
 	}{
-		{name: "saved in the app", route: "saved", env: session, wantName: "repo-2 on " + fitHostLabel(hostname)},
-		{name: "by address", route: "url", env: session, wantName: "repo-2 on " + fitHostLabel(hostname)},
+		{name: "saved in the app", route: "saved", env: session, wantName: fromHere},
+		{name: "by address", route: "url", env: session, wantName: fromHere},
 		// Earlier versions sent the id by address. A start that can be repeated still does:
 		// it must stay the same request for a worker they started.
-		{name: "by address, with a request id", route: "url", env: session, extra: []string{"--request-id", "r1"}, wantName: "repo-2 on " + fitHostLabel(hostname), wantID: "repo-2"},
-		{name: "by address, with a file and its id", route: "url", env: session, extra: []string{"--attach", file, "--client-message-id", "m1"}, wantName: "repo-2 on " + fitHostLabel(hostname), wantID: "repo-2"},
+		{name: "by address, with a request id", route: "url", env: session, extra: []string{"--request-id", "r1"}, wantName: fromHere, wantID: "repo-2"},
+		{name: "by address, with a file and its id", route: "url", env: session, extra: []string{"--attach", file, "--client-message-id", "m1"}, wantName: fromHere, wantID: "repo-2"},
 		// The command makes up an id, and names it for the retry if the upload fails.
-		{name: "by address, with a file", route: "url", env: session, extra: []string{"--attach", file}, wantName: "repo-2 on " + fitHostLabel(hostname), wantID: "repo-2"},
-		{name: "saved in the app, with a request id", route: "saved", env: session, extra: []string{"--request-id", "r1"}, wantName: "repo-2 on " + fitHostLabel(hostname)},
+		{name: "by address, with a file", route: "url", env: session, extra: []string{"--attach", file}, wantName: fromHere, wantID: "repo-2"},
+		{name: "saved in the app, with a request id", route: "saved", env: session, extra: []string{"--request-id", "r1"}, wantName: fromHere},
 		{name: "from the account", route: "account", env: session, wantName: "repo-2 on laptop"},
 		{name: "saved in the app, a person in a session's terminal tab", route: "saved", env: terminalTab},
 		{name: "from the account, a person in a session's terminal tab", route: "account", env: terminalTab},
