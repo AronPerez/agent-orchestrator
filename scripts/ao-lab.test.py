@@ -308,22 +308,67 @@ class OwnedLabTest(unittest.TestCase):
         backup = root / "retained-original"
         protected = root / "protected-replacement"
         protected.write_text("replacement")
-        claim = self.lab["claim_entry"]
+        move = self.lab["move_exclusive"]
+        staged = []
 
-        def substitute(folder, name, pending):
-            payload.rename(backup)
-            protected.rename(payload)
-            claim(folder, name, pending)
+        def substitute(folder, name, pending, slot):
+            if name == payload.name:
+                os.rename(name, backup, src_dir_fd=folder)
+                os.rename(protected, name, dst_dir_fd=folder)
+                staged.append(slot)
+            move(folder, name, pending, slot)
 
         with self.lab["open_directory"](root) as folder:
             manifest = {"directory": self.lab["private_dir"](root),
                         "sandbox": self.lab["sandbox_ids"](root)}
             entries = self.lab["inventory"](folder, manifest)
-            with mock.patch.dict(self.lab, claim_entry=substitute):
+            with mock.patch.dict(self.lab, move_exclusive=substitute):
                 with self.assertRaisesRegex(self.lab["Refused"], "replaced during removal"):
                     self.lab["remove_disposable"](folder, entries)
         self.assertEqual(backup.read_text(), "original")
-        self.assertEqual((root / ".cleanup-pending" / "entry").read_text(), "replacement")
+        self.assertEqual(len(staged), 1)
+        self.assertEqual((root / ".cleanup-pending" / staged[0]).read_text(), "replacement")
+
+    def test_clean_claims_directories_before_an_evidence_collector_can_move_them(self):
+        for parts in (("data",), ("data", "run")):
+            with self.subTest(parts=parts):
+                root = self.parent / ("race-" + "-".join(parts))
+                root.mkdir(mode=0o700)
+                for name in self.lab["STATE_DIRS"]:
+                    (root / name).mkdir(mode=0o700)
+                source = root.joinpath(*parts)
+                source.mkdir(exist_ok=True)
+                (source / "payload").write_text("retain if moved into evidence")
+                evidence = root / "evidence"
+                evidence.mkdir()
+                destination = evidence / "collected"
+                inode = source.stat().st_ino
+                attempts = []
+                listdir = os.listdir
+
+                def collect_before_listing(folder):
+                    if not attempts and os.fstat(folder).st_ino == inode:
+                        attempts.append(folder)
+                        try:
+                            source.rename(destination)
+                        except FileNotFoundError:
+                            pass
+                    return listdir(folder)
+
+                with self.lab["open_directory"](root) as folder:
+                    manifest = {"directory": self.lab["private_dir"](root),
+                                "sandbox": self.lab["sandbox_ids"](root)}
+                    entries = self.lab["inventory"](folder, manifest)
+                    with mock.patch.object(os, "listdir", collect_before_listing):
+                        try:
+                            self.lab["remove_disposable"](folder, entries)
+                        finally:
+                            if destination.exists():
+                                self.assertTrue((destination / "payload").is_file(),
+                                                "cleanup removed a file after it moved into evidence")
+                self.assertEqual(len(attempts), 1)
+                self.assertFalse(destination.exists())
+                self.assertEqual(self.lab["sandbox_ids"](root), manifest["sandbox"])
 
     def exit_daemon(self, daemon, host):
         self.send_signal(self.process(daemon), signal.SIGKILL)

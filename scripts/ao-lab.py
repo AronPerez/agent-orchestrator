@@ -640,8 +640,8 @@ def save_preview(lock, preview):
     os.fsync(lock.fileno())
 
 
-def claim_entry(folder, name, pending):
-    if LIB.renameatx_np(folder, os.fsencode(name), pending, b"entry", RENAME_EXCL):
+def move_exclusive(source, name, destination, target):
+    if LIB.renameatx_np(source, os.fsencode(name), destination, os.fsencode(target), RENAME_EXCL):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
 
@@ -651,25 +651,29 @@ def remove_entry(folder, name, path, entries, pending):
     if expected is None or fingerprint(path_info(folder, name)) != expected:
         raise Refused("disposable entry changed after preview")
     directory = stat.S_ISDIR(expected[2])
+    sandbox = len(path) == 1
+    slot = name if sandbox else f"entry-{secrets.token_hex(16)}"
+    move_exclusive(folder, name, pending, slot)
+    # Rename changes ctime. Verify the staged entry before traversing or unlinking it.
+    claimed = fingerprint(path_info(pending, slot))
+    if claimed[:-1] != expected[:-1]:
+        raise Refused("disposable entry was replaced during removal")
     if directory:
-        with open_directory(name, folder) as child:
-            if fingerprint(os.fstat(child)) != expected:
+        with open_directory(slot, pending) as child:
+            if fingerprint(os.fstat(child)) != claimed:
                 raise Refused("disposable directory changed after preview")
             for entry in sorted(os.listdir(child)):
                 remove_entry(child, entry, (*path, entry), entries, pending)
-            if fingerprint(path_info(folder, name))[:4] != expected[:4]:
+            if os.listdir(child):
+                raise Refused("new disposable entries appeared during removal")
+            if fingerprint(path_info(pending, slot))[:4] != claimed[:4]:
                 raise Refused("disposable directory was replaced")
-    claim_entry(folder, name, pending)
-    # Rename changes ctime. Check the moved object before any irreversible operation.
-    claimed = fingerprint(path_info(pending, "entry"))
-    if directory:
-        if claimed[:4] != expected[:4]:
-            raise Refused("disposable directory was replaced during removal")
-        os.rmdir("entry", dir_fd=pending)
+        if sandbox:
+            move_exclusive(pending, slot, folder, name)
+        else:
+            os.rmdir(slot, dir_fd=pending)
     else:
-        if claimed[:-1] != expected[:-1]:
-            raise Refused("disposable file was replaced during removal")
-        os.unlink("entry", dir_fd=pending)
+        os.unlink(slot, dir_fd=pending)
     del entries[path]
 
 
@@ -678,13 +682,7 @@ def remove_disposable(folder, entries):
     try:
         with open_directory(PENDING, folder) as pending:
             for name in STATE_DIRS:
-                with open_directory(name, folder) as child:
-                    if fingerprint(os.fstat(child)) != entries.pop((name,)):
-                        raise Refused("lab sandbox changed after preview")
-                    for entry in sorted(os.listdir(child)):
-                        remove_entry(child, entry, (name, entry), entries, pending)
-                    if os.listdir(child):
-                        raise Refused("new disposable entries appeared during removal")
+                remove_entry(folder, name, (name,), entries, pending)
             if entries:
                 raise Refused("disposable entries disappeared during removal")
     except (OSError, Refused) as error:
