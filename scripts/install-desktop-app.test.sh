@@ -118,13 +118,14 @@ case "${1:-}" in
 		expect "$(setup_args "$host_command" '' --no-daemon)" ""
 		expect "$(setup_args "$host_command" '' --no-launch)" "--app $installed"
 		;;
-	old-app-still-running|old-app-quits)
+	old-app-still-running|old-app-quits|old-app-hidden|old-app-pid-reused|old-app-executable-changed)
 		if [[ "$(uname -s)" != Darwin ]]; then printf 'PASS %s (skipped: needs macOS)\n' "$1"; exit 0; fi
 		make_built_app
 		cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>dev.aoagents.test-installer</string>
+<key>CFBundleExecutable</key><string>agent-orchestrator</string>
 </dict></plist>
 PLIST
 		for command in xattr open; do
@@ -133,36 +134,81 @@ PLIST
 		printf '%s\n' '#!/bin/sh' '/bin/sleep 0.05' > "$tmp/bin/sleep"
 		printf '%s\n' '#!/bin/sh' '[ "$*" = "getenv AO_DAEMON_COMMAND" ] && printf "exec %s/.ao/host/current/resources/daemon/ao daemon\n" "$HOME"' 'exit 0' > "$tmp/bin/launchctl"
 		printf '%s\n' '#!/bin/sh' 'echo force-quit >> "$TEST_QUIT_EVENTS"' > "$tmp/bin/pkill"
-		printf '%s\n' '#!/bin/sh' 'echo quit >> "$TEST_QUIT_EVENTS"' \
-			'if [ "$TEST_QUIT_CASE" = old-app-quits ]; then kill "$TEST_OLD_APP"; fi' > "$tmp/bin/osascript"
-		printf '%s\n' '#!/bin/sh' 'echo setup >> "$TEST_QUIT_EVENTS"' > "$repo/scripts/setup-self-hosted.sh"
+		cat > "$tmp/bin/pgrep" <<'SH'
+#!/bin/sh
+case "$2" in *Contents/MacOS/*) ;; *) exit 1 ;; esac
+[ "$(cat "$TEST_PROCESS_STATE")" != gone ] || exit 1
+printf '4242\n'
+SH
+		cat > "$tmp/bin/osascript" <<'SH'
+#!/bin/sh
+echo quit >> "$TEST_QUIT_EVENTS"
+case "$TEST_QUIT_CASE" in
+  old-app-quits) echo gone > "$TEST_PROCESS_STATE" ;;
+  old-app-pid-reused) echo reused > "$TEST_PROCESS_STATE" ;;
+  old-app-executable-changed) echo changed > "$TEST_PROCESS_STATE" ;;
+esac
+SH
+		cat > "$tmp/bin/ps" <<'SH'
+#!/bin/sh
+[ "$*" = '-p 4242 -o uid= -o lstart=' ] || exit 2
+stamp='Wed Dec 30 10:00:00 2026'
+[ "$(cat "$TEST_PROCESS_STATE")" != reused ] || stamp='Wed Dec 30 10:00:01 2026'
+printf '%s %s\n' "$(id -u)" "$stamp"
+SH
+		cat > "$tmp/bin/python3" <<'SH'
+#!/bin/sh
+[ "$*" = '- 4242' ] || exit 2
+[ "$(cat "$TEST_PROCESS_STATE")" != changed ] || { printf '/unrelated/agent-orchestrator\n'; exit; }
+printf '%s\n' "$TEST_OLD_EXECUTABLE"
+SH
+		cat > "$tmp/signal-stub" <<'SH'
+kill() {
+  if [[ "$*" == '-0 4242' ]]; then
+    [[ "$(cat "$TEST_PROCESS_STATE")" != gone ]]
+    return
+  fi
+  echo "signal $*" >> "$TEST_QUIT_EVENTS"
+  [[ "$*" == '-TERM 4242' ]] || return 2
+  if [[ "$TEST_QUIT_CASE" == old-app-hidden ]]; then
+    echo gone > "$TEST_PROCESS_STATE"
+  fi
+}
+SH
+		cat > "$repo/scripts/setup-self-hosted.sh" <<'SH'
+#!/bin/sh
+[ "$(cat "$TEST_PROCESS_STATE")" = gone ] || exit 2
+echo setup >> "$TEST_QUIT_EVENTS"
+echo upgraded > "$TEST_SERVICE_STATE"
+SH
 		chmod +x "$tmp/bin/"* "$repo/scripts/setup-self-hosted.sh"
 		installed="$tmp/dest/Agent Orchestrator.app"
-		mkdir -p "$tmp/home" "$installed"
+		mkdir -p "$tmp/home" "$installed/Contents/MacOS"
+		cp "$app/Contents/Info.plist" "$installed/Contents/"
 		printf 'old app\n' > "$installed/old-build"
-		/bin/bash -c 'exec -a "$1" /bin/sleep 20' _ "$installed/Contents/MacOS/agent-orchestrator" &
-		old_app_pid=$!
-		for _ in {1..20}; do
-			old_app_pids="$(/usr/bin/pgrep -f "${installed}/Contents/MacOS/" || true)"
-			if grep -Fxq "$old_app_pid" <<< "$old_app_pids"; then break; fi
-			/bin/sleep 0.05
-		done
+		printf 'running\n' > "$tmp/process"
+		printf 'prior\n' > "$tmp/service"
 		result=0
 		env HOME="$tmp/home" PATH="$tmp/bin:$PATH" AO_RELEASE_REPO=example/test APPLE_SIGNING_IDENTITY=synthetic \
-			TEST_QUIT_EVENTS="$tmp/quit-events" TEST_QUIT_CASE="$1" TEST_OLD_APP="$old_app_pid" \
+			BASH_ENV="$tmp/signal-stub" TEST_QUIT_EVENTS="$tmp/quit-events" TEST_QUIT_CASE="$1" \
+			TEST_OLD_EXECUTABLE="$(cd "$installed/Contents/MacOS" && pwd -P)/agent-orchestrator" \
+			TEST_PROCESS_STATE="$tmp/process" TEST_SERVICE_STATE="$tmp/service" \
 			/bin/bash "$repo/scripts/install-desktop-app.sh" --skip-build --upgrade-daemon --dest "$tmp/dest" > "$tmp/out" 2>&1 || result=$?
-		kill "$old_app_pid" 2>/dev/null || true
-		wait "$old_app_pid" 2>/dev/null || true
-		grep -Fxq "$old_app_pid" <<< "$old_app_pids" || { printf '%s\n' 'Could not observe the isolated old-app process.' >&2; exit 1; }
-		if [[ "$1" == old-app-quits ]]; then
+		if [[ "$1" == old-app-quits || "$1" == old-app-hidden ]]; then
 			[[ "$result" == 0 && ! -f "$installed/old-build" ]] || { cat "$tmp/out" >&2; exit 1; }
-			expect "$(cat "$tmp/quit-events")" $'quit\nsetup'
+			expected=quit
+			[[ "$1" != old-app-hidden ]] || expected+=$'\nsignal -TERM 4242'
+			expect "$(cat "$tmp/quit-events")" "$expected"$'\nsetup'
+			expect "$(cat "$tmp/service")" upgraded
 		else
 			[[ "$result" != 0 && -f "$installed/old-build" ]] || { cat "$tmp/out" >&2; exit 1; }
-			expect "$(cat "$tmp/quit-events")" quit
-			grep -q 'still running' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
+			expected=quit
+			[[ "$1" != old-app-still-running ]] || expected+=$'\nsignal -TERM 4242'
+			expect "$(cat "$tmp/quit-events")" "$expected"
+			expect "$(cat "$tmp/service")" prior
+			grep -q 'Quit Orchestrator Completely' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
 		fi
 		;;
-	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon|old-app-still-running|old-app-quits}\n' "$0" >&2; exit 2 ;;
+	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon|old-app-still-running|old-app-quits|old-app-hidden|old-app-pid-reused|old-app-executable-changed}\n' "$0" >&2; exit 2 ;;
 esac
 printf 'PASS %s\n' "$1"

@@ -151,9 +151,11 @@ stays in place. The older service can refuse to run if the new release already
 migrated the database beyond what the older release supports.
 
 If Orchestrator is already open, the installer asks it to quit and waits up to
-10 seconds. If the app stays open, the installer exits before replacing the app
-or stopping the service. Choose **Quit Orchestrator Completely** from its menu
-bar icon, then retry the install.
+10 seconds. If the same installed desktop process stays open, the installer
+verifies its executable and start time, sends it one TERM signal, and waits up
+to five more seconds. If it cannot verify identity or exit, it stops before
+replacing the app or stopping the service. Choose **Quit Orchestrator
+Completely** from its menu bar icon, then retry the install.
 
 **Packaging.** The desktop installer switches to Node 24 for `npm run package`
 because Electron Forge can hang on Node 26. It re-signs local ad-hoc builds to
