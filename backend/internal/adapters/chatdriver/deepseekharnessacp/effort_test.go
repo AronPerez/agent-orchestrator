@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/acp/acptest"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/chatdriver/acp/acptest"
 )
 
 // The published adapter builds its levels from each model's own catalog, so the

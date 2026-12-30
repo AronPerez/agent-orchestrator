@@ -8,7 +8,7 @@ import { useUiStore } from "../stores/ui-store";
 import { hostConnectionState, hostStatusText, isHostPending } from "../lib/remote-host-offline";
 import { MenuEntries, type MenuEntry } from "./menu-model";
 import { keepFocusWhileNamingFolder } from "./SidebarProjectFolders";
-import { Button } from "./ui/button";
+import { SidebarIconAction } from "./ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
@@ -126,7 +126,7 @@ export function QuietProjectChooser({ hosts, mode, disabled, chooseLocal, childr
 	const { t } = useTranslation();
 	if (hosts.length === 0) return children;
 	return <DropdownMenu>
-		<DropdownMenuTrigger asChild><Button size="icon-xs" variant="quiet" disabled={disabled} aria-label={t(mode === "v2" ? "projectBots.create.title" : "shell.newProject")} data-telemetry-id="sidebar.new_project" data-ao-target="add-project"><Plus aria-hidden="true" className="size-icon-sm" /></Button></DropdownMenuTrigger>
+		<DropdownMenuTrigger asChild><SidebarIconAction disabled={disabled} aria-label={t(mode === "v2" ? "projectBots.create.title" : "shell.newProject")} data-telemetry-id="sidebar.new_project" data-ao-target="add-project"><Plus aria-hidden="true" className="size-icon-sm" /></SidebarIconAction></DropdownMenuTrigger>
 		<DropdownMenuContent side="right" align="start">
 			<DropdownMenuItem onSelect={chooseLocal}><Monitor aria-hidden="true" />{t("shell.newProjectOnThisComputer")}</DropdownMenuItem>
 			{hosts.map((host) => <DropdownMenuItem key={host.hostId || host.url} disabled={host.status !== "connected"} onSelect={() => useUiStore.getState().requestCreateProjectOn(host.hostId)}><Monitor aria-hidden="true" />{t("remote.addProjectOn", { label: host.label, defaultValue: "New project on {{label}}" })}</DropdownMenuItem>)}
@@ -142,9 +142,9 @@ export function quietHiddenWorkspaces(workspaces: readonly WorkspaceSummary[], h
 export function QuietStandaloneActions({ name, onBoard, onNew, onNewFolder, onOpenChange }: { name: string; onBoard: () => void; onNew: () => void; onNewFolder?: () => void; onOpenChange: (open: boolean) => void }) {
 	const { t } = useTranslation();
 	return <div className="flex items-center justify-end gap-0.5">
-		<Tooltip><TooltipTrigger asChild><Button size="icon-xs" variant="quiet" data-telemetry-id="sidebar.archived_sessions" data-project-hover-action="" aria-label={t("shell.archivedSessions")} onClick={onBoard}><LayoutGrid aria-hidden="true" className="size-icon-sm" /></Button></TooltipTrigger><TooltipContent>{t("shell.archivedSessions")}</TooltipContent></Tooltip>
+		<Tooltip><TooltipTrigger asChild><SidebarIconAction data-telemetry-id="sidebar.archived_sessions" data-project-hover-action="" aria-label={t("shell.archivedSessions")} onClick={onBoard}><LayoutGrid aria-hidden="true" className="size-icon-sm" /></SidebarIconAction></TooltipTrigger><TooltipContent>{t("shell.archivedSessions")}</TooltipContent></Tooltip>
 		<DropdownMenu onOpenChange={onOpenChange}>
-			<DropdownMenuTrigger asChild><Button size="icon-xs" variant="quiet" data-project-hover-action="" aria-label={t("shell.projectActions", { name: `${name} · ${t("remote.thisComputer")}` })}><MoreVertical aria-hidden="true" className="size-icon-sm" /></Button></DropdownMenuTrigger>
+			<DropdownMenuTrigger asChild><SidebarIconAction data-project-hover-action="" aria-label={t("shell.projectActions", { name: `${name} · ${t("remote.thisComputer")}` })}><MoreVertical aria-hidden="true" className="size-icon-sm" /></SidebarIconAction></DropdownMenuTrigger>
 			<DropdownMenuContent side="right" align="start" onCloseAutoFocus={keepFocusWhileNamingFolder}>
 				<DropdownMenuItem data-telemetry-id="sidebar.project_new_session" data-ao-target="new-session" onSelect={onNew}><Plus aria-hidden="true" className="size-icon-sm" />{t("shell.openNewAgent")}</DropdownMenuItem>
 				{onNewFolder ? <DropdownMenuItem onSelect={onNewFolder}><FolderPlus aria-hidden="true" className="size-icon-sm" />{t("shell.newFolder")}</DropdownMenuItem> : null}

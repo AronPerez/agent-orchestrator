@@ -289,6 +289,26 @@ func TestCleaningAChatHostKeepsWhatAForcedEndLeft(t *testing.T) {
 	}
 }
 
+func TestCleaningAChatHostPreservesFilesWhenOwnershipIsUnknown(t *testing.T) {
+	m, _, _ := newChatManager(t, &recordingLauncher{})
+	m.dataDir = t.TempDir()
+	dir := filepath.Join(m.dataDir, "chat-hosts", "mer-1")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"host.lock", "acp-prompt.journal", "background-tasks.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.cleanupChatHost(t.Context(), "mer-1")
+	for _, name := range []string{"host.lock", "acp-prompt.journal", "background-tasks.json"} {
+		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != "fixture" {
+			t.Errorf("protected %s: %q, %v", name, b, err)
+		}
+	}
+}
+
 // A subagent whose agent cannot be stopped refuses the archive of its parent,
 // which keeps its waiting message and is told why in its own words.
 func TestArchiveRefusesWhenASubagentCannotBeStopped(t *testing.T) {

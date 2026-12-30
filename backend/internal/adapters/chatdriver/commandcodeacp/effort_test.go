@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/acp/acptest"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/chatdriver/acp/acptest"
 )
 
 // Command Code 1.100.2 answers method not found for a model without an effort

@@ -16,7 +16,7 @@ type Overrides = Partial<WorkspaceSession>;
 type Call = { params?: { path: { sessionId: string } }; body: Record<string, string | null> };
 type Answer = { data?: unknown; error?: unknown; response: { status: number } };
 
-const api = vi.hoisted(() => ({ GET: vi.fn(), PUT: vi.fn(), POST: vi.fn() }));
+const api = vi.hoisted(() => ({ CAN: vi.fn(), GET: vi.fn(), PUT: vi.fn(), POST: vi.fn() }));
 /** Every request, in the order it was sent: which computer, how, and what. */
 const sent = vi.hoisted(() => [] as string[]);
 vi.mock("../lib/host-clients", async (original) => ({
@@ -24,7 +24,10 @@ vi.mock("../lib/host-clients", async (original) => ({
 	clientForSessionHost: (hostId?: string) => {
 		const send = (method: string, path: string) => sent.push(`${hostId ?? "here"} ${method} ${path}`);
 		return {
-			GET: (path: string, ...rest: unknown[]) => { send("GET", path); return api.GET(path, ...rest); },
+			GET: (path: string, ...rest: unknown[]) => {
+				send("GET", path);
+				return (path === "/api/v1/coordination/capabilities" ? api.CAN(hostId) : api.GET(path, ...rest)) as Promise<Answer>;
+			},
 			PUT: (path: string, call: Call) => { send("PUT", path); return api.PUT(hostId, call.params!.path.sessionId, call.body.managerSessionId) as Promise<Answer>; },
 			POST: (path: string, call: Call) => { send("POST", path); return api.POST(hostId, call.body) as Promise<Answer>; },
 		};
@@ -106,7 +109,8 @@ beforeEach(() => {
 	queryClient.clear();
 	vi.clearAllMocks();
 	sent.length = 0;
-	useUiStore.setState({ globalToasts: [] });
+	useUiStore.setState({ globalToasts: [], newTaskRequest: null });
+	api.CAN.mockResolvedValue({ error: { code: "ROUTE_NOT_FOUND" }, response: { status: 404 } });
 	api.POST.mockResolvedValue({ data: { allowed: true }, response: { status: 200 } });
 	api.PUT.mockImplementation(async (hostId: string | undefined, sessionId: string, managerSessionId: string | null) => {
 		const list = hostId ? "box" : "here";
@@ -180,47 +184,51 @@ describe("Change manager", () => {
 		});
 	});
 
-	describe("asks who may change managers", () => {
-		const here = "here POST /api/v1/access/check";
-		const there = "box POST /api/v1/access/check";
-		const oven = session("oven", "Watch the oven");
+	describe("asks what may be done about managers", () => {
+		const asksOf = (computer: string) => [`${computer} GET /api/v1/coordination/capabilities`, `${computer} POST /api/v1/access/check`];
+		const [here, there] = [asksOf("here"), asksOf("box")];
+		const bakery = [session("oven", "Watch the oven"), session("tray", "Swap the tray", "oven")];
+		const offers = async (name: string) => within(await menuOf(name)).getAllByRole("menuitem").slice(0, 2).map((item) => item.textContent);
+		beforeEach(() => api.CAN.mockResolvedValue({ data: { capabilities: ["spawn-manager"] }, response: { status: 200 } }));
 		const boardOf = (machineId: string) => ({ projectId: "store", machineId });
 		const offline: RemoteHost = { ...box, status: "offline" };
 
 		it.each([
-			["this computer, on the board of a project here", LOCAL_HOST, box, [here], "Audit the footer"],
-			["the other computer, on the board of a project there", "box", box, [there], "Watch the oven"],
+			["this computer, on the board of a project here", LOCAL_HOST, box, here, "Search team"],
+			["the other computer, on the board of a project there", "box", box, there, "Watch the oven"],
 			["nobody, on the board of a project on a computer that is offline", "box", offline, [], undefined],
-			["both, on the page of the whole fleet", undefined, box, [here, there], "Watch the oven"],
-			["this computer alone, on the page of the whole fleet while the other is offline", undefined, offline, [here], "Audit the footer"],
+			["both, on the page of the whole fleet", undefined, box, [...there, ...here], "Watch the oven"],
+			["this computer alone, on the page of the whole fleet while the other is offline", undefined, offline, here, "Search team"],
 		] as const)("%s", async (_, machineId, host, asked, offered) => {
-			await show(team, { remoteHosts: [host], scope: machineId ? boardOf(machineId) : undefined }, [oven]);
-			expect(sent).toEqual(asked);
-			if (offered) expect(within(await menuOf(offered)).getByRole("menuitem", { name: "Change manager" })).toBeInTheDocument();
-			else expect(within(await menuOf("Watch the oven")).queryByRole("menuitem", { name: "Change manager" })).not.toBeInTheDocument();
-			expect(sent).toEqual(asked);
+			await show(team, { remoteHosts: [host], scope: machineId ? boardOf(machineId) : undefined }, bakery);
+			expect([...sent].sort()).toEqual(asked);
+			if (offered) expect(await offers(offered)).toEqual(["Change manager", "New task for this manager"]);
+			else expect((await offers("Watch the oven")).join()).not.toMatch(/manager/);
+			expect([...sent].sort()).toEqual(asked);
 		});
 
 		it("here too, once a session started from the other computer is drawn on its board", async () => {
-			await show([lead, session("audit", "Audit the footer", "store-9")], { remoteHosts: [box], scope: boardOf("box") }, [oven]);
-			expect(sent).toEqual([there]);
+			await show([lead, session("audit", "Audit the footer", "store-9")], { remoteHosts: [box], scope: boardOf("box") }, bakery);
+			expect([...sent].sort()).toEqual(there);
 			stored.here = [...stored.here, session("crumbs", "Sweep the crumbs", "oven", { parentHostId: "box" })];
 			await act(() => queryClient.invalidateQueries({ queryKey: workspaceQueryKey }));
-			await waitFor(() => expect(sent).toEqual([there, here]));
+			await waitFor(() => expect([...sent].sort()).toEqual([...there, ...here]));
 			expect(card("Sweep the crumbs")).toHaveAttribute("aria-level", "3");
 			expect(within(await menuOf("Sweep the crumbs")).getByRole("menuitem", { name: "Change manager" })).toBeInTheDocument();
 		});
 
 		it("and an answer that comes while a menu is open waits for the next one", async () => {
-			let answer!: (value: Answer) => void;
-			api.POST.mockReturnValue(new Promise<Answer>((resolve) => { answer = resolve; }));
+			let answer!: () => void;
+			const later = new Promise<void>((resolve) => { answer = resolve; });
+			api.POST.mockImplementation(async () => { await later; return { data: { allowed: true }, response: { status: 200 } }; });
+			api.CAN.mockImplementation(async () => { await later; return { data: { capabilities: ["spawn-manager"] }, response: { status: 200 } }; });
 			await show();
-			const menu = await menuOf("Audit the footer");
+			const menu = await menuOf("Search team");
 			const before = menu.textContent;
-			await act(async () => { answer({ data: { allowed: true }, response: { status: 200 } }); await new Promise((resolve) => setTimeout(resolve, 0)); });
+			await act(async () => { answer(); await new Promise((resolve) => setTimeout(resolve, 0)); });
 			expect(menu.textContent).toBe(before);
 			await userEvent.keyboard("{Escape}");
-			expect(within(await menuOf("Audit the footer")).getByRole("menuitem", { name: "Change manager" })).toBeInTheDocument();
+			expect(await offers("Search team")).toEqual(["Change manager", "New task for this manager"]);
 		});
 	});
 
@@ -574,5 +582,74 @@ describe("Change manager", () => {
 		await act(() => queryClient.invalidateQueries({ queryKey: workspaceQueryKey }));
 		await waitFor(() => expect(outline()).toContain("        Audit the footer"));
 		expect(document.body).toHaveFocus();
+	});
+});
+
+describe("New task for this manager", () => {
+	const entry = "New task for this manager";
+	const can = { data: { capabilities: ["automation-authored", "spawn-manager"] }, response: { status: 200 } };
+	beforeEach(() => { api.CAN.mockResolvedValue(can); });
+	const offered = async (name: string) => {
+		const found = within(await menuOf(name)).queryByRole("menuitem", { name: entry }) !== null;
+		await userEvent.keyboard("{Escape}");
+		return found;
+	};
+
+	it("stands after Change manager in a manager's menu, by right-click and by Shift+F10, and opens New task for it", async () => {
+		await show();
+		const menu = await menuOf("Checkout release");
+		expect(menu.textContent).toMatch(/^Checkout releaseChange managerNew task for this managerSearch fleet/);
+		await userEvent.click(within(menu).getByRole("menuitem", { name: entry }));
+		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "store", hostId: undefined, managerId: "release" });
+
+		act(() => card("Search team").focus());
+		fireEvent.keyDown(card("Search team"), { key: "F10", shiftKey: true });
+		expect(await screen.findByRole("menuitem", { name: entry })).toBeInTheDocument();
+		await userEvent.keyboard("{ArrowDown}{Enter}");
+		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "store", hostId: undefined, managerId: "search" });
+	});
+
+	it("is for managers only", async () => {
+		await show();
+		expect(await offered("Checkout release")).toBe(true);
+		expect(await offered("store-9")).toBe(false);
+		expect(await offered("Audit the footer")).toBe(false);
+	});
+
+	it.each([
+		["a manager that has closed", closed],
+		["a manager in Cloud", { cloud: { orgId: "org" } as WorkspaceSession["cloud"] }],
+	])("is not for %s", async (_, overrides) => {
+		await show(team.map((each) => each.id === "release" ? { ...each, ...overrides } : each));
+		expect(await offered("Checkout release")).toBe(false);
+	});
+
+	it("needs no right to change managers", async () => {
+		api.POST.mockResolvedValue({ data: { allowed: false }, response: { status: 200 } });
+		await show();
+		expect((await menuOf("Checkout release")).textContent).toMatch(/^Checkout releaseNew task for this managerSearch fleet/);
+	});
+
+	it.each([
+		["an older service", "connected", { data: { capabilities: ["automation-authored"] }, response: { status: 200 } }],
+		["a service without that call", "connected", { error: { code: "ROUTE_NOT_FOUND" }, response: { status: 404 } }],
+		["a computer that cannot be reached", "offline", can],
+	] as const)("is not on %s, and still on this one", async (_, status, answer) => {
+		api.CAN.mockImplementation(async (hostId?: string) => hostId ? answer : can);
+		await show(team, { remoteHosts: [{ ...box, status }] }, [session("bake", "Bakery release"), session("oven", "Watch the oven", "bake")]);
+		expect(await offered("Bakery release")).toBe(false);
+		expect(await offered("Checkout release")).toBe(true);
+	});
+
+	it("opens on the manager's own computer", async () => {
+		await show(team, { remoteHosts: [box] }, [session("bake", "Bakery release"), session("oven", "Watch the oven", "bake")]);
+		await userEvent.click(within(await menuOf("Bakery release")).getByRole("menuitem", { name: entry }));
+		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "store", hostId: "box", managerId: "bake" });
+	});
+
+	it("asks each computer once, however many projects and managers it has", async () => {
+		await show(team, { remoteHosts: [box] }, [session("bake", "Bakery release"), session("oven", "Watch the oven", "bake")]);
+		await userEvent.click(card("Checkout release"));
+		expect(api.CAN.mock.calls).toEqual([[undefined], ["box"]]);
 	});
 });

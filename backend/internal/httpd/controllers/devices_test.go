@@ -407,7 +407,7 @@ func TestDevicesAPI_PacedInputReplaysTouchSpacing(t *testing.T) {
 		frames = append(frames, touch("move", 1000+20*i))
 	}
 	frames = append(frames, touch("end", 1120), append([]byte{0x04}, `{"button":"home"}`...))
-	start := time.Now()
+	sent := time.Now()
 	for _, frame := range frames { // all at once, as after a Wi-Fi pause
 		if err := conn.Write(ctx, websocket.MessageBinary, frame); err != nil {
 			t.Fatal(err)
@@ -434,8 +434,9 @@ func TestDevicesAPI_PacedInputReplaysTouchSpacing(t *testing.T) {
 		t.Fatalf("order changed: %+v", msgs)
 	}
 	for i := 1; i <= 6; i++ {
-		if after := msgs[i].at.Sub(start); after < time.Duration(i)*15*time.Millisecond {
-			t.Fatalf("message %d came %v after the first was sent, want the phone's ~20 ms a touch", i, after)
+		want := time.Duration(i) * 19 * time.Millisecond
+		if waited := msgs[i].at.Sub(sent); waited < want {
+			t.Fatalf("message %d came %v after the burst was sent, want at least %v (the phone's ~20 ms apart)", i, waited, want)
 		}
 	}
 }

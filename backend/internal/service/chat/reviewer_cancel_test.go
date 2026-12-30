@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -955,6 +957,14 @@ func TestReviewerIdleStopRequiresOwnerAndProviderConfirmation(t *testing.T) {
 	f.awaitTurns(domain.TurnStateCompleted)
 
 	owner := domain.ReviewConversationOwner(f.reviewID())
+	hostDir := filepath.Join(f.dataDir, "chat-hosts", "review-"+owner.ID)
+	if err := os.MkdirAll(hostDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(hostDir, "acp-prompt.journal")
+	if err := os.WriteFile(journal, []byte("resume fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.chat.SendForOwner(ctx, owner, ports.ChatUserMessage{
 		Text: f.provider(0).sentTexts()[0], Origin: domain.MessageOriginDaemon,
 		ClientMessageID: reviewcore.BatchMessageID(first.Run.BatchID),
@@ -1014,5 +1024,8 @@ func TestReviewerIdleStopRequiresOwnerAndProviderConfirmation(t *testing.T) {
 	current, found, err = f.store.GetReviewByID(ctx, owner.ID)
 	if err != nil || !found || current.ReviewerHandleID != "" || current.ProviderConversationID != review.ProviderConversationID {
 		t.Fatalf("a later confirmed stop must clear only the handle: found=%t err=%v", found, err)
+	}
+	if payload, err := os.ReadFile(journal); err != nil || string(payload) != "resume fixture" {
+		t.Fatalf("confirmed idle stop lost the kept reviewer's journal: %q, %v", payload, err)
 	}
 }
