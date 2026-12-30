@@ -1873,11 +1873,18 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		}
 	}
 
-	// Drop the registry entry when the provider stream ends, so a later command
-	// reports ErrNoController instead of writing into a dead controller.
+	// A fenced idle reviewer stays registered until its host shutdown settles.
 	go func() {
 		controller.Wait()
 		controller.waitForBranchHandoff()
+		if owner.Kind == domain.ConversationOwnerReview {
+			controller.mu.Lock()
+			idleStop := controller.handoff == controllerHandoffHibernate
+			controller.mu.Unlock()
+			if idleStop {
+				return
+			}
+		}
 		s.mu.Lock()
 		if current, ok := s.ownerControllers[owner]; ok && current == controller {
 			delete(s.ownerControllers, owner)

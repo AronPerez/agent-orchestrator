@@ -318,6 +318,8 @@ gate and dispatch lock fence intake while the service verifies work and
 ownership. The provider stops with its native history intact. After stop
 confirmation, the service clears the matching runtime handle and keeps the
 review record, its verdicts and its conversation for the next trigger. The
+reaper also delivers ticks with zero active reviews. An unconfirmed shutdown
+keeps its fenced controller and handle for the next sweep to reconcile. The
 cutoff for older records without a final run or notice timestamp uses daemon
 startup as the latest possible settlement.
 

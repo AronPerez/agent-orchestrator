@@ -62,9 +62,6 @@ func (e *Engine) stopIdleReviewerLocked(ctx context.Context, stopper idleReviewC
 	settledAt := reviewerRunSettlement(review, runs, e.runs.startedAt)
 	now := e.clock()
 	cutoff := now.Add(-reviewerIdleBeforeStop)
-	if settledAt.IsZero() || settledAt.After(cutoff) {
-		return nil
-	}
 	if err := stopper.StopIdleReviewChat(ctx, review, cutoff, settledAt); err != nil {
 		return errors.Errorf("stop idle reviewer %s: %w", review.ID, err)
 	}

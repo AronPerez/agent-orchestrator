@@ -206,6 +206,8 @@ type reviewPassFixture struct {
 	ids               atomic.Uint64
 	dataDir           string
 	configureProvider func(*hostedReviewConversation)
+	stopIdleHost      func(context.Context, domain.SessionID) error
+	idleHostGone      func(domain.SessionID) bool
 }
 
 type hostedReviewConversation struct {
@@ -288,6 +290,7 @@ func (f *reviewPassFixture) connect() {
 		return hosted, nil
 	}
 	f.chat = chatsvc.New(chatsvc.Options{Store: st, Sessions: st, Reader: fullSnapshotReader(st), Log: slog.New(slog.DiscardHandler), Now: f.now,
+		StopProviderHost: f.stopIdleHost, ProviderHostGone: f.idleHostGone,
 		NewID: func() string { return fmt.Sprintf("review-pass-%d", f.ids.Add(1)) },
 		Drivers: fakeRegistry{driver: fakeDriver{
 			start: func(ports.ChatStartConfig) (ports.ChatConversation, error) { return start("") },
@@ -929,6 +932,13 @@ func TestReviewerIdleStopRequiresOwnerAndProviderConfirmation(t *testing.T) {
 	var providerReady atomic.Bool
 	var stopCalls atomic.Int32
 	stopErr := errors.New("provider shutdown unconfirmed")
+	var retryCalls atomic.Int32
+	f.stopIdleHost = func(context.Context, domain.SessionID) error {
+		retryCalls.Add(1)
+		return stopErr
+	}
+	var gone atomic.Bool
+	f.idleHostGone = func(domain.SessionID) bool { return gone.Load() }
 	f.configureProvider = func(provider *hostedReviewConversation) {
 		provider.idleReady = providerReady.Load
 		provider.idleStop = func() error {
@@ -978,5 +988,24 @@ func TestReviewerIdleStopRequiresOwnerAndProviderConfirmation(t *testing.T) {
 	current, found, err := f.store.GetReviewByID(ctx, owner.ID)
 	if err != nil || !found || current.ReviewerHandleID != review.ReviewerHandleID {
 		t.Fatalf("unconfirmed shutdown lost the stored handle: found=%t err=%v", found, err)
+	}
+	if err := f.engine.ApplyReviewerObservations(ctx, ports.ReviewerObservationPass{}); !errors.Is(err, stopErr) || retryCalls.Load() == 0 {
+		t.Fatalf("the next sweep must retry the uncertain shutdown: retry calls=%d err=%v", retryCalls.Load(), err)
+	}
+	controller, err := f.chat.ControllerForOwner(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.provider(0).Close(); err != nil {
+		t.Fatal(err)
+	}
+	controller.Wait()
+	gone.Store(true)
+	if err := f.engine.ApplyReviewerObservations(ctx, ports.ReviewerObservationPass{}); err != nil {
+		t.Fatal(err)
+	}
+	current, found, err = f.store.GetReviewByID(ctx, owner.ID)
+	if err != nil || !found || current.ReviewerHandleID != "" || current.ProviderConversationID != review.ProviderConversationID {
+		t.Fatalf("a later confirmed stop must clear only the handle: found=%t err=%v", found, err)
 	}
 }

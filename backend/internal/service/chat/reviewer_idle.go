@@ -15,6 +15,12 @@ type reviewerIdleStore interface {
 	ClearStoppedReviewerHandle(context.Context, domain.Review, time.Time) (bool, error)
 }
 
+type idleReviewerStop struct {
+	review      domain.Review
+	settledAt   time.Time
+	hostStopped bool
+}
+
 // StopIdleReviewChat stops the matching settled controller while preserving its provider history.
 func (s *Service) StopIdleReviewChat(ctx context.Context, review domain.Review, cutoff, runSettledAt time.Time) error {
 	store, ok := s.store.(reviewerIdleStore)
@@ -35,6 +41,15 @@ func (s *Service) StopIdleReviewChat(ctx context.Context, review domain.Review, 
 	if err != nil {
 		return err
 	}
+	if stop := controller.idleReviewStop; stop != nil {
+		if !sameReviewChatOwner(stop.review, review) {
+			return nil
+		}
+		return s.finishIdleReviewerStop(ctx, store, owner, controller, stop)
+	}
+	if runSettledAt.IsZero() || runSettledAt.After(cutoff) {
+		return nil
+	}
 	hibernator, ok := controller.conv.(ports.ChatProviderHibernator)
 	if !ok || controller.Generation() != review.ControllerGeneration ||
 		controller.ProviderConversationID() != review.ProviderConversationID ||
@@ -46,35 +61,68 @@ func (s *Service) StopIdleReviewChat(ctx context.Context, review domain.Review, 
 	if err != nil || !fenced {
 		return err
 	}
+	if chatSettledAt.After(runSettledAt) {
+		runSettledAt = chatSettledAt
+	}
+	stop := &idleReviewerStop{review: review, settledAt: runSettledAt}
+	controller.idleReviewStop = stop
 	// Hibernate preserves native ACP history. StopForOwner's explicit
 	// termination can close the provider's native session.
 	if err := hibernator.Hibernate(); err != nil {
 		return errors.Errorf("hibernate reviewer provider: %w", err)
 	}
+	stop.hostStopped = true
+	return s.finishIdleReviewerStop(ctx, store, owner, controller, stop)
+}
+
+func (s *Service) finishIdleReviewerStop(
+	ctx context.Context, store reviewerIdleStore, owner domain.ConversationOwner, controller *Controller, stop *idleReviewerStop,
+) error {
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	if !stop.hostStopped {
+		current, found, err := store.GetReviewByID(finishCtx, owner.ID)
+		if err != nil || !found || !sameReviewChatOwner(stop.review, current) {
+			return err
+		}
+		host := providerHostID(StartConfig{Owner: owner})
+		if s.providerHostGone == nil || !s.providerHostGone(host) {
+			if s.stopProviderHost == nil {
+				return errors.New("reviewer host shutdown is unconfirmed")
+			}
+			if err := s.stopProviderHost(finishCtx, host); err != nil {
+				return errors.Errorf("confirm idle reviewer host shutdown: %w", err)
+			}
+		}
+		stop.hostStopped = true
+	}
 	select {
 	case <-controller.stopped:
 	case <-finishCtx.Done():
 		return errors.Errorf("confirm reviewer controller stopped: %w", finishCtx.Err())
 	}
+
+	now := s.now()
+	cleared, err := store.ClearStoppedReviewerHandle(finishCtx, stop.review, now)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
-	if current := s.ownerControllers[owner]; current == nil || current == controller {
+	if s.ownerControllers[owner] == controller {
 		delete(s.ownerControllers, owner)
 		delete(s.startConfigs, owner)
 	}
 	s.mu.Unlock()
-
-	now := s.now()
-	cleared, err := store.ClearStoppedReviewerHandle(finishCtx, review, now)
-	if err != nil || !cleared {
-		return err
+	if cleared {
+		s.log.InfoContext(finishCtx, "stopped idle reviewer", "review", owner.ID, "idleFor", now.Sub(stop.settledAt))
 	}
-	if chatSettledAt.After(runSettledAt) {
-		runSettledAt = chatSettledAt
-	}
-	s.log.InfoContext(finishCtx, "stopped idle reviewer", "review", review.ID, "idleFor", now.Sub(runSettledAt))
 	return nil
+}
+
+func sameReviewChatOwner(expected, current domain.Review) bool {
+	return current.ID == expected.ID && !current.IsArchived && current.InterfaceMode == domain.ReviewerInterfaceChat &&
+		current.ControllerGeneration == expected.ControllerGeneration && current.ProviderConversationID == expected.ProviderConversationID &&
+		current.ReviewerHandleID == expected.ReviewerHandleID && current.ReviewerLaunchID == expected.ReviewerLaunchID
 }
 
 func (s *Service) fenceIdleReviewer(
@@ -107,11 +155,7 @@ func (s *Service) fenceIdleReviewer(
 		return time.Time{}, false, err
 	}
 	current, found, err := store.GetReviewByID(ctx, review.ID)
-	if err != nil || !found || current.IsArchived ||
-		current.InterfaceMode != domain.ReviewerInterfaceChat ||
-		current.ControllerGeneration != review.ControllerGeneration ||
-		current.ProviderConversationID != review.ProviderConversationID ||
-		current.ReviewerHandleID != review.ReviewerHandleID || current.ReviewerLaunchID != review.ReviewerLaunchID {
+	if err != nil || !found || !sameReviewChatOwner(review, current) {
 		return time.Time{}, false, err
 	}
 

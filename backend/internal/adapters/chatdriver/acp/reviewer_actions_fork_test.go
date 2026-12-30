@@ -19,6 +19,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/observe/reaper"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 	"github.com/aoagents/agent-orchestrator/backend/internal/review"
@@ -497,9 +498,14 @@ func TestIdleReviewerStopsHostAndNextTriggerResumes(t *testing.T) {
 
 	now := ended.Add(31 * time.Minute)
 	engine := chat.engine(func(d *review.Deps) { d.Clock = func() time.Time { return now } })
+	reap := reaper.New(nil, chat.st, nil, reaper.Config{Clock: func() time.Time { return now }})
+	reap.BindReviewers(engine)
+	if err := reap.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
 	sweep := func() {
 		t.Helper()
-		if err := engine.ApplyReviewerObservations(ctx, ports.ReviewerObservationPass{}); err != nil {
+		if err := reap.Tick(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}

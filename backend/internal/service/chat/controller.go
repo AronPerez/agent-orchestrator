@@ -418,6 +418,8 @@ type Controller struct {
 	// dispatch entirely. The target controller is not started until this
 	// controller reports quiescent and is closed.
 	handoff controllerHandoff
+	// The service holds this owner's controller gate when accessing idleReviewStop.
+	idleReviewStop *idleReviewerStop
 	// handoffInterrupted is the provider turn an interrupt-policy handoff
 	// stopped, so the move can say on that exact turn why it ended.
 	handoffInterrupted string

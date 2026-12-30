@@ -15,6 +15,11 @@ Implement the approved [Step 4](../../agentic-devops/design/AO-746/README.md#ste
 - [x] GREEN. In the typed chat service, hold the owner gate and dispatch lock for the final eligibility check and intake fence. Check durable turn settlement, in-memory work, provider inventory, and persistent controller ownership. Reuse the history-preserving chat shutdown path. Clear only the matching handle after shutdown is confirmed.
 - [x] REFACTOR. Reuse existing store reads and owner cleanup where their semantics match. Keep ownership and stop confirmation readable at each boundary. Regenerate SQL bindings for any changed queries.
 
+## Independent review follow-up
+
+- [x] RED. Exercise the exact cutoff through the real reaper with zero active review runs. Hold the handle after a refused shutdown and require the next sweep to retry it. Simulate late host exit and verify the same generation's handle is cleared.
+- [x] GREEN. Deliver successful empty reaper passes. Keep the fenced controller registered until the matching host and controller are confirmed stopped, and use the existing host shutdown and gone checks on later sweeps.
+
 ## Verification and handoff
 
 - [ ] Run focused tests, the root verification commands for changed files, and the backend lint suite. Keep permanent tests for shutdown, data preservation, and races at the acceptance boundary.
