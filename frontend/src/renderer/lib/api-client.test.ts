@@ -49,12 +49,18 @@ describe("remote daemon reporting fetch", () => {
 	});
 
 	it.each(["", "/box-1"])("does not report a service that is too old to say what this app may do (%s)", async (host) => {
-		const answer = () => new Response(JSON.stringify({ code: "ROUTE_NOT_FOUND", message: "no such route" }), { status: 404 });
-		vi.spyOn(globalThis, "fetch").mockImplementation(async () => answer());
-		await reportingFetch(new Request(`http://127.0.0.1:4123${host}/api/v1/access/check`, { method: "POST" }));
+		const answer = (code: string) => new Response(JSON.stringify({ code, message: "no such route" }), { status: 404 });
+		const fetch = vi.spyOn(globalThis, "fetch");
+		for (const code of ["ROUTE_NOT_FOUND", "CHECK_ROUTE_NOT_FOUND"]) {
+			fetch.mockResolvedValueOnce(answer(code));
+			await reportingFetch(new Request(`http://127.0.0.1:4123${host}/api/v1/access/check`, { method: "POST" }));
+		}
 		expect(captureMock).not.toHaveBeenCalled();
+		expect(sentryCaptureMock).not.toHaveBeenCalled();
+		fetch.mockResolvedValueOnce(answer("ROUTE_NOT_FOUND"));
 		await reportingFetch(new Request(`http://127.0.0.1:4123${host}/api/v1/sessions/tax/manager`, { method: "PUT" }));
 		expect(captureMock).toHaveBeenCalledOnce();
+		expect(sentryCaptureMock).toHaveBeenCalledOnce();
 	});
 
 	// The hover card's expected outcome for a page or PR its host would not
