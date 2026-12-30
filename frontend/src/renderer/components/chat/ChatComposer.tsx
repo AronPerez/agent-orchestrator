@@ -3066,6 +3066,7 @@ export const ChatComposer = memo(function ChatComposer({
 		// A saved file with no tile yet would be left behind.
 		if (saved.text !== sent || saved.attachments.some(({ id }) => !files.some((file) => file.id === id))) return null;
 		rewriteDraft("");
+		setSendError((current) => current?.code === "TASK_CREATE_FAILED" ? null : current);
 		// Not released: the files come back if nothing is sent.
 		for (const file of files) fileAttachments.remove(file.id);
 		return files;
@@ -4512,7 +4513,7 @@ export const ChatComposer = memo(function ChatComposer({
 		(optimisticSend || launchCheck?.quiet && durableDelivery?.state === "dispatching" ? null : deliveryRecoveryNotice) ??
 		(attachmentsRefusal && fileAttachments.attachments.length > 0 && !durableDelivery ? attachmentsRefusal : null) ??
 		(blockedSendShown ? sendBlockedReason : null) ??
-		sendError?.message ??
+		(swarmSends && sendError?.code === "TASK_CREATE_FAILED" ? null : sendError?.message) ??
 		(!heldPending && fileAttachments.attachments.some(lacksBytes)
 			? "chat.draft.filesUnavailable" : null) ??
 		commandError;

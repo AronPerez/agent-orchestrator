@@ -2577,6 +2577,54 @@ describe("New task for a manager", () => {
 		expect(fallback()).toBeEnabled();
 	});
 
+	describe("a fallback start that failed", () => {
+		const reason = () => screen.queryByText("The agent could not be started");
+		const fallback = () => screen.queryByRole("button", { name: "Create as Terminal UI" });
+		const action = () => screen.queryByRole("button", { name: "Update agent" });
+		const failFallback = async () => {
+			h.swarmRoutes = true;
+			h.fallbackAction = "bypass-permissions";
+			h.launchFallback.mockImplementation(async () => {
+				h.error = "The agent could not be started";
+				throw new Error(h.error);
+			});
+			writeChatComposerText(draftScope, "Add a filter");
+			show();
+			await userEvent.click(fallback()!);
+			expect(reason()).toBeInTheDocument();
+			await userEvent.click(await screen.findByRole("button", { name: "Add" }));
+			await userEvent.click(await screen.findByRole("menuitem", { name: /^Start swarm/ }));
+			expect(h.swarm!.on).toBe(true);
+		};
+
+		it.each([false, true])("shows its reason only while Swarm is off (error action: %s)", async (withAction) => {
+			if (withAction) h.errorAction = { label: "Update agent", onClick: vi.fn() };
+			await failFallback();
+			expect(reason()).toBeNull();
+			expect(action()).toBeNull();
+			act(() => h.swarm!.turnOff());
+			expect(reason()).toBeInTheDocument();
+			expect(Boolean(action())).toBe(withAction);
+		});
+
+		it("does not bring its reason back once a swarm took the text", async () => {
+			vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
+			try {
+				await failFallback();
+				h.workspace!.composerRef!.current = {
+					focus: vi.fn(), isEmpty: () => false, setDraft: vi.fn(), takeDraft: () => undefined,
+					takeSent: () => { writeChatComposerText(draftScope, ""); return []; },
+				};
+				await act(async () => { h.swarm!.send(); });
+				await waitFor(() => expect(h.swarm!.on).toBe(false));
+				expect(reason()).toBeNull();
+				expect(fallback()).toBeNull();
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		});
+	});
+
 	it("has no manager in Cloud or in a problem report", () => {
 		const page = show({ report: true });
 		expect(chip()).toBeNull();

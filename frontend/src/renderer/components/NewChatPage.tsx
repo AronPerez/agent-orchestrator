@@ -220,6 +220,8 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 	const [lostSend, setLostSend] = useState<{ id: string; reason: string; neverStarted?: boolean }>();
 	// The reason the composer shows with a refused brief, so a notice under it does not repeat it.
 	const [reportedSendError, setReportedSendError] = useState<string>();
+	// Why a start was refused whose text a swarm has taken since.
+	const [spentError, setSpentError] = useState<string>();
 	// A fallback start keeps its request id until it is answered, so a retry after a
 	// lost response cannot create a second session.
 	const fallbackRequest = useRef<string | undefined>(undefined);
@@ -667,6 +669,7 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 		setEcho(brief);
 		setRefusedRetry(undefined);
 		setLostSend(undefined);
+		setSpentError(undefined);
 		// Held still from Enter; replaced by the loaded bar once the page is ready.
 		setLaunched(saved?.settings ?? barRef.current);
 		try {
@@ -963,11 +966,17 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 	const loadErrorInComposer = task.remoteLoadError === reportedLoadError;
 	// The composer already shows a refused send's reason with its brief: the notice keeps only the way out.
 	const sendErrorInComposer = task.error !== undefined && task.error === reportedSendError;
-	const showFallback = !swarmBox.on && task.fallbackAction !== undefined;
+	const swarmWasOn = useRef(false);
+	useLayoutEffect(() => {
+		if (swarmWasOn.current && !swarmBox.on && swarmBox.strip) setSpentError(task.error);
+		swarmWasOn.current = swarmBox.on;
+	}, [swarmBox.on, swarmBox.strip, task.error]);
+	const refusalShown = !swarmBox.on && (task.error === undefined || task.error !== spentError);
+	const showFallback = refusalShown && task.fallbackAction !== undefined;
 	// A lost send is being asked about, so its recovery has nothing to report yet.
 	const notice = pending ? null : failedRecovery && !(recoveryId && launchCheck.quiet) ? (
 		<p role="alert" className="px-1 text-xs text-destructive">{t("chat.draft.saveFailed")}</p>
-	) : task.error && (task.errorAction || fallbackFailed) ? (
+	) : refusalShown && task.error && (task.errorAction || fallbackFailed) ? (
 		<div role={sendErrorInComposer ? undefined : "alert"} className={cn("flex items-center gap-2 px-1 text-xs text-destructive", sendErrorInComposer && "justify-end")}>
 			{sendErrorInComposer ? null : <span>{task.error}</span>}
 			{task.errorAction ? <div className="flex items-center gap-2">
