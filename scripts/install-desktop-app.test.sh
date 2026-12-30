@@ -118,14 +118,13 @@ case "${1:-}" in
 		expect "$(setup_args "$host_command" '' --no-daemon)" ""
 		expect "$(setup_args "$host_command" '' --no-launch)" "--app $installed"
 		;;
-	old-app-still-running|old-app-quits|old-app-hidden|old-app-pid-reused|old-app-executable-changed)
+	old-app-stays-open|old-app-quits|old-app-staging-failed)
 		if [[ "$(uname -s)" != Darwin ]]; then printf 'PASS %s (skipped: needs macOS)\n' "$1"; exit 0; fi
 		make_built_app
 		cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>dev.aoagents.test-installer</string>
-<key>CFBundleExecutable</key><string>agent-orchestrator</string>
 </dict></plist>
 PLIST
 		for command in xattr open; do
@@ -145,22 +144,12 @@ SH
 echo quit >> "$TEST_QUIT_EVENTS"
 case "$TEST_QUIT_CASE" in
   old-app-quits) echo gone > "$TEST_PROCESS_STATE" ;;
-  old-app-pid-reused) echo reused > "$TEST_PROCESS_STATE" ;;
-  old-app-executable-changed) echo changed > "$TEST_PROCESS_STATE" ;;
 esac
 SH
-		cat > "$tmp/bin/ps" <<'SH'
+		cat > "$tmp/bin/cp" <<'SH'
 #!/bin/sh
-[ "$*" = '-p 4242 -o uid= -o lstart=' ] || exit 2
-stamp='Wed Dec 30 10:00:00 2026'
-[ "$(cat "$TEST_PROCESS_STATE")" != reused ] || stamp='Wed Dec 30 10:00:01 2026'
-printf '%s %s\n' "$(id -u)" "$stamp"
-SH
-		cat > "$tmp/bin/python3" <<'SH'
-#!/bin/sh
-[ "$*" = '- 4242' ] || exit 2
-[ "$(cat "$TEST_PROCESS_STATE")" != changed ] || { printf '/unrelated/agent-orchestrator\n'; exit; }
-printf '%s\n' "$TEST_OLD_EXECUTABLE"
+if [ "$TEST_QUIT_CASE" = old-app-staging-failed ]; then exit 1; fi
+exec /bin/cp "$@"
 SH
 		cat > "$tmp/signal-stub" <<'SH'
 kill() {
@@ -169,15 +158,19 @@ kill() {
     return
   fi
   echo "signal $*" >> "$TEST_QUIT_EVENTS"
-  [[ "$*" == '-TERM 4242' ]] || return 2
-  if [[ "$TEST_QUIT_CASE" == old-app-hidden ]]; then
-    echo gone > "$TEST_PROCESS_STATE"
-  fi
+  return 2
 }
 SH
 		cat > "$repo/scripts/setup-self-hosted.sh" <<'SH'
 #!/bin/sh
-[ "$(cat "$TEST_PROCESS_STATE")" = gone ] || exit 2
+if [ "$TEST_QUIT_CASE" = old-app-stays-open ]; then
+  [ "$#" = 6 ] && [ "$5" = --replace-running-app ] || exit 2
+  [ -f "$6/old-build" ] && [ -f "$2/Contents/MacOS/agent-orchestrator" ] || exit 2
+  [ "$(cat "$TEST_PROCESS_STATE")" = running ] || exit 2
+  rm "$6/old-build"
+else
+  [ "$#" = 4 ] && [ "$(cat "$TEST_PROCESS_STATE")" = gone ] || exit 2
+fi
 echo setup >> "$TEST_QUIT_EVENTS"
 echo upgraded > "$TEST_SERVICE_STATE"
 SH
@@ -191,24 +184,23 @@ SH
 		result=0
 		env HOME="$tmp/home" PATH="$tmp/bin:$PATH" AO_RELEASE_REPO=example/test APPLE_SIGNING_IDENTITY=synthetic \
 			BASH_ENV="$tmp/signal-stub" TEST_QUIT_EVENTS="$tmp/quit-events" TEST_QUIT_CASE="$1" \
-			TEST_OLD_EXECUTABLE="$(cd "$installed/Contents/MacOS" && pwd -P)/agent-orchestrator" \
 			TEST_PROCESS_STATE="$tmp/process" TEST_SERVICE_STATE="$tmp/service" \
 			/bin/bash "$repo/scripts/install-desktop-app.sh" --skip-build --upgrade-daemon --dest "$tmp/dest" > "$tmp/out" 2>&1 || result=$?
-		if [[ "$1" == old-app-quits || "$1" == old-app-hidden ]]; then
-			[[ "$result" == 0 && ! -f "$installed/old-build" ]] || { cat "$tmp/out" >&2; exit 1; }
-			expected=quit
-			[[ "$1" != old-app-hidden ]] || expected+=$'\nsignal -TERM 4242'
-			expect "$(cat "$tmp/quit-events")" "$expected"$'\nsetup'
-			expect "$(cat "$tmp/service")" upgraded
-		else
+		if [[ "$1" == old-app-staging-failed ]]; then
 			[[ "$result" != 0 && -f "$installed/old-build" ]] || { cat "$tmp/out" >&2; exit 1; }
-			expected=quit
-			[[ "$1" != old-app-still-running ]] || expected+=$'\nsignal -TERM 4242'
-			expect "$(cat "$tmp/quit-events")" "$expected"
+			expect "$(cat "$tmp/quit-events")" quit
 			expect "$(cat "$tmp/service")" prior
-			grep -q 'Quit Orchestrator Completely' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
+			expect "$(cat "$tmp/process")" running
+		else
+			[[ "$result" == 0 && ! -f "$installed/old-build" ]] || { cat "$tmp/out" >&2; exit 1; }
+			expect "$(cat "$tmp/quit-events")" $'quit\nsetup'
+			expect "$(cat "$tmp/service")" upgraded
+			if [[ "$1" == old-app-stays-open ]]; then
+				expect "$(cat "$tmp/process")" running
+				grep -Fq 'Orchestrator is updated and running. The window that is still open is the old version; restart the app when it offers to, or quit it from its menu bar icon and open it again.' "$tmp/out"
+			fi
 		fi
 		;;
-	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon|old-app-still-running|old-app-quits|old-app-hidden|old-app-pid-reused|old-app-executable-changed}\n' "$0" >&2; exit 2 ;;
+	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon|old-app-stays-open|old-app-quits|old-app-staging-failed}\n' "$0" >&2; exit 2 ;;
 esac
 printf 'PASS %s\n' "$1"

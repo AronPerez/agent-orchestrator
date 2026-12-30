@@ -160,12 +160,7 @@ app_dest="${dest%/}/${app_name}"
 log "Built app: ${app_src}"
 
 # --- 3. quit any running instance ------------------------------------------
-# You can't cleanly replace a running .app, so ask it to quit first.
-#
-# This has to happen BEFORE the daemon reload: an app-owned daemon from the old
-# bundle still holds :3001, so a daemon kickstarted while it runs quietly falls
-# back to an ephemeral port and publishes that in running.json — leaving anything
-# pinned to :3001 (the LAN UI's vite proxy) talking to the stale daemon.
+# Give the desktop a chance to quit before choosing how to start the new daemon.
 bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app_src/Contents/Info.plist" 2>/dev/null || true)"
 app_process="${app_dest}/Contents/MacOS/"
 app_pattern="$(printf '%s' "$app_process" | sed 's/[][\.^$*+?(){}|]/\\&/g')"
@@ -179,24 +174,6 @@ old_app_pids() {
   pgrep -f "$app_pattern" || result=$?
   [ "$result" -le 1 ]
 }
-old_app_identity() {
-  local pid="$1" expected="$2" executable identity uid started
-  identity="$(LC_ALL=C TZ=UTC ps -p "$pid" -o uid= -o lstart=)" || return 1
-  read -r uid started <<< "$identity"
-  [ "$uid" = "$EUID" ] && [ -n "$started" ] || return 1
-  executable="$(python3 - "$pid" <<'PY'
-import ctypes, os, sys
-
-libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
-path = ctypes.create_string_buffer(4096)
-if libproc.proc_pidpath(int(sys.argv[1]), path, len(path)) <= 0:
-    sys.exit(1)
-print(os.path.realpath(os.fsdecode(path.value)))
-PY
-  )" || return 1
-  [ "$executable" = "$expected" ] || return 1
-  printf '%s\n' "$started"
-}
 old_app_quit_failed() {
   echo 'Choose Quit Orchestrator Completely from the menu bar icon, then retry the install.' >&2
   exit 1
@@ -204,36 +181,60 @@ old_app_quit_failed() {
 wait_for_app_exit() {
   local pids
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    pids="$(old_app_pids)" || return 1
-    if [ -z "$pids" ] && { [ -z "$old_started" ] || ! kill -0 "$old_pid" 2>/dev/null; }; then return 0; fi
+    pids="$(old_app_pids)" || return 2
+    [ -n "$pids" ] || return 0
     sleep 0.5
   done
-  pids="$(old_app_pids)" && [ -z "$pids" ] && { [ -z "$old_started" ] || ! kill -0 "$old_pid" 2>/dev/null; }
+  pids="$(old_app_pids)" || return 2
+  [ -z "$pids" ]
 }
-old_pid="$(old_app_pids)" || old_app_quit_failed
-if [ -n "$old_pid" ]; then
+old_app_open=false
+pids="$(old_app_pids)" || old_app_quit_failed
+if [ -n "$pids" ]; then
   [ -n "$bundle_id" ] || old_app_quit_failed
-  old_executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app_dest/Contents/Info.plist" 2>/dev/null || true)"
-  old_started=""
-  if [[ "$old_pid" =~ ^[1-9][0-9]*$ && -n "$old_executable" && "$old_executable" != */* && -n "${app_process_dir:-}" ]]; then
-    old_executable="$app_process_dir/$old_executable"
-    old_started="$(old_app_identity "$old_pid" "$old_executable")" || old_started=""
-  fi
   log "Asking Orchestrator to quit and waiting up to 10 seconds for it to exit…"
   osascript -e 'with timeout of 5 seconds' -e "tell application id \"${bundle_id}\" to quit" -e 'end timeout' >/dev/null 2>&1 || true
-  if ! wait_for_app_exit; then
-    [ -n "$old_started" ] || old_app_quit_failed
-    remaining_pids="$(old_app_pids)" || old_app_quit_failed
-    if [ -n "$remaining_pids" ]; then
-      [ "$remaining_pids" = "$old_pid" ] &&
-        [ "$(old_app_identity "$old_pid" "$old_executable")" = "$old_started" ] || old_app_quit_failed
-      kill -TERM "$old_pid" 2>/dev/null || true
-    elif kill -0 "$old_pid" 2>/dev/null; then
-      old_app_quit_failed
-    fi
-    log "Waiting up to 5 more seconds for the desktop to exit…"
-    wait_for_app_exit || old_app_quit_failed
+  quit_result=0
+  wait_for_app_exit || quit_result=$?
+  case "$quit_result" in
+    0) ;;
+    1)
+      [ "$reload_daemon" -eq 1 ] && [ "$upgrade_daemon" -eq 1 ] || old_app_quit_failed
+      old_app_open=true ;;
+    *) old_app_quit_failed ;;
+  esac
+fi
+
+copy_and_sign_app() {
+  local target="$1" bundle="$1/$app_name"
+  if ! cp -cR "$app_src" "$target/" 2>/dev/null; then
+    rm -rf "$bundle" || return 1
+    cp -R "$app_src" "$target/" || return 1
   fi
+  if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+    log "APPLE_SIGNING_IDENTITY set — keeping the real signature from the build."
+  else
+    log "Ad-hoc re-signing the bundle (local unsigned build)…"
+    codesign --force --deep --sign - "$bundle" || return 1
+    codesign --verify --deep "$bundle" || { echo 'The replacement app signature could not be verified.' >&2; return 1; }
+  fi
+  xattr -dr com.apple.quarantine "$bundle" 2>/dev/null || true
+}
+
+if "$old_app_open"; then
+  printf '%s\n' 'The desktop is still open. Preparing the update while it stays open.'
+  install_stage="$(mktemp -d "${dest%/}/.ao-desktop-install.XXXXXX")"
+  install_result=0
+  if copy_and_sign_app "$install_stage"; then
+    "${script_dir}/setup-self-hosted.sh" --app "$install_stage/$app_name" --upgrade --launch-app \
+      --replace-running-app "$app_dest" || install_result=$?
+  else
+    install_result=1
+  fi
+  rm -rf "$install_stage"
+  [ "$install_result" -eq 0 ] || exit "$install_result"
+  printf '%s\n' 'Orchestrator is updated and running. The window that is still open is the old version; restart the app when it offers to, or quit it from its menu bar icon and open it again.'
+  exit 0
 fi
 
 # --- 4. stop a daemon the old app left behind ------------------------------
@@ -249,29 +250,7 @@ fi
 # --- 5. install ------------------------------------------------------------
 log "Installing to ${app_dest}…"
 rm -rf "$app_dest"
-# Clone the bundle (APFS clonefile via cp -c): about 0.6 s instead of 2.7 s for
-# a 650 MB app, and no extra disk until a file changes. Across volumes, or on a
-# filesystem without clones, fall back to a plain copy.
-if ! cp -cR "$app_src" "$dest/" 2>/dev/null; then
-  rm -rf "$app_dest"
-  cp -R "$app_src" "$dest/"
-fi
-
-# --- 6. sign ---------------------------------------------------------------
-if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-  log "APPLE_SIGNING_IDENTITY set — keeping the real signature from the build."
-else
-  # Deep ad-hoc re-sign. Fixes the broken default electron-forge ad-hoc signature
-  # (Identifier=Electron / stale resource rules) that makes launchd reject the app
-  # with error 162. Apple Silicon requires a *valid* signature even for local apps.
-  log "Ad-hoc re-signing the bundle (local unsigned build)…"
-  codesign --force --deep --sign - "$app_dest"
-  codesign --verify --deep "$app_dest" || { echo "error: signature verify failed after re-sign." >&2; exit 1; }
-fi
-
-# --- 7. de-quarantine ------------------------------------------------------
-# Strip com.apple.quarantine so Gatekeeper doesn't block a locally-built app.
-xattr -dr com.apple.quarantine "$app_dest" 2>/dev/null || true
+copy_and_sign_app "${dest%/}"
 
 # --- 8. install the daemon into ~/.ao/host --------------------------------
 if [ "$reload_daemon" -eq 1 ]; then

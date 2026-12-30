@@ -20,6 +20,7 @@ tunnel=false
 install_only=false
 upgrade=false
 launch_app=false
+replace_running_app=""
 while (($#)); do
 	case "$1" in
 		--nightly) nightly=true; shift ;;
@@ -29,6 +30,7 @@ while (($#)); do
 		--install-only) install_only=true; shift ;;
 		--upgrade) upgrade=true; shift ;;
 		--launch-app) launch_app=true; shift ;;
+		--replace-running-app) replace_running_app="${2:?--replace-running-app needs a path}"; shift 2 ;;
 		-h|--help) usage; exit 0 ;;
 		*) usage >&2; exit 2 ;;
 	esac
@@ -46,6 +48,11 @@ fi
 platform="$(uname -s)"
 if "$launch_app" && { [[ "$platform" != Darwin || -z "$app" ]] || ! "$upgrade"; }; then
 	printf '%s\n' '--launch-app requires --app and --upgrade on macOS.' >&2; exit 2
+fi
+if [[ -n "$replace_running_app" ]] && { ! "$launch_app" || [[ ! -d "$replace_running_app" ||
+	-L "$replace_running_app" || "${app##*/}" != "${replace_running_app##*/}" || "$app" -ef "$replace_running_app" ]]; }; then
+	printf '%s\n' '--replace-running-app needs a staged app and a separate installed app with the same name.' >&2
+	exit 2
 fi
 
 if [[ "$(id -u)" == 0 ]]; then
@@ -361,8 +368,11 @@ def paths(path):
     return "(" + "|".join(literal(p) for p in (os.path.abspath(path), os.path.realpath(path))) + ")"
 app, host = map(paths, sys.argv[1:3])
 bundle = "/Contents/Resources/daemon/ao" if sys.argv[3] == "true" else "/Contents/(MacOS/|Resources/daemon/ao)"
-print(app + bundle + "|" + host + r"/(run-daemon\.sh|(current|releases/[^/]+)/resources/daemon/ao)")
-' "$app" "$host_root" "$desktop_fallback")" || return 1
+patterns = [app + bundle, host + r"/(run-daemon\.sh|(current|releases/[^/]+)/resources/daemon/ao)"]
+if sys.argv[4]:
+    patterns.append(paths(sys.argv[4]) + "/Contents/Resources/daemon/ao")
+print("|".join(patterns))
+' "$app" "$host_root" "$desktop_fallback" "$replace_running_app")" || return 1
 	matches="$(pgrep -fl "$pattern" 2>/dev/null)" || result=$?
 	if [[ "$result" == 1 ]]; then return 0; fi
 	[[ "$result" == 0 ]] || return 1
@@ -464,6 +474,30 @@ desktop_upgrade_ready() {
 		[[ -n "${app_run_id:-}" ]] && status_matches_release "$binary" "$app_run_id" <<< "$status"
 	fi
 }
+select_desktop_release() {
+	if [[ "$(readlink "$host_root/current" 2>/dev/null || true)" == "$1" ]]; then return 0; fi
+	ln -s "$1" "$stage/current-next" &&
+		python3 -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$stage/current-next" "$host_root/current"
+}
+start_desktop_background_service() {
+	local gui
+	gui="gui/$(id -u)"
+	desktop_host_stopped "$gui" || return 1
+	printf '%s\n' 'Waiting up to 120 seconds for the new background service.' >&2
+	desktop_fallback_started=true
+	launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 120 "$release/resources/daemon/ao"
+}
+replace_desktop_bundle() {
+	python3 - "$app" "$replace_running_app" <<'PY'
+import ctypes, os, sys
+
+rename = ctypes.CDLL(None, use_errno=True).renamex_np
+rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+# RENAME_SWAP publishes a complete bundle without removing the installed path.
+if rename(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 0x00000002):
+    sys.exit("Could not replace the installed Orchestrator app: " + os.strerror(ctypes.get_errno()))
+PY
+}
 
 if [[ "$platform" == Linux ]]; then
 	if ! "$upgrade"; then
@@ -544,14 +578,16 @@ PY
 		fi
 	}
 	recover_desktop_upgrade() {
-		local gui stopped=false deadline remaining
+		local gui stopped=false deadline remaining keep_ready="${1:-true}"
 		gui="gui/$(id -u)"
 		if ! "$desktop_fallback" && ln -s launch-agent "$stage/daemon-starter" 2>/dev/null; then
 			desktop_fallback=true
 		fi
-		printf '%s\n' 'Checking for readiness or a safe rollback for up to 15 more seconds.' >&2
+		if "$keep_ready"; then
+			printf '%s\n' 'Checking for readiness or a safe rollback for up to 15 more seconds.' >&2
+		fi
 		deadline=$((SECONDS + 15))
-		while (( (remaining = deadline - SECONDS) > 0 )); do
+		while "$keep_ready" && (( (remaining = deadline - SECONDS) > 0 )); do
 			if desktop_upgrade_ready "$remaining"; then
 				printf '%s\n' 'The upgraded Orchestrator service is ready. Keeping the new release.' >&2
 				return 0
@@ -585,7 +621,7 @@ PY
 			return 1
 		fi
 		desktop_fallback_started=false
-		ln -sfn "$previous_target" "$host_root/current" || return 1
+		select_desktop_release "$previous_target" || return 1
 		printf '%s\n' 'Starting the previous Orchestrator service and waiting up to 30 seconds for readiness.' >&2
 		if launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 30 "$host_root/current/resources/daemon/ao"; then
 			printf '%s\n' 'The previous Orchestrator service is ready.' >&2
@@ -606,17 +642,25 @@ PY
 		desktop_rollback_pending=true
 		trap 'exit 130' INT
 		trap 'exit 143' TERM
+		if [[ -n "$replace_running_app" ]]; then
+			ln -s launch-agent "$stage/daemon-starter"
+			desktop_fallback=true
+		fi
 	fi
 	if ! stop_running_daemon; then
 		if ! "$launch_app"; then restore_previous_launch_agent; fi
 		exit 1
 	fi
 	if "$launch_app" && ! desktop_processes_gone; then
-		printf '%s\n' 'Could not confirm that the previous app and daemon have exited.' >&2
+		printf '%s\n' 'Could not confirm that the previous service has exited safely.' >&2
 		exit 1
 	fi
-	ln -sfn "$release" "$host_root/current"
 	if "$launch_app"; then
+		select_desktop_release "$release"
+	else
+		ln -sfn "$release" "$host_root/current"
+	fi
+	if "$launch_app" && [[ -z "$replace_running_app" ]]; then
 		app_run_id="apprun-$(python3 -c 'import uuid; print(uuid.uuid4())')"
 		app_env=(--env "AO_APP_RUN_ID=$app_run_id" --env AO_KEEP_DAEMON=1
 			--env "AO_DESKTOP_INSTALL_HANDOFF=$stage" --env "AO_DESKTOP_INSTALL_RELEASE=$release"
@@ -631,7 +675,7 @@ PY
 		desktop_fallback_checked=false
 		desktop_deadline=$((SECONDS + 120))
 		desktop_progress=$((SECONDS + 10))
-	elif ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
+	elif ! "$launch_app" && ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
 		restore_previous_launch_agent
 		printf '%s\n' 'Orchestrator LaunchAgent start failed; inspect its logs.' >&2
 		exit 1
@@ -640,7 +684,10 @@ fi
 
 ready=false
 for ((attempt = 1; attempt <= 900; attempt++)); do
-	if "$launch_app"; then
+	if [[ -n "$replace_running_app" ]]; then
+		if start_desktop_background_service; then ready=true; fi
+		break
+	elif "$launch_app"; then
 		(( (remaining = desktop_deadline - SECONDS) > 0 )) || break
 		if desktop_upgrade_ready "$remaining"; then
 			ready=true
@@ -650,15 +697,8 @@ for ((attempt = 1; attempt <= 900; attempt++)); do
 			desktop_fallback_checked=true
 			if ln -s launch-agent "$stage/daemon-starter" 2>/dev/null; then
 				desktop_fallback=true
-				gui="gui/$(id -u)"
-				if desktop_host_stopped "$gui"; then
-					printf '%s\n' 'Check for a macOS prompt while Orchestrator starts the background service.' >&2
-					printf '%s\n' 'Waiting up to 120 seconds for the new background service.' >&2
-					desktop_fallback_started=true
-					if launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 120 "$release/resources/daemon/ao"; then
-						ready=true
-					fi
-				fi
+				printf '%s\n' 'Check for a macOS prompt while Orchestrator starts the background service.' >&2
+				if start_desktop_background_service; then ready=true; fi
 				break
 			fi
 		fi
@@ -702,6 +742,11 @@ if ! "$ready"; then
 		printf '%s\n' 'Orchestrator service did not become ready; inspect the service logs.' >&2
 		exit 1
 	fi
+fi
+if [[ -n "$replace_running_app" ]] && ! replace_desktop_bundle; then
+	recover_desktop_upgrade false || true
+	desktop_rollback_pending=false
+	exit 1
 fi
 desktop_rollback_pending=false
 if "$upgrade"; then
