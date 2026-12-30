@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -30,29 +31,35 @@ const staleProbeTimeout = 2 * time.Second
 // truth that a real predecessor is still listening. When it is not, the
 // run-file is stale and the caller should overwrite it instead of refusing.
 func runFileOwnerServing(client *http.Client, host string, info *runfile.Info) bool {
+	_, serving := probeDaemonOwner(context.Background(), client, host, info)
+	return serving
+}
+
+func probeDaemonOwner(ctx context.Context, client *http.Client, host string, info *runfile.Info) (string, bool) {
 	if info == nil || info.Port <= 0 {
-		return false
+		return "", false
 	}
 
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s:%d/healthz", host, info.Port), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d/healthz", host, info.Port), http.NoBody)
 	if err != nil {
-		return false
+		return "", false
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return "", false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false
+		return "", false
 	}
 
 	var body struct {
-		Service string `json:"service"`
-		PID     int    `json:"pid"`
+		Service       string `json:"service"`
+		PID           int    `json:"pid"`
+		BuildIdentity string `json:"buildIdentity"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return false
+		return "", false
 	}
-	return body.Service == daemonmeta.ServiceName && body.PID == info.PID
+	return body.BuildIdentity, body.Service == daemonmeta.ServiceName && body.PID == info.PID
 }
