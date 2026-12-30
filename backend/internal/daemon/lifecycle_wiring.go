@@ -13,6 +13,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/activitydispatch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/fx/herdr"
 	agentregistry "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/registry"
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/container/dockerreap"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/reviewer"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/runtime/runtimeselect"
@@ -321,7 +322,7 @@ type sessionLifecycle interface {
 	SetDevicesOffered(offered func() bool)
 	SetCommitAttributionEnabled(enabled func(context.Context) bool)
 	SetSkillSharingEnabled(enabled func(context.Context) bool)
-	SetCanvasEnabled(enabled func(context.Context) bool)
+	SetBackgroundCIEnabled(enabled func(context.Context) bool)
 	SetClaudeInChrome(mode func(context.Context) domain.ClaudeInChromeMode, enabled func(domain.ClaudeInChromeMode, map[string]string, string) bool)
 	RefreshClaudeInChrome(ctx context.Context)
 	ClaudeInChromeProgress() domain.ClaudeInChromeProgress
@@ -532,6 +533,7 @@ func startSession(ctx context.Context, cfg config.Config, runtime runtimeselect.
 	// Guard the typed nil some tests pass, so reads list files by path instead.
 	if artifactVersions != nil {
 		deps.ArtifactTracker = artifactVersions
+		mgr.SetArtifactScanner(artifactVersions)
 	}
 	sessionSvc := sessionsvc.NewWithDeps(deps)
 	mgr.SetBranchStateRecorder(sessionSvc)
@@ -558,7 +560,11 @@ func startSession(ctx context.Context, cfg config.Config, runtime runtimeselect.
 			reviewcore.WithAgentAuth(reviewerAgentAuth{readiness: agentReadiness}),
 			reviewcore.WithReviewerChat(reviewerChat)),
 
+		RemoveArchivedChatHost: func(ctx context.Context, reviewID string) error {
+			return persistenthost.RemoveClosedFolder(ctx, cfg.DataDir, "review-"+reviewID)
+		},
 		InstalledReviewer: installedReviewer(agentReadiness),
+		ResolveConfig:     reviewerConfigResolver(mgr),
 		ChatRecoveryDone:  reviewerRecoveryDone,
 		// The reaper's first pass settles runs a previous daemon left active.
 		AwaitBootPass: true,
@@ -840,6 +846,16 @@ func installedReviewer(readiness ports.AgentReadinessProvider) func(context.Cont
 			return harness
 		}
 		return domain.ReviewerHarness(snapshot.ID)
+	}
+}
+
+func reviewerConfigResolver(mgr *sessionmanager.Manager) func(context.Context, reviewcore.ConfigRequest) (domain.AgentConfig, error) {
+	return func(ctx context.Context, req reviewcore.ConfigRequest) (domain.AgentConfig, error) {
+		mode := domain.SessionModeTUI
+		if req.InterfaceMode == domain.ReviewerInterfaceChat {
+			mode = domain.SessionModeChat
+		}
+		return mgr.ResolveNamedConfig(ctx, req.ProjectID, domain.AgentHarness(req.Harness), mode, req.Config, req.Named)
 	}
 }
 
@@ -1203,6 +1219,41 @@ func (c chatLauncher) MarkAccountSwitch(ctx context.Context, id domain.SessionID
 	return c.svc.MarkAccountSwitch(ctx, id, accountID)
 }
 
+// QueueWaitsForResume reports whether queued messages wait behind a request a
+// usage limit stopped.
+func (c chatLauncher) QueueWaitsForResume(ctx context.Context, id domain.SessionID, since time.Time) (bool, error) {
+	return c.svc.QueueWaitsForResume(ctx, id, since)
+}
+
+// UsageLimitedTurnID names the chat's latest request, when a usage limit stopped it.
+func (c chatLauncher) UsageLimitedTurnID(ctx context.Context, id domain.SessionID) (string, error) {
+	turn, err := c.svc.UsageLimitedTurn(ctx, id)
+	return turn.ID, err
+}
+
+// ResumePending reports whether that request still waits to run again.
+func (c chatLauncher) ResumePending(ctx context.Context, id domain.SessionID, turnID string) (bool, error) {
+	return c.svc.ResumePending(ctx, id, turnID)
+}
+
+// ResumeUsageLimitedTurn runs that request again, on accountID and harness only.
+func (c chatLauncher) ResumeUsageLimitedTurn(ctx context.Context, id domain.SessionID, turnID, accountID string, harness domain.AgentHarness) error {
+	_, err := c.svc.ResumeUsageLimitedTurn(ctx, id, chatsvc.UsageLimitResume{TurnID: turnID, AccountID: accountID, Harness: harness})
+	return accountChanged(err)
+}
+
+func accountChanged(err error) error {
+	if errors.Is(err, chatsvc.ErrResumeMoved) {
+		return errors.Join(err, ports.ErrAgentAccountChanged)
+	}
+	return err
+}
+
+// DrainChatQueueOnAccount is DrainChatQueue unless the session has left accountID.
+func (c chatLauncher) DrainChatQueueOnAccount(ctx context.Context, id domain.SessionID, accountID string) error {
+	return accountChanged(c.svc.DrainQueuedOnAccount(ctx, id, accountID))
+}
+
 // RecordInterfaceTransitionBoundary shows a degraded handoff's boundary notice
 // in the Chat timeline without sending it to the agent.
 func (c chatLauncher) RecordInterfaceTransitionBoundary(ctx context.Context, id domain.SessionID, transitionID, summary string) error {
@@ -1219,6 +1270,11 @@ func (c chatLauncher) PrepareChatHandoff(
 
 func (c chatLauncher) AbortChatHandoff(id domain.SessionID) {
 	c.svc.AbortChatHandoff(id)
+}
+
+// ExitChat stops the chat's agent and keeps its session.
+func (c chatLauncher) ExitChat(ctx context.Context, id domain.SessionID) error {
+	return c.svc.ExitChat(ctx, id)
 }
 
 func (c chatLauncher) StopChat(ctx context.Context, id domain.SessionID) error {

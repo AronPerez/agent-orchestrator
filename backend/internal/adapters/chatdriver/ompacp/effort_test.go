@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/acp/acptest"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/chatdriver/acp/acptest"
 )
 
 // OMP takes a level it knows on any model, moving it to one the model has, and

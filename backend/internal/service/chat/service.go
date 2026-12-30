@@ -80,7 +80,10 @@ type Service struct {
 	v2Orchestrator         func(context.Context, domain.SessionRecord) bool
 	turnsDispatched        func(domain.SessionID, []string)
 	onCodexCapacityChanged func(domain.SessionID, string, ports.CodexCapacityObservation)
-	telemetry              chatTelemetry
+
+	removeClosedProviderHost func(context.Context, domain.SessionID) error
+
+	telemetry chatTelemetry
 	// onModelChanged syncs ChatUI's model override (including clearing it) to
 	// session metadata before the next prompt routes or a later TUI rebuild.
 	onModelChanged    func(domain.SessionID, string)
@@ -378,7 +381,8 @@ type Options struct {
 	OnEffortChanged func(domain.SessionID, string)
 	// StopProviderHost destroys current ownership on explicit teardown or failed hibernation,
 	// even if its daemon attachment already failed. Never used by StopAll.
-	StopProviderHost func(context.Context, domain.SessionID) error
+	StopProviderHost         func(context.Context, domain.SessionID) error
+	RemoveClosedProviderHost func(context.Context, domain.SessionID) error
 	// ProviderHostGone reports proof that a session's chat host and agent are
 	// gone, without connecting to a host. Nil leaves a lost connection's work
 	// for a resume.
@@ -502,6 +506,8 @@ func New(opts Options) *Service {
 		wakeRuns:               make(map[domain.SessionID]*wakeRun),
 		backgroundWakes:        make(map[domain.SessionID]*backgroundWake),
 		promptSuggestionSlots:  make(chan struct{}, 2),
+
+		removeClosedProviderHost: opts.RemoveClosedProviderHost,
 	}
 	svc.sides = newSideManager(svc, newMemorySideStore(), opts.AppRunID)
 	return svc
@@ -1576,11 +1582,11 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	}
 	if settlesOrphans && !queuedBeforeFirstController && !preserveUndispatchedQueue {
 		s.settleOrphanedWork(ctx, cfg.SessionID, conversation.ID, resumingActiveBranch && !freshReplacement, keptQuestions)
-	} else if switchKeepsQueue || (settlesOrphans && (queuedBeforeFirstController || waking)) {
+	} else if switchKeepsQueue || (settlesOrphans && waking) || queuedBeforeFirstController {
 		// The queued messages go on to the new agent, but the approvals and
 		// questions the old one left cannot be answered there. A forced switch
-		// reports them as failed, so they must not stay open. A wake resumes the
-		// agent that asked, so its ask_user questions stay open.
+		// reports them as failed, so they must not stay open. An account move
+		// starts its agent as a wake does, and can leave some open too.
 		if switchKeepsQueue || queuedBeforeFirstController {
 			keptQuestions = ""
 		}
@@ -1613,6 +1619,8 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		controller.endpointRefresh = s.requestEndpointRefresh
 		s.watchBackgroundTasks(controller)
 		controller.artifactDir = s.sessionArtifactDir(ctx, cfg.SessionID)
+		controller.artifactTurns = s.sides.sessionArtifactTurns(cfg.SessionID)
+		controller.artifactTurns.endMain()
 		controller.workspaceDir = cfg.WorkspacePath
 		controller.dataDir = s.dataDir
 		controller.skillSharing = s.skillSharing
@@ -2872,6 +2880,8 @@ type Snapshot struct {
 	AfterSequence int64
 	// BatchedDeliveries links queued turns AO batched into another turn's input.
 	BatchedDeliveries []domain.ConversationBatchedDelivery
+	// OpenQuestions are pending questions older than a page's oldest row.
+	OpenQuestions []domain.ConversationActivity
 	// Usage and RateLimits are current state carried on the snapshot the client
 	// already polls, rather than timeline entries or a second request. Both are nil
 	// until the provider has reported, so a client can tell "not known yet" from a
@@ -2920,6 +2930,8 @@ type ConversationRows struct {
 	AfterSequence                    int64
 	// BatchedDeliveries links queued turns AO batched into another turn's input.
 	BatchedDeliveries []domain.ConversationBatchedDelivery
+	// OpenQuestions are pending questions older than the page's oldest row.
+	OpenQuestions []domain.ConversationActivity
 }
 
 // idleControllerState is what a session with no live controller reports. A
@@ -3152,6 +3164,7 @@ func (s *Service) SnapshotPage(ctx context.Context, id domain.SessionID, beforeS
 		HasMoreBefore:                    rows.HasMoreBefore,
 		AfterSequence:                    rows.AfterSequence,
 		BatchedDeliveries:                rows.BatchedDeliveries,
+		OpenQuestions:                    rows.OpenQuestions,
 		Capabilities:                     caps,
 		Usage:                            rows.Conversation.Usage,
 		RateLimits:                       rows.Conversation.RateLimits,
@@ -4501,6 +4514,17 @@ func (s *Service) StopChat(ctx context.Context, id domain.SessionID) error {
 // it knows the agent is gone.
 func (s *Service) StopChatKeepingWaiting(ctx context.Context, id domain.SessionID) (closeWaiting func(context.Context) error, err error) {
 	return s.stop(ctx, id, true)
+}
+
+// ExitChat is StopChat for a session that stays: what an account move left
+// queued behind a usage-limited request is still there when its agent starts again.
+func (s *Service) ExitChat(ctx context.Context, id domain.SessionID) error {
+	if controller, err := s.Controller(id); err == nil {
+		controller.mu.Lock()
+		controller.agentExit = true
+		controller.mu.Unlock()
+	}
+	return s.Stop(ctx, id)
 }
 
 // permissionConfigOptions annotates only provider controls whose semantics are

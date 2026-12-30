@@ -147,7 +147,7 @@ func (m *Manager) refreshStaleTerminal(ctx context.Context, store staleTerminalS
 // session on the old release for good. Then the screen is the proof.
 func (m *Manager) terminalIdleForRestart(ctx context.Context, rec domain.SessionRecord, lastInputAt time.Time) bool {
 	if tuiIdleAfterInput(rec, lastInputAt) {
-		return !m.composerHoldsDraft(ctx, rec, lastInputAt)
+		return m.probeComposer(ctx, rec, lastInputAt, probeDelivery) == nil
 	}
 	return m.terminalShowsEmptyComposer(ctx, rec, lastInputAt)
 }

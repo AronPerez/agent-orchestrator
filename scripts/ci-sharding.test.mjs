@@ -184,6 +184,20 @@ test('the frontend job checks the CI script tests and runs the whole vitest suit
   assert.equal(runStep(job(frontend, 'test'), 'Run vitest suite'), 'node --test ../scripts/ci-sharding.test.mjs ../scripts/ci-lanes.test.mjs ../scripts/ci-go-affected.test.mjs && npx vitest run');
 });
 
+test('the renderer smoke shards cover every @T0 and @P0 case between them, and typecheck once', () => {
+  const block = job(frontend, 'renderer-smoke');
+  const shards = block.match(/^        shard: \[(.*)\]$/m)[1].split(', ').map(Number);
+  assert.deepEqual(shards, [1, 2]);
+  // Without this, one shard's failure would cancel the other's cases.
+  assert.match(block, /^      fail-fast: false$/m);
+  assert.match(block, /^    timeout-minutes: 45$/m);
+  assert.equal(runStep(block, 'Run renderer smoke suite'), `CI=true npm run test:e2e:renderer -- --shard=\${{ matrix.shard }}/${shards.length}`);
+  const { scripts } = JSON.parse(readFileSync(new URL('../frontend/package.json', import.meta.url), 'utf8'));
+  assert.equal(scripts['test:e2e:renderer'], 'playwright test --grep "@T0|@P0"');
+  assert.match(block, /- name: Typecheck e2e suite\n        if: matrix\.shard == 1\n/);
+  assert.equal(runStep(block, 'Typecheck e2e suite'), 'npm run typecheck:e2e');
+});
+
 test('two lint shards cover every package exactly once, and an empty one fails', t => {
   const block = job(go, 'lint');
   assert.match(block, /shard: \[0, 1\]/);

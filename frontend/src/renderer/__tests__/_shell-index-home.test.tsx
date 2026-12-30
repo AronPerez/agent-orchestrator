@@ -3,15 +3,15 @@ import { Suspense, type ComponentType } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
 
-const h = vi.hoisted(() => ({ search: {} as { project?: string; host?: string; report?: boolean } }));
+const h = vi.hoisted(() => ({ search: {} as { project?: string; host?: string; report?: boolean; manager?: string } }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@tanstack/react-router")>()),
 	createFileRoute: () => (options: unknown) => ({ options, useSearch: () => h.search }),
 }));
 vi.mock("../components/NewChatPage", () => ({
-	NewChatPage: ({ home, projectId }: { home?: boolean; projectId: string }) => (
-		<div data-testid="new-chat-page" data-home={String(Boolean(home))} data-project={projectId} />
+	NewChatPage: ({ home, projectId, managerId }: { home?: boolean; projectId: string; managerId?: string }) => (
+		<div data-testid="new-chat-page" data-home={String(Boolean(home))} data-manager={managerId} data-project={projectId} />
 	),
 }));
 
@@ -39,6 +39,12 @@ describe("shell index route", () => {
 		const page = await renderRoute(NewRoute);
 		expect(page).toHaveAttribute("data-home", "false");
 		expect(page).toHaveAttribute("data-project", "proj-1");
+	});
+
+	it.each([["New session", NewRoute], ["Home", HomeRoute]] as const)("opens %s for the manager in its address", async (_, route) => {
+		h.search = validateNewChatSearch({ project: "proj-1", manager: "release" });
+		expect(await renderRoute(route)).toHaveAttribute("data-manager", "release");
+		expect(validateNewChatSearch({ manager: 7 }).manager).toBeUndefined();
 	});
 
 	it("reads the same search on both pages", () => {

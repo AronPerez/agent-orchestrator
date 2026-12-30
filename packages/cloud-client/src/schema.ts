@@ -219,7 +219,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                agent: "claude-code" | "codex" | "cursor" | "opencode" | "agy";
+                agent: "claude-code" | "codex" | "cursor" | "opencode" | "agy" | "grok";
             };
             cookie?: never;
         };
@@ -256,7 +256,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The authenticated user's coding-agent accounts: every login or key they saved for Claude Code, Codex, Cursor, opencode and agy. Present only on a control plane whose CurrentAccount reports agentAccounts. */
+        /** @description The authenticated user's coding-agent accounts: every login or key they saved for Claude Code, Codex, Cursor, opencode, agy and Grok. Present only on a control plane whose CurrentAccount reports agentAccounts. */
         get: operations["listAgentAccounts"];
         put?: never;
         /** @description Validates, encrypts and saves another account for an agent. The first account of an agent becomes its default. 409 AGENT_ACCOUNT_DUPLICATE when the user already saved the same login. */
@@ -274,7 +274,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The model tokens each of the authenticated user's coding-agent accounts used in a time window, across the organizations its sessions ran in, in total and by model. The control plane counts the usage each model response reports as it forwards it, so an account appears once a session has used it, and an account removed since is still listed. Counting is by the hour: since is rounded down and until up to the hour. Cursor accounts never appear: Cursor's model traffic does not pass through the control plane. Present only on a control plane whose CurrentAccount reports agentAccounts. The window is validated, not clamped: since must be before until (after rounding), and a time that is not RFC 3339, or a window over 400 days, is refused with 400 invalid_request. Usage is kept for 400 days. */
+        /** @description The model tokens each of the authenticated user's coding-agent accounts used in a time window, across the organizations its sessions ran in, in total and by model. The control plane counts the usage each model response reports as it forwards it, so an account appears once a session has used it, and an account removed since is still listed. Counting is by the hour: since is rounded down and until up to the hour. Cursor and Grok accounts never appear: their model traffic does not pass through the control plane. Present only on a control plane whose CurrentAccount reports agentAccounts. The window is validated, not clamped: since must be before until (after rounding), and a time that is not RFC 3339, or a window over 400 days, is refused with 400 invalid_request. Usage is kept for 400 days. */
         get: operations["listAgentAccountTokenUsage"];
         put?: never;
         post?: never;
@@ -291,7 +291,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Every hourly row of the model tokens the authenticated user's coding-agent accounts used in a time window, per session, account, model API and model, oldest first, with each session's title, harness and project, so a client can chart, price and break down the usage by period and session. The window is read as listAgentAccountTokenUsage reads it: since is rounded down and until up to the hour, 30 days by default, at most 400, and an invalid window is refused with 400 invalid_request. Cursor sessions never appear. Unlike listAgentAccountTokenUsage, it needs no agentAccounts. */
+        /** @description Every hourly row of the model tokens the authenticated user's coding-agent accounts used in a time window, per session, account, model API and model, oldest first, with each session's title, harness and project, so a client can chart, price and break down the usage by period and session. The window is read as listAgentAccountTokenUsage reads it: since is rounded down and until up to the hour, 30 days by default, at most 400, and an invalid window is refused with 400 invalid_request. Cursor and Grok sessions never appear. Unlike listAgentAccountTokenUsage, it needs no agentAccounts. */
         get: operations["listTokenUsageHours"];
         put?: never;
         post?: never;
@@ -783,7 +783,7 @@ export interface paths {
             header?: never;
             path: {
                 orgId: components["parameters"]["OrgId"];
-                agent: "claude-code" | "codex" | "cursor" | "opencode" | "agy";
+                agent: "claude-code" | "codex" | "cursor" | "opencode" | "agy" | "grok";
             };
             cookie?: never;
         };
@@ -2387,7 +2387,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** @description The model tokens the session's coding agent used, in total and by model, its reviews included. The control plane counts the usage each model response reports as it forwards it; metered is false for a coding agent whose model traffic does not pass through it (Cursor), whose usage is then not counted. Available to anyone who can see the session. An older control plane answers 404. */
+        /** @description The model tokens the session's coding agent used, in total and by model, its reviews included. The control plane counts the usage each model response reports as it forwards it; metered is false for a coding agent whose model traffic does not pass through it (Cursor, Grok), whose usage is then not counted. Available to anyone who can see the session. An older control plane answers 404. */
         get: operations["getSessionTokenUsage"];
         put?: never;
         post?: never;
@@ -2675,6 +2675,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Starts AO reviews of the session's open pull requests with its saved
+         *     reviewer. The optional body narrows or changes one pass; a choice that
+         *     cannot be honored is refused before any review starts. Send a body only
+         *     when SessionReviewState.scopedReviews is true: an older control plane
+         *     ignores it and reviews every open pull request.
+         *      */
         post: operations["triggerSessionReviews"];
         delete?: never;
         options?: never;
@@ -4391,7 +4397,7 @@ export interface paths {
             header?: never;
             path: {
                 orgId: components["parameters"]["OrgId"];
-                provider: "claude-code" | "codex" | "cursor" | "opencode" | "agy";
+                provider: "claude-code" | "codex" | "cursor" | "opencode" | "agy" | "grok";
             };
             cookie?: never;
         };
@@ -7209,7 +7215,7 @@ export interface components {
         CloudSessionTokenUsage: {
             /** Format: uuid */
             sessionId: string;
-            /** @description False when the session's coding agent sends its model traffic straight to its vendor (Cursor), so its usage is not counted. */
+            /** @description False when the session's coding agent sends its model traffic straight to its vendor (Cursor, Grok), so its usage is not counted. */
             metered: boolean;
             total: components["schemas"]["CloudTokenCounts"];
             byModel: components["schemas"]["CloudTokenUsageByModel"][];
@@ -7253,8 +7259,11 @@ export interface components {
             reasoningTokens: number;
             totalTokens: number;
         };
-        /** @enum {string} */
-        CloudAgentHarness: "claude-code" | "codex" | "cursor" | "opencode" | "agy";
+        /**
+         * @description grok is Grok Unified (v2). A control plane that runs it lists grok in CurrentAccount chatHarnesses; a client offers Grok only then.
+         * @enum {string}
+         */
+        CloudAgentHarness: "claude-code" | "codex" | "cursor" | "opencode" | "agy" | "grok";
         ProjectAgentConfig: {
             model?: string;
             /**
@@ -7263,10 +7272,10 @@ export interface components {
              */
             mode?: "" | "plan" | "ask";
             /**
-             * @description Reasoning effort for Codex or Claude Code. Claude Code does not accept xhigh.
+             * @description Reasoning effort for Codex, Claude Code, agy or Grok. Only Codex and agy accept ultra; only Grok accepts none and minimal. The model must offer the level.
              * @enum {string}
              */
-            effort?: "" | "low" | "medium" | "high" | "xhigh" | "max";
+            effort?: "" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
             /**
              * @description Native approval policy. OpenCode does not accept accept-edits. Empty uses the session execution policy.
              * @enum {string}
@@ -7282,7 +7291,11 @@ export interface components {
             agentConfig?: components["schemas"]["ProjectAgentConfig"];
         };
         ProjectReviewer: {
-            harness: components["schemas"]["CloudAgentHarness"];
+            /**
+             * @description Grok does not run as a Cloud reviewer.
+             * @enum {string}
+             */
+            harness: "claude-code" | "codex" | "cursor" | "opencode" | "agy";
             agentConfig?: components["schemas"]["ProjectAgentConfig"];
         };
         /** @description Canonical nested role settings. Legacy workerAgent and orchestratorAgent are normalized on reads and removed on the next settings write. Nested agents take precedence. */
@@ -7291,7 +7304,7 @@ export interface components {
             sessionPrefix?: string;
             worker?: components["schemas"]["ProjectRoleConfig"];
             orchestrator?: components["schemas"]["ProjectRoleConfig"];
-            /** @description Empty or absent uses the session agent for reviews. */
+            /** @description Empty or absent uses the session agent when it is Claude Code or Codex, and Claude Code for any other agent. */
             reviewers?: components["schemas"]["ProjectReviewer"][];
             /** @description Defaults to enabled when absent. Independent of session autoInjectReview feedback delivery. */
             autoReview?: boolean;
@@ -10876,6 +10889,11 @@ export interface components {
              * @enum {string}
              */
             interfaceMode?: "chat";
+            /** @description The model the review was started on; empty is the agent's default. */
+            reviewerModel?: string;
+            reviewerEffort?: string;
+            /** @description What this pass was asked to focus on. */
+            instructions?: string;
         };
         AOPullRequestReviewState: {
             pullRequestUrl: string;
@@ -10887,6 +10905,18 @@ export interface components {
             staleTargetSha?: string;
             latestRun?: components["schemas"]["AOReviewRun"];
             previousRun?: components["schemas"]["AOReviewRun"];
+        };
+        /** @description Choices for one review pass. They are not saved, and an absent one keeps the session's reviewer. */
+        TriggerSessionReviewsRequest: {
+            /** @description Review only this open pull request of the session. */
+            pullRequestUrl?: string;
+            harness?: components["schemas"]["CloudReviewerHarness"];
+            model?: string;
+            effort?: string;
+            /** @description What this pass should focus on. It is added to the review task and cannot change the reviewer's rules, verdict or limits. */
+            instructions?: string;
+            /** @description Review a commit that was already reviewed again. */
+            rerun?: boolean;
         };
         SessionReviewState: {
             sessionId: string;
@@ -10904,6 +10934,8 @@ export interface components {
             reviews: components["schemas"]["AOPullRequestReviewState"][];
             runs: components["schemas"]["AOReviewRun"][];
             reviewerSurface?: components["schemas"]["ReviewerSurface"];
+            /** @description Whether triggerSessionReviews honors a request body. */
+            scopedReviews?: boolean;
         };
         /** @description The reviewer conversation the session shows, its newest review that runs in Chat. */
         ReviewerSurface: {
@@ -12297,7 +12329,7 @@ export interface components {
             };
         };
         /** @enum {string} */
-        ProviderName: "daytona" | "claude-code" | "codex" | "cursor" | "opencode" | "agy" | "github" | "coder" | "nodeops";
+        ProviderName: "daytona" | "claude-code" | "codex" | "cursor" | "opencode" | "agy" | "grok" | "github" | "coder" | "nodeops";
         ProviderPublicConfig: {
             /** Format: uri */
             apiUrl?: string;
@@ -13504,7 +13536,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                agent: "claude-code" | "codex" | "cursor" | "opencode" | "agy";
+                agent: "claude-code" | "codex" | "cursor" | "opencode" | "agy" | "grok";
             };
             cookie?: never;
         };
@@ -13533,7 +13565,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                agent: "claude-code" | "codex" | "cursor" | "opencode" | "agy";
+                agent: "claude-code" | "codex" | "cursor" | "opencode" | "agy" | "grok";
             };
             cookie?: never;
         };
@@ -14600,7 +14632,7 @@ export interface operations {
             header?: never;
             path: {
                 orgId: components["parameters"]["OrgId"];
-                agent: "claude-code" | "codex" | "cursor" | "opencode" | "agy";
+                agent: "claude-code" | "codex" | "cursor" | "opencode" | "agy" | "grok";
             };
             cookie?: never;
         };
@@ -18503,7 +18535,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TriggerSessionReviewsRequest"];
+            };
+        };
         responses: {
             /** @description The current commit was already reviewed or is ineligible. */
             200: {
@@ -21450,7 +21486,7 @@ export interface operations {
             header?: never;
             path: {
                 orgId: components["parameters"]["OrgId"];
-                provider: "claude-code" | "codex" | "cursor" | "opencode" | "agy";
+                provider: "claude-code" | "codex" | "cursor" | "opencode" | "agy" | "grok";
             };
             cookie?: never;
         };
@@ -21480,7 +21516,7 @@ export interface operations {
             header?: never;
             path: {
                 orgId: components["parameters"]["OrgId"];
-                provider: "claude-code" | "codex" | "cursor" | "opencode" | "agy";
+                provider: "claude-code" | "codex" | "cursor" | "opencode" | "agy" | "grok";
             };
             cookie?: never;
         };

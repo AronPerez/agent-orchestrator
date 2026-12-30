@@ -11,7 +11,7 @@ export const Route = createFileRoute("/_shell/")({
 });
 
 function HomeRoute() {
-	const { project, host, report } = Route.useSearch();
+	const { project, host, report, manager } = Route.useSearch();
 	const pageKey = useUiStore((state) => state.newChatPageKey);
-	return <NewChatPage key={`home:${host ?? "local"}:${pageKey}`} home projectId={project ?? STANDALONE_WORKSPACE_ID} hostId={host} report={report} />;
+	return <NewChatPage key={`home:${host ?? "local"}:${pageKey}`} home projectId={project ?? STANDALONE_WORKSPACE_ID} hostId={host} report={report} managerId={manager} />;
 }

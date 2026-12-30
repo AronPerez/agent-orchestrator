@@ -66,6 +66,7 @@ export function useFleetListEntries({ keys, viewKey, keyInNextRow, onHold, onPic
 		if (handled) event.preventDefault();
 	};
 	return (key: string) => ({
+		"data-fleet-session": key,
 		onClick: (event: MouseEvent<HTMLElement>) => {
 			onHold?.(event.currentTarget);
 			onPick(key);

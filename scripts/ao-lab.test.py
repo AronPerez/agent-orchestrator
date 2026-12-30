@@ -1,7 +1,9 @@
+from contextlib import redirect_stdout
 import ctypes
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -47,6 +49,18 @@ else:
     chat.mkdir(parents=True)
     (chat / "host.json").write_text(json.dumps({"pid": host.pid}))
     (data / "evidence").write_text("keep this evidence")
+    target = pathlib.Path(__file__).with_name("codex")
+    if target.is_file():
+        codex_home = pathlib.Path(os.environ.get("CODEX_HOME", pathlib.Path.home() / ".codex"))
+        aliases = codex_home / "tmp" / "arg0-macos"
+        first = aliases / "codex-arg0Ab12Cd"
+        second = aliases / "codex-arg0Ef34Gh"
+        first.mkdir(parents=True)
+        second.mkdir()
+        (first / "applypatch").symlink_to(target)
+        (first / "apply_patch").symlink_to(target.with_name("protected-dir"))
+        (second / "applypatch").symlink_to(target.with_name("missing"))
+        (second / "apply_patch").write_bytes(b"disposable file")
     if pathlib.Path(__file__).with_name("escape-helper").exists():
         subprocess.run([sys.executable, __file__, "provider", data / "escaped-pids"], check=True)
     (data / "fixture-pids").write_text(f"{os.getpid()} {host.pid}")
@@ -299,6 +313,78 @@ class OwnedLabTest(unittest.TestCase):
         self.assertTrue((peer / "data" / "fixture-pids").is_file())
         self.assertIn("preview", self.call("clean", root, ok=False))
 
+    def test_clean_after_start_generates_codex_helpers(self):
+        target = self.fixture.with_name("codex")
+        target.write_bytes(b"synthetic tool")
+        protected_dir = target.with_name("protected-dir")
+        protected_dir.mkdir()
+        protected_file = protected_dir / "marker"
+        protected_file.write_bytes(b"synthetic directory target")
+        missing = target.with_name("missing")
+        root, daemon, host = self.start_lab()
+        self.assertIn("Owned processes after 15 s: 0", self.call("end", root))
+        self.assertIsNone(self.process(daemon))
+        self.assertIsNone(self.process(host))
+        evidence = root / "evidence"
+        evidence.mkdir()
+        report = evidence / "report"
+        (root / "data" / "evidence").rename(report)
+        checksum = hashlib.sha256(report.read_bytes()).hexdigest()
+
+        preview = self.call("clean", "--dry-run", root)
+        self.assertIn("Would remove:", preview)
+        self.assertIn(checksum, preview)
+        home = root / "home"
+        aliases = home / ".codex" / "tmp" / "arg0-macos"
+        first = aliases / "codex-arg0Ab12Cd"
+        second = aliases / "codex-arg0Ef34Gh"
+        for path in (first / "applypatch", first / "apply_patch", second / "applypatch"):
+            self.assertIn(str(path.relative_to(root)), preview)
+            self.assertTrue(path.is_symlink())
+
+        saved_home = self.parent / "saved-home"
+        home.rename(saved_home)
+        home.symlink_to(saved_home, target_is_directory=True)
+        try:
+            self.assertIn("noncanonical", self.call("clean", "--dry-run", root, ok=False))
+        finally:
+            home.unlink()
+            saved_home.rename(home)
+
+        saved_parent = self.parent / "saved-parent"
+        first.rename(saved_parent)
+        first.symlink_to(saved_parent, target_is_directory=True)
+        try:
+            self.assertIn("unsafe", self.call("clean", "--dry-run", root, ok=False))
+        finally:
+            first.unlink()
+            saved_parent.rename(first)
+
+        untrusted = first / "untrusted"
+        untrusted.symlink_to(target)
+        try:
+            self.assertIn("unsafe", self.call("clean", "--dry-run", root, ok=False))
+        finally:
+            untrusted.unlink()
+
+        replacement = second / "apply_patch"
+        self.call("clean", "--dry-run", root)
+        replacement.unlink()
+        replacement.symlink_to(target)
+        self.assertIn("changed", self.call("clean", root, ok=False))
+        self.assertTrue(replacement.is_symlink())
+        self.assertTrue((first / "apply_patch").is_symlink())
+
+        self.call("clean", "--dry-run", root)
+        self.assertIn("Evidence kept.", self.call("clean", root))
+        for name in ("data", "home", "tmp"):
+            self.assertEqual(list((root / name).iterdir()), [])
+        self.assertEqual(hashlib.sha256(report.read_bytes()).hexdigest(), checksum)
+        self.assertEqual(target.read_bytes(), b"synthetic tool")
+        self.assertEqual(list(protected_dir.iterdir()), [protected_file])
+        self.assertEqual(protected_file.read_bytes(), b"synthetic directory target")
+        self.assertFalse(missing.exists())
+
     def test_clean_retains_a_file_substituted_during_removal(self):
         root = self.parent / "disposable-race"
         root.mkdir(mode=0o700)
@@ -448,6 +534,85 @@ class OwnedLabTest(unittest.TestCase):
         self.assertIn("Owned processes after 15 s: 0", self.call("end", root))
         self.assertIsNone(self.process(host))
         self.assertEqual((root / "data" / "evidence").read_text(), "keep this evidence")
+
+    def test_end_and_cleanup_refresh_census_after_unrelated_candidate_exits(self):
+        root, daemon, host = self.start_lab()
+        _, peer_daemon, peer_host = self.start_lab()
+        self.exit_daemon(daemon, host)
+        self.send_signal(self.process(host), signal.SIGKILL)
+        evidence = root / "evidence"
+        evidence.mkdir()
+        report = evidence / "report"
+        (root / "data" / "evidence").rename(report)
+        checksum = hashlib.sha256(report.read_bytes()).hexdigest()
+        payload = root / "data" / "payload"
+        payload.write_bytes(b"x" * 65536)
+        record = self.parent / "unrelated-pids"
+        subprocess.run([sys.executable, self.fixture, "provider", record], env=self.env, check=True)
+        _, pid = map(int, record.read_text().split())
+        census = self.lab["processes"]
+        found, _ = census()
+        candidate = found[pid]
+        self.addCleanup(self.reap_fixture, [candidate])
+        self.assertEqual(candidate["parent_pid"], 1)
+        self.send_signal(candidate, signal.SIGKILL)
+        for exited in (daemon, host, pid):
+            with self.assertRaises(ProcessLookupError):
+                for _ in range(100):
+                    os.kill(exited, 0)
+                    time.sleep(0.02)
+        manifest = self.lab["load"](root.parent, root)
+        owned = self.lab["owned"]
+        self.assertEqual(owned(root, manifest), ({}, set()))
+
+        def stale_snapshot():
+            fresh, unclear = census()
+            self.assertNotIn(pid, fresh)
+            self.assertNotIn(pid, unclear)
+            fresh[pid] = candidate
+            return fresh, unclear
+
+        def with_stale_snapshot(*args, **kwargs):
+            if self.lab["processes"] is not census:
+                return owned(*args, **kwargs)
+            replay = True
+
+            def snapshot():
+                nonlocal replay
+                if replay:
+                    replay = False
+                    return stale_snapshot()
+                return census()
+
+            with mock.patch.dict(self.lab, processes=snapshot):
+                return owned(*args, **kwargs)
+
+        self.addCleanup(os.umask, os.umask(0o077))
+        with mock.patch.dict(self.lab, owned=with_stale_snapshot, signal_process=self.fail):
+            with self.subTest(command="end"), redirect_stdout(io.StringIO()) as output:
+                started = time.monotonic()
+                self.lab["end"](root.parent, root)
+                self.assertGreaterEqual(time.monotonic() - started, 15)
+                self.assertIn("Owned processes after 15 s: 0", output.getvalue())
+
+        if not self.lab["load"](root.parent, root).get("ended"):
+            self.call("end", root)
+        with self.subTest(command="clean"), mock.patch.dict(self.lab, owned=with_stale_snapshot):
+            with redirect_stdout(io.StringIO()) as output:
+                self.lab["clean"](root.parent, root, dry_run=True)
+                self.assertIn("data/payload", output.getvalue())
+                self.assertIn(checksum, output.getvalue())
+                preview_size = output.getvalue().splitlines()[0].split(", ")[1]
+            with mock.patch.dict(self.lab, processes=stale_snapshot):
+                with self.assertRaisesRegex(self.lab["Refused"], "unverified lab process identity"):
+                    self.lab["clean"](root.parent, root, dry_run=False)
+            self.assertTrue(payload.is_file())
+            with redirect_stdout(io.StringIO()) as output:
+                self.lab["clean"](root.parent, root, dry_run=False)
+                self.assertIn(f"Removed: {preview_size}", output.getvalue())
+            self.assertFalse(payload.exists())
+            self.assertEqual(hashlib.sha256(report.read_bytes()).hexdigest(), checksum)
+            self.assert_running(peer_daemon, peer_host)
 
     def test_end_only_selected_lab_across_registries(self):
         first, daemon, host = self.start_lab()

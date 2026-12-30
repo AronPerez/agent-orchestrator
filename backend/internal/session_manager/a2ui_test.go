@@ -112,10 +112,9 @@ func TestAOMCPServersForHarness(t *testing.T) {
 func TestAOMCPServersForLiveSwitchPreservesLaunchSettings(t *testing.T) {
 	ctx := context.Background()
 	m, _, dataDir := newA2UITestManager(t)
-	cuaOn, canvasOn := true, true
+	cuaOn := true
 	m.SetComputerUseEnabled(func(context.Context) bool { return cuaOn })
 	m.SetComputerUseRemote(func(context.Context) (string, string) { return "host-mac", "Studio" })
-	m.SetCanvasEnabled(func(context.Context) bool { return canvasOn })
 	m.SetAOMCP(func(sessionID, cuaTarget string, a2ui bool) (ports.ChatMCPServerConfig, bool) {
 		headers := map[string]string{"Authorization": "Bearer hmac-" + sessionID}
 		if cuaTarget != "" {
@@ -137,11 +136,11 @@ func TestAOMCPServersForLiveSwitchPreservesLaunchSettings(t *testing.T) {
 
 	initialOn := m.AOMCPServersForHarness(ctx, domain.HarnessGemini, "/work/repo", env)
 	if len(initialOn) != 1 || initialOn[0].Env[envComputerUse] != "1" ||
-		initialOn[0].Env[envComputerUseTarget] != "host-mac" || initialOn[0].Env[envCanvas] != "1" {
-		t.Fatalf("initial Gemini with CUA+Canvas ON = %+v", initialOn)
+		initialOn[0].Env[envComputerUseTarget] != "host-mac" {
+		t.Fatalf("initial Gemini with CUA ON = %+v", initialOn)
 	}
 
-	cuaOn, canvasOn = false, false
+	cuaOn = false
 	toClaude := m.AOMCPServersForLiveSwitch(ctx, domain.HarnessClaudeCode, "/work/repo", env, &initialOn[0])
 	if len(toClaude) != 1 || toClaude[0].Type != "http" ||
 		toClaude[0].Headers[mcpserver.HeaderComputerUseTarget] != "host-mac" ||
@@ -149,34 +148,31 @@ func TestAOMCPServersForLiveSwitchPreservesLaunchSettings(t *testing.T) {
 		toClaude[0].Relay == nil ||
 		toClaude[0].Relay.Env[config.EnvA2UIChat] != wantGuide ||
 		toClaude[0].Relay.Env[envComputerUse] != "1" ||
-		toClaude[0].Relay.Env[envComputerUseTarget] != "host-mac" ||
-		toClaude[0].Relay.Env[envCanvas] != "1" {
-		t.Fatalf("switch Gemini->Claude after turning CUA+Canvas OFF = %+v", toClaude)
+		toClaude[0].Relay.Env[envComputerUseTarget] != "host-mac" {
+		t.Fatalf("switch Gemini->Claude after turning CUA OFF = %+v", toClaude)
 	}
 
 	backGemini := m.AOMCPServersForLiveSwitch(ctx, domain.HarnessGemini, "/work/repo", env, &toClaude[0])
 	if len(backGemini) != 1 || backGemini[0].Type != "stdio" || backGemini[0].Relay != nil ||
 		backGemini[0].Env[config.EnvA2UIChat] != "" ||
 		backGemini[0].Env[envComputerUse] != "1" ||
-		backGemini[0].Env[envComputerUseTarget] != "host-mac" ||
-		backGemini[0].Env[envCanvas] != "1" {
-		t.Fatalf("switch Claude->Gemini while CUA+Canvas OFF = %+v", backGemini)
+		backGemini[0].Env[envComputerUseTarget] != "host-mac" {
+		t.Fatalf("switch Claude->Gemini while CUA OFF = %+v", backGemini)
 	}
 
 	initialOff := m.AOMCPServersForHarness(ctx, domain.HarnessClaudeCode, "/work/repo", env)
 	if len(initialOff) != 1 || initialOff[0].Headers[mcpserver.HeaderComputerUseTarget] != "" ||
-		initialOff[0].Relay == nil || initialOff[0].Relay.Env[envCanvas] != "" || initialOff[0].Relay.Env[envComputerUse] != "" {
-		t.Fatalf("initial Claude with CUA+Canvas OFF = %+v", initialOff)
+		initialOff[0].Relay == nil || initialOff[0].Relay.Env[envComputerUse] != "" {
+		t.Fatalf("initial Claude with CUA OFF = %+v", initialOff)
 	}
 
-	cuaOn, canvasOn = true, true
+	cuaOn = true
 	offToGemini := m.AOMCPServersForLiveSwitch(ctx, domain.HarnessGemini, "/work/repo", env, &initialOff[0])
 	if len(offToGemini) != 1 || offToGemini[0].Type != "stdio" ||
 		offToGemini[0].Env[config.EnvA2UIChat] != "" ||
 		offToGemini[0].Env[envComputerUse] != "" ||
-		offToGemini[0].Env[envComputerUseTarget] != "" ||
-		offToGemini[0].Env[envCanvas] != "" {
-		t.Fatalf("switch Claude->Gemini after turning CUA+Canvas ON = %+v", offToGemini)
+		offToGemini[0].Env[envComputerUseTarget] != "" {
+		t.Fatalf("switch Claude->Gemini after turning CUA ON = %+v", offToGemini)
 	}
 	offToCodex := m.AOMCPServersForLiveSwitch(ctx, domain.HarnessCodex, "/work/repo", env, &offToGemini[0])
 	if len(offToCodex) != 1 || offToCodex[0].Type != "http" ||
@@ -185,8 +181,7 @@ func TestAOMCPServersForLiveSwitchPreservesLaunchSettings(t *testing.T) {
 		offToCodex[0].Relay == nil ||
 		offToCodex[0].Relay.Env[config.EnvA2UIChat] != wantGuide ||
 		offToCodex[0].Relay.Env[envComputerUse] != "" ||
-		offToCodex[0].Relay.Env[envComputerUseTarget] != "" ||
-		offToCodex[0].Relay.Env[envCanvas] != "" {
-		t.Fatalf("switch Gemini->Codex after turning CUA+Canvas ON = %+v", offToCodex)
+		offToCodex[0].Relay.Env[envComputerUseTarget] != "" {
+		t.Fatalf("switch Gemini->Codex after turning CUA ON = %+v", offToCodex)
 	}
 }
