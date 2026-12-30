@@ -875,6 +875,13 @@ func TestBuildSystemPrompt_WorkerNativeReviewFollowsProjectPolicy(t *testing.T) 
 		})
 	}
 	const optedIn, usersWord = "Your rules ask you to request it", "add `--pr <url>` every time, so a PR whose review they declined is left out"
+	orphan := buildSystemPromptText(systemPromptConfig{
+		Role: sessionPromptRoleWorker, V2: true, Automation: true,
+		Project: promptProject{ID: "mer", Repo: "https://github.com/acme/mercury"},
+	})
+	if !strings.Contains(orphan, orchestratorv2.WorkerReviews(orchestratorv2.Local, true, true)) {
+		t.Fatalf("a worker with no orchestrator or parent should ask the user about review:\n%s", orphan)
+	}
 	for _, startedByUser := range []bool{false, true} {
 		asks := v2(false, startedByUser)
 		if !strings.Contains(asks, orchestratorv2.WorkerReviews(orchestratorv2.Local, true, startedByUser)) || strings.Contains(asks, "ask the user or the orchestrator whether") || strings.Contains(asks, optedIn) {
@@ -954,6 +961,9 @@ func TestBuildSystemPrompt_OnlyChatWorkersAskTheirV2OrchestratorFirst(t *testing
 		}
 		if strings.Contains(got, "When you have a question, need a decision, or cannot proceed, run `ao report --blocked") == chat {
 			t.Fatalf("chat = %v, blocked reports:\n%s", chat, got)
+		}
+		if chat && !strings.Contains(got, "For choices reserved to the human, follow Decisions for the Human instead.") {
+			t.Fatalf("chat worker lost the human decision ledger rule:\n%s", got)
 		}
 	}
 }

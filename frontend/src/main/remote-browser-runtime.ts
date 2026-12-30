@@ -1,23 +1,24 @@
 import { AoError } from "../../../packages/shared/telemetry/ao-error";
 import type { BrowserRuntimeState } from "./browser-view-host";
 import { sessionUiKey } from "../renderer/lib/hosts";
-import { connectBrowserRuntime, type BrowserRuntimeCommand, type BrowserRuntimeSessionState } from "./browser-runtime-link";
+import { connectBrowserRuntime, type BrowserRuntimeCommand, type BrowserRuntimeExecuteContext, type BrowserRuntimeSessionState } from "./browser-runtime-link";
 import { isRemoteLoopbackURL, type ActiveProxy } from "./remote-proxy";
 
-type Execute = (command: BrowserRuntimeCommand, signal: AbortSignal) => Promise<unknown>;
+type Execute = (command: BrowserRuntimeCommand, signal: AbortSignal, context?: BrowserRuntimeExecuteContext) => Promise<unknown>;
 
 // Saved-login actions run only for this computer's own sessions, as for a lent browser (lent-links.ts).
 const CREDENTIAL_ACTIONS = new Set(["fill-secret", "login", "vault-describe"]);
 
 /** Attach the desktop's native Browser panel to a paired daemon's broker. */
-export function attachRemoteBrowserRuntime(hostId: string, proxy: ActiveProxy, execute: Execute, onStateChange?: (state: BrowserRuntimeState) => void, onSessionState?: (state: BrowserRuntimeSessionState) => void): ActiveProxy {
+export function attachRemoteBrowserRuntime(hostId: string, proxy: ActiveProxy, execute: Execute, onStateChange?: (state: BrowserRuntimeState) => void, onSessionState?: (state: BrowserRuntimeSessionState) => void, run = false): ActiveProxy {
 	const endpoint = new URL(`${proxy.base}/browser-runtime`);
 	endpoint.protocol = "ws:"; // The existing loopback proxy owns upstream TLS and credentials.
 	const sessions = new Set<string>();
 	const link = connectBrowserRuntime(endpoint, {
 		onStateChange,
 		onSessionState,
-		execute: async (command, signal) => {
+		run,
+		execute: async (command, signal, context) => {
 			if (command.action.startsWith("__") && command.action !== "__destroy-session") {
 				throw new AoError("REMOTE_BROWSER_OFFSCREEN_UNSUPPORTED", "Remote browser does not support offscreen rendering");
 			}
@@ -47,7 +48,7 @@ export function attachRemoteBrowserRuntime(hostId: string, proxy: ActiveProxy, e
 				}
 			}
 			sessions.add(sessionId);
-			const result = await execute({ ...command, sessionId, args }, signal);
+			const result = await execute({ ...command, sessionId, args }, signal, context);
 			if (command.action === "__destroy-session") {
 				sessions.delete(sessionId);
 				proxy.previewUrl(id, "");

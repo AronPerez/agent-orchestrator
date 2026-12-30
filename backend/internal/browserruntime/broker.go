@@ -69,12 +69,12 @@ var ErrUnavailable = errors.New("browser runtime is unavailable")
 // unavailable classification while newer callers can offer a retry action.
 var ErrReconnecting = errors.New("browser runtime is reconnecting")
 
-// ErrUnresponsive is the disconnect cause recorded when the runtime stops
-// answering liveness pings.
+// ErrProtocolUpgradeRequired indicates that this runtime cannot run browser scripts.
 var ErrProtocolUpgradeRequired = errors.New("browser runtime protocol upgrade required")
 
 var errCommandTooLarge = CommandError{Code: "BROWSER_COMMAND_TOO_LARGE", Message: "The command is larger than the 1 MiB the browser accepts. Send a shorter script or less text at once"}
 
+// ErrUnresponsive indicates that the runtime stopped answering liveness pings.
 var ErrUnresponsive = errors.New("browser runtime is unresponsive")
 
 // livenessConfig tunes the broker heartbeat. A runtime whose desktop process

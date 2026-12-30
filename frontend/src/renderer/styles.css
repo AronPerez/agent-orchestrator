@@ -7564,18 +7564,18 @@ html[data-shell-windows] body > .files-popout-overlay {
 
 .platform-linux .browser-popout-overlay,
 .platform-linux .files-popout-overlay {
-	top: var(--size-window-titlebar);
-	--browser-popout-top: var(--size-window-titlebar);
+	top: var(--size-shell-topbar);
+	--browser-popout-top: var(--size-shell-topbar);
 }
 
 html[data-shell-linux] body > .browser-popout-overlay {
-	top: var(--size-window-titlebar);
-	--browser-popout-top: var(--size-window-titlebar);
+	top: var(--size-shell-topbar);
+	--browser-popout-top: var(--size-shell-topbar);
 }
 
 html[data-shell-linux] body > .files-popout-overlay {
-	top: var(--size-window-titlebar);
-	--browser-popout-top: var(--size-window-titlebar);
+	top: var(--size-shell-topbar);
+	--browser-popout-top: var(--size-shell-topbar);
 }
 
 .browser-popout-overlay .browser-panel {

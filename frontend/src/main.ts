@@ -4672,13 +4672,13 @@ const remoteRegistry = new RemoteRegistry(async (entry, onHeard) => {
 	// needs parsing. Never reflect an arbitrary request Origin here.
 	const devUrl = typeof MAIN_WINDOW_VITE_DEV_SERVER_URL === "undefined" ? undefined : MAIN_WINDOW_VITE_DEV_SERVER_URL;
 	const proxy = await startRemoteProxy(entry, devUrl ? new URL(devUrl).origin : RENDERER_ORIGIN, undefined, onHeard);
-	return attachRemoteBrowserRuntime(entry.hostId!, proxy, async (command, signal) => {
+	return attachRemoteBrowserRuntime(entry.hostId!, proxy, async (command, signal, context) => {
 		const host = browserViewHost;
 		// App shutdown may already have disposed every view before proxies close.
 		if (!host && command.action === "__destroy-session") return { destroyed: false };
 		if (!host) throw new AoError("BROWSER_TARGET_OWNER_UNAVAILABLE", "Browser target owner is unavailable");
-		return host.execute(command.sessionId, command.action, command.args, signal);
-	}, undefined, (state) => getShellWebContents()?.send("browser:sessionRuntimeStateChanged", { ...state, hostId: entry.hostId } satisfies SessionBrowserRuntimeState));
+		return host.execute(command.sessionId, command.action, command.args, signal, context);
+	}, undefined, (state) => getShellWebContents()?.send("browser:sessionRuntimeStateChanged", { ...state, hostId: entry.hostId } satisfies SessionBrowserRuntimeState), isBrowserEngineAvailable() && process.env.AO_BROWSER_ENGINE !== "legacy");
 });
 const routeLoopback = createLoopbackTunnels((hostId, port, host) => remoteRegistry.openLoopbackTunnel(hostId, port, host));
 setPasswordCipher(() => protectedStorageAvailable() ? {

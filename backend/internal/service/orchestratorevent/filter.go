@@ -343,7 +343,7 @@ func (f *Filter) report(ctx context.Context, event domain.OrchestratorEvent) err
 // along on the orchestrator's next turn without waking it, unless a follow-up waits for it.
 func (f *Filter) saveUsersOwn(ctx context.Context, self domain.ReportRecord, earlier []domain.ReportRecord, now time.Time) (bool, error) {
 	session, ok, err := f.store.GetSession(ctx, self.SessionID)
-	if err != nil || !ok || !session.ReportsFollowUser() {
+	if err != nil || !ok || (session.StartedByUser && !session.ReportsFollowUser()) {
 		return false, err
 	}
 	reason := domain.ReportReasonUserStarted

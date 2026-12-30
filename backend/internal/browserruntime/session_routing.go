@@ -234,7 +234,7 @@ func (b *Broker) executeOnPeer(ctx context.Context, p *runtimePeer, id domain.Se
 		sent := make(chan struct{})
 		go func() {
 			defer close(sent)
-			cancelCtx, cancel := context.WithCancel(context.Background())
+			cancelCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 			defer cancel()
 			go func() {
 				select {
@@ -363,6 +363,7 @@ func (b *Broker) drainPendingForceDestroys(ctx context.Context, peer *runtimePee
 	}
 }
 
+// CancelSession cancels commands still running or waiting for this session's runtime.
 func (b *Broker) CancelSession(id domain.SessionID) int {
 	if id == "" {
 		return 0

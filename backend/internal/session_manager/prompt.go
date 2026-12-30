@@ -209,6 +209,10 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		// A task the user started reports even while no orchestrator runs, so
 		// one started later still gets its reports on its next turn.
 		usersOwn := cfg.V2 && cfg.StartedByUser && !hasParent
+		asksOrchestrator := v2Worker && !usersOwn && cfg.Chat
+		if asksOrchestrator {
+			questionRule = ""
+		}
 		hasWorkerReports = orchestratorID != "" || hasParent || cfg.Automation || usersOwn
 		v2Reports = v2Worker || usersOwn
 		// A V2 worker another worker started brings its requests to that worker.
@@ -218,9 +222,12 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 			resolvedCallTo = orchestratorID
 		}
 		started := len(sections)
-		sections = append(sections, words(workerSystemPrompt(cfg.Project, orchestratorID != "", parentID, hasParent, cfg.Automation, cfg.V2, v2Reports, usersOwn, false, cfg.BackgroundCI)))
+		sections = append(sections, words(workerSystemPrompt(cfg.Project, orchestratorID != "", parentID, hasParent, cfg.Automation, cfg.V2, v2Reports, usersOwn, asksOrchestrator, cfg.BackgroundCI)))
 		if orchestratorID != "" {
 			coordination := orchestratorv2.OrchestratorCoordination(orchestratorID, usersOwn)
+			if asksOrchestrator {
+				coordination = strings.Replace(coordination, "true blockers, cross-session coordination, or decisions you cannot resolve locally", "cross-session coordination; ask questions as Worker Reports says", 1)
+			}
 			if builder {
 				coordination = orchestratorv2.BuilderCoordination(parentID, orchestratorID)
 			}
@@ -231,7 +238,7 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 			}
 		}
 		if strings.TrimSpace(cfg.Project.Repo) != "" {
-			sections = append(sections, words(workerNativeReviewPrompt(cfg.Project, orchestratorID != "", builder, cfg.V2, usersOwn || builder)))
+			sections = append(sections, words(workerNativeReviewPrompt(cfg.Project, orchestratorID != "", builder, cfg.V2, usersOwn || builder || (orchestratorID == "" && !hasParent))))
 		}
 		if cfg.Reassigned {
 			sections = append(sections[:started], reassignedWording(sections[started:], cfg.V2 && cfg.StartedByUser)...)
@@ -488,10 +495,7 @@ type orchestratorScope struct {
 	mergeRules                            string
 	tail                                  string
 	instructionsRule, instructionsCommand string
-	// linkOwner is the placeholder for the first ID in in-app links, linkIDs
-	// says where those IDs come from, and sessionsOwner names whose local
-	// sessions a worker moved to the cloud leaves.
-	linkOwner, linkIDs, sessionsOwner string
+	linkOwner, sessionsOwner              string
 	// noProjectLinks leaves out the Automations page and the project board and settings links: V2 orchestrators
 	// have no project pages and schedule recurring work with routines, not automations.
 	noProjectLinks bool
@@ -789,20 +793,21 @@ func workerSystemPrompt(project promptProject, hasOrchestrator bool, parentID st
 		parallelHelp = "If CI or review follow-up needs parallel help, ask " + starterToAsk(hasOrchestrator) + "."
 	}
 	return workerPromptText(workerScope{
-		owner:        "project",
-		reports:      hasOrchestrator || parentID != "" || hasParent || isAutomation || usersOwn,
-		reportsTo:    reportsTo,
-		v2Reports:    v2Reports,
-		usersOwn:     usersOwn,
-		links:        true,
-		localOnly:    strings.TrimSpace(project.Repo) == "",
-		finalReport:  finalReport,
-		stopWhen:     stopWhen,
-		context:      projectContextSection(project),
-		projectID:    project.ID,
-		parallelHelp: parallelHelp,
-		v2:           v2,
-		backgroundCI: backgroundCI,
+		owner:            "project",
+		reports:          hasOrchestrator || parentID != "" || hasParent || isAutomation || usersOwn,
+		reportsTo:        reportsTo,
+		v2Reports:        v2Reports,
+		usersOwn:         usersOwn,
+		asksOrchestrator: asksOrchestrator,
+		links:            true,
+		localOnly:        strings.TrimSpace(project.Repo) == "",
+		finalReport:      finalReport,
+		stopWhen:         stopWhen,
+		context:          projectContextSection(project),
+		projectID:        project.ID,
+		parallelHelp:     parallelHelp,
+		v2:               v2,
+		backgroundCI:     backgroundCI,
 	})
 }
 
