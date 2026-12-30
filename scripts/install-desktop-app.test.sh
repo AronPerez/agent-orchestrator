@@ -118,6 +118,34 @@ case "${1:-}" in
 		expect "$(setup_args "$host_command" '' --no-daemon)" ""
 		expect "$(setup_args "$host_command" '' --no-launch)" "--app $installed"
 		;;
-	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon}\n' "$0" >&2; exit 2 ;;
+	old-app-still-running)
+		if [[ "$(uname -s)" != Darwin ]]; then printf 'PASS %s (skipped: needs macOS)\n' "$1"; exit 0; fi
+		make_built_app
+		cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.aoagents.test-installer</string>
+</dict></plist>
+PLIST
+		printf '%s\n' '#!/bin/sh' 'case "$2" in */Contents/MacOS/) exit 0 ;; *) exit 1 ;; esac' > "$tmp/bin/pgrep"
+		for command in pkill osascript sleep xattr launchctl open; do
+			printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/$command"
+		done
+		printf '%s\n' '#!/bin/sh' 'echo setup >> "$TEST_SETUP_ARGS"' > "$repo/scripts/setup-self-hosted.sh"
+		chmod +x "$tmp/bin/"* "$repo/scripts/setup-self-hosted.sh"
+		installed="$tmp/dest/Agent Orchestrator.app"
+		mkdir -p "$tmp/home" "$installed"
+		printf 'old app\n' > "$installed/old-build"
+		result=0
+		env HOME="$tmp/home" PATH="$tmp/bin:$PATH" AO_RELEASE_REPO=example/test TEST_SETUP_ARGS="$tmp/setup-args" \
+			/bin/bash "$repo/scripts/install-desktop-app.sh" --skip-build --dest "$tmp/dest" > "$tmp/out" 2>&1 || result=$?
+		if [[ "$result" == 0 || ! -f "$installed/old-build" || -e "$tmp/setup-args" ]]; then
+			printf '%s\n' 'Installer replaced the app or touched the service while the old app remained running.' >&2
+			cat "$tmp/out" >&2
+			exit 1
+		fi
+		grep -q 'still running' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
+		;;
+	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon|old-app-still-running}\n' "$0" >&2; exit 2 ;;
 esac
 printf 'PASS %s\n' "$1"

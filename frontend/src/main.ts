@@ -120,6 +120,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { type DaemonLaunchSpec, bundledDaemonBinaryName, bundledDaemonIdentityError, bundledDaemonMissingMessage, resolveDaemonLaunch } from "./shared/daemon-launch";
 import { openDesktopDaemonLog } from "./main/desktop-daemon-log";
+import { waitForDesktopInstallDaemon } from "./main/desktop-install-handoff";
 import { daemonExitReason } from "./shared/daemon-exit-reason";
 import { waitForFile } from "./main/wait-for-file";
 import { childStdioDrained } from "./main/child-stdio-drained";
@@ -2365,6 +2366,13 @@ function retryFailedEarlyShellEnvProbe(): Promise<void> {
 	return ensureShellEnv();
 }
 
+const daemonInstallHandoff = process.platform === "darwin" && process.env.AO_DESKTOP_INSTALL_HANDOFF;
+const daemonInstallRelease = process.platform === "darwin" && process.env.AO_DESKTOP_INSTALL_RELEASE;
+if (daemonInstallHandoff && daemonInstallRelease) {
+	delete process.env.AO_DESKTOP_INSTALL_HANDOFF;
+	delete process.env.AO_DESKTOP_INSTALL_RELEASE;
+}
+
 // The daemon spawn waits on this probe (0.2-2s), so start it with the process
 // rather than after the window opens. Windows probes the shell chosen in UI
 // settings, which are not loaded yet, so it still starts with the daemon.
@@ -2929,6 +2937,15 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		(autoRestartIntent !== undefined && autoRestartIntent.generation !== daemonAutoRestartGeneration);
 	if (daemonProcess) {
 		return daemonStatus;
+	}
+
+	if (daemonInstallHandoff && daemonInstallRelease) {
+		const mayStart = await waitForDesktopInstallDaemon(daemonInstallHandoff, daemonInstallRelease, startCancelled);
+		if (startCancelled()) return daemonStatus;
+		if (!mayStart) {
+			setDaemonStatus({ state: "error", code: "not_ready", message: "The desktop upgrade did not finish. Check the installer output." });
+			return daemonStatus;
+		}
 	}
 
 	await repairDevAcpRuntime();

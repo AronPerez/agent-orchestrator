@@ -133,6 +133,20 @@ open a database that a newer one migrated. Other Macs get only the app. With
 using the newly installed app. This updates the service and CLI from the same
 build and enables LAN access. No separate setup command is needed.
 
+During a host-backed upgrade that opens the desktop, the app gets 30 seconds
+to take responsibility for starting the daemon. If it does, the installer waits
+up to 120 seconds from launch for readiness. Otherwise, the installer asks the
+user to check for a macOS prompt and gives the new background service up to 120
+seconds to become ready. Progress appears every 10 seconds. The desktop can
+take over the ready background service when startup continues.
+
+If the upgrade fails, the installer can wait up to 15 seconds for a failed
+background service to exit and up to 30 seconds for the previous release to
+become ready. It restores the release pointer and prints recovery instructions
+if it cannot confirm that it is safe to restart the service. The database stays
+in place. The older service can refuse to run if the new release already
+migrated the database beyond what the older release supports.
+
 **Packaging.** The desktop installer switches to Node 24 for `npm run package`
 because Electron Forge can hang on Node 26. It re-signs local ad-hoc builds to
 avoid launchd error 162. macOS auto-update refuses ad-hoc builds, so rerun the

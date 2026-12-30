@@ -168,14 +168,24 @@ log "Built app: ${app_src}"
 # back to an ephemeral port and publishes that in running.json — leaving anything
 # pinned to :3001 (the LAN UI's vite proxy) talking to the stale daemon.
 bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app_src/Contents/Info.plist" 2>/dev/null || true)"
-if [ -n "$bundle_id" ] && pgrep -f "${app_dest}/Contents/MacOS/" >/dev/null 2>&1; then
-  log "Quitting the running app (${bundle_id})…"
-  osascript -e "tell application id \"${bundle_id}\" to quit" >/dev/null 2>&1 || true
+app_process="${app_dest}/Contents/MacOS/"
+wait_for_app_exit() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    pgrep -f "${app_dest}/Contents/MacOS/" >/dev/null 2>&1 || break
+    pgrep -f "$app_process" >/dev/null 2>&1 || return 0
     sleep 0.5
   done
-  pkill -f "${app_dest}/Contents/MacOS/" 2>/dev/null || true
+  ! pgrep -f "$app_process" >/dev/null 2>&1
+}
+if [ -n "$bundle_id" ] && pgrep -f "$app_process" >/dev/null 2>&1; then
+  log "Quitting the running app (${bundle_id})…"
+  osascript -e 'with timeout of 5 seconds' -e "tell application id \"${bundle_id}\" to quit" -e 'end timeout' >/dev/null 2>&1 || true
+  if ! wait_for_app_exit; then
+    pkill -f "$app_process" 2>/dev/null || true
+    if ! wait_for_app_exit; then
+      echo 'The Orchestrator app is still running. Quit it completely and retry the install.' >&2
+      exit 1
+    fi
+  fi
 fi
 
 # --- 4. stop a daemon the old app left behind ------------------------------

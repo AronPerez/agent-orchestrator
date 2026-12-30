@@ -1,12 +1,15 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readlink, rm, symlink, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { daemonExitWasUngraceful, planDaemonAutoRestart } from "./daemon-auto-restart";
 import { keepDaemonAlive } from "./daemon-owner";
+import { waitForDesktopInstallDaemon } from "./desktop-install-handoff";
 import { createListenPortScanner, parseRunFile } from "../shared/daemon-discovery";
 import { resolveDaemonFromPort, type DaemonProbe, type DaemonProber } from "../shared/daemon-attach";
 import { daemonExitReason } from "../shared/daemon-exit-reason";
@@ -160,6 +163,53 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+describe("desktop installer starter claim", () => {
+	it("claims the app-owned start before the installer can start a background service", async () => {
+		const directory = await mkdtemp(path.join(tmpdir(), "ao746-qa-"));
+		try {
+			await expect(waitForDesktopInstallDaemon(directory, "unused", () => false)).resolves.toBe(true);
+			const starter = path.join(directory, "daemon-starter");
+			await expect(symlink("launch-agent", starter)).rejects.toMatchObject({ code: "EEXIST" });
+			await expect(readlink(starter)).resolves.toBe("desktop");
+		} finally {
+			await rm(directory, { recursive: true });
+		}
+	});
+
+	it.each([true, false])("waits for installer cleanup before allowing a late start, upgraded=%s", async (upgraded) => {
+		vi.useRealTimers();
+		const host = await mkdtemp(path.join(tmpdir(), "ao746-qa-"));
+		try {
+			const staging = path.join(host, ".setup.test");
+			const previous = path.join(host, "old");
+			const release = path.join(host, "new");
+			await Promise.all([mkdir(staging), mkdir(previous), mkdir(release)]);
+			const current = path.join(host, "current");
+			await symlink(release, current);
+			await symlink("launch-agent", path.join(staging, "daemon-starter"));
+			const poll = deferred<void>();
+			let attempts = 0;
+			const continued = vi.fn();
+			const boot = waitForDesktopInstallDaemon(staging, release, () => {
+				if (++attempts === 2) poll.resolve();
+				return false;
+			}).then((mayStart) => { continued(mayStart); });
+			await Promise.race([poll.promise, boot]);
+			expect(continued).not.toHaveBeenCalled();
+			if (!upgraded) {
+				await unlink(current);
+				await symlink(previous, current);
+				expect(continued).not.toHaveBeenCalled();
+			}
+			await rm(staging, { recursive: true });
+			await boot;
+			expect(continued).toHaveBeenCalledExactlyOnceWith(upgraded);
+		} finally {
+			await rm(host, { recursive: true });
+		}
+	});
+});
 
 describe("main.ts quit telemetry wiring", () => {
 	it("records a plain quit as other, and holds the daemon stop for the quit event", async () => {

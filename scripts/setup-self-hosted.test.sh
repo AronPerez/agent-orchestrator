@@ -438,10 +438,15 @@ PY
 		[[ "$(readlink "$tmp/host/current")" == "$good" ]] || { printf '%s\n' 'unready release left the new release active' >&2; exit 1; }
 		[[ "$(grep -c '^restart$' "$tmp/restarts.log")" == 2 ]] || { printf '%s\n' 'unready release did not restart the previous service' >&2; exit 1; }
 		;;
-	desktop-upgrade|headless-upgrade|failed-desktop-upgrade|stale-desktop-readiness|interrupted-desktop-upgrade|detached-desktop-start)
+	desktop-upgrade|headless-upgrade|delayed-desktop-upgrade|unanswered-desktop-upgrade|failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon|stale-desktop-readiness|interrupted-desktop-upgrade|interrupted-before-app-claim|detached-desktop-start)
 		export HOME="$tmp/home" AO_HOST_INSTALL_DIR="$tmp/host" AO_DATA_DIR="$tmp/data" AO_RUN_FILE="$tmp/run.json"
 		export TEST_EVENTS="$tmp/events" TEST_STATUS="$tmp/status" TEST_UPGRADE_CASE="$1"
+		export TEST_DAEMON_ALIVE="$tmp/daemon-alive"
+		export TEST_FALLBACK_BOOT="$tmp/fallback-boot" TEST_APP_RESUMED="$tmp/app-resumed"
+		export TEST_APP_CLAIMED="$tmp/app-claimed"
+		export TEST_STALE_PUBLISHED="$tmp/stale-published" TEST_STALE_OBSERVED="$tmp/stale-observed" TEST_APP_CAN_EXIT="$tmp/app-can-exit"
 		mkdir -p "$HOME" "$AO_DATA_DIR"
+		printf '%s\n' 'synthetic project' > "$AO_DATA_DIR/project"
 		cat > "$tmp/bin/uname" <<'SH'
 #!/bin/sh
 case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac
@@ -449,20 +454,60 @@ SH
 		cat > "$tmp/pkg/resources/daemon/ao" <<'SH'
 #!/bin/sh
 case "$1" in
-  status) /bin/cat "$TEST_STATUS" ;;
+  status)
+    if [ -f "$TEST_STALE_PUBLISHED" ]; then
+      if [ -f "$TEST_STALE_OBSERVED" ]; then
+        printf '{"state":"stopped"}\n' > "$TEST_STATUS"
+        rm "$TEST_STALE_PUBLISHED"
+        : > "$TEST_APP_CAN_EXIT"
+      else
+        : > "$TEST_STALE_OBSERVED"
+      fi
+    fi
+    /bin/cat "$TEST_STATUS" ;;
   stop) printf '{"state":"stopped"}\n' > "$TEST_STATUS" ;;
 esac
 SH
 		cat > "$tmp/bin/launchctl" <<'SH'
 #!/bin/sh
 case "$1" in
-  bootout) rm -f "$AO_HOST_INSTALL_DIR/loaded" ;;
-  print) [ -f "$AO_HOST_INSTALL_DIR/loaded" ] ;;
+  bootout)
+    if [ -f "$TEST_DAEMON_ALIVE" ] && [ -f "$TEST_FALLBACK_BOOT" ]; then
+      echo fallback-stop-requested >> "$TEST_EVENTS"
+      if [ "$TEST_UPGRADE_CASE" != stuck-fallback-daemon ]; then
+        rm "$TEST_DAEMON_ALIVE"
+        printf '{"state":"stopped"}\n' > "$TEST_STATUS"
+      fi
+    fi
+    [ ! -f "$AO_HOST_INSTALL_DIR/loaded" ] || rm "$AO_HOST_INSTALL_DIR/loaded" ;;
+  print)
+    [ -f "$AO_HOST_INSTALL_DIR/loaded" ] || exit 1
+    printf '\tpid = 123\n' ;;
   bootstrap)
+    [ ! -f "$TEST_DAEMON_ALIVE" ] || { echo overlapping-service >> "$TEST_EVENTS"; exit 1; }
+    [ "$(/bin/cat "$AO_DATA_DIR/project")" = 'synthetic project' ] || exit 1
     : > "$AO_HOST_INSTALL_DIR/loaded"
-    echo service-start >> "$TEST_EVENTS"
+    current="$(readlink "$AO_HOST_INSTALL_DIR/current")"
+    if [ -n "${TEST_PRIOR_RELEASE:-}" ] && [ "$current" != "$TEST_PRIOR_RELEASE" ] && [ "$TEST_UPGRADE_CASE" != headless-upgrade ]; then
+      echo fallback-start >> "$TEST_EVENTS"
+      : > "$TEST_FALLBACK_BOOT"
+      case "$TEST_UPGRADE_CASE" in
+        failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon)
+          : > "$TEST_DAEMON_ALIVE"
+          printf '{"state":"not ready"}\n' > "$TEST_STATUS"
+          exit 0 ;;
+        delayed-desktop-upgrade)
+          for attempt in $(/usr/bin/seq 100); do
+            [ ! -f "$TEST_APP_RESUMED" ] || break
+            /bin/sleep 0.02
+          done
+          [ -f "$TEST_APP_RESUMED" ] || exit 1 ;;
+      esac
+    else
+      echo service-start >> "$TEST_EVENTS"
+    fi
     printf '{"state":"ready","pid":123,"executablePath":"%s/resources/daemon/ao"}\n' \
-      "$(readlink "$AO_HOST_INSTALL_DIR/current")" > "$TEST_STATUS" ;;
+      "$current" > "$TEST_STATUS" ;;
 esac
 SH
 		cat > "$tmp/bin/open" <<'SH'
@@ -471,49 +516,83 @@ for arg; do
   case "$arg" in
     AO_APP_RUN_ID=*) app_run_id="${arg#*=}" ;;
     AO_KEEP_DAEMON=1) keep_daemon=1 ;;
+    AO_DESKTOP_INSTALL_HANDOFF=*) handoff="${arg#*=}" ;;
   esac
 done
 echo app-open >> "$TEST_EVENTS"
 [ ! -f "$AO_HOST_INSTALL_DIR/loaded" ] || exit 2
-[ "$TEST_UPGRADE_CASE" != interrupted-desktop-upgrade ] || exec /bin/sleep 30
 [ "${keep_daemon:-}" = 1 ] || exit 2
-[ "$TEST_UPGRADE_CASE" != failed-desktop-upgrade ] || exit 1
+case "$TEST_UPGRADE_CASE" in
+  failed-desktop-upgrade|stuck-fallback-daemon) exit 1 ;;
+  unanswered-desktop-upgrade|interrupted-before-app-claim) exec /bin/sleep 30 ;;
+  delayed-desktop-upgrade)
+    while [ ! -f "$TEST_FALLBACK_BOOT" ]; do /bin/sleep 0.02; done
+    [ "$(readlink "$handoff/daemon-starter")" = launch-agent ] || exit 2
+    echo app-resumed >> "$TEST_EVENTS"
+    : > "$TEST_APP_RESUMED"
+    exec /bin/sleep 30 ;;
+esac
+if [ "$TEST_UPGRADE_CASE" = crashed-desktop-upgrade ]; then
+  printf '{"state":"stale","pid":2147483647}\n' > "$TEST_STATUS"
+  exit 1
+fi
 if [ "$TEST_UPGRADE_CASE" = detached-desktop-start ]; then
+  : > "$TEST_DAEMON_ALIVE"
   echo app-daemon-start >> "$TEST_EVENTS"
   exit 0
 fi
+[ -z "${handoff:-}" ] || ln -s desktop "$handoff/daemon-starter" || exit 2
+: > "$TEST_APP_CLAIMED"
+[ "$TEST_UPGRADE_CASE" != interrupted-desktop-upgrade ] || exec /bin/sleep 30
 [ "$TEST_UPGRADE_CASE" != stale-desktop-readiness ] || app_run_id=previous-app
-printf '{"pid":234,"appRunId":"%s","owner":"app"}\n' "$app_run_id" > "$AO_RUN_FILE"
+printf '{"pid":234,"appRunId":"%s","owner":"persistent"}\n' "$app_run_id" > "$AO_RUN_FILE"
 printf '{"state":"ready","pid":234,"runFile":"%s","executablePath":"%s/resources/daemon/ao"}\n' \
   "$AO_RUN_FILE" "$(readlink "$AO_HOST_INSTALL_DIR/current")" > "$TEST_STATUS"
 echo app-daemon-start >> "$TEST_EVENTS"
-[ "$TEST_UPGRADE_CASE" != stale-desktop-readiness ] || exit 1
+if [ "$TEST_UPGRADE_CASE" = stale-desktop-readiness ]; then
+  : > "$TEST_STALE_PUBLISHED"
+  while [ ! -f "$TEST_APP_CAN_EXIT" ]; do /bin/sleep 0.02; done
+  exit 1
+fi
 exec /bin/sleep 30
 SH
-		chmod +x "$tmp/bin/uname" "$tmp/bin/launchctl" "$tmp/bin/open"
+		cat > "$tmp/bin/pgrep" <<'SH'
+#!/bin/sh
+[ -f "$TEST_DAEMON_ALIVE" ]
+SH
+		chmod +x "$tmp/bin/uname" "$tmp/bin/launchctl" "$tmp/bin/open" "$tmp/bin/pgrep"
 		app="$tmp/Orchestrator.app"
 		mkdir -p "$app/Contents"
 		cp -R "$tmp/pkg/resources" "$app/Contents/Resources"
 		printf '{"state":"stopped"}\n' > "$TEST_STATUS"
 		PATH="$tmp/bin" /bin/bash "$script" --app "$app" > "$tmp/out" 2>&1 || { cat "$tmp/out" >&2; exit 1; }
 		prior="$(readlink "$AO_HOST_INSTALL_DIR/current")"
+		export TEST_PRIOR_RELEASE="$prior"
 		[[ -f "$AO_HOST_INSTALL_DIR/loaded" ]]
 		: > "$TEST_EVENTS"
 		args=(--app "$app" --upgrade)
 		[[ "$1" == headless-upgrade ]] || args+=(--launch-app)
 		result=0
-		if [[ "$1" == interrupted-desktop-upgrade ]]; then
+		case "$1" in
+			delayed-desktop-upgrade|unanswered-desktop-upgrade|failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon)
+				export BASH_ENV="$tmp/poll-clock"
+				printf '%s\n' 'sleep() { SECONDS=$((SECONDS + 10)); /bin/sleep 0.05; }' > "$BASH_ENV" ;;
+		esac
+		if [[ "$1" == interrupted-desktop-upgrade || "$1" == interrupted-before-app-claim ]]; then
 			PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 &
 			installer_pid=$!
 			for ((attempt = 1; attempt <= 100; attempt++)); do
-				[[ ! -s "$TEST_EVENTS" ]] || break
+				if [[ -s "$TEST_EVENTS" && ( "$1" == interrupted-before-app-claim || -f "$TEST_APP_CLAIMED" ) ]]; then break; fi
 				/bin/sleep 0.05
 			done
 			kill -TERM "$installer_pid"
 			wait "$installer_pid" || result=$?
-			[[ "$result" == 143 && "$(cat "$TEST_EVENTS")" == app-open ]] || { cat "$tmp/out" >&2; exit 1; }
-			[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] ||
-				{ printf '%s\n' 'Interrupted desktop upgrade did not restore the prior release without starting a second daemon.' >&2; exit 1; }
+			[[ "$result" == 143 && "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" ]] || { cat "$tmp/out" >&2; exit 1; }
+			if [[ "$1" == interrupted-before-app-claim ]]; then
+				[[ "$(cat "$TEST_EVENTS")" == $'app-open\nservice-start' && -f "$AO_HOST_INSTALL_DIR/loaded" ]] || { cat "$tmp/out" >&2; exit 1; }
+			else
+				[[ "$(cat "$TEST_EVENTS")" == app-open && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] || { cat "$tmp/out" >&2; exit 1; }
+			fi
 		else
 			PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
 		fi
@@ -524,18 +603,36 @@ SH
 			headless-upgrade)
 				[[ "$result" == 0 ]] || { cat "$tmp/out" >&2; exit 1; }
 				[[ "$(cat "$TEST_EVENTS")" == service-start && -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
-			failed-desktop-upgrade)
-				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == app-open ]] || { cat "$tmp/out" >&2; exit 1; }
-				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] ||
+			delayed-desktop-upgrade|unanswered-desktop-upgrade)
+				[[ "$result" == 0 && -f "$AO_HOST_INSTALL_DIR/loaded" ]] || { cat "$tmp/out" >&2; exit 1; }
+				expected=$'app-open\nfallback-start'
+				[[ "$1" != delayed-desktop-upgrade ]] || expected+=$'\napp-resumed'
+				[[ "$(cat "$TEST_EVENTS")" == "$expected" ]] || { cat "$TEST_EVENTS" >&2; exit 1; }
+				grep -q 'Check for a macOS prompt' "$tmp/out" ;;
+			failed-desktop-upgrade|crashed-desktop-upgrade)
+				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\nfallback-start\nfallback-stop-requested\nservice-start' ]] || { cat "$tmp/out" "$TEST_EVENTS" >&2; exit 1; }
+				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && -f "$AO_HOST_INSTALL_DIR/loaded" ]] ||
 					{ cat "$tmp/out" >&2; exit 1; }
-				"$tmp/bin/launchctl" bootstrap
 				grep -q '"state":"ready"' "$TEST_STATUS"
 				grep -Fq "$prior/resources/daemon/ao" "$TEST_STATUS" ;;
-			stale-desktop-readiness|detached-desktop-start)
+			stale-desktop-readiness)
+				[[ "$result" != 0 && -f "$TEST_APP_CAN_EXIT" && "$(cat "$TEST_EVENTS")" == $'app-open\napp-daemon-start\nservice-start' ]] ||
+					{ cat "$tmp/out" "$TEST_EVENTS" >&2; exit 1; }
+				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
+			stuck-fallback-daemon)
+				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\nfallback-start\nfallback-stop-requested' ]] ||
+					{ cat "$tmp/out" "$TEST_EVENTS" >&2; exit 1; }
+				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && -f "$TEST_DAEMON_ALIVE" ]] ;;
+			detached-desktop-start)
 				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\napp-daemon-start' ]] ||
 					{ printf '%s\n' 'Desktop rollback started a second daemon.' >&2; exit 1; }
 				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
 		esac
+		[[ "$(cat "$AO_DATA_DIR/project")" == 'synthetic project' ]]
+		if compgen -G "$AO_HOST_INSTALL_DIR/.setup.*" >/dev/null; then
+			printf '%s\n' 'Desktop installer left a handoff directory behind.' >&2
+			exit 1
+		fi
 		[[ -x "$prior/resources/daemon/ao" ]]
 		if [[ "$result" == 0 ]]; then [[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" != "$prior" ]]; fi
 		;;
