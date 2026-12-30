@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -12,8 +11,11 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
+const DesktopLogName = "desktop-daemon.log"
+
 // DrainDesktopLog consumes raw daemon output even if the log file fails.
-func DrainDesktopLog(ctx context.Context, path string, input io.Reader, diagnostics io.Writer) {
+func DrainDesktopLog(ctx context.Context, stateDir string, input io.Reader, diagnostics io.Writer) {
+	path := filepath.Join(stateDir, DesktopLogName)
 	warned := false
 	write := func(chunk []byte) {
 		err := writeDesktopLogChunk(ctx, path, chunk)
@@ -44,10 +46,6 @@ func writeDesktopLogChunk(ctx context.Context, path string, chunk []byte) error 
 	}
 	defer func() { _ = lock.Release() }()
 
-	path, err = selectDesktopLog(path)
-	if err != nil {
-		return err
-	}
 	log, err := openRotatingLogFile(path, maxDaemonLogBytes)
 	if err != nil {
 		return err
@@ -59,54 +57,4 @@ func writeDesktopLogChunk(ctx context.Context, path string, chunk []byte) error 
 	}()
 	_, err = log.Write(chunk)
 	return err
-}
-
-func selectDesktopLog(path string) (string, error) {
-	pending := filepath.Join(filepath.Dir(path), "desktop-daemon-upgrade.log")
-	pendingExists := false
-	for _, name := range []string{pending, pending + ".1"} {
-		info, err := os.Lstat(name)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		if !info.Mode().IsRegular() || info.Size() > maxDaemonLogBytes {
-			return "", errors.Errorf("invalid desktop upgrade log: %s", name)
-		}
-		pendingExists = true
-	}
-	if pendingExists {
-		return pending, nil
-	}
-
-	owner := path + ".owned"
-	ownerInfo, err := os.Lstat(owner)
-	if err != nil && !os.IsNotExist(err) {
-		return "", err
-	}
-	owned := ownerInfo != nil && ownerInfo.Mode().IsRegular()
-	for _, name := range []string{path, path + ".1"} {
-		info, err := os.Lstat(name)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		if !owned || !info.Mode().IsRegular() || info.Size() > maxDaemonLogBytes {
-			return pending, nil
-		}
-	}
-	if !owned {
-		file, err := os.OpenFile(owner, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return "", err
-		}
-		if err := file.Close(); err != nil {
-			return "", err
-		}
-	}
-	return path, nil
 }

@@ -6,7 +6,6 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { daemonExitWasUngraceful, planDaemonAutoRestart } from "./daemon-auto-restart";
-import { desktopDaemonLogPath } from "./desktop-daemon-log";
 import { keepDaemonAlive } from "./daemon-owner";
 import { createListenPortScanner, parseRunFile } from "../shared/daemon-discovery";
 import { resolveDaemonFromPort, type DaemonProbe, type DaemonProber } from "../shared/daemon-attach";
@@ -97,7 +96,7 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 		installedBuildGuard: undefined,
 		lifecycleLog, planDaemonSpawnIsolation, applyDaemonOomScoreAdj,
 		console, Date, AbortSignal, fetch, setTimeout, clearTimeout, setInterval, clearInterval, Buffer, path,
-		openDesktopDaemonLog, bundledDaemonBinaryName, desktopDaemonLogPath, desktopDataDir: "/owned/data",
+		openDesktopDaemonLog, bundledDaemonBinaryName, desktopDataDir: "/owned/data",
 		process: { env, platform, resourcesPath: "/owned/lab", kill },
 		os: { homedir: () => "/owned/home" }, app, ipcMain: { handle: (name: string, handler: () => unknown) => ipc.set(name, handler) },
 		browserQuitRequested: false, daemonOutput: "", supervisorLink: { dispose: supervisorDisposed }, appRunId: "test-app",
@@ -636,7 +635,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		const h = setup("win32", { command });
 		h.env.AO_KEEP_DAEMON = "1";
 		await h.start();
-		expect(h.openDesktopDaemonLog).toHaveBeenCalledWith(command, path.join("/owned/home", ".ao", "daemon.log"));
+		expect(h.openDesktopDaemonLog).toHaveBeenCalledWith(command, path.join("/owned/home", ".ao"));
 		expect(h.spawn).toHaveBeenCalledWith(command, [], expect.objectContaining({
 			stdio: ["pipe", h.logDrain.output, h.logDrain.output],
 		}));
@@ -648,7 +647,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		const h = setup("win32", { shell: true, command, devDaemonBinary });
 		h.env.AO_KEEP_DAEMON = "1";
 		await h.start();
-		expect(h.openDesktopDaemonLog).toHaveBeenCalledWith(devDaemonBinary, path.join("/owned/home", ".ao", "daemon.log"));
+		expect(h.openDesktopDaemonLog).toHaveBeenCalledWith(devDaemonBinary, path.join("/owned/home", ".ao"));
 		expect(h.spawn).toHaveBeenCalledWith(command, [], expect.objectContaining({ shell: true }));
 	});
 

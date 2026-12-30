@@ -37,6 +37,7 @@ ao service uninstall [--json]
 - `install` and `uninstall` only touch a file that `ao service install` wrote. `uninstall` stops the service and removes that file.
 - On Linux a user service starts when you log in and stops when you log out, unless lingering is on. `install` and `status` report it (`"linger"` in `--json`) with the command to turn it on, `loginctl enable-linger <user>`. On a headless server, turn it on so the service runs from boot.
 - On Linux, `journalctl --user -u agent-orchestrator-serve` (or, for a custom data dir, the name `ao service status` prints) shows early `ao serve` failures. The daemon's own log is `daemon.log` in the data directory, or `daemon-structured.log` if that directory is the app state root (`~/.ao`) or an alias to it.
+- The Electron desktop keep-alive launcher captures raw daemon output separately in `~/.ao/desktop-daemon.log` and `~/.ao/desktop-daemon.log.1`, capped at 16 MiB each.
 - Stopping or uninstalling the service stops the daemon only when the service runs it itself; it leaves running session processes alone, as `ao stop` does, so the next daemon can adopt them. A daemon the service only watches (the desktop app's, or one started by `ao serve`) keeps running after `ao service uninstall`: stop it with `ao stop`, using the same `AO_DATA_DIR`, `AO_RUN_FILE` and `AO_PORT`.
 
 ## Examples

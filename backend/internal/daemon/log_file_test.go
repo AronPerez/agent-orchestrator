@@ -11,13 +11,14 @@ import (
 )
 
 func TestDesktopLogCapturesWhilePredecessorIsStillOpen(t *testing.T) {
-	path := filepath.Join(t.TempDir(), daemonLogName)
+	state := t.TempDir()
+	path := filepath.Join(state, "desktop-daemon.log")
 	predecessor, output := io.Pipe()
 	defer func() { _ = predecessor.Close() }()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		DrainDesktopLog(t.Context(), path, predecessor, io.Discard)
+		DrainDesktopLog(t.Context(), state, predecessor, io.Discard)
 	}()
 	defer func() {
 		_ = output.Close()
@@ -28,14 +29,15 @@ func TestDesktopLogCapturesWhilePredecessorIsStillOpen(t *testing.T) {
 	}
 
 	var diagnostics bytes.Buffer
-	DrainDesktopLog(t.Context(), path, strings.NewReader("replacement startup\n"), &diagnostics)
+	DrainDesktopLog(t.Context(), state, strings.NewReader("replacement startup\n"), &diagnostics)
 	if got := readLog(t, path); !strings.Contains(got, "replacement startup\n") {
 		t.Fatalf("replacement output missing: %q, diagnostics: %s", got, &diagnostics)
 	}
 }
 
 func TestDesktopLogPreservesLegacyPairAndKeepsStartupMarkerAcrossRestart(t *testing.T) {
-	path := filepath.Join(t.TempDir(), daemonLogName)
+	state := t.TempDir()
+	path := filepath.Join(state, daemonLogName)
 	legacy := make(map[string]string)
 	for name, tail := range map[string]string{path: "newest active\n", path + ".1": "newest backup\n"} {
 		legacy[name] = strings.Repeat("x", int(maxDaemonLogBytes)+1) + tail
@@ -50,29 +52,29 @@ func TestDesktopLogPreservesLegacyPairAndKeepsStartupMarkerAcrossRestart(t *test
 	defer func() { _ = oldWriter.Close() }()
 	var diagnostics bytes.Buffer
 	const marker = "startup stderr marker\n"
-	DrainDesktopLog(t.Context(), path, strings.NewReader(marker), &diagnostics)
+	DrainDesktopLog(t.Context(), state, strings.NewReader(marker), &diagnostics)
 	const late = "legacy writer still live\n"
 	if _, err := oldWriter.WriteString(late); err != nil {
 		t.Fatal(err)
 	}
-	DrainDesktopLog(t.Context(), path, strings.NewReader("second boot\n"), &diagnostics)
+	DrainDesktopLog(t.Context(), state, strings.NewReader("second boot\n"), &diagnostics)
 	legacy[path] += late
 	for name, want := range legacy {
 		if got := readLog(t, name); got != want {
 			t.Fatalf("legacy %s changed: got %d bytes, want %d", filepath.Base(name), len(got), len(want))
 		}
 	}
-	pending := filepath.Join(filepath.Dir(path), "desktop-daemon-upgrade.log")
-	if got := readLog(t, pending); got != marker+"second boot\n" {
+	capture := filepath.Join(state, "desktop-daemon.log")
+	if got := readLog(t, capture); got != marker+"second boot\n" {
 		t.Fatalf("after restart: %q", got)
 	}
 
 	oversized := strings.Repeat("z", int(maxDaemonLogBytes)) + "raw tail"
-	DrainDesktopLog(t.Context(), path, strings.NewReader(oversized), &diagnostics)
-	if got := readLog(t, pending); !strings.HasSuffix(got, "raw tail") {
+	DrainDesktopLog(t.Context(), state, strings.NewReader(oversized), &diagnostics)
+	if got := readLog(t, capture); !strings.HasSuffix(got, "raw tail") {
 		t.Fatal("oversized raw write lost its tail")
 	}
-	for _, name := range []string{pending, pending + ".1"} {
+	for _, name := range []string{capture, capture + ".1"} {
 		info, err := os.Stat(name)
 		if err != nil {
 			t.Fatal(err)
@@ -84,6 +86,11 @@ func TestDesktopLogPreservesLegacyPairAndKeepsStartupMarkerAcrossRestart(t *test
 	if diagnostics.Len() > 0 {
 		t.Fatalf("unexpected diagnostics: %s", &diagnostics)
 	}
+	for name, want := range legacy {
+		if got := readLog(t, name); got != want {
+			t.Fatalf("legacy %s changed during rotation: got %d bytes, want %d", filepath.Base(name), len(got), len(want))
+		}
+	}
 }
 
 func TestDesktopLogDrainsAfterOpenFailure(t *testing.T) {
@@ -91,7 +98,6 @@ func TestDesktopLogDrainsAfterOpenFailure(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	path = filepath.Join(path, daemonLogName)
 	input := strings.NewReader("daemon output")
 	var diagnostics bytes.Buffer
 	DrainDesktopLog(t.Context(), path, input, &diagnostics)

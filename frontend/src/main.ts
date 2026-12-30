@@ -119,7 +119,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { type DaemonLaunchSpec, bundledDaemonBinaryName, bundledDaemonIdentityError, bundledDaemonMissingMessage, resolveDaemonLaunch } from "./shared/daemon-launch";
-import { desktopDaemonLogPath, openDesktopDaemonLog } from "./main/desktop-daemon-log";
+import { openDesktopDaemonLog } from "./main/desktop-daemon-log";
 import { daemonExitReason } from "./shared/daemon-exit-reason";
 import { waitForFile } from "./main/wait-for-file";
 import { childStdioDrained } from "./main/child-stdio-drained";
@@ -3262,7 +3262,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 				? (!app.isPackaged && launchEnv.AO_DEV_DAEMON_BINARY?.trim())
 					|| path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "daemon", bundledDaemonBinaryName(process.platform))
 				: launch.command;
-			logDrain = await openDesktopDaemonLog(binary, desktopDaemonLogPath(os.homedir()));
+			logDrain = await openDesktopDaemonLog(binary, path.join(os.homedir(), ".ao"));
 		}
 		if (startCancelled()) return daemonStatus;
 		if (autoRestartIntent) {

@@ -2,20 +2,15 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { close, constants, openSync } from "node:fs";
 import { Socket } from "node:net";
-import path from "node:path";
 import type { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 type DesktopDaemonLog = { output: Writable | number; close: () => void };
 
-export function desktopDaemonLogPath(homeDir: string): string {
-	return path.join(homeDir, ".ao", "daemon.log");
-}
-
-export async function openDesktopDaemonLog(binary: string, logPath: string): Promise<DesktopDaemonLog | undefined> {
+export async function openDesktopDaemonLog(binary: string, stateDir: string): Promise<DesktopDaemonLog | undefined> {
 	try {
 		const pipe = process.platform === "win32" ? `\\\\.\\pipe\\ao-desktop-log-${randomUUID()}` : undefined;
-		const drain = spawn(binary, ["--desktop-log-drain", logPath, ...(pipe ? [pipe] : [])], {
+		const drain = spawn(binary, ["--desktop-log-drain", stateDir, ...(pipe ? [pipe] : [])], {
 			detached: true,
 			windowsHide: true,
 			stdio: [pipe ? "ignore" : "pipe", "ignore", "pipe"],

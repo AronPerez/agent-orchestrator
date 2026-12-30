@@ -78,14 +78,18 @@ func (c *commandContext) triageSnapshot(ctx context.Context, state, data, run st
 	}
 	home, _ := os.UserHomeDir()
 	logLines := 0
-	// A daemon panic never reaches daemon.log: Go writes it to stderr and to the
-	// crash file the daemon keeps beside running.json (see lifecyclelog).
+	// Go writes a daemon panic to stderr and the crash file beside running.json.
 	lifecycleRoot := data
 	if run != "" {
 		lifecycleRoot = filepath.Dir(run)
 	}
 	crashLog := filepath.Join(lifecycleRoot, "logs", lifecyclelog.CrashFileName)
-	for _, path := range []string{daemon.StructuredLogPath(data), filepath.Join(data, "desktop.log"), filepath.Join(data, "hooks.log"), crashLog} {
+	logPaths := []string{daemon.StructuredLogPath(data), filepath.Join(data, "desktop.log"), filepath.Join(data, "hooks.log")}
+	if appState, err := config.StateDir(); err == nil {
+		rawLog := filepath.Join(appState, daemon.DesktopLogName)
+		logPaths = append(logPaths, rawLog+".1", rawLog)
+	}
+	for _, path := range append(logPaths, crashLog) {
 		fmt.Fprintf(&b, "\n## Log: %s\n", path)
 		tail, err := triageLogTail(ctx, path)
 		if err == nil && path == crashLog {
