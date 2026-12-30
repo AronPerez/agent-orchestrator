@@ -698,19 +698,19 @@ func cloneMCPServerConfig(server ports.ChatMCPServerConfig) ports.ChatMCPServerC
 // strandedActivitySettler is implemented by stores that can settle running rows
 // left on turns that have already settled.
 type strandedActivitySettler interface {
-	SettleStrandedActivities(ctx context.Context, conversationID string, now time.Time) error
+	SettleStrandedActivities(ctx context.Context, conversationID string, now time.Time, stillRunning ...string) error
 }
 
 // settleStrandedActivities stops the spinners older daemons left behind: they
 // stored replayed provider notices as running rows on long-settled turns. Like
 // settleOrphanedWork it is best-effort, so a failure is logged and never blocks
 // the session from starting.
-func (s *Service) settleStrandedActivities(ctx context.Context, session domain.SessionID, conversationID string) {
+func (s *Service) settleStrandedActivities(ctx context.Context, session domain.SessionID, conversationID string, stillRunning []string) {
 	settler, ok := s.store.(strandedActivitySettler)
 	if !ok {
 		return
 	}
-	if err := settler.SettleStrandedActivities(ctx, conversationID, s.now()); err != nil {
+	if err := settler.SettleStrandedActivities(ctx, conversationID, s.now(), stillRunning...); err != nil {
 		s.log.Error("chat start: settle stranded activities", "session", session, "conversation", conversationID, "error", err)
 	}
 }
@@ -1580,7 +1580,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		s.finishLostTurnlessText(ctx, cfg.SessionID, conversation.ID)
 	}
 	// A live reconnect restores neither settled-turn notices nor open compactions.
-	s.settleStrandedActivities(ctx, cfg.SessionID, conversation.ID)
+	s.settleStrandedActivities(ctx, cfg.SessionID, conversation.ID, s.allowedToolRows(ctx, conv, owner, cfg.SessionID, liveRows))
 	// A fresh generation per launch, so events from the controller this one
 	// replaced can be told apart from the current one's.
 	controller := newController(

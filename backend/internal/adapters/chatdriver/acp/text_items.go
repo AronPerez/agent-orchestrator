@@ -121,6 +121,30 @@ func (c *conversation) completeEndedText(turnID, sourceID string, ended []endedT
 	}
 }
 
+// textMayLackStart reports an end, in a turn, of a text whose start this service may
+// not have.
+func (c *conversation) textMayLackStart(event ports.ChatEvent) bool {
+	if event.ProviderTurnID == "" ||
+		(event.Kind != ports.ChatEventMessageCompleted && event.Kind != ports.ChatEventActivityCompleted) {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.partialText[event.ProviderItemID]
+}
+
+// earlierTextEventID is the identity a frame's text has when the item it belongs to
+// had already started: without the start event, the text takes the index of that. The
+// service the turn was taken over from may have stored it so.
+func (c *conversation) earlierTextEventID(sourceID string, startIndex int) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sourceID == "" || !c.tookOverTurn {
+		return ""
+	}
+	return numberedEventID(sourceID, startIndex)
+}
+
 // withTextEventID names an ended or reopened item's event in a journaled frame
 // without taking one of the frame's indices. An item ends early at most once a
 // turn, so the name is unique in its frame.
