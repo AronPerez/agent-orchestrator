@@ -107,6 +107,7 @@ type Service struct {
 	sides                 *sideManager
 	sideCleanupStartDelay time.Duration
 	wakeChat              func(context.Context, domain.SessionID) error
+	wakeReviewer          func(context.Context, domain.Review) error
 	resumeAgent           func(context.Context, domain.SessionID) error
 	coldSwitchLaunch      ColdSwitchLauncher
 	hibernationEnabled    func() bool
@@ -2176,8 +2177,7 @@ func (s *Service) releasePiggyback(ctx context.Context, id domain.SessionID, rep
 	}
 }
 
-// SendForOwner sends a user message to an owner-specific chat controller.
-func (s *Service) SendForOwner(ctx context.Context, owner domain.ConversationOwner, msg ports.ChatUserMessage) (domain.ConversationTurn, error) {
+func (s *Service) sendForOwner(ctx context.Context, owner domain.ConversationOwner, msg ports.ChatUserMessage) (domain.ConversationTurn, error) {
 	for _, block := range msg.Content {
 		if block.Type == "file_reference" {
 			return domain.ConversationTurn{}, errors.Errorf("%w: file annotations require the main chat", ErrExcerptInvalid)
@@ -3106,6 +3106,8 @@ func (s *Service) snapshotForReviewRows(review domain.Review, rows ConversationR
 	if controller, err := s.ControllerForOwner(domain.ReviewConversationOwner(review.ID)); err == nil {
 		state, caps = controller.State(), controller.Capabilities()
 		dispatching = controller.DispatchingTurnIDs()
+	} else if review.IdleStoppedAt != nil {
+		state = ports.ChatControllerHibernated
 	}
 	return Snapshot{Conversation: rows.Conversation, ActiveBranch: rows.ActiveBranch, EditFloorSequence: rows.EditFloorSequence, NativeForkAvailableAfterSequence: rows.NativeForkAvailableAfterSequence, SessionID: review.SessionID, Harness: domain.AgentHarness(review.Harness), Mode: domain.SessionModeChat, Controller: state, Turns: withDispatchingTurnRunning(rows.Turns, dispatching...), Messages: rows.Messages, Activities: rows.Activities, BranchPoints: rows.BranchPoints, BranchedFromEarlierMessage: rows.BranchedFromEarlierMessage, OldestSequence: rows.OldestSequence, HasMoreBefore: rows.HasMoreBefore, BatchedDeliveries: rows.BatchedDeliveries, Capabilities: caps, Usage: rows.Conversation.Usage, RateLimits: rows.Conversation.RateLimits}
 }

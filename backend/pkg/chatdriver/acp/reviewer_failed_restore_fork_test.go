@@ -67,6 +67,10 @@ func (r reviewerChats) ReviewChatAlive(id string) bool {
 	return r.chat.svc.HasLiveControllerForOwner(domain.ReviewConversationOwner(id))
 }
 
+func (r reviewerChats) EndReviewChat(ctx context.Context, id string) error {
+	return r.chat.svc.EndReviewChat(ctx, id)
+}
+
 func (r reviewerChats) StopReviewChat(ctx context.Context, id string) error {
 	return r.chat.svc.StopForOwner(ctx, domain.ReviewConversationOwner(id))
 }

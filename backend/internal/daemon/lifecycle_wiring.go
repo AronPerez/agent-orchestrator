@@ -1068,6 +1068,10 @@ func (c chatLauncher) StopIdleReviewChat(ctx context.Context, review domain.Revi
 	return c.svc.StopIdleReviewChat(ctx, review, cutoff, runSettledAt)
 }
 
+func (c chatLauncher) EndReviewChat(ctx context.Context, reviewID string) error {
+	return c.svc.EndReviewChat(ctx, reviewID)
+}
+
 func (c chatLauncher) StopReviewChat(ctx context.Context, reviewID string) error {
 	return c.svc.StopForOwner(ctx, domain.ReviewConversationOwner(reviewID))
 }

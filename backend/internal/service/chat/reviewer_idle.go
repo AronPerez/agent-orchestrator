@@ -178,6 +178,6 @@ func (s *Service) fenceIdleReviewer(
 
 func reviewerControllerBusy(controller *Controller) bool {
 	return controller.state != ports.ChatControllerReady || controller.handoff != controllerHandoffNone ||
-		controller.terminating || controller.pendingTurnID != "" || controller.sendingTurnID != "" ||
+		controller.terminating || controller.pendingTurnID != "" ||
 		controller.dispatchingTurnID != "" || controller.compactionPending || controller.operations != 0
 }

@@ -1473,7 +1473,7 @@ func (e *Engine) destroyOtherReviewerHandles(ctx stdctx.Context, workerID domain
 func (e *Engine) destroyIdleOtherReviewerHandles(ctx stdctx.Context, workerID domain.SessionID, selected domain.ReviewerHarness, reviews []domain.Review, runs []domain.ReviewRun) error {
 	idle := make([]domain.Review, 0, len(reviews))
 	for _, review := range reviews {
-		if review.Harness != selected && review.ReviewerHandleID != "" && !reviewRunsContainRunningForReview(runs, review) {
+		if review.Harness != selected && (review.ReviewerHandleID != "" || review.IdleStoppedAt != nil) && !reviewRunsContainRunningForReview(runs, review) {
 			idle = append(idle, review)
 		}
 	}
@@ -1548,7 +1548,7 @@ func (e *Engine) RecoverChatReviewers(ctx stdctx.Context) error {
 	}
 	var recoveryErrors []error
 	for _, review := range reviews {
-		if _, restoreErr := e.restoreRecoverableChatReviewer(ctx, review); restoreErr != nil {
+		if restoreErr := e.restoreRecoverableChatReviewer(ctx, review, false); restoreErr != nil {
 			if _, recordErr := e.store.RecordReviewChatControllerError(ctx, review.ID, restoreErr.Error(), e.clock()); recordErr != nil {
 				recoveryErrors = append(recoveryErrors, errors.Errorf("record reviewer %s recovery error: %w", review.ID, recordErr))
 			}
@@ -1558,35 +1558,36 @@ func (e *Engine) RecoverChatReviewers(ctx stdctx.Context) error {
 	return errors.Join(recoveryErrors...)
 }
 
-func (e *Engine) restoreRecoverableChatReviewer(ctx stdctx.Context, review domain.Review) (RestoreReviewerResult, error) {
+func (e *Engine) restoreRecoverableChatReviewer(ctx stdctx.Context, review domain.Review, wake bool) error {
 	unlock := e.lockWorker(review.SessionID)
 	defer unlock()
 	current, exists, err := e.store.GetReviewBySessionAndHarness(ctx, review.SessionID, review.Harness)
 	if err != nil {
-		return RestoreReviewerResult{}, err
+		return err
 	}
-	if !exists || current.ID != review.ID || current.IsArchived {
-		return RestoreReviewerResult{}, nil
+	if !exists || current.ID != review.ID || current.IsArchived || (wake && !sleeps(current)) {
+		return nil
 	}
 	review = current
 	worker, ok, err := e.sessions.GetSession(ctx, review.SessionID)
 	if err != nil {
-		return RestoreReviewerResult{}, err
+		return err
 	}
 	if !ok {
-		return RestoreReviewerResult{}, errors.Errorf("%w: worker session %q", ErrNotFound, review.SessionID)
+		return errors.Errorf("%w: worker session %q", ErrNotFound, review.SessionID)
 	}
 	if worker.IsTerminated || worker.Metadata.WorkspacePath == "" {
-		return RestoreReviewerResult{}, nil
+		return nil
 	}
 	runs, err := e.store.ListReviewRunsBySession(ctx, review.SessionID)
 	if err != nil {
-		return RestoreReviewerResult{}, err
+		return err
 	}
-	reconnectOnly := !slices.ContainsFunc(runs, func(run domain.ReviewRun) bool {
+	reconnectOnly := !wake && !slices.ContainsFunc(runs, func(run domain.ReviewRun) bool {
 		return run.Status.IsActive() && runMatchesReviewer(run, review)
 	})
-	return e.restorePersistedChatReviewerLocked(ctx, worker, review, reviewRunsForReview(runs, review.ID), reconnectOnly)
+	_, err = e.restorePersistedChatReviewerLocked(ctx, worker, review, reviewRunsForReview(runs, review.ID), reconnectOnly)
+	return err
 }
 
 func (e *Engine) restorePersistedChatReviewerLocked(ctx stdctx.Context, worker domain.SessionRecord, review domain.Review, previousRuns []domain.ReviewRun, reconnectOnly bool) (RestoreReviewerResult, error) {
@@ -2522,7 +2523,7 @@ func (e *Engine) terminateReviewer(ctx stdctx.Context, workerID domain.SessionID
 				return TerminateResult{}, err
 			}
 		} else if handle := reviewerProbeHandle(review); handle != "" {
-			if err := e.launcher.Destroy(ctx, handle); err != nil {
+			if err := e.endReviewer(ctx, handle); err != nil {
 				return TerminateResult{}, err
 			}
 		}

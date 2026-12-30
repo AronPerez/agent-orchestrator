@@ -164,6 +164,8 @@ type ReviewerChatController interface {
 	ReviewChatAlive(string) bool
 	InterruptReviewChat(context.Context, string) error
 	StopReviewChat(context.Context, string) error
+	// EndReviewChat stops the reviewer because its worker ends.
+	EndReviewChat(context.Context, string) error
 }
 
 const reviewerChatHandlePrefix = domain.ReviewerChatHandlePrefix

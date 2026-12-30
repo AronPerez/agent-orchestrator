@@ -480,6 +480,7 @@ func (sqliteReviewChatController) SendReviewChat(context.Context, string, string
 func (sqliteReviewChatController) ReviewChatAlive(string) bool                       { return true }
 func (sqliteReviewChatController) InterruptReviewChat(context.Context, string) error { return nil }
 func (sqliteReviewChatController) StopReviewChat(context.Context, string) error      { return nil }
+func (sqliteReviewChatController) EndReviewChat(context.Context, string) error       { return nil }
 
 type fakeLauncher struct {
 	interfaceMode    domain.ReviewerInterfaceMode

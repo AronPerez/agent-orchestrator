@@ -539,9 +539,6 @@ func TestIdleReviewerStopsHostAndNextTriggerResumes(t *testing.T) {
 		settledAt, ready, err = chat.st.ReviewerTurnSettlement(ctx, owner.ID, before.ID)
 		return err == nil && ready && !settledAt.IsZero()
 	})
-	if _, err := chat.svc.SendForOwner(ctx, owner, humanMessage); err != nil {
-		t.Fatal(err)
-	}
 	now = settledAt.Add(30*time.Minute - time.Nanosecond)
 	sweep()
 	if !processalive.Alive(oldPID) {
