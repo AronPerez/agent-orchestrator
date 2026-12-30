@@ -189,6 +189,8 @@ def load(parent, root):
             raise Refused("unverified lab directory identity")
         if manifest["boot"] != boot_id():
             raise Refused("stale lab boot identity")
+        if manifest.get("ended") is True and os.path.lexists(root / PENDING):
+            raise Refused(f"cleanup is pending. Inspect {PENDING} after any active cleanup finishes")
         if sandbox_ids(root) != manifest["sandbox"]:
             raise Refused("unverified lab sandbox identity")
         run_file = root / "running.json"
@@ -654,26 +656,30 @@ def remove_entry(folder, name, path, entries, pending):
     sandbox = len(path) == 1
     slot = name if sandbox else f"entry-{secrets.token_hex(16)}"
     move_exclusive(folder, name, pending, slot)
-    # Rename changes ctime. Verify the staged entry before traversing or unlinking it.
-    claimed = fingerprint(path_info(pending, slot))
-    if claimed[:-1] != expected[:-1]:
-        raise Refused("disposable entry was replaced during removal")
-    if directory:
-        with open_directory(slot, pending) as child:
-            if fingerprint(os.fstat(child)) != claimed:
-                raise Refused("disposable directory changed after preview")
-            for entry in sorted(os.listdir(child)):
-                remove_entry(child, entry, (*path, entry), entries, pending)
-            if os.listdir(child):
-                raise Refused("new disposable entries appeared during removal")
-            if fingerprint(path_info(pending, slot))[:4] != claimed[:4]:
-                raise Refused("disposable directory was replaced")
-        if sandbox:
-            move_exclusive(pending, slot, folder, name)
+    try:
+        # Rename changes ctime. Verify the staged entry before traversing or unlinking it.
+        claimed = fingerprint(path_info(pending, slot))
+        if claimed[:-1] != expected[:-1]:
+            raise Refused("disposable entry was replaced during removal")
+        if directory:
+            with open_directory(slot, pending) as child:
+                if fingerprint(os.fstat(child)) != claimed:
+                    raise Refused("disposable directory changed after preview")
+                for entry in sorted(os.listdir(child)):
+                    remove_entry(child, entry, (*path, entry), entries, pending)
+                if os.listdir(child):
+                    raise Refused("new disposable entries appeared during removal")
+                if fingerprint(path_info(pending, slot))[:4] != claimed[:4]:
+                    raise Refused("disposable directory was replaced")
+            if not sandbox:
+                os.rmdir(slot, dir_fd=pending)
         else:
-            os.rmdir(slot, dir_fd=pending)
-    else:
-        os.unlink(slot, dir_fd=pending)
+            os.unlink(slot, dir_fd=pending)
+    finally:
+        if sandbox:
+            if fingerprint(path_info(pending, slot))[:4] != expected[:4]:
+                raise Refused("staged sandbox identity changed")
+            move_exclusive(pending, slot, folder, name)
     del entries[path]
 
 
@@ -681,13 +687,20 @@ def remove_disposable(folder, entries):
     os.mkdir(PENDING, 0o700, dir_fd=folder)
     try:
         with open_directory(PENDING, folder) as pending:
-            for name in STATE_DIRS:
-                remove_entry(folder, name, (name,), entries, pending)
-            if entries:
-                raise Refused("disposable entries disappeared during removal")
+            try:
+                for name in STATE_DIRS:
+                    remove_entry(folder, name, (name,), entries, pending)
+                if entries:
+                    raise Refused("disposable entries disappeared during removal")
+                if os.listdir(pending):
+                    raise Refused("unexpected entries in cleanup staging")
+            finally:
+                if not os.listdir(pending):
+                    if file_id(path_info(folder, PENDING)) != file_id(os.fstat(pending)):
+                        raise Refused("cleanup staging directory was replaced")
+                    os.rmdir(PENDING, dir_fd=folder)
     except (OSError, Refused) as error:
-        raise Refused(f"cleanup stopped: {error}. Inspect remaining files and {PENDING}") from error
-    os.rmdir(PENDING, dir_fd=folder)
+        raise Refused(f"cleanup stopped: {error}. Inspect remaining files and any entries in {PENDING}") from error
 
 
 def require_ended(root, manifest):
@@ -703,8 +716,6 @@ def clean(parent, root, dry_run):
         require_ended(root, manifest)
         if manifest.get("lock") != file_id(os.fstat(lock.fileno())):
             raise Refused("cleanup requires an enrolled lab lock")
-        if PENDING in os.listdir(folder):
-            raise Refused(f"previous cleanup stopped. Inspect {PENDING} and remaining files")
         entries = inventory(folder, manifest)
         kept, checksums = evidence(folder, manifest["directory"][0])
         preview = json.dumps({

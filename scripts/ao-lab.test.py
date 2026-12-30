@@ -1,4 +1,5 @@
 import ctypes
+import errno
 import fcntl
 import hashlib
 import json
@@ -328,6 +329,63 @@ class OwnedLabTest(unittest.TestCase):
         self.assertEqual(backup.read_text(), "original")
         self.assertEqual(len(staged), 1)
         self.assertEqual((root / ".cleanup-pending" / staged[0]).read_text(), "replacement")
+        self.assertEqual(self.lab["sandbox_ids"](root), manifest["sandbox"])
+
+    def test_clean_restores_sandbox_after_child_error_if_name_is_free(self):
+        for occupied in (False, True):
+            with self.subTest(occupied=occupied):
+                root = self.parent / f"failed-removal-{occupied}"
+                root.mkdir(mode=0o700)
+                for name in self.lab["STATE_DIRS"]:
+                    (root / name).mkdir(mode=0o700)
+                payload = root / "data" / "payload"
+                payload.write_text("retain on failure")
+                pending = root / ".cleanup-pending"
+                move = self.lab["move_exclusive"]
+
+                def fail_child(source, name, destination, target):
+                    if name == payload.name:
+                        if occupied:
+                            (root / "data").mkdir(mode=0o700)
+                            (root / "data" / "protected").write_text("do not overwrite")
+                        raise PermissionError(errno.EPERM, "fixture child cannot be moved")
+                    move(source, name, destination, target)
+
+                with self.lab["open_directory"](root) as folder:
+                    manifest = {"directory": self.lab["private_dir"](root),
+                                "sandbox": self.lab["sandbox_ids"](root)}
+                    entries = self.lab["inventory"](folder, manifest)
+                    with mock.patch.dict(self.lab, move_exclusive=fail_child):
+                        with self.assertRaisesRegex(self.lab["Refused"], "cleanup stopped"):
+                            self.lab["remove_disposable"](folder, entries)
+                if occupied:
+                    self.assertEqual((root / "data" / "protected").read_text(), "do not overwrite")
+                    self.assertEqual((pending / "data" / "payload").read_text(), "retain on failure")
+                    self.assertEqual(self.lab["private_dir"](pending / "data"),
+                                     manifest["sandbox"]["data"])
+                else:
+                    self.assertEqual(self.lab["sandbox_ids"](root), manifest["sandbox"])
+                    self.assertEqual(payload.read_text(), "retain on failure")
+                    self.assertFalse(pending.exists())
+
+    def test_clean_reports_interrupted_cleanup_before_missing_sandbox(self):
+        registry = self.parent / "registry"
+        root = registry / "lab-interrupted"
+        root.mkdir(mode=0o700)
+        for name in self.lab["STATE_DIRS"]:
+            (root / name).mkdir(mode=0o700)
+        payload = root / "data" / "payload"
+        payload.write_text("staged evidence")
+        self.lab["save"](root, {"root": str(root), "directory": self.lab["private_dir"](root),
+                                "boot": self.lab["boot_id"](), "sandbox": self.lab["sandbox_ids"](root),
+                                "ending": True, "ended": True})
+        pending = root / ".cleanup-pending"
+        pending.mkdir(mode=0o700)
+        (root / "data").rename(pending / "data")
+        for args in (("clean", "--dry-run"), ("clean",)):
+            output = self.call(*args, root, ok=False)
+            self.assertIn(".cleanup-pending", output)
+            self.assertEqual((pending / "data" / "payload").read_text(), "staged evidence")
 
     def test_clean_claims_directories_before_an_evidence_collector_can_move_them(self):
         for parts in (("data",), ("data", "run")):
