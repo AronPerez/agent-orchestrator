@@ -45,7 +45,7 @@ func (s *Service) StopIdleReviewChat(ctx context.Context, review domain.Review, 
 		if !sameReviewChatOwner(stop.review, review) {
 			return nil
 		}
-		return s.finishIdleReviewerStop(ctx, store, owner, controller, stop)
+		return s.finishIdleReviewerStop(ctx, owner, controller)
 	}
 	if runSettledAt.IsZero() || runSettledAt.After(cutoff) {
 		return nil
@@ -72,18 +72,24 @@ func (s *Service) StopIdleReviewChat(ctx context.Context, review domain.Review, 
 		return errors.Errorf("hibernate reviewer provider: %w", err)
 	}
 	stop.hostStopped = true
-	return s.finishIdleReviewerStop(ctx, store, owner, controller, stop)
+	return s.finishIdleReviewerStop(ctx, owner, controller)
 }
 
-func (s *Service) finishIdleReviewerStop(
-	ctx context.Context, store reviewerIdleStore, owner domain.ConversationOwner, controller *Controller, stop *idleReviewerStop,
-) error {
+func (s *Service) finishIdleReviewerStop(ctx context.Context, owner domain.ConversationOwner, controller *Controller) error {
+	store, ok := s.store.(reviewerIdleStore)
+	if !ok {
+		return errors.New("reviewer idle stop store is unavailable")
+	}
+	stop := controller.idleReviewStop
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if !stop.hostStopped {
 		current, found, err := store.GetReviewByID(finishCtx, owner.ID)
-		if err != nil || !found || !sameReviewChatOwner(stop.review, current) {
+		if err != nil {
 			return err
+		}
+		if !found || !sameReviewChatOwner(stop.review, current) {
+			return errors.New("reviewer ownership changed during idle shutdown")
 		}
 		host := providerHostID(StartConfig{Owner: owner})
 		if s.providerHostGone == nil || !s.providerHostGone(host) {
@@ -107,15 +113,16 @@ func (s *Service) finishIdleReviewerStop(
 	if err != nil {
 		return err
 	}
+	if !cleared {
+		return errors.New("reviewer ownership changed before confirming idle shutdown")
+	}
 	s.mu.Lock()
 	if s.ownerControllers[owner] == controller {
 		delete(s.ownerControllers, owner)
 		delete(s.startConfigs, owner)
 	}
 	s.mu.Unlock()
-	if cleared {
-		s.log.InfoContext(finishCtx, "stopped idle reviewer", "review", owner.ID, "idleFor", now.Sub(stop.settledAt))
-	}
+	s.log.InfoContext(finishCtx, "stopped idle reviewer", "review", owner.ID, "idleFor", now.Sub(stop.settledAt))
 	return nil
 }
 

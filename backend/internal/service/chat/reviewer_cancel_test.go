@@ -1000,6 +1000,13 @@ func TestReviewerIdleStopRequiresOwnerAndProviderConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	controller.Wait()
+	if err := f.engine.ArchiveReviewer(ctx, f.worker); !errors.Is(err, stopErr) {
+		t.Fatalf("archive must retry the host stop before dropping the controller: %v", err)
+	}
+	current, found, err = f.store.GetReviewByID(ctx, owner.ID)
+	if err != nil || !found || current.IsArchived || current.ReviewerHandleID != review.ReviewerHandleID {
+		t.Fatalf("archive must retain the reviewer and its stop obligation after a refusal: found=%t err=%v", found, err)
+	}
 	gone.Store(true)
 	if err := f.engine.ApplyReviewerObservations(ctx, ports.ReviewerObservationPass{}); err != nil {
 		t.Fatal(err)
