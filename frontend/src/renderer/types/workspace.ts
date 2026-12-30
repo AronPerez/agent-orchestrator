@@ -202,6 +202,7 @@ export type WorkspaceSession = {
 	parentSessionId?: string;
 	/** The manager a person chose, on the session's own computer; absent means it reports to who started it. */
 	managerSessionId?: string;
+	reportsTo?: components["schemas"]["SessionReportsTo"];
 	activeAgentSwitch?: AgentSwitchSummary;
 	workspaceCleanup?: "pending" | "removed" | "preserved_dirty" | "failed" | "not_applicable";
 	/** The cleanup was started by a sweep, not an archive: its state raises no app feedback. */

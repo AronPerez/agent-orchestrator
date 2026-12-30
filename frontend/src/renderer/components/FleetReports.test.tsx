@@ -137,6 +137,47 @@ describe("Fleet follows the reports", () => {
 			expect(outline().slice(1)).toEqual(["  store-9", "    Checkout release", "      Confirm tax rounding", "      Update receipt copy", "      Audit the footer"]);
 		});
 
+		it("uses the service's receiver without moving the worker, including while reports wait", async () => {
+			const managed = { ...audit, managerSessionId: release.id };
+			const update = show([old, current, release, { ...managed, reportsTo: { sessionId: current.id } }]);
+			expect(outline().slice(-2)).toEqual(["    Checkout release", "      Audit the footer"]);
+			expect(card("Checkout release")).toHaveTextContent("Reports go to Orchestrator");
+			expect(await inspect("Audit the footer")).toContain("Reports to Orchestrator · store-9");
+			update([old, current, release, { ...managed, reportsTo: {} }]);
+			expect(lines().join()).not.toContain("Reports to");
+			expect(card("Checkout release")).not.toHaveTextContent("Reports go to");
+			update([old, current, release, managed]);
+			expect(lines()).toContain("Reports to Checkout release");
+		});
+
+		it("groups waiting workers by the starter in each heading after their manager is removed", async () => {
+			const missing = { managerSessionId: "gone", reportsTo: {} };
+			show([{ ...tax, ...missing }, { ...audit, ...missing }, session("other", "Other", missing)]);
+			await choose(/^Group sessions/, "Team list");
+			for (const name of ["Spawned by This computer/release", "Spawned by This computer/store-9", "No manager"]) {
+				expect(screen.getByRole("heading", { name: `${name} · 1` })).toBeInTheDocument();
+			}
+		});
+
+		it("keeps a temporarily missing worker's place but appends one that leaves and rejoins", async () => {
+			const team = [current, { ...release, parentSessionId: current.id }, tax, { ...audit, managerSessionId: release.id }];
+			const update = show(team);
+			update(team.filter((item) => item !== tax));
+			update(team);
+			expect(outline().slice(-2)).toEqual(["      Confirm tax rounding", "      Audit the footer"]);
+			update(team.map((item) => item.id === release.id ? { ...item, ...closed } : item));
+			update(team);
+			expect(outline().slice(-2)).toEqual(["      Confirm tax rounding", "      Audit the footer"]);
+			update(team.map((item) => item === tax ? { ...tax, managerSessionId: current.id } : item));
+			update(team);
+			expect(outline().slice(-2)).toEqual(["      Audit the footer", "      Confirm tax rounding"]);
+			await choose(/^Group sessions/, "Team list");
+			expect(result("Audit the footer").compareDocumentPosition(result("Confirm tax rounding"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+			update(team.map((item) => item.id === audit.id ? { ...item, managerSessionId: undefined } : item));
+			update(team);
+			expect(result("Confirm tax rounding").compareDocumentPosition(result("Audit the footer"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+		});
+
 		it("moves only its line in My layout", async () => {
 			vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
 			vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
@@ -150,6 +191,8 @@ describe("Fleet follows the reports", () => {
 			update(team.map((item) => item.id === "audit" ? { ...item, managerSessionId: "release" } : item));
 			expect(places()).toEqual(before);
 			expect(card("Audit the footer")).toHaveAttribute("aria-level", "4");
+			update(team);
+			expect(places()).toEqual(before);
 			vi.restoreAllMocks();
 		});
 

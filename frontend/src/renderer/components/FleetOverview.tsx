@@ -179,23 +179,43 @@ const NOTHING_HELD: HeldOrder = new Map();
 function orderFleet(
 	projects: readonly FleetProjectNode<WorkspaceSession>[],
 	held: HeldOrder,
+	managers: ReadonlyMap<string, string | undefined>,
+	stacks: FleetHeldStacks,
 	isRead: (machineId: string) => boolean,
-): { projects: FleetProjectNode<WorkspaceSession>[]; held: HeldOrder } {
+) {
 	let drawn = held;
+	let changed: Map<string, string | undefined> | undefined;
+	let nextStacks = stacks;
 	const order = <Node extends { key: string; rollup: FleetRollup; zone?: AttentionZone }>(
 		groupKey: string,
 		nodes: readonly Node[],
 		isNodeRead: (node: Node) => boolean,
 	): Node[] => {
-		const known = held.get(groupKey) ?? [];
+		const known = drawn.get(groupKey) ?? [];
 		const places = new Map(known.map((key, index) => [key, index]));
 		const byUrgency = stableSort(nodes, (node) => attentionPriority(node.rollup, node.zone));
 		const joining = byUrgency.filter((node) => !places.has(node.key) && isNodeRead(node));
 		if (joining.length) drawn = new Map(drawn).set(groupKey, [...known, ...joining.map((node) => node.key)]);
 		return stableSort(byUrgency, (node) => places.get(node.key) ?? known.length);
 	};
-	const orderSessions = (groupKey: string, nodes: readonly FleetSessionNode<WorkspaceSession>[]): FleetSessionNode<WorkspaceSession>[] =>
-		order(groupKey, nodes, (node) => isRead(node.machineId)).map((node) => ({ ...node, children: orderSessions(node.key, node.children) }));
+	const orderSessions = (groupKey: string, nodes: readonly FleetSessionNode<WorkspaceSession>[]): FleetSessionNode<WorkspaceSession>[] => {
+		for (const { key, machineId, session } of nodes) {
+			if (!isRead(machineId)) continue;
+			const known = managers.has(key);
+			if (known && managers.get(key) === session.managerSessionId) continue;
+			(changed ??= new Map(managers)).set(key, session.managerSessionId);
+			if (!known) continue;
+			const siblings = drawn.get(groupKey);
+			if (siblings?.includes(key)) drawn = new Map(drawn).set(groupKey, siblings.filter((id) => id !== key));
+			const team = nextStacks.get(groupKey);
+			if (team && (team.homes.has(key) || team.order.includes(key))) {
+				const homes = new Map(team.homes);
+				homes.delete(key);
+				nextStacks = new Map(nextStacks).set(groupKey, { ...team, homes, order: team.order.filter((id) => id !== key) });
+			}
+		}
+		return order(groupKey, nodes, (node) => isRead(node.machineId)).map((node) => ({ ...node, children: orderSessions(node.key, node.children) }));
+	};
 	const ordered = order(WHOLE_FLEET, projects, (project) => project.machines.every(({ machine }) => isRead(machine.id))).map((project) => ({
 		...project,
 		machines: order(project.key, project.machines, ({ machine }) => isRead(machine.id)).map((machine) => ({
@@ -203,7 +223,7 @@ function orderFleet(
 			sessions: orderSessions(machine.key, machine.sessions),
 		})),
 	}));
-	return { projects: ordered, held: drawn };
+	return { projects: ordered, held: drawn, managers: changed ?? managers, stacks: nextStacks };
 }
 
 /** For each session with others under it, whether Fleet first drew it as a manager of managers, and what it knew then. */
@@ -924,14 +944,17 @@ export function FleetOverview({
 		return scopeFleetTree(fleet.projects, target);
 	}, [fleet, hostsById, scoped, scopeMachineId, scopeProjectId, t]);
 	const [heldOrder, setHeldOrder] = useState(NOTHING_HELD);
+	const [heldManagers, setHeldManagers] = useState<ReadonlyMap<string, string | undefined>>(new Map());
 	const [heldStacks, setHeldStacks] = useState<FleetHeldStacks>(new Map());
 	// What was saved from a machine may be old, so its cards are held only once it has answered.
 	const unreadMachineIds = JSON.stringify([LOCAL_HOST, ...hostsById.keys()].filter(machinePending));
-	const { projects: allProjects, held: nextHeldOrder } = useMemo(() => {
+	const { projects: allProjects, held: nextHeldOrder, managers: nextManagers, stacks: nextStacks } = useMemo(() => {
 		const unreadIds = new Set(JSON.parse(unreadMachineIds) as string[]);
-		return orderFleet(unorderedProjects, heldOrder, (machineId) => !unreadIds.has(machineId));
-	}, [heldOrder, unorderedProjects, unreadMachineIds]);
+		return orderFleet(unorderedProjects, heldOrder, heldManagers, heldStacks, (machineId) => !unreadIds.has(machineId));
+	}, [heldOrder, heldManagers, heldStacks, unorderedProjects, unreadMachineIds]);
 	if (nextHeldOrder !== heldOrder) setHeldOrder(nextHeldOrder);
+	if (nextManagers !== heldManagers) setHeldManagers(nextManagers);
+	if (nextStacks !== heldStacks) setHeldStacks(nextStacks);
 	// Searched as the board searches: every word, in a session's title, ID, branch, PR numbers or project.
 	const searchWords = boardSearchTokens(query ? deferredQuery : "").join(" ");
 	const teamKeys = useMemo(() => teamKey ? fleetTeamKeys(allProjects, teamKey) : undefined, [allProjects, teamKey]);
