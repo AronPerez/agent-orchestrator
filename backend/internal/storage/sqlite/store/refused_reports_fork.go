@@ -166,3 +166,13 @@ func (s *Store) settleUnbound(ctx context.Context, session domain.SessionID, now
 		return s.moveReadyReports(ctx, q, now)
 	})
 }
+
+// TurnGaveReportsBack reports that a message failed before the agent got it and
+// that none of the worker reports in its text belong to it any more.
+func (s *Store) TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error) {
+	gave, err := s.qr.TurnGaveReportsBack(ctx, turnID)
+	if err != nil {
+		return false, errors.Errorf("read whether turn %s gave its reports back: %w", turnID, err)
+	}
+	return gave, nil
+}

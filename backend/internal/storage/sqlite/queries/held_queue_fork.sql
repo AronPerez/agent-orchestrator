@@ -149,3 +149,13 @@ WHERE turn.handled_by_session_id = sqlc.arg(session_id) AND turn.handled_by_revi
            WHERE first.conversation_id = turn.conversation_id AND first.handled_by_session_id = turn.handled_by_session_id
              AND first.state = 'running' AND first.provider_delivery_state = 'none' AND first.provider_turn_id = ''
              AND first.rolled_back_at IS NULL)));
+
+-- A retry or an edit repeats another message's reports without owning them.
+-- name: TurnGaveReportsBack :one
+SELECT EXISTS (
+    SELECT 1 FROM conversation_turns AS turn
+    WHERE turn.id = sqlc.arg(turn_id) AND turn.state = 'failed' AND turn.provider_turn_id = ''
+      AND turn.retry_of_turn_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM conversation_branches WHERE replacement_turn_id = turn.id)
+      AND NOT EXISTS (SELECT 1 FROM reports WHERE delivered_turn_id = turn.id AND delivery_state <> 'pending')
+);

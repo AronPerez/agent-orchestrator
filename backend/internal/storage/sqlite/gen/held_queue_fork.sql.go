@@ -516,3 +516,21 @@ func (q *Queries) TurnCarriesSubagentReports(ctx context.Context, turnID string)
 	err := row.Scan(&exists)
 	return exists, err
 }
+
+const turnGaveReportsBack = `-- name: TurnGaveReportsBack :one
+SELECT EXISTS (
+    SELECT 1 FROM conversation_turns AS turn
+    WHERE turn.id = ?1 AND turn.state = 'failed' AND turn.provider_turn_id = ''
+      AND turn.retry_of_turn_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM conversation_branches WHERE replacement_turn_id = turn.id)
+      AND NOT EXISTS (SELECT 1 FROM reports WHERE delivered_turn_id = turn.id AND delivery_state <> 'pending')
+)
+`
+
+// A retry or an edit repeats another message's reports without owning them.
+func (q *Queries) TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, turnGaveReportsBack, turnID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}

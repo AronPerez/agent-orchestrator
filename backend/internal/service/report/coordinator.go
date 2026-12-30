@@ -1190,7 +1190,7 @@ func (b PreparedBatch) Render() string {
 		}
 	}
 	if len(own) > 0 || len(users) == 0 {
-		out.WriteString("Reports since your previous turn:")
+		out.WriteString(reportsLead)
 		b.renderReports(&out, own)
 	}
 	if len(users) > 0 {

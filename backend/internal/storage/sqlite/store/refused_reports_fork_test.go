@@ -334,3 +334,48 @@ func TestAReportGivenBackGoesToTheManagerItsWorkerHasNow(t *testing.T) {
 		})
 	}
 }
+
+// Only a failed message of its own that no report belongs to gave them back. A
+// retry and an edit repeat the reports in another message's text.
+func TestWhichMessagesGaveTheirReportsBack(t *testing.T) {
+	ctx := context.Background()
+	s, session, conversation := seededChatConversation(t)
+	gave := func(turnID string, want bool) {
+		t.Helper()
+		if got, err := s.TurnGaveReportsBack(ctx, turnID); err != nil || got != want {
+			t.Errorf("%s gave its reports back = %v, %v, want %v", turnID, got, err, want)
+		}
+	}
+	fail := func(turnID string) {
+		t.Helper()
+		mustNoError(t, s.SettleRefusedBatchLead(ctx, turnID, nil, "failed", testNow))
+	}
+
+	carriedReport(t, s, session, conversation, "first")
+	gave("turn-first", false)
+	fail("turn-first")
+	gave("turn-first", false) // The agent may have it.
+	mustNoError(t, s.ReturnUnsentTurns(ctx, []string{"turn-first"}, testNow))
+	gave("turn-first", true)
+
+	created, err := s.AppendRetryUserMessage(ctx, conversation.ID, session.ID, "generation-root",
+		domain.ConversationMessage{ID: "message-retry", Origin: domain.MessageOriginHuman, Text: "first"}, "turn-retry", "turn-first", testNow)
+	if err != nil || !created {
+		t.Fatalf("retry: %v, %v", created, err)
+	}
+	fail("turn-retry")
+	gave("turn-retry", false)
+
+	branch := domain.ConversationBranch{
+		ID: "branch-edit", ConversationID: conversation.ID, SessionID: session.ID, ProviderConversationID: "thread-edit",
+		ParentBranchID: conversation.ActiveBranchID, ReplacedTurnID: "turn-first",
+	}
+	mustNoError(t, s.CreateConversationBranch(ctx, branch, testNow))
+	activateTestBranch(t, s, session, conversation, branch.ID, "thread-edit", "generation-edit")
+	appendBranchPrompt(t, s, session, conversation, "generation-edit", "edit", "first, edited")
+	mustNoError(t, s.UpdateConversationBranchReplacement(ctx, branch.ID, "turn-edit"))
+	fail("turn-edit")
+	gave("turn-edit", false)
+
+	gave("turn-of-nobody", false)
+}

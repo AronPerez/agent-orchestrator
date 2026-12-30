@@ -177,7 +177,7 @@ func (s *Service) EditMessage(
 	id domain.SessionID,
 	turnID string,
 	msg ports.ChatUserMessage,
-) (EditMessageResult, error) {
+) (edited EditMessageResult, err error) {
 	requestJSON, err := encodeEditDeliveryRequest(turnID, msg)
 	if err != nil {
 		return EditMessageResult{}, err
@@ -251,10 +251,22 @@ func (s *Service) EditMessage(
 		}
 	}
 	msg.Content = withoutInternalReplayContent(content)
+	gaveBack, err := source.gaveReportsBack(ctx, turnID)
+	if err != nil {
+		return reject(EditMessageResult{}, err)
+	}
+	if gaveBack {
+		msg.Text = editWithoutReports(msg.Text, anchor.OriginalText)
+		defer func() {
+			if err == nil {
+				s.sendStoppedReports(ctx, id, edited.Turn)
+			}
+		}()
+	}
 	// The block the chat hides goes with the replacement, once, so an edit does
 	// not lose the worker reports the message carried. The desktop sends it back
 	// itself, so a request already ending in one is left alone.
-	if domain.TypedText(msg.Text) == msg.Text {
+	if !gaveBack && domain.TypedText(msg.Text) == msg.Text {
 		msg.Text += anchor.OriginalText[len(domain.TypedText(anchor.OriginalText)):]
 	}
 	if anchor.RetryActiveBranch {
