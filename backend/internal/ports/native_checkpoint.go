@@ -1,6 +1,9 @@
 package ports
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // NativeCheckpointVerifier resolves owned hook observations against provider
 // ancestry after the source controller has conclusively stopped. An unresolved
@@ -14,6 +17,8 @@ type NativeCheckpointRequest struct {
 	ProviderConversationID string
 	Env                    map[string]string
 	Evidence               string
+	LegacyUserPrompt       string
+	LegacyUserPromptAt     time.Time
 }
 
 // NativeCheckpointBoundary must match one completed replay turn, including its
