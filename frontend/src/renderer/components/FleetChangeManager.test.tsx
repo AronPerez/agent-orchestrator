@@ -57,12 +57,12 @@ const give = (list: "here" | "box", sessionId: string, managerSessionId?: string
 };
 
 type Scope = Parameters<typeof FleetOverview>[0]["scope"];
-function Page({ remoteHosts = [], open = true, scope }: { remoteHosts?: RemoteHost[]; open?: boolean; scope?: Scope }) {
+function Page({ remoteHosts = [], pending = false, open = true, scope }: { remoteHosts?: RemoteHost[]; pending?: boolean; open?: boolean; scope?: Scope }) {
 	const here = useQuery({ queryKey: workspaceQueryKey, queryFn: async () => workspaceOf(stored.here), staleTime: Infinity }, queryClient);
 	const there = useQuery({ queryKey: remoteWorkspaceQueryKey("box"), queryFn: async () => workspaceOf(stored.box, "box"), staleTime: Infinity }, queryClient);
 	return (
 		<>
-			{open ? <FleetOverview localWorkspaces={here.data ?? []} onOpen={vi.fn()} remoteHosts={remoteHosts} remoteWorkspaces={there.data ?? []} scope={scope} /> : null}
+			{open ? <FleetOverview localWorkspaces={here.data ?? []} onOpen={vi.fn()} remoteHosts={remoteHosts} remoteLoadedProjectHostIds={["box"]} remoteLoadedSessionHostIds={pending ? [] : ["box"]} remoteWorkspaces={there.data ?? []} scope={scope} /> : null}
 			<input aria-label="Elsewhere" />
 			<GlobalToast />
 		</>
@@ -489,6 +489,38 @@ describe("Change manager", () => {
 	});
 
 	describe("Undo", () => {
+		it.each(["Undo", "Undo and reconnect", "move back"])("orders remote siblings during and after a slow read on %s", async (action) => {
+			const update = await show([], { remoteHosts: [box] }, team);
+			const tax = "Confirm tax rounding";
+			const copy = "Update receipt copy";
+			const manual = action === "move back";
+			const siblings = manual ? [copy, tax] : [tax, copy];
+			const map = () => outline().map((name) => name.trim()).filter((name) => [tax, copy, "Search team"].includes(name));
+			expect(map()).toEqual([tax, copy, "Search team"]);
+			if (manual) update({ pending: true });
+			await move(tax, "Search team");
+			await waitFor(() => expect(map()).toEqual([copy, "Search team", tax]));
+			if (manual) await move(tax, "Checkout release");
+			else {
+				update({ pending: true });
+				await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
+			}
+			await waitFor(() => expect(map()).toEqual([...siblings, "Search team"]));
+			fireEvent.contextMenu(screen.getByRole("tree"));
+			await userEvent.click(within(await screen.findByRole("menu", { name: "Fleet options" })).getByRole("menuitem", { name: /^Group sessions/ }));
+			await userEvent.click(within(await screen.findByRole("menu", { name: /^Group sessions/ })).getByRole("menuitemradio", { name: "Team list" }));
+			const list = () => screen.getAllByRole("button", { name: /^(Confirm tax rounding|Update receipt copy)/ })
+				.filter((button) => button.hasAttribute("aria-pressed")).map((button) => button.textContent);
+			expect(list()).toEqual(siblings.map((name) => expect.stringContaining(name)));
+			if (action === "Undo and reconnect") update({ remoteHosts: [{ ...box, status: "offline" }] });
+			update({ pending: false });
+			expect(list()).toEqual(siblings.map((name) => expect.stringContaining(name)));
+			fireEvent.contextMenu(screen.getAllByRole("button", { name: /^Confirm tax rounding/ })[0]!);
+			await userEvent.click(within(await screen.findByRole("menu", { name: "Fleet options" })).getByRole("menuitem", { name: /^Group sessions/ }));
+			await userEvent.click(within(await screen.findByRole("menu", { name: /^Group sessions/ })).getByRole("menuitemradio", { name: "By manager" }));
+			expect(map()).toEqual([...siblings, "Search team"]);
+		});
+
 		it("puts a worker before its original sibling on the map and in Team list", async () => {
 			await show();
 			const before = outline();
