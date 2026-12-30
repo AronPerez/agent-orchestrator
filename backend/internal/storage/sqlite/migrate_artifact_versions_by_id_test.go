@@ -11,8 +11,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pressly/goose/v3"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
 func artifactVersionsByIDMigration(t *testing.T) int64 {
@@ -188,15 +191,12 @@ func TestOpenCopiesTheDatabaseBeforeArtifactVersionsMove(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// What an interrupted copy left is replaced.
-	target := databaseCopyPath(dataDir)
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+	legacy := databaseCopyPath(dataDir)
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, stale := range []string{target, target + ".partial", target + ".partial-journal"} {
-		if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(legacy, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	for range 2 { // the second start has nothing to move and makes no copy
 		store, err := Open(dataDir)
@@ -207,10 +207,14 @@ func TestOpenCopiesTheDatabaseBeforeArtifactVersionsMove(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	entries, err := os.ReadDir(filepath.Dir(target))
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("copies = %v, %v; want one", entries, err)
+	if body, err := os.ReadFile(legacy); err != nil || string(body) != "stale" {
+		t.Fatalf("legacy copy was replaced: %q, %v", body, err)
 	}
+	copies, err := filepath.Glob(filepath.Join(filepath.Dir(legacy), "ao-before-update-*.db"))
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("new copies = %v, %v; want one", copies, err)
+	}
+	target := copies[0]
 	if info, err := os.Stat(target); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("copy = %v, %v; want it private", info, err)
 	}
@@ -244,6 +248,206 @@ func TestOpenCopiesTheDatabaseBeforeArtifactVersionsMove(t *testing.T) {
 	}
 	if got := queryLines(t, openRawDatabase(t, filepath.Join(restored, "ao.db")), versionsByArtifact); !slices.Equal(got, versions) {
 		t.Fatalf("versions after updating a restored copy = %v", got)
+	}
+}
+
+func TestTrackedUpdateCopyExpiry(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("durable file identity unavailable on this platform")
+	}
+	const build = "fixture 1"
+	start := time.Now().UTC()
+	for _, tc := range []struct {
+		name       string
+		age        time.Duration
+		interrupt  bool
+		otherBuild bool
+		replace    bool
+		expires    bool
+	}{
+		{name: "just protected", age: 7*24*time.Hour - time.Second},
+		{name: "at cutoff", age: 7 * 24 * time.Hour, expires: true},
+		{name: "past cutoff", age: 8 * 24 * time.Hour, expires: true},
+		{name: "unclean stop", age: 8 * 24 * time.Hour, interrupt: true},
+		{name: "intervening build", age: 8 * 24 * time.Hour, otherBuild: true},
+		{name: "replacement copy", age: 8 * 24 * time.Hour, replace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			db := openMigratedDatabaseCopyAt(t, dataDir, artifactVersionsByIDMigration(t)-1, pragmas)
+			seedArtifactVersionsByPath(t, db)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			boot := func(build string, now time.Time, wantBytes int64, clean bool) {
+				t.Helper()
+				startup, err := BeginUpdateCopyStartup(dataDir, build)
+				if err != nil {
+					t.Fatal(err)
+				}
+				store, err := Open(dataDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if store != nil {
+						_ = store.Close()
+					}
+				}()
+				bytes, err := startup.Healthy(now)
+				if err != nil || bytes != wantBytes {
+					t.Fatalf("healthy removed %d bytes, %v, want %d", bytes, err, wantBytes)
+				}
+				if err := store.Close(); err != nil {
+					t.Fatal(err)
+				}
+				store = nil
+				if clean {
+					if err := startup.Closed(now); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			boot(build, start, 0, !tc.interrupt)
+			copyPath := databaseCopyPath(dataDir)
+			copyInfo, err := os.Stat(copyPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.otherBuild {
+				boot("fixture older build", start.Add(time.Hour), 0, true)
+			}
+			if tc.replace {
+				body, err := os.ReadFile(copyPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(copyPath+".fixture", body, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(copyPath+".fixture", copyPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var wantBytes int64
+			if tc.expires {
+				wantBytes = copyInfo.Size()
+			}
+			boot(build, start.Add(tc.age), wantBytes, true)
+			if _, err := os.Stat(copyPath); tc.expires && !os.IsNotExist(err) || !tc.expires && err != nil {
+				t.Fatalf("expired = %v, copy stat: %v", tc.expires, err)
+			}
+			if tc.otherBuild || tc.interrupt {
+				boot(build, start.Add(tc.age+7*24*time.Hour), copyInfo.Size(), true)
+			}
+		})
+	}
+}
+
+func TestProtectedUpdateCopyRollsBackWithConversationHistory(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("durable file identity unavailable on this platform")
+	}
+	dataDir := t.TempDir()
+	version := artifactVersionsByIDMigration(t)
+	db := openMigratedDatabaseCopyAt(t, dataDir, version-1, pragmas)
+	seedArtifactVersionsByPath(t, db)
+	mustExec(t, db, `UPDATE sessions SET session_mode = 'chat' WHERE id = 'web-1'`)
+	mustExec(t, db, `INSERT INTO conversations (id, scope, project_id, session_id, current_session_id, latest_sequence, created_at, updated_at)
+		VALUES ('fixture-conversation', 'session', 'web', 'web-1', 'web-1', 2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	mustExec(t, db, `INSERT INTO conversation_turns (id, conversation_id, handled_by_session_id, provider_turn_id, state, requested_at)
+		VALUES ('fixture-turn', 'fixture-conversation', 'web-1', 'provider-turn', 'completed', CURRENT_TIMESTAMP)`)
+	mustExec(t, db, `INSERT INTO conversation_messages (id, conversation_id, turn_id, sequence, role, origin, text, created_at, updated_at) VALUES
+		('fixture-prompt', 'fixture-conversation', 'fixture-turn', 1, 'user', 'human', 'fixture rollback prompt', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+		('fixture-answer', 'fixture-conversation', 'fixture-turn', 2, 'assistant', 'provider', 'fixture rollback answer', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	oldVersions := queryLines(t, db, versionsByPath)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const build = "fixture-upgrade"
+	start := time.Now().UTC()
+	upgrade := func(now time.Time, want int64, check func(*Store)) {
+		t.Helper()
+		startup, err := BeginUpdateCopyStartup(dataDir, build)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := Open(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if store != nil {
+				_ = store.Close()
+			}
+		}()
+		if bytes, err := startup.Healthy(now); err != nil || bytes != want {
+			t.Fatalf("healthy removed %d bytes, %v, want %d", bytes, err, want)
+		}
+		if check != nil {
+			check(store)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		store = nil
+		if err := startup.Closed(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upgrade(start, 0, nil)
+	upgrade(start.Add(6*24*time.Hour), 0, nil)
+	copyPath := databaseCopyPath(dataDir)
+	body, err := os.ReadFile(copyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dataDir, "ao.db")
+	if err := os.Rename(dbPath, filepath.Join(t.TempDir(), "migrated.db")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := openRawDatabase(t, dbPath)
+	if got := queryLines(t, old, versionsByPath); !slices.Equal(got, oldVersions) {
+		t.Fatalf("rollback artifact history = %v", got)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	secondStart := start.Add(8 * 24 * time.Hour)
+	upgrade(secondStart, 0, func(store *Store) {
+		checkRestoredUpdateCopyConversation(t, store)
+	})
+	tracked, err := readUpdateCopyReceipt(filepath.Dir(copyPath))
+	if err != nil || tracked.Name == filepath.Base(copyPath) || !tracked.FirstHealthy.Equal(secondStart) {
+		t.Fatalf("re-upgrade receipt = %+v, %v", tracked, err)
+	}
+	upgrade(secondStart.Add(7*24*time.Hour), tracked.Copy.Size, nil)
+	if saved, err := os.ReadFile(copyPath); err != nil || !slices.Equal(saved, body) {
+		t.Fatalf("original rollback copy changed, %v", err)
+	}
+}
+
+func checkRestoredUpdateCopyConversation(t *testing.T, store *Store) {
+	t.Helper()
+	ctx := t.Context()
+	if _, found, err := store.GetSession(ctx, "web-1"); err != nil || !found {
+		t.Fatalf("restored session found = %v, %v", found, err)
+	}
+	for range 2 {
+		if err := store.AppendImportedUserMessage(ctx, "fixture-conversation", "provider-turn", domain.ConversationMessage{ID: "fixture-duplicate", Text: "fixture rollback prompt"}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	messages, err := store.ConversationMessages(ctx, "fixture-conversation")
+	if err != nil || len(messages) != 2 || messages[0].ID != "fixture-prompt" || messages[1].ID != "fixture-answer" {
+		t.Fatalf("restored conversation = %+v, %v", messages, err)
+	}
+	hits, err := store.SearchConversationMessages(ctx, "rollback answer")
+	if err != nil || len(hits) != 1 || hits[0].MessageID != "fixture-answer" {
+		t.Fatalf("restored search = %+v, %v", hits, err)
 	}
 }
 
