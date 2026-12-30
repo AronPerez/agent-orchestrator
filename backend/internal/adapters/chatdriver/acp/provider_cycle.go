@@ -273,6 +273,8 @@ func (c *conversation) appendItemText(cycle *providerCycle, kind itemKind, id, p
 	}
 	if cycle != nil {
 		cycle.items[id] = true
+	} else if c.tookOverTurn {
+		c.partialText[id] = true
 	}
 	switch kind {
 	case itemMessage:

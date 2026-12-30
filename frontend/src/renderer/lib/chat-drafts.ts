@@ -1765,6 +1765,21 @@ export function writeChatComposerText(
 	return result;
 }
 
+/** Saves the text and the files in one write: storage takes both or neither. */
+export function writeChatComposerContent(
+	scope: ChatDraftScopeInput,
+	content: { text: string; attachments: ChatDraftAttachment[] },
+	storage: DraftStorage | undefined = rendererStorage(),
+): DraftWriteResult {
+	const result = mutateDraft(
+		scope,
+		(draft) => ({ ...draft, composer: { ...draft.composer, revision: draft.composer.revision + 1, ...content } }),
+		storage,
+	);
+	if (result.ok) invalidateAcceptedDraftMutation(scope, "composer");
+	return result;
+}
+
 export function writeChatAttachments(
 	scope: ChatDraftScopeInput,
 	attachments: ChatDraftAttachment[],

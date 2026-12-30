@@ -8184,6 +8184,8 @@ WHERE conversation_activities.conversation_id = ?2
   -- its turn settled is still in flight, and its terminal update skips a row that
   -- is no longer running, so settling it here would lose the real outcome.
   AND kind <> 'ao_action'
+  -- Fork: rows a live agent is still at.
+  AND NOT EXISTS (SELECT 1 FROM json_each(CAST(?3 AS TEXT)) AS kept WHERE CAST(kept.value AS TEXT) = conversation_activities.id)
   AND (turn_id IN (
       -- Every settled turn in the conversation, including turns an earlier
       -- session handled before a handoff kept them in this timeline.
@@ -8199,11 +8201,12 @@ WHERE conversation_activities.conversation_id = ?2
 type SettleStrandedConversationActivitiesParams struct {
 	UpdatedAt      time.Time
 	ConversationID string
+	StillRunning   string
 }
 
 // Settle rows on finished turns and idle compactions with no restored outcome.
 func (q *Queries) SettleStrandedConversationActivities(ctx context.Context, arg SettleStrandedConversationActivitiesParams) error {
-	_, err := q.db.ExecContext(ctx, settleStrandedConversationActivities, arg.UpdatedAt, arg.ConversationID)
+	_, err := q.db.ExecContext(ctx, settleStrandedConversationActivities, arg.UpdatedAt, arg.ConversationID, arg.StillRunning)
 	return err
 }
 
