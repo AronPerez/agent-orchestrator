@@ -567,7 +567,8 @@ start_desktop_background_service() {
 	desktop_host_stopped "$gui" || return 1
 	printf '%s\n' 'Waiting up to 120 seconds for the new background service.' >&2
 	desktop_fallback_started=true
-	launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 120 "$release/resources/daemon/ao"
+	launchctl enable "$gui/dev.aoagents.self-hosted" &&
+		launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 120 "$release/resources/daemon/ao"
 }
 if [[ "$platform" == Linux ]]; then
 	if ! "$upgrade"; then
@@ -704,7 +705,8 @@ PY
 		desktop_fallback_started=false
 		select_desktop_release "$previous_target" || return 1
 		printf '%s\n' 'Starting the previous Orchestrator service and waiting up to 30 seconds for readiness.' >&2
-		if launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 30 "$host_root/current/resources/daemon/ao"; then
+		if launchctl enable "$gui/dev.aoagents.self-hosted" &&
+			launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 30 "$host_root/current/resources/daemon/ao"; then
 			printf '%s\n' 'The previous Orchestrator service is ready.' >&2
 			return 1
 		fi

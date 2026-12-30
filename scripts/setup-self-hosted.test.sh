@@ -444,6 +444,7 @@ PY
 		export TEST_DAEMON_ALIVE="$tmp/daemon-alive"
 		export TEST_OPEN_PROCESS="$tmp/open-process"
 		export TEST_FALLBACK_BOOT="$tmp/fallback-boot" TEST_APP_RESUMED="$tmp/app-resumed"
+		export TEST_LABEL_DISABLED="$tmp/label-disabled"
 		export TEST_APP_CLAIMED="$tmp/app-claimed"
 		export TEST_STALE_PUBLISHED="$tmp/stale-published" TEST_STALE_OBSERVED="$tmp/stale-observed" TEST_APP_CAN_EXIT="$tmp/app-can-exit"
 		export TEST_READY_STATUS="$tmp/ready-status" TEST_RELEASE_LOCK="$tmp/release-lock"
@@ -500,7 +501,11 @@ case "$1" in
     else
       printf '\tpid = 123\n'
     fi ;;
+  enable)
+    [ "$2" = gui/1000/dev.aoagents.self-hosted ] || exit 1
+    [ ! -f "$TEST_LABEL_DISABLED" ] || rm "$TEST_LABEL_DISABLED" ;;
   bootstrap)
+    [ ! -f "$TEST_LABEL_DISABLED" ] || { echo disabled-label >> "$TEST_EVENTS"; exit 1; }
     [ ! -f "$TEST_DAEMON_ALIVE" ] || { echo overlapping-service >> "$TEST_EVENTS"; exit 1; }
     [ "$(/bin/cat "$AO_DATA_DIR/project")" = 'synthetic project' ] || exit 1
     : > "$AO_HOST_INSTALL_DIR/loaded"
@@ -510,6 +515,7 @@ case "$1" in
       : > "$TEST_FALLBACK_BOOT"
       case "$TEST_UPGRADE_CASE" in
         failed-desktop-upgrade|crashed-desktop-upgrade|helpers-after-fallback|stuck-fallback-daemon)
+          [ "$TEST_UPGRADE_CASE" != failed-desktop-upgrade ] || : > "$TEST_LABEL_DISABLED"
           : > "$TEST_DAEMON_ALIVE"
           printf '{"state":"not ready"}\n' > "$TEST_STATUS"
           exit 0 ;;
@@ -743,6 +749,7 @@ PY
 			done
 			[[ "$(cat "$TEST_MIGRATION_PID")" == "$migration_pid" ]]
 		fi
+		if [[ "$1" == unanswered-desktop-upgrade ]]; then : > "$TEST_LABEL_DISABLED"; fi
 		if [[ "$1" == interrupted-desktop-upgrade || "$1" == interrupted-before-app-claim ]]; then
 			PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 &
 			installer_pid=$!
