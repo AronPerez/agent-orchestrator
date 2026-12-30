@@ -239,6 +239,62 @@ func TestTheServiceLooksForAReviewerThatWasNotRestored(t *testing.T) {
 	}
 }
 
+// A reviewer asked for one review only is retired by the next listing. It keeps
+// its turn until it is proven gone.
+func TestARetiredReviewersTurnEndsOnLateProof(t *testing.T) {
+	r := newUnprovenReviewer(t)
+	retired, found, err := r.st.GetReviewByID(t.Context(), lostReview)
+	if err != nil || !found {
+		t.Fatalf("read the review: found=%v err=%v", found, err)
+	}
+	retired.IsArchived, retired.ControllerGeneration, retired.ReviewerActivityState = true, "", domain.ActivityExited
+	if ok, err := r.st.RestoreReviewLaunchState(t.Context(), retired, time.Now().UTC()); err != nil || !ok {
+		t.Fatalf("retire the reviewer: ok=%v err=%v", ok, err)
+	}
+	r.awaitLooks(3)
+	r.await(domain.TurnStateRunning)
+
+	r.proven.Store(true)
+
+	r.await(domain.TurnStateFailed)
+	r.awaitNoLooks()
+}
+
+// A look ends once the reviewer's chat is deleted with its worker.
+func TestTheServiceStopsLookingOnceTheChatIsGone(t *testing.T) {
+	for name, prepare := range map[string]func(r *unprovenReviewer){
+		"its owner was the lost reviewer": func(*unprovenReviewer) {},
+		"it had no owner":                 (*unprovenReviewer).failRestore,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newUnprovenReviewer(t)
+			prepare(r)
+			generation := r.generation()
+			r.awaitLooks(3)
+			worker, _, err := r.st.GetSession(t.Context(), testSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker.IsTerminated = true
+			if err := r.st.UpdateSession(t.Context(), worker); err != nil {
+				t.Fatal(err)
+			}
+			if deleted, err := r.st.DeleteTerminatedSession(t.Context(), testSession); err != nil || !deleted {
+				t.Fatalf("delete the worker: deleted=%v err=%v", deleted, err)
+			}
+			if _, err := r.st.ConversationForReview(t.Context(), lostReview); !errors.Is(err, domain.ErrNoConversation) {
+				t.Fatalf("read the deleted chat: %v", err)
+			}
+
+			r.awaitNoLooks()
+
+			if done, err := r.svc.LookForReviewer(r.owner(), generation); !done || err != nil {
+				t.Fatalf("a look without a chat: done=%v err=%v, want it to end", done, err)
+			}
+		})
+	}
+}
+
 // A stop closes the turn of a reviewer it is not connected to on proof of its
 // own, and otherwise leaves the turn to a later look.
 func TestStoppingALostReviewer(t *testing.T) {
