@@ -133,13 +133,13 @@ describe("ShareArtifactButton on a team workspace", () => {
 		renderButton(cloudFile);
 		await userEvent.click(await screen.findByRole("button", { name: "Published: report.html" }));
 		// Shared with the workspace, but not read yet: neither Only you nor a choice.
-		const checking = await screen.findByRole("button", { name: "Checking who has access…" });
+		const checking = await screen.findByRole("button", { name: "Checking who has access" });
 		expect(checking).toHaveProperty("disabled", true);
 		expect(screen.queryByText("Only you")).toBeNull();
 		fail();
 		// A failed read stays unknown until a retry reads it.
 		await screen.findByText("Couldn't load who this link is shared with.");
-		expect(screen.getByRole("button", { name: "Checking who has access…" })).toHaveProperty("disabled", true);
+		expect(screen.getByRole("button", { name: "Checking who has access" })).toHaveProperty("disabled", true);
 		await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
 		expect(await screen.findByText("Everyone at Acme can open it after signing in, and finds it under Shared with you.")).toBeTruthy();
 		expect(screen.getByRole("button", { name: /Everyone at Acme/ })).toHaveProperty("disabled", false);

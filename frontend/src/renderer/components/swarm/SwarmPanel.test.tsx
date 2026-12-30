@@ -160,7 +160,7 @@ describe("SwarmPanel", () => {
 
 	it("waits for workers before the first one", () => {
 		draw(swarm({ workers: [] }));
-		expect(screen.getByText("Waiting for workers…")).toBeInTheDocument();
+		expect(screen.getByText("Waiting for workers")).toBeInTheDocument();
 	});
 
 	it("draws no agent's mark for a worker the record names no agent for", () => {
@@ -523,7 +523,7 @@ describe("SwarmPanel", () => {
 		draw(swarm({ state: "failed", reasonCode: "goal_session_deleted", workers: [] }));
 		expect(screen.getByText("Failed")).toBeInTheDocument();
 		expect(screen.getByText("Session deleted")).toBeInTheDocument();
-		expect(screen.queryByText("Waiting for workers…")).not.toBeInTheDocument();
+		expect(screen.queryByText("Waiting for workers")).not.toBeInTheDocument();
 	});
 
 	it("names the worker that stopped responding, and says it again on its row without the name", () => {

@@ -39,7 +39,8 @@ import { ApiError, canChangeSessionManager, changeSessionManager, getSession, ty
 import { ArchivedWorkerRow } from "./archived-worker-row";
 import { archivedSessionHref, rememberArchivedRow } from "./session/sessionRoute";
 import { useArchivedSessions, type ArchiveSource } from "./archive/useArchivedSessions";
-import { isArchived } from "./agentsView";
+import { boardOrderAt, isArchived } from "./agentsView";
+import { relativeTime } from "./notificationView";
 import { ARCHIVE_CLOUD_SESSION_CONFIRM } from "./cloud/sessionMenu";
 import { isCloudHost } from "./cloud/mapping";
 import type { ServerConfig } from "./config";
@@ -1351,7 +1352,7 @@ export function FleetTreeList({
 					counts={descendants}
 					hostId={item.node.machineId ?? currentHostId}
 					isRenaming={renamingWorkerId === rowKey}
-					nowBucket={nowBucket}
+					updated={relativeTime(boardOrderAt(source))}
 					onDelete={() => confirmDeleteSession(source)}
 					onRename={(title) => renameTreeWorker(source, title)}
 					onRenameCancel={() => setRenamingWorkerId(undefined)}

@@ -84,6 +84,10 @@ export type ConversationTurn = {
 	/** The turn answers a person's prompt, not an automation's. */
 	hasHumanPrompt?: boolean;
 	hasEventPrompt?: boolean;
+	/** The user wrote every prompt of the turn, automations they sent included. An older daemon leaves it out. */
+	userPrompted?: boolean;
+	/** Set on a page read from the phone: the turn was running or queued when it was saved. */
+	savedOpen?: boolean;
 	/**
 	 * Where the turn sorts when its prompt is above the loaded history (a Cloud
 	 * chat read newest first): just before the loaded events, which its first
@@ -285,6 +289,7 @@ export type ActivityDetail = {
 		type?: "object";
 		required?: string[];
 		properties?: Record<string, InputProperty>;
+		_meta?: Record<string, unknown>;
 	};
 	url?: string;
 	elicitationId?: string;
@@ -336,6 +341,8 @@ export type McpServer = { name: string; status: string; error?: string; failureR
 
 export type BatchedDelivery = { turnId: string; deliveredWithTurnId: string; steerActivityId?: string };
 
+export type ConversationHiddenRow = { id: string; sequence: number; revision: number };
+
 export type ConversationSnapshot = {
 	/** Daemon-owned source verification; absent on older hosts. */
 	supportsExcerpts?: boolean;
@@ -349,6 +356,8 @@ export type ConversationSnapshot = {
 	hasMoreBefore: boolean;
 	turns: ConversationTurn[];
 	items: ConversationItem[];
+	/** Rows the chat does not show (a returned steer), which the pushed rows' digest still counts. */
+	hiddenRows?: ConversationHiddenRow[];
 	/** Absent on older hosts. */
 	batchedDeliveries?: BatchedDelivery[];
 	settings: TurnSettings;

@@ -22,6 +22,65 @@ type routingPeer struct {
 	messages chan wireMessage
 }
 
+func TestRunUsesSessionOwnerCapability(t *testing.T) {
+	b := New(nil, "local-secret")
+	old := newRoutingPeer(t, b, false, "old", "old-session")
+	ready := newRoutingPeer(t, b, true, "ready", "ready-session")
+	b.mu.Lock()
+	b.peers["ready"].runAvailable = true
+	b.mu.Unlock()
+	if b.StatusForSession("old-session").RunAvailable || !b.StatusForSession("ready-session").RunAvailable {
+		t.Fatal("script capability did not follow the session owner")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if _, err := b.Execute(ctx, "old-session", "run", nil); !errors.Is(err, ErrProtocolUpgradeRequired) {
+		t.Fatalf("old runtime run = %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := b.Execute(ctx, "ready-session", "run", nil); done <- err }()
+	command := ready.next(t, "command")
+	if command.SessionID != "ready-session" || command.Action != "run" {
+		t.Fatalf("script routed as %+v", command)
+	}
+	ready.send(t, wireMessage{Type: "result", RequestID: command.RequestID, OK: true})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case message := <-old.messages:
+		t.Fatalf("other owner received %+v", message)
+	default:
+	}
+}
+
+func TestCancelSessionStopsCommandWaitingForRuntime(t *testing.T) {
+	b := New(nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := b.Execute(ctx, "waiting", "run", nil); done <- err }()
+	for {
+		b.mu.Lock()
+		registered := len(b.commands["waiting"]) > 0
+		b.mu.Unlock()
+		if registered {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("command was not registered")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if count := b.CancelSession("waiting"); count != 1 {
+		t.Fatalf("cancelled %d commands", count)
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting command = %v", err)
+	}
+}
+
 func newRoutingPeer(t *testing.T, b *Broker, remote bool, id string, sessions ...string) *routingPeer {
 	t.Helper()
 	return newRoutingPeerVersion(t, b, remote, id, 4, sessions...)

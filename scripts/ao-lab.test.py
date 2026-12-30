@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import ctypes
 import errno
 import fcntl
@@ -9,6 +9,7 @@ import os
 import pathlib
 import runpy
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -71,13 +72,14 @@ else:
 @unittest.skipUnless(sys.platform == "darwin", "requires macOS process identities")
 class OwnedLabTest(unittest.TestCase):
     def setUp(self):
-        self.scratch = tempfile.TemporaryDirectory(dir=pathlib.Path("/tmp").resolve())
+        self.scratch = tempfile.TemporaryDirectory(prefix="ao746-qa-", dir=pathlib.Path("/tmp").resolve())
         self.addCleanup(self.scratch.cleanup)
         self.parent = pathlib.Path(self.scratch.name)
         self.home = self.parent / "simulated-home"
         self.home.mkdir()
         (self.parent / "registry").mkdir(mode=0o700)
-        self.env = dict(os.environ, AO_LAB_PARENT=str(self.parent / "registry"), HOME=str(self.home))
+        self.env = dict(os.environ, AO_LAB_PARENT=str(self.parent / "registry"), HOME=str(self.home),
+                        AO_DATA_DIR=str(self.parent / "data"), AO_RUN_FILE=str(self.parent / "running.json"))
         self.fixture = self.parent / "fixture"
         self.fixture.write_text(f"#!{sys.executable}\n{FIXTURE}")
         self.fixture.chmod(0o700)
@@ -113,6 +115,11 @@ class OwnedLabTest(unittest.TestCase):
     def reap_fixture(self, identities):
         for identity in reversed(identities):
             self.send_signal(identity, signal.SIGKILL)
+        deadline = time.monotonic() + 3
+        for identity in identities:
+            while (current := self.process(identity["pid"])) and current["unique"] == identity["unique"]:
+                self.assertLess(time.monotonic(), deadline, "synthetic process survived fixture teardown")
+                time.sleep(0.02)
 
     def assert_running(self, *pids):
         for pid in pids:
@@ -209,7 +216,7 @@ class OwnedLabTest(unittest.TestCase):
         elapsed = time.monotonic()
         result = self.call("end", first)
         self.assertGreaterEqual(time.monotonic() - elapsed, 15)
-        self.assertIn("Owned processes after 15 s: 0", result)
+        self.assertIn("No identified lab process left after at least 15 s.", result)
         for pid in (daemon, host):
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
@@ -270,6 +277,8 @@ class OwnedLabTest(unittest.TestCase):
         self.assertIn("unverified", self.call("clean", "--dry-run", root, ok=False))
         hosts.write_text(original_hosts)
 
+        with payload.open("rb"):
+            self.assertIn("open file or working directory", self.call("clean", "--dry-run", root, ok=False))
         preview = self.call("clean", "--dry-run", root)
         count = sum(item.is_file() or item.is_dir()
                     for name in ("data", "home", "tmp") for item in (root / name).rglob("*"))
@@ -301,8 +310,17 @@ class OwnedLabTest(unittest.TestCase):
         self.assertIn("enrolled lab lock", self.call("clean", "--dry-run", root, ok=False))
         self.assertEqual(lock_path.read_text(), "replacement")
         original_lock.rename(lock_path)
+        with payload.open("rb"):
+            self.assertIn("open file or working directory", self.call("clean", root, ok=False))
+        original_directory = pathlib.Path.cwd()
+        os.chdir(data)
+        try:
+            self.assertIn("open file or working directory", self.call("clean", root, ok=False))
+        finally:
+            os.chdir(original_directory)
+        self.assertTrue(payload.is_file())
         output = self.call("clean", root)
-        self.assertEqual(output.strip(), f"Removed: {size} bytes. Evidence kept.")
+        self.assertIn(f"Removed: {size} bytes. Evidence kept.", output)
         self.assertFalse(payload.exists())
         self.assertEqual(list(data.iterdir()), [])
         self.assertTrue((root / "original-payload").is_file())
@@ -322,7 +340,7 @@ class OwnedLabTest(unittest.TestCase):
         protected_file.write_bytes(b"synthetic directory target")
         missing = target.with_name("missing")
         root, daemon, host = self.start_lab()
-        self.assertIn("Owned processes after 15 s: 0", self.call("end", root))
+        self.assertIn("No identified lab process left after at least 15 s.", self.call("end", root))
         self.assertIsNone(self.process(daemon))
         self.assertIsNone(self.process(host))
         evidence = root / "evidence"
@@ -531,7 +549,7 @@ class OwnedLabTest(unittest.TestCase):
         self.exit_daemon(daemon, host)
 
         self.assertIn(str(root / "data"), self.call("list"))
-        self.assertIn("Owned processes after 15 s: 0", self.call("end", root))
+        self.assertIn("No identified lab process left after at least 15 s.", self.call("end", root))
         self.assertIsNone(self.process(host))
         self.assertEqual((root / "data" / "evidence").read_text(), "keep this evidence")
 
@@ -593,10 +611,12 @@ class OwnedLabTest(unittest.TestCase):
                 started = time.monotonic()
                 self.lab["end"](root.parent, root)
                 self.assertGreaterEqual(time.monotonic() - started, 15)
-                self.assertIn("Owned processes after 15 s: 0", output.getvalue())
+                self.assertIn("No identified lab process left after at least 15 s.", output.getvalue())
 
         if not self.lab["load"](root.parent, root).get("ended"):
             self.call("end", root)
+        manifest = self.lab["load"](root.parent, root)
+        self.assertIn("end_record", manifest)
         with self.subTest(command="clean"), mock.patch.dict(self.lab, owned=with_stale_snapshot):
             with redirect_stdout(io.StringIO()) as output:
                 self.lab["clean"](root.parent, root, dry_run=True)
@@ -604,15 +624,117 @@ class OwnedLabTest(unittest.TestCase):
                 self.assertIn(checksum, output.getvalue())
                 preview_size = output.getvalue().splitlines()[0].split(", ")[1]
             with mock.patch.dict(self.lab, processes=stale_snapshot):
+                legacy = {key: value for key, value in manifest.items() if key != "end_record"}
                 with self.assertRaisesRegex(self.lab["Refused"], "unverified lab process identity"):
+                    self.lab["require_ended"](root, legacy)
+                marker = next(iter(self.lab["launch_markers"](root, manifest)))
+                with mock.patch.dict(self.lab, launch_environment=lambda _: {marker}):
+                    with self.assertRaisesRegex(self.lab["Refused"], "lab launch markers"):
+                        self.lab["clean"](root.parent, root, dry_run=False)
+                with redirect_stdout(io.StringIO()) as output:
                     self.lab["clean"](root.parent, root, dry_run=False)
-            self.assertTrue(payload.is_file())
-            with redirect_stdout(io.StringIO()) as output:
-                self.lab["clean"](root.parent, root, dry_run=False)
+                self.assertIn("Unattributed processes: 1", output.getvalue())
                 self.assertIn(f"Removed: {preview_size}", output.getvalue())
             self.assertFalse(payload.exists())
             self.assertEqual(hashlib.sha256(report.read_bytes()).hexdigest(), checksum)
             self.assert_running(peer_daemon, peer_host)
+
+    def test_recorded_end_rechecks_tracked_generation(self):
+        root = self.parent / "lab-synthetic"
+        launch = {"pid": 20, "unique": 100}
+        tracked = {"pid": 21, "unique": 101}
+        manifest = {"ending": True, "ended": True, "boot": self.lab["boot_id"](),
+                    "owner": "fixture", "process": launch, "tracked": [tracked]}
+        manifest["end_record"] = {"version": 1, "registration": self.lab["content_digest"](manifest),
+                                  "unattributed": 0}
+        replacement = {"pid": 21, "unique": 102}
+        with mock.patch.dict(self.lab, owned=lambda *_: ({}, {21}), host_records=lambda _: (),
+                             root_in_use=lambda *_: False, launch_environment=lambda _: set(),
+                             process_unique=lambda pid: replacement["unique"] if pid == 21 else None):
+            self.assertEqual(self.lab["require_ended"](root, manifest), 1)
+            changed = {**manifest, "owner": "substituted"}
+            with self.assertRaisesRegex(self.lab["Refused"], "unverified lab process identity"):
+                self.lab["require_ended"](root, changed)
+            with mock.patch.dict(self.lab, process_unique=lambda pid: tracked["unique"] if pid == 21 else None):
+                with self.assertRaisesRegex(self.lab["Refused"], "live registered lab process"):
+                    self.lab["require_ended"](root, manifest)
+
+        unique = replacement["unique"]
+
+        def foreign_process(pid, flavor, arg, buf, size):
+            if pid != tracked["pid"]:
+                ctypes.set_errno(errno.ESRCH)
+                return 0
+            if flavor != self.lab["PROC_PIDUNIQIDENTIFIERINFO"]:
+                ctypes.set_errno(errno.EPERM)
+                return 0
+            struct.pack_into("=QQII", buf, 16, unique, 1, 2, 1)
+            return size
+
+        kernel = mock.Mock(proc_pidinfo=foreign_process)
+        with mock.patch.dict(self.lab, LIB=kernel, owned=lambda *_: ({}, set()),
+                             host_records=lambda _: (), root_in_use=lambda *_: False):
+            with self.assertRaisesRegex(self.lab["Refused"], "unverified process identity"):
+                self.process(tracked["pid"])
+            self.assertEqual(self.lab["require_ended"](root, manifest), 0)
+            unique = tracked["unique"]
+            with self.assertRaisesRegex(self.lab["Refused"], "live registered lab process"):
+                self.lab["require_ended"](root, manifest)
+            kernel.proc_pidinfo = lambda *_: 0
+            with self.assertRaisesRegex(self.lab["Refused"], "unverified process identity"):
+                self.lab["require_ended"](root, manifest)
+    def test_end_rechecks_unattributed_processes_before_recording_success(self):
+        root = self.parent / "lab-synthetic"
+        launch = {"pid": 20, "unique": 100}
+        for case in ("transient", "persistent", "associated", "unreadable", "owned",
+                     "unverified-host"):
+            with self.subTest(case=case):
+                manifest = {"directory": [1, 2], "sandbox": {}, "tracked": [],
+                            "process": launch, "owner": "fixture", "boot": "fixture"}
+                clock = 0
+                observations = []
+                signals = []
+
+                def sleep(seconds):
+                    nonlocal clock
+                    clock += seconds
+
+                def census(*_):
+                    live = {20: launch} if case == "owned" else {}
+                    return live, set() if case == "transient" and clock >= 2 else {21}
+
+                def environment(_):
+                    if case == "unreadable":
+                        raise self.lab["Refused"]("unreadable process environment")
+                    return set()
+
+                def root_in_use(_, candidates):
+                    observations.append(clock)
+                    return case == "associated"
+
+                with mock.patch.dict(
+                    self.lab, lab_lock=lambda *_: nullcontext((None, manifest, None)),
+                    private_dir=lambda _: [1, 2], sandbox_ids=lambda _: {}, owned=census,
+                    host_records=lambda _: (21,) if case == "unverified-host" else (),
+                    save=lambda *_: None, launch_environment=environment, root_in_use=root_in_use,
+                    signal_process=lambda identity, _: signals.append(identity),
+                ), mock.patch.object(time, "monotonic", side_effect=lambda: clock), \
+                        mock.patch.object(time, "sleep", side_effect=sleep), redirect_stdout(io.StringIO()):
+                    if case in ("transient", "persistent"):
+                        self.lab["end"](root.parent, root)
+                        self.assertEqual(manifest["end_record"]["unattributed"], int(case == "persistent"))
+                        self.assertGreater(len(observations), 1)
+                        if case == "persistent":
+                            self.assertGreaterEqual(observations[-1] - observations[0], 10)
+                    else:
+                        with self.assertRaises(self.lab["Refused"]):
+                            self.lab["end"](root.parent, root)
+                        self.assertNotIn("end_record", manifest)
+                if case == "owned":
+                    self.assertTrue(signals)
+                    self.assertTrue(all(identity == launch for identity in signals))
+                else:
+                    self.assertFalse(signals)
 
     def test_end_only_selected_lab_across_registries(self):
         first, daemon, host = self.start_lab()
@@ -634,7 +756,7 @@ class OwnedLabTest(unittest.TestCase):
         finally:
             manifest.write_text(original)
 
-        self.assertIn("Owned processes after 15 s: 0", self.call("end", first))
+        self.assertIn("No identified lab process left after at least 15 s.", self.call("end", first))
         self.assertIsNone(self.process(daemon))
         self.assertIsNone(self.process(host))
         self.assert_running(other_daemon, other_host)
@@ -661,7 +783,7 @@ class OwnedLabTest(unittest.TestCase):
         finally:
             manifest.write_text(original)
 
-        self.assertIn("Owned processes after 15 s: 0", self.call("end", first))
+        self.assertIn("No identified lab process left after at least 15 s.", self.call("end", first))
         self.assertIsNone(self.process(daemon))
         self.assertIsNone(self.process(host))
         self.assert_running(cross_host, local_host)

@@ -1,12 +1,15 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readlink, rm, symlink, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { daemonExitWasUngraceful, planDaemonAutoRestart } from "./daemon-auto-restart";
 import { keepDaemonAlive } from "./daemon-owner";
+import { waitForDesktopInstallDaemon } from "./desktop-install-handoff";
 import { createListenPortScanner, parseRunFile } from "../shared/daemon-discovery";
 import { resolveDaemonFromPort, type DaemonProbe, type DaemonProber } from "../shared/daemon-attach";
 import { daemonExitReason } from "../shared/daemon-exit-reason";
@@ -35,6 +38,9 @@ const controllerSource = source.statements.filter((node) => {
 	);
 }).map((node) => node.getText(source)).join("\n");
 const controller = ts.transpileModule(controllerSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const installedBuildGuardSource = ts.transpileModule(source.statements.find((node) => ts.isVariableStatement(node) &&
+	node.declarationList.declarations.some((declaration) => declaration.name.getText(source) === "installedBuildGuard"))!.getText(source),
+{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const probeSource = ts.transpileModule(source.statements.filter((node) =>
 	ts.isFunctionDeclaration(node) && node.name?.text === "readDaemonProbe",
 ).map((node) => node.getText(source)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -53,7 +59,7 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
-function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean; command?: string; devDaemonBinary?: string } = {}) {
+function setup(platform: "darwin" | "linux" | "win32" = "linux", options: { shell?: boolean; command?: string; devDaemonBinary?: string; env?: Record<string, string>; handoff?: typeof waitForDesktopInstallDaemon } = {}) {
 	let shellEnvReady: Promise<void> = Promise.resolve();
 	let marker: string | Error = JSON.stringify({ pid: 42, port: 3001 });
 	const read = vi.fn(async () => {
@@ -82,7 +88,7 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 	const supervisorDisposed = vi.fn();
 	const establishSupervisorLink = vi.fn();
 	const daemonEnv = vi.fn((keep: boolean) => ({ AO_OWNER: keep ? "persistent" : "app" }));
-	const env: Record<string, string | undefined> = {};
+	const env: Record<string, string | undefined> = { ...options.env };
 	const lifecycleLog = vi.fn();
 	const planDaemonSpawnIsolation = vi.fn(async (): Promise<unknown> => ({ kind: "unchanged", reason: "disabled" }));
 	const applyDaemonOomScoreAdj = vi.fn(() => 300);
@@ -108,6 +114,7 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 		daemonLaunchEnv: () => ({ AO_DEV_DAEMON_BINARY: options.devDaemonBinary }), inspectExistingDaemon: inspect, browserDaemonOwnershipDecision,
 		shouldReplaceDaemonForStartup, keepAliveForReplacement, gracefullyReplaceDaemonForBrowser: replace,
 		shouldLinkOnAttach: () => false, establishSupervisorLink, resolveDaemonFromPort: direct,
+		waitForDesktopInstallDaemon: options.handoff ?? waitForDesktopInstallDaemon,
 		resolvedDaemonPort: () => 3001, readDaemonProbe: probe, daemonIdentityError: () => null, APP_BUILD_IDENTITY: "",
 		runFilePath: () => "/owned/running.json", parseRunFile, readFile: read, rm: unlink,
 		portHolderPidToReplace, readProcessStartMs, processAlive: () => false,
@@ -160,6 +167,85 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+describe("desktop installer starter claim", () => {
+	it("relaunches an installer-started desktop with the selected release and a fresh launch identity", () => {
+		const env = { AO_APP_RUN_ID: "installer-run", AO_KEEP_DAEMON: "1", AO_DAEMON_COMMAND: "exec /host/releases/old/resources/daemon/ao daemon", AO_DATA_DIR: "/owned/data" };
+		const relaunch = vi.fn(() => ({ ...env }));
+		const context = vm.createContext({
+			process: { platform: "darwin", env }, path, daemonInstallHandoff: "/host/.setup.test", daemonInstallRelease: "/host/releases/old",
+			installedBuildDisk: {}, installedArchive: "/owned/app.asar", createArchiveIdentityReader: () => undefined,
+			InstalledBuildGuard: class { constructor(readonly options: unknown) {} },
+			assertInstalledBuildRestartSafe: undefined, setInstalledBuildReplacementDetected: undefined,
+			setInstalledBuildStatus: undefined, chatDraftRisks: [], preserveAgentsOnQuit: false,
+			app: { relaunch }, desktopQuit: { quitCompletely: vi.fn() },
+		});
+		vm.runInContext(`${installedBuildGuardSource}\ninstalledBuildGuard.options.relaunch()`, context);
+		expect(relaunch).toHaveReturnedWith({ AO_DAEMON_COMMAND: "exec '/host/current/resources/daemon/ao' daemon", AO_DATA_DIR: "/owned/data" });
+	});
+
+	it.each(["manual", "automatic"])("allows %s recovery after the installer handoff has settled", async (trigger) => {
+		const handoff = vi.fn<typeof waitForDesktopInstallDaemon>().mockResolvedValueOnce(true).mockResolvedValue(false);
+		const h = setup("darwin", { handoff, env: { AO_DESKTOP_INSTALL_HANDOFF: "/host/.setup.test", AO_DESKTOP_INSTALL_RELEASE: "/host/releases/old" } });
+		await h.start();
+		h.setMarker(JSON.stringify({ pid: 42, port: 3001, startedAt: new Date().toISOString() }));
+		await vi.advanceTimersByTimeAsync(100);
+		h.crash();
+		if (trigger === "automatic") {
+			await vi.advanceTimersByTimeAsync(1000);
+		} else {
+			await vi.advanceTimersByTimeAsync(0);
+			await h.start();
+		}
+		expect(h.spawn).toHaveBeenCalledTimes(2);
+		expect(handoff).toHaveBeenCalledTimes(1);
+	});
+
+	it("claims the app-owned start before the installer can start a background service", async () => {
+		const directory = await mkdtemp(path.join(tmpdir(), "ao746-qa-"));
+		try {
+			await expect(waitForDesktopInstallDaemon(directory, "unused", () => false)).resolves.toBe(true);
+			const starter = path.join(directory, "daemon-starter");
+			await expect(symlink("launch-agent", starter)).rejects.toMatchObject({ code: "EEXIST" });
+			await expect(readlink(starter)).resolves.toBe("desktop");
+		} finally {
+			await rm(directory, { recursive: true });
+		}
+	});
+
+	it.each([true, false])("waits for installer cleanup before allowing a late start, upgraded=%s", async (upgraded) => {
+		vi.useRealTimers();
+		const host = await mkdtemp(path.join(tmpdir(), "ao746-qa-"));
+		try {
+			const staging = path.join(host, ".setup.test");
+			const previous = path.join(host, "old");
+			const release = path.join(host, "new");
+			await Promise.all([mkdir(staging), mkdir(previous), mkdir(release)]);
+			const current = path.join(host, "current");
+			await symlink(release, current);
+			await symlink("launch-agent", path.join(staging, "daemon-starter"));
+			const poll = deferred<void>();
+			let attempts = 0;
+			const continued = vi.fn();
+			const boot = waitForDesktopInstallDaemon(staging, release, () => {
+				if (++attempts === 2) poll.resolve();
+				return false;
+			}).then((mayStart) => { continued(mayStart); });
+			await Promise.race([poll.promise, boot]);
+			expect(continued).not.toHaveBeenCalled();
+			if (!upgraded) {
+				await unlink(current);
+				await symlink(previous, current);
+				expect(continued).not.toHaveBeenCalled();
+			}
+			await rm(staging, { recursive: true });
+			await boot;
+			expect(continued).toHaveBeenCalledExactlyOnceWith(upgraded);
+		} finally {
+			await rm(host, { recursive: true });
+		}
+	});
+});
 
 describe("main.ts quit telemetry wiring", () => {
 	it("records a plain quit as other, and holds the daemon stop for the quit event", async () => {

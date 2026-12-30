@@ -641,39 +641,139 @@ func TestUnconfirmedCancelKillIsRetriedUntilConfirmed(t *testing.T) {
 	}
 }
 
+type idleSettlementObserver struct {
+	settledAt time.Time
+	cutoff    time.Time
+}
+
+func (o *idleSettlementObserver) StopIdleReviewChat(_ context.Context, _ domain.Review, cutoff, settledAt time.Time) error {
+	o.settledAt, o.cutoff = settledAt, cutoff
+	return nil
+}
+
+func TestIdleReviewerSettlementWithExitedRequester(t *testing.T) {
+	ctx := context.Background()
+	worker := liveWorker()
+	worker.Activity.State = domain.ActivityExited
+	ended := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	now := ended.Add(31 * time.Minute)
+	review := domain.Review{
+		ID: "review", SessionID: "reviewed-worker", Harness: domain.ReviewerClaudeCode,
+		InterfaceMode: domain.ReviewerInterfaceChat, ReviewerHandleID: "reviewer-handle",
+		ReviewerLaunchID: "launch", ControllerGeneration: "generation", ProviderConversationID: "thread",
+	}
+	run := domain.ReviewRun{
+		ID: "run", ReviewID: review.ID, SessionID: review.SessionID, RequesterSessionID: worker.ID,
+		Status: domain.ReviewRunCompleted, EndedAt: &ended, Verdict: domain.VerdictApproved,
+		WorkerNotice: domain.ReviewWorkerNoticePending,
+	}
+	store := &fakeStore{review: &review, runs: []domain.ReviewRun{run}}
+	engine := New(Deps{Store: store, Sessions: fakeSessions{rec: worker, ok: true}, Clock: func() time.Time { return now }})
+	handle := domain.ReviewerHandle{
+		ReviewID: review.ID, SessionID: review.SessionID, Harness: review.Harness,
+		HandleID: review.ReviewerHandleID, LaunchID: review.ReviewerLaunchID,
+	}
+	var observed idleSettlementObserver
+	if err := engine.stopIdleReviewerLocked(ctx, &observed, handle); err != nil {
+		t.Fatal(err)
+	}
+	if !observed.settledAt.Equal(ended) || observed.settledAt.After(observed.cutoff) {
+		t.Fatalf("settlement = %v with cutoff %v, want eligible since %v", observed.settledAt, observed.cutoff, ended)
+	}
+	if store.runs[0].WorkerNotice != domain.ReviewWorkerNoticePending || store.runs[0].Verdict != domain.VerdictApproved {
+		t.Fatalf("idle settlement changed the notice or verdict: %+v", store.runs[0])
+	}
+}
+
 func TestReviewerRunSettlementKeepsQueuedReviewsAndPendingDeliveries(t *testing.T) {
 	review := domain.Review{ID: "review", Harness: domain.ReviewerClaudeCode}
-	ended := time.Now().UTC()
+	ended := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	delivered := ended.Add(time.Minute)
 	sent := domain.ReviewRun{ReviewID: review.ID, Status: domain.ReviewRunCompleted, EndedAt: &ended,
 		WorkerNotice: domain.ReviewWorkerNoticeSent, DeliveredAt: &delivered}
 	queued := domain.ReviewRun{Harness: review.Harness, Status: domain.ReviewRunQueued}
-	if got := reviewerRunSettlement(review, []domain.ReviewRun{sent, queued}, ended); !got.IsZero() {
+	engine := New(Deps{Clock: func() time.Time { return delivered }})
+	if got, err := engine.reviewerRunSettlement(t.Context(), review, []domain.ReviewRun{sent, queued}); err != nil || !got.IsZero() {
 		t.Fatalf("a queued unbound run for this harness is still work, got %v", got)
 	}
 	queued.ReviewID = "another-review"
-	if got := reviewerRunSettlement(review, []domain.ReviewRun{sent, queued}, ended); !got.Equal(delivered) {
+	if got, err := engine.reviewerRunSettlement(t.Context(), review, []domain.ReviewRun{sent, queued}); err != nil || !got.Equal(delivered) {
 		t.Fatalf("settlement must include matched delivery time and ignore another review's queue, got %v", got)
 	}
 	sent.WorkerNotice, sent.DeliveredAt = domain.ReviewWorkerNoticePending, nil
-	if got := reviewerRunSettlement(review, []domain.ReviewRun{sent}, ended); !got.IsZero() {
+	if got, err := engine.reviewerRunSettlement(t.Context(), review, []domain.ReviewRun{sent}); err != nil || !got.IsZero() {
 		t.Fatalf("a pending delivery keeps the reviewer live, got %v", got)
 	}
 	sent.WorkerNotice = domain.ReviewWorkerNoticeSent
-	if got := reviewerRunSettlement(review, []domain.ReviewRun{sent}, delivered); !got.Equal(delivered) {
+	if got, err := engine.reviewerRunSettlement(t.Context(), review, []domain.ReviewRun{sent}); err != nil || !got.Equal(delivered) {
 		t.Fatalf("a legacy sent notice uses the daemon start as its latest possible settlement, got %v", got)
 	}
 }
 
 func TestLegacyFinalReviewRunWithoutEndTimeCanSettle(t *testing.T) {
 	startedAt := time.Now().UTC()
+	engine := New(Deps{Clock: func() time.Time { return startedAt }})
 	review := domain.Review{ID: "review", Harness: domain.ReviewerClaudeCode}
 	run := domain.ReviewRun{ReviewID: review.ID, Status: domain.ReviewRunCompleted, CreatedAt: startedAt.Add(-time.Hour)}
-	if got := reviewerRunSettlement(review, []domain.ReviewRun{run}, startedAt); !got.Equal(startedAt) {
+	if got, err := engine.reviewerRunSettlement(t.Context(), review, []domain.ReviewRun{run}); err != nil || !got.Equal(startedAt) {
 		t.Fatalf("a legacy final run's latest possible settlement is daemon startup, got %v", got)
 	}
 	run.CreatedAt = startedAt.Add(time.Second)
-	if got := reviewerRunSettlement(review, []domain.ReviewRun{run}, startedAt); !got.IsZero() {
+	if got, err := engine.reviewerRunSettlement(t.Context(), review, []domain.ReviewRun{run}); err != nil || !got.IsZero() {
 		t.Fatalf("a current run with missing settlement must keep its reviewer alive, got %v", got)
+	}
+}
+
+type reviewNoticeTurnStore struct {
+	*fakeStore
+	turns map[string]domain.TurnState
+}
+
+func (s reviewNoticeTurnStore) ReviewNoticeChatDelivery(_ context.Context, _ domain.SessionID, clientID string) (domain.TurnState, string, bool, bool, error) {
+	state, found := s.turns[clientID]
+	return state, "", false, found, nil
+}
+
+func TestReviewerSettlementForRequesterNotice(t *testing.T) {
+	ended := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	failed := ended.Add(time.Minute)
+	late := ended.Add(31 * time.Minute)
+	review := domain.Review{ID: "review", Harness: domain.ReviewerClaudeCode}
+	for _, tc := range []struct {
+		name       string
+		activity   domain.ActivityState
+		terminated bool
+		hibernated *time.Time
+		turn       domain.TurnState
+		delivered  *time.Time
+		want       time.Time
+	}{
+		{name: "live with pending notice", activity: domain.ActivityIdle},
+		{name: "terminated", activity: domain.ActivityIdle, terminated: true, want: ended},
+		{name: "hibernated without delivery", activity: domain.ActivityIdle, hibernated: &ended, want: ended},
+		{name: "wake queued", activity: domain.ActivityIdle, hibernated: &ended, turn: domain.TurnStateQueued},
+		{name: "delivery running", activity: domain.ActivityExited, turn: domain.TurnStateRunning},
+		{name: "failed attempt", activity: domain.ActivityExited, turn: domain.TurnStateFailed, want: ended},
+		{name: "resumed and notified late", activity: domain.ActivityIdle, delivered: &late, want: ended},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worker := liveWorker()
+			worker.Mode = domain.SessionModeChat
+			worker.Activity.State, worker.IsTerminated, worker.HibernatedAt = tc.activity, tc.terminated, tc.hibernated
+			store := reviewNoticeTurnStore{fakeStore: &fakeStore{}, turns: map[string]domain.TurnState{}}
+			if tc.turn != "" {
+				store.turns[domain.ReviewDoneClientIDPrefix+"run:0"] = tc.turn
+			}
+			run := domain.ReviewRun{ID: "run", ReviewID: review.ID, RequesterSessionID: worker.ID,
+				Status: domain.ReviewRunCompleted, EndedAt: &ended, WorkerNotice: domain.ReviewWorkerNoticePending}
+			if tc.delivered != nil {
+				run.WorkerNotice, run.DeliveredAt = domain.ReviewWorkerNoticeSent, tc.delivered
+				run.WorkerNoticeAttemptedAt = &failed
+			}
+			engine := New(Deps{Store: store, Sessions: fakeSessions{rec: worker, ok: true}, Clock: func() time.Time { return late }})
+			if got, err := engine.reviewerRunSettlement(t.Context(), review, []domain.ReviewRun{run}); err != nil || !got.Equal(tc.want) {
+				t.Fatalf("settlement = %v, err = %v, want %v", got, err, tc.want)
+			}
+		})
 	}
 }

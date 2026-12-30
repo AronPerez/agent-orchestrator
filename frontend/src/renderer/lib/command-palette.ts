@@ -35,7 +35,7 @@ import { renderedSnippetText } from "./chat-annotation-navigation";
 import { getSessionRowMarker, getSessionStatusDotView } from "./session-presentation";
 import { importableProject } from "./session-import";
 import type { ReactNode } from "react";
-import type { ArtifactRow } from "./artifacts";
+import { artifactTitle, type ArtifactRow } from "./artifacts";
 import type { PickerArtifact } from "./artifact-picker";
 import type { MenuEntry } from "../components/menu-model";
 
@@ -68,6 +68,7 @@ export type NavigateTarget =
 	| { to: "/fleet" }
 	| { to: "/backlog" }
 	| { to: "/swarms" }
+	| { to: "/pull-requests" }
 	| { to: "/projects/$projectId"; params: { projectId: string } }
 	| { to: "/projects/$projectId/settings"; params: { projectId: string } }
 	| { to: "/projects/$projectId/sessions/$sessionId"; params: { projectId: string; sessionId: string } }
@@ -1757,7 +1758,7 @@ export function buildArtifactCommands(matches: readonly PickerArtifact[], hostLa
 		return {
 			id: `artifact:${item.key}`,
 			group: "artifacts",
-			title: row.name,
+			title: artifactTitle(row.name),
 			...(place ? { subtitle: place } : {}),
 			...(machine ? { machine } : {}),
 			keywords: [row.path, item.groupName, row.sessionTitle].filter(Boolean),

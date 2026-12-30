@@ -115,7 +115,7 @@ export function SwarmWorkerRows({ draftId, hostId, projectId, limited, defaultAg
 					</li>
 				))}
 			</ul>
-			<div className="flex items-center justify-end gap-1">
+			<div className="flex flex-wrap items-center justify-end gap-1">
 				<SwarmSuggest draftId={draftId} hostId={hostId} projectId={projectId} limited={limited} editingRow={editingRow} onDone={onDone} />
 				<Button
 					type="button"

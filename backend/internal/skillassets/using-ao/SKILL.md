@@ -41,6 +41,7 @@ trigger: "Using the `ao` CLI, setting up Orchestrator for a user, importing exis
 | `media` | Post a photo or video inline in a chat thread | Showing a screenshot, photo, or video recording in chat | [commands/media.md](commands/media.md) |
 | `computer` | List and call the session’s desktop tools | Inspect windows and interact with native apps | [commands/cua.md](commands/cua.md) |
 | `browser` | Inspect and control the session's shared live browser | Verifying a web app through snapshots, interactions, waits, screenshots, console, and errors; `batch` runs a known multi-step flow in one call | [commands/browser.md](commands/browser.md) |
+| `browser_run` (tool) | Run JavaScript in the session's live browser: read pages, look up several things at once, fill in forms | Before your first `browser_run` call | [commands/browser-run.md](commands/browser-run.md) |
 | `browser` (remote host) | Drive the host's shared remote Chromium, used when `AO_AGENT_BROWSER_URL` is set | Same browser verification on a self-hosted remote host; one browser is shared across sessions | [commands/browser-remote.md](commands/browser-remote.md) |
 | `login`, `hosts`, `remote` | Sign in to the user's Orchestrator account, list its machines and run commands on one with `--host`, or turn this machine's remote access on or off | Setting up a VM or other headless machine so the user's desktops and phones can use it, or working on another of the user's machines | [commands/hosts.md](commands/hosts.md) |
 | `device` | Open, install onto and release an iOS Simulator or Android Emulator for this session | Verifying a mobile app on a device the user watches in the Device tab | [commands/device.md](commands/device.md) |
@@ -58,7 +59,7 @@ trigger: "Using the `ao` CLI, setting up Orchestrator for a user, importing exis
 
 ## Conventions
 
-- When the user asks you to set up Orchestrator, add their first project, or get them started, read [commands/setup.md](commands/setup.md) first and follow it: run `ao setup` when it is available.
+- When the user asks you to set up Orchestrator, add their first project, or get them started, read [commands/setup.md](commands/setup.md) first and follow it: install the CLI with `curl -fsSL https://orchestrator.inc/cli/install.sh | sh` if `ao` is missing, then run `ao setup`.
 - For importing existing agent conversations from outside Orchestrator, read [commands/import.md](commands/import.md). This includes Claude Code and Codex terminal sessions.
 - Every `ao` command accepts `--json`: it prints one JSON value on stdout (`ao serve --foreground` can exit with none; use `ao serve --json`), and a failure prints `{"error": {"message", "code", "requestId", "exitCode", "hint", "suggestions"}}` on one line of stderr. Interactive commands, command groups and internal processes refuse it with exit 2.
 - The `ao` tool server gives a Chat session commands as tools: `subagent_start`, `session_spawn`, `session_wait`, `session_read`, `session_send`, `session_list`, `pending_list`, `pending_respond`, `pr_status`, `pr_watch`, `pr_subscribe` (only while Background CI is on), `report`, and others. Each does what the matching `ao` command does, and works when the shell cannot reach the daemon. The `actions` and `call` tools reach the catalog actions that have no named tool, as `ao actions` and `ao call` do. After `session_spawn`, call `session_wait` rather than polling `ao session ls`. After you give a Chat session a task, `session_wait` with `until: "done"` waits until the task and its workers finished and returns its `reply`. `subagent_start` and `session_spawn` run in any mode except plan mode, and what they start is held to this session's permission mode. Other tools that change another session run only when this session has full access and is not in plan mode, except on a subagent this session started. When one refuses, run the matching `ao` command if the shell can reach the daemon; it asks the user for approval as any command does. Otherwise ask the user to do that step in Orchestrator, or to set this session to full access.
@@ -69,10 +70,11 @@ trigger: "Using the `ao` CLI, setting up Orchestrator for a user, importing exis
 - A failed command prints its error on stderr, then `Did you mean this?` with the closest command or flag names when you mistyped one, and, when the next step is known, a `hint:` line with the command to run (for example `ao session ls` after an unknown session id). When there is a hint, follow it before retrying.
 - `-p` is short for `--project` on every command that takes it; on session subcommands it scopes the lookup to one project.
 - Session and project ids are shown by `ao session ls` and `ao project ls`.
-- To refer to a session in Orchestrator Chat or the Orchestrator terminal, use the canonical in-app
-  link `ao://sessions/{project-id}/{session-id}`. Read
-  [commands/session.md](commands/session.md) for identity, encoding, and safety
-  rules before constructing one.
+- Never give the user a session's ID or number. Wherever they read about a
+  session, write its bare link `ao://sessions/{project-id}/{session-id}`, with no
+  link text or backticks. If Orchestrator did not start you, your chat can't open
+  that link: write the session's title instead. Read [commands/session.md](commands/session.md) for
+  where the IDs come from and what to write when you can't link one.
 - To point the user at a place in the app (a Settings page, Artifacts, Automations,
   a project's board or settings, or one section of a page), link it, for example
   `ao://settings/mobile`. Read [commands/links.md](commands/links.md) for every link.
