@@ -1,51 +1,187 @@
 package daemon
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 )
 
-func TestPersistentChatHostKeepSetUsesDurableOwnership(t *testing.T) {
-	before := time.Now().UTC()
-	records := []domain.SessionRecord{
-		{ID: "live-chat", Mode: domain.SessionModeChat, Harness: domain.HarnessCodex},
-		{ID: "terminated-chat", Mode: domain.SessionModeChat, Harness: domain.HarnessCodex, IsTerminated: true},
-		{ID: "tui", Mode: domain.SessionModeTUI, Harness: domain.HarnessCodex},
-		{ID: "other-provider", Mode: domain.SessionModeChat, Harness: domain.HarnessClaudeCode},
-		{ID: "hibernated-chat", Mode: domain.SessionModeChat, Harness: domain.HarnessCodex, HibernatedAt: &before},
+type hostSweepStore struct {
+	sessions []domain.SessionRecord
+	reviews  []domain.Review
+	err      error
+}
+
+func (s hostSweepStore) GetSession(_ context.Context, id domain.SessionID) (domain.SessionRecord, bool, error) {
+	if s.err != nil {
+		return domain.SessionRecord{}, false, s.err
 	}
-	keep := persistentChatHostKeepSet(records, []domain.Review{{ID: "recoverable-review"}})
-	if len(keep) != 3 {
-		t.Fatalf("keep = %v, want both live Chat providers and the reviewer", keep)
+	for _, rec := range s.sessions {
+		if rec.ID == id {
+			return rec, true, nil
+		}
 	}
-	if _, ok := keep["live-chat"]; !ok {
-		t.Fatalf("keep = %v, missing live-chat", keep)
+	return domain.SessionRecord{}, false, nil
+}
+
+func (s hostSweepStore) GetReviewByID(_ context.Context, id string) (domain.Review, bool, error) {
+	for _, review := range s.reviews {
+		if review.ID == id {
+			return review, true, nil
+		}
 	}
-	if _, ok := keep["other-provider"]; !ok {
-		t.Fatalf("keep = %v, missing other-provider", keep)
+	return domain.Review{}, false, nil
+}
+
+func TestStartupRemovesOnlyUnownedChatHostFolders(t *testing.T) {
+	data := t.TempDir()
+	root := filepath.Join(data, "chat-hosts")
+	now := time.Now()
+	store := hostSweepStore{
+		sessions: []domain.SessionRecord{{ID: "asleep", Mode: domain.SessionModeChat, HibernatedAt: &now}},
+		reviews:  []domain.Review{{ID: "paused", ReviewerActivityState: domain.ActivityIdle}, {ID: "parked", ReviewerActivityState: domain.ActivityExited}},
 	}
-	if _, ok := keep["review-recoverable-review"]; !ok {
-		t.Fatalf("keep = %v, missing recoverable reviewer host", keep)
+	for _, id := range []string{"orphan", "asleep", "review-paused", "review-parked"} {
+		dir := filepath.Join(root, id)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"acp-prompt.journal", "background-tasks.json"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := reconcilePersistentChatHosts(t.Context(), data, store, "current", slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "orphan")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("ownerless folder still present or inaccessible: %v", err)
+	}
+	for _, id := range []string{"asleep", "review-paused", "review-parked"} {
+		for _, name := range []string{"acp-prompt.journal", "background-tasks.json"} {
+			b, err := os.ReadFile(filepath.Join(root, id, name))
+			if err != nil || string(b) != "fixture" {
+				t.Errorf("%s recovery file %s: got %q, %v", id, name, b, err)
+			}
+		}
 	}
 }
 
-func TestSideHostsSurviveOnlyTheirDesktopLaunch(t *testing.T) {
-	dir := t.TempDir()
-	for _, id := range []string{"btw-current-one", "btw-current-two", "btw-previous-one", "main"} {
-		if err := os.MkdirAll(filepath.Join(dir, "chat-hosts", id), 0700); err != nil {
+func TestCurrentDesktopLaunchProtectsSideHostFolders(t *testing.T) {
+	data := t.TempDir()
+	for _, id := range []string{"btw-current-one", "btw-previous-one"} {
+		if err := os.MkdirAll(filepath.Join(data, "chat-hosts", id), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	keep := map[string]struct{}{}
-	keepLaunchSideHosts(dir, "current", keep)
-	if len(keep) != 2 {
-		t.Fatalf("kept side hosts: %v", keep)
+	if err := reconcilePersistentChatHosts(t.Context(), data, hostSweepStore{}, "current", slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := keep["btw-previous-one"]; ok {
-		t.Fatal("kept a previous desktop launch")
+	if _, err := os.Stat(filepath.Join(data, "chat-hosts", "btw-current-one")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(data, "chat-hosts", "btw-previous-one")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("previous launch host folder: %v", err)
+	}
+}
+
+func TestPersistentHostSweepKeepsResumableHistoryAndSearch(t *testing.T) {
+	ctx := t.Context()
+	store, workers := newSleepingChatWorkers(t)
+	worker := workers[0]
+	data := t.TempDir()
+	log := slog.New(slog.DiscardHandler)
+	agent := &answeringChat{}
+	newChat := func() *chatsvc.Service {
+		return chatsvc.New(chatsvc.Options{Store: store, Sessions: store, NewID: uuid.NewString, Drivers: agent, Log: log})
+	}
+	cfg := chatsvc.StartConfig{
+		SessionID: worker.ID, ProjectID: worker.ProjectID, Harness: worker.Harness,
+		WorkspacePath: worker.Metadata.WorkspacePath,
+	}
+	first := newChat()
+	t.Cleanup(func() { first.StopAll(context.Background()) })
+	controller, err := first.Start(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversationID := controller.ConversationID()
+	message := ports.ChatUserMessage{Text: "orchid fixture transcript", ClientMessageID: "one-prompt"}
+	turn, err := first.Send(ctx, worker.ID, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Stop(ctx, worker.ID); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(data, "chat-hosts", string(worker.ID))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"acp-prompt.journal", "background-tasks.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("resume fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reconcilePersistentChatHosts(ctx, data, store, "current", log); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"acp-prompt.journal", "background-tasks.json"} {
+		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != "resume fixture" {
+			t.Fatalf("preserved %s: %q, %v", name, b, err)
+		}
+	}
+	second := newChat()
+	t.Cleanup(func() { second.StopAll(context.Background()) })
+	cfg.ProviderConversationID = "provider-thread"
+	resumed, err := second.Start(ctx, cfg)
+	if err != nil || resumed.ConversationID() != conversationID {
+		t.Fatalf("resume lost the existing conversation: %v", err)
+	}
+	retry, err := second.Send(ctx, worker.ID, message)
+	if err != nil || (retry.ID != "" && retry.ID != turn.ID) {
+		t.Fatalf("retry of an old message returned %s, %v; want %s", retry.ID, err, turn.ID)
+	}
+	snapshot, err := store.LoadConversationSnapshot(ctx, conversationID)
+	if err != nil || len(snapshot.Messages) != 1 || snapshot.Messages[0].Text != message.Text {
+		t.Fatalf("restored transcript: %v, %v", snapshot.Messages, err)
+	}
+	hits, err := store.SearchConversationMessages(ctx, "orchid fixture")
+	if err != nil || len(hits) != 1 || hits[0].MessageID != snapshot.Messages[0].ID {
+		t.Fatalf("restored search: %v, %v", hits, err)
+	}
+	if len(agent.messages()) != 1 {
+		t.Fatalf("provider received the prompt %d times", len(agent.messages()))
+	}
+}
+
+func TestPersistentHostSweepRetainsFoldersWhenStoreIsUnavailable(t *testing.T) {
+	data := t.TempDir()
+	root := filepath.Join(data, "chat-hosts")
+	for _, name := range []string{"unknown-owner", "orphan"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := slog.New(slog.DiscardHandler)
+	if err := reconcilePersistentChatHosts(t.Context(), data, hostSweepStore{err: errors.New("store unavailable")}, "", log); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "unknown-owner")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "orphan")); err != nil {
+		t.Fatal(err)
 	}
 }

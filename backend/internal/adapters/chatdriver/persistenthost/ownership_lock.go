@@ -3,6 +3,8 @@ package persistenthost
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"hash/fnv"
 	"math"
 	"os"
 	"path/filepath"
@@ -26,7 +28,7 @@ type hostOwnershipMutationLock interface {
 	Release() error
 }
 
-type hostAdvisoryLockAcquire func(context.Context, string, time.Duration) (*datadirlock.Lock, error)
+type hostAdvisoryLockAcquire func(context.Context, string, string, time.Duration) (*datadirlock.Lock, error)
 
 type hostOwnershipRecord struct {
 	Token  string `json:"token"`
@@ -54,19 +56,18 @@ func (l *hostOwnershipQueueLock) Release() error {
 }
 
 func acquireHostOwnershipMutationLock(dataDir, sessionID string) (hostOwnershipMutationLock, error) {
-	return acquireHostOwnershipMutationLockWith(dataDir, sessionID, datadirlock.Acquire)
+	return acquireHostOwnershipMutationLockWith(dataDir, sessionID, datadirlock.AcquireNamed)
 }
 
 func acquireHostOwnershipMutationLockWith(
 	dataDir, sessionID string,
 	acquireAdvisory hostAdvisoryLockAcquire,
 ) (hostOwnershipMutationLock, error) {
-	dir, err := hostDir(dataDir, sessionID)
+	lockDir, lockName, err := hostOwnershipLockPath(dataDir, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	lockDir := filepath.Join(dir, ".ownership-lock")
-	lock, err := acquireAdvisory(context.Background(), lockDir, startupTimeout)
+	lock, err := acquireAdvisory(context.Background(), lockDir, lockName, startupTimeout)
 	if err == nil {
 		return lock, nil
 	}
@@ -74,12 +75,34 @@ func acquireHostOwnershipMutationLockWith(
 		return nil, errors.Errorf("%w: lock chat host ownership: %w", ErrOwnershipInconclusive, err)
 	}
 	queueLock, queueErr := acquireHostOwnershipQueueLock(
-		context.Background(), filepath.Join(lockDir, "queue"), startupTimeout,
+		context.Background(), filepath.Join(lockDir, "queue", lockName), startupTimeout,
 	)
 	if queueErr != nil {
 		return nil, errors.Errorf("%w: lock chat host ownership without advisory locks: %w", ErrOwnershipInconclusive, queueErr)
 	}
 	return queueLock, nil
+}
+
+func hostOwnershipLockPath(dataDir, sessionID string) (string, string, error) {
+	host, err := hostDir(dataDir, sessionID)
+	if err != nil {
+		return "", "", err
+	}
+	root := filepath.Join(dataDir, "chat-host-locks")
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(strings.ToLower(sessionID)))
+	name := fmt.Sprintf("%03x.lock", hash.Sum32()%1024)
+	lockPath := filepath.Join(root, name)
+	for _, path := range []string{filepath.Dir(host), host, root, lockPath} {
+		if info, err := os.Lstat(path); err == nil {
+			if (path != lockPath && !info.IsDir()) || (path == lockPath && !info.Mode().IsRegular()) {
+				return "", "", ErrOwnershipInconclusive
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", "", err
+		}
+	}
+	return root, name, nil
 }
 
 func acquireHostOwnershipQueueLock(

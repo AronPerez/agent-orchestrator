@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,6 +47,10 @@ func TestSideCloseRetiresOwnershipBeforeEffects(t *testing.T) {
 	for _, inMemory := range []bool{true, false} {
 		t.Run(map[bool]string{true: "normal", false: "journal-only"}[inMemory], func(t *testing.T) {
 			svc, side, conv := closeOwnershipFixture(t, t.TempDir(), inMemory)
+			hostDir := filepath.Join(svc.dataDir, "chat-hosts", side.ProviderHostID)
+			if err := os.MkdirAll(hostDir, 0700); err != nil {
+				t.Fatal(err)
+			}
 			stopped := false
 			svc.stopProviderHost = func(context.Context, domain.SessionID) error {
 				record, err := svc.sides.readForkRecordLocked(side.ID)
@@ -71,6 +76,9 @@ func TestSideCloseRetiresOwnershipBeforeEffects(t *testing.T) {
 			}
 			if _, err := os.Stat(svc.sides.forkJournalPath(side.ID)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("journal remains after successful cleanup: %v", err)
+			}
+			if _, err := os.Stat(hostDir); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("host folder remains after permanent close: %v", err)
 			}
 			svc.sides.deleteRegisteredFork(t.Context(), side, "child")
 			if len(conv.deleted) != 1 {

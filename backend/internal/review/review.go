@@ -2424,6 +2424,17 @@ func (e *Engine) terminateReviewer(ctx stdctx.Context, workerID domain.SessionID
 		if err := e.store.ArchiveReviewsBySession(ctx, workerID, e.clock()); err != nil {
 			return TerminateResult{}, err
 		}
+		if launcher, ok := e.launcher.(interface {
+			removeArchivedChatHost(stdctx.Context, string) error
+		}); ok {
+			for _, review := range reviews {
+				if review.InterfaceMode == domain.ReviewerInterfaceChat {
+					if err := launcher.removeArchivedChatHost(ctx, review.ID); err != nil {
+						slog.Default().WarnContext(ctx, "archived reviewer chat host cleanup skipped", "review", review.ID, "error", err)
+					}
+				}
+			}
+		}
 		return TerminateResult{}, nil
 	}
 	cancelled := make([]domain.ReviewRun, 0, len(active))

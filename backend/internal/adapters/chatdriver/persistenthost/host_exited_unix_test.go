@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -641,13 +642,16 @@ func TestKilledSharedHostStillBlocksAfterTheAppUpdates(t *testing.T) {
 func TestReconcileKeepsTheRecordOfAKilledSharedConversation(t *testing.T) {
 	chats := newSharedChats(t, false)
 	chats.killedHost()
-	if err := Reconcile(context.Background(), chats.dataDir, nil); err != nil {
+	if err := Reconcile(context.Background(), chats.dataDir, nil, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	chats.refused("old-a")
 
 	chats.hostsFromAnEarlierBoot()
-	if err := Reconcile(context.Background(), chats.dataDir, nil); err != nil {
+	editDescriptor(t, chats.config("old-a"), func(d map[string]any) {
+		d["providerStart"] = earlierBoot(t) + " 1"
+	})
+	if err := Reconcile(context.Background(), chats.dataDir, nil, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readDescriptor(chats.dataDir, "old-a"); !errors.Is(err, os.ErrNotExist) {

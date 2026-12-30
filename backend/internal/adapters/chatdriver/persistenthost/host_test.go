@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -999,43 +1000,213 @@ func awaitSilentHandshake(t *testing.T, accepted <-chan silentHandshake) net.Con
 	}
 }
 
-func TestReconcileKeepsDurableSessionAndStopsOrphan(t *testing.T) {
-	dataDir := t.TempDir()
-	workdir := t.TempDir()
-	start := func(sessionID string) <-chan error {
-		done := make(chan error, 1)
-		cfg := Config{SessionID: sessionID, DataDir: dataDir, Workdir: workdir,
-			Env:  append(os.Environ(), "AO_CHAT_HOST_PROVIDER_HELPER=1"),
-			Argv: []string{os.Args[0], "-test.run=TestProviderHelper"}}
-		go func() { done <- Run(context.Background(), cfg) }()
-		_ = awaitDescriptor(t, dataDir, sessionID)
-		return done
-	}
-	keepDone := start("keep")
-	orphanDone := start("orphan")
+func TestHostFolderCleanupPreservesUncertainOwnership(t *testing.T) {
+	for _, name := range []string{"startup", "close"} {
+		t.Run(name, func(t *testing.T) {
+			data := t.TempDir()
+			root := filepath.Join(data, "chat-hosts")
+			keep := []string{"lock-held", "mutation-held", "legacy-held", "launching", "unknown-descriptor", "unknown-version", "unknown-pid", "unknown-lock", "ambiguous-launch"}
+			for _, id := range append(slices.Clone(keep), "orphan") {
+				if err := os.MkdirAll(filepath.Join(root, id), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, fixture := range []struct{ id, name, contents string }{
+				{"lock-held", "host.lock", strconv.Itoa(os.Getpid())},
+				{"unknown-descriptor", "host.json", "{broken"},
+				{"unknown-lock", "host.lock", "unknown"},
+				{"ambiguous-launch", "host.launch.unrecognized.json", "{}"},
+			} {
+				if err := os.WriteFile(filepath.Join(root, fixture.id, fixture.name), []byte(fixture.contents), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, d := range []Descriptor{
+				{SessionID: "unknown-version", Version: ProtocolVersion + 1, PID: 1 << 30, Address: "127.0.0.1:1", Token: "test"},
+				{SessionID: "unknown-pid", Version: ProtocolVersion, Address: "127.0.0.1:1", Token: "test"},
+			} {
+				if err := writeDescriptor(data, d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			legacy, err := datadirlock.Acquire(t.Context(), filepath.Join(root, "legacy-held", ".ownership-lock"), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = legacy.Release() })
+			if _, err := reserveLaunchIntent(data, "launching"); err != nil {
+				t.Fatal(err)
+			}
+			mutation, err := acquireHostOwnershipMutationLock(data, "mutation-held")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = mutation.Release() })
 
-	if err := Reconcile(context.Background(), dataDir, map[string]struct{}{"keep": {}}); err != nil {
-		t.Fatalf("reconcile: %v", err)
+			if name == "startup" {
+				if err := Reconcile(t.Context(), data, nil, slog.New(slog.DiscardHandler)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				for _, id := range keep {
+					_ = RemoveClosedFolder(t.Context(), data, id)
+				}
+				if err := RemoveClosedFolder(t.Context(), data, "orphan"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, id := range keep {
+				if _, err := os.Stat(filepath.Join(root, id)); err != nil {
+					t.Errorf("did not retain %s: %v", id, err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(root, "orphan")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("orphan folder: %v, want removed", err)
+			}
+		})
 	}
-	select {
-	case err := <-orphanDone:
-		if err != nil {
-			t.Fatalf("orphan host exit: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("orphan host survived reconciliation")
-	}
+}
 
-	d := awaitDescriptor(t, dataDir, "keep")
-	transport, err := attach(context.Background(), d, true)
+func TestHostFolderCleanupFencesANewLaunch(t *testing.T) {
+	data := t.TempDir()
+	id := "reopening"
+	path := filepath.Join(data, "chat-hosts", id)
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := openCleanupHostRoot(data)
 	if err != nil {
-		t.Fatalf("kept host is not attachable: %v", err)
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	started := make(chan struct{})
+	launch := make(chan error, 1)
+	removed, err := removeHostFolder(t.Context(), root, id, func(ctx context.Context, _ string) (bool, error) {
+		lockDir, lockName, err := hostOwnershipLockPath(data, id)
+		if err != nil {
+			return false, err
+		}
+		lock, err := datadirlock.AcquireNamed(ctx, lockDir, lockName, 0)
+		if !errors.Is(err, datadirlock.ErrLocked) {
+			_ = lock.Release()
+			t.Fatalf("cleanup did not hold the mutation lock: %v", err)
+		}
+		go func() {
+			close(started)
+			_, err := reserveLaunchIntent(data, id)
+			launch <- err
+		}()
+		<-started
+		return false, nil
+	}, datadirlock.AcquireNamed)
+	if err != nil || !removed {
+		t.Fatalf("initial folder removal: %v, %v", removed, err)
+	}
+	if err := <-launch; err != nil {
+		t.Fatalf("reopening after cleanup: %v", err)
+	}
+	if err := RemoveClosedFolder(t.Context(), data, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("launch lost its new ownership: %v", err)
+	}
+}
+
+func TestHostFolderCleanupRequiresAdvisoryLocks(t *testing.T) {
+	data := t.TempDir()
+	const id = "unverified"
+	path := filepath.Join(data, "chat-hosts", id)
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := openCleanupHostRoot(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	removed, err := removeHostFolder(t.Context(), root, id, nil, func(context.Context, string, string, time.Duration) (*datadirlock.Lock, error) {
+		return nil, datadirlock.ErrUnsupported
+	})
+	if removed || !errors.Is(err, datadirlock.ErrUnsupported) {
+		t.Fatalf("unsupported locking cleanup returned %v, %v", removed, err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHostFolderCleanupDoesNotFollowSymlinksOrRemoveInvalidKeys(t *testing.T) {
+	data := t.TempDir()
+	outside := t.TempDir()
+	root := filepath.Join(data, "chat-hosts")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(outside, "keep")
+	if err := os.WriteFile(sentinel, []byte("untouched"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "linked")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	invalid := filepath.Join(root, "invalid name")
+	if err := os.Mkdir(invalid, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Reconcile(t.Context(), data, nil, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{".", "..", "linked", "invalid name"} {
+		if err := RemoveClosedFolder(t.Context(), data, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{root, link, invalid, sentinel} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("protected fixture lost: %v", err)
+		}
+	}
+	alternate := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(alternate, "chat-hosts")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveClosedFolder(t.Context(), alternate, "keep"); !errors.Is(err, ErrOwnershipInconclusive) {
+		t.Fatalf("symlink root: %v", err)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReconcileKeepsLiveHostWithoutDurableOwner(t *testing.T) {
+	dataDir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	cfg := Config{SessionID: "live-host", DataDir: dataDir, Workdir: t.TempDir(),
+		Env:  append(os.Environ(), "AO_CHAT_HOST_PROVIDER_HELPER=1"),
+		Argv: []string{os.Args[0], "-test.run=TestProviderHelper"}}
+	go func() { done <- Run(ctx, cfg) }()
+	d := awaitDescriptor(t, dataDir, cfg.SessionID)
+	if err := Reconcile(t.Context(), dataDir, nil, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveClosedFolder(t.Context(), dataDir, cfg.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	transport, err := attach(t.Context(), d, true)
+	if err != nil {
+		t.Fatalf("live host is not attachable: %v", err)
 	}
 	_ = transport.Stdin.Close()
-	if err := Shutdown(context.Background(), dataDir, "keep"); err != nil {
-		t.Fatalf("shutdown kept host: %v", err)
+	if err := Shutdown(t.Context(), dataDir, cfg.SessionID); err != nil {
+		t.Fatal(err)
 	}
-	<-keepDone
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestDetachedHostStopsWhenItLosesItsDescriptor(t *testing.T) {
@@ -1203,7 +1374,7 @@ func TestAcquireHostLockReclaimsDeadOwner(t *testing.T) {
 func TestOwnershipMutationLockFallsBackWhenAdvisoryLocksUnsupported(t *testing.T) {
 	dataDir := t.TempDir()
 	sessionID := "unsupported-advisory-lock"
-	unsupported := func(context.Context, string, time.Duration) (*datadirlock.Lock, error) {
+	unsupported := func(context.Context, string, string, time.Duration) (*datadirlock.Lock, error) {
 		return nil, fmt.Errorf("lock probe: %w", datadirlock.ErrUnsupported)
 	}
 	first, err := acquireHostOwnershipMutationLockWith(dataDir, sessionID, unsupported)
@@ -1633,6 +1804,13 @@ func TestPriorBootRetirementSerializesReplacementPublication(t *testing.T) {
 
 	validated := make(chan struct{})
 	continueRetirement := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-continueRetirement:
+		default:
+			close(continueRetirement)
+		}
+	})
 	firstDone := make(chan error, 1)
 	go func() {
 		firstDone <- retirePriorBootHostOwnershipAfterValidation(dataDir, sessionID, func() {
@@ -1646,16 +1824,21 @@ func TestPriorBootRetirementSerializesReplacementPublication(t *testing.T) {
 		t.Fatal("first retirement did not reach validated ownership")
 	}
 
-	newToken, err := reserveLaunchIntent(dataDir, sessionID)
-	if err != nil {
-		t.Fatal(err)
+	type publication struct {
+		token string
+		err   error
 	}
-	t.Cleanup(func() { clearLaunchIntent(dataDir, sessionID, newToken) })
-	publishDone := make(chan error, 1)
-	go func() { publishDone <- publishLaunchReady(dataDir, sessionID, newToken, os.Getpid()) }()
+	publishDone := make(chan publication, 1)
+	go func() {
+		token, err := reserveLaunchIntent(dataDir, sessionID)
+		if err == nil {
+			err = publishLaunchReady(dataDir, sessionID, token, os.Getpid())
+		}
+		publishDone <- publication{token, err}
+	}()
 	select {
-	case err := <-publishDone:
-		t.Fatalf("replacement readiness crossed stale retirement: %v", err)
+	case result := <-publishDone:
+		t.Fatalf("replacement readiness crossed stale retirement: %v", result.err)
 	case <-time.After(150 * time.Millisecond):
 	}
 
@@ -1668,14 +1851,17 @@ func TestPriorBootRetirementSerializesReplacementPublication(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("first retirement did not finish")
 	}
+	var newToken string
 	select {
-	case err := <-publishDone:
-		if err != nil {
-			t.Fatalf("publish replacement readiness: %v", err)
+	case result := <-publishDone:
+		if result.err != nil {
+			t.Fatalf("publish replacement readiness: %v", result.err)
 		}
+		newToken = result.token
 	case <-time.After(5 * time.Second):
 		t.Fatal("replacement readiness did not publish after retirement")
 	}
+	t.Cleanup(func() { clearLaunchIntent(dataDir, sessionID, newToken) })
 
 	type replacementResult struct {
 		release func()

@@ -246,7 +246,7 @@ type helloResponse struct {
 }
 
 func hostDir(dataDir, sessionID string) (string, error) {
-	if sessionID == "" || filepath.Base(sessionID) != sessionID || strings.ContainsAny(sessionID, `/\\`) {
+	if sessionID == "." || !filepath.IsLocal(sessionID) || filepath.Base(sessionID) != sessionID || strings.ContainsAny(sessionID, `/\\`) {
 		return "", errors.New("invalid chat host session id")
 	}
 	if !filepath.IsAbs(dataDir) {
@@ -279,17 +279,17 @@ func acquireHostLock(dataDir, sessionID string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	ownershipLock, err := acquireHostOwnershipMutationLock(dataDir, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = ownershipLock.Release() }()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // Directories need execute permission; access is owner-only.
 		return nil, err
 	}
-	ownershipLock, err := acquireHostOwnershipMutationLock(dataDir, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = ownershipLock.Release() }()
 	path, _ := lockPath(dataDir, sessionID)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // AO-owned capability directory.
 	if errors.Is(err, os.ErrExist) {
@@ -359,17 +359,17 @@ func writeDescriptor(dataDir string, d Descriptor) error {
 	if err != nil {
 		return err
 	}
+	ownershipLock, err := acquireHostOwnershipMutationLock(dataDir, d.SessionID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ownershipLock.Release() }()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // Directories need execute permission; access is owner-only.
 		return err
 	}
-	ownershipLock, err := acquireHostOwnershipMutationLock(dataDir, d.SessionID)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = ownershipLock.Release() }()
 	b, err := json.Marshal(d)
 	if err != nil {
 		return err
@@ -553,57 +553,6 @@ type hostStartError struct{ err error }
 func (e hostStartError) Error() string        { return e.err.Error() }
 func (e hostStartError) Unwrap() error        { return e.err }
 func (e hostStartError) FailureCause() string { return "host_failed" }
-
-// Reconcile terminates compatible authenticated hosts whose durable session no
-// longer exists. Live-session hosts, incompatible hosts, and inconclusive probes
-// are preserved.
-func Reconcile(ctx context.Context, dataDir string, keep map[string]struct{}) error {
-	root := filepath.Join(dataDir, "chat-hosts")
-	entries, err := os.ReadDir(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		sessionID := entry.Name()
-		if _, ok := keep[sessionID]; ok {
-			continue
-		}
-		d, readErr := readDescriptor(dataDir, sessionID)
-		if readErr != nil {
-			continue
-		}
-		if d.Version != ProtocolVersion {
-			continue
-		}
-		if processalive.Exited(d.PID) {
-			if killedHostBlock(dataDir, sessionID, d.PID) != nil {
-				continue
-			}
-			// Claim the launch lock before cleaning a dead descriptor. If a new host
-			// already owns it, preserve its descriptor instead of deleting ownership
-			// state observed by a stale reconciler.
-			release, lockErr := acquireHostLock(dataDir, sessionID)
-			if lockErr != nil {
-				continue
-			}
-			path, _ := descriptorPath(dataDir, sessionID)
-			_ = os.Remove(path)
-			release()
-			continue
-		}
-		if shutdownErr := Shutdown(ctx, dataDir, sessionID); shutdownErr != nil {
-			errs = append(errs, errors.Errorf("reap chat host %s: %w", sessionID, shutdownErr))
-		}
-	}
-	return errors.Join(errs...)
-}
 
 func attachSession(ctx context.Context, d Descriptor, reconnected bool, newSession *poolRequest) (*Transport, error) {
 	if d.Version != ProtocolVersion {
