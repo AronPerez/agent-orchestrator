@@ -7173,6 +7173,31 @@ func (q *Queries) SelectRetryableConversationPrompt(ctx context.Context, arg Sel
 	return i, err
 }
 
+const selectReviewerTurnSettlement = `-- name: SelectReviewerTurnSettlement :one
+SELECT state, completed_at FROM conversation_turns
+WHERE conversation_id = ?1 AND handled_by_review_id = ?2
+ORDER BY (completed_at IS NULL OR state NOT IN ('completed', 'recovered', 'interrupted', 'failed', 'cancelled')) DESC,
+         completed_at DESC
+LIMIT 1
+`
+
+type SelectReviewerTurnSettlementParams struct {
+	ConversationID string
+	ReviewID       sql.NullString
+}
+
+type SelectReviewerTurnSettlementRow struct {
+	State       domain.TurnState
+	CompletedAt sql.NullTime
+}
+
+func (q *Queries) SelectReviewerTurnSettlement(ctx context.Context, arg SelectReviewerTurnSettlementParams) (SelectReviewerTurnSettlementRow, error) {
+	row := q.db.QueryRowContext(ctx, selectReviewerTurnSettlement, arg.ConversationID, arg.ReviewID)
+	var i SelectReviewerTurnSettlementRow
+	err := row.Scan(&i.State, &i.CompletedAt)
+	return i, err
+}
+
 const selectSessionForActivityProviderItem = `-- name: SelectSessionForActivityProviderItem :one
 SELECT current_session_id
 FROM conversations
