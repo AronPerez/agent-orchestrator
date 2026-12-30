@@ -917,6 +917,8 @@ WHERE conversation_activities.conversation_id = sqlc.arg(conversation_id)
   -- its turn settled is still in flight, and its terminal update skips a row that
   -- is no longer running, so settling it here would lose the real outcome.
   AND kind <> 'ao_action'
+  -- Fork: rows a live agent is still at.
+  AND NOT EXISTS (SELECT 1 FROM json_each(CAST(sqlc.arg(still_running) AS TEXT)) AS kept WHERE CAST(kept.value AS TEXT) = conversation_activities.id)
   AND (turn_id IN (
       -- Every settled turn in the conversation, including turns an earlier
       -- session handled before a handoff kept them in this timeline.
