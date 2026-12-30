@@ -577,14 +577,17 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 }
 
 // openingPromptSender is who wrote a spawn's opening prompt: its automation or the
-// parent that started it, unless the prompt continues a moved or forked conversation.
+// parent on this computer that started it, unless the prompt continues a moved or
+// forked conversation.
 func openingPromptSender(cfg ports.SpawnConfig, rec domain.SessionRecord) ports.PromptSender {
 	if cfg.Transfer != nil || cfg.MovedHere || cfg.Fork != nil {
 		return ports.PromptSender{}
 	}
 	sender := automationPromptSender(cfg)
 	sender.Content = ports.AttachmentImages(cfg.Attachments)
-	sender.SessionID = rec.ParentSessionID
+	if rec.ParentHostID == "" {
+		sender.SessionID = rec.ParentSessionID
+	}
 	return sender
 }
 

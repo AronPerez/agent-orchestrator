@@ -105,7 +105,9 @@ the destination machine; verify it before using the returned session ID.
 When an existing AO session runs `ao spawn --host`, the destination records
 the source as `parentHostId` plus `parentSessionId`. This is immutable lineage
 for fleet views; it does not grant the remote parent authority on the
-destination or inherit settings from a same-named destination session.
+destination or inherit settings from a same-named destination session. The
+worker's chat shows the brief as that session's message, named with this
+computer, when the destination runs a version that knows it.
 
 It prints `spawned session <id> "<name>" (<status>)`, with `in folder "<folder>"` after it for `--folder` (`, folder "<folder>" requested` with `--host`, whose daemon may be older); with `--json`,
 `{session: {id, status, displayName, url?, provisionState?, harness?, model?, modelPending?, effort?}, ...}`, where

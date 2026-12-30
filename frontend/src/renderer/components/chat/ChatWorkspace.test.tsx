@@ -5355,10 +5355,21 @@ describe("ChatWorkspace timeline", () => {
 		return snapshot;
 	}
 
-	it("docks a question the agent asks between turns and delivers the answer", async () => {
+	function addTurn(snapshot: ConversationSnapshot, state: "queued" | "running") {
+		const at = "2026-08-24T00:01:00Z";
+		snapshot.turns.push({ id: "next-turn", state, requestedAt: at });
+		snapshot.items.push({
+			kind: "message", id: "next-message", sequence: 103, revision: 0, turnId: "next-turn",
+			role: "user", origin: "human", text: "Use the staging data.", streaming: false, createdAt: at,
+		});
+	}
+
+	it.each(["no turn", "queued", "running"] as const)("docks a question the agent asks between turns and delivers the answer (next turn: %s)", async (next) => {
 		const user = userEvent.setup();
 		const onResolveInput = vi.fn();
-		render(<ChatWorkspace snapshot={questionBetweenTurns()} onResolveInput={onResolveInput} />);
+		const snapshot = questionBetweenTurns();
+		if (next !== "no turn") addTurn(snapshot, next);
+		render(<ChatWorkspace snapshot={snapshot} onResolveInput={onResolveInput} />);
 
 		const dock = within(screen.getByTestId("elicitation-composer-dock"));
 		expect(dock.getAllByText(codexInput.detail.message).length).toBeGreaterThan(0);
@@ -5371,8 +5382,11 @@ describe("ChatWorkspace timeline", () => {
 	// The agent's process holding the question is gone; the next start closes it.
 	// Its tool row stays, so the question is still readable. Alone, the row is not
 	// folded into a "Ran N tool calls" group with the work before it.
-	it.each(["stopped", "hibernated"] as const)("does not dock a question asked between turns once the agent is %s", async (state) => {
+	it.each([
+		["stopped", false], ["hibernated", false], ["stopped", true], ["hibernated", true],
+	] as const)("does not dock a question asked between turns once the agent is %s (message waiting: %s)", async (state, waiting) => {
 		const snapshot = questionBetweenTurns();
+		if (waiting) addTurn(snapshot, "queued");
 		snapshot.items = snapshot.items.filter((item) => item.id !== "ci-check");
 		snapshot.controller = { state };
 		render(<ChatWorkspace snapshot={snapshot} onResolveInput={vi.fn()} />);

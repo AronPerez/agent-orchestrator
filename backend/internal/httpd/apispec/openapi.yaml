@@ -47624,6 +47624,11 @@ components:
           enum:
           - artifact
           type: string
+        senderHost:
+          $ref: '#/components/schemas/MessageSenderHost'
+        senderName:
+          maxLength: 60
+          type: string
         senderSessionId:
           type: string
         terminateOnPrMerge:

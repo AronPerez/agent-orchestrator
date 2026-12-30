@@ -1386,6 +1386,9 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		})
 	}
 	if err != nil {
+		if cfg.ReconnectOnly && owner.Kind == domain.ConversationOwnerReview && errors.Is(err, ports.ErrChatHostNotRunning) {
+			s.settleReviewerIfGone(ctx, owner, hostID, nil)
+		}
 		return nil, err
 	}
 	liveReconnect := false
