@@ -438,7 +438,7 @@ PY
 		[[ "$(readlink "$tmp/host/current")" == "$good" ]] || { printf '%s\n' 'unready release left the new release active' >&2; exit 1; }
 		[[ "$(grep -c '^restart$' "$tmp/restarts.log")" == 2 ]] || { printf '%s\n' 'unready release did not restart the previous service' >&2; exit 1; }
 		;;
-	desktop-upgrade|headless-upgrade|delayed-desktop-upgrade|unanswered-desktop-upgrade|failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon|stale-desktop-readiness|interrupted-desktop-upgrade|interrupted-before-app-claim|detached-desktop-start|desktop-ready-before-rollback|desktop-ready-during-rollback|desktop-ready-after-decision|desktop-open-upgrade|desktop-open-swap-failed|desktop-open-selection-failed)
+	desktop-upgrade|headless-upgrade|delayed-desktop-upgrade|unanswered-desktop-upgrade|failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon|stale-desktop-readiness|interrupted-desktop-upgrade|interrupted-before-app-claim|detached-desktop-start|desktop-ready-before-rollback|desktop-ready-during-rollback|desktop-ready-after-decision|desktop-open-upgrade|desktop-open-twice|desktop-open-swap-failed|desktop-open-selection-failed)
 		export HOME="$tmp/home" AO_HOST_INSTALL_DIR="$tmp/host" AO_DATA_DIR="$tmp/data" AO_RUN_FILE="$tmp/run.json"
 		export TEST_EVENTS="$tmp/events" TEST_STATUS="$tmp/status" TEST_UPGRADE_CASE="$1"
 		export TEST_DAEMON_ALIVE="$tmp/daemon-alive"
@@ -471,13 +471,19 @@ case "$1" in
     else
       /bin/cat "$TEST_STATUS"
     fi ;;
-  stop) printf '{"state":"stopped"}\n' > "$TEST_STATUS" ;;
+  stop)
+    if [ -n "${TEST_INSTALLED_APP:-}" ]; then
+      echo daemon-stop >> "$TEST_EVENTS"
+      rm "$TEST_DAEMON_ALIVE"
+    fi
+    printf '{"state":"stopped"}\n' > "$TEST_STATUS" ;;
 esac
 SH
 		cat > "$tmp/bin/launchctl" <<'SH'
 #!/bin/sh
 case "$1" in
   bootout)
+    [ -z "${TEST_INSTALLED_APP:-}" ] || echo service-bootout >> "$TEST_EVENTS"
     if [ -f "$TEST_DAEMON_ALIVE" ] && [ -f "$TEST_FALLBACK_BOOT" ]; then
       echo fallback-stop-requested >> "$TEST_EVENTS"
       if [ "$TEST_UPGRADE_CASE" != stuck-fallback-daemon ]; then
@@ -498,7 +504,6 @@ case "$1" in
       echo fallback-start >> "$TEST_EVENTS"
       : > "$TEST_FALLBACK_BOOT"
       case "$TEST_UPGRADE_CASE" in
-        desktop-open-*) : > "$TEST_DAEMON_ALIVE" ;;
         failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon)
           : > "$TEST_DAEMON_ALIVE"
           printf '{"state":"not ready"}\n' > "$TEST_STATUS"
@@ -609,28 +614,59 @@ SH
 			export TEST_STAGED_APP="$app" TEST_INSTALLED_APP="$tmp/installed/${app##*/}"
 			mkdir -p "$TEST_INSTALLED_APP/Contents/MacOS"
 			printf 'old\n' > "$TEST_INSTALLED_APP/old-build"
-			printf 'new\n' > "$app/new-build"
-			args+=(--replace-running-app "$TEST_INSTALLED_APP")
+			printf 'new\n' > "$app/build-id"
+			printf 'new\n' > "$app/Contents/Resources/daemon/build-id"
+			: > "$TEST_DAEMON_ALIVE"
+			if [[ "$1" == desktop-open-twice ]]; then
+				printf '{"state":"ready","pid":123,"executablePath":"%s/current/resources/daemon/ao"}\n' "$AO_HOST_INSTALL_DIR" > "$TEST_STATUS"
+			fi
+			cp "$TEST_STATUS" "$tmp/prior-status"
+			args=(--app "$app" --upgrade --replace-running-app "$TEST_INSTALLED_APP")
 			TEST_SYSTEM_PYTHON="$(command -v python3)"
 			export TEST_SYSTEM_PYTHON
+			export TEST_TRANSACTION_STUB="$tmp/transaction" TEST_PRIOR_STATUS="$tmp/prior-status"
+			mkdir "$TEST_TRANSACTION_STUB"
+			cat > "$TEST_TRANSACTION_STUB/sitecustomize.py" <<'PY'
+import ctypes, errno, os
+from pathlib import Path
+from types import SimpleNamespace
+
+case = os.environ["TEST_UPGRADE_CASE"]
+host = Path(os.environ["AO_HOST_INSTALL_DIR"])
+replace = os.replace
+
+def select(src, dst):
+    if case == "desktop-open-selection-failed" and Path(src).name == "current-next":
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    replace(src, dst)
+
+def swap(bundle, installed, flags):
+    bundle, installed = (Path(os.fsdecode(path)) for path in (bundle, installed))
+    assert flags == 2 and (host / "loaded").is_file()
+    assert Path(os.environ["TEST_DAEMON_ALIVE"]).is_file()
+    assert Path(os.environ["TEST_STATUS"]).read_bytes() == Path(os.environ["TEST_PRIOR_STATUS"]).read_bytes()
+    payload = host / "current" / "resources" / "daemon" / "build-id"
+    assert payload.read_bytes() == (bundle / "build-id").read_bytes()
+    with open(os.environ["TEST_EVENTS"], "a") as events:
+        events.write("bundle-swap\n")
+    if case == "desktop-open-swap-failed":
+        ctypes.set_errno(errno.EIO)
+        return -1
+    saved = bundle.with_suffix(".previous")
+    installed.rename(saved)
+    bundle.rename(installed)
+    saved.rename(bundle)
+    return 0
+
+os.replace = select
+ctypes.CDLL = lambda *args, **kwargs: SimpleNamespace(renamex_np=swap)
+PY
 			rm "$tmp/bin/python3"
 			cat > "$tmp/bin/python3" <<'SH'
 #!/bin/sh
 if [ "$1" = - ] && [ "${2:-}" = "$TEST_STAGED_APP" ] && [ "${3:-}" = "$TEST_INSTALLED_APP" ]; then
-  current="$(readlink "$AO_HOST_INSTALL_DIR/current")"
-  [ "$current" != "$TEST_PRIOR_RELEASE" ] &&
-    /usr/bin/grep -Fq "\"executablePath\":\"$current/resources/daemon/ao\"" "$TEST_STATUS" &&
-    [ -f "$AO_HOST_INSTALL_DIR/loaded" ] && [ -f "$TEST_INSTALLED_APP/old-build" ] || exit 2
-  echo bundle-swap >> "$TEST_EVENTS"
-  [ "$TEST_UPGRADE_CASE" != desktop-open-swap-failed ] || exit 1
-  /bin/mv "$TEST_INSTALLED_APP" "$TEST_STAGED_APP.before"
-  /bin/mv "$TEST_STAGED_APP" "$TEST_INSTALLED_APP"
-  /bin/mv "$TEST_STAGED_APP.before" "$TEST_STAGED_APP"
-  exit
+  PYTHONPATH="$TEST_TRANSACTION_STUB" exec "$TEST_SYSTEM_PYTHON" "$@"
 fi
-case "$TEST_UPGRADE_CASE:$1:${2:-}" in
-  desktop-open-selection-failed:-c:*os.replace*) exit 1 ;;
-esac
 exec "$TEST_SYSTEM_PYTHON" "$@"
 SH
 			chmod +x "$tmp/bin/python3"
@@ -705,19 +741,36 @@ SH
 				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\napp-daemon-start' ]] ||
 					{ printf '%s\n' 'Desktop rollback started a second daemon.' >&2; exit 1; }
 				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" != "$prior" && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
-			desktop-open-upgrade)
-				[[ "$result" == 0 && "$(cat "$TEST_EVENTS")" == $'fallback-start\nbundle-swap' ]] ||
+			desktop-open-upgrade|desktop-open-twice)
+				[[ "$result" == 0 && "$(cat "$TEST_EVENTS")" == bundle-swap ]] ||
 					{ cat "$tmp/out" "$TEST_EVENTS" >&2; exit 1; }
-				[[ -f "$TEST_INSTALLED_APP/new-build" && -f "$app/old-build" && -f "$AO_HOST_INSTALL_DIR/loaded" ]]
-				grep -Fq "$(readlink "$AO_HOST_INSTALL_DIR/current")/resources/daemon/ao" "$TEST_STATUS" ;;
+				first_staged="$(readlink "$AO_HOST_INSTALL_DIR/current")"
+				[[ "$(cat "$TEST_INSTALLED_APP/build-id")" == new && -f "$app/old-build" ]]
+				[[ "$(cat "$first_staged/resources/daemon/build-id")" == new ]]
+				if [[ "$1" == desktop-open-twice ]]; then
+					mkdir -p "$app/Contents"
+					cp -R "$tmp/pkg/resources" "$app/Contents/Resources"
+					printf 'newer\n' > "$app/build-id"
+					printf 'newer\n' > "$app/Contents/Resources/daemon/build-id"
+					PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 ||
+						{ cat "$tmp/out" "$TEST_EVENTS" >&2; exit 1; }
+					[[ "$(cat "$TEST_EVENTS")" == $'bundle-swap\nbundle-swap' ]]
+					newest="$(readlink "$AO_HOST_INSTALL_DIR/current")"
+					[[ "$newest" != "$first_staged" && "$(cat "$newest/resources/daemon/build-id")" == newer ]]
+					[[ "$(cat "$TEST_INSTALLED_APP/build-id")" == newer ]]
+				fi
+				[[ -f "$AO_HOST_INSTALL_DIR/loaded" && -f "$TEST_DAEMON_ALIVE" ]]
+				cmp "$tmp/prior-status" "$TEST_STATUS" ;;
 			desktop-open-swap-failed|desktop-open-selection-failed)
-				expected=service-start
-				[[ "$1" != desktop-open-swap-failed ]] || expected=$'fallback-start\nbundle-swap\nfallback-stop-requested\nservice-start'
+				expected=""
+				[[ "$1" != desktop-open-swap-failed ]] || expected='bundle-swap'
 				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == "$expected" ]] ||
 					{ cat "$tmp/out" "$TEST_EVENTS" >&2; exit 1; }
 				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && -f "$AO_HOST_INSTALL_DIR/loaded" ]]
-				[[ -f "$TEST_INSTALLED_APP/old-build" && -f "$app/new-build" && ! -f "$TEST_DAEMON_ALIVE" ]]
-				grep -Fq "$prior/resources/daemon/ao" "$TEST_STATUS" ;;
+				[[ -f "$TEST_INSTALLED_APP/old-build" && -f "$app/build-id" && -f "$TEST_DAEMON_ALIVE" ]]
+				cmp "$tmp/prior-status" "$TEST_STATUS"
+				staged_releases=("$AO_HOST_INSTALL_DIR"/releases/*)
+				[[ "${staged_releases[*]}" == "$prior" ]] ;;
 			desktop-ready-*)
 				if [[ "$1" == desktop-ready-after-decision ]]; then
 					[[ "$result" == 1 ]] || { cat "$tmp/out" >&2; exit 1; }

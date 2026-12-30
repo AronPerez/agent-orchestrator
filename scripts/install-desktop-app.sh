@@ -226,14 +226,14 @@ if "$old_app_open"; then
   install_stage="$(mktemp -d "${dest%/}/.ao-desktop-install.XXXXXX")"
   install_result=0
   if copy_and_sign_app "$install_stage"; then
-    "${script_dir}/setup-self-hosted.sh" --app "$install_stage/$app_name" --upgrade --launch-app \
+    "${script_dir}/setup-self-hosted.sh" --app "$install_stage/$app_name" --upgrade \
       --replace-running-app "$app_dest" || install_result=$?
   else
     install_result=1
   fi
   rm -rf "$install_stage"
   [ "$install_result" -eq 0 ] || exit "$install_result"
-  printf '%s\n' 'Orchestrator is updated and running. The window that is still open is the old version; restart the app when it offers to, or quit it from its menu bar icon and open it again.'
+  printf '%s\n' 'Installed. Orchestrator is still running the old version. Restart the app when it offers to, or quit it from its menu bar icon and open it again, to finish the update.'
   exit 0
 fi
 

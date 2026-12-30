@@ -118,7 +118,7 @@ case "${1:-}" in
 		expect "$(setup_args "$host_command" '' --no-daemon)" ""
 		expect "$(setup_args "$host_command" '' --no-launch)" "--app $installed"
 		;;
-	old-app-stays-open|old-app-quits|old-app-staging-failed)
+	old-app-stays-open|old-app-stays-open-no-launch|old-app-quits|old-app-staging-failed)
 		if [[ "$(uname -s)" != Darwin ]]; then printf 'PASS %s (skipped: needs macOS)\n' "$1"; exit 0; fi
 		make_built_app
 		cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -127,9 +127,8 @@ case "${1:-}" in
 <key>CFBundleIdentifier</key><string>dev.aoagents.test-installer</string>
 </dict></plist>
 PLIST
-		for command in xattr open; do
-			printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/$command"
-		done
+		printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/xattr"
+		printf '%s\n' '#!/bin/sh' 'echo open >> "$TEST_QUIT_EVENTS"' > "$tmp/bin/open"
 		printf '%s\n' '#!/bin/sh' '/bin/sleep 0.05' > "$tmp/bin/sleep"
 		printf '%s\n' '#!/bin/sh' '[ "$*" = "getenv AO_DAEMON_COMMAND" ] && printf "exec %s/.ao/host/current/resources/daemon/ao daemon\n" "$HOME"' 'exit 0' > "$tmp/bin/launchctl"
 		printf '%s\n' '#!/bin/sh' 'echo force-quit >> "$TEST_QUIT_EVENTS"' > "$tmp/bin/pkill"
@@ -163,16 +162,17 @@ kill() {
 SH
 		cat > "$repo/scripts/setup-self-hosted.sh" <<'SH'
 #!/bin/sh
-if [ "$TEST_QUIT_CASE" = old-app-stays-open ]; then
-  [ "$#" = 6 ] && [ "$5" = --replace-running-app ] || exit 2
-  [ -f "$6/old-build" ] && [ -f "$2/Contents/MacOS/agent-orchestrator" ] || exit 2
-  [ "$(cat "$TEST_PROCESS_STATE")" = running ] || exit 2
-  rm "$6/old-build"
-else
-  [ "$#" = 4 ] && [ "$(cat "$TEST_PROCESS_STATE")" = gone ] || exit 2
-fi
+case "$TEST_QUIT_CASE" in
+  old-app-stays-open*)
+    [ "$#" = 5 ] && [ "$4" = --replace-running-app ] || exit 2
+    [ -f "$5/old-build" ] && [ -f "$2/Contents/MacOS/agent-orchestrator" ] || exit 2
+    [ "$(cat "$TEST_PROCESS_STATE")" = running ] || exit 2
+    rm "$5/old-build" ;;
+  *)
+    [ "$#" = 4 ] && [ "$(cat "$TEST_PROCESS_STATE")" = gone ] || exit 2
+    echo upgraded > "$TEST_SERVICE_STATE" ;;
+esac
 echo setup >> "$TEST_QUIT_EVENTS"
-echo upgraded > "$TEST_SERVICE_STATE"
 SH
 		chmod +x "$tmp/bin/"* "$repo/scripts/setup-self-hosted.sh"
 		installed="$tmp/dest/Agent Orchestrator.app"
@@ -181,11 +181,13 @@ SH
 		printf 'old app\n' > "$installed/old-build"
 		printf 'running\n' > "$tmp/process"
 		printf 'prior\n' > "$tmp/service"
+		args=(--skip-build --upgrade-daemon --dest "$tmp/dest")
+		[[ "$1" != old-app-stays-open-no-launch ]] || args+=(--no-launch)
 		result=0
 		env HOME="$tmp/home" PATH="$tmp/bin:$PATH" AO_RELEASE_REPO=example/test APPLE_SIGNING_IDENTITY=synthetic \
 			BASH_ENV="$tmp/signal-stub" TEST_QUIT_EVENTS="$tmp/quit-events" TEST_QUIT_CASE="$1" \
 			TEST_PROCESS_STATE="$tmp/process" TEST_SERVICE_STATE="$tmp/service" \
-			/bin/bash "$repo/scripts/install-desktop-app.sh" --skip-build --upgrade-daemon --dest "$tmp/dest" > "$tmp/out" 2>&1 || result=$?
+			/bin/bash "$repo/scripts/install-desktop-app.sh" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
 		if [[ "$1" == old-app-staging-failed ]]; then
 			[[ "$result" != 0 && -f "$installed/old-build" ]] || { cat "$tmp/out" >&2; exit 1; }
 			expect "$(cat "$tmp/quit-events")" quit
@@ -194,13 +196,15 @@ SH
 		else
 			[[ "$result" == 0 && ! -f "$installed/old-build" ]] || { cat "$tmp/out" >&2; exit 1; }
 			expect "$(cat "$tmp/quit-events")" $'quit\nsetup'
-			expect "$(cat "$tmp/service")" upgraded
-			if [[ "$1" == old-app-stays-open ]]; then
+			if [[ "$1" == old-app-stays-open* ]]; then
+				expect "$(cat "$tmp/service")" prior
 				expect "$(cat "$tmp/process")" running
-				grep -Fq 'Orchestrator is updated and running. The window that is still open is the old version; restart the app when it offers to, or quit it from its menu bar icon and open it again.' "$tmp/out"
+				grep -Fxq 'Installed. Orchestrator is still running the old version. Restart the app when it offers to, or quit it from its menu bar icon and open it again, to finish the update.' "$tmp/out"
+			else
+				expect "$(cat "$tmp/service")" upgraded
 			fi
 		fi
 		;;
-	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon|old-app-stays-open|old-app-quits|old-app-staging-failed}\n' "$0" >&2; exit 2 ;;
+	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon|old-app-stays-open|old-app-stays-open-no-launch|old-app-quits|old-app-staging-failed}\n' "$0" >&2; exit 2 ;;
 esac
 printf 'PASS %s\n' "$1"

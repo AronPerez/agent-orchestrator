@@ -49,7 +49,7 @@ platform="$(uname -s)"
 if "$launch_app" && { [[ "$platform" != Darwin || -z "$app" ]] || ! "$upgrade"; }; then
 	printf '%s\n' '--launch-app requires --app and --upgrade on macOS.' >&2; exit 2
 fi
-if [[ -n "$replace_running_app" ]] && { ! "$launch_app" || [[ ! -d "$replace_running_app" ||
+if [[ -n "$replace_running_app" ]] && { ! "$upgrade" || [[ "$platform" != Darwin || -z "$app" || ! -d "$replace_running_app" ||
 	-L "$replace_running_app" || "${app##*/}" != "${replace_running_app##*/}" || "$app" -ef "$replace_running_app" ]]; }; then
 	printf '%s\n' '--replace-running-app needs a staged app and a separate installed app with the same name.' >&2
 	exit 2
@@ -237,20 +237,23 @@ else
 fi
 "$node" --version >/dev/null
 
-# Do not attach a second service to a daemon owned by another AO installation.
-status="$("$ao" status --json)"
-state="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))')"
-if [[ "$state" == ready ]]; then
-	current_exe="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("executablePath", ""))')"
-	real_root="$(cd "$host_root" 2>/dev/null && pwd -P || printf '%s' "$host_root")"
-	[[ "$current_exe" == "$real_root"/* ]] && current_exe="$host_root/${current_exe#"$real_root"/}"
-	case "$current_exe" in
-		"$host_root"/releases/*/resources/daemon/ao|"$host_root"/current/resources/daemon/ao) ;;
-		*) printf 'Another Orchestrator daemon is already running: %s. Stop it before setting up this host.\n' "$current_exe" >&2; exit 1 ;;
-	esac
-elif [[ "$state" != stopped && "$state" != stale ]]; then
-	printf 'An Orchestrator daemon is already present but not ready (%s); resolve it before host setup.\n' "$state" >&2
-	exit 1
+state=stopped
+if [[ -z "$replace_running_app" ]]; then
+	# Do not attach a second service to a daemon owned by another AO installation.
+	status="$("$ao" status --json)"
+	state="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))')"
+	if [[ "$state" == ready ]]; then
+		current_exe="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("executablePath", ""))')"
+		real_root="$(cd "$host_root" 2>/dev/null && pwd -P || printf '%s' "$host_root")"
+		[[ "$current_exe" == "$real_root"/* ]] && current_exe="$host_root/${current_exe#"$real_root"/}"
+		case "$current_exe" in
+			"$host_root"/releases/*/resources/daemon/ao|"$host_root"/current/resources/daemon/ao) ;;
+			*) printf 'Another Orchestrator daemon is already running: %s. Stop it before setting up this host.\n' "$current_exe" >&2; exit 1 ;;
+		esac
+	elif [[ "$state" != stopped && "$state" != stale ]]; then
+		printf 'An Orchestrator daemon is already present but not ready (%s); resolve it before host setup.\n' "$state" >&2
+		exit 1
+	fi
 fi
 
 if [[ "$platform" == Linux ]] && ! "$install_only"; then
@@ -292,6 +295,46 @@ prune_old_releases() {
 	done
 }
 printf 'Installed Orchestrator host at %s\n' "$release"
+
+publish_staged_desktop() {
+	python3 - "$app" "$replace_running_app" "$host_root/current" "$release" "$stage" <<'PY'
+import ctypes, os, signal, sys
+
+bundle, installed, current, release, stage = sys.argv[1:]
+rename = ctypes.CDLL(None, use_errno=True).renamex_np
+rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+
+previous = os.path.join(stage, "current-previous")
+staged = os.path.join(stage, "current-next")
+os.symlink(os.readlink(current), previous)
+os.symlink(release, staged)
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP, signal.SIGINT, signal.SIGTERM})
+try:
+    os.replace(staged, current)
+except OSError as error:
+    sys.exit("Could not select the staged Orchestrator release: " + error.strerror)
+
+# RENAME_SWAP makes the completed bundle visible only after the release is selected.
+if rename(os.fsencode(bundle), os.fsencode(installed), 0x00000002):
+    error = os.strerror(ctypes.get_errno())
+    try:
+        os.replace(previous, current)
+    except OSError as rollback_error:
+        print("Could not restore the previous release selection: " + rollback_error.strerror, file=sys.stderr)
+    sys.exit("Could not replace the installed Orchestrator app: " + error)
+PY
+}
+
+if [[ -n "$replace_running_app" ]]; then
+	if ! publish_staged_desktop; then
+		if [[ "$(readlink "$host_root/current" 2>/dev/null || true)" == "$previous_target" ]]; then
+			rm -rf -- "$release"
+		fi
+		exit 1
+	fi
+	# The live daemon may still use any earlier release across repeated staging.
+	exit 0
+fi
 
 # Point every `ao` on PATH at the installed daemon so the CLI, worker hooks
 # (~/.ao/bin is first on their PATH) and the service never drift apart.
@@ -368,11 +411,8 @@ def paths(path):
     return "(" + "|".join(literal(p) for p in (os.path.abspath(path), os.path.realpath(path))) + ")"
 app, host = map(paths, sys.argv[1:3])
 bundle = "/Contents/Resources/daemon/ao" if sys.argv[3] == "true" else "/Contents/(MacOS/|Resources/daemon/ao)"
-patterns = [app + bundle, host + r"/(run-daemon\.sh|(current|releases/[^/]+)/resources/daemon/ao)"]
-if sys.argv[4]:
-    patterns.append(paths(sys.argv[4]) + "/Contents/Resources/daemon/ao")
-print("|".join(patterns))
-' "$app" "$host_root" "$desktop_fallback" "$replace_running_app")" || return 1
+print(app + bundle + "|" + host + r"/(run-daemon\.sh|(current|releases/[^/]+)/resources/daemon/ao)")
+' "$app" "$host_root" "$desktop_fallback")" || return 1
 	matches="$(pgrep -fl "$pattern" 2>/dev/null)" || result=$?
 	if [[ "$result" == 1 ]]; then return 0; fi
 	[[ "$result" == 0 ]] || return 1
@@ -487,18 +527,6 @@ start_desktop_background_service() {
 	desktop_fallback_started=true
 	launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 120 "$release/resources/daemon/ao"
 }
-replace_desktop_bundle() {
-	python3 - "$app" "$replace_running_app" <<'PY'
-import ctypes, os, sys
-
-rename = ctypes.CDLL(None, use_errno=True).renamex_np
-rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
-# RENAME_SWAP publishes a complete bundle without removing the installed path.
-if rename(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 0x00000002):
-    sys.exit("Could not replace the installed Orchestrator app: " + os.strerror(ctypes.get_errno()))
-PY
-}
-
 if [[ "$platform" == Linux ]]; then
 	if ! "$upgrade"; then
 	unit_dir="$HOME/.config/systemd/user"
@@ -578,16 +606,14 @@ PY
 		fi
 	}
 	recover_desktop_upgrade() {
-		local gui stopped=false deadline remaining keep_ready="${1:-true}"
+		local gui stopped=false deadline remaining
 		gui="gui/$(id -u)"
 		if ! "$desktop_fallback" && ln -s launch-agent "$stage/daemon-starter" 2>/dev/null; then
 			desktop_fallback=true
 		fi
-		if "$keep_ready"; then
-			printf '%s\n' 'Checking for readiness or a safe rollback for up to 15 more seconds.' >&2
-		fi
+		printf '%s\n' 'Checking for readiness or a safe rollback for up to 15 more seconds.' >&2
 		deadline=$((SECONDS + 15))
-		while "$keep_ready" && (( (remaining = deadline - SECONDS) > 0 )); do
+		while (( (remaining = deadline - SECONDS) > 0 )); do
 			if desktop_upgrade_ready "$remaining"; then
 				printf '%s\n' 'The upgraded Orchestrator service is ready. Keeping the new release.' >&2
 				return 0
@@ -642,10 +668,6 @@ PY
 		desktop_rollback_pending=true
 		trap 'exit 130' INT
 		trap 'exit 143' TERM
-		if [[ -n "$replace_running_app" ]]; then
-			ln -s launch-agent "$stage/daemon-starter"
-			desktop_fallback=true
-		fi
 	fi
 	if ! stop_running_daemon; then
 		if ! "$launch_app"; then restore_previous_launch_agent; fi
@@ -660,7 +682,7 @@ PY
 	else
 		ln -sfn "$release" "$host_root/current"
 	fi
-	if "$launch_app" && [[ -z "$replace_running_app" ]]; then
+	if "$launch_app"; then
 		app_run_id="apprun-$(python3 -c 'import uuid; print(uuid.uuid4())')"
 		app_env=(--env "AO_APP_RUN_ID=$app_run_id" --env AO_KEEP_DAEMON=1
 			--env "AO_DESKTOP_INSTALL_HANDOFF=$stage" --env "AO_DESKTOP_INSTALL_RELEASE=$release"
@@ -675,7 +697,7 @@ PY
 		desktop_fallback_checked=false
 		desktop_deadline=$((SECONDS + 120))
 		desktop_progress=$((SECONDS + 10))
-	elif ! "$launch_app" && ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
+	elif ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
 		restore_previous_launch_agent
 		printf '%s\n' 'Orchestrator LaunchAgent start failed; inspect its logs.' >&2
 		exit 1
@@ -684,10 +706,7 @@ fi
 
 ready=false
 for ((attempt = 1; attempt <= 900; attempt++)); do
-	if [[ -n "$replace_running_app" ]]; then
-		if start_desktop_background_service; then ready=true; fi
-		break
-	elif "$launch_app"; then
+	if "$launch_app"; then
 		(( (remaining = desktop_deadline - SECONDS) > 0 )) || break
 		if desktop_upgrade_ready "$remaining"; then
 			ready=true
@@ -742,11 +761,6 @@ if ! "$ready"; then
 		printf '%s\n' 'Orchestrator service did not become ready; inspect the service logs.' >&2
 		exit 1
 	fi
-fi
-if [[ -n "$replace_running_app" ]] && ! replace_desktop_bundle; then
-	recover_desktop_upgrade false || true
-	desktop_rollback_pending=false
-	exit 1
 fi
 desktop_rollback_pending=false
 if "$upgrade"; then

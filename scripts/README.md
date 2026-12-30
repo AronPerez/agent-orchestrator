@@ -152,10 +152,12 @@ migrated the database beyond what the older release supports.
 
 If Orchestrator is already open, the installer asks it to quit and waits up to
 10 seconds. If a host-backed upgrade leaves the old desktop open, the installer
-keeps it running, starts the upgraded service through LaunchAgent, and replaces
-the installed bundle once that service is ready. Restart the desktop when it
-offers to restart, or quit it from its menu bar icon and open it again. If the
-bundle cannot be replaced, the installer uses the same safe service rollback.
+selects the staged host release and replaces the installed bundle. The running
+app and daemon keep serving the old version, including with `--no-launch`.
+Restart the desktop when it offers to restart, or quit it from its menu bar
+icon and open it again to finish the update. The most recent staged installation
+wins. If the bundle cannot be replaced, the prior release stays selected and
+the running service continues.
 
 **Packaging.** The desktop installer switches to Node 24 for `npm run package`
 because Electron Forge can hang on Node 26. It re-signs local ad-hoc builds to
