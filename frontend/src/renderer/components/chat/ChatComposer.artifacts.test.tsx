@@ -81,7 +81,7 @@ describe("ChatComposer artifact picker", () => {
 		render(<ChatComposer draftSessionId="composer-artifact-pick" onSend={onSend} holdAttachments artifactPicker />, { wrapper: Providers });
 		await userEvent.click(screen.getByRole("button", { name: "Add" }));
 		await userEvent.click(await screen.findByRole("menuitem", { name: /Artifacts/ }));
-		await userEvent.click(await screen.findByRole("menuitem", { name: /notes\.md/ }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: /Notes/ }));
 		await screen.findByLabelText("Remove notes.md");
 		expect(globalThis.fetch).toHaveBeenCalledWith("http://127.0.0.1:1/raw/notes.md", expect.anything());
 
@@ -97,7 +97,7 @@ describe("ChatComposer artifact picker", () => {
 		render(<ChatComposer draftSessionId="composer-artifact-fail" onSend={vi.fn()} holdAttachments artifactPicker />, { wrapper: Providers });
 		await userEvent.click(screen.getByRole("button", { name: "Add" }));
 		await userEvent.click(await screen.findByRole("menuitem", { name: /Artifacts/ }));
-		await userEvent.click(await screen.findByRole("menuitem", { name: /notes\.md/ }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: /Notes/ }));
 		expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't add notes.md");
 		// Typing (a key press in the box) clears the stale error.
 		fireEvent.keyDown(screen.getByLabelText("Message the agent"), { key: "x" });
@@ -111,7 +111,7 @@ describe("ChatComposer artifact picker", () => {
 		render(<ChatComposer draftSessionId="composer-artifact-slow" onSend={onSend} holdAttachments artifactPicker />, { wrapper: Providers });
 		await userEvent.click(screen.getByRole("button", { name: "Add" }));
 		await userEvent.click(await screen.findByRole("menuitem", { name: /Artifacts/ }));
-		await userEvent.click(await screen.findByRole("menuitem", { name: /notes\.md/ }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: /Notes/ }));
 		expect(await screen.findByRole("status", { name: "Attaching notes.md" })).toBeInTheDocument();
 
 		await typeInLexicalEditor(screen.getByLabelText("Message the agent"), "summarise");
@@ -141,7 +141,7 @@ describe("ChatComposer artifact picker", () => {
 		render(<ChatComposer draftSessionId="composer-artifact-send-fail" onSend={onSend} holdAttachments artifactPicker />, { wrapper: Providers });
 		await userEvent.click(screen.getByRole("button", { name: "Add" }));
 		await userEvent.click(await screen.findByRole("menuitem", { name: /Artifacts/ }));
-		await userEvent.click(await screen.findByRole("menuitem", { name: /notes\.md/ }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: /Notes/ }));
 		const field = screen.getByLabelText("Message the agent");
 		await userEvent.click(field);
 		await typeInLexicalEditor(field, "summarise");
@@ -191,7 +191,7 @@ describe("ChatComposer artifact picker", () => {
 		const view = render(ui("visible"));
 		await userEvent.click(screen.getByRole("button", { name: "Add" }));
 		await userEvent.click(await screen.findByRole("menuitem", { name: /Artifacts/ }));
-		await userEvent.click(await screen.findByRole("menuitem", { name: /notes\.md/ }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: /Notes/ }));
 		view.rerender(ui("hidden"));
 		await act(async () => finish());
 		view.rerender(ui("visible"));
@@ -213,7 +213,7 @@ describe("ChatComposer artifact picker", () => {
 		const view = render(ui("visible"));
 		await userEvent.click(screen.getByRole("button", { name: "Add" }));
 		await userEvent.click(await screen.findByRole("menuitem", { name: /Artifacts/ }));
-		await userEvent.click(await screen.findByRole("menuitem", { name: /notes\.md/ }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: /Notes/ }));
 		const field = screen.getByLabelText("Message the agent");
 		await typeInLexicalEditor(field, "summarise");
 		await userEvent.click(field);
@@ -249,7 +249,7 @@ describe("ChatComposer artifact picker", () => {
 		);
 		const view = render(ui("visible"));
 		// Picked one at a time, so each read lands as its own deferred batch.
-		for (const name of [/broken\.md/, /notes\.md/]) {
+		for (const name of [/^Broken/, /^Notes/]) {
 			await userEvent.click(screen.getByRole("button", { name: "Add" }));
 			await userEvent.click(await screen.findByRole("menuitem", { name: /Artifacts/ }));
 			await userEvent.click(await screen.findByRole("menuitem", { name }));

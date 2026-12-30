@@ -546,6 +546,7 @@ export function useTaskLaunch({ projectId, hostId, managerSessionId, managerTitl
 				const naming = cloudOffering.features.includes(NAME_FROM_PROMPT_FEATURE) && input.brief.trim()
 					? { nameFromPrompt: true }
 					: {};
+				const filing = input.folder ? { folder: input.folder } : {};
 				const orgId = cloudOrg.id;
 				let session;
 				if (isCloudStandalone) {
@@ -562,11 +563,11 @@ export function useTaskLaunch({ projectId, hostId, managerSessionId, managerTitl
 					session = created.session;
 				} else if (files.length > 0) {
 					({ session } = await createCloudChatSessionWithFiles(cloudClient, orgId,
-						{ projectId: input.projectId, kind: "worker", ...body, ...naming, interfaceMode: "chat" }, cloudFiles,
+						{ projectId: input.projectId, kind: "worker", ...body, ...naming, ...filing, interfaceMode: "chat" }, cloudFiles,
 						(sessionId, file, signal) => uploadCloudAttachment(cloudBaseUrl, orgId, sessionId, { name: file.name || "attachment", data: file.data }, { signal }),
 						{ idempotencyKey: input.clientRequestId }));
 				} else {
-					({ session } = await createCloudSession(cloudClient, orgId, { projectId: input.projectId, kind: "worker", ...body, ...naming }, createOptions));
+					({ session } = await createCloudSession(cloudClient, orgId, { projectId: input.projectId, kind: "worker", ...body, ...naming, ...filing }, createOptions));
 				}
 				// The session's Chat composer shows, and its turns keep, what the task
 				// was started with, as a local task's chat does.
@@ -1763,7 +1764,7 @@ export function useTaskLaunch({ projectId, hostId, managerSessionId, managerTitl
 				managerSessionId: requestedManager,
 				attachments: attachmentPayloads.length > 0 ? attachmentPayloads : undefined,
 				taskPreparation: submittedPreparation || undefined,
-				...(folder && !isCloudProject ? { folder } : {}),
+				...(folder && !isCloudStandalone ? { folder } : {}),
 			};
 			// The endpoint of the agent this task starts. A replay repeats the one
 			// it ran on, or none, whatever endpoint the agent has now.

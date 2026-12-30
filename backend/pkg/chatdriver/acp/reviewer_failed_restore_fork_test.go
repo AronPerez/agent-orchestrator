@@ -225,8 +225,8 @@ func TestEndingAWorkerStopsAReviewerThatWasNotRestored(t *testing.T) {
 				if answers {
 					return
 				}
-				// The host acts on the stop once it goes on. Only the reviewer's
-				// next start closes what stayed open.
+				// The host acts on the stop once it goes on. The reviewer's next
+				// start closes what stayed open, when no later look has yet.
 				chat.signal(syscall.SIGCONT)
 				eventually(t, "the host never acted on the stop", func() bool { return chat.hostGone(chat.reviewer.session) })
 				chat.expectReview("once its host was gone", state, "The change", command)

@@ -473,7 +473,7 @@ func TestAnswerDueWhileTheOrchestratorIsReplacedWaitsForTheNewOne(t *testing.T) 
 		return err
 	}
 	moveToChat := func(ctx context.Context, svc *sessionsvc.Service) error {
-		_, err := svc.EnsureChatOrchestrator(ctx, "shop")
+		_, err := svc.EnsureChatOrchestrator(ctx, "shop", sessionsvc.EnsureChatInput{})
 		return err
 	}
 	automationStart := func(ctx context.Context, svc *sessionsvc.Service) error {

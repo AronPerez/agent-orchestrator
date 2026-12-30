@@ -1256,7 +1256,20 @@ func (s *Store) ListLatestTurnOutcomes(ctx context.Context, ids []domain.Session
 // Chat turn failed, that turn's error ("" when the provider gave none).
 // Sessions whose latest turn did not fail are absent from the result.
 func (s *Store) ListFailedLatestTurns(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]string, error) {
-	out := make(map[domain.SessionID]string)
+	turns, err := s.FailedLatestTurns(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[domain.SessionID]string, len(turns))
+	for id, turn := range turns {
+		out[id] = turn.Error
+	}
+	return out, nil
+}
+
+// FailedLatestTurns is ListFailedLatestTurns with when each turn failed and whether it continues by itself.
+func (s *Store) FailedLatestTurns(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.FailedTurn, error) {
+	out := make(map[domain.SessionID]domain.FailedTurn)
 	if len(ids) == 0 {
 		return out, nil
 	}
@@ -1269,7 +1282,11 @@ func (s *Store) ListFailedLatestTurns(ctx context.Context, ids []domain.SessionI
 		return nil, errors.Errorf("list failed latest turns: %w", err)
 	}
 	for _, row := range rows {
-		out[domain.SessionID(row.SessionID)] = row.ErrorMessage
+		at := row.RequestedAt
+		if row.CompletedAt.Valid {
+			at = row.CompletedAt.Time
+		}
+		out[domain.SessionID(row.SessionID)] = domain.FailedTurn{Error: row.ErrorMessage, At: at, Resumes: row.UsageLimitAutoResume != 0}
 	}
 	return out, nil
 }
@@ -4866,6 +4883,34 @@ func (s *Store) ResolveApproval(
 	return nil
 }
 
+// UpdatePendingInput rewrites a question that is still open, and reports false once it is answered or closed.
+func (s *Store) UpdatePendingInput(ctx context.Context, conversationID, requestID, summary, detailJSON string, now time.Time) (bool, error) {
+	q, unlock := s.conversationWriter(ctx)
+	defer unlock()
+	rows, err := q.UpdatePendingConversationInput(ctx, gen.UpdatePendingConversationInputParams{
+		Summary: summary, DetailJson: detailJSON, UpdatedAt: now, ConversationID: conversationID, RequestID: requestID,
+	})
+	if err != nil {
+		return false, errors.Errorf("update input %s: %w", requestID, err)
+	}
+	return rows > 0, nil
+}
+
+// LastReviewAnswer reports whether the user has answered a review question in the project, and the reviewer they last chose.
+func (s *Store) LastReviewAnswer(ctx context.Context, project domain.ProjectID) (reviewer domain.ReviewerConfig, answered bool, err error) {
+	raw, err := s.qr.LastReviewAnswer(ctx, optionalProjectID(project))
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ReviewerConfig{}, false, nil
+	}
+	if err != nil {
+		return domain.ReviewerConfig{}, false, errors.Errorf("last review answer in %s: %w", project, err)
+	}
+	if raw != "" && (json.Unmarshal([]byte(raw), &reviewer) != nil || !reviewer.Harness.IsKnown()) {
+		reviewer = domain.ReviewerConfig{}
+	}
+	return reviewer, true, nil
+}
+
 // HasPendingConversationInteractions reports whether the durable conversation
 // still contains an actionable approval or structured-input request.
 func (s *Store) HasPendingConversationInteractions(ctx context.Context, conversationID string) (bool, error) {
@@ -5832,6 +5877,7 @@ func (s *Store) loadConversationSnapshotRange(
 		turn.HasRetryAttempt = row.HasRetryAttempt
 		turn.HasHumanPrompt = row.HasHumanPrompt
 		turn.HasEventPrompt = row.HasEventPrompt
+		turn.UserPrompted = (row.HasHumanPrompt || row.HasEventPrompt) && !row.HasUnauthoredPrompt
 		presentation.filterInactiveProviderTurn(&turn)
 		snapshot.Turns = append(snapshot.Turns, turn)
 	}
@@ -5952,7 +5998,7 @@ func (s *Store) LoadConversationSnapshot(
 	if err != nil {
 		return ConversationSnapshot{}, err
 	}
-	promptOrigins, err := s.conversationPromptOrigins(ctx, conversationID)
+	turnPrompts, err := s.conversationTurnPrompts(ctx, conversationID)
 	if err != nil {
 		return ConversationSnapshot{}, err
 	}
@@ -5983,8 +6029,9 @@ func (s *Store) LoadConversationSnapshot(
 	for _, row := range turnRows {
 		turn := turnToDomain(row)
 		turn.HasRetryAttempt = retriedSources[turn.ID]
-		turn.HasHumanPrompt = promptOrigins[turn.ID][domain.MessageOriginHuman]
-		turn.HasEventPrompt = promptOrigins[turn.ID][domain.MessageOriginAutomation]
+		prompts := turnPrompts[turn.ID]
+		turn.HasHumanPrompt, turn.HasEventPrompt = prompts.human, prompts.event
+		turn.UserPrompted = (prompts.human || prompts.event) && !prompts.unauthored
 		presentation.filterInactiveProviderTurn(&turn)
 		snapshot.Turns = append(snapshot.Turns, turn)
 	}
@@ -6029,20 +6076,21 @@ func (s *Store) conversationRetriedSources(ctx context.Context, conversationID s
 	return sources, nil
 }
 
-func (s *Store) conversationPromptOrigins(ctx context.Context, conversationID string) (map[string]map[domain.MessageOrigin]bool, error) {
+type turnPromptFacts struct{ human, event, unauthored bool }
+
+func (s *Store) conversationTurnPrompts(ctx context.Context, conversationID string) (map[string]turnPromptFacts, error) {
 	rows, err := s.qr.SelectConversationPromptOrigins(ctx, conversationID)
 	if err != nil {
 		return nil, errors.Errorf("select conversation prompt origins: %w", err)
 	}
-	turns := make(map[string]map[domain.MessageOrigin]bool, len(rows))
+	turns := make(map[string]turnPromptFacts, len(rows))
 	for _, row := range rows {
-		if turns[row.TurnID] == nil {
-			turns[row.TurnID] = map[domain.MessageOrigin]bool{}
-		}
-		turns[row.TurnID][row.Origin] = true
-		if row.IsSessionBrief {
-			turns[row.TurnID][domain.MessageOriginAutomation] = true
-		}
+		prompts := turns[row.TurnID]
+		event := row.Origin == domain.MessageOriginAutomation
+		prompts.human = prompts.human || !event
+		prompts.event = prompts.event || event || row.IsSessionBrief
+		prompts.unauthored = prompts.unauthored || (event && row.AuthoredByUser == 0)
+		turns[row.TurnID] = prompts
 	}
 	return turns, nil
 }

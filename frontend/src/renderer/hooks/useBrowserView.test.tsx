@@ -181,6 +181,8 @@ function setupBridge() {
   onSessionRuntimeStateChanged: vi.fn((listener: (state: SessionBrowserRuntimeState) => void) => { sessionRuntimeListeners.add(listener); return () => { sessionRuntimeListeners.delete(listener); }; }),
   emitRuntime(state: SessionBrowserRuntimeState) { sessionRuntimeListeners.forEach((listener) => listener(state)); },
   reconnectRuntime: vi.fn(async () => undefined),
+		giveBack: vi.fn(async () => undefined),
+		setAgentTurns: vi.fn(async () => undefined),
 		getRuntimeState: vi.fn(async () => ({ connected: false, connecting: false, rejected: false })),
 		historySuggestions: vi.fn(async () => []),
 		historyFavicon: vi.fn(async () => undefined),

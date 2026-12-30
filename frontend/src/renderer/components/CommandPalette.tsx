@@ -1164,6 +1164,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 				case "/fleet":
 				case "/backlog":
 				case "/swarms":
+				case "/pull-requests":
 					void navigate({ to: target.to });
 					break;
 				case "/decisions":

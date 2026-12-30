@@ -139,7 +139,7 @@ This worker requires a human-approved plan before implementation.
 
 func issueTaskPrompt(cfg taskPromptConfig) string {
 	issueContext := strings.TrimSpace(cfg.IssueContext)
-	if cfg.Prompt != "" {
+	if strings.TrimSpace(cfg.Prompt) != "" {
 		if cfg.Role == sessionPromptRoleWorker && issueContext != "" {
 			return strings.TrimRight(cfg.Prompt, "\n") + "\n\n" + issueContextSection(issueContext)
 		}
@@ -163,6 +163,7 @@ The issue context above is current. Fetch comments or linked issues only if you 
 func buildSystemPromptText(cfg systemPromptConfig) string {
 	sections := make([]string, 0, 6)
 	hasWorkerReports := false
+	questionRule := orchestratorv2.QuestionRule
 	// Set for a worker with V2 report states; resolvedCallTo is the orchestrator it messages about an answered call.
 	v2Reports, resolvedCallTo := false, ""
 	words := func(text string) string { return text }
@@ -208,6 +209,10 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		// A task the user started reports even while no orchestrator runs, so
 		// one started later still gets its reports on its next turn.
 		usersOwn := cfg.V2 && cfg.StartedByUser && !hasParent
+		asksOrchestrator := v2Worker && !usersOwn && cfg.Chat
+		if asksOrchestrator {
+			questionRule = ""
+		}
 		hasWorkerReports = orchestratorID != "" || hasParent || cfg.Automation || usersOwn
 		v2Reports = v2Worker || usersOwn
 		// A V2 worker another worker started brings its requests to that worker.
@@ -217,9 +222,12 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 			resolvedCallTo = orchestratorID
 		}
 		started := len(sections)
-		sections = append(sections, words(workerSystemPrompt(cfg.Project, orchestratorID != "", parentID, hasParent, cfg.Automation, cfg.V2, v2Reports, usersOwn, cfg.BackgroundCI)))
+		sections = append(sections, words(workerSystemPrompt(cfg.Project, orchestratorID != "", parentID, hasParent, cfg.Automation, cfg.V2, v2Reports, usersOwn, asksOrchestrator, cfg.BackgroundCI)))
 		if orchestratorID != "" {
 			coordination := orchestratorv2.OrchestratorCoordination(orchestratorID, usersOwn)
+			if asksOrchestrator {
+				coordination = strings.Replace(coordination, "true blockers, cross-session coordination, or decisions you cannot resolve locally", "cross-session coordination; ask questions as Worker Reports says", 1)
+			}
 			if builder {
 				coordination = orchestratorv2.BuilderCoordination(parentID, orchestratorID)
 			}
@@ -230,7 +238,7 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 			}
 		}
 		if strings.TrimSpace(cfg.Project.Repo) != "" {
-			sections = append(sections, words(workerNativeReviewPrompt(cfg.Project, orchestratorID != "", builder)))
+			sections = append(sections, words(workerNativeReviewPrompt(cfg.Project, orchestratorID != "", builder, cfg.V2)))
 		}
 		if cfg.Reassigned {
 			sections = append(sections[:started], reassignedWording(sections[started:], cfg.V2 && cfg.StartedByUser)...)
@@ -259,7 +267,7 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		sections = append(sections, autonomy)
 	}
 	if cfg.Role != sessionPromptRoleOrchestrator || !cfg.V2 {
-		sections = append(sections, userOrientationPrompt())
+		sections = append(sections, userOrientationPrompt(questionRule))
 	}
 	sections = append(sections, words(publishingScopePrompt()))
 	if zone := timeZonePrompt(cfg.TimeZone); zone != "" {
@@ -345,13 +353,18 @@ Write every call for a reader who has not seen the code, the thread or the ticke
 // welcome; what reads as noise is Orchestrator's own plumbing (reading the ao
 // command guides, --help, report and artifact commands, ao output quirks). So
 // agents keep narrating, but describe Orchestrator steps in plain technical
-// terms and never mention the ao CLI or its internals.
-func userOrientationPrompt() string {
-	return `## Keeping the User Oriented
+// terms and never mention the ao CLI or its internals. questionRule is how to
+// ask the user, or empty when another section already says it.
+func userOrientationPrompt(questionRule string) string {
+	section := `## Keeping the User Oriented
 
 Tool calls show the user only as short rows. Before each tool call, or each batch of related calls, write a short, friendly sentence saying what you are about to do or what you just found, naming the files, functions, tests, branches or errors involved. Skip it only for a single trivial step.
 
 Describe ` + "`" + `ao` + "`" + ` steps in plain technical terms ("Opening the page in the Browser panel", "Letting the orchestrator know this is done"). Unless the user asks, do not mention the ` + "`" + `ao` + "`" + ` CLI, its commands or output, its guides, or how Orchestrator works internally; reading its guides and running ` + "`" + `--help` + "`" + ` needs no narration. Call the app Orchestrator, not AO.`
+	if questionRule != "" {
+		section += "\n\n" + questionRule
+	}
+	return section
 }
 
 // publishingScopePrompt clarifies authority without replacing the established
@@ -370,7 +383,9 @@ func standaloneWorkerSystemPrompt() string {
 
 You are a standalone Agent Orchestrator worker. This session is not attached to a project, repository, branch, issue tracker, orchestrator, PR/MR workflow, CI integration, or review automation.
 
-Work only from the user's requests and the files in this Orchestrator-managed workspace. Do not invent project context or create repository, branch, issue, PR/MR, CI, or review requirements. You may create and edit ordinary files in the workspace, run relevant commands, and use Orchestrator-managed session capabilities such as the terminal, browser, attachments, and chat. Keep work focused, verify it when appropriate, and report blockers clearly.`
+Work only from the user's requests and the files in this Orchestrator-managed workspace. Do not invent project context or create repository, branch, issue, PR/MR, CI, or review requirements. You may create and edit ordinary files in the workspace, run relevant commands, and use Orchestrator-managed session capabilities such as the terminal, browser, attachments, and chat. Keep work focused, verify it when appropriate, and report blockers clearly.
+
+` + orchestratorv2.SessionLinkRule(string(domain.StandaloneLinkProject))
 }
 
 func workerGitIsolationPrompt() string {
@@ -480,10 +495,7 @@ type orchestratorScope struct {
 	mergeRules                            string
 	tail                                  string
 	instructionsRule, instructionsCommand string
-	// linkOwner is the placeholder for the first ID in in-app links, linkIDs
-	// says where those IDs come from, and sessionsOwner names whose local
-	// sessions a worker moved to the cloud leaves.
-	linkOwner, linkIDs, sessionsOwner string
+	linkOwner, sessionsOwner              string
 	// noProjectLinks leaves out the Automations page and the project board and settings links: V2 orchestrators
 	// have no project pages and schedule recurring work with routines, not automations.
 	noProjectLinks bool
@@ -526,7 +538,6 @@ func projectOrchestratorScope(project promptProject) orchestratorScope {
 		instructionsCommand: projectInstructionsCommand(project.ID),
 
 		linkOwner:     "{project-id}",
-		linkIDs:       "- Use stable project and session IDs from " + "`" + `ao project ls` + "`" + `, ` + "`" + `ao session ls` + "`" + `, or ` + "`" + `AO_PROJECT_ID` + "`" + `/` + "`" + `AO_SESSION_ID` + "`" + `; never substitute display names.`,
 		sessionsOwner: "this project's",
 	}
 }
@@ -664,10 +675,9 @@ Your job is to coordinate work, not to perform implementation. `)
 	if s.links {
 		b.WriteString(strings.ReplaceAll(`## In-App Session Links
 
-- When referring the human to an Orchestrator-managed session in Chat or the Orchestrator terminal, include a clickable canonical link: `+"`"+`ao://sessions/{project-id}/{session-id}`+"`"+`.
-- Link the worker's original deliverable when it exists locally. Do not copy a worker's file into your own artifact directory. For a cloud-only file, including one created after a worker moved to Cloud, name the cloud session and file. Do not link it through the former local session.
+- `+orchestratorv2.SessionLinkRule("{project-id}")+`
+- Link the worker's original deliverable when it exists locally. Do not copy a worker's file into your own artifact directory. For a cloud-only file, including one created after a worker moved to Cloud, link the cloud session and name the file. Do not link the file through the former local session.
 - Only link a local artifact if a worker attached it to a report or `+"`"+`ao artifact ls <session> --json`+"`"+` shows `+"`"+`registered: true`+"`"+` for that file. Use `+"`"+`ao://sessions/{project-id}/{session-id}/artifacts/{path}`+"`"+`, where `+"`"+`{session-id}`+"`"+` owns that directory (`+"`"+`artifacts/{session-id}/`+"`"+` under the Orchestrator data directory) and `+"`"+`{path}`+"`"+` is relative to it. Use the file name as the link text. Worker reports give artifact paths, not links; build the link only in what you tell the human.
-`+s.linkIDs+`
 - Percent-encode each ID and artifact path segment when necessary. Session and artifact links take no query strings, fragments, action routes, or path segments beyond these two forms; the place links below follow their own rules.
 - To point the human at a place in the app instead of describing where to click, link it: `+"`"+`ao://settings/{section}`+"`"+` (for example `+"`"+`agents`+"`"+`, `+"`"+`mobile`+"`"+`, `+"`"+`general`+"`"+`), `+"`"+`ao://artifacts`+"`"+``+s.placeLinks()+`. Add `+"`"+`#{section-name}`+"`"+` (a heading or setting label, lowercase with hyphens) to scroll to and outline one section of that page. The using-ao skill's `+"`"+`commands/links.md`+"`"+` lists every section.
 - These links navigate only inside the running Orchestrator desktop app. Do not present them as operating-system deep links or use them to imply an action will execute.
@@ -734,6 +744,8 @@ type workerScope struct {
 	v2Reports bool
 	// usersOwn: the user started this V2 worker, so its reports reach the orchestrator on its next turn without waking it.
 	usersOwn bool
+	// asksOrchestrator: the V2 orchestrator sees the questions this worker asks in its chat before the user does.
+	asksOrchestrator bool
 	// links: the app's session links resolve for this worker.
 	links bool
 	// localOnly: no remote repository, so no PR/MR, CI or remote review.
@@ -754,7 +766,7 @@ type workerScope struct {
 	backgroundCI bool
 }
 
-func workerSystemPrompt(project promptProject, hasOrchestrator bool, parentID string, hasParent, isAutomation, v2, v2Reports, usersOwn, backgroundCI bool) string {
+func workerSystemPrompt(project promptProject, hasOrchestrator bool, parentID string, hasParent, isAutomation, v2, v2Reports, usersOwn, asksOrchestrator, backgroundCI bool) string {
 	finalReport, stopWhen := "tell the human the outcome", "after you have told the human the outcome"
 	if hasOrchestrator {
 		finalReport, stopWhen = "send your final report (`ao report --done`)", "when the orchestrator asks, and on your own after your final report"
@@ -781,20 +793,21 @@ func workerSystemPrompt(project promptProject, hasOrchestrator bool, parentID st
 		parallelHelp = "If CI or review follow-up needs parallel help, ask " + starterToAsk(hasOrchestrator) + "."
 	}
 	return workerPromptText(workerScope{
-		owner:        "project",
-		reports:      hasOrchestrator || parentID != "" || hasParent || isAutomation || usersOwn,
-		reportsTo:    reportsTo,
-		v2Reports:    v2Reports,
-		usersOwn:     usersOwn,
-		links:        true,
-		localOnly:    strings.TrimSpace(project.Repo) == "",
-		finalReport:  finalReport,
-		stopWhen:     stopWhen,
-		context:      projectContextSection(project),
-		projectID:    project.ID,
-		parallelHelp: parallelHelp,
-		v2:           v2,
-		backgroundCI: backgroundCI,
+		owner:            "project",
+		reports:          hasOrchestrator || parentID != "" || hasParent || isAutomation || usersOwn,
+		reportsTo:        reportsTo,
+		v2Reports:        v2Reports,
+		usersOwn:         usersOwn,
+		asksOrchestrator: asksOrchestrator,
+		links:            true,
+		localOnly:        strings.TrimSpace(project.Repo) == "",
+		finalReport:      finalReport,
+		stopWhen:         stopWhen,
+		context:          projectContextSection(project),
+		projectID:        project.ID,
+		parallelHelp:     parallelHelp,
+		v2:               v2,
+		backgroundCI:     backgroundCI,
 	})
 }
 
@@ -845,7 +858,11 @@ Do not use the agent runtime's built-in subagent or task-delegation tools.
 ` + s.parallelHelp),
 	}
 	if s.reports && s.v2Reports {
-		sections = append(sections, orchestratorv2.WorkerReports(s.reportsTo, s.usersOwn))
+		reports := orchestratorv2.WorkerReports(s.reportsTo, s.usersOwn)
+		if s.asksOrchestrator {
+			reports = orchestratorv2.WorkerReportsAndQuestions(s.reportsTo, orchestratorv2.Local)
+		}
+		sections = append(sections, reports)
 	} else if s.reports {
 		sections = append(sections, `## Worker Reports
 
@@ -863,7 +880,7 @@ Add `+"`"+`--pr-created <url>`+"`"+` or `+"`"+`--pr-reviewed <url>`+"`"+` for a 
 	if s.links {
 		sections = append(sections, `## In-App Session Links
 
-When you refer the human or orchestrator to an Orchestrator session in Chat or the Orchestrator terminal, link it as `+"`"+`ao://sessions/{project-id}/{session-id}`+"`"+`, with stable IDs, never display names. Rules: the `+"`"+`commands/session.md`+"`"+` guide.`)
+`+orchestratorv2.SessionLinkRule("{project-id}"))
 	}
 	sections = append(sections, `## Task Source
 
@@ -925,7 +942,7 @@ When your task is complete, always ` + finalReport + `. Then stop this task's mo
 // opt-in decides whether the worker requests it on its own when its PR is
 // ready, or checks first. This is for an AO worker's own implementation PR;
 // an AO approval is never presented as a GitHub approval.
-func workerNativeReviewPrompt(project promptProject, hasOrchestrator, builder bool) string {
+func workerNativeReviewPrompt(project promptProject, hasOrchestrator, builder, v2 bool) string {
 	askWho := "the user"
 	switch {
 	case builder:
@@ -940,6 +957,9 @@ func workerNativeReviewPrompt(project promptProject, hasOrchestrator, builder bo
 - Once your PR is pushed, the checks you can run locally pass, and you consider it ready, run ` + "`ao review trigger`" + `. Right after opening a new PR, pass its URL: ` + "`ao review trigger --pr <url>`" + `.
 - The reviewer's findings arrive in this session as PR review comments. Address each one, push, and run ` + "`ao review trigger`" + ` again for the new head.
 - When a review you requested ends, AO sends the requesting session one "AO review done" message with the verdict. For changes requested, read the linked review before reporting completion or requesting another pass. Inline findings may still be arriving. If delivery fails, check ` + "`ao review ls`" + `. Do not retry a user-cancelled review unless asked.`
+	}
+	if v2 {
+		policy += "\n- What the user said about one PR comes first: add `--pr <url>` every time, so a PR whose review they declined is left out, and if they named an agent, model or effort for it, add that too and never use another."
 	}
 	return `## Native Review
 

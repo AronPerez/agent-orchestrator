@@ -60,8 +60,38 @@ func (m *Service) refuseAgentAccessChange(ctx context.Context, id string, next d
 		}
 		return m.refuseOtherAgent(ctx, id)
 	}
-	return apierr.Forbidden("ORCHESTRATOR_ACCESS_USER_ONLY",
-		"Permission modes, environment variables and hook commands are not available to agents in Orchestrator V2. Ask the user to change them in the app.")
+	return errAccessUserOnly
+}
+
+var errAccessUserOnly = apierr.Forbidden("ORCHESTRATOR_ACCESS_USER_ONLY",
+	"Permission modes, environment variables and hook commands are not available to agents in Orchestrator V2. Ask the user to change them in the app.")
+
+// limitsCaller reports whether the caller is an Orchestrator V2 agent, which can't change its own access.
+func (m *Service) limitsCaller(ctx context.Context) (bool, error) {
+	if caller.From(ctx) == "" || m.mode == nil {
+		return false, nil
+	}
+	mode, err := m.mode(ctx)
+	if err != nil {
+		return false, apierr.Internal("ORCHESTRATOR_MODE_UNREADABLE", "Failed to read the orchestrator mode")
+	}
+	return mode.WithDefault() == domain.OrchestratorModeV2, nil
+}
+
+// refuseAgentReviewerReplacement keeps an Orchestrator V2 agent from dropping a permission mode saved for the reviewer
+// of one of the project's workers, which naming one reviewer for all of them does.
+func (m *Service) refuseAgentReviewerReplacement(ctx context.Context, id domain.ProjectID, prURLs []string) error {
+	if limited, err := m.limitsCaller(ctx); err != nil || !limited {
+		return err
+	}
+	saved, err := m.store.HasWorkerReviewerPermissions(ctx, id, prURLs)
+	if err != nil {
+		return apierr.Internal("PROJECT_LOAD_FAILED", "Failed to load the project's reviewers")
+	}
+	if saved {
+		return errAccessUserOnly
+	}
+	return nil
 }
 
 // refuseOtherAgent refuses, in Orchestrator V2, a change of a project's
