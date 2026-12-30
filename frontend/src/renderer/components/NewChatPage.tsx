@@ -630,6 +630,7 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 			resetRequested: false,
 			detached: false,
 			goalDraft: storesGoal(taskRef.current.isCloudProject, targetRef.current.projectId) ? useNewTaskGoalStore.getState().drafts[hostKey] : undefined,
+			managerId: report || taskRef.current.isCloudProject ? undefined : managerId,
 			release,
 			terminal: terminalSubmission.current,
 		};
@@ -692,6 +693,9 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 				markHeldSend(hostKey);
 			}
 			if (!mounted.current || !taskRef.current.canSubmit) {
+				if (mounted.current && !saved && !live.terminal && !live.report && !taskRef.current.isCloudProject && targetRef.current.hostId === target.hostId) {
+					restoreManager(live, false);
+				}
 				// The composer shows this reason with the returned brief, so the notice below steps aside.
 				setReportedLoadError(taskRef.current.remoteLoadError);
 				throw Object.assign(new Error(taskRef.current.remoteLoadError ?? t("newTask.unableToStart")), { code: "TASK_NOT_READY" });
@@ -710,6 +714,10 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 				...(folderAtSend ? { folder: folderAtSend } : {}),
 				...(storesGoal(launch.isCloudProject, target.projectId) ? workerGoal(live.goalDraft) : undefined),
 			};
+			if (!saved && !live.terminal) {
+				if (live.managerId && !launch.isCloudProject) replay.managerSessionId = live.managerId;
+				else delete replay.managerSessionId;
+			}
 			if (!replay.goal) live.goalDraft = undefined;
 			live.managerId = replay.managerSessionId;
 			setLaunched(settings);
