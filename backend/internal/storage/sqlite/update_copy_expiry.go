@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"os"
@@ -35,6 +36,7 @@ type updateCopyReceipt struct {
 	FirstHealthy time.Time      `json:"first_healthy"`
 	StoppedAt    time.Time      `json:"stopped_at"`
 	StoppedDB    updateCopyFile `json:"stopped_db"`
+	Handoff      string         `json:"handoff"`
 }
 
 // UpdateCopyStartup tracks rollback-copy continuity while the daemon owns the data directory.
@@ -48,7 +50,7 @@ type UpdateCopyStartup struct {
 }
 
 // BeginUpdateCopyStartup consumes the previous shutdown receipt before SQLite opens.
-func BeginUpdateCopyStartup(dataDir, build string) (*UpdateCopyStartup, error) {
+func BeginUpdateCopyStartup(dataDir, build, handoff string) (*UpdateCopyStartup, error) {
 	startup := &UpdateCopyStartup{
 		dir: filepath.Dir(databaseCopyPath(dataDir)), dbPath: filepath.Join(dataDir, "ao.db"), build: build,
 	}
@@ -62,10 +64,13 @@ func BeginUpdateCopyStartup(dataDir, build string) (*UpdateCopyStartup, error) {
 	if err != nil {
 		return nil, err
 	}
-	startup.before, _ = quietUpdateCopyFile(startup.dbPath)
-	startup.previous = previous
+	if handoff != "" && handoff == previous.Handoff {
+		startup.before, _ = quietUpdateCopyFile(startup.dbPath)
+		startup.previous = previous
+	}
 	previous.StoppedAt = time.Time{}
 	previous.StoppedDB = updateCopyFile{}
+	previous.Handoff = ""
 	return startup, writeUpdateCopyReceipt(startup.dir, previous)
 }
 
@@ -124,7 +129,7 @@ func (s *UpdateCopyStartup) Healthy(now time.Time) (int64, error) {
 }
 
 // Closed records continuity evidence after the daemon closes its SQLite pools cleanly.
-func (s *UpdateCopyStartup) Closed(now time.Time) error {
+func (s *UpdateCopyStartup) Closed(now time.Time, recordHandoff func(string) error) error {
 	if s == nil || s.healthy.FirstHealthy.IsZero() || now.Before(s.healthy.FirstHealthy) {
 		return nil
 	}
@@ -138,6 +143,10 @@ func (s *UpdateCopyStartup) Closed(now time.Time) error {
 	}
 	receipt.StoppedAt = now
 	receipt.StoppedDB = db
+	receipt.Handoff = rand.Text()
+	if err := recordHandoff(receipt.Handoff); err != nil {
+		return err
+	}
 	return writeUpdateCopyReceipt(s.dir, receipt)
 }
 

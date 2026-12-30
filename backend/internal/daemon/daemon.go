@@ -358,7 +358,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	}
 	var updateCopy *sqlite.UpdateCopyStartup
 	if dataDirLock != nil {
-		updateCopy, err = sqlite.BeginUpdateCopyStartup(cfg.DataDir, build)
+		updateCopy, err = sqlite.BeginUpdateCopyStartup(cfg.DataDir, build, dataDirLock.PreviousHandoff())
 		if err != nil {
 			updateCopy = nil
 			log.Warn("update database copy continuity check failed", "err", err)
@@ -376,7 +376,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			<-updateCopyDone
 		}
 		if err := store.Close(); err == nil && cleanShutdown {
-			if err := updateCopy.Closed(time.Now().UTC()); err != nil {
+			if err := updateCopy.Closed(time.Now().UTC(), dataDirLock.RecordHandoff); err != nil {
 				log.Warn("record update database copy clean shutdown", "err", err)
 			}
 		}

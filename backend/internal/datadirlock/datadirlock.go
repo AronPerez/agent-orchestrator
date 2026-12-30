@@ -47,7 +47,8 @@ var ErrUnsupported = errors.New("file locks are not supported on this filesystem
 
 // Lock is a held data-directory lock. Release (or the process exiting) frees it.
 type Lock struct {
-	file *os.File
+	file            *os.File
+	previousHandoff string
 }
 
 // Acquire takes the exclusive lock for dataDir, creating the directory if
@@ -98,12 +99,39 @@ func AcquireNamed(ctx context.Context, dataDir, name string, wait time.Duration)
 		return nil, errors.Errorf("%w: %s", ErrLocked, dataDir)
 	}
 	// The lock is ours: record our PID for anyone who later inspects the file.
+	previousHandoff := readHandoff(file)
 	if err := writeHolderPID(file, os.Getpid()); err != nil {
 		_ = unlock(file)
 		_ = file.Close()
 		return nil, errors.Errorf("data dir lock: record owner: %w", err)
 	}
-	return &Lock{file: file}, nil
+	return &Lock{file: file, previousHandoff: previousHandoff}, nil
+}
+
+// PreviousHandoff returns the token consumed by this acquisition, if present.
+func (l *Lock) PreviousHandoff() string { return l.previousHandoff }
+
+// RecordHandoff leaves a token that the next successful acquisition will consume.
+func (l *Lock) RecordHandoff(token string) error {
+	if l == nil || l.file == nil || token == "" || len(token) > 64 || strings.ContainsAny(token, "\r\n") {
+		return errors.New("cannot record data dir lock handoff")
+	}
+	pidLine := strconv.Itoa(os.Getpid()) + "\n"
+	if _, err := l.file.WriteAt([]byte(token+"\n"), int64(len(pidLine))); err != nil {
+		return err
+	}
+	return l.file.Sync()
+}
+
+func readHandoff(file *os.File) string {
+	var buf [96]byte
+	n, _ := file.ReadAt(buf[:], 0)
+	_, line, _ := strings.Cut(string(buf[:n]), "\n")
+	token, rest, end := strings.Cut(line, "\n")
+	if !end || rest != "" {
+		return ""
+	}
+	return token
 }
 
 // Release frees the lock. It is safe to call once; a nil or already-released
@@ -142,7 +170,8 @@ func readHolderPID(file *os.File) int {
 	if n == 0 && err != nil {
 		return 0
 	}
-	pid, convErr := strconv.Atoi(strings.TrimSpace(string(buf[:n])))
+	line, _, _ := strings.Cut(string(buf[:n]), "\n")
+	pid, convErr := strconv.Atoi(strings.TrimSpace(line))
 	if convErr != nil {
 		return 0
 	}

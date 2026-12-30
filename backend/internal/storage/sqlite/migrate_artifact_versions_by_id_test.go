@@ -15,6 +15,7 @@ import (
 
 	"github.com/pressly/goose/v3"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
@@ -262,6 +263,7 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 		age        time.Duration
 		interrupt  bool
 		otherBuild bool
+		olderLock  bool
 		replace    bool
 		expires    bool
 	}{
@@ -270,6 +272,7 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 		{name: "past cutoff", age: 8 * 24 * time.Hour, expires: true},
 		{name: "unclean stop", age: 8 * 24 * time.Hour, interrupt: true},
 		{name: "intervening build", age: 8 * 24 * time.Hour, otherBuild: true},
+		{name: "older build leaves SQLite unchanged", age: 8 * 24 * time.Hour, olderLock: true},
 		{name: "replacement copy", age: 8 * 24 * time.Hour, replace: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,7 +284,12 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 			}
 			boot := func(build string, now time.Time, wantBytes int64, clean bool) {
 				t.Helper()
-				startup, err := BeginUpdateCopyStartup(dataDir, build)
+				lock, err := datadirlock.Acquire(t.Context(), dataDir, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = lock.Release() }()
+				startup, err := BeginUpdateCopyStartup(dataDir, build, lock.PreviousHandoff())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -303,7 +311,7 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 				}
 				store = nil
 				if clean {
-					if err := startup.Closed(now); err != nil {
+					if err := startup.Closed(now, lock.RecordHandoff); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -316,6 +324,15 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 			}
 			if tc.otherBuild {
 				boot("fixture older build", start.Add(time.Hour), 0, true)
+			}
+			if tc.olderLock {
+				lock, err := datadirlock.Acquire(t.Context(), dataDir, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := lock.Release(); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.replace {
 				body, err := os.ReadFile(copyPath)
@@ -337,7 +354,7 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 			if _, err := os.Stat(copyPath); tc.expires && !os.IsNotExist(err) || !tc.expires && err != nil {
 				t.Fatalf("expired = %v, copy stat: %v", tc.expires, err)
 			}
-			if tc.otherBuild || tc.interrupt {
+			if tc.otherBuild || tc.olderLock || tc.interrupt {
 				boot(build, start.Add(tc.age+7*24*time.Hour), copyInfo.Size(), true)
 			}
 		})
@@ -368,7 +385,12 @@ func TestProtectedUpdateCopyRollsBackWithConversationHistory(t *testing.T) {
 	start := time.Now().UTC()
 	upgrade := func(now time.Time, want int64, check func(*Store)) {
 		t.Helper()
-		startup, err := BeginUpdateCopyStartup(dataDir, build)
+		lock, err := datadirlock.Acquire(t.Context(), dataDir, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = lock.Release() }()
+		startup, err := BeginUpdateCopyStartup(dataDir, build, lock.PreviousHandoff())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -391,7 +413,7 @@ func TestProtectedUpdateCopyRollsBackWithConversationHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 		store = nil
-		if err := startup.Closed(now); err != nil {
+		if err := startup.Closed(now, lock.RecordHandoff); err != nil {
 			t.Fatal(err)
 		}
 	}
