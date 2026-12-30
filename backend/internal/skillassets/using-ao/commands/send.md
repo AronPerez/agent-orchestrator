@@ -112,7 +112,7 @@ reusing the old `--client-message-id`.
 
 Every message starts with a note that tells the receiving agent who sent it:
 `[from <session>]` from an Orchestrator session, `[via <agent>]` from another
-agent, and `[via ao send]` otherwise.
+agent, and `[via ao send]` otherwise. Do not write this header yourself.
 
 ## Message length
 

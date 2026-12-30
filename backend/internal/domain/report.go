@@ -3,6 +3,7 @@ package domain
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -403,6 +404,7 @@ type PendingInteraction struct {
 	ID      string
 	Kind    ActivityKind
 	Summary string
+	Detail  json.RawMessage
 }
 
 // ReportFilterDecision is what the V2 wake filter did with a report.
@@ -418,6 +420,14 @@ const (
 // ReportReasonUserStarted is why a report of a worker the user started themselves rides along
 // on the orchestrator's next turn without waking it or reaching the user's digest.
 const ReportReasonUserStarted = "the user started this task; rides along on the next turn"
+
+// ReportReasonUserAsked is the same for a blocked report about what the user asked an orchestrator's worker themselves.
+const ReportReasonUserAsked = "the user asked the worker for this themselves; rides along on the next turn"
+
+// UserKnows reports a report that is between the user and its worker, so the orchestrator gets it as context only.
+func (r ReportRecord) UserKnows() bool {
+	return r.FilterReason == ReportReasonUserStarted || r.FilterReason == ReportReasonUserAsked
+}
 
 // ReportLane is the queue a report waits in.
 type ReportLane struct {

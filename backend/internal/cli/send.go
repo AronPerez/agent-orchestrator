@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/registry"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
 type sendOptions struct {
@@ -342,7 +343,7 @@ func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) (str
 			source.prefix = ""
 		}
 		if !opts.recoverOnly {
-			message = source.prefix + message
+			message = source.prefix + domain.WithoutSenderHeader(message, source.senderName, source.senderSessionID)
 		}
 	}
 

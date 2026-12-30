@@ -15,7 +15,7 @@ import { toneColor } from "./prView";
 import { statusVisual, type Theme } from "./theme";
 import { useTheme, useThemedStyles } from "./ThemeProvider";
 import { workerRowIndicator, type WorkerRowIndicator, type WorkerRowMarker } from "./workerRowMarker";
-import Animated, { useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
 import { useReducedMotion } from "./useReducedMotion";
 import { workerRowAccessibilityLabel, workerRowPullRequest, type WorkerRowPullRequest } from "./workerRowPullRequest";
 import { prMergeKey, usePRMerges } from "./prMergeTracker";
@@ -24,6 +24,7 @@ import { workerContextActions, type WorkerActionId } from "./worker-action-model
 import { WorkerRowActions } from "./worker-row-actions";
 import { WorkerRowInteraction } from "./worker-row-interaction";
 import { Spinner } from "./Spinner";
+import { BoardRowScope } from "./boardRowVisibility";
 import { LatticeCometLoader } from "./chat/LatticeCometLoader";
 import { normalizeConversationTitle } from "./chat/conversationMenuModel";
 import { useOpenPage } from "./pageNavigation";
@@ -50,7 +51,7 @@ export const WorkerListRow = memo(
 	unreachable = false,
 	isRenaming,
 	activeSwipeId,
-	nowBucket,
+	updated,
 	onSwipeOpen,
 	onSwipeClose,
 	onRenameStart,
@@ -83,12 +84,7 @@ export const WorkerListRow = memo(
 	unreachable?: boolean;
 	isRenaming: boolean;
 	activeSwipeId?: string;
-	/**
-	 * The current minute, passed in only so a row re-renders when its relative
-	 * timestamp would read differently — the memo below compares session *values*,
-	 * so nothing else would wake a row whose data has not changed.
-	 */
-	nowBucket: number;
+	updated: string;
 	onSwipeOpen(id: string, close: () => void): void;
 	onSwipeClose(id: string): void;
 	onRenameStart(): void;
@@ -132,9 +128,6 @@ export const WorkerListRow = memo(
 	const merges = usePRMerges();
 	const mergeHost = sessionHostId(session) ?? hostId;
 	const pr = workerRowPullRequest(session, (item) => item.url ? merges.get(prMergeKey(mergeHost, item.url))?.status : undefined);
-	// When the worker last changed, the time the board orders it by; `nowBucket`
-	// re-renders the row as the minute turns.
-	const updated = relativeTime(boardOrderAt(session));
 	useEffect(() => {
 		if (isRenaming) renameSettled.current = false;
 	}, [isRenaming]);
@@ -298,6 +291,7 @@ export const WorkerListRow = memo(
 					row={row}
 					counts={counts}
 					indicator={indicator}
+					rowKey={rowKey}
 					readState={session.unread}
 					pr={pr}
 					updated={updated}
@@ -322,6 +316,7 @@ export const WorkerListRow = memo(
 					row={row}
 					counts={counts}
 					indicator={indicator}
+					rowKey={rowKey}
 					readState={session.unread}
 					pr={pr}
 					updated={updated}
@@ -344,7 +339,7 @@ export const WorkerListRow = memo(
 	// Polls retain unchanged session objects. Bound handlers are stable too, but
 	// must be compared so a changed connection never leaves stale actions behind.
 	(prev, next) =>
-		prev.nowBucket === next.nowBucket &&
+		prev.updated === next.updated &&
 		prev.rowKey === next.rowKey &&
 		prev.projectName === next.projectName &&
 		prev.counts === next.counts &&
@@ -416,6 +411,7 @@ export function WorkerRowBody({ session, projectName, machine, unreachable, trai
 }
 
 function WorkerRowContents({
+	rowKey,
 	row,
 	counts,
 	indicator,
@@ -441,6 +437,7 @@ function WorkerRowContents({
 	treeExpanded,
 	onTreeToggle,
 }: {
+	rowKey?: string;
 	row: ReturnType<typeof workerRowPresentation>;
 	counts?: string;
 	indicator: WorkerRowIndicator;
@@ -512,11 +509,7 @@ function WorkerRowContents({
 				{/* The row's state at a glance, as the desktop sidebar draws it: the
 				    lattice while the agent works, an icon only for what asks something
 				    of the user, and a quiet ring for everything else. */}
-				<View style={styles.lead}>
-					{indicator === "working" ? <LatticeCometLoader color={t.orange} />
-					: indicator ? <WorkerMarkerIcon marker={indicator} t={t} />
-					: <View testID="worker-status-ring" style={styles.ring} />}
-				</View>
+				{indicator === "working" && rowKey ? <BoardRowScope rowKey={rowKey}>{lead}</BoardRowScope> : lead}
 				<View style={styles.body}>
 					{isRenaming ? (
 						<View style={styles.titleEditor}>
@@ -611,21 +604,21 @@ const MARKER_ICONS: Record<WorkerRowMarker, { name: "alert-circle" | "git-pull-r
  */
 export function WorkerMarkerIcon({ marker, t }: { marker: WorkerRowMarker; t: Theme }) {
 	const { name, tone, opacity } = MARKER_ICONS[marker];
+	const [initialMarker, setInitialMarker] = useState<WorkerRowMarker | null>(marker);
+	const icon = <Feather name={name} size={15} color={tone(t)} strokeWidth={2.25} />;
+	if (initialMarker === marker) return <View testID="worker-status-marker" style={{ opacity }}>{icon}</View>;
+	if (initialMarker !== null) setInitialMarker(null);
+	return <MarkerPop key={marker} opacity={opacity}>{icon}</MarkerPop>;
+}
+
+function MarkerPop({ opacity, children }: { opacity: number; children: ReactNode }) {
 	const reduceMotion = useReducedMotion();
-	const scale = useSharedValue(1);
-	const previous = useRef(marker);
+	const scale = useSharedValue(reduceMotion ? 1 : 0.6);
 	useEffect(() => {
-		if (previous.current === marker) return;
-		previous.current = marker;
-		if (reduceMotion) return;
-		scale.value = withSequence(withTiming(0.6, { duration: 0 }), withSpring(1, { damping: 9, stiffness: 260, mass: 0.6 }));
-	}, [marker, reduceMotion, scale]);
+		scale.value = reduceMotion ? 1 : withSpring(1, { damping: 9, stiffness: 260, mass: 0.6 });
+	}, [reduceMotion, scale]);
 	const popStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
-	return (
-		<Animated.View testID="worker-status-marker" style={[{ opacity }, popStyle]}>
-			<Feather name={name} size={15} color={tone(t)} strokeWidth={2.25} />
-		</Animated.View>
-	);
+	return <Animated.View testID="worker-status-marker" style={[{ opacity }, popStyle]}>{children}</Animated.View>;
 }
 
 /** `#1253`, or `#1253 +1` for a worker with more than one; null with none. */
@@ -702,7 +695,8 @@ const makeStyles = (t: Theme) =>
 		foreground: { backgroundColor: t.bgBase },
 		row: {
 			minHeight: 64,
-			paddingHorizontal: space.lg,
+			paddingLeft: space.lg,
+			paddingRight: Platform.OS === "android" ? space.sm : space.lg,
 			paddingVertical: space.md,
 			justifyContent: "center",
 		},
@@ -733,10 +727,7 @@ const makeStyles = (t: Theme) =>
 		subtitleWraps: { alignItems: "flex-start" },
 		beside: { justifyContent: "center", flexShrink: 0 },
 		meta: { fontFamily: "DMSans_400Regular", flexShrink: 0, color: t.textTertiary, fontSize: type.subheadline.fontSize, lineHeight: type.subheadline.lineHeight, fontVariant: ["tabular-nums"] },
-		// Pushed to the line's end. Gives way first when the line runs short: Yoga
-		// weighs shrinking by flexShrink times width, so the machine's far larger
-		// weight empties it before the project gives up much. The pill never shrinks.
-		machineChip: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1000, minWidth: 0, marginLeft: "auto", paddingLeft: space.sm },
+		machineChip: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 4, flexShrink: 1000, minWidth: 72, marginLeft: "auto", paddingLeft: space.sm },
 		machineChipWhole: { flexShrink: 0 },
 		project: { flexShrink: 1, minWidth: 0 },
 		shrink: { flexShrink: 1 },

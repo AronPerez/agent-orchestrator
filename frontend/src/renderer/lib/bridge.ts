@@ -321,6 +321,8 @@ export const aoBridge: AoBridge =
 			attachRuntime: async (sessionId, hostId) => ({ sessionId, hostId, connected: false, owned: false }),
 			nativeCompositionEnabled: false,
 			reconnectRuntime: async () => undefined,
+			giveBack: async () => undefined,
+			setAgentTurns: async () => undefined,
 			getRuntimeState: async () => ({ connected: false, connecting: false, rejected: false }),
 			ensure: async (sessionId: string) => ({
 				viewId: `preview:${sessionId}`,

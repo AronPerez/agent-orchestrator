@@ -63,6 +63,7 @@ const COMMAND_ICONS: Record<string, AppIcon> = {
 	"global-decisions": ListChecks,
 	"global-fleet": FolderTree,
 	"global-backlog": Layers,
+	"global-pull-requests": GitPullRequest,
 	"global-archived-sessions": Archive,
 	"global-new-project": FolderPlus,
 	"global-import-sessions": Download,

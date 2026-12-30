@@ -39,6 +39,7 @@ const (
 	helloReplyTimeout     = time.Second
 	runtimeReconnectGrace = 2 * time.Second
 	maxRuntimeFrameBytes  = 8 << 20
+	maxCommandBytes       = 1 << 20
 )
 
 // ReadRuntimeToken reads the one-line token handoff used by the desktop app.
@@ -70,6 +71,10 @@ var ErrReconnecting = errors.New("browser runtime is reconnecting")
 
 // ErrUnresponsive is the disconnect cause recorded when the runtime stops
 // answering liveness pings.
+var ErrProtocolUpgradeRequired = errors.New("browser runtime protocol upgrade required")
+
+var errCommandTooLarge = CommandError{Code: "BROWSER_COMMAND_TOO_LARGE", Message: "The command is larger than the 1 MiB the browser accepts. Send a shorter script or less text at once"}
+
 var ErrUnresponsive = errors.New("browser runtime is unresponsive")
 
 // livenessConfig tunes the broker heartbeat. A runtime whose desktop process
@@ -91,8 +96,10 @@ type Status struct {
 	Transport string
 	// Client and ClientVersion are what the connected runtime reported in its
 	// hello, for example the AO Chrome extension and its version.
-	Client        string
-	ClientVersion string
+	Client          string
+	ClientVersion   string
+	ProtocolVersion int
+	RunAvailable    bool
 	// Target is set by the session router: which browser the session uses.
 	Target string
 	// RunsOn names the lending Mac while one serves this runtime.
@@ -146,6 +153,7 @@ type wireMessage struct {
 	Result        json.RawMessage        `json:"result,omitempty"`
 	Error         *CommandError          `json:"error,omitempty"`
 	Rows          []string               `json:"rows,omitempty"`
+	Run           bool                   `json:"run,omitempty"`
 }
 
 type pendingResult struct {
@@ -156,6 +164,7 @@ type pendingResult struct {
 // Broker routes session commands to independent desktop connections. Chrome
 // retains its exclusive single-runtime policy.
 type Broker struct {
+	commands map[domain.SessionID]map[string]context.CancelFunc
 	sequence atomic.Uint64
 	publish  func(net.Conn, func() bool) bool
 
@@ -178,6 +187,7 @@ type Broker struct {
 }
 
 type runtimePeer struct {
+	done     chan struct{}
 	sequence uint64
 
 	ioMu                  sync.Mutex
@@ -187,6 +197,7 @@ type runtimePeer struct {
 	id                    string
 	remote                bool
 	version               int
+	runAvailable          bool
 	connectedAt           time.Time
 	client, clientVersion string
 	pongAt                time.Time
@@ -203,7 +214,7 @@ type pendingRequest struct {
 func newRuntimePeer(conn net.Conn, id string, remote bool, hello wireMessage) *runtimePeer {
 	gate := make(chan struct{}, 1)
 	gate <- struct{}{}
-	return &runtimePeer{conn: conn, id: id, remote: remote, version: hello.Version, connectedAt: time.Now().UTC(),
+	return &runtimePeer{done: make(chan struct{}), conn: conn, id: id, remote: remote, version: hello.Version, runAvailable: hello.Run, connectedAt: time.Now().UTC(),
 		client: hello.Client, clientVersion: hello.ClientVersion, pongAt: time.Now(), writeGate: gate,
 		pending: make(map[string]pendingRequest), sessions: make(map[domain.SessionID]struct{})}
 }
@@ -573,14 +584,19 @@ func (p *runtimePeer) writeFrame(ctx context.Context, msg wireMessage) error {
 		close(interruptDone)
 	})
 	frame, err := json.Marshal(msg)
+	if err == nil && msg.Type == "command" && len(frame)+1 > maxCommandBytes {
+		err = errCommandTooLarge
+	}
 	if err == nil && len(frame)+1 > maxRuntimeFrameBytes {
 		err = errors.Errorf("browser runtime frame exceeds %d bytes", maxRuntimeFrameBytes)
 	}
+	wroteAny := false
 	if err == nil {
 		frame = append(frame, '\n')
 		for len(frame) > 0 && err == nil {
 			var written int
 			written, err = conn.Write(frame)
+			wroteAny = wroteAny || written > 0
 			if written == 0 && err == nil {
 				err = io.ErrShortWrite
 				break
@@ -589,6 +605,9 @@ func (p *runtimePeer) writeFrame(ctx context.Context, msg wireMessage) error {
 		}
 	}
 	writeComplete := err == nil && len(frame) == 0
+	if !writeComplete && wroteAny {
+		_ = conn.Close()
+	}
 	if !stop() {
 		<-interruptDone
 	}
@@ -714,7 +733,10 @@ func (b *Broker) detachPeer(p *runtimePeer) bool {
 	pending := p.pending
 	p.pending = make(map[string]pendingRequest)
 	p.ioMu.Lock()
-	p.detached = true
+	if !p.detached {
+		p.detached = true
+		close(p.done)
+	}
 	if p.writing {
 		_ = p.conn.SetWriteDeadline(time.Now())
 	}

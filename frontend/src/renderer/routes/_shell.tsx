@@ -7,7 +7,7 @@ import { evictArtifactFramesForCloud, evictArtifactFramesForHost, keepArtifactFr
 import { AppBrowserLinkContext } from "../components/AppLink";
 import { useSessionBrowserLink } from "../hooks/useSessionBrowserLink";
 import { CatchBoundary, createFileRoute, Outlet, useMatch, useNavigate, useParams, useRouter, useRouterState } from "@tanstack/react-router";
-import { isCancelledError, useQueryClient } from "@tanstack/react-query";
+import { isCancelledError, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { lazy, memo, Suspense, type ComponentProps, type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FolderPlus } from "@/components/app-icons";
 import { useTranslation } from "react-i18next";
@@ -23,6 +23,7 @@ import { DecisionCallOverlayHost } from "../components/DecisionCallOverlay";
 import { NotificationRuntime } from "../components/NotificationCenter";
 import { HarnessUpdateNotice } from "../components/HarnessUpdateNotice";
 import { TrayRuntime } from "../components/TrayRuntime";
+import { BrowserTurnRuntime } from "../components/BrowserTurnRuntime";
 import { SharedWithYouNotifier } from "../components/teams/SharedWithYouNotifier";
 import { CloudModelCatalogWarmer } from "../components/CloudModelCatalogWarmer";
 import { NewTaskNavigator } from "../components/NewTaskNavigator";
@@ -60,7 +61,6 @@ import { useOrchestratorMode } from "../hooks/useOrchestratorMode";
 import type { CreateProjectInput } from "../components/CreateProjectFlow";
 import { useRemoteHosts } from "../hooks/useRemoteHosts";
 import { useHostUpdatePolling } from "../hooks/useHostUpdates";
-import { useSettingsPolling } from "../hooks/useSettings";
 import { SidebarProvider } from "../components/ui/sidebar";
 import { TitlebarNav, useCanGoForward } from "../components/TitlebarNav";
 import { SwipeNavigation } from "../components/SwipeNavigation";
@@ -72,6 +72,7 @@ import { loadedSessionView, loadSessionView } from "../lib/session-view-chunk";
 import type { SessionView as LoadedSessionView } from "../components/SessionView";
 import { agentModelsQueryOptions } from "../hooks/useAgentModelsQuery";
 import { useDaemonStatus } from "../hooks/useDaemonStatus";
+import { showsSavedProject } from "../lib/sidebar-snapshot";
 import { useOpenShellTerminal } from "../hooks/useShellTerminals";
 import { useDocumentFlag } from "../hooks/useElementFlag";
 import { useIsMobile } from "../hooks/use-mobile";
@@ -79,6 +80,7 @@ import { useWindowFullScreen } from "../hooks/useWindowFullScreen";
 import { retainLinkedCloudProject, sharedCloudWorkspacesQueryKey, useCloudProjectsQuery, useCloudSessionsQuery, useRemoteWorkspaces, useSharedCloudWorkspacesQuery, useWorkspacePolling, useWorkspaceQuery, useWorkspaceScope, workspaceQueryKey, toWorkspaceSession, workspaceQueryOptions } from "../hooks/useWorkspaceQuery";
 import { useCloudCp } from "../hooks/useCloudCp";
 import { useCloudMeUserId } from "../hooks/useCloudMeUserId";
+import { ShownWorkspacesProvider, useSidebarLists } from "../hooks/useSidebarLists";
 import { useCloudOrg } from "../hooks/useCloudOrg";
 import { useCloudGate } from "../hooks/useCloudGate";
 import { CloudCpError } from "../lib/cloud-cp/errors";
@@ -204,31 +206,39 @@ export const Route = createFileRoute("/_shell")({
 	// Prefetch the workspace list for the whole shell (parent loaders run before
 	// children); pairs with the router's defaultPreload: "intent" so a hovered
 	// nav target is warm before the click.
-	loader: async ({ context }) => {
-		const liveReady =
-			!usesPreviewWorkspaceData &&
-			getApiDaemonStatus().state === "ready" &&
-			hasTrustedApiBaseUrl() &&
-			getEventsConnectionState() === "connected";
-		if (!liveReady) {
-			await refreshDaemonStatus().catch(() => undefined);
-		}
-		if (!usesPreviewWorkspaceData && !hasTrustedApiBaseUrl()) return;
-		if (useUiStore.getState().firstRunLaunch) return;
-		const errored = context.queryClient.getQueryState?.(workspaceQueryKey)?.status === "error";
-		if (liveReady && !errored) {
-			const cached = context.queryClient.getQueryData?.(workspaceQueryKey);
-			if (cached !== undefined) return cached;
-		}
-		return context.queryClient
-			.fetchQuery({ ...workspaceQueryOptions, staleTime: errored ? 0 : SHELL_LOADER_STALE_MS })
-			.catch((error: unknown) => {
-				if (isCancelledError(error)) return undefined;
-				throw error;
-			});
+	loader: ({ context }) => {
+		const reading = readWorkspacesForShell(context.queryClient);
+		if (usesPreviewWorkspaceData || context.queryClient.getQueryData?.(workspaceQueryKey) !== undefined) return reading;
+		// Nothing to show yet: the shell mounts meanwhile, with the saved sidebar or the startup screen.
+		void reading.catch(() => undefined);
+		return undefined;
 	},
 	component: ShellLayoutWithSettings,
 });
+
+async function readWorkspacesForShell(queryClient: QueryClient) {
+	const liveReady =
+		!usesPreviewWorkspaceData &&
+		getApiDaemonStatus().state === "ready" &&
+		hasTrustedApiBaseUrl() &&
+		getEventsConnectionState() === "connected";
+	if (!liveReady) {
+		await refreshDaemonStatus().catch(() => undefined);
+	}
+	if (!usesPreviewWorkspaceData && !hasTrustedApiBaseUrl()) return;
+	if (useUiStore.getState().firstRunLaunch) return;
+	const errored = queryClient.getQueryState?.(workspaceQueryKey)?.status === "error";
+	if (liveReady && !errored) {
+		const cached = queryClient.getQueryData?.(workspaceQueryKey);
+		if (cached !== undefined) return cached;
+	}
+	return queryClient
+		.fetchQuery({ ...workspaceQueryOptions, staleTime: errored ? 0 : SHELL_LOADER_STALE_MS })
+		.catch((error: unknown) => {
+			if (isCancelledError(error)) return undefined;
+			throw error;
+		});
+}
 
 /**
  * Whether the routed project (a project or session page, or New Chat's chosen
@@ -497,7 +507,6 @@ function ShellLayout() {
 	// startup run past the update helper's budget and surface its window.
 	useEffect(() => aoBridge.updates.shellShown(), []);
 	useWorkspacePolling();
-	useSettingsPolling();
 	useSyncNotificationsRevamp();
 	const workspaceQuery = useWorkspaceQuery();
 	const workspaces = workspaceQuery.data ?? [];
@@ -533,25 +542,36 @@ function ShellLayout() {
 		groupOrderConfirmation: workspaceQuery.groupOrderConfirmation,
 		remoteGroupOrderConfirmations,
 	});
+	const daemonStatus = useDaemonStatus(queryClient);
+	const daemonIsReady = daemonStatus.state === "ready";
+	const [workspaceStartupState, setWorkspaceStartupState] = useState<"loading" | "ready" | "error">("loading");
+	const isStartupLoading =
+		!usesPreviewWorkspaceData &&
+		!daemonStatus.code &&
+		(daemonStatus.state !== "ready" || workspaceStartupState === "loading" || (!workspaceQuery.isSuccess && !workspaceQuery.isError));
+	const sidebarLists = useSidebarLists({
+		workspaces: workspaceQuery.data, localFailed: workspaceQuery.isError && !isStartupLoading, cloudSources: workspaceQuery.cloudSources, remoteWorkspaces, remoteHosts, remoteHostsSettled,
+		remoteLoadedProjectHostIds, remoteLoadedSessionHostIds, remoteFailedHostIds,
+	});
 	// Global shortcut listeners need the latest workspace list, but recreating
 	// those subscriptions for every streamed activity update is avoidable.
+	const sidebarListsRef = useRef(sidebarLists);
+	sidebarListsRef.current = sidebarLists;
 	const workspacesRef = useRef(workspaces);
 	workspacesRef.current = workspaces;
 	const remoteWorkspacesRef = useRef(remoteWorkspaces);
 	remoteWorkspacesRef.current = remoteWorkspaces;
-	const daemonStatus = useDaemonStatus(queryClient);
-	const daemonIsReady = daemonStatus.state === "ready";
 	// Warm the lazy chunks the first session open needs once the app is idle, so
 	// moving them off the startup path does not add a wait on first use.
 	useEffect(() => {
-		if (!daemonIsReady) return;
+		if (!daemonIsReady || isStartupLoading) return;
 		return scheduleIdle(() => {
 			preloadXtermTerminal();
 			preloadOrchestratorStartingChat();
 			preloadSessionView();
 			void router.preloadRoute?.({ to: "/new" })?.catch(() => undefined);
 		});
-	}, [daemonIsReady, router]);
+	}, [daemonIsReady, isStartupLoading, router]);
 	// Keyed by the daemon that waited out its launch, so a replacement is not
 	// checked on its first render, before the cleanup below resets the flag.
 	const harnessUpdateDaemonKey = `${daemonStatus.pid}:${daemonStatus.port}`;
@@ -567,7 +587,7 @@ function ShellLayout() {
 			setHarnessUpdateChecksDueFor(null);
 		};
 	}, [daemonIsReady, harnessUpdateDaemonKey]);
-	const [workspaceStartupState, setWorkspaceStartupState] = useState<"loading" | "ready" | "error">("loading");
+	const startupReadChecked = useRef(false);
 	const workspaceStartupBaselineRef = useRef(0);
 	const sidebarDragStripRef = useRef<HTMLDivElement>(null);
 	const centerPaneRef = useRef<HTMLDivElement>(null);
@@ -869,11 +889,7 @@ function ShellLayout() {
 	const startingSteps = startingOrchestratorSession?.provisionSteps;
 	const showGlobalToast = useUiStore((state) => state.showGlobalToast);
 	const replacementErrorProjectId = Object.keys(orchestratorReplacementErrors)[0] ?? null;
-const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
-	const isStartupLoading =
-		!usesPreviewWorkspaceData &&
-		!daemonStatus.code &&
-		(daemonStatus.state !== "ready" || workspaceStartupState === "loading" || (!workspaceQuery.isSuccess && !workspaceQuery.isError));
+	const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 	// Launch timing: the second frame runs once the first frame that shows the
 	// workspace is on screen. A daemon failure is not a launch, and main logs the
 	// first report only, so nothing is reported while one is showing.
@@ -895,8 +911,8 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 		const { projectOrder, pinnedProjectIds, sessionOrders, hiddenProjectKeys } = useSidebarOrderStore.getState();
 		return buildSidebarSessionOrder({
 			includeCollapsed,
-			workspaces: workspacesRef.current,
-			remoteWorkspaces: remoteWorkspacesRef.current,
+			workspaces: sidebarListsRef.current.workspaces,
+			remoteWorkspaces: sidebarListsRef.current.remoteWorkspaces,
 			projectOrder,
 			pinnedProjectIds,
 			sessionOrders,
@@ -1288,9 +1304,15 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 
 	// Removal is optimistic: the project leaves every list on confirm and the
 	// daemon's teardown runs in the background (see useRemoveProject).
-	const findWorkspaceToRemove = useCallback((projectId: string, hostId?: string, cloud?: boolean) =>
-		(hostId ? remoteWorkspacesRef.current ?? [] : workspacesRef.current)
-			.find((workspace) => isRemoveTarget(workspace, projectId, hostId, cloud)), []);
+	const findWorkspaceToRemove = useCallback((projectId: string, hostId?: string, cloud?: boolean) => {
+		const isTarget = (workspace: WorkspaceSummary) => isRemoveTarget(workspace, projectId, hostId, cloud);
+		const listed = (hostId ? remoteWorkspacesRef.current ?? [] : workspacesRef.current).find(isTarget);
+		const shown = (hostId ? sidebarListsRef.current.remoteWorkspaces : sidebarListsRef.current.workspaces).find(isTarget);
+		// A saved row may name a project whose id another folder has since taken: only the current list confirms it.
+		if (listed && (cloud || !shown || shown.path === listed.path)) return listed;
+		if (shown) showGlobalToast(t("shell.couldNotRemoveProjectNamed", { name: shown.name }), t(hostId ? "remote.hostOffline" : cloud ? "cloudError.unreachable" : "shell.couldNotLoadProjects"), "error");
+		return undefined;
+	}, [showGlobalToast, t]);
 	const isViewingProject = useCallback((workspace: WorkspaceSummary) => {
 		const route = routeParamsRef.current;
 		if (route.hostId !== workspace.hostId) return false;
@@ -1312,8 +1334,16 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 		[removeProjectById],
 	);
 	const openRemoteProjectOrchestrator = useCallback(async (hostId: string, projectId: string) => {
-		const workspace = remoteWorkspaces.find((item) => item.hostId === hostId && item.id === projectId);
+		const isProject = (item: WorkspaceSummary) => item.hostId === hostId && item.id === projectId;
+		const listed = showsSavedProject(projectId, hostId) ? undefined : remoteWorkspaces.find(isProject);
+		const workspace = listed ?? sidebarListsRef.current.remoteWorkspaces.find(isProject);
 		if (!workspace) return;
+		// A saved row opens a page, which waits for the machine; it never starts an orchestrator.
+		if (!listed) {
+			const saved = newestActiveOrchestrator(workspace.sessions);
+			void navigate(saved ? sessionNavigateTarget(projectId, saved.id, hostId) : projectNavigateTarget(projectId, hostId));
+			return;
+		}
 		const projectKey = sessionUiKey(projectId, hostId);
 		const uiState = useUiStore.getState();
 		if (uiState.provisioningProjectIds.has(projectKey) || uiState.restartingProjectIds.has(projectKey)) return;
@@ -1414,10 +1444,10 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 		};
 	}, [daemonStatus.pid, daemonStatus.port, daemonStatus.state, developerMode]);
 
-	// A daemon port is not enough to render a trustworthy empty state: the
-	// route loader may have cached [] before Electron reported the port. Fetch
-	// against each ready daemon before the board decides between projects and the
-	// first-run import flow. Per-session recovery renders on the cards themselves.
+	// A daemon port is not enough to render a trustworthy empty state. Read each
+	// ready daemon's list before the board decides between projects and the
+	// first-run import flow; the first one may be the route loader's read of it.
+	// Per-session recovery renders on the cards themselves.
 	useEffect(() => {
 		let active = true;
 		if (usesPreviewWorkspaceData) {
@@ -1435,11 +1465,13 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			};
 		}
 
+		const staleTime = startupReadChecked.current ? 0 : SHELL_LOADER_STALE_MS;
+		startupReadChecked.current = true;
 		workspaceStartupBaselineRef.current =
 			queryClient.getQueryState(workspaceQueryKey)?.dataUpdatedAt ?? 0;
 		setWorkspaceStartupState("loading");
 		void queryClient
-			.fetchQuery({ ...workspaceQueryOptions, staleTime: 0 })
+			.fetchQuery({ ...workspaceQueryOptions, staleTime })
 			.then(() => {
 				if (active) setWorkspaceStartupState("ready");
 			})
@@ -1530,9 +1562,9 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 		if (index === undefined) return;
 		if (orchestratorV2) {
 			const { projectOrder, pinnedProjectIds } = useSidebarOrderStore.getState();
-			const projects = orderedSidebarProjects(workspacesRef.current, projectOrder, pinnedProjectIds);
+			const projects = orderedSidebarProjects(sidebarListsRef.current.workspaces, projectOrder, pinnedProjectIds);
 			const view = useSidebarViewStore.getState();
-			const layout = orchestratorSidebarLayout(sidebarOrchestrators(projects, remoteWorkspacesRef.current ?? [], { ...view, cloudUserId: cloudMeUserId }), view.pinnedOrchestratorIds, remoteHosts, view.placeOrder);
+			const layout = orchestratorSidebarLayout(sidebarOrchestrators(projects, sidebarListsRef.current.remoteWorkspaces, { ...view, cloudUserId: cloudMeUserId }), view.pinnedOrchestratorIds, sidebarListsRef.current.remoteHosts, view.placeOrder);
 			const bots = useUiStore.getState().isSidebarOpen ? shownSidebarOrchestrators(layout, view) : [...layout.pinned, ...layout.places.flatMap((place) => place.projects)];
 			const bot = bots[index];
 			if (bot) void navigate(projectBotTarget(bot));
@@ -2143,7 +2175,10 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 	// until the shell is ready, and it sits in the same place in both trees so
 	// the daemon coming up does not remount it. If it closes before then, the
 	// startup screen takes over.
-	if (isStartupLoading && !firstRunLaunch) {
+	const shellReady = !isStartupLoading;
+	const savedSidebarShown = isStartupLoading && !firstRunLaunch && sidebarLists.saved;
+	const shellShown = shellReady || savedSidebarShown;
+	if (!shellShown && !firstRunLaunch) {
 		return (
 			<>
 				<div className="flex h-full min-h-0 flex-col"><PageTopbar /><DaemonStartupLoader /></div>
@@ -2151,12 +2186,12 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			</>
 		);
 	}
-	const shellReady = !isStartupLoading;
 
 	return (
 		<ShellProvider
 			value={shellContextValue}
 		>
+			<ShownWorkspacesProvider value={sidebarLists.workspaces}>
 			<SessionLinkFallbackContext.Provider value={sessionLinkFallback}>
 			<AppBrowserLinkContext.Provider value={canOpenBrowserLink ? openBrowserLink : undefined}>
 			<SessionTopbarProvider>
@@ -2167,6 +2202,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 				<DecisionCallOverlayHost />
 				{firstRunOnboardingOpen || skipIntroScreens ? null : <HarnessUpdateNotice enabled={daemonIsReady && harnessUpdateChecksDue} />}
 				<TrayRuntime workspaces={workspaces} remoteWorkspaces={remoteWorkspaces} remoteHosts={remoteHosts} />
+				<BrowserTurnRuntime />
 				<SharedWithYouNotifier />
 				{/* Logged-in Cloud harnesses' model lists, ready before any picker or the Models tab asks. */}
 				<CloudModelCatalogWarmer />
@@ -2204,13 +2240,15 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 				{skipIntroScreens ? null : <FirstTaskFunnel />}
 				<ArchiveModalHost />
 				<CloudAccessPrompt />
-				<GlobalToast />
 				{onboardingCoversShell ? null : <RestartToUpdateDialog />}
 				<SessionImportDialog />
 				<NewOrchestratorDialog />
 				<CloudSuggestionsHost />
 				<LeaveShareDialog />
 				<UnfinishedMoves />
+				</>) : null}
+				{shellShown ? (<>
+				<GlobalToast />
 				{quitConfirmDialog}
 				<KeyboardShortcutsDialog
 					orchestratorV2={orchestratorV2}
@@ -2248,7 +2286,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 				{/* Controlled by the ui-store inside ShellSidebarFrame so toggling the
 			    sidebar does not re-render AppShell, Outlet, or dialogs. */}
 				<ShellSidebarFrame
-					isStartupLoading={isStartupLoading}
+					isStartupLoading={!shellShown}
 					isFullScreen={isFullScreen}
 					trafficLightBand={trafficLightBand}
 					hasTopbar={hasTopbar}
@@ -2258,15 +2296,17 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 					sidebar={
 						<Sidebar
 							underTopbar={isMac || isWindows || isLinux}
-							topbarOffset={isWindows ? "titlebar" : trafficLightBand ? "trafficLights" : "toolbar"}
+							topbarOffset={isWindows || isLinux ? "titlebar" : trafficLightBand ? "trafficLights" : "toolbar"}
 							onCloneProject={cloneProject}
 							onCreateProject={createProject}
 							onInitializeProject={initializeProjectRepository}
 							onRemoveProject={removeProject}
 							resizeAuxiliaryTargetRef={sidebarDragStripRef}
-							workspaceError={workspaceQuery.isError ? errorMessage(workspaceQuery.error) : undefined}
-							workspaces={workspaces}
-							remoteHosts={remoteHosts}
+							workspaceError={shellReady && workspaceQuery.isError ? errorMessage(workspaceQuery.error) : undefined}
+							loading={sidebarLists.loading}
+							sourceNotices={sidebarLists.notices}
+							workspaces={sidebarLists.workspaces}
+							remoteHosts={sidebarLists.remoteHosts}
 							onCreateRemoteProject={createRemoteProject}
 							onInitializeRemoteProject={initializeRemoteProject}
 							onOpenRemoteProject={openRemoteProjectFromSidebar}
@@ -2274,7 +2314,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 							onConfigureRemoteProject={configureRemoteProjectFromSidebar}
 							onRemoveRemoteProject={removeRemoteProjectFromSidebar}
 							onRetryRemoteHosts={retryRemoteHosts}
-							remoteWorkspaces={remoteWorkspaces}
+							remoteWorkspaces={sidebarLists.remoteWorkspaces}
 							remoteFailedHostIds={remoteFailedHostIds}
 						/>
 					}
@@ -2327,7 +2367,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 					projectId={replacementErrorProjectId}
 					workspaces={workspaces}
 				/>
-					<CommandPalette />
+					{shellReady ? <CommandPalette /> : null}
 				</div>
 				</TerminalCacheProvider>
 				</>) : quitConfirmDialog}
@@ -2335,6 +2375,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			</SessionTopbarProvider>
 			</AppBrowserLinkContext.Provider>
 			</SessionLinkFallbackContext.Provider>
+			</ShownWorkspacesProvider>
 		</ShellProvider>
 	);
 }
