@@ -23,6 +23,12 @@ unverified live host is reported and left alone. The process census covers
 the launch tree and the host records in the lab. Run the script with a trusted
 lab build in a disposable QA environment.
 
+A successful teardown means no identified lab process was left when the last
+census ran. Once the owned processes are gone, teardown rechecks any remaining
+unattributed candidates over about 10 seconds. Observed lab use or a failed
+required check prevents a successful end record. A fully detached process
+that drops its lab markers can outlive teardown (AO-801).
+
 Before previewing cleanup, move any QA evidence you need to retain into
 `"$lab_root/evidence/"` or a separate directory outside the lab. The preview
 lists the disposable contents of `data/`, `home/` and `tmp/`, their total
@@ -31,7 +37,12 @@ logical file bytes, and the SHA-256 checksums for the daemon log and files in
 
 Cleanup requires a successful `end` and a lab started with a script that
 registers its lock file. Cleanup rechecks ownership, the previewed inventory
-and evidence. A changed file or evidence requires a fresh
+and evidence. With a recorded successful end, cleanup also checks for working
+directories and open files under the root and for lab launch markers on
+unattributed processes. It reports the number of unattributed processes with
+no observed lab use. Processes whose details could not be read may be included
+in that count. Without a matching end record, an unattributed process still
+blocks cleanup. A changed file or evidence requires a fresh
 preview. Cleanup lists Codex's generated apply-patch aliases in the disposable
 home and removes only the previewed link entries without following their
 targets. Other links and unsupported file types are refused. If removal
