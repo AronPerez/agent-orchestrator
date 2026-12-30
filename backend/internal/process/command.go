@@ -20,10 +20,29 @@ func Command(name string, args ...string) *exec.Cmd {
 
 // CommandContext is Command with cancellation support.
 func CommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
+	if name == "git" {
+		if observe, ok := ctx.Value(gitCommandObserverKey{}).(func(string)); ok {
+			root := ""
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "-C" {
+					root = args[i+1]
+					break
+				}
+			}
+			observe(root)
+		}
+	}
 	name, args = box.Git(name, args)
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // Callers intentionally select argv; project hooks execute user-authored shell commands.
 	configureHidden(cmd)
 	return cmd
+}
+
+type gitCommandObserverKey struct{}
+
+// ObserveGitCommands calls observe at command construction, with the Git -C root when present.
+func ObserveGitCommands(ctx context.Context, observe func(root string)) context.Context {
+	return context.WithValue(ctx, gitCommandObserverKey{}, observe)
 }
 
 // ConfigureTreeCancellation makes a context cancellation stop the command's
