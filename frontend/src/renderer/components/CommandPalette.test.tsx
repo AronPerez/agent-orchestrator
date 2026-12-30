@@ -2863,6 +2863,36 @@ describe("CommandPalette swarms", () => {
 		box.remove();
 	});
 
+	it("closes Settings when picking a swarm or navigation row from Search, while keeping Settings open for a settings pick", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		useUiStore.getState().openGlobalSettings("general");
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+
+		fireEvent.change(paletteInput()!, { target: { value: "holiday" } });
+		await waitFor(() => expect(titles()).toEqual(["Check the holiday pages."]));
+		const swarmOption = document.querySelector<HTMLElement>('[data-value="swarm:a"]')!;
+		await waitFor(() => expect(swarmOption).not.toHaveAttribute("aria-disabled", "true"));
+		fireEvent.click(swarmOption);
+		await waitFor(() => expect(useUiStore.getState().settingsModal).toBeNull());
+
+		useUiStore.getState().openGlobalSettings("general");
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		fireEvent.change(paletteInput()!, { target: { value: "Usage" } });
+		const usageOption = await screen.findByRole("option", { name: /Usage/ });
+		fireEvent.click(usageOption);
+		await waitFor(() => expect(useUiStore.getState().settingsModal).toBeNull());
+
+		useUiStore.getState().openGlobalSettings("mobile");
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		fireEvent.change(paletteInput()!, { target: { value: "Appearance" } });
+		const appearanceOption = await screen.findByRole("option", { name: /Appearance/ });
+		fireEvent.click(appearanceOption);
+		await waitFor(() => expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global", section: "general" }));
+	});
+
 	it("lets a dialog opened over a reopened Search keep focus", async () => {
 		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
 		useSwarmListStore.setState({ paletteQuery: "holiday" });

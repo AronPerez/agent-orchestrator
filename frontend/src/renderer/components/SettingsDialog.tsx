@@ -716,6 +716,7 @@ function ActiveSettingsBridge({
 				activeRef.current.setSearchQuery("");
 				return;
 			}
+			event.preventDefault();
 			activeRef.current?.close();
 		};
 		// Capture phase so a field that handles its own Escape cannot swallow the close.

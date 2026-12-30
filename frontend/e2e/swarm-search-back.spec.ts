@@ -349,3 +349,39 @@ for (const [place, path] of [
 		}
 	}
 }
+
+test("renderer: picking a swarm or page from Search while Settings is open closes Settings @P0", async ({ page }) => {
+	await openApp(page, "/#/");
+	await page.evaluate(() => (window as unknown as Desktop).settings());
+	const settingsHeading = page.getByRole("heading", { name: "General" });
+	await expect(settingsHeading).toBeVisible();
+
+	await page.keyboard.press("ControlOrMeta+k");
+	await page.keyboard.type("keyboard");
+	await page.getByRole("dialog").getByRole("option", { name: new RegExp(goal) }).click();
+	await expect(settingsHeading).toHaveCount(0);
+	await expect(page.getByRole("heading", { name: goal })).toBeVisible();
+
+	await page.evaluate(() => (window as unknown as Desktop).settings());
+	await expect(settingsHeading).toBeVisible();
+	await page.keyboard.press("ControlOrMeta+k");
+	await page.keyboard.type("Long titles");
+	await page.getByRole("dialog").getByRole("option", { name: /Long titles/ }).click();
+	await expect(settingsHeading).toHaveCount(0);
+	await expect(page).toHaveURL((url) => url.hash === chat.slice(1));
+});
+
+test("renderer: Escape in Settings opened over a swarm's page closes only Settings @P0", async ({ page }) => {
+	await openFromSearch(page, "/#/");
+	const swarmHeading = page.getByRole("heading", { name: goal });
+	await expect(swarmHeading).toBeVisible();
+
+	await page.evaluate(() => (window as unknown as Desktop).settings());
+	const settingsHeading = page.getByRole("heading", { name: "General" });
+	await expect(settingsHeading).toBeVisible();
+
+	await page.keyboard.press("Escape");
+	await expect(settingsHeading).toHaveCount(0);
+	await expect(swarmHeading).toBeVisible();
+	await expect(page).toHaveURL((url) => url.hash.includes(`/swarms/${swarm.id}`));
+});
