@@ -28,7 +28,11 @@ elif sys.argv[1] == "provider":
     helper = subprocess.Popen([sys.executable, __file__, "host"], start_new_session=True, env={})
     pathlib.Path(sys.argv[2]).write_text(f"{os.getpid()} {helper.pid}")
 else:
-    host = subprocess.Popen([sys.executable, __file__, "host"], start_new_session=True)
+    workspace = pathlib.Path(__file__).with_name("peer-workspace")
+    host = subprocess.Popen(
+        [sys.executable, __file__, "host"], start_new_session=True,
+        cwd=workspace if workspace.is_dir() else None,
+    )
     data = pathlib.Path(os.environ["AO_DATA_DIR"])
     run = pathlib.Path(os.environ["AO_RUN_FILE"])
     run.write_text(json.dumps({"pid": os.getpid()}))
@@ -192,15 +196,21 @@ class OwnedLabTest(unittest.TestCase):
         self.assertEqual((first / "data" / "evidence").read_text(), "keep this evidence")
         self.assertIn(str(second / "data"), self.call("list"))
 
-    def test_end_after_registered_daemon_exits(self):
-        root, daemon, host = self.start_lab()
+    def exit_daemon(self, daemon, host):
         self.send_signal(self.process(daemon), signal.SIGKILL)
         for _ in range(100):
-            if self.process(daemon) is None:
+            child = self.process(host)
+            if self.process(daemon) is None and child and child["parent_pid"] == 1:
                 break
             time.sleep(0.05)
         self.assertIsNone(self.process(daemon))
-        self.assertEqual(self.process(host)["parent_pid"], 1)
+        child = self.process(host)
+        self.assertIsNotNone(child)
+        self.assertEqual(child["parent_pid"], 1)
+
+    def test_end_after_registered_daemon_exits(self):
+        root, daemon, host = self.start_lab()
+        self.exit_daemon(daemon, host)
 
         self.assertIn(str(root / "data"), self.call("list"))
         self.assertIn("Owned processes after 15 s: 0", self.call("end", root))
@@ -231,6 +241,35 @@ class OwnedLabTest(unittest.TestCase):
         self.assertIsNone(self.process(daemon))
         self.assertIsNone(self.process(host))
         self.assert_running(other_daemon, other_host)
+
+    def test_end_excludes_verified_peer_hosts_after_their_daemons_exit(self):
+        first, daemon, host = self.start_lab()
+        other_registry = self.parent / "other-registry"
+        other_registry.mkdir(mode=0o700)
+        cross_peer, cross_daemon, cross_host = self.start_lab(other_registry)
+        self.fixture.with_name("peer-workspace").mkdir()
+        local_peer, local_daemon, local_host = self.start_lab()
+        self.exit_daemon(cross_daemon, cross_host)
+        self.exit_daemon(local_daemon, local_host)
+
+        manifest = local_peer / "lab.json"
+        original = manifest.read_text()
+        invalid = json.loads(original)
+        invalid["owner"] = "mismatched launch marker"
+        manifest.write_text(json.dumps(invalid))
+        try:
+            refusal = self.call("end", first, ok=False)
+            self.assertRegex(refusal, rf"Unverified PIDs: \[[^\]]*\b{local_host}\b")
+            self.assert_running(daemon, host, cross_host, local_host)
+        finally:
+            manifest.write_text(original)
+
+        self.assertIn("Owned processes after 15 s: 0", self.call("end", first))
+        self.assertIsNone(self.process(daemon))
+        self.assertIsNone(self.process(host))
+        self.assert_running(cross_host, local_host)
+        for peer in (cross_peer, local_peer):
+            self.assertFalse(json.loads((peer / "lab.json").read_text()).get("ended"))
 
     def test_end_refuses_incomplete_ancestry_of_escaped_helper(self):
         self.fixture.with_name("escape-helper").touch()

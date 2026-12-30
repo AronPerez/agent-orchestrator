@@ -1,6 +1,7 @@
 import ctypes
 import errno
 import fcntl
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ TEMP = Path("/tmp").resolve()
 MANIFEST = "lab.json"
 STATE_DIRS = ("data", "home", "tmp")
 WAIT_SECONDS = 15
+CENSUS_RECHECK_SECONDS = 1
 CTL_KERN = 1
 KERN_PROCARGS2 = 49
 PROC_UID_ONLY = 4
@@ -162,6 +164,7 @@ def save(root, manifest):
     os.replace(output.name, root / MANIFEST)
 
 
+@cache
 def boot_id():
     result = subprocess.check_output(
         ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], text=True
@@ -291,16 +294,23 @@ def chat_records(folder):
                 continue
 
 
-def peer_launches(root):
-    identities = set()
+def peer_records(root):
+    registrations = {}
     for peer in root.parent.glob("lab-*"):
         if peer == root:
             continue
         try:
-            identities.add(load(root.parent, peer)["process"]["unique"])
+            registration = load(root.parent, peer)
+            if registration.get("ended"):
+                continue
+            daemon_pid = registration["process"]["pid"]
+            registrations.setdefault(daemon_pid, []).append((peer, registration))
+            for pid in set(host_records(peer)):
+                if type(pid) is int and pid > 1 and pid != daemon_pid:
+                    registrations.setdefault(pid, []).append((peer, registration))
         except (Refused, OSError, ValueError, TypeError, KeyError):
             continue
-    return identities
+    return registrations
 
 
 def launch_matches(root, manifest, identity):
@@ -316,26 +326,45 @@ def launch_matches(root, manifest, identity):
         return False
 
 
-def registered_elsewhere(root, identity):
+def registered_elsewhere(root, identity, peer_processes):
+    pid = identity["pid"]
+    for peer, registration in peer_processes.get(pid, ()):
+        launched = registration["process"]
+        if launched["pid"] == pid:
+            matches = identity["unique"] == launched["unique"]
+        else:
+            matches = identity["unique"] > launched["unique"]
+        if matches and launch_matches(peer, registration, identity):
+            return launched["unique"]
+
     path_size = VNODE_PATH_OFFSET + MAX_PATH_SIZE
     info = ctypes.create_string_buffer(2 * path_size)
-    pid = identity["pid"]
     if LIB.proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, ctypes.c_uint64(0), info, len(info)) != len(info):
-        return False
+        return None
     cwd = Path(os.fsdecode(info.raw[VNODE_PATH_OFFSET:path_size].split(b"\0", 1)[0]))
-    peer = cwd.parent if cwd.name == "data" else cwd
-    if root == peer or not peer.name.startswith("lab-") or not beneath(peer.parent, TEMP):
-        return False
-    try:
-        validate_registry_path(peer.parent)
-        private_dir(peer.parent)
-        registration = load(peer.parent, peer)
-        launched = registration["process"]
-        return (not registration.get("ended") and launched["pid"] == pid
-                and launched["unique"] == identity["unique"]
-                and launch_matches(peer, registration, identity))
-    except (Refused, OSError, ValueError, TypeError, KeyError):
-        return False
+    if not beneath(cwd, TEMP):
+        return None
+    for peer in (cwd, *cwd.parents):
+        if root == peer or not peer.name.startswith("lab-") or not beneath(peer.parent, TEMP):
+            continue
+        try:
+            validate_registry_path(peer.parent)
+            private_dir(peer.parent)
+            registration = load(peer.parent, peer)
+            if registration.get("ended"):
+                continue
+            launched = registration["process"]
+            if launched["pid"] == pid:
+                matches = launched["unique"] == identity["unique"]
+            else:
+                matches = identity["unique"] > launched["unique"] and (
+                    identity["parent"] == launched["unique"] or pid in host_records(peer)
+                )
+            if matches and launch_matches(peer, registration, identity):
+                return launched["unique"]
+        except (Refused, OSError, ValueError, TypeError, KeyError):
+            continue
+    return None
 
 
 def owned(root, manifest, verify_launch=True):
@@ -364,7 +393,8 @@ def owned(root, manifest, verify_launch=True):
     hosts = set(host_records(root))
     if any(type(pid) is not int or pid <= 1 for pid in hosts):
         raise Refused("unverified detached host identity")
-    peers = peer_launches(root)
+    peer_processes = peer_records(root)
+    peers = set()
     active_ids = {entry["unique"] for entry in found.values()}
     init_info = ctypes.create_string_buffer(UNIQUE_INFO_SIZE)
     if LIB.proc_pidinfo(1, PROC_PIDUNIQIDENTIFIERINFO, ctypes.c_uint64(0),
@@ -375,10 +405,13 @@ def owned(root, manifest, verify_launch=True):
     def missing_ancestor(entry):
         if entry["unique"] <= launched["unique"] or entry["unique"] in peers:
             return False
+        parent = entry["parent"]
+        # An original parent that predates this lab cannot be part of the lab.
+        if 1 < parent < launched["unique"]:
+            return False
         # Reparented processes can report launchd as their parent but retain the earlier generation.
         if entry["parent_pid"] == 1 and entry["original_parent_generation"] != init_generation:
             return True
-        parent = entry["parent"]
         return parent > launched["unique"] and parent not in active_ids and parent not in recorded
 
     tree = {}
@@ -401,14 +434,22 @@ def owned(root, manifest, verify_launch=True):
         remaining = sorted(pid for pid in tree if pid != launched["pid"])
         raise Refused(f"stale or unverified lab process identity. Verified remaining PIDs: {remaining}")
 
+    unresolved = []
+    for entry in candidates:
+        if missing_ancestor(entry):
+            peer = registered_elsewhere(root, entry, peer_processes)
+            if peer is None:
+                unresolved.append(entry)
+            else:
+                peers.add(peer)
     uncertain = unclear | {
-        entry["pid"] for entry in candidates
-        if missing_ancestor(entry) and not registered_elsewhere(root, entry)
+        entry["pid"] for entry in unresolved if entry["parent"] not in peers
     }
     uncertain.update(
         entry["pid"] for entry in tree.values()
-        if entry["unique"] in peers or (
-            entry["unique"] != launched["unique"] and registered_elsewhere(root, entry)
+        if entry["unique"] != launched["unique"] and (
+            entry["unique"] in peers or entry["parent"] in peers
+            or registered_elsewhere(root, entry, peer_processes) is not None
         )
     )
     for pid in hosts:
@@ -437,6 +478,7 @@ def end(parent, root):
         deadline = time.monotonic() + WAIT_SECONDS
         verified = {}
         uncertain = set()
+        uncertain_since = None
         verify_launch = True
         try:
             while True:
@@ -445,7 +487,14 @@ def end(parent, root):
                 verified, uncertain = owned(root, manifest, verify_launch)
                 verify_launch = False
                 if uncertain:
-                    raise Refused("incomplete process census; ownership is unverified")
+                    now = time.monotonic()
+                    if uncertain_since is None:
+                        uncertain_since = now
+                    if now - uncertain_since >= CENSUS_RECHECK_SECONDS:
+                        raise Refused("incomplete process census; ownership is unverified")
+                    time.sleep(0.25)
+                    continue
+                uncertain_since = None
                 for entry in verified.values():
                     captured[entry["unique"]] = entry
                 if not manifest.get("ending") or len(captured) > len(manifest["tracked"]):
