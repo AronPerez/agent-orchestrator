@@ -95,6 +95,7 @@ function Harness() {
 				writeChatComposerText(draftScope, text);
 				return true;
 			},
+			saveDraft: () => ({ text: true, files: true, attached: [] }),
 		};
 		return ref;
 	});

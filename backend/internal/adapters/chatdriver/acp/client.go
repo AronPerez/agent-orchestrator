@@ -1436,13 +1436,15 @@ func (c *conversation) processUpdateFrom(params acpsdk.SessionNotification, even
 			existed, late := c.appendItemText(cycle, itemNested, id, parentID, delta)
 			defer c.emitSettledCycle(late)
 			detail, _ := json.Marshal(map[string]any{"parentProviderItemId": parentID, "nestedAgent": true})
+			text := ports.ChatEvent{Kind: ports.ChatEventActivityText, ProviderTurnID: turnID,
+				ProviderItemID: id, Delta: delta}
 			if !existed {
+				text.EarlierEventID = c.earlierTextEventID(sourceID, *eventIndex)
 				emit(ports.ChatEvent{Kind: ports.ChatEventActivityStarted, ProviderTurnID: turnID,
 					ProviderItemID: id, ActivityKind: domain.ActivityKindMCPTool,
 					ActivityStatus: domain.ActivityStatusRunning, Summary: "Subagent response", Detail: detail})
 			}
-			emit(ports.ChatEvent{Kind: ports.ChatEventActivityText, ProviderTurnID: turnID,
-				ProviderItemID: id, Delta: delta})
+			emit(text)
 			break
 		}
 		c.sealUnnamed(cycle, turnID, false, true, emit)
@@ -1484,7 +1486,9 @@ func (c *conversation) processUpdateFrom(params acpsdk.SessionNotification, even
 		// A child's reasoning files under its launch, also once settled.
 		existed, late := c.appendItemText(cycle, itemThought, id, parentID, delta)
 		defer c.emitSettledCycle(late)
+		text := ports.ChatEvent{Kind: ports.ChatEventReasoningDelta, ProviderTurnID: turnID, ProviderItemID: id, Delta: delta}
 		if !existed {
+			text.EarlierEventID = c.earlierTextEventID(sourceID, *eventIndex)
 			started := ports.ChatEvent{Kind: ports.ChatEventActivityStarted, ProviderTurnID: turnID,
 				ProviderItemID: id, ActivityKind: domain.ActivityKindReasoning,
 				ActivityStatus: domain.ActivityStatusRunning, Summary: "Reasoning"}
@@ -1493,7 +1497,7 @@ func (c *conversation) processUpdateFrom(params acpsdk.SessionNotification, even
 			}
 			emit(started)
 		}
-		emit(ports.ChatEvent{Kind: ports.ChatEventReasoningDelta, ProviderTurnID: turnID, ProviderItemID: id, Delta: delta})
+		emit(text)
 	case update.ToolCall != nil:
 		if parentToolUseID(update.ToolCall.Meta) == "" {
 			c.sealUnnamed(cycle, turnID, true, true, emit)
@@ -1637,11 +1641,15 @@ func (c *conversation) sourceEmitter(sourceID string) func(ports.ChatEvent) {
 func (c *conversation) sourceEmitterAt(sourceID string, sourceIndex *int) func(ports.ChatEvent) {
 	return func(event ports.ChatEvent) {
 		if sourceID != "" {
-			event.ProviderEventID = fmt.Sprintf("%s:%d", sourceID, *sourceIndex)
+			event.ProviderEventID = numberedEventID(sourceID, *sourceIndex)
 			*sourceIndex++
 		}
 		c.emit(event)
 	}
+}
+
+func numberedEventID(sourceID string, index int) string {
+	return fmt.Sprintf("%s:%d", sourceID, index)
 }
 
 func stableACPEventID(meta map[string]any) string {
@@ -1677,6 +1685,7 @@ func (c *conversation) resetTurnItemsLocked() {
 	c.thoughtParents = make(map[string]string)
 	c.nestedMessages = make(map[string]nestedMessageState)
 	c.textStreams, c.settledText = nil, nil
+	c.tookOverTurn, c.partialText = false, nil
 	c.tools = make(map[string]*toolState)
 	c.allowedTools = nil
 }

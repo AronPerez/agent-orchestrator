@@ -19,7 +19,7 @@ export async function startInNewFolder(page: Page, name: string) {
 }
 
 /** A New task page for one local project, with its chat session once a task starts. */
-export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, lookup, terminalRecovery, ordinaryReadiness, holdProject, swarm, workspace, cloudWithoutFiles }: {
+export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, lookup, terminalRecovery, ordinaryReadiness, holdProject, swarm, firstGoal, goalRecorded, workspace, cloudWithoutFiles }: {
 	projectId?: string;
 	/** The first start gets no answer at all, so nobody knows whether it went through. */
 	loseFirstAnswer?: boolean;
@@ -33,6 +33,10 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	holdProject?: boolean;
 	/** The project takes a swarm; what its orchestrator is given is in `staged`. */
 	swarm?: boolean;
+	/** How the first swarm goal ends once `releaseGoal` is called: its files or its message are refused, its answer is lost, or it is taken. */
+	firstGoal?: "files refused" | "refused" | "lost" | "taken";
+	/** Whether the service's record has the goal, read at each ask. */
+	goalRecorded?: () => boolean;
 	/** Each load of the page, and each project opened in it, gets a workspace of its own, which takes the files attached to the box. */
 	workspace?: boolean;
 	/** Signed in to a Cloud whose tasks take no files. */
@@ -69,6 +73,10 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	const requests: Record<string, unknown>[] = [];
 	const rawRequests: string[] = [];
 	const staged: unknown[] = [];
+	const goals: Record<string, unknown>[] = [];
+	let goalWaits = false;
+	let releaseGoal = () => {};
+	const goalAnswer = new Promise<void>((resolve) => { releaseGoal = resolve; });
 	const workspaces: Record<string, { path: string; mimeType: string; body: Buffer }[]> = {};
 	const uploads: { bytes: number; uploadId: string }[] = [];
 	let preparations = 0;
@@ -119,12 +127,26 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 			uploads.push({ bytes: route.request().postDataBuffer()?.length ?? 0, uploadId });
 			return route.fulfill({ json: { uploadId } });
 		}
-		if (swarm && pathname === "/api/v1/swarms") return route.fulfill({ json: { swarms: [] } });
+		if (swarm && pathname === "/api/v1/swarms") return route.fulfill({ json: { swarms: goalRecorded?.() && route.request().url().includes("clientMessageId=") ? [{ id: "goal-swarm" }] : [] } });
 		if (swarm && pathname === "/api/v1/orchestrators") return route.fulfill({ json: { orchestrator: { id: `${projectId}-orchestrator` } } });
 		if (swarm && pathname === `/api/v1/sessions/${projectId}-orchestrator/attachments`) {
 			const { attachments } = route.request().postDataJSON() as { attachments: unknown[] };
+			if (firstGoal === "files refused" && !goalWaits) {
+				goalWaits = true;
+				await goalAnswer;
+				return route.fulfill({ status: 400, json: { code: "VALIDATION", message: "The files were refused" } }).catch(() => undefined);
+			}
 			staged.push(...attachments);
 			return route.fulfill({ json: { attachments: attachments.map((_, index) => ({ path: `.ao/attachments/goal-${index + 1}.txt` })) } });
+		}
+		if (swarm && pathname === `/api/v1/sessions/${projectId}-orchestrator/conversation/messages`) {
+			goals.push(route.request().postDataJSON() as Record<string, unknown>);
+			if (firstGoal && firstGoal !== "files refused" && !goalWaits) {
+				goalWaits = true;
+				await goalAnswer;
+				if (firstGoal === "lost") return route.abort("connectionreset").catch(() => undefined);
+				if (firstGoal === "refused") return route.fulfill({ status: 400, json: { code: "VALIDATION", message: "The goal was refused" } }).catch(() => undefined);
+			}
 		}
 		if (pathname === "/api/v1/session-requests") {
 			const found = lookup?.();
@@ -188,6 +210,9 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 		rawRequests,
 		uploads,
 		staged,
+		goals,
+		get goalWaits() { return goalWaits; },
+		releaseGoal: () => releaseGoal(),
 		workspaces,
 		blocked,
 		pageErrors,
