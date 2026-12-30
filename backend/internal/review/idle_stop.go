@@ -77,12 +77,17 @@ func reviewerRunSettlement(review domain.Review, runs []domain.ReviewRun, starte
 		if !runMatchesReviewer(run, review) {
 			continue
 		}
-		if !run.Status.IsFinal() || run.EndedAt == nil || run.WorkerNotice == domain.ReviewWorkerNoticePending {
+		if !run.Status.IsFinal() || run.WorkerNotice == domain.ReviewWorkerNoticePending {
 			return time.Time{}
 		}
-		settledAt := *run.EndedAt
+		// Legacy final runs and notices can have settled any time before startup.
+		settledAt := startedAt
+		if run.EndedAt != nil {
+			settledAt = *run.EndedAt
+		} else if !run.CreatedAt.Before(startedAt) {
+			return time.Time{}
+		}
 		if run.WorkerNotice == domain.ReviewWorkerNoticeSent && run.DeliveredAt == nil && startedAt.After(settledAt) {
-			// A legacy notice can have settled at any time before this daemon started.
 			settledAt = startedAt
 		}
 		for _, at := range []*time.Time{run.DeliveredAt, run.WorkerNoticeAttemptedAt} {

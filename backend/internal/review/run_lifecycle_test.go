@@ -664,3 +664,16 @@ func TestReviewerRunSettlementKeepsQueuedReviewsAndPendingDeliveries(t *testing.
 		t.Fatalf("a legacy sent notice uses the daemon start as its latest possible settlement, got %v", got)
 	}
 }
+
+func TestLegacyFinalReviewRunWithoutEndTimeCanSettle(t *testing.T) {
+	startedAt := time.Now().UTC()
+	review := domain.Review{ID: "review", Harness: domain.ReviewerClaudeCode}
+	run := domain.ReviewRun{ReviewID: review.ID, Status: domain.ReviewRunCompleted, CreatedAt: startedAt.Add(-time.Hour)}
+	if got := reviewerRunSettlement(review, []domain.ReviewRun{run}, startedAt); !got.Equal(startedAt) {
+		t.Fatalf("a legacy final run's latest possible settlement is daemon startup, got %v", got)
+	}
+	run.CreatedAt = startedAt.Add(time.Second)
+	if got := reviewerRunSettlement(review, []domain.ReviewRun{run}, startedAt); !got.IsZero() {
+		t.Fatalf("a current run with missing settlement must keep its reviewer alive, got %v", got)
+	}
+}
