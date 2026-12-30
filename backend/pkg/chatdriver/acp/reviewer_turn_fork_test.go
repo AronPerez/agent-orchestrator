@@ -50,7 +50,11 @@ func newReviewedChat(t *testing.T, options ...func(*hostedChat)) *reviewedChat {
 // newWorkerToReview is the worker alone; its reviewer has an agent but no review yet.
 func newWorkerToReview(t *testing.T, options ...func(*hostedChat)) *reviewedChat {
 	t.Helper()
-	worker := newHostedTurn(t, options...)
+	return attachReviewerFixture(t, newHostedTurn(t, options...))
+}
+
+func attachReviewerFixture(t *testing.T, worker *hostedChat) *reviewedChat {
+	t.Helper()
 	hostID := domain.SessionID("review-" + testReview)
 	c := &reviewedChat{hostedChat: worker, reviewer: &hostedChat{
 		turnlessChat: &turnlessChat{t: t, st: worker.st, session: hostID, folder: worker.folder, hostGone: worker.hostGone},

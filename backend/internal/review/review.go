@@ -115,13 +115,14 @@ type ProjectRuleFiles interface {
 // Deps wires the engine.
 type Deps struct {
 	// HarnessUse, when set, is held across each reviewer launch.
-	HarnessUse HarnessUseGate
-	Store      Store
-	Sessions   Sessions
-	PRs        PRs
-	Projects   Projects
-	RuleFiles  ProjectRuleFiles
-	Launcher   Launcher
+	HarnessUse           HarnessUseGate
+	Store                Store
+	Sessions             Sessions
+	PRs                  PRs
+	Projects             Projects
+	RuleFiles            ProjectRuleFiles
+	Launcher             Launcher
+	RequesterUnreachable func(domain.SessionID) bool
 
 	RemoveArchivedChatHost func(stdctx.Context, string) error
 
@@ -173,6 +174,7 @@ type Engine struct {
 
 	chatRecoveryDone       <-chan struct{}
 	removeArchivedChatHost func(stdctx.Context, string) error
+	requesterUnreachable   func(domain.SessionID) bool
 
 	// triggerMu guards triggerLocks; triggerLocks holds one mutex per worker
 	// session so concurrent Trigger calls for the same worker serialise (see
@@ -211,6 +213,7 @@ func New(d Deps) *Engine {
 
 		chatRecoveryDone:       d.ChatRecoveryDone,
 		removeArchivedChatHost: d.RemoveArchivedChatHost,
+		requesterUnreachable:   d.RequesterUnreachable,
 		runs:                   newRunLifecycleState(d.RunLifecycle, clock(), d.AwaitBootPass),
 	}
 	if reporter, ok := d.Launcher.(deliveryFailureReporter); ok {

@@ -547,6 +547,10 @@ func startSession(ctx context.Context, cfg config.Config, runtime runtimeselect.
 		}
 	}
 	reviewerChat, _ := chat.(reviewcore.ReviewerChatController)
+	var requesterUnreachable func(domain.SessionID) bool
+	if lcm != nil {
+		requesterUnreachable = lcm.RuntimeUnreachable
+	}
 	reviewEngine := reviewcore.New(reviewcore.Deps{
 		// The manager's installer gate is bound after the installer is built.
 		HarnessUse: mgr,
@@ -563,9 +567,10 @@ func startSession(ctx context.Context, cfg config.Config, runtime runtimeselect.
 		RemoveArchivedChatHost: func(ctx context.Context, reviewID string) error {
 			return persistenthost.RemoveClosedFolder(ctx, cfg.DataDir, "review-"+reviewID)
 		},
-		InstalledReviewer: installedReviewer(agentReadiness),
-		ResolveConfig:     reviewerConfigResolver(mgr),
-		ChatRecoveryDone:  reviewerRecoveryDone,
+		InstalledReviewer:    installedReviewer(agentReadiness),
+		ResolveConfig:        reviewerConfigResolver(mgr),
+		ChatRecoveryDone:     reviewerRecoveryDone,
+		RequesterUnreachable: requesterUnreachable,
 		// The reaper's first pass settles runs a previous daemon left active.
 		AwaitBootPass: true,
 	})

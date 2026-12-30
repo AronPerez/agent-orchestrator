@@ -73,16 +73,25 @@ func newTurnlessChat(t *testing.T, config Config) *turnlessChat {
 	return newTurnlessChatOn(t, config, nil)
 }
 
-func newTurnlessChatOn(t *testing.T, config Config, connect func(context.Context, persistenthost.Config) (*persistenthost.Transport, error)) *turnlessChat {
+func newTurnlessChatOn(t *testing.T, config Config, connect func(context.Context, persistenthost.Config) (*persistenthost.Transport, error), project ...domain.ProjectID) *turnlessChat {
 	t.Helper()
 	st := sqlitetest.MustOpen(t)
+	folder := t.TempDir()
+	var projectID domain.ProjectID
+	if len(project) != 0 {
+		projectID = project[0]
+		if err := st.UpsertProject(t.Context(), domain.ProjectRecord{ID: string(projectID), Path: folder, RegisteredAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	config.Harness = domain.HarnessQwen
 	config.Capabilities = turnlessCaps()
 	if config.Launch == nil {
 		config.Launch = func(context.Context, LaunchConfig) (Launch, error) { return Launch{Command: "fake"}, nil }
 	}
 	session, err := st.CreateSession(t.Context(), domain.SessionRecord{
-		Kind: domain.KindWorker, Harness: config.Harness, Mode: domain.SessionModeChat,
+		ProjectID: projectID,
+		Kind:      domain.KindWorker, Harness: config.Harness, Mode: domain.SessionModeChat,
 		Metadata:  domain.SessionMetadata{ProviderConversationID: "provider-session"},
 		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: time.Now().UTC()},
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
@@ -90,7 +99,7 @@ func newTurnlessChatOn(t *testing.T, config Config, connect func(context.Context
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &turnlessChat{t: t, st: st, session: session.ID, folder: t.TempDir(), config: config, agentStarted: time.Now(), connect: connect}
+	c := &turnlessChat{t: t, st: st, session: session.ID, folder: folder, config: config, agentStarted: time.Now(), connect: connect}
 	c.start()
 	t.Cleanup(func() { c.stop() })
 	return c
