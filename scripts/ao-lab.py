@@ -23,12 +23,9 @@ CENSUS_RECHECK_SECONDS = 1
 CTL_KERN = 1
 KERN_PROCARGS2 = 49
 PROC_UID_ONLY = 4
-PROC_PIDVNODEPATHINFO = 9
 PROC_PIDUNIQIDENTIFIERINFO = 17
 PROC_PIDT_BSDINFOWITHUNIQID = 18
 BSD_INFO_SIZE = 136
-VNODE_PATH_OFFSET = 152
-MAX_PATH_SIZE = 1024
 UNIQUE_INFO_SIZE = 56
 SZOMB = 5
 LIB = None
@@ -72,7 +69,10 @@ def launch_environment(pid):
     fields = args.lstrip(b"\0").split(b"\0")
     if not 0 < argc < len(fields):
         raise Refused(f"unverified launch environment for PID {pid}")
-    return set(fields[argc:])
+    return {
+        field for field in fields[argc:]
+        if field.startswith((b"AO_LAB_OWNER=", b"AO_DATA_DIR=", b"AO_RUN_FILE="))
+    }
 
 
 def signal_process(identity, signum):
@@ -313,7 +313,7 @@ def peer_records(root):
     return registrations
 
 
-def launch_matches(root, manifest, identity):
+def launch_matches(root, manifest, identity, environment=None):
     expected = {
         os.fsencode(f"AO_LAB_OWNER={manifest['owner']}"),
         os.fsencode(f"AO_DATA_DIR={root / 'data'}"),
@@ -321,7 +321,9 @@ def launch_matches(root, manifest, identity):
     }
     pid = identity["pid"]
     try:
-        return expected <= launch_environment(pid) and process(pid) == identity
+        if environment is None:
+            environment = launch_environment(pid)
+        return expected <= environment and process(pid) == identity
     except Refused:
         return False
 
@@ -337,33 +339,34 @@ def registered_elsewhere(root, identity, peer_processes):
         if matches and launch_matches(peer, registration, identity):
             return launched["unique"]
 
-    path_size = VNODE_PATH_OFFSET + MAX_PATH_SIZE
-    info = ctypes.create_string_buffer(2 * path_size)
-    if LIB.proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, ctypes.c_uint64(0), info, len(info)) != len(info):
-        return None
-    cwd = Path(os.fsdecode(info.raw[VNODE_PATH_OFFSET:path_size].split(b"\0", 1)[0]))
-    if not beneath(cwd, TEMP):
-        return None
-    for peer in (cwd, *cwd.parents):
-        if root == peer or not peer.name.startswith("lab-") or not beneath(peer.parent, TEMP):
-            continue
-        try:
-            validate_registry_path(peer.parent)
-            private_dir(peer.parent)
-            registration = load(peer.parent, peer)
-            if registration.get("ended"):
-                continue
-            launched = registration["process"]
-            if launched["pid"] == pid:
-                matches = launched["unique"] == identity["unique"]
-            else:
-                matches = identity["unique"] > launched["unique"] and (
-                    identity["parent"] == launched["unique"] or pid in host_records(peer)
-                )
-            if matches and launch_matches(peer, registration, identity):
-                return launched["unique"]
-        except (Refused, OSError, ValueError, TypeError, KeyError):
-            continue
+    try:
+        environment = launch_environment(pid)
+        run_files = [field.removeprefix(b"AO_RUN_FILE=") for field in environment
+                     if field.startswith(b"AO_RUN_FILE=")]
+        if len(run_files) != 1:
+            return None
+        peer = Path(os.fsdecode(run_files[0])).parent
+        if (root == peer or not peer.name.startswith("lab-") or not beneath(peer.parent, TEMP)
+                or not any(field.startswith(b"AO_LAB_OWNER=") for field in environment)
+                or os.fsencode(f"AO_DATA_DIR={peer / 'data'}") not in environment
+                or run_files[0] != os.fsencode(peer / "running.json")):
+            return None
+        validate_registry_path(peer.parent)
+        private_dir(peer.parent)
+        registration = load(peer.parent, peer)
+        if registration.get("ended") or not launch_matches(peer, registration, identity, environment):
+            return None
+        launched = registration["process"]
+        if launched["pid"] == pid:
+            matches = launched["unique"] == identity["unique"]
+        else:
+            matches = identity["unique"] > launched["unique"] and (
+                identity["parent"] == launched["unique"] or pid in host_records(peer)
+            )
+        if matches:
+            return launched["unique"]
+    except (Refused, OSError, ValueError, TypeError, KeyError):
+        pass
     return None
 
 

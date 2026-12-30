@@ -246,20 +246,20 @@ class OwnedLabTest(unittest.TestCase):
         first, daemon, host = self.start_lab()
         other_registry = self.parent / "other-registry"
         other_registry.mkdir(mode=0o700)
-        cross_peer, cross_daemon, cross_host = self.start_lab(other_registry)
         self.fixture.with_name("peer-workspace").mkdir()
+        cross_peer, cross_daemon, cross_host = self.start_lab(other_registry)
         local_peer, local_daemon, local_host = self.start_lab()
         self.exit_daemon(cross_daemon, cross_host)
         self.exit_daemon(local_daemon, local_host)
 
-        manifest = local_peer / "lab.json"
+        manifest = cross_peer / "lab.json"
         original = manifest.read_text()
         invalid = json.loads(original)
         invalid["owner"] = "mismatched launch marker"
         manifest.write_text(json.dumps(invalid))
         try:
             refusal = self.call("end", first, ok=False)
-            self.assertRegex(refusal, rf"Unverified PIDs: \[[^\]]*\b{local_host}\b")
+            self.assertRegex(refusal, rf"Unverified PIDs: \[[^\]]*\b{cross_host}\b")
             self.assert_running(daemon, host, cross_host, local_host)
         finally:
             manifest.write_text(original)
