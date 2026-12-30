@@ -71,6 +71,10 @@ func (r reviewerChats) StopReviewChat(ctx context.Context, id string) error {
 	return r.chat.svc.StopForOwner(ctx, domain.ReviewConversationOwner(id))
 }
 
+func (r reviewerChats) StopIdleReviewChat(ctx context.Context, review domain.Review, cutoff, runSettledAt time.Time) error {
+	return r.chat.svc.StopIdleReviewChat(ctx, review, cutoff, runSettledAt)
+}
+
 // chatReviewers resolves every reviewer to one that works in a chat.
 type chatReviewers struct{ chatReviewer }
 
