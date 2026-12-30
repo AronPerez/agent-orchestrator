@@ -879,13 +879,13 @@ func TestBuildSystemPrompt_WorkerNativeReviewFollowsProjectPolicy(t *testing.T) 
 		Role: sessionPromptRoleWorker, V2: true, Automation: true,
 		Project: promptProject{ID: "mer", Repo: "https://github.com/acme/mercury"},
 	})
-	if !strings.Contains(orphan, orchestratorv2.WorkerReviews(orchestratorv2.Local, true, true)) {
+	if !strings.Contains(orphan, "ask the user whether to start a built-in review") || strings.Contains(orphan, "Nobody else can answer") {
 		t.Fatalf("a worker with no orchestrator or parent should ask the user about review:\n%s", orphan)
 	}
 	for _, startedByUser := range []bool{false, true} {
 		asks := v2(false, startedByUser)
-		if !strings.Contains(asks, orchestratorv2.WorkerReviews(orchestratorv2.Local, true, startedByUser)) || strings.Contains(asks, "ask the user or the orchestrator whether") || strings.Contains(asks, optedIn) {
-			t.Fatalf("V2 worker (started by the user: %v) should need a yes for the exact PR and agent:\n%s", startedByUser, asks)
+		if !strings.Contains(asks, "ask the user or the orchestrator whether") || !strings.Contains(asks, usersWord) || strings.Contains(asks, optedIn) {
+			t.Fatalf("V2 worker (started by the user: %v) should preserve fork approval routing and per-PR user choices:\n%s", startedByUser, asks)
 		}
 		if opted := v2(true, startedByUser); !strings.Contains(opted, optedIn) || !strings.Contains(opted, usersWord) || strings.Contains(opted, "Never start or request a review") {
 			t.Fatalf("V2 worker should follow the user's setting to request reviews:\n%s", opted)
