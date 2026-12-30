@@ -271,9 +271,8 @@ func (r *Reaper) observeSessions(ctx context.Context, now time.Time) (int, error
 
 // observeReviewers probes each reviewer serving an in-progress review run and
 // hands the pass to the review side, which reduces it into run transitions.
-// With no review in progress it does one listing and nothing else. Reviewers
-// get their own mass-death breaker, so a runtime outage cannot fail every
-// review at once, and workers and reviewers never skew each other's ratio.
+// An empty pass still lets the review engine settle shutdowns and stop idle
+// reviewers. Reviewers have a separate mass-death breaker from workers.
 func (r *Reaper) observeReviewers(ctx context.Context, now time.Time) (int, error) {
 	r.reviewersMu.Lock()
 	observer := r.reviewers
@@ -287,7 +286,7 @@ func (r *Reaper) observeReviewers(ctx context.Context, now time.Time) (int, erro
 		return 0, nil
 	}
 	pass, err := r.probeReviewers(ctx, observer, now, boot)
-	if err == nil && (boot || len(pass.Observations) > 0) {
+	if err == nil {
 		err = observer.ApplyReviewerObservations(ctx, pass)
 	}
 	if err != nil && boot {

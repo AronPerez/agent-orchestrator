@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 )
 
 // An ACP agent without message ids (agy) numbers replay turns by position. An
@@ -94,6 +97,102 @@ func TestResumeSkipsUserMessageOfReplayTurnAlreadyArchivedElsewhere(t *testing.T
 	for _, message := range rows.Messages {
 		if message.Text == "and the follow-up" {
 			t.Fatalf("skipped replay prompt was imported: %+v", message)
+		}
+	}
+}
+
+type replayBatchCountingStore struct {
+	*sqlite.Store
+	batches       atomic.Int64
+	onTurnEndOnce func()
+	didTurnEnd    atomic.Bool
+}
+
+func (s *replayBatchCountingStore) WithConversationProjectionTx(ctx context.Context, fn func(context.Context) error) error {
+	s.batches.Add(1)
+	return s.Store.WithConversationProjectionTx(ctx, fn)
+}
+
+func (s *replayBatchCountingStore) ProjectProviderEvent(
+	ctx context.Context,
+	conversationID string,
+	session domain.SessionID,
+	generation, providerEventID, method, payloadJSON string,
+	now time.Time,
+	project func(context.Context) error,
+) (bool, error) {
+	if method == string(ports.ChatEventTurnCompleted) && s.onTurnEndOnce != nil && s.didTurnEnd.CompareAndSwap(false, true) {
+		s.onTurnEndOnce()
+	}
+	return s.Store.ProjectProviderEvent(ctx, conversationID, session, generation, providerEventID, method, payloadJSON, now, project)
+}
+
+func TestNativeHistoryReplayBatchesProjectionAndSkipsArtifactWalks(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	dataDir := t.TempDir()
+	artifactDir := filepath.Join(dataDir, "artifacts", string(testSession))
+	if err := os.MkdirAll(artifactDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	earlier := time.Date(2026, 8, 1, 9, 0, 0, 0, time.UTC)
+	writeTurnArtifact(t, artifactDir, "existing.md", "# Existing\n", earlier)
+
+	const totalTurns = 100
+	replay := make([]ports.ChatEvent, 0, totalTurns*3)
+	for i := 1; i <= totalTurns; i++ {
+		turnID := fmt.Sprintf("replay-turn-%d", i)
+		replay = append(replay,
+			ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderEventID: turnID + ":started", ProviderTurnID: turnID},
+			ports.ChatEvent{Kind: ports.ChatEventUserMessageCompleted, ProviderEventID: turnID + ":user", ProviderTurnID: turnID,
+				ProviderItemID: turnID + ":user", ClientMessageID: turnID + ":user", Text: fmt.Sprintf("prompt %d", i)},
+			ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderEventID: turnID + ":completed", ProviderTurnID: turnID,
+				TurnState: domain.TurnStateCompleted},
+		)
+	}
+
+	wrapped := &replayBatchCountingStore{
+		Store: st,
+		onTurnEndOnce: func() {
+			writeTurnArtifact(t, artifactDir, "live-during-replay.md", "# Created mid-replay\n", earlier.Add(time.Hour))
+		},
+	}
+	conv := &nativeHistoryConversation{fakeConversation: newFakeConversation(), events: replay}
+	var ids atomic.Int64
+	svc := chatsvc.New(chatsvc.Options{
+		Store: wrapped, Sessions: st, Reader: fullSnapshotReader(st),
+		DataDir: dataDir,
+		Drivers: fakeRegistry{driver: fakeDriver{conv: conv}},
+		Log:     slog.New(slog.DiscardHandler),
+		NewID:   func() string { return fmt.Sprintf("batch-%d", ids.Add(1)) },
+	})
+	t.Cleanup(func() { _ = svc.Stop(context.Background(), testSession) })
+
+	if _, err := svc.Start(ctx, chatsvc.StartConfig{
+		SessionID: testSession, ProjectID: testProject, Harness: domain.HarnessCodex,
+		DataDir: dataDir, WorkspacePath: t.TempDir(), ProviderConversationID: "thread-1",
+		HistoryMode: ports.ChatHistoryImport,
+	}); err != nil {
+		t.Fatalf("Start with batched replay: %v", err)
+	}
+
+	if got := wrapped.batches.Load(); got != 2 {
+		t.Fatalf("WithConversationProjectionTx calls = %d, want 2 for %d events", got, len(replay))
+	}
+	conversation, err := st.ConversationForSession(ctx, testSession)
+	if err != nil {
+		t.Fatalf("ConversationForSession: %v", err)
+	}
+	snapshot, err := st.LoadConversationSnapshot(ctx, conversation.ID)
+	if err != nil {
+		t.Fatalf("LoadConversationSnapshot: %v", err)
+	}
+	if len(snapshot.Turns) != totalTurns {
+		t.Fatalf("turns = %d, want %d", len(snapshot.Turns), totalTurns)
+	}
+	for _, turn := range snapshot.Turns {
+		if turn.Artifacts != nil {
+			t.Fatalf("replayed turn %s unexpectedly recorded artifacts: %+v", turn.ProviderTurnID, turn.Artifacts)
 		}
 	}
 }

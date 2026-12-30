@@ -71,11 +71,17 @@ func (q *Queries) ClearReviewChatController(ctx context.Context, arg ClearReview
 }
 
 const clearReviewRunNotice = `-- name: ClearReviewRunNotice :execrows
-UPDATE review_run SET worker_notice = '' WHERE id = ? AND worker_notice = 'pending'
+UPDATE review_run SET worker_notice = '', worker_notice_attempted_at = ?1
+WHERE id = ?2 AND worker_notice = 'pending'
 `
 
-func (q *Queries) ClearReviewRunNotice(ctx context.Context, id string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, clearReviewRunNotice, id)
+type ClearReviewRunNoticeParams struct {
+	SettledAt sql.NullTime
+	ID        string
+}
+
+func (q *Queries) ClearReviewRunNotice(ctx context.Context, arg ClearReviewRunNoticeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearReviewRunNotice, arg.SettledAt, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -103,6 +109,39 @@ type ClearReviewerHandleByHarnessParams struct {
 func (q *Queries) ClearReviewerHandleByHarness(ctx context.Context, arg ClearReviewerHandleByHarnessParams) error {
 	_, err := q.db.ExecContext(ctx, clearReviewerHandleByHarness, arg.SessionID, arg.Harness)
 	return err
+}
+
+const clearStoppedReviewerHandle = `-- name: ClearStoppedReviewerHandle :execrows
+UPDATE review SET reviewer_handle_id = '', updated_at = ?1
+WHERE id = ?2 AND interface_mode = 'chat' AND NOT is_archived
+  AND reviewer_handle_id = ?3
+  AND reviewer_launch_id = ?4
+  AND controller_generation = ?5
+  AND provider_conversation_id = ?6
+`
+
+type ClearStoppedReviewerHandleParams struct {
+	StoppedAt  time.Time
+	ID         string
+	HandleID   string
+	LaunchID   string
+	Generation string
+	ProviderID string
+}
+
+func (q *Queries) ClearStoppedReviewerHandle(ctx context.Context, arg ClearStoppedReviewerHandleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearStoppedReviewerHandle,
+		arg.StoppedAt,
+		arg.ID,
+		arg.HandleID,
+		arg.LaunchID,
+		arg.Generation,
+		arg.ProviderID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const failUnsubmittedReviewBatchForChatTurn = `-- name: FailUnsubmittedReviewBatchForChatTurn :exec
@@ -1227,11 +1266,17 @@ func (q *Queries) ListSessionsWithPendingReviewRunNotices(ctx context.Context, m
 }
 
 const markReviewRunNoticeSent = `-- name: MarkReviewRunNoticeSent :execrows
-UPDATE review_run SET worker_notice = 'sent' WHERE id = ? AND worker_notice = 'pending'
+UPDATE review_run SET worker_notice = 'sent', delivered_at = ?1
+WHERE id = ?2 AND worker_notice = 'pending'
 `
 
-func (q *Queries) MarkReviewRunNoticeSent(ctx context.Context, id string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, markReviewRunNoticeSent, id)
+type MarkReviewRunNoticeSentParams struct {
+	SettledAt sql.NullTime
+	ID        string
+}
+
+func (q *Queries) MarkReviewRunNoticeSent(ctx context.Context, arg MarkReviewRunNoticeSentParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markReviewRunNoticeSent, arg.SettledAt, arg.ID)
 	if err != nil {
 		return 0, err
 	}

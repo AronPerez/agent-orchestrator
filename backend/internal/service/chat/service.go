@@ -895,15 +895,15 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		}
 		// A stopped event can reach the UI before the projector finishes its final
 		// durable cleanup and the registry goroutine releases the entry. Never hand
-		// that dead controller back as a successful resume. Wait for its stream to
-		// finish, then remove only that generation before opening the replacement.
+		// that dead controller back as a successful resume. Keep an idle stop
+		// obligation registered until a replacement takes ownership.
 		select {
 		case <-existing.stopped:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 		s.mu.Lock()
-		if current := s.ownerControllers[owner]; current == existing {
+		if current := s.ownerControllers[owner]; current == existing && existing.idleReviewStop == nil {
 			delete(s.ownerControllers, owner)
 			if owner.Kind == domain.ConversationOwnerSession {
 				delete(s.controllers, cfg.SessionID)
@@ -1386,6 +1386,9 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		})
 	}
 	if err != nil {
+		if cfg.ReconnectOnly && owner.Kind == domain.ConversationOwnerReview && errors.Is(err, ports.ErrChatHostNotRunning) {
+			s.settleReviewerIfGone(ctx, owner, hostID, nil)
+		}
 		return nil, err
 	}
 	liveReconnect := false
@@ -1577,7 +1580,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		s.failOrphanedRequests(ctx, cfg.SessionID, conversation.ID, keptQuestions, s.now())
 	}
 	if settlesOrphans {
-		s.finishLostTurnlessText(ctx, cfg.SessionID, conversation.ID)
+		s.finishLostTurnlessWork(ctx, cfg.SessionID, conversation.ID)
 	}
 	// A live reconnect restores neither settled-turn notices nor open compactions.
 	s.settleStrandedActivities(ctx, cfg.SessionID, conversation.ID, s.allowedToolRows(ctx, conv, owner, cfg.SessionID, liveRows))
@@ -1870,11 +1873,18 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		}
 	}
 
-	// Drop the registry entry when the provider stream ends, so a later command
-	// reports ErrNoController instead of writing into a dead controller.
+	// A fenced idle reviewer stays registered until its host shutdown settles.
 	go func() {
 		controller.Wait()
 		controller.waitForBranchHandoff()
+		if owner.Kind == domain.ConversationOwnerReview {
+			controller.mu.Lock()
+			idleStop := controller.handoff == controllerHandoffHibernate
+			controller.mu.Unlock()
+			if idleStop {
+				return
+			}
+		}
 		s.mu.Lock()
 		if current, ok := s.ownerControllers[owner]; ok && current == controller {
 			delete(s.ownerControllers, owner)
@@ -2708,6 +2718,9 @@ func (s *Service) StopForOwner(ctx context.Context, owner domain.ConversationOwn
 	}
 	if err != nil {
 		return err
+	}
+	if controller.idleReviewStop != nil {
+		return s.finishIdleReviewerStop(ctx, owner, controller)
 	}
 	err = controller.Terminate(ctx)
 	select {

@@ -59,6 +59,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/codexops"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/daemon/supervisor"
+	"github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta"
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
@@ -351,12 +352,35 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// Open the durable store and bring up the CDC substrate: DB triggers capture
 	// changes into change_log, the poller tails it, and the broadcaster fans
 	// events out to live transports.
-	store, err := openStore(cfg, log)
+	build := daemonmeta.BuildIdentity()
+	if cfg.AllowNewerSchema || strings.HasSuffix(build, "-dirty") {
+		build = ""
+	}
+	var updateCopy *sqlite.UpdateCopyStartup
+	if dataDirLock != nil {
+		updateCopy, err = sqlite.BeginUpdateCopyStartup(cfg.DataDir, build, dataDirLock.PreviousHandoff())
+		if err != nil {
+			updateCopy = nil
+			log.Warn("update database copy continuity check failed", "err", err)
+		}
+	}
+	store, err := openStore(cfg, log, dataDirLock)
 	if err != nil {
 		return err
 	}
 	store.SetDecisionWaitAvailable(dataDirLock != nil)
-	defer func() { _ = store.Close() }()
+	var updateCopyDone chan struct{}
+	var cleanShutdown bool
+	defer func() {
+		if updateCopyDone != nil {
+			<-updateCopyDone
+		}
+		if err := store.Close(); err == nil && cleanShutdown {
+			if err := updateCopy.Closed(time.Now().UTC(), dataDirLock.RecordHandoff); err != nil {
+				log.Warn("record update database copy clean shutdown", "err", err)
+			}
+		}
+	}()
 	if _, err := store.RequeueClaimedReports(context.Background()); err != nil {
 		return errors.Errorf("recover report delivery claims: %w", err)
 	}
@@ -2116,6 +2140,29 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	runErr := srv.RunWithReady(ctx, func() {
 		steps.done(stepListen)
 		emitStartupSteps(telemetrySink, daemonReadyEvent, steps, daemonReadyTotal)
+		if updateCopy.HasTrackedCopy() {
+			updateCopyDone = make(chan struct{})
+			go func() {
+				defer close(updateCopyDone)
+				defer sentryobs.RecoverBackground()
+				addr, ok := srv.Addr().(*net.TCPAddr)
+				if !ok {
+					return
+				}
+				owner := &runfile.Info{PID: os.Getpid(), Port: addr.Port}
+				observedBuild, serving := probeDaemonOwner(ctx, &http.Client{Timeout: staleProbeTimeout}, config.LoopbackHost, owner)
+				if !serving || observedBuild != build || ctx.Err() != nil {
+					return
+				}
+				bytes, err := updateCopy.Healthy(time.Now().UTC())
+				if bytes > 0 {
+					log.Info("expired update database copy removed", "bytes", bytes)
+				}
+				if err != nil {
+					log.Warn("update database copy expiry check failed", "err", err)
+				}
+			}()
+		}
 		deviceSvc.Start()
 		// Agent-readiness warming is advisory and idempotent, and request paths
 		// lazily Ensure on demand. Kick it here, after the listener is live, so its
@@ -2438,6 +2485,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	if err := cdcPipe.Stop(); err != nil {
 		log.Error("cdc pipeline shutdown", "err", err)
 	}
+	cleanShutdown = runErr == nil
 	return runErr
 }
 
@@ -2768,7 +2816,7 @@ func usagePipelineWatchRoots(roots usagesvc.SourceRoots) []string {
 
 // newDaemonLogger returns the daemon's slog logger. It writes to stderr so
 // supervisors can capture it separately from any structured stdout protocol
-// added later, and, from when openFile is called, to $AO_DATA_DIR/daemon.log so
+// added later, and, from when openFile is called, to the structured file so
 // the log outlives the process that read it. Run opens the file only after it
 // holds the data-dir lock (see deferredLogFile).
 func newDaemonLogger() (*slog.Logger, func(dataDir string)) {
@@ -2783,7 +2831,7 @@ func newDaemonLogger() (*slog.Logger, func(dataDir string)) {
 		ReplaceAttr: nameTraceLevel,
 	}))
 	return log, func(dataDir string) {
-		rotating, err := openRotatingLogFile(filepath.Join(dataDir, daemonLogName), maxDaemonLogBytes)
+		rotating, err := openRotatingLogFile(StructuredLogPath(dataDir), maxDaemonLogBytes)
 		if err != nil {
 			log.Warn("daemon log file unavailable; logging to stderr only", "error", err)
 			return

@@ -2855,3 +2855,76 @@ func TestStartupStillClosesAGoalNotProvenToBeTheCurrentOrchestrators(t *testing.
 		})
 	}
 }
+
+func TestWithConversationProjectionTxBatchesRollsBackAndNests(t *testing.T) {
+	s, session, conversation := conversationFixture(t)
+	ctx := context.Background()
+
+	if err := s.WithConversationProjectionTx(ctx, func(txCtx context.Context) error {
+		if _, err := s.ProjectProviderEvent(txCtx, conversation, session, "gen-1",
+			"batch-turn-1:started", string(ports.ChatEventTurnStarted), `{}`, histClock,
+			func(pCtx context.Context) error {
+				return s.AdoptProviderTurn(pCtx, conversation, session, "gen-1", "turn-1", "provider-turn-1", histClock)
+			}); err != nil {
+			return err
+		}
+		if _, err := s.ProjectProviderEvent(txCtx, conversation, session, "gen-1",
+			"batch-turn-1:user", string(ports.ChatEventUserMessageCompleted), `{}`, histClock,
+			func(pCtx context.Context) error {
+				return s.AppendImportedUserMessage(pCtx, conversation, "provider-turn-1",
+					domain.ConversationMessage{ID: "msg-1", Role: domain.MessageRoleUser, Origin: domain.MessageOriginHuman, Text: "hello"}, histClock)
+			}); err != nil {
+			return err
+		}
+		if _, err := s.ProjectProviderEvent(txCtx, conversation, session, "gen-1",
+			"batch-turn-1:completed", string(ports.ChatEventTurnCompleted), `{}`, histClock,
+			func(pCtx context.Context) error {
+				return s.SettleTurnWithFailureCode(pCtx, conversation, "provider-turn-1", domain.TurnStateCompleted, "", "", time.Time{}, histClock)
+			}); err != nil {
+			return err
+		}
+		turn, err := s.TurnByProviderID(txCtx, conversation, "provider-turn-1")
+		if err != nil {
+			return fmt.Errorf("read uncommitted turn in tx: %w", err)
+		}
+		if turn.State != domain.TurnStateCompleted {
+			return fmt.Errorf("uncommitted turn state = %s, want completed", turn.State)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("commit projection batch: %v", err)
+	}
+
+	snap, err := s.LoadConversationSnapshot(ctx, conversation)
+	if err != nil {
+		t.Fatalf("LoadConversationSnapshot: %v", err)
+	}
+	if len(snap.Turns) != 1 || len(snap.Messages) != 1 || snap.Messages[0].Text != "hello" {
+		t.Fatalf("committed snapshot turns=%d messages=%d, want 1 turn and 1 message", len(snap.Turns), len(snap.Messages))
+	}
+
+	sentinel := errors.New("abort batch")
+	err = s.WithConversationProjectionTx(ctx, func(outerCtx context.Context) error {
+		return s.WithConversationProjectionTx(outerCtx, func(innerCtx context.Context) error {
+			if _, err := s.ProjectProviderEvent(innerCtx, conversation, session, "gen-1",
+				"batch-turn-2:started", string(ports.ChatEventTurnStarted), `{}`, histClock,
+				func(pCtx context.Context) error {
+					return s.AdoptProviderTurn(pCtx, conversation, session, "gen-1", "turn-2", "provider-turn-2", histClock)
+				}); err != nil {
+				return err
+			}
+			return sentinel
+		})
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("rollback error = %v, want %v", err, sentinel)
+	}
+
+	snap, err = s.LoadConversationSnapshot(ctx, conversation)
+	if err != nil {
+		t.Fatalf("LoadConversationSnapshot after rollback: %v", err)
+	}
+	if len(snap.Turns) != 1 {
+		t.Fatalf("turns after rollback = %d, want 1", len(snap.Turns))
+	}
+}

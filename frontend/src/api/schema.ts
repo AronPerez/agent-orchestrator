@@ -16651,6 +16651,8 @@ export interface components {
             prompt?: string;
             /** @enum {string} */
             requestedOutput?: "artifact";
+            senderHost?: components["schemas"]["MessageSenderHost"];
+            senderName?: string;
             senderSessionId?: string;
             terminateOnPrMerge?: null | boolean;
             /** Format: int64 */
