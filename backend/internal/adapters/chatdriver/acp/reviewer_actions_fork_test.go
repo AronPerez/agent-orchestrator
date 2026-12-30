@@ -543,9 +543,12 @@ func TestIdleReviewerStopsHostAndNextTriggerResumes(t *testing.T) {
 	}
 	now = now.Add(time.Nanosecond)
 	sweep()
-	if !chat.hostGone(chat.reviewer.session) || processalive.Alive(oldPID) || chat.storedHandle() != "" {
-		t.Fatal("first eligible sweep did not confirm and record the reviewer host stop")
+	if handle := chat.storedHandle(); handle != "" {
+		t.Fatalf("first eligible sweep retained reviewer handle %q", handle)
 	}
+	eventually(t, "the original reviewer host did not exit after releasing ownership", func() bool {
+		return chat.hostGone(chat.reviewer.session) && !processalive.Alive(oldPID)
+	})
 	chat.expectRun("after idle stop", domain.ReviewRunCompleted)
 
 	chat.reviewer.agent = t.TempDir()

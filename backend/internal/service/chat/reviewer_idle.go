@@ -15,6 +15,7 @@ type reviewerIdleStore interface {
 	ClearStoppedReviewerHandle(context.Context, domain.Review, time.Time) (bool, error)
 }
 
+// StopIdleReviewChat stops the matching settled controller while preserving its provider history.
 func (s *Service) StopIdleReviewChat(ctx context.Context, review domain.Review, cutoff, runSettledAt time.Time) error {
 	store, ok := s.store.(reviewerIdleStore)
 	if !ok {

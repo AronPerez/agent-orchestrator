@@ -148,6 +148,7 @@ func (s *Store) ListLiveReviewerHandles(ctx context.Context) ([]domain.ReviewerH
 	return out, nil
 }
 
+// ClearStoppedReviewerHandle removes only the handle of the confirmed stopped generation.
 func (s *Store) ClearStoppedReviewerHandle(ctx context.Context, review domain.Review, at time.Time) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -158,6 +159,7 @@ func (s *Store) ClearStoppedReviewerHandle(ctx context.Context, review domain.Re
 	return n != 0, err
 }
 
+// ReviewerTurnSettlement reports the newest completed turn time and whether all reviewer turns settled.
 func (s *Store) ReviewerTurnSettlement(ctx context.Context, reviewID, conversationID string) (time.Time, bool, error) {
 	row, err := s.qr.SelectReviewerTurnSettlement(ctx, gen.SelectReviewerTurnSettlementParams{
 		ConversationID: conversationID, ReviewID: nullableString(reviewID),
