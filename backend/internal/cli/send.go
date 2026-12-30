@@ -448,20 +448,9 @@ func (c *commandContext) sender(ctx context.Context) (name, session string, host
 	if c.host != "" {
 		label, hostID := c.localHost(ctx)
 		name += " on " + label
-		if hostID != "" && c.fromSession != "" {
-			host = &senderHostAPI{HostID: hostID, SessionID: c.fromSession, ProjectID: strings.TrimSpace(os.Getenv("AO_PROJECT_ID"))}
-		}
+		host = senderOnHost(hostID, c.fromSession)
 	}
-	name = strings.Map(func(r rune) rune {
-		if r == ']' || r == '#' || r == '\n' {
-			return -1
-		}
-		return r
-	}, name)
-	if runes := []rune(name); len(runes) > 60 {
-		name = string(runes[:60])
-	}
-	return name, "", host
+	return cleanSenderName(name), "", host
 }
 
 func (c *commandContext) localHost(ctx context.Context) (label, hostID string) {
