@@ -95,6 +95,13 @@ frontend/cloudflared/
 !.agents/skills/bug-triage/**
 !.agents/skills/pr-description/
 !.agents/skills/pr-description/**
+!.agents/skills/archify/
+!.agents/skills/archify/**
+!.agents/skills/archify-pr/
+!.agents/skills/archify-pr/**
+# Archify ships bin/ and vendor/ folders that the general rules above ignore
+!.claude/skills/archify/**
+!.claude/skills/archify-pr/**
 skills-lock.json
 
 # e2e pod gate: downloaded pod logs/traces (uploaded as CI artifacts, not committed)
