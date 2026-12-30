@@ -27,6 +27,7 @@ vi.mock("../lib/bridge", () => ({
 }));
 vi.mock("../lib/event-transport", () => ({ createEventTransport: () => ({ connect: () => () => undefined }) }));
 
+import { applyDaemonStatus } from "../lib/daemon-status";
 import { getApiBaseUrl } from "../lib/api-client";
 import { ShellProvider, type ShellContextValue } from "../lib/shell-context";
 import { useDaemonStatus } from "./useDaemonStatus";
@@ -53,6 +54,7 @@ async function advance(ms: number) {
 const settle = () => advance(1);
 
 beforeEach(() => {
+	applyDaemonStatus({ state: "stopped" });
 	vi.useFakeTimers();
 	client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
 	mocks.get.mockReset();

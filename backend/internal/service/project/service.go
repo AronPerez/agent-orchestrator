@@ -60,6 +60,7 @@ type Manager interface {
 	// and per-project config, returning the updated read-model.
 	UpdateSettings(ctx context.Context, id domain.ProjectID, in UpdateSettingsInput) (Project, error)
 	SetPermissions(ctx context.Context, id domain.ProjectID, in SetPermissionsInput) (Project, error)
+	SetReviews(ctx context.Context, id domain.ProjectID, in SetReviewsInput) (Project, error)
 	// ForgetPermissions clears the remembered policy, so new sessions use the agent's own default.
 	ForgetPermissions(ctx context.Context, id domain.ProjectID) (Project, error)
 	// SetInstructions atomically updates standing worker and/or orchestrator
@@ -106,6 +107,7 @@ type Service struct {
 	defaultHarness  domain.AgentHarness
 	logger          *slog.Logger
 	githubRepos     ports.GitHubRepositoryResolver
+	greeter         OrchestratorGreeter
 	onConfigChanged func(domain.ProjectID)
 	pauseBacklog    func(context.Context, domain.ProjectID) (func(), error)
 	preferredAgent  func(context.Context) domain.AgentHarness
@@ -124,6 +126,11 @@ type Service struct {
 const maxDisplayNameLen = 100
 
 var _ Manager = (*Service)(nil)
+
+// OrchestratorGreeter has a running orchestrator open its chat.
+type OrchestratorGreeter interface {
+	GreetSetUpOrchestrator(ctx context.Context, id domain.ProjectID)
+}
 
 // Deps captures optional collaborators for project use-cases.
 type Deps struct {
@@ -161,6 +168,8 @@ type Deps struct {
 	// ProjectFiles rewrites REPOS.md and OBJECTIVE.md in a project's live
 	// orchestrator folders. Left nil, only the owned root's copy is written.
 	ProjectFiles FilesWriter
+	// Greeter greets for an orchestrator once its first-open setup is done. Left nil, none does.
+	Greeter OrchestratorGreeter
 	// SupportsChat reports whether an agent has a Chat driver, so a project
 	// whose orchestrator agent has none is not shown as an Orchestrator V2
 	// orchestrator. Left nil, every agent counts as supported.
@@ -189,6 +198,7 @@ func NewWithDeps(d Deps) *Service {
 		defaultHarness:  defaultHarness,
 		logger:          d.Logger,
 		githubRepos:     d.GitHubRepos,
+		greeter:         d.Greeter,
 		onConfigChanged: d.OnConfigChanged,
 		pauseBacklog:    d.PauseBacklog,
 		preferredAgent:  d.PreferredAgent,
@@ -1257,7 +1267,7 @@ func (m *Service) projectFromRow(ctx context.Context, row domain.ProjectRecord) 
 		Name:          projectDisplayName(row),
 		Kind:          kind,
 		Path:          row.Path,
-		Repo:          row.RepoOriginURL,
+		Repo:          domain.CloneURL(row.RepoOriginURL),
 		DefaultBranch: defaultBranch,
 		Agent:         string(m.defaultHarness),
 		FolderMissing: folderMissing,
@@ -1612,6 +1622,42 @@ func (m *Service) storePermissions(ctx context.Context, id domain.ProjectID, per
 	row, ok, err := m.store.SetProjectPermissions(ctx, string(id), permissions)
 	if err != nil {
 		return Project{}, configWriteError(err, "PROJECT_PERMISSIONS_UPDATE_FAILED", "Failed to update project permissions")
+	}
+	if !ok {
+		return Project{}, apierr.NotFound("PROJECT_NOT_FOUND", "Unknown project")
+	}
+	m.refreshProjectFiles(ctx, row)
+	return m.projectFromRow(ctx, row), nil
+}
+
+// SetReviews has one reviewer review all of the project's pull requests, or turns the question about them on or off.
+func (m *Service) SetReviews(ctx context.Context, id domain.ProjectID, in SetReviewsInput) (Project, error) {
+	if err := validateProjectID(id); err != nil {
+		return Project{}, err
+	}
+	if in.Reviewer != nil {
+		if err := (domain.ProjectConfig{Reviewers: []domain.ReviewerConfig{*in.Reviewer}}).Validate(); err != nil {
+			return Project{}, apierr.Invalid("INVALID_REVIEWER", err.Error(), nil)
+		}
+	}
+	ask := in.Ask || in.Reviewer != nil
+	m.addMu.Lock()
+	defer m.addMu.Unlock()
+	current, _, err := m.store.GetProject(ctx, string(id))
+	if err != nil {
+		return Project{}, apierr.Internal("PROJECT_LOAD_FAILED", "Failed to load project")
+	}
+	if err := m.refuseAgentAccessChange(ctx, string(id), current.Config.WithReviews(in.Reviewer, ask)); err != nil {
+		return Project{}, err
+	}
+	if in.Reviewer != nil {
+		if err := m.refuseAgentReviewerReplacement(ctx, id, in.PRURLs); err != nil {
+			return Project{}, err
+		}
+	}
+	row, ok, err := m.store.SetProjectReviews(ctx, string(id), in.Reviewer, ask, in.PRURLs, m.clock())
+	if err != nil {
+		return Project{}, configWriteError(err, "PROJECT_REVIEWS_UPDATE_FAILED", "Failed to update project reviews")
 	}
 	if !ok {
 		return Project{}, apierr.NotFound("PROJECT_NOT_FOUND", "Unknown project")

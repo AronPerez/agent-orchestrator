@@ -215,10 +215,11 @@ function SessionFolder({ activeSessionId, consumeDragClick, dropOver, flat, fold
 	if (session) {
 		const indicator = getSessionRowIndicator(session);
 		signal = {
-			indicator,
+			waiting: 0,
+			working: null,
+			marker: { indicator, session },
 			urgent: !indicator || isUrgentMarker(isSessionRowWorkingIndicator(indicator) ? null : indicator),
 			label: indicator ? t(indicator === "attention" ? sessionAttentionLabelKey(session) : INDICATOR_LABEL_KEYS[indicator]) : t("threads.unread"),
-			session,
 		};
 	}
 	return (

@@ -75,6 +75,8 @@ export function inspectorViewKind(view: InspectorView): InspectorPanel {
 }
 
 export type InspectorTab = {
+	/** The browser tab the agent is using: "working" while a command runs, "waiting" between them. */
+	agentRing?: "working" | "waiting";
 	renderTab?: (selected: boolean, select: () => void, navigate: (event: KeyboardEvent<HTMLButtonElement>) => void) => ReactNode;
 	badge?: boolean;
 	/** Modular tabs opened via `+` can be closed; pinned tabs (Summary) cannot. */
@@ -395,6 +397,9 @@ export function SessionInspectorShellView({
 														<XIcon className="size-icon-sm" />
 													</button>
 												</span>
+											) : null}
+											{tab.agentRing ? (
+												<span aria-hidden="true" className={cn("browser-panel__tab-agent-ring", tab.agentRing === "waiting" && "browser-panel__tab-agent-ring--steady")} />
 											) : null}
 										</span>
 									);

@@ -114,8 +114,9 @@ import { useCloudOffering } from "../hooks/useCloudOffering";
 import { useMoveProject, useMoveTargets } from "../hooks/useMoveSession";
 import type { MoveTarget } from "../lib/move-runner";
 import { useUnreadCommentThreads } from "../hooks/useCommentThreads";
-import { conversationQueryKey, conversationQueryOptions, refreshLocalConversationOnce, refreshRemoteConversationOnce } from "../hooks/useConversation";
+import { conversationQueryKey, conversationQueryOptions, refreshLocalConversationOnce, refreshRemoteConversationOnce, remoteConversationKeptCurrent } from "../hooks/useConversation";
 import { prefetchSessionCard } from "../lib/prefetch-session-card";
+import { useReadOrchestratorChatAhead } from "../hooks/useReadOrchestratorChatAhead";
 import { usePinSession, useUnpinSession } from "../hooks/usePinSession";
 import { spawnCloudOrchestrator } from "../lib/cloud-orchestrator";
 import { resumeOrchestrator, spawnOrchestrator } from "../lib/spawn-orchestrator";
@@ -127,6 +128,7 @@ import { useCloudLocalAuth } from "../hooks/useCloudLocalAuth";
 import { useLocalSignInDialogStore } from "../stores/local-signin-dialog-store";
 import { useCloudSession } from "../lib/cloud-session";
 import { useShellMaybe } from "../lib/shell-context";
+import { showsSavedProject } from "../lib/sidebar-snapshot";
 import { useUpdateStatus } from "../hooks/useUpdateStatus";
 import { useInstalledBuildPrompt } from "../hooks/useInstalledBuildPrompt";
 import { MAX_SESSION_DISPLAY_NAME_LEN, useSessionRename } from "../hooks/useSessionRename";
@@ -203,6 +205,8 @@ import { useSidebarTreeKeyboard } from "../hooks/useSidebarTreeKeyboard";
 import { useNewOrchestratorEntry } from "./projectbots/NewOrchestratorOnboarding";
 import { ProjectOrchestratorsRail, useOpenProjectBotView, useProjectBotViewActive, useProjectOrchestratorBot } from "./projectbots/ProjectBotsSidebar";
 import { useOrchestratorMode } from "../hooks/useOrchestratorMode";
+import type { SidebarSourceNotice } from "../hooks/useSidebarLists";
+import { SidebarListsSkeleton, SidebarSourceNotices } from "./SidebarSourceNotices";
 import { isLinuxPlatform, isMacPlatform } from "../lib/platform";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
@@ -222,8 +226,8 @@ import { prefetchWrapped } from "./wrapped/prefetch";
 import { hideDropLine, showDropLine } from "@aoagents/product-ui";
 
 // macOS paints framed chrome: the fixed TitlebarNav cluster carries the
-// sidebar toggle + history arrows above this surface. Windows hangs the sidebar
-// under its custom titlebar.
+// sidebar toggle + history arrows above this surface. Windows and Linux hang the
+// sidebar under WindowTitlebar.
 const isMac = isMacPlatform();
 const usesTitlebarNav = isMac || isLinuxPlatform();
 const noDragStyle = isMac ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties) : undefined;
@@ -422,15 +426,14 @@ function measureSidebarMinWidth(
 	const brand = Array.from(document.querySelectorAll<HTMLElement>("[data-sidebar-brand]")).find(
 		(el) => el.getBoundingClientRect().width > 0,
 	);
-	if (!brand) {
+	const label = brand?.querySelector<HTMLElement>("[data-brand-label]");
+	if (!brand || !label) {
 		cacheRef.current = null;
 		return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, navMinimum));
 	}
 	// Measure the label's natural width (its scrollWidth), not its painted width:
 	// the titlebar clips the label to the sidebar, so the painted width would
-	// shrink the floor to whatever the sidebar already is. Without a separate
-	// label (the Windows header), the whole brand element is the label.
-	const label = brand.querySelector<HTMLElement>("[data-brand-label]");
+	// shrink the floor to whatever the sidebar already is.
 	// +1px of slack: scrollWidth is rounded, and a fractional label width would
 	// otherwise clip the last letter at exactly the floor.
 	const fit = label
@@ -600,6 +603,9 @@ type SidebarProps = {
 	/** Chrome height to clear when underTopbar is set. Defaults to --size-toolbar. */
 	topbarOffset?: "toolbar" | "titlebar" | "trafficLights" | "session";
 	workspaceError?: string;
+	/** Nothing is known of the lists yet. */
+	loading?: boolean;
+	sourceNotices?: readonly SidebarSourceNotice[];
 	workspaces: WorkspaceSummary[];
 	remoteHosts?: RemoteHost[];
 	onCreateRemoteProject: (hostId: string, input: CreateProjectInput) => Promise<void>;
@@ -769,10 +775,14 @@ type SessionRowMutations = {
 
 const SessionRowMutationsContext = createContext<SessionRowMutations | null>(null);
 
+const NO_SOURCE_NOTICES: readonly SidebarSourceNotice[] = [];
+
 export const Sidebar = memo(function Sidebar({
 	underTopbar = true,
 	topbarOffset = "toolbar",
 	workspaceError,
+	loading = false,
+	sourceNotices = NO_SOURCE_NOTICES,
 	workspaces,
 	remoteHosts = [],
 	onCreateRemoteProject,
@@ -790,6 +800,11 @@ export const Sidebar = memo(function Sidebar({
 	onRemoveProject,
 	resizeAuxiliaryTargetRef,
 }: SidebarProps) {
+	// A machine's own section already says it is away or could not be read.
+	const unshownNotices = useMemo(
+		() => sourceNotices.filter((notice) => !notice.hostId || (notice.state === "pending" && remoteHosts.some((host) => host.hostId === notice.hostId && host.status === "connected"))),
+		[remoteHosts, sourceNotices],
+	);
 	const { t } = useTranslation();
 	const remoteNavigate = useNavigate();
 	const selection = useSelection();
@@ -1390,7 +1405,8 @@ export const Sidebar = memo(function Sidebar({
 					type="button"
 				>
 					<span
-						className="sidebar-expanded-chrome min-w-0 flex-1 truncate text-base font-semibold leading-tight tracking-tight-lg text-foreground group-data-[collapsible=icon]:hidden"
+						data-brand-label=""
+						className="sidebar-expanded-chrome min-w-0 truncate text-base font-semibold leading-tight tracking-tight-lg text-foreground group-data-[collapsible=icon]:hidden"
 					>
 						<BuildInfoTooltip>Orchestrator</BuildInfoTooltip>
 					</span>
@@ -1499,6 +1515,7 @@ export const Sidebar = memo(function Sidebar({
 					<SidebarGroupContent
 						className="sidebar-sections-container grid min-h-0 flex-1 auto-rows-[minmax(0,auto)] content-start group-data-[collapsible=icon]:flex group-data-[collapsible=icon]:flex-col"
 					>
+						{loading && !workspaceError ? <SidebarListsSkeleton /> : <>
 						{!workspaceError && !hasProjectRows ? (
 							<ScratchpadSection
 								workspace={standaloneWorkspace}
@@ -1605,9 +1622,11 @@ export const Sidebar = memo(function Sidebar({
 								) : null}
 							</SectionBody>
 						) : null}
+						</>}
 					</SidebarGroupContent>
 				</SidebarGroup>
 			</SidebarContent>
+			{isCollapsed ? null : <SidebarSourceNotices notices={unshownNotices} />}
 			</>
 			)}
 
@@ -2054,6 +2073,7 @@ const ProjectItem = memo(function ProjectItem({
 	// button: navigate to it when present, otherwise spawn one first.
 	const orchestrator = newestActiveOrchestrator(workspace.sessions);
 	const canResumeOrchestrator = useCanResumeAgent(orchestrator, workspace.hostId);
+	const orchestratorChat = useReadOrchestratorChatAhead(orchestrator, workspace.hostId, orchestratorActive);
 	const orchestratorReply = useOrchestratorReplyState({
 		projectId: workspace.id,
 		hostId: workspace.hostId,
@@ -2078,6 +2098,11 @@ const ProjectItem = memo(function ProjectItem({
 		if (isSpawning || isProjectProvisioning || isProjectRestarting) return;
 		if (onOpenOrchestrator) {
 			onOpenOrchestrator();
+			return;
+		}
+		if (showsSavedProject(workspace.id, workspace.hostId)) {
+			if (orchestrator) goOrchestrator(orchestrator.id);
+			else selection.goProject(workspace.id);
 			return;
 		}
 		if (orchestrator) {
@@ -2472,6 +2497,11 @@ const ProjectItem = memo(function ProjectItem({
 									isActive={projectActive}
 									tooltip={nameWithHost}
 									onClick={onProjectClick}
+									onPointerDown={clickOpensOrchestrator ? orchestratorChat.read : undefined}
+									onMouseEnter={clickOpensOrchestrator ? orchestratorChat.readWhenResting : undefined}
+									onMouseMove={clickOpensOrchestrator ? orchestratorChat.readWhenResting : undefined}
+									onMouseLeave={orchestratorChat.cancel}
+									onFocus={clickOpensOrchestrator ? orchestratorChat.read : undefined}
 									className={cn(
 										NAV_ROW_CLASS,
 										NAV_ROW_HIGHLIGHT_HOST_CLASS,
@@ -3542,8 +3572,10 @@ const SessionRow = memo(function SessionRow({
 		if (!canPrefetch) return;
 		const cached = queryClient.getQueryState(conversationQueryKey(session.id, session.hostId));
 		if (cached?.data !== undefined) {
-			if (session.hostId) refreshRemoteConversationOnce(queryClient, session.id, session.hostId);
-			else if (cached.isInvalidated) refreshLocalConversationOnce(queryClient, session.id);
+			if (session.hostId) {
+				// A chat its followed stream keeps current has nothing to read.
+				if (!remoteConversationKeptCurrent(queryClient, session.id, session.hostId)) refreshRemoteConversationOnce(queryClient, session.id, session.hostId);
+			} else if (cached.isInvalidated) refreshLocalConversationOnce(queryClient, session.id);
 			return;
 		}
 		void queryClient.prefetchInfiniteQuery(conversationQueryOptions(session.id, session.hostId));
