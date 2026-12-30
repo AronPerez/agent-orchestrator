@@ -6465,6 +6465,7 @@ func (s *Store) turnPrompt(ctx context.Context, conversationID, turnID string, s
 		SenderSessionID:     row.SenderSessionID,
 		SenderProjectID:     row.SenderProjectID,
 		SenderDisplayName:   row.SenderDisplayName,
+		SenderHost:          senderHostOf(row.SenderHostID, row.SenderHostSessionID, row.SenderHostProjectID),
 		Continuation:        row.Continuation != 0,
 		Text:                row.Text,
 		ProviderInputText:   row.ProviderInputText,

@@ -825,6 +825,7 @@ type RetryPrompt struct {
 	SenderSessionID     string
 	SenderProjectID     string
 	SenderDisplayName   string
+	SenderHost          SenderHost
 	Continuation        bool
 	Text                string
 	ProviderInputText   string
