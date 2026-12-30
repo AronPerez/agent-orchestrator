@@ -41,7 +41,7 @@ class Refused(Exception):
     pass
 
 
-def process(pid):
+def process(pid, *, ignore_zombie=True):
     if type(pid) is not int or not 1 < pid <= 2**31 - 1:
         raise Refused("invalid process identity")
     buf = ctypes.create_string_buffer(BSD_INFO_SIZE + UNIQUE_INFO_SIZE)
@@ -56,7 +56,7 @@ def process(pid):
     unique, parent, generation, original_parent_generation = struct.unpack_from(
         "=QQII", buf, BSD_INFO_SIZE + 16
     )
-    if status == SZOMB:
+    if status == SZOMB and ignore_zombie:
         return None
     if uid != os.getuid() or not unique or not generation:
         raise Refused(f"unverified process identity for PID {pid}")
@@ -380,7 +380,7 @@ def registered_elsewhere(root, identity, peer_processes):
     return None
 
 
-def owned(root, manifest, verify_launch=True):
+def owned(root, manifest, verify_launch=True, *, refresh_census=True):
     found, unclear = processes()
     launched = manifest["process"]
     recorded = {launched["unique"]: launched["pid"]}
@@ -473,6 +473,14 @@ def owned(root, manifest, verify_launch=True):
                 uncertain.add(pid)
         except Refused:
             uncertain.add(pid)
+    missing_ancestry = {entry["pid"] for entry in unresolved} - hosts
+    if refresh_census and uncertain and uncertain <= missing_ancestry:
+        try:
+            disappeared = all(process(pid, ignore_zombie=False) is None for pid in uncertain)
+        except Refused:
+            disappeared = False
+        if disappeared:
+            return owned(root, manifest, verify_launch, refresh_census=False)
     return tree, uncertain
 
 
