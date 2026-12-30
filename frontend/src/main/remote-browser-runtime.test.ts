@@ -130,9 +130,9 @@ describe("remote desktop browser routing", () => {
 	it("authenticates the bridge, scopes the panel and tunnels loopback previews", async () => {
 		const host = await remote();
 		const execute = vi.fn(async (cmd: BrowserRuntimeCommand, _signal: AbortSignal, _context?: BrowserRuntimeExecuteContext) => ({ url: cmd.args?.url, target: { url: cmd.args?.url }, text: "page text" }));
-		const attached = attachRemoteBrowserRuntime("host-a", host.proxy, execute, undefined, undefined, true);
-		proxies[proxies.indexOf(host.proxy)] = attached;
-		await vi.waitFor(() => expect(host.messages[0]).toMatchObject({ type: "hello", version: 4, runtimeId: expect.any(String), sessions: [], run: true }));
+		attach("host-a", host.proxy, execute);
+		await vi.waitFor(() => expect(host.messages[0]).toMatchObject({ type: "hello", version: 4, runtimeId: expect.any(String), sessions: [] }));
+		expect(host.messages[0]).not.toHaveProperty("run");
 		expect(host.requests[0]).toEqual({ url: "/ao/browser-runtime", auth: "Bearer paired-secret", host: "host-a" });
 		host.send(command);
 		await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
@@ -192,7 +192,7 @@ describe("remote desktop browser routing", () => {
 		expect(execute).not.toHaveBeenCalled();
 	});
 
-	it.each(["vault-describe", "fill-secret", "login"])("refuses the saved-login action %s without running it", async (action) => {
+	it.each(["vault-describe", "fill-secret", "login", "run"])("refuses action %s that requires a local session", async (action) => {
 		const host = await remote();
 		const execute = vi.fn(async () => ({}));
 		attach("host-a", host.proxy, execute);

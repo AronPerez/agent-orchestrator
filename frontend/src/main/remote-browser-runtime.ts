@@ -6,23 +6,22 @@ import { isRemoteLoopbackURL, type ActiveProxy } from "./remote-proxy";
 
 type Execute = (command: BrowserRuntimeCommand, signal: AbortSignal, context?: BrowserRuntimeExecuteContext) => Promise<unknown>;
 
-// Saved-login actions run only for this computer's own sessions, as for a lent browser (lent-links.ts).
-const CREDENTIAL_ACTIONS = new Set(["fill-secret", "login", "vault-describe"]);
+// Saved-login actions and scripts require this computer's own session.
+const LOCAL_SESSION_ACTIONS = new Set(["fill-secret", "login", "vault-describe", "run"]);
 
 /** Attach the desktop's native Browser panel to a paired daemon's broker. */
-export function attachRemoteBrowserRuntime(hostId: string, proxy: ActiveProxy, execute: Execute, onStateChange?: (state: BrowserRuntimeState) => void, onSessionState?: (state: BrowserRuntimeSessionState) => void, run = false): ActiveProxy {
+export function attachRemoteBrowserRuntime(hostId: string, proxy: ActiveProxy, execute: Execute, onStateChange?: (state: BrowserRuntimeState) => void, onSessionState?: (state: BrowserRuntimeSessionState) => void): ActiveProxy {
 	const endpoint = new URL(`${proxy.base}/browser-runtime`);
 	endpoint.protocol = "ws:"; // The existing loopback proxy owns upstream TLS and credentials.
 	const sessions = new Set<string>();
 	const link = connectBrowserRuntime(endpoint, {
 		onStateChange,
 		onSessionState,
-		run,
 		execute: async (command, signal, context) => {
 			if (command.action.startsWith("__") && command.action !== "__destroy-session") {
 				throw new AoError("REMOTE_BROWSER_OFFSCREEN_UNSUPPORTED", "Remote browser does not support offscreen rendering");
 			}
-			if (CREDENTIAL_ACTIONS.has(command.action)) {
+			if (LOCAL_SESSION_ACTIONS.has(command.action)) {
 				throw new AoError("LEND_ACTION_REFUSED", `${command.action} can't run in a browser on another computer.`);
 			}
 			const id = command.sessionId;

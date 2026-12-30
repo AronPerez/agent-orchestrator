@@ -4678,7 +4678,7 @@ const remoteRegistry = new RemoteRegistry(async (entry, onHeard) => {
 		if (!host && command.action === "__destroy-session") return { destroyed: false };
 		if (!host) throw new AoError("BROWSER_TARGET_OWNER_UNAVAILABLE", "Browser target owner is unavailable");
 		return host.execute(command.sessionId, command.action, command.args, signal, context);
-	}, undefined, (state) => getShellWebContents()?.send("browser:sessionRuntimeStateChanged", { ...state, hostId: entry.hostId } satisfies SessionBrowserRuntimeState), isBrowserEngineAvailable() && process.env.AO_BROWSER_ENGINE !== "legacy");
+	}, undefined, (state) => getShellWebContents()?.send("browser:sessionRuntimeStateChanged", { ...state, hostId: entry.hostId } satisfies SessionBrowserRuntimeState));
 });
 const routeLoopback = createLoopbackTunnels((hostId, port, host) => remoteRegistry.openLoopbackTunnel(hostId, port, host));
 setPasswordCipher(() => protectedStorageAvailable() ? {
