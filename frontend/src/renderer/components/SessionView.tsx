@@ -4427,7 +4427,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 			const beforeAt = index > 0 ? Date.parse(entries[index - 1].at) : previousAt;
 			return beforeAt === null || Date.parse(entry.at) - beforeAt >= COMPUTER_USE_RUN_GAP_MS;
 		});
-		if (runStarted) {
+		if (runStarted && isMobileWidth()) {
 			if (heldForNarrowChat(uiSessionId, "computerUse")) return;
 			setComputerUseUnseen(uiSessionId, false);
 			// A maximized Browser or Files would hide the tab it opens.
@@ -4437,6 +4437,9 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 			setInspectorOpenForSession(uiSessionId, true);
 			return;
 		}
+		setComputerUsePreview((current) =>
+			runStarted ? { sessionId: uiSessionId, dismissed: false, quiet: false } : current?.quiet ? { ...current, quiet: false } : current,
+		);
 		const inspector = useUiStore.getState().inspectorSessions;
 		if (!(inspectorIsOpen(inspector, uiSessionId) && inspector[uiSessionId]?.view === "computerUse")) {
 			setComputerUseUnseen(uiSessionId, true);

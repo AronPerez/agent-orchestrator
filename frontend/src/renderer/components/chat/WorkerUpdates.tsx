@@ -197,7 +197,7 @@ export const workerUpdatesOf = cachedBy((item): WorkerUpdate[] => {
 			createdAt: item.createdAt,
 		}];
 	}
-	if (item.role !== "user" || item.origin === "human" || goalOf(item) || item.clientMessageId?.startsWith(AUTOMATION_RUN_PREFIX)) return [];
+	if (item.role !== "user" || item.origin === "human" || goalOf(item) || isRelayedMention(item) || item.clientMessageId?.startsWith(AUTOMATION_RUN_PREFIX)) return [];
 	const direct = sentBy(item);
 	return direct ? [direct] : parseReports(item.text, item.createdAt, item.id);
 });

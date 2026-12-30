@@ -1375,7 +1375,11 @@ export function useSharedCloudWorkspacesQuery(options: WorkspaceSubscriptionOpti
 		refetchInterval: 15_000,
 		queryFn: async (): Promise<WorkspaceSummary[]> => {
 			const projectRead = beginProjectRead();
-			const { shared } = await client.listSharedProjects();
+			const { shared } = await client.listSharedProjects().catch((error: unknown) => {
+				// A control plane without a shared list has nothing to share; a 404 on one project's sessions says nothing of the others.
+				if (error instanceof CloudCpError && error.status === 404) return { shared: [] };
+				throw error;
+			});
 			const byProject = new Map<string, CloudCpSharedProject[]>();
 			for (const item of shared) {
 				const key = `${item.project.orgId}/${item.project.id}`;
@@ -1403,6 +1407,7 @@ export function useSharedCloudWorkspacesQuery(options: WorkspaceSubscriptionOpti
 				};
 			}));
 			rememberSharedSessions(baseUrl, userId, workspaces.flatMap((workspace) => workspace.sessions.map((session) => session.id)));
+			if (reads.length > 0) void Promise.all(reads).then(() => queryClient.invalidateQueries({ queryKey, exact: true }));
 			return stampProjectRead(workspaces, {
 				kind: "shared", ids: cloudProjectReadKeys(shared.map((item) => item.project)), ...projectRead,
 				complete: shared.every((item) => typeof item.project.orgId === "string" && typeof item.project.id === "string"), scope: JSON.stringify([baseUrl, userId]),

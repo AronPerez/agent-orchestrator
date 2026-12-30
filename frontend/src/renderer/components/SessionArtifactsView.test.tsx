@@ -1269,7 +1269,7 @@ describe("SessionArtifactsView", () => {
 		useUiStore.getState().setInspectorOpen(session().id, true);
 		try {
 			renderView(<SessionArtifactsView session={session()} />);
-			await userEvent.click(screen.getByRole("button", { name: /^notes\.md/ }));
+			await userEvent.click(screen.getByRole("button", { name: /^Notes/ }));
 			await userEvent.click(screen.getByRole("button", { name: "Maximize" }));
 			const dock = within(within(screen.getByRole("dialog", { name: "notes.md" })).getByTestId("artifact-chat-dock"));
 			await userEvent.type(dock.getByRole("textbox", { name: "Message the agent…" }), "Looks good{Enter}");

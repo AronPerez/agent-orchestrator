@@ -359,6 +359,53 @@ jobs:
             -e VITE_AO_OFFICIAL_BUILD \
             ao-ubuntu-2204-desktop \
             bash -euo pipefail -c 'command -v clang++-15 && npm run make'
+      - name: Verify private browser engine bundle
+        if: env.AO_REQUIRE_PRIVATE_BROWSER_ENGINE == '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -e node_modules/quickjs-emscripten ]; then
+            echo "::error::Unexpected umbrella package node_modules/quickjs-emscripten present." >&2
+            exit 1
+          fi
+          if [ ! -f node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm ]; then
+            echo "::error::Missing QuickJS WASM module at node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm." >&2
+            exit 1
+          fi
+          worker=".vite/build/browser-repl-worker.js"
+          if [ ! -f "$worker" ]; then
+            echo "::error::Missing bundled REPL worker at $worker." >&2
+            exit 1
+          fi
+          worker_size="$(wc -c < "$worker" | tr -d '[:space:]')"
+          if [ "$worker_size" -le 20000 ]; then
+            echo "::error::Bundled REPL worker at $worker is too small (${worker_size} bytes <= 20000)." >&2
+            exit 1
+          fi
+          if grep -q "BROWSER_ENGINE_UNAVAILABLE" "$worker"; then
+            echo "::error::Bundled REPL worker at $worker contains BROWSER_ENGINE_UNAVAILABLE stub marker." >&2
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = ".vite/build";
+            // Only these may keep their sources, for Sentry, and only without engine code in them.
+            const preloads = ["preload.js.map", "annotate-preload.js.map", "privacy-guide-preload.js.map"];
+            const maps = fs.readdirSync(dir).filter((f) => f.endsWith(".js.map"));
+            if (maps.length === 0) {
+              console.error("::error::Expected hidden source maps in .vite/build for published build.");
+              process.exit(1);
+            }
+            for (const file of maps) {
+              const parsed = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
+              if (preloads.includes(file) && !parsed.sources.some((s) => s.includes("browser-engine"))) continue;
+              if (Array.isArray(parsed.sourcesContent) && parsed.sourcesContent.some((s) => typeof s === "string" && s.length > 0)) {
+                console.error(`::error::Source map ${path.join(dir, file)} embeds sourcesContent while private browser engine is bundled.`);
+                process.exit(1);
+              }
+            }
+          '
       - name: Verify baked update feed repo
         # app-update.yml is what electron-updater reads at runtime to build the
         # feed URL; forge's prePackage hook writes it to the working dir and

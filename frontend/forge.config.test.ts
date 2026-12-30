@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import fs, { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { ForgeHookFn, ResolvedForgeConfig } from "@electron-forge/shared-types";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -35,6 +35,8 @@ vi.mock("./scripts/build-mac-dmg.mjs", async (importOriginal) => {
 import electronPackage from "electron/package.json";
 import appPackage from "./package.json";
 import config, {
+	copyPackagedQuickJSRuntime,
+	verifyPackagedBrowserEngine,
 	ELECTRON_DOWNLOAD_TIMEOUT_MS,
 	electronDownloadOptions,
 	extraResourcesForPlatform,
@@ -523,20 +525,41 @@ describe("packaged authentication callback registration", () => {
 	});
 });
 
-describe("packaged Vite bundle", () => {
-	it("ships only the built Vite output without node_modules or source maps", () => {
+describe("packaged native dependencies", () => {
+	it("keeps the SQLite runtime available to the Vite main bundle", () => {
 		const ignore = config.packagerConfig?.ignore;
 		expect(ignore).toBeTypeOf("function");
 		if (typeof ignore !== "function") return;
 
 		expect(ignore("/.vite/build/main.js")).toBe(false);
+		expect(ignore("/.vite/build/browser-repl-worker.js")).toBe(false);
 		// Release source maps go to Sentry, never into the app.
 		expect(ignore("/.vite/build/main.js.map")).toBe(true);
 		expect(ignore("/.vite/renderer/main_window/assets/index-RzpjvxTk.js.map")).toBe(true);
 		expect(ignore("/.vite/renderer/main_window/assets/index-RzpjvxTk.js")).toBe(false);
-		expect(ignore("/node_modules")).toBe(true);
+		expect(ignore("/node_modules")).toBe(false);
+		expect(ignore("/node_modules/quickjs-emscripten/dist/index.js")).toBe(true);
+		expect(ignore("/node_modules/quickjs-emscripten-core/dist/index.js")).toBe(false);
+		expect(ignore("/node_modules/quickjs-emscripten-core/package.json")).toBe(false);
+		expect(ignore("/node_modules/quickjs-emscripten-core/LICENSE")).toBe(false);
+		expect(ignore("/node_modules/quickjs-emscripten-core/dist/index.js.map")).toBe(true);
+		expect(ignore("/node_modules/quickjs-emscripten-core/dist/index.d.ts")).toBe(true);
+		expect(ignore("/node_modules/quickjs-emscripten-core/dist/index.d.mts")).toBe(true);
+		expect(ignore("/node_modules/quickjs-emscripten-core/README.md")).toBe(true);
+		expect(ignore("/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm")).toBe(false);
+		expect(ignore("/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.cjs")).toBe(false);
+		expect(ignore("/node_modules/@jitl/quickjs-wasmfile-release-sync/LICENSE")).toBe(false);
+		expect(ignore("/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.browser.mjs")).toBe(true);
+		expect(ignore("/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.cloudflare.cjs")).toBe(true);
+		expect(ignore("/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/index.js.map")).toBe(true);
+		expect(ignore("/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/index.d.ts")).toBe(true);
+		expect(ignore("/node_modules/@jitl/quickjs-wasmfile-release-sync/README.md")).toBe(true);
 		expect(ignore("/node_modules/react/index.js")).toBe(true);
 		expect(ignore("/src/main.ts")).toBe(true);
+		expect(config.packagerConfig?.asar).toEqual({
+			unpack: "browser-repl-worker.js",
+			unpackDir: "{node_modules/quickjs-emscripten-core,node_modules/@jitl}",
+		});
 		expect(config.hooks?.prePackage).toBeTypeOf("function");
 	});
 });

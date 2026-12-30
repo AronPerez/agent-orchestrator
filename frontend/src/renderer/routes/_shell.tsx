@@ -2321,7 +2321,7 @@ function ShellLayout() {
 					center={
 						<div className="relative min-h-0 flex-1 overflow-x-hidden" ref={centerPaneRef}>
 							{/* Board/session routes render inside the same inset box the welcome board and settings paint for themselves, so every screen sits within the app's outer boundary. */}
-							{remoteRouteAccessible ? <ShellCenter
+							{!shellReady ? <DaemonStartupLoader besideSidebar /> : remoteRouteAccessible ? <ShellCenter
 								isSessionRoute={Boolean(routeParams.sessionId) || isNewChatRoute}
 								hasTopbar={hasTopbar}
 								selfFramedCenterPanel={selfFramedCenterPanel}

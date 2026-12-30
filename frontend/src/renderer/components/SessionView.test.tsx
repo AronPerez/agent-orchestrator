@@ -6361,7 +6361,7 @@ describe("SessionView", () => {
 			expect(useUiStore.getState().inspectorSessions["sess-1"]).not.toMatchObject({ computerUseUnseen: true });
 		});
 
-		it.each(kinds)("opens the panel beside the chat on a wide screen for %s", (name, tab, agentOpens) => {
+		it.each(kinds.filter(([, tab]) => tab !== "computerUse"))("opens the panel beside the chat on a wide screen for %s", (name, tab, agentOpens) => {
 			const view = openChat(name, 1280);
 			agentOpens(view);
 			expect(inspectorOpen("sess-1")).toBe(true);

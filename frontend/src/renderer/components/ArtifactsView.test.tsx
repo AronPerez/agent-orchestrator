@@ -1574,8 +1574,8 @@ describe("ArtifactsView", () => {
 		const user = userEvent.setup();
 		renderView();
 
-		await user.click(within(artifactList()).getByRole("button", { name: /^artifacts-user-flow\.html/ }));
-		const preview = within(screen.getByRole("dialog", { name: "artifacts-user-flow.html" }));
+		await user.click(within(artifactList()).getByRole("button", { name: /^Artifacts user flow/ }));
+		const preview = within(screen.getByRole("dialog", { name: "Artifacts user flow" }));
 		await user.click(await preview.findByRole("button", { name: "From swarm · Add a size filter." }));
 
 		await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -2273,11 +2273,11 @@ describe("ArtifactsView Recently opened", () => {
 		recordArtifactOpened(artifactKey({ sessionId: "ao-1", path: "artifacts-user-flow.html" }), new Date("2026-10-11T10:00:00Z"));
 		const names = () => within(recentList()).getAllByRole("listitem").map((item) => item.textContent ?? "");
 		renderView();
-		expect(names()).toEqual([expect.stringContaining("artifacts-user-flow.html"), expect.stringContaining("shared-old.md")]);
-		await user.click(within(artifactList()).getByRole("button", { name: /^pricing\.md/ }));
-		await screen.findByRole("dialog", { name: "pricing.md" });
+		expect(names()).toEqual([expect.stringContaining("Artifacts user flow"), expect.stringContaining("Shared old")]);
+		await user.click(within(artifactList()).getByRole("button", { name: /^Pricing/ }));
+		await screen.findByRole("dialog", { name: "Pricing" });
 		await user.keyboard("{Escape}");
-		await waitFor(() => expect(names()).toEqual([expect.stringContaining("pricing.md"), expect.stringContaining("artifacts-user-flow.html"), expect.stringContaining("shared-old.md")]));
+		await waitFor(() => expect(names()).toEqual([expect.stringContaining("Pricing"), expect.stringContaining("Artifacts user flow"), expect.stringContaining("Shared old")]));
 	});
 
 	it("keeps two rows: past two in list view, and the gallery hides cards past two rows by width", async () => {
