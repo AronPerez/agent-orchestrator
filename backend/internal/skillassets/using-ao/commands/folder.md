@@ -29,19 +29,35 @@ ao folder delete <folder>
   standalone session. Only standalone sessions go in them. The sidebar shows
   them for its own computer, not for another computer's standalone sessions.
 - A worker that an orchestrator started in another project goes only in folders
-  of the orchestrator's project. The sidebar lists it under the project it runs
-  in, so it does not show inside that folder.
+  of the project it runs in, not of the orchestrator's project.
 - Folders are not available for Orchestrator Cloud projects.
 
 ## When to use it
 
 - Only when the user asks. Never make, fill, rename or delete folders on your
-  own.
+  own. The one exception: start a new worker in a folder that fits (see
+  Starting a worker in a folder).
+- A request to organize, group, sort or tidy sessions, or to put them into
+  folders ("make folders here too", "organize these"), asks you to use this
+  command. It is not a feature request: do it yourself, right away. Don't
+  start a worker, open an issue or change code for it. Build or change folder
+  support only when the user explicitly asks for that feature.
+- "Here", "these" and "my sessions" mean your own list: for an orchestrator,
+  the workers in `ao session ls --orchestrator <your-id>`; for a standalone
+  session, the Standalone sessions list.
+- If the list they mean belongs to another orchestrator or another computer,
+  you can't change it from here. Say so, and point them to that orchestrator,
+  by name, or to Orchestrator on that computer, to ask there.
+- Steps:
+  1. Run `ao folder list`, and list those sessions.
+  2. Reuse a folder that fits with `ao folder add`.
+  3. Make only the folders still needed with `ao folder create <name>
+     <session...>`.
+  4. Reply in one line with what went where.
 - An orchestrator may suggest folders, once, when the user seems to lose track
   of their sessions: they ask which session holds something, mix sessions up,
   or say the list is hard to follow. Make them only after the user agrees. A
   few sessions, or one topic, need no folder.
-- Run `ao folder list` first and reuse a folder that fits.
 - Don't rename, delete or empty a folder the user made unless they ask.
 
 ## Example
@@ -49,4 +65,22 @@ ao folder delete <folder>
 ```bash
 ao folder create "Checkout redesign" shop-12 shop-15
 ao folder add "Bug fixes" shop-18
+```
+
+## Starting a worker in a folder
+
+`ao spawn --folder <folder>` (`folder` on the `session_spawn` tool) files the
+new worker as it starts, so it never shows outside the folder. It names a
+folder of the project the worker runs in, also when that is not your own
+project. A name that project does not have makes the folder.
+
+- When that project has folders, run `ao folder list` before you start a worker
+  and file it in the one whose topic fits. This is the one way you may fill a
+  folder unasked. When none fits clearly, start it in no folder.
+- Make a new folder this way only when the user asked for folders, such as
+  "put the checkout work in its own folder".
+
+```bash
+ao spawn --orchestrator shop --folder "Checkout redesign" \
+  --name "Fix the coupon field" --prompt "Fix the coupon field on the checkout page."
 ```

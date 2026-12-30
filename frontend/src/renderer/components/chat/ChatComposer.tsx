@@ -63,6 +63,7 @@ import {
 	memo,
 	Suspense,
 	type ClipboardEvent,
+	type ComponentProps,
 	type DragEvent,
 	type FormEvent,
 	type KeyboardEvent,
@@ -170,6 +171,7 @@ import {
 	reviveUnsentChatComposerDelivery,
 	subscribeChatDraftRuntime,
 	writeChatAttachments,
+	writeChatComposerContent,
 	writeChatExcerptReferences,
 	writeChatComposerText,
 	writeChatComposerResetContext,
@@ -182,7 +184,7 @@ import {
 	type ChatSessionDraft,
 	type DraftClearResult,
 } from "../../lib/chat-drafts";
-import { canUseStagedIn, heldFileSaved, noteStagedIn, pruneHeldFiles, readHeldFiles, saveHeldFiles } from "../../lib/held-files";
+import { canUseStagedIn, heldFileSaved, noteStagedIn, pruneHeldFiles, readHeldFiles, releaseLostReturn, saveHeldFiles } from "../../lib/held-files";
 import { attachmentPreviewKind, attachmentURL, IMAGE_ATTACHMENT_PATH, isInlineImagePath, proseBesideImages, removeInlineImagePath, withAttachmentReferences } from "./messageAttachments";
 import { CanvasCommentTile, ComposerArtifactTile, ComposerAttachmentTile, ComposerPendingTile, ComposerFileReader, type ComposerFileSource, ComposerTileRemove } from "./ComposerAttachmentTile";
 import { MediaGalleryProvider } from "../MediaViewer";
@@ -477,6 +479,8 @@ export type ChatComposerHandle = {
 	takeSent?(draftSessionId: string, text: string): FileAttachment[] | null;
 	/** Puts back what was taken, before anything typed since. False while the box holds something else. */
 	putBack?(draftSessionId: string, text: string, files: FileAttachment[]): boolean;
+	/** Saves this draft as the box shows it: whether its text and its files were, and which files it has. Undefined while the box holds something else. */
+	saveDraft?(draftSessionId: string): { text: boolean; files: boolean; attached: string[] } | undefined;
 	/** Replaces the draft with text, saved like typed input, and focuses the editor. */
 	setDraft(text: string): void;
 	/** Attaches files as a pick would. Answers where each was staged; undefined for one that was not. */
@@ -589,6 +593,9 @@ export const ChatComposer = memo(function ChatComposer({
 	onQueuedDraftChange,
 	onDraftEmptyChange,
 	onDraftInput,
+	onDraftPaste,
+	onDraftCleared,
+	reader,
 	queuedDraftScope,
 	onQueuedAttachmentsChange,
 	onQueuedRetainedAttachmentsChange,
@@ -816,6 +823,12 @@ export const ChatComposer = memo(function ChatComposer({
 	onDraftEmptyChange?: (empty: boolean) => void;
 	/** Every edit of the draft text or move of its caret, with the text and caret after it. */
 	onDraftInput?: (text: string, caret?: number) => void;
+	/** Text pasted into the draft, before the draft reports it. */
+	onDraftPaste?: (text: string) => void;
+	/** The box emptied itself: its message was sent or put away. */
+	onDraftCleared?: () => void;
+	/** Shown in place of the form, which stays mounted with its draft. */
+	reader?: ReactNode;
 	queuedDraftScope?: ChatDraftScope;
 	onQueuedAttachmentsChange?: (attachments: ChatDraftAttachment[]) => void;
 	onQueuedRetainedAttachmentsChange?: (attachments: ChatDraftRetainedAttachment[]) => void;
@@ -1407,11 +1420,11 @@ export const ChatComposer = memo(function ChatComposer({
 		attachments.flatMap(({ id, stagedPath, name, mimeType, bytes }) => stagedPath || heldScope ? [{ id, path: stagedPath ?? "", name, mimeType, bytes }] : []),
 	[heldScope]);
 	const persistAttachments = useCallback(
-		(attachments: FileAttachment[]) => {
+		(attachments: FileAttachment[]): boolean => {
 			const descriptors = describeAttachments(attachments);
 			if (!draftScope) {
 				onQueuedAttachmentsChange?.(descriptors);
-				return;
+				return true;
 			}
 			const sentAttachments = readChatSessionDraft(draftScope).composer.delivery?.draft?.attachments;
 			const result = writeChatAttachments(draftScope, descriptors.filter((attachment) =>
@@ -1423,6 +1436,7 @@ export const ChatComposer = memo(function ChatComposer({
 					: "chat.draft.saveFailed",
 			);
 			if (heldScope) void pruneHeldFiles(heldScope);
+			return result.ok;
 		},
 		[describeAttachments, draftScope, heldScope, onQueuedAttachmentsChange],
 	);
@@ -1846,6 +1860,8 @@ export const ChatComposer = memo(function ChatComposer({
 	}, [dismissTrigger, shownTriggerKey]);
 	const markSlashPick = useTelemetrySurface("slash_menu", Boolean(menuShown && trigger?.kind === "skill"), { choice: true });
 	const markMentionPick = useTelemetrySurface("mention_menu", Boolean(menuShown && trigger?.kind === "file"), { choice: true });
+	const [blockedSendShown, setBlockedSendShown] = useState(false);
+	useEffect(() => { if (!sendBlockedReason) setBlockedSendShown(false); }, [sendBlockedReason]);
 	useTelemetrySurface("composer");
 	useEffect(() => {
 		if (sendError) uiUsage.errorShown("composer_send_failed", "inline", "composer", sendError.code);
@@ -2182,6 +2198,7 @@ export const ChatComposer = memo(function ChatComposer({
 	const clearEditorView = useCallback(() => {
 		cancelPendingDraftPersist();
 		editorClears.current += 1;
+		onDraftCleared?.();
 		historyBrowse.current = null;
 		textRef.current = "";
 		hasTextRef.current = false;
@@ -2197,7 +2214,7 @@ export const ChatComposer = memo(function ChatComposer({
 		// The cleared text never reaches onEditorChange's save (textRef is already
 		// empty), so the chips saved beside it go here, or a later draft revives them.
 		if (draftScopeKey) writeDraftMentions(draftScopeKey, []);
-	}, [cancelPendingDraftPersist, draftScopeKey]);
+	}, [cancelPendingDraftPersist, draftScopeKey, onDraftCleared]);
 
 	const applyAcceptedDraftResult = useCallback(
 		(result: DraftClearResult) => {
@@ -2505,10 +2522,11 @@ export const ChatComposer = memo(function ChatComposer({
 	]);
 
 	const { prepareWhile } = fileAttachments;
-	// After the restore above, which brings back only the held files' names.
-	useEffect(() => {
+	const stopHeldRead = useRef<() => void>(undefined);
+	/** Reads the contents of the files the box has only the names of. */
+	const readBareFiles = useCallback(() => {
 		if (!heldScope) return;
-		setHeldReadFor(chatDraftScopeKey(heldScope));
+		stopHeldRead.current?.();
 		const bare = fileAttachmentsRef.current.getAttachments().filter(lacksBytes);
 		if (bare.length === 0) {
 			void pruneHeldFiles(heldScope);
@@ -2520,8 +2538,15 @@ export const ChatComposer = memo(function ChatComposer({
 			restoreAttachments(fileAttachmentsRef.current.getAttachments().map((attachment) => read.find(({ id }) => id === attachment.id) ?? attachment));
 			void pruneHeldFiles(heldScope);
 		})));
-		return () => { current = false; };
+		stopHeldRead.current = () => { current = false; };
 	}, [heldScope, prepareWhile, restoreAttachments, trackHeldWork]);
+	// After the restore above, which brings back only the held files' names.
+	useEffect(() => {
+		if (!heldScope) return;
+		setHeldReadFor(chatDraftScopeKey(heldScope));
+		readBareFiles();
+		return () => stopHeldRead.current?.();
+	}, [heldScope, readBareFiles]);
 	useEffect(() => {
 		if (!durableDelivery || !draftScope) return;
 		// The live send owns completion until its receipt has been applied.
@@ -3018,23 +3043,43 @@ export const ChatComposer = memo(function ChatComposer({
 		for (const file of files) fileAttachments.remove(file.id);
 		return files;
 	});
-	const putBack = useLatestCallback((ownerId: string, text: string, files: FileAttachment[]): boolean => {
+	const putBack = useLatestCallback((ownerId: string, sent: string, taken: FileAttachment[]): boolean => {
 		if (!draftScope || !holdsDraft(ownerId)) return false;
+		const release = (text: string, files: FileAttachment[]) => heldScope ? releaseLostReturn(heldScope, text, files) : { text, files };
+		const { text, files } = release(sent, taken);
 		flushPendingDraftPersist();
-		const typed = readChatSessionDraft(draftScope).composer.text;
+		const { text: typed } = release(unsavedText.current?.text ?? readChatSessionDraft(draftScope).composer.text, fileAttachments.getAttachments());
 		// The files come back after the text, so name their pictures for the box now.
 		const pictures = [...fileAttachments.getAttachments(), ...files].flatMap(({ stagedPath }) => stagedPath ? [stagedPath] : []);
 		rewriteDraft(!typed.trim() ? text : typed.includes(text) ? typed : `${text}\n\n${typed}`, pictures);
-		const held = fileAttachments.getAttachments();
+		const shown = fileAttachments.getAttachments();
+		// A box that could not be saved still has its files from memory, with the paths they had.
+		const held = release("", shown).files;
 		const missing = files.filter((file) => !held.some(({ id }) => id === file.id));
-		if (missing.length > 0) {
+		if (missing.length > 0 || held.some((file, at) => file !== shown[at])) {
 			fileAttachments.restoreAttachments([...missing, ...held]);
 			persistAttachments([...missing, ...held]);
-			// Taking the files out deleted their copies.
-			const uncopied = missing.filter((file) => !file.stagedPath || file.data || file.file);
+			readBareFiles();
+			const uncopied = heldScope ? missing.filter((file) => (file.data || file.file) && !heldFileSaved(heldScope, file.id)) : [];
 			if (heldScope && uncopied.length > 0) fileAttachments.prepareWhile(trackHeldWork(saveHeldFiles(heldScope, uncopied.map(fromMemory))));
 		}
 		return true;
+	});
+	const saveDraft = useLatestCallback((ownerId: string) => {
+		if (!draftScope || !holdsDraft(ownerId)) return undefined;
+		flushPendingDraftPersist();
+		const attachments = fileAttachments.getAttachments();
+		const attached = attachments.map(({ id }) => id);
+		const unsaved = unsavedText.current?.text;
+		if (unsaved !== undefined) {
+			if (!writeChatComposerContent(draftScope, { text: unsaved, attachments: describeAttachments(attachments) }).ok) {
+				if (heldScope) void pruneHeldFiles(heldScope);
+				return { text: false, files: false, attached };
+			}
+			// Saved by now: this only says so.
+			persistComposerText(unsaved);
+		}
+		return { text: true, files: persistAttachments(attachments), attached };
 	});
 	useImperativeHandle(
 		focusRef,
@@ -3054,6 +3099,7 @@ export const ChatComposer = memo(function ChatComposer({
 			hasPendingAttachments: () => fileAttachments.preparing || fileAttachments.hasPendingReads(),
 			takeSent,
 			putBack,
+			saveDraft,
 			setDraft: (text: string) => {
 				editor.current?.setText(text);
 				const snapshot = editor.current?.getSnapshot();
@@ -3075,7 +3121,7 @@ export const ChatComposer = memo(function ChatComposer({
 				return { text, send: held?.text === text };
 			},
 		}),
-		[takeSent, putBack, draftScope, fileAttachments.getAttachments, fileAttachments.hasPendingReads, fileAttachments.preparing, flushPendingDraftPersist, focusEditor, hasDraft, onEditorChange, persistComposerText, setHeldSubmit],
+		[takeSent, putBack, saveDraft, draftScope, fileAttachments.getAttachments, fileAttachments.hasPendingReads, fileAttachments.preparing, flushPendingDraftPersist, focusEditor, hasDraft, onEditorChange, persistComposerText, setHeldSubmit],
 	);
 
 	// A restored or switched-to draft, which no key press reports. Declared after
@@ -3238,7 +3284,11 @@ export const ChatComposer = memo(function ChatComposer({
 		// The swarm goes to the project's orchestrator, so what holds back this
 		// chat's agent does not hold it. /compact still compacts this chat.
 		const startsSwarm = () => swarmSends && !(textRef.current.trim() === "/compact" && onCompact) ? swarm : undefined;
-		if (!startsSwarm() && (sendBlockedReason || !durableDelivery && canSendDraft?.() === false)) return Promise.resolve();
+		if (!startsSwarm() && sendBlockedReason) {
+			setBlockedSendShown(Boolean(textRef.current.trim()) || hasDraft || contextOnly);
+			return Promise.resolve();
+		}
+		if (!startsSwarm() && !durableDelivery && canSendDraft?.() === false) return Promise.resolve();
 		// Only a person's Enter or click on a new message is counted: never a held
 		// draft sent later, a repeat Enter on the message already sending, /model, /compact
 		// or saving an edit to a queued message, which sends nothing new.
@@ -4273,14 +4323,16 @@ export const ChatComposer = memo(function ChatComposer({
 	function onPaste(event: ClipboardEvent<HTMLDivElement>) {
 		const asText = plainPasteShortcut.current;
 		plainPasteShortcut.current = false;
-		if (!acceptsFiles()) return;
 		const clipboard = event.clipboardData;
+		const notePaste = () => { if (typeof clipboard?.getData === "function") onDraftPaste?.(clipboard.getData("text/plain")); };
+		if (!acceptsFiles()) return notePaste();
 		const files = clipboardFiles(clipboard);
 		const text = typeof clipboard?.getData === "function" ? clipboard.getData("text/plain") : "";
 		const taken = [...visibleRetainedAttachments, ...fileAttachments.attachments, ...pendingAttachments, ...files].map((file) => file.name);
 		const textAsFile = !asText && !holdAttachments && !historyBrowse.current && !heldSubmitRef.current && !heldDuringSubmit.current && text.length >= PASTED_TEXT_ATTACHMENT_CHARS && taken.length < MAX_ATTACHMENTS;
 		if (textAsFile) files.push(new globalThis.File([text], pastedTextFileName(text, taken), { type: "text/plain" }));
-		else if (files.length === 0) return;
+		else notePaste();
+		if (files.length === 0) return;
 		// A copy carrying both an image and text still pastes its text, unless that
 		// text becomes a file.
 		if (text === "" || textAsFile) event.preventDefault();
@@ -4320,6 +4372,7 @@ export const ChatComposer = memo(function ChatComposer({
 		// No stopPropagation: the shell's window listener must still see the drop
 		// to reset its drag tracking. preventDefault tells it the drop is taken.
 		if (acceptDroppedFiles(Array.from(event.dataTransfer?.files ?? []))) event.preventDefault();
+		else if (typeof event.dataTransfer?.getData === "function") onDraftPaste?.(event.dataTransfer.getData("text/plain"));
 	}
 
 	/**
@@ -4428,6 +4481,7 @@ export const ChatComposer = memo(function ChatComposer({
 		draftPersistenceError ??
 		(optimisticSend || launchCheck?.quiet && durableDelivery?.state === "dispatching" ? null : deliveryRecoveryNotice) ??
 		(attachmentsRefusal && fileAttachments.attachments.length > 0 && !durableDelivery ? attachmentsRefusal : null) ??
+		(blockedSendShown ? sendBlockedReason : null) ??
 		sendError?.message ??
 		(!heldPending && fileAttachments.attachments.some(lacksBytes)
 			? "chat.draft.filesUnavailable" : null) ??
@@ -4503,7 +4557,7 @@ export const ChatComposer = memo(function ChatComposer({
 			placement.style.removeProperty("--composer-float-height");
 		};
 	}, []);
-	const withQueueStack = (form: ReactElement) =>
+	const withQueueStack = (form: ReactElement<ComponentProps<"form">>) =>
 		(
 			<div className="relative mx-auto flex w-full max-w-3xl flex-col" data-chat-composer-stack="">
 				{requestAnnouncement ? <span key={requestAnnouncementId} role="alert" className="sr-only">{t("chat.request.waiting", { request: requestAnnouncement })}</span> : null}
@@ -4555,7 +4609,8 @@ export const ChatComposer = memo(function ChatComposer({
 					{swarm?.limit}
 					{swarm?.suggestionNotice}
 				</div>
-				{form}
+				{reader}
+				{reader ? cloneElement(form, { hidden: true }) : form}
 				{openedFile ? <ComposerFileReader source={openedFile} onClose={() => setOpenedFile(undefined)} /> : null}
 			</div>
 		);

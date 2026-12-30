@@ -31,4 +31,7 @@ type Store interface {
 	ListRepositoryRenames(ctx context.Context) ([]domain.RepositoryRename, error)
 	// GetSession tells a project's orchestrator from other agents.
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
+	AddMoveCloneFolder(ctx context.Context, path string, at time.Time) error
+	RemoveMoveCloneFolder(ctx context.Context, path string) error
+	ListMoveCloneFolders(ctx context.Context) ([]string, error)
 }

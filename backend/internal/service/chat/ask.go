@@ -141,15 +141,12 @@ func (c *Controller) resolveAskQuestion(ctx context.Context, requestID string, r
 		question.answered <- result
 	}
 	c.mu.Unlock()
-	switch {
-	case waiting:
+	asMessage := !waiting && result.Status == askuser.StatusAnswered
+	if !asMessage || c.busy() {
 		c.reportInteractionResolved(ctx, "chat.input.resolved", c.now())
-	case result.Status == askuser.StatusAnswered:
+	}
+	if asMessage {
 		return true, &ports.ChatInputAnswerMessage{Text: askuser.MessageText(result.Answers)}
-	case !c.busy():
-		if pending, err := c.store.HasPendingConversationInteractions(ctx, c.conversation.ID); err == nil && !pending {
-			c.reportActivity(ctx, domain.ActivityIdle, "chat.input.resolved", c.now())
-		}
 	}
 	return true, nil
 }
@@ -184,6 +181,10 @@ func (c *Controller) closeAskQuestions(ctx context.Context, msg ports.ChatUserMe
 	for _, requestID := range closed {
 		c.recordQuestionClosed(ctx, requestID)
 	}
+	// Outside a running turn, the message's own turn reports the activity.
+	if len(closed) > 0 && c.busy() {
+		c.reportInteractionResolved(ctx, "chat.input.resolved", c.now())
+	}
 }
 
 func (c *Controller) recordQuestionClosed(ctx context.Context, requestID string) {
@@ -193,14 +194,14 @@ func (c *Controller) recordQuestionClosed(ctx context.Context, requestID string)
 	}
 }
 
-// restoreAskQuestions takes back the questions an earlier controller left open
-// with an agent that kept running. The call that asked is gone, so an answer
-// goes out as the user's next message. Call after restoreLiveTurnOwnership and
-// before c.start.
-func (c *Controller) restoreAskQuestions(ctx context.Context, rows ConversationRows) {
+// restoreAskQuestions takes back the questions an earlier controller left open.
+// The call that asked is gone, so an answer goes out as the user's next
+// message. Call after restoreLiveTurnOwnership and before c.start. A live agent
+// kept running, so the user may already have been told of the question.
+func (c *Controller) restoreAskQuestions(ctx context.Context, rows ConversationRows, live bool) {
 	c.mu.Lock()
 	// With no turn running, the end of the one that asked told the user of it.
-	announced := c.state != ports.ChatControllerBusy
+	announced := live && c.state != ports.ChatControllerBusy
 	c.mu.Unlock()
 	// A project's chat goes on under a new orchestrator, which starts after this.
 	contextStart := int64(0)

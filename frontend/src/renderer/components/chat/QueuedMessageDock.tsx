@@ -202,7 +202,7 @@ function QueuedMessageRowContent({
 	};
 	// The block naming the attached files is for the agent: the row shows the
 	// images themselves and the names of any other files instead.
-	const { body, attachments } = annotations
+	const { body, attachments, names } = annotations
 		? { body: shown, attachments: [] as string[] }
 		: stagedAttachmentParts(withoutAnnotationPlaceholder(shown, references.length));
 	const swarmRows = useContext(SwarmRowsContext);
@@ -211,8 +211,8 @@ function QueuedMessageRowContent({
 	const images = attachments.filter((path) => IMAGE_ATTACHMENT_PATH.test(path));
 	const chat = attachmentSource && sessionUiKey(attachmentSource.sessionId, attachmentSource.hostId);
 	const imageLabel = (index: number) => t("chat.image.numbered", { index });
-	const imageName = (path: string) => originalAttachmentName(path, chat) ?? imageLabel(images.indexOf(path) + 1);
-	const files = attachments.filter((path) => !images.includes(path)).map((path) => ({ path, name: originalAttachmentName(path, chat) ?? attachmentName(path) }));
+	const imageName = (path: string) => names?.[path] ?? originalAttachmentName(path, chat) ?? imageLabel(images.indexOf(path) + 1);
+	const files = attachments.filter((path) => !images.includes(path)).map((path) => ({ path, name: names?.[path] ?? originalAttachmentName(path, chat) ?? attachmentName(path) }));
 	const cloudFiles = message.cloudAttachments ?? [];
 	const fileNames = [...files.map((file) => file.name), ...cloudFiles.map((file) => file.fileName)];
 	const typed = labelInlineImages(swarmGoal ? recordedGoal(body).text : body, images, imageLabel);

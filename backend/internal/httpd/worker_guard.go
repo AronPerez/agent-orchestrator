@@ -50,6 +50,7 @@ var projectAdminRoutes = map[string]string{
 	"POST /api/v1/projects/clone":                "cloning a project",
 	"POST /api/v1/projects/clone/prepare":        "cloning a project",
 	"POST /api/v1/projects/clone/prepare/stream": "cloning a project",
+	"POST /api/v1/sessions/move/clone":           "cloning a project",
 	"POST /api/v1/projects/initialize":           "creating a project",
 	"DELETE /api/v1/projects/{id}":               "ao project rm",
 	"POST /api/v1/projects/{id}/move":            "moving a project",
@@ -72,13 +73,14 @@ const harnessDefaultRoute = "PATCH /api/v1/settings/harness-defaults/{agent}"
 // Only the user changes them, with both orchestrator modes. The one exception:
 // with V1 an agent may set an agent's default model, effort and offered models.
 var userSettingRoutes = map[string]string{
-	harnessDefaultRoute:                        "changing an agent's default permission mode",
-	"PATCH /api/v1/settings/orchestrator-mode": "changing the orchestrator mode",
-	"PATCH /api/v1/settings/computer-use":      "changing computer use",
-	"PATCH /api/v1/settings/claude-in-chrome":  "changing browser access",
-	"POST /api/v1/access/tokens":               "ao token create",
-	"DELETE /api/v1/access/tokens/{tokenId}":   "ao token revoke",
-	"PUT /api/v1/sessions/{sessionId}/manager": "changing who a session reports to",
+	harnessDefaultRoute:                                   "changing an agent's default permission mode",
+	"PATCH /api/v1/settings/orchestrator-mode":            "changing the orchestrator mode",
+	"PATCH /api/v1/settings/computer-use":                 "changing computer use",
+	"PATCH /api/v1/settings/claude-in-chrome":             "changing browser access",
+	"POST /api/v1/cloud-access-requests/{cloudSessionId}": "letting a Cloud session use this computer",
+	"POST /api/v1/access/tokens":                          "ao token create",
+	"DELETE /api/v1/access/tokens/{tokenId}":              "ao token revoke",
+	"PUT /api/v1/sessions/{sessionId}/manager":            "changing who a session reports to",
 }
 
 // workerGuard refuses an agent's change to the user's app-wide settings with both modes. In

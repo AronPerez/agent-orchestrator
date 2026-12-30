@@ -170,6 +170,7 @@ type Config struct {
 	// ShutdownTimeout is the hard graceful-shutdown deadline.
 	ShutdownTimeout          time.Duration
 	InstallerShutdownTimeout time.Duration
+	Pprof                    bool
 	// RunFilePath is where the PID + port handshake file (running.json) is
 	// written so the Electron supervisor can discover and reap the daemon.
 	RunFilePath string
@@ -286,6 +287,7 @@ func (c Config) Addr() string {
 // Recognised variables:
 //
 //	AO_PORT              bind port           (default 3001)
+//	AO_PPROF             set to 1 to enable primary loopback CPU and heap profiling
 //	AO_REQUEST_TIMEOUT   per-request timeout (Go duration > 0, default 60s)
 //	AO_SHUTDOWN_TIMEOUT  shutdown deadline   (Go duration > 0, default 10s)
 //	AO_INSTALLER_SHUTDOWN_TIMEOUT harness installer drain (Go duration > 0, default systeminstall.DefaultShutdownTimeout)
@@ -317,6 +319,7 @@ func Load() (Config, error) {
 	cfg := Config{
 		Host:            LoopbackHost,
 		Port:            DefaultPort,
+		Pprof:           os.Getenv("AO_PPROF") == "1",
 		RequestTimeout:  DefaultRequestTimeout,
 		ShutdownTimeout: DefaultShutdownTimeout,
 		Agent:           DefaultAgent,

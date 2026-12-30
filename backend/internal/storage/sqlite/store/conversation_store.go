@@ -2299,13 +2299,19 @@ func heldQueueForSettlement(ctx context.Context, q *gen.Queries, conversationID 
 
 // SettleStrandedActivities settles rows on finished turns and child runs or idle
 // compactions whose controller state cannot be restored, including live reconnects.
-func (s *Store) SettleStrandedActivities(ctx context.Context, conversationID string, now time.Time) error {
+// The rows named in stillRunning are left as they are.
+func (s *Store) SettleStrandedActivities(ctx context.Context, conversationID string, now time.Time, stillRunning ...string) error {
+	kept, err := json.Marshal(stillRunning)
+	if err != nil {
+		return errors.Errorf("encode the running activities of %s: %w", conversationID, err)
+	}
 	q, unlock := s.conversationWriter(ctx)
 	defer unlock()
 	if err := q.SettleStrandedConversationActivities(ctx,
 		gen.SettleStrandedConversationActivitiesParams{
 			UpdatedAt:      now,
 			ConversationID: conversationID,
+			StillRunning:   string(kept),
 		}); err != nil {
 		return errors.Errorf("settle stranded activities in %s: %w", conversationID, err)
 	}
@@ -2551,6 +2557,9 @@ func (s *Store) cleanupOwnedControllerWork(
 			}); err != nil {
 			return false, errors.Errorf("settle detached subagent activities in %s: %w", conversationID, err)
 		}
+		if err := failLostTurnlessTools(ctx, q, conversationID, now); err != nil {
+			return false, err
+		}
 	}
 	var heldConversationID string
 	if keepWaiting && currentOwner {
@@ -2665,6 +2674,9 @@ func cleanupOwnedReviewControllerWork(
 		UpdatedAt: now, ConversationID: conversationID, ReviewID: review,
 	}); err != nil {
 		return false, errors.Errorf("settle reviewer activities for %s: %w", reviewID, err)
+	}
+	if err := failLostTurnlessTools(ctx, q, conversationID, now); err != nil {
+		return false, err
 	}
 	if err := q.SettleOrphanedReviewTurns(ctx, gen.SettleOrphanedReviewTurnsParams{
 		CompletedAt: sql.NullTime{Time: now, Valid: true}, ConversationID: conversationID, ReviewID: review,
@@ -4782,14 +4794,15 @@ func (s *Store) FailPendingApprovals(ctx context.Context, conversationID string,
 // FailPendingInputs closes structured input requests after the provider call
 // waiting for them has gone away. Keeping this separate from approvals preserves
 // the activity-kind boundary even though both use the same pending/resolved state
-// machine.
-func (s *Store) FailPendingInputs(ctx context.Context, conversationID string, now time.Time) error {
+// machine. Requests whose id starts with a non-empty keptPrefix stay open.
+func (s *Store) FailPendingInputs(ctx context.Context, conversationID, keptPrefix string, now time.Time) error {
 	q, unlock := s.conversationWriter(ctx)
 	defer unlock()
 	if err := q.FailPendingConversationInputs(ctx,
 		gen.FailPendingConversationInputsParams{
 			UpdatedAt:      now,
 			ConversationID: conversationID,
+			KeptPrefix:     keptPrefix,
 		}); err != nil {
 		return errors.Errorf("fail pending inputs for %s: %w", conversationID, err)
 	}
@@ -6342,9 +6355,36 @@ func activityToDomain(row gen.ConversationActivity) domain.ConversationActivity 
 	return activity
 }
 
-// ProviderEventsSince reads the raw provider-event archive forward from an id.
-// This is the recovery path: when a projection turns out to be wrong, these rows
-// are the only account of what the provider actually said.
+// ProviderEventRetentionHead captures the last ID in a retention scan.
+func (s *Store) ProviderEventRetentionHead(ctx context.Context) (int64, error) {
+	return s.qr.ProviderEventRetentionHead(ctx)
+}
+
+// PruneProviderEventPayloads clears eligible payloads in one window up to the scan head.
+func (s *Store) PruneProviderEventPayloads(ctx context.Context, before time.Time, afterID, scanHead, batchSize int64) (int64, int64, error) {
+	if batchSize <= 0 {
+		return 0, 0, errors.New("provider event retention requires a positive batch size")
+	}
+	throughID, err := s.qr.ProviderEventPayloadWindowEnd(ctx, gen.ProviderEventPayloadWindowEndParams{
+		AfterID: afterID, ThroughID: scanHead, BatchSize: min(batchSize, 1024),
+	})
+	if err != nil {
+		return 0, 0, errors.Errorf("find provider event retention window: %w", err)
+	}
+	if throughID == 0 {
+		return 0, 0, nil
+	}
+	before = before.UTC()
+	n, err := s.qw.PruneProviderEventPayloadWindow(ctx, gen.PruneProviderEventPayloadWindowParams{
+		AfterID: afterID, ThroughID: throughID, BeforeAt: before.String(), EndedBefore: before.Format(time.DateTime),
+	})
+	if err != nil {
+		return 0, 0, errors.Errorf("prune provider event payloads: %w", err)
+	}
+	return throughID, n, nil
+}
+
+// ProviderEventsSince reads retained raw provider payloads forward from an id.
 func (s *Store) ProviderEventsSince(
 	ctx context.Context,
 	conversationID string,

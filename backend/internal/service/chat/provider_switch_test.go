@@ -2709,7 +2709,7 @@ func TestRetryOfADeliveredMessageDoesNotSwitchBack(t *testing.T) {
 	}
 }
 
-func TestProviderSwitchRefusesAnUnknownAgentAndSession(t *testing.T) {
+func TestProviderSwitchRefusesAnUnknownAgentOrSessionAndTheRemovedSandbox(t *testing.T) {
 	h, _, _ := newEditHarness(t, false)
 	ctx := context.Background()
 	var refusal *domain.ProviderSwitchError
@@ -2720,6 +2720,18 @@ func TestProviderSwitchRefusesAnUnknownAgentAndSession(t *testing.T) {
 	err = h.svc.SwitchProvider(ctx, "no-such-session", domain.ProviderSwitchRequest{TargetHarness: domain.HarnessCodex, IdempotencyKey: "missing"})
 	if !errors.Is(err, ports.ErrSessionNotFound) {
 		t.Fatalf("unknown session = %v, want ErrSessionNotFound", err)
+	}
+	rec, _, err := h.st.GetSession(ctx, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Metadata.WorkspacePath = "/m/.orchestrator-sandbox/p/p-1"
+	if err := h.st.UpdateSession(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	err = h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessCodex, IdempotencyKey: "sandbox"})
+	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), ports.ErrCloudSandboxRemoved.Error()) {
+		t.Fatalf("session from the removed Cloud sandbox = %v, want it refused", err)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -47,15 +48,15 @@ func WatchGitMetadata(ctx context.Context, roots ...string) (Subscription, error
 	}
 
 	gitDirs := make(map[string]struct{}, len(uniqueRoots))
-	targets := make(map[string]struct{}, len(uniqueRoots)*len(gitMetadataFiles))
+	targets := make(map[string][]string, len(uniqueRoots)*len(gitMetadataFiles))
 	var rootErrors []error
 	for _, root := range uniqueRoots {
 		gitDir, err := resolveGitDir(ctx, root)
 		if err == nil {
-			if _, seen := gitDirs[gitDir]; seen {
-				continue
+			if _, seen := gitDirs[gitDir]; !seen {
+				err = addGitMetadataDir(watcher, gitDir)
 			}
-			if err = addGitMetadataDir(watcher, gitDir); err != nil {
+			if err != nil {
 				// A failed Add can leave part of the directory registered.
 				_ = watcher.Remove(gitDir)
 			}
@@ -75,7 +76,8 @@ func WatchGitMetadata(ctx context.Context, roots ...string) (Subscription, error
 		}
 		gitDirs[gitDir] = struct{}{}
 		for _, name := range gitMetadataFiles {
-			targets[filepath.Join(gitDir, name)] = struct{}{}
+			target := filepath.Join(gitDir, name)
+			targets[target] = append(targets[target], root)
 		}
 	}
 	if len(gitDirs) == 0 {
@@ -88,8 +90,9 @@ func WatchGitMetadata(ctx context.Context, roots ...string) (Subscription, error
 	if len(rootErrors) > 0 {
 		degraded <- struct{}{}
 	}
-	go runGitMetadata(ctx, watcher, gitDirs, targets, changes, degraded)
-	return Subscription{Changes: changes, Degraded: degraded, RootErrors: rootErrors}, nil
+	pending := &gitMetadataChanges{}
+	go runGitMetadata(ctx, watcher, gitDirs, targets, pending, changes, degraded)
+	return Subscription{Changes: changes, Degraded: degraded, RootErrors: rootErrors, TakeGitMetadataChanges: pending.take}, nil
 }
 
 // gitMetadataCloseQuiet is how long closeGitMetadataWatcher waits without an
@@ -125,7 +128,36 @@ drain:
 	_ = watcher.Close()
 }
 
-func runGitMetadata(ctx context.Context, watcher *fsnotify.Watcher, gitDirs, targets map[string]struct{}, changes, degraded chan struct{}) {
+type gitMetadataChanges struct {
+	mu        sync.Mutex
+	roots     map[string]struct{}
+	uncertain bool
+}
+
+func (c *gitMetadataChanges) add(roots []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(roots) == 0 {
+		c.uncertain = true
+		return
+	}
+	if c.roots == nil {
+		c.roots = make(map[string]struct{})
+	}
+	for _, root := range roots {
+		c.roots[root] = struct{}{}
+	}
+}
+
+func (c *gitMetadataChanges) take() (map[string]struct{}, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	roots, uncertain := c.roots, c.uncertain
+	c.roots, c.uncertain = nil, false
+	return roots, uncertain
+}
+
+func runGitMetadata(ctx context.Context, watcher *fsnotify.Watcher, gitDirs map[string]struct{}, targets map[string][]string, pending *gitMetadataChanges, changes, degraded chan struct{}) {
 	defer close(changes)
 	defer close(degraded)
 	defer closeGitMetadataWatcher(watcher, gitDirs)
@@ -144,7 +176,9 @@ func runGitMetadata(ctx context.Context, watcher *fsnotify.Watcher, gitDirs, tar
 				return
 			}
 			// The precise event may have been dropped.
+			pending.add(nil)
 			signal(changes)
+			signal(degraded)
 		case event, ok := <-watcher.Events:
 			if !ok {
 				return
@@ -153,13 +187,15 @@ func runGitMetadata(ctx context.Context, watcher *fsnotify.Watcher, gitDirs, tar
 				continue
 			}
 			name := filepath.Clean(event.Name)
-			if _, ok := targets[name]; ok {
+			if roots := targets[name]; len(roots) > 0 {
+				pending.add(roots)
 				signal(changes)
 				continue
 			}
 			if _, ok := gitDirs[name]; ok && (event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename)) {
 				// The worktree's Git directory went away, so this root is no
 				// longer covered until the caller rebuilds the watch.
+				pending.add(nil)
 				signal(changes)
 				signal(degraded)
 			}
