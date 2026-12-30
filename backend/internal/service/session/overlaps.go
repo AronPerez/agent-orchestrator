@@ -140,6 +140,14 @@ func (s *Service) projectOverlapWatchPaths(ctx context.Context, projectID domain
 }
 
 func (s *Service) activeProjectOverlapSessions(ctx context.Context, projectID domain.ProjectID) (domain.ProjectRecord, []domain.SessionRecord, error) {
+	project, records, err := s.projectOverlapSessions(ctx, projectID)
+	if err != nil {
+		return domain.ProjectRecord{}, nil, err
+	}
+	return project, activeOverlapSessions(records), nil
+}
+
+func (s *Service) projectOverlapSessions(ctx context.Context, projectID domain.ProjectID) (domain.ProjectRecord, []domain.SessionRecord, error) {
 	project, found, err := s.store.GetProject(ctx, string(projectID))
 	if err != nil {
 		return domain.ProjectRecord{}, nil, errors.Errorf("get project %s: %w", projectID, err)
@@ -154,7 +162,11 @@ func (s *Service) activeProjectOverlapSessions(ctx context.Context, projectID do
 	if err != nil {
 		return domain.ProjectRecord{}, nil, errors.Errorf("list project sessions: %w", err)
 	}
-	active := records[:0]
+	return project, records, nil
+}
+
+func activeOverlapSessions(records []domain.SessionRecord) []domain.SessionRecord {
+	active := make([]domain.SessionRecord, 0, len(records))
 	for _, record := range records {
 		if !eligibleProjectOverlapSession(record) {
 			continue
@@ -162,7 +174,7 @@ func (s *Service) activeProjectOverlapSessions(ctx context.Context, projectID do
 		active = append(active, record)
 	}
 	sort.Slice(active, func(i, j int) bool { return active[i].ID < active[j].ID })
-	return project, active, nil
+	return active
 }
 
 func eligibleProjectOverlapSession(record domain.SessionRecord) bool {

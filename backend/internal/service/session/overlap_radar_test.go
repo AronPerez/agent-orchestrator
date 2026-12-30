@@ -840,3 +840,61 @@ func TestRunProjectOverlapNoticeRadarFindsColdEditDuringLivePolling(t *testing.T
 		waitForOverlapNudges(t, nudger, 2, "degraded watch did not get fast poll coverage")
 	})
 }
+
+func TestRunProjectOverlapNoticeRadarRefreshesColdCandidates(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		borrowed bool
+	}{
+		{name: "live borrowing chat", borrowed: true},
+		{name: "stale cold path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newWorkspaceOverlapNoticeStore(t)
+			store.listNoticeCh = make(chan struct{}, 8)
+			cold := store.sessions["demo-a"]
+			cold.Activity.State = domain.ActivityExited
+			cold.Metadata.RuntimeLaunchID = "released"
+			cold.Metadata.RuntimeReleasedLaunchID = "released"
+			store.sessions[cold.ID] = cold
+			liveRoot := store.sessions["demo-b"].Metadata.WorkspacePath
+			if tc.borrowed {
+				child := overlapSession("demo-c", "")
+				child.Kind = domain.KindSubagent
+				child.Mode = domain.SessionModeChat
+				child.ParentSessionID = cold.ID
+				store.sessions[child.ID] = child
+			} else {
+				writeWorkspaceFile(t, cold.Metadata.WorkspacePath, "README.md", "old unstaged edit\n")
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				nudger := &recordingOverlapNudger{callCh: make(chan overlapNudgeCall, 8)}
+				svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
+				svc.overlapWatch = func(context.Context, ...string) (workspacewatch.Subscription, error) {
+					return workspacewatch.Subscription{Changes: make(chan struct{})}, nil
+				}
+				startOverlapRadar(t, svc)
+				waitForOverlapScan(t, store)
+				if tc.borrowed {
+					writeWorkspaceFile(t, cold.Metadata.WorkspacePath, "README.md", "borrowing chat edit\n")
+				} else {
+					writeWorkspaceFile(t, cold.Metadata.WorkspacePath, "README.md", "hello\n")
+				}
+				writeWorkspaceFile(t, liveRoot, "README.md", "new live edit\n")
+				time.Sleep(30 * time.Second)
+				synctest.Wait()
+				if !tc.borrowed {
+					if len(nudger.callCh) != 0 {
+						t.Fatal("an undone cold change generated a false collision notice")
+					}
+					return
+				}
+				waitForOverlapNudges(t, nudger, 2, "borrowing chat overlap missed the fast poll")
+				if len(nudger.calls) != 2 || !store.hasNotice("demo-a", "demo-b") || !store.hasNotice("demo-b", "demo-a") {
+					t.Fatalf("want only the two owner/peer notices, got %+v", nudger.calls)
+				}
+			})
+		})
+	}
+}

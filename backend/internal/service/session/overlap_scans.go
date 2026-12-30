@@ -35,6 +35,8 @@ type projectOverlapScan struct {
 	manifest WorkspaceManifest
 	valid    bool
 	inactive bool
+	reused   bool
+	readErr  error
 }
 
 func newProjectOverlapScans() *projectOverlapScans {
@@ -51,20 +53,14 @@ func (s *Service) overlapSessionInactive(record domain.SessionRecord) bool {
 
 func (s *Service) scanProjectOverlaps(ctx context.Context, projectID domain.ProjectID, scans *projectOverlapScans, pass overlapScanPass) (ProjectOverlapResult, error) {
 	scans.nextCold = time.Time{}
-	project, active, err := s.activeProjectOverlapSessions(ctx, projectID)
+	project, records, err := s.projectOverlapSessions(ctx, projectID)
 	if err != nil {
 		return ProjectOverlapResult{}, err
 	}
+	active := activeOverlapSessions(records)
 	previous := scans.bySession
 	scans.bySession = make(map[domain.SessionID]*projectOverlapScan, len(active))
-	liveRoots := make(map[string]bool, len(active))
-	for _, record := range active {
-		if !s.overlapSessionInactive(record) {
-			for _, root := range pass.rootsBySession[record.ID] {
-				liveRoots[root] = true
-			}
-		}
-	}
+	liveRoots, livenessUncertain := s.projectOverlapLiveRoots(ctx, records, pass.rootsBySession)
 	for _, record := range active {
 		meta := record.Metadata
 		scan := previous[record.ID]
@@ -81,7 +77,7 @@ func (s *Service) scanProjectOverlaps(ctx context.Context, projectID domain.Proj
 		if pass.dirty {
 			scan.valid = false
 		}
-		scan.inactive = len(roots) > 0 && !pass.degraded && !slices.ContainsFunc(roots, func(root string) bool { return liveRoots[root] })
+		scan.inactive = len(roots) > 0 && !pass.degraded && !livenessUncertain && !slices.ContainsFunc(roots, func(root string) bool { return liveRoots[root] })
 		scans.bySession[record.ID] = scan
 	}
 
@@ -97,25 +93,16 @@ func (s *Service) scanProjectOverlaps(ctx context.Context, projectID domain.Proj
 	result, err := collectProjectOverlaps(ctx, projectID, project, active, func(ctx context.Context, record domain.SessionRecord) (WorkspaceManifest, error) {
 		scan := scans.bySession[record.ID]
 		deadline := scan.started.Add(projectOverlapColdInterval)
-		if scan.valid && ((scan.inactive && scanStarted.Before(deadline)) || (!scan.inactive && pass.name == "cold")) {
+		scan.reused = scan.valid && ((scan.inactive && scanStarted.Before(deadline)) || (!scan.inactive && pass.name == "cold"))
+		if scan.reused {
 			return scan.manifest, nil
 		}
-		var gitCommands overlapGitCommands
-		if s.logger != nil {
-			ctx = process.ObserveGitCommands(ctx, gitCommands.record)
-			s.logger.DebugContext(ctx, "collision radar scan started", "projectID", projectID, "root", scan.root, "pass", pass.name)
-		}
-		scan.started = time.Now()
-		manifest, err := s.ReconcileWorkspaceManifest(ctx, record.ID)
-		scan.valid = err == nil && !manifest.Degraded
-		if err == nil {
-			scan.manifest = manifest
-		}
-		if s.logger != nil {
-			s.logger.DebugContext(ctx, "collision radar scan finished", "projectID", projectID, "root", scan.root, "pass", pass.name, "elapsed", time.Since(scan.started), "gitCommandsByRoot", gitCommands.snapshot(), "error", err)
-		}
-		return manifest, err
+		return s.readOverlapScan(ctx, projectID, record.ID, scan, pass.name)
 	})
+	if err != nil {
+		return ProjectOverlapResult{}, err
+	}
+	result, err = s.revalidateOverlapCandidates(ctx, projectID, project, active, scans, result, pass.name)
 	if err != nil {
 		return ProjectOverlapResult{}, err
 	}
@@ -133,6 +120,100 @@ func (s *Service) scanProjectOverlaps(ctx context.Context, projectID domain.Proj
 		s.logger.DebugContext(ctx, "collision radar scan pass finished", "projectID", projectID, "pass", pass.name, "sessions", len(active), "overlaps", len(result.Overlaps), "scanElapsed", time.Since(scanStarted))
 	}
 	return result, nil
+}
+
+func (s *Service) projectOverlapLiveRoots(ctx context.Context, records []domain.SessionRecord, rootsBySession map[domain.SessionID][]string) (map[string]bool, bool) {
+	liveRoots := make(map[string]bool, len(records))
+	for _, record := range records {
+		if record.IsTerminated || s.overlapSessionInactive(record) {
+			continue
+		}
+		owner := record
+		if record.BorrowsWorkspace() {
+			var err error
+			owner, err = s.sessionWorkspaceRecord(ctx, record.ID)
+			if err != nil {
+				return liveRoots, true
+			}
+		}
+		for _, root := range rootsBySession[owner.ID] {
+			liveRoots[root] = true
+		}
+	}
+	return liveRoots, false
+}
+
+func (s *Service) readOverlapScan(ctx context.Context, projectID domain.ProjectID, id domain.SessionID, scan *projectOverlapScan, pass string) (WorkspaceManifest, error) {
+	var gitCommands overlapGitCommands
+	if s.logger != nil {
+		ctx = process.ObserveGitCommands(ctx, gitCommands.record)
+		s.logger.DebugContext(ctx, "collision radar scan started", "projectID", projectID, "root", scan.root, "pass", pass)
+	}
+	scan.reused = false
+	scan.started = time.Now()
+	scan.manifest, scan.readErr = s.ReconcileWorkspaceManifest(ctx, id)
+	scan.valid = scan.readErr == nil && !scan.manifest.Degraded
+	if s.logger != nil {
+		s.logger.DebugContext(ctx, "collision radar scan finished", "projectID", projectID, "root", scan.root, "pass", pass, "elapsed", time.Since(scan.started), "gitCommandsByRoot", gitCommands.snapshot(), "error", scan.readErr)
+	}
+	return scan.manifest, scan.readErr
+}
+
+func (s *Service) revalidateOverlapCandidates(ctx context.Context, projectID domain.ProjectID, project domain.ProjectRecord, active []domain.SessionRecord, scans *projectOverlapScans, result ProjectOverlapResult, pass string) (ProjectOverlapResult, error) {
+	var delivered map[projectOverlapNoticeKey]domain.SessionOverlapNotice
+	for {
+		refresh := make(map[domain.SessionID]bool)
+		for _, overlap := range result.Overlaps {
+			first, second := overlap.SessionA, overlap.SessionB
+			if !scans.bySession[first].reused && !scans.bySession[second].reused {
+				continue
+			}
+			if delivered == nil {
+				var err error
+				delivered, err = s.overlapDeliveries(ctx, projectID)
+				if err != nil {
+					return ProjectOverlapResult{}, err
+				}
+			}
+			_, firstSent := delivered[projectOverlapNoticeKey{projectID: projectID, sessionID: first, peerSessionID: second}]
+			_, secondSent := delivered[projectOverlapNoticeKey{projectID: projectID, sessionID: second, peerSessionID: first}]
+			if !firstSent || !secondSent {
+				refresh[first] = scans.bySession[first].reused
+				refresh[second] = scans.bySession[second].reused
+			}
+		}
+		if len(refresh) == 0 {
+			return result, nil
+		}
+		// Newly observed paths can introduce another candidate with a cached peer.
+		var err error
+		result, err = collectProjectOverlaps(ctx, projectID, project, active, func(ctx context.Context, record domain.SessionRecord) (WorkspaceManifest, error) {
+			scan := scans.bySession[record.ID]
+			if refresh[record.ID] {
+				return s.readOverlapScan(ctx, projectID, record.ID, scan, pass+"-validation")
+			}
+			return scan.manifest, scan.readErr
+		})
+		if err != nil {
+			return ProjectOverlapResult{}, err
+		}
+	}
+}
+
+func (s *Service) overlapDeliveries(ctx context.Context, projectID domain.ProjectID) (map[projectOverlapNoticeKey]domain.SessionOverlapNotice, error) {
+	delivered := s.pendingProjectOverlapNotices(projectID)
+	store, ok := s.store.(projectOverlapNoticeStore)
+	if !ok {
+		return delivered, nil
+	}
+	persisted, err := store.ListProjectSessionOverlapNotices(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	for _, notice := range persisted {
+		delivered[projectOverlapNoticeKey{projectID: projectID, sessionID: notice.SessionID, peerSessionID: notice.PeerSessionID}] = notice
+	}
+	return delivered, nil
 }
 
 type overlapGitCommands struct {
