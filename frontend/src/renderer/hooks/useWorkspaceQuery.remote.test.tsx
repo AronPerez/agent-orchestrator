@@ -55,6 +55,16 @@ it("preserves session waits from local and remote session responses", () => {
 	expect(toWorkspaceSession({ ...response, waitingOn: undefined }, { id: "project", name: "Project" }).waitingOn).toBeUndefined();
 });
 
+it("carries the chosen manager from local and remote session responses, and none from an older service", () => {
+	const response = { id: "worker", status: "working", harness: "codex", parentSessionId: "starter", managerSessionId: "lead" } as Parameters<typeof toWorkspaceSession>[0];
+	const read = (session: typeof response) => [toLocalWorkspaceSession(session, "project", "Project"), toWorkspaceSession(session, { id: "project", name: "Project" })]
+		.map(({ parentSessionId, managerSessionId, reportsTo }) => ({ parentSessionId, managerSessionId, reportsTo }));
+	for (const reportsTo of [{ sessionId: "backup" }, {}, undefined]) {
+		expect(read({ ...response, reportsTo })).toEqual(Array(2).fill({ parentSessionId: "starter", managerSessionId: "lead", reportsTo }));
+	}
+	expect(read({ ...response, managerSessionId: undefined })).toEqual(Array(2).fill({ parentSessionId: "starter", managerSessionId: undefined }));
+});
+
 it("updates the cached remote workspace when the shared session list refreshes", async () => {
 	await prepareTwoHosts();
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

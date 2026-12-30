@@ -1317,11 +1317,36 @@ func nativeHistorySettleDelay(refresh int) time.Duration {
 	return delay
 }
 
+type conversationProjectionBatchStore interface {
+	WithConversationProjectionTx(ctx context.Context, fn func(context.Context) error) error
+}
+
+const nativeHistoryProjectionBatchSize = 256
+
 // projectNativeHistory durably imports a previously reconciled snapshot.
 // Re-running it is safe because history events carry stable identities and
 // ProjectProviderEvent deduplicates archive+projection together.
 func (c *Controller) projectNativeHistory(ctx context.Context, events []ports.ChatEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
 	ctx = context.WithValue(ctx, nativeHistoryImportKey{}, true)
+	batchStore, ok := c.store.(conversationProjectionBatchStore)
+	if !ok {
+		return c.projectNativeHistoryEvents(ctx, events)
+	}
+	for start := 0; start < len(events); start += nativeHistoryProjectionBatchSize {
+		end := min(start+nativeHistoryProjectionBatchSize, len(events))
+		if err := batchStore.WithConversationProjectionTx(ctx, func(txCtx context.Context) error {
+			return c.projectNativeHistoryEvents(txCtx, events[start:end])
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Controller) projectNativeHistoryEvents(ctx context.Context, events []ports.ChatEvent) error {
 	for _, event := range events {
 		if _, _, err := c.projectEvent(ctx, event); err != nil {
 			return errors.Errorf("import native history event %s: %w", event.Kind, err)
@@ -5045,7 +5070,7 @@ func (c *Controller) apply(ctx context.Context, event ports.ChatEvent) error {
 				if adoptErr != nil {
 					return errors.Errorf("adopt provider-started turn %s: %w", event.ProviderTurnID, adoptErr)
 				}
-				if rootConversation {
+				if rootConversation && ctx.Value(nativeHistoryImportKey{}) == nil {
 					// AO did not dispatch this turn, so its start is the earliest point to look.
 					c.captureArtifactBaseline(ctx, false)
 				}
@@ -5104,7 +5129,8 @@ func (c *Controller) apply(ctx context.Context, event ports.ChatEvent) error {
 				return err
 			}
 		}
-		if event.ProviderConversationID == "" || event.ProviderConversationID == c.conv.ProviderConversationID() {
+		if ctx.Value(nativeHistoryImportKey{}) == nil &&
+			(event.ProviderConversationID == "" || event.ProviderConversationID == c.conv.ProviderConversationID()) {
 			// Best effort: a turn that ends without its artifact list still ended.
 			if err := c.recordTurnArtifacts(ctx, event.ProviderTurnID); err != nil {
 				c.log.Warn("turn artifacts not recorded", "session", c.sessionID, "providerTurn", event.ProviderTurnID, "error", err)

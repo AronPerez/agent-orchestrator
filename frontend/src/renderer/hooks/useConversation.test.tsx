@@ -1905,6 +1905,73 @@ describe("controller recovery", () => {
 		invalidateSpy.mockRestore();
 	});
 
+	it("waits for a daemon-initiated resume to finish when resume-agent returns AGENT_RESUME_IN_PROGRESS", async () => {
+		apiErrorCodeMock.mockImplementation((error: { code?: string } | undefined) => error?.code);
+		postMock
+			.mockResolvedValueOnce({
+				data: undefined,
+				error: { code: "AGENT_RESUME_IN_PROGRESS", message: "The agent is already being resumed" },
+				response: { status: 409 },
+			})
+			.mockResolvedValueOnce({
+				data: undefined,
+				error: { code: "AGENT_NOT_EXITED", message: "The agent is not exited" },
+				response: { status: 409 },
+			});
+
+		vi.useFakeTimers();
+		try {
+			const { result } = renderHook(() => useConversationCommands("ao-1"), { wrapper });
+			let settled = false;
+			let pending: Promise<unknown> = Promise.resolve();
+			act(() => {
+				pending = result.current.resumeAgent().then(() => { settled = true; });
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(1_000);
+				await pending;
+			});
+			expect(settled).toBe(true);
+			expect(postMock).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+			apiErrorCodeMock.mockReset();
+		}
+	});
+
+	it("surfaces a non-busy error returned while waiting on AGENT_RESUME_IN_PROGRESS", async () => {
+		apiErrorCodeMock.mockImplementation((error: { code?: string } | undefined) => error?.code);
+		postMock
+			.mockResolvedValueOnce({
+				data: undefined,
+				error: { code: "AGENT_RESUME_IN_PROGRESS", message: "The agent is already being resumed" },
+				response: { status: 409 },
+			})
+			.mockResolvedValueOnce({
+				data: undefined,
+				error: { code: "CHAT_AUTH_REQUIRED", message: "Sign in again" },
+				response: { status: 401 },
+			});
+
+		vi.useFakeTimers();
+		try {
+			const { result } = renderHook(() => useConversationCommands("ao-1"), { wrapper });
+			let rejected: unknown;
+			let pending: Promise<unknown> = Promise.resolve();
+			act(() => {
+				pending = result.current.resumeAgent().catch((error: unknown) => { rejected = error; });
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(1_000);
+				await pending;
+			});
+			expect(rejected).toMatchObject({ code: "CHAT_AUTH_REQUIRED" });
+		} finally {
+			vi.useRealTimers();
+			apiErrorCodeMock.mockReset();
+		}
+	});
+
 	it("restarts an agent that has already stopped by resuming it", async () => {
 		const exited = { code: "AGENT_EXITED" };
 		postMock.mockImplementation(async (path: string) => path.endsWith("/exit-agent")

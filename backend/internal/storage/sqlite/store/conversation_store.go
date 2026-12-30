@@ -1340,7 +1340,7 @@ func (s *Store) HasDispatchedConversationTurn(ctx context.Context, conversationI
 // TurnByProviderID is the conversation's turn the provider knows as
 // providerTurnID.
 func (s *Store) TurnByProviderID(ctx context.Context, conversationID, providerTurnID string) (domain.ConversationTurn, error) {
-	row, err := s.qr.SelectConversationTurnByProviderID(ctx, gen.SelectConversationTurnByProviderIDParams{
+	row, err := s.conversationReader(ctx).SelectConversationTurnByProviderID(ctx, gen.SelectConversationTurnByProviderIDParams{
 		ConversationID: conversationID, ProviderTurnID: providerTurnID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -4834,6 +4834,23 @@ func (s *Store) ProjectReviewProviderEvent(
 	project func(context.Context) error,
 ) (bool, error) {
 	return s.projectProviderEvent(ctx, conversationID, session, reviewID, generation, providerEventID, method, payloadJSON, now, project)
+}
+
+// WithConversationProjectionTx runs fn inside one projection write transaction, joining an active one.
+func (s *Store) WithConversationProjectionTx(ctx context.Context, fn func(context.Context) error) error {
+	if q, ok := ctx.Value(conversationProjectionTxKey{}).(*gen.Queries); ok && q != nil {
+		if _, ok := ctx.Value(conversationProjectionDBKey{}).(gen.DBTX); !ok {
+			return errors.New("projection transaction database is missing")
+		}
+		return fn(ctx)
+	}
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer s.writeMu.Unlock()
+	return s.inTxDB(ctx, "conversation projection batch", func(q *gen.Queries, db gen.DBTX) error {
+		return fn(projectionContext(ctx, q, db))
+	})
 }
 
 func (s *Store) projectProviderEvent(

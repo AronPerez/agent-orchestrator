@@ -341,10 +341,10 @@ describe("Team list", () => {
 			expect(steps()).toEqual(["This computer", "Storefront", "Old check-in"]);
 		});
 
-		it("says who a worker reports to when Fleet cannot draw that manager, not that it has none", async () => {
+		it("says who started a worker when Fleet cannot find that manager, not that it has none", async () => {
 			show({ localWorkspaces: [workspace([session("orphan", "Lost worker", "working", "gone"), session("alone", "Old check-in", "idle")])] });
 			await chooseTeamList();
-			expect(teams()).toEqual([["Reports to This computer/gone · 1", ["Lost worker"]], ["No manager · 1", ["Old check-in"]]]);
+			expect(teams()).toEqual([["Spawned by This computer/gone · 1", ["Lost worker"]], ["No manager · 1", ["Old check-in"]]]);
 			expect(entry("Lost worker")).toHaveTextContent("Parent unavailable");
 		});
 	});
