@@ -87,7 +87,9 @@ export function followFleetReports<Session extends FleetReportingSession>(
 export function fleetReportsGoTo<Session extends FleetTreeSession & FleetReportLine>(
 	{ machineId, session, children }: FleetSessionNode<Session>,
 ): FleetSessionAddress | undefined {
-	const receivers = new Map(children.filter((child) => !isOrchestrator(child.session)).map((child) => {
+	const workers = children.filter((child) => !isOrchestrator(child.session));
+	const open = workers.filter((child) => !isFleetSessionArchived(child.session));
+	const receivers = new Map((open.length ? open : workers).map((child) => {
 		const { reportsToId } = child.session;
 		if (reportsToId === null) return ["", undefined];
 		const receiver = reportsToId ? { machineId: child.machineId, sessionId: reportsToId } : { machineId, sessionId: session.id };
