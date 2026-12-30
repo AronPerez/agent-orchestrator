@@ -14,19 +14,28 @@ type persistentChatSessionStore interface {
 	GetReviewByID(context.Context, string) (domain.Review, bool, error)
 }
 
-func reconcilePersistentChatHosts(ctx context.Context, dataDir string, store persistentChatSessionStore, appRunID string, log *slog.Logger) error {
-	return persistenthost.Reconcile(ctx, dataDir, persistentHostProtection(store, appRunID), log)
+func retirePersistentChatHosts(ctx context.Context, dataDir string, store persistentChatSessionStore, appRunID string, log *slog.Logger) error {
+	return persistenthost.RetireOrphanHosts(ctx, dataDir, persistentHostProtection(store, appRunID, false), log)
 }
 
-func persistentHostProtection(store persistentChatSessionStore, appRunID string) func(context.Context, string) (bool, error) {
+func reconcilePersistentChatHosts(ctx context.Context, dataDir string, store persistentChatSessionStore, appRunID string, log *slog.Logger) error {
+	return persistenthost.Reconcile(ctx, dataDir, persistentHostProtection(store, appRunID, true), log)
+}
+
+func persistentHostProtection(store persistentChatSessionStore, appRunID string, keepDurableOwner bool) func(context.Context, string) (bool, error) {
 	return func(ctx context.Context, key string) (bool, error) {
-		_, exists, err := store.GetSession(ctx, domain.SessionID(key))
-		if err != nil || exists {
-			return exists, err
+		session, exists, err := store.GetSession(ctx, domain.SessionID(key))
+		if err != nil {
+			return false, err
+		}
+		if exists {
+			liveChat := !session.IsTerminated && session.HibernatedAt == nil && domain.NormalizeSessionMode(session.Mode) == domain.SessionModeChat
+			return keepDurableOwner || liveChat, nil
 		}
 		if id, ok := strings.CutPrefix(key, "review-"); ok {
 			review, exists, err := store.GetReviewByID(ctx, id)
-			return exists && !review.IsArchived, err
+			recoverableChat := review.InterfaceMode == domain.ReviewerInterfaceChat && review.ProviderConversationID != ""
+			return exists && !review.IsArchived && (keepDurableOwner || recoverableChat), err
 		}
 		return strings.HasPrefix(key, "btw-") && (appRunID == "" || strings.HasPrefix(key, "btw-"+appRunID+"-")), nil
 	}

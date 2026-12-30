@@ -97,11 +97,32 @@ func TestCurrentDesktopLaunchProtectsSideHostFolders(t *testing.T) {
 	}
 }
 
-func TestStartupRetiresAbandonedSideHostBeforeCollectingItsFolder(t *testing.T) {
+func TestStartupRetiresAbandonedProviderHosts(t *testing.T) {
 	if _, err := os.Stat("/bin/cat"); err != nil {
-		t.Skipf("side host process fixture unavailable: %v", err)
+		t.Skipf("host process fixture unavailable: %v", err)
 	}
-	const id = "btw-previous-unregistered"
+	now := time.Now()
+	for _, tc := range []struct {
+		id         string
+		store      hostSweepStore
+		keepFolder bool
+	}{
+		{id: "btw-previous-unregistered"},
+		{id: "hibernated", store: hostSweepStore{sessions: []domain.SessionRecord{
+			{ID: "hibernated", Mode: domain.SessionModeChat, HibernatedAt: &now},
+		}}, keepFolder: true},
+		{id: "review-launch-interrupted", store: hostSweepStore{reviews: []domain.Review{
+			{ID: "launch-interrupted", InterfaceMode: domain.ReviewerInterfaceChat},
+		}}, keepFolder: true},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			assertStartupHostRetirement(t, tc.id, tc.store, tc.keepFolder)
+		})
+	}
+}
+
+func assertStartupHostRetirement(t *testing.T, id string, store hostSweepStore, keepFolder bool) {
+	t.Helper()
 	data := t.TempDir()
 	workspace := t.TempDir()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -118,7 +139,7 @@ func TestStartupRetiresAbandonedSideHostBeforeCollectingItsFolder(t *testing.T) 
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			t.Error("isolated side host did not exit")
+			t.Error("isolated host did not exit")
 		}
 	})
 	deadline := time.After(5 * time.Second)
@@ -130,15 +151,14 @@ func TestStartupRetiresAbandonedSideHostBeforeCollectingItsFolder(t *testing.T) 
 		}
 		select {
 		case <-deadline:
-			t.Fatal("side host did not publish its descriptor")
+			t.Fatal("host did not publish its descriptor")
 		case <-done:
-			t.Fatalf("side host exited before reconciliation: %v", hostErr)
+			t.Fatalf("host exited before reconciliation: %v", hostErr)
 		case <-timer.C:
 		}
 	}
 	log := slog.New(slog.DiscardHandler)
-	store := hostSweepStore{}
-	if err := persistenthost.RetireOrphanHosts(t.Context(), data, persistentHostProtection(store, "current"), log); err != nil {
+	if err := retirePersistentChatHosts(t.Context(), data, store, "current", log); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcilePersistentChatHosts(t.Context(), data, store, "current", log); err != nil {
@@ -150,10 +170,15 @@ func TestStartupRetiresAbandonedSideHostBeforeCollectingItsFolder(t *testing.T) 
 			t.Fatal(hostErr)
 		}
 	case <-time.After(2 * time.Second):
-		t.Error("abandoned side host survived startup reconciliation")
+		t.Error("abandoned host survived startup reconciliation")
 	}
-	if _, err := os.Stat(filepath.Join(data, "chat-hosts", id)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("abandoned side host folder: %v, want removed after retirement", err)
+	_, err := os.Stat(filepath.Join(data, "chat-hosts", id))
+	if keepFolder {
+		if err != nil {
+			t.Errorf("durably owned host folder: %v, want retained after retirement", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("abandoned host folder: %v, want removed after retirement", err)
 	}
 }
 

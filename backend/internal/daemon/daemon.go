@@ -2192,7 +2192,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			defer close(contractStart)
 			defer lcStack.StartReaperLoop()
 			restore := newStartupSteps(time.Now(), time.Now)
-			if err := persistenthost.RetireOrphanHosts(ctx, cfg.DataDir, persistentHostProtection(store, cfg.AppRunID), log); err != nil {
+			if err := retirePersistentChatHosts(ctx, cfg.DataDir, store, cfg.AppRunID, log); err != nil {
 				log.Warn("abandoned chat host reconciliation failed", "error", err)
 			}
 			close(persistentHostsReconciled)
