@@ -40,13 +40,13 @@ const drawn = (sessions: FleetReportingSession[]) => {
 };
 
 /** What the card of `id` says about its workers' reports, in a project whose other computer is "box". */
-const goTo = (sessions: FleetReportingSession[], id: string, there: FleetReportingSession[] = []) => {
+const goTo = (sessions: FleetReportingSession[], id: string, there: FleetReportingSession[] = [], showArchived = false) => {
 	const [project] = buildFleetTree([["mac", sessions], ["box", there]].map(([machine, items]) => ({
 		project: { id: "store", name: "Store" },
 		projectLinkId: "store",
 		machine: { id: machine as string, name: machine as string, reachable: true },
 		sessions: followFleetReports(items as FleetReportingSession[]),
-	})));
+	})), { showArchived });
 	const nodes = project!.machines.flatMap((machine) => flattenFleetSessions(machine.sessions, new Set()).map(({ node }) => node));
 	return fleetReportsGoTo(nodes.find((node) => node.session.id === id)!)?.sessionId;
 };
@@ -262,6 +262,13 @@ describe("fleetReportsGoTo", () => {
 		expect(goTo(manager(closed), "lead")).toBe("current");
 		expect(goTo(manager({ activity: "exited" }), "lead")).toBe("current");
 		expect(goTo([orchestrator("first", MONDAY), current, worker("a", "first")], "first")).toBe("current");
+	});
+
+	it("uses the open workers' receiver unless all workers are archived", () => {
+		const archived = worker("b", "lead", closed);
+		const live = worker("a", "lead", { reportsTo: { sessionId: current.id } });
+		expect(goTo([current, worker("lead", "current"), live, archived], "lead", [], true)).toBe("current");
+		expect(goTo([current, worker("lead", "current", closed), archived], "lead", [], true)).toBe("current");
 	});
 
 	it("says nothing for a card that gets them itself, or has no workers", () => {
