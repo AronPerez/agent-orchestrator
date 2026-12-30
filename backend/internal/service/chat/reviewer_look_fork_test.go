@@ -212,3 +212,40 @@ func TestStoppingALostReviewer(t *testing.T) {
 		})
 	}
 }
+
+// A host that hangs can use up all the time its stop has. The turn is still
+// closed on proof, and without proof the look still starts.
+func TestStoppingALostReviewerOutlivesTheStop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stopErr error
+		want    domain.TurnState
+	}{
+		"its agent is gone":        {stopErr: errOnlyHostExited, want: domain.TurnStateFailed},
+		"its agent may still work": {stopErr: context.Canceled, want: domain.TurnStateRunning},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newLostReviewer(t)
+			var proven atomic.Bool
+			r.svc.SetReviewerLookInterval(time.Millisecond)
+			r.svc.SetLostAgentCheck(func(domain.SessionID) bool { return proven.Load() })
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r.stopErr, r.onStop = tc.stopErr, cancel
+			r.drop()
+			r.svc.WaitForLostAgentChecks()
+			r.svc.StopReviewerLooks()
+
+			if err := r.svc.StopForOwner(ctx, r.owner()); err != nil {
+				t.Fatal(err)
+			}
+
+			if ctx.Err() == nil {
+				t.Fatal("the stop left its context alive")
+			}
+			r.await(tc.want)
+			proven.Store(true)
+			r.await(domain.TurnStateFailed)
+			r.svc.WaitForReviewerLooks()
+		})
+	}
+}

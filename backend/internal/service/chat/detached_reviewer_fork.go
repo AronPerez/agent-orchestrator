@@ -45,8 +45,10 @@ func (s *Service) awaitLostReviewer(c *Controller) {
 
 // settleReviewerIfGone closes a reviewer's open work once its agent and host are
 // proven gone, and without that proof keeps looking for it. The caller holds the
-// reviewer's gate, so no other can start.
+// reviewer's gate, so no other can start. A hung host can have used up ctx.
 func (s *Service) settleReviewerIfGone(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID, stopErr error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lostAgentSettleLimit)
+	defer cancel()
 	if !s.reviewerGone(host, stopErr) {
 		log := s.log.With("review", owner.ID)
 		if stopErr != nil {

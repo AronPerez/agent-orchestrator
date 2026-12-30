@@ -111,6 +111,9 @@ func (s *Service) LookForReviewer(owner domain.ConversationOwner, generation str
 	return s.lookForReviewer(context.Background(), owner, providerHostID(StartConfig{Owner: owner}), generation)
 }
 
+// StopReviewerLooks ends the looks that go on, so only a later event starts one.
+func (s *Service) StopReviewerLooks() { s.reviewerLooks.stopAll(); s.reviewerLooks.running.Wait() }
+
 // WaitForReviewerLooks waits until s looks for no reviewer any more.
 func (s *Service) WaitForReviewerLooks() { s.reviewerLooks.running.Wait() }
 
