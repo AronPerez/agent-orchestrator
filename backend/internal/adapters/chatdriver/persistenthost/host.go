@@ -182,6 +182,9 @@ type ACPState struct {
 	ActivePrompt         bool            `json:"activePrompt,omitempty"`
 	ActiveCompaction     bool            `json:"activeCompaction,omitempty"`
 	PendingResultEventID string          `json:"pendingResultEventId,omitempty"`
+	// AwaitsFirstPrompt says SessionID was created on this host and no prompt for it
+	// has come. A host from before this field never says so.
+	AwaitsFirstPrompt bool `json:"awaitsFirstPrompt,omitempty"`
 	// AvailableCommands is the latest available_commands_update catalog for
 	// SessionID. Adapters announce it once, as a notification after session
 	// setup, so a controller that reattaches later would otherwise never see it.
@@ -192,6 +195,10 @@ type ACPState struct {
 	KeepsClientState bool `json:"keepsClientState,omitempty"`
 	// ReplacesPendingResult says the host supports atomic ACPReplacePendingResultMetaKey handoffs.
 	ReplacesPendingResult bool `json:"replacesPendingResult,omitempty"`
+	// FencesReplacedController says the host takes nothing more from a controller
+	// once the next one has attached. A host from before it may still give the agent
+	// a prompt that this state does not show.
+	FencesReplacedController bool `json:"fencesReplacedController,omitempty"`
 	// ClientState is the latest state a controller asked the host to keep for
 	// SessionID: what it learned from the agent's frames and needs to read
 	// later ones, such as the subagents the agent announced.
@@ -1156,40 +1163,47 @@ func (h *host) handle(conn net.Conn) {
 
 	for {
 		frame, readErr := reader.ReadBytes('\n')
-		if len(frame) > 0 {
-			providerFrame := frame
-			var clientFrame []byte
-			h.mu.Lock()
-			if h.acp != nil {
-				var relayErr error
-				var relayed acpClientFrames
-				relayed, relayErr = h.acp.clientFrame(h.ctx, frame, generation)
-				providerFrame = relayed.provider
-				clientFrame = relayed.client
-				if relayErr != nil {
-					h.shutdownOnce.Do(func() { close(h.shutdown) })
-					h.mu.Unlock()
-					h.detach(conn)
-					return
-				}
-			}
-			h.mu.Unlock()
-			if len(providerFrame) > 0 {
-				if _, err := h.stdin.Write(providerFrame); err != nil {
-					readErr = err
-				} else {
-					h.observeClientFrame(providerFrame)
-				}
-			}
-			if readErr == nil && len(clientFrame) > 0 {
-				if _, err := conn.Write(clientFrame); err != nil {
-					readErr = err
-				}
-			}
-		}
 		if readErr != nil {
+			// Any bytes read are the start of a line the controller never ended.
+			// The provider would take the next controller's line for the rest of it.
 			h.detach(conn)
 			return
+		}
+		providerFrame := frame
+		var clientFrame []byte
+		h.mu.Lock()
+		if h.clientGeneration != generation {
+			// A failed write to this controller let the next one attach while this
+			// line waited for the lock. What the next one was told does not include
+			// it, so the provider may not get it any more.
+			h.mu.Unlock()
+			h.detach(conn)
+			return
+		}
+		if h.acp != nil {
+			relayed, relayErr := h.acp.clientFrame(h.ctx, frame, generation)
+			providerFrame = relayed.provider
+			clientFrame = relayed.client
+			if relayErr != nil {
+				h.shutdownOnce.Do(func() { close(h.shutdown) })
+				h.mu.Unlock()
+				h.detach(conn)
+				return
+			}
+		}
+		h.mu.Unlock()
+		if len(providerFrame) > 0 {
+			if _, err := h.stdin.Write(providerFrame); err != nil {
+				h.detach(conn)
+				return
+			}
+			h.observeClientFrame(providerFrame)
+		}
+		if len(clientFrame) > 0 {
+			if _, err := conn.Write(clientFrame); err != nil {
+				h.detach(conn)
+				return
+			}
 		}
 	}
 }
