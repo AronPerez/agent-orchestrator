@@ -497,6 +497,19 @@ describe("Change manager", () => {
 	});
 
 	describe("Undo", () => {
+		it("puts a worker before its original sibling on the map and in Team list", async () => {
+			await show();
+			const before = outline();
+			await move("Confirm tax rounding", "Search team");
+			await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
+			await waitFor(() => expect(outline()).toEqual(before));
+			fireEvent.contextMenu(screen.getByRole("tree"));
+			await userEvent.click(within(await screen.findByRole("menu", { name: "Fleet options" })).getByRole("menuitem", { name: /^Group sessions/ }));
+			await userEvent.click(within(await screen.findByRole("menu", { name: /^Group sessions/ })).getByRole("menuitemradio", { name: "Team list" }));
+			const entries = screen.getAllByRole("button", { name: /^(Confirm tax rounding|Update receipt copy)/ }).filter((button) => button.hasAttribute("aria-pressed"));
+			expect(entries.map((button) => button.textContent)).toEqual([expect.stringContaining("Confirm tax rounding"), expect.stringContaining("Update receipt copy")]);
+		});
+
 		it("puts the card back, with the keyboard on it", async () => {
 			await show();
 			const before = outline();
