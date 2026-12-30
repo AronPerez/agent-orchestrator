@@ -1849,8 +1849,11 @@ func (e *Engine) TeardownReviewerTerminal(ctx stdctx.Context, workerID domain.Se
 	if err := e.waitForChatRecovery(ctx); err != nil {
 		return err
 	}
-	unlock := e.lockWorker(workerID)
-	defer unlock()
+	mu := e.workerMutex(workerID)
+	allowWakes := mu.stopWakes()
+	defer allowWakes()
+	mu.Lock()
+	defer mu.Unlock()
 	reviews, err := e.store.ListReviewsBySession(ctx, workerID)
 	if err != nil {
 		return err

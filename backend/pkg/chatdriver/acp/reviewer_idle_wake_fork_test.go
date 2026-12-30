@@ -17,9 +17,12 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/review"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	reviewsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/review"
+	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 )
 
 // connect gives the running service the review engine, as the daemon does.
@@ -148,8 +151,9 @@ func TestAMessageWakesAnIdleStoppedReviewer(t *testing.T) {
 	}
 }
 
-func TestEndingWorkerCancelsReviewerWake(t *testing.T) {
-	r := newStoppedReviewer(t)
+func (r *idleReviewer) holdWake(msg ports.ChatUserMessage) <-chan error {
+	t := r.t
+	t.Helper()
 	if err := os.WriteFile(filepath.Join(r.reviewer.agent, "hold-resume"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -159,8 +163,7 @@ func TestEndingWorkerCancelsReviewerWake(t *testing.T) {
 		return r.eng.WakeReviewer(ctx, row)
 	})
 	request, disconnect := context.WithCancel(t.Context())
-	defer disconnect()
-	msg := ports.ChatUserMessage{Text: "question", ClientMessageID: "one", Origin: domain.MessageOriginHuman}
+	t.Cleanup(disconnect)
 	sent := make(chan error, 1)
 	go func() {
 		_, err := r.svc.SendForOwner(request, r.owner(), msg)
@@ -168,6 +171,61 @@ func TestEndingWorkerCancelsReviewerWake(t *testing.T) {
 	}()
 	eventually(t, "reviewer never began resuming", func() bool { return r.asked("session/resume") == 1 })
 	disconnect()
+	return sent
+}
+
+type shutdownChat struct {
+	sessionmanager.ChatLauncher
+	svc *chatsvc.Service
+}
+
+func (c shutdownChat) ExitChat(ctx context.Context, id domain.SessionID) error {
+	return c.svc.ExitChat(ctx, id)
+}
+
+func TestShutdownCancelsReviewerWake(t *testing.T) {
+	for _, action := range []string{"quit", "force stop"} {
+		t.Run(action, func(t *testing.T) {
+			r := newStoppedReviewer(t)
+			r.setState(domain.ActivityActive)
+			manager := sessionmanager.New(sessionmanager.Deps{
+				Store: r.st, Chat: shutdownChat{svc: r.svc}, Lifecycle: lifecycle.New(r.st, nil), DataDir: r.folder,
+			})
+			manager.SetReviewerTerminator(reviewsvc.New(r.eng, r.st))
+			sent := r.holdWake(ports.ChatUserMessage{Text: "question", ClientMessageID: "one", Origin: domain.MessageOriginHuman})
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			var err error
+			if action == "quit" {
+				err = manager.StopAgentsForQuit(ctx)
+			} else {
+				_, err = manager.ForceStopWorkersForShutdown(ctx, r.folder, nil)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-sent; !errors.Is(err, context.Canceled) {
+				t.Fatalf("shutdown should cancel the wake, got %v", err)
+			}
+			if state := r.record().Activity.State; state != domain.ActivityExited {
+				t.Fatalf("worker state = %v, want exited", state)
+			}
+			if action == "quit" {
+				if _, err := os.Stat(filepath.Join(r.folder, "resume-after-quit", string(r.session))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := r.written(); len(got) != 0 {
+				t.Fatalf("cancelled question stored: %v", got)
+			}
+		})
+	}
+}
+
+func TestEndingWorkerCancelsReviewerWake(t *testing.T) {
+	r := newStoppedReviewer(t)
+	msg := ports.ChatUserMessage{Text: "question", ClientMessageID: "one", Origin: domain.MessageOriginHuman}
+	sent := r.holdWake(msg)
 	if _, err := r.eng.TerminateReviewer(t.Context(), r.session, "worker ended"); err != nil {
 		t.Fatal(err)
 	}
