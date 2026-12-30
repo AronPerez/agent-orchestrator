@@ -234,6 +234,15 @@ describe("Fleet follows the reports", () => {
 	});
 
 	describe("who gets the reports", () => {
+		it.each([false, true])("keeps the live receiver on the card, in details and in Team list with Show archived %s", async (archived) => {
+			show([old, current, release, { ...tax, reportsTo: { sessionId: current.id } }, { ...audit, managerSessionId: release.id, ...closed }]);
+			if (archived) await userEvent.click(within(await openMenu()).getByRole("menuitemcheckbox", { name: "Show archived" }));
+			expect(card("Checkout release")).toHaveTextContent("Reports go to Orchestrator");
+			expect(await inspect("Checkout release")).toContain("Reports go to Orchestrator · store-9");
+			await choose(/^Group sessions/, "Team list");
+			expect(result("Checkout release")).toHaveTextContent("Reports go to Orchestrator · store-9");
+		});
+
 		it.each([
 			["a closed manager", closed, "Manager · Terminated · Reports go to Orchestrator · store-9 · Archived"],
 			["a manager that exited", exited, "Manager · Working · Reports go to Orchestrator · store-9"],

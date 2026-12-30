@@ -188,7 +188,7 @@ function orderFleet(
 	held: HeldOrder,
 	managers: ReadonlyMap<string, string | undefined>,
 	stacks: FleetHeldStacks,
-	undo: ManagerChange | undefined,
+	change: ManagerChange | undefined,
 	isRead: (machineId: string) => boolean,
 ) {
 	let drawn = held;
@@ -208,11 +208,12 @@ function orderFleet(
 	};
 	const orderSessions = (groupKey: string, nodes: readonly FleetSessionNode<WorkspaceSession>[]): FleetSessionNode<WorkspaceSession>[] => {
 		for (const { key, machineId, session } of nodes) {
-			if (!isRead(machineId)) continue;
+			const confirmed = change?.sessionId === session.id && (change.hostId ?? LOCAL_HOST) === machineId && change.managerSessionId === session.managerSessionId;
+			if (!confirmed && !isRead(machineId)) continue;
 			const known = managers.has(key);
 			if (known && managers.get(key) === session.managerSessionId) continue;
 			(changed ??= new Map(managers)).set(key, session.managerSessionId);
-			if (!known || (undo && undo.sessionId === session.id && (undo.hostId ?? LOCAL_HOST) === machineId && undo.managerSessionId === session.managerSessionId)) continue;
+			if (!known || (confirmed && change.undo)) continue;
 			const siblings = drawn.get(groupKey);
 			if (siblings?.includes(key)) drawn = new Map(drawn).set(groupKey, siblings.filter((id) => id !== key));
 			const team = nextStacks.get(groupKey);
@@ -980,7 +981,7 @@ export function FleetOverview({
 	const startsForManagers = useCanStartForManagers(useMemo(() => [...new Set(managedProjects.map(({ hostId }) => hostId ?? LOCAL_HOST))], [managedProjects]));
 	const { change: managerChange, changing } = useManagerChange();
 	const [followedChange, setFollowedChange] = useState(managerChange);
-	const undo = managerChange?.undo && managerChange !== followedChange ? managerChange : undefined;
+	const confirmedChange = managerChange !== followedChange ? managerChange : undefined;
 	const [heldOrder, setHeldOrder] = useState(NOTHING_HELD);
 	const [heldManagers, setHeldManagers] = useState<ReadonlyMap<string, string | undefined>>(new Map());
 	const [heldStacks, setHeldStacks] = useState<FleetHeldStacks>(new Map());
@@ -988,8 +989,8 @@ export function FleetOverview({
 	const unreadMachineIds = JSON.stringify([LOCAL_HOST, ...hostsById.keys()].filter(machinePending));
 	const { projects: allProjects, held: nextHeldOrder, managers: nextManagers, stacks: nextStacks } = useMemo(() => {
 		const unreadIds = new Set(JSON.parse(unreadMachineIds) as string[]);
-		return orderFleet(unorderedProjects, heldOrder, heldManagers, heldStacks, undo, (machineId) => !unreadIds.has(machineId));
-	}, [heldOrder, heldManagers, heldStacks, undo, unorderedProjects, unreadMachineIds]);
+		return orderFleet(unorderedProjects, heldOrder, heldManagers, heldStacks, confirmedChange, (machineId) => !unreadIds.has(machineId));
+	}, [heldOrder, heldManagers, heldStacks, confirmedChange, unorderedProjects, unreadMachineIds]);
 	if (nextHeldOrder !== heldOrder) setHeldOrder(nextHeldOrder);
 	if (nextManagers !== heldManagers) setHeldManagers(nextManagers);
 	if (nextStacks !== heldStacks) setHeldStacks(nextStacks);
