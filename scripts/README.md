@@ -135,6 +135,38 @@ open a database that a newer one migrated. Other Macs get only the app. With
 using the newly installed app. This updates the service and CLI from the same
 build and enables LAN access. No separate setup command is needed.
 
+During a host-backed upgrade that opens the desktop, the app gets 30 seconds
+to take responsibility for starting the daemon. If it does, the installer waits
+up to 120 seconds from launch for readiness. Otherwise, the installer asks the
+user to check for a macOS prompt and gives the new background service up to 120
+seconds to become ready. Progress appears every 10 seconds. The desktop can
+take over the ready background service when startup continues.
+
+If startup times out, the installer prints a message and checks for readiness
+or safe rollback for up to 15 more seconds. If the upgraded service becomes
+ready during that check, it keeps the upgraded release. Otherwise it can wait
+up to 15 seconds for a failed background service to exit and up to 30 seconds
+for the previous service to become ready. It selects the previous release only
+after confirming the upgraded service is gone. If it cannot confirm exit, it
+leaves the selected release in place and prints retry guidance. The database
+stays in place. The older service can refuse to run if the new release already
+migrated the database beyond what the older release supports.
+
+If the exact new LaunchAgent process holds the data directory lock after the
+startup wait and readiness check, it gets up to 120 more seconds. Progress
+continues every 10 seconds. If it still holds the lock after that wait, the
+installer reports that startup is still in progress and exits with a nonzero
+status while leaving that service and release selected.
+
+If Orchestrator is already open, the installer asks it to quit and waits up to
+10 seconds. If a host-backed upgrade leaves the old desktop open, the installer
+selects the staged host release and replaces the installed bundle. The running
+app and daemon keep serving the old version, including with `--no-launch`.
+Restart the desktop when it offers to restart, or quit it from its menu bar
+icon and open it again to finish the update. The most recent staged installation
+wins. If the bundle cannot be replaced, the prior release stays selected and
+the running service continues.
+
 **Packaging.** The desktop installer switches to Node 24 for `npm run package`
 because Electron Forge can hang on Node 26. It re-signs local ad-hoc builds to
 avoid launchd error 162. macOS auto-update refuses ad-hoc builds, so rerun the
