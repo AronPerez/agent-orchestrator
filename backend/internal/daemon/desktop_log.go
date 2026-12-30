@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
+// DrainDesktopLog consumes raw daemon output even if the log file fails.
 func DrainDesktopLog(ctx context.Context, path string, input io.Reader, diagnostics io.Writer) {
 	if err := writeDesktopLog(ctx, path, input); err != nil {
 		_, _ = fmt.Fprintf(diagnostics, "AO: desktop daemon log capture failed: %v\n", err)
@@ -53,12 +55,12 @@ func trimDesktopLog(path string) error {
 		return err
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("desktop daemon log is not a regular file: %s", path)
+		return errors.Errorf("desktop daemon log is not a regular file: %s", path)
 	}
 	if info.Size() <= maxDaemonLogBytes {
 		return nil
 	}
-	file, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // path is the desktop's own log
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}

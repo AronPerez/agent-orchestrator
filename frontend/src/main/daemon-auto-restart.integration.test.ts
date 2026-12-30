@@ -10,7 +10,7 @@ import { keepDaemonAlive } from "./daemon-owner";
 import { createListenPortScanner, parseRunFile } from "../shared/daemon-discovery";
 import { resolveDaemonFromPort, type DaemonProbe, type DaemonProber } from "../shared/daemon-attach";
 import { daemonExitReason } from "../shared/daemon-exit-reason";
-import { bundledDaemonMissingMessage } from "../shared/daemon-launch";
+import { bundledDaemonBinaryName, bundledDaemonMissingMessage } from "../shared/daemon-launch";
 import { childStdioDrained } from "./child-stdio-drained";
 import { finishUpdateQuit } from "./update-quit";
 import { browserDaemonOwnershipDecision, browserRuntimeRecoveryDecision, keepAliveForReplacement, portHolderPidToReplace, shouldReplaceDaemonForStartup } from "../shared/daemon-takeover";
@@ -86,7 +86,8 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 	const lifecycleLog = vi.fn();
 	const planDaemonSpawnIsolation = vi.fn(async (): Promise<unknown> => ({ kind: "unchanged", reason: "disabled" }));
 	const applyDaemonOomScoreAdj = vi.fn(() => 300);
-	const openSync = vi.fn(() => 73);
+	const logDrain = { destroy: vi.fn() };
+	const openDesktopDaemonLog = vi.fn(() => logDrain);
 	let updateRestart = false;
 	let quitEventHeld = Promise.resolve();
 	const quitTelemetry = { begin: vi.fn(), finish: vi.fn((_result: string) => quitEventHeld) };
@@ -95,7 +96,7 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 		installedBuildGuard: undefined,
 		lifecycleLog, planDaemonSpawnIsolation, applyDaemonOomScoreAdj,
 		console, Date, AbortSignal, fetch, setTimeout, clearTimeout, setInterval, clearInterval, Buffer, path,
-		openSync, closeSync: vi.fn(),
+		openDesktopDaemonLog, bundledDaemonBinaryName,
 		process: { env, platform, resourcesPath: "/owned/lab", kill },
 		os: { homedir: () => "/owned/home" }, app, ipcMain: { handle: (name: string, handler: () => unknown) => ipc.set(name, handler) },
 		browserQuitRequested: false, daemonOutput: "", supervisorLink: { dispose: supervisorDisposed }, appRunId: "test-app",
@@ -131,7 +132,7 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 	});
 	vm.runInContext(`${controller}\nfunction setDaemonStatus(status) { daemonStatus = status; }`, context);
 	return {
-		read, unlink, spawn, children, replace, lifecycleLog, planDaemonSpawnIsolation, applyDaemonOomScoreAdj, openSync, inspect, direct, probe, readProcessStartMs, kill, killProcess: kill, supervisorDisposed, establishSupervisorLink, daemonEnv, env,
+		read, unlink, spawn, children, replace, lifecycleLog, planDaemonSpawnIsolation, applyDaemonOomScoreAdj, openDesktopDaemonLog, logDrain, inspect, direct, probe, readProcessStartMs, kill, killProcess: kill, supervisorDisposed, establishSupervisorLink, daemonEnv, env,
 		fetch, app,
 		enableQuitCleanup() {
 			vm.runInContext('browserCleanupComplete = false; daemonStatus = { state: "ready", port: 3001 };', context);
@@ -599,7 +600,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		expect(h.lifecycleLog).toHaveBeenCalledWith("daemon_spawned", expect.objectContaining({ daemonPid: 43, oomScoreAdj: 300 }));
 	});
 
-	it("opens no keep-alive log descriptor when a stop lands during isolation planning", async () => {
+	it("starts no keep-alive log drain when a stop lands during isolation planning", async () => {
 		const h = setup();
 		h.env.AO_KEEP_DAEMON = "1";
 		const held = deferred<unknown>();
@@ -610,7 +611,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		h.stop();
 		held.resolve({ kind: "unchanged", reason: "disabled" });
 		await starting;
-		expect(h.openSync).not.toHaveBeenCalled();
+		expect(h.openDesktopDaemonLog).not.toHaveBeenCalled();
 		expect(h.spawn).not.toHaveBeenCalled();
 	});
 
@@ -962,7 +963,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		expect(h.daemonEnv.mock.calls.map(([value]) => value)).toEqual([keep, keep]);
 		for (const [, , options] of h.spawn.mock.calls) {
 			expect(options.env.AO_OWNER).toBe(keep ? "persistent" : "app");
-			expect(options.stdio).toEqual(keep ? ["pipe", 73, 73] : "pipe");
+			expect(options.stdio).toEqual(keep ? ["pipe", h.logDrain, h.logDrain] : "pipe");
 		}
 		for (const child of h.children) expect(child.unref).toHaveBeenCalledTimes(keep ? 1 : 0);
 		expect(h.establishSupervisorLink).toHaveBeenCalledTimes(keep ? 0 : 2);
