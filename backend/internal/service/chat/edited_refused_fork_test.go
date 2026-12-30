@@ -111,6 +111,33 @@ func TestAnEditOfARefusedMessageIsFollowedByItsReportOnce(t *testing.T) {
 	}
 }
 
+// restarted is the chat in the next service, with an agent that has its history.
+func (e *editedChat) restarted() *fakeConversation {
+	e.t.Helper()
+	kept := keptAgent().fakeConversation
+	kept.setCapabilities(e.driver.fresh.Capabilities())
+	var ids atomic.Int32
+	e.svc = chatsvc.New(chatsvc.Options{
+		Store: e.st, Reader: fullSnapshotReader(e.st), Sessions: e.st, Log: slog.New(slog.DiscardHandler), Activity: e.activity,
+		NewID: func() string { return fmt.Sprintf("after-restart-%d", ids.Add(1)) },
+		Drivers: fakeRegistry{driver: fakeDriver{
+			resume: func(ports.ChatResumeConfig) (ports.ChatConversation, error) { return kept, nil },
+			start:  func(ports.ChatStartConfig) (ports.ChatConversation, error) { return e.driver.fresh, nil },
+		}},
+	})
+	e.t.Cleanup(func() { e.svc.StopAll(context.Background()) })
+	ctrl, err := e.svc.Start(context.Background(), chatsvc.StartConfig{
+		SessionID: testSession, ProjectID: testProject, Harness: domain.HarnessCodex,
+		WorkspacePath: e.t.TempDir(), ProviderConversationID: "thread-1",
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.ctrl, e.conv = ctrl, kept
+	e.addNotes()
+	return kept
+}
+
 func TestAnEditAfterARestartIsFollowedByTheRefusedReportOnce(t *testing.T) {
 	for client, withBlock := range editClients {
 		t.Run(client, func(t *testing.T) {
@@ -120,25 +147,7 @@ func TestAnEditAfterARestartIsFollowedByTheRefusedReportOnce(t *testing.T) {
 			e.refuse(refused, "tests pass")
 
 			e.svc.StopAll(context.Background())
-			kept := keptAgent().fakeConversation
-			kept.setCapabilities(e.driver.fresh.Capabilities())
-			var ids atomic.Int32
-			e.svc = chatsvc.New(chatsvc.Options{
-				Store: e.st, Reader: fullSnapshotReader(e.st), Sessions: e.st, Log: slog.New(slog.DiscardHandler), Activity: e.activity,
-				NewID: func() string { return fmt.Sprintf("after-restart-%d", ids.Add(1)) },
-				Drivers: fakeRegistry{driver: fakeDriver{
-					resume: func(ports.ChatResumeConfig) (ports.ChatConversation, error) { return kept, nil },
-					start:  func(ports.ChatStartConfig) (ports.ChatConversation, error) { return e.driver.fresh, nil },
-				}},
-			})
-			t.Cleanup(func() { e.svc.StopAll(context.Background()) })
-			if _, err := e.svc.Start(context.Background(), chatsvc.StartConfig{
-				SessionID: testSession, ProjectID: testProject, Harness: domain.HarnessCodex,
-				WorkspacePath: t.TempDir(), ProviderConversationID: "thread-1",
-			}); err != nil {
-				t.Fatal(err)
-			}
-			e.addNotes()
+			kept := e.restarted()
 			e.wakesOn()
 
 			e.mustEdit(refused, withBlock)
@@ -146,6 +155,112 @@ func TestAnEditAfterARestartIsFollowedByTheRefusedReportOnce(t *testing.T) {
 				t.Fatalf("the edit = %q, want no report in it", edited)
 			}
 			e.comesOnce("tests pass", []string{"provider-turn-101", "provider-turn-102"}, e.source, kept)
+		})
+	}
+}
+
+// Quitting the app closes a message that was taken for the agent, but not sent,
+// as stopped. Its report comes by itself, so an edit must not bring it as well.
+func TestAnEditAfterAQuitDoesNotRepeatTheReport(t *testing.T) {
+	takes := map[string]func(ctx context.Context, e *editedChat) error{
+		"taken from the queue": func(ctx context.Context, e *editedChat) error {
+			_, err := e.st.ClaimQueuedBatch(ctx, e.ctrl.ConversationID(), true, 0, e.now())
+			return err
+		},
+		"sent straight to the agent": func(ctx context.Context, e *editedChat) error {
+			return e.st.MarkTurnDispatching(ctx, e.reportTurn("tests pass"))
+		},
+	}
+	for how, take := range takes {
+		for order, first := range map[string]bool{"the report came first": true, "edited first": false} {
+			for client, withBlock := range editClients {
+				t.Run(how+", "+order+", "+client, func(t *testing.T) {
+					e := newEditedChat(t, false)
+					e.report("tests pass")
+					stopped := e.send("fix it")
+					if err := take(context.Background(), e); err != nil {
+						t.Fatal(err)
+					}
+					e.quit(stopped)
+					e.owes("tests pass", "")
+
+					kept := e.restarted()
+					if first {
+						e.wakesOn().retry()
+						e.finishTurn("provider-turn-11", 1)
+						e.atWork("provider-turn-11")
+					}
+					e.mustEdit(stopped, withBlock)
+					e.comesOnce("tests pass", []string{"provider-turn-101", "provider-turn-102"}, e.source, kept)
+				})
+			}
+		}
+	}
+}
+
+// quit ends the service as quitting the app does, with turnID under way.
+func (e *editedChat) quit(turnID string) {
+	e.t.Helper()
+	if err := e.svc.TerminateAll(context.Background()); err != nil {
+		e.t.Fatal(err)
+	}
+	if turn, err := e.st.TurnByID(context.Background(), turnID); err != nil || turn.State != domain.TurnStateInterrupted {
+		e.t.Fatalf("the message after the quit = %+v, %v, want it stopped", turn, err)
+	}
+}
+
+// A message whose send was tried before the quit may have arrived. An edit takes
+// its report along as before.
+func TestAnEditAfterAQuitKeepsAReportThatMayHaveArrived(t *testing.T) {
+	for client, withBlock := range editClients {
+		t.Run(client, func(t *testing.T) {
+			ctx := context.Background()
+			e := newEditedChat(t, false)
+			e.report("tests pass")
+			stopped := e.send("fix it")
+			if _, err := e.st.ClaimQueuedBatch(ctx, e.ctrl.ConversationID(), true, 0, e.now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.st.MarkTurnProviderDeliveryAttempted(ctx, stopped); err != nil {
+				t.Fatal(err)
+			}
+			e.quit(stopped)
+			e.owes("tests pass", stopped)
+
+			kept := e.restarted()
+			e.mustEdit(stopped, withBlock)
+			if got := strings.Count(e.conv.sentTexts()[0], "tests pass"); got != 1 {
+				t.Fatalf("the edit = %q, want the report in it", e.conv.sentTexts()[0])
+			}
+			e.comesOnce("tests pass", []string{"provider-turn-101", "provider-turn-102"}, e.source, kept)
+		})
+	}
+}
+
+// Stop takes a waiting message out of the queue, and its report waits for the
+// next message. An edit is that message.
+func TestAnEditOfAStoppedMessageIsFollowedByItsReportOnce(t *testing.T) {
+	for client, withBlock := range editClients {
+		t.Run(client, func(t *testing.T) {
+			e := newEditedChat(t, false)
+			e.report("tests pass")
+			stopped := e.send("fix it")
+			e.stopRunning(func() {})
+			e.awaitClosed(stopped)
+			e.awaitBack("tests pass")
+
+			e.mustEdit(stopped, withBlock)
+			e.comesOnce("tests pass", []string{"provider-turn-101", "provider-turn-102"}, e.source)
+
+			next := e.send("go on")
+			e.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+				return slices.ContainsFunc(s.Turns, func(turn domain.ConversationTurn) bool {
+					return turn.ID == next && turn.ProviderTurnID != ""
+				})
+			})
+			if got := sentTo("tests pass", e.source, e.conv); got != 1 {
+				t.Fatalf("the agent got the report %d times, want once: %q", got, e.conv.sentTexts())
+			}
 		})
 	}
 }

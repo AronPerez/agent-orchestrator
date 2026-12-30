@@ -376,6 +376,55 @@ func TestWhichMessagesGaveTheirReportsBack(t *testing.T) {
 	mustNoError(t, s.UpdateConversationBranchReplacement(ctx, branch.ID, "turn-edit"))
 	fail("turn-edit")
 	gave("turn-edit", false)
+	mustNoError(t, s.SettleTurnByID(ctx, "turn-edit", domain.TurnStateInterrupted, "", testNow))
+	gave("turn-edit", false)
 
 	gave("turn-of-nobody", false)
+}
+
+// Quitting the app closes messages as stopped, not as failed. Those it caught
+// before the send was tried gave their reports back too.
+func TestWhichMessagesAQuitClosedGaveTheirReportsBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before func(context.Context, *sqlite.Store) error
+		want   bool
+	}{
+		"the agent was not asked": {before: func(context.Context, *sqlite.Store) error { return nil }, want: true},
+		"the send was tried": {before: func(ctx context.Context, s *sqlite.Store) error {
+			return s.MarkTurnProviderDeliveryAttempted(ctx, "turn-first")
+		}},
+		"the agent's turn is known": {before: func(ctx context.Context, s *sqlite.Store) error {
+			return s.BindTurnToProvider(ctx, "turn-first", "provider-first", testNow)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s, session, conversation := seededChatConversation(t)
+			for _, suffix := range []string{"first", "second"} {
+				carriedReport(t, s, session, conversation, suffix)
+			}
+			created, err := s.AppendRetryUserMessage(ctx, conversation.ID, session.ID, "generation-root",
+				domain.ConversationMessage{ID: "message-retry", Origin: domain.MessageOriginHuman, Text: "first"}, "turn-retry", "turn-first", testNow)
+			if err != nil || !created {
+				t.Fatalf("retry: %v, %v", created, err)
+			}
+			if batch, err := s.ClaimQueuedBatch(ctx, conversation.ID, true, 0, testNow); err != nil || len(batch) != 3 {
+				t.Fatalf("took %d messages, %v", len(batch), err)
+			}
+			mustNoError(t, tc.before(ctx, s))
+			_, err = s.CleanupOwnedControllerWorkForQuit(ctx, session.ID, conversation.ID, "generation-root", testNow)
+			mustNoError(t, err)
+
+			for turnID, want := range map[string]bool{"turn-first": tc.want, "turn-second": tc.want, "turn-retry": false} {
+				turn, err := s.TurnByID(ctx, turnID)
+				mustNoError(t, err)
+				if turn.State != domain.TurnStateInterrupted {
+					t.Errorf("%s is %s after the quit", turnID, turn.State)
+				}
+				if got, err := s.TurnGaveReportsBack(ctx, turnID); err != nil || got != want {
+					t.Errorf("%s gave its reports back = %v, %v, want %v", turnID, got, err, want)
+				}
+			}
+		})
+	}
 }
