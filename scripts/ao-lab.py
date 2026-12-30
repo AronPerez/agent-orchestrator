@@ -1,7 +1,9 @@
 import ctypes
+from contextlib import contextmanager
 import errno
 import fcntl
 from functools import cache
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +20,9 @@ import time
 TEMP = Path("/tmp").resolve()
 MANIFEST = "lab.json"
 STATE_DIRS = ("data", "home", "tmp")
+PENDING = ".cleanup-pending"
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+RENAME_EXCL = 0x00000004
 WAIT_SECONDS = 15
 CENSUS_RECHECK_SECONDS = 1
 CTL_KERN = 1
@@ -225,7 +230,9 @@ def start(parent, binary):
         "AO_HARNESS_UPDATE_CHECKS": "off",
     }
     boot = boot_id()
-    (root / "lock").touch(mode=0o600, exist_ok=False)
+    lock = os.open(root / "lock", os.O_RDONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(lock, "rb") as handle:
+        lock_id = file_id(os.fstat(handle.fileno()))
     with (root / "daemon.log").open("xb") as log:
         # Hold exec until the registration is durable. EOF abandons a failed launch.
         child = subprocess.Popen(
@@ -241,7 +248,7 @@ def start(parent, binary):
                 raise Refused("could not establish the launched process identity")
             save(root, {"root": str(root), "directory": private_dir(root), "boot": boot,
                         "process": identity, "sandbox": sandbox_ids(root), "owner": owner,
-                        "tracked": [], "started": time.time()})
+                        "lock": lock_id, "tracked": [], "started": time.time()})
             gate.write(b"1")
     print(f"Registered isolated lab at {root}")
 
@@ -466,15 +473,45 @@ def owned(root, manifest, verify_launch=True):
     return tree, uncertain
 
 
+@contextmanager
+def open_directory(path, parent=None):
+    fd = os.open(path, DIRECTORY_FLAGS, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def file_id(info):
+    return [info.st_dev, info.st_ino]
+
+
+@contextmanager
+def lab_lock(parent, root, writable=False):
+    initial = load(parent, root)
+    with open_directory(root) as folder:
+        if file_id(os.fstat(folder)) != initial["directory"]:
+            raise Refused("lab directory identity changed")
+        access = os.O_RDWR if writable else os.O_RDONLY
+        lock = os.open("lock", access | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        with os.fdopen(lock, "r+b" if writable else "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                raise Refused("unsafe lab lock")
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise Refused("lab is locked by another operation") from error
+            manifest = load(parent, root)
+            if manifest["directory"] != initial["directory"] or file_id(info) != file_id(
+                os.stat("lock", dir_fd=folder, follow_symlinks=False)
+            ):
+                raise Refused("lab directory or lock identity changed")
+            yield folder, manifest, handle
+
+
 def end(parent, root):
-    load(parent, root)
-    lock = os.open(root / "lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(lock, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
-            raise Refused("unsafe lab lock")
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        manifest = load(parent, root)
+    with lab_lock(parent, root) as (_, manifest, _):
         if manifest.get("ended"):
             raise Refused("lab has already ended")
         captured = {entry["unique"]: entry for entry in manifest["tracked"]}
@@ -522,6 +559,192 @@ def end(parent, root):
             ) from error
 
 
+def fingerprint(info):
+    return (*file_id(info), info.st_mode, info.st_uid, info.st_nlink,
+            info.st_size, info.st_blocks, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def path_info(folder, name):
+    return os.stat(name, dir_fd=folder, follow_symlinks=False)
+
+
+def safe_entry(info, device):
+    if (info.st_dev != device or info.st_uid != os.getuid()
+            or not (stat.S_ISDIR(info.st_mode)
+                    or stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
+        raise Refused("unsafe cleanup entry (link, foreign device, owner or file type)")
+
+
+def evidence_hash(folder, name, expected):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    with os.fdopen(fd, "rb") as source:
+        if fingerprint(os.fstat(fd)) != expected:
+            raise Refused("evidence identity changed")
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+        if fingerprint(os.fstat(fd)) != expected or fingerprint(path_info(folder, name)) != expected:
+            raise Refused("evidence changed while reading")
+        return digest.hexdigest()
+
+
+def inventory_entry(folder, name, path, device, entries, checksums=None):
+    info = path_info(folder, name)
+    safe_entry(info, device)
+    expected = entries[path] = fingerprint(info)
+    if stat.S_ISDIR(info.st_mode):
+        with open_directory(name, folder) as child:
+            if fingerprint(os.fstat(child)) != expected:
+                raise Refused("directory changed during inventory")
+            for entry in sorted(os.listdir(child)):
+                inventory_entry(child, entry, (*path, entry), device, entries, checksums)
+    elif checksums is not None:
+        checksums[path] = evidence_hash(folder, name, expected)
+    if fingerprint(path_info(folder, name)) != expected:
+        raise Refused("entry changed during inventory")
+
+
+def evidence(folder, device):
+    entries = {}
+    checksums = {}
+    inventory_entry(folder, "daemon.log", ("daemon.log",), device, entries, checksums)
+    if ("daemon.log",) not in checksums:
+        raise Refused("daemon log is not readable evidence")
+    if "evidence" in os.listdir(folder):
+        inventory_entry(folder, "evidence", ("evidence",), device, entries, checksums)
+    return entries, checksums
+
+
+def inventory(folder, manifest):
+    entries = {}
+    for name in STATE_DIRS:
+        if file_id(path_info(folder, name)) != manifest["sandbox"][name]:
+            raise Refused("lab sandbox identity changed")
+        inventory_entry(folder, name, (name,), manifest["directory"][0], entries)
+        if list(entries[(name,)][:2]) != manifest["sandbox"][name]:
+            raise Refused("lab sandbox identity changed")
+    return entries
+
+
+def content_digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def save_preview(lock, preview):
+    if os.fstat(lock.fileno()).st_nlink != 1:
+        raise Refused("unsafe lab lock")
+    lock.seek(0)
+    lock.write(preview)
+    lock.truncate()
+    lock.flush()
+    os.fsync(lock.fileno())
+
+
+def claim_entry(folder, name, pending):
+    if LIB.renameatx_np(folder, os.fsencode(name), pending, b"entry", RENAME_EXCL):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def remove_entry(folder, name, path, entries, pending):
+    expected = entries.get(path)
+    if expected is None or fingerprint(path_info(folder, name)) != expected:
+        raise Refused("disposable entry changed after preview")
+    directory = stat.S_ISDIR(expected[2])
+    if directory:
+        with open_directory(name, folder) as child:
+            if fingerprint(os.fstat(child)) != expected:
+                raise Refused("disposable directory changed after preview")
+            for entry in sorted(os.listdir(child)):
+                remove_entry(child, entry, (*path, entry), entries, pending)
+            if fingerprint(path_info(folder, name))[:4] != expected[:4]:
+                raise Refused("disposable directory was replaced")
+    claim_entry(folder, name, pending)
+    # Rename changes ctime. Check the moved object before any irreversible operation.
+    claimed = fingerprint(path_info(pending, "entry"))
+    if directory:
+        if claimed[:4] != expected[:4]:
+            raise Refused("disposable directory was replaced during removal")
+        os.rmdir("entry", dir_fd=pending)
+    else:
+        if claimed[:-1] != expected[:-1]:
+            raise Refused("disposable file was replaced during removal")
+        os.unlink("entry", dir_fd=pending)
+    del entries[path]
+
+
+def remove_disposable(folder, entries):
+    os.mkdir(PENDING, 0o700, dir_fd=folder)
+    try:
+        with open_directory(PENDING, folder) as pending:
+            for name in STATE_DIRS:
+                with open_directory(name, folder) as child:
+                    if fingerprint(os.fstat(child)) != entries.pop((name,)):
+                        raise Refused("lab sandbox changed after preview")
+                    for entry in sorted(os.listdir(child)):
+                        remove_entry(child, entry, (name, entry), entries, pending)
+                    if os.listdir(child):
+                        raise Refused("new disposable entries appeared during removal")
+            if entries:
+                raise Refused("disposable entries disappeared during removal")
+    except (OSError, Refused) as error:
+        raise Refused(f"cleanup stopped: {error}. Inspect remaining files and {PENDING}") from error
+    os.rmdir(PENDING, dir_fd=folder)
+
+
+def require_ended(root, manifest):
+    if manifest.get("ended") is not True or manifest.get("ending") is not True:
+        raise Refused("disk cleanup requires a successfully ended lab")
+    live, uncertain = owned(root, manifest)
+    if live or uncertain:
+        raise Refused("live or unverified lab process identity")
+
+
+def clean(parent, root, dry_run):
+    with lab_lock(parent, root, writable=True) as (folder, manifest, lock):
+        require_ended(root, manifest)
+        if manifest.get("lock") != file_id(os.fstat(lock.fileno())):
+            raise Refused("cleanup requires an enrolled lab lock")
+        if PENDING in os.listdir(folder):
+            raise Refused(f"previous cleanup stopped. Inspect {PENDING} and remaining files")
+        entries = inventory(folder, manifest)
+        kept, checksums = evidence(folder, manifest["directory"][0])
+        preview = json.dumps({
+            "manifest": content_digest(manifest),
+            "entries": content_digest(sorted(entries.items())),
+            "evidence": content_digest([sorted(kept.items()), sorted(checksums.items())]),
+        }, sort_keys=True).encode()
+        disposable = {path: info for path, info in entries.items() if len(path) > 1}
+        size = sum(info[5] for info in disposable.values() if stat.S_ISREG(info[2]))
+        if dry_run:
+            print(f"Would remove: {len(disposable)} paths, {size} bytes")
+            for path in sorted(disposable):
+                print(f"  {'/'.join(path)!r}")
+            print("Keep:")
+            for path, checksum in sorted(checksums.items()):
+                print(f"  {'/'.join(path)!r} SHA-256 {checksum}")
+            sys.stdout.flush()
+            save_preview(lock, preview)
+            return
+        saved = lock.read(len(preview) + 1)
+        if not saved:
+            raise Refused("run clean --dry-run to preview cleanup first")
+        if saved != preview:
+            raise Refused("lab or evidence changed since preview; run clean --dry-run again")
+        if load(parent, root) != manifest:
+            raise Refused("lab registration changed since preview")
+        if file_id(path_info(folder, "lock")) != manifest["lock"]:
+            raise Refused("lab lock identity changed since preview")
+        require_ended(root, manifest)
+        if evidence(folder, manifest["directory"][0]) != (kept, checksums):
+            raise Refused("evidence changed before removal")
+        save_preview(lock, b"")
+        remove_disposable(folder, entries)
+        if evidence(folder, manifest["directory"][0]) != (kept, checksums):
+            raise Refused("evidence changed during removal")
+        print(f"Removed: {size} bytes. Evidence kept.")
+
+
 def list_labs(parent):
     print("PID\tAGE(s)\tPROCESSES\tDATA")
     if not parent.exists():
@@ -541,20 +764,26 @@ def list_labs(parent):
 
 def main(args):
     global LIB
-    if not (args == ["list"] or len(args) == 2 and args[0] == "end"
+    if not (args == ["list"] or len(args) == 2 and args[0] in ("end", "clean")
+            or len(args) == 3 and args[:2] == ["clean", "--dry-run"]
             or len(args) == 4 and args[:2] == ["start", "--"] and args[3] == "daemon"):
-        raise Refused("usage: ao-lab.sh start -- <binary> daemon | list | end <lab>")
+        raise Refused("usage: ao-lab.sh start -- <binary> daemon | list | end <lab> | "
+                      "clean [--dry-run] <lab>")
     if sys.platform != "darwin" or os.getuid() == 0 or os.getuid() != os.geteuid():
         raise Refused("owned labs require a regular macOS user and generation-checked signals")
     LIB = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     if not hasattr(LIB, "proc_signal_with_audittoken"):
         raise Refused("generation-checked signals are unavailable")
+    if args[0] == "clean" and not hasattr(LIB, "renameatx_np"):
+        raise Refused("exclusive cleanup moves are unavailable")
     os.umask(0o077)
     parent = registry(create=args[0] == "start")
     if args[0] == "start":
         start(parent, args[2])
     elif args[0] == "list":
         list_labs(parent)
+    elif args[0] == "clean":
+        clean(parent, Path(args[-1]), dry_run=len(args) == 3)
     else:
         end(parent, Path(args[1]))
 
@@ -562,6 +791,7 @@ def main(args):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except (Refused, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+    except (Refused, OSError, ValueError, TypeError, KeyError, RuntimeError,
+            subprocess.SubprocessError) as error:
         print(f"Refusing: {error}", file=sys.stderr)
         sys.exit(1)
