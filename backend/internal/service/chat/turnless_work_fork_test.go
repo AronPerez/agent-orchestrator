@@ -305,13 +305,15 @@ func expectStoredText(t *testing.T, got, want map[string]storedText) {
 	}
 }
 
+// finishedText is what a lost agent leaves. A subagent it launched ran inside it, so
+// nothing carries the launch on: it fails, like any tool of that agent.
 func finishedText() map[string]storedText {
 	return map[string]storedText{
 		"finished":         {text: "Text of finished"},
 		"open":             {text: "Text of open"},
 		"thought":          {text: "Text of thought", end: domain.ActivityStatusFailed},
 		"finished thought": {text: "Text of finished thought", end: domain.ActivityStatusCompleted},
-		"launch":           {text: "Text of launch", open: true, end: domain.ActivityStatusRunning},
+		"launch":           {text: "Text of launch", end: domain.ActivityStatusFailed},
 	}
 }
 
@@ -377,6 +379,7 @@ func TestLiveReconnectLeavesOpenTextToItsAgent(t *testing.T) {
 	want := finishedText()
 	want["open"] = storedText{text: "Text of open", open: true}
 	want["thought"] = storedText{text: "Text of thought", open: true, end: domain.ActivityStatusRunning}
+	want["launch"] = storedText{text: "Text of launch", open: true, end: domain.ActivityStatusRunning}
 	expectStoredText(t, waiting.turnlessText(t), want)
 }
 
@@ -386,7 +389,7 @@ type storeThatCannotFinishText struct {
 	calls int
 }
 
-func (s *storeThatCannotFinishText) FinishLostTurnlessText(context.Context, string, time.Time) error {
+func (s *storeThatCannotFinishText) FinishLostTurnlessWork(context.Context, string, time.Time) error {
 	s.calls++
 	return errors.New("no")
 }

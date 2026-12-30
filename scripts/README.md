@@ -1,5 +1,28 @@
 # scripts/
 
+## Start and end an isolated QA lab
+
+On macOS, use Python 3 and an executable daemon build from your checkout.
+
+```sh
+scripts/ao-lab.sh start -- "$lab_binary" daemon
+scripts/ao-lab.sh list
+scripts/ao-lab.sh end "$lab_root"
+```
+
+Use the exact canonical root printed by `start`. The lab gets its own home, data
+directory, run file and loopback port under the system temp directory. The
+registration and log stay in that root after `end`. Set `AO_LAB_PARENT` to an
+existing mode-0700 canonical directory inside `/tmp` to use a separate registry.
+
+Teardown checks the registered launch and the identity of owned descendants,
+including chat and PTY hosts that start separate process sessions. An
+unverified live host is reported and left alone. The process census covers
+the launch tree and the host records in the lab. Run the script with a trusted
+lab build in a disposable QA environment.
+
+## Local launchd service wrappers
+
 Source of truth for the local launchd service wrappers. These are **deployed by
 copy** to `~/.ao/` — launchd runs the copies, not this checkout. After editing a
 script here, re-copy and restart the job (see below).
