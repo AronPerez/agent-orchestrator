@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -145,6 +146,32 @@ func TestAMessageWakesAnIdleStoppedReviewer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReviewerWakeSurvivesCancelledSend(t *testing.T) {
+	r := newStoppedReviewer(t)
+	request, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r.svc.SetReviewerWakeCallback(func(ctx context.Context, row domain.Review) error {
+		cancel()
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > ports.ChatStartLimit {
+			t.Errorf("reviewer wake deadline %v exceeds the chat start limit or is missing", deadline)
+		}
+		return r.eng.WakeReviewer(ctx, row)
+	})
+	msg := ports.ChatUserMessage{Text: "question one", ClientMessageID: "one", Origin: domain.MessageOriginHuman}
+	if _, err := r.svc.SendForOwner(request, r.owner(), msg); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled send returned %v", err)
+	}
+	r.expectPage("after the sender disconnected", ports.ChatControllerReady)
+	if got := r.written(); len(got) != 0 {
+		t.Fatalf("cancelled send stored %v", got)
+	}
+	if _, err := r.svc.SendForOwner(t.Context(), r.owner(), msg); err != nil {
+		t.Fatal(err)
+	}
+	r.reviewer.waitForPrompt(1)
+	r.expectResumedOnce()
 }
 
 // However much arrives at once, one reviewer starts and every message reaches it.
