@@ -148,6 +148,29 @@ func (s *Store) ListLiveReviewerHandles(ctx context.Context) ([]domain.ReviewerH
 	return out, nil
 }
 
+func (s *Store) ClearStoppedReviewerHandle(ctx context.Context, review domain.Review, at time.Time) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	n, err := s.qw.ClearStoppedReviewerHandle(ctx, gen.ClearStoppedReviewerHandleParams{
+		ID: review.ID, HandleID: review.ReviewerHandleID, LaunchID: review.ReviewerLaunchID,
+		Generation: review.ControllerGeneration, ProviderID: review.ProviderConversationID, StoppedAt: at,
+	})
+	return n != 0, err
+}
+
+func (s *Store) ReviewerTurnSettlement(ctx context.Context, reviewID, conversationID string) (time.Time, bool, error) {
+	row, err := s.qr.SelectReviewerTurnSettlement(ctx, gen.SelectReviewerTurnSettlementParams{
+		ConversationID: conversationID, ReviewID: nullableString(reviewID),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, true, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return row.CompletedAt.Time, row.State.Terminal() && row.CompletedAt.Valid, nil
+}
+
 // ClaimReviewChatController records ownership of a reviewer chat controller.
 func (s *Store) ClaimReviewChatController(ctx context.Context, id, providerID, generation string, now time.Time) (bool, error) {
 	s.writeMu.Lock()
@@ -629,7 +652,7 @@ func (s *Store) ListSessionsWithPendingReviewRunNotices(ctx context.Context) ([]
 func (s *Store) MarkReviewRunNoticeSent(ctx context.Context, id string) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	n, err := s.qw.MarkReviewRunNoticeSent(ctx, id)
+	n, err := s.qw.MarkReviewRunNoticeSent(ctx, gen.MarkReviewRunNoticeSentParams{ID: id, SettledAt: sql.NullTime{Time: time.Now().UTC(), Valid: true}})
 	if err != nil {
 		return false, err
 	}
@@ -641,7 +664,7 @@ func (s *Store) MarkReviewRunNoticeSent(ctx context.Context, id string) (bool, e
 func (s *Store) ClearReviewRunNotice(ctx context.Context, id string) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	n, err := s.qw.ClearReviewRunNotice(ctx, id)
+	n, err := s.qw.ClearReviewRunNotice(ctx, gen.ClearReviewRunNoticeParams{ID: id, SettledAt: sql.NullTime{Time: time.Now().UTC(), Valid: true}})
 	if err != nil {
 		return false, err
 	}

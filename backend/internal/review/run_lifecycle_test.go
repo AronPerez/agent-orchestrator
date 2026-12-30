@@ -640,3 +640,27 @@ func TestUnconfirmedCancelKillIsRetriedUntilConfirmed(t *testing.T) {
 		t.Fatalf("confirmed retry did not release the reviewer: handle=%q stops=%+v", s.review(t).ReviewerHandleID, s.pendingStops())
 	}
 }
+
+func TestReviewerRunSettlementKeepsQueuedReviewsAndPendingDeliveries(t *testing.T) {
+	review := domain.Review{ID: "review", Harness: domain.ReviewerClaudeCode}
+	ended := time.Now().UTC()
+	delivered := ended.Add(time.Minute)
+	sent := domain.ReviewRun{ReviewID: review.ID, Status: domain.ReviewRunCompleted, EndedAt: &ended,
+		WorkerNotice: domain.ReviewWorkerNoticeSent, DeliveredAt: &delivered}
+	queued := domain.ReviewRun{Harness: review.Harness, Status: domain.ReviewRunQueued}
+	if got := reviewerRunSettlement(review, []domain.ReviewRun{sent, queued}, ended); !got.IsZero() {
+		t.Fatalf("a queued unbound run for this harness is still work, got %v", got)
+	}
+	queued.ReviewID = "another-review"
+	if got := reviewerRunSettlement(review, []domain.ReviewRun{sent, queued}, ended); !got.Equal(delivered) {
+		t.Fatalf("settlement must include matched delivery time and ignore another review's queue, got %v", got)
+	}
+	sent.WorkerNotice, sent.DeliveredAt = domain.ReviewWorkerNoticePending, nil
+	if got := reviewerRunSettlement(review, []domain.ReviewRun{sent}, ended); !got.IsZero() {
+		t.Fatalf("a pending delivery keeps the reviewer live, got %v", got)
+	}
+	sent.WorkerNotice = domain.ReviewWorkerNoticeSent
+	if got := reviewerRunSettlement(review, []domain.ReviewRun{sent}, delivered); !got.Equal(delivered) {
+		t.Fatalf("a legacy sent notice uses the daemon start as its latest possible settlement, got %v", got)
+	}
+}

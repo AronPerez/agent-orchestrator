@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -18,6 +20,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 	"github.com/aoagents/agent-orchestrator/backend/internal/review"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 )
@@ -475,4 +478,102 @@ func TestACancelDuringTheRecoveryEndsThePassCancelled(t *testing.T) {
 	if !chat.svc.HasLiveControllerForOwner(chat.owner()) || len(*stopped) != 0 {
 		t.Fatalf("the cancel stopped a connected reviewer; hosts told to stop = %q", *stopped)
 	}
+}
+
+func TestIdleReviewerStopsHostAndNextTriggerResumes(t *testing.T) {
+	ctx := t.Context()
+	chat := newRequestedReview(t)
+	run := chat.runs()[0]
+	hostID := string(chat.reviewer.session)
+	oldPID, ok := persistenthost.HostPID(chat.folder, hostID)
+	if !ok {
+		t.Fatal("reviewer has no host")
+	}
+	ended := time.Now().UTC()
+	if moved, err := chat.st.TransitionReviewRun(ctx, run.ID, []domain.ReviewRunStatus{domain.ReviewRunRunning},
+		domain.ReviewRunCompleted, domain.ReviewRunPatch{Verdict: domain.VerdictApproved, EndedAt: &ended}); err != nil || !moved {
+		t.Fatalf("submit review: moved=%t err=%v", moved, err)
+	}
+
+	now := ended.Add(31 * time.Minute)
+	engine := chat.engine(func(d *review.Deps) { d.Clock = func() time.Time { return now } })
+	sweep := func() {
+		t.Helper()
+		if err := engine.ApplyReviewerObservations(ctx, ports.ReviewerObservationPass{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep()
+	if !processalive.Alive(oldPID) {
+		t.Fatal("reviewer's still-running verdict turn lost its host")
+	}
+	chat.reviewer.writeUpdate(finishedCommand("review-call"))
+	chat.reviewer.endTurn()
+	chat.waitForReview("settle reviewer turn", domain.TurnStateCompleted, "The change", domain.ActivityStatusCompleted)
+
+	owner := chat.owner()
+	humanMessage := ports.ChatUserMessage{Text: "One more question", Origin: domain.MessageOriginHuman, ClientMessageID: "human-followup"}
+	if _, err := chat.svc.SendForOwner(ctx, owner, humanMessage); err != nil {
+		t.Fatal(err)
+	}
+	chat.reviewer.waitForPrompt(2)
+	sweep()
+	if !processalive.Alive(oldPID) {
+		t.Fatal("accepted human turn lost its host")
+	}
+	chat.reviewer.write(map[string]any{"id": chat.reviewer.prompts()[1], "result": map[string]any{"stopReason": "end_turn"}})
+	before, err := chat.st.ConversationForReview(ctx, owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settledAt time.Time
+	eventually(t, "reviewer chat did not settle", func() bool {
+		var ready bool
+		var err error
+		settledAt, ready, err = chat.st.ReviewerTurnSettlement(ctx, owner.ID, before.ID)
+		return err == nil && ready && !settledAt.IsZero()
+	})
+	if _, err := chat.svc.SendForOwner(ctx, owner, humanMessage); err != nil {
+		t.Fatal(err)
+	}
+	now = settledAt.Add(30*time.Minute - time.Nanosecond)
+	sweep()
+	if !processalive.Alive(oldPID) {
+		t.Fatal("reviewer stopped before the chat turn's full idle window")
+	}
+	now = now.Add(time.Nanosecond)
+	sweep()
+	if !chat.hostGone(chat.reviewer.session) || processalive.Alive(oldPID) || chat.storedHandle() != "" {
+		t.Fatal("first eligible sweep did not confirm and record the reviewer host stop")
+	}
+	chat.expectRun("after idle stop", domain.ReviewRunCompleted)
+
+	chat.reviewer.agent = t.TempDir()
+	result, err := engine.TriggerWithOptions(ctx, chat.session, review.TriggerOptions{Harness: run.Harness, Rerun: true})
+	if err != nil || !result.Created {
+		t.Fatalf("next trigger: created=%t err=%v", result.Created, err)
+	}
+	chat.reviewer.waitForPrompt(1)
+	newPID, ok := persistenthost.HostPID(chat.folder, hostID)
+	if !ok || newPID == oldPID {
+		t.Fatal("next trigger did not start a replacement host")
+	}
+	inbox, err := os.ReadFile(filepath.Join(chat.reviewer.agent, "inbox"))
+	if err != nil || bytes.Count(inbox, []byte(`"method":"session/resume"`)) != 1 {
+		t.Fatalf("expected a single native history resume, err=%v", err)
+	}
+	row, err := chat.st.ConversationForReview(ctx, owner.ID)
+	if err != nil || row.ID != before.ID {
+		t.Fatalf("reviewer conversation identity changed, err=%v", err)
+	}
+	if moved, err := chat.st.TransitionReviewRun(ctx, result.Run.ID, []domain.ReviewRunStatus{domain.ReviewRunRunning},
+		domain.ReviewRunCompleted, domain.ReviewRunPatch{Verdict: domain.VerdictApproved, EndedAt: &now}); err != nil || !moved {
+		t.Fatalf("submit next verdict: moved=%t err=%v", moved, err)
+	}
+	chat.reviewer.endTurn()
+	eventually(t, "reviewer history was lost or duplicated after resume", func() bool {
+		history, err := chat.st.LoadConversationSnapshot(ctx, row.ID)
+		return err == nil && len(history.Turns) == 3 && history.Turns[0].State == domain.TurnStateCompleted &&
+			history.Turns[1].State == domain.TurnStateCompleted && history.Turns[2].State == domain.TurnStateCompleted
+	})
 }
