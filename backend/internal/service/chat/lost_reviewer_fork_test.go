@@ -34,10 +34,25 @@ type lostReviewer struct {
 	// stopErr is what those hosts answer, after onStop.
 	stopErr error
 	onStop  func()
+	// failedCommits counts the closes of the reviewer's work that still fail.
+	failedCommits atomic.Int32
 }
 
 // errOnlyHostExited is a stop that found the host killed and its agent gone.
 var errOnlyHostExited = errors.New("the host was killed; its agent is gone")
+
+// failingCommits is the store with closes that fail when they are committed.
+type failingCommits struct {
+	*sqlite.Store
+	left *atomic.Int32
+}
+
+func (s failingCommits) CleanupOwnedReviewControllerWork(ctx context.Context, reviewID, conversationID, generation string, now time.Time) (bool, error) {
+	if s.left.Add(-1) >= 0 {
+		return true, errors.New("the commit failed")
+	}
+	return s.Store.CleanupOwnedReviewControllerWork(ctx, reviewID, conversationID, generation, now)
+}
 
 func newLostReviewer(t *testing.T) *lostReviewer {
 	t.Helper()
@@ -48,7 +63,7 @@ func newLostReviewer(t *testing.T) *lostReviewer {
 		t.Fatal(err)
 	}
 	var ids atomic.Uint64
-	r.svc = chatsvc.New(chatsvc.Options{Store: r.st, Sessions: r.st, Reader: fullSnapshotReader(r.st), Log: slog.New(slog.NewTextHandler(r.log, nil)),
+	r.svc = chatsvc.New(chatsvc.Options{Store: failingCommits{Store: r.st, left: &r.failedCommits}, Sessions: r.st, Reader: fullSnapshotReader(r.st), Log: slog.New(slog.NewTextHandler(r.log, nil)),
 		NewID: func() string { return fmt.Sprintf("lost-reviewer-%d", ids.Add(1)) },
 		StopProviderHost: func(context.Context, domain.SessionID) error {
 			r.stops.Add(1)

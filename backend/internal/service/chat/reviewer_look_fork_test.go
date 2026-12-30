@@ -83,6 +83,20 @@ func TestALostReviewersTurnEndsOnLateProof(t *testing.T) {
 	}
 }
 
+// A close that fails is tried again by the next look, and logged once.
+func TestALostReviewersTurnEndsOnceAFailedCloseIsRetried(t *testing.T) {
+	r := newUnprovenReviewer(t)
+	r.failedCommits.Store(3)
+
+	r.proven.Store(true)
+
+	r.await(domain.TurnStateFailed)
+	r.awaitNoLooks()
+	if got := strings.Count(r.log.String(), "level=ERROR msg=\"look for a lost reviewer\""); got != 1 {
+		t.Fatalf("logged %d times, want once for all failed closes; log:\n%s", got, r.log)
+	}
+}
+
 func TestTheServiceStopsLookingForALostReviewer(t *testing.T) {
 	const running, failed = domain.TurnStateRunning, domain.TurnStateFailed
 	for name, tc := range map[string]struct {

@@ -117,7 +117,8 @@ func (s *Service) lookForReviewer(ctx context.Context, owner domain.Conversation
 	if !s.providerHostGone(host) {
 		return false, nil
 	}
-	return s.store.CleanupOwnedReviewControllerWork(ctx, owner.ID, conversationID, current, s.now())
+	owned, err := s.store.CleanupOwnedReviewControllerWork(ctx, owner.ID, conversationID, current, s.now())
+	return owned && err == nil, err
 }
 
 func hasOpenWork(rows ConversationRows) bool {
