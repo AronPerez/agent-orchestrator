@@ -44404,6 +44404,8 @@ components:
           type: string
         verdict:
           type: string
+        waitingForReviewer:
+          type: boolean
         workerNotice:
           enum:
           - ""
