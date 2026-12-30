@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -128,7 +129,8 @@ func requeueUnsentReports(ctx context.Context, q *gen.Queries, turnIDs []string)
 // settleReturningUntried runs settle, which ends session's work after its agent
 // connection was lost, and puts back the reports of messages that were taken from
 // the queue without the agent being asked. Nobody refused those, so they are due
-// again. What the chat shows for them stays. q must be a transaction.
+// again. One that settle leaves alone may be on its way in another chat of session,
+// so it keeps its reports. What the chat shows stays. q must be a transaction.
 func settleReturningUntried(ctx context.Context, q *gen.Queries, session domain.SessionID, settle func() error) (returned bool, err error) {
 	untried, err := q.ListUntriedTurns(ctx, session)
 	if err != nil {
@@ -137,7 +139,12 @@ func settleReturningUntried(ctx context.Context, q *gen.Queries, session domain.
 	if err := settle(); err != nil {
 		return false, err
 	}
-	reports, err := requeueUnsentReports(ctx, q, untried)
+	left, err := q.ListUntriedTurns(ctx, session)
+	if err != nil {
+		return false, errors.Errorf("list untried turns left of %s: %w", session, err)
+	}
+	closed := slices.DeleteFunc(untried, func(turnID string) bool { return slices.Contains(left, turnID) })
+	reports, err := requeueUnsentReports(ctx, q, closed)
 	return len(reports) > 0, err
 }
 

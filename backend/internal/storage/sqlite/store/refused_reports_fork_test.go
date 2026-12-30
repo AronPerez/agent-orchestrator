@@ -99,6 +99,24 @@ func TestAMessageTheAgentNeverGotGivesItsReportBack(t *testing.T) {
 	}
 }
 
+// reviewerChat is the chat of a reviewer of session's work, with one message waiting.
+func reviewerChat(t *testing.T, s *sqlite.Store, session domain.SessionRecord) string {
+	t.Helper()
+	ctx := context.Background()
+	review := domain.Review{ID: "review", SessionID: session.ID, ProjectID: session.ProjectID, Harness: domain.ReviewerCodex, CreatedAt: testNow, UpdatedAt: testNow}
+	mustNoError(t, s.UpsertReview(ctx, review))
+	reviewer, err := s.CreateReviewConversation(ctx, "conversation-review", review.ID, session.ProjectID, session.ID, testNow)
+	mustNoError(t, err)
+	if ok, err := s.ClaimReviewChatController(ctx, review.ID, "provider", "generation-review", testNow); err != nil || !ok {
+		t.Fatalf("claim: %v, %v", ok, err)
+	}
+	if ok, err := s.AppendReviewUserMessage(ctx, reviewer.ID, session.ID, review.ID, "generation-review",
+		domain.ConversationMessage{ID: "message-review", Origin: domain.MessageOriginHuman, Text: "look again"}, "turn-review", testNow); err != nil || !ok {
+		t.Fatalf("append: %v, %v", ok, err)
+	}
+	return reviewer.ID
+}
+
 // A reviewer's chat belongs to the worker it reviews, but is sent no reports. A
 // message that fails there leaves the worker's own reports as they are.
 func TestAMessageThatFailsInAReviewersChatLeavesTheWorkersReports(t *testing.T) {
@@ -126,19 +144,7 @@ func TestAMessageThatFailsInAReviewersChatLeavesTheWorkersReports(t *testing.T) 
 				t.Fatalf("%d reports are due, %v", due, err)
 			}
 
-			review := domain.Review{ID: "review", SessionID: session.ID, ProjectID: session.ProjectID, Harness: domain.ReviewerCodex, CreatedAt: testNow, UpdatedAt: testNow}
-			mustNoError(t, s.UpsertReview(ctx, review))
-			reviewer, err := s.CreateReviewConversation(ctx, "conversation-review", review.ID, session.ProjectID, session.ID, testNow)
-			mustNoError(t, err)
-			if ok, err := s.ClaimReviewChatController(ctx, review.ID, "provider", "generation-review", testNow); err != nil || !ok {
-				t.Fatalf("claim: %v, %v", ok, err)
-			}
-			if ok, err := s.AppendReviewUserMessage(ctx, reviewer.ID, session.ID, review.ID, "generation-review",
-				domain.ConversationMessage{ID: "message-review", Origin: domain.MessageOriginHuman, Text: "look again"}, "turn-review", testNow); err != nil || !ok {
-				t.Fatalf("append: %v, %v", ok, err)
-			}
-
-			mustNoError(t, fail(ctx, s, reviewer.ID))
+			mustNoError(t, fail(ctx, s, reviewerChat(t, s, session)))
 
 			if got, _, err := s.GetReport(ctx, "report-first"); err != nil || !got.AvailableAt.Equal(testNow) {
 				t.Fatalf("the worker's report is due at %s, %v, want %s as before", got.AvailableAt, err, testNow)
@@ -231,6 +237,59 @@ func TestReportsOfMessagesTakenButNotSentAreDueAgainAfterAStop(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// After a restart, each chat whose agent kept running closes the turn whose send
+// is unknown. That touches no other chat of the same worker: one that is sending a
+// batch right then still sends it, so its reports must not be due as well.
+func TestClosingAnUnknownSendLeavesOtherBatchesTheirReports(t *testing.T) {
+	for name, tc := range map[string]struct {
+		turn     string
+		reviewer bool // looked for in the reviewer's chat, not the worker's
+		back     bool
+	}{
+		"of its reviewer":     {turn: "turn-review", reviewer: true},
+		"that is not there":   {turn: "turn-missing"},
+		"of another chat":     {turn: "turn-first", reviewer: true},
+		"that only waits":     {turn: "turn-second"},
+		"of the batch itself": {turn: "turn-first", back: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s, session, conversation := seededChatConversation(t)
+			for _, suffix := range []string{"first", "second"} {
+				carriedReport(t, s, session, conversation, suffix)
+			}
+			if batch, err := s.ClaimQueuedBatch(ctx, conversation.ID, true, 0, testNow); err != nil || len(batch) != 2 {
+				t.Fatalf("took %d messages, %v", len(batch), err)
+			}
+			reviewer := reviewerChat(t, s, session)
+			if batch, err := s.ClaimQueuedBatch(ctx, reviewer, true, 1, testNow); err != nil || len(batch) != 1 {
+				t.Fatalf("the reviewer took %d messages, %v", len(batch), err)
+			}
+			woken := 0
+			s.OnMessagesUndelivered(func(domain.SessionID, time.Time) { woken++ })
+
+			chat := conversation.ID
+			if tc.reviewer {
+				chat = reviewer
+			}
+			mustNoError(t, s.SettleUnboundRunningTurn(ctx, chat, session.ID, tc.turn, testNow))
+
+			want := domain.ReportAcknowledged
+			if tc.back {
+				want = domain.ReportPending
+			}
+			for _, suffix := range []string{"first", "second"} {
+				if got, _, err := s.GetReport(ctx, "report-"+suffix); err != nil || got.DeliveryState != want {
+					t.Errorf("report of the %s message = %s, %v, want %s", suffix, got.DeliveryState, err, want)
+				}
+			}
+			if (woken > 0) != tc.back {
+				t.Errorf("%d wakes, want the reports to come by themselves: %v", woken, tc.back)
+			}
+		})
 	}
 }
 
