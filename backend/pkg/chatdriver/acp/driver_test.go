@@ -30,6 +30,13 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) >= 7 && os.Args[1] == "chat-host" && strings.HasSuffix(os.Args[5], "-pool") {
+		if err := persistenthost.RunCommand(context.Background(), os.Args[2:]); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if len(os.Args) >= 7 && os.Args[1] == "chat-host" {
 		protocol := persistenthost.ProtocolRaw
 		fingerprint := ""
