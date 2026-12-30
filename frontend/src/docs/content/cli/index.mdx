@@ -467,6 +467,7 @@ The limit covers calls to the daemon. It does not confine a process that runs as
 | --- | --- |
 | `ao pr merge <pr-number> --url <pr-url> --expected-head-sha <sha>` | Request a merge through the owning SCM provider. |
 | `ao pr resolve-comments <pr-number> [comment-id...]` | Resolve selected or eligible review comments. |
+| `ao pr subscribe --on <event> [--pr <pr-ref>]` | Subscribe this session to PR events while Background CI is on. `ls` lists subscriptions and `cancel <subscription-id>` cancels one. |
 | `ao pr watch <pr-url \| number> --say <text>` | When the PR merges or closes, Orchestrator sends your text into this session and says which happened. If this session has ended by then, it goes to the project's orchestrator. Refused for a PR no live session tracks. After 14 days it tells you the PR is still open and ends. `--session <id>` watches for another session. |
 | `ao pr watch ls` | List this session's pending watches; `--all` adds finished ones. |
 | `ao pr watch rm <watch-id>` | Remove a pending watch. |

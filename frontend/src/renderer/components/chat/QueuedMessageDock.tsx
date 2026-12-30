@@ -203,7 +203,7 @@ function QueuedMessageRowContent({
 	// The block naming the attached files is for the agent: the row shows the
 	// images themselves and the names of any other files instead.
 	const { body, attachments, names } = annotations
-		? { body: shown, attachments: [] as string[] }
+		? { body: shown, attachments: [] as string[], names: undefined }
 		: stagedAttachmentParts(withoutAnnotationPlaceholder(shown, references.length));
 	const swarmRows = useContext(SwarmRowsContext);
 	// A swarm's goal reads as one here too, without the list of workers sent with it.

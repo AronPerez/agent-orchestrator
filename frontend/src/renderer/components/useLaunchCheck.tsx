@@ -212,7 +212,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 			quiet,
 			startedId,
 			strip: started?.hostKey === hostKey ? (
-				<div className="overflow-hidden rounded-[var(--radius-chat-composer)] border border-border bg-surface" data-testid="started-task-strip" role="status">
+				<div className="overflow-hidden rounded-(--radius-chat-composer) border border-border bg-surface" data-testid="started-task-strip" role="status">
 					<div className="flex h-10 w-full min-w-0 items-center gap-2.5 overflow-hidden pl-3 pr-1.5">
 						<CircleCheck aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground" />
 						<span className="shrink-0 text-xs font-medium text-muted-foreground">{t("newTask.alreadyStarted")}</span>

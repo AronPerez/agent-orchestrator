@@ -32,7 +32,9 @@ logical file bytes, and the SHA-256 checksums for the daemon log and files in
 Cleanup requires a successful `end` and a lab started with a script that
 registers its lock file. Cleanup rechecks ownership, the previewed inventory
 and evidence. A changed file or evidence requires a fresh
-preview. Links and nonregular files in disposable paths are refused. If removal
+preview. Cleanup lists Codex's generated apply-patch aliases in the disposable
+home and removes only the previewed link entries without following their
+targets. Other links and unsupported file types are refused. If removal
 is interrupted, inspect the remaining files and `.cleanup-pending` for any
 entry moved aside but retained. A lab with that directory requires manual
 inspection before either cleanup command can run again.

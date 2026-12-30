@@ -125,7 +125,7 @@ func newServer(daemon Daemon, cfg SessionConfig, version string) *server {
 }
 
 func (s *server) reportedToolName(name string) string {
-	if IsFixedTool(name) && (s.cfg.Canvas || !isCanvasTool(name)) && (strings.TrimSpace(s.cfg.A2UIGuide) != "" || name != a2uiToolName) {
+	if IsFixedTool(name) && (strings.TrimSpace(s.cfg.A2UIGuide) != "" || name != a2uiToolName) {
 		return name
 	}
 	s.cuaMu.Lock()

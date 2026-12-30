@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import socket
@@ -40,7 +41,7 @@ class Refused(Exception):
     pass
 
 
-def process(pid):
+def process(pid, *, ignore_zombie=True):
     if type(pid) is not int or not 1 < pid <= 2**31 - 1:
         raise Refused("invalid process identity")
     buf = ctypes.create_string_buffer(BSD_INFO_SIZE + UNIQUE_INFO_SIZE)
@@ -55,7 +56,7 @@ def process(pid):
     unique, parent, generation, original_parent_generation = struct.unpack_from(
         "=QQII", buf, BSD_INFO_SIZE + 16
     )
-    if status == SZOMB:
+    if status == SZOMB and ignore_zombie:
         return None
     if uid != os.getuid() or not unique or not generation:
         raise Refused(f"unverified process identity for PID {pid}")
@@ -379,7 +380,7 @@ def registered_elsewhere(root, identity, peer_processes):
     return None
 
 
-def owned(root, manifest, verify_launch=True):
+def owned(root, manifest, verify_launch=True, *, refresh_census=True):
     found, unclear = processes()
     launched = manifest["process"]
     recorded = {launched["unique"]: launched["pid"]}
@@ -472,6 +473,14 @@ def owned(root, manifest, verify_launch=True):
                 uncertain.add(pid)
         except Refused:
             uncertain.add(pid)
+    missing_ancestry = {entry["pid"] for entry in unresolved} - hosts
+    if refresh_census and uncertain and uncertain <= missing_ancestry:
+        try:
+            disappeared = all(process(pid, ignore_zombie=False) is None for pid in uncertain)
+        except Refused:
+            disappeared = False
+        if disappeared:
+            return owned(root, manifest, verify_launch, refresh_census=False)
     return tree, uncertain
 
 
@@ -570,10 +579,17 @@ def path_info(folder, name):
     return os.stat(name, dir_fd=folder, follow_symlinks=False)
 
 
-def safe_entry(info, device):
+def codex_alias_path(path):
+    return (len(path) == 6 and path[:4] == ("home", ".codex", "tmp", "arg0-macos")
+            and re.fullmatch(r"codex-arg0[A-Za-z0-9]+", path[4]) is not None
+            and path[5] in ("applypatch", "apply_patch"))
+
+
+def safe_entry(info, device, path):
+    mode = info.st_mode
     if (info.st_dev != device or info.st_uid != os.getuid()
-            or not (stat.S_ISDIR(info.st_mode)
-                    or stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
+            or not (stat.S_ISDIR(mode) or info.st_nlink == 1
+                    and (stat.S_ISREG(mode) or stat.S_ISLNK(mode) and codex_alias_path(path)))):
         raise Refused("unsafe cleanup entry (link, foreign device, owner or file type)")
 
 
@@ -592,7 +608,7 @@ def evidence_hash(folder, name, expected):
 
 def inventory_entry(folder, name, path, device, entries, checksums=None):
     info = path_info(folder, name)
-    safe_entry(info, device)
+    safe_entry(info, device, path)
     expected = entries[path] = fingerprint(info)
     if stat.S_ISDIR(info.st_mode):
         with open_directory(name, folder) as child:

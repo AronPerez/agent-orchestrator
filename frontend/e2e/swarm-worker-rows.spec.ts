@@ -347,3 +347,33 @@ test("session chat: the queued messages and the word that suggesting failed stay
 	await swarm.expectShown(page.getByTestId("queued-composer-dock"));
 	await swarm.expectSendInView();
 });
+
+/** Where "Suggest workers" and "Add worker" stand under the rows, in the language the page is in. */
+const suggestRow = (page: Page) => page.getByTestId("swarm-worker-rows").evaluate((rows) => {
+	const form = rows.closest("form")!.getBoundingClientRect();
+	const [suggest, add] = [...rows.lastElementChild!.querySelectorAll("button")].map((button) => button.getBoundingClientRect());
+	return {
+		inside: [suggest!, add!].every((box) => box.left >= form.left && box.right <= form.right),
+		lines: add!.top >= suggest!.bottom ? 2 : 1,
+		// Both end where the row ends, on one line or on two.
+		rightAligned: Math.abs(rows.lastElementChild!.getBoundingClientRect().right - add!.right) < 1 && (add!.top < suggest!.bottom || Math.abs(add!.right - suggest!.right) < 1),
+	};
+});
+
+for (const place of ["New task", "session chat"] as const) {
+	for (const width of [375, 390]) {
+		test(`${place}: Suggest workers and Add worker stay in the box in every language at ${width}px @T0`, async ({ page }) => {
+			const swarm = await startSwarm(page, place, width, 844, "fails");
+			await swarm.addWorkers(1, SHORT_TASK);
+			await expect(page.getByRole("button", { name: "Suggest workers" })).toBeVisible();
+			for (const locale of ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "tr", "zh-CN"]) {
+				await page.evaluate(async (locale) => {
+					const load = new Function("return import('/src/renderer/i18n/instance.ts')") as () => Promise<{ appI18n: { changeLanguage: (locale: string) => Promise<unknown> } }>;
+					await (await load()).appI18n.changeLanguage(locale);
+				}, locale);
+				if (locale !== "en") await expect(page.getByRole("button", { name: "Suggest workers" })).toHaveCount(0);
+				await expect.poll(() => suggestRow(page), { message: locale }).toMatchObject({ inside: true, rightAligned: true, ...(locale === "ru" ? { lines: 2 } : locale === "en" ? { lines: 1 } : {}) });
+			}
+		});
+	}
+}
