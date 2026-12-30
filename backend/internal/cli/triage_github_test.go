@@ -101,13 +101,10 @@ func TestTriageWritesDraft(t *testing.T) {
 			t.Error("missing", want)
 		}
 	}
-	for _, want := range []string{"new raw startup marker", "earlier raw startup marker"} {
-		if !strings.Contains(string(snapshot), want) {
-			t.Error("missing", want)
+	for _, log := range []string{"desktop-daemon.log", "new raw startup marker", "earlier raw startup marker", "legacy raw startup marker"} {
+		if strings.Contains(string(snapshot), log) || strings.Contains(string(draft), log) {
+			t.Errorf("included shared raw log evidence %q in instance diagnostics", log)
 		}
-	}
-	if strings.Contains(string(snapshot), "legacy raw startup marker") {
-		t.Error("legacy raw log was included")
 	}
 }
 

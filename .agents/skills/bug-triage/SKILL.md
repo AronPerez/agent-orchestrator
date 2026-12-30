@@ -100,6 +100,8 @@ Locate logs for the affected process. The structured daemon log is `$AO_DATA_DIR
 or `$AO_DATA_DIR/daemon-structured.log` when the data directory is the app state root
 (`~/.ao`) or an alias to it. Desktop keep-alive captures raw stdout and stderr in
 `~/.ao/desktop-daemon.log` and `~/.ao/desktop-daemon.log.1`, capped at 16 MiB each.
+The pair is shared by desktop instances in the same app state directory. Collect excerpts
+from it manually only when you can attribute them to the affected instance.
 An older `~/.ao/daemon.log` may still be present as upgrade history.
 Record missing evidence instead of enabling logging just to create it.
 

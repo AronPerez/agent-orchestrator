@@ -84,12 +84,7 @@ func (c *commandContext) triageSnapshot(ctx context.Context, state, data, run st
 		lifecycleRoot = filepath.Dir(run)
 	}
 	crashLog := filepath.Join(lifecycleRoot, "logs", lifecyclelog.CrashFileName)
-	logPaths := []string{daemon.StructuredLogPath(data), filepath.Join(data, "desktop.log"), filepath.Join(data, "hooks.log")}
-	if appState, err := config.StateDir(); err == nil {
-		rawLog := filepath.Join(appState, daemon.DesktopLogName)
-		logPaths = append(logPaths, rawLog+".1", rawLog)
-	}
-	for _, path := range append(logPaths, crashLog) {
+	for _, path := range []string{daemon.StructuredLogPath(data), filepath.Join(data, "desktop.log"), filepath.Join(data, "hooks.log"), crashLog} {
 		fmt.Fprintf(&b, "\n## Log: %s\n", path)
 		tail, err := triageLogTail(ctx, path)
 		if err == nil && path == crashLog {

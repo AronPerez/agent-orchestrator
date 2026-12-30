@@ -11,12 +11,11 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
-// DesktopLogName is the raw keep-alive capture file in app state.
-const DesktopLogName = "desktop-daemon.log"
+const desktopDaemonLogName = "desktop-daemon.log"
 
 // DrainDesktopLog consumes raw daemon output even if the log file fails.
 func DrainDesktopLog(ctx context.Context, stateDir string, input io.Reader, diagnostics io.Writer) {
-	path := filepath.Join(stateDir, DesktopLogName)
+	path := filepath.Join(stateDir, desktopDaemonLogName)
 	warned := false
 	write := func(chunk []byte) {
 		err := writeDesktopLogChunk(ctx, path, chunk)
