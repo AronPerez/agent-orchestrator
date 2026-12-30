@@ -329,6 +329,10 @@ func (e *Engine) revertRelaunch(ctx stdctx.Context, runs []domain.ReviewRun) err
 	return errors.Join(errs...)
 }
 
+func runMatchesReviewer(run domain.ReviewRun, review domain.Review) bool {
+	return run.ReviewID == review.ID || (run.ReviewID == "" && run.Harness == review.Harness)
+}
+
 // stopLateReviewer handles a launch that finished after its work ended: a
 // cancel or a launch timeout settled every pass while Spawn or Notify was
 // still pending. Unless the reviewer is serving another active pass, a freshly
@@ -348,7 +352,7 @@ func (e *Engine) stopLateReviewer(ctx stdctx.Context, review domain.Review, hand
 		return err
 	}
 	for _, run := range active {
-		if run.ReviewID == review.ID || (run.ReviewID == "" && run.Harness == review.Harness) {
+		if runMatchesReviewer(run, review) {
 			return nil
 		}
 	}
@@ -596,6 +600,7 @@ func (e *Engine) ApplyReviewerObservations(ctx stdctx.Context, pass ports.Review
 		unlock()
 		errs = append(errs, err)
 	}
+	errs = append(errs, e.stopIdleReviewers(ctx))
 	return errors.Join(errs...)
 }
 

@@ -83,6 +83,7 @@ type Store interface {
 	ListReviewRunsBySession(ctx stdctx.Context, id domain.SessionID) ([]domain.ReviewRun, error)
 	ListActiveReviewRunsBySession(ctx stdctx.Context, id domain.SessionID) ([]domain.ReviewRun, error)
 	ListActiveReviewRuns(ctx stdctx.Context) ([]domain.ReviewRun, error)
+	ListLiveReviewerHandles(ctx stdctx.Context) ([]domain.ReviewerHandle, error)
 	ListRecoverableChatReviews(ctx stdctx.Context) ([]domain.Review, error)
 	// ReviewPassLastActivity is the newest stored sign of a Chat reviewer working
 	// on the turn that answers clientMessageID, and zero when there is none.
@@ -1579,7 +1580,7 @@ func (e *Engine) restoreRecoverableChatReviewer(ctx stdctx.Context, review domai
 		return RestoreReviewerResult{}, err
 	}
 	reconnectOnly := !slices.ContainsFunc(runs, func(run domain.ReviewRun) bool {
-		return run.Status.IsActive() && (run.ReviewID == review.ID || (run.ReviewID == "" && run.Harness == review.Harness))
+		return run.Status.IsActive() && runMatchesReviewer(run, review)
 	})
 	return e.restorePersistedChatReviewerLocked(ctx, worker, review, reviewRunsForReview(runs, review.ID), reconnectOnly)
 }

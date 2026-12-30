@@ -426,6 +426,8 @@ type Controller struct {
 	handoff controllerHandoff
 	// handoffAccountMove is set while the armed handoff moves the chat to another account.
 	handoffAccountMove bool
+	// The service holds this owner's controller gate when accessing idleReviewStop.
+	idleReviewStop *idleReviewerStop
 	// handoffInterrupted is the provider turn an interrupt-policy handoff
 	// stopped, so the move can say on that exact turn why it ended.
 	handoffInterrupted string

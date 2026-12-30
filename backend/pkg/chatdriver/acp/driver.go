@@ -1154,6 +1154,11 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 			return nil, errors.Errorf("%w: persistent ACP session %q does not match %q",
 				ports.ErrChatRecoveryInconclusive, live.SessionID, cfg.ProviderConversationID)
 		}
+		if live.AwaitsFirstPrompt {
+			// No turn before now reached this agent, so its first prompt still has to
+			// bring the standing instructions.
+			cfg.HasPriorTurns = false
+		}
 		var setup struct {
 			ConfigOptions []acpsdk.SessionConfigOption `json:"configOptions,omitempty"`
 			Modes         *acpsdk.SessionModeState     `json:"modes,omitempty"`

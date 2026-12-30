@@ -1455,6 +1455,13 @@ WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
   ))
 ORDER BY conversation_turns.requested_at, conversation_turns.rowid;
 
+-- name: SelectReviewerTurnSettlement :one
+SELECT state, completed_at FROM conversation_turns
+WHERE conversation_id = sqlc.arg(conversation_id) AND handled_by_review_id = sqlc.arg(review_id)
+ORDER BY (completed_at IS NULL OR state NOT IN ('completed', 'recovered', 'interrupted', 'failed', 'cancelled')) DESC,
+         completed_at DESC
+LIMIT 1;
+
 -- The latest non-discarded turn uses the same active lineage and ordering as
 -- SelectConversationTurns, independently of where late timeline items occur.
 -- name: SelectLatestConversationTurn :one

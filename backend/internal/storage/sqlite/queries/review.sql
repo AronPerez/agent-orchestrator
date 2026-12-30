@@ -66,6 +66,14 @@ UPDATE review SET controller_generation = '', updated_at = ? WHERE id = ? AND in
 SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id
 FROM review WHERE interface_mode = 'chat' AND is_archived = FALSE AND provider_conversation_id != '' ORDER BY updated_at, id;
 
+-- name: ClearStoppedReviewerHandle :execrows
+UPDATE review SET reviewer_handle_id = '', updated_at = sqlc.arg(stopped_at)
+WHERE id = sqlc.arg(id) AND interface_mode = 'chat' AND NOT is_archived
+  AND reviewer_handle_id = sqlc.arg(handle_id)
+  AND reviewer_launch_id = sqlc.arg(launch_id)
+  AND controller_generation = sqlc.arg(generation)
+  AND provider_conversation_id = sqlc.arg(provider_id);
+
 -- name: ClearReviewerHandle :exec
 UPDATE review SET reviewer_handle_id = '', updated_at = CURRENT_TIMESTAMP WHERE session_id = ?;
 
@@ -212,10 +220,12 @@ WHERE review_run.worker_notice = 'pending' AND review_run.worker_notice_attempts
   AND NOT sessions.is_terminated;
 
 -- name: MarkReviewRunNoticeSent :execrows
-UPDATE review_run SET worker_notice = 'sent' WHERE id = ? AND worker_notice = 'pending';
+UPDATE review_run SET worker_notice = 'sent', delivered_at = sqlc.arg(settled_at)
+WHERE id = sqlc.arg(id) AND worker_notice = 'pending';
 
 -- name: ClearReviewRunNotice :execrows
-UPDATE review_run SET worker_notice = '' WHERE id = ? AND worker_notice = 'pending';
+UPDATE review_run SET worker_notice = '', worker_notice_attempted_at = sqlc.arg(settled_at)
+WHERE id = sqlc.arg(id) AND worker_notice = 'pending';
 
 -- name: RecordReviewRunNoticeFailure :execrows
 -- A failed delivery keeps the notice pending and records why, for the retry
