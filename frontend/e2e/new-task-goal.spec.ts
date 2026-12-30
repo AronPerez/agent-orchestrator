@@ -846,16 +846,18 @@ test("a swarm goal with a lost answer is found after a reload, sends no file twi
 });
 
 test("another window opened during Undo leaves a thrown away swarm goal its copies @T0", async ({ page, baseURL, context }) => {
+	await page.clock.install();
 	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, firstGoal: "lost" }, "Add a size filter", TEXT);
 	fixture.releaseGoal();
 	const waiting = page.getByTestId("unsent-message-strip");
 	const other = await context.newPage();
 	await openNewTask(other);
+	await page.clock.pauseAt(Date.now() + 1_000);
 	await waiting.getByRole("button", { name: "Discard" }).click();
 	await expect(waiting).toContainText("discarded");
 	await other.reload();
 	await expect(other.getByRole("combobox", { name: "Message the agent" })).toBeVisible();
-	await other.waitForTimeout(500);
+	await page.clock.runFor(500);
 	expect(await copies(page)).toEqual([TEXT.name]);
 	await waiting.getByRole("button", { name: "Undo" }).click();
 	await expect(waiting).toContainText("Add a size filter");
