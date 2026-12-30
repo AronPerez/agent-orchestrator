@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { CancelledError, type QueryClient } from "@tanstack/react-query";
-import { Suspense, useLayoutEffect, useSyncExternalStore, type ComponentType, type PropsWithChildren } from "react";
+import { Suspense, useLayoutEffect, useMemo, useSyncExternalStore, type ComponentType, type PropsWithChildren } from "react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeSessionDeepLink } from "../../shared/deep-links";
 import { useLocalHostId } from "../hooks/useLocalHostId";
@@ -313,7 +313,7 @@ vi.mock("../hooks/useHostUpdates", async (importOriginal) => ({
 vi.mock("../lib/cloud-session", () => ({
 	useCloudSession: () => {
 		useShellMockState();
-		return { status: shellMocks.state.accountStatus, session: shellMocks.state.accountStatus === "authenticated" ? { user: { id: shellMocks.state.accountUserId } } : null };
+		return useMemo(() => ({ status: shellMocks.state.accountStatus, session: shellMocks.state.accountStatus === "authenticated" ? { user: { id: shellMocks.state.accountUserId } } : null }), [shellMocks.state.accountStatus, shellMocks.state.accountUserId]);
 	},
 }));
 vi.mock("../hooks/useSettings", () => ({ useSettings: () => ({ settings: { cloudControlPlaneUrl: "", cloudEnabled: shellMocks.state.cloudEnabled, orchestratorMode: shellMocks.state.orchestratorMode } }), useSettingsPolling: () => undefined }));
@@ -731,7 +731,7 @@ describe("shell workspace startup", () => {
 			expect(screen.getByTestId("cached-session-card")).toHaveTextContent("Local paired session");
 		}
 		act(() => useUiStore.setState({ remoteHosts: false }));
-		await waitFor(() => expect(shellMocks.navigate).toHaveBeenCalledWith({ to: "/", replace: true }));
+		await waitFor(() => expect(shellMocks.navigate).toHaveBeenCalledWith({ to: "/", replace: true, state: { scopeReset: true } }));
 		expect(screen.getByTestId("cached-session-card")).toHaveTextContent("Local paired session");
 	});
 
@@ -747,7 +747,7 @@ describe("shell workspace startup", () => {
 		if (change === "sign-out") shellMocks.state.accountStatus = "unauthenticated";
 		else shellMocks.state.accountUserId = "other-user";
 		view.rerender(<Suspense fallback={null}><ShellRoute /></Suspense>);
-		await waitFor(() => expect(shellMocks.navigate).toHaveBeenCalledWith({ to: "/", replace: true }));
+		await waitFor(() => expect(shellMocks.navigate).toHaveBeenCalledWith({ to: "/", replace: true, state: { scopeReset: true } }));
 		expect(screen.queryByTestId("cached-session-card")).not.toBeInTheDocument();
 		expect(screen.queryByText("Account A private session")).not.toBeInTheDocument();
 	});
@@ -2648,7 +2648,7 @@ describe("shell session deep links", () => {
 		});
 		click(ambiguous);
 		expect(shellMocks.navigate).toHaveBeenCalledTimes(1);
-		expect(useUiStore.getState().globalToast?.title).toContain("Session not found");
+		expect(useUiStore.getState().globalToast?.title).toContain("more than one machine");
 		expect(getSession).not.toHaveBeenCalled();
 	});
 
@@ -2949,10 +2949,9 @@ describe("shell session deep links", () => {
 			expect(useUiStore.getState().globalToast).not.toBeNull();
 			return;
 		}
-		expect(shellMocks.navigate).toHaveBeenCalledExactlyOnceWith({
-			to: "/host/$hostId/project/$projectId/session/$sessionId",
-			params: { hostId: "box-b", projectId: "duplicate", sessionId: "worker" },
-		});
+		// The fork keeps develop's "refuses a link matching sessions on two remote hosts: %s" refusal.
+		expect(shellMocks.navigate).not.toHaveBeenCalled();
+		expect(useUiStore.getState().globalToast?.title).toBe("This link matches sessions on more than one machine. Open it from the machine you meant.");
 	});
 
 	it("drops a pending Chat lookup when the user selects a different New Chat project", async () => {
@@ -3319,6 +3318,7 @@ describe("shell session deep links", () => {
 		expect(shellMocks.navigate).toHaveBeenCalledWith({
 			to: "/projects/$projectId/sessions/$sessionId",
 			params: { projectId: "cloud-project", sessionId: "cloud-session" },
+			state: { linkedSession: { projectId: "cloud-project", sessionId: "cloud-session", scope: "cloud" } },
 		});
 	});
 

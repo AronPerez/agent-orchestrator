@@ -1199,7 +1199,7 @@ describe("decision alert grouping", () => {
 		source.dispatch("notification_created", { ...first, id: "toast_2" });
 		expect(showNotificationMock).toHaveBeenCalledTimes(1);
 		expect(showNotificationMock).toHaveBeenCalledWith({
-			id: "decision:dec_toast", title: "Decision needed · Shop", body: "Ship it?", type: "decision_needed", watched: false,
+			id: "decision:dec_toast", title: "Decision needed · Shop", body: "Ship it?", type: "decision_needed", watched: false, alertWhenFocused: false,
 		});
 	});
 });

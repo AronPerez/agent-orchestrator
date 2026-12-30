@@ -1340,11 +1340,11 @@ describe("ChatWorkspace steering", () => {
 		expect(promptBubble).toHaveClass("rounded-br-xs");
 		expect(promptBubble).not.toHaveClass("rounded-tr-xs");
 		expect(promptRow.querySelector("[data-bubble-actions]")).not.toBeNull();
-		const firstSteerRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-1"]')!;
+		const firstSteerRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-1"].relative')!;
 		const firstSteerBubble = firstSteerRow.querySelector<HTMLElement>("[data-chat-focus-bubble]")!;
 		expect(firstSteerRow).toHaveClass("-mt-1.5");
 		expect(firstSteerBubble).toHaveClass("rounded-tr-xs", "rounded-br-xs");
-		const secondSteerRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-2"]')!;
+		const secondSteerRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-2"].relative')!;
 		const secondSteerBubble = secondSteerRow.querySelector<HTMLElement>("[data-chat-focus-bubble]")!;
 		expect(secondSteerRow).toHaveClass("-mt-1.5");
 		expect(secondSteerBubble).toHaveClass("rounded-tr-xs");
@@ -1421,7 +1421,7 @@ describe("ChatWorkspace steering", () => {
 		const promptRow = document.querySelector<HTMLElement>('[data-chat-focus-id="u-1"]')!;
 		expect(promptRow.querySelector(".cursor-chat-human-message")).not.toHaveClass("rounded-br-xs");
 		expect(promptRow.querySelector("[data-bubble-actions]")).toBeNull();
-		const steerRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-1"]')!;
+		const steerRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-1"].relative')!;
 		expect(steerRow).not.toHaveClass("-mt-1.5");
 		expect(steerRow.querySelector("[data-chat-focus-bubble]")).not.toHaveClass("rounded-tr-xs");
 	});
@@ -1461,7 +1461,7 @@ describe("ChatWorkspace steering", () => {
 			/>,
 		);
 
-		const steerRow = () => document.querySelector<HTMLElement>('[data-chat-focus-id="steer-1"]')!;
+		const steerRow = () => document.querySelector<HTMLElement>('[data-chat-focus-id="steer-1"].relative')!;
 		expect(steerRow()).toHaveClass("-mt-1.5");
 		expect(steerRow().querySelector("[data-chat-focus-bubble]")).toHaveClass("rounded-tr-xs");
 
@@ -1500,7 +1500,7 @@ describe("ChatWorkspace steering", () => {
 
 		const promptRow = document.querySelector<HTMLElement>('[data-chat-focus-id="u-1"]')!;
 		expect(promptRow.querySelector(".cursor-chat-human-message")).toHaveClass("rounded-br-xs");
-		const pendingRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-pending"]')!;
+		const pendingRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-pending"].relative')!;
 		expect(pendingRow).toHaveClass("-mt-1.5");
 		expect(pendingRow.querySelector("[data-chat-focus-bubble]")).toHaveClass("rounded-tr-xs");
 		expect(pendingRow.querySelector("[data-chat-focus-bubble]")).not.toHaveClass("rounded-br-xs");
@@ -1536,10 +1536,10 @@ describe("ChatWorkspace steering", () => {
 			/>,
 		);
 
-		const deliveredRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-delivered"]')!;
+		const deliveredRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-delivered"].relative')!;
 		expect(within(deliveredRow).getByText("Steered")).toBeVisible();
 		expect(deliveredRow.querySelector("[data-chat-focus-bubble]")).not.toHaveClass("rounded-br-xs");
-		const nextPendingRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-pending"]')!;
+		const nextPendingRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-pending"].relative')!;
 		expect(nextPendingRow).not.toHaveClass("-mt-1.5");
 		expect(nextPendingRow.querySelector("[data-chat-focus-bubble]")).not.toHaveClass("rounded-tr-xs");
 	});
@@ -1578,7 +1578,7 @@ describe("ChatWorkspace steering", () => {
 		const promptRow = document.querySelector<HTMLElement>('[data-chat-focus-id="u-1"]')!;
 		expect(promptRow.querySelector(".cursor-chat-human-message")).not.toHaveClass("rounded-br-xs");
 		expect(promptRow.querySelector("[data-bubble-actions]")).toBeNull();
-		const steerRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-media"]')!;
+		const steerRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-media"].relative')!;
 		expect(steerRow).not.toHaveClass("-mt-1.5");
 		expect(steerRow.querySelector("[data-chat-focus-bubble]")).not.toHaveClass("rounded-tr-xs");
 	});
@@ -1614,7 +1614,7 @@ describe("ChatWorkspace steering", () => {
 
 		const promptRow = document.querySelector<HTMLElement>('[data-chat-focus-id="u-1"]')!;
 		expect(promptRow.querySelector(".cursor-chat-human-message")).not.toHaveClass("rounded-br-xs");
-		const steerRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-1"]')!;
+		const steerRow = document.querySelector<HTMLElement>('[data-chat-focus-id="steer-1"].relative')!;
 		expect(steerRow).not.toHaveClass("-mt-1.5");
 		expect(steerRow.querySelector("[data-chat-focus-bubble]")).not.toHaveClass("rounded-tr-xs");
 	});
