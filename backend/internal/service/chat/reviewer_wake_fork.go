@@ -52,7 +52,7 @@ func (s *Service) wakeIdleReviewer(ctx context.Context, owner domain.Conversatio
 	if err != nil || !found || review.IdleStoppedAt == nil {
 		return err
 	}
-	wakeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chatWakeLimit)
+	wakeCtx, cancel := s.wakeContext(ctx)
 	defer cancel()
 	return wake(wakeCtx, review)
 }

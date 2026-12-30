@@ -5,18 +5,22 @@ package acp
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
+	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
 	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/review"
@@ -151,7 +155,7 @@ func TestAMessageWakesAnIdleStoppedReviewer(t *testing.T) {
 	}
 }
 
-func (r *idleReviewer) holdWake(msg ports.ChatUserMessage) <-chan error {
+func (r *idleReviewer) holdResume() {
 	t := r.t
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(r.reviewer.agent, "hold-resume"), nil, 0o600); err != nil {
@@ -162,6 +166,12 @@ func (r *idleReviewer) holdWake(msg ports.ChatUserMessage) <-chan error {
 		defer cancel()
 		return r.eng.WakeReviewer(ctx, row)
 	})
+}
+
+func (r *idleReviewer) holdWake(msg ports.ChatUserMessage) <-chan error {
+	t := r.t
+	t.Helper()
+	r.holdResume()
 	request, disconnect := context.WithCancel(t.Context())
 	t.Cleanup(disconnect)
 	sent := make(chan error, 1)
@@ -172,6 +182,56 @@ func (r *idleReviewer) holdWake(msg ports.ChatUserMessage) <-chan error {
 	eventually(t, "reviewer never began resuming", func() bool { return r.asked("session/resume") == 1 })
 	disconnect()
 	return sent
+}
+
+func TestHTTPShutdownCancelsReviewerWake(t *testing.T) {
+	r := newStoppedReviewer(t)
+	r.holdResume()
+	srv, err := httpd.NewWithDeps(config.Config{
+		Host: config.LoopbackHost, RunFilePath: filepath.Join(r.folder, "running.json"), ShutdownTimeout: 3 * time.Second,
+	}, nil, nil, httpd.APIDeps{Conversations: r.svc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(t.Context()) }()
+	defer srv.RequestShutdown()
+	ctx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	url := "http://" + srv.Addr().String() + "/api/v1/reviews/" + testReview + "/conversation/messages"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(`{"text":"question","clientMessageId":"one"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	sent := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			err = errors.New(resp.Status)
+		}
+		sent <- err
+	}()
+	eventually(t, "HTTP send did not start a resume", func() bool { return r.asked("session/resume") == 1 })
+	disconnect()
+	if err := <-sent; !errors.Is(err, context.Canceled) {
+		t.Fatalf("disconnect returned %v", err)
+	}
+	srv.RequestShutdown()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := r.written(); len(got) != 0 {
+		t.Fatalf("cancelled question stored: %v", got)
+	}
+	r.restartService()
+	r.reviewer.agent = t.TempDir()
+	if err := r.write("one"); err != nil {
+		t.Fatal(err)
+	}
+	r.reviewer.waitForPrompt(1)
+	r.expectResumedOnce()
 }
 
 type shutdownChat struct {

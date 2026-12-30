@@ -135,6 +135,8 @@ type Service struct {
 	draftGen           uint64
 	draftCleared       func(domain.SessionID)
 	wakeMu             sync.Mutex
+	wakeLifetime       context.Context
+	cancelWakes        context.CancelFunc
 	waking             map[domain.SessionID]int
 	sendHolds          map[domain.SessionID]chan struct{}
 	hibernatedAppends  map[domain.SessionID]int
@@ -469,7 +471,10 @@ func New(opts Options) *Service {
 	if media == nil {
 		media, _ = opts.Renders.(MediaFiles)
 	}
+	wakeLifetime, cancelWakes := context.WithCancel(context.Background())
 	svc := &Service{
+		wakeLifetime:           wakeLifetime,
+		cancelWakes:            cancelWakes,
 		store:                  opts.Store,
 		reader:                 opts.Reader,
 		pageReader:             opts.PageReader,
