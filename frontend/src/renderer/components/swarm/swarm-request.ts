@@ -4,7 +4,8 @@ import { agentLabel } from "../../lib/agent-options";
 import { apiErrorCode, apiErrorMessage } from "../../lib/api-client";
 import { toWireAttachments, type OutgoingAttachment } from "../../lib/attachment-uploads";
 import { rememberAttachmentName } from "../../lib/chat-attachment-names";
-import type { ChatDraftAttachment } from "../../lib/chat-drafts";
+import { newChatDraftScope, type ChatDraftAttachment } from "../../lib/chat-drafts";
+import { keepHeldFilesOf, pruneHeldFiles } from "../../lib/held-files";
 import { clientForSessionHost } from "../../lib/host-clients";
 import { LOCAL_HOST, sessionUiKey } from "../../lib/hosts";
 import { spawnOrchestrator } from "../../lib/spawn-orchestrator";
@@ -32,7 +33,9 @@ export type SwarmStart = {
 	files: SwarmFile[];
 	/** The box's own staged files, put back if nothing is sent. */
 	boxFiles?: ChatDraftAttachment[];
-	/** Where those are staged, to give them up once the goal is there. */
+	/** The box's files that are staged nowhere and have a saved copy, put back the same way. */
+	heldFiles?: ChatDraftAttachment[];
+	/** Where the staged ones are, to give them up once the goal is there. */
 	boxSessionId?: string;
 	/** The newest row of the asking chat, after which the goal stands there. */
 	afterSequence?: number;
@@ -56,6 +59,7 @@ export type SwarmRequest = {
 	workers: SwarmWorker[];
 	suggestedFor?: string;
 	boxFiles: ChatDraftAttachment[];
+	heldFiles?: ChatDraftAttachment[];
 	boxSessionId?: string;
 	afterSequence?: number;
 	/** The recipient and exactly what was sent, set just before the send: without them nothing has left the app. */
@@ -68,7 +72,7 @@ export type SwarmRequest = {
 	/** Some of the box's files were only in memory, so a restart loses them. */
 	unsavedFiles?: true;
 	/** Nothing is out: the text, rows and files go back into the box. */
-	back?: { error?: string };
+	back?: { error?: string; /** Never stored: they are in this page's box already, which could not be saved whole. */ inBox?: true };
 };
 
 export type SwarmStartResult =
@@ -124,6 +128,7 @@ const STORAGE_KEY = "ao.newTask.swarm.v1";
 const ON_STORAGE_KEY = "ao.swarm.on.v1";
 const WORKERS_STORAGE_KEY = "ao.swarm.workers.v1";
 const SUGGESTED_FOR_STORAGE_KEY = "ao.swarm.goals.v1";
+const DISCARDED_FILES_STORAGE_KEY = "ao.swarm.discardedFiles.v1";
 export const SWARM_UNDO_MS = 5000;
 const SEND_ANSWER_TIMEOUT_MS = 60_000;
 // Images travel inside the request, which takes far longer to upload over a slow link.
@@ -152,6 +157,16 @@ function writeJson(key: string, value: unknown): boolean {
 		return window.localStorage.getItem(key) === text;
 	} catch {
 		return false;
+	}
+}
+
+/** Puts back what `getItem` gave, or removes it. */
+function putStored(key: string, value: string | null) {
+	try {
+		if (value === null) window.localStorage.removeItem(key);
+		else window.localStorage.setItem(key, value);
+	} catch {
+		// It stays as it is.
 	}
 }
 
@@ -206,8 +221,55 @@ export const useSwarmStore = create<SwarmState>(() => ({
 	chosen: {},
 }));
 
-/** What a send took out of a box, by swarmKey: files not staged anywhere live only here. */
+/** What a send took out of a box, by swarmKey, for as long as this page lives. */
 export const takenFiles = new Map<string, FileAttachment[]>();
+
+const boxFileIds = ({ boxFiles, heldFiles = [] }: SwarmRequest) => [...boxFiles, ...heldFiles].map(({ id }) => id);
+
+/** By the goal's message id, the box's files a Discard may still bring back, where every window and a restart see them. */
+type DiscardedFiles = Record<string, { hostId?: string; ids: string[]; until: number }>;
+
+function discardedFiles(): DiscardedFiles {
+	const stored = readJson(DISCARDED_FILES_STORAGE_KEY);
+	if (!stored || typeof stored !== "object") return {};
+	return Object.fromEntries(Object.entries(stored as DiscardedFiles).filter(([, files]) => Array.isArray(files?.ids) && typeof files.until === "number"));
+}
+
+/** Saves the ones whose Undo is not over. */
+function saveDiscardedFiles(files: DiscardedFiles) {
+	const undoable = Object.entries(files).filter(([, { until }]) => until > Date.now());
+	// Not even an empty record stays: in full storage a goal brought back needs all the room it had.
+	if (undoable.length > 0) writeJson(DISCARDED_FILES_STORAGE_KEY, Object.fromEntries(undoable));
+	else putStored(DISCARDED_FILES_STORAGE_KEY, null);
+}
+
+function noteDiscardedFiles(request: SwarmRequest, until: number) {
+	if (!request.sessionId) saveDiscardedFiles({ ...discardedFiles(), [request.clientMessageId]: { hostId: request.hostId, ids: boxFileIds(request), until } });
+}
+
+// A goal still out, refused or just discarded may bring its files back; another window's is only in storage.
+keepHeldFilesOf(() => {
+	const { requests, discarded } = useSwarmStore.getState();
+	return [
+		...[requests, storedRequests(), discarded].flatMap((goals) => Object.values(goals)).flatMap(boxFileIds),
+		...Object.values(discardedFiles()).flatMap(({ ids, until }) => until > Date.now() ? ids : []),
+	];
+});
+
+// The app was quit, or its window closed, while Undo was offered: nothing else lets go of those files.
+for (const { hostId, until } of Object.values(discardedFiles())) {
+	window.setTimeout(() => {
+		saveDiscardedFiles(discardedFiles());
+		void pruneHeldFiles(newChatDraftScope(hostId));
+	}, Math.min(SWARM_UNDO_MS, Math.max(0, until - Date.now())));
+}
+
+/** The goal will not come back to the box: what the box kept for that goes, also when New task is closed. */
+function letGoOfBoxFiles(key: string, request: SwarmRequest) {
+	takenFiles.delete(key);
+	release(request.hostId, request.boxSessionId, request.boxFiles);
+	if (!request.sessionId) void pruneHeldFiles(newChatDraftScope(request.hostId));
+}
 
 /** Whether a send of it may have left the app. */
 function isOut(request: SwarmRequest | undefined): request is SwarmRequest & { orchestratorId: string; text: string } {
@@ -230,7 +292,12 @@ export function setSwarmOn(draftId: string, value: boolean) {
 
 export function setSwarmWorkers(draftId: string, workers: SwarmWorker[]) {
 	setEntry("workers", draftId, workers.length > 0 ? workers : undefined);
-	writeJson(WORKERS_STORAGE_KEY, useSwarmStore.getState().workers);
+	saveSwarmWorkers();
+}
+
+/** Reports whether every box's rows would survive a restart. */
+export function saveSwarmWorkers(): boolean {
+	return writeJson(WORKERS_STORAGE_KEY, useSwarmStore.getState().workers);
 }
 
 export function setSwarmSuggestedFor(draftId: string, key: string | undefined) {
@@ -243,7 +310,7 @@ export function setSwarmSuggestedFor(draftId: string, key: string | undefined) {
 function keep(key: string, request: SwarmRequest | undefined): boolean {
 	setEntry("requests", key, request);
 	const stored = storedRequests();
-	if (request) stored[key] = request;
+	if (request) stored[key] = request.back ? { ...request, back: { ...request.back, inBox: undefined } } : request;
 	else delete stored[key];
 	return writeJson(STORAGE_KEY, stored);
 }
@@ -336,12 +403,11 @@ export function forgetAwaitedSwarm(sessionKey: string) {
 /** The service has the goal: the chat keeps showing it, and the box's own copies are done with. */
 function arrived(key: string, request: SwarmRequest): SwarmStartResult {
 	keep(key, undefined);
-	takenFiles.delete(key);
 	setEntry("looked", key, undefined);
 	setEntry("sent", key, [...(useSwarmStore.getState().sent[key] ?? []), request]);
 	// New task's goal has no chat of its own: the panel opens in the orchestrator's.
 	if (!request.sessionId && request.orchestratorId) setEntry("awaited", awaitedAt(request, request.orchestratorId), request.clientMessageId);
-	release(request.hostId, request.boxSessionId, request.boxFiles);
+	letGoOfBoxFiles(key, request);
 	return { status: "sent" };
 }
 
@@ -410,6 +476,7 @@ async function deliver(key: string, request: SwarmRequest, start: SwarmStart): P
 
 /** One press, at most one send: a press while another is out or kept does nothing. */
 export async function startSwarm(start: SwarmStart): Promise<SwarmStartResult> {
+	const heldFiles = start.heldFiles ?? [];
 	const key = swarmKey(start.hostId, start.projectId, start.sessionId);
 	const { requests, busy, discarded } = useSwarmStore.getState();
 	if (busy[key] || requests[key] || discarded[key]) return { status: "ignored" };
@@ -423,8 +490,8 @@ export async function startSwarm(start: SwarmStart): Promise<SwarmStartResult> {
 		workers: start.workers,
 		...(start.suggestedFor === undefined ? {} : { suggestedFor: start.suggestedFor }),
 		boxFiles: start.boxFiles ?? [],
-		// A file with no path has no saved copy.
-		...(start.files.some((file) => !file.path) ? { unsavedFiles: true as const } : {}),
+		...(heldFiles.length > 0 ? { heldFiles } : {}),
+		...(start.files.filter((file) => !file.path).length > heldFiles.length ? { unsavedFiles: true as const } : {}),
 		...(start.boxSessionId ? { boxSessionId: start.boxSessionId } : {}),
 		...(start.afterSequence === undefined ? {} : { afterSequence: start.afterSequence }),
 		files: [],
@@ -613,6 +680,44 @@ export function forgetSwarmRequest(key: string) {
 	keep(key, undefined);
 }
 
+/** Keeps of a goal in the box what a restart would lose: the files left there, and the text and rows until each is saved. */
+export function keepSwarmRequest(key: string, request: SwarmRequest, saved: { text: boolean; workers: boolean; attached?: string[] }): SwarmRequest {
+	const left = <T extends { id: string }>(files: T[]) => files.filter(({ id }) => saved.attached?.includes(id) ?? true);
+	const taken = takenFiles.get(key);
+	if (taken) takenFiles.set(key, left(taken));
+	const next: SwarmRequest = {
+		...request,
+		draftText: saved.text ? "" : request.draftText,
+		workers: saved.workers ? [] : request.workers,
+		boxFiles: left(request.boxFiles),
+		...(request.heldFiles ? { heldFiles: left(request.heldFiles) } : {}),
+		back: { ...request.back, inBox: true },
+	};
+	// The same object while nothing changed, or each try would draw the page again.
+	const kept = JSON.stringify(next) === JSON.stringify(request) ? request : next;
+	keep(key, kept);
+	return kept;
+}
+
+/**
+ * Tries to save the box, and every box's rows, in the room of a goal that is back in it. All of it is saved and the goal
+ * forgotten, or storage is left as it was: a part of it could take the room that the goal needs to be kept.
+ */
+export function saveInsteadOfSwarmRequest(key: string, request: SwarmRequest, saveBox: () => boolean): boolean {
+	const keys = [WORKERS_STORAGE_KEY, STORAGE_KEY];
+	let before: Array<string | null>;
+	try {
+		before = keys.map((name) => window.localStorage.getItem(name));
+	} catch {
+		return false;
+	}
+	keep(key, undefined);
+	if (saveSwarmWorkers() && saveBox()) return true;
+	keys.forEach((name, at) => putStored(name, before[at] ?? null));
+	setEntry("requests", key, request);
+	return false;
+}
+
 const discarding = new Map<string, number>();
 
 /** Gives up on a goal the orchestrator did not get. Its files stay until Undo is gone. */
@@ -621,14 +726,16 @@ export function dropSwarmRequest(key: string) {
 	const request = requests[key];
 	if (!request || busy[key]) return;
 	if (request.sessionId) forgetAwaitedSwarm(awaitedAt(request, request.sessionId));
+	// In this order, and the other way round on Undo, one takes the other's room in full storage.
 	keep(key, undefined);
+	noteDiscardedFiles(request, Date.now() + SWARM_UNDO_MS);
 	setEntry("looked", key, undefined);
 	setEntry("discarded", key, request);
 	discarding.set(key, window.setTimeout(() => {
 		setEntry("discarded", key, undefined);
-		takenFiles.delete(key);
+		noteDiscardedFiles(request, 0);
 		release(request.hostId, request.orchestratorId, request.files);
-		release(request.hostId, request.boxSessionId, request.boxFiles);
+		letGoOfBoxFiles(key, request);
 	}, SWARM_UNDO_MS));
 }
 
@@ -637,5 +744,6 @@ export function restoreSwarmRequest(key: string) {
 	if (!request) return;
 	window.clearTimeout(discarding.get(key));
 	setEntry("discarded", key, undefined);
+	noteDiscardedFiles(request, 0);
 	keep(key, request);
 }
