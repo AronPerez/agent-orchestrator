@@ -1492,6 +1492,9 @@ type ChatEvent struct {
 	// provider supplies one. It is deliberately distinct from ProviderItemID:
 	// start, delta and completion events commonly share one item id.
 	ProviderEventID string
+	// EarlierEventID is a second identity a replayed piece of text may have been
+	// stored under. A piece stored under it is not added again.
+	EarlierEventID string
 
 	// ProviderTurnID is set on every event that belongs to a turn.
 	ProviderTurnID string
@@ -1526,6 +1529,9 @@ type ChatEvent struct {
 	// as "the streamed text was wrong": a projection that replaced an accumulation
 	// with an empty settle would erase reasoning the user watched arrive.
 	Text string
+	// TextMayLackStart says the adapter may have seen only the last part of the text,
+	// because the item began before it was listening.
+	TextMayLackStart bool
 
 	// ActivityKind and ActivityStatus are set on activity events.
 	ActivityKind   domain.ActivityKind
