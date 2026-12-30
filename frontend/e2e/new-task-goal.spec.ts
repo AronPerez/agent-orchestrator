@@ -1021,6 +1021,32 @@ for (const reloads of [false, true]) test(`a start that got no answer never lock
 	await expect(page).toHaveURL(new RegExp(`sessions/${workerId}`));
 });
 
+test("a manager's approval fallback waits for Swarm to turn off @T0", async ({ page }) => {
+	const refusal = {
+		code: "SESSION_MODE_UNSUPPORTED",
+		message: "This provider cannot satisfy the selected approval policy",
+		details: { missingCapabilities: ["approvals"], allowedApprovalModes: ["bypass-permissions"] },
+	};
+	const { requests, workerId, task, sendButton } = await openNewTask(page, { swarm: true, refusal });
+	await page.goto("/#/new?project=storefront&manager=release");
+	const chip = page.getByRole("button", { name: "Manager: release. Clear manager" });
+	const fallback = page.getByRole("button", { name: "Start without approvals" });
+	await expect(chip).toBeVisible();
+	await task.fill("Add a size filter");
+	await sendButton.click();
+	await expect(fallback).toBeEnabled();
+	await page.getByRole("button", { name: "Add", exact: true }).click();
+	await page.getByRole("menuitem", { name: /Start swarm/ }).click();
+	await expect(chip).toBeHidden();
+	await expect(fallback).toBeHidden();
+	await page.getByRole("button", { name: "Swarm mode is on. Turn it off" }).click();
+	await expect(chip).toBeVisible();
+	await fallback.click();
+	await expect(page).toHaveURL(new RegExp(`sessions/${workerId}`));
+	expect(requests).toHaveLength(2);
+	expect(requests[1]).toMatchObject({ managerSessionId: "release", approvalMode: "bypass-permissions" });
+});
+
 test("a start for a manager that got no answer comes back on Home with its manager and file, also when the manager has closed @T0", async ({ page }) => {
 	// Until the page is opened again the service is too old to say, so the send stays as it was saved.
 	let found: "none" | undefined;

@@ -2559,15 +2559,22 @@ describe("New task for a manager", () => {
 		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "proj-1", managerId: "release" });
 	});
 
-	it("puts the manager away while Swarm is on", async () => {
+	it.each([false, true])("hides the manager and fallback while Swarm is on (error action: %s)", async (withAction) => {
 		h.swarmRoutes = true;
+		h.fallbackAction = "tui";
+		h.error = "Chat is unavailable";
+		if (withAction) h.errorAction = { label: "Update agent", onClick: vi.fn() };
+		const fallback = () => screen.queryByRole("button", { name: "Create as Terminal UI" });
 		show();
+		expect(fallback()).toBeEnabled();
 		await userEvent.click(await screen.findByRole("button", { name: "Add" }));
 		await userEvent.click(await screen.findByRole("menuitem", { name: /^Start swarm/ }));
 		expect(h.swarm!.on).toBe(true);
 		expect(chip()).toBeNull();
+		expect(fallback()).toBeNull();
 		act(() => h.swarm!.turnOff());
 		expect(chip()).toBeInTheDocument();
+		expect(fallback()).toBeEnabled();
 	});
 
 	it("has no manager in Cloud or in a problem report", () => {

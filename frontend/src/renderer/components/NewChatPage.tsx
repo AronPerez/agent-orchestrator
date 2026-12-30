@@ -963,6 +963,7 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 	const loadErrorInComposer = task.remoteLoadError === reportedLoadError;
 	// The composer already shows a refused send's reason with its brief: the notice keeps only the way out.
 	const sendErrorInComposer = task.error !== undefined && task.error === reportedSendError;
+	const showFallback = !swarmBox.on && task.fallbackAction !== undefined;
 	// A lost send is being asked about, so its recovery has nothing to report yet.
 	const notice = pending ? null : failedRecovery && !(recoveryId && launchCheck.quiet) ? (
 		<p role="alert" className="px-1 text-xs text-destructive">{t("chat.draft.saveFailed")}</p>
@@ -978,12 +979,12 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 					className="min-w-0 max-w-40 rounded border border-current bg-background px-2 py-1 text-foreground"
 				/> : null}
 				<Button size="sm" variant="ghost" disabled={Boolean(task.errorAction.input && !task.errorAction.input.value.trim())} onClick={task.errorAction.onClick}>{task.errorAction.label}</Button>
-				{task.fallbackAction ? <Button size="sm" variant="secondary" disabled={attachmentsPreparing} onClick={() => void sendFallback()}>{task.fallbackLabel}</Button> : null}
+				{showFallback ? <Button size="sm" variant="secondary" disabled={attachmentsPreparing} onClick={() => void sendFallback()}>{task.fallbackLabel}</Button> : null}
 			</div> : null}
 		</div>
 	) : task.status ? (
 		<p role="status" className="px-1 text-xs text-foreground">{task.status}</p>
-	) : task.fallbackAction ? (
+	) : showFallback ? (
 		<div className="flex items-center justify-end">
 				<Button size="sm" variant="secondary" disabled={!task.canSubmit || attachmentsPreparing || goalIncomplete || pendingLaunch?.terminal === 1 || probingRecovery || failedRecovery} onClick={() => void sendFallback()}>{task.fallbackLabel}</Button>
 		</div>
