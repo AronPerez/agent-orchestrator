@@ -27,6 +27,7 @@ func TestWorkerBriefNamesTheSessionThatStartedIt(t *testing.T) {
 		attributed      bool
 		differentParent bool
 		remote          bool // the start call names a session of another computer
+		olderCommand    bool // it names only the parent
 	}{
 		{name: "spawn from a session", caller: "spawner", attributed: true},
 		{name: "background start from a session", async: true, caller: "spawner", attributed: true},
@@ -36,6 +37,8 @@ func TestWorkerBriefNamesTheSessionThatStartedIt(t *testing.T) {
 		{name: "caller this daemon does not know", caller: "elsewhere-1"},
 		{name: "session of another computer", remote: true},
 		{name: "session of another computer, background start", async: true, remote: true},
+		{name: "session of another computer, older command", olderCommand: true},
+		{name: "session of another computer, older command, background start", async: true, olderCommand: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -96,9 +99,11 @@ func TestWorkerBriefNamesTheSessionThatStartedIt(t *testing.T) {
 				}
 				cfg.ParentSessionID = parent.ID
 			}
-			if tc.remote {
+			if tc.remote || tc.olderCommand {
 				// Its id is also a session's here, which did not write the brief.
 				cfg.ParentHostID, cfg.ParentSessionID = "h_laptop", spawner.ID
+			}
+			if tc.remote {
 				cfg.SenderName, cfg.SenderHost = "repo-2 on laptop", domain.SenderHost{HostID: "h_laptop", SessionID: string(spawner.ID)}
 			}
 			rec, _, _, err := m.Spawn(request, cfg)
