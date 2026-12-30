@@ -386,7 +386,7 @@ type storeThatCannotFinishText struct {
 	calls int
 }
 
-func (s *storeThatCannotFinishText) FinishLostTurnlessText(context.Context, string, time.Time) error {
+func (s *storeThatCannotFinishText) FinishLostTurnlessWork(context.Context, string, time.Time) error {
 	s.calls++
 	return errors.New("no")
 }

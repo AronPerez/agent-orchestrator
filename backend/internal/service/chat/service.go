@@ -1577,7 +1577,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		s.failOrphanedRequests(ctx, cfg.SessionID, conversation.ID, keptQuestions, s.now())
 	}
 	if settlesOrphans {
-		s.finishLostTurnlessText(ctx, cfg.SessionID, conversation.ID)
+		s.finishLostTurnlessWork(ctx, cfg.SessionID, conversation.ID)
 	}
 	// A live reconnect restores neither settled-turn notices nor open compactions.
 	s.settleStrandedActivities(ctx, cfg.SessionID, conversation.ID)
