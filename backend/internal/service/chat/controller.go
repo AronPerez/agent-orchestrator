@@ -2339,6 +2339,7 @@ func (c *Controller) retryTurnLocked(ctx context.Context, turnID string, armVers
 		retryMessage.SenderSessionID = prompt.SenderSessionID
 		retryMessage.SenderProjectID = prompt.SenderProjectID
 		retryMessage.SenderDisplayName = prompt.SenderDisplayName
+		retryMessage.SenderHost = prompt.SenderHost
 	}
 	var created bool
 	if armVersion != nil {

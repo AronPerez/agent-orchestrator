@@ -190,6 +190,10 @@ type SpawnConfig struct {
 	// did: it wrote the opening prompt. A subagent's parent is sent the result
 	// only when it is that one.
 	SenderSessionID domain.SessionID
+	// SenderName and SenderHost name the session on another computer that wrote
+	// a worker's opening prompt. They give it no rights.
+	SenderName string
+	SenderHost domain.SenderHost
 	// AwaitSubagent says the caller reads the subagent's result itself.
 	AwaitSubagent bool
 	// Fork makes this spawn a copy of another session. Nil for ordinary spawns.

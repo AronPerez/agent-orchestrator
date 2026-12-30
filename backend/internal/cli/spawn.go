@@ -103,6 +103,10 @@ type spawnRequest struct {
 	// the worktree and agent are up, as the desktop's new task does. The CLI
 	// then waits for the start to settle so failures still reach the caller.
 	Async bool `json:"async,omitempty"`
+
+	// SenderName and SenderHost name this session to another computer.
+	SenderName string         `json:"senderName,omitempty"`
+	SenderHost *senderHostAPI `json:"senderHost,omitempty"`
 }
 
 type spawnedSession struct {
@@ -367,9 +371,13 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			if opts.requestID != "" {
 				req.ClientRequestID = directRequestID(opts.project, opts.requestID)
 			}
-			// A session id names a session on this machine only.
-			if ctx.host != "" {
+			// A session id names a session on this machine only. A --url start that can be
+			// repeated still sends it: it must stay the request an earlier version sent.
+			if ctx.host != "" || (parentHostID != "" && req.ClientRequestID == "") {
 				req.SenderSessionID = ""
+			}
+			if ctx.host != "" || parentHostID != "" {
+				req.SenderName, req.SenderHost = ctx.briefSender(cmd.Context(), parentHostID)
 			}
 			var res spawnResult
 			if err := ctx.postMessage(cmd.Context(), "sessions", req, &res, opts.files, req.ClientRequestID); err != nil {
