@@ -10,7 +10,7 @@ import { keepDaemonAlive } from "./daemon-owner";
 import { createListenPortScanner, parseRunFile } from "../shared/daemon-discovery";
 import { resolveDaemonFromPort, type DaemonProbe, type DaemonProber } from "../shared/daemon-attach";
 import { daemonExitReason } from "../shared/daemon-exit-reason";
-import { bundledDaemonMissingMessage } from "../shared/daemon-launch";
+import { bundledDaemonBinaryName, bundledDaemonMissingMessage } from "../shared/daemon-launch";
 import { childStdioDrained } from "./child-stdio-drained";
 import { finishUpdateQuit } from "./update-quit";
 import { browserDaemonOwnershipDecision, browserRuntimeRecoveryDecision, keepAliveForReplacement, portHolderPidToReplace, shouldReplaceDaemonForStartup } from "../shared/daemon-takeover";
@@ -53,7 +53,7 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
-function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean } = {}) {
+function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean; command?: string; devDaemonBinary?: string } = {}) {
 	let shellEnvReady: Promise<void> = Promise.resolve();
 	let marker: string | Error = JSON.stringify({ pid: 42, port: 3001 });
 	const read = vi.fn(async () => {
@@ -86,7 +86,8 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 	const lifecycleLog = vi.fn();
 	const planDaemonSpawnIsolation = vi.fn(async (): Promise<unknown> => ({ kind: "unchanged", reason: "disabled" }));
 	const applyDaemonOomScoreAdj = vi.fn(() => 300);
-	const openSync = vi.fn(() => 73);
+	const logDrain = { output: 73, close: vi.fn() };
+	const openDesktopDaemonLog = vi.fn(async () => logDrain);
 	let updateRestart = false;
 	let quitEventHeld = Promise.resolve();
 	const quitTelemetry = { begin: vi.fn(), finish: vi.fn((_result: string) => quitEventHeld) };
@@ -95,7 +96,7 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 		installedBuildGuard: undefined,
 		lifecycleLog, planDaemonSpawnIsolation, applyDaemonOomScoreAdj,
 		console, Date, AbortSignal, fetch, setTimeout, clearTimeout, setInterval, clearInterval, Buffer, path,
-		openSync, closeSync: vi.fn(),
+		openDesktopDaemonLog, bundledDaemonBinaryName, desktopDataDir: "/owned/data",
 		process: { env, platform, resourcesPath: "/owned/lab", kill },
 		os: { homedir: () => "/owned/home" }, app, ipcMain: { handle: (name: string, handler: () => unknown) => ipc.set(name, handler) },
 		browserQuitRequested: false, daemonOutput: "", supervisorLink: { dispose: supervisorDisposed }, appRunId: "test-app",
@@ -103,8 +104,8 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 		getShellWebContents: () => undefined,
 		forceReplaceAdoptedRequested: false, cachedShellEnv: {}, earlyShellEnvProbe: null,
 		repairDevAcpRuntime: async () => undefined, ensureShellEnv: () => shellEnvReady, retryFailedEarlyShellEnvProbe: async () => undefined,
-		resolveDaemonLaunch: () => ({ command: "/owned/ao", args: [], cwd: "/owned/data", source: "override", shell: options.shell ?? false }),
-		daemonLaunchEnv: () => ({}), inspectExistingDaemon: inspect, browserDaemonOwnershipDecision,
+		resolveDaemonLaunch: () => ({ command: options.command ?? "/owned/ao", args: [], cwd: "/owned/data", source: options.shell ? "configured" : "dev", shell: options.shell ?? false }),
+		daemonLaunchEnv: () => ({ AO_DEV_DAEMON_BINARY: options.devDaemonBinary }), inspectExistingDaemon: inspect, browserDaemonOwnershipDecision,
 		shouldReplaceDaemonForStartup, keepAliveForReplacement, gracefullyReplaceDaemonForBrowser: replace,
 		shouldLinkOnAttach: () => false, establishSupervisorLink, resolveDaemonFromPort: direct,
 		resolvedDaemonPort: () => 3001, readDaemonProbe: probe, daemonIdentityError: () => null, APP_BUILD_IDENTITY: "",
@@ -131,7 +132,7 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 	});
 	vm.runInContext(`${controller}\nfunction setDaemonStatus(status) { daemonStatus = status; }`, context);
 	return {
-		read, unlink, spawn, children, replace, lifecycleLog, planDaemonSpawnIsolation, applyDaemonOomScoreAdj, openSync, inspect, direct, probe, readProcessStartMs, kill, killProcess: kill, supervisorDisposed, establishSupervisorLink, daemonEnv, env,
+		read, unlink, spawn, children, replace, lifecycleLog, planDaemonSpawnIsolation, applyDaemonOomScoreAdj, openDesktopDaemonLog, logDrain, inspect, direct, probe, readProcessStartMs, kill, killProcess: kill, supervisorDisposed, establishSupervisorLink, daemonEnv, env,
 		fetch, app,
 		enableQuitCleanup() {
 			vm.runInContext('browserCleanupComplete = false; daemonStatus = { state: "ready", port: 3001 };', context);
@@ -599,7 +600,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		expect(h.lifecycleLog).toHaveBeenCalledWith("daemon_spawned", expect.objectContaining({ daemonPid: 43, oomScoreAdj: 300 }));
 	});
 
-	it("opens no keep-alive log descriptor when a stop lands during isolation planning", async () => {
+	it("starts no keep-alive log drain when a stop lands during isolation planning", async () => {
 		const h = setup();
 		h.env.AO_KEEP_DAEMON = "1";
 		const held = deferred<unknown>();
@@ -610,8 +611,44 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		h.stop();
 		held.resolve({ kind: "unchanged", reason: "disabled" });
 		await starting;
-		expect(h.openSync).not.toHaveBeenCalled();
+		expect(h.openDesktopDaemonLog).not.toHaveBeenCalled();
 		expect(h.spawn).not.toHaveBeenCalled();
+	});
+
+	it("closes the log handoff when a stop lands while the drain connects", async () => {
+		const h = setup("win32");
+		h.env.AO_KEEP_DAEMON = "1";
+		const held = deferred<typeof h.logDrain>();
+		h.openDesktopDaemonLog.mockReturnValueOnce(held.promise);
+		const starting = h.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(h.openDesktopDaemonLog).toHaveBeenCalledOnce();
+		h.stop();
+		held.resolve(h.logDrain);
+		await starting;
+		expect(h.logDrain.close).toHaveBeenCalledOnce();
+		expect(h.spawn).not.toHaveBeenCalled();
+	});
+
+	it("starts the keep-alive drain from the resolved Windows dev binary", async () => {
+		const command = "/owned/lab/daemon/dev-123-456/ao.exe";
+		const h = setup("win32", { command });
+		h.env.AO_KEEP_DAEMON = "1";
+		await h.start();
+		expect(h.openDesktopDaemonLog).toHaveBeenCalledWith(command, path.join("/owned/home", ".ao"));
+		expect(h.spawn).toHaveBeenCalledWith(command, [], expect.objectContaining({
+			stdio: ["pipe", h.logDrain.output, h.logDrain.output],
+		}));
+	});
+
+	it("uses the dev helper separately from a configured shell command", async () => {
+		const command = "custom-wrapper ao daemon";
+		const devDaemonBinary = "/owned/lab/daemon/dev-123-456/ao.exe";
+		const h = setup("win32", { shell: true, command, devDaemonBinary });
+		h.env.AO_KEEP_DAEMON = "1";
+		await h.start();
+		expect(h.openDesktopDaemonLog).toHaveBeenCalledWith(devDaemonBinary, path.join("/owned/home", ".ao"));
+		expect(h.spawn).toHaveBeenCalledWith(command, [], expect.objectContaining({ shell: true }));
 	});
 
 	it("does not spawn from a normal start when quit proceeds during isolation planning", async () => {
@@ -962,7 +999,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		expect(h.daemonEnv.mock.calls.map(([value]) => value)).toEqual([keep, keep]);
 		for (const [, , options] of h.spawn.mock.calls) {
 			expect(options.env.AO_OWNER).toBe(keep ? "persistent" : "app");
-			expect(options.stdio).toEqual(keep ? ["pipe", 73, 73] : "pipe");
+			expect(options.stdio).toEqual(keep ? ["pipe", h.logDrain.output, h.logDrain.output] : "pipe");
 		}
 		for (const child of h.children) expect(child.unref).toHaveBeenCalledTimes(keep ? 1 : 0);
 		expect(h.establishSupervisorLink).toHaveBeenCalledTimes(keep ? 0 : 2);

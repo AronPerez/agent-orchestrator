@@ -40,7 +40,11 @@ const (
 
 var (
 	errConversationClosed = errors.New("ACP conversation closed")
-	errClientCapability   = errors.New("ACP client capability not advertised")
+	// errTurnNotOnHost ends a turn the live host does not have. It is the text a
+	// turn gets when its agent is gone, and does not say that the message never
+	// arrived: a host started since has none of the turns before it either.
+	errTurnNotOnHost    = errors.New("controller ended before the turn completed")
+	errClientCapability = errors.New("ACP client capability not advertised")
 
 	// ErrACPSetterUnsupported is returned by applyTurnSettings when the agent
 	// does not implement session/set_mode or session/set_config_option
@@ -759,8 +763,20 @@ func (c *conversation) ActivateLiveReconnect(ctx context.Context, providerTurnID
 		return errors.Errorf("%w: ACP host has an active prompt but no durable running turn",
 			ports.ErrChatRecoveryInconclusive)
 	case durableBusy && !c.liveState.ActivePrompt && c.liveState.PendingResultEventID == "":
-		return errors.Errorf("%w: durable turn %q is running but the ACP host is idle",
-			ports.ErrChatRecoveryInconclusive, providerTurnID)
+		if !c.liveState.FencesReplacedController {
+			return errors.Errorf("%w: durable turn %q is running but the ACP host is idle",
+				ports.ErrChatRecoveryInconclusive, providerTurnID)
+		}
+		// The host takes nothing more from the last service once it has taken this
+		// one, and keeps a result until it is acknowledged. So it does not have this
+		// turn, and nothing will ever end it.
+		c.log.Warn("chat: the agent's host does not have the running turn; ending it", "turn", providerTurnID)
+		c.emit(ports.ChatEvent{
+			Kind: ports.ChatEventTurnCompleted, ProviderTurnID: providerTurnID,
+			TurnState: domain.TurnStateFailed, Err: errTurnNotOnHost,
+		})
+		c.emit(ports.ChatEvent{Kind: ports.ChatEventControllerState, ControllerState: ports.ChatControllerReady})
+		durableBusy = false
 	case c.liveState.PendingResultEventID != "" && !durableBusy:
 		// The old controller committed the terminal event but died before its ACK.
 		// The replay is already queued on this socket, so acknowledge it and ignore
