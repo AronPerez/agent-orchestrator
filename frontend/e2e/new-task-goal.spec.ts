@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openNewTask } from "./support/new-task-goal";
+import { openNewTask, showNewSidebar, startInNewFolder } from "./support/new-task-goal";
 
 const NEEDS_LIMIT = "Add a time limit, or clear the goal.";
 
@@ -1019,6 +1019,106 @@ for (const reloads of [false, true]) test(`a start that got no answer never lock
 	await expect.poll(() => requests.length).toBe(2);
 	expect(requests[1]).toMatchObject({ brief: "Add a size filter\n\nFix the header", clientRequestId: requests[0].clientRequestId, attachments: [inline(TEXT), inline(PICTURE)] });
 	await expect(page).toHaveURL(new RegExp(`sessions/${workerId}`));
+});
+
+test("a manager's approval fallback waits for Swarm to turn off @T0", async ({ page }) => {
+	const refusal = {
+		code: "SESSION_MODE_UNSUPPORTED",
+		message: "This provider cannot satisfy the selected approval policy",
+		details: { missingCapabilities: ["approvals"], allowedApprovalModes: ["bypass-permissions"] },
+	};
+	const { requests, workerId, task, sendButton } = await openNewTask(page, { swarm: true, refusal });
+	await page.goto("/#/new?project=storefront&manager=release");
+	const chip = page.getByRole("button", { name: "Manager: release. Clear manager" });
+	const fallback = page.getByRole("button", { name: "Start without approvals" });
+	await expect(chip).toBeVisible();
+	await task.fill("Add a size filter");
+	await sendButton.click();
+	await expect(fallback).toBeEnabled();
+	await page.getByRole("button", { name: "Add", exact: true }).click();
+	await page.getByRole("menuitem", { name: /Start swarm/ }).click();
+	await expect(chip).toBeHidden();
+	await expect(fallback).toBeHidden();
+	await page.getByRole("button", { name: "Swarm mode is on. Turn it off" }).click();
+	await expect(chip).toBeVisible();
+	await fallback.click();
+	await expect(page).toHaveURL(new RegExp(`sessions/${workerId}`));
+	expect(requests).toHaveLength(2);
+	expect(requests[1]).toMatchObject({ managerSessionId: "release", approvalMode: "bypass-permissions" });
+});
+
+test("a start for a manager that got no answer comes back on Home with its manager and file, also when the manager has closed @T0", async ({ page }) => {
+	// Until the page is opened again the service is too old to say, so the send stays as it was saved.
+	let found: "none" | undefined;
+	const { requests, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found! });
+	const refused: Record<string, unknown>[] = [];
+	await page.route("http://127.0.0.1:8080/api/v1/orchestrators/delegate", (route) => {
+		if (requests.length === 0) return route.fallback();
+		refused.push(route.request().postDataJSON() as Record<string, unknown>);
+		return route.fulfill({ status: 409, json: { error: "conflict", code: "MANAGER_CLOSED", message: "Session release is closed. Name an open manager." } });
+	});
+	await page.evaluate(() => { location.hash = "#/new?project=storefront&manager=release"; });
+	const chip = page.getByRole("button", { name: "Manager: release. Clear manager", exact: true });
+	await expect(chip).toBeVisible();
+	await task.click();
+	await page.keyboard.type("Add a size filter");
+	await attach(page, TEXT);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await sendButton.click();
+	await expect(page.getByRole("button", { name: "Retry message safely", exact: true })).toBeEnabled();
+	await expect(chip).toHaveCount(0);
+
+	found = "none";
+	await page.goto("about:blank");
+	await page.goto("/#/");
+	await expect(task).toHaveText("Add a size filter");
+	await expect(chip).toBeEnabled();
+	await expect(removeButton(page, TEXT)).toBeVisible();
+
+	await expect(sendButton).toBeEnabled();
+	await sendButton.click();
+	await expect(page.getByText("release is closed. Clear the manager to start this task without one.")).toHaveCount(1);
+	expect(refused).toHaveLength(1);
+	expect(refused[0]).toMatchObject({ managerSessionId: "release", clientRequestId: requests[0].clientRequestId, attachments: [inline(TEXT)] });
+	await expect(chip).toBeEnabled();
+	await expect(task).toHaveText("Add a size filter");
+	await expect(removeButton(page, TEXT)).toBeVisible();
+
+	// Another place to start in lets go of the manager only.
+	await page.getByRole("button", { name: /^Project: / }).click();
+	await page.getByRole("menuitem", { name: "Standalone session" }).click();
+	await expect(chip).toHaveCount(0);
+	await expect(task).toHaveText("Add a size filter");
+	await expect(removeButton(page, TEXT)).toBeVisible();
+});
+
+test("the manager that comes back with a text leaves the folder picked meanwhile @T0", async ({ page }) => {
+	let found: "unreachable" | "none" = "unreachable";
+	const { requests, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found });
+	await showNewSidebar(page);
+	await page.goto("about:blank");
+	await page.goto("/#/new?project=storefront&manager=release");
+	const chip = page.getByRole("button", { name: "Manager: release. Clear manager", exact: true });
+	await expect(chip).toBeVisible();
+	await task.click();
+	await page.keyboard.type("Add a size filter");
+	await sendButton.click();
+	await expect.poll(() => requests.length).toBe(1);
+	await page.goto("about:blank");
+	await page.goto("/#/new?project=storefront");
+	await expect(task).toBeEditable();
+	await expect(chip).toHaveCount(0);
+	await startInNewFolder(page, "Launch week");
+
+	found = "none";
+	await expect(task).toHaveText("Add a size filter");
+	await expect(chip).toBeEnabled();
+	await expect(page.getByRole("button", { name: "Folder: Launch week" })).toBeEnabled();
+	await expect(sendButton).toBeEnabled();
+	await sendButton.click();
+	await expect.poll(() => requests.length).toBe(2);
+	expect(requests[1]).toMatchObject({ clientRequestId: requests[0].clientRequestId, managerSessionId: "release", folder: "Launch week" });
+	expect(requests[0]).not.toHaveProperty("folder");
 });
 
 test("a start that got no answer but went through is named, and opens @T0", async ({ page }) => {

@@ -651,6 +651,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		StopProviderHost: func(ctx context.Context, id domain.SessionID) error {
 			return persistenthost.Shutdown(ctx, cfg.DataDir, string(id))
 		},
+		RemoveClosedProviderHost: func(ctx context.Context, id domain.SessionID) error {
+			return persistenthost.RemoveClosedFolder(ctx, cfg.DataDir, string(id))
+		},
 		ProviderHostGone: func(id domain.SessionID) bool {
 			return persistenthost.Gone(cfg.DataDir, string(id))
 		},
@@ -2195,12 +2198,11 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			defer close(contractStart)
 			defer lcStack.StartReaperLoop()
 			restore := newStartupSteps(time.Now(), time.Now)
-			if reconcileErr := reconcilePersistentChatHosts(ctx, cfg.DataDir, store, cfg.AppRunID); reconcileErr != nil {
-				log.Error("persistent chat host reconciliation on boot failed", "err", reconcileErr)
-				sentryobs.CaptureBackground(ctx, reconcileErr, "chat", "reconcile", map[string]string{"reason": "chat_host"})
+			if err := retirePersistentChatHosts(ctx, cfg.DataDir, store, cfg.AppRunID, log); err != nil {
+				log.Warn("abandoned chat host reconciliation failed", "error", err)
 			}
-			restore.done(stepChatHosts)
 			close(persistentHostsReconciled)
+			restore.done(stepChatHosts)
 			// Reviewer-owned Chat controllers wait for persistent host reconciliation.
 			// Recover them only after the listener is ready and the gate is closed, or
 			// startup can deadlock before the daemon binds its port.
@@ -2228,6 +2230,17 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			// A restore cut short by shutdown is not a startup measurement.
 			if ctx.Err() == nil {
 				emitStartupSteps(telemetrySink, daemonStartupReconciledEvent, restore, daemonReconcileTotal)
+			}
+		}()
+		go func() {
+			defer sentryobs.RecoverBackground()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return
+			}
+			if err := reconcilePersistentChatHosts(ctx, cfg.DataDir, store, cfg.AppRunID, log); err != nil {
+				log.Warn("orphan chat host folder sweep failed", "error", err)
 			}
 		}()
 		startForkOverlapRadar(ctx, done, cdcPipe.Broadcaster, sessionSvc)

@@ -2600,6 +2600,7 @@ func (s *Service) closeSide(ctx context.Context, owned domain.SideConversation) 
 
 func (m *sideManager) finishSideClose(ctx context.Context, side domain.SideConversation) error {
 	if side.State == "draft" && side.OpeningTurnID == "" {
+		m.removeClosedSideHostFolder(ctx, side)
 		m.announce(side.ID)
 		return nil
 	}
@@ -2653,9 +2654,11 @@ func (m *sideManager) stopSideHost(ctx context.Context, side domain.SideConversa
 			}
 		}
 		m.mu.Lock()
+		closed := side.ClosedAt != nil
 		if store, ok := m.store.(*memorySideStore); ok {
 			store.mu.Lock()
 			changed := epoch != store.cleanupEpoch[side.ID]
+			closed = closed || store.closed[side.ID]
 			store.mu.Unlock()
 			if changed {
 				m.mu.Unlock()
@@ -2664,8 +2667,20 @@ func (m *sideManager) stopSideHost(ctx context.Context, side domain.SideConversa
 		}
 		m.store.CompleteSideHostCleanup(context.WithoutCancel(ctx), side.ID)
 		m.mu.Unlock()
+		if closed {
+			m.removeClosedSideHostFolder(ctx, side)
+		}
 		return nil
 	})
+}
+
+func (m *sideManager) removeClosedSideHostFolder(ctx context.Context, side domain.SideConversation) {
+	if m.service.removeClosedProviderHost == nil {
+		return
+	}
+	if err := m.service.removeClosedProviderHost(ctx, domain.SessionID(side.ProviderHostID)); err != nil {
+		m.service.log.WarnContext(ctx, "closed side chat host cleanup skipped", "side", side.ID, "error", err)
+	}
 }
 
 func (m *sideManager) deleteRegisteredFork(ctx context.Context, side domain.SideConversation, id string) {

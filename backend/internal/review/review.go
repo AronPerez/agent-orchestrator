@@ -123,6 +123,8 @@ type Deps struct {
 	RuleFiles  ProjectRuleFiles
 	Launcher   Launcher
 
+	RemoveArchivedChatHost func(stdctx.Context, string) error
+
 	// InstalledReviewer is the reviewer that runs for a harness; saved marks a stored choice no review has started from.
 	InstalledReviewer func(ctx stdctx.Context, harness domain.ReviewerHarness, saved bool) domain.ReviewerHarness
 	// ResolveConfig checks a model or effort named for one pass the way a
@@ -169,7 +171,8 @@ type Engine struct {
 	clock      func() time.Time
 	newID      func() string
 
-	chatRecoveryDone <-chan struct{}
+	chatRecoveryDone       <-chan struct{}
+	removeArchivedChatHost func(stdctx.Context, string) error
 
 	// triggerMu guards triggerLocks; triggerLocks holds one mutex per worker
 	// session so concurrent Trigger calls for the same worker serialise (see
@@ -206,8 +209,9 @@ func New(d Deps) *Engine {
 		newID:        newID,
 		triggerLocks: make(map[domain.SessionID]*sync.Mutex),
 
-		chatRecoveryDone: d.ChatRecoveryDone,
-		runs:             newRunLifecycleState(d.RunLifecycle, clock(), d.AwaitBootPass),
+		chatRecoveryDone:       d.ChatRecoveryDone,
+		removeArchivedChatHost: d.RemoveArchivedChatHost,
+		runs:                   newRunLifecycleState(d.RunLifecycle, clock(), d.AwaitBootPass),
 	}
 	if reporter, ok := d.Launcher.(deliveryFailureReporter); ok {
 		reporter.OnDeliveryFailure(e.failUndeliveredRuns)
@@ -2545,6 +2549,15 @@ func (e *Engine) terminateReviewer(ctx stdctx.Context, workerID domain.SessionID
 	if archive {
 		if err := e.store.ArchiveReviewsBySession(ctx, workerID, e.clock()); err != nil {
 			return TerminateResult{}, err
+		}
+		if e.removeArchivedChatHost != nil {
+			for _, review := range reviews {
+				if review.InterfaceMode == domain.ReviewerInterfaceChat {
+					if err := e.removeArchivedChatHost(ctx, review.ID); err != nil {
+						slog.Default().WarnContext(ctx, "archived reviewer chat host cleanup skipped", "review", review.ID, "error", err)
+					}
+				}
+			}
 		}
 		return TerminateResult{}, nil
 	}

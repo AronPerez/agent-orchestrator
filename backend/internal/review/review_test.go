@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -4210,6 +4211,45 @@ func (f *fakeStore) ArchiveReviewsBySession(_ context.Context, id domain.Session
 		f.review.ReviewerActivityState = domain.ActivityExited
 	}
 	return nil
+}
+
+func TestReviewerHostFolderRemovedOnlyAfterArchive(t *testing.T) {
+	ctx := t.Context()
+	store := newSQLiteReviewStore(t)
+	worker := liveWorker()
+	seedReviewWorker(t, store, worker)
+	now := time.Now().UTC()
+	reviewer := domain.Review{ID: "parked-review", SessionID: worker.ID, ProjectID: worker.ProjectID,
+		Harness: domain.ReviewerCodex, InterfaceMode: domain.ReviewerInterfaceChat, CreatedAt: now, UpdatedAt: now}
+	if err := store.UpsertReview(ctx, reviewer); err != nil {
+		t.Fatal(err)
+	}
+	data := t.TempDir()
+	dir := filepath.Join(data, "chat-hosts", "review-"+reviewer.ID)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(dir, "acp-prompt.journal")
+	if err := os.WriteFile(journal, []byte("recoverable"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	launcher := NewLauncher(singleReviewerResolver{reviewer: chatReviewAdapter{}}, &fakeRuntime{}, data, WithReviewerChat(sqliteReviewChatController{store: store}))
+	engine := newEngineForTest(store, fakeSessions{rec: worker, ok: true}, prAt("sha1"), fakeProjects{}, launcher)
+	engine.removeArchivedChatHost = func(ctx context.Context, id string) error {
+		return persistenthost.RemoveClosedFolder(ctx, data, "review-"+id)
+	}
+	if _, err := engine.TerminateReviewer(ctx, worker.ID, "test stop without archive"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(journal); err != nil {
+		t.Fatalf("stopping a kept reviewer removed its journal: %v", err)
+	}
+	if err := engine.ArchiveReviewer(ctx, worker.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("archived reviewer host folder still exists or is inaccessible: %v", err)
+	}
 }
 
 func TestArchiveReviewerHidesSurfaceAndPreservesHistoryUntilNewReview(t *testing.T) {
