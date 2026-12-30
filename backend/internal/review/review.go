@@ -178,7 +178,7 @@ type Engine struct {
 	// session so concurrent Trigger calls for the same worker serialise (see
 	// lockWorker). Distinct workers never contend.
 	triggerMu    sync.Mutex
-	triggerLocks map[domain.SessionID]*sync.Mutex
+	triggerLocks map[domain.SessionID]*workerLock
 
 	runs runLifecycleState
 }
@@ -207,7 +207,7 @@ func New(d Deps) *Engine {
 		resolve:      d.ResolveConfig,
 		clock:        clock,
 		newID:        newID,
-		triggerLocks: make(map[domain.SessionID]*sync.Mutex),
+		triggerLocks: make(map[domain.SessionID]*workerLock),
 
 		chatRecoveryDone:       d.ChatRecoveryDone,
 		removeArchivedChatHost: d.RemoveArchivedChatHost,
@@ -243,12 +243,19 @@ func (e *Engine) tryLockWorker(id domain.SessionID) (func(), bool) {
 	return mu.Unlock, true
 }
 
-func (e *Engine) workerMutex(id domain.SessionID) *sync.Mutex {
+type workerLock struct {
+	sync.Mutex
+	wakeMu     sync.Mutex
+	cancelWake stdctx.CancelFunc
+	ending     int
+}
+
+func (e *Engine) workerMutex(id domain.SessionID) *workerLock {
 	e.triggerMu.Lock()
 	defer e.triggerMu.Unlock()
 	mu, ok := e.triggerLocks[id]
 	if !ok {
-		mu = &sync.Mutex{}
+		mu = &workerLock{}
 		e.triggerLocks[id] = mu
 	}
 	return mu
@@ -1559,8 +1566,17 @@ func (e *Engine) RecoverChatReviewers(ctx stdctx.Context) error {
 }
 
 func (e *Engine) restoreRecoverableChatReviewer(ctx stdctx.Context, review domain.Review, wake bool) error {
-	unlock := e.lockWorker(review.SessionID)
-	defer unlock()
+	mu := e.workerMutex(review.SessionID)
+	mu.Lock()
+	defer mu.Unlock()
+	if wake {
+		var finish func()
+		ctx, finish = mu.beginWake(ctx)
+		if finish == nil {
+			return stdctx.Canceled
+		}
+		defer finish()
+	}
 	current, exists, err := e.store.GetReviewBySessionAndHarness(ctx, review.SessionID, review.Harness)
 	if err != nil {
 		return err
@@ -2506,8 +2522,13 @@ func (e *Engine) terminateReviewer(ctx stdctx.Context, workerID domain.SessionID
 	if err := e.waitForChatRecovery(ctx); err != nil {
 		return TerminateResult{}, err
 	}
-	unlock := e.lockWorker(workerID)
-	defer unlock()
+	mu := e.workerMutex(workerID)
+	if !archive {
+		allowWakes := mu.stopWakes()
+		defer allowWakes()
+	}
+	mu.Lock()
+	defer mu.Unlock()
 	reviews, err := e.store.ListReviewsBySession(ctx, workerID)
 	if err != nil {
 		return TerminateResult{}, err

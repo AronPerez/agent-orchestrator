@@ -148,6 +148,49 @@ func TestAMessageWakesAnIdleStoppedReviewer(t *testing.T) {
 	}
 }
 
+func TestEndingWorkerCancelsReviewerWake(t *testing.T) {
+	r := newStoppedReviewer(t)
+	if err := os.WriteFile(filepath.Join(r.reviewer.agent, "hold-resume"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.svc.SetReviewerWakeCallback(func(ctx context.Context, row domain.Review) error {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return r.eng.WakeReviewer(ctx, row)
+	})
+	request, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	msg := ports.ChatUserMessage{Text: "question", ClientMessageID: "one", Origin: domain.MessageOriginHuman}
+	sent := make(chan error, 1)
+	go func() {
+		_, err := r.svc.SendForOwner(request, r.owner(), msg)
+		sent <- err
+	}()
+	eventually(t, "reviewer never began resuming", func() bool { return r.asked("session/resume") == 1 })
+	disconnect()
+	if _, err := r.eng.TerminateReviewer(t.Context(), r.session, "worker ended"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sent; !errors.Is(err, context.Canceled) {
+		t.Fatalf("worker end should cancel the wake before its deadline, got %v", err)
+	}
+	r.expectPage("after worker end", ports.ChatControllerStopped)
+	if got := r.written(); len(got) != 0 {
+		t.Fatalf("cancelled question stored: %v", got)
+	}
+	r.reviewer.agent = t.TempDir()
+	if _, err := r.eng.RestoreReviewer(t.Context(), r.session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.SendForOwner(t.Context(), r.owner(), msg); err != nil {
+		t.Fatal(err)
+	}
+	r.reviewer.waitForPrompt(1)
+	if got := r.written(); !slices.Equal(got, []string{"one"}) {
+		t.Fatalf("retried question stored: %v", got)
+	}
+}
+
 func TestReviewerWakeSurvivesCancelledSend(t *testing.T) {
 	r := newStoppedReviewer(t)
 	request, cancel := context.WithCancel(t.Context())
