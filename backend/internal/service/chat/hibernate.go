@@ -1002,7 +1002,7 @@ func (s *Service) wakeWithRetry(ctx context.Context, id domain.SessionID) error 
 	}
 }
 
-// StopChatWakes cancels wakes that outlive their requests so HTTP shutdown can drain.
+// StopChatWakes cancels only reviewer wakes so HTTP shutdown can drain.
 func (s *Service) StopChatWakes() {
 	s.cancelWakes()
 }
@@ -1024,7 +1024,7 @@ func (s *Service) tryWake(ctx context.Context, id domain.SessionID) (timedOut bo
 	if wake == nil {
 		return false, ErrNoController
 	}
-	wakeCtx, cancel := s.wakeContext(ctx)
+	wakeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chatWakeLimit)
 	defer cancel()
 	err = wake(wakeCtx, id)
 	if !wakeTimedOut(wakeCtx, err) {
