@@ -274,7 +274,7 @@ describe("WorkerListRow", () => {
 					session={session}
 					projectName="Agent Orchestrator"
 					isRenaming={false}
-					nowBucket={1}
+					updated="2m"
 					onSwipeOpen={vi.fn()}
 					onSwipeClose={vi.fn()}
 					onRenameStart={vi.fn()}
@@ -316,7 +316,7 @@ describe("WorkerListRow", () => {
 			onSetPinned: vi.fn(async () => {}), onSetRead: vi.fn(async () => {}), onDelete: vi.fn(), onResume: vi.fn(), onRestore: vi.fn(),
 		};
 		const row = (onInspect?: () => void) => (
-			<WorkerListRow session={session} hostId="box" isRenaming={false} nowBucket={1} {...handlers} onInspect={onInspect} />
+			<WorkerListRow session={session} hostId="box" isRenaming={false} updated="2m" {...handlers} onInspect={onInspect} />
 		);
 		const [first, second] = [vi.fn(), vi.fn()];
 		let renderer!: ReactTestRenderer;
@@ -343,7 +343,7 @@ describe("WorkerListRow", () => {
 			onSwipeOpen: vi.fn(), onSwipeClose: vi.fn(), onRenameStart: vi.fn(), onRenameCancel: vi.fn(), onRename: vi.fn(async () => {}),
 			onSetPinned: vi.fn(async () => {}), onSetRead: vi.fn(async () => {}), onDelete: vi.fn(), onResume: vi.fn(), onRestore: vi.fn(),
 		};
-		const row = (over: { counts?: string; treeDepth?: number }) => <WorkerListRow session={session} projectName="Agent Orchestrator" isRenaming={false} nowBucket={1} {...handlers} {...over} />;
+		const row = (over: { counts?: string; treeDepth?: number }) => <WorkerListRow session={session} projectName="Agent Orchestrator" isRenaming={false} updated="2m" {...handlers} {...over} />;
 		Object.assign(counters, { fontScale: 2, project: "Manager · On Build box · Offline" });
 		onTestFinished(() => { Object.assign(counters, { fontScale: 1, project: "Agent Orchestrator" }); });
 		let renderer!: ReactTestRenderer;

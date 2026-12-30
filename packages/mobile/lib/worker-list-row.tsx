@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, BackHandler, Keyboard, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
+import { Alert, BackHandler, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import type { DashboardSession } from "./api";
 import { canRestore } from "./sessionStatus";
 import { AgentLogo } from "./AgentLogo";
@@ -474,6 +474,13 @@ function WorkerRowContents({
 	// ones stand out. A spinner, an alert or a pull request ready to merge keeps
 	// its row at full strength.
 	const quiet = readState === false && (indicator === null || indicator === "merged");
+	const lead = (
+		<View style={styles.lead}>
+			{indicator === "working" ? <LatticeCometLoader color={t.orange} />
+			: indicator ? <WorkerMarkerIcon marker={indicator} t={t} />
+			: <View testID="worker-status-ring" style={styles.ring} />}
+		</View>
+	);
 	const { fontScale } = useWindowDimensions();
 	// Fleet's rows show their whole line under the title: it wraps, and what stands
 	// beside it stays level with its first line.

@@ -64,12 +64,12 @@ test("question replies remain readable after another question and a reload @T0",
 	await dock.getByRole("radio", { name: /fix\/login/ }).focus();
 	await page.keyboard.press("Tab");
 	await expect(other).toBeFocused();
-	await expect.poll(otherEdge).not.toBe(restingEdge);
+	await expect.poll(otherRowShadow).not.toBe("none");
 	await dock.getByRole("radio", { name: /fix\/login/ }).focus();
-	await expect.poll(otherEdge).toBe(restingEdge);
+	await expect.poll(otherRowShadow).toBe("none");
 	await page.keyboard.press("0");
 	await expect(other).toBeFocused();
-	await expect.poll(otherEdge).not.toBe(restingEdge);
+	await expect.poll(otherRowShadow).not.toBe("none");
 	await dock.getByRole("radio", { name: /fix\/login/ }).check();
 	// A choice and an Other answer are alternatives: typing replaces the pick.
 	await dock.getByRole("textbox", { name: "Other" }).fill(feedback);
