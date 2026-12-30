@@ -2411,8 +2411,8 @@ describe("New task for a manager", () => {
 			await userEvent.click(folder("No folder"));
 			await userEvent.click(await screen.findByRole("menuitem", { name: "New folder" }));
 			const field = await screen.findByRole("textbox", { name: "Folder name" });
-			await userEvent.clear(field);
-			await userEvent.type(field, `${name}{Enter}`);
+			fireEvent.change(field, { target: { value: name } });
+			fireEvent.keyDown(field, { key: "Enter" });
 		};
 
 		it("asks for both, and keeps both with the text and files when the manager has closed", async () => {
@@ -2429,6 +2429,23 @@ describe("New task for a manager", () => {
 			await send(files);
 			expect(h.launch.mock.lastCall?.[1]).toMatchObject({ folder: "Launch week", replay: { folder: "Launch week" } });
 			expect(replayOf(1)).not.toHaveProperty("managerSessionId");
+		});
+
+		it("returns a parked message with its named folder after reopening on Home", async () => {
+			h.outcome = { kind: "undecided" };
+			h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce("sess-1");
+			const page = show({}, withFolders);
+			await nameFolder("Launch week");
+			expect(folder("Launch week")).toBeEnabled();
+			writeChatComposerText(draftScope, "Add a filter");
+			await act(async () => { await installTerminalComposer().submit(); });
+			await waitFor(() => expect(readChatSessionDraft(draftScope).unsent).toBeDefined());
+
+			h.outcome = { kind: "none" };
+			page.remount({ home: true });
+			await waitFor(() => expect(folder("Launch week")).toBeEnabled());
+			await send();
+			expect(replayOf(1)).toMatchObject({ folder: "Launch week", managerSessionId: "release" });
 		});
 
 		it("asks for both in a Terminal start", async () => {
