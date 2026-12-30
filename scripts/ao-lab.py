@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import socket
@@ -216,8 +217,6 @@ def start(parent, binary):
     root = Path(tempfile.mkdtemp(prefix="lab-", dir=parent))
     for name in STATE_DIRS:
         (root / name).mkdir(mode=0o700)
-    codex_home = root / "codex-home"
-    codex_home.mkdir(mode=0o700)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -226,7 +225,6 @@ def start(parent, binary):
         "AO_LAB_OWNER": owner,
         "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(root / "home"),
-        "CODEX_HOME": str(codex_home),
         "TMPDIR": str(root / "tmp"),
         "AO_DATA_DIR": str(root / "data"),
         "AO_RUN_FILE": str(root / "running.json"),
@@ -573,10 +571,17 @@ def path_info(folder, name):
     return os.stat(name, dir_fd=folder, follow_symlinks=False)
 
 
-def safe_entry(info, device):
+def codex_alias_path(path):
+    return (len(path) == 6 and path[:4] == ("home", ".codex", "tmp", "arg0-macos")
+            and re.fullmatch(r"codex-arg0[A-Za-z0-9]+", path[4]) is not None
+            and path[5] in ("applypatch", "apply_patch"))
+
+
+def safe_entry(info, device, path):
+    mode = info.st_mode
     if (info.st_dev != device or info.st_uid != os.getuid()
-            or not (stat.S_ISDIR(info.st_mode)
-                    or stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
+            or not (stat.S_ISDIR(mode) or info.st_nlink == 1
+                    and (stat.S_ISREG(mode) or stat.S_ISLNK(mode) and codex_alias_path(path)))):
         raise Refused("unsafe cleanup entry (link, foreign device, owner or file type)")
 
 
@@ -595,7 +600,7 @@ def evidence_hash(folder, name, expected):
 
 def inventory_entry(folder, name, path, device, entries, checksums=None):
     info = path_info(folder, name)
-    safe_entry(info, device)
+    safe_entry(info, device, path)
     expected = entries[path] = fingerprint(info)
     if stat.S_ISDIR(info.st_mode):
         with open_directory(name, folder) as child:

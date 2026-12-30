@@ -50,10 +50,15 @@ else:
     target = pathlib.Path(__file__).with_name("codex")
     if target.is_file():
         codex_home = pathlib.Path(os.environ.get("CODEX_HOME", pathlib.Path.home() / ".codex"))
-        helpers = codex_home / "tmp" / "arg0-macos" / "codex-arg0fixture"
-        helpers.mkdir(parents=True)
-        for name in ("applypatch", "apply_patch"):
-            (helpers / name).symlink_to(target)
+        aliases = codex_home / "tmp" / "arg0-macos"
+        first = aliases / "codex-arg0Ab12Cd"
+        second = aliases / "codex-arg0Ef34Gh"
+        first.mkdir(parents=True)
+        second.mkdir()
+        (first / "applypatch").symlink_to(target)
+        (first / "apply_patch").symlink_to(target.with_name("protected-dir"))
+        (second / "applypatch").symlink_to(target.with_name("missing"))
+        (second / "apply_patch").write_bytes(b"disposable file")
     if pathlib.Path(__file__).with_name("escape-helper").exists():
         subprocess.run([sys.executable, __file__, "provider", data / "escaped-pids"], check=True)
     (data / "fixture-pids").write_text(f"{os.getpid()} {host.pid}")
@@ -309,6 +314,11 @@ class OwnedLabTest(unittest.TestCase):
     def test_clean_after_start_generates_codex_helpers(self):
         target = self.fixture.with_name("codex")
         target.write_bytes(b"synthetic tool")
+        protected_dir = target.with_name("protected-dir")
+        protected_dir.mkdir()
+        protected_file = protected_dir / "marker"
+        protected_file.write_bytes(b"synthetic directory target")
+        missing = target.with_name("missing")
         root, daemon, host = self.start_lab()
         self.assertIn("Owned processes after 15 s: 0", self.call("end", root))
         self.assertIsNone(self.process(daemon))
@@ -322,11 +332,56 @@ class OwnedLabTest(unittest.TestCase):
         preview = self.call("clean", "--dry-run", root)
         self.assertIn("Would remove:", preview)
         self.assertIn(checksum, preview)
+        home = root / "home"
+        aliases = home / ".codex" / "tmp" / "arg0-macos"
+        first = aliases / "codex-arg0Ab12Cd"
+        second = aliases / "codex-arg0Ef34Gh"
+        for path in (first / "applypatch", first / "apply_patch", second / "applypatch"):
+            self.assertIn(str(path.relative_to(root)), preview)
+            self.assertTrue(path.is_symlink())
+
+        saved_home = self.parent / "saved-home"
+        home.rename(saved_home)
+        home.symlink_to(saved_home, target_is_directory=True)
+        try:
+            self.assertIn("noncanonical", self.call("clean", "--dry-run", root, ok=False))
+        finally:
+            home.unlink()
+            saved_home.rename(home)
+
+        saved_parent = self.parent / "saved-parent"
+        first.rename(saved_parent)
+        first.symlink_to(saved_parent, target_is_directory=True)
+        try:
+            self.assertIn("unsafe", self.call("clean", "--dry-run", root, ok=False))
+        finally:
+            first.unlink()
+            saved_parent.rename(first)
+
+        untrusted = first / "untrusted"
+        untrusted.symlink_to(target)
+        try:
+            self.assertIn("unsafe", self.call("clean", "--dry-run", root, ok=False))
+        finally:
+            untrusted.unlink()
+
+        replacement = second / "apply_patch"
+        self.call("clean", "--dry-run", root)
+        replacement.unlink()
+        replacement.symlink_to(target)
+        self.assertIn("changed", self.call("clean", root, ok=False))
+        self.assertTrue(replacement.is_symlink())
+        self.assertTrue((first / "apply_patch").is_symlink())
+
+        self.call("clean", "--dry-run", root)
         self.assertIn("Evidence kept.", self.call("clean", root))
         for name in ("data", "home", "tmp"):
             self.assertEqual(list((root / name).iterdir()), [])
         self.assertEqual(hashlib.sha256(report.read_bytes()).hexdigest(), checksum)
         self.assertEqual(target.read_bytes(), b"synthetic tool")
+        self.assertEqual(list(protected_dir.iterdir()), [protected_file])
+        self.assertEqual(protected_file.read_bytes(), b"synthetic directory target")
+        self.assertFalse(missing.exists())
 
     def test_clean_retains_a_file_substituted_during_removal(self):
         root = self.parent / "disposable-race"
