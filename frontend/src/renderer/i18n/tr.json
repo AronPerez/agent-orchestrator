@@ -7465,6 +7465,7 @@
 	"fleet.closeSearch": "Aramayı kapat",
 	"fleet.viewAll": "Tüm oturumları göster",
 	"fleet.reportsTo": "Bağlı olduğu: {{name}}",
+	"fleet.reportsGoTo": "Raporların gittiği yer: {{name}}",
 	"fleet.searchEmptyTitle": "Eşleşme yok",
 	"fleet.searchEmptyHint": "Başka bir ad, oturum kimliği, dal veya pull request deneyin.",
 	"fleet.nothingNeedsYou": "Sizi bekleyen bir şey yok",

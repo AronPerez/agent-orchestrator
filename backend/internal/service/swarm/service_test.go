@@ -838,6 +838,35 @@ func TestAWorkersOwnWorkersAreFollowed(t *testing.T) {
 	}
 }
 
+// A manager gets a worker's reports; the swarm still counts who was started for its goal.
+func TestAWorkerGivenAnotherManagerStaysInItsSwarm(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	manager := w.session("shop", domain.KindWorker, "release manager")
+	guest := w.spawn("shop", domain.KindWorker, "guest", manager)
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	builder := w.spawn("shop", domain.KindWorker, "builder", boss)
+	tester := w.spawn("shop", domain.KindWorker, "tester", builder)
+	w.reader.goals[boss] = status("running", "goal", boss, builder)
+	w.reader.workers[builder] = status("running", "build", builder)
+	w.reader.workers[tester] = status("running", "test", tester)
+
+	for worker, to := range map[domain.SessionID]domain.SessionID{builder: manager, tester: manager, guest: builder} {
+		_, err := w.store.ChangeSessionManager(w.ctx, domain.ManagerChange{Worker: worker, Manager: to, At: w.tick(), NoticeID: "move-" + string(worker)})
+		w.must(err)
+	}
+	w.sweep()
+
+	listed := map[domain.SessionID]domain.SessionID{}
+	for _, worker := range w.only().Workers {
+		listed[worker.SessionID] = worker.StartedBySessionID
+	}
+	if want := (map[domain.SessionID]domain.SessionID{builder: "", tester: builder}); !maps.Equal(listed, want) {
+		t.Fatalf("workers = %v, want %v", listed, want)
+	}
+}
+
 func TestAWorkerThatWasOnlySteeredIsReused(t *testing.T) {
 	w := newWorld(t)
 	boss := w.session("shop", domain.KindOrchestrator, "boss")

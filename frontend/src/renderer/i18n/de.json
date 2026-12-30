@@ -7230,6 +7230,7 @@
 	"fleet.closeSearch": "Suche schließen",
 	"fleet.viewAll": "Alle Sitzungen anzeigen",
 	"fleet.reportsTo": "Berichtet an {{name}}",
+	"fleet.reportsGoTo": "Berichte gehen an {{name}}",
 	"fleet.searchEmptyTitle": "Keine Treffer",
 	"fleet.searchEmptyHint": "Versuche einen anderen Namen, eine Sitzungs-ID, einen Branch oder einen Pull Request.",
 	"fleet.nothingNeedsYou": "Nichts braucht dich",

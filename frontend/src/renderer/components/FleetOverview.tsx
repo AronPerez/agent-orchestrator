@@ -2,11 +2,14 @@ import {
 	buildFleetTree,
 	emptyFleetRollup,
 	fleetProjectKey,
+	fleetReportsGoTo,
 	fleetResultKeys,
 	fleetSessionKey,
 	fleetState,
 	fleetStateOrder,
 	fleetTeamKeys,
+	flattenFleetSessions,
+	followFleetReports,
 	getDisplayStatusLabel,
 	isFleetSessionArchived,
 	limitFleetCollapsePreferences,
@@ -19,7 +22,9 @@ import {
 	type FleetGroupBy,
 	type FleetMachineNode,
 	type FleetProjectNode,
+	type FleetReportLine,
 	type FleetRollup,
+	type FleetSessionAddress,
 	type FleetSessionNode,
 	type FleetState,
 } from "@aoagents/product-ui";
@@ -174,23 +179,43 @@ const NOTHING_HELD: HeldOrder = new Map();
 function orderFleet(
 	projects: readonly FleetProjectNode<WorkspaceSession>[],
 	held: HeldOrder,
+	managers: ReadonlyMap<string, string | undefined>,
+	stacks: FleetHeldStacks,
 	isRead: (machineId: string) => boolean,
-): { projects: FleetProjectNode<WorkspaceSession>[]; held: HeldOrder } {
+) {
 	let drawn = held;
+	let changed: Map<string, string | undefined> | undefined;
+	let nextStacks = stacks;
 	const order = <Node extends { key: string; rollup: FleetRollup; zone?: AttentionZone }>(
 		groupKey: string,
 		nodes: readonly Node[],
 		isNodeRead: (node: Node) => boolean,
 	): Node[] => {
-		const known = held.get(groupKey) ?? [];
+		const known = drawn.get(groupKey) ?? [];
 		const places = new Map(known.map((key, index) => [key, index]));
 		const byUrgency = stableSort(nodes, (node) => attentionPriority(node.rollup, node.zone));
 		const joining = byUrgency.filter((node) => !places.has(node.key) && isNodeRead(node));
 		if (joining.length) drawn = new Map(drawn).set(groupKey, [...known, ...joining.map((node) => node.key)]);
 		return stableSort(byUrgency, (node) => places.get(node.key) ?? known.length);
 	};
-	const orderSessions = (groupKey: string, nodes: readonly FleetSessionNode<WorkspaceSession>[]): FleetSessionNode<WorkspaceSession>[] =>
-		order(groupKey, nodes, (node) => isRead(node.machineId)).map((node) => ({ ...node, children: orderSessions(node.key, node.children) }));
+	const orderSessions = (groupKey: string, nodes: readonly FleetSessionNode<WorkspaceSession>[]): FleetSessionNode<WorkspaceSession>[] => {
+		for (const { key, machineId, session } of nodes) {
+			if (!isRead(machineId)) continue;
+			const known = managers.has(key);
+			if (known && managers.get(key) === session.managerSessionId) continue;
+			(changed ??= new Map(managers)).set(key, session.managerSessionId);
+			if (!known) continue;
+			const siblings = drawn.get(groupKey);
+			if (siblings?.includes(key)) drawn = new Map(drawn).set(groupKey, siblings.filter((id) => id !== key));
+			const team = nextStacks.get(groupKey);
+			if (team && (team.homes.has(key) || team.order.includes(key))) {
+				const homes = new Map(team.homes);
+				homes.delete(key);
+				nextStacks = new Map(nextStacks).set(groupKey, { ...team, homes, order: team.order.filter((id) => id !== key) });
+			}
+		}
+		return order(groupKey, nodes, (node) => isRead(node.machineId)).map((node) => ({ ...node, children: orderSessions(node.key, node.children) }));
+	};
 	const ordered = order(WHOLE_FLEET, projects, (project) => project.machines.every(({ machine }) => isRead(machine.id))).map((project) => ({
 		...project,
 		machines: order(project.key, project.machines, ({ machine }) => isRead(machine.id)).map((machine) => ({
@@ -198,7 +223,7 @@ function orderFleet(
 			sessions: orderSessions(machine.key, machine.sessions),
 		})),
 	}));
-	return { projects: ordered, held: drawn };
+	return { projects: ordered, held: drawn, managers: changed ?? managers, stacks: nextStacks };
 }
 
 /** For each session with others under it, whether Fleet first drew it as a manager of managers, and what it knew then. */
@@ -413,6 +438,9 @@ function archivedAsContext(projects: FleetProjectNode<WorkspaceSession>[]) {
 		}),
 	};
 }
+
+/** Only its workers' reports still matter: "Reports to" would read as if it sent some itself. */
+const isClosedManager = ({ role, session }: FleetSessionNode<WorkspaceSession>): boolean => role === "manager" && isFleetSessionArchived(session);
 
 function hasChildren(row: FleetOverviewRow): boolean {
 	switch (row.kind) {
@@ -637,13 +665,35 @@ function FleetStatusList({ results, viewKey, otherMachines, selectedKey, ref, ..
 
 export type FleetOverviewHandle = { openSearch: () => void };
 
-/** Lineage names this computer by its daemon host ID; the tree names it LOCAL_HOST. */
-function fleetSessions(workspace: WorkspaceSummary, localHostId: string | undefined): WorkspaceSession[] {
-	return workspace.sessions.map((session) => ({
-		...session,
-		...(localHostId && session.parentHostId === localHostId ? { parentHostId: LOCAL_HOST } : {}),
-		rollupStatus: sessionRollupStatus(session),
-	}));
+/** A session as Fleet draws it: its parent is who it is drawn under. */
+type FleetSession = WorkspaceSession & FleetReportLine & {
+	startedBy?: FleetSessionAddress;
+	source: WorkspaceSession;
+};
+
+/** `short` is for a card on the map, where an ID after "Orchestrator" does not fit. */
+type SessionName = { name: string; short: string; archived: boolean };
+
+/** The sessions of one project on one computer, each under who it reports to. */
+function fleetSessions(workspace: WorkspaceSummary, localHostId: string | undefined): FleetSession[] {
+	const sessions = workspace.sessions.map((source) => {
+		// Lineage names this computer by its daemon host ID; the tree names it LOCAL_HOST.
+		const parentHostId = localHostId && source.parentHostId === localHostId ? LOCAL_HOST : source.parentHostId;
+		return { ...source, parentHostId, rollupStatus: sessionRollupStatus(source), source };
+	});
+	const reporting = followFleetReports(sessions.map((session) => ({ ...session, activity: session.activity?.state })));
+	return sessions.map((session, index) => {
+		const { parentHostId, parentSessionId, reportsToId } = reporting[index]!;
+		return {
+			...session,
+			startedBy: session.parentSessionId
+				? { machineId: session.parentHostId || (workspace.hostId ?? LOCAL_HOST), sessionId: session.parentSessionId }
+				: undefined,
+			parentHostId,
+			parentSessionId,
+			reportsToId,
+		};
+	});
 }
 
 /**
@@ -894,14 +944,17 @@ export function FleetOverview({
 		return scopeFleetTree(fleet.projects, target);
 	}, [fleet, hostsById, scoped, scopeMachineId, scopeProjectId, t]);
 	const [heldOrder, setHeldOrder] = useState(NOTHING_HELD);
+	const [heldManagers, setHeldManagers] = useState<ReadonlyMap<string, string | undefined>>(new Map());
 	const [heldStacks, setHeldStacks] = useState<FleetHeldStacks>(new Map());
 	// What was saved from a machine may be old, so its cards are held only once it has answered.
 	const unreadMachineIds = JSON.stringify([LOCAL_HOST, ...hostsById.keys()].filter(machinePending));
-	const { projects: allProjects, held: nextHeldOrder } = useMemo(() => {
+	const { projects: allProjects, held: nextHeldOrder, managers: nextManagers, stacks: nextStacks } = useMemo(() => {
 		const unreadIds = new Set(JSON.parse(unreadMachineIds) as string[]);
-		return orderFleet(unorderedProjects, heldOrder, (machineId) => !unreadIds.has(machineId));
-	}, [heldOrder, unorderedProjects, unreadMachineIds]);
+		return orderFleet(unorderedProjects, heldOrder, heldManagers, heldStacks, (machineId) => !unreadIds.has(machineId));
+	}, [heldOrder, heldManagers, heldStacks, unorderedProjects, unreadMachineIds]);
 	if (nextHeldOrder !== heldOrder) setHeldOrder(nextHeldOrder);
+	if (nextManagers !== heldManagers) setHeldManagers(nextManagers);
+	if (nextStacks !== heldStacks) setHeldStacks(nextStacks);
 	// Searched as the board searches: every word, in a session's title, ID, branch, PR numbers or project.
 	const searchWords = boardSearchTokens(query ? deferredQuery : "").join(" ");
 	const teamKeys = useMemo(() => teamKey ? fleetTeamKeys(allProjects, teamKey) : undefined, [allProjects, teamKey]);
@@ -1008,18 +1061,36 @@ export function FleetOverview({
 		() => everyRow.filter((row): row is SessionRow => row.kind === "session"),
 		[everyRow],
 	);
+	// From the whole fleet: a filter must not change what a card says.
+	const reportReceivers = useMemo(
+		() => new Map(fleet.projects.flatMap((project) => project.machines)
+			.flatMap(({ sessions }) => flattenFleetSessions(sessions, NO_KEYS))
+			.map(({ node }) => [node.key, fleetReportsGoTo(node)])),
+		[fleet],
+	);
 	// Session IDs are host-local: history and parents are named per machine.
 	const sessionNames = useMemo(() => {
-		const names = new Map<string, Map<string, string>>();
+		const names = new Map<string, Map<string, SessionName>>();
 		const add = (machineId: string, sessions: readonly WorkspaceSession[]) => {
-			const machine = names.get(machineId) ?? new Map<string, string>();
-			for (const session of sessions) machine.set(session.id, session.title);
+			const machine = names.get(machineId) ?? new Map<string, SessionName>();
+			const orchestrators = sessions.filter((session) => session.kind === "orchestrator");
+			for (const session of sessions) {
+				// An orchestrator without a title of its own is titled by its ID.
+				const needsId = session.kind === "orchestrator" && (session.title === session.id
+					|| orchestrators.some((other) => other.id !== session.id && other.title === session.title));
+				const short = needsId ? t("shell.orchestrator") : session.title;
+				machine.set(session.id, {
+					name: needsId ? `${short} · ${session.id}` : short,
+					short,
+					archived: isFleetSessionArchived(session),
+				});
+			}
 			names.set(machineId, machine);
 		};
 		for (const workspace of localWorkspaces) add(LOCAL_HOST, workspace.sessions);
 		for (const workspace of visibleRemoteWorkspaces) if (workspace.hostId) add(workspace.hostId, workspace.sessions);
 		return names;
-	}, [localWorkspaces, visibleRemoteWorkspaces]);
+	}, [localWorkspaces, t, visibleRemoteWorkspaces]);
 	// Idle sessions at or under each row: descendants only for a session, like its roll-up.
 	const idleCounts = useMemo(() => {
 		const values = new Map<string, number>();
@@ -1080,7 +1151,7 @@ export function FleetOverview({
 		});
 	};
 	const openSession = (node: FleetSessionNode<WorkspaceSession>) =>
-		onOpen(node.session, node.machineId === LOCAL_HOST ? undefined : node.machineId, {
+		onOpen(sessionsByKey.get(node.key)!.source, node.machineId === LOCAL_HOST ? undefined : node.machineId, {
 			targetKey: node.key,
 			scope,
 			query,
@@ -1106,8 +1177,10 @@ export function FleetOverview({
 		: hostsById.get(machineId)?.label ?? machineId;
 	const otherMachineText = (row: SessionRow) =>
 		row.otherMachine ? t("fleet.onMachine", { machine: machineLabel(row.node.machineId) }) : undefined;
-	const adoptedParentText = (row: SessionRow) =>
-		row.adoptedParent ? t("fleet.spawnedBy", { name: row.adoptedParent.session.title }) : undefined;
+	const nameOf = ({ machineId, sessionId }: FleetSessionAddress, form: "name" | "short" = "name") =>
+		sessionNames.get(machineId)?.get(sessionId)?.[form] ?? `${machineLabel(machineId)}/${sessionId}`;
+	const adoptedParentText = ({ adoptedParent }: SessionRow) =>
+		adoptedParent && t("fleet.spawnedBy", { name: nameOf({ machineId: adoptedParent.machineId, sessionId: adoptedParent.session.id }) });
 	const parentUnavailableText = (row: SessionRow) => {
 		switch (row.node.parentUnavailableReason) {
 			case undefined: return undefined;
@@ -1116,11 +1189,23 @@ export function FleetOverview({
 			case "missing": return t("fleet.parentUnavailable");
 		}
 	};
-	const parentName = (node: FleetSessionNode<WorkspaceSession>) => {
-		const address = node.parentAddress;
-		if (!address) return undefined;
-		if (node.parentUnavailable) return `${machineLabel(address.machineId)}/${address.sessionId}`;
-		return sessionNames.get(address.machineId)?.get(address.sessionId) ?? address.sessionId;
+	/** Who gets its reports: nobody while they wait for an orchestrator, and not said when it is not known. A closed manager sends none. */
+	const reportsToName = (node: FleetSessionNode<WorkspaceSession>) => {
+		if (isClosedManager(node)) return undefined;
+		const { key, machineId } = node;
+		const { reportsToId } = sessionsByKey.get(key)!;
+		return reportsToId ? nameOf({ machineId, sessionId: reportsToId }) : undefined;
+	};
+	/** On the card of a team whose reports go past it. */
+	const reportsGoToText = (row: SessionRow, form?: "short") => {
+		const receiver = reportReceivers.get(row.key);
+		return receiver && t("fleet.reportsGoTo", { name: nameOf(receiver, form) });
+	};
+	const startedByName = ({ key }: FleetSessionNode<WorkspaceSession>) => {
+		const { startedBy } = sessionsByKey.get(key)!;
+		if (!startedBy) return undefined;
+		const archived = sessionNames.get(startedBy.machineId)?.get(startedBy.sessionId)?.archived;
+		return [nameOf(startedBy), archived ? t("fleet.archived") : undefined].filter(Boolean).join(" · ");
 	};
 	const sessionStatus = (row: SessionRow) => row.node.session.displayStatus
 		? getDisplayStatusLabel(row.node.session.displayStatus, (key, values) => t(key as MessageKey, values))
@@ -1153,7 +1238,7 @@ export function FleetOverview({
 			t("fleet.onMachine", { machine: machineLabel(machineId) }),
 			machineWarning(machineId),
 		].filter(Boolean).join(" · ");
-		return [remote, parentUnavailableText(row)].filter((line): line is string => Boolean(line));
+		return [remote, parentUnavailableText(row), reportsGoToText(row)].filter((line): line is string => Boolean(line));
 	};
 	/** Under its machine's row a branch is a project; the machine's state is said once, on that row. */
 	const connectionLabel = (row: HostRow | MachineRow) => {
@@ -1198,6 +1283,7 @@ export function FleetOverview({
 				row.node.session.title,
 				roleLabel(row),
 				sessionStatus(row),
+				reportsGoToText(row),
 				otherMachineText(row),
 				otherMachineWarning(row),
 				adoptedParentText(row),
@@ -1242,7 +1328,6 @@ export function FleetOverview({
 		return current;
 	};
 	const manager = selectedSession && managerOf(selectedSession);
-	const parentShown = selectedSession && groupBy === "manager" && unfoldedByKey.has(selectedSession.parentKey);
 	const titleOf = (row: FleetOverviewRow) => row.kind === "host" ? row.group.machine.name
 		: row.kind === "machine" ? row.project?.name ?? row.node.machine.name
 			: row.kind === "session" ? row.node.session.title : row.host.label;
@@ -1263,6 +1348,7 @@ export function FleetOverview({
 		}
 		const pullRequests = scmRollupFor(row).pullRequests;
 		return said([
+			reportsGoToText(row, "short"),
 			`${roleLabel(row)} · ${sessionStatus(row)}`,
 			otherMachineText(row),
 			adoptedParentText(row),
@@ -1328,7 +1414,7 @@ export function FleetOverview({
 		const row = unfoldedByKey.get(key)!;
 		const { session, machineId } = row.node;
 		const state = fleetState(row.node);
-		const parent = parentName(row.node);
+		const parent = reportsToName(row.node);
 		const project = scoped ? undefined : session.workspaceName;
 		const machine = machineId === LOCAL_HOST ? undefined : machineLabel(machineId);
 		const warning = machineWarning(machineId);
@@ -1362,7 +1448,9 @@ export function FleetOverview({
 	}) : [];
 	const teamEntry = (row: SessionRow): FleetTeamEntry => {
 		const { node } = row;
-		const parent = node.role === "worker" ? undefined : parentName(node);
+		const reportsGoTo = reportsGoToText(row);
+		// Who gets the team's reports says more than who the manager itself reports to.
+		const parent = node.role === "worker" || reportsGoTo ? undefined : reportsToName(node);
 		return {
 			key: row.key,
 			title: node.session.title,
@@ -1371,6 +1459,7 @@ export function FleetOverview({
 				roleLabel(row),
 				parent === undefined ? undefined : t("fleet.reportsTo", { name: parent }),
 				sessionStatus(row),
+				reportsGoTo,
 				node.session.isTerminated ? t("fleet.archived") : undefined,
 				otherMachineText(row),
 				otherMachineWarning(row),
@@ -1381,7 +1470,8 @@ export function FleetOverview({
 	};
 	const teamSections = teams.map(({ key, placeKey, lead, members }, index): FleetTeamSection => {
 		const { node } = lead ?? members[0]!;
-		const parent = parentName(node);
+		const receiver = reportsToName(node);
+		const starter = startedByName(node);
 		return {
 			key,
 			place: placeKey === teams[index - 1]?.placeKey ? undefined : [
@@ -1390,7 +1480,7 @@ export function FleetOverview({
 				machineWarning(node.machineId),
 			].filter(Boolean).join(" · "),
 			lead: lead && teamEntry(lead),
-			heading: lead ? undefined : `${parent === undefined ? t("fleet.noManager") : t("fleet.reportsTo", { name: parent })} · ${members.length}`,
+			heading: lead ? undefined : `${receiver ? t("fleet.reportsTo", { name: receiver }) : starter ? t("fleet.spawnedBy", { name: starter }) : t("fleet.noManager")} · ${members.length}`,
 			members: members.map(teamEntry),
 		};
 	});
@@ -1491,6 +1581,15 @@ export function FleetOverview({
 	};
 
 	const mapCovered = panelOverlays && Boolean(selectedSession) && !empty;
+	/** The details name who started a session unless that is who they say gets its reports, or is drawn right above it. A closed manager's always do. */
+	const starterSaid = ({ key, parentKey, node }: SessionRow) => {
+		const { startedBy, reportsToId } = sessionsByKey.get(key)!;
+		if (!startedBy) return Boolean(node.parentAddress);
+		if (isClosedManager(node)) return false;
+		const isStarter = (address?: FleetSessionAddress) => address?.machineId === startedBy.machineId && address.sessionId === startedBy.sessionId;
+		if (reportsToId) return isStarter({ machineId: node.machineId, sessionId: reportsToId });
+		return groupBy === "manager" && !mapCovered && unfoldedByKey.has(parentKey) && isStarter(node.parentAddress);
+	};
 	const drawnView = () => listed ? listRef.current : canvasRef.current;
 	// Team list also draws the managers that only lead to a match.
 	const hasEntry = (key: string) => groupBy === "team" ? unfoldedByKey.has(key) : resultKeys.includes(key);
@@ -1916,7 +2015,8 @@ export function FleetOverview({
 							context={detailsContext(selectedSession)}
 							onFocusTeam={focusTeam}
 							onOpen={() => openSession(selectedSession.node)}
-							parentName={parentShown && !mapCovered ? null : parentName(selectedSession.node)}
+							reportsTo={reportsToName(selectedSession.node)}
+							parentName={starterSaid(selectedSession) ? null : startedByName(selectedSession.node)}
 							roleLabel={roleLabel(selectedSession)}
 							session={selectedSession.node.session}
 							statusLabel={sessionStatus(selectedSession)}

@@ -48,6 +48,7 @@ export function FleetSessionDetails({
 	session,
 	roleLabel,
 	statusLabel,
+	reportsTo,
 	parentName,
 	context,
 	onOpen,
@@ -60,7 +61,9 @@ export function FleetSessionDetails({
 	session: WorkspaceSession;
 	roleLabel: string;
 	statusLabel: string;
-	/** Parent title or qualified address; undefined when no parent is recorded, null when the view already draws it. */
+	/** Who gets its reports; absent when nobody does or it is not known. */
+	reportsTo?: string;
+	/** Who started it, by title or qualified address; undefined when nobody is recorded, null when that is already said. */
 	parentName?: string | null;
 	context?: readonly string[];
 	onOpen: () => void;
@@ -111,6 +114,7 @@ export function FleetSessionDetails({
 				) : null}
 				<p className="text-sm">{roleLabel} · {statusLabel}</p>
 				{hint ? <p className="text-sm text-muted-foreground">{hint}</p> : null}
+				{reportsTo ? <p className="text-xs">{t("fleet.reportsTo", { name: reportsTo })}</p> : null}
 				{parentName === null ? null : (
 					<p className="text-xs text-muted-foreground">
 						{parentName ? t("fleet.spawnedBy", { name: parentName }) : t("fleet.noParentExplanation")}

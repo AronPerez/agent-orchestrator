@@ -7230,6 +7230,7 @@
 	"fleet.closeSearch": "검색 닫기",
 	"fleet.viewAll": "모든 세션 보기",
 	"fleet.reportsTo": "보고 대상: {{name}}",
+	"fleet.reportsGoTo": "보고 받는 곳: {{name}}",
 	"fleet.searchEmptyTitle": "일치 항목 없음",
 	"fleet.searchEmptyHint": "다른 이름, 세션 ID, 브랜치 또는 풀 리퀘스트로 검색해 보세요.",
 	"fleet.nothingNeedsYou": "확인이 필요한 항목이 없습니다",

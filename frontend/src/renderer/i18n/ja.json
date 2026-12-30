@@ -7230,6 +7230,7 @@
 	"fleet.closeSearch": "検索を閉じる",
 	"fleet.viewAll": "すべてのセッションを表示",
 	"fleet.reportsTo": "報告先: {{name}}",
+	"fleet.reportsGoTo": "報告の送信先: {{name}}",
 	"fleet.searchEmptyTitle": "一致なし",
 	"fleet.searchEmptyHint": "別の名前、セッションID、ブランチ、プルリクエストをお試しください。",
 	"fleet.nothingNeedsYou": "対応が必要なものはありません",

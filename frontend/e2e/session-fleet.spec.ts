@@ -549,7 +549,7 @@ test("details over a narrow map hold the keyboard until they close or the map is
 	await page.keyboard.press("Space");
 	await expect(panel).toHaveCSS("position", "absolute");
 	await expect(title).toBeFocused();
-	await expect(panel.getByText("Spawned by Checkout release", { exact: true })).toBeVisible();
+	await expect(panel.getByText("Reports to Checkout release", { exact: true })).toBeVisible();
 	await page.keyboard.press("ArrowLeft");
 	await expect(title).toBeFocused();
 	for (const key of ["Tab", "Shift+Tab"]) {
@@ -569,14 +569,13 @@ test("details over a narrow map hold the keyboard until they close or the map is
 	await page.keyboard.press("Space");
 	await expect(panel).toHaveCSS("position", "static");
 	await expect(worker).toBeFocused();
-	await expect(panel.getByText(/^Spawned by/)).toHaveCount(0);
 	await page.setViewportSize({ width: 960, height: 720 });
 	await expect(title).toBeFocused();
 	await page.setViewportSize({ width: 1280, height: 720 });
 	await expect(panel).toHaveCSS("position", "static");
 	await expect(title).toBeFocused();
-	// The stylesheet uncovers the map a moment before the map takes focus again; this line leaves with the latter.
-	await expect(panel.getByText(/^Spawned by/)).toHaveCount(0);
+	// The stylesheet uncovers the map a moment before the map takes focus again.
+	await expect(page.locator("[inert]").filter({ has: tree })).toHaveCount(0);
 	await worker.focus();
 	await page.keyboard.press("ArrowLeft");
 	await expect(tree.locator('[role="treeitem"][title="Covered worker 2"]')).toBeFocused();
@@ -1778,4 +1777,90 @@ test.describe("Needs you while another machine's waiting worker cannot be read",
 			await expect(waitingWorker(page)).toBeVisible();
 		});
 	}
+});
+
+test("Fleet draws each session under its manager and says who gets a closed manager's reports @T0", async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
+	await installFakeAgent(page, { projectId: "store", projectName: "Storefront" });
+	await page.addInitScript(() => {
+		const started = (day: number) => ({ createdAt: `2026-12-${day}T09:00:00Z`, updatedAt: `2026-12-${day}T09:00:00Z` });
+		const session = (id: string, title: string, parentSessionId: string | undefined, more: Record<string, unknown> = {}) => ({
+			id, title, parentSessionId, workspaceId: "store", workspaceName: "Storefront", provider: "codex", kind: "worker", mode: "chat", status: "working", prs: [], ...started(24), ...more,
+		});
+		const team = (id: string, title: string, workers: readonly string[], more: Record<string, unknown> = {}) => [
+			session(id, title, "store-26", more),
+			...workers.map((worker, index) => session(`${id}-${index}`, worker, id)),
+		];
+		const closed = { status: "terminated", isTerminated: true };
+		const sessions: Record<string, unknown>[] = [
+			session("store-5", "store-5", undefined, { kind: "orchestrator", ...started(20), ...closed }),
+			session("store-26", "store-26", undefined, { kind: "orchestrator" }),
+			...team("release", "Checkout release", ["Confirm tax rounding", "Check payment retries"], { parentSessionId: "store-5" }),
+			...team("receipts", "Receipts team", ["Update receipt copy", "Rebuild invoice PDF"], closed),
+			...team("search", "Search team", ["Rank exact matches", "Index new products"]),
+			...team("accounts", "Accounts team", ["Shorten the sign-up form", "Merge duplicate accounts"]),
+			...team("mobile", "Mobile team", ["Fix the cart badge", "Load pictures sooner"]),
+		];
+		const controller = window.__aoFakeAgent!;
+		const { snapshot } = controller;
+		controller.snapshot = () => snapshot().map((project) => ({ ...(project as object), sessions: structuredClone(sessions) }));
+		Object.assign(window, { giveManager: (id: string, managerSessionId: string) => {
+			Object.assign(sessions.find((item) => item.id === id)!, { managerSessionId });
+			controller.emitCdc("session_updated", { sessionId: id });
+		} });
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const card = (title: string) => tree.locator(`[role="treeitem"][title="${title}"]`);
+	const panel = page.getByRole("complementary", { name: "Session details" });
+	const picture = async (name: string) => {
+		// At the window's edge, so that no card is drawn as pointed at.
+		await page.mouse.move(2, 798);
+		for (const colorScheme of ["light", "dark"] as const) {
+			await page.emulateMedia({ reducedMotion: "reduce", colorScheme });
+			await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+			await page.screenshot({ path: testInfo.outputPath(`${name}-${colorScheme}.png`) });
+		}
+	};
+
+	// The old orchestrator has left the map; the team it started stands under the current one.
+	await expect(card("Checkout release")).toHaveAttribute("aria-level", "4");
+	await expect(card("store-5")).toHaveCount(0);
+	// Without the ID, which does not fit; the spoken label has it.
+	const goTo = card("Receipts team").getByText("Reports go to Orchestrator", { exact: true });
+	const isWhole = () => goTo.evaluate((line) => line.scrollWidth <= line.clientWidth);
+	await expect(goTo).toBeVisible();
+	expect(await isWhole()).toBe(true);
+	await expect(card("Receipts team")).toHaveAccessibleName(/, Reports go to Orchestrator · store-26/);
+	await picture("closed-manager-map-1280");
+	const boxes = await tree.getByRole("treeitem").evaluateAll((cards) => cards.map((element) => {
+		const { left, right, top, bottom } = element.getBoundingClientRect();
+		return { left, right, top, bottom };
+	}));
+	expect(boxes).toHaveLength(18);
+	expect(boxes.some((a, index) => boxes.slice(index + 1).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom))).toBe(false);
+
+	for (const [name, title, lines] of [
+		["old-orchestrator", "Checkout release", ["Reports to Orchestrator · store-26", "Spawned by Orchestrator · store-5 · Archived"]],
+		["closed-manager", "Update receipt copy", ["Reports to Orchestrator · store-26", "Spawned by Receipts team · Archived"]],
+	] as const) {
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await card(title).click();
+		for (const line of lines) await expect(panel.getByText(line, { exact: true })).toBeVisible();
+		for (const width of [1280, 700]) {
+			await page.setViewportSize({ width, height: 800 });
+			await expect(panel).toHaveCSS("position", width === 700 ? "absolute" : "static");
+			await picture(`${name}-${width}`);
+		}
+		await page.keyboard.press("Escape");
+		await expect(panel).toHaveCount(0);
+		expect(await isWhole()).toBe(true);
+		await picture(`${name}-map-700`);
+	}
+
+	// A manager changed elsewhere is drawn without a click, at the end of the new team.
+	await page.evaluate(() => (window as unknown as { giveManager: (id: string, manager: string) => void }).giveManager("search-0", "mobile"));
+	await expect.poll(() => tree.getByRole("treeitem").evaluateAll((cards) => cards.map((element) => element.getAttribute("title")).slice(-4)))
+		.toEqual(["Mobile team", "Fix the cart badge", "Load pictures sooner", "Rank exact matches"]);
 });

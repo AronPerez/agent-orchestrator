@@ -7444,6 +7444,7 @@
 	"fleet.closeSearch": "Fechar busca",
 	"fleet.viewAll": "Ver todas as sessões",
 	"fleet.reportsTo": "Responde a {{name}}",
+	"fleet.reportsGoTo": "Os relatórios vão para {{name}}",
 	"fleet.searchEmptyTitle": "Nenhum resultado",
 	"fleet.searchEmptyHint": "Tente outro nome, ID de sessão, branch ou pull request.",
 	"fleet.nothingNeedsYou": "Nada precisa de você",
