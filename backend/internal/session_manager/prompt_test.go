@@ -315,7 +315,7 @@ func TestBuildSystemPrompt_WorkerRequiresDurableReports(t *testing.T) {
 		"ao report --done --note <text>",
 		"Do not report routine commands; this limits reports, not what you tell the user",
 		"summarize validation and mention anything else, such as issues you filed, in the note",
-		"When a technical blocker needs help from your manager",
+		"When you need help with a technical blocker",
 		"`--done` does not terminate the session",
 		"`--artifact <absolute-path>`",
 		"takes only files in the session artifact directory",

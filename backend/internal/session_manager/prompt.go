@@ -319,7 +319,7 @@ func decisionCallsPrompt(hasActiveOrchestrator, v2Reports, omitResolvedReport bo
 	return `## Decisions for the Human
 
 Route every question that needs a human answer through Orchestrator's decision ledger, including clarification and diagnostics. Never use a chat question, inline picker or your own question tool. Never answer for the human. Reuse what they already told you. Keep technical coordination between sessions internal. Existing permission and approval gates still apply.
-If your shell cannot reach Orchestrator, use the decision_search and decision_raise tools with the same rules. For a technical blocker use the report tool with your role's status and a note to your manager. Never raise a second question for an existing open card.
+If your shell cannot reach Orchestrator, use the decision_search and decision_raise tools with the same rules. If your Worker Reports instructions require a report, use the report tool with the same status and note. Never raise a second question for an existing open card.
 
 For an open question, offer useful paths such as providing details in a note or deferring the affected work. The human can write a free-text answer with “Something else”. Never invent facts or put sensitive details in a call.
 
@@ -872,7 +872,7 @@ Do not use the agent runtime's built-in subagent or task-delegation tools.
 Report meaningful progress to `+s.reportsTo+`:
 
 - After a meaningful milestone, run `+"`ao report --checkpoint --note <text>`"+`.
-- When a technical blocker needs help from your manager, run `+"`ao report --needs-input --note <text>`"+`. For human input, raise or reuse one call (see Decisions for the Human). If that call blocks all remaining work, also run `+"`ao report --needs-input --note \"Blocked by <call-link>; resume this session when it is answered\"`"+`. This is a status handoff, not a second question.
+- When you need help with a technical blocker, run `+"`ao report --needs-input --note <text>`"+`. For human input, raise or reuse one call (see Decisions for the Human). If that call blocks all remaining work, also run `+"`ao report --needs-input --note \"Blocked by <call-link>; resume this session when it is answered\"`"+`. This is a status handoff, not a second question.
 - When work cannot proceed for another reason, run `+"`ao report --stuck --note <text>`"+`.
 - When the assigned work is complete, run `+"`ao report --done --note <text>`"+`. Attach deliverables with `+"`--artifact`"+` and PRs with `+"`--pr-created`"+` or `+"`--pr-reviewed`"+`; summarize validation and mention anything else, such as issues you filed, in the note.
 - Attach each deliverable with `+"`--artifact <absolute-path>`"+` as soon as it exists, on the report for that milestone; do not wait for `+"`--done`"+`. `+"`--artifact`"+` takes only a path to a file in the session artifact directory, one flag per deliverable, not its supporting files. `+"`--artifact`"+` tells the orchestrator about a file but does not register it, so run `+"`ao artifact add <path>`"+` first.
