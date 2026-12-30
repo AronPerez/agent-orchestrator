@@ -163,6 +163,10 @@ func recordUpdateCopy(dataDir, path string) error {
 	if !updateCopyIdentitySupported {
 		return nil
 	}
+	dir := filepath.Dir(databaseCopyPath(dataDir))
+	if err := checkBackupDirectory(dir); err != nil {
+		return err
+	}
 	copyFile, err := quietUpdateCopyFile(path)
 	if err != nil {
 		return err
@@ -171,7 +175,7 @@ func recordUpdateCopy(dataDir, path string) error {
 	if err != nil {
 		return err
 	}
-	return writeUpdateCopyReceipt(filepath.Dir(path), updateCopyReceipt{Name: filepath.Base(path), Copy: copyFile, SourceDB: db})
+	return writeUpdateCopyReceipt(dir, updateCopyReceipt{Name: filepath.Base(path), Copy: copyFile, SourceDB: db})
 }
 
 func updateCopyReceiptPath(dir string) string {

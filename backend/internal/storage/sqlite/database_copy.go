@@ -28,7 +28,7 @@ func databaseCopyPath(dataDir string) string {
 // versions are still keyed by path, before any migration or repair runs, so the
 // copy is one the build that wrote it can open. Without the copy the database
 // is not updated.
-func copyBeforeArtifactVersionsMove(ctx context.Context, db *sql.DB, dataDir string) error {
+func copyBeforeArtifactVersionsMove(ctx context.Context, db *sql.DB, dataDir string, recoverLegacyStage bool) error {
 	var byPath bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM pragma_table_info('session_artifact_versions') WHERE name = 'session_id')`).Scan(&byPath); err != nil {
@@ -49,7 +49,7 @@ func copyBeforeArtifactVersionsMove(ctx context.Context, db *sql.DB, dataDir str
 		return errors.Errorf("read database size: %w", err)
 	}
 	started := time.Now()
-	target, err := copyDatabase(ctx, db, databaseCopyPath(dataDir))
+	target, err := copyDatabase(ctx, db, databaseCopyPath(dataDir), recoverLegacyStage)
 	if err != nil {
 		return errors.Errorf("could not save a copy of the database before updating it, so nothing was changed; "+
 			"the copy goes to %s and needs about %d MB free: %w", target, bytes>>20+1, err)
@@ -61,20 +61,28 @@ func copyBeforeArtifactVersionsMove(ctx context.Context, db *sql.DB, dataDir str
 	return nil
 }
 
-func copyDatabase(ctx context.Context, db *sql.DB, target string) (string, error) {
+func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyStage bool) (string, error) {
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return target, err
 	}
-	if err := checkBackupDirectory(dir); err != nil {
+	recoverLegacyStage = recoverLegacyStage && checkBackupDirectory(dir) == nil
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
 		return target, err
 	}
+	target = filepath.Join(dir, filepath.Base(target))
 	lock, err := datadirlock.AcquireNamed(ctx, dir, updateCopyStageLockName, 0)
 	if err != nil && !errors.Is(err, datadirlock.ErrUnsupported) {
 		return target, err
 	}
 	defer func() { _ = lock.Release() }()
 	if lock != nil {
+		if recoverLegacyStage {
+			if err := removeUpdateCopyStage(target + ".partial"); err != nil {
+				return target, err
+			}
+		}
 		name := lock.PreviousHandoff()
 		if filepath.Base(name) == name && strings.HasPrefix(name, "ao-before-update-") && strings.HasSuffix(name, ".db.partial") {
 			if err := lock.RecordHandoff(name); err != nil {

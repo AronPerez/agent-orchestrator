@@ -315,6 +315,77 @@ func TestUpdateCopyPublishesWithoutExclusiveRenameSupport(t *testing.T) {
 	}
 }
 
+func TestOpenCopiesIntoRelocatedBackupDirectory(t *testing.T) {
+	dataDir := t.TempDir()
+	backupDir := t.TempDir()
+	db := openMigratedDatabaseCopyAt(t, dataDir, artifactVersionsByIDMigration(t)-1, pragmas)
+	seedArtifactVersionsByPath(t, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(backupDir, filepath.Dir(databaseCopyPath(dataDir))); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("directory symlinks unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	store, err := Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, "ao-before-update.db")); err != nil {
+		t.Fatalf("copy at the relocated destination: %v", err)
+	}
+	if _, err := os.Stat(updateCopyReceiptPath(backupDir)); !os.IsNotExist(err) {
+		t.Fatalf("relocated copy was enrolled in expiry: %v", err)
+	}
+}
+
+func TestOpenUnderLockReclaimsPreviousBuildStaging(t *testing.T) {
+	dataDir := t.TempDir()
+	db := openMigratedDatabaseCopyAt(t, dataDir, artifactVersionsByIDMigration(t)-1, pragmas)
+	seedArtifactVersionsByPath(t, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	legacy := databaseCopyPath(dataDir)
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ownedStaging := []string{legacy + ".partial", legacy + ".partial-journal"}
+	untracked := filepath.Join(filepath.Dir(legacy), "ao-before-update-untracked.db.partial")
+	for _, path := range append(ownedStaging, legacy, untracked) {
+		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := datadirlock.Acquire(t.Context(), dataDir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+	store, err := OpenWithDataDirLock(dataDir, false, lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range ownedStaging {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("reserved staging survived the retry: %v", err)
+		}
+	}
+	for _, path := range []string{legacy, untracked} {
+		if body, err := os.ReadFile(path); err != nil || string(body) != "fixture" {
+			t.Fatalf("existing copy changed: %q, %v", body, err)
+		}
+	}
+}
+
 func TestTrackedUpdateCopyExpiry(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("durable file identity unavailable on this platform")

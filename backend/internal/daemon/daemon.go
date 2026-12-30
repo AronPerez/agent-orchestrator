@@ -364,7 +364,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			log.Warn("update database copy continuity check failed", "err", err)
 		}
 	}
-	store, err := openStore(cfg, log)
+	store, err := openStore(cfg, log, dataDirLock)
 	if err != nil {
 		return err
 	}
