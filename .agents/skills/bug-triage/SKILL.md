@@ -96,9 +96,10 @@ Collect only what helps explain this symptom:
 | Persisted state mismatch | Relevant rows and schema from a read-only SQLite query |
 | Harness install, login/auth, or models | Harness Health diagnostics and that harness's cached readiness, install job, and advisory (below) |
 
-Locate logs for the affected process rather than assuming `~/.ao/daemon.log` is current.
-The daemon logs to `$AO_DATA_DIR/daemon.log`; that older file only covers keep-alive
-launches. Record missing evidence instead of enabling logging just to create it.
+Locate logs for the affected process. The structured daemon log is `$AO_DATA_DIR/daemon.log`,
+or `$AO_DATA_DIR/daemon-structured.log` when the data directory is the app state root
+(`~/.ao`) or an alias to it. The default desktop keep-alive capture is `~/.ao/daemon.log`.
+Record missing evidence instead of enabling logging just to create it.
 
 ### Harness, login, auth, install, and model problems
 
