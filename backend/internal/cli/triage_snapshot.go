@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
+	"github.com/aoagents/agent-orchestrator/backend/internal/daemon"
 	"github.com/aoagents/agent-orchestrator/backend/internal/lifecyclelog"
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
@@ -84,7 +85,7 @@ func (c *commandContext) triageSnapshot(ctx context.Context, state, data, run st
 		lifecycleRoot = filepath.Dir(run)
 	}
 	crashLog := filepath.Join(lifecycleRoot, "logs", lifecyclelog.CrashFileName)
-	for _, path := range []string{filepath.Join(data, "daemon.log"), filepath.Join(data, "desktop.log"), filepath.Join(data, "hooks.log"), crashLog} {
+	for _, path := range []string{daemon.StructuredLogPath(data), filepath.Join(data, "desktop.log"), filepath.Join(data, "hooks.log"), crashLog} {
 		fmt.Fprintf(&b, "\n## Log: %s\n", path)
 		tail, err := triageLogTail(ctx, path)
 		if err == nil && path == crashLog {

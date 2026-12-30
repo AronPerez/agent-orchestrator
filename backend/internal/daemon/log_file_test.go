@@ -117,6 +117,37 @@ func TestNewLoggerPersistsToDataDir(t *testing.T) {
 	}
 }
 
+func TestStructuredLoggerLeavesDesktopRawLogAlone(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	state := filepath.Join(home, ".ao")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := filepath.Join(state, daemonLogName)
+	if err := os.WriteFile(raw, []byte("legacy raw startup marker\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dataDirs := []string{state}
+	alias := filepath.Join(home, "state-alias")
+	if err := os.Symlink(state, alias); err == nil {
+		dataDirs = append(dataDirs, alias)
+	}
+	for _, dir := range dataDirs {
+		log, openFile := newDaemonLogger()
+		openFile(dir)
+		log.Info("side-by-side structured output", "dataDir", filepath.Base(dir))
+	}
+	if got := readLog(t, raw); got != "legacy raw startup marker\n" {
+		t.Fatalf("desktop raw log changed: %q", got)
+	}
+	structured := readLog(t, filepath.Join(state, "daemon-structured.log"))
+	if got := strings.Count(structured, "side-by-side structured output"); got != len(dataDirs) {
+		t.Fatalf("structured records = %d, want %d", got, len(dataDirs))
+	}
+}
+
 func TestRotatingLogFileBoundsAnOversizedRecord(t *testing.T) {
 	path := filepath.Join(t.TempDir(), daemonLogName)
 	file, err := openRotatingLogFile(path, 10)

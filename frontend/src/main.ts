@@ -2946,8 +2946,9 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	// Attach paths return without awaiting it; keep a rejection observed there.
 	shellEnvReady.catch(() => undefined);
 
+	const launchEnv = daemonLaunchEnv();
 	const launch = resolveDaemonLaunch(
-		daemonLaunchEnv(),
+		launchEnv,
 		app.isPackaged,
 		process.resourcesPath,
 		app.getAppPath(),
@@ -3256,10 +3257,13 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	let logDrain: Awaited<ReturnType<typeof openDesktopDaemonLog>>;
 	let child: ChildProcess;
 	try {
-		logDrain = keep ? await openDesktopDaemonLog(
-			path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "daemon", bundledDaemonBinaryName(process.platform)),
-			desktopDaemonLogPath(os.homedir(), desktopDataDir),
-		) : undefined;
+		if (keep) {
+			const binary = launch.shell
+				? (!app.isPackaged && launchEnv.AO_DEV_DAEMON_BINARY?.trim())
+					|| path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "daemon", bundledDaemonBinaryName(process.platform))
+				: launch.command;
+			logDrain = await openDesktopDaemonLog(binary, desktopDaemonLogPath(os.homedir(), desktopDataDir));
+		}
 		if (startCancelled()) return daemonStatus;
 		if (autoRestartIntent) {
 			const runFile = await readRunFileState();
