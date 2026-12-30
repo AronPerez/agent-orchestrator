@@ -144,7 +144,7 @@ for (const mode of modes) {
 			await expect(dot).toBeVisible();
 			// Seen once in the panel, the file no longer waits there.
 			await page.getByRole("button", { name: "Open inspector panel" }).click();
-			await expect(panel.getByText("upload-times.csv").first()).toBeVisible();
+			await expect(panel.getByRole("button", { name: "Upload times", exact: true })).toBeVisible();
 			await page.getByRole("button", { name: "Close inspector panel" }).click();
 			await dockArtifacts(page);
 

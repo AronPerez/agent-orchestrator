@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { aoBridge } from "../lib/bridge";
 import { applyDaemonStatus, readDaemonStatus, type DaemonStatus } from "../lib/daemon-status";
+import { getApiDaemonStatus } from "../lib/api-client";
 import { queryClient as defaultQueryClient } from "../lib/query-client";
 import { createEventTransport } from "../lib/event-transport";
 import { getEventsConnectionState, subscribeEventsConnection } from "../lib/events-connection";
@@ -28,7 +29,7 @@ export function sameDaemonStatus(a: DaemonStatus, b: DaemonStatus): boolean {
 const lastReadyDaemons = new WeakMap<QueryClient, DaemonStatus>();
 
 export function useDaemonStatus(queryClient: QueryClient = defaultQueryClient) {
-	const [status, setStatus] = useState<DaemonStatus>({ state: "stopped" });
+	const [status, setStatus] = useState<DaemonStatus>(getApiDaemonStatus);
 	const statusRef = useRef(status);
 
 	useEffect(() => {
