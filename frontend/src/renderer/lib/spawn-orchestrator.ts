@@ -98,6 +98,8 @@ export async function spawnOrchestrator(
 	}
 }
 
+const ORCHESTRATOR_RESUME_SATISFIED_CODES = new Set(["AGENT_NOT_EXITED", "AGENT_RESUME_IN_PROGRESS"]);
+
 /**
  * Relaunches an orchestrator whose agent exited but whose session row is still
  * alive. Both launchers route through here so their error handling cannot
@@ -108,13 +110,14 @@ export async function spawnOrchestrator(
  * from a crash or a rate limit, and auto-relaunching the last of those loops
  * against a metered API.
  *
- * A 409 AGENT_NOT_EXITED means it is already running — the caller asked for a
- * working orchestrator and that is this one, so it resolves rather than throws.
+ * A 409 AGENT_NOT_EXITED or AGENT_RESUME_IN_PROGRESS means the orchestrator is
+ * already running or being resumed — the caller asked for a working
+ * orchestrator and that is this one, so it resolves rather than throws.
  */
 export function resumeOrchestrator(sessionId: string, hostId?: string): Promise<void> {
 	// A resume joins the one SessionView starts when it opens the session.
 	return resumeOnce(sessionUiKey(sessionId, hostId), () => requestOrchestratorResume(sessionId, hostId)).catch((error: unknown) => {
-		if (apiErrorCode(error) !== "AGENT_NOT_EXITED") throw error;
+		if (!ORCHESTRATOR_RESUME_SATISFIED_CODES.has(apiErrorCode(error) ?? "")) throw error;
 	});
 }
 
@@ -123,7 +126,10 @@ async function requestOrchestratorResume(sessionId: string, hostId?: string): Pr
 		params: { path: { sessionId } },
 	});
 	if (error && apiErrorCode(error) !== "AGENT_NOT_EXITED") {
-		throw apiErrorException(error, `Could not resume the orchestrator (${response.status})`);
+		throw Object.assign(
+			apiErrorException(error, `Could not resume the orchestrator (${response.status})`),
+			{ code: apiErrorCode(error), status: response.status },
+		);
 	}
 	if (data?.resumeMode === "saved_prompt") {
 		void aoBridge.notifications

@@ -86,6 +86,25 @@ type WireResourceContent = components["schemas"]["ConversationResourceContentReq
 type WireExcerptReference = components["schemas"]["ConversationExcerptReferenceRequest"];
 type WireConfigOption = components["schemas"]["ConversationConfigOptionResponse"];
 
+const RESUME_IN_PROGRESS_POLL_MS = 1_000;
+const RESUME_IN_PROGRESS_MAX_POLLS = 30;
+
+async function joinResumeInFlight(key: string, refused: Error): Promise<"done" | "in_progress"> {
+	const inFlight = resumeInFlight(key);
+	if (!inFlight) return "in_progress";
+	let stillInProgress = false;
+	await inFlight.catch((joined: unknown) => {
+		const joinedCode = apiErrorCode(joined);
+		if (joinedCode === "AGENT_NOT_EXITED") return;
+		if (joinedCode === "AGENT_RESUME_IN_PROGRESS") {
+			stillInProgress = true;
+			return;
+		}
+		throw joinedCode ? joined : refused;
+	});
+	return stillInProgress ? "in_progress" : "done";
+}
+
 export interface ConversationSendInput {
 	resetContext?: boolean;
 	text: string;
@@ -2821,11 +2840,27 @@ export function useConversationCommands(
 			);
 			if (error) {
 				const refused = resumeAgentError(error, response.status);
-				const inFlight = apiErrorCode(refused) === "AGENT_RESUME_IN_PROGRESS" ? resumeInFlight(sessionUiKey(sessionId as string, hostId)) : undefined;
-				if (!inFlight) throw refused;
-				await inFlight.catch((joined: unknown) => {
-					throw apiErrorCode(joined) ? joined : refused;
-				});
+				const code = apiErrorCode(refused);
+				if (code === "AGENT_NOT_EXITED") return undefined;
+				if (code !== "AGENT_RESUME_IN_PROGRESS") throw refused;
+				const key = sessionUiKey(sessionId as string, hostId);
+				if (await joinResumeInFlight(key, refused) === "done") return undefined;
+				for (let attempt = 0; attempt < RESUME_IN_PROGRESS_MAX_POLLS; attempt++) {
+					await new Promise((resolve) => setTimeout(resolve, RESUME_IN_PROGRESS_POLL_MS));
+					if (await joinResumeInFlight(key, refused) === "done") return undefined;
+					const retry = await clientForSessionHost(hostId).POST(
+						"/api/v1/sessions/{sessionId}/resume-agent",
+						{
+							params: { path: { sessionId: sessionId as string } },
+						},
+					);
+					if (!retry.error) return retry.data;
+					const retryRefused = resumeAgentError(retry.error, retry.response.status);
+					const retryCode = apiErrorCode(retryRefused);
+					if (retryCode === "AGENT_NOT_EXITED") return undefined;
+					if (retryCode !== "AGENT_RESUME_IN_PROGRESS") throw retryRefused;
+				}
+				throw refused;
 			}
 			return data;
 		},
