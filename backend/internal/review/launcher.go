@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
@@ -1545,10 +1544,6 @@ func (l *agentLauncher) Destroy(ctx context.Context, handleID string) error {
 	}
 	l.deleteLaunchPolicy(ctx, handleID)
 	return nil
-}
-
-func (l *agentLauncher) removeArchivedChatHost(ctx context.Context, reviewID string) error {
-	return persistenthost.RemoveClosedFolder(ctx, l.dataDir, "review-"+reviewID)
 }
 
 func reviewerChatID(handleID string) (string, bool) {

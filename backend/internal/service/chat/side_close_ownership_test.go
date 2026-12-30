@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -23,7 +24,11 @@ func (closeOwnershipParentStore) ConversationForSession(context.Context, domain.
 
 func closeOwnershipFixture(t *testing.T, dir string, inMemory bool) (*Service, domain.SideConversation, *sideCleanupTestConversation) {
 	t.Helper()
-	svc := New(Options{DataDir: dir, AppRunID: "launch", Store: closeOwnershipParentStore{}, Sessions: sideSessionReader{}})
+	svc := New(Options{DataDir: dir, AppRunID: "launch", Store: closeOwnershipParentStore{}, Sessions: sideSessionReader{},
+		RemoveClosedProviderHost: func(ctx context.Context, id domain.SessionID) error {
+			return persistenthost.RemoveClosedFolder(ctx, dir, string(id))
+		},
+	})
 	_, _ = svc.sides.store.ClaimSideLaunch(t.Context(), "launch", time.Now())
 	side := domain.SideConversation{PolicyVersion: sidePolicyVersion, ID: "side", SessionID: "parent", MainConversationID: "main", AppRunID: "launch", ProviderHostID: "btw-launch-side", Harness: domain.HarnessCodex, Generation: "generation", State: "opening"}
 	if inMemory {

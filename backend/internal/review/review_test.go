@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -4232,6 +4233,9 @@ func TestReviewerHostFolderRemovedOnlyAfterArchive(t *testing.T) {
 	}
 	launcher := NewLauncher(singleReviewerResolver{reviewer: chatReviewAdapter{}}, &fakeRuntime{}, data, WithReviewerChat(sqliteReviewChatController{store: store}))
 	engine := newEngineForTest(store, fakeSessions{rec: worker, ok: true}, prAt("sha1"), fakeProjects{}, launcher)
+	engine.removeArchivedChatHost = func(ctx context.Context, id string) error {
+		return persistenthost.RemoveClosedFolder(ctx, data, "review-"+id)
+	}
 	if _, err := engine.TerminateReviewer(ctx, worker.ID, "test stop without archive"); err != nil {
 		t.Fatal(err)
 	}

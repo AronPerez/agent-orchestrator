@@ -651,6 +651,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		StopProviderHost: func(ctx context.Context, id domain.SessionID) error {
 			return persistenthost.Shutdown(ctx, cfg.DataDir, string(id))
 		},
+		RemoveClosedProviderHost: func(ctx context.Context, id domain.SessionID) error {
+			return persistenthost.RemoveClosedFolder(ctx, cfg.DataDir, string(id))
+		},
 		ProviderHostGone: func(id domain.SessionID) bool {
 			return persistenthost.Gone(cfg.DataDir, string(id))
 		},

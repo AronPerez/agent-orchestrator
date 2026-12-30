@@ -80,7 +80,10 @@ type Service struct {
 	v2Orchestrator         func(context.Context, domain.SessionRecord) bool
 	turnsDispatched        func(domain.SessionID, []string)
 	onCodexCapacityChanged func(domain.SessionID, string, ports.CodexCapacityObservation)
-	telemetry              chatTelemetry
+
+	removeClosedProviderHost func(context.Context, domain.SessionID) error
+
+	telemetry chatTelemetry
 	// onModelChanged syncs ChatUI's model override (including clearing it) to
 	// session metadata before the next prompt routes or a later TUI rebuild.
 	onModelChanged    func(domain.SessionID, string)
@@ -376,7 +379,8 @@ type Options struct {
 	OnEffortChanged func(domain.SessionID, string)
 	// StopProviderHost destroys current ownership on explicit teardown or failed hibernation,
 	// even if its daemon attachment already failed. Never used by StopAll.
-	StopProviderHost func(context.Context, domain.SessionID) error
+	StopProviderHost         func(context.Context, domain.SessionID) error
+	RemoveClosedProviderHost func(context.Context, domain.SessionID) error
 	// ProviderHostGone reports proof that a session's chat host and agent are
 	// gone, without connecting to a host. Nil leaves a lost connection's work
 	// for a resume.
@@ -495,6 +499,8 @@ func New(opts Options) *Service {
 		wakeRuns:               make(map[domain.SessionID]*wakeRun),
 		backgroundWakes:        make(map[domain.SessionID]*backgroundWake),
 		promptSuggestionSlots:  make(chan struct{}, 2),
+
+		removeClosedProviderHost: opts.RemoveClosedProviderHost,
 	}
 	svc.sides = newSideManager(svc, newMemorySideStore(), opts.AppRunID)
 	return svc

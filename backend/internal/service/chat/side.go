@@ -11,7 +11,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -2667,7 +2666,10 @@ func (m *sideManager) stopSideHost(ctx context.Context, side domain.SideConversa
 }
 
 func (m *sideManager) removeClosedSideHostFolder(ctx context.Context, side domain.SideConversation) {
-	if err := persistenthost.RemoveClosedFolder(ctx, m.service.dataDir, side.ProviderHostID); err != nil {
+	if m.service.removeClosedProviderHost == nil {
+		return
+	}
+	if err := m.service.removeClosedProviderHost(ctx, domain.SessionID(side.ProviderHostID)); err != nil {
 		m.service.log.WarnContext(ctx, "closed side chat host cleanup skipped", "side", side.ID, "error", err)
 	}
 }
