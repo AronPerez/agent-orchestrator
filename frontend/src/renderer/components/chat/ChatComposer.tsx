@@ -581,6 +581,7 @@ export const ChatComposer = memo(function ChatComposer({
 	artifactProjectId,
 	approval,
 	elicitation,
+	sendSkipsQuestion,
 	requestAnnouncement,
 	requestAnnouncementId,
 	skills = [],
@@ -711,6 +712,7 @@ export const ChatComposer = memo(function ChatComposer({
 	approval?: ReactNode;
 	/** A provider question, docked above the composer until it is answered. */
 	elicitation?: ReactNode;
+	sendSkipsQuestion?: boolean;
 	/** What the pending approval or question asks, read out as it arrives; its card may not take focus. */
 	requestAnnouncement?: string;
 	/** Reads the same words out again for a new request. */
@@ -4619,6 +4621,11 @@ export const ChatComposer = memo(function ChatComposer({
 			placement.style.removeProperty("--composer-float-height");
 		};
 	}, []);
+	const questionWarning = sendSkipsQuestion ? (
+		<p role="status" className="min-w-0 self-center px-1.5 text-xs leading-snug text-warning">
+			{t("chat.request.sendSkipsQuestion")}
+		</p>
+	) : null;
 	const withQueueStack = (form: ReactElement<ComponentProps<"form">>) =>
 		(
 			<div className="relative mx-auto flex w-full max-w-3xl flex-col" data-chat-composer-stack="">
@@ -5028,6 +5035,7 @@ export const ChatComposer = memo(function ChatComposer({
 				) : null}
 
 				{fields}
+				{swarmOn ? null : questionWarning}
 				<div className="flex min-h-7 flex-wrap items-end gap-1" data-composer-footer="">
 					<SwarmModeContext.Provider value={swarmMode}>
 					<div role="group" aria-label="Message tools" className="flex min-w-0 grow basis-20 items-end gap-1">
@@ -5171,7 +5179,7 @@ export const ChatComposer = memo(function ChatComposer({
 							</Button>
 						</span>
 						) : null}
-						{swarmOn ? null : settings}
+						{swarmOn ? questionWarning : settings}
 					</div>
 					</SwarmModeContext.Provider>
 

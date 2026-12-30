@@ -9818,6 +9818,7 @@
 	"settings.harness.perplexityConnectBackground": "Esto ejecuta perplexity connect. La conexión sigue activa en segundo plano después de cerrar la terminal. Para detenerla, ejecuta perplexity device disconnect.",
 	"settings.harness.perplexityConnectDone": "Conectado. Puedes cerrar esta terminal.",
 	"settings.harness.perplexityConnectUnconfirmed": "No se pudo confirmar la conexión. Revisa la salida de la terminal a continuación.",
+	"chat.request.sendSkipsQuestion": "Si envías un mensaje, se omitirá esta pregunta.",
 	"chat.request.waiting": "El agente espera tu decisión. {{request}}",
 	"chat.input.queued": "En cola",
 	"chat.plan.earlier": "Plan anterior",

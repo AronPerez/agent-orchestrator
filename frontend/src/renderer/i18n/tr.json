@@ -9475,6 +9475,7 @@
 	"splitPane.sessionEnded": "{{name}} sona erdi, bu yüzden bölmesi kapatıldı",
 	"tray.open": "Orchestrator'ı açın",
 	"files.showFoldedLines": "Daha fazla değişmeyen satır göster",
+	"chat.request.sendSkipsQuestion": "Mesaj gönderirseniz bu soru atlanır.",
 	"chat.request.waiting": "Aracı kararınızı bekliyor. {{request}}",
 	"chat.input.queued": "Sırada",
 	"chat.plan.earlier": "Önceki plan",

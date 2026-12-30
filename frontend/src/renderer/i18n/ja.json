@@ -9509,6 +9509,7 @@
 	"settings.harness.perplexityConnectBackground": "perplexity connect を実行します。接続はターミナルを閉じた後もバックグラウンドで継続します。停止するには perplexity device disconnect を実行してください。",
 	"settings.harness.perplexityConnectDone": "接続しました。このターミナルは閉じてかまいません。",
 	"settings.harness.perplexityConnectUnconfirmed": "接続を確認できませんでした。下のターミナル出力を確認してください。",
+	"chat.request.sendSkipsQuestion": "メッセージを送信すると、この質問はスキップされます。",
 	"chat.request.waiting": "エージェントはあなたの判断を待っています。{{request}}",
 	"chat.input.queued": "待機中",
 	"chat.plan.earlier": "以前のプラン",
