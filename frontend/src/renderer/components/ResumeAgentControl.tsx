@@ -1,4 +1,3 @@
-import { apiErrorCode } from "../lib/api-client";
 import { apiErrorException } from "../lib/api-error-exception";
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -55,11 +54,7 @@ export function ResumeAgentControl({
 			const { data, error, response } = await clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/resume-agent", {
 				params: { path: { sessionId: session.id } },
 			});
-			if (error) {
-				const code = apiErrorCode(error);
-				if (code === "AGENT_NOT_EXITED" || code === "AGENT_RESUME_IN_PROGRESS") return undefined;
-				throw apiErrorException(error, `Failed to resume agent (${response.status})`);
-			}
+			if (error) throw apiErrorException(error, `Failed to resume agent (${response.status})`);
 			return data;
 		},
 		onSuccess: async (data) => {
