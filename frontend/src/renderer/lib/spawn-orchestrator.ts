@@ -125,8 +125,11 @@ async function requestOrchestratorResume(sessionId: string, hostId?: string): Pr
 	const { data, error, response } = await clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/resume-agent", {
 		params: { path: { sessionId } },
 	});
-	if (error && !ORCHESTRATOR_RESUME_SATISFIED_CODES.has(apiErrorCode(error) ?? "")) {
-		throw apiErrorException(error, `Could not resume the orchestrator (${response.status})`);
+	if (error && apiErrorCode(error) !== "AGENT_NOT_EXITED") {
+		throw Object.assign(
+			apiErrorException(error, `Could not resume the orchestrator (${response.status})`),
+			{ code: apiErrorCode(error), status: response.status },
+		);
 	}
 	if (data?.resumeMode === "saved_prompt") {
 		void aoBridge.notifications

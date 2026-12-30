@@ -262,4 +262,16 @@ describe("resumeOrchestrator", () => {
 		await expect(chatResume).rejects.toMatchObject({ code });
 		expect(postMock).toHaveBeenCalledOnce();
 	});
+
+	it("still rejects joiners with AGENT_RESUME_IN_PROGRESS when the launcher started the shared request", async () => {
+		postMock.mockClear();
+		let answer!: (value: unknown) => void;
+		postMock.mockReturnValue(new Promise((resolve) => { answer = resolve; }) as never);
+		const launcherResume = resumeOrchestrator("proj-1-orch");
+		const chatResume = resumeAgentOnOpen("proj-1-orch");
+		answer({ data: undefined, error: { code: "AGENT_RESUME_IN_PROGRESS", message: "The agent is already being resumed" }, response: { status: 409 } });
+		await expect(launcherResume).resolves.toBeUndefined();
+		await expect(chatResume).rejects.toMatchObject({ code: "AGENT_RESUME_IN_PROGRESS", status: 409 });
+		expect(postMock).toHaveBeenCalledOnce();
+	});
 });
