@@ -323,8 +323,7 @@ type Service struct {
 	overlapWatch            func(context.Context, ...string) (workspacewatch.Subscription, error)
 	overlapNoticeRetryDelay time.Duration
 	overlapNoticeTimeout    time.Duration
-	// overlapRadarPollInterval paces the collision radar's full rescan, which
-	// catches edits that touch neither HEAD nor the index.
+	// overlapRadarPollInterval paces scans of live or uncertain workspaces.
 	overlapRadarPollInterval time.Duration
 	// overlapRadarBackoffBase and overlapRadarBackoffMax bound how long the
 	// radar waits before rebuilding a watch that failed for lack of file

@@ -2592,6 +2592,9 @@ func (s *Store) cleanupOwnedControllerWork(
 			}); err != nil {
 			return false, errors.Errorf("settle detached subagent activities in %s: %w", conversationID, err)
 		}
+		if err := failLostTurnlessTools(ctx, q, conversationID, now); err != nil {
+			return false, err
+		}
 	}
 	var heldConversationID string
 	if currentOwner {
@@ -2710,6 +2713,9 @@ func cleanupOwnedReviewControllerWork(
 		UpdatedAt: now, ConversationID: conversationID, ReviewID: review,
 	}); err != nil {
 		return false, errors.Errorf("settle reviewer activities for %s: %w", reviewID, err)
+	}
+	if err := failLostTurnlessTools(ctx, q, conversationID, now); err != nil {
+		return false, err
 	}
 	if err := q.SettleOrphanedReviewTurns(ctx, gen.SettleOrphanedReviewTurnsParams{
 		CompletedAt: sql.NullTime{Time: now, Valid: true}, ConversationID: conversationID, ReviewID: review,
