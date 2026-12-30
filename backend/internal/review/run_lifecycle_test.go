@@ -740,19 +740,17 @@ func TestReviewerSettlementForRequesterNotice(t *testing.T) {
 	late := ended.Add(31 * time.Minute)
 	review := domain.Review{ID: "review", Harness: domain.ReviewerClaudeCode}
 	for _, tc := range []struct {
-		name        string
-		activity    domain.ActivityState
-		terminated  bool
-		hibernated  *time.Time
-		unreachable bool
-		turn        domain.TurnState
-		delivered   *time.Time
-		want        time.Time
+		name       string
+		activity   domain.ActivityState
+		terminated bool
+		hibernated *time.Time
+		turn       domain.TurnState
+		delivered  *time.Time
+		want       time.Time
 	}{
 		{name: "live with pending notice", activity: domain.ActivityIdle},
 		{name: "terminated", activity: domain.ActivityIdle, terminated: true, want: ended},
 		{name: "hibernated without delivery", activity: domain.ActivityIdle, hibernated: &ended, want: ended},
-		{name: "unreachable runtime", activity: domain.ActivityIdle, unreachable: true, want: ended},
 		{name: "wake queued", activity: domain.ActivityIdle, hibernated: &ended, turn: domain.TurnStateQueued},
 		{name: "delivery running", activity: domain.ActivityExited, turn: domain.TurnStateRunning},
 		{name: "failed attempt", activity: domain.ActivityExited, turn: domain.TurnStateFailed, want: ended},
@@ -772,8 +770,7 @@ func TestReviewerSettlementForRequesterNotice(t *testing.T) {
 				run.WorkerNotice, run.DeliveredAt = domain.ReviewWorkerNoticeSent, tc.delivered
 				run.WorkerNoticeAttemptedAt = &failed
 			}
-			engine := New(Deps{Store: store, Sessions: fakeSessions{rec: worker, ok: true}, Clock: func() time.Time { return late },
-				RequesterUnreachable: func(id domain.SessionID) bool { return id == worker.ID && tc.unreachable }})
+			engine := New(Deps{Store: store, Sessions: fakeSessions{rec: worker, ok: true}, Clock: func() time.Time { return late }})
 			if got, err := engine.reviewerRunSettlement(t.Context(), review, []domain.ReviewRun{run}); err != nil || !got.Equal(tc.want) {
 				t.Fatalf("settlement = %v, err = %v, want %v", got, err, tc.want)
 			}

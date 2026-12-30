@@ -19,7 +19,6 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
-	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe/reaper"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
@@ -32,12 +31,6 @@ import (
 func newRequestedReview(t *testing.T, options ...func(*hostedChat)) *reviewedChat {
 	t.Helper()
 	c := newWorkerToReview(t, options...)
-	requestHostedReview(t, c, review.TriggerOptions{})
-	return c
-}
-
-func requestHostedReview(t *testing.T, c *reviewedChat, opts review.TriggerOptions) {
-	t.Helper()
 	now := time.Now().UTC()
 	if err := c.st.WriteSCMObservation(t.Context(), domain.PullRequest{
 		URL: "https://example.com/pull/1", SessionID: c.session, Number: 1, HeadSHA: "abc123", UpdatedAt: now, ObservedAt: now,
@@ -55,10 +48,11 @@ func requestHostedReview(t *testing.T, c *reviewedChat, opts review.TriggerOptio
 			return id
 		}
 	})
-	if _, err := engine.TriggerWithOptions(t.Context(), c.session, opts); err != nil {
+	if _, err := engine.TriggerWithOptions(t.Context(), c.session, review.TriggerOptions{}); err != nil {
 		t.Fatalf("request the review: %v", err)
 	}
 	c.reviewerWorks()
+	return c
 }
 
 // latePrompts has every prompt reach the agent's host well after the service
@@ -591,108 +585,4 @@ func TestIdleReviewerStopsHostAndNextTriggerResumes(t *testing.T) {
 		return err == nil && len(history.Turns) == 3 && history.Turns[0].State == domain.TurnStateCompleted &&
 			history.Turns[1].State == domain.TurnStateCompleted && history.Turns[2].State == domain.TurnStateCompleted
 	})
-}
-
-type hostedReviewNoticeMessenger struct{ chat *reviewedChat }
-
-func (m hostedReviewNoticeMessenger) Send(ctx context.Context, id domain.SessionID, message string) error {
-	_, err := m.chat.svc.RelayChatTurnWithID(ctx, id, message, ports.ClientMessageIDFromContext(ctx))
-	return err
-}
-
-func TestIdleReviewerStopsWithOfflineRequester(t *testing.T) {
-	if os.Getenv("AO_QA_REVIEWER_NOTICE_SETTLEMENT") != "1" {
-		t.Skip("requires the AO-787 current-connection fix")
-	}
-	ctx := t.Context()
-	chat := attachReviewerFixture(t, newHostedChat(t, testReviewProject))
-	requestHostedReview(t, chat, review.TriggerOptions{Source: domain.ReviewTriggerAgent, RequesterSessionID: chat.session})
-	run := chat.runs()[0]
-	hostID := string(chat.reviewer.session)
-	pid, ok := persistenthost.HostPID(chat.folder, hostID)
-	if !ok {
-		t.Fatal("reviewer has no host")
-	}
-	worker, found, err := chat.st.GetSession(ctx, chat.session)
-	if err != nil || !found {
-		t.Fatalf("read worker: found=%t err=%v", found, err)
-	}
-	activity := worker.Activity
-	worker.Activity.State = domain.ActivityExited
-	worker.AutoInjectReview = true
-	if err := chat.st.UpdateSession(ctx, worker); err != nil {
-		t.Fatal(err)
-	}
-	ended := time.Now().UTC()
-	if moved, err := chat.st.TransitionReviewRun(ctx, run.ID, []domain.ReviewRunStatus{domain.ReviewRunRunning},
-		domain.ReviewRunCompleted, domain.ReviewRunPatch{Verdict: domain.VerdictApproved, EndedAt: &ended, AutoInjectReview: &worker.AutoInjectReview}); err != nil || !moved {
-		t.Fatalf("complete review: moved=%t err=%v", moved, err)
-	}
-	if got := chat.runs()[0]; got.WorkerNotice != domain.ReviewWorkerNoticePending || got.WorkerNoticeAttempts != 0 {
-		t.Fatalf("expected an unattempted notice, got %q with %d attempts, source=%s requester=%t auto-inject=%t",
-			got.WorkerNotice, got.WorkerNoticeAttempts, got.TriggerSource, got.RequesterSessionID == chat.session, got.AutoInjectReview)
-	}
-	chat.reviewer.writeUpdate(finishedCommand("review-call"))
-	chat.reviewer.endTurn()
-	chat.waitForReview("settle the single reviewer turn", domain.TurnStateCompleted, "The change", domain.ActivityStatusCompleted)
-	conversation, err := chat.st.ConversationForReview(ctx, chat.owner().ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settledAt, ready, err := chat.st.ReviewerTurnSettlement(ctx, chat.owner().ID, conversation.ID)
-	if err != nil || !ready || settledAt.Before(ended) {
-		t.Fatalf("reviewer turn settlement: ready=%t time=%v err=%v", ready, settledAt, err)
-	}
-
-	now := settledAt.Add(30*time.Minute - time.Nanosecond)
-	engine := chat.engine(func(d *review.Deps) { d.Clock = func() time.Time { return now } })
-	reap := reaper.New(nil, chat.st, nil, reaper.Config{Clock: func() time.Time { return now }})
-	reap.BindReviewers(engine)
-	if err := reap.Tick(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if !processalive.Alive(pid) {
-		t.Fatal("reviewer stopped before its idle window elapsed")
-	}
-	now = now.Add(time.Nanosecond)
-	if err := reap.Tick(ctx); err != nil {
-		t.Fatal(err)
-	}
-	handle := chat.storedHandle()
-	if handle != "" {
-		t.Errorf("eligible sweep retained reviewer handle %q", handle)
-	} else {
-		eventually(t, "reviewer host still alive after idle stop", func() bool {
-			return chat.hostGone(chat.reviewer.session) && !processalive.Alive(pid)
-		})
-	}
-	notices := lifecycle.New(chat.st, hostedReviewNoticeMessenger{chat: chat})
-	if err := notices.DeliverReviewDoneNotices(ctx, chat.session); err != nil {
-		t.Fatal(err)
-	}
-	if got := chat.runs()[0]; got.Verdict != domain.VerdictApproved || got.WorkerNotice != domain.ReviewWorkerNoticePending {
-		t.Fatalf("offline notice or verdict changed: verdict=%s notice=%s", got.Verdict, got.WorkerNotice)
-	}
-
-	worker.Activity = activity
-	if err := chat.st.UpdateSession(ctx, worker); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "returning requester did not receive its notice", func() bool {
-		if err := notices.DeliverReviewDoneNotices(ctx, chat.session); err != nil {
-			t.Fatal(err)
-		}
-		return chat.runs()[0].WorkerNotice == domain.ReviewWorkerNoticeSent
-	})
-	chat.waitForPrompt(1)
-	restarted := lifecycle.New(chat.st, hostedReviewNoticeMessenger{chat: chat})
-	if err := restarted.DeliverReviewDoneNotices(ctx, chat.session); err != nil {
-		t.Fatal(err)
-	}
-	if count := len(chat.prompts()); count != 1 || chat.storedHandle() != handle {
-		t.Fatalf("late notice must reach the worker once without changing reviewer ownership, worker prompts=%d", count)
-	}
-	if handle == "" && !chat.hostGone(chat.reviewer.session) {
-		t.Fatal("late notice restarted the reviewer host")
-	}
 }

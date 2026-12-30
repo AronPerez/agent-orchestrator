@@ -83,7 +83,7 @@ type hostedChat struct {
 	release chan struct{}
 }
 
-func newHostedChat(t *testing.T, project ...domain.ProjectID) *hostedChat {
+func newHostedChat(t *testing.T) *hostedChat {
 	t.Helper()
 	h := &hostedChat{agent: t.TempDir(), held: make(chan struct{}, 1), release: make(chan struct{})}
 	h.turnlessChat = newTurnlessChatOn(t, Config{
@@ -100,7 +100,7 @@ func newHostedChat(t *testing.T, project ...domain.ProjectID) *hostedChat {
 			}
 			return false
 		},
-	}, persistenthost.ConnectOrStart, project...)
+	}, persistenthost.ConnectOrStart)
 	t.Cleanup(func() { _ = persistenthost.Shutdown(context.Background(), h.folder, string(h.session)) })
 	return h
 }

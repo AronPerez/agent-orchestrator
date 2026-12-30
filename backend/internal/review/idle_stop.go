@@ -123,8 +123,7 @@ func (e *Engine) pendingNoticeKeepsReviewer(ctx context.Context, run domain.Revi
 	if err != nil {
 		return true, err
 	}
-	if found && !requester.IsTerminated && requester.Activity.State != domain.ActivityExited && requester.HibernatedAt == nil &&
-		(e.requesterUnreachable == nil || !e.requesterUnreachable(run.RequesterSessionID)) {
+	if found && !requester.IsTerminated && requester.Activity.State != domain.ActivityExited && requester.HibernatedAt == nil {
 		return true, nil
 	}
 	if found && domain.NormalizeSessionMode(requester.Mode) != domain.SessionModeChat {
