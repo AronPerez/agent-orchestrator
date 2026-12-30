@@ -36,6 +36,8 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Activity, Archive, ArrowLeft, Bot, Check, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleHelp, Clock, Folder, GitPullRequest, Monitor, Search, Server, Users, Workflow } from "@/components/app-icons";
 import { useCanChangeManagers } from "../hooks/useCanChangeManagers";
+import { useCanStartForManagers } from "../hooks/useCanStartForManagers";
+import { useUiStore } from "../stores/ui-store";
 import { fleetReturnConflicts, sessionRollupStatus, stateView, type FleetReturn } from "../hooks/useOpenFleetSession";
 import { useFleetListEntries, type FleetListEvents } from "../hooks/useFleetListEntries";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
@@ -873,7 +875,7 @@ export function FleetOverview({
 	const searchRef = searchInputRef ?? ownSearchRef;
 	const searchRequested = useRef(false);
 	/** The session whose card or row the menu was opened on, and what it offered then: an open menu does not grow. */
-	const [menu, setMenu] = useState<{ key: string; change: boolean }>();
+	const [menu, setMenu] = useState<{ key: string; change: boolean; start: boolean }>();
 	const pickerRequested = useRef<string>(undefined);
 	/** Whose manager is being chosen, and the button that asked; without one the keyboard returns to the card. */
 	const [picking, setPicking] = useState<{ key: string; button?: HTMLElement }>();
@@ -976,6 +978,7 @@ export function FleetOverview({
 		});
 	}, [fleet, hostsById, refusedHostIds, unorderedProjects]);
 	const changeable = useCanChangeManagers(managedProjects);
+	const startsForManagers = useCanStartForManagers(useMemo(() => [...new Set(managedProjects.map(({ hostId }) => hostId ?? LOCAL_HOST))], [managedProjects]));
 	const { change: managerChange, changing } = useManagerChange();
 	const [followedChange, setFollowedChange] = useState(managerChange);
 	const confirmedChange = managerChange !== followedChange ? managerChange : undefined;
@@ -1186,6 +1189,8 @@ export function FleetOverview({
 			return next;
 		});
 	};
+	const startTaskFor = ({ node: { projectId, machineId, session } }: SessionRow) =>
+		useUiStore.getState().requestNewTask(projectId, machineId === LOCAL_HOST ? undefined : machineId, { managerId: session.id });
 	const openSession = (node: FleetSessionNode<WorkspaceSession>) =>
 		onOpen(sessionsByKey.get(node.key)!.source, node.machineId === LOCAL_HOST ? undefined : node.machineId, {
 			targetKey: node.key,
@@ -1733,6 +1738,12 @@ export function FleetOverview({
 		return row && canHaveManager(sessionsByKey.get(row.key)!.source) && changeable.has(fleetProjectKey(row.node.projectId, row.node.machineId))
 			? row : undefined;
 	};
+	/** The row of an open manager a task can be started for here. */
+	const startableRow = (key?: string) => {
+		const row = key ? unfoldedByKey.get(key) : undefined;
+		return row?.node.role === "manager" && canHaveManager(sessionsByKey.get(row.key)!.source) && startsForManagers.has(row.node.machineId)
+			? row : undefined;
+	};
 	const pickerFor = ({ key, node: { projectId, machineId } }: SessionRow) => {
 		const { source } = sessionsByKey.get(key)!;
 		const { sessions } = fleet.scopes.find(({ project, machine }) => project.id === projectId && machine.id === machineId)!;
@@ -1762,9 +1773,11 @@ export function FleetOverview({
 	};
 	const openMenuOn = (target: Element) => {
 		const key = target.closest("[data-fleet-session]")?.getAttribute("data-fleet-session");
-		setMenu(key ? { key, change: Boolean(changeableRow(key)) } : undefined);
+		setMenu(key ? { key, change: Boolean(changeableRow(key)), start: Boolean(startableRow(key)) } : undefined);
 	};
-	const menuRow = menu?.change ? changeableRow(menu.key) : undefined;
+	const changeRow = menu?.change ? changeableRow(menu.key) : undefined;
+	const startRow = menu?.start ? startableRow(menu.key) : undefined;
+	const menuRow = changeRow ?? startRow;
 	const pickerRow = changeableRow(picking?.key);
 	// Its session closed or left meanwhile.
 	if (picking && !pickerRow) setPicking(undefined);
@@ -2076,7 +2089,8 @@ export function FleetOverview({
 						{menuRow ? (
 							<>
 								<ContextMenuLabel>{menuRow.node.session.title}</ContextMenuLabel>
-								<ContextMenuItem disabled={isChanging(menuRow)} onSelect={() => { pickerRequested.current = menuRow.key; }}>{t("fleet.changeManager")}</ContextMenuItem>
+								{changeRow ? <ContextMenuItem disabled={isChanging(changeRow)} onSelect={() => { pickerRequested.current = changeRow.key; }}>{t("fleet.changeManager")}</ContextMenuItem> : null}
+								{startRow ? <ContextMenuItem onSelect={() => startTaskFor(startRow)}>{t("fleet.newTaskForManager")}</ContextMenuItem> : null}
 								<ContextMenuSeparator />
 							</>
 						) : null}

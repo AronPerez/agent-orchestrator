@@ -30,8 +30,10 @@ import { Button } from "./ui/button";
 
 const ASK_AGAIN_MS = 5_000;
 
-/** What a send took along besides its message, while it waits above the box. */
-type ParkedLaunch = { id: string; projectId?: string; goal?: NewTaskGoalDraft };
+/** What a send took along besides its message. */
+export type SentWith = { projectId?: string; managerId?: string; goal?: NewTaskGoalDraft };
+/** The same, while it waits above the box. */
+type ParkedLaunch = SentWith & { id: string };
 const parkedLaunchKey = (hostKey: string) => `ao.newTask.parkedLaunch.v1:${hostKey}`;
 
 function readParkedLaunch(hostKey: string, id: string): ParkedLaunch | undefined {
@@ -48,7 +50,7 @@ function writeParkedLaunch(hostKey: string, parked: ParkedLaunch | undefined): v
 		if (parked) window.localStorage.setItem(parkedLaunchKey(hostKey), JSON.stringify(parked));
 		else window.localStorage.removeItem(parkedLaunchKey(hostKey));
 	} catch {
-		// Its message is kept with the draft; only its goal would have to be typed again.
+		// Its message is kept with the draft; only its goal and manager would have to be given again.
 	}
 }
 
@@ -57,7 +59,7 @@ function writeParkedLaunch(hostKey: string, parked: ParkedLaunch | undefined): v
  * A task that started leaves the box. One that did not, or is still starting, comes back to it, under the same id unless
  * that is used up. While the service cannot be asked, the message waits above a free box. Nothing is ever sent from here.
  */
-export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, composerRef, isSending, savedLaunch, forgetLaunch, clearGoal, onNeverStarted }: {
+export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, composerRef, isSending, savedLaunch, forgetLaunch, clearGoal, restoreManager, onNeverStarted }: {
 	hostId?: string;
 	hostKey: string;
 	draftScope: ChatDraftScope;
@@ -69,6 +71,8 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 	savedLaunch: (clientMessageId: string) => PendingLaunch | undefined;
 	forgetLaunch: (clientMessageId: string) => void;
 	clearGoal: () => void;
+	/** The text of a send is back in the box. One that waited above it left the box free meanwhile. */
+	restoreManager: (sent: SentWith, waited: boolean) => void;
 	/** The text of this send is back in the box and its task is known not to run. Not called while nobody knows. */
 	onNeverStarted: (clientMessageId: string) => void;
 }) {
@@ -85,10 +89,12 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		useUiStore.setState((state) => ({ newChatDraftRevision: state.newChatDraftRevision + 1 }));
 	};
 
-	const returnToBox = (delivery: ChatComposerDelivery, launch: Pick<ParkedLaunch, "projectId" | "goal"> | undefined, keepsId: boolean | "unedited"): boolean => {
+	const returnToBox = (delivery: ChatComposerDelivery, launch: SentWith | undefined, keepsId: boolean | "unedited"): boolean => {
+		const waited = loadChatSessionDraft(draftScope).draft.unsent?.clientMessageId === delivery.clientMessageId;
 		if (!returnUnsentChatComposerDelivery(draftScope, delivery.clientMessageId, undefined, keepsId).ok) return false;
 		const goals = useNewTaskGoalStore.getState();
 		if (launch?.goal && !goals.drafts[hostKey]) goals.setDraft(hostKey, launch.goal);
+		if (launch) restoreManager(launch, waited);
 		// Files staged for another project's workspace come back from their copies.
 		releaseLostStagedFiles(draftScope, (preparation) => isTaskPreparationAlive(preparation, projectId));
 		reloadBox();
@@ -96,7 +102,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 	};
 
 	/** A task started under this id, but maybe from the text before its edit, so the edited text stays for a send of its own. */
-	const returnEdited = (delivery: ChatComposerDelivery, launch: Pick<ParkedLaunch, "projectId" | "goal"> | undefined, task: StartedTask): boolean => {
+	const returnEdited = (delivery: ChatComposerDelivery, launch: SentWith | undefined, task: StartedTask): boolean => {
 		if (!returnToBox(delivery, launch, false)) return false;
 		showStarted(task);
 		return true;
@@ -116,8 +122,8 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		if (!isCurrent() || box?.hasUnsavedText?.() || box?.hasPendingAttachments?.()) return true;
 		const loaded = loadChatSessionDraft(draftScope);
 		if (!loaded.ok || isSending() || getChatComposerMutation(draftScope).pending || loaded.draft.composer.delivery?.clientMessageId !== id) return true;
-		const { goal, timeboxSeconds } = launch?.replay ?? {};
-		const sentWith = { projectId: launch?.projectId, ...(goal ? { goal: { goal, timeboxSeconds } } : {}) };
+		const { goal, timeboxSeconds, managerSessionId: managerId } = launch?.replay ?? {};
+		const sentWith: SentWith = { projectId: launch?.projectId, managerId, ...(goal ? { goal: { goal, timeboxSeconds } } : {}) };
 		if (outcome.kind === "started" && delivery.editedFrom !== undefined) {
 			if (!returnEdited(delivery, sentWith, outcome.task)) return true;
 		} else if (outcome.kind === "started") {

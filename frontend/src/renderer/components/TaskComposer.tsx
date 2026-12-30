@@ -125,6 +125,8 @@ type CreateTaskInput = {
 	accountId?: string;
 	attachments?: FileAttachmentPayload[];
 	taskPreparation?: string;
+	/** The session the new one reports to. */
+	managerSessionId?: string;
 	/** A local Chat task's starting Fast mode and auto-compaction. */
 	fastMode?: boolean;
 	autoCompactWindow?: TurnSettings["autoCompactWindow"];
@@ -172,7 +174,7 @@ function cancelTaskPreparation(token: string, hostId?: string): void {
 const EARLY_AGENT_DELAY_MS = 400;
 
 /** The agent choices a send and an early start both give the host. */
-function agentSelectionBody(input: Pick<CreateTaskInput, "agent" | "model" | "effort" | "mode" | "approvalMode" | "accountId" | "fastMode" | "autoCompactWindow">) {
+function agentSelectionBody(input: Pick<CreateTaskInput, "agent" | "model" | "effort" | "mode" | "approvalMode" | "accountId" | "fastMode" | "autoCompactWindow" | "managerSessionId">) {
 	return {
 		agent: input.agent,
 		...(input.model ? { model: input.model } : {}),
@@ -182,6 +184,7 @@ function agentSelectionBody(input: Pick<CreateTaskInput, "agent" | "model" | "ef
 		...(input.accountId ? { accountId: input.accountId } : {}),
 		...(input.fastMode ? { fastMode: true } : {}),
 		...(input.autoCompactWindow ? { autoCompactWindow: input.autoCompactWindow } : {}),
+		...(input.managerSessionId ? { managerSessionId: input.managerSessionId } : {}),
 	};
 }
 
@@ -337,6 +340,7 @@ export type LaunchReplay = {
 	goal?: string;
 	timeboxSeconds?: number;
 	folder?: string;
+	managerSessionId?: string;
 };
 
 /**
@@ -359,9 +363,13 @@ declare module "@tanstack/history" {
 // One slow agent (Hermes, OpenCode 2) must not hide for minutes that no agent is ready.
 const FIRST_CHECKS_QUIET_MS = 10_000;
 
-export function useTaskLaunch({ projectId, hostId }: {
+export function useTaskLaunch({ projectId, hostId, managerSessionId, managerTitle }: {
 	projectId?: string;
 	hostId?: string;
+	/** The session the new one reports to. */
+	managerSessionId?: string;
+	/** What the page calls a manager. */
+	managerTitle?: (id: string) => string;
 }) {
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
@@ -642,6 +650,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 					...(input.autoCompactWindow ? { autoCompactWindow: input.autoCompactWindow } : {}),
 					...(input.goal && input.timeboxSeconds ? { goal: input.goal, timeboxSeconds: input.timeboxSeconds } : {}),
 					...(input.folder ? { folder: input.folder } : {}),
+					...(input.managerSessionId ? { managerSessionId: input.managerSessionId } : {}),
 				};
 				if (input.beforeTerminalRequest) {
 					input.terminalRequest = body;
@@ -707,6 +716,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 					...(input.fastMode ? { fastMode: true } : {}),
 					...(input.autoCompactWindow ? { autoCompactWindow: input.autoCompactWindow } : {}),
 					...(input.folder ? { folder: input.folder } : {}),
+					...(input.managerSessionId ? { managerSessionId: input.managerSessionId } : {}),
 				},
 			});
 			if (error) {
@@ -1696,6 +1706,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 		const heldPreparation = taskPreparationRef.current;
 		launchingPreparationRef.current = heldPreparation;
 		let submittedPreparation = heldPreparation;
+		const requestedManager = replay ? replay.managerSessionId : managerSessionId;
 		try {
 			const readinessCatalog = queryClient.getQueryData<AgentReadiness>(agentReadinessQueryKeyForHost(hostId)) ?? agentCatalog;
 			const cachedAgent = readinessCatalog?.agents.find((candidate) => candidate.id === selectedAgent);
@@ -1745,6 +1756,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 					autoCompactWindow: requestedAutoCompact,
 					...workerGoal,
 				}),
+				managerSessionId: requestedManager,
 				attachments: attachmentPayloads.length > 0 ? attachmentPayloads : undefined,
 				taskPreparation: submittedPreparation || undefined,
 				...(folder && !isCloudProject ? { folder } : {}),
@@ -1853,6 +1865,8 @@ export function useTaskLaunch({ projectId, hostId }: {
 					message = t("newTask.agentNotInstalled", { defaultValue: "This agent is not installed. Open Agents settings to install it, then try again." });
 				} else if (err.code === "DEFAULT_BRANCH_UNRESOLVED") {
 					message = t("newTask.branchUnresolved", { defaultValue: "Choose a base branch in project settings, then start again." });
+				} else if (requestedManager && (err.code === "MANAGER_CLOSED" || err.code === "MANAGER_NOT_FOUND")) {
+					message = t("newTask.managerClosed", { manager: managerTitle?.(requestedManager) ?? requestedManager });
 				} else if (err.code === "BRANCH_ALREADY_EXISTS") {
 					setErrorAction("choose-branch");
 					message = err.message;
@@ -1901,6 +1915,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 			accountId,
 			fastMode: requestedFast,
 			autoCompactWindow: requestedAutoCompact,
+			managerSessionId,
 		}))
 		: "";
 	const earlyAgentTokenRef = useRef("");
@@ -2127,6 +2142,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 			fastMode: requestedFast,
 			autoCompactWindow: requestedAutoCompact,
 			modelConnectionId: isCloudProject ? endpointConnection?.id : undefined,
+			managerSessionId: isCloudProject ? undefined : managerSessionId,
 		}),
 		account: accountProvider && !isCloudProject ? {
 			provider: accountProvider,

@@ -1,6 +1,8 @@
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { showNewSidebar, startInNewFolder } from "./support/new-task-goal";
 import { installFakeAgent, installFakeBridge } from "./support/fake-bridge";
 import { installSessionGoals } from "./support/session-goals";
+import { agentReadiness } from "../src/renderer/test/agent-readiness-fixtures";
 
 test("resizing a focused goal keeps Escape in Fleet details @T0", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 900 });
@@ -1895,6 +1897,11 @@ async function openTeams(page: Page, testInfo: TestInfo, { accounts = "Accounts 
 			Object.assign(item, { managerSessionId: managerSessionId ?? undefined });
 			if (tell) controller.emitCdc("session_updated", { sessionId: id });
 			return previous;
+		}, changeSession: (id: string, change: Record<string, unknown>) => {
+			const item = sessions.find((each) => each.id === id);
+			if (item) Object.assign(item, change);
+			else sessions.push(session(id, id, undefined, change));
+			controller.emitCdc(item ? "session_updated" : "session_created", { sessionId: id });
 		} });
 	}, accounts);
 	await page.goto("/#/fleet");
@@ -1928,6 +1935,202 @@ const storeManagers = (page: Page) => page.route("http://127.0.0.1:8080/api/v1/s
 	const { managerSessionId } = route.request().postDataJSON() as { managerSessionId: string | null };
 	const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
 	await route.fulfill({ json: { managerSessionId, previousManagerSessionId: await giveManager(page, id, managerSessionId, false) } });
+});
+
+/** Changes a session as the service stores it, or starts it, and tells the page. */
+const changeSession = (page: Page, id: string, change: Record<string, unknown>) => page.evaluate(([id, change]) =>
+	(window as unknown as { changeSession: (id: string, change: Record<string, unknown>) => void }).changeSession(id, change), [id, change] as const);
+
+/** A service that starts a task for a manager, as long as that manager is open. */
+async function startsForManagers(page: Page, isClosed: (id: string) => boolean) {
+	const early: (string | undefined)[] = [];
+	const starts: Record<string, unknown>[] = [];
+	await page.route("http://127.0.0.1:8080/api/v1/**", async (route) => {
+		const { pathname } = new URL(route.request().url());
+		const path = pathname.replace("/api/v1", "");
+		const body = () => route.request().postDataJSON() as Record<string, unknown>;
+		if (path === "/coordination/capabilities") return route.fulfill({ json: { capabilities: ["spawn-manager"] } });
+		if (path === "/access/check") return route.fulfill({ json: { allowed: true } });
+		if (path === "/settings") return route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"] } });
+		if (path === "/agents/chat/permission-modes") return route.fulfill({ json: { agents: [{ agent: "codex", modes: ["default", "accept-edits", "auto", "bypass-permissions"] }] } });
+		if (path.startsWith("/agents/readiness")) return route.fulfill({ json: { agents: [agentReadiness("codex", "Codex")] } });
+		if (path === "/agents/codex/models") return route.fulfill({ json: { agent: "codex", selectionMode: "catalog", models: [{ id: "default", label: "Default", isDefault: true }], allowCustom: false } });
+		if (path === "/projects/store") return route.fulfill({ json: { status: "ok", project: { id: "store", agent: "codex", config: { worker: { agent: "codex" } } } } });
+		if (path === "/projects/store/tasks/prepare") return route.fulfill({ json: { taskPreparation: "prepared-1" } });
+		if (path === "/sessions/prepared-1/attachments") return route.fulfill({ json: { paths: [".ao/attachments/totals.txt"] } });
+		if (/^\/sessions\/[^/]+\/workspace\/paths$/.test(path)) return route.fulfill({ json: { paths: [], truncated: false } });
+		if (path.endsWith("/agent") && route.request().method() === "PUT") {
+			early.push(body().managerSessionId as string | undefined);
+			return route.fulfill({ status: 204 });
+		}
+		if (path === "/orchestrators/delegate") {
+			const start = body();
+			starts.push(start);
+			const manager = start.managerSessionId as string | undefined;
+			if (manager && isClosed(manager)) return route.fulfill({ status: 409, json: { error: "conflict", code: "MANAGER_CLOSED", message: `Session ${manager} is closed. Name an open manager.` } });
+			const workerId = `started-${starts.length}`;
+			await changeSession(page, workerId, { title: String(start.brief).split("\n")[0], managerSessionId: manager });
+			return route.fulfill({ status: 202, json: { ok: true, workerId } });
+		}
+		if (path.endsWith("/conversation")) {
+			const at = "2026-12-24T09:00:00Z";
+			return route.fulfill({ json: {
+				conversationId: "started", sessionId: path.split("/")[2], harness: "codex", mode: "chat", controller: "ready", latestSequence: 1, oldestSequence: 1, hasMoreBefore: false,
+				turns: [{ id: "t1", state: "completed", requestedAt: at, startedAt: at, completedAt: "2026-12-24T09:00:04Z" }],
+				messages: [{ kind: "message", id: "m1", turnId: "t1", sequence: 1, revision: 0, role: "user", origin: "human", text: String(starts.at(-1)?.brief), streaming: false, createdAt: at }],
+				activities: [], settings: {},
+			} });
+		}
+		return route.fulfill({ json: { status: "ok" } });
+	});
+	return { early, starts };
+}
+
+test("New task for this manager starts a worker in that team, and says so when the manager has closed @T0", async ({ page }, testInfo) => {
+	const closed = new Set<string>();
+	const { early, starts } = await startsForManagers(page, (id) => closed.has(id));
+	const { tree, card, panel, picture, titles, overlaps } = await openTeams(page, testInfo);
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	const entry = menu.getByRole("menuitem", { name: "New task for this manager" });
+	const chip = page.getByRole("button", { name: /^Manager: .*\. Clear manager$/ });
+	const task = page.getByRole("combobox", { name: "Message the agent" });
+	const sendButton = page.getByRole("button", { name: "Send message", exact: true });
+	const width = (value: number) => page.setViewportSize({ width: value, height: 800 });
+	const pictures = async (name: string) => {
+		for (const value of [700, 1280]) {
+			await width(value);
+			await picture(`${name}-${value}`);
+		}
+	};
+
+	for (const value of [700, 1280]) {
+		await width(value);
+		await card("Checkout release").click({ button: "right" });
+		await expect(entry).toBeVisible();
+		await picture(`start-for-manager-menu-${value}`);
+		await page.keyboard.press("Escape");
+		await expect(menu).toHaveCount(0);
+	}
+	for (const title of ["Confirm tax rounding", "store-26"]) {
+		await card(title).click({ button: "right" });
+		await expect(menu).toBeVisible();
+		await expect(entry).toHaveCount(0);
+		await page.keyboard.press("Escape");
+		await expect(menu).toHaveCount(0);
+	}
+
+	// By keyboard, for a manager that closes while New task is open.
+	await card("Checkout release").focus();
+	await page.keyboard.press("Shift+F10");
+	await expect(entry).toBeVisible();
+	await page.keyboard.press("ArrowDown");
+	// The menu moves the keyboard a moment after the key.
+	await expect(entry).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(chip).toHaveAccessibleName("Manager: Checkout release. Clear manager");
+	await expect.poll(() => early).toEqual(["release"]);
+	await pictures("start-for-manager-chip");
+	await page.getByRole("button", { name: "Goal", exact: true }).click();
+	await page.getByRole("textbox", { name: "Goal" }).fill("Totals match the receipt");
+	await page.getByRole("combobox", { name: "Time limit" }).click();
+	await page.getByRole("option", { name: "2 hours" }).click();
+	await page.locator('input[type="file"]').first().setInputFiles({ name: "totals.txt", mimeType: "text/plain", buffer: Buffer.from("12.50") });
+	await task.fill("Round the cart total");
+	closed.add("release");
+	await changeSession(page, "release", { status: "terminated", isTerminated: true });
+	await expect(chip).toBeVisible();
+	await sendButton.click();
+	await expect(page.getByText("Checkout release is closed. Clear the manager to start this task without one.")).toHaveCount(1);
+	await expect(page.getByText("Name an open manager")).toHaveCount(0);
+	await expect(chip).toBeEnabled();
+	await expect(task).toContainText("Round the cart total");
+	await expect(page.getByRole("textbox", { name: "Goal" })).toHaveValue("Totals match the receipt");
+	await expect(page.getByText("totals.txt", { exact: true }).first()).toBeVisible();
+	await pictures("start-for-manager-refused");
+
+	// Without a manager it starts, on the same prepared workspace.
+	await chip.click();
+	await expect(chip).toHaveCount(0);
+	await expect(task).toContainText("Round the cart total");
+	await expect.poll(() => early.at(-1)).toBeUndefined();
+	await expect(sendButton).toBeEnabled();
+	await sendButton.click();
+	await expect(page).toHaveURL(/started-2/);
+	expect(starts).toHaveLength(2);
+	expect(starts[0]).toMatchObject({ managerSessionId: "release", taskPreparation: "prepared-1", goal: "Totals match the receipt", timeboxSeconds: 7200 });
+	expect(starts[1]).toMatchObject({ taskPreparation: "prepared-1", goal: "Totals match the receipt", timeboxSeconds: 7200 });
+	expect(starts[1]).not.toHaveProperty("managerSessionId");
+	expect(starts[0]!.brief).toContain("Round the cart total");
+	expect(starts[0]!.brief).toContain(".ao/attachments/totals.txt");
+	expect(starts[1]!.brief).toBe(starts[0]!.brief);
+
+	// For an open manager, and back to Fleet from the sidebar.
+	const fleet = page.getByRole("button", { name: "Session fleet", exact: true });
+	await fleet.click();
+	await card("Search team").click({ button: "right" });
+	await entry.click();
+	await task.fill("Rank new products first");
+	await expect(sendButton).toBeEnabled();
+	await sendButton.click();
+	await expect(page).toHaveURL(/started-3/);
+	expect(starts[2]).toMatchObject({ managerSessionId: "search" });
+	await fleet.click();
+	await expect(card("Rank new products first")).toHaveCount(1);
+	const all = await titles();
+	expect(all.slice(all.indexOf("Search team"), all.indexOf("Search team") + 4)).toEqual(["Search team", "Rank exact matches", "Index new products", "Rank new products first"]);
+	await card("Rank new products first").click();
+	await expect(panel.getByText("Reports to Search team", { exact: true })).toBeVisible();
+	await expect(tree).toBeVisible();
+	expect(await overlaps()).toBe(false);
+	await pictures("start-for-manager-back");
+});
+
+for (const folder of [undefined, "Invoices and refunds"]) test(`a long manager name with quotes breaks no line in New task${folder ? ", beside a sidebar folder" : ""} @T0`, async ({ page }, testInfo) => {
+	const name = 'The "print & <export>" team that also looks after invoices, receipts and refunds';
+	expect(name).toHaveLength(80);
+	const { starts } = await startsForManagers(page, () => true);
+	if (folder) await showNewSidebar(page);
+	const { picture } = await openTeams(page, testInfo);
+	await changeSession(page, "search", { title: name });
+	await expect(page.locator(`[role="treeitem"][title='${name}']`)).toHaveCount(1);
+	await page.locator(`[role="treeitem"][title='${name}']`).click({ button: "right" });
+	await page.getByRole("menuitem", { name: "New task for this manager" }).click();
+	const chip = page.getByRole("button", { name: `Manager: ${name}. Clear manager`, exact: true });
+	const task = page.getByRole("combobox", { name: "Message the agent" });
+	if (folder) await startInNewFolder(page, folder);
+	await task.fill("Rank new products first");
+	await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
+	await page.getByRole("button", { name: "Send message", exact: true }).click();
+	const sentence = page.getByText(`${name} is closed. Clear the manager to start this task without one.`, { exact: true });
+	await expect(sentence).toBeVisible();
+	expect(starts).toHaveLength(1);
+	const project = page.getByRole("button", { name: "Project: Storefront" });
+	const folderPicker = page.getByRole("button", { name: `Folder: ${folder}`, exact: true });
+	await expect(folderPicker).toHaveCount(folder ? 1 : 0);
+	for (const width of [700, 1280]) {
+		await page.setViewportSize({ width, height: 800 });
+		// Measured only once the sidebar has stopped sliding.
+		const measure = async () => Promise.all([chip, sentence, folder ? folderPicker : project].map((each) => each.boundingBox()));
+		let last = await measure();
+		await expect.poll(async () => {
+			const before = JSON.stringify(last);
+			last = await measure();
+			return JSON.stringify(last) === before;
+		}, { intervals: [150] }).toBe(true);
+		const [box, line, beside] = last;
+		expect(box!.height).toBeLessThanOrEqual(24);
+		expect(Math.abs(box!.y + box!.height / 2 - (beside!.y + beside!.height / 2))).toBeLessThanOrEqual(2);
+		expect(box!.x).toBeGreaterThanOrEqual(beside!.x + beside!.width);
+		for (const each of [box!, line!]) expect(each.x + each.width).toBeLessThanOrEqual(width);
+		expect(await sentence.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+		// The last thing in the row under the box, which the others would push out.
+		await expect(page.getByRole("button", { name: "Phone connected" })).toBeVisible();
+		expect(await chip.evaluate((element) => {
+			const row = element.closest(".chat-composer-tray")!;
+			return row.scrollWidth - row.clientWidth;
+		})).toBe(0);
+		await picture(`start-for-manager-long-name${folder ? "-folder" : ""}-${width}`);
+	}
 });
 
 test("Fleet draws each session under its manager and says who gets a closed manager's reports @T0", async ({ page }, testInfo) => {
