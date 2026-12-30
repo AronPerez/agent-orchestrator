@@ -1276,11 +1276,12 @@ type SpawnSessionRequest struct {
 	Isolation string `json:"isolation,omitempty" enum:"shared,worktree"`
 	// SenderSessionID is the session whose agent starts this one, and wrote its
 	// prompt. A subagent's result is sent to the parent only when it is the
-	// parent; any other caller reads it from subagent-result.
+	// parent; any other caller reads it from subagent-result. With parentHostId
+	// it is a session of that computer: only part of the request's identity.
 	SenderSessionID domain.SessionID `json:"senderSessionId,omitempty"`
 	// SenderName and SenderHost name the session on another computer that wrote
 	// a worker's prompt, as cooperative attribution. They give it no rights, and
-	// are ignored with senderSessionId or when senderHost is this computer.
+	// are ignored with a senderSessionId of this computer or when senderHost is it.
 	SenderName string             `json:"senderName,omitempty" maxLength:"60"`
 	SenderHost *MessageSenderHost `json:"senderHost,omitempty"`
 	// AwaitResult says the sender reads the subagent's result itself, so it

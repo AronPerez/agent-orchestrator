@@ -1,26 +1,43 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/aoagents/agent-orchestrator/backend/pkg/messagefiles"
 )
 
 // The computer that starts the worker cannot look up a session of this one, so the start call names it.
 func TestSpawnOnAnotherComputerNamesTheSessionThatWroteTheBrief(t *testing.T) {
 	hostname, _ := os.Hostname()
 	session := map[string]string{"AO_SESSION_ID": "repo-2", "AO_PROJECT_ID": "repo"}
+	file := filepath.Join(t.TempDir(), "invoices.csv")
+	if err := os.WriteFile(file, []byte("a,b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	terminalTab := map[string]string{"AO_SESSION_ID": "repo-2", "AO_PROJECT_ID": "repo", "AO_SHELL_TERMINAL": "1"}
 	for _, tc := range []struct {
 		name, route string
 		env         map[string]string
+		extra       []string
 		wantName    string
+		wantID      any
 	}{
 		{name: "saved in the app", route: "saved", env: session, wantName: "repo-2 on " + fitHostLabel(hostname)},
 		{name: "by address", route: "url", env: session, wantName: "repo-2 on " + fitHostLabel(hostname)},
+		// Earlier versions sent the id by address. A start that can be repeated still does:
+		// it must stay the same request for a worker they started.
+		{name: "by address, with a request id", route: "url", env: session, extra: []string{"--request-id", "r1"}, wantName: "repo-2 on " + fitHostLabel(hostname), wantID: "repo-2"},
+		{name: "by address, with a file and its id", route: "url", env: session, extra: []string{"--attach", file, "--client-message-id", "m1"}, wantName: "repo-2 on " + fitHostLabel(hostname), wantID: "repo-2"},
+		// The command makes up an id, and names it for the retry if the upload fails.
+		{name: "by address, with a file", route: "url", env: session, extra: []string{"--attach", file}, wantName: "repo-2 on " + fitHostLabel(hostname), wantID: "repo-2"},
+		{name: "saved in the app, with a request id", route: "saved", env: session, extra: []string{"--request-id", "r1"}, wantName: "repo-2 on " + fitHostLabel(hostname)},
 		{name: "from the account", route: "account", env: session, wantName: "repo-2 on laptop"},
 		{name: "saved in the app, a person in a session's terminal tab", route: "saved", env: terminalTab},
 		{name: "from the account, a person in a session's terminal tab", route: "account", env: terminalTab},
@@ -41,7 +58,16 @@ func TestSpawnOnAnotherComputerNamesTheSessionThatWroteTheBrief(t *testing.T) {
 					_, _ = io.WriteString(w, authorizedAgentsJSON("codex"))
 				case "/api/v1/sessions":
 					var body map[string]any
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					request := io.Reader(r.Body)
+					if messagefiles.IsUpload(r) {
+						bundle, err := messagefiles.Open(r)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						request = bytes.NewReader(bundle.Request)
+					}
+					if err := json.NewDecoder(request).Decode(&body); err != nil {
 						t.Error(err)
 					}
 					starts = append(starts, body)
@@ -67,7 +93,8 @@ func TestSpawnOnAnotherComputerNamesTheSessionThatWroteTheBrief(t *testing.T) {
 				}
 			}
 
-			_, stderr, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, spawnArgs("demo", append(to, "--agent", "codex")...)...)
+			args := append(append(to, "--agent", "codex"), tc.extra...)
+			_, stderr, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, spawnArgs("demo", args...)...)
 			if err != nil || len(starts) != 1 {
 				t.Fatalf("err = %v, starts = %v, stderr = %s", err, starts, stderr)
 			}
@@ -81,8 +108,8 @@ func TestSpawnOnAnotherComputerNamesTheSessionThatWroteTheBrief(t *testing.T) {
 				t.Errorf("sender = %v %v, want %v %v", got["senderName"], got["senderHost"], wantName, wantHost)
 			}
 			// The other computer may have a session of its own with this id.
-			if got["senderSessionId"] != nil {
-				t.Errorf("senderSessionId = %v, want none", got["senderSessionId"])
+			if got["senderSessionId"] != tc.wantID {
+				t.Errorf("senderSessionId = %v, want %v", got["senderSessionId"], tc.wantID)
 			}
 		})
 	}

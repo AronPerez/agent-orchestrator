@@ -371,9 +371,12 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			if opts.requestID != "" {
 				req.ClientRequestID = directRequestID(opts.project, opts.requestID)
 			}
-			// A session id names a session on this machine only.
-			if ctx.host != "" || parentHostID != "" {
+			// A session id names a session on this machine only. A --url start that can be
+			// repeated still sends it: it must stay the request an earlier version sent.
+			if ctx.host != "" || (parentHostID != "" && req.ClientRequestID == "") {
 				req.SenderSessionID = ""
+			}
+			if ctx.host != "" || parentHostID != "" {
 				req.SenderName, req.SenderHost = ctx.briefSender(cmd.Context(), parentHostID)
 			}
 			var res spawnResult

@@ -93,3 +93,48 @@ func TestTheSendersNameIsNotPartOfTheRequest(t *testing.T) {
 		t.Fatalf("hashes = %v, want one", hashes)
 	}
 }
+
+// Earlier versions send their session's id as senderSessionId with `--url`. It stays
+// part of the request, so a retry finds the worker they started, but it is no session
+// of this computer.
+func TestTheSessionIDOfAnotherComputerIsOnlyPartOfTheRequest(t *testing.T) {
+	const (
+		parent  = `,"parentHostId":"h_laptop","parentSessionId":"repo-2"`
+		sender  = `,"senderSessionId":"repo-2"`
+		names   = `,"senderName":"repo-2 on laptop","senderHost":{"hostId":"h_laptop","sessionId":"repo-2"}`
+		earlier = parent + sender
+	)
+	svc := newFakeSessionService()
+	srv := newSessionTestServer(t, svc)
+	start := func(fields string) (hash string) {
+		t.Helper()
+		body, status, _ := doRequest(t, srv, http.MethodPost, "/api/v1/sessions", spawnFromLaptop+`,"clientRequestId":"r1"`+fields+"}")
+		if status != http.StatusCreated {
+			t.Fatalf("start = %d %s", status, body)
+		}
+		return svc.lastSpawn.ClientRequestHash
+	}
+
+	want := start(earlier)
+	if svc.lastSpawn.SenderSessionID != "" {
+		t.Errorf("an earlier version's sender = %q, want none", svc.lastSpawn.SenderSessionID)
+	}
+	if got := start(earlier + names); got != want {
+		t.Error("the retry of an earlier version's start is another request")
+	}
+	if got := svc.lastSpawn; got.SenderSessionID != "" || got.SenderName != "repo-2 on laptop" || got.SenderHost.SessionID != "repo-2" {
+		t.Errorf("sender = %q %q %+v, want the session on the laptop", got.SenderSessionID, got.SenderName, got.SenderHost)
+	}
+	for name, fields := range map[string]string{
+		"another setting": earlier + names + `,"branch":"other"`,
+		"another sender":  parent + `,"senderSessionId":"repo-3"` + names,
+		"no sender":       parent + names,
+	} {
+		if start(fields) == want {
+			t.Errorf("%s: the same request, want another", name)
+		}
+	}
+	if start(sender); svc.lastSpawn.SenderSessionID != "repo-2" {
+		t.Errorf("a session of this computer = %q, want repo-2", svc.lastSpawn.SenderSessionID)
+	}
+}
