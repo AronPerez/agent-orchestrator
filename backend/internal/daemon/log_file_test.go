@@ -233,6 +233,43 @@ func TestDesktopLogContentionDoesNotEnableAppendOnly(t *testing.T) {
 	}
 }
 
+func TestDesktopLogRestoresLimitWhenLockingResumes(t *testing.T) {
+	const marker = "before locking resumed\n"
+	const next = "startup with locking\n"
+	for _, name := range []string{desktopDaemonLogName, desktopDaemonLogName + ".1"} {
+		t.Run(name, func(t *testing.T) {
+			state := t.TempDir()
+			legacy := filepath.Join(state, daemonLogName)
+			if err := os.WriteFile(legacy, []byte("retired output\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			oversized := filepath.Join(state, name)
+			drainDesktopLog(t.Context(), oversized, strings.NewReader("oldest"+strings.Repeat("x", int(maxDaemonLogBytes))+marker), io.Discard, func(context.Context, string, []byte) error {
+				return datadirlock.ErrUnsupported
+			})
+			if info, err := os.Stat(oversized); err != nil || info.Size() <= maxDaemonLogBytes {
+				t.Fatalf("fixture did not create an oversized log: %v", err)
+			}
+			var diagnostics bytes.Buffer
+			DrainDesktopLog(t.Context(), state, strings.NewReader(next), &diagnostics)
+			active := filepath.Join(state, desktopDaemonLogName)
+			if got := readLog(t, active); got != next {
+				t.Fatalf("unexpected active output: %q", got)
+			}
+			backup := readLog(t, active+".1")
+			if len(backup) != int(maxDaemonLogBytes) || !strings.HasSuffix(backup, marker) || strings.Contains(backup, "oldest") {
+				t.Fatalf("backup has %d bytes, retained newest marker: %t", len(backup), strings.HasSuffix(backup, marker))
+			}
+			if got := readLog(t, legacy); got != "retired output\n" {
+				t.Fatalf("retired log changed: %q", got)
+			}
+			if diagnostics.Len() != 0 {
+				t.Fatalf("unexpected diagnostics: %s", &diagnostics)
+			}
+		})
+	}
+}
+
 func readLog(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
