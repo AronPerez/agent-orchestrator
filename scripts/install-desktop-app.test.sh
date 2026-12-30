@@ -127,7 +127,6 @@ case "${1:-}" in
 <key>CFBundleIdentifier</key><string>dev.aoagents.test-installer</string>
 </dict></plist>
 PLIST
-		printf '%s\n' '#!/bin/sh' 'case "$2" in */Contents/MacOS/) exit 0 ;; *) exit 1 ;; esac' > "$tmp/bin/pgrep"
 		for command in pkill osascript sleep xattr launchctl open; do
 			printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/$command"
 		done
@@ -136,9 +135,19 @@ PLIST
 		installed="$tmp/dest/Agent Orchestrator.app"
 		mkdir -p "$tmp/home" "$installed"
 		printf 'old app\n' > "$installed/old-build"
+		/bin/bash -c 'exec -a "$1" /bin/sleep 20' _ "$installed/Contents/MacOS/agent-orchestrator" &
+		old_app_pid=$!
+		for _ in {1..20}; do
+			old_app_pids="$(/usr/bin/pgrep -f "${installed}/Contents/MacOS/" || true)"
+			if grep -Fxq "$old_app_pid" <<< "$old_app_pids"; then break; fi
+			/bin/sleep 0.05
+		done
 		result=0
 		env HOME="$tmp/home" PATH="$tmp/bin:$PATH" AO_RELEASE_REPO=example/test TEST_SETUP_ARGS="$tmp/setup-args" \
 			/bin/bash "$repo/scripts/install-desktop-app.sh" --skip-build --dest "$tmp/dest" > "$tmp/out" 2>&1 || result=$?
+		kill "$old_app_pid" 2>/dev/null || true
+		wait "$old_app_pid" 2>/dev/null || true
+		grep -Fxq "$old_app_pid" <<< "$old_app_pids" || { printf '%s\n' 'Could not observe the isolated old-app process.' >&2; exit 1; }
 		if [[ "$result" == 0 || ! -f "$installed/old-build" || -e "$tmp/setup-args" ]]; then
 			printf '%s\n' 'Installer replaced the app or touched the service while the old app remained running.' >&2
 			cat "$tmp/out" >&2

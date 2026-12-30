@@ -352,7 +352,7 @@ except subprocess.TimeoutExpired:
 ' "$1" "$2" 9>&-
 }
 desktop_processes_gone() {
-	local pattern result=0
+	local pattern matches pid command result=0
 	pattern="$(python3 -c '
 import os, sys
 def literal(path):
@@ -363,8 +363,16 @@ app, host = map(paths, sys.argv[1:3])
 bundle = "/Contents/Resources/daemon/ao" if sys.argv[3] == "true" else "/Contents/(MacOS/|Resources/daemon/ao)"
 print(app + bundle + "|" + host + r"/(run-daemon\.sh|(current|releases/[^/]+)/resources/daemon/ao)")
 ' "$app" "$host_root" "$desktop_fallback")" || return 1
-	pgrep -f "$pattern" >/dev/null 2>&1 || result=$?
-	[[ "$result" == 1 ]]
+	matches="$(pgrep -fl "$pattern" 2>/dev/null)" || result=$?
+	if [[ "$result" == 1 ]]; then return 0; fi
+	[[ "$result" == 0 ]] || return 1
+	while read -r pid command; do
+		[[ -n "$app_waiter" && "$pid" == "$app_waiter" && -n "${app_run_id:-}" ]] || return 1
+		case "$command" in
+			"/usr/bin/open -W --env AO_APP_RUN_ID=$app_run_id "*|"open -W --env AO_APP_RUN_ID=$app_run_id "*) ;;
+			*) return 1 ;;
+		esac
+	done <<< "$matches"
 }
 desktop_daemon_gone() {
 	python3 -c '

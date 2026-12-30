@@ -442,6 +442,7 @@ PY
 		export HOME="$tmp/home" AO_HOST_INSTALL_DIR="$tmp/host" AO_DATA_DIR="$tmp/data" AO_RUN_FILE="$tmp/run.json"
 		export TEST_EVENTS="$tmp/events" TEST_STATUS="$tmp/status" TEST_UPGRADE_CASE="$1"
 		export TEST_DAEMON_ALIVE="$tmp/daemon-alive"
+		export TEST_OPEN_PROCESS="$tmp/open-process"
 		export TEST_FALLBACK_BOOT="$tmp/fallback-boot" TEST_APP_RESUMED="$tmp/app-resumed"
 		export TEST_APP_CLAIMED="$tmp/app-claimed"
 		export TEST_STALE_PUBLISHED="$tmp/stale-published" TEST_STALE_OBSERVED="$tmp/stale-observed" TEST_APP_CAN_EXIT="$tmp/app-can-exit"
@@ -519,12 +520,13 @@ for arg; do
     AO_DESKTOP_INSTALL_HANDOFF=*) handoff="${arg#*=}" ;;
   esac
 done
+printf '%s /usr/bin/open %s\n' "$$" "$*" > "$TEST_OPEN_PROCESS"
 echo app-open >> "$TEST_EVENTS"
 [ ! -f "$AO_HOST_INSTALL_DIR/loaded" ] || exit 2
 [ "${keep_daemon:-}" = 1 ] || exit 2
 case "$TEST_UPGRADE_CASE" in
-  failed-desktop-upgrade|stuck-fallback-daemon) exit 1 ;;
-  unanswered-desktop-upgrade|interrupted-before-app-claim) exec /bin/sleep 30 ;;
+  failed-desktop-upgrade) exit 1 ;;
+  unanswered-desktop-upgrade|interrupted-before-app-claim|stuck-fallback-daemon) exec /bin/sleep 30 ;;
   delayed-desktop-upgrade)
     while [ ! -f "$TEST_FALLBACK_BOOT" ]; do /bin/sleep 0.02; done
     [ "$(readlink "$handoff/daemon-starter")" = launch-agent ] || exit 2
@@ -557,8 +559,25 @@ fi
 exec /bin/sleep 30
 SH
 		cat > "$tmp/bin/pgrep" <<'SH'
-#!/bin/sh
-[ -f "$TEST_DAEMON_ALIVE" ]
+#!/usr/bin/env python3
+import os, re, sys
+from pathlib import Path
+
+processes = []
+try:
+    waiter = Path(os.environ["TEST_OPEN_PROCESS"]).read_text().strip()
+    os.kill(int(waiter.split()[0]), 0)
+    processes.append(waiter)
+except (FileNotFoundError, IndexError, ProcessLookupError):
+    pass
+if Path(os.environ["TEST_DAEMON_ALIVE"]).is_file():
+    host = Path(os.environ["AO_HOST_INSTALL_DIR"])
+    processes.append(f"234 {host}/current/resources/daemon/ao daemon")
+
+matches = [entry for entry in processes if re.search(sys.argv[2], entry.split(" ", 1)[1])]
+for entry in matches:
+    print(entry if sys.argv[1] == "-fl" else entry.split()[0])
+sys.exit(not matches)
 SH
 		chmod +x "$tmp/bin/uname" "$tmp/bin/launchctl" "$tmp/bin/open" "$tmp/bin/pgrep"
 		app="$tmp/Orchestrator.app"
