@@ -1,8 +1,9 @@
 import { act, renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { dropSwarmRequest, SWARM_UNDO_MS, useSwarmStore, type SwarmRequest } from "../components/swarm/swarm-request";
 import { useFileAttachments } from "../hooks/useFileAttachments";
 import { chatDraftScopeKey, newChatDraftScope, prepareChatComposerDelivery, readChatSessionDraft, writeChatAttachments, writeChatComposerText } from "./chat-drafts";
-import { noteStagedIn, releaseLostStagedFiles } from "./held-files";
+import { noteStagedIn, pruneHeldFiles, releaseLostStagedFiles, saveHeldFiles } from "./held-files";
 
 const scope = newChatDraftScope();
 const NOTES = { id: "notes", path: ".ao/attachments/attachment-a1.txt", name: "sizes.txt", mimeType: "text/plain", bytes: 5 };
@@ -65,4 +66,64 @@ describe("releaseLostStagedFiles", () => {
 		releaseLostStagedFiles(scope, alive);
 		expect(saved()).toEqual(before);
 	});
+});
+
+/** Just enough IndexedDB for the copies: one store, whose keys are a scope and a file's id. */
+function copyStore() {
+	const rows = new Map<string, [scope: string, id: string]>();
+	const request = <T,>(result: T) => {
+		const pending = { result } as { result: T; onsuccess?: () => void };
+		queueMicrotask(() => pending.onsuccess?.());
+		return pending;
+	};
+	const store = {
+		put: ({ scope, id }: { scope: string; id: string }) => request(rows.set(JSON.stringify([scope, id]), [scope, id])),
+		getAllKeys: (scope: string) => request([...rows.values()].filter((key) => key[0] === scope)),
+		delete: (key: [string, string]) => request(rows.delete(JSON.stringify(key))),
+	};
+	const transaction = () => {
+		const running = { objectStore: () => store } as { objectStore: () => typeof store; oncomplete?: () => void };
+		queueMicrotask(() => running.oncomplete?.());
+		return running;
+	};
+	vi.stubGlobal("indexedDB", { open: () => request({ transaction }) });
+	vi.stubGlobal("IDBKeyRange", { bound: ([scope]: [string]) => scope });
+	return () => [...rows.values()].map(([, id]) => id).sort();
+}
+
+it("keeps the copies that a goal of any project may bring back, on each computer apart, until its Undo is over", async () => {
+	vi.useFakeTimers();
+	window.localStorage.clear();
+	const copies = copyStore();
+	const elsewhere = newChatDraftScope("box-a");
+	const file = (id: string) => ({ ...NOTES, id, data: "c2l6ZXM=" });
+	const goal = (over: Partial<SwarmRequest>): SwarmRequest =>
+		({ projectId: "storefront", clientMessageId: "ao-task-1", createdAt: "2026-01-01T00:00:00Z", draftText: "Add a size filter", workers: [], boxFiles: [], files: [], ...over });
+	try {
+		await saveHeldFiles(scope, ["in-box", "staged", "held", "unnamed"].map(file));
+		await saveHeldFiles(elsewhere, ["there", "unnamed-there"].map(file));
+		writeChatAttachments(scope, [{ ...NOTES, id: "in-box" }]);
+		useSwarmStore.setState({ requests: {
+			"local:storefront": goal({ boxFiles: [{ ...NOTES, id: "staged" }] }),
+			"local:warehouse": goal({ projectId: "warehouse", heldFiles: [{ ...NOTES, id: "held", path: "" }] }),
+			"box-a:storefront": goal({ hostId: "box-a", boxFiles: [{ ...NOTES, id: "there" }] }),
+		} });
+
+		await pruneHeldFiles(scope);
+		expect(copies()).toEqual(["held", "in-box", "staged", "there", "unnamed-there"]);
+		await pruneHeldFiles(elsewhere);
+		expect(copies()).toEqual(["held", "in-box", "staged", "there"]);
+
+		dropSwarmRequest("box-a:storefront");
+		// As another window sees it, which knows only what is stored.
+		useSwarmStore.setState({ discarded: {} });
+		await pruneHeldFiles(elsewhere);
+		expect(copies()).toContain("there");
+		await vi.advanceTimersByTimeAsync(SWARM_UNDO_MS);
+		expect(copies()).toEqual(["held", "in-box", "staged"]);
+	} finally {
+		useSwarmStore.setState({ requests: {}, discarded: {} });
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	}
 });
