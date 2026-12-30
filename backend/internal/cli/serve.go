@@ -589,7 +589,7 @@ func (c *commandContext) watchDaemon(ctx context.Context, cfg config.Config, pid
 // a stop right after that observation is reported as a stop.
 func (c *commandContext) waitServeReady(ctx context.Context, cfg config.Config, wantPID int, exited <-chan error, timeout time.Duration, reused bool, seen *daemonStatus) (*serveResult, error) {
 	deadline := c.deps.Now().Add(timeout)
-	logPath := filepath.Join(cfg.DataDir, "daemon.log")
+	logPath := daemon.StructuredLogPath(cfg.DataDir)
 	var last daemonStatus
 	for {
 		select {

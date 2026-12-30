@@ -169,18 +169,22 @@ desktop Mac fresh check: app log 4,030,885,963 bytes, no app `daemon.log.1`. The
 **Proposed (mock):**
 
 ```text
-~/.ao/daemon.log    <=16 MiB (expected per lab file)
-~/.ao/daemon.log.1  <=16 MiB (expected per lab file)
+~/.ao/desktop-daemon.log    <=16 MiB (expected per lab file)
+~/.ao/desktop-daemon.log.1  <=16 MiB (expected per lab file)
 [lab stderr fixture] startup crash
 ```
 
-Read the marker in either file after one restart under the cap. Keep the newest tail when adopting an oversized file. Confirm logging still works after Electron quits and verify behavior at the cap with an oversized write. Crash history follows the rolling retention limit after subsequent output.
+Read the marker in either file after one restart under the cap. Confirm logging still works after Electron quits and verify behavior at the cap with an oversized write. Crash history follows the rolling retention limit after subsequent output.
+
+Fresh installs and upgrades use the new log paths in app state. Leave the legacy `~/.ao/daemon.log` intact. Any later one-time manual removal requires separate human approval after release.
+
+The cap requires file locking, so on filesystems without it the active log grows as before and each drain warns once that the cap is off.
 
 **Measured:** B/E, stat both app log files during sustained writes and search their bounded tails for the marker after restart. Laptop baseline: 1.54 GB app file. Desktop Mac baseline: 4.03 GB app file. Lab target: at most 32 MiB total for the two files and the startup marker still readable after one restart in the fixture.
 
-**Rollout:** Desktop log rotation ships active after QA and release approval. Trimmed history is unrecoverable.
+**Rollout:** Desktop log rotation ships active after QA and release approval.
 
-**Implementation notes:** A rolling sink that owns raw stdout/stderr from before daemon initialization and outlives Electron, such as a detached drain. Reuse the size and rollover behavior from `backend/internal/daemon/log_file.go:14`. The append descriptor at `frontend/src/main.ts:3275` keeps writing to its old inode after rename. A pipe owned by Electron also breaks keep-alive when Electron exits (`:3260`). The sink needs startup tail preservation and failure handling. Launchd's headless stdout/stderr paths are separate (`scripts/setup-self-hosted.sh:385`).
+**Implementation notes:** A rolling sink that owns raw stdout/stderr from before daemon initialization and outlives Electron, such as a detached drain. Reuse the size and rollover behavior from `backend/internal/daemon/log_file.go:14`. The append descriptor at `frontend/src/main.ts:3275` keeps writing to its old inode after rename. A pipe owned by Electron also breaks keep-alive when Electron exits (`:3260`). Launchd's headless stdout/stderr paths are separate (`scripts/setup-self-hosted.sh:385`).
 
 **Open:** None.
 

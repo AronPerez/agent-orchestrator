@@ -2816,7 +2816,7 @@ func usagePipelineWatchRoots(roots usagesvc.SourceRoots) []string {
 
 // newDaemonLogger returns the daemon's slog logger. It writes to stderr so
 // supervisors can capture it separately from any structured stdout protocol
-// added later, and, from when openFile is called, to $AO_DATA_DIR/daemon.log so
+// added later, and, from when openFile is called, to the structured file so
 // the log outlives the process that read it. Run opens the file only after it
 // holds the data-dir lock (see deferredLogFile).
 func newDaemonLogger() (*slog.Logger, func(dataDir string)) {
@@ -2831,7 +2831,7 @@ func newDaemonLogger() (*slog.Logger, func(dataDir string)) {
 		ReplaceAttr: nameTraceLevel,
 	}))
 	return log, func(dataDir string) {
-		rotating, err := openRotatingLogFile(filepath.Join(dataDir, daemonLogName), maxDaemonLogBytes)
+		rotating, err := openRotatingLogFile(StructuredLogPath(dataDir), maxDaemonLogBytes)
 		if err != nil {
 			log.Warn("daemon log file unavailable; logging to stderr only", "error", err)
 			return
