@@ -9,6 +9,7 @@ import os
 import pathlib
 import runpy
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -649,15 +650,39 @@ class OwnedLabTest(unittest.TestCase):
         replacement = {"pid": 21, "unique": 102}
         with mock.patch.dict(self.lab, owned=lambda *_: ({}, {21}), host_records=lambda _: (),
                              root_in_use=lambda *_: False, launch_environment=lambda _: set(),
-                             process=lambda pid: replacement if pid == 21 else None):
+                             process_unique=lambda pid: replacement["unique"] if pid == 21 else None):
             self.assertEqual(self.lab["require_ended"](root, manifest), 1)
             changed = {**manifest, "owner": "substituted"}
             with self.assertRaisesRegex(self.lab["Refused"], "unverified lab process identity"):
                 self.lab["require_ended"](root, changed)
-            with mock.patch.dict(self.lab, process=lambda pid: tracked if pid == 21 else None):
+            with mock.patch.dict(self.lab, process_unique=lambda pid: tracked["unique"] if pid == 21 else None):
                 with self.assertRaisesRegex(self.lab["Refused"], "live registered lab process"):
                     self.lab["require_ended"](root, manifest)
 
+        unique = replacement["unique"]
+
+        def foreign_process(pid, flavor, arg, buf, size):
+            if pid != tracked["pid"]:
+                ctypes.set_errno(errno.ESRCH)
+                return 0
+            if flavor != self.lab["PROC_PIDUNIQIDENTIFIERINFO"]:
+                ctypes.set_errno(errno.EPERM)
+                return 0
+            struct.pack_into("=QQII", buf, 16, unique, 1, 2, 1)
+            return size
+
+        kernel = mock.Mock(proc_pidinfo=foreign_process)
+        with mock.patch.dict(self.lab, LIB=kernel, owned=lambda *_: ({}, set()),
+                             host_records=lambda _: (), root_in_use=lambda *_: False):
+            with self.assertRaisesRegex(self.lab["Refused"], "unverified process identity"):
+                self.process(tracked["pid"])
+            self.assertEqual(self.lab["require_ended"](root, manifest), 0)
+            unique = tracked["unique"]
+            with self.assertRaisesRegex(self.lab["Refused"], "live registered lab process"):
+                self.lab["require_ended"](root, manifest)
+            kernel.proc_pidinfo = lambda *_: 0
+            with self.assertRaisesRegex(self.lab["Refused"], "unverified process identity"):
+                self.lab["require_ended"](root, manifest)
     def test_end_rechecks_unattributed_processes_before_recording_success(self):
         root = self.parent / "lab-synthetic"
         launch = {"pid": 20, "unique": 100}

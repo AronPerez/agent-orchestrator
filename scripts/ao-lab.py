@@ -780,6 +780,20 @@ def require_no_observed_lab_use(root, manifest, uncertain, *, teardown=False, ca
         raise Refused("observed an open file or working directory inside the lab")
 
 
+def process_unique(pid):
+    if type(pid) is not int or not 1 < pid <= 2**31 - 1:
+        raise Refused("invalid process identity")
+    buf = ctypes.create_string_buffer(UNIQUE_INFO_SIZE)
+    ctypes.set_errno(0)
+    size = LIB.proc_pidinfo(pid, PROC_PIDUNIQIDENTIFIERINFO, ctypes.c_uint64(0), buf, len(buf))
+    if not size and ctypes.get_errno() == errno.ESRCH:
+        return None
+    unique, = struct.unpack_from("=Q", buf, 16)
+    if size != len(buf) or not unique:
+        raise Refused(f"unverified process identity for PID {pid}")
+    return unique
+
+
 def require_ended(root, manifest):
     if manifest.get("ended") is not True or manifest.get("ending") is not True:
         raise Refused("disk cleanup requires a successfully ended lab")
@@ -796,8 +810,7 @@ def require_ended(root, manifest):
     if uncertain.intersection(host_records(root)):
         raise Refused("live or unverified registered lab host")
     for entry in [manifest["process"], *manifest["tracked"]]:
-        current = process(entry["pid"])
-        if current and current["unique"] == entry["unique"]:
+        if process_unique(entry["pid"]) == entry["unique"]:
             raise Refused("live registered lab process identity")
     require_no_observed_lab_use(root, manifest, uncertain)
     return len(uncertain)
