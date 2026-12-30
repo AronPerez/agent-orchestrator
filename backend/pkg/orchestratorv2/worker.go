@@ -11,7 +11,7 @@ func WorkerReports(reportsTo string, usersOwn bool) string {
 // WorkerReportsAndQuestions is WorkerReports for a host that shows the orchestrator a worker's question card before the user.
 func WorkerReportsAndQuestions(reportsTo string, host Host) string {
 	if host == Local {
-		return workerReports(reportsTo, false, "Use `ao send` for technical clarification from your orchestrator. For human input follow Decisions for the Human. When you cannot proceed, run", " It wakes the orchestrator.")
+		return workerReports(reportsTo, false, "Use `ao send` for technical clarification from your orchestrator. If blocked without shell access, use the report tool with state blocked. For human input follow Decisions for the Human. When you cannot proceed, run", " It wakes the orchestrator.")
 	}
 	return workerReports(reportsTo, false, "When you have a question or need a decision, ask it with your ask-the-user question tool (ao's ask_user, else your own). "+
 		"The user answers it in this chat; unless it is about work they asked you for here themselves, your orchestrator sees it first and answers what it can. "+QuestionRule+" Give it a header that names the decision, such as \"Clear old build files?\". "+

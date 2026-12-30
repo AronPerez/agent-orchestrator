@@ -319,6 +319,7 @@ func decisionCallsPrompt(hasActiveOrchestrator, v2Reports, omitResolvedReport bo
 	return `## Decisions for the Human
 
 Route every question that needs a human answer through Orchestrator's decision ledger, including clarification and diagnostics. Never use a chat question, inline picker or your own question tool. Never answer for the human. Reuse what they already told you. Keep technical coordination between sessions internal. Existing permission and approval gates still apply.
+If your shell cannot reach Orchestrator, use the decision_search and decision_raise tools with the same rules. For a technical blocker use the report tool with your role's status and a note to your manager. Never raise a second question for an existing open card.
 
 For an open question, offer useful paths such as providing details in a note or deferring the affected work. The human can write a free-text answer with “Something else”. Never invent facts or put sensitive details in a call.
 

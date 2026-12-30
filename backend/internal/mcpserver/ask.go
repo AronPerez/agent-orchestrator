@@ -23,7 +23,7 @@ var askUserTool = &mcp.Tool{
 // askUserReviewTool is askUserTool where the card can offer a review; a hosted worker's cannot.
 var askUserReviewTool = func() *mcp.Tool {
 	tool := *askUserTool
-	tool.Description = "Offer a PR review with reviewPr only. For other human questions, search with ao decision search, reuse the current answer or pending call, and use ao decision raise only if needed."
+	tool.Description = "Offer a PR review with reviewPr only. For other human questions, use decision_search and reuse the current answer or pending call. Use decision_raise only if needed."
 	tool.InputSchema = askuser.ReviewInputSchema()
 	return &tool
 }()
@@ -63,7 +63,7 @@ func (s *server) callAskUser(ctx context.Context, req *mcp.CallToolRequest) (*mc
 		return mcpToolError(errors.New("ask_user must run inside an Orchestrator chat session (AO_SESSION_ID is not set)")), nil
 	}
 	if !s.hosted && questions[0].ReviewPR == "" {
-		return mcpToolError(errors.New("question not shown: keep technical coordination internal. For human input, use ao decision search and reuse the current answer or open call. Otherwise use ao decision raise. Do not ask in chat or use another picker")), nil
+		return mcpToolError(errors.New("question not shown: use decision_search (ao decision search) and reuse the current answer or open call. Use decision_raise only for new human input. For technical blockers use report to reach your manager. Do not ask in chat or use another picker")), nil
 	}
 	if err := sendBackLongAsk(sessionID, questions); err != nil {
 		return mcpToolError(err), nil

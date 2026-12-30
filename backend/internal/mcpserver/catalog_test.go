@@ -449,6 +449,35 @@ func TestActToolIsRefusedOutsideASession(t *testing.T) {
 	}
 }
 
+func TestDecisionToolsUseTheCallingSessionWithoutFullAccess(t *testing.T) {
+	daemon := startFakeDaemon(t, map[string]func() (int, string){
+		"GET /api/v1/sessions/ao-1/conversation": fixed(200, `{"settings":{"approvalMode":"auto","planMode":true}}`),
+		"GET /api/v1/decisions":                  fixed(200, `{"calls":[{"note":"Keep the layout"}]}`),
+		"POST /api/v1/decisions":                 fixed(201, `{"link":"ao://decisions/dec_1"}`),
+	})
+	text, failed := callTool(t, "decision_search", map[string]any{"q": "layout & size"})
+	search := daemon.last(t, "GET", "/api/v1/decisions")
+	if failed || !strings.Contains(text, "Keep the layout") || search.query != "q=layout+%26+size" || search.caller != "ao-1" {
+		t.Fatalf("search = %+v, reply = %s", search, text)
+	}
+	args := map[string]any{
+		"title": "Which size?", "context": "Choose the export size.", "recommendWhy": "Fits the page.",
+		"options":   []any{map[string]any{"label": "Small", "consequence": "Fits", "recommended": true}, map[string]any{"label": "Large", "consequence": "Needs scrolling"}},
+		"sessionId": "ao-2", "answer": "Small",
+	}
+	text, failed = callTool(t, "decision_raise", args)
+	raise := daemon.last(t, "POST", "/api/v1/decisions")
+	delete(args, "sessionId")
+	delete(args, "answer")
+	var body map[string]any
+	if failed || !strings.Contains(text, "ao://decisions/dec_1") || raise.caller != "ao-1" || json.Unmarshal([]byte(raise.body), &body) != nil || !reflect.DeepEqual(body, args) {
+		t.Fatalf("raise = %+v, reply = %s", raise, text)
+	}
+	if _, failed := callTool(t, "session_send", map[string]any{"sessionId": "ao-2", "message": "change scope"}); !failed {
+		t.Fatal("plan mode allowed a session write")
+	}
+}
+
 func TestOwnSessionToolsNeedNoFullAccess(t *testing.T) {
 	daemon := startFakeDaemon(t, map[string]func() (int, string){
 		"POST /api/v1/reports": fixed(200, `{"id":"rep-1"}`),
@@ -1435,24 +1464,27 @@ func TestSessionMoveAsksForTheCallersOwnSession(t *testing.T) {
 
 func TestOutsideASessionTheSessionOnlyToolsAreNotListed(t *testing.T) {
 	for name, tc := range map[string]struct {
-		session, token string
-		shell          bool
-		hidden, listed []string
+		session, token, side string
+		shell                bool
+		hidden, listed       []string
 	}{
 		"agent token": {token: "aoa_test",
-			hidden: []string{"ask_user", "html_preview", "html_render", "media_post", "session_rename", "session_move", "pr_claim", "pr_watch", "pr_subscribe", "pr_subscribe_list", "pr_subscribe_cancel", "report", "connector_list", "connector_propose"},
+			hidden: []string{"decision_search", "decision_raise", "ask_user", "html_preview", "html_render", "media_post", "session_rename", "session_move", "pr_claim", "pr_watch", "pr_subscribe", "pr_subscribe_list", "pr_subscribe_cancel", "report", "connector_list", "connector_propose"},
 			listed: []string{"session_list", "session_spawn", "session_send", "call"}},
+		"side conversation": {session: "aa-47", side: "side-1",
+			hidden: []string{"decision_search", "decision_raise", "ask_user"}},
 		"terminal tab of a chat": {session: "aa-47", shell: true,
-			hidden: []string{"ask_user", "session_rename", "session_move", "pr_claim", "pr_watch", "pr_subscribe", "pr_subscribe_list", "pr_subscribe_cancel", "report", "connector_propose"},
+			hidden: []string{"decision_search", "decision_raise", "ask_user", "session_rename", "session_move", "pr_claim", "pr_watch", "pr_subscribe", "pr_subscribe_list", "pr_subscribe_cancel", "report", "connector_propose"},
 			listed: []string{"html_preview", "html_render", "media_post", "connector_list", "session_list"}},
 		"no session and no token": {
-			hidden: []string{"ask_user", "html_render", "media_post", "session_rename", "session_move", "pr_watch", "pr_subscribe", "pr_subscribe_list", "pr_subscribe_cancel", "report", "connector_propose"},
+			hidden: []string{"decision_search", "decision_raise", "ask_user", "html_render", "media_post", "session_rename", "session_move", "pr_watch", "pr_subscribe", "pr_subscribe_list", "pr_subscribe_cancel", "report", "connector_propose"},
 			listed: []string{"connector_list", "session_list"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			setConfigEnv(t)
 			t.Setenv("AO_SESSION_ID", tc.session)
 			t.Setenv("AO_TOKEN", tc.token)
+			t.Setenv("AO_SIDE_CONVERSATION_ID", tc.side)
 			if tc.shell {
 				t.Setenv("AO_SHELL_TERMINAL", "1")
 			}

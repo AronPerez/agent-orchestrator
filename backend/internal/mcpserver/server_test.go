@@ -363,7 +363,7 @@ func TestLocalAskUserRoutesHumanQuestionsToDecisions(t *testing.T) {
 		return runMCP(t, mcpCall("ask_user", map[string]any{"questions": []any{q}}))[0]
 	}
 	diagnostic := ask(map[string]any{"question": "Which control failed?"})
-	if !diagnostic.Result.IsError || !strings.Contains(diagnostic.Result.Content[0].Text, "ao decision search") || asks.Load() != 0 {
+	if !diagnostic.Result.IsError || !strings.Contains(diagnostic.Result.Content[0].Text, "decision_search") || !strings.Contains(diagnostic.Result.Content[0].Text, "decision_raise") || asks.Load() != 0 {
 		t.Fatalf("diagnostic sent %d questions, reply = %+v", asks.Load(), diagnostic)
 	}
 	review := ask(map[string]any{"question": "Review it?", "reviewPr": "https://github.com/acme/app/pull/1"})

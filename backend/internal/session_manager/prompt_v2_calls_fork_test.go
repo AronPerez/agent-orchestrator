@@ -44,7 +44,7 @@ func TestLocalHumanQuestionRouting(t *testing.T) {
 		"terminal":    {Role: sessionPromptRoleWorker, OrchestratorSessionID: "mer-1"},
 	} {
 		prompt := buildSystemPromptText(cfg)
-		for _, want := range []string{"clarification and diagnostics", "Something else", "ao decision search", "ao decision raise", "Never answer for the human"} {
+		for _, want := range []string{"clarification and diagnostics", "Something else", "ao decision search", "ao decision raise", "decision_search", "decision_raise", "Never answer for the human"} {
 			if !strings.Contains(prompt, want) {
 				t.Errorf("%s missing %q", name, want)
 			}

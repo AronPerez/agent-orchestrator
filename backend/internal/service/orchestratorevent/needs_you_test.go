@@ -534,6 +534,9 @@ func TestWorkerQuestionGoesToItsOrchestratorFirst(t *testing.T) {
 	t.Run("left to the user", func(t *testing.T) {
 		r := newQuestionRig(t)
 		id := r.question("Which region?")
+		if wake := r.delivery.sent[0].message; !strings.Contains(wake, "leave the open card to the user") || !strings.Contains(wake, "Do not raise a decision call") {
+			t.Fatalf("missing open-card handoff: %s", wake)
+		}
 		r.settleTurn(r.home, r.wakeTurn(), domain.TurnStateCompleted)
 		r.pass()
 		r.userSees("the turn ended without an answer", 1, 1)
