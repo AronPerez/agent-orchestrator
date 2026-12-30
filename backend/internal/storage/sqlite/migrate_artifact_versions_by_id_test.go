@@ -4,6 +4,7 @@ package sqlite
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -199,6 +200,31 @@ func TestOpenCopiesTheDatabaseBeforeArtifactVersionsMove(t *testing.T) {
 	if err := os.WriteFile(legacy, []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	stagingDir := filepath.Dir(legacy)
+	stages := []string{"ao-before-update-owned.db.partial", "ao-before-update-owned.db.partial-wal", "ao-before-update-untracked.db.partial", "ao-before-update.db.partial"}
+	for _, name := range stages {
+		if err := os.WriteFile(filepath.Join(stagingDir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stageLock, err := datadirlock.AcquireNamed(t.Context(), stagingDir, updateCopyStageLockName, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stageLock.RecordHandoff(stages[0]); err != nil {
+		_ = stageLock.Release()
+		t.Fatal(err)
+	}
+	if store, err := Open(dataDir); !errors.Is(err, datadirlock.ErrLocked) {
+		if store != nil {
+			_ = store.Close()
+		}
+		_ = stageLock.Release()
+		t.Fatalf("migration with an active copy writer returned %v", err)
+	}
+	if err := stageLock.Release(); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 { // the second start has nothing to move and makes no copy
 		store, err := Open(dataDir)
 		if err != nil {
@@ -210,6 +236,16 @@ func TestOpenCopiesTheDatabaseBeforeArtifactVersionsMove(t *testing.T) {
 	}
 	if body, err := os.ReadFile(legacy); err != nil || string(body) != "stale" {
 		t.Fatalf("legacy copy was replaced: %q, %v", body, err)
+	}
+	for _, name := range stages[:2] {
+		if _, err := os.Lstat(filepath.Join(stagingDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("owned staging file survived retry: %s, %v", name, err)
+		}
+	}
+	for _, name := range stages[2:] {
+		if body, err := os.ReadFile(filepath.Join(stagingDir, name)); err != nil || string(body) != name {
+			t.Fatalf("untracked file changed: %s, %v", name, err)
+		}
 	}
 	copies, err := filepath.Glob(filepath.Join(filepath.Dir(legacy), "ao-before-update-*.db"))
 	if err != nil || len(copies) != 1 {
@@ -249,6 +285,33 @@ func TestOpenCopiesTheDatabaseBeforeArtifactVersionsMove(t *testing.T) {
 	}
 	if got := queryLines(t, openRawDatabase(t, filepath.Join(restored, "ao.db")), versionsByArtifact); !slices.Equal(got, versions) {
 		t.Fatalf("versions after updating a restored copy = %v", got)
+	}
+}
+
+func TestUpdateCopyPublishesWithoutExclusiveRenameSupport(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "ao-before-update.db")
+	partial := filepath.Join(dir, "ao-before-update-fixture.db.partial")
+	if err := os.WriteFile(legacy, []byte("legacy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(partial, []byte("backup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := publishUpdateCopy(partial, legacy, func(_, _ string) error { return errors.ErrUnsupported })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path == legacy || filepath.Dir(path) != dir {
+		t.Fatalf("fallback reused the legacy path or left the backup directory: %s", path)
+	}
+	for name, want := range map[string]string{legacy: "legacy", path: "backup"} {
+		if body, err := os.ReadFile(name); err != nil || string(body) != want {
+			t.Fatalf("%s = %q, %v; want %q", name, body, err, want)
+		}
+	}
+	if _, err := os.Stat(partial); !os.IsNotExist(err) {
+		t.Fatalf("staging file survived publication: %v", err)
 	}
 }
 

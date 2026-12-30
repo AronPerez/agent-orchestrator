@@ -117,7 +117,11 @@ func (l *Lock) RecordHandoff(token string) error {
 		return errors.New("cannot record data dir lock handoff")
 	}
 	pidLine := strconv.Itoa(os.Getpid()) + "\n"
-	if _, err := l.file.WriteAt([]byte(token+"\n"), int64(len(pidLine))); err != nil {
+	record := token + "\n"
+	if _, err := l.file.WriteAt([]byte(record), int64(len(pidLine))); err != nil {
+		return err
+	}
+	if err := l.file.Truncate(int64(len(pidLine) + len(record))); err != nil {
 		return err
 	}
 	return l.file.Sync()

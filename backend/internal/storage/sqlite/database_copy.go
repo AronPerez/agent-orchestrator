@@ -7,12 +7,18 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	moderncsqlite "modernc.org/sqlite"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/fspath"
 )
+
+const updateCopyStageLockName = ".ao-update-copy.lock"
 
 func databaseCopyPath(dataDir string) string {
 	return filepath.Join(dataDir, "backups", "ao-before-update.db")
@@ -56,24 +62,42 @@ func copyBeforeArtifactVersionsMove(ctx context.Context, db *sql.DB, dataDir str
 }
 
 func copyDatabase(ctx context.Context, db *sql.DB, target string) (string, error) {
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return target, err
 	}
-	if err := checkBackupDirectory(filepath.Dir(target)); err != nil {
+	if err := checkBackupDirectory(dir); err != nil {
 		return target, err
 	}
-	file, err := os.CreateTemp(filepath.Dir(target), "ao-before-update-*.db.partial")
+	lock, err := datadirlock.AcquireNamed(ctx, dir, updateCopyStageLockName, 0)
+	if err != nil && !errors.Is(err, datadirlock.ErrUnsupported) {
+		return target, err
+	}
+	defer func() { _ = lock.Release() }()
+	if lock != nil {
+		name := lock.PreviousHandoff()
+		if filepath.Base(name) == name && strings.HasPrefix(name, "ao-before-update-") && strings.HasSuffix(name, ".db.partial") {
+			if err := lock.RecordHandoff(name); err != nil {
+				return target, err
+			}
+			if err := removeUpdateCopyStage(filepath.Join(dir, name)); err != nil {
+				return target, err
+			}
+		}
+	}
+	file, err := os.CreateTemp(dir, "ao-before-update-*.db.partial")
 	if err != nil {
 		return target, err
 	}
 	partial := file.Name()
-	defer func() {
-		for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
-			_ = os.Remove(partial + suffix)
-		}
-	}()
+	defer func() { _ = removeUpdateCopyStage(partial) }()
 	if err := file.Close(); err != nil {
 		return target, err
+	}
+	if lock != nil {
+		if err := lock.RecordHandoff(filepath.Base(partial)); err != nil {
+			return target, err
+		}
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -110,18 +134,60 @@ func copyDatabase(ctx context.Context, db *sql.DB, target string) (string, error
 	if err := errors.Join(file.Sync(), file.Close()); err != nil {
 		return target, err
 	}
-	if err := os.Link(partial, target); errors.Is(err, os.ErrExist) {
-		target = partial[:len(partial)-len(".partial")]
-		if err := os.Link(partial, target); err != nil {
-			return target, err
+	target, err = publishUpdateCopy(partial, target, fspath.RenameNoReplace)
+	if err != nil {
+		return target, err
+	}
+	err = syncUpdateCopyDirectory(dir)
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
+		return target, nil
+	}
+	return target, err
+}
+
+func removeUpdateCopyStage(path string) error {
+	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+		staged := path + suffix
+		info, err := os.Lstat(staged)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
 		}
-	} else if err != nil {
-		return target, err
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
+			if err := os.Remove(staged); err != nil {
+				return err
+			}
+		}
 	}
-	if err := os.Remove(partial); err != nil {
-		return target, err
+	return nil
+}
+
+func publishUpdateCopy(partial, target string, renameNoReplace func(string, string) error) (string, error) {
+	err := renameNoReplace(partial, target)
+	if errors.Is(err, os.ErrExist) {
+		target = strings.TrimSuffix(partial, ".partial")
+		err = renameNoReplace(partial, target)
 	}
-	return target, syncUpdateCopyDirectory(filepath.Dir(target))
+	if err == nil {
+		return target, nil
+	}
+	// The fallback replaces only the placeholder this attempt created exclusively.
+	reservation, reserveErr := os.CreateTemp(filepath.Dir(target), "ao-before-update-*.db")
+	if reserveErr != nil {
+		return target, errors.Join(err, reserveErr)
+	}
+	target = reservation.Name()
+	if closeErr := reservation.Close(); closeErr != nil {
+		_ = os.Remove(target)
+		return target, closeErr
+	}
+	if renameErr := os.Rename(partial, target); renameErr != nil {
+		_ = os.Remove(target)
+		return target, errors.Join(err, renameErr)
+	}
+	return target, nil
 }
 
 func checkBackupDirectory(path string) error {
