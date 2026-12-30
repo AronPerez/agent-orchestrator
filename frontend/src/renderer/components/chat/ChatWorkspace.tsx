@@ -2667,9 +2667,9 @@ function ChatWorkspaceContent({
 	const stablePendingUserInput = useStableValue(pendingUserInput);
 	// A review offer, and a bot's choice question, is a card in the timeline, not in the dock.
 	const questionInChat = stablePendingUserInput && asksInTimeline(stablePendingUserInput, snapshot.harness, bubbleChat) ? stablePendingUserInput : undefined;
-	const sendSkipsQuestion = Boolean(
-		(stablePendingUserInput && outlivesTurn(stablePendingUserInput)) || (questionInChat?.requestId && onResolveInput),
-	);
+	const skippedQuestion = stablePendingUserInput && outlivesTurn(stablePendingUserInput)
+		? "service"
+		: questionInChat?.requestId && onResolveInput ? "timeline" : undefined;
 	const botQuestion = useMemo(
 		() => (questionInChat ? { id: questionInChat.id, harness: snapshot.harness, onResolve: onResolveInput } : undefined),
 		[questionInChat, snapshot.harness, onResolveInput],
@@ -3616,7 +3616,7 @@ function ChatWorkspaceContent({
 										onFloatingStackResize={followComposerReserve}
 										approval={composerApproval}
 										elicitation={composerElicitation}
-										sendSkipsQuestion={sendSkipsQuestion}
+										skippedQuestion={skippedQuestion}
 										requestAnnouncement={requestAnnouncement}
 										requestAnnouncementId={(stablePendingApproval ?? stablePendingUserInput)?.id}
 										onSend={handleComposerSend}

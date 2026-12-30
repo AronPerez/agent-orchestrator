@@ -581,7 +581,7 @@ export const ChatComposer = memo(function ChatComposer({
 	artifactProjectId,
 	approval,
 	elicitation,
-	sendSkipsQuestion,
+	skippedQuestion,
 	requestAnnouncement,
 	requestAnnouncementId,
 	skills = [],
@@ -712,7 +712,7 @@ export const ChatComposer = memo(function ChatComposer({
 	approval?: ReactNode;
 	/** A provider question, docked above the composer until it is answered. */
 	elicitation?: ReactNode;
-	sendSkipsQuestion?: boolean;
+	skippedQuestion?: "service" | "timeline";
 	/** What the pending approval or question asks, read out as it arrives; its card may not take focus. */
 	requestAnnouncement?: string;
 	/** Reads the same words out again for a new request. */
@@ -4621,6 +4621,7 @@ export const ChatComposer = memo(function ChatComposer({
 			placement.style.removeProperty("--composer-float-height");
 		};
 	}, []);
+	const sendSkipsQuestion = swarmSends ? swarm?.sendsHere && skippedQuestion === "service" : Boolean(skippedQuestion);
 	const questionWarning = sendSkipsQuestion ? (
 		<p role="status" className="min-w-0 self-center px-1.5 text-xs leading-snug text-warning">
 			{t("chat.request.sendSkipsQuestion")}
