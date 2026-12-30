@@ -8,6 +8,7 @@ import { lexicalEditorText, placeLexicalCaretAtEnd, typeAndPressInLexicalEditor,
 import type { DictationEvent } from "../../../shared/dictation";
 import { useUiStore } from "../../stores/ui-store";
 import { setDictationStreaming } from "../../lib/dictation-preferences";
+import { appI18n } from "../../i18n";
 
 const dictation = vi.hoisted(() => ({
 	listeners: new Set<(event: DictationEvent) => void>(),
@@ -89,6 +90,19 @@ function renderSideComposer(
 		field: screen.getByLabelText("Side chat question") as HTMLElement,
 	};
 }
+
+it.each([
+	["ready", {}, "Frag, was du willst, / für Skills, @ für Kontext"],
+	["not connected", { ready: false }, "Der Controller ist nicht verbunden"],
+] as const)("says what the side chat box is for in the selected language: %s", async (_name, flags, german) => {
+	const { field } = renderSideComposer(undefined, flags);
+	try {
+		await act(async () => { await appI18n.changeLanguage("de"); });
+		expect(field).toHaveAttribute("aria-description", german);
+	} finally {
+		await appI18n.changeLanguage("en");
+	}
+});
 
 describe("side composer dictation", () => {
 	it("streams dictated words into the side chat composer", async () => {

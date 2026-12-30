@@ -28,7 +28,7 @@ import { useDictationHold } from "./useDictationHold";
 import { useDictationUpgrade } from "./DictationUpgradeDialog";
 import { ComposerSuggestMenu } from "./ComposerSuggestMenu";
 import { rankFiles, rankSkills, moveHighlight } from "./composerSuggest";
-import { DEFAULT_CHAT_PLACEHOLDER, clipboardFiles, PASTED_TEXT_ATTACHMENT_CHARS, pastedTextFileName } from "./ChatComposer";
+import { clipboardFiles, PASTED_TEXT_ATTACHMENT_CHARS, pastedTextFileName } from "./ChatComposer";
 import { ChatAnnotationSummary, type ChatAnnotationSummaryItem } from "./ChatAnnotationSummary";
 import { emptySideChatDraft, mergeSideChatDraft, parseSideChatDraft, sideDeliveryHoldsPath, type SideChatDraft, type SideDeliveryReceipt } from "./sideChatDraft";
 import type { AgentSwitchProps } from "./AgentSwitchPicker";
@@ -330,7 +330,7 @@ export function SideComposer({
 							ready
 								? sending || running || willQueue
 									? t("sideChat.nextMessageQueued")
-									: DEFAULT_CHAT_PLACEHOLDER
+									: t("chat.placeholder.idle")
 								: t("sideChat.theControllerIsNotConnected")
 						}
 						menuOpen={suggestions.length > 0}
