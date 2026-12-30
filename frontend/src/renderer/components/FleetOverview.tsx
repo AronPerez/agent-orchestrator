@@ -1,6 +1,7 @@
 import {
 	buildFleetTree,
 	emptyFleetRollup,
+	fleetManagerChoices,
 	fleetProjectKey,
 	fleetReportsGoTo,
 	fleetResultKeys,
@@ -26,6 +27,7 @@ import {
 	type FleetRollup,
 	type FleetSessionAddress,
 	type FleetSessionNode,
+	type FleetSessionRole,
 	type FleetState,
 } from "@aoagents/product-ui";
 import { useCallback, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref, type RefObject } from "react";
@@ -33,21 +35,24 @@ import { flushSync } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Activity, Archive, ArrowLeft, Bot, Check, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleHelp, Clock, Folder, GitPullRequest, Monitor, Search, Server, Users, Workflow } from "@/components/app-icons";
+import { useCanChangeManagers } from "../hooks/useCanChangeManagers";
 import { fleetReturnConflicts, sessionRollupStatus, stateView, type FleetReturn } from "../hooks/useOpenFleetSession";
 import { useFleetListEntries, type FleetListEvents } from "../hooks/useFleetListEntries";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import type { MessageKey } from "../i18n";
 import { boardSearchText, boardSearchTokens } from "../lib/board-search";
+import { changeSessionManager, type ManagerChange, useManagerChange } from "../lib/change-session-manager";
 import { isFleetStackKey, type FleetCanvasDirection, type FleetHeldStacks } from "../lib/fleet-canvas-layout";
 import { moveCard, readPositions, writePositions, type Point, type Positions } from "../lib/fleet-positions";
 import { scopeFleetTree } from "../lib/fleet-scope";
 import { fleetTeams } from "../lib/fleet-team-list";
-import { LOCAL_HOST } from "../lib/hosts";
+import { LOCAL_HOST, sessionUiKey } from "../lib/hosts";
 import { getSessionStatusView, sessionNeedsInput } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
 import { CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import { FleetCanvas, type FleetCanvasCard, type FleetCanvasHandle, type FleetMapHandle } from "./FleetCanvas";
 import { EmptyState } from "./EmptyState";
+import { FleetManagerPicker } from "./FleetManagerPicker";
 import { FleetPath, type FleetPathStep } from "./FleetPath";
 import { FleetSessionDetails } from "./FleetSessionDetails";
 import { FleetTeamList, type FleetTeamEntry, type FleetTeamSection } from "./FleetTeamList";
@@ -181,6 +186,7 @@ function orderFleet(
 	held: HeldOrder,
 	managers: ReadonlyMap<string, string | undefined>,
 	stacks: FleetHeldStacks,
+	change: ManagerChange | undefined,
 	isRead: (machineId: string) => boolean,
 ) {
 	let drawn = held;
@@ -200,11 +206,12 @@ function orderFleet(
 	};
 	const orderSessions = (groupKey: string, nodes: readonly FleetSessionNode<WorkspaceSession>[]): FleetSessionNode<WorkspaceSession>[] => {
 		for (const { key, machineId, session } of nodes) {
-			if (!isRead(machineId)) continue;
+			const confirmed = change?.sessionId === session.id && (change.hostId ?? LOCAL_HOST) === machineId && change.managerSessionId === session.managerSessionId;
+			if (!confirmed && !isRead(machineId)) continue;
 			const known = managers.has(key);
 			if (known && managers.get(key) === session.managerSessionId) continue;
 			(changed ??= new Map(managers)).set(key, session.managerSessionId);
-			if (!known) continue;
+			if (!known || (confirmed && change.undo)) continue;
 			const siblings = drawn.get(groupKey);
 			if (siblings?.includes(key)) drawn = new Map(drawn).set(groupKey, siblings.filter((id) => id !== key));
 			const team = nextStacks.get(groupKey);
@@ -671,8 +678,15 @@ type FleetSession = WorkspaceSession & FleetReportLine & {
 	source: WorkspaceSession;
 };
 
+/** An orchestrator reports to nobody, a closed session no more, and a cloud session to its own service. */
+const canHaveManager = (session: WorkspaceSession) =>
+	session.kind !== "orchestrator" && !session.cloud && !isFleetSessionArchived(session);
+
 /** `short` is for a card on the map, where an ID after "Orchestrator" does not fit. */
 type SessionName = { name: string; short: string; archived: boolean };
+
+/** A session as the shared rules about managers read it. */
+const reportingSession = (session: WorkspaceSession) => ({ ...session, activity: session.activity?.state });
 
 /** The sessions of one project on one computer, each under who it reports to. */
 function fleetSessions(workspace: WorkspaceSummary, localHostId: string | undefined): FleetSession[] {
@@ -681,7 +695,7 @@ function fleetSessions(workspace: WorkspaceSummary, localHostId: string | undefi
 		const parentHostId = localHostId && source.parentHostId === localHostId ? LOCAL_HOST : source.parentHostId;
 		return { ...source, parentHostId, rollupStatus: sessionRollupStatus(source), source };
 	});
-	const reporting = followFleetReports(sessions.map((session) => ({ ...session, activity: session.activity?.state })));
+	const reporting = followFleetReports(sessions.map(reportingSession));
 	return sessions.map((session, index) => {
 		const { parentHostId, parentSessionId, reportsToId } = reporting[index]!;
 		return {
@@ -858,6 +872,11 @@ export function FleetOverview({
 	const ownSearchRef = useRef<HTMLInputElement>(null);
 	const searchRef = searchInputRef ?? ownSearchRef;
 	const searchRequested = useRef(false);
+	/** The session whose card or row the menu was opened on, and what it offered then: an open menu does not grow. */
+	const [menu, setMenu] = useState<{ key: string; change: boolean }>();
+	const pickerRequested = useRef<string>(undefined);
+	/** Whose manager is being chosen, and the button that asked; without one the keyboard returns to the card. */
+	const [picking, setPicking] = useState<{ key: string; button?: HTMLElement }>();
 	const hostsById = useMemo(() => new Map(remoteHosts.map((host) => [host.hostId, host])), [remoteHosts]);
 	const refusedHostIds = useMemo(
 		() => new Set(remoteHosts.filter((host) => host.failureReason === "unauthorized").map((host) => host.hostId)),
@@ -943,6 +962,23 @@ export function FleetOverview({
 		};
 		return scopeFleetTree(fleet.projects, target);
 	}, [fleet, hostsById, scoped, scopeMachineId, scopeProjectId, t]);
+	/** Those with a session drawn here, whatever a search leaves of them. A project's board gets the whole fleet, only to look up who started what. */
+	const managedProjects = useMemo(() => {
+		const drawn = new Set(unorderedProjects.flatMap((project) => project.machines)
+			.flatMap(({ sessions }) => flattenFleetSessions(sessions, NO_KEYS))
+			.map(({ node }) => fleetProjectKey(node.projectId, node.machineId)));
+		return fleet.scopes.flatMap(({ project, machine, sessions }) => {
+			const key = fleetProjectKey(project.id, machine.id);
+			const hostId = machine.id === LOCAL_HOST ? undefined : machine.id;
+			const session = drawn.has(key) ? sessions.find(({ source }) => canHaveManager(source)) : undefined;
+			if (!session || (hostId && (hostsById.get(hostId)?.status !== "connected" || refusedHostIds.has(hostId)))) return [];
+			return [{ key, projectId: project.id, hostId, sessionId: session.id }];
+		});
+	}, [fleet, hostsById, refusedHostIds, unorderedProjects]);
+	const changeable = useCanChangeManagers(managedProjects);
+	const { change: managerChange, changing } = useManagerChange();
+	const [followedChange, setFollowedChange] = useState(managerChange);
+	const confirmedChange = managerChange !== followedChange ? managerChange : undefined;
 	const [heldOrder, setHeldOrder] = useState(NOTHING_HELD);
 	const [heldManagers, setHeldManagers] = useState<ReadonlyMap<string, string | undefined>>(new Map());
 	const [heldStacks, setHeldStacks] = useState<FleetHeldStacks>(new Map());
@@ -950,8 +986,8 @@ export function FleetOverview({
 	const unreadMachineIds = JSON.stringify([LOCAL_HOST, ...hostsById.keys()].filter(machinePending));
 	const { projects: allProjects, held: nextHeldOrder, managers: nextManagers, stacks: nextStacks } = useMemo(() => {
 		const unreadIds = new Set(JSON.parse(unreadMachineIds) as string[]);
-		return orderFleet(unorderedProjects, heldOrder, heldManagers, heldStacks, (machineId) => !unreadIds.has(machineId));
-	}, [heldOrder, heldManagers, heldStacks, unorderedProjects, unreadMachineIds]);
+		return orderFleet(unorderedProjects, heldOrder, heldManagers, heldStacks, confirmedChange, (machineId) => !unreadIds.has(machineId));
+	}, [heldOrder, heldManagers, heldStacks, confirmedChange, unorderedProjects, unreadMachineIds]);
 	if (nextHeldOrder !== heldOrder) setHeldOrder(nextHeldOrder);
 	if (nextManagers !== heldManagers) setHeldManagers(nextManagers);
 	if (nextStacks !== heldStacks) setHeldStacks(nextStacks);
@@ -1161,13 +1197,14 @@ export function FleetOverview({
 			layout,
 			showArchived,
 		});
-	const roleLabel = (row: SessionRow) => {
-		switch (row.node.role) {
+	const roleName = (role: FleetSessionRole) => {
+		switch (role) {
 			case "orchestrator": return t("shell.orchestrator");
 			case "manager": return t("fleet.manager");
 			case "worker": return t("settings.models.workerRole");
 		}
 	};
+	const roleLabel = (row: SessionRow) => roleName(row.node.role);
 	const idleUnder = (row: FleetOverviewRow) => idleCounts.get(row.key) ?? 0;
 	const rollupText = (rollup: FleetRollup, idle: number) => rollupEntries(rollup, idle, t)
 		.map((entry) => `${entry.count} ${entry.label}`)
@@ -1207,9 +1244,10 @@ export function FleetOverview({
 		const archived = sessionNames.get(startedBy.machineId)?.get(startedBy.sessionId)?.archived;
 		return [nameOf(startedBy), archived ? t("fleet.archived") : undefined].filter(Boolean).join(" · ");
 	};
-	const sessionStatus = (row: SessionRow) => row.node.session.displayStatus
-		? getDisplayStatusLabel(row.node.session.displayStatus, (key, values) => t(key as MessageKey, values))
-		: getSessionStatusView(row.node.session.status, t).label;
+	const statusOf = ({ displayStatus, status }: Pick<WorkspaceSession, "displayStatus" | "status">) => displayStatus
+		? getDisplayStatusLabel(displayStatus, (key, values) => t(key as MessageKey, values))
+		: getSessionStatusView(status, t).label;
+	const sessionStatus = (row: SessionRow) => statusOf(row.node.session);
 	const hasSavedSessionList = (machineId: string) => machineId === scopeMachineId
 		|| machinesWithSessions.has(machineId)
 		|| Boolean(remoteLoadedSessionHostIds?.includes(machineId)
@@ -1684,9 +1722,75 @@ export function FleetOverview({
 			return;
 		}
 		setRevealKey(undefined);
+		// A card that kept the keyboard while the list was put in a new order is not scrolled to by focus alone.
+		listRef.current?.revealCard(revealKey);
 		drawnView()?.focusCard(revealKey);
 	// oxlint-disable-next-line react-hooks/exhaustive-deps -- one request selects, then focuses once the card is drawn
 	}, [revealKey, selectedKey]);
+	/** The row of a session whose manager can be changed here. */
+	const changeableRow = (key?: string) => {
+		const row = key ? unfoldedByKey.get(key) : undefined;
+		return row && canHaveManager(sessionsByKey.get(row.key)!.source) && changeable.has(fleetProjectKey(row.node.projectId, row.node.machineId))
+			? row : undefined;
+	};
+	const pickerFor = ({ key, node: { projectId, machineId } }: SessionRow) => {
+		const { source } = sessionsByKey.get(key)!;
+		const { sessions } = fleet.scopes.find(({ project, machine }) => project.id === projectId && machine.id === machineId)!;
+		const { managerId, choices, comingAlong } = fleetManagerChoices(source.id, sessions.map((session) => reportingSession(session.source)));
+		const titles = choices.map(({ session }) => session.title);
+		return {
+			title: source.title,
+			comingAlong,
+			currentId: managerId,
+			choices: choices.map(({ session, manages }) => {
+				const role: FleetSessionRole = session.kind === "orchestrator" ? "orchestrator" : manages ? "manager" : "worker";
+				const sameTitle = titles.filter((title) => title === session.title).length > 1;
+				return {
+					id: session.id,
+					title: session.title,
+					role,
+					detail: [roleName(role), statusOf(session), sameTitle && session.id].filter(Boolean).join(" · "),
+				};
+			}),
+			onChoose: (id: string) => {
+				setPicking(undefined);
+				if (id === managerId) return;
+				const isStarter = id === source.parentSessionId && !source.parentHostId;
+				void changeSessionManager(source, { managerSessionId: isStarter ? null : id, name: nameOf({ machineId, sessionId: id }) });
+			},
+		};
+	};
+	const openMenuOn = (target: Element) => {
+		const key = target.closest("[data-fleet-session]")?.getAttribute("data-fleet-session");
+		setMenu(key ? { key, change: Boolean(changeableRow(key)) } : undefined);
+	};
+	const menuRow = menu?.change ? changeableRow(menu.key) : undefined;
+	const pickerRow = changeableRow(picking?.key);
+	// Its session closed or left meanwhile.
+	if (picking && !pickerRow) setPicking(undefined);
+	const isChanging = (row: SessionRow) => changing.has(sessionUiKey(row.node.session.id, row.node.session.hostId));
+	useLayoutEffect(() => {
+		if (!managerChange || followedChange === managerChange) return;
+		const { sessionId, managerSessionId, hostId = LOCAL_HOST } = managerChange;
+		const scopeOfChange = fleet.scopes.find(({ machine, sessions }) => machine.id === hostId
+			&& sessions.some(({ source }) => source.id === sessionId && source.managerSessionId === managerSessionId));
+		// The list draws it a moment after the change is known.
+		if (!scopeOfChange) return;
+		setFollowedChange(managerChange);
+		const key = fleetSessionKey(scopeOfChange.project.id, hostId, sessionId);
+		const active = document.activeElement;
+		const nowhere = !active || active === document.body;
+		const onSession = active?.closest("[data-fleet-session]")?.getAttribute("data-fleet-session") === key
+			|| (selectedKey === key && detailsTitleRef.current?.closest("aside")?.contains(active));
+		// Somebody who went on is left where they are.
+		if (!nowhere && !onSession) return;
+		if (unfoldedByKey.has(key)) {
+			setSelectedKey(key);
+			setTemporaryOpenKeys(keysAbove(key));
+			setRevealKey(key);
+		} else if (nowhere) focusMap();
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- one change is followed once, when the list shows it
+	}, [managerChange, fleet]);
 	useEffect(() => {
 		if (!pendingReturn) return;
 		const leave = () => endReturn("here");
@@ -1744,21 +1848,31 @@ export function FleetOverview({
 		const row = unfoldedByKey.get(key);
 		if (row) openSession(row.node);
 	};
-	const firstClick = useRef<{ x: number; y: number; pickedKey?: string }>(undefined);
+	const firstClick = useRef<{ x: number; y: number; onPage: boolean; pickedKey?: string }>(undefined);
 	const pick = (key: string) => {
 		if (firstClick.current) firstClick.current.pickedKey = key;
 		setSelectedKey((current) => current === key && !detailsStay ? undefined : key);
 	};
-	/** The session a double-click opens: the one its first click picked. That click may have moved another card, or the details, under the second. */
-	const doubleClickedKey = ({ detail, clientX, clientY }: ReactMouseEvent) => {
+	/** The first click of the double-click this event ends, if it does end one. */
+	const doubleClickStart = ({ detail, clientX, clientY }: ReactMouseEvent) => {
 		const first = firstClick.current;
-		return first && detail > 1 && Math.hypot(clientX - first.x, clientY - first.y) <= DOUBLE_CLICK_REACH ? first.pickedKey : undefined;
+		return first && detail > 1 && Math.hypot(clientX - first.x, clientY - first.y) <= DOUBLE_CLICK_REACH ? first : undefined;
 	};
+	/** The session a double-click opens: the one its first click picked. That click may have moved another card, or the details, under the second. */
+	const doubleClickedKey = (event: ReactMouseEvent) => doubleClickStart(event)?.pickedKey;
+	// A list or menu drawn over the page hands its clicks on to the page too, but does not sit in it.
+	const isOnPage = (event: ReactMouseEvent) => event.currentTarget.contains(event.target as Node);
+	/** Whether the first click closed the list or menu it landed on, so that this one, meant for it, reaches what lay under it. */
+	const fellThrough = (event: ReactMouseEvent) => doubleClickStart(event)?.onPage === false && isOnPage(event);
 	const takeClick = (event: ReactMouseEvent) => {
-		if (doubleClickedKey(event)) {
+		if (doubleClickedKey(event) || fellThrough(event)) {
 			event.preventDefault();
 			event.stopPropagation();
-		} else firstClick.current = event.detail === 1 ? { x: event.clientX, y: event.clientY } : undefined;
+		} else firstClick.current = event.detail === 1 ? { x: event.clientX, y: event.clientY, onPage: isOnPage(event) } : undefined;
+	};
+	/** The press before such a click leaves the keyboard where it is. */
+	const takePress = (event: ReactMouseEvent) => {
+		if (fellThrough(event)) event.preventDefault();
 	};
 	const openDoubleClicked = (event: ReactMouseEvent) => {
 		const key = doubleClickedKey(event);
@@ -1850,7 +1964,7 @@ export function FleetOverview({
 		viewKey: narrowedBy,
 	};
 	return (
-		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col" onClickCapture={takeClick} onDoubleClick={openDoubleClicked} onKeyDown={stepBack}>
+		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col" onClickCapture={takeClick} onDoubleClick={openDoubleClicked} onKeyDown={stepBack} onMouseDownCapture={takePress}>
 			{missingReturnText ? <p className="px-4 py-2 text-xs text-muted-foreground" role="status">{missingReturnText}</p> : null}
 			{searchOpen || stateFilter || teamKey ? (
 				<div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
@@ -1888,7 +2002,10 @@ export function FleetOverview({
 			) : null}
 			<div className="@container relative flex min-h-0 flex-1" ref={frameRef}>
 				<ContextMenu>
-					<ContextMenuTrigger asChild>
+					<ContextMenuTrigger
+						asChild
+						onContextMenu={(event) => openMenuOn(event.target as Element)}
+					>
 						<div className={cn("flex min-h-0 min-w-0 flex-col", detailsStay && selectedSession && !empty ? "w-detail-panel shrink-0" : "flex-1")} inert={mapCovered} onKeyDown={openMenuFromKeyboard} onKeyDownCapture={clearNotice} onPointerDownCapture={clearNotice} ref={mapRef}>
 							{empty ? emptyMessage : (
 								<>
@@ -1934,6 +2051,12 @@ export function FleetOverview({
 						aria-label={t("fleet.options")}
 						collisionPadding={8}
 						onCloseAutoFocus={(event) => {
+							if (pickerRequested.current) {
+								event.preventDefault();
+								setPicking({ key: pickerRequested.current });
+								pickerRequested.current = undefined;
+								return;
+							}
 							if (searchRequested.current) {
 								searchRequested.current = false;
 								event.preventDefault();
@@ -1950,6 +2073,13 @@ export function FleetOverview({
 							}
 						}}
 					>
+						{menuRow ? (
+							<>
+								<ContextMenuLabel>{menuRow.node.session.title}</ContextMenuLabel>
+								<ContextMenuItem disabled={isChanging(menuRow)} onSelect={() => { pickerRequested.current = menuRow.key; }}>{t("fleet.changeManager")}</ContextMenuItem>
+								<ContextMenuSeparator />
+							</>
+						) : null}
 						<ContextMenuItem keepIcon onSelect={() => { searchRequested.current = true; }}>
 							<Search aria-hidden="true" />
 							{t("fleet.search")}
@@ -2014,6 +2144,8 @@ export function FleetOverview({
 							onClose={detailsStay ? undefined : dismissDetails}
 							context={detailsContext(selectedSession)}
 							onFocusTeam={focusTeam}
+							changingManager={isChanging(selectedSession)}
+							onChangeManager={changeableRow(selectedSession.key) && ((button) => setPicking({ key: selectedSession.key, button }))}
 							onOpen={() => openSession(selectedSession.node)}
 							reportsTo={reportsToName(selectedSession.node)}
 							parentName={starterSaid(selectedSession) ? null : startedByName(selectedSession.node)}
@@ -2025,6 +2157,20 @@ export function FleetOverview({
 					</aside>
 				) : null}
 			</div>
+			{picking && pickerRow ? (
+				<FleetManagerPicker
+					{...pickerFor(pickerRow)}
+					key={picking.key}
+					onClose={() => setPicking(undefined)}
+					returnFocus={() => {
+						const active = document.activeElement;
+						if (active && active !== document.body) return;
+						if (picking.button?.isConnected) picking.button.focus();
+						else if (mapRef.current?.hasAttribute("inert")) detailsTitleRef.current?.focus();
+						else drawnView()?.focusCard(picking.key);
+					}}
+				/>
+			) : null}
 			<span aria-live="polite" className="sr-only">{announcedCount.text}</span>
 		</section>
 	);
