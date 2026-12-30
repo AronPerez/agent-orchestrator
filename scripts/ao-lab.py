@@ -26,6 +26,7 @@ DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 RENAME_EXCL = 0x00000004
 WAIT_SECONDS = 15
 CENSUS_RECHECK_SECONDS = 1
+UNATTRIBUTED_RECHECK_SECONDS = 10
 CTL_KERN = 1
 KERN_PROCARGS2 = 49
 PROC_UID_ONLY = 4
@@ -324,11 +325,7 @@ def peer_records(root):
 
 
 def launch_matches(root, manifest, identity, environment=None):
-    expected = {
-        os.fsencode(f"AO_LAB_OWNER={manifest['owner']}"),
-        os.fsencode(f"AO_DATA_DIR={root / 'data'}"),
-        os.fsencode(f"AO_RUN_FILE={root / 'running.json'}"),
-    }
+    expected = launch_markers(root, manifest)
     pid = identity["pid"]
     try:
         if environment is None:
@@ -336,6 +333,14 @@ def launch_matches(root, manifest, identity, environment=None):
         return expected <= environment and process(pid) == identity
     except Refused:
         return False
+
+
+def launch_markers(root, manifest):
+    return {
+        os.fsencode(f"AO_LAB_OWNER={manifest['owner']}"),
+        os.fsencode(f"AO_DATA_DIR={root / 'data'}"),
+        os.fsencode(f"AO_RUN_FILE={root / 'running.json'}"),
+    }
 
 
 def registered_elsewhere(root, identity, peer_processes):
@@ -530,6 +535,7 @@ def end(parent, root):
         verified = {}
         uncertain = set()
         uncertain_since = None
+        blocked_since = None
         verify_launch = True
         try:
             while True:
@@ -537,15 +543,27 @@ def end(parent, root):
                     raise Refused("lab sandbox identity changed")
                 verified, uncertain = owned(root, manifest, verify_launch)
                 verify_launch = False
+                now = time.monotonic()
                 if uncertain:
-                    now = time.monotonic()
-                    if uncertain_since is None:
-                        uncertain_since = now
-                    if now - uncertain_since >= CENSUS_RECHECK_SECONDS:
-                        raise Refused("incomplete process census; ownership is unverified")
-                    time.sleep(0.25)
-                    continue
-                uncertain_since = None
+                    try:
+                        if uncertain.intersection(verified) or uncertain.intersection(host_records(root)):
+                            raise Refused("live or unverified registered lab host")
+                        require_no_observed_lab_use(root, manifest, uncertain, teardown=True,
+                                                    candidates_only=bool(verified))
+                    except Refused as error:
+                        uncertain_since = None
+                        if blocked_since is None:
+                            blocked_since = now
+                        if (now - blocked_since >= CENSUS_RECHECK_SECONDS
+                                or now >= deadline + UNATTRIBUTED_RECHECK_SECONDS):
+                            raise Refused(f"incomplete process census; ownership is unverified: {error}") from error
+                        time.sleep(0.25)
+                        continue
+                blocked_since = None
+                if not uncertain or verified:
+                    uncertain_since = None
+                elif uncertain_since is None:
+                    uncertain_since = now
                 for entry in verified.values():
                     captured[entry["unique"]] = entry
                 if not manifest.get("ending") or len(captured) > len(manifest["tracked"]):
@@ -556,13 +574,23 @@ def end(parent, root):
                 if elapsed >= WAIT_SECONDS:
                     if verified:
                         raise Refused("teardown deadline elapsed")
+                    if uncertain and now - uncertain_since < UNATTRIBUTED_RECHECK_SECONDS:
+                        if now >= deadline + UNATTRIBUTED_RECHECK_SECONDS:
+                            raise Refused("teardown census recheck deadline elapsed")
+                        time.sleep(CENSUS_RECHECK_SECONDS)
+                        continue
                     manifest["ended"] = True
+                    manifest["end_record"] = {
+                        "version": 1, "registration": content_digest(manifest), "unattributed": len(uncertain)
+                    }
                     save(root, manifest)
-                    print(f"Lab ended. Owned processes after {WAIT_SECONDS} s: 0")
+                    report_unattributed(len(uncertain))
+                    print(f"Lab ended. No identified lab process left after at least {WAIT_SECONDS} s.")
                     return
                 for entry in reversed(list(verified.values())):
                     signal_process(entry, signal.SIGTERM if elapsed < 3 else signal.SIGKILL)
-                time.sleep(max(0, min(0.25, deadline - time.monotonic())))
+                interval = CENSUS_RECHECK_SECONDS if uncertain and not verified else 0.25
+                time.sleep(max(0, min(interval, deadline - time.monotonic())))
         except (Refused, OSError, ValueError, TypeError, KeyError) as error:
             raise Refused(
                 f"{error}. Last verified PIDs: {sorted(verified)}. "
@@ -719,12 +747,65 @@ def remove_disposable(folder, entries):
         raise Refused(f"cleanup stopped: {error}. Inspect remaining files and any entries in {PENDING}") from error
 
 
+def root_in_use(root, candidates=None):
+    selection = f"^{os.getpid()}" if candidates is None else ",".join(map(str, sorted(candidates)))
+    try:
+        result = subprocess.run(
+            ["/usr/sbin/lsof", "-nP", "-a", "-p", selection, "-Fp", "+D", str(root)],
+            capture_output=True, timeout=WAIT_SECONDS,
+        )
+    except subprocess.SubprocessError as error:
+        raise Refused("could not check for open lab files and working directories") from error
+    if result.stdout:
+        return True
+    if result.returncode != 1 or result.stderr:
+        raise Refused("could not check for open lab files and working directories")
+    return False
+
+
+def require_no_observed_lab_use(root, manifest, uncertain, *, teardown=False, candidates_only=False):
+    markers = launch_markers(root, manifest)
+    for pid in uncertain:
+        try:
+            environment = launch_environment(pid)
+        except Refused:
+            if teardown:
+                raise
+            continue
+        if markers & environment:
+            raise Refused("observed lab launch markers on an unverified process")
+        if teardown and any(field.startswith(b"AO_LAB_OWNER=") for field in environment):
+            raise Refused("could not verify another lab's launch markers")
+    if root_in_use(root, uncertain if candidates_only else None):
+        raise Refused("observed an open file or working directory inside the lab")
+
+
 def require_ended(root, manifest):
     if manifest.get("ended") is not True or manifest.get("ending") is not True:
         raise Refused("disk cleanup requires a successfully ended lab")
     live, uncertain = owned(root, manifest)
-    if live or uncertain:
+    registration = {key: value for key, value in manifest.items() if key != "end_record"}
+    record = manifest.get("end_record")
+    recorded = (isinstance(record, dict) and record.get("version") == 1
+                and record.get("registration") == content_digest(registration)
+                and type(record.get("unattributed")) is int and record["unattributed"] >= 0)
+    if live or (uncertain and not recorded):
         raise Refused("live or unverified lab process identity")
+    if not recorded:
+        return None
+    if uncertain.intersection(host_records(root)):
+        raise Refused("live or unverified registered lab host")
+    for entry in [manifest["process"], *manifest["tracked"]]:
+        current = process(entry["pid"])
+        if current and current["unique"] == entry["unique"]:
+            raise Refused("live registered lab process identity")
+    require_no_observed_lab_use(root, manifest, uncertain)
+    return len(uncertain)
+
+
+def report_unattributed(count):
+    if count is not None:
+        print(f"Unattributed processes: {count}. No lab use was observed for them. Some details may be unreadable.")
 
 
 def clean(parent, root, dry_run):
@@ -742,12 +823,14 @@ def clean(parent, root, dry_run):
         disposable = {path: info for path, info in entries.items() if len(path) > 1}
         size = sum(info[5] for info in disposable.values() if stat.S_ISREG(info[2]))
         if dry_run:
+            unattributed = require_ended(root, manifest)
             print(f"Would remove: {len(disposable)} paths, {size} bytes")
             for path in sorted(disposable):
                 print(f"  {'/'.join(path)!r}")
             print("Keep:")
             for path, checksum in sorted(checksums.items()):
                 print(f"  {'/'.join(path)!r} SHA-256 {checksum}")
+            report_unattributed(unattributed)
             sys.stdout.flush()
             save_preview(lock, preview)
             return
@@ -760,9 +843,9 @@ def clean(parent, root, dry_run):
             raise Refused("lab registration changed since preview")
         if file_id(path_info(folder, "lock")) != manifest["lock"]:
             raise Refused("lab lock identity changed since preview")
-        require_ended(root, manifest)
         if evidence(folder, manifest["directory"][0]) != (kept, checksums):
             raise Refused("evidence changed before removal")
+        report_unattributed(require_ended(root, manifest))
         save_preview(lock, b"")
         remove_disposable(folder, entries)
         if evidence(folder, manifest["directory"][0]) != (kept, checksums):
