@@ -339,8 +339,12 @@ func readDescriptorOnce(dataDir, sessionID string) (Descriptor, error) {
 	if err != nil {
 		return Descriptor{}, err
 	}
-	b, err := io.ReadAll(f)
-	_ = f.Close()
+	defer func() { _ = f.Close() }()
+	return decodeHostDescriptor(sessionID, f)
+}
+
+func decodeHostDescriptor(sessionID string, reader io.Reader) (Descriptor, error) {
+	b, err := io.ReadAll(reader)
 	if err != nil {
 		return Descriptor{}, err
 	}
@@ -708,6 +712,13 @@ func shutdown(ctx context.Context, dataDir, sessionID string, quick bool) error 
 		}
 		return err
 	}
+	if err := requestHostShutdown(handshakeCtx, conn, d, quick); err != nil {
+		return err
+	}
+	return waitForHostRelease(ctx, dataDir, sessionID, d.Token)
+}
+
+func requestHostShutdown(handshakeCtx context.Context, conn net.Conn, d Descriptor, quick bool) error {
 	defer func() { _ = conn.Close() }()
 	// A hung host keeps the request and acts on it later, so leave first.
 	if err := leaveAgentGroup(d.ProviderPID, d.ProviderStart); err != nil {
@@ -727,7 +738,7 @@ func shutdown(ctx context.Context, dataDir, sessionID string, quick bool) error 
 	if !response.OK {
 		return errors.New(response.Error)
 	}
-	return waitForHostRelease(ctx, dataDir, sessionID, d.Token)
+	return nil
 }
 
 func waitForHostRelease(ctx context.Context, dataDir, sessionID, token string) error {

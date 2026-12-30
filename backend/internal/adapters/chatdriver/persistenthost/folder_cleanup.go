@@ -5,6 +5,8 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,6 +21,73 @@ var hostFolderKey = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9
 
 // Reconcile removes verified ownerless host folders without stopping any process.
 func Reconcile(ctx context.Context, dataDir string, protected func(context.Context, string) (bool, error), log *slog.Logger) error {
+	count := 0
+	err := walkHostFolders(ctx, dataDir, func(root *os.Root, key string) {
+		removed, err := removeHostFolder(ctx, root, key, protected, datadirlock.AcquireNamed)
+		if err != nil {
+			log.WarnContext(ctx, "orphan chat host folder cleanup skipped", "host", key, "error", err)
+		}
+		if removed {
+			count++
+		}
+	})
+	if count > 0 {
+		log.InfoContext(ctx, "orphan chat host folders removed", "count", count)
+	}
+	return err
+}
+
+// RetireOrphanHosts reconciles abandoned live hosts before passive folder collection.
+func RetireOrphanHosts(ctx context.Context, dataDir string, protected func(context.Context, string) (bool, error), log *slog.Logger) error {
+	if protected == nil {
+		return ErrOwnershipInconclusive
+	}
+	return walkHostFolders(ctx, dataDir, func(root *os.Root, key string) {
+		if err := retireOrphanHost(ctx, root, key, protected); err != nil {
+			log.WarnContext(ctx, "abandoned chat host retirement skipped", "host", key, "error", err)
+		}
+	})
+}
+
+func retireOrphanHost(ctx context.Context, root *os.Root, key string, protected func(context.Context, string) (bool, error)) error {
+	path := filepath.Join(key, "host.json")
+	info, err := root.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	file, err := root.Open(path)
+	if err != nil {
+		return err
+	}
+	d, err := decodeHostDescriptor(key, file)
+	_ = file.Close()
+	if err != nil {
+		return err
+	}
+	address, addressErr := netip.ParseAddrPort(d.Address)
+	if d.Version != ProtocolVersion || d.PID <= 0 || processalive.Exited(d.PID) || addressErr != nil || !address.Addr().IsLoopback() {
+		return nil
+	}
+	keep, err := protected(ctx, key)
+	if err != nil || keep {
+		return err
+	}
+	handshakeCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(handshakeCtx, "tcp", d.Address)
+	if err != nil {
+		return err
+	}
+	if err := requestHostShutdown(handshakeCtx, conn, d, false); err != nil {
+		return err
+	}
+	return waitForHostRelease(ctx, filepath.Dir(root.Name()), key, d.Token)
+}
+
+func walkHostFolders(ctx context.Context, dataDir string, visit func(*os.Root, string)) error {
 	root, err := openCleanupHostRoot(dataDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -32,12 +101,6 @@ func Reconcile(ctx context.Context, dataDir string, protected func(context.Conte
 		return err
 	}
 	defer func() { _ = dirs.Close() }()
-	count := 0
-	defer func() {
-		if count > 0 {
-			log.InfoContext(ctx, "orphan chat host folders removed", "count", count)
-		}
-	}()
 	for ctx.Err() == nil {
 		batch, readErr := dirs.ReadDir(128)
 		for _, entry := range batch {
@@ -47,13 +110,7 @@ func Reconcile(ctx context.Context, dataDir string, protected func(context.Conte
 			if !entry.IsDir() || !hostFolderKey.MatchString(entry.Name()) {
 				continue
 			}
-			removed, err := removeHostFolder(ctx, root, entry.Name(), protected, datadirlock.AcquireNamed)
-			if err != nil {
-				log.WarnContext(ctx, "orphan chat host folder cleanup skipped", "host", entry.Name(), "error", err)
-			}
-			if removed {
-				count++
-			}
+			visit(root, entry.Name())
 		}
 		if errors.Is(readErr, io.EOF) {
 			return nil
@@ -181,7 +238,10 @@ func verifyHostFolderEntries(ctx context.Context, root *os.Root, sessionID strin
 			}
 			continue
 		}
-		if !entry.Type().IsRegular() || strings.HasPrefix(name, ".host.") || strings.HasPrefix(name, ".forced-end-") || strings.HasPrefix(name, leftoversPrefix) {
+		if !entry.Type().IsRegular() || strings.HasPrefix(name, ".host.") || strings.HasPrefix(name, ".forced-end-") {
+			return ErrOwnershipInconclusive
+		}
+		if strings.HasPrefix(name, leftoversPrefix) && !priorBootLeftoversReceipt(name) {
 			return ErrOwnershipInconclusive
 		}
 		if strings.HasPrefix(name, launchIntentPrefix) {

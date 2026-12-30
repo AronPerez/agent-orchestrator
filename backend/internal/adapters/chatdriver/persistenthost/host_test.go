@@ -1067,6 +1067,48 @@ func TestHostFolderCleanupPreservesUncertainOwnership(t *testing.T) {
 	}
 }
 
+func TestHostFolderCleanupCollectsPriorBootReceipts(t *testing.T) {
+	data := t.TempDir()
+	current, err := leftoversName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := leftoversPrefix + "0000000000000000.json"
+	if prior == current {
+		prior = leftoversPrefix + "1111111111111111.json"
+	}
+	for _, fixture := range []struct{ id, receipt string }{
+		{"prior-startup", prior},
+		{"prior-close", prior},
+		{"current-boot", current},
+		{"unknown-boot", leftoversPrefix + "unverified.json"},
+	} {
+		dir := filepath.Join(data, "chat-hosts", fixture.id)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, fixture.receipt), []byte(`[{"pid":123,"start":"fixture"}]`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RemoveClosedFolder(t.Context(), data, "prior-close"); err != nil {
+		t.Errorf("prior boot on close: %v", err)
+	}
+	if err := Reconcile(t.Context(), data, nil, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"prior-startup", "prior-close"} {
+		if _, err := os.Stat(filepath.Join(data, "chat-hosts", id)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s with prior-boot receipt: %v, want removed", id, err)
+		}
+	}
+	for _, id := range []string{"current-boot", "unknown-boot"} {
+		if _, err := os.Stat(filepath.Join(data, "chat-hosts", id)); err != nil {
+			t.Errorf("%s with unverified ownership: %v", id, err)
+		}
+	}
+}
+
 func TestHostFolderCleanupFencesANewLaunch(t *testing.T) {
 	data := t.TempDir()
 	id := "reopening"

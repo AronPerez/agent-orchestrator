@@ -15,7 +15,11 @@ type persistentChatSessionStore interface {
 }
 
 func reconcilePersistentChatHosts(ctx context.Context, dataDir string, store persistentChatSessionStore, appRunID string, log *slog.Logger) error {
-	return persistenthost.Reconcile(ctx, dataDir, func(ctx context.Context, key string) (bool, error) {
+	return persistenthost.Reconcile(ctx, dataDir, persistentHostProtection(store, appRunID), log)
+}
+
+func persistentHostProtection(store persistentChatSessionStore, appRunID string) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, key string) (bool, error) {
 		_, exists, err := store.GetSession(ctx, domain.SessionID(key))
 		if err != nil || exists {
 			return exists, err
@@ -25,5 +29,5 @@ func reconcilePersistentChatHosts(ctx context.Context, dataDir string, store per
 			return exists && !review.IsArchived, err
 		}
 		return strings.HasPrefix(key, "btw-") && (appRunID == "" || strings.HasPrefix(key, "btw-"+appRunID+"-")), nil
-	}, log)
+	}
 }

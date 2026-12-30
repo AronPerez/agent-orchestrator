@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
@@ -93,6 +94,66 @@ func TestCurrentDesktopLaunchProtectsSideHostFolders(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(data, "chat-hosts", "btw-previous-one")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("previous launch host folder: %v", err)
+	}
+}
+
+func TestStartupRetiresAbandonedSideHostBeforeCollectingItsFolder(t *testing.T) {
+	if _, err := os.Stat("/bin/cat"); err != nil {
+		t.Skipf("side host process fixture unavailable: %v", err)
+	}
+	const id = "btw-previous-unregistered"
+	data := t.TempDir()
+	workspace := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	var hostErr error
+	go func() {
+		defer close(done)
+		hostErr = persistenthost.Run(ctx, persistenthost.Config{
+			SessionID: id, DataDir: data, Workdir: workspace, Argv: []string{"/bin/cat"},
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("isolated side host did not exit")
+		}
+	})
+	deadline := time.After(5 * time.Second)
+	timer := time.NewTicker(10 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		if _, found := persistenthost.HostPID(data, id); found {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("side host did not publish its descriptor")
+		case <-done:
+			t.Fatalf("side host exited before reconciliation: %v", hostErr)
+		case <-timer.C:
+		}
+	}
+	log := slog.New(slog.DiscardHandler)
+	store := hostSweepStore{}
+	if err := persistenthost.RetireOrphanHosts(t.Context(), data, persistentHostProtection(store, "current"), log); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcilePersistentChatHosts(t.Context(), data, store, "current", log); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+		if hostErr != nil {
+			t.Fatal(hostErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("abandoned side host survived startup reconciliation")
+	}
+	if _, err := os.Stat(filepath.Join(data, "chat-hosts", id)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("abandoned side host folder: %v, want removed after retirement", err)
 	}
 }
 
