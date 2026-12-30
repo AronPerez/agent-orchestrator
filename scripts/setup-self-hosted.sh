@@ -401,28 +401,38 @@ except subprocess.TimeoutExpired:
     sys.exit(1)
 ' "$1" "$2" 9>&-
 }
-desktop_processes_gone() {
-	local pattern matches pid command result=0
-	pattern="$(python3 -c '
+desktop_process_pattern() {
+	python3 -c '
 import os, sys
 def literal(path):
     return "".join("\\" + c if c in r"\.^$|?*+()[]{}" else c for c in path)
 def paths(path):
     return "(" + "|".join(literal(p) for p in (os.path.abspath(path), os.path.realpath(path))) + ")"
-app, host = map(paths, sys.argv[1:3])
-bundle = "/Contents/Resources/daemon/ao" if sys.argv[3] == "true" else "/Contents/(MacOS/|Resources/daemon/ao)"
-print(app + bundle + "|" + host + r"/(run-daemon\.sh|(current|releases/[^/]+)/resources/daemon/ao)")
-' "$app" "$host_root" "$desktop_fallback")" || return 1
-	matches="$(pgrep -fl "$pattern" 2>/dev/null)" || result=$?
-	if [[ "$result" == 1 ]]; then return 0; fi
-	[[ "$result" == 0 ]] || return 1
-	while read -r pid command; do
-		[[ -n "$app_waiter" && "$pid" == "$app_waiter" && -n "${app_run_id:-}" ]] || return 1
-		case "$command" in
-			"/usr/bin/open -W --env AO_APP_RUN_ID=$app_run_id "*|"open -W --env AO_APP_RUN_ID=$app_run_id "*) ;;
-			*) return 1 ;;
-		esac
-	done <<< "$matches"
+app, host, fallback, expected = sys.argv[1:]
+space = "[ \t]"
+end = "(" + space + "|$)"
+invocation = space + "+(daemon|serve" + space + "+--foreground)" + end
+if expected:
+    daemons = [paths(expected), paths(os.path.join(host, "current/resources/daemon/ao"))]
+    print("^(" + "|".join(daemons) + ")" + invocation)
+else:
+    daemons = [
+        paths(app) + "/Contents/Resources/daemon/ao",
+        paths(host) + "/(current|releases/[^/]+)/resources/daemon/ao",
+    ]
+    runner = "((/usr/bin/env" + space + "+)?(/[^ \t]*/)?bash" + space + "+)?"
+    patterns = ["(" + "|".join(daemons) + ")" + invocation,
+                runner + paths(host) + r"/run-daemon\.sh" + end]
+    if fallback != "true":
+        patterns.append(paths(app) + "/Contents/MacOS/agent-orchestrator" + end)
+    print("^(" + "|".join(patterns) + ")")
+' "$app" "$host_root" "$desktop_fallback" "${1:-}"
+}
+desktop_processes_gone() {
+	local pattern result=0
+	pattern="$(desktop_process_pattern)" || return 1
+	pgrep -f "$pattern" >/dev/null 2>&1 || result=$?
+	[[ "$result" == 1 ]]
 }
 desktop_daemon_gone() {
 	python3 -c '
@@ -468,8 +478,13 @@ service_running() {
 	fi
 }
 launch_agent_owns_daemon() {
-	local pid service field equals service_pid rest
+	local pid
 	pid="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["pid"])')" || return 1
+	launch_agent_owns_pid "$pid"
+}
+launch_agent_owns_pid() {
+	local pid service field equals service_pid rest
+	pid="$1"
 	service="$(launchctl print "gui/$(id -u)/dev.aoagents.self-hosted" 2>/dev/null)" || return 1
 	while read -r field equals service_pid rest; do
 		if [[ "$field" == pid && "$equals" == = ]]; then
@@ -478,6 +493,33 @@ launch_agent_owns_daemon() {
 		fi
 	done <<< "$service"
 	return 1
+}
+desktop_background_owns_startup_lock() {
+	local binary="$release/resources/daemon/ao" status pid pattern pids
+	status="$(desktop_status 5 "$binary")" || return 1
+	pid="$(python3 -c '
+import fcntl, json, os, stat, sys
+
+try:
+    data_dir = json.load(sys.stdin)["dataDir"]
+    fd = os.open(os.path.join(data_dir, "daemon.lock"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as lock:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            sys.exit(1)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pid = int(lock.readline(32))
+            if pid > 1:
+                print(pid)
+                sys.exit(0)
+except (OSError, ValueError, KeyError, TypeError):
+    pass
+sys.exit(1)
+' <<< "$status")" || return 1
+	launch_agent_owns_pid "$pid" || return 1
+	pattern="$(desktop_process_pattern "$binary")" || return 1
+	pids="$(pgrep -f "$pattern" 2>/dev/null)" && [[ $'\n'"$pids"$'\n' == *$'\n'"$pid"$'\n'* ]]
 }
 wait_for_desktop_host() {
 	local budget="$1" binary="$2" status started deadline remaining progress
@@ -629,6 +671,19 @@ PY
 			sleep 1
 		done
 		if ! "$stopped" && "$desktop_fallback_started"; then
+			if desktop_background_owns_startup_lock; then
+				if [[ "${1:-}" == wait ]]; then
+					printf '%s\n' 'The new background service still owns the data directory. Waiting up to 120 more seconds for startup.' >&2
+					if wait_for_desktop_host 120 "$release/resources/daemon/ao" || desktop_upgrade_ready 5; then
+						printf '%s\n' 'The upgraded Orchestrator service is ready. Keeping the new release.' >&2
+						return 0
+					fi
+				fi
+				if desktop_background_owns_startup_lock; then
+					printf '%s\n' 'The upgraded service is still starting. Leaving it in place while it holds the data directory lock.' >&2
+					return 1
+				fi
+			fi
 			printf '%s\n' 'Stopping the failed background service. Waiting up to 15 seconds for it to exit.' >&2
 			launchctl bootout "$gui" "$plist" >/dev/null 2>&1 || true
 			deadline=$((SECONDS + 15))
@@ -748,7 +803,7 @@ done
 if ! "$ready"; then
 	if "$launch_app"; then
 		printf '%s\n' 'The upgraded Orchestrator service did not become ready within the startup wait.' >&2
-		if ! recover_desktop_upgrade; then
+		if ! recover_desktop_upgrade wait; then
 			desktop_rollback_pending=false
 			exit 1
 		fi

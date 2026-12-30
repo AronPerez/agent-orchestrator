@@ -150,6 +150,12 @@ leaves the selected release in place and prints retry guidance. The database
 stays in place. The older service can refuse to run if the new release already
 migrated the database beyond what the older release supports.
 
+If the exact new LaunchAgent process holds the data directory lock after the
+startup wait and readiness check, it gets up to 120 more seconds. Progress
+continues every 10 seconds. If it still holds the lock after that wait, the
+installer reports that startup is still in progress and exits with a nonzero
+status while leaving that service and release selected.
+
 If Orchestrator is already open, the installer asks it to quit and waits up to
 10 seconds. If a host-backed upgrade leaves the old desktop open, the installer
 selects the staged host release and replaces the installed bundle. The running

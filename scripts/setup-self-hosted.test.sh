@@ -438,7 +438,7 @@ PY
 		[[ "$(readlink "$tmp/host/current")" == "$good" ]] || { printf '%s\n' 'unready release left the new release active' >&2; exit 1; }
 		[[ "$(grep -c '^restart$' "$tmp/restarts.log")" == 2 ]] || { printf '%s\n' 'unready release did not restart the previous service' >&2; exit 1; }
 		;;
-	desktop-upgrade|headless-upgrade|delayed-desktop-upgrade|unanswered-desktop-upgrade|failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon|stale-desktop-readiness|interrupted-desktop-upgrade|interrupted-before-app-claim|detached-desktop-start|desktop-ready-before-rollback|desktop-ready-during-rollback|desktop-ready-after-decision|desktop-open-upgrade|desktop-open-twice|desktop-open-swap-failed|desktop-open-selection-failed)
+	desktop-upgrade|headless-upgrade|delayed-desktop-upgrade|unanswered-desktop-upgrade|failed-desktop-upgrade|crashed-desktop-upgrade|helpers-after-fallback|slow-desktop-migration|desktop-migration-still-live|stuck-fallback-daemon|stale-desktop-readiness|interrupted-desktop-upgrade|interrupted-before-app-claim|detached-desktop-start|desktop-ready-before-rollback|desktop-ready-during-rollback|desktop-ready-after-decision|desktop-open-upgrade|desktop-open-twice|desktop-open-swap-failed|desktop-open-selection-failed)
 		export HOME="$tmp/home" AO_HOST_INSTALL_DIR="$tmp/host" AO_DATA_DIR="$tmp/data" AO_RUN_FILE="$tmp/run.json"
 		export TEST_EVENTS="$tmp/events" TEST_STATUS="$tmp/status" TEST_UPGRADE_CASE="$1"
 		export TEST_DAEMON_ALIVE="$tmp/daemon-alive"
@@ -447,6 +447,7 @@ PY
 		export TEST_APP_CLAIMED="$tmp/app-claimed"
 		export TEST_STALE_PUBLISHED="$tmp/stale-published" TEST_STALE_OBSERVED="$tmp/stale-observed" TEST_APP_CAN_EXIT="$tmp/app-can-exit"
 		export TEST_READY_STATUS="$tmp/ready-status" TEST_RELEASE_LOCK="$tmp/release-lock"
+		export TEST_MIGRATION_PID="$tmp/migration-pid" TEST_MIGRATION_DONE="$tmp/migration-done"
 		mkdir -p "$HOME" "$AO_DATA_DIR"
 		printf '%s\n' 'synthetic project' > "$AO_DATA_DIR/project"
 		cat > "$tmp/bin/uname" <<'SH'
@@ -494,7 +495,11 @@ case "$1" in
     [ ! -f "$AO_HOST_INSTALL_DIR/loaded" ] || rm "$AO_HOST_INSTALL_DIR/loaded" ;;
   print)
     [ -f "$AO_HOST_INSTALL_DIR/loaded" ] || exit 1
-    printf '\tpid = 123\n' ;;
+    if [ -s "$TEST_MIGRATION_PID" ] && [ -f "$TEST_FALLBACK_BOOT" ]; then
+      printf '\tstate = running\n\tpid = %s\n' "$(/bin/cat "$TEST_MIGRATION_PID")"
+    else
+      printf '\tpid = 123\n'
+    fi ;;
   bootstrap)
     [ ! -f "$TEST_DAEMON_ALIVE" ] || { echo overlapping-service >> "$TEST_EVENTS"; exit 1; }
     [ "$(/bin/cat "$AO_DATA_DIR/project")" = 'synthetic project' ] || exit 1
@@ -504,9 +509,15 @@ case "$1" in
       echo fallback-start >> "$TEST_EVENTS"
       : > "$TEST_FALLBACK_BOOT"
       case "$TEST_UPGRADE_CASE" in
-        failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon)
+        failed-desktop-upgrade|crashed-desktop-upgrade|helpers-after-fallback|stuck-fallback-daemon)
           : > "$TEST_DAEMON_ALIVE"
           printf '{"state":"not ready"}\n' > "$TEST_STATUS"
+          exit 0 ;;
+        slow-desktop-migration|desktop-migration-still-live)
+          : > "$TEST_DAEMON_ALIVE"
+          printf '{"state":"stopped","dataDir":"%s"}\n' "$AO_DATA_DIR" > "$TEST_STATUS"
+          printf '{"state":"ready","pid":%s,"executablePath":"%s/resources/daemon/ao"}\n' \
+            "$(/bin/cat "$TEST_MIGRATION_PID")" "$current" > "$TEST_READY_STATUS"
           exit 0 ;;
         delayed-desktop-upgrade)
           for attempt in $(/usr/bin/seq 100); do
@@ -536,7 +547,7 @@ echo app-open >> "$TEST_EVENTS"
 [ ! -f "$AO_HOST_INSTALL_DIR/loaded" ] || exit 2
 [ "${keep_daemon:-}" = 1 ] || exit 2
 case "$TEST_UPGRADE_CASE" in
-  failed-desktop-upgrade) exit 1 ;;
+  failed-desktop-upgrade|helpers-after-fallback|slow-desktop-migration|desktop-migration-still-live) exit 1 ;;
   unanswered-desktop-upgrade|interrupted-before-app-claim|stuck-fallback-daemon) exec /bin/sleep 30 ;;
   delayed-desktop-upgrade)
     while [ ! -f "$TEST_FALLBACK_BOOT" ]; do /bin/sleep 0.02; done
@@ -581,6 +592,8 @@ import os, re, sys
 from pathlib import Path
 
 processes = []
+host = Path(os.environ["AO_HOST_INSTALL_DIR"])
+case = os.environ["TEST_UPGRADE_CASE"]
 if os.environ.get("TEST_INSTALLED_APP"):
     processes.append(f'345 {os.environ["TEST_INSTALLED_APP"]}/Contents/MacOS/agent-orchestrator')
 try:
@@ -590,8 +603,22 @@ try:
 except (FileNotFoundError, IndexError, ProcessLookupError):
     pass
 if Path(os.environ["TEST_DAEMON_ALIVE"]).is_file():
-    host = Path(os.environ["AO_HOST_INSTALL_DIR"])
-    processes.append(f"234 {host}/current/resources/daemon/ao daemon")
+    if case == "detached-desktop-start":
+        processes.append(f'234 {os.environ["TEST_BUNDLE"]}/Contents/Resources/daemon/ao daemon')
+    else:
+        owner = Path(os.environ["TEST_MIGRATION_PID"])
+        pid = owner.read_text().strip() if owner.exists() else "234"
+        processes.append(f"{pid} {host}/current/resources/daemon/ao daemon")
+
+if case == "unanswered-desktop-upgrade" or (
+    case == "detached-desktop-start" and Path(os.environ["TEST_DAEMON_ALIVE"]).exists()
+) or (
+    case in ("helpers-after-fallback", "stuck-fallback-daemon") and Path(os.environ["TEST_FALLBACK_BOOT"]).exists()
+):
+    processes.extend([
+        f"456 {host}/current/resources/daemon/ao pty-host --socket test",
+        f"457 {host}/current/resources/daemon/ao-chat-host --session test",
+    ])
 
 matches = [entry for entry in processes if re.search(sys.argv[2], entry.split(" ", 1)[1])]
 for entry in matches:
@@ -600,6 +627,7 @@ sys.exit(not matches)
 SH
 		chmod +x "$tmp/bin/uname" "$tmp/bin/launchctl" "$tmp/bin/open" "$tmp/bin/pgrep"
 		app="$tmp/Orchestrator.app"
+		export TEST_BUNDLE="$app"
 		mkdir -p "$app/Contents"
 		cp -R "$tmp/pkg/resources" "$app/Contents/Resources"
 		printf '{"state":"stopped"}\n' > "$TEST_STATUS"
@@ -673,7 +701,7 @@ SH
 		fi
 		result=0
 		case "$1" in
-			delayed-desktop-upgrade|unanswered-desktop-upgrade|failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon|interrupted-desktop-upgrade|desktop-ready-*)
+			delayed-desktop-upgrade|unanswered-desktop-upgrade|failed-desktop-upgrade|crashed-desktop-upgrade|helpers-after-fallback|slow-desktop-migration|desktop-migration-still-live|stuck-fallback-daemon|interrupted-desktop-upgrade|desktop-ready-*)
 				export BASH_ENV="$tmp/poll-clock"
 				cat > "$BASH_ENV" <<'SH'
 unset SECONDS
@@ -685,11 +713,36 @@ sleep() {
         "$TEST_UPGRADE_CASE:$installer_polls" == desktop-ready-during-rollback:13 ]]; then
     : > "$TEST_RELEASE_LOCK"
   fi
+  if [[ "$TEST_UPGRADE_CASE" == slow-desktop-migration && -f "$TEST_FALLBACK_BOOT" && ! -f "$TEST_RELEASE_LOCK" ]]; then
+    migration_polls=$((${migration_polls:-0} + 1))
+    if ((migration_polls == 15)); then : > "$TEST_RELEASE_LOCK"; fi
+  fi
   /bin/sleep 0.05
 }
 SH
 				;;
 		esac
+		if [[ "$1" == slow-desktop-migration || "$1" == desktop-migration-still-live ]]; then
+			python3 - <<'PY' &
+import fcntl, os, time
+from pathlib import Path
+
+with open(Path(os.environ["AO_DATA_DIR"]) / "daemon.lock", "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    lock.write(f"{os.getpid()}\n")
+    lock.flush()
+    Path(os.environ["TEST_MIGRATION_PID"]).write_text(f"{os.getpid()}\n")
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and not Path(os.environ["TEST_MIGRATION_DONE"]).exists():
+        time.sleep(.02)
+PY
+			migration_pid=$!
+			for ((attempt = 1; attempt <= 100; attempt++)); do
+				[[ ! -s "$TEST_MIGRATION_PID" ]] || break
+				/bin/sleep 0.05
+			done
+			[[ "$(cat "$TEST_MIGRATION_PID")" == "$migration_pid" ]]
+		fi
 		if [[ "$1" == interrupted-desktop-upgrade || "$1" == interrupted-before-app-claim ]]; then
 			PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 &
 			installer_pid=$!
@@ -710,6 +763,10 @@ SH
 		else
 			PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
 		fi
+		if [[ -n "${migration_pid:-}" ]]; then
+			: > "$TEST_MIGRATION_DONE"
+			wait "$migration_pid"
+		fi
 		case "$1" in
 			desktop-upgrade)
 				[[ "$result" == 0 ]] || { cat "$tmp/out" >&2; exit 1; }
@@ -723,12 +780,21 @@ SH
 				[[ "$1" != delayed-desktop-upgrade ]] || expected+=$'\napp-resumed'
 				[[ "$(cat "$TEST_EVENTS")" == "$expected" ]] || { cat "$TEST_EVENTS" >&2; exit 1; }
 				grep -q 'Check for a macOS prompt' "$tmp/out" ;;
-			failed-desktop-upgrade|crashed-desktop-upgrade)
+			failed-desktop-upgrade|crashed-desktop-upgrade|helpers-after-fallback)
 				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\nfallback-start\nfallback-stop-requested\nservice-start' ]] || { cat "$tmp/out" "$TEST_EVENTS" >&2; exit 1; }
 				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && -f "$AO_HOST_INSTALL_DIR/loaded" ]] ||
 					{ cat "$tmp/out" >&2; exit 1; }
 				grep -q '"state":"ready"' "$TEST_STATUS"
 				grep -Fq "$prior/resources/daemon/ao" "$TEST_STATUS" ;;
+			slow-desktop-migration)
+				[[ "$result" == 0 && "$(cat "$TEST_EVENTS")" == $'app-open\nfallback-start' && -f "$TEST_RELEASE_LOCK" ]] ||
+					{ cat "$tmp/out" "$TEST_EVENTS" >&2; exit 1; }
+				grep -q 'still owns the data directory' "$tmp/out" ;;
+			desktop-migration-still-live)
+				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\nfallback-start' && -f "$AO_HOST_INSTALL_DIR/loaded" ]] ||
+					{ cat "$tmp/out" "$TEST_EVENTS" >&2; exit 1; }
+				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" != "$prior" ]]
+				grep -q 'Leaving it in place while it holds the data directory lock' "$tmp/out" ;;
 			stale-desktop-readiness)
 				[[ "$result" != 0 && -f "$TEST_APP_CAN_EXIT" && "$(cat "$TEST_EVENTS")" == $'app-open\napp-daemon-start\nservice-start' ]] ||
 					{ cat "$tmp/out" "$TEST_EVENTS" >&2; exit 1; }
