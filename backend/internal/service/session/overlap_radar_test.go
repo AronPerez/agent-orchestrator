@@ -898,3 +898,47 @@ func TestRunProjectOverlapNoticeRadarRefreshesColdCandidates(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectOverlapRadarDoesNotRevalidateForStoppedRecipient(t *testing.T) {
+	store := newWorkspaceOverlapNoticeStore(t, "README.md")
+	stopped := store.sessions["demo-a"]
+	stopped.Activity.State = domain.ActivityExited
+	stopped.Metadata.RuntimeLaunchID = "released"
+	stopped.Metadata.RuntimeReleasedLaunchID = "released"
+	store.sessions[stopped.ID] = stopped
+
+	synctest.Test(t, func(t *testing.T) {
+		nudger := &recordingOverlapNudger{outcomes: map[domain.SessionID][]sessionguard.Outcome{
+			stopped.ID: {sessionguard.SuppressedExited},
+		}}
+		svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
+		scans := newProjectOverlapScans()
+		pass := overlapScanPass{
+			name: "fast",
+			rootsBySession: map[domain.SessionID][]string{
+				"demo-a": {stopped.Metadata.WorkspacePath},
+				"demo-b": {store.sessions["demo-b"].Metadata.WorkspacePath},
+			},
+		}
+		svc.reconcileProjectOverlapNoticeRadar(context.Background(), "demo", scans, pass)
+		if len(nudger.calls) != 2 || !store.hasNotice("demo-b", "demo-a") {
+			t.Fatalf("initial overlap was not reconciled, got %+v", nudger.calls)
+		}
+		lastColdScan := scans.bySession[stopped.ID].started
+
+		time.Sleep(30 * time.Second)
+		svc.reconcileProjectOverlapNoticeRadar(context.Background(), "demo", scans, pass)
+		if len(nudger.calls) != 2 || !scans.bySession[stopped.ID].started.Equal(lastColdScan) {
+			t.Fatal("an undeliverable stopped direction triggered a scan or delivery retry")
+		}
+
+		resumed := stopped
+		resumed.Activity.State = domain.ActivityIdle
+		resumed.Metadata.RuntimeLaunchID = "resumed"
+		store.sessions[stopped.ID] = resumed
+		svc.reconcileProjectOverlapNoticeRadar(context.Background(), "demo", scans, pass)
+		if !store.hasNotice("demo-a", "demo-b") || len(nudger.calls) != 3 {
+			t.Fatalf("expected the resumed direction once, got %+v", nudger.calls)
+		}
+	})
+}

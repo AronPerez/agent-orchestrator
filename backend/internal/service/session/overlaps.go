@@ -28,6 +28,7 @@ type ProjectOverlapResult struct {
 	TruncatedSessionIDs      []domain.SessionID
 	UnresolvedBaseSessionIDs []domain.SessionID
 	UnavailableSessionIDs    []domain.SessionID
+	deferredNotices          map[projectOverlapNoticeKey]struct{}
 }
 
 var defaultOverlapIgnoredBasenames = map[string]struct{}{

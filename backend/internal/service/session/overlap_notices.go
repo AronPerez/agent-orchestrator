@@ -751,6 +751,9 @@ func (s *Service) reconcileProjectOverlapNoticesLocked(ctx context.Context, stor
 			if _, alreadyDelivered := delivered[key]; alreadyDelivered {
 				continue
 			}
+			if _, deferred := result.deferredNotices[key]; deferred {
+				continue
+			}
 			peer, found, err := s.store.GetSession(ctx, key.peerSessionID)
 			if err != nil {
 				state.retry = true

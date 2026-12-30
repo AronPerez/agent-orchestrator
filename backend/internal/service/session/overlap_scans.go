@@ -35,6 +35,7 @@ type projectOverlapScan struct {
 	manifest WorkspaceManifest
 	valid    bool
 	inactive bool
+	exited   bool
 	reused   bool
 	readErr  error
 }
@@ -77,6 +78,7 @@ func (s *Service) scanProjectOverlaps(ctx context.Context, projectID domain.Proj
 		if pass.dirty {
 			scan.valid = false
 		}
+		scan.exited = record.Activity.State == domain.ActivityExited
 		scan.inactive = len(roots) > 0 && !pass.degraded && !livenessUncertain && !slices.ContainsFunc(roots, func(root string) bool { return liveRoots[root] })
 		scans.bySession[record.ID] = scan
 	}
@@ -163,9 +165,22 @@ func (s *Service) revalidateOverlapCandidates(ctx context.Context, projectID dom
 	var delivered map[projectOverlapNoticeKey]domain.SessionOverlapNotice
 	for {
 		refresh := make(map[domain.SessionID]bool)
+		deferred := make(map[projectOverlapNoticeKey]struct{})
 		for _, overlap := range result.Overlaps {
 			first, second := overlap.SessionA, overlap.SessionB
-			if !scans.bySession[first].reused && !scans.bySession[second].reused {
+			firstScan, secondScan := scans.bySession[first], scans.bySession[second]
+			if !firstScan.reused && !secondScan.reused {
+				continue
+			}
+			firstKey := projectOverlapNoticeKey{projectID: projectID, sessionID: first, peerSessionID: second}
+			secondKey := projectOverlapNoticeKey{projectID: projectID, sessionID: second, peerSessionID: first}
+			if firstScan.exited {
+				deferred[firstKey] = struct{}{}
+			}
+			if secondScan.exited {
+				deferred[secondKey] = struct{}{}
+			}
+			if firstScan.exited && secondScan.exited {
 				continue
 			}
 			if delivered == nil {
@@ -175,14 +190,15 @@ func (s *Service) revalidateOverlapCandidates(ctx context.Context, projectID dom
 					return ProjectOverlapResult{}, err
 				}
 			}
-			_, firstSent := delivered[projectOverlapNoticeKey{projectID: projectID, sessionID: first, peerSessionID: second}]
-			_, secondSent := delivered[projectOverlapNoticeKey{projectID: projectID, sessionID: second, peerSessionID: first}]
-			if !firstSent || !secondSent {
-				refresh[first] = scans.bySession[first].reused
-				refresh[second] = scans.bySession[second].reused
+			_, firstSent := delivered[firstKey]
+			_, secondSent := delivered[secondKey]
+			if (!firstScan.exited && !firstSent) || (!secondScan.exited && !secondSent) {
+				refresh[first] = firstScan.reused
+				refresh[second] = secondScan.reused
 			}
 		}
 		if len(refresh) == 0 {
+			result.deferredNotices = deferred
 			return result, nil
 		}
 		// Newly observed paths can introduce another candidate with a cached peer.
