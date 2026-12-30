@@ -2,12 +2,16 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 )
 
 func TestDesktopLogCapturesWhilePredecessorIsStillOpen(t *testing.T) {
@@ -103,6 +107,129 @@ func TestDesktopLogDrainsAfterOpenFailure(t *testing.T) {
 	DrainDesktopLog(t.Context(), path, input, &diagnostics)
 	if input.Len() != 0 || !strings.Contains(diagnostics.String(), "desktop daemon log capture failed") {
 		t.Fatalf("bytes left = %d, diagnostics = %q", input.Len(), &diagnostics)
+	}
+}
+
+func TestDesktopLogAppendsWithoutLocking(t *testing.T) {
+	state := t.TempDir()
+	path := filepath.Join(state, desktopDaemonLogName)
+	prefix := strings.Repeat("x", int(maxDaemonLogBytes))
+	unchanged := map[string]string{
+		path + ".1":                              "existing desktop backup\n",
+		filepath.Join(state, daemonLogName):      "legacy active\n",
+		filepath.Join(state, daemonLogName+".1"): "legacy backup\n",
+	}
+	identities := make(map[string]os.FileInfo)
+	for name, value := range unchanged {
+		if err := os.WriteFile(name, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(prefix), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{path, path + ".1", filepath.Join(state, daemonLogName), filepath.Join(state, daemonLogName+".1")} {
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identities[name] = info
+	}
+
+	const recordSize = 256
+	var inputs [2]strings.Builder
+	want := make(map[string]bool)
+	for writer := range inputs {
+		for line := 0; line < 256; line++ {
+			label := fmt.Sprintf("startup-%d-record-%03d", writer, line)
+			record := label + strings.Repeat(".", recordSize-len(label)-1) + "\n"
+			inputs[writer].WriteString(record)
+			want[record] = true
+		}
+	}
+	unsupported := func(context.Context, string, []byte) error {
+		return fmt.Errorf("fixture lock: %w", datadirlock.ErrUnsupported)
+	}
+	ready := make(chan struct{}, len(inputs))
+	start := make(chan struct{})
+	done := make(chan string, len(inputs))
+	for i := range inputs {
+		go func(raw string) {
+			var diagnostics bytes.Buffer
+			first := true
+			drainDesktopLog(t.Context(), path, strings.NewReader(raw), &diagnostics, func(ctx context.Context, name string, chunk []byte) error {
+				if first {
+					first = false
+					ready <- struct{}{}
+					<-start
+				}
+				return unsupported(ctx, name, chunk)
+			})
+			done <- diagnostics.String()
+		}(inputs[i].String())
+	}
+	for range inputs {
+		<-ready
+	}
+	close(start)
+	for range inputs {
+		if warning := <-done; strings.Count(warning, "size limit is off") != 1 || strings.Contains(warning, "capture failed") {
+			t.Fatalf("expected one limit warning, got %q", warning)
+		}
+	}
+	var restart bytes.Buffer
+	const restartMarker = "restart stderr marker\n"
+	drainDesktopLog(t.Context(), path, strings.NewReader(restartMarker), &restart, unsupported)
+	if warning := restart.String(); strings.Count(warning, "size limit is off") != 1 || strings.Contains(warning, "capture failed") {
+		t.Fatalf("expected one restart warning, got %q", warning)
+	}
+
+	capture := readLog(t, path)
+	if !strings.HasPrefix(capture, prefix) || !strings.HasSuffix(capture, restartMarker) {
+		t.Fatal("append-only capture changed existing bytes or lost restart output")
+	}
+	records := capture[len(prefix) : len(capture)-len(restartMarker)]
+	if len(records) != len(want)*recordSize {
+		t.Fatalf("appended bytes = %d, want %d", len(records), len(want)*recordSize)
+	}
+	for record := range strings.SplitAfterSeq(records, "\n") {
+		if record == "" {
+			continue
+		}
+		if !want[record] {
+			t.Fatalf("unexpected or duplicate record %q", record)
+		}
+		delete(want, record)
+	}
+	for name, value := range unchanged {
+		if got := readLog(t, name); got != value {
+			t.Fatalf("unexpected change to %s", filepath.Base(name))
+		}
+	}
+	for name, before := range identities {
+		after, err := os.Stat(name)
+		if err != nil || !os.SameFile(before, after) {
+			t.Fatalf("capture replaced %s", filepath.Base(name))
+		}
+	}
+}
+
+func TestDesktopLogContentionDoesNotEnableAppendOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), desktopDaemonLogName)
+	var diagnostics bytes.Buffer
+	attempts := 0
+	drainDesktopLog(t.Context(), path, strings.NewReader(strings.Repeat("x", 32<<10)+"after contention\n"), &diagnostics, func(ctx context.Context, name string, chunk []byte) error {
+		attempts++
+		if attempts == 1 {
+			return datadirlock.ErrLocked
+		}
+		return writeDesktopLogChunk(ctx, name, chunk)
+	})
+	if got := readLog(t, path); got != "after contention\n" {
+		t.Fatalf("unexpected capture after lock contention: %q", got)
+	}
+	if got := diagnostics.String(); strings.Count(got, "capture failed") != 1 || strings.Contains(got, "size limit is off") {
+		t.Fatalf("unexpected lock warning: %q", got)
 	}
 }
 

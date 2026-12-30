@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -15,10 +16,23 @@ const desktopDaemonLogName = "desktop-daemon.log"
 
 // DrainDesktopLog consumes raw daemon output even if the log file fails.
 func DrainDesktopLog(ctx context.Context, stateDir string, input io.Reader, diagnostics io.Writer) {
-	path := filepath.Join(stateDir, desktopDaemonLogName)
-	warned := false
+	drainDesktopLog(ctx, filepath.Join(stateDir, desktopDaemonLogName), input, diagnostics, writeDesktopLogChunk)
+}
+
+func drainDesktopLog(ctx context.Context, path string, input io.Reader, diagnostics io.Writer, writeChunk func(context.Context, string, []byte) error) {
+	warned, appendOnly := false, false
 	write := func(chunk []byte) {
-		err := writeDesktopLogChunk(ctx, path, chunk)
+		var err error
+		if !appendOnly {
+			err = writeChunk(ctx, path, chunk)
+			if errors.Is(err, datadirlock.ErrUnsupported) {
+				_, _ = fmt.Fprintln(diagnostics, "AO: desktop daemon log size limit is off because this filesystem does not support file locking")
+				appendOnly = true
+			}
+		}
+		if appendOnly {
+			err = appendDesktopLog(path, chunk)
+		}
 		if err != nil && !warned {
 			_, _ = fmt.Fprintf(diagnostics, "AO: desktop daemon log capture failed: %v\n", err)
 			warned = true
@@ -37,6 +51,16 @@ func DrainDesktopLog(ctx context.Context, stateDir string, input io.Reader, diag
 			return
 		}
 	}
+}
+
+func appendDesktopLog(path string, chunk []byte) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	_, err = file.Write(chunk)
+	return err
 }
 
 func writeDesktopLogChunk(ctx context.Context, path string, chunk []byte) error {
