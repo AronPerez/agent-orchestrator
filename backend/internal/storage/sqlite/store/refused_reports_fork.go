@@ -76,8 +76,8 @@ func (s *Store) returnUnsent(ctx context.Context, q *gen.Queries, turnIDs []stri
 		return errors.Errorf("read unsent turn %s: %w", turnIDs[0], err)
 	}
 	session := turn.HandledBySessionID
-	if session == "" {
-		return nil // Only a session is sent reports.
+	if session == "" || turn.HandledByReviewID.Valid {
+		return nil // Only a session is sent reports, not the reviewer of its work.
 	}
 	waiting, err := q.SelectQueuedConversationBatch(ctx, turn.ConversationID)
 	if err != nil {

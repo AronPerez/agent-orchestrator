@@ -99,6 +99,54 @@ func TestAMessageTheAgentNeverGotGivesItsReportBack(t *testing.T) {
 	}
 }
 
+// A reviewer's chat belongs to the worker it reviews, but is sent no reports. A
+// message that fails there leaves the worker's own reports as they are.
+func TestAMessageThatFailsInAReviewersChatLeavesTheWorkersReports(t *testing.T) {
+	for name, fail := range map[string]func(context.Context, *sqlite.Store, string) error{
+		"refused": func(ctx context.Context, s *sqlite.Store, conversation string) error {
+			if _, err := s.ClaimQueuedBatch(ctx, conversation, true, 1, testNow); err != nil {
+				return err
+			}
+			if err := s.SettleRefusedBatchLead(ctx, "turn-review", nil, "not now", testNow); err != nil {
+				return err
+			}
+			return s.ReturnUnsentTurns(ctx, []string{"turn-review"}, testNow)
+		},
+		"failed unsent": func(ctx context.Context, s *sqlite.Store, _ string) error {
+			return s.FailUnsentTurn(ctx, "turn-review", "could not wake the agent", testNow)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s, session, conversation := seededChatConversation(t)
+			carriedReport(t, s, session, conversation, "first")
+			mustNoError(t, s.FailUnsentTurn(ctx, "turn-first", "could not wake the agent", testNow))
+			// It follows a message that was just sent in the worker's chat.
+			if due, err := s.MakeStoppedReportsDue(ctx, session.ID, "", testNow); err != nil || due != 1 {
+				t.Fatalf("%d reports are due, %v", due, err)
+			}
+
+			review := domain.Review{ID: "review", SessionID: session.ID, ProjectID: session.ProjectID, Harness: domain.ReviewerCodex, CreatedAt: testNow, UpdatedAt: testNow}
+			mustNoError(t, s.UpsertReview(ctx, review))
+			reviewer, err := s.CreateReviewConversation(ctx, "conversation-review", review.ID, session.ProjectID, session.ID, testNow)
+			mustNoError(t, err)
+			if ok, err := s.ClaimReviewChatController(ctx, review.ID, "provider", "generation-review", testNow); err != nil || !ok {
+				t.Fatalf("claim: %v, %v", ok, err)
+			}
+			if ok, err := s.AppendReviewUserMessage(ctx, reviewer.ID, session.ID, review.ID, "generation-review",
+				domain.ConversationMessage{ID: "message-review", Origin: domain.MessageOriginHuman, Text: "look again"}, "turn-review", testNow); err != nil || !ok {
+				t.Fatalf("append: %v, %v", ok, err)
+			}
+
+			mustNoError(t, fail(ctx, s, reviewer.ID))
+
+			if got, _, err := s.GetReport(ctx, "report-first"); err != nil || !got.AvailableAt.Equal(testNow) {
+				t.Fatalf("the worker's report is due at %s, %v, want %s as before", got.AvailableAt, err, testNow)
+			}
+		})
+	}
+}
+
 // A service that stops right after it took messages from the queue has not asked
 // the agent yet. Only then are their reports sent again: once a send was tried, or
 // the agent's turn is known, the agent may have them.
