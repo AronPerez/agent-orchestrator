@@ -237,8 +237,13 @@ jobs:
     # playwright.config starts `dev:web` itself (webServer); the pinned container
     # provides Chromium and its system dependencies without a live apt install.
     runs-on: ubuntu-latest
-    # Passing runs take 18 to 30 minutes; at a 30-minute limit, slow runners were cut off with no failed test.
+    # One job ran about 600 cases in 34 minutes on a good runner, and slow runners were cut off
+    # at 45 with no failed test. Split the suite further before raising this limit.
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     container:
       # Keep this aligned with Playwright in frontend/package-lock.json.
       image: mcr.microsoft.com/playwright:v1.60.0-noble
@@ -264,10 +269,12 @@ jobs:
         working-directory: packages/product-ui
 
       - name: Typecheck e2e suite
+        if: matrix.shard == 1
         # Playwright transpiles specs without typechecking, so the
         # `satisfies AoBridge` guard in e2e/support/fake-bridge.ts (the
-        # preload-drift tripwire) is only enforced by this step.
+        # preload-drift tripwire) is only enforced by this step. It checks every
+        # spec, so one shard is enough.
         run: npm run typecheck:e2e
 
       - name: Run renderer smoke suite
-        run: CI=true npm run test:e2e:renderer
+        run: CI=true npm run test:e2e:renderer -- --shard=${{ matrix.shard }}/2
