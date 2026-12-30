@@ -176,6 +176,8 @@ desktop Mac fresh check: app log 4,030,885,963 bytes, no app `daemon.log.1`. The
 
 Read the marker in either file after one restart under the cap. Keep the newest tail when adopting an oversized file. Confirm logging still works after Electron quits and verify behavior at the cap with an oversized write. Crash history follows the rolling retention limit after subsequent output.
 
+**Upgrade exception:** While an older process may still hold a write handle to the legacy raw log, leave that log intact and capture new raw output in a temporary pair in app state, capped at 16 MiB per file. Adopt the newest legacy tail once all older write handles are closed and older launches cannot reopen the log during adoption. Preserve newer captured output within the rolling retention limit and retire the temporary pair after successful adoption. Steady-state capture returns to `~/.ao/daemon.log` and `~/.ao/daemon.log.1`, capped at 16 MiB each.
+
 **Measured:** B/E, stat both app log files during sustained writes and search their bounded tails for the marker after restart. Laptop baseline: 1.54 GB app file. Desktop Mac baseline: 4.03 GB app file. Lab target: at most 32 MiB total for the two files and the startup marker still readable after one restart in the fixture.
 
 **Rollout:** Desktop log rotation ships active after QA and release approval. Trimmed history is unrecoverable.
