@@ -4990,6 +4990,7 @@ func (c *Controller) archive(ctx context.Context, event ports.ChatEvent, project
 	if err != nil {
 		return false, errors.Errorf("encode provider event archive: %w", err)
 	}
+	project = c.unlessStoredEarlier(event, project)
 	if c.reviewID != "" {
 		return c.store.ProjectReviewProviderEvent(ctx, c.conversation.ID, c.sessionID,
 			c.reviewID, c.generation, event.ProviderEventID, string(event.Kind), string(payload), c.now(), project)
@@ -5193,8 +5194,12 @@ func (c *Controller) apply(ctx context.Context, event ports.ChatEvent) error {
 			event.ProviderItemID, event.ProviderTurnID, event.Delta, c.newID(), now)
 
 	case ports.ChatEventMessageCompleted:
+		text, err := c.settledText(ctx, event)
+		if err != nil {
+			return err
+		}
 		return c.store.SettleAssistantMessage(ctx, c.conversation.ID,
-			event.ProviderItemID, event.ProviderTurnID, event.Text, c.newID(), now)
+			event.ProviderItemID, event.ProviderTurnID, text, c.newID(), now)
 
 	case ports.ChatEventCommandOutputDelta:
 		// Appended to the command's own activity row, not added to the timeline: a
@@ -5298,8 +5303,12 @@ func (c *Controller) apply(ctx context.Context, event ports.ChatEvent) error {
 		// user watched arrive, and a reasoning item with an empty summary array is the
 		// normal shape on a build that streams no summaries at all.
 		if event.Text != "" {
+			text, err := c.settledText(ctx, event)
+			if err != nil {
+				return err
+			}
 			if _, err := c.store.SettleActivityStreamedText(ctx, c.conversation.ID,
-				event.ProviderItemID, event.Text, now); err != nil {
+				event.ProviderItemID, text, now); err != nil {
 				return err
 			}
 		}
