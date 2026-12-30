@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
@@ -162,28 +161,6 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
-
-it("keeps the default raw log and isolates side-by-side data directories and aliases", () => {
-	const home = mkdtempSync(path.join(tmpdir(), "ao-desktop-log-path-"));
-	try {
-		const state = path.join(home, ".ao");
-		const data = path.join(state, "data");
-		const other = path.join(home, "side-by-side");
-		const alias = path.join(home, "state-alias");
-		mkdirSync(data, { recursive: true });
-		mkdirSync(other);
-		symlinkSync(state, alias, "junction");
-		expect(desktopDaemonLogPath(home, data)).toBe(path.join(state, "daemon.log"));
-		expect(desktopDaemonLogPath(home, other)).toBe(path.join(other, "desktop-daemon.log"));
-		expect(desktopDaemonLogPath(home, state)).toBe(path.join(state, "desktop-daemon.log"));
-		expect(desktopDaemonLogPath(home, alias)).toBe(path.join(alias, "desktop-daemon.log"));
-		rmSync(data, { recursive: true });
-		symlinkSync(state, data, "junction");
-		expect(desktopDaemonLogPath(home, data)).toBe(path.join(data, "desktop-daemon.log"));
-	} finally {
-		rmSync(home, { recursive: true, force: true });
-	}
-});
 
 describe("main.ts quit telemetry wiring", () => {
 	it("records a plain quit as other, and holds the daemon stop for the quit event", async () => {
@@ -659,7 +636,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		const h = setup("win32", { command });
 		h.env.AO_KEEP_DAEMON = "1";
 		await h.start();
-		expect(h.openDesktopDaemonLog).toHaveBeenCalledWith(command, expect.any(String));
+		expect(h.openDesktopDaemonLog).toHaveBeenCalledWith(command, path.join("/owned/home", ".ao", "daemon.log"));
 		expect(h.spawn).toHaveBeenCalledWith(command, [], expect.objectContaining({
 			stdio: ["pipe", h.logDrain.output, h.logDrain.output],
 		}));
@@ -671,7 +648,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		const h = setup("win32", { shell: true, command, devDaemonBinary });
 		h.env.AO_KEEP_DAEMON = "1";
 		await h.start();
-		expect(h.openDesktopDaemonLog).toHaveBeenCalledWith(devDaemonBinary, expect.any(String));
+		expect(h.openDesktopDaemonLog).toHaveBeenCalledWith(devDaemonBinary, path.join("/owned/home", ".ao", "daemon.log"));
 		expect(h.spawn).toHaveBeenCalledWith(command, [], expect.objectContaining({ shell: true }));
 	});
 

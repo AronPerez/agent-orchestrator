@@ -3262,7 +3262,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 				? (!app.isPackaged && launchEnv.AO_DEV_DAEMON_BINARY?.trim())
 					|| path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "daemon", bundledDaemonBinaryName(process.platform))
 				: launch.command;
-			logDrain = await openDesktopDaemonLog(binary, desktopDaemonLogPath(os.homedir(), desktopDataDir));
+			logDrain = await openDesktopDaemonLog(binary, desktopDaemonLogPath(os.homedir()));
 		}
 		if (startCancelled()) return daemonStatus;
 		if (autoRestartIntent) {

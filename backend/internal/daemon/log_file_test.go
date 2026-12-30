@@ -34,37 +34,45 @@ func TestDesktopLogCapturesWhilePredecessorIsStillOpen(t *testing.T) {
 	}
 }
 
-func TestDesktopLogAdoptsNewestTailsAndKeepsStartupMarkerAcrossRestart(t *testing.T) {
+func TestDesktopLogPreservesLegacyPairAndKeepsStartupMarkerAcrossRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), daemonLogName)
+	legacy := make(map[string]string)
 	for name, tail := range map[string]string{path: "newest active\n", path + ".1": "newest backup\n"} {
-		data := bytes.Repeat([]byte("x"), int(maxDaemonLogBytes)+1)
-		data = append(data, tail...)
-		if err := os.WriteFile(name, data, 0o600); err != nil {
+		legacy[name] = strings.Repeat("x", int(maxDaemonLogBytes)+1) + tail
+		if err := os.WriteFile(name, []byte(legacy[name]), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var diagnostics bytes.Buffer
-	DrainDesktopLog(t.Context(), path, strings.NewReader(""), &diagnostics)
-	for name, tail := range map[string]string{path: "newest active\n", path + ".1": "newest backup\n"} {
-		got := readLog(t, name)
-		if len(got) != int(maxDaemonLogBytes) || !strings.HasSuffix(got, tail) {
-			t.Fatalf("%s size = %d, ends with %q = %v", filepath.Base(name), len(got), tail, strings.HasSuffix(got, tail))
-		}
+	oldWriter, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-
+	defer func() { _ = oldWriter.Close() }()
+	var diagnostics bytes.Buffer
 	const marker = "startup stderr marker\n"
 	DrainDesktopLog(t.Context(), path, strings.NewReader(marker), &diagnostics)
+	const late = "legacy writer still live\n"
+	if _, err := oldWriter.WriteString(late); err != nil {
+		t.Fatal(err)
+	}
 	DrainDesktopLog(t.Context(), path, strings.NewReader("second boot\n"), &diagnostics)
-	if got := readLog(t, path); got != marker+"second boot\n" {
+	legacy[path] += late
+	for name, want := range legacy {
+		if got := readLog(t, name); got != want {
+			t.Fatalf("legacy %s changed: got %d bytes, want %d", filepath.Base(name), len(got), len(want))
+		}
+	}
+	pending := filepath.Join(filepath.Dir(path), "desktop-daemon-upgrade.log")
+	if got := readLog(t, pending); got != marker+"second boot\n" {
 		t.Fatalf("after restart: %q", got)
 	}
 
 	oversized := strings.Repeat("z", int(maxDaemonLogBytes)) + "raw tail"
 	DrainDesktopLog(t.Context(), path, strings.NewReader(oversized), &diagnostics)
-	if got := readLog(t, path); !strings.HasSuffix(got, "raw tail") {
+	if got := readLog(t, pending); !strings.HasSuffix(got, "raw tail") {
 		t.Fatal("oversized raw write lost its tail")
 	}
-	for _, name := range []string{path, path + ".1"} {
+	for _, name := range []string{pending, pending + ".1"} {
 		info, err := os.Stat(name)
 		if err != nil {
 			t.Fatal(err)
@@ -79,7 +87,11 @@ func TestDesktopLogAdoptsNewestTailsAndKeepsStartupMarkerAcrossRestart(t *testin
 }
 
 func TestDesktopLogDrainsAfterOpenFailure(t *testing.T) {
-	path := t.TempDir()
+	path := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path = filepath.Join(path, daemonLogName)
 	input := strings.NewReader("daemon output")
 	var diagnostics bytes.Buffer
 	DrainDesktopLog(t.Context(), path, input, &diagnostics)

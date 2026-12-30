@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { close, constants, openSync, realpathSync } from "node:fs";
+import { close, constants, openSync } from "node:fs";
 import { Socket } from "node:net";
 import path from "node:path";
 import type { Writable } from "node:stream";
@@ -8,22 +8,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 type DesktopDaemonLog = { output: Writable | number; close: () => void };
 
-function realDirectory(directory: string): string {
-	try {
-		return realpathSync.native(directory);
-	} catch {
-		return path.resolve(directory);
-	}
-}
-
-export function desktopDaemonLogPath(homeDir: string, dataDir: string): string {
-	const stateDir = path.join(homeDir, ".ao");
-	const actualDataDir = realDirectory(dataDir);
-	if (path.relative(actualDataDir, realDirectory(path.join(stateDir, "data"))) === ""
-		&& path.relative(actualDataDir, realDirectory(stateDir)) !== "") {
-		return path.join(stateDir, "daemon.log");
-	}
-	return path.join(dataDir, "desktop-daemon.log");
+export function desktopDaemonLogPath(homeDir: string): string {
+	return path.join(homeDir, ".ao", "daemon.log");
 }
 
 export async function openDesktopDaemonLog(binary: string, logPath: string): Promise<DesktopDaemonLog | undefined> {

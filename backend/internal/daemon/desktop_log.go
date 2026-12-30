@@ -14,15 +14,14 @@ import (
 
 // DrainDesktopLog consumes raw daemon output even if the log file fails.
 func DrainDesktopLog(ctx context.Context, path string, input io.Reader, diagnostics io.Writer) {
-	adopted, warned := false, false
+	warned := false
 	write := func(chunk []byte) {
-		err := writeDesktopLogChunk(ctx, path, &adopted, chunk)
+		err := writeDesktopLogChunk(ctx, path, chunk)
 		if err != nil && !warned {
 			_, _ = fmt.Fprintf(diagnostics, "AO: desktop daemon log capture failed: %v\n", err)
 			warned = true
 		}
 	}
-	write(nil)
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := input.Read(buf)
@@ -38,23 +37,16 @@ func DrainDesktopLog(ctx context.Context, path string, input io.Reader, diagnost
 	}
 }
 
-func writeDesktopLogChunk(ctx context.Context, path string, adopted *bool, chunk []byte) error {
+func writeDesktopLogChunk(ctx context.Context, path string, chunk []byte) error {
 	lock, err := datadirlock.AcquireNamed(ctx, filepath.Dir(path), filepath.Base(path)+".lock", 2*time.Second)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Release() }()
 
-	if !*adopted {
-		for _, name := range []string{path, path + ".1"} {
-			if err := trimDesktopLog(name); err != nil {
-				return err
-			}
-		}
-		*adopted = true
-	}
-	if len(chunk) == 0 {
-		return nil
+	path, err = selectDesktopLog(path)
+	if err != nil {
+		return err
 	}
 	log, err := openRotatingLogFile(path, maxDaemonLogBytes)
 	if err != nil {
@@ -69,32 +61,52 @@ func writeDesktopLogChunk(ctx context.Context, path string, adopted *bool, chunk
 	return err
 }
 
-func trimDesktopLog(path string) error {
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
-		return nil
+func selectDesktopLog(path string) (string, error) {
+	pending := filepath.Join(filepath.Dir(path), "desktop-daemon-upgrade.log")
+	pendingExists := false
+	for _, name := range []string{pending, pending + ".1"} {
+		info, err := os.Lstat(name)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() || info.Size() > maxDaemonLogBytes {
+			return "", errors.Errorf("invalid desktop upgrade log: %s", name)
+		}
+		pendingExists = true
 	}
-	if err != nil {
-		return err
+	if pendingExists {
+		return pending, nil
 	}
-	if !info.Mode().IsRegular() {
-		return errors.Errorf("desktop daemon log is not a regular file: %s", path)
-	}
-	if info.Size() <= maxDaemonLogBytes {
-		return nil
-	}
-	file, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
 
-	tail := make([]byte, maxDaemonLogBytes)
-	if _, err := file.ReadAt(tail, info.Size()-maxDaemonLogBytes); err != nil {
-		return err
+	owner := path + ".owned"
+	ownerInfo, err := os.Lstat(owner)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
 	}
-	if _, err := file.WriteAt(tail, 0); err != nil {
-		return err
+	owned := ownerInfo != nil && ownerInfo.Mode().IsRegular()
+	for _, name := range []string{path, path + ".1"} {
+		info, err := os.Lstat(name)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !owned || !info.Mode().IsRegular() || info.Size() > maxDaemonLogBytes {
+			return pending, nil
+		}
 	}
-	return file.Truncate(maxDaemonLogBytes)
+	if !owned {
+		file, err := os.OpenFile(owner, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return "", err
+		}
+		if err := file.Close(); err != nil {
+			return "", err
+		}
+	}
+	return path, nil
 }

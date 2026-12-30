@@ -99,6 +99,8 @@ Collect only what helps explain this symptom:
 Locate logs for the affected process. The structured daemon log is `$AO_DATA_DIR/daemon.log`,
 or `$AO_DATA_DIR/daemon-structured.log` when the data directory is the app state root
 (`~/.ao`) or an alias to it. The default desktop keep-alive capture is `~/.ao/daemon.log`.
+When an upgrade preserves an existing legacy log, check `~/.ao/desktop-daemon-upgrade.log`
+and its `.1` backup for current raw output.
 Record missing evidence instead of enabling logging just to create it.
 
 ### Harness, login, auth, install, and model problems
