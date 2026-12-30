@@ -13,6 +13,7 @@ import { sessionUiKey } from "./hosts";
 import { queryClient } from "./query-client";
 
 const UNDO_MS = 8_000;
+const REQUEST_TIMEOUT_MS = 15_000;
 
 type ManagedSession = Pick<WorkspaceSession, "id" | "hostId" | "managerSessionId">;
 /** Null: whoever started it. */
@@ -34,14 +35,18 @@ export const useManagerChange = create<{
 async function send(session: ManagedSession, managerSessionId: StoredManager): Promise<{ stored: StoredManager; previous: StoredManager } | "refused" | "unknown"> {
 	const params = { path: { sessionId: session.id } };
 	try {
-		const { data, response } = await clientForSessionHost(session.hostId).PUT("/api/v1/sessions/{sessionId}/manager", { params, body: { managerSessionId } });
+		const { data, response } = await clientForSessionHost(session.hostId).PUT("/api/v1/sessions/{sessionId}/manager", {
+			params, body: { managerSessionId }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+		});
 		if (data?.managerSessionId !== undefined) return { stored: data.managerSessionId, previous: data.previousManagerSessionId };
 		if (response.status >= 400 && response.status < 500) return "refused";
 	} catch {
 		// No answer, or one that cannot be read.
 	}
 	try {
-		const { data } = await clientForSessionHost(session.hostId).GET("/api/v1/sessions/{sessionId}", { params });
+		const { data } = await clientForSessionHost(session.hostId).GET("/api/v1/sessions/{sessionId}", {
+			params, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+		});
 		if (data && (data.session.managerSessionId ?? null) === managerSessionId) return { stored: managerSessionId, previous: session.managerSessionId ?? null };
 	} catch {
 		// The session cannot be read either.
