@@ -9,6 +9,60 @@ import (
 	"testing"
 )
 
+func TestDesktopLogAdoptsNewestTailsAndKeepsStartupMarkerAcrossRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), daemonLogName)
+	for name, tail := range map[string]string{path: "newest active\n", path + ".1": "newest backup\n"} {
+		data := bytes.Repeat([]byte("x"), int(maxDaemonLogBytes)+1)
+		data = append(data, tail...)
+		if err := os.WriteFile(name, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var diagnostics bytes.Buffer
+	DrainDesktopLog(t.Context(), path, strings.NewReader(""), &diagnostics)
+	for name, tail := range map[string]string{path: "newest active\n", path + ".1": "newest backup\n"} {
+		got := readLog(t, name)
+		if len(got) != int(maxDaemonLogBytes) || !strings.HasSuffix(got, tail) {
+			t.Fatalf("%s size = %d, ends with %q = %v", filepath.Base(name), len(got), tail, strings.HasSuffix(got, tail))
+		}
+	}
+
+	const marker = "startup stderr marker\n"
+	DrainDesktopLog(t.Context(), path, strings.NewReader(marker), &diagnostics)
+	DrainDesktopLog(t.Context(), path, strings.NewReader("second boot\n"), &diagnostics)
+	if got := readLog(t, path); got != marker+"second boot\n" {
+		t.Fatalf("after restart: %q", got)
+	}
+
+	oversized := strings.Repeat("z", int(maxDaemonLogBytes)) + "raw tail"
+	DrainDesktopLog(t.Context(), path, strings.NewReader(oversized), &diagnostics)
+	if got := readLog(t, path); !strings.HasSuffix(got, "raw tail") {
+		t.Fatal("oversized raw write lost its tail")
+	}
+	for _, name := range []string{path, path + ".1"} {
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() > maxDaemonLogBytes {
+			t.Fatalf("%s size = %d, exceeds %d", filepath.Base(name), info.Size(), maxDaemonLogBytes)
+		}
+	}
+	if diagnostics.Len() > 0 {
+		t.Fatalf("unexpected diagnostics: %s", &diagnostics)
+	}
+}
+
+func TestDesktopLogDrainsAfterOpenFailure(t *testing.T) {
+	path := t.TempDir()
+	input := strings.NewReader("daemon output")
+	var diagnostics bytes.Buffer
+	DrainDesktopLog(t.Context(), path, input, &diagnostics)
+	if input.Len() != 0 || !strings.Contains(diagnostics.String(), "desktop daemon log capture failed") {
+		t.Fatalf("bytes left = %d, diagnostics = %q", input.Len(), &diagnostics)
+	}
+}
+
 func readLog(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)

@@ -112,13 +112,14 @@ import type { GitHubIssueArtifact } from "./shared/github-issue-artifact";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { pbkdf2, randomBytes, randomUUID } from "node:crypto";
 import { setDefaultResultOrder } from "node:dns";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { type DaemonLaunchSpec, bundledDaemonIdentityError, bundledDaemonMissingMessage, resolveDaemonLaunch } from "./shared/daemon-launch";
+import { type DaemonLaunchSpec, bundledDaemonBinaryName, bundledDaemonIdentityError, bundledDaemonMissingMessage, resolveDaemonLaunch } from "./shared/daemon-launch";
+import { openDesktopDaemonLog } from "./main/desktop-daemon-log";
 import { daemonExitReason } from "./shared/daemon-exit-reason";
 import { waitForFile } from "./main/wait-for-file";
 import { childStdioDrained } from "./main/child-stdio-drained";
@@ -3258,7 +3259,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	// AO_KEEP_DAEMON: the daemon must survive this app, so it cannot inherit
 	// Electron-owned stdout/stderr pipes — when Electron exits, the pipe read
 	// ends close and the daemon's next stderr log write (SIGPIPE/EPIPE) kills it,
-	// defeating the keep-alive. Redirect stdio to ~/.ao/daemon.log and unref the
+	// defeating the keep-alive. Give stdio directly to a detached log drain and unref the
 	// child so the parent does not wait on it. Port discovery then relies on the
 	// running.json handshake (the log pipe scan is skipped).
 	const keep = autoRestartIntent?.keepAlive ?? keepAliveOverride ?? replacementKeepAlive ?? keepDaemonAlive(process.env);
@@ -3266,22 +3267,11 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	// any forced replacement has been honored and must not leak into a later
 	// startup in this process.
 	forceReplaceAdoptedRequested = false;
-	let keepDaemonLogFd: number | undefined;
-	let stdio: "pipe" | "ignore" | ["pipe", number | "ignore", number | "ignore"] = "pipe";
-	if (keep) {
-		const logPath = path.join(os.homedir(), ".ao", "daemon.log");
-		try {
-			keepDaemonLogFd = openSync(logPath, "a");
-			stdio = ["pipe", keepDaemonLogFd, keepDaemonLogFd];
-		} catch {
-			// Log redirect failed (e.g. ~/.ao not creatable, permission denied):
-			// fall back to "ignore" so the daemon still runs, but warn — otherwise
-			// a long-lived keep-alive daemon would run with zero log output.
-			console.warn(`AO: keep-daemon log redirect failed; daemon will run with stdio disabled: ${logPath}`);
-			keepDaemonLogFd = undefined;
-			stdio = ["pipe", "ignore", "ignore"];
-		}
-	}
+	const logDrain = keep ? openDesktopDaemonLog(
+		path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "daemon", bundledDaemonBinaryName(process.platform)),
+		path.join(os.homedir(), ".ao", "daemon.log"),
+	) : undefined;
+	const daemonOutputStream = logDrain ?? "ignore";
 	lifecycleLog("daemon_spawn", {
 		trigger,
 		keepAlive: keep,
@@ -3300,35 +3290,18 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 			detached: true,
 			// Hide the daemon's console on a Windows GUI launch (no flashing terminal).
 			windowsHide: true,
-			stdio,
+			stdio: keep ? ["pipe", daemonOutputStream, daemonOutputStream] : "pipe",
 		});
 	} catch (err) {
-		// spawn can throw synchronously for invalid args; don't leak the log fd.
-		if (keepDaemonLogFd !== undefined) {
-			try {
-				closeSync(keepDaemonLogFd);
-			} catch {
-				// best-effort — the throw below is the real error
-			}
-		}
 		lifecycleLog("daemon_spawn_failed", { trigger, stage: "spawn" }, err);
 		throw err;
+	} finally {
+		logDrain?.destroy();
 	}
 	const oomScoreAdj = isolation.kind === "oom_score_adj" && child.pid !== undefined
 		? applyDaemonOomScoreAdj(child.pid, isolation.adjustment)
 		: undefined;
 	lifecycleLog("daemon_spawned", { trigger, daemonPid: child.pid ?? null, keepAlive: keep, oomScoreAdj });
-	// The child inherited its own copy of the log fd via stdio at spawn time;
-	// close the parent's copy now so each keep-alive start/stop cycle does not
-	// accumulate open descriptors until the process limit.
-	if (keepDaemonLogFd !== undefined) {
-		try {
-			closeSync(keepDaemonLogFd);
-		} catch {
-			// best-effort — the child still holds its inherited copy
-		}
-		keepDaemonLogFd = undefined;
-	}
 	// daemonEnv deliberately contains only a marker. Deliver the actual token
 	// over the inherited pipe, then close it; Go does not pass this descriptor to
 	// worker processes when it spawns them.
@@ -3400,8 +3373,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	};
 
 	// One scanner per stream: each keeps its own partial-line buffer.
-	// Skipped under AO_KEEP_DAEMON: stdio is redirected to a log file (no pipes
-	// to scan), so port discovery falls back to the running.json handshake below.
+	// Under AO_KEEP_DAEMON port discovery uses the running.json handshake below.
 	if (!keep) {
 		const scanStdout = createListenPortScanner(reportBoundPort);
 		const scanStderr = createListenPortScanner(reportBoundPort);
