@@ -19,6 +19,7 @@ import (
 
 	"github.com/pressly/goose/v3"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 
@@ -136,6 +137,7 @@ type timestampOpenOptions struct {
 	fenceBudget      time.Duration
 	repairDone       chan<- struct{}
 	allowNewerSchema bool
+	dataDirLock      *datadirlock.Lock
 }
 
 // Open opens (creating if absent) the SQLite database under dataDir and returns
@@ -163,7 +165,12 @@ func Open(dataDir string) (*Store, error) {
 // shared data dir) a database a newer AO migrated opens anyway, and this build
 // may misread its schema.
 func OpenWithSchemaPolicy(dataDir string, allowNewerSchema bool) (*Store, error) {
-	return openWithTimestampOptions(dataDir, timestampOpenOptions{driver: "ao-sqlite", fenceBudget: timestampFenceTimeout, allowNewerSchema: allowNewerSchema})
+	return OpenWithDataDirLock(dataDir, allowNewerSchema, nil)
+}
+
+// OpenWithDataDirLock can recover reserved legacy staging files while the caller holds the daemon lock.
+func OpenWithDataDirLock(dataDir string, allowNewerSchema bool, lock *datadirlock.Lock) (*Store, error) {
+	return openWithTimestampOptions(dataDir, timestampOpenOptions{driver: "ao-sqlite", fenceBudget: timestampFenceTimeout, allowNewerSchema: allowNewerSchema, dataDirLock: lock})
 }
 
 func openWithTimestampOptions(dataDir string, opts timestampOpenOptions) (*Store, error) {
@@ -190,7 +197,7 @@ func openWithTimestampOptions(dataDir string, opts timestampOpenOptions) (*Store
 			return nil, err
 		}
 	}
-	if err := copyBeforeArtifactVersionsMove(context.Background(), writeDB, dataDir); err != nil {
+	if err := copyBeforeArtifactVersionsMove(context.Background(), writeDB, dataDir, opts.dataDirLock != nil); err != nil {
 		_ = writeDB.Close()
 		return nil, err
 	}

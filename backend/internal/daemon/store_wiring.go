@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
+	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 )
@@ -14,11 +15,11 @@ import (
 // against a schema it does not know. AO_ALLOW_NEWER_SCHEMA turns that refusal
 // off for developers who switch branches on a shared data dir; the override is
 // announced on every start so it cannot stay on unnoticed.
-func openStore(cfg config.Config, log *slog.Logger) (*sqlite.Store, error) {
+func openStore(cfg config.Config, log *slog.Logger, lock *datadirlock.Lock) (*sqlite.Store, error) {
 	if cfg.AllowNewerSchema {
 		log.Warn("AO_ALLOW_NEWER_SCHEMA is set: opening the database even if a newer AO migrated it; this build may misread or corrupt the newer schema")
 	}
-	store, err := sqlite.OpenWithSchemaPolicy(cfg.DataDir, cfg.AllowNewerSchema)
+	store, err := sqlite.OpenWithDataDirLock(cfg.DataDir, cfg.AllowNewerSchema, lock)
 	if err != nil {
 		return nil, errors.Errorf("open store: %w", err)
 	}
