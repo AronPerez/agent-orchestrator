@@ -62,6 +62,30 @@ func (q *queuedReports) staysHeld(failed int, notes ...string) {
 	q.startWakes() // The next message is sent today, not days from now.
 }
 
+// atWork waits until the agent is past the turn ended and nothing is left on its
+// way to it, and returns the turn it is at now, or "" when the chat is idle.
+func (q *queuedReports) atWork(ended string) string {
+	q.t.Helper()
+	var running string
+	q.awaitSnapshot(q.t, func(s store.ConversationSnapshot) bool {
+		running = ""
+		queued := false
+		for _, turn := range s.Turns {
+			switch turn.State {
+			case domain.TurnStateQueued:
+				queued = true
+			case domain.TurnStateRunning:
+				running = turn.ProviderTurnID
+				if running == "" || running == ended {
+					return false
+				}
+			}
+		}
+		return running != "" || !queued
+	})
+	return running
+}
+
 // comesOnce lets the agent finish what it gets, with everything due, and checks
 // that it was told note once in all of its conversations.
 func (q *queuedReports) comesOnce(note string, turns []string, before ...*fakeConversation) {
@@ -70,9 +94,16 @@ func (q *queuedReports) comesOnce(note string, turns []string, before ...*fakeCo
 	for _, turn := range turns {
 		wakes.now = wakes.now.Add(time.Hour)
 		wakes.retry()
-		q.finishTurn(turn, 1)
-		time.Sleep(20 * time.Millisecond)
+		switch running := q.atWork(""); running {
+		case turn:
+			q.finishTurn(turn, 1)
+			q.atWork(turn)
+		case "": // It got everything in fewer turns.
+		default:
+			q.t.Fatalf("the agent is at %s, want %s", running, turn)
+		}
 	}
+	time.Sleep(20 * time.Millisecond) // A second copy would come by now.
 	if got := sentTo(note, append(before, q.conv)...); got != 1 {
 		q.t.Fatalf("the agent got %q %d times, want once: %q", note, got, q.conv.sentTexts())
 	}
