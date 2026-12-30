@@ -1,6 +1,6 @@
 # scripts/
 
-## Start and end an isolated QA lab
+## Start, end and clean an isolated QA lab
 
 On macOS, use Python 3 and an executable daemon build from your checkout.
 
@@ -8,6 +8,8 @@ On macOS, use Python 3 and an executable daemon build from your checkout.
 scripts/ao-lab.sh start -- "$lab_binary" daemon
 scripts/ao-lab.sh list
 scripts/ao-lab.sh end "$lab_root"
+scripts/ao-lab.sh clean --dry-run "$lab_root"
+scripts/ao-lab.sh clean "$lab_root"
 ```
 
 Use the exact canonical root printed by `start`. The lab gets its own home, data
@@ -20,6 +22,24 @@ including chat and PTY hosts that start separate process sessions. An
 unverified live host is reported and left alone. The process census covers
 the launch tree and the host records in the lab. Run the script with a trusted
 lab build in a disposable QA environment.
+
+Before previewing cleanup, move any QA evidence you need to retain into
+`"$lab_root/evidence/"` or a separate directory outside the lab. The preview
+lists the disposable contents of `data/`, `home/` and `tmp/`, their total
+logical file bytes, and the SHA-256 checksums for the daemon log and files in
+`evidence/`. Cleanup keeps the registration, sandbox directories and evidence.
+
+Cleanup requires a successful `end` and a lab started with a script that
+registers its lock file. Cleanup rechecks ownership, the previewed inventory
+and evidence. A changed file or evidence requires a fresh
+preview. Links and nonregular files in disposable paths are refused. If removal
+is interrupted, inspect the remaining files and `.cleanup-pending` for any
+entry moved aside but retained. A lab with that directory requires manual
+inspection before either cleanup command can run again.
+
+For a matched retest, record `du -sk "$lab_root"` and the retained evidence
+checksum before and after cleanup. Use `/usr/bin/time -p` around the same setup
+command in two fresh lab runs.
 
 ## Local launchd service wrappers
 

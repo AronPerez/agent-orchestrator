@@ -1,4 +1,7 @@
 import ctypes
+import errno
+import fcntl
+import hashlib
 import json
 import os
 import pathlib
@@ -9,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).resolve().with_name("ao-lab.sh")
 
@@ -66,7 +70,8 @@ class OwnedLabTest(unittest.TestCase):
         identity = runpy.run_path(SCRIPT.with_suffix(".py"))
         self.process = identity["process"]
         self.send_signal = identity["signal_process"]
-        self.process.__globals__["LIB"] = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        self.lab = self.process.__globals__
+        self.lab["LIB"] = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
 
     def call(self, *args, ok=True, registry=None):
         env = self.env if registry is None else dict(self.env, AO_LAB_PARENT=str(registry))
@@ -118,6 +123,8 @@ class OwnedLabTest(unittest.TestCase):
         unregistered.mkdir()
         for path in (real, alias, alias_of_lab, unregistered):
             self.assertIn("Refusing", self.call("end", path, ok=False))
+            self.assertIn("unregistered", self.call("clean", "--dry-run", path, ok=False))
+        self.assertIn("successfully ended", self.call("clean", "--dry-run", first, ok=False))
         self.assert_running(daemon, host, other_daemon, other_host)
 
         manifest = first / "lab.json"
@@ -195,6 +202,231 @@ class OwnedLabTest(unittest.TestCase):
         self.assert_running(other_daemon, other_host)
         self.assertEqual((first / "data" / "evidence").read_text(), "keep this evidence")
         self.assertIn(str(second / "data"), self.call("list"))
+
+    def test_clean_requires_current_preview_and_preserves_evidence_and_peer(self):
+        root, _, _ = self.start_lab()
+        peer, peer_daemon, peer_host = self.start_lab()
+        self.call("end", root)
+        data = root / "data"
+        evidence = root / "evidence"
+        evidence.mkdir()
+        report = evidence / "report"
+        (data / "evidence").rename(report)
+        checksum = hashlib.sha256(report.read_bytes()).hexdigest()
+        payload = data / "payload"
+        payload.write_bytes(b"x" * 65536)
+        outside = self.home / ".ao"
+        outside.mkdir()
+        protected = outside / "protected"
+        protected.write_text("protected")
+        alias = root.parent / "lab-alias"
+        alias.symlink_to(outside, target_is_directory=True)
+        self.assertIn("noncanonical", self.call("clean", "--dry-run", alias, ok=False))
+        self.assertIn("preview", self.call("clean", root, ok=False))
+
+        link = data / "escape"
+        for make_link in (lambda: link.symlink_to(protected), lambda: os.link(protected, link)):
+            make_link()
+            self.assertIn("unsafe", self.call("clean", "--dry-run", root, ok=False))
+            self.assertTrue(payload.is_file())
+            link.unlink()
+
+        manifest = root / "lab.json"
+        original = manifest.read_text()
+        registration = json.loads(original)
+        registration["boot"] = "stale"
+        manifest.write_text(json.dumps(registration))
+        self.assertIn("stale", self.call("clean", "--dry-run", root, ok=False))
+        manifest.write_text(original)
+        run_file = root / "running.json"
+        running = run_file.read_text()
+        registration = json.loads(original)
+        registration["process"]["pid"] = peer_daemon
+        for tracked in registration["tracked"]:
+            if tracked["unique"] == registration["process"]["unique"]:
+                tracked["pid"] = peer_daemon
+        manifest.write_text(json.dumps(registration))
+        run_file.write_text(json.dumps({"pid": peer_daemon}))
+        self.assertIn("stale", self.call("clean", "--dry-run", root, ok=False))
+        manifest.write_text(original)
+        run_file.write_text(running)
+        hosts = root / "windows-pty-hosts.json"
+        original_hosts = hosts.read_text()
+        hosts.write_text(json.dumps([{"ptyHostPid": peer_host}]))
+        self.assertIn("unverified", self.call("clean", "--dry-run", root, ok=False))
+        hosts.write_text(original_hosts)
+
+        preview = self.call("clean", "--dry-run", root)
+        count = sum(item.is_file() or item.is_dir()
+                    for name in ("data", "home", "tmp") for item in (root / name).rglob("*"))
+        size = sum(item.stat().st_size
+                   for name in ("data", "home", "tmp") for item in (root / name).rglob("*")
+                   if item.is_file())
+        self.assertIn(f"Would remove: {count} paths, {size} bytes", preview)
+        self.assertIn("data/payload", preview)
+        self.assertIn("Keep:", preview)
+        self.assertIn(checksum, preview)
+        self.assertTrue(payload.is_file())
+        payload.rename(root / "original-payload")
+        payload.write_bytes(b"x" * 65536)
+        self.assertIn("changed", self.call("clean", root, ok=False))
+        self.assertTrue(payload.is_file())
+        self.call("clean", "--dry-run", root)
+        report.write_text("edited evidence")
+        self.assertIn("changed", self.call("clean", root, ok=False))
+        self.assertTrue(payload.is_file())
+        report.write_text("keep this evidence")
+        self.call("clean", "--dry-run", root)
+        with (root / "lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertIn("locked", self.call("clean", root, ok=False))
+        lock_path = root / "lock"
+        original_lock = root / "original-lock"
+        lock_path.rename(original_lock)
+        lock_path.write_text("replacement")
+        self.assertIn("enrolled lab lock", self.call("clean", "--dry-run", root, ok=False))
+        self.assertEqual(lock_path.read_text(), "replacement")
+        original_lock.rename(lock_path)
+        output = self.call("clean", root)
+        self.assertEqual(output.strip(), f"Removed: {size} bytes. Evidence kept.")
+        self.assertFalse(payload.exists())
+        self.assertEqual(list(data.iterdir()), [])
+        self.assertTrue((root / "original-payload").is_file())
+        self.assertTrue((root / "daemon.log").is_file())
+        self.assertEqual(hashlib.sha256(report.read_bytes()).hexdigest(), checksum)
+        self.assertEqual(protected.read_text(), "protected")
+        self.assert_running(peer_daemon, peer_host)
+        self.assertTrue((peer / "data" / "fixture-pids").is_file())
+        self.assertIn("preview", self.call("clean", root, ok=False))
+
+    def test_clean_retains_a_file_substituted_during_removal(self):
+        root = self.parent / "disposable-race"
+        root.mkdir(mode=0o700)
+        for name in self.lab["STATE_DIRS"]:
+            (root / name).mkdir(mode=0o700)
+        payload = root / "data" / "payload"
+        payload.write_text("original")
+        backup = root / "retained-original"
+        protected = root / "protected-replacement"
+        protected.write_text("replacement")
+        move = self.lab["move_exclusive"]
+        staged = []
+
+        def substitute(folder, name, pending, slot):
+            if name == payload.name:
+                os.rename(name, backup, src_dir_fd=folder)
+                os.rename(protected, name, dst_dir_fd=folder)
+                staged.append(slot)
+            move(folder, name, pending, slot)
+
+        with self.lab["open_directory"](root) as folder:
+            manifest = {"directory": self.lab["private_dir"](root),
+                        "sandbox": self.lab["sandbox_ids"](root)}
+            entries = self.lab["inventory"](folder, manifest)
+            with mock.patch.dict(self.lab, move_exclusive=substitute):
+                with self.assertRaisesRegex(self.lab["Refused"], "replaced during removal"):
+                    self.lab["remove_disposable"](folder, entries)
+        self.assertEqual(backup.read_text(), "original")
+        self.assertEqual(len(staged), 1)
+        self.assertEqual((root / ".cleanup-pending" / staged[0]).read_text(), "replacement")
+        self.assertEqual(self.lab["sandbox_ids"](root), manifest["sandbox"])
+
+    def test_clean_restores_sandbox_after_child_error_if_name_is_free(self):
+        for occupied in (False, True):
+            with self.subTest(occupied=occupied):
+                root = self.parent / f"failed-removal-{occupied}"
+                root.mkdir(mode=0o700)
+                for name in self.lab["STATE_DIRS"]:
+                    (root / name).mkdir(mode=0o700)
+                payload = root / "data" / "payload"
+                payload.write_text("retain on failure")
+                pending = root / ".cleanup-pending"
+                move = self.lab["move_exclusive"]
+
+                def fail_child(source, name, destination, target):
+                    if name == payload.name:
+                        if occupied:
+                            (root / "data").mkdir(mode=0o700)
+                            (root / "data" / "protected").write_text("do not overwrite")
+                        raise PermissionError(errno.EPERM, "fixture child cannot be moved")
+                    move(source, name, destination, target)
+
+                with self.lab["open_directory"](root) as folder:
+                    manifest = {"directory": self.lab["private_dir"](root),
+                                "sandbox": self.lab["sandbox_ids"](root)}
+                    entries = self.lab["inventory"](folder, manifest)
+                    with mock.patch.dict(self.lab, move_exclusive=fail_child):
+                        with self.assertRaisesRegex(self.lab["Refused"], "cleanup stopped"):
+                            self.lab["remove_disposable"](folder, entries)
+                if occupied:
+                    self.assertEqual((root / "data" / "protected").read_text(), "do not overwrite")
+                    self.assertEqual((pending / "data" / "payload").read_text(), "retain on failure")
+                    self.assertEqual(self.lab["private_dir"](pending / "data"),
+                                     manifest["sandbox"]["data"])
+                else:
+                    self.assertEqual(self.lab["sandbox_ids"](root), manifest["sandbox"])
+                    self.assertEqual(payload.read_text(), "retain on failure")
+                    self.assertFalse(pending.exists())
+
+    def test_clean_reports_interrupted_cleanup_before_missing_sandbox(self):
+        registry = self.parent / "registry"
+        root = registry / "lab-interrupted"
+        root.mkdir(mode=0o700)
+        for name in self.lab["STATE_DIRS"]:
+            (root / name).mkdir(mode=0o700)
+        payload = root / "data" / "payload"
+        payload.write_text("staged evidence")
+        self.lab["save"](root, {"root": str(root), "directory": self.lab["private_dir"](root),
+                                "boot": self.lab["boot_id"](), "sandbox": self.lab["sandbox_ids"](root),
+                                "ending": True, "ended": True})
+        pending = root / ".cleanup-pending"
+        pending.mkdir(mode=0o700)
+        (root / "data").rename(pending / "data")
+        for args in (("clean", "--dry-run"), ("clean",)):
+            output = self.call(*args, root, ok=False)
+            self.assertIn(".cleanup-pending", output)
+            self.assertEqual((pending / "data" / "payload").read_text(), "staged evidence")
+
+    def test_clean_claims_directories_before_an_evidence_collector_can_move_them(self):
+        for parts in (("data",), ("data", "run")):
+            with self.subTest(parts=parts):
+                root = self.parent / ("race-" + "-".join(parts))
+                root.mkdir(mode=0o700)
+                for name in self.lab["STATE_DIRS"]:
+                    (root / name).mkdir(mode=0o700)
+                source = root.joinpath(*parts)
+                source.mkdir(exist_ok=True)
+                (source / "payload").write_text("retain if moved into evidence")
+                evidence = root / "evidence"
+                evidence.mkdir()
+                destination = evidence / "collected"
+                inode = source.stat().st_ino
+                attempts = []
+                listdir = os.listdir
+
+                def collect_before_listing(folder):
+                    if not attempts and os.fstat(folder).st_ino == inode:
+                        attempts.append(folder)
+                        try:
+                            source.rename(destination)
+                        except FileNotFoundError:
+                            pass
+                    return listdir(folder)
+
+                with self.lab["open_directory"](root) as folder:
+                    manifest = {"directory": self.lab["private_dir"](root),
+                                "sandbox": self.lab["sandbox_ids"](root)}
+                    entries = self.lab["inventory"](folder, manifest)
+                    with mock.patch.object(os, "listdir", collect_before_listing):
+                        try:
+                            self.lab["remove_disposable"](folder, entries)
+                        finally:
+                            if destination.exists():
+                                self.assertTrue((destination / "payload").is_file(),
+                                                "cleanup removed a file after it moved into evidence")
+                self.assertEqual(len(attempts), 1)
+                self.assertFalse(destination.exists())
+                self.assertEqual(self.lab["sandbox_ids"](root), manifest["sandbox"])
 
     def exit_daemon(self, daemon, host):
         self.send_signal(self.process(daemon), signal.SIGKILL)
@@ -287,6 +519,8 @@ class OwnedLabTest(unittest.TestCase):
         self.assertRegex(refusal, rf"Unverified PIDs: \[[^\]]*\b{helper}\b")
         self.assert_running(daemon, host, helper)
         self.assertFalse(json.loads((root / "lab.json").read_text()).get("ended"))
+        self.assertIn("successfully ended", self.call("clean", "--dry-run", root, ok=False))
+        self.assertTrue((root / "data" / "evidence").is_file())
 
 
 if __name__ == "__main__":
