@@ -3,8 +3,27 @@ package daemon
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 )
+
+// StructuredLogPath reserves the app state's daemon.log for raw desktop output.
+func StructuredLogPath(dataDir string) string {
+	stateDir, err := config.StateDir()
+	if err == nil {
+		if filepath.Clean(dataDir) == stateDir {
+			return filepath.Join(dataDir, "daemon-structured.log")
+		}
+		state, stateErr := os.Stat(stateDir)
+		data, dataErr := os.Stat(dataDir)
+		if stateErr == nil && dataErr == nil && os.SameFile(state, data) {
+			return filepath.Join(dataDir, "daemon-structured.log")
+		}
+	}
+	return filepath.Join(dataDir, daemonLogName)
+}
 
 const (
 	// daemonLogName is the file under AO_DATA_DIR that keeps the daemon's own

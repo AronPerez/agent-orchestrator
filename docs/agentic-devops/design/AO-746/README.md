@@ -169,18 +169,22 @@ desktop Mac fresh check: app log 4,030,885,963 bytes, no app `daemon.log.1`. The
 **Proposed (mock):**
 
 ```text
-~/.ao/daemon.log    <=16 MiB (expected per lab file)
-~/.ao/daemon.log.1  <=16 MiB (expected per lab file)
+~/.ao/desktop-daemon.log    <=16 MiB (expected per lab file)
+~/.ao/desktop-daemon.log.1  <=16 MiB (expected per lab file)
 [lab stderr fixture] startup crash
 ```
 
-Read the marker in either file after one restart under the cap. Keep the newest tail when adopting an oversized file. Confirm logging still works after Electron quits and verify behavior at the cap with an oversized write. Crash history follows the rolling retention limit after subsequent output.
+Read the marker in either file after one restart under the cap. Confirm logging still works after Electron quits and verify behavior at the cap with an oversized write. Crash history follows the rolling retention limit after subsequent output.
+
+Fresh installs and upgrades use the new log paths in app state. Leave the legacy `~/.ao/daemon.log` intact. Any later one-time manual removal requires separate human approval after release.
+
+The cap requires file locking, so on filesystems without it the active log grows as before and each drain warns once that the cap is off.
 
 **Measured:** B/E, stat both app log files during sustained writes and search their bounded tails for the marker after restart. Laptop baseline: 1.54 GB app file. Desktop Mac baseline: 4.03 GB app file. Lab target: at most 32 MiB total for the two files and the startup marker still readable after one restart in the fixture.
 
-**Rollout:** Desktop log rotation ships active after QA and release approval. Trimmed history is unrecoverable.
+**Rollout:** Desktop log rotation ships active after QA and release approval.
 
-**Implementation notes:** A rolling sink that owns raw stdout/stderr from before daemon initialization and outlives Electron, such as a detached drain. Reuse the size and rollover behavior from `backend/internal/daemon/log_file.go:14`. The append descriptor at `frontend/src/main.ts:3275` keeps writing to its old inode after rename. A pipe owned by Electron also breaks keep-alive when Electron exits (`:3260`). The sink needs startup tail preservation and failure handling. Launchd's headless stdout/stderr paths are separate (`scripts/setup-self-hosted.sh:385`).
+**Implementation notes:** A rolling sink that owns raw stdout/stderr from before daemon initialization and outlives Electron, such as a detached drain. Reuse the size and rollover behavior from `backend/internal/daemon/log_file.go:14`. The append descriptor at `frontend/src/main.ts:3275` keeps writing to its old inode after rename. A pipe owned by Electron also breaks keep-alive when Electron exits (`:3260`). Launchd's headless stdout/stderr paths are separate (`scripts/setup-self-hosted.sh:385`).
 
 **Open:** None.
 
@@ -392,6 +396,8 @@ print("host folders:", len(folders),
 ```
 
 For QA repeat C on before/after fixture rows using `WHERE rowid BETWEEN ? AND ? LIMIT 32` in the raw-event query and include `received_at` or the payload-presence field the slice uses. Match the settled review against a known fixture, reading its `created_at`, `started_at`, `ended_at` and `delivered_at`. Use a bounded tail of the lab log to match stop and relaunch to the review. No eligible fixture, stop or retention change was executed here. The fresh desktop Mac SQLite read had 17 open sessions, 346 recent run states and a bounded sample of 32 payload lengths. The desktop Mac baseline also included copy size and mtime and filesystem capacity. For the lab, use `stat -f '%z %m' "$AO_DATA_DIR/backups/ao-before-update.db"` and `df -k "$AO_DATA_DIR"`. The stat confirmed the copy is present and the mtime alone proves no rollback history.
+
+For update-copy QA, use the path from the fixture's `saved a copy of the database before updating it` log entry. Record the size and the count of `expired update database copy removed` entries in the new startup log window. Match the bytes in the expiry log to the eligible fixture's recorded size, confirm that path is absent, and verify the size and presence of the protected and legacy copies. Use the retention fixture's controlled startup clock to cross the cutoff. Changing the copy's mtime does not age its healthy-start record. Restore the protected copy using the troubleshooting procedure in lab scratch, verify chat history and search, and check that the next healthy upgrade starts a new seven-day window. Record cleanup under the fixture owner.
 
 **D — Direct Git children.** The desktop Mac baseline used this 60-second sampler. Polling can miss short-lived children. For QA use the lab's run file and correlate with the proposed pass/worktree counters in the bounded log tail.
 

@@ -24,6 +24,9 @@ import (
 func triageTestDeps(t *testing.T) (Deps, *bytes.Buffer, string) {
 	t.Helper()
 	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("AO_DATA_DIR", dir)
 	t.Setenv("AO_RUN_FILE", filepath.Join(dir, "running.json"))
 	out := &bytes.Buffer{}

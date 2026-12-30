@@ -112,13 +112,14 @@ import type { GitHubIssueArtifact } from "./shared/github-issue-artifact";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { pbkdf2, randomBytes, randomUUID } from "node:crypto";
 import { setDefaultResultOrder } from "node:dns";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { type DaemonLaunchSpec, bundledDaemonIdentityError, bundledDaemonMissingMessage, resolveDaemonLaunch } from "./shared/daemon-launch";
+import { type DaemonLaunchSpec, bundledDaemonBinaryName, bundledDaemonIdentityError, bundledDaemonMissingMessage, resolveDaemonLaunch } from "./shared/daemon-launch";
+import { openDesktopDaemonLog } from "./main/desktop-daemon-log";
 import { daemonExitReason } from "./shared/daemon-exit-reason";
 import { waitForFile } from "./main/wait-for-file";
 import { childStdioDrained } from "./main/child-stdio-drained";
@@ -2945,8 +2946,9 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	// Attach paths return without awaiting it; keep a rejection observed there.
 	shellEnvReady.catch(() => undefined);
 
+	const launchEnv = daemonLaunchEnv();
 	const launch = resolveDaemonLaunch(
-		daemonLaunchEnv(),
+		launchEnv,
 		app.isPackaged,
 		process.resourcesPath,
 		app.getAppPath(),
@@ -3233,18 +3235,9 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 			return daemonStatus;
 		}
 	}
-	// Plan before the restart-marker check and before any descriptor is opened
-	// below: planning awaits, so the marker read and cancellation checks that
-	// follow must be the last awaits before spawn, and a stop or newer start
-	// during the wait must not leave anything to clean up.
 	const isolation = await planDaemonSpawnIsolation(launch);
 	if (startCancelled()) return daemonStatus;
 	const spawnLaunch = isolation.kind === "scope" ? isolation.launch : launch;
-	if (autoRestartIntent) {
-		const runFile = await readRunFileState();
-		if (!daemonAutoRestartMarkerMatches(autoRestartIntent, runFile)) return daemonStatus;
-	}
-	if (startCancelled()) return daemonStatus;
 
 	// Capture the spawned handle locally so the async lifecycle listeners act only
 	// on THIS process. Without this, a stale exit from an already-stopped daemon
@@ -3258,41 +3251,36 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	// AO_KEEP_DAEMON: the daemon must survive this app, so it cannot inherit
 	// Electron-owned stdout/stderr pipes — when Electron exits, the pipe read
 	// ends close and the daemon's next stderr log write (SIGPIPE/EPIPE) kills it,
-	// defeating the keep-alive. Redirect stdio to ~/.ao/daemon.log and unref the
-	// child so the parent does not wait on it. Port discovery then relies on the
-	// running.json handshake (the log pipe scan is skipped).
+	// defeating the keep-alive. Give stdio directly to a detached drain and
+	// discover the port through the running.json handshake.
 	const keep = autoRestartIntent?.keepAlive ?? keepAliveOverride ?? replacementKeepAlive ?? keepDaemonAlive(process.env);
-	// We are about to own the daemon and hand it this launch's runtime token, so
-	// any forced replacement has been honored and must not leak into a later
-	// startup in this process.
-	forceReplaceAdoptedRequested = false;
-	let keepDaemonLogFd: number | undefined;
-	let stdio: "pipe" | "ignore" | ["pipe", number | "ignore", number | "ignore"] = "pipe";
-	if (keep) {
-		const logPath = path.join(os.homedir(), ".ao", "daemon.log");
-		try {
-			keepDaemonLogFd = openSync(logPath, "a");
-			stdio = ["pipe", keepDaemonLogFd, keepDaemonLogFd];
-		} catch {
-			// Log redirect failed (e.g. ~/.ao not creatable, permission denied):
-			// fall back to "ignore" so the daemon still runs, but warn — otherwise
-			// a long-lived keep-alive daemon would run with zero log output.
-			console.warn(`AO: keep-daemon log redirect failed; daemon will run with stdio disabled: ${logPath}`);
-			keepDaemonLogFd = undefined;
-			stdio = ["pipe", "ignore", "ignore"];
-		}
-	}
-	lifecycleLog("daemon_spawn", {
-		trigger,
-		keepAlive: keep,
-		source: launch.source,
-		isolation: isolation.kind,
-		...(isolation.kind === "scope" ? { scopeUnit: isolation.unit, slice: isolation.slice } : { isolationReason: isolation.reason }),
-		...(autoRestartIntent ? { crashedPid: autoRestartIntent.crashedPid } : {}),
-	});
+	let logDrain: Awaited<ReturnType<typeof openDesktopDaemonLog>>;
 	let child: ChildProcess;
-	launchTiming.mark("daemonSpawned");
 	try {
+		if (keep) {
+			const binary = launch.shell
+				? (!app.isPackaged && launchEnv.AO_DEV_DAEMON_BINARY?.trim())
+					|| path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "daemon", bundledDaemonBinaryName(process.platform))
+				: launch.command;
+			logDrain = await openDesktopDaemonLog(binary, path.join(os.homedir(), ".ao"));
+		}
+		if (startCancelled()) return daemonStatus;
+		if (autoRestartIntent) {
+			const runFile = await readRunFileState();
+			if (!daemonAutoRestartMarkerMatches(autoRestartIntent, runFile)) return daemonStatus;
+		}
+		if (startCancelled()) return daemonStatus;
+		forceReplaceAdoptedRequested = false;
+		const daemonOutputStream = logDrain?.output ?? "ignore";
+		lifecycleLog("daemon_spawn", {
+			trigger,
+			keepAlive: keep,
+			source: launch.source,
+			isolation: isolation.kind,
+			...(isolation.kind === "scope" ? { scopeUnit: isolation.unit, slice: isolation.slice } : { isolationReason: isolation.reason }),
+			...(autoRestartIntent ? { crashedPid: autoRestartIntent.crashedPid } : {}),
+		});
+		launchTiming.mark("daemonSpawned");
 		child = spawn(spawnLaunch.command, spawnLaunch.args, {
 			cwd: launch.cwd,
 			env: daemonEnv(keep),
@@ -3300,35 +3288,18 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 			detached: true,
 			// Hide the daemon's console on a Windows GUI launch (no flashing terminal).
 			windowsHide: true,
-			stdio,
+			stdio: keep ? ["pipe", daemonOutputStream, daemonOutputStream] : "pipe",
 		});
 	} catch (err) {
-		// spawn can throw synchronously for invalid args; don't leak the log fd.
-		if (keepDaemonLogFd !== undefined) {
-			try {
-				closeSync(keepDaemonLogFd);
-			} catch {
-				// best-effort — the throw below is the real error
-			}
-		}
 		lifecycleLog("daemon_spawn_failed", { trigger, stage: "spawn" }, err);
 		throw err;
+	} finally {
+		logDrain?.close();
 	}
 	const oomScoreAdj = isolation.kind === "oom_score_adj" && child.pid !== undefined
 		? applyDaemonOomScoreAdj(child.pid, isolation.adjustment)
 		: undefined;
 	lifecycleLog("daemon_spawned", { trigger, daemonPid: child.pid ?? null, keepAlive: keep, oomScoreAdj });
-	// The child inherited its own copy of the log fd via stdio at spawn time;
-	// close the parent's copy now so each keep-alive start/stop cycle does not
-	// accumulate open descriptors until the process limit.
-	if (keepDaemonLogFd !== undefined) {
-		try {
-			closeSync(keepDaemonLogFd);
-		} catch {
-			// best-effort — the child still holds its inherited copy
-		}
-		keepDaemonLogFd = undefined;
-	}
 	// daemonEnv deliberately contains only a marker. Deliver the actual token
 	// over the inherited pipe, then close it; Go does not pass this descriptor to
 	// worker processes when it spawns them.
@@ -3400,8 +3371,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	};
 
 	// One scanner per stream: each keeps its own partial-line buffer.
-	// Skipped under AO_KEEP_DAEMON: stdio is redirected to a log file (no pipes
-	// to scan), so port discovery falls back to the running.json handshake below.
+	// Under AO_KEEP_DAEMON port discovery uses the running.json handshake below.
 	if (!keep) {
 		const scanStdout = createListenPortScanner(reportBoundPort);
 		const scanStderr = createListenPortScanner(reportBoundPort);
