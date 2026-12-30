@@ -1,7 +1,9 @@
+from contextlib import redirect_stdout
 import ctypes
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -532,6 +534,85 @@ class OwnedLabTest(unittest.TestCase):
         self.assertIn("Owned processes after 15 s: 0", self.call("end", root))
         self.assertIsNone(self.process(host))
         self.assertEqual((root / "data" / "evidence").read_text(), "keep this evidence")
+
+    def test_end_and_cleanup_refresh_census_after_unrelated_candidate_exits(self):
+        root, daemon, host = self.start_lab()
+        _, peer_daemon, peer_host = self.start_lab()
+        self.exit_daemon(daemon, host)
+        self.send_signal(self.process(host), signal.SIGKILL)
+        evidence = root / "evidence"
+        evidence.mkdir()
+        report = evidence / "report"
+        (root / "data" / "evidence").rename(report)
+        checksum = hashlib.sha256(report.read_bytes()).hexdigest()
+        payload = root / "data" / "payload"
+        payload.write_bytes(b"x" * 65536)
+        record = self.parent / "unrelated-pids"
+        subprocess.run([sys.executable, self.fixture, "provider", record], env=self.env, check=True)
+        _, pid = map(int, record.read_text().split())
+        census = self.lab["processes"]
+        found, _ = census()
+        candidate = found[pid]
+        self.addCleanup(self.reap_fixture, [candidate])
+        self.assertEqual(candidate["parent_pid"], 1)
+        self.send_signal(candidate, signal.SIGKILL)
+        for exited in (daemon, host, pid):
+            with self.assertRaises(ProcessLookupError):
+                for _ in range(100):
+                    os.kill(exited, 0)
+                    time.sleep(0.02)
+        manifest = self.lab["load"](root.parent, root)
+        owned = self.lab["owned"]
+        self.assertEqual(owned(root, manifest), ({}, set()))
+
+        def stale_snapshot():
+            fresh, unclear = census()
+            self.assertNotIn(pid, fresh)
+            self.assertNotIn(pid, unclear)
+            fresh[pid] = candidate
+            return fresh, unclear
+
+        def with_stale_snapshot(*args, **kwargs):
+            if self.lab["processes"] is not census:
+                return owned(*args, **kwargs)
+            replay = True
+
+            def snapshot():
+                nonlocal replay
+                if replay:
+                    replay = False
+                    return stale_snapshot()
+                return census()
+
+            with mock.patch.dict(self.lab, processes=snapshot):
+                return owned(*args, **kwargs)
+
+        self.addCleanup(os.umask, os.umask(0o077))
+        with mock.patch.dict(self.lab, owned=with_stale_snapshot, signal_process=self.fail):
+            with self.subTest(command="end"), redirect_stdout(io.StringIO()) as output:
+                started = time.monotonic()
+                self.lab["end"](root.parent, root)
+                self.assertGreaterEqual(time.monotonic() - started, 15)
+                self.assertIn("Owned processes after 15 s: 0", output.getvalue())
+
+        if not self.lab["load"](root.parent, root).get("ended"):
+            self.call("end", root)
+        with self.subTest(command="clean"), mock.patch.dict(self.lab, owned=with_stale_snapshot):
+            with redirect_stdout(io.StringIO()) as output:
+                self.lab["clean"](root.parent, root, dry_run=True)
+                self.assertIn("data/payload", output.getvalue())
+                self.assertIn(checksum, output.getvalue())
+                preview_size = output.getvalue().splitlines()[0].split(", ")[1]
+            with mock.patch.dict(self.lab, processes=stale_snapshot):
+                with self.assertRaisesRegex(self.lab["Refused"], "unverified lab process identity"):
+                    self.lab["clean"](root.parent, root, dry_run=False)
+            self.assertTrue(payload.is_file())
+            with redirect_stdout(io.StringIO()) as output:
+                self.lab["clean"](root.parent, root, dry_run=False)
+                self.assertIn(f"Removed: {preview_size}", output.getvalue())
+            self.assertFalse(payload.exists())
+            self.assertEqual(hashlib.sha256(report.read_bytes()).hexdigest(), checksum)
+            self.assert_running(peer_daemon, peer_host)
 
     def test_end_only_selected_lab_across_registries(self):
         first, daemon, host = self.start_lab()
