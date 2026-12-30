@@ -1314,7 +1314,8 @@ export function outlivesTurn(item: ConversationActivity): boolean {
  * It still shows when no turn is running, as long as the agent's process is
  * alive: an agent woken by its own background work (a CI watch, a timer) asks
  * between AO turns. Once the process is gone the request cannot be answered, and
- * it stays pending only until the next start closes it.
+ * it stays pending only until the next start closes it. A message waiting in the
+ * queue does not change that: no agent is there to take it either.
  *
  * An ask_user question keeps the turn that asked it but outlives it: a late answer
  * reaches the agent as the user's next message.
@@ -1331,7 +1332,7 @@ export function latestPendingInteraction(
 			item.kind !== "activity" ||
 			item.activityKind !== activityKind ||
 			item.status !== "pending" ||
-			(!inTurn(item) && ((item.turnId && !outlivesTurn(item)) || (!turn && !live)))
+			(!inTurn(item) && ((item.turnId && !outlivesTurn(item)) || (turn?.state !== "running" && !live)))
 		) {
 			return latest;
 		}
