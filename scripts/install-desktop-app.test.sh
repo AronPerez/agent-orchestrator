@@ -118,7 +118,7 @@ case "${1:-}" in
 		expect "$(setup_args "$host_command" '' --no-daemon)" ""
 		expect "$(setup_args "$host_command" '' --no-launch)" "--app $installed"
 		;;
-	old-app-still-running)
+	old-app-still-running|old-app-quits)
 		if [[ "$(uname -s)" != Darwin ]]; then printf 'PASS %s (skipped: needs macOS)\n' "$1"; exit 0; fi
 		make_built_app
 		cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -127,10 +127,15 @@ case "${1:-}" in
 <key>CFBundleIdentifier</key><string>dev.aoagents.test-installer</string>
 </dict></plist>
 PLIST
-		for command in pkill osascript sleep xattr launchctl open; do
+		for command in xattr open; do
 			printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/$command"
 		done
-		printf '%s\n' '#!/bin/sh' 'echo setup >> "$TEST_SETUP_ARGS"' > "$repo/scripts/setup-self-hosted.sh"
+		printf '%s\n' '#!/bin/sh' '/bin/sleep 0.05' > "$tmp/bin/sleep"
+		printf '%s\n' '#!/bin/sh' '[ "$*" = "getenv AO_DAEMON_COMMAND" ] && printf "exec %s/.ao/host/current/resources/daemon/ao daemon\n" "$HOME"' 'exit 0' > "$tmp/bin/launchctl"
+		printf '%s\n' '#!/bin/sh' 'echo force-quit >> "$TEST_QUIT_EVENTS"' > "$tmp/bin/pkill"
+		printf '%s\n' '#!/bin/sh' 'echo quit >> "$TEST_QUIT_EVENTS"' \
+			'if [ "$TEST_QUIT_CASE" = old-app-quits ]; then kill "$TEST_OLD_APP"; fi' > "$tmp/bin/osascript"
+		printf '%s\n' '#!/bin/sh' 'echo setup >> "$TEST_QUIT_EVENTS"' > "$repo/scripts/setup-self-hosted.sh"
 		chmod +x "$tmp/bin/"* "$repo/scripts/setup-self-hosted.sh"
 		installed="$tmp/dest/Agent Orchestrator.app"
 		mkdir -p "$tmp/home" "$installed"
@@ -143,18 +148,21 @@ PLIST
 			/bin/sleep 0.05
 		done
 		result=0
-		env HOME="$tmp/home" PATH="$tmp/bin:$PATH" AO_RELEASE_REPO=example/test TEST_SETUP_ARGS="$tmp/setup-args" \
-			/bin/bash "$repo/scripts/install-desktop-app.sh" --skip-build --dest "$tmp/dest" > "$tmp/out" 2>&1 || result=$?
+		env HOME="$tmp/home" PATH="$tmp/bin:$PATH" AO_RELEASE_REPO=example/test APPLE_SIGNING_IDENTITY=synthetic \
+			TEST_QUIT_EVENTS="$tmp/quit-events" TEST_QUIT_CASE="$1" TEST_OLD_APP="$old_app_pid" \
+			/bin/bash "$repo/scripts/install-desktop-app.sh" --skip-build --upgrade-daemon --dest "$tmp/dest" > "$tmp/out" 2>&1 || result=$?
 		kill "$old_app_pid" 2>/dev/null || true
 		wait "$old_app_pid" 2>/dev/null || true
 		grep -Fxq "$old_app_pid" <<< "$old_app_pids" || { printf '%s\n' 'Could not observe the isolated old-app process.' >&2; exit 1; }
-		if [[ "$result" == 0 || ! -f "$installed/old-build" || -e "$tmp/setup-args" ]]; then
-			printf '%s\n' 'Installer replaced the app or touched the service while the old app remained running.' >&2
-			cat "$tmp/out" >&2
-			exit 1
+		if [[ "$1" == old-app-quits ]]; then
+			[[ "$result" == 0 && ! -f "$installed/old-build" ]] || { cat "$tmp/out" >&2; exit 1; }
+			expect "$(cat "$tmp/quit-events")" $'quit\nsetup'
+		else
+			[[ "$result" != 0 && -f "$installed/old-build" ]] || { cat "$tmp/out" >&2; exit 1; }
+			expect "$(cat "$tmp/quit-events")" quit
+			grep -q 'still running' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
 		fi
-		grep -q 'still running' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
 		;;
-	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon|old-app-still-running}\n' "$0" >&2; exit 2 ;;
+	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon|old-app-still-running|old-app-quits}\n' "$0" >&2; exit 2 ;;
 esac
 printf 'PASS %s\n' "$1"

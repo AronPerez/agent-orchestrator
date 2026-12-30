@@ -140,12 +140,20 @@ user to check for a macOS prompt and gives the new background service up to 120
 seconds to become ready. Progress appears every 10 seconds. The desktop can
 take over the ready background service when startup continues.
 
-If the upgrade fails, the installer can wait up to 15 seconds for a failed
-background service to exit and up to 30 seconds for the previous release to
-become ready. It restores the release pointer and prints recovery instructions
-if it cannot confirm that it is safe to restart the service. The database stays
-in place. The older service can refuse to run if the new release already
+If startup times out, the installer prints a message and checks for readiness
+or safe rollback for up to 15 more seconds. If the upgraded service becomes
+ready during that check, it keeps the upgraded release. Otherwise it can wait
+up to 15 seconds for a failed background service to exit and up to 30 seconds
+for the previous service to become ready. It selects the previous release only
+after confirming the upgraded service is gone. If it cannot confirm exit, it
+leaves the selected release in place and prints retry guidance. The database
+stays in place. The older service can refuse to run if the new release already
 migrated the database beyond what the older release supports.
+
+If Orchestrator is already open, the installer asks it to quit and waits up to
+10 seconds. If the app stays open, the installer exits before replacing the app
+or stopping the service. Choose **Quit Orchestrator Completely** from its menu
+bar icon, then retry the install.
 
 **Packaging.** The desktop installer switches to Node 24 for `npm run package`
 because Electron Forge can hang on Node 26. It re-signs local ad-hoc builds to

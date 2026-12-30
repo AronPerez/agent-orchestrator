@@ -438,7 +438,7 @@ PY
 		[[ "$(readlink "$tmp/host/current")" == "$good" ]] || { printf '%s\n' 'unready release left the new release active' >&2; exit 1; }
 		[[ "$(grep -c '^restart$' "$tmp/restarts.log")" == 2 ]] || { printf '%s\n' 'unready release did not restart the previous service' >&2; exit 1; }
 		;;
-	desktop-upgrade|headless-upgrade|delayed-desktop-upgrade|unanswered-desktop-upgrade|failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon|stale-desktop-readiness|interrupted-desktop-upgrade|interrupted-before-app-claim|detached-desktop-start)
+	desktop-upgrade|headless-upgrade|delayed-desktop-upgrade|unanswered-desktop-upgrade|failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon|stale-desktop-readiness|interrupted-desktop-upgrade|interrupted-before-app-claim|detached-desktop-start|desktop-ready-before-rollback|desktop-ready-during-rollback|desktop-ready-after-decision)
 		export HOME="$tmp/home" AO_HOST_INSTALL_DIR="$tmp/host" AO_DATA_DIR="$tmp/data" AO_RUN_FILE="$tmp/run.json"
 		export TEST_EVENTS="$tmp/events" TEST_STATUS="$tmp/status" TEST_UPGRADE_CASE="$1"
 		export TEST_DAEMON_ALIVE="$tmp/daemon-alive"
@@ -446,6 +446,7 @@ PY
 		export TEST_FALLBACK_BOOT="$tmp/fallback-boot" TEST_APP_RESUMED="$tmp/app-resumed"
 		export TEST_APP_CLAIMED="$tmp/app-claimed"
 		export TEST_STALE_PUBLISHED="$tmp/stale-published" TEST_STALE_OBSERVED="$tmp/stale-observed" TEST_APP_CAN_EXIT="$tmp/app-can-exit"
+		export TEST_READY_STATUS="$tmp/ready-status" TEST_RELEASE_LOCK="$tmp/release-lock"
 		mkdir -p "$HOME" "$AO_DATA_DIR"
 		printf '%s\n' 'synthetic project' > "$AO_DATA_DIR/project"
 		cat > "$tmp/bin/uname" <<'SH'
@@ -465,7 +466,11 @@ case "$1" in
         : > "$TEST_STALE_OBSERVED"
       fi
     fi
-    /bin/cat "$TEST_STATUS" ;;
+    if [ -f "$TEST_RELEASE_LOCK" ]; then
+      /bin/cat "$TEST_READY_STATUS"
+    else
+      /bin/cat "$TEST_STATUS"
+    fi ;;
   stop) printf '{"state":"stopped"}\n' > "$TEST_STATUS" ;;
 esac
 SH
@@ -549,7 +554,13 @@ fi
 [ "$TEST_UPGRADE_CASE" != stale-desktop-readiness ] || app_run_id=previous-app
 printf '{"pid":234,"appRunId":"%s","owner":"persistent"}\n' "$app_run_id" > "$AO_RUN_FILE"
 printf '{"state":"ready","pid":234,"runFile":"%s","executablePath":"%s/resources/daemon/ao"}\n' \
-  "$AO_RUN_FILE" "$(readlink "$AO_HOST_INSTALL_DIR/current")" > "$TEST_STATUS"
+  "$AO_RUN_FILE" "$(readlink "$AO_HOST_INSTALL_DIR/current")" > "$TEST_READY_STATUS"
+case "$TEST_UPGRADE_CASE" in
+  desktop-ready-*)
+    : > "$TEST_DAEMON_ALIVE"
+    printf '{"state":"not_ready","pid":234}\n' > "$TEST_STATUS" ;;
+  *) /bin/cat "$TEST_READY_STATUS" > "$TEST_STATUS" ;;
+esac
 echo app-daemon-start >> "$TEST_EVENTS"
 if [ "$TEST_UPGRADE_CASE" = stale-desktop-readiness ]; then
   : > "$TEST_STALE_PUBLISHED"
@@ -593,9 +604,22 @@ SH
 		[[ "$1" == headless-upgrade ]] || args+=(--launch-app)
 		result=0
 		case "$1" in
-			delayed-desktop-upgrade|unanswered-desktop-upgrade|failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon)
+			delayed-desktop-upgrade|unanswered-desktop-upgrade|failed-desktop-upgrade|crashed-desktop-upgrade|stuck-fallback-daemon|interrupted-desktop-upgrade|desktop-ready-*)
 				export BASH_ENV="$tmp/poll-clock"
-				printf '%s\n' 'sleep() { SECONDS=$((SECONDS + 10)); /bin/sleep 0.05; }' > "$BASH_ENV" ;;
+				cat > "$BASH_ENV" <<'SH'
+unset SECONDS
+SECONDS=0
+sleep() {
+  SECONDS=$((SECONDS + 10))
+  installer_polls=$((${installer_polls:-0} + 1))
+  if [[ "$TEST_UPGRADE_CASE:$installer_polls" == desktop-ready-before-rollback:12 ||
+        "$TEST_UPGRADE_CASE:$installer_polls" == desktop-ready-during-rollback:13 ]]; then
+    : > "$TEST_RELEASE_LOCK"
+  fi
+  /bin/sleep 0.05
+}
+SH
+				;;
 		esac
 		if [[ "$1" == interrupted-desktop-upgrade || "$1" == interrupted-before-app-claim ]]; then
 			PATH="$tmp/bin" /bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 &
@@ -606,10 +630,12 @@ SH
 			done
 			kill -TERM "$installer_pid"
 			wait "$installer_pid" || result=$?
-			[[ "$result" == 143 && "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" ]] || { cat "$tmp/out" >&2; exit 1; }
+			[[ "$result" == 143 ]] || { cat "$tmp/out" >&2; exit 1; }
 			if [[ "$1" == interrupted-before-app-claim ]]; then
+				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" ]]
 				[[ "$(cat "$TEST_EVENTS")" == $'app-open\nservice-start' && -f "$AO_HOST_INSTALL_DIR/loaded" ]] || { cat "$tmp/out" >&2; exit 1; }
 			else
+				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" != "$prior" ]]
 				[[ "$(cat "$TEST_EVENTS")" == app-open && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] || { cat "$tmp/out" >&2; exit 1; }
 			fi
 		else
@@ -641,11 +667,22 @@ SH
 			stuck-fallback-daemon)
 				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\nfallback-start\nfallback-stop-requested' ]] ||
 					{ cat "$tmp/out" "$TEST_EVENTS" >&2; exit 1; }
-				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && -f "$TEST_DAEMON_ALIVE" ]] ;;
+				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" != "$prior" && -f "$TEST_DAEMON_ALIVE" ]] ;;
 			detached-desktop-start)
 				[[ "$result" != 0 && "$(cat "$TEST_EVENTS")" == $'app-open\napp-daemon-start' ]] ||
 					{ printf '%s\n' 'Desktop rollback started a second daemon.' >&2; exit 1; }
-				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" == "$prior" && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
+				[[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" != "$prior" && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]] ;;
+			desktop-ready-*)
+				if [[ "$1" == desktop-ready-after-decision ]]; then
+					[[ "$result" == 1 ]] || { cat "$tmp/out" >&2; exit 1; }
+					: > "$TEST_RELEASE_LOCK"
+				else
+					[[ "$result" == 0 ]] || { cat "$tmp/out" >&2; exit 1; }
+				fi
+				[[ -f "$TEST_RELEASE_LOCK" && -f "$TEST_DAEMON_ALIVE" && ! -f "$AO_HOST_INSTALL_DIR/loaded" ]]
+				[[ "$(cat "$TEST_EVENTS")" == $'app-open\napp-daemon-start' ]]
+				grep -Fq "$(readlink "$AO_HOST_INSTALL_DIR/current")/resources/daemon/ao" "$TEST_READY_STATUS" ||
+					{ printf '%s\n' 'The selected release does not match the daemon that became ready.' >&2; cat "$tmp/out" >&2; exit 1; } ;;
 		esac
 		[[ "$(cat "$AO_DATA_DIR/project")" == 'synthetic project' ]]
 		if compgen -G "$AO_HOST_INSTALL_DIR/.setup.*" >/dev/null; then

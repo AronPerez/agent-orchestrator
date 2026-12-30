@@ -160,8 +160,7 @@ app_dest="${dest%/}/${app_name}"
 log "Built app: ${app_src}"
 
 # --- 3. quit any running instance ------------------------------------------
-# You can't cleanly replace a running .app, so ask it to quit first. Graceful
-# (AppleScript quit) with a bounded wait, then a hard fallback.
+# You can't cleanly replace a running .app, so ask it to quit first.
 #
 # This has to happen BEFORE the daemon reload: an app-owned daemon from the old
 # bundle still holds :3001, so a daemon kickstarted while it runs quietly falls
@@ -177,14 +176,11 @@ wait_for_app_exit() {
   ! pgrep -f "$app_process" >/dev/null 2>&1
 }
 if [ -n "$bundle_id" ] && pgrep -f "$app_process" >/dev/null 2>&1; then
-  log "Quitting the running app (${bundle_id})…"
+  log "Asking Orchestrator to quit and waiting up to 10 seconds for it to exit…"
   osascript -e 'with timeout of 5 seconds' -e "tell application id \"${bundle_id}\" to quit" -e 'end timeout' >/dev/null 2>&1 || true
   if ! wait_for_app_exit; then
-    pkill -f "$app_process" 2>/dev/null || true
-    if ! wait_for_app_exit; then
-      echo 'The Orchestrator app is still running. Quit it completely and retry the install.' >&2
-      exit 1
-    fi
+    echo 'The Orchestrator app is still running. Choose Quit Orchestrator Completely from its menu bar icon, then retry the install.' >&2
+    exit 1
   fi
 fi
 

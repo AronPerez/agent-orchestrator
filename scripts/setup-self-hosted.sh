@@ -95,7 +95,7 @@ desktop_fallback=false
 desktop_fallback_started=false
 cleanup() {
 	if "$desktop_rollback_pending"; then
-		restore_desktop_release || true
+		recover_desktop_upgrade || true
 	fi
 	if [[ -n "$app_waiter" ]]; then
 		kill "$app_waiter" 2>/dev/null || true
@@ -455,15 +455,14 @@ desktop_host_stopped() {
 		desktop_processes_gone &&
 		status="$(desktop_status "$budget" "$release/resources/daemon/ao")" && desktop_daemon_gone <<< "$status"
 }
-wait_for_desktop_host_exit() {
-	local deadline remaining
-	deadline=$((SECONDS + 15))
-	while (( (remaining = deadline - SECONDS) > 0 )); do
-		if desktop_host_stopped "$1" "$remaining"; then return 0; fi
-		((SECONDS < deadline)) || break
-		sleep 1
-	done
-	return 1
+desktop_upgrade_ready() {
+	local binary="$release/resources/daemon/ao" status
+	status="$(desktop_status "$1" "$binary")" || return 1
+	if "$desktop_fallback_started"; then
+		status_matches_release "$binary" <<< "$status" && launch_agent_owns_daemon <<< "$status"
+	else
+		[[ -n "${app_run_id:-}" ]] && status_matches_release "$binary" "$app_run_id" <<< "$status"
+	fi
 }
 
 if [[ "$platform" == Linux ]]; then
@@ -544,30 +543,53 @@ PY
 			printf 'Previous Orchestrator release restored at %s/current, but its LaunchAgent did not start.\n' "$host_root" >&2
 		fi
 	}
-	restore_desktop_release() {
-		local gui stopped=false
+	recover_desktop_upgrade() {
+		local gui stopped=false deadline remaining
 		gui="gui/$(id -u)"
 		if ! "$desktop_fallback" && ln -s launch-agent "$stage/daemon-starter" 2>/dev/null; then
 			desktop_fallback=true
 		fi
-		if "$desktop_fallback_started"; then
+		printf '%s\n' 'Checking for readiness or a safe rollback for up to 15 more seconds.' >&2
+		deadline=$((SECONDS + 15))
+		while (( (remaining = deadline - SECONDS) > 0 )); do
+			if desktop_upgrade_ready "$remaining"; then
+				printf '%s\n' 'The upgraded Orchestrator service is ready. Keeping the new release.' >&2
+				return 0
+			fi
+			remaining=$((deadline - SECONDS))
+			((remaining > 0)) || break
+			if { "$desktop_fallback" || [[ -z "$app_waiter" ]] || ! kill -0 "$app_waiter" 2>/dev/null; } &&
+				desktop_host_stopped "$gui" "$remaining"; then
+				stopped=true
+				break
+			fi
+			((SECONDS < deadline)) || break
+			sleep 1
+		done
+		if ! "$stopped" && "$desktop_fallback_started"; then
 			printf '%s\n' 'Stopping the failed background service. Waiting up to 15 seconds for it to exit.' >&2
 			launchctl bootout "$gui" "$plist" >/dev/null 2>&1 || true
-			if wait_for_desktop_host_exit "$gui"; then stopped=true; fi
-		elif { "$desktop_fallback" || [[ -z "$app_waiter" ]] || ! kill -0 "$app_waiter" 2>/dev/null; } && desktop_host_stopped "$gui"; then
-			stopped=true
+			deadline=$((SECONDS + 15))
+			while (( (remaining = deadline - SECONDS) > 0 )); do
+				if desktop_host_stopped "$gui" "$remaining"; then
+					stopped=true
+					break
+				fi
+				((SECONDS < deadline)) || break
+				sleep 1
+			done
 		fi
-		ln -sfn "$previous_target" "$host_root/current" || return
 		if ! "$stopped"; then
-			printf '%s\n' 'Restored the previous host release. Could not confirm that restarting its service is safe.' >&2
-			printf '%s\n' 'Quit the app and confirm its daemon has stopped before starting the previous LaunchAgent.' >&2
-			printf 'Start the previous LaunchAgent with: launchctl bootstrap %q %q\n' "$gui" "$plist" >&2
+			printf '%s\n' 'Could not confirm service exit. Leaving the selected release in place to avoid starting a second service.' >&2
+			printf '%s\n' 'If Orchestrator remains unavailable, quit the app completely and inspect the service logs before retrying.' >&2
 			return 1
 		fi
+		desktop_fallback_started=false
+		ln -sfn "$previous_target" "$host_root/current" || return 1
 		printf '%s\n' 'Starting the previous Orchestrator service and waiting up to 30 seconds for readiness.' >&2
 		if launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 30 "$host_root/current/resources/daemon/ao"; then
 			printf '%s\n' 'The previous Orchestrator service is ready.' >&2
-			return 0
+			return 1
 		fi
 		printf '%s\n' 'Restored the previous host release, but its LaunchAgent did not become ready. Inspect the service logs.' >&2
 		return 1
@@ -620,8 +642,7 @@ ready=false
 for ((attempt = 1; attempt <= 900; attempt++)); do
 	if "$launch_app"; then
 		(( (remaining = desktop_deadline - SECONDS) > 0 )) || break
-		if status="$(desktop_status "$remaining" "$release/resources/daemon/ao")" &&
-			status_matches_release "$release/resources/daemon/ao" "$app_run_id" <<< "$status"; then
+		if desktop_upgrade_ready "$remaining"; then
 			ready=true
 			break
 		fi
@@ -665,19 +686,23 @@ for ((attempt = 1; attempt <= 900; attempt++)); do
 	fi
 	sleep 1
 done
-"$ready" || {
+if ! "$ready"; then
 	if "$launch_app"; then
-		printf '%s\n' 'The upgraded Orchestrator service did not become ready.' >&2
+		printf '%s\n' 'The upgraded Orchestrator service did not become ready within the startup wait.' >&2
+		if ! recover_desktop_upgrade; then
+			desktop_rollback_pending=false
+			exit 1
+		fi
+	else
+		if [[ "$platform" == Linux ]]; then
+			restore_previous_service
+		else
+			restore_previous_launch_agent
+		fi
+		printf '%s\n' 'Orchestrator service did not become ready; inspect the service logs.' >&2
 		exit 1
 	fi
-	if [[ "$platform" == Linux ]]; then
-		restore_previous_service
-	else
-		restore_previous_launch_agent
-	fi
-	printf '%s\n' 'Orchestrator service did not become ready; inspect the service logs.' >&2
-	exit 1
-}
+fi
 desktop_rollback_pending=false
 if "$upgrade"; then
 	install_cli_link
