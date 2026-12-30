@@ -577,13 +577,17 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 }
 
 // openingPromptSender is who wrote a spawn's opening prompt: its automation or the
-// parent that started it, unless the prompt continues a moved or forked conversation.
+// parent on this computer that started it, unless the prompt continues a moved or
+// forked conversation.
 func openingPromptSender(cfg ports.SpawnConfig, rec domain.SessionRecord) ports.PromptSender {
 	if cfg.Transfer != nil || cfg.MovedHere || cfg.Fork != nil {
 		return ports.PromptSender{}
 	}
 	sender := automationPromptSender(cfg)
-	sender.SessionID = rec.ParentSessionID
+	sender.Content = ports.AttachmentImages(cfg.Attachments)
+	if rec.ParentHostID == "" {
+		sender.SessionID = rec.ParentSessionID
+	}
 	return sender
 }
 
@@ -591,6 +595,7 @@ func openingPromptSender(cfg ports.SpawnConfig, rec domain.SessionRecord) ports.
 // its automation, or the session whose agent ran `ao spawn`.
 func queuedOpeningPromptSender(cfg ports.SpawnConfig) ports.PromptSender {
 	sender := automationPromptSender(cfg)
+	sender.Content = ports.AttachmentImages(cfg.Attachments)
 	if cfg.SenderSessionID != "" && cfg.Transfer == nil && !cfg.MovedHere && cfg.Fork == nil {
 		sender.SessionID, sender.UserTask = cfg.SenderSessionID, true
 	}
@@ -1032,6 +1037,9 @@ func (m *Manager) resumeChatControllerWithWorkspace(
 	if m.chat == nil {
 		return RestoreResult{}, errors.Errorf("%s %s: %w: chat mode is not available in this build",
 			operation, rec.ID, ports.ErrChatUnsupported)
+	}
+	if ports.InRemovedCloudSandbox(ws.Path) {
+		return RestoreResult{}, errors.Errorf("%s %s: %w", operation, rec.ID, ports.ErrCloudSandboxRemoved)
 	}
 	if !reconnectOnly {
 		moved, releaseMove, err := m.moveToOpenCode2(ctx, operation, rec, project, ws.Path)

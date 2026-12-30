@@ -209,7 +209,7 @@ type Store interface {
 	RecordSessionEngaged(ctx context.Context, id domain.SessionID, at time.Time) error
 	HasPendingConversationInteractions(ctx context.Context, conversationID string) (bool, error)
 	FailPendingApprovals(ctx context.Context, conversationID string, now time.Time) error
-	FailPendingInputs(ctx context.Context, conversationID string, now time.Time) error
+	FailPendingInputs(ctx context.Context, conversationID, keptPrefix string, now time.Time) error
 
 	ProjectProviderEvent(ctx context.Context, conversationID string, session domain.SessionID, generation, providerEventID, method, payloadJSON string, now time.Time, project func(context.Context) error) (bool, error)
 	ProjectReviewProviderEvent(ctx context.Context, conversationID string, session domain.SessionID, reviewID, generation, providerEventID, method, payloadJSON string, now time.Time, project func(context.Context) error) (bool, error)
@@ -640,7 +640,7 @@ var ErrTurnAlreadyStopped = errors.New("turn already stopped")
 // ErrControllerHandoff reports a send attempted after a controller handoff has
 // closed source intake. The client should retain the draft and retry after the
 // session_updated event announces the target mode.
-var ErrControllerHandoff = errors.New("chat controller is switching interfaces")
+var ErrControllerHandoff = ports.ErrChatControllerHandoff
 
 // ErrForcedHandoffStoppedSource means a failed forced handoff stopped the source and kept its handoff latch; the caller restores the source, then calls AbortHandoff.
 var ErrForcedHandoffStoppedSource = errors.New("the forced handoff stopped the source")
@@ -2062,6 +2062,11 @@ func (c *Controller) sendLocked(
 			c.clearSendingTurn(turnID)
 		}
 	}()
+	// Queued messages may run on a different provider. Keep native input for
+	// that decision, while immediate file-only prompts stay readable on rollback.
+	if !shouldQueue {
+		msg = c.providerImages(msg)
+	}
 	deliveryContent := ""
 	if len(msg.Content) > 0 {
 		encoded, err := json.Marshal(msg.Content)
@@ -2332,6 +2337,7 @@ func (c *Controller) retryTurnLocked(ctx context.Context, turnID string, armVers
 		retryMessage.SenderSessionID = prompt.SenderSessionID
 		retryMessage.SenderProjectID = prompt.SenderProjectID
 		retryMessage.SenderDisplayName = prompt.SenderDisplayName
+		retryMessage.SenderHost = prompt.SenderHost
 	}
 	var created bool
 	if armVersion != nil {
@@ -2396,7 +2402,7 @@ func retryPromptContent(raw string, capabilities ports.ChatCapabilities) ([]port
 			if item.Data == "" || !strings.HasPrefix(strings.ToLower(item.MIMEType), "image/") {
 				return nil, errors.Errorf("%w: image attachments require data and an image MIME type", ErrRetryContentInvalid)
 			}
-			if !capabilities.Has(ports.ChatCapabilityImages) {
+			if !item.StagedImage && !capabilities.Has(ports.ChatCapabilityImages) {
 				return nil, errors.Errorf("%w: image attachments are unsupported", ErrRetryUnsupported)
 			}
 		case "file_reference":
@@ -2428,7 +2434,7 @@ func retryPromptContent(raw string, capabilities ports.ChatCapabilities) ([]port
 			return nil, errors.Errorf("%w: unsupported attachment type %q", ErrRetryContentInvalid, item.Type)
 		}
 	}
-	return content, nil
+	return providerContent(content, capabilities), nil
 }
 
 // Settings reports the provider choices for the next turn.
@@ -4937,6 +4943,7 @@ func (c *Controller) archive(ctx context.Context, event ports.ChatEvent, project
 	if err != nil {
 		return false, errors.Errorf("encode provider event archive: %w", err)
 	}
+	project = c.unlessStoredEarlier(event, project)
 	if c.reviewID != "" {
 		return c.store.ProjectReviewProviderEvent(ctx, c.conversation.ID, c.sessionID,
 			c.reviewID, c.generation, event.ProviderEventID, string(event.Kind), string(payload), c.now(), project)
@@ -5140,8 +5147,12 @@ func (c *Controller) apply(ctx context.Context, event ports.ChatEvent) error {
 			event.ProviderItemID, event.ProviderTurnID, event.Delta, c.newID(), now)
 
 	case ports.ChatEventMessageCompleted:
+		text, err := c.settledText(ctx, event)
+		if err != nil {
+			return err
+		}
 		return c.store.SettleAssistantMessage(ctx, c.conversation.ID,
-			event.ProviderItemID, event.ProviderTurnID, event.Text, c.newID(), now)
+			event.ProviderItemID, event.ProviderTurnID, text, c.newID(), now)
 
 	case ports.ChatEventCommandOutputDelta:
 		// Appended to the command's own activity row, not added to the timeline: a
@@ -5245,8 +5256,12 @@ func (c *Controller) apply(ctx context.Context, event ports.ChatEvent) error {
 		// user watched arrive, and a reasoning item with an empty summary array is the
 		// normal shape on a build that streams no summaries at all.
 		if event.Text != "" {
+			text, err := c.settledText(ctx, event)
+			if err != nil {
+				return err
+			}
 			if _, err := c.store.SettleActivityStreamedText(ctx, c.conversation.ID,
-				event.ProviderItemID, event.Text, now); err != nil {
+				event.ProviderItemID, text, now); err != nil {
 				return err
 			}
 		}

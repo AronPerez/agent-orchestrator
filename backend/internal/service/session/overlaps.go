@@ -28,6 +28,7 @@ type ProjectOverlapResult struct {
 	TruncatedSessionIDs      []domain.SessionID
 	UnresolvedBaseSessionIDs []domain.SessionID
 	UnavailableSessionIDs    []domain.SessionID
+	deferredNotices          map[projectOverlapNoticeKey]struct{}
 }
 
 var defaultOverlapIgnoredBasenames = map[string]struct{}{
@@ -55,17 +56,20 @@ func (s *Service) ProjectOverlaps(ctx context.Context, projectID domain.ProjectI
 	if project.Kind.WithDefault() == domain.ProjectKindScratch {
 		return emptyProjectOverlapResult(projectID), nil
 	}
+	return collectProjectOverlaps(ctx, projectID, project, active, func(ctx context.Context, record domain.SessionRecord) (WorkspaceManifest, error) {
+		// Explicit reads bypass both cache layers, including snapshots collected by the radar.
+		return s.ReconcileWorkspaceManifest(ctx, record.ID)
+	})
+}
 
+func collectProjectOverlaps(ctx context.Context, projectID domain.ProjectID, project domain.ProjectRecord, active []domain.SessionRecord, readManifest func(context.Context, domain.SessionRecord) (WorkspaceManifest, error)) (ProjectOverlapResult, error) {
 	manifests := make([]WorkspaceManifest, len(active))
 	unavailable := make([]bool, len(active))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(4)
 	for i := range active {
 		group.Go(func() error {
-			// An explicit collision-radar read is authoritative even when no Files
-			// view has a filesystem watcher open. Reconcile bypasses both cache
-			// layers, and also waits through a watcher-invalidated stale snapshot.
-			manifest, readErr := s.ReconcileWorkspaceManifest(groupCtx, active[i].ID)
+			manifest, readErr := readManifest(groupCtx, active[i])
 			if readErr != nil {
 				if overlapWorkspaceUnavailable(readErr) {
 					unavailable[i] = true
@@ -99,13 +103,16 @@ func (s *Service) ProjectOverlaps(ctx context.Context, projectID domain.ProjectI
 // reported by ProjectOverlaps and do not prevent healthy sessions from being
 // watched.
 func (s *Service) ProjectOverlapWatchPaths(ctx context.Context, projectID domain.ProjectID) ([]string, error) {
-	project, active, err := s.activeProjectOverlapSessions(ctx, projectID)
+	paths, _, err := s.projectOverlapWatchPaths(ctx, projectID)
+	return paths, err
+}
+
+func (s *Service) projectOverlapWatchPaths(ctx context.Context, projectID domain.ProjectID) ([]string, map[domain.SessionID][]string, error) {
+	_, active, err := s.activeProjectOverlapSessions(ctx, projectID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if project.Kind.WithDefault() == domain.ProjectKindScratch {
-		return []string{}, nil
-	}
+	bySession := make(map[domain.SessionID][]string, len(active))
 	seen := make(map[string]struct{})
 	paths := make([]string, 0, len(active))
 	for _, record := range active {
@@ -114,13 +121,14 @@ func (s *Service) ProjectOverlapWatchPaths(ctx context.Context, projectID domain
 			if overlapWorkspaceUnavailable(watchErr) {
 				continue
 			}
-			return nil, errors.Errorf("list overlap watch paths for %s: %w", record.ID, watchErr)
+			return nil, nil, errors.Errorf("list overlap watch paths for %s: %w", record.ID, watchErr)
 		}
 		for _, workspacePath := range workspacePaths {
 			workspacePath = strings.TrimSpace(workspacePath)
 			if workspacePath == "" {
 				continue
 			}
+			bySession[record.ID] = append(bySession[record.ID], workspacePath)
 			if _, ok := seen[workspacePath]; ok {
 				continue
 			}
@@ -129,10 +137,18 @@ func (s *Service) ProjectOverlapWatchPaths(ctx context.Context, projectID domain
 		}
 	}
 	sort.Strings(paths)
-	return paths, nil
+	return paths, bySession, nil
 }
 
 func (s *Service) activeProjectOverlapSessions(ctx context.Context, projectID domain.ProjectID) (domain.ProjectRecord, []domain.SessionRecord, error) {
+	project, records, err := s.projectOverlapSessions(ctx, projectID)
+	if err != nil {
+		return domain.ProjectRecord{}, nil, err
+	}
+	return project, activeOverlapSessions(records), nil
+}
+
+func (s *Service) projectOverlapSessions(ctx context.Context, projectID domain.ProjectID) (domain.ProjectRecord, []domain.SessionRecord, error) {
 	project, found, err := s.store.GetProject(ctx, string(projectID))
 	if err != nil {
 		return domain.ProjectRecord{}, nil, errors.Errorf("get project %s: %w", projectID, err)
@@ -147,7 +163,11 @@ func (s *Service) activeProjectOverlapSessions(ctx context.Context, projectID do
 	if err != nil {
 		return domain.ProjectRecord{}, nil, errors.Errorf("list project sessions: %w", err)
 	}
-	active := records[:0]
+	return project, records, nil
+}
+
+func activeOverlapSessions(records []domain.SessionRecord) []domain.SessionRecord {
+	active := make([]domain.SessionRecord, 0, len(records))
 	for _, record := range records {
 		if !eligibleProjectOverlapSession(record) {
 			continue
@@ -155,7 +175,7 @@ func (s *Service) activeProjectOverlapSessions(ctx context.Context, projectID do
 		active = append(active, record)
 	}
 	sort.Slice(active, func(i, j int) bool { return active[i].ID < active[j].ID })
-	return project, active, nil
+	return active
 }
 
 func eligibleProjectOverlapSession(record domain.SessionRecord) bool {

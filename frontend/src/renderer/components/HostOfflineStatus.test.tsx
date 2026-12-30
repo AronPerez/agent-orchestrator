@@ -40,7 +40,7 @@ it("shows Connecting… for a Retry that fails at once, then says why", async ()
 	expect(screen.getByRole("button", { name: "Retry Spare workstation" })).toBe(button);
 	expect(button).toHaveFocus();
 	expect(button).toBeEnabled();
-	expect(screen.getByTestId("host-offline-reason")).toHaveTextContent("It isn't answering at its address.");
+	expect(screen.getByTestId("host-offline-reason")).toHaveTextContent("It may be asleep or off the network.");
 	await act(async () => { fireEvent.click(button); });
 	expect(retry).toHaveBeenCalledTimes(2);
 });
@@ -66,7 +66,7 @@ it("keeps Retry unavailable when no callback exists", () => {
 it("offers the host settings action when pairing is unauthorized", () => {
 	const open = vi.spyOn(useUiStore.getState(), "openGlobalSettings").mockImplementation(() => {});
 	renderStatus({ ...dead, failureReason: "unauthorized" });
-	fireEvent.click(screen.getByRole("button", { name: "Edit Spare workstation" }));
+	fireEvent.click(screen.getByRole("button", { name: "Pair again" }));
 	expect(open).toHaveBeenCalledWith("remoteHosts", { preserveProject: true });
 	open.mockRestore();
 });
@@ -93,8 +93,26 @@ it("gives the same reason the sidebar does, for every failure", async () => {
 	expect(offlineReason(undefined, t)).toBe("remote.hostOffline");
 });
 
+it.each<[string, Partial<RemoteHost>, string, string | undefined]>([
+	["the first connection", { unreachable: true }, "Connecting to Spare workstation…", undefined],
+	["a dropped connection still being retried", { unreachable: true, wasConnected: true }, "Reconnecting to Spare workstation…", undefined],
+	["checks that kept failing", { unreachable: true, wasConnected: true, cantReach: true }, "Can't reach Spare workstation", "It may be asleep or off the network. Orchestrator is still trying."],
+	["a rejected credential", { failureReason: "unauthorized" }, "Access rejected", "Pair again with a new pairing code from the host."],
+	["an incompatible version", { failureReason: "incompatible" }, "Update Orchestrator", "Orchestrator versions are incompatible."],
+	["a failed request to a host that still counts as connected", { status: "connected" }, "Not connected", undefined],
+	["a local daemon that is not ready", { localNotReady: true }, "Waiting for Orchestrator on this computer…", undefined],
+])("names %s", (_name, change, title, reason) => {
+	renderStatus({ ...dead, unreachable: undefined, ...change }, vi.fn());
+	const status = screen.getByTestId("host-offline");
+	expect(status).toHaveTextContent(title);
+	if (reason) expect(screen.getByTestId("host-offline-reason")).toHaveTextContent(reason);
+	else expect(screen.queryByTestId("host-offline-reason")).toBeNull();
+	if (change.failureReason !== "unauthorized") expect(status).not.toHaveTextContent(/password/i);
+	expect(screen.getByRole("button", { name: change.failureReason === "unauthorized" ? "Pair again" : "Retry Spare workstation" })).toBeEnabled();
+});
+
 it("reads as reconnecting, not offline, while a connected host misses its checks", () => {
-	renderStatus({ ...dead, status: "connected", unreachable: undefined, missedCheck: true }, vi.fn());
+	renderStatus({ ...dead, status: "connected", unreachable: undefined, missedCheck: "silent" }, vi.fn());
 	expect(screen.getByTestId("host-offline")).toHaveTextContent("Reconnecting to Spare workstation…");
 	expect(screen.getByTestId("host-offline")).not.toHaveTextContent("Offline");
 });

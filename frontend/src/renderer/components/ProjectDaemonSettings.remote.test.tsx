@@ -141,7 +141,7 @@ it("retries remote cleanup without clearing a same-ID local session's error", as
 
 it.each(Object.keys(sections) as Section[])("%s is offline without requests or a crash", (section) => {
 	setup(section);
-	expect(screen.getByRole("alert")).toHaveTextContent("Host is offline");
+	expect(screen.getByRole("alert")).toHaveTextContent("Can't reach this host");
 	for (const method of [mocks.get, mocks.put, mocks.post, mocks.localGet]) expect(method).not.toHaveBeenCalled();
 });
 
@@ -151,7 +151,7 @@ it.each(Object.keys(sections) as Section[])("%s preserves drafts through disconn
 	const label = section === "Scripts" ? "Step 1" : "Value 1";
 	fireEvent.change(await screen.findByLabelText(label), { target: { value: "unsaved draft" } });
 	connect();
-	expect(screen.getByRole("alert")).toHaveTextContent("Host is offline");
+	expect(screen.getByRole("alert")).toHaveTextContent("Can't reach this host");
 	await act(async () => { await new Promise((resolve) => setTimeout(resolve, 800)); });
 	expect(mocks.put).not.toHaveBeenCalled();
 	expect(mocks.post).not.toHaveBeenCalled();

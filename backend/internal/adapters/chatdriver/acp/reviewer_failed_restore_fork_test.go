@@ -55,7 +55,7 @@ func (r reviewerChats) RestoreReviewChat(ctx context.Context, start review.Revie
 	started, err := r.chat.svc.StartChat(ctx, chatsvc.StartConfig{
 		Owner: domain.ReviewConversationOwner(start.ReviewID), SessionID: start.WorkerID, ProjectID: start.ProjectID,
 		Kind: domain.KindWorker, Harness: start.Harness, DataDir: start.DataDir, WorkspacePath: start.WorkspacePath,
-		SystemPrompt: start.SystemPrompt, ProviderConversationID: start.ProviderConversationID,
+		SystemPrompt: start.SystemPrompt, ProviderConversationID: start.ProviderConversationID, ReconnectOnly: start.ReconnectOnly,
 	})
 	if err != nil {
 		return "", err
@@ -229,9 +229,7 @@ func TestEndingAWorkerStopsAReviewerThatWasNotRestored(t *testing.T) {
 				// The scripted agent sends all of its folder's outbox when it starts. A
 				// resumed agent does not send its earlier work again.
 				chat.reviewer.agent = t.TempDir()
-				if err := chat.engine.RecoverChatReviewers(t.Context()); err != nil {
-					t.Fatalf("start the reviewer again: %v", err)
-				}
+				chat.startReviewer()
 				chat.expectReview("once the reviewer started again", domain.TurnStateFailed, "The change", domain.ActivityStatusFailed)
 				// All the new agent writes up to here is stored once this message is.
 				chat.reviewer.writeUpdate(namedText("next-message", " Reviewing again."))

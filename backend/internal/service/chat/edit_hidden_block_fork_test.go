@@ -85,7 +85,14 @@ func TestEditingABatchedMessageKeepsItsOwnHiddenBlock(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, provider, driver := newEditHarness(t, !tc.nativeFork)
 			ctx := context.Background()
-			completeTurn(t, h, "A", "provider-turn-1")
+			first := completeTurn(t, h, "A", "provider-turn-1")
+			// Sent while that turn still ends, the next message would wait in the
+			// queue too and go out in one batch with those after it. The controller
+			// is busy a little longer than the saved turn runs.
+			h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+				turn, ok := turnByID(s, first)
+				return ok && turn.State.Terminal() && h.ctrl.State() == ports.ChatControllerReady
+			})
 			send := func(text, clientID string) {
 				t.Helper()
 				if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{
@@ -106,7 +113,7 @@ func TestEditingABatchedMessageKeepsItsOwnHiddenBlock(t *testing.T) {
 				ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-3", TurnState: domain.TurnStateCompleted},
 			)
 			turns := map[string]string{}
-			settled := h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+			h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
 				for _, message := range s.Messages {
 					turns[message.ClientMessageID] = message.TurnID
 				}
@@ -117,6 +124,11 @@ func TestEditingABatchedMessageKeepsItsOwnHiddenBlock(t *testing.T) {
 					}
 				}
 				return true
+			})
+			// The snapshot just checked can be from before both turns ended, and an
+			// edit is refused while the controller is still busy with the last one.
+			settled := h.awaitSnapshot(t, func(store.ConversationSnapshot) bool {
+				return h.ctrl.State() == ports.ChatControllerReady
 			})
 			if turns["earlier"] == turns["later"] {
 				t.Fatalf("the batched messages share turn %q", turns["later"])

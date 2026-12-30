@@ -30,7 +30,7 @@ var ErrNoController = errors.New("no live chat controller for session")
 // ErrNotChatMode reports a Chat command against a session whose committed
 // controller is currently TUI. An explicit interface transition may change that
 // fact later, but callers must route from the persisted mode they read now.
-var ErrNotChatMode = errors.New("session is not in chat mode")
+var ErrNotChatMode = ports.ErrNotChatMode
 
 var (
 	// ErrExcerptInvalid reports malformed or unauthorized excerpt references.
@@ -698,19 +698,19 @@ func cloneMCPServerConfig(server ports.ChatMCPServerConfig) ports.ChatMCPServerC
 // strandedActivitySettler is implemented by stores that can settle running rows
 // left on turns that have already settled.
 type strandedActivitySettler interface {
-	SettleStrandedActivities(ctx context.Context, conversationID string, now time.Time) error
+	SettleStrandedActivities(ctx context.Context, conversationID string, now time.Time, stillRunning ...string) error
 }
 
 // settleStrandedActivities stops the spinners older daemons left behind: they
 // stored replayed provider notices as running rows on long-settled turns. Like
 // settleOrphanedWork it is best-effort, so a failure is logged and never blocks
 // the session from starting.
-func (s *Service) settleStrandedActivities(ctx context.Context, session domain.SessionID, conversationID string) {
+func (s *Service) settleStrandedActivities(ctx context.Context, session domain.SessionID, conversationID string, stillRunning []string) {
 	settler, ok := s.store.(strandedActivitySettler)
 	if !ok {
 		return
 	}
-	if err := settler.SettleStrandedActivities(ctx, conversationID, s.now()); err != nil {
+	if err := settler.SettleStrandedActivities(ctx, conversationID, s.now(), stillRunning...); err != nil {
 		s.log.Error("chat start: settle stranded activities", "session", session, "conversation", conversationID, "error", err)
 	}
 }
@@ -720,7 +720,7 @@ func (s *Service) settleStrandedActivities(ctx context.Context, session domain.S
 // Best-effort by design: a failure here must not stop a session from coming back,
 // because a session the user cannot reopen is worse than a stale row. Both
 // failures are logged rather than swallowed.
-func (s *Service) settleOrphanedWork(ctx context.Context, session domain.SessionID, conversationID string, sameProviderBranch bool) {
+func (s *Service) settleOrphanedWork(ctx context.Context, session domain.SessionID, conversationID string, sameProviderBranch bool, keptQuestions string) {
 	now := s.now()
 	resumedConversationID := ""
 	if sameProviderBranch {
@@ -729,18 +729,19 @@ func (s *Service) settleOrphanedWork(ctx context.Context, session domain.Session
 	if err := s.store.SettleOrphanedTurns(ctx, session, resumedConversationID, now); err != nil {
 		s.log.Error("chat start: settle orphaned turns", "session", session, "error", err)
 	}
-	s.failOrphanedRequests(ctx, session, conversationID, now)
+	s.failOrphanedRequests(ctx, session, conversationID, keptQuestions, now)
 }
 
 // failOrphanedRequests closes the approvals and questions a previous controller
-// left pending. Best-effort, like settleOrphanedWork.
-func (s *Service) failOrphanedRequests(ctx context.Context, session domain.SessionID, conversationID string, now time.Time) {
+// left pending, except requests whose id starts with keptPrefix. Best-effort,
+// like settleOrphanedWork.
+func (s *Service) failOrphanedRequests(ctx context.Context, session domain.SessionID, conversationID, keptPrefix string, now time.Time) {
 	// An approval left pending can never be answered: the provider call it was
 	// blocking died with the process that was holding it.
 	if err := s.store.FailPendingApprovals(ctx, conversationID, now); err != nil {
 		s.log.Error("chat start: close pending approvals", "session", session, "error", err)
 	}
-	if err := s.store.FailPendingInputs(ctx, conversationID, now); err != nil {
+	if err := s.store.FailPendingInputs(ctx, conversationID, keptPrefix, now); err != nil {
 		s.log.Error("chat start: close pending input requests", "session", session, "error", err)
 	}
 }
@@ -1119,7 +1120,8 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	if sessionFound && sessionRecord.StaleBinary != nil && sessionRecord.StaleBinary.SwitchFailedAt != nil {
 		waking = true
 	}
-	if sessionFound && s.accountMoveAwaitingTarget(ctx, cfg.SessionID) {
+	accountMoving := sessionFound && s.accountMoveAwaitingTarget(ctx, cfg.SessionID)
+	if accountMoving {
 		waking = true
 	}
 	if sessionFound && !waking && owner.Kind == domain.ConversationOwnerSession && cfg.ProviderConversationID == sessionRecord.Metadata.ProviderConversationID {
@@ -1269,7 +1271,11 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 			if cfg.ReconnectOnly {
 				// The provider it would reconnect to is gone; the next start launches
 				// one. Close what the stopped provider left open first.
-				s.settleOrphanedWork(ctx, cfg.SessionID, conversation.ID, resumingActiveBranch)
+				keptQuestions := ""
+				if resumingActiveBranch {
+					keptQuestions = askRequestPrefix
+				}
+				s.settleOrphanedWork(ctx, cfg.SessionID, conversation.ID, resumingActiveBranch, keptQuestions)
 				return nil, errors.Errorf("%w: %w", ports.ErrChatHostNotRunning, ports.ErrChatLaunchChanged)
 			}
 		}
@@ -1380,6 +1386,9 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		})
 	}
 	if err != nil {
+		if cfg.ReconnectOnly && owner.Kind == domain.ConversationOwnerReview && errors.Is(err, ports.ErrChatHostNotRunning) {
+			s.settleReviewerIfGone(ctx, owner, hostID, nil)
+		}
 		return nil, err
 	}
 	liveReconnect := false
@@ -1554,20 +1563,27 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	// On the same provider branch, intake still waiting behind a usage limit also
 	// survives so the replacement can use the normal queue release path.
 	settlesOrphans := !liveReconnect && cfg.ProviderHandoff == nil && owner.Kind != domain.ConversationOwnerReview
+	keptQuestions := ""
+	if resumingActiveBranch && !freshReplacement && !accountMoving {
+		keptQuestions = askRequestPrefix
+	}
 	if settlesOrphans && !queuedBeforeFirstController && !preserveUndispatchedQueue {
-		s.settleOrphanedWork(ctx, cfg.SessionID, conversation.ID, resumingActiveBranch && !freshReplacement)
-	} else if switchKeepsQueue || (settlesOrphans && waking) {
+		s.settleOrphanedWork(ctx, cfg.SessionID, conversation.ID, resumingActiveBranch && !freshReplacement, keptQuestions)
+	} else if switchKeepsQueue || (settlesOrphans && (queuedBeforeFirstController || waking)) {
 		// The queued messages go on to the new agent, but the approvals and
 		// questions the old one left cannot be answered there. A forced switch
-		// reports them as failed, so they must not stay open. An account move
-		// starts its agent as a wake does, and can leave some open too.
-		s.failOrphanedRequests(ctx, cfg.SessionID, conversation.ID, s.now())
+		// reports them as failed, so they must not stay open. A wake resumes the
+		// agent that asked, so its ask_user questions stay open.
+		if switchKeepsQueue || queuedBeforeFirstController {
+			keptQuestions = ""
+		}
+		s.failOrphanedRequests(ctx, cfg.SessionID, conversation.ID, keptQuestions, s.now())
 	}
 	if settlesOrphans {
-		s.finishLostTurnlessText(ctx, cfg.SessionID, conversation.ID)
+		s.finishLostTurnlessWork(ctx, cfg.SessionID, conversation.ID)
 	}
 	// A live reconnect restores neither settled-turn notices nor open compactions.
-	s.settleStrandedActivities(ctx, cfg.SessionID, conversation.ID)
+	s.settleStrandedActivities(ctx, cfg.SessionID, conversation.ID, s.allowedToolRows(ctx, conv, owner, cfg.SessionID, liveRows))
 	// A fresh generation per launch, so events from the controller this one
 	// replaced can be told apart from the current one's.
 	controller := newController(
@@ -1605,7 +1621,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 			return nil, errors.Errorf("settle uncertain queued batch: %w", err)
 		}
 		providerTurnID := controller.restoreLiveTurnOwnership(liveRows.Turns)
-		controller.restoreAskQuestions(ctx, liveRows)
+		controller.restoreAskQuestions(ctx, liveRows, true)
 		if providerTurnID == "" && owner.Kind == domain.ConversationOwnerSession {
 			s.adoptTurnlessWork(ctx, controller, liveRows)
 		}
@@ -1639,6 +1655,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 			// Independent context: retain only the current Terminal hook proof.
 			existing = ConversationRows{}
 		} else {
+			controller.restoreAskQuestions(ctx, existing, false)
 			existing, err = s.nativeReplayRows(ctx, activeBranch, existing)
 			if err != nil {
 				_ = cleanupUnpublishedConversation(conv, false)
@@ -1716,7 +1733,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 					if err := s.store.FailPendingApprovals(commitCtx, conversation.ID, s.now()); err != nil {
 						return err
 					}
-					if err := s.store.FailPendingInputs(commitCtx, conversation.ID, s.now()); err != nil {
+					if err := s.store.FailPendingInputs(commitCtx, conversation.ID, "", s.now()); err != nil {
 						return err
 					}
 				}
@@ -1821,6 +1838,9 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	}
 	if liveReconnect && owner.Kind == domain.ConversationOwnerSession {
 		s.watchUnrecordedTurn(controller)
+	}
+	if !controller.busy() && controller.settleAskQuestionsAtTurnEnd() {
+		controller.reportActivity(ctx, domain.ActivityWaitingInput, "chat.input.requested", s.now())
 	}
 	s.mu.Lock()
 	if !liveReconnect {
@@ -3512,6 +3532,7 @@ func (s *Service) StartChatTurn(ctx context.Context, id domain.SessionID, text s
 	}
 	turn, err := controller.Send(ctx, s.attributeBrief(ctx, s.resolveSteerSender(ctx, ports.ChatUserMessage{
 		Text:               text,
+		Content:            sender.Content,
 		SenderSessionID:    string(sender.SessionID),
 		SenderDisplayName:  sender.AutomationName,
 		ClientMessageID:    string(sender.AutomationRunID),
@@ -4278,7 +4299,7 @@ func (s *Service) relayChatTurn(
 	options ports.MessageDeliveryOptions,
 ) (domain.ConversationTurn, error) {
 	msg := s.resolveSteerSender(ctx, ports.ChatUserMessage{
-		Text: text, ClientMessageID: clientMessageID, ExpectedOwnerID: options.ExpectedOwnerID,
+		Text: text, Content: options.Content, ClientMessageID: clientMessageID, ExpectedOwnerID: options.ExpectedOwnerID,
 		SenderSessionID: options.SenderSessionID, InteractionAt: options.InteractionAt,
 		SenderDisplayName: options.SenderName,
 		SenderHost:        options.SenderHost,

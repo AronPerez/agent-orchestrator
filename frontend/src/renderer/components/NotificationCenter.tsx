@@ -2425,6 +2425,9 @@ function notificationIcon(type: string) {
 		case "share_left":
 			return LogOut;
 		case "share_reinvited":
+		case "write_access_requested":
+		case "write_access_approved":
+		case "write_access_declined":
 			return UserPlus;
 		default:
 			return Bell;

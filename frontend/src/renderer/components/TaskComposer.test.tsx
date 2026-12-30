@@ -5666,7 +5666,7 @@ describe("useTaskLaunch on the new chat page", () => {
 			const replay = { ...task.current.launchSnapshot(), ...contract };
 			await act(async () => { await task.current.launch("Add a filter", { replay }).catch(() => undefined); });
 			expect(task.current.fallbackAction).toBe("tui");
-			await act(async () => { await task.current.launchFallback("Add a filter", "req-2", undefined, contract); });
+			await act(async () => { await task.current.launchFallback("Add a filter", "req-2", undefined, undefined, contract); });
 			expect(bodies("/api/v1/orchestrators/delegate")[1]).toMatchObject({ ...contract, mode: "tui", clientRequestId: "req-2" });
 		});
 

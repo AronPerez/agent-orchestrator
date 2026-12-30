@@ -152,7 +152,47 @@ func TestSessionFolders(t *testing.T) {
 		t.Fatalf("an orchestrator filed a worker from another project: %s", out)
 	}
 	expect("a cross-project worker stays in its target project", docs, map[string][]string{"Loose ends": {abroad}})
+	placed := spawn(t, d, map[string]any{"projectId": docs, "kind": "worker", "harness": "opencode", "mode": "chat", "prompt": "Wait.", "parentSessionId": lead, "folder": "loose ENDS"}).Session.ID
+	spike := spawn(t, d, map[string]any{"projectId": shop, "kind": "worker", "harness": "opencode", "mode": "chat", "prompt": "Wait.", "folder": "Spikes"}).Session.ID
+	expect("a spawn files its worker, making a new folder", shop, map[string][]string{"Checkout redesign": {a, b}, "Bug fixes": {c}, "Spikes": {spike}})
+	expect("a cross-project spawn files in its target project", docs, map[string][]string{"Loose ends": {abroad, placed}})
+	if status, err := d.call("POST", "/sessions", map[string]any{"projectId": shop, "kind": "orchestrator", "harness": "opencode", "mode": "chat", "folder": "Spikes"}, nil); err != nil || status != http.StatusBadRequest {
+		t.Fatalf("an orchestrator spawn took a folder: HTTP %d, %v", status, err)
+	}
+	var docsOnly struct {
+		Secret string `json:"secret"`
+	}
+	d.mustCall("POST", "/access/tokens", http.StatusCreated, map[string]any{"name": "docs only", "level": "operate", "projects": []string{docs}}, &docsOnly)
+	tokenBody, err := json.Marshal(map[string]any{"projectId": docs, "kind": "worker", "harness": "opencode", "mode": "chat", "prompt": "Wait.", "parentSessionId": lead, "folder": "Token made"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenSpawn, err := http.NewRequest(http.MethodPost, d.baseURL+"/sessions", strings.NewReader(string(tokenBody)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenSpawn.Header.Set("content-type", "application/json")
+	tokenSpawn.Header.Set("Authorization", "Bearer "+docsOnly.Secret)
+	tokenRes, err := httpClient.Do(tokenSpawn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tokenWorker struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	decodeErr := json.NewDecoder(tokenRes.Body).Decode(&tokenWorker)
+	_ = tokenRes.Body.Close()
+	if tokenRes.StatusCode != http.StatusCreated || decodeErr != nil {
+		t.Fatalf("a docs-only token's spawn: HTTP %d, %v", tokenRes.StatusCode, decodeErr)
+	}
+	if got := d.folders(docs)["Token made"]; !slices.Equal(got, []string{tokenWorker.Session.ID}) {
+		t.Fatalf("a token's worker is filed in its own project's folder: docs folders %v", d.folders(docs))
+	}
+	expect("a token reaches no folder outside its grant", shop, map[string][]string{"Checkout redesign": {a, b}, "Bug fixes": {c}, "Spikes": {spike}})
 	d.mustAO(other, docs, "folder", "delete", "Loose ends")
+	d.mustAO(lead, shop, "folder", "delete", "Spikes")
 
 	d.mustAO(a, shop, "folder", "add", "Bug fixes", a, b)
 	d.mustAO(a, shop, "folder", "remove", a)
@@ -164,6 +204,8 @@ func TestSessionFolders(t *testing.T) {
 	d.mustAO("", "", "folder", "create", "RESEARCH", "--project", standalone)
 	d.mustAO(solo2, "", "folder", "add", "Research", solo2)
 	expect("standalone sessions have folders of their own", standalone, map[string][]string{"Research": {solo, solo2}})
+	solo3 := spawn(t, d, map[string]any{"kind": "worker", "harness": "opencode", "mode": "chat", "prompt": "Wait.", "folder": "research"}).Session.ID
+	expect("a standalone spawn files in a standalone folder", standalone, map[string][]string{"Research": {solo, solo2, solo3}})
 	if out, err := d.ao(a, shop, "folder", "create", "Mine now", "--project", standalone); err == nil || !strings.Contains(out, "own project") {
 		t.Fatalf("a project's agent changed the standalone folders: %v\n%s", err, out)
 	}
@@ -182,7 +224,7 @@ func TestSessionFolders(t *testing.T) {
 	d.stop()
 	d = startDaemon(t, dataDir)
 	expect("restart", shop, map[string][]string{"Checkout redesign": {}, "Bug fixes": {c}})
-	expect("restart", standalone, map[string][]string{"Research": {solo, solo2}})
+	expect("restart", standalone, map[string][]string{"Research": {solo, solo2, solo3}})
 	d.mustAO(a, shop, "folder", "delete", "Bug fixes")
 	expect("delete", shop, map[string][]string{"Checkout redesign": {}})
 	d.mustCall("GET", "/sessions/"+c, http.StatusOK, nil, nil)

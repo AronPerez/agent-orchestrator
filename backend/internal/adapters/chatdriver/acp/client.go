@@ -1436,13 +1436,15 @@ func (c *conversation) processUpdateFrom(params acpsdk.SessionNotification, even
 			existed, late := c.appendItemText(cycle, itemNested, id, parentID, delta)
 			defer c.emitSettledCycle(late)
 			detail, _ := json.Marshal(map[string]any{"parentProviderItemId": parentID, "nestedAgent": true})
+			text := ports.ChatEvent{Kind: ports.ChatEventActivityText, ProviderTurnID: turnID,
+				ProviderItemID: id, Delta: delta}
 			if !existed {
+				text.EarlierEventID = c.earlierTextEventID(sourceID, *eventIndex)
 				emit(ports.ChatEvent{Kind: ports.ChatEventActivityStarted, ProviderTurnID: turnID,
 					ProviderItemID: id, ActivityKind: domain.ActivityKindMCPTool,
 					ActivityStatus: domain.ActivityStatusRunning, Summary: "Subagent response", Detail: detail})
 			}
-			emit(ports.ChatEvent{Kind: ports.ChatEventActivityText, ProviderTurnID: turnID,
-				ProviderItemID: id, Delta: delta})
+			emit(text)
 			break
 		}
 		c.sealUnnamed(cycle, turnID, false, true, emit)
@@ -1484,7 +1486,9 @@ func (c *conversation) processUpdateFrom(params acpsdk.SessionNotification, even
 		// A child's reasoning files under its launch, also once settled.
 		existed, late := c.appendItemText(cycle, itemThought, id, parentID, delta)
 		defer c.emitSettledCycle(late)
+		text := ports.ChatEvent{Kind: ports.ChatEventReasoningDelta, ProviderTurnID: turnID, ProviderItemID: id, Delta: delta}
 		if !existed {
+			text.EarlierEventID = c.earlierTextEventID(sourceID, *eventIndex)
 			started := ports.ChatEvent{Kind: ports.ChatEventActivityStarted, ProviderTurnID: turnID,
 				ProviderItemID: id, ActivityKind: domain.ActivityKindReasoning,
 				ActivityStatus: domain.ActivityStatusRunning, Summary: "Reasoning"}
@@ -1493,7 +1497,7 @@ func (c *conversation) processUpdateFrom(params acpsdk.SessionNotification, even
 			}
 			emit(started)
 		}
-		emit(ports.ChatEvent{Kind: ports.ChatEventReasoningDelta, ProviderTurnID: turnID, ProviderItemID: id, Delta: delta})
+		emit(text)
 	case update.ToolCall != nil:
 		if parentToolUseID(update.ToolCall.Meta) == "" {
 			c.sealUnnamed(cycle, turnID, true, true, emit)
@@ -1512,7 +1516,7 @@ func (c *conversation) processUpdateFrom(params acpsdk.SessionNotification, even
 			ended = append(ended, c.endTextItem(inTurn, tool.id)...)
 		}
 		emit(c.toolEvent(turnID, tool, toolTerminal(tool.status)))
-		c.emitDiffs(turnID, tool.id, tool.content, emit)
+		c.emitDiffs(turnID, tool.id, c.toolDiffContent(tool), emit)
 		c.observeChildLaunch(tool, sessionID)
 		c.observeRecordedLaunch(tool)
 		c.observeSubagentLaunch(turnID, tool, emit)
@@ -1542,7 +1546,7 @@ func (c *conversation) processUpdateFrom(params acpsdk.SessionNotification, even
 			ended = append(ended, c.endTextItem(inTurn, tool.id)...)
 		}
 		emit(c.toolEvent(turnID, tool, toolTerminal(tool.status)))
-		c.emitDiffs(turnID, tool.id, tool.content, emit)
+		c.emitDiffs(turnID, tool.id, c.toolDiffContent(tool), emit)
 		c.observeChildLaunch(tool, sessionID)
 		c.observeRecordedLaunch(tool)
 		c.observeSubagentLaunch(turnID, tool, emit)
@@ -1637,11 +1641,15 @@ func (c *conversation) sourceEmitter(sourceID string) func(ports.ChatEvent) {
 func (c *conversation) sourceEmitterAt(sourceID string, sourceIndex *int) func(ports.ChatEvent) {
 	return func(event ports.ChatEvent) {
 		if sourceID != "" {
-			event.ProviderEventID = fmt.Sprintf("%s:%d", sourceID, *sourceIndex)
+			event.ProviderEventID = numberedEventID(sourceID, *sourceIndex)
 			*sourceIndex++
 		}
 		c.emit(event)
 	}
+}
+
+func numberedEventID(sourceID string, index int) string {
+	return fmt.Sprintf("%s:%d", sourceID, index)
 }
 
 func stableACPEventID(meta map[string]any) string {
@@ -1677,6 +1685,7 @@ func (c *conversation) resetTurnItemsLocked() {
 	c.thoughtParents = make(map[string]string)
 	c.nestedMessages = make(map[string]nestedMessageState)
 	c.textStreams, c.settledText = nil, nil
+	c.tookOverTurn, c.partialText = false, nil
 	c.tools = make(map[string]*toolState)
 	c.allowedTools = nil
 }
@@ -1967,7 +1976,7 @@ func (c *conversation) toolEvent(turnID string, tool *toolState, completed bool)
 	}
 	if activityKind == domain.ActivityKindFileChange {
 		files := make([]map[string]any, 0)
-		for _, item := range tool.content {
+		for _, item := range c.toolDiffContent(tool) {
 			if item.Diff == nil {
 				continue
 			}
@@ -2549,6 +2558,55 @@ func activityStatusFromTool(status acpsdk.ToolCallStatus) domain.ActivityStatus 
 
 func toolTerminal(status acpsdk.ToolCallStatus) bool {
 	return status == acpsdk.ToolCallStatusCompleted || status == acpsdk.ToolCallStatusFailed
+}
+
+func (c *conversation) toolDiffContent(tool *toolState) []acpsdk.ToolCallContent {
+	for _, item := range tool.content {
+		if item.Diff != nil {
+			return tool.content
+		}
+	}
+	if c.harness != domain.HarnessOpenCodeV2 || tool.kind != acpsdk.ToolKindEdit || tool.status != acpsdk.ToolCallStatusCompleted {
+		return tool.content
+	}
+	input, ok := tool.rawInput.(map[string]any)
+	if !ok {
+		return tool.content
+	}
+	path, pathOK := input["path"].(string)
+	text, textOK := input["content"].(string)
+	if !pathOK || strings.TrimSpace(path) == "" || !textOK {
+		return tool.content
+	}
+	for _, item := range tool.content {
+		if item.Content == nil {
+			continue
+		}
+		resource, created := strings.CutPrefix(contentText(item.Content.Content), "Created file successfully: ")
+		if !created || resource == "" {
+			continue
+		}
+		if resource != path {
+			if c.workDir == "" {
+				continue
+			}
+			target, reported := path, resource
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(c.workDir, target)
+			}
+			if !filepath.IsAbs(reported) {
+				reported = filepath.Join(c.workDir, reported)
+			}
+			if filepath.Clean(target) != filepath.Clean(reported) {
+				continue
+			}
+		}
+		if !filepath.IsAbs(path) && c.workDir != "" {
+			path = filepath.Join(c.workDir, path)
+		}
+		return []acpsdk.ToolCallContent{acpsdk.ToolDiffContent(path, text)}
+	}
+	return tool.content
 }
 
 func (c *conversation) emitDiffs(

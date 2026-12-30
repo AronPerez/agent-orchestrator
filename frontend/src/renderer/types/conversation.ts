@@ -1,3 +1,4 @@
+import type { TurnState, ActivityStatus, ActivityKind, SessionEndedBy, TurnStoppedBy, ConversationUsage } from "../../../../packages/shared/cloud/conversation-types";
 import type { ComposerMention, TimelineMention } from "../lib/cloud-mentions";
 import type { ChatExcerptSnapshot } from "../../shared/chat-excerpt";
 import type { ChatFileReference } from "../../shared/chat-file-reference";
@@ -21,7 +22,7 @@ import type { PullRequestAutomation } from "../../../../packages/shared/chat/pul
 export type SessionMode = "chat" | "tui";
 
 /** One request and the agent work that followed it. */
-export type TurnState = "queued" | "running" | "completed" | "recovered" | "interrupted" | "failed" | "cancelled";
+export type { TurnState } from "../../../../packages/shared/cloud/conversation-types";
 
 export type MessageRole = "user" | "assistant";
 
@@ -41,33 +42,14 @@ export type SenderHost = { hostId: string; sessionId: string; projectId?: string
  * question waiting on a person, an auto-review is a decision already taken for them,
  * and those are opposites.
  */
-export type ActivityKind =
-	| "command"
-	| "file_change"
-	| "plan"
-	| "reasoning"
-	| "approval"
-	| "usage"
-	| "error"
-	| "system"
-	| "mcp_tool"
-	| "auto_review"
-	| "user_input"
-	| "ao_action";
+export type { ActivityKind } from "../../../../packages/shared/cloud/conversation-types";
 
 /**
  * `cancelled` means the enclosing turn stopped before the provider completed the
  * item. `recovered` means replay proved the item is historical but carried no
  * portable outcome. Both are intentionally distinct from `failed`.
  */
-export type ActivityStatus =
-	| "running"
-	| "completed"
-	| "recovered"
-	| "failed"
-	| "cancelled"
-	| "pending"
-	| "resolved";
+export type { ActivityStatus } from "../../../../packages/shared/cloud/conversation-types";
 
 /**
  * Delivery state for a message AO sent. `uncertain` is deliberately not merged
@@ -139,18 +121,13 @@ export interface ConversationUsageLimit {
  * another person (with their name when the control plane sent it), or nobody
  * known (a system cleanup).
  */
-export type SessionEndedBy =
-	| { kind: "orchestrator" }
-	| { kind: "automation" }
-	| { kind: "you" }
-	| { kind: "user"; name?: string }
-	| { kind: "unknown" };
+export type { SessionEndedBy } from "../../../../packages/shared/cloud/conversation-types";
 
 /**
  * Who stopped a Cloud turn with Stop: the viewer, or another person (with their
  * name when the control plane sent it).
  */
-export type TurnStoppedBy = { kind: "you" } | { kind: "user"; name?: string };
+export type { TurnStoppedBy } from "../../../../packages/shared/cloud/conversation-types";
 
 export interface ConversationTurn {
 	id: string;
@@ -486,6 +463,8 @@ export interface CommandDetail {
 /** ACP form/URL elicitation projected into a durable AO activity. */
 export interface UserInputDetail {
 	inputAsync?: boolean;
+	/** The turn that asked an async question, which the question itself is not grouped with. */
+	askedInTurnId?: string;
 	inputMode?: "form" | "url";
 	message?: string;
 	schema?: {
@@ -810,6 +789,8 @@ export interface SystemEventDetail {
 	/** steer: the pull request event an AO Cloud feedback message it carried reports. */
 	pullRequestEvent?: PullRequestAutomation;
 	clientMessageId?: string;
+	/** steer: who wrote it, when that is someone else in a shared AO Cloud session. */
+	authorName?: string;
 	/** steer: the person deleted the queued message while the agent was taking it; it was delivered. */
 	deliveredBeforeDelete?: boolean;
 	/** steer: an answer to a question, edited in the queue before it went in. */
@@ -1111,20 +1092,7 @@ export type ControllerState = "connecting" | "ready" | "busy" | "recovering" | "
  * needs is the fraction, not the raw figure -- a token count with no window is a
  * number with no scale.
  */
-export interface ConversationUsage {
-	contextUsed: number;
-	/** 0 when the provider would not state a window for this model. */
-	contextWindow: number;
-	/** The conversation's cumulative spend, which is a different question from
-	 *  fullness: it grows without bound while context rises and falls. */
-	inputTokens: number;
-	outputTokens: number;
-	cachedTokens: number;
-	totalTokens: number;
-	/** Cumulative provider-reported money, when the account reports it. */
-	cost?: number | null;
-	currency?: string;
-}
+export type { ConversationUsage } from "../../../../packages/shared/cloud/conversation-types";
 
 /**
  * The account's quota position, which is why a turn can fail for reasons that
@@ -1346,7 +1314,8 @@ export function outlivesTurn(item: ConversationActivity): boolean {
  * It still shows when no turn is running, as long as the agent's process is
  * alive: an agent woken by its own background work (a CI watch, a timer) asks
  * between AO turns. Once the process is gone the request cannot be answered, and
- * it stays pending only until the next start closes it.
+ * it stays pending only until the next start closes it. A message waiting in the
+ * queue does not change that: no agent is there to take it either.
  *
  * An ask_user question keeps the turn that asked it but outlives it: a late answer
  * reaches the agent as the user's next message.
@@ -1363,7 +1332,7 @@ export function latestPendingInteraction(
 			item.kind !== "activity" ||
 			item.activityKind !== activityKind ||
 			item.status !== "pending" ||
-			(!inTurn(item) && ((item.turnId && !outlivesTurn(item)) || (!turn && !live)))
+			(!inTurn(item) && ((item.turnId && !outlivesTurn(item)) || (turn?.state !== "running" && !live)))
 		) {
 			return latest;
 		}
