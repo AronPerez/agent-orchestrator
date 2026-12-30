@@ -926,7 +926,16 @@ var catalog = []catalogTool{
 			"recommendWhy": stringProp("Why you recommend that option."),
 			"choose":       enumProp("Omit unless several options may be right.", domain.DecisionChooseSeveral),
 			"urgency":      enumProp("Use blocking only if all work must wait.", domain.DecisionUrgencyCanWait, domain.DecisionUrgencyBlocking),
-			"kind":         stringProp("Decision kind when required by project policy."),
+			"kind":         stringProp("Decision kind. Required on every call in observe mode."),
+			"prediction": map[string]any{
+				"type": "object", "description": "Required for non-reserved kinds in observe mode. Omit otherwise. The human still answers.",
+				"required": []string{"option", "why", "undo"},
+				"properties": map[string]any{
+					"option": intProp("Option you would choose, starting at 1.", 1, domain.MaxDecisionOptions),
+					"why":    stringProp("Why you would choose it."),
+					"undo":   stringProp("How the human could undo it."),
+				},
+			},
 		}, []string{"title", "context", "options", "recommendWhy"},
 		routeTool{method: http.MethodPost, path: "decisions"})),
 	{

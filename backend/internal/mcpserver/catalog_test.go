@@ -462,8 +462,10 @@ func TestDecisionToolsUseTheCallingSessionWithoutFullAccess(t *testing.T) {
 	}
 	args := map[string]any{
 		"title": "Which size?", "context": "Choose the export size.", "recommendWhy": "Fits the page.",
-		"options":   []any{map[string]any{"label": "Small", "consequence": "Fits", "recommended": true}, map[string]any{"label": "Large", "consequence": "Needs scrolling"}},
-		"sessionId": "ao-2", "answer": "Small",
+		"options":    []any{map[string]any{"label": "Small", "consequence": "Fits", "recommended": true}, map[string]any{"label": "Large", "consequence": "Needs scrolling"}},
+		"kind":       "test_fixtures",
+		"prediction": map[string]any{"option": float64(1), "why": "Fits the page.", "undo": "Export again at the larger size."},
+		"sessionId":  "ao-2", "answer": "Small",
 	}
 	text, failed = callTool(t, "decision_raise", args)
 	raise := daemon.last(t, "POST", "/api/v1/decisions")
