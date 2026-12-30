@@ -9,7 +9,7 @@ const at = "2026-03-04T10:00:00Z";
 
 type SwarmLook = "View swarm" | "View result" | "Swarm needs you";
 
-async function openChat(page: Page, width: number, look?: SwarmLook) {
+async function openChat(page: Page, width: number, look?: SwarmLook, planMode = false) {
 	const done = look === "View result";
 	const record = {
 		id: "sw-1",
@@ -74,7 +74,7 @@ async function openChat(page: Page, width: number, look?: SwarmLook) {
 				turns: [{ id: "turn-1", state: "completed", providerTurnId: "turn-1", requestedAt: at, startedAt: at, completedAt: at }],
 				messages: [{ kind: "message", id: "m-1", turnId: "turn-1", sequence: 1, revision: 0, role: "user", origin: "human", text: record.goal, streaming: false, createdAt: at, content: [] }],
 				activities: [],
-				settings: {},
+				settings: { planMode },
 			};
 		}
 		await route.fulfill({ json });
@@ -86,39 +86,65 @@ async function openChat(page: Page, width: number, look?: SwarmLook) {
 	return footer;
 }
 
-/** The line each control of the button row stands on, counted from the bottom, and how much of the access label shows. */
+/**
+ * The line each control of the button row stands on, counted from the bottom, and how much shows
+ * of the access label and of the swarm button's words.
+ */
 const row = (page: Page) => page.locator("[data-composer-footer]").evaluate((footer) => {
 	const form = footer.closest("form")!.getBoundingClientRect();
 	const mode = footer.querySelector('[aria-label="Mode"]')!;
 	const swarm = footer.querySelector("[data-swarm-entry]");
 	const send = footer.querySelector('[aria-label="Send message"]')!;
-	const label = mode.querySelector(".composer-word > span")!;
 	const line = (control: Element) => Math.round((send.getBoundingClientRect().bottom - control.getBoundingClientRect().bottom) / 28);
+	const shows = (words: Element) => words.scrollWidth <= words.clientWidth ? "whole" : words.clientWidth >= 38 ? "readable" : "lost";
 	return {
-		label: label.scrollWidth <= label.clientWidth ? "whole" : label.clientWidth >= 40 ? "readable" : "lost",
+		label: shows(mode.querySelector(".composer-word > span")!),
 		mode: line(mode),
-		...(swarm ? { swarm: line(swarm), apart: swarm.getBoundingClientRect().right <= mode.getBoundingClientRect().left } : {}),
-		inside: [...footer.querySelectorAll("button")].every((control) => control.getBoundingClientRect().left >= form.left && control.getBoundingClientRect().right <= form.right),
+		...(swarm ? { button: shows(swarm.querySelector(".truncate")!), swarm: line(swarm), apart: swarm.getBoundingClientRect().right <= mode.getBoundingClientRect().left } : {}),
+		inside: [...footer.querySelectorAll("button")].every((control) => control.getBoundingClientRect().left >= form.left && control.getBoundingClientRect().right <= form.right)
+			&& mode.getBoundingClientRect().right <= footer.querySelector('[aria-label="Send message controls"]')!.getBoundingClientRect().left,
 	};
 });
 
 for (const look of ["View swarm", "View result", "Swarm needs you"] as const) {
-	test(`"${look}" takes a second line with the access label, which stays whole @P1`, async ({ page }) => {
+	test(`"${look}" takes a second line with the access label, both whole @P1`, async ({ page }) => {
 		await openChat(page, 480, look);
-		await expect.poll(() => row(page)).toEqual({ label: "whole", mode: 1, swarm: 1, apart: true, inside: true });
+		await expect.poll(() => row(page)).toEqual({ label: "whole", mode: 1, button: "whole", swarm: 1, apart: true, inside: true });
 	});
 
 	test(`"${look}" shares the one line where there is room @P1`, async ({ page }) => {
 		await openChat(page, 760, look);
-		await expect.poll(() => row(page)).toEqual({ label: "whole", mode: 0, swarm: 0, apart: true, inside: true });
+		await expect.poll(() => row(page)).toEqual({ label: "whole", mode: 0, button: "whole", swarm: 0, apart: true, inside: true });
+	});
+
+	// The access label is English in every language; the button's words are not, and can be far longer.
+	test(`"${look}" and the access label both stay readable at 390px in every language @P1`, async ({ page }) => {
+		const footer = await openChat(page, 390, look);
+		const button = footer.locator("[data-swarm-entry]");
+		for (const locale of ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "tr", "zh-CN"]) {
+			await page.evaluate(async (locale) => {
+				const load = new Function("return import('/src/renderer/i18n/instance.ts')") as () => Promise<{ appI18n: { changeLanguage: (locale: string) => Promise<unknown> } }>;
+				await (await load()).appI18n.changeLanguage(locale);
+			}, locale);
+			if (locale !== "en") await expect(button).not.toHaveText(look);
+			await expect.poll(() => row(page), { message: locale }).toEqual({ label: "readable", mode: 1, button: expect.stringMatching(/whole|readable/), swarm: 1, apart: true, inside: true });
+			// What was cut is still there to hover and to hear.
+			await expect(button).toHaveAttribute("title", (await button.textContent())!);
+			await expect(footer.getByRole("button", { name: "Mode", exact: true })).toHaveAttribute("title", "Mode: Bypass permissions");
+		}
 	});
 }
 
-// The longest label does not fit whole here, not even on its own line with the button.
-for (const look of ["View swarm", "View result"] as const) {
-	test(`"${look}" leaves enough of the access label to read at 390px @P1`, async ({ page }) => {
-		await openChat(page, 390, look);
-		await expect.poll(() => row(page)).toEqual({ label: "readable", mode: 1, swarm: 1, apart: true, inside: true });
+// Where even the shortened pieces do not fit side by side, they take one more line.
+for (const { width, planMode, lines } of [
+	{ width: 390, planMode: true, lines: { swarm: 2, mode: 2 } },
+	{ width: 320, planMode: false, lines: { swarm: 2, mode: 1 } },
+	{ width: 320, planMode: true, lines: { swarm: 3, mode: 2 } },
+]) {
+	test(`the swarm button keeps its words at ${width}px${planMode ? " in Plan mode" : ""} @P1`, async ({ page }) => {
+		const footer = await openChat(page, width, "Swarm needs you", planMode);
+		await expect(footer.getByRole("button", { name: /^Plan/ })).toHaveCount(planMode ? 1 : 0);
+		await expect.poll(() => row(page)).toMatchObject({ ...lines, label: "readable", button: expect.stringMatching(/whole|readable/), inside: true });
 	});
 }
 

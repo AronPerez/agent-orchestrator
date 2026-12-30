@@ -95,11 +95,14 @@ export function SwarmEntry({ swarm, hostId, sessionId }: ChatProps) {
 	const answered = Boolean(swarmAnswer(swarm));
 	// Before its first worker the + menu is the way in, unless the person is needed.
 	if (!needsYou && swarm.state === "open" && swarm.workers.length === 0) return null;
+	const label = t(needsYou ? "swarm.needsYou" : answered ? "swarm.viewResultShort" : "swarm.view");
+	const words = <span className="composer-word"><span className="block truncate">{label}</span></span>;
 	return (
 		<Button
 			type="button"
 			variant="ghost"
 			size="sm"
+			title={label}
 			data-swarm-entry=""
 			// "View result" goes to the answer in the chat; the other two open the panel.
 			onClick={() => viewChatSwarm(swarm, sessionId, hostId, answered && !needsYou)}
@@ -107,12 +110,12 @@ export function SwarmEntry({ swarm, hostId, sessionId }: ChatProps) {
 			{needsYou ? (
 				<span className="flex items-center gap-1.5 text-status-in-review">
 					<SessionMarkerIcon aria-hidden="true" marker="input" />
-					{t("swarm.needsYou")}
+					{words}
 				</span>
 			) : (
 				<>
 					<Users aria-hidden="true" className="size-icon-sm shrink-0" />
-					{t(answered ? "swarm.viewResultShort" : "swarm.view")}
+					{words}
 				</>
 			)}
 		</Button>

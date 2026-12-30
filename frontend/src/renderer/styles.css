@@ -1855,10 +1855,29 @@ button.settings-row-bar {
 	max-width: max-content;
 }
 
-/* The swarm button never shortens, so the access label beside it would pay for all of it. The two
- * take the second line as soon as both do not fit in full. */
+/* Beside the swarm button: the two take the second line as soon as both do not fit in full. There the
+ * access label shortens first, then the button's words. Both keep enough to tell them apart, so what
+ * still does not fit, such as the Plan button, takes a line of its own. */
 [data-composer-footer] .composer-actions:has(> [data-swarm-entry]) {
 	flex-basis: max-content;
+	flex-wrap: wrap;
+	height: auto;
+	min-width: 0;
+	row-gap: --spacing(0.5);
+}
+
+[data-composer-footer] .composer-actions > [data-swarm-entry],
+[data-composer-footer] .composer-actions:has(> [data-swarm-entry]) > :where(.group\/option-menu-trigger) {
+	flex: 1 0 min-content;
+	max-width: max-content;
+}
+
+[data-composer-footer] .composer-actions > [data-swarm-entry] {
+	flex-grow: 1000000;
+}
+
+[data-composer-footer] .composer-actions:has(> [data-swarm-entry]) .composer-word {
+	min-width: calc-size(max-content, min(size, --spacing(10)));
 }
 
 /* The pickers break lines by their content's width, and shrink below it only when their own line is
