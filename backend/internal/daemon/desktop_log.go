@@ -11,6 +11,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
+// DesktopLogName is the raw keep-alive capture file in app state.
 const DesktopLogName = "desktop-daemon.log"
 
 // DrainDesktopLog consumes raw daemon output even if the log file fails.
