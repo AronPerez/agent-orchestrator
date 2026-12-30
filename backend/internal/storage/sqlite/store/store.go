@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/attachmentstore"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
@@ -26,7 +27,8 @@ import (
 // CDC is captured by DB triggers (migration 0001), NOT by this layer: the store
 // never writes change_log, it only reads it for the CDC poller.
 type Store struct {
-	moves *reportMoves
+	moves       *reportMoves
+	attachments *attachmentstore.Store
 
 	decisionWait *decisionWaitState
 
@@ -59,6 +61,10 @@ type Store struct {
 	searchReset func(context.Context) error
 	// searchErr is why the index could not be opened, when it could not.
 	searchErr error
+}
+
+func (s *Store) SetAttachmentStore(attachments *attachmentstore.Store) {
+	s.attachments = attachments
 }
 
 // SetSearchIndex installs the session search database's writer, its attached

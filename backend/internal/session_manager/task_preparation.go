@@ -25,6 +25,7 @@ type taskPreparation struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
 	timer   *time.Timer
+	staging sync.WaitGroup
 
 	workspace        ports.WorkspaceInfo
 	workspaceProject *ports.WorkspaceProjectInfo
@@ -181,6 +182,7 @@ func (m *Manager) claimTaskPreparation(token domain.TaskPreparationToken, projec
 }
 
 func (m *Manager) promoteTaskPreparation(ctx context.Context, prep *taskPreparation, rec domain.SessionRecord) (domain.SessionRecord, error) {
+	prep.staging.Wait()
 	updated, err := m.store.PromoteTaskPreparation(ctx, prep.record.ID, rec)
 	if err != nil {
 		return domain.SessionRecord{}, err
@@ -205,6 +207,10 @@ func (m *Manager) awaitTaskPreparation(ctx context.Context, prep *taskPreparatio
 // cancellation is deliberately ignored so closing the modal cannot delete the
 // newly-visible session's worktree.
 func (m *Manager) CancelTaskPreparation(ctx context.Context, token domain.TaskPreparationToken) error {
+	return m.cancelTaskPreparation(ctx, token, nil)
+}
+
+func (m *Manager) cancelTaskPreparation(ctx context.Context, token domain.TaskPreparationToken, expected *taskPreparation) error {
 	token = domain.TaskPreparationToken(strings.TrimSpace(string(token)))
 	if token == "" {
 		return nil
@@ -215,7 +221,7 @@ func (m *Manager) CancelTaskPreparation(ctx context.Context, token domain.TaskPr
 		m.taskPreparationsMu.Unlock()
 		return nil
 	}
-	if prep.cleaning {
+	if prep.cleaning || expected != nil && prep != expected {
 		m.taskPreparationsMu.Unlock()
 		return nil
 	}
@@ -262,7 +268,7 @@ func (m *Manager) scheduleTaskPreparationCleanup(token domain.TaskPreparationTok
 	prep.timer = time.AfterFunc(m.taskPreparationTTL, func() {
 		cleanupCtx, cleanupCancel := spawnRollbackContext(m.backgroundContext)
 		defer cleanupCancel()
-		if err := m.CancelTaskPreparation(cleanupCtx, token); err != nil {
+		if err := m.cancelTaskPreparation(cleanupCtx, token, prep); err != nil {
 			m.logger.Warn("task preparation expiry cleanup failed", "sessionID", prep.record.ID, "error", err)
 		}
 	})
@@ -274,6 +280,7 @@ func (m *Manager) cleanupTaskPreparation(ctx context.Context, prep *taskPreparat
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	prep.staging.Wait()
 	m.interruptTaskAgentStart(prep)
 	prep.agentMu.Lock()
 	err := m.stopTaskAgent(ctx, prep)
