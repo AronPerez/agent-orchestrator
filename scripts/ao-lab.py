@@ -216,6 +216,8 @@ def start(parent, binary):
     root = Path(tempfile.mkdtemp(prefix="lab-", dir=parent))
     for name in STATE_DIRS:
         (root / name).mkdir(mode=0o700)
+    codex_home = root / "codex-home"
+    codex_home.mkdir(mode=0o700)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -224,6 +226,7 @@ def start(parent, binary):
         "AO_LAB_OWNER": owner,
         "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(root / "home"),
+        "CODEX_HOME": str(codex_home),
         "TMPDIR": str(root / "tmp"),
         "AO_DATA_DIR": str(root / "data"),
         "AO_RUN_FILE": str(root / "running.json"),

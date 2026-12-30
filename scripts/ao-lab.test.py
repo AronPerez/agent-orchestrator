@@ -47,6 +47,13 @@ else:
     chat.mkdir(parents=True)
     (chat / "host.json").write_text(json.dumps({"pid": host.pid}))
     (data / "evidence").write_text("keep this evidence")
+    target = pathlib.Path(__file__).with_name("codex")
+    if target.is_file():
+        codex_home = pathlib.Path(os.environ.get("CODEX_HOME", pathlib.Path.home() / ".codex"))
+        helpers = codex_home / "tmp" / "arg0-macos" / "codex-arg0fixture"
+        helpers.mkdir(parents=True)
+        for name in ("applypatch", "apply_patch"):
+            (helpers / name).symlink_to(target)
     if pathlib.Path(__file__).with_name("escape-helper").exists():
         subprocess.run([sys.executable, __file__, "provider", data / "escaped-pids"], check=True)
     (data / "fixture-pids").write_text(f"{os.getpid()} {host.pid}")
@@ -298,6 +305,28 @@ class OwnedLabTest(unittest.TestCase):
         self.assert_running(peer_daemon, peer_host)
         self.assertTrue((peer / "data" / "fixture-pids").is_file())
         self.assertIn("preview", self.call("clean", root, ok=False))
+
+    def test_clean_after_start_generates_codex_helpers(self):
+        target = self.fixture.with_name("codex")
+        target.write_bytes(b"synthetic tool")
+        root, daemon, host = self.start_lab()
+        self.assertIn("Owned processes after 15 s: 0", self.call("end", root))
+        self.assertIsNone(self.process(daemon))
+        self.assertIsNone(self.process(host))
+        evidence = root / "evidence"
+        evidence.mkdir()
+        report = evidence / "report"
+        (root / "data" / "evidence").rename(report)
+        checksum = hashlib.sha256(report.read_bytes()).hexdigest()
+
+        preview = self.call("clean", "--dry-run", root)
+        self.assertIn("Would remove:", preview)
+        self.assertIn(checksum, preview)
+        self.assertIn("Evidence kept.", self.call("clean", root))
+        for name in ("data", "home", "tmp"):
+            self.assertEqual(list((root / name).iterdir()), [])
+        self.assertEqual(hashlib.sha256(report.read_bytes()).hexdigest(), checksum)
+        self.assertEqual(target.read_bytes(), b"synthetic tool")
 
     def test_clean_retains_a_file_substituted_during_removal(self):
         root = self.parent / "disposable-race"

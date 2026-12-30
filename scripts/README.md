@@ -28,11 +28,15 @@ Before previewing cleanup, move any QA evidence you need to retain into
 lists the disposable contents of `data/`, `home/` and `tmp/`, their total
 logical file bytes, and the SHA-256 checksums for the daemon log and files in
 `evidence/`. Cleanup keeps the registration, sandbox directories and evidence.
+Each new lab also keeps a private `codex-home/` in its root. Codex puts its
+runtime aliases there, outside the directories that cleanup inventories.
+The Codex profile and aliases stay with the lab root after cleanup.
 
 Cleanup requires a successful `end` and a lab started with a script that
 registers its lock file. Cleanup rechecks ownership, the previewed inventory
 and evidence. A changed file or evidence requires a fresh
-preview. Links and nonregular files in disposable paths are refused. If removal
+preview. Links and nonregular files in disposable paths are refused, including
+Codex aliases under `home/` in older labs. If removal
 is interrupted, inspect the remaining files and `.cleanup-pending` for any
 entry moved aside but retained. A lab with that directory requires manual
 inspection before either cleanup command can run again.
