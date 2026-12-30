@@ -180,6 +180,65 @@ func TestALookForAReviewerLeavesANewerOneAlone(t *testing.T) {
 	}
 }
 
+// failRestore starts the reviewer again on a host that does not answer. The
+// review then has no owner of its chat, and its turn is still open.
+func (r *unprovenReviewer) failRestore() {
+	r.t.Helper()
+	r.fail = true
+	defer func() { r.fail = false }()
+	if err := r.start(r.owner()); err == nil {
+		r.t.Fatal("the reviewer started")
+	}
+	if got := r.generation(); got != "" {
+		r.t.Fatalf("owner of the chat after the failed restore = %q, want none", got)
+	}
+	r.await(domain.TurnStateRunning)
+}
+
+// A failed restore leaves the review without an owner of its chat. The service
+// still looks for the lost reviewer, and never closes a later one's work.
+func TestTheServiceLooksForAReviewerThatWasNotRestored(t *testing.T) {
+	const running, failed = domain.TurnStateRunning, domain.TurnStateFailed
+	for name, lose := range map[string]func(r *unprovenReviewer){
+		"its worker's end did not confirm that it is gone": func(r *unprovenReviewer) {
+			r.svc.StopReviewerLooks()
+			r.awaitNoLooks()
+			r.failRestore()
+			r.stopErr = context.DeadlineExceeded
+			if err := r.svc.StopForOwner(context.Background(), r.owner()); err != nil {
+				r.t.Fatal(err)
+			}
+		},
+		"the restore failed during the looks": (*unprovenReviewer).failRestore,
+	} {
+		t.Run(name+", then its host ends", func(t *testing.T) {
+			r := newUnprovenReviewer(t)
+			lose(r)
+			r.awaitLooks(3)
+			r.await(running)
+
+			r.proven.Store(true)
+
+			r.await(failed)
+			r.awaitNoLooks()
+		})
+		t.Run(name+", then a new one works", func(t *testing.T) {
+			r := newUnprovenReviewer(t)
+			lose(r)
+			r.awaitLooks(3)
+
+			r.work(r.owner())
+			r.awaitNoLooks()
+
+			r.proven.Store(true)
+			if done, err := r.svc.LookForReviewer(r.owner(), ""); !done || err != nil {
+				t.Fatalf("the look for the lost reviewer: done=%v err=%v, want it to end", done, err)
+			}
+			r.await(failed, running)
+		})
+	}
+}
+
 // A stop closes the turn of a reviewer it is not connected to on proof of its
 // own, and otherwise leaves the turn to a later look.
 func TestStoppingALostReviewer(t *testing.T) {

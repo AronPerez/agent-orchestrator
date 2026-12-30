@@ -33,12 +33,12 @@ func (l *reviewerLooks) stopAll() {
 // keepLookingForReviewer closes a reviewer's open work once a later look proves
 // it gone. It only looks: it asks no host to stop.
 func (s *Service) keepLookingForReviewer(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID) {
-	_, generation, err := s.reviewerChat(ctx, owner.ID)
+	conversationID, generation, err := s.reviewerChat(ctx, owner.ID)
 	if err != nil {
 		s.log.Error("look for a lost reviewer", "review", owner.ID, "error", err)
 		return
 	}
-	if generation == "" {
+	if conversationID == "" {
 		return
 	}
 	looks := &s.reviewerLooks
@@ -86,7 +86,8 @@ func (s *Service) lookUntilReviewerSettles(ctx context.Context, owner domain.Con
 }
 
 // lookForReviewer looks once, and reports whether to stop looking: the work is
-// closed, or a newer connection or reviewer has taken the review on.
+// closed, or a newer connection or reviewer has taken the review on. A review
+// without a generation has no owner: a failed restore leaves it like that.
 func (s *Service) lookForReviewer(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID, generation string) (done bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, lostAgentSettleLimit)
 	defer cancel()
@@ -94,7 +95,7 @@ func (s *Service) lookForReviewer(ctx context.Context, owner domain.Conversation
 	if err != nil {
 		return false, err
 	}
-	if current != generation {
+	if conversationID == "" || (current != "" && current != generation) {
 		return true, nil
 	}
 	rows, err := s.reader.LoadConversationSnapshot(ctx, conversationID)
@@ -116,8 +117,7 @@ func (s *Service) lookForReviewer(ctx context.Context, owner domain.Conversation
 	if !s.providerHostGone(host) {
 		return false, nil
 	}
-	_, err = s.store.CleanupOwnedReviewControllerWork(ctx, owner.ID, conversationID, generation, s.now())
-	return err == nil, err
+	return s.store.CleanupOwnedReviewControllerWork(ctx, owner.ID, conversationID, current, s.now())
 }
 
 func hasOpenWork(rows ConversationRows) bool {
