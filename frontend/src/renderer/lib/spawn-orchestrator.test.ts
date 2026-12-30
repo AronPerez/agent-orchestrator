@@ -232,11 +232,11 @@ describe("resumeOrchestrator", () => {
 	});
 
 	// The caller asked for a working orchestrator; one that is already running
-	// satisfies that, so the 409 must not surface as a failure.
-	it("treats AGENT_NOT_EXITED as success", async () => {
+	// or being resumed satisfies that, so the 409 must not surface as a failure.
+	it.each(["AGENT_NOT_EXITED", "AGENT_RESUME_IN_PROGRESS"])("treats %s as success", async (code) => {
 		postMock.mockResolvedValue({
 			data: undefined,
-			error: { code: "AGENT_NOT_EXITED", message: "still running" },
+			error: { code, message: "already active or resuming" },
 			response: { status: 409 },
 		} as never);
 		await expect(resumeOrchestrator("proj-1-orch")).resolves.toBeUndefined();
@@ -251,15 +251,15 @@ describe("resumeOrchestrator", () => {
 		await expect(resumeOrchestrator("proj-1-orch")).rejects.toThrow(/Unknown session/);
 	});
 
-	it("joins the resume its open chat started and resolves when the agent is already running", async () => {
+	it.each(["AGENT_NOT_EXITED", "AGENT_RESUME_IN_PROGRESS"])("joins the resume its open chat started and resolves on %s", async (code) => {
 		postMock.mockClear();
 		let answer!: (value: unknown) => void;
 		postMock.mockReturnValue(new Promise((resolve) => { answer = resolve; }) as never);
 		const chatResume = resumeAgentOnOpen("proj-1-orch");
 		const launcherResume = resumeOrchestrator("proj-1-orch");
-		answer({ data: undefined, error: { code: "AGENT_NOT_EXITED", message: "still running" }, response: { status: 409 } });
+		answer({ data: undefined, error: { code, message: "already active or resuming" }, response: { status: 409 } });
 		await expect(launcherResume).resolves.toBeUndefined();
-		await expect(chatResume).rejects.toMatchObject({ code: "AGENT_NOT_EXITED" });
+		await expect(chatResume).rejects.toMatchObject({ code });
 		expect(postMock).toHaveBeenCalledOnce();
 	});
 });
