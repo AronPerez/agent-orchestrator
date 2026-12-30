@@ -5,6 +5,11 @@ export type FleetReportingSession = FleetTreeSession & {
 	managerSessionId?: string;
 	createdAt?: string;
 	activity?: string | null;
+	/**
+	 * Who gets its next report, as its own service says. Without an ID nobody can take it now.
+	 * Absent: an orchestrator, or a service that does not say.
+	 */
+	reportsTo?: { sessionId?: string };
 };
 
 export type FleetReportLine = {
@@ -23,6 +28,13 @@ const takesReports = (session: FleetReportingSession): boolean =>
 const managerIdOf = (session: FleetReportingSession): string | undefined =>
 	session.managerSessionId || (session.parentHostId ? undefined : session.parentSessionId);
 
+/**
+ * Who gets a session's reports: whom its service names, or `otherwise` when it does not say.
+ * A closed session files none, and the copy an app keeps of it can name an orchestrator long gone.
+ */
+const receiverOf = (session: FleetReportingSession, otherwise: string | null): string | null =>
+	session.reportsTo && !isFleetSessionArchived(session) ? session.reportsTo.sessionId || null : otherwise;
+
 /** The project's current orchestrator, picked as the service does: the newest that is open and has not exited. */
 function currentOrchestrator<Session extends FleetReportingSession>(sessions: readonly Session[]): Session | undefined {
 	const startedAt = (session: Session) => Date.parse(session.createdAt ?? "");
@@ -37,7 +49,9 @@ function currentOrchestrator<Session extends FleetReportingSession>(sessions: re
  * parent `buildFleetTree` reads, and who gets its reports now, as the service sends them.
  *
  * It is drawn under the manager it was given, otherwise under who started it. Only a closed
- * orchestrator hands its workers on, to the project's current one. Its reports go to that
+ * orchestrator hands its workers on, to the project's current one.
+ *
+ * Its reports go to whom the service names. An older service names nobody: then they go to that
  * manager while it is a worker and running, otherwise (also when it no longer exists) to the
  * current orchestrator, and to nobody while there is none.
  *
@@ -56,14 +70,16 @@ export function followFleetReports<Session extends FleetReportingSession>(
 	return sessions.map((session) => {
 		if (isOrchestrator(session)) return { ...session, reportsToId: null };
 		const managerId = managerIdOf(session);
-		if (!managerId) return session.parentSessionId ? { ...session, reportsToId: currentId } : session;
+		const reportsToId = receiverOf(session, currentId);
+		if (!managerId) return session.parentSessionId ? { ...session, reportsToId } : session;
 		const manager = byId.get(managerId);
 		const drawn = { ...session, parentHostId: undefined, parentSessionId: managerId };
 		if (manager === session) return drawn;
-		if (!manager) return { ...drawn, reportsToId: currentId };
-		if (!isOrchestrator(manager)) return { ...drawn, reportsToId: takesReports(manager) ? managerId : currentId };
+		if (!manager) return { ...drawn, reportsToId };
+		if (!isOrchestrator(manager))
+			return { ...drawn, reportsToId: takesReports(manager) ? receiverOf(session, managerId) : reportsToId };
 		const moves = current && isFleetSessionArchived(manager) && !aboveCurrent.has(session.id);
-		return { ...drawn, parentSessionId: moves ? current.id : managerId, reportsToId: currentId };
+		return { ...drawn, parentSessionId: moves ? current.id : managerId, reportsToId };
 	});
 }
 
@@ -71,7 +87,9 @@ export function followFleetReports<Session extends FleetReportingSession>(
 export function fleetReportsGoTo<Session extends FleetTreeSession & FleetReportLine>(
 	{ machineId, session, children }: FleetSessionNode<Session>,
 ): FleetSessionAddress | undefined {
-	const receivers = new Map(children.filter((child) => !isOrchestrator(child.session)).map((child) => {
+	const workers = children.filter((child) => !isOrchestrator(child.session));
+	const open = workers.filter((child) => !isFleetSessionArchived(child.session));
+	const receivers = new Map((open.length ? open : workers).map((child) => {
 		const { reportsToId } = child.session;
 		if (reportsToId === null) return ["", undefined];
 		const receiver = reportsToId ? { machineId: child.machineId, sessionId: reportsToId } : { machineId, sessionId: session.id };

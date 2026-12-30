@@ -48,10 +48,13 @@ export function FleetSessionDetails({
 	session,
 	roleLabel,
 	statusLabel,
+	reportsTo,
 	parentName,
 	context,
 	onOpen,
 	onFocusTeam,
+	onChangeManager,
+	changingManager,
 	onClose,
 	titleRef,
 	className,
@@ -60,11 +63,17 @@ export function FleetSessionDetails({
 	session: WorkspaceSession;
 	roleLabel: string;
 	statusLabel: string;
-	/** Parent title or qualified address; undefined when no parent is recorded, null when the view already draws it. */
+	/** Who gets its reports; absent when nobody does or it is not known. */
+	reportsTo?: string;
+	/** Who started it, by title or qualified address; undefined when nobody is recorded, null when that is already said. */
 	parentName?: string | null;
 	context?: readonly string[];
 	onOpen: () => void;
 	onFocusTeam?: () => void;
+	/** Absent where its manager cannot be changed. Takes the button, for the keyboard to return to. */
+	onChangeManager?: (button: HTMLElement) => void;
+	/** A change is not settled yet. The button keeps the keyboard. */
+	changingManager?: boolean;
 	/** Absent while the details cannot be closed. */
 	onClose?: () => void;
 	titleRef?: Ref<HTMLHeadingElement>;
@@ -111,6 +120,7 @@ export function FleetSessionDetails({
 				) : null}
 				<p className="text-sm">{roleLabel} · {statusLabel}</p>
 				{hint ? <p className="text-sm text-muted-foreground">{hint}</p> : null}
+				{reportsTo ? <p className="text-xs">{t("fleet.reportsTo", { name: reportsTo })}</p> : null}
 				{parentName === null ? null : (
 					<p className="text-xs text-muted-foreground">
 						{parentName ? t("fleet.spawnedBy", { name: parentName }) : t("fleet.noParentExplanation")}
@@ -125,6 +135,11 @@ export function FleetSessionDetails({
 					{onFocusTeam ? (
 						<Button className="w-full @sm/details:w-auto" variant="secondary" size="sm" onClick={onFocusTeam}>
 							{t("fleet.focusTeamAction")}
+						</Button>
+					) : null}
+					{onChangeManager ? (
+						<Button className="w-full @sm/details:w-auto" disabled={changingManager} focusableWhenDisabled variant="secondary" size="sm" onClick={(event) => onChangeManager(event.currentTarget)}>
+							{t("fleet.changeManager")}
 						</Button>
 					) : null}
 				</div>
