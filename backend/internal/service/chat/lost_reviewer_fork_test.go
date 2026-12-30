@@ -31,7 +31,12 @@ type lostReviewer struct {
 	next int
 	// stops counts the hosts the service asked to stop.
 	stops atomic.Int32
+	// stopErr is what those hosts answer.
+	stopErr error
 }
+
+// errOnlyHostExited is a stop that found the host killed and its agent gone.
+var errOnlyHostExited = errors.New("the host was killed; its agent is gone")
 
 func newLostReviewer(t *testing.T) *lostReviewer {
 	t.Helper()
@@ -44,7 +49,8 @@ func newLostReviewer(t *testing.T) *lostReviewer {
 	var ids atomic.Uint64
 	r.svc = chatsvc.New(chatsvc.Options{Store: r.st, Sessions: r.st, Reader: fullSnapshotReader(r.st), Log: slog.New(slog.NewTextHandler(r.log, nil)),
 		NewID:            func() string { return fmt.Sprintf("lost-reviewer-%d", ids.Add(1)) },
-		StopProviderHost: func(context.Context, domain.SessionID) error { r.stops.Add(1); return nil },
+		StopProviderHost: func(context.Context, domain.SessionID) error { r.stops.Add(1); return r.stopErr },
+		OnlyHostExited:   func(err error) bool { return errors.Is(err, errOnlyHostExited) },
 		Drivers: fakeRegistry{driver: fakeDriver{start: func(cfg ports.ChatStartConfig) (ports.ChatConversation, error) {
 			if r.fail {
 				return nil, errors.New("the agent does not start")

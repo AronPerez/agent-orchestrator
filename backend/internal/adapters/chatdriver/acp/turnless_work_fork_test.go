@@ -141,6 +141,10 @@ func (c *turnlessChat) tryStart() error {
 	c.svc = chatsvc.New(chatsvc.Options{
 		Store: c.st, Sessions: c.st, Drivers: turnlessDrivers{driver}, Log: log,
 		NewID: uuid.NewString, Activity: lifecycle.New(c.st, nil), ProviderHostGone: c.hostGone, StopProviderHost: c.stopHost,
+		OnlyHostExited: func(err error) bool {
+			_, only := persistenthost.OnlyHostExited(err)
+			return only
+		},
 		Reader: chatsvc.SnapshotReaderFunc(func(ctx context.Context, id string) (chatsvc.ConversationRows, error) {
 			snapshot, err := c.st.LoadConversationSnapshot(ctx, id)
 			return chatsvc.ConversationRows{

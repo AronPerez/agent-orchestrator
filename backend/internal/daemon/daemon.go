@@ -654,6 +654,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		ProviderHostGone: func(id domain.SessionID) bool {
 			return persistenthost.Gone(cfg.DataDir, string(id))
 		},
+		OnlyHostExited: func(err error) bool {
+			_, only := persistenthost.OnlyHostExited(err)
+			return only
+		},
 		// Adapts the store's own snapshot type, so the chat service never has to
 		// import the storage layer.
 		Reader: chatsvc.SnapshotReaderFunc(func(ctx context.Context, conversationID string) (chatsvc.ConversationRows, error) {

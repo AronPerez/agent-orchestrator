@@ -201,6 +201,8 @@ type Service struct {
 	providerHostGone func(domain.SessionID) bool
 	lostAgentWaits   []time.Duration
 	lostAgents       sync.WaitGroup
+	onlyHostExited   func(error) bool
+	reviewerLooks    reviewerLooks
 }
 
 // MCPServerOrigins resolves configured remote MCP server origins by server name.
@@ -381,6 +383,9 @@ type Options struct {
 	// gone, without connecting to a host. Nil leaves a lost connection's work
 	// for a resume.
 	ProviderHostGone func(domain.SessionID) bool
+	// OnlyHostExited reports that StopProviderHost failed only because the host
+	// had been killed, and that the agent it left behind is proven gone.
+	OnlyHostExited func(error) bool
 	// Renders stores agent HTML renders. Nil refuses PublishRender.
 	Renders RenderFiles
 	// Media stores agent inline photos and videos. Defaults to Renders when it
@@ -474,6 +479,8 @@ func New(opts Options) *Service {
 		stopProviderHost:       opts.StopProviderHost,
 		providerHostGone:       opts.ProviderHostGone,
 		lostAgentWaits:         lostAgentWaits,
+		onlyHostExited:         opts.OnlyHostExited,
+		reviewerLooks:          reviewerLooks{every: reviewerLookInterval, open: map[string]*reviewerLook{}},
 		renders:                opts.Renders,
 		media:                  media,
 		dataDir:                opts.DataDir,
@@ -2733,6 +2740,7 @@ func (s *Service) StopForOwner(ctx context.Context, owner domain.ConversationOwn
 func (s *Service) TerminateAll(ctx context.Context) error {
 	// A note sent now would start work that the quit cuts off; it waits for the next start.
 	s.undelivered.closing.Store(true)
+	s.reviewerLooks.stopAll()
 	if s.sides != nil {
 		s.sides.stopAll()
 	}
@@ -2772,6 +2780,7 @@ const (
 func (s *Service) StopAll(ctx context.Context) {
 	// A note sent now would be closed with the rest; it waits for the next start.
 	s.undelivered.closing.Store(true)
+	s.reviewerLooks.stopAll()
 	if s.sides != nil {
 		s.sides.stopAll()
 	}

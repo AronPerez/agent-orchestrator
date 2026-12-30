@@ -1,0 +1,126 @@
+package chat
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+)
+
+// reviewerLookInterval spaces the looks for a reviewer that is not proven gone.
+const reviewerLookInterval = time.Minute
+
+// reviewerLooks are the looks that go on, at most one for each review.
+type reviewerLooks struct {
+	every   time.Duration
+	mu      sync.Mutex
+	open    map[string]*reviewerLook
+	running sync.WaitGroup
+}
+
+type reviewerLook struct{ stop context.CancelFunc }
+
+func (l *reviewerLooks) stopAll() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, look := range l.open {
+		look.stop()
+	}
+}
+
+// keepLookingForReviewer closes a reviewer's open work once a later look proves
+// it gone. It only looks: it asks no host to stop.
+func (s *Service) keepLookingForReviewer(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID) {
+	_, generation, err := s.reviewerChat(ctx, owner.ID)
+	if err != nil {
+		s.log.Error("look for a lost reviewer", "review", owner.ID, "error", err)
+		return
+	}
+	if generation == "" {
+		return
+	}
+	looks := &s.reviewerLooks
+	looks.mu.Lock()
+	defer looks.mu.Unlock()
+	if s.undelivered.closing.Load() {
+		return
+	}
+	if previous := looks.open[owner.ID]; previous != nil {
+		previous.stop()
+	}
+	lookCtx, stop := context.WithCancel(context.Background())
+	look := &reviewerLook{stop: stop}
+	looks.open[owner.ID] = look
+	looks.running.Go(func() {
+		defer stop()
+		s.lookUntilReviewerSettles(lookCtx, owner, host, generation)
+		looks.mu.Lock()
+		defer looks.mu.Unlock()
+		if looks.open[owner.ID] == look {
+			delete(looks.open, owner.ID)
+		}
+	})
+}
+
+func (s *Service) lookUntilReviewerSettles(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID, generation string) {
+	ticker := time.NewTicker(s.reviewerLooks.every)
+	defer ticker.Stop()
+	reported := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		done, err := s.lookForReviewer(ctx, owner, host, generation)
+		if done || ctx.Err() != nil {
+			return
+		}
+		if err != nil && !reported {
+			s.log.Error("look for a lost reviewer", "review", owner.ID, "error", err)
+			reported = true
+		}
+	}
+}
+
+// lookForReviewer looks once, and reports whether to stop looking: the work is
+// closed, or a newer connection or reviewer has taken the review on.
+func (s *Service) lookForReviewer(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID, generation string) (done bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, lostAgentSettleLimit)
+	defer cancel()
+	conversationID, current, err := s.reviewerChat(ctx, owner.ID)
+	if err != nil {
+		return false, err
+	}
+	if current != generation {
+		return true, nil
+	}
+	rows, err := s.reader.LoadConversationSnapshot(ctx, conversationID)
+	if err != nil {
+		return false, err
+	}
+	if !hasOpenWork(rows) {
+		return true, nil
+	}
+	if !s.providerHostGone(host) {
+		return false, nil
+	}
+	gate := s.controllerGate(owner)
+	if err := gate.lock(ctx); err != nil {
+		return false, err
+	}
+	defer gate.unlock()
+	// Another agent can have started while this waited for the gate.
+	if !s.providerHostGone(host) {
+		return false, nil
+	}
+	_, err = s.store.CleanupOwnedReviewControllerWork(ctx, owner.ID, conversationID, generation, s.now())
+	return err == nil, err
+}
+
+func hasOpenWork(rows ConversationRows) bool {
+	return slices.ContainsFunc(rows.Turns, func(turn domain.ConversationTurn) bool { return !turn.State.Terminal() }) ||
+		slices.ContainsFunc(rows.Activities, func(item domain.ConversationActivity) bool { return item.Status == domain.ActivityStatusRunning })
+}

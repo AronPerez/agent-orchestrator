@@ -44,14 +44,18 @@ func (s *Service) awaitLostReviewer(c *Controller) {
 }
 
 // settleReviewerIfGone closes a reviewer's open work once its agent and host are
-// proven gone. The caller holds the reviewer's gate, so no other can start.
+// proven gone, and without that proof keeps looking for it. The caller holds the
+// reviewer's gate, so no other can start.
 func (s *Service) settleReviewerIfGone(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID, stopErr error) {
-	if s.providerHostGone == nil || !s.providerHostGone(host) {
+	if !s.reviewerGone(host, stopErr) {
 		log := s.log.With("review", owner.ID)
 		if stopErr != nil {
 			log = log.With("error", stopErr)
 		}
 		log.Warn("reviewer not proven gone; its open work stays")
+		if s.providerHostGone != nil {
+			s.keepLookingForReviewer(ctx, owner, host)
+		}
 		return
 	}
 	if err := s.settleGoneReviewer(ctx, owner.ID); err != nil {
@@ -59,26 +63,45 @@ func (s *Service) settleReviewerIfGone(ctx context.Context, owner domain.Convers
 	}
 }
 
+// reviewerGone also takes the proof of the stop that returned stopErr. A killed
+// host blocks another agent until the computer restarts, but its own has ended.
+func (s *Service) reviewerGone(host domain.SessionID, stopErr error) bool {
+	if s.providerHostGone != nil && s.providerHostGone(host) {
+		return true
+	}
+	return stopErr != nil && s.onlyHostExited != nil && s.onlyHostExited(stopErr)
+}
+
 // settleGoneReviewer closes what a gone reviewer left open, as its own stop does.
 func (s *Service) settleGoneReviewer(ctx context.Context, reviewID string) error {
+	conversationID, generation, err := s.reviewerChat(ctx, reviewID)
+	if err != nil || conversationID == "" {
+		return err
+	}
+	_, err = s.store.CleanupOwnedReviewControllerWork(ctx, reviewID, conversationID, generation, s.now())
+	return err
+}
+
+// reviewerChat returns a reviewer's conversation and the controller generation
+// that owns it, both empty when it has none.
+func (s *Service) reviewerChat(ctx context.Context, reviewID string) (conversationID, generation string, err error) {
 	store, ok := s.store.(reviewerConversationStore)
 	if !ok {
-		return nil
+		return "", "", nil
 	}
 	review, found, err := store.GetReviewByID(ctx, reviewID)
 	if err != nil {
-		return errors.Errorf("read review %s: %w", reviewID, err)
+		return "", "", errors.Errorf("read review %s: %w", reviewID, err)
 	}
 	if !found {
-		return nil
+		return "", "", nil
 	}
 	conversation, err := store.ConversationForReview(ctx, reviewID)
 	if errors.Is(err, domain.ErrNoConversation) {
-		return nil
+		return "", "", nil
 	}
 	if err != nil {
-		return errors.Errorf("conversation for review %s: %w", reviewID, err)
+		return "", "", errors.Errorf("conversation for review %s: %w", reviewID, err)
 	}
-	_, err = s.store.CleanupOwnedReviewControllerWork(ctx, reviewID, conversation.ID, review.ControllerGeneration, s.now())
-	return err
+	return conversation.ID, review.ControllerGeneration, nil
 }
