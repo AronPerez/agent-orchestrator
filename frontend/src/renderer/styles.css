@@ -1855,6 +1855,12 @@ button.settings-row-bar {
 	max-width: max-content;
 }
 
+/* The swarm button never shortens, so the access label beside it would pay for all of it. The two
+ * take the second line as soon as both do not fit in full. */
+[data-composer-footer] .composer-actions:has(> [data-swarm-entry]) {
+	flex-basis: max-content;
+}
+
 /* The pickers break lines by their content's width, and shrink below it only when their own line is
  * too narrow. That is the one place the effort word shortens. */
 [data-composer-footer] .composer-pickers {

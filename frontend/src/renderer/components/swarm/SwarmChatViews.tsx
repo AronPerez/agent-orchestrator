@@ -100,6 +100,7 @@ export function SwarmEntry({ swarm, hostId, sessionId }: ChatProps) {
 			type="button"
 			variant="ghost"
 			size="sm"
+			data-swarm-entry=""
 			// "View result" goes to the answer in the chat; the other two open the panel.
 			onClick={() => viewChatSwarm(swarm, sessionId, hostId, answered && !needsYou)}
 		>
