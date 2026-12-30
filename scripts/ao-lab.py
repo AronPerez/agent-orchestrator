@@ -1,0 +1,567 @@
+import ctypes
+import errno
+import fcntl
+from functools import cache
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+TEMP = Path("/tmp").resolve()
+MANIFEST = "lab.json"
+STATE_DIRS = ("data", "home", "tmp")
+WAIT_SECONDS = 15
+CENSUS_RECHECK_SECONDS = 1
+CTL_KERN = 1
+KERN_PROCARGS2 = 49
+PROC_UID_ONLY = 4
+PROC_PIDUNIQIDENTIFIERINFO = 17
+PROC_PIDT_BSDINFOWITHUNIQID = 18
+BSD_INFO_SIZE = 136
+UNIQUE_INFO_SIZE = 56
+SZOMB = 5
+LIB = None
+
+
+class Refused(Exception):
+    pass
+
+
+def process(pid):
+    if type(pid) is not int or not 1 < pid <= 2**31 - 1:
+        raise Refused("invalid process identity")
+    buf = ctypes.create_string_buffer(BSD_INFO_SIZE + UNIQUE_INFO_SIZE)
+    ctypes.set_errno(0)
+    size = LIB.proc_pidinfo(pid, PROC_PIDT_BSDINFOWITHUNIQID, ctypes.c_uint64(0), buf, len(buf))
+    error = ctypes.get_errno()
+    if not size and error == errno.ESRCH:
+        return None
+    if size != len(buf):
+        raise Refused(f"unverified process identity for PID {pid}")
+    status, parent_pid, uid = struct.unpack_from("=I8xII", buf, 4)
+    unique, parent, generation, original_parent_generation = struct.unpack_from(
+        "=QQII", buf, BSD_INFO_SIZE + 16
+    )
+    if status == SZOMB:
+        return None
+    if uid != os.getuid() or not unique or not generation:
+        raise Refused(f"unverified process identity for PID {pid}")
+    return {"pid": pid, "unique": unique, "parent": parent, "generation": generation,
+            "parent_pid": parent_pid, "original_parent_generation": original_parent_generation}
+
+
+def launch_environment(pid):
+    mib = (ctypes.c_int * 3)(CTL_KERN, KERN_PROCARGS2, pid)
+    buf = ctypes.create_string_buffer(1024 * 1024)
+    size = ctypes.c_size_t(len(buf))
+    if LIB.sysctl(mib, len(mib), buf, ctypes.byref(size), None, 0) or size.value < 4:
+        raise Refused(f"unverified launch environment for PID {pid}")
+    argc, = struct.unpack_from("=i", buf)
+    _, _, args = buf.raw[4:size.value].partition(b"\0")
+    fields = args.lstrip(b"\0").split(b"\0")
+    if not 0 < argc < len(fields):
+        raise Refused(f"unverified launch environment for PID {pid}")
+    return {
+        field for field in fields[argc:]
+        if field.startswith((b"AO_LAB_OWNER=", b"AO_DATA_DIR=", b"AO_RUN_FILE="))
+    }
+
+
+def signal_process(identity, signum):
+    # Darwin checks the PID generation in the same kernel operation that signals it.
+    token = (ctypes.c_uint32 * 8)(0, 0, 0, 0, 0, identity["pid"], 0, identity["generation"])
+    result = LIB.proc_signal_with_audittoken(ctypes.byref(token), signum)
+    if result < 0:
+        result = ctypes.get_errno()
+    if result not in (0, errno.ESRCH):
+        raise Refused(f"could not signal owned PID {identity['pid']}: {os.strerror(result)}")
+
+
+def processes():
+    # Only kernel identity metadata is collected for the same-user process census.
+    needed = LIB.proc_listpids(PROC_UID_ONLY, os.getuid(), None, 0)
+    if needed <= 0:
+        raise Refused("could not enumerate process identities")
+    pids = (ctypes.c_int * (needed // ctypes.sizeof(ctypes.c_int) + 256))()
+    size = LIB.proc_listpids(PROC_UID_ONLY, os.getuid(), pids, ctypes.sizeof(pids))
+    if not 0 < size < ctypes.sizeof(pids) or size % ctypes.sizeof(ctypes.c_int):
+        raise Refused("incomplete process census")
+    found = {}
+    unclear = set()
+    for pid in pids[:size // ctypes.sizeof(ctypes.c_int)]:
+        if pid <= 1:
+            continue
+        try:
+            identity = process(pid)
+        except Refused:
+            unclear.add(pid)
+            continue
+        if identity:
+            found[pid] = identity
+    return found, unclear
+
+
+def private_dir(path):
+    info = path.lstat()
+    if (path.resolve(strict=True) != path or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700):
+        raise Refused(f"unsafe or noncanonical lab directory {path}")
+    return [info.st_dev, info.st_ino]
+
+
+def beneath(path, parent):
+    return path != parent and parent in path.parents
+
+
+def validate_registry_path(parent):
+    if not beneath(parent, TEMP) or parent.resolve() != parent:
+        raise Refused("lab registry must be a canonical directory inside system temp")
+    real_state = (Path.home() / ".ao").resolve()
+    if parent == real_state or beneath(parent, real_state) or beneath(real_state, parent):
+        raise Refused("lab registry overlaps real service state")
+
+
+def registry(create):
+    default = TEMP / f"ao-labs-{os.getuid()}"
+    parent = Path(os.environ.get("AO_LAB_PARENT", default))
+    validate_registry_path(parent)
+    if create and parent == default:
+        parent.mkdir(mode=0o700, exist_ok=True)
+    if parent.exists() or parent.is_symlink():
+        private_dir(parent)
+    return parent
+
+
+def read_json(path):
+    if path.resolve() != path:
+        raise Refused("noncanonical registration or host record")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_size > 4 * 1024 * 1024):
+            raise Refused("unsafe registration or host record")
+        return json.load(source)
+
+
+def sandbox_ids(root):
+    return {name: private_dir(root / name) for name in STATE_DIRS}
+
+
+def save(root, manifest):
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as output:
+        json.dump(manifest, output)
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(output.name, root / MANIFEST)
+
+
+@cache
+def boot_id():
+    result = subprocess.check_output(
+        ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], text=True
+    ).strip()
+    if not result:
+        raise Refused("could not read the current boot identity")
+    return result
+
+
+def load(parent, root):
+    if root.parent != parent or not root.name.startswith("lab-"):
+        raise Refused("refusing to end the real service or an unregistered lab")
+    try:
+        root_id = private_dir(root)
+        manifest = read_json(root / MANIFEST)
+        if manifest["root"] != str(root) or manifest["directory"] != root_id:
+            raise Refused("unverified lab directory identity")
+        if manifest["boot"] != boot_id():
+            raise Refused("stale lab boot identity")
+        if sandbox_ids(root) != manifest["sandbox"]:
+            raise Refused("unverified lab sandbox identity")
+        run_file = root / "running.json"
+        if run_file.resolve() != run_file:
+            raise Refused("noncanonical lab run file")
+        try:
+            run_pid = read_json(run_file)["pid"]
+        except FileNotFoundError:
+            pass
+        else:
+            if type(run_pid) is not int or run_pid != manifest["process"]["pid"]:
+                raise Refused("unverified lab run-file identity")
+        return manifest
+    except FileNotFoundError as error:
+        raise Refused("unregistered or incomplete lab") from error
+
+
+def start(parent, binary):
+    path = Path(binary).resolve(strict=True)
+    real_state = (Path.home() / ".ao").resolve()
+    if beneath(path, real_state) or not path.is_file() or not os.access(path, os.X_OK):
+        raise Refused("expected an executable lab binary outside real service state")
+    root = Path(tempfile.mkdtemp(prefix="lab-", dir=parent))
+    for name in STATE_DIRS:
+        (root / name).mkdir(mode=0o700)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    owner = secrets.token_hex(32)
+    env = {
+        "AO_LAB_OWNER": owner,
+        "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "HOME": str(root / "home"),
+        "TMPDIR": str(root / "tmp"),
+        "AO_DATA_DIR": str(root / "data"),
+        "AO_RUN_FILE": str(root / "running.json"),
+        "AO_PORT": str(port),
+        "AO_TELEMETRY_REMOTE": "off",
+        "AO_HARNESS_UPDATE_CHECKS": "off",
+    }
+    boot = boot_id()
+    (root / "lock").touch(mode=0o600, exist_ok=False)
+    with (root / "daemon.log").open("xb") as log:
+        # Hold exec until the registration is durable. EOF abandons a failed launch.
+        child = subprocess.Popen(
+            [sys.executable, "-I", "-c",
+             "import os, sys; sys.stdin.buffer.read(1) == b'1' and os.execv(sys.argv[1], sys.argv[1:])",
+             str(path), "daemon"],
+            cwd=root, env=env, start_new_session=True, stdin=subprocess.PIPE, stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+        with child.stdin as gate:
+            identity = process(child.pid)
+            if identity is None or identity["parent"] != process(os.getpid())["unique"]:
+                raise Refused("could not establish the launched process identity")
+            save(root, {"root": str(root), "directory": private_dir(root), "boot": boot,
+                        "process": identity, "sandbox": sandbox_ids(root), "owner": owner,
+                        "tracked": [], "started": time.time()})
+            gate.write(b"1")
+    print(f"Registered isolated lab at {root}")
+
+
+def host_records(root):
+    data = root / "data"
+    chat_dirs = (
+        data / "chat-hosts",
+        data / "claude-servers" / "chat-hosts",
+        data / "codex-servers" / "chat-hosts",
+    )
+    for folder in chat_dirs:
+        if folder.resolve() != folder:
+            raise Refused("noncanonical chat host directory")
+        if not folder.exists():
+            continue
+        for path in folder.iterdir():
+            if path.is_symlink():
+                raise Refused("noncanonical chat host record")
+            if path.is_dir():
+                yield from chat_records(path)
+            elif path.name.endswith(".ready.json"):
+                try:
+                    yield read_json(path)["hostPid"]
+                except FileNotFoundError:
+                    continue
+    registry_file = root / "windows-pty-hosts.json"
+    try:
+        for entry in read_json(registry_file):
+            if entry["ptyHostPid"] != 0:
+                yield entry["ptyHostPid"]
+    except FileNotFoundError:
+        pass
+
+
+def chat_records(folder):
+    for path in folder.iterdir():
+        if path.name == "host.json":
+            try:
+                record = read_json(path)
+            except FileNotFoundError:
+                continue
+            yield record["pid"]
+            if record.get("providerPid"):
+                yield record["providerPid"]
+        elif path.name.endswith(".ready.json"):
+            try:
+                yield read_json(path)["hostPid"]
+            except FileNotFoundError:
+                continue
+
+
+def peer_records(root):
+    registrations = {}
+    for peer in root.parent.glob("lab-*"):
+        if peer == root:
+            continue
+        try:
+            registration = load(root.parent, peer)
+            if registration.get("ended"):
+                continue
+            daemon_pid = registration["process"]["pid"]
+            registrations.setdefault(daemon_pid, []).append((peer, registration))
+            for pid in set(host_records(peer)):
+                if type(pid) is int and pid > 1 and pid != daemon_pid:
+                    registrations.setdefault(pid, []).append((peer, registration))
+        except (Refused, OSError, ValueError, TypeError, KeyError):
+            continue
+    return registrations
+
+
+def launch_matches(root, manifest, identity, environment=None):
+    expected = {
+        os.fsencode(f"AO_LAB_OWNER={manifest['owner']}"),
+        os.fsencode(f"AO_DATA_DIR={root / 'data'}"),
+        os.fsencode(f"AO_RUN_FILE={root / 'running.json'}"),
+    }
+    pid = identity["pid"]
+    try:
+        if environment is None:
+            environment = launch_environment(pid)
+        return expected <= environment and process(pid) == identity
+    except Refused:
+        return False
+
+
+def registered_elsewhere(root, identity, peer_processes):
+    pid = identity["pid"]
+    for peer, registration in peer_processes.get(pid, ()):
+        launched = registration["process"]
+        if launched["pid"] == pid:
+            matches = identity["unique"] == launched["unique"]
+        else:
+            matches = identity["unique"] > launched["unique"]
+        if matches and launch_matches(peer, registration, identity):
+            return launched["unique"]
+
+    try:
+        environment = launch_environment(pid)
+        run_files = [field.removeprefix(b"AO_RUN_FILE=") for field in environment
+                     if field.startswith(b"AO_RUN_FILE=")]
+        if len(run_files) != 1:
+            return None
+        peer = Path(os.fsdecode(run_files[0])).parent
+        if (root == peer or not peer.name.startswith("lab-") or not beneath(peer.parent, TEMP)
+                or not any(field.startswith(b"AO_LAB_OWNER=") for field in environment)
+                or os.fsencode(f"AO_DATA_DIR={peer / 'data'}") not in environment
+                or run_files[0] != os.fsencode(peer / "running.json")):
+            return None
+        validate_registry_path(peer.parent)
+        private_dir(peer.parent)
+        registration = load(peer.parent, peer)
+        if registration.get("ended") or not launch_matches(peer, registration, identity, environment):
+            return None
+        launched = registration["process"]
+        if launched["pid"] == pid:
+            matches = launched["unique"] == identity["unique"]
+        else:
+            matches = identity["unique"] > launched["unique"] and (
+                identity["parent"] == launched["unique"] or pid in host_records(peer)
+            )
+        if matches:
+            return launched["unique"]
+    except (Refused, OSError, ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
+def owned(root, manifest, verify_launch=True):
+    found, unclear = processes()
+    launched = manifest["process"]
+    recorded = {launched["unique"]: launched["pid"]}
+    for entry in manifest["tracked"]:
+        if entry["unique"] == launched["unique"]:
+            if entry["pid"] != launched["pid"]:
+                raise Refused("unverified tracked launch identity")
+        elif entry["parent"] not in recorded:
+            raise Refused("unverified tracked process ancestry")
+        recorded[entry["unique"]] = entry["pid"]
+    current = found.get(launched["pid"])
+    if current is None and launched["pid"] not in unclear:
+        try:
+            current = process(launched["pid"])
+        except Refused:
+            unclear.add(launched["pid"])
+    root_matches = current is not None and current["unique"] == launched["unique"]
+    if root_matches:
+        found[current["pid"]] = current
+    if verify_launch and root_matches and not launch_matches(root, manifest, current):
+        raise Refused("unverified lab launch identity")
+
+    hosts = set(host_records(root))
+    if any(type(pid) is not int or pid <= 1 for pid in hosts):
+        raise Refused("unverified detached host identity")
+    peer_processes = peer_records(root)
+    peers = set()
+    active_ids = {entry["unique"] for entry in found.values()}
+    init_info = ctypes.create_string_buffer(UNIQUE_INFO_SIZE)
+    if LIB.proc_pidinfo(1, PROC_PIDUNIQIDENTIFIERINFO, ctypes.c_uint64(0),
+                        init_info, len(init_info)) != len(init_info):
+        raise Refused("incomplete process census; launchd identity is unverified")
+    init_generation, = struct.unpack_from("=I", init_info, 32)
+
+    def missing_ancestor(entry):
+        if entry["unique"] <= launched["unique"] or entry["unique"] in peers:
+            return False
+        parent = entry["parent"]
+        # An original parent that predates this lab cannot be part of the lab.
+        if 1 < parent < launched["unique"]:
+            return False
+        # Reparented processes can report launchd as their parent but retain the earlier generation.
+        if entry["parent_pid"] == 1 and entry["original_parent_generation"] != init_generation:
+            return True
+        return parent > launched["unique"] and parent not in active_ids and parent not in recorded
+
+    tree = {}
+    candidates = list(found.values())
+    while True:
+        added = []
+        for entry in candidates:
+            if recorded.get(entry["unique"]) == entry["pid"] or entry["parent"] in recorded:
+                added.append(entry)
+            elif (entry["pid"] in hosts and missing_ancestor(entry)
+                  and launch_matches(root, manifest, entry)):
+                added.append({**entry, "parent": launched["unique"]})
+        if not added:
+            break
+        tree.update((entry["pid"], entry) for entry in added)
+        recorded.update((entry["unique"], entry["pid"]) for entry in added)
+        candidates = [entry for entry in candidates if entry["pid"] not in tree]
+
+    if launched["pid"] in unclear or (current is not None and not root_matches):
+        remaining = sorted(pid for pid in tree if pid != launched["pid"])
+        raise Refused(f"stale or unverified lab process identity. Verified remaining PIDs: {remaining}")
+
+    unresolved = []
+    for entry in candidates:
+        if missing_ancestor(entry):
+            peer = registered_elsewhere(root, entry, peer_processes)
+            if peer is None:
+                unresolved.append(entry)
+            else:
+                peers.add(peer)
+    uncertain = unclear | {
+        entry["pid"] for entry in unresolved if entry["parent"] not in peers
+    }
+    uncertain.update(
+        entry["pid"] for entry in tree.values()
+        if entry["unique"] != launched["unique"] and (
+            entry["unique"] in peers or entry["parent"] in peers
+            or registered_elsewhere(root, entry, peer_processes) is not None
+        )
+    )
+    for pid in hosts:
+        if pid in tree:
+            continue
+        try:
+            if pid in found or pid in unclear or process(pid) is not None:
+                uncertain.add(pid)
+        except Refused:
+            uncertain.add(pid)
+    return tree, uncertain
+
+
+def end(parent, root):
+    load(parent, root)
+    lock = os.open(root / "lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(lock, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+            raise Refused("unsafe lab lock")
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        manifest = load(parent, root)
+        if manifest.get("ended"):
+            raise Refused("lab has already ended")
+        captured = {entry["unique"]: entry for entry in manifest["tracked"]}
+        deadline = time.monotonic() + WAIT_SECONDS
+        verified = {}
+        uncertain = set()
+        uncertain_since = None
+        verify_launch = True
+        try:
+            while True:
+                if private_dir(root) != manifest["directory"] or sandbox_ids(root) != manifest["sandbox"]:
+                    raise Refused("lab sandbox identity changed")
+                verified, uncertain = owned(root, manifest, verify_launch)
+                verify_launch = False
+                if uncertain:
+                    now = time.monotonic()
+                    if uncertain_since is None:
+                        uncertain_since = now
+                    if now - uncertain_since >= CENSUS_RECHECK_SECONDS:
+                        raise Refused("incomplete process census; ownership is unverified")
+                    time.sleep(0.25)
+                    continue
+                uncertain_since = None
+                for entry in verified.values():
+                    captured[entry["unique"]] = entry
+                if not manifest.get("ending") or len(captured) > len(manifest["tracked"]):
+                    manifest["ending"] = True
+                    manifest["tracked"] = list(captured.values())
+                    save(root, manifest)
+                elapsed = WAIT_SECONDS - (deadline - time.monotonic())
+                if elapsed >= WAIT_SECONDS:
+                    if verified:
+                        raise Refused("teardown deadline elapsed")
+                    manifest["ended"] = True
+                    save(root, manifest)
+                    print(f"Lab ended. Owned processes after {WAIT_SECONDS} s: 0")
+                    return
+                for entry in reversed(list(verified.values())):
+                    signal_process(entry, signal.SIGTERM if elapsed < 3 else signal.SIGKILL)
+                time.sleep(max(0, min(0.25, deadline - time.monotonic())))
+        except (Refused, OSError, ValueError, TypeError, KeyError) as error:
+            raise Refused(
+                f"{error}. Last verified PIDs: {sorted(verified)}. "
+                f"Unverified PIDs: {sorted(uncertain)}. Lab root kept."
+            ) from error
+
+
+def list_labs(parent):
+    print("PID\tAGE(s)\tPROCESSES\tDATA")
+    if not parent.exists():
+        return
+    for root in sorted(parent.glob("lab-*")):
+        try:
+            manifest = load(parent, root)
+            if manifest.get("ended"):
+                continue
+            tree, uncertain = owned(root, manifest)
+            count = str(len(tree)) if not uncertain else f"{len(tree)} + {len(uncertain)} unverified"
+            print(f"{manifest['process']['pid']}\t{int(time.time() - manifest['started'])}\t"
+                  f"{count}\t{root / 'data'}")
+        except (Refused, OSError, ValueError, TypeError, KeyError) as error:
+            print(f"{root}: {error}", file=sys.stderr)
+
+
+def main(args):
+    global LIB
+    if not (args == ["list"] or len(args) == 2 and args[0] == "end"
+            or len(args) == 4 and args[:2] == ["start", "--"] and args[3] == "daemon"):
+        raise Refused("usage: ao-lab.sh start -- <binary> daemon | list | end <lab>")
+    if sys.platform != "darwin" or os.getuid() == 0 or os.getuid() != os.geteuid():
+        raise Refused("owned labs require a regular macOS user and generation-checked signals")
+    LIB = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    if not hasattr(LIB, "proc_signal_with_audittoken"):
+        raise Refused("generation-checked signals are unavailable")
+    os.umask(0o077)
+    parent = registry(create=args[0] == "start")
+    if args[0] == "start":
+        start(parent, args[2])
+    elif args[0] == "list":
+        list_labs(parent)
+    else:
+        end(parent, Path(args[1]))
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (Refused, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        print(f"Refusing: {error}", file=sys.stderr)
+        sys.exit(1)
