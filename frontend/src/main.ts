@@ -119,7 +119,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { type DaemonLaunchSpec, bundledDaemonBinaryName, bundledDaemonIdentityError, bundledDaemonMissingMessage, resolveDaemonLaunch } from "./shared/daemon-launch";
-import { openDesktopDaemonLog } from "./main/desktop-daemon-log";
+import { desktopDaemonLogPath, openDesktopDaemonLog } from "./main/desktop-daemon-log";
 import { daemonExitReason } from "./shared/daemon-exit-reason";
 import { waitForFile } from "./main/wait-for-file";
 import { childStdioDrained } from "./main/child-stdio-drained";
@@ -3234,18 +3234,9 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 			return daemonStatus;
 		}
 	}
-	// Plan before the restart-marker check and before any descriptor is opened
-	// below: planning awaits, so the marker read and cancellation checks that
-	// follow must be the last awaits before spawn, and a stop or newer start
-	// during the wait must not leave anything to clean up.
 	const isolation = await planDaemonSpawnIsolation(launch);
 	if (startCancelled()) return daemonStatus;
 	const spawnLaunch = isolation.kind === "scope" ? isolation.launch : launch;
-	if (autoRestartIntent) {
-		const runFile = await readRunFileState();
-		if (!daemonAutoRestartMarkerMatches(autoRestartIntent, runFile)) return daemonStatus;
-	}
-	if (startCancelled()) return daemonStatus;
 
 	// Capture the spawned handle locally so the async lifecycle listeners act only
 	// on THIS process. Without this, a stale exit from an already-stopped daemon
@@ -3259,30 +3250,33 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	// AO_KEEP_DAEMON: the daemon must survive this app, so it cannot inherit
 	// Electron-owned stdout/stderr pipes — when Electron exits, the pipe read
 	// ends close and the daemon's next stderr log write (SIGPIPE/EPIPE) kills it,
-	// defeating the keep-alive. Give stdio directly to a detached log drain and unref the
-	// child so the parent does not wait on it. Port discovery then relies on the
-	// running.json handshake (the log pipe scan is skipped).
+	// defeating the keep-alive. Give stdio directly to a detached drain and
+	// discover the port through the running.json handshake.
 	const keep = autoRestartIntent?.keepAlive ?? keepAliveOverride ?? replacementKeepAlive ?? keepDaemonAlive(process.env);
-	// We are about to own the daemon and hand it this launch's runtime token, so
-	// any forced replacement has been honored and must not leak into a later
-	// startup in this process.
-	forceReplaceAdoptedRequested = false;
-	const logDrain = keep ? openDesktopDaemonLog(
-		path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "daemon", bundledDaemonBinaryName(process.platform)),
-		path.join(os.homedir(), ".ao", "daemon.log"),
-	) : undefined;
-	const daemonOutputStream = logDrain ?? "ignore";
-	lifecycleLog("daemon_spawn", {
-		trigger,
-		keepAlive: keep,
-		source: launch.source,
-		isolation: isolation.kind,
-		...(isolation.kind === "scope" ? { scopeUnit: isolation.unit, slice: isolation.slice } : { isolationReason: isolation.reason }),
-		...(autoRestartIntent ? { crashedPid: autoRestartIntent.crashedPid } : {}),
-	});
+	let logDrain: Awaited<ReturnType<typeof openDesktopDaemonLog>>;
 	let child: ChildProcess;
-	launchTiming.mark("daemonSpawned");
 	try {
+		logDrain = keep ? await openDesktopDaemonLog(
+			path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "daemon", bundledDaemonBinaryName(process.platform)),
+			desktopDaemonLogPath(os.homedir(), desktopDataDir),
+		) : undefined;
+		if (startCancelled()) return daemonStatus;
+		if (autoRestartIntent) {
+			const runFile = await readRunFileState();
+			if (!daemonAutoRestartMarkerMatches(autoRestartIntent, runFile)) return daemonStatus;
+		}
+		if (startCancelled()) return daemonStatus;
+		forceReplaceAdoptedRequested = false;
+		const daemonOutputStream = logDrain?.output ?? "ignore";
+		lifecycleLog("daemon_spawn", {
+			trigger,
+			keepAlive: keep,
+			source: launch.source,
+			isolation: isolation.kind,
+			...(isolation.kind === "scope" ? { scopeUnit: isolation.unit, slice: isolation.slice } : { isolationReason: isolation.reason }),
+			...(autoRestartIntent ? { crashedPid: autoRestartIntent.crashedPid } : {}),
+		});
+		launchTiming.mark("daemonSpawned");
 		child = spawn(spawnLaunch.command, spawnLaunch.args, {
 			cwd: launch.cwd,
 			env: daemonEnv(keep),
@@ -3296,7 +3290,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		lifecycleLog("daemon_spawn_failed", { trigger, stage: "spawn" }, err);
 		throw err;
 	} finally {
-		logDrain?.destroy();
+		logDrain?.close();
 	}
 	const oomScoreAdj = isolation.kind === "oom_score_adj" && child.pid !== undefined
 		? applyDaemonOomScoreAdj(child.pid, isolation.adjustment)

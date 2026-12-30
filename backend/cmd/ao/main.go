@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -13,9 +14,19 @@ import (
 )
 
 func main() {
-	if len(os.Args) == 3 && os.Args[1] == "--desktop-log-drain" {
+	if (len(os.Args) == 3 || len(os.Args) == 4) && os.Args[1] == "--desktop-log-drain" {
 		signal.Ignore(syscall.SIGPIPE)
-		daemon.DrainDesktopLog(context.Background(), os.Args[2], os.Stdin, os.Stderr)
+		var input io.ReadCloser = os.Stdin
+		if len(os.Args) == 4 {
+			pipe, err := acceptDesktopLogPipe(os.Args[3])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			input = pipe
+		}
+		daemon.DrainDesktopLog(context.Background(), os.Args[2], input, os.Stderr)
+		_ = input.Close()
 		return
 	}
 	if handled, code, err := verification.RunLinuxSupervisorIfRequested(os.Args); handled {

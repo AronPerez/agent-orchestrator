@@ -1,11 +1,13 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { daemonExitWasUngraceful, planDaemonAutoRestart } from "./daemon-auto-restart";
+import { desktopDaemonLogPath } from "./desktop-daemon-log";
 import { keepDaemonAlive } from "./daemon-owner";
 import { createListenPortScanner, parseRunFile } from "../shared/daemon-discovery";
 import { resolveDaemonFromPort, type DaemonProbe, type DaemonProber } from "../shared/daemon-attach";
@@ -86,8 +88,8 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 	const lifecycleLog = vi.fn();
 	const planDaemonSpawnIsolation = vi.fn(async (): Promise<unknown> => ({ kind: "unchanged", reason: "disabled" }));
 	const applyDaemonOomScoreAdj = vi.fn(() => 300);
-	const logDrain = { destroy: vi.fn() };
-	const openDesktopDaemonLog = vi.fn(() => logDrain);
+	const logDrain = { output: 73, close: vi.fn() };
+	const openDesktopDaemonLog = vi.fn(async () => logDrain);
 	let updateRestart = false;
 	let quitEventHeld = Promise.resolve();
 	const quitTelemetry = { begin: vi.fn(), finish: vi.fn((_result: string) => quitEventHeld) };
@@ -96,7 +98,7 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 		installedBuildGuard: undefined,
 		lifecycleLog, planDaemonSpawnIsolation, applyDaemonOomScoreAdj,
 		console, Date, AbortSignal, fetch, setTimeout, clearTimeout, setInterval, clearInterval, Buffer, path,
-		openDesktopDaemonLog, bundledDaemonBinaryName,
+		openDesktopDaemonLog, bundledDaemonBinaryName, desktopDaemonLogPath, desktopDataDir: "/owned/data",
 		process: { env, platform, resourcesPath: "/owned/lab", kill },
 		os: { homedir: () => "/owned/home" }, app, ipcMain: { handle: (name: string, handler: () => unknown) => ipc.set(name, handler) },
 		browserQuitRequested: false, daemonOutput: "", supervisorLink: { dispose: supervisorDisposed }, appRunId: "test-app",
@@ -160,6 +162,28 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+it("keeps the default raw log and isolates side-by-side data directories and aliases", () => {
+	const home = mkdtempSync(path.join(tmpdir(), "ao-desktop-log-path-"));
+	try {
+		const state = path.join(home, ".ao");
+		const data = path.join(state, "data");
+		const other = path.join(home, "side-by-side");
+		const alias = path.join(home, "state-alias");
+		mkdirSync(data, { recursive: true });
+		mkdirSync(other);
+		symlinkSync(state, alias, "junction");
+		expect(desktopDaemonLogPath(home, data)).toBe(path.join(state, "daemon.log"));
+		expect(desktopDaemonLogPath(home, other)).toBe(path.join(other, "desktop-daemon.log"));
+		expect(desktopDaemonLogPath(home, state)).toBe(path.join(state, "desktop-daemon.log"));
+		expect(desktopDaemonLogPath(home, alias)).toBe(path.join(alias, "desktop-daemon.log"));
+		rmSync(data, { recursive: true });
+		symlinkSync(state, data, "junction");
+		expect(desktopDaemonLogPath(home, data)).toBe(path.join(data, "desktop-daemon.log"));
+	} finally {
+		rmSync(home, { recursive: true, force: true });
+	}
+});
 
 describe("main.ts quit telemetry wiring", () => {
 	it("records a plain quit as other, and holds the daemon stop for the quit event", async () => {
@@ -615,6 +639,21 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		expect(h.spawn).not.toHaveBeenCalled();
 	});
 
+	it("closes the log handoff when a stop lands while the drain connects", async () => {
+		const h = setup("win32");
+		h.env.AO_KEEP_DAEMON = "1";
+		const held = deferred<typeof h.logDrain>();
+		h.openDesktopDaemonLog.mockReturnValueOnce(held.promise);
+		const starting = h.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(h.openDesktopDaemonLog).toHaveBeenCalledOnce();
+		h.stop();
+		held.resolve(h.logDrain);
+		await starting;
+		expect(h.logDrain.close).toHaveBeenCalledOnce();
+		expect(h.spawn).not.toHaveBeenCalled();
+	});
+
 	it("does not spawn from a normal start when quit proceeds during isolation planning", async () => {
 		const h = setup();
 		const held = deferred<unknown>();
@@ -963,7 +1002,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		expect(h.daemonEnv.mock.calls.map(([value]) => value)).toEqual([keep, keep]);
 		for (const [, , options] of h.spawn.mock.calls) {
 			expect(options.env.AO_OWNER).toBe(keep ? "persistent" : "app");
-			expect(options.stdio).toEqual(keep ? ["pipe", h.logDrain, h.logDrain] : "pipe");
+			expect(options.stdio).toEqual(keep ? ["pipe", h.logDrain.output, h.logDrain.output] : "pipe");
 		}
 		for (const child of h.children) expect(child.unref).toHaveBeenCalledTimes(keep ? 1 : 0);
 		expect(h.establishSupervisorLink).toHaveBeenCalledTimes(keep ? 0 : 2);

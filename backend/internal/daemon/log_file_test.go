@@ -3,11 +3,36 @@ package daemon
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestDesktopLogCapturesWhilePredecessorIsStillOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), daemonLogName)
+	predecessor, output := io.Pipe()
+	defer func() { _ = predecessor.Close() }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		DrainDesktopLog(t.Context(), path, predecessor, io.Discard)
+	}()
+	defer func() {
+		_ = output.Close()
+		<-done
+	}()
+	if _, err := io.WriteString(output, "predecessor output\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	var diagnostics bytes.Buffer
+	DrainDesktopLog(t.Context(), path, strings.NewReader("replacement startup\n"), &diagnostics)
+	if got := readLog(t, path); !strings.Contains(got, "replacement startup\n") {
+		t.Fatalf("replacement output missing: %q, diagnostics: %s", got, &diagnostics)
+	}
+}
 
 func TestDesktopLogAdoptsNewestTailsAndKeepsStartupMarkerAcrossRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), daemonLogName)

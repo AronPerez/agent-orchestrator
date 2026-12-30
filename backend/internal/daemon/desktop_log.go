@@ -14,23 +14,47 @@ import (
 
 // DrainDesktopLog consumes raw daemon output even if the log file fails.
 func DrainDesktopLog(ctx context.Context, path string, input io.Reader, diagnostics io.Writer) {
-	if err := writeDesktopLog(ctx, path, input); err != nil {
-		_, _ = fmt.Fprintf(diagnostics, "AO: desktop daemon log capture failed: %v\n", err)
-		_, _ = io.Copy(io.Discard, input)
+	adopted, warned := false, false
+	write := func(chunk []byte) {
+		err := writeDesktopLogChunk(ctx, path, &adopted, chunk)
+		if err != nil && !warned {
+			_, _ = fmt.Fprintf(diagnostics, "AO: desktop daemon log capture failed: %v\n", err)
+			warned = true
+		}
+	}
+	write(nil)
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := input.Read(buf)
+		if n > 0 {
+			write(buf[:n])
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				_, _ = fmt.Fprintf(diagnostics, "AO: read desktop daemon output: %v\n", err)
+			}
+			return
+		}
 	}
 }
 
-func writeDesktopLog(ctx context.Context, path string, input io.Reader) error {
+func writeDesktopLogChunk(ctx context.Context, path string, adopted *bool, chunk []byte) error {
 	lock, err := datadirlock.AcquireNamed(ctx, filepath.Dir(path), filepath.Base(path)+".lock", 2*time.Second)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Release() }()
 
-	for _, name := range []string{path, path + ".1"} {
-		if err := trimDesktopLog(name); err != nil {
-			return err
+	if !*adopted {
+		for _, name := range []string{path, path + ".1"} {
+			if err := trimDesktopLog(name); err != nil {
+				return err
+			}
 		}
+		*adopted = true
+	}
+	if len(chunk) == 0 {
+		return nil
 	}
 	log, err := openRotatingLogFile(path, maxDaemonLogBytes)
 	if err != nil {
@@ -41,8 +65,7 @@ func writeDesktopLog(ctx context.Context, path string, input io.Reader) error {
 			_ = log.file.Close()
 		}
 	}()
-	// Hide WriterTo so raw output reaches the rotating writer in bounded chunks.
-	_, err = io.Copy(log, struct{ io.Reader }{input})
+	_, err = log.Write(chunk)
 	return err
 }
 
