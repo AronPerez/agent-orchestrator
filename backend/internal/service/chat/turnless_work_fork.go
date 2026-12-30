@@ -68,22 +68,22 @@ func (s *Service) adoptTurnlessWork(ctx context.Context, c *Controller, rows Con
 	adopter.AdoptTurnlessWork(work)
 }
 
-// lostTextFinisher is implemented by stores that can end the text a lost agent
-// process wrote outside any turn.
-type lostTextFinisher interface {
-	FinishLostTurnlessText(ctx context.Context, conversationID string, now time.Time) error
+// lostWorkFinisher is implemented by stores that can end the text and the tools a
+// lost agent process left open outside any turn.
+type lostWorkFinisher interface {
+	FinishLostTurnlessWork(ctx context.Context, conversationID string, now time.Time) error
 }
 
-// finishLostTurnlessText ends that text once a new process has taken over. Only a
+// finishLostTurnlessWork ends that work once a new process has taken over. Only a
 // process that is gone, or that the chat can no longer hear, is ever replaced.
 // Best-effort, like settleOrphanedWork.
-func (s *Service) finishLostTurnlessText(ctx context.Context, session domain.SessionID, conversationID string) {
-	finisher, ok := s.store.(lostTextFinisher)
+func (s *Service) finishLostTurnlessWork(ctx context.Context, session domain.SessionID, conversationID string) {
+	finisher, ok := s.store.(lostWorkFinisher)
 	if !ok {
 		return
 	}
-	if err := finisher.FinishLostTurnlessText(ctx, conversationID, s.now()); err != nil {
-		s.log.Error("chat start: finish text of the last agent process", "session", session, "conversation", conversationID, "error", err)
+	if err := finisher.FinishLostTurnlessWork(ctx, conversationID, s.now()); err != nil {
+		s.log.Error("chat start: finish the work of the last agent process", "session", session, "conversation", conversationID, "error", err)
 	}
 }
 
