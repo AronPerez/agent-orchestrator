@@ -18,6 +18,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionartifacts"
 	"github.com/aoagents/agent-orchestrator/backend/internal/verification"
 	"github.com/aoagents/agent-orchestrator/backend/internal/workspacesnapshot"
@@ -84,6 +85,7 @@ type RoutineOutputs interface {
 
 // Service validates and creates durable worker reports.
 type Service struct {
+	agents            ports.AgentResolver
 	store             Store
 	now               func() time.Time
 	newID             func() string
@@ -101,6 +103,7 @@ type Service struct {
 
 // Deps configures a Service. Artifacts is optional.
 type Deps struct {
+	Agents            ports.AgentResolver
 	Store             Store
 	Now               func() time.Time
 	NewID             func() string
@@ -128,7 +131,7 @@ func New(d Deps) *Service {
 		d.WorkspaceSnapshot = workspacesnapshot.Capture
 	}
 	return &Service{
-		store: d.Store, now: d.Now, newID: d.NewID, onCreated: d.OnCreated, artifacts: d.Artifacts,
+		store: d.Store, agents: d.Agents, now: d.Now, newID: d.NewID, onCreated: d.OnCreated, artifacts: d.Artifacts,
 		verifier: d.Verifier, evidenceArtifacts: d.EvidenceArtifacts, dataDir: d.DataDir,
 		workspaceSnapshot: d.WorkspaceSnapshot,
 		serialize:         d.Serialize, routine: d.RoutineOutputs, mode: d.Mode, orchestrated: d.Orchestrated,
@@ -161,7 +164,7 @@ func (s *Service) CreateImmediateOnce(ctx context.Context, input CreateInput, ke
 	if session.Kind != domain.KindWorker {
 		return domain.ReportRecord{}, apierr.Invalid("REPORT_WORKER_REQUIRED", "Reports can only be created by worker sessions", nil)
 	}
-	target, err := s.reportTarget(ctx, session)
+	target, _, err := s.reportTarget(ctx, session)
 	if err != nil {
 		return domain.ReportRecord{}, err
 	}
@@ -250,7 +253,7 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (domain.ReportR
 		return domain.ReportRecord{}, apierr.Invalid("REPORT_WORKER_REQUIRED", "Reports can only be created by worker sessions", nil)
 	}
 
-	target, err := s.reportTarget(ctx, session)
+	target, managerTakesReports, err := s.reportTarget(ctx, session)
 	if err != nil {
 		return domain.ReportRecord{}, err
 	}
@@ -265,6 +268,9 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (domain.ReportR
 	}
 	if err := domain.ValidateRoutineReportContent(input.State, input.Note, input.Message, input.Outputs); err != nil {
 		return domain.ReportRecord{}, apierr.Invalid("INVALID_REPORT", "Report state, note, message, or outputs are invalid", nil)
+	}
+	if session.ProjectID == "" && (target == "" || !managerTakesReports) {
+		return domain.ReportRecord{}, apierr.Invalid("REPORT_PROJECT_REQUIRED", "This worker has no project. Standalone reports need a local manager that can receive them.", nil)
 	}
 
 	reportID := s.newID()
@@ -331,7 +337,7 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (domain.ReportR
 }
 
 func (s *Service) verifyDone(ctx context.Context, reportID string, session domain.SessionRecord, state domain.ReportState) (*domain.ReportVerification, func(context.Context) error, error) {
-	if state != domain.ReportDone || s.verifier == nil {
+	if state != domain.ReportDone || session.ProjectID == "" || s.verifier == nil {
 		return nil, nil, nil
 	}
 	project, ok, err := s.store.GetProject(ctx, string(session.ProjectID))
@@ -557,7 +563,7 @@ type SubagentReport struct {
 
 // FileForSubagent reports for a subagent to the session that started it, and for a worker to its orchestrator.
 func (s *Service) FileForSubagent(ctx context.Context, subagent domain.SessionRecord, report SubagentReport) error {
-	target, err := s.reportTarget(ctx, subagent)
+	target, _, err := s.reportTarget(ctx, subagent)
 	if err != nil {
 		return err
 	}
@@ -643,16 +649,29 @@ func (s *Service) createOnceAndClassify(ctx context.Context, rec domain.ReportRe
 	}
 	return created, inserted, err
 }
-func (s *Service) reportTarget(ctx context.Context, worker domain.SessionRecord) (domain.SessionID, error) {
+func (s *Service) reportTarget(ctx context.Context, worker domain.SessionRecord) (domain.SessionID, bool, error) {
 	id := worker.Manager()
 	if id == "" {
-		return "", nil
+		return "", false, nil
 	}
 	manager, found, err := s.store.GetSession(ctx, id)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return domain.ReportTarget(worker, manager, found), nil
+	takes := found && manager.TakesReports()
+	if takes && worker.ProjectID == "" && domain.NormalizeSessionMode(manager.Mode) == domain.SessionModeTUI {
+		takes = s.terminalTakesReports(manager.Harness)
+	}
+	return domain.ReportTarget(worker, manager, found), takes, nil
+}
+
+func (s *Service) terminalTakesReports(harness domain.AgentHarness) bool {
+	if s.agents == nil {
+		return false
+	}
+	agent, registered := s.agents.Agent(harness)
+	signaler, ok := agent.(ports.SemanticMessageAcceptanceSignaler)
+	return registered && ok && signaler.EmitsSemanticMessageAcceptance()
 }
 
 // routineOrchestrator is the orchestrator a routine worker runs for: its parent. A worker reporting to an orchestrator has
