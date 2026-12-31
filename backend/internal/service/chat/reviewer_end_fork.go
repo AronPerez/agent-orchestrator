@@ -4,17 +4,23 @@ import (
 	"context"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
-// EndReviewChat stops a reviewer because its worker ends. StopForOwner fails for as
-// long as an idle stop is unconfirmed, and the worker could never end. The idle stop
-// has closed the connection, so the reviewer is stopped like any other without one.
+// EndReviewChat stops a reviewer because its worker ends. A host that hangs does not
+// prevent that: the turn stays open and the reviewer is looked for.
+// StopForOwner fails for as long as an idle stop is unconfirmed. That stop has closed
+// the connection, so the reviewer is stopped like any other without one.
 func (s *Service) EndReviewChat(ctx context.Context, reviewID string) error {
 	owner := domain.ReviewConversationOwner(reviewID)
 	if err := s.dropUnconfirmedIdleStop(ctx, owner); err != nil {
 		return err
 	}
-	return s.StopForOwner(ctx, owner)
+	if err := s.StopForOwner(ctx, owner); !errors.Is(err, ports.ErrReviewerNotProvenGone) {
+		return err
+	}
+	return nil
 }
 
 func (s *Service) dropUnconfirmedIdleStop(ctx context.Context, owner domain.ConversationOwner) error {

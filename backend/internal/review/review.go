@@ -2560,7 +2560,7 @@ func (e *Engine) terminateReviewer(ctx stdctx.Context, workerID domain.SessionID
 	destroyedHandle := ""
 	for _, review := range reviews {
 		if archive && review.InterfaceMode == domain.ReviewerInterfaceChat {
-			if err := e.stopReviewChatWork(ctx, review); err != nil {
+			if err := e.archiveReviewChat(ctx, review); err != nil {
 				return TerminateResult{}, err
 			}
 		} else if handle := reviewerProbeHandle(review); handle != "" {
