@@ -16,9 +16,6 @@ func TestAliveReportsZombieAsDead(t *testing.T) {
 		t.Fatalf("start child: %v", err)
 	}
 	defer func() { _ = cmd.Wait() }()
-	if runtime.GOOS == "linux" {
-		t.Setenv("PATH", "") // small containers have no ps
-	}
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -31,6 +28,38 @@ func TestAliveReportsZombieAsDead(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("child did not become a zombie before timeout")
+}
+
+func TestAliveFollowsAProcessToItsEnd(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "read line")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Wait() })
+	if runtime.GOOS == "linux" {
+		t.Setenv("PATH", "") // small containers have no ps
+	}
+	pid := cmd.Process.Pid
+	if !Alive(pid) {
+		t.Fatal("running: Alive returned false")
+	}
+
+	_ = stdin.Close()
+	for deadline := time.Now().Add(5 * time.Second); Alive(pid) && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if Alive(pid) || Exited(pid) {
+		t.Fatalf("exited but not collected: Alive %t, Exited %t, want both false", Alive(pid), Exited(pid))
+	}
+
+	_ = cmd.Wait()
+	if Alive(pid) {
+		t.Fatal("gone: Alive returned true")
+	}
 }
 
 func TestAliveIgnoresAStateInTheProgramName(t *testing.T) {
