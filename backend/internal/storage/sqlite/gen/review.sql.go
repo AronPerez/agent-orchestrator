@@ -1525,7 +1525,7 @@ func (q *Queries) SelectReviewPassReplyTime(ctx context.Context, arg SelectRevie
 }
 
 const selectReviewPassTurn = `-- name: SelectReviewPassTurn :one
-SELECT work.id, work.conversation_id, work.branch_id, work.provider_turn_id, work.requested_at
+SELECT work.id, work.conversation_id, work.branch_id, work.provider_turn_id, work.requested_at, work.state
 FROM conversations
 JOIN review ON review.id = conversations.review_id
 JOIN conversation_messages AS message ON message.conversation_id = conversations.id
@@ -1551,6 +1551,7 @@ type SelectReviewPassTurnRow struct {
 	BranchID       string
 	ProviderTurnID string
 	RequestedAt    time.Time
+	State          domain.TurnState
 }
 
 // The reviewer Chat turn doing a pass's task, following a task that was batched
@@ -1565,6 +1566,7 @@ func (q *Queries) SelectReviewPassTurn(ctx context.Context, arg SelectReviewPass
 		&i.BranchID,
 		&i.ProviderTurnID,
 		&i.RequestedAt,
+		&i.State,
 	)
 	return i, err
 }

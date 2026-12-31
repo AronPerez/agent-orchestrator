@@ -4513,7 +4513,7 @@ function ReviewPanel({
 	// reviewed earlier by claude-code and another running under codex, taking the
 	// first run reported the wrong agent as the one working. Prefer the run
 	// actually in flight, then the newest recorded one.
-	const runningStates = openReviewStates.filter((review) => review.status === "running");
+	const runningStates = openReviewStates.filter((review) => review.status === "running" && !review.latestRun?.waitingForReviewer);
 	const phase = reviewPhase(openReviewStates, reviewerActivityState, reviewerActivityHarness);
 	// The phase and the run it describes come together: the run waiting for input, not whichever PR is first.
 	// With no run for the phase, the label shows alone rather than another run's commit and timer.
@@ -4532,9 +4532,6 @@ function ReviewPanel({
 	const resolvedDefaultHarness = resolveDefaultReviewerHarness(config, session.provider);
 	const selectedHarness = cloud ? cloudReviewerHarness || cloudReviewerDefault : reviewerOverride || resolvedDefaultHarness;
 	const activeReviewerHarness = latest?.harness || selectedHarness;
-	// The daemon records why a run failed as a code for diagnostics; people see
-	// one generic line with Retry review, for manual triggers too. An automatic
-	// pass's failure only shows while auto-review is on.
 	const reviewFailure = newestRun?.status === "failed" && (newestRun.triggerSource !== "auto" || autoReviewEnabled) ? newestRun : null;
 	const reviewRunning = reviewIsRunning(openReviewStates);
 	// Auto-review does not lock the reviewer or Review now: a manual pass reuses one
@@ -4720,7 +4717,7 @@ function ReviewPanel({
 				<div className="mt-2">
 					<ReviewStatusLine
 						activeHarness={activeReviewerHarness}
-						failed={Boolean(reviewFailure)}
+						failure={reviewFailure}
 						hasOpenPR={hasOpenPR}
 						isCancelling={isCancelling}
 						lastCompleted={lastCompletedRun}
@@ -4797,6 +4794,29 @@ function useNowWhile(active: boolean): number {
 	return now;
 }
 
+function reviewFailureReason(t: TFunction, run: ReviewRunFacts): string {
+	switch (run.failureReason) {
+		case "preflight_failed":
+			return run.launchingAt ? t("inspector.review.agentNotReady") : "";
+		case "never_started":
+			return run.launchingAt && !run.startedAt && !run.firstActivityAt ? t("inspector.review.didNotStart") : "";
+		case "exited_during_launch":
+			return t("inspector.review.didNotStart");
+		case "turn_ended_without_submit":
+			return run.startedAt && run.firstActivityAt ? t("inspector.review.noResult") : "";
+		case "process_exited":
+			return t("inspector.review.closedEarly");
+		case "timed_out":
+			return t("inspector.review.timedOut");
+		case "daemon_restarted":
+			return t("inspector.review.restarted");
+		case "cancel_unconfirmed":
+			return t("inspector.review.mayStillRun");
+		default:
+			return "";
+	}
+}
+
 /**
  * One line under the Reviewer controls: what the reviewer is doing now (with
  * the commit and the time it has run), why the last pass failed, or when it
@@ -4804,7 +4824,7 @@ function useNowWhile(active: boolean): number {
  */
 function ReviewStatusLine({
 	activeHarness,
-	failed,
+	failure,
 	hasOpenPR,
 	isCancelling,
 	lastCompleted,
@@ -4815,7 +4835,7 @@ function ReviewStatusLine({
 	selectedHarness,
 }: {
 	activeHarness: string;
-	failed: boolean;
+	failure: ReviewRunFacts | null;
 	hasOpenPR: boolean;
 	isCancelling: boolean;
 	/** The newest completed pass, which says when the PR was last reviewed. */
@@ -4829,9 +4849,12 @@ function ReviewStatusLine({
 }) {
 	const { t } = useTranslation();
 	const startedAt = runningRun ? runningRun.startedAt || runningRun.launchingAt || runningRun.createdAt : undefined;
-	const now = useNowWhile(Boolean(phase && startedAt));
+	const now = useNowWhile(Boolean(phase && phase !== "waiting_reviewer" && startedAt));
 	const lineClass = "m-0 flex min-h-5 min-w-0 items-center gap-1.5 text-xs leading-normal";
 	if (!hasOpenPR) return <p className={cn(lineClass, "text-muted-foreground")}>{t("inspector.review.noPRStatus")}</p>;
+	if (phase === "waiting_reviewer" && !isCancelling) {
+		return <p className={lineClass} role="status">{t("inspector.review.waitingForReviewer")}</p>;
+	}
 	if (phase) {
 		const label = isCancelling || phase === "stopping"
 			? t("inspector.review.cancelling")
@@ -4860,7 +4883,10 @@ function ReviewStatusLine({
 		);
 	}
 	if (notice) return <p className={cn(lineClass, "text-muted-foreground")} role="status">{notice}</p>;
-	if (failed) return <p className={cn(lineClass, "text-error")} role="status">{t("inspector.review.lastFailed")}</p>;
+	if (failure) {
+		const detail = reviewFailureReason(t, failure);
+		return <p className={cn(lineClass, "text-error")} role="status">{t("inspector.review.lastFailed")}{detail && ` ${detail}`}</p>;
+	}
 	const lastReviewed = lastCompleted;
 	if (!lastReviewed) return <p className={cn(lineClass, "text-muted-foreground")}>{t("inspector.review.notReviewedYet")}</p>;
 	return (

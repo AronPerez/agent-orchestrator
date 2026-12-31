@@ -85,9 +85,7 @@ type Store interface {
 	ListActiveReviewRuns(ctx stdctx.Context) ([]domain.ReviewRun, error)
 	ListLiveReviewerHandles(ctx stdctx.Context) ([]domain.ReviewerHandle, error)
 	ListRecoverableChatReviews(ctx stdctx.Context) ([]domain.Review, error)
-	// ReviewPassLastActivity is the newest stored sign of a Chat reviewer working
-	// on the turn that answers clientMessageID, and zero when there is none.
-	ReviewPassLastActivity(ctx stdctx.Context, reviewID, clientMessageID string) (time.Time, error)
+	ReviewPassProgress(ctx stdctx.Context, reviewID, clientMessageID string) (lastActivity time.Time, waiting bool, err error)
 	RecordReviewChatControllerError(ctx stdctx.Context, id, message string, now time.Time) (bool, error)
 }
 

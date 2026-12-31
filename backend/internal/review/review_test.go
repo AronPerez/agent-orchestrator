@@ -395,8 +395,8 @@ func (f *fakeStore) ListActiveReviewRuns(context.Context) ([]domain.ReviewRun, e
 	return out, nil
 }
 
-func (f *fakeStore) ReviewPassLastActivity(context.Context, string, string) (time.Time, error) {
-	return time.Time{}, nil
+func (f *fakeStore) ReviewPassProgress(context.Context, string, string) (time.Time, bool, error) {
+	return time.Time{}, false, nil
 }
 
 func (f *fakeStore) ListLiveReviewerHandles(context.Context) ([]domain.ReviewerHandle, error) {
